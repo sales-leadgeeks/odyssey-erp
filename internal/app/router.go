@@ -1143,6 +1143,9 @@ func NewRouter(params RouterParams) http.Handler {
 			params.TreasuryHandler.MountScopedRoutes(r, params.RBACMiddleware.RequireAnyInScope)
 		}))
 	}
+	if params.JobHandler != nil {
+		r.Route("/jobs", params.JobHandler.MountRoutes)
+	}
 	if params.AnalyticsHandler != nil {
 		params.AnalyticsHandler.MountRoutes(r)
 	}

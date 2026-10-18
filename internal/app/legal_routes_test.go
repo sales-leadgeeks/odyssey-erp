@@ -16,6 +16,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
+	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
 func setupTestRouter(t *testing.T) http.Handler {
@@ -105,4 +106,31 @@ func TestLegalSubroutesRenderOK(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRouterMountsJobRoutesWhenHandlerProvided(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	engine, err := view.NewEngine()
+	require.NoError(t, err)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	router := app.NewRouter(app.RouterParams{
+		Logger:         logger,
+		Templates:      engine,
+		SessionManager: shared.NewSessionManager(client, "session", "secret", time.Hour, false),
+		CSRFManager:    shared.NewCSRFManager("csrfsecret"),
+		JobHandler:     jobs.NewHandler(nil, logger),
+	})
+
+	entries, err := app.WalkRoutes(router)
+	require.NoError(t, err)
+	got := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		got[entry.Method+" "+entry.Pattern] = true
+	}
+	assert.True(t, got["GET /jobs"], "GET /jobs must stay mounted when a job handler is wired")
+	assert.True(t, got["GET /jobs/health"], "GET /jobs/health must stay mounted when a job handler is wired")
 }
