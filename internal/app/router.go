@@ -290,21 +290,18 @@ func NewRouter(params RouterParams) http.Handler {
 	r.Use(chimw.Logger)
 	r.Use(activeUserMiddleware(poolUserActiveLookup(params.Pool), params.SessionManager, params.Logger))
 	r.Use(activeCompanyMiddleware(params.Pool, params.Logger, globalRoles))
-	// Bounded profiles (v0.10-core, v0.11-finance) also check the route's
-	// permissions in the active company/branch scope (rbac.ScopedRoute).
+	// Only the v0.11-finance profile checks route permissions in the active
+	// company/branch scope (rbac.ScopedRoute, rbac_user_role_assignments).
+	// v0.10-core keeps the rc.11 contract: permissions come only from
+	// user_roles; assignments only control which companies a user may select.
 	// The release profile boundary itself is applied above, before the
 	// session stack.
 	coreScoped := false
 	if params.Config != nil {
-		if profile, err := ParseReleaseProfile(params.Config.ReleaseProfile); err == nil {
-			coreScoped = profile.RequiresScopedAccess()
-		}
+		coreScoped = releaseProfileScopesPermissions(params.Config.ReleaseProfile)
 	}
 	useCoreScope := func(router chi.Router, permissions ...string) {
-		if coreScoped {
-			router.Use(rbac.ScopedRoute)
-			router.Use(params.RBACMiddleware.RequireAnyInScope(permissions...))
-		}
+		applyScopedPermissions(router, coreScoped, params.RBACMiddleware, permissions...)
 	}
 	useCoreScopeExceptPath := func(router chi.Router, skipPrefix string, permissions ...string) {
 		if coreScoped {
@@ -1180,6 +1177,24 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 
 	return r
+}
+
+// releaseProfileScopesPermissions reports whether the named release profile
+// checks route permissions in the active company/branch scope.
+func releaseProfileScopesPermissions(profileName string) bool {
+	profile, err := ParseReleaseProfile(profileName)
+	return err == nil && profile.RequiresScopedAccess()
+}
+
+// applyScopedPermissions marks router as tenant-scoped and requires any of
+// permissions in the active scope. It does nothing when scoped is false, so
+// the module's own user_roles-based checks are the only ones that run.
+func applyScopedPermissions(router chi.Router, scoped bool, middleware rbac.Middleware, permissions ...string) {
+	if !scoped {
+		return
+	}
+	router.Use(rbac.ScopedRoute)
+	router.Use(middleware.RequireAnyInScope(permissions...))
 }
 
 // mountForecastingRoutes keeps read and trigger permissions separate. A

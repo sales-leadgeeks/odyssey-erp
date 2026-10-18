@@ -208,9 +208,12 @@ func (p ReleaseProfile) AllowsPath(path string) bool {
 	return false
 }
 
-// RequiresScopedAccess reports whether the profile is a bounded release profile.
+// RequiresScopedAccess reports whether route permissions are checked in the
+// active company/branch scope (rbac_user_role_assignments). Only v0.11-finance
+// does; v0.10-core reads permissions from user_roles alone, and full keeps the
+// unscoped behavior.
 func (p ReleaseProfile) RequiresScopedAccess() bool {
-	return p == ReleaseProfileV010Core || p == ReleaseProfileV011Finance
+	return p == ReleaseProfileV011Finance
 }
 
 // ReleaseProfileMiddleware turns unsupported preview routes into ordinary 404s.

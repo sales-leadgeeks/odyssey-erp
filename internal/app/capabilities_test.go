@@ -96,9 +96,9 @@ func TestUnknownReleaseProfileAllowsNoPaths(t *testing.T) {
 	}
 }
 
-func TestBoundedProfilesRequireScopedAccess(t *testing.T) {
+func TestOnlyFinanceProfileRequiresScopedAccess(t *testing.T) {
 	for profile, want := range map[ReleaseProfile]bool{
-		ReleaseProfileV010Core:    true,
+		ReleaseProfileV010Core:    false,
 		ReleaseProfileV011Finance: true,
 		ReleaseProfileFull:        false,
 		ReleaseProfile("preview"): false,

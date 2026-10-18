@@ -144,3 +144,62 @@ func TestForecastRouteRequiresManagePermissionToTriggerRun(t *testing.T) {
 		t.Fatalf("forecast trigger status = %d, want %d", response.Code, http.StatusForbidden)
 	}
 }
+
+// scopeSplitReader grants a permission through the legacy user_roles path but
+// nothing through rbac_user_role_assignments.
+type scopeSplitReader struct{ legacy []string }
+
+func (r scopeSplitReader) EffectivePermissions(context.Context, int64) ([]string, error) {
+	return r.legacy, nil
+}
+
+func (r scopeSplitReader) EffectivePermissionsInScope(context.Context, int64, rbac.AccessScope, time.Time) ([]string, error) {
+	return nil, nil
+}
+
+func TestScopedPermissionsApplyOnlyToFinanceProfile(t *testing.T) {
+	for profile, want := range map[string]bool{
+		string(ReleaseProfileV010Core):    false,
+		string(ReleaseProfileV011Finance): true,
+		string(ReleaseProfileFull):        false,
+		"preview":                         false,
+	} {
+		if got := releaseProfileScopesPermissions(profile); got != want {
+			t.Errorf("releaseProfileScopesPermissions(%q) = %v, want %v", profile, got, want)
+		}
+	}
+}
+
+// Under v0.10-core a user whose user_roles grant the permission is allowed even
+// without a matching scoped assignment; v0.11-finance requires the assignment.
+func TestCoreProfileIgnoresScopedAssignments(t *testing.T) {
+	middleware := rbac.Middleware{Service: scopeSplitReader{legacy: []string{shared.PermFinanceARView}}}
+	tests := []struct {
+		profile string
+		want    int
+	}{
+		{string(ReleaseProfileV010Core), http.StatusOK},
+		{string(ReleaseProfileV011Finance), http.StatusForbidden},
+	}
+	for _, test := range tests {
+		t.Run(test.profile, func(t *testing.T) {
+			router := chi.NewRouter()
+			router.Route("/runs", func(r chi.Router) {
+				applyScopedPermissions(r, releaseProfileScopesPermissions(test.profile), middleware, shared.PermFinanceARView)
+				// Module handlers authorize with RequireAny, which reads
+				// user_roles unless the group is marked as scoped.
+				r.With(middleware.RequireAny(shared.PermFinanceARView)).Get("/", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				})
+			})
+
+			response := httptest.NewRecorder()
+			request := forecastRouteRequest(http.MethodGet)
+			request.URL.Path = "/runs/"
+			router.ServeHTTP(response, request)
+			if response.Code != test.want {
+				t.Fatalf("%s status = %d, want %d", test.profile, response.Code, test.want)
+			}
+		})
+	}
+}
