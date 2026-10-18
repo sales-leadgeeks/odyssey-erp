@@ -157,7 +157,7 @@
                     <a href="/finance/ap/invoices" class="nav-item{{ if isActive .CurrentPath "/finance/ap/invoices" }} active{{ end }}" data-tooltip="AP Invoices"><span class="nav-item-text">AP Invoices</span></a>
                     <a href="/finance/ap/payments" class="nav-item{{ if isActive .CurrentPath "/finance/ap/payments" }} active{{ end }}" data-tooltip="AP Payments"><span class="nav-item-text">AP Payments</span></a>
                     <a href="/finance/ap/aging" class="nav-item{{ if isActive .CurrentPath "/finance/ap/aging" }} active{{ end }}" data-tooltip="AP Aging"><span class="nav-item-text">AP Aging Report</span></a>
-                    <a href="/finance/ap/exceptions" class="nav-item{{ if isActive .CurrentPath "/finance/ap/exceptions" }} active{{ end }}" data-tooltip="AP Exceptions"><span class="nav-item-text">AP Exceptions</span></a>
+                    {{ if pathAllowed "/finance/ap/exceptions" }}<a href="/finance/ap/exceptions" class="nav-item{{ if isActive .CurrentPath "/finance/ap/exceptions" }} active{{ end }}" data-tooltip="AP Exceptions"><span class="nav-item-text">AP Exceptions</span></a>{{ end }}
                 </div>
             </details>
             <details class="sidebar-menu" data-sidebar-menu{{ if or (isActive .CurrentPath "/finance/ar/invoices") (isActive .CurrentPath "/finance/ar/payments") (isActive .CurrentPath "/finance/ar/aging") (isActive .CurrentPath "/finance/ar/customer-statement") }} open{{ end }}>

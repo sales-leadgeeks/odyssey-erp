@@ -46,8 +46,26 @@ type TemplateData struct {
 	Data        any
 }
 
+// Option configures an Engine.
+type Option func(*engineOptions)
+
+type engineOptions struct {
+	pathAllowed func(string) bool
+}
+
+// WithPathAllowed sets the predicate behind the pathAllowed template function,
+// which templates use to leave out links to routes the active release profile
+// answers with 404. Without it every path is allowed.
+func WithPathAllowed(allowed func(path string) bool) Option {
+	return func(o *engineOptions) { o.pathAllowed = allowed }
+}
+
 // NewEngine parses templates at build-time.
-func NewEngine() (*Engine, error) {
+func NewEngine(opts ...Option) (*Engine, error) {
+	var options engineOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
 	printer := message.NewPrinter(language.Indonesian)
 	funcMap := template.FuncMap{
 		"seq": func(start, end int) []int {
@@ -274,6 +292,9 @@ func NewEngine() (*Engine, error) {
 				return def
 			}
 			return val
+		},
+		"pathAllowed": func(path string) bool {
+			return options.pathAllowed == nil || options.pathAllowed(path)
 		},
 		"isActive": func(currentPath, href string) bool {
 			if currentPath == href {

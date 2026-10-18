@@ -167,6 +167,18 @@ func (p ReleaseProfile) AllowedPathPrefixes() []string {
 	return result
 }
 
+// BlockedPathPrefixes returns the prefixes the profile refuses even though
+// they sit under an admitted prefix. Only v0.10-core has any; it is nil for
+// every other profile. The shell hides links to these paths.
+func (p ReleaseProfile) BlockedPathPrefixes() []string {
+	if p != ReleaseProfileV010Core {
+		return nil
+	}
+	result := append([]string(nil), coreOnlyBlockedPrefixes...)
+	sort.Strings(result)
+	return result
+}
+
 // AllowedExactPaths returns exact paths admitted by a bounded profile.
 func (p ReleaseProfile) AllowedExactPaths() []string {
 	if p == ReleaseProfileFull {

@@ -244,7 +244,12 @@ func main() {
 	sessionManager := shared.NewSessionManager(redisClient, "odyssey_session", cfg.SessionSecret, cfg.SessionTTL, cfg.IsProduction())
 	csrfManager := shared.NewCSRFManager(cfg.CSRFSecret)
 
-	templates, err := view.NewEngine()
+	releaseProfile, err := app.ParseReleaseProfile(cfg.ReleaseProfile)
+	if err != nil {
+		logger.Error("parse release profile", slog.Any("error", err))
+		os.Exit(1)
+	}
+	templates, err := view.NewEngine(view.WithPathAllowed(releaseProfile.AllowsPath))
 	if err != nil {
 		logger.Error("parse templates", slog.Any("error", err))
 		os.Exit(1)

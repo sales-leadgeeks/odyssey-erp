@@ -116,6 +116,9 @@ function applyReleaseProfileVisibility(workspace) {
     const allowedExactPaths = Array.isArray(workspace?.allowedExactPaths)
         ? workspace.allowedExactPaths.filter((path) => typeof path === 'string' && path.startsWith('/'))
         : [];
+    const blockedPathPrefixes = Array.isArray(workspace?.blockedPathPrefixes)
+        ? workspace.blockedPathPrefixes.filter((path) => typeof path === 'string' && path.startsWith('/'))
+        : [];
     if (allowedPathPrefixes.length === 0 && allowedExactPaths.length === 0) return;
 
     const isAllowed = (href) => {
@@ -125,6 +128,7 @@ function applyReleaseProfileVisibility(workspace) {
         } catch (_) {
             return true;
         }
+        if (blockedPathPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) return false;
         if (allowedExactPaths.includes(pathname)) return true;
         if (allowedPathPrefixes.includes('/')) return true;
         return allowedPathPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));

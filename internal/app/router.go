@@ -150,6 +150,21 @@ type RouterParams struct {
 	FreightService         freight.Service
 }
 
+// releaseProfileWorkspaceFields returns the release profile members of the
+// /api/me response. blockedPathPrefixes is present only when the profile has
+// any, so the shell can hide links the profile boundary answers with 404.
+func releaseProfileWorkspaceFields(name string, profile ReleaseProfile) map[string]any {
+	fields := map[string]any{
+		"releaseProfile":      name,
+		"allowedPathPrefixes": profile.AllowedPathPrefixes(),
+		"allowedExactPaths":   profile.AllowedExactPaths(),
+	}
+	if blocked := profile.BlockedPathPrefixes(); len(blocked) > 0 {
+		fields["blockedPathPrefixes"] = blocked
+	}
+	return fields
+}
+
 type workspaceUser struct {
 	ID            int64     `json:"id"`
 	Email         string    `json:"email"`
@@ -918,14 +933,11 @@ func NewRouter(params RouterParams) http.Handler {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"user":                user,
-			"companies":           companies,
-			"activeCompanyID":     activeCompanyID,
-			"releaseProfile":      releaseProfile,
-			"allowedPathPrefixes": profile.AllowedPathPrefixes(),
-			"allowedExactPaths":   profile.AllowedExactPaths(),
-		})
+		payload := releaseProfileWorkspaceFields(releaseProfile, profile)
+		payload["user"] = user
+		payload["companies"] = companies
+		payload["activeCompanyID"] = activeCompanyID
+		_ = json.NewEncoder(w).Encode(payload)
 	})
 	// Company-scoped route groups refuse a signed-in user without an active
 	// company (requireActiveCompany). "/", "/auth/*", "/api/me",

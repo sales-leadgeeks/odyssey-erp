@@ -1,8 +1,10 @@
 package app
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 )
 
@@ -124,5 +126,66 @@ func TestReleaseProfileMiddlewareReturnsNotFoundForPreviewRoute(t *testing.T) {
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/cmms/iot/readings", nil))
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("preview route status = %d, want %d", recorder.Code, http.StatusNotFound)
+	}
+}
+
+func TestBlockedPathPrefixesOnlyForCore(t *testing.T) {
+	want := []string{
+		"/finance/ap/exceptions",
+		"/permissions/access-reviews",
+		"/permissions/scoped-assignments",
+	}
+	if got := ReleaseProfileV010Core.BlockedPathPrefixes(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("v0.10-core BlockedPathPrefixes() = %v, want %v", got, want)
+	}
+	for _, blocked := range want {
+		if ReleaseProfileV010Core.AllowsPath(blocked) {
+			t.Errorf("v0.10-core allows blocked prefix %q", blocked)
+		}
+		if !ReleaseProfileV011Finance.AllowsPath(blocked) {
+			t.Errorf("v0.11-finance must serve %q", blocked)
+		}
+	}
+	for _, profile := range []ReleaseProfile{ReleaseProfileV011Finance, ReleaseProfileFull} {
+		if got := profile.BlockedPathPrefixes(); len(got) != 0 {
+			t.Errorf("%s BlockedPathPrefixes() = %v, want none", profile, got)
+		}
+	}
+	// The returned slice is a copy.
+	ReleaseProfileV010Core.BlockedPathPrefixes()[0] = "/mutated"
+	if got := ReleaseProfileV010Core.BlockedPathPrefixes()[0]; got != want[0] {
+		t.Fatalf("BlockedPathPrefixes() aliases package state: first = %q", got)
+	}
+}
+
+func TestWorkspaceFieldsExposeBlockedPrefixesForCoreOnly(t *testing.T) {
+	encode := func(name string, profile ReleaseProfile) map[string]any {
+		raw, err := json.Marshal(releaseProfileWorkspaceFields(name, profile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		return decoded
+	}
+
+	core := encode("v0.10-core", ReleaseProfileV010Core)
+	blocked, ok := core["blockedPathPrefixes"].([]any)
+	if !ok || len(blocked) != 3 || blocked[0] != "/finance/ap/exceptions" {
+		t.Fatalf("v0.10-core blockedPathPrefixes = %v", core["blockedPathPrefixes"])
+	}
+	if core["releaseProfile"] != "v0.10-core" {
+		t.Fatalf("releaseProfile = %v", core["releaseProfile"])
+	}
+
+	for name, profile := range map[string]ReleaseProfile{
+		"v0.11-finance": ReleaseProfileV011Finance,
+		"full":          ReleaseProfileFull,
+	} {
+		if _, present := encode(name, profile)["blockedPathPrefixes"]; present {
+			t.Errorf("%s must not expose blockedPathPrefixes", name)
+		}
 	}
 }
