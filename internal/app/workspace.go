@@ -129,3 +129,40 @@ func workspaceCompanyPermitted(ctx context.Context, db sqlc.DBTX, userID, compan
 	}
 	return false, nil
 }
+
+// workspaceBranchPermittedSQL decides whether a branch may be selected inside
+// a company the session already works in. $4 is true for a global-role user,
+// who may use every branch of every company, like company selection; everyone
+// else needs an active company-wide assignment or one for that branch. The
+// legacy user_roles table grants no company or branch access.
+const workspaceBranchPermittedSQL = `
+SELECT EXISTS (
+    SELECT 1
+    FROM branches b
+    WHERE b.id = $1 AND b.company_id = $2
+      AND (
+        $4::boolean
+        OR EXISTS (
+            SELECT 1 FROM rbac_user_role_assignments ura
+            WHERE ura.user_id = $3 AND ura.company_id = $2
+              AND (ura.branch_id IS NULL OR ura.branch_id = b.id)
+              AND ura.valid_from <= NOW()
+              AND (ura.valid_to IS NULL OR ura.valid_to > NOW())
+        )
+      )
+)`
+
+// workspaceBranchPermitted reports whether userID may switch to branchID of
+// companyID. It follows the same assignment-based rule as company selection:
+// a user with no active assignment (and no global role) gets no branch.
+func workspaceBranchPermitted(ctx context.Context, db sqlc.DBTX, userID, companyID, branchID int64, globalRoles []string) (bool, error) {
+	global, err := userHoldsGlobalRole(ctx, sqlc.New(db), userID, normalizeGlobalRoles(globalRoles))
+	if err != nil {
+		return false, err
+	}
+	var allowed bool
+	if err := db.QueryRow(ctx, workspaceBranchPermittedSQL, branchID, companyID, userID, global).Scan(&allowed); err != nil {
+		return false, fmt.Errorf("check branch assignment: %w", err)
+	}
+	return allowed, nil
+}

@@ -701,28 +701,10 @@ func NewRouter(params RouterParams) http.Handler {
 			redirectBackToWorkspace(w, r)
 			return
 		}
-		var allowed bool
-		err := params.Pool.QueryRow(r.Context(), `
-			SELECT EXISTS (
-				SELECT 1
-				FROM branches b
-				WHERE b.id = $1 AND b.company_id = $2
-				  AND (
-					EXISTS (
-						SELECT 1 FROM rbac_user_role_assignments ura
-						JOIN role_permissions rp ON rp.role_id = ura.role_id
-						WHERE ura.user_id = $3 AND ura.company_id = $2
-						  AND (ura.branch_id IS NULL OR ura.branch_id = b.id)
-						  AND ura.valid_from <= NOW()
-						  AND (ura.valid_to IS NULL OR ura.valid_to > NOW())
-					)
-					OR EXISTS (
-						SELECT 1 FROM user_roles ur
-						JOIN role_permissions rp ON rp.role_id = ur.role_id
-						WHERE ur.user_id = $3
-					)
-				  )
-			)`, branchID, companyID, userID).Scan(&allowed)
+		allowed, err := workspaceBranchPermitted(r.Context(), params.Pool, userID, companyID, branchID, globalRoles)
+		if err != nil && params.Logger != nil {
+			params.Logger.Error("check selected branch", slog.Int64("user_id", userID), slog.Any("error", err))
+		}
 		if err != nil || !allowed {
 			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Cabang tidak ditemukan"})
 			redirectBackToWorkspace(w, r)

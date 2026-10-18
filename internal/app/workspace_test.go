@@ -200,3 +200,60 @@ func TestActiveCompanyScopeLookupErrorFailsClosed(t *testing.T) {
 	require.Equal(t, "3", sess.Get("company_id"), "a lookup error must not change the session company")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+const sqlBranchPermitted = `FROM branches b`
+
+func TestWorkspaceBranchPermittedUsesAssignmentsOnly(t *testing.T) {
+	// The legacy user_roles table must never grant a branch: a user with
+	// permissions but no assignment gets no company, and so no branch.
+	require.NotContains(t, workspaceBranchPermittedSQL, "user_roles")
+	require.NotContains(t, workspaceBranchPermittedSQL, "role_permissions")
+
+	mock := newWorkspaceMock(t)
+	mock.ExpectQuery(sqlBranchPermitted).
+		WithArgs(int64(5), int64(3), int64(7), false).
+		WillReturnRows(pgxmock.NewRows([]string{"exists"}).AddRow(false))
+
+	ok, err := workspaceBranchPermitted(context.Background(), mock, 7, 3, 5, nil)
+	require.NoError(t, err)
+	require.False(t, ok, "no active assignment means no branch")
+	require.NoError(t, mock.ExpectationsWereMet(), "no global-role lookup when RBAC_GLOBAL_ROLES is empty")
+}
+
+func TestWorkspaceBranchPermittedAllowsAssignedBranch(t *testing.T) {
+	mock := newWorkspaceMock(t)
+	mock.ExpectQuery(sqlBranchPermitted).
+		WithArgs(int64(5), int64(3), int64(7), false).
+		WillReturnRows(pgxmock.NewRows([]string{"exists"}).AddRow(true))
+
+	ok, err := workspaceBranchPermitted(context.Background(), mock, 7, 3, 5, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestWorkspaceBranchPermittedGlobalRoleSkipsAssignmentRequirement(t *testing.T) {
+	mock := newWorkspaceMock(t)
+	mock.ExpectQuery(sqlUserGlobalRoleNames).
+		WithArgs(int64(7)).
+		WillReturnRows(pgxmock.NewRows([]string{"name"}).AddRow("Group Operator"))
+	mock.ExpectQuery(sqlBranchPermitted).
+		WithArgs(int64(5), int64(3), int64(7), true).
+		WillReturnRows(pgxmock.NewRows([]string{"exists"}).AddRow(true))
+
+	ok, err := workspaceBranchPermitted(context.Background(), mock, 7, 3, 5, []string{" group operator "})
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestWorkspaceBranchPermittedLookupErrorFailsClosed(t *testing.T) {
+	mock := newWorkspaceMock(t)
+	mock.ExpectQuery(sqlBranchPermitted).
+		WithArgs(int64(5), int64(3), int64(7), false).
+		WillReturnError(errors.New("connection reset"))
+
+	ok, err := workspaceBranchPermitted(context.Background(), mock, 7, 3, 5, nil)
+	require.Error(t, err)
+	require.False(t, ok)
+}
