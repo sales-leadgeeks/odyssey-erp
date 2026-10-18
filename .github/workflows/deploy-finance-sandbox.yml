@@ -183,6 +183,7 @@ jobs:
           APP_ENV: finance-sandbox
           APP_MASTER_KEY: finance-sandbox-route-manifest-key
           CSRF_SECRET: finance-sandbox-route-manifest-csrf
+          DOCUMENT_STORAGE_DIR: ${{ runner.temp }}/odyssey-storage
           GOTENBERG_URL: http://127.0.0.1:0
           ODYSSEY_DUMP_ROUTES: "1"
           ODYSSEY_TEST_MODE: "0"
@@ -193,6 +194,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Document storage is required for the finance sandbox, so the
+          # binary refuses to start (and dump routes) without a writable dir.
+          mkdir -p "$DOCUMENT_STORAGE_DIR"
           ./dist/odyssey > routes.json
           jq -e 'type == "array" and length > 0' routes.json >/dev/null
           jq --arg profile "$RELEASE_PROFILE" --arg commit "$CANDIDATE_SHA" \
@@ -478,6 +482,32 @@ jobs:
           }
           [[ "${CONNECTORS_DEVELOPMENT_MODE:-false}" == false ]] || {
             echo 'finance sandbox must keep CONNECTORS_DEVELOPMENT_MODE=false' >&2
+            exit 1
+          }
+
+          # Document blobs live in one directory shared by the web process
+          # and the worker, outside the immutable releases. The operator
+          # creates it as root (docs/FINANCE_SANDBOX_DEPLOYMENT.md); this
+          # script only verifies it before migrating or restarting anything.
+          # The systemd units run as odyssey, so it must be odyssey:odyssey 750.
+          document_storage_dir="${DOCUMENT_STORAGE_DIR:-}"
+          [[ "$document_storage_dir" == /* ]] || {
+            echo 'finance sandbox must set DOCUMENT_STORAGE_DIR to an absolute path in /opt/odyssey-finance-sandbox/.env' >&2
+            exit 1
+          }
+          case "${document_storage_dir%/}/" in
+            /opt/odyssey-finance-sandbox/releases/*|/opt/odyssey-finance-sandbox/current/*)
+              echo "DOCUMENT_STORAGE_DIR=$document_storage_dir must be outside the release directories" >&2
+              exit 1
+              ;;
+          esac
+          test -d "$document_storage_dir" || {
+            echo "DOCUMENT_STORAGE_DIR=$document_storage_dir does not exist; create it as root before deploying" >&2
+            exit 1
+          }
+          document_storage_identity=$(stat -c '%U:%G %a' "$document_storage_dir")
+          [[ "$document_storage_identity" == 'odyssey:odyssey 750' ]] || {
+            echo "DOCUMENT_STORAGE_DIR=$document_storage_dir is $document_storage_identity, want odyssey:odyssey 750" >&2
             exit 1
           }
 

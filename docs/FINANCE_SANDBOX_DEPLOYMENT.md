@@ -63,6 +63,19 @@ Use a dedicated application root and database/Redis namespace:
     └── web/
 ```
 
+Document storage is required in the sandbox, which runs from immutable release
+directories: the web process and the worker both refuse to start without a
+writable `DOCUMENT_STORAGE_DIR`. Create the directory once as root, outside the
+releases, owned by the user the systemd units run as:
+
+```bash
+install -d -m 0750 -o odyssey -g odyssey /var/lib/odyssey-finance-sandbox/storage
+```
+
+The deployment preflight fails before migrating or restarting anything unless
+`DOCUMENT_STORAGE_DIR` in `.env` is an absolute path outside the release
+directories and the directory exists as `odyssey:odyssey 750`.
+
 Create `/opt/odyssey-finance-sandbox/.env` outside release directories. Keep
 the database, Redis, board-pack storage, session secrets, and provider vault
 references exclusive to this sandbox:
