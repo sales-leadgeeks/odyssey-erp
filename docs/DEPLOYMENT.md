@@ -7,17 +7,30 @@
 
 For the bounded v0.10.0 release, use the [v0.10-core staging certification
 record](releases/v0.10-core-staging-certification.md) before promotion. The
-current candidate is the immutable annotated tag `v0.10.0-rc.10` (commit
-`0745957`, recorded when the tag was cut); its lineage is the
-superseded rc.9 tag `07d2ba2` plus the rc.10 approval finalization fix, with no
-migration above `000124`. An environment that ran any build from
+current candidate is `v0.10.0-rc.11` (annotated tag and commit `<short-sha>`,
+recorded when the tag is cut); its lineage is the
+superseded rc.10 tag `0745957` plus the rc.11 fix commits (document versions,
+signatures, document and CMMS journey routes, AR/AP posting and audit, workspace company scoping,
+shared document storage, reproducible bundle, delivery actor, stock-movement
+audit, staging seeder and the schema checksum gate), with no migration above
+`000124`. An environment that ran any build from
 rc.1 through rc.9 must run the read-only **Find** queries in the
 [approval finalization remediation runbook](releases/v0.10-approval-finalization-remediation.md)
-after deploying rc.10; the fix stops new damage but does not repair rows that
-are already wrong.
+after deploying the candidate; the fix stops new damage but does not repair rows that
+are already wrong. Before upgrading an environment that ran an earlier
+candidate, follow the [tenancy scope rollout runbook](releases/v0.10-tenancy-scope-rollout.md):
+from rc.11 workspace companies come from active role assignments, and users
+without one lose access until they are backfilled.
 Production promotion requires the explicit
 `RELEASE_PROFILE=v0.10-core` contract unless a separately approved `full`
 profile has certified every matrix row.
+
+The v0.10-core release bundle is built by `.github/workflows/deploy-native.yml`
+(see the [staging deployment guide](STAGING_DEPLOYMENT.md)). The bundle is
+reproducible for a given commit and toolchain; its SPDX SBOM is a sibling file,
+`odyssey-v010-core-<sha>.sbom.spdx.json`, attested alongside the bundle with its
+own digest rather than packed inside it. Record both digests when promoting a
+release.
 
 ---
 
@@ -95,6 +108,29 @@ APP_MASTER_KEY=replace-with-a-long-random-secret
 # Connector safety
 CONNECTORS_DEVELOPMENT_MODE=false
 GOTENBERG_URL=http://gotenberg:3000
+
+# CMMS: users.id of the system user that the worker's hourly PM scan records
+# as requester/actor of generated work orders. Required for the worker;
+# 0 (the default) disables the scan with a logged warning.
+CMMS_SYSTEM_USER_ID=replace-with-the-system-user-id
+
+# Workspace tenancy: comma-separated role names (case-insensitive, matched
+# against user_roles) whose holders see every company. Everyone else sees only
+# the companies of their active rbac_user_role_assignments rows. Default empty;
+# set only for deliberately cross-company roles. See
+# docs/releases/v0.10-tenancy-scope-rollout.md before upgrading.
+RBAC_GLOBAL_ROLES=
+
+# Document storage: one directory shared by the web process and the worker
+# for document blobs, outside the release directories, owned by the service
+# user (mode 0750). Only the local driver is supported for documents. Empty
+# means /var/lib/odyssey/storage in staging and production and the relative
+# data/storage elsewhere. In staging and production both binaries exit at
+# start when the directory cannot be created or written. Blobs written by
+# releases up to v0.10.0-rc.10 under the release's ./data/storage must be
+# copied here before the first restart. Board packs keep BOARD_PACK_STORAGE.
+DOCUMENT_STORAGE_DRIVER=local
+DOCUMENT_STORAGE_DIR=/var/lib/odyssey/storage
 
 # TLS/HTTPS
 TLS_ENABLED=true

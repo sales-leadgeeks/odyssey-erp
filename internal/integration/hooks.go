@@ -51,6 +51,19 @@ type Hooks struct {
 	connectorsSvc  ConnectorsService
 }
 
+// ErrLedgerNotConfigured is returned by a posting hook whose ledger, period
+// repository or account mapping repository is missing. Such a hook must not
+// report success: the document would be posted with no journal.
+var ErrLedgerNotConfigured = errors.New("integration: ledger, period repository and account mapping repository are required to post a journal")
+
+// ledgerReady reports whether the hooks can post a journal.
+func (h *Hooks) ledgerReady() error {
+	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
+		return ErrLedgerNotConfigured
+	}
+	return nil
+}
+
 // NewHooks constructs integration hooks.
 func NewHooks(ledger Ledger, periodRepo PeriodRepository, mappingRepo AccountMappingRepository) *Hooks {
 	return &Hooks{ledger: ledger, periodRepo: periodRepo, mappingRepo: mappingRepo}
@@ -219,8 +232,8 @@ func (h *Hooks) HandlePOSRefunded(ctx context.Context, evt pos.SalePostedEvent) 
 
 // HandleAPInvoicePosted posts the accounting entry for an AP invoice.
 func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, evt procurement.APInvoicePostedEvent) error {
-	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
-		return nil
+	if err := h.ledgerReady(); err != nil {
+		return err
 	}
 	if evt.PostedAt.IsZero() {
 		return errors.New("integration: AP invoice post date required")
@@ -257,6 +270,7 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, evt procurement.APInv
 		SourceModule: "PROCUREMENT.AP_INVOICE",
 		SourceID:     sourceID,
 		Memo:         fmt.Sprintf("AP Invoice %s", evt.Number),
+		PostedBy:     evt.PostedBy,
 		Lines: []journals.PostingLineInput{
 			{AccountID: debitAccount, Debit: amount},
 			{AccountID: apAccount, Credit: amount},
@@ -266,8 +280,8 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, evt procurement.APInv
 }
 
 func (h *Hooks) HandleAPInvoicePostedTx(ctx context.Context, tx pgx.Tx, evt procurement.APInvoicePostedEvent) error {
-	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
-		return nil
+	if err := h.ledgerReady(); err != nil {
+		return err
 	}
 	if evt.PostedAt.IsZero() {
 		return errors.New("integration: AP invoice post date required")
@@ -295,7 +309,7 @@ func (h *Hooks) HandleAPInvoicePostedTx(ctx context.Context, tx pgx.Tx, evt proc
 	if evt.BaseAmount > 0 {
 		amount = round2(evt.BaseAmount)
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.AP_INVOICE", SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("APINV:%d", evt.ID))), Memo: fmt.Sprintf("AP Invoice %s", evt.Number), Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: ap, Credit: amount}}})
+	return h.postTx(ctx, tx, journals.PostingInput{PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.AP_INVOICE", SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("APINV:%d", evt.ID))), Memo: fmt.Sprintf("AP Invoice %s", evt.Number), PostedBy: evt.PostedBy, Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: ap, Credit: amount}}})
 }
 
 // HandleAPPaymentPosted posts the accounting entry for an AP payment.

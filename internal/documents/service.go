@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -234,6 +235,14 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 	if err != nil {
 		return DocumentVersion{}, err
 	}
+	if doc.CompanyID != req.CompanyID {
+		return DocumentVersion{}, ErrDocumentNotFound
+	}
+	// document_versions.classification_id is NOT NULL; a version inherits the
+	// document's classification unless the caller chose one.
+	if req.ClassificationID == 0 {
+		req.ClassificationID = doc.ClassificationID
+	}
 
 	// Check optimistic lock - ensure no concurrent version creation
 	latestVersion, err := s.repo.GetLatestVersion(ctx, req.DocumentID)
@@ -306,12 +315,33 @@ func (s *Service) UploadAndCreateVersion(ctx context.Context, file io.Reader, si
 		CreatedBy:           req.ActorID,
 	})
 	if err != nil {
+		s.discardBlob(ctx, req.CompanyID, 0, key)
 		return DocumentVersion{}, fmt.Errorf("insert blob: %w", err)
 	}
 
-	// 4. Create the document version
+	// 4. Create the document version. If it is refused, undo the blob so no
+	// orphan row or object remains.
 	req.BlobID = &blobID
-	return s.CreateVersion(ctx, req)
+	version, err := s.CreateVersion(ctx, req)
+	if err != nil {
+		s.discardBlob(ctx, req.CompanyID, blobID, key)
+		return DocumentVersion{}, err
+	}
+	return version, nil
+}
+
+// discardBlob removes a blob row and its stored object on a best-effort
+// basis; failures are logged because the caller already has an error to
+// report.
+func (s *Service) discardBlob(ctx context.Context, companyID, blobID int64, key string) {
+	if blobID > 0 {
+		if err := s.repo.DeleteBlob(ctx, blobID, companyID); err != nil {
+			slog.WarnContext(ctx, "documents: discard blob row", slog.Int64("blob_id", blobID), slog.Any("error", err))
+		}
+	}
+	if err := s.storage.Delete(ctx, key); err != nil {
+		slog.WarnContext(ctx, "documents: discard blob object", slog.String("storage_key", key), slog.Any("error", err))
+	}
 }
 
 // GetVersion loads a single document version.
@@ -332,8 +362,11 @@ func (s *Service) SetVersionStatus(ctx context.Context, versionID int64, status 
 	return s.repo.SetVersionStatus(ctx, versionID, status, actorID)
 }
 
-// DownloadVersion streams a document version's file content.
-func (s *Service) DownloadVersion(ctx context.Context, versionID int64, actorID int64) (io.ReadCloser, string, string, error) {
+// DownloadVersion opens a document version's file content. The DOWNLOAD
+// access event is mandatory: if it cannot be recorded the reader is closed
+// and the error returned, so no content leaves without an audit row.
+// ipAddress may be a bare IP or host:port; userAgent is stored as given.
+func (s *Service) DownloadVersion(ctx context.Context, versionID, actorID int64, ipAddress, userAgent string) (io.ReadCloser, string, string, error) {
 	version, err := s.repo.GetDocumentVersion(ctx, versionID)
 	if err != nil {
 		return nil, "", "", err
@@ -348,26 +381,57 @@ func (s *Service) DownloadVersion(ctx context.Context, versionID int64, actorID 
 		return nil, "", "", err
 	}
 
-	// Record access event
-	_ = s.repo.RecordAccessEvent(ctx, DocumentAccessEvent{
-		CompanyID:         blob.CompanyID,
-		DocumentVersionID: versionID,
-		ActorID:           actorID,
-		Action:            "DOWNLOAD",
-		IPAddress:         "", // TODO: extract from context
-		UserAgent:         "", // TODO: extract from context
-	})
-
 	reader, err := s.storage.Get(ctx, blob.StorageKey)
 	if err != nil {
 		return nil, "", "", err
 	}
 
+	if err := s.repo.RecordAccessEvent(ctx, DocumentAccessEvent{
+		CompanyID:         blob.CompanyID,
+		DocumentVersionID: versionID,
+		ActorID:           actorID,
+		Action:            "DOWNLOAD",
+		IPAddress:         ipAddress,
+		UserAgent:         userAgent,
+	}); err != nil {
+		_ = reader.Close()
+		return nil, "", "", fmt.Errorf("documents: record download: %w", err)
+	}
+
 	return reader, blob.StorageKey, blob.DeclaredContentType, nil
 }
 
-// AddACL adds an access control entry.
+// AddACL adds an access control entry for a document of the request's
+// company. Principal type is USER or ROLE, effect ALLOW (default) or DENY;
+// the permission is trimmed and upper-cased and otherwise stored as sent.
 func (s *Service) AddACL(ctx context.Context, req CreateACLRequest) (DocumentACL, error) {
+	req.PrincipalType = strings.ToUpper(strings.TrimSpace(req.PrincipalType))
+	req.Permission = strings.ToUpper(strings.TrimSpace(req.Permission))
+	req.Effect = strings.ToUpper(strings.TrimSpace(req.Effect))
+	if req.Effect == "" {
+		req.Effect = "ALLOW"
+	}
+	switch {
+	case req.CompanyID <= 0 || req.GrantedBy <= 0:
+		return DocumentACL{}, ErrInvalidACL
+	case req.DocumentID == nil || *req.DocumentID <= 0:
+		return DocumentACL{}, ErrInvalidACL
+	case req.PrincipalType != "USER" && req.PrincipalType != "ROLE":
+		return DocumentACL{}, ErrInvalidACL
+	case req.PrincipalID == nil || *req.PrincipalID <= 0:
+		return DocumentACL{}, ErrInvalidACL
+	case req.Permission == "":
+		return DocumentACL{}, ErrInvalidACL
+	case req.Effect != "ALLOW" && req.Effect != "DENY":
+		return DocumentACL{}, ErrInvalidACL
+	}
+	doc, err := s.repo.GetDocument(ctx, *req.DocumentID)
+	if err != nil {
+		return DocumentACL{}, err
+	}
+	if doc.CompanyID != req.CompanyID {
+		return DocumentACL{}, ErrDocumentNotFound
+	}
 	return s.repo.InsertACL(ctx, req)
 }
 
@@ -460,73 +524,157 @@ func (s *Service) ListLinks(ctx context.Context, documentVersionID int64) ([]Doc
 	return s.repo.ListLinks(ctx, documentVersionID)
 }
 
-// SubmitForReview submits a document version for review workflow.
-func (s *Service) SubmitForReview(ctx context.Context, versionID int64, actorID int64) (DocumentVersion, error) {
-	version, err := s.repo.GetDocumentVersion(ctx, versionID)
-	if err != nil {
-		return DocumentVersion{}, err
-	}
+// DefaultReviewStepName names the single review step a submission creates.
+const DefaultReviewStepName = "Review"
 
-	if version.Status != StatusDraft {
-		return DocumentVersion{}, fmt.Errorf("documents: only draft versions can be submitted for review")
+// SubmitForReview moves a DRAFT version of the company to UNDER_REVIEW and
+// creates its one default PENDING review step (no assigned reviewer), in one
+// transaction.
+func (s *Service) SubmitForReview(ctx context.Context, companyID, versionID, actorID int64) (DocumentVersion, error) {
+	if companyID <= 0 || versionID <= 0 || actorID <= 0 {
+		return DocumentVersion{}, errors.New("documents: company, version and actor are required")
 	}
-
-	// Create review steps based on document's classification/category workflow
-	steps, err := s.repo.GetReviewStepsForDocument(ctx, version.DocumentID)
-	if err != nil {
-		return DocumentVersion{}, err
-	}
-
-	for _, step := range steps {
-		if err := s.repo.InsertReviewStep(ctx, DocumentReviewStep{
+	err := s.repo.InTx(ctx, func(tx *Repository) error {
+		status, err := tx.LockVersionStatus(ctx, versionID)
+		if err != nil {
+			return err
+		}
+		version, err := tx.GetDocumentVersion(ctx, versionID)
+		if err != nil {
+			return err
+		}
+		if version.CompanyID != companyID {
+			return ErrDocumentVersionNotFound
+		}
+		if status != StatusDraft {
+			return ErrReviewNotOpen
+		}
+		if err := tx.InsertReviewStep(ctx, DocumentReviewStep{
+			CompanyID:         version.CompanyID,
 			DocumentVersionID: versionID,
-			StepOrder:         step.StepOrder,
-			ReviewerRoleID:    step.ReviewerRoleID,
-			ReviewerUserID:    step.ReviewerUserID,
-			RequiredApprovals: step.RequiredApprovals,
+			StepOrder:         1,
+			Name:              DefaultReviewStepName,
+			RequiredApprovals: 1,
 			Status:            "PENDING",
 		}); err != nil {
-			return DocumentVersion{}, err
+			return err
 		}
+		_, err = tx.SetVersionStatus(ctx, versionID, StatusUnderReview, actorID)
+		return err
+	})
+	if err != nil {
+		return DocumentVersion{}, err
 	}
-
-	return s.SetVersionStatus(ctx, versionID, StatusUnderReview, actorID)
+	return s.repo.GetDocumentVersion(ctx, versionID)
 }
 
-// RecordReviewDecision records a review decision.
+// RecordReviewDecision records one reviewer's APPROVED or REJECTED decision
+// on a PENDING step of an UNDER_REVIEW version of the company, then moves
+// the version to APPROVED when every step is approved or to REJECTED on a
+// rejection, in one transaction.
 func (s *Service) RecordReviewDecision(ctx context.Context, req ReviewDecisionRequest) (DocumentReviewDecision, error) {
-	decision, err := s.repo.InsertReviewDecision(ctx, req)
+	req.Decision = strings.ToUpper(strings.TrimSpace(req.Decision))
+	if req.Decision != "APPROVED" && req.Decision != "REJECTED" {
+		return DocumentReviewDecision{}, ErrInvalidReviewDecision
+	}
+	if req.CompanyID <= 0 || req.DocumentVersionID <= 0 || req.StepID <= 0 || req.ReviewerID <= 0 {
+		return DocumentReviewDecision{}, ErrInvalidReviewDecision
+	}
+	var decision DocumentReviewDecision
+	err := s.repo.InTx(ctx, func(tx *Repository) error {
+		status, err := tx.LockVersionStatus(ctx, req.DocumentVersionID)
+		if err != nil {
+			return err
+		}
+		version, err := tx.GetDocumentVersion(ctx, req.DocumentVersionID)
+		if err != nil {
+			return err
+		}
+		if version.CompanyID != req.CompanyID {
+			return ErrDocumentVersionNotFound
+		}
+		step, err := tx.GetReviewStep(ctx, req.StepID)
+		if err != nil {
+			return err
+		}
+		if step.DocumentVersionID != req.DocumentVersionID || step.CompanyID != req.CompanyID {
+			return ErrInvalidReviewDecision
+		}
+		if step.ReviewerUserID != nil && *step.ReviewerUserID != req.ReviewerID {
+			return ErrInvalidReviewDecision
+		}
+		// Insert before the state check so a repeat by the same reviewer
+		// reports ErrReviewAlreadyDecided (UNIQUE(review_step_id,
+		// reviewer_id)); any refusal below rolls the insert back.
+		decision, err = tx.InsertReviewDecision(ctx, req)
+		if err != nil {
+			return err
+		}
+		if status != StatusUnderReview || step.Status != "PENDING" {
+			return ErrReviewNotOpen
+		}
+		if err := tx.UpdateReviewStepStatus(ctx, req.StepID, req.Decision, req.ReviewerID); err != nil {
+			return err
+		}
+		if req.Decision == "REJECTED" {
+			_, err = tx.SetVersionStatus(ctx, req.DocumentVersionID, StatusRejected, req.ReviewerID)
+			return err
+		}
+		allApproved, err := tx.AreAllReviewStepsApproved(ctx, req.DocumentVersionID)
+		if err != nil {
+			return err
+		}
+		if allApproved {
+			_, err = tx.SetVersionStatus(ctx, req.DocumentVersionID, StatusApproved, req.ReviewerID)
+		}
+		return err
+	})
 	if err != nil {
 		return DocumentReviewDecision{}, err
 	}
-
-	// Update step status
-	if err := s.repo.UpdateReviewStepStatus(ctx, req.StepID, req.Decision, req.ReviewerID); err != nil {
-		return DocumentReviewDecision{}, err
-	}
-
-	// Check if all steps are complete
-	allApproved, err := s.repo.AreAllReviewStepsApproved(ctx, req.DocumentVersionID)
-	if err != nil {
-		return DocumentReviewDecision{}, err
-	}
-
-	if allApproved {
-		_, err = s.SetVersionStatus(ctx, req.DocumentVersionID, StatusApproved, req.ReviewerID)
-	} else if req.Decision == "REJECTED" {
-		_, err = s.SetVersionStatus(ctx, req.DocumentVersionID, StatusRejected, req.ReviewerID)
-	}
-
-	return decision, err
+	return decision, nil
 }
 
 // Signatures
 
-func (s *Service) CreateSignatureChallenge(ctx context.Context, companyID, versionID, signerID int64, expiry time.Duration) (DocumentSignatureChallenge, error) {
-	// Generate challenge expiry
-	exp := time.Now().Add(expiry)
+const (
+	// DefaultSignatureMeaning is the challenge meaning when the request gives
+	// none.
+	DefaultSignatureMeaning = "Approved as effective version"
+	// SignaturePolicyVersion is the signature policy recorded on challenges
+	// and signatures.
+	SignaturePolicyVersion = 1
+	// SignatureAuthMethodSession is the auth_method recorded on signatures:
+	// the signer is authenticated by the session, no password is re-entered.
+	SignatureAuthMethodSession = "session"
+)
 
-	challengeID, err := s.repo.InsertSignatureChallenge(ctx, companyID, versionID, signerID, exp)
+// CreateSignatureChallenge issues a one-time challenge for a version of the
+// company. An empty meaning becomes DefaultSignatureMeaning.
+func (s *Service) CreateSignatureChallenge(ctx context.Context, companyID, versionID, signerID int64, meaning string, expiry time.Duration) (DocumentSignatureChallenge, error) {
+	if companyID <= 0 || versionID <= 0 || signerID <= 0 || expiry <= 0 {
+		return DocumentSignatureChallenge{}, errors.New("documents: company, version, signer and expiry are required")
+	}
+	version, err := s.repo.GetDocumentVersion(ctx, versionID)
+	if err != nil {
+		return DocumentSignatureChallenge{}, err
+	}
+	if version.CompanyID != companyID {
+		return DocumentSignatureChallenge{}, ErrDocumentVersionNotFound
+	}
+	meaning = strings.TrimSpace(meaning)
+	if meaning == "" {
+		meaning = DefaultSignatureMeaning
+	}
+
+	challengeID, err := s.repo.InsertSignatureChallenge(ctx, SignatureChallengeRequest{
+		CompanyID:         companyID,
+		DocumentVersionID: versionID,
+		SignerID:          signerID,
+		Meaning:           meaning,
+		PolicyVersion:     SignaturePolicyVersion,
+		Expiry:            s.now().Add(expiry),
+	})
 	if err != nil {
 		return DocumentSignatureChallenge{}, err
 	}
@@ -534,29 +682,22 @@ func (s *Service) CreateSignatureChallenge(ctx context.Context, companyID, versi
 	return s.repo.GetSignatureChallenge(ctx, challengeID)
 }
 
+// SignDocument signs a version with a challenge issued to the signer. The
+// request's meaning (required) is what the signature records. The challenge
+// is consumed atomically with the signature insert: a used, expired or
+// foreign challenge returns ErrChallengeUnavailable and nothing is written.
 func (s *Service) SignDocument(ctx context.Context, req SignDocumentRequest) (DocumentSignature, error) {
-	challenge, err := s.repo.GetSignatureChallenge(ctx, req.ChallengeID)
-	if err != nil {
-		return DocumentSignature{}, err
+	req.Meaning = strings.TrimSpace(req.Meaning)
+	if req.Meaning == "" {
+		return DocumentSignature{}, ErrSignatureMeaningRequired
 	}
 
-	if challenge.CompanyID != req.CompanyID {
-		return DocumentSignature{}, errors.New("documents: challenge company mismatch")
-	}
-	if challenge.DocumentVersionID != req.DocumentVersionID {
-		return DocumentSignature{}, errors.New("documents: challenge version mismatch")
-	}
-	if challenge.SignerID != req.SignerID {
-		return DocumentSignature{}, errors.New("documents: signer mismatch")
-	}
-	if time.Now().After(challenge.Expiry) {
-		return DocumentSignature{}, errors.New("documents: challenge expired")
-	}
-
-	// Fetch document version to get checksum
 	version, err := s.repo.GetDocumentVersion(ctx, req.DocumentVersionID)
 	if err != nil {
 		return DocumentSignature{}, err
+	}
+	if version.CompanyID != req.CompanyID {
+		return DocumentSignature{}, ErrChallengeUnavailable
 	}
 
 	var recordHash string
@@ -567,23 +708,9 @@ func (s *Service) SignDocument(ctx context.Context, req SignDocumentRequest) (Do
 		}
 	}
 
-	// Create signature
-	sig, err := s.repo.InsertSignature(ctx, req, strconv.Itoa(version.VersionNumber), recordHash, 1, "password")
-	if err != nil {
-		return DocumentSignature{}, err
-	}
-
-	// Record audit access event
-	_ = s.repo.RecordAccessEvent(ctx, DocumentAccessEvent{
-		CompanyID:         req.CompanyID,
-		DocumentVersionID: req.DocumentVersionID,
-		ActorID:           req.SignerID,
-		Action:            "SIGNED",
-		IPAddress:         req.IPAddress,
-		UserAgent:         req.UserAgent,
-	})
-
-	return sig, nil
+	// The signer re-enters no credential: the logged-in session and the
+	// one-time challenge are the only authentication, so record "session".
+	return s.repo.SignWithChallenge(ctx, req, strconv.Itoa(version.VersionNumber), recordHash, SignaturePolicyVersion, SignatureAuthMethodSession)
 }
 
 // ApplyRetention applies retention policies to a document version.

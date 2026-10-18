@@ -51,7 +51,6 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
-	"github.com/odyssey-erp/odyssey-erp/internal/storage"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/internal/variance"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
@@ -308,6 +307,10 @@ func main() {
 	taxService := tax.NewService(tax.NewRepository(pool), nil)
 	crmService := crm.NewService(crm.NewRepository(pool), nil, nil, crm.NewNotificationAdapter(notificationDispatcher))
 	cmmsService := cmms.NewService(cmms.NewRepository(pool))
+	cmmsService.SetAuditLogger(shared.NewAuditLogger(pool))
+	if cfg.CMMSSystemUserID <= 0 {
+		logger.Warn("CMMS_SYSTEM_USER_ID is not set: the hourly CMMS PM schedule scan is disabled")
+	}
 	// Reminders need no employee lookups, so the employees dependency is nil.
 	checklistService := checklists.NewService(pool, shared.NewAuditLogger(pool), nil, notificationDispatcher)
 	fxRepo := fxservice.NewRepository(pool)
@@ -318,13 +321,13 @@ func main() {
 
 	qmsService := qms.NewService(qms.NewRepository(pool))
 
-	docStorage, err := storage.NewStorage(ctx, storage.StorageConfig{
-		Driver:   cfg.BoardPackStorageDriver, // Share storage config for now
-		LocalDir: cfg.BoardPackStorageDir,
-	})
+	docStorage, documentStorageDir, err := openDocumentStorage(ctx, cfg)
 	if err != nil {
-		logger.Error("init documents storage", slog.Any("error", err))
-		os.Exit(1)
+		if app.DocumentStorageRequired(cfg) {
+			logger.Error("init documents storage", slog.String("dir", documentStorageDir), slog.Any("error", err))
+			os.Exit(1)
+		}
+		logger.Warn("init documents storage", slog.String("dir", documentStorageDir), slog.Any("error", err))
 	}
 	documentsService := documents.NewService(documents.NewRepository(pool), docStorage)
 
@@ -394,11 +397,7 @@ func main() {
 	)
 	forecastProcessor := jobs.NewCashForecastProcessor(forecastService, logger)
 
-	apRepo := ap.NewRepository(pool)
-	apService := ap.NewService(apRepo, nil) // Dependencies omitted for simplicity in worker
-	matchingService := ap.NewMatchingService(apRepo)
-	exceptionService := ap.NewExceptionService(apRepo)
-	apOrchestrator := ap.NewOrchestrator(matchingService, exceptionService, apService, apRepo)
+	_, apOrchestrator := newWorkerAPStack(pool, taxService)
 
 	worker, err := jobs.NewWorker(jobs.WorkerConfig{
 		RedisOpts: redisOpts,
@@ -424,7 +423,11 @@ func main() {
 			{Type: jobs.TypeBankFeedsEvent, Handler: bankFeedsProcessor.ProcessEventTask},
 			{Type: jobs.TypeCashForecastRefresh, Handler: forecastProcessor.ProcessRefreshTask},
 			{Type: jobs.TypeCMMSPMGeneratorScan, Handler: jobs.HandleCMMSPMGeneratorScanTask(logger, func(ctx context.Context) error {
-				_, err := cmmsService.GenerateAllPMWorkOrders(ctx)
+				if cfg.CMMSSystemUserID <= 0 {
+					logger.Warn("cmms pm schedule scan disabled: CMMS_SYSTEM_USER_ID is not set")
+					return nil
+				}
+				_, err := cmmsService.GenerateAllPMWorkOrders(ctx, cfg.CMMSSystemUserID)
 				return err
 			})},
 			{Type: jobs.TaskDocumentOCR, Handler: jobs.HandleDocumentOCR(documentsService)},
@@ -483,3 +486,8 @@ func mustLocation(name string) *time.Location {
 	}
 	return location
 }
+
+// openDocumentStorage opens the documents storage. It must stay
+// app.OpenDocumentStorage, the function cmd/odyssey uses too, so both
+// processes share one blob directory.
+var openDocumentStorage = app.OpenDocumentStorage

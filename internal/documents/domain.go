@@ -2,8 +2,11 @@ package documents
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // Status captures the state of a document.
@@ -212,8 +215,22 @@ type DocumentSignatureChallenge struct {
 	CompanyID         int64
 	DocumentVersionID int64
 	SignerID          int64
+	Meaning           string
+	PolicyVersion     int
 	Expiry            time.Time
+	Used              bool
 	CreatedAt         time.Time
+}
+
+// SignatureChallengeRequest defines the payload for issuing a one-time
+// signature challenge.
+type SignatureChallengeRequest struct {
+	CompanyID         int64
+	DocumentVersionID int64
+	SignerID          int64
+	Meaning           string
+	PolicyVersion     int
+	Expiry            time.Time
 }
 
 // DocumentSignature represents an electronic signature on a document.
@@ -487,6 +504,27 @@ var (
 	ErrAccessDenied            = errors.New("documents: access denied")
 	ErrVersionConflict         = errors.New("documents: version conflict (optimistic lock)")
 	ErrNoOpenDisposition       = errors.New("documents: no open disposition request")
+	// ErrReviewStepNotFound reports an unknown review step id.
+	ErrReviewStepNotFound = fmt.Errorf("documents: review step not found: %w", shared.ErrNotFound)
+	// ErrReviewNotOpen reports a review action on a version or step in the
+	// wrong state (not DRAFT to submit, not UNDER_REVIEW/PENDING to decide).
+	ErrReviewNotOpen = fmt.Errorf("documents: review is not open for this version: %w", shared.ErrConflict)
+	// ErrReviewInProgress reports a version that already has review steps.
+	ErrReviewInProgress = fmt.Errorf("documents: version already submitted for review: %w", shared.ErrConflict)
+	// ErrReviewAlreadyDecided reports a second decision by the same reviewer.
+	ErrReviewAlreadyDecided = fmt.Errorf("documents: reviewer already recorded a decision on this step: %w", shared.ErrDuplicate)
+	// ErrInvalidReviewDecision reports a step, decision or reviewer that does
+	// not fit the version under review.
+	ErrInvalidReviewDecision = fmt.Errorf("documents: invalid review decision: %w", shared.ErrInvalidInput)
+	// ErrChallengeUnavailable reports a signature challenge that is unknown,
+	// already used, expired, or issued for another company, version or signer.
+	ErrChallengeUnavailable = fmt.Errorf("documents: signature challenge is not available: %w", shared.ErrConflict)
+	// ErrSignatureMeaningRequired reports a sign request without a meaning.
+	ErrSignatureMeaningRequired = fmt.Errorf("documents: signature meaning required: %w", shared.ErrInvalidInput)
+	// ErrACLExists reports a grant that duplicates an existing entry.
+	ErrACLExists = fmt.Errorf("documents: access entry already exists: %w", shared.ErrDuplicate)
+	// ErrInvalidACL reports an access entry with missing or unknown fields.
+	ErrInvalidACL = fmt.Errorf("documents: invalid access entry: %w", shared.ErrInvalidInput)
 )
 
 // NormaliseStatus uppercases and trims the provided status string.

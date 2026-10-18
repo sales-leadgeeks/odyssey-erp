@@ -3,11 +3,14 @@ package documents
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -385,11 +388,17 @@ func (r *Repository) DeleteDocument(ctx context.Context, id int64, actorID int64
 // Document Versions
 
 func (r *Repository) InsertDocumentVersion(ctx context.Context, req CreateVersionRequest) (DocumentVersion, error) {
+	if req.BlobID == nil || *req.BlobID <= 0 {
+		return DocumentVersion{}, errors.New("documents: version blob required")
+	}
+	if req.ClassificationID <= 0 {
+		return DocumentVersion{}, errors.New("documents: version classification required")
+	}
 	id, err := r.queries.InsertDocumentVersion(ctx, sqlc.InsertDocumentVersionParams{
 		CompanyID:        req.CompanyID,
 		DocumentID:       req.DocumentID,
 		VersionNumber:    int32(req.VersionNumber),
-		BlobID:           req.DocumentID, // placeholder until blob upload wired
+		BlobID:           *req.BlobID,
 		ClassificationID: req.ClassificationID,
 		ChangeSummary:    pgtype.Text{String: req.Description, Valid: req.Description != ""},
 		Status:           string(StatusDraft),
@@ -563,6 +572,12 @@ func (r *Repository) InsertBlob(ctx context.Context, req CreateBlobRequest) (int
 	})
 }
 
+// DeleteBlob removes a blob row of the given company. It is used to undo a
+// blob registration when the version that would reference it is refused.
+func (r *Repository) DeleteBlob(ctx context.Context, id, companyID int64) error {
+	return r.queries.DeleteStorageBlob(ctx, sqlc.DeleteStorageBlobParams{ID: id, CompanyID: companyID})
+}
+
 func (r *Repository) GetBlob(ctx context.Context, id int64) (Blob, error) {
 	row, err := r.queries.GetStorageBlob(ctx, id)
 	if err != nil {
@@ -720,7 +735,11 @@ func (r *Repository) InsertACL(ctx context.Context, req CreateACLRequest) (Docum
 	if effect == "" {
 		effect = "ALLOW"
 	}
-	_, err := r.queries.InsertDocumentACL(ctx, sqlc.InsertDocumentACLParams{
+	var expiresAt pgtype.Timestamptz
+	if req.ExpiresAt != nil {
+		expiresAt = pgtype.Timestamptz{Time: *req.ExpiresAt, Valid: true}
+	}
+	id, err := r.queries.InsertDocumentACL(ctx, sqlc.InsertDocumentACLParams{
 		CompanyID:        req.CompanyID,
 		DocumentID:       documentID,
 		ClassificationID: classificationID,
@@ -729,12 +748,20 @@ func (r *Repository) InsertACL(ctx context.Context, req CreateACLRequest) (Docum
 		Permission:       req.Permission,
 		Effect:           effect,
 		GrantedBy:        req.GrantedBy,
+		ExpiresAt:        expiresAt,
 	})
 	if err != nil {
+		// No row: the NOT EXISTS guard found the same grant. 23505: the
+		// table's own UNIQUE key (classification grants) did.
+		if errors.Is(err, pgx.ErrNoRows) || isUniqueViolation(err) {
+			return DocumentACL{}, ErrACLExists
+		}
 		return DocumentACL{}, err
 	}
 	// Return a constructed domain object (no GET query defined)
 	return DocumentACL{
+		ID:               id,
+		ExpiresAt:        req.ExpiresAt,
 		CompanyID:        req.CompanyID,
 		DocumentID:       req.DocumentID,
 		ClassificationID: req.ClassificationID,
@@ -851,32 +878,45 @@ func (r *Repository) ListLinks(ctx context.Context, documentVersionID int64) ([]
 
 // Review Steps
 
-func (r *Repository) GetReviewStepsForDocument(ctx context.Context, documentID int64) ([]DocumentReviewStep, error) {
-	rows, err := r.queries.GetDocumentReviewStepsForDocument(ctx, documentID)
+// GetReviewStep loads one review step.
+func (r *Repository) GetReviewStep(ctx context.Context, id int64) (DocumentReviewStep, error) {
+	row, err := r.queries.GetDocumentReviewStep(ctx, id)
 	if err != nil {
-		return nil, err
-	}
-	items := make([]DocumentReviewStep, len(rows))
-	for i, row := range rows {
-		var dueAt *time.Time
-		if row.DueAt.Valid {
-			dueAt = &row.DueAt.Time
+		if errors.Is(err, pgx.ErrNoRows) {
+			return DocumentReviewStep{}, ErrReviewStepNotFound
 		}
-		items[i] = DocumentReviewStep{
-			ID:                row.ID,
-			CompanyID:         row.CompanyID,
-			DocumentVersionID: row.DocumentVersionID,
-			StepOrder:         int(row.StepOrder),
-			Name:              row.Name,
-			ReviewerRoleID:    int64Ptr(row.ReviewerRoleID),
-			ReviewerUserID:    int64Ptr(row.ReviewerUserID),
-			RequiredApprovals: int(row.RequiredApprovals),
-			Status:            row.Status,
-			DueAt:             dueAt,
-			CreatedAt:         row.CreatedAt.Time,
-		}
+		return DocumentReviewStep{}, err
 	}
-	return items, nil
+	var dueAt *time.Time
+	if row.DueAt.Valid {
+		dueAt = &row.DueAt.Time
+	}
+	return DocumentReviewStep{
+		ID:                row.ID,
+		CompanyID:         row.CompanyID,
+		DocumentVersionID: row.DocumentVersionID,
+		StepOrder:         int(row.StepOrder),
+		Name:              row.Name,
+		ReviewerRoleID:    int64Ptr(row.ReviewerRoleID),
+		ReviewerUserID:    int64Ptr(row.ReviewerUserID),
+		RequiredApprovals: int(row.RequiredApprovals),
+		Status:            row.Status,
+		DueAt:             dueAt,
+		CreatedAt:         row.CreatedAt.Time,
+	}, nil
+}
+
+// LockVersionStatus locks a version row for the rest of the transaction
+// and returns its current status.
+func (r *Repository) LockVersionStatus(ctx context.Context, versionID int64) (Status, error) {
+	status, err := r.queries.LockDocumentVersionStatus(ctx, versionID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrDocumentVersionNotFound
+		}
+		return "", err
+	}
+	return Status(status), nil
 }
 
 func (r *Repository) InsertReviewStep(ctx context.Context, step DocumentReviewStep) error {
@@ -891,7 +931,7 @@ func (r *Repository) InsertReviewStep(ctx context.Context, step DocumentReviewSt
 	if step.DueAt != nil {
 		dueAt = pgtype.Timestamptz{Time: *step.DueAt, Valid: true}
 	}
-	return r.queries.InsertDocumentReviewStep(ctx, sqlc.InsertDocumentReviewStepParams{
+	err := r.queries.InsertDocumentReviewStep(ctx, sqlc.InsertDocumentReviewStepParams{
 		CompanyID:         step.CompanyID,
 		DocumentVersionID: step.DocumentVersionID,
 		StepOrder:         int32(step.StepOrder),
@@ -902,6 +942,10 @@ func (r *Repository) InsertReviewStep(ctx context.Context, step DocumentReviewSt
 		Status:            step.Status,
 		DueAt:             dueAt,
 	})
+	if isUniqueViolation(err) {
+		return ErrReviewInProgress
+	}
+	return err
 }
 
 func (r *Repository) UpdateReviewStepStatus(ctx context.Context, stepID int64, decision string, decidedBy int64) error {
@@ -926,6 +970,9 @@ func (r *Repository) InsertReviewDecision(ctx context.Context, req ReviewDecisio
 		Comment:      pgtype.Text{String: req.Comments, Valid: req.Comments != ""},
 	})
 	if err != nil {
+		if isUniqueViolation(err) {
+			return DocumentReviewDecision{}, ErrReviewAlreadyDecided
+		}
 		return DocumentReviewDecision{}, err
 	}
 	return DocumentReviewDecision{
@@ -977,8 +1024,11 @@ func (r *Repository) ReleaseLegalHold(ctx context.Context, holdID, releasedBy in
 
 // Access Events
 
+// RecordAccessEvent persists an access audit row. The IP address may be a
+// bare address or host:port; anything that does not parse as an IP is
+// stored as NULL rather than rejecting the event.
 func (r *Repository) RecordAccessEvent(ctx context.Context, event DocumentAccessEvent) error {
-	addr, _ := netip.ParseAddr(event.IPAddress)
+	addr := parseClientAddr(event.IPAddress)
 	return r.queries.InsertDocumentAccessEvent(ctx, sqlc.InsertDocumentAccessEventParams{
 		CompanyID:         event.CompanyID,
 		DocumentVersionID: event.DocumentVersionID,
@@ -990,6 +1040,42 @@ func (r *Repository) RecordAccessEvent(ctx context.Context, event DocumentAccess
 }
 
 // Helpers
+
+// InTx runs fn with a Repository whose queries share one transaction,
+// committing when fn returns nil and rolling back otherwise.
+func (r *Repository) InTx(ctx context.Context, fn func(tx *Repository) error) error {
+	if r.pool == nil {
+		return errors.New("documents: repository has no connection pool")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := fn(&Repository{pool: r.pool, queries: r.queries.WithTx(tx)}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// parseClientAddr returns the IP of "ip" or "ip:port"; the zero Addr (stored
+// as NULL) when neither form parses.
+func parseClientAddr(raw string) netip.Addr {
+	raw = strings.TrimSpace(raw)
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return netip.Addr{}
+	}
+	return addr
+}
 
 var _ = statusPtr
 var _ = stringPtr
@@ -1055,51 +1141,62 @@ func derefInt64(i *int64) int64 {
 
 // Signatures
 
-func (r *Repository) InsertSignatureChallenge(ctx context.Context, companyID, versionID, signerID int64, expiry time.Time) (string, error) {
-	var expiryTs pgtype.Timestamptz
-	expiryTs.Time = expiry
-	expiryTs.Valid = true
-
-	challengeID, err := r.queries.InsertDocumentSignatureChallenge(ctx, sqlc.InsertDocumentSignatureChallengeParams{
-		CompanyID:         companyID,
-		DocumentVersionID: versionID,
-		SignerID:          signerID,
-		Expiry:            expiryTs,
-	})
-	if err != nil {
+// InsertSignatureChallenge issues a one-time challenge. The challenge id is
+// generated here and returned in canonical UUID form.
+func (r *Repository) InsertSignatureChallenge(ctx context.Context, req SignatureChallengeRequest) (string, error) {
+	id := uuid.New()
+	if _, err := r.queries.InsertDocumentSignatureChallenge(ctx, sqlc.InsertDocumentSignatureChallengeParams{
+		CompanyID:         req.CompanyID,
+		ChallengeID:       pgtype.UUID{Bytes: id, Valid: true},
+		DocumentVersionID: req.DocumentVersionID,
+		SignerID:          req.SignerID,
+		Meaning:           req.Meaning,
+		PolicyVersion:     int32(req.PolicyVersion),
+		Expiry:            pgtype.Timestamptz{Time: req.Expiry, Valid: true},
+	}); err != nil {
 		return "", err
 	}
+	return id.String(), nil
+}
 
-	var uuidStr [16]byte = challengeID.Bytes
-	// very hacky uuid to string
-	return string(uuidStr[:]), nil
+// parseChallengeID converts a canonical UUID string to its database form;
+// anything else is an unavailable challenge.
+func parseChallengeID(challengeID string) (pgtype.UUID, error) {
+	id, err := uuid.Parse(strings.TrimSpace(challengeID))
+	if err != nil {
+		return pgtype.UUID{}, ErrChallengeUnavailable
+	}
+	return pgtype.UUID{Bytes: id, Valid: true}, nil
 }
 
 func (r *Repository) GetSignatureChallenge(ctx context.Context, challengeID string) (DocumentSignatureChallenge, error) {
-	// Not implementing uuid parse here, we just pass string
-	// But sqlc uses pgtype.UUID
-	var pgUUID pgtype.UUID
-	if err := pgUUID.Scan(challengeID); err != nil {
-		return DocumentSignatureChallenge{}, err
-	}
-
-	row, err := r.queries.GetDocumentSignatureChallenge(ctx, pgUUID)
+	pgUUID, err := parseChallengeID(challengeID)
 	if err != nil {
 		return DocumentSignatureChallenge{}, err
 	}
+	row, err := r.queries.GetDocumentSignatureChallenge(ctx, pgUUID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return DocumentSignatureChallenge{}, ErrChallengeUnavailable
+		}
+		return DocumentSignatureChallenge{}, err
+	}
 	return DocumentSignatureChallenge{
-		ChallengeID:       challengeID,
+		ChallengeID:       uuid.UUID(row.ChallengeID.Bytes).String(),
 		CompanyID:         row.CompanyID,
 		DocumentVersionID: row.DocumentVersionID,
 		SignerID:          row.SignerID,
+		Meaning:           row.Meaning,
+		PolicyVersion:     int(row.PolicyVersion),
 		Expiry:            row.Expiry.Time,
+		Used:              row.Used,
 		CreatedAt:         row.CreatedAt.Time,
 	}, nil
 }
 
 func (r *Repository) InsertSignature(ctx context.Context, req SignDocumentRequest, recordVersion string, recordHash string, policyVersion int, authMethod string) (DocumentSignature, error) {
-	var pgUUID pgtype.UUID
-	if err := pgUUID.Scan(req.ChallengeID); err != nil {
+	pgUUID, err := parseChallengeID(req.ChallengeID)
+	if err != nil {
 		return DocumentSignature{}, err
 	}
 
@@ -1122,7 +1219,7 @@ func (r *Repository) InsertSignature(ctx context.Context, req SignDocumentReques
 		ID:                row.ID,
 		CompanyID:         row.CompanyID,
 		DocumentVersionID: row.DocumentVersionID,
-		ChallengeID:       req.ChallengeID,
+		ChallengeID:       uuid.UUID(row.ChallengeID.Bytes).String(),
 		SignerID:          row.SignerID,
 		RecordVersion:     row.RecordVersion,
 		RecordHash:        row.RecordHash,
@@ -1131,6 +1228,47 @@ func (r *Repository) InsertSignature(ctx context.Context, req SignDocumentReques
 		AuthMethod:        row.AuthMethod,
 		SignedAt:          row.SignedAt.Time,
 	}, nil
+}
+
+// SignWithChallenge consumes the challenge and records the signature and its
+// SIGNED access event in one transaction. The consume is a conditional
+// UPDATE (unused and unexpired), so of concurrent attempts with one
+// challenge exactly one can sign; a challenge of another company, version or
+// signer is refused without being consumed.
+func (r *Repository) SignWithChallenge(ctx context.Context, req SignDocumentRequest, recordVersion, recordHash string, policyVersion int, authMethod string) (DocumentSignature, error) {
+	pgUUID, err := parseChallengeID(req.ChallengeID)
+	if err != nil {
+		return DocumentSignature{}, err
+	}
+	var sig DocumentSignature
+	err = r.InTx(ctx, func(tx *Repository) error {
+		challenge, err := tx.queries.ConsumeDocumentSignatureChallenge(ctx, pgUUID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrChallengeUnavailable
+			}
+			return err
+		}
+		if challenge.CompanyID != req.CompanyID || challenge.DocumentVersionID != req.DocumentVersionID || challenge.SignerID != req.SignerID {
+			return ErrChallengeUnavailable
+		}
+		sig, err = tx.InsertSignature(ctx, req, recordVersion, recordHash, policyVersion, authMethod)
+		if err != nil {
+			return err
+		}
+		return tx.RecordAccessEvent(ctx, DocumentAccessEvent{
+			CompanyID:         req.CompanyID,
+			DocumentVersionID: req.DocumentVersionID,
+			ActorID:           req.SignerID,
+			Action:            "SIGNED",
+			IPAddress:         req.IPAddress,
+			UserAgent:         req.UserAgent,
+		})
+	})
+	if err != nil {
+		return DocumentSignature{}, err
+	}
+	return sig, nil
 }
 
 // Retention

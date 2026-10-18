@@ -110,15 +110,45 @@ func (r *Repository) UpdateWorkOrder(ctx context.Context, id int64, req UpdateWo
 	return r.GetWorkOrder(ctx, id)
 }
 
-func (r *Repository) UpdateWorkOrderStatus(ctx context.Context, id int64, status Status, actorID int64) (WorkOrder, error) {
-	err := r.queries.UpdateWorkOrderStatus(ctx, sqlc.UpdateWorkOrderStatusParams{
-		ID:     id,
-		Status: string(status),
+// UpdateWorkOrderStatus moves a work order of the company from one status to
+// another. It reports false when no row matched (unknown id, other company or
+// the status changed since it was read).
+func (r *Repository) UpdateWorkOrderStatus(ctx context.Context, id, companyID int64, from, to Status) (bool, error) {
+	n, err := r.queries.UpdateWorkOrderStatus(ctx, sqlc.UpdateWorkOrderStatusParams{
+		ID:         id,
+		CompanyID:  companyID,
+		FromStatus: string(from),
+		Status:     string(to),
 	})
 	if err != nil {
-		return WorkOrder{}, err
+		return false, err
 	}
-	return r.GetWorkOrder(ctx, id)
+	return n == 1, nil
+}
+
+// CompleteWorkOrder sets an IN_PROGRESS or ON_HOLD work order of the company
+// to COMPLETED, recording actualHours when given. It reports false when no
+// row matched.
+func (r *Repository) CompleteWorkOrder(ctx context.Context, id, companyID int64, actualHours *float64) (bool, error) {
+	n, err := r.queries.CompleteWorkOrder(ctx, sqlc.CompleteWorkOrderParams{
+		ID:          id,
+		CompanyID:   companyID,
+		ActualHours: pgtype.Float8{Float64: valueOrZeroFloat(actualHours), Valid: actualHours != nil},
+	})
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+// CloseWorkOrder sets a COMPLETED work order of the company to CLOSED. It
+// reports false when no row matched.
+func (r *Repository) CloseWorkOrder(ctx context.Context, id, companyID int64) (bool, error) {
+	n, err := r.queries.CloseWorkOrder(ctx, sqlc.CloseWorkOrderParams{ID: id, CompanyID: companyID})
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
 }
 
 func (r *Repository) CountWorkOrdersWithPrefix(ctx context.Context, companyID int64, prefix string) (int64, error) {
@@ -332,7 +362,7 @@ func (r *Repository) InsertPMSchedule(ctx context.Context, req CreatePMScheduleR
 		FrequencyValue:   int32(req.FrequencyValue),
 		MeterReadingType: pgtype.Text{String: req.MeterReadingType, Valid: req.MeterReadingType != ""},
 		TaskTemplateID:   pgtype.Int8{Int64: valueOrZero(req.TaskTemplateID), Valid: req.TaskTemplateID != nil},
-		NextDueDate:      pgtype.Date{Time: time.Now(), Valid: false},
+		NextDueDate:      pgtype.Date{Time: valueOrZeroTime(req.NextDueDate), Valid: req.NextDueDate != nil},
 		NextDueMeter:     pgtype.Float8{Float64: 0, Valid: false},
 		Active:           req.Active,
 	})
@@ -365,8 +395,13 @@ func (r *Repository) ListPMSchedules(ctx context.Context, assetID int64) ([]Prev
 	return items, nil
 }
 
-func (r *Repository) ListDuePMSchedules(ctx context.Context, companyID int64) ([]PreventiveMaintenanceSchedule, error) {
-	rows, err := r.queries.ListDuePMSchedules(ctx, companyID)
+// ListDuePMSchedules returns the active schedules of a company due on or
+// before asOf (a UTC date).
+func (r *Repository) ListDuePMSchedules(ctx context.Context, companyID int64, asOf time.Time) ([]PreventiveMaintenanceSchedule, error) {
+	rows, err := r.queries.ListDuePMSchedules(ctx, sqlc.ListDuePMSchedulesParams{
+		CompanyID: companyID,
+		AsOf:      pgtype.Date{Time: asOf, Valid: true},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -472,7 +507,7 @@ func (r *Repository) GetSparePart(ctx context.Context, id int64) (SparePart, err
 	row, err := r.queries.GetSparePart(ctx, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return SparePart{}, errors.New("cmms: spare part not found")
+			return SparePart{}, ErrSparePartNotFound
 		}
 		return SparePart{}, err
 	}
@@ -513,7 +548,7 @@ func (r *Repository) GetWorkOrderSparePart(ctx context.Context, id int64) (WorkO
 	row, err := r.queries.GetWorkOrderSparePart(ctx, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return WorkOrderSparePart{}, errors.New("cmms: work order spare part not found")
+			return WorkOrderSparePart{}, ErrSparePartUsageNotFound
 		}
 		return WorkOrderSparePart{}, err
 	}
@@ -532,15 +567,17 @@ func (r *Repository) ListWorkOrderSpareParts(ctx context.Context, workOrderID in
 	return items, nil
 }
 
-func (r *Repository) IssueSparePart(ctx context.Context, id int64, actorID int64) (WorkOrderSparePart, error) {
-	err := r.queries.IssueWorkOrderSparePart(ctx, sqlc.IssueWorkOrderSparePartParams{
+// IssueSparePart marks a usage issued by actorID. It reports false when the
+// usage was already issued (or does not exist).
+func (r *Repository) IssueSparePart(ctx context.Context, id int64, actorID int64) (bool, error) {
+	n, err := r.queries.IssueWorkOrderSparePart(ctx, sqlc.IssueWorkOrderSparePartParams{
 		ID:       id,
 		IssuedBy: pgtype.Int8{Int64: actorID, Valid: true},
 	})
 	if err != nil {
-		return WorkOrderSparePart{}, err
+		return false, err
 	}
-	return r.GetWorkOrderSparePart(ctx, id)
+	return n == 1, nil
 }
 
 // =============================================================================
@@ -575,9 +612,9 @@ func (r *Repository) GetMeterReading(ctx context.Context, id int64) (MeterReadin
 
 func (r *Repository) GetMeterReadings(ctx context.Context, assetID int64, readingType string, limit int) ([]MeterReading, error) {
 	rows, err := r.queries.ListMeterReadings(ctx, sqlc.ListMeterReadingsParams{
-		AssetID: assetID,
-		Column2: readingType,
-		Limit:   int32(limit),
+		AssetID:     assetID,
+		ReadingType: pgtype.Text{String: readingType, Valid: readingType != ""},
+		RowLimit:    int32(limit),
 	})
 	if err != nil {
 		return nil, err
@@ -1027,8 +1064,11 @@ func priorityStringOrEmpty(p *Priority) string {
 	}
 	return string(*p)
 }
-func (r *Repository) ListAllDuePMSchedules(ctx context.Context) ([]PreventiveMaintenanceSchedule, error) {
-	rows, err := r.queries.ListAllDuePMSchedules(ctx)
+
+// ListAllDuePMSchedules returns the active schedules of every company due on
+// or before asOf (a UTC date).
+func (r *Repository) ListAllDuePMSchedules(ctx context.Context, asOf time.Time) ([]PreventiveMaintenanceSchedule, error) {
+	rows, err := r.queries.ListAllDuePMSchedules(ctx, pgtype.Date{Time: asOf, Valid: true})
 	if err != nil {
 		return nil, err
 	}
@@ -1066,6 +1106,12 @@ func (r *Repository) GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOr
 		CreatedBy:      req.ActorID,
 	})
 	if err != nil {
+		return WorkOrder{}, err
+	}
+	if err := qtx.LinkWorkOrderPMSchedule(ctx, sqlc.LinkWorkOrderPMScheduleParams{
+		ID:           woID,
+		PmScheduleID: pgtype.Int8{Int64: schedID, Valid: true},
+	}); err != nil {
 		return WorkOrder{}, err
 	}
 

@@ -27,6 +27,44 @@ func (q *Queries) AreAllReviewStepsApproved(ctx context.Context, documentVersion
 	return not_exists, err
 }
 
+const consumeDocumentSignatureChallenge = `-- name: ConsumeDocumentSignatureChallenge :one
+UPDATE document_signature_challenges
+SET used = TRUE
+WHERE challenge_id = $1 AND used = FALSE AND expiry > NOW()
+RETURNING challenge_id, company_id, document_version_id, signer_id, meaning, policy_version, expiry, used, created_at
+`
+
+type ConsumeDocumentSignatureChallengeRow struct {
+	ChallengeID       pgtype.UUID        `json:"challenge_id"`
+	CompanyID         int64              `json:"company_id"`
+	DocumentVersionID int64              `json:"document_version_id"`
+	SignerID          int64              `json:"signer_id"`
+	Meaning           string             `json:"meaning"`
+	PolicyVersion     int32              `json:"policy_version"`
+	Expiry            pgtype.Timestamptz `json:"expiry"`
+	Used              bool               `json:"used"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+}
+
+// Atomically marks an unused, unexpired challenge as used. No row means the
+// challenge is unknown, already used or expired.
+func (q *Queries) ConsumeDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (ConsumeDocumentSignatureChallengeRow, error) {
+	row := q.db.QueryRow(ctx, consumeDocumentSignatureChallenge, challengeID)
+	var i ConsumeDocumentSignatureChallengeRow
+	err := row.Scan(
+		&i.ChallengeID,
+		&i.CompanyID,
+		&i.DocumentVersionID,
+		&i.SignerID,
+		&i.Meaning,
+		&i.PolicyVersion,
+		&i.Expiry,
+		&i.Used,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const createCollaborationChange = `-- name: CreateCollaborationChange :one
 INSERT INTO doc_collaboration_changes (session_id, actor_id, operation, payload, occurred_at)
 VALUES ($1, $2, $3, $4, $5)
@@ -210,6 +248,21 @@ type DeleteDocumentRetentionParams struct {
 
 func (q *Queries) DeleteDocumentRetention(ctx context.Context, arg DeleteDocumentRetentionParams) error {
 	_, err := q.db.Exec(ctx, deleteDocumentRetention, arg.ID, arg.CompanyID)
+	return err
+}
+
+const deleteStorageBlob = `-- name: DeleteStorageBlob :exec
+DELETE FROM storage_blobs
+WHERE id = $1 AND company_id = $2
+`
+
+type DeleteStorageBlobParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) DeleteStorageBlob(ctx context.Context, arg DeleteStorageBlobParams) error {
+	_, err := q.db.Exec(ctx, deleteStorageBlob, arg.ID, arg.CompanyID)
 	return err
 }
 
@@ -499,53 +552,38 @@ func (q *Queries) GetDocumentOCRJob(ctx context.Context, id int64) (DocOcrJob, e
 	return i, err
 }
 
-const getDocumentReviewStepsForDocument = `-- name: GetDocumentReviewStepsForDocument :many
+const getDocumentReviewStep = `-- name: GetDocumentReviewStep :one
 
-SELECT rs.id, rs.company_id, rs.document_version_id, rs.step_order, rs.name,
-       rs.reviewer_role_id, rs.reviewer_user_id, rs.required_approvals, rs.status, rs.due_at, rs.created_at
-FROM document_review_steps rs
-JOIN document_versions dv ON dv.id = rs.document_version_id
-WHERE dv.document_id = $1 AND rs.status = 'PENDING'
-ORDER BY rs.step_order
+SELECT id, company_id, document_version_id, step_order, name,
+       reviewer_role_id, reviewer_user_id, required_approvals, status, due_at, created_at
+FROM document_review_steps
+WHERE id = $1
 `
 
 // =============================================================================
 // DOCUMENT REVIEW STEPS
 // =============================================================================
-func (q *Queries) GetDocumentReviewStepsForDocument(ctx context.Context, documentID int64) ([]DocumentReviewStep, error) {
-	rows, err := q.db.Query(ctx, getDocumentReviewStepsForDocument, documentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DocumentReviewStep
-	for rows.Next() {
-		var i DocumentReviewStep
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.DocumentVersionID,
-			&i.StepOrder,
-			&i.Name,
-			&i.ReviewerRoleID,
-			&i.ReviewerUserID,
-			&i.RequiredApprovals,
-			&i.Status,
-			&i.DueAt,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+func (q *Queries) GetDocumentReviewStep(ctx context.Context, id int64) (DocumentReviewStep, error) {
+	row := q.db.QueryRow(ctx, getDocumentReviewStep, id)
+	var i DocumentReviewStep
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.DocumentVersionID,
+		&i.StepOrder,
+		&i.Name,
+		&i.ReviewerRoleID,
+		&i.ReviewerUserID,
+		&i.RequiredApprovals,
+		&i.Status,
+		&i.DueAt,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const getDocumentSignatureChallenge = `-- name: GetDocumentSignatureChallenge :one
-SELECT challenge_id, company_id, document_version_id, signer_id, expiry, created_at
+SELECT challenge_id, company_id, document_version_id, signer_id, meaning, policy_version, expiry, used, created_at
 FROM document_signature_challenges
 WHERE challenge_id = $1
 `
@@ -555,7 +593,10 @@ type GetDocumentSignatureChallengeRow struct {
 	CompanyID         int64              `json:"company_id"`
 	DocumentVersionID int64              `json:"document_version_id"`
 	SignerID          int64              `json:"signer_id"`
+	Meaning           string             `json:"meaning"`
+	PolicyVersion     int32              `json:"policy_version"`
 	Expiry            pgtype.Timestamptz `json:"expiry"`
+	Used              bool               `json:"used"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 }
 
@@ -567,7 +608,10 @@ func (q *Queries) GetDocumentSignatureChallenge(ctx context.Context, challengeID
 		&i.CompanyID,
 		&i.DocumentVersionID,
 		&i.SignerID,
+		&i.Meaning,
+		&i.PolicyVersion,
 		&i.Expiry,
+		&i.Used,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -1072,25 +1116,40 @@ func (q *Queries) InsertDocument(ctx context.Context, arg InsertDocumentParams) 
 
 const insertDocumentACL = `-- name: InsertDocumentACL :one
 
-INSERT INTO document_acls (company_id, document_id, classification_id, principal_type, principal_id, permission, effect, granted_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO document_acls (company_id, document_id, classification_id, principal_type, principal_id, permission, effect, granted_by, expires_at)
+SELECT $1::bigint, $2::bigint, $3::bigint,
+       $4::varchar, $5::bigint, $6::varchar,
+       $7::varchar, $8::bigint, $9::timestamptz
+WHERE NOT EXISTS (
+    SELECT 1 FROM document_acls a
+    WHERE a.company_id = $1::bigint
+      AND a.document_id IS NOT DISTINCT FROM $2::bigint
+      AND a.classification_id IS NOT DISTINCT FROM $3::bigint
+      AND a.principal_type = $4::varchar
+      AND a.principal_id = $5::bigint
+      AND a.permission = $6::varchar
+)
 RETURNING id
 `
 
 type InsertDocumentACLParams struct {
-	CompanyID        int64       `json:"company_id"`
-	DocumentID       pgtype.Int8 `json:"document_id"`
-	ClassificationID pgtype.Int8 `json:"classification_id"`
-	PrincipalType    string      `json:"principal_type"`
-	PrincipalID      int64       `json:"principal_id"`
-	Permission       string      `json:"permission"`
-	Effect           string      `json:"effect"`
-	GrantedBy        int64       `json:"granted_by"`
+	CompanyID        int64              `json:"company_id"`
+	DocumentID       pgtype.Int8        `json:"document_id"`
+	ClassificationID pgtype.Int8        `json:"classification_id"`
+	PrincipalType    string             `json:"principal_type"`
+	PrincipalID      int64              `json:"principal_id"`
+	Permission       string             `json:"permission"`
+	Effect           string             `json:"effect"`
+	GrantedBy        int64              `json:"granted_by"`
+	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
 }
 
 // =============================================================================
 // DOCUMENT ACLS
 // =============================================================================
+// The table's UNIQUE key includes the nullable document_id/classification_id,
+// so it never fires for document grants (classification_id IS NULL); the
+// NOT EXISTS guard makes a repeated grant return no row instead.
 func (q *Queries) InsertDocumentACL(ctx context.Context, arg InsertDocumentACLParams) (int64, error) {
 	row := q.db.QueryRow(ctx, insertDocumentACL,
 		arg.CompanyID,
@@ -1101,6 +1160,7 @@ func (q *Queries) InsertDocumentACL(ctx context.Context, arg InsertDocumentACLPa
 		arg.Permission,
 		arg.Effect,
 		arg.GrantedBy,
+		arg.ExpiresAt,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -1331,15 +1391,18 @@ func (q *Queries) InsertDocumentSignature(ctx context.Context, arg InsertDocumen
 
 const insertDocumentSignatureChallenge = `-- name: InsertDocumentSignatureChallenge :one
 
-INSERT INTO document_signature_challenges (company_id, document_version_id, signer_id, expiry)
-VALUES ($1, $2, $3, $4)
+INSERT INTO document_signature_challenges (company_id, challenge_id, document_version_id, signer_id, meaning, policy_version, expiry)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING challenge_id
 `
 
 type InsertDocumentSignatureChallengeParams struct {
 	CompanyID         int64              `json:"company_id"`
+	ChallengeID       pgtype.UUID        `json:"challenge_id"`
 	DocumentVersionID int64              `json:"document_version_id"`
 	SignerID          int64              `json:"signer_id"`
+	Meaning           string             `json:"meaning"`
+	PolicyVersion     int32              `json:"policy_version"`
 	Expiry            pgtype.Timestamptz `json:"expiry"`
 }
 
@@ -1349,8 +1412,11 @@ type InsertDocumentSignatureChallengeParams struct {
 func (q *Queries) InsertDocumentSignatureChallenge(ctx context.Context, arg InsertDocumentSignatureChallengeParams) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, insertDocumentSignatureChallenge,
 		arg.CompanyID,
+		arg.ChallengeID,
 		arg.DocumentVersionID,
 		arg.SignerID,
+		arg.Meaning,
+		arg.PolicyVersion,
 		arg.Expiry,
 	)
 	var challenge_id pgtype.UUID
@@ -1731,7 +1797,7 @@ LEFT JOIN storage_blobs b ON dv.blob_id = b.id
 LEFT JOIN users u ON dv.created_by = u.id
 WHERE dv.company_id = $1
   AND dv.document_id = $2
-  AND ($3::text IS NULL OR dv.status = $3)
+  AND ($3::text = '' OR dv.status = $3)
 ORDER BY dv.version_number DESC
 LIMIT $4 OFFSET $5
 `
@@ -1969,6 +2035,18 @@ func (q *Queries) ListExpiredDocumentRetention(ctx context.Context) ([]ListExpir
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockDocumentVersionStatus = `-- name: LockDocumentVersionStatus :one
+SELECT status FROM document_versions WHERE id = $1 FOR UPDATE
+`
+
+// Serialises review transitions on one version within a transaction.
+func (q *Queries) LockDocumentVersionStatus(ctx context.Context, id int64) (string, error) {
+	row := q.db.QueryRow(ctx, lockDocumentVersionStatus, id)
+	var status string
+	err := row.Scan(&status)
+	return status, err
 }
 
 const markDocumentRetentionExpired = `-- name: MarkDocumentRetentionExpired :exec

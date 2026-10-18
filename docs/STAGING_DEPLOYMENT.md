@@ -10,18 +10,25 @@ The v0.10.0 staging certification profile is `v0.10-core`. Complete the
 for the exact candidate before changing any feature-matrix row to
 `production-certified=yes`.
 
-The current candidate is the immutable annotated tag `v0.10.0-rc.10` (commit
-`0745957`, recorded when the tag was cut). Its lineage is the
-superseded rc.9 tag `07d2ba2` plus the rc.10 approval finalization fix; it adds no
+The current candidate is `v0.10.0-rc.11` (annotated tag and commit
+`<short-sha>`, recorded when the tag is cut). Its lineage is the
+superseded rc.10 tag `0745957` plus the rc.11 fix commits; it adds no
 migration and keeps the `000124` ceiling. Do not move, recreate, or replace that tag while
 collecting evidence.
 
-Staging ran earlier candidates (most recently the superseded rc.9 tag), so
-after rc.10 is deployed run the read-only **Find** queries in the
+Staging carried rows fabricated by the invalidated rc.10 certification run and
+out-of-band schema objects (`FIND-009`, `FIND-010`), so before rc.11 is
+deployed staging is rebuilt from an empty database: forensic dump, drop and
+recreate, `migrate up` to `000124`, least-privileged certification role,
+schema checksum, password rotation and `go run ./scripts/seed/staging`
+(never `cmd/bootstrap-admin` for the certification identity). The
+[staging preflight checklist](releases/v0.10-staging-preflight-checklist.md)
+lists the rebuild as a prerequisite. On an environment that keeps its
+database instead, run the read-only **Find** queries in the
 [approval finalization remediation runbook](releases/v0.10-approval-finalization-remediation.md)
-against the staging database and record every repair a business owner
-confirms. Deploying rc.10 stops new damage but does not repair rows that the
-approval engine already finalized wrongly.
+(any build from rc.1 through rc.9 was affected) and follow the
+[tenancy scope rollout runbook](releases/v0.10-tenancy-scope-rollout.md)
+before restarting on rc.11.
 
 The final release gate checks that this record names the exact candidate tag and
 contains completed evidence. An untouched template, unchecked checklist item,
@@ -34,24 +41,32 @@ application port, database, and Redis instance.
 ## Deployment contract
 
 The workflow deploys automatically after a successful `CI` workflow for the
-`staging` branch. Pushing the annotated `v0.10.0-rc.10` tag also starts the
+`staging` branch. Pushing the annotated `v0.10.0-rc.11` tag also starts the
 release-candidate deployment, so the candidate can run even before this
 workflow reaches the repository's default branch. A manual dispatch using the
 same tag remains available once the workflow is on the default branch. Every
-path verifies that the tag resolves to the checked-out commit and that the same
+deployment path verifies that the tag resolves to the checked-out commit and that the same
 commit has a successful `CI` run before building.
-It builds the Linux release artifacts once, creates `SHA256SUMS`, migration and
-web manifests, and an SPDX SBOM, then creates a GitHub build-provenance
-attestation whose subject is the content-addressed release bundle. It retains
-the bundle and recorded digest as a workflow artifact, then uploads that exact
-bundle to the VPS.
+It builds the Linux release artifacts once, creates `SHA256SUMS` and the
+migration and web manifests, and packs them into the content-addressed release
+bundle with `scripts/release/bundle.sh` (sorted names, fixed mtime and owner,
+`gzip -n`). It then generates the SPDX SBOM *next to* the bundle as
+`odyssey-v010-core-<sha>.sbom.spdx.json` with a commit-pinned
+`anchore/sbom-action`. The SBOM is not inside the bundle and not in
+`SHA256SUMS`: it carries a creation time and a random namespace, so including
+it would give every rebuild of the same commit a new bundle digest, and the
+VPS refuses a differing digest for a release that already exists. One GitHub
+build-provenance attestation names both files as subjects, each with its own
+digest. The workflow retains the bundle, the SBOM and both `.sha256` files as
+a workflow artifact, then uploads the exact bundle to the VPS.
 The VPS verifies the digests and profile/migration boundary before running
 migrations, switching the release symlink atomically, restarting the staging
 services, and verifying `http://127.0.0.1:8180/healthz`.
 
 The certification lane must run `gh attestation verify` against the downloaded
-bundle, constrain the signer to this repository's `deploy-native.yml` workflow,
-and retain the JSON verification result beside the evidence log. A textual
+bundle and the sibling SBOM, constrain the signer to this repository's
+`deploy-native.yml` workflow, and retain both JSON verification results beside
+the evidence log. A textual
 provenance claim without that verification output is not sufficient for
 `REL-003`.
 
@@ -80,9 +95,31 @@ the deployment target remains staging and runtime configuration uses
 For the v0.10-core candidate, the uploaded bundle must contain migrations only
 through `000124_scoped_rbac_global_compatibility`; migration `000125` and
 v0.11-finance-only routes are outside this deployment profile. Keep the workflow
-artifact URL, component and SBOM digests, provenance-attestation URL and
-verification output, and deployment run output in the certification evidence
+artifact URL, component digests, the sibling SBOM digest, provenance-attestation
+URL and verification output for both subjects, and deployment run output in the certification evidence
 record.
+
+### Build-only reproducibility check
+
+Before a candidate tag is pushed, dispatch `deploy-native.yml` twice from the
+release branch with `build_only=true` and the same fixed `identity_tag` (for
+example `v0.10.0-rc.11-repro`):
+
+```bash
+gh workflow run deploy-native.yml --ref release/v0.10.0-rc.11 \
+  -f candidate_tag=v0.10.0-rc.11 -f build_only=true -f identity_tag=v0.10.0-rc.11-repro
+```
+
+A build-only run checks out the dispatch commit, takes the latest successful
+push `CI` run for that commit on the branch instead of validating a tag, builds
+the bundle and SBOM, and uploads `bundle-digest-<identity_tag>-<sha>` (the
+bundle `.sha256` plus `BUILD_ENV` with `go version`). The second run downloads
+the first run's digest artifact and fails, printing both digests and both build
+environments, if the bundle digest differs; the first run records a baseline.
+A build-only run has no `staging` environment, mints no attestation and skips
+every host step, so its bundle is never deployed. The new inputs default to the
+normal deployment path, so the certification lane's `candidate_tag` dispatch is
+unchanged.
 
 ## VPS layout
 
@@ -101,6 +138,9 @@ sudo install -d -o odyssey-deploy -g odyssey -m 0755 \
   /opt/odyssey-staging/releases
 sudo install -o odyssey -g odyssey -m 0640 /dev/null \
   /opt/odyssey-staging/.env
+sudo install -d -o odyssey -g odyssey -m 0750 /var/lib/odyssey-staging
+sudo install -d -o odyssey -g odyssey -m 0750 \
+  /var/lib/odyssey-staging/storage
 ```
 
 The deployment layout is:
@@ -135,7 +175,40 @@ CSRF_SECRET=replace-with-a-different-staging-only-secret
 
 CONNECTORS_DEVELOPMENT_MODE=false
 GOTENBERG_URL=http://127.0.0.1:3000
+
+CMMS_SYSTEM_USER_ID=replace-with-the-seeded-admin-user-id
+
+DOCUMENT_STORAGE_DRIVER=local
+DOCUMENT_STORAGE_DIR=/var/lib/odyssey-staging/storage
 ```
+
+`DOCUMENT_STORAGE_DIR` is the single directory in which the web process and the
+worker read and write document blobs (uploads, OCR and disposition jobs). It
+must be outside `/opt/odyssey-staging/releases/` and `current`, which are
+replaced on every deploy, and owned `odyssey:odyssey` with mode `0750`. When it
+is empty, staging and production fall back to `/var/lib/odyssey/storage`;
+development uses the relative `data/storage`. Both binaries create a missing
+directory with mode `0750` and probe that they can write it at start, never
+changing its mode; in staging and production a failed check stops the process.
+The deployment host script reads the value from `.env` and, before migrating or
+restarting anything, fails unless the directory exists and is
+`odyssey:odyssey 750` (systemd units) or writable by the deploy account
+(supervised-process fallback). It does not create the directory: the operator
+does, as root, with the commands above. Board packs keep `BOARD_PACK_STORAGE`.
+
+Releases up to v0.10.0-rc.10 wrote document blobs under the release-relative
+`./data/storage`. Those blobs are orphaned by this setting. On an environment
+that keeps its database, copy the previous release's `data/storage` into
+`DOCUMENT_STORAGE_DIR` (preserving the `company-<id>/` layout, owned
+`odyssey:odyssey`) before restarting; a staging database rebuilt from empty
+needs no copy.
+
+`CMMS_SYSTEM_USER_ID` is the `users.id` the worker's hourly CMMS PM scan
+records as requester and actor of the work orders it generates. It is required
+wherever the worker runs: with `0` (the default) the scan is disabled and the
+worker logs a warning at start and on every scheduled run. Staging uses the
+seeded admin user. The `POST /cmms/pm-schedules/run-due` route does not use it;
+it records the signed-in user.
 
 Use a staging-only database and Redis namespace. Never point staging at the
 production `PG_DSN`, `REDIS_ADDR`, session secrets, or connector credentials.
@@ -209,6 +282,8 @@ Type=simple
 User=odyssey
 Group=odyssey
 WorkingDirectory=/opt/odyssey-staging/current
+StateDirectory=odyssey-staging
+StateDirectoryMode=0750
 EnvironmentFile=/opt/odyssey-staging/.env
 ExecStart=/opt/odyssey-staging/current/odyssey
 Restart=on-failure
@@ -241,6 +316,8 @@ Type=simple
 User=odyssey
 Group=odyssey
 WorkingDirectory=/opt/odyssey-staging/current
+StateDirectory=odyssey-staging
+StateDirectoryMode=0750
 EnvironmentFile=/opt/odyssey-staging/.env
 ExecStart=/opt/odyssey-staging/current/worker
 Restart=on-failure

@@ -4,15 +4,61 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+)
+
+// AuditPort records audit events for CMMS writes.
+type AuditPort interface {
+	Record(ctx context.Context, log shared.AuditLog) error
+}
+
+// Audit entities written by the CMMS service.
+const (
+	AuditEntityAsset              = "cmms_asset"
+	AuditEntityWorkOrder          = "cmms_work_order"
+	AuditEntityPMSchedule         = "cmms_pm_schedule"
+	AuditEntityMeterReading       = "cmms_meter_reading"
+	AuditEntitySparePart          = "cmms_spare_part"
+	AuditEntityWorkOrderSparePart = "cmms_work_order_spare_part"
 )
 
 // Service orchestrates CMMS operations.
 type Service struct {
-	repo *Repository
-	now  func() time.Time
+	repo  *Repository
+	now   func() time.Time
+	audit AuditPort
+}
+
+// SetAuditLogger attaches the audit sink. Without one, writes are not audited.
+func (s *Service) SetAuditLogger(audit AuditPort) {
+	s.audit = audit
+}
+
+// AuditLoggerConfigured reports whether an audit sink is attached; used by
+// the composition-root wiring tests.
+func (s *Service) AuditLoggerConfigured() bool { return s.audit != nil }
+
+// record writes an audit event after a successful write. The write has
+// already committed, so a failing audit sink is logged rather than returned.
+func (s *Service) record(ctx context.Context, actorID int64, entity, action string, entityID int64, meta map[string]any) {
+	if s.audit == nil {
+		return
+	}
+	if err := s.audit.Record(ctx, shared.AuditLog{
+		ActorID:  actorID,
+		Action:   action,
+		Entity:   entity,
+		EntityID: strconv.FormatInt(entityID, 10),
+		Meta:     meta,
+	}); err != nil {
+		slog.Default().Warn("cmms: record audit event", slog.String("entity", entity), slog.String("action", action), slog.Int64("entity_id", entityID), slog.Any("error", err))
+	}
 }
 
 // NewService constructs a Service instance.
@@ -43,6 +89,7 @@ func (s *Service) CreateWorkOrder(ctx context.Context, req CreateWorkOrderReques
 	if err != nil {
 		return WorkOrder{}, err
 	}
+	s.record(ctx, req.ActorID, AuditEntityWorkOrder, "create", wo.ID, map[string]any{"number": wo.Number, "company_id": wo.CompanyID, "category": wo.Category})
 	return wo, nil
 }
 
@@ -75,12 +122,102 @@ func (s *Service) UpdateWorkOrder(ctx context.Context, id int64, req UpdateWorkO
 	return s.repo.UpdateWorkOrder(ctx, id, req)
 }
 
-// UpdateWorkOrderStatus transitions a work order's status.
-func (s *Service) UpdateWorkOrderStatus(ctx context.Context, id int64, status Status, actorID int64) (WorkOrder, error) {
-	if err := validateWorkOrderStatusTransition(status); err != nil {
+// UpdateWorkOrderStatus transitions a work order of the company along the
+// transition map. COMPLETED and CLOSED are owned by CompleteWorkOrder and
+// CloseWorkOrder and are refused here. Setting the current status is an
+// idempotent no-op.
+func (s *Service) UpdateWorkOrderStatus(ctx context.Context, id, companyID int64, status Status, actorID int64) (WorkOrder, error) {
+	if status == WorkOrderStatusCompleted || status == WorkOrderStatusClosed {
+		return WorkOrder{}, fmt.Errorf("%w: use the complete or close action for %s", ErrInvalidStatus, status)
+	}
+	if _, known := workOrderTransitions[status]; !known {
+		return WorkOrder{}, fmt.Errorf("%w: unknown status %s", ErrInvalidStatus, status)
+	}
+	if actorID <= 0 {
+		return WorkOrder{}, errors.New("cmms: actor id required")
+	}
+	wo, err := s.workOrderForCompany(ctx, id, companyID)
+	if err != nil {
 		return WorkOrder{}, err
 	}
-	return s.repo.UpdateWorkOrderStatus(ctx, id, status, actorID)
+	if err := validateWorkOrderStatusTransition(wo.Status, status); err != nil {
+		return WorkOrder{}, err
+	}
+	if wo.Status == status {
+		return wo, nil
+	}
+	updated, err := s.repo.UpdateWorkOrderStatus(ctx, id, companyID, wo.Status, status)
+	if err != nil {
+		return WorkOrder{}, err
+	}
+	if !updated {
+		return WorkOrder{}, fmt.Errorf("%w: work order %d changed concurrently", ErrInvalidStatus, id)
+	}
+	s.record(ctx, actorID, AuditEntityWorkOrder, "status", id, map[string]any{"from": string(wo.Status), "to": string(status)})
+	return s.repo.GetWorkOrder(ctx, id)
+}
+
+// CompleteWorkOrder moves an IN_PROGRESS or ON_HOLD work order of the
+// company to COMPLETED, recording actualHours when given. Completing an
+// already COMPLETED work order succeeds without changing it.
+func (s *Service) CompleteWorkOrder(ctx context.Context, id, companyID, actorID int64, actualHours *float64) (WorkOrder, error) {
+	if actorID <= 0 {
+		return WorkOrder{}, errors.New("cmms: actor id required")
+	}
+	if actualHours != nil && (*actualHours < 0 || math.IsNaN(*actualHours) || math.IsInf(*actualHours, 0)) {
+		return WorkOrder{}, errors.New("cmms: actual hours must be a non-negative number")
+	}
+	return s.finishWorkOrder(ctx, id, companyID, actorID, WorkOrderStatusCompleted, "complete", func() (bool, error) {
+		return s.repo.CompleteWorkOrder(ctx, id, companyID, actualHours)
+	}, map[string]any{"actual_hours": actualHours})
+}
+
+// CloseWorkOrder moves a COMPLETED work order of the company to CLOSED.
+// Closing an already CLOSED work order succeeds without changing it.
+func (s *Service) CloseWorkOrder(ctx context.Context, id, companyID, actorID int64) (WorkOrder, error) {
+	if actorID <= 0 {
+		return WorkOrder{}, errors.New("cmms: actor id required")
+	}
+	return s.finishWorkOrder(ctx, id, companyID, actorID, WorkOrderStatusClosed, "close", func() (bool, error) {
+		return s.repo.CloseWorkOrder(ctx, id, companyID)
+	}, nil)
+}
+
+// finishWorkOrder runs a conditional status update. When no row matched it
+// reloads the work order: already being in the target state is success,
+// anything else is a transition error.
+func (s *Service) finishWorkOrder(ctx context.Context, id, companyID, actorID int64, target Status, action string, update func() (bool, error), meta map[string]any) (WorkOrder, error) {
+	updated, err := update()
+	if err != nil {
+		return WorkOrder{}, err
+	}
+	wo, err := s.workOrderForCompany(ctx, id, companyID)
+	if err != nil {
+		return WorkOrder{}, err
+	}
+	if !updated {
+		if wo.Status == target {
+			return wo, nil
+		}
+		return WorkOrder{}, validateWorkOrderStatusTransition(wo.Status, target)
+	}
+	s.record(ctx, actorID, AuditEntityWorkOrder, action, id, meta)
+	return wo, nil
+}
+
+// workOrderForCompany loads a work order and hides one of another company.
+func (s *Service) workOrderForCompany(ctx context.Context, id, companyID int64) (WorkOrder, error) {
+	if companyID <= 0 {
+		return WorkOrder{}, errors.New("cmms: company id required")
+	}
+	wo, err := s.repo.GetWorkOrder(ctx, id)
+	if err != nil {
+		return WorkOrder{}, err
+	}
+	if wo.CompanyID != companyID {
+		return WorkOrder{}, ErrWorkOrderNotFound
+	}
+	return wo, nil
 }
 
 // AddTask adds a task to a work order.
@@ -106,7 +243,27 @@ func (s *Service) CreateAsset(ctx context.Context, req CreateAssetRequest) (Asse
 	if err := req.Validate(); err != nil {
 		return Asset{}, err
 	}
-	return s.repo.InsertAsset(ctx, req)
+	asset, err := s.repo.InsertAsset(ctx, req)
+	if err != nil {
+		return Asset{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityAsset, "create", asset.ID, map[string]any{"code": asset.Code, "company_id": asset.CompanyID})
+	return asset, nil
+}
+
+// AssetForCompany loads an asset and hides one of another company.
+func (s *Service) AssetForCompany(ctx context.Context, id, companyID int64) (Asset, error) {
+	if companyID <= 0 {
+		return Asset{}, errors.New("cmms: company id required")
+	}
+	asset, err := s.repo.GetAsset(ctx, id)
+	if err != nil {
+		return Asset{}, err
+	}
+	if asset.CompanyID != companyID {
+		return Asset{}, ErrAssetNotFound
+	}
+	return asset, nil
 }
 
 // GetAsset loads a single asset.
@@ -147,7 +304,18 @@ func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequ
 	if err := req.Validate(); err != nil {
 		return PreventiveMaintenanceSchedule{}, err
 	}
-	return s.repo.InsertPMSchedule(ctx, req)
+	// A calendar schedule without a first due date is due today (UTC), so
+	// the next run-due picks it up; meter schedules keep a nil date.
+	if req.NextDueDate == nil && req.FrequencyType != FrequencyMeterBased {
+		today := utcDate(s.now())
+		req.NextDueDate = &today
+	}
+	sched, err := s.repo.InsertPMSchedule(ctx, req)
+	if err != nil {
+		return PreventiveMaintenanceSchedule{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityPMSchedule, "create", sched.ID, map[string]any{"asset_id": sched.AssetID, "frequency_type": sched.FrequencyType, "frequency_value": sched.FrequencyValue})
+	return sched, nil
 }
 
 // GetPMSchedule loads a PM schedule.
@@ -160,61 +328,171 @@ func (s *Service) ListPMSchedules(ctx context.Context, assetID int64) ([]Prevent
 	return s.repo.ListPMSchedules(ctx, assetID)
 }
 
-// GenerateAllPMWorkOrders generates work orders from all due PM schedules across all companies.
-func (s *Service) GenerateAllPMWorkOrders(ctx context.Context) ([]WorkOrder, error) {
-	schedules, err := s.repo.ListAllDuePMSchedules(ctx)
-	if err != nil {
-		return nil, err
+// GenerateDuePMWorkOrders generates one PREVENTIVE work order for every
+// schedule of the company due on or before today (UTC), with the actor as
+// requester, and advances each schedule. Failures of individual schedules are
+// joined into the returned error; the work orders that were created are
+// returned alongside it.
+func (s *Service) GenerateDuePMWorkOrders(ctx context.Context, companyID, actorID int64) ([]WorkOrder, error) {
+	if companyID <= 0 {
+		return nil, errors.New("cmms: company id required")
 	}
+	if actorID <= 0 {
+		return nil, errors.New("cmms: actor id required")
+	}
+	asOf := utcDate(s.now())
+	schedules, err := s.repo.ListDuePMSchedules(ctx, companyID, asOf)
+	if err != nil {
+		return nil, fmt.Errorf("cmms: list due PM schedules: %w", err)
+	}
+	return s.generateWorkOrdersForSchedules(ctx, schedules, actorID, asOf)
+}
 
-	var workOrders []WorkOrder
+// GenerateAllPMWorkOrders generates work orders from all due PM schedules
+// across all companies (the worker's hourly scan), with actorID (the
+// configured CMMS system user) as requester. Like GenerateDuePMWorkOrders it
+// returns the joined per-schedule failures. Overlapping scans are not
+// serialised (FIND-007, deferred).
+func (s *Service) GenerateAllPMWorkOrders(ctx context.Context, actorID int64) ([]WorkOrder, error) {
+	if actorID <= 0 {
+		return nil, errors.New("cmms: system user id required for the PM scan")
+	}
+	asOf := utcDate(s.now())
+	schedules, err := s.repo.ListAllDuePMSchedules(ctx, asOf)
+	if err != nil {
+		return nil, fmt.Errorf("cmms: list due PM schedules: %w", err)
+	}
+	return s.generateWorkOrdersForSchedules(ctx, schedules, actorID, asOf)
+}
+
+func (s *Service) generateWorkOrdersForSchedules(ctx context.Context, schedules []PreventiveMaintenanceSchedule, actorID int64, asOf time.Time) ([]WorkOrder, error) {
+	var (
+		workOrders []WorkOrder
+		errs       []error
+	)
 	for _, sched := range schedules {
-		req := CreateWorkOrderRequest{
-			CompanyID:   sched.CompanyID,
-			Title:       sched.Name,
-			Description: sched.Description,
-			AssetID:     &sched.AssetID,
-			Priority:    PriorityMedium,
-			Category:    "PREVENTIVE",
-			RequesterID: 1, // system user placeholder
-			ActorID:     1, // system user placeholder
-		}
-
-		// Calculate next due values
-		nextDate := time.Time{}
-		if sched.NextDueDate != nil && sched.FrequencyType != "" && sched.FrequencyValue > 0 {
-			nextDate = *sched.NextDueDate
-			switch sched.FrequencyType {
-			case "DAILY":
-				nextDate = nextDate.AddDate(0, 0, sched.FrequencyValue)
-			case "WEEKLY":
-				nextDate = nextDate.AddDate(0, 0, 7*sched.FrequencyValue)
-			case "MONTHLY":
-				nextDate = nextDate.AddDate(0, sched.FrequencyValue, 0)
-			case "YEARLY":
-				nextDate = nextDate.AddDate(sched.FrequencyValue, 0, 0)
-			}
-		}
-
-		nextMeter := float64(0)
-		if sched.NextDueMeter != nil && sched.FrequencyType == "METER" && sched.FrequencyValue > 0 {
-			nextMeter = *sched.NextDueMeter + float64(sched.FrequencyValue)
-		}
-
-		number, err := s.generateWorkOrderNumber(ctx, sched.CompanyID)
+		wo, err := s.generateWorkOrderForSchedule(ctx, sched, actorID, asOf)
 		if err != nil {
-			continue // skip on failure
+			errs = append(errs, fmt.Errorf("cmms: PM schedule %d: %w", sched.ID, err))
+			continue
 		}
-
-		wo, err := s.repo.GeneratePMWorkOrderTx(ctx, req, number, sched.ID, nextDate, nextMeter)
-		if err != nil {
-			continue // skip on failure
-		}
-
 		workOrders = append(workOrders, wo)
 	}
+	return workOrders, errors.Join(errs...)
+}
 
-	return workOrders, nil
+func (s *Service) generateWorkOrderForSchedule(ctx context.Context, sched PreventiveMaintenanceSchedule, actorID int64, asOf time.Time) (WorkOrder, error) {
+	nextDate, nextMeter, err := nextDueDate(sched, asOf)
+	if err != nil {
+		return WorkOrder{}, err
+	}
+	assetID := sched.AssetID
+	req := CreateWorkOrderRequest{
+		CompanyID:   sched.CompanyID,
+		Title:       sched.Name,
+		Description: sched.Description,
+		AssetID:     &assetID,
+		Priority:    PriorityMedium,
+		Category:    "PREVENTIVE",
+		RequesterID: actorID,
+		ActorID:     actorID,
+	}
+	number, err := s.generateWorkOrderNumber(ctx, sched.CompanyID)
+	if err != nil {
+		return WorkOrder{}, fmt.Errorf("number work order: %w", err)
+	}
+	wo, err := s.repo.GeneratePMWorkOrderTx(ctx, req, number, sched.ID, nextDate, nextMeter)
+	if err != nil {
+		return WorkOrder{}, fmt.Errorf("generate work order: %w", err)
+	}
+	s.record(ctx, actorID, AuditEntityWorkOrder, "create", wo.ID, map[string]any{"number": wo.Number, "company_id": wo.CompanyID, "category": wo.Category, "pm_schedule_id": sched.ID})
+	meta := map[string]any{"work_order_id": wo.ID}
+	if !nextDate.IsZero() {
+		meta["next_due_date"] = nextDate.Format("2006-01-02")
+	}
+	if nextMeter > 0 {
+		meta["next_due_meter"] = nextMeter
+	}
+	s.record(ctx, actorID, AuditEntityPMSchedule, "run_due", sched.ID, meta)
+	return wo, nil
+}
+
+// PM schedule frequency types (domain.go PreventiveMaintenanceSchedule).
+const (
+	FrequencyDaily      = "DAILY"
+	FrequencyWeekly     = "WEEKLY"
+	FrequencyMonthly    = "MONTHLY"
+	FrequencyQuarterly  = "QUARTERLY"
+	FrequencySemiAnnual = "SEMI_ANNUAL"
+	FrequencyAnnual     = "ANNUAL"
+	FrequencyMeterBased = "METER_BASED"
+)
+
+// nextDueDate computes the values a schedule advances to once it has fired.
+// Calendar schedules step from their current next_due_date by the frequency
+// until the first occurrence after asOf (missed occurrences are not
+// generated one by one); month-based steps keep the day of month, clamped to
+// the month's last day. METER_BASED advances next_due_meter only and returns
+// a zero date. Unknown frequency types and non-positive values are errors.
+func nextDueDate(sched PreventiveMaintenanceSchedule, asOf time.Time) (time.Time, float64, error) {
+	n := sched.FrequencyValue
+	if n <= 0 {
+		return time.Time{}, 0, fmt.Errorf("frequency value %d must be positive", n)
+	}
+	var months, days int
+	switch sched.FrequencyType {
+	case FrequencyDaily:
+		days = n
+	case FrequencyWeekly:
+		days = 7 * n
+	case FrequencyMonthly:
+		months = n
+	case FrequencyQuarterly:
+		months = 3 * n
+	case FrequencySemiAnnual:
+		months = 6 * n
+	case FrequencyAnnual:
+		months = 12 * n
+	case FrequencyMeterBased:
+		if sched.NextDueMeter == nil {
+			return time.Time{}, 0, errors.New("meter-based schedule has no next due meter")
+		}
+		return time.Time{}, *sched.NextDueMeter + float64(n), nil
+	default:
+		return time.Time{}, 0, fmt.Errorf("unknown frequency type %q", sched.FrequencyType)
+	}
+	if sched.NextDueDate == nil {
+		return time.Time{}, 0, errors.New("calendar schedule has no next due date")
+	}
+	base := utcDate(*sched.NextDueDate)
+	asOf = utcDate(asOf)
+	for k := 1; ; k++ {
+		next := base.AddDate(0, 0, k*days)
+		if months > 0 {
+			next = addMonthsClamped(base, k*months)
+		}
+		if next.After(asOf) {
+			return next, 0, nil
+		}
+	}
+}
+
+// addMonthsClamped adds months to t, clamping the day to the target month's
+// last day (Jan 31 + 1 month = Feb 28/29, not Mar 3).
+func addMonthsClamped(t time.Time, months int) time.Time {
+	first := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, months, 0)
+	lastDay := first.AddDate(0, 1, -1).Day()
+	day := t.Day()
+	if day > lastDay {
+		day = lastDay
+	}
+	return time.Date(first.Year(), first.Month(), day, 0, 0, 0, 0, time.UTC)
+}
+
+// utcDate truncates t to its UTC calendar date.
+func utcDate(t time.Time) time.Time {
+	t = t.UTC()
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 }
 
 // RecordMeterReading records a meter reading for an asset.
@@ -222,7 +500,18 @@ func (s *Service) RecordMeterReading(ctx context.Context, req CreateMeterReading
 	if err := req.Validate(); err != nil {
 		return MeterReading{}, err
 	}
-	return s.repo.InsertMeterReading(ctx, req)
+	if _, err := s.AssetForCompany(ctx, req.AssetID, req.CompanyID); err != nil {
+		return MeterReading{}, err
+	}
+	if req.ReadingDate.IsZero() {
+		req.ReadingDate = s.now().UTC()
+	}
+	reading, err := s.repo.InsertMeterReading(ctx, req)
+	if err != nil {
+		return MeterReading{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityMeterReading, "create", reading.ID, map[string]any{"asset_id": reading.AssetID, "reading_type": reading.ReadingType, "value": reading.Value})
+	return reading, nil
 }
 
 // GetMeterReadings returns meter readings for an asset.
@@ -235,7 +524,12 @@ func (s *Service) CreateSparePart(ctx context.Context, req CreateSparePartReques
 	if err := req.Validate(); err != nil {
 		return SparePart{}, err
 	}
-	return s.repo.InsertSparePart(ctx, req)
+	part, err := s.repo.InsertSparePart(ctx, req)
+	if err != nil {
+		return SparePart{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntitySparePart, "create", part.ID, map[string]any{"code": part.Code, "company_id": part.CompanyID})
+	return part, nil
 }
 
 // GetSparePart loads a spare part.
@@ -248,17 +542,78 @@ func (s *Service) ListSpareParts(ctx context.Context, companyID int64) ([]SpareP
 	return s.repo.ListSpareParts(ctx, companyID)
 }
 
-// AddSparePartToWorkOrder adds a spare part to a work order.
+// AddSparePartToWorkOrder adds a spare part of the company to an open work
+// order of the same company. No stock movement is created:
+// work_order_spare_parts carries no stock columns.
 func (s *Service) AddSparePartToWorkOrder(ctx context.Context, req AddSparePartRequest) (WorkOrderSparePart, error) {
 	if err := req.Validate(); err != nil {
 		return WorkOrderSparePart{}, err
 	}
-	return s.repo.InsertWorkOrderSparePart(ctx, req)
+	wo, err := s.workOrderForCompany(ctx, req.WorkOrderID, req.CompanyID)
+	if err != nil {
+		return WorkOrderSparePart{}, err
+	}
+	if !workOrderOpen(wo.Status) {
+		return WorkOrderSparePart{}, ErrWorkOrderNotOpen
+	}
+	part, err := s.repo.GetSparePart(ctx, req.SparePartID)
+	if err != nil {
+		return WorkOrderSparePart{}, err
+	}
+	if part.CompanyID != req.CompanyID {
+		return WorkOrderSparePart{}, ErrSparePartNotFound
+	}
+	usage, err := s.repo.InsertWorkOrderSparePart(ctx, req)
+	if err != nil {
+		return WorkOrderSparePart{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityWorkOrderSparePart, "add", usage.ID, map[string]any{"work_order_id": usage.WorkOrderID, "spare_part_id": usage.SparePartID, "quantity": usage.Quantity})
+	return usage, nil
 }
 
-// IssueSparePart issues a spare part from inventory.
-func (s *Service) IssueSparePart(ctx context.Context, id int64, actorID int64) (WorkOrderSparePart, error) {
-	return s.repo.IssueSparePart(ctx, id, actorID)
+// ListWorkOrderSpareParts returns the spare-part usages of a work order.
+func (s *Service) ListWorkOrderSpareParts(ctx context.Context, workOrderID int64) ([]WorkOrderSparePart, error) {
+	return s.repo.ListWorkOrderSpareParts(ctx, workOrderID)
+}
+
+// IssueSparePart marks a spare-part usage of an open work order of the
+// company as issued by actorID. A usage that is already issued is returned
+// unchanged with ErrSparePartAlreadyIssued.
+func (s *Service) IssueSparePart(ctx context.Context, id, companyID, actorID int64) (WorkOrderSparePart, error) {
+	if actorID <= 0 {
+		return WorkOrderSparePart{}, errors.New("cmms: actor id required")
+	}
+	usage, err := s.repo.GetWorkOrderSparePart(ctx, id)
+	if err != nil {
+		return WorkOrderSparePart{}, err
+	}
+	wo, err := s.workOrderForCompany(ctx, usage.WorkOrderID, companyID)
+	if err != nil {
+		if errors.Is(err, ErrWorkOrderNotFound) {
+			return WorkOrderSparePart{}, ErrSparePartUsageNotFound
+		}
+		return WorkOrderSparePart{}, err
+	}
+	if usage.IssuedAt != nil {
+		return usage, ErrSparePartAlreadyIssued
+	}
+	if !workOrderOpen(wo.Status) {
+		return usage, ErrWorkOrderNotOpen
+	}
+	issued, err := s.repo.IssueSparePart(ctx, id, actorID)
+	if err != nil {
+		return WorkOrderSparePart{}, err
+	}
+	if !issued {
+		return usage, ErrSparePartAlreadyIssued
+	}
+	s.record(ctx, actorID, AuditEntityWorkOrderSparePart, "issue", id, map[string]any{"work_order_id": usage.WorkOrderID})
+	return s.repo.GetWorkOrderSparePart(ctx, id)
+}
+
+// workOrderOpen reports whether spare parts may still be added or issued.
+func workOrderOpen(status Status) bool {
+	return status != WorkOrderStatusClosed && status != WorkOrderStatusCancelled
 }
 
 // UpdateWorkOrderRequest defines the payload for updating a work order.
@@ -370,6 +725,7 @@ type CreatePMScheduleRequest struct {
 	FrequencyValue   int
 	MeterReadingType string
 	TaskTemplateID   *int64
+	NextDueDate      *time.Time // first due date; defaults to today (UTC) for calendar schedules
 	Active           bool
 	ActorID          int64
 }
@@ -395,6 +751,7 @@ func (r CreatePMScheduleRequest) Validate() error {
 
 // CreateMeterReadingRequest defines the payload for creating a meter reading.
 type CreateMeterReadingRequest struct {
+	CompanyID   int64 // the asset must belong to this company
 	AssetID     int64
 	ReadingType string
 	Value       float64
@@ -405,6 +762,12 @@ type CreateMeterReadingRequest struct {
 }
 
 func (r CreateMeterReadingRequest) Validate() error {
+	if r.CompanyID <= 0 {
+		return errors.New("cmms: company id required")
+	}
+	if math.IsNaN(r.Value) || math.IsInf(r.Value, 0) {
+		return errors.New("cmms: reading value must be finite")
+	}
 	if r.AssetID <= 0 {
 		return errors.New("cmms: asset id required")
 	}
@@ -455,6 +818,7 @@ func (r CreateSparePartRequest) Validate() error {
 
 // AddSparePartRequest defines the payload for adding a spare part to a work order.
 type AddSparePartRequest struct {
+	CompanyID   int64 // work order and spare part must belong to it
 	WorkOrderID int64
 	SparePartID int64
 	Quantity    float64
@@ -463,6 +827,12 @@ type AddSparePartRequest struct {
 }
 
 func (r AddSparePartRequest) Validate() error {
+	if r.CompanyID <= 0 {
+		return errors.New("cmms: company id required")
+	}
+	if math.IsNaN(r.Quantity) || math.IsInf(r.Quantity, 0) || math.IsNaN(r.UnitCost) || math.IsInf(r.UnitCost, 0) || r.UnitCost < 0 {
+		return errors.New("cmms: quantity and unit cost must be finite and unit cost non-negative")
+	}
 	if r.WorkOrderID <= 0 {
 		return errors.New("cmms: work order id required")
 	}
@@ -478,18 +848,41 @@ func (r AddSparePartRequest) Validate() error {
 	return nil
 }
 
-func validateWorkOrderStatusTransition(newStatus Status) error {
-	validStatuses := []Status{
-		WorkOrderStatusDraft, WorkOrderStatusPlanned, WorkOrderStatusScheduled,
-		WorkOrderStatusInProgress, WorkOrderStatusOnHold, WorkOrderStatusCompleted,
-		WorkOrderStatusCancelled, WorkOrderStatusClosed,
+// workOrderTransitions lists the statuses each work-order status may move to.
+// CLOSED and CANCELLED are terminal. COMPLETED is reached only from
+// IN_PROGRESS or ON_HOLD and CLOSED only from COMPLETED.
+var workOrderTransitions = map[Status][]Status{
+	WorkOrderStatusDraft:      {WorkOrderStatusPlanned, WorkOrderStatusScheduled, WorkOrderStatusInProgress, WorkOrderStatusCancelled},
+	WorkOrderStatusRequested:  {WorkOrderStatusPlanned, WorkOrderStatusScheduled, WorkOrderStatusInProgress, WorkOrderStatusCancelled},
+	WorkOrderStatusPlanned:    {WorkOrderStatusScheduled, WorkOrderStatusInProgress, WorkOrderStatusOnHold, WorkOrderStatusCancelled},
+	WorkOrderStatusScheduled:  {WorkOrderStatusInProgress, WorkOrderStatusOnHold, WorkOrderStatusCancelled},
+	WorkOrderStatusInProgress: {WorkOrderStatusOnHold, WorkOrderStatusCompleted, WorkOrderStatusCancelled},
+	WorkOrderStatusOnHold:     {WorkOrderStatusInProgress, WorkOrderStatusCompleted, WorkOrderStatusCancelled},
+	WorkOrderStatusCompleted:  {WorkOrderStatusClosed},
+	WorkOrderStatusClosed:     nil,
+	WorkOrderStatusCancelled:  nil,
+}
+
+// validateWorkOrderStatusTransition reports whether a work order may move
+// from one status to another. from == to is an idempotent no-op for any known
+// status.
+func validateWorkOrderStatusTransition(from, to Status) error {
+	allowed, known := workOrderTransitions[from]
+	if !known {
+		return fmt.Errorf("%w: unknown status %s", ErrInvalidStatus, from)
 	}
-	for _, s := range validStatuses {
-		if s == newStatus {
+	if _, ok := workOrderTransitions[to]; !ok {
+		return fmt.Errorf("%w: unknown status %s", ErrInvalidStatus, to)
+	}
+	if from == to {
+		return nil
+	}
+	for _, s := range allowed {
+		if s == to {
 			return nil
 		}
 	}
-	return fmt.Errorf("cmms: invalid status %s", newStatus)
+	return fmt.Errorf("%w: %s to %s", ErrInvalidStatus, from, to)
 }
 
 // =============================================================================

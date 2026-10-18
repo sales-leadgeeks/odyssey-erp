@@ -11,6 +11,45 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const closeWorkOrder = `-- name: CloseWorkOrder :execrows
+UPDATE work_orders
+SET status = 'CLOSED', updated_at = NOW()
+WHERE id = $1 AND company_id = $2 AND status = 'COMPLETED'
+`
+
+type CloseWorkOrderParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) CloseWorkOrder(ctx context.Context, arg CloseWorkOrderParams) (int64, error) {
+	result, err := q.db.Exec(ctx, closeWorkOrder, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const completeWorkOrder = `-- name: CompleteWorkOrder :execrows
+UPDATE work_orders
+SET status = 'COMPLETED', actual_hours = COALESCE($1::double precision, actual_hours), updated_at = NOW()
+WHERE id = $2 AND company_id = $3 AND status IN ('IN_PROGRESS', 'ON_HOLD')
+`
+
+type CompleteWorkOrderParams struct {
+	ActualHours pgtype.Float8 `json:"actual_hours"`
+	ID          int64         `json:"id"`
+	CompanyID   int64         `json:"company_id"`
+}
+
+func (q *Queries) CompleteWorkOrder(ctx context.Context, arg CompleteWorkOrderParams) (int64, error) {
+	result, err := q.db.Exec(ctx, completeWorkOrder, arg.ActualHours, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const completeWorkOrderTask = `-- name: CompleteWorkOrderTask :exec
 UPDATE work_order_tasks
 SET status = 'COMPLETED', actual_hours = $2, completed_at = NOW(), updated_at = NOW()
@@ -913,10 +952,10 @@ func (q *Queries) InsertWorkOrderTask(ctx context.Context, arg InsertWorkOrderTa
 	return id, err
 }
 
-const issueWorkOrderSparePart = `-- name: IssueWorkOrderSparePart :exec
+const issueWorkOrderSparePart = `-- name: IssueWorkOrderSparePart :execrows
 UPDATE work_order_spare_parts
 SET issued_at = NOW(), issued_by = $2
-WHERE id = $1
+WHERE id = $1 AND issued_at IS NULL
 `
 
 type IssueWorkOrderSparePartParams struct {
@@ -924,8 +963,26 @@ type IssueWorkOrderSparePartParams struct {
 	IssuedBy pgtype.Int8 `json:"issued_by"`
 }
 
-func (q *Queries) IssueWorkOrderSparePart(ctx context.Context, arg IssueWorkOrderSparePartParams) error {
-	_, err := q.db.Exec(ctx, issueWorkOrderSparePart, arg.ID, arg.IssuedBy)
+// Issues a usage once; a second call matches no row.
+func (q *Queries) IssueWorkOrderSparePart(ctx context.Context, arg IssueWorkOrderSparePartParams) (int64, error) {
+	result, err := q.db.Exec(ctx, issueWorkOrderSparePart, arg.ID, arg.IssuedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const linkWorkOrderPMSchedule = `-- name: LinkWorkOrderPMSchedule :exec
+UPDATE work_orders SET pm_schedule_id = $2 WHERE id = $1
+`
+
+type LinkWorkOrderPMScheduleParams struct {
+	ID           int64       `json:"id"`
+	PmScheduleID pgtype.Int8 `json:"pm_schedule_id"`
+}
+
+func (q *Queries) LinkWorkOrderPMSchedule(ctx context.Context, arg LinkWorkOrderPMScheduleParams) error {
+	_, err := q.db.Exec(ctx, linkWorkOrderPMSchedule, arg.ID, arg.PmScheduleID)
 	return err
 }
 
@@ -934,7 +991,7 @@ SELECT id, company_id, asset_id, name, description, frequency_type, frequency_va
        meter_reading_type, task_template_id, next_due_date, next_due_meter, active, created_at, updated_at
 FROM pm_schedules
 WHERE active = true
-  AND (next_due_date IS NOT NULL AND next_due_date <= NOW()
+  AND (next_due_date IS NOT NULL AND next_due_date <= $1::date
        OR next_due_meter IS NOT NULL AND next_due_meter <= (
            SELECT value FROM meter_readings WHERE asset_id = pm_schedules.asset_id
            AND reading_type = pm_schedules.meter_reading_type
@@ -960,8 +1017,9 @@ type ListAllDuePMSchedulesRow struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) ListAllDuePMSchedules(ctx context.Context) ([]ListAllDuePMSchedulesRow, error) {
-	rows, err := q.db.Query(ctx, listAllDuePMSchedules)
+// as_of is the caller's UTC date (see ListDuePMSchedules).
+func (q *Queries) ListAllDuePMSchedules(ctx context.Context, asOf pgtype.Date) ([]ListAllDuePMSchedulesRow, error) {
+	rows, err := q.db.Query(ctx, listAllDuePMSchedules, asOf)
 	if err != nil {
 		return nil, err
 	}
@@ -1091,7 +1149,7 @@ SELECT id, company_id, asset_id, name, description, frequency_type, frequency_va
 FROM pm_schedules
 WHERE company_id = $1
   AND active = true
-  AND (next_due_date IS NOT NULL AND next_due_date <= NOW()
+  AND (next_due_date IS NOT NULL AND next_due_date <= $2::date
        OR next_due_meter IS NOT NULL AND next_due_meter <= (
            SELECT value FROM meter_readings WHERE asset_id = pm_schedules.asset_id
            AND reading_type = pm_schedules.meter_reading_type
@@ -1099,6 +1157,11 @@ WHERE company_id = $1
        ))
 ORDER BY next_due_date ASC NULLS LAST
 `
+
+type ListDuePMSchedulesParams struct {
+	CompanyID int64       `json:"company_id"`
+	AsOf      pgtype.Date `json:"as_of"`
+}
 
 type ListDuePMSchedulesRow struct {
 	ID               int64              `json:"id"`
@@ -1117,8 +1180,10 @@ type ListDuePMSchedulesRow struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) ListDuePMSchedules(ctx context.Context, companyID int64) ([]ListDuePMSchedulesRow, error) {
-	rows, err := q.db.Query(ctx, listDuePMSchedules, companyID)
+// as_of is the caller's UTC date, so due-ness does not depend on the
+// session time zone.
+func (q *Queries) ListDuePMSchedules(ctx context.Context, arg ListDuePMSchedulesParams) ([]ListDuePMSchedulesRow, error) {
+	rows, err := q.db.Query(ctx, listDuePMSchedules, arg.CompanyID, arg.AsOf)
 	if err != nil {
 		return nil, err
 	}
@@ -1197,18 +1262,18 @@ SELECT id, asset_id, reading_type, value, reading_date, entered_by, notes, creat
 FROM meter_readings
 WHERE asset_id = $1
   AND ($2::text IS NULL OR reading_type = $2)
-ORDER BY reading_date DESC
+ORDER BY reading_date DESC, id DESC
 LIMIT $3
 `
 
 type ListMeterReadingsParams struct {
-	AssetID int64  `json:"asset_id"`
-	Column2 string `json:"column_2"`
-	Limit   int32  `json:"limit"`
+	AssetID     int64       `json:"asset_id"`
+	ReadingType pgtype.Text `json:"reading_type"`
+	RowLimit    int32       `json:"row_limit"`
 }
 
 func (q *Queries) ListMeterReadings(ctx context.Context, arg ListMeterReadingsParams) ([]MeterReading, error) {
-	rows, err := q.db.Query(ctx, listMeterReadings, arg.AssetID, arg.Column2, arg.Limit)
+	rows, err := q.db.Query(ctx, listMeterReadings, arg.AssetID, arg.ReadingType, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -1800,20 +1865,31 @@ func (q *Queries) UpdateWorkOrder(ctx context.Context, arg UpdateWorkOrderParams
 	return err
 }
 
-const updateWorkOrderStatus = `-- name: UpdateWorkOrderStatus :exec
+const updateWorkOrderStatus = `-- name: UpdateWorkOrderStatus :execrows
 UPDATE work_orders
-SET status = $2, updated_at = NOW()
-WHERE id = $1
+SET status = $1, updated_at = NOW()
+WHERE id = $2 AND company_id = $3 AND status = $4
 `
 
 type UpdateWorkOrderStatusParams struct {
-	ID     int64  `json:"id"`
-	Status string `json:"status"`
+	Status     string `json:"status"`
+	ID         int64  `json:"id"`
+	CompanyID  int64  `json:"company_id"`
+	FromStatus string `json:"from_status"`
 }
 
-func (q *Queries) UpdateWorkOrderStatus(ctx context.Context, arg UpdateWorkOrderStatusParams) error {
-	_, err := q.db.Exec(ctx, updateWorkOrderStatus, arg.ID, arg.Status)
-	return err
+// Compare-and-set on the status the caller validated the transition from.
+func (q *Queries) UpdateWorkOrderStatus(ctx context.Context, arg UpdateWorkOrderStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateWorkOrderStatus,
+		arg.Status,
+		arg.ID,
+		arg.CompanyID,
+		arg.FromStatus,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateWorkOrderTask = `-- name: UpdateWorkOrderTask :exec

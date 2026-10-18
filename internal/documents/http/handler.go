@@ -2,10 +2,15 @@ package documentshttp
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"mime"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -52,6 +57,11 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/{id}", h.getDocument)
 		r.Get("/{id}/versions", h.listVersions)
 		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion)).Post("/{id}/versions", h.createVersion)
+		r.Get("/{id}/versions/{versionID}/download", h.downloadVersion)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion, shared.PermDocumentsReview)).Post("/{id}/versions/{versionID}/submit-review", h.submitReview)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsReview, shared.PermDocumentsApprove)).Post("/{id}/versions/{versionID}/review", h.recordReview)
+		r.Get("/{id}/acl", h.listACL)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin)).Post("/{id}/acl", h.createACL)
 		r.With(h.rbac.RequireAny(shared.PermDocumentsSign)).Post("/{id}/versions/{versionID}/challenge", h.createChallenge)
 		r.With(h.rbac.RequireAny(shared.PermDocumentsSign)).Post("/{id}/versions/{versionID}/sign", h.signVersion)
 		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin)).Post("/{id}/versions/{versionID}/retention", h.applyRetention)
@@ -257,6 +267,228 @@ func (h *Handler) createVersion(w http.ResponseWriter, r *http.Request) {
 		"Version "+strconv.Itoa(version.VersionNumber)+" created")
 }
 
+func (h *Handler) downloadVersion(w http.ResponseWriter, r *http.Request) {
+	documentID := parseInt64(chi.URLParam(r, "id"))
+	versionID := parseInt64(chi.URLParam(r, "versionID"))
+	companyID := currentCompany(r)
+	version, err := h.service.GetVersion(r.Context(), versionID)
+	if err != nil {
+		if errors.Is(err, documents.ErrDocumentVersionNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Error("get version for download", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	// Another company's version, or a version of another document, is
+	// indistinguishable from a missing one.
+	if companyID <= 0 || version.CompanyID != companyID || version.DocumentID != documentID {
+		http.NotFound(w, r)
+		return
+	}
+
+	reader, _, contentType, err := h.service.DownloadVersion(r.Context(), versionID, currentUser(r), clientIP(r), r.UserAgent())
+	if err != nil {
+		h.logger.Error("download version", slog.Int64("version_id", versionID), slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	defer func() { _ = reader.Close() }()
+
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	filename := fmt.Sprintf("%s-v%d", version.DocumentNumber, version.VersionNumber)
+	if version.DocumentNumber == "" {
+		filename = fmt.Sprintf("document-%d-v%d", documentID, version.VersionNumber)
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.Copy(w, reader); err != nil {
+		h.logger.Warn("stream version", slog.Int64("version_id", versionID), slog.Any("error", err))
+	}
+}
+
+// ============================================================================
+// Review
+// ============================================================================
+
+// versionOfDocument resolves the {versionID} path parameter and checks that
+// it belongs to the {id} document of the current company.
+func (h *Handler) versionOfDocument(r *http.Request) (documents.DocumentVersion, bool) {
+	documentID := parseInt64(chi.URLParam(r, "id"))
+	version, err := h.service.GetVersion(r.Context(), parseInt64(chi.URLParam(r, "versionID")))
+	if err != nil {
+		return documents.DocumentVersion{}, false
+	}
+	companyID := currentCompany(r)
+	if companyID <= 0 || version.CompanyID != companyID || version.DocumentID != documentID {
+		return documents.DocumentVersion{}, false
+	}
+	return version, true
+}
+
+func (h *Handler) submitReview(w http.ResponseWriter, r *http.Request) {
+	versionsPath := "/documents/library/" + chi.URLParam(r, "id") + "/versions"
+	version, ok := h.versionOfDocument(r)
+	if !ok {
+		h.redirectWithFlash(w, r, versionsPath, "danger", "Document version not found.")
+		return
+	}
+	if _, err := h.service.SubmitForReview(r.Context(), currentCompany(r), version.ID, currentUser(r)); err != nil {
+		h.logger.Warn("submit for review", slog.Int64("version_id", version.ID), slog.Any("error", err))
+		h.redirectWithFlash(w, r, versionsPath, "danger", reviewErrorMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, versionsPath, "success", "Version "+strconv.Itoa(version.VersionNumber)+" submitted for review")
+}
+
+func (h *Handler) recordReview(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	versionsPath := "/documents/library/" + chi.URLParam(r, "id") + "/versions"
+	version, ok := h.versionOfDocument(r)
+	if !ok {
+		h.redirectWithFlash(w, r, versionsPath, "danger", "Document version not found.")
+		return
+	}
+	req := documents.ReviewDecisionRequest{
+		CompanyID:         currentCompany(r),
+		DocumentVersionID: version.ID,
+		StepID:            parseInt64(r.PostFormValue("step_id")),
+		ReviewerID:        currentUser(r),
+		Decision:          r.PostFormValue("decision"),
+		Comments:          strings.TrimSpace(r.PostFormValue("comments")),
+	}
+	decision, err := h.service.RecordReviewDecision(r.Context(), req)
+	if err != nil {
+		h.logger.Warn("record review decision", slog.Int64("version_id", version.ID), slog.Any("error", err))
+		h.redirectWithFlash(w, r, versionsPath, "danger", reviewErrorMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, versionsPath, "success", "Review decision "+decision.Decision+" recorded")
+}
+
+func reviewErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, documents.ErrReviewAlreadyDecided):
+		return "You have already recorded a decision on this review step."
+	case errors.Is(err, documents.ErrReviewInProgress):
+		return "This version has already been submitted for review."
+	case errors.Is(err, documents.ErrReviewNotOpen):
+		return "This version is not open for that review action."
+	case errors.Is(err, documents.ErrInvalidReviewDecision), errors.Is(err, documents.ErrReviewStepNotFound):
+		return "Choose a pending review step of this version and a decision of APPROVED or REJECTED."
+	}
+	return shared.UserSafeMessage(err)
+}
+
+// ============================================================================
+// Access control entries
+// ============================================================================
+
+func (h *Handler) listACL(w http.ResponseWriter, r *http.Request) {
+	documentID := parseInt64(chi.URLParam(r, "id"))
+	companyID := currentCompany(r)
+	doc, err := h.service.Get(r.Context(), documentID)
+	if err != nil {
+		if errors.Is(err, documents.ErrDocumentNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Error("get document for acl", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	if companyID <= 0 || doc.CompanyID != companyID {
+		http.NotFound(w, r)
+		return
+	}
+	acls, err := h.service.ListACLs(r.Context(), companyID, &doc.ID, nil)
+	if err != nil {
+		h.logger.Error("list acls", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	h.render(w, r, "pages/documents/acl.html", "Document Access", map[string]any{
+		"Document":       doc,
+		"ACLs":           acls,
+		"PrincipalTypes": []string{"USER", "ROLE"},
+		"Effects":        []string{"ALLOW", "DENY"},
+	})
+}
+
+func (h *Handler) createACL(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	documentID := parseInt64(chi.URLParam(r, "id"))
+	aclPath := "/documents/library/" + strconv.FormatInt(documentID, 10) + "/acl"
+
+	expiresAt, err := parseACLExpiry(r.PostFormValue("expires_at"))
+	if err != nil {
+		h.redirectWithFlash(w, r, aclPath, "danger", "Expiry must be a date and time (RFC 3339 or YYYY-MM-DDTHH:MM).")
+		return
+	}
+	principalID := parseInt64(r.PostFormValue("principal_id"))
+	req := documents.CreateACLRequest{
+		CompanyID:     currentCompany(r),
+		DocumentID:    &documentID,
+		PrincipalType: r.PostFormValue("principal_type"),
+		PrincipalID:   &principalID,
+		Permission:    r.PostFormValue("permission"),
+		Effect:        r.PostFormValue("effect"),
+		GrantedBy:     currentUser(r),
+		ExpiresAt:     expiresAt,
+	}
+	if _, err := h.service.AddACL(r.Context(), req); err != nil {
+		h.logger.Warn("create acl", slog.Int64("document_id", documentID), slog.Any("error", err))
+		msg := shared.UserSafeMessage(err)
+		switch {
+		case errors.Is(err, documents.ErrACLExists):
+			msg = "This principal already has that permission on the document."
+		case errors.Is(err, documents.ErrInvalidACL):
+			msg = "Principal type (USER or ROLE), principal id, permission and effect (ALLOW or DENY) are required."
+		}
+		h.redirectWithFlash(w, r, aclPath, "danger", msg)
+		return
+	}
+	h.redirectWithFlash(w, r, aclPath, "success", "Access entry added")
+}
+
+// parseACLExpiry accepts an empty value (no expiry), RFC 3339, or the
+// datetime-local form value YYYY-MM-DDTHH:MM (interpreted as UTC).
+func parseACLExpiry(raw string) (*time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return &t, nil
+	}
+	t, err := time.Parse("2006-01-02T15:04", raw)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// clientIP returns the request's client address as the router leaves it:
+// chi's RealIP middleware may already have replaced RemoteAddr with a bare
+// IP, otherwise it is host:port.
+func clientIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
 // ============================================================================
 // Categories
 // ============================================================================
@@ -286,20 +518,30 @@ func (h *Handler) newCategoryForm(w http.ResponseWriter, r *http.Request) {
 // Signatures & Retention
 // ============================================================================
 
-func (h *Handler) createChallenge(w http.ResponseWriter, r *http.Request) {
-	docID := chi.URLParam(r, "id")
-	versionID := parseInt64(chi.URLParam(r, "versionID"))
-	actorID := currentUser(r)
-	companyID := currentCompany(r)
+// signatureChallengeTTL is how long an issued signature challenge stays
+// usable.
+const signatureChallengeTTL = 5 * time.Minute
 
-	// Issue a 5-minute challenge
-	challenge, err := h.service.CreateSignatureChallenge(r.Context(), companyID, versionID, actorID, 5*60*1000*1000*1000)
-	if err != nil {
-		h.redirectWithFlash(w, r, "/documents/library/"+docID+"/versions", "danger", shared.UserSafeMessage(err))
+func (h *Handler) createChallenge(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	versionsPath := "/documents/library/" + chi.URLParam(r, "id") + "/versions"
+	version, ok := h.versionOfDocument(r)
+	if !ok {
+		h.redirectWithFlash(w, r, versionsPath, "danger", "Document version not found.")
 		return
 	}
 
-	h.redirectWithFlash(w, r, "/documents/library/"+docID+"/versions", "success", "Signature challenge generated (check your email/SMS). POC ID: "+challenge.ChallengeID)
+	challenge, err := h.service.CreateSignatureChallenge(r.Context(), currentCompany(r), version.ID, currentUser(r), r.PostFormValue("meaning"), signatureChallengeTTL)
+	if err != nil {
+		h.logger.Warn("create signature challenge", slog.Int64("version_id", version.ID), slog.Any("error", err))
+		h.redirectWithFlash(w, r, versionsPath, "danger", shared.UserSafeMessage(err))
+		return
+	}
+
+	h.redirectWithFlash(w, r, versionsPath, "success", "Signature challenge "+challenge.ChallengeID+" issued for \""+challenge.Meaning+"\"; it expires in 5 minutes and can be used once.")
 }
 
 func (h *Handler) signVersion(w http.ResponseWriter, r *http.Request) {
@@ -308,7 +550,12 @@ func (h *Handler) signVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	docID := chi.URLParam(r, "id")
-	versionID := parseInt64(chi.URLParam(r, "versionID"))
+	version, ok := h.versionOfDocument(r)
+	if !ok {
+		h.redirectWithFlash(w, r, "/documents/library/"+docID+"/versions", "danger", "Document version not found.")
+		return
+	}
+	versionID := version.ID
 	actorID := currentUser(r)
 	companyID := currentCompany(r)
 
@@ -324,7 +571,15 @@ func (h *Handler) signVersion(w http.ResponseWriter, r *http.Request) {
 
 	_, err := h.service.SignDocument(r.Context(), req)
 	if err != nil {
-		h.redirectWithFlash(w, r, "/documents/library/"+docID+"/versions", "danger", shared.UserSafeMessage(err))
+		h.logger.Warn("sign version", slog.Int64("version_id", versionID), slog.Any("error", err))
+		msg := shared.UserSafeMessage(err)
+		switch {
+		case errors.Is(err, documents.ErrChallengeUnavailable):
+			msg = "The signature challenge is unknown, expired, already used or not yours for this version. Request a new one."
+		case errors.Is(err, documents.ErrSignatureMeaningRequired):
+			msg = "State the meaning of your signature."
+		}
+		h.redirectWithFlash(w, r, "/documents/library/"+docID+"/versions", "danger", msg)
 		return
 	}
 
@@ -333,9 +588,13 @@ func (h *Handler) signVersion(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) applyRetention(w http.ResponseWriter, r *http.Request) {
 	docID := chi.URLParam(r, "id")
-	versionID := parseInt64(chi.URLParam(r, "versionID"))
+	version, ok := h.versionOfDocument(r)
+	if !ok {
+		h.redirectWithFlash(w, r, "/documents/library/"+docID+"/versions", "danger", "Document version not found.")
+		return
+	}
 
-	err := h.service.ApplyRetention(r.Context(), versionID)
+	err := h.service.ApplyRetention(r.Context(), version.ID)
 	if err != nil {
 		h.redirectWithFlash(w, r, "/documents/library/"+docID+"/versions", "danger", shared.UserSafeMessage(err))
 		return

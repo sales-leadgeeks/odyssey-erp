@@ -46,10 +46,15 @@ type Querier interface {
 	// Claims one command for execution: CAS on state/next_attempt/attempts, bumps
 	// attempts and leases the row for 10 minutes so an overlapping sweep skips it.
 	ClaimOutboxCommand(ctx context.Context, id int64) (ConnectorOutboxCommand, error)
+	CloseWorkOrder(ctx context.Context, arg CloseWorkOrderParams) (int64, error)
 	CompareMonthlyNetRevenue(ctx context.Context, arg CompareMonthlyNetRevenueParams) ([]CompareMonthlyNetRevenueRow, error)
+	CompleteWorkOrder(ctx context.Context, arg CompleteWorkOrderParams) (int64, error)
 	CompleteWorkOrderTask(ctx context.Context, arg CompleteWorkOrderTaskParams) error
 	ConfirmGoodsReturnGRN(ctx context.Context, arg ConfirmGoodsReturnGRNParams) error
 	ConsolBalancesByType(ctx context.Context, arg ConsolBalancesByTypeParams) ([]ConsolBalancesByTypeRow, error)
+	// Atomically marks an unused, unexpired challenge as used. No row means the
+	// challenge is unknown, already used or expired.
+	ConsumeDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (ConsumeDocumentSignatureChallengeRow, error)
 	ContributionByBranch(ctx context.Context, arg ContributionByBranchParams) ([]ContributionByBranchRow, error)
 	CountARInvoicesByDelivery(ctx context.Context, deliveryOrderID pgtype.Int8) (int64, error)
 	CountAuditsWithPrefix(ctx context.Context, arg CountAuditsWithPrefixParams) (int64, error)
@@ -248,6 +253,7 @@ type Querier interface {
 	DeleteRole(ctx context.Context, id int64) (int64, error)
 	DeleteSalesOrderLines(ctx context.Context, salesOrderID int64) error
 	DeleteSession(ctx context.Context, id string) error
+	DeleteStorageBlob(ctx context.Context, arg DeleteStorageBlobParams) error
 	DeleteSupplier(ctx context.Context, id int64) error
 	DeleteTax(ctx context.Context, id int64) error
 	DeleteUnit(ctx context.Context, id int64) error
@@ -341,7 +347,7 @@ type Querier interface {
 	// =============================================================================
 	// DOCUMENT REVIEW STEPS
 	// =============================================================================
-	GetDocumentReviewStepsForDocument(ctx context.Context, documentID int64) ([]DocumentReviewStep, error)
+	GetDocumentReviewStep(ctx context.Context, id int64) (DocumentReviewStep, error)
 	GetDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (GetDocumentSignatureChallengeRow, error)
 	GetDocumentVersion(ctx context.Context, id int64) (GetDocumentVersionRow, error)
 	GetDriver(ctx context.Context, id int64) (Driver, error)
@@ -488,6 +494,10 @@ type Querier interface {
 	GetWorkOrder(ctx context.Context, id int64) (GetWorkOrderRow, error)
 	GetWorkOrderSparePart(ctx context.Context, id int64) (WorkOrderSparePart, error)
 	GetWorkOrderTask(ctx context.Context, id int64) (WorkOrderTask, error)
+	// Same shape as migration 000124: one company-wide assignment per existing
+	// company, starting at the fixed epoch marker, idempotent on the company
+	// scope key.
+	GrantCompanyWideAssignment(ctx context.Context, arg GrantCompanyWideAssignmentParams) (int64, error)
 	HasActiveLegalHold(ctx context.Context, companyID int64) (bool, error)
 	HasActiveLegalHoldForVersion(ctx context.Context, id int64) (bool, error)
 	HasOtherDocumentBlobReferences(ctx context.Context, arg HasOtherDocumentBlobReferencesParams) (bool, error)
@@ -532,6 +542,9 @@ type Querier interface {
 	// =============================================================================
 	// DOCUMENT ACLS
 	// =============================================================================
+	// The table's UNIQUE key includes the nullable document_id/classification_id,
+	// so it never fires for document grants (classification_id IS NULL); the
+	// NOT EXISTS guard makes a repeated grant return no row instead.
 	InsertDocumentACL(ctx context.Context, arg InsertDocumentACLParams) (int64, error)
 	// =============================================================================
 	// DOCUMENT ACCESS EVENTS
@@ -663,8 +676,10 @@ type Querier interface {
 	// =============================================================================
 	InsertWorkOrderTask(ctx context.Context, arg InsertWorkOrderTaskParams) (int64, error)
 	IsAPPaymentPosted(ctx context.Context, arg IsAPPaymentPostedParams) (bool, error)
-	IssueWorkOrderSparePart(ctx context.Context, arg IssueWorkOrderSparePartParams) error
+	// Issues a usage once; a second call matches no row.
+	IssueWorkOrderSparePart(ctx context.Context, arg IssueWorkOrderSparePartParams) (int64, error)
 	KpiSummary(ctx context.Context, arg KpiSummaryParams) (KpiSummaryRow, error)
+	LinkWorkOrderPMSchedule(ctx context.Context, arg LinkWorkOrderPMScheduleParams) error
 	ListAPDebitNoteAllocations(ctx context.Context, apDebitNoteID int64) ([]ApDebitNoteAllocation, error)
 	ListAPDebitNoteLines(ctx context.Context, apDebitNoteID int64) ([]ApDebitNoteLine, error)
 	ListAPDebitNotes(ctx context.Context) ([]ListAPDebitNotesRow, error)
@@ -686,7 +701,8 @@ type Querier interface {
 	ListARPayments(ctx context.Context) ([]ListARPaymentsRow, error)
 	ListActiveContractsBySupplier(ctx context.Context, arg ListActiveContractsBySupplierParams) ([]SupplierContract, error)
 	ListAdjustments(ctx context.Context) ([]ListAdjustmentsRow, error)
-	ListAllDuePMSchedules(ctx context.Context) ([]ListAllDuePMSchedulesRow, error)
+	// as_of is the caller's UTC date (see ListDuePMSchedules).
+	ListAllDuePMSchedules(ctx context.Context, asOf pgtype.Date) ([]ListAllDuePMSchedulesRow, error)
 	ListAssets(ctx context.Context, arg ListAssetsParams) ([]ListAssetsRow, error)
 	ListAuditEventsByCompany(ctx context.Context, arg ListAuditEventsByCompanyParams) ([]AuditEvent, error)
 	ListAuditEventsByCorrelation(ctx context.Context, correlationID pgtype.UUID) ([]AuditEvent, error)
@@ -729,7 +745,9 @@ type Querier interface {
 	ListDocumentVersions(ctx context.Context, arg ListDocumentVersionsParams) ([]ListDocumentVersionsRow, error)
 	ListDocuments(ctx context.Context, arg ListDocumentsParams) ([]ListDocumentsRow, error)
 	ListDrivers(ctx context.Context, arg ListDriversParams) ([]Driver, error)
-	ListDuePMSchedules(ctx context.Context, companyID int64) ([]ListDuePMSchedulesRow, error)
+	// as_of is the caller's UTC date, so due-ness does not depend on the
+	// session time zone.
+	ListDuePMSchedules(ctx context.Context, arg ListDuePMSchedulesParams) ([]ListDuePMSchedulesRow, error)
 	ListExpiredChallenges(ctx context.Context, limit int32) ([]ListExpiredChallengesRow, error)
 	ListExpiredDocumentRetention(ctx context.Context) ([]ListExpiredDocumentRetentionRow, error)
 	ListFleets(ctx context.Context, companyID int64) ([]Fleet, error)
@@ -792,6 +810,10 @@ type Querier interface {
 	ListTreasurySupplierBankAccounts(ctx context.Context, arg ListTreasurySupplierBankAccountsParams) ([]TreasurySupplierBankAccount, error)
 	ListTripStops(ctx context.Context, tripID int64) ([]TripStop, error)
 	ListTrips(ctx context.Context, arg ListTripsParams) ([]Trip, error)
+	// Workspace tenancy (v0.10.0-rc.11). Company visibility comes from active
+	// rbac_user_role_assignments rows, company-wide or branch-scoped; permission
+	// evaluation stays on user_roles (UserEffectivePermissions).
+	ListUserCompanies(ctx context.Context, userID int64) ([]ListUserCompaniesRow, error)
 	ListUsers(ctx context.Context) ([]ListUsersRow, error)
 	ListVarianceSnapshots(ctx context.Context, arg ListVarianceSnapshotsParams) ([]ListVarianceSnapshotsRow, error)
 	ListVehiclesByFleet(ctx context.Context, fleetID int64) ([]Vehicle, error)
@@ -805,6 +827,8 @@ type Querier interface {
 	LoadPeriodByLedgerID(ctx context.Context, periodID int64) (LoadPeriodByLedgerIDRow, error)
 	LoadPeriodForUpdate(ctx context.Context, id int64) (LoadPeriodForUpdateRow, error)
 	LockChecklistItemRun(ctx context.Context, id int64) (int64, error)
+	// Serialises review transitions on one version within a transaction.
+	LockDocumentVersionStatus(ctx context.Context, id int64) (string, error)
 	LookupAccountID(ctx context.Context, code string) (int64, error)
 	MarkChallengeUsed(ctx context.Context, id int64) error
 	MarkDocumentRetentionExpired(ctx context.Context, id int64) error
@@ -949,7 +973,8 @@ type Querier interface {
 	UpdateVehicleStatus(ctx context.Context, arg UpdateVehicleStatusParams) error
 	UpdateWarehouse(ctx context.Context, arg UpdateWarehouseParams) error
 	UpdateWorkOrder(ctx context.Context, arg UpdateWorkOrderParams) error
-	UpdateWorkOrderStatus(ctx context.Context, arg UpdateWorkOrderStatusParams) error
+	// Compare-and-set on the status the caller validated the transition from.
+	UpdateWorkOrderStatus(ctx context.Context, arg UpdateWorkOrderStatusParams) (int64, error)
 	UpdateWorkOrderTask(ctx context.Context, arg UpdateWorkOrderTaskParams) error
 	UpsertAdminUser(ctx context.Context, arg UpsertAdminUserParams) (int64, error)
 	UpsertBalance(ctx context.Context, arg UpsertBalanceParams) error
@@ -957,6 +982,8 @@ type Querier interface {
 	UpsertFxRate(ctx context.Context, arg UpsertFxRateParams) error
 	UpsertRole(ctx context.Context, arg UpsertRoleParams) (Role, error)
 	UserEffectivePermissions(ctx context.Context, userID int64) ([]string, error)
+	UserGlobalRoleNames(ctx context.Context, userID int64) ([]string, error)
+	UserHasActiveCompanyAssignment(ctx context.Context, arg UserHasActiveCompanyAssignmentParams) (bool, error)
 	VarGetRule(ctx context.Context, id int64) (VarGetRuleRow, error)
 	VarInsertRule(ctx context.Context, arg VarInsertRuleParams) (VarInsertRuleRow, error)
 	VarListRules(ctx context.Context, companyID int64) ([]VarListRulesRow, error)

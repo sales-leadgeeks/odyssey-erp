@@ -2,6 +2,7 @@ package cmmshttp
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -49,7 +50,11 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny(shared.PermCMMSRequestCreate)).Post("/", h.createWorkOrder)
 		r.Get("/{id}", h.getWorkOrder)
 		r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderExecute)).Post("/{id}/status", h.updateWorkOrderStatus)
+		r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderExecute)).Post("/{id}/complete", h.completeWorkOrder)
+		r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderClose)).Post("/{id}/close", h.closeWorkOrder)
+		r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderExecute)).Post("/{id}/spare-parts", h.addWorkOrderSparePart)
 	})
+	r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderExecute)).Post("/work-order-spare-parts/{id}/issue", h.issueWorkOrderSparePart)
 
 	// Assets
 	r.Route("/assets", func(r chi.Router) {
@@ -58,6 +63,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/new", h.newAssetForm)
 		r.With(h.rbac.RequireAny(shared.PermCMMSAssetManage)).Post("/", h.createAsset)
 		r.Get("/{id}", h.getAsset)
+		r.Get("/{id}/meter-readings", h.listMeterReadings)
+		r.With(h.rbac.RequireAny(shared.PermCMMSAssetManage)).Post("/{id}/meter-readings", h.recordMeterReading)
 	})
 
 	// Preventive Maintenance Schedules
@@ -66,6 +73,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/", h.listPMSchedules)
 		r.Get("/new", h.newPMScheduleForm)
 		r.With(h.rbac.RequireAny(shared.PermCMMSPlanManage)).Post("/", h.createPMSchedule)
+		r.With(h.rbac.RequireAny(shared.PermCMMSPlanManage)).Post("/run-due", h.runDuePMSchedules)
 		r.Get("/{id}", h.getPMSchedule)
 	})
 
@@ -206,12 +214,27 @@ func (h *Handler) getWorkOrder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
+	// Another company's work order (or no active company) is not found.
+	if wo.CompanyID != currentCompany(r) {
+		http.NotFound(w, r)
+		return
+	}
+	usages, err := h.service.ListWorkOrderSpareParts(r.Context(), wo.ID)
+	if err != nil {
+		h.logger.Error("list work order spare parts", slog.Any("error", err))
+	}
+	parts, err := h.service.ListSpareParts(r.Context(), wo.CompanyID)
+	if err != nil {
+		h.logger.Error("list spare parts", slog.Any("error", err))
+	}
 	h.render(w, r, "pages/cmms/work_order_detail.html", "Work Order "+wo.Number, map[string]any{
-		"WorkOrder": wo,
+		"WorkOrder":       wo,
+		"SparePartUsages": usages,
+		"SpareParts":      parts,
+		// COMPLETED and CLOSED have their own actions (complete, close).
 		"Statuses": []cmms.Status{
-			cmms.WorkOrderStatusPlanned, cmms.WorkOrderStatusInProgress,
-			cmms.WorkOrderStatusOnHold, cmms.WorkOrderStatusCompleted, cmms.WorkOrderStatusClosed,
-			cmms.WorkOrderStatusCancelled,
+			cmms.WorkOrderStatusPlanned, cmms.WorkOrderStatusScheduled, cmms.WorkOrderStatusInProgress,
+			cmms.WorkOrderStatusOnHold, cmms.WorkOrderStatusCancelled,
 		},
 	})
 }
@@ -222,15 +245,129 @@ func (h *Handler) updateWorkOrderStatus(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id := parseInt64(chi.URLParam(r, "id"))
-	status := cmms.NormaliseStatus(r.PostFormValue("status"))
+	status := cmms.Status(strings.ToUpper(strings.TrimSpace(r.PostFormValue("status"))))
 	actorID := currentUser(r)
+	path := "/cmms/work-orders/" + strconv.FormatInt(id, 10)
 
-	if _, err := h.service.UpdateWorkOrderStatus(r.Context(), id, status, actorID); err != nil {
-		h.logger.Warn("update work order status", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/cmms/work-orders/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
+	if _, err := h.service.UpdateWorkOrderStatus(r.Context(), id, currentCompany(r), status, actorID); err != nil {
+		h.logger.Warn("update work order status", slog.Int64("work_order_id", id), slog.Any("error", err))
+		h.redirectWithFlash(w, r, path, "danger", cmmsErrorMessage(err))
 		return
 	}
-	h.redirectWithFlash(w, r, "/cmms/work-orders/"+strconv.FormatInt(id, 10), "success", "Status updated")
+	h.redirectWithFlash(w, r, path, "success", "Status updated")
+}
+
+func (h *Handler) completeWorkOrder(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	id := parseInt64(chi.URLParam(r, "id"))
+	path := "/cmms/work-orders/" + strconv.FormatInt(id, 10)
+	var actualHours *float64
+	if raw := strings.TrimSpace(r.PostFormValue("actual_hours")); raw != "" {
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			h.redirectWithFlash(w, r, path, "danger", "Actual hours must be a number.")
+			return
+		}
+		actualHours = &v
+	}
+	if _, err := h.service.CompleteWorkOrder(r.Context(), id, currentCompany(r), currentUser(r), actualHours); err != nil {
+		h.logger.Warn("complete work order", slog.Int64("work_order_id", id), slog.Any("error", err))
+		h.redirectWithFlash(w, r, path, "danger", cmmsErrorMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, path, "success", "Work order completed")
+}
+
+func (h *Handler) closeWorkOrder(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	id := parseInt64(chi.URLParam(r, "id"))
+	path := "/cmms/work-orders/" + strconv.FormatInt(id, 10)
+	if _, err := h.service.CloseWorkOrder(r.Context(), id, currentCompany(r), currentUser(r)); err != nil {
+		h.logger.Warn("close work order", slog.Int64("work_order_id", id), slog.Any("error", err))
+		h.redirectWithFlash(w, r, path, "danger", cmmsErrorMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, path, "success", "Work order closed")
+}
+
+func (h *Handler) addWorkOrderSparePart(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	id := parseInt64(chi.URLParam(r, "id"))
+	path := "/cmms/work-orders/" + strconv.FormatInt(id, 10)
+	quantity, qErr := strconv.ParseFloat(strings.TrimSpace(r.PostFormValue("quantity")), 64)
+	unitCost := 0.0
+	var cErr error
+	if raw := strings.TrimSpace(r.PostFormValue("unit_cost")); raw != "" {
+		unitCost, cErr = strconv.ParseFloat(raw, 64)
+	}
+	if qErr != nil || cErr != nil {
+		h.redirectWithFlash(w, r, path, "danger", "Quantity and unit cost must be numbers.")
+		return
+	}
+	req := cmms.AddSparePartRequest{
+		CompanyID:   currentCompany(r),
+		WorkOrderID: id,
+		SparePartID: parseInt64(r.PostFormValue("spare_part_id")),
+		Quantity:    quantity,
+		UnitCost:    unitCost,
+		ActorID:     currentUser(r),
+	}
+	if _, err := h.service.AddSparePartToWorkOrder(r.Context(), req); err != nil {
+		h.logger.Warn("add work order spare part", slog.Int64("work_order_id", id), slog.Any("error", err))
+		h.redirectWithFlash(w, r, path, "danger", cmmsErrorMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, path, "success", "Spare part added")
+}
+
+func (h *Handler) issueWorkOrderSparePart(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	id := parseInt64(chi.URLParam(r, "id"))
+	usage, err := h.service.IssueSparePart(r.Context(), id, currentCompany(r), currentUser(r))
+	path := "/cmms/work-orders"
+	if usage.WorkOrderID > 0 {
+		path += "/" + strconv.FormatInt(usage.WorkOrderID, 10)
+	}
+	switch {
+	case errors.Is(err, cmms.ErrSparePartAlreadyIssued):
+		h.redirectWithFlash(w, r, path, "info", "Spare part was already issued")
+	case err != nil:
+		h.logger.Warn("issue work order spare part", slog.Int64("usage_id", id), slog.Any("error", err))
+		h.redirectWithFlash(w, r, path, "danger", cmmsErrorMessage(err))
+	default:
+		h.redirectWithFlash(w, r, path, "success", "Spare part issued")
+	}
+}
+
+// cmmsErrorMessage maps CMMS sentinel errors to flash messages.
+func cmmsErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, cmms.ErrInvalidStatus):
+		return "That status change is not allowed for this work order."
+	case errors.Is(err, cmms.ErrWorkOrderNotFound):
+		return "Work order not found."
+	case errors.Is(err, cmms.ErrAssetNotFound):
+		return "Asset not found."
+	case errors.Is(err, cmms.ErrSparePartNotFound):
+		return "Spare part not found."
+	case errors.Is(err, cmms.ErrSparePartUsageNotFound):
+		return "Work-order spare part not found."
+	case errors.Is(err, cmms.ErrWorkOrderNotOpen):
+		return "The work order is closed or cancelled."
+	}
+	return shared.UserSafeMessage(err)
 }
 
 // ============================================================================
@@ -336,6 +473,89 @@ func (h *Handler) getAsset(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// meterReadingTypes are the reading types offered on the meter-readings form.
+var meterReadingTypes = []string{"HOURS", "CYCLES", "DISTANCE", "TEMPERATURE", "PRESSURE", "VOLTAGE"}
+
+func (h *Handler) listMeterReadings(w http.ResponseWriter, r *http.Request) {
+	id := parseInt64(chi.URLParam(r, "id"))
+	asset, err := h.service.AssetForCompany(r.Context(), id, currentCompany(r))
+	if err != nil {
+		if errors.Is(err, cmms.ErrAssetNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Error("get asset for meter readings", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	readings, err := h.service.GetMeterReadings(r.Context(), asset.ID, "", 100)
+	if err != nil {
+		h.logger.Error("list meter readings", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	h.render(w, r, "pages/cmms/meter_readings.html", "Meter Readings "+asset.Code, map[string]any{
+		"Asset":        asset,
+		"Readings":     readings,
+		"ReadingTypes": meterReadingTypes,
+		"Today":        time.Now().UTC().Format("2006-01-02"),
+	})
+}
+
+func (h *Handler) recordMeterReading(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	id := parseInt64(chi.URLParam(r, "id"))
+	path := "/cmms/assets/" + strconv.FormatInt(id, 10) + "/meter-readings"
+	actorID := currentUser(r)
+
+	value, err := strconv.ParseFloat(strings.TrimSpace(r.PostFormValue("value")), 64)
+	if err != nil {
+		h.redirectWithFlash(w, r, path, "danger", "Reading value must be a number.")
+		return
+	}
+	readingDate, err := parseReadingDate(r.PostFormValue("reading_date"))
+	if err != nil {
+		h.redirectWithFlash(w, r, path, "danger", "Reading date must be YYYY-MM-DD or RFC3339.")
+		return
+	}
+	req := cmms.CreateMeterReadingRequest{
+		CompanyID:   currentCompany(r),
+		AssetID:     id,
+		ReadingType: strings.ToUpper(strings.TrimSpace(r.PostFormValue("reading_type"))),
+		Value:       value,
+		ReadingDate: readingDate,
+		EnteredBy:   actorID,
+		Notes:       strings.TrimSpace(r.PostFormValue("notes")),
+		ActorID:     actorID,
+	}
+	if _, err := h.service.RecordMeterReading(r.Context(), req); err != nil {
+		h.logger.Warn("record meter reading", slog.Int64("asset_id", id), slog.Any("error", err))
+		h.redirectWithFlash(w, r, path, "danger", cmmsErrorMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, path, "success", "Meter reading recorded")
+}
+
+// parseReadingDate accepts 2006-01-02 or RFC3339 and defaults to the zero
+// time (the service then uses today) when empty.
+func parseReadingDate(raw string) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, nil
+	}
+	if t, err := time.Parse("2006-01-02", raw); err == nil {
+		return t, nil
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
+}
+
 // ============================================================================
 // PM Schedules
 // ============================================================================
@@ -394,6 +614,14 @@ func (h *Handler) createPMSchedule(w http.ResponseWriter, r *http.Request) {
 		Active:           r.PostFormValue("active") == "true",
 		ActorID:          actorID,
 	}
+	if raw := strings.TrimSpace(r.PostFormValue("next_due_date")); raw != "" {
+		due, err := time.Parse("2006-01-02", raw)
+		if err != nil {
+			h.redirectWithFlash(w, r, "/cmms/pm-schedules/new", "danger", "Next due date must be YYYY-MM-DD.")
+			return
+		}
+		req.NextDueDate = &due
+	}
 
 	sched, err := h.service.CreatePMSchedule(r.Context(), req)
 	if err != nil {
@@ -402,6 +630,19 @@ func (h *Handler) createPMSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.redirectWithFlash(w, r, "/cmms/pm-schedules/"+strconv.FormatInt(sched.ID, 10), "success", "PM schedule created")
+}
+
+// runDuePMSchedules generates the preventive work orders of every schedule of
+// the active company that is due today (UTC) or earlier.
+func (h *Handler) runDuePMSchedules(w http.ResponseWriter, r *http.Request) {
+	const path = "/cmms/pm-schedules"
+	orders, err := h.service.GenerateDuePMWorkOrders(r.Context(), currentCompany(r), currentUser(r))
+	if err != nil {
+		h.logger.Warn("run due pm schedules", slog.Int("generated", len(orders)), slog.Any("error", err))
+		h.redirectWithFlash(w, r, path, "danger", fmt.Sprintf("Generated %d preventive work order(s); some due schedules failed and stay due.", len(orders)))
+		return
+	}
+	h.redirectWithFlash(w, r, path, "success", fmt.Sprintf("Generated %d preventive work order(s)", len(orders)))
 }
 
 func (h *Handler) getPMSchedule(w http.ResponseWriter, r *http.Request) {

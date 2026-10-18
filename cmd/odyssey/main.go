@@ -100,7 +100,6 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/roles"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
-	"github.com/odyssey-erp/odyssey-erp/internal/storage"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/internal/users"
 	variancepkg "github.com/odyssey-erp/odyssey-erp/internal/variance"
@@ -422,6 +421,10 @@ func main() {
 	apService.SetIntegrationHandler(integrationHooks)
 	apService.SetTaxService(taxService)
 	apHandler := ap.NewHandler(logger, apService, templates, csrfManager, sessionManager, rbacMiddleware)
+	// Match (and, on a match, post) new invoices inside the create request;
+	// the queued ap:invoice_process task is the retry path.
+	apOrchestrator := ap.NewOrchestrator(ap.NewMatchingService(apRepo), ap.NewExceptionService(apRepo), apService, apRepo)
+	apHandler.SetInlineProcessor(apOrchestrator.ProcessInvoice)
 	apHandler.SetEnqueueJob(func(invoiceID, createdBy int64) error {
 		return jobs.EnqueueProcessAPInvoice(jobClient.AsynqClient(), invoiceID, createdBy)
 	})
@@ -565,12 +568,13 @@ func main() {
 	mrpHandler.SetOutboxRepository(outboxRepo)
 
 	documentsRepo := documents.NewRepository(dbpool)
-	sharedStorage, err := storage.NewStorage(ctx, storage.StorageConfig{
-		Driver:   "local",
-		LocalDir: "./data/storage", // Use a local directory for development
-	})
+	sharedStorage, documentStorageDir, err := openDocumentStorage(ctx, cfg)
 	if err != nil {
-		logger.Error("init shared storage", slog.Any("error", err))
+		if app.DocumentStorageRequired(cfg) {
+			logger.Error("init documents storage", slog.String("dir", documentStorageDir), slog.Any("error", err))
+			os.Exit(1)
+		}
+		logger.Warn("init documents storage", slog.String("dir", documentStorageDir), slog.Any("error", err))
 	}
 	documentsService := documents.NewService(documentsRepo, sharedStorage)
 	portalHandler.SetDocumentsService(documentsService)
@@ -578,6 +582,7 @@ func main() {
 
 	cmmsRepo := cmms.NewRepository(dbpool)
 	cmmsService := cmms.NewService(cmmsRepo)
+	wireAuditLoggers(auditLogger, arService, apService, cmmsService)
 	cmmsHandler := cmmshttp.NewHandler(logger, cmmsService, templates, csrfManager, rbacMiddleware, dbpool)
 
 	qmsRepo := qms.NewRepository(dbpool)
@@ -673,6 +678,10 @@ func main() {
 		}
 		return
 	}
+
+	// Workspace tenancy: holders of these roles see every company; everyone
+	// else sees the companies of their active role assignments.
+	logger.Info("rbac global roles", slog.Any("roles", cfg.GlobalRoleNames()))
 
 	server := &http.Server{
 		Addr:         cfg.AppAddr,
@@ -789,3 +798,8 @@ func (m messagingAdapter) EnqueueMessage(ctx context.Context, msg notifications.
 	// We'll assume CompanyID = 1 for system notifications.
 	return m.svc.EnqueueMessage(ctx, 1, msg.Channel, msg.To, msg.Content, msg.CorrelationID)
 }
+
+// openDocumentStorage opens the documents storage. It must stay
+// app.OpenDocumentStorage, the function cmd/worker uses too, so both
+// processes share one blob directory.
+var openDocumentStorage = app.OpenDocumentStorage

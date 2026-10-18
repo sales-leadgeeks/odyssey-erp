@@ -153,7 +153,7 @@ LEFT JOIN storage_blobs b ON dv.blob_id = b.id
 LEFT JOIN users u ON dv.created_by = u.id
 WHERE dv.company_id = $1
   AND dv.document_id = $2
-  AND ($3::text IS NULL OR dv.status = $3)
+  AND ($3::text = '' OR dv.status = $3)
 ORDER BY dv.version_number DESC
 LIMIT $4 OFFSET $5;
 
@@ -176,6 +176,10 @@ LIMIT 1;
 UPDATE documents
 SET current_version_id = $2, updated_at = NOW()
 WHERE id = $1;
+
+-- name: LockDocumentVersionStatus :one
+-- Serialises review transitions on one version within a transaction.
+SELECT status FROM document_versions WHERE id = $1 FOR UPDATE;
 
 -- name: UpdateDocumentVersionStatus :exec
 UPDATE document_versions
@@ -208,8 +212,22 @@ SELECT EXISTS (
 -- =============================================================================
 
 -- name: InsertDocumentACL :one
-INSERT INTO document_acls (company_id, document_id, classification_id, principal_type, principal_id, permission, effect, granted_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+-- The table's UNIQUE key includes the nullable document_id/classification_id,
+-- so it never fires for document grants (classification_id IS NULL); the
+-- NOT EXISTS guard makes a repeated grant return no row instead.
+INSERT INTO document_acls (company_id, document_id, classification_id, principal_type, principal_id, permission, effect, granted_by, expires_at)
+SELECT sqlc.arg(company_id)::bigint, sqlc.narg(document_id)::bigint, sqlc.narg(classification_id)::bigint,
+       sqlc.arg(principal_type)::varchar, sqlc.arg(principal_id)::bigint, sqlc.arg(permission)::varchar,
+       sqlc.arg(effect)::varchar, sqlc.arg(granted_by)::bigint, sqlc.narg(expires_at)::timestamptz
+WHERE NOT EXISTS (
+    SELECT 1 FROM document_acls a
+    WHERE a.company_id = sqlc.arg(company_id)::bigint
+      AND a.document_id IS NOT DISTINCT FROM sqlc.narg(document_id)::bigint
+      AND a.classification_id IS NOT DISTINCT FROM sqlc.narg(classification_id)::bigint
+      AND a.principal_type = sqlc.arg(principal_type)::varchar
+      AND a.principal_id = sqlc.arg(principal_id)::bigint
+      AND a.permission = sqlc.arg(permission)::varchar
+)
 RETURNING id;
 
 -- name: DeleteDocumentACL :exec
@@ -245,13 +263,11 @@ ORDER BY created_at DESC;
 -- DOCUMENT REVIEW STEPS
 -- =============================================================================
 
--- name: GetDocumentReviewStepsForDocument :many
-SELECT rs.id, rs.company_id, rs.document_version_id, rs.step_order, rs.name,
-       rs.reviewer_role_id, rs.reviewer_user_id, rs.required_approvals, rs.status, rs.due_at, rs.created_at
-FROM document_review_steps rs
-JOIN document_versions dv ON dv.id = rs.document_version_id
-WHERE dv.document_id = $1 AND rs.status = 'PENDING'
-ORDER BY rs.step_order;
+-- name: GetDocumentReviewStep :one
+SELECT id, company_id, document_version_id, step_order, name,
+       reviewer_role_id, reviewer_user_id, required_approvals, status, due_at, created_at
+FROM document_review_steps
+WHERE id = $1;
 
 -- name: InsertDocumentReviewStep :exec
 INSERT INTO document_review_steps (company_id, document_version_id, step_order, name, reviewer_role_id, reviewer_user_id, required_approvals, status, due_at)
@@ -383,14 +399,22 @@ WHERE id = $1 AND company_id = $2 AND active = TRUE;
 -- =============================================================================
 
 -- name: InsertDocumentSignatureChallenge :one
-INSERT INTO document_signature_challenges (company_id, document_version_id, signer_id, expiry)
-VALUES ($1, $2, $3, $4)
+INSERT INTO document_signature_challenges (company_id, challenge_id, document_version_id, signer_id, meaning, policy_version, expiry)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING challenge_id;
 
 -- name: GetDocumentSignatureChallenge :one
-SELECT challenge_id, company_id, document_version_id, signer_id, expiry, created_at
+SELECT challenge_id, company_id, document_version_id, signer_id, meaning, policy_version, expiry, used, created_at
 FROM document_signature_challenges
 WHERE challenge_id = $1;
+
+-- name: ConsumeDocumentSignatureChallenge :one
+-- Atomically marks an unused, unexpired challenge as used. No row means the
+-- challenge is unknown, already used or expired.
+UPDATE document_signature_challenges
+SET used = TRUE
+WHERE challenge_id = $1 AND used = FALSE AND expiry > NOW()
+RETURNING challenge_id, company_id, document_version_id, signer_id, meaning, policy_version, expiry, used, created_at;
 
 -- name: InsertDocumentSignature :one
 INSERT INTO document_signatures (company_id, document_version_id, challenge_id, signer_id, record_version, record_hash, meaning, policy_version, auth_method)
@@ -465,6 +489,10 @@ INSERT INTO storage_blobs (
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
 ) RETURNING id;
+
+-- name: DeleteStorageBlob :exec
+DELETE FROM storage_blobs
+WHERE id = $1 AND company_id = $2;
 
 -- name: CreateDocumentOCRJob :one
 INSERT INTO doc_ocr_jobs (
