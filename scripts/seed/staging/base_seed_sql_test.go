@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/app"
 )
 
 // baseSeedSourceFiles are the files that hold base seeder SQL.
@@ -139,6 +141,163 @@ var baseV011OnlyRoutePermissions = map[string]bool{
 	"procurement.p2p_exception.view":    true,
 }
 
+// resolvePermissionArg returns the permission named by a RequireAny/RequireAll
+// argument: a string literal or an internal/shared constant.
+func resolvePermissionArg(t *testing.T, rel string, arg ast.Expr, consts map[string]string) (string, bool) {
+	t.Helper()
+	switch a := arg.(type) {
+	case *ast.BasicLit:
+		v, err := strconv.Unquote(a.Value)
+		if err != nil {
+			t.Fatalf("%s: unquote %s: %v", rel, a.Value, err)
+		}
+		return v, true
+	case *ast.SelectorExpr:
+		v, ok := consts[a.Sel.Name]
+		if !ok {
+			t.Fatalf("%s: cannot resolve permission constant %s", rel, a.Sel.Name)
+		}
+		return v, true
+	default:
+		t.Fatalf("%s: unsupported permission argument %T", rel, arg)
+	}
+	return "", false
+}
+
+var routeRegistrationMethods = map[string]bool{
+	"Get": true, "Post": true, "Put": true, "Patch": true, "Delete": true,
+	"Head": true, "Options": true, "Connect": true, "Trace": true,
+	"Handle": true, "HandleFunc": true, "Method": true, "MethodFunc": true,
+}
+
+// routePathOf returns the literal path of a chi route registration call such
+// as r.Get("/exceptions", h), or false when call is not one.
+func routePathOf(call *ast.CallExpr) (string, bool) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || !routeRegistrationMethods[sel.Sel.Name] || len(call.Args) == 0 {
+		return "", false
+	}
+	// Method/MethodFunc take the HTTP method first and the path second.
+	arg := call.Args[0]
+	if (sel.Sel.Name == "Method" || sel.Sel.Name == "MethodFunc") && len(call.Args) > 1 {
+		arg = call.Args[1]
+	}
+	bl, ok := arg.(*ast.BasicLit)
+	if !ok || bl.Kind != token.STRING {
+		return "", false
+	}
+	v, err := strconv.Unquote(bl.Value)
+	if err != nil {
+		return "", false
+	}
+	return v, true
+}
+
+// apMountPrefix is where internal/ap mounts its routes.
+const apMountPrefix = "/finance/ap"
+
+// checkV011OnlyPermissionRoute fails the test unless the RequireAny/RequireAll
+// call carrying a v0.11-only permission guards nothing but /exceptions routes
+// of internal/ap/handler.go that the v0.10-core profile blocks. parents are the
+// ancestors of call, outermost first. Two registration shapes are understood:
+//
+//	r.With(h.rbac.RequireAny(P)).Post("/exceptions/{id}/resolve", ...)
+//	r.Group(func(r chi.Router) { r.Use(h.rbac.RequireAny(P)); r.Get("/exceptions", ...) })
+//
+// Anything else is rejected so a new shape cannot slip past the exclusion.
+func checkV011OnlyPermissionRoute(t *testing.T, rel, perm string, parents []ast.Node, call *ast.CallExpr) {
+	t.Helper()
+	if rel != "internal/ap/handler.go" {
+		t.Errorf("%s: %q is excluded as v0.11-only but is required outside internal/ap/handler.go", rel, perm)
+		return
+	}
+	if len(parents) == 0 {
+		t.Errorf("%s: %q: RequireAny call has no parent", rel, perm)
+		return
+	}
+	var paths []string
+	switch parent := parents[len(parents)-1].(type) {
+	case *ast.CallExpr:
+		sel, ok := parent.Fun.(*ast.SelectorExpr)
+		if !ok {
+			t.Errorf("%s: %q: unsupported use of the permission", rel, perm)
+			return
+		}
+		switch sel.Sel.Name {
+		case "With":
+			// r.With(RequireAny(P)).<Method>("/path", ...)
+			if len(parents) < 3 {
+				t.Errorf("%s: %q: With(...) is not followed by a route registration", rel, perm)
+				return
+			}
+			outer, ok := parents[len(parents)-3].(*ast.CallExpr)
+			if !ok || outer.Fun != parents[len(parents)-2] {
+				t.Errorf("%s: %q: With(...) is not followed by a route registration", rel, perm)
+				return
+			}
+			path, ok := routePathOf(outer)
+			if !ok {
+				t.Errorf("%s: %q: With(...) is not followed by a literal-path route registration", rel, perm)
+				return
+			}
+			paths = append(paths, path)
+		case "Use":
+			// r.Use(RequireAny(P)) guards every route of the enclosing group.
+			var body *ast.BlockStmt
+			for i := len(parents) - 1; i >= 0; i-- {
+				if fn, ok := parents[i].(*ast.FuncLit); ok {
+					body = fn.Body
+					break
+				}
+			}
+			if body == nil {
+				t.Errorf("%s: %q: Use(...) is not inside a route group func literal", rel, perm)
+				return
+			}
+			ast.Inspect(body, func(n ast.Node) bool {
+				if c, ok := n.(*ast.CallExpr); ok {
+					if path, ok := routePathOf(c); ok {
+						paths = append(paths, path)
+					}
+				}
+				return true
+			})
+		default:
+			t.Errorf("%s: %q: unsupported use of the permission (%s)", rel, perm, sel.Sel.Name)
+			return
+		}
+	default:
+		t.Errorf("%s: %q: unsupported use of the permission (%T)", rel, perm, parent)
+		return
+	}
+	if len(paths) == 0 {
+		t.Errorf("%s: %q guards no route registration the test can see", rel, perm)
+		return
+	}
+	for _, path := range paths {
+		if path != "/exceptions" && !strings.HasPrefix(path, "/exceptions/") {
+			t.Errorf("%s: %q is excluded as v0.11-only but also guards route %q, which is not under /exceptions", rel, perm, path)
+			continue
+		}
+		full := apMountPrefix + strings.NewReplacer("{id}", "1").Replace(path)
+		if app.ReleaseProfileV010Core.AllowsPath(full) {
+			t.Errorf("%s: %q guards %s, which the v0.10-core profile admits", rel, perm, full)
+		}
+	}
+}
+
+// TestBaseSeedV011OnlyExclusionIsBlockedByCoreProfile pins the profile side of
+// the exclusion: the AP exception workbench must stay unreachable under
+// v0.10-core, and reachable under v0.11-finance.
+func TestBaseSeedV011OnlyExclusionIsBlockedByCoreProfile(t *testing.T) {
+	if app.ReleaseProfileV010Core.AllowsPath("/finance/ap/exceptions") {
+		t.Error("v0.10-core admits /finance/ap/exceptions; the v0.10-core seeder would then lack p2p_exception permissions its routes require")
+	}
+	if !app.ReleaseProfileV011Finance.AllowsPath("/finance/ap/exceptions") {
+		t.Error("v0.11-finance must serve /finance/ap/exceptions")
+	}
+}
+
 // TestBaseSeedAdminPermissionsMatchRouteHandlers re-derives the admin
 // permission set from the RequireAny/RequireAll calls of the certified route
 // handlers (string literals and internal/shared constants), so a route
@@ -185,7 +344,14 @@ func TestBaseSeedAdminPermissionsMatchRouteHandlers(t *testing.T) {
 			t.Fatalf("parse %s: %v", file, err)
 		}
 		calls := 0
+		var stack []ast.Node
 		ast.Inspect(f, func(n ast.Node) bool {
+			if n == nil {
+				stack = stack[:len(stack)-1]
+				return true
+			}
+			parents := append([]ast.Node(nil), stack...)
+			stack = append(stack, n)
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
@@ -196,21 +362,13 @@ func TestBaseSeedAdminPermissionsMatchRouteHandlers(t *testing.T) {
 			}
 			calls++
 			for _, arg := range call.Args {
-				switch a := arg.(type) {
-				case *ast.BasicLit:
-					v, err := strconv.Unquote(a.Value)
-					if err != nil {
-						t.Fatalf("%s: unquote %s: %v", rel, a.Value, err)
-					}
-					want[v] = true
-				case *ast.SelectorExpr:
-					v, ok := consts[a.Sel.Name]
-					if !ok {
-						t.Fatalf("%s: cannot resolve permission constant %s", rel, a.Sel.Name)
-					}
-					want[v] = true
-				default:
-					t.Fatalf("%s: unsupported permission argument %T", rel, arg)
+				if perm, ok := resolvePermissionArg(t, rel, arg, consts); ok && baseV011OnlyRoutePermissions[perm] {
+					checkV011OnlyPermissionRoute(t, rel, perm, parents, call)
+				}
+			}
+			for _, arg := range call.Args {
+				if perm, ok := resolvePermissionArg(t, rel, arg, consts); ok {
+					want[perm] = true
 				}
 			}
 			return true
