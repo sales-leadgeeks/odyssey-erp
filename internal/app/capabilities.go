@@ -107,8 +107,9 @@ var coreRoutePrefixes = []string{
 	"/settings/integrations",
 }
 
-// v0.11-finance is cumulative: it adds the bounded treasury/P2P automation
-// surfaces without widening the rest of the product route set.
+// v0.11-finance is cumulative: every v0.10-core route plus the bounded
+// treasury/P2P automation surfaces below, so a v0.11 release cannot drop a
+// v0.10 feature.
 var financeAutomationRoutePrefixes = []string{
 	"/finance/bankfeeds",
 	"/finance/forecasting",
