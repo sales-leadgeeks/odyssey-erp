@@ -3,17 +3,24 @@ package notifications
 import "time"
 
 const (
-	TypeInvoiceIssued        = "invoice_issued"
-	TypeApprovalRequested    = "approval_requested"
-	TypeReportDelivered      = "report_delivered"
-	TypePasswordReset        = "password_reset"
-	TypeApprovalAssigned     = "approval_assigned"
-	TypeApprovalEscalated    = "approval_escalated"
-	TypeApprovalApproved     = "approval_approved"
-	TypeApprovalRejected     = "approval_rejected"
-	TypeCRMActivityReminder  = "crm_activity_reminder"
-	TypeCRMActivityEscalated = "crm_activity_escalated"
-	TypeCRMOwnerReassigned   = "crm_owner_reassigned"
+	TypeInvoiceIssued                  = "invoice_issued"
+	TypeApprovalRequested              = "approval_requested"
+	TypeReportDelivered                = "report_delivered"
+	TypePasswordReset                  = "password_reset"
+	TypeApprovalAssigned               = "approval_assigned"
+	TypeApprovalEscalated              = "approval_escalated"
+	TypeApprovalApproved               = "approval_approved"
+	TypeApprovalRejected               = "approval_rejected"
+	TypeCRMActivityReminder            = "crm_activity_reminder"
+	TypeCRMActivityEscalated           = "crm_activity_escalated"
+	TypeCRMOwnerReassigned             = "crm_owner_reassigned"
+	TypePaymentReconciliationUnmatched = "payment_reconciliation_unmatched"
+	TypeConnectorDeadLetter            = "connector_dead_letter"
+	// TypeFinancePaymentRecovery is emitted by the v0.11 finance payment
+	// recovery scan. It is intentionally separate from the legacy connector
+	// reconciliation alert so operators can route the two workflows
+	// independently without changing the existing paymentAlertSink contract.
+	TypeFinancePaymentRecovery = "finance_payment_recovery"
 )
 
 type Notification struct {

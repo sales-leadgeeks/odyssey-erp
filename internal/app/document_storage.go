@@ -20,15 +20,16 @@ const (
 var devDocumentStorageDir = filepath.Join("data", "storage")
 
 // DocumentStorageRequired reports whether a documents storage that cannot be
-// opened or written must stop the process: true for staging and production.
+// opened or written must stop the process: true for staging, the finance
+// sandbox and production, which all run from immutable release directories.
 func DocumentStorageRequired(cfg *Config) bool {
-	return cfg != nil && (cfg.AppEnv == "staging" || cfg.IsProduction())
+	return cfg != nil && (cfg.AppEnv == "staging" || cfg.IsFinanceSandbox() || cfg.IsProduction())
 }
 
 // DocumentStorageDir resolves the documents directory shared by the web
 // process and the worker: an explicit DOCUMENT_STORAGE_DIR wins; otherwise
-// staging and production use DefaultDocumentStorageDir and every other
-// APP_ENV the relative data/storage.
+// staging, the finance sandbox and production use DefaultDocumentStorageDir
+// and every other APP_ENV the relative data/storage.
 func DocumentStorageDir(cfg *Config) string {
 	if cfg != nil {
 		if dir := strings.TrimSpace(cfg.DocumentStorageDir); dir != "" {

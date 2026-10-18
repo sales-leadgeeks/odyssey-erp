@@ -1,7 +1,7 @@
 # ODYSSEY ERP: PRODUCTION DEPLOYMENT GUIDE
 
 **Version:** 1.1.0
-**Date:** 2026-08-10
+**Date:** 2026-08-12
 **Deployment target:** Self-managed VPS
 **Status:** Production runbook; operator sign-off required
 
@@ -31,6 +31,10 @@ reproducible for a given commit and toolchain; its SPDX SBOM is a sibling file,
 `odyssey-v010-core-<sha>.sbom.spdx.json`, attested alongside the bundle with its
 own digest rather than packed inside it. Record both digests when promoting a
 release.
+
+The cumulative `v0.11-finance` profile is documented for the next finance
+automation certification cycle, but it is not production-certified and must not
+be used for promotion until its matrix evidence is complete.
 
 ---
 
@@ -78,7 +82,9 @@ release.
 
 ### Environment Variables
 
-Create `.env.production`:
+Create `/opt/odyssey/.env` on the VPS. This file stays outside release
+directories, is never committed, and is sourced by both systemd services and
+the native deployment workflow:
 
 ```bash
 # Application
@@ -305,10 +311,13 @@ export PG_DSN="postgres://odyssey_user:password@db-host:5432/odyssey?sslmode=req
 # hosts; deliberate deploys use the unguarded remote variant.
 make migrate-up-remote
 
-# Verify migration status
+# Verify the current migration version; this fails if the database is unreachable
 make migrate-status
 
-# Expected output: All migrations applied successfully
+# Run the repository's migration safety tests before a staging rehearsal
+make test-migrate
+
+# Expected output: the latest migration version and passing migration tests
 ```
 
 ### 3. Create Indexes
@@ -342,68 +351,56 @@ psql $PG_DSN -c "SELECT COUNT(*) as warehouse_count FROM warehouses;"
 
 ## Deployment Steps
 
-### 1. Build Binary
+### 1. Native release layout
+
+Production uses the following native release layout. The
+`.github/workflows/deploy-native.yml` file on the `staging` branch is
+intentionally a staging workflow; follow
+[STAGING_DEPLOYMENT.md](STAGING_DEPLOYMENT.md) for that branch. Do not point
+the staging workflow at the production paths below.
 
 ```bash
-# Build for production
-make build
-
-# Verify binary
-./odyssey-erp version
-
-# Expected: Version 1.0.0 (production)
+sudo install -d -o odyssey -g odyssey -m 0755 /opt/odyssey/releases
+sudo install -d -o odyssey -g odyssey -m 0755 /opt/odyssey
+sudo install -o odyssey -g odyssey -m 0600 /dev/null /opt/odyssey/.env
 ```
 
-### 2. Prepare Application Directory
+Each release is uploaded to `/opt/odyssey/releases/<short-sha>` and contains
+`odyssey`, `worker`, `bootstrap-admin`, `migrate`, `migrations/`, `web/`, and
+checksum/revision metadata. The workflow switches the atomic
+`/opt/odyssey/current` symlink only after migrations and checksum verification.
+Configure these repository secrets before enabling the workflow:
+`PRODUCTION_HOST`, `PRODUCTION_USER`, and `PRODUCTION_SSH_KEY`. Configure a
+GitHub `production` environment with required reviewers if deployment approval
+is needed. `PRODUCTION_USER` must be able to write the release/current paths
+and run the two systemd commands with passwordless `sudo -n`.
 
-```bash
-# Create application directories
-mkdir -p /opt/odyssey/{bin,config,certs,logs}
-
-# Copy binary
-cp odyssey-erp /opt/odyssey/bin/
-chmod +x /opt/odyssey/bin/odyssey-erp
-
-# Copy configuration
-cp config/production.yaml /opt/odyssey/config/
-cp .env.production /opt/odyssey/
-
-# Copy TLS certificates
-cp /path/to/certs/* /opt/odyssey/certs/
-chmod 600 /opt/odyssey/certs/*
-
-# Set permissions
-chown -R odyssey:odyssey /opt/odyssey
-chmod 755 /opt/odyssey/bin/odyssey-erp
-```
-
-### 3. Create Systemd Service
+### 2. Create systemd services
 
 Create `/etc/systemd/system/odyssey.service`:
 
 ```ini
 [Unit]
 Description=Odyssey ERP Application
-After=network.target postgresql.service
-Requires=postgresql.service
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=odyssey
 Group=odyssey
-WorkingDirectory=/opt/odyssey
+WorkingDirectory=/opt/odyssey/current
 
 # Load environment
-EnvironmentFile=/opt/odyssey/.env.production
+EnvironmentFile=/opt/odyssey/.env
 
 # Start command
-ExecStart=/opt/odyssey/bin/odyssey-erp \
-  -config /opt/odyssey/config/production.yaml
+ExecStart=/opt/odyssey/current/odyssey
 
 # Restart policy
 Restart=on-failure
 RestartSec=10
-StartLimitInterval=60
+StartLimitIntervalSec=60
 StartLimitBurst=3
 
 # Process management
@@ -424,28 +421,58 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 ```
 
-### 4. Start Service
+Create `/etc/systemd/system/odyssey-worker.service` with the same unit policy
+and environment, but run the background worker:
+
+```ini
+[Unit]
+Description=Odyssey ERP Worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=odyssey
+Group=odyssey
+WorkingDirectory=/opt/odyssey/current
+EnvironmentFile=/opt/odyssey/.env
+ExecStart=/opt/odyssey/current/worker
+Restart=on-failure
+RestartSec=10
+StartLimitIntervalSec=60
+StartLimitBurst=3
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=odyssey-worker
+PrivateTmp=yes
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+### 3. Enable services
 
 ```bash
 # Reload systemd
 sudo systemctl daemon-reload
 
-# Enable on boot
-sudo systemctl enable odyssey
-
-# Start service
-sudo systemctl start odyssey
+# Enable and start both processes
+sudo systemctl enable --now odyssey.service odyssey-worker.service
 
 # Check status
-sudo systemctl status odyssey
+sudo systemctl status odyssey.service odyssey-worker.service
 
 # View logs
-sudo journalctl -u odyssey -f
+sudo journalctl -u odyssey.service -u odyssey-worker.service -f
 
 # Expected: Service started successfully, listening on :8080
 ```
 
-### 5. Configure Reverse Proxy (Nginx)
+### 4. Configure Reverse Proxy (Nginx)
 
 Create `/etc/nginx/sites-available/odyssey`:
 
@@ -528,7 +555,7 @@ sudo systemctl reload nginx
 
 ```bash
 # Basic health check
-curl -s https://app.odyssey.com/health | jq .
+curl -s https://app.odyssey.com/healthz | jq .
 
 # Expected response:
 # {
@@ -569,13 +596,13 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 ```bash
 # View application logs
-sudo journalctl -u odyssey -n 100
+sudo journalctl -u odyssey.service -u odyssey-worker.service -n 100
 
 # Tail logs in real-time
-sudo journalctl -u odyssey -f
+sudo journalctl -u odyssey.service -u odyssey-worker.service -f
 
 # Filter by log level
-sudo journalctl -u odyssey --priority err
+sudo journalctl -u odyssey.service -u odyssey-worker.service --priority err
 
 # Set retention
 echo "SystemMaxUse=1G" | sudo tee -a /etc/systemd/journald.conf
@@ -596,6 +623,9 @@ curl -s https://app.odyssey.com/metrics
 # - Database query times
 # - Cache hit ratio
 # - Active connections
+
+# The worker exposes reconciliation and connector recovery counters separately.
+curl -s http://127.0.0.1:9091/metrics
 ```
 
 ### 3. Alerting Rules
@@ -627,17 +657,14 @@ expr: cache_hit_ratio < 0.7
 ### Quick Rollback (< 5 minutes)
 
 ```bash
-# Stop current version
-sudo systemctl stop odyssey
+# Point the current symlink at a previously verified release
+sudo ln -sfn /opt/odyssey/releases/<previous-short-sha> /opt/odyssey/current
 
-# Restore previous binary
-cp /opt/odyssey/backups/odyssey-erp.previous /opt/odyssey/bin/odyssey-erp
-
-# Start previous version
-sudo systemctl start odyssey
+# Restart both processes
+sudo systemctl restart odyssey.service odyssey-worker.service
 
 # Verify health
-curl -s https://app.odyssey.com/health
+curl -fsS https://app.odyssey.com/healthz
 ```
 
 ### Database Rollback (if migrations failed)
@@ -662,12 +689,11 @@ ls -la /opt/odyssey/backups/
 # Restore database from backup (if needed)
 pg_restore -d odyssey /opt/odyssey/backups/odyssey.sql.gz
 
-# Restore application binary and config
-rm -rf /opt/odyssey/bin /opt/odyssey/config
-cp -r /opt/odyssey/backups/previous/* /opt/odyssey/
+# Restore the application symlink and restart both processes
+sudo ln -sfn /opt/odyssey/releases/<previous-short-sha> /opt/odyssey/current
 
 # Restart
-sudo systemctl restart odyssey
+sudo systemctl restart odyssey.service odyssey-worker.service
 ```
 
 ---
@@ -776,7 +802,7 @@ psql -c "SELECT count(*) FROM pg_stat_activity WHERE state = 'active';"
 ### Incident Response
 
 1. **Check logs:** `sudo journalctl -u odyssey -f`
-2. **Verify health:** `curl https://app.odyssey.com/health`
+2. **Verify health:** `curl https://app.odyssey.com/healthz`
 3. **Check database:** `psql $PG_DSN -c "SELECT 1"`
 4. **Restart if needed:** `sudo systemctl restart odyssey`
 5. **Document in runbook**
@@ -816,4 +842,4 @@ psql -c "SELECT count(*) FROM pg_stat_activity WHERE state = 'active';"
 
 ---
 
-**Deployment Status: READY FOR PRODUCTION** ✅
+**Deployment Status:** VPS runbook; operator sign-off and production evidence required.

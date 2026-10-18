@@ -28,11 +28,78 @@ const (
 	AuditEntityWorkOrderSparePart = "cmms_work_order_spare_part"
 )
 
+// ServiceRepository is the persistence contract used by the CMMS service.
+// Keeping the contract at the service boundary makes predictive evaluation
+// testable without a database while the SQL repository remains the production
+// implementation.
+type ServiceRepository interface {
+	InsertWorkOrder(ctx context.Context, req CreateWorkOrderRequest, number string) (WorkOrder, error)
+	GetWorkOrder(ctx context.Context, id int64) (WorkOrder, error)
+	ListWorkOrders(ctx context.Context, filter ListWorkOrdersFilter) ([]WorkOrder, error)
+	UpdateWorkOrder(ctx context.Context, id int64, req UpdateWorkOrderRequest) (WorkOrder, error)
+	UpdateWorkOrderStatus(ctx context.Context, id, companyID int64, from, to Status) (bool, error)
+	CountWorkOrdersWithPrefix(ctx context.Context, companyID int64, prefix string) (int64, error)
+	InsertTask(ctx context.Context, req CreateTaskRequest) (WorkOrderTask, error)
+	UpdateTask(ctx context.Context, id int64, req UpdateTaskRequest) (WorkOrderTask, error)
+	CompleteTask(ctx context.Context, id int64, actorID int64, actualHours float64) (WorkOrderTask, error)
+	InsertAsset(ctx context.Context, req CreateAssetRequest) (Asset, error)
+	GetAsset(ctx context.Context, id int64) (Asset, error)
+	ListAssets(ctx context.Context, filter ListAssetsFilter) ([]Asset, error)
+	UpdateAsset(ctx context.Context, id int64, req UpdateAssetRequest) (Asset, error)
+	InsertLocation(ctx context.Context, req CreateLocationRequest) (Location, error)
+	GetLocation(ctx context.Context, id int64) (Location, error)
+	ListLocations(ctx context.Context, companyID int64) ([]Location, error)
+	InsertPMSchedule(ctx context.Context, req CreatePMScheduleRequest) (PreventiveMaintenanceSchedule, error)
+	GetPMSchedule(ctx context.Context, id int64) (PreventiveMaintenanceSchedule, error)
+	ListPMSchedules(ctx context.Context, assetID int64) ([]PreventiveMaintenanceSchedule, error)
+	ListAllDuePMSchedules(ctx context.Context, asOf time.Time) ([]PreventiveMaintenanceSchedule, error)
+	GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOrderRequest, number string, schedID int64, nextDate time.Time, nextMeter float64) (WorkOrder, error)
+	InsertMeterReading(ctx context.Context, req CreateMeterReadingRequest) (MeterReading, error)
+	GetMeterReadings(ctx context.Context, assetID int64, readingType string, limit int) ([]MeterReading, error)
+	InsertSparePart(ctx context.Context, req CreateSparePartRequest) (SparePart, error)
+	GetSparePart(ctx context.Context, id int64) (SparePart, error)
+	ListSpareParts(ctx context.Context, companyID int64) ([]SparePart, error)
+	InsertWorkOrderSparePart(ctx context.Context, req AddSparePartRequest) (WorkOrderSparePart, error)
+	IssueSparePart(ctx context.Context, id int64, actorID int64) (bool, error)
+	GetIoTSensor(ctx context.Context, id int64) (IoTSensor, error)
+	CreateIoTSensor(ctx context.Context, sensor IoTSensor) (int64, error)
+	InsertIoTReadingAt(ctx context.Context, sensorID int64, value float64, timestamp time.Time) (int64, error)
+	UpdateIoTSensorReading(ctx context.Context, sensorID int64, val float64, ts time.Time) error
+	CreatePredictiveModel(ctx context.Context, model PredictiveModel) (int64, error)
+	CreatePredictiveAlert(ctx context.Context, alert PredictiveAlert) (int64, error)
+	ListPredictiveAnomalies(ctx context.Context, companyID int64) ([]PredictiveAnomaly, error)
+	CloseWorkOrder(ctx context.Context, id, companyID int64) (bool, error)
+	CompleteWorkOrder(ctx context.Context, id, companyID int64, actualHours *float64) (bool, error)
+	GetWorkOrderSparePart(ctx context.Context, id int64) (WorkOrderSparePart, error)
+	ListDuePMSchedules(ctx context.Context, companyID int64, asOf time.Time) ([]PreventiveMaintenanceSchedule, error)
+	ListWorkOrderSpareParts(ctx context.Context, workOrderID int64) ([]WorkOrderSparePart, error)
+}
+
+var _ ServiceRepository = (*Repository)(nil)
+
+// DefaultPredictiveThreshold is the service-level fallback for predictive
+// evaluations. Threshold selection belongs to the service so callers can
+// replace it with a rule that uses the complete anomaly projection.
+const DefaultPredictiveThreshold = 1000.0
+
+// PredictiveThresholdRule resolves the threshold for one predictive anomaly.
+// The service rejects a non-finite value returned by the rule.
+type PredictiveThresholdRule func(PredictiveAnomaly) float64
+
+// PredictiveThreshold is retained as a concise alias for callers that prefer
+// to name the injected dependency as a threshold rather than a rule.
+type PredictiveThreshold = PredictiveThresholdRule
+
+func defaultPredictiveThreshold(_ PredictiveAnomaly) float64 {
+	return DefaultPredictiveThreshold
+}
+
 // Service orchestrates CMMS operations.
 type Service struct {
-	repo  *Repository
-	now   func() time.Time
-	audit AuditPort
+	repo                ServiceRepository
+	now                 func() time.Time
+	predictiveThreshold PredictiveThresholdRule
+	audit               AuditPort
 }
 
 // SetAuditLogger attaches the audit sink. Without one, writes are not audited.
@@ -62,8 +129,24 @@ func (s *Service) record(ctx context.Context, actorID int64, entity, action stri
 }
 
 // NewService constructs a Service instance.
-func NewService(repo *Repository) *Service {
-	return &Service{repo: repo, now: time.Now}
+func NewService(repo ServiceRepository) *Service {
+	return &Service{repo: repo, now: time.Now, predictiveThreshold: defaultPredictiveThreshold}
+}
+
+// NewServiceWithPredictiveThreshold constructs a Service with an injected
+// threshold rule for predictive evaluations. A nil rule restores the default.
+func NewServiceWithPredictiveThreshold(repo ServiceRepository, rule PredictiveThresholdRule) *Service {
+	service := NewService(repo)
+	if rule != nil {
+		service.predictiveThreshold = rule
+	}
+	return service
+}
+
+// NewServiceWithThresholdRule is an explicit alias for callers that describe
+// the injected threshold dependency as a rule.
+func NewServiceWithThresholdRule(repo ServiceRepository, rule PredictiveThresholdRule) *Service {
+	return NewServiceWithPredictiveThreshold(repo, rule)
 }
 
 // WithNow overrides the clock for deterministic tests.
@@ -920,20 +1003,53 @@ func (s *Service) ProcessIoTReading(ctx context.Context, sensorID int64, value f
 // EvaluatePredictiveAlerts runs a simplified heuristic model evaluation over incoming sensor data.
 // In a real system, this would call out to an external ML inference service or rule engine.
 func (s *Service) EvaluatePredictiveAlerts(ctx context.Context, companyID, assetID int64, modelID int64, sensorID int64, reading float64) error {
-	// Dummy rule: if reading exceeds an arbitrary threshold, create a predictive alert.
-	if reading > 1000.0 {
-		alert := PredictiveAlert{
-			CompanyID:   companyID,
-			AssetID:     assetID,
-			SensorID:    &sensorID,
-			ModelID:     &modelID,
-			Severity:    "CRITICAL",
-			Description: fmt.Sprintf("Predictive Model detected anomaly in sensor reading: %f", reading),
-		}
-		_, err := s.repo.CreatePredictiveAlert(ctx, alert)
-		if err != nil {
-			return fmt.Errorf("cmms: failed to generate predictive alert: %w", err)
-		}
+	anomaly := PredictiveAnomaly{
+		CompanyID: companyID,
+		AssetID:   assetID,
+		SensorID:  sensorID,
+		ModelID:   modelID,
+		Value:     reading,
+	}
+	if err := validatePredictiveFinite("reading", anomaly.Value); err != nil {
+		return err
+	}
+	threshold, err := s.predictiveThresholdFor(anomaly)
+	if err != nil {
+		return err
+	}
+	if reading <= threshold {
+		return nil
+	}
+
+	alert := PredictiveAlert{
+		CompanyID:   companyID,
+		AssetID:     assetID,
+		SensorID:    &sensorID,
+		ModelID:     &modelID,
+		Severity:    "CRITICAL",
+		Description: fmt.Sprintf("Predictive Model detected anomaly in sensor reading: %f", reading),
+	}
+	if _, err := s.repo.CreatePredictiveAlert(ctx, alert); err != nil {
+		return fmt.Errorf("cmms: failed to generate predictive alert: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) predictiveThresholdFor(anomaly PredictiveAnomaly) (float64, error) {
+	rule := s.predictiveThreshold
+	if rule == nil {
+		rule = defaultPredictiveThreshold
+	}
+	threshold := rule(anomaly)
+	if err := validatePredictiveFinite("threshold", threshold); err != nil {
+		return 0, err
+	}
+	return threshold, nil
+}
+
+func validatePredictiveFinite(name string, value float64) error {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return fmt.Errorf("cmms: predictive %s must be finite", name)
 	}
 	return nil
 }
@@ -1000,6 +1116,17 @@ func (s *Service) EvaluatePredictiveAlertsBatch(ctx context.Context, companyID i
 	}
 	alerts := make([]PredictiveAlert, 0, len(anomalies))
 	for _, anomaly := range anomalies {
+		if err := validatePredictiveFinite("anomaly value", anomaly.Value); err != nil {
+			return alerts, err
+		}
+		threshold, err := s.predictiveThresholdFor(anomaly)
+		if err != nil {
+			return alerts, err
+		}
+		if anomaly.Value <= threshold {
+			continue
+		}
+
 		alert := PredictiveAlert{
 			CompanyID:   anomaly.CompanyID,
 			AssetID:     anomaly.AssetID,

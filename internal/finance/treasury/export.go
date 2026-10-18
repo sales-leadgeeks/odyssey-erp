@@ -13,6 +13,11 @@ type BankFormatEncoder interface {
 
 type CSVEncoder struct{}
 
+// BankFormat identifies the reviewed provider-neutral format emitted by this
+// encoder. The identity is checked against a company payment policy before an
+// artifact is marked exported.
+func (e *CSVEncoder) BankFormat() string { return "csv" }
+
 func (e *CSVEncoder) Encode(batch PaymentBatch, items []PaymentBatchItem) ([]byte, string, error) {
 	var buffer bytes.Buffer
 	writer := csv.NewWriter(&buffer)
@@ -24,7 +29,7 @@ func (e *CSVEncoder) Encode(batch PaymentBatch, items []PaymentBatchItem) ([]byt
 			batch.ReferenceCode,
 			fmt.Sprintf("%d", item.SupplierID),
 			fmt.Sprintf("%d", item.BankAccountID),
-			fmt.Sprintf("%.2f", item.Amount),
+			item.Amount.String(),
 			batch.Currency,
 		}); err != nil {
 			return nil, "", err

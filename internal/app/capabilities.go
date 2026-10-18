@@ -150,6 +150,9 @@ func (p ReleaseProfile) AllowedPathPrefixes() []string {
 		return []string{"/"}
 	}
 	result := p.boundedRoutePrefixes()
+	if len(result) == 0 {
+		return nil
+	}
 	sort.Strings(result)
 	return result
 }

@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 )
 
 // Repository is the treasury persistence port. Generated SQL types stay inside
@@ -32,15 +34,63 @@ type Repository interface {
 	RemovePaymentBatchItem(ctx context.Context, id int64) error
 }
 
+// APInvoiceAllocationValidator is an optional persistence capability for
+// amount-aware proposal checks. The legacy eligibility method above confirms
+// that an invoice is posted and unpaid, while this extension also accounts for
+// active treasury proposals from the same company. Keeping it optional lets
+// lightweight repositories remain source-compatible; PostgreSQL implements
+// the capability at the exact NUMERIC boundary.
+type APInvoiceAllocationValidator interface {
+	APInvoiceAllocationAvailable(context.Context, int64, int64, int64, string, int64, Amount) (bool, error)
+}
+
+// AtomicPaymentBatchItemCreator is implemented by the PostgreSQL repository
+// so an AP-backed proposal cannot race another proposal between its balance
+// check and item insert. The legacy creator remains available for lightweight
+// repositories that do not provide database locking.
+type AtomicPaymentBatchItemCreator interface {
+	CreatePaymentBatchItemAtomically(context.Context, PaymentBatchItemCreate) (PaymentBatchItem, error)
+}
+
+// BatchConfigurationValidator is an optional repository capability used by
+// live execution paths. Keeping it separate preserves compatibility with
+// lightweight in-memory repositories while PostgreSQL enforces tenant scope
+// before a batch can be executed.
+type BatchConfigurationValidator interface {
+	PaymentConnectionBelongsToCompany(context.Context, int64, int64) (bool, error)
+	SourceBankAccountBelongsToCompany(context.Context, int64, int64, string) (bool, error)
+}
+
 // APService defines the required interoperability hooks into Accounts Payable.
 type APService interface {
-	MarkInvoicePaid(ctx context.Context, invoiceID, batchID int64, amount float64) error
+	MarkInvoicePaid(ctx context.Context, invoiceID, batchID int64, amount Amount) error
+}
+
+// ExecutionEnqueuer is the narrow boundary between treasury approval and the
+// finance outbox. Implementations must make enqueueing idempotent by batch and
+// item identity and must not call a provider in the HTTP request.
+type ExecutionEnqueuer interface {
+	EnqueueBatchExecution(context.Context, int64, int64, int64) (ExecutionBatchResult, error)
+}
+
+type ExecutionBatchResult struct {
+	BatchID      int64   `json:"batch_id"`
+	CommandCount int     `json:"command_count"`
+	CommandIDs   []int64 `json:"command_ids,omitempty"`
 }
 
 type Service struct {
-	repo   Repository
-	apSvc  APService
-	logger *slog.Logger
+	repo               Repository
+	apSvc              APService
+	logger             *slog.Logger
+	executionEnqueuer  ExecutionEnqueuer
+	automationSettings AutomationSettingsReader
+}
+
+// AutomationSettingsReader is the read-only company-scoped settings seam
+// required before live payment execution can be queued.
+type AutomationSettingsReader interface {
+	Settings(context.Context, int64) (automation.Settings, error)
 }
 
 var (
@@ -48,8 +98,18 @@ var (
 	errCompanyScopeMismatch = errors.New("treasury: resource does not belong to active company")
 )
 
-func NewService(repo Repository, apSvc APService, logger *slog.Logger) *Service {
-	return &Service{repo: repo, apSvc: apSvc, logger: logger}
+func NewService(repo Repository, apSvc APService, logger *slog.Logger, settings ...AutomationSettingsReader) *Service {
+	var automationSettings AutomationSettingsReader
+	if len(settings) > 0 {
+		automationSettings = settings[0]
+	}
+	return &Service{repo: repo, apSvc: apSvc, logger: logger, automationSettings: automationSettings}
+}
+
+func (s *Service) SetExecutionEnqueuer(enqueuer ExecutionEnqueuer) {
+	if s != nil {
+		s.executionEnqueuer = enqueuer
+	}
 }
 
 // AddBankAccount securely registers a new beneficiary account on hold.
@@ -60,8 +120,11 @@ func (s *Service) AddBankAccount(ctx context.Context, companyID, supplierID, act
 	if strings.TrimSpace(bankName) == "" || strings.TrimSpace(accountNumber) == "" {
 		return SupplierBankAccount{}, errors.New("bank name and account number are required")
 	}
-	currency = strings.ToUpper(strings.TrimSpace(currency))
-	if len(currency) != 3 {
+	if strings.TrimSpace(evidenceRef) == "" {
+		return SupplierBankAccount{}, ErrPaymentEvidenceRequired
+	}
+	currency, err := normalizeCurrency(currency)
+	if err != nil {
 		return SupplierBankAccount{}, errors.New("currency must be a three-letter code")
 	}
 	belongs, err := s.repo.SupplierBelongsToCompany(ctx, supplierID, companyID)
@@ -95,6 +158,9 @@ func (s *Service) ApproveBankAccount(ctx context.Context, companyID, accountID, 
 	}
 	if account.CompanyID != companyID {
 		return SupplierBankAccount{}, errCompanyScopeMismatch
+	}
+	if strings.TrimSpace(account.EvidenceRef) == "" {
+		return SupplierBankAccount{}, ErrPaymentEvidenceRequired
 	}
 
 	policy, err := s.repo.GetPaymentPolicy(ctx, account.CompanyID)
@@ -151,25 +217,157 @@ func (s *Service) ListBankAccounts(ctx context.Context, companyID, supplierID in
 }
 
 func (s *Service) CreatePaymentBatch(ctx context.Context, companyID int64, refCode, currency string, actorID int64) (PaymentBatch, error) {
+	return s.createPaymentBatch(ctx, companyID, refCode, currency, actorID, nil, nil)
+}
+
+// CreatePaymentBatchConfigured creates a batch with the provider connection
+// and source bank account required for live execution. Export-only callers can
+// continue using CreatePaymentBatch and leave both values unset.
+func (s *Service) CreatePaymentBatchConfigured(ctx context.Context, companyID int64, refCode, currency string, paymentConnectionID, sourceBankAccountID, actorID int64) (PaymentBatch, error) {
+	if paymentConnectionID <= 0 || sourceBankAccountID <= 0 {
+		return PaymentBatch{}, errCompanyScopeRequired
+	}
+	currency, err := normalizeCurrency(currency)
+	if err != nil {
+		return PaymentBatch{}, errors.New("currency must be a three-letter code")
+	}
+	if validator, ok := s.repo.(BatchConfigurationValidator); ok {
+		connectionOK, err := validator.PaymentConnectionBelongsToCompany(ctx, paymentConnectionID, companyID)
+		if err != nil {
+			return PaymentBatch{}, fmt.Errorf("failed to validate payment connection scope: %w", err)
+		}
+		if !connectionOK {
+			return PaymentBatch{}, errCompanyScopeMismatch
+		}
+		bankOK, err := validator.SourceBankAccountBelongsToCompany(ctx, sourceBankAccountID, companyID, currency)
+		if err != nil {
+			return PaymentBatch{}, fmt.Errorf("failed to validate source bank scope: %w", err)
+		}
+		if !bankOK {
+			return PaymentBatch{}, errCompanyScopeMismatch
+		}
+	}
+	return s.createPaymentBatch(ctx, companyID, refCode, currency, actorID, int64Ptr(paymentConnectionID), int64Ptr(sourceBankAccountID))
+}
+
+func (s *Service) createPaymentBatch(ctx context.Context, companyID int64, refCode, currency string, actorID int64, paymentConnectionID, sourceBankAccountID *int64) (PaymentBatch, error) {
 	if companyID <= 0 || actorID <= 0 {
 		return PaymentBatch{}, errCompanyScopeRequired
 	}
 	if strings.TrimSpace(refCode) == "" {
 		return PaymentBatch{}, errors.New("reference code is required")
 	}
-	currency = strings.ToUpper(strings.TrimSpace(currency))
-	if len(currency) != 3 {
+	currency, err := normalizeCurrency(currency)
+	if err != nil {
 		return PaymentBatch{}, errors.New("currency must be a three-letter code")
 	}
-	return s.repo.CreatePaymentBatch(ctx, PaymentBatchCreate{CompanyID: companyID, ReferenceCode: refCode, Currency: currency, ProposedBy: actorID})
+	return s.repo.CreatePaymentBatch(ctx, PaymentBatchCreate{CompanyID: companyID, ReferenceCode: refCode, Currency: currency, ProposedBy: actorID, PaymentConnectionID: paymentConnectionID, SourceBankAccountID: sourceBankAccountID})
+}
+
+// ValidateLiveExecutionBoundary checks the immutable batch-level references
+// before an execution producer creates provider commands.
+func (s *Service) ValidateLiveExecutionBoundary(batch PaymentBatch) error {
+	if batch.ID <= 0 || batch.CompanyID <= 0 {
+		return errCompanyScopeRequired
+	}
+	if batch.PaymentConnectionID == nil || *batch.PaymentConnectionID <= 0 {
+		return errors.New("payment batch has no provider connection")
+	}
+	if batch.SourceBankAccountID == nil || *batch.SourceBankAccountID <= 0 {
+		return errors.New("payment batch has no source bank account")
+	}
+	if batch.Status != "APPROVED" && batch.Status != "EXPORTED" && batch.Status != "PROCESSING" {
+		return errors.New("payment batch is not executable")
+	}
+	return nil
+}
+
+// ExecuteBatch validates and enqueues an approved batch. Provider calls are
+// performed only by the worker; a missing enqueuer fails closed.
+func (s *Service) ExecuteBatch(ctx context.Context, companyID, batchID, executorID int64) (ExecutionBatchResult, error) {
+	if s == nil || s.repo == nil || s.executionEnqueuer == nil {
+		return ExecutionBatchResult{}, errors.New("payment execution is not configured")
+	}
+	if companyID <= 0 || batchID <= 0 || executorID <= 0 {
+		return ExecutionBatchResult{}, errCompanyScopeRequired
+	}
+	batch, err := s.repo.GetPaymentBatch(ctx, batchID)
+	if err != nil {
+		return ExecutionBatchResult{}, err
+	}
+	if batch.CompanyID != companyID {
+		return ExecutionBatchResult{}, errCompanyScopeMismatch
+	}
+	if err := s.validatePaymentExecutionSettings(ctx, companyID); err != nil {
+		return ExecutionBatchResult{}, err
+	}
+	if err := s.validateBatchConfiguration(ctx, batch); err != nil {
+		return ExecutionBatchResult{}, err
+	}
+	if err := s.ValidateLiveExecutionBoundary(batch); err != nil {
+		return ExecutionBatchResult{}, err
+	}
+	result, err := s.executionEnqueuer.EnqueueBatchExecution(ctx, companyID, batchID, executorID)
+	if err != nil {
+		return ExecutionBatchResult{}, err
+	}
+	if result.BatchID == 0 {
+		result.BatchID = batchID
+	}
+	if result.CommandCount > 0 && batch.Status != "PROCESSING" {
+		if _, err := s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{ID: batchID, Status: "PROCESSING"}); err != nil {
+			return ExecutionBatchResult{}, err
+		}
+	}
+	return result, nil
+}
+
+func (s *Service) validatePaymentExecutionSettings(ctx context.Context, companyID int64) error {
+	if s.automationSettings == nil {
+		return fmt.Errorf("treasury: finance automation settings are not configured: %w", automation.ErrPaymentExecutionDisabled)
+	}
+	settings, err := s.automationSettings.Settings(ctx, companyID)
+	if err != nil {
+		return fmt.Errorf("treasury: load finance automation settings: %w", err)
+	}
+	if settings.CompanyID != companyID {
+		return fmt.Errorf("%w: finance automation settings", errCompanyScopeMismatch)
+	}
+	return automation.ValidatePaymentExecutionEnabled(settings)
+}
+
+func (s *Service) validateBatchConfiguration(ctx context.Context, batch PaymentBatch) error {
+	validator, ok := s.repo.(BatchConfigurationValidator)
+	if !ok || batch.PaymentConnectionID == nil || batch.SourceBankAccountID == nil {
+		return nil
+	}
+	connectionOK, err := validator.PaymentConnectionBelongsToCompany(ctx, *batch.PaymentConnectionID, batch.CompanyID)
+	if err != nil {
+		return fmt.Errorf("failed to validate payment connection scope: %w", err)
+	}
+	if !connectionOK {
+		return errCompanyScopeMismatch
+	}
+	bankOK, err := validator.SourceBankAccountBelongsToCompany(ctx, *batch.SourceBankAccountID, batch.CompanyID, batch.Currency)
+	if err != nil {
+		return fmt.Errorf("failed to validate source bank scope: %w", err)
+	}
+	if !bankOK {
+		return errCompanyScopeMismatch
+	}
+	return nil
 }
 
 // AddBatchItem adds an item and revises the batch.
-func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplierID, bankAccountID int64, amount float64, apInvoiceID int64) (PaymentBatchItem, error) {
+func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplierID, bankAccountID int64, amountValue string, apInvoiceID int64) (PaymentBatchItem, error) {
 	if companyID <= 0 || batchID <= 0 || supplierID <= 0 || bankAccountID <= 0 {
 		return PaymentBatchItem{}, errCompanyScopeRequired
 	}
-	if amount <= 0 {
+	amount, err := ParseAmount(amountValue)
+	if err != nil {
+		return PaymentBatchItem{}, fmt.Errorf("payment amount is invalid: %w", err)
+	}
+	if !amount.IsPositive() {
 		return PaymentBatchItem{}, errors.New("payment amount must be greater than zero")
 	}
 	batch, err := s.repo.GetPaymentBatch(ctx, batchID)
@@ -204,22 +402,77 @@ func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplier
 		if !eligible {
 			return PaymentBatchItem{}, errors.New("AP invoice is not payable for this supplier, company, or currency")
 		}
+		if validator, ok := s.repo.(APInvoiceAllocationValidator); ok {
+			available, err := validator.APInvoiceAllocationAvailable(ctx, *invoiceID, supplierID, companyID, batch.Currency, batchID, amount)
+			if err != nil {
+				return PaymentBatchItem{}, fmt.Errorf("failed to validate AP invoice allocation: %w", err)
+			}
+			if !available {
+				return PaymentBatchItem{}, fmt.Errorf("%w: invoice %d", ErrPaymentInvoiceAllocationLimit, *invoiceID)
+			}
+		}
 	}
 
-	item, err := s.repo.CreatePaymentBatchItem(ctx, PaymentBatchItemCreate{
+	itemInput := PaymentBatchItemCreate{
 		BatchID:       batchID,
 		SupplierID:    supplierID,
 		BankAccountID: bankAccountID,
 		Amount:        amount,
 		APInvoiceID:   optionalID(apInvoiceID),
-	})
+	}
+	var item PaymentBatchItem
+	if atomicCreator, ok := s.repo.(AtomicPaymentBatchItemCreator); ok {
+		item, err = atomicCreator.CreatePaymentBatchItemAtomically(ctx, itemInput)
+	} else {
+		item, err = s.repo.CreatePaymentBatchItem(ctx, itemInput)
+	}
 	if err != nil {
 		return PaymentBatchItem{}, err
 	}
 	// The database recomputes the aggregate from ACTIVE rows. The service does
-	// not re-sum float64 values and then race the authoritative SQL total.
+	// not re-sum values and then race the authoritative SQL total.
 	_, err = s.repo.UpdatePaymentBatchRevision(ctx, PaymentBatchRevisionUpdate{ID: batchID})
 	return item, err
+}
+
+// SubmitBatch moves a complete draft proposal into the review queue. The
+// proposer identity is bound to the batch creator so a reviewer cannot submit
+// another user's draft by guessing its ID. Approval remains a separate action
+// and revalidates all beneficiary, invoice, policy, and allocation controls.
+func (s *Service) SubmitBatch(ctx context.Context, companyID, batchID, proposerID int64) (PaymentBatch, error) {
+	if companyID <= 0 || batchID <= 0 || proposerID <= 0 {
+		return PaymentBatch{}, errCompanyScopeRequired
+	}
+	batch, err := s.repo.GetPaymentBatch(ctx, batchID)
+	if err != nil {
+		return PaymentBatch{}, err
+	}
+	if batch.CompanyID != companyID {
+		return PaymentBatch{}, errCompanyScopeMismatch
+	}
+	if batch.ProposedBy != proposerID {
+		return PaymentBatch{}, errors.New("only the proposer can submit this batch")
+	}
+	if batch.Status != "DRAFT" {
+		return PaymentBatch{}, errors.New("only draft batches can be submitted")
+	}
+	items, err := s.repo.ListPaymentBatchItems(ctx, batchID)
+	if err != nil {
+		return PaymentBatch{}, err
+	}
+	if len(items) == 0 {
+		return PaymentBatch{}, errors.New("cannot submit an empty payment batch")
+	}
+	// Recompute from ACTIVE rows immediately before entering review so the
+	// approval queue never displays a caller-supplied aggregate.
+	batch, err = s.repo.UpdatePaymentBatchTotal(ctx, PaymentBatchTotalUpdate{ID: batchID})
+	if err != nil {
+		return PaymentBatch{}, fmt.Errorf("failed to reconcile batch total: %w", err)
+	}
+	if err := batch.TotalAmount.Validate(); err != nil || !batch.TotalAmount.IsPositive() {
+		return PaymentBatch{}, errors.New("payment batch total must be greater than zero")
+	}
+	return s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{ID: batchID, Status: "PENDING_APPROVAL"})
 }
 
 func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approverID int64) (PaymentBatch, error) {
@@ -257,6 +510,35 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 	batch, err = s.repo.UpdatePaymentBatchTotal(ctx, PaymentBatchTotalUpdate{ID: batchID})
 	if err != nil {
 		return PaymentBatch{}, fmt.Errorf("failed to reconcile batch total: %w", err)
+	}
+	if err := policy.ValidateBatch(batch, items); err != nil {
+		return PaymentBatch{}, err
+	}
+	if validator, ok := s.repo.(APInvoiceAllocationValidator); ok {
+		allocations := make(map[int64]Amount)
+		for _, item := range items {
+			if item.APInvoiceID == nil {
+				continue
+			}
+			current := allocations[*item.APInvoiceID]
+			if current == "" {
+				current = MustParseAmount("0")
+			}
+			current, err = current.Add(item.Amount)
+			if err != nil {
+				return PaymentBatch{}, fmt.Errorf("failed to total invoice %d allocation: %w", *item.APInvoiceID, err)
+			}
+			allocations[*item.APInvoiceID] = current
+		}
+		for invoiceID, amount := range allocations {
+			available, err := validator.APInvoiceAllocationAvailable(ctx, invoiceID, 0, batch.CompanyID, batch.Currency, batchID, amount)
+			if err != nil {
+				return PaymentBatch{}, fmt.Errorf("failed to validate invoice %d allocation: %w", invoiceID, err)
+			}
+			if !available {
+				return PaymentBatch{}, fmt.Errorf("%w: invoice %d", ErrPaymentInvoiceAllocationLimit, invoiceID)
+			}
+		}
 	}
 	for _, item := range items {
 		canPay, err := s.CanPaySupplier(ctx, batch.CompanyID, item.SupplierID)
@@ -334,6 +616,9 @@ func (s *Service) ExportBatch(ctx context.Context, companyID, batchID, actorID i
 	if companyID <= 0 || batchID <= 0 || actorID <= 0 {
 		return nil, errCompanyScopeRequired
 	}
+	if encoder == nil {
+		return nil, errors.New("bank format encoder is not configured")
+	}
 	batch, err := s.repo.GetPaymentBatch(ctx, batchID)
 	if err != nil {
 		return nil, err
@@ -348,15 +633,70 @@ func (s *Service) ExportBatch(ctx context.Context, companyID, batchID, actorID i
 	if err != nil {
 		return nil, err
 	}
+	policy, err := s.repo.GetPaymentPolicy(ctx, batch.CompanyID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get payment policy: %w", err)
+	}
+	if err := policy.ValidateBatch(batch, items); err != nil {
+		return nil, err
+	}
+	if err := validateExportApproval(policy, batch); err != nil {
+		return nil, err
+	}
+	if err := s.validateExportDuties(ctx, batch, actorID); err != nil {
+		return nil, err
+	}
+	if err := validateBankFormat(policy, encoder); err != nil {
+		return nil, err
+	}
 	payload, hash, err := encoder.Encode(batch, items)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode batch: %w", err)
 	}
-	_, err = s.repo.UpdatePaymentBatchExport(ctx, PaymentBatchExportUpdate{ID: batchID, ExportedFileHash: hash, ExportedBy: int64Ptr(actorID)})
+	exportedBatch, err := s.repo.UpdatePaymentBatchExport(ctx, PaymentBatchExportUpdate{
+		ID:                     batchID,
+		ExportedFileHash:       hash,
+		ExportedBy:             int64Ptr(actorID),
+		ExpectedRevisionNumber: batch.RevisionNumber,
+	})
 	if err != nil {
+		if errors.Is(err, ErrPaymentBatchRevisionConflict) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("failed to mark batch as exported: %w", err)
 	}
+	if exportedBatch.ID != batchID || exportedBatch.RevisionNumber != batch.RevisionNumber || exportedBatch.Status != "EXPORTED" {
+		return nil, ErrPaymentBatchRevisionConflict
+	}
 	return payload, nil
+}
+
+func validateExportApproval(policy PaymentPolicy, batch PaymentBatch) error {
+	if batch.ProposedBy <= 0 || batch.ApprovedBy == nil || *batch.ApprovedBy <= 0 {
+		return ErrPaymentApprovalRequired
+	}
+	if policy.RequiresMakerChecker && batch.ProposedBy == *batch.ApprovedBy {
+		return fmt.Errorf("%w: proposer cannot approve", ErrPaymentApprovalRequired)
+	}
+	return nil
+}
+
+// validateExportDuties applies the company-scoped maker/checker/executor
+// matrix when settings are available. Export-only callers that intentionally
+// do not wire automation settings still receive the policy-level approval
+// check above; live application wiring always supplies the settings reader.
+func (s *Service) validateExportDuties(ctx context.Context, batch PaymentBatch, actorID int64) error {
+	if s == nil || s.automationSettings == nil {
+		return nil
+	}
+	settings, err := s.automationSettings.Settings(ctx, batch.CompanyID)
+	if err != nil {
+		return fmt.Errorf("treasury: load finance automation settings: %w", err)
+	}
+	if settings.CompanyID != batch.CompanyID {
+		return fmt.Errorf("%w: finance automation settings", errCompanyScopeMismatch)
+	}
+	return automation.ValidatePaymentDutySeparation(settings, batch.ProposedBy, *batch.ApprovedBy, actorID)
 }
 
 // SettleBatch confirms the bank settlement and allocates AP invoices.

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
@@ -39,6 +40,9 @@ func main() {
 	fmt.Println("→ Seeding master data...")
 	if err := seedMasterData(ctx, pool); err != nil {
 		log.Fatalf("seed master data: %v", err)
+	}
+	if err := syncGlobalRoleAssignments(ctx, pool); err != nil {
+		log.Fatalf("sync global role assignments: %v", err)
 	}
 
 	// Phase 3: Accounting
@@ -215,6 +219,42 @@ func getenv(key, fallback string) string {
 	return fallback
 }
 
+type seedExecutor interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+const syncGlobalRoleAssignmentsSQL = `
+	INSERT INTO rbac_user_role_assignments (
+		company_id,
+		user_id,
+		role_id,
+		branch_id,
+		valid_from,
+		valid_to
+	)
+	SELECT
+		c.id,
+		ur.user_id,
+		ur.role_id,
+		NULL,
+		TIMESTAMPTZ '1970-01-01 00:00:00+00',
+		NULL
+	FROM companies c
+	CROSS JOIN user_roles ur
+	ON CONFLICT (company_id, user_id, role_id, valid_from)
+		WHERE branch_id IS NULL
+	DO NOTHING`
+
+// syncGlobalRoleAssignments preserves the legacy global-role contract after
+// seedMasterData creates companies. Migration 000124 runs before a fresh seed,
+// so its equivalent compatibility insert sees no companies on an empty DB.
+func syncGlobalRoleAssignments(ctx context.Context, db seedExecutor) error {
+	if _, err := db.Exec(ctx, syncGlobalRoleAssignmentsSQL); err != nil {
+		return fmt.Errorf("materialize global roles in company scopes: %w", err)
+	}
+	return nil
+}
+
 // =============================================================================
 // USERS
 // =============================================================================
@@ -257,6 +297,8 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 		{"roles.view", "View roles"},
 		{"roles.edit", "Manage roles"},
 		{"permissions.view", "View permissions"},
+		{"permissions.assign", "Assign roles in a company or branch scope"},
+		{"permissions.review", "Open and decide access reviews"},
 		{"org.view", "View organization data"},
 		{"org.edit", "Manage organization data"},
 		{"master.view", "View master data"},
@@ -271,6 +313,18 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 		// Procurement
 		{"procurement.view", "View procurement documents"},
 		{"procurement.edit", "Manage procurement documents"},
+		{"procurement.contract.view", "View supplier contracts"},
+		{"procurement.contract.manage", "Manage supplier contracts and overrides"},
+		{"procurement.contract.create", "Create supplier contracts"},
+		{"procurement.contract.submit", "Submit contracts for approval"},
+		{"procurement.contract.approve", "Approve supplier contracts"},
+		{"procurement.contract.terminate", "Terminate supplier contracts"},
+		{"procurement.supplier_rating.view", "View supplier ratings"},
+		{"procurement.supplier_rating.create", "Create supplier ratings"},
+		{"procurement.supplier_rating.publish", "Publish supplier ratings"},
+		{"procurement.price_history.view", "View supplier price history"},
+		{"procurement.variance.view", "View PO variances"},
+		{"procurement.variance.approve", "Approve PO variances"},
 		// Finance
 		{"finance.ap.view", "View AP documents"},
 		{"finance.ap.edit", "Manage AP documents"},
@@ -364,11 +418,13 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 		permissions []string
 	}{
 		{"admin", "Full access to all modules", []string{
-			"users.view", "users.edit", "roles.view", "roles.edit", "permissions.view",
+			"users.view", "users.edit", "roles.view", "roles.edit", "permissions.view", "permissions.assign", "permissions.review",
 			"org.view", "org.edit", "master.view", "master.edit", "master.import",
 			"rbac.view", "rbac.edit", "report.view",
 			"inventory.view", "inventory.edit",
 			"procurement.view", "procurement.edit",
+			"procurement.contract.view", "procurement.contract.manage", "procurement.contract.create", "procurement.contract.submit", "procurement.contract.approve", "procurement.contract.terminate",
+			"procurement.supplier_rating.view", "procurement.supplier_rating.create", "procurement.supplier_rating.publish", "procurement.price_history.view", "procurement.variance.view", "procurement.variance.approve",
 			"finance.ap.view", "finance.ap.edit", "finance.ap.create", "finance.ap.post", "finance.ap.void", "finance.ap.payment", "finance.boardpack", "finance.ar.view", "finance.ar.edit", "finance.gl.view",
 			"finance.fx.view", "finance.fx.manage", "finance.fx.revalue", "finance.fx.override",
 			"wms.view", "wms.manage", "mrp.view", "mrp.manage", "pos.view", "pos.manage",
@@ -1481,41 +1537,52 @@ func seedListingFixtures(ctx context.Context, pool *pgxpool.Pool) error {
 		return nil
 	}
 
-	// Banking: ensure every company has at least one bank account and statement.
+	// Banking: give every seeded company an account and statement. The active
+	// company can change between E2E sessions, so seeding only the first company
+	// makes the statements route nondeterministic. bank_accounts carries no
+	// unique constraint; the company/account-number predicate makes reruns safe.
+	const seedBankAccountNumber = "1234567890"
 	if glAccountID != 0 {
-		compRows, err := pool.Query(ctx, "SELECT id FROM companies ORDER BY id")
-		if err == nil {
-			var compIDs []int64
-			for compRows.Next() {
-				var cID int64
-				if err := compRows.Scan(&cID); err == nil {
-					compIDs = append(compIDs, cID)
-				}
+		rows, err := pool.Query(ctx, "SELECT id FROM companies ORDER BY id")
+		if err != nil {
+			return fmt.Errorf("list companies for bank fixtures: %w", err)
+		}
+		companyIDs := make([]int64, 0)
+		for rows.Next() {
+			var fixtureCompanyID int64
+			if err := rows.Scan(&fixtureCompanyID); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan company for bank fixtures: %w", err)
 			}
-			compRows.Close()
+			companyIDs = append(companyIDs, fixtureCompanyID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("list companies for bank fixtures: %w", err)
+		}
+		rows.Close()
 
-			for _, cID := range compIDs {
-				accNum := fmt.Sprintf("123456789%d", cID)
-				if _, err := pool.Exec(ctx, `
-					INSERT INTO bank_accounts (company_id, name, account_number, currency, gl_account_id, initial_balance)
-					SELECT $1, 'BCA Operasional', $3, 'IDR', $2, 50000000
-					WHERE NOT EXISTS (
-						SELECT 1 FROM bank_accounts WHERE company_id = $1 AND account_number = $3
-					)`, cID, glAccountID, accNum); err != nil {
-					return fmt.Errorf("bank account: %w", err)
-				}
-				var bankAccountID int64
-				_ = pool.QueryRow(ctx,
-					"SELECT id FROM bank_accounts WHERE company_id = $1 AND account_number = $2",
-					cID, accNum).Scan(&bankAccountID)
-				if bankAccountID != 0 {
-					if _, err := pool.Exec(ctx, `
-						INSERT INTO bank_statements (bank_account_id, statement_date, starting_balance, ending_balance, status)
-						SELECT $1, CURRENT_DATE, 50000000, 62000000, 'DRAFT'
-						WHERE NOT EXISTS (SELECT 1 FROM bank_statements WHERE bank_account_id = $1)`, bankAccountID); err != nil {
-						return fmt.Errorf("bank statement: %w", err)
-					}
-				}
+		for _, fixtureCompanyID := range companyIDs {
+			if _, err := pool.Exec(ctx, `
+				INSERT INTO bank_accounts (company_id, name, account_number, currency, gl_account_id, initial_balance)
+				SELECT $1, 'BCA Operasional', $3, 'IDR', $2, 50000000
+				WHERE NOT EXISTS (
+					SELECT 1 FROM bank_accounts WHERE company_id = $1 AND account_number = $3
+				)`, fixtureCompanyID, glAccountID, seedBankAccountNumber); err != nil {
+				return fmt.Errorf("bank account for company %d: %w", fixtureCompanyID, err)
+			}
+			var bankAccountID int64
+			if err := pool.QueryRow(ctx, `
+				SELECT id FROM bank_accounts
+				WHERE company_id = $1 AND account_number = $2
+				ORDER BY id LIMIT 1`, fixtureCompanyID, seedBankAccountNumber).Scan(&bankAccountID); err != nil {
+				return fmt.Errorf("find bank account for company %d: %w", fixtureCompanyID, err)
+			}
+			if _, err := pool.Exec(ctx, `
+				INSERT INTO bank_statements (bank_account_id, statement_date, starting_balance, ending_balance, status)
+				SELECT $1, CURRENT_DATE, 50000000, 62000000, 'DRAFT'
+				WHERE NOT EXISTS (SELECT 1 FROM bank_statements WHERE bank_account_id = $1)`, bankAccountID); err != nil {
+				return fmt.Errorf("bank statement for company %d: %w", fixtureCompanyID, err)
 			}
 		}
 	}

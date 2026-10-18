@@ -2,6 +2,7 @@ package banks
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -121,12 +122,28 @@ func (h *Handler) listStatements(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Active company is required", http.StatusBadRequest)
 		return
 	}
-	var statements []BankStatement
 	accountID, err := h.service.BankAccountIDForCompany(r.Context(), companyID)
-	if err == nil {
-		statements, _ = h.service.ListStatements(r.Context(), accountID, 50, 0)
+	if errors.Is(err, ErrNoBankAccount) {
+		h.renderStatements(w, r, nil)
+		return
+	}
+	if err != nil {
+		h.logger.Error("find bank account for statements", slog.Any("error", err), slog.Int64("company_id", companyID))
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
 	}
 
+	statements, err := h.service.ListStatements(r.Context(), accountID, 50, 0)
+	if err != nil {
+		h.logger.Error("list statements", slog.Any("error", err))
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	h.renderStatements(w, r, statements)
+}
+
+func (h *Handler) renderStatements(w http.ResponseWriter, r *http.Request, statements []BankStatement) {
 	data := view.TemplateData{
 		Title:       "Bank Statements",
 		CurrentPath: "/accounting/banks/statements",

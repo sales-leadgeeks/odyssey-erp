@@ -23,27 +23,41 @@ type SupplierBankAccount struct {
 }
 
 type PaymentPolicy struct {
-	RequiresMakerChecker bool `json:"requires_maker_checker"`
+	// CalendarID identifies the company-owned payment calendar selected by the
+	// policy. Calendar date resolution remains an explicit scheduling concern;
+	// keeping the reference here prevents a policy read from silently dropping
+	// the configured calendar.
+	CalendarID     *int64 `json:"calendar_id,omitempty"`
+	MaxBatchAmount Amount `json:"max_batch_amount,omitempty"`
+	MaxItemAmount  Amount `json:"max_item_amount,omitempty"`
+	// CutOffTime is the number of elapsed hours since midnight represented by
+	// the database TIME value. The company timezone is intentionally resolved
+	// by the caller because this schema stores no timezone alongside the TIME.
+	CutOffTime           *time.Duration `json:"cut_off_time,omitempty"`
+	BankFormat           string         `json:"bank_format,omitempty"`
+	RequiresMakerChecker bool           `json:"requires_maker_checker"`
 }
 
 type PaymentBatch struct {
-	ID               int64      `json:"id"`
-	CompanyID        int64      `json:"company_id"`
-	ReferenceCode    string     `json:"reference_code"`
-	Status           string     `json:"status"`
-	Currency         string     `json:"currency"`
-	TotalAmount      float64    `json:"total_amount"`
-	RevisionNumber   int32      `json:"revision_number"`
-	ProposedBy       int64      `json:"proposed_by"`
-	ApprovedBy       *int64     `json:"approved_by,omitempty"`
-	ApprovedAt       *time.Time `json:"approved_at,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
-	ExportedFileHash string     `json:"exported_file_hash"`
-	ExportedAt       *time.Time `json:"exported_at,omitempty"`
-	ExportedBy       *int64     `json:"exported_by,omitempty"`
-	SettledAt        *time.Time `json:"settled_at,omitempty"`
-	SettledBy        *int64     `json:"settled_by,omitempty"`
+	ID                  int64      `json:"id"`
+	CompanyID           int64      `json:"company_id"`
+	ReferenceCode       string     `json:"reference_code"`
+	Status              string     `json:"status"`
+	Currency            string     `json:"currency"`
+	TotalAmount         Amount     `json:"total_amount"`
+	RevisionNumber      int32      `json:"revision_number"`
+	ProposedBy          int64      `json:"proposed_by"`
+	ApprovedBy          *int64     `json:"approved_by,omitempty"`
+	ApprovedAt          *time.Time `json:"approved_at,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
+	ExportedFileHash    string     `json:"exported_file_hash"`
+	ExportedAt          *time.Time `json:"exported_at,omitempty"`
+	ExportedBy          *int64     `json:"exported_by,omitempty"`
+	SettledAt           *time.Time `json:"settled_at,omitempty"`
+	SettledBy           *int64     `json:"settled_by,omitempty"`
+	PaymentConnectionID *int64     `json:"payment_connection_id,omitempty"`
+	SourceBankAccountID *int64     `json:"source_bank_account_id,omitempty"`
 }
 
 type PaymentBatchItem struct {
@@ -51,7 +65,7 @@ type PaymentBatchItem struct {
 	BatchID       int64     `json:"batch_id"`
 	SupplierID    int64     `json:"supplier_id"`
 	BankAccountID int64     `json:"bank_account_id"`
-	Amount        float64   `json:"amount"`
+	Amount        Amount    `json:"amount"`
 	APInvoiceID   *int64    `json:"ap_invoice_id,omitempty"`
 	Status        string    `json:"status"`
 	CreatedAt     time.Time `json:"created_at"`
@@ -83,10 +97,12 @@ type SupplierBankAccountFilter struct {
 }
 
 type PaymentBatchCreate struct {
-	CompanyID     int64
-	ReferenceCode string
-	Currency      string
-	ProposedBy    int64
+	CompanyID           int64
+	ReferenceCode       string
+	Currency            string
+	ProposedBy          int64
+	PaymentConnectionID *int64
+	SourceBankAccountID *int64
 }
 
 type PaymentBatchStatusUpdate struct {
@@ -98,18 +114,22 @@ type PaymentBatchStatusUpdate struct {
 
 type PaymentBatchRevisionUpdate struct {
 	ID          int64
-	TotalAmount float64
+	TotalAmount Amount
 }
 
 type PaymentBatchTotalUpdate struct {
 	ID          int64
-	TotalAmount float64
+	TotalAmount Amount
 }
 
 type PaymentBatchExportUpdate struct {
 	ID               int64
 	ExportedFileHash string
 	ExportedBy       *int64
+	// ExpectedRevisionNumber is the revision observed during the export
+	// validation read. The persistence adapter must compare-and-set this value
+	// so a concurrent item edit cannot mark an older artifact as EXPORTED.
+	ExpectedRevisionNumber int32
 }
 
 type PaymentBatchSettlementUpdate struct {
@@ -121,6 +141,6 @@ type PaymentBatchItemCreate struct {
 	BatchID       int64
 	SupplierID    int64
 	BankAccountID int64
-	Amount        float64
+	Amount        Amount
 	APInvoiceID   *int64
 }

@@ -403,14 +403,14 @@ var citationAnchors = map[string]string{
 	"internal/documents/ocr.go:106-107":  "does not match document version",
 	"jobs/document_ocr.go:54":            "ProcessOCRJob",
 	"internal/ap/orchestrator.go:94-101": "ErrActorMismatch",
-	"jobs/ap_invoice.go:103-107":         "asynq.SkipRetry",
-	"cmd/worker/main.go:437":             "ap.ErrActorMismatch",
-	"cmd/worker/main.go:127-132":         "TypeCashForecastRefresh",
-	"cmd/worker/main.go:173-175":         "ReleaseProfileV010Core",
-	"jobs/asynq_server.go:79-81":         "TaskBIExport",
-	"jobs/asynq_server.go:157-164":       "TaskID(payload.CorrelationID)",
+	"jobs/ap_invoice.go:124-128":         "asynq.SkipRetry",
+	"cmd/worker/main.go:704":             "ap.ErrActorMismatch",
+	"cmd/worker/main.go:303-313":         "TypeCashForecastRefresh",
+	"cmd/worker/main.go:354-356":         "ReleaseProfileV010Core",
+	"jobs/asynq_server.go:80-82":         "TaskBIExport",
+	"jobs/asynq_server.go:161-168":       "TaskID(payload.CorrelationID)",
 	"jobs/bi_export.go:55-63":            "GenerateBIExport",
-	"jobs/tasks.go:140-142":              "ErrPayslipNotFound",
+	"jobs/tasks.go:146-148":              "ErrPayslipNotFound",
 }
 
 // TestScenarioTextCitationsMatchSource checks that every file:line citation

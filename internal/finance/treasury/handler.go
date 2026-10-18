@@ -10,14 +10,28 @@ import (
 )
 
 type Handler struct {
-	service *Service
+	service    *Service
+	operations *OperationsHandler
 }
 
 func NewHandler(service *Service) *Handler {
 	return &Handler{service: service}
 }
 
+// SetOperationsHandler attaches the SSR operations workbench after the
+// shared application dependencies (templates, RBAC, and finance outbox) are
+// initialized. Keeping this setter preserves the existing treasury JSON
+// handler constructor and its callers.
+func (h *Handler) SetOperationsHandler(operations *OperationsHandler) {
+	if h != nil {
+		h.operations = operations
+	}
+}
+
 func (h *Handler) MountRoutes(r chi.Router) {
+	if h.operations != nil {
+		r.Route("/operations", h.operations.MountRoutes)
+	}
 	r.Post("/suppliers/{supplier_id}/bank-accounts", h.AddBankAccount)
 	r.Post("/bank-accounts/{id}/approve", h.ApproveBankAccount)
 	r.Get("/suppliers/{supplier_id}/bank-accounts", h.ListBankAccounts)
@@ -25,9 +39,38 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Post("/batches", h.CreateBatch)
 	r.Post("/batches/{id}/items", h.AddBatchItem)
 	r.Delete("/batches/{id}/items/{item_id}", h.RemoveBatchItem)
+	r.Post("/batches/{id}/submit", h.SubmitBatch)
 	r.Post("/batches/{id}/approve", h.ApproveBatch)
 	r.Post("/batches/{id}/export", h.ExportBatch)
+	r.Post("/batches/{id}/execute", h.ExecuteBatch)
 	r.Post("/batches/{id}/settle", h.SettleBatch)
+}
+
+// MountScopedRoutes mounts the treasury API with a separate permission for
+// each payment duty. The normal MountRoutes method remains available for
+// local/development callers that intentionally do not install route RBAC.
+// require is supplied by the application router so the scoped middleware can
+// evaluate the active company/branch rather than falling back to global roles.
+func (h *Handler) MountScopedRoutes(r chi.Router, require func(...string) func(http.Handler) http.Handler) {
+	if require == nil {
+		h.MountRoutes(r)
+		return
+	}
+	if h.operations != nil {
+		r.Route("/operations", h.operations.MountRoutes)
+	}
+	r.With(require(shared.PermFinancePaymentView)).Get("/suppliers/{supplier_id}/bank-accounts", h.ListBankAccounts)
+	r.With(require(shared.PermFinancePaymentPropose)).Post("/suppliers/{supplier_id}/bank-accounts", h.AddBankAccount)
+	r.With(require(shared.PermFinancePaymentApprove)).Post("/bank-accounts/{id}/approve", h.ApproveBankAccount)
+
+	r.With(require(shared.PermFinancePaymentPropose)).Post("/batches", h.CreateBatch)
+	r.With(require(shared.PermFinancePaymentPropose)).Post("/batches/{id}/items", h.AddBatchItem)
+	r.With(require(shared.PermFinancePaymentPropose)).Delete("/batches/{id}/items/{item_id}", h.RemoveBatchItem)
+	r.With(require(shared.PermFinancePaymentPropose)).Post("/batches/{id}/submit", h.SubmitBatch)
+	r.With(require(shared.PermFinancePaymentApprove)).Post("/batches/{id}/approve", h.ApproveBatch)
+	r.With(require(shared.PermFinancePaymentExport)).Post("/batches/{id}/export", h.ExportBatch)
+	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/execute", h.ExecuteBatch)
+	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/settle", h.SettleBatch)
 }
 
 func (h *Handler) AddBankAccount(w http.ResponseWriter, r *http.Request) {
@@ -110,15 +153,23 @@ func (h *Handler) CreateBatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload struct {
-		ReferenceCode string `json:"reference_code"`
-		Currency      string `json:"currency"`
+		ReferenceCode       string `json:"reference_code"`
+		Currency            string `json:"currency"`
+		PaymentConnectionID int64  `json:"payment_connection_id"`
+		SourceBankAccountID int64  `json:"source_bank_account_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeTreasuryError(w, http.StatusBadRequest, shared.ErrInvalidInput)
 		return
 	}
 
-	batch, err := h.service.CreatePaymentBatch(r.Context(), identity.CompanyID, payload.ReferenceCode, payload.Currency, identity.UserID)
+	var batch PaymentBatch
+	var err error
+	if payload.PaymentConnectionID > 0 || payload.SourceBankAccountID > 0 {
+		batch, err = h.service.CreatePaymentBatchConfigured(r.Context(), identity.CompanyID, payload.ReferenceCode, payload.Currency, payload.PaymentConnectionID, payload.SourceBankAccountID, identity.UserID)
+	} else {
+		batch, err = h.service.CreatePaymentBatch(r.Context(), identity.CompanyID, payload.ReferenceCode, payload.Currency, identity.UserID)
+	}
 	if err != nil {
 		writeTreasuryError(w, http.StatusBadRequest, err)
 		return
@@ -139,10 +190,10 @@ func (h *Handler) AddBatchItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload struct {
-		SupplierID    int64   `json:"supplier_id"`
-		BankAccountID int64   `json:"bank_account_id"`
-		Amount        float64 `json:"amount"`
-		APInvoiceID   int64   `json:"ap_invoice_id"`
+		SupplierID    int64  `json:"supplier_id"`
+		BankAccountID int64  `json:"bank_account_id"`
+		Amount        string `json:"amount"`
+		APInvoiceID   int64  `json:"ap_invoice_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeTreasuryError(w, http.StatusBadRequest, shared.ErrInvalidInput)
@@ -174,6 +225,26 @@ func (h *Handler) RemoveBatchItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) SubmitBatch(w http.ResponseWriter, r *http.Request) {
+	identity, ok := shared.IdentityFromContext(r.Context())
+	if !ok {
+		writeTreasuryError(w, http.StatusUnauthorized, shared.ErrUnauthorized)
+		return
+	}
+	batchID, ok := treasuryParamID(r, "id")
+	if !ok {
+		writeTreasuryError(w, http.StatusBadRequest, shared.ErrInvalidInput)
+		return
+	}
+
+	batch, err := h.service.SubmitBatch(r.Context(), identity.CompanyID, batchID, identity.UserID)
+	if err != nil {
+		writeTreasuryError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeTreasuryJSON(w, http.StatusOK, batch)
 }
 
 func (h *Handler) ApproveBatch(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +307,25 @@ func (h *Handler) SettleBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeTreasuryJSON(w, http.StatusOK, batch)
+}
+
+func (h *Handler) ExecuteBatch(w http.ResponseWriter, r *http.Request) {
+	identity, ok := shared.IdentityFromContext(r.Context())
+	if !ok {
+		writeTreasuryError(w, http.StatusUnauthorized, shared.ErrUnauthorized)
+		return
+	}
+	batchID, ok := treasuryParamID(r, "id")
+	if !ok {
+		writeTreasuryError(w, http.StatusBadRequest, shared.ErrInvalidInput)
+		return
+	}
+	result, err := h.service.ExecuteBatch(r.Context(), identity.CompanyID, batchID, identity.UserID)
+	if err != nil {
+		writeTreasuryError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeTreasuryJSON(w, http.StatusAccepted, result)
 }
 
 func treasuryParamID(r *http.Request, name string) (int64, bool) {

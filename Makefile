@@ -9,6 +9,7 @@ PERIOD?=$(shell date +%Y-%m)
 COMPANY_ID?=1
 CERT_GO_TMP?=/tmp/odyssey-cert-go-tmp
 CERT_GO_CACHE?=/tmp/odyssey-cert-go-cache
+MIGRATION_STEPS?=1
 GROUP_ID?=1
 ENTITIES?=all
 FX_MODE?=on
@@ -18,11 +19,13 @@ FX_TO?=2025-12
 FX_SOURCE?=./rates.csv
 BRANCH_ID?=
 BRANCH_QUERY=$(if $(BRANCH_ID),&branch_id=$(BRANCH_ID),)
+CERT_GO_TMP?=/tmp/odyssey-cert-go-tmp
+CERT_GO_CACHE?=/tmp/odyssey-cert-go-cache
 
 export APP_ENV?=development
 export PG_DSN?=postgres://odyssey:odyssey@localhost:5434/odyssey?sslmode=disable
 
-.PHONY: dev air lint vet vet-consol test build docs-check integration-test release-check pdf-release-check production-build-check production-release-check midtrans-sandbox-certify migrate-guard migrate-up migrate-down migrate-up-remote migrate-down-remote test-migrate sqlc-gen seed seed-phase3 seed-phase4 seed-realistic refresh-mv reports-demo pdf-sample export-demo fx-tools analytics-dashboard analytics-dashboard-pdf analytics-dashboard-csv prom-up grafana-load alert-test monitor-demo release-phase6
+.PHONY: dev air lint vet vet-consol test build docs-check integration-test release-check pdf-release-check production-build-check production-release-check finance-sandbox-check midtrans-sandbox-certify migrate-guard migrate-up migrate-down migrate-up-remote migrate-down-remote migrate-status test-migrate sqlc-gen seed seed-production seed-phase3 seed-phase4 seed-realistic refresh-mv reports-demo pdf-sample export-demo fx-tools analytics-dashboard analytics-dashboard-pdf analytics-dashboard-csv prom-up grafana-load alert-test monitor-demo release-phase6
 
 dev:
 	docker compose up --build
@@ -71,6 +74,10 @@ docs-check:
 
 release-check: docs-check
 	bash scripts/check-release-hygiene.sh
+	if [ "$${RELEASE_PROFILE:-}" = "v0.11-finance" ]; then bash scripts/check-finance-sandbox-handoff.sh; fi
+
+finance-sandbox-check: docs-check
+	bash scripts/check-finance-sandbox-handoff.sh
 
 pdf-release-check:
 	$(GO_BIN) test -tags "production pdf" ./internal/consol/http
@@ -113,14 +120,14 @@ migrate-up: migrate-guard
 	$(MIGRATE_BIN) -path migrations -database "$(PG_DSN)" up
 
 migrate-down: migrate-guard
-	$(MIGRATE_BIN) -path migrations -database "$(PG_DSN)" down 1
+	$(MIGRATE_BIN) -path migrations -database "$(PG_DSN)" down $(MIGRATION_STEPS)
 
 # Unguarded variants for deliberate deploys against non-local databases.
 migrate-up-remote:
 	$(MIGRATE_BIN) -path migrations -database "$(PG_DSN)" up
 
 migrate-down-remote:
-	$(MIGRATE_BIN) -path migrations -database "$(PG_DSN)" down 1
+	$(MIGRATE_BIN) -path migrations -database "$(PG_DSN)" down $(MIGRATION_STEPS)
 
 sqlc-gen:
 	$(SQLC_BIN) generate
@@ -203,9 +210,11 @@ monitor-demo:
 release-phase6: lint test build
 	@echo "Phase 6 release checklist complete. Tag with v0.6.0-final."
 
-test-migrate: migrate-guard
-	@echo "test-migrate dummy"
 migrate-status:
-	@echo "migrate-status dummy"
+	$(MIGRATE_BIN) -path migrations -database "$(PG_DSN)" version
+
+test-migrate: migrate-guard
+	$(GO_BIN) test ./migrations
+
 seed-production:
-	@echo "seed-production dummy"
+	APP_ENV=production $(GO_BIN) run ./scripts/seed/main.go

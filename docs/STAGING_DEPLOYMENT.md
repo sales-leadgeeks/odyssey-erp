@@ -214,9 +214,12 @@ Use a staging-only database and Redis namespace. Never point staging at the
 production `PG_DSN`, `REDIS_ADDR`, session secrets, or connector credentials.
 
 `RELEASE_PROFILE` is required explicitly by the application configuration and
-release gates. Accepted values are `v0.10-core` and `full`; staging uses
-`v0.10-core` so only the five bounded v0.10.0 capabilities are exposed for
-certification. Do not use an unset or ad-hoc profile in a staging evidence run.
+release gates. Accepted values are `v0.10-core`, `v0.11-finance`, and `full`;
+staging uses `v0.10-core` so only the five bounded v0.10.0 capabilities are
+exposed for certification. `v0.11-finance` selects those five capabilities plus
+Finance automation for the isolated finance sandbox, but remains not
+production-certified and must not be used to promote the bounded v0.10.0
+release. Do not use an unset or ad-hoc profile in a staging evidence run.
 
 ### Worker database pool and PostgreSQL settings
 

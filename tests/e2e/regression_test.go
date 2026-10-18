@@ -43,7 +43,7 @@ func TestRegressionFlow(t *testing.T) {
 	if response.StatusCode != http.StatusSeeOther {
 		t.Fatalf("login status = %d, want %d", response.StatusCode, http.StatusSeeOther)
 	}
-	response.Body.Close()
+	_ = response.Body.Close()
 
 	gotenbergURL := os.Getenv("GOTENBERG_URL")
 	screenshotDir := os.Getenv("ODYSSEY_E2E_SCREENSHOT_DIR")
@@ -146,7 +146,7 @@ func TestRegressionFlow(t *testing.T) {
 	for _, path := range []string{"/accounting/pnl/export.xlsx", "/accounting/budget/export.xlsx"} {
 		response = get(t, client, baseURL+path)
 		payload, _ := io.ReadAll(response.Body)
-		response.Body.Close()
+		_ = response.Body.Close()
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("GET %s status = %d, want 200", path, response.StatusCode)
 		}
@@ -168,6 +168,10 @@ func TestRegressionFlow(t *testing.T) {
 				"a mutating route ran when it should have been rejected", status)
 		}
 	}
+
+	t.Run("bank-feed webhook uses provider boundary instead of browser CSRF", func(t *testing.T) {
+		assertBankFeedWebhookContract(t, client, baseURL)
+	})
 }
 
 // pageRoute is one HTML page the suite asserts on.
@@ -221,6 +225,29 @@ var nonPagePrefixes = []string{
 	"/mrp/genealogy",
 	"/procurement/contracts",
 	"/procurement/variances",
+}
+
+// nonPageExactPaths are authenticated endpoints whose route names are rooted
+// in the browser application but whose contract is JSON (or a separate
+// terminal application). They are covered by their API/handler tests rather
+// than the app-shell assertions below.
+var nonPageExactPaths = map[string]struct{}{
+	"/distribution/loads":              {},
+	"/distribution/planning/horizons":  {},
+	"/distribution/routes":             {},
+	"/distribution/transfers":          {},
+	"/finance/forecasting/runs/latest": {},
+	"/mrp/boms/revisions":              {},
+	"/mrp/decisions/audit":             {},
+	"/mrp/decisions/form":              {},
+	"/mrp/dispatch":                    {},
+	"/mrp/genealogy":                   {},
+	"/mrp/wip-locations":               {},
+	"/permissions/access-reviews":      {},
+	"/permissions/scoped-assignments":  {},
+	"/procurement/contracts":           {},
+	"/procurement/variances":           {},
+	"/pos/terminal":                    {},
 }
 
 // nonPageSuffixes are GET routes that return a file or data payload rather
@@ -311,6 +338,9 @@ func servesPage(pattern string) bool {
 	}
 	if pattern == "/" {
 		return true
+	}
+	if _, ok := nonPageExactPaths[pattern]; ok {
+		return false
 	}
 	for _, prefix := range nonPagePrefixes {
 		if pattern == prefix || strings.HasPrefix(pattern, prefix+"/") {
@@ -433,7 +463,7 @@ func fetchPage(t *testing.T, client *http.Client, pageURL string) (finalURL stri
 	for hop := 0; ; hop++ {
 		response := get(t, client, current)
 		payload, err := io.ReadAll(response.Body)
-		response.Body.Close()
+		_ = response.Body.Close()
 		if err != nil {
 			t.Fatalf("GET %s: read body: %v", current, err)
 		}
@@ -489,7 +519,7 @@ func assertWorkspaceAPI(t *testing.T, client *http.Client, baseURL string) {
 	t.Helper()
 	response := get(t, client, baseURL+"/api/me")
 	payload, err := io.ReadAll(response.Body)
-	response.Body.Close()
+	_ = response.Body.Close()
 	if err != nil {
 		t.Fatalf("GET /api/me: read body: %v", err)
 	}
@@ -552,9 +582,57 @@ func mutatingRoutes(entries []routeEntry) []routeEntry {
 		if strings.Contains(entry.Pattern, "*") || strings.HasPrefix(entry.Pattern, "/static") {
 			continue
 		}
+		if isBankFeedWebhookRoute(entry.Pattern) {
+			continue
+		}
 		routes = append(routes, entry)
 	}
 	return routes
+}
+
+func isBankFeedWebhookRoute(pattern string) bool {
+	return strings.HasPrefix(pattern, "/finance/bankfeeds/webhooks/")
+}
+
+func assertBankFeedWebhookContract(t *testing.T, client *http.Client, baseURL string) {
+	t.Helper()
+	// Bounded release profiles may intentionally omit bank-feed routes. The
+	// route manifest is the source of truth for the running profile; do not
+	// turn an expected profile 404 into a false provider-boundary failure.
+	if routeFile := strings.TrimSpace(os.Getenv("ODYSSEY_E2E_ROUTES")); routeFile != "" {
+		raw, err := os.ReadFile(routeFile)
+		if err != nil {
+			t.Fatalf("read route dump %q for bank-feed contract: %v", routeFile, err)
+		}
+		var entries []routeEntry
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			t.Fatalf("parse route dump %s for bank-feed contract: %v", routeFile, err)
+		}
+		admitted := false
+		for _, entry := range entries {
+			if entry.Method == http.MethodPost && entry.Pattern == "/finance/bankfeeds/webhooks/{provider}" {
+				admitted = true
+				break
+			}
+		}
+		if !admitted {
+			t.Skip("bank-feed webhook is outside the selected release profile")
+		}
+	}
+	request, err := http.NewRequest(http.MethodPost, baseURL+"/finance/bankfeeds/webhooks/stripe", strings.NewReader(`{"type":"e2e.probe"}`))
+	if err != nil {
+		t.Fatalf("build bank-feed webhook request: %v", err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("bank-feed webhook request: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, response.Body)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Errorf("bank-feed webhook without a connection id returned %d, want 400 from provider validation", response.StatusCode)
+	}
 }
 
 // unreachableID stands in for route parameters. It is deliberately an
@@ -605,7 +683,7 @@ func assertMutationsRequireCSRF(t *testing.T, client *http.Client, baseURL strin
 				t.Fatalf("%s: %v", name, err)
 			}
 			_, _ = io.Copy(io.Discard, response.Body)
-			response.Body.Close()
+			_ = response.Body.Close()
 
 			if response.StatusCode != http.StatusForbidden {
 				t.Errorf("%s without a CSRF token returned %d, want 403; "+
@@ -633,7 +711,7 @@ func assertGuardedMutationSucceedsWithToken(t *testing.T, client *http.Client, b
 		"csrf_token": {token},
 	})
 	_, _ = io.Copy(io.Discard, response.Body)
-	response.Body.Close()
+	_ = response.Body.Close()
 	if response.StatusCode >= 400 {
 		t.Fatalf("POST %s with a valid token returned %d, want a success or redirect",
 			listPath, response.StatusCode)
@@ -719,7 +797,7 @@ func fetchCSRF(t *testing.T, client *http.Client, endpoint string) string {
 	t.Helper()
 	response := get(t, client, endpoint)
 	body, _ := io.ReadAll(response.Body)
-	response.Body.Close()
+	_ = response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("GET login status = %d", response.StatusCode)
 	}
@@ -782,7 +860,7 @@ func get(t *testing.T, client *http.Client, endpoint string) *http.Response {
 	// Absorb a throttle once rather than reporting it as a page failure.
 	if response.StatusCode == http.StatusTooManyRequests {
 		wait := retryAfter(response)
-		response.Body.Close()
+		_ = response.Body.Close()
 		t.Logf("rate limited on %s, retrying in %s", endpoint, wait)
 		time.Sleep(wait)
 		pace()
@@ -895,7 +973,7 @@ func TakePageScreenshot(t *testing.T, client *http.Client, cookieURL, pageURL, g
 	if err != nil {
 		return fmt.Errorf("gotenberg request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		respBody, _ := io.ReadAll(resp.Body)
@@ -910,7 +988,7 @@ func TakePageScreenshot(t *testing.T, client *http.Client, cookieURL, pageURL, g
 	if err != nil {
 		return fmt.Errorf("create output file: %w", err)
 	}
-	defer outFile.Close()
+	defer func() { _ = outFile.Close() }()
 
 	if _, err := io.Copy(outFile, resp.Body); err != nil {
 		return fmt.Errorf("save screenshot: %w", err)

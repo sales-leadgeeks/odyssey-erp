@@ -17,16 +17,18 @@ import (
 // invoice, so the service needs the same ledger hooks, audit logger and tax
 // capture as cmd/odyssey; without them the invoice is posted with no journal
 // and no audit row. GRN/PO lookups (the procurement service) are not used on
-// this path.
-func newWorkerAPStack(pool *pgxpool.Pool, taxService ap.TaxServicePort) (*ap.Service, *ap.Orchestrator) {
+// this path. configureAPWorkerService fails closed when the ledger, tax or
+// FX boundary is missing.
+func newWorkerAPStack(pool *pgxpool.Pool, taxService ap.TaxServicePort, fxResolver ap.FXRateResolver) (*ap.Service, *ap.Orchestrator, error) {
 	auditLogger := shared.NewAuditLogger(pool)
 	journalService := journals.NewService(journals.NewRepository(pool), auditLogger, closepkg.NewService(closepkg.NewRepository(pool)))
 	hooks := integration.NewHooks(journalService, periods.NewRepository(pool), mappings.NewRepository(pool))
 
 	apRepo := ap.NewRepository(pool)
 	apService := ap.NewService(apRepo, nil)
-	apService.SetIntegrationHandler(hooks)
+	if err := configureAPWorkerService(apService, hooks, taxService, fxResolver); err != nil {
+		return nil, nil, err
+	}
 	apService.SetAuditLogger(auditLogger)
-	apService.SetTaxService(taxService)
-	return apService, ap.NewOrchestrator(ap.NewMatchingService(apRepo), ap.NewExceptionService(apRepo), apService, apRepo)
+	return apService, ap.NewOrchestrator(ap.NewMatchingService(apRepo), ap.NewExceptionService(apRepo), apService, apRepo), nil
 }

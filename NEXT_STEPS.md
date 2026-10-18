@@ -20,6 +20,18 @@ the staging rebuild (step 2) must be finished first.
    `deploy-native.yml` twice from the release branch with the same fixed
    `identity_tag` (the second run compares its digest with the first):
 
+## v0.11-finance prep line
+
+`release/v0.11-finance-prep` (migrations `000125` through `000129`) is merged
+into `main`; it stays separate from the v0.10-core promotion record. The finance
+sandbox workflow requires an explicit `candidate_ref`; supply the published
+branch, tag, or commit that resolves to the intended candidate rather than
+relying on a staging default. The complete preparation checklist is in the
+[v0.11-finance prep handoff](docs/releases/v0.11-finance-prep-handoff.md). Its
+structured evidence registry is
+[v0.11-finance-evidence-index.md](docs/releases/v0.11-finance-evidence-index.md);
+run `RELEASE_PROFILE=v0.11-finance make finance-sandbox-check` before dispatch.
+
    ```bash
    gh workflow run deploy-native.yml --ref release/v0.10.0-rc.11 \
      -f candidate_tag=v0.10.0-rc.11 -f build_only=true -f identity_tag=v0.10.0-rc.11-repro
@@ -193,3 +205,21 @@ bash scripts/check-stale-candidate-refs.sh
 The local checks establish repository consistency only. They do not replace the
 staging deployment, external provider, backup/restore, security, observation, or
 signed release evidence required by the production checklist.
+## v0.11-finance continuation order
+
+- Finish bank-feed ingestion: implement and wire supported provider ports, token and
+  consent refresh/rate-limit behavior, connection operations, company isolation, and
+  sandbox contract evidence; the profile-gated scan/recovery scaffold is complete.
+- Complete payment execution and settlement: compose worker handlers, certify the provider
+  sandbox path, and prove idempotent settlement-to-AP/GL/tax/FX/reconciliation effects.
+- Close the existing P2P loop from requisition/PO through receipt, AP, approval, payment,
+  and ledger effects, including exact-money matching and database-backed scenarios.
+- Keep the P2P HTTP workbench's authenticated-company lookup and transition guards on
+  PR/PO/GRN detail, submit, approve, and post paths; context-free worker reads remain
+  an explicit internal contract while the end-to-end P2P evidence is still open.
+- Record migration rehearsal, route manifest, scoped-access cases, rollback, operator
+  runbooks, metrics/alerts, artifact digests, and the evidence index in the prep handoff.
+- Keep live provider execution and company feature flags disabled until the sandbox and
+  staging gates are complete; broader procurement/logistics and asset operations remain
+  outside this first finance tranche.
+

@@ -923,6 +923,17 @@ type ApException struct {
 	ResolvedBy      pgtype.Int8        `json:"resolved_by"`
 }
 
+type ApExceptionResolutionEvent struct {
+	ID            int64              `json:"id"`
+	ApExceptionID int64              `json:"ap_exception_id"`
+	CompanyID     int64              `json:"company_id"`
+	FromStatus    string             `json:"from_status"`
+	ToStatus      string             `json:"to_status"`
+	Comment       string             `json:"comment"`
+	ActorID       int64              `json:"actor_id"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
 type ApInvoice struct {
 	ID                     int64              `json:"id"`
 	Number                 string             `json:"number"`
@@ -2489,6 +2500,7 @@ type FixedAsset struct {
 	Status                  string             `json:"status"`
 	CreatedAt               pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt               pgtype.Timestamptz `json:"updated_at"`
+	CustodianEmployeeID     pgtype.Int8        `json:"custodian_employee_id"`
 }
 
 type FixedAssetCategory struct {
@@ -2819,6 +2831,29 @@ type HrBenefit struct {
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
+type HrChecklistTemplate struct {
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
+	Code      string             `json:"code"`
+	Name      string             `json:"name"`
+	Kind      string             `json:"kind"`
+	IsActive  bool               `json:"is_active"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type HrChecklistTemplateItem struct {
+	ID                    int64       `json:"id"`
+	CompanyID             int64       `json:"company_id"`
+	TemplateID            int64       `json:"template_id"`
+	Seq                   int32       `json:"seq"`
+	Title                 string      `json:"title"`
+	Description           string      `json:"description"`
+	AssigneeRole          string      `json:"assignee_role"`
+	DefaultAssigneeUserID pgtype.Int8 `json:"default_assignee_user_id"`
+	DueOffsetDays         int32       `json:"due_offset_days"`
+	ActionKey             pgtype.Text `json:"action_key"`
+}
+
 type HrDepartment struct {
 	ID        int64              `json:"id"`
 	CompanyID int64              `json:"company_id"`
@@ -2829,19 +2864,38 @@ type HrDepartment struct {
 }
 
 type HrEmployee struct {
-	ID             int64              `json:"id"`
-	UserID         pgtype.Int8        `json:"user_id"`
-	CompanyID      int64              `json:"company_id"`
-	EmployeeNumber string             `json:"employee_number"`
-	Name           string             `json:"name"`
-	Email          string             `json:"email"`
-	DepartmentID   pgtype.Int8        `json:"department_id"`
-	PositionID     pgtype.Int8        `json:"position_id"`
-	ManagerID      pgtype.Int8        `json:"manager_id"`
-	HireDate       pgtype.Date        `json:"hire_date"`
-	Status         string             `json:"status"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ID                int64              `json:"id"`
+	UserID            pgtype.Int8        `json:"user_id"`
+	CompanyID         int64              `json:"company_id"`
+	EmployeeNumber    string             `json:"employee_number"`
+	Name              string             `json:"name"`
+	Email             string             `json:"email"`
+	DepartmentID      pgtype.Int8        `json:"department_id"`
+	PositionID        pgtype.Int8        `json:"position_id"`
+	ManagerID         pgtype.Int8        `json:"manager_id"`
+	HireDate          pgtype.Date        `json:"hire_date"`
+	Status            string             `json:"status"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	DateOfBirth       pgtype.Date        `json:"date_of_birth"`
+	Gender            pgtype.Text        `json:"gender"`
+	NationalID        string             `json:"national_id"`
+	TaxID             string             `json:"tax_id"`
+	MaritalStatus     pgtype.Text        `json:"marital_status"`
+	DependentsCount   int32              `json:"dependents_count"`
+	Phone             string             `json:"phone"`
+	AddressLine1      string             `json:"address_line1"`
+	AddressLine2      string             `json:"address_line2"`
+	City              string             `json:"city"`
+	Province          string             `json:"province"`
+	PostalCode        string             `json:"postal_code"`
+	Country           string             `json:"country"`
+	EmploymentType    string             `json:"employment_type"`
+	ContractStartDate pgtype.Date        `json:"contract_start_date"`
+	ContractEndDate   pgtype.Date        `json:"contract_end_date"`
+	ProbationEndDate  pgtype.Date        `json:"probation_end_date"`
+	TerminationDate   pgtype.Date        `json:"termination_date"`
+	TerminationReason string             `json:"termination_reason"`
 }
 
 type HrEmployeeBenefit struct {
@@ -2850,6 +2904,106 @@ type HrEmployeeBenefit struct {
 	BenefitID  int64              `json:"benefit_id"`
 	Status     string             `json:"status"`
 	EnrolledAt pgtype.Timestamptz `json:"enrolled_at"`
+}
+
+type HrEmployeeChecklist struct {
+	ID                int64              `json:"id"`
+	CompanyID         int64              `json:"company_id"`
+	EmployeeID        int64              `json:"employee_id"`
+	TemplateID        int64              `json:"template_id"`
+	Kind              string             `json:"kind"`
+	Status            string             `json:"status"`
+	StartedOn         pgtype.Date        `json:"started_on"`
+	TerminationDate   pgtype.Date        `json:"termination_date"`
+	TerminationReason string             `json:"termination_reason"`
+	CreatedBy         pgtype.Int8        `json:"created_by"`
+	CompletedBy       pgtype.Int8        `json:"completed_by"`
+	CompletedAt       pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+}
+
+type HrEmployeeChecklistTask struct {
+	ID             int64              `json:"id"`
+	CompanyID      int64              `json:"company_id"`
+	ChecklistID    int64              `json:"checklist_id"`
+	Seq            int32              `json:"seq"`
+	Title          string             `json:"title"`
+	Description    string             `json:"description"`
+	AssigneeRole   string             `json:"assignee_role"`
+	AssigneeUserID pgtype.Int8        `json:"assignee_user_id"`
+	DueDate        pgtype.Date        `json:"due_date"`
+	Status         string             `json:"status"`
+	ActionKey      pgtype.Text        `json:"action_key"`
+	Notes          string             `json:"notes"`
+	CompletedBy    pgtype.Int8        `json:"completed_by"`
+	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
+}
+
+type HrEmployeeEmergencyContact struct {
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	EmployeeID   int64              `json:"employee_id"`
+	Name         string             `json:"name"`
+	Relationship string             `json:"relationship"`
+	Phone        string             `json:"phone"`
+	Email        string             `json:"email"`
+	IsPrimary    bool               `json:"is_primary"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+type HrEmployeeJobHistory struct {
+	ID             int64              `json:"id"`
+	CompanyID      int64              `json:"company_id"`
+	EmployeeID     int64              `json:"employee_id"`
+	DepartmentID   pgtype.Int8        `json:"department_id"`
+	PositionID     pgtype.Int8        `json:"position_id"`
+	ManagerID      pgtype.Int8        `json:"manager_id"`
+	Status         string             `json:"status"`
+	EmploymentType string             `json:"employment_type"`
+	Grade          string             `json:"grade"`
+	ValidFrom      pgtype.Date        `json:"valid_from"`
+	ValidTo        pgtype.Date        `json:"valid_to"`
+	Reason         string             `json:"reason"`
+	CreatedBy      pgtype.Int8        `json:"created_by"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+type HrEmployeeShift struct {
+	ID         int64              `json:"id"`
+	CompanyID  int64              `json:"company_id"`
+	EmployeeID int64              `json:"employee_id"`
+	ShiftID    int64              `json:"shift_id"`
+	ValidFrom  pgtype.Date        `json:"valid_from"`
+	ValidTo    pgtype.Date        `json:"valid_to"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
+type HrExpenseClaim struct {
+	ID                int64              `json:"id"`
+	CompanyID         int64              `json:"company_id"`
+	EmployeeID        int64              `json:"employee_id"`
+	ClaimDate         pgtype.Date        `json:"claim_date"`
+	Category          string             `json:"category"`
+	Description       string             `json:"description"`
+	Amount            pgtype.Numeric     `json:"amount"`
+	Currency          string             `json:"currency"`
+	DocumentID        pgtype.Int8        `json:"document_id"`
+	Status            string             `json:"status"`
+	ApprovalRequestID pgtype.Int8        `json:"approval_request_id"`
+	ApplyError        string             `json:"apply_error"`
+	DecidedBy         pgtype.Int8        `json:"decided_by"`
+	DecidedAt         pgtype.Timestamptz `json:"decided_at"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
+type HrHoliday struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	HolidayDate pgtype.Date        `json:"holiday_date"`
+	Name        string             `json:"name"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
 type HrLeaveBalance struct {
@@ -2874,6 +3028,8 @@ type HrLeaveRequest struct {
 	ApprovalRequestID pgtype.Int8        `json:"approval_request_id"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	StartHalfDay      bool               `json:"start_half_day"`
+	EndHalfDay        bool               `json:"end_half_day"`
 }
 
 type HrLeaveType struct {
@@ -2885,6 +3041,68 @@ type HrLeaveType struct {
 	IsActive    bool           `json:"is_active"`
 }
 
+type HrOvertimeRequest struct {
+	ID                int64              `json:"id"`
+	CompanyID         int64              `json:"company_id"`
+	EmployeeID        int64              `json:"employee_id"`
+	WorkedOn          pgtype.Date        `json:"worked_on"`
+	Minutes           int32              `json:"minutes"`
+	Reason            string             `json:"reason"`
+	Status            string             `json:"status"`
+	ApprovalRequestID pgtype.Int8        `json:"approval_request_id"`
+	ApplyError        string             `json:"apply_error"`
+	DecidedBy         pgtype.Int8        `json:"decided_by"`
+	DecidedAt         pgtype.Timestamptz `json:"decided_at"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
+type HrPerformanceCycle struct {
+	ID               int64              `json:"id"`
+	CompanyID        int64              `json:"company_id"`
+	Name             string             `json:"name"`
+	PeriodStart      pgtype.Date        `json:"period_start"`
+	PeriodEnd        pgtype.Date        `json:"period_end"`
+	SelfReviewDue    pgtype.Date        `json:"self_review_due"`
+	ManagerReviewDue pgtype.Date        `json:"manager_review_due"`
+	Status           string             `json:"status"`
+	CreatedBy        pgtype.Int8        `json:"created_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type HrPerformanceGoal struct {
+	ID            int64              `json:"id"`
+	CompanyID     int64              `json:"company_id"`
+	ParticipantID int64              `json:"participant_id"`
+	Seq           int32              `json:"seq"`
+	Title         string             `json:"title"`
+	Description   string             `json:"description"`
+	KpiTarget     string             `json:"kpi_target"`
+	Weight        pgtype.Numeric     `json:"weight"`
+	SelfScore     pgtype.Int4        `json:"self_score"`
+	ManagerScore  pgtype.Int4        `json:"manager_score"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+type HrPerformanceParticipant struct {
+	ID                 int64              `json:"id"`
+	CompanyID          int64              `json:"company_id"`
+	CycleID            int64              `json:"cycle_id"`
+	EmployeeID         int64              `json:"employee_id"`
+	ReviewerEmployeeID pgtype.Int8        `json:"reviewer_employee_id"`
+	Status             string             `json:"status"`
+	SelfRating         pgtype.Int4        `json:"self_rating"`
+	SelfComments       string             `json:"self_comments"`
+	ManagerRating      pgtype.Int4        `json:"manager_rating"`
+	ManagerComments    string             `json:"manager_comments"`
+	FinalRating        pgtype.Int4        `json:"final_rating"`
+	SelfSubmittedAt    pgtype.Timestamptz `json:"self_submitted_at"`
+	ManagerSubmittedAt pgtype.Timestamptz `json:"manager_submitted_at"`
+	CompletedAt        pgtype.Timestamptz `json:"completed_at"`
+	ReviewID           pgtype.Int8        `json:"review_id"`
+}
+
 type HrPerformanceReview struct {
 	ID           int64              `json:"id"`
 	EmployeeID   int64              `json:"employee_id"`
@@ -2893,6 +3111,7 @@ type HrPerformanceReview struct {
 	Rating       int32              `json:"rating"`
 	Comments     pgtype.Text        `json:"comments"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	CompanyID    int64              `json:"company_id"`
 }
 
 type HrPosition struct {
@@ -2902,6 +3121,34 @@ type HrPosition struct {
 	Name      string             `json:"name"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+type HrProfileChangeRequest struct {
+	ID                int64              `json:"id"`
+	CompanyID         int64              `json:"company_id"`
+	EmployeeID        int64              `json:"employee_id"`
+	ChangeType        string             `json:"change_type"`
+	Payload           []byte             `json:"payload"`
+	Status            string             `json:"status"`
+	ApprovalRequestID pgtype.Int8        `json:"approval_request_id"`
+	ApplyError        string             `json:"apply_error"`
+	AppliedAt         pgtype.Timestamptz `json:"applied_at"`
+	DecidedBy         pgtype.Int8        `json:"decided_by"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
+type HrShift struct {
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	Code         string             `json:"code"`
+	Name         string             `json:"name"`
+	StartTime    pgtype.Time        `json:"start_time"`
+	EndTime      pgtype.Time        `json:"end_time"`
+	BreakMinutes int32              `json:"break_minutes"`
+	WorkDays     []int16            `json:"work_days"`
+	IsActive     bool               `json:"is_active"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
 type IcArapPair struct {
@@ -3893,6 +4140,50 @@ type PaymentRefund struct {
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 }
 
+type PaymentSettlementEffect struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	EffectKey   string             `json:"effect_key"`
+	ResultID    string             `json:"result_id"`
+	State       string             `json:"state"`
+	Fingerprint string             `json:"fingerprint"`
+	Payload     []byte             `json:"payload"`
+	AppliedAt   pgtype.Timestamptz `json:"applied_at"`
+}
+
+type PaymentSettlementEffectLink struct {
+	ID         int64              `json:"id"`
+	CompanyID  int64              `json:"company_id"`
+	EffectKey  string             `json:"effect_key"`
+	ResultID   string             `json:"result_id"`
+	LinkType   string             `json:"link_type"`
+	EntityType string             `json:"entity_type"`
+	EntityID   string             `json:"entity_id"`
+	Amount     pgtype.Numeric     `json:"amount"`
+	Currency   pgtype.Text        `json:"currency"`
+	Metadata   []byte             `json:"metadata"`
+	LinkedAt   pgtype.Timestamptz `json:"linked_at"`
+}
+
+type PaymentSettlementResult struct {
+	ID                 int64              `json:"id"`
+	CompanyID          int64              `json:"company_id"`
+	ResultID           string             `json:"result_id"`
+	ConnectionID       int64              `json:"connection_id"`
+	Provider           string             `json:"provider"`
+	InstructionType    string             `json:"instruction_type"`
+	InstructionID      string             `json:"instruction_id"`
+	ProviderObjectType string             `json:"provider_object_type"`
+	ProviderObjectID   string             `json:"provider_object_id"`
+	Status             string             `json:"status"`
+	State              string             `json:"state"`
+	EffectApplied      bool               `json:"effect_applied"`
+	Fingerprint        string             `json:"fingerprint"`
+	Payload            []byte             `json:"payload"`
+	RecordedAt         pgtype.Timestamptz `json:"recorded_at"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+}
+
 type PayrollAccountMapping struct {
 	CompanyID   int64  `json:"company_id"`
 	MappingType string `json:"mapping_type"`
@@ -3950,6 +4241,8 @@ type PayrollCompensationAssignment struct {
 	EffectiveFrom     pgtype.Date        `json:"effective_from"`
 	EffectiveTo       pgtype.Date        `json:"effective_to"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	Reason            string             `json:"reason"`
+	CreatedBy         pgtype.Int8        `json:"created_by"`
 }
 
 type PayrollComponent struct {
@@ -5740,23 +6033,25 @@ type TransferOrderLine struct {
 }
 
 type TreasuryPaymentBatch struct {
-	ID               int64              `json:"id"`
-	CompanyID        int64              `json:"company_id"`
-	ReferenceCode    string             `json:"reference_code"`
-	Status           string             `json:"status"`
-	Currency         string             `json:"currency"`
-	TotalAmount      pgtype.Numeric     `json:"total_amount"`
-	RevisionNumber   int32              `json:"revision_number"`
-	ProposedBy       int64              `json:"proposed_by"`
-	ApprovedBy       pgtype.Int8        `json:"approved_by"`
-	ApprovedAt       pgtype.Timestamptz `json:"approved_at"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
-	ExportedFileHash pgtype.Text        `json:"exported_file_hash"`
-	ExportedAt       pgtype.Timestamptz `json:"exported_at"`
-	ExportedBy       pgtype.Int8        `json:"exported_by"`
-	SettledAt        pgtype.Timestamptz `json:"settled_at"`
-	SettledBy        pgtype.Int8        `json:"settled_by"`
+	ID                  int64              `json:"id"`
+	CompanyID           int64              `json:"company_id"`
+	ReferenceCode       string             `json:"reference_code"`
+	Status              string             `json:"status"`
+	Currency            string             `json:"currency"`
+	TotalAmount         pgtype.Numeric     `json:"total_amount"`
+	RevisionNumber      int32              `json:"revision_number"`
+	ProposedBy          int64              `json:"proposed_by"`
+	ApprovedBy          pgtype.Int8        `json:"approved_by"`
+	ApprovedAt          pgtype.Timestamptz `json:"approved_at"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+	ExportedFileHash    pgtype.Text        `json:"exported_file_hash"`
+	ExportedAt          pgtype.Timestamptz `json:"exported_at"`
+	ExportedBy          pgtype.Int8        `json:"exported_by"`
+	SettledAt           pgtype.Timestamptz `json:"settled_at"`
+	SettledBy           pgtype.Int8        `json:"settled_by"`
+	PaymentConnectionID pgtype.Int8        `json:"payment_connection_id"`
+	SourceBankAccountID pgtype.Int8        `json:"source_bank_account_id"`
 }
 
 type TreasuryPaymentBatchItem struct {

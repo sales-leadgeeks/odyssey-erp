@@ -133,9 +133,9 @@ func TestCreateAPInvoiceRunsInlineProcessorBeforeEnqueue(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			apRepo := newMemoryAPRepo()
 			procRepo := newStubProcRepo()
-			procRepo.grns[1] = procurement.GoodsReceipt{ID: 1, SupplierID: 10, POID: 22, Status: procurement.GRNStatusPosted}
+			procRepo.grns[1] = procurement.GoodsReceipt{ID: 1, CompanyID: 1, SupplierID: 10, POID: 22, Status: procurement.GRNStatusPosted}
 			procRepo.grnLines[1] = []procurement.GRNLine{{ID: 1, ProductID: 100, Qty: 2, UnitCost: 50}}
-			procRepo.pos[22] = procurement.PurchaseOrder{ID: 22, SupplierID: 10, Status: procurement.POStatusApproved}
+			procRepo.pos[22] = procurement.PurchaseOrder{ID: 22, CompanyID: 1, SupplierID: 10, Status: procurement.POStatusApproved}
 			procRepo.poLines[22] = []procurement.POLine{{ID: 220, ProductID: 100, Qty: 2, Price: 50}}
 			handler := &Handler{logger: slog.Default(), service: NewService(apRepo, procurement.NewService(nil, procRepo, nil, nil, nil, nil, nil))}
 
@@ -156,6 +156,8 @@ func TestCreateAPInvoiceRunsInlineProcessorBeforeEnqueue(t *testing.T) {
 			})
 
 			req := apRequest(t, http.MethodPost, "/finance/ap/invoices")
+			// procurement enforces the session company on GRN/PO reads.
+			shared.SessionFromContext(req.Context()).Set("company_id", "1")
 			req.Body = io.NopCloser(strings.NewReader(url.Values{"number": {"CERT-AP-1"}, "source_type": {"grn"}, "source_id": {"1"}, "due_date": {"2026-12-31"}}.Encode()))
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			rec := httptest.NewRecorder()

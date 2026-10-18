@@ -290,6 +290,36 @@ func NewRouter(params RouterParams) http.Handler {
 	r.Use(chimw.Logger)
 	r.Use(activeUserMiddleware(poolUserActiveLookup(params.Pool), params.SessionManager, params.Logger))
 	r.Use(activeCompanyMiddleware(params.Pool, params.Logger, globalRoles))
+	// Bounded profiles (v0.10-core, v0.11-finance) also check the route's
+	// permissions in the active company/branch scope (rbac.ScopedRoute).
+	// The release profile boundary itself is applied above, before the
+	// session stack.
+	coreScoped := false
+	if params.Config != nil {
+		if profile, err := ParseReleaseProfile(params.Config.ReleaseProfile); err == nil {
+			coreScoped = profile.RequiresScopedAccess()
+		}
+	}
+	useCoreScope := func(router chi.Router, permissions ...string) {
+		if coreScoped {
+			router.Use(rbac.ScopedRoute)
+			router.Use(params.RBACMiddleware.RequireAnyInScope(permissions...))
+		}
+	}
+	useCoreScopeExceptPath := func(router chi.Router, skipPrefix string, permissions ...string) {
+		if coreScoped {
+			router.Use(func(next http.Handler) http.Handler {
+				scoped := params.RBACMiddleware.RequireAnyInScope(permissions...)(rbac.ScopedRoute(next))
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasPrefix(r.URL.Path, skipPrefix) {
+						next.ServeHTTP(w, r)
+						return
+					}
+					scoped.ServeHTTP(w, r)
+				})
+			})
+		}
+	}
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -486,8 +516,9 @@ func NewRouter(params RouterParams) http.Handler {
 			}
 
 			_ = params.Templates.Render(w, "pages/integrations.html", view.TemplateData{
-				Title: "Integrations",
-				Data:  map[string]any{"Providers": providers},
+				Title:     "Integrations",
+				CSRFToken: shared.CSRFTokenFromContext(r.Context()),
+				Data:      map[string]any{"Providers": providers},
 			})
 		})
 	}
@@ -653,7 +684,55 @@ func NewRouter(params RouterParams) http.Handler {
 			return
 		}
 		sess.Set("company_id", strconv.FormatInt(companyID, 10))
+		// A branch belongs to its company. Clear a previous branch selection so
+		// a company switch cannot retain a stale cross-tenant scope.
+		sess.Set("branch_id", "")
 		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Perusahaan aktif diperbarui"})
+		redirectBackToWorkspace(w, r)
+	})
+	r.Post("/branch/select", func(w http.ResponseWriter, r *http.Request) {
+		sess := shared.SessionFromContext(r.Context())
+		if sess == nil || sess.User() == "" {
+			http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
+			return
+		}
+		userID, userErr := strconv.ParseInt(sess.User(), 10, 64)
+		companyID, companyErr := strconv.ParseInt(sess.Get("company_id"), 10, 64)
+		branchID, branchErr := strconv.ParseInt(r.PostFormValue("branch_id"), 10, 64)
+		if userErr != nil || companyErr != nil || branchErr != nil || companyID <= 0 || branchID <= 0 || params.Pool == nil {
+			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Cabang tidak valid"})
+			redirectBackToWorkspace(w, r)
+			return
+		}
+		var allowed bool
+		err := params.Pool.QueryRow(r.Context(), `
+			SELECT EXISTS (
+				SELECT 1
+				FROM branches b
+				WHERE b.id = $1 AND b.company_id = $2
+				  AND (
+					EXISTS (
+						SELECT 1 FROM rbac_user_role_assignments ura
+						JOIN role_permissions rp ON rp.role_id = ura.role_id
+						WHERE ura.user_id = $3 AND ura.company_id = $2
+						  AND (ura.branch_id IS NULL OR ura.branch_id = b.id)
+						  AND ura.valid_from <= NOW()
+						  AND (ura.valid_to IS NULL OR ura.valid_to > NOW())
+					)
+					OR EXISTS (
+						SELECT 1 FROM user_roles ur
+						JOIN role_permissions rp ON rp.role_id = ur.role_id
+						WHERE ur.user_id = $3
+					)
+				  )
+			)`, branchID, companyID, userID).Scan(&allowed)
+		if err != nil || !allowed {
+			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Cabang tidak ditemukan"})
+			redirectBackToWorkspace(w, r)
+			return
+		}
+		sess.Set("branch_id", strconv.FormatInt(branchID, 10))
+		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Cabang aktif diperbarui"})
 		redirectBackToWorkspace(w, r)
 	})
 	// Register freight routes
@@ -853,12 +932,20 @@ func NewRouter(params RouterParams) http.Handler {
 			return
 		}
 		activeCompanyID, _ := strconv.ParseInt(sess.Get("company_id"), 10, 64)
+		profile := ReleaseProfileFull
+		if params.Config != nil {
+			if parsed, parseErr := ParseReleaseProfile(params.Config.ReleaseProfile); parseErr == nil {
+				profile = parsed
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"user":            user,
-			"companies":       companies,
-			"activeCompanyID": activeCompanyID,
-			"releaseProfile":  releaseProfile,
+			"user":                user,
+			"companies":           companies,
+			"activeCompanyID":     activeCompanyID,
+			"releaseProfile":      releaseProfile,
+			"allowedPathPrefixes": profile.AllowedPathPrefixes(),
+			"allowedExactPaths":   profile.AllowedExactPaths(),
 		})
 	})
 	// Company-scoped route groups refuse a signed-in user without an active
@@ -918,14 +1005,21 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.AccountingHandler != nil {
 		r.Route("/accounting", func(r chi.Router) {
+			useCoreScope(r, shared.PermFinanceGLView)
 			params.AccountingHandler.MountRoutes(r)
 		})
 	}
 	if params.ARHandler != nil {
-		r.Route("/finance/ar", companyScoped(params.ARHandler.MountRoutes))
+		r.Route("/finance/ar", companyScoped(func(r chi.Router) {
+			useCoreScope(r, shared.PermFinanceARView)
+			params.ARHandler.MountRoutes(r)
+		}))
 	}
 	if params.APHandler != nil {
-		r.Route("/finance/ap", companyScoped(params.APHandler.MountRoutes))
+		r.Route("/finance/ap", companyScoped(func(r chi.Router) {
+			useCoreScope(r, shared.PermFinanceAPView)
+			params.APHandler.MountRoutes(r)
+		}))
 	}
 	if params.RolesHandler != nil {
 		r.Route("/roles", func(r chi.Router) {
@@ -950,7 +1044,10 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Group(companyScoped(params.VarianceHandler.MountRoutes))
 	}
 	if params.InventoryHandler != nil {
-		r.Route("/inventory", companyScoped(params.InventoryHandler.MountRoutes))
+		r.Route("/inventory", companyScoped(func(r chi.Router) {
+			useCoreScope(r, shared.PermInventoryView)
+			params.InventoryHandler.MountRoutes(r)
+		}))
 	}
 	if params.DistributionHandler != nil {
 		r.Route("/distribution", params.DistributionHandler.MountRoutes)
@@ -959,10 +1056,16 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Route("/procurement", params.ProcurementHandler.MountRoutes)
 	}
 	if params.SalesHandler != nil {
-		r.Route("/sales", companyScoped(params.SalesHandler.MountRoutes))
+		r.Route("/sales", companyScoped(func(r chi.Router) {
+			useCoreScope(r, shared.PermCustomerView, shared.PermQuotationView, shared.PermSalesOrderView)
+			params.SalesHandler.MountRoutes(r)
+		}))
 	}
 	if params.MasterDataHandler != nil {
-		r.Route("/masterdata", params.MasterDataHandler.MountRoutes)
+		r.Route("/masterdata", func(r chi.Router) {
+			useCoreScope(r, shared.PermMasterView)
+			params.MasterDataHandler.MountRoutes(r)
+		})
 	}
 	if params.WMSHandler != nil {
 		r.Route("/wms", params.WMSHandler.MountRoutes)
@@ -983,10 +1086,16 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Route("/mrp", params.MRPHandler.MountRoutes)
 	}
 	if params.DocumentsHandler != nil {
-		r.Route("/documents", companyScoped(params.DocumentsHandler.MountRoutes))
+		r.Route("/documents", companyScoped(func(r chi.Router) {
+			useCoreScope(r, shared.PermDocumentsView)
+			params.DocumentsHandler.MountRoutes(r)
+		}))
 	}
 	if params.CMMSHandler != nil {
-		r.Route("/cmms", companyScoped(params.CMMSHandler.MountRoutes))
+		r.Route("/cmms", companyScoped(func(r chi.Router) {
+			useCoreScope(r, shared.PermCMMSAssetView, shared.PermCMMSPlanView, shared.PermCMMSWorkOrderView)
+			params.CMMSHandler.MountRoutes(r)
+		}))
 	}
 	if params.QMSHandler != nil {
 		r.Route("/qms", params.QMSHandler.MountRoutes)
@@ -997,6 +1106,7 @@ func NewRouter(params RouterParams) http.Handler {
 	if params.InventoryService != nil {
 		r.Route("/delivery", func(r chi.Router) {
 			r.Use(requireActiveCompany)
+			useCoreScope(r, shared.PermDeliveryOrderView)
 			delivery.MountRoutes(r, params.Pool, params.Logger, params.Templates, params.CSRFManager, params.RBACMiddleware, params.InventoryService)
 		})
 	}
@@ -1008,12 +1118,30 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.BankingHandler != nil {
 		r.Route("/finance/banking", companyScoped(params.BankingHandler.MountRoutes))
-		r.Route("/finance/bankfeeds", companyScoped(params.BankFeedsHandler.MountRoutes))
-		r.Route("/finance/forecasting", companyScoped(params.ForecastingHandler.MountRoutes))
-		r.Route("/finance/treasury", companyScoped(params.TreasuryHandler.MountRoutes))
 	}
-	if params.JobHandler != nil {
-		r.Route("/jobs", params.JobHandler.MountRoutes)
+	if params.BankFeedsHandler != nil {
+		r.Route("/finance/bankfeeds", companyScoped(func(r chi.Router) {
+			// Provider callbacks are authenticated by their adapter signature and
+			// intentionally bypass browser-session RBAC; all future browser routes
+			// under this prefix remain company/branch scoped.
+			useCoreScopeExceptPath(r, "/finance/bankfeeds/webhooks/", shared.PermFinanceBankFeedManage)
+			params.BankFeedsHandler.MountRoutes(r)
+		}))
+	}
+	if params.ForecastingHandler != nil {
+		r.Route("/finance/forecasting", companyScoped(func(r chi.Router) {
+			mountForecastingRoutes(r, params.ForecastingHandler, coreScoped, params.RBACMiddleware)
+		}))
+	}
+	if params.TreasuryHandler != nil {
+		r.Route("/finance/treasury", companyScoped(func(r chi.Router) {
+			if !coreScoped {
+				params.TreasuryHandler.MountRoutes(r)
+				return
+			}
+			r.Use(rbac.ScopedRoute)
+			params.TreasuryHandler.MountScopedRoutes(r, params.RBACMiddleware.RequireAnyInScope)
+		}))
 	}
 	if params.AnalyticsHandler != nil {
 		params.AnalyticsHandler.MountRoutes(r)
@@ -1049,6 +1177,21 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 
 	return r
+}
+
+// mountForecastingRoutes keeps read and trigger permissions separate. A
+// forecast viewer may inspect an existing run, but starting a new snapshot is
+// a stateful/expensive operation and requires the company-scoped manage grant.
+// Full local development retains the existing unscoped route behavior; bounded
+// v0.10/v0.11 profiles use the tenant-aware middleware.
+func mountForecastingRoutes(router chi.Router, handler *forecasting.Handler, coreScoped bool, middleware rbac.Middleware) {
+	if !coreScoped {
+		handler.MountRoutes(router)
+		return
+	}
+	router.Use(rbac.ScopedRoute)
+	router.With(middleware.RequireAnyInScope(shared.PermFinanceForecastView, shared.PermFinanceForecastManage)).Get("/runs/latest", handler.GetLatestRun)
+	router.With(middleware.RequireAnyInScope(shared.PermFinanceForecastManage)).Post("/runs", handler.TriggerRun)
 }
 
 // staticCacheHandler wraps a file server with Cache-Control headers.

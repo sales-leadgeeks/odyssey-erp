@@ -1,7 +1,7 @@
 # Odyssey ERP
 
 [![CI](https://github.com/noah-isme/odyssey-erp/actions/workflows/ci.yml/badge.svg)](https://github.com/noah-isme/odyssey-erp/actions/workflows/ci.yml)
-[![Release candidate](https://img.shields.io/badge/release-v0.10.0--rc.3-blue)](docs/releases/v0.10.0-rc.3.md)
+[![Release candidate](https://img.shields.io/badge/release-v0.10.0--rc.7-blue)](docs/releases/v0.10-core-staging-certification.md)
 [![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -33,6 +33,7 @@ test `TestVisualSalesOrderFlow` in `tests/e2e/visual_sales_order_test.go`; set
 [Testing Guide](docs/guides/testing-runbook.md)).
 
 For self-managed VPS deployment, use the [VPS production deployment guide](docs/DEPLOYMENT.md).
+The `staging` branch uses the isolated [staging VPS deployment guide](docs/STAGING_DEPLOYMENT.md).
 
 See the [CHANGELOG](docs/CHANGELOG.md), [version and progress report](docs/releases/VERSION_HISTORY.md), [release notes](docs/releases/), [authoritative feature matrix](docs/reference/feature-matrix.md), and [module catalog](docs/reference/module-catalog.md). For production promotion, use the [Production Release Checklist](docs/releases/production-release-checklist.md).
 

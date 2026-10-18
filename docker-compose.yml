@@ -67,10 +67,13 @@ services:
       REDIS_ADDR: redis:6379
       ODYSSEY_TEST_MODE: "0"
       DOCUMENT_STORAGE_DIR: /data/storage
+      WORKER_METRICS_ADDR: ":9091"
     volumes:
       - documents:/data/storage
     depends_on:
       - redis
+    ports:
+      - "9091:9091"
 
   setup:
     build: .

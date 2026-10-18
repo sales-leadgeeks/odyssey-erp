@@ -5,13 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/analytics"
@@ -25,6 +30,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/awss3"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/dhl"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/midtrans"
+	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/midtransiris"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/mockpay"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/oidc"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/openai"
@@ -38,14 +44,18 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
 	fxservice "github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/hr/checklists"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
+	"github.com/odyssey-erp/odyssey-erp/internal/observability"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
 	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/cache"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
@@ -64,6 +74,170 @@ type payrollDeliveryQueue struct{ client *asynq.Client }
 type fxJobFetcher struct{ service *fxservice.Service }
 
 type webhookDispatcher struct{ handler *apihttp.Handler }
+
+func cashForecastScheduleEnabled(profile string) bool {
+	parsed, err := app.ParseReleaseProfile(profile)
+	if err != nil {
+		return false
+	}
+	return parsed == app.ReleaseProfileV011Finance || parsed == app.ReleaseProfileFull
+}
+
+// apWorkerServiceConfigurator is the narrow setter surface required to make
+// worker-triggered AP posting safe. Keeping the composition seam explicit
+// makes it impossible to accidentally run the background matcher with a
+// service that can mutate AP state but has no accounting/tax/FX boundaries.
+type apWorkerServiceConfigurator interface {
+	SetIntegrationHandler(procurement.IntegrationHandler)
+	SetTaxService(ap.TaxServicePort)
+	SetFXResolver(ap.FXRateResolver)
+}
+
+func configureAPWorkerService(service apWorkerServiceConfigurator, accounting procurement.IntegrationHandler, taxService ap.TaxServicePort, fxResolver ap.FXRateResolver) error {
+	if service == nil {
+		return errors.New("worker: AP service is not configured")
+	}
+	if accounting == nil {
+		return errors.New("worker: AP accounting integration is not configured")
+	}
+	if taxService == nil {
+		return errors.New("worker: AP tax service is not configured")
+	}
+	if fxResolver == nil {
+		return errors.New("worker: AP FX resolver is not configured")
+	}
+	service.SetIntegrationHandler(accounting)
+	service.SetTaxService(taxService)
+	service.SetFXResolver(fxResolver)
+	return nil
+}
+
+type paymentAlertSink struct {
+	pool       *pgxpool.Pool
+	dispatcher interface {
+		Dispatch(context.Context, notifications.Message) error
+	}
+	logger *slog.Logger
+}
+
+func startWorkerMetricsServer(addr string, logger *slog.Logger) (func(context.Context) error, error) {
+	if addr == "" {
+		return func(context.Context) error { return nil }, nil
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen for worker metrics on %s: %w", addr, err)
+	}
+	metricsMux := http.NewServeMux()
+	metricsMux.Handle("/metrics", promhttp.Handler())
+	server := &http.Server{
+		Handler:           metricsMux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) && logger != nil {
+			logger.Error("worker metrics server stopped", slog.Any("error", err))
+		}
+	}()
+	return server.Shutdown, nil
+}
+
+func (s *paymentAlertSink) recipients(ctx context.Context, companyID int64) ([]int64, error) {
+	if s == nil || s.pool == nil {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT user_id
+		FROM (
+			SELECT u.id AS user_id
+			FROM users u
+			JOIN user_roles ur ON ur.user_id = u.id
+			JOIN roles r ON r.id = ur.role_id
+			WHERE u.is_active AND LOWER(r.name) IN ('admin', 'administrator')
+			UNION
+			SELECT sur.user_id
+			FROM scoped_user_roles sur
+			JOIN company_roles cr ON cr.id = sur.role_id
+			JOIN users u ON u.id = sur.user_id AND u.is_active
+			WHERE sur.company_id = $1 AND LOWER(cr.name) IN ('admin', 'administrator')
+		) recipients
+		ORDER BY user_id`, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *paymentAlertSink) AlertUnmatchedPayment(ctx context.Context, issue connectors.PaymentReconciliationIssue) error {
+	if s == nil || s.dispatcher == nil {
+		return nil
+	}
+	recipients, err := s.recipients(ctx, issue.CompanyID)
+	if err != nil {
+		return err
+	}
+	if len(recipients) == 0 {
+		if s.logger != nil {
+			s.logger.Warn("payment reconciliation issue has no administrator recipient", slog.Int64("company_id", issue.CompanyID), slog.String("provider_reference", issue.ProviderReference))
+		}
+		return nil
+	}
+	var failures []error
+	for _, recipientID := range recipients {
+		err := s.dispatcher.Dispatch(ctx, notifications.Message{
+			RecipientID: recipientID,
+			DedupeKey:   fmt.Sprintf("payment-reconciliation:%d:%d:%s:%s:%d", issue.CompanyID, issue.ConnectionID, issue.ProviderReference, issue.IssueType, time.Now().UTC().Truncate(time.Hour).Unix()),
+			Type:        notifications.TypePaymentReconciliationUnmatched,
+			Title:       "Payment reconciliation requires review",
+			Body:        fmt.Sprintf("Provider %s reported %q for payment %s; local status is %q. %s", issue.Provider, issue.ObservedStatus, issue.ProviderReference, issue.ExpectedStatus, issue.Details),
+			URL:         "/settings/integrations",
+		})
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (s *paymentAlertSink) AlertConnectorDeadLetter(ctx context.Context, deadLetter connectors.ConnectorDeadLetter) error {
+	if s == nil || s.dispatcher == nil {
+		return nil
+	}
+	recipients, err := s.recipients(ctx, deadLetter.CompanyID)
+	if err != nil {
+		return err
+	}
+	if len(recipients) == 0 {
+		if s.logger != nil {
+			s.logger.Warn("connector dead letter has no administrator recipient", slog.Int64("company_id", deadLetter.CompanyID), slog.Int64("dead_letter_id", deadLetter.ID))
+		}
+		return nil
+	}
+	var failures []error
+	for _, recipientID := range recipients {
+		err := s.dispatcher.Dispatch(ctx, notifications.Message{
+			RecipientID: recipientID,
+			DedupeKey:   fmt.Sprintf("connector-dead-letter:%d:%d", deadLetter.ID, time.Now().UTC().Truncate(time.Hour).Unix()),
+			Type:        notifications.TypeConnectorDeadLetter,
+			Title:       "Connector command moved to dead letter",
+			Body:        fmt.Sprintf("Provider %s command %s (%s) exhausted retries: %s", deadLetter.Provider, deadLetter.CommandType, deadLetter.CorrelationID, deadLetter.ErrorMessage),
+			URL:         "/settings/integrations",
+		})
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
 
 func (d webhookDispatcher) DispatchWebhookDeliveries(ctx context.Context) error {
 	_, err := d.handler.DeliverDue(ctx, http.DefaultClient, 100)
@@ -123,12 +297,19 @@ func workerPoolUndersized(maxConns int32, concurrency int) bool {
 // finance_automation_outbox, which only the v0.11 automation surfaces would
 // fill; analytics:bi_export). They are neither registered nor scheduled under
 // v0.10-core, so an injected task converges as "handler not found" and is
-// archived after its retries.
+// archived after its retries. The v0.11 finance-prep scans, payment
+// reconciliation, connector dead-letter audit and payment recovery are not
+// part of the certified v0.10-core worker surface either.
 var coreExcludedTaskTypes = map[string]struct{}{
 	jobs.TypeBankFeedsSync:             {},
 	jobs.TypeBankFeedsEvent:            {},
 	jobs.TypeCashForecastRefresh:       {},
 	jobs.TaskFinanceAutomationDispatch: {},
+	jobs.TypeBankFeedsSyncScan:         {},
+	jobs.TypeCashForecastRefreshScan:   {},
+	jobs.TaskPaymentReconciliation:     {},
+	jobs.TaskConnectorDeadLetterAudit:  {},
+	jobs.TaskFinancePaymentRecovery:    {},
 }
 
 // taskTypeEnabledForProfile reports whether a task type is registered and
@@ -314,6 +495,7 @@ func main() {
 	// Reminders need no employee lookups, so the employees dependency is nil.
 	checklistService := checklists.NewService(pool, shared.NewAuditLogger(pool), nil, notificationDispatcher)
 	fxRepo := fxservice.NewRepository(pool)
+	fxResolver := fxservice.Resolver{Repo: fxRepo, MaxAge: cfg.FXMaxRateAge}
 	fxProvider := fxservice.NewExchangeRateAPI(fxservice.ProviderConfig{BaseURL: cfg.FXAPIBaseURL, APIKey: cfg.FXAPIKey, Timeout: cfg.FXFetchTimeout})
 	fxDailyService := &fxservice.Service{Provider: fxProvider, Repo: fxRepo, MaxRateAge: cfg.FXMaxRateAge}
 	apiHandler := apihttp.NewHandler(pool, []byte(cfg.SessionSecret))
@@ -353,10 +535,72 @@ func main() {
 	connectorsRegistry.Register("openai", openai.NewAdapter(logger))
 	connectorsRegistry.Register("dhl", dhl.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("awss3", awss3.NewAdapter(logger, vault, providerOptions))
-	connectorsRegistry.Register("midtrans", midtrans.NewAdapter(logger, vault))
+	connectorsRegistry.Register("midtrans", midtrans.NewAdapter(logger, vault, providerOptions))
 	connectorsRepo := connectors.NewRepository(pool)
-	connectorsOutboxWorker := connectors.NewOutboxWorker(connectorsRepo, connectorsRegistry)
+	treasuryRepo := treasury.NewPGRepository(pool)
+	financeAutomationSettings := automation.NewRepository(pool)
+	var paymentCoordinator *payments.Coordinator
+	financePaymentEnabled := cfg.IsFinanceSandbox() && strings.EqualFold(strings.TrimSpace(cfg.ReleaseProfile), string(app.ReleaseProfileV011Finance))
+	if financePaymentEnabled {
+		irisAdapter := midtransiris.NewAdapter(logger, vault, midtransiris.Options{
+			ProviderOptions: providerOptions,
+			SandboxOnly:     cfg.IsFinanceSandbox(),
+			ConnectionResolver: func(ctx context.Context, ref automation.ConnectionRef) (*connectors.Connection, error) {
+				conn, err := connectorsRepo.GetConnection(ctx, ref.CompanyID, ref.ConnectionID)
+				if err != nil {
+					return nil, err
+				}
+				if conn.CompanyID != ref.CompanyID {
+					return nil, fmt.Errorf("midtrans iris: connection company mismatch")
+				}
+				return &conn, nil
+			},
+			ScopedBeneficiaryResolver: func(ctx context.Context, connection automation.ConnectionRef, ref string) (midtransiris.Beneficiary, error) {
+				const prefix = "bank-account:"
+				value := strings.TrimPrefix(strings.TrimSpace(ref), prefix)
+				accountID, parseErr := strconv.ParseInt(value, 10, 64)
+				if parseErr != nil || accountID <= 0 {
+					return midtransiris.Beneficiary{}, fmt.Errorf("invalid bank account reference")
+				}
+				account, accountErr := treasuryRepo.GetSupplierBankAccount(ctx, accountID)
+				if accountErr != nil {
+					return midtransiris.Beneficiary{}, accountErr
+				}
+				if account.CompanyID != connection.CompanyID {
+					return midtransiris.Beneficiary{}, fmt.Errorf("bank account is outside connection company scope")
+				}
+				bank := account.RoutingNumber
+				if strings.TrimSpace(bank) == "" {
+					bank = account.BankName
+				}
+				return midtransiris.Beneficiary{
+					Name:    fmt.Sprintf("Supplier %d", account.SupplierID),
+					Account: account.AccountNumber,
+					Bank:    bank,
+				}, nil
+			},
+		})
+		// Register one canonical Midtrans Iris key; the router normalizes the
+		// persisted hyphenated spelling and rejects duplicate normalized aliases.
+		paymentRouter := payments.NewProviderRouter(map[string]payments.ExecutionPort{
+			midtransiris.Provider: irisAdapter,
+			"midtransiris":        irisAdapter,
+			"iris":                irisAdapter,
+		})
+		paymentAuthorizer := payments.NewSeparationAuthorizer(automation.Settings{})
+		paymentAuthorizer.SettingsForCompany = financeAutomationSettings.Settings
+		paymentCoordinator = payments.NewCoordinator(paymentRouter, payments.NewPostgresStore(pool), paymentAuthorizer)
+	}
+	connectorsOutboxWorker := connectors.NewOutboxWorker(connectorsRepo, connectorsRegistry, connectors.WithOutboxWorkerLogger(logger))
 	connectorsService := connectors.NewService(connectorsRepo, vault, connectorsRegistry)
+	recoveryMetrics := observability.NewPaymentRecoveryMetrics(nil)
+	paymentReconciliation := connectors.NewPaymentReconciliationService(
+		connectorsRepo,
+		connectorsRegistry,
+		logger,
+		recoveryMetrics,
+		&paymentAlertSink{pool: pool, dispatcher: notificationDispatcher, logger: logger},
+	)
 
 	outboxRepo := outbox.NewRepository(pool)
 	outboxDispatcher := outbox.NewDispatcher(pool, outboxRepo, logger)
@@ -376,67 +620,168 @@ func main() {
 	orders.RegisterOutboxHandlers(outboxDispatcher, marketplaceProc)
 
 	bankfeedsRepo := bankfeeds.NewPGRepository(pool)
+	bankFeedScheduleStore := newBankFeedScheduleStore(pool)
 	bankingRepo := banking.NewRepository(pool)
 	// We don't have a poster in worker, but ImportStatement doesn't post to GL directly.
 	bankingService := banking.NewService(bankingRepo, logger, nil)
 	bankfeedsService := bankfeeds.NewService(bankfeedsRepo, bankingService, nil)
 	bankFeedsProcessor := jobs.NewBankFeedsProcessor(bankfeedsService, logger)
+	financeAutomationOutbox := automation.NewOutboxRepository(pool)
 	financeAutomationDispatcher := automation.NewDispatcher(
-		automation.NewOutboxRepository(pool),
+		financeAutomationOutbox,
 		fmt.Sprintf("finance-worker-%d", os.Getpid()),
 		logger,
 	)
+	var financeSettlementService *payments.SettlementService
+	if financePaymentEnabled {
+		financeSettlementService = payments.NewPostgresSettlementService(pool, treasury.NewTreasurySettlementEffects())
+	}
+	if err := payments.RegisterPaymentExecutionHandlers(financeAutomationDispatcher, paymentCoordinator, financeSettlementService); err != nil {
+		logger.Error("register payment execution handlers", slog.Any("error", err))
+		os.Exit(1)
+	}
+	var financePaymentRecovery *payments.PaymentRecoveryScanner
+	if financePaymentEnabled {
+		// The recovery projection reads only finance payment tables and never
+		// retries or replays a provider command.
+		financePaymentRecovery = payments.NewPaymentRecoveryScanner(
+			payments.NewPaymentRecoveryRepository(pool),
+			notificationDispatcher,
+			recoveryMetrics,
+		)
+	}
 
 	forecastRepo := forecasting.NewPGRepository(pool)
 	forecastReaders := forecasting.NewDatabaseReaders(pool)
 	forecastService := forecasting.NewServiceWithFXResolver(
 		forecastRepo,
 		forecastReaders,
-		fxservice.Resolver{Repo: fxRepo, MaxAge: cfg.FXMaxRateAge},
+		fxResolver,
 		logger,
 	)
-	forecastProcessor := jobs.NewCashForecastProcessor(forecastService, logger)
+	forecastProcessor := jobs.NewCashForecastProcessor(forecastService, logger, financeAutomationSettings)
+	forecastScheduleStore := newCashForecastScheduleStore(pool)
 
-	_, apOrchestrator := newWorkerAPStack(pool, taxService)
+	_, apOrchestrator, err := newWorkerAPStack(pool, taxService, fxResolver)
+	if err != nil {
+		logger.Error("configure AP worker service", slog.Any("error", err))
+		os.Exit(1)
+	}
+
+	handlers := []jobs.TaskHandler{
+		{Type: jobs.TaskAnalyticsInsightsWarmup, Handler: warmupJob.Handle},
+		{Type: jobs.TaskAnalyticsAnomalyScan, Handler: anomalyJob.Handle},
+		{Type: jobs.TaskConsolidateRefresh, Handler: consolidator.Handle},
+		{Type: jobs.TaskVarianceSnapshotProcess, Handler: varianceJob.Handle},
+		{Type: jobs.TaskBoardPackGenerate, Handler: boardpackJob.Handle},
+		{Type: jobs.TypeOverdueInvoicesScan, Handler: jobs.HandleOverdueInvoicesScanTask(logger, pool, asynqClient)},
+		{Type: jobs.TypeReportScheduleScan, Handler: jobs.HandleReportScheduleScanTask(logger, pool, asynqClient)},
+		{Type: jobs.TaskFixedAssetDepreciation, Handler: jobs.HandleFixedAssetDepreciation(fixedAssetService)},
+		{Type: jobs.TaskPayrollPayslipEmail, Handler: jobs.HandlePayrollPayslipEmail(payslipProcessor)},
+		{Type: jobs.TaskPayrollPayslipDispatch, Handler: jobs.HandlePayrollPayslipDispatch(payrollOutbox)},
+		{Type: jobs.TaskTaxCaptureDispatch, Handler: jobs.HandleTaxCaptureDispatch(taxService)},
+		{Type: jobs.TaskCRMReminderDispatch, Handler: jobs.HandleCRMReminderDispatch(crmService)},
+		{Type: jobs.TaskWebhookDeliveryDispatch, Handler: jobs.HandleWebhookDeliveryDispatch(webhookDispatcher{handler: apiHandler})},
+		{Type: jobs.TaskOutboxSweep, Handler: jobs.HandleOutboxSweep(outboxDispatcher)},
+		{Type: jobs.TaskFinanceAutomationDispatch, Handler: jobs.HandleFinanceAutomationDispatch(financeAutomationDispatcher)},
+		{Type: jobs.TypeBankFeedsSync, Handler: bankFeedsProcessor.ProcessSyncTask},
+		{Type: jobs.TypeBankFeedsEvent, Handler: bankFeedsProcessor.ProcessEventTask},
+		{Type: jobs.TypeCashForecastRefresh, Handler: forecastProcessor.ProcessRefreshTask},
+		{Type: jobs.TypeCMMSPMGeneratorScan, Handler: jobs.HandleCMMSPMGeneratorScanTask(logger, func(ctx context.Context) error {
+			if cfg.CMMSSystemUserID <= 0 {
+				logger.Warn("cmms pm schedule scan disabled: CMMS_SYSTEM_USER_ID is not set")
+				return nil
+			}
+			_, err := cmmsService.GenerateAllPMWorkOrders(ctx, cfg.CMMSSystemUserID)
+			return err
+		})},
+		{Type: jobs.TaskDocumentOCR, Handler: jobs.HandleDocumentOCR(documentsService)},
+		{Type: jobs.TaskDocumentDisposition, Handler: jobs.HandleDocumentDisposition(documentsService)},
+		{Type: jobs.TaskConnectorOutboxSweep, Handler: jobs.HandleConnectorOutboxSweep(connectorsOutboxWorker)},
+		{Type: jobs.TaskPaymentReconciliation, Handler: jobs.HandlePaymentReconciliation(paymentReconciliation)},
+		{Type: jobs.TaskConnectorDeadLetterAudit, Handler: jobs.HandleConnectorDeadLetterAudit(paymentReconciliation)},
+		{Type: jobs.TaskHRChecklistReminders, Handler: jobs.HandleHRChecklistReminders(checklistService)},
+		{Type: jobs.TaskProcessAPInvoice, Handler: jobs.HandleProcessAPInvoice(apOrchestrator.ProcessInvoice, ap.ErrInvoiceNotFound, ap.ErrActorMismatch)},
+		{Type: jobs.TaskHRApplyJobChanges, Handler: jobs.HandleHRApplyJobChanges(newHRJobChangeApplier(pool), mustLocation("Asia/Jakarta"))},
+	}
+	if cashForecastScheduleEnabled(cfg.ReleaseProfile) {
+		handlers = append(handlers, jobs.TaskHandler{
+			Type: jobs.TypeBankFeedsSyncScan,
+			Handler: jobs.HandleBankFeedsSyncScanTask(bankFeedScheduleStore,
+				func(ctx context.Context, connectionID int64) error {
+					_, err := jobs.EnqueueBankFeedsSync(ctx, asynqClient, connectionID)
+					return err
+				}),
+		})
+		handlers = append(handlers, jobs.TaskHandler{
+			Type: jobs.TypeCashForecastRefreshScan,
+			Handler: jobs.HandleCashForecastRefreshScanTask(forecastScheduleStore,
+				func(ctx context.Context, companyID, scenarioID int64) error {
+					_, err := jobs.EnqueueCashForecastRefresh(ctx, asynqClient, companyID, scenarioID)
+					return err
+				}),
+		})
+	}
+	cron := []jobs.CronRegistration{
+		{Spec: "15 1 * * *", Task: warmupTask, Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "30 1 * * *", Task: anomalyTask, Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "0 2 * * *", Task: consolidateTask, Options: []asynq.Option{asynq.MaxRetry(3)}},
+		// Run overdue invoice scan every day at 8:00 AM
+		{Spec: "0 8 * * *", Task: asynq.NewTask(jobs.TypeOverdueInvoicesScan, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "5 * * * *", Task: asynq.NewTask(jobs.TypeReportScheduleScan, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "10 2 1 * *", Task: asynq.NewTask(jobs.TaskFixedAssetDepreciation, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskPayrollPayslipDispatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskTaxCaptureDispatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskCRMReminderDispatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskWebhookDeliveryDispatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskOutboxSweep, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskFinanceAutomationDispatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		// Run CMMS PM generator hourly
+		{Spec: "0 * * * *", Task: asynq.NewTask(jobs.TypeCMMSPMGeneratorScan, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "5 0 * * *", Task: func() *asynq.Task { task, _ := jobs.NewFXDailyRatesTask(time.Time{}, false); return task }(), Options: []asynq.Option{asynq.MaxRetry(5)}},
+		{Spec: "0 1 * * *", Task: asynq.NewTask(jobs.TaskDocumentDisposition, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskConnectorOutboxSweep, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskPaymentReconciliation, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskConnectorDeadLetterAudit, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "0 8 * * *", Task: asynq.NewTask(jobs.TaskHRChecklistReminders, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		// Mirror job changes that have become effective since the last run
+		{Spec: "10 17 * * *", Task: asynq.NewTask(jobs.TaskHRApplyJobChanges, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+	}
+	if cashForecastScheduleEnabled(cfg.ReleaseProfile) {
+		// Scan every 15 minutes. The SQL projection applies each company's
+		// configured interval, connection status, consent expiry, and recovery
+		// eligibility before a scoped sync task is enqueued.
+		cron = append(cron, jobs.CronRegistration{
+			Spec:    "*/15 * * * *",
+			Task:    jobs.NewBankFeedsSyncScanTask(),
+			Options: []asynq.Option{asynq.MaxRetry(3)},
+		})
+		// Refresh each enabled company's owned scenarios nightly. The scan itself
+		// is profile-gated; individual refreshes remain feature-flag and scope
+		// checked by the handler before any work is enqueued.
+		cron = append(cron, jobs.CronRegistration{
+			Spec:    "0 1 * * *",
+			Task:    jobs.NewCashForecastRefreshScanTask(),
+			Options: []asynq.Option{asynq.MaxRetry(3)},
+		})
+	}
+	if financePaymentRecovery != nil {
+		handlers = append(handlers, jobs.TaskHandler{
+			Type:    jobs.TaskFinancePaymentRecovery,
+			Handler: jobs.HandleFinancePaymentRecoveryScan(financePaymentRecovery),
+		})
+		cron = append(cron, jobs.CronRegistration{
+			Spec:    "*/5 * * * *",
+			Task:    jobs.NewFinancePaymentRecoveryTask(),
+			Options: []asynq.Option{asynq.MaxRetry(3)},
+		})
+	}
 
 	worker, err := jobs.NewWorker(jobs.WorkerConfig{
-		RedisOpts: redisOpts,
-		Logger:    logger,
-		Mailer:    mailClient,
-		Handlers: workerHandlersForProfile(profile, []jobs.TaskHandler{
-			{Type: jobs.TaskAnalyticsInsightsWarmup, Handler: warmupJob.Handle},
-			{Type: jobs.TaskAnalyticsAnomalyScan, Handler: anomalyJob.Handle},
-			{Type: jobs.TaskConsolidateRefresh, Handler: consolidator.Handle},
-			{Type: jobs.TaskVarianceSnapshotProcess, Handler: varianceJob.Handle},
-			{Type: jobs.TaskBoardPackGenerate, Handler: boardpackJob.Handle},
-			{Type: jobs.TypeOverdueInvoicesScan, Handler: jobs.HandleOverdueInvoicesScanTask(logger, pool, asynqClient)},
-			{Type: jobs.TypeReportScheduleScan, Handler: jobs.HandleReportScheduleScanTask(logger, pool, asynqClient)},
-			{Type: jobs.TaskFixedAssetDepreciation, Handler: jobs.HandleFixedAssetDepreciation(fixedAssetService)},
-			{Type: jobs.TaskPayrollPayslipEmail, Handler: jobs.HandlePayrollPayslipEmail(payslipProcessor)},
-			{Type: jobs.TaskPayrollPayslipDispatch, Handler: jobs.HandlePayrollPayslipDispatch(payrollOutbox)},
-			{Type: jobs.TaskTaxCaptureDispatch, Handler: jobs.HandleTaxCaptureDispatch(taxService)},
-			{Type: jobs.TaskCRMReminderDispatch, Handler: jobs.HandleCRMReminderDispatch(crmService)},
-			{Type: jobs.TaskWebhookDeliveryDispatch, Handler: jobs.HandleWebhookDeliveryDispatch(webhookDispatcher{handler: apiHandler})},
-			{Type: jobs.TaskOutboxSweep, Handler: jobs.HandleOutboxSweep(outboxDispatcher)},
-			{Type: jobs.TaskFinanceAutomationDispatch, Handler: jobs.HandleFinanceAutomationDispatch(financeAutomationDispatcher)},
-			{Type: jobs.TypeBankFeedsSync, Handler: bankFeedsProcessor.ProcessSyncTask},
-			{Type: jobs.TypeBankFeedsEvent, Handler: bankFeedsProcessor.ProcessEventTask},
-			{Type: jobs.TypeCashForecastRefresh, Handler: forecastProcessor.ProcessRefreshTask},
-			{Type: jobs.TypeCMMSPMGeneratorScan, Handler: jobs.HandleCMMSPMGeneratorScanTask(logger, func(ctx context.Context) error {
-				if cfg.CMMSSystemUserID <= 0 {
-					logger.Warn("cmms pm schedule scan disabled: CMMS_SYSTEM_USER_ID is not set")
-					return nil
-				}
-				_, err := cmmsService.GenerateAllPMWorkOrders(ctx, cfg.CMMSSystemUserID)
-				return err
-			})},
-			{Type: jobs.TaskDocumentOCR, Handler: jobs.HandleDocumentOCR(documentsService)},
-			{Type: jobs.TaskDocumentDisposition, Handler: jobs.HandleDocumentDisposition(documentsService)},
-			{Type: jobs.TaskConnectorOutboxSweep, Handler: jobs.HandleConnectorOutboxSweep(connectorsOutboxWorker)},
-			{Type: jobs.TaskHRChecklistReminders, Handler: jobs.HandleHRChecklistReminders(checklistService)},
-			{Type: jobs.TaskProcessAPInvoice, Handler: jobs.HandleProcessAPInvoice(apOrchestrator.ProcessInvoice, ap.ErrInvoiceNotFound, ap.ErrActorMismatch)},
-			{Type: jobs.TaskHRApplyJobChanges, Handler: jobs.HandleHRApplyJobChanges(newHRJobChangeApplier(pool), mustLocation("Asia/Jakarta"))},
-		}),
+		RedisOpts:        redisOpts,
+		Logger:           logger,
+		Mailer:           mailClient,
+		Handlers:         workerHandlersForProfile(profile, handlers),
 		RegisterBIExport: registerBIExportForProfile(profile),
 		FXFetcher:        fxJobFetcher{service: fxDailyService},
 		FXCompanies:      fxRepo,
@@ -444,34 +789,24 @@ func main() {
 		FXLogger:         logger,
 		Analytics:        analyticsService,
 		Connectors:       connectorsService,
-		Cron: workerCronForProfile(profile, []jobs.CronRegistration{
-			{Spec: "15 1 * * *", Task: warmupTask, Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "30 1 * * *", Task: anomalyTask, Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "0 2 * * *", Task: consolidateTask, Options: []asynq.Option{asynq.MaxRetry(3)}},
-			// Run overdue invoice scan every day at 8:00 AM
-			{Spec: "0 8 * * *", Task: asynq.NewTask(jobs.TypeOverdueInvoicesScan, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "5 * * * *", Task: asynq.NewTask(jobs.TypeReportScheduleScan, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "10 2 1 * *", Task: asynq.NewTask(jobs.TaskFixedAssetDepreciation, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskPayrollPayslipDispatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskTaxCaptureDispatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskCRMReminderDispatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskWebhookDeliveryDispatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskOutboxSweep, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskFinanceAutomationDispatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			// Run CMMS PM generator hourly
-			{Spec: "0 * * * *", Task: asynq.NewTask(jobs.TypeCMMSPMGeneratorScan, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "5 0 * * *", Task: func() *asynq.Task { task, _ := jobs.NewFXDailyRatesTask(time.Time{}, false); return task }(), Options: []asynq.Option{asynq.MaxRetry(5)}},
-			{Spec: "0 1 * * *", Task: asynq.NewTask(jobs.TaskDocumentDisposition, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskConnectorOutboxSweep, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			{Spec: "0 8 * * *", Task: asynq.NewTask(jobs.TaskHRChecklistReminders, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-			// Mirror job changes that have become effective since the last run
-			{Spec: "10 17 * * *", Task: asynq.NewTask(jobs.TaskHRApplyJobChanges, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
-		}),
+		Cron:             workerCronForProfile(profile, cron),
 	})
 	if err != nil {
 		logger.Error("init worker", slog.Any("error", err))
 		os.Exit(1)
 	}
+	stopMetrics, err := startWorkerMetricsServer(cfg.WorkerMetricsAddr, logger)
+	if err != nil {
+		logger.Error("init worker metrics server", slog.Any("error", err))
+		os.Exit(1)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := stopMetrics(shutdownCtx); err != nil {
+			logger.Warn("shutdown worker metrics server", slog.Any("error", err))
+		}
+	}()
 
 	if err := worker.Run(ctx); err != nil && err != context.Canceled {
 		logger.Error("worker run", slog.Any("error", err))

@@ -10,7 +10,7 @@
         <div class="page-header__content">
             <h1 class="page-title">Bank Reconciliation</h1>
             <p class="page-subtitle">
-                Statement Date: {{ .Data.Statement.StatementDate.Format "02 Jan 2006" }} | 
+                Statement Date: {{ .Data.Statement.StatementDate.Format "02 Jan 2006" }} |
                 Closing Balance: {{ .Data.Statement.EndingBalance | formatCurrency "IDR" }}
             </p>
         </div>

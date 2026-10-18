@@ -1,23 +1,29 @@
-# Odyssey ERP Documentation
+# Odyssey ERP: Developer Setup & Contribution Guide
 
-Dokumentasi lengkap untuk Odyssey ERP - Modern ERP system built with Go.
+Welcome to the developer documentation for Odyssey ERP! This guide is designed to help you set up your local development environment, understand the project structure, and contribute to the codebase.
 
-## 🚀 Getting Started
+For current capability and release status, see the [Authoritative Feature Matrix](reference/feature-matrix.md).
 
-| Document | Description |
-|----------|-------------|
-| [Quick Start (Docker)](getting-started/quick-start.md) | Supported Compose setup |
-| [Native Setup](getting-started/native-setup.md) | Setup tanpa Docker |
-| [Test Accounts](getting-started/test-accounts.md) | Kredensial testing |
-| [Troubleshooting](getting-started/troubleshooting.md) | Common issues & fixes |
+## Prerequisites & Installation
 
-## 🏗️ Architecture
+Before you begin, ensure you have the following installed on your machine:
+- **Go 1.24+**: The primary programming language.
+- **Docker and Docker Compose**: For running backing services and the app in isolated environments.
+- **PostgreSQL 17**: The primary database (can be run via Docker).
+- **Valkey/Redis 8**: For session storage, caching, and background job queues (can be run via Docker).
+- **Air**: For hot reload during development.
+- **golangci-lint**: For code linting.
+- **sqlc**: For generating Go code from SQL queries.
 
 | Document | Description |
 |----------|-------------|
 | [Overview](architecture/arsitektur.md) | Arsitektur modular monolith |
 
-## 📖 Guides
+1. **Clone the repository:**
+   ```bash
+   git clone https://github.com/noah-isme/odyssey-erp.git
+   cd odyssey-erp
+   ```
 
 ### Development
 | Document | Description |
@@ -26,80 +32,27 @@ Dokumentasi lengkap untuk Odyssey ERP - Modern ERP system built with Go.
 | [Testing Guide](guides/testing-runbook.md) | Menjalankan tests |
 | [Test Coverage Hardening Audit (2026-08-09)](archive/audits/test-coverage-hardening-2026-08-09.md) | Coverage baseline dan tindak lanjut modul berisiko tinggi |
 
-### Operations
-| Document | Description |
-|----------|-------------|
-| [Accounting Runbook](guides/accounting.md) | Operasi accounting |
-| [Core Finance Automation Plan](guides/core-finance-automation-plan.md) | Execution-ready plan untuk bank feeds, forecasting, payment, P2P, dan operasi aset |
-| [External Integrations Plan](guides/external-integrations-plan.md) | Payment, carrier, marketplace, messaging, BI, identity, dan AI connectors |
-| [Procurement SOP](guides/procurement.md) | Prosedur procurement |
-| [Procurement and Logistics Depth Plan](guides/procurement-logistics-depth-plan.md) | RFQ, supplier intelligence, fleet, distribution planning, dan freight-cost execution plan |
-| [Distribution planning](guides/distribution.md) | Planning horizons, load/shipment lifecycle, dispatch, delivery, inventory posting, and remaining gaps |
-| [Board Pack](guides/howto-boardpack.md) | Generate board pack |
-| [Profil & Pengaturan](guides/user-profile-settings.md) | Panduan pengguna untuk profil, tema, bahasa, notifikasi, dan password |
-| [Runbook Preferensi Pengguna](guides/runbook-user-preferences.md) | Deployment dan troubleshooting pengaturan UI |
-| [Notifications & Email](guides/notifications.md) | Arsitektur, API, SMTP, deployment, dan troubleshooting notifikasi |
-| [Approvals & HR Core](guides/approvals-hr-core.md) | Policy routing, delegation, leave workflow, dan attendance CSV |
-| [Payroll Engine](guides/payroll.md) | Versioned TER/PTKP/BPJS rules, payroll approval, posting, payment export, dan payslips |
-| [Tax Compliance](guides/tax-compliance.md) | Immutable faktur, PPN/PPh ledgers, GL reconciliation, period lock, dan Coretax export |
-| [Transaction-level FX](guides/transaction-fx.md) | Daily rates, AR/AP valuation, realized FX, revaluation, reversal, and operations |
-| [Phase 14/P7 Acceptance Evidence](guides/phase14-p7-acceptance-evidence.md) | Local gate results, evidence checklist, and remaining release gates |
-| [Horizon MVP Foundation](guides/horizon-mvp.md) | WMS, MRP, POS, projects/timesheets, API/webhooks, portals, and isolation rules |
-| [Coretax Validation Sign-off](guides/tax-staff-coretax-validation.md) | Checklist staf pajak untuk artefak DJP, portal testing, rekonsiliasi, dan persetujuan rilis |
-| [CRM](guides/crm.md) | Leads, pipeline, activities, reminders, ownership, conversion, dan win/loss |
-| [Manufacturing / MRP](guides/manufacturing-mrp.md) | BOM revisions, planning, WIP, scheduling, quality, analytics, and documented compliance boundaries |
-| [Manufacturing Governance Plan](guides/manufacturing-governance-plan.md) | Mandatory controlled decisions, manufacturing quality boundaries, and staging certification |
-| [CMMS](guides/cmms.md) | Standalone maintenance, assets, and work orders |
-| [QMS](guides/qms.md) | Enterprise quality management, inspections, NCRs, and CAPAs |
-| [Document Management](guides/documents.md) | Managed storage, versioning, e-signature, retention, and permissions |
-| [WMS](guides/wms.md) | Warehouse management, bins, picking, and barcode aliases |
-| [Portal](guides/portal.md) | Customer, supplier, and employee portals |
-| [Product Workflow Depth Plan](guides/product-workflow-depth-plan.md) | Project planning/budgeting, POS value programs/hardware, HR talent workflows, and CRM campaigns/segmentation |
-| [Reporting and Administration Depth Plan](guides/reporting-administration-depth-plan.md) | Governed report builder/widgets, operational and HR coverage, role matrix, locale, timezone, and fiscal policy |
-| [Projects](guides/projects.md) | Projects, tasks, members, timesheets, and scope boundaries |
-| [POS](guides/pos.md) | Terminals, sessions, tickets, payments, refunds, and gaps |
-| [Supply Chain](guides/supply-chain.md) | WMS, warehouse, fulfillment, supplier, and logistics boundaries |
-| [Integration Boundaries](guides/integrations.md) | Implemented, planned, and unsupported integrations |
-| [Lifecycle Reference](architecture/lifecycles.md) | Supported document states and cross-module flows |
+3. **Start the backing services:**
+   ```bash
+   docker compose up -d
+   ```
 
-## 📚 Reference
+4. **Run database migrations and seed data:**
+   ```bash
+   make migrate-up
+   make seed
+   ```
 
-| Document | Description |
-|----------|-------------|
-| [RBAC System](reference/rbac.md) | Role-Based Access Control |
-| [RBAC SQL Examples](reference/RBAC_EXAMPLES.sql) | SQL scripts untuk RBAC |
-| [Inventory Integration](reference/inventory.md) | Integrasi inventory |
-| [Inventory traceability & replenishment](guides/inventory-replenishment.md) | Lot, serial, costing, dan reorder PR |
-| [HTTP E2E regression](guides/e2e-regression.md) | Smoke/regression suite tanpa browser |
-| [Fixed Assets operations](guides/fixed-assets.md) | Kategori, register, depresiasi, dan disposal aset |
-| [Account Mapping](reference/account-mapping.md) | Default account setup |
-| [Period Policy](reference/period-policy.md) | Kebijakan periode accounting |
-| [Observability](reference/observability.md) | Monitoring & metrics |
-| [SLO Finance](reference/slo-finance.md) | Service Level Objectives |
-| [Authoritative Feature Matrix](reference/feature-matrix.md) | Four-dimensional release status: code, integration, production certification, and documentation |
-| [Module Catalog](reference/module-catalog.md) | Capability inventory and guide navigation |
-| [Reporting Catalog](reference/reporting-catalog.md) | Reports, KPIs, routes, data sources, filters, and exports |
+5. **Start the application with hot reload:**
+   ```bash
+   ~/go/bin/air  # Or alternatively, run `make dev`
+   ```
 
-## 📝 Architecture Decision Records
+Access the application at [http://localhost:4005](http://localhost:4005).
 
-| ADR | Title |
-|-----|-------|
-| [ADR-0001](decisions/ADR-0001-tools.md) | Tooling Stack |
-| [ADR-0002](decisions/ADR-0002-rbac.md) | RBAC Implementation |
-| [ADR-0003](decisions/ADR-0003-inventory-costing.md) | Inventory Costing |
-| [ADR-0004](decisions/ADR-0004-accounting-model.md) | Accounting Model |
-| [ADR-0005](decisions/ADR-0005-transaction-fx.md) | Transaction-level FX |
-| [ADR-0006](decisions/ADR-0006-bank-ownership-and-feed-ingestion.md) | Bank Ownership and Feed Ingestion |
-| [ADR-0007](decisions/ADR-0007-payment-execution-and-settlement.md) | Payment Execution and Settlement |
-| [ADR-0008](decisions/ADR-0008-p2p-matching-and-exceptions.md) | P2P Matching and Exceptions |
-| [ADR-0009](decisions/ADR-0009-asset-capitalization-and-operations.md) | Asset Capitalization and Operations |
-| [ADR-0010](decisions/ADR-0010-external-integrations-foundation.md) | External Integrations Foundation |
-| [ADR-0011](decisions/ADR-0011-governed-reporting.md) | Governed Reporting and Dashboards |
-| [ADR-0012](decisions/ADR-0012-scoped-rbac.md) | Scoped Role-Based Access Control |
-| [ADR-0013](decisions/ADR-0013-fiscal-calendar-and-timezone.md) | Fiscal Calendars and Timezone Policy |
-| [ADR-0014](decisions/ADR-0014-repository-and-http-boundaries.md) | Repository-Owned Persistence and HTTP Error Boundaries |
+## Configuration Reference
 
-## 📦 Releases
+The application is configured using environment variables, typically loaded from a `.env` file in the project root.
 
 | Version | Notes |
 |---------|-------|
@@ -119,15 +72,98 @@ Dokumentasi lengkap untuk Odyssey ERP - Modern ERP system built with Go.
 | [v0.8.0](releases/v0.8.0.md) | Phase 8 — Board Pack |
 | [v0.7.0](releases/v0.7.0.md) | Phase 7 |
 
-## 📁 Archive
+## Make Targets Reference
 
-Historical documentation dari development phases tersedia di [archive/](archive/).
+The `Makefile` provides convenient shortcuts for common tasks:
 
----
+- `make dev` — Run the full Docker Compose stack in the foreground.
+- `make build` — Compile application binaries.
+- `make test` — Run Go tests.
+- `make lint` — Run `golangci-lint`.
+- `make migrate-up` — Apply all database schema migrations.
+- `make migrate-status` — Print the applied migration version from the configured database.
+- `make test-migrate` — Run repository migration safety tests.
+- `MIGRATION_STEPS=N make migrate-down` — Roll back exactly `N` migrations; the default is one.
+- `make seed` — Load development seed data into the database.
+- `make seed-production` — Load the full seed program with `APP_ENV=production`.
+- `make sqlc-gen` — Regenerate Go bindings from SQL queries using `sqlc`.
+- `make docs-check` — Verify documentation links.
+- `RELEASE_PROFILE=v0.11-finance make finance-sandbox-check` — Validate the
+  structured finance-sandbox evidence handoff without treating open external
+  evidence as complete.
+- `RELEASE_PROFILE=v0.10-core make production-release-check` — Run the final tagged release gate.
 
-## Quick Links
+## Docker Compose Architecture
 
-- 📖 [Root README](../README.md) - Project overview
-- 🔧 [Quick Reference](../QUICK_REFERENCE.md) - Command cheatsheet
-- 📜 [Changelog](CHANGELOG.md) - Version history
-- 📐 [Documentation policy](DOCUMENTATION_POLICY.md) - Ownership, status, and archive rules
+The project's docker-compose defines the following services:
+
+- **app**: Go HTTP server, port 4005
+- **worker**: Asynq background worker
+- **db**: PostgreSQL 17, port 5432
+- **redis**: Valkey 8, port 6379
+- **gotenberg**: PDF generation, port 3000
+
+## Project Structure Walkthrough
+
+*(Full directory tree is documented in the project's architecture documentation)*
+Typical Go layout is used with modules for domain boundaries.
+
+## Development Workflow
+
+1. Create a feature branch
+2. Make your changes
+3. Run `make lint && make test`
+4. Commit your changes with conventional commits
+5. Push and create a Pull Request
+
+## Module Development Guide (Step-by-Step)
+
+When adding a new domain module, follow these steps:
+
+1. **Database Schema:** Create a new migration for the tables needed.
+2. **SQL Queries:** Add the required CRUD queries in the module-specific file under `sql/queries/`.
+3. **Generate Models:** Run `make sqlc-gen` to generate the Go structs and interface.
+4. **Service Layer:** Create the service incorporating business logic.
+5. **HTTP Handlers:** Create the HTTP handlers to handle web requests. Register the routes.
+6. **Templates:** Create the necessary HTML views.
+
+## Database Development
+
+1. Create the next numbered migration files under `migrations/`.
+2. Write SQL queries in the module-specific file under `sql/queries/`.
+3. Run `make sqlc-gen`
+4. Run `make migrate-up`
+
+## Template Development
+
+- **Layout Hierarchy:** `base.html` → `authenticated.html` → page template
+- Use partials for reusable elements
+- CSS goes in `web/static/css/`
+- JS goes in `web/static/js/`
+
+## Testing Guide
+
+- **Unit tests:** `go test ./...`
+- **E2E tests:** Playwright (`npx playwright test`)
+- **Test env:** `ODYSSEY_TEST_MODE=1 GOTENBERG_URL=http://127.0.0.1:0`
+
+## Debugging Tips
+
+Ensure your backend worker and services in docker-compose are running correctly. Use logs for Postgres and Valkey to inspect persistence and queue issues.
+
+## Deployment Guide
+
+- Docker Compose is intended for production.
+- Use the Multi-stage Dockerfile provided.
+- Two binaries are required to run: `odyssey` (web app) + `worker` (background jobs).
+- Set Environment variables for configuration correctly.
+- For v0.11 finance certification, use the isolated [finance sandbox deployment guide](FINANCE_SANDBOX_DEPLOYMENT.md).
+
+## CI/CD Pipeline
+
+- GitHub Actions run on push and PR.
+- The pipeline executes: Lint → Test → Build.
+
+## Contributing Guidelines
+
+Follow conventional commits, standard Go formatting, and ensure the CI passes for all PRs.

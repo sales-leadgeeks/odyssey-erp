@@ -58,3 +58,64 @@ func TestReleaseProfileMiddlewareFailsClosed(t *testing.T) {
 		t.Fatalf("invalid profile status = %d, want %d", recorder.Code, http.StatusNotFound)
 	}
 }
+
+// The v0.10-core route set is the rc.11 certified list; the v0.11-finance
+// profile is cumulative and only adds the finance automation surfaces.
+func TestFinanceProfileAddsFinanceAutomationToCorePaths(t *testing.T) {
+	for _, test := range []struct {
+		path        string
+		wantCore    bool
+		wantFinance bool
+	}{
+		{path: "/finance/ar/invoices", wantCore: true, wantFinance: true},
+		{path: "/finance/ap/invoices", wantCore: true, wantFinance: true},
+		{path: "/finance/bankfeeds", wantCore: false, wantFinance: true},
+		{path: "/finance/bankfeeds/imports/1", wantCore: false, wantFinance: true},
+		{path: "/finance/forecasting", wantCore: false, wantFinance: true},
+		{path: "/finance/treasury", wantCore: false, wantFinance: true},
+		{path: "/documents/search", wantCore: false, wantFinance: false},
+		{path: "/documents//search", wantCore: false, wantFinance: false},
+		{path: "/cmms/./iot/readings", wantCore: false, wantFinance: false},
+		{path: "/cmms/predictive/evaluate", wantCore: false, wantFinance: false},
+	} {
+		if got := ReleaseProfileV010Core.AllowsPath(test.path); got != test.wantCore {
+			t.Errorf("core AllowsPath(%q) = %v, want %v", test.path, got, test.wantCore)
+		}
+		if got := ReleaseProfileV011Finance.AllowsPath(test.path); got != test.wantFinance {
+			t.Errorf("finance AllowsPath(%q) = %v, want %v", test.path, got, test.wantFinance)
+		}
+	}
+}
+
+func TestUnknownReleaseProfileAllowsNoPaths(t *testing.T) {
+	if (ReleaseProfile("preview")).AllowsPath("/") {
+		t.Fatal("unknown release profile allowed the root path")
+	}
+	if got := ReleaseProfile("preview").AllowedPathPrefixes(); got != nil {
+		t.Fatalf("unknown release profile prefixes = %v, want nil", got)
+	}
+}
+
+func TestBoundedProfilesRequireScopedAccess(t *testing.T) {
+	for profile, want := range map[ReleaseProfile]bool{
+		ReleaseProfileV010Core:    true,
+		ReleaseProfileV011Finance: true,
+		ReleaseProfileFull:        false,
+		ReleaseProfile("preview"): false,
+	} {
+		if got := profile.RequiresScopedAccess(); got != want {
+			t.Errorf("RequiresScopedAccess(%q) = %v, want %v", profile, got, want)
+		}
+	}
+}
+
+func TestReleaseProfileMiddlewareReturnsNotFoundForPreviewRoute(t *testing.T) {
+	handler := ReleaseProfileMiddleware(string(ReleaseProfileV010Core))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/cmms/iot/readings", nil))
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("preview route status = %d, want %d", recorder.Code, http.StatusNotFound)
+	}
+}

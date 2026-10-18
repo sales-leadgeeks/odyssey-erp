@@ -47,14 +47,14 @@ func TestTreasuryHandlersUseTenantIdentityAndImplementFlows(t *testing.T) {
 		t.Fatalf("CreateBatch() status = %d, body = %s", createResp.Code, createResp.Body.String())
 	}
 
-	itemReq := httptest.NewRequest(http.MethodPost, "/batches/1/items", strings.NewReader(`{"supplier_id":100,"bank_account_id":9,"amount":25}`)).WithContext(ctx)
+	itemReq := httptest.NewRequest(http.MethodPost, "/batches/1/items", strings.NewReader(`{"supplier_id":100,"bank_account_id":9,"amount":"25"}`)).WithContext(ctx)
 	itemReq = withTreasuryParams(itemReq, map[string]string{"id": "1"})
 	itemResp := httptest.NewRecorder()
 	h.AddBatchItem(itemResp, itemReq)
 	if itemResp.Code != http.StatusCreated {
 		t.Fatalf("AddBatchItem() status = %d, body = %s", itemResp.Code, itemResp.Body.String())
 	}
-	if repo.batches[0].TotalAmount != 25 {
+	if repo.batches[0].TotalAmount.String() != "25" {
 		t.Fatalf("batch total = %v, want 25", repo.batches[0].TotalAmount)
 	}
 }
@@ -67,6 +67,55 @@ func TestTreasuryHandlersRejectMissingTenantIdentity(t *testing.T) {
 	h.ListBankAccounts(response, request)
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("ListBankAccounts() status = %d, want 401", response.Code)
+	}
+}
+
+func TestMountScopedRoutesAssignsDutyPermissions(t *testing.T) {
+	h := treasury.NewHandler(nil)
+	router := chi.NewRouter()
+	authorize := func(perms ...string) func(http.Handler) http.Handler {
+		if len(perms) != 1 {
+			t.Fatalf("route authorization received %d permissions, want one", len(perms))
+		}
+		permission := perms[0]
+		return func(_ http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Test-Permission", permission)
+				w.WriteHeader(http.StatusNoContent)
+			})
+		}
+	}
+	h.MountScopedRoutes(router, authorize)
+
+	tests := []struct {
+		name       string
+		method     string
+		path       string
+		permission string
+	}{
+		{name: "list beneficiaries", method: http.MethodGet, path: "/suppliers/1/bank-accounts", permission: shared.PermFinancePaymentView},
+		{name: "add beneficiary", method: http.MethodPost, path: "/suppliers/1/bank-accounts", permission: shared.PermFinancePaymentPropose},
+		{name: "approve beneficiary", method: http.MethodPost, path: "/bank-accounts/1/approve", permission: shared.PermFinancePaymentApprove},
+		{name: "create batch", method: http.MethodPost, path: "/batches", permission: shared.PermFinancePaymentPropose},
+		{name: "add item", method: http.MethodPost, path: "/batches/1/items", permission: shared.PermFinancePaymentPropose},
+		{name: "remove item", method: http.MethodDelete, path: "/batches/1/items/2", permission: shared.PermFinancePaymentPropose},
+		{name: "submit batch", method: http.MethodPost, path: "/batches/1/submit", permission: shared.PermFinancePaymentPropose},
+		{name: "approve batch", method: http.MethodPost, path: "/batches/1/approve", permission: shared.PermFinancePaymentApprove},
+		{name: "export batch", method: http.MethodPost, path: "/batches/1/export", permission: shared.PermFinancePaymentExport},
+		{name: "execute batch", method: http.MethodPost, path: "/batches/1/execute", permission: shared.PermFinancePaymentExecute},
+		{name: "settle batch", method: http.MethodPost, path: "/batches/1/settle", permission: shared.PermFinancePaymentExecute},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest(tt.method, tt.path, nil))
+			if response.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
+			}
+			if got := response.Header().Get("X-Test-Permission"); got != tt.permission {
+				t.Fatalf("permission = %q, want %q", got, tt.permission)
+			}
+		})
 	}
 }
 

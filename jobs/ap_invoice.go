@@ -61,6 +61,15 @@ func APInvoiceProcessTaskID(invoiceID int64) string {
 }
 
 func EnqueueProcessAPInvoice(client *asynq.Client, invoiceID, createdBy int64) error {
+	if client == nil {
+		return errors.New("AP invoice queue client not configured")
+	}
+	if invoiceID <= 0 {
+		return errors.New("AP invoice id required")
+	}
+	if createdBy <= 0 {
+		return errors.New("AP invoice creator required")
+	}
 	payload, err := json.Marshal(ProcessAPInvoicePayload{
 		InvoiceID: invoiceID,
 		CreatedBy: createdBy,
@@ -73,7 +82,10 @@ func EnqueueProcessAPInvoice(client *asynq.Client, invoiceID, createdBy int64) e
 		asynq.Timeout(APInvoiceProcessTimeout),
 		asynq.TaskID(APInvoiceProcessTaskID(invoiceID)),
 	)
-	_, err = client.Enqueue(task)
+	// Processing is invoice-scoped: a repeated enqueue must not create a
+	// second matching/posting run for the same invoice while the first is
+	// pending or being retried.
+	_, err = client.Enqueue(task, asynq.Queue(QueueDefault))
 	if errors.Is(err, asynq.ErrTaskIDConflict) {
 		return nil
 	}
@@ -89,12 +101,21 @@ func EnqueueProcessAPInvoice(client *asynq.Client, invoiceID, createdBy int64) e
 // returned as is so asynq retries it.
 func HandleProcessAPInvoice(processFn func(ctx context.Context, invoiceID, createdBy int64) error, permanentErrs ...error) asynq.HandlerFunc {
 	return func(ctx context.Context, t *asynq.Task) error {
+		if processFn == nil {
+			return fmt.Errorf("AP invoice processor not configured: %w", asynq.SkipRetry)
+		}
+		if t == nil {
+			return fmt.Errorf("AP invoice task not configured: %w", asynq.SkipRetry)
+		}
 		var p ProcessAPInvoicePayload
 		if err := json.Unmarshal(t.Payload(), &p); err != nil {
 			return fmt.Errorf("json.Unmarshal failed: %v: %w", err, asynq.SkipRetry)
 		}
 		if p.InvoiceID <= 0 {
 			return fmt.Errorf("ap invoice process: invalid invoice_id %d: %w", p.InvoiceID, asynq.SkipRetry)
+		}
+		if p.CreatedBy <= 0 {
+			return fmt.Errorf("ap invoice process: invalid created_by %d: %w", p.CreatedBy, asynq.SkipRetry)
 		}
 		err := processFn(ctx, p.InvoiceID, p.CreatedBy)
 		if err == nil {
