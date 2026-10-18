@@ -129,6 +129,16 @@ var baseCertifiedRouteHandlers = []string{
 	"internal/approvals/handler.go",
 }
 
+// baseV011OnlyRoutePermissions are permissions required by routes that live in
+// a certified handler file but are excluded from the v0.10-core profile (the
+// v0.11 AP exception workbench, see coreOnlyBlockedPrefixes in
+// internal/app/capabilities.go). The v0.10-core seeder must not grant them, so
+// its admin set stays equal to the certified rc.11 set.
+var baseV011OnlyRoutePermissions = map[string]bool{
+	"procurement.p2p_exception.resolve": true,
+	"procurement.p2p_exception.view":    true,
+}
+
 // TestBaseSeedAdminPermissionsMatchRouteHandlers re-derives the admin
 // permission set from the RequireAny/RequireAll calls of the certified route
 // handlers (string literals and internal/shared constants), so a route
@@ -208,6 +218,13 @@ func TestBaseSeedAdminPermissionsMatchRouteHandlers(t *testing.T) {
 		if calls == 0 {
 			t.Fatalf("%s has no RequireAny/RequireAll calls; the scan is not looking at the right file", rel)
 		}
+	}
+
+	for p := range baseV011OnlyRoutePermissions {
+		if !want[p] {
+			t.Errorf("baseV011OnlyRoutePermissions lists %q, which no certified route handler requires; drop the exclusion", p)
+		}
+		delete(want, p)
 	}
 
 	got := map[string]bool{}

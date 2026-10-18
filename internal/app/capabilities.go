@@ -132,6 +132,15 @@ var coreRouteBlockedPrefixes = []string{
 	"/cmms/predictive",
 }
 
+// v0.11-only surfaces that live under prefixes the v0.10-core profile
+// otherwise admits (/finance/ap, /permissions). They stay unavailable under
+// v0.10-core and are served by v0.11-finance and full.
+var coreOnlyBlockedPrefixes = []string{
+	"/finance/ap/exceptions",
+	"/permissions/scoped-assignments",
+	"/permissions/access-reviews",
+}
+
 func (p ReleaseProfile) boundedRoutePrefixes() []string {
 	switch p {
 	case ReleaseProfileV010Core:
@@ -194,6 +203,13 @@ func (p ReleaseProfile) AllowsPath(path string) bool {
 	}
 	if strings.HasSuffix(path, "/ocr") {
 		return false
+	}
+	if p == ReleaseProfileV010Core {
+		for _, blocked := range coreOnlyBlockedPrefixes {
+			if path == blocked || strings.HasPrefix(path, blocked+"/") {
+				return false
+			}
+		}
 	}
 	for _, exact := range coreRouteExact {
 		if path == exact {

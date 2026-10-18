@@ -74,8 +74,6 @@ var baseAdminPermissions = []string{
 	"finance.ar.view",
 	"inventory.edit",
 	"inventory.view",
-	"procurement.p2p_exception.resolve",
-	"procurement.p2p_exception.view",
 	"sales.customer.create",
 	"sales.customer.edit",
 	"sales.customer.view",
