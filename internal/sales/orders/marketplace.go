@@ -40,7 +40,10 @@ func NewMarketplaceProcessor(logger *slog.Logger, service *Service, mapping Obje
 }
 
 // RegisterOutboxHandlers connects Marketplace logic to shared outbox events.
-func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, processor *MarketplaceProcessor) {
+//
+// Not registered by the worker; re-enabling = remove the hold (see
+// ParkMarketplaceImport) and register this.
+func RegisterOutboxHandlers(dispatcher OutboxRegistrar, processor *MarketplaceProcessor) {
 	handler := func(ctx context.Context, event outbox.Event) error {
 		canonical := &connectors.CanonicalEvent{
 			CompanyID:     event.CompanyID,
@@ -52,8 +55,8 @@ func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, processor *Marketplac
 		return processor.ProcessEvent(ctx, canonical)
 	}
 
-	dispatcher.Register("ecommerce.order.created", handler)
-	dispatcher.Register("ecommerce.order.updated", handler)
+	dispatcher.Register(MarketplaceOrderCreatedEvent, handler)
+	dispatcher.Register(MarketplaceOrderUpdatedEvent, handler)
 }
 
 // ProcessEvent consumes a canonical event from the integration layer.

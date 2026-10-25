@@ -77,6 +77,7 @@ Detailed guides for various business domains and technical workflows.
 * [Testing Runbook](./guides/testing-runbook.md)
 * [User Profile Settings Runbook](./guides/runbook-user-preferences.md)
 * [Boardpack Runbook](./guides/runbook-boardpack.md)
+* [Marketplace Import (Parked)](./operations/marketplace-import-parked.md)
 * [How-to Boardpack](./guides/howto-boardpack.md)
 
 ## Reference

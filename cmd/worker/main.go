@@ -57,9 +57,6 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
-	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
-	"github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
-	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/internal/variance"
@@ -611,13 +608,8 @@ func main() {
 	arService := ar.NewService(arRepo)
 	ar.RegisterOutboxHandlers(outboxDispatcher, arService, logger)
 
-	// Marketplace outbox routing
-	salesCustRepo := customers.NewRepository(pool)
-	salesQuoteRepo := quotations.NewRepository(pool)
-	salesOrdersRepo := orders.NewRepository(pool)
-	salesOrdersSvc := orders.NewService(salesOrdersRepo, salesCustRepo, salesQuoteRepo)
-	marketplaceProc := orders.NewMarketplaceProcessor(logger, salesOrdersSvc, orders.NewMappingRepository(pool))
-	orders.RegisterOutboxHandlers(outboxDispatcher, marketplaceProc)
+	// Marketplace order import is parked: created events stay in the outbox.
+	wireMarketplace(outboxDispatcher, logger)
 
 	bankfeedsRepo := bankfeeds.NewPGRepository(pool)
 	bankFeedScheduleStore := newBankFeedScheduleStore(pool)
