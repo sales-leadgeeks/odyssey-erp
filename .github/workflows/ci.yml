@@ -207,6 +207,49 @@ jobs:
             exit 1
           fi
 
+      # Sales / order-to-cash audit suites (tests/e2e/o2c_fixture_integration_test.go
+      # is their shared fixture). Runs for pushes to main and for pull requests
+      # targeting main or the v0.11 line (pushes to release/v0.11-finance-prep
+      # only run it if that branch is added to the push triggers above).
+      #
+      # Gating: the suites arrive in later steps of the audit plan. Until at
+      # least one test matches the filter below the step reports that and
+      # passes, because `go test -run` with no match would otherwise fail the
+      # PASS grep. As soon as one matching test exists the gate is closed and
+      # the SKIP/PASS greps apply in full.
+      - name: Integration tests (sales order-to-cash)
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' &&
+           (github.base_ref == 'main' || github.base_ref == 'release/v0.11-finance-prep'))
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          MIGRATE_BIN="$(command -v migrate)"
+          export MIGRATE_BIN
+          O2C_RUN='TestSalesScope|TestARScope|TestDeliveryOverDelivery|TestDeliveryStockTx|TestOutboxHold|TestReturnRace|TestARPaymentRace'
+          # Listing compiles the package, so a build error fails the step here
+          # instead of being read as "no suites".
+          O2C_LIST="$(go test -tags integration ./tests/e2e/ -list "$O2C_RUN")"
+          if ! grep -q '^Test' <<<"$O2C_LIST"; then
+            echo "no o2c audit suites exist yet; nothing to run"
+            exit 0
+          fi
+          go test -tags integration ./tests/e2e/ -p 1 -count=1 -v -timeout 10m \
+            -run 'TestSalesScope|TestARScope|TestDeliveryOverDelivery|TestDeliveryStockTx|TestOutboxHold|TestReturnRace|TestARPaymentRace' \
+            2>&1 | tee o2c-integration.log
+          # A suite that skips (for example for a missing PG_DSN) or a filter
+          # that matches nothing would otherwise be a silent green.
+          if grep -q -- '--- SKIP' o2c-integration.log; then
+            echo "o2c integration suite was skipped" >&2
+            exit 1
+          fi
+          if ! grep -q -- '--- PASS' o2c-integration.log; then
+            echo "no o2c integration test ran" >&2
+            exit 1
+          fi
+
       - name: Application logs
         if: failure()
         run: tail -n 300 server.log || true
