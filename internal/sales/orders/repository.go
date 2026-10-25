@@ -17,18 +17,25 @@ import (
 
 var (
 	ErrNotFound = errors.New("record not found")
+	// ErrProductNotAvailable reports a line product that is neither shared
+	// (products.company_id IS NULL) nor owned by the order's company.
+	ErrProductNotAvailable = errors.New("product is not available to this company")
+	// ErrWarehouseNotAvailable reports a fulfillment warehouse whose branch
+	// belongs to another company (or that does not exist).
+	ErrWarehouseNotAvailable = errors.New("fulfillment warehouse is not available to this company")
 )
 
 type Repository interface {
 	WithTx(ctx context.Context, fn func(context.Context, Repository) error) error
-	Get(ctx context.Context, id int64) (*SalesOrder, error)
-	GetByDocNumber(ctx context.Context, docNumber string) (*SalesOrder, error)
+	Get(ctx context.Context, companyID, id int64) (*SalesOrder, error)
+	GetByDocNumber(ctx context.Context, companyID int64, docNumber string) (*SalesOrder, error)
 	List(ctx context.Context, req ListSalesOrdersRequest) ([]SalesOrderWithDetails, int, error)
 	Create(ctx context.Context, order SalesOrder) (int64, error)
-	Update(ctx context.Context, id int64, updates map[string]interface{}) error
+	Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error
 	InsertLine(ctx context.Context, line SalesOrderLine) (int64, error)
-	UpdateStatus(ctx context.Context, id int64, status SalesOrderStatus, userID int64, reason *string) error
-	UpdateQuotationStatus(ctx context.Context, quotationID int64, status quotations.QuotationStatus) error
+	UpdateStatus(ctx context.Context, companyID, id int64, status SalesOrderStatus, userID int64, reason *string) error
+	UpdateQuotationStatus(ctx context.Context, companyID, quotationID int64, status quotations.QuotationStatus) error
+	WarehouseBelongsToCompany(ctx context.Context, companyID, warehouseID int64) (bool, error)
 	DeleteLines(ctx context.Context, orderID int64) error
 	GenerateNumber(ctx context.Context, companyID int64, date time.Time) (string, error)
 }
@@ -64,8 +71,8 @@ func (r *repository) WithTx(ctx context.Context, fn func(context.Context, Reposi
 	})
 }
 
-func (r *repository) Get(ctx context.Context, id int64) (*SalesOrder, error) {
-	row, err := r.queries.GetSalesOrder(ctx, id)
+func (r *repository) Get(ctx context.Context, companyID, id int64) (*SalesOrder, error) {
+	row, err := r.queries.GetSalesOrder(ctx, sqlc.GetSalesOrderParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -83,8 +90,8 @@ func (r *repository) Get(ctx context.Context, id int64) (*SalesOrder, error) {
 	return &o, nil
 }
 
-func (r *repository) GetByDocNumber(ctx context.Context, docNumber string) (*SalesOrder, error) {
-	row, err := r.queries.GetSalesOrderByDocNumber(ctx, docNumber)
+func (r *repository) GetByDocNumber(ctx context.Context, companyID int64, docNumber string) (*SalesOrder, error) {
+	row, err := r.queries.GetSalesOrderByDocNumber(ctx, sqlc.GetSalesOrderByDocNumberParams{DocNumber: docNumber, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -290,7 +297,7 @@ func (r *repository) Create(ctx context.Context, o SalesOrder) (int64, error) {
 	})
 }
 
-func (r *repository) Update(ctx context.Context, id int64, updates map[string]interface{}) error {
+func (r *repository) Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error {
 	query := "UPDATE sales_orders SET updated_at = NOW()"
 	var args []interface{}
 	argPos := 1
@@ -326,11 +333,17 @@ func (r *repository) Update(ctx context.Context, id int64, updates map[string]in
 		argPos++
 	}
 
-	query += fmt.Sprintf(" WHERE id = $%d", argPos)
-	args = append(args, id)
+	query += fmt.Sprintf(" WHERE id = $%d AND company_id = $%d", argPos, argPos+1)
+	args = append(args, id, companyID)
 
-	_, err := r.db.Exec(ctx, query, args...)
-	return err
+	tag, err := r.db.Exec(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (r *repository) InsertLine(ctx context.Context, line SalesOrderLine) (int64, error) {
@@ -355,7 +368,7 @@ func (r *repository) InsertLine(ctx context.Context, line SalesOrderLine) (int64
 		)
 		SELECT $1,p.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,w.id
 		FROM sales_orders so
-		JOIN products p ON p.id=$2 AND p.company_id=so.company_id
+		JOIN products p ON p.id=$2 AND (p.company_id IS NULL OR p.company_id=so.company_id)
 		JOIN warehouses w ON w.id=$14
 		JOIN branches b ON b.id=w.branch_id AND b.company_id=so.company_id
 		WHERE so.id=$1
@@ -364,12 +377,37 @@ func (r *repository) InsertLine(ctx context.Context, line SalesOrderLine) (int64
 		discountPercent, discountAmount, taxPercent, taxAmount, lineTotal, pgtype.Text{String: getString(line.Notes), Valid: line.Notes != nil}, line.LineOrder, *line.FulfillmentWarehouseID,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, errors.New("product or fulfillment warehouse is outside the sales order company")
+		return 0, r.lineReferenceError(ctx, line)
 	}
 	return id, err
 }
 
-func (r *repository) UpdateStatus(ctx context.Context, id int64, status SalesOrderStatus, userID int64, reason *string) error {
+// lineReferenceError names the reference that made InsertLine select no row:
+// the product (neither shared nor the order company's) or else the
+// fulfillment warehouse (its branch belongs to another company). An unknown
+// order answers ErrNotFound. INSERT ... SELECT of no row is not an error, so
+// the probes run in the same transaction.
+func (r *repository) lineReferenceError(ctx context.Context, line SalesOrderLine) error {
+	var orderExists, productOK bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM sales_orders WHERE id=$1),
+		       EXISTS(SELECT 1 FROM sales_orders so
+		              JOIN products p ON p.id=$2 AND (p.company_id IS NULL OR p.company_id=so.company_id)
+		              WHERE so.id=$1)`, line.SalesOrderID, line.ProductID).Scan(&orderExists, &productOK)
+	if err != nil {
+		return fmt.Errorf("check sales order line references: %w", err)
+	}
+	switch {
+	case !orderExists:
+		return ErrNotFound
+	case !productOK:
+		return ErrProductNotAvailable
+	default:
+		return ErrWarehouseNotAvailable
+	}
+}
+
+func (r *repository) UpdateStatus(ctx context.Context, companyID, id int64, status SalesOrderStatus, userID int64, reason *string) error {
 	var confirmedBy, cancelledBy pgtype.Int8
 	var confirmedAt, cancelledAt pgtype.Timestamptz
 	var cancellationReason pgtype.Text
@@ -386,23 +424,31 @@ func (r *repository) UpdateStatus(ctx context.Context, id int64, status SalesOrd
 		}
 	}
 
-	return r.queries.UpdateSalesOrderStatus(ctx, sqlc.UpdateSalesOrderStatusParams{
+	rows, err := r.queries.UpdateSalesOrderStatus(ctx, sqlc.UpdateSalesOrderStatusParams{
 		Status:             sqlc.SalesOrderStatus(status),
 		ID:                 id,
+		CompanyID:          companyID,
 		ConfirmedBy:        confirmedBy,
 		ConfirmedAt:        confirmedAt,
 		CancelledBy:        cancelledBy,
 		CancelledAt:        cancelledAt,
 		CancellationReason: cancellationReason,
 	})
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
-func (r *repository) UpdateQuotationStatus(ctx context.Context, quotationID int64, status quotations.QuotationStatus) error {
+func (r *repository) UpdateQuotationStatus(ctx context.Context, companyID, quotationID int64, status quotations.QuotationStatus) error {
 	cmdTag, err := r.db.Exec(ctx, `
 		UPDATE quotations
 		SET status = $1, updated_at = NOW()
-		WHERE id = $2 AND status = 'APPROVED'
-	`, status, quotationID)
+		WHERE id = $2 AND company_id = $3 AND status = 'APPROVED'
+	`, status, quotationID, companyID)
 	if err != nil {
 		return err
 	}
@@ -410,6 +456,16 @@ func (r *repository) UpdateQuotationStatus(ctx context.Context, quotationID int6
 		return errors.New("quotation not approved or already converted")
 	}
 	return nil
+}
+
+// WarehouseBelongsToCompany reports whether the warehouse's branch belongs to
+// the company (internal/delivery/orders/repository.go has the same check).
+func (r *repository) WarehouseBelongsToCompany(ctx context.Context, companyID, warehouseID int64) (bool, error) {
+	var ok bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM warehouses w JOIN branches b ON b.id = w.branch_id
+		WHERE w.id = $1 AND b.company_id = $2)`, warehouseID, companyID).Scan(&ok)
+	return ok, err
 }
 
 func (r *repository) DeleteLines(ctx context.Context, orderID int64) error {

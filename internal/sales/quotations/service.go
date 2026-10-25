@@ -25,9 +25,12 @@ func NewService(repo Repository, customerRepo customers.Repository) *Service {
 	}
 }
 
+// Create creates a DRAFT quotation of req.CompanyID. The customer must belong
+// to that company (customers.ErrNotFound otherwise) and every line product
+// must be shared or the company's (ErrProductNotAvailable).
 func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, createdBy int64) (*Quotation, error) {
 	if req.CRMOpportunityID != nil {
-		existing, err := s.repo.GetByCRMOpportunity(ctx, *req.CRMOpportunityID)
+		existing, err := s.GetByCRMOpportunity(ctx, req.CompanyID, *req.CRMOpportunityID)
 		if err == nil {
 			return existing, nil
 		}
@@ -39,7 +42,7 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 		return nil, errors.New("valid_until must be after quote_date")
 	}
 
-	_, err := s.customerRepo.Get(ctx, req.CustomerID)
+	_, err := customers.ForCompany(ctx, s.customerRepo, req.CompanyID, req.CustomerID)
 	if err != nil {
 		return nil, fmt.Errorf("verify customer: %w", err)
 	}
@@ -123,22 +126,34 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 	})
 	if err != nil {
 		if req.CRMOpportunityID != nil {
-			if existing, lookupErr := s.repo.GetByCRMOpportunity(ctx, *req.CRMOpportunityID); lookupErr == nil {
+			if existing, lookupErr := s.GetByCRMOpportunity(ctx, req.CompanyID, *req.CRMOpportunityID); lookupErr == nil {
 				return existing, nil
 			}
 		}
 		return nil, err
 	}
 
-	return s.repo.Get(ctx, quotationID)
+	return s.repo.Get(ctx, req.CompanyID, quotationID)
 }
 
-func (s *Service) GetByCRMOpportunity(ctx context.Context, opportunityID int64) (*Quotation, error) {
-	return s.repo.GetByCRMOpportunity(ctx, opportunityID)
+// GetByCRMOpportunity returns the company's quotation for a CRM opportunity;
+// another company's quotation (or a companyID <= 0) answers ErrNotFound.
+func (s *Service) GetByCRMOpportunity(ctx context.Context, companyID, opportunityID int64) (*Quotation, error) {
+	if companyID <= 0 {
+		return nil, ErrNotFound
+	}
+	q, err := s.repo.GetByCRMOpportunity(ctx, companyID, opportunityID)
+	if err != nil {
+		return nil, err
+	}
+	if q.CompanyID != companyID {
+		return nil, ErrNotFound
+	}
+	return q, nil
 }
 
-func (s *Service) Update(ctx context.Context, id int64, req UpdateQuotationRequest) (*Quotation, error) {
-	existing, err := s.repo.Get(ctx, id)
+func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuotationRequest) (*Quotation, error) {
+	existing, err := ForCompany(ctx, s.repo, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get quotation: %w", err)
 	}
@@ -211,7 +226,7 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateQuotationReque
 
 	err = s.repo.WithTx(ctx, func(ctx context.Context, repo Repository) error {
 		if len(updates) > 0 {
-			if err := repo.Update(ctx, id, updates); err != nil {
+			if err := repo.Update(ctx, companyID, id, updates); err != nil {
 				return err
 			}
 		}
@@ -232,11 +247,11 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateQuotationReque
 		return nil, fmt.Errorf("update quotation: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return ForCompany(ctx, s.repo, companyID, id)
 }
 
-func (s *Service) Submit(ctx context.Context, id int64, userID int64) (*Quotation, error) {
-	existing, err := s.repo.Get(ctx, id)
+func (s *Service) Submit(ctx context.Context, companyID, id int64, userID int64) (*Quotation, error) {
+	existing, err := ForCompany(ctx, s.repo, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get quotation: %w", err)
 	}
@@ -245,16 +260,16 @@ func (s *Service) Submit(ctx context.Context, id int64, userID int64) (*Quotatio
 		return nil, fmt.Errorf("%w: can only submit DRAFT quotations", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, id, QuotationStatusSubmitted, userID, nil)
+	err = s.repo.UpdateStatus(ctx, companyID, id, QuotationStatusSubmitted, userID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("submit quotation: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return ForCompany(ctx, s.repo, companyID, id)
 }
 
-func (s *Service) Approve(ctx context.Context, id int64, approvedBy int64) (*Quotation, error) {
-	existing, err := s.repo.Get(ctx, id)
+func (s *Service) Approve(ctx context.Context, companyID, id int64, approvedBy int64) (*Quotation, error) {
+	existing, err := ForCompany(ctx, s.repo, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get quotation: %w", err)
 	}
@@ -263,16 +278,16 @@ func (s *Service) Approve(ctx context.Context, id int64, approvedBy int64) (*Quo
 		return nil, fmt.Errorf("%w: can only approve SUBMITTED quotations", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, id, QuotationStatusApproved, approvedBy, nil)
+	err = s.repo.UpdateStatus(ctx, companyID, id, QuotationStatusApproved, approvedBy, nil)
 	if err != nil {
 		return nil, fmt.Errorf("approve quotation: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return ForCompany(ctx, s.repo, companyID, id)
 }
 
-func (s *Service) Reject(ctx context.Context, id int64, rejectedBy int64, reason string) (*Quotation, error) {
-	existing, err := s.repo.Get(ctx, id)
+func (s *Service) Reject(ctx context.Context, companyID, id int64, rejectedBy int64, reason string) (*Quotation, error) {
+	existing, err := ForCompany(ctx, s.repo, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get quotation: %w", err)
 	}
@@ -281,16 +296,37 @@ func (s *Service) Reject(ctx context.Context, id int64, rejectedBy int64, reason
 		return nil, fmt.Errorf("%w: can only reject SUBMITTED quotations", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, id, QuotationStatusRejected, rejectedBy, &reason)
+	err = s.repo.UpdateStatus(ctx, companyID, id, QuotationStatusRejected, rejectedBy, &reason)
 	if err != nil {
 		return nil, fmt.Errorf("reject quotation: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return ForCompany(ctx, s.repo, companyID, id)
 }
 
-func (s *Service) Get(ctx context.Context, id int64) (*Quotation, error) {
-	return s.repo.Get(ctx, id)
+// Get returns a quotation of the company; another company's quotation (or a
+// companyID <= 0) answers ErrNotFound.
+func (s *Service) Get(ctx context.Context, companyID, id int64) (*Quotation, error) {
+	return ForCompany(ctx, s.repo, companyID, id)
+}
+
+// ForCompany loads a quotation through the company-scoped repository and
+// hides one of another company: a quotation whose company is not companyID,
+// or a companyID <= 0 (a session without a company), answers ErrNotFound as
+// an unknown id does (the delivery orderForCompany pattern). The order
+// service uses it to load the quotation it converts.
+func ForCompany(ctx context.Context, repo Repository, companyID, id int64) (*Quotation, error) {
+	if companyID <= 0 {
+		return nil, ErrNotFound
+	}
+	q, err := repo.Get(ctx, companyID, id)
+	if err != nil {
+		return nil, err
+	}
+	if q.CompanyID != companyID {
+		return nil, ErrNotFound
+	}
+	return q, nil
 }
 
 func (s *Service) List(ctx context.Context, req ListQuotationsRequest) ([]QuotationWithDetails, int, error) {

@@ -121,12 +121,12 @@ type Store interface {
 
 type CustomerGateway interface {
 	Create(context.Context, customers.CreateCustomerRequest, int64) (*customers.Customer, error)
-	Get(context.Context, int64) (*customers.Customer, error)
+	Get(ctx context.Context, companyID, id int64) (*customers.Customer, error)
 	GetByCode(context.Context, int64, string) (*customers.Customer, error)
 }
 type QuotationGateway interface {
 	Create(context.Context, quotations.CreateQuotationRequest, int64) (*quotations.Quotation, error)
-	GetByCRMOpportunity(context.Context, int64) (*quotations.Quotation, error)
+	GetByCRMOpportunity(ctx context.Context, companyID, opportunityID int64) (*quotations.Quotation, error)
 }
 type Notifier interface {
 	Reminder(context.Context, Activity, bool) error

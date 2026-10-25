@@ -337,7 +337,7 @@ type Querier interface {
 	// =============================================================================
 	// CUSTOMERS
 	// =============================================================================
-	GetCustomer(ctx context.Context, id int64) (Customer, error)
+	GetCustomer(ctx context.Context, arg GetCustomerParams) (Customer, error)
 	GetCustomerByCode(ctx context.Context, arg GetCustomerByCodeParams) (Customer, error)
 	GetCustomerComplaint(ctx context.Context, id int64) (GetCustomerComplaintRow, error)
 	GetDefaultNumberingRule(ctx context.Context, companyID int64) (DocumentNumberingRule, error)
@@ -423,8 +423,9 @@ type Querier interface {
 	// =============================================================================
 	// QUOTATIONS
 	// =============================================================================
-	GetQuotation(ctx context.Context, id int64) (GetQuotationRow, error)
-	GetQuotationByDocNumber(ctx context.Context, docNumber string) (GetQuotationByDocNumberRow, error)
+	GetQuotation(ctx context.Context, arg GetQuotationParams) (GetQuotationRow, error)
+	GetQuotationByCRMOpportunity(ctx context.Context, arg GetQuotationByCRMOpportunityParams) (int64, error)
+	GetQuotationByDocNumber(ctx context.Context, arg GetQuotationByDocNumberParams) (GetQuotationByDocNumberRow, error)
 	GetQuotationLines(ctx context.Context, quotationID int64) ([]QuotationLine, error)
 	GetRateCard(ctx context.Context, arg GetRateCardParams) (RateCard, error)
 	GetReorderAlerts(ctx context.Context) ([]GetReorderAlertsRow, error)
@@ -439,8 +440,8 @@ type Querier interface {
 	// =============================================================================
 	// SALES ORDERS
 	// =============================================================================
-	GetSalesOrder(ctx context.Context, id int64) (SalesOrder, error)
-	GetSalesOrderByDocNumber(ctx context.Context, docNumber string) (SalesOrder, error)
+	GetSalesOrder(ctx context.Context, arg GetSalesOrderParams) (SalesOrder, error)
+	GetSalesOrderByDocNumber(ctx context.Context, arg GetSalesOrderByDocNumberParams) (SalesOrder, error)
 	GetSalesOrderDetails(ctx context.Context, id int64) (GetSalesOrderDetailsRow, error)
 	GetSalesOrderLines(ctx context.Context, salesOrderID int64) ([]GetSalesOrderLinesRow, error)
 	GetShipment(ctx context.Context, id int64) (Shipment, error)
@@ -983,7 +984,7 @@ type Querier interface {
 	UpdateProduct(ctx context.Context, arg UpdateProductParams) error
 	UpdateQMSInspectionStatus(ctx context.Context, arg UpdateQMSInspectionStatusParams) error
 	UpdateQualityObjective(ctx context.Context, arg UpdateQualityObjectiveParams) error
-	UpdateQuotationStatus(ctx context.Context, arg UpdateQuotationStatusParams) error
+	UpdateQuotationStatus(ctx context.Context, arg UpdateQuotationStatusParams) (int64, error)
 	UpdateRateCard(ctx context.Context, arg UpdateRateCardParams) (RateCard, error)
 	UpdateReportRunStatus(ctx context.Context, arg UpdateReportRunStatusParams) error
 	UpdateReviewStepStatus(ctx context.Context, arg UpdateReviewStepStatusParams) error
@@ -991,7 +992,7 @@ type Querier interface {
 	UpdateRouteOptimizationJobStatus(ctx context.Context, arg UpdateRouteOptimizationJobStatusParams) error
 	UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams) error
 	UpdateSalesOrderLineDelivered(ctx context.Context, arg UpdateSalesOrderLineDeliveredParams) error
-	UpdateSalesOrderStatus(ctx context.Context, arg UpdateSalesOrderStatusParams) error
+	UpdateSalesOrderStatus(ctx context.Context, arg UpdateSalesOrderStatusParams) (int64, error)
 	UpdateScorecardScores(ctx context.Context, arg UpdateScorecardScoresParams) error
 	UpdateShipmentStatus(ctx context.Context, arg UpdateShipmentStatusParams) error
 	UpdateStatus(ctx context.Context, arg UpdateStatusParams) error

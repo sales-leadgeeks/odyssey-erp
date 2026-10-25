@@ -123,7 +123,7 @@ func (f *customerFake) Create(_ context.Context, in customers.CreateCustomerRequ
 	f.byCode[in.Code] = x
 	return x, nil
 }
-func (f *customerFake) Get(_ context.Context, id int64) (*customers.Customer, error) {
+func (f *customerFake) Get(_ context.Context, _, id int64) (*customers.Customer, error) {
 	x, ok := f.items[id]
 	if !ok {
 		return nil, errors.New("missing")
@@ -148,7 +148,7 @@ func (f *quotationFake) Create(_ context.Context, in quotations.CreateQuotationR
 	f.last = in
 	return &quotations.Quotation{ID: 77, CompanyID: in.CompanyID, CustomerID: in.CustomerID, Lines: make([]quotations.QuotationLine, len(in.Lines))}, nil
 }
-func (f *quotationFake) GetByCRMOpportunity(context.Context, int64) (*quotations.Quotation, error) {
+func (f *quotationFake) GetByCRMOpportunity(context.Context, int64, int64) (*quotations.Quotation, error) {
 	return nil, quotations.ErrNotFound
 }
 

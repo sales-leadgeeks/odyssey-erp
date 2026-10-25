@@ -21,12 +21,12 @@ func TestApproveAndRejectRequireSubmittedQuotation(t *testing.T) {
 		name string
 		call func(*Service) error
 	}{
-		{name: "approve", call: func(s *Service) error { _, err := s.Approve(context.Background(), 1, 2); return err }},
-		{name: "reject", call: func(s *Service) error { _, err := s.Reject(context.Background(), 1, 2, "not ready"); return err }},
+		{name: "approve", call: func(s *Service) error { _, err := s.Approve(context.Background(), 1, 1, 2); return err }},
+		{name: "reject", call: func(s *Service) error { _, err := s.Reject(context.Background(), 1, 1, 2, "not ready"); return err }},
 	} {
 		t.Run(action.name, func(t *testing.T) {
 			repo := newMemoryRepo()
-			repo.quotations[1] = &Quotation{ID: 1, Status: QuotationStatusDraft}
+			repo.quotations[1] = &Quotation{ID: 1, CompanyID: 1, Status: QuotationStatusDraft}
 			if err := action.call(NewService(repo, &mockCustomerRepo{})); err == nil {
 				t.Fatal("action accepted a draft quotation")
 			}

@@ -44,10 +44,20 @@ func NewHandler(
 	}
 }
 
+func init() {
+	shared.RegisterUserSafeMessage(ErrProductNotAvailable, "A product on this quotation is not available to the active company.")
+}
+
 type formErrors map[string]string
 
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
-	companyID := h.getCurrentCompanyID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
+	companyID := ident.CompanyID
 
 	status := r.URL.Query().Get("status")
 	var statusPtr *QuotationStatus
@@ -94,20 +104,26 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid quotation ID", http.StatusBadRequest)
 		return
 	}
 
-	quotation, err := h.service.Get(r.Context(), id)
+	quotation, err := h.service.Get(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		h.logger.Error("get quotation failed", "error", err)
 		http.Error(w, "Quotation not found", http.StatusNotFound)
 		return
 	}
 
-	customer, _ := h.customerService.Get(r.Context(), quotation.CustomerID)
+	customer, _ := h.customerService.Get(r.Context(), ident.CompanyID, quotation.CustomerID)
 
 	h.render(w, r, "pages/sales/quotation_detail.html", map[string]any{
 		"Quotation": quotation,
@@ -116,7 +132,13 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {
-	companyID := h.getCurrentCompanyID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
+	companyID := ident.CompanyID
 	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{
 		CompanyID: companyID,
 		Limit:     1000,
@@ -130,13 +152,19 @@ func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Bad request", http.StatusBadRequest)
 		return
 	}
 
-	companyID := h.getCurrentCompanyID(r)
-	userID := h.getCurrentUserID(r)
+	companyID := ident.CompanyID
+	userID := ident.UserID
 
 	// Parsing logic similar to monolithic handler...
 	customerID, _ := strconv.ParseInt(r.PostFormValue("customer_id"), 10, 64)
@@ -145,7 +173,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 	lines, err := h.parseQuotationLines(r)
 	if err != nil {
-		h.renderFormError(w, r, shared.UserSafeMessage(err), nil)
+		h.renderFormError(w, r, ident.CompanyID, shared.UserSafeMessage(err), nil)
 		return
 	}
 
@@ -164,7 +192,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	quotation, err := h.service.Create(r.Context(), req, userID)
 	if err != nil {
 		h.logger.Error("create quotation failed", "error", err)
-		h.renderFormError(w, r, shared.UserSafeMessage(err), nil)
+		h.renderFormError(w, r, ident.CompanyID, shared.UserSafeMessage(err), nil)
 		return
 	}
 
@@ -172,19 +200,25 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid ID", http.StatusBadRequest)
 		return
 	}
 
-	quotation, err := h.service.Get(r.Context(), id)
+	quotation, err := h.service.Get(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		http.Error(w, "Not found", http.StatusNotFound)
 		return
 	}
 
-	companyID := h.getCurrentCompanyID(r)
+	companyID := ident.CompanyID
 	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{
 		CompanyID: companyID,
 		Limit:     1000,
@@ -198,6 +232,12 @@ func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid ID", http.StatusBadRequest)
@@ -229,17 +269,17 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	if len(r.PostForm["product_id"]) > 0 {
 		lines, err := h.parseQuotationLines(r)
 		if err != nil {
-			h.renderFormError(w, r, shared.UserSafeMessage(err), nil)
+			h.renderFormError(w, r, ident.CompanyID, shared.UserSafeMessage(err), nil)
 			return
 		}
 		req.Lines = &lines
 	}
 
-	quotation, err := h.service.Update(r.Context(), id, req)
+	quotation, err := h.service.Update(r.Context(), ident.CompanyID, id, req)
 	if err != nil {
 		h.logger.Error("update quotation failed", "error", err)
-		q, _ := h.service.Get(r.Context(), id)
-		h.renderFormError(w, r, shared.UserSafeMessage(err), q)
+		q, _ := h.service.Get(r.Context(), ident.CompanyID, id)
+		h.renderFormError(w, r, ident.CompanyID, shared.UserSafeMessage(err), q)
 		return
 	}
 
@@ -247,10 +287,16 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Submit(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	userID := h.getCurrentUserID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 
-	_, err := h.service.Submit(r.Context(), id, userID)
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	userID := ident.UserID
+
+	_, err := h.service.Submit(r.Context(), ident.CompanyID, id, userID)
 	if err != nil {
 		h.logger.Error("submit quotation failed", "error", err, "id", id)
 		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", shared.UserSafeMessage(err))
@@ -260,10 +306,16 @@ func (h *Handler) Submit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Approve(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	userID := h.getCurrentUserID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 
-	_, err := h.service.Approve(r.Context(), id, userID)
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	userID := ident.UserID
+
+	_, err := h.service.Approve(r.Context(), ident.CompanyID, id, userID)
 	if err != nil {
 		h.logger.Error("approve quotation failed", "error", err, "id", id)
 		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", shared.UserSafeMessage(err))
@@ -273,11 +325,17 @@ func (h *Handler) Approve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Reject(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	userID := h.getCurrentUserID(r)
+	userID := ident.UserID
 	reason := r.PostFormValue("reason")
 
-	_, err := h.service.Reject(r.Context(), id, userID, reason)
+	_, err := h.service.Reject(r.Context(), ident.CompanyID, id, userID, reason)
 	if err != nil {
 		h.logger.Error("reject quotation failed", "error", err, "id", id)
 		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", shared.UserSafeMessage(err))
@@ -320,9 +378,8 @@ func (h *Handler) parseQuotationLines(r *http.Request) ([]CreateQuotationLineReq
 	return lines, nil
 }
 
-func (h *Handler) renderFormError(w http.ResponseWriter, r *http.Request, msg string, q *Quotation) {
+func (h *Handler) renderFormError(w http.ResponseWriter, r *http.Request, companyID int64, msg string, q *Quotation) {
 	// Re-fetch customers
-	companyID := h.getCurrentCompanyID(r)
 	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{CompanyID: companyID, Limit: 1000})
 
 	h.render(w, r, "pages/sales/quotation_form.html", map[string]any{
@@ -363,26 +420,6 @@ func (h *Handler) redirectWithFlash(w http.ResponseWriter, r *http.Request, url,
 	http.Redirect(w, r, url, http.StatusSeeOther)
 }
 
-func (h *Handler) getCurrentUserID(r *http.Request) int64 {
-	sess := shared.SessionFromContext(r.Context())
-	if sess != nil && sess.User() != "" {
-		if id, err := strconv.ParseInt(sess.User(), 10, 64); err == nil {
-			return id
-		}
-	}
-	return 1
-}
-
-func (h *Handler) getCurrentCompanyID(r *http.Request) int64 {
-	sess := shared.SessionFromContext(r.Context())
-	if sess != nil && sess.Get("company_id") != "" {
-		if id, err := strconv.ParseInt(sess.Get("company_id"), 10, 64); err == nil && id > 0 {
-			return id
-		}
-	}
-	return 1
-}
-
 func (h *Handler) parseDate(s string) *time.Time {
 	if s == "" {
 		return nil
@@ -392,4 +429,16 @@ func (h *Handler) parseDate(s string) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// identity returns the session user and active company. ok is false when the
+// request has no complete tenant identity; there is no fallback user or
+// company, and callers answer 401.
+func identity(r *http.Request) (shared.RequestIdentity, bool) {
+	return shared.IdentityFromContext(r.Context())
+}
+
+// unauthorized answers a request without a session user and active company.
+func unauthorized(w http.ResponseWriter) {
+	shared.WriteHTTPError(w, http.StatusUnauthorized, "")
 }

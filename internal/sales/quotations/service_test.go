@@ -9,15 +9,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// memoryRepo stores quotations with their company. Like the pre-S2 SQL its
+// reads and writes do not filter by company; every call records the company
+// it received in companies. InsertLine models the SQL product guard:
+// productCompany maps a product to its owner (nil = shared, absent = shared).
 type memoryRepo struct {
-	quotations map[int64]*Quotation
-	nextID     int64
+	quotations     map[int64]*Quotation
+	nextID         int64
+	companies      []int64
+	writes         int
+	lines          []QuotationLine
+	productCompany map[int64]*int64
 }
 
 func newMemoryRepo() *memoryRepo {
 	return &memoryRepo{
-		quotations: make(map[int64]*Quotation),
-		nextID:     1,
+		quotations:     make(map[int64]*Quotation),
+		nextID:         1,
+		productCompany: make(map[int64]*int64),
 	}
 }
 
@@ -25,14 +34,16 @@ func (m *memoryRepo) WithTx(ctx context.Context, fn func(context.Context, Reposi
 	return fn(ctx, m)
 }
 
-func (m *memoryRepo) Get(ctx context.Context, id int64) (*Quotation, error) {
+func (m *memoryRepo) Get(ctx context.Context, companyID, id int64) (*Quotation, error) {
+	m.companies = append(m.companies, companyID)
 	if q, ok := m.quotations[id]; ok {
 		return q, nil
 	}
 	return nil, ErrNotFound
 }
 
-func (m *memoryRepo) GetByDocNumber(ctx context.Context, docNumber string) (*Quotation, error) {
+func (m *memoryRepo) GetByDocNumber(ctx context.Context, companyID int64, docNumber string) (*Quotation, error) {
+	m.companies = append(m.companies, companyID)
 	for _, q := range m.quotations {
 		if q.DocNumber == docNumber {
 			return q, nil
@@ -41,7 +52,8 @@ func (m *memoryRepo) GetByDocNumber(ctx context.Context, docNumber string) (*Quo
 	return nil, ErrNotFound
 }
 
-func (m *memoryRepo) GetByCRMOpportunity(_ context.Context, opportunityID int64) (*Quotation, error) {
+func (m *memoryRepo) GetByCRMOpportunity(_ context.Context, companyID, opportunityID int64) (*Quotation, error) {
+	m.companies = append(m.companies, companyID)
 	for _, q := range m.quotations {
 		if q.CRMOpportunityID != nil && *q.CRMOpportunityID == opportunityID {
 			return q, nil
@@ -62,7 +74,9 @@ func (m *memoryRepo) Create(ctx context.Context, quotation Quotation) (int64, er
 	return id, nil
 }
 
-func (m *memoryRepo) Update(ctx context.Context, id int64, updates map[string]interface{}) error {
+func (m *memoryRepo) Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error {
+	m.companies = append(m.companies, companyID)
+	m.writes++
 	if _, ok := m.quotations[id]; !ok {
 		return ErrNotFound
 	}
@@ -70,10 +84,20 @@ func (m *memoryRepo) Update(ctx context.Context, id int64, updates map[string]in
 }
 
 func (m *memoryRepo) InsertLine(ctx context.Context, line QuotationLine) (int64, error) {
-	return 1, nil
+	q, ok := m.quotations[line.QuotationID]
+	if !ok {
+		return 0, ErrNotFound
+	}
+	if owner := m.productCompany[line.ProductID]; owner != nil && *owner != q.CompanyID {
+		return 0, ErrProductNotAvailable
+	}
+	m.lines = append(m.lines, line)
+	return int64(len(m.lines)), nil
 }
 
-func (m *memoryRepo) UpdateStatus(ctx context.Context, id int64, status QuotationStatus, userID int64, reason *string) error {
+func (m *memoryRepo) UpdateStatus(ctx context.Context, companyID, id int64, status QuotationStatus, userID int64, reason *string) error {
+	m.companies = append(m.companies, companyID)
+	m.writes++
 	if q, ok := m.quotations[id]; ok {
 		q.Status = status
 		return nil
@@ -89,12 +113,20 @@ func (m *memoryRepo) GenerateNumber(ctx context.Context, companyID int64, date t
 	return "QT-001", nil
 }
 
+// mockCustomerRepo serves any customer id. owner maps a customer to its
+// company; an unmapped customer belongs to the company asked for. Like the
+// pre-S2 SQL it does not filter by company.
 type mockCustomerRepo struct {
 	customers.Repository
+	owner map[int64]int64
 }
 
-func (m *mockCustomerRepo) Get(ctx context.Context, id int64) (*customers.Customer, error) {
-	return &customers.Customer{ID: id, Name: "Test Customer"}, nil
+func (m *mockCustomerRepo) Get(ctx context.Context, companyID, id int64) (*customers.Customer, error) {
+	company := companyID
+	if owner, ok := m.owner[id]; ok {
+		company = owner
+	}
+	return &customers.Customer{ID: id, CompanyID: company, Name: "Test Customer"}, nil
 }
 
 func TestCreateQuotation(t *testing.T) {
@@ -143,14 +175,15 @@ func TestSubmitQuotation(t *testing.T) {
 
 	repo.quotations[1] = &Quotation{
 		ID:        1,
+		CompanyID: 1,
 		DocNumber: "QT-001",
 		Status:    QuotationStatusDraft,
 	}
 
-	qt, err := svc.Submit(context.Background(), 1, 1)
+	qt, err := svc.Submit(context.Background(), 1, 1, 1)
 	require.NoError(t, err)
 
-	updated, _ := repo.Get(context.Background(), 1)
+	updated, _ := repo.Get(context.Background(), 1, 1)
 	require.Equal(t, QuotationStatusSubmitted, updated.Status)
 	require.Equal(t, qt.Status, updated.Status)
 }

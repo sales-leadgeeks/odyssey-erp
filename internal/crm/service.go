@@ -197,7 +197,7 @@ func (s *Service) Convert(ctx context.Context, scope Scope, in ConvertInput) (Co
 		if s.customers == nil {
 			return Conversion{}, ErrInvalidInput
 		}
-		customer, lookupErr := s.customers.Get(ctx, customerID)
+		customer, lookupErr := s.customers.Get(ctx, scope.CompanyID, customerID)
 		if lookupErr != nil || customer.CompanyID != scope.CompanyID {
 			return Conversion{}, ErrInvalidInput
 		}

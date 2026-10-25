@@ -53,10 +53,22 @@ func NewHandler(
 	}
 }
 
+func init() {
+	shared.RegisterUserSafeMessage(ErrProductNotAvailable, "A product on this order is not available to the active company.")
+	shared.RegisterUserSafeMessage(ErrWarehouseNotAvailable, "The fulfillment warehouse does not belong to the active company.")
+	shared.RegisterUserSafeMessage(ErrQuotationCustomerMismatch, "The quotation belongs to a different customer.")
+}
+
 type formErrors map[string]string
 
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
-	companyID := h.getCurrentCompanyID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
+	companyID := ident.CompanyID
 
 	status := r.URL.Query().Get("status")
 	var statusPtr *SalesOrderStatus
@@ -103,24 +115,30 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid ID", http.StatusBadRequest)
 		return
 	}
 
-	order, err := h.service.Get(r.Context(), id)
+	order, err := h.service.Get(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		h.logger.Error("get order failed", "error", err)
 		http.Error(w, "Order not found", http.StatusNotFound)
 		return
 	}
 
-	customer, _ := h.customerService.Get(r.Context(), order.CustomerID)
+	customer, _ := h.customerService.Get(r.Context(), ident.CompanyID, order.CustomerID)
 
 	var quotation *quotations.Quotation
 	if order.QuotationID != nil {
-		quotation, _ = h.quotationService.Get(r.Context(), *order.QuotationID)
+		quotation, _ = h.quotationService.Get(r.Context(), ident.CompanyID, *order.QuotationID)
 	}
 
 	h.render(w, r, "pages/sales/order_detail.html", map[string]any{
@@ -131,7 +149,13 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {
-	companyID := h.getCurrentCompanyID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
+	companyID := ident.CompanyID
 	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{
 		CompanyID: companyID,
 		Limit:     1000,
@@ -145,13 +169,19 @@ func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Bad request", http.StatusBadRequest)
 		return
 	}
 
-	companyID := h.getCurrentCompanyID(r)
-	userID := h.getCurrentUserID(r)
+	companyID := ident.CompanyID
+	userID := ident.UserID
 
 	customerID, _ := strconv.ParseInt(r.PostFormValue("customer_id"), 10, 64)
 	orderDate, _ := time.Parse("2006-01-02", r.PostFormValue("order_date"))
@@ -165,7 +195,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 	lines, err := h.parseSalesOrderLines(r)
 	if err != nil {
-		h.renderFormError(w, r, shared.UserSafeMessage(err), nil)
+		h.renderFormError(w, r, ident.CompanyID, shared.UserSafeMessage(err), nil)
 		return
 	}
 
@@ -189,7 +219,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	order, err := h.service.Create(r.Context(), req, userID)
 	if err != nil {
 		h.logger.Error("create order failed", "error", err)
-		h.renderFormError(w, r, shared.UserSafeMessage(err), nil)
+		h.renderFormError(w, r, ident.CompanyID, shared.UserSafeMessage(err), nil)
 		return
 	}
 
@@ -197,19 +227,25 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid ID", http.StatusBadRequest)
 		return
 	}
 
-	order, err := h.service.Get(r.Context(), id)
+	order, err := h.service.Get(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		http.Error(w, "Not found", http.StatusNotFound)
 		return
 	}
 
-	companyID := h.getCurrentCompanyID(r)
+	companyID := ident.CompanyID
 	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{
 		CompanyID: companyID,
 		Limit:     1000,
@@ -223,6 +259,12 @@ func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid ID", http.StatusBadRequest)
@@ -253,17 +295,17 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	if len(r.PostForm["product_id"]) > 0 {
 		lines, err := h.parseSalesOrderLines(r)
 		if err != nil {
-			h.renderFormError(w, r, shared.UserSafeMessage(err), nil)
+			h.renderFormError(w, r, ident.CompanyID, shared.UserSafeMessage(err), nil)
 			return
 		}
 		req.Lines = &lines
 	}
 
-	order, err := h.service.Update(r.Context(), id, req)
+	order, err := h.service.Update(r.Context(), ident.CompanyID, id, req)
 	if err != nil {
 		h.logger.Error("update order failed", "error", err)
-		o, _ := h.service.Get(r.Context(), id)
-		h.renderFormError(w, r, shared.UserSafeMessage(err), o)
+		o, _ := h.service.Get(r.Context(), ident.CompanyID, id)
+		h.renderFormError(w, r, ident.CompanyID, shared.UserSafeMessage(err), o)
 		return
 	}
 
@@ -271,6 +313,12 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid quotation ID", http.StatusBadRequest)
@@ -282,7 +330,7 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	quotation, err := h.quotationService.Get(r.Context(), id)
+	quotation, err := h.quotationService.Get(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", "Quotation not found")
 		return
@@ -332,7 +380,7 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req := CreateSalesOrderRequest{
-		CompanyID:            quotation.CompanyID,
+		CompanyID:            ident.CompanyID,
 		CustomerID:           quotation.CustomerID,
 		QuotationID:          &quotation.ID,
 		OrderDate:            orderDate,
@@ -342,7 +390,7 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 		Notes:                quotation.Notes,
 	}
 
-	order, err := h.service.Create(r.Context(), req, h.getCurrentUserID(r))
+	order, err := h.service.Create(r.Context(), req, ident.UserID)
 	if err != nil {
 		h.logger.Error("convert quotation to order failed", "error", err, "quotation_id", id)
 		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", shared.UserSafeMessage(err))
@@ -353,10 +401,16 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	userID := h.getCurrentUserID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 
-	_, err := h.service.Confirm(r.Context(), id, userID)
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	userID := ident.UserID
+
+	_, err := h.service.Confirm(r.Context(), ident.CompanyID, id, userID)
 	if err != nil {
 		h.logger.Error("confirm order failed", "error", err, "id", id)
 		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", shared.UserSafeMessage(err))
@@ -366,11 +420,17 @@ func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	userID := h.getCurrentUserID(r)
+	userID := ident.UserID
 	reason := r.PostFormValue("reason") // assuming posted via form or query? Original used form.
 
-	_, err := h.service.Cancel(r.Context(), id, userID, reason)
+	_, err := h.service.Cancel(r.Context(), ident.CompanyID, id, userID, reason)
 	if err != nil {
 		h.logger.Error("cancel order failed", "error", err, "id", id)
 		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", shared.UserSafeMessage(err))
@@ -381,6 +441,12 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 
 // EmailOrder enqueues a background job to send an order via email.
 func (h *Handler) EmailOrder(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
@@ -388,7 +454,7 @@ func (h *Handler) EmailOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	order, err := h.service.Get(r.Context(), id)
+	order, err := h.service.Get(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		h.logger.Error("get order for email", slog.Any("error", err), slog.Int64("id", id))
 		h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Failed to retrieve order")
@@ -457,8 +523,7 @@ func (h *Handler) parseSalesOrderLines(r *http.Request) ([]CreateSalesOrderLineR
 	return lines, nil
 }
 
-func (h *Handler) renderFormError(w http.ResponseWriter, r *http.Request, msg string, o *SalesOrder) {
-	companyID := h.getCurrentCompanyID(r)
+func (h *Handler) renderFormError(w http.ResponseWriter, r *http.Request, companyID int64, msg string, o *SalesOrder) {
 	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{CompanyID: companyID, Limit: 1000})
 
 	h.render(w, r, "pages/sales/order_form.html", map[string]any{
@@ -497,26 +562,6 @@ func (h *Handler) redirectWithFlash(w http.ResponseWriter, r *http.Request, url,
 	http.Redirect(w, r, url, http.StatusSeeOther)
 }
 
-func (h *Handler) getCurrentUserID(r *http.Request) int64 {
-	sess := shared.SessionFromContext(r.Context())
-	if sess != nil && sess.User() != "" {
-		if id, err := strconv.ParseInt(sess.User(), 10, 64); err == nil {
-			return id
-		}
-	}
-	return 1
-}
-
-func (h *Handler) getCurrentCompanyID(r *http.Request) int64 {
-	sess := shared.SessionFromContext(r.Context())
-	if sess != nil && sess.Get("company_id") != "" {
-		if id, err := strconv.ParseInt(sess.Get("company_id"), 10, 64); err == nil && id > 0 {
-			return id
-		}
-	}
-	return 1
-}
-
 func (h *Handler) parseDate(s string) *time.Time {
 	if s == "" {
 		return nil
@@ -526,4 +571,16 @@ func (h *Handler) parseDate(s string) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// identity returns the session user and active company. ok is false when the
+// request has no complete tenant identity; there is no fallback user or
+// company, and callers answer 401.
+func identity(r *http.Request) (shared.RequestIdentity, bool) {
+	return shared.IdentityFromContext(r.Context())
+}
+
+// unauthorized answers a request without a session user and active company.
+func unauthorized(w http.ResponseWriter) {
+	shared.WriteHTTPError(w, http.StatusUnauthorized, "")
 }

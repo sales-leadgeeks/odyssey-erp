@@ -7,9 +7,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// memoryRepo stores customers with their company. Like the pre-S2 SQL it
+// does not filter reads or writes by company; it records the company each
+// call received in companies so tests can check what the service passed.
 type memoryRepo struct {
 	customers map[int64]*Customer
 	nextID    int64
+	companies []int64
+	updates   int
 }
 
 func newMemoryRepo() *memoryRepo {
@@ -31,7 +36,9 @@ func (m *memoryRepo) Create(ctx context.Context, c Customer) (int64, error) {
 	return id, nil
 }
 
-func (m *memoryRepo) Update(ctx context.Context, id int64, updates map[string]interface{}) error {
+func (m *memoryRepo) Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error {
+	m.companies = append(m.companies, companyID)
+	m.updates++
 	c, ok := m.customers[id]
 	if !ok {
 		return ErrNotFound
@@ -45,7 +52,8 @@ func (m *memoryRepo) Update(ctx context.Context, id int64, updates map[string]in
 	return nil
 }
 
-func (m *memoryRepo) Get(ctx context.Context, id int64) (*Customer, error) {
+func (m *memoryRepo) Get(ctx context.Context, companyID, id int64) (*Customer, error) {
+	m.companies = append(m.companies, companyID)
 	c, ok := m.customers[id]
 	if !ok {
 		return nil, ErrNotFound
@@ -102,7 +110,7 @@ func TestUpdateCustomer(t *testing.T) {
 	}, 1)
 
 	newName := "Updated"
-	updated, err := svc.Update(context.Background(), cust.ID, UpdateCustomerRequest{
+	updated, err := svc.Update(context.Background(), 1, cust.ID, UpdateCustomerRequest{
 		Name: &newName,
 	})
 	require.NoError(t, err)

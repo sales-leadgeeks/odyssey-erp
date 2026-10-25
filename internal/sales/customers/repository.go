@@ -20,11 +20,11 @@ var (
 
 type Repository interface {
 	WithTx(ctx context.Context, fn func(context.Context, Repository) error) error
-	Get(ctx context.Context, id int64) (*Customer, error)
+	Get(ctx context.Context, companyID, id int64) (*Customer, error)
 	GetByCode(ctx context.Context, companyID int64, code string) (*Customer, error)
 	List(ctx context.Context, req ListCustomersRequest) ([]Customer, int, error)
 	Create(ctx context.Context, customer Customer) (int64, error)
-	Update(ctx context.Context, id int64, updates map[string]interface{}) error
+	Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error
 	GenerateCode(ctx context.Context, companyID int64) (string, error)
 }
 
@@ -59,8 +59,8 @@ func (r *repository) WithTx(ctx context.Context, fn func(context.Context, Reposi
 	})
 }
 
-func (r *repository) Get(ctx context.Context, id int64) (*Customer, error) {
-	row, err := r.queries.GetCustomer(ctx, id)
+func (r *repository) Get(ctx context.Context, companyID, id int64) (*Customer, error) {
+	row, err := r.queries.GetCustomer(ctx, sqlc.GetCustomerParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -233,7 +233,7 @@ func (r *repository) Create(ctx context.Context, customer Customer) (int64, erro
 	})
 }
 
-func (r *repository) Update(ctx context.Context, id int64, updates map[string]interface{}) error {
+func (r *repository) Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error {
 	query := "UPDATE customers SET updated_at = NOW()"
 	var args []interface{}
 	argPos := 1
@@ -309,11 +309,17 @@ func (r *repository) Update(ctx context.Context, id int64, updates map[string]in
 		argPos++
 	}
 
-	query += fmt.Sprintf(" WHERE id = $%d", argPos)
-	args = append(args, id)
+	query += fmt.Sprintf(" WHERE id = $%d AND company_id = $%d", argPos, argPos+1)
+	args = append(args, id, companyID)
 
-	_, err := r.db.Exec(ctx, query, args...)
-	return err
+	tag, err := r.db.Exec(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (r *repository) GenerateCode(ctx context.Context, companyID int64) (string, error) {

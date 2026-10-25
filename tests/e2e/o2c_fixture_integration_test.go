@@ -173,7 +173,7 @@ func (f o2cFixture) createSalesOrder(t *testing.T, p *pgxpool.Pool, c o2cCompany
 	}
 	so, err := f.sales.Create(ctx, req, c.UserID)
 	require.NoError(t, err)
-	_, err = f.sales.Confirm(ctx, so.ID, c.UserID)
+	_, err = f.sales.Confirm(ctx, c.ID, so.ID, c.UserID)
 	require.NoError(t, err)
 
 	rows, err := p.Query(ctx, `SELECT id FROM sales_order_lines WHERE sales_order_id=$1 ORDER BY line_order, id`, so.ID)

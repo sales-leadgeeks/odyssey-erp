@@ -12,6 +12,9 @@ import (
 
 var (
 	ErrInvalidStatus = errors.New("invalid status transition")
+	// ErrQuotationCustomerMismatch reports a sales order whose customer is not
+	// the customer of the quotation it converts.
+	ErrQuotationCustomerMismatch = errors.New("quotation belongs to a different customer")
 )
 
 type Service struct {
@@ -28,16 +31,26 @@ func NewService(repo Repository, customerRepo customers.Repository, quoteRepo qu
 	}
 }
 
+// Create creates a DRAFT sales order of req.CompanyID. Every reference must
+// belong to that company: the customer (customers.ErrNotFound), the quotation
+// it converts (quotations.ErrNotFound, and the quotation's customer must be
+// the order's: ErrQuotationCustomerMismatch), each line's fulfillment
+// warehouse (ErrWarehouseNotAvailable, checked before anything is written)
+// and each line product, which must be shared or the company's
+// (ErrProductNotAvailable, enforced by InsertLine).
 func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, createdBy int64) (*SalesOrder, error) {
-	_, err := s.customerRepo.Get(ctx, req.CustomerID)
+	_, err := customers.ForCompany(ctx, s.customerRepo, req.CompanyID, req.CustomerID)
 	if err != nil {
 		return nil, fmt.Errorf("verify customer: %w", err)
 	}
 
 	if req.QuotationID != nil {
-		q, err := s.quoteRepo.Get(ctx, *req.QuotationID)
+		q, err := quotations.ForCompany(ctx, s.quoteRepo, req.CompanyID, *req.QuotationID)
 		if err != nil {
 			return nil, fmt.Errorf("verify quotation: %w", err)
+		}
+		if q.CustomerID != req.CustomerID {
+			return nil, ErrQuotationCustomerMismatch
 		}
 		if q.Status == quotations.QuotationStatusConverted {
 			return nil, errors.New("quotation already converted to sales order")
@@ -49,6 +62,24 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 		// For now simplifying.
 	}
 
+	checkedWarehouses := make(map[int64]bool)
+	for _, lineReq := range req.Lines {
+		if err := validateFulfillmentLine(lineReq); err != nil {
+			return nil, err
+		}
+		if checkedWarehouses[lineReq.FulfillmentWarehouseID] {
+			continue
+		}
+		ok, err := s.repo.WarehouseBelongsToCompany(ctx, req.CompanyID, lineReq.FulfillmentWarehouseID)
+		if err != nil {
+			return nil, fmt.Errorf("verify fulfillment warehouse: %w", err)
+		}
+		if !ok {
+			return nil, ErrWarehouseNotAvailable
+		}
+		checkedWarehouses[lineReq.FulfillmentWarehouseID] = true
+	}
+
 	docNumber, err := s.repo.GenerateNumber(ctx, req.CompanyID, req.OrderDate)
 	if err != nil {
 		return nil, fmt.Errorf("generate doc number: %w", err)
@@ -56,9 +87,6 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 
 	var subtotal, taxAmount, totalAmount float64
 	for _, lineReq := range req.Lines {
-		if err := validateFulfillmentLine(lineReq); err != nil {
-			return nil, err
-		}
 		discount, tax, lineTotal := shared.CalculateLineTotals(
 			lineReq.Quantity,
 			lineReq.UnitPrice,
@@ -130,7 +158,7 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 		}
 
 		if req.QuotationID != nil {
-			if err := repo.UpdateQuotationStatus(ctx, *req.QuotationID, quotations.QuotationStatusConverted); err != nil {
+			if err := repo.UpdateQuotationStatus(ctx, req.CompanyID, *req.QuotationID, quotations.QuotationStatusConverted); err != nil {
 				return fmt.Errorf("update quotation status: %w", err)
 			}
 		}
@@ -140,11 +168,11 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 		return nil, err
 	}
 
-	return s.repo.Get(ctx, orderID)
+	return s.repo.Get(ctx, req.CompanyID, orderID)
 }
 
-func (s *Service) Update(ctx context.Context, id int64, req UpdateSalesOrderRequest) (*SalesOrder, error) {
-	existing, err := s.repo.Get(ctx, id)
+func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSalesOrderRequest) (*SalesOrder, error) {
+	existing, err := s.orderForCompany(ctx, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get order: %w", err)
 	}
@@ -217,7 +245,7 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateSalesOrderRequ
 
 	err = s.repo.WithTx(ctx, func(ctx context.Context, repo Repository) error {
 		if len(updates) > 0 {
-			if err := repo.Update(ctx, id, updates); err != nil {
+			if err := repo.Update(ctx, companyID, id, updates); err != nil {
 				return err
 			}
 		}
@@ -238,7 +266,7 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateSalesOrderRequ
 		return nil, fmt.Errorf("update order: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return s.orderForCompany(ctx, companyID, id)
 }
 
 func validateFulfillmentLine(line CreateSalesOrderLineReq) error {
@@ -248,8 +276,8 @@ func validateFulfillmentLine(line CreateSalesOrderLineReq) error {
 	return nil
 }
 
-func (s *Service) Confirm(ctx context.Context, id int64, userID int64) (*SalesOrder, error) {
-	existing, err := s.repo.Get(ctx, id)
+func (s *Service) Confirm(ctx context.Context, companyID, id int64, userID int64) (*SalesOrder, error) {
+	existing, err := s.orderForCompany(ctx, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get order: %w", err)
 	}
@@ -258,16 +286,16 @@ func (s *Service) Confirm(ctx context.Context, id int64, userID int64) (*SalesOr
 		return nil, fmt.Errorf("%w: can only confirm DRAFT orders", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, id, SalesOrderStatusConfirmed, userID, nil)
+	err = s.repo.UpdateStatus(ctx, companyID, id, SalesOrderStatusConfirmed, userID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("confirm order: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return s.orderForCompany(ctx, companyID, id)
 }
 
-func (s *Service) Cancel(ctx context.Context, id int64, cancelledBy int64, reason string) (*SalesOrder, error) {
-	existing, err := s.repo.Get(ctx, id)
+func (s *Service) Cancel(ctx context.Context, companyID, id int64, cancelledBy int64, reason string) (*SalesOrder, error) {
+	existing, err := s.orderForCompany(ctx, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get order: %w", err)
 	}
@@ -276,16 +304,36 @@ func (s *Service) Cancel(ctx context.Context, id int64, cancelledBy int64, reaso
 		return nil, fmt.Errorf("%w: order is already final", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, id, SalesOrderStatusCancelled, cancelledBy, &reason)
+	err = s.repo.UpdateStatus(ctx, companyID, id, SalesOrderStatusCancelled, cancelledBy, &reason)
 	if err != nil {
 		return nil, fmt.Errorf("cancel order: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return s.orderForCompany(ctx, companyID, id)
 }
 
-func (s *Service) Get(ctx context.Context, id int64) (*SalesOrder, error) {
-	return s.repo.Get(ctx, id)
+// Get returns a sales order of the company; another company's order (or a
+// companyID <= 0) answers ErrNotFound.
+func (s *Service) Get(ctx context.Context, companyID, id int64) (*SalesOrder, error) {
+	return s.orderForCompany(ctx, companyID, id)
+}
+
+// orderForCompany loads a sales order through the company-scoped repository
+// and hides one of another company: an order whose company is not
+// companyID, or a companyID <= 0 (a session without a company), answers
+// ErrNotFound as an unknown id does (the delivery orderForCompany pattern).
+func (s *Service) orderForCompany(ctx context.Context, companyID, id int64) (*SalesOrder, error) {
+	if companyID <= 0 {
+		return nil, ErrNotFound
+	}
+	o, err := s.repo.Get(ctx, companyID, id)
+	if err != nil {
+		return nil, err
+	}
+	if o.CompanyID != companyID {
+		return nil, ErrNotFound
+	}
+	return o, nil
 }
 
 func (s *Service) List(ctx context.Context, req ListSalesOrdersRequest) ([]SalesOrderWithDetails, int, error) {
