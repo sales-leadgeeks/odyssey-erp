@@ -39,6 +39,19 @@ type memoryRepo struct {
 	openDeliveries int64
 	delivered      float64
 	deleteLines    int
+
+	// inTx is true while WithTx runs fn; mappings records every
+	// CreateOrderMapping call (with inTx at the time) and mappingErr is
+	// returned from it.
+	inTx       bool
+	mappings   []recordedMapping
+	mappingErr error
+}
+
+type recordedMapping struct {
+	companyID, orderID int64
+	mapping            ExternalOrderMapping
+	inTx               bool
 }
 
 func newMemoryRepo() *memoryRepo {
@@ -51,7 +64,14 @@ func newMemoryRepo() *memoryRepo {
 }
 
 func (m *memoryRepo) WithTx(ctx context.Context, fn func(context.Context, Repository) error) error {
+	m.inTx = true
+	defer func() { m.inTx = false }()
 	return fn(ctx, m)
+}
+
+func (m *memoryRepo) CreateOrderMapping(ctx context.Context, companyID, orderID int64, mapping ExternalOrderMapping) error {
+	m.mappings = append(m.mappings, recordedMapping{companyID: companyID, orderID: orderID, mapping: mapping, inTx: m.inTx})
+	return m.mappingErr
 }
 
 func (m *memoryRepo) Get(ctx context.Context, companyID, id int64) (*SalesOrder, error) {

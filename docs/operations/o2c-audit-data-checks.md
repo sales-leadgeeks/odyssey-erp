@@ -36,3 +36,39 @@ ORDER BY over_applied_by;
 ```
 
 An empty result means no invoice is over-applied.
+
+## Orders created by the live marketplace import
+
+Before S1 parked it, the worker imported Shopify orders
+(`ecommerce.order.created`) and filled every reference it could not map with
+id 1: customer 1, product 1, fulfillment warehouse 1 and creator user 1. It
+also never recorded which Shopify order an order came from, so a re-delivered
+event created a second order. The hardened import (S19,
+`internal/sales/orders/marketplace.go`) refuses unmapped references
+(`ErrMappingMissing`), records the worker system user and maps each order to
+its Shopify order id; it stays parked (see
+[Marketplace Order Import (Parked)](marketplace-import-parked.md)).
+
+This query lists orders that look like the old import wrote them: created by
+user 1, not converted from a quotation, using a fallback id, `EA` lines and
+notes holding only a Shopify order name (for example `#1001`). Duplicate
+imports show up as several rows with the same `notes` and `company_id`.
+
+```sql
+SELECT so.id, so.doc_number, so.company_id, so.customer_id, so.created_by, so.notes, so.created_at,
+       bool_or(sol.product_id = 1) AS uses_product_1,
+       bool_or(sol.fulfillment_warehouse_id = 1) AS uses_warehouse_1
+FROM sales_orders so
+JOIN sales_order_lines sol ON sol.sales_order_id = so.id
+WHERE so.created_by = 1
+  AND so.quotation_id IS NULL
+  AND (so.customer_id = 1 OR sol.product_id = 1 OR sol.fulfillment_warehouse_id = 1)
+  AND sol.uom = 'EA'
+  AND so.notes ~ '^#[0-9]+$'          -- Shopify order name, e.g. #1001
+GROUP BY so.id
+ORDER BY so.created_at;
+```
+
+An empty result means the live import created no such order. The query is a
+heuristic: a hand-entered order matching every condition is listed too, so
+confirm each row against the Shopify order before deciding on any correction.

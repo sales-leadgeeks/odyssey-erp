@@ -45,6 +45,24 @@ func NewService(repo Repository, customerRepo customers.Repository, quoteRepo qu
 // pass its field tags, including at least one line (a *shared.ValidationError
 // otherwise).
 func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, createdBy int64) (*SalesOrder, error) {
+	return s.create(ctx, req, createdBy, nil)
+}
+
+// CreateWithMapping creates the order like Create and, in the same
+// transaction, records it as the remote object m names
+// (connector_object_mappings). When the mapping cannot be written (for
+// example a concurrent import already mapped the remote object: the unique
+// violation of MarketplaceRemoteMappingConstraint) the order is rolled back
+// and the error returned.
+func (s *Service) CreateWithMapping(ctx context.Context, req CreateSalesOrderRequest, createdBy int64, m ExternalOrderMapping) (*SalesOrder, error) {
+	return s.create(ctx, req, createdBy, func(ctx context.Context, repo Repository, orderID int64) error {
+		return repo.CreateOrderMapping(ctx, req.CompanyID, orderID, m)
+	})
+}
+
+// create is Create with inTx, when non-nil, run inside the order
+// transaction after the order and its lines are inserted.
+func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, createdBy int64, inTx func(ctx context.Context, repo Repository, orderID int64) error) (*SalesOrder, error) {
 	if err := shared.Struct(req); err != nil {
 		return nil, err
 	}
@@ -172,6 +190,9 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 			if err := repo.UpdateQuotationStatus(ctx, req.CompanyID, *req.QuotationID, quotations.QuotationStatusConverted); err != nil {
 				return fmt.Errorf("update quotation status: %w", err)
 			}
+		}
+		if inTx != nil {
+			return inTx(ctx, repo, orderID)
 		}
 		return nil
 	})

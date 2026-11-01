@@ -49,6 +49,11 @@ type Repository interface {
 	WarehouseBelongsToCompany(ctx context.Context, companyID, warehouseID int64) (bool, error)
 	DeleteLines(ctx context.Context, orderID int64) error
 	GenerateNumber(ctx context.Context, companyID int64, date time.Time) (string, error)
+	// CreateOrderMapping records that sales order orderID of companyID is the
+	// remote object m names (connector_object_mappings, local entity type
+	// "sales_order"). A second mapping for the same remote object fails with
+	// the unique violation of MarketplaceRemoteMappingConstraint.
+	CreateOrderMapping(ctx context.Context, companyID, orderID int64, m ExternalOrderMapping) error
 }
 
 type dbtx interface {
@@ -540,6 +545,21 @@ func (r *repository) GenerateNumber(ctx context.Context, companyID int64, date t
 		return "", err
 	}
 	return fmt.Sprintf("SO-%s-%04d", date.Format("0601"), seq), nil
+}
+
+func (r *repository) CreateOrderMapping(ctx context.Context, companyID, orderID int64, m ExternalOrderMapping) error {
+	_, err := r.queries.CreateObjectMapping(ctx, sqlc.CreateObjectMappingParams{
+		CompanyID:        companyID,
+		ConnectionID:     m.ConnectionID,
+		LocalEntityType:  SalesOrderMappingEntityType,
+		LocalEntityID:    orderID,
+		RemoteEntityType: m.RemoteEntityType,
+		RemoteEntityID:   m.RemoteEntityID,
+	})
+	if err != nil {
+		return fmt.Errorf("create order mapping: %w", err)
+	}
+	return nil
 }
 
 func mapOrderFromSqlc(row sqlc.SalesOrder) SalesOrder {

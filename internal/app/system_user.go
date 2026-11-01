@@ -58,3 +58,13 @@ func (c SystemUserChecker) Check(ctx context.Context, userID int64) error {
 	}
 	return nil
 }
+
+// UserIsActive reports whether userID names an existing, active user; a
+// missing user is (false, nil). It satisfies orders.SystemUserChecker.
+func (c SystemUserChecker) UserIsActive(ctx context.Context, userID int64) (bool, error) {
+	found, active, err := c.active(ctx, userID)
+	if err != nil {
+		return false, fmt.Errorf("check user %d: %w", userID, err)
+	}
+	return found && active, nil
+}

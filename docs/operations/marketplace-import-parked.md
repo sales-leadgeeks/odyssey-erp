@@ -32,6 +32,35 @@ Replay is a code change, not a SQL statement; none is run as part of parking:
 3. Deploy. The dispatcher claims the held events in `created_at` order on its
    next poll.
 
+## The hardened import (not registered)
+
+`RegisterOutboxHandlers` in `internal/sales/orders/marketplace.go` is the
+processor a re-enable registers. It imports each Shopify order at most once
+and never substitutes defaults:
+
+- Dedupe: an existing `connector_object_mappings` row (remote type `order`,
+  remote id = Shopify order id) for the connection means "already imported";
+  the event is acknowledged without a write. The order and its mapping
+  (local type `sales_order`) are written in one transaction; a concurrent
+  import that loses the race hits
+  `connector_object_mappings_connection_id_remote_entity_type__key`, rolls its
+  order back and is acknowledged.
+- Mappings it requires for the connection: `customer` (Shopify customer id,
+  or `guest` for guest checkouts), `product` (Shopify variant id) and
+  `warehouse` / `default`. A missing mapping fails the event permanently
+  (`ErrMappingMissing`, parked with `last_error`); create the mapping before
+  re-enabling.
+- Creator: the worker system user (`WORKER_SYSTEM_USER_ID`), checked to exist
+  and be active before each import (`ErrConfiguration`, permanent).
+- Unparseable prices, quantities below one, and orders with no id or no lines
+  fail permanently (`ErrInvalidPayload`). Database errors are retried.
+- `ecommerce.order.updated` stays a Debug no-op: update sync is a later
+  feature.
+
+Orders the import created while it was live (with fallback id 1 references,
+possibly duplicated) are found with the read-only query in
+[Order-to-Cash Audit Data Checks](o2c-audit-data-checks.md#orders-created-by-the-live-marketplace-import).
+
 ## Payment events parked by a permanent failure
 
 The AR online-payment handler (`internal/ar/events.go`, registered for
