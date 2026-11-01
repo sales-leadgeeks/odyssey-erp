@@ -52,6 +52,15 @@ type ARInvoice struct {
 	UpdatedAt    time.Time
 }
 
+// LockedInvoice is an ar_invoices row read under SELECT ... FOR UPDATE by
+// the payment and credit-note transactions.
+type LockedInvoice struct {
+	ID       int64
+	Status   ARInvoiceStatus
+	Total    float64
+	Currency string
+}
+
 // ARInvoiceLine represents a line item on an AR invoice.
 type ARInvoiceLine struct {
 	ID                  int64

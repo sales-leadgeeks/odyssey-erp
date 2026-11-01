@@ -794,11 +794,26 @@ type TxRepository interface {
 	CreateARPayment(ctx context.Context, input CreateARPaymentInput) (*ARPayment, error)
 	CreatePaymentAllocation(ctx context.Context, paymentID, invoiceID int64, amount float64) error
 	GeneratePaymentNumber(ctx context.Context) (string, error)
+	// LockInvoicesForUpdate locks the ar_invoices rows of ids in id order
+	// and returns those that exist. It is the first statement of every
+	// payment-allocation and credit-note-application transaction.
+	LockInvoicesForUpdate(ctx context.Context, ids []int64) ([]LockedInvoice, error)
+	// InvoiceBalancesTx returns total - payment allocations - credit-note
+	// allocations per invoice, read inside the transaction (after the lock).
+	InvoiceBalancesTx(ctx context.Context, ids []int64) (map[int64]float64, error)
 }
 
 // WithTx wraps callback in repeatable-read transaction.
 func (r *Repository) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	return r.WithTxIsolation(ctx, pgx.RepeatableRead, fn)
+}
+
+// WithTxIsolation wraps callback in a transaction at isolation level iso.
+// The payment and credit-note paths use READ COMMITTED: after
+// LockInvoicesForUpdate is granted, later statements see what the previous
+// lock holder committed, where REPEATABLE READ would fail with 40001.
+func (r *Repository) WithTxIsolation(ctx context.Context, iso pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: iso})
 	if err != nil {
 		return err
 	}
@@ -812,11 +827,80 @@ func (r *Repository) WithTx(ctx context.Context, fn func(context.Context, TxRepo
 	return tx.Commit(ctx)
 }
 
+// lockInvoices locks the ar_invoices rows of ids, in id order so that two
+// transactions locking overlapping sets cannot deadlock, and returns the rows
+// found. Missing ids are simply absent from the result.
+func lockInvoices(ctx context.Context, tx pgx.Tx, ids []int64) ([]LockedInvoice, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, status, total::float8, currency
+		FROM ar_invoices
+		WHERE id = ANY($1)
+		ORDER BY id
+		FOR UPDATE`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("ar: lock invoices: %w", err)
+	}
+	defer rows.Close()
+	var out []LockedInvoice
+	for rows.Next() {
+		var inv LockedInvoice
+		var status string
+		if err := rows.Scan(&inv.ID, &status, &inv.Total, &inv.Currency); err != nil {
+			return nil, fmt.Errorf("ar: lock invoices: %w", err)
+		}
+		inv.Status = ARInvoiceStatus(status)
+		out = append(out, inv)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ar: lock invoices: %w", err)
+	}
+	return out, nil
+}
+
+// invoiceBalances returns, per invoice of ids, total - payment allocations -
+// credit-note allocations (the GetInvoiceBalance formula), read in tx.
+// Callers lock the invoices first (lockInvoices); under READ COMMITTED the
+// sums then include every allocation committed by an earlier lock holder.
+func invoiceBalances(ctx context.Context, tx pgx.Tx, ids []int64) (map[int64]float64, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT i.id,
+		       (i.total
+		        - COALESCE((SELECT SUM(pa.amount) FROM ar_payment_allocations pa WHERE pa.ar_invoice_id = i.id), 0)
+		        - COALESCE((SELECT SUM(ca.amount) FROM ar_credit_note_allocations ca WHERE ca.ar_invoice_id = i.id), 0))::float8
+		FROM ar_invoices i
+		WHERE i.id = ANY($1)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("ar: invoice balances: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[int64]float64, len(ids))
+	for rows.Next() {
+		var id int64
+		var balance float64
+		if err := rows.Scan(&id, &balance); err != nil {
+			return nil, fmt.Errorf("ar: invoice balances: %w", err)
+		}
+		out[id] = balance
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ar: invoice balances: %w", err)
+	}
+	return out, nil
+}
+
 type txRepo struct {
 	tx pgx.Tx
 }
 
 func (t *txRepo) PGXTx() pgx.Tx { return t.tx }
+
+func (t *txRepo) LockInvoicesForUpdate(ctx context.Context, ids []int64) ([]LockedInvoice, error) {
+	return lockInvoices(ctx, t.tx, ids)
+}
+
+func (t *txRepo) InvoiceBalancesTx(ctx context.Context, ids []int64) (map[int64]float64, error) {
+	return invoiceBalances(ctx, t.tx, ids)
+}
 
 func (t *txRepo) PostARInvoiceWithValuation(ctx context.Context, id, postedBy int64, v ARInvoiceValuation) error {
 	var status string

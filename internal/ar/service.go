@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -84,6 +85,9 @@ type RepositoryPort interface {
 
 	// Aging operations
 	ListAROutstanding(ctx context.Context, companyID int64) ([]ARInvoice, error)
+
+	// WithTxIsolation runs fn in one transaction at isolation level iso.
+	WithTxIsolation(ctx context.Context, iso pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error
 }
 
 // DeliveryServicePort for fetching delivery order details.
@@ -593,6 +597,8 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 	// Validate allocations don't exceed payment amount and resolve one locked
 	// payment quote for all allocations.
 	totalAllocated := fx.MustDecimal("0")
+	allocatedPerInvoice := make(map[int64]fx.Decimal, len(input.Allocations))
+	invoiceIDs := make([]int64, 0, len(input.Allocations))
 	var firstInvoice *ARInvoice
 	for _, alloc := range input.Allocations {
 		allocated, err := fx.FromLegacyFloat(alloc.Amount, 2)
@@ -624,16 +630,17 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 			return nil, errors.New("payment allocations must use one currency")
 		}
 
-		// Check invoice balance
-		_, _, balance, err := s.repo.GetInvoiceBalance(ctx, alloc.ARInvoiceID)
-		if err != nil {
-			return nil, err
-		}
-		balanceDecimal, err := fx.FromLegacyFloat(balance, 2)
-		if err != nil || allocated.Cmp(balanceDecimal) > 0 {
-			return nil, ErrInsufficientAmount
+		// One payment may allocate to the same invoice twice: the balance
+		// check (inside the transaction, under the invoice lock) is on the
+		// sum per invoice.
+		if prev, ok := allocatedPerInvoice[alloc.ARInvoiceID]; ok {
+			allocatedPerInvoice[alloc.ARInvoiceID] = prev.Add(allocated)
+		} else {
+			allocatedPerInvoice[alloc.ARInvoiceID] = allocated
+			invoiceIDs = append(invoiceIDs, alloc.ARInvoiceID)
 		}
 	}
+	sort.Slice(invoiceIDs, func(i, j int) bool { return invoiceIDs[i] < invoiceIDs[j] })
 
 	if totalAllocated.Cmp(amount) > 0 {
 		return nil, errors.New("total allocation exceeds payment amount")
@@ -683,71 +690,92 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 	}
 
 	payment := &ARPayment{Number: input.Number, Amount: input.Amount, Currency: paymentVal.Currency, OriginalAmount: paymentVal.OriginalAmount, BaseCurrency: paymentVal.BaseCurrency, BaseAmount: paymentVal.BaseAmount, FXRate: paymentVal.Rate, FXRateDate: paymentVal.RateDate, FXRateSource: paymentVal.Source, FXRateLockedAt: paymentVal.LockedAt, PaidAt: input.PaidAt, Method: input.Method, Note: input.Note, CreatedBy: input.CreatedBy}
-	if repo, ok := s.repo.(interface {
-		WithTx(context.Context, func(context.Context, TxRepository) error) error
-	}); ok {
-		err = repo.WithTx(ctx, func(txctx context.Context, tx TxRepository) error {
-			if input.Number == "" {
-				number, err := tx.GeneratePaymentNumber(txctx)
-				if err != nil {
-					return err
-				}
-				input.Number = number
-				payment.Number = number
-			}
-			created, err := tx.CreateARPayment(txctx, input)
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(txctx context.Context, tx TxRepository) error {
+		if err := checkPaymentAllocations(txctx, tx, invoiceIDs, allocatedPerInvoice); err != nil {
+			return err
+		}
+		if input.Number == "" {
+			number, err := tx.GeneratePaymentNumber(txctx)
 			if err != nil {
 				return err
 			}
-			payment.ID = created.ID
-			writer, _ := tx.(TxARPaymentValuationWriter)
+			input.Number = number
+			payment.Number = number
+		}
+		created, err := tx.CreateARPayment(txctx, input)
+		if err != nil {
+			return err
+		}
+		payment.ID = created.ID
+		writer, _ := tx.(TxARPaymentValuationWriter)
+		if writer != nil {
+			if err := writer.UpdateARPaymentValuation(txctx, payment.ID, paymentVal); err != nil {
+				return err
+			}
+		}
+		for i, alloc := range input.Allocations {
+			if err := tx.CreatePaymentAllocation(txctx, payment.ID, alloc.ARInvoiceID, alloc.Amount); err != nil {
+				return err
+			}
 			if writer != nil {
-				if err := writer.UpdateARPaymentValuation(txctx, payment.ID, paymentVal); err != nil {
+				if err := writer.UpdateARAllocationValuation(txctx, payment.ID, alloc.ARInvoiceID, allocVals[i]); err != nil {
 					return err
 				}
 			}
-			for i, alloc := range input.Allocations {
-				if err := tx.CreatePaymentAllocation(txctx, payment.ID, alloc.ARInvoiceID, alloc.Amount); err != nil {
-					return err
-				}
-				if writer != nil {
-					if err := writer.UpdateARAllocationValuation(txctx, payment.ID, alloc.ARInvoiceID, allocVals[i]); err != nil {
+			if handle, ok := tx.(interface{ PGXTx() pgx.Tx }); ok {
+				if journal, ok := s.accounting.(TransactionalARPaymentFXJournalPort); ok {
+					invoice, _ := s.repo.GetARInvoice(ctx, alloc.ARInvoiceID)
+					if err := journal.CreateARRealizedFXJournalTx(txctx, handle.PGXTx(), payment, invoice, allocVals[i]); err != nil {
 						return err
 					}
 				}
-				if handle, ok := tx.(interface{ PGXTx() pgx.Tx }); ok {
-					if journal, ok := s.accounting.(TransactionalARPaymentFXJournalPort); ok {
-						invoice, _ := s.repo.GetARInvoice(ctx, alloc.ARInvoiceID)
-						if err := journal.CreateARRealizedFXJournalTx(txctx, handle.PGXTx(), payment, invoice, allocVals[i]); err != nil {
-							return err
-						}
-					}
-					if audit, ok := s.audit.(TransactionalAuditPort); ok {
-						if err := audit.RecordTx(txctx, handle.PGXTx(), shared.AuditLog{ActorID: input.CreatedBy, Action: "record", Entity: "ar_payment", EntityID: strconv.FormatInt(payment.ID, 10), Meta: map[string]any{"fx_rate": paymentVal.Rate.String(), "allocation_id": alloc.ARInvoiceID}}); err != nil {
-							return err
-						}
+				if audit, ok := s.audit.(TransactionalAuditPort); ok {
+					if err := audit.RecordTx(txctx, handle.PGXTx(), shared.AuditLog{ActorID: input.CreatedBy, Action: "record", Entity: "ar_payment", EntityID: strconv.FormatInt(payment.ID, 10), Meta: map[string]any{"fx_rate": paymentVal.Rate.String(), "allocation_id": alloc.ARInvoiceID}}); err != nil {
+						return err
 					}
 				}
 			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
 		}
-		return payment, nil
-	}
-	created, err := s.repo.CreateARPayment(ctx, input)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	payment.ID = created.ID
-	for _, alloc := range input.Allocations {
-		if err := s.repo.CreatePaymentAllocation(ctx, payment.ID, alloc.ARInvoiceID, alloc.Amount); err != nil {
-			return nil, err
+	return payment, nil
+}
+
+// checkPaymentAllocations is the first step of the payment transaction: it
+// locks the allocated invoices (ids sorted), reads their balances after the
+// lock, and then per invoice requires a payable status (ErrInvalidStatus)
+// before the summed allocation fits the balance (ErrInsufficientAmount).
+// A payment that queued behind a concurrent one re-reads the row and the
+// allocations that one committed, so it fails here instead of overpaying.
+func checkPaymentAllocations(ctx context.Context, tx TxRepository, ids []int64, allocated map[int64]fx.Decimal) error {
+	locked, err := tx.LockInvoicesForUpdate(ctx, ids)
+	if err != nil {
+		return err
+	}
+	if len(locked) != len(ids) {
+		return ErrInvoiceNotFound
+	}
+	balances, err := tx.InvoiceBalancesTx(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, inv := range locked {
+		// PAID is accepted here and refused by the balance check: the
+		// payment trigger flips an invoice to PAID only once payments cover
+		// the total, so its balance is never positive, and a payment that
+		// lost the race to a full payment reports the exceeded balance.
+		if inv.Status != ARStatusPosted && inv.Status != ARStatusPaid {
+			return ErrInvalidStatus
+		}
+		balance, err := fx.FromLegacyFloat(balances[inv.ID], 2)
+		if err != nil || allocated[inv.ID].Cmp(balance) > 0 {
+			return ErrInsufficientAmount
 		}
 	}
-	_ = firstInvoice
-	return payment, nil
+	return nil
 }
 
 func (s *Service) resolvePaymentRate(ctx context.Context, base, currency string, date time.Time) (fx.FXQuote, error) {

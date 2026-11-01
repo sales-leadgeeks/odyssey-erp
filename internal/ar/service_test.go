@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
@@ -290,6 +291,34 @@ func (r *memoryARRepo) GeneratePaymentNumber(ctx context.Context) (string, error
 
 func (r *memoryARRepo) EnqueueConnectorCommand(ctx context.Context, companyID int64, connectionID int64, commandType string, correlationID string, payload []byte) error {
 	return nil
+}
+
+// WithTxIsolation runs fn against the memory repository itself, which is
+// also its TxRepository.
+func (r *memoryARRepo) WithTxIsolation(ctx context.Context, _ pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error {
+	return fn(ctx, r)
+}
+
+func (r *memoryARRepo) LockInvoicesForUpdate(_ context.Context, ids []int64) ([]LockedInvoice, error) {
+	out := make([]LockedInvoice, 0, len(ids))
+	for _, id := range ids {
+		if inv, ok := r.invoices[id]; ok {
+			out = append(out, LockedInvoice{ID: id, Status: inv.Status, Total: inv.Total, Currency: inv.Currency})
+		}
+	}
+	return out, nil
+}
+
+func (r *memoryARRepo) InvoiceBalancesTx(ctx context.Context, ids []int64) (map[int64]float64, error) {
+	out := make(map[int64]float64, len(ids))
+	for _, id := range ids {
+		_, _, balance, err := r.GetInvoiceBalance(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = balance
+	}
+	return out, nil
 }
 
 func (r *memoryARRepo) ListAROutstanding(ctx context.Context, companyID int64) ([]ARInvoice, error) {

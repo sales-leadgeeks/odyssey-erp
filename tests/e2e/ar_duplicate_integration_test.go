@@ -58,7 +58,8 @@ func TestARScopeDuplicateInvoice(t *testing.T) {
 }
 
 // TestARScopeDuplicateCreditNote: a second live credit note for one return is
-// ErrCreditNoteExists; voiding the first allows a new one.
+// ErrCreditNoteExists; voiding the first allows a new one. A return that is
+// not CONFIRMED gets no credit note at all.
 func TestARScopeDuplicateCreditNote(t *testing.T) {
 	p, f := newO2CFixture(t)
 	ctx := context.Background()
@@ -80,6 +81,13 @@ func TestARScopeDuplicateCreditNote(t *testing.T) {
 			Lines: []ar.CreateARCreditNoteLineInput{{ProductID: c.ProductID, Description: "x", Quantity: 1, UnitPrice: 100}},
 		})
 	}
+
+	// The return is DRAFT: CreateARCreditNote locks the return row and
+	// requires it CONFIRMED (S13).
+	_, err := create()
+	require.ErrorIs(t, err, ar.ErrReturnNotConfirmed)
+	_, err = p.Exec(ctx, `UPDATE return_delivery_orders SET status='CONFIRMED' WHERE id=$1`, returnID)
+	require.NoError(t, err)
 
 	first, err := create()
 	require.NoError(t, err)

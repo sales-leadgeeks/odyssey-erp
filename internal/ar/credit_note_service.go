@@ -15,6 +15,10 @@ var (
 	// ErrCreditNoteExists is returned when a live (not VOID) credit note
 	// already exists for the return delivery order.
 	ErrCreditNoteExists = errors.New("ar: a credit note already exists for this return")
+	// ErrReturnNotConfirmed is returned when a credit note is raised from a
+	// return delivery order that is not CONFIRMED when its row is locked.
+	// It is an ErrInvalidStatus.
+	ErrReturnNotConfirmed = fmt.Errorf("%w: return is not confirmed", ErrInvalidStatus)
 )
 
 func init() {
@@ -89,6 +93,8 @@ func (s *Service) CreateARCreditNoteFromReturn(ctx context.Context, companyID in
 	if returned.CompanyID != companyID {
 		return nil, ErrReturnNotFound
 	}
+	// Friendly early refusal only: CreateARCreditNote re-checks the status
+	// under the return's row lock (ErrReturnNotConfirmed).
 	if returned.Status != "CONFIRMED" {
 		return nil, errors.New("ar: return delivery order must be confirmed")
 	}
