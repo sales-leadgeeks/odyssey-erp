@@ -99,3 +99,34 @@ re-issued for a voided return: the down migration fails with a duplicate key
 on `return_delivery_order_id` because the voided and the live credit note
 coexist. Do not plan a rollback past `000136` after a re-issue; see the header
 of `migrations/000136_ar_credit_note_return_unique_nonvoid.down.sql`.
+
+## NaN quantities stored before the input fixes
+
+Before `420a844`, a crafted delivery or return request could store `'NaN'`
+quantities: Postgres accepts NaN in `NUMERIC` columns, and `CHECK (col > 0)`
+passes because NaN sorts above every number. The application now refuses NaN
+at every entry point, and a stored NaN row makes the guards refuse further
+deliveries on its sales order line. Run these read-only queries before
+deploying; each should return no rows. Postgres treats `NaN = NaN` as true,
+so the comparisons below match. Cancel or correct any delivery or return
+listed before deploying; this change ships no data fix. A follow-up migration
+can add `CHECK (col <> 'NaN') NOT VALID` and validate it once these return
+nothing.
+
+```sql
+SELECT id, delivery_order_id, sales_order_line_id
+FROM delivery_order_lines
+WHERE quantity_to_deliver = 'NaN' OR quantity_delivered = 'NaN';
+
+SELECT id, return_delivery_order_id
+FROM return_delivery_order_lines
+WHERE quantity_returned = 'NaN';
+
+SELECT id, sales_order_id
+FROM sales_order_lines
+WHERE quantity = 'NaN' OR quantity_delivered = 'NaN' OR quantity_invoiced = 'NaN';
+
+SELECT id, quotation_id
+FROM quotation_lines
+WHERE quantity = 'NaN';
+```
