@@ -230,6 +230,9 @@ type InitiateOnlinePaymentInput struct {
 
 // ListARInvoicesRequest for filtering invoices.
 type ListARInvoicesRequest struct {
+	// CompanyID is the session company; only invoices whose customer belongs
+	// to it are listed. The service sets it, callers cannot widen it.
+	CompanyID  int64
 	Status     ARInvoiceStatus
 	CustomerID int64
 	FromDate   time.Time

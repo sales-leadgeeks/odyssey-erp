@@ -106,7 +106,7 @@ func TestCreateAndPostCreditNoteFromConfirmedReturn(t *testing.T) {
 	repo := newCreditNoteMemoryRepo()
 	repo.available = 1100
 	service := NewService(repo)
-	invoice, err := service.CreateARInvoice(ctx, CreateARInvoiceInput{CustomerID: 7, DeliveryOrderID: 55, Number: "INV-55", Currency: "IDR", Subtotal: 1000, TaxAmount: 100, Total: 1100, Lines: []CreateARInvoiceLineInput{{DeliveryOrderLineID: 77, ProductID: 9, Description: "Returned item", Quantity: 10, UnitPrice: 100, TaxPct: 10}}})
+	invoice, err := service.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 7, DeliveryOrderID: 55, Number: "INV-55", Currency: "IDR", Subtotal: 1000, TaxAmount: 100, Total: 1100, Lines: []CreateARInvoiceLineInput{{DeliveryOrderLineID: 77, ProductID: 9, Description: "Returned item", Quantity: 10, UnitPrice: 100, TaxPct: 10}}})
 	require.NoError(t, err)
 	repo.invoiceLines[invoice.ID][0].DeliveryOrderLineID = 77
 	require.NoError(t, repo.PostARInvoice(ctx, invoice.ID, 3))

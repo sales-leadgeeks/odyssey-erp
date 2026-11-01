@@ -366,6 +366,12 @@ func main() {
 		slog.Default().Error("load config", slog.Any("error", err))
 		os.Exit(1)
 	}
+	// Worker-originated writes (AR online payments) record this user; refuse
+	// to start without it instead of parking every such event.
+	if cfg.WorkerSystemUserID <= 0 {
+		slog.Default().Error("worker system user", slog.Any("error", app.ErrSystemUserNotConfigured))
+		os.Exit(1)
+	}
 
 	logger := app.NewLogger(cfg)
 	profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile)
@@ -382,6 +388,11 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
+	if err := app.NewSystemUserChecker(pool).Check(ctx, cfg.WorkerSystemUserID); err != nil {
+		logger.Error("worker system user", slog.Int64("worker_system_user_id", cfg.WorkerSystemUserID), slog.Any("error", err))
+		pool.Close()
+		os.Exit(1)
+	}
 	if maxConns := pool.Config().MaxConns; workerPoolUndersized(maxConns, jobs.WorkerConcurrency) {
 		logger.Warn("worker database pool is smaller than 3 x task concurrency; set PG_MAX_CONNS",
 			slog.Int("max_conns", int(maxConns)),
@@ -606,7 +617,7 @@ func main() {
 
 	arRepo := ar.NewRepository(pool)
 	arService := ar.NewService(arRepo)
-	ar.RegisterOutboxHandlers(outboxDispatcher, arService, logger)
+	ar.RegisterOutboxHandlers(outboxDispatcher, arService, cfg.WorkerSystemUserID, logger)
 
 	// Marketplace order import is parked: created events stay in the outbox.
 	wireMarketplace(outboxDispatcher, logger)

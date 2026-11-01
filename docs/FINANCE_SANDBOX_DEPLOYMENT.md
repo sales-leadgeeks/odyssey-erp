@@ -100,6 +100,13 @@ CONNECTORS_DEVELOPMENT_MODE=false
 GOTENBERG_URL=http://127.0.0.1:3000
 ```
 
+The worker also requires `WORKER_SYSTEM_USER_ID=<users.id>` naming an
+existing, active system user, and exits at start without it. Before the first
+deploy of a release that contains this check, create the user in the sandbox
+database and add the variable to this file, or the workflow's worker
+`is-active` check fails. See
+[Worker System User](DEPLOYMENT.md#worker-system-user).
+
 The application and worker wire the Midtrans Iris adapter in sandbox-only mode
 when `APP_ENV=finance-sandbox`. Credentials marked `is_prod=true`, known
 production Midtrans hosts, and unapproved custom hosts are rejected before any

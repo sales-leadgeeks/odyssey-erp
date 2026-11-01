@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,9 @@ type memoryEventStore struct {
 	claimErr  error
 	published []int64
 	failed    map[int64]string
+	// permanent records the events marked permanently failed (attempts set
+	// to the claim ceiling).
+	permanent map[int64]string
 	// claimed records the ids returned by ClaimPending, and heldArgs the
 	// held argument of each call, so tests can assert the contract.
 	claimed  []int64
@@ -52,6 +56,14 @@ func (s *memoryEventStore) MarkFailed(_ context.Context, id int64, errStr string
 		s.failed = make(map[int64]string)
 	}
 	s.failed[id] = errStr
+	return nil
+}
+
+func (s *memoryEventStore) MarkPermanentlyFailed(_ context.Context, id int64, errStr string) error {
+	if s.permanent == nil {
+		s.permanent = make(map[int64]string)
+	}
+	s.permanent[id] = errStr
 	return nil
 }
 
@@ -137,5 +149,39 @@ func TestDispatcherPassesNonNilHeldSliceWithoutHolds(t *testing.T) {
 	}
 	if len(store.published) != 1 || store.published[0] != 1 {
 		t.Fatalf("published=%v", store.published)
+	}
+}
+
+// TestDispatcherMarksPermanentFailuresWithoutRetry: a handler error wrapping
+// ErrPermanent is recorded through MarkPermanentlyFailed (attempts set to the
+// claim ceiling, so the event is never claimed again), while a plain error
+// is recorded through MarkFailed and stays retryable.
+func TestDispatcherMarksPermanentFailuresWithoutRetry(t *testing.T) {
+	store := &memoryEventStore{events: []Event{{ID: 1, EventType: "permanent"}, {ID: 2, EventType: "transient"}}}
+	dispatcher := &Dispatcher{store: store, handlers: make(map[string][]Handler)}
+	dispatcher.Register("permanent", func(context.Context, Event) error {
+		return fmt.Errorf("invoice 9 belongs to another company: %w", ErrPermanent)
+	})
+	dispatcher.Register("transient", func(context.Context, Event) error {
+		return errors.New("connection reset")
+	})
+
+	if err := dispatcher.ProcessPending(context.Background(), 10); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.permanent[1]; !strings.Contains(got, "another company") {
+		t.Fatalf("permanent marks=%v, want event 1 marked permanently failed with its error", store.permanent)
+	}
+	if _, ok := store.failed[1]; ok {
+		t.Fatalf("event 1 was marked retryable: failed=%v", store.failed)
+	}
+	if _, ok := store.permanent[2]; ok {
+		t.Fatalf("event 2 (transient) was marked permanent: %v", store.permanent)
+	}
+	if store.failed[2] != "connection reset" {
+		t.Fatalf("failed=%v, want event 2 marked retryable", store.failed)
+	}
+	if len(store.published) != 0 {
+		t.Fatalf("published=%v, want none", store.published)
 	}
 }

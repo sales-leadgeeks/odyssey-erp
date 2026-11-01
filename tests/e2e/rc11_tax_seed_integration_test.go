@@ -120,12 +120,12 @@ func TestRC11StagingSeedLetsARAndAPCaptureTax(t *testing.T) {
 	arService.SetAccountingService(rc11LedgerHooks(p))
 	arService.SetAuditLogger(shared.NewAuditLogger(p))
 	arService.SetTaxService(taxService)
-	arInvoice, err := arService.CreateARInvoice(ctx, ar.CreateARInvoiceInput{
+	arInvoice, err := arService.CreateARInvoice(ctx, companyID, ar.CreateARInvoiceInput{
 		CustomerID: customerID, Number: "RC11-TAX-AR-1", Currency: "IDR", Total: 100000,
 		DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: adminID,
 	})
 	require.NoError(t, err)
-	err = arService.PostARInvoice(ctx, ar.PostARInvoiceInput{InvoiceID: arInvoice.ID, PostedBy: adminID})
+	err = arService.PostARInvoice(ctx, companyID, ar.PostARInvoiceInput{InvoiceID: arInvoice.ID, PostedBy: adminID})
 	require.NoError(t, err, "AR posting must complete, including the tax capture")
 	require.NotErrorIs(t, err, tax.ErrConfiguration)
 	var arDocs int

@@ -235,12 +235,12 @@ func (f o2cFixture) deliverDeliveryOrder(t *testing.T, c o2cCompany, doID int64)
 func (f o2cFixture) createARInvoice(t *testing.T, c o2cCompany, customerID int64, total float64) int64 {
 	t.Helper()
 	ctx := context.Background()
-	inv, err := f.ar.CreateARInvoice(ctx, ar.CreateARInvoiceInput{
+	inv, err := f.ar.CreateARInvoice(ctx, c.ID, ar.CreateARInvoiceInput{
 		CustomerID: customerID, Currency: "IDR", Total: total,
 		DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: c.UserID,
 	})
 	require.NoError(t, err)
-	require.NoError(t, f.ar.PostARInvoice(ctx, ar.PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: c.UserID}))
+	require.NoError(t, f.ar.PostARInvoice(ctx, c.ID, ar.PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: c.UserID}))
 	return inv.ID
 }
 

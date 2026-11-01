@@ -60,7 +60,7 @@ func (a *InvoicingAdapter) GetReturnForCreditNote(ctx context.Context, id int64)
 
 func (a *InvoicingAdapter) GetDeliveryOrderForInvoicing(ctx context.Context, id int64) (*ar.DeliveryOrderInfo, error) {
 	const headerSQL = `
-		SELECT d.id, d.doc_number, d.customer_id, c.name, d.sales_order_id,
+		SELECT d.id, d.company_id, d.doc_number, d.customer_id, c.name, d.sales_order_id,
 		       d.warehouse_id, d.status, so.currency
 		FROM delivery_orders d
 		INNER JOIN customers c ON c.id = d.customer_id
@@ -72,6 +72,7 @@ func (a *InvoicingAdapter) GetDeliveryOrderForInvoicing(ctx context.Context, id 
 	info := ar.DeliveryOrderInfo{}
 	if err := a.pool.QueryRow(ctx, headerSQL, id).Scan(
 		&info.ID,
+		&info.CompanyID,
 		&info.DocNumber,
 		&info.CustomerID,
 		&info.CustomerName,

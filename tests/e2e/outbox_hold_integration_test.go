@@ -118,4 +118,24 @@ func TestOutboxHoldClaimsWithoutHolds(t *testing.T) {
 	published, attempts, _ = state(heldID)
 	require.True(t, published)
 	require.Equal(t, 1, attempts)
+
+	// A handler error wrapping outbox.ErrPermanent parks the event: its error
+	// is recorded, publish_attempts jumps to the claim ceiling (10) and the
+	// next pass does not claim it again.
+	permanentType := "test.outbox_hold.permanent." + suffix
+	permanentID := insert(permanentType)
+	calls := 0
+	d3 := outbox.NewDispatcher(p, repo, nil)
+	d3.Register(permanentType, func(context.Context, outbox.Event) error {
+		calls++
+		return fmt.Errorf("invoice of another company: %w", outbox.ErrPermanent)
+	})
+	require.NoError(t, d3.ProcessPending(ctx, 100))
+	require.NoError(t, d3.ProcessPending(ctx, 100))
+	require.Equal(t, 1, calls, "a permanently failed event must not be claimed again")
+	published, attempts, lastErr = state(permanentID)
+	require.False(t, published)
+	require.Equal(t, 10, attempts)
+	require.NotNil(t, lastErr)
+	require.Contains(t, *lastErr, "invoice of another company")
 }

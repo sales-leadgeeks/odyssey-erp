@@ -28,6 +28,64 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 // ErrNotFound indicates resource not found.
 var ErrNotFound = errors.New("ar: not found")
 
+// --- Company scoping ---
+
+// ar_invoices and ar_payments carry no company_id: an invoice belongs to the
+// company of its customer, and a payment to the company of its own invoice
+// link (ar_payments.ar_invoice_id is NOT NULL and always set to the first
+// allocated invoice).
+
+// InvoiceCompanyID returns customers.company_id of the invoice's customer,
+// or ErrInvoiceNotFound when the invoice does not exist.
+func (r *Repository) InvoiceCompanyID(ctx context.Context, invoiceID int64) (int64, error) {
+	var companyID int64
+	err := r.pool.QueryRow(ctx, `
+		SELECT c.company_id
+		FROM ar_invoices i
+		JOIN customers c ON c.id = i.customer_id
+		WHERE i.id = $1`, invoiceID).Scan(&companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrInvoiceNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("ar: load invoice %d company: %w", invoiceID, err)
+	}
+	return companyID, nil
+}
+
+// CustomerCompanyID returns customers.company_id, or ErrCustomerNotFound.
+func (r *Repository) CustomerCompanyID(ctx context.Context, customerID int64) (int64, error) {
+	var companyID int64
+	err := r.pool.QueryRow(ctx, `SELECT company_id FROM customers WHERE id = $1`, customerID).Scan(&companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrCustomerNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("ar: load customer %d company: %w", customerID, err)
+	}
+	return companyID, nil
+}
+
+// PaymentCompanyID returns the company of a payment through its own invoice
+// link (ar_payments.ar_invoice_id -> ar_invoices.customer_id ->
+// customers.company_id), or ErrNotFound when the payment does not exist.
+func (r *Repository) PaymentCompanyID(ctx context.Context, paymentID int64) (int64, error) {
+	var companyID int64
+	err := r.pool.QueryRow(ctx, `
+		SELECT c.company_id
+		FROM ar_payments p
+		JOIN ar_invoices i ON i.id = p.ar_invoice_id
+		JOIN customers c ON c.id = i.customer_id
+		WHERE p.id = $1`, paymentID).Scan(&companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("ar: load payment %d company: %w", paymentID, err)
+	}
+	return companyID, nil
+}
+
 // --- Invoice Operations ---
 
 // CreateARInvoice creates a new AR invoice.
@@ -331,7 +389,9 @@ func (r *Repository) GetARInvoiceWithDetails(ctx context.Context, id int64) (*AR
 	}, nil
 }
 
-// ListARInvoices returns invoices with optional filtering.
+// ListARInvoices returns the invoices of req.CompanyID (through the
+// customer's company) with optional filtering. A zero CompanyID matches
+// nothing.
 func (r *Repository) ListARInvoices(ctx context.Context, req ListARInvoicesRequest) ([]ARInvoice, error) {
 	// Columns are qualified because the customer join makes bare created_at
 	// and id ambiguous.
@@ -342,11 +402,11 @@ func (r *Repository) ListARInvoices(ctx context.Context, req ListARInvoicesReque
 			i.created_by, i.created_at, i.updated_at,
 			COALESCE(c.name, '')
 		FROM ar_invoices i
-		LEFT JOIN customers c ON c.id = i.customer_id
-		WHERE 1=1`
+		JOIN customers c ON c.id = i.customer_id
+		WHERE c.company_id = $1`
 
-	args := []any{}
-	argNum := 1
+	args := []any{req.CompanyID}
+	argNum := 2
 
 	if req.Status != "" {
 		query += fmt.Sprintf(" AND i.status = $%d", argNum)
@@ -616,8 +676,9 @@ func (r *Repository) CreatePaymentAllocation(ctx context.Context, paymentID, inv
 	return err
 }
 
-// ListARPayments returns all payments.
-func (r *Repository) ListARPayments(ctx context.Context) ([]ARPayment, error) {
+// ListARPayments returns the payments of a company, scoped through each
+// payment's own invoice link.
+func (r *Repository) ListARPayments(ctx context.Context, companyID int64) ([]ARPayment, error) {
 	// Columns are qualified because the joins make bare id, number and
 	// created_at ambiguous.
 	query := `
@@ -625,11 +686,12 @@ func (r *Repository) ListARPayments(ctx context.Context) ([]ARPayment, error) {
 			p.created_by, p.created_at, p.updated_at,
 			COALESCE(i.number, ''), COALESCE(c.name, '')
 		FROM ar_payments p
-		LEFT JOIN ar_invoices i ON i.id = p.ar_invoice_id
-		LEFT JOIN customers c ON c.id = i.customer_id
+		JOIN ar_invoices i ON i.id = p.ar_invoice_id
+		JOIN customers c ON c.id = i.customer_id
+		WHERE c.company_id = $1
 		ORDER BY p.paid_at DESC`
 
-	rows, err := r.pool.Query(ctx, query)
+	rows, err := r.pool.Query(ctx, query, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -706,11 +768,12 @@ func (r *Repository) GeneratePaymentNumber(ctx context.Context) (string, error) 
 
 // --- Aging Operations ---
 
-// ListAROutstanding returns posted invoices.
-func (r *Repository) ListAROutstanding(ctx context.Context) ([]ARInvoice, error) {
+// ListAROutstanding returns the posted invoices of a company.
+func (r *Repository) ListAROutstanding(ctx context.Context, companyID int64) ([]ARInvoice, error) {
 	return r.ListARInvoices(ctx, ListARInvoicesRequest{
-		Status: ARStatusPosted,
-		Limit:  1000,
+		CompanyID: companyID,
+		Status:    ARStatusPosted,
+		Limit:     1000,
 	})
 }
 

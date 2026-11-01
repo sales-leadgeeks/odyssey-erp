@@ -3,6 +3,7 @@ package ar
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -13,16 +14,26 @@ import (
 )
 
 // RegisterOutboxHandlers connects AR logic to shared outbox events.
-func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, service *Service, logger *slog.Logger) {
+// systemUserID is the worker system user (WORKER_SYSTEM_USER_ID) recorded as
+// the creator of payments the worker registers.
+func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, service *Service, systemUserID int64, logger *slog.Logger) {
 	handler := func(ctx context.Context, event outbox.Event) error {
-		return processPaymentCaptured(ctx, service, logger, event)
+		return processPaymentCaptured(ctx, service, systemUserID, logger, event)
 	}
 
 	dispatcher.Register("payment.captured", handler)
 	dispatcher.Register("payment.settled", handler)
 }
 
-func processPaymentCaptured(ctx context.Context, service *Service, logger *slog.Logger, event outbox.Event) error {
+// processPaymentCaptured registers the payment an online payment event
+// reports. It never acknowledges a failure: an event that can never succeed
+// (invoice unknown or of another company than the event, no system user) is
+// returned wrapped with outbox.ErrPermanent so the dispatcher parks it with
+// its error; any other failure is returned as it is and retried.
+func processPaymentCaptured(ctx context.Context, service *Service, systemUserID int64, logger *slog.Logger, event outbox.Event) error {
+	if systemUserID <= 0 {
+		return fmt.Errorf("ar: worker system user is not configured (WORKER_SYSTEM_USER_ID): %w", outbox.ErrPermanent)
+	}
 	logger.Info("processing payment confirmation event",
 		slog.String("event_type", event.EventType),
 		slog.String("correlation_id", event.CorrelationID.String()),
@@ -57,9 +68,12 @@ func processPaymentCaptured(ctx context.Context, service *Service, logger *slog.
 		return fmt.Errorf("failed to parse invoice ID from order_id: %w", err)
 	}
 
-	invoice, err := service.GetARInvoiceWithDetails(ctx, invoiceID)
-	if err != nil || invoice == nil {
-		return fmt.Errorf("invoice not found: %d", invoiceID)
+	invoice, err := service.GetARInvoiceWithDetails(ctx, event.CompanyID, invoiceID)
+	if errors.Is(err, ErrInvoiceNotFound) || (err == nil && invoice == nil) {
+		return fmt.Errorf("ar: invoice %d not found for company %d: %w", invoiceID, event.CompanyID, outbox.ErrPermanent)
+	}
+	if err != nil {
+		return fmt.Errorf("ar: load invoice %d: %w", invoiceID, err)
 	}
 
 	if invoice.Balance <= 0 {
@@ -77,7 +91,7 @@ func processPaymentCaptured(ctx context.Context, service *Service, logger *slog.
 		PaidAt:    time.Now(),
 		Method:    "online",
 		Note:      fmt.Sprintf("Payment via Provider Ref: %s", orderID),
-		CreatedBy: 1, // System user
+		CreatedBy: systemUserID,
 		Allocations: []PaymentAllocationInput{
 			{
 				ARInvoiceID: invoiceID,
@@ -86,7 +100,10 @@ func processPaymentCaptured(ctx context.Context, service *Service, logger *slog.
 		},
 	}
 
-	payment, err := service.RegisterARPayment(ctx, input)
+	payment, err := service.RegisterARPayment(ctx, event.CompanyID, input)
+	if errors.Is(err, ErrInvoiceNotFound) {
+		return fmt.Errorf("ar: register payment for invoice %d of company %d: %v: %w", invoiceID, event.CompanyID, err, outbox.ErrPermanent)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to register AR payment: %w", err)
 	}

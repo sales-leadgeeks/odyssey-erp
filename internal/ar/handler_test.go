@@ -33,6 +33,7 @@ func arRequest(t *testing.T, method, path string) *http.Request {
 		t.Fatal(err)
 	}
 	session.SetUser("7")
+	session.Set("company_id", "1")
 	return req.WithContext(shared.ContextWithSession(req.Context(), session))
 }
 
@@ -127,6 +128,7 @@ func TestPostInvoiceDispatchesNotification(t *testing.T) {
 		t.Fatalf("load session: %v", err)
 	}
 	sess.SetUser("7")
+	sess.Set("company_id", "1")
 	req = req.WithContext(shared.ContextWithSession(req.Context(), sess))
 	route := chi.NewRouteContext()
 	route.URLParams.Add("id", "1")
