@@ -8,6 +8,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 )
 
 type storeFake struct {
@@ -114,10 +115,17 @@ type customerFake struct {
 	items   map[int64]*customers.Customer
 	byCode  map[string]*customers.Customer
 	creates int
+	last    customers.CreateCustomerRequest
 }
 
+// Create validates like customers.Service.Create so a request the real service
+// would refuse fails here too.
 func (f *customerFake) Create(_ context.Context, in customers.CreateCustomerRequest, _ int64) (*customers.Customer, error) {
+	if err := salesshared.Struct(in); err != nil {
+		return nil, err
+	}
 	f.creates++
+	f.last = in
 	x := &customers.Customer{ID: 99, CompanyID: in.CompanyID, Code: in.Code, Name: in.Name}
 	f.items[x.ID] = x
 	f.byCode[in.Code] = x
@@ -212,6 +220,41 @@ func TestWonConversionIsIdempotentAndLinksQuotation(t *testing.T) {
 		t.Fatalf("first=%+v second=%+v customer creates=%d quote creates=%d", first, second, customersFake.creates, quotes.creates)
 	}
 }
+
+func TestConversionOmitsUnusableLeadEmail(t *testing.T) {
+	tests := []struct {
+		name      string
+		email     string
+		wantEmail *string
+	}{
+		{"valid", "ayu@example.com", ptr("ayu@example.com")},
+		{"malformed", "ayu-at-example", nil},
+		{"missing domain", "ayu@", nil},
+		{"blank", "", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newStoreFake()
+			leadID := int64(4)
+			f.leads[leadID] = Lead{ID: leadID, CompanyID: 1, OwnerID: 2, Name: "Ayu", Email: tt.email}
+			f.opportunities[8] = Opportunity{ID: 8, CompanyID: 1, OwnerID: 2, LeadID: &leadID, Status: "WON"}
+			customersFake := &customerFake{items: map[int64]*customers.Customer{}, byCode: map[string]*customers.Customer{}}
+
+			got, err := NewService(f, customersFake, nil, nil).Convert(context.Background(), Scope{CompanyID: 1, UserID: 2}, ConvertInput{OpportunityID: 8})
+			if err != nil || got.CustomerID != 99 || customersFake.creates != 1 {
+				t.Fatalf("conversion=%+v err=%v creates=%d", got, err, customersFake.creates)
+			}
+			if (customersFake.last.Email == nil) != (tt.wantEmail == nil) || (tt.wantEmail != nil && *customersFake.last.Email != *tt.wantEmail) {
+				t.Fatalf("customer email=%v want %v", customersFake.last.Email, tt.wantEmail)
+			}
+			if f.leads[leadID].Email != tt.email {
+				t.Fatalf("lead email changed to %q", f.leads[leadID].Email)
+			}
+		})
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
 
 func TestWonCustomerOnlyConversionDoesNotRequireQuotationGateway(t *testing.T) {
 	f := newStoreFake()
