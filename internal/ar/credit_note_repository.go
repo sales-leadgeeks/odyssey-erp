@@ -93,6 +93,24 @@ func (r *Repository) CreateARCreditNote(ctx context.Context, input CreateARCredi
 	return creditNote, nil
 }
 
+// CreditNoteCompanyID returns customers.company_id of the credit note's
+// customer, or ErrCreditNoteNotFound.
+func (r *Repository) CreditNoteCompanyID(ctx context.Context, id int64) (int64, error) {
+	var companyID int64
+	err := r.pool.QueryRow(ctx, `
+		SELECT c.company_id
+		FROM ar_credit_notes cn
+		JOIN customers c ON c.id = cn.customer_id
+		WHERE cn.id = $1`, id).Scan(&companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrCreditNoteNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("ar: load credit note %d company: %w", id, err)
+	}
+	return companyID, nil
+}
+
 func (r *Repository) GetARCreditNote(ctx context.Context, id int64) (*ARCreditNote, error) {
 	const query = `
 		SELECT cn.id, cn.number, cn.customer_id, cn.ar_invoice_id, cn.return_delivery_order_id,
@@ -180,8 +198,8 @@ func (r *Repository) ListARCreditNotes(ctx context.Context, req ListARCreditNote
 		       cn.created_by, cn.created_at, cn.updated_at, c.name, i.number
 		FROM ar_credit_notes cn
 		JOIN customers c ON c.id = cn.customer_id
-		JOIN ar_invoices i ON i.id = cn.ar_invoice_id WHERE 1=1`
-	var args []any
+		JOIN ar_invoices i ON i.id = cn.ar_invoice_id WHERE c.company_id = $1`
+	args := []any{req.CompanyID}
 	if req.Status != "" {
 		args = append(args, string(req.Status))
 		query += fmt.Sprintf(" AND cn.status = $%d", len(args))

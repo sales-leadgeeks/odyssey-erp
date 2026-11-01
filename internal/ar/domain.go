@@ -354,6 +354,7 @@ type VoidARCreditNoteInput struct {
 
 // ListARCreditNotesRequest for filtering credit notes.
 type ListARCreditNotesRequest struct {
+	CompanyID  int64
 	Status     ARCreditNoteStatus
 	CustomerID int64
 	InvoiceID  int64

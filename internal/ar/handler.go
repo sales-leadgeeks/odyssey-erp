@@ -529,21 +529,6 @@ func unauthorized(w http.ResponseWriter) {
 	shared.WriteHTTPError(w, http.StatusUnauthorized, "")
 }
 
-// getUserID reads the session user; the credit-note handlers still use it
-// until their company scoping lands.
-func getUserID(sess *shared.Session) int64 {
-	if sess == nil {
-		return 0
-	}
-	// User() returns string, parse to int64
-	userStr := sess.User()
-	if userStr == "" {
-		return 0
-	}
-	id, _ := strconv.ParseInt(userStr, 10, 64)
-	return id
-}
-
 // initiateOnlinePayment handles form submission to initiate a gateway charge.
 func (h *Handler) initiateOnlinePayment(w http.ResponseWriter, r *http.Request) {
 	ident, ok := identity(r)

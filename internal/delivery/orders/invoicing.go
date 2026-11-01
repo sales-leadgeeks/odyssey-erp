@@ -22,10 +22,10 @@ func NewInvoicingAdapter(pool *pgxpool.Pool) *InvoicingAdapter {
 
 func (a *InvoicingAdapter) GetReturnForCreditNote(ctx context.Context, id int64) (*ar.ReturnDeliveryInfo, error) {
 	const headerSQL = `
-		SELECT id, original_delivery_order_id, customer_id, status
+		SELECT id, company_id, original_delivery_order_id, customer_id, status
 		FROM return_delivery_orders WHERE id = $1`
 	info := ar.ReturnDeliveryInfo{}
-	if err := a.pool.QueryRow(ctx, headerSQL, id).Scan(&info.ID, &info.OriginalDeliveryOrderID, &info.CustomerID, &info.Status); err != nil {
+	if err := a.pool.QueryRow(ctx, headerSQL, id).Scan(&info.ID, &info.CompanyID, &info.OriginalDeliveryOrderID, &info.CustomerID, &info.Status); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, errors.New("return delivery order not found")
 		}
