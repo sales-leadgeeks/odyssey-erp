@@ -104,6 +104,50 @@ remain immutable. See the [release notes](releases/v0.10.0-rc.4.md).
   pre-deploy check in the [staging deployment guide](STAGING_DEPLOYMENT.md).
   Returns still do not reduce `quantity_delivered`, so returned goods are not
   re-deliverable from the same line (unchanged).
+- Sales confirm, cancel, reject and convert now require their own permissions:
+  `sales.order.confirm`, `sales.order.cancel`, `sales.quotation.reject` and
+  `sales.quotation.convert` (convert also needs `sales.order.create`). Migration
+  `000137` grants each to the roles that held the old guard, so the Sales Staff
+  role gains confirm, cancel and convert. See the [RBAC reference](reference/rbac.md).
+- Customers can be deactivated and reactivated (`sales.customer.delete`);
+  customer code suggestions are now the highest existing `CUST-<digits>` code plus one,
+  and a duplicate code reports a clear error.
+- Stricter sales and delivery form validation: malformed numbers, dates, ids and
+  short or mismatched line arrays answer 400 naming the field and line instead of
+  silently storing zero values or panicking.
+- Sales-order and quotation line and header amounts are rounded half-up to two
+  decimals per line.
+- Updating a quotation or sales order with an empty posted line list is an
+  error instead of deleting the lines and keeping the old totals. CRM zero-line
+  quotations cannot be submitted until lines are added.
+- Sales-order Cancel is refused when the order has non-cancelled delivery orders
+  or delivered quantity.
+- Sessions without an active company get 401 on sales and AR routes (the
+  company-1 fallback is gone), and sales and AR routes (invoices, payments,
+  aging, customer statement, credit notes) are scoped to the session company.
+  Products with no company remain usable on quotations and orders.
+- Credit notes are refused once payments are counted against the invoice
+  balance, and payment allocations are validated under an invoice row lock.
+- At most one live (non-VOID) AR invoice per delivery order, and a credit note
+  can be created again for a return after the earlier one was voided
+  (migrations `000135` and `000136`). Both abort on existing live duplicates;
+  run the finders in [Order-to-Cash Audit Data Checks](operations/o2c-audit-data-checks.md)
+  before migrating.
+- Marketplace order import is parked: `ecommerce.order.created` events are held
+  in the outbox and nothing is imported. See the
+  [replay runbook](operations/marketplace-import-parked.md).
+- Emailing a sales order now sends it to the customer with a PDF attachment
+  through the worker, and is refused when the customer has no email address.
+- `/delivery` answers 503 (instead of 404) when the inventory service is missing.
+- Delivery confirm and cancel, return confirm and cancel, their stock movements
+  and their GL postings now commit in one transaction, and multi-line delivery
+  orders no longer fail on confirm. Inventory movement codes are now per line
+  (`DO-<doc>-C-<lineID>`, `DO-<doc>-X-<lineID>`, `RDO-<number>-C-<lineID>`,
+  `RDO-<number>-X-<lineID>`); reports matching the old per-document code must use
+  a prefix match. Returns with lines can be read again (`getReturnLines` selected
+  a nonexistent column).
+- The worker requires `WORKER_SYSTEM_USER_ID` at startup (an active `users.id`);
+  see [Worker System User](DEPLOYMENT.md#worker-system-user).
 
 ## v0.10.0-rc.3 — 2026-08-10
 

@@ -72,3 +72,24 @@ ORDER BY so.created_at;
 An empty result means the live import created no such order. The query is a
 heuristic: a hand-entered order matching every condition is listed too, so
 confirm each row against the Shopify order before deciding on any correction.
+
+## Duplicate live invoices and credit notes (before 000135 / 000136)
+
+Migrations `000135` (one non-VOID AR invoice per delivery order) and `000136`
+(one non-VOID credit note per return) abort, and golang-migrate marks the
+version dirty, when live duplicates exist. Run both queries before applying
+them; each should return no rows. The remediation steps are in the headers of
+`migrations/000135_ar_invoice_delivery_unique.up.sql` and
+`migrations/000136_ar_credit_note_return_unique_nonvoid.up.sql`.
+
+```sql
+SELECT delivery_order_id, COUNT(*), array_agg(id ORDER BY id)
+FROM ar_invoices
+WHERE delivery_order_id IS NOT NULL AND status <> 'VOID'
+GROUP BY delivery_order_id HAVING COUNT(*) > 1;
+
+SELECT return_delivery_order_id, COUNT(*), array_agg(id ORDER BY id)
+FROM ar_credit_notes
+WHERE return_delivery_order_id IS NOT NULL AND status <> 'VOID'
+GROUP BY return_delivery_order_id HAVING COUNT(*) > 1;
+```

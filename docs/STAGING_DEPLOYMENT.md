@@ -282,6 +282,12 @@ Before deploying the candidate, record in the preflight:
   ORDER BY sol.sales_order_id, sol.id;
   ```
 
+- Duplicate live AR invoices or credit notes (migrations `000135` and `000136`,
+  main/v0.11 line only). Both abort on live duplicates and leave the migration
+  version dirty. Run the two read-only finders in
+  [Order-to-Cash Audit Data Checks](operations/o2c-audit-data-checks.md#duplicate-live-invoices-and-credit-notes-before-000135--000136)
+  before migrating (expected: no rows); remediation is in the migration headers.
+
 Payslip email delivery is at-least-once: `delivered_at` is committed only after
 the SMTP server accepts the message, so a crash or lost database connection
 between that acceptance and the commit re-sends the payslip on retry (recorded
