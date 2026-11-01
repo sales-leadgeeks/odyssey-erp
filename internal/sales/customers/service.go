@@ -135,6 +135,23 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateCus
 	return ForCompany(ctx, s.repo, companyID, id)
 }
 
+// Deactivate marks a customer of the company inactive; a customer of another
+// company (or a companyID <= 0) answers ErrNotFound. It goes through the
+// company-scoped Update.
+func (s *Service) Deactivate(ctx context.Context, companyID, id int64) (*Customer, error) {
+	return s.setActive(ctx, companyID, id, false)
+}
+
+// Reactivate marks a customer of the company active again; scoped as
+// Deactivate.
+func (s *Service) Reactivate(ctx context.Context, companyID, id int64) (*Customer, error) {
+	return s.setActive(ctx, companyID, id, true)
+}
+
+func (s *Service) setActive(ctx context.Context, companyID, id int64, active bool) (*Customer, error) {
+	return s.Update(ctx, companyID, id, UpdateCustomerRequest{IsActive: &active})
+}
+
 // Get returns a customer of the company; a customer of another company (or a
 // companyID <= 0) answers ErrNotFound.
 func (s *Service) Get(ctx context.Context, companyID, id int64) (*Customer, error) {

@@ -59,6 +59,8 @@ func customerRouter(t *testing.T, repo *memoryRepo) http.Handler {
 	r.Post("/customers", h.Create)
 	r.Get("/customers/{id}/edit", h.ShowEditForm)
 	r.Post("/customers/{id}/edit", h.Update)
+	r.Post("/customers/{id}/deactivate", h.Deactivate)
+	r.Post("/customers/{id}/reactivate", h.Reactivate)
 	return r
 }
 
@@ -74,6 +76,8 @@ func TestCustomerHandlersRequireSessionIdentity(t *testing.T) {
 		{http.MethodPost, "/customers"},
 		{http.MethodGet, "/customers/1/edit"},
 		{http.MethodPost, "/customers/1/edit"},
+		{http.MethodPost, "/customers/1/deactivate"},
+		{http.MethodPost, "/customers/1/reactivate"},
 	}
 	identities := map[string][2]string{"no session values": {"", ""}, "no company": {"7", ""}, "no user": {"", "1"}, "company 0": {"7", "0"}}
 	for _, rt := range routes {

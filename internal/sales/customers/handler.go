@@ -1,6 +1,7 @@
 package customers
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -328,6 +329,48 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.redirectWithFlash(w, r, "/sales/customers/"+strconv.FormatInt(customer.ID, 10), "success", "Customer updated successfully")
+}
+
+// Deactivate marks the customer inactive (POST /customers/{id}/deactivate,
+// guarded by sales.customer.delete).
+func (h *Handler) Deactivate(w http.ResponseWriter, r *http.Request) {
+	h.setActive(w, r, false)
+}
+
+// Reactivate marks the customer active again (POST
+// /customers/{id}/reactivate, guarded by sales.customer.delete).
+func (h *Handler) Reactivate(w http.ResponseWriter, r *http.Request) {
+	h.setActive(w, r, true)
+}
+
+func (h *Handler) setActive(w http.ResponseWriter, r *http.Request, active bool) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
+	id, err := salesshared.ParseHeaderID("id", chi.URLParam(r, "id"))
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Invalid customer ID")
+		return
+	}
+
+	action, done := h.service.Deactivate, "Customer deactivated"
+	if active {
+		action, done = h.service.Reactivate, "Customer reactivated"
+	}
+	detail := "/sales/customers/" + strconv.FormatInt(id, 10)
+	if _, err := action(r.Context(), ident.CompanyID, id); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			shared.WriteHTTPError(w, http.StatusNotFound, "Customer not found")
+			return
+		}
+		h.logger.Error("set customer active failed", "error", err, "id", id, "active", active)
+		h.redirectWithFlash(w, r, detail, "error", salesshared.UserMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, detail, "success", done)
 }
 
 // Helpers

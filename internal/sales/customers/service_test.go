@@ -49,6 +49,9 @@ func (m *memoryRepo) Update(ctx context.Context, companyID, id int64, updates ma
 	if v, ok := updates["email"].(string); ok {
 		c.Email = &v
 	}
+	if v, ok := updates["is_active"].(bool); ok {
+		c.IsActive = v
+	}
 	return nil
 }
 
