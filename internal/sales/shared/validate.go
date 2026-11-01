@@ -3,6 +3,7 @@ package shared
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -26,8 +27,27 @@ func newValidator() *validator.Validate {
 		}
 		return name
 	})
+	// finite rejects NaN and +/-Inf, which pass gt/gte/lte comparisons yet
+	// cannot be stored (toDecimal turns them into 0).
+	if err := v.RegisterValidation("finite", func(fl validator.FieldLevel) bool {
+		f := fl.Field()
+		return f.Kind() != reflect.Float32 && f.Kind() != reflect.Float64 || isFinite(f.Float())
+	}); err != nil {
+		panic(err)
+	}
 	return v
 }
+
+// Largest magnitudes the sales NUMERIC columns hold (migration 000011):
+// quantity is NUMERIC(14,4); money (unit_price, credit_limit) is NUMERIC(18,2),
+// capped at 15 digits so the float64 carries it exactly. The request DTO tags
+// repeat these literals.
+const (
+	MaxQuantity = 9999999999.9999
+	MaxAmount   = 999999999999999
+)
+
+func isFinite(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
 
 // Struct validates req against its `validate:` tags. A violation is returned
 // as a *shared.ValidationError (errors.Is shared.ErrValidation) whose message
@@ -95,6 +115,8 @@ func ruleMessage(fe validator.FieldError) string {
 		return "must be at most " + fe.Param()
 	case "email":
 		return "must be a valid email address"
+	case "finite":
+		return "must be a finite number"
 	default:
 		return "is invalid"
 	}
@@ -138,15 +160,24 @@ func ParseFormID(field string, line int, raw string) (int64, error) {
 }
 
 // ParseFormNumber parses a number posted in field on form line line
-// (1-based). With blankZero a blank value means 0.
+// (1-based). With blankZero a blank value means 0. NaN, infinities and
+// values beyond what the column holds (MaxQuantity for quantity, MaxAmount
+// otherwise) are rejected.
 func ParseFormNumber(field string, line int, raw string, blankZero bool) (float64, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" && blankZero {
 		return 0, nil
 	}
 	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
+	if err != nil || !isFinite(v) {
 		return 0, appshared.NewValidationError(fmt.Sprintf("line %d", line), field+" is not a number")
+	}
+	limit := float64(MaxAmount)
+	if field == "quantity" {
+		limit = MaxQuantity
+	}
+	if math.Abs(v) > limit {
+		return 0, appshared.NewValidationError(fmt.Sprintf("line %d", line), field+" is too large")
 	}
 	return v, nil
 }

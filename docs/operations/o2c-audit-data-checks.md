@@ -93,3 +93,9 @@ FROM ar_credit_notes
 WHERE return_delivery_order_id IS NOT NULL AND status <> 'VOID'
 GROUP BY return_delivery_order_id HAVING COUNT(*) > 1;
 ```
+
+Rolling back `000136` is effectively one-way once a credit note has been
+re-issued for a voided return: the down migration fails with a duplicate key
+on `return_delivery_order_id` because the voided and the live credit note
+coexist. Do not plan a rollback past `000136` after a re-issue; see the header
+of `migrations/000136_ar_credit_note_return_unique_nonvoid.down.sql`.

@@ -18,9 +18,9 @@ type CreateQuotationRequest struct {
 type CreateQuotationLineReq struct {
 	ProductID       int64   `json:"product_id" validate:"required,gt=0"`
 	Description     *string `json:"description,omitempty"`
-	Quantity        float64 `json:"quantity" validate:"required,gt=0"`
+	Quantity        float64 `json:"quantity" validate:"required,gt=0,finite,lte=9999999999.9999"`
 	UOM             string  `json:"uom" validate:"required,max=20"`
-	UnitPrice       float64 `json:"unit_price" validate:"gte=0"`
+	UnitPrice       float64 `json:"unit_price" validate:"gte=0,finite,lte=999999999999999"`
 	DiscountPercent float64 `json:"discount_percent" validate:"gte=0,lte=100"`
 	TaxPercent      float64 `json:"tax_percent" validate:"gte=0,lte=100"`
 	Notes           *string `json:"notes,omitempty"`

@@ -7,7 +7,7 @@ type CreateCustomerRequest struct {
 	Email            *string `json:"email,omitempty" validate:"omitempty,email"`
 	Phone            *string `json:"phone,omitempty" validate:"omitempty,max=50"`
 	TaxID            *string `json:"tax_id,omitempty" validate:"omitempty,max=50"`
-	CreditLimit      float64 `json:"credit_limit" validate:"gte=0"`
+	CreditLimit      float64 `json:"credit_limit" validate:"gte=0,finite,lte=999999999999999"`
 	PaymentTermsDays int     `json:"payment_terms_days" validate:"gte=0,lte=365"`
 	AddressLine1     *string `json:"address_line1,omitempty" validate:"omitempty,max=200"`
 	AddressLine2     *string `json:"address_line2,omitempty" validate:"omitempty,max=200"`
@@ -23,7 +23,7 @@ type UpdateCustomerRequest struct {
 	Email            *string  `json:"email,omitempty" validate:"omitempty,email"`
 	Phone            *string  `json:"phone,omitempty" validate:"omitempty,max=50"`
 	TaxID            *string  `json:"tax_id,omitempty"`
-	CreditLimit      *float64 `json:"credit_limit,omitempty" validate:"omitempty,gte=0"`
+	CreditLimit      *float64 `json:"credit_limit,omitempty" validate:"omitempty,gte=0,finite,lte=999999999999999"`
 	PaymentTermsDays *int     `json:"payment_terms_days,omitempty" validate:"omitempty,gte=0,lte=365"`
 	AddressLine1     *string  `json:"address_line1,omitempty"`
 	AddressLine2     *string  `json:"address_line2,omitempty"`

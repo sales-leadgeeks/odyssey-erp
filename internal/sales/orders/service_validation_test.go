@@ -3,6 +3,7 @@ package orders
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -29,6 +30,13 @@ func TestCreateSalesOrderValidatesFields(t *testing.T) {
 		"empty lines":       {func(r *CreateSalesOrderRequest) { r.Lines = []CreateSalesOrderLineReq{} }, "lines must have at least 1 item"},
 		"negative quantity": {func(r *CreateSalesOrderRequest) { r.Lines[0].Quantity = -1 }, "lines[0].quantity must be greater than 0"},
 		"negative price":    {func(r *CreateSalesOrderRequest) { r.Lines[0].UnitPrice = -1 }, "lines[0].unit_price must be at least 0"},
+		"infinite quantity": {func(r *CreateSalesOrderRequest) { r.Lines[0].Quantity = math.Inf(1) }, "lines[0].quantity must be a finite number"},
+		"nan quantity":      {func(r *CreateSalesOrderRequest) { r.Lines[0].Quantity = math.NaN() }, "lines[0].quantity must be greater than 0"},
+		"infinite price":    {func(r *CreateSalesOrderRequest) { r.Lines[0].UnitPrice = math.Inf(1) }, "lines[0].unit_price must be a finite number"},
+		"minus inf price":   {func(r *CreateSalesOrderRequest) { r.Lines[0].UnitPrice = math.Inf(-1) }, "lines[0].unit_price must be at least 0"},
+		"nan price":         {func(r *CreateSalesOrderRequest) { r.Lines[0].UnitPrice = math.NaN() }, "lines[0].unit_price must be at least 0"},
+		"huge quantity":     {func(r *CreateSalesOrderRequest) { r.Lines[0].Quantity = 1e10 }, "lines[0].quantity must be at most 9999999999.9999"},
+		"huge price":        {func(r *CreateSalesOrderRequest) { r.Lines[0].UnitPrice = 1e16 }, "lines[0].unit_price must be at most 999999999999999"},
 		"missing warehouse": {func(r *CreateSalesOrderRequest) { r.Lines[0].FulfillmentWarehouseID = 0 }, "lines[0].fulfillment_warehouse_id is required"},
 	}
 	for name, tc := range cases {

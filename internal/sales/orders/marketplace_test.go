@@ -201,6 +201,21 @@ func TestMarketplaceOrderCreated(t *testing.T) {
 			wantErr: ErrInvalidPayload,
 		},
 		{
+			name:    "infinite price",
+			mutate:  func(o *shopify.ShopifyOrder) { o.LineItems[1].Price = "Infinity" },
+			wantErr: ErrInvalidPayload,
+		},
+		{
+			name:    "NaN price",
+			mutate:  func(o *shopify.ShopifyOrder) { o.LineItems[1].Price = "NaN" },
+			wantErr: ErrInvalidPayload,
+		},
+		{
+			name:    "price beyond the column",
+			mutate:  func(o *shopify.ShopifyOrder) { o.LineItems[1].Price = "1000000000000000" },
+			wantErr: ErrInvalidPayload,
+		},
+		{
 			name:    "zero quantity",
 			mutate:  func(o *shopify.ShopifyOrder) { o.LineItems[0].Quantity = 0 },
 			wantErr: ErrInvalidPayload,

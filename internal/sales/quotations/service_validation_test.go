@@ -3,6 +3,7 @@ package quotations
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -40,6 +41,11 @@ func TestCreateQuotationValidatesFields(t *testing.T) {
 		"zero quantity":     {func(r *CreateQuotationRequest) { r.Lines[0].Quantity = 0 }, "lines[0].quantity"},
 		"negative quantity": {func(r *CreateQuotationRequest) { r.Lines[0].Quantity = -2 }, "lines[0].quantity must be greater than 0"},
 		"negative price":    {func(r *CreateQuotationRequest) { r.Lines[0].UnitPrice = -1 }, "lines[0].unit_price must be at least 0"},
+		"infinite quantity": {func(r *CreateQuotationRequest) { r.Lines[0].Quantity = math.Inf(1) }, "lines[0].quantity must be a finite number"},
+		"infinite price":    {func(r *CreateQuotationRequest) { r.Lines[0].UnitPrice = math.Inf(1) }, "lines[0].unit_price must be a finite number"},
+		"nan price":         {func(r *CreateQuotationRequest) { r.Lines[0].UnitPrice = math.NaN() }, "lines[0].unit_price must be at least 0"},
+		"huge quantity":     {func(r *CreateQuotationRequest) { r.Lines[0].Quantity = 1e10 }, "lines[0].quantity must be at most 9999999999.9999"},
+		"huge price":        {func(r *CreateQuotationRequest) { r.Lines[0].UnitPrice = 1e16 }, "lines[0].unit_price must be at most 999999999999999"},
 		"discount over 100": {func(r *CreateQuotationRequest) { r.Lines[0].DiscountPercent = 101 }, "lines[0].discount_percent must be at most 100"},
 		"manual zero lines": {func(r *CreateQuotationRequest) { r.Lines = nil }, "at least one line is required"},
 	}

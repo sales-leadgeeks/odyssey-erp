@@ -25,7 +25,19 @@ same `WHERE` clause.
 
 ## Re-enable (code change)
 
-Replay is a code change, not a SQL statement; none is run as part of parking:
+Replay is a code change, not a SQL statement; none is run as part of parking.
+
+Prerequisite: backfill the dedupe rows. The orders the live import created
+(listed by the finder query in
+[Order-to-Cash Audit Data Checks](o2c-audit-data-checks.md#orders-created-by-the-live-marketplace-import))
+have no `connector_object_mappings` row, because the live import never recorded
+the Shopify order id. Before re-enabling, add one row per such order that is a
+real import (confirm each against Shopify; the query is a heuristic): the
+connection's `connection_id` and `company_id`, `remote_entity_type = 'order'`,
+`remote_entity_id` = the Shopify order id, `local_entity_type = 'sales_order'`
+and `local_entity_id` = the sales order id. Without the row a re-delivered
+Shopify order is not recognised as imported and the hardened import creates a
+second order. Decide each row with finance; no data fix is shipped here.
 
 1. Remove the `Hold` from `ParkMarketplaceImport`.
 2. Register the hardened `RegisterOutboxHandlers` processor in the worker.

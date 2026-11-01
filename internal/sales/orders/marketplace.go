@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"time"
 
@@ -249,6 +250,11 @@ func (p *MarketplaceProcessor) handleOrderCreated(ctx context.Context, evt *conn
 		price, err := strconv.ParseFloat(item.Price, 64)
 		if err != nil {
 			return permanent(ErrInvalidPayload, "order %d line %d: price %q: %v", shopifyOrder.ID, i+1, item.Price, err)
+		}
+		// Round2 turns NaN, infinities and out-of-range values into 0, which
+		// would import the line as free.
+		if math.IsNaN(price) || math.IsInf(price, 0) || math.Abs(price) > shared.MaxAmount {
+			return permanent(ErrInvalidPayload, "order %d line %d: price %q is out of range", shopifyOrder.ID, i+1, item.Price)
 		}
 		productID, err := lookup(remoteProductEntityType, strconv.FormatInt(item.VariantID, 10))
 		if err != nil {
