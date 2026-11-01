@@ -27,8 +27,6 @@ type Repository interface {
 
 	GetReturnByID(ctx context.Context, id int64) (*ReturnDeliveryOrder, error)
 	ListReturns(ctx context.Context, req ListReturnRequest) ([]ReturnDeliveryOrderWithDetails, int, error)
-	GetReturnedQuantity(ctx context.Context, deliveryOrderLineID int64) (float64, error)
-	HasCreditNoteForReturn(ctx context.Context, returnDeliveryOrderID int64) (bool, error)
 
 	// Write operations (transactional)
 
@@ -74,6 +72,20 @@ type TxRepository interface {
 	OpenDeliveryQuantities(ctx context.Context, salesOrderID, excludeDeliveryOrderID int64) ([]OpenDeliveryQuantity, error)
 	GetLines(ctx context.Context, deliveryOrderID int64) ([]Line, error)
 
+	// LockDeliveryOrderLines locks a delivery order's lines FOR UPDATE in id
+	// order; the return create takes it before ReturnedQuantities.
+	LockDeliveryOrderLines(ctx context.Context, deliveryOrderID int64) error
+	// ReturnedQuantities returns, per line of the delivery order, the
+	// delivered quantity and what returns that are not CANCELLED take back.
+	ReturnedQuantities(ctx context.Context, deliveryOrderID int64) ([]ReturnedQuantity, error)
+	// LockReturnDeliveryOrder locks the return row and returns its status;
+	// ErrNotFound when there is none.
+	LockReturnDeliveryOrder(ctx context.Context, id int64) (ReturnStatus, error)
+	// HasCreditNoteForReturn reports whether a credit note that is not VOID
+	// references the return; return cancel asks it under
+	// LockReturnDeliveryOrder.
+	HasCreditNoteForReturn(ctx context.Context, returnDeliveryOrderID int64) (bool, error)
+
 	CreateDeliveryOrder(ctx context.Context, do DeliveryOrder) (int64, error)
 	InsertLine(ctx context.Context, line Line) (int64, error)
 	UpdateDeliveryOrder(ctx context.Context, id int64, updates map[string]interface{}) error
@@ -116,6 +128,15 @@ type OpenDeliveryQuantity struct {
 // from the same line (existing behavior).
 func (q OpenDeliveryQuantity) Remaining() float64 {
 	return q.Quantity - q.QuantityDelivered - q.OpenQuantity
+}
+
+// ReturnedQuantity is one delivery order line with the quantity that returns
+// that are not CANCELLED take back (sql/queries/orders.sql
+// ReturnedQuantities).
+type ReturnedQuantity struct {
+	DeliveryOrderLineID int64
+	QuantityDelivered   float64
+	QuantityReturned    float64
 }
 
 // repository implements Repository using pgxpool.
@@ -684,22 +705,6 @@ func (r *repository) GenerateReturnDocNumber(ctx context.Context, companyID int6
 	return number, err
 }
 
-func (r *repository) GetReturnedQuantity(ctx context.Context, deliveryOrderLineID int64) (float64, error) {
-	var quantity pgtype.Numeric
-	err := r.pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(l.quantity_returned), 0)
-		FROM return_delivery_order_lines l
-		JOIN return_delivery_orders r ON r.id = l.return_delivery_order_id
-		WHERE l.delivery_order_line_id = $1 AND r.status <> 'CANCELLED'`, deliveryOrderLineID).Scan(&quantity)
-	return numericToFloat(quantity), err
-}
-
-func (r *repository) HasCreditNoteForReturn(ctx context.Context, returnDeliveryOrderID int64) (bool, error) {
-	var exists bool
-	err := r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ar_credit_notes WHERE return_delivery_order_id = $1 AND status <> 'VOID')`, returnDeliveryOrderID).Scan(&exists)
-	return exists, err
-}
-
 func (r *repository) GetReturnByID(ctx context.Context, id int64) (*ReturnDeliveryOrder, error) {
 	query := `
 		SELECT r.id, r.number, r.company_id, r.customer_id, r.original_delivery_order_id, r.warehouse_id,
@@ -932,7 +937,7 @@ func (t *txRepository) InsertReturnLine(ctx context.Context, line ReturnLine) (i
 		line.ReturnDeliveryOrderID, line.DeliveryOrderLineID, line.ProductID, line.QuantityReturned, line.UnitPrice,
 		restockWH, line.LotNumber, line.SerialNumbers, pointerToText(line.Notes), line.LineOrder,
 	).Scan(&id, &line.CreatedAt, &line.UpdatedAt)
-	return id, err
+	return id, mapReturnQuantityError(err)
 }
 
 func (t *txRepository) UpdateReturnStatus(ctx context.Context, id int64, from []ReturnStatus, to ReturnStatus, updates map[string]interface{}) error {

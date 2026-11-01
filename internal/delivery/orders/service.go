@@ -718,13 +718,6 @@ func (s *Service) CreateReturnDeliveryOrder(ctx context.Context, req CreateRetur
 		if requestedQty[lineReq.DeliveryOrderLineID] > originalLine.QuantityDelivered {
 			return nil, fmt.Errorf("quantity returned exceeds delivered quantity")
 		}
-		returnedQuantity, err := s.repo.GetReturnedQuantity(ctx, lineReq.DeliveryOrderLineID)
-		if err != nil {
-			return nil, fmt.Errorf("get returned quantity: %w", err)
-		}
-		if returnedQuantity+lineReq.QuantityReturned > originalLine.QuantityDelivered {
-			return nil, fmt.Errorf("cumulative returned quantity exceeds delivered quantity")
-		}
 	}
 
 	if err := s.checkRestockWarehouses(ctx, req.CompanyID, original.WarehouseID, req.Lines); err != nil {
@@ -738,6 +731,18 @@ func (s *Service) CreateReturnDeliveryOrder(ctx context.Context, req CreateRetur
 
 	var rdoID int64
 	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
+		// Lock the delivery order's lines, then sum what other returns take
+		// back: a concurrent return of the same delivery waits here and,
+		// under READ COMMITTED, sums after the earlier one committed. The
+		// trigger enforce_return_delivery_quantity stays the backstop
+		// (InsertReturnLine maps it to the same error).
+		if err := tx.LockDeliveryOrderLines(ctx, original.ID); err != nil {
+			return err
+		}
+		if err := checkReturnedQuantities(ctx, tx, original.ID, requestedQty); err != nil {
+			return err
+		}
+
 		do := ReturnDeliveryOrder{
 			Number:                  number,
 			CompanyID:               req.CompanyID,
@@ -782,6 +787,32 @@ func (s *Service) CreateReturnDeliveryOrder(ctx context.Context, req CreateRetur
 	}
 
 	return s.repo.GetReturnByID(ctx, rdoID)
+}
+
+// checkReturnedQuantities refuses a return whose requested quantity per
+// delivery order line (requestedQty), added to what returns that are not
+// CANCELLED already take back, exceeds the line's delivered quantity. The
+// caller holds LockDeliveryOrderLines.
+func checkReturnedQuantities(ctx context.Context, tx TxRepository, deliveryOrderID int64, requestedQty map[int64]float64) error {
+	rows, err := tx.ReturnedQuantities(ctx, deliveryOrderID)
+	if err != nil {
+		return err
+	}
+	byLine := make(map[int64]ReturnedQuantity, len(rows))
+	for _, r := range rows {
+		byLine[r.DeliveryOrderLineID] = r
+	}
+	for lineID, qty := range requestedQty {
+		r, ok := byLine[lineID]
+		if !ok {
+			return fmt.Errorf("delivery order line %d not found", lineID)
+		}
+		if r.QuantityReturned+qty > r.QuantityDelivered {
+			return fmt.Errorf("%w: line %d delivered %.2f, returned %.2f, requested %.2f",
+				ErrReturnExceedsDelivered, lineID, r.QuantityDelivered, r.QuantityReturned, qty)
+		}
+	}
+	return nil
 }
 
 // checkRestockWarehouses refuses a return line whose restock warehouse
@@ -922,13 +953,6 @@ func (s *Service) CancelReturnDeliveryOrder(ctx context.Context, id, companyID, 
 	if !existing.Status.CanCancel() {
 		return nil, fmt.Errorf("cannot cancel return delivery order in status %s", existing.Status)
 	}
-	hasCreditNote, err := s.repo.HasCreditNoteForReturn(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("check return credit note: %w", err)
-	}
-	if hasCreditNote {
-		return nil, fmt.Errorf("cannot cancel a return delivery order with an active credit note")
-	}
 
 	wasConfirmed := existing.Status == ReturnStatusConfirmed
 	if wasConfirmed {
@@ -942,6 +966,22 @@ func (s *Service) CancelReturnDeliveryOrder(ctx context.Context, id, companyID, 
 	// CONFIRMED by CanCancel): a return confirmed since would otherwise be
 	// cancelled without reversing its restock.
 	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
+		// Lock the return row first, so the credit-note check below and the
+		// status change act on the same committed state of the return.
+		current, err := tx.LockReturnDeliveryOrder(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current != existing.Status {
+			return fmt.Errorf("%w: %s is now %s", ErrStatusChanged, existing.Number, current)
+		}
+		hasCreditNote, err := tx.HasCreditNoteForReturn(ctx, id)
+		if err != nil {
+			return err
+		}
+		if hasCreditNote {
+			return fmt.Errorf("cannot cancel a return delivery order with an active credit note")
+		}
 		updates := map[string]interface{}{
 			"voided_by": cancelledBy,
 			"voided_at": time.Now(),

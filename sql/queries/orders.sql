@@ -136,6 +136,28 @@ WHERE sol.sales_order_id = $1
 GROUP BY sol.id, sol.quantity, sol.quantity_delivered
 ORDER BY sol.id;
 
+-- name: LockDeliveryOrderLines :many
+-- Locks a delivery order's lines in id order: the return create takes it
+-- before ReturnedQuantities, so concurrent returns of the same delivery order
+-- run one after the other (READ COMMITTED: lock first, then sum).
+SELECT id FROM delivery_order_lines WHERE delivery_order_id = $1 ORDER BY id FOR UPDATE;
+
+-- name: ReturnedQuantities :many
+-- Per line of the delivery order: the delivered quantity and what returns
+-- that are not CANCELLED already take back. Run after LockDeliveryOrderLines.
+SELECT dol.id AS delivery_order_line_id, dol.quantity_delivered,
+       COALESCE(SUM(l.quantity_returned) FILTER (WHERE r.status <> 'CANCELLED'), 0)::NUMERIC AS quantity_returned
+FROM delivery_order_lines dol
+LEFT JOIN return_delivery_order_lines l ON l.delivery_order_line_id = dol.id
+LEFT JOIN return_delivery_orders r ON r.id = l.return_delivery_order_id
+WHERE dol.delivery_order_id = $1
+GROUP BY dol.id, dol.quantity_delivered
+ORDER BY dol.id;
+
+-- name: LockReturnDeliveryOrder :one
+-- Locks the return row before its credit-note check and status change.
+SELECT id, status FROM return_delivery_orders WHERE id = $1 FOR UPDATE;
+
 -- name: GenerateDocNumber :one
 SELECT generate_delivery_order_number($1, $2);
 

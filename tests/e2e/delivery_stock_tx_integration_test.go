@@ -158,7 +158,7 @@ func TestDeliveryStockTxReturnConfirmCancelTwoLines(t *testing.T) {
 	require.NoError(t, err)
 	shipped := []float64{deliveryStockTxStock - 4, deliveryStockTxStock - 2}
 
-	returnID := f.createReturn(t, p, f.B, doID)
+	returnID := f.createReturn(t, f.B, doID)
 	rdo, err := svc.ConfirmReturnDeliveryOrder(ctx, returnID, f.B.ID, f.B.UserID)
 	require.NoError(t, err, "a two-line return must confirm")
 	require.Equal(t, deliveryorders.ReturnStatusConfirmed, rdo.Status)
@@ -196,7 +196,7 @@ func TestDeliveryStockTxReturnReadsLines(t *testing.T) {
 	p, f, doID, _ := deliveryStockTxSetup(t)
 	ctx := context.Background()
 	f.deliverDeliveryOrder(t, f.B, doID)
-	returnID := f.createReturn(t, p, f.B, doID)
+	returnID := f.createReturn(t, f.B, doID)
 
 	rdo, err := newDeliveryStockTxService(p).GetReturnByID(ctx, returnID, f.B.ID)
 	require.NoError(t, err)

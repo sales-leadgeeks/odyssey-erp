@@ -268,7 +268,7 @@ func arScopeConfirmedReturn(t *testing.T, p *pgxpool.Pool, f o2cFixture, c o2cCo
 	inv, err := f.ar.CreateARInvoiceFromDelivery(ctx, c.ID, ar.CreateARInvoiceFromDeliveryInput{DeliveryOrderID: doID, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: c.UserID})
 	require.NoError(t, err)
 	require.NoError(t, f.ar.PostARInvoice(ctx, c.ID, ar.PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: c.UserID}))
-	rdoID := f.createReturn(t, p, c, doID)
+	rdoID := f.createReturn(t, c, doID)
 	_, err = p.Exec(ctx, `UPDATE return_delivery_orders SET status='CONFIRMED' WHERE id=$1`, rdoID)
 	require.NoError(t, err)
 	return rdoID

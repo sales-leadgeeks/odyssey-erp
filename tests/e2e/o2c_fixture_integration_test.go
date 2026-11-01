@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -122,8 +121,8 @@ func newO2CFixture(t *testing.T) (*pgxpool.Pool, o2cFixture) {
 }
 
 // o2cFreeDocMonth returns the first day of the first month from January 2100
-// whose sales order (SO-YYMM-) and delivery (DO-YYYYMM-) numbers are unused
-// and that differs from taken.
+// whose sales order (SO-YYMM-), delivery (DO-YYYYMM-) and return
+// (RDO-YYYYMM-) numbers are unused and that differs from taken.
 func o2cFreeDocMonth(t *testing.T, p *pgxpool.Pool, taken time.Time) time.Time {
 	t.Helper()
 	for m := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC); m.Year() < 2900; m = m.AddDate(0, 1, 0) {
@@ -133,8 +132,9 @@ func o2cFreeDocMonth(t *testing.T, p *pgxpool.Pool, taken time.Time) time.Time {
 		var used bool
 		require.NoError(t, p.QueryRow(context.Background(),
 			`SELECT EXISTS(SELECT 1 FROM sales_orders WHERE doc_number LIKE $1)
-			     OR EXISTS(SELECT 1 FROM delivery_orders WHERE doc_number LIKE $2)`,
-			"SO-"+m.Format("0601")+"-%", "DO-"+m.Format("200601")+"-%").Scan(&used))
+			     OR EXISTS(SELECT 1 FROM delivery_orders WHERE doc_number LIKE $2)
+			     OR EXISTS(SELECT 1 FROM return_delivery_orders WHERE number LIKE $3)`,
+			"SO-"+m.Format("0601")+"-%", "DO-"+m.Format("200601")+"-%", "RDO-"+m.Format("200601")+"-%").Scan(&used))
 		if !used {
 			return m
 		}
@@ -245,35 +245,35 @@ func (f o2cFixture) createARInvoice(t *testing.T, c o2cCompany, customerID int64
 }
 
 // createReturn creates a DRAFT return of the whole delivered quantity of every
-// line of the DELIVERED delivery order doID, restocking into the company's
-// warehouse, and returns the return delivery order id.
-//
-// Unlike the other builders this one inserts with SQL instead of
-// Service.CreateReturnDeliveryOrder: that method commits the return and then
-// re-reads it through repository.getReturnLines, whose query selects
-// products.code (the column is products.sku), so every call returns
-// "column p.code does not exist" after the rows are already written. The
-// inserts below are the same two statements the service issues; switch back
-// to the service once getReturnLines is fixed. The delivery order itself is
-// read through the real service.
-func (f o2cFixture) createReturn(t *testing.T, p *pgxpool.Pool, c o2cCompany, doID int64) int64 {
+// line of the DELIVERED delivery order doID through
+// Service.CreateReturnDeliveryOrder, restocking into the company's warehouse,
+// and returns the return delivery order id. The return is dated DocDate,
+// whose month o2cFreeDocMonth keeps free of return numbers too.
+func (f o2cFixture) createReturn(t *testing.T, c o2cCompany, doID int64) int64 {
 	t.Helper()
-	ctx := context.Background()
-	do, err := f.delivery.GetByID(ctx, doID, c.ID)
+	returned, err := f.delivery.CreateReturnDeliveryOrder(context.Background(), o2cFullReturnRequest(t, f.delivery, c, doID), c.UserID)
+	require.NoError(t, err)
+	return returned.ID
+}
+
+// o2cFullReturnRequest builds the request for a return of the whole delivered
+// quantity of every line of the delivery order doID, read through svc.
+func o2cFullReturnRequest(t *testing.T, svc *deliveryorders.Service, c o2cCompany, doID int64) deliveryorders.CreateReturnRequest {
+	t.Helper()
+	do, err := svc.GetByID(context.Background(), doID, c.ID)
 	require.NoError(t, err)
 	require.NotEmpty(t, do.Lines)
-
-	var rdoID int64
-	number := fmt.Sprintf("RDO-O2C-%d-%d", doID, time.Now().UnixNano())
-	require.NoError(t, p.QueryRow(ctx, `INSERT INTO return_delivery_orders(number,company_id,customer_id,original_delivery_order_id,warehouse_id,return_date,status,reason,created_by)
-		VALUES($1,$2,$3,$4,$5,CURRENT_DATE,'DRAFT','o2c fixture return',$6) RETURNING id`,
-		number, c.ID, do.CustomerID, doID, c.WarehouseID, c.UserID).Scan(&rdoID))
-	for i, l := range do.Lines {
-		_, err := p.Exec(ctx, `INSERT INTO return_delivery_order_lines(return_delivery_order_id,delivery_order_line_id,product_id,quantity_returned,unit_price,restock_warehouse_id,line_order)
-			VALUES($1,$2,$3,$4,$5,$6,$7)`, rdoID, l.ID, l.ProductID, l.QuantityDelivered, l.UnitPrice, c.WarehouseID, i+1)
-		require.NoError(t, err)
+	req := deliveryorders.CreateReturnRequest{
+		CompanyID: c.ID, OriginalDeliveryOrderID: doID, ReturnDate: c.DocDate, Reason: "o2c fixture return",
 	}
-	return rdoID
+	for i, l := range do.Lines {
+		warehouseID := c.WarehouseID
+		req.Lines = append(req.Lines, deliveryorders.CreateReturnLineReq{
+			DeliveryOrderLineID: l.ID, ProductID: l.ProductID, QuantityReturned: l.QuantityDelivered,
+			UnitPrice: l.UnitPrice, RestockWarehouseID: &warehouseID, LineOrder: i + 1,
+		})
+	}
+	return req
 }
 
 // TestO2CFixtureSmoke exercises every builder once so the fixture is proven
@@ -317,7 +317,7 @@ func TestO2CFixtureSmoke(t *testing.T) {
 	require.Equal(t, 1, count(`SELECT COUNT(*) FROM delivery_orders WHERE id=$1 AND company_id=$2 AND status='DRAFT'`, doID, f.B.ID))
 	f.deliverDeliveryOrder(t, f.B, doID)
 	require.Equal(t, 1, count(`SELECT COUNT(*) FROM delivery_orders WHERE id=$1 AND status='DELIVERED'`, doID))
-	returnID := f.createReturn(t, p, f.B, doID)
+	returnID := f.createReturn(t, f.B, doID)
 	require.Equal(t, 1, count(`SELECT COUNT(*) FROM return_delivery_orders WHERE id=$1 AND company_id=$2 AND original_delivery_order_id=$3`, returnID, f.B.ID, doID))
 
 	// Company A builds on the rc11 company.

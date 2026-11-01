@@ -1,6 +1,11 @@
 package orders
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
 
 // Domain errors for delivery orders.
 var (
@@ -35,6 +40,12 @@ var (
 	// sales order line after what was delivered and what other open
 	// (DRAFT, CONFIRMED, IN_TRANSIT) delivery orders reserve.
 	ErrOverDelivery = errors.New("quantity exceeds the sales order line's open remaining quantity")
+	// ErrReturnExceedsDelivered: a return would take back more than was
+	// delivered on a delivery order line, counting the returns that are not
+	// CANCELLED. The text is the message of the database trigger
+	// enforce_return_delivery_quantity (migration 000040), which raises it
+	// as SQLSTATE P0001 and which mapReturnQuantityError maps here.
+	ErrReturnExceedsDelivered = errors.New("cumulative returned quantity exceeds delivered quantity")
 
 	// Business rule errors.
 	ErrNoDeliverableLines = errors.New("no deliverable lines found for sales order")
@@ -49,3 +60,14 @@ var (
 	// External service errors.
 	ErrInventoryFailed = errors.New("inventory service operation failed")
 )
+
+// mapReturnQuantityError maps the over-return error of the database trigger
+// enforce_return_delivery_quantity to ErrReturnExceedsDelivered; any other
+// error is returned unchanged.
+func mapReturnQuantityError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "P0001" && pgErr.Message == ErrReturnExceedsDelivered.Error() {
+		return fmt.Errorf("%w (database check)", ErrReturnExceedsDelivered)
+	}
+	return err
+}

@@ -843,8 +843,14 @@ type Querier interface {
 	LoadPeriodByLedgerID(ctx context.Context, periodID int64) (LoadPeriodByLedgerIDRow, error)
 	LoadPeriodForUpdate(ctx context.Context, id int64) (LoadPeriodForUpdateRow, error)
 	LockChecklistItemRun(ctx context.Context, id int64) (int64, error)
+	// Locks a delivery order's lines in id order: the return create takes it
+	// before ReturnedQuantities, so concurrent returns of the same delivery order
+	// run one after the other (READ COMMITTED: lock first, then sum).
+	LockDeliveryOrderLines(ctx context.Context, deliveryOrderID int64) ([]int64, error)
 	// Serialises review transitions on one version within a transaction.
 	LockDocumentVersionStatus(ctx context.Context, id int64) (string, error)
+	// Locks the return row before its credit-note check and status change.
+	LockReturnDeliveryOrder(ctx context.Context, id int64) (LockReturnDeliveryOrderRow, error)
 	// The shared first lock of every writer that guards a sales order's delivered
 	// quantity (sales order Cancel here, the delivery writers in S8): lines are
 	// locked in id order so no two writers can take them in opposite orders.
@@ -917,6 +923,9 @@ type Querier interface {
 	// cross-company ID therefore cannot be updated or generate an event.
 	ResolveAPExceptionForCompany(ctx context.Context, arg ResolveAPExceptionForCompanyParams) (int64, error)
 	ResolvePredictiveAlert(ctx context.Context, id int64) error
+	// Per line of the delivery order: the delivered quantity and what returns
+	// that are not CANCELLED already take back. Run after LockDeliveryOrderLines.
+	ReturnedQuantities(ctx context.Context, deliveryOrderID int64) ([]ReturnedQuantitiesRow, error)
 	RolesCreateRole(ctx context.Context, arg RolesCreateRoleParams) (Role, error)
 	RolesListRoles(ctx context.Context, arg RolesListRolesParams) ([]Role, error)
 	SavePayload(ctx context.Context, arg SavePayloadParams) error

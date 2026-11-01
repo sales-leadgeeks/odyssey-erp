@@ -2,11 +2,13 @@ package orders
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
@@ -180,4 +182,54 @@ func (t *txRepository) OpenDeliveryQuantities(ctx context.Context, salesOrderID,
 		})
 	}
 	return out, nil
+}
+
+// LockDeliveryOrderLines locks the delivery order's lines in id order.
+func (t *txRepository) LockDeliveryOrderLines(ctx context.Context, deliveryOrderID int64) error {
+	if _, err := t.queries.LockDeliveryOrderLines(ctx, deliveryOrderID); err != nil {
+		return fmt.Errorf("lock delivery order lines: %w", err)
+	}
+	return nil
+}
+
+// ReturnedQuantities reads, per line of the delivery order, the delivered
+// quantity and what returns that are not CANCELLED take back. Callers hold
+// LockDeliveryOrderLines first, so the sums are stable until they commit.
+func (t *txRepository) ReturnedQuantities(ctx context.Context, deliveryOrderID int64) ([]ReturnedQuantity, error) {
+	rows, err := t.queries.ReturnedQuantities(ctx, deliveryOrderID)
+	if err != nil {
+		return nil, fmt.Errorf("returned quantities: %w", err)
+	}
+	out := make([]ReturnedQuantity, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, ReturnedQuantity{
+			DeliveryOrderLineID: r.DeliveryOrderLineID,
+			QuantityDelivered:   numericToFloat(r.QuantityDelivered),
+			QuantityReturned:    numericToFloat(r.QuantityReturned),
+		})
+	}
+	return out, nil
+}
+
+// LockReturnDeliveryOrder locks the return row and returns its status.
+func (t *txRepository) LockReturnDeliveryOrder(ctx context.Context, id int64) (ReturnStatus, error) {
+	row, err := t.queries.LockReturnDeliveryOrder(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("lock return delivery order: %w", err)
+	}
+	return ReturnStatus(row.Status), nil
+}
+
+// HasCreditNoteForReturn reports, through the transaction, whether a credit
+// note that is not VOID references the return.
+func (t *txRepository) HasCreditNoteForReturn(ctx context.Context, returnDeliveryOrderID int64) (bool, error) {
+	var exists bool
+	err := t.tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ar_credit_notes WHERE return_delivery_order_id = $1 AND status <> 'VOID')`, returnDeliveryOrderID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check return credit note: %w", err)
+	}
+	return exists, nil
 }
