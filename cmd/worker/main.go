@@ -57,6 +57,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/internal/variance"
@@ -439,6 +440,11 @@ func main() {
 	pdfClient := report.NewClient(cfg.GotenbergURL)
 	payrollRepo := payroll.NewRepository(pool)
 	payslipProcessor := payroll.NewPayslipProcessor(payrollRepo, pdfClient, mailClient)
+	salesOrderEmail, err := newSalesOrderEmailConfig(pool, pdfClient, mailClient)
+	if err != nil {
+		logger.Error("init sales order PDF renderer", slog.Any("error", err))
+		os.Exit(1)
+	}
 	boardpackRenderer, err := boardpack.NewRenderer(pdfClient)
 	if err != nil {
 		logger.Error("init board pack renderer", slog.Any("error", err))
@@ -793,6 +799,7 @@ func main() {
 		Analytics:        analyticsService,
 		Connectors:       connectorsService,
 		Cron:             workerCronForProfile(profile, cron),
+		SalesOrderEmail:  salesOrderEmail,
 	})
 	if err != nil {
 		logger.Error("init worker", slog.Any("error", err))
@@ -815,6 +822,17 @@ func main() {
 		logger.Error("worker run", slog.Any("error", err))
 		os.Exit(1)
 	}
+}
+
+// newSalesOrderEmailConfig wires the sales:order_email handler: a
+// company-scoped order reader, the sales order PDF template rendered through
+// Gotenberg, and the SMTP client.
+func newSalesOrderEmailConfig(pool *pgxpool.Pool, pdfClient orders.SalesOrderPDFClient, mailer jobs.PDFMailer) (jobs.SalesOrderEmailConfig, error) {
+	renderer, err := orders.NewSalesOrderPDFRenderer(pdfClient)
+	if err != nil {
+		return jobs.SalesOrderEmailConfig{}, err
+	}
+	return jobs.SalesOrderEmailConfig{Reader: orders.NewEmailOrderReader(pool), Renderer: renderer, Mailer: mailer}, nil
 }
 
 func mustLocation(name string) *time.Location {

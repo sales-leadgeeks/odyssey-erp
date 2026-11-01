@@ -1,10 +1,11 @@
 package orders
 
 import (
-	"fmt"
+	"context"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -16,6 +17,7 @@ import (
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
+	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
 type Handler struct {
@@ -27,7 +29,13 @@ type Handler struct {
 	templates        *view.Engine
 	csrf             *shared.CSRFManager
 	rbac             rbac.Middleware
-	asynqClient      *asynq.Client
+	enqueuer         TaskEnqueuer
+}
+
+// TaskEnqueuer submits background tasks (*asynq.Client). A nil enqueuer
+// means the queue is not configured.
+type TaskEnqueuer interface {
+	EnqueueContext(ctx context.Context, task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
 }
 
 func NewHandler(
@@ -39,7 +47,7 @@ func NewHandler(
 	templates *view.Engine,
 	csrf *shared.CSRFManager,
 	rbac rbac.Middleware,
-	asynqClient *asynq.Client,
+	enqueuer TaskEnqueuer,
 ) *Handler {
 	return &Handler{
 		logger:           logger,
@@ -50,7 +58,7 @@ func NewHandler(
 		templates:        templates,
 		csrf:             csrf,
 		rbac:             rbac,
-		asynqClient:      asynqClient,
+		enqueuer:         enqueuer,
 	}
 }
 
@@ -484,20 +492,36 @@ func (h *Handler) EmailOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	customerEmail := "customer@example.com"
+	customer, err := h.customerService.Get(r.Context(), ident.CompanyID, order.CustomerID)
+	if err != nil {
+		h.logger.Error("get customer for order email", slog.Any("error", err), slog.Int64("id", id))
+		h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Failed to retrieve customer")
+		return
+	}
+	if customer.Email == nil || strings.TrimSpace(*customer.Email) == "" {
+		h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Customer has no email address")
+		return
+	}
+	if h.enqueuer == nil {
+		h.logger.Warn("order email requested but the task queue is not configured", slog.Int64("id", id))
+		h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Email delivery is not configured")
+		return
+	}
 
-	payload := fmt.Sprintf(`{"to": ["%s"], "subject": "Sales Order %s", "body_html": "<p>Please find attached your sales order.</p>"}`, customerEmail, order.DocNumber)
-
-	if h.asynqClient != nil {
-		task := asynq.NewTask("email:deliver", []byte(payload))
-		_, err = h.asynqClient.EnqueueContext(r.Context(), task)
-		if err != nil {
-			h.logger.Error("enqueue email task", slog.Any("error", err))
-			h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Failed to queue email")
-			return
-		}
-	} else {
-		h.logger.Warn("asynqClient is nil, email not sent")
+	// The worker reloads the order with the company and renders the PDF, so
+	// the task carries ids only.
+	task, err := jobs.NewSalesOrderEmailTask(jobs.SalesOrderEmailPayload{
+		CompanyID:   ident.CompanyID,
+		OrderID:     order.ID,
+		RequestedBy: ident.UserID,
+	})
+	if err == nil {
+		_, err = h.enqueuer.EnqueueContext(r.Context(), task)
+	}
+	if err != nil {
+		h.logger.Error("enqueue order email task", slog.Any("error", err), slog.Int64("id", id))
+		h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Failed to queue email")
+		return
 	}
 
 	h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "success", "Email successfully queued for delivery")

@@ -17,9 +17,11 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/storage"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
+	"github.com/odyssey-erp/odyssey-erp/report"
 )
 
 func TestWorkerPoolUndersized(t *testing.T) {
@@ -353,5 +355,19 @@ func TestCashForecastScheduleEnabledOnlyForFinanceProfiles(t *testing.T) {
 				t.Fatalf("cashForecastScheduleEnabled(%q) = %v, want %v", tt.profile, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestNewSalesOrderEmailConfigWiresReaderRendererAndMailer(t *testing.T) {
+	mailer := shared.NewMailClient(shared.MailConfig{Host: "127.0.0.1", Port: 0, From: "erp@example.test"})
+	cfg, err := newSalesOrderEmailConfig(nil, report.NewClient("http://127.0.0.1:0"), mailer)
+	if err != nil {
+		t.Fatalf("newSalesOrderEmailConfig: %v", err)
+	}
+	if cfg.Reader == nil || cfg.Renderer == nil || cfg.Mailer == nil {
+		t.Fatalf("sales order email config incomplete: %+v", cfg)
+	}
+	if _, err := newSalesOrderEmailConfig(nil, nil, mailer); err == nil {
+		t.Fatal("a missing PDF client must fail worker startup")
 	}
 }
