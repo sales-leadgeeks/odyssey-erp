@@ -60,6 +60,7 @@ type Querier interface {
 	CountAuditsWithPrefix(ctx context.Context, arg CountAuditsWithPrefixParams) (int64, error)
 	CountCAPAsWithPrefix(ctx context.Context, arg CountCAPAsWithPrefixParams) (int64, error)
 	CountNCRsWithPrefix(ctx context.Context, arg CountNCRsWithPrefixParams) (int64, error)
+	CountOpenDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error)
 	CountPendingChecklistItems(ctx context.Context, periodCloseRunID int64) (int64, error)
 	CountRuns(ctx context.Context) (int64, error)
 	CountWorkOrdersWithPrefix(ctx context.Context, arg CountWorkOrdersWithPrefixParams) (int64, error)
@@ -844,6 +845,10 @@ type Querier interface {
 	LockChecklistItemRun(ctx context.Context, id int64) (int64, error)
 	// Serialises review transitions on one version within a transaction.
 	LockDocumentVersionStatus(ctx context.Context, id int64) (string, error)
+	// The shared first lock of every writer that guards a sales order's delivered
+	// quantity (sales order Cancel here, the delivery writers in S8): lines are
+	// locked in id order so no two writers can take them in opposite orders.
+	LockSalesOrderLines(ctx context.Context, salesOrderID int64) ([]int64, error)
 	LookupAccountID(ctx context.Context, code string) (int64, error)
 	MarkChallengeUsed(ctx context.Context, id int64) error
 	MarkDocumentRetentionExpired(ctx context.Context, id int64) error
@@ -917,6 +922,7 @@ type Querier interface {
 	SetPOApproval(ctx context.Context, arg SetPOApprovalParams) error
 	SoftDeleteProduct(ctx context.Context, arg SoftDeleteProductParams) error
 	SumAccountBalance(ctx context.Context, arg SumAccountBalanceParams) (float64, error)
+	SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error)
 	SupplierBelongsToCompany(ctx context.Context, arg SupplierBelongsToCompanyParams) (bool, error)
 	TerminateSupplierContract(ctx context.Context, id int64) error
 	// Legacy non-terminal state update. Terminal transitions must use

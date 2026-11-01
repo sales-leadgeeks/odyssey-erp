@@ -11,6 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countOpenDeliveriesForOrder = `-- name: CountOpenDeliveriesForOrder :one
+SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = $1 AND status <> 'CANCELLED'
+`
+
+func (q *Queries) CountOpenDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenDeliveriesForOrder, salesOrderID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createCustomer = `-- name: CreateCustomer :one
 INSERT INTO customers (
     code, name, company_id, email, phone, tax_id,
@@ -719,6 +730,44 @@ func (q *Queries) InsertSalesOrderLine(ctx context.Context, arg InsertSalesOrder
 	return id, err
 }
 
+const lockSalesOrderLines = `-- name: LockSalesOrderLines :many
+SELECT id FROM sales_order_lines WHERE sales_order_id = $1 ORDER BY id FOR UPDATE
+`
+
+// The shared first lock of every writer that guards a sales order's delivered
+// quantity (sales order Cancel here, the delivery writers in S8): lines are
+// locked in id order so no two writers can take them in opposite orders.
+func (q *Queries) LockSalesOrderLines(ctx context.Context, salesOrderID int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, lockSalesOrderLines, salesOrderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sumDeliveredForOrder = `-- name: SumDeliveredForOrder :one
+SELECT COALESCE(SUM(quantity_delivered), 0)::float8 AS delivered FROM sales_order_lines WHERE sales_order_id = $1
+`
+
+func (q *Queries) SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error) {
+	row := q.db.QueryRow(ctx, sumDeliveredForOrder, salesOrderID)
+	var delivered float64
+	err := row.Scan(&delivered)
+	return delivered, err
+}
+
 const updateCustomer = `-- name: UpdateCustomer :exec
 UPDATE customers SET 
     name = COALESCE($1, name),
@@ -781,6 +830,7 @@ UPDATE quotations SET
     rejection_reason = $6,
     updated_at = NOW()
 WHERE id = $7 AND company_id = $8
+  AND status::text = ANY($9::text[])
 `
 
 type UpdateQuotationStatusParams struct {
@@ -792,6 +842,7 @@ type UpdateQuotationStatusParams struct {
 	RejectionReason pgtype.Text        `json:"rejection_reason"`
 	ID              int64              `json:"id"`
 	CompanyID       int64              `json:"company_id"`
+	FromStatuses    []string           `json:"from_statuses"`
 }
 
 func (q *Queries) UpdateQuotationStatus(ctx context.Context, arg UpdateQuotationStatusParams) (int64, error) {
@@ -804,6 +855,7 @@ func (q *Queries) UpdateQuotationStatus(ctx context.Context, arg UpdateQuotation
 		arg.RejectionReason,
 		arg.ID,
 		arg.CompanyID,
+		arg.FromStatuses,
 	)
 	if err != nil {
 		return 0, err
@@ -835,6 +887,7 @@ UPDATE sales_orders SET
     cancellation_reason = $6,
     updated_at = NOW()
 WHERE id = $7 AND company_id = $8
+  AND status::text = ANY($9::text[])
 `
 
 type UpdateSalesOrderStatusParams struct {
@@ -846,6 +899,7 @@ type UpdateSalesOrderStatusParams struct {
 	CancellationReason pgtype.Text        `json:"cancellation_reason"`
 	ID                 int64              `json:"id"`
 	CompanyID          int64              `json:"company_id"`
+	FromStatuses       []string           `json:"from_statuses"`
 }
 
 func (q *Queries) UpdateSalesOrderStatus(ctx context.Context, arg UpdateSalesOrderStatusParams) (int64, error) {
@@ -858,6 +912,7 @@ func (q *Queries) UpdateSalesOrderStatus(ctx context.Context, arg UpdateSalesOrd
 		arg.CancellationReason,
 		arg.ID,
 		arg.CompanyID,
+		arg.FromStatuses,
 	)
 	if err != nil {
 		return 0, err

@@ -99,7 +99,8 @@ UPDATE quotations SET
     rejected_at = sqlc.narg('rejected_at'),
     rejection_reason = sqlc.narg('rejection_reason'),
     updated_at = NOW()
-WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id');
+WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id')
+  AND status::text = ANY(sqlc.arg('from_statuses')::text[]);
 
 -- name: DeleteQuotationLines :exec
 DELETE FROM quotation_lines WHERE quotation_id = $1;
@@ -159,10 +160,23 @@ UPDATE sales_orders SET
     cancelled_at = sqlc.narg('cancelled_at'),
     cancellation_reason = sqlc.narg('cancellation_reason'),
     updated_at = NOW()
-WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id');
+WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id')
+  AND status::text = ANY(sqlc.arg('from_statuses')::text[]);
 
 -- name: DeleteSalesOrderLines :exec
 DELETE FROM sales_order_lines WHERE sales_order_id = $1;
+
+-- name: LockSalesOrderLines :many
+-- The shared first lock of every writer that guards a sales order's delivered
+-- quantity (sales order Cancel here, the delivery writers in S8): lines are
+-- locked in id order so no two writers can take them in opposite orders.
+SELECT id FROM sales_order_lines WHERE sales_order_id = $1 ORDER BY id FOR UPDATE;
+
+-- name: CountOpenDeliveriesForOrder :one
+SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = $1 AND status <> 'CANCELLED';
+
+-- name: SumDeliveredForOrder :one
+SELECT COALESCE(SUM(quantity_delivered), 0)::float8 AS delivered FROM sales_order_lines WHERE sales_order_id = $1;
 
 -- name: UpdateSalesOrderLineDelivered :exec
 UPDATE sales_order_lines SET quantity_delivered = $1, updated_at = NOW() WHERE id = $2;

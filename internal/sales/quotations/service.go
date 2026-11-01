@@ -225,10 +225,11 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuo
 	}
 
 	err = s.repo.WithTx(ctx, func(ctx context.Context, repo Repository) error {
-		if len(updates) > 0 {
-			if err := repo.Update(ctx, companyID, id, updates); err != nil {
-				return err
-			}
+		// Always run the conditional header UPDATE (it sets updated_at and
+		// only matches a DRAFT quotation): a status change since the
+		// pre-check aborts here, before any line is deleted or inserted.
+		if err := repo.Update(ctx, companyID, id, updates); err != nil {
+			return err
 		}
 
 		if req.Lines != nil {
@@ -260,7 +261,7 @@ func (s *Service) Submit(ctx context.Context, companyID, id int64, userID int64)
 		return nil, fmt.Errorf("%w: can only submit DRAFT quotations", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, companyID, id, QuotationStatusSubmitted, userID, nil)
+	err = s.repo.UpdateStatus(ctx, companyID, id, []QuotationStatus{QuotationStatusDraft}, QuotationStatusSubmitted, userID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("submit quotation: %w", err)
 	}
@@ -278,7 +279,7 @@ func (s *Service) Approve(ctx context.Context, companyID, id int64, approvedBy i
 		return nil, fmt.Errorf("%w: can only approve SUBMITTED quotations", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, companyID, id, QuotationStatusApproved, approvedBy, nil)
+	err = s.repo.UpdateStatus(ctx, companyID, id, []QuotationStatus{QuotationStatusSubmitted}, QuotationStatusApproved, approvedBy, nil)
 	if err != nil {
 		return nil, fmt.Errorf("approve quotation: %w", err)
 	}
@@ -296,7 +297,7 @@ func (s *Service) Reject(ctx context.Context, companyID, id int64, rejectedBy in
 		return nil, fmt.Errorf("%w: can only reject SUBMITTED quotations", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, companyID, id, QuotationStatusRejected, rejectedBy, &reason)
+	err = s.repo.UpdateStatus(ctx, companyID, id, []QuotationStatus{QuotationStatusSubmitted}, QuotationStatusRejected, rejectedBy, &reason)
 	if err != nil {
 		return nil, fmt.Errorf("reject quotation: %w", err)
 	}

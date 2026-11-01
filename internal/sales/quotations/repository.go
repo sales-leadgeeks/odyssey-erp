@@ -30,7 +30,10 @@ type Repository interface {
 	Create(ctx context.Context, quotation Quotation) (int64, error)
 	Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error
 	InsertLine(ctx context.Context, line QuotationLine) (int64, error)
-	UpdateStatus(ctx context.Context, companyID, id int64, status QuotationStatus, userID int64, reason *string) error
+	// UpdateStatus moves the quotation to `to` only while its status is one of
+	// `from`: ErrNotFound when it is not the company's, ErrInvalidStatus when
+	// its status is not in `from`.
+	UpdateStatus(ctx context.Context, companyID, id int64, from []QuotationStatus, to QuotationStatus, userID int64, reason *string) error
 	DeleteLines(ctx context.Context, quotationID int64) error
 	GenerateNumber(ctx context.Context, companyID int64, date time.Time) (string, error)
 }
@@ -324,7 +327,9 @@ func (r *repository) Update(ctx context.Context, companyID, id int64, updates ma
 		argPos++
 	}
 
-	query += fmt.Sprintf(" WHERE id = $%d AND company_id = $%d", argPos, argPos+1)
+	// Only a DRAFT quotation has an editable header; the predicate makes the
+	// service's DRAFT pre-check race-free.
+	query += fmt.Sprintf(" WHERE id = $%d AND company_id = $%d AND status = 'DRAFT'", argPos, argPos+1)
 	args = append(args, id, companyID)
 
 	tag, err := r.db.Exec(ctx, query, args...)
@@ -332,7 +337,7 @@ func (r *repository) Update(ctx context.Context, companyID, id int64, updates ma
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return r.statusMismatchError(ctx, companyID, id)
 	}
 	return nil
 }
@@ -377,7 +382,7 @@ func (r *repository) InsertLine(ctx context.Context, line QuotationLine) (int64,
 	return id, err
 }
 
-func (r *repository) UpdateStatus(ctx context.Context, companyID, id int64, status QuotationStatus, userID int64, reason *string) error {
+func (r *repository) UpdateStatus(ctx context.Context, companyID, id int64, from []QuotationStatus, status QuotationStatus, userID int64, reason *string) error {
 	var approvedBy, rejectedBy pgtype.Int8
 	var approvedAt, rejectedAt pgtype.Timestamptz
 	var rejectionReason pgtype.Text
@@ -398,6 +403,7 @@ func (r *repository) UpdateStatus(ctx context.Context, companyID, id int64, stat
 		Status:          sqlc.QuotationStatus(status),
 		ID:              id,
 		CompanyID:       companyID,
+		FromStatuses:    fromStrings(from),
 		ApprovedBy:      approvedBy,
 		ApprovedAt:      approvedAt,
 		RejectedBy:      rejectedBy,
@@ -408,9 +414,31 @@ func (r *repository) UpdateStatus(ctx context.Context, companyID, id int64, stat
 		return err
 	}
 	if rows == 0 {
-		return ErrNotFound
+		return r.statusMismatchError(ctx, companyID, id)
 	}
 	return nil
+}
+
+// statusMismatchError explains a conditional write that touched 0 rows: the
+// quotation is not the company's (or does not exist) -> ErrNotFound, otherwise
+// its status was not the expected one -> ErrInvalidStatus.
+func (r *repository) statusMismatchError(ctx context.Context, companyID, id int64) error {
+	var exists bool
+	if err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM quotations WHERE id = $1 AND company_id = $2)`, id, companyID).Scan(&exists); err != nil {
+		return fmt.Errorf("check quotation: %w", err)
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	return ErrInvalidStatus
+}
+
+func fromStrings(from []QuotationStatus) []string {
+	out := make([]string, 0, len(from))
+	for _, f := range from {
+		out = append(out, string(f))
+	}
+	return out
 }
 
 func (r *repository) DeleteLines(ctx context.Context, quotationID int64) error {

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,18 @@ type memoryRepo struct {
 	productCompany   map[int64]*int64
 	warehouseCompany map[int64]int64
 	warehouseChecks  int
+
+	// calls logs the guard and status calls in order.
+	calls []string
+	// fromCalls records the expected statuses each UpdateStatus received.
+	fromCalls [][]SalesOrderStatus
+	// afterGet runs once after the first Get returned (a concurrent writer
+	// that changes the order between the service's read and its write).
+	afterGet func()
+	// openDeliveries / delivered answer the Cancel guard queries.
+	openDeliveries int64
+	delivered      float64
+	deleteLines    int
 }
 
 func newMemoryRepo() *memoryRepo {
@@ -44,7 +57,13 @@ func (m *memoryRepo) WithTx(ctx context.Context, fn func(context.Context, Reposi
 func (m *memoryRepo) Get(ctx context.Context, companyID, id int64) (*SalesOrder, error) {
 	m.companies = append(m.companies, companyID)
 	if order, ok := m.orders[id]; ok {
-		return order, nil
+		c := *order
+		if m.afterGet != nil {
+			f := m.afterGet
+			m.afterGet = nil
+			defer f()
+		}
+		return &c, nil
 	}
 	return nil, ErrNotFound
 }
@@ -74,8 +93,13 @@ func (m *memoryRepo) Create(ctx context.Context, order SalesOrder) (int64, error
 func (m *memoryRepo) Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error {
 	m.companies = append(m.companies, companyID)
 	m.writes++
-	if _, ok := m.orders[id]; !ok {
+	m.calls = append(m.calls, "update")
+	o, ok := m.orders[id]
+	if !ok {
 		return ErrNotFound
+	}
+	if o.Status != SalesOrderStatusDraft {
+		return ErrInvalidStatus
 	}
 	return nil
 }
@@ -92,14 +116,42 @@ func (m *memoryRepo) InsertLine(ctx context.Context, line SalesOrderLine) (int64
 	return int64(len(m.lines)), nil
 }
 
-func (m *memoryRepo) UpdateStatus(ctx context.Context, companyID, id int64, status SalesOrderStatus, userID int64, reason *string) error {
+func (m *memoryRepo) UpdateStatus(ctx context.Context, companyID, id int64, from []SalesOrderStatus, status SalesOrderStatus, userID int64, reason *string) error {
 	m.companies = append(m.companies, companyID)
-	m.writes++
-	if o, ok := m.orders[id]; ok {
-		o.Status = status
-		return nil
+	m.fromCalls = append(m.fromCalls, from)
+	m.calls = append(m.calls, "status")
+	o, ok := m.orders[id]
+	if !ok {
+		return ErrNotFound
 	}
-	return ErrNotFound
+	for _, f := range from {
+		if o.Status == f {
+			m.writes++
+			o.Status = status
+			return nil
+		}
+	}
+	return ErrInvalidStatus
+}
+
+func (m *memoryRepo) WithTxIsolation(ctx context.Context, _ pgx.TxIsoLevel, fn func(context.Context, Repository) error) error {
+	m.calls = append(m.calls, "tx:"+"isolated")
+	return fn(ctx, m)
+}
+
+func (m *memoryRepo) LockLines(ctx context.Context, orderID int64) error {
+	m.calls = append(m.calls, "lock")
+	return nil
+}
+
+func (m *memoryRepo) CountOpenDeliveries(ctx context.Context, orderID int64) (int64, error) {
+	m.calls = append(m.calls, "count")
+	return m.openDeliveries, nil
+}
+
+func (m *memoryRepo) DeliveredQuantity(ctx context.Context, orderID int64) (float64, error) {
+	m.calls = append(m.calls, "delivered")
+	return m.delivered, nil
 }
 
 func (m *memoryRepo) UpdateQuotationStatus(ctx context.Context, companyID, quotationID int64, status quotations.QuotationStatus) error {
@@ -115,6 +167,8 @@ func (m *memoryRepo) WarehouseBelongsToCompany(ctx context.Context, companyID, w
 }
 
 func (m *memoryRepo) DeleteLines(ctx context.Context, orderID int64) error {
+	m.deleteLines++
+	m.calls = append(m.calls, "delete-lines")
 	return nil
 }
 
@@ -209,4 +263,105 @@ func TestConfirmSalesOrder(t *testing.T) {
 	updated, _ := repo.Get(context.Background(), 1, 1)
 	require.Equal(t, SalesOrderStatusConfirmed, updated.Status)
 	require.Equal(t, order.Status, updated.Status)
+}
+
+func draftOrder(m *memoryRepo, status SalesOrderStatus) {
+	m.orders[1] = &SalesOrder{ID: 1, CompanyID: 1, DocNumber: "SO-001", Status: status}
+}
+
+func TestConfirmPassesExpectedStatus(t *testing.T) {
+	repo := newMemoryRepo()
+	draftOrder(repo, SalesOrderStatusDraft)
+	svc := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{})
+
+	_, err := svc.Confirm(context.Background(), 1, 1, 1)
+	require.NoError(t, err)
+	require.Equal(t, [][]SalesOrderStatus{{SalesOrderStatusDraft}}, repo.fromCalls)
+}
+
+func TestConfirmLosingTheRaceIsInvalidStatus(t *testing.T) {
+	repo := newMemoryRepo()
+	draftOrder(repo, SalesOrderStatusDraft)
+	// A concurrent Confirm commits between this call's read and its write.
+	repo.afterGet = func() { repo.orders[1].Status = SalesOrderStatusConfirmed }
+	svc := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{})
+
+	_, err := svc.Confirm(context.Background(), 1, 1, 1)
+	require.ErrorIs(t, err, ErrInvalidStatus)
+	require.Zero(t, repo.writes, "the stale transition must not write")
+}
+
+func TestCancelPassesExpectedStatuses(t *testing.T) {
+	repo := newMemoryRepo()
+	draftOrder(repo, SalesOrderStatusConfirmed)
+	svc := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{})
+
+	_, err := svc.Cancel(context.Background(), 1, 1, 1, "customer withdrew")
+	require.NoError(t, err)
+	require.Equal(t, [][]SalesOrderStatus{{SalesOrderStatusDraft, SalesOrderStatusConfirmed, SalesOrderStatusProcessing}}, repo.fromCalls)
+}
+
+func TestCancelLocksLinesBeforeCountingDeliveries(t *testing.T) {
+	repo := newMemoryRepo()
+	draftOrder(repo, SalesOrderStatusConfirmed)
+	svc := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{})
+
+	_, err := svc.Cancel(context.Background(), 1, 1, 1, "r")
+	require.NoError(t, err)
+	var guard []string
+	for _, c := range repo.calls {
+		if c != "tx:isolated" {
+			guard = append(guard, c)
+		}
+	}
+	require.Equal(t, []string{"lock", "count", "delivered", "status"}, guard)
+	require.Contains(t, repo.calls, "tx:isolated", "the guard runs in the isolated transaction")
+}
+
+func TestCancelRefusedWithOpenDeliveryOrders(t *testing.T) {
+	repo := newMemoryRepo()
+	draftOrder(repo, SalesOrderStatusConfirmed)
+	repo.openDeliveries = 1
+	svc := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{})
+
+	_, err := svc.Cancel(context.Background(), 1, 1, 1, "r")
+	require.ErrorIs(t, err, ErrInvalidStatus)
+	require.ErrorContains(t, err, "open or completed deliveries")
+	require.Equal(t, SalesOrderStatusConfirmed, repo.orders[1].Status)
+	require.Empty(t, repo.fromCalls, "no status update after the refusal")
+}
+
+func TestCancelRefusedWithDeliveredQuantity(t *testing.T) {
+	repo := newMemoryRepo()
+	draftOrder(repo, SalesOrderStatusProcessing)
+	repo.delivered = 2
+	svc := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{})
+
+	_, err := svc.Cancel(context.Background(), 1, 1, 1, "r")
+	require.ErrorIs(t, err, ErrInvalidStatus)
+	require.Equal(t, SalesOrderStatusProcessing, repo.orders[1].Status)
+}
+
+func TestUpdateHeaderIsConditionalAndAbortsBeforeLines(t *testing.T) {
+	repo := newMemoryRepo()
+	draftOrder(repo, SalesOrderStatusDraft)
+	// The order is confirmed after the service read it as DRAFT.
+	repo.afterGet = func() { repo.orders[1].Status = SalesOrderStatusConfirmed }
+	svc := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{})
+	lines := []CreateSalesOrderLineReq{{ProductID: 1, FulfillmentWarehouseID: 2, Quantity: 1, UnitPrice: 1, UOM: "PCS"}}
+
+	_, err := svc.Update(context.Background(), 1, 1, UpdateSalesOrderRequest{Lines: &lines})
+	require.ErrorIs(t, err, ErrInvalidStatus)
+	require.Zero(t, repo.deleteLines, "lines must not be deleted when the header is no longer DRAFT")
+	require.Empty(t, repo.lines)
+}
+
+func TestUpdateRunsHeaderUpdateEvenWithoutFieldChanges(t *testing.T) {
+	repo := newMemoryRepo()
+	draftOrder(repo, SalesOrderStatusDraft)
+	svc := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{})
+
+	_, err := svc.Update(context.Background(), 1, 1, UpdateSalesOrderRequest{})
+	require.NoError(t, err)
+	require.Equal(t, 1, repo.writes, "the conditional header UPDATE runs (and bumps updated_at) unconditionally")
 }

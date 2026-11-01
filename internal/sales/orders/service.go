@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
@@ -16,6 +17,9 @@ var (
 	// the customer of the quotation it converts.
 	ErrQuotationCustomerMismatch = errors.New("quotation belongs to a different customer")
 )
+
+// cancellableStatuses are the statuses a sales order can be cancelled from.
+var cancellableStatuses = []SalesOrderStatus{SalesOrderStatusDraft, SalesOrderStatusConfirmed, SalesOrderStatusProcessing}
 
 type Service struct {
 	repo         Repository
@@ -244,10 +248,11 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 	}
 
 	err = s.repo.WithTx(ctx, func(ctx context.Context, repo Repository) error {
-		if len(updates) > 0 {
-			if err := repo.Update(ctx, companyID, id, updates); err != nil {
-				return err
-			}
+		// Always run the conditional header UPDATE (it sets updated_at and
+		// only matches a DRAFT order): a status change since the pre-check
+		// aborts here, before any line is deleted or inserted.
+		if err := repo.Update(ctx, companyID, id, updates); err != nil {
+			return err
 		}
 
 		if req.Lines != nil {
@@ -286,7 +291,7 @@ func (s *Service) Confirm(ctx context.Context, companyID, id int64, userID int64
 		return nil, fmt.Errorf("%w: can only confirm DRAFT orders", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, companyID, id, SalesOrderStatusConfirmed, userID, nil)
+	err = s.repo.UpdateStatus(ctx, companyID, id, []SalesOrderStatus{SalesOrderStatusDraft}, SalesOrderStatusConfirmed, userID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("confirm order: %w", err)
 	}
@@ -304,7 +309,26 @@ func (s *Service) Cancel(ctx context.Context, companyID, id int64, cancelledBy i
 		return nil, fmt.Errorf("%w: order is already final", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, companyID, id, SalesOrderStatusCancelled, cancelledBy, &reason)
+	// One READ COMMITTED transaction: take the lines lock every delivery
+	// writer takes first, then look for deliveries, then flip the status. A
+	// delivery Create racing this blocks on the lock and re-reads the status.
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, repo Repository) error {
+		if err := repo.LockLines(ctx, id); err != nil {
+			return err
+		}
+		open, err := repo.CountOpenDeliveries(ctx, id)
+		if err != nil {
+			return fmt.Errorf("count open deliveries: %w", err)
+		}
+		delivered, err := repo.DeliveredQuantity(ctx, id)
+		if err != nil {
+			return fmt.Errorf("sum delivered quantity: %w", err)
+		}
+		if open > 0 || delivered > 0 {
+			return fmt.Errorf("%w: order has open or completed deliveries", ErrInvalidStatus)
+		}
+		return repo.UpdateStatus(ctx, companyID, id, cancellableStatuses, SalesOrderStatusCancelled, cancelledBy, &reason)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("cancel order: %w", err)
 	}

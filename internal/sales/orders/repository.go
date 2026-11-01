@@ -27,13 +27,24 @@ var (
 
 type Repository interface {
 	WithTx(ctx context.Context, fn func(context.Context, Repository) error) error
+	// WithTxIsolation runs fn in one transaction at the given isolation level.
+	WithTxIsolation(ctx context.Context, level pgx.TxIsoLevel, fn func(context.Context, Repository) error) error
 	Get(ctx context.Context, companyID, id int64) (*SalesOrder, error)
 	GetByDocNumber(ctx context.Context, companyID int64, docNumber string) (*SalesOrder, error)
 	List(ctx context.Context, req ListSalesOrdersRequest) ([]SalesOrderWithDetails, int, error)
 	Create(ctx context.Context, order SalesOrder) (int64, error)
 	Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error
 	InsertLine(ctx context.Context, line SalesOrderLine) (int64, error)
-	UpdateStatus(ctx context.Context, companyID, id int64, status SalesOrderStatus, userID int64, reason *string) error
+	// UpdateStatus moves the order to `to` only while its status is one of
+	// `from`: ErrNotFound when the order is not the company's, ErrInvalidStatus
+	// when its status is not in `from`.
+	UpdateStatus(ctx context.Context, companyID, id int64, from []SalesOrderStatus, to SalesOrderStatus, userID int64, reason *string) error
+	// LockLines takes the shared first lock (LockSalesOrderLines).
+	LockLines(ctx context.Context, orderID int64) error
+	// CountOpenDeliveries counts the order's delivery orders that are not CANCELLED.
+	CountOpenDeliveries(ctx context.Context, orderID int64) (int64, error)
+	// DeliveredQuantity sums quantity_delivered over the order's lines.
+	DeliveredQuantity(ctx context.Context, orderID int64) (float64, error)
 	UpdateQuotationStatus(ctx context.Context, companyID, quotationID int64, status quotations.QuotationStatus) error
 	WarehouseBelongsToCompany(ctx context.Context, companyID, warehouseID int64) (bool, error)
 	DeleteLines(ctx context.Context, orderID int64) error
@@ -69,6 +80,45 @@ func (r *repository) WithTx(ctx context.Context, fn func(context.Context, Reposi
 		}
 		return fn(ctx, repoTx)
 	})
+}
+
+func (r *repository) WithTxIsolation(ctx context.Context, level pgx.TxIsoLevel, fn func(context.Context, Repository) error) error {
+	return db.WithTxIsolation(ctx, r.pool, level, func(tx pgx.Tx) error {
+		return fn(ctx, &repository{db: tx, queries: r.queries.WithTx(tx), pool: r.pool})
+	})
+}
+
+// LockLines takes the shared first lock of the order (see
+// sql/queries/sales.sql LockSalesOrderLines). It must run inside a
+// transaction to hold anything.
+func (r *repository) LockLines(ctx context.Context, orderID int64) error {
+	if _, err := r.queries.LockSalesOrderLines(ctx, orderID); err != nil {
+		return fmt.Errorf("lock sales order lines: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) CountOpenDeliveries(ctx context.Context, orderID int64) (int64, error) {
+	return r.queries.CountOpenDeliveriesForOrder(ctx, orderID)
+}
+
+func (r *repository) DeliveredQuantity(ctx context.Context, orderID int64) (float64, error) {
+	return r.queries.SumDeliveredForOrder(ctx, orderID)
+}
+
+// statusMismatchError explains a conditional write that touched 0 rows: the
+// order is not the company's (or does not exist) -> ErrNotFound, otherwise its
+// status was not the expected one -> ErrInvalidStatus. The probe is scoped by
+// company, so another company's order is indistinguishable from an unknown id.
+func (r *repository) statusMismatchError(ctx context.Context, companyID, id int64) error {
+	var exists bool
+	if err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM sales_orders WHERE id = $1 AND company_id = $2)`, id, companyID).Scan(&exists); err != nil {
+		return fmt.Errorf("check sales order: %w", err)
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	return ErrInvalidStatus
 }
 
 func (r *repository) Get(ctx context.Context, companyID, id int64) (*SalesOrder, error) {
@@ -333,7 +383,9 @@ func (r *repository) Update(ctx context.Context, companyID, id int64, updates ma
 		argPos++
 	}
 
-	query += fmt.Sprintf(" WHERE id = $%d AND company_id = $%d", argPos, argPos+1)
+	// Only a DRAFT order has an editable header; the predicate makes the
+	// service's DRAFT pre-check race-free.
+	query += fmt.Sprintf(" WHERE id = $%d AND company_id = $%d AND status = 'DRAFT'", argPos, argPos+1)
 	args = append(args, id, companyID)
 
 	tag, err := r.db.Exec(ctx, query, args...)
@@ -341,7 +393,7 @@ func (r *repository) Update(ctx context.Context, companyID, id int64, updates ma
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return r.statusMismatchError(ctx, companyID, id)
 	}
 	return nil
 }
@@ -407,7 +459,7 @@ func (r *repository) lineReferenceError(ctx context.Context, line SalesOrderLine
 	}
 }
 
-func (r *repository) UpdateStatus(ctx context.Context, companyID, id int64, status SalesOrderStatus, userID int64, reason *string) error {
+func (r *repository) UpdateStatus(ctx context.Context, companyID, id int64, from []SalesOrderStatus, status SalesOrderStatus, userID int64, reason *string) error {
 	var confirmedBy, cancelledBy pgtype.Int8
 	var confirmedAt, cancelledAt pgtype.Timestamptz
 	var cancellationReason pgtype.Text
@@ -428,6 +480,7 @@ func (r *repository) UpdateStatus(ctx context.Context, companyID, id int64, stat
 		Status:             sqlc.SalesOrderStatus(status),
 		ID:                 id,
 		CompanyID:          companyID,
+		FromStatuses:       fromStrings(from),
 		ConfirmedBy:        confirmedBy,
 		ConfirmedAt:        confirmedAt,
 		CancelledBy:        cancelledBy,
@@ -438,7 +491,7 @@ func (r *repository) UpdateStatus(ctx context.Context, companyID, id int64, stat
 		return err
 	}
 	if rows == 0 {
-		return ErrNotFound
+		return r.statusMismatchError(ctx, companyID, id)
 	}
 	return nil
 }
@@ -643,4 +696,12 @@ func sortOrderSalesOrders(sortBy, sortDir string) string {
 	default:
 		return "so.order_date DESC, so.id DESC" // Default fallback
 	}
+}
+
+func fromStrings(from []SalesOrderStatus) []string {
+	out := make([]string, 0, len(from))
+	for _, f := range from {
+		out = append(out, string(f))
+	}
+	return out
 }

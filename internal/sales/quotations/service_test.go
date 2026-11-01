@@ -20,6 +20,10 @@ type memoryRepo struct {
 	writes         int
 	lines          []QuotationLine
 	productCompany map[int64]*int64
+
+	fromCalls   [][]QuotationStatus
+	afterGet    func()
+	deleteLines int
 }
 
 func newMemoryRepo() *memoryRepo {
@@ -37,7 +41,13 @@ func (m *memoryRepo) WithTx(ctx context.Context, fn func(context.Context, Reposi
 func (m *memoryRepo) Get(ctx context.Context, companyID, id int64) (*Quotation, error) {
 	m.companies = append(m.companies, companyID)
 	if q, ok := m.quotations[id]; ok {
-		return q, nil
+		c := *q
+		if m.afterGet != nil {
+			f := m.afterGet
+			m.afterGet = nil
+			defer f()
+		}
+		return &c, nil
 	}
 	return nil, ErrNotFound
 }
@@ -77,8 +87,12 @@ func (m *memoryRepo) Create(ctx context.Context, quotation Quotation) (int64, er
 func (m *memoryRepo) Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error {
 	m.companies = append(m.companies, companyID)
 	m.writes++
-	if _, ok := m.quotations[id]; !ok {
+	q, ok := m.quotations[id]
+	if !ok {
 		return ErrNotFound
+	}
+	if q.Status != QuotationStatusDraft {
+		return ErrInvalidStatus
 	}
 	return nil
 }
@@ -95,17 +109,25 @@ func (m *memoryRepo) InsertLine(ctx context.Context, line QuotationLine) (int64,
 	return int64(len(m.lines)), nil
 }
 
-func (m *memoryRepo) UpdateStatus(ctx context.Context, companyID, id int64, status QuotationStatus, userID int64, reason *string) error {
+func (m *memoryRepo) UpdateStatus(ctx context.Context, companyID, id int64, from []QuotationStatus, status QuotationStatus, userID int64, reason *string) error {
 	m.companies = append(m.companies, companyID)
-	m.writes++
-	if q, ok := m.quotations[id]; ok {
-		q.Status = status
-		return nil
+	m.fromCalls = append(m.fromCalls, from)
+	q, ok := m.quotations[id]
+	if !ok {
+		return ErrNotFound
 	}
-	return ErrNotFound
+	for _, f := range from {
+		if q.Status == f {
+			m.writes++
+			q.Status = status
+			return nil
+		}
+	}
+	return ErrInvalidStatus
 }
 
 func (m *memoryRepo) DeleteLines(ctx context.Context, quotationID int64) error {
+	m.deleteLines++
 	return nil
 }
 
@@ -186,4 +208,65 @@ func TestSubmitQuotation(t *testing.T) {
 	updated, _ := repo.Get(context.Background(), 1, 1)
 	require.Equal(t, QuotationStatusSubmitted, updated.Status)
 	require.Equal(t, qt.Status, updated.Status)
+}
+
+func seedQuotation(m *memoryRepo, status QuotationStatus) {
+	m.quotations[1] = &Quotation{ID: 1, CompanyID: 1, DocNumber: "QT-001", Status: status}
+}
+
+func TestQuotationTransitionsPassExpectedStatus(t *testing.T) {
+	cases := []struct {
+		name   string
+		start  QuotationStatus
+		run    func(*Service) error
+		expect []QuotationStatus
+	}{
+		{"submit", QuotationStatusDraft, func(s *Service) error { _, err := s.Submit(context.Background(), 1, 1, 1); return err }, []QuotationStatus{QuotationStatusDraft}},
+		{"approve", QuotationStatusSubmitted, func(s *Service) error { _, err := s.Approve(context.Background(), 1, 1, 1); return err }, []QuotationStatus{QuotationStatusSubmitted}},
+		{"reject", QuotationStatusSubmitted, func(s *Service) error { _, err := s.Reject(context.Background(), 1, 1, 1, "no"); return err }, []QuotationStatus{QuotationStatusSubmitted}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newMemoryRepo()
+			seedQuotation(repo, tc.start)
+			svc := NewService(repo, &mockCustomerRepo{})
+			require.NoError(t, tc.run(svc))
+			require.Equal(t, [][]QuotationStatus{tc.expect}, repo.fromCalls)
+		})
+	}
+}
+
+func TestQuotationApproveLosingTheRaceIsInvalidStatus(t *testing.T) {
+	repo := newMemoryRepo()
+	seedQuotation(repo, QuotationStatusSubmitted)
+	repo.afterGet = func() { repo.quotations[1].Status = QuotationStatusRejected }
+	svc := NewService(repo, &mockCustomerRepo{})
+
+	_, err := svc.Approve(context.Background(), 1, 1, 1)
+	require.ErrorIs(t, err, ErrInvalidStatus)
+	require.Equal(t, QuotationStatusRejected, repo.quotations[1].Status)
+	require.Zero(t, repo.writes)
+}
+
+func TestQuotationUpdateHeaderIsConditionalAndAbortsBeforeLines(t *testing.T) {
+	repo := newMemoryRepo()
+	seedQuotation(repo, QuotationStatusDraft)
+	repo.afterGet = func() { repo.quotations[1].Status = QuotationStatusSubmitted }
+	svc := NewService(repo, &mockCustomerRepo{})
+	lines := []CreateQuotationLineReq{{ProductID: 1, Quantity: 1, UnitPrice: 1, UOM: "PCS"}}
+
+	_, err := svc.Update(context.Background(), 1, 1, UpdateQuotationRequest{Lines: &lines})
+	require.ErrorIs(t, err, ErrInvalidStatus)
+	require.Zero(t, repo.deleteLines)
+	require.Empty(t, repo.lines)
+}
+
+func TestQuotationUpdateRunsHeaderUpdateEvenWithoutFieldChanges(t *testing.T) {
+	repo := newMemoryRepo()
+	seedQuotation(repo, QuotationStatusDraft)
+	svc := NewService(repo, &mockCustomerRepo{})
+
+	_, err := svc.Update(context.Background(), 1, 1, UpdateQuotationRequest{})
+	require.NoError(t, err)
+	require.Equal(t, 1, repo.writes)
 }
