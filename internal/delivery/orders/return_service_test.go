@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -65,8 +66,20 @@ func (r *returnRepoFake) GenerateReturnDocNumber(context.Context, int64, time.Ti
 func (r *returnRepoFake) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
 	return fn(ctx, &returnTxFake{repo: r})
 }
+func (r *returnRepoFake) WithTxIsolation(ctx context.Context, _ pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error {
+	return fn(ctx, &returnTxFake{repo: r})
+}
 
 type returnTxFake struct{ repo *returnRepoFake }
+
+func (*returnTxFake) PGXTx() pgx.Tx                                    { return nil }
+func (*returnTxFake) LockSalesOrderLines(context.Context, int64) error { return nil }
+func (t *returnTxFake) LockDeliveryOrder(context.Context, int64) (Status, error) {
+	if t.repo.delivery == nil {
+		return "", ErrNotFound
+	}
+	return t.repo.delivery.Status, nil
+}
 
 func (*returnTxFake) CreateDeliveryOrder(context.Context, DeliveryOrder) (int64, error) {
 	return 0, nil
@@ -75,7 +88,7 @@ func (*returnTxFake) InsertLine(context.Context, Line) (int64, error) { return 0
 func (*returnTxFake) UpdateDeliveryOrder(context.Context, int64, map[string]interface{}) error {
 	return nil
 }
-func (*returnTxFake) UpdateStatus(context.Context, int64, Status, map[string]interface{}) error {
+func (*returnTxFake) UpdateStatus(context.Context, int64, []Status, Status, map[string]interface{}) error {
 	return nil
 }
 func (*returnTxFake) DeleteLines(context.Context, int64) error                 { return nil }
@@ -90,7 +103,7 @@ func (t *returnTxFake) InsertReturnLine(_ context.Context, line ReturnLine) (int
 	t.repo.returned.Lines = append(t.repo.returned.Lines, line)
 	return 1, nil
 }
-func (t *returnTxFake) UpdateReturnStatus(_ context.Context, _ int64, status ReturnStatus, _ map[string]interface{}) error {
+func (t *returnTxFake) UpdateReturnStatus(_ context.Context, _ int64, _ []ReturnStatus, status ReturnStatus, _ map[string]interface{}) error {
 	t.repo.returned.Status = status
 	return nil
 }
@@ -101,14 +114,16 @@ func (*returnTxFake) DeleteReturnLines(context.Context, int64) error { return ni
 // stock shortage.
 type inventoryFake struct{ reduced, restocked []InventoryItem }
 
-func (f *inventoryFake) Reduce(_ context.Context, items []InventoryItem) error {
+func (f *inventoryFake) ReduceTx(_ context.Context, _ pgx.Tx, items []InventoryItem) error {
 	f.reduced = append(f.reduced, items...)
 	return nil
 }
-func (f *inventoryFake) Restock(_ context.Context, items []InventoryItem) error {
+func (f *inventoryFake) RestockTx(_ context.Context, _ pgx.Tx, items []InventoryItem) error {
 	f.restocked = append(f.restocked, items...)
 	return nil
 }
+func (*inventoryFake) AuditReduce(context.Context, []InventoryItem)  {}
+func (*inventoryFake) AuditRestock(context.Context, []InventoryItem) {}
 func (f *inventoryFake) CheckAvailability(context.Context, int64, int64) (float64, error) {
 	return 1e9, nil
 }
@@ -145,9 +160,12 @@ func TestConfirmReturnReversesOnCancel(t *testing.T) {
 	returned, err := service.CancelReturnDeliveryOrder(context.Background(), 1, 1, 3, "customer rejected")
 	require.NoError(t, err)
 	require.Equal(t, ReturnStatusCancelled, returned.Status)
-	require.Len(t, stock.restocked, 1)
-	require.Equal(t, -2.0, stock.restocked[0].Quantity)
-	require.Equal(t, "RDO-RDO-2-X", stock.restocked[0].Code)
+	// The reversal takes the restocked quantity back out of stock, with a
+	// code of its own per return line (RDO-<number>-X-<returnLineID>).
+	require.Empty(t, stock.restocked)
+	require.Len(t, stock.reduced, 1)
+	require.Equal(t, 2.0, stock.reduced[0].Quantity)
+	require.Equal(t, "RDO-RDO-2-X-0", stock.reduced[0].Code)
 }
 
 func TestCreateReturnRejectsDuplicateLinesBeyondDelivered(t *testing.T) {

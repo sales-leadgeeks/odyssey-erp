@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -29,7 +31,17 @@ type Repository interface {
 	HasCreditNoteForReturn(ctx context.Context, returnDeliveryOrderID int64) (bool, error)
 
 	// Write operations (transactional)
+
+	// WithTx runs fn in a REPEATABLE READ transaction (the default for the
+	// callers that are not guarded writers).
 	WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error
+	// WithTxIsolation runs fn in one transaction at the given isolation
+	// level. The guarded writers (Create, Update, Confirm, MarkInTransit,
+	// MarkDelivered, Cancel and the return create/confirm/cancel) use
+	// pgx.ReadCommitted: they take their row locks first, in the global lock
+	// order, so a blocked lock re-reads the latest committed row instead of
+	// failing with SQLSTATE 40001.
+	WithTxIsolation(ctx context.Context, level pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error
 
 	// Helpers
 	GenerateDocNumber(ctx context.Context, companyID int64, date time.Time) (string, error)
@@ -41,16 +53,31 @@ type Repository interface {
 
 // TxRepository exposes transactional write operations.
 type TxRepository interface {
+	// PGXTx is the underlying transaction, handed to the inventory client so
+	// the stock movements and their GL postings join it.
+	PGXTx() pgx.Tx
+	// LockSalesOrderLines takes the first lock of the global delivery lock
+	// order: every line of the sales order, FOR UPDATE in id order
+	// (sql/queries/sales.sql LockSalesOrderLines).
+	LockSalesOrderLines(ctx context.Context, salesOrderID int64) error
+	// LockDeliveryOrder locks the delivery order row (the second lock of the
+	// global order) and returns its current status.
+	LockDeliveryOrder(ctx context.Context, id int64) (Status, error)
+
 	CreateDeliveryOrder(ctx context.Context, do DeliveryOrder) (int64, error)
 	InsertLine(ctx context.Context, line Line) (int64, error)
 	UpdateDeliveryOrder(ctx context.Context, id int64, updates map[string]interface{}) error
-	UpdateStatus(ctx context.Context, id int64, status Status, updates map[string]interface{}) error
+	// UpdateStatus moves the order to `to` only while its status is one of
+	// `from`; ErrStatusChanged when no row matched.
+	UpdateStatus(ctx context.Context, id int64, from []Status, to Status, updates map[string]interface{}) error
 	DeleteLines(ctx context.Context, deliveryOrderID int64) error
 	UpdateLineQuantity(ctx context.Context, lineID int64, quantityDelivered float64) error
 
 	CreateReturnDeliveryOrder(ctx context.Context, rdo ReturnDeliveryOrder) (int64, error)
 	InsertReturnLine(ctx context.Context, line ReturnLine) (int64, error)
-	UpdateReturnStatus(ctx context.Context, id int64, status ReturnStatus, updates map[string]interface{}) error
+	// UpdateReturnStatus moves the return to `to` only while its status is
+	// one of `from`; ErrStatusChanged when no row matched.
+	UpdateReturnStatus(ctx context.Context, id int64, from []ReturnStatus, to ReturnStatus, updates map[string]interface{}) error
 	DeleteReturnLines(ctx context.Context, returnDeliveryOrderID int64) error
 }
 
@@ -83,21 +110,43 @@ type txRepository struct {
 	queries *sqlc.Queries
 }
 
-// WithTx wraps callback in repeatable-read transaction.
+// WithTx wraps callback in a repeatable-read transaction.
 func (r *repository) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	return r.WithTxIsolation(ctx, pgx.RepeatableRead, fn)
+}
+
+// WithTxIsolation wraps callback in a transaction at the given isolation
+// level (internal/platform/db.WithTxIsolation).
+func (r *repository) WithTxIsolation(ctx context.Context, level pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error {
+	return db.WithTxIsolation(ctx, r.pool, level, func(tx pgx.Tx) error {
+		return fn(ctx, &txRepository{tx: tx, queries: r.queries.WithTx(tx)})
+	})
+}
+
+// PGXTx returns the underlying transaction.
+func (t *txRepository) PGXTx() pgx.Tx {
+	return t.tx
+}
+
+// LockSalesOrderLines locks the sales order's lines in id order.
+func (t *txRepository) LockSalesOrderLines(ctx context.Context, salesOrderID int64) error {
+	if _, err := t.queries.LockSalesOrderLines(ctx, salesOrderID); err != nil {
+		return fmt.Errorf("lock sales order lines: %w", err)
+	}
+	return nil
+}
+
+// LockDeliveryOrder locks the delivery order row and returns its status.
+func (t *txRepository) LockDeliveryOrder(ctx context.Context, id int64) (Status, error) {
+	var status string
+	err := t.tx.QueryRow(ctx, `SELECT status::text FROM delivery_orders WHERE id = $1 FOR UPDATE`, id).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
 	if err != nil {
-		return err
+		return "", fmt.Errorf("lock delivery order: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	q := r.queries.WithTx(tx)
-	wrapper := &txRepository{tx: tx, queries: q}
-
-	if err := fn(ctx, wrapper); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return Status(status), nil
 }
 
 // GetByID retrieves a delivery order by ID with lines.
@@ -658,7 +707,7 @@ func (r *repository) getReturnLines(ctx context.Context, returnDeliveryOrderID i
 	query := `
 		SELECT l.id, l.return_delivery_order_id, l.delivery_order_line_id, l.product_id, l.quantity_returned,
 		       l.unit_price, l.restock_warehouse_id, l.lot_number, l.serial_numbers, l.notes, l.line_order,
-		       l.created_at, l.updated_at, p.code AS product_code, p.name AS product_name,
+		       l.created_at, l.updated_at, p.sku AS product_code, p.name AS product_name,
 		       dol.quantity_delivered AS original_quantity_delivered
 		FROM return_delivery_order_lines l
 		INNER JOIN products p ON p.id = l.product_id
@@ -836,24 +885,23 @@ func (t *txRepository) InsertReturnLine(ctx context.Context, line ReturnLine) (i
 	return id, err
 }
 
-func (t *txRepository) UpdateReturnStatus(ctx context.Context, id int64, status ReturnStatus, updates map[string]interface{}) error {
-	setClauses := []string{"status = $2", "updated_at = NOW()"}
-	args := []interface{}{id, string(status)}
-	argPos := 3
-
-	for key, value := range updates {
-		setClauses = append(setClauses, fmt.Sprintf("%s = $%d", key, argPos))
-		args = append(args, value)
-		argPos++
+func (t *txRepository) UpdateReturnStatus(ctx context.Context, id int64, from []ReturnStatus, to ReturnStatus, updates map[string]interface{}) error {
+	fromText := make([]string, len(from))
+	for i, st := range from {
+		fromText[i] = string(st)
 	}
+	setClauses := []string{"status = $3", "updated_at = NOW()"}
+	args := []interface{}{id, fromText, string(to)}
+	setClauses, args = appendSetClauses(setClauses, args, updates)
 
-	query := fmt.Sprintf("UPDATE return_delivery_orders SET %s WHERE id = $1", strings.Join(setClauses, ", "))
+	// status::text on both sides: pgx has no codec for arrays of the enum.
+	query := fmt.Sprintf("UPDATE return_delivery_orders SET %s WHERE id = $1 AND status::text = ANY($2::text[])", strings.Join(setClauses, ", "))
 	cmd, err := t.tx.Exec(ctx, query, args...)
 	if err != nil {
 		return err
 	}
 	if cmd.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrStatusChanged
 	}
 	return nil
 }

@@ -15,6 +15,9 @@ var (
 	ErrCannotShip    = errors.New("cannot ship delivery order in current status")
 	ErrCannotDeliver = errors.New("cannot deliver order in current status")
 	ErrCannotCancel  = errors.New("cannot cancel delivery order in current status")
+	// ErrStatusChanged: the document's status changed between the check and
+	// the conditional status update (a concurrent action won); reload it.
+	ErrStatusChanged = errors.New("delivery document status changed; reload and try again")
 
 	// Validation errors.
 	ErrEmptyLines          = errors.New("at least one line is required")

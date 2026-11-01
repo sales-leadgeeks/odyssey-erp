@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // InventoryItem represents an item for inventory reduction.
@@ -20,10 +22,15 @@ type InventoryItem struct {
 	RefID       string
 }
 
-// InventoryClient provides inventory operations.
+// InventoryClient provides inventory operations. ReduceTx and RestockTx run
+// on the caller's transaction (stock movements and their GL postings commit
+// or roll back with the delivery status change); AuditReduce and
+// AuditRestock record the audit of items whose transaction has committed.
 type InventoryClient interface {
-	Reduce(ctx context.Context, items []InventoryItem) error
-	Restock(ctx context.Context, items []InventoryItem) error
+	ReduceTx(ctx context.Context, tx pgx.Tx, items []InventoryItem) error
+	RestockTx(ctx context.Context, tx pgx.Tx, items []InventoryItem) error
+	AuditReduce(ctx context.Context, items []InventoryItem)
+	AuditRestock(ctx context.Context, items []InventoryItem)
 	CheckAvailability(ctx context.Context, warehouseID, productID int64) (float64, error)
 }
 
@@ -111,7 +118,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, createdBy int64
 
 	// Create in transaction
 	var doID int64
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
 		do := DeliveryOrder{
 			DocNumber:      docNumber,
 			CompanyID:      req.CompanyID,
@@ -189,7 +196,7 @@ func (s *Service) Update(ctx context.Context, id, companyID int64, req UpdateReq
 		updates["notes"] = req.Notes
 	}
 
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
 		if len(updates) > 0 {
 			if err := tx.UpdateDeliveryOrder(ctx, id, updates); err != nil {
 				return fmt.Errorf("update: %w", err)
@@ -291,47 +298,60 @@ func (s *Service) Confirm(ctx context.Context, id, companyID, confirmedBy int64)
 	}
 
 	confirmedAt := time.Now()
+	items := deliveryItems(existing, "C", "Confirmed", confirmedBy)
 
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	// One READ COMMITTED transaction in the global lock order: sales order
+	// lines, then the delivery order row (the conditional status update),
+	// then the stock movements and their GL postings. Status, stock and GL
+	// commit or roll back together.
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
+		if err := tx.LockSalesOrderLines(ctx, existing.SalesOrderID); err != nil {
+			return err
+		}
 		updates := map[string]interface{}{
 			"confirmed_by": confirmedBy,
 			"confirmed_at": confirmedAt,
 		}
-		if err := tx.UpdateStatus(ctx, id, StatusConfirmed, updates); err != nil {
+		if err := tx.UpdateStatus(ctx, id, []Status{StatusDraft}, StatusConfirmed, updates); err != nil {
 			return err
 		}
-
+		if s.inventory != nil {
+			if err := s.inventory.ReduceTx(ctx, tx.PGXTx(), items); err != nil {
+				return fmt.Errorf("reduce inventory: %w", err)
+			}
+		}
 		return nil
 	})
-
 	if err != nil {
 		return nil, err
 	}
-
-	// Inventory reduction
 	if s.inventory != nil {
-		items := make([]InventoryItem, 0, len(existing.Lines))
-		for _, line := range existing.Lines {
-			items = append(items, InventoryItem{
-				WarehouseID: existing.WarehouseID,
-				ProductID:   line.ProductID,
-				Quantity:    line.QuantityToDeliver,
-				UnitCost:    line.UnitPrice,
-				Code:        fmt.Sprintf("DO-%s-C", existing.DocNumber),
-				Note:        fmt.Sprintf("Delivery %s Confirmed", existing.DocNumber),
-				ActorID:     confirmedBy,
-				RefModule:   "DELIVERY",
-				RefID:       fmt.Sprintf("%d", id),
-			})
-		}
-		if err := s.inventory.Reduce(ctx, items); err != nil {
-			// Rollback status? In this simple impl we return error.
-			// Ideally this should be inside repo.WithTx if inventory supports it.
-			return nil, fmt.Errorf("reduce inventory: %w", err)
-		}
+		s.inventory.AuditReduce(ctx, items)
 	}
 
 	return s.repo.GetByID(ctx, id)
+}
+
+// deliveryItems builds one inventory item per delivery order line, each with
+// its own adjustment code DO-<doc>-<kind>-<lineID> (inventory_tx.code is
+// unique, so a code shared by the lines of a document fails on line 2).
+// Quantities are positive; ReduceTx/RestockTx give them their sign.
+func deliveryItems(do *DeliveryOrder, kind, verb string, actorID int64) []InventoryItem {
+	items := make([]InventoryItem, 0, len(do.Lines))
+	for _, line := range do.Lines {
+		items = append(items, InventoryItem{
+			WarehouseID: do.WarehouseID,
+			ProductID:   line.ProductID,
+			Quantity:    line.QuantityToDeliver,
+			UnitCost:    line.UnitPrice,
+			Code:        fmt.Sprintf("DO-%s-%s-%d", do.DocNumber, kind, line.ID),
+			Note:        fmt.Sprintf("Delivery %s %s", do.DocNumber, verb),
+			ActorID:     actorID,
+			RefModule:   "DELIVERY",
+			RefID:       fmt.Sprintf("%d", do.ID),
+		})
+	}
+	return items
 }
 
 // MarkInTransit marks a delivery order of the company as in transit.
@@ -350,8 +370,8 @@ func (s *Service) MarkInTransit(ctx context.Context, id, companyID int64, req Ma
 		updates["tracking_number"] = req.TrackingNumber
 	}
 
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		return tx.UpdateStatus(ctx, id, StatusInTransit, updates)
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
+		return tx.UpdateStatus(ctx, id, []Status{StatusConfirmed}, StatusInTransit, updates)
 	})
 
 	if err != nil {
@@ -376,8 +396,13 @@ func (s *Service) MarkDelivered(ctx context.Context, id, companyID int64, req Ma
 		"delivered_at": req.DeliveredAt,
 	}
 
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.UpdateStatus(ctx, id, StatusDelivered, updates); err != nil {
+	// Global lock order: the line updates fire the 000012 trigger, which
+	// updates the sales order lines, so those are locked first.
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
+		if err := tx.LockSalesOrderLines(ctx, existing.SalesOrderID); err != nil {
+			return err
+		}
+		if err := tx.UpdateStatus(ctx, id, []Status{StatusInTransit}, StatusDelivered, updates); err != nil {
 			return err
 		}
 
@@ -397,8 +422,9 @@ func (s *Service) MarkDelivered(ctx context.Context, id, companyID int64, req Ma
 	return s.repo.GetByID(ctx, id)
 }
 
-// Cancel cancels a delivery order of the company and restores inventory if
-// it was confirmed.
+// Cancel cancels a DRAFT or CONFIRMED delivery order of the company and, for
+// a CONFIRMED one, restores the inventory in the same transaction. The
+// reason is appended to the order's notes.
 func (s *Service) Cancel(ctx context.Context, id, companyID int64, req CancelRequest) (*DeliveryOrder, error) {
 	existing, err := s.orderForCompany(ctx, id, companyID)
 	if err != nil {
@@ -414,46 +440,52 @@ func (s *Service) Cancel(ctx context.Context, id, companyID int64, req CancelReq
 		return nil, err
 	}
 
-	wasConfirmed := existing.Status == StatusConfirmed || existing.Status == StatusInTransit
+	// Only a CONFIRMED order has reduced stock (CanCancel excludes
+	// IN_TRANSIT and later).
+	wasConfirmed := existing.Status == StatusConfirmed
+	items := deliveryItems(existing, "X", "Cancelled", req.CancelledBy)
 
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if existing.Status == StatusConfirmed || existing.Status == StatusInTransit {
-			for _, line := range existing.Lines {
-				if err := tx.UpdateLineQuantity(ctx, line.ID, 0); err != nil {
-					return fmt.Errorf("reset line %d: %w", line.ID, err)
-				}
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
+		if err := tx.LockSalesOrderLines(ctx, existing.SalesOrderID); err != nil {
+			return err
+		}
+		// The restock decision rests on the status read above: if a
+		// concurrent Confirm (or Cancel) committed since, cancelling with
+		// the stale status would skip the restock of stock that Confirm
+		// reduced. Re-check it under the row lock.
+		current, err := tx.LockDeliveryOrder(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current != existing.Status {
+			return fmt.Errorf("%w: %s is now %s", ErrStatusChanged, existing.DocNumber, current)
+		}
+		updates := map[string]interface{}{
+			"notes": appendedLine("Cancelled: " + req.Reason),
+		}
+		if err := tx.UpdateStatus(ctx, id, []Status{StatusDraft, StatusConfirmed}, StatusCancelled, updates); err != nil {
+			return err
+		}
+		if !wasConfirmed {
+			return nil
+		}
+		for _, line := range existing.Lines {
+			if err := tx.UpdateLineQuantity(ctx, line.ID, 0); err != nil {
+				return fmt.Errorf("reset line %d: %w", line.ID, err)
 			}
 		}
-
-		updates := map[string]interface{}{
-			"notes": req.Reason,
+		if s.inventory != nil {
+			if err := s.inventory.RestockTx(ctx, tx.PGXTx(), items); err != nil {
+				return fmt.Errorf("restore inventory: %w", err)
+			}
 		}
-		return tx.UpdateStatus(ctx, id, StatusCancelled, updates)
+		return nil
 	})
-
 	if err != nil {
 		return nil, err
 	}
-
-	// Inventory restoration
 	if wasConfirmed && s.inventory != nil {
-		items := make([]InventoryItem, 0, len(existing.Lines))
-		for _, line := range existing.Lines {
-			items = append(items, InventoryItem{
-				WarehouseID: existing.WarehouseID,
-				ProductID:   line.ProductID,
-				Quantity:    -line.QuantityToDeliver, // Restore (negative of reduction = positive)
-				UnitCost:    line.UnitPrice,
-				Code:        fmt.Sprintf("DO-%s-X", existing.DocNumber),
-				Note:        fmt.Sprintf("Delivery %s Cancelled", existing.DocNumber),
-				ActorID:     req.CancelledBy,
-				RefModule:   "DELIVERY",
-				RefID:       fmt.Sprintf("%d", id),
-			})
-		}
-		if err := s.inventory.Reduce(ctx, items); err != nil {
-			return nil, fmt.Errorf("restore inventory: %w", err)
-		}
+		s.inventory.AuditRestock(ctx, items)
 	}
 
 	return s.repo.GetByID(ctx, id)
@@ -580,7 +612,7 @@ func (s *Service) CreateReturnDeliveryOrder(ctx context.Context, req CreateRetur
 	}
 
 	var rdoID int64
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
 		do := ReturnDeliveryOrder{
 			Number:                  number,
 			CompanyID:               req.CompanyID,
@@ -702,50 +734,56 @@ func (s *Service) ConfirmReturnDeliveryOrder(ctx context.Context, id, companyID,
 		return nil, err
 	}
 
-	items := make([]InventoryItem, 0, len(existing.Lines))
-	if s.inventory != nil {
-		for _, line := range existing.Lines {
-			warehouseID := existing.WarehouseID
-			if line.RestockWarehouseID != nil && *line.RestockWarehouseID > 0 {
-				warehouseID = *line.RestockWarehouseID
-			}
-			items = append(items, InventoryItem{
-				WarehouseID: warehouseID,
-				ProductID:   line.ProductID,
-				Quantity:    line.QuantityReturned,
-				UnitCost:    line.UnitPrice,
-				Code:        fmt.Sprintf("RDO-%s-C", existing.Number),
-				Note:        fmt.Sprintf("Return delivery %s confirmed", existing.Number),
-				ActorID:     confirmedBy,
-				RefModule:   "RETURN_DELIVERY",
-				RefID:       fmt.Sprintf("%d", id),
-			})
-		}
-		if err := s.inventory.Restock(ctx, items); err != nil {
-			return nil, fmt.Errorf("restock inventory: %w", err)
-		}
-	}
-
+	items := returnItems(existing, "C", "confirmed", confirmedBy)
 	confirmedAt := time.Now()
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
 		updates := map[string]interface{}{
 			"confirmed_by": confirmedBy,
 			"confirmed_at": confirmedAt,
 		}
-		return tx.UpdateReturnStatus(ctx, id, ReturnStatusConfirmed, updates)
+		if err := tx.UpdateReturnStatus(ctx, id, []ReturnStatus{ReturnStatusDraft}, ReturnStatusConfirmed, updates); err != nil {
+			return err
+		}
+		if s.inventory != nil {
+			if err := s.inventory.RestockTx(ctx, tx.PGXTx(), items); err != nil {
+				return fmt.Errorf("restock inventory: %w", err)
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		if s.inventory != nil {
-			for i := range items {
-				items[i].Quantity = -items[i].Quantity
-				items[i].Code += "-COMP"
-			}
-			_ = s.inventory.Restock(ctx, items)
-		}
 		return nil, err
+	}
+	if s.inventory != nil {
+		s.inventory.AuditRestock(ctx, items)
 	}
 
 	return s.repo.GetReturnByID(ctx, id)
+}
+
+// returnItems builds one inventory item per return line, restocking into the
+// line's restock warehouse (or the return's), each with its own adjustment
+// code RDO-<number>-<kind>-<returnLineID>. Quantities are positive.
+func returnItems(rdo *ReturnDeliveryOrder, kind, verb string, actorID int64) []InventoryItem {
+	items := make([]InventoryItem, 0, len(rdo.Lines))
+	for _, line := range rdo.Lines {
+		warehouseID := rdo.WarehouseID
+		if line.RestockWarehouseID != nil && *line.RestockWarehouseID > 0 {
+			warehouseID = *line.RestockWarehouseID
+		}
+		items = append(items, InventoryItem{
+			WarehouseID: warehouseID,
+			ProductID:   line.ProductID,
+			Quantity:    line.QuantityReturned,
+			UnitCost:    line.UnitPrice,
+			Code:        fmt.Sprintf("RDO-%s-%s-%d", rdo.Number, kind, line.ID),
+			Note:        fmt.Sprintf("Return delivery %s %s", rdo.Number, verb),
+			ActorID:     actorID,
+			RefModule:   "RETURN_DELIVERY",
+			RefID:       fmt.Sprintf("%d", rdo.ID),
+		})
+	}
+	return items
 }
 
 // CancelReturnDeliveryOrder cancels a return DO of the company and reverses
@@ -773,47 +811,32 @@ func (s *Service) CancelReturnDeliveryOrder(ctx context.Context, id, companyID, 
 			return nil, err
 		}
 	}
-	items := make([]InventoryItem, 0, len(existing.Lines))
-	if wasConfirmed && s.inventory != nil {
-		for _, line := range existing.Lines {
-			warehouseID := existing.WarehouseID
-			if line.RestockWarehouseID != nil && *line.RestockWarehouseID > 0 {
-				warehouseID = *line.RestockWarehouseID
-			}
-			items = append(items, InventoryItem{
-				WarehouseID: warehouseID,
-				ProductID:   line.ProductID,
-				Quantity:    -line.QuantityReturned,
-				UnitCost:    line.UnitPrice,
-				Code:        fmt.Sprintf("RDO-%s-X", existing.Number),
-				Note:        fmt.Sprintf("Return delivery %s cancelled", existing.Number),
-				ActorID:     cancelledBy,
-				RefModule:   "RETURN_DELIVERY",
-				RefID:       fmt.Sprintf("%d", id),
-			})
-		}
-		if err := s.inventory.Restock(ctx, items); err != nil {
-			return nil, fmt.Errorf("reverse restock inventory: %w", err)
-		}
-	}
+	items := returnItems(existing, "X", "cancelled", cancelledBy)
 
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	// The conditional update expects the status read above (DRAFT or
+	// CONFIRMED by CanCancel): a return confirmed since would otherwise be
+	// cancelled without reversing its restock.
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
 		updates := map[string]interface{}{
 			"voided_by": cancelledBy,
 			"voided_at": time.Now(),
 			"reason":    reason,
 		}
-		return tx.UpdateReturnStatus(ctx, id, ReturnStatusCancelled, updates)
+		if err := tx.UpdateReturnStatus(ctx, id, []ReturnStatus{existing.Status}, ReturnStatusCancelled, updates); err != nil {
+			return err
+		}
+		if wasConfirmed && s.inventory != nil {
+			if err := s.inventory.ReduceTx(ctx, tx.PGXTx(), items); err != nil {
+				return fmt.Errorf("reverse restock inventory: %w", err)
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		if wasConfirmed && s.inventory != nil {
-			for i := range items {
-				items[i].Quantity = -items[i].Quantity
-				items[i].Code += "-COMP"
-			}
-			_ = s.inventory.Restock(ctx, items)
-		}
 		return nil, err
+	}
+	if wasConfirmed && s.inventory != nil {
+		s.inventory.AuditReduce(ctx, items)
 	}
 
 	return s.repo.GetReturnByID(ctx, id)

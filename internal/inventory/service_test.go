@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type memoryRepo struct {
@@ -13,6 +16,15 @@ type memoryRepo struct {
 	cards    []StockCardEntry
 	nextID   int64
 	takes    map[int64]StockTake
+	// events records, in order, every inventory_tx insert ("tx:<code>") and
+	// every journal posting a test integration makes ("gl:<code>").
+	events []string
+}
+
+// TransactionRepository lets PostAdjustmentTx/PostAdjustmentsTx run on the
+// memory repository; the pgx.Tx is not used.
+func (r *memoryRepo) TransactionRepository(pgx.Tx) TxRepository {
+	return &memoryTx{repo: r}
 }
 
 type memoryTx struct {
@@ -119,7 +131,8 @@ func (r *memoryRepo) GetStockBalance(ctx context.Context, arg StockBalanceQuery)
 	}, nil
 }
 
-func (tx *memoryTx) InsertTransaction(ctx context.Context, _ Transaction) (int64, error) {
+func (tx *memoryTx) InsertTransaction(ctx context.Context, t Transaction) (int64, error) {
+	tx.repo.events = append(tx.repo.events, "tx:"+t.Code)
 	tx.repo.nextID++
 	return tx.repo.nextID, nil
 }
@@ -280,4 +293,151 @@ func TestAdjustmentCanDeferAccountingIntegrationToOperationalFlow(t *testing.T) 
 	_, err = svc.PostAdjustment(ctx, AdjustmentInput{WarehouseID: 1, ProductID: 1, Qty: -1})
 	require.NoError(t, err)
 	require.Equal(t, 1, integration.calls)
+}
+
+// fakePgxTx is a caller transaction identity; the memory repository never
+// calls it.
+type fakePgxTx struct{ pgx.Tx }
+
+// txIntegration implements both integration variants and records which one
+// each adjustment reached, with the transaction it was given.
+type txIntegration struct {
+	repo       *memoryRepo
+	plain      int
+	txCalls    int
+	txSeen     []pgx.Tx
+	plainCodes []string
+}
+
+func (i *txIntegration) HandleInventoryAdjustmentPosted(_ context.Context, evt AdjustmentPostedEvent) error {
+	i.plain++
+	i.plainCodes = append(i.plainCodes, evt.Code)
+	if i.repo != nil {
+		i.repo.events = append(i.repo.events, "gl:"+evt.Code)
+	}
+	return nil
+}
+
+func (i *txIntegration) HandleInventoryAdjustmentPostedTx(_ context.Context, tx pgx.Tx, evt AdjustmentPostedEvent) error {
+	i.txCalls++
+	i.txSeen = append(i.txSeen, tx)
+	if i.repo != nil {
+		i.repo.events = append(i.repo.events, "gl:"+evt.Code)
+	}
+	return nil
+}
+
+type recordingAudit struct{ logs []shared.AuditLog }
+
+func (a *recordingAudit) Record(_ context.Context, log shared.AuditLog) error {
+	a.logs = append(a.logs, log)
+	return nil
+}
+
+func seedBalance(repo *memoryRepo, warehouseID, productID int64, qty float64) {
+	repo.balances[key(warehouseID, productID)] = Balance{WarehouseID: warehouseID, ProductID: productID, Qty: qty, AvgCost: 10}
+}
+
+// TestPostAdjustmentTxPrefersTransactionalHandler: through the caller
+// transaction entry point the GL hook runs on the caller's transaction (the
+// Tx variant), never on its own connection.
+func TestPostAdjustmentTxPrefersTransactionalHandler(t *testing.T) {
+	repo := newMemoryRepo()
+	seedBalance(repo, 1, 1, 5)
+	integ := &txIntegration{}
+	svc := NewService(repo, nil, nil, ServiceConfig{}, integ)
+	callerTx := &fakePgxTx{}
+
+	_, err := svc.PostAdjustmentTx(context.Background(), callerTx, AdjustmentInput{Code: "A-1", WarehouseID: 1, ProductID: 1, Qty: -1})
+	require.NoError(t, err)
+	require.Equal(t, 1, integ.txCalls, "the Tx variant must be called")
+	require.Same(t, callerTx, integ.txSeen[0], "with the caller's transaction")
+	require.Zero(t, integ.plain, "the plain variant must not be called")
+
+	_, err = svc.PostAdjustmentsTx(context.Background(), callerTx, []AdjustmentInput{{Code: "A-2", WarehouseID: 1, ProductID: 1, Qty: -1}})
+	require.NoError(t, err)
+	require.Equal(t, 2, integ.txCalls)
+	require.Zero(t, integ.plain)
+}
+
+// TestPostAdjustmentsTxPostsEveryMovementBeforeGL (momus round 3 C1): the
+// stock movements are posted in (warehouse, product) order and every
+// inventory_tx insert precedes the first journal posting, so no balance row
+// is locked after the journal period row.
+func TestPostAdjustmentsTxPostsEveryMovementBeforeGL(t *testing.T) {
+	repo := newMemoryRepo()
+	seedBalance(repo, 2, 1, 5)
+	seedBalance(repo, 1, 5, 5)
+	seedBalance(repo, 1, 2, 5)
+	integ := &txIntegration{repo: repo}
+	svc := NewService(repo, nil, nil, ServiceConfig{}, integ)
+
+	entries, err := svc.PostAdjustmentsTx(context.Background(), &fakePgxTx{}, []AdjustmentInput{
+		{Code: "W2-P1", WarehouseID: 2, ProductID: 1, Qty: -1},
+		{Code: "W1-P5", WarehouseID: 1, ProductID: 5, Qty: -1},
+		{Code: "W1-P2", WarehouseID: 1, ProductID: 2, Qty: -1},
+	})
+	require.NoError(t, err)
+	require.Len(t, entries, 3)
+	require.Equal(t, []string{"tx:W1-P2", "tx:W1-P5", "tx:W2-P1", "gl:W1-P2", "gl:W1-P5", "gl:W2-P1"}, repo.events)
+}
+
+// TestPlainAdjustmentPathsKeepPlainHandler (momus round 3 C2): PostAdjustment
+// and PostStockTake open their own transaction and keep the plain hook even
+// when the integration also implements the Tx variant.
+func TestPlainAdjustmentPathsKeepPlainHandler(t *testing.T) {
+	repo := newMemoryRepo()
+	seedBalance(repo, 1, 1, 5)
+	integ := &txIntegration{}
+	svc := NewService(repo, nil, nil, ServiceConfig{}, integ)
+	ctx := context.Background()
+
+	_, err := svc.PostAdjustment(ctx, AdjustmentInput{Code: "P-1", WarehouseID: 1, ProductID: 1, Qty: -1})
+	require.NoError(t, err)
+	require.Equal(t, 1, integ.plain)
+
+	repo.takes[7] = StockTake{ID: 7, Number: "ST-7", WarehouseID: 1, Status: StockTakeStatusDraft, Lines: []StockTakeLine{{ProductID: 1, VarianceQty: 2}}}
+	require.NoError(t, svc.PostStockTake(ctx, 7, 3))
+	require.Equal(t, 2, integ.plain)
+	require.Zero(t, integ.txCalls, "plain entry points must never use the Tx variant")
+}
+
+// TestSkipIntegrationCallsNeitherHandler (momus round 3 C3): SkipIntegration
+// (MRP) reaches neither hook variant through any entry point.
+func TestSkipIntegrationCallsNeitherHandler(t *testing.T) {
+	repo := newMemoryRepo()
+	seedBalance(repo, 1, 1, 5)
+	integ := &txIntegration{}
+	svc := NewService(repo, nil, nil, ServiceConfig{}, integ)
+	ctx := context.Background()
+
+	_, err := svc.PostAdjustmentTx(ctx, &fakePgxTx{}, AdjustmentInput{Code: "S-1", WarehouseID: 1, ProductID: 1, Qty: -1, SkipIntegration: true})
+	require.NoError(t, err)
+	_, err = svc.PostAdjustmentsTx(ctx, &fakePgxTx{}, []AdjustmentInput{{Code: "S-2", WarehouseID: 1, ProductID: 1, Qty: -1, SkipIntegration: true}})
+	require.NoError(t, err)
+	_, err = svc.PostAdjustment(ctx, AdjustmentInput{Code: "S-3", WarehouseID: 1, ProductID: 1, Qty: -1, SkipIntegration: true})
+	require.NoError(t, err)
+	require.Zero(t, integ.plain)
+	require.Zero(t, integ.txCalls)
+}
+
+// TestCallerTxAdjustmentsLeaveAuditToCaller: PostAdjustmentsTx cannot know
+// whether the caller commits, so it records no audit; the caller records one
+// per committed movement with RecordAdjustmentAudit.
+func TestCallerTxAdjustmentsLeaveAuditToCaller(t *testing.T) {
+	repo := newMemoryRepo()
+	seedBalance(repo, 1, 1, 5)
+	audit := &recordingAudit{}
+	svc := NewService(repo, audit, nil, ServiceConfig{}, nil)
+	input := AdjustmentInput{Code: "AU-1", WarehouseID: 1, ProductID: 1, Qty: -1, Note: "Delivery X Confirmed", ActorID: 4}
+
+	_, err := svc.PostAdjustmentsTx(context.Background(), &fakePgxTx{}, []AdjustmentInput{input})
+	require.NoError(t, err)
+	require.Empty(t, audit.logs, "no audit before the caller commits")
+
+	svc.RecordAdjustmentAudit(context.Background(), input)
+	require.Len(t, audit.logs, 1)
+	require.Equal(t, "inventory_tx", audit.logs[0].Entity)
+	require.Equal(t, int64(4), audit.logs[0].ActorID)
+	require.Equal(t, "Delivery X Confirmed", audit.logs[0].Meta["note"])
 }

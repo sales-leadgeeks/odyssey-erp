@@ -12,4 +12,8 @@ type AdjustmentPostedEvent struct {
 	PostedAt    time.Time
 	RefModule   string
 	RefID       string
+	// ActorID is the user who posted the movement (AdjustmentInput.ActorID).
+	// A journal posted on the caller's transaction records it as posted_by
+	// and as the actor of its in-transaction audit row.
+	ActorID int64
 }
