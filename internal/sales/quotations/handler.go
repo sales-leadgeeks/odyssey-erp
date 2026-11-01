@@ -10,6 +10,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/products"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -166,14 +167,29 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	companyID := ident.CompanyID
 	userID := ident.UserID
 
-	// Parsing logic similar to monolithic handler...
-	customerID, _ := strconv.ParseInt(r.PostFormValue("customer_id"), 10, 64)
-	quoteDate, _ := time.Parse("2006-01-02", r.PostFormValue("quote_date"))
-	validUntil, _ := time.Parse("2006-01-02", r.PostFormValue("valid_until"))
+	customerID, err := salesshared.ParseHeaderID("customer_id", r.PostFormValue("customer_id"))
+	if err != nil {
+		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		return
+	}
+	quoteDate, err := salesshared.ParseHeaderDate("quote_date", r.PostFormValue("quote_date"))
+	if err != nil {
+		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		return
+	}
+	validUntil, err := salesshared.ParseHeaderDate("valid_until", r.PostFormValue("valid_until"))
+	if err != nil {
+		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		return
+	}
 
 	lines, err := h.parseQuotationLines(r)
+	if err == nil && len(lines) == 0 {
+		// The CRM conversion may create a zero-line quotation; the form may not.
+		err = salesshared.NoLines()
+	}
 	if err != nil {
-		h.renderFormError(w, r, ident.CompanyID, shared.UserSafeMessage(err), nil)
+		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
 		return
 	}
 
@@ -192,7 +208,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	quotation, err := h.service.Create(r.Context(), req, userID)
 	if err != nil {
 		h.logger.Error("create quotation failed", "error", err)
-		h.renderFormError(w, r, ident.CompanyID, shared.UserSafeMessage(err), nil)
+		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
 		return
 	}
 
@@ -251,25 +267,27 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	req := UpdateQuotationRequest{}
 
-	if d := r.PostFormValue("quote_date"); d != "" {
-		if t, err := time.Parse("2006-01-02", d); err == nil {
-			req.QuoteDate = &t
-		}
+	if req.QuoteDate, err = salesshared.ParseOptionalDate("quote_date", r.PostFormValue("quote_date")); err != nil {
+		h.renderUpdateError(w, r, ident.CompanyID, id, err)
+		return
 	}
-	if d := r.PostFormValue("valid_until"); d != "" {
-		if t, err := time.Parse("2006-01-02", d); err == nil {
-			req.ValidUntil = &t
-		}
+	if req.ValidUntil, err = salesshared.ParseOptionalDate("valid_until", r.PostFormValue("valid_until")); err != nil {
+		h.renderUpdateError(w, r, ident.CompanyID, id, err)
+		return
 	}
 	if n := r.PostFormValue("notes"); n != "" {
 		req.Notes = &n
 	}
 
-	// If products provided, parse lines
+	// Lines omitted means a header-only update; posted lines replace the
+	// quotation's lines and must parse to at least one line.
 	if len(r.PostForm["product_id"]) > 0 {
 		lines, err := h.parseQuotationLines(r)
+		if err == nil && len(lines) == 0 {
+			err = salesshared.NoLines()
+		}
 		if err != nil {
-			h.renderFormError(w, r, ident.CompanyID, shared.UserSafeMessage(err), nil)
+			h.renderUpdateError(w, r, ident.CompanyID, id, err)
 			return
 		}
 		req.Lines = &lines
@@ -278,8 +296,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	quotation, err := h.service.Update(r.Context(), ident.CompanyID, id, req)
 	if err != nil {
 		h.logger.Error("update quotation failed", "error", err)
-		q, _ := h.service.Get(r.Context(), ident.CompanyID, id)
-		h.renderFormError(w, r, ident.CompanyID, shared.UserSafeMessage(err), q)
+		h.renderUpdateError(w, r, ident.CompanyID, id, err)
 		return
 	}
 
@@ -293,13 +310,17 @@ func (h *Handler) Submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Invalid quotation ID")
+		return
+	}
 	userID := ident.UserID
 
-	_, err := h.service.Submit(r.Context(), ident.CompanyID, id, userID)
+	_, err = h.service.Submit(r.Context(), ident.CompanyID, id, userID)
 	if err != nil {
 		h.logger.Error("submit quotation failed", "error", err, "id", id)
-		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "success", "Quotation submitted")
@@ -312,13 +333,17 @@ func (h *Handler) Approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Invalid quotation ID")
+		return
+	}
 	userID := ident.UserID
 
-	_, err := h.service.Approve(r.Context(), ident.CompanyID, id, userID)
+	_, err = h.service.Approve(r.Context(), ident.CompanyID, id, userID)
 	if err != nil {
 		h.logger.Error("approve quotation failed", "error", err, "id", id)
-		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "success", "Quotation approved")
@@ -331,20 +356,30 @@ func (h *Handler) Reject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Invalid quotation ID")
+		return
+	}
 	userID := ident.UserID
 	reason := r.PostFormValue("reason")
 
-	_, err := h.service.Reject(r.Context(), ident.CompanyID, id, userID, reason)
+	_, err = h.service.Reject(r.Context(), ident.CompanyID, id, userID, reason)
 	if err != nil {
 		h.logger.Error("reject quotation failed", "error", err, "id", id)
-		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "success", "Quotation rejected")
 }
 
 // Helpers
+
+// parseQuotationLines reads the posted line arrays. Every array must have one
+// value per product_id ("line %d is incomplete" otherwise); a blank
+// discount_percent or tax_percent means 0 (the form default) and any other
+// unparsable value is an error naming the field and line. No product_id
+// values means no lines; the caller decides whether that is allowed.
 func (h *Handler) parseQuotationLines(r *http.Request) ([]CreateQuotationLineReq, error) {
 	productIDs := r.PostForm["product_id"]
 	quantities := r.PostForm["quantity"]
@@ -353,29 +388,55 @@ func (h *Handler) parseQuotationLines(r *http.Request) ([]CreateQuotationLineReq
 	discountPercents := r.PostForm["discount_percent"]
 	taxPercents := r.PostForm["tax_percent"]
 
-	if len(productIDs) == 0 {
-		return nil, nil // Or error if at least one line required
+	n := len(productIDs)
+	for _, values := range [][]string{quantities, uoms, unitPrices, discountPercents, taxPercents} {
+		if len(values) != n {
+			return nil, salesshared.LineIncomplete(min(len(values), n) + 1)
+		}
 	}
 
-	lines := make([]CreateQuotationLineReq, 0, len(productIDs))
+	lines := make([]CreateQuotationLineReq, 0, n)
 	for i := range productIDs {
-		pid, _ := strconv.ParseInt(productIDs[i], 10, 64)
-		qty, _ := strconv.ParseFloat(quantities[i], 64)
-		price, _ := strconv.ParseFloat(unitPrices[i], 64)
-		dist, _ := strconv.ParseFloat(discountPercents[i], 64)
-		tax, _ := strconv.ParseFloat(taxPercents[i], 64)
+		line := i + 1
+		pid, err := salesshared.ParseFormID("product_id", line, productIDs[i])
+		if err != nil {
+			return nil, err
+		}
+		qty, err := salesshared.ParseFormNumber("quantity", line, quantities[i], false)
+		if err != nil {
+			return nil, err
+		}
+		price, err := salesshared.ParseFormNumber("unit_price", line, unitPrices[i], false)
+		if err != nil {
+			return nil, err
+		}
+		discount, err := salesshared.ParseFormNumber("discount_percent", line, discountPercents[i], true)
+		if err != nil {
+			return nil, err
+		}
+		tax, err := salesshared.ParseFormNumber("tax_percent", line, taxPercents[i], true)
+		if err != nil {
+			return nil, err
+		}
 
 		lines = append(lines, CreateQuotationLineReq{
 			ProductID:       pid,
 			Quantity:        qty,
 			UOM:             uoms[i],
 			UnitPrice:       price,
-			DiscountPercent: dist,
+			DiscountPercent: discount,
 			TaxPercent:      tax,
-			LineOrder:       i + 1,
+			LineOrder:       line,
 		})
 	}
 	return lines, nil
+}
+
+// renderUpdateError re-renders the edit form of quotation id with err's
+// user message and a 400.
+func (h *Handler) renderUpdateError(w http.ResponseWriter, r *http.Request, companyID, id int64, err error) {
+	q, _ := h.service.Get(r.Context(), companyID, id)
+	h.renderFormError(w, r, companyID, salesshared.UserMessage(err), q)
 }
 
 func (h *Handler) renderFormError(w http.ResponseWriter, r *http.Request, companyID int64, msg string, q *Quotation) {

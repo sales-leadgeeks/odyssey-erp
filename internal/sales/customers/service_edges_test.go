@@ -8,7 +8,7 @@ import (
 func TestUpdateWithNoChangesReturnsExistingCustomer(t *testing.T) {
 	repo := newMemoryRepo()
 	service := NewService(repo)
-	created, err := service.Create(context.Background(), CreateCustomerRequest{CompanyID: 1, Code: "C-1", Name: "Customer"}, 4)
+	created, err := service.Create(context.Background(), CreateCustomerRequest{CompanyID: 1, Code: "C-1", Name: "Customer", Country: "ID"}, 4)
 	if err != nil {
 		t.Fatal(err)
 	}

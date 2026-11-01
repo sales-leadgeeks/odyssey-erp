@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -211,7 +212,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.Error("create customer failed", "error", err)
 		h.render(w, r, "pages/sales/customer_form.html", map[string]any{
-			"Errors":        formErrors{"general": shared.UserSafeMessage(err)},
+			"Errors":        formErrors{"general": salesshared.UserMessage(err)},
 			"GeneratedCode": req.Code,
 			"Customer":      nil,
 		}, http.StatusBadRequest)
@@ -320,7 +321,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.Error("update customer failed", "error", err, "id", id)
 		h.render(w, r, "pages/sales/customer_form.html", map[string]any{
-			"Errors":   formErrors{"general": shared.UserSafeMessage(err)},
+			"Errors":   formErrors{"general": salesshared.UserMessage(err)},
 			"Customer": customer,
 		}, http.StatusBadRequest)
 		return

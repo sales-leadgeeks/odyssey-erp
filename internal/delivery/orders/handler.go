@@ -2,9 +2,11 @@ package orders
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -201,7 +203,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 
 	lines, formErr := parseLines(r)
 	if formErr != nil {
-		h.renderFormError(w, r, formErr)
+		h.renderFormErrorStatus(w, r, formErr, http.StatusBadRequest)
 		return
 	}
 
@@ -371,6 +373,10 @@ func (h *Handler) cancel(w http.ResponseWriter, r *http.Request) {
 // Helpers
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, tmpl string, data map[string]interface{}) {
+	h.renderStatus(w, r, tmpl, data, http.StatusOK)
+}
+
+func (h *Handler) renderStatus(w http.ResponseWriter, r *http.Request, tmpl string, data map[string]interface{}, status int) {
 	sess := shared.SessionFromContext(r.Context())
 	csrfToken := ""
 	var flash *shared.FlashMessage
@@ -385,7 +391,7 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, tmpl string, da
 	data["CSRFToken"] = csrfToken
 
 	td := view.TemplateData{CSRFToken: csrfToken, Flash: flash, Data: data}
-	if err := h.templates.Render(w, tmpl, td); err != nil {
+	if err := h.templates.RenderStatus(w, tmpl, td, status); err != nil {
 		h.logger.Error("render failed", "error", err, "template", tmpl)
 		http.Error(w, "Render Error", http.StatusInternalServerError)
 	}
@@ -410,10 +416,16 @@ func (h *Handler) actionFailed(w http.ResponseWriter, r *http.Request, err error
 }
 
 func (h *Handler) renderFormError(w http.ResponseWriter, r *http.Request, errors map[string]string) {
-	h.render(w, r, "pages/delivery/order_form.html", map[string]interface{}{
+	h.renderFormErrorStatus(w, r, errors, http.StatusOK)
+}
+
+// renderFormErrorStatus re-renders the delivery order form with errors and
+// the given status.
+func (h *Handler) renderFormErrorStatus(w http.ResponseWriter, r *http.Request, errors map[string]string, status int) {
+	h.renderStatus(w, r, "pages/delivery/order_form.html", map[string]interface{}{
 		"Errors":   errors,
 		"FormData": r.Form,
-	})
+	}, status)
 }
 
 // getUserID returns the signed-in user from the session, or 0 when there is
@@ -443,6 +455,10 @@ func getCompanyID(r *http.Request) int64 {
 	return 0
 }
 
+// parseLines reads the posted delivery line arrays. so_line_id[],
+// product_id[] and quantity[] must have one value per line ("line %d is
+// incomplete" otherwise) and every value must parse; an error names the
+// field and line. The second result is the form errors to render with 400.
 func parseLines(r *http.Request) ([]CreateLineReq, map[string]string) {
 	soLineIDs := r.Form["so_line_id[]"]
 	productIDs := r.Form["product_id[]"]
@@ -451,12 +467,28 @@ func parseLines(r *http.Request) ([]CreateLineReq, map[string]string) {
 	if len(soLineIDs) == 0 {
 		return nil, map[string]string{"lines": "At least one line required"}
 	}
+	n := len(soLineIDs)
+	for _, values := range [][]string{productIDs, quantities} {
+		if len(values) != n {
+			return nil, map[string]string{"lines": fmt.Sprintf("line %d is incomplete", min(len(values), n)+1)}
+		}
+	}
 
-	var lines []CreateLineReq
+	lines := make([]CreateLineReq, 0, n)
 	for i := range soLineIDs {
-		soLineID, _ := strconv.ParseInt(soLineIDs[i], 10, 64)
-		productID, _ := strconv.ParseInt(productIDs[i], 10, 64)
-		qty, _ := strconv.ParseFloat(quantities[i], 64)
+		line := i + 1
+		soLineID, err := strconv.ParseInt(strings.TrimSpace(soLineIDs[i]), 10, 64)
+		if err != nil || soLineID <= 0 {
+			return nil, lineError(line, "so_line_id is not a valid id")
+		}
+		productID, err := strconv.ParseInt(strings.TrimSpace(productIDs[i]), 10, 64)
+		if err != nil || productID <= 0 {
+			return nil, lineError(line, "product_id is not a valid id")
+		}
+		qty, err := strconv.ParseFloat(strings.TrimSpace(quantities[i]), 64)
+		if err != nil {
+			return nil, lineError(line, "quantity is not a number")
+		}
 
 		lines = append(lines, CreateLineReq{
 			SalesOrderLineID:  soLineID,
@@ -467,4 +499,8 @@ func parseLines(r *http.Request) ([]CreateLineReq, map[string]string) {
 	}
 
 	return lines, nil
+}
+
+func lineError(line int, message string) map[string]string {
+	return map[string]string{"lines": fmt.Sprintf("line %d: %s", line, message)}
 }

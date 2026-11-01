@@ -161,6 +161,7 @@ func TestCreateQuotation(t *testing.T) {
 		CustomerID: 1,
 		QuoteDate:  time.Now(),
 		ValidUntil: time.Now().AddDate(0, 1, 0),
+		Currency:   "IDR",
 		Lines: []CreateQuotationLineReq{
 			{ProductID: 1, Quantity: 10, UnitPrice: 100, UOM: "PCS"},
 		},
@@ -179,7 +180,7 @@ func TestCreateQuotationByCRMOpportunityIsIdempotent(t *testing.T) {
 	opportunityID := int64(42)
 	req := CreateQuotationRequest{
 		CompanyID: 1, CustomerID: 1, CRMOpportunityID: &opportunityID,
-		QuoteDate: time.Now(), ValidUntil: time.Now().AddDate(0, 1, 0),
+		QuoteDate: time.Now(), ValidUntil: time.Now().AddDate(0, 1, 0), Currency: "IDR",
 		Lines: []CreateQuotationLineReq{{ProductID: 1, Quantity: 1, UnitPrice: 100, UOM: "PCS"}},
 	}
 	first, err := svc.Create(context.Background(), req, 1)
@@ -200,6 +201,7 @@ func TestSubmitQuotation(t *testing.T) {
 		CompanyID: 1,
 		DocNumber: "QT-001",
 		Status:    QuotationStatusDraft,
+		Lines:     []QuotationLine{{ProductID: 1, Quantity: 1, UOM: "PCS", UnitPrice: 10}},
 	}
 
 	qt, err := svc.Submit(context.Background(), 1, 1, 1)
@@ -211,7 +213,8 @@ func TestSubmitQuotation(t *testing.T) {
 }
 
 func seedQuotation(m *memoryRepo, status QuotationStatus) {
-	m.quotations[1] = &Quotation{ID: 1, CompanyID: 1, DocNumber: "QT-001", Status: status}
+	m.quotations[1] = &Quotation{ID: 1, CompanyID: 1, DocNumber: "QT-001", Status: status,
+		Lines: []QuotationLine{{ProductID: 1, Quantity: 1, UOM: "PCS", UnitPrice: 10}}}
 }
 
 func TestQuotationTransitionsPassExpectedStatus(t *testing.T) {

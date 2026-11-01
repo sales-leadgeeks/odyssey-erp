@@ -218,6 +218,7 @@ func TestCreateSalesOrder(t *testing.T) {
 		CompanyID:  1,
 		CustomerID: 1,
 		OrderDate:  time.Now(),
+		Currency:   "IDR",
 		Lines: []CreateSalesOrderLineReq{
 			{ProductID: 1, FulfillmentWarehouseID: 2, Quantity: 10, UnitPrice: 100, UOM: "PCS"},
 		},
@@ -235,10 +236,10 @@ func TestCreateSalesOrderRequiresLineFulfillmentWarehouse(t *testing.T) {
 	svc := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{})
 
 	_, err := svc.Create(context.Background(), CreateSalesOrderRequest{
-		CompanyID: 1, CustomerID: 1, OrderDate: time.Now(),
+		CompanyID: 1, CustomerID: 1, OrderDate: time.Now(), Currency: "IDR",
 		Lines: []CreateSalesOrderLineReq{{ProductID: 1, Quantity: 1, UnitPrice: 10, UOM: "PCS"}},
 	}, 1)
-	require.ErrorContains(t, err, "fulfillment warehouse")
+	require.ErrorContains(t, err, "fulfillment_warehouse_id is required")
 }
 
 func TestConfirmSalesOrder(t *testing.T) {

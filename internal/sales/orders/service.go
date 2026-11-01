@@ -41,8 +41,13 @@ func NewService(repo Repository, customerRepo customers.Repository, quoteRepo qu
 // the order's: ErrQuotationCustomerMismatch), each line's fulfillment
 // warehouse (ErrWarehouseNotAvailable, checked before anything is written)
 // and each line product, which must be shared or the company's
-// (ErrProductNotAvailable, enforced by InsertLine).
+// (ErrProductNotAvailable, enforced by InsertLine). The request must first
+// pass its field tags, including at least one line (a *shared.ValidationError
+// otherwise).
 func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, createdBy int64) (*SalesOrder, error) {
+	if err := shared.Struct(req); err != nil {
+		return nil, err
+	}
 	_, err := customers.ForCompany(ctx, s.customerRepo, req.CompanyID, req.CustomerID)
 	if err != nil {
 		return nil, fmt.Errorf("verify customer: %w", err)
@@ -175,7 +180,16 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 	return s.repo.Get(ctx, req.CompanyID, orderID)
 }
 
+// Update changes a DRAFT sales order of the company. req.Lines nil keeps the
+// lines (a header-only update); a non-nil req.Lines replaces them and must
+// hold at least one valid line.
 func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSalesOrderRequest) (*SalesOrder, error) {
+	if req.Lines != nil && len(*req.Lines) == 0 {
+		return nil, shared.NoLines()
+	}
+	if err := shared.Struct(req); err != nil {
+		return nil, err
+	}
 	existing, err := s.orderForCompany(ctx, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get order: %w", err)
@@ -188,7 +202,7 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 	var subtotal, taxAmount, totalAmount float64
 	var linesToInsert []SalesOrderLine
 
-	if req.Lines != nil && len(*req.Lines) > 0 {
+	if req.Lines != nil {
 		for i, lineReq := range *req.Lines {
 			if err := validateFulfillmentLine(lineReq); err != nil {
 				return nil, err
@@ -226,6 +240,7 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 			linesToInsert = append(linesToInsert, line)
 		}
 	} else {
+		// Header-only update: the lines and their totals stay.
 		subtotal = existing.Subtotal
 		taxAmount = existing.TaxAmount
 		totalAmount = existing.TotalAmount

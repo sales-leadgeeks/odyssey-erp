@@ -86,6 +86,7 @@ func TestCreateCustomer(t *testing.T) {
 		CompanyID: 1,
 		Code:      "C001",
 		Name:      "Test Customer",
+		Country:   "ID",
 	}
 
 	cust, err := svc.Create(context.Background(), req, 1)
@@ -107,6 +108,7 @@ func TestUpdateCustomer(t *testing.T) {
 		CompanyID: 1,
 		Code:      "C001",
 		Name:      "Original",
+		Country:   "ID",
 	}, 1)
 
 	newName := "Updated"

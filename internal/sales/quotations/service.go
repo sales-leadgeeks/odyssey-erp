@@ -7,6 +7,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
+	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 var (
@@ -25,10 +26,19 @@ func NewService(repo Repository, customerRepo customers.Repository) *Service {
 	}
 }
 
-// Create creates a DRAFT quotation of req.CompanyID. The customer must belong
+// Create creates a DRAFT quotation of req.CompanyID. The request must pass its
+// field tags (a *shared.ValidationError otherwise) and carry at least one line
+// unless it is a CRM conversion (req.CRMOpportunityID set), which may create a
+// zero-line DRAFT that gets its lines before Submit. The customer must belong
 // to that company (customers.ErrNotFound otherwise) and every line product
 // must be shared or the company's (ErrProductNotAvailable).
 func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, createdBy int64) (*Quotation, error) {
+	if err := shared.Struct(req); err != nil {
+		return nil, err
+	}
+	if len(req.Lines) == 0 && req.CRMOpportunityID == nil {
+		return nil, shared.NoLines()
+	}
 	if req.CRMOpportunityID != nil {
 		existing, err := s.GetByCRMOpportunity(ctx, req.CompanyID, *req.CRMOpportunityID)
 		if err == nil {
@@ -39,7 +49,7 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 		}
 	}
 	if req.ValidUntil.Before(req.QuoteDate) {
-		return nil, errors.New("valid_until must be after quote_date")
+		return nil, appshared.NewValidationError("", "valid_until must be after quote_date")
 	}
 
 	_, err := customers.ForCompany(ctx, s.customerRepo, req.CompanyID, req.CustomerID)
@@ -152,7 +162,16 @@ func (s *Service) GetByCRMOpportunity(ctx context.Context, companyID, opportunit
 	return q, nil
 }
 
+// Update changes a DRAFT quotation of the company. req.Lines nil keeps the
+// lines (a header-only update); a non-nil req.Lines replaces them and must
+// hold at least one valid line.
 func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuotationRequest) (*Quotation, error) {
+	if req.Lines != nil && len(*req.Lines) == 0 {
+		return nil, shared.NoLines()
+	}
+	if err := shared.Struct(req); err != nil {
+		return nil, err
+	}
 	existing, err := ForCompany(ctx, s.repo, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get quotation: %w", err)
@@ -166,7 +185,7 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuo
 	var subtotal, taxAmount, totalAmount float64
 	var linesToInsert []QuotationLine
 
-	if req.Lines != nil && len(*req.Lines) > 0 {
+	if req.Lines != nil {
 		for i, lineReq := range *req.Lines {
 			discount, tax, lineTotal := shared.CalculateLineTotals(
 				lineReq.Quantity,
@@ -199,9 +218,7 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuo
 			linesToInsert = append(linesToInsert, line)
 		}
 	} else {
-		// Keep existing totals if lines not changed?
-		// Or if lines not provided, we assume checking only header update.
-		// Use existing totals.
+		// Header-only update: the lines and their totals stay.
 		subtotal = existing.Subtotal
 		taxAmount = existing.TaxAmount
 		totalAmount = existing.TotalAmount
@@ -259,6 +276,9 @@ func (s *Service) Submit(ctx context.Context, companyID, id int64, userID int64)
 
 	if existing.Status != QuotationStatusDraft {
 		return nil, fmt.Errorf("%w: can only submit DRAFT quotations", ErrInvalidStatus)
+	}
+	if len(existing.Lines) == 0 {
+		return nil, appshared.NewValidationError("", "quotation has no lines")
 	}
 
 	err = s.repo.UpdateStatus(ctx, companyID, id, []QuotationStatus{QuotationStatusDraft}, QuotationStatusSubmitted, userID, nil)

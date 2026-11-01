@@ -9,7 +9,8 @@ import (
 func TestCreateQuotationRejectsBackwardsValidityWindow(t *testing.T) {
 	quoteDate := time.Date(2026, 7, 10, 0, 0, 0, 0, time.UTC)
 	_, err := NewService(newMemoryRepo(), &mockCustomerRepo{}).Create(context.Background(), CreateQuotationRequest{
-		CompanyID: 1, CustomerID: 1, QuoteDate: quoteDate, ValidUntil: quoteDate.Add(-time.Hour),
+		CompanyID: 1, CustomerID: 1, QuoteDate: quoteDate, ValidUntil: quoteDate.Add(-time.Hour), Currency: "IDR",
+		Lines: []CreateQuotationLineReq{{ProductID: 1, Quantity: 1, UOM: "PCS", UnitPrice: 10}},
 	}, 1)
 	if err == nil || err.Error() != "valid_until must be after quote_date" {
 		t.Fatalf("Create() error = %v", err)

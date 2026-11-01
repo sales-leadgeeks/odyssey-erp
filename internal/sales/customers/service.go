@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 )
 
 type Service struct {
@@ -14,7 +16,13 @@ func NewService(repo Repository) *Service {
 	return &Service{repo: repo}
 }
 
+// Create creates an active customer of req.CompanyID. The request must pass
+// its field tags (a *shared.ValidationError otherwise) and the code must be
+// unused in the company (ErrAlreadyExists).
 func (s *Service) Create(ctx context.Context, req CreateCustomerRequest, createdBy int64) (*Customer, error) {
+	if err := salesshared.Struct(req); err != nil {
+		return nil, err
+	}
 	// Check if code already exists
 	existing, err := s.repo.GetByCode(ctx, req.CompanyID, req.Code)
 	if err != nil && !errors.Is(err, ErrNotFound) {
@@ -61,6 +69,9 @@ func (s *Service) Create(ctx context.Context, req CreateCustomerRequest, created
 // Update changes a customer of the company; a customer of another company
 // (or a companyID <= 0) answers ErrNotFound.
 func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateCustomerRequest) (*Customer, error) {
+	if err := salesshared.Struct(req); err != nil {
+		return nil, err
+	}
 	existing, err := ForCompany(ctx, s.repo, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get customer: %w", err)
