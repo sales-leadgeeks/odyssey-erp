@@ -2,10 +2,14 @@ package ar
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
+
+	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type memoryARRepo struct {
@@ -430,7 +434,7 @@ func TestPostARInvoiceInvalidStatus(t *testing.T) {
 		CreatedBy:  1,
 	})
 
-	_ = svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 1})
+	require.NoError(t, svc.VoidARInvoice(ctx, testCompanyID, VoidARInvoiceInput{InvoiceID: inv.ID, VoidedBy: 1, VoidReason: "test"}))
 
 	err := svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 1})
 	require.Error(t, err)
@@ -593,4 +597,73 @@ func TestPostARInvoiceJournalCarriesPoster(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 2}))
 	require.Equal(t, []int64{2}, accounting.postedBy)
+}
+
+// arHookCounter counts accounting and tax hook calls.
+type arHookCounter struct{ journals, taxes int }
+
+func (h *arHookCounter) CreateARPostingJournal(context.Context, *ARInvoice) error {
+	h.journals++
+	return nil
+}
+
+func (h *arHookCounter) CreateARCreditNoteJournal(context.Context, *ARCreditNote) error { return nil }
+
+func (h *arHookCounter) RecordARPayment(context.Context, int64, int64) error { return nil }
+
+func (h *arHookCounter) CancelARInvoice(context.Context, int64, int64, string) error { return nil }
+
+func (h *arHookCounter) RecordARCreditNote(context.Context, int64, int64) error { return nil }
+
+func (h *arHookCounter) RecordARInvoice(context.Context, int64, int64) error {
+	h.taxes++
+	return nil
+}
+
+// TestPostARInvoiceAlreadyPostedMakesNoHookCalls: re-posting a POSTED invoice
+// is a no-op that returns nil and neither re-runs the journal nor the tax capture.
+func TestPostARInvoiceAlreadyPostedMakesNoHookCalls(t *testing.T) {
+	ctx := context.Background()
+	repo := newMemoryARRepo()
+	svc := NewService(repo)
+	hooks := &arHookCounter{}
+	svc.SetAccountingService(hooks)
+	svc.SetTaxService(hooks)
+
+	inv, err := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 100, Number: "INV-REPOST", Total: 500, CreatedBy: 1})
+	require.NoError(t, err)
+	require.NoError(t, svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 2}))
+	require.Equal(t, 1, hooks.journals)
+	require.Equal(t, 1, hooks.taxes)
+
+	require.NoError(t, svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 2}))
+	require.Equal(t, 1, hooks.journals, "re-posting must not call the accounting hook")
+	require.Equal(t, 1, hooks.taxes, "re-posting must not call the tax hook")
+}
+
+// TestCreateARInvoiceConflictMapping: only the live-invoice-per-delivery
+// constraint maps to ErrAlreadyInvoiced; other unique violations are kept.
+func TestCreateARInvoiceConflictMapping(t *testing.T) {
+	live := &pgconn.PgError{Code: "23505", ConstraintName: "uq_ar_invoices_delivery_live"}
+	require.ErrorIs(t, mapCreateInvoiceError(fmt.Errorf("insert: %w", live), "INV-1"), ErrAlreadyInvoiced)
+
+	number := &pgconn.PgError{Code: "23505", ConstraintName: "ar_invoices_number_key"}
+	require.ErrorIs(t, mapCreateInvoiceError(number, "INV-1"), ErrDuplicateInvoiceNumber)
+
+	other := &pgconn.PgError{Code: "23505", ConstraintName: "some_other_key"}
+	require.Same(t, other, mapCreateInvoiceError(other, "INV-1"))
+	notUnique := &pgconn.PgError{Code: "23503", ConstraintName: "uq_ar_invoices_delivery_live"}
+	require.Same(t, notUnique, mapCreateInvoiceError(notUnique, "INV-1"))
+}
+
+// TestCreateARCreditNoteConflictMapping: the live-credit-note-per-return
+// constraint maps to ErrCreditNoteExists; other errors pass through.
+func TestCreateARCreditNoteConflictMapping(t *testing.T) {
+	live := &pgconn.PgError{Code: "23505", ConstraintName: "uq_ar_credit_notes_return_delivery_live"}
+	err := mapCreateCreditNoteError(fmt.Errorf("insert: %w", live))
+	require.ErrorIs(t, err, ErrCreditNoteExists)
+
+	other := &pgconn.PgError{Code: "23505", ConstraintName: "ar_credit_notes_number_key"}
+	require.Same(t, other, mapCreateCreditNoteError(other))
+	require.Equal(t, "A credit note already exists for this return.", shared.UserSafeMessage(ErrCreditNoteExists))
 }

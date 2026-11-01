@@ -38,6 +38,7 @@ var (
 )
 
 func init() {
+	shared.RegisterUserSafeMessage(ErrAlreadyInvoiced, "This delivery order already has an invoice.")
 	shared.RegisterUserSafeMessage(ErrDuplicateInvoiceNumber, "Invoice number already exists.")
 	shared.RegisterUserSafeMessage(ErrInvoiceTotalsMismatch, "Subtotal plus tax must equal the total.")
 	shared.RegisterUserSafeMessage(ErrInvoiceNotFound, "Invoice not found.")
@@ -439,16 +440,10 @@ func (s *Service) PostARInvoice(ctx context.Context, companyID int64, input Post
 	if invoice == nil {
 		return ErrInvoiceNotFound
 	}
-	if invoice.Status == ARStatusPosted && (s.accounting != nil || s.tax != nil) {
-		if s.accounting != nil {
-			if err = s.accounting.CreateARPostingJournal(ctx, invoice); err != nil {
-				return err
-			}
-		}
-		if s.tax != nil {
-			err = s.tax.RecordARInvoice(ctx, invoice.ID, input.PostedBy)
-		}
-		return err
+	// Posting is idempotent: an already POSTED invoice has its journal and tax
+	// capture, so a repeat call is a no-op rather than a re-run of the hooks.
+	if invoice.Status == ARStatusPosted {
+		return nil
 	}
 	if invoice.Status != ARStatusDraft {
 		return ErrInvalidStatus

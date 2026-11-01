@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -70,7 +71,7 @@ func (r *Repository) CreateARCreditNote(ctx context.Context, input CreateARCredi
 	if err := tx.QueryRow(ctx, headerSQL, input.Number, input.CustomerID, input.ARInvoiceID,
 		nullInt64(input.ReturnDeliveryOrderID), input.Currency, input.Reason, subtotal, taxAmount, total, input.CreatedBy,
 	).Scan(&creditNote.ID, &creditNote.CreatedAt, &creditNote.UpdatedAt); err != nil {
-		return nil, err
+		return nil, mapCreateCreditNoteError(err)
 	}
 
 	const lineSQL = `
@@ -285,4 +286,14 @@ func nullInt64(value int64) any {
 		return nil
 	}
 	return value
+}
+
+// mapCreateCreditNoteError turns the live-return unique violation of an
+// ar_credit_notes insert into ErrCreditNoteExists; other errors pass through.
+func mapCreateCreditNoteError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_ar_credit_notes_return_delivery_live" {
+		return ErrCreditNoteExists
+	}
+	return err
 }

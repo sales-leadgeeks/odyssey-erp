@@ -4,13 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 var (
 	ErrCreditNoteNotFound   = errors.New("ar: credit note not found")
 	ErrReturnNotFound       = errors.New("ar: return delivery order not found")
 	ErrCreditExceedsBalance = errors.New("ar: credit note exceeds invoice balance")
+	// ErrCreditNoteExists is returned when a live (not VOID) credit note
+	// already exists for the return delivery order.
+	ErrCreditNoteExists = errors.New("ar: a credit note already exists for this return")
 )
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrCreditNoteExists, "A credit note already exists for this return.")
+}
 
 type CreditNoteRepositoryPort interface {
 	CreateARCreditNote(ctx context.Context, input CreateARCreditNoteInput) (*ARCreditNote, error)

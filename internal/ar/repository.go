@@ -134,11 +134,7 @@ func (r *Repository) CreateARInvoice(ctx context.Context, input CreateARInvoiceI
 	).Scan(&inv.ID, &inv.CreatedAt, &inv.UpdatedAt)
 
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "ar_invoices_number_key" {
-			return nil, fmt.Errorf("%w: %s", ErrDuplicateInvoiceNumber, number)
-		}
-		return nil, err
+		return nil, mapCreateInvoiceError(err, number)
 	}
 
 	inv.Number = number
@@ -593,11 +589,12 @@ func (r *Repository) GetInvoiceBalance(ctx context.Context, id int64) (total, pa
 	return
 }
 
-// CountInvoicesByDelivery counts invoices for a delivery order.
+// CountInvoicesByDelivery counts the live (not VOID) invoices of a delivery
+// order; a voided invoice does not block invoicing it again.
 func (r *Repository) CountInvoicesByDelivery(ctx context.Context, deliveryOrderID int64) (int, error) {
 	var count int
 	err := r.pool.QueryRow(ctx,
-		"SELECT COUNT(*) FROM ar_invoices WHERE delivery_order_id = $1",
+		"SELECT COUNT(*) FROM ar_invoices WHERE delivery_order_id = $1 AND status <> 'VOID'",
 		deliveryOrderID,
 	).Scan(&count)
 	return count, err
@@ -877,5 +874,20 @@ func (t *txRepo) UpdateARPaymentValuation(ctx context.Context, id int64, v ARPay
 }
 func (t *txRepo) UpdateARAllocationValuation(ctx context.Context, paymentID, invoiceID int64, v ARAllocationValuation) error {
 	_, err := t.tx.Exec(ctx, `UPDATE ar_payment_allocations SET original_currency_amount=$3, base_amount=$4, currency=$5, base_currency=$6, fx_rate=$7, fx_rate_date=$8, fx_rate_source=$9, fx_rate_locked_at=$10 WHERE ar_payment_id=$1 AND ar_invoice_id=$2`, paymentID, invoiceID, v.OriginalAmount.String(), v.BaseAmount.String(), v.Currency, v.BaseCurrency, v.Rate.String(), v.RateDate, v.Source, v.LockedAt)
+	return err
+}
+
+// mapCreateInvoiceError turns the unique violations of an ar_invoices insert
+// into domain errors; other errors, including other 23505s, pass through.
+func mapCreateInvoiceError(err error, number string) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		switch pgErr.ConstraintName {
+		case "ar_invoices_number_key":
+			return fmt.Errorf("%w: %s", ErrDuplicateInvoiceNumber, number)
+		case "uq_ar_invoices_delivery_live":
+			return ErrAlreadyInvoiced
+		}
+	}
 	return err
 }
