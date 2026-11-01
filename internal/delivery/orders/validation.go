@@ -3,7 +3,23 @@ package orders
 import (
 	"fmt"
 	"time"
+
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 )
+
+// checkQuantity refuses a quantity that is not above zero (NaN included:
+// NaN fails every comparison, and Postgres orders 'NaN'::numeric above every
+// number, so a stored NaN would pass the column's > 0 check and then disable
+// the over-delivery guard) or that NUMERIC(14,4) cannot hold (+Inf included).
+func checkQuantity(q float64) error {
+	if !(q > 0) {
+		return ErrInvalidQuantity
+	}
+	if q > salesshared.MaxQuantity {
+		return ErrQuantityTooLarge
+	}
+	return nil
+}
 
 // ValidateCreateRequest validates create request.
 func ValidateCreateRequest(req CreateRequest) error {
@@ -11,8 +27,8 @@ func ValidateCreateRequest(req CreateRequest) error {
 		return ErrEmptyLines
 	}
 	for i, line := range req.Lines {
-		if line.QuantityToDeliver <= 0 {
-			return fmt.Errorf("line %d: %w", i+1, ErrInvalidQuantity)
+		if err := checkQuantity(line.QuantityToDeliver); err != nil {
+			return fmt.Errorf("line %d: %w", i+1, err)
 		}
 	}
 	return validateUniqueLines(req.Lines)
@@ -42,8 +58,8 @@ func ValidateUpdateRequest(req UpdateRequest) error {
 			return ErrEmptyLines
 		}
 		for i, line := range *req.Lines {
-			if line.QuantityToDeliver <= 0 {
-				return fmt.Errorf("line %d: %w", i+1, ErrInvalidQuantity)
+			if err := checkQuantity(line.QuantityToDeliver); err != nil {
+				return fmt.Errorf("line %d: %w", i+1, err)
 			}
 		}
 		return validateUniqueLines(*req.Lines)

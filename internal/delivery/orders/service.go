@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 )
 
 // InventoryItem represents an item for inventory reduction.
@@ -112,7 +114,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, createdBy int64
 			if err != nil {
 				return nil, fmt.Errorf("check stock availability: %w", err)
 			}
-			if avail < reqLine.QuantityToDeliver {
+			if !(avail >= reqLine.QuantityToDeliver) {
 				return nil, fmt.Errorf("insufficient stock for product %d: requested %.2f, available %.2f", reqLine.ProductID, reqLine.QuantityToDeliver, avail)
 			}
 		}
@@ -305,7 +307,11 @@ func validateDeliveryLine(reqLine CreateLineReq, deliverable *DeliverableSOLine,
 	if deliverable.FulfillmentWarehouseID == nil || *deliverable.FulfillmentWarehouseID != warehouseID {
 		return fmt.Errorf("SO line %d is assigned to a different fulfillment warehouse", reqLine.SalesOrderLineID)
 	}
-	if reqLine.QuantityToDeliver <= 0 || reqLine.QuantityToDeliver > deliverable.RemainingQuantity {
+	if err := checkQuantity(reqLine.QuantityToDeliver); err != nil {
+		return fmt.Errorf("SO line %d: %w", reqLine.SalesOrderLineID, err)
+	}
+	// Written as !(<=) so a NaN remaining quantity refuses too.
+	if !(reqLine.QuantityToDeliver <= deliverable.RemainingQuantity) {
 		return fmt.Errorf("qty %.2f exceeds remaining %.2f for line %d", reqLine.QuantityToDeliver, deliverable.RemainingQuantity, reqLine.SalesOrderLineID)
 	}
 	if reqLine.ProductID != deliverable.ProductID {
@@ -361,7 +367,9 @@ func checkOpenQuantities(ctx context.Context, tx TxRepository, salesOrderID, exc
 			return fmt.Errorf("%w: SO line %d", ErrSOLineNotFound, lineID)
 		}
 		remaining := row.Remaining()
-		if requested[lineID] > remaining+overDeliveryTolerance {
+		// !(<=) rather than >: a NaN requested or remaining quantity must
+		// refuse, not pass every comparison.
+		if !(requested[lineID] <= remaining+overDeliveryTolerance) {
 			return fmt.Errorf("%w: line %d requests %.2f, remaining %.2f", ErrOverDelivery, lineID, requested[lineID], math.Max(remaining, 0))
 		}
 	}
@@ -393,7 +401,7 @@ func (s *Service) Confirm(ctx context.Context, id, companyID, confirmedBy int64)
 			if err != nil {
 				return nil, fmt.Errorf("check stock availability: %w", err)
 			}
-			if avail < line.QuantityToDeliver {
+			if !(avail >= line.QuantityToDeliver) {
 				return nil, fmt.Errorf("insufficient stock for product %d: requested %.2f, available %.2f", line.ProductID, line.QuantityToDeliver, avail)
 			}
 		}
@@ -711,11 +719,15 @@ func (s *Service) CreateReturnDeliveryOrder(ctx context.Context, req CreateRetur
 		if lineReq.ProductID != originalLine.ProductID {
 			return nil, fmt.Errorf("product mismatch on line %d", lineReq.DeliveryOrderLineID)
 		}
-		if lineReq.QuantityReturned <= 0 {
-			return nil, fmt.Errorf("quantity returned must be positive")
+		if err := checkQuantity(lineReq.QuantityReturned); err != nil {
+			return nil, fmt.Errorf("return line %d: %w", lineReq.DeliveryOrderLineID, err)
+		}
+		// !(a && b) so a NaN price refuses; the column is NUMERIC(18,2).
+		if !(lineReq.UnitPrice >= 0 && lineReq.UnitPrice <= salesshared.MaxAmount) {
+			return nil, fmt.Errorf("return line %d: unit price is out of range", lineReq.DeliveryOrderLineID)
 		}
 		requestedQty[lineReq.DeliveryOrderLineID] += lineReq.QuantityReturned
-		if requestedQty[lineReq.DeliveryOrderLineID] > originalLine.QuantityDelivered {
+		if !(requestedQty[lineReq.DeliveryOrderLineID] <= originalLine.QuantityDelivered) {
 			return nil, fmt.Errorf("quantity returned exceeds delivered quantity")
 		}
 	}
@@ -807,7 +819,7 @@ func checkReturnedQuantities(ctx context.Context, tx TxRepository, deliveryOrder
 		if !ok {
 			return fmt.Errorf("delivery order line %d not found", lineID)
 		}
-		if r.QuantityReturned+qty > r.QuantityDelivered {
+		if !(r.QuantityReturned+qty <= r.QuantityDelivered) {
 			return fmt.Errorf("%w: line %d delivered %.2f, returned %.2f, requested %.2f",
 				ErrReturnExceedsDelivered, lineID, r.QuantityDelivered, r.QuantityReturned, qty)
 		}

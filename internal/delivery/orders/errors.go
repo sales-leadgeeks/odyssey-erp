@@ -27,6 +27,7 @@ var (
 	// Validation errors.
 	ErrEmptyLines          = errors.New("at least one line is required")
 	ErrInvalidQuantity     = errors.New("quantity must be greater than zero")
+	ErrQuantityTooLarge    = errors.New("quantity is too large")
 	ErrInvalidDeliveryDate = errors.New("delivery date cannot be in the past")
 	ErrReasonTooShort      = errors.New("cancellation reason must be at least 10 characters")
 	ErrSOLineNotFound      = errors.New("sales order line not found or fully delivered")

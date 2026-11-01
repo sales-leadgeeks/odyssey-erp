@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -485,9 +486,11 @@ func parseLines(r *http.Request) ([]CreateLineReq, map[string]string) {
 		if err != nil || productID <= 0 {
 			return nil, lineError(line, "product_id is not a valid id")
 		}
-		qty, err := strconv.ParseFloat(strings.TrimSpace(quantities[i]), 64)
+		// Rejects NaN, infinities and what NUMERIC(14,4) cannot hold; the
+		// message is "line N: quantity is not a number" / "is too large".
+		qty, err := salesshared.ParseFormNumber("quantity", line, quantities[i], false)
 		if err != nil {
-			return nil, lineError(line, "quantity is not a number")
+			return nil, map[string]string{"lines": err.Error()}
 		}
 
 		lines = append(lines, CreateLineReq{

@@ -28,6 +28,11 @@ func TestCreateRejectsIncompleteOrUnparsableLines(t *testing.T) {
 		"short product ids": {url.Values{"so_line_id[]": {"1", "2"}, "product_id[]": {"3"}, "quantity[]": {"1", "1"}}, "line 2 is incomplete"},
 		"short quantities":  {url.Values{"so_line_id[]": {"1", "2"}, "product_id[]": {"3", "4"}, "quantity[]": {"1"}}, "line 2 is incomplete"},
 		"bad quantity":      {url.Values{"so_line_id[]": {"1"}, "product_id[]": {"3"}, "quantity[]": {"one"}}, "line 1: quantity is not a number"},
+		"nan quantity":      {url.Values{"so_line_id[]": {"1"}, "product_id[]": {"3"}, "quantity[]": {"NaN"}}, "line 1: quantity is not a number"},
+		"inf quantity":      {url.Values{"so_line_id[]": {"1"}, "product_id[]": {"3"}, "quantity[]": {"Inf"}}, "line 1: quantity is not a number"},
+		"minus inf":         {url.Values{"so_line_id[]": {"1"}, "product_id[]": {"3"}, "quantity[]": {"-Inf"}}, "line 1: quantity is not a number"},
+		"exponent overflow": {url.Values{"so_line_id[]": {"1"}, "product_id[]": {"3"}, "quantity[]": {"1e999"}}, "line 1: quantity is not a number"},
+		"huge quantity":     {url.Values{"so_line_id[]": {"1"}, "product_id[]": {"3"}, "quantity[]": {"10000000000"}}, "line 1: quantity is too large"},
 		"bad so line id":    {url.Values{"so_line_id[]": {"x"}, "product_id[]": {"3"}, "quantity[]": {"1"}}, "line 1: so_line_id is not a valid id"},
 		"bad product id":    {url.Values{"so_line_id[]": {"1"}, "product_id[]": {""}, "quantity[]": {"1"}}, "line 1: product_id is not a valid id"},
 	}
