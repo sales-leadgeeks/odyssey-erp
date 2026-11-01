@@ -1094,13 +1094,24 @@ func NewRouter(params RouterParams) http.Handler {
 	if params.ConnectorsHandler != nil {
 		r.Route("/webhooks/connectors", params.ConnectorsHandler.MountRoutes)
 	}
-	if params.InventoryService != nil {
-		r.Route("/delivery", func(r chi.Router) {
-			r.Use(requireActiveCompany)
-			useCoreScope(r, shared.PermDeliveryOrderView)
-			delivery.MountRoutes(r, params.Pool, params.Logger, params.Templates, params.CSRFManager, params.RBACMiddleware, params.InventoryService)
-		})
-	}
+	r.Route("/delivery", func(r chi.Router) {
+		r.Use(requireActiveCompany)
+		useCoreScope(r, shared.PermDeliveryOrderView)
+		if params.InventoryService == nil {
+			// Fail loudly instead of leaving /delivery as a silent 404. The
+			// permission check keeps unauthenticated callers out.
+			const msg = "delivery routes not mounted: InventoryService is nil"
+			if params.Logger != nil {
+				params.Logger.Error(msg)
+			}
+			r.With(params.RBACMiddleware.RequireAny(shared.PermDeliveryOrderView)).
+				HandleFunc("/*", func(w http.ResponseWriter, _ *http.Request) {
+					shared.WriteHTTPError(w, http.StatusServiceUnavailable, msg)
+				})
+			return
+		}
+		delivery.MountRoutes(r, params.Pool, params.Logger, params.Templates, params.CSRFManager, params.RBACMiddleware, params.InventoryService)
+	})
 	if params.ReportHandler != nil {
 		r.Route("/report", params.ReportHandler.MountRoutes)
 	}

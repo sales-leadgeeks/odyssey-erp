@@ -24,12 +24,17 @@ func MountRoutes(
 	rbacMW rbac.Middleware,
 	inventorySvc *inventory.Service,
 ) {
+	if inventorySvc == nil {
+		if logger != nil {
+			logger.Error("delivery routes not mounted: InventoryService is nil")
+		}
+		return
+	}
+
 	// Orders entity
 	ordersRepo := orders.NewRepository(pool)
 	ordersSvc := orders.NewService(ordersRepo)
-	if inventorySvc != nil {
-		ordersSvc.SetInventory(orders.NewInventoryAdapter(inventorySvc))
-	}
+	ordersSvc.SetInventory(orders.NewInventoryAdapter(inventorySvc))
 	ordersHandler := orders.NewHandler(logger, ordersSvc, templates, csrf, rbacMW)
 
 	r.Route("/orders", func(r chi.Router) {
