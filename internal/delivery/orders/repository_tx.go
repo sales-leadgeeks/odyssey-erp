@@ -146,3 +146,38 @@ func (t *txRepository) UpdateLineQuantity(ctx context.Context, lineID int64, qua
 		ID:                lineID,
 	})
 }
+
+// GetSalesOrderDetails reads the sales order through the transaction.
+func (t *txRepository) GetSalesOrderDetails(ctx context.Context, salesOrderID int64) (*SalesOrderInfo, error) {
+	return getSalesOrderDetails(ctx, t.queries, salesOrderID)
+}
+
+// GetDeliverableSOLines reads the deliverable lines through the transaction.
+func (t *txRepository) GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]DeliverableSOLine, error) {
+	return getDeliverableSOLines(ctx, t.queries, salesOrderID)
+}
+
+// GetLines reads the delivery order's lines through the transaction.
+func (t *txRepository) GetLines(ctx context.Context, deliveryOrderID int64) ([]Line, error) {
+	return getLines(ctx, t.queries, deliveryOrderID)
+}
+
+// OpenDeliveryQuantities sums, per line of the sales order, what the open
+// delivery orders other than excludeDeliveryOrderID reserve. Callers hold
+// LockSalesOrderLines first, so the sum is stable until they commit.
+func (t *txRepository) OpenDeliveryQuantities(ctx context.Context, salesOrderID, excludeDeliveryOrderID int64) ([]OpenDeliveryQuantity, error) {
+	rows, err := t.queries.OpenDeliveryQuantities(ctx, sqlc.OpenDeliveryQuantitiesParams{SalesOrderID: salesOrderID, ID: excludeDeliveryOrderID})
+	if err != nil {
+		return nil, fmt.Errorf("open delivery quantities: %w", err)
+	}
+	out := make([]OpenDeliveryQuantity, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, OpenDeliveryQuantity{
+			SalesOrderLineID:  r.SalesOrderLineID,
+			Quantity:          numericToFloat(r.Quantity),
+			QuantityDelivered: numericToFloat(r.QuantityDelivered),
+			OpenQuantity:      numericToFloat(r.OpenQuantity),
+		})
+	}
+	return out, nil
+}

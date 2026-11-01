@@ -81,6 +81,22 @@ func (t *returnTxFake) LockDeliveryOrder(context.Context, int64) (Status, error)
 	return t.repo.delivery.Status, nil
 }
 
+func (t *returnTxFake) GetSalesOrderDetails(ctx context.Context, id int64) (*SalesOrderInfo, error) {
+	return t.repo.GetSalesOrderDetails(ctx, id)
+}
+func (*returnTxFake) GetDeliverableSOLines(context.Context, int64) ([]DeliverableSOLine, error) {
+	return nil, nil
+}
+func (*returnTxFake) OpenDeliveryQuantities(context.Context, int64, int64) ([]OpenDeliveryQuantity, error) {
+	return nil, nil
+}
+func (t *returnTxFake) GetLines(context.Context, int64) ([]Line, error) {
+	if t.repo.delivery == nil {
+		return nil, nil
+	}
+	return t.repo.delivery.Lines, nil
+}
+
 func (*returnTxFake) CreateDeliveryOrder(context.Context, DeliveryOrder) (int64, error) {
 	return 0, nil
 }

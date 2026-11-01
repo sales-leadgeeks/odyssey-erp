@@ -27,6 +27,14 @@ var (
 	ErrSOLineNotFound      = errors.New("sales order line not found or fully delivered")
 	ErrQuantityExceeds     = errors.New("requested quantity exceeds remaining")
 	ErrProductMismatch     = errors.New("product ID mismatch")
+	// ErrDuplicateLine: a request names the same sales order line twice;
+	// each sales order line appears at most once per delivery order, so the
+	// over-delivery check compares one requested quantity per line.
+	ErrDuplicateLine = errors.New("sales order line appears more than once")
+	// ErrOverDelivery: the requested quantity exceeds what is left on the
+	// sales order line after what was delivered and what other open
+	// (DRAFT, CONFIRMED, IN_TRANSIT) delivery orders reserve.
+	ErrOverDelivery = errors.New("quantity exceeds the sales order line's open remaining quantity")
 
 	// Business rule errors.
 	ErrNoDeliverableLines = errors.New("no deliverable lines found for sales order")

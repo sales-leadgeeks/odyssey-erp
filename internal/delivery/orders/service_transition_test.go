@@ -35,6 +35,31 @@ type transitionRepo struct {
 	updates    []map[string]interface{}
 	stockMoved []InventoryItem // committed stock movements
 	lineQty    map[int64]float64
+
+	// The sales order as Create reads it before its transaction, and the
+	// status the transactions read under the line locks (default: the same
+	// order, CONFIRMED).
+	salesOrder  *SalesOrderInfo
+	txSOStatus  string
+	deliverable []DeliverableSOLine
+	// open answers OpenDeliveryQuantities; nil: every line of the delivery
+	// order with ample quantity and nothing reserved elsewhere.
+	open []OpenDeliveryQuantity
+	// txLines are the delivery order lines read under the locks; nil: the
+	// order's lines.
+	txLines  []Line
+	inserted []Line
+}
+
+func (r *transitionRepo) GetSalesOrderDetails(context.Context, int64) (*SalesOrderInfo, error) {
+	if r.salesOrder != nil {
+		return r.salesOrder, nil
+	}
+	return &SalesOrderInfo{ID: 33, CompanyID: 1, CustomerID: 2, Status: "CONFIRMED"}, nil
+}
+
+func (r *transitionRepo) GetDeliverableSOLines(context.Context, int64) ([]DeliverableSOLine, error) {
+	return r.deliverable, nil
 }
 
 func (r *transitionRepo) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
@@ -114,6 +139,67 @@ func (t *transitionTx) UpdateReturnStatus(_ context.Context, _ int64, from []Ret
 	return nil
 }
 
+func (t *transitionTx) GetSalesOrderDetails(ctx context.Context, id int64) (*SalesOrderInfo, error) {
+	t.r.log = append(t.r.log, "so-status")
+	so, _ := t.r.GetSalesOrderDetails(ctx, id)
+	info := *so
+	if t.r.txSOStatus != "" {
+		info.Status = t.r.txSOStatus
+	}
+	return &info, nil
+}
+
+func (t *transitionTx) GetDeliverableSOLines(context.Context, int64) ([]DeliverableSOLine, error) {
+	t.r.log = append(t.r.log, "deliverable")
+	return t.r.deliverable, nil
+}
+
+func (t *transitionTx) OpenDeliveryQuantities(_ context.Context, salesOrderID, excludeDeliveryOrderID int64) ([]OpenDeliveryQuantity, error) {
+	t.r.log = append(t.r.log, fmt.Sprintf("open:%d/%d", salesOrderID, excludeDeliveryOrderID))
+	if t.r.open != nil {
+		return t.r.open, nil
+	}
+	var rows []OpenDeliveryQuantity
+	for _, l := range t.r.deliverable {
+		rows = append(rows, OpenDeliveryQuantity{SalesOrderLineID: l.SalesOrderLineID, Quantity: 100})
+	}
+	if t.r.delivery != nil {
+		for _, l := range t.r.delivery.Lines {
+			rows = append(rows, OpenDeliveryQuantity{SalesOrderLineID: l.SalesOrderLineID, Quantity: 100})
+		}
+	}
+	return rows, nil
+}
+
+func (t *transitionTx) GetLines(context.Context, int64) ([]Line, error) {
+	t.r.log = append(t.r.log, "do-lines")
+	if t.r.txLines != nil {
+		return t.r.txLines, nil
+	}
+	return t.r.delivery.Lines, nil
+}
+
+func (t *transitionTx) CreateDeliveryOrder(context.Context, DeliveryOrder) (int64, error) {
+	t.r.log = append(t.r.log, "create-do")
+	return 10, nil
+}
+
+func (t *transitionTx) InsertLine(_ context.Context, line Line) (int64, error) {
+	t.r.log = append(t.r.log, fmt.Sprintf("insert-line:%d", line.SalesOrderLineID))
+	t.r.inserted = append(t.r.inserted, line)
+	return 1, nil
+}
+
+func (t *transitionTx) DeleteLines(context.Context, int64) error {
+	t.r.log = append(t.r.log, "delete-lines")
+	return nil
+}
+
+func (t *transitionTx) UpdateDeliveryOrder(context.Context, int64, map[string]interface{}) error {
+	t.r.log = append(t.r.log, "update-do")
+	return nil
+}
+
 func (t *transitionTx) apply() {
 	if t.status != nil {
 		t.r.delivery.Status = *t.status
@@ -183,7 +269,7 @@ func (*txInventory) CheckAvailability(context.Context, int64, int64) (float64, e
 func twoLineOrder(status Status) *DeliveryOrder {
 	notes := "pack fragile"
 	return &DeliveryOrder{ID: 10, CompanyID: 1, SalesOrderID: 33, DocNumber: "DO-210001-00001", Status: status, WarehouseID: 4, Notes: &notes,
-		Lines: []Line{{ID: 7, ProductID: 9, QuantityToDeliver: 2, UnitPrice: 30}, {ID: 8, ProductID: 5, QuantityToDeliver: 1, UnitPrice: 40}}}
+		Lines: []Line{{ID: 7, SalesOrderLineID: 70, ProductID: 9, QuantityToDeliver: 2, UnitPrice: 30}, {ID: 8, SalesOrderLineID: 80, ProductID: 5, QuantityToDeliver: 1, UnitPrice: 40}}}
 }
 
 func newTransitionService(repo *transitionRepo) (*Service, *txInventory) {
@@ -205,7 +291,7 @@ func TestConfirmMovesStockInsideStatusTx(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, StatusConfirmed, do.Status)
 	require.Equal(t, []pgx.TxIsoLevel{pgx.ReadCommitted}, repo.isolation)
-	require.Equal(t, []string{"lock-so-lines:33", "status:[DRAFT]->CONFIRMED", "reduce", "commit", "audit-reduce"}, repo.log)
+	require.Equal(t, []string{"lock-so-lines:33", "status:[DRAFT]->CONFIRMED", "do-lines", "so-status", "open:33/10", "reduce", "commit", "audit-reduce"}, repo.log)
 	require.Len(t, stock.seenTx, 1)
 	require.NotNil(t, stock.seenTx[0], "stock moves on the status transaction")
 	require.Len(t, repo.stockMoved, 2)

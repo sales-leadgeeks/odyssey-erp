@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -52,7 +54,12 @@ func (s *Service) SetInventory(inv InventoryClient) {
 
 // Create creates a new delivery order from a sales order.
 func (s *Service) Create(ctx context.Context, req CreateRequest, createdBy int64) (*DeliveryOrder, error) {
-	// Validate SO exists and is in correct status
+	if err := validateUniqueLines(req.Lines); err != nil {
+		return nil, err
+	}
+
+	// Validate SO exists and is in correct status (early feedback; the
+	// transaction re-checks it under the sales order line locks)
 	soDetails, err := s.repo.GetSalesOrderDetails(ctx, req.SalesOrderID)
 	if err != nil {
 		return nil, fmt.Errorf("get sales order: %w", err)
@@ -77,7 +84,8 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, createdBy int64
 		return nil, ErrWarehouseNotFound
 	}
 
-	// Validate lines against deliverable quantities
+	// Validate lines against deliverable quantities (early feedback; the
+	// transaction re-checks them against the open delivery orders)
 	deliverableLines, err := s.repo.GetDeliverableSOLines(ctx, req.SalesOrderID)
 	if err != nil {
 		return nil, fmt.Errorf("get deliverable lines: %w", err)
@@ -116,9 +124,28 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, createdBy int64
 		return nil, fmt.Errorf("generate doc number: %w", err)
 	}
 
-	// Create in transaction
+	requested := make(map[int64]float64, len(req.Lines))
+	for _, reqLine := range req.Lines {
+		requested[reqLine.SalesOrderLineID] += reqLine.QuantityToDeliver
+	}
+
+	// Create in one READ COMMITTED transaction in the global lock order: the
+	// sales order lines first, so a concurrent Create, Update, Confirm or
+	// sales order Cancel is serialized; then the sales order status and the
+	// open quantities are read under that lock (DRAFT delivery orders
+	// reserve too) before the delivery order and its lines are inserted.
 	var doID int64
 	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
+		if err := tx.LockSalesOrderLines(ctx, req.SalesOrderID); err != nil {
+			return err
+		}
+		if err := requireDeliverableSalesOrder(ctx, tx, req.SalesOrderID); err != nil {
+			return err
+		}
+		if err := checkOpenQuantities(ctx, tx, req.SalesOrderID, 0, requested); err != nil {
+			return err
+		}
+
 		do := DeliveryOrder{
 			DocNumber:      docNumber,
 			CompanyID:      req.CompanyID,
@@ -178,6 +205,11 @@ func (s *Service) Update(ctx context.Context, id, companyID int64, req UpdateReq
 	if !existing.Status.CanEdit() {
 		return nil, fmt.Errorf("%w: %s", ErrCannotEdit, existing.Status)
 	}
+	if req.Lines != nil {
+		if err := validateUniqueLines(*req.Lines); err != nil {
+			return nil, err
+		}
+	}
 
 	updates := make(map[string]interface{})
 	if req.DeliveryDate != nil {
@@ -196,19 +228,21 @@ func (s *Service) Update(ctx context.Context, id, companyID int64, req UpdateReq
 		updates["notes"] = req.Notes
 	}
 
+	// One READ COMMITTED transaction in the global lock order: the sales
+	// order lines, then the delivery order row through a conditional update
+	// that only matches a DRAFT (a concurrent Confirm or Cancel that won
+	// makes it ErrStatusChanged before any line is deleted), then the lines,
+	// validated against deliverable and open quantities read under the locks.
 	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
-		if len(updates) > 0 {
-			if err := tx.UpdateDeliveryOrder(ctx, id, updates); err != nil {
-				return fmt.Errorf("update: %w", err)
-			}
+		if err := tx.LockSalesOrderLines(ctx, existing.SalesOrderID); err != nil {
+			return err
+		}
+		if err := tx.UpdateStatus(ctx, id, []Status{StatusDraft}, StatusDraft, updates); err != nil {
+			return err
 		}
 
 		if req.Lines != nil {
-			if err := tx.DeleteLines(ctx, id); err != nil {
-				return fmt.Errorf("delete lines: %w", err)
-			}
-
-			deliverableLines, err := s.repo.GetDeliverableSOLines(ctx, existing.SalesOrderID)
+			deliverableLines, err := tx.GetDeliverableSOLines(ctx, existing.SalesOrderID)
 			if err != nil {
 				return fmt.Errorf("get deliverable lines: %w", err)
 			}
@@ -218,11 +252,25 @@ func (s *Service) Update(ctx context.Context, id, companyID int64, req UpdateReq
 				deliverableMap[deliverableLines[i].SalesOrderLineID] = &deliverableLines[i]
 			}
 
+			requested := make(map[int64]float64, len(*req.Lines))
 			for _, reqLine := range *req.Lines {
 				deliverable, exists := deliverableMap[reqLine.SalesOrderLineID]
 				if err := validateDeliveryLine(reqLine, deliverable, exists, existing.WarehouseID); err != nil {
 					return err
 				}
+				requested[reqLine.SalesOrderLineID] += reqLine.QuantityToDeliver
+			}
+			// This order's own lines are being replaced, so they are not
+			// counted as reserved.
+			if err := checkOpenQuantities(ctx, tx, existing.SalesOrderID, id, requested); err != nil {
+				return err
+			}
+
+			if err := tx.DeleteLines(ctx, id); err != nil {
+				return fmt.Errorf("delete lines: %w", err)
+			}
+			for _, reqLine := range *req.Lines {
+				deliverable := deliverableMap[reqLine.SalesOrderLineID]
 				line := Line{
 					DeliveryOrderID:   id,
 					SalesOrderLineID:  reqLine.SalesOrderLineID,
@@ -266,6 +314,60 @@ func validateDeliveryLine(reqLine CreateLineReq, deliverable *DeliverableSOLine,
 	return nil
 }
 
+// requireDeliverableSalesOrder re-reads the sales order's status through the
+// transaction, after LockSalesOrderLines: a sales order Cancel takes the
+// same first lock, so a status read here cannot change before commit.
+func requireDeliverableSalesOrder(ctx context.Context, tx TxRepository, salesOrderID int64) error {
+	so, err := tx.GetSalesOrderDetails(ctx, salesOrderID)
+	if err != nil {
+		return fmt.Errorf("get sales order: %w", err)
+	}
+	if so.Status != "CONFIRMED" && so.Status != "PROCESSING" {
+		return fmt.Errorf("%w, got: %s", ErrSONotDeliverable, so.Status)
+	}
+	return nil
+}
+
+// overDeliveryTolerance absorbs float64 rounding in the quantity
+// comparison (quantities are NUMERIC in the database).
+const overDeliveryTolerance = 1e-9
+
+// checkOpenQuantities rejects a requested quantity per sales order line
+// (requested: sales order line id -> quantity) above what the line has left:
+// quantity - quantity_delivered - what the open delivery orders other than
+// excludeDeliveryOrderID reserve. DRAFT delivery orders reserve too. It runs
+// after LockSalesOrderLines in the same READ COMMITTED transaction (lock
+// first, then sum), so every writer that held the lock before is counted.
+//
+// Returns never reduce sales_order_lines.quantity_delivered: returned goods
+// are not re-deliverable from the same line (existing behavior, unchanged).
+func checkOpenQuantities(ctx context.Context, tx TxRepository, salesOrderID, excludeDeliveryOrderID int64, requested map[int64]float64) error {
+	rows, err := tx.OpenDeliveryQuantities(ctx, salesOrderID, excludeDeliveryOrderID)
+	if err != nil {
+		return err
+	}
+	byLine := make(map[int64]OpenDeliveryQuantity, len(rows))
+	for _, row := range rows {
+		byLine[row.SalesOrderLineID] = row
+	}
+	lineIDs := make([]int64, 0, len(requested))
+	for lineID := range requested {
+		lineIDs = append(lineIDs, lineID)
+	}
+	sort.Slice(lineIDs, func(i, j int) bool { return lineIDs[i] < lineIDs[j] })
+	for _, lineID := range lineIDs {
+		row, ok := byLine[lineID]
+		if !ok {
+			return fmt.Errorf("%w: SO line %d", ErrSOLineNotFound, lineID)
+		}
+		remaining := row.Remaining()
+		if requested[lineID] > remaining+overDeliveryTolerance {
+			return fmt.Errorf("%w: line %d requests %.2f, remaining %.2f", ErrOverDelivery, lineID, requested[lineID], math.Max(remaining, 0))
+		}
+	}
+	return nil
+}
+
 // Confirm confirms a delivery order of the company and reduces inventory.
 func (s *Service) Confirm(ctx context.Context, id, companyID, confirmedBy int64) (*DeliveryOrder, error) {
 	existing, err := s.orderForCompany(ctx, id, companyID)
@@ -298,12 +400,15 @@ func (s *Service) Confirm(ctx context.Context, id, companyID, confirmedBy int64)
 	}
 
 	confirmedAt := time.Now()
-	items := deliveryItems(existing, "C", "Confirmed", confirmedBy)
+	var items []InventoryItem
 
 	// One READ COMMITTED transaction in the global lock order: sales order
 	// lines, then the delivery order row (the conditional status update),
-	// then the stock movements and their GL postings. Status, stock and GL
-	// commit or roll back together.
+	// then its lines, re-read under the locks (an Update that committed
+	// while Confirm waited replaced them). The sales order status and the
+	// open quantities of the other delivery orders are re-checked before the
+	// stock movements and their GL postings. Status, stock and GL commit or
+	// roll back together.
 	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
 		if err := tx.LockSalesOrderLines(ctx, existing.SalesOrderID); err != nil {
 			return err
@@ -315,6 +420,26 @@ func (s *Service) Confirm(ctx context.Context, id, companyID, confirmedBy int64)
 		if err := tx.UpdateStatus(ctx, id, []Status{StatusDraft}, StatusConfirmed, updates); err != nil {
 			return err
 		}
+		lines, err := tx.GetLines(ctx, id)
+		if err != nil {
+			return fmt.Errorf("get lines: %w", err)
+		}
+		if len(lines) == 0 {
+			return ErrNoLines
+		}
+		if err := requireDeliverableSalesOrder(ctx, tx, existing.SalesOrderID); err != nil {
+			return err
+		}
+		requested := make(map[int64]float64, len(lines))
+		for _, line := range lines {
+			requested[line.SalesOrderLineID] += line.QuantityToDeliver
+		}
+		if err := checkOpenQuantities(ctx, tx, existing.SalesOrderID, id, requested); err != nil {
+			return err
+		}
+		confirmed := *existing
+		confirmed.Lines = lines
+		items = deliveryItems(&confirmed, "C", "Confirmed", confirmedBy)
 		if s.inventory != nil {
 			if err := s.inventory.ReduceTx(ctx, tx.PGXTx(), items); err != nil {
 				return fmt.Errorf("reduce inventory: %w", err)

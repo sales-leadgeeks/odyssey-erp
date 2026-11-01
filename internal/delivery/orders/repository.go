@@ -64,6 +64,16 @@ type TxRepository interface {
 	// global order) and returns its current status.
 	LockDeliveryOrder(ctx context.Context, id int64) (Status, error)
 
+	// Reads through the transaction, taken after the locks above so they see
+	// what every earlier lock holder committed (READ COMMITTED).
+	GetSalesOrderDetails(ctx context.Context, salesOrderID int64) (*SalesOrderInfo, error)
+	GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]DeliverableSOLine, error)
+	// OpenDeliveryQuantities returns every line of the sales order with the
+	// quantity reserved by open delivery orders other than
+	// excludeDeliveryOrderID (0 excludes none).
+	OpenDeliveryQuantities(ctx context.Context, salesOrderID, excludeDeliveryOrderID int64) ([]OpenDeliveryQuantity, error)
+	GetLines(ctx context.Context, deliveryOrderID int64) ([]Line, error)
+
 	CreateDeliveryOrder(ctx context.Context, do DeliveryOrder) (int64, error)
 	InsertLine(ctx context.Context, line Line) (int64, error)
 	UpdateDeliveryOrder(ctx context.Context, id int64, updates map[string]interface{}) error
@@ -88,6 +98,24 @@ type SalesOrderInfo struct {
 	CompanyID  int64
 	CustomerID int64
 	Status     string
+}
+
+// OpenDeliveryQuantity is one sales order line with the quantity other open
+// delivery orders (DRAFT, CONFIRMED, IN_TRANSIT) reserve on it
+// (sql/queries/orders.sql OpenDeliveryQuantities).
+type OpenDeliveryQuantity struct {
+	SalesOrderLineID  int64
+	Quantity          float64
+	QuantityDelivered float64
+	OpenQuantity      float64
+}
+
+// Remaining is what a delivery order may still take from the line: ordered,
+// less delivered, less reserved by the other open delivery orders. Returns
+// do not reduce quantity_delivered, so returned goods are not re-deliverable
+// from the same line (existing behavior).
+func (q OpenDeliveryQuantity) Remaining() float64 {
+	return q.Quantity - q.QuantityDelivered - q.OpenQuantity
 }
 
 // repository implements Repository using pgxpool.
@@ -180,7 +208,19 @@ func (r *repository) GetByID(ctx context.Context, id int64) (*DeliveryOrder, err
 		UpdatedAt:      row.UpdatedAt.Time,
 	}
 
-	linesRows, err := r.queries.GetLines(ctx, id)
+	lines, err := getLines(ctx, r.queries, id)
+	if err != nil {
+		return nil, err
+	}
+	do.Lines = lines
+
+	return do, nil
+}
+
+// getLines reads a delivery order's lines through q (the pool or a
+// transaction).
+func getLines(ctx context.Context, q *sqlc.Queries, deliveryOrderID int64) ([]Line, error) {
+	linesRows, err := q.GetLines(ctx, deliveryOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -202,9 +242,7 @@ func (r *repository) GetByID(ctx context.Context, id int64) (*DeliveryOrder, err
 			UpdatedAt:         l.UpdatedAt.Time,
 		})
 	}
-	do.Lines = lines
-
-	return do, nil
+	return lines, nil
 }
 
 // GetByDocNumber retrieves a delivery order by document number.
@@ -498,7 +536,13 @@ func (r *repository) List(ctx context.Context, req ListRequest) ([]WithDetails, 
 
 // GetDeliverableSOLines retrieves SO lines that can still be delivered.
 func (r *repository) GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]DeliverableSOLine, error) {
-	rows, err := r.queries.GetDeliverableSOLines(ctx, salesOrderID)
+	return getDeliverableSOLines(ctx, r.queries, salesOrderID)
+}
+
+// getDeliverableSOLines reads the deliverable lines through q (the pool or a
+// transaction).
+func getDeliverableSOLines(ctx context.Context, q *sqlc.Queries, salesOrderID int64) ([]DeliverableSOLine, error) {
+	rows, err := q.GetDeliverableSOLines(ctx, salesOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -533,7 +577,13 @@ func (r *repository) GenerateDocNumber(ctx context.Context, companyID int64, dat
 
 // GetSalesOrderDetails retrieves basic sales order info.
 func (r *repository) GetSalesOrderDetails(ctx context.Context, salesOrderID int64) (*SalesOrderInfo, error) {
-	row, err := r.queries.GetSalesOrderDetails(ctx, salesOrderID)
+	return getSalesOrderDetails(ctx, r.queries, salesOrderID)
+}
+
+// getSalesOrderDetails reads the sales order through q (the pool or a
+// transaction).
+func getSalesOrderDetails(ctx context.Context, q *sqlc.Queries, salesOrderID int64) (*SalesOrderInfo, error) {
+	row, err := q.GetSalesOrderDetails(ctx, salesOrderID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound

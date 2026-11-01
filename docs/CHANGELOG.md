@@ -93,6 +93,17 @@ remain immutable. See the [release notes](releases/v0.10.0-rc.4.md).
 - The remaining full HTTP E2E blockers and their acceptance criteria are recorded in
   the [HTTP E2E regression guide](guides/e2e-regression.md). The release candidate is
   not certified while that sweep remains red.
+- Delivery orders now reserve sales order quantities: open delivery orders
+  (`DRAFT`, `CONFIRMED`, `IN_TRANSIT`) count against each sales order line, and
+  Create, Update and Confirm refuse a quantity above `quantity -
+  quantity_delivered - reserved` (`ErrOverDelivery`, naming the line and what
+  remains). A request naming the same sales order line twice is refused
+  (`ErrDuplicateLine`). Every delivery writer locks the sales order lines first,
+  then the delivery order, then its lines. Existing over-reserved draft or
+  confirmed delivery orders fail Confirm until one is cancelled; see the
+  pre-deploy check in the [staging deployment guide](STAGING_DEPLOYMENT.md).
+  Returns still do not reduce `quantity_delivered`, so returned goods are not
+  re-deliverable from the same line (unchanged).
 
 ## v0.10.0-rc.3 — 2026-08-10
 

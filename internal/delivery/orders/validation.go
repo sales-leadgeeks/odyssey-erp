@@ -15,6 +15,20 @@ func ValidateCreateRequest(req CreateRequest) error {
 			return fmt.Errorf("line %d: %w", i+1, ErrInvalidQuantity)
 		}
 	}
+	return validateUniqueLines(req.Lines)
+}
+
+// validateUniqueLines rejects a request that names a sales order line more
+// than once (ErrDuplicateLine), so the over-delivery check compares exactly
+// one requested quantity per sales order line.
+func validateUniqueLines(lines []CreateLineReq) error {
+	seen := make(map[int64]struct{}, len(lines))
+	for _, line := range lines {
+		if _, dup := seen[line.SalesOrderLineID]; dup {
+			return fmt.Errorf("%w: sales order line %d", ErrDuplicateLine, line.SalesOrderLineID)
+		}
+		seen[line.SalesOrderLineID] = struct{}{}
+	}
 	return nil
 }
 
@@ -32,6 +46,7 @@ func ValidateUpdateRequest(req UpdateRequest) error {
 				return fmt.Errorf("line %d: %w", i+1, ErrInvalidQuantity)
 			}
 		}
+		return validateUniqueLines(*req.Lines)
 	}
 	return nil
 }

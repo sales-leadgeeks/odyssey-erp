@@ -867,6 +867,11 @@ type Querier interface {
 	Members(ctx context.Context, groupID int64) ([]MembersRow, error)
 	MonthlyCashflow(ctx context.Context, arg MonthlyCashflowParams) ([]MonthlyCashflowRow, error)
 	MonthlyPL(ctx context.Context, arg MonthlyPLParams) ([]MonthlyPLRow, error)
+	// Quantity reserved on each line of the sales order by open delivery orders
+	// (DRAFT reserves too), excluding delivery order $2. Run after
+	// LockSalesOrderLines in the same READ COMMITTED transaction: lock first,
+	// then sum, so the sum sees every writer that held the lock before.
+	OpenDeliveryQuantities(ctx context.Context, arg OpenDeliveryQuantitiesParams) ([]OpenDeliveryQuantitiesRow, error)
 	POExistsByNumber(ctx context.Context, number string) (bool, error)
 	PRExistsByNumber(ctx context.Context, number string) (bool, error)
 	PeriodHasActiveRun(ctx context.Context, periodID int64) (int32, error)
