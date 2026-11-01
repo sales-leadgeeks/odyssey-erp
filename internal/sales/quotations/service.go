@@ -57,25 +57,33 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 		return nil, fmt.Errorf("verify customer: %w", err)
 	}
 
-	docNumber, err := s.repo.GenerateNumber(ctx, req.CompanyID, req.QuoteDate)
-	if err != nil {
-		return nil, fmt.Errorf("generate doc number: %w", err)
-	}
-
+	// Amounts are computed (and checked against the columns) before the
+	// document number is drawn, so a refused quotation uses no number.
 	var nets, taxes, totals []float64
-	for _, lineReq := range req.Lines {
-		_, tax, lineTotal, net := shared.CalculateLineTotals(
+	for i, lineReq := range req.Lines {
+		discount, tax, lineTotal, net := shared.CalculateLineTotals(
 			lineReq.Quantity,
 			lineReq.UnitPrice,
 			lineReq.DiscountPercent,
 			lineReq.TaxPercent,
 		)
+		if err := shared.CheckLineAmounts(i+1, discount, tax, lineTotal, net); err != nil {
+			return nil, err
+		}
 		nets = append(nets, net)
 		taxes = append(taxes, tax)
 		totals = append(totals, lineTotal)
 	}
 
 	subtotal, taxAmount, totalAmount := shared.SumMoney(nets), shared.SumMoney(taxes), shared.SumMoney(totals)
+	if err := shared.CheckHeaderAmounts(subtotal, taxAmount, totalAmount); err != nil {
+		return nil, err
+	}
+
+	docNumber, err := s.repo.GenerateNumber(ctx, req.CompanyID, req.QuoteDate)
+	if err != nil {
+		return nil, fmt.Errorf("generate doc number: %w", err)
+	}
 
 	quotation := Quotation{
 		DocNumber:        docNumber,
@@ -195,6 +203,9 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuo
 				lineReq.DiscountPercent,
 				lineReq.TaxPercent,
 			)
+			if err := shared.CheckLineAmounts(i+1, discount, tax, lineTotal, net); err != nil {
+				return nil, err
+			}
 			nets = append(nets, net)
 			taxes = append(taxes, tax)
 			totals = append(totals, lineTotal)
@@ -224,6 +235,9 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuo
 	if req.Lines != nil {
 		// Header totals are sums of the rounded line values.
 		subtotal, taxAmount, totalAmount = shared.SumMoney(nets), shared.SumMoney(taxes), shared.SumMoney(totals)
+		if err := shared.CheckHeaderAmounts(subtotal, taxAmount, totalAmount); err != nil {
+			return nil, err
+		}
 	}
 
 	updates := make(map[string]interface{})

@@ -46,6 +46,13 @@ func TestCreateQuotationValidatesFields(t *testing.T) {
 		"nan price":         {func(r *CreateQuotationRequest) { r.Lines[0].UnitPrice = math.NaN() }, "lines[0].unit_price must be at least 0"},
 		"huge quantity":     {func(r *CreateQuotationRequest) { r.Lines[0].Quantity = 1e10 }, "lines[0].quantity must be at most 9999999999.9999"},
 		"huge price":        {func(r *CreateQuotationRequest) { r.Lines[0].UnitPrice = 1e16 }, "lines[0].unit_price must be at most 999999999999999"},
+		"line amount beyond NUMERIC(18,2)": {func(r *CreateQuotationRequest) {
+			r.Lines[0].Quantity, r.Lines[0].UnitPrice = 100, 999999999999999
+		}, "lines[0]: amount is too large"},
+		"header amount beyond NUMERIC(18,2)": {func(r *CreateQuotationRequest) {
+			r.Lines[0].Quantity, r.Lines[0].UnitPrice = 6, 999999999999999
+			r.Lines = append(r.Lines, r.Lines[0])
+		}, "subtotal: is too large"},
 		"discount over 100": {func(r *CreateQuotationRequest) { r.Lines[0].DiscountPercent = 101 }, "lines[0].discount_percent must be at most 100"},
 		"manual zero lines": {func(r *CreateQuotationRequest) { r.Lines = nil }, "at least one line is required"},
 	}
@@ -105,4 +112,30 @@ func TestUpdateQuotationWithEmptyLinesIsRefused(t *testing.T) {
 	_, err = NewService(repo, &mockCustomerRepo{}).Update(context.Background(), 1, 1, UpdateQuotationRequest{Lines: &bad})
 	requireValidation(t, err, "lines[0].quantity must be greater than 0")
 	require.Zero(t, repo.deleteLines)
+}
+
+// TestUpdateQuotationRefusesAmountsBeyondTheColumns: in-bound inputs whose
+// computed line or header amount overflows NUMERIC(18,2) are refused before
+// anything is written.
+func TestUpdateQuotationRefusesAmountsBeyondTheColumns(t *testing.T) {
+	line := func(qty float64) CreateQuotationLineReq {
+		return CreateQuotationLineReq{ProductID: 1, Quantity: qty, UOM: "PCS", UnitPrice: 999999999999999}
+	}
+	cases := map[string]struct {
+		lines []CreateQuotationLineReq
+		want  string
+	}{
+		"line":   {[]CreateQuotationLineReq{line(1), line(100)}, "lines[1]: amount is too large"},
+		"header": {[]CreateQuotationLineReq{line(6), line(6)}, "subtotal: is too large"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo := newMemoryRepo()
+			seedQuotation(repo, QuotationStatusDraft)
+			_, err := NewService(repo, &mockCustomerRepo{}).Update(context.Background(), 1, 1, UpdateQuotationRequest{Lines: &tc.lines})
+			requireValidation(t, err, tc.want)
+			require.Zero(t, repo.deleteLines)
+			require.Zero(t, repo.writes)
+		})
+	}
 }

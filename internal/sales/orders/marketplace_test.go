@@ -16,6 +16,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/shopify"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
+	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/stretchr/testify/require"
 )
 
@@ -216,6 +217,17 @@ func TestMarketplaceOrderCreated(t *testing.T) {
 			wantErr: ErrInvalidPayload,
 		},
 		{
+			name:    "negative price",
+			mutate:  func(o *shopify.ShopifyOrder) { o.LineItems[1].Price = "-5.00" },
+			wantErr: ErrInvalidPayload,
+		},
+		{
+			name:       "order amounts do not fit the columns",
+			serviceErr: fmt.Errorf("create order: %w", appshared.NewValidationError("lines[0]", "amount is too large")),
+			wantErr:    ErrInvalidPayload,
+			wantCreate: true,
+		},
+		{
 			name:    "zero quantity",
 			mutate:  func(o *shopify.ShopifyOrder) { o.LineItems[0].Quantity = 0 },
 			wantErr: ErrInvalidPayload,
@@ -285,6 +297,9 @@ func TestMarketplaceOrderCreated(t *testing.T) {
 			switch {
 			case tc.wantErr != nil:
 				require.ErrorIs(t, err, tc.wantErr)
+				if errors.Is(tc.wantErr, ErrInvalidPayload) {
+					require.ErrorIs(t, err, outbox.ErrPermanent, "a payload error is never retried")
+				}
 			case tc.wantPgErr != "":
 				var pgErr *pgconn.PgError
 				require.ErrorAs(t, err, &pgErr, "the unique violation must propagate")
@@ -317,6 +332,7 @@ func TestMarketplaceOrderCreatedPermanence(t *testing.T) {
 	require.ErrorIs(t, run(standardMappings(), active(), 0, nil), outbox.ErrPermanent, "unset system user")
 	require.ErrorIs(t, run(standardMappings(), &fakeUsers{active: map[int64]bool{}}, mpSystemUser, nil), outbox.ErrPermanent, "missing system user")
 	require.ErrorIs(t, run(standardMappings(), active(), mpSystemUser, func(o *shopify.ShopifyOrder) { o.LineItems[0].Price = "x" }), outbox.ErrPermanent, "bad price")
+	require.ErrorIs(t, run(standardMappings(), active(), mpSystemUser, func(o *shopify.ShopifyOrder) { o.LineItems[0].Price = "-1" }), outbox.ErrPermanent, "negative price")
 
 	failing := standardMappings()
 	failing.errs["customer/77"] = dbErr

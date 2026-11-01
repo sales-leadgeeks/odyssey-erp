@@ -1,9 +1,12 @@
 package shared
 
 import (
+	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // Money amounts in sales documents are stored as NUMERIC(18,2) but travel
@@ -57,4 +60,37 @@ func CalculateLineTotals(quantity, unitPrice, discountPercent, taxPercent float6
 	tax := net.Mul(toDecimal(taxPercent)).Div(hundred).Round(moneyScale)
 	total := net.Add(tax)
 	return toFloat(discount), toFloat(tax), toFloat(total), toFloat(net)
+}
+
+// moneyColumnLimit is the first magnitude NUMERIC(18,2) (max
+// 9999999999999999.99) cannot hold; float64 has no value between that maximum
+// and 1e16.
+const moneyColumnLimit = 1e16
+
+func fitsMoneyColumn(f float64) bool { return math.Abs(f) < moneyColumnLimit }
+
+// CheckLineAmounts refuses line (1-based) when a computed amount of it does
+// not fit the NUMERIC(18,2) columns, however small its inputs are on their
+// own (quantity x price). NaN does not fit either.
+func CheckLineAmounts(line int, discountAmount, taxAmount, lineTotal, netAmount float64) error {
+	for _, v := range []float64{discountAmount, taxAmount, lineTotal, netAmount} {
+		if !fitsMoneyColumn(v) {
+			return appshared.NewValidationError(fmt.Sprintf("lines[%d]", line-1), "amount is too large")
+		}
+	}
+	return nil
+}
+
+// CheckHeaderAmounts refuses a document whose summed header amounts do not
+// fit the NUMERIC(18,2) columns.
+func CheckHeaderAmounts(subtotal, taxAmount, totalAmount float64) error {
+	for _, h := range []struct {
+		field string
+		value float64
+	}{{"subtotal", subtotal}, {"tax_amount", taxAmount}, {"total_amount", totalAmount}} {
+		if !fitsMoneyColumn(h.value) {
+			return appshared.NewValidationError(h.field, "is too large")
+		}
+	}
+	return nil
 }

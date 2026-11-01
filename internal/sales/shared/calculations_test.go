@@ -1,6 +1,9 @@
 package shared
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestCalculateLineTotals(t *testing.T) {
 	cases := []struct {
@@ -51,5 +54,38 @@ func TestSumMoneyEqualsSumOfRoundedLines(t *testing.T) {
 		if Round2(v) != v {
 			t.Fatalf("value %v has more than 2 decimals", v)
 		}
+	}
+}
+
+func TestCheckAmountsRefuseWhatNumeric18_2CannotHold(t *testing.T) {
+	// 100 x 999999999999999: both inputs fit their columns, the line does not.
+	discount, tax, total, net := CalculateLineTotals(100, 999999999999999, 0, 0)
+	if err := CheckLineAmounts(3, discount, tax, total, net); err == nil || err.Error() != "lines[2]: amount is too large" {
+		t.Fatalf("err = %v", err)
+	}
+	discount, tax, total, net = CalculateLineTotals(1, 999999999999999, 0, 0)
+	if err := CheckLineAmounts(1, discount, tax, total, net); err != nil {
+		t.Fatalf("a line that fits was refused: %v", err)
+	}
+	// The line total fits but tax pushes it over.
+	discount, tax, total, net = CalculateLineTotals(1, 999999999999999, 0, 100000)
+	if err := CheckLineAmounts(1, discount, tax, total, net); err == nil {
+		t.Fatal("tax overflow accepted")
+	}
+	if err := CheckLineAmounts(1, 0, 0, math.NaN(), 0); err == nil {
+		t.Fatal("NaN accepted")
+	}
+
+	for name, h := range map[string][3]float64{
+		"subtotal":     {1e16, 0, 0},
+		"tax_amount":   {0, 1e16, 0},
+		"total_amount": {0, 0, 1e16},
+	} {
+		if err := CheckHeaderAmounts(h[0], h[1], h[2]); err == nil || err.Error() != name+": is too large" {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	if err := CheckHeaderAmounts(9999999999999998, 1, 9999999999999998); err != nil {
+		t.Fatalf("header that fits was refused: %v", err)
 	}
 }

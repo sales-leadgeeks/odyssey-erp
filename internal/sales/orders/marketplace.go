@@ -16,6 +16,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/shopify"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
+	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // Errors of the marketplace import. Each is returned wrapped together with
@@ -252,8 +253,9 @@ func (p *MarketplaceProcessor) handleOrderCreated(ctx context.Context, evt *conn
 			return permanent(ErrInvalidPayload, "order %d line %d: price %q: %v", shopifyOrder.ID, i+1, item.Price, err)
 		}
 		// Round2 turns NaN, infinities and out-of-range values into 0, which
-		// would import the line as free.
-		if math.IsNaN(price) || math.IsInf(price, 0) || math.Abs(price) > shared.MaxAmount {
+		// would import the line as free; a negative price is refused by the
+		// column's CHECK on every attempt, so it is not worth retrying.
+		if price < 0 || math.IsNaN(price) || math.IsInf(price, 0) || price > shared.MaxAmount {
 			return permanent(ErrInvalidPayload, "order %d line %d: price %q is out of range", shopifyOrder.ID, i+1, item.Price)
 		}
 		productID, err := lookup(remoteProductEntityType, strconv.FormatInt(item.VariantID, 10))
@@ -291,6 +293,11 @@ func (p *MarketplaceProcessor) handleOrderCreated(ctx context.Context, evt *conn
 		p.logger.Info("marketplace order already imported by a concurrent import",
 			slog.String("remote_order_id", remoteOrderID))
 		return nil
+	}
+	if errors.Is(err, appshared.ErrValidation) {
+		// The order fails validation (for example its amounts do not fit the
+		// columns); a retry cannot fix it.
+		return permanent(ErrInvalidPayload, "order %s: %v", remoteOrderID, err)
 	}
 	if err != nil {
 		return fmt.Errorf("marketplace import: create sales order for remote order %s: %w", remoteOrderID, err)

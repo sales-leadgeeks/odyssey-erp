@@ -37,6 +37,13 @@ func TestCreateSalesOrderValidatesFields(t *testing.T) {
 		"nan price":         {func(r *CreateSalesOrderRequest) { r.Lines[0].UnitPrice = math.NaN() }, "lines[0].unit_price must be at least 0"},
 		"huge quantity":     {func(r *CreateSalesOrderRequest) { r.Lines[0].Quantity = 1e10 }, "lines[0].quantity must be at most 9999999999.9999"},
 		"huge price":        {func(r *CreateSalesOrderRequest) { r.Lines[0].UnitPrice = 1e16 }, "lines[0].unit_price must be at most 999999999999999"},
+		"line amount beyond NUMERIC(18,2)": {func(r *CreateSalesOrderRequest) {
+			r.Lines[0].Quantity, r.Lines[0].UnitPrice = 100, 999999999999999
+		}, "lines[0]: amount is too large"},
+		"header amount beyond NUMERIC(18,2)": {func(r *CreateSalesOrderRequest) {
+			r.Lines[0].Quantity, r.Lines[0].UnitPrice = 6, 999999999999999
+			r.Lines = append(r.Lines, r.Lines[0])
+		}, "subtotal: is too large"},
 		"missing warehouse": {func(r *CreateSalesOrderRequest) { r.Lines[0].FulfillmentWarehouseID = 0 }, "lines[0].fulfillment_warehouse_id is required"},
 	}
 	for name, tc := range cases {
@@ -66,4 +73,31 @@ func TestUpdateSalesOrderWithEmptyLinesIsRefused(t *testing.T) {
 	requireValidation(t, err, "at least one line is required")
 	require.Zero(t, repo.deleteLines)
 	require.Zero(t, repo.writes)
+}
+
+// TestUpdateSalesOrderRefusesAmountsBeyondTheColumns: in-bound inputs whose
+// computed line or header amount overflows NUMERIC(18,2) are refused before
+// anything is written.
+func TestUpdateSalesOrderRefusesAmountsBeyondTheColumns(t *testing.T) {
+	big := orderLine(1, 2)
+	big.Quantity, big.UnitPrice = 100, 999999999999999
+	half := orderLine(1, 2)
+	half.Quantity, half.UnitPrice = 6, 999999999999999
+	cases := map[string]struct {
+		lines []CreateSalesOrderLineReq
+		want  string
+	}{
+		"line":   {[]CreateSalesOrderLineReq{orderLine(1, 2), big}, "lines[1]: amount is too large"},
+		"header": {[]CreateSalesOrderLineReq{half, half}, "subtotal: is too large"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo := newMemoryRepo()
+			draftOrder(repo, SalesOrderStatusDraft)
+			_, err := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{}).Update(context.Background(), 1, 1, UpdateSalesOrderRequest{Lines: &tc.lines})
+			requireValidation(t, err, tc.want)
+			require.Zero(t, repo.deleteLines)
+			require.Zero(t, repo.writes)
+		})
+	}
 }
