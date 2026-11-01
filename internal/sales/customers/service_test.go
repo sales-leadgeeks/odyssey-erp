@@ -2,9 +2,13 @@ package customers
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
+
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 )
 
 // memoryRepo stores customers with their company. Like the pre-S2 SQL it
@@ -15,6 +19,7 @@ type memoryRepo struct {
 	nextID    int64
 	companies []int64
 	updates   int
+	createErr error
 }
 
 func newMemoryRepo() *memoryRepo {
@@ -29,6 +34,9 @@ func (m *memoryRepo) WithTx(ctx context.Context, fn func(context.Context, Reposi
 }
 
 func (m *memoryRepo) Create(ctx context.Context, c Customer) (int64, error) {
+	if m.createErr != nil {
+		return 0, m.createErr
+	}
 	id := m.nextID
 	m.nextID++
 	c.ID = id
@@ -120,4 +128,53 @@ func TestUpdateCustomer(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "Updated", updated.Name)
+}
+
+func TestCreateMapsCustomerCodeUniqueViolationToErrAlreadyExists(t *testing.T) {
+	repo := newMemoryRepo()
+	repo.createErr = &pgconn.PgError{Code: "23505", ConstraintName: "uq_customer_code_company"}
+	svc := NewService(repo)
+
+	_, err := svc.Create(context.Background(), CreateCustomerRequest{CompanyID: 1, Code: "C001", Name: "Racer", Country: "ID"}, 1)
+	require.ErrorIs(t, err, ErrAlreadyExists)
+	require.Contains(t, err.Error(), "customer code already exists")
+}
+
+func TestCreateDoesNotMapOtherUniqueViolations(t *testing.T) {
+	other := &pgconn.PgError{Code: "23505", ConstraintName: "uq_customer_other"}
+	repo := newMemoryRepo()
+	repo.createErr = other
+	svc := NewService(repo)
+
+	_, err := svc.Create(context.Background(), CreateCustomerRequest{CompanyID: 1, Code: "C001", Name: "Racer", Country: "ID"}, 1)
+	require.Error(t, err)
+	require.False(t, errors.Is(err, ErrAlreadyExists))
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "uq_customer_other", pgErr.ConstraintName)
+}
+
+func TestNextCustomerCode(t *testing.T) {
+	cases := []struct {
+		name  string
+		codes []string
+		want  string
+	}{
+		{"no codes", nil, "CUST-00001"},
+		{"max plus one over gaps and manual codes", []string{"CUST-00007", "CUST-00003", "ACME"}, "CUST-00008"},
+		{"non matching shapes are ignored", []string{"CUST-1-2", "cust-00009", "CUST-", "XCUST-00050"}, "CUST-00001"},
+		{"wider numbers keep counting", []string{"CUST-123456"}, "CUST-123457"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, nextCustomerCode(tc.codes))
+		})
+	}
+}
+
+func TestDuplicateCodeMessageIsUserSafe(t *testing.T) {
+	repo := newMemoryRepo()
+	repo.createErr = &pgconn.PgError{Code: "23505", ConstraintName: "uq_customer_code_company"}
+	_, err := NewService(repo).Create(context.Background(), CreateCustomerRequest{CompanyID: 1, Code: "C001", Name: "Racer", Country: "ID"}, 1)
+	require.Equal(t, "Customer code already exists.", salesshared.UserMessage(err))
 }

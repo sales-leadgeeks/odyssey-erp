@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -17,6 +20,13 @@ var (
 	ErrNotFound      = errors.New("record not found")
 	ErrAlreadyExists = errors.New("record already exists")
 )
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrAlreadyExists, "Customer code already exists.")
+}
+
+// customerCodeConstraint is the unique constraint on (company_id, code).
+const customerCodeConstraint = "uq_customer_code_company"
 
 type Repository interface {
 	WithTx(ctx context.Context, fn func(context.Context, Repository) error) error
@@ -322,20 +332,39 @@ func (r *repository) Update(ctx context.Context, companyID, id int64, updates ma
 	return nil
 }
 
+// customerCodePattern matches the suggested code shape CUST-<digits>. The SQL
+// in GenerateCode applies the same rule as nextCustomerCode.
+var customerCodePattern = regexp.MustCompile(`^CUST-([0-9]+)$`)
+
+// nextCustomerCode returns the code after the highest CUST-<digits> code in
+// codes (CUST-00001 when there is none), ignoring any other shape.
+func nextCustomerCode(codes []string) string {
+	var highest int64
+	for _, code := range codes {
+		m := customerCodePattern.FindStringSubmatch(code)
+		if m == nil {
+			continue
+		}
+		n, err := strconv.ParseInt(m[1], 10, 64)
+		if err == nil && n > highest {
+			highest = n
+		}
+	}
+	return fmt.Sprintf("CUST-%05d", highest+1)
+}
+
+// GenerateCode suggests the next customer code of the company: the highest
+// existing CUST-<digits> suffix plus one, so deleted, gapped or manually typed
+// codes do not yield a code that is already taken. It reserves nothing; Create
+// reports a clash with ErrAlreadyExists.
 func (r *repository) GenerateCode(ctx context.Context, companyID int64) (string, error) {
-	// Pattern: CUST-{YYYY}-{SEQ}
-	// Simplified: CUST-{SEQ} for globally unique or per company
-	// Let's us sequence table or count. Count is risky.
-	// But `GenerateCode` is usually "best effort" or "suggestion" in UI if form exists.
-	// If it needs to be transactional, it should be done in Create.
-	// But UI calls it to pre-fill form.
-	// We'll return a count based suggestion.
-	var count int64
-	err := r.db.QueryRow(ctx, "SELECT count(*) FROM customers WHERE company_id = $1", companyID).Scan(&count)
+	var next int64
+	err := r.db.QueryRow(ctx, `SELECT COALESCE(MAX(substring(code FROM '^CUST-([0-9]+)$')::bigint), 0) + 1
+		FROM customers WHERE company_id = $1 AND code ~ '^CUST-[0-9]+$'`, companyID).Scan(&next)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("CUST-%05d", count+1), nil
+	return fmt.Sprintf("CUST-%05d", next), nil
 }
 
 func mapFromSqlc(row sqlc.Customer) Customer {

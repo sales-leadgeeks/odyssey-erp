@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 )
 
@@ -59,6 +61,10 @@ func (s *Service) Create(ctx context.Context, req CreateCustomerRequest, created
 		return err
 	})
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == customerCodeConstraint {
+			return nil, fmt.Errorf("%w: customer code already exists", ErrAlreadyExists)
+		}
 		return nil, fmt.Errorf("create customer: %w", err)
 	}
 
