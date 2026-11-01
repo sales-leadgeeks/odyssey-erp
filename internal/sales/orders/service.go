@@ -94,18 +94,20 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 		return nil, fmt.Errorf("generate doc number: %w", err)
 	}
 
-	var subtotal, taxAmount, totalAmount float64
+	var nets, taxes, totals []float64
 	for _, lineReq := range req.Lines {
-		discount, tax, lineTotal := shared.CalculateLineTotals(
+		_, tax, lineTotal, net := shared.CalculateLineTotals(
 			lineReq.Quantity,
 			lineReq.UnitPrice,
 			lineReq.DiscountPercent,
 			lineReq.TaxPercent,
 		)
-		subtotal += (lineReq.Quantity * lineReq.UnitPrice) - discount
-		taxAmount += tax
-		totalAmount += lineTotal
+		nets = append(nets, net)
+		taxes = append(taxes, tax)
+		totals = append(totals, lineTotal)
 	}
+
+	subtotal, taxAmount, totalAmount := shared.SumMoney(nets), shared.SumMoney(taxes), shared.SumMoney(totals)
 
 	order := SalesOrder{
 		DocNumber:            docNumber,
@@ -132,7 +134,7 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 		orderID = id
 
 		for i, lineReq := range req.Lines {
-			discount, tax, lineTotal := shared.CalculateLineTotals(
+			discount, tax, lineTotal, _ := shared.CalculateLineTotals(
 				lineReq.Quantity,
 				lineReq.UnitPrice,
 				lineReq.DiscountPercent,
@@ -199,7 +201,7 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 		return nil, fmt.Errorf("%w: can only update DRAFT orders", ErrInvalidStatus)
 	}
 
-	var subtotal, taxAmount, totalAmount float64
+	var nets, taxes, totals []float64
 	var linesToInsert []SalesOrderLine
 
 	if req.Lines != nil {
@@ -207,15 +209,15 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 			if err := validateFulfillmentLine(lineReq); err != nil {
 				return nil, err
 			}
-			discount, tax, lineTotal := shared.CalculateLineTotals(
+			discount, tax, lineTotal, net := shared.CalculateLineTotals(
 				lineReq.Quantity,
 				lineReq.UnitPrice,
 				lineReq.DiscountPercent,
 				lineReq.TaxPercent,
 			)
-			subtotal += (lineReq.Quantity * lineReq.UnitPrice) - discount
-			taxAmount += tax
-			totalAmount += lineTotal
+			nets = append(nets, net)
+			taxes = append(taxes, tax)
+			totals = append(totals, lineTotal)
 
 			warehouseID := lineReq.FulfillmentWarehouseID
 			line := SalesOrderLine{
@@ -239,11 +241,11 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 			}
 			linesToInsert = append(linesToInsert, line)
 		}
-	} else {
-		// Header-only update: the lines and their totals stay.
-		subtotal = existing.Subtotal
-		taxAmount = existing.TaxAmount
-		totalAmount = existing.TotalAmount
+	}
+	subtotal, taxAmount, totalAmount := existing.Subtotal, existing.TaxAmount, existing.TotalAmount
+	if req.Lines != nil {
+		// Header totals are sums of the rounded line values.
+		subtotal, taxAmount, totalAmount = shared.SumMoney(nets), shared.SumMoney(taxes), shared.SumMoney(totals)
 	}
 
 	updates := make(map[string]interface{})
