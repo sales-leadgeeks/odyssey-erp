@@ -130,3 +130,26 @@ WHERE s.frequency_type = 'METER_BASED'
   AND s.active
   AND s.meter_reading_type IS NULL;
 ```
+
+## Duplicate open predictive alerts
+
+Before S6, `EvaluatePredictiveAlerts` and `EvaluatePredictiveAlertsBatch`
+checked for an open alert and then inserted, so two concurrent evaluations
+could open two alerts for the same sensor and model. Migration 000140
+resolves the duplicates (keeping the oldest open alert of each group, and
+logging the count with `RAISE NOTICE`) and adds the partial unique index
+`uq_cmms_predictive_alert_open` on
+`(company_id, asset_id, sensor_id, model_id) WHERE resolved_at IS NULL`.
+The insert now uses `ON CONFLICT DO NOTHING`, so no operator step is needed.
+
+Groups with more than one open alert (empty once 000140 has applied):
+
+```sql
+SELECT a.company_id, a.asset_id, a.sensor_id, a.model_id,
+       COUNT(*) AS open_alerts, MIN(a.id) AS kept_id
+FROM cmms_predictive_alerts a
+WHERE a.resolved_at IS NULL
+  AND a.sensor_id IS NOT NULL AND a.model_id IS NOT NULL
+GROUP BY a.company_id, a.asset_id, a.sensor_id, a.model_id
+HAVING COUNT(*) > 1;
+```
