@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
@@ -50,24 +51,25 @@ func TestQMACMMSScopeByIdRoutes(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, h.get(fmt.Sprintf("/cmms/assets/%d/meter-readings", foreignAssetID)).status, "foreign meter readings")
 
 	// PM schedules.
-	var ownSchedID, foreignSchedID, strayID int64
+	var ownSchedID, foreignSchedID int64
 	require.NoError(t, p.QueryRow(ctx, `INSERT INTO pm_schedules(company_id,asset_id,name,frequency_type,frequency_value,next_due_date,active)
 		VALUES($1,$2,'QMA own PM','DAILY',1,$3::date + 30,true) RETURNING id`, f.CompanyID, f.AssetID, today).Scan(&ownSchedID))
 	require.NoError(t, p.QueryRow(ctx, `INSERT INTO pm_schedules(company_id,asset_id,name,frequency_type,frequency_value,next_due_date,active)
 		VALUES($1,$2,'QMA foreign PM','DAILY',1,$3::date + 30,true) RETURNING id`, foreignCompanyID, foreignAssetID, today).Scan(&foreignSchedID))
-	// A schedule of another company that points at our asset (possible while
-	// the schema has single-column foreign keys) is not ours to list.
-	require.NoError(t, p.QueryRow(ctx, `INSERT INTO pm_schedules(company_id,asset_id,name,frequency_type,frequency_value,next_due_date,active)
-		VALUES($1,$2,'QMA stray foreign PM','DAILY',1,$3::date + 30,true) RETURNING id`, foreignCompanyID, f.AssetID, today).Scan(&strayID))
+	// A schedule of another company that points at our asset cannot exist:
+	// the composite foreign key of migration 000138 refuses it.
+	_, err = p.Exec(ctx, `INSERT INTO pm_schedules(company_id,asset_id,name,frequency_type,frequency_value,next_due_date,active)
+		VALUES($1,$2,'QMA stray foreign PM','DAILY',1,$3::date + 30,true)`, foreignCompanyID, f.AssetID, today)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr, "a foreign schedule on our asset was accepted")
+	require.Equal(t, "23503", pgErr.Code, pgErr.Message)
 
 	ownSched := h.get(fmt.Sprintf("/cmms/pm-schedules/%d", ownSchedID))
 	require.Equal(t, http.StatusOK, ownSched.status, "own PM schedule")
 	require.Contains(t, string(ownSched.body), "QMA own PM")
-	for _, id := range []int64{foreignSchedID, strayID} {
-		res := h.get(fmt.Sprintf("/cmms/pm-schedules/%d", id))
-		require.Equal(t, http.StatusNotFound, res.status, "foreign PM schedule %d", id)
-		require.NotContains(t, string(res.body), "foreign PM")
-	}
+	foreignSched := h.get(fmt.Sprintf("/cmms/pm-schedules/%d", foreignSchedID))
+	require.Equal(t, http.StatusNotFound, foreignSched.status, "foreign PM schedule")
+	require.NotContains(t, string(foreignSched.body), "foreign PM")
 	// The asset page and the schedule list load schedules per asset through
 	// ListPMSchedules; only our schedule is returned for our asset.
 	schedules, err := h.svc.ListPMSchedules(ctx, f.CompanyID, f.AssetID)
@@ -76,7 +78,7 @@ func TestQMACMMSScopeByIdRoutes(t *testing.T) {
 	for _, s := range schedules {
 		ids = append(ids, s.ID)
 	}
-	require.Equal(t, []int64{ownSchedID}, ids, "a foreign schedule on our asset is listed")
+	require.Equal(t, []int64{ownSchedID}, ids, "a schedule of another company is listed")
 	foreignOnly, err := h.svc.ListPMSchedules(ctx, f.CompanyID, foreignAssetID)
 	require.NoError(t, err)
 	require.Empty(t, foreignOnly)
@@ -216,4 +218,50 @@ func TestQMACMMSCreateRefusesForeignReferences(t *testing.T) {
 	ownFinding := foreignFinding + 1
 	require.NoError(t, calibrate(ctx, event(f.AssetID, ownFinding)))
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM work_orders WHERE category='CALIBRATION' AND company_id=$1 AND asset_id=$2 AND description LIKE $3`, f.CompanyID, f.AssetID, fmt.Sprintf("%%Finding %d", ownFinding)))
+}
+
+// TestQMACMMSSchemaRefusesForeignReferences writes rows that point at another
+// company's asset, location or template straight into the tables: the
+// composite company foreign keys of migration 000138 refuse each one.
+func TestQMACMMSSchemaRefusesForeignReferences(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newRC11CMMSHarness(t, p, f)
+	ctx := context.Background()
+
+	foreignCompanyID, foreignAssetID := h.foreignCompany()
+	var foreignLocationID, foreignTemplateID int64
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO locations(company_id,code,name) VALUES($1,$2,'QMA schema foreign site') RETURNING id`, foreignCompanyID, "QMA-SLOC-O-"+f.Suffix).Scan(&foreignLocationID))
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO task_templates(company_id,name) VALUES($1,'QMA schema foreign template') RETURNING id`, foreignCompanyID).Scan(&foreignTemplateID))
+
+	for _, tc := range []struct {
+		name string
+		sql  string
+		args []any
+	}{
+		{"work order asset", `INSERT INTO work_orders(company_id,number,title,asset_id,requester_id,created_by) VALUES($1,$2,'QMA schema',$3,$4,$4)`,
+			[]any{f.CompanyID, "WO-QMA-SA-" + f.Suffix, foreignAssetID, f.AdminID}},
+		{"work order location", `INSERT INTO work_orders(company_id,number,title,location_id,requester_id,created_by) VALUES($1,$2,'QMA schema',$3,$4,$4)`,
+			[]any{f.CompanyID, "WO-QMA-SL-" + f.Suffix, foreignLocationID, f.AdminID}},
+		{"asset location", `INSERT INTO assets(company_id,code,name,location_id) VALUES($1,$2,'QMA schema',$3)`,
+			[]any{f.CompanyID, "QMA-SA-L-" + f.Suffix, foreignLocationID}},
+		{"asset parent", `INSERT INTO assets(company_id,code,name,parent_id) VALUES($1,$2,'QMA schema',$3)`,
+			[]any{f.CompanyID, "QMA-SA-P-" + f.Suffix, foreignAssetID}},
+		{"location parent", `INSERT INTO locations(company_id,code,name,parent_id) VALUES($1,$2,'QMA schema',$3)`,
+			[]any{f.CompanyID, "QMA-SL-P-" + f.Suffix, foreignLocationID}},
+		{"pm schedule asset", `INSERT INTO pm_schedules(company_id,asset_id,name,frequency_type,frequency_value) VALUES($1,$2,'QMA schema','DAILY',1)`,
+			[]any{f.CompanyID, foreignAssetID}},
+		{"pm schedule template", `INSERT INTO pm_schedules(company_id,asset_id,name,frequency_type,frequency_value,task_template_id) VALUES($1,$2,'QMA schema','DAILY',1,$3)`,
+			[]any{f.CompanyID, f.AssetID, foreignTemplateID}},
+		{"iot sensor asset", `INSERT INTO cmms_iot_sensors(company_id,asset_id,sensor_code,sensor_type) VALUES($1,$2,$3,'TEMP')`,
+			[]any{f.CompanyID, foreignAssetID, "QMA-SS-" + f.Suffix}},
+		{"predictive alert asset", `INSERT INTO cmms_predictive_alerts(company_id,asset_id,severity,description) VALUES($1,$2,'HIGH','QMA schema')`,
+			[]any{f.CompanyID, foreignAssetID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := p.Exec(ctx, tc.sql, tc.args...)
+			var pgErr *pgconn.PgError
+			require.ErrorAs(t, err, &pgErr, "foreign %s was accepted", tc.name)
+			require.Equal(t, "23503", pgErr.Code, pgErr.Message)
+		})
+	}
 }
