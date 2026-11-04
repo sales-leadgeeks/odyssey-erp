@@ -11,10 +11,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
 )
 
 // TestQMACMMSMeterPMGeneration creates a METER_BASED schedule through the
@@ -122,4 +126,94 @@ func TestQMACMMSMeterPMBackfill(t *testing.T) {
 		require.Equal(t, "NULL", meter(inactiveID), "inactive schedules are not seeded (run %d)", run)
 		require.Equal(t, "999", meter(presetID), "an existing next_due_meter is kept (run %d)", run)
 	}
+}
+
+// qmaDueCalendarSchedule inserts an active MONTHLY schedule on the fixture
+// asset that fell due yesterday and returns its id.
+func qmaDueCalendarSchedule(t *testing.T, h *rc11CMMSHarness, name string) int64 {
+	t.Helper()
+	var id int64
+	require.NoError(t, h.pool.QueryRow(context.Background(), `INSERT INTO pm_schedules(company_id,asset_id,name,frequency_type,frequency_value,next_due_date,active)
+		VALUES($1,$2,$3,'MONTHLY',1,(now() AT TIME ZONE 'UTC')::date - 1,true) RETURNING id`, h.f.CompanyID, h.f.AssetID, name).Scan(&id))
+	return id
+}
+
+// TestQMACMMSPMGenerationRace runs two overlapping due scans for one due
+// calendar schedule: the compare-and-set on the schedule lets exactly one of
+// them create the work order, and neither returns an error.
+func TestQMACMMSPMGenerationRace(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newRC11CMMSHarness(t, p, f)
+	ctx := context.Background()
+	schedID := qmaDueCalendarSchedule(t, h, "QMA PM race "+f.Suffix)
+	before := h.str(`SELECT next_due_date::text FROM pm_schedules WHERE id=$1`, schedID)
+
+	const workers = 2
+	conns := make([]*pgxpool.Conn, 0, workers)
+	for i := 0; i < workers; i++ {
+		c, err := p.Acquire(ctx)
+		require.NoError(t, err)
+		conns = append(conns, c)
+	}
+	for _, c := range conns {
+		c.Release()
+	}
+
+	var (
+		wg    sync.WaitGroup
+		start = make(chan struct{})
+		errs  = make([]error, workers)
+	)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			_, errs[i] = h.svc.GenerateDuePMWorkOrders(ctx, f.CompanyID, f.AdminID)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i := 0; i < workers; i++ {
+		require.NoError(t, errs[i], "scan %d", i)
+	}
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM work_orders WHERE company_id=$1 AND pm_schedule_id=$2`, f.CompanyID, schedID))
+	require.NotEqual(t, before, h.str(`SELECT next_due_date::text FROM pm_schedules WHERE id=$1`, schedID), "schedule advanced")
+}
+
+// TestQMACMMSPMGenerationStaleExpected generates a schedule's work order once
+// and then retries with the schedule as first loaded (stale next_due_date):
+// the compare-and-set refuses it with ErrPMScheduleAdvanced before inserting
+// a second work order, and the schedule keeps its advanced due date.
+func TestQMACMMSPMGenerationStaleExpected(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newRC11CMMSHarness(t, p, f)
+	ctx := context.Background()
+	repo := cmms.NewRepository(p)
+	schedID := qmaDueCalendarSchedule(t, h, "QMA PM stale "+f.Suffix)
+
+	sched, err := repo.GetPMSchedule(ctx, schedID, f.CompanyID)
+	require.NoError(t, err)
+	require.NotNil(t, sched.NextDueDate)
+	next := sched.NextDueDate.AddDate(0, 1, 0)
+	req := func(title string) cmms.CreateWorkOrderRequest {
+		assetID := f.AssetID
+		return cmms.CreateWorkOrderRequest{
+			CompanyID: f.CompanyID, Title: title, AssetID: &assetID, Priority: cmms.PriorityMedium,
+			Category: "PREVENTIVE", RequesterID: f.AdminID, ActorID: f.AdminID,
+		}
+	}
+
+	wo, err := repo.GeneratePMWorkOrderTx(ctx, req("QMA stale first"), "WO-QMA-S1-"+f.Suffix, sched, next, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM work_orders WHERE id=$1 AND pm_schedule_id=$2`, wo.ID, schedID))
+	advanced := h.str(`SELECT next_due_date::text || '|' || updated_at::text FROM pm_schedules WHERE id=$1`, schedID)
+	require.True(t, strings.HasPrefix(advanced, next.Format("2006-01-02")+"|"), "advanced to %s: %s", next.Format("2006-01-02"), advanced)
+
+	_, err = repo.GeneratePMWorkOrderTx(ctx, req("QMA stale second"), "WO-QMA-S2-"+f.Suffix, sched, next.AddDate(0, 1, 0), 0)
+	require.ErrorIs(t, err, cmms.ErrPMScheduleAdvanced)
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM work_orders WHERE company_id=$1 AND pm_schedule_id=$2`, f.CompanyID, schedID))
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM work_orders WHERE company_id=$1 AND number=$2`, f.CompanyID, "WO-QMA-S2-"+f.Suffix))
+	require.Equal(t, advanced, h.str(`SELECT next_due_date::text || '|' || updated_at::text FROM pm_schedules WHERE id=$1`, schedID), "schedule unchanged")
 }

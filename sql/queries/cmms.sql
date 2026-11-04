@@ -191,10 +191,14 @@ ORDER BY company_id ASC, next_due_date ASC NULLS LAST;
 UPDATE work_orders SET pm_schedule_id = sqlc.arg(pm_schedule_id)
 WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
--- name: UpdatePMScheduleNextDue :exec
+-- name: UpdatePMScheduleNextDue :execrows
+-- Compare-and-set: advances the schedule only while it still has the due
+-- values the caller generated from, so overlapping scans advance it once.
 UPDATE pm_schedules
 SET next_due_date = sqlc.narg(next_due_date), next_due_meter = sqlc.narg(next_due_meter), updated_at = NOW()
-WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id)
+  AND next_due_date IS NOT DISTINCT FROM sqlc.narg(expected_date)::date
+  AND next_due_meter IS NOT DISTINCT FROM sqlc.narg(expected_meter)::float8;
 
 -- =============================================================================
 -- TASK TEMPLATES

@@ -1003,7 +1003,9 @@ type Querier interface {
 	UpdateNCR(ctx context.Context, arg UpdateNCRParams) error
 	UpdateNCRStatus(ctx context.Context, arg UpdateNCRStatusParams) error
 	UpdateOutboxCommandState(ctx context.Context, arg UpdateOutboxCommandStateParams) (ConnectorOutboxCommand, error)
-	UpdatePMScheduleNextDue(ctx context.Context, arg UpdatePMScheduleNextDueParams) error
+	// Compare-and-set: advances the schedule only while it still has the due
+	// values the caller generated from, so overlapping scans advance it once.
+	UpdatePMScheduleNextDue(ctx context.Context, arg UpdatePMScheduleNextDueParams) (int64, error)
 	UpdatePOStatus(ctx context.Context, arg UpdatePOStatusParams) error
 	UpdatePRStatus(ctx context.Context, arg UpdatePRStatusParams) error
 	UpdatePaymentDisputeStatus(ctx context.Context, arg UpdatePaymentDisputeStatusParams) (PaymentDispute, error)

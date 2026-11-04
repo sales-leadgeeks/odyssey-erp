@@ -326,6 +326,10 @@ var (
 	ErrSparePartUsageNotFound = errors.New("cmms: work order spare part not found")
 	ErrSparePartAlreadyIssued = errors.New("cmms: spare part already issued")
 	ErrWorkOrderNotOpen       = errors.New("cmms: work order is completed, closed or cancelled")
+	// ErrPMScheduleAdvanced reports that a PM schedule no longer has the due
+	// values a work order was being generated from: an overlapping scan has
+	// already generated it and advanced the schedule.
+	ErrPMScheduleAdvanced = errors.New("cmms: PM schedule already advanced")
 )
 
 // NormaliseStatus uppercases and trims the provided status string.

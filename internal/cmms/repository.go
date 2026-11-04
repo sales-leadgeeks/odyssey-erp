@@ -1040,9 +1040,14 @@ func (r *Repository) ListAllDuePMSchedules(ctx context.Context, asOf time.Time) 
 	return items, nil
 }
 
-// GeneratePMWorkOrderTx inserts the PM work order of a schedule of the
-// company, links it and advances the schedule in one transaction.
-func (r *Repository) GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOrderRequest, number string, schedID, companyID int64, nextDate time.Time, nextMeter float64) (WorkOrder, error) {
+// GeneratePMWorkOrderTx advances a schedule of the company and inserts and
+// links its PM work order in one transaction. The advance runs first as a
+// compare-and-set against the due values sched was loaded with
+// (sched.NextDueDate, sched.NextDueMeter); when another scan has already
+// advanced the schedule it matches no row and the transaction rolls back with
+// ErrPMScheduleAdvanced before any work order is inserted.
+func (r *Repository) GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOrderRequest, number string, sched PreventiveMaintenanceSchedule, nextDate time.Time, nextMeter float64) (WorkOrder, error) {
+	schedID, companyID := sched.ID, sched.CompanyID
 	if companyID <= 0 || req.CompanyID != companyID {
 		return WorkOrder{}, errors.New("cmms: PM work order company does not match the schedule company")
 	}
@@ -1053,6 +1058,37 @@ func (r *Repository) GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOr
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	qtx := r.queries.WithTx(tx)
+
+	var nextDatePg pgtype.Date
+	if !nextDate.IsZero() {
+		nextDatePg = pgtype.Date{Time: nextDate, Valid: true}
+	}
+	var nextMeterPg pgtype.Float8
+	if nextMeter > 0 {
+		nextMeterPg = pgtype.Float8{Float64: nextMeter, Valid: true}
+	}
+	var expectedDatePg pgtype.Date
+	if sched.NextDueDate != nil {
+		expectedDatePg = pgtype.Date{Time: *sched.NextDueDate, Valid: true}
+	}
+	var expectedMeterPg pgtype.Float8
+	if sched.NextDueMeter != nil {
+		expectedMeterPg = pgtype.Float8{Float64: *sched.NextDueMeter, Valid: true}
+	}
+	advanced, err := qtx.UpdatePMScheduleNextDue(ctx, sqlc.UpdatePMScheduleNextDueParams{
+		ID:            schedID,
+		CompanyID:     companyID,
+		NextDueDate:   nextDatePg,
+		NextDueMeter:  nextMeterPg,
+		ExpectedDate:  expectedDatePg,
+		ExpectedMeter: expectedMeterPg,
+	})
+	if err != nil {
+		return WorkOrder{}, err
+	}
+	if advanced == 0 {
+		return WorkOrder{}, ErrPMScheduleAdvanced
+	}
 
 	woID, err := qtx.InsertWorkOrder(ctx, sqlc.InsertWorkOrderParams{
 		CompanyID:      req.CompanyID,
@@ -1082,48 +1118,11 @@ func (r *Repository) GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOr
 		return WorkOrder{}, err
 	}
 
-	var nextDatePg pgtype.Date
-	if !nextDate.IsZero() {
-		nextDatePg = pgtype.Date{Time: nextDate, Valid: true}
-	}
-	var nextMeterPg pgtype.Float8
-	if nextMeter > 0 {
-		nextMeterPg = pgtype.Float8{Float64: nextMeter, Valid: true}
-	}
-
-	if err := qtx.UpdatePMScheduleNextDue(ctx, sqlc.UpdatePMScheduleNextDueParams{
-		ID:           schedID,
-		CompanyID:    companyID,
-		NextDueDate:  nextDatePg,
-		NextDueMeter: nextMeterPg,
-	}); err != nil {
-		return WorkOrder{}, err
-	}
-
 	if err := tx.Commit(ctx); err != nil {
 		return WorkOrder{}, err
 	}
 
 	return r.GetWorkOrder(ctx, woID, companyID)
-}
-
-// UpdatePMScheduleNextDue advances a PM schedule of the company.
-func (r *Repository) UpdatePMScheduleNextDue(ctx context.Context, id, companyID int64, nextDate time.Time, nextMeter float64) error {
-	var nextDatePg pgtype.Date
-	if !nextDate.IsZero() {
-		nextDatePg = pgtype.Date{Time: nextDate, Valid: true}
-	}
-	var nextMeterPg pgtype.Float8
-	if nextMeter > 0 {
-		nextMeterPg = pgtype.Float8{Float64: nextMeter, Valid: true}
-	}
-
-	return r.queries.UpdatePMScheduleNextDue(ctx, sqlc.UpdatePMScheduleNextDueParams{
-		ID:           id,
-		CompanyID:    companyID,
-		NextDueDate:  nextDatePg,
-		NextDueMeter: nextMeterPg,
-	})
 }
 
 func toPMScheduleFromAllDueListRow(row sqlc.ListAllDuePMSchedulesRow) PreventiveMaintenanceSchedule {

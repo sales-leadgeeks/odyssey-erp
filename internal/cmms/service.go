@@ -51,7 +51,7 @@ type ServiceRepository interface {
 	GetPMSchedule(ctx context.Context, id, companyID int64) (PreventiveMaintenanceSchedule, error)
 	ListPMSchedules(ctx context.Context, companyID, assetID int64) ([]PreventiveMaintenanceSchedule, error)
 	ListAllDuePMSchedules(ctx context.Context, asOf time.Time) ([]PreventiveMaintenanceSchedule, error)
-	GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOrderRequest, number string, schedID, companyID int64, nextDate time.Time, nextMeter float64) (WorkOrder, error)
+	GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOrderRequest, number string, sched PreventiveMaintenanceSchedule, nextDate time.Time, nextMeter float64) (WorkOrder, error)
 	InsertMeterReading(ctx context.Context, req CreateMeterReadingRequest) (MeterReading, error)
 	GetMeterReadings(ctx context.Context, companyID, assetID int64, readingType string, limit int) ([]MeterReading, error)
 	InsertSparePart(ctx context.Context, req CreateSparePartRequest) (SparePart, error)
@@ -482,8 +482,9 @@ func (s *Service) GenerateDuePMWorkOrders(ctx context.Context, companyID, actorI
 // GenerateAllPMWorkOrders generates work orders from all due PM schedules
 // across all companies (the worker's hourly scan), with actorID (the
 // configured CMMS system user) as requester. Like GenerateDuePMWorkOrders it
-// returns the joined per-schedule failures. Overlapping scans are not
-// serialised (FIND-007, deferred).
+// returns the joined per-schedule failures. Overlapping scans are safe: the
+// schedule advance is a compare-and-set, so only one scan generates each due
+// work order and the others skip it.
 func (s *Service) GenerateAllPMWorkOrders(ctx context.Context, actorID int64) ([]WorkOrder, error) {
 	if actorID <= 0 {
 		return nil, errors.New("cmms: system user id required for the PM scan")
@@ -503,6 +504,11 @@ func (s *Service) generateWorkOrdersForSchedules(ctx context.Context, schedules 
 	)
 	for _, sched := range schedules {
 		wo, err := s.generateWorkOrderForSchedule(ctx, sched, actorID, asOf)
+		if errors.Is(err, ErrPMScheduleAdvanced) {
+			// An overlapping scan generated this one; nothing to do.
+			slog.Default().Debug("cmms: PM schedule already advanced by another scan", slog.Int64("pm_schedule_id", sched.ID), slog.Int64("company_id", sched.CompanyID))
+			continue
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("cmms: PM schedule %d: %w", sched.ID, err))
 			continue
@@ -532,7 +538,7 @@ func (s *Service) generateWorkOrderForSchedule(ctx context.Context, sched Preven
 	if err != nil {
 		return WorkOrder{}, fmt.Errorf("number work order: %w", err)
 	}
-	wo, err := s.repo.GeneratePMWorkOrderTx(ctx, req, number, sched.ID, sched.CompanyID, nextDate, nextMeter)
+	wo, err := s.repo.GeneratePMWorkOrderTx(ctx, req, number, sched, nextDate, nextMeter)
 	if err != nil {
 		return WorkOrder{}, fmt.Errorf("generate work order: %w", err)
 	}

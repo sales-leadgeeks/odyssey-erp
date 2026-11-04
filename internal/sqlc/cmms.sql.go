@@ -1877,27 +1877,38 @@ func (q *Queries) UpdateIoTSensorReading(ctx context.Context, arg UpdateIoTSenso
 	return err
 }
 
-const updatePMScheduleNextDue = `-- name: UpdatePMScheduleNextDue :exec
+const updatePMScheduleNextDue = `-- name: UpdatePMScheduleNextDue :execrows
 UPDATE pm_schedules
 SET next_due_date = $1, next_due_meter = $2, updated_at = NOW()
 WHERE id = $3 AND company_id = $4
+  AND next_due_date IS NOT DISTINCT FROM $5::date
+  AND next_due_meter IS NOT DISTINCT FROM $6::float8
 `
 
 type UpdatePMScheduleNextDueParams struct {
-	NextDueDate  pgtype.Date   `json:"next_due_date"`
-	NextDueMeter pgtype.Float8 `json:"next_due_meter"`
-	ID           int64         `json:"id"`
-	CompanyID    int64         `json:"company_id"`
+	NextDueDate   pgtype.Date   `json:"next_due_date"`
+	NextDueMeter  pgtype.Float8 `json:"next_due_meter"`
+	ID            int64         `json:"id"`
+	CompanyID     int64         `json:"company_id"`
+	ExpectedDate  pgtype.Date   `json:"expected_date"`
+	ExpectedMeter pgtype.Float8 `json:"expected_meter"`
 }
 
-func (q *Queries) UpdatePMScheduleNextDue(ctx context.Context, arg UpdatePMScheduleNextDueParams) error {
-	_, err := q.db.Exec(ctx, updatePMScheduleNextDue,
+// Compare-and-set: advances the schedule only while it still has the due
+// values the caller generated from, so overlapping scans advance it once.
+func (q *Queries) UpdatePMScheduleNextDue(ctx context.Context, arg UpdatePMScheduleNextDueParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updatePMScheduleNextDue,
 		arg.NextDueDate,
 		arg.NextDueMeter,
 		arg.ID,
 		arg.CompanyID,
+		arg.ExpectedDate,
+		arg.ExpectedMeter,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateWorkOrderStatus = `-- name: UpdateWorkOrderStatus :execrows
