@@ -269,3 +269,124 @@ JOIN ncr_dispositions d ON d.ncr_id = n.id
 GROUP BY n.id, n.company_id, n.number, n.status
 HAVING COUNT(d.id) > 1 OR n.status IN ('OPEN', 'UNDER_REVIEW');
 ```
+
+## QMS values outside the 000143 constraints
+
+Before S18 the QMS status, severity, source and disposition columns were
+free text, `supplier_quality.quality_rating` had no range, an audit could
+end before it started, and `supplier_quality.supplier_id` and
+`supplier_audits.supplier_id` had no foreign key. Migration 000143 adds a
+`CHECK` for each vocabulary (the values in `internal/qms/domain.go`), the
+`0..100` rating range, the planned-date order and foreign keys to
+`suppliers(id)`.
+
+Migration 000143 counts the rows that would violate each constraint before
+it changes anything. When any exist it stops with
+`qms: N rows violate the 000143 constraints, see docs/operations/qms-cmms-audit-data-checks.md section "QMS values outside the 000143 constraints"`
+and a `DETAIL` such as `ncrs.status=3 supplier_quality.supplier_id=1`; each
+name in the detail is a heading below. The file runs as a single
+transaction, so on failure run
+`migrate -path migrations -database "$PG_DSN" force 142`, correct or delete
+the rows, then run `migrate ... up` again. An empty result from every query
+below means the migration will apply. `qms_holds` is not covered here
+(000144 owns its constraints).
+
+### ncrs.status
+
+```sql
+SELECT id, company_id, number, status FROM ncrs
+WHERE status NOT IN ('OPEN', 'UNDER_REVIEW', 'DISPOSITIONED', 'CLOSED', 'CANCELLED');
+```
+
+### ncrs.severity
+
+```sql
+SELECT id, company_id, number, severity FROM ncrs
+WHERE severity NOT IN ('MINOR', 'MAJOR', 'CRITICAL');
+```
+
+### ncrs.source_type
+
+```sql
+SELECT id, company_id, number, source_type FROM ncrs
+WHERE source_type NOT IN ('INTERNAL', 'SUPPLIER', 'CUSTOMER', 'AUDIT', 'PRODUCTION', 'INSPECTION');
+```
+
+### capas.source_type
+
+```sql
+SELECT id, company_id, number, source_type FROM capas
+WHERE source_type NOT IN ('NCR', 'AUDIT', 'CUSTOMER_COMPLAINT', 'REGULATORY', 'INTERNAL');
+```
+
+### capas.status
+
+```sql
+SELECT id, company_id, number, status FROM capas
+WHERE status NOT IN ('OPEN', 'IN_PROGRESS', 'VERIFYING', 'EFFECTIVE', 'CLOSED');
+```
+
+### audits.status
+
+```sql
+SELECT id, company_id, number, status FROM audits
+WHERE status NOT IN ('PLANNED', 'IN_PROGRESS', 'COMPLETED', 'REPORTED', 'CLOSED');
+```
+
+### audits.planned_dates
+
+```sql
+SELECT id, company_id, number, planned_start, planned_end FROM audits
+WHERE planned_end < planned_start;
+```
+
+### supplier_quality.status
+
+```sql
+SELECT id, company_id, supplier_id, status FROM supplier_quality
+WHERE status NOT IN ('APPROVED', 'CONDITIONAL', 'REJECTED', 'ON_HOLD');
+```
+
+### supplier_quality.quality_rating
+
+`NaN` sorts above every number in PostgreSQL, so it is reported here too.
+
+```sql
+SELECT id, company_id, supplier_id, quality_rating FROM supplier_quality
+WHERE NOT (quality_rating BETWEEN 0 AND 100);
+```
+
+### supplier_quality.supplier_id
+
+```sql
+SELECT x.id, x.company_id, x.supplier_id FROM supplier_quality x
+WHERE NOT EXISTS (SELECT 1 FROM suppliers s WHERE s.id = x.supplier_id);
+```
+
+### supplier_audits.supplier_id
+
+```sql
+SELECT x.id, x.company_id, x.supplier_id FROM supplier_audits x
+WHERE NOT EXISTS (SELECT 1 FROM suppliers s WHERE s.id = x.supplier_id);
+```
+
+### ncr_dispositions.disposition_type
+
+```sql
+SELECT id, ncr_id, disposition_type FROM ncr_dispositions
+WHERE disposition_type NOT IN ('REWORK', 'REPAIR', 'USE_AS_IS', 'SCRAP', 'RETURN_TO_SUPPLIER');
+```
+
+### qms_inspections.status
+
+```sql
+SELECT id, company_id, name, status FROM qms_inspections
+WHERE status NOT IN ('PLANNED', 'IN_PROGRESS', 'PASSED', 'FAILED', 'HOLD', 'CLOSED');
+```
+
+### customer_complaints.status
+
+```sql
+SELECT id, company_id, complaint_number, status FROM customer_complaints
+WHERE status NOT IN ('RECEIVED', 'TRIAGED', 'INVESTIGATING', 'RESPONDED', 'CLOSED');
+```

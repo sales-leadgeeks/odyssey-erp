@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
@@ -308,4 +309,31 @@ func TestQMAQMSValidation(t *testing.T) {
 	})
 	h.requireFlash(res, "danger")
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM audits WHERE title=$1`, title))
+}
+
+// TestQMAQMSSchemaChecks pins migration 000143: a status outside the NCR
+// vocabulary is refused by a CHECK (23514) and a supplier_quality row for a
+// supplier that does not exist is refused by the foreign key (23503).
+func TestQMAQMSSchemaChecks(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newQMAQMSHarness(t, p, f)
+	ctx := context.Background()
+
+	ncr := h.createNCR("QMA schema NCR " + f.Suffix)
+	_, err := p.Exec(ctx, `UPDATE ncrs SET status = 'BOGUS' WHERE id = $1`, ncr)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr, "an unknown NCR status was accepted")
+	require.Equal(t, "23514", pgErr.Code, pgErr.Message)
+	require.Equal(t, "chk_ncrs_status", pgErr.ConstraintName)
+	require.Equal(t, "OPEN", h.str(`SELECT status FROM ncrs WHERE id = $1`, ncr))
+
+	var missingSupplier int64
+	require.NoError(t, p.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0) + 1000 FROM suppliers`).Scan(&missingSupplier))
+	_, err = p.Exec(ctx, `INSERT INTO supplier_quality (company_id, supplier_id, status, quality_rating, created_by)
+		VALUES ($1, $2, 'APPROVED', 90, $3)`, f.CompanyID, missingSupplier, f.AdminID)
+	pgErr = nil
+	require.ErrorAs(t, err, &pgErr, "a supplier_quality row for an unknown supplier was accepted")
+	require.Equal(t, "23503", pgErr.Code, pgErr.Message)
+	require.Equal(t, "fk_supplier_quality_supplier", pgErr.ConstraintName)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM supplier_quality WHERE supplier_id = $1`, missingSupplier))
 }
