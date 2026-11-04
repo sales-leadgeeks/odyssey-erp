@@ -168,6 +168,8 @@ type Querier interface {
 	// POLICY VERSIONS
 	// =============================================================================
 	CreatePolicyVersion(ctx context.Context, arg CreatePolicyVersionParams) (PolicyVersion, error)
+	// Returns no row when an open alert already exists for the same company,
+	// asset, sensor and model (uq_cmms_predictive_alert_open, 000140).
 	CreatePredictiveAlert(ctx context.Context, arg CreatePredictiveAlertParams) (int64, error)
 	CreatePredictiveModel(ctx context.Context, arg CreatePredictiveModelParams) (int64, error)
 	CreateProduct(ctx context.Context, arg CreateProductParams) (CreateProductRow, error)

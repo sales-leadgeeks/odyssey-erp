@@ -1051,6 +1051,10 @@ func (s *Service) EvaluatePredictiveAlerts(ctx context.Context, companyID, asset
 		Description: fmt.Sprintf("Predictive Model detected anomaly in sensor reading: %f", reading),
 	}
 	if _, err := s.repo.CreatePredictiveAlert(ctx, alert); err != nil {
+		if errors.Is(err, ErrPredictiveAlertExists) {
+			// Already open for this sensor and model: nothing to do.
+			return nil
+		}
 		return fmt.Errorf("cmms: failed to generate predictive alert: %w", err)
 	}
 	return nil
@@ -1158,6 +1162,10 @@ func (s *Service) EvaluatePredictiveAlertsBatch(ctx context.Context, companyID i
 			GeneratedAt: anomaly.Timestamp,
 		}
 		alert.ID, err = s.repo.CreatePredictiveAlert(ctx, alert)
+		if errors.Is(err, ErrPredictiveAlertExists) {
+			// A concurrent evaluation opened it after the anomaly scan.
+			continue
+		}
 		if err != nil {
 			return alerts, fmt.Errorf("cmms: create predictive alert: %w", err)
 		}

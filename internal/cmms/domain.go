@@ -318,6 +318,10 @@ var (
 	ErrIoTSensorNotFound    = errors.New("cmms: IoT sensor not found")
 	ErrTaskTemplateNotFound = errors.New("cmms: task template not found")
 
+	// ErrPredictiveAlertExists reports that an open alert already exists for
+	// the same company, asset, sensor and model (uq_cmms_predictive_alert_open).
+	ErrPredictiveAlertExists = errors.New("cmms: open predictive alert already exists")
+
 	ErrSparePartNotFound      = errors.New("cmms: spare part not found")
 	ErrSparePartUsageNotFound = errors.New("cmms: work order spare part not found")
 	ErrSparePartAlreadyIssued = errors.New("cmms: spare part already issued")
@@ -397,6 +401,19 @@ type PredictiveAlert struct {
 	Description string
 	GeneratedAt time.Time
 	ResolvedAt  *time.Time
+}
+
+// Validate requires the sensor and model ids: the open-alert unique index
+// (uq_cmms_predictive_alert_open) ignores rows where either is NULL, so an
+// alert without them would bypass the dedupe.
+func (a PredictiveAlert) Validate() error {
+	if a.CompanyID <= 0 || a.AssetID <= 0 {
+		return errors.New("cmms: predictive alert company and asset are required")
+	}
+	if a.SensorID == nil || *a.SensorID <= 0 || a.ModelID == nil || *a.ModelID <= 0 {
+		return errors.New("cmms: predictive alert sensor and model are required")
+	}
+	return nil
 }
 
 // PredictiveAnomaly is a repository projection used to turn the latest

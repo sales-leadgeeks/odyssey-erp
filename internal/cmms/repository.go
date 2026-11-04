@@ -1268,23 +1268,25 @@ func (r *Repository) CreatePredictiveModel(ctx context.Context, model Predictive
 	})
 }
 
+// CreatePredictiveAlert inserts an open alert. It returns
+// ErrPredictiveAlertExists when an open alert for the same company, asset,
+// sensor and model already exists.
 func (r *Repository) CreatePredictiveAlert(ctx context.Context, alert PredictiveAlert) (int64, error) {
-	var sensorID pgtype.Int8
-	if alert.SensorID != nil {
-		sensorID = pgtype.Int8{Int64: *alert.SensorID, Valid: true}
+	if err := alert.Validate(); err != nil {
+		return 0, err
 	}
-	var modelID pgtype.Int8
-	if alert.ModelID != nil {
-		modelID = pgtype.Int8{Int64: *alert.ModelID, Valid: true}
-	}
-	return r.queries.CreatePredictiveAlert(ctx, sqlc.CreatePredictiveAlertParams{
+	id, err := r.queries.CreatePredictiveAlert(ctx, sqlc.CreatePredictiveAlertParams{
 		CompanyID:   alert.CompanyID,
 		AssetID:     alert.AssetID,
-		SensorID:    sensorID,
-		ModelID:     modelID,
+		SensorID:    pgtype.Int8{Int64: *alert.SensorID, Valid: true},
+		ModelID:     pgtype.Int8{Int64: *alert.ModelID, Valid: true},
 		Severity:    alert.Severity,
 		Description: alert.Description,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrPredictiveAlertExists
+	}
+	return id, err
 }
 
 // Keep the projection query local to the repository until sqlc is regenerated.

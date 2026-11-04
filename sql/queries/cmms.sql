@@ -169,7 +169,7 @@ WHERE company_id = sqlc.arg(company_id)
        OR next_due_meter IS NOT NULL AND next_due_meter <= (
            SELECT value FROM meter_readings WHERE asset_id = pm_schedules.asset_id
            AND reading_type = pm_schedules.meter_reading_type
-           ORDER BY reading_date DESC LIMIT 1
+           ORDER BY reading_date DESC, id DESC LIMIT 1
        ))
 ORDER BY next_due_date ASC NULLS LAST;
 
@@ -183,7 +183,7 @@ WHERE active = true
        OR next_due_meter IS NOT NULL AND next_due_meter <= (
            SELECT value FROM meter_readings WHERE asset_id = pm_schedules.asset_id
            AND reading_type = pm_schedules.meter_reading_type
-           ORDER BY reading_date DESC LIMIT 1
+           ORDER BY reading_date DESC, id DESC LIMIT 1
        ))
 ORDER BY company_id ASC, next_due_date ASC NULLS LAST;
 
@@ -357,11 +357,17 @@ INSERT INTO cmms_predictive_models (
 ) RETURNING id;
 
 -- name: CreatePredictiveAlert :one
+-- Returns no row when an open alert already exists for the same company,
+-- asset, sensor and model (uq_cmms_predictive_alert_open, 000140).
 INSERT INTO cmms_predictive_alerts (
     company_id, asset_id, sensor_id, model_id, severity, description
 ) VALUES (
     $1, $2, $3, $4, $5, $6
-) RETURNING id;
+)
+ON CONFLICT (company_id, asset_id, sensor_id, model_id)
+    WHERE resolved_at IS NULL AND sensor_id IS NOT NULL AND model_id IS NOT NULL
+    DO NOTHING
+RETURNING id;
 
 -- name: ResolvePredictiveAlert :exec
 UPDATE cmms_predictive_alerts
