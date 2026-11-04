@@ -2,7 +2,23 @@
 
 ## Current status
 
-**Full Implementation.** The Odyssey ERP provides a robust QMS module covering major quality assurance processes. The core logic resides in `internal/qms/`.
+**Partial implementation, hardened in v0.11: tenancy, state machines, audit
+trail, numbering.** The core logic resides in `internal/qms/`. QMS is served
+only by the `full` release profile; the bounded profiles (`v0.10-core`,
+`v0.11-finance`) do not mount `/qms`.
+
+- **Tenancy:** every by-id read and write is scoped by the session company,
+  including SPC samples, ATE results and lab tests (migration `000141` adds
+  the company to ATE results and company foreign keys for SPC, ATE and LIMS).
+- **State machines:** NCR and CAPA status changes follow fixed transition
+  tables (see below); the database refuses unknown statuses, severities,
+  source types and disposition types (`000143`).
+- **Audit trail:** every QMS create, status change, disposition,
+  verification and hold release writes an `audit_logs` row with the acting
+  user.
+- **Numbering:** NCR, CAPA, audit and complaint numbers come from
+  `document_sequences` per company and year, so concurrent creates never
+  collide.
 
 ## Supported scope
 
@@ -13,7 +29,24 @@
 - **Quality Objectives:** Definition and tracking of KPIs (e.g., DPPM, First Pass Yield, On-Time Delivery) with measurement logging.
 - **Inspections:** Execution of inspection plans recording expected vs. actual values for product characteristics.
 - **Customer Complaints:** Logging, triage, and response tracking for customer issues.
-- **Quality Holds:** Placing entities across the system on temporary quality hold to prevent progression until released.
+- **Quality Holds:** recorded and released via MRP events
+  (`mrp.quality_hold.requested`, `mrp.quality_hold.release_requested`);
+  **not yet enforced** on production/delivery progression (Batch C).
+- **Statistical Process Control (SPC):** JSON endpoints `POST /qms/spc/charts`
+  (control chart with limits; `qms.specification.manage` or `qms.admin`) and
+  `POST /qms/spc/data` (a sample on a chart of the session company, flagged
+  when outside the limits; `qms.inspection.execute` or `qms.admin`). Both
+  also require `qms.inspection.view` or `qms.admin`.
+- **Automated test equipment (ATE):** `POST /qms/ate/results` records a
+  result for equipment of the session company (`qms.inspection.execute` or
+  `qms.admin`).
+- **Laboratory information (LIMS):** `POST /qms/lims/samples` logs a sample
+  and `POST /qms/lims/results` records a test against a sample of the
+  session company, moving it from `LOGGED` to `IN_TESTING`
+  (`qms.inspection.execute` or `qms.admin`).
+
+NCRs raised by the `mrp.ncr.requested` event carry no severity or category;
+they are created with severity `MAJOR` and category `MATERIAL`.
 
 ## NCR and CAPA workflow
 
@@ -51,4 +84,10 @@ list the NCRs and CAPAs that no other user of the company can move on.
 
 ## Gaps
 
-Deep integration with automated production line test equipment (ATE), advanced Statistical Process Control (SPC) charting, and automated regulatory reporting generation are not currently supported.
+- Quality holds are not enforced on production or delivery progression;
+  hold enforcement, NCR to CAPA linkage and inspection results driving lot
+  status are planned (Batch C).
+- SPC, ATE and LIMS have JSON write endpoints only; there are no list or
+  chart pages for them yet.
+- Calibration management beyond raising a CMMS calibration work order from
+  an audit finding, and automated regulatory reporting, are not supported.

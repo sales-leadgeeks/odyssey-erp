@@ -70,6 +70,31 @@ remain immutable. See the [release notes](releases/v0.10.0-rc.4.md).
   disposition and the CAPA owner cannot verify it, so a company needs a second
   user with `qms.ncr.manage` / `qms.capa.verify`
   ([QMS guide](guides/qms.md#separation-of-duties)).
+- QMS hardening (Batch B): every NCR, CAPA, audit, finding, supplier,
+  inspection, complaint, SPC, ATE and LIMS by-id action is scoped by the
+  session company, and inspection, SPC, ATE and LIMS writes require the
+  seeded `qms.inspection.execute` / `qms.specification.manage` (or
+  `qms.admin`) permissions. The separation-of-duties rules above apply to
+  every NCR and CAPA, including ones raised by MRP events.
+- QMS numbers NCRs, CAPAs, audits and complaints from `document_sequences`
+  (per company and year, continuing after the highest existing number), so
+  concurrent creates no longer collide. Every QMS mutation writes an
+  `audit_logs` row with the acting user.
+- QMS validates supplier ratings (0-100), SPC control limits and sample
+  values, audit planned dates, NCR and CAPA source types and NCR severity
+  before writing; NCRs raised by `mrp.ncr.requested` without a severity or
+  category default to `MAJOR` / `MATERIAL`. The unrouted CAPA and audit
+  update paths, which dropped fields, were removed.
+- Quality holds are recorded and released through MRP events but are **not
+  yet enforced** on production or delivery progression; enforcement is
+  planned in Batch C.
+- Migrations `000141` (company on ATE results, company foreign keys for SPC,
+  ATE and LIMS), `000142` (revoke the CMMS/QMS/documents grant from role 1
+  unless it is an admin role) and `000143` (QMS status, severity, source and
+  disposition checks, supplier foreign keys) are for the main/v0.11 line
+  only; the v0.10-core line stays capped at `000124`. `000143` refuses to
+  apply while existing rows violate a check; the
+  [audit data checks](operations/qms-cmms-audit-data-checks.md) list them.
 - Migrations `000138` (composite company foreign keys for CMMS references),
   `000139` (backfill `next_due_meter` for meter-based schedules) and `000140`
   (unique open predictive alert per sensor/model) are for the main/v0.11 line
