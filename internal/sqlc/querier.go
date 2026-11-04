@@ -800,7 +800,7 @@ type Querier interface {
 	ListPredictiveAnomalies(ctx context.Context, companyID int64) ([]ListPredictiveAnomaliesRow, error)
 	ListPriceHistoryBySupplierProduct(ctx context.Context, arg ListPriceHistoryBySupplierProductParams) ([]PriceHistory, error)
 	ListPriceHistoryTrend(ctx context.Context, arg ListPriceHistoryTrendParams) ([]ListPriceHistoryTrendRow, error)
-	ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]QmsHold, error)
+	ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]ListQMSHoldsRow, error)
 	ListQMSInspectionResults(ctx context.Context, arg ListQMSInspectionResultsParams) ([]ListQMSInspectionResultsRow, error)
 	ListQMSInspections(ctx context.Context, arg ListQMSInspectionsParams) ([]ListQMSInspectionsRow, error)
 	ListQualityObjectiveMeasurements(ctx context.Context, arg ListQualityObjectiveMeasurementsParams) ([]QualityObjectiveMeasurement, error)

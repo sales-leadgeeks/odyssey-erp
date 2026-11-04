@@ -4877,6 +4877,9 @@ type QmsHold struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	ReleasedBy      pgtype.Int8        `json:"released_by"`
 	ReleasedAt      pgtype.Timestamptz `json:"released_at"`
+	ProductID       pgtype.Int8        `json:"product_id"`
+	WarehouseID     pgtype.Int8        `json:"warehouse_id"`
+	LotID           pgtype.Int8        `json:"lot_id"`
 }
 
 type QmsInspection struct {

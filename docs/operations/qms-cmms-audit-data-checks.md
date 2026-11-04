@@ -390,3 +390,77 @@ WHERE status NOT IN ('PLANNED', 'IN_PROGRESS', 'PASSED', 'FAILED', 'HOLD', 'CLOS
 SELECT id, company_id, complaint_number, status FROM customer_complaints
 WHERE status NOT IN ('RECEIVED', 'TRIAGED', 'INVESTIGATING', 'RESPONDED', 'CLOSED');
 ```
+
+## QMS holds outside the 000144 constraints
+
+Migration 000144 makes `qms_holds` the single hold table. It adds nullable
+`product_id`, `warehouse_id` and `lot_id` foreign keys, a
+`CHECK (status IN ('ACTIVE', 'RELEASED'))`, a
+`CHECK (reference_module <> 'PRODUCT' OR product_id IS NOT NULL)` and two
+partial indexes on the `ACTIVE` holds. It also changes data, and the down
+migration does not revert these changes:
+
+- `status = 'OPEN'` becomes `ACTIVE` (the old MRP cutover script copied
+  `OPEN` from `mrp_quality_holds`);
+- `reference_module = 'MRP'` becomes `WORK_ORDER` (the MRP outbox handler
+  wrote `MRP` with the work order id);
+- `PRODUCT` holds get `product_id = reference_id` when the product is
+  visible to the hold's company (`products.company_id` is NULL or equal).
+
+Each change is logged with a `RAISE NOTICE` count. To see what will change
+before migrating:
+
+```sql
+SELECT id, company_id, reference_module, reference_id, status FROM qms_holds
+WHERE status = 'OPEN' OR reference_module = 'MRP';
+```
+
+Before changing anything the migration counts the rows that the data fixes
+cannot repair. When any exist it stops with
+`qms: N rows violate the 000144 constraints, see docs/operations/qms-cmms-audit-data-checks.md section "QMS holds outside the 000144 constraints"`
+and a `DETAIL` such as `qms_holds.status=1 qms_holds.product_reference=2`;
+each name in the detail is a heading below. The file runs as a single
+transaction, so on failure run
+`migrate -path migrations -database "$PG_DSN" force 143`, correct or delete
+the rows, then run `migrate ... up` again.
+
+There is no `CHECK` on `reference_module`. Go normalises it
+(`qms.NormaliseHoldModule`, applied by `CreateQualityHold`) to `WORK_ORDER`,
+`GRN`, `PRODUCT` or `INSPECTION`; the last query below reports other
+values, which the hold checker will not match.
+
+### qms_holds.status
+
+Statuses other than `OPEN` (fixed by the migration), `ACTIVE` and
+`RELEASED`:
+
+```sql
+SELECT id, company_id, reference_module, reference_id, status FROM qms_holds
+WHERE status NOT IN ('OPEN', 'ACTIVE', 'RELEASED');
+```
+
+### qms_holds.product_reference
+
+`PRODUCT` holds whose `reference_id` is not a product visible to the hold's
+company. The backfill would leave their `product_id` NULL and the new
+`CHECK` would reject them, so the pre-check stops first. Point the hold at
+the right product or release and delete it:
+
+```sql
+SELECT h.id, h.company_id, h.reference_id, h.status, p.company_id AS product_company
+FROM qms_holds h
+LEFT JOIN products p ON p.id = h.reference_id
+WHERE h.reference_module = 'PRODUCT'
+  AND (p.id IS NULL OR (p.company_id IS NOT NULL AND p.company_id <> h.company_id));
+```
+
+### Unknown hold modules
+
+Not checked by the migration; run after it (or before, counting `MRP` as
+`WORK_ORDER`):
+
+```sql
+SELECT reference_module, status, COUNT(*) FROM qms_holds
+WHERE reference_module NOT IN ('WORK_ORDER', 'GRN', 'PRODUCT', 'INSPECTION')
+GROUP BY reference_module, status;
+```

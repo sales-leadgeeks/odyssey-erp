@@ -1869,15 +1869,28 @@ type ListQMSHoldsParams struct {
 	Column3   int64  `json:"column_3"`
 }
 
-func (q *Queries) ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]QmsHold, error) {
+type ListQMSHoldsRow struct {
+	ID              int64              `json:"id"`
+	CompanyID       int64              `json:"company_id"`
+	ReferenceModule string             `json:"reference_module"`
+	ReferenceID     int64              `json:"reference_id"`
+	Reason          string             `json:"reason"`
+	Status          string             `json:"status"`
+	CreatedBy       int64              `json:"created_by"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	ReleasedBy      pgtype.Int8        `json:"released_by"`
+	ReleasedAt      pgtype.Timestamptz `json:"released_at"`
+}
+
+func (q *Queries) ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]ListQMSHoldsRow, error) {
 	rows, err := q.db.Query(ctx, listQMSHolds, arg.CompanyID, arg.Column2, arg.Column3)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []QmsHold
+	var items []ListQMSHoldsRow
 	for rows.Next() {
-		var i QmsHold
+		var i ListQMSHoldsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.CompanyID,

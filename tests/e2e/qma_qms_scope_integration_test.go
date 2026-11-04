@@ -332,4 +332,24 @@ func TestQMAQMSSchemaChecks(t *testing.T) {
 	require.Equal(t, "23503", pgErr.Code, pgErr.Message)
 	require.Equal(t, "fk_supplier_quality_supplier", pgErr.ConstraintName)
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM supplier_quality WHERE supplier_id = $1`, missingSupplier))
+
+	// 000144: qms_holds.status is ACTIVE or RELEASED only (OPEN was the old
+	// MRP cutover value), and a PRODUCT hold must carry product_id.
+	var holdID int64
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by)
+		VALUES ($1, 'WORK_ORDER', 1, 'QMA schema hold', $2) RETURNING id`, f.CompanyID, f.AdminID).Scan(&holdID))
+	_, err = p.Exec(ctx, `UPDATE qms_holds SET status = 'OPEN' WHERE id = $1`, holdID)
+	pgErr = nil
+	require.ErrorAs(t, err, &pgErr, "a qms_holds status OPEN was accepted")
+	require.Equal(t, "23514", pgErr.Code, pgErr.Message)
+	require.Equal(t, "chk_qms_holds_status", pgErr.ConstraintName)
+	require.Equal(t, "ACTIVE", h.str(`SELECT status FROM qms_holds WHERE id = $1`, holdID))
+
+	_, err = p.Exec(ctx, `INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by, product_id)
+		VALUES ($1, 'PRODUCT', $2, 'QMA schema product hold', $3, NULL)`, f.CompanyID, f.ProductID, f.AdminID)
+	pgErr = nil
+	require.ErrorAs(t, err, &pgErr, "a PRODUCT hold without product_id was accepted")
+	require.Equal(t, "23514", pgErr.Code, pgErr.Message)
+	require.Equal(t, "chk_qms_holds_product_has_product_id", pgErr.ConstraintName)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM qms_holds WHERE company_id = $1 AND reference_module = 'PRODUCT'`, f.CompanyID))
 }
