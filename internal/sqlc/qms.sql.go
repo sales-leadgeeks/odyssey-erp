@@ -2480,45 +2480,6 @@ func (q *Queries) SupplierVisibleToCompany(ctx context.Context, arg SupplierVisi
 	return visible, err
 }
 
-const updateAudit = `-- name: UpdateAudit :execrows
-UPDATE audits
-SET title = $2, description = $3, scope = $4, lead_auditor_id = $5,
-    audit_team_ids = $6, auditee_id = $7, planned_start = $8, planned_end = $9, updated_at = NOW()
-WHERE id = $1 AND company_id = $10
-`
-
-type UpdateAuditParams struct {
-	ID            int64       `json:"id"`
-	Title         string      `json:"title"`
-	Description   pgtype.Text `json:"description"`
-	Scope         pgtype.Text `json:"scope"`
-	LeadAuditorID int64       `json:"lead_auditor_id"`
-	AuditTeamIds  []int64     `json:"audit_team_ids"`
-	AuditeeID     pgtype.Int8 `json:"auditee_id"`
-	PlannedStart  pgtype.Date `json:"planned_start"`
-	PlannedEnd    pgtype.Date `json:"planned_end"`
-	CompanyID     int64       `json:"company_id"`
-}
-
-func (q *Queries) UpdateAudit(ctx context.Context, arg UpdateAuditParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateAudit,
-		arg.ID,
-		arg.Title,
-		arg.Description,
-		arg.Scope,
-		arg.LeadAuditorID,
-		arg.AuditTeamIds,
-		arg.AuditeeID,
-		arg.PlannedStart,
-		arg.PlannedEnd,
-		arg.CompanyID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const updateAuditFinding = `-- name: UpdateAuditFinding :execrows
 UPDATE audit_findings f
 SET category = $2, description = $3, evidence = $4, requirement = $5, risk_level = $6,
@@ -2558,57 +2519,6 @@ func (q *Queries) UpdateAuditFinding(ctx context.Context, arg UpdateAuditFinding
 		arg.AssignedTo,
 		arg.VerifiedBy,
 		arg.VerifiedAt,
-		arg.CompanyID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const updateCAPA = `-- name: UpdateCAPA :execrows
-UPDATE capas
-SET title = $2, description = $3, priority = $4, owner_id = $5, team_members = $6,
-    root_cause = $7, root_cause_method = $8, corrective_action = $9, preventive_action = $10,
-    verification_method = $11, verification_result = $12, effectiveness_check = $13,
-    target_date = $14, updated_at = NOW()
-WHERE id = $1 AND company_id = $15
-`
-
-type UpdateCAPAParams struct {
-	ID                 int64       `json:"id"`
-	Title              string      `json:"title"`
-	Description        pgtype.Text `json:"description"`
-	Priority           string      `json:"priority"`
-	OwnerID            int64       `json:"owner_id"`
-	TeamMembers        []int64     `json:"team_members"`
-	RootCause          pgtype.Text `json:"root_cause"`
-	RootCauseMethod    pgtype.Text `json:"root_cause_method"`
-	CorrectiveAction   pgtype.Text `json:"corrective_action"`
-	PreventiveAction   pgtype.Text `json:"preventive_action"`
-	VerificationMethod pgtype.Text `json:"verification_method"`
-	VerificationResult pgtype.Text `json:"verification_result"`
-	EffectivenessCheck pgtype.Text `json:"effectiveness_check"`
-	TargetDate         pgtype.Date `json:"target_date"`
-	CompanyID          int64       `json:"company_id"`
-}
-
-func (q *Queries) UpdateCAPA(ctx context.Context, arg UpdateCAPAParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateCAPA,
-		arg.ID,
-		arg.Title,
-		arg.Description,
-		arg.Priority,
-		arg.OwnerID,
-		arg.TeamMembers,
-		arg.RootCause,
-		arg.RootCauseMethod,
-		arg.CorrectiveAction,
-		arg.PreventiveAction,
-		arg.VerificationMethod,
-		arg.VerificationResult,
-		arg.EffectivenessCheck,
-		arg.TargetDate,
 		arg.CompanyID,
 	)
 	if err != nil {

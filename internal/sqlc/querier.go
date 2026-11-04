@@ -985,7 +985,6 @@ type Querier interface {
 	UpdateARStatus(ctx context.Context, arg UpdateARStatusParams) error
 	UpdateAccountingPeriodStatus(ctx context.Context, arg UpdateAccountingPeriodStatusParams) error
 	UpdateAdjustmentStatus(ctx context.Context, arg UpdateAdjustmentStatusParams) error
-	UpdateAudit(ctx context.Context, arg UpdateAuditParams) (int64, error)
 	UpdateAuditFinding(ctx context.Context, arg UpdateAuditFindingParams) (int64, error)
 	UpdateBankAccount(ctx context.Context, arg UpdateBankAccountParams) error
 	UpdateBankConnectionAccountCursor(ctx context.Context, arg UpdateBankConnectionAccountCursorParams) error
@@ -996,7 +995,6 @@ type Querier interface {
 	UpdateBankStatementStatus(ctx context.Context, arg UpdateBankStatementStatusParams) error
 	UpdateBankTransactionStatus(ctx context.Context, arg UpdateBankTransactionStatusParams) error
 	UpdateBranch(ctx context.Context, arg UpdateBranchParams) error
-	UpdateCAPA(ctx context.Context, arg UpdateCAPAParams) (int64, error)
 	UpdateCAPAStatus(ctx context.Context, arg UpdateCAPAStatusParams) error
 	UpdateCarrierStatus(ctx context.Context, arg UpdateCarrierStatusParams) error
 	UpdateCategory(ctx context.Context, arg UpdateCategoryParams) error

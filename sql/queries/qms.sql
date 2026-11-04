@@ -120,14 +120,6 @@ WHERE company_id = $1
 ORDER BY created_at DESC
 LIMIT $8 OFFSET $9;
 
--- name: UpdateCAPA :execrows
-UPDATE capas
-SET title = $2, description = $3, priority = $4, owner_id = $5, team_members = $6,
-    root_cause = $7, root_cause_method = $8, corrective_action = $9, preventive_action = $10,
-    verification_method = $11, verification_result = $12, effectiveness_check = $13,
-    target_date = $14, updated_at = NOW()
-WHERE id = $1 AND company_id = $15;
-
 -- QMSUpdateCAPAStatus is a compare-and-set on the status the caller read:
 -- 0 rows means the CAPA changed concurrently (or is not the company's).
 -- name: QMSUpdateCAPAStatus :execrows
@@ -183,12 +175,6 @@ WHERE company_id = $1
   AND ($3::text IS NULL OR audit_type = $3)
 ORDER BY planned_start DESC NULLS LAST
 LIMIT $4 OFFSET $5;
-
--- name: UpdateAudit :execrows
-UPDATE audits
-SET title = $2, description = $3, scope = $4, lead_auditor_id = $5,
-    audit_team_ids = $6, auditee_id = $7, planned_start = $8, planned_end = $9, updated_at = NOW()
-WHERE id = $1 AND company_id = $10;
 
 -- name: MaxAuditNumberSuffix :one
 SELECT COALESCE(MAX(SUBSTRING(number FROM '[0-9]+$')::bigint), 0)::bigint

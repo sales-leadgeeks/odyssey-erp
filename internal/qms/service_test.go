@@ -25,7 +25,6 @@ func TestServiceRejectsInvalidRequestsWithoutRepository(t *testing.T) {
 		{"NCR status", func() error { _, err := svc.UpdateNCRStatus(ctx, 1, 1, Status("UNKNOWN"), 1); return err }},
 		{"disposition", func() error { _, err := svc.RecordDisposition(ctx, RecordDispositionRequest{}); return err }},
 		{"CAPA", func() error { _, err := svc.CreateCAPA(ctx, CreateCAPARequest{}); return err }},
-		{"CAPA update", func() error { _, err := svc.UpdateCAPA(ctx, 1, 1, UpdateCAPARequest{}); return err }},
 		{"CAPA status", func() error { _, err := svc.UpdateCAPAStatus(ctx, 1, 1, Status("UNKNOWN"), 1); return err }},
 		{"audit", func() error { _, err := svc.CreateAudit(ctx, CreateAuditRequest{}); return err }},
 		{"finding", func() error { _, err := svc.AddFinding(ctx, CreateFindingRequest{}); return err }},

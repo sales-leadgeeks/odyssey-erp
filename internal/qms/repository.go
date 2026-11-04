@@ -339,33 +339,6 @@ func (r *Repository) ListCAPAs(ctx context.Context, filter ListCAPAsFilter) ([]C
 	return items, nil
 }
 
-func (r *Repository) UpdateCAPA(ctx context.Context, id, companyID int64, req UpdateCAPARequest) (CorrectiveAction, error) {
-	n, err := r.queries.UpdateCAPA(ctx, sqlc.UpdateCAPAParams{
-		ID:                 id,
-		CompanyID:          companyID,
-		Title:              req.Title,
-		Description:        pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		Priority:           req.Priority,
-		OwnerID:            valueOrZero((*int64)(nil)),
-		TeamMembers:        nil,
-		RootCause:          pgtype.Text{String: req.RootCause, Valid: req.RootCause != ""},
-		RootCauseMethod:    pgtype.Text{String: req.RootCauseMethod, Valid: req.RootCauseMethod != ""},
-		CorrectiveAction:   pgtype.Text{String: req.CorrectiveAction, Valid: req.CorrectiveAction != ""},
-		PreventiveAction:   pgtype.Text{String: req.PreventiveAction, Valid: req.PreventiveAction != ""},
-		VerificationMethod: pgtype.Text{String: req.VerificationMethod, Valid: req.VerificationMethod != ""},
-		VerificationResult: pgtype.Text{String: req.VerificationResult, Valid: req.VerificationResult != ""},
-		EffectivenessCheck: pgtype.Text{String: req.EffectivenessCheck, Valid: req.EffectivenessCheck != ""},
-		TargetDate:         pgtype.Date{Valid: false},
-	})
-	if err != nil {
-		return CorrectiveAction{}, err
-	}
-	if n == 0 {
-		return CorrectiveAction{}, ErrCAPANotFound
-	}
-	return r.GetCAPA(ctx, id, companyID)
-}
-
 // UpdateCAPAStatus moves a CAPA of companyID from `from` to `to` as a
 // compare-and-set; ErrStatusChanged when it is no longer in `from`.
 func (r *Repository) UpdateCAPAStatus(ctx context.Context, id, companyID int64, from, to Status) (CorrectiveAction, error) {
@@ -467,28 +440,6 @@ func (r *Repository) ListAudits(ctx context.Context, companyID int64, status *St
 		items[i] = toAudit(row)
 	}
 	return items, nil
-}
-
-func (r *Repository) UpdateAudit(ctx context.Context, id, companyID int64, req UpdateAuditRequest) (Audit, error) {
-	n, err := r.queries.UpdateAudit(ctx, sqlc.UpdateAuditParams{
-		ID:            id,
-		CompanyID:     companyID,
-		Title:         req.Title,
-		Description:   pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		Scope:         pgtype.Text{String: req.Scope, Valid: req.Scope != ""},
-		LeadAuditorID: valueOrZero((*int64)(nil)),
-		AuditTeamIds:  nil,
-		AuditeeID:     pgtype.Int8{Valid: false},
-		PlannedStart:  pgtype.Date{Valid: false},
-		PlannedEnd:    pgtype.Date{Valid: false},
-	})
-	if err != nil {
-		return Audit{}, err
-	}
-	if n == 0 {
-		return Audit{}, ErrAuditNotFound
-	}
-	return r.GetAudit(ctx, id, companyID)
 }
 
 func (r *Repository) InsertFinding(ctx context.Context, req CreateFindingRequest) (AuditFinding, error) {

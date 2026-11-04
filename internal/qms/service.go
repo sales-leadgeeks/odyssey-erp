@@ -147,6 +147,7 @@ func (s *Service) ListNCRs(ctx context.Context, filter ListNCRsFilter) ([]NonCon
 }
 
 // UpdateNCR updates an NCR of companyID.
+// No HTTP route yet; see Batch C plan.
 func (s *Service) UpdateNCR(ctx context.Context, id, companyID int64, req UpdateNCRRequest) (NonConformanceReport, error) {
 	if err := req.Validate(); err != nil {
 		return NonConformanceReport{}, err
@@ -267,19 +268,6 @@ func (s *Service) ListCAPAs(ctx context.Context, filter ListCAPAsFilter) ([]Corr
 	return s.repo.ListCAPAs(ctx, filter)
 }
 
-// UpdateCAPA updates a CAPA of companyID.
-func (s *Service) UpdateCAPA(ctx context.Context, id, companyID int64, req UpdateCAPARequest) (CorrectiveAction, error) {
-	if err := req.Validate(); err != nil {
-		return CorrectiveAction{}, err
-	}
-	capa, err := s.repo.UpdateCAPA(ctx, id, companyID, req)
-	if err != nil {
-		return CorrectiveAction{}, err
-	}
-	s.record(ctx, req.ActorID, AuditEntityCAPA, "update", capa.ID, nil)
-	return capa, nil
-}
-
 // UpdateCAPAStatus moves a CAPA of companyID along the CAPA transition
 // table (NextCAPAStatus) with a compare-and-set on the status read. EFFECTIVE
 // is refused here (VerifyCAPA owns it); setting the current status is a
@@ -368,16 +356,6 @@ func (s *Service) ListAudits(ctx context.Context, companyID int64, status *Statu
 
 // ============================================================================
 
-// UpdateAudit updates an audit of companyID.
-func (s *Service) UpdateAudit(ctx context.Context, id, companyID int64, req UpdateAuditRequest) (Audit, error) {
-	audit, err := s.repo.UpdateAudit(ctx, id, companyID, req)
-	if err != nil {
-		return Audit{}, err
-	}
-	s.record(ctx, req.ActorID, AuditEntityAudit, "update", audit.ID, nil)
-	return audit, nil
-}
-
 // AddFinding adds a finding to an audit of req.CompanyID.
 func (s *Service) AddFinding(ctx context.Context, req CreateFindingRequest) (AuditFinding, error) {
 	if err := req.Validate(); err != nil {
@@ -406,6 +384,7 @@ func (s *Service) GetFindings(ctx context.Context, auditID, companyID int64) ([]
 }
 
 // UpdateFinding updates a finding whose audit belongs to companyID.
+// No HTTP route yet; see Batch C plan.
 func (s *Service) UpdateFinding(ctx context.Context, id, companyID int64, req UpdateFindingRequest) (AuditFinding, error) {
 	finding, err := s.repo.UpdateFinding(ctx, id, companyID, req)
 	if err != nil {
@@ -458,6 +437,7 @@ func (s *Service) ListSupplierQuality(ctx context.Context, companyID int64, stat
 
 // CreateSupplierAudit creates a supplier audit for a supplier visible to
 // req.CompanyID.
+// No HTTP route yet; see Batch C plan.
 func (s *Service) CreateSupplierAudit(ctx context.Context, req CreateSupplierAuditRequest) (SupplierAudit, error) {
 	if err := req.Validate(); err != nil {
 		return SupplierAudit{}, err
@@ -474,6 +454,7 @@ func (s *Service) CreateSupplierAudit(ctx context.Context, req CreateSupplierAud
 }
 
 // CreateQualityObjective creates a quality objective.
+// No HTTP route yet; see Batch C plan.
 func (s *Service) CreateQualityObjective(ctx context.Context, req CreateQualityObjectiveRequest) (QualityObjective, error) {
 	if err := req.Validate(); err != nil {
 		return QualityObjective{}, err
@@ -488,6 +469,7 @@ func (s *Service) CreateQualityObjective(ctx context.Context, req CreateQualityO
 
 // RecordMeasurement records a measurement for a quality objective of
 // req.CompanyID.
+// No HTTP route yet; see Batch C plan.
 func (s *Service) RecordMeasurement(ctx context.Context, req RecordMeasurementRequest) (QualityObjectiveMeasurement, error) {
 	if err := req.Validate(); err != nil {
 		return QualityObjectiveMeasurement{}, err
@@ -556,44 +538,6 @@ func (r RecordDispositionRequest) Validate() error {
 		return errors.New("qms: actor id required")
 	}
 	return nil
-}
-
-// UpdateCAPARequest defines the payload for updating a CAPA.
-type UpdateCAPARequest struct {
-	Title              string
-	Description        string
-	Priority           string
-	OwnerID            *int64
-	TeamMembers        []int64
-	RootCause          string
-	RootCauseMethod    string
-	CorrectiveAction   string
-	PreventiveAction   string
-	VerificationMethod string
-	VerificationResult string
-	EffectivenessCheck string
-	TargetDate         *time.Time
-	ActorID            int64
-}
-
-func (r UpdateCAPARequest) Validate() error {
-	if r.ActorID <= 0 {
-		return errors.New("qms: actor id required")
-	}
-	return nil
-}
-
-// UpdateAuditRequest defines the payload for updating an audit.
-type UpdateAuditRequest struct {
-	Title         string
-	Description   string
-	Scope         string
-	LeadAuditorID *int64
-	AuditTeamIDs  []int64
-	AuditeeID     *int64
-	PlannedStart  *time.Time
-	PlannedEnd    *time.Time
-	ActorID       int64
 }
 
 // CreateFindingRequest defines the payload for creating an audit finding.
@@ -799,6 +743,7 @@ func (s *Service) ListInspections(ctx context.Context, companyID int64, status, 
 
 // UpdateInspectionStatus transitions the state of an inspection of companyID
 // on behalf of actorID.
+// No HTTP route yet; see Batch C plan.
 func (s *Service) UpdateInspectionStatus(ctx context.Context, id, companyID int64, status string, actorID int64) error {
 	if actorID <= 0 {
 		return errors.New("qms: actor id required")
@@ -855,6 +800,7 @@ func (s *Service) ListComplaints(ctx context.Context, companyID int64, status, s
 
 // UpdateComplaintStatus transitions the state of a complaint of companyID on
 // behalf of actorID.
+// No HTTP route yet; see Batch C plan.
 func (s *Service) UpdateComplaintStatus(ctx context.Context, id, companyID int64, status string, actorID int64) error {
 	if actorID <= 0 {
 		return errors.New("qms: actor id required")
