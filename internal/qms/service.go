@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +27,32 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrNumberCollision, "The next document number is already in use. Try again.")
 }
 
+// AuditPort records audit events for QMS writes.
+type AuditPort interface {
+	Record(ctx context.Context, log shared.AuditLog) error
+}
+
+// Audit entities written by the QMS service.
+const (
+	AuditEntityNCR              = "qms_ncr"
+	AuditEntityNCRDisposition   = "qms_ncr_disposition"
+	AuditEntityCAPA             = "qms_capa"
+	AuditEntityAudit            = "qms_audit"
+	AuditEntityAuditFinding     = "qms_audit_finding"
+	AuditEntitySupplierQuality  = "qms_supplier_quality"
+	AuditEntitySupplierAudit    = "qms_supplier_audit"
+	AuditEntityQualityObjective = "qms_quality_objective"
+	AuditEntityInspection       = "qms_inspection"
+	AuditEntityInspectionPlan   = "qms_inspection_plan"
+	AuditEntityComplaint        = "qms_complaint"
+	AuditEntityHold             = "qms_hold"
+	AuditEntitySPCChart         = "qms_spc_chart"
+	AuditEntitySPCSample        = "qms_spc_sample"
+	AuditEntityATEResult        = "qms_ate_result"
+	AuditEntityLabSample        = "qms_lab_sample"
+	AuditEntityLabTest          = "qms_lab_test"
+)
+
 // NCRGuard is a per-target check UpdateNCRStatus runs on the loaded NCR
 // before the compare-and-set update; a non-nil error refuses the change.
 type NCRGuard func(ctx context.Context, ncr NonConformanceReport) error
@@ -35,6 +63,33 @@ type Service struct {
 	now  func() time.Time
 	// closeGuards run before an NCR moves to CLOSED.
 	closeGuards []NCRGuard
+	audit       AuditPort
+}
+
+// SetAuditLogger attaches the audit sink. Without one, writes are not audited.
+func (s *Service) SetAuditLogger(audit AuditPort) {
+	s.audit = audit
+}
+
+// AuditLoggerConfigured reports whether an audit sink is attached; used by
+// the composition-root wiring tests.
+func (s *Service) AuditLoggerConfigured() bool { return s.audit != nil }
+
+// record writes an audit event after a successful write. The write has
+// already committed, so a failing audit sink is logged rather than returned.
+func (s *Service) record(ctx context.Context, actorID int64, entity, action string, entityID int64, meta map[string]any) {
+	if s.audit == nil {
+		return
+	}
+	if err := s.audit.Record(ctx, shared.AuditLog{
+		ActorID:  actorID,
+		Action:   action,
+		Entity:   entity,
+		EntityID: strconv.FormatInt(entityID, 10),
+		Meta:     meta,
+	}); err != nil {
+		slog.Default().Warn("qms: record audit event", slog.String("entity", entity), slog.String("action", action), slog.Int64("entity_id", entityID), slog.Any("error", err))
+	}
 }
 
 // NewService constructs a Service instance.
@@ -59,6 +114,7 @@ func (s *Service) CreateNCR(ctx context.Context, req CreateNCRRequest) (NonConfo
 	if err != nil {
 		return NonConformanceReport{}, err
 	}
+	s.record(ctx, req.ActorID, AuditEntityNCR, "create", ncr.ID, map[string]any{"number": ncr.Number, "company_id": req.CompanyID})
 	return ncr, nil
 }
 
@@ -78,7 +134,12 @@ func (s *Service) UpdateNCR(ctx context.Context, id, companyID int64, req Update
 	if err := req.Validate(); err != nil {
 		return NonConformanceReport{}, err
 	}
-	return s.repo.UpdateNCR(ctx, id, companyID, req)
+	ncr, err := s.repo.UpdateNCR(ctx, id, companyID, req)
+	if err != nil {
+		return NonConformanceReport{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityNCR, "update", ncr.ID, nil)
+	return ncr, nil
 }
 
 // UpdateNCRStatus moves an NCR of companyID along the NCR transition table
@@ -112,7 +173,12 @@ func (s *Service) UpdateNCRStatus(ctx context.Context, id, companyID int64, stat
 			}
 		}
 	}
-	return s.repo.UpdateNCRStatus(ctx, id, companyID, ncr.Status, status)
+	updated, err := s.repo.UpdateNCRStatus(ctx, id, companyID, ncr.Status, status)
+	if err != nil {
+		return NonConformanceReport{}, err
+	}
+	s.record(ctx, actorID, AuditEntityNCR, "status", id, map[string]any{"from": string(ncr.Status), "to": string(status)})
+	return updated, nil
 }
 
 // RecordDisposition records the single disposition of an NCR of
@@ -124,6 +190,7 @@ func (s *Service) RecordDisposition(ctx context.Context, req RecordDispositionRe
 		return NCRDisposition{}, err
 	}
 	var out NCRDisposition
+	var from Status
 	err := s.repo.WithTx(ctx, func(tx *Repository) error {
 		ncr, err := tx.GetNCRForUpdate(ctx, req.NCRID, req.CompanyID)
 		if err != nil {
@@ -143,12 +210,18 @@ func (s *Service) RecordDisposition(ctx context.Context, req RecordDispositionRe
 		if err != nil {
 			return err
 		}
+		from = ncr.Status
 		_, err = tx.UpdateNCRStatus(ctx, ncr.ID, req.CompanyID, ncr.Status, NCRStatusDispositioned)
 		return err
 	})
 	if err != nil {
 		return NCRDisposition{}, err
 	}
+	// Recorded after WithTx committed: a rolled-back disposition leaves no row.
+	s.record(ctx, req.ActorID, AuditEntityNCRDisposition, "disposition", out.ID, map[string]any{
+		"ncr_id": req.NCRID, "disposition_type": req.DispositionType, "approved_by": req.ApprovedBy,
+		"from": string(from), "to": string(NCRStatusDispositioned),
+	})
 	return out, nil
 }
 
@@ -162,6 +235,7 @@ func (s *Service) CreateCAPA(ctx context.Context, req CreateCAPARequest) (Correc
 	if err != nil {
 		return CorrectiveAction{}, err
 	}
+	s.record(ctx, req.ActorID, AuditEntityCAPA, "create", capa.ID, map[string]any{"number": capa.Number, "company_id": req.CompanyID})
 	return capa, nil
 }
 
@@ -180,7 +254,12 @@ func (s *Service) UpdateCAPA(ctx context.Context, id, companyID int64, req Updat
 	if err := req.Validate(); err != nil {
 		return CorrectiveAction{}, err
 	}
-	return s.repo.UpdateCAPA(ctx, id, companyID, req)
+	capa, err := s.repo.UpdateCAPA(ctx, id, companyID, req)
+	if err != nil {
+		return CorrectiveAction{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityCAPA, "update", capa.ID, nil)
+	return capa, nil
 }
 
 // UpdateCAPAStatus moves a CAPA of companyID along the CAPA transition
@@ -207,7 +286,12 @@ func (s *Service) UpdateCAPAStatus(ctx context.Context, id, companyID int64, sta
 	if capa.Status == status {
 		return capa, nil
 	}
-	return s.repo.UpdateCAPAStatus(ctx, id, companyID, capa.Status, status)
+	updated, err := s.repo.UpdateCAPAStatus(ctx, id, companyID, capa.Status, status)
+	if err != nil {
+		return CorrectiveAction{}, err
+	}
+	s.record(ctx, actorID, AuditEntityCAPA, "status", id, map[string]any{"from": string(capa.Status), "to": string(status)})
+	return updated, nil
 }
 
 // VerifyCAPA records the effectiveness verification of a VERIFYING CAPA of
@@ -232,7 +316,12 @@ func (s *Service) VerifyCAPA(ctx context.Context, id, companyID, actorID int64, 
 	if actorID == capa.OwnerID {
 		return CorrectiveAction{}, fmt.Errorf("%w: user %d on CAPA %d", ErrSelfVerification, actorID, id)
 	}
-	return s.repo.VerifyCAPA(ctx, id, companyID, result)
+	verified, err := s.repo.VerifyCAPA(ctx, id, companyID, result)
+	if err != nil {
+		return CorrectiveAction{}, err
+	}
+	s.record(ctx, actorID, AuditEntityCAPA, "verify", id, map[string]any{"from": string(capa.Status), "to": string(CAPAStatusEffective)})
+	return verified, nil
 }
 
 // CreateAudit creates a new audit.
@@ -245,6 +334,7 @@ func (s *Service) CreateAudit(ctx context.Context, req CreateAuditRequest) (Audi
 	if err != nil {
 		return Audit{}, err
 	}
+	s.record(ctx, req.ActorID, AuditEntityAudit, "create", audit.ID, map[string]any{"number": audit.Number, "company_id": req.CompanyID})
 	return audit, nil
 }
 
@@ -262,7 +352,12 @@ func (s *Service) ListAudits(ctx context.Context, companyID int64, status *Statu
 
 // UpdateAudit updates an audit of companyID.
 func (s *Service) UpdateAudit(ctx context.Context, id, companyID int64, req UpdateAuditRequest) (Audit, error) {
-	return s.repo.UpdateAudit(ctx, id, companyID, req)
+	audit, err := s.repo.UpdateAudit(ctx, id, companyID, req)
+	if err != nil {
+		return Audit{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityAudit, "update", audit.ID, nil)
+	return audit, nil
 }
 
 // AddFinding adds a finding to an audit of req.CompanyID.
@@ -273,7 +368,12 @@ func (s *Service) AddFinding(ctx context.Context, req CreateFindingRequest) (Aud
 	if _, err := s.repo.GetAudit(ctx, req.AuditID, req.CompanyID); err != nil {
 		return AuditFinding{}, err
 	}
-	return s.repo.InsertFinding(ctx, req)
+	finding, err := s.repo.InsertFinding(ctx, req)
+	if err != nil {
+		return AuditFinding{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityAuditFinding, "create", finding.ID, map[string]any{"audit_id": req.AuditID})
+	return finding, nil
 }
 
 // GetFinding loads a finding whose audit belongs to companyID;
@@ -289,7 +389,12 @@ func (s *Service) GetFindings(ctx context.Context, auditID, companyID int64) ([]
 
 // UpdateFinding updates a finding whose audit belongs to companyID.
 func (s *Service) UpdateFinding(ctx context.Context, id, companyID int64, req UpdateFindingRequest) (AuditFinding, error) {
-	return s.repo.UpdateFinding(ctx, id, companyID, req)
+	finding, err := s.repo.UpdateFinding(ctx, id, companyID, req)
+	if err != nil {
+		return AuditFinding{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityAuditFinding, "update", finding.ID, map[string]any{"status": req.Status})
+	return finding, nil
 }
 
 // supplierVisible returns ErrSupplierNotFound unless the supplier is shared
@@ -314,7 +419,12 @@ func (s *Service) CreateSupplierQuality(ctx context.Context, req CreateSupplierQ
 	if err := s.supplierVisible(ctx, req.SupplierID, req.CompanyID); err != nil {
 		return SupplierQuality{}, err
 	}
-	return s.repo.InsertSupplierQuality(ctx, req)
+	sq, err := s.repo.InsertSupplierQuality(ctx, req)
+	if err != nil {
+		return SupplierQuality{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntitySupplierQuality, "create", sq.ID, map[string]any{"supplier_id": req.SupplierID, "company_id": req.CompanyID})
+	return sq, nil
 }
 
 // GetSupplierQuality loads a supplier quality record of companyID;
@@ -337,7 +447,12 @@ func (s *Service) CreateSupplierAudit(ctx context.Context, req CreateSupplierAud
 	if err := s.supplierVisible(ctx, req.SupplierID, req.CompanyID); err != nil {
 		return SupplierAudit{}, err
 	}
-	return s.repo.InsertSupplierAudit(ctx, req)
+	sa, err := s.repo.InsertSupplierAudit(ctx, req)
+	if err != nil {
+		return SupplierAudit{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntitySupplierAudit, "create", sa.ID, map[string]any{"supplier_id": req.SupplierID, "company_id": req.CompanyID})
+	return sa, nil
 }
 
 // CreateQualityObjective creates a quality objective.
@@ -345,7 +460,12 @@ func (s *Service) CreateQualityObjective(ctx context.Context, req CreateQualityO
 	if err := req.Validate(); err != nil {
 		return QualityObjective{}, err
 	}
-	return s.repo.InsertQualityObjective(ctx, req)
+	obj, err := s.repo.InsertQualityObjective(ctx, req)
+	if err != nil {
+		return QualityObjective{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityQualityObjective, "create", obj.ID, map[string]any{"company_id": req.CompanyID})
+	return obj, nil
 }
 
 // RecordMeasurement records a measurement for a quality objective of
@@ -357,7 +477,12 @@ func (s *Service) RecordMeasurement(ctx context.Context, req RecordMeasurementRe
 	if _, err := s.repo.GetQualityObjective(ctx, req.ObjectiveID, req.CompanyID); err != nil {
 		return QualityObjectiveMeasurement{}, err
 	}
-	return s.repo.InsertMeasurement(ctx, req)
+	m, err := s.repo.InsertMeasurement(ctx, req)
+	if err != nil {
+		return QualityObjectiveMeasurement{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityQualityObjective, "measure", req.ObjectiveID, map[string]any{"measurement_id": m.ID, "value": req.Value})
+	return m, nil
 }
 
 // GetMeasurements returns measurements for an objective of companyID.
@@ -622,7 +747,12 @@ func (s *Service) CreateInspection(ctx context.Context, req CreateInspectionRequ
 	if err := req.Validate(); err != nil {
 		return Inspection{}, err
 	}
-	return s.repo.InsertInspection(ctx, req)
+	insp, err := s.repo.InsertInspection(ctx, req)
+	if err != nil {
+		return Inspection{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityInspection, "create", insp.ID, map[string]any{"company_id": req.CompanyID, "reference_module": req.ReferenceModule})
+	return insp, nil
 }
 
 // CreateInspectionPlan creates a new inspection plan.
@@ -630,7 +760,12 @@ func (s *Service) CreateInspectionPlan(ctx context.Context, req CreateInspection
 	if err := req.Validate(); err != nil {
 		return InspectionPlan{}, err
 	}
-	return s.repo.InsertInspectionPlan(ctx, req)
+	plan, err := s.repo.InsertInspectionPlan(ctx, req)
+	if err != nil {
+		return InspectionPlan{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityInspectionPlan, "create", plan.ID, map[string]any{"company_id": req.CompanyID, "reference_module": req.ReferenceModule})
+	return plan, nil
 }
 
 // GetInspection retrieves an inspection of companyID; ErrInspectionNotFound
@@ -644,8 +779,16 @@ func (s *Service) ListInspections(ctx context.Context, companyID int64, status, 
 	return s.repo.ListInspections(ctx, companyID, status, refModule, limit, offset)
 }
 
-// UpdateInspectionStatus transitions the state of an inspection of companyID.
-func (s *Service) UpdateInspectionStatus(ctx context.Context, id, companyID int64, status string) error {
+// UpdateInspectionStatus transitions the state of an inspection of companyID
+// on behalf of actorID.
+func (s *Service) UpdateInspectionStatus(ctx context.Context, id, companyID int64, status string, actorID int64) error {
+	if actorID <= 0 {
+		return errors.New("qms: actor id required")
+	}
+	current, err := s.repo.GetInspection(ctx, id, companyID)
+	if err != nil {
+		return err
+	}
 	var startedAt, completedAt *time.Time
 	now := s.now()
 
@@ -656,7 +799,11 @@ func (s *Service) UpdateInspectionStatus(ctx context.Context, id, companyID int6
 		completedAt = &now
 	}
 
-	return s.repo.UpdateInspectionStatus(ctx, id, companyID, status, startedAt, completedAt)
+	if err := s.repo.UpdateInspectionStatus(ctx, id, companyID, status, startedAt, completedAt); err != nil {
+		return err
+	}
+	s.record(ctx, actorID, AuditEntityInspection, "status", id, map[string]any{"from": current.Status, "to": status})
+	return nil
 }
 
 // =============================================================================
@@ -669,7 +816,12 @@ func (s *Service) CreateComplaint(ctx context.Context, req CreateComplaintReques
 		return CustomerComplaint{}, err
 	}
 
-	return s.repo.InsertComplaint(ctx, req, s.now().Year())
+	complaint, err := s.repo.InsertComplaint(ctx, req, s.now().Year())
+	if err != nil {
+		return CustomerComplaint{}, err
+	}
+	s.record(ctx, req.ActorID, AuditEntityComplaint, "create", complaint.ID, map[string]any{"number": complaint.ComplaintNumber, "company_id": req.CompanyID})
+	return complaint, nil
 }
 
 // GetComplaint retrieves a complaint of companyID; ErrComplaintNotFound
@@ -683,15 +835,27 @@ func (s *Service) ListComplaints(ctx context.Context, companyID int64, status, s
 	return s.repo.ListComplaints(ctx, companyID, status, severity, customerID, limit, offset)
 }
 
-// UpdateComplaintStatus transitions the state of a complaint of companyID.
-func (s *Service) UpdateComplaintStatus(ctx context.Context, id, companyID int64, status string) error {
+// UpdateComplaintStatus transitions the state of a complaint of companyID on
+// behalf of actorID.
+func (s *Service) UpdateComplaintStatus(ctx context.Context, id, companyID int64, status string, actorID int64) error {
+	if actorID <= 0 {
+		return errors.New("qms: actor id required")
+	}
+	current, err := s.repo.GetComplaint(ctx, id, companyID)
+	if err != nil {
+		return err
+	}
 	var closedAt *time.Time
 	if status == "CLOSED" {
 		now := s.now()
 		closedAt = &now
 	}
 
-	return s.repo.UpdateComplaintStatus(ctx, id, companyID, status, closedAt)
+	if err := s.repo.UpdateComplaintStatus(ctx, id, companyID, status, closedAt); err != nil {
+		return err
+	}
+	s.record(ctx, actorID, AuditEntityComplaint, "status", id, map[string]any{"from": current.Status, "to": status})
+	return nil
 }
 
 // =============================================================================
@@ -716,6 +880,7 @@ func (s *Service) CreateQualityHold(ctx context.Context, req CreateQualityHoldRe
 	if err != nil {
 		return QualityHold{}, err
 	}
+	s.record(ctx, req.ActorID, AuditEntityHold, "create", id, map[string]any{"company_id": req.CompanyID, "reference_module": req.ReferenceModule, "reference_id": req.ReferenceID})
 
 	return QualityHold{
 		ID:              id,
@@ -733,15 +898,20 @@ func (s *Service) ReleaseQualityHold(ctx context.Context, id, companyID, actorID
 	if id <= 0 || companyID <= 0 || actorID <= 0 {
 		return errors.New("qms: invalid arguments for release hold")
 	}
-	return s.repo.ReleaseQualityHold(ctx, id, companyID, actorID)
+	if err := s.repo.ReleaseQualityHold(ctx, id, companyID, actorID); err != nil {
+		return err
+	}
+	s.record(ctx, actorID, AuditEntityHold, "release", id, nil)
+	return nil
 }
 
 // =============================================================================
 // Advanced QMS (SPC, ATE, LIMS)
 // =============================================================================
 
-// CreateSPCChart creates a new SPC Chart for statistical process control
-func (s *Service) CreateSPCChart(ctx context.Context, chart SPCChart) (SPCChart, error) {
+// CreateSPCChart creates a new SPC Chart for statistical process control on
+// behalf of actorID.
+func (s *Service) CreateSPCChart(ctx context.Context, chart SPCChart, actorID int64) (SPCChart, error) {
 	if err := chart.Validate(); err != nil {
 		return SPCChart{}, err
 	}
@@ -751,7 +921,12 @@ func (s *Service) CreateSPCChart(ctx context.Context, chart SPCChart) (SPCChart,
 		chart.SampleIntervalMin = 60 // 1 hour
 	}
 
-	return s.repo.InsertSPCChart(ctx, chart)
+	saved, err := s.repo.InsertSPCChart(ctx, chart)
+	if err != nil {
+		return SPCChart{}, err
+	}
+	s.record(ctx, actorID, AuditEntitySPCChart, "create", saved.ID, map[string]any{"company_id": chart.CompanyID})
+	return saved, nil
 }
 
 // RecordSPCSample records a data point on an SPC chart of companyID; a chart
@@ -789,6 +964,7 @@ func (s *Service) RecordSPCSample(ctx context.Context, companyID int64, sample S
 	if err != nil {
 		return SPCSample{}, err
 	}
+	s.record(ctx, sample.OperatorID, AuditEntitySPCSample, "create", saved.ID, map[string]any{"chart_id": sample.ChartID, "is_outlier": sample.IsOutlier})
 
 	return saved, nil
 }
@@ -805,8 +981,9 @@ func (s *Service) RegisterATEIntegration(ctx context.Context, ate ATEIntegration
 }
 
 // RecordATETestResult records a result for ATE equipment of
-// result.CompanyID; equipment of another company is ErrATENotFound.
-func (s *Service) RecordATETestResult(ctx context.Context, result ATETestResult) (ATETestResult, error) {
+// result.CompanyID on behalf of actorID; equipment of another company is
+// ErrATENotFound.
+func (s *Service) RecordATETestResult(ctx context.Context, result ATETestResult, actorID int64) (ATETestResult, error) {
 	if result.EquipmentID <= 0 {
 		return ATETestResult{}, invalidf("Equipment ID is required.")
 	}
@@ -825,6 +1002,7 @@ func (s *Service) RecordATETestResult(ctx context.Context, result ATETestResult)
 	if err != nil {
 		return ATETestResult{}, err
 	}
+	s.record(ctx, actorID, AuditEntityATEResult, "create", saved.ID, map[string]any{"equipment_id": result.EquipmentID, "pass": result.Pass})
 
 	return saved, nil
 }
@@ -840,7 +1018,12 @@ func (s *Service) LogLabSample(ctx context.Context, sample LabSample) (LabSample
 	if sample.CollectedAt.IsZero() {
 		sample.CollectedAt = s.now()
 	}
-	return s.repo.InsertLabSample(ctx, sample)
+	saved, err := s.repo.InsertLabSample(ctx, sample)
+	if err != nil {
+		return LabSample{}, err
+	}
+	s.record(ctx, sample.CollectedBy, AuditEntityLabSample, "create", saved.ID, map[string]any{"company_id": sample.CompanyID, "sample_number": sample.SampleNumber})
+	return saved, nil
 }
 
 // RecordLabTest records a test run against a LabSample of companyID; a sample
@@ -864,7 +1047,13 @@ func (s *Service) RecordLabTest(ctx context.Context, companyID int64, test LabTe
 		if err != nil {
 			return LabTest{}, err
 		}
+		s.record(ctx, test.TestedBy, AuditEntityLabSample, "status", sample.ID, map[string]any{"from": sample.Status, "to": "IN_TESTING"})
 	}
 
-	return s.repo.InsertLabTest(ctx, test)
+	saved, err := s.repo.InsertLabTest(ctx, test)
+	if err != nil {
+		return LabTest{}, err
+	}
+	s.record(ctx, test.TestedBy, AuditEntityLabTest, "create", saved.ID, map[string]any{"sample_id": test.SampleID, "is_pass": test.IsPass})
+	return saved, nil
 }

@@ -105,6 +105,7 @@ func newQMAQMSHarness(t *testing.T, p *pgxpool.Pool, f rc11Fixture) *qmaQMSHarne
 		ncrActor: map[int64]int64{},
 	}
 	h.svc = qms.NewService(qms.NewRepository(p))
+	h.svc.SetAuditLogger(shared.NewAuditLogger(p))
 	perms := qmaQMSPerms{users: map[int64]bool{f.AdminID: true, f.OtherUserID: true}}
 	handler := qmshttp.NewHandler(logger, h.svc, templates, csrf, rbac.Middleware{Service: perms, Logger: logger}, p, outbox.NewRepository(p))
 

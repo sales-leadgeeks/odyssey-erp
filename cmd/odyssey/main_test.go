@@ -12,6 +12,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
+	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/storage"
 )
@@ -20,8 +21,9 @@ func TestWireAuditLoggers(t *testing.T) {
 	arService := ar.NewService(ar.NewRepository(nil))
 	apService := ap.NewService(ap.NewRepository(nil), nil)
 	cmmsService := cmms.NewService(cmms.NewRepository(nil))
+	qmsService := qms.NewService(qms.NewRepository(nil))
 
-	wireAuditLoggers(shared.NewAuditLogger(nil), arService, apService, cmmsService)
+	wireAuditLoggers(shared.NewAuditLogger(nil), arService, apService, cmmsService, qmsService)
 
 	tests := []struct {
 		name    string
@@ -30,6 +32,7 @@ func TestWireAuditLoggers(t *testing.T) {
 		{name: "ar", service: arService},
 		{name: "ap", service: apService},
 		{name: "cmms", service: cmmsService},
+		{name: "qms", service: qmsService},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

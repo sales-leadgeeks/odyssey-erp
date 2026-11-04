@@ -236,7 +236,7 @@ func TestSPCChartValidation(t *testing.T) {
 func TestSPCServiceValidatesWithoutRepository(t *testing.T) {
 	svc := NewService(nil)
 	ctx := context.Background()
-	_, err := svc.CreateSPCChart(ctx, SPCChart{Name: "c", Characteristic: "d", UCL: 1e7, LCL: 0})
+	_, err := svc.CreateSPCChart(ctx, SPCChart{Name: "c", Characteristic: "d", UCL: 1e7, LCL: 0}, 1)
 	requireValidationError(t, err)
 
 	for _, tt := range []struct {

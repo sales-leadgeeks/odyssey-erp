@@ -502,7 +502,6 @@ func main() {
 	taxService := tax.NewService(tax.NewRepository(pool), nil)
 	crmService := crm.NewService(crm.NewRepository(pool), nil, nil, crm.NewNotificationAdapter(notificationDispatcher))
 	cmmsService := cmms.NewService(cmms.NewRepository(pool))
-	cmmsService.SetAuditLogger(shared.NewAuditLogger(pool))
 	if cfg.CMMSSystemUserID <= 0 {
 		logger.Warn("CMMS_SYSTEM_USER_ID is not set: the hourly CMMS PM schedule scan is disabled")
 	}
@@ -516,6 +515,7 @@ func main() {
 	boardpackJob.SetNotificationDispatcher(notificationDispatcher)
 
 	qmsService := qms.NewService(qms.NewRepository(pool))
+	wireWorkerAudit(pool, cmmsService, qmsService)
 
 	docStorage, documentStorageDir, err := openDocumentStorage(ctx, cfg)
 	if err != nil {
@@ -619,7 +619,7 @@ func main() {
 	outboxRepo := outbox.NewRepository(pool)
 	outboxDispatcher := outbox.NewDispatcher(pool, outboxRepo, logger)
 	cmms.RegisterOutboxHandlers(outboxDispatcher, cmmsService, logger)
-	qms.RegisterOutboxHandlers(outboxDispatcher, qmsService, logger)
+	qms.RegisterOutboxHandlers(outboxDispatcher, qmsService, cfg.WorkerSystemUserID, logger)
 
 	arRepo := ar.NewRepository(pool)
 	arService := ar.NewService(arRepo)

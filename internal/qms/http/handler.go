@@ -923,7 +923,7 @@ func (h *Handler) createSPCControlChart(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	in.CompanyID = currentCompany(r)
-	created, err := h.service.CreateSPCChart(r.Context(), in)
+	created, err := h.service.CreateSPCChart(r.Context(), in, currentUser(r))
 	if err != nil {
 		jsonServiceError(w, err)
 		return
@@ -953,7 +953,7 @@ func (h *Handler) processATEResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.CompanyID = currentCompany(r)
-	created, err := h.service.RecordATETestResult(r.Context(), in)
+	created, err := h.service.RecordATETestResult(r.Context(), in, currentUser(r))
 	if err != nil {
 		jsonServiceError(w, err, qms.ErrATENotFound)
 		return

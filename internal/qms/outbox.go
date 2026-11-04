@@ -10,7 +10,10 @@ import (
 )
 
 // RegisterOutboxHandlers connects QMS logic to shared outbox events from other modules (like MRP).
-func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, service *Service, logger *slog.Logger) {
+// Every handler audits under the actor the payload carries; a hold request or
+// release whose payload has no actor falls back to systemUserID (the worker
+// system user).
+func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, service *Service, systemUserID int64, logger *slog.Logger) {
 	dispatcher.Register("mrp.quality_hold.requested", func(ctx context.Context, event outbox.Event) error {
 		var req CreateQualityHoldRequest
 		if err := json.Unmarshal(event.Payload, &req); err != nil {
@@ -18,6 +21,9 @@ func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, service *Service, log
 		}
 		// ensure company id is set from event
 		req.CompanyID = event.CompanyID
+		if req.ActorID <= 0 {
+			req.ActorID = systemUserID
+		}
 		_, err := service.CreateQualityHold(ctx, req)
 		if err != nil {
 			logger.Error("failed to create quality hold from outbox", slog.Any("err", err))
@@ -33,6 +39,9 @@ func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, service *Service, log
 		}
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {
 			return err
+		}
+		if payload.ActorID <= 0 {
+			payload.ActorID = systemUserID
 		}
 		err := service.ReleaseQualityHold(ctx, payload.HoldID, event.CompanyID, payload.ActorID)
 		if err != nil {
