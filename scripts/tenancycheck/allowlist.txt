@@ -16,12 +16,6 @@ sql/queries/boardpack.sql:MarkFailed # pre-existing (audit 2026-11-04), tracked 
 sql/queries/boardpack.sql:AggregateAccountBalances # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/close.sql:UpdateAccountingPeriodStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/close.sql:UpdateRunStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
-sql/queries/cmms.sql:UpdateWorkOrder # pre-existing (audit 2026-11-04), removed by S2
-sql/queries/cmms.sql:UpdateAsset # pre-existing (audit 2026-11-04), removed by S2
-sql/queries/cmms.sql:LinkWorkOrderPMSchedule # pre-existing (audit 2026-11-04), removed by S2
-sql/queries/cmms.sql:UpdatePMScheduleNextDue # pre-existing (audit 2026-11-04), removed by S2
-sql/queries/cmms.sql:UpdateIoTSensorReading # pre-existing (audit 2026-11-04), removed by S2
-sql/queries/cmms.sql:ResolvePredictiveAlert # pre-existing (audit 2026-11-04), removed by S2
 sql/queries/connectors.sql:ClaimOutboxCommand # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/connectors.sql:UpdateOutboxCommandState # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/connectors.sql:MarkInboxEventProcessed # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)

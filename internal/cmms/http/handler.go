@@ -204,7 +204,13 @@ func (h *Handler) createWorkOrder(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getWorkOrder(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	wo, err := h.service.GetWorkOrder(r.Context(), id)
+	companyID := currentCompany(r)
+	// Another company's work order (or no active company) is not found.
+	if companyID <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	wo, err := h.service.GetWorkOrder(r.Context(), id, companyID)
 	if err != nil {
 		if errors.Is(err, cmms.ErrWorkOrderNotFound) {
 			http.NotFound(w, r)
@@ -214,12 +220,7 @@ func (h *Handler) getWorkOrder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	// Another company's work order (or no active company) is not found.
-	if wo.CompanyID != currentCompany(r) {
-		http.NotFound(w, r)
-		return
-	}
-	usages, err := h.service.ListWorkOrderSpareParts(r.Context(), wo.ID)
+	usages, err := h.service.ListWorkOrderSpareParts(r.Context(), companyID, wo.ID)
 	if err != nil {
 		h.logger.Error("list work order spare parts", slog.Any("error", err))
 	}
@@ -360,6 +361,8 @@ func cmmsErrorMessage(err error) string {
 		return "Work order not found."
 	case errors.Is(err, cmms.ErrAssetNotFound):
 		return "Asset not found."
+	case errors.Is(err, cmms.ErrPMScheduleNotFound):
+		return "PM schedule not found."
 	case errors.Is(err, cmms.ErrSparePartNotFound):
 		return "Spare part not found."
 	case errors.Is(err, cmms.ErrSparePartUsageNotFound):
@@ -447,7 +450,12 @@ func (h *Handler) createAsset(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getAsset(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	asset, err := h.service.GetAsset(r.Context(), id)
+	companyID := currentCompany(r)
+	if companyID <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	asset, err := h.service.GetAsset(r.Context(), id, companyID)
 	if err != nil {
 		if errors.Is(err, cmms.ErrAssetNotFound) {
 			http.NotFound(w, r)
@@ -465,7 +473,10 @@ func (h *Handler) getAsset(w http.ResponseWriter, r *http.Request) {
 		Limit:     10,
 	})
 	// Load PM schedules for this asset
-	schedules, _ := h.service.ListPMSchedules(r.Context(), asset.ID)
+	schedules, err := h.service.ListPMSchedules(r.Context(), companyID, asset.ID)
+	if err != nil {
+		h.logger.Error("list asset pm schedules", slog.Int64("asset_id", asset.ID), slog.Any("error", err))
+	}
 	h.render(w, r, "pages/cmms/asset_detail.html", "Asset "+asset.Code, map[string]any{
 		"Asset":      asset,
 		"WorkOrders": wos,
@@ -478,7 +489,12 @@ var meterReadingTypes = []string{"HOURS", "CYCLES", "DISTANCE", "TEMPERATURE", "
 
 func (h *Handler) listMeterReadings(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	asset, err := h.service.AssetForCompany(r.Context(), id, currentCompany(r))
+	companyID := currentCompany(r)
+	if companyID <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	asset, err := h.service.AssetForCompany(r.Context(), id, companyID)
 	if err != nil {
 		if errors.Is(err, cmms.ErrAssetNotFound) {
 			http.NotFound(w, r)
@@ -488,7 +504,7 @@ func (h *Handler) listMeterReadings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	readings, err := h.service.GetMeterReadings(r.Context(), asset.ID, "", 100)
+	readings, err := h.service.GetMeterReadings(r.Context(), companyID, asset.ID, "", 100)
 	if err != nil {
 		h.logger.Error("list meter readings", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
@@ -572,7 +588,7 @@ func (h *Handler) listPMSchedules(w http.ResponseWriter, r *http.Request) {
 	// Build list across all assets
 	var schedules []cmms.PreventiveMaintenanceSchedule
 	for _, a := range assets {
-		sched, err := h.service.ListPMSchedules(r.Context(), a.ID)
+		sched, err := h.service.ListPMSchedules(r.Context(), companyID, a.ID)
 		if err != nil {
 			continue
 		}
@@ -647,9 +663,19 @@ func (h *Handler) runDuePMSchedules(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getPMSchedule(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	sched, err := h.service.GetPMSchedule(r.Context(), id)
-	if err != nil {
+	companyID := currentCompany(r)
+	if companyID <= 0 {
 		http.NotFound(w, r)
+		return
+	}
+	sched, err := h.service.GetPMSchedule(r.Context(), id, companyID)
+	if err != nil {
+		if errors.Is(err, cmms.ErrPMScheduleNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Error("get pm schedule", slog.Int64("pm_schedule_id", id), slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 	h.render(w, r, "pages/cmms/pm_schedule_detail.html", "PM Schedule", map[string]any{

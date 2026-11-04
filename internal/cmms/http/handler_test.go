@@ -2,6 +2,7 @@ package cmmshttp
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -92,6 +93,67 @@ func TestCreateWorkOrderRedirectsForInvalidInput(t *testing.T) {
 	}
 	if got := rec.Header().Get("Location"); got != "/cmms/work-orders/new" {
 		t.Fatalf("redirect=%q", got)
+	}
+}
+
+// The by-id pages answer 404 without an active company and never reach the
+// service (a nil service would panic).
+func TestByIDPagesNotFoundWithoutCompany(t *testing.T) {
+	h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil, nil, rbac.Middleware{}, nil)
+	router := chi.NewRouter()
+	router.Get("/cmms/work-orders/{id}", h.getWorkOrder)
+	router.Get("/cmms/assets/{id}", h.getAsset)
+	router.Get("/cmms/assets/{id}/meter-readings", h.listMeterReadings)
+	router.Get("/cmms/pm-schedules/{id}", h.getPMSchedule)
+	for _, path := range []string{"/cmms/work-orders/1", "/cmms/assets/1", "/cmms/assets/1/meter-readings", "/cmms/pm-schedules/1"} {
+		t.Run(path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, cmmsRequestWithSession(t, http.MethodGet, path, "7", ""))
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("status=%d want %d", rec.Code, http.StatusNotFound)
+			}
+		})
+	}
+}
+
+// pmScheduleRepo answers GetPMSchedule with a fixed error and records the
+// company it was asked for.
+type pmScheduleRepo struct {
+	*cmms.Repository
+	err       error
+	companyID int64
+}
+
+func (r *pmScheduleRepo) GetPMSchedule(_ context.Context, _ int64, companyID int64) (cmms.PreventiveMaintenanceSchedule, error) {
+	r.companyID = companyID
+	return cmms.PreventiveMaintenanceSchedule{}, r.err
+}
+
+// getPMSchedule passes the active company and maps only
+// ErrPMScheduleNotFound to 404.
+func TestGetPMScheduleMapsNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"not found", cmms.ErrPMScheduleNotFound, http.StatusNotFound},
+		{"other error", errors.New("db down"), http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &pmScheduleRepo{err: tc.err}
+			h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), cmms.NewService(repo), nil, nil, rbac.Middleware{}, nil)
+			router := chi.NewRouter()
+			router.Get("/cmms/pm-schedules/{id}", h.getPMSchedule)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, cmmsRequestWithSession(t, http.MethodGet, "/cmms/pm-schedules/5", "7", "3"))
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d want %d", rec.Code, tc.want)
+			}
+			if repo.companyID != 3 {
+				t.Fatalf("company=%d want 3", repo.companyID)
+			}
+		})
 	}
 }
 

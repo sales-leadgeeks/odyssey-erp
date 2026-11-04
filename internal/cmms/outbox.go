@@ -35,7 +35,7 @@ func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, service *Service, log
 
 		// In a complete implementation, CMMS Asset table would have fixed_asset_id.
 		// Since we don't have it in the schema, we'll log the intention for this POC:
-		logger.Info("cross-module integration: CMMS would disable maintenance for asset linked to disposed fixed asset", 
+		logger.Info("cross-module integration: CMMS would disable maintenance for asset linked to disposed fixed asset",
 			slog.Int64("fixed_asset_id", payload.AssetID),
 			slog.String("disposal_date", payload.Date),
 		)

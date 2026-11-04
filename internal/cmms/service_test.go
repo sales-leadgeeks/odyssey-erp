@@ -28,6 +28,24 @@ func TestServiceRejectsInvalidRequestsWithoutRepository(t *testing.T) {
 		{"IoT reading", func() error { _, err := svc.RecordIoTReading(ctx, IoTReading{}); return err }},
 		{"predictive model", func() error { _, err := svc.CreatePredictiveModel(ctx, PredictiveModel{}); return err }},
 		{"predictive alerts", func() error { _, err := svc.EvaluatePredictiveAlertsBatch(ctx, 0); return err }},
+		// By-id reads and writes refuse a missing company before any lookup.
+		{"task without company", func() error {
+			_, err := svc.AddTask(ctx, CreateTaskRequest{WorkOrderID: 1, Title: "t", ActorID: 1})
+			return err
+		}},
+		{"get work order", func() error { _, err := svc.GetWorkOrder(ctx, 1, 0); return err }},
+		{"list work order tasks", func() error { _, err := svc.ListWorkOrderTasks(ctx, 0, 1); return err }},
+		{"get asset", func() error { _, err := svc.GetAsset(ctx, 1, 0); return err }},
+		{"asset for company", func() error { _, err := svc.AssetForCompany(ctx, 1, 0); return err }},
+		{"get location", func() error { _, err := svc.GetLocation(ctx, 1, 0); return err }},
+		{"get PM schedule", func() error { _, err := svc.GetPMSchedule(ctx, 1, 0); return err }},
+		{"list PM schedules", func() error { _, err := svc.ListPMSchedules(ctx, 0, 1); return err }},
+		{"get meter readings", func() error { _, err := svc.GetMeterReadings(ctx, 0, 1, "", 10); return err }},
+		{"get spare part", func() error { _, err := svc.GetSparePart(ctx, 1, 0); return err }},
+		{"list work order spare parts", func() error { _, err := svc.ListWorkOrderSpareParts(ctx, 0, 1); return err }},
+		{"issue spare part", func() error { _, err := svc.IssueSparePart(ctx, 1, 0, 1); return err }},
+		{"IoT reading without company", func() error { _, err := svc.RecordIoTReading(ctx, IoTReading{SensorID: 1, Value: 1}); return err }},
+		{"process IoT reading without company", func() error { return svc.ProcessIoTReading(ctx, 0, 1, 1) }},
 	}
 
 	for _, tt := range tests {

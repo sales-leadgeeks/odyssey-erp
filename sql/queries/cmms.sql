@@ -14,9 +14,9 @@ SELECT wo.id, wo.company_id, wo.number, wo.title, wo.description, wo.asset_id, w
        wo.estimated_hours, wo.actual_hours, wo.created_by, wo.created_at, wo.updated_at,
        a.name AS asset_name, l.name AS location_name
 FROM work_orders wo
-LEFT JOIN assets a ON wo.asset_id = a.id
-LEFT JOIN locations l ON wo.location_id = l.id
-WHERE wo.id = $1;
+LEFT JOIN assets a ON wo.asset_id = a.id AND a.company_id = wo.company_id
+LEFT JOIN locations l ON wo.location_id = l.id AND l.company_id = wo.company_id
+WHERE wo.id = sqlc.arg(id) AND wo.company_id = sqlc.arg(company_id);
 
 -- name: ListWorkOrders :many
 SELECT wo.id, wo.company_id, wo.number, wo.title, wo.description, wo.asset_id, wo.location_id,
@@ -38,13 +38,6 @@ WHERE wo.company_id = $1
   AND ($9::timestamptz IS NULL OR wo.planned_end <= $9)
 ORDER BY wo.planned_start ASC NULLS LAST
 LIMIT $10 OFFSET $11;
-
--- name: UpdateWorkOrder :exec
-UPDATE work_orders
-SET title = $2, description = $3, asset_id = $4, location_id = $5, priority = $6,
-    category = $7, assignee_id = $8, planned_start = $9, planned_end = $10,
-    estimated_hours = $11, updated_at = NOW()
-WHERE id = $1;
 
 -- name: UpdateWorkOrderStatus :execrows
 -- Compare-and-set on the status the caller validated the transition from.
@@ -75,27 +68,21 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id;
 
 -- name: GetWorkOrderTask :one
-SELECT id, work_order_id, sequence, title, description, status, assignee_id,
-       estimated_hours, actual_hours, completed_at, created_at, updated_at
-FROM work_order_tasks
-WHERE id = $1;
+-- Scoped through the work order's company.
+SELECT t.id, t.work_order_id, t.sequence, t.title, t.description, t.status, t.assignee_id,
+       t.estimated_hours, t.actual_hours, t.completed_at, t.created_at, t.updated_at
+FROM work_order_tasks t
+JOIN work_orders wo ON wo.id = t.work_order_id
+WHERE t.id = sqlc.arg(id) AND wo.company_id = sqlc.arg(company_id);
 
 -- name: ListWorkOrderTasks :many
-SELECT id, work_order_id, sequence, title, description, status, assignee_id,
-       estimated_hours, actual_hours, completed_at, created_at, updated_at
-FROM work_order_tasks
-WHERE work_order_id = $1
-ORDER BY sequence;
-
--- name: UpdateWorkOrderTask :exec
-UPDATE work_order_tasks
-SET title = $2, description = $3, assignee_id = $4, estimated_hours = $5, updated_at = NOW()
-WHERE id = $1;
-
--- name: CompleteWorkOrderTask :exec
-UPDATE work_order_tasks
-SET status = 'COMPLETED', actual_hours = $2, completed_at = NOW(), updated_at = NOW()
-WHERE id = $1;
+-- Scoped through the work order's company.
+SELECT t.id, t.work_order_id, t.sequence, t.title, t.description, t.status, t.assignee_id,
+       t.estimated_hours, t.actual_hours, t.completed_at, t.created_at, t.updated_at
+FROM work_order_tasks t
+JOIN work_orders wo ON wo.id = t.work_order_id
+WHERE t.work_order_id = sqlc.arg(work_order_id) AND wo.company_id = sqlc.arg(company_id)
+ORDER BY t.sequence;
 
 -- =============================================================================
 -- ASSETS
@@ -112,7 +99,7 @@ SELECT id, company_id, code, name, description, asset_type, parent_id, location_
        manufacturer, model, serial_number, install_date, warranty_expiry,
        status, criticality, created_at, updated_at
 FROM assets
-WHERE id = $1;
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
 -- name: ListAssets :many
 SELECT id, company_id, code, name, description, asset_type, parent_id, location_id,
@@ -127,12 +114,6 @@ WHERE company_id = $1
 ORDER BY code
 LIMIT $6 OFFSET $7;
 
--- name: UpdateAsset :exec
-UPDATE assets
-SET name = $2, description = $3, location_id = $4, manufacturer = $5, model = $6,
-    serial_number = $7, warranty_expiry = $8, status = $9, criticality = $10, updated_at = NOW()
-WHERE id = $1;
-
 -- =============================================================================
 -- LOCATIONS
 -- =============================================================================
@@ -145,7 +126,7 @@ RETURNING id;
 -- name: GetLocation :one
 SELECT id, company_id, code, name, description, parent_id, address, gps_lat, gps_lng, active, created_at, updated_at
 FROM locations
-WHERE id = $1;
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
 -- name: ListLocations :many
 SELECT id, company_id, code, name, description, parent_id, address, gps_lat, gps_lng, active, created_at, updated_at
@@ -167,13 +148,13 @@ RETURNING id;
 SELECT id, company_id, asset_id, name, description, frequency_type, frequency_value,
        meter_reading_type, task_template_id, next_due_date, next_due_meter, active, created_at, updated_at
 FROM pm_schedules
-WHERE id = $1;
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
 -- name: ListPMSchedules :many
 SELECT id, company_id, asset_id, name, description, frequency_type, frequency_value,
        meter_reading_type, task_template_id, next_due_date, next_due_meter, active, created_at, updated_at
 FROM pm_schedules
-WHERE asset_id = $1
+WHERE company_id = sqlc.arg(company_id) AND asset_id = sqlc.arg(asset_id)
 ORDER BY created_at;
 
 -- name: ListDuePMSchedules :many
@@ -207,12 +188,13 @@ WHERE active = true
 ORDER BY company_id ASC, next_due_date ASC NULLS LAST;
 
 -- name: LinkWorkOrderPMSchedule :exec
-UPDATE work_orders SET pm_schedule_id = $2 WHERE id = $1;
+UPDATE work_orders SET pm_schedule_id = sqlc.arg(pm_schedule_id)
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
 -- name: UpdatePMScheduleNextDue :exec
 UPDATE pm_schedules
-SET next_due_date = $2, next_due_meter = $3, updated_at = NOW()
-WHERE id = $1;
+SET next_due_date = sqlc.narg(next_due_date), next_due_meter = sqlc.narg(next_due_meter), updated_at = NOW()
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
 -- =============================================================================
 -- TASK TEMPLATES
@@ -226,7 +208,7 @@ RETURNING id;
 -- name: GetTaskTemplate :one
 SELECT id, company_id, name, description, category, estimated_hours, instructions, safety_notes, created_at, updated_at
 FROM task_templates
-WHERE id = $1;
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
 -- name: ListTaskTemplates :many
 SELECT id, company_id, name, description, category, estimated_hours, instructions, safety_notes, created_at, updated_at
@@ -243,10 +225,12 @@ INSERT INTO task_template_steps (task_template_id, sequence, title, description,
 VALUES ($1, $2, $3, $4, $5, $6);
 
 -- name: ListTaskTemplateSteps :many
-SELECT id, task_template_id, sequence, title, description, estimated_hours, instructions, created_at
-FROM task_template_steps
-WHERE task_template_id = $1
-ORDER BY sequence;
+-- Scoped through the task template's company.
+SELECT s.id, s.task_template_id, s.sequence, s.title, s.description, s.estimated_hours, s.instructions, s.created_at
+FROM task_template_steps s
+JOIN task_templates tt ON tt.id = s.task_template_id
+WHERE s.task_template_id = sqlc.arg(task_template_id) AND tt.company_id = sqlc.arg(company_id)
+ORDER BY s.sequence;
 
 -- =============================================================================
 -- SPARE PARTS
@@ -262,7 +246,7 @@ RETURNING id;
 SELECT id, company_id, code, name, description, category, unit_of_measure,
        min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at
 FROM spare_parts
-WHERE id = $1;
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
 -- name: ListSpareParts :many
 SELECT id, company_id, code, name, description, category, unit_of_measure,
@@ -281,20 +265,28 @@ VALUES ($1, $2, $3, $4, $5)
 RETURNING id;
 
 -- name: GetWorkOrderSparePart :one
-SELECT id, work_order_id, spare_part_id, quantity, unit_cost, total_cost, issued_at, issued_by, created_at
-FROM work_order_spare_parts
-WHERE id = $1;
+-- Scoped through the work order's company.
+SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity, u.unit_cost, u.total_cost, u.issued_at, u.issued_by, u.created_at
+FROM work_order_spare_parts u
+JOIN work_orders wo ON wo.id = u.work_order_id
+WHERE u.id = sqlc.arg(id) AND wo.company_id = sqlc.arg(company_id);
 
 -- name: ListWorkOrderSpareParts :many
-SELECT id, work_order_id, spare_part_id, quantity, unit_cost, total_cost, issued_at, issued_by, created_at
-FROM work_order_spare_parts
-WHERE work_order_id = $1;
+-- Scoped through the work order's company.
+SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity, u.unit_cost, u.total_cost, u.issued_at, u.issued_by, u.created_at
+FROM work_order_spare_parts u
+JOIN work_orders wo ON wo.id = u.work_order_id
+WHERE u.work_order_id = sqlc.arg(work_order_id) AND wo.company_id = sqlc.arg(company_id)
+ORDER BY u.id;
 
 -- name: IssueWorkOrderSparePart :execrows
--- Issues a usage once; a second call matches no row.
-UPDATE work_order_spare_parts
-SET issued_at = NOW(), issued_by = $2
-WHERE id = $1 AND issued_at IS NULL;
+-- Issues a usage of a work order of the company once; a second call matches
+-- no row.
+UPDATE work_order_spare_parts u
+SET issued_at = NOW(), issued_by = sqlc.arg(issued_by)
+FROM work_orders wo
+WHERE u.id = sqlc.arg(id) AND u.issued_at IS NULL
+  AND wo.id = u.work_order_id AND wo.company_id = sqlc.arg(company_id);
 
 -- =============================================================================
 -- METER READINGS
@@ -306,16 +298,20 @@ VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING id;
 
 -- name: GetMeterReading :one
-SELECT id, asset_id, reading_type, value, reading_date, entered_by, notes, created_at
-FROM meter_readings
-WHERE id = $1;
+-- Scoped through the asset's company.
+SELECT m.id, m.asset_id, m.reading_type, m.value, m.reading_date, m.entered_by, m.notes, m.created_at
+FROM meter_readings m
+JOIN assets a ON a.id = m.asset_id
+WHERE m.id = sqlc.arg(id) AND a.company_id = sqlc.arg(company_id);
 
 -- name: ListMeterReadings :many
-SELECT id, asset_id, reading_type, value, reading_date, entered_by, notes, created_at
-FROM meter_readings
-WHERE asset_id = sqlc.arg(asset_id)
-  AND (sqlc.narg(reading_type)::text IS NULL OR reading_type = sqlc.narg(reading_type))
-ORDER BY reading_date DESC, id DESC
+-- Scoped through the asset's company.
+SELECT m.id, m.asset_id, m.reading_type, m.value, m.reading_date, m.entered_by, m.notes, m.created_at
+FROM meter_readings m
+JOIN assets a ON a.id = m.asset_id
+WHERE m.asset_id = sqlc.arg(asset_id) AND a.company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(reading_type)::text IS NULL OR m.reading_type = sqlc.narg(reading_type))
+ORDER BY m.reading_date DESC, m.id DESC
 LIMIT sqlc.arg(row_limit);
 
 
@@ -330,13 +326,13 @@ INSERT INTO cmms_iot_sensors (
 SELECT id, company_id, asset_id, sensor_code, sensor_type, status,
        last_reading_at, last_reading_value, created_at
 FROM cmms_iot_sensors
-WHERE id = $1;
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
 -- name: UpdateIoTSensorReading :exec
 UPDATE cmms_iot_sensors
-SET last_reading_at = $2, last_reading_value = $3
-WHERE id = $1
-  AND (last_reading_at IS NULL OR last_reading_at <= $2);
+SET last_reading_at = sqlc.arg(last_reading_at), last_reading_value = sqlc.arg(last_reading_value)
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id)
+  AND (last_reading_at IS NULL OR last_reading_at <= sqlc.arg(last_reading_at));
 
 -- name: InsertIoTReading :one
 INSERT INTO cmms_iot_readings (
@@ -346,11 +342,12 @@ INSERT INTO cmms_iot_readings (
 ) RETURNING id;
 
 -- name: InsertIoTReadingAt :one
-INSERT INTO cmms_iot_readings (
-    sensor_id, value, timestamp
-) VALUES (
-    $1, $2, $3
-) RETURNING id;
+-- Inserts only for a sensor of the company; no row otherwise.
+INSERT INTO cmms_iot_readings (sensor_id, value, timestamp)
+SELECT s.id, sqlc.arg(value), sqlc.arg(reading_at)
+FROM cmms_iot_sensors s
+WHERE s.id = sqlc.arg(sensor_id) AND s.company_id = sqlc.arg(company_id)
+RETURNING id;
 
 -- name: CreatePredictiveModel :one
 INSERT INTO cmms_predictive_models (
@@ -369,7 +366,7 @@ INSERT INTO cmms_predictive_alerts (
 -- name: ResolvePredictiveAlert :exec
 UPDATE cmms_predictive_alerts
 SET resolved_at = NOW()
-WHERE id = $1;
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
 -- name: ListPredictiveAnomalies :many
 SELECT s.company_id, s.asset_id, s.id AS sensor_id, m.id AS model_id,

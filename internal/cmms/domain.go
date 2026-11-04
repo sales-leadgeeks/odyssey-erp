@@ -314,6 +314,9 @@ var (
 	ErrLocationNotFound  = errors.New("cmms: location not found")
 	ErrInvalidStatus     = errors.New("cmms: invalid status transition")
 
+	ErrPMScheduleNotFound = errors.New("cmms: pm schedule not found")
+	ErrIoTSensorNotFound  = errors.New("cmms: IoT sensor not found")
+
 	ErrSparePartNotFound      = errors.New("cmms: spare part not found")
 	ErrSparePartUsageNotFound = errors.New("cmms: work order spare part not found")
 	ErrSparePartAlreadyIssued = errors.New("cmms: spare part already issued")
