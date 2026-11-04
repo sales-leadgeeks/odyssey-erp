@@ -247,3 +247,27 @@ func TestCreatePMScheduleRequestValidateMeterType(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkOrderOpen(t *testing.T) {
+	tests := []struct {
+		status Status
+		open   bool
+	}{
+		{WorkOrderStatusDraft, true},
+		{WorkOrderStatusRequested, true},
+		{WorkOrderStatusPlanned, true},
+		{WorkOrderStatusScheduled, true},
+		{WorkOrderStatusInProgress, true},
+		{WorkOrderStatusOnHold, true},
+		{WorkOrderStatusCompleted, false},
+		{WorkOrderStatusCancelled, false},
+		{WorkOrderStatusClosed, false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.status), func(t *testing.T) {
+			if got := workOrderOpen(tt.status); got != tt.open {
+				t.Fatalf("workOrderOpen(%s) = %v, want %v", tt.status, got, tt.open)
+			}
+		})
+	}
+}

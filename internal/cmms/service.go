@@ -752,9 +752,15 @@ func (s *Service) IssueSparePart(ctx context.Context, id, companyID, actorID int
 	return s.repo.GetWorkOrderSparePart(ctx, id, companyID)
 }
 
-// workOrderOpen reports whether spare parts may still be added or issued.
+// workOrderOpen reports whether spare parts may still be added or issued:
+// once a work order is completed its parts are final, so COMPLETED, CLOSED
+// and CANCELLED all refuse them.
 func workOrderOpen(status Status) bool {
-	return status != WorkOrderStatusClosed && status != WorkOrderStatusCancelled
+	switch status {
+	case WorkOrderStatusCompleted, WorkOrderStatusClosed, WorkOrderStatusCancelled:
+		return false
+	}
+	return true
 }
 
 // CreateTaskRequest defines the payload for creating a task.

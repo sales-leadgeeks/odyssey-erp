@@ -369,7 +369,7 @@ func cmmsErrorMessage(err error) string {
 	case errors.Is(err, cmms.ErrSparePartUsageNotFound):
 		return "Work-order spare part not found."
 	case errors.Is(err, cmms.ErrWorkOrderNotOpen):
-		return "The work order is closed or cancelled."
+		return "The work order is completed, closed or cancelled."
 	}
 	return shared.UserSafeMessage(err)
 }

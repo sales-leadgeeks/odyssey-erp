@@ -325,7 +325,7 @@ var (
 	ErrSparePartNotFound      = errors.New("cmms: spare part not found")
 	ErrSparePartUsageNotFound = errors.New("cmms: work order spare part not found")
 	ErrSparePartAlreadyIssued = errors.New("cmms: spare part already issued")
-	ErrWorkOrderNotOpen       = errors.New("cmms: work order is closed or cancelled")
+	ErrWorkOrderNotOpen       = errors.New("cmms: work order is completed, closed or cancelled")
 )
 
 // NormaliseStatus uppercases and trims the provided status string.
