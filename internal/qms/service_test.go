@@ -364,3 +364,47 @@ func TestSourceTypeValidation(t *testing.T) {
 		})
 	}
 }
+
+// TestNCRSeverityDefaultAndValidation: mrp.ncr.requested sends no severity or
+// category, so CreateNCR defaults an empty severity to MAJOR and an empty
+// category to MATERIAL (the ncrs column defaults) after uppercase and trim;
+// Validate refuses any non-empty severity outside MINOR/MAJOR/CRITICAL so the
+// 000143 chk_ncrs_severity CHECK is never what rejects it.
+func TestNCRSeverityDefaultAndValidation(t *testing.T) {
+	for _, tt := range []struct {
+		severity, category         string
+		wantSeverity, wantCategory string
+	}{
+		{"", "", "MAJOR", "MATERIAL"},
+		{"  ", " ", "MAJOR", "MATERIAL"},
+		{" minor ", "process", "MINOR", "PROCESS"},
+		{"Critical", "PRODUCT", "CRITICAL", "PRODUCT"},
+	} {
+		got := normaliseNCRRequest(CreateNCRRequest{Severity: tt.severity, Category: tt.category, SourceType: " inspection "})
+		if got.Severity != tt.wantSeverity || got.Category != tt.wantCategory || got.SourceType != "INSPECTION" {
+			t.Fatalf("normaliseNCRRequest(%q,%q) = %q,%q,%q", tt.severity, tt.category, got.Severity, got.Category, got.SourceType)
+		}
+	}
+
+	ncr := CreateNCRRequest{CompanyID: 1, Title: "t", SourceType: "INSPECTION", DetectedBy: 1, ActorID: 1}
+	for _, tt := range []struct {
+		severity string
+		ok       bool
+	}{
+		{"", true}, {"MINOR", true}, {"MAJOR", true}, {"CRITICAL", true}, {" major ", true},
+		{"LOW", false}, {"HIGH", false}, {"BOGUS", false},
+	} {
+		t.Run("severity "+tt.severity, func(t *testing.T) {
+			req := ncr
+			req.Severity = tt.severity
+			err := req.Validate()
+			if tt.ok {
+				if err != nil {
+					t.Fatalf("unexpected error %v", err)
+				}
+				return
+			}
+			requireValidationError(t, err)
+		})
+	}
+}

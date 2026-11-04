@@ -106,7 +106,7 @@ func (s *Service) WithNow(now func() time.Time) {
 
 // CreateNCR creates a new non-conformance report.
 func (s *Service) CreateNCR(ctx context.Context, req CreateNCRRequest) (NonConformanceReport, error) {
-	req.SourceType = NormaliseSourceType(req.SourceType)
+	req = normaliseNCRRequest(req)
 	if err := req.Validate(); err != nil {
 		return NonConformanceReport{}, err
 	}
@@ -117,6 +117,22 @@ func (s *Service) CreateNCR(ctx context.Context, req CreateNCRRequest) (NonConfo
 	}
 	s.record(ctx, req.ActorID, AuditEntityNCR, "create", ncr.ID, map[string]any{"number": ncr.Number, "company_id": req.CompanyID})
 	return ncr, nil
+}
+
+// normaliseNCRRequest uppercases and trims the source type, severity and
+// category, then fills an empty severity or category with the column
+// defaults (DefaultNCRSeverity, DefaultNCRCategory).
+func normaliseNCRRequest(req CreateNCRRequest) CreateNCRRequest {
+	req.SourceType = NormaliseSourceType(req.SourceType)
+	req.Severity = NormaliseSourceType(req.Severity)
+	if req.Severity == "" {
+		req.Severity = DefaultNCRSeverity
+	}
+	req.Category = NormaliseSourceType(req.Category)
+	if req.Category == "" {
+		req.Category = DefaultNCRCategory
+	}
+	return req
 }
 
 // GetNCR loads an NCR of companyID; ErrNCRNotFound for a missing id or an

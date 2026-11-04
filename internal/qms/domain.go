@@ -260,6 +260,9 @@ func (r CreateNCRRequest) Validate() error {
 	if !slices.Contains(NCRSourceTypes, NormaliseSourceType(r.SourceType)) {
 		return invalidf("unknown NCR source type %q", r.SourceType)
 	}
+	if sev := NormaliseSourceType(r.Severity); sev != "" && !slices.Contains(NCRSeverities, sev) {
+		return invalidf("unknown NCR severity %q", r.Severity)
+	}
 	return nil
 }
 
@@ -415,6 +418,17 @@ var DispositionTypes = []string{"REWORK", "REPAIR", "USE_AS_IS", "SCRAP", "RETUR
 // NCRSourceTypes are the accepted ncrs.source_type values (000143 CHECK).
 // mrp.ncr.requested sends INSPECTION.
 var NCRSourceTypes = []string{"INTERNAL", "SUPPLIER", "CUSTOMER", "AUDIT", "PRODUCTION", "INSPECTION"}
+
+// NCRSeverities are the accepted ncrs.severity values (000143 CHECK).
+var NCRSeverities = []string{"MINOR", "MAJOR", "CRITICAL"}
+
+// DefaultNCRSeverity and DefaultNCRCategory are the ncrs column defaults
+// (000083); CreateNCR applies them when a request (mrp.ncr.requested) leaves
+// the field empty, since the insert writes ” rather than the column default.
+const (
+	DefaultNCRSeverity = "MAJOR"
+	DefaultNCRCategory = "MATERIAL"
+)
 
 // CAPASourceTypes are the accepted capas.source_type values (000143 CHECK).
 // mrp.capa.requested sends NCR.

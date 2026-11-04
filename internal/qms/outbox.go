@@ -9,11 +9,16 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
 )
 
+// OutboxRegistrar is the part of *outbox.Dispatcher the QMS handlers need.
+type OutboxRegistrar interface {
+	Register(eventType string, handler outbox.Handler)
+}
+
 // RegisterOutboxHandlers connects QMS logic to shared outbox events from other modules (like MRP).
 // Every handler audits under the actor the payload carries; a hold request or
 // release whose payload has no actor falls back to systemUserID (the worker
 // system user).
-func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, service *Service, systemUserID int64, logger *slog.Logger) {
+func RegisterOutboxHandlers(dispatcher OutboxRegistrar, service *Service, systemUserID int64, logger *slog.Logger) {
 	dispatcher.Register("mrp.quality_hold.requested", func(ctx context.Context, event outbox.Event) error {
 		var req CreateQualityHoldRequest
 		if err := json.Unmarshal(event.Payload, &req); err != nil {
