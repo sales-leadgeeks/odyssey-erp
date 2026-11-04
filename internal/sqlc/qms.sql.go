@@ -11,54 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const countAuditsWithPrefix = `-- name: CountAuditsWithPrefix :one
-SELECT COUNT(*) FROM audits WHERE company_id = $1 AND number LIKE $2 || '%'
-`
-
-type CountAuditsWithPrefixParams struct {
-	CompanyID int64       `json:"company_id"`
-	Column2   pgtype.Text `json:"column_2"`
-}
-
-func (q *Queries) CountAuditsWithPrefix(ctx context.Context, arg CountAuditsWithPrefixParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countAuditsWithPrefix, arg.CompanyID, arg.Column2)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countCAPAsWithPrefix = `-- name: CountCAPAsWithPrefix :one
-SELECT COUNT(*) FROM capas WHERE company_id = $1 AND number LIKE $2 || '%'
-`
-
-type CountCAPAsWithPrefixParams struct {
-	CompanyID int64       `json:"company_id"`
-	Column2   pgtype.Text `json:"column_2"`
-}
-
-func (q *Queries) CountCAPAsWithPrefix(ctx context.Context, arg CountCAPAsWithPrefixParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countCAPAsWithPrefix, arg.CompanyID, arg.Column2)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countNCRsWithPrefix = `-- name: CountNCRsWithPrefix :one
-SELECT COUNT(*) FROM ncrs WHERE company_id = $1 AND number LIKE $2 || '%'
-`
-
-type CountNCRsWithPrefixParams struct {
-	CompanyID int64       `json:"company_id"`
-	Column2   pgtype.Text `json:"column_2"`
-}
-
-func (q *Queries) CountNCRsWithPrefix(ctx context.Context, arg CountNCRsWithPrefixParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countNCRsWithPrefix, arg.CompanyID, arg.Column2)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createATEIntegration = `-- name: CreateATEIntegration :one
 INSERT INTO qms_ate_integrations (
     company_id, equipment_name, ip_address, protocol, status, last_ping_at
@@ -1091,7 +1043,6 @@ func (q *Queries) InsertCAPA(ctx context.Context, arg InsertCAPAParams) (int64, 
 }
 
 const insertCustomerComplaint = `-- name: InsertCustomerComplaint :one
-
 INSERT INTO customer_complaints (company_id, complaint_number, customer_id, title, description,
                                  status, severity, assigned_to, received_at, created_by, updated_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
@@ -1111,9 +1062,6 @@ type InsertCustomerComplaintParams struct {
 	CreatedBy       int64              `json:"created_by"`
 }
 
-// =============================================================================
-// CUSTOMER COMPLAINTS
-// =============================================================================
 func (q *Queries) InsertCustomerComplaint(ctx context.Context, arg InsertCustomerComplaintParams) (int64, error) {
 	row := q.db.QueryRow(ctx, insertCustomerComplaint,
 		arg.CompanyID,
@@ -2292,6 +2240,118 @@ func (q *Queries) ListSupplierQuality(ctx context.Context, arg ListSupplierQuali
 		return nil, err
 	}
 	return items, nil
+}
+
+const maxAuditNumberSuffix = `-- name: MaxAuditNumberSuffix :one
+SELECT COALESCE(MAX(SUBSTRING(number FROM '[0-9]+$')::bigint), 0)::bigint
+FROM audits
+WHERE company_id = $1 AND number ~ ('^' || $2::text || '[0-9]{1,18}$')
+`
+
+type MaxAuditNumberSuffixParams struct {
+	CompanyID int64  `json:"company_id"`
+	Prefix    string `json:"prefix"`
+}
+
+func (q *Queries) MaxAuditNumberSuffix(ctx context.Context, arg MaxAuditNumberSuffixParams) (int64, error) {
+	row := q.db.QueryRow(ctx, maxAuditNumberSuffix, arg.CompanyID, arg.Prefix)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const maxCAPANumberSuffix = `-- name: MaxCAPANumberSuffix :one
+SELECT COALESCE(MAX(SUBSTRING(number FROM '[0-9]+$')::bigint), 0)::bigint
+FROM capas
+WHERE company_id = $1 AND number ~ ('^' || $2::text || '[0-9]{1,18}$')
+`
+
+type MaxCAPANumberSuffixParams struct {
+	CompanyID int64  `json:"company_id"`
+	Prefix    string `json:"prefix"`
+}
+
+func (q *Queries) MaxCAPANumberSuffix(ctx context.Context, arg MaxCAPANumberSuffixParams) (int64, error) {
+	row := q.db.QueryRow(ctx, maxCAPANumberSuffix, arg.CompanyID, arg.Prefix)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const maxComplaintNumberSuffix = `-- name: MaxComplaintNumberSuffix :one
+
+SELECT COALESCE(MAX(SUBSTRING(complaint_number FROM '[0-9]+$')::bigint), 0)::bigint
+FROM customer_complaints
+WHERE company_id = $1 AND complaint_number ~ ('^' || $2::text || '[0-9]{5,18}$')
+`
+
+type MaxComplaintNumberSuffixParams struct {
+	CompanyID int64  `json:"company_id"`
+	Prefix    string `json:"prefix"`
+}
+
+// =============================================================================
+// CUSTOMER COMPLAINTS
+// =============================================================================
+// MaxComplaintNumberSuffix only counts five-digit (or longer) suffixes:
+// legacy CMPL-YYYY-NNNN numbers (a UnixNano remainder, at most four digits)
+// never collide with the CMPL-YYYY-NNNNN series.
+func (q *Queries) MaxComplaintNumberSuffix(ctx context.Context, arg MaxComplaintNumberSuffixParams) (int64, error) {
+	row := q.db.QueryRow(ctx, maxComplaintNumberSuffix, arg.CompanyID, arg.Prefix)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const maxNCRNumberSuffix = `-- name: MaxNCRNumberSuffix :one
+SELECT COALESCE(MAX(SUBSTRING(number FROM '[0-9]+$')::bigint), 0)::bigint
+FROM ncrs
+WHERE company_id = $1 AND number ~ ('^' || $2::text || '[0-9]{1,18}$')
+`
+
+type MaxNCRNumberSuffixParams struct {
+	CompanyID int64  `json:"company_id"`
+	Prefix    string `json:"prefix"`
+}
+
+// MaxNCRNumberSuffix seeds the NCR series of a year in document_sequences:
+// the highest numeric suffix of the company's numbers with that prefix
+// (legacy COUNT(*)+1 numbering may have left gaps).
+func (q *Queries) MaxNCRNumberSuffix(ctx context.Context, arg MaxNCRNumberSuffixParams) (int64, error) {
+	row := q.db.QueryRow(ctx, maxNCRNumberSuffix, arg.CompanyID, arg.Prefix)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const nextQMSDocumentSequence = `-- name: NextQMSDocumentSequence :one
+INSERT INTO document_sequences (company_id, doc_type, period, seq)
+VALUES ($1, $2::text, $3::text, $4::bigint)
+ON CONFLICT (company_id, doc_type, period)
+DO UPDATE SET seq = document_sequences.seq + 1
+RETURNING seq
+`
+
+type NextQMSDocumentSequenceParams struct {
+	CompanyID int64  `json:"company_id"`
+	DocType   string `json:"doc_type"`
+	Period    string `json:"period"`
+	Start     int64  `json:"start"`
+}
+
+// NextQMSDocumentSequence takes the next number of a QMS series (doc_type
+// NCR, CAPA, AUD or CMPL; period is the year): the first call of a period
+// stores start, later calls increment under the row lock.
+func (q *Queries) NextQMSDocumentSequence(ctx context.Context, arg NextQMSDocumentSequenceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, nextQMSDocumentSequence,
+		arg.CompanyID,
+		arg.DocType,
+		arg.Period,
+		arg.Start,
+	)
+	var seq int64
+	err := row.Scan(&seq)
+	return seq, err
 }
 
 const qMSUpdateCAPAStatus = `-- name: QMSUpdateCAPAStatus :execrows

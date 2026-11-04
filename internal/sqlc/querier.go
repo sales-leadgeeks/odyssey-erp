@@ -56,9 +56,6 @@ type Querier interface {
 	ConsumeDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (ConsumeDocumentSignatureChallengeRow, error)
 	ContributionByBranch(ctx context.Context, arg ContributionByBranchParams) ([]ContributionByBranchRow, error)
 	CountARInvoicesByDelivery(ctx context.Context, deliveryOrderID pgtype.Int8) (int64, error)
-	CountAuditsWithPrefix(ctx context.Context, arg CountAuditsWithPrefixParams) (int64, error)
-	CountCAPAsWithPrefix(ctx context.Context, arg CountCAPAsWithPrefixParams) (int64, error)
-	CountNCRsWithPrefix(ctx context.Context, arg CountNCRsWithPrefixParams) (int64, error)
 	CountOpenDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error)
 	CountPendingChecklistItems(ctx context.Context, periodCloseRunID int64) (int64, error)
 	CountRuns(ctx context.Context) (int64, error)
@@ -542,9 +539,6 @@ type Querier interface {
 	// CONTRACT PRICE LINES
 	// =============================================================================
 	InsertContractPriceLine(ctx context.Context, arg InsertContractPriceLineParams) error
-	// =============================================================================
-	// CUSTOMER COMPLAINTS
-	// =============================================================================
 	InsertCustomerComplaint(ctx context.Context, arg InsertCustomerComplaintParams) (int64, error)
 	// =============================================================================
 	// DOCUMENTS
@@ -877,6 +871,19 @@ type Querier interface {
 	MarkOutboxEventPublished(ctx context.Context, id int64) error
 	MarkReady(ctx context.Context, arg MarkReadyParams) error
 	MarkRunPosted(ctx context.Context, arg MarkRunPostedParams) error
+	MaxAuditNumberSuffix(ctx context.Context, arg MaxAuditNumberSuffixParams) (int64, error)
+	MaxCAPANumberSuffix(ctx context.Context, arg MaxCAPANumberSuffixParams) (int64, error)
+	// =============================================================================
+	// CUSTOMER COMPLAINTS
+	// =============================================================================
+	// MaxComplaintNumberSuffix only counts five-digit (or longer) suffixes:
+	// legacy CMPL-YYYY-NNNN numbers (a UnixNano remainder, at most four digits)
+	// never collide with the CMPL-YYYY-NNNNN series.
+	MaxComplaintNumberSuffix(ctx context.Context, arg MaxComplaintNumberSuffixParams) (int64, error)
+	// MaxNCRNumberSuffix seeds the NCR series of a year in document_sequences:
+	// the highest numeric suffix of the company's numbers with that prefix
+	// (legacy COUNT(*)+1 numbering may have left gaps).
+	MaxNCRNumberSuffix(ctx context.Context, arg MaxNCRNumberSuffixParams) (int64, error)
 	// =============================================================================
 	// COMPANIES (id, code, name, address, tax_id, created_at, updated_at)
 	// =============================================================================
@@ -885,6 +892,10 @@ type Querier interface {
 	Members(ctx context.Context, groupID int64) ([]MembersRow, error)
 	MonthlyCashflow(ctx context.Context, arg MonthlyCashflowParams) ([]MonthlyCashflowRow, error)
 	MonthlyPL(ctx context.Context, arg MonthlyPLParams) ([]MonthlyPLRow, error)
+	// NextQMSDocumentSequence takes the next number of a QMS series (doc_type
+	// NCR, CAPA, AUD or CMPL; period is the year): the first call of a period
+	// stores start, later calls increment under the row lock.
+	NextQMSDocumentSequence(ctx context.Context, arg NextQMSDocumentSequenceParams) (int64, error)
 	// Quantity reserved on each line of the sales order by open delivery orders
 	// (DRAFT reserves too), excluding delivery order $2. Run after
 	// LockSalesOrderLines in the same READ COMMITTED transaction: lock first,

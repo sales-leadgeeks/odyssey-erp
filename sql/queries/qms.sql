@@ -59,8 +59,13 @@ SET status = sqlc.arg(to_status)::text,
     updated_at = NOW()
 WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id) AND status = sqlc.arg(from_status)::text;
 
--- name: CountNCRsWithPrefix :one
-SELECT COUNT(*) FROM ncrs WHERE company_id = $1 AND number LIKE $2 || '%';
+-- MaxNCRNumberSuffix seeds the NCR series of a year in document_sequences:
+-- the highest numeric suffix of the company's numbers with that prefix
+-- (legacy COUNT(*)+1 numbering may have left gaps).
+-- name: MaxNCRNumberSuffix :one
+SELECT COALESCE(MAX(SUBSTRING(number FROM '[0-9]+$')::bigint), 0)::bigint
+FROM ncrs
+WHERE company_id = sqlc.arg(company_id) AND number ~ ('^' || sqlc.arg(prefix)::text || '[0-9]{1,18}$');
 
 -- =============================================================================
 -- NCR DISPOSITIONS
@@ -143,8 +148,10 @@ SET status = 'EFFECTIVE',
     updated_at = NOW()
 WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id) AND status = 'VERIFYING';
 
--- name: CountCAPAsWithPrefix :one
-SELECT COUNT(*) FROM capas WHERE company_id = $1 AND number LIKE $2 || '%';
+-- name: MaxCAPANumberSuffix :one
+SELECT COALESCE(MAX(SUBSTRING(number FROM '[0-9]+$')::bigint), 0)::bigint
+FROM capas
+WHERE company_id = sqlc.arg(company_id) AND number ~ ('^' || sqlc.arg(prefix)::text || '[0-9]{1,18}$');
 
 -- =============================================================================
 -- AUDITS
@@ -183,8 +190,20 @@ SET title = $2, description = $3, scope = $4, lead_auditor_id = $5,
     audit_team_ids = $6, auditee_id = $7, planned_start = $8, planned_end = $9, updated_at = NOW()
 WHERE id = $1 AND company_id = $10;
 
--- name: CountAuditsWithPrefix :one
-SELECT COUNT(*) FROM audits WHERE company_id = $1 AND number LIKE $2 || '%';
+-- name: MaxAuditNumberSuffix :one
+SELECT COALESCE(MAX(SUBSTRING(number FROM '[0-9]+$')::bigint), 0)::bigint
+FROM audits
+WHERE company_id = sqlc.arg(company_id) AND number ~ ('^' || sqlc.arg(prefix)::text || '[0-9]{1,18}$');
+
+-- NextQMSDocumentSequence takes the next number of a QMS series (doc_type
+-- NCR, CAPA, AUD or CMPL; period is the year): the first call of a period
+-- stores start, later calls increment under the row lock.
+-- name: NextQMSDocumentSequence :one
+INSERT INTO document_sequences (company_id, doc_type, period, seq)
+VALUES (sqlc.arg(company_id), sqlc.arg(doc_type)::text, sqlc.arg(period)::text, sqlc.arg(start)::bigint)
+ON CONFLICT (company_id, doc_type, period)
+DO UPDATE SET seq = document_sequences.seq + 1
+RETURNING seq;
 
 -- =============================================================================
 -- AUDIT FINDINGS
@@ -389,6 +408,14 @@ ORDER BY created_at ASC, id ASC;
 -- =============================================================================
 -- CUSTOMER COMPLAINTS
 -- =============================================================================
+
+-- MaxComplaintNumberSuffix only counts five-digit (or longer) suffixes:
+-- legacy CMPL-YYYY-NNNN numbers (a UnixNano remainder, at most four digits)
+-- never collide with the CMPL-YYYY-NNNNN series.
+-- name: MaxComplaintNumberSuffix :one
+SELECT COALESCE(MAX(SUBSTRING(complaint_number FROM '[0-9]+$')::bigint), 0)::bigint
+FROM customer_complaints
+WHERE company_id = sqlc.arg(company_id) AND complaint_number ~ ('^' || sqlc.arg(prefix)::text || '[0-9]{5,18}$');
 
 -- name: InsertCustomerComplaint :one
 INSERT INTO customer_complaints (company_id, complaint_number, customer_id, title, description,

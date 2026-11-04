@@ -22,6 +22,7 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrNCRAlreadyDispositioned, "This NCR already has a disposition.")
 	shared.RegisterUserSafeMessage(ErrInvalidDispositionType, "Choose a valid disposition type.")
 	shared.RegisterUserSafeMessage(ErrVerificationResultRequired, "Enter the verification result.")
+	shared.RegisterUserSafeMessage(ErrNumberCollision, "The next document number is already in use. Try again.")
 }
 
 // NCRGuard is a per-target check UpdateNCRStatus runs on the loaded NCR
@@ -54,26 +55,11 @@ func (s *Service) CreateNCR(ctx context.Context, req CreateNCRRequest) (NonConfo
 		return NonConformanceReport{}, err
 	}
 
-	number, err := s.generateNCRNumber(ctx, req.CompanyID)
-	if err != nil {
-		return NonConformanceReport{}, err
-	}
-
-	ncr, err := s.repo.InsertNCR(ctx, req, number)
+	ncr, err := s.repo.InsertNCR(ctx, req, s.now().Year())
 	if err != nil {
 		return NonConformanceReport{}, err
 	}
 	return ncr, nil
-}
-
-func (s *Service) generateNCRNumber(ctx context.Context, companyID int64) (string, error) {
-	year := time.Now().Year()
-	prefix := fmt.Sprintf("NCR-%d-", year)
-	count, err := s.repo.CountNCRsWithPrefix(ctx, companyID, prefix)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%s%05d", prefix, count+1), nil
 }
 
 // GetNCR loads an NCR of companyID; ErrNCRNotFound for a missing id or an
@@ -172,26 +158,11 @@ func (s *Service) CreateCAPA(ctx context.Context, req CreateCAPARequest) (Correc
 		return CorrectiveAction{}, err
 	}
 
-	number, err := s.generateCAPANumber(ctx, req.CompanyID)
-	if err != nil {
-		return CorrectiveAction{}, err
-	}
-
-	capa, err := s.repo.InsertCAPA(ctx, req, number)
+	capa, err := s.repo.InsertCAPA(ctx, req, s.now().Year())
 	if err != nil {
 		return CorrectiveAction{}, err
 	}
 	return capa, nil
-}
-
-func (s *Service) generateCAPANumber(ctx context.Context, companyID int64) (string, error) {
-	year := time.Now().Year()
-	prefix := fmt.Sprintf("CAPA-%d-", year)
-	count, err := s.repo.CountCAPAsWithPrefix(ctx, companyID, prefix)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%s%05d", prefix, count+1), nil
 }
 
 // GetCAPA loads a CAPA of companyID; ErrCAPANotFound otherwise.
@@ -270,26 +241,11 @@ func (s *Service) CreateAudit(ctx context.Context, req CreateAuditRequest) (Audi
 		return Audit{}, err
 	}
 
-	number, err := s.generateAuditNumber(ctx, req.CompanyID)
-	if err != nil {
-		return Audit{}, err
-	}
-
-	audit, err := s.repo.InsertAudit(ctx, req, number)
+	audit, err := s.repo.InsertAudit(ctx, req, s.now().Year())
 	if err != nil {
 		return Audit{}, err
 	}
 	return audit, nil
-}
-
-func (s *Service) generateAuditNumber(ctx context.Context, companyID int64) (string, error) {
-	year := time.Now().Year()
-	prefix := fmt.Sprintf("AUD-%d-", year)
-	count, err := s.repo.CountAuditsWithPrefix(ctx, companyID, prefix)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%s%05d", prefix, count+1), nil
 }
 
 // GetAudit loads an audit of companyID; ErrAuditNotFound otherwise.
@@ -713,9 +669,7 @@ func (s *Service) CreateComplaint(ctx context.Context, req CreateComplaintReques
 		return CustomerComplaint{}, err
 	}
 
-	number := fmt.Sprintf("CMPL-%d-%d", time.Now().Year(), time.Now().UnixNano()%10000)
-
-	return s.repo.InsertComplaint(ctx, req, number)
+	return s.repo.InsertComplaint(ctx, req, s.now().Year())
 }
 
 // GetComplaint retrieves a complaint of companyID; ErrComplaintNotFound

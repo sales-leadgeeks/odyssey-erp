@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -48,30 +50,95 @@ func (r *Repository) WithTx(ctx context.Context, fn func(txRepo *Repository) err
 	return tx.Commit(ctx)
 }
 
+// QMS document series in document_sequences; the doc type is also the
+// number prefix (<doc type>-<year>-<NNNNN>).
+const (
+	docTypeNCR       = "NCR"
+	docTypeCAPA      = "CAPA"
+	docTypeAudit     = "AUD"
+	docTypeComplaint = "CMPL"
+)
+
+// insertWithNumber numbers a new row of the docType series for year from
+// document_sequences and inserts it. The first number of a period starts
+// after the highest existing suffix (maxSuffix), so legacy rows with gaps
+// are not reused. When insert hits a unique violation (a legacy number the
+// sequence does not know about) it takes the next sequence value and tries
+// once more; a second collision is ErrNumberCollision.
+//
+// Every statement runs on r.queries, so on a transaction-bound Repository
+// the sequence and insert share the caller's transaction. A failed insert
+// aborts a transaction, so a caller inside one must wrap each attempt in a
+// savepoint before relying on the retry; on the pool each statement commits
+// on its own and the retry is safe.
+func (r *Repository) insertWithNumber(ctx context.Context, companyID int64, docType string, year int,
+	maxSuffix func(prefix string) (int64, error), insert func(number string) (int64, error)) (int64, error) {
+	prefix := fmt.Sprintf("%s-%d-", docType, year)
+	maxSeq, err := maxSuffix(prefix)
+	if err != nil {
+		return 0, fmt.Errorf("qms: read highest %s number: %w", docType, err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		seq, err := r.queries.NextQMSDocumentSequence(ctx, sqlc.NextQMSDocumentSequenceParams{
+			CompanyID: companyID, DocType: docType, Period: strconv.Itoa(year), Start: maxSeq + 1,
+		})
+		if err != nil {
+			return 0, fmt.Errorf("qms: next %s number: %w", docType, err)
+		}
+		id, err := insert(fmt.Sprintf("%s%05d", prefix, seq))
+		if err == nil {
+			return id, nil
+		}
+		if !isUniqueViolation(err) {
+			return 0, err
+		}
+	}
+	return 0, fmt.Errorf("%w: %s series %s", ErrNumberCollision, docType, prefix)
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// insertNCRWithRetry numbers and inserts an NCR of req.CompanyID in the
+// year's NCR series (insertWithNumber) and returns its id.
+func (r *Repository) insertNCRWithRetry(ctx context.Context, req CreateNCRRequest, year int) (int64, error) {
+	return r.insertWithNumber(ctx, req.CompanyID, docTypeNCR, year,
+		func(prefix string) (int64, error) {
+			return r.queries.MaxNCRNumberSuffix(ctx, sqlc.MaxNCRNumberSuffixParams{CompanyID: req.CompanyID, Prefix: prefix})
+		},
+		func(number string) (int64, error) {
+			return r.queries.InsertNCR(ctx, sqlc.InsertNCRParams{
+				CompanyID:          req.CompanyID,
+				Number:             number,
+				Title:              req.Title,
+				Description:        pgtype.Text{String: req.Description, Valid: req.Description != ""},
+				SourceType:         req.SourceType,
+				SourceID:           pgtype.Int8{Int64: 0, Valid: false},
+				SourceReference:    pgtype.Text{String: req.SourceReference, Valid: req.SourceReference != ""},
+				Category:           req.Category,
+				Severity:           req.Severity,
+				Status:             string(NCRStatusOpen),
+				DetectedBy:         req.DetectedBy,
+				DetectedAt:         pgtype.Timestamptz{Time: time.Now(), Valid: true},
+				DetectedLocation:   pgtype.Text{String: req.DetectedLocation, Valid: req.DetectedLocation != ""},
+				ResponsiblePartyID: pgtype.Int8{Valid: false},
+				AssignedTo:         pgtype.Int8{Int64: valueOrZero(req.AssignedTo), Valid: req.AssignedTo != nil},
+				TargetClosureDate:  pgtype.Date{Valid: false},
+				CreatedBy:          req.ActorID,
+			})
+		})
+}
+
 // =============================================================================
 // NCRs
 // =============================================================================
 
-func (r *Repository) InsertNCR(ctx context.Context, req CreateNCRRequest, number string) (NonConformanceReport, error) {
-	id, err := r.queries.InsertNCR(ctx, sqlc.InsertNCRParams{
-		CompanyID:          req.CompanyID,
-		Number:             number,
-		Title:              req.Title,
-		Description:        pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		SourceType:         req.SourceType,
-		SourceID:           pgtype.Int8{Int64: 0, Valid: false},
-		SourceReference:    pgtype.Text{String: req.SourceReference, Valid: req.SourceReference != ""},
-		Category:           req.Category,
-		Severity:           req.Severity,
-		Status:             string(NCRStatusOpen),
-		DetectedBy:         req.DetectedBy,
-		DetectedAt:         pgtype.Timestamptz{Time: time.Now(), Valid: true},
-		DetectedLocation:   pgtype.Text{String: req.DetectedLocation, Valid: req.DetectedLocation != ""},
-		ResponsiblePartyID: pgtype.Int8{Valid: false},
-		AssignedTo:         pgtype.Int8{Int64: valueOrZero(req.AssignedTo), Valid: req.AssignedTo != nil},
-		TargetClosureDate:  pgtype.Date{Valid: false},
-		CreatedBy:          req.ActorID,
-	})
+// InsertNCR inserts an NCR numbered in the year's NCR series
+// (NCR-<year>-<NNNNN>).
+func (r *Repository) InsertNCR(ctx context.Context, req CreateNCRRequest, year int) (NonConformanceReport, error) {
+	id, err := r.insertNCRWithRetry(ctx, req, year)
 	if err != nil {
 		return NonConformanceReport{}, err
 	}
@@ -174,13 +241,6 @@ func (r *Repository) UpdateNCRStatus(ctx context.Context, id, companyID int64, f
 	return r.GetNCR(ctx, id, companyID)
 }
 
-func (r *Repository) CountNCRsWithPrefix(ctx context.Context, companyID int64, prefix string) (int64, error) {
-	return r.queries.CountNCRsWithPrefix(ctx, sqlc.CountNCRsWithPrefixParams{
-		CompanyID: companyID,
-		Column2:   pgtype.Text{String: prefix, Valid: prefix != ""},
-	})
-}
-
 func (r *Repository) InsertDisposition(ctx context.Context, req RecordDispositionRequest) (NCRDisposition, error) {
 	id, err := r.queries.InsertNCRDisposition(ctx, sqlc.InsertNCRDispositionParams{
 		NcrID:           req.NCRID,
@@ -211,23 +271,31 @@ func (r *Repository) InsertDisposition(ctx context.Context, req RecordDispositio
 // CAPAs
 // =============================================================================
 
-func (r *Repository) InsertCAPA(ctx context.Context, req CreateCAPARequest, number string) (CorrectiveAction, error) {
-	id, err := r.queries.InsertCAPA(ctx, sqlc.InsertCAPAParams{
-		CompanyID:       req.CompanyID,
-		Number:          number,
-		Title:           req.Title,
-		Description:     pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		SourceType:      req.SourceType,
-		SourceID:        pgtype.Int8{Valid: false},
-		SourceReference: pgtype.Text{String: req.SourceReference, Valid: req.SourceReference != ""},
-		Status:          string(CAPAStatusOpen),
-		Priority:        req.Priority,
-		OwnerID:         req.OwnerID,
-		TeamMembers:     nil,
-		RootCauseMethod: pgtype.Text{String: req.RootCauseMethod, Valid: req.RootCauseMethod != ""},
-		TargetDate:      pgtype.Date{Valid: false},
-		CreatedBy:       req.ActorID,
-	})
+// InsertCAPA inserts a CAPA numbered in the year's CAPA series
+// (CAPA-<year>-<NNNNN>).
+func (r *Repository) InsertCAPA(ctx context.Context, req CreateCAPARequest, year int) (CorrectiveAction, error) {
+	id, err := r.insertWithNumber(ctx, req.CompanyID, docTypeCAPA, year,
+		func(prefix string) (int64, error) {
+			return r.queries.MaxCAPANumberSuffix(ctx, sqlc.MaxCAPANumberSuffixParams{CompanyID: req.CompanyID, Prefix: prefix})
+		},
+		func(number string) (int64, error) {
+			return r.queries.InsertCAPA(ctx, sqlc.InsertCAPAParams{
+				CompanyID:       req.CompanyID,
+				Number:          number,
+				Title:           req.Title,
+				Description:     pgtype.Text{String: req.Description, Valid: req.Description != ""},
+				SourceType:      req.SourceType,
+				SourceID:        pgtype.Int8{Valid: false},
+				SourceReference: pgtype.Text{String: req.SourceReference, Valid: req.SourceReference != ""},
+				Status:          string(CAPAStatusOpen),
+				Priority:        req.Priority,
+				OwnerID:         req.OwnerID,
+				TeamMembers:     nil,
+				RootCauseMethod: pgtype.Text{String: req.RootCauseMethod, Valid: req.RootCauseMethod != ""},
+				TargetDate:      pgtype.Date{Valid: false},
+				CreatedBy:       req.ActorID,
+			})
+		})
 	if err != nil {
 		return CorrectiveAction{}, err
 	}
@@ -333,34 +401,35 @@ func (r *Repository) VerifyCAPA(ctx context.Context, id, companyID int64, result
 	return r.GetCAPA(ctx, id, companyID)
 }
 
-func (r *Repository) CountCAPAsWithPrefix(ctx context.Context, companyID int64, prefix string) (int64, error) {
-	return r.queries.CountCAPAsWithPrefix(ctx, sqlc.CountCAPAsWithPrefixParams{
-		CompanyID: companyID,
-		Column2:   pgtype.Text{String: prefix, Valid: prefix != ""},
-	})
-}
-
 // =============================================================================
 // Audits
 // =============================================================================
 
-func (r *Repository) InsertAudit(ctx context.Context, req CreateAuditRequest, number string) (Audit, error) {
-	id, err := r.queries.InsertAudit(ctx, sqlc.InsertAuditParams{
-		CompanyID:     req.CompanyID,
-		Number:        number,
-		Title:         req.Title,
-		Description:   pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		AuditType:     req.AuditType,
-		Status:        string(AuditStatusPlanned),
-		Standard:      pgtype.Text{String: req.Standard, Valid: req.Standard != ""},
-		Scope:         pgtype.Text{String: req.Scope, Valid: req.Scope != ""},
-		LeadAuditorID: req.LeadAuditorID,
-		AuditTeamIds:  nil,
-		AuditeeID:     pgtype.Int8{Valid: false},
-		PlannedStart:  pgtype.Date{Valid: false},
-		PlannedEnd:    pgtype.Date{Valid: false},
-		CreatedBy:     req.ActorID,
-	})
+// InsertAudit inserts an audit numbered in the year's audit series
+// (AUD-<year>-<NNNNN>).
+func (r *Repository) InsertAudit(ctx context.Context, req CreateAuditRequest, year int) (Audit, error) {
+	id, err := r.insertWithNumber(ctx, req.CompanyID, docTypeAudit, year,
+		func(prefix string) (int64, error) {
+			return r.queries.MaxAuditNumberSuffix(ctx, sqlc.MaxAuditNumberSuffixParams{CompanyID: req.CompanyID, Prefix: prefix})
+		},
+		func(number string) (int64, error) {
+			return r.queries.InsertAudit(ctx, sqlc.InsertAuditParams{
+				CompanyID:     req.CompanyID,
+				Number:        number,
+				Title:         req.Title,
+				Description:   pgtype.Text{String: req.Description, Valid: req.Description != ""},
+				AuditType:     req.AuditType,
+				Status:        string(AuditStatusPlanned),
+				Standard:      pgtype.Text{String: req.Standard, Valid: req.Standard != ""},
+				Scope:         pgtype.Text{String: req.Scope, Valid: req.Scope != ""},
+				LeadAuditorID: req.LeadAuditorID,
+				AuditTeamIds:  nil,
+				AuditeeID:     pgtype.Int8{Valid: false},
+				PlannedStart:  pgtype.Date{Valid: false},
+				PlannedEnd:    pgtype.Date{Valid: false},
+				CreatedBy:     req.ActorID,
+			})
+		})
 	if err != nil {
 		return Audit{}, err
 	}
@@ -420,13 +489,6 @@ func (r *Repository) UpdateAudit(ctx context.Context, id, companyID int64, req U
 		return Audit{}, ErrAuditNotFound
 	}
 	return r.GetAudit(ctx, id, companyID)
-}
-
-func (r *Repository) CountAuditsWithPrefix(ctx context.Context, companyID int64, prefix string) (int64, error) {
-	return r.queries.CountAuditsWithPrefix(ctx, sqlc.CountAuditsWithPrefixParams{
-		CompanyID: companyID,
-		Column2:   pgtype.Text{String: prefix, Valid: prefix != ""},
-	})
 }
 
 func (r *Repository) InsertFinding(ctx context.Context, req CreateFindingRequest) (AuditFinding, error) {
@@ -928,19 +990,27 @@ func (r *Repository) UpdateInspectionStatus(ctx context.Context, id, companyID i
 // Customer Complaints
 // =============================================================================
 
-func (r *Repository) InsertComplaint(ctx context.Context, req CreateComplaintRequest, number string) (CustomerComplaint, error) {
-	id, err := r.queries.InsertCustomerComplaint(ctx, sqlc.InsertCustomerComplaintParams{
-		CompanyID:       req.CompanyID,
-		ComplaintNumber: number,
-		CustomerID:      req.CustomerID,
-		Title:           req.Title,
-		Description:     req.Description,
-		Status:          "RECEIVED",
-		Severity:        req.Severity,
-		AssignedTo:      pgtype.Int8{Int64: valueOrZero(req.AssignedTo), Valid: req.AssignedTo != nil},
-		ReceivedAt:      pgtype.Timestamptz{Time: time.Now(), Valid: true},
-		CreatedBy:       req.ActorID,
-	})
+// InsertComplaint inserts a customer complaint numbered in the year's
+// complaint series (CMPL-<year>-<NNNNN>).
+func (r *Repository) InsertComplaint(ctx context.Context, req CreateComplaintRequest, year int) (CustomerComplaint, error) {
+	id, err := r.insertWithNumber(ctx, req.CompanyID, docTypeComplaint, year,
+		func(prefix string) (int64, error) {
+			return r.queries.MaxComplaintNumberSuffix(ctx, sqlc.MaxComplaintNumberSuffixParams{CompanyID: req.CompanyID, Prefix: prefix})
+		},
+		func(number string) (int64, error) {
+			return r.queries.InsertCustomerComplaint(ctx, sqlc.InsertCustomerComplaintParams{
+				CompanyID:       req.CompanyID,
+				ComplaintNumber: number,
+				CustomerID:      req.CustomerID,
+				Title:           req.Title,
+				Description:     req.Description,
+				Status:          "RECEIVED",
+				Severity:        req.Severity,
+				AssignedTo:      pgtype.Int8{Int64: valueOrZero(req.AssignedTo), Valid: req.AssignedTo != nil},
+				ReceivedAt:      pgtype.Timestamptz{Time: time.Now(), Valid: true},
+				CreatedBy:       req.ActorID,
+			})
+		})
 	if err != nil {
 		return CustomerComplaint{}, err
 	}

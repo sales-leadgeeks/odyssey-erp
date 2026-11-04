@@ -397,6 +397,9 @@ var (
 	// ErrVerificationResultRequired: VerifyCAPA records the verification
 	// result, so it must be given.
 	ErrVerificationResultRequired = errors.New("qms: verification result required")
+	// ErrNumberCollision reports that the next document number was taken
+	// twice in a row (rows numbered outside document_sequences).
+	ErrNumberCollision = errors.New("qms: document number already in use")
 )
 
 // DispositionTypes are the accepted ncr_dispositions.disposition_type values.
