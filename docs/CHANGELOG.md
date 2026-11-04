@@ -48,6 +48,24 @@ remain immutable. See the [release notes](releases/v0.10.0-rc.4.md).
 
 ## Unreleased
 
+- CMMS/QMS audit fixes (Batch A): `/qms` is served only by the `full` release
+  profile, and the CMMS and QMS dashboards require an active company and a module
+  view permission. Every CMMS by-id read and write is scoped by company, and
+  creates refuse another company's asset, location, parent or task template. IoT
+  and predictive writes require the manage permissions.
+- CMMS meter-based PM schedules now become due from meter readings and advance
+  their next due meter; PM generation is a compare-and-set on the schedule, so
+  concurrent runs create one work order. Predictive-alert dedupe is atomic
+  (`ON CONFLICT DO NOTHING` on a unique open-alert index).
+- CMMS refuses adding or issuing spare parts on completed work orders, rejects
+  NaN, Inf and negative hours, costs and quantities, and audits IoT sensors, IoT
+  readings, predictive models and new alerts. The log-only
+  `fixed_assets.asset.disposed` CMMS handler was removed; those events are now
+  acknowledged as unhandled.
+- Migrations `000138` (composite company foreign keys for CMMS references),
+  `000139` (backfill `next_due_meter` for meter-based schedules) and `000140`
+  (unique open predictive alert per sensor/model) are for the main/v0.11 line
+  only; the v0.10-core line stays capped at `000124`.
 - Added the cumulative `v0.11-finance` roadmap handoff: scoped finance routes,
   verified statement transport, tax/payment/PO forecast readers, exact decimal
   treasury amounts, and durable payment-result/effect idempotency. Production
