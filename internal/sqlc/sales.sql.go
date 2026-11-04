@@ -11,6 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countOpenDeliveriesForOrder = `-- name: CountOpenDeliveriesForOrder :one
+SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = $1 AND status <> 'CANCELLED'
+`
+
+func (q *Queries) CountOpenDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenDeliveriesForOrder, salesOrderID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createCustomer = `-- name: CreateCustomer :one
 INSERT INTO customers (
     code, name, company_id, email, phone, tax_id,
@@ -179,14 +190,19 @@ SELECT id, code, name, company_id, email, phone, tax_id,
        city, state, postal_code, country, is_active, notes,
        created_by, created_at, updated_at
 FROM customers
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
+
+type GetCustomerParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 // =============================================================================
 // CUSTOMERS
 // =============================================================================
-func (q *Queries) GetCustomer(ctx context.Context, id int64) (Customer, error) {
-	row := q.db.QueryRow(ctx, getCustomer, id)
+func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Customer, error) {
+	row := q.db.QueryRow(ctx, getCustomer, arg.ID, arg.CompanyID)
 	var i Customer
 	err := row.Scan(
 		&i.ID,
@@ -262,8 +278,13 @@ SELECT id, doc_number, company_id, customer_id, quote_date, valid_until,
        created_by, approved_by, approved_at, rejected_by, rejected_at,
        rejection_reason, created_at, updated_at
 FROM quotations
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
+
+type GetQuotationParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetQuotationRow struct {
 	ID              int64              `json:"id"`
@@ -291,8 +312,8 @@ type GetQuotationRow struct {
 // =============================================================================
 // QUOTATIONS
 // =============================================================================
-func (q *Queries) GetQuotation(ctx context.Context, id int64) (GetQuotationRow, error) {
-	row := q.db.QueryRow(ctx, getQuotation, id)
+func (q *Queries) GetQuotation(ctx context.Context, arg GetQuotationParams) (GetQuotationRow, error) {
+	row := q.db.QueryRow(ctx, getQuotation, arg.ID, arg.CompanyID)
 	var i GetQuotationRow
 	err := row.Scan(
 		&i.ID,
@@ -319,14 +340,37 @@ func (q *Queries) GetQuotation(ctx context.Context, id int64) (GetQuotationRow, 
 	return i, err
 }
 
+const getQuotationByCRMOpportunity = `-- name: GetQuotationByCRMOpportunity :one
+SELECT id
+FROM quotations
+WHERE crm_opportunity_id = $1 AND company_id = $2
+`
+
+type GetQuotationByCRMOpportunityParams struct {
+	CrmOpportunityID pgtype.Int8 `json:"crm_opportunity_id"`
+	CompanyID        int64       `json:"company_id"`
+}
+
+func (q *Queries) GetQuotationByCRMOpportunity(ctx context.Context, arg GetQuotationByCRMOpportunityParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getQuotationByCRMOpportunity, arg.CrmOpportunityID, arg.CompanyID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getQuotationByDocNumber = `-- name: GetQuotationByDocNumber :one
 SELECT id, doc_number, company_id, customer_id, quote_date, valid_until,
        status, currency, subtotal, tax_amount, total_amount, notes,
        created_by, approved_by, approved_at, rejected_by, rejected_at,
        rejection_reason, created_at, updated_at
 FROM quotations
-WHERE doc_number = $1
+WHERE doc_number = $1 AND company_id = $2
 `
+
+type GetQuotationByDocNumberParams struct {
+	DocNumber string `json:"doc_number"`
+	CompanyID int64  `json:"company_id"`
+}
 
 type GetQuotationByDocNumberRow struct {
 	ID              int64              `json:"id"`
@@ -351,8 +395,8 @@ type GetQuotationByDocNumberRow struct {
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) GetQuotationByDocNumber(ctx context.Context, docNumber string) (GetQuotationByDocNumberRow, error) {
-	row := q.db.QueryRow(ctx, getQuotationByDocNumber, docNumber)
+func (q *Queries) GetQuotationByDocNumber(ctx context.Context, arg GetQuotationByDocNumberParams) (GetQuotationByDocNumberRow, error) {
+	row := q.db.QueryRow(ctx, getQuotationByDocNumber, arg.DocNumber, arg.CompanyID)
 	var i GetQuotationByDocNumberRow
 	err := row.Scan(
 		&i.ID,
@@ -432,14 +476,19 @@ SELECT id, doc_number, company_id, customer_id, quotation_id, order_date,
        notes, created_by, confirmed_by, confirmed_at, cancelled_by, cancelled_at,
        cancellation_reason, created_at, updated_at
 FROM sales_orders
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
+
+type GetSalesOrderParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 // =============================================================================
 // SALES ORDERS
 // =============================================================================
-func (q *Queries) GetSalesOrder(ctx context.Context, id int64) (SalesOrder, error) {
-	row := q.db.QueryRow(ctx, getSalesOrder, id)
+func (q *Queries) GetSalesOrder(ctx context.Context, arg GetSalesOrderParams) (SalesOrder, error) {
+	row := q.db.QueryRow(ctx, getSalesOrder, arg.ID, arg.CompanyID)
 	var i SalesOrder
 	err := row.Scan(
 		&i.ID,
@@ -473,11 +522,16 @@ SELECT id, doc_number, company_id, customer_id, quotation_id, order_date,
        notes, created_by, confirmed_by, confirmed_at, cancelled_by, cancelled_at,
        cancellation_reason, created_at, updated_at
 FROM sales_orders
-WHERE doc_number = $1
+WHERE doc_number = $1 AND company_id = $2
 `
 
-func (q *Queries) GetSalesOrderByDocNumber(ctx context.Context, docNumber string) (SalesOrder, error) {
-	row := q.db.QueryRow(ctx, getSalesOrderByDocNumber, docNumber)
+type GetSalesOrderByDocNumberParams struct {
+	DocNumber string `json:"doc_number"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) GetSalesOrderByDocNumber(ctx context.Context, arg GetSalesOrderByDocNumberParams) (SalesOrder, error) {
+	row := q.db.QueryRow(ctx, getSalesOrderByDocNumber, arg.DocNumber, arg.CompanyID)
 	var i SalesOrder
 	err := row.Scan(
 		&i.ID,
@@ -676,6 +730,44 @@ func (q *Queries) InsertSalesOrderLine(ctx context.Context, arg InsertSalesOrder
 	return id, err
 }
 
+const lockSalesOrderLines = `-- name: LockSalesOrderLines :many
+SELECT id FROM sales_order_lines WHERE sales_order_id = $1 ORDER BY id FOR UPDATE
+`
+
+// The shared first lock of every writer that guards a sales order's delivered
+// quantity (sales order Cancel here, the delivery writers in S8): lines are
+// locked in id order so no two writers can take them in opposite orders.
+func (q *Queries) LockSalesOrderLines(ctx context.Context, salesOrderID int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, lockSalesOrderLines, salesOrderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sumDeliveredForOrder = `-- name: SumDeliveredForOrder :one
+SELECT COALESCE(SUM(quantity_delivered), 0)::float8 AS delivered FROM sales_order_lines WHERE sales_order_id = $1
+`
+
+func (q *Queries) SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error) {
+	row := q.db.QueryRow(ctx, sumDeliveredForOrder, salesOrderID)
+	var delivered float64
+	err := row.Scan(&delivered)
+	return delivered, err
+}
+
 const updateCustomer = `-- name: UpdateCustomer :exec
 UPDATE customers SET 
     name = COALESCE($1, name),
@@ -690,7 +782,7 @@ UPDATE customers SET
     is_active = COALESCE($10, is_active),
     notes = COALESCE($11, notes),
     updated_at = NOW()
-WHERE id = $12
+WHERE id = $12 AND company_id = $13
 `
 
 type UpdateCustomerParams struct {
@@ -706,6 +798,7 @@ type UpdateCustomerParams struct {
 	IsActive     pgtype.Bool `json:"is_active"`
 	Notes        pgtype.Text `json:"notes"`
 	ID           int64       `json:"id"`
+	CompanyID    int64       `json:"company_id"`
 }
 
 func (q *Queries) UpdateCustomer(ctx context.Context, arg UpdateCustomerParams) error {
@@ -722,43 +815,52 @@ func (q *Queries) UpdateCustomer(ctx context.Context, arg UpdateCustomerParams) 
 		arg.IsActive,
 		arg.Notes,
 		arg.ID,
+		arg.CompanyID,
 	)
 	return err
 }
 
-const updateQuotationStatus = `-- name: UpdateQuotationStatus :exec
+const updateQuotationStatus = `-- name: UpdateQuotationStatus :execrows
 UPDATE quotations SET 
     status = $1, 
-    approved_by = $3,
-    approved_at = $4,
-    rejected_by = $5,
-    rejected_at = $6,
-    rejection_reason = $7,
+    approved_by = $2,
+    approved_at = $3,
+    rejected_by = $4,
+    rejected_at = $5,
+    rejection_reason = $6,
     updated_at = NOW()
-WHERE id = $2
+WHERE id = $7 AND company_id = $8
+  AND status::text = ANY($9::text[])
 `
 
 type UpdateQuotationStatusParams struct {
 	Status          QuotationStatus    `json:"status"`
-	ID              int64              `json:"id"`
 	ApprovedBy      pgtype.Int8        `json:"approved_by"`
 	ApprovedAt      pgtype.Timestamptz `json:"approved_at"`
 	RejectedBy      pgtype.Int8        `json:"rejected_by"`
 	RejectedAt      pgtype.Timestamptz `json:"rejected_at"`
 	RejectionReason pgtype.Text        `json:"rejection_reason"`
+	ID              int64              `json:"id"`
+	CompanyID       int64              `json:"company_id"`
+	FromStatuses    []string           `json:"from_statuses"`
 }
 
-func (q *Queries) UpdateQuotationStatus(ctx context.Context, arg UpdateQuotationStatusParams) error {
-	_, err := q.db.Exec(ctx, updateQuotationStatus,
+func (q *Queries) UpdateQuotationStatus(ctx context.Context, arg UpdateQuotationStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateQuotationStatus,
 		arg.Status,
-		arg.ID,
 		arg.ApprovedBy,
 		arg.ApprovedAt,
 		arg.RejectedBy,
 		arg.RejectedAt,
 		arg.RejectionReason,
+		arg.ID,
+		arg.CompanyID,
+		arg.FromStatuses,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateSalesOrderLineDelivered = `-- name: UpdateSalesOrderLineDelivered :exec
@@ -775,37 +877,45 @@ func (q *Queries) UpdateSalesOrderLineDelivered(ctx context.Context, arg UpdateS
 	return err
 }
 
-const updateSalesOrderStatus = `-- name: UpdateSalesOrderStatus :exec
+const updateSalesOrderStatus = `-- name: UpdateSalesOrderStatus :execrows
 UPDATE sales_orders SET 
     status = $1, 
-    confirmed_by = $3,
-    confirmed_at = $4,
-    cancelled_by = $5,
-    cancelled_at = $6,
-    cancellation_reason = $7,
+    confirmed_by = $2,
+    confirmed_at = $3,
+    cancelled_by = $4,
+    cancelled_at = $5,
+    cancellation_reason = $6,
     updated_at = NOW()
-WHERE id = $2
+WHERE id = $7 AND company_id = $8
+  AND status::text = ANY($9::text[])
 `
 
 type UpdateSalesOrderStatusParams struct {
 	Status             SalesOrderStatus   `json:"status"`
-	ID                 int64              `json:"id"`
 	ConfirmedBy        pgtype.Int8        `json:"confirmed_by"`
 	ConfirmedAt        pgtype.Timestamptz `json:"confirmed_at"`
 	CancelledBy        pgtype.Int8        `json:"cancelled_by"`
 	CancelledAt        pgtype.Timestamptz `json:"cancelled_at"`
 	CancellationReason pgtype.Text        `json:"cancellation_reason"`
+	ID                 int64              `json:"id"`
+	CompanyID          int64              `json:"company_id"`
+	FromStatuses       []string           `json:"from_statuses"`
 }
 
-func (q *Queries) UpdateSalesOrderStatus(ctx context.Context, arg UpdateSalesOrderStatusParams) error {
-	_, err := q.db.Exec(ctx, updateSalesOrderStatus,
+func (q *Queries) UpdateSalesOrderStatus(ctx context.Context, arg UpdateSalesOrderStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateSalesOrderStatus,
 		arg.Status,
-		arg.ID,
 		arg.ConfirmedBy,
 		arg.ConfirmedAt,
 		arg.CancelledBy,
 		arg.CancelledAt,
 		arg.CancellationReason,
+		arg.ID,
+		arg.CompanyID,
+		arg.FromStatuses,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

@@ -33,6 +33,17 @@
                 </svg>
                 Edit Customer
             </a>
+            {{ if .Data.Customer.IsActive }}
+            <form method="post" action="/sales/customers/{{ .Data.Customer.ID }}/deactivate" class="inline-flex">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <button type="submit" class="btn btn--danger">Deactivate</button>
+            </form>
+            {{ else }}
+            <form method="post" action="/sales/customers/{{ .Data.Customer.ID }}/reactivate" class="inline-flex">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <button type="submit" class="btn btn--secondary">Reactivate</button>
+            </form>
+            {{ end }}
         </div>
     </header>
 

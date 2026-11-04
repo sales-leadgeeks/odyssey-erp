@@ -509,6 +509,141 @@ func (q *Queries) InsertLine(ctx context.Context, arg InsertLineParams) (int64, 
 	return id, err
 }
 
+const lockDeliveryOrderLines = `-- name: LockDeliveryOrderLines :many
+SELECT id FROM delivery_order_lines WHERE delivery_order_id = $1 ORDER BY id FOR UPDATE
+`
+
+// Locks a delivery order's lines in id order: the return create takes it
+// before ReturnedQuantities, so concurrent returns of the same delivery order
+// run one after the other (READ COMMITTED: lock first, then sum).
+func (q *Queries) LockDeliveryOrderLines(ctx context.Context, deliveryOrderID int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, lockDeliveryOrderLines, deliveryOrderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockReturnDeliveryOrder = `-- name: LockReturnDeliveryOrder :one
+SELECT id, status FROM return_delivery_orders WHERE id = $1 FOR UPDATE
+`
+
+type LockReturnDeliveryOrderRow struct {
+	ID     int64                     `json:"id"`
+	Status ReturnDeliveryOrderStatus `json:"status"`
+}
+
+// Locks the return row before its credit-note check and status change.
+func (q *Queries) LockReturnDeliveryOrder(ctx context.Context, id int64) (LockReturnDeliveryOrderRow, error) {
+	row := q.db.QueryRow(ctx, lockReturnDeliveryOrder, id)
+	var i LockReturnDeliveryOrderRow
+	err := row.Scan(&i.ID, &i.Status)
+	return i, err
+}
+
+const openDeliveryQuantities = `-- name: OpenDeliveryQuantities :many
+SELECT sol.id AS sales_order_line_id, sol.quantity, sol.quantity_delivered,
+       COALESCE(SUM(dol.quantity_to_deliver) FILTER (WHERE d.id <> $2 AND d.status IN ('DRAFT','CONFIRMED','IN_TRANSIT')), 0)::NUMERIC AS open_quantity
+FROM sales_order_lines sol
+LEFT JOIN delivery_order_lines dol ON dol.sales_order_line_id = sol.id
+LEFT JOIN delivery_orders d ON d.id = dol.delivery_order_id
+WHERE sol.sales_order_id = $1
+GROUP BY sol.id, sol.quantity, sol.quantity_delivered
+ORDER BY sol.id
+`
+
+type OpenDeliveryQuantitiesParams struct {
+	SalesOrderID int64 `json:"sales_order_id"`
+	ID           int64 `json:"id"`
+}
+
+type OpenDeliveryQuantitiesRow struct {
+	SalesOrderLineID  int64          `json:"sales_order_line_id"`
+	Quantity          pgtype.Numeric `json:"quantity"`
+	QuantityDelivered pgtype.Numeric `json:"quantity_delivered"`
+	OpenQuantity      pgtype.Numeric `json:"open_quantity"`
+}
+
+// Quantity reserved on each line of the sales order by open delivery orders
+// (DRAFT reserves too), excluding delivery order $2. Run after
+// LockSalesOrderLines in the same READ COMMITTED transaction: lock first,
+// then sum, so the sum sees every writer that held the lock before.
+func (q *Queries) OpenDeliveryQuantities(ctx context.Context, arg OpenDeliveryQuantitiesParams) ([]OpenDeliveryQuantitiesRow, error) {
+	rows, err := q.db.Query(ctx, openDeliveryQuantities, arg.SalesOrderID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OpenDeliveryQuantitiesRow
+	for rows.Next() {
+		var i OpenDeliveryQuantitiesRow
+		if err := rows.Scan(
+			&i.SalesOrderLineID,
+			&i.Quantity,
+			&i.QuantityDelivered,
+			&i.OpenQuantity,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const returnedQuantities = `-- name: ReturnedQuantities :many
+SELECT dol.id AS delivery_order_line_id, dol.quantity_delivered,
+       COALESCE(SUM(l.quantity_returned) FILTER (WHERE r.status <> 'CANCELLED'), 0)::NUMERIC AS quantity_returned
+FROM delivery_order_lines dol
+LEFT JOIN return_delivery_order_lines l ON l.delivery_order_line_id = dol.id
+LEFT JOIN return_delivery_orders r ON r.id = l.return_delivery_order_id
+WHERE dol.delivery_order_id = $1
+GROUP BY dol.id, dol.quantity_delivered
+ORDER BY dol.id
+`
+
+type ReturnedQuantitiesRow struct {
+	DeliveryOrderLineID int64          `json:"delivery_order_line_id"`
+	QuantityDelivered   pgtype.Numeric `json:"quantity_delivered"`
+	QuantityReturned    pgtype.Numeric `json:"quantity_returned"`
+}
+
+// Per line of the delivery order: the delivered quantity and what returns
+// that are not CANCELLED already take back. Run after LockDeliveryOrderLines.
+func (q *Queries) ReturnedQuantities(ctx context.Context, deliveryOrderID int64) ([]ReturnedQuantitiesRow, error) {
+	rows, err := q.db.Query(ctx, returnedQuantities, deliveryOrderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReturnedQuantitiesRow
+	for rows.Next() {
+		var i ReturnedQuantitiesRow
+		if err := rows.Scan(&i.DeliveryOrderLineID, &i.QuantityDelivered, &i.QuantityReturned); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateLineQuantity = `-- name: UpdateLineQuantity :exec
 UPDATE delivery_order_lines
 SET quantity_delivered = $1, updated_at = $2

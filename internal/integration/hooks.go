@@ -45,10 +45,10 @@ type ConnectorsService interface {
 
 // Hooks wires domain events from operational modules into the general ledger.
 type Hooks struct {
-	ledger         Ledger
-	periodRepo     PeriodRepository
-	mappingRepo    AccountMappingRepository
-	connectorsSvc  ConnectorsService
+	ledger        Ledger
+	periodRepo    PeriodRepository
+	mappingRepo   AccountMappingRepository
+	connectorsSvc ConnectorsService
 }
 
 // ErrLedgerNotConfigured is returned by a posting hook whose ledger, period
@@ -388,16 +388,52 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, evt procurement.Debit
 
 // HandleInventoryAdjustmentPosted posts the accounting entry for inventory adjustments.
 func (h *Hooks) HandleInventoryAdjustmentPosted(ctx context.Context, evt inventory.AdjustmentPostedEvent) error {
+	input, err := h.inventoryAdjustmentJournal(ctx, evt)
+	if err != nil || input == nil {
+		return err
+	}
+	return h.post(ctx, *input)
+}
+
+// HandleInventoryAdjustmentPostedTx posts the same journal as
+// HandleInventoryAdjustmentPosted on the caller's transaction
+// (TransactionalLedger.PostJournalInTx), so the stock movement, the caller's
+// status change and the GL entry commit or roll back together. Unlike
+// postTx it returns a source-link conflict instead of treating it as
+// success: the failed INSERT has already aborted the caller's transaction,
+// and the caller must see why its commit cannot succeed.
+func (h *Hooks) HandleInventoryAdjustmentPostedTx(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPostedEvent) error {
+	input, err := h.inventoryAdjustmentJournal(ctx, evt)
+	if err != nil || input == nil {
+		return err
+	}
+	ledger, ok := h.ledger.(TransactionalLedger)
+	if !ok {
+		return errors.New("integration: ledger does not support caller transaction")
+	}
+	// PostJournalInTx writes its audit row on tx with PostedBy as the actor
+	// (audit_logs.actor_id references users), so the movement's actor posts.
+	input.PostedBy = evt.ActorID
+	if _, err := ledger.PostJournalInTx(ctx, tx, *input); err != nil {
+		return fmt.Errorf("integration: post inventory adjustment %s: %w", evt.Code, err)
+	}
+	return nil
+}
+
+// inventoryAdjustmentJournal builds the journal of an inventory adjustment,
+// or nil when there is nothing to post (hooks without a ledger, a zero
+// quantity or a zero amount).
+func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, evt inventory.AdjustmentPostedEvent) (*journals.PostingInput, error) {
 	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
-		return nil
+		return nil, nil
 	}
 	if evt.PostedAt.IsZero() {
-		return errors.New("integration: adjustment post date required")
+		return nil, errors.New("integration: adjustment post date required")
 	}
 	if abs(evt.Qty) < 1e-9 {
-		return nil
+		return nil, nil
 	}
-	
+
 	// Optional integration: Notify external connectors of inventory change
 	if h.connectorsSvc != nil {
 		// In a real system, the company ID would be part of the adjustment event.
@@ -406,20 +442,20 @@ func (h *Hooks) HandleInventoryAdjustmentPosted(ctx context.Context, evt invento
 	}
 	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, evt.PostedAt)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	inventoryAccount, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.inventory")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if evt.RefModule == "RETURN_DELIVERY" {
 		cogsAccount, err := h.resolveAccount(ctx, "AR", "ar.return.cogs")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		amount := round2(abs(evt.Qty) * evt.UnitCost)
 		if amount == 0 {
-			return nil
+			return nil, nil
 		}
 		lines := []journals.PostingLineInput{
 			{AccountID: inventoryAccount, Debit: amount},
@@ -432,26 +468,26 @@ func (h *Hooks) HandleInventoryAdjustmentPosted(ctx context.Context, evt invento
 			}
 		}
 
-		return h.post(ctx, journals.PostingInput{
+		return &journals.PostingInput{
 			PeriodID:     period.ID,
 			Date:         evt.PostedAt,
 			SourceModule: "SALES.RETURN_INVENTORY",
 			SourceID:     uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("RETURN:%s:%s:%d", evt.RefID, evt.Code, evt.ProductID))),
 			Memo:         fmt.Sprintf("Sales Return Inventory %s", evt.Code),
 			Lines:        lines,
-		})
+		}, nil
 	}
 	gainAccount, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.gain")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	lossAccount, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.loss")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	amount := round2(abs(evt.Qty) * evt.UnitCost)
 	if amount == 0 {
-		return nil
+		return nil, nil
 	}
 	sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", evt.Code, evt.ProductID)))
 	lines := make([]journals.PostingLineInput, 0, 2)
@@ -467,15 +503,14 @@ func (h *Hooks) HandleInventoryAdjustmentPosted(ctx context.Context, evt invento
 			journals.PostingLineInput{AccountID: inventoryAccount, Credit: amount},
 		)
 	}
-	input := journals.PostingInput{
+	return &journals.PostingInput{
 		PeriodID:     period.ID,
 		Date:         evt.PostedAt,
 		SourceModule: "INVENTORY.ADJUSTMENT",
 		SourceID:     sourceID,
 		Memo:         memo,
 		Lines:        lines,
-	}
-	return h.post(ctx, input)
+	}, nil
 }
 
 // PostWIPToFinishedGoods records the single manufacturing reclassification
@@ -503,3 +538,4 @@ func (h *Hooks) PostWIPToFinishedGoods(ctx context.Context, eventID int64, amoun
 
 var _ procurement.IntegrationHandler = (*Hooks)(nil)
 var _ inventory.IntegrationHandler = (*Hooks)(nil)
+var _ inventory.TransactionalIntegrationHandler = (*Hooks)(nil)

@@ -60,6 +60,7 @@ type Querier interface {
 	CountAuditsWithPrefix(ctx context.Context, arg CountAuditsWithPrefixParams) (int64, error)
 	CountCAPAsWithPrefix(ctx context.Context, arg CountCAPAsWithPrefixParams) (int64, error)
 	CountNCRsWithPrefix(ctx context.Context, arg CountNCRsWithPrefixParams) (int64, error)
+	CountOpenDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error)
 	CountPendingChecklistItems(ctx context.Context, periodCloseRunID int64) (int64, error)
 	CountRuns(ctx context.Context) (int64, error)
 	CountWorkOrdersWithPrefix(ctx context.Context, arg CountWorkOrdersWithPrefixParams) (int64, error)
@@ -337,7 +338,7 @@ type Querier interface {
 	// =============================================================================
 	// CUSTOMERS
 	// =============================================================================
-	GetCustomer(ctx context.Context, id int64) (Customer, error)
+	GetCustomer(ctx context.Context, arg GetCustomerParams) (Customer, error)
 	GetCustomerByCode(ctx context.Context, arg GetCustomerByCodeParams) (Customer, error)
 	GetCustomerComplaint(ctx context.Context, id int64) (GetCustomerComplaintRow, error)
 	GetDefaultNumberingRule(ctx context.Context, companyID int64) (DocumentNumberingRule, error)
@@ -423,8 +424,9 @@ type Querier interface {
 	// =============================================================================
 	// QUOTATIONS
 	// =============================================================================
-	GetQuotation(ctx context.Context, id int64) (GetQuotationRow, error)
-	GetQuotationByDocNumber(ctx context.Context, docNumber string) (GetQuotationByDocNumberRow, error)
+	GetQuotation(ctx context.Context, arg GetQuotationParams) (GetQuotationRow, error)
+	GetQuotationByCRMOpportunity(ctx context.Context, arg GetQuotationByCRMOpportunityParams) (int64, error)
+	GetQuotationByDocNumber(ctx context.Context, arg GetQuotationByDocNumberParams) (GetQuotationByDocNumberRow, error)
 	GetQuotationLines(ctx context.Context, quotationID int64) ([]QuotationLine, error)
 	GetRateCard(ctx context.Context, arg GetRateCardParams) (RateCard, error)
 	GetReorderAlerts(ctx context.Context) ([]GetReorderAlertsRow, error)
@@ -439,8 +441,8 @@ type Querier interface {
 	// =============================================================================
 	// SALES ORDERS
 	// =============================================================================
-	GetSalesOrder(ctx context.Context, id int64) (SalesOrder, error)
-	GetSalesOrderByDocNumber(ctx context.Context, docNumber string) (SalesOrder, error)
+	GetSalesOrder(ctx context.Context, arg GetSalesOrderParams) (SalesOrder, error)
+	GetSalesOrderByDocNumber(ctx context.Context, arg GetSalesOrderByDocNumberParams) (SalesOrder, error)
 	GetSalesOrderDetails(ctx context.Context, id int64) (GetSalesOrderDetailsRow, error)
 	GetSalesOrderLines(ctx context.Context, salesOrderID int64) ([]GetSalesOrderLinesRow, error)
 	GetShipment(ctx context.Context, id int64) (Shipment, error)
@@ -841,8 +843,18 @@ type Querier interface {
 	LoadPeriodByLedgerID(ctx context.Context, periodID int64) (LoadPeriodByLedgerIDRow, error)
 	LoadPeriodForUpdate(ctx context.Context, id int64) (LoadPeriodForUpdateRow, error)
 	LockChecklistItemRun(ctx context.Context, id int64) (int64, error)
+	// Locks a delivery order's lines in id order: the return create takes it
+	// before ReturnedQuantities, so concurrent returns of the same delivery order
+	// run one after the other (READ COMMITTED: lock first, then sum).
+	LockDeliveryOrderLines(ctx context.Context, deliveryOrderID int64) ([]int64, error)
 	// Serialises review transitions on one version within a transaction.
 	LockDocumentVersionStatus(ctx context.Context, id int64) (string, error)
+	// Locks the return row before its credit-note check and status change.
+	LockReturnDeliveryOrder(ctx context.Context, id int64) (LockReturnDeliveryOrderRow, error)
+	// The shared first lock of every writer that guards a sales order's delivered
+	// quantity (sales order Cancel here, the delivery writers in S8): lines are
+	// locked in id order so no two writers can take them in opposite orders.
+	LockSalesOrderLines(ctx context.Context, salesOrderID int64) ([]int64, error)
 	LookupAccountID(ctx context.Context, code string) (int64, error)
 	MarkChallengeUsed(ctx context.Context, id int64) error
 	MarkDocumentRetentionExpired(ctx context.Context, id int64) error
@@ -861,6 +873,11 @@ type Querier interface {
 	Members(ctx context.Context, groupID int64) ([]MembersRow, error)
 	MonthlyCashflow(ctx context.Context, arg MonthlyCashflowParams) ([]MonthlyCashflowRow, error)
 	MonthlyPL(ctx context.Context, arg MonthlyPLParams) ([]MonthlyPLRow, error)
+	// Quantity reserved on each line of the sales order by open delivery orders
+	// (DRAFT reserves too), excluding delivery order $2. Run after
+	// LockSalesOrderLines in the same READ COMMITTED transaction: lock first,
+	// then sum, so the sum sees every writer that held the lock before.
+	OpenDeliveryQuantities(ctx context.Context, arg OpenDeliveryQuantitiesParams) ([]OpenDeliveryQuantitiesRow, error)
 	POExistsByNumber(ctx context.Context, number string) (bool, error)
 	PRExistsByNumber(ctx context.Context, number string) (bool, error)
 	PeriodHasActiveRun(ctx context.Context, periodID int64) (int32, error)
@@ -906,6 +923,9 @@ type Querier interface {
 	// cross-company ID therefore cannot be updated or generate an event.
 	ResolveAPExceptionForCompany(ctx context.Context, arg ResolveAPExceptionForCompanyParams) (int64, error)
 	ResolvePredictiveAlert(ctx context.Context, id int64) error
+	// Per line of the delivery order: the delivered quantity and what returns
+	// that are not CANCELLED already take back. Run after LockDeliveryOrderLines.
+	ReturnedQuantities(ctx context.Context, deliveryOrderID int64) ([]ReturnedQuantitiesRow, error)
 	RolesCreateRole(ctx context.Context, arg RolesCreateRoleParams) (Role, error)
 	RolesListRoles(ctx context.Context, arg RolesListRolesParams) ([]Role, error)
 	SavePayload(ctx context.Context, arg SavePayloadParams) error
@@ -916,6 +936,7 @@ type Querier interface {
 	SetPOApproval(ctx context.Context, arg SetPOApprovalParams) error
 	SoftDeleteProduct(ctx context.Context, arg SoftDeleteProductParams) error
 	SumAccountBalance(ctx context.Context, arg SumAccountBalanceParams) (float64, error)
+	SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error)
 	SupplierBelongsToCompany(ctx context.Context, arg SupplierBelongsToCompanyParams) (bool, error)
 	TerminateSupplierContract(ctx context.Context, id int64) error
 	// Legacy non-terminal state update. Terminal transitions must use
@@ -983,7 +1004,7 @@ type Querier interface {
 	UpdateProduct(ctx context.Context, arg UpdateProductParams) error
 	UpdateQMSInspectionStatus(ctx context.Context, arg UpdateQMSInspectionStatusParams) error
 	UpdateQualityObjective(ctx context.Context, arg UpdateQualityObjectiveParams) error
-	UpdateQuotationStatus(ctx context.Context, arg UpdateQuotationStatusParams) error
+	UpdateQuotationStatus(ctx context.Context, arg UpdateQuotationStatusParams) (int64, error)
 	UpdateRateCard(ctx context.Context, arg UpdateRateCardParams) (RateCard, error)
 	UpdateReportRunStatus(ctx context.Context, arg UpdateReportRunStatusParams) error
 	UpdateReviewStepStatus(ctx context.Context, arg UpdateReviewStepStatusParams) error
@@ -991,7 +1012,7 @@ type Querier interface {
 	UpdateRouteOptimizationJobStatus(ctx context.Context, arg UpdateRouteOptimizationJobStatusParams) error
 	UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams) error
 	UpdateSalesOrderLineDelivered(ctx context.Context, arg UpdateSalesOrderLineDeliveredParams) error
-	UpdateSalesOrderStatus(ctx context.Context, arg UpdateSalesOrderStatusParams) error
+	UpdateSalesOrderStatus(ctx context.Context, arg UpdateSalesOrderStatusParams) (int64, error)
 	UpdateScorecardScores(ctx context.Context, arg UpdateScorecardScoresParams) error
 	UpdateShipmentStatus(ctx context.Context, arg UpdateShipmentStatusParams) error
 	UpdateStatus(ctx context.Context, arg UpdateStatusParams) error

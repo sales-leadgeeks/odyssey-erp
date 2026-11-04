@@ -2,9 +2,13 @@ package orders
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -14,6 +18,11 @@ type returnRepoFake struct {
 	returnedQuantity float64
 	hasCreditNote    bool
 	returned         *ReturnDeliveryOrder
+	// lockedReturnStatus is LockReturnDeliveryOrder's answer; default the
+	// return's status.
+	lockedReturnStatus *ReturnStatus
+	// calls records the return-path repository calls in order.
+	calls []string
 }
 
 func (r *returnRepoFake) GetByID(context.Context, int64) (*DeliveryOrder, error) {
@@ -41,9 +50,11 @@ func (r *returnRepoFake) ListReturns(context.Context, ListReturnRequest) ([]Retu
 	return nil, 0, nil
 }
 func (r *returnRepoFake) GetReturnedQuantity(context.Context, int64) (float64, error) {
+	r.calls = append(r.calls, "pool-returned-quantity")
 	return r.returnedQuantity, nil
 }
 func (r *returnRepoFake) HasCreditNoteForReturn(context.Context, int64) (bool, error) {
+	r.calls = append(r.calls, "pool-has-credit-note")
 	return r.hasCreditNote, nil
 }
 func (r *returnRepoFake) GenerateDocNumber(context.Context, int64, time.Time) (string, error) {
@@ -65,8 +76,36 @@ func (r *returnRepoFake) GenerateReturnDocNumber(context.Context, int64, time.Ti
 func (r *returnRepoFake) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
 	return fn(ctx, &returnTxFake{repo: r})
 }
+func (r *returnRepoFake) WithTxIsolation(ctx context.Context, _ pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error {
+	return fn(ctx, &returnTxFake{repo: r})
+}
 
 type returnTxFake struct{ repo *returnRepoFake }
+
+func (*returnTxFake) PGXTx() pgx.Tx                                    { return nil }
+func (*returnTxFake) LockSalesOrderLines(context.Context, int64) error { return nil }
+func (t *returnTxFake) LockDeliveryOrder(context.Context, int64) (Status, error) {
+	if t.repo.delivery == nil {
+		return "", ErrNotFound
+	}
+	return t.repo.delivery.Status, nil
+}
+
+func (t *returnTxFake) GetSalesOrderDetails(ctx context.Context, id int64) (*SalesOrderInfo, error) {
+	return t.repo.GetSalesOrderDetails(ctx, id)
+}
+func (*returnTxFake) GetDeliverableSOLines(context.Context, int64) ([]DeliverableSOLine, error) {
+	return nil, nil
+}
+func (*returnTxFake) OpenDeliveryQuantities(context.Context, int64, int64) ([]OpenDeliveryQuantity, error) {
+	return nil, nil
+}
+func (t *returnTxFake) GetLines(context.Context, int64) ([]Line, error) {
+	if t.repo.delivery == nil {
+		return nil, nil
+	}
+	return t.repo.delivery.Lines, nil
+}
 
 func (*returnTxFake) CreateDeliveryOrder(context.Context, DeliveryOrder) (int64, error) {
 	return 0, nil
@@ -75,50 +114,167 @@ func (*returnTxFake) InsertLine(context.Context, Line) (int64, error) { return 0
 func (*returnTxFake) UpdateDeliveryOrder(context.Context, int64, map[string]interface{}) error {
 	return nil
 }
-func (*returnTxFake) UpdateStatus(context.Context, int64, Status, map[string]interface{}) error {
+func (*returnTxFake) UpdateStatus(context.Context, int64, []Status, Status, map[string]interface{}) error {
 	return nil
 }
 func (*returnTxFake) DeleteLines(context.Context, int64) error                 { return nil }
 func (*returnTxFake) UpdateLineQuantity(context.Context, int64, float64) error { return nil }
 func (t *returnTxFake) CreateReturnDeliveryOrder(_ context.Context, returned ReturnDeliveryOrder) (int64, error) {
+	t.repo.calls = append(t.repo.calls, "create-return")
 	returned.ID = 1
 	t.repo.returned = &returned
 	return 1, nil
 }
 func (t *returnTxFake) InsertReturnLine(_ context.Context, line ReturnLine) (int64, error) {
+	t.repo.calls = append(t.repo.calls, "insert-return-line")
 	line.ID = 1
 	t.repo.returned.Lines = append(t.repo.returned.Lines, line)
 	return 1, nil
 }
-func (t *returnTxFake) UpdateReturnStatus(_ context.Context, _ int64, status ReturnStatus, _ map[string]interface{}) error {
+func (t *returnTxFake) UpdateReturnStatus(_ context.Context, _ int64, from []ReturnStatus, status ReturnStatus, _ map[string]interface{}) error {
+	t.repo.calls = append(t.repo.calls, fmt.Sprintf("return-status:%v->%s", from, status))
 	t.repo.returned.Status = status
 	return nil
 }
 func (*returnTxFake) DeleteReturnLines(context.Context, int64) error { return nil }
+
+func (t *returnTxFake) LockDeliveryOrderLines(_ context.Context, deliveryOrderID int64) error {
+	t.repo.calls = append(t.repo.calls, fmt.Sprintf("lock-do-lines:%d", deliveryOrderID))
+	return nil
+}
+
+// ReturnedQuantities answers every line of the delivery with its delivered
+// quantity and returnedQuantity already returned.
+func (t *returnTxFake) ReturnedQuantities(_ context.Context, deliveryOrderID int64) ([]ReturnedQuantity, error) {
+	t.repo.calls = append(t.repo.calls, fmt.Sprintf("returned-quantities:%d", deliveryOrderID))
+	var out []ReturnedQuantity
+	if t.repo.delivery != nil {
+		for _, line := range t.repo.delivery.Lines {
+			out = append(out, ReturnedQuantity{DeliveryOrderLineID: line.ID, QuantityDelivered: line.QuantityDelivered, QuantityReturned: t.repo.returnedQuantity})
+		}
+	}
+	return out, nil
+}
+
+func (t *returnTxFake) LockReturnDeliveryOrder(_ context.Context, id int64) (ReturnStatus, error) {
+	t.repo.calls = append(t.repo.calls, fmt.Sprintf("lock-return:%d", id))
+	if t.repo.returned == nil {
+		return "", ErrNotFound
+	}
+	if t.repo.lockedReturnStatus != nil {
+		return *t.repo.lockedReturnStatus, nil
+	}
+	return t.repo.returned.Status, nil
+}
+
+func (t *returnTxFake) HasCreditNoteForReturn(_ context.Context, id int64) (bool, error) {
+	t.repo.calls = append(t.repo.calls, fmt.Sprintf("has-credit-note:%d", id))
+	return t.repo.hasCreditNote, nil
+}
 
 // inventoryFake records every stock movement and reports ample stock, so a
 // test that expects no movement fails on the recorded call, not on a
 // stock shortage.
 type inventoryFake struct{ reduced, restocked []InventoryItem }
 
-func (f *inventoryFake) Reduce(_ context.Context, items []InventoryItem) error {
+func (f *inventoryFake) ReduceTx(_ context.Context, _ pgx.Tx, items []InventoryItem) error {
 	f.reduced = append(f.reduced, items...)
 	return nil
 }
-func (f *inventoryFake) Restock(_ context.Context, items []InventoryItem) error {
+func (f *inventoryFake) RestockTx(_ context.Context, _ pgx.Tx, items []InventoryItem) error {
 	f.restocked = append(f.restocked, items...)
 	return nil
 }
+func (*inventoryFake) AuditReduce(context.Context, []InventoryItem)  {}
+func (*inventoryFake) AuditRestock(context.Context, []InventoryItem) {}
 func (f *inventoryFake) CheckAvailability(context.Context, int64, int64) (float64, error) {
 	return 1e9, nil
 }
 
 func TestCreateReturnRejectsCumulativeQuantityAboveDelivered(t *testing.T) {
-	repo := &returnRepoFake{returnedQuantity: 4, delivery: &DeliveryOrder{ID: 10, CompanyID: 1, CustomerID: 2, Status: StatusDelivered, Lines: []Line{{ID: 7, ProductID: 9, QuantityDelivered: 5}}}}
+	repo := &returnRepoFake{returnedQuantity: 4, delivery: &DeliveryOrder{ID: 10, CompanyID: 1, CustomerID: 2, Status: StatusDelivered, WarehouseID: 4, Lines: []Line{{ID: 7, ProductID: 9, QuantityDelivered: 5}}}}
 	service := NewService(repo)
 
 	_, err := service.CreateReturnDeliveryOrder(context.Background(), CreateReturnRequest{CompanyID: 1, OriginalDeliveryOrderID: 10, ReturnDate: time.Now(), Lines: []CreateReturnLineReq{{DeliveryOrderLineID: 7, ProductID: 9, QuantityReturned: 2}}}, 3)
-	require.ErrorContains(t, err, "cumulative returned quantity")
+	require.ErrorIs(t, err, ErrReturnExceedsDelivered)
+	// The check runs under the line locks, before anything is written.
+	require.Equal(t, []string{"lock-do-lines:10", "returned-quantities:10"}, repo.calls)
+}
+
+// TestCreateReturnLocksLinesBeforeSum: the cumulative returned quantity is
+// summed inside the transaction after the delivery order's lines are
+// locked, so concurrent returns of the same delivery are serialized and the
+// later one sees what the earlier committed.
+func TestCreateReturnLocksLinesBeforeSum(t *testing.T) {
+	repo := &returnRepoFake{returnedQuantity: 3, delivery: &DeliveryOrder{ID: 10, CompanyID: 1, CustomerID: 2, Status: StatusDelivered, WarehouseID: 4, Lines: []Line{{ID: 7, ProductID: 9, QuantityDelivered: 5}}}}
+	_, err := NewService(repo).CreateReturnDeliveryOrder(context.Background(), CreateReturnRequest{CompanyID: 1, OriginalDeliveryOrderID: 10, ReturnDate: time.Now(),
+		Lines: []CreateReturnLineReq{{DeliveryOrderLineID: 7, ProductID: 9, QuantityReturned: 2}}}, 3)
+	require.NoError(t, err)
+	require.Equal(t, []string{"lock-do-lines:10", "returned-quantities:10", "create-return", "insert-return-line"}, repo.calls)
+}
+
+// TestCreateReturnCumulativeCountsDuplicateRequestLines: two request lines
+// for the same delivery line add up against what is already returned.
+func TestCreateReturnCumulativeCountsDuplicateRequestLines(t *testing.T) {
+	repo := &returnRepoFake{returnedQuantity: 2, delivery: &DeliveryOrder{ID: 10, CompanyID: 1, CustomerID: 2, Status: StatusDelivered, WarehouseID: 4, Lines: []Line{{ID: 7, ProductID: 9, QuantityDelivered: 5}}}}
+	_, err := NewService(repo).CreateReturnDeliveryOrder(context.Background(), CreateReturnRequest{CompanyID: 1, OriginalDeliveryOrderID: 10, ReturnDate: time.Now(),
+		Lines: []CreateReturnLineReq{{DeliveryOrderLineID: 7, ProductID: 9, QuantityReturned: 2}, {DeliveryOrderLineID: 7, ProductID: 9, QuantityReturned: 2}}}, 3)
+	require.ErrorIs(t, err, ErrReturnExceedsDelivered)
+	require.NotContains(t, repo.calls, "create-return")
+}
+
+// TestMapReturnQuantityError: the over-return exception of the trigger
+// enforce_return_delivery_quantity (P0001 with its message) becomes
+// ErrReturnExceedsDelivered; other errors pass through unchanged.
+func TestMapReturnQuantityError(t *testing.T) {
+	trigger := &pgconn.PgError{Code: "P0001", Message: "cumulative returned quantity exceeds delivered quantity"}
+	require.ErrorIs(t, mapReturnQuantityError(trigger), ErrReturnExceedsDelivered)
+	require.ErrorIs(t, mapReturnQuantityError(fmt.Errorf("insert return line: %w", trigger)), ErrReturnExceedsDelivered)
+
+	other := &pgconn.PgError{Code: "P0001", Message: "some other raise"}
+	require.Same(t, other, mapReturnQuantityError(other))
+	unique := &pgconn.PgError{Code: "23505", Message: "cumulative returned quantity exceeds delivered quantity"}
+	require.Same(t, unique, mapReturnQuantityError(unique))
+	plain := errors.New("boom")
+	require.Equal(t, plain, mapReturnQuantityError(plain))
+	require.NoError(t, mapReturnQuantityError(nil))
+}
+
+// TestCancelReturnLocksBeforeCreditNoteCheck: return cancel locks the
+// return row first, then checks for a live credit note in the same
+// transaction, then changes the status.
+func TestCancelReturnLocksBeforeCreditNoteCheck(t *testing.T) {
+	t.Run("credit note refuses", func(t *testing.T) {
+		repo := &returnRepoFake{hasCreditNote: true, returned: &ReturnDeliveryOrder{ID: 1, CompanyID: 1, Number: "RDO-9", WarehouseID: 4, Status: ReturnStatusConfirmed, Lines: []ReturnLine{{ProductID: 9, QuantityReturned: 2}}}}
+		stock := &inventoryFake{}
+		service := NewService(repo)
+		service.SetInventory(stock)
+		_, err := service.CancelReturnDeliveryOrder(context.Background(), 1, 1, 3, "customer rejected")
+		require.ErrorContains(t, err, "active credit note")
+		require.Equal(t, []string{"lock-return:1", "has-credit-note:1"}, repo.calls)
+		require.Empty(t, stock.reduced)
+	})
+	t.Run("no credit note cancels", func(t *testing.T) {
+		repo := &returnRepoFake{returned: &ReturnDeliveryOrder{ID: 1, CompanyID: 1, Number: "RDO-9", WarehouseID: 4, Status: ReturnStatusConfirmed, Lines: []ReturnLine{{ProductID: 9, QuantityReturned: 2}}}}
+		stock := &inventoryFake{}
+		service := NewService(repo)
+		service.SetInventory(stock)
+		_, err := service.CancelReturnDeliveryOrder(context.Background(), 1, 1, 3, "customer rejected")
+		require.NoError(t, err)
+		require.Equal(t, []string{"lock-return:1", "has-credit-note:1", "return-status:[CONFIRMED]->CANCELLED"}, repo.calls)
+		require.Len(t, stock.reduced, 1)
+	})
+	t.Run("status changed under the lock", func(t *testing.T) {
+		draft := ReturnStatusDraft
+		repo := &returnRepoFake{lockedReturnStatus: &draft, returned: &ReturnDeliveryOrder{ID: 1, CompanyID: 1, Number: "RDO-9", WarehouseID: 4, Status: ReturnStatusConfirmed, Lines: []ReturnLine{{ProductID: 9, QuantityReturned: 2}}}}
+		stock := &inventoryFake{}
+		service := NewService(repo)
+		service.SetInventory(stock)
+		_, err := service.CancelReturnDeliveryOrder(context.Background(), 1, 1, 3, "customer rejected")
+		require.ErrorIs(t, err, ErrStatusChanged)
+		require.Equal(t, []string{"lock-return:1"}, repo.calls)
+		require.Empty(t, stock.reduced)
+	})
 }
 
 func TestConfirmReturnRestocksSelectedWarehouse(t *testing.T) {
@@ -145,9 +301,12 @@ func TestConfirmReturnReversesOnCancel(t *testing.T) {
 	returned, err := service.CancelReturnDeliveryOrder(context.Background(), 1, 1, 3, "customer rejected")
 	require.NoError(t, err)
 	require.Equal(t, ReturnStatusCancelled, returned.Status)
-	require.Len(t, stock.restocked, 1)
-	require.Equal(t, -2.0, stock.restocked[0].Quantity)
-	require.Equal(t, "RDO-RDO-2-X", stock.restocked[0].Code)
+	// The reversal takes the restocked quantity back out of stock, with a
+	// code of its own per return line (RDO-<number>-X-<returnLineID>).
+	require.Empty(t, stock.restocked)
+	require.Len(t, stock.reduced, 1)
+	require.Equal(t, 2.0, stock.reduced[0].Quantity)
+	require.Equal(t, "RDO-RDO-2-X-0", stock.reduced[0].Code)
 }
 
 func TestCreateReturnRejectsDuplicateLinesBeyondDelivered(t *testing.T) {

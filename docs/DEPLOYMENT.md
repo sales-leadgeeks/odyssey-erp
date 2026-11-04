@@ -120,6 +120,11 @@ GOTENBERG_URL=http://gotenberg:3000
 # 0 (the default) disables the scan with a logged warning.
 CMMS_SYSTEM_USER_ID=replace-with-the-system-user-id
 
+# Worker system user: users.id of an active user that worker-originated writes
+# record as their actor. Required; the worker exits at start without it (see
+# "Worker System User" below).
+WORKER_SYSTEM_USER_ID=replace-with-the-worker-system-user-id
+
 # Workspace tenancy: comma-separated role names (case-insensitive, matched
 # against user_roles) whose holders see every company. Everyone else sees only
 # the companies of their active rbac_user_role_assignments rows. Default empty;
@@ -160,6 +165,46 @@ CSRF_TOKEN_LENGTH=32
 RATE_LIMIT_REQUESTS=100
 RATE_LIMIT_WINDOW=1m
 ```
+
+### Worker System User
+
+`WORKER_SYSTEM_USER_ID` is the `users.id` that every worker-originated
+business write records as its actor (today the AR payment registered from an
+online `payment.captured` / `payment.settled` event; the marketplace order
+import uses the same user once it is re-enabled). It is required: at start the
+worker exits non-zero with `worker system user` in its log when the variable is
+unset, or when it does not name an existing user with `is_active = TRUE` (one
+`SELECT is_active FROM users WHERE id = $1`). Omit the variable rather than
+leaving it empty; an empty value fails configuration loading for both
+processes.
+
+Create the user once per database before the first worker restart of a
+release that contains this check, then put its id in the environment file:
+
+```sql
+-- password_hash '!' is not a bcrypt hash, so the account cannot sign in.
+INSERT INTO users (email, password_hash, name, is_active)
+VALUES ('worker-system@<your-domain>', '!', 'Worker system user', TRUE)
+RETURNING id;
+```
+
+This is a prerequisite for:
+
+- the first finance-sandbox deploy that contains this check: the
+  `deploy-finance-sandbox.yml` workflow restarts
+  `odyssey-finance-sandbox-worker.service` and fails when the unit is not
+  active, so create the user in the sandbox database and add
+  `WORKER_SYSTEM_USER_ID=<id>` to `/opt/odyssey-finance-sandbox/.env` before
+  that deploy (see [Finance sandbox deployment](FINANCE_SANDBOX_DEPLOYMENT.md));
+- local Docker Compose and native development: create the user in the local
+  database and set `WORKER_SYSTEM_USER_ID` in `.env.example` (Compose) or your
+  shell (`go run ./cmd/worker`), otherwise the worker container or process
+  exits at start.
+
+Online payment events that fail permanently (invoice unknown or of another
+company than the event, worker system user missing) are parked in the outbox
+instead of retried; the recovery steps are in
+[Marketplace import parked](operations/marketplace-import-parked.md#payment-events-parked-by-a-permanent-failure).
 
 ### Worker Database Pool and PostgreSQL Settings
 

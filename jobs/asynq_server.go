@@ -55,6 +55,16 @@ type WorkerConfig struct {
 	// RegisterBIExport enables the analytics:bi_export handler (in addition
 	// to Analytics and Connectors being set).
 	RegisterBIExport bool
+	// SalesOrderEmail enables the sales:order_email handler when its reader
+	// and renderer are set.
+	SalesOrderEmail SalesOrderEmailConfig
+}
+
+// SalesOrderEmailConfig wires the sales:order_email handler.
+type SalesOrderEmailConfig struct {
+	Reader   SalesOrderEmailReader
+	Renderer SalesOrderEmailRenderer
+	Mailer   PDFMailer
 }
 
 // WorkerConcurrency is the number of tasks a worker process runs at once.
@@ -80,6 +90,9 @@ func NewWorker(cfg WorkerConfig) (*Worker, error) {
 	if cfg.RegisterBIExport && cfg.Analytics != nil && cfg.Connectors != nil {
 		biExportJob := NewBIExportJob(cfg.Analytics, cfg.Connectors)
 		mux.HandleFunc(TaskBIExport, biExportJob.Handle)
+	}
+	if cfg.SalesOrderEmail.Reader != nil && cfg.SalesOrderEmail.Renderer != nil {
+		mux.HandleFunc(TypeSalesOrderEmail, HandleSalesOrderEmailTask(cfg.Logger, cfg.SalesOrderEmail.Reader, cfg.SalesOrderEmail.Renderer, cfg.SalesOrderEmail.Mailer))
 	}
 	for _, h := range cfg.Handlers {
 		if h.Type == "" || h.Handler == nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,11 +30,21 @@ var (
 	// ErrInvoiceTotalsMismatch is returned when subtotal + tax does not equal
 	// the total, which would post an unbalanced journal.
 	ErrInvoiceTotalsMismatch = errors.New("ar: subtotal plus tax must equal total")
+	// ErrCustomerNotFound is returned when an invoice names a customer that
+	// does not exist or belongs to another company.
+	ErrCustomerNotFound = errors.New("ar: customer not found")
+	// ErrDeliveryOrderNotFound is returned when an invoice is created from a
+	// delivery order of another company.
+	ErrDeliveryOrderNotFound = errors.New("ar: delivery order not found")
 )
 
 func init() {
+	shared.RegisterUserSafeMessage(ErrAlreadyInvoiced, "This delivery order already has an invoice.")
 	shared.RegisterUserSafeMessage(ErrDuplicateInvoiceNumber, "Invoice number already exists.")
 	shared.RegisterUserSafeMessage(ErrInvoiceTotalsMismatch, "Subtotal plus tax must equal the total.")
+	shared.RegisterUserSafeMessage(ErrInvoiceNotFound, "Invoice not found.")
+	shared.RegisterUserSafeMessage(ErrCustomerNotFound, "Customer not found.")
+	shared.RegisterUserSafeMessage(ErrDeliveryOrderNotFound, "Delivery order not found.")
 }
 
 // invoiceTotalsTolerance is the rounding slack allowed between subtotal + tax
@@ -42,6 +53,12 @@ const invoiceTotalsTolerance = 0.005
 
 // RepositoryPort defines data access methods for AR.
 type RepositoryPort interface {
+	// Company scoping: ar_invoices has no company_id, an invoice belongs to
+	// its customer's company. Both return ErrInvoiceNotFound /
+	// ErrCustomerNotFound for a missing row and a plain error otherwise.
+	InvoiceCompanyID(ctx context.Context, invoiceID int64) (int64, error)
+	CustomerCompanyID(ctx context.Context, customerID int64) (int64, error)
+
 	// Invoice operations
 	CreateARInvoice(ctx context.Context, input CreateARInvoiceInput) (*ARInvoice, error)
 	CreateARInvoiceLine(ctx context.Context, invoiceID int64, line CreateARInvoiceLineInput) (*ARInvoiceLine, error)
@@ -60,14 +77,17 @@ type RepositoryPort interface {
 	CreateARPayment(ctx context.Context, input CreateARPaymentInput) (*ARPayment, error)
 	CreatePaymentAllocation(ctx context.Context, paymentID, invoiceID int64, amount float64) error
 	GeneratePaymentNumber(ctx context.Context) (string, error)
-	ListARPayments(ctx context.Context) ([]ARPayment, error)
+	ListARPayments(ctx context.Context, companyID int64) ([]ARPayment, error)
 	ListInvoicePayments(ctx context.Context, invoiceID int64) ([]ARPaymentSummary, error)
 
 	// Integration operations
 	EnqueueConnectorCommand(ctx context.Context, companyID int64, connectionID int64, commandType string, correlationID string, payload []byte) error
 
 	// Aging operations
-	ListAROutstanding(ctx context.Context) ([]ARInvoice, error)
+	ListAROutstanding(ctx context.Context, companyID int64) ([]ARInvoice, error)
+
+	// WithTxIsolation runs fn in one transaction at isolation level iso.
+	WithTxIsolation(ctx context.Context, iso pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error
 }
 
 // DeliveryServicePort for fetching delivery order details.
@@ -78,6 +98,7 @@ type DeliveryServicePort interface {
 // DeliveryOrderInfo contains delivery order data for invoicing.
 type DeliveryOrderInfo struct {
 	ID           int64
+	CompanyID    int64
 	DocNumber    string
 	CustomerID   int64
 	CustomerName string
@@ -214,13 +235,50 @@ func (s *Service) SetAuditLogger(audit AuditPort)        { s.audit = audit }
 // the composition-root wiring tests.
 func (s *Service) AuditLoggerConfigured() bool { return s.audit != nil }
 
-// CreateARInvoice creates a new AR invoice with lines.
-func (s *Service) CreateARInvoice(ctx context.Context, input CreateARInvoiceInput) (*ARInvoice, error) {
+// invoiceForCompany is the company gate of every by-id invoice operation: it
+// returns ErrInvoiceNotFound unless the invoice exists and its customer
+// belongs to companyID. Database errors are returned as they are.
+func (s *Service) invoiceForCompany(ctx context.Context, companyID, invoiceID int64) error {
+	if companyID <= 0 || invoiceID <= 0 {
+		return ErrInvoiceNotFound
+	}
+	owner, err := s.repo.InvoiceCompanyID(ctx, invoiceID)
+	if err != nil {
+		return err
+	}
+	if owner != companyID {
+		return ErrInvoiceNotFound
+	}
+	return nil
+}
+
+// customerForCompany returns ErrCustomerNotFound unless the customer belongs
+// to companyID.
+func (s *Service) customerForCompany(ctx context.Context, companyID, customerID int64) error {
+	if companyID <= 0 || customerID <= 0 {
+		return ErrCustomerNotFound
+	}
+	owner, err := s.repo.CustomerCompanyID(ctx, customerID)
+	if err != nil {
+		return err
+	}
+	if owner != companyID {
+		return ErrCustomerNotFound
+	}
+	return nil
+}
+
+// CreateARInvoice creates a new AR invoice with lines for a customer of
+// companyID.
+func (s *Service) CreateARInvoice(ctx context.Context, companyID int64, input CreateARInvoiceInput) (*ARInvoice, error) {
 	if input.CustomerID == 0 {
 		return nil, errors.New("customer ID required")
 	}
 	if input.Total <= 0 {
 		return nil, errors.New("total must be positive")
+	}
+	if err := s.customerForCompany(ctx, companyID, input.CustomerID); err != nil {
+		return nil, err
 	}
 	// A total-only invoice (the manual form) has no tax split: the whole
 	// total is revenue. Posting credits subtotal + tax against a debit of
@@ -258,10 +316,24 @@ func (s *Service) CreateARInvoice(ctx context.Context, input CreateARInvoiceInpu
 	return invoice, nil
 }
 
-// CreateARInvoiceFromDelivery creates an invoice from a delivered order.
-func (s *Service) CreateARInvoiceFromDelivery(ctx context.Context, input CreateARInvoiceFromDeliveryInput) (*ARInvoice, error) {
+// CreateARInvoiceFromDelivery creates an invoice from a delivered order of
+// companyID.
+func (s *Service) CreateARInvoiceFromDelivery(ctx context.Context, companyID int64, input CreateARInvoiceFromDeliveryInput) (*ARInvoice, error) {
 	if s.delivery == nil {
 		return nil, errors.New("delivery service not configured")
+	}
+	if companyID <= 0 {
+		return nil, ErrDeliveryOrderNotFound
+	}
+
+	// Get delivery order details; a delivery order of another company is
+	// reported as missing before anything else is looked at.
+	do, err := s.delivery.GetDeliveryOrderForInvoicing(ctx, input.DeliveryOrderID)
+	if err != nil {
+		return nil, err
+	}
+	if do.CompanyID != companyID {
+		return nil, ErrDeliveryOrderNotFound
 	}
 
 	// Check if already invoiced
@@ -271,12 +343,6 @@ func (s *Service) CreateARInvoiceFromDelivery(ctx context.Context, input CreateA
 	}
 	if count > 0 {
 		return nil, ErrAlreadyInvoiced
-	}
-
-	// Get delivery order details
-	do, err := s.delivery.GetDeliveryOrderForInvoicing(ctx, input.DeliveryOrderID)
-	if err != nil {
-		return nil, err
 	}
 
 	// Calculate totals
@@ -321,7 +387,7 @@ func (s *Service) CreateARInvoiceFromDelivery(ctx context.Context, input CreateA
 	}
 
 	// Create invoice
-	return s.CreateARInvoice(ctx, CreateARInvoiceInput{
+	return s.CreateARInvoice(ctx, companyID, CreateARInvoiceInput{
 		CustomerID:      do.CustomerID,
 		SOID:            do.SalesOrderID,
 		DeliveryOrderID: do.ID,
@@ -335,26 +401,42 @@ func (s *Service) CreateARInvoiceFromDelivery(ctx context.Context, input CreateA
 	})
 }
 
-// GetARInvoice retrieves an invoice by ID.
-func (s *Service) GetARInvoice(ctx context.Context, id int64) (*ARInvoice, error) {
+// GetARInvoice retrieves an invoice of companyID by ID.
+func (s *Service) GetARInvoice(ctx context.Context, companyID, id int64) (*ARInvoice, error) {
+	if err := s.invoiceForCompany(ctx, companyID, id); err != nil {
+		return nil, err
+	}
 	return s.repo.GetARInvoice(ctx, id)
 }
 
-// GetARInvoiceWithDetails retrieves invoice with lines and payments.
-func (s *Service) GetARInvoiceWithDetails(ctx context.Context, id int64) (*ARInvoiceWithDetails, error) {
+// GetARInvoiceWithDetails retrieves an invoice of companyID with lines and
+// payments.
+func (s *Service) GetARInvoiceWithDetails(ctx context.Context, companyID, id int64) (*ARInvoiceWithDetails, error) {
+	if err := s.invoiceForCompany(ctx, companyID, id); err != nil {
+		return nil, err
+	}
 	return s.repo.GetARInvoiceWithDetails(ctx, id)
 }
 
-// ListARInvoices returns invoices with optional filtering.
-func (s *Service) ListARInvoices(ctx context.Context, req ListARInvoicesRequest) ([]ARInvoice, error) {
+// ListARInvoices returns the invoices of companyID with optional filtering;
+// req.CompanyID is always replaced by companyID.
+func (s *Service) ListARInvoices(ctx context.Context, companyID int64, req ListARInvoicesRequest) ([]ARInvoice, error) {
+	if companyID <= 0 {
+		return nil, nil
+	}
+	req.CompanyID = companyID
 	if req.Limit == 0 {
 		req.Limit = 50
 	}
 	return s.repo.ListARInvoices(ctx, req)
 }
 
-// PostARInvoice posts a draft invoice and creates accounting entry.
-func (s *Service) PostARInvoice(ctx context.Context, input PostARInvoiceInput) error {
+// PostARInvoice posts a draft invoice of companyID and creates the
+// accounting entry.
+func (s *Service) PostARInvoice(ctx context.Context, companyID int64, input PostARInvoiceInput) error {
+	if err := s.invoiceForCompany(ctx, companyID, input.InvoiceID); err != nil {
+		return err
+	}
 	invoice, err := s.repo.GetARInvoice(ctx, input.InvoiceID)
 	if err != nil {
 		return err
@@ -362,16 +444,10 @@ func (s *Service) PostARInvoice(ctx context.Context, input PostARInvoiceInput) e
 	if invoice == nil {
 		return ErrInvoiceNotFound
 	}
-	if invoice.Status == ARStatusPosted && (s.accounting != nil || s.tax != nil) {
-		if s.accounting != nil {
-			if err = s.accounting.CreateARPostingJournal(ctx, invoice); err != nil {
-				return err
-			}
-		}
-		if s.tax != nil {
-			err = s.tax.RecordARInvoice(ctx, invoice.ID, input.PostedBy)
-		}
-		return err
+	// Posting is idempotent: an already POSTED invoice has its journal and tax
+	// capture, so a repeat call is a no-op rather than a re-run of the hooks.
+	if invoice.Status == ARStatusPosted {
+		return nil
 	}
 	if invoice.Status != ARStatusDraft {
 		return ErrInvalidStatus
@@ -478,8 +554,11 @@ func (s *Service) resolveInvoiceValuation(ctx context.Context, inv *ARInvoice) (
 	return &ARInvoiceValuation{OriginalAmount: accountingmoney.Must(original.String(), 2), BaseCurrency: base, BaseAmount: baseAmount, Rate: quote.Rate, RateDate: quote.RateDate, Source: quote.Source, LockedAt: now}, nil
 }
 
-// VoidARInvoice voids an invoice.
-func (s *Service) VoidARInvoice(ctx context.Context, input VoidARInvoiceInput) error {
+// VoidARInvoice voids an invoice of companyID.
+func (s *Service) VoidARInvoice(ctx context.Context, companyID int64, input VoidARInvoiceInput) error {
+	if err := s.invoiceForCompany(ctx, companyID, input.InvoiceID); err != nil {
+		return err
+	}
 	invoice, err := s.repo.GetARInvoice(ctx, input.InvoiceID)
 	if err != nil {
 		return err
@@ -503,8 +582,10 @@ func (s *Service) VoidARInvoice(ctx context.Context, input VoidARInvoiceInput) e
 	return nil
 }
 
-// RegisterARPayment records a payment and allocates to invoice(s).
-func (s *Service) RegisterARPayment(ctx context.Context, input CreateARPaymentInput) (*ARPayment, error) {
+// RegisterARPayment records a payment and allocates it to invoice(s) of
+// companyID. Every allocated invoice must belong to companyID, so a payment
+// never spans companies (its company is that of ar_payments.ar_invoice_id).
+func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input CreateARPaymentInput) (*ARPayment, error) {
 	amount, err := fx.FromLegacyFloat(input.Amount, 2)
 	if err != nil || amount.Cmp(fx.MustDecimal("0")) <= 0 {
 		return nil, errors.New("amount must be positive")
@@ -516,6 +597,8 @@ func (s *Service) RegisterARPayment(ctx context.Context, input CreateARPaymentIn
 	// Validate allocations don't exceed payment amount and resolve one locked
 	// payment quote for all allocations.
 	totalAllocated := fx.MustDecimal("0")
+	allocatedPerInvoice := make(map[int64]fx.Decimal, len(input.Allocations))
+	invoiceIDs := make([]int64, 0, len(input.Allocations))
 	var firstInvoice *ARInvoice
 	for _, alloc := range input.Allocations {
 		allocated, err := fx.FromLegacyFloat(alloc.Amount, 2)
@@ -524,6 +607,9 @@ func (s *Service) RegisterARPayment(ctx context.Context, input CreateARPaymentIn
 		}
 		totalAllocated = totalAllocated.Add(allocated)
 
+		if err := s.invoiceForCompany(ctx, companyID, alloc.ARInvoiceID); err != nil {
+			return nil, err
+		}
 		invoice, err := s.repo.GetARInvoice(ctx, alloc.ARInvoiceID)
 		if err != nil {
 			return nil, err
@@ -544,16 +630,17 @@ func (s *Service) RegisterARPayment(ctx context.Context, input CreateARPaymentIn
 			return nil, errors.New("payment allocations must use one currency")
 		}
 
-		// Check invoice balance
-		_, _, balance, err := s.repo.GetInvoiceBalance(ctx, alloc.ARInvoiceID)
-		if err != nil {
-			return nil, err
-		}
-		balanceDecimal, err := fx.FromLegacyFloat(balance, 2)
-		if err != nil || allocated.Cmp(balanceDecimal) > 0 {
-			return nil, ErrInsufficientAmount
+		// One payment may allocate to the same invoice twice: the balance
+		// check (inside the transaction, under the invoice lock) is on the
+		// sum per invoice.
+		if prev, ok := allocatedPerInvoice[alloc.ARInvoiceID]; ok {
+			allocatedPerInvoice[alloc.ARInvoiceID] = prev.Add(allocated)
+		} else {
+			allocatedPerInvoice[alloc.ARInvoiceID] = allocated
+			invoiceIDs = append(invoiceIDs, alloc.ARInvoiceID)
 		}
 	}
+	sort.Slice(invoiceIDs, func(i, j int) bool { return invoiceIDs[i] < invoiceIDs[j] })
 
 	if totalAllocated.Cmp(amount) > 0 {
 		return nil, errors.New("total allocation exceeds payment amount")
@@ -603,71 +690,92 @@ func (s *Service) RegisterARPayment(ctx context.Context, input CreateARPaymentIn
 	}
 
 	payment := &ARPayment{Number: input.Number, Amount: input.Amount, Currency: paymentVal.Currency, OriginalAmount: paymentVal.OriginalAmount, BaseCurrency: paymentVal.BaseCurrency, BaseAmount: paymentVal.BaseAmount, FXRate: paymentVal.Rate, FXRateDate: paymentVal.RateDate, FXRateSource: paymentVal.Source, FXRateLockedAt: paymentVal.LockedAt, PaidAt: input.PaidAt, Method: input.Method, Note: input.Note, CreatedBy: input.CreatedBy}
-	if repo, ok := s.repo.(interface {
-		WithTx(context.Context, func(context.Context, TxRepository) error) error
-	}); ok {
-		err = repo.WithTx(ctx, func(txctx context.Context, tx TxRepository) error {
-			if input.Number == "" {
-				number, err := tx.GeneratePaymentNumber(txctx)
-				if err != nil {
-					return err
-				}
-				input.Number = number
-				payment.Number = number
-			}
-			created, err := tx.CreateARPayment(txctx, input)
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(txctx context.Context, tx TxRepository) error {
+		if err := checkPaymentAllocations(txctx, tx, invoiceIDs, allocatedPerInvoice); err != nil {
+			return err
+		}
+		if input.Number == "" {
+			number, err := tx.GeneratePaymentNumber(txctx)
 			if err != nil {
 				return err
 			}
-			payment.ID = created.ID
-			writer, _ := tx.(TxARPaymentValuationWriter)
+			input.Number = number
+			payment.Number = number
+		}
+		created, err := tx.CreateARPayment(txctx, input)
+		if err != nil {
+			return err
+		}
+		payment.ID = created.ID
+		writer, _ := tx.(TxARPaymentValuationWriter)
+		if writer != nil {
+			if err := writer.UpdateARPaymentValuation(txctx, payment.ID, paymentVal); err != nil {
+				return err
+			}
+		}
+		for i, alloc := range input.Allocations {
+			if err := tx.CreatePaymentAllocation(txctx, payment.ID, alloc.ARInvoiceID, alloc.Amount); err != nil {
+				return err
+			}
 			if writer != nil {
-				if err := writer.UpdateARPaymentValuation(txctx, payment.ID, paymentVal); err != nil {
+				if err := writer.UpdateARAllocationValuation(txctx, payment.ID, alloc.ARInvoiceID, allocVals[i]); err != nil {
 					return err
 				}
 			}
-			for i, alloc := range input.Allocations {
-				if err := tx.CreatePaymentAllocation(txctx, payment.ID, alloc.ARInvoiceID, alloc.Amount); err != nil {
-					return err
-				}
-				if writer != nil {
-					if err := writer.UpdateARAllocationValuation(txctx, payment.ID, alloc.ARInvoiceID, allocVals[i]); err != nil {
+			if handle, ok := tx.(interface{ PGXTx() pgx.Tx }); ok {
+				if journal, ok := s.accounting.(TransactionalARPaymentFXJournalPort); ok {
+					invoice, _ := s.repo.GetARInvoice(ctx, alloc.ARInvoiceID)
+					if err := journal.CreateARRealizedFXJournalTx(txctx, handle.PGXTx(), payment, invoice, allocVals[i]); err != nil {
 						return err
 					}
 				}
-				if handle, ok := tx.(interface{ PGXTx() pgx.Tx }); ok {
-					if journal, ok := s.accounting.(TransactionalARPaymentFXJournalPort); ok {
-						invoice, _ := s.repo.GetARInvoice(ctx, alloc.ARInvoiceID)
-						if err := journal.CreateARRealizedFXJournalTx(txctx, handle.PGXTx(), payment, invoice, allocVals[i]); err != nil {
-							return err
-						}
-					}
-					if audit, ok := s.audit.(TransactionalAuditPort); ok {
-						if err := audit.RecordTx(txctx, handle.PGXTx(), shared.AuditLog{ActorID: input.CreatedBy, Action: "record", Entity: "ar_payment", EntityID: strconv.FormatInt(payment.ID, 10), Meta: map[string]any{"fx_rate": paymentVal.Rate.String(), "allocation_id": alloc.ARInvoiceID}}); err != nil {
-							return err
-						}
+				if audit, ok := s.audit.(TransactionalAuditPort); ok {
+					if err := audit.RecordTx(txctx, handle.PGXTx(), shared.AuditLog{ActorID: input.CreatedBy, Action: "record", Entity: "ar_payment", EntityID: strconv.FormatInt(payment.ID, 10), Meta: map[string]any{"fx_rate": paymentVal.Rate.String(), "allocation_id": alloc.ARInvoiceID}}); err != nil {
+						return err
 					}
 				}
 			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
 		}
-		return payment, nil
-	}
-	created, err := s.repo.CreateARPayment(ctx, input)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	payment.ID = created.ID
-	for _, alloc := range input.Allocations {
-		if err := s.repo.CreatePaymentAllocation(ctx, payment.ID, alloc.ARInvoiceID, alloc.Amount); err != nil {
-			return nil, err
+	return payment, nil
+}
+
+// checkPaymentAllocations is the first step of the payment transaction: it
+// locks the allocated invoices (ids sorted), reads their balances after the
+// lock, and then per invoice requires a payable status (ErrInvalidStatus)
+// before the summed allocation fits the balance (ErrInsufficientAmount).
+// A payment that queued behind a concurrent one re-reads the row and the
+// allocations that one committed, so it fails here instead of overpaying.
+func checkPaymentAllocations(ctx context.Context, tx TxRepository, ids []int64, allocated map[int64]fx.Decimal) error {
+	locked, err := tx.LockInvoicesForUpdate(ctx, ids)
+	if err != nil {
+		return err
+	}
+	if len(locked) != len(ids) {
+		return ErrInvoiceNotFound
+	}
+	balances, err := tx.InvoiceBalancesTx(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, inv := range locked {
+		// PAID is accepted here and refused by the balance check: the
+		// payment trigger flips an invoice to PAID only once payments cover
+		// the total, so its balance is never positive, and a payment that
+		// lost the race to a full payment reports the exceeded balance.
+		if inv.Status != ARStatusPosted && inv.Status != ARStatusPaid {
+			return ErrInvalidStatus
+		}
+		balance, err := fx.FromLegacyFloat(balances[inv.ID], 2)
+		if err != nil || allocated[inv.ID].Cmp(balance) > 0 {
+			return ErrInsufficientAmount
 		}
 	}
-	_ = firstInvoice
-	return payment, nil
+	return nil
 }
 
 func (s *Service) resolvePaymentRate(ctx context.Context, base, currency string, date time.Time) (fx.FXQuote, error) {
@@ -680,14 +788,21 @@ func (s *Service) resolvePaymentRate(ctx context.Context, base, currency string,
 	return s.fxResolver.Resolve(ctx, base, currency, date)
 }
 
-// GetARPayments returns all AR payments.
-func (s *Service) GetARPayments(ctx context.Context) ([]ARPayment, error) {
-	return s.repo.ListARPayments(ctx)
+// GetARPayments returns the AR payments of companyID.
+func (s *Service) GetARPayments(ctx context.Context, companyID int64) ([]ARPayment, error) {
+	if companyID <= 0 {
+		return nil, nil
+	}
+	return s.repo.ListARPayments(ctx, companyID)
 }
 
-// CalculateARAging groups invoices by due date buckets.
-func (s *Service) CalculateARAging(ctx context.Context, asOf time.Time) (ARAgingBucket, error) {
-	invoices, err := s.repo.ListAROutstanding(ctx)
+// CalculateARAging groups the outstanding invoices of companyID by due date
+// buckets.
+func (s *Service) CalculateARAging(ctx context.Context, companyID int64, asOf time.Time) (ARAgingBucket, error) {
+	if companyID <= 0 {
+		return ARAgingBucket{}, nil
+	}
+	invoices, err := s.repo.ListAROutstanding(ctx, companyID)
 	if err != nil {
 		return ARAgingBucket{}, err
 	}
@@ -724,8 +839,12 @@ func (s *Service) CalculateARAging(ctx context.Context, asOf time.Time) (ARAging
 	return ARAgingBucket{Current: legacyFloat(current), Bucket30: legacyFloat(bucket30), Bucket60: legacyFloat(bucket60), Bucket90: legacyFloat(bucket90), Bucket120: legacyFloat(bucket120)}, nil
 }
 
-// InitiateOnlinePayment triggers an async payment via an external connector (e.g. Stripe)
+// InitiateOnlinePayment triggers an async payment via an external connector
+// (e.g. Stripe) for an invoice of input.CompanyID.
 func (s *Service) InitiateOnlinePayment(ctx context.Context, input InitiateOnlinePaymentInput) error {
+	if err := s.invoiceForCompany(ctx, input.CompanyID, input.InvoiceID); err != nil {
+		return err
+	}
 	invoice, err := s.repo.GetARInvoice(ctx, input.InvoiceID)
 	if err != nil {
 		return err
@@ -756,7 +875,7 @@ func (s *Service) InitiateOnlinePayment(ctx context.Context, input InitiateOnlin
 		"source":      input.SourceToken,
 		"description": "Payment for Invoice " + invoice.Number,
 	}
-	
+
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		return err

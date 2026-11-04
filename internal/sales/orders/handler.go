@@ -1,10 +1,11 @@
 package orders
 
 import (
-	"fmt"
+	"context"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -13,8 +14,10 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
+	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
 type Handler struct {
@@ -26,7 +29,13 @@ type Handler struct {
 	templates        *view.Engine
 	csrf             *shared.CSRFManager
 	rbac             rbac.Middleware
-	asynqClient      *asynq.Client
+	enqueuer         TaskEnqueuer
+}
+
+// TaskEnqueuer submits background tasks (*asynq.Client). A nil enqueuer
+// means the queue is not configured.
+type TaskEnqueuer interface {
+	EnqueueContext(ctx context.Context, task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
 }
 
 func NewHandler(
@@ -38,7 +47,7 @@ func NewHandler(
 	templates *view.Engine,
 	csrf *shared.CSRFManager,
 	rbac rbac.Middleware,
-	asynqClient *asynq.Client,
+	enqueuer TaskEnqueuer,
 ) *Handler {
 	return &Handler{
 		logger:           logger,
@@ -49,14 +58,26 @@ func NewHandler(
 		templates:        templates,
 		csrf:             csrf,
 		rbac:             rbac,
-		asynqClient:      asynqClient,
+		enqueuer:         enqueuer,
 	}
+}
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrProductNotAvailable, "A product on this order is not available to the active company.")
+	shared.RegisterUserSafeMessage(ErrWarehouseNotAvailable, "The fulfillment warehouse does not belong to the active company.")
+	shared.RegisterUserSafeMessage(ErrQuotationCustomerMismatch, "The quotation belongs to a different customer.")
 }
 
 type formErrors map[string]string
 
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
-	companyID := h.getCurrentCompanyID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
+	companyID := ident.CompanyID
 
 	status := r.URL.Query().Get("status")
 	var statusPtr *SalesOrderStatus
@@ -103,24 +124,30 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid ID", http.StatusBadRequest)
 		return
 	}
 
-	order, err := h.service.Get(r.Context(), id)
+	order, err := h.service.Get(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		h.logger.Error("get order failed", "error", err)
 		http.Error(w, "Order not found", http.StatusNotFound)
 		return
 	}
 
-	customer, _ := h.customerService.Get(r.Context(), order.CustomerID)
+	customer, _ := h.customerService.Get(r.Context(), ident.CompanyID, order.CustomerID)
 
 	var quotation *quotations.Quotation
 	if order.QuotationID != nil {
-		quotation, _ = h.quotationService.Get(r.Context(), *order.QuotationID)
+		quotation, _ = h.quotationService.Get(r.Context(), ident.CompanyID, *order.QuotationID)
 	}
 
 	h.render(w, r, "pages/sales/order_detail.html", map[string]any{
@@ -131,7 +158,13 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {
-	companyID := h.getCurrentCompanyID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
+	companyID := ident.CompanyID
 	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{
 		CompanyID: companyID,
 		Limit:     1000,
@@ -145,16 +178,35 @@ func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Bad request", http.StatusBadRequest)
 		return
 	}
 
-	companyID := h.getCurrentCompanyID(r)
-	userID := h.getCurrentUserID(r)
+	companyID := ident.CompanyID
+	userID := ident.UserID
 
-	customerID, _ := strconv.ParseInt(r.PostFormValue("customer_id"), 10, 64)
-	orderDate, _ := time.Parse("2006-01-02", r.PostFormValue("order_date"))
+	customerID, err := salesshared.ParseHeaderID("customer_id", r.PostFormValue("customer_id"))
+	if err != nil {
+		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		return
+	}
+	orderDate, err := salesshared.ParseHeaderDate("order_date", r.PostFormValue("order_date"))
+	if err != nil {
+		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		return
+	}
+	expectedDeliveryDate, err := salesshared.ParseOptionalDate("expected_delivery_date", r.PostFormValue("expected_delivery_date"))
+	if err != nil {
+		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		return
+	}
 
 	var quotationID *int64
 	if qID := r.PostFormValue("quotation_id"); qID != "" {
@@ -164,23 +216,22 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	lines, err := h.parseSalesOrderLines(r)
+	if err == nil && len(lines) == 0 {
+		err = salesshared.NoLines()
+	}
 	if err != nil {
-		h.renderFormError(w, r, shared.UserSafeMessage(err), nil)
+		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
 		return
 	}
 
 	req := CreateSalesOrderRequest{
-		CompanyID:   companyID,
-		CustomerID:  customerID,
-		QuotationID: quotationID,
-		OrderDate:   orderDate,
-		Currency:    r.PostFormValue("currency"),
-		Lines:       lines,
-	}
-	if d := r.PostFormValue("expected_delivery_date"); d != "" {
-		if t, err := time.Parse("2006-01-02", d); err == nil {
-			req.ExpectedDeliveryDate = &t
-		}
+		CompanyID:            companyID,
+		CustomerID:           customerID,
+		QuotationID:          quotationID,
+		OrderDate:            orderDate,
+		ExpectedDeliveryDate: expectedDeliveryDate,
+		Currency:             r.PostFormValue("currency"),
+		Lines:                lines,
 	}
 	if n := r.PostFormValue("notes"); n != "" {
 		req.Notes = &n
@@ -189,7 +240,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	order, err := h.service.Create(r.Context(), req, userID)
 	if err != nil {
 		h.logger.Error("create order failed", "error", err)
-		h.renderFormError(w, r, shared.UserSafeMessage(err), nil)
+		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
 		return
 	}
 
@@ -197,19 +248,25 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid ID", http.StatusBadRequest)
 		return
 	}
 
-	order, err := h.service.Get(r.Context(), id)
+	order, err := h.service.Get(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		http.Error(w, "Not found", http.StatusNotFound)
 		return
 	}
 
-	companyID := h.getCurrentCompanyID(r)
+	companyID := ident.CompanyID
 	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{
 		CompanyID: companyID,
 		Limit:     1000,
@@ -223,6 +280,12 @@ func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid ID", http.StatusBadRequest)
@@ -236,34 +299,36 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	req := UpdateSalesOrderRequest{}
 
-	if d := r.PostFormValue("order_date"); d != "" {
-		if t, err := time.Parse("2006-01-02", d); err == nil {
-			req.OrderDate = &t
-		}
+	if req.OrderDate, err = salesshared.ParseOptionalDate("order_date", r.PostFormValue("order_date")); err != nil {
+		h.renderUpdateError(w, r, ident.CompanyID, id, err)
+		return
 	}
-	if d := r.PostFormValue("expected_delivery_date"); d != "" {
-		if t, err := time.Parse("2006-01-02", d); err == nil {
-			req.ExpectedDeliveryDate = &t
-		}
+	if req.ExpectedDeliveryDate, err = salesshared.ParseOptionalDate("expected_delivery_date", r.PostFormValue("expected_delivery_date")); err != nil {
+		h.renderUpdateError(w, r, ident.CompanyID, id, err)
+		return
 	}
 	if n := r.PostFormValue("notes"); n != "" {
 		req.Notes = &n
 	}
 
+	// Lines omitted means a header-only update; posted lines replace the
+	// order's lines and must parse to at least one line.
 	if len(r.PostForm["product_id"]) > 0 {
 		lines, err := h.parseSalesOrderLines(r)
+		if err == nil && len(lines) == 0 {
+			err = salesshared.NoLines()
+		}
 		if err != nil {
-			h.renderFormError(w, r, shared.UserSafeMessage(err), nil)
+			h.renderUpdateError(w, r, ident.CompanyID, id, err)
 			return
 		}
 		req.Lines = &lines
 	}
 
-	order, err := h.service.Update(r.Context(), id, req)
+	order, err := h.service.Update(r.Context(), ident.CompanyID, id, req)
 	if err != nil {
 		h.logger.Error("update order failed", "error", err)
-		o, _ := h.service.Get(r.Context(), id)
-		h.renderFormError(w, r, shared.UserSafeMessage(err), o)
+		h.renderUpdateError(w, r, ident.CompanyID, id, err)
 		return
 	}
 
@@ -271,6 +336,12 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid quotation ID", http.StatusBadRequest)
@@ -282,7 +353,7 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	quotation, err := h.quotationService.Get(r.Context(), id)
+	quotation, err := h.quotationService.Get(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", "Quotation not found")
 		return
@@ -297,17 +368,17 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	orderDate := time.Now()
-	if d := r.PostFormValue("order_date"); d != "" {
-		if t, err := time.Parse("2006-01-02", d); err == nil {
-			orderDate = t
-		}
+	if d, err := salesshared.ParseOptionalDate("order_date", r.PostFormValue("order_date")); err != nil {
+		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
+		return
+	} else if d != nil {
+		orderDate = *d
 	}
 
-	var expectedDeliveryDate *time.Time
-	if d := r.PostFormValue("expected_delivery_date"); d != "" {
-		if t, err := time.Parse("2006-01-02", d); err == nil {
-			expectedDeliveryDate = &t
-		}
+	expectedDeliveryDate, err := salesshared.ParseOptionalDate("expected_delivery_date", r.PostFormValue("expected_delivery_date"))
+	if err != nil {
+		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
+		return
 	}
 	fulfillmentWarehouseID, err := strconv.ParseInt(r.PostFormValue("fulfillment_warehouse_id"), 10, 64)
 	if err != nil || fulfillmentWarehouseID <= 0 {
@@ -332,7 +403,7 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req := CreateSalesOrderRequest{
-		CompanyID:            quotation.CompanyID,
+		CompanyID:            ident.CompanyID,
 		CustomerID:           quotation.CustomerID,
 		QuotationID:          &quotation.ID,
 		OrderDate:            orderDate,
@@ -342,10 +413,10 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 		Notes:                quotation.Notes,
 	}
 
-	order, err := h.service.Create(r.Context(), req, h.getCurrentUserID(r))
+	order, err := h.service.Create(r.Context(), req, ident.UserID)
 	if err != nil {
 		h.logger.Error("convert quotation to order failed", "error", err, "quotation_id", id)
-		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
 		return
 	}
 
@@ -353,27 +424,47 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	userID := h.getCurrentUserID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 
-	_, err := h.service.Confirm(r.Context(), id, userID)
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Invalid order ID")
+		return
+	}
+	userID := ident.UserID
+
+	_, err = h.service.Confirm(r.Context(), ident.CompanyID, id, userID)
 	if err != nil {
 		h.logger.Error("confirm order failed", "error", err, "id", id)
-		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "success", "Sales order confirmed")
 }
 
 func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	userID := h.getCurrentUserID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Invalid order ID")
+		return
+	}
+	userID := ident.UserID
 	reason := r.PostFormValue("reason") // assuming posted via form or query? Original used form.
 
-	_, err := h.service.Cancel(r.Context(), id, userID, reason)
+	_, err = h.service.Cancel(r.Context(), ident.CompanyID, id, userID, reason)
 	if err != nil {
 		h.logger.Error("cancel order failed", "error", err, "id", id)
-		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "success", "Sales order cancelled")
@@ -381,6 +472,12 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 
 // EmailOrder enqueues a background job to send an order via email.
 func (h *Handler) EmailOrder(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
@@ -388,33 +485,54 @@ func (h *Handler) EmailOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	order, err := h.service.Get(r.Context(), id)
+	order, err := h.service.Get(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		h.logger.Error("get order for email", slog.Any("error", err), slog.Int64("id", id))
 		h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Failed to retrieve order")
 		return
 	}
 
-	customerEmail := "customer@example.com"
+	customer, err := h.customerService.Get(r.Context(), ident.CompanyID, order.CustomerID)
+	if err != nil {
+		h.logger.Error("get customer for order email", slog.Any("error", err), slog.Int64("id", id))
+		h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Failed to retrieve customer")
+		return
+	}
+	if customer.Email == nil || strings.TrimSpace(*customer.Email) == "" {
+		h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Customer has no email address")
+		return
+	}
+	if h.enqueuer == nil {
+		h.logger.Warn("order email requested but the task queue is not configured", slog.Int64("id", id))
+		h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Email delivery is not configured")
+		return
+	}
 
-	payload := fmt.Sprintf(`{"to": ["%s"], "subject": "Sales Order %s", "body_html": "<p>Please find attached your sales order.</p>"}`, customerEmail, order.DocNumber)
-
-	if h.asynqClient != nil {
-		task := asynq.NewTask("email:deliver", []byte(payload))
-		_, err = h.asynqClient.EnqueueContext(r.Context(), task)
-		if err != nil {
-			h.logger.Error("enqueue email task", slog.Any("error", err))
-			h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Failed to queue email")
-			return
-		}
-	} else {
-		h.logger.Warn("asynqClient is nil, email not sent")
+	// The worker reloads the order with the company and renders the PDF, so
+	// the task carries ids only.
+	task, err := jobs.NewSalesOrderEmailTask(jobs.SalesOrderEmailPayload{
+		CompanyID:   ident.CompanyID,
+		OrderID:     order.ID,
+		RequestedBy: ident.UserID,
+	})
+	if err == nil {
+		_, err = h.enqueuer.EnqueueContext(r.Context(), task)
+	}
+	if err != nil {
+		h.logger.Error("enqueue order email task", slog.Any("error", err), slog.Int64("id", id))
+		h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Failed to queue email")
+		return
 	}
 
 	h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "success", "Email successfully queued for delivery")
 }
 
 // Helpers
+
+// parseSalesOrderLines reads the posted line arrays. Every array must have one
+// value per product_id ("line %d is incomplete" otherwise) and every value
+// must parse; an error names the field and line. No product_id values means
+// no lines; the caller decides whether that is allowed.
 func (h *Handler) parseSalesOrderLines(r *http.Request) ([]CreateSalesOrderLineReq, error) {
 	productIDs := r.PostForm["product_id"]
 	warehouseIDs := r.PostForm["fulfillment_warehouse_id"]
@@ -424,23 +542,39 @@ func (h *Handler) parseSalesOrderLines(r *http.Request) ([]CreateSalesOrderLineR
 	discountPercents := r.PostForm["discount_percent"]
 	taxPercents := r.PostForm["tax_percent"]
 
-	if len(productIDs) == 0 {
-		return nil, nil
-	}
-	if len(warehouseIDs) != len(productIDs) || len(quantities) != len(productIDs) || len(uoms) != len(productIDs) || len(unitPrices) != len(productIDs) || len(discountPercents) != len(productIDs) || len(taxPercents) != len(productIDs) {
-		return nil, fmt.Errorf("each sales order line requires a fulfillment warehouse and complete values")
+	n := len(productIDs)
+	for _, values := range [][]string{warehouseIDs, quantities, uoms, unitPrices, discountPercents, taxPercents} {
+		if len(values) != n {
+			return nil, salesshared.LineIncomplete(min(len(values), n) + 1)
+		}
 	}
 
-	lines := make([]CreateSalesOrderLineReq, 0, len(productIDs))
+	lines := make([]CreateSalesOrderLineReq, 0, n)
 	for i := range productIDs {
-		pid, productErr := strconv.ParseInt(productIDs[i], 10, 64)
-		warehouseID, warehouseErr := strconv.ParseInt(warehouseIDs[i], 10, 64)
-		qty, quantityErr := strconv.ParseFloat(quantities[i], 64)
-		price, priceErr := strconv.ParseFloat(unitPrices[i], 64)
-		dist, discountErr := strconv.ParseFloat(discountPercents[i], 64)
-		tax, taxErr := strconv.ParseFloat(taxPercents[i], 64)
-		if productErr != nil || warehouseErr != nil || quantityErr != nil || priceErr != nil || discountErr != nil || taxErr != nil || pid <= 0 || warehouseID <= 0 {
-			return nil, fmt.Errorf("invalid sales order line %d", i+1)
+		line := i + 1
+		pid, err := salesshared.ParseFormID("product_id", line, productIDs[i])
+		if err != nil {
+			return nil, err
+		}
+		warehouseID, err := salesshared.ParseFormID("fulfillment_warehouse_id", line, warehouseIDs[i])
+		if err != nil {
+			return nil, err
+		}
+		qty, err := salesshared.ParseFormNumber("quantity", line, quantities[i], false)
+		if err != nil {
+			return nil, err
+		}
+		price, err := salesshared.ParseFormNumber("unit_price", line, unitPrices[i], false)
+		if err != nil {
+			return nil, err
+		}
+		discount, err := salesshared.ParseFormNumber("discount_percent", line, discountPercents[i], false)
+		if err != nil {
+			return nil, err
+		}
+		tax, err := salesshared.ParseFormNumber("tax_percent", line, taxPercents[i], false)
+		if err != nil {
+			return nil, err
 		}
 
 		lines = append(lines, CreateSalesOrderLineReq{
@@ -449,16 +583,22 @@ func (h *Handler) parseSalesOrderLines(r *http.Request) ([]CreateSalesOrderLineR
 			Quantity:               qty,
 			UOM:                    uoms[i],
 			UnitPrice:              price,
-			DiscountPercent:        dist,
+			DiscountPercent:        discount,
 			TaxPercent:             tax,
-			LineOrder:              i + 1,
+			LineOrder:              line,
 		})
 	}
 	return lines, nil
 }
 
-func (h *Handler) renderFormError(w http.ResponseWriter, r *http.Request, msg string, o *SalesOrder) {
-	companyID := h.getCurrentCompanyID(r)
+// renderUpdateError re-renders the edit form of order id with err's user
+// message and a 400.
+func (h *Handler) renderUpdateError(w http.ResponseWriter, r *http.Request, companyID, id int64, err error) {
+	o, _ := h.service.Get(r.Context(), companyID, id)
+	h.renderFormError(w, r, companyID, salesshared.UserMessage(err), o)
+}
+
+func (h *Handler) renderFormError(w http.ResponseWriter, r *http.Request, companyID int64, msg string, o *SalesOrder) {
 	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{CompanyID: companyID, Limit: 1000})
 
 	h.render(w, r, "pages/sales/order_form.html", map[string]any{
@@ -497,26 +637,6 @@ func (h *Handler) redirectWithFlash(w http.ResponseWriter, r *http.Request, url,
 	http.Redirect(w, r, url, http.StatusSeeOther)
 }
 
-func (h *Handler) getCurrentUserID(r *http.Request) int64 {
-	sess := shared.SessionFromContext(r.Context())
-	if sess != nil && sess.User() != "" {
-		if id, err := strconv.ParseInt(sess.User(), 10, 64); err == nil {
-			return id
-		}
-	}
-	return 1
-}
-
-func (h *Handler) getCurrentCompanyID(r *http.Request) int64 {
-	sess := shared.SessionFromContext(r.Context())
-	if sess != nil && sess.Get("company_id") != "" {
-		if id, err := strconv.ParseInt(sess.Get("company_id"), 10, 64); err == nil && id > 0 {
-			return id
-		}
-	}
-	return 1
-}
-
 func (h *Handler) parseDate(s string) *time.Time {
 	if s == "" {
 		return nil
@@ -526,4 +646,16 @@ func (h *Handler) parseDate(s string) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// identity returns the session user and active company. ok is false when the
+// request has no complete tenant identity; there is no fallback user or
+// company, and callers answer 401.
+func identity(r *http.Request) (shared.RequestIdentity, bool) {
+	return shared.IdentityFromContext(r.Context())
+}
+
+// unauthorized answers a request without a session user and active company.
+func unauthorized(w http.ResponseWriter) {
+	shared.WriteHTTPError(w, http.StatusUnauthorized, "")
 }

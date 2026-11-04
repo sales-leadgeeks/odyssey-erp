@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
@@ -50,6 +51,10 @@ type createCountingRepo struct {
 
 func (r *createCountingRepo) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
 	return fn(ctx, &createCountingTx{returnTxFake: returnTxFake{repo: &r.returnRepoFake}, repo: r})
+}
+
+func (r *createCountingRepo) WithTxIsolation(ctx context.Context, _ pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error {
+	return r.WithTx(ctx, fn)
 }
 
 type createCountingTx struct {

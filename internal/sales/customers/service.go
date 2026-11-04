@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 )
 
 type Service struct {
@@ -14,7 +18,13 @@ func NewService(repo Repository) *Service {
 	return &Service{repo: repo}
 }
 
+// Create creates an active customer of req.CompanyID. The request must pass
+// its field tags (a *shared.ValidationError otherwise) and the code must be
+// unused in the company (ErrAlreadyExists).
 func (s *Service) Create(ctx context.Context, req CreateCustomerRequest, createdBy int64) (*Customer, error) {
+	if err := salesshared.Struct(req); err != nil {
+		return nil, err
+	}
 	// Check if code already exists
 	existing, err := s.repo.GetByCode(ctx, req.CompanyID, req.Code)
 	if err != nil && !errors.Is(err, ErrNotFound) {
@@ -51,6 +61,10 @@ func (s *Service) Create(ctx context.Context, req CreateCustomerRequest, created
 		return err
 	})
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == customerCodeConstraint {
+			return nil, fmt.Errorf("%w: customer code already exists", ErrAlreadyExists)
+		}
 		return nil, fmt.Errorf("create customer: %w", err)
 	}
 
@@ -58,9 +72,13 @@ func (s *Service) Create(ctx context.Context, req CreateCustomerRequest, created
 	return &customer, nil
 }
 
-func (s *Service) Update(ctx context.Context, id int64, req UpdateCustomerRequest) (*Customer, error) {
-	// Check if customer exists
-	existing, err := s.repo.Get(ctx, id)
+// Update changes a customer of the company; a customer of another company
+// (or a companyID <= 0) answers ErrNotFound.
+func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateCustomerRequest) (*Customer, error) {
+	if err := salesshared.Struct(req); err != nil {
+		return nil, err
+	}
+	existing, err := ForCompany(ctx, s.repo, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get customer: %w", err)
 	}
@@ -114,17 +132,55 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateCustomerReques
 	}
 
 	err = s.repo.WithTx(ctx, func(ctx context.Context, repo Repository) error {
-		return repo.Update(ctx, id, updates)
+		return repo.Update(ctx, companyID, id, updates)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("update customer: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return ForCompany(ctx, s.repo, companyID, id)
 }
 
-func (s *Service) Get(ctx context.Context, id int64) (*Customer, error) {
-	return s.repo.Get(ctx, id)
+// Deactivate marks a customer of the company inactive; a customer of another
+// company (or a companyID <= 0) answers ErrNotFound. It goes through the
+// company-scoped Update.
+func (s *Service) Deactivate(ctx context.Context, companyID, id int64) (*Customer, error) {
+	return s.setActive(ctx, companyID, id, false)
+}
+
+// Reactivate marks a customer of the company active again; scoped as
+// Deactivate.
+func (s *Service) Reactivate(ctx context.Context, companyID, id int64) (*Customer, error) {
+	return s.setActive(ctx, companyID, id, true)
+}
+
+func (s *Service) setActive(ctx context.Context, companyID, id int64, active bool) (*Customer, error) {
+	return s.Update(ctx, companyID, id, UpdateCustomerRequest{IsActive: &active})
+}
+
+// Get returns a customer of the company; a customer of another company (or a
+// companyID <= 0) answers ErrNotFound.
+func (s *Service) Get(ctx context.Context, companyID, id int64) (*Customer, error) {
+	return ForCompany(ctx, s.repo, companyID, id)
+}
+
+// ForCompany loads a customer through the company-scoped repository and
+// hides one of another company: a customer whose company is not companyID,
+// or a companyID <= 0 (a session without a company), answers ErrNotFound as
+// an unknown id does (the delivery orderForCompany pattern). The quotation
+// and order services use it to verify a document's customer.
+func ForCompany(ctx context.Context, repo Repository, companyID, id int64) (*Customer, error) {
+	if companyID <= 0 {
+		return nil, ErrNotFound
+	}
+	c, err := repo.Get(ctx, companyID, id)
+	if err != nil {
+		return nil, err
+	}
+	if c.CompanyID != companyID {
+		return nil, ErrNotFound
+	}
+	return c, nil
 }
 
 func (s *Service) GetByCode(ctx context.Context, companyID int64, code string) (*Customer, error) {

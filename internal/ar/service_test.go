@@ -2,10 +2,15 @@ package ar
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
+
+	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type memoryARRepo struct {
@@ -18,6 +23,42 @@ type memoryARRepo struct {
 	nextLineID     int64
 	invoiceCounter int64
 	paymentCounter int64
+
+	// customerCompany maps customer id to customers.company_id; customers
+	// not listed belong to testCompanyID.
+	customerCompany map[int64]int64
+	// failWith, when set, is returned by every invoice read (a transient
+	// database error).
+	failWith error
+	// listCompanies records the company filter of every list query
+	// (ListARInvoices, ListARPayments, ListAROutstanding) so tests can assert
+	// the session company reached the repository.
+	listCompanies []int64
+}
+
+// testCompanyID is the company of every customer a test does not map.
+const testCompanyID int64 = 1
+
+func (r *memoryARRepo) companyOf(customerID int64) int64 {
+	if c, ok := r.customerCompany[customerID]; ok {
+		return c
+	}
+	return testCompanyID
+}
+
+func (r *memoryARRepo) InvoiceCompanyID(_ context.Context, invoiceID int64) (int64, error) {
+	if r.failWith != nil {
+		return 0, r.failWith
+	}
+	inv, ok := r.invoices[invoiceID]
+	if !ok {
+		return 0, ErrInvoiceNotFound
+	}
+	return r.companyOf(inv.CustomerID), nil
+}
+
+func (r *memoryARRepo) CustomerCompanyID(_ context.Context, customerID int64) (int64, error) {
+	return r.companyOf(customerID), nil
 }
 
 func newMemoryARRepo() *memoryARRepo {
@@ -85,6 +126,9 @@ func (r *memoryARRepo) GetARInvoiceByDelivery(_ context.Context, deliveryOrderID
 }
 
 func (r *memoryARRepo) GetARInvoiceWithDetails(ctx context.Context, id int64) (*ARInvoiceWithDetails, error) {
+	if r.failWith != nil {
+		return nil, r.failWith
+	}
 	inv, ok := r.invoices[id]
 	if !ok {
 		return nil, nil
@@ -107,12 +151,16 @@ func (r *memoryARRepo) GetARInvoiceWithDetails(ctx context.Context, id int64) (*
 }
 
 func (r *memoryARRepo) ListARInvoices(ctx context.Context, req ListARInvoicesRequest) ([]ARInvoice, error) {
+	r.listCompanies = append(r.listCompanies, req.CompanyID)
 	var out []ARInvoice
 	for _, inv := range r.invoices {
 		if req.Status != "" && inv.Status != req.Status {
 			continue
 		}
 		if req.CustomerID != 0 && inv.CustomerID != req.CustomerID {
+			continue
+		}
+		if r.companyOf(inv.CustomerID) != req.CompanyID {
 			continue
 		}
 		out = append(out, *inv)
@@ -203,9 +251,14 @@ func (r *memoryARRepo) CreatePaymentAllocation(ctx context.Context, paymentID, i
 	return nil
 }
 
-func (r *memoryARRepo) ListARPayments(ctx context.Context) ([]ARPayment, error) {
+func (r *memoryARRepo) ListARPayments(ctx context.Context, companyID int64) ([]ARPayment, error) {
+	r.listCompanies = append(r.listCompanies, companyID)
 	var out []ARPayment
 	for _, p := range r.payments {
+		inv, ok := r.invoices[p.ARInvoiceID]
+		if !ok || r.companyOf(inv.CustomerID) != companyID {
+			continue
+		}
 		out = append(out, *p)
 	}
 	return out, nil
@@ -240,10 +293,39 @@ func (r *memoryARRepo) EnqueueConnectorCommand(ctx context.Context, companyID in
 	return nil
 }
 
-func (r *memoryARRepo) ListAROutstanding(ctx context.Context) ([]ARInvoice, error) {
+// WithTxIsolation runs fn against the memory repository itself, which is
+// also its TxRepository.
+func (r *memoryARRepo) WithTxIsolation(ctx context.Context, _ pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error {
+	return fn(ctx, r)
+}
+
+func (r *memoryARRepo) LockInvoicesForUpdate(_ context.Context, ids []int64) ([]LockedInvoice, error) {
+	out := make([]LockedInvoice, 0, len(ids))
+	for _, id := range ids {
+		if inv, ok := r.invoices[id]; ok {
+			out = append(out, LockedInvoice{ID: id, Status: inv.Status, Total: inv.Total, Currency: inv.Currency})
+		}
+	}
+	return out, nil
+}
+
+func (r *memoryARRepo) InvoiceBalancesTx(ctx context.Context, ids []int64) (map[int64]float64, error) {
+	out := make(map[int64]float64, len(ids))
+	for _, id := range ids {
+		_, _, balance, err := r.GetInvoiceBalance(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = balance
+	}
+	return out, nil
+}
+
+func (r *memoryARRepo) ListAROutstanding(ctx context.Context, companyID int64) ([]ARInvoice, error) {
+	r.listCompanies = append(r.listCompanies, companyID)
 	var out []ARInvoice
 	for _, inv := range r.invoices {
-		if inv.Status == ARStatusPosted {
+		if inv.Status == ARStatusPosted && r.companyOf(inv.CustomerID) == companyID {
 			out = append(out, *inv)
 		}
 	}
@@ -271,7 +353,7 @@ func TestCreateARInvoice(t *testing.T) {
 		},
 	}
 
-	inv, err := svc.CreateARInvoice(ctx, input)
+	inv, err := svc.CreateARInvoice(ctx, testCompanyID, input)
 	require.NoError(t, err)
 	require.NotNil(t, inv)
 	require.Equal(t, "INV-001", inv.Number)
@@ -304,7 +386,7 @@ func TestCreateARInvoiceTotals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newMemoryARRepo()
 			svc := NewService(repo)
-			inv, err := svc.CreateARInvoice(context.Background(), CreateARInvoiceInput{
+			inv, err := svc.CreateARInvoice(context.Background(), testCompanyID, CreateARInvoiceInput{
 				CustomerID: 1, Number: tc.number, Currency: "IDR",
 				Subtotal: tc.subtotal, TaxAmount: tc.taxAmount, Total: tc.total,
 			})
@@ -326,7 +408,7 @@ func TestCreateARInvoiceRequiresCustomerID(t *testing.T) {
 	repo := newMemoryARRepo()
 	svc := NewService(repo)
 
-	_, err := svc.CreateARInvoice(ctx, CreateARInvoiceInput{
+	_, err := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{
 		Total: 100,
 	})
 	require.Error(t, err)
@@ -338,7 +420,7 @@ func TestCreateARInvoiceRequiresPositiveTotal(t *testing.T) {
 	repo := newMemoryARRepo()
 	svc := NewService(repo)
 
-	_, err := svc.CreateARInvoice(ctx, CreateARInvoiceInput{
+	_, err := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{
 		CustomerID: 100,
 		Total:      0,
 	})
@@ -351,14 +433,14 @@ func TestPostARInvoice(t *testing.T) {
 	repo := newMemoryARRepo()
 	svc := NewService(repo)
 
-	inv, _ := svc.CreateARInvoice(ctx, CreateARInvoiceInput{
+	inv, _ := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{
 		CustomerID: 100,
 		Number:     "INV-002",
 		Total:      500,
 		CreatedBy:  1,
 	})
 
-	err := svc.PostARInvoice(ctx, PostARInvoiceInput{
+	err := svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{
 		InvoiceID: inv.ID,
 		PostedBy:  2,
 	})
@@ -374,16 +456,16 @@ func TestPostARInvoiceInvalidStatus(t *testing.T) {
 	repo := newMemoryARRepo()
 	svc := NewService(repo)
 
-	inv, _ := svc.CreateARInvoice(ctx, CreateARInvoiceInput{
+	inv, _ := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{
 		CustomerID: 100,
 		Number:     "INV-003",
 		Total:      500,
 		CreatedBy:  1,
 	})
 
-	_ = svc.PostARInvoice(ctx, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 1})
+	require.NoError(t, svc.VoidARInvoice(ctx, testCompanyID, VoidARInvoiceInput{InvoiceID: inv.ID, VoidedBy: 1, VoidReason: "test"}))
 
-	err := svc.PostARInvoice(ctx, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 1})
+	err := svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 1})
 	require.Error(t, err)
 	require.Equal(t, ErrInvalidStatus, err)
 }
@@ -393,14 +475,14 @@ func TestVoidARInvoice(t *testing.T) {
 	repo := newMemoryARRepo()
 	svc := NewService(repo)
 
-	inv, _ := svc.CreateARInvoice(ctx, CreateARInvoiceInput{
+	inv, _ := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{
 		CustomerID: 100,
 		Number:     "INV-004",
 		Total:      500,
 		CreatedBy:  1,
 	})
 
-	err := svc.VoidARInvoice(ctx, VoidARInvoiceInput{
+	err := svc.VoidARInvoice(ctx, testCompanyID, VoidARInvoiceInput{
 		InvoiceID:  inv.ID,
 		VoidedBy:   3,
 		VoidReason: "Customer cancelled",
@@ -417,16 +499,16 @@ func TestRegisterARPayment(t *testing.T) {
 	repo := newMemoryARRepo()
 	svc := NewService(repo)
 
-	inv, _ := svc.CreateARInvoice(ctx, CreateARInvoiceInput{
+	inv, _ := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{
 		CustomerID: 100,
 		Number:     "INV-005",
 		Total:      1000,
 		CreatedBy:  1,
 	})
-	_ = svc.PostARInvoice(ctx, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 1})
+	_ = svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 1})
 
 	paidAt := time.Date(2026, 2, 20, 0, 0, 0, 0, time.UTC)
-	pay, err := svc.RegisterARPayment(ctx, CreateARPaymentInput{
+	pay, err := svc.RegisterARPayment(ctx, testCompanyID, CreateARPaymentInput{
 		Number:    "PAY-001",
 		Amount:    500,
 		PaidAt:    paidAt,
@@ -452,15 +534,15 @@ func TestRegisterARPaymentExceedsBalance(t *testing.T) {
 	repo := newMemoryARRepo()
 	svc := NewService(repo)
 
-	inv, _ := svc.CreateARInvoice(ctx, CreateARInvoiceInput{
+	inv, _ := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{
 		CustomerID: 100,
 		Number:     "INV-006",
 		Total:      100,
 		CreatedBy:  1,
 	})
-	_ = svc.PostARInvoice(ctx, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 1})
+	_ = svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 1})
 
-	_, err := svc.RegisterARPayment(ctx, CreateARPaymentInput{
+	_, err := svc.RegisterARPayment(ctx, testCompanyID, CreateARPaymentInput{
 		Number:    "PAY-002",
 		Amount:    200,
 		CreatedBy: 2,
@@ -477,15 +559,15 @@ func TestListARInvoices(t *testing.T) {
 	repo := newMemoryARRepo()
 	svc := NewService(repo)
 
-	_, _ = svc.CreateARInvoice(ctx, CreateARInvoiceInput{CustomerID: 100, Number: "INV-A", Total: 100, CreatedBy: 1})
-	inv2, _ := svc.CreateARInvoice(ctx, CreateARInvoiceInput{CustomerID: 100, Number: "INV-B", Total: 200, CreatedBy: 1})
-	_ = svc.PostARInvoice(ctx, PostARInvoiceInput{InvoiceID: inv2.ID, PostedBy: 1})
+	_, _ = svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 100, Number: "INV-A", Total: 100, CreatedBy: 1})
+	inv2, _ := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 100, Number: "INV-B", Total: 200, CreatedBy: 1})
+	_ = svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv2.ID, PostedBy: 1})
 
-	all, err := svc.ListARInvoices(ctx, ListARInvoicesRequest{})
+	all, err := svc.ListARInvoices(ctx, testCompanyID, ListARInvoicesRequest{})
 	require.NoError(t, err)
 	require.Len(t, all, 2)
 
-	posted, err := svc.ListARInvoices(ctx, ListARInvoicesRequest{Status: ARStatusPosted})
+	posted, err := svc.ListARInvoices(ctx, testCompanyID, ListARInvoicesRequest{Status: ARStatusPosted})
 	require.NoError(t, err)
 	require.Len(t, posted, 1)
 	require.Equal(t, "INV-B", posted[0].Number)
@@ -501,15 +583,15 @@ func TestCalculateARAging(t *testing.T) {
 	overdue30 := now.AddDate(0, 0, -20)
 	overdue60 := now.AddDate(0, 0, -50)
 
-	inv1, _ := svc.CreateARInvoice(ctx, CreateARInvoiceInput{CustomerID: 100, Number: "INV-C1", Total: 100, DueDate: current, CreatedBy: 1})
-	inv2, _ := svc.CreateARInvoice(ctx, CreateARInvoiceInput{CustomerID: 100, Number: "INV-C2", Total: 200, DueDate: overdue30, CreatedBy: 1})
-	inv3, _ := svc.CreateARInvoice(ctx, CreateARInvoiceInput{CustomerID: 100, Number: "INV-C3", Total: 300, DueDate: overdue60, CreatedBy: 1})
+	inv1, _ := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 100, Number: "INV-C1", Total: 100, DueDate: current, CreatedBy: 1})
+	inv2, _ := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 100, Number: "INV-C2", Total: 200, DueDate: overdue30, CreatedBy: 1})
+	inv3, _ := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 100, Number: "INV-C3", Total: 300, DueDate: overdue60, CreatedBy: 1})
 
-	_ = svc.PostARInvoice(ctx, PostARInvoiceInput{InvoiceID: inv1.ID, PostedBy: 1})
-	_ = svc.PostARInvoice(ctx, PostARInvoiceInput{InvoiceID: inv2.ID, PostedBy: 1})
-	_ = svc.PostARInvoice(ctx, PostARInvoiceInput{InvoiceID: inv3.ID, PostedBy: 1})
+	_ = svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv1.ID, PostedBy: 1})
+	_ = svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv2.ID, PostedBy: 1})
+	_ = svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv3.ID, PostedBy: 1})
 
-	bucket, err := svc.CalculateARAging(ctx, now)
+	bucket, err := svc.CalculateARAging(ctx, testCompanyID, now)
 	require.NoError(t, err)
 	require.Equal(t, 100.0, bucket.Current)
 	require.Equal(t, 200.0, bucket.Bucket30)
@@ -540,8 +622,77 @@ func TestPostARInvoiceJournalCarriesPoster(t *testing.T) {
 	accounting := &arAccountingCapture{}
 	svc.SetAccountingService(accounting)
 
-	inv, err := svc.CreateARInvoice(ctx, CreateARInvoiceInput{CustomerID: 100, Number: "INV-ACT", Total: 500, CreatedBy: 1})
+	inv, err := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 100, Number: "INV-ACT", Total: 500, CreatedBy: 1})
 	require.NoError(t, err)
-	require.NoError(t, svc.PostARInvoice(ctx, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 2}))
+	require.NoError(t, svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 2}))
 	require.Equal(t, []int64{2}, accounting.postedBy)
+}
+
+// arHookCounter counts accounting and tax hook calls.
+type arHookCounter struct{ journals, taxes int }
+
+func (h *arHookCounter) CreateARPostingJournal(context.Context, *ARInvoice) error {
+	h.journals++
+	return nil
+}
+
+func (h *arHookCounter) CreateARCreditNoteJournal(context.Context, *ARCreditNote) error { return nil }
+
+func (h *arHookCounter) RecordARPayment(context.Context, int64, int64) error { return nil }
+
+func (h *arHookCounter) CancelARInvoice(context.Context, int64, int64, string) error { return nil }
+
+func (h *arHookCounter) RecordARCreditNote(context.Context, int64, int64) error { return nil }
+
+func (h *arHookCounter) RecordARInvoice(context.Context, int64, int64) error {
+	h.taxes++
+	return nil
+}
+
+// TestPostARInvoiceAlreadyPostedMakesNoHookCalls: re-posting a POSTED invoice
+// is a no-op that returns nil and neither re-runs the journal nor the tax capture.
+func TestPostARInvoiceAlreadyPostedMakesNoHookCalls(t *testing.T) {
+	ctx := context.Background()
+	repo := newMemoryARRepo()
+	svc := NewService(repo)
+	hooks := &arHookCounter{}
+	svc.SetAccountingService(hooks)
+	svc.SetTaxService(hooks)
+
+	inv, err := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 100, Number: "INV-REPOST", Total: 500, CreatedBy: 1})
+	require.NoError(t, err)
+	require.NoError(t, svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 2}))
+	require.Equal(t, 1, hooks.journals)
+	require.Equal(t, 1, hooks.taxes)
+
+	require.NoError(t, svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: 2}))
+	require.Equal(t, 1, hooks.journals, "re-posting must not call the accounting hook")
+	require.Equal(t, 1, hooks.taxes, "re-posting must not call the tax hook")
+}
+
+// TestCreateARInvoiceConflictMapping: only the live-invoice-per-delivery
+// constraint maps to ErrAlreadyInvoiced; other unique violations are kept.
+func TestCreateARInvoiceConflictMapping(t *testing.T) {
+	live := &pgconn.PgError{Code: "23505", ConstraintName: "uq_ar_invoices_delivery_live"}
+	require.ErrorIs(t, mapCreateInvoiceError(fmt.Errorf("insert: %w", live), "INV-1"), ErrAlreadyInvoiced)
+
+	number := &pgconn.PgError{Code: "23505", ConstraintName: "ar_invoices_number_key"}
+	require.ErrorIs(t, mapCreateInvoiceError(number, "INV-1"), ErrDuplicateInvoiceNumber)
+
+	other := &pgconn.PgError{Code: "23505", ConstraintName: "some_other_key"}
+	require.Same(t, other, mapCreateInvoiceError(other, "INV-1"))
+	notUnique := &pgconn.PgError{Code: "23503", ConstraintName: "uq_ar_invoices_delivery_live"}
+	require.Same(t, notUnique, mapCreateInvoiceError(notUnique, "INV-1"))
+}
+
+// TestCreateARCreditNoteConflictMapping: the live-credit-note-per-return
+// constraint maps to ErrCreditNoteExists; other errors pass through.
+func TestCreateARCreditNoteConflictMapping(t *testing.T) {
+	live := &pgconn.PgError{Code: "23505", ConstraintName: "uq_ar_credit_notes_return_delivery_live"}
+	err := mapCreateCreditNoteError(fmt.Errorf("insert: %w", live))
+	require.ErrorIs(t, err, ErrCreditNoteExists)
+
+	other := &pgconn.PgError{Code: "23505", ConstraintName: "ar_credit_notes_number_key"}
+	require.Same(t, other, mapCreateCreditNoteError(other))
+	require.Equal(t, "A credit note already exists for this return.", shared.UserSafeMessage(ErrCreditNoteExists))
 }

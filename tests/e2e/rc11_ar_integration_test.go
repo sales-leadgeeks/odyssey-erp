@@ -37,7 +37,7 @@ func TestRC11ARFormInvoicePostsBalanced(t *testing.T) {
 		DueDate:    time.Now().AddDate(0, 0, 30),
 		CreatedBy:  f.AdminID,
 	}
-	inv, err := svc.CreateARInvoice(ctx, input)
+	inv, err := svc.CreateARInvoice(ctx, f.CompanyID, input)
 	require.NoError(t, err)
 	require.Equal(t, number, inv.Number)
 
@@ -46,7 +46,7 @@ func TestRC11ARFormInvoicePostsBalanced(t *testing.T) {
 	require.InDelta(t, 1500, total, 0.005)
 	assert.InDelta(t, total, subtotal+taxAmount, 0.005, "a total-only invoice must store subtotal = total")
 
-	require.NoError(t, svc.PostARInvoice(ctx, ar.PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: f.AdminID}))
+	require.NoError(t, svc.PostARInvoice(ctx, f.CompanyID, ar.PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: f.AdminID}))
 
 	var journalID int64
 	require.NoError(t, p.QueryRow(ctx, `SELECT id FROM journal_entries WHERE source_module='AR.INVOICE' AND memo=$1 AND status='POSTED' ORDER BY id DESC LIMIT 1`, "AR Invoice "+number).Scan(&journalID))
@@ -61,7 +61,7 @@ func TestRC11ARFormInvoicePostsBalanced(t *testing.T) {
 	require.GreaterOrEqual(t, audits, 1, "posting must write an ar_invoice audit row")
 
 	// The same number again: refused with a user-facing message, no second row.
-	_, err = svc.CreateARInvoice(ctx, input)
+	_, err = svc.CreateARInvoice(ctx, f.CompanyID, input)
 	require.ErrorIs(t, err, ar.ErrDuplicateInvoiceNumber)
 	require.Equal(t, "Invoice number already exists.", shared.UserSafeMessage(err))
 	var rows int
@@ -81,9 +81,9 @@ func TestRC11ARPostJournalAuditActor(t *testing.T) {
 	svc.SetAuditLogger(shared.NewAuditLogger(p))
 
 	number := "RC11-AR-ACT-" + f.Suffix
-	inv, err := svc.CreateARInvoice(ctx, ar.CreateARInvoiceInput{CustomerID: f.CustomerID, Number: number, Currency: "IDR", Subtotal: 1500, Total: 1500, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: f.AdminID})
+	inv, err := svc.CreateARInvoice(ctx, f.CompanyID, ar.CreateARInvoiceInput{CustomerID: f.CustomerID, Number: number, Currency: "IDR", Subtotal: 1500, Total: 1500, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: f.AdminID})
 	require.NoError(t, err)
-	require.NoError(t, svc.PostARInvoice(ctx, ar.PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: f.AdminID}))
+	require.NoError(t, svc.PostARInvoice(ctx, f.CompanyID, ar.PostARInvoiceInput{InvoiceID: inv.ID, PostedBy: f.AdminID}))
 
 	var journalID int64
 	require.NoError(t, p.QueryRow(ctx, `SELECT id FROM journal_entries WHERE source_module='AR.INVOICE' AND memo=$1 AND status='POSTED'`, "AR Invoice "+number).Scan(&journalID))

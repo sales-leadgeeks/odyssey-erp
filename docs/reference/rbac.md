@@ -47,7 +47,7 @@ Examples:
 | `sales.customer.view` | View customer records | Access customer list and details |
 | `sales.customer.create` | Create new customers | Register new customers |
 | `sales.customer.edit` | Edit customer information | Update customer details, credit limits |
-| `sales.customer.delete` | Delete or deactivate customers | Mark customers as inactive |
+| `sales.customer.delete` | Deactivate and reactivate customers (customers are never deleted) | Guards `POST /sales/customers/{id}/deactivate` and `/reactivate` |
 
 ### Quotation Permissions
 
@@ -57,8 +57,8 @@ Examples:
 | `sales.quotation.create` | Create new quotations | Draft quotations for customers |
 | `sales.quotation.edit` | Edit draft quotations | Modify quotation lines and prices |
 | `sales.quotation.approve` | Approve submitted quotations | Authorize quotations for conversion |
-| `sales.quotation.reject` | Reject quotations | Decline quotations with reasons |
-| `sales.quotation.convert` | Convert quotations to sales orders | Generate SO from approved quotations |
+| `sales.quotation.reject` | Reject quotations (enforced; granted by `000137` to roles holding `sales.quotation.approve`) | Decline quotations with reasons |
+| `sales.quotation.convert` | Convert quotations to sales orders (enforced together with `sales.order.create`; granted by `000137` to roles holding `sales.order.create`) | Generate SO from approved quotations |
 
 ### Sales Order Permissions
 
@@ -67,8 +67,8 @@ Examples:
 | `sales.order.view` | View sales orders | Access sales order list and details |
 | `sales.order.create` | Create new sales orders | Create direct sales orders |
 | `sales.order.edit` | Edit draft sales orders | Modify order lines and details |
-| `sales.order.confirm` | Confirm sales orders | Lock orders for fulfillment |
-| `sales.order.cancel` | Cancel sales orders | Cancel orders with reasons |
+| `sales.order.confirm` | Confirm sales orders (enforced; granted by `000137` to roles holding `sales.order.edit`) | Lock orders for fulfillment |
+| `sales.order.cancel` | Cancel sales orders (enforced; granted by `000137` to roles holding `sales.order.edit`) | Cancel orders with reasons |
 
 ### Delivery Order Permissions
 
@@ -81,7 +81,45 @@ Examples:
 | `delivery.order.ship` | Mark delivery orders as shipped | Record shipment with tracking |
 | `delivery.order.complete` | Complete delivery orders | Finalize delivery and update inventory |
 | `delivery.order.cancel` | Cancel delivery orders | Cancel unfulfilled deliveries |
-| `delivery.order.print` | Print packing lists and delivery documents | Generate delivery documentation |
+| `delivery.order.print` | Print packing lists and delivery documents (reserved — declared and granted, not yet enforced by any route) | Generate delivery documentation |
+
+### Delivery Return Permissions
+
+Declared in `internal/shared/authz_sales_delivery.go`; created by migration
+`000040` and granted there to `Admin`, `Sales Manager` and `Warehouse Staff`
+(`000052` also grants them to administrators).
+
+| Permission | Enforced route (under `/delivery`) |
+|------------|-------------------------------------|
+| `delivery.return.view` | `GET /returns/{returnID}` |
+| `delivery.return.create` | `GET /{id}/returns/new`, `POST /{id}/returns` |
+| `delivery.return.post` | `POST /returns/{returnID}/confirm` |
+| `delivery.return.void` | `POST /returns/{returnID}/cancel` |
+
+### Accounts Receivable Permissions
+
+Declared in `internal/shared/authz_finance.go` and enforced in
+`internal/ar/handler.go`. All AR routes (invoices, payments, aging, customer
+statement, credit notes) are company-scoped: they read the session user and
+active company, answer 401 without them, and treat another company's records as
+not found.
+
+| Permission | Enforced routes (under `/finance/ar`) |
+|------------|----------------------------------------|
+| `finance.ar.view` | Invoice list, new-invoice form, invoice detail, payment list and form, aging, customer statement |
+| `finance.ar.edit` | Create invoice (including from a delivery order), record payment, post, void, email and pay-online on an invoice |
+| `finance.ar.credit_note.view` | Credit-note list, detail and PDF |
+| `finance.ar.credit_note.create` | `POST /credit-notes/from-return/{returnID}` |
+| `finance.ar.credit_note.post` | `POST /credit-notes/{id}/post` |
+| `finance.ar.credit_note.void` | `POST /credit-notes/{id}/void` |
+
+`finance.ar.view` and `finance.ar.edit` are not created by a migration; the seed
+scripts (`scripts/seed/main.go`, the staging prerequisites and the realistic
+seed) create and grant them. The credit-note permissions come from migration
+`000040` (`Admin`, `Finance Manager`, `Sales Manager`) and `000052`
+(administrators). The `finance.ar.create`, `finance.ar.post`, `finance.ar.void`
+and `finance.ar.payment` rows added by `000022` are not checked by any route; see
+the [v0.9.0 corrections](../releases/v0.9.0.md).
 
 ### Finance Automation Permissions
 
@@ -117,12 +155,13 @@ The system includes three pre-configured roles for common organizational structu
 - All quotation permissions (view, create, edit, approve, reject, convert)
 - All sales order permissions (view, create, edit, confirm, cancel)
 - All delivery order permissions (view, create, edit, confirm, ship, complete, cancel, print)
+- Delivery return permissions (view, create, post, void) and AR credit-note permissions (view, create, post, void), granted by `000040`
 
 **Typical Users:** Sales Directors, Sales Managers, Operations Managers
 
 ### 2. Sales Staff
 
-**Purpose:** Basic sales operations without approval or cancellation rights.
+**Purpose:** Basic sales operations without approval rights. Since `000137` this role also holds the order confirm/cancel and quotation convert permissions, because it already held `sales.order.edit` and `sales.order.create`, the guards those routes used before.
 
 **Permissions:**
 - `sales.customer.view`
@@ -133,6 +172,9 @@ The system includes three pre-configured roles for common organizational structu
 - `sales.order.view`
 - `sales.order.create`
 - `sales.order.edit`
+- `sales.order.confirm` (via `000137`)
+- `sales.order.cancel` (via `000137`)
+- `sales.quotation.convert` (via `000137`)
 
 **Typical Users:** Sales Representatives, Account Executives, Sales Coordinators
 
@@ -146,6 +188,7 @@ The system includes three pre-configured roles for common organizational structu
 - `delivery.order.ship`
 - `delivery.order.complete`
 - `delivery.order.print`
+- `delivery.return.view`, `delivery.return.create`, `delivery.return.post`, `delivery.return.void` (via `000040`)
 
 **Typical Users:** Warehouse Workers, Shipping Clerks, Logistics Coordinators
 

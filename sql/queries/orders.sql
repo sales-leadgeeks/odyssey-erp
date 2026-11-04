@@ -122,6 +122,42 @@ WHERE sol.sales_order_id = $1
   AND sol.quantity > sol.quantity_delivered
 ORDER BY sol.line_order, sol.id;
 
+-- name: OpenDeliveryQuantities :many
+-- Quantity reserved on each line of the sales order by open delivery orders
+-- (DRAFT reserves too), excluding delivery order $2. Run after
+-- LockSalesOrderLines in the same READ COMMITTED transaction: lock first,
+-- then sum, so the sum sees every writer that held the lock before.
+SELECT sol.id AS sales_order_line_id, sol.quantity, sol.quantity_delivered,
+       COALESCE(SUM(dol.quantity_to_deliver) FILTER (WHERE d.id <> $2 AND d.status IN ('DRAFT','CONFIRMED','IN_TRANSIT')), 0)::NUMERIC AS open_quantity
+FROM sales_order_lines sol
+LEFT JOIN delivery_order_lines dol ON dol.sales_order_line_id = sol.id
+LEFT JOIN delivery_orders d ON d.id = dol.delivery_order_id
+WHERE sol.sales_order_id = $1
+GROUP BY sol.id, sol.quantity, sol.quantity_delivered
+ORDER BY sol.id;
+
+-- name: LockDeliveryOrderLines :many
+-- Locks a delivery order's lines in id order: the return create takes it
+-- before ReturnedQuantities, so concurrent returns of the same delivery order
+-- run one after the other (READ COMMITTED: lock first, then sum).
+SELECT id FROM delivery_order_lines WHERE delivery_order_id = $1 ORDER BY id FOR UPDATE;
+
+-- name: ReturnedQuantities :many
+-- Per line of the delivery order: the delivered quantity and what returns
+-- that are not CANCELLED already take back. Run after LockDeliveryOrderLines.
+SELECT dol.id AS delivery_order_line_id, dol.quantity_delivered,
+       COALESCE(SUM(l.quantity_returned) FILTER (WHERE r.status <> 'CANCELLED'), 0)::NUMERIC AS quantity_returned
+FROM delivery_order_lines dol
+LEFT JOIN return_delivery_order_lines l ON l.delivery_order_line_id = dol.id
+LEFT JOIN return_delivery_orders r ON r.id = l.return_delivery_order_id
+WHERE dol.delivery_order_id = $1
+GROUP BY dol.id, dol.quantity_delivered
+ORDER BY dol.id;
+
+-- name: LockReturnDeliveryOrder :one
+-- Locks the return row before its credit-note check and status change.
+SELECT id, status FROM return_delivery_orders WHERE id = $1 FOR UPDATE;
+
 -- name: GenerateDocNumber :one
 SELECT generate_delivery_order_number($1, $2);
 

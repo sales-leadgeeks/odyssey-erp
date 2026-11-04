@@ -177,7 +177,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 				name:        "sales_manager",
 				description: "Commercial Operations, CRM Pipeline, Quotations, Sales Orders & Deliveries",
 				permissions: []string{
-					"sales.customer.view", "sales.customer.create", "sales.customer.edit",
+					"sales.customer.view", "sales.customer.create", "sales.customer.edit", "sales.customer.delete",
 					"sales.quotation.view", "sales.quotation.create", "sales.quotation.edit", "sales.quotation.approve", "sales.quotation.convert", "sales.quotation.reject",
 					"sales.order.view", "sales.order.create", "sales.order.edit", "sales.order.confirm", "sales.order.cancel",
 					"delivery.order.view", "delivery.return.view", "delivery.return.create", "delivery.return.post",

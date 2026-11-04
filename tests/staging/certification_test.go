@@ -725,6 +725,19 @@ func TestStagingCoreJourneys(t *testing.T) {
 	if status := queryString(t, db, "SELECT status::text FROM sales_orders WHERE id=$1", salesID); status != "DRAFT" {
 		t.Fatalf("sales order %d initial status = %q, want DRAFT", salesID, status)
 	}
+	// /confirm requires sales.order.confirm (it was guarded by sales.order.edit
+	// before migration 000137). The certification admin holds it through the
+	// staging base seed (baseAdminPermissions); fail with the cause rather
+	// than a bare 403 when the fixture lacks the grant.
+	if n := queryCount(t, db, `
+		SELECT COUNT(*)
+		FROM users u
+		JOIN user_roles ur ON ur.user_id = u.id
+		JOIN role_permissions rp ON rp.role_id = ur.role_id
+		JOIN permissions p ON p.id = rp.permission_id
+		WHERE u.email = $1 AND p.name = 'sales.order.confirm'`, cfg.admin.email); n == 0 {
+		t.Fatalf("certification admin %s lacks sales.order.confirm; re-run the staging base seed", cfg.admin.email)
+	}
 	confirm := client.postForm(t, salesDetailPath+"/confirm", url.Values{"csrf_token": {salesCSRF}})
 	assertStatus(t, confirm, http.StatusSeeOther, http.MethodPost, salesDetailPath+"/confirm")
 	if status := queryString(t, db, "SELECT status::text FROM sales_orders WHERE id=$1", salesID); status != "CONFIRMED" {

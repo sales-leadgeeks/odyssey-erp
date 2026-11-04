@@ -2,15 +2,23 @@ package orders
 
 import (
 	"context"
-	"errors"
-	"fmt"
+	"sort"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 )
 
+// adjustmentPoster is the part of inventory.Service the adapter uses.
+type adjustmentPoster interface {
+	PostAdjustmentsTx(ctx context.Context, dbtx pgx.Tx, inputs []inventory.AdjustmentInput) ([]inventory.StockCardEntry, error)
+	RecordAdjustmentAudit(ctx context.Context, input inventory.AdjustmentInput)
+	CheckAvailability(ctx context.Context, warehouseID, productID int64) (float64, error)
+}
+
 // InventoryAdapter adapts inventory.Service to the InventoryClient interface.
 type InventoryAdapter struct {
-	svc *inventory.Service
+	svc adjustmentPoster
 }
 
 // NewInventoryAdapter creates a new adapter.
@@ -18,67 +26,64 @@ func NewInventoryAdapter(svc *inventory.Service) *InventoryAdapter {
 	return &InventoryAdapter{svc: svc}
 }
 
-// Reduce implements the InventoryClient interface.
-func (a *InventoryAdapter) Reduce(ctx context.Context, items []InventoryItem) error {
-	for _, item := range items {
-		input := inventory.AdjustmentInput{
-			WarehouseID: item.WarehouseID,
-			ProductID:   item.ProductID,
-			Qty:         -item.Quantity, // Negative for reduction
-			UnitCost:    item.UnitCost,
-			Code:        item.Code,
-			Note:        item.Note,
-			ActorID:     item.ActorID,
-			RefModule:   item.RefModule,
-			RefID:       item.RefID,
-		}
-		if _, err := a.svc.PostAdjustment(ctx, input); err != nil {
-			return err
-		}
-	}
-	return nil
+// ReduceTx takes the items out of stock in the caller's transaction: one
+// adjustment per item, posted by inventory.Service.PostAdjustmentsTx (all
+// stock movements first, then their GL postings, on tx). Any failure returns
+// the error and the caller's transaction rolls back every earlier item.
+func (a *InventoryAdapter) ReduceTx(ctx context.Context, tx pgx.Tx, items []InventoryItem) error {
+	_, err := a.svc.PostAdjustmentsTx(ctx, tx, adjustmentInputs(items, -1))
+	return err
 }
 
-// Restock implements the InventoryClient interface.
-func (a *InventoryAdapter) Restock(ctx context.Context, items []InventoryItem) error {
-	processed := make([]InventoryItem, 0, len(items))
-	for _, item := range items {
-		input := inventory.AdjustmentInput{
-			WarehouseID: item.WarehouseID,
-			ProductID:   item.ProductID,
-			Qty:         item.Quantity,
-			UnitCost:    item.UnitCost,
-			Code:        item.Code,
-			Note:        item.Note,
-			ActorID:     item.ActorID,
-			RefModule:   item.RefModule,
-			RefID:       item.RefID,
-		}
-		if _, err := a.svc.PostAdjustment(ctx, input); err != nil {
-			var compensationErr error
-			for i := len(processed) - 1; i >= 0; i-- {
-				completed := processed[i]
-				_, rollbackErr := a.svc.PostAdjustment(ctx, inventory.AdjustmentInput{
-					WarehouseID: completed.WarehouseID,
-					ProductID:   completed.ProductID,
-					Qty:         -completed.Quantity,
-					UnitCost:    completed.UnitCost,
-					Code:        completed.Code + "-COMP",
-					Note:        "Compensate failed return restock",
-					ActorID:     completed.ActorID,
-					RefModule:   completed.RefModule,
-					RefID:       completed.RefID,
-				})
-				compensationErr = errors.Join(compensationErr, rollbackErr)
-			}
-			return errors.Join(fmt.Errorf("restock product %d: %w", item.ProductID, err), compensationErr)
-		}
-		processed = append(processed, item)
+// RestockTx puts the items back into stock in the caller's transaction, as
+// ReduceTx does.
+func (a *InventoryAdapter) RestockTx(ctx context.Context, tx pgx.Tx, items []InventoryItem) error {
+	_, err := a.svc.PostAdjustmentsTx(ctx, tx, adjustmentInputs(items, 1))
+	return err
+}
+
+// AuditReduce records the audit of committed ReduceTx items.
+func (a *InventoryAdapter) AuditReduce(ctx context.Context, items []InventoryItem) {
+	for _, input := range adjustmentInputs(items, -1) {
+		a.svc.RecordAdjustmentAudit(ctx, input)
 	}
-	return nil
+}
+
+// AuditRestock records the audit of committed RestockTx items.
+func (a *InventoryAdapter) AuditRestock(ctx context.Context, items []InventoryItem) {
+	for _, input := range adjustmentInputs(items, 1) {
+		a.svc.RecordAdjustmentAudit(ctx, input)
+	}
 }
 
 // CheckAvailability implements the InventoryClient interface.
 func (a *InventoryAdapter) CheckAvailability(ctx context.Context, warehouseID, productID int64) (float64, error) {
 	return a.svc.CheckAvailability(ctx, warehouseID, productID)
+}
+
+// adjustmentInputs maps items to adjustments with the quantity signed by
+// sign, sorted by (warehouse, product) so every caller locks stock balance
+// rows in the same order.
+func adjustmentInputs(items []InventoryItem, sign float64) []inventory.AdjustmentInput {
+	inputs := make([]inventory.AdjustmentInput, 0, len(items))
+	for _, item := range items {
+		inputs = append(inputs, inventory.AdjustmentInput{
+			WarehouseID: item.WarehouseID,
+			ProductID:   item.ProductID,
+			Qty:         sign * item.Quantity,
+			UnitCost:    item.UnitCost,
+			Code:        item.Code,
+			Note:        item.Note,
+			ActorID:     item.ActorID,
+			RefModule:   item.RefModule,
+			RefID:       item.RefID,
+		})
+	}
+	sort.SliceStable(inputs, func(i, j int) bool {
+		if inputs[i].WarehouseID != inputs[j].WarehouseID {
+			return inputs[i].WarehouseID < inputs[j].WarehouseID
+		}
+		return inputs[i].ProductID < inputs[j].ProductID
+	})
+	return inputs
 }

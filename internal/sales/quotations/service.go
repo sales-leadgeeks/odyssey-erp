@@ -7,6 +7,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
+	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 var (
@@ -25,9 +26,21 @@ func NewService(repo Repository, customerRepo customers.Repository) *Service {
 	}
 }
 
+// Create creates a DRAFT quotation of req.CompanyID. The request must pass its
+// field tags (a *shared.ValidationError otherwise) and carry at least one line
+// unless it is a CRM conversion (req.CRMOpportunityID set), which may create a
+// zero-line DRAFT that gets its lines before Submit. The customer must belong
+// to that company (customers.ErrNotFound otherwise) and every line product
+// must be shared or the company's (ErrProductNotAvailable).
 func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, createdBy int64) (*Quotation, error) {
+	if err := shared.Struct(req); err != nil {
+		return nil, err
+	}
+	if len(req.Lines) == 0 && req.CRMOpportunityID == nil {
+		return nil, shared.NoLines()
+	}
 	if req.CRMOpportunityID != nil {
-		existing, err := s.repo.GetByCRMOpportunity(ctx, *req.CRMOpportunityID)
+		existing, err := s.GetByCRMOpportunity(ctx, req.CompanyID, *req.CRMOpportunityID)
 		if err == nil {
 			return existing, nil
 		}
@@ -36,30 +49,40 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 		}
 	}
 	if req.ValidUntil.Before(req.QuoteDate) {
-		return nil, errors.New("valid_until must be after quote_date")
+		return nil, appshared.NewValidationError("", "valid_until must be after quote_date")
 	}
 
-	_, err := s.customerRepo.Get(ctx, req.CustomerID)
+	_, err := customers.ForCompany(ctx, s.customerRepo, req.CompanyID, req.CustomerID)
 	if err != nil {
 		return nil, fmt.Errorf("verify customer: %w", err)
 	}
 
-	docNumber, err := s.repo.GenerateNumber(ctx, req.CompanyID, req.QuoteDate)
-	if err != nil {
-		return nil, fmt.Errorf("generate doc number: %w", err)
-	}
-
-	var subtotal, taxAmount, totalAmount float64
-	for _, lineReq := range req.Lines {
-		discount, tax, lineTotal := shared.CalculateLineTotals(
+	// Amounts are computed (and checked against the columns) before the
+	// document number is drawn, so a refused quotation uses no number.
+	var nets, taxes, totals []float64
+	for i, lineReq := range req.Lines {
+		discount, tax, lineTotal, net := shared.CalculateLineTotals(
 			lineReq.Quantity,
 			lineReq.UnitPrice,
 			lineReq.DiscountPercent,
 			lineReq.TaxPercent,
 		)
-		subtotal += (lineReq.Quantity * lineReq.UnitPrice) - discount
-		taxAmount += tax
-		totalAmount += lineTotal
+		if err := shared.CheckLineAmounts(i+1, discount, tax, lineTotal, net); err != nil {
+			return nil, err
+		}
+		nets = append(nets, net)
+		taxes = append(taxes, tax)
+		totals = append(totals, lineTotal)
+	}
+
+	subtotal, taxAmount, totalAmount := shared.SumMoney(nets), shared.SumMoney(taxes), shared.SumMoney(totals)
+	if err := shared.CheckHeaderAmounts(subtotal, taxAmount, totalAmount); err != nil {
+		return nil, err
+	}
+
+	docNumber, err := s.repo.GenerateNumber(ctx, req.CompanyID, req.QuoteDate)
+	if err != nil {
+		return nil, fmt.Errorf("generate doc number: %w", err)
 	}
 
 	quotation := Quotation{
@@ -87,7 +110,7 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 		quotationID = id
 
 		for i, lineReq := range req.Lines {
-			discount, tax, lineTotal := shared.CalculateLineTotals(
+			discount, tax, lineTotal, _ := shared.CalculateLineTotals(
 				lineReq.Quantity,
 				lineReq.UnitPrice,
 				lineReq.DiscountPercent,
@@ -123,22 +146,43 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 	})
 	if err != nil {
 		if req.CRMOpportunityID != nil {
-			if existing, lookupErr := s.repo.GetByCRMOpportunity(ctx, *req.CRMOpportunityID); lookupErr == nil {
+			if existing, lookupErr := s.GetByCRMOpportunity(ctx, req.CompanyID, *req.CRMOpportunityID); lookupErr == nil {
 				return existing, nil
 			}
 		}
 		return nil, err
 	}
 
-	return s.repo.Get(ctx, quotationID)
+	return s.repo.Get(ctx, req.CompanyID, quotationID)
 }
 
-func (s *Service) GetByCRMOpportunity(ctx context.Context, opportunityID int64) (*Quotation, error) {
-	return s.repo.GetByCRMOpportunity(ctx, opportunityID)
+// GetByCRMOpportunity returns the company's quotation for a CRM opportunity;
+// another company's quotation (or a companyID <= 0) answers ErrNotFound.
+func (s *Service) GetByCRMOpportunity(ctx context.Context, companyID, opportunityID int64) (*Quotation, error) {
+	if companyID <= 0 {
+		return nil, ErrNotFound
+	}
+	q, err := s.repo.GetByCRMOpportunity(ctx, companyID, opportunityID)
+	if err != nil {
+		return nil, err
+	}
+	if q.CompanyID != companyID {
+		return nil, ErrNotFound
+	}
+	return q, nil
 }
 
-func (s *Service) Update(ctx context.Context, id int64, req UpdateQuotationRequest) (*Quotation, error) {
-	existing, err := s.repo.Get(ctx, id)
+// Update changes a DRAFT quotation of the company. req.Lines nil keeps the
+// lines (a header-only update); a non-nil req.Lines replaces them and must
+// hold at least one valid line.
+func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuotationRequest) (*Quotation, error) {
+	if req.Lines != nil && len(*req.Lines) == 0 {
+		return nil, shared.NoLines()
+	}
+	if err := shared.Struct(req); err != nil {
+		return nil, err
+	}
+	existing, err := ForCompany(ctx, s.repo, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get quotation: %w", err)
 	}
@@ -148,20 +192,23 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateQuotationReque
 	}
 
 	// Calculate new totals if lines are provided
-	var subtotal, taxAmount, totalAmount float64
+	var nets, taxes, totals []float64
 	var linesToInsert []QuotationLine
 
-	if req.Lines != nil && len(*req.Lines) > 0 {
+	if req.Lines != nil {
 		for i, lineReq := range *req.Lines {
-			discount, tax, lineTotal := shared.CalculateLineTotals(
+			discount, tax, lineTotal, net := shared.CalculateLineTotals(
 				lineReq.Quantity,
 				lineReq.UnitPrice,
 				lineReq.DiscountPercent,
 				lineReq.TaxPercent,
 			)
-			subtotal += (lineReq.Quantity * lineReq.UnitPrice) - discount
-			taxAmount += tax
-			totalAmount += lineTotal
+			if err := shared.CheckLineAmounts(i+1, discount, tax, lineTotal, net); err != nil {
+				return nil, err
+			}
+			nets = append(nets, net)
+			taxes = append(taxes, tax)
+			totals = append(totals, lineTotal)
 
 			line := QuotationLine{
 				QuotationID:     id,
@@ -183,13 +230,14 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateQuotationReque
 			}
 			linesToInsert = append(linesToInsert, line)
 		}
-	} else {
-		// Keep existing totals if lines not changed?
-		// Or if lines not provided, we assume checking only header update.
-		// Use existing totals.
-		subtotal = existing.Subtotal
-		taxAmount = existing.TaxAmount
-		totalAmount = existing.TotalAmount
+	}
+	subtotal, taxAmount, totalAmount := existing.Subtotal, existing.TaxAmount, existing.TotalAmount
+	if req.Lines != nil {
+		// Header totals are sums of the rounded line values.
+		subtotal, taxAmount, totalAmount = shared.SumMoney(nets), shared.SumMoney(taxes), shared.SumMoney(totals)
+		if err := shared.CheckHeaderAmounts(subtotal, taxAmount, totalAmount); err != nil {
+			return nil, err
+		}
 	}
 
 	updates := make(map[string]interface{})
@@ -210,10 +258,11 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateQuotationReque
 	}
 
 	err = s.repo.WithTx(ctx, func(ctx context.Context, repo Repository) error {
-		if len(updates) > 0 {
-			if err := repo.Update(ctx, id, updates); err != nil {
-				return err
-			}
+		// Always run the conditional header UPDATE (it sets updated_at and
+		// only matches a DRAFT quotation): a status change since the
+		// pre-check aborts here, before any line is deleted or inserted.
+		if err := repo.Update(ctx, companyID, id, updates); err != nil {
+			return err
 		}
 
 		if req.Lines != nil {
@@ -232,11 +281,11 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateQuotationReque
 		return nil, fmt.Errorf("update quotation: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return ForCompany(ctx, s.repo, companyID, id)
 }
 
-func (s *Service) Submit(ctx context.Context, id int64, userID int64) (*Quotation, error) {
-	existing, err := s.repo.Get(ctx, id)
+func (s *Service) Submit(ctx context.Context, companyID, id int64, userID int64) (*Quotation, error) {
+	existing, err := ForCompany(ctx, s.repo, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get quotation: %w", err)
 	}
@@ -244,17 +293,20 @@ func (s *Service) Submit(ctx context.Context, id int64, userID int64) (*Quotatio
 	if existing.Status != QuotationStatusDraft {
 		return nil, fmt.Errorf("%w: can only submit DRAFT quotations", ErrInvalidStatus)
 	}
+	if len(existing.Lines) == 0 {
+		return nil, appshared.NewValidationError("", "quotation has no lines")
+	}
 
-	err = s.repo.UpdateStatus(ctx, id, QuotationStatusSubmitted, userID, nil)
+	err = s.repo.UpdateStatus(ctx, companyID, id, []QuotationStatus{QuotationStatusDraft}, QuotationStatusSubmitted, userID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("submit quotation: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return ForCompany(ctx, s.repo, companyID, id)
 }
 
-func (s *Service) Approve(ctx context.Context, id int64, approvedBy int64) (*Quotation, error) {
-	existing, err := s.repo.Get(ctx, id)
+func (s *Service) Approve(ctx context.Context, companyID, id int64, approvedBy int64) (*Quotation, error) {
+	existing, err := ForCompany(ctx, s.repo, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get quotation: %w", err)
 	}
@@ -263,16 +315,16 @@ func (s *Service) Approve(ctx context.Context, id int64, approvedBy int64) (*Quo
 		return nil, fmt.Errorf("%w: can only approve SUBMITTED quotations", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, id, QuotationStatusApproved, approvedBy, nil)
+	err = s.repo.UpdateStatus(ctx, companyID, id, []QuotationStatus{QuotationStatusSubmitted}, QuotationStatusApproved, approvedBy, nil)
 	if err != nil {
 		return nil, fmt.Errorf("approve quotation: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return ForCompany(ctx, s.repo, companyID, id)
 }
 
-func (s *Service) Reject(ctx context.Context, id int64, rejectedBy int64, reason string) (*Quotation, error) {
-	existing, err := s.repo.Get(ctx, id)
+func (s *Service) Reject(ctx context.Context, companyID, id int64, rejectedBy int64, reason string) (*Quotation, error) {
+	existing, err := ForCompany(ctx, s.repo, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get quotation: %w", err)
 	}
@@ -281,16 +333,37 @@ func (s *Service) Reject(ctx context.Context, id int64, rejectedBy int64, reason
 		return nil, fmt.Errorf("%w: can only reject SUBMITTED quotations", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, id, QuotationStatusRejected, rejectedBy, &reason)
+	err = s.repo.UpdateStatus(ctx, companyID, id, []QuotationStatus{QuotationStatusSubmitted}, QuotationStatusRejected, rejectedBy, &reason)
 	if err != nil {
 		return nil, fmt.Errorf("reject quotation: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return ForCompany(ctx, s.repo, companyID, id)
 }
 
-func (s *Service) Get(ctx context.Context, id int64) (*Quotation, error) {
-	return s.repo.Get(ctx, id)
+// Get returns a quotation of the company; another company's quotation (or a
+// companyID <= 0) answers ErrNotFound.
+func (s *Service) Get(ctx context.Context, companyID, id int64) (*Quotation, error) {
+	return ForCompany(ctx, s.repo, companyID, id)
+}
+
+// ForCompany loads a quotation through the company-scoped repository and
+// hides one of another company: a quotation whose company is not companyID,
+// or a companyID <= 0 (a session without a company), answers ErrNotFound as
+// an unknown id does (the delivery orderForCompany pattern). The order
+// service uses it to load the quotation it converts.
+func ForCompany(ctx context.Context, repo Repository, companyID, id int64) (*Quotation, error) {
+	if companyID <= 0 {
+		return nil, ErrNotFound
+	}
+	q, err := repo.Get(ctx, companyID, id)
+	if err != nil {
+		return nil, err
+	}
+	if q.CompanyID != companyID {
+		return nil, ErrNotFound
+	}
+	return q, nil
 }
 
 func (s *Service) List(ctx context.Context, req ListQuotationsRequest) ([]QuotationWithDetails, int, error) {

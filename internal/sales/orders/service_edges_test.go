@@ -30,8 +30,8 @@ func TestValidateFulfillmentLineCoversRequiredBounds(t *testing.T) {
 func TestCancelRejectsFinalOrderStatuses(t *testing.T) {
 	for _, status := range []SalesOrderStatus{SalesOrderStatusCancelled, SalesOrderStatusCompleted} {
 		repo := newMemoryRepo()
-		repo.orders[1] = &SalesOrder{ID: 1, Status: status}
-		_, err := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{}).Cancel(context.Background(), 1, 2, "done")
+		repo.orders[1] = &SalesOrder{ID: 1, CompanyID: 1, Status: status}
+		_, err := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{}).Cancel(context.Background(), 1, 1, 2, "done")
 		if err == nil {
 			t.Fatalf("Cancel() accepted status %s", status)
 		}

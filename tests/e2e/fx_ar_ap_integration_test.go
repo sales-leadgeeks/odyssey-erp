@@ -50,10 +50,10 @@ func TestFXARAPDatabaseIntegration(t *testing.T) {
 	arInvoice := createInvoice(t, p, "AR", ids.customerID, ids.periodID, "AR-FX-"+suffix, "USD", "100.00", "15000.0000000000")
 	arService := ar.NewService(ar.NewRepository(p))
 	arService.SetFXResolver(resolver)
-	if err := arService.PostARInvoice(ctx, ar.PostARInvoiceInput{InvoiceID: mustID(t, arInvoice), PostedBy: ids.userID}); err != nil {
+	if err := arService.PostARInvoice(ctx, ids.companyID, ar.PostARInvoiceInput{InvoiceID: mustID(t, arInvoice), PostedBy: ids.userID}); err != nil {
 		t.Fatal(err)
 	}
-	arPaymentModel, err := arService.RegisterARPayment(ctx, ar.CreateARPaymentInput{Number: "AR-PAY-" + suffix, Currency: "USD", Amount: 40, PaidAt: time.Date(2026, 1, 20, 0, 0, 0, 0, time.UTC), Method: "BANK", CreatedBy: ids.userID, Allocations: []ar.PaymentAllocationInput{{ARInvoiceID: mustID(t, arInvoice), Amount: 40}}})
+	arPaymentModel, err := arService.RegisterARPayment(ctx, ids.companyID, ar.CreateARPaymentInput{Number: "AR-PAY-" + suffix, Currency: "USD", Amount: 40, PaidAt: time.Date(2026, 1, 20, 0, 0, 0, 0, time.UTC), Method: "BANK", CreatedBy: ids.userID, Allocations: []ar.PaymentAllocationInput{{ARInvoiceID: mustID(t, arInvoice), Amount: 40}}})
 	if err != nil {
 		t.Fatal(err)
 	}

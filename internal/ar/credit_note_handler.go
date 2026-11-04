@@ -11,8 +11,13 @@ import (
 )
 
 func (h *Handler) listCreditNotes(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	invoiceID, _ := strconv.ParseInt(r.URL.Query().Get("invoice_id"), 10, 64)
-	notes, err := h.service.ListARCreditNotes(r.Context(), ListARCreditNotesRequest{InvoiceID: invoiceID, Limit: 100})
+	notes, err := h.service.ListARCreditNotes(r.Context(), ident.CompanyID, ListARCreditNotesRequest{InvoiceID: invoiceID, Limit: 100})
 	if err != nil {
 		h.logger.Error("list AR credit notes", "error", err)
 		h.render(w, r, "pages/ar/ar_credit_note_list.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusInternalServerError)
@@ -22,12 +27,17 @@ func (h *Handler) listCreditNotes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) showCreditNote(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	id, err := parseID(chi.URLParam(r, "id"))
 	if err != nil {
 		http.Error(w, "Invalid credit note ID", http.StatusBadRequest)
 		return
 	}
-	note, err := h.service.GetARCreditNoteWithDetails(r.Context(), id)
+	note, err := h.service.GetARCreditNoteWithDetails(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		shared.WriteErrorStatus(w, http.StatusNotFound, err)
 		return
@@ -36,6 +46,11 @@ func (h *Handler) showCreditNote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createCreditNoteFromReturn(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	returnID, err := parseID(chi.URLParam(r, "returnID"))
 	if err != nil {
 		http.Error(w, "Invalid return ID", http.StatusBadRequest)
@@ -45,10 +60,10 @@ func (h *Handler) createCreditNoteFromReturn(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Invalid form", http.StatusBadRequest)
 		return
 	}
-	note, err := h.service.CreateARCreditNoteFromReturn(r.Context(), CreateARCreditNoteFromReturnInput{
+	note, err := h.service.CreateARCreditNoteFromReturn(r.Context(), ident.CompanyID, CreateARCreditNoteFromReturnInput{
 		ReturnDeliveryOrderID: returnID,
 		Reason:                r.FormValue("reason"),
-		CreatedBy:             getUserID(shared.SessionFromContext(r.Context())),
+		CreatedBy:             ident.UserID,
 	})
 	if err != nil {
 		h.redirectWithFlash(w, r, "/delivery/orders/returns/"+strconv.FormatInt(returnID, 10), "error", shared.UserSafeMessage(err))
@@ -58,12 +73,17 @@ func (h *Handler) createCreditNoteFromReturn(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *Handler) postCreditNote(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	id, err := parseID(chi.URLParam(r, "id"))
 	if err != nil {
 		http.Error(w, "Invalid credit note ID", http.StatusBadRequest)
 		return
 	}
-	if err := h.service.PostARCreditNote(r.Context(), PostARCreditNoteInput{CreditNoteID: id, PostedBy: getUserID(shared.SessionFromContext(r.Context()))}); err != nil {
+	if err := h.service.PostARCreditNote(r.Context(), ident.CompanyID, PostARCreditNoteInput{CreditNoteID: id, PostedBy: ident.UserID}); err != nil {
 		h.redirectWithFlash(w, r, creditNoteURL(id), "error", shared.UserSafeMessage(err))
 		return
 	}
@@ -71,6 +91,11 @@ func (h *Handler) postCreditNote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) voidCreditNote(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	id, err := parseID(chi.URLParam(r, "id"))
 	if err != nil {
 		http.Error(w, "Invalid credit note ID", http.StatusBadRequest)
@@ -80,7 +105,7 @@ func (h *Handler) voidCreditNote(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid form", http.StatusBadRequest)
 		return
 	}
-	if err := h.service.VoidARCreditNote(r.Context(), VoidARCreditNoteInput{CreditNoteID: id, VoidedBy: getUserID(shared.SessionFromContext(r.Context())), VoidReason: r.FormValue("reason")}); err != nil {
+	if err := h.service.VoidARCreditNote(r.Context(), ident.CompanyID, VoidARCreditNoteInput{CreditNoteID: id, VoidedBy: ident.UserID, VoidReason: r.FormValue("reason")}); err != nil {
 		h.redirectWithFlash(w, r, creditNoteURL(id), "error", shared.UserSafeMessage(err))
 		return
 	}
@@ -88,6 +113,11 @@ func (h *Handler) voidCreditNote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) creditNotePDFDownload(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	id, err := parseID(chi.URLParam(r, "id"))
 	if err != nil {
 		http.Error(w, "Invalid credit note ID", http.StatusBadRequest)
@@ -97,7 +127,7 @@ func (h *Handler) creditNotePDFDownload(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "PDF renderer unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	note, err := h.service.GetARCreditNoteWithDetails(r.Context(), id)
+	note, err := h.service.GetARCreditNoteWithDetails(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		shared.WriteErrorStatus(w, http.StatusNotFound, err)
 		return

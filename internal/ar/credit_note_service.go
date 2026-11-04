@@ -4,15 +4,30 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 var (
 	ErrCreditNoteNotFound   = errors.New("ar: credit note not found")
+	ErrReturnNotFound       = errors.New("ar: return delivery order not found")
 	ErrCreditExceedsBalance = errors.New("ar: credit note exceeds invoice balance")
+	// ErrCreditNoteExists is returned when a live (not VOID) credit note
+	// already exists for the return delivery order.
+	ErrCreditNoteExists = errors.New("ar: a credit note already exists for this return")
+	// ErrReturnNotConfirmed is returned when a credit note is raised from a
+	// return delivery order that is not CONFIRMED when its row is locked.
+	// It is an ErrInvalidStatus.
+	ErrReturnNotConfirmed = fmt.Errorf("%w: return is not confirmed", ErrInvalidStatus)
 )
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrCreditNoteExists, "A credit note already exists for this return.")
+}
 
 type CreditNoteRepositoryPort interface {
 	CreateARCreditNote(ctx context.Context, input CreateARCreditNoteInput) (*ARCreditNote, error)
+	CreditNoteCompanyID(ctx context.Context, id int64) (int64, error)
 	GetARCreditNote(ctx context.Context, id int64) (*ARCreditNote, error)
 	GetARCreditNoteWithDetails(ctx context.Context, id int64) (*ARCreditNoteWithDetails, error)
 	ListARCreditNotes(ctx context.Context, req ListARCreditNotesRequest) ([]ARCreditNote, error)
@@ -28,6 +43,7 @@ type ReturnDeliveryServicePort interface {
 
 type ReturnDeliveryInfo struct {
 	ID                      int64
+	CompanyID               int64
 	OriginalDeliveryOrderID int64
 	CustomerID              int64
 	Status                  string
@@ -41,25 +57,53 @@ type ReturnDeliveryLineInfo struct {
 	Quantity            float64
 }
 
+// creditNoteForCompany is the company gate of every by-id credit-note
+// operation: ErrCreditNoteNotFound unless the note exists and its customer
+// belongs to companyID. Database errors are returned as they are.
+func (s *Service) creditNoteForCompany(ctx context.Context, companyID, id int64) error {
+	if companyID <= 0 || id <= 0 {
+		return ErrCreditNoteNotFound
+	}
+	owner, err := s.creditNotes.CreditNoteCompanyID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if owner != companyID {
+		return ErrCreditNoteNotFound
+	}
+	return nil
+}
+
 func (s *Service) SetReturnDeliveryService(delivery ReturnDeliveryServicePort) {
 	s.returnDelivery = delivery
 }
 
-func (s *Service) CreateARCreditNoteFromReturn(ctx context.Context, input CreateARCreditNoteFromReturnInput) (*ARCreditNote, error) {
+func (s *Service) CreateARCreditNoteFromReturn(ctx context.Context, companyID int64, input CreateARCreditNoteFromReturnInput) (*ARCreditNote, error) {
 	if s.creditNotes == nil || s.returnDelivery == nil {
 		return nil, errors.New("ar: credit note service not configured")
 	}
 
+	if companyID <= 0 {
+		return nil, ErrReturnNotFound
+	}
 	returned, err := s.returnDelivery.GetReturnForCreditNote(ctx, input.ReturnDeliveryOrderID)
 	if err != nil {
 		return nil, err
 	}
+	if returned.CompanyID != companyID {
+		return nil, ErrReturnNotFound
+	}
+	// Friendly early refusal only: CreateARCreditNote re-checks the status
+	// under the return's row lock (ErrReturnNotConfirmed).
 	if returned.Status != "CONFIRMED" {
 		return nil, errors.New("ar: return delivery order must be confirmed")
 	}
 
 	invoice, err := s.repo.GetARInvoiceByDelivery(ctx, returned.OriginalDeliveryOrderID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.invoiceForCompany(ctx, companyID, invoice.ID); err != nil {
 		return nil, err
 	}
 	if invoice.CustomerID != returned.CustomerID {
@@ -112,26 +156,36 @@ func (s *Service) CreateARCreditNoteFromReturn(ctx context.Context, input Create
 	})
 }
 
-func (s *Service) GetARCreditNoteWithDetails(ctx context.Context, id int64) (*ARCreditNoteWithDetails, error) {
+func (s *Service) GetARCreditNoteWithDetails(ctx context.Context, companyID, id int64) (*ARCreditNoteWithDetails, error) {
 	if s.creditNotes == nil {
 		return nil, errors.New("ar: credit note service not configured")
+	}
+	if err := s.creditNoteForCompany(ctx, companyID, id); err != nil {
+		return nil, err
 	}
 	return s.creditNotes.GetARCreditNoteWithDetails(ctx, id)
 }
 
-func (s *Service) ListARCreditNotes(ctx context.Context, req ListARCreditNotesRequest) ([]ARCreditNote, error) {
+func (s *Service) ListARCreditNotes(ctx context.Context, companyID int64, req ListARCreditNotesRequest) ([]ARCreditNote, error) {
 	if s.creditNotes == nil {
 		return nil, errors.New("ar: credit note service not configured")
 	}
+	if companyID <= 0 {
+		return nil, nil
+	}
+	req.CompanyID = companyID
 	if req.Limit == 0 {
 		req.Limit = 50
 	}
 	return s.creditNotes.ListARCreditNotes(ctx, req)
 }
 
-func (s *Service) PostARCreditNote(ctx context.Context, input PostARCreditNoteInput) error {
+func (s *Service) PostARCreditNote(ctx context.Context, companyID int64, input PostARCreditNoteInput) error {
 	if s.creditNotes == nil {
 		return errors.New("ar: credit note service not configured")
+	}
+	if err := s.creditNoteForCompany(ctx, companyID, input.CreditNoteID); err != nil {
+		return err
 	}
 	creditNote, err := s.creditNotes.GetARCreditNote(ctx, input.CreditNoteID)
 	if err != nil {
@@ -147,6 +201,9 @@ func (s *Service) PostARCreditNote(ctx context.Context, input PostARCreditNoteIn
 		return ErrInvalidStatus
 	}
 
+	if err := s.invoiceForCompany(ctx, companyID, creditNote.ARInvoiceID); err != nil {
+		return err
+	}
 	invoice, err := s.repo.GetARInvoice(ctx, creditNote.ARInvoiceID)
 	if err != nil {
 		return err
@@ -179,13 +236,19 @@ func (s *Service) PostARCreditNote(ctx context.Context, input PostARCreditNoteIn
 	return nil
 }
 
-func (s *Service) VoidARCreditNote(ctx context.Context, input VoidARCreditNoteInput) error {
+func (s *Service) VoidARCreditNote(ctx context.Context, companyID int64, input VoidARCreditNoteInput) error {
 	if s.creditNotes == nil {
 		return errors.New("ar: credit note service not configured")
+	}
+	if err := s.creditNoteForCompany(ctx, companyID, input.CreditNoteID); err != nil {
+		return err
 	}
 	creditNote, err := s.creditNotes.GetARCreditNote(ctx, input.CreditNoteID)
 	if err != nil {
 		return err
+	}
+	if creditNote == nil {
+		return ErrCreditNoteNotFound
 	}
 	if creditNote.Status != ARCreditNoteStatusDraft {
 		return ErrInvalidStatus

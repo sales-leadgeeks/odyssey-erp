@@ -32,6 +32,13 @@ func NewHandler(
 	// Note: sessions manager is not passed to sub-handlers as they use request context,
 	// but kept in signature to match main.go
 
+	// Wrap the client only when it is set: a nil *asynq.Client stored in the
+	// interface would be a non-nil TaskEnqueuer.
+	var enq orders.TaskEnqueuer
+	if asynqClient != nil {
+		enq = asynqClient
+	}
+
 	h := &Handler{
 		customers: customers.NewHandler(
 			logger,
@@ -58,7 +65,7 @@ func NewHandler(
 			templates,
 			csrf,
 			rbac,
-			asynqClient,
+			enq,
 		),
 	}
 	return h

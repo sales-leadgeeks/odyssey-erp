@@ -8,7 +8,7 @@ SELECT id, code, name, company_id, email, phone, tax_id,
        city, state, postal_code, country, is_active, notes,
        created_by, created_at, updated_at
 FROM customers
-WHERE id = $1;
+WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id');
 
 -- name: GetCustomerByCode :one
 SELECT id, code, name, company_id, email, phone, tax_id,
@@ -40,7 +40,7 @@ UPDATE customers SET
     is_active = COALESCE(sqlc.narg('is_active'), is_active),
     notes = COALESCE(sqlc.narg('notes'), notes),
     updated_at = NOW()
-WHERE id = sqlc.arg('id');
+WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id');
 
 -- =============================================================================
 -- QUOTATIONS
@@ -52,7 +52,7 @@ SELECT id, doc_number, company_id, customer_id, quote_date, valid_until,
        created_by, approved_by, approved_at, rejected_by, rejected_at,
        rejection_reason, created_at, updated_at
 FROM quotations
-WHERE id = $1;
+WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id');
 
 -- name: GetQuotationByDocNumber :one
 SELECT id, doc_number, company_id, customer_id, quote_date, valid_until,
@@ -60,7 +60,12 @@ SELECT id, doc_number, company_id, customer_id, quote_date, valid_until,
        created_by, approved_by, approved_at, rejected_by, rejected_at,
        rejection_reason, created_at, updated_at
 FROM quotations
-WHERE doc_number = $1;
+WHERE doc_number = sqlc.arg('doc_number') AND company_id = sqlc.arg('company_id');
+
+-- name: GetQuotationByCRMOpportunity :one
+SELECT id
+FROM quotations
+WHERE crm_opportunity_id = sqlc.arg('crm_opportunity_id') AND company_id = sqlc.arg('company_id');
 
 -- name: CreateQuotation :one
 INSERT INTO quotations (
@@ -85,16 +90,17 @@ FROM quotation_lines
 WHERE quotation_id = $1
 ORDER BY line_order, id;
 
--- name: UpdateQuotationStatus :exec
+-- name: UpdateQuotationStatus :execrows
 UPDATE quotations SET 
-    status = $1, 
+    status = sqlc.arg('status'), 
     approved_by = sqlc.narg('approved_by'),
     approved_at = sqlc.narg('approved_at'),
     rejected_by = sqlc.narg('rejected_by'),
     rejected_at = sqlc.narg('rejected_at'),
     rejection_reason = sqlc.narg('rejection_reason'),
     updated_at = NOW()
-WHERE id = $2;
+WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id')
+  AND status::text = ANY(sqlc.arg('from_statuses')::text[]);
 
 -- name: DeleteQuotationLines :exec
 DELETE FROM quotation_lines WHERE quotation_id = $1;
@@ -109,7 +115,7 @@ SELECT id, doc_number, company_id, customer_id, quotation_id, order_date,
        notes, created_by, confirmed_by, confirmed_at, cancelled_by, cancelled_at,
        cancellation_reason, created_at, updated_at
 FROM sales_orders
-WHERE id = $1;
+WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id');
 
 -- name: GetSalesOrderByDocNumber :one
 SELECT id, doc_number, company_id, customer_id, quotation_id, order_date,
@@ -117,7 +123,7 @@ SELECT id, doc_number, company_id, customer_id, quotation_id, order_date,
        notes, created_by, confirmed_by, confirmed_at, cancelled_by, cancelled_at,
        cancellation_reason, created_at, updated_at
 FROM sales_orders
-WHERE doc_number = $1;
+WHERE doc_number = sqlc.arg('doc_number') AND company_id = sqlc.arg('company_id');
 
 -- name: CreateSalesOrder :one
 INSERT INTO sales_orders (
@@ -145,19 +151,32 @@ FROM sales_order_lines
 WHERE sales_order_id = $1
 ORDER BY line_order, id;
 
--- name: UpdateSalesOrderStatus :exec
+-- name: UpdateSalesOrderStatus :execrows
 UPDATE sales_orders SET 
-    status = $1, 
+    status = sqlc.arg('status'), 
     confirmed_by = sqlc.narg('confirmed_by'),
     confirmed_at = sqlc.narg('confirmed_at'),
     cancelled_by = sqlc.narg('cancelled_by'),
     cancelled_at = sqlc.narg('cancelled_at'),
     cancellation_reason = sqlc.narg('cancellation_reason'),
     updated_at = NOW()
-WHERE id = $2;
+WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id')
+  AND status::text = ANY(sqlc.arg('from_statuses')::text[]);
 
 -- name: DeleteSalesOrderLines :exec
 DELETE FROM sales_order_lines WHERE sales_order_id = $1;
+
+-- name: LockSalesOrderLines :many
+-- The shared first lock of every writer that guards a sales order's delivered
+-- quantity (sales order Cancel here, the delivery writers in S8): lines are
+-- locked in id order so no two writers can take them in opposite orders.
+SELECT id FROM sales_order_lines WHERE sales_order_id = $1 ORDER BY id FOR UPDATE;
+
+-- name: CountOpenDeliveriesForOrder :one
+SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = $1 AND status <> 'CANCELLED';
+
+-- name: SumDeliveredForOrder :one
+SELECT COALESCE(SUM(quantity_delivered), 0)::float8 AS delivered FROM sales_order_lines WHERE sales_order_id = $1;
 
 -- name: UpdateSalesOrderLineDelivered :exec
 UPDATE sales_order_lines SET quantity_delivered = $1, updated_at = NOW() WHERE id = $2;

@@ -1,12 +1,14 @@
 package customers
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -38,7 +40,13 @@ func NewHandler(
 type formErrors map[string]string
 
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
-	companyID := h.getCurrentCompanyID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
+	companyID := ident.CompanyID
 
 	// Parse filters
 	var isActive *bool
@@ -97,13 +105,19 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid customer ID", http.StatusBadRequest)
 		return
 	}
 
-	customer, err := h.service.Get(r.Context(), id)
+	customer, err := h.service.Get(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		h.logger.Error("get customer failed", "error", err, "id", id)
 		http.Error(w, "Customer not found", http.StatusNotFound)
@@ -116,7 +130,13 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {
-	companyID := h.getCurrentCompanyID(r)
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
+	companyID := ident.CompanyID
 
 	// Generate customer code
 	code, err := h.service.GenerateCode(r.Context(), companyID)
@@ -133,13 +153,19 @@ func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Bad request", http.StatusBadRequest)
 		return
 	}
 
-	companyID := h.getCurrentCompanyID(r)
-	userID := h.getCurrentUserID(r)
+	companyID := ident.CompanyID
+	userID := ident.UserID
 
 	// Parse form data
 	creditLimit, _ := strconv.ParseFloat(r.PostFormValue("credit_limit"), 64)
@@ -187,7 +213,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.Error("create customer failed", "error", err)
 		h.render(w, r, "pages/sales/customer_form.html", map[string]any{
-			"Errors":        formErrors{"general": shared.UserSafeMessage(err)},
+			"Errors":        formErrors{"general": salesshared.UserMessage(err)},
 			"GeneratedCode": req.Code,
 			"Customer":      nil,
 		}, http.StatusBadRequest)
@@ -198,13 +224,19 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid customer ID", http.StatusBadRequest)
 		return
 	}
 
-	customer, err := h.service.Get(r.Context(), id)
+	customer, err := h.service.Get(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		h.logger.Error("get customer failed", "error", err, "id", id)
 		http.Error(w, "Customer not found", http.StatusNotFound)
@@ -218,6 +250,12 @@ func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		http.Error(w, "Invalid customer ID", http.StatusBadRequest)
@@ -280,17 +318,59 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		req.IsActive = &val
 	}
 
-	customer, err := h.service.Update(r.Context(), id, req)
+	customer, err := h.service.Update(r.Context(), ident.CompanyID, id, req)
 	if err != nil {
 		h.logger.Error("update customer failed", "error", err, "id", id)
 		h.render(w, r, "pages/sales/customer_form.html", map[string]any{
-			"Errors":   formErrors{"general": shared.UserSafeMessage(err)},
+			"Errors":   formErrors{"general": salesshared.UserMessage(err)},
 			"Customer": customer,
 		}, http.StatusBadRequest)
 		return
 	}
 
 	h.redirectWithFlash(w, r, "/sales/customers/"+strconv.FormatInt(customer.ID, 10), "success", "Customer updated successfully")
+}
+
+// Deactivate marks the customer inactive (POST /customers/{id}/deactivate,
+// guarded by sales.customer.delete).
+func (h *Handler) Deactivate(w http.ResponseWriter, r *http.Request) {
+	h.setActive(w, r, false)
+}
+
+// Reactivate marks the customer active again (POST
+// /customers/{id}/reactivate, guarded by sales.customer.delete).
+func (h *Handler) Reactivate(w http.ResponseWriter, r *http.Request) {
+	h.setActive(w, r, true)
+}
+
+func (h *Handler) setActive(w http.ResponseWriter, r *http.Request, active bool) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+
+	id, err := salesshared.ParseHeaderID("id", chi.URLParam(r, "id"))
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Invalid customer ID")
+		return
+	}
+
+	action, done := h.service.Deactivate, "Customer deactivated"
+	if active {
+		action, done = h.service.Reactivate, "Customer reactivated"
+	}
+	detail := "/sales/customers/" + strconv.FormatInt(id, 10)
+	if _, err := action(r.Context(), ident.CompanyID, id); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			shared.WriteHTTPError(w, http.StatusNotFound, "Customer not found")
+			return
+		}
+		h.logger.Error("set customer active failed", "error", err, "id", id, "active", active)
+		h.redirectWithFlash(w, r, detail, "error", salesshared.UserMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, detail, "success", done)
 }
 
 // Helpers
@@ -325,24 +405,14 @@ func (h *Handler) redirectWithFlash(w http.ResponseWriter, r *http.Request, url,
 	http.Redirect(w, r, url, http.StatusSeeOther)
 }
 
-func (h *Handler) getCurrentUserID(r *http.Request) int64 {
-	sess := shared.SessionFromContext(r.Context())
-	if sess != nil {
-		if userIDStr := sess.User(); userIDStr != "" {
-			if userID, err := strconv.ParseInt(userIDStr, 10, 64); err == nil {
-				return userID
-			}
-		}
-	}
-	return 1 // Default user for development
+// identity returns the session user and active company. ok is false when the
+// request has no complete tenant identity; there is no fallback user or
+// company, and callers answer 401.
+func identity(r *http.Request) (shared.RequestIdentity, bool) {
+	return shared.IdentityFromContext(r.Context())
 }
 
-func (h *Handler) getCurrentCompanyID(r *http.Request) int64 {
-	sess := shared.SessionFromContext(r.Context())
-	if sess != nil && sess.Get("company_id") != "" {
-		if id, err := strconv.ParseInt(sess.Get("company_id"), 10, 64); err == nil && id > 0 {
-			return id
-		}
-	}
-	return 1 // Default company for development
+// unauthorized answers a request without a session user and active company.
+func unauthorized(w http.ResponseWriter) {
+	shared.WriteHTTPError(w, http.StatusUnauthorized, "")
 }

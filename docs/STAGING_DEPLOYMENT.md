@@ -264,6 +264,30 @@ Before deploying the candidate, record in the preflight:
   database role must be allowed to set the parameter (the default for ordinary
   roles).
 
+- Over-reserved delivery orders (delivery over-delivery guard). Existing
+  over-reserved draft/confirmed delivery orders must be cancelled before
+  deploying; they will fail Confirm. Find them with this read-only query and
+  record its output (expected: no rows):
+
+  ```sql
+  SELECT sol.sales_order_id, sol.id AS sales_order_line_id, sol.quantity, sol.quantity_delivered,
+         SUM(dol.quantity_to_deliver) AS open_quantity,
+         array_agg(d.doc_number ORDER BY d.id) AS open_delivery_orders
+  FROM sales_order_lines sol
+  JOIN delivery_order_lines dol ON dol.sales_order_line_id = sol.id
+  JOIN delivery_orders d ON d.id = dol.delivery_order_id
+  WHERE d.status IN ('DRAFT','CONFIRMED','IN_TRANSIT')
+  GROUP BY sol.sales_order_id, sol.id, sol.quantity, sol.quantity_delivered
+  HAVING SUM(dol.quantity_to_deliver) > sol.quantity - sol.quantity_delivered
+  ORDER BY sol.sales_order_id, sol.id;
+  ```
+
+- Duplicate live AR invoices or credit notes (migrations `000135` and `000136`,
+  main/v0.11 line only). Both abort on live duplicates and leave the migration
+  version dirty. Run the two read-only finders in
+  [Order-to-Cash Audit Data Checks](operations/o2c-audit-data-checks.md#duplicate-live-invoices-and-credit-notes-before-000135--000136)
+  before migrating (expected: no rows); remediation is in the migration headers.
+
 Payslip email delivery is at-least-once: `delivered_at` is committed only after
 the SMTP server accepts the message, so a crash or lost database connection
 between that acceptance and the commit re-sends the payslip on retry (recorded

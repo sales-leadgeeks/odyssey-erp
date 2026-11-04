@@ -61,6 +61,12 @@ type Config struct {
 	// worker runs the scan; 0 disables the scan with a logged warning.
 	CMMSSystemUserID int64 `envconfig:"CMMS_SYSTEM_USER_ID" default:"0"`
 
+	// WorkerSystemUserID is the users.id every worker-originated business
+	// write records as its actor (AR online payments today, the marketplace
+	// order import once it is re-enabled). The worker refuses to start when
+	// it is unset or does not name an existing, active user.
+	WorkerSystemUserID int64 `envconfig:"WORKER_SYSTEM_USER_ID" default:"0"`
+
 	// DocumentStorageDriver selects the documents blob backend. Only "local"
 	// is supported for documents; board packs keep BOARD_PACK_STORAGE_DRIVER.
 	DocumentStorageDriver string `envconfig:"DOCUMENT_STORAGE_DRIVER" default:"local"`

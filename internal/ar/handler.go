@@ -100,6 +100,11 @@ type formErrors map[string]string
 
 // listInvoices shows the AR invoice list.
 func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	status := ARInvoiceStatus(r.URL.Query().Get("status"))
 	customerIDStr := r.URL.Query().Get("customer_id")
 	var customerID int64
@@ -107,7 +112,7 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 		customerID, _ = strconv.ParseInt(customerIDStr, 10, 64)
 	}
 
-	invoices, err := h.service.ListARInvoices(r.Context(), ListARInvoicesRequest{
+	invoices, err := h.service.ListARInvoices(r.Context(), ident.CompanyID, ListARInvoicesRequest{
 		Status:     status,
 		CustomerID: customerID,
 		Limit:      100,
@@ -129,6 +134,11 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 
 // showInvoiceDetail shows a single invoice with details.
 func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
@@ -136,7 +146,7 @@ func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	invoice, err := h.service.GetARInvoiceWithDetails(r.Context(), id)
+	invoice, err := h.service.GetARInvoiceWithDetails(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		h.logger.Error("get AR invoice", slog.Any("error", err), slog.Int64("id", id))
 		h.render(w, r, "pages/ar/ar_invoice_list.html", map[string]any{
@@ -159,6 +169,11 @@ func (h *Handler) showCreateInvoiceForm(w http.ResponseWriter, r *http.Request) 
 
 // createARInvoice handles invoice creation.
 func (h *Handler) createARInvoice(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
@@ -172,11 +187,9 @@ func (h *Handler) createARInvoice(w http.ResponseWriter, r *http.Request) {
 	subtotal, _ := strconv.ParseFloat(r.PostFormValue("subtotal"), 64)
 	taxAmount, _ := strconv.ParseFloat(r.PostFormValue("tax_amount"), 64)
 	dueDate, _ := time.Parse("2006-01-02", r.PostFormValue("due_date"))
+	userID := ident.UserID
 
-	sess := shared.SessionFromContext(r.Context())
-	userID := getUserID(sess)
-
-	invoice, err := h.service.CreateARInvoice(r.Context(), CreateARInvoiceInput{
+	invoice, err := h.service.CreateARInvoice(r.Context(), ident.CompanyID, CreateARInvoiceInput{
 		CustomerID: customerID,
 		SOID:       soID,
 		Number:     strings.TrimSpace(r.PostFormValue("number")),
@@ -200,6 +213,11 @@ func (h *Handler) createARInvoice(w http.ResponseWriter, r *http.Request) {
 
 // createInvoiceFromDelivery creates invoice from delivery order.
 func (h *Handler) createInvoiceFromDelivery(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	doIDStr := chi.URLParam(r, "doID")
 	doID, err := strconv.ParseInt(doIDStr, 10, 64)
 	if err != nil {
@@ -217,13 +235,10 @@ func (h *Handler) createInvoiceFromDelivery(w http.ResponseWriter, r *http.Reque
 		dueDate = time.Now().AddDate(0, 0, 30) // Default 30 days
 	}
 
-	sess := shared.SessionFromContext(r.Context())
-	userID := getUserID(sess)
-
-	invoice, err := h.service.CreateARInvoiceFromDelivery(r.Context(), CreateARInvoiceFromDeliveryInput{
+	invoice, err := h.service.CreateARInvoiceFromDelivery(r.Context(), ident.CompanyID, CreateARInvoiceFromDeliveryInput{
 		DeliveryOrderID: doID,
 		DueDate:         dueDate,
-		CreatedBy:       userID,
+		CreatedBy:       ident.UserID,
 	})
 	if err != nil {
 		h.logger.Error("create invoice from delivery", slog.Any("error", err), slog.Int64("do_id", doID))
@@ -236,6 +251,11 @@ func (h *Handler) createInvoiceFromDelivery(w http.ResponseWriter, r *http.Reque
 
 // postInvoice posts a draft invoice.
 func (h *Handler) postInvoice(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
@@ -243,10 +263,9 @@ func (h *Handler) postInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess := shared.SessionFromContext(r.Context())
-	userID := getUserID(sess)
+	userID := ident.UserID
 
-	if err := h.service.PostARInvoice(r.Context(), PostARInvoiceInput{
+	if err := h.service.PostARInvoice(r.Context(), ident.CompanyID, PostARInvoiceInput{
 		InvoiceID: id,
 		PostedBy:  userID,
 	}); err != nil {
@@ -255,7 +274,7 @@ func (h *Handler) postInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.notifications != nil {
-		invoice, loadErr := h.service.GetARInvoice(r.Context(), id)
+		invoice, loadErr := h.service.GetARInvoice(r.Context(), ident.CompanyID, id)
 		if loadErr == nil {
 			if notifyErr := h.notifications.Dispatch(r.Context(), notifications.InvoiceIssued(userID, id, invoice.Number)); notifyErr != nil && h.logger != nil {
 				h.logger.Warn("dispatch invoice notification", slog.Any("error", notifyErr))
@@ -268,6 +287,11 @@ func (h *Handler) postInvoice(w http.ResponseWriter, r *http.Request) {
 
 // voidInvoice voids an invoice.
 func (h *Handler) voidInvoice(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
@@ -280,13 +304,11 @@ func (h *Handler) voidInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess := shared.SessionFromContext(r.Context())
-	userID := getUserID(sess)
 	reason := r.PostFormValue("reason")
 
-	if err := h.service.VoidARInvoice(r.Context(), VoidARInvoiceInput{
+	if err := h.service.VoidARInvoice(r.Context(), ident.CompanyID, VoidARInvoiceInput{
 		InvoiceID:  id,
-		VoidedBy:   userID,
+		VoidedBy:   ident.UserID,
 		VoidReason: reason,
 	}); err != nil {
 		h.logger.Error("void AR invoice", slog.Any("error", err), slog.Int64("id", id))
@@ -299,6 +321,11 @@ func (h *Handler) voidInvoice(w http.ResponseWriter, r *http.Request) {
 
 // emailInvoice enqueues a background job to send an invoice via email.
 func (h *Handler) emailInvoice(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
@@ -306,7 +333,7 @@ func (h *Handler) emailInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	invoice, err := h.service.GetARInvoiceWithDetails(r.Context(), id)
+	invoice, err := h.service.GetARInvoiceWithDetails(r.Context(), ident.CompanyID, id)
 	if err != nil {
 		h.logger.Error("get AR invoice for email", slog.Any("error", err), slog.Int64("id", id))
 		h.redirectWithFlash(w, r, "/finance/ar/invoices/"+idStr, "error", "Failed to retrieve invoice")
@@ -341,7 +368,12 @@ func (h *Handler) emailInvoice(w http.ResponseWriter, r *http.Request) {
 
 // listPayments shows payment list.
 func (h *Handler) listPayments(w http.ResponseWriter, r *http.Request) {
-	payments, err := h.service.GetARPayments(r.Context())
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+	payments, err := h.service.GetARPayments(r.Context(), ident.CompanyID)
 	if err != nil {
 		h.logger.Error("list AR payments", slog.Any("error", err))
 		h.render(w, r, "pages/ar/ar_payment_list.html", map[string]any{
@@ -357,8 +389,13 @@ func (h *Handler) listPayments(w http.ResponseWriter, r *http.Request) {
 
 // showCreatePaymentForm shows the create payment form.
 func (h *Handler) showCreatePaymentForm(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	// Get outstanding invoices for allocation
-	invoices, _ := h.service.ListARInvoices(r.Context(), ListARInvoicesRequest{
+	invoices, _ := h.service.ListARInvoices(r.Context(), ident.CompanyID, ListARInvoicesRequest{
 		Status: ARStatusPosted,
 		Limit:  100,
 	})
@@ -371,6 +408,11 @@ func (h *Handler) showCreatePaymentForm(w http.ResponseWriter, r *http.Request) 
 
 // createARPayment handles payment creation.
 func (h *Handler) createARPayment(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
@@ -383,15 +425,12 @@ func (h *Handler) createARPayment(w http.ResponseWriter, r *http.Request) {
 		paidAt = time.Now()
 	}
 
-	sess := shared.SessionFromContext(r.Context())
-	userID := getUserID(sess)
-
-	_, err := h.service.RegisterARPayment(r.Context(), CreateARPaymentInput{
+	_, err := h.service.RegisterARPayment(r.Context(), ident.CompanyID, CreateARPaymentInput{
 		Amount:    amount,
 		PaidAt:    paidAt,
 		Method:    r.PostFormValue("method"),
 		Note:      r.PostFormValue("note"),
-		CreatedBy: userID,
+		CreatedBy: ident.UserID,
 		Allocations: []PaymentAllocationInput{
 			{ARInvoiceID: invoiceID, Amount: amount},
 		},
@@ -409,7 +448,12 @@ func (h *Handler) createARPayment(w http.ResponseWriter, r *http.Request) {
 
 // showARAgingReport shows aging report.
 func (h *Handler) showARAgingReport(w http.ResponseWriter, r *http.Request) {
-	aging, err := h.service.CalculateARAging(r.Context(), time.Now())
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+	aging, err := h.service.CalculateARAging(r.Context(), ident.CompanyID, time.Now())
 	if err != nil {
 		h.logger.Error("calculate AR aging", slog.Any("error", err))
 		h.render(w, r, "pages/ar/ar_aging_report.html", map[string]any{
@@ -428,7 +472,12 @@ func (h *Handler) showARAgingReport(w http.ResponseWriter, r *http.Request) {
 
 // showCustomerStatement shows customer statement.
 func (h *Handler) showCustomerStatement(w http.ResponseWriter, r *http.Request) {
-	invoices, err := h.service.ListARInvoices(r.Context(), ListARInvoicesRequest{Limit: 1000})
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+	invoices, err := h.service.ListARInvoices(r.Context(), ident.CompanyID, ListARInvoicesRequest{Limit: 1000})
 	if err != nil {
 		h.logger.Error("get customer statement", slog.Any("error", err))
 		h.render(w, r, "pages/ar/customer_statement.html", map[string]any{
@@ -468,21 +517,25 @@ func (h *Handler) redirectWithFlash(w http.ResponseWriter, r *http.Request, loca
 	http.Redirect(w, r, location, http.StatusSeeOther)
 }
 
-func getUserID(sess *shared.Session) int64 {
-	if sess == nil {
-		return 0
-	}
-	// User() returns string, parse to int64
-	userStr := sess.User()
-	if userStr == "" {
-		return 0
-	}
-	id, _ := strconv.ParseInt(userStr, 10, 64)
-	return id
+// identity returns the session user and active company. ok is false when the
+// request has no complete tenant identity; there is no fallback user or
+// company, and callers answer 401.
+func identity(r *http.Request) (shared.RequestIdentity, bool) {
+	return shared.IdentityFromContext(r.Context())
+}
+
+// unauthorized answers a request without a session user and active company.
+func unauthorized(w http.ResponseWriter) {
+	shared.WriteHTTPError(w, http.StatusUnauthorized, "")
 }
 
 // initiateOnlinePayment handles form submission to initiate a gateway charge.
 func (h *Handler) initiateOnlinePayment(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
 	invoiceID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		h.logger.Warn("invalid invoice ID", slog.Any("error", err))
@@ -502,7 +555,7 @@ func (h *Handler) initiateOnlinePayment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	invoice, err := h.service.GetARInvoiceWithDetails(r.Context(), invoiceID)
+	invoice, err := h.service.GetARInvoiceWithDetails(r.Context(), ident.CompanyID, invoiceID)
 	if err != nil || invoice == nil {
 		h.redirectWithFlash(w, r, fmt.Sprintf("/finance/ar/invoices/%d", invoiceID), "error", "Invoice not found")
 		return
@@ -520,7 +573,7 @@ func (h *Handler) initiateOnlinePayment(w http.ResponseWriter, r *http.Request) 
 
 	checkoutURL, err := h.checkouts.CreateCheckoutIntent(
 		r.Context(),
-		1, // Default CompanyID
+		ident.CompanyID,
 		connectionID,
 		"ar_invoice",
 		invoiceID,

@@ -34,6 +34,10 @@ Alternatively, run `go run ./cmd/odyssey`. The application is available at
 <http://localhost:8080>; Mailpit is at <http://localhost:8025>.
 
 Start `go run ./cmd/worker` in another terminal when exercising background-job
-behavior. Stop the infrastructure with `docker compose down` when finished.
+behavior. The worker requires `WORKER_SYSTEM_USER_ID` (the `users.id` of an
+active system user) and exits at start without it; create the user and set
+the variable as described in
+[Worker System User](../DEPLOYMENT.md#worker-system-user). Docker Compose
+reads it from `.env.example`. Stop the infrastructure with `docker compose down` when finished.
 
 For common failures, see [troubleshooting](troubleshooting.md).

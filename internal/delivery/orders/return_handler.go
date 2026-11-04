@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 )
 
 func (h *Handler) showReturnForm(w http.ResponseWriter, r *http.Request) {
@@ -44,13 +46,23 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 	warehouses := r.Form["restock_warehouse_id[]"]
 	lines := make([]CreateReturnLineReq, 0, len(lineIDs))
 	for i := range lineIDs {
-		quantity, _ := strconv.ParseFloat(valueAt(quantities, i), 64)
+		// A blank quantity skips the line. Anything else must be a finite
+		// number the column holds (NaN would pass the quantity checks).
+		quantity, err := salesshared.ParseFormNumber("quantity", i+1, valueAt(quantities, i), true)
+		if err != nil {
+			h.actionFailed(w, r, err, "/delivery/orders/"+strconv.FormatInt(id, 10)+"/returns/new")
+			return
+		}
 		if quantity <= 0 {
 			continue
 		}
 		lineID, _ := strconv.ParseInt(lineIDs[i], 10, 64)
 		productID, _ := strconv.ParseInt(valueAt(productIDs, i), 10, 64)
-		price, _ := strconv.ParseFloat(valueAt(prices, i), 64)
+		price, err := salesshared.ParseFormNumber("unit_price", i+1, valueAt(prices, i), true)
+		if err != nil {
+			h.actionFailed(w, r, err, "/delivery/orders/"+strconv.FormatInt(id, 10)+"/returns/new")
+			return
+		}
 		warehouseID, _ := strconv.ParseInt(valueAt(warehouses, i), 10, 64)
 		lines = append(lines, CreateReturnLineReq{DeliveryOrderLineID: lineID, ProductID: productID, QuantityReturned: quantity, UnitPrice: price, RestockWarehouseID: &warehouseID, LineOrder: i})
 	}

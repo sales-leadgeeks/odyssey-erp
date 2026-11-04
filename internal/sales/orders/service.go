@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
@@ -12,7 +13,13 @@ import (
 
 var (
 	ErrInvalidStatus = errors.New("invalid status transition")
+	// ErrQuotationCustomerMismatch reports a sales order whose customer is not
+	// the customer of the quotation it converts.
+	ErrQuotationCustomerMismatch = errors.New("quotation belongs to a different customer")
 )
+
+// cancellableStatuses are the statuses a sales order can be cancelled from.
+var cancellableStatuses = []SalesOrderStatus{SalesOrderStatusDraft, SalesOrderStatusConfirmed, SalesOrderStatusProcessing}
 
 type Service struct {
 	repo         Repository
@@ -28,16 +35,49 @@ func NewService(repo Repository, customerRepo customers.Repository, quoteRepo qu
 	}
 }
 
+// Create creates a DRAFT sales order of req.CompanyID. Every reference must
+// belong to that company: the customer (customers.ErrNotFound), the quotation
+// it converts (quotations.ErrNotFound, and the quotation's customer must be
+// the order's: ErrQuotationCustomerMismatch), each line's fulfillment
+// warehouse (ErrWarehouseNotAvailable, checked before anything is written)
+// and each line product, which must be shared or the company's
+// (ErrProductNotAvailable, enforced by InsertLine). The request must first
+// pass its field tags, including at least one line (a *shared.ValidationError
+// otherwise).
 func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, createdBy int64) (*SalesOrder, error) {
-	_, err := s.customerRepo.Get(ctx, req.CustomerID)
+	return s.create(ctx, req, createdBy, nil)
+}
+
+// CreateWithMapping creates the order like Create and, in the same
+// transaction, records it as the remote object m names
+// (connector_object_mappings). When the mapping cannot be written (for
+// example a concurrent import already mapped the remote object: the unique
+// violation of MarketplaceRemoteMappingConstraint) the order is rolled back
+// and the error returned.
+func (s *Service) CreateWithMapping(ctx context.Context, req CreateSalesOrderRequest, createdBy int64, m ExternalOrderMapping) (*SalesOrder, error) {
+	return s.create(ctx, req, createdBy, func(ctx context.Context, repo Repository, orderID int64) error {
+		return repo.CreateOrderMapping(ctx, req.CompanyID, orderID, m)
+	})
+}
+
+// create is Create with inTx, when non-nil, run inside the order
+// transaction after the order and its lines are inserted.
+func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, createdBy int64, inTx func(ctx context.Context, repo Repository, orderID int64) error) (*SalesOrder, error) {
+	if err := shared.Struct(req); err != nil {
+		return nil, err
+	}
+	_, err := customers.ForCompany(ctx, s.customerRepo, req.CompanyID, req.CustomerID)
 	if err != nil {
 		return nil, fmt.Errorf("verify customer: %w", err)
 	}
 
 	if req.QuotationID != nil {
-		q, err := s.quoteRepo.Get(ctx, *req.QuotationID)
+		q, err := quotations.ForCompany(ctx, s.quoteRepo, req.CompanyID, *req.QuotationID)
 		if err != nil {
 			return nil, fmt.Errorf("verify quotation: %w", err)
+		}
+		if q.CustomerID != req.CustomerID {
+			return nil, ErrQuotationCustomerMismatch
 		}
 		if q.Status == quotations.QuotationStatusConverted {
 			return nil, errors.New("quotation already converted to sales order")
@@ -49,25 +89,50 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 		// For now simplifying.
 	}
 
-	docNumber, err := s.repo.GenerateNumber(ctx, req.CompanyID, req.OrderDate)
-	if err != nil {
-		return nil, fmt.Errorf("generate doc number: %w", err)
-	}
-
-	var subtotal, taxAmount, totalAmount float64
+	checkedWarehouses := make(map[int64]bool)
 	for _, lineReq := range req.Lines {
 		if err := validateFulfillmentLine(lineReq); err != nil {
 			return nil, err
 		}
-		discount, tax, lineTotal := shared.CalculateLineTotals(
+		if checkedWarehouses[lineReq.FulfillmentWarehouseID] {
+			continue
+		}
+		ok, err := s.repo.WarehouseBelongsToCompany(ctx, req.CompanyID, lineReq.FulfillmentWarehouseID)
+		if err != nil {
+			return nil, fmt.Errorf("verify fulfillment warehouse: %w", err)
+		}
+		if !ok {
+			return nil, ErrWarehouseNotAvailable
+		}
+		checkedWarehouses[lineReq.FulfillmentWarehouseID] = true
+	}
+
+	// Amounts are computed (and checked against the columns) before the
+	// document number is drawn, so a refused order uses no number.
+	var nets, taxes, totals []float64
+	for i, lineReq := range req.Lines {
+		discount, tax, lineTotal, net := shared.CalculateLineTotals(
 			lineReq.Quantity,
 			lineReq.UnitPrice,
 			lineReq.DiscountPercent,
 			lineReq.TaxPercent,
 		)
-		subtotal += (lineReq.Quantity * lineReq.UnitPrice) - discount
-		taxAmount += tax
-		totalAmount += lineTotal
+		if err := shared.CheckLineAmounts(i+1, discount, tax, lineTotal, net); err != nil {
+			return nil, err
+		}
+		nets = append(nets, net)
+		taxes = append(taxes, tax)
+		totals = append(totals, lineTotal)
+	}
+
+	subtotal, taxAmount, totalAmount := shared.SumMoney(nets), shared.SumMoney(taxes), shared.SumMoney(totals)
+	if err := shared.CheckHeaderAmounts(subtotal, taxAmount, totalAmount); err != nil {
+		return nil, err
+	}
+
+	docNumber, err := s.repo.GenerateNumber(ctx, req.CompanyID, req.OrderDate)
+	if err != nil {
+		return nil, fmt.Errorf("generate doc number: %w", err)
 	}
 
 	order := SalesOrder{
@@ -95,7 +160,7 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 		orderID = id
 
 		for i, lineReq := range req.Lines {
-			discount, tax, lineTotal := shared.CalculateLineTotals(
+			discount, tax, lineTotal, _ := shared.CalculateLineTotals(
 				lineReq.Quantity,
 				lineReq.UnitPrice,
 				lineReq.DiscountPercent,
@@ -130,9 +195,12 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 		}
 
 		if req.QuotationID != nil {
-			if err := repo.UpdateQuotationStatus(ctx, *req.QuotationID, quotations.QuotationStatusConverted); err != nil {
+			if err := repo.UpdateQuotationStatus(ctx, req.CompanyID, *req.QuotationID, quotations.QuotationStatusConverted); err != nil {
 				return fmt.Errorf("update quotation status: %w", err)
 			}
+		}
+		if inTx != nil {
+			return inTx(ctx, repo, orderID)
 		}
 		return nil
 	})
@@ -140,11 +208,20 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 		return nil, err
 	}
 
-	return s.repo.Get(ctx, orderID)
+	return s.repo.Get(ctx, req.CompanyID, orderID)
 }
 
-func (s *Service) Update(ctx context.Context, id int64, req UpdateSalesOrderRequest) (*SalesOrder, error) {
-	existing, err := s.repo.Get(ctx, id)
+// Update changes a DRAFT sales order of the company. req.Lines nil keeps the
+// lines (a header-only update); a non-nil req.Lines replaces them and must
+// hold at least one valid line.
+func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSalesOrderRequest) (*SalesOrder, error) {
+	if req.Lines != nil && len(*req.Lines) == 0 {
+		return nil, shared.NoLines()
+	}
+	if err := shared.Struct(req); err != nil {
+		return nil, err
+	}
+	existing, err := s.orderForCompany(ctx, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get order: %w", err)
 	}
@@ -153,23 +230,26 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateSalesOrderRequ
 		return nil, fmt.Errorf("%w: can only update DRAFT orders", ErrInvalidStatus)
 	}
 
-	var subtotal, taxAmount, totalAmount float64
+	var nets, taxes, totals []float64
 	var linesToInsert []SalesOrderLine
 
-	if req.Lines != nil && len(*req.Lines) > 0 {
+	if req.Lines != nil {
 		for i, lineReq := range *req.Lines {
 			if err := validateFulfillmentLine(lineReq); err != nil {
 				return nil, err
 			}
-			discount, tax, lineTotal := shared.CalculateLineTotals(
+			discount, tax, lineTotal, net := shared.CalculateLineTotals(
 				lineReq.Quantity,
 				lineReq.UnitPrice,
 				lineReq.DiscountPercent,
 				lineReq.TaxPercent,
 			)
-			subtotal += (lineReq.Quantity * lineReq.UnitPrice) - discount
-			taxAmount += tax
-			totalAmount += lineTotal
+			if err := shared.CheckLineAmounts(i+1, discount, tax, lineTotal, net); err != nil {
+				return nil, err
+			}
+			nets = append(nets, net)
+			taxes = append(taxes, tax)
+			totals = append(totals, lineTotal)
 
 			warehouseID := lineReq.FulfillmentWarehouseID
 			line := SalesOrderLine{
@@ -193,10 +273,14 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateSalesOrderRequ
 			}
 			linesToInsert = append(linesToInsert, line)
 		}
-	} else {
-		subtotal = existing.Subtotal
-		taxAmount = existing.TaxAmount
-		totalAmount = existing.TotalAmount
+	}
+	subtotal, taxAmount, totalAmount := existing.Subtotal, existing.TaxAmount, existing.TotalAmount
+	if req.Lines != nil {
+		// Header totals are sums of the rounded line values.
+		subtotal, taxAmount, totalAmount = shared.SumMoney(nets), shared.SumMoney(taxes), shared.SumMoney(totals)
+		if err := shared.CheckHeaderAmounts(subtotal, taxAmount, totalAmount); err != nil {
+			return nil, err
+		}
 	}
 
 	updates := make(map[string]interface{})
@@ -216,10 +300,11 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateSalesOrderRequ
 	}
 
 	err = s.repo.WithTx(ctx, func(ctx context.Context, repo Repository) error {
-		if len(updates) > 0 {
-			if err := repo.Update(ctx, id, updates); err != nil {
-				return err
-			}
+		// Always run the conditional header UPDATE (it sets updated_at and
+		// only matches a DRAFT order): a status change since the pre-check
+		// aborts here, before any line is deleted or inserted.
+		if err := repo.Update(ctx, companyID, id, updates); err != nil {
+			return err
 		}
 
 		if req.Lines != nil {
@@ -238,7 +323,7 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateSalesOrderRequ
 		return nil, fmt.Errorf("update order: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return s.orderForCompany(ctx, companyID, id)
 }
 
 func validateFulfillmentLine(line CreateSalesOrderLineReq) error {
@@ -248,8 +333,8 @@ func validateFulfillmentLine(line CreateSalesOrderLineReq) error {
 	return nil
 }
 
-func (s *Service) Confirm(ctx context.Context, id int64, userID int64) (*SalesOrder, error) {
-	existing, err := s.repo.Get(ctx, id)
+func (s *Service) Confirm(ctx context.Context, companyID, id int64, userID int64) (*SalesOrder, error) {
+	existing, err := s.orderForCompany(ctx, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get order: %w", err)
 	}
@@ -258,16 +343,16 @@ func (s *Service) Confirm(ctx context.Context, id int64, userID int64) (*SalesOr
 		return nil, fmt.Errorf("%w: can only confirm DRAFT orders", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, id, SalesOrderStatusConfirmed, userID, nil)
+	err = s.repo.UpdateStatus(ctx, companyID, id, []SalesOrderStatus{SalesOrderStatusDraft}, SalesOrderStatusConfirmed, userID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("confirm order: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return s.orderForCompany(ctx, companyID, id)
 }
 
-func (s *Service) Cancel(ctx context.Context, id int64, cancelledBy int64, reason string) (*SalesOrder, error) {
-	existing, err := s.repo.Get(ctx, id)
+func (s *Service) Cancel(ctx context.Context, companyID, id int64, cancelledBy int64, reason string) (*SalesOrder, error) {
+	existing, err := s.orderForCompany(ctx, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get order: %w", err)
 	}
@@ -276,16 +361,55 @@ func (s *Service) Cancel(ctx context.Context, id int64, cancelledBy int64, reaso
 		return nil, fmt.Errorf("%w: order is already final", ErrInvalidStatus)
 	}
 
-	err = s.repo.UpdateStatus(ctx, id, SalesOrderStatusCancelled, cancelledBy, &reason)
+	// One READ COMMITTED transaction: take the lines lock every delivery
+	// writer takes first, then look for deliveries, then flip the status. A
+	// delivery Create racing this blocks on the lock and re-reads the status.
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, repo Repository) error {
+		if err := repo.LockLines(ctx, id); err != nil {
+			return err
+		}
+		open, err := repo.CountOpenDeliveries(ctx, id)
+		if err != nil {
+			return fmt.Errorf("count open deliveries: %w", err)
+		}
+		delivered, err := repo.DeliveredQuantity(ctx, id)
+		if err != nil {
+			return fmt.Errorf("sum delivered quantity: %w", err)
+		}
+		if open > 0 || delivered > 0 {
+			return fmt.Errorf("%w: order has open or completed deliveries", ErrInvalidStatus)
+		}
+		return repo.UpdateStatus(ctx, companyID, id, cancellableStatuses, SalesOrderStatusCancelled, cancelledBy, &reason)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("cancel order: %w", err)
 	}
 
-	return s.repo.Get(ctx, id)
+	return s.orderForCompany(ctx, companyID, id)
 }
 
-func (s *Service) Get(ctx context.Context, id int64) (*SalesOrder, error) {
-	return s.repo.Get(ctx, id)
+// Get returns a sales order of the company; another company's order (or a
+// companyID <= 0) answers ErrNotFound.
+func (s *Service) Get(ctx context.Context, companyID, id int64) (*SalesOrder, error) {
+	return s.orderForCompany(ctx, companyID, id)
+}
+
+// orderForCompany loads a sales order through the company-scoped repository
+// and hides one of another company: an order whose company is not
+// companyID, or a companyID <= 0 (a session without a company), answers
+// ErrNotFound as an unknown id does (the delivery orderForCompany pattern).
+func (s *Service) orderForCompany(ctx context.Context, companyID, id int64) (*SalesOrder, error) {
+	if companyID <= 0 {
+		return nil, ErrNotFound
+	}
+	o, err := s.repo.Get(ctx, companyID, id)
+	if err != nil {
+		return nil, err
+	}
+	if o.CompanyID != companyID {
+		return nil, ErrNotFound
+	}
+	return o, nil
 }
 
 func (s *Service) List(ctx context.Context, req ListSalesOrdersRequest) ([]SalesOrderWithDetails, int, error) {

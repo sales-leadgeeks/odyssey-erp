@@ -16,18 +16,24 @@ import (
 
 var (
 	ErrNotFound = errors.New("record not found")
+	// ErrProductNotAvailable reports a line product that is neither shared
+	// (products.company_id IS NULL) nor owned by the quotation's company.
+	ErrProductNotAvailable = errors.New("product is not available to this company")
 )
 
 type Repository interface {
 	WithTx(ctx context.Context, fn func(context.Context, Repository) error) error
-	Get(ctx context.Context, id int64) (*Quotation, error)
-	GetByDocNumber(ctx context.Context, docNumber string) (*Quotation, error)
-	GetByCRMOpportunity(ctx context.Context, opportunityID int64) (*Quotation, error)
+	Get(ctx context.Context, companyID, id int64) (*Quotation, error)
+	GetByDocNumber(ctx context.Context, companyID int64, docNumber string) (*Quotation, error)
+	GetByCRMOpportunity(ctx context.Context, companyID, opportunityID int64) (*Quotation, error)
 	List(ctx context.Context, req ListQuotationsRequest) ([]QuotationWithDetails, int, error)
 	Create(ctx context.Context, quotation Quotation) (int64, error)
-	Update(ctx context.Context, id int64, updates map[string]interface{}) error
+	Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error
 	InsertLine(ctx context.Context, line QuotationLine) (int64, error)
-	UpdateStatus(ctx context.Context, id int64, status QuotationStatus, userID int64, reason *string) error
+	// UpdateStatus moves the quotation to `to` only while its status is one of
+	// `from`: ErrNotFound when it is not the company's, ErrInvalidStatus when
+	// its status is not in `from`.
+	UpdateStatus(ctx context.Context, companyID, id int64, from []QuotationStatus, to QuotationStatus, userID int64, reason *string) error
 	DeleteLines(ctx context.Context, quotationID int64) error
 	GenerateNumber(ctx context.Context, companyID int64, date time.Time) (string, error)
 }
@@ -63,8 +69,8 @@ func (r *repository) WithTx(ctx context.Context, fn func(context.Context, Reposi
 	})
 }
 
-func (r *repository) Get(ctx context.Context, id int64) (*Quotation, error) {
-	row, err := r.queries.GetQuotation(ctx, id)
+func (r *repository) Get(ctx context.Context, companyID, id int64) (*Quotation, error) {
+	row, err := r.queries.GetQuotation(ctx, sqlc.GetQuotationParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -81,8 +87,8 @@ func (r *repository) Get(ctx context.Context, id int64) (*Quotation, error) {
 	return &q, nil
 }
 
-func (r *repository) GetByDocNumber(ctx context.Context, docNumber string) (*Quotation, error) {
-	row, err := r.queries.GetQuotationByDocNumber(ctx, docNumber)
+func (r *repository) GetByDocNumber(ctx context.Context, companyID int64, docNumber string) (*Quotation, error) {
+	row, err := r.queries.GetQuotationByDocNumber(ctx, sqlc.GetQuotationByDocNumberParams{DocNumber: docNumber, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -98,16 +104,18 @@ func (r *repository) GetByDocNumber(ctx context.Context, docNumber string) (*Quo
 	return &q, nil
 }
 
-func (r *repository) GetByCRMOpportunity(ctx context.Context, opportunityID int64) (*Quotation, error) {
-	var id int64
-	err := r.db.QueryRow(ctx, `SELECT id FROM quotations WHERE crm_opportunity_id=$1`, opportunityID).Scan(&id)
+func (r *repository) GetByCRMOpportunity(ctx context.Context, companyID, opportunityID int64) (*Quotation, error) {
+	id, err := r.queries.GetQuotationByCRMOpportunity(ctx, sqlc.GetQuotationByCRMOpportunityParams{
+		CrmOpportunityID: pgtype.Int8{Int64: opportunityID, Valid: true},
+		CompanyID:        companyID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	return r.Get(ctx, id)
+	return r.Get(ctx, companyID, id)
 }
 
 func (r *repository) List(ctx context.Context, req ListQuotationsRequest) ([]QuotationWithDetails, int, error) {
@@ -283,7 +291,7 @@ func (r *repository) Create(ctx context.Context, q Quotation) (int64, error) {
 	return id, err
 }
 
-func (r *repository) Update(ctx context.Context, id int64, updates map[string]interface{}) error {
+func (r *repository) Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error {
 	query := "UPDATE quotations SET updated_at = NOW()"
 	var args []interface{}
 	argPos := 1
@@ -319,11 +327,19 @@ func (r *repository) Update(ctx context.Context, id int64, updates map[string]in
 		argPos++
 	}
 
-	query += fmt.Sprintf(" WHERE id = $%d", argPos)
-	args = append(args, id)
+	// Only a DRAFT quotation has an editable header; the predicate makes the
+	// service's DRAFT pre-check race-free.
+	query += fmt.Sprintf(" WHERE id = $%d AND company_id = $%d AND status = 'DRAFT'", argPos, argPos+1)
+	args = append(args, id, companyID)
 
-	_, err := r.db.Exec(ctx, query, args...)
-	return err
+	tag, err := r.db.Exec(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return r.statusMismatchError(ctx, companyID, id)
+	}
+	return nil
 }
 
 func (r *repository) InsertLine(ctx context.Context, line QuotationLine) (int64, error) {
@@ -336,24 +352,37 @@ func (r *repository) InsertLine(ctx context.Context, line QuotationLine) (int64,
 	taxAmount = numericOf(line.TaxAmount)
 	lineTotal = numericOf(line.LineTotal)
 
-	return r.queries.InsertQuotationLine(ctx, sqlc.InsertQuotationLineParams{
-		QuotationID:     line.QuotationID,
-		ProductID:       line.ProductID,
-		Description:     pgtype.Text{String: getString(line.Description), Valid: line.Description != nil},
-		Quantity:        quantity,
-		Uom:             line.UOM,
-		UnitPrice:       unitPrice,
-		DiscountPercent: discountPercent,
-		DiscountAmount:  discountAmount,
-		TaxPercent:      taxPercent,
-		TaxAmount:       taxAmount,
-		LineTotal:       lineTotal,
-		Notes:           pgtype.Text{String: getString(line.Notes), Valid: line.Notes != nil},
-		LineOrder:       int32(line.LineOrder),
-	})
+	// The product must be shared (company_id IS NULL) or owned by the
+	// quotation's company; otherwise the SELECT yields no row.
+	var id int64
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO quotation_lines (
+			quotation_id,product_id,description,quantity,uom,unit_price,
+			discount_percent,discount_amount,tax_percent,tax_amount,line_total,
+			notes,line_order
+		)
+		SELECT q.id,p.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13
+		FROM quotations q
+		JOIN products p ON p.id=$2 AND (p.company_id IS NULL OR p.company_id=q.company_id)
+		WHERE q.id=$1
+		RETURNING id`,
+		line.QuotationID, line.ProductID, pgtype.Text{String: getString(line.Description), Valid: line.Description != nil}, quantity, line.UOM, unitPrice,
+		discountPercent, discountAmount, taxPercent, taxAmount, lineTotal, pgtype.Text{String: getString(line.Notes), Valid: line.Notes != nil}, int32(line.LineOrder),
+	).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var quotationExists bool
+		if probeErr := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM quotations WHERE id=$1)`, line.QuotationID).Scan(&quotationExists); probeErr != nil {
+			return 0, fmt.Errorf("check quotation line references: %w", probeErr)
+		}
+		if !quotationExists {
+			return 0, ErrNotFound
+		}
+		return 0, ErrProductNotAvailable
+	}
+	return id, err
 }
 
-func (r *repository) UpdateStatus(ctx context.Context, id int64, status QuotationStatus, userID int64, reason *string) error {
+func (r *repository) UpdateStatus(ctx context.Context, companyID, id int64, from []QuotationStatus, status QuotationStatus, userID int64, reason *string) error {
 	var approvedBy, rejectedBy pgtype.Int8
 	var approvedAt, rejectedAt pgtype.Timestamptz
 	var rejectionReason pgtype.Text
@@ -370,15 +399,46 @@ func (r *repository) UpdateStatus(ctx context.Context, id int64, status Quotatio
 		}
 	}
 
-	return r.queries.UpdateQuotationStatus(ctx, sqlc.UpdateQuotationStatusParams{
+	rows, err := r.queries.UpdateQuotationStatus(ctx, sqlc.UpdateQuotationStatusParams{
 		Status:          sqlc.QuotationStatus(status),
 		ID:              id,
+		CompanyID:       companyID,
+		FromStatuses:    fromStrings(from),
 		ApprovedBy:      approvedBy,
 		ApprovedAt:      approvedAt,
 		RejectedBy:      rejectedBy,
 		RejectedAt:      rejectedAt,
 		RejectionReason: rejectionReason,
 	})
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return r.statusMismatchError(ctx, companyID, id)
+	}
+	return nil
+}
+
+// statusMismatchError explains a conditional write that touched 0 rows: the
+// quotation is not the company's (or does not exist) -> ErrNotFound, otherwise
+// its status was not the expected one -> ErrInvalidStatus.
+func (r *repository) statusMismatchError(ctx context.Context, companyID, id int64) error {
+	var exists bool
+	if err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM quotations WHERE id = $1 AND company_id = $2)`, id, companyID).Scan(&exists); err != nil {
+		return fmt.Errorf("check quotation: %w", err)
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	return ErrInvalidStatus
+}
+
+func fromStrings(from []QuotationStatus) []string {
+	out := make([]string, 0, len(from))
+	for _, f := range from {
+		out = append(out, string(f))
+	}
+	return out
 }
 
 func (r *repository) DeleteLines(ctx context.Context, quotationID int64) error {

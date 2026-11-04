@@ -243,3 +243,31 @@ func TestLoadConfigRejectsNonFinanceProfileInFinanceSandbox(t *testing.T) {
 		t.Fatalf("LoadConfig() error = %v, want finance sandbox profile error", err)
 	}
 }
+
+func TestLoadConfigWorkerSystemUserID(t *testing.T) {
+	t.Setenv("APP_ENV", "staging")
+	t.Setenv("SESSION_SECRET", "test-session-secret")
+	t.Setenv("CSRF_SECRET", "test-csrf-secret")
+	t.Setenv("RELEASE_PROFILE", string(ReleaseProfileV010Core))
+
+	t.Setenv("WORKER_SYSTEM_USER_ID", "")
+	if err := os.Unsetenv("WORKER_SYSTEM_USER_ID"); err != nil {
+		t.Fatal(err)
+	}
+	config, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if config.WorkerSystemUserID != 0 {
+		t.Fatalf("WorkerSystemUserID default = %d, want 0 (unset; the worker refuses to start)", config.WorkerSystemUserID)
+	}
+
+	t.Setenv("WORKER_SYSTEM_USER_ID", "7")
+	config, err = LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if config.WorkerSystemUserID != 7 {
+		t.Fatalf("WorkerSystemUserID = %d, want 7", config.WorkerSystemUserID)
+	}
+}

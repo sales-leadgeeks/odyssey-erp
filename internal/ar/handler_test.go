@@ -33,6 +33,7 @@ func arRequest(t *testing.T, method, path string) *http.Request {
 		t.Fatal(err)
 	}
 	session.SetUser("7")
+	session.Set("company_id", "1")
 	return req.WithContext(shared.ContextWithSession(req.Context(), session))
 }
 
@@ -48,6 +49,18 @@ func TestCreditNoteRouteRequiresPermission(t *testing.T) {
 	}
 }
 
+// withCompanySession attaches a session of user 7 with company 1 active.
+func withCompanySession(t *testing.T, req *http.Request) *http.Request {
+	t.Helper()
+	sess, err := shared.NewSessionManager(nil, "session", "secret", time.Hour, false).Load(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.SetUser("7")
+	sess.Set("company_id", "1")
+	return req.WithContext(shared.ContextWithSession(req.Context(), sess))
+}
+
 func TestShowCreditNoteRendersSSR(t *testing.T) {
 	templates, err := view.NewEngine()
 	if err != nil {
@@ -56,9 +69,9 @@ func TestShowCreditNoteRendersSSR(t *testing.T) {
 	repo := newCreditNoteMemoryRepo()
 	repo.notes[1] = &ARCreditNote{ID: 1, Number: "CN-1", CustomerID: 5, ARInvoiceID: 9, Currency: "IDR", Reason: "Damaged", Status: ARCreditNoteStatusDraft}
 	repo.lines[1] = []ARCreditNoteLine{{ID: 11, ARCreditNoteID: 1, ProductID: 7, Description: "Returned part", Quantity: 2, UnitPrice: 15, Total: 30}}
-	handler := NewHandler(slog.Default(), &Service{creditNotes: repo}, templates, nil, nil, rbac.Middleware{Service: arPermissionReader{permissions: []string{"finance.ar.credit_note.view"}}}, nil, nil)
+	handler := NewHandler(slog.Default(), &Service{creditNotes: repo}, templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{Service: arPermissionReader{permissions: []string{"finance.ar.credit_note.view"}}}, nil, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/finance/ar/credit-notes/1", nil)
+	req := withCompanySession(t, httptest.NewRequest(http.MethodGet, "/finance/ar/credit-notes/1", nil))
 	route := chi.NewRouteContext()
 	route.URLParams.Add("id", "1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, route))
@@ -91,7 +104,7 @@ func TestCreditNotePDFDownloadReturnsPDF(t *testing.T) {
 	}
 	handler.SetCreditNotePDFRenderer(renderer)
 
-	req := httptest.NewRequest(http.MethodGet, "/finance/ar/credit-notes/1/pdf", nil)
+	req := withCompanySession(t, httptest.NewRequest(http.MethodGet, "/finance/ar/credit-notes/1/pdf", nil))
 	route := chi.NewRouteContext()
 	route.URLParams.Add("id", "1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, route))
@@ -127,6 +140,7 @@ func TestPostInvoiceDispatchesNotification(t *testing.T) {
 		t.Fatalf("load session: %v", err)
 	}
 	sess.SetUser("7")
+	sess.Set("company_id", "1")
 	req = req.WithContext(shared.ContextWithSession(req.Context(), sess))
 	route := chi.NewRouteContext()
 	route.URLParams.Add("id", "1")

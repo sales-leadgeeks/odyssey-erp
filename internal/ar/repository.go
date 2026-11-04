@@ -28,6 +28,64 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 // ErrNotFound indicates resource not found.
 var ErrNotFound = errors.New("ar: not found")
 
+// --- Company scoping ---
+
+// ar_invoices and ar_payments carry no company_id: an invoice belongs to the
+// company of its customer, and a payment to the company of its own invoice
+// link (ar_payments.ar_invoice_id is NOT NULL and always set to the first
+// allocated invoice).
+
+// InvoiceCompanyID returns customers.company_id of the invoice's customer,
+// or ErrInvoiceNotFound when the invoice does not exist.
+func (r *Repository) InvoiceCompanyID(ctx context.Context, invoiceID int64) (int64, error) {
+	var companyID int64
+	err := r.pool.QueryRow(ctx, `
+		SELECT c.company_id
+		FROM ar_invoices i
+		JOIN customers c ON c.id = i.customer_id
+		WHERE i.id = $1`, invoiceID).Scan(&companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrInvoiceNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("ar: load invoice %d company: %w", invoiceID, err)
+	}
+	return companyID, nil
+}
+
+// CustomerCompanyID returns customers.company_id, or ErrCustomerNotFound.
+func (r *Repository) CustomerCompanyID(ctx context.Context, customerID int64) (int64, error) {
+	var companyID int64
+	err := r.pool.QueryRow(ctx, `SELECT company_id FROM customers WHERE id = $1`, customerID).Scan(&companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrCustomerNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("ar: load customer %d company: %w", customerID, err)
+	}
+	return companyID, nil
+}
+
+// PaymentCompanyID returns the company of a payment through its own invoice
+// link (ar_payments.ar_invoice_id -> ar_invoices.customer_id ->
+// customers.company_id), or ErrNotFound when the payment does not exist.
+func (r *Repository) PaymentCompanyID(ctx context.Context, paymentID int64) (int64, error) {
+	var companyID int64
+	err := r.pool.QueryRow(ctx, `
+		SELECT c.company_id
+		FROM ar_payments p
+		JOIN ar_invoices i ON i.id = p.ar_invoice_id
+		JOIN customers c ON c.id = i.customer_id
+		WHERE p.id = $1`, paymentID).Scan(&companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("ar: load payment %d company: %w", paymentID, err)
+	}
+	return companyID, nil
+}
+
 // --- Invoice Operations ---
 
 // CreateARInvoice creates a new AR invoice.
@@ -76,11 +134,7 @@ func (r *Repository) CreateARInvoice(ctx context.Context, input CreateARInvoiceI
 	).Scan(&inv.ID, &inv.CreatedAt, &inv.UpdatedAt)
 
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "ar_invoices_number_key" {
-			return nil, fmt.Errorf("%w: %s", ErrDuplicateInvoiceNumber, number)
-		}
-		return nil, err
+		return nil, mapCreateInvoiceError(err, number)
 	}
 
 	inv.Number = number
@@ -331,7 +385,9 @@ func (r *Repository) GetARInvoiceWithDetails(ctx context.Context, id int64) (*AR
 	}, nil
 }
 
-// ListARInvoices returns invoices with optional filtering.
+// ListARInvoices returns the invoices of req.CompanyID (through the
+// customer's company) with optional filtering. A zero CompanyID matches
+// nothing.
 func (r *Repository) ListARInvoices(ctx context.Context, req ListARInvoicesRequest) ([]ARInvoice, error) {
 	// Columns are qualified because the customer join makes bare created_at
 	// and id ambiguous.
@@ -342,11 +398,11 @@ func (r *Repository) ListARInvoices(ctx context.Context, req ListARInvoicesReque
 			i.created_by, i.created_at, i.updated_at,
 			COALESCE(c.name, '')
 		FROM ar_invoices i
-		LEFT JOIN customers c ON c.id = i.customer_id
-		WHERE 1=1`
+		JOIN customers c ON c.id = i.customer_id
+		WHERE c.company_id = $1`
 
-	args := []any{}
-	argNum := 1
+	args := []any{req.CompanyID}
+	argNum := 2
 
 	if req.Status != "" {
 		query += fmt.Sprintf(" AND i.status = $%d", argNum)
@@ -533,11 +589,12 @@ func (r *Repository) GetInvoiceBalance(ctx context.Context, id int64) (total, pa
 	return
 }
 
-// CountInvoicesByDelivery counts invoices for a delivery order.
+// CountInvoicesByDelivery counts the live (not VOID) invoices of a delivery
+// order; a voided invoice does not block invoicing it again.
 func (r *Repository) CountInvoicesByDelivery(ctx context.Context, deliveryOrderID int64) (int, error) {
 	var count int
 	err := r.pool.QueryRow(ctx,
-		"SELECT COUNT(*) FROM ar_invoices WHERE delivery_order_id = $1",
+		"SELECT COUNT(*) FROM ar_invoices WHERE delivery_order_id = $1 AND status <> 'VOID'",
 		deliveryOrderID,
 	).Scan(&count)
 	return count, err
@@ -616,8 +673,9 @@ func (r *Repository) CreatePaymentAllocation(ctx context.Context, paymentID, inv
 	return err
 }
 
-// ListARPayments returns all payments.
-func (r *Repository) ListARPayments(ctx context.Context) ([]ARPayment, error) {
+// ListARPayments returns the payments of a company, scoped through each
+// payment's own invoice link.
+func (r *Repository) ListARPayments(ctx context.Context, companyID int64) ([]ARPayment, error) {
 	// Columns are qualified because the joins make bare id, number and
 	// created_at ambiguous.
 	query := `
@@ -625,11 +683,12 @@ func (r *Repository) ListARPayments(ctx context.Context) ([]ARPayment, error) {
 			p.created_by, p.created_at, p.updated_at,
 			COALESCE(i.number, ''), COALESCE(c.name, '')
 		FROM ar_payments p
-		LEFT JOIN ar_invoices i ON i.id = p.ar_invoice_id
-		LEFT JOIN customers c ON c.id = i.customer_id
+		JOIN ar_invoices i ON i.id = p.ar_invoice_id
+		JOIN customers c ON c.id = i.customer_id
+		WHERE c.company_id = $1
 		ORDER BY p.paid_at DESC`
 
-	rows, err := r.pool.Query(ctx, query)
+	rows, err := r.pool.Query(ctx, query, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -706,11 +765,12 @@ func (r *Repository) GeneratePaymentNumber(ctx context.Context) (string, error) 
 
 // --- Aging Operations ---
 
-// ListAROutstanding returns posted invoices.
-func (r *Repository) ListAROutstanding(ctx context.Context) ([]ARInvoice, error) {
+// ListAROutstanding returns the posted invoices of a company.
+func (r *Repository) ListAROutstanding(ctx context.Context, companyID int64) ([]ARInvoice, error) {
 	return r.ListARInvoices(ctx, ListARInvoicesRequest{
-		Status: ARStatusPosted,
-		Limit:  1000,
+		CompanyID: companyID,
+		Status:    ARStatusPosted,
+		Limit:     1000,
 	})
 }
 
@@ -734,11 +794,26 @@ type TxRepository interface {
 	CreateARPayment(ctx context.Context, input CreateARPaymentInput) (*ARPayment, error)
 	CreatePaymentAllocation(ctx context.Context, paymentID, invoiceID int64, amount float64) error
 	GeneratePaymentNumber(ctx context.Context) (string, error)
+	// LockInvoicesForUpdate locks the ar_invoices rows of ids in id order
+	// and returns those that exist. It is the first statement of every
+	// payment-allocation and credit-note-application transaction.
+	LockInvoicesForUpdate(ctx context.Context, ids []int64) ([]LockedInvoice, error)
+	// InvoiceBalancesTx returns total - payment allocations - credit-note
+	// allocations per invoice, read inside the transaction (after the lock).
+	InvoiceBalancesTx(ctx context.Context, ids []int64) (map[int64]float64, error)
 }
 
 // WithTx wraps callback in repeatable-read transaction.
 func (r *Repository) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	return r.WithTxIsolation(ctx, pgx.RepeatableRead, fn)
+}
+
+// WithTxIsolation wraps callback in a transaction at isolation level iso.
+// The payment and credit-note paths use READ COMMITTED: after
+// LockInvoicesForUpdate is granted, later statements see what the previous
+// lock holder committed, where REPEATABLE READ would fail with 40001.
+func (r *Repository) WithTxIsolation(ctx context.Context, iso pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: iso})
 	if err != nil {
 		return err
 	}
@@ -752,11 +827,80 @@ func (r *Repository) WithTx(ctx context.Context, fn func(context.Context, TxRepo
 	return tx.Commit(ctx)
 }
 
+// lockInvoices locks the ar_invoices rows of ids, in id order so that two
+// transactions locking overlapping sets cannot deadlock, and returns the rows
+// found. Missing ids are simply absent from the result.
+func lockInvoices(ctx context.Context, tx pgx.Tx, ids []int64) ([]LockedInvoice, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, status, total::float8, currency
+		FROM ar_invoices
+		WHERE id = ANY($1)
+		ORDER BY id
+		FOR UPDATE`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("ar: lock invoices: %w", err)
+	}
+	defer rows.Close()
+	var out []LockedInvoice
+	for rows.Next() {
+		var inv LockedInvoice
+		var status string
+		if err := rows.Scan(&inv.ID, &status, &inv.Total, &inv.Currency); err != nil {
+			return nil, fmt.Errorf("ar: lock invoices: %w", err)
+		}
+		inv.Status = ARInvoiceStatus(status)
+		out = append(out, inv)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ar: lock invoices: %w", err)
+	}
+	return out, nil
+}
+
+// invoiceBalances returns, per invoice of ids, total - payment allocations -
+// credit-note allocations (the GetInvoiceBalance formula), read in tx.
+// Callers lock the invoices first (lockInvoices); under READ COMMITTED the
+// sums then include every allocation committed by an earlier lock holder.
+func invoiceBalances(ctx context.Context, tx pgx.Tx, ids []int64) (map[int64]float64, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT i.id,
+		       (i.total
+		        - COALESCE((SELECT SUM(pa.amount) FROM ar_payment_allocations pa WHERE pa.ar_invoice_id = i.id), 0)
+		        - COALESCE((SELECT SUM(ca.amount) FROM ar_credit_note_allocations ca WHERE ca.ar_invoice_id = i.id), 0))::float8
+		FROM ar_invoices i
+		WHERE i.id = ANY($1)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("ar: invoice balances: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[int64]float64, len(ids))
+	for rows.Next() {
+		var id int64
+		var balance float64
+		if err := rows.Scan(&id, &balance); err != nil {
+			return nil, fmt.Errorf("ar: invoice balances: %w", err)
+		}
+		out[id] = balance
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ar: invoice balances: %w", err)
+	}
+	return out, nil
+}
+
 type txRepo struct {
 	tx pgx.Tx
 }
 
 func (t *txRepo) PGXTx() pgx.Tx { return t.tx }
+
+func (t *txRepo) LockInvoicesForUpdate(ctx context.Context, ids []int64) ([]LockedInvoice, error) {
+	return lockInvoices(ctx, t.tx, ids)
+}
+
+func (t *txRepo) InvoiceBalancesTx(ctx context.Context, ids []int64) (map[int64]float64, error) {
+	return invoiceBalances(ctx, t.tx, ids)
+}
 
 func (t *txRepo) PostARInvoiceWithValuation(ctx context.Context, id, postedBy int64, v ARInvoiceValuation) error {
 	var status string
@@ -814,5 +958,20 @@ func (t *txRepo) UpdateARPaymentValuation(ctx context.Context, id int64, v ARPay
 }
 func (t *txRepo) UpdateARAllocationValuation(ctx context.Context, paymentID, invoiceID int64, v ARAllocationValuation) error {
 	_, err := t.tx.Exec(ctx, `UPDATE ar_payment_allocations SET original_currency_amount=$3, base_amount=$4, currency=$5, base_currency=$6, fx_rate=$7, fx_rate_date=$8, fx_rate_source=$9, fx_rate_locked_at=$10 WHERE ar_payment_id=$1 AND ar_invoice_id=$2`, paymentID, invoiceID, v.OriginalAmount.String(), v.BaseAmount.String(), v.Currency, v.BaseCurrency, v.Rate.String(), v.RateDate, v.Source, v.LockedAt)
+	return err
+}
+
+// mapCreateInvoiceError turns the unique violations of an ar_invoices insert
+// into domain errors; other errors, including other 23505s, pass through.
+func mapCreateInvoiceError(err error, number string) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		switch pgErr.ConstraintName {
+		case "ar_invoices_number_key":
+			return fmt.Errorf("%w: %s", ErrDuplicateInvoiceNumber, number)
+		case "uq_ar_invoices_delivery_live":
+			return ErrAlreadyInvoiced
+		}
+	}
 	return err
 }

@@ -125,7 +125,12 @@ func newRC11DeliveryHarness(t *testing.T, p *pgxpool.Pool, f rc11Fixture, inv *i
 func TestRC11DeliveryOrderUsesSessionIdentity(t *testing.T) {
 	p, f := newRC11Fixture(t)
 	ctx := context.Background()
-	h := newRC11DeliveryHarness(t, p, f, nil)
+	// delivery.MountRoutes requires an inventory service, which makes create
+	// and confirm check stock, so seed a balance.
+	_, err := p.Exec(ctx, `INSERT INTO inventory_balances(warehouse_id,product_id,qty,avg_cost) VALUES($1,$2,10,100)`, f.WarehouseID, f.ProductID)
+	require.NoError(t, err)
+	inv := inventory.NewService(inventory.NewRepository(p), shared.NewAuditLogger(p), shared.NewIdempotencyStore(p), inventory.ServiceConfig{}, nil)
+	h := newRC11DeliveryHarness(t, p, f, inv)
 	do, csrfFrom, soID, soLineID, date := h.do, h.csrfFrom, h.soID, h.soLineID, h.date
 
 	create := do(http.MethodPost, "/delivery/orders", url.Values{

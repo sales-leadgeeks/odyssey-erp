@@ -9,6 +9,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 )
 
 type Service struct {
@@ -197,7 +198,7 @@ func (s *Service) Convert(ctx context.Context, scope Scope, in ConvertInput) (Co
 		if s.customers == nil {
 			return Conversion{}, ErrInvalidInput
 		}
-		customer, lookupErr := s.customers.Get(ctx, customerID)
+		customer, lookupErr := s.customers.Get(ctx, scope.CompanyID, customerID)
 		if lookupErr != nil || customer.CompanyID != scope.CompanyID {
 			return Conversion{}, ErrInvalidInput
 		}
@@ -225,7 +226,12 @@ func (s *Service) Convert(ctx context.Context, scope Scope, in ConvertInput) (Co
 			if country == "" {
 				country = "ID"
 			}
+			// Lead capture does not validate the email; the customer request
+			// does, so an address it would refuse is left off the customer.
 			email := lead.Email
+			if salesshared.Validate.Var(email, "email") != nil {
+				email = ""
+			}
 			phone := lead.Phone
 			created, createErr := s.customers.Create(ctx, customers.CreateCustomerRequest{Code: code, Name: name, CompanyID: scope.CompanyID, Email: stringPtr(email), Phone: stringPtr(phone), Country: country}, scope.UserID)
 			if createErr != nil {

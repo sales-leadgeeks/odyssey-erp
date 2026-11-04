@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -164,13 +165,16 @@ func (s *Service) PostAdjustment(ctx context.Context, input AdjustmentInput) (St
 	if err != nil {
 		return StockCardEntry{}, err
 	}
-	s.auditAdjustment(ctx, input)
+	s.RecordAdjustmentAudit(ctx, input)
 	return entry, nil
 }
 
-// auditAdjustment records a committed stock adjustment in the same shape as
-// the other inventory_tx movement audits.
-func (s *Service) auditAdjustment(ctx context.Context, input AdjustmentInput) {
+// RecordAdjustmentAudit records a committed stock adjustment in the same shape
+// as the other inventory_tx movement audits. PostAdjustment and PostStockTake
+// call it after their own commit; a caller of PostAdjustmentTx or
+// PostAdjustmentsTx owns the transaction and calls it for every input once
+// that transaction has committed.
+func (s *Service) RecordAdjustmentAudit(ctx context.Context, input AdjustmentInput) {
 	if s.audit == nil {
 		return
 	}
@@ -190,16 +194,83 @@ func (s *Service) auditAdjustment(ctx context.Context, input AdjustmentInput) {
 
 // PostAdjustmentTx applies an adjustment using a caller-owned transaction.
 // It is used when an operational state transition and its stock movement must
-// commit or roll back together.
+// commit or roll back together. See PostAdjustmentsTx; it records no audit.
 func (s *Service) PostAdjustmentTx(ctx context.Context, dbtx pgx.Tx, input AdjustmentInput) (StockCardEntry, error) {
-	r, ok := s.repo.(interface{ TransactionRepository(pgx.Tx) TxRepository })
-	if !ok {
-		return StockCardEntry{}, errors.New("inventory: transactional repository is required")
+	entries, err := s.PostAdjustmentsTx(ctx, dbtx, []AdjustmentInput{input})
+	if err != nil {
+		return StockCardEntry{}, err
 	}
-	return s.postAdjustmentInternal(ctx, r.TransactionRepository(dbtx), input)
+	return entries[0], nil
 }
 
+// PostAdjustmentsTx applies several adjustments using a caller-owned
+// transaction. It sorts the inputs by (warehouse_id, product_id), posts every
+// stock movement first and only then hands each movement to the GL hook, so
+// the transaction takes all its balance-row locks before the journal period
+// row lock (PostJournalInTx locks the period FOR UPDATE; a balance lock taken
+// after it could wait on a writer that holds the balance and waits for the
+// period). The GL hook is the integration's HandleInventoryAdjustmentPostedTx
+// on dbtx when it implements TransactionalIntegrationHandler, so stock and GL
+// commit or roll back with the caller; otherwise the plain hook. Inputs with
+// SkipIntegration reach neither hook. Entries are returned in sorted order.
+// No audit is recorded: the caller calls RecordAdjustmentAudit after commit.
+func (s *Service) PostAdjustmentsTx(ctx context.Context, dbtx pgx.Tx, inputs []AdjustmentInput) ([]StockCardEntry, error) {
+	r, ok := s.repo.(interface{ TransactionRepository(pgx.Tx) TxRepository })
+	if !ok {
+		return nil, errors.New("inventory: transactional repository is required")
+	}
+	tx := r.TransactionRepository(dbtx)
+	sorted := make([]AdjustmentInput, len(inputs))
+	copy(sorted, inputs)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].WarehouseID != sorted[j].WarehouseID {
+			return sorted[i].WarehouseID < sorted[j].WarehouseID
+		}
+		return sorted[i].ProductID < sorted[j].ProductID
+	})
+
+	entries := make([]StockCardEntry, 0, len(sorted))
+	for _, input := range sorted {
+		entry, err := s.postAdjustmentMovement(ctx, tx, input)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	for i, input := range sorted {
+		if s.integration != nil && !input.SkipIntegration {
+			evt := adjustmentPostedEvent(input, entries[i])
+			if txHandler, ok := s.integration.(TransactionalIntegrationHandler); ok {
+				if err := txHandler.HandleInventoryAdjustmentPostedTx(ctx, dbtx, evt); err != nil {
+					return nil, err
+				}
+			} else if err := s.integration.HandleInventoryAdjustmentPosted(ctx, evt); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return entries, nil
+}
+
+// postAdjustmentInternal posts one movement and its GL hook through the plain
+// IntegrationHandler, for the entry points that own their transaction
+// (PostAdjustment, PostStockTake, PostAdjustmentDocument).
 func (s *Service) postAdjustmentInternal(ctx context.Context, tx TxRepository, input AdjustmentInput) (StockCardEntry, error) {
+	entry, err := s.postAdjustmentMovement(ctx, tx, input)
+	if err != nil {
+		return StockCardEntry{}, err
+	}
+	if s.integration != nil && !input.SkipIntegration {
+		if err := s.integration.HandleInventoryAdjustmentPosted(ctx, adjustmentPostedEvent(input, entry)); err != nil {
+			return StockCardEntry{}, err
+		}
+	}
+	return entry, nil
+}
+
+// postAdjustmentMovement validates and posts the stock movement of one
+// adjustment, without any GL hook.
+func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, input AdjustmentInput) (StockCardEntry, error) {
 	if input.WarehouseID == 0 || input.ProductID == 0 {
 		return StockCardEntry{}, errors.New("inventory: warehouse and product required")
 	}
@@ -221,26 +292,21 @@ func (s *Service) postAdjustmentInternal(ctx context.Context, tx TxRepository, i
 		RefModule:   input.RefModule,
 		RefID:       input.RefID,
 	}
-	entry, err := s.postMovementInternal(ctx, tx, params)
-	if err != nil {
-		return StockCardEntry{}, err
+	return s.postMovementInternal(ctx, tx, params)
+}
+
+func adjustmentPostedEvent(input AdjustmentInput, entry StockCardEntry) AdjustmentPostedEvent {
+	return AdjustmentPostedEvent{
+		Code:        entry.TxCode,
+		WarehouseID: input.WarehouseID,
+		ProductID:   input.ProductID,
+		Qty:         input.Qty,
+		UnitCost:    entry.UnitCost,
+		PostedAt:    entry.PostedAt,
+		RefModule:   input.RefModule,
+		RefID:       input.RefID,
+		ActorID:     input.ActorID,
 	}
-	if s.integration != nil && !input.SkipIntegration {
-		evt := AdjustmentPostedEvent{
-			Code:        entry.TxCode,
-			WarehouseID: input.WarehouseID,
-			ProductID:   input.ProductID,
-			Qty:         input.Qty,
-			UnitCost:    entry.UnitCost,
-			PostedAt:    entry.PostedAt,
-			RefModule:   input.RefModule,
-			RefID:       input.RefID,
-		}
-		if err := s.integration.HandleInventoryAdjustmentPosted(ctx, evt); err != nil {
-			return StockCardEntry{}, err
-		}
-	}
-	return entry, nil
 }
 
 // PostTransfer moves stock between warehouses using OUT + IN.
@@ -556,9 +622,9 @@ func (s *Service) AddStockTakeLine(ctx context.Context, input AddStockTakeLineIn
 			systemQty = bal.Qty
 		}
 
-			return tx.InsertStockTakeLine(ctx, StockTakeLineInsert{
-				StockTakeID: input.StockTakeID,
-				ProductID:   input.ProductID,
+		return tx.InsertStockTakeLine(ctx, StockTakeLineInsert{
+			StockTakeID: input.StockTakeID,
+			ProductID:   input.ProductID,
 			SystemQty:   systemQty,
 			PhysicalQty: input.PhysicalQty,
 			Note:        input.Note,
@@ -614,7 +680,7 @@ func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) e
 	}
 	// 3. Audit the committed adjustments.
 	for _, adj := range posted {
-		s.auditAdjustment(ctx, adj)
+		s.RecordAdjustmentAudit(ctx, adj)
 	}
 	return nil
 }

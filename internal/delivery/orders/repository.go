@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -25,11 +27,19 @@ type Repository interface {
 
 	GetReturnByID(ctx context.Context, id int64) (*ReturnDeliveryOrder, error)
 	ListReturns(ctx context.Context, req ListReturnRequest) ([]ReturnDeliveryOrderWithDetails, int, error)
-	GetReturnedQuantity(ctx context.Context, deliveryOrderLineID int64) (float64, error)
-	HasCreditNoteForReturn(ctx context.Context, returnDeliveryOrderID int64) (bool, error)
 
 	// Write operations (transactional)
+
+	// WithTx runs fn in a REPEATABLE READ transaction (the default for the
+	// callers that are not guarded writers).
 	WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error
+	// WithTxIsolation runs fn in one transaction at the given isolation
+	// level. The guarded writers (Create, Update, Confirm, MarkInTransit,
+	// MarkDelivered, Cancel and the return create/confirm/cancel) use
+	// pgx.ReadCommitted: they take their row locks first, in the global lock
+	// order, so a blocked lock re-reads the latest committed row instead of
+	// failing with SQLSTATE 40001.
+	WithTxIsolation(ctx context.Context, level pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error
 
 	// Helpers
 	GenerateDocNumber(ctx context.Context, companyID int64, date time.Time) (string, error)
@@ -41,16 +51,55 @@ type Repository interface {
 
 // TxRepository exposes transactional write operations.
 type TxRepository interface {
+	// PGXTx is the underlying transaction, handed to the inventory client so
+	// the stock movements and their GL postings join it.
+	PGXTx() pgx.Tx
+	// LockSalesOrderLines takes the first lock of the global delivery lock
+	// order: every line of the sales order, FOR UPDATE in id order
+	// (sql/queries/sales.sql LockSalesOrderLines).
+	LockSalesOrderLines(ctx context.Context, salesOrderID int64) error
+	// LockDeliveryOrder locks the delivery order row (the second lock of the
+	// global order) and returns its current status.
+	LockDeliveryOrder(ctx context.Context, id int64) (Status, error)
+
+	// Reads through the transaction, taken after the locks above so they see
+	// what every earlier lock holder committed (READ COMMITTED).
+	GetSalesOrderDetails(ctx context.Context, salesOrderID int64) (*SalesOrderInfo, error)
+	GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]DeliverableSOLine, error)
+	// OpenDeliveryQuantities returns every line of the sales order with the
+	// quantity reserved by open delivery orders other than
+	// excludeDeliveryOrderID (0 excludes none).
+	OpenDeliveryQuantities(ctx context.Context, salesOrderID, excludeDeliveryOrderID int64) ([]OpenDeliveryQuantity, error)
+	GetLines(ctx context.Context, deliveryOrderID int64) ([]Line, error)
+
+	// LockDeliveryOrderLines locks a delivery order's lines FOR UPDATE in id
+	// order; the return create takes it before ReturnedQuantities.
+	LockDeliveryOrderLines(ctx context.Context, deliveryOrderID int64) error
+	// ReturnedQuantities returns, per line of the delivery order, the
+	// delivered quantity and what returns that are not CANCELLED take back.
+	ReturnedQuantities(ctx context.Context, deliveryOrderID int64) ([]ReturnedQuantity, error)
+	// LockReturnDeliveryOrder locks the return row and returns its status;
+	// ErrNotFound when there is none.
+	LockReturnDeliveryOrder(ctx context.Context, id int64) (ReturnStatus, error)
+	// HasCreditNoteForReturn reports whether a credit note that is not VOID
+	// references the return; return cancel asks it under
+	// LockReturnDeliveryOrder.
+	HasCreditNoteForReturn(ctx context.Context, returnDeliveryOrderID int64) (bool, error)
+
 	CreateDeliveryOrder(ctx context.Context, do DeliveryOrder) (int64, error)
 	InsertLine(ctx context.Context, line Line) (int64, error)
 	UpdateDeliveryOrder(ctx context.Context, id int64, updates map[string]interface{}) error
-	UpdateStatus(ctx context.Context, id int64, status Status, updates map[string]interface{}) error
+	// UpdateStatus moves the order to `to` only while its status is one of
+	// `from`; ErrStatusChanged when no row matched.
+	UpdateStatus(ctx context.Context, id int64, from []Status, to Status, updates map[string]interface{}) error
 	DeleteLines(ctx context.Context, deliveryOrderID int64) error
 	UpdateLineQuantity(ctx context.Context, lineID int64, quantityDelivered float64) error
 
 	CreateReturnDeliveryOrder(ctx context.Context, rdo ReturnDeliveryOrder) (int64, error)
 	InsertReturnLine(ctx context.Context, line ReturnLine) (int64, error)
-	UpdateReturnStatus(ctx context.Context, id int64, status ReturnStatus, updates map[string]interface{}) error
+	// UpdateReturnStatus moves the return to `to` only while its status is
+	// one of `from`; ErrStatusChanged when no row matched.
+	UpdateReturnStatus(ctx context.Context, id int64, from []ReturnStatus, to ReturnStatus, updates map[string]interface{}) error
 	DeleteReturnLines(ctx context.Context, returnDeliveryOrderID int64) error
 }
 
@@ -61,6 +110,33 @@ type SalesOrderInfo struct {
 	CompanyID  int64
 	CustomerID int64
 	Status     string
+}
+
+// OpenDeliveryQuantity is one sales order line with the quantity other open
+// delivery orders (DRAFT, CONFIRMED, IN_TRANSIT) reserve on it
+// (sql/queries/orders.sql OpenDeliveryQuantities).
+type OpenDeliveryQuantity struct {
+	SalesOrderLineID  int64
+	Quantity          float64
+	QuantityDelivered float64
+	OpenQuantity      float64
+}
+
+// Remaining is what a delivery order may still take from the line: ordered,
+// less delivered, less reserved by the other open delivery orders. Returns
+// do not reduce quantity_delivered, so returned goods are not re-deliverable
+// from the same line (existing behavior).
+func (q OpenDeliveryQuantity) Remaining() float64 {
+	return q.Quantity - q.QuantityDelivered - q.OpenQuantity
+}
+
+// ReturnedQuantity is one delivery order line with the quantity that returns
+// that are not CANCELLED take back (sql/queries/orders.sql
+// ReturnedQuantities).
+type ReturnedQuantity struct {
+	DeliveryOrderLineID int64
+	QuantityDelivered   float64
+	QuantityReturned    float64
 }
 
 // repository implements Repository using pgxpool.
@@ -83,21 +159,43 @@ type txRepository struct {
 	queries *sqlc.Queries
 }
 
-// WithTx wraps callback in repeatable-read transaction.
+// WithTx wraps callback in a repeatable-read transaction.
 func (r *repository) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	return r.WithTxIsolation(ctx, pgx.RepeatableRead, fn)
+}
+
+// WithTxIsolation wraps callback in a transaction at the given isolation
+// level (internal/platform/db.WithTxIsolation).
+func (r *repository) WithTxIsolation(ctx context.Context, level pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error {
+	return db.WithTxIsolation(ctx, r.pool, level, func(tx pgx.Tx) error {
+		return fn(ctx, &txRepository{tx: tx, queries: r.queries.WithTx(tx)})
+	})
+}
+
+// PGXTx returns the underlying transaction.
+func (t *txRepository) PGXTx() pgx.Tx {
+	return t.tx
+}
+
+// LockSalesOrderLines locks the sales order's lines in id order.
+func (t *txRepository) LockSalesOrderLines(ctx context.Context, salesOrderID int64) error {
+	if _, err := t.queries.LockSalesOrderLines(ctx, salesOrderID); err != nil {
+		return fmt.Errorf("lock sales order lines: %w", err)
+	}
+	return nil
+}
+
+// LockDeliveryOrder locks the delivery order row and returns its status.
+func (t *txRepository) LockDeliveryOrder(ctx context.Context, id int64) (Status, error) {
+	var status string
+	err := t.tx.QueryRow(ctx, `SELECT status::text FROM delivery_orders WHERE id = $1 FOR UPDATE`, id).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
 	if err != nil {
-		return err
+		return "", fmt.Errorf("lock delivery order: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	q := r.queries.WithTx(tx)
-	wrapper := &txRepository{tx: tx, queries: q}
-
-	if err := fn(ctx, wrapper); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return Status(status), nil
 }
 
 // GetByID retrieves a delivery order by ID with lines.
@@ -131,7 +229,19 @@ func (r *repository) GetByID(ctx context.Context, id int64) (*DeliveryOrder, err
 		UpdatedAt:      row.UpdatedAt.Time,
 	}
 
-	linesRows, err := r.queries.GetLines(ctx, id)
+	lines, err := getLines(ctx, r.queries, id)
+	if err != nil {
+		return nil, err
+	}
+	do.Lines = lines
+
+	return do, nil
+}
+
+// getLines reads a delivery order's lines through q (the pool or a
+// transaction).
+func getLines(ctx context.Context, q *sqlc.Queries, deliveryOrderID int64) ([]Line, error) {
+	linesRows, err := q.GetLines(ctx, deliveryOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -153,9 +263,7 @@ func (r *repository) GetByID(ctx context.Context, id int64) (*DeliveryOrder, err
 			UpdatedAt:         l.UpdatedAt.Time,
 		})
 	}
-	do.Lines = lines
-
-	return do, nil
+	return lines, nil
 }
 
 // GetByDocNumber retrieves a delivery order by document number.
@@ -449,7 +557,13 @@ func (r *repository) List(ctx context.Context, req ListRequest) ([]WithDetails, 
 
 // GetDeliverableSOLines retrieves SO lines that can still be delivered.
 func (r *repository) GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]DeliverableSOLine, error) {
-	rows, err := r.queries.GetDeliverableSOLines(ctx, salesOrderID)
+	return getDeliverableSOLines(ctx, r.queries, salesOrderID)
+}
+
+// getDeliverableSOLines reads the deliverable lines through q (the pool or a
+// transaction).
+func getDeliverableSOLines(ctx context.Context, q *sqlc.Queries, salesOrderID int64) ([]DeliverableSOLine, error) {
+	rows, err := q.GetDeliverableSOLines(ctx, salesOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +598,13 @@ func (r *repository) GenerateDocNumber(ctx context.Context, companyID int64, dat
 
 // GetSalesOrderDetails retrieves basic sales order info.
 func (r *repository) GetSalesOrderDetails(ctx context.Context, salesOrderID int64) (*SalesOrderInfo, error) {
-	row, err := r.queries.GetSalesOrderDetails(ctx, salesOrderID)
+	return getSalesOrderDetails(ctx, r.queries, salesOrderID)
+}
+
+// getSalesOrderDetails reads the sales order through q (the pool or a
+// transaction).
+func getSalesOrderDetails(ctx context.Context, q *sqlc.Queries, salesOrderID int64) (*SalesOrderInfo, error) {
+	row, err := q.GetSalesOrderDetails(ctx, salesOrderID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -585,22 +705,6 @@ func (r *repository) GenerateReturnDocNumber(ctx context.Context, companyID int6
 	return number, err
 }
 
-func (r *repository) GetReturnedQuantity(ctx context.Context, deliveryOrderLineID int64) (float64, error) {
-	var quantity pgtype.Numeric
-	err := r.pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(l.quantity_returned), 0)
-		FROM return_delivery_order_lines l
-		JOIN return_delivery_orders r ON r.id = l.return_delivery_order_id
-		WHERE l.delivery_order_line_id = $1 AND r.status <> 'CANCELLED'`, deliveryOrderLineID).Scan(&quantity)
-	return numericToFloat(quantity), err
-}
-
-func (r *repository) HasCreditNoteForReturn(ctx context.Context, returnDeliveryOrderID int64) (bool, error) {
-	var exists bool
-	err := r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ar_credit_notes WHERE return_delivery_order_id = $1 AND status <> 'VOID')`, returnDeliveryOrderID).Scan(&exists)
-	return exists, err
-}
-
 func (r *repository) GetReturnByID(ctx context.Context, id int64) (*ReturnDeliveryOrder, error) {
 	query := `
 		SELECT r.id, r.number, r.company_id, r.customer_id, r.original_delivery_order_id, r.warehouse_id,
@@ -658,7 +762,7 @@ func (r *repository) getReturnLines(ctx context.Context, returnDeliveryOrderID i
 	query := `
 		SELECT l.id, l.return_delivery_order_id, l.delivery_order_line_id, l.product_id, l.quantity_returned,
 		       l.unit_price, l.restock_warehouse_id, l.lot_number, l.serial_numbers, l.notes, l.line_order,
-		       l.created_at, l.updated_at, p.code AS product_code, p.name AS product_name,
+		       l.created_at, l.updated_at, p.sku AS product_code, p.name AS product_name,
 		       dol.quantity_delivered AS original_quantity_delivered
 		FROM return_delivery_order_lines l
 		INNER JOIN products p ON p.id = l.product_id
@@ -833,27 +937,26 @@ func (t *txRepository) InsertReturnLine(ctx context.Context, line ReturnLine) (i
 		line.ReturnDeliveryOrderID, line.DeliveryOrderLineID, line.ProductID, line.QuantityReturned, line.UnitPrice,
 		restockWH, line.LotNumber, line.SerialNumbers, pointerToText(line.Notes), line.LineOrder,
 	).Scan(&id, &line.CreatedAt, &line.UpdatedAt)
-	return id, err
+	return id, mapReturnQuantityError(err)
 }
 
-func (t *txRepository) UpdateReturnStatus(ctx context.Context, id int64, status ReturnStatus, updates map[string]interface{}) error {
-	setClauses := []string{"status = $2", "updated_at = NOW()"}
-	args := []interface{}{id, string(status)}
-	argPos := 3
-
-	for key, value := range updates {
-		setClauses = append(setClauses, fmt.Sprintf("%s = $%d", key, argPos))
-		args = append(args, value)
-		argPos++
+func (t *txRepository) UpdateReturnStatus(ctx context.Context, id int64, from []ReturnStatus, to ReturnStatus, updates map[string]interface{}) error {
+	fromText := make([]string, len(from))
+	for i, st := range from {
+		fromText[i] = string(st)
 	}
+	setClauses := []string{"status = $3", "updated_at = NOW()"}
+	args := []interface{}{id, fromText, string(to)}
+	setClauses, args = appendSetClauses(setClauses, args, updates)
 
-	query := fmt.Sprintf("UPDATE return_delivery_orders SET %s WHERE id = $1", strings.Join(setClauses, ", "))
+	// status::text on both sides: pgx has no codec for arrays of the enum.
+	query := fmt.Sprintf("UPDATE return_delivery_orders SET %s WHERE id = $1 AND status::text = ANY($2::text[])", strings.Join(setClauses, ", "))
 	cmd, err := t.tx.Exec(ctx, query, args...)
 	if err != nil {
 		return err
 	}
 	if cmd.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrStatusChanged
 	}
 	return nil
 }

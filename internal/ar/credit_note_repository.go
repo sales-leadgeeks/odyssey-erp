@@ -7,7 +7,10 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
 
 func (r *Repository) GenerateCreditNoteNumber(ctx context.Context) (string, error) {
@@ -30,7 +33,41 @@ func (r *Repository) GetInvoiceCreditAvailable(ctx context.Context, invoiceID in
 	return available, err
 }
 
+// CreateARCreditNote inserts a DRAFT credit note and its lines. For a note
+// raised from a return it runs createCreditNoteTx at READ COMMITTED: the
+// return row is locked first, so the CONFIRMED check and the live-note check
+// cannot race a return cancel (which locks the same row) or a second note.
 func (r *Repository) CreateARCreditNote(ctx context.Context, input CreateARCreditNoteInput) (*ARCreditNote, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	creditNote, err := createCreditNoteTx(ctx, &txRepo{tx: tx}, input)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return creditNote, nil
+}
+
+// creditNoteCreateTx is the transactional surface of credit-note creation.
+type creditNoteCreateTx interface {
+	// lockReturnStatus locks the return delivery order row and returns its
+	// status, or ErrReturnNotFound.
+	lockReturnStatus(ctx context.Context, returnID int64) (string, error)
+	// liveCreditNoteExists reports a credit note of the return that is not
+	// VOID.
+	liveCreditNoteExists(ctx context.Context, returnID int64) (bool, error)
+	insertCreditNote(ctx context.Context, note *ARCreditNote, lines []CreateARCreditNoteLineInput) error
+}
+
+// createCreditNoteTx validates the lines, then, for a note raised from a
+// return, locks the return and requires it CONFIRMED (ErrReturnNotConfirmed)
+// with no live credit note yet (ErrCreditNoteExists), then inserts.
+func createCreditNoteTx(ctx context.Context, tx creditNoteCreateTx, input CreateARCreditNoteInput) (*ARCreditNote, error) {
 	if len(input.Lines) == 0 {
 		return nil, errors.New("ar: credit note lines required")
 	}
@@ -39,8 +76,7 @@ func (r *Repository) CreateARCreditNote(ctx context.Context, input CreateARCredi
 		if line.Quantity <= 0 {
 			return nil, errors.New("ar: credit note quantity must be positive")
 		}
-		lineSubtotal := line.Quantity * line.UnitPrice * (1 - line.DiscountPct/100)
-		lineTax := lineSubtotal * line.TaxPct / 100
+		lineSubtotal, lineTax := creditNoteLineAmounts(line)
 		subtotal += lineSubtotal
 		taxAmount += lineTax
 		total += lineSubtotal + lineTax
@@ -49,28 +85,72 @@ func (r *Repository) CreateARCreditNote(ctx context.Context, input CreateARCredi
 		return nil, errors.New("ar: credit note total must be positive")
 	}
 
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		return nil, err
+	if input.ReturnDeliveryOrderID > 0 {
+		status, err := tx.lockReturnStatus(ctx, input.ReturnDeliveryOrderID)
+		if err != nil {
+			return nil, err
+		}
+		if status != "CONFIRMED" {
+			return nil, ErrReturnNotConfirmed
+		}
+		exists, err := tx.liveCreditNoteExists(ctx, input.ReturnDeliveryOrderID)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			return nil, ErrCreditNoteExists
+		}
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	const headerSQL = `
-		INSERT INTO ar_credit_notes (
-			number, customer_id, ar_invoice_id, return_delivery_order_id, currency, reason,
-			subtotal, tax_amount, total, status, created_by, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'DRAFT',$10,NOW(),NOW())
-		RETURNING id, created_at, updated_at`
 
 	creditNote := &ARCreditNote{
 		Number: input.Number, CustomerID: input.CustomerID, ARInvoiceID: input.ARInvoiceID,
 		ReturnDeliveryOrderID: input.ReturnDeliveryOrderID, Currency: input.Currency, Reason: input.Reason,
 		Subtotal: subtotal, TaxAmount: taxAmount, Total: total, Status: ARCreditNoteStatusDraft, CreatedBy: input.CreatedBy,
 	}
-	if err := tx.QueryRow(ctx, headerSQL, input.Number, input.CustomerID, input.ARInvoiceID,
-		nullInt64(input.ReturnDeliveryOrderID), input.Currency, input.Reason, subtotal, taxAmount, total, input.CreatedBy,
-	).Scan(&creditNote.ID, &creditNote.CreatedAt, &creditNote.UpdatedAt); err != nil {
+	if err := tx.insertCreditNote(ctx, creditNote, input.Lines); err != nil {
 		return nil, err
+	}
+	return creditNote, nil
+}
+
+func creditNoteLineAmounts(line CreateARCreditNoteLineInput) (subtotal, tax float64) {
+	subtotal = line.Quantity * line.UnitPrice * (1 - line.DiscountPct/100)
+	return subtotal, subtotal * line.TaxPct / 100
+}
+
+func (t *txRepo) lockReturnStatus(ctx context.Context, returnID int64) (string, error) {
+	var status string
+	err := t.tx.QueryRow(ctx, `SELECT status FROM return_delivery_orders WHERE id = $1 FOR UPDATE`, returnID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrReturnNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("ar: lock return delivery order %d: %w", returnID, err)
+	}
+	return status, nil
+}
+
+func (t *txRepo) liveCreditNoteExists(ctx context.Context, returnID int64) (bool, error) {
+	var exists bool
+	err := t.tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ar_credit_notes WHERE return_delivery_order_id = $1 AND status <> 'VOID')`, returnID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("ar: check credit notes of return %d: %w", returnID, err)
+	}
+	return exists, nil
+}
+
+func (t *txRepo) insertCreditNote(ctx context.Context, creditNote *ARCreditNote, lines []CreateARCreditNoteLineInput) error {
+	const headerSQL = `
+		INSERT INTO ar_credit_notes (
+			number, customer_id, ar_invoice_id, return_delivery_order_id, currency, reason,
+			subtotal, tax_amount, total, status, created_by, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'DRAFT',$10,NOW(),NOW())
+		RETURNING id, created_at, updated_at`
+	if err := t.tx.QueryRow(ctx, headerSQL, creditNote.Number, creditNote.CustomerID, creditNote.ARInvoiceID,
+		nullInt64(creditNote.ReturnDeliveryOrderID), creditNote.Currency, creditNote.Reason,
+		creditNote.Subtotal, creditNote.TaxAmount, creditNote.Total, creditNote.CreatedBy,
+	).Scan(&creditNote.ID, &creditNote.CreatedAt, &creditNote.UpdatedAt); err != nil {
+		return mapCreateCreditNoteError(err)
 	}
 
 	const lineSQL = `
@@ -78,19 +158,33 @@ func (r *Repository) CreateARCreditNote(ctx context.Context, input CreateARCredi
 			ar_credit_note_id, ar_invoice_line_id, return_delivery_order_line_id, product_id,
 			description, quantity, unit_price, discount_pct, tax_pct, subtotal, tax_amount, total, created_at
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())`
-	for _, line := range input.Lines {
-		lineSubtotal := line.Quantity * line.UnitPrice * (1 - line.DiscountPct/100)
-		lineTax := lineSubtotal * line.TaxPct / 100
-		if _, err := tx.Exec(ctx, lineSQL, creditNote.ID, nullInt64(line.ARInvoiceLineID),
+	for _, line := range lines {
+		lineSubtotal, lineTax := creditNoteLineAmounts(line)
+		if _, err := t.tx.Exec(ctx, lineSQL, creditNote.ID, nullInt64(line.ARInvoiceLineID),
 			nullInt64(line.ReturnDeliveryOrderLineID), line.ProductID, line.Description, line.Quantity,
 			line.UnitPrice, line.DiscountPct, line.TaxPct, lineSubtotal, lineTax, lineSubtotal+lineTax); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+	return nil
+}
+
+// CreditNoteCompanyID returns customers.company_id of the credit note's
+// customer, or ErrCreditNoteNotFound.
+func (r *Repository) CreditNoteCompanyID(ctx context.Context, id int64) (int64, error) {
+	var companyID int64
+	err := r.pool.QueryRow(ctx, `
+		SELECT c.company_id
+		FROM ar_credit_notes cn
+		JOIN customers c ON c.id = cn.customer_id
+		WHERE cn.id = $1`, id).Scan(&companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrCreditNoteNotFound
 	}
-	return creditNote, nil
+	if err != nil {
+		return 0, fmt.Errorf("ar: load credit note %d company: %w", id, err)
+	}
+	return companyID, nil
 }
 
 func (r *Repository) GetARCreditNote(ctx context.Context, id int64) (*ARCreditNote, error) {
@@ -180,8 +274,8 @@ func (r *Repository) ListARCreditNotes(ctx context.Context, req ListARCreditNote
 		       cn.created_by, cn.created_at, cn.updated_at, c.name, i.number
 		FROM ar_credit_notes cn
 		JOIN customers c ON c.id = cn.customer_id
-		JOIN ar_invoices i ON i.id = cn.ar_invoice_id WHERE 1=1`
-	var args []any
+		JOIN ar_invoices i ON i.id = cn.ar_invoice_id WHERE c.company_id = $1`
+	args := []any{req.CompanyID}
 	if req.Status != "" {
 		args = append(args, string(req.Status))
 		query += fmt.Sprintf(" AND cn.status = $%d", len(args))
@@ -223,32 +317,82 @@ func (r *Repository) ListARCreditNotes(ctx context.Context, req ListARCreditNote
 	return notes, rows.Err()
 }
 
+// PostARCreditNote posts a DRAFT credit note and allocates amount to its
+// invoice, in a READ COMMITTED transaction running postCreditNoteTx.
 func (r *Repository) PostARCreditNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var available float64
-	if err := tx.QueryRow(ctx, `
-		SELECT i.total - COALESCE((SELECT SUM(a.amount) FROM ar_credit_note_allocations a WHERE a.ar_invoice_id = i.id), 0)
-		FROM ar_invoices i WHERE i.id = $1 FOR UPDATE`, invoiceID).Scan(&available); err != nil {
-		return err
-	}
-	if amount > available {
-		return ErrCreditExceedsBalance
-	}
-	cmd, err := tx.Exec(ctx, `UPDATE ar_credit_notes SET status='POSTED', posted_at=NOW(), posted_by=$2, updated_at=NOW() WHERE id=$1 AND status='DRAFT'`, id, postedBy)
-	if err != nil {
-		return err
-	}
-	if cmd.RowsAffected() == 0 {
-		return ErrInvalidStatus
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO ar_credit_note_allocations (ar_credit_note_id, ar_invoice_id, amount) VALUES ($1,$2,$3)`, id, invoiceID, amount); err != nil {
+	if err := postCreditNoteTx(ctx, &txRepo{tx: tx}, id, invoiceID, postedBy, amount); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// creditNotePostTx is the transactional surface of credit-note posting.
+type creditNotePostTx interface {
+	LockInvoicesForUpdate(ctx context.Context, ids []int64) ([]LockedInvoice, error)
+	InvoiceBalancesTx(ctx context.Context, ids []int64) (map[int64]float64, error)
+	// markCreditNotePosted moves a DRAFT credit note to POSTED and reports
+	// whether it was DRAFT.
+	markCreditNotePosted(ctx context.Context, id, postedBy int64) (bool, error)
+	insertCreditNoteAllocation(ctx context.Context, id, invoiceID int64, amount float64) error
+}
+
+// postCreditNoteTx locks the invoice (the lock RegisterARPayment takes too),
+// reads its balance with payments and credit notes both subtracted, and
+// refuses amount above it with ErrCreditExceedsBalance before posting and
+// allocating.
+func postCreditNoteTx(ctx context.Context, tx creditNotePostTx, id, invoiceID, postedBy int64, amount float64) error {
+	ids := []int64{invoiceID}
+	locked, err := tx.LockInvoicesForUpdate(ctx, ids)
+	if err != nil {
+		return err
+	}
+	if len(locked) != 1 {
+		return ErrInvoiceNotFound
+	}
+	if locked[0].Status != ARStatusPosted && locked[0].Status != ARStatusPaid {
+		return ErrInvalidStatus
+	}
+	balances, err := tx.InvoiceBalancesTx(ctx, ids)
+	if err != nil {
+		return err
+	}
+	available, err := fx.FromLegacyFloat(balances[invoiceID], 2)
+	if err != nil {
+		return err
+	}
+	requested, err := fx.FromLegacyFloat(amount, 2)
+	if err != nil {
+		return err
+	}
+	if requested.Cmp(available) > 0 {
+		return ErrCreditExceedsBalance
+	}
+	posted, err := tx.markCreditNotePosted(ctx, id, postedBy)
+	if err != nil {
+		return err
+	}
+	if !posted {
+		return ErrInvalidStatus
+	}
+	return tx.insertCreditNoteAllocation(ctx, id, invoiceID, amount)
+}
+
+func (t *txRepo) markCreditNotePosted(ctx context.Context, id, postedBy int64) (bool, error) {
+	cmd, err := t.tx.Exec(ctx, `UPDATE ar_credit_notes SET status='POSTED', posted_at=NOW(), posted_by=$2, updated_at=NOW() WHERE id=$1 AND status='DRAFT'`, id, postedBy)
+	if err != nil {
+		return false, err
+	}
+	return cmd.RowsAffected() > 0, nil
+}
+
+func (t *txRepo) insertCreditNoteAllocation(ctx context.Context, id, invoiceID int64, amount float64) error {
+	_, err := t.tx.Exec(ctx, `INSERT INTO ar_credit_note_allocations (ar_credit_note_id, ar_invoice_id, amount) VALUES ($1,$2,$3)`, id, invoiceID, amount)
+	return err
 }
 
 func (r *Repository) VoidARCreditNote(ctx context.Context, id, voidedBy int64, reason string) error {
@@ -267,4 +411,14 @@ func nullInt64(value int64) any {
 		return nil
 	}
 	return value
+}
+
+// mapCreateCreditNoteError turns the live-return unique violation of an
+// ar_credit_notes insert into ErrCreditNoteExists; other errors pass through.
+func mapCreateCreditNoteError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_ar_credit_notes_return_delivery_live" {
+		return ErrCreditNoteExists
+	}
+	return err
 }

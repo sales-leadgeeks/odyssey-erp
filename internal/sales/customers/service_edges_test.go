@@ -8,11 +8,11 @@ import (
 func TestUpdateWithNoChangesReturnsExistingCustomer(t *testing.T) {
 	repo := newMemoryRepo()
 	service := NewService(repo)
-	created, err := service.Create(context.Background(), CreateCustomerRequest{CompanyID: 1, Code: "C-1", Name: "Customer"}, 4)
+	created, err := service.Create(context.Background(), CreateCustomerRequest{CompanyID: 1, Code: "C-1", Name: "Customer", Country: "ID"}, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated, err := service.Update(context.Background(), created.ID, UpdateCustomerRequest{})
+	updated, err := service.Update(context.Background(), 1, created.ID, UpdateCustomerRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestUpdateWithNoChangesReturnsExistingCustomer(t *testing.T) {
 }
 
 func TestUpdateUnknownCustomerReturnsNotFound(t *testing.T) {
-	_, err := NewService(newMemoryRepo()).Update(context.Background(), 99, UpdateCustomerRequest{})
+	_, err := NewService(newMemoryRepo()).Update(context.Background(), 1, 99, UpdateCustomerRequest{})
 	if err == nil {
 		t.Fatal("Update() did not report a missing customer")
 	}

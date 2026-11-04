@@ -3,22 +3,24 @@ package quotations
 import "time"
 
 type CreateQuotationRequest struct {
-	CompanyID        int64                    `json:"company_id" validate:"required,gt=0"`
-	CustomerID       int64                    `json:"customer_id" validate:"required,gt=0"`
-	CRMOpportunityID *int64                   `json:"crm_opportunity_id,omitempty"`
-	QuoteDate        time.Time                `json:"quote_date" validate:"required"`
-	ValidUntil       time.Time                `json:"valid_until" validate:"required"`
-	Currency         string                   `json:"currency" validate:"required,len=3"`
-	Notes            *string                  `json:"notes,omitempty"`
-	Lines            []CreateQuotationLineReq `json:"lines" validate:"required,min=1,dive"`
+	CompanyID        int64     `json:"company_id" validate:"required,gt=0"`
+	CustomerID       int64     `json:"customer_id" validate:"required,gt=0"`
+	CRMOpportunityID *int64    `json:"crm_opportunity_id,omitempty"`
+	QuoteDate        time.Time `json:"quote_date" validate:"required"`
+	ValidUntil       time.Time `json:"valid_until" validate:"required"`
+	Currency         string    `json:"currency" validate:"required,len=3"`
+	Notes            *string   `json:"notes,omitempty"`
+	// Lines may be empty only for a CRM conversion (CRMOpportunityID set);
+	// Service.Create enforces that rule.
+	Lines []CreateQuotationLineReq `json:"lines" validate:"dive"`
 }
 
 type CreateQuotationLineReq struct {
 	ProductID       int64   `json:"product_id" validate:"required,gt=0"`
 	Description     *string `json:"description,omitempty"`
-	Quantity        float64 `json:"quantity" validate:"required,gt=0"`
+	Quantity        float64 `json:"quantity" validate:"required,gt=0,finite,lte=9999999999.9999"`
 	UOM             string  `json:"uom" validate:"required,max=20"`
-	UnitPrice       float64 `json:"unit_price" validate:"required,gte=0"`
+	UnitPrice       float64 `json:"unit_price" validate:"gte=0,finite,lte=999999999999999"`
 	DiscountPercent float64 `json:"discount_percent" validate:"gte=0,lte=100"`
 	TaxPercent      float64 `json:"tax_percent" validate:"gte=0,lte=100"`
 	Notes           *string `json:"notes,omitempty"`
