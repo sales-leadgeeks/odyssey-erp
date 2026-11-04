@@ -162,7 +162,7 @@ func (h *Handler) newNCRForm(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/qms/ncr_new.html", "New NCR", map[string]any{
 		"Categories":  []string{"MATERIAL", "PROCESS", "PRODUCT", "DOCUMENTATION", "SERVICE"},
 		"Severities":  []string{"MINOR", "MAJOR", "CRITICAL"},
-		"SourceTypes": []string{"INTERNAL", "SUPPLIER", "CUSTOMER", "AUDIT", "PRODUCTION"},
+		"SourceTypes": qms.NCRSourceTypes,
 	})
 }
 
@@ -314,7 +314,7 @@ func (h *Handler) listCAPAs(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) newCAPAForm(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/qms/capa_new.html", "New CAPA", map[string]any{
 		"Priorities":       []string{"LOW", "MEDIUM", "HIGH", "CRITICAL"},
-		"SourceTypes":      []string{"NCR", "AUDIT", "CUSTOMER_COMPLAINT", "REGULATORY", "INTERNAL"},
+		"SourceTypes":      qms.CAPASourceTypes,
 		"RootCauseMethods": []string{"FIVE_WHYS", "FISHBONE", "FAULT_TREE", "PARETO"},
 	})
 }

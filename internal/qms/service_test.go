@@ -312,3 +312,55 @@ func TestUserMessageShowsValidationReason(t *testing.T) {
 		t.Fatalf("unknown error leaked: %q", got)
 	}
 }
+
+// TestSourceTypeValidation: CreateNCRRequest and CreateCAPARequest accept
+// only their source vocabularies (the 000143 CHECKs), after uppercase and
+// trim, so mrp.ncr.requested / mrp.capa.requested payloads with an unknown
+// value fail in Go instead of on the database CHECK.
+func TestSourceTypeValidation(t *testing.T) {
+	ncr := CreateNCRRequest{CompanyID: 1, Title: "t", DetectedBy: 1, ActorID: 1}
+	for _, tt := range []struct {
+		source string
+		ok     bool
+	}{
+		{"INTERNAL", true}, {"SUPPLIER", true}, {"CUSTOMER", true}, {"AUDIT", true},
+		{"PRODUCTION", true}, {"INSPECTION", true}, {" inspection ", true},
+		{"", false}, {"MRP", false}, {"NCR", false}, {"BOGUS", false},
+	} {
+		t.Run("NCR "+tt.source, func(t *testing.T) {
+			req := ncr
+			req.SourceType = tt.source
+			err := req.Validate()
+			if tt.ok {
+				if err != nil {
+					t.Fatalf("unexpected error %v", err)
+				}
+				return
+			}
+			requireValidationError(t, err)
+		})
+	}
+
+	capa := CreateCAPARequest{CompanyID: 1, Title: "t", OwnerID: 1, ActorID: 1}
+	for _, tt := range []struct {
+		source string
+		ok     bool
+	}{
+		{"NCR", true}, {"AUDIT", true}, {"CUSTOMER_COMPLAINT", true}, {"REGULATORY", true},
+		{"INTERNAL", true}, {" ncr", true},
+		{"", false}, {"INSPECTION", false}, {"SUPPLIER", false}, {"BOGUS", false},
+	} {
+		t.Run("CAPA "+tt.source, func(t *testing.T) {
+			req := capa
+			req.SourceType = tt.source
+			err := req.Validate()
+			if tt.ok {
+				if err != nil {
+					t.Fatalf("unexpected error %v", err)
+				}
+				return
+			}
+			requireValidationError(t, err)
+		})
+	}
+}

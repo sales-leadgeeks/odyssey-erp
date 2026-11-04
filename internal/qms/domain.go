@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -256,6 +257,9 @@ func (r CreateNCRRequest) Validate() error {
 	if r.ActorID <= 0 {
 		return errors.New("qms: actor id required")
 	}
+	if !slices.Contains(NCRSourceTypes, NormaliseSourceType(r.SourceType)) {
+		return invalidf("unknown NCR source type %q", r.SourceType)
+	}
 	return nil
 }
 
@@ -288,6 +292,9 @@ func (r CreateCAPARequest) Validate() error {
 	}
 	if r.ActorID <= 0 {
 		return errors.New("qms: actor id required")
+	}
+	if !slices.Contains(CAPASourceTypes, NormaliseSourceType(r.SourceType)) {
+		return invalidf("unknown CAPA source type %q", r.SourceType)
 	}
 	return nil
 }
@@ -404,6 +411,19 @@ var (
 
 // DispositionTypes are the accepted ncr_dispositions.disposition_type values.
 var DispositionTypes = []string{"REWORK", "REPAIR", "USE_AS_IS", "SCRAP", "RETURN_TO_SUPPLIER"}
+
+// NCRSourceTypes are the accepted ncrs.source_type values (000143 CHECK).
+// mrp.ncr.requested sends INSPECTION.
+var NCRSourceTypes = []string{"INTERNAL", "SUPPLIER", "CUSTOMER", "AUDIT", "PRODUCTION", "INSPECTION"}
+
+// CAPASourceTypes are the accepted capas.source_type values (000143 CHECK).
+// mrp.capa.requested sends NCR.
+var CAPASourceTypes = []string{"NCR", "AUDIT", "CUSTOMER_COMPLAINT", "REGULATORY", "INTERNAL"}
+
+// NormaliseSourceType uppercases and trims a source type.
+func NormaliseSourceType(v string) string {
+	return strings.ToUpper(strings.TrimSpace(v))
+}
 
 // ncrTransitions lists the statuses an NCR may move to through the status
 // action. DISPOSITIONED is reachable only through RecordDisposition; CLOSED

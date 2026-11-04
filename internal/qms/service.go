@@ -106,6 +106,7 @@ func (s *Service) WithNow(now func() time.Time) {
 
 // CreateNCR creates a new non-conformance report.
 func (s *Service) CreateNCR(ctx context.Context, req CreateNCRRequest) (NonConformanceReport, error) {
+	req.SourceType = NormaliseSourceType(req.SourceType)
 	if err := req.Validate(); err != nil {
 		return NonConformanceReport{}, err
 	}
@@ -227,6 +228,7 @@ func (s *Service) RecordDisposition(ctx context.Context, req RecordDispositionRe
 
 // CreateCAPA creates a new corrective/preventive action.
 func (s *Service) CreateCAPA(ctx context.Context, req CreateCAPARequest) (CorrectiveAction, error) {
+	req.SourceType = NormaliseSourceType(req.SourceType)
 	if err := req.Validate(); err != nil {
 		return CorrectiveAction{}, err
 	}
