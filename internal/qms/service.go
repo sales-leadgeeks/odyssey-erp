@@ -755,10 +755,18 @@ func (s *Service) RegisterATEIntegration(ctx context.Context, ate ATEIntegration
 	return s.repo.InsertATEIntegration(ctx, ate)
 }
 
-// RecordATETestResult processes a test result received from ATE
+// RecordATETestResult records a result for ATE equipment of
+// result.CompanyID; equipment of another company is ErrATENotFound.
 func (s *Service) RecordATETestResult(ctx context.Context, result ATETestResult) (ATETestResult, error) {
 	if result.EquipmentID <= 0 {
 		return ATETestResult{}, fmt.Errorf("qms: equipment ID is required")
+	}
+	equipment, err := s.repo.GetATEIntegration(ctx, result.EquipmentID, result.CompanyID)
+	if err != nil {
+		return ATETestResult{}, fmt.Errorf("qms: failed to fetch ATE equipment: %w", err)
+	}
+	if equipment.CompanyID != result.CompanyID {
+		return ATETestResult{}, ErrATENotFound
 	}
 	if result.TestedAt.IsZero() {
 		result.TestedAt = s.now()

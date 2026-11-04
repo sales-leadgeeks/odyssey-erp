@@ -887,6 +887,7 @@ func (h *Handler) recordSPCDataPoint(w http.ResponseWriter, r *http.Request) {
 		shared.JSONErrorFrom(w, http.StatusBadRequest, err)
 		return
 	}
+	in.OperatorID = currentUser(r)
 	created, err := h.service.RecordSPCSample(r.Context(), currentCompany(r), in)
 	if err != nil {
 		if errors.Is(err, qms.ErrSPCChartNotFound) {
@@ -905,9 +906,13 @@ func (h *Handler) processATEResult(w http.ResponseWriter, r *http.Request) {
 		shared.JSONErrorFrom(w, http.StatusBadRequest, err)
 		return
 	}
-	// no company id on result, but wait, lets ignore
+	in.CompanyID = currentCompany(r)
 	created, err := h.service.RecordATETestResult(r.Context(), in)
 	if err != nil {
+		if errors.Is(err, qms.ErrATENotFound) {
+			shared.JSONErrorFrom(w, http.StatusNotFound, err)
+			return
+		}
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -921,6 +926,7 @@ func (h *Handler) createLIMSSample(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.CompanyID = currentCompany(r)
+	in.CollectedBy = currentUser(r)
 	created, err := h.service.LogLabSample(r.Context(), in)
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
@@ -935,6 +941,7 @@ func (h *Handler) recordLIMSResult(w http.ResponseWriter, r *http.Request) {
 		shared.JSONErrorFrom(w, http.StatusBadRequest, err)
 		return
 	}
+	in.TestedBy = currentUser(r)
 	created, err := h.service.RecordLabTest(r.Context(), currentCompany(r), in)
 	if err != nil {
 		if errors.Is(err, qms.ErrLabSampleNotFound) {

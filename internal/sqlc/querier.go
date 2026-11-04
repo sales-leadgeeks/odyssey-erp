@@ -78,7 +78,7 @@ type Querier interface {
 	CreateARInvoiceLine(ctx context.Context, arg CreateARInvoiceLineParams) (int64, error)
 	CreateARPayment(ctx context.Context, arg CreateARPaymentParams) (int64, error)
 	CreateATEIntegration(ctx context.Context, arg CreateATEIntegrationParams) (int64, error)
-	// company_id follows the equipment (000141).
+	// Inserts nothing (no row) unless the equipment belongs to company_id.
 	CreateATETestResult(ctx context.Context, arg CreateATETestResultParams) (int64, error)
 	CreateAdminUser(ctx context.Context, arg CreateAdminUserParams) (int64, error)
 	// =============================================================================

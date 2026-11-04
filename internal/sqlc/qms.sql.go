@@ -94,30 +94,32 @@ const createATETestResult = `-- name: CreateATETestResult :one
 INSERT INTO qms_ate_test_results (
     company_id, equipment_id, product_serial, test_sequence, pass, raw_data, tested_at
 )
-SELECT i.company_id, $1, $2, $3, $4, $5, $6
+SELECT i.company_id, i.id, $1, $2, $3, $4, $5
 FROM qms_ate_integrations i
-WHERE i.id = $1
+WHERE i.id = $6 AND i.company_id = $7
 RETURNING id
 `
 
 type CreateATETestResultParams struct {
-	EquipmentID   int64              `json:"equipment_id"`
 	ProductSerial string             `json:"product_serial"`
 	TestSequence  string             `json:"test_sequence"`
 	Pass          bool               `json:"pass"`
 	RawData       string             `json:"raw_data"`
 	TestedAt      pgtype.Timestamptz `json:"tested_at"`
+	EquipmentID   int64              `json:"equipment_id"`
+	CompanyID     int64              `json:"company_id"`
 }
 
-// company_id follows the equipment (000141).
+// Inserts nothing (no row) unless the equipment belongs to company_id.
 func (q *Queries) CreateATETestResult(ctx context.Context, arg CreateATETestResultParams) (int64, error) {
 	row := q.db.QueryRow(ctx, createATETestResult,
-		arg.EquipmentID,
 		arg.ProductSerial,
 		arg.TestSequence,
 		arg.Pass,
 		arg.RawData,
 		arg.TestedAt,
+		arg.EquipmentID,
+		arg.CompanyID,
 	)
 	var id int64
 	err := row.Scan(&id)

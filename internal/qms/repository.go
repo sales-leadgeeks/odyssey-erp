@@ -1344,8 +1344,11 @@ func (r *Repository) GetATEIntegration(ctx context.Context, id, companyID int64)
 	}, nil
 }
 
+// InsertATETestResult stores a result for equipment of res.CompanyID;
+// equipment of another company inserts nothing and is ErrATENotFound.
 func (r *Repository) InsertATETestResult(ctx context.Context, res ATETestResult) (ATETestResult, error) {
 	id, err := r.queries.CreateATETestResult(ctx, sqlc.CreateATETestResultParams{
+		CompanyID:     res.CompanyID,
 		EquipmentID:   res.EquipmentID,
 		ProductSerial: res.ProductSerial,
 		TestSequence:  res.TestSequence,
@@ -1354,6 +1357,9 @@ func (r *Repository) InsertATETestResult(ctx context.Context, res ATETestResult)
 		TestedAt:      pgtype.Timestamptz{Time: res.TestedAt, Valid: true},
 	})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ATETestResult{}, ErrATENotFound
+		}
 		return ATETestResult{}, err
 	}
 	res.ID = id

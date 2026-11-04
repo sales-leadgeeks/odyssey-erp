@@ -592,6 +592,7 @@ type ATEIntegration struct {
 // ATETestResult represents a result transmitted by ATE
 type ATETestResult struct {
 	ID            int64
+	CompanyID     int64
 	EquipmentID   int64
 	ProductSerial string
 	TestSequence  string

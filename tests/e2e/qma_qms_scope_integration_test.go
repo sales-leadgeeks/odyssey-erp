@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -207,4 +208,57 @@ func TestQMAQMSCreateSetsUpdatedBy(t *testing.T) {
 	c, err := h.svc.CreateComplaint(ctx, qms.CreateComplaintRequest{CompanyID: f.CompanyID, CustomerID: f.CustomerID, Title: h.uniq("QMA complaint UB"), Description: "qma", Severity: "LOW", ActorID: f.OtherUserID})
 	require.NoError(t, err)
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM customer_complaints WHERE id=$1 AND company_id=$2 AND created_by=$3 AND updated_by=$3`, c.ID, f.CompanyID, f.OtherUserID))
+}
+
+// TestQMAQMSScopeTelemetry posts SPC samples, ATE results and lab tests
+// against a chart, equipment or sample of another company (404, nothing
+// written, foreign sample unchanged) and of our own company (201). ATE
+// results record the session company, and the operator, tester and
+// collector are the session user whatever the body says.
+func TestQMAQMSScopeTelemetry(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newQMAQMSHarness(t, p, f)
+	spoof := f.OtherUserID
+
+	// SPC samples.
+	foreignChart := h.foreignSPCChart()
+	require.Equal(t, http.StatusNotFound, h.postJSON("/qms/spc/data", map[string]any{"ChartID": foreignChart, "Value": 10}).status, "foreign SPC chart")
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM qms_spc_samples WHERE chart_id=$1`, foreignChart))
+	ownChart := h.createSPCChart()
+	sampleID := h.jsonID(h.postJSON("/qms/spc/data", map[string]any{"ChartID": ownChart, "Value": 10, "OperatorID": spoof}))
+	require.Equal(t, f.AdminID, h.id(`SELECT operator_id FROM qms_spc_samples WHERE id=$1`, sampleID), "SPC operator is the session user")
+
+	// ATE results.
+	foreignATE := h.foreignATE()
+	require.Equal(t, http.StatusNotFound, h.postJSON("/qms/ate/results", map[string]any{
+		"EquipmentID": foreignATE, "ProductSerial": "SN-F", "TestSequence": "seq", "Pass": true, "RawData": "{}",
+	}).status, "foreign ATE equipment")
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM qms_ate_test_results WHERE equipment_id=$1`, foreignATE))
+	ownATE := h.createATE()
+	res := h.postJSON("/qms/ate/results", map[string]any{
+		"EquipmentID": ownATE, "CompanyID": 999999999, "ProductSerial": "SN-1", "TestSequence": "seq", "Pass": true, "RawData": "{}",
+	})
+	resultID := h.jsonID(res)
+	var body struct{ CompanyID int64 }
+	require.NoError(t, json.Unmarshal(res.body, &body))
+	require.Equal(t, f.CompanyID, body.CompanyID, "ATE result response carries the session company")
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM qms_ate_test_results WHERE id=$1 AND company_id=$2 AND equipment_id=$3`, resultID, f.CompanyID, ownATE))
+
+	// LIMS samples and results.
+	foreignSample := h.foreignLabSample()
+	require.Equal(t, http.StatusNotFound, h.postJSON("/qms/lims/results", map[string]any{
+		"SampleID": foreignSample, "TestName": "pH", "Method": "probe", "ResultValue": "7", "IsPass": true,
+	}).status, "foreign lab sample")
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM qms_lab_tests WHERE sample_id=$1`, foreignSample))
+	require.Equal(t, "LOGGED", h.str(`SELECT status FROM qms_lab_samples WHERE id=$1`, foreignSample))
+	ownSample := h.jsonID(h.postJSON("/qms/lims/samples", map[string]any{
+		"SampleNumber": h.uniq("QMA-LS-T"), "SourceType": "INCOMING_MATERIAL", "SourceID": f.ProductID,
+		"Priority": "ROUTINE", "AssignedLab": "QC", "CollectedBy": spoof,
+	}))
+	require.Equal(t, f.AdminID, h.id(`SELECT collected_by FROM qms_lab_samples WHERE id=$1`, ownSample), "collector is the session user")
+	testID := h.jsonID(h.postJSON("/qms/lims/results", map[string]any{
+		"SampleID": ownSample, "TestName": "pH", "Method": "probe", "ResultValue": "7", "IsPass": true, "TestedBy": spoof,
+	}))
+	require.Equal(t, f.AdminID, h.id(`SELECT tested_by FROM qms_lab_tests WHERE id=$1`, testID), "tester is the session user")
+	require.Equal(t, "IN_TESTING", h.str(`SELECT status FROM qms_lab_samples WHERE id=$1`, ownSample))
 }
