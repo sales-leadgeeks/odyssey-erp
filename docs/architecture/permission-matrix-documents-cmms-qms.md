@@ -28,21 +28,23 @@ This document defines the complete permission matrix for the three new modules. 
 
 ## CMMS Permissions
 
-| Permission | Description | Seeded To | Separation of Duties |
-|------------|-------------|-----------|---------------------|
-| `cmms.asset.view` | View maintainable assets and hierarchy | Maintenance Techs, Planners | — |
-| `cmms.asset.manage` | Create/modify assets, meters, criticality | Maintenance Managers | — |
-| `cmms.request.create` | Create maintenance requests | All Internal, Operators | — |
-| `cmms.request.triage` | Triage and prioritize requests | Maintenance Planners, Supervisors | — |
-| `cmms.plan.view` | View preventive maintenance plans | Maintenance Techs, Planners | — |
-| `cmms.plan.manage` | Create/modify/activate PM strategies | Maintenance Managers, Planners | — |
-| `cmms.work_order.view` | View work orders and details | All Maintenance | — |
-| `cmms.work_order.release` | Release planned work orders | Maintenance Supervisors | Cannot release own planned WO |
-| `cmms.work_order.execute` | Execute work (labor, readings, checklists) | Maintenance Techs | Cannot close own WO |
-| `cmms.work_order.close` | Close completed work orders | Maintenance Supervisors, QA | Cannot close own executed WO |
-| `cmms.cost.view` | View maintenance costs (labor, parts, vendor) | Maintenance Managers, Finance | — |
-| `cmms.cost.approve` | Approve cost exceptions, capital improvements | Maintenance Managers, Plant Manager | Cannot approve own WO costs |
-| `cmms.admin` | Full administrative access to CMMS | System Admins | — |
+The 13 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` and gated in `internal/cmms/http/handler.go` (`MountRoutes`). Every `/cmms` route also needs one of `cmms.asset.view`, `cmms.plan.view` or `cmms.work_order.view` to enter the module (`cmmsViewPermissions` in `internal/app/router.go`).
+
+| Permission | Description | Enforced at |
+|------------|-------------|-------------|
+| `cmms.asset.view` | View assets, meter readings and spare parts | `GET /cmms/assets/*`, `GET /cmms/spare-parts/*` |
+| `cmms.asset.manage` | Create assets, record meter readings, create spare parts, register IoT sensors and readings | `POST /cmms/assets/`, `POST /cmms/assets/{id}/meter-readings`, `POST /cmms/spare-parts/`, `POST /cmms/iot/sensors`, `POST /cmms/iot/readings` |
+| `cmms.request.create` | Create work orders | `POST /cmms/work-orders/` |
+| `cmms.request.triage` | Triage and prioritize requests | seeded, no route yet |
+| `cmms.plan.view` | View preventive maintenance schedules | `GET /cmms/pm-schedules/*` |
+| `cmms.plan.manage` | Create PM schedules, generate due work orders, manage predictive models and alerts | `POST /cmms/pm-schedules/`, `POST /cmms/pm-schedules/run-due`, `POST /cmms/predictive/models`, `POST /cmms/predictive/evaluate` |
+| `cmms.work_order.view` | View work orders and details | `GET /cmms/work-orders/*` |
+| `cmms.work_order.release` | Release planned work orders | seeded, no route yet |
+| `cmms.work_order.execute` | Change status, complete work, add and issue spare parts | `POST /cmms/work-orders/{id}/status`, `POST /cmms/work-orders/{id}/complete`, `POST /cmms/work-orders/{id}/spare-parts`, `POST /cmms/work-order-spare-parts/{id}/issue` |
+| `cmms.work_order.close` | Close completed work orders | `POST /cmms/work-orders/{id}/close` |
+| `cmms.cost.view` | View maintenance costs | seeded, no route yet |
+| `cmms.cost.approve` | Approve cost exceptions, capital improvements | seeded, no route yet |
+| `cmms.admin` | Full administrative access to CMMS | seeded, no route yet |
 
 ### CMMS Separation of Duties Matrix
 
@@ -123,33 +125,12 @@ This document defines the complete permission matrix for the three new modules. 
 
 ## Cross-Module Permission Dependencies
 
-### Documents → CMMS
-- CMMS links documents (manuals, certificates, photos) via `documents.view` + document ACL
-- CMMS work orders can require document attachments → `documents.upload`
-
 ### Documents → QMS
 - QMS links documents (specifications, certificates, evidence) via `documents.view` + document ACL
 - QMS inspections/NCRs/CAPAs can require document attachments → `documents.upload`
 
-### CMMS → Fixed Assets
-- `cmms.asset.view` + `fixedassets.asset.view` to see linked fixed asset
-- Capital improvement workflow requires `fixedassets.capitalization.approve`
-
-### CMMS → Inventory
-- `cmms.work_order.execute` + `inventory.stock.issue` for parts issuance
-- `cmms.work_order.execute` + `inventory.stock.reserve` for parts reservation
-
-### CMMS → Procurement
-- `cmms.work_order.execute` + `procurement.pr.create` for external services
-- Vendor references via `procurement.supplier.view`
-
-### CMMS → Accounting
-- `cmms.cost.view` + `accounting.journal.view` for expense posting
-- `cmms.cost.approve` + `accounting.journal.approve` for capitalization
-
-### CMMS → MRP
-- `cmms.work_order.close` publishes downtime → `mrp.capacity.view`
-- Requires `mrp.workcenter.view` for work center references
+### CMMS integrations (not implemented)
+CMMS does not call any other module yet, so no cross-module permission applies to it. The following integrations are planned: document attachments (Documents), linked fixed assets and capitalization (Fixed Assets), spare-part issue and reservation (Inventory; spare-part issue is covered by the quality-maintenance Batch C work), external service requests and vendors (Procurement), expense posting (Accounting) and downtime and work center references (MRP).
 
 ### QMS → MRP
 - `qms.inspection.execute` + `mrp.operation.complete` for inspection gates

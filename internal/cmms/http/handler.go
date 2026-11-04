@@ -85,14 +85,15 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny(shared.PermCMMSAssetManage)).Post("/", h.createSparePart)
 	})
 
-	// IoT and Predictive Maintenance
+	// IoT and Predictive Maintenance: write-only groups, so the manage
+	// permission gates the whole prefix.
 	r.Route("/iot", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny(shared.PermCMMSAssetView))
+		r.Use(h.rbac.RequireAny(shared.PermCMMSAssetManage))
 		r.Post("/sensors", h.registerIoTSensor)
 		r.Post("/readings", h.recordIoTReading)
 	})
 	r.Route("/predictive", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny(shared.PermCMMSPlanView))
+		r.Use(h.rbac.RequireAny(shared.PermCMMSPlanManage))
 		r.Post("/models", h.createPredictiveModel)
 		r.Post("/evaluate", h.evaluatePredictiveAlerts)
 	})

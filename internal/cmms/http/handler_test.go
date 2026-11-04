@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
@@ -52,8 +53,9 @@ func TestRoutesRequireAuthenticatedPermission(t *testing.T) {
 // of the write routes.
 func TestWriteRoutesRequireWritePermission(t *testing.T) {
 	router := chi.NewRouter()
+	router.Use(middleware.Recoverer)
 	view := staticPerms{shared.PermCMMSWorkOrderView, shared.PermCMMSAssetView, shared.PermCMMSPlanView}
-	h := NewHandler(nil, nil, nil, nil, rbac.Middleware{Service: view}, nil)
+	h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), cmms.NewService(nil), nil, nil, rbac.Middleware{Service: view}, nil)
 	router.Route("/cmms", h.MountRoutes)
 
 	for _, path := range []string{
@@ -64,12 +66,42 @@ func TestWriteRoutesRequireWritePermission(t *testing.T) {
 		"/cmms/work-orders/1/spare-parts",
 		"/cmms/work-order-spare-parts/1/issue",
 		"/cmms/pm-schedules/run-due",
+		"/cmms/iot/sensors",
+		"/cmms/iot/readings",
+		"/cmms/predictive/models",
+		"/cmms/predictive/evaluate",
 	} {
 		t.Run(path, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, cmmsRequestWithSession(t, http.MethodPost, path, "7", "3"))
 			if rec.Code != http.StatusForbidden {
 				t.Fatalf("status=%d want %d", rec.Code, http.StatusForbidden)
+			}
+		})
+	}
+}
+
+// The IoT and predictive write routes open for the manage permissions. The
+// nil-repo service answers 500 (recovered) or 400 once the gate lets the
+// request through; anything but 403 proves the gate opened.
+func TestWriteRoutesAllowManagePermission(t *testing.T) {
+	router := chi.NewRouter()
+	router.Use(middleware.Recoverer)
+	manage := staticPerms{shared.PermCMMSAssetManage, shared.PermCMMSPlanManage}
+	h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), cmms.NewService(nil), nil, nil, rbac.Middleware{Service: manage}, nil)
+	router.Route("/cmms", h.MountRoutes)
+
+	for _, path := range []string{
+		"/cmms/iot/sensors",
+		"/cmms/iot/readings",
+		"/cmms/predictive/models",
+		"/cmms/predictive/evaluate",
+	} {
+		t.Run(path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, cmmsRequestWithSession(t, http.MethodPost, path, "7", "3"))
+			if rec.Code == http.StatusForbidden {
+				t.Fatalf("status=%d, manage permission was refused", rec.Code)
 			}
 		})
 	}
