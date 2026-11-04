@@ -104,3 +104,24 @@ check here.
 
 Work-order requesters and assignees are users, which are not company-scoped,
 so they are not checked either.
+
+## Meter-based PM schedules without a due meter
+
+Before S5, creating a `METER_BASED` PM schedule left `next_due_meter` NULL,
+so the schedule was never due. `CreatePMSchedule` now requires a meter
+reading type for meter schedules and seeds `next_due_meter` as the latest
+reading of that type plus the frequency (the frequency alone when the asset
+has no reading). Migration 000139 backfills existing active schedules with
+the same rule, so no operator step is needed for them.
+
+Schedules the backfill cannot seed because they have no meter reading type
+(choose the type, then set `meter_reading_type` and `next_due_meter`):
+
+```sql
+SELECT s.id, s.company_id, s.asset_id, s.name, s.frequency_value
+FROM pm_schedules s
+WHERE s.frequency_type = 'METER_BASED'
+  AND s.next_due_meter IS NULL
+  AND s.active
+  AND s.meter_reading_type IS NULL;
+```

@@ -411,9 +411,22 @@ func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequ
 			return PreventiveMaintenanceSchedule{}, err
 		}
 	}
-	// A calendar schedule without a first due date is due today (UTC), so
-	// the next run-due picks it up; meter schedules keep a nil date.
-	if req.NextDueDate == nil && req.FrequencyType != FrequencyMeterBased {
+	if req.FrequencyType == FrequencyMeterBased {
+		// A meter schedule is first due one frequency past the latest
+		// reading of its type (or at the frequency when there is none), the
+		// same rule migration 000139 backfills; it keeps a nil date.
+		readings, err := s.GetMeterReadings(ctx, req.CompanyID, req.AssetID, req.MeterReadingType, 1)
+		if err != nil {
+			return PreventiveMaintenanceSchedule{}, fmt.Errorf("cmms: latest meter reading: %w", err)
+		}
+		next := float64(req.FrequencyValue)
+		if len(readings) > 0 {
+			next += readings[0].Value
+		}
+		req.NextDueMeter = &next
+	} else if req.NextDueDate == nil {
+		// A calendar schedule without a first due date is due today (UTC),
+		// so the next run-due picks it up.
 		today := utcDate(s.now())
 		req.NextDueDate = &today
 	}
@@ -421,7 +434,11 @@ func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequ
 	if err != nil {
 		return PreventiveMaintenanceSchedule{}, err
 	}
-	s.record(ctx, req.ActorID, AuditEntityPMSchedule, "create", sched.ID, map[string]any{"asset_id": sched.AssetID, "frequency_type": sched.FrequencyType, "frequency_value": sched.FrequencyValue})
+	meta := map[string]any{"asset_id": sched.AssetID, "frequency_type": sched.FrequencyType, "frequency_value": sched.FrequencyValue}
+	if sched.NextDueMeter != nil {
+		meta["next_due_meter"] = *sched.NextDueMeter
+	}
+	s.record(ctx, req.ActorID, AuditEntityPMSchedule, "create", sched.ID, meta)
 	return sched, nil
 }
 
@@ -809,6 +826,7 @@ type CreatePMScheduleRequest struct {
 	MeterReadingType string
 	TaskTemplateID   *int64
 	NextDueDate      *time.Time // first due date; defaults to today (UTC) for calendar schedules
+	NextDueMeter     *float64   // set by CreatePMSchedule for METER_BASED schedules
 	Active           bool
 	ActorID          int64
 }
@@ -825,6 +843,9 @@ func (r CreatePMScheduleRequest) Validate() error {
 	}
 	if r.FrequencyValue <= 0 {
 		return errors.New("cmms: frequency value required")
+	}
+	if r.FrequencyType == FrequencyMeterBased && strings.TrimSpace(r.MeterReadingType) == "" {
+		return errors.New("cmms: meter reading type required for meter-based schedules")
 	}
 	if r.ActorID <= 0 {
 		return errors.New("cmms: actor id required")

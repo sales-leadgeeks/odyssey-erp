@@ -308,7 +308,7 @@ func (r *Repository) InsertPMSchedule(ctx context.Context, req CreatePMScheduleR
 		MeterReadingType: pgtype.Text{String: req.MeterReadingType, Valid: req.MeterReadingType != ""},
 		TaskTemplateID:   pgtype.Int8{Int64: valueOrZero(req.TaskTemplateID), Valid: req.TaskTemplateID != nil},
 		NextDueDate:      pgtype.Date{Time: valueOrZeroTime(req.NextDueDate), Valid: req.NextDueDate != nil},
-		NextDueMeter:     pgtype.Float8{Float64: 0, Valid: false},
+		NextDueMeter:     pgtype.Float8{Float64: valueOrZeroFloat(req.NextDueMeter), Valid: req.NextDueMeter != nil},
 		Active:           req.Active,
 	})
 	if err != nil {

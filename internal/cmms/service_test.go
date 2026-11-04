@@ -217,3 +217,33 @@ func TestNextDueDate(t *testing.T) {
 		})
 	}
 }
+
+func TestCreatePMScheduleRequestValidateMeterType(t *testing.T) {
+	base := CreatePMScheduleRequest{CompanyID: 1, AssetID: 1, Name: "PM", FrequencyValue: 50, ActorID: 1}
+	tests := []struct {
+		name      string
+		freqType  string
+		meterType string
+		wantErr   bool
+	}{
+		{"meter based without reading type", FrequencyMeterBased, "", true},
+		{"meter based with blank reading type", FrequencyMeterBased, "  ", true},
+		{"meter based with reading type", FrequencyMeterBased, "HOURS", false},
+		{"calendar ignores missing reading type", FrequencyDaily, "", false},
+		{"calendar ignores reading type", FrequencyMonthly, "HOURS", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := base
+			req.FrequencyType = tt.freqType
+			req.MeterReadingType = tt.meterType
+			err := req.Validate()
+			if tt.wantErr && err == nil {
+				t.Fatal("want error, got nil")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("want nil, got %v", err)
+			}
+		})
+	}
+}
