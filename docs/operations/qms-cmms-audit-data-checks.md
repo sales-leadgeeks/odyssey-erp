@@ -22,6 +22,11 @@ and applies nothing. Run the queries below, correct every row they return,
 then run the migration again. An empty result from all nine means the
 migration will apply.
 
+When the pre-check fails, golang-migrate marks version 138 dirty. The file
+runs as a single transaction, so the schema itself stays at 137. Run
+`migrate -path migrations -database "$PG_DSN" force 137` to clear the dirty
+flag, correct the rows, then run `migrate ... up` again.
+
 Work orders whose asset belongs to another company:
 
 ```sql

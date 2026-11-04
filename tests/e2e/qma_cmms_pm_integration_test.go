@@ -3,9 +3,12 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -73,4 +76,50 @@ func TestQMACMMSMeterPMGeneration(t *testing.T) {
 	h.requireFlash(runDue(), "success")
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM work_orders WHERE pm_schedule_id=$1`, schedID))
 	require.Equal(t, "200", h.str(`SELECT next_due_meter::text FROM pm_schedules WHERE id=$1`, schedID))
+}
+
+// TestQMACMMSMeterPMBackfill runs the 000139 backfill (read from the
+// migration file and executed directly; it is idempotent) over schedules
+// written the old way and checks which ones it seeds.
+func TestQMACMMSMeterPMBackfill(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newRC11CMMSHarness(t, p, f)
+	ctx := context.Background()
+	today := time.Now().UTC().Format("2006-01-02")
+
+	files, err := filepath.Glob("../../migrations/000139_*.up.sql")
+	require.NoError(t, err)
+	require.Len(t, files, 1, "000139 up migration")
+	backfill, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+
+	_, err = p.Exec(ctx, `INSERT INTO meter_readings(asset_id,reading_type,value,reading_date,entered_by)
+		VALUES($1,'HOURS',100,$2::date,$3)`, f.AssetID, today, f.AdminID)
+	require.NoError(t, err)
+	insert := func(name, meterType string, nextDueMeter any, active bool) int64 {
+		t.Helper()
+		var id int64
+		require.NoError(t, p.QueryRow(ctx, `INSERT INTO pm_schedules(company_id,asset_id,name,frequency_type,frequency_value,meter_reading_type,next_due_meter,active)
+			VALUES($1,$2,$3,'METER_BASED',50,NULLIF($4,''),$5,$6) RETURNING id`, f.CompanyID, f.AssetID, name, meterType, nextDueMeter, active).Scan(&id))
+		return id
+	}
+	seededID := insert("QMA backfill seeded", "HOURS", nil, true)
+	noReadingID := insert("QMA backfill no reading", "CYCLES", nil, true)
+	noTypeID := insert("QMA backfill no type", "", nil, true)
+	inactiveID := insert("QMA backfill inactive", "HOURS", nil, false)
+	presetID := insert("QMA backfill preset", "HOURS", 999.0, true)
+	meter := func(id int64) string {
+		t.Helper()
+		return h.str(`SELECT COALESCE(next_due_meter::text,'NULL') FROM pm_schedules WHERE id=$1`, id)
+	}
+
+	for run := 1; run <= 2; run++ {
+		_, err = p.Exec(ctx, string(backfill))
+		require.NoError(t, err, "backfill run %d", run)
+		require.Equal(t, "150", meter(seededID), "latest reading + frequency (run %d)", run)
+		require.Equal(t, "50", meter(noReadingID), "frequency alone without a reading (run %d)", run)
+		require.Equal(t, "NULL", meter(noTypeID), "no meter type: left for the finder query (run %d)", run)
+		require.Equal(t, "NULL", meter(inactiveID), "inactive schedules are not seeded (run %d)", run)
+		require.Equal(t, "999", meter(presetID), "an existing next_due_meter is kept (run %d)", run)
+	}
 }
