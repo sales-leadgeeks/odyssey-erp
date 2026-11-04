@@ -89,32 +89,32 @@ func (h *Handler) MountRoutes(r chi.Router) {
 
 	// Inspections
 	r.Route("/inspections", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("qms.inspection.view", shared.PermQMSAdmin))
+		r.Use(h.rbac.RequireAny(shared.PermQMSInspectionView, shared.PermQMSAdmin))
 		r.Get("/", h.listInspections)
 		r.Get("/new", h.newInspection)
-		r.With(h.rbac.RequireAny("qms.inspection.manage", shared.PermQMSAdmin)).Post("/", h.createInspection)
+		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/", h.createInspection)
 		r.Get("/{id}", h.getInspection)
 	})
 
 	// Complaints
 	r.Route("/complaints", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("qms.complaint.view", shared.PermQMSAdmin))
+		r.Use(h.rbac.RequireAny(shared.PermQMSComplaintView, shared.PermQMSAdmin))
 		r.Get("/", h.listComplaints)
 		r.Get("/{id}", h.getComplaint)
 	})
 
 	// Advanced QMS Features (SPC, ATE, LIMS)
 	r.Route("/spc", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("qms.inspection.view", shared.PermQMSAdmin))
-		r.Post("/charts", h.createSPCControlChart)
-		r.Post("/data", h.recordSPCDataPoint)
+		r.Use(h.rbac.RequireAny(shared.PermQMSInspectionView, shared.PermQMSAdmin))
+		r.With(h.rbac.RequireAny(shared.PermQMSSpecificationManage, shared.PermQMSAdmin)).Post("/charts", h.createSPCControlChart)
+		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/data", h.recordSPCDataPoint)
 	})
 	r.Route("/ate", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("qms.inspection.manage", shared.PermQMSAdmin))
+		r.Use(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin))
 		r.Post("/results", h.processATEResult)
 	})
 	r.Route("/lims", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("qms.inspection.manage", shared.PermQMSAdmin))
+		r.Use(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin))
 		r.Post("/samples", h.createLIMSSample)
 		r.Post("/results", h.recordLIMSResult)
 	})
