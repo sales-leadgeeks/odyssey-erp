@@ -26,6 +26,10 @@ const (
 	AuditEntityMeterReading       = "cmms_meter_reading"
 	AuditEntitySparePart          = "cmms_spare_part"
 	AuditEntityWorkOrderSparePart = "cmms_work_order_spare_part"
+	AuditEntityIoTSensor          = "cmms_iot_sensor"
+	AuditEntityIoTReading         = "cmms_iot_reading"
+	AuditEntityPredictiveModel    = "cmms_predictive_model"
+	AuditEntityPredictiveAlert    = "cmms_predictive_alert"
 )
 
 // ServiceRepository is the persistence contract used by the CMMS service.
@@ -926,6 +930,25 @@ func (r CreateSparePartRequest) Validate() error {
 	if strings.TrimSpace(r.Name) == "" {
 		return errors.New("cmms: name required")
 	}
+	for _, f := range []struct {
+		name  string
+		value float64
+	}{
+		{"unit cost", r.UnitCost},
+		{"minimum quantity", r.MinQuantity},
+		{"maximum quantity", r.MaxQuantity},
+		{"reorder point", r.ReorderPoint},
+	} {
+		if math.IsNaN(f.value) || math.IsInf(f.value, 0) || f.value < 0 {
+			return fmt.Errorf("cmms: %s must be a finite, non-negative number", f.name)
+		}
+	}
+	if r.MinQuantity > 0 && r.MaxQuantity > 0 && r.MaxQuantity < r.MinQuantity {
+		return errors.New("cmms: maximum quantity must not be below minimum quantity")
+	}
+	if r.LeadTimeDays < 0 {
+		return errors.New("cmms: lead time days must not be negative")
+	}
 	if r.ActorID <= 0 {
 		return errors.New("cmms: actor id required")
 	}
@@ -1005,10 +1028,18 @@ func validateWorkOrderStatusTransition(from, to Status) error {
 // Advanced CMMS Features (Predictive Maintenance, IoT)
 // =============================================================================
 
-// RegisterIoTSensor registers a new IoT sensor attached to an asset.
-func (s *Service) RegisterIoTSensor(ctx context.Context, sensor IoTSensor) (IoTSensor, error) {
+// errActorRequired is returned by the telemetry writes, which take the actor
+// as a parameter instead of a request field.
+var errActorRequired = errors.New("cmms: actor id required")
+
+// RegisterIoTSensor registers a new IoT sensor attached to an asset and
+// audits it as actorID.
+func (s *Service) RegisterIoTSensor(ctx context.Context, sensor IoTSensor, actorID int64) (IoTSensor, error) {
 	if sensor.CompanyID <= 0 || sensor.AssetID <= 0 || sensor.SensorCode == "" {
 		return IoTSensor{}, errors.New("cmms: invalid sensor data")
+	}
+	if actorID <= 0 {
+		return IoTSensor{}, errActorRequired
 	}
 	if _, err := s.repo.GetAsset(ctx, sensor.AssetID, sensor.CompanyID); err != nil {
 		if errors.Is(err, ErrAssetNotFound) {
@@ -1023,19 +1054,24 @@ func (s *Service) RegisterIoTSensor(ctx context.Context, sensor IoTSensor) (IoTS
 		return IoTSensor{}, fmt.Errorf("cmms: failed to register IoT sensor: %w", err)
 	}
 	sensor.ID = id
+	s.record(ctx, actorID, AuditEntityIoTSensor, "create", sensor.ID, map[string]any{"company_id": sensor.CompanyID, "asset_id": sensor.AssetID, "sensor_code": sensor.SensorCode})
 	return sensor, nil
 }
 
 // ProcessIoTReading ingests a time-series reading from an IoT sensor of the
-// company and updates its latest state.
-func (s *Service) ProcessIoTReading(ctx context.Context, companyID, sensorID int64, value float64) error {
-	_, err := s.RecordIoTReading(ctx, IoTReading{CompanyID: companyID, SensorID: sensorID, Value: value, Timestamp: s.now()})
+// company and updates its latest state, auditing it as actorID.
+func (s *Service) ProcessIoTReading(ctx context.Context, companyID, sensorID int64, value float64, actorID int64) error {
+	_, err := s.RecordIoTReading(ctx, IoTReading{CompanyID: companyID, SensorID: sensorID, Value: value, Timestamp: s.now()}, actorID)
 	return err
 }
 
 // EvaluatePredictiveAlerts runs a simplified heuristic model evaluation over incoming sensor data.
 // In a real system, this would call out to an external ML inference service or rule engine.
-func (s *Service) EvaluatePredictiveAlerts(ctx context.Context, companyID, assetID int64, modelID int64, sensorID int64, reading float64) error {
+// An alert it opens is audited as actorID.
+func (s *Service) EvaluatePredictiveAlerts(ctx context.Context, companyID, assetID int64, modelID int64, sensorID int64, reading float64, actorID int64) error {
+	if actorID <= 0 {
+		return errActorRequired
+	}
 	anomaly := PredictiveAnomaly{
 		CompanyID: companyID,
 		AssetID:   assetID,
@@ -1062,14 +1098,28 @@ func (s *Service) EvaluatePredictiveAlerts(ctx context.Context, companyID, asset
 		Severity:    "CRITICAL",
 		Description: fmt.Sprintf("Predictive Model detected anomaly in sensor reading: %f", reading),
 	}
-	if _, err := s.repo.CreatePredictiveAlert(ctx, alert); err != nil {
+	id, err := s.repo.CreatePredictiveAlert(ctx, alert)
+	if err != nil {
 		if errors.Is(err, ErrPredictiveAlertExists) {
 			// Already open for this sensor and model: nothing to do.
 			return nil
 		}
 		return fmt.Errorf("cmms: failed to generate predictive alert: %w", err)
 	}
+	alert.ID = id
+	s.recordPredictiveAlert(ctx, actorID, alert)
 	return nil
+}
+
+func (s *Service) recordPredictiveAlert(ctx context.Context, actorID int64, alert PredictiveAlert) {
+	meta := map[string]any{"company_id": alert.CompanyID, "asset_id": alert.AssetID, "severity": alert.Severity}
+	if alert.SensorID != nil {
+		meta["sensor_id"] = *alert.SensorID
+	}
+	if alert.ModelID != nil {
+		meta["model_id"] = *alert.ModelID
+	}
+	s.record(ctx, actorID, AuditEntityPredictiveAlert, "create", alert.ID, meta)
 }
 
 func (s *Service) predictiveThresholdFor(anomaly PredictiveAnomaly) (float64, error) {
@@ -1091,12 +1141,17 @@ func validatePredictiveFinite(name string, value float64) error {
 	return nil
 }
 
-func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading) (IoTReading, error) {
+// RecordIoTReading stores a reading for an active sensor of the company and
+// audits it as actorID.
+func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading, actorID int64) (IoTReading, error) {
 	if reading.SensorID <= 0 {
 		return IoTReading{}, errors.New("cmms: sensor id required")
 	}
 	if reading.CompanyID <= 0 {
 		return IoTReading{}, errors.New("cmms: company id required")
+	}
+	if actorID <= 0 {
+		return IoTReading{}, errActorRequired
 	}
 	if math.IsNaN(reading.Value) || math.IsInf(reading.Value, 0) {
 		return IoTReading{}, errors.New("cmms: IoT reading must be finite")
@@ -1119,12 +1174,17 @@ func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading) (IoT
 		return IoTReading{}, fmt.Errorf("cmms: update IoT sensor state: %w", err)
 	}
 	reading.CompanyID = sensor.CompanyID
+	s.record(ctx, actorID, AuditEntityIoTReading, "create", reading.ID, map[string]any{"company_id": reading.CompanyID, "sensor_id": reading.SensorID, "value": reading.Value})
 	return reading, nil
 }
 
-func (s *Service) CreatePredictiveModel(ctx context.Context, model PredictiveModel) (PredictiveModel, error) {
+// CreatePredictiveModel stores a predictive model and audits it as actorID.
+func (s *Service) CreatePredictiveModel(ctx context.Context, model PredictiveModel, actorID int64) (PredictiveModel, error) {
 	if model.CompanyID <= 0 || strings.TrimSpace(model.AssetType) == "" || strings.TrimSpace(model.ModelName) == "" || strings.TrimSpace(model.Version) == "" {
 		return PredictiveModel{}, errors.New("cmms: company, asset type, model name, and version are required")
+	}
+	if actorID <= 0 {
+		return PredictiveModel{}, errActorRequired
 	}
 	if model.Accuracy < 0 || model.Accuracy > 1 || math.IsNaN(model.Accuracy) || math.IsInf(model.Accuracy, 0) {
 		return PredictiveModel{}, errors.New("cmms: model accuracy must be between 0 and 1")
@@ -1140,12 +1200,18 @@ func (s *Service) CreatePredictiveModel(ctx context.Context, model PredictiveMod
 		return PredictiveModel{}, fmt.Errorf("cmms: create predictive model: %w", err)
 	}
 	model.ID = id
+	s.record(ctx, actorID, AuditEntityPredictiveModel, "create", model.ID, map[string]any{"company_id": model.CompanyID, "asset_type": model.AssetType, "model_name": model.ModelName, "version": model.Version})
 	return model, nil
 }
 
-func (s *Service) EvaluatePredictiveAlertsBatch(ctx context.Context, companyID int64) ([]PredictiveAlert, error) {
+// EvaluatePredictiveAlertsBatch opens an alert for every anomaly of the
+// company over its threshold and audits each new alert as actorID.
+func (s *Service) EvaluatePredictiveAlertsBatch(ctx context.Context, companyID, actorID int64) ([]PredictiveAlert, error) {
 	if companyID <= 0 {
 		return nil, errors.New("cmms: company id required")
+	}
+	if actorID <= 0 {
+		return nil, errActorRequired
 	}
 	anomalies, err := s.repo.ListPredictiveAnomalies(ctx, companyID)
 	if err != nil {
@@ -1184,6 +1250,7 @@ func (s *Service) EvaluatePredictiveAlertsBatch(ctx context.Context, companyID i
 		if alert.GeneratedAt.IsZero() {
 			alert.GeneratedAt = s.now()
 		}
+		s.recordPredictiveAlert(ctx, actorID, alert)
 		alerts = append(alerts, alert)
 	}
 	return alerts, nil

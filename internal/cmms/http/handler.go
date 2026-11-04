@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -163,6 +164,11 @@ func (h *Handler) createWorkOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	actorID := currentUser(r)
 	companyID := currentCompany(r)
+	estimatedHours, err := parseFloatField(r, "estimated_hours")
+	if err != nil {
+		h.redirectWithFlash(w, r, "/cmms/work-orders/new", "danger", "Estimated hours must be a finite number.")
+		return
+	}
 
 	req := cmms.CreateWorkOrderRequest{
 		CompanyID:      companyID,
@@ -171,7 +177,7 @@ func (h *Handler) createWorkOrder(w http.ResponseWriter, r *http.Request) {
 		Priority:       cmms.NormalisePriority(r.PostFormValue("priority")),
 		Category:       strings.ToUpper(strings.TrimSpace(r.PostFormValue("category"))),
 		RequesterID:    actorID,
-		EstimatedHours: parseFloat64(r.PostFormValue("estimated_hours")),
+		EstimatedHours: estimatedHours,
 		ActorID:        actorID,
 	}
 	if assetID := parseInt64(r.PostFormValue("asset_id")); assetID > 0 {
@@ -714,6 +720,15 @@ func (h *Handler) createSparePart(w http.ResponseWriter, r *http.Request) {
 	}
 	actorID := currentUser(r)
 	companyID := currentCompany(r)
+	var numbers [3]float64
+	for i, name := range []string{"unit_cost", "min_quantity", "reorder_point"} {
+		v, err := parseFloatField(r, name)
+		if err != nil {
+			h.redirectWithFlash(w, r, "/cmms/spare-parts/new", "danger", "Unit cost, minimum quantity and reorder point must be finite numbers.")
+			return
+		}
+		numbers[i] = v
+	}
 
 	req := cmms.CreateSparePartRequest{
 		CompanyID:     companyID,
@@ -722,9 +737,9 @@ func (h *Handler) createSparePart(w http.ResponseWriter, r *http.Request) {
 		Description:   strings.TrimSpace(r.PostFormValue("description")),
 		Category:      strings.TrimSpace(r.PostFormValue("category")),
 		UnitOfMeasure: strings.TrimSpace(r.PostFormValue("unit_of_measure")),
-		UnitCost:      parseFloat64(r.PostFormValue("unit_cost")),
-		MinQuantity:   parseFloat64(r.PostFormValue("min_quantity")),
-		ReorderPoint:  parseFloat64(r.PostFormValue("reorder_point")),
+		UnitCost:      numbers[0],
+		MinQuantity:   numbers[1],
+		ReorderPoint:  numbers[2],
 		CriticalSpare: r.PostFormValue("critical_spare") == "true",
 		ActorID:       actorID,
 	}
@@ -794,12 +809,21 @@ func parseInt64(value string) int64 {
 	return v
 }
 
-func parseFloat64(value string) float64 {
-	v, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-	if err != nil {
-		return 0
+// parseFloatField reads an optional numeric form field: empty means 0, while
+// unparsable or non-finite input (NaN, Inf) is an error rather than a silent 0.
+func parseFloatField(r *http.Request, name string) (float64, error) {
+	raw := strings.TrimSpace(r.PostFormValue(name))
+	if raw == "" {
+		return 0, nil
 	}
-	return v
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", name, err)
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("%s must be finite", name)
+	}
+	return v, nil
 }
 
 // ============================================================================
@@ -813,7 +837,7 @@ func (h *Handler) registerIoTSensor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.CompanyID = currentCompany(r)
-	created, err := h.service.RegisterIoTSensor(r.Context(), in)
+	created, err := h.service.RegisterIoTSensor(r.Context(), in, currentUser(r))
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return
@@ -828,7 +852,7 @@ func (h *Handler) recordIoTReading(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.CompanyID = currentCompany(r)
-	created, err := h.service.RecordIoTReading(r.Context(), in)
+	created, err := h.service.RecordIoTReading(r.Context(), in, currentUser(r))
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return
@@ -843,7 +867,7 @@ func (h *Handler) createPredictiveModel(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	in.CompanyID = currentCompany(r)
-	created, err := h.service.CreatePredictiveModel(r.Context(), in)
+	created, err := h.service.CreatePredictiveModel(r.Context(), in, currentUser(r))
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return
@@ -853,7 +877,7 @@ func (h *Handler) createPredictiveModel(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) evaluatePredictiveAlerts(w http.ResponseWriter, r *http.Request) {
 	companyID := currentCompany(r)
-	alerts, err := h.service.EvaluatePredictiveAlertsBatch(r.Context(), companyID)
+	alerts, err := h.service.EvaluatePredictiveAlertsBatch(r.Context(), companyID, currentUser(r))
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return

@@ -24,15 +24,15 @@ func TestQMACMMSAlertDedupeConcurrent(t *testing.T) {
 	assetType := h.str(`SELECT asset_type FROM assets WHERE id=$1 AND company_id=$2`, f.AssetID, f.CompanyID)
 	model, err := h.svc.CreatePredictiveModel(ctx, cmms.PredictiveModel{
 		CompanyID: f.CompanyID, AssetType: assetType, ModelName: "QMA dedupe " + f.Suffix, Version: "1", Accuracy: 0.9, IsActive: true,
-	})
+	}, f.AdminID)
 	require.NoError(t, err)
 	sensor, err := h.svc.RegisterIoTSensor(ctx, cmms.IoTSensor{
 		CompanyID: f.CompanyID, AssetID: f.AssetID, SensorCode: "QMA-DEDUPE-" + f.Suffix, SensorType: "TEMPERATURE",
-	})
+	}, f.AdminID)
 	require.NoError(t, err)
 	_, err = h.svc.RecordIoTReading(ctx, cmms.IoTReading{
 		CompanyID: f.CompanyID, SensorID: sensor.ID, Value: cmms.DefaultPredictiveThreshold + 1,
-	})
+	}, f.AdminID)
 	require.NoError(t, err)
 
 	const workers = 8
@@ -62,7 +62,7 @@ func TestQMACMMSAlertDedupeConcurrent(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			alerts, err := h.svc.EvaluatePredictiveAlertsBatch(ctx, f.CompanyID)
+			alerts, err := h.svc.EvaluatePredictiveAlertsBatch(ctx, f.CompanyID, f.AdminID)
 			errs[i] = err
 			for _, a := range alerts {
 				if a.SensorID != nil && *a.SensorID == sensor.ID {

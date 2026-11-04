@@ -73,11 +73,11 @@ func TestPredictiveThresholdUsesDefaultForDirectEvaluation(t *testing.T) {
 	ctx := context.Background()
 
 	for _, reading := range []float64{999, DefaultPredictiveThreshold} {
-		if err := svc.EvaluatePredictiveAlerts(ctx, 1, 2, 3, 4, reading); err != nil {
+		if err := svc.EvaluatePredictiveAlerts(ctx, 1, 2, 3, 4, reading, 1); err != nil {
 			t.Fatalf("reading %.1f: %v", reading, err)
 		}
 	}
-	if err := svc.EvaluatePredictiveAlerts(ctx, 1, 2, 3, 4, DefaultPredictiveThreshold+1); err != nil {
+	if err := svc.EvaluatePredictiveAlerts(ctx, 1, 2, 3, 4, DefaultPredictiveThreshold+1, 1); err != nil {
 		t.Fatalf("above-threshold reading: %v", err)
 	}
 	if len(repo.alerts) != 1 {
@@ -96,10 +96,10 @@ func TestPredictiveThresholdRuleVariesByAnomalyForDirectAndBatch(t *testing.T) {
 	directRepo := &predictiveFakeRepository{}
 	direct := NewServiceWithPredictiveThreshold(directRepo, rule)
 	ctx := context.Background()
-	if err := direct.EvaluatePredictiveAlerts(ctx, 1, 2, 3, 10, 11); err != nil {
+	if err := direct.EvaluatePredictiveAlerts(ctx, 1, 2, 3, 10, 11, 1); err != nil {
 		t.Fatalf("direct low-threshold evaluation: %v", err)
 	}
-	if err := direct.EvaluatePredictiveAlerts(ctx, 1, 2, 3, 11, 11); err != nil {
+	if err := direct.EvaluatePredictiveAlerts(ctx, 1, 2, 3, 11, 11, 1); err != nil {
 		t.Fatalf("direct high-threshold evaluation: %v", err)
 	}
 	if len(directRepo.alerts) != 1 || *directRepo.alerts[0].SensorID != 10 {
@@ -111,7 +111,7 @@ func TestPredictiveThresholdRuleVariesByAnomalyForDirectAndBatch(t *testing.T) {
 		{CompanyID: 1, AssetID: 2, SensorID: 11, ModelID: 3, Value: 11},
 	}}
 	batch := NewServiceWithPredictiveThreshold(batchRepo, rule)
-	alerts, err := batch.EvaluatePredictiveAlertsBatch(ctx, 1)
+	alerts, err := batch.EvaluatePredictiveAlertsBatch(ctx, 1, 1)
 	if err != nil {
 		t.Fatalf("batch evaluation: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestPredictiveThresholdRejectsNonFiniteReadingAndThreshold(t *testing.T) {
 	ctx := context.Background()
 	for _, reading := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		repo := &predictiveFakeRepository{}
-		err := NewService(repo).EvaluatePredictiveAlerts(ctx, 1, 2, 3, 4, reading)
+		err := NewService(repo).EvaluatePredictiveAlerts(ctx, 1, 2, 3, 4, reading, 1)
 		if err == nil || !strings.Contains(err.Error(), "reading must be finite") {
 			t.Errorf("reading %v error=%v, want finite-reading error", reading, err)
 		}
@@ -133,7 +133,7 @@ func TestPredictiveThresholdRejectsNonFiniteReadingAndThreshold(t *testing.T) {
 	for _, threshold := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		repo := &predictiveFakeRepository{}
 		rule := func(PredictiveAnomaly) float64 { return threshold }
-		err := NewServiceWithPredictiveThreshold(repo, rule).EvaluatePredictiveAlerts(ctx, 1, 2, 3, 4, 1001)
+		err := NewServiceWithPredictiveThreshold(repo, rule).EvaluatePredictiveAlerts(ctx, 1, 2, 3, 4, 1001, 1)
 		if err == nil || !strings.Contains(err.Error(), "threshold must be finite") {
 			t.Errorf("threshold %v error=%v, want finite-threshold error", threshold, err)
 		}
@@ -142,7 +142,7 @@ func TestPredictiveThresholdRejectsNonFiniteReadingAndThreshold(t *testing.T) {
 	repo := &predictiveFakeRepository{anomalies: []PredictiveAnomaly{{
 		CompanyID: 1, AssetID: 2, SensorID: 4, ModelID: 3, Value: math.NaN(),
 	}}}
-	_, err := NewService(repo).EvaluatePredictiveAlertsBatch(ctx, 1)
+	_, err := NewService(repo).EvaluatePredictiveAlertsBatch(ctx, 1, 1)
 	if err == nil || !strings.Contains(err.Error(), "anomaly value must be finite") {
 		t.Fatalf("batch non-finite value error=%v, want finite-value error", err)
 	}
@@ -156,11 +156,11 @@ func TestPredictiveBatchThresholdFiltersAndKeepsOpenAlertsIdempotent(t *testing.
 	svc := NewService(repo)
 	ctx := context.Background()
 
-	first, err := svc.EvaluatePredictiveAlertsBatch(ctx, 1)
+	first, err := svc.EvaluatePredictiveAlertsBatch(ctx, 1, 1)
 	if err != nil {
 		t.Fatalf("first batch evaluation: %v", err)
 	}
-	second, err := svc.EvaluatePredictiveAlertsBatch(ctx, 1)
+	second, err := svc.EvaluatePredictiveAlertsBatch(ctx, 1, 1)
 	if err != nil {
 		t.Fatalf("second batch evaluation: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestPredictiveAlertExistsIsSkippedWithoutError(t *testing.T) {
 	directRepo := &predictiveFakeRepository{}
 	direct := NewService(directRepo)
 	for i := 0; i < 2; i++ {
-		if err := direct.EvaluatePredictiveAlerts(ctx, 1, 2, 3, 4, DefaultPredictiveThreshold+1); err != nil {
+		if err := direct.EvaluatePredictiveAlerts(ctx, 1, 2, 3, 4, DefaultPredictiveThreshold+1, 1); err != nil {
 			t.Fatalf("direct evaluation %d: %v", i, err)
 		}
 	}
@@ -187,11 +187,11 @@ func TestPredictiveAlertExistsIsSkippedWithoutError(t *testing.T) {
 		{CompanyID: 1, AssetID: 2, SensorID: 4, ModelID: 3, Value: DefaultPredictiveThreshold + 1},
 	}}
 	batch := NewService(batchRepo)
-	first, err := batch.EvaluatePredictiveAlertsBatch(ctx, 1)
+	first, err := batch.EvaluatePredictiveAlertsBatch(ctx, 1, 1)
 	if err != nil {
 		t.Fatalf("first batch: %v", err)
 	}
-	second, err := batch.EvaluatePredictiveAlertsBatch(ctx, 1)
+	second, err := batch.EvaluatePredictiveAlertsBatch(ctx, 1, 1)
 	if err != nil {
 		t.Fatalf("second batch over a stale scan: %v", err)
 	}

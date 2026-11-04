@@ -116,16 +116,16 @@ func TestQMACMMSScopeByIdRoutes(t *testing.T) {
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM work_order_spare_parts WHERE id=$1 AND issued_at IS NULL`, foreignUsageID))
 
 	// IoT readings are stored only for a sensor of the reading's company.
-	sensor, err := h.svc.RegisterIoTSensor(ctx, cmms.IoTSensor{CompanyID: f.CompanyID, AssetID: f.AssetID, SensorCode: "QMA-S-" + f.Suffix, SensorType: "TEMP"})
+	sensor, err := h.svc.RegisterIoTSensor(ctx, cmms.IoTSensor{CompanyID: f.CompanyID, AssetID: f.AssetID, SensorCode: "QMA-S-" + f.Suffix, SensorType: "TEMP"}, f.AdminID)
 	require.NoError(t, err)
-	_, err = h.svc.RecordIoTReading(ctx, cmms.IoTReading{CompanyID: foreignCompanyID, SensorID: sensor.ID, Value: 5})
+	_, err = h.svc.RecordIoTReading(ctx, cmms.IoTReading{CompanyID: foreignCompanyID, SensorID: sensor.ID, Value: 5}, f.AdminID)
 	require.ErrorIs(t, err, cmms.ErrIoTSensorNotFound)
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM cmms_iot_readings WHERE sensor_id=$1`, sensor.ID))
-	_, err = h.svc.RecordIoTReading(ctx, cmms.IoTReading{CompanyID: f.CompanyID, SensorID: sensor.ID, Value: 5})
+	_, err = h.svc.RecordIoTReading(ctx, cmms.IoTReading{CompanyID: f.CompanyID, SensorID: sensor.ID, Value: 5}, f.AdminID)
 	require.NoError(t, err)
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM cmms_iot_readings WHERE sensor_id=$1`, sensor.ID))
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM cmms_iot_sensors WHERE id=$1 AND last_reading_value=5`, sensor.ID))
-	_, err = h.svc.RegisterIoTSensor(ctx, cmms.IoTSensor{CompanyID: f.CompanyID, AssetID: foreignAssetID, SensorCode: "QMA-S-O-" + f.Suffix})
+	_, err = h.svc.RegisterIoTSensor(ctx, cmms.IoTSensor{CompanyID: f.CompanyID, AssetID: foreignAssetID, SensorCode: "QMA-S-O-" + f.Suffix}, f.AdminID)
 	require.Error(t, err)
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM cmms_iot_sensors WHERE asset_id=$1`, foreignAssetID))
 }

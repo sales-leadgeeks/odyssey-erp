@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,4 +202,45 @@ func cmmsRequestWithSession(t *testing.T, method, path, userID, companyID string
 	session.SetUser(userID)
 	session.Set("company_id", companyID)
 	return req.WithContext(shared.ContextWithSession(req.Context(), session))
+}
+
+// Non-finite or unparsable numbers in the create forms redirect back with a
+// danger flash before reaching the service (the nil-repo service would panic).
+func TestCreateFormsRejectNonFiniteNumbers(t *testing.T) {
+	h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), cmms.NewService(nil), nil, nil, rbac.Middleware{}, nil)
+	tests := []struct {
+		name     string
+		path     string
+		form     url.Values
+		handler  http.HandlerFunc
+		location string
+	}{
+		{"work order NaN hours", "/cmms/work-orders/", url.Values{"title": {"Pump"}, "estimated_hours": {"NaN"}}, h.createWorkOrder, "/cmms/work-orders/new"},
+		{"work order Inf hours", "/cmms/work-orders/", url.Values{"title": {"Pump"}, "estimated_hours": {"+Inf"}}, h.createWorkOrder, "/cmms/work-orders/new"},
+		{"work order unparsable hours", "/cmms/work-orders/", url.Values{"title": {"Pump"}, "estimated_hours": {"two"}}, h.createWorkOrder, "/cmms/work-orders/new"},
+		{"spare part NaN unit cost", "/cmms/spare-parts/", url.Values{"code": {"P1"}, "name": {"Seal"}, "unit_cost": {"NaN"}}, h.createSparePart, "/cmms/spare-parts/new"},
+		{"spare part Inf min quantity", "/cmms/spare-parts/", url.Values{"code": {"P1"}, "name": {"Seal"}, "min_quantity": {"Inf"}}, h.createSparePart, "/cmms/spare-parts/new"},
+		{"spare part unparsable reorder point", "/cmms/spare-parts/", url.Values{"code": {"P1"}, "name": {"Seal"}, "reorder_point": {"x"}}, h.createSparePart, "/cmms/spare-parts/new"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := cmmsRequestWithSession(t, http.MethodPost, tt.path, "7", "3")
+			req.Body = io.NopCloser(strings.NewReader(tt.form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+
+			tt.handler(rec, req)
+
+			if rec.Code != http.StatusSeeOther {
+				t.Fatalf("status=%d want %d", rec.Code, http.StatusSeeOther)
+			}
+			if got := rec.Header().Get("Location"); got != tt.location {
+				t.Fatalf("redirect=%q want %q", got, tt.location)
+			}
+			flash := shared.SessionFromContext(req.Context()).PopFlash()
+			if flash == nil || flash.Kind != "danger" {
+				t.Fatalf("flash=%+v want danger", flash)
+			}
+		})
+	}
 }
