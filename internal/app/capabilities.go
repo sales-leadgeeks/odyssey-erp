@@ -93,7 +93,6 @@ var coreRoutePrefixes = []string{
 	"/crm",
 	"/pos",
 	"/mrp",
-	"/qms",
 	"/wms",
 	"/projects",
 	"/tax",
