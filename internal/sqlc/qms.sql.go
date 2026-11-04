@@ -262,11 +262,16 @@ func (q *Queries) CreateSPCSample(ctx context.Context, arg CreateSPCSampleParams
 }
 
 const getATEIntegration = `-- name: GetATEIntegration :one
-SELECT id, company_id, equipment_name, ip_address, protocol, status, last_ping_at, created_at FROM qms_ate_integrations WHERE id = $1
+SELECT id, company_id, equipment_name, ip_address, protocol, status, last_ping_at, created_at FROM qms_ate_integrations WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetATEIntegration(ctx context.Context, id int64) (QmsAteIntegration, error) {
-	row := q.db.QueryRow(ctx, getATEIntegration, id)
+type GetATEIntegrationParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetATEIntegration(ctx context.Context, arg GetATEIntegrationParams) (QmsAteIntegration, error) {
+	row := q.db.QueryRow(ctx, getATEIntegration, arg.ID, arg.CompanyID)
 	var i QmsAteIntegration
 	err := row.Scan(
 		&i.ID,
@@ -287,11 +292,16 @@ SELECT id, company_id, number, title, description, audit_type, status, standard,
        planned_start, planned_end, actual_start, actual_end,
        report_number, report_date, created_by, created_at, updated_at
 FROM audits
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetAudit(ctx context.Context, id int64) (Audit, error) {
-	row := q.db.QueryRow(ctx, getAudit, id)
+type GetAuditParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetAudit(ctx context.Context, arg GetAuditParams) (Audit, error) {
+	row := q.db.QueryRow(ctx, getAudit, arg.ID, arg.CompanyID)
 	var i Audit
 	err := row.Scan(
 		&i.ID,
@@ -320,15 +330,21 @@ func (q *Queries) GetAudit(ctx context.Context, id int64) (Audit, error) {
 }
 
 const getAuditFinding = `-- name: GetAuditFinding :one
-SELECT id, audit_id, finding_number, category, clause, description, evidence,
-       requirement, risk_level, status, response, response_due_date, response_date,
-       assigned_to, verified_by, verified_at, created_at, updated_at
-FROM audit_findings
-WHERE id = $1
+SELECT f.id, f.audit_id, f.finding_number, f.category, f.clause, f.description, f.evidence,
+       f.requirement, f.risk_level, f.status, f.response, f.response_due_date, f.response_date,
+       f.assigned_to, f.verified_by, f.verified_at, f.created_at, f.updated_at
+FROM audit_findings f
+JOIN audits a ON a.id = f.audit_id
+WHERE f.id = $1 AND a.company_id = $2
 `
 
-func (q *Queries) GetAuditFinding(ctx context.Context, id int64) (AuditFinding, error) {
-	row := q.db.QueryRow(ctx, getAuditFinding, id)
+type GetAuditFindingParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetAuditFinding(ctx context.Context, arg GetAuditFindingParams) (AuditFinding, error) {
+	row := q.db.QueryRow(ctx, getAuditFinding, arg.ID, arg.CompanyID)
 	var i AuditFinding
 	err := row.Scan(
 		&i.ID,
@@ -360,11 +376,16 @@ SELECT id, company_id, number, title, description, source_type, source_id, sourc
        effectiveness_check, target_date, completion_date, effectiveness_date,
        created_by, created_at, updated_at
 FROM capas
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetCAPA(ctx context.Context, id int64) (Capa, error) {
-	row := q.db.QueryRow(ctx, getCAPA, id)
+type GetCAPAParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetCAPA(ctx context.Context, arg GetCAPAParams) (Capa, error) {
+	row := q.db.QueryRow(ctx, getCAPA, arg.ID, arg.CompanyID)
 	var i Capa
 	err := row.Scan(
 		&i.ID,
@@ -401,8 +422,13 @@ SELECT id, company_id, complaint_number, customer_id, title, description,
        status, severity, assigned_to, response_evidence, received_at, closed_at,
        created_by, created_at, updated_at
 FROM customer_complaints
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
+
+type GetCustomerComplaintParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetCustomerComplaintRow struct {
 	ID               int64              `json:"id"`
@@ -422,8 +448,8 @@ type GetCustomerComplaintRow struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) GetCustomerComplaint(ctx context.Context, id int64) (GetCustomerComplaintRow, error) {
-	row := q.db.QueryRow(ctx, getCustomerComplaint, id)
+func (q *Queries) GetCustomerComplaint(ctx context.Context, arg GetCustomerComplaintParams) (GetCustomerComplaintRow, error) {
+	row := q.db.QueryRow(ctx, getCustomerComplaint, arg.ID, arg.CompanyID)
 	var i GetCustomerComplaintRow
 	err := row.Scan(
 		&i.ID,
@@ -446,11 +472,16 @@ func (q *Queries) GetCustomerComplaint(ctx context.Context, id int64) (GetCustom
 }
 
 const getLabSample = `-- name: GetLabSample :one
-SELECT id, company_id, sample_number, source_type, source_id, status, priority, assigned_lab, collected_by, collected_at, completed_at, created_at FROM qms_lab_samples WHERE id = $1
+SELECT id, company_id, sample_number, source_type, source_id, status, priority, assigned_lab, collected_by, collected_at, completed_at, created_at FROM qms_lab_samples WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetLabSample(ctx context.Context, id int64) (QmsLabSample, error) {
-	row := q.db.QueryRow(ctx, getLabSample, id)
+type GetLabSampleParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetLabSample(ctx context.Context, arg GetLabSampleParams) (QmsLabSample, error) {
+	row := q.db.QueryRow(ctx, getLabSample, arg.ID, arg.CompanyID)
 	var i QmsLabSample
 	err := row.Scan(
 		&i.ID,
@@ -475,11 +506,16 @@ SELECT id, company_id, number, title, description, source_type, source_id, sourc
        responsible_party_id, assigned_to, target_closure_date, actual_closure_date,
        root_cause, containment_action, created_by, created_at, updated_at
 FROM ncrs
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetNCR(ctx context.Context, id int64) (Ncr, error) {
-	row := q.db.QueryRow(ctx, getNCR, id)
+type GetNCRParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetNCR(ctx context.Context, arg GetNCRParams) (Ncr, error) {
+	row := q.db.QueryRow(ctx, getNCR, arg.ID, arg.CompanyID)
 	var i Ncr
 	err := row.Scan(
 		&i.ID,
@@ -510,15 +546,21 @@ func (q *Queries) GetNCR(ctx context.Context, id int64) (Ncr, error) {
 }
 
 const getNCRDisposition = `-- name: GetNCRDisposition :one
-SELECT id, ncr_id, disposition_type, description, approved_by, approved_at, created_at
-FROM ncr_dispositions
-WHERE ncr_id = $1
-ORDER BY created_at DESC
+SELECT d.id, d.ncr_id, d.disposition_type, d.description, d.approved_by, d.approved_at, d.created_at
+FROM ncr_dispositions d
+JOIN ncrs n ON n.id = d.ncr_id
+WHERE d.ncr_id = $1 AND n.company_id = $2
+ORDER BY d.created_at DESC, d.id DESC
 LIMIT 1
 `
 
-func (q *Queries) GetNCRDisposition(ctx context.Context, ncrID int64) (NcrDisposition, error) {
-	row := q.db.QueryRow(ctx, getNCRDisposition, ncrID)
+type GetNCRDispositionParams struct {
+	NcrID     int64 `json:"ncr_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetNCRDisposition(ctx context.Context, arg GetNCRDispositionParams) (NcrDisposition, error) {
+	row := q.db.QueryRow(ctx, getNCRDisposition, arg.NcrID, arg.CompanyID)
 	var i NcrDisposition
 	err := row.Scan(
 		&i.ID,
@@ -537,8 +579,13 @@ SELECT id, company_id, name, description, reference_module, reference_id,
        status, inspector_id, scheduled_at, started_at, completed_at,
        created_by, created_at, updated_at
 FROM qms_inspections
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
+
+type GetQMSInspectionParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetQMSInspectionRow struct {
 	ID              int64              `json:"id"`
@@ -557,8 +604,8 @@ type GetQMSInspectionRow struct {
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) GetQMSInspection(ctx context.Context, id int64) (GetQMSInspectionRow, error) {
-	row := q.db.QueryRow(ctx, getQMSInspection, id)
+func (q *Queries) GetQMSInspection(ctx context.Context, arg GetQMSInspectionParams) (GetQMSInspectionRow, error) {
+	row := q.db.QueryRow(ctx, getQMSInspection, arg.ID, arg.CompanyID)
 	var i GetQMSInspectionRow
 	err := row.Scan(
 		&i.ID,
@@ -582,11 +629,16 @@ func (q *Queries) GetQMSInspection(ctx context.Context, id int64) (GetQMSInspect
 const getQMSInspectionPlan = `-- name: GetQMSInspectionPlan :one
 SELECT id, company_id, name, description, reference_module, reference_id, is_active, created_at, updated_at, created_by
 FROM qms_inspection_plans
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetQMSInspectionPlan(ctx context.Context, id int64) (QmsInspectionPlan, error) {
-	row := q.db.QueryRow(ctx, getQMSInspectionPlan, id)
+type GetQMSInspectionPlanParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetQMSInspectionPlan(ctx context.Context, arg GetQMSInspectionPlanParams) (QmsInspectionPlan, error) {
+	row := q.db.QueryRow(ctx, getQMSInspectionPlan, arg.ID, arg.CompanyID)
 	var i QmsInspectionPlan
 	err := row.Scan(
 		&i.ID,
@@ -607,11 +659,16 @@ const getQualityObjective = `-- name: GetQualityObjective :one
 SELECT id, company_id, name, description, metric_type, target_value, current_value,
        unit, frequency, owner_id, status, start_date, end_date, created_at, updated_at
 FROM quality_objectives
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetQualityObjective(ctx context.Context, id int64) (QualityObjective, error) {
-	row := q.db.QueryRow(ctx, getQualityObjective, id)
+type GetQualityObjectiveParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetQualityObjective(ctx context.Context, arg GetQualityObjectiveParams) (QualityObjective, error) {
+	row := q.db.QueryRow(ctx, getQualityObjective, arg.ID, arg.CompanyID)
 	var i QualityObjective
 	err := row.Scan(
 		&i.ID,
@@ -634,13 +691,19 @@ func (q *Queries) GetQualityObjective(ctx context.Context, id int64) (QualityObj
 }
 
 const getQualityObjectiveMeasurement = `-- name: GetQualityObjectiveMeasurement :one
-SELECT id, objective_id, value, measurement_date, notes, recorded_by, created_at
-FROM quality_objective_measurements
-WHERE id = $1
+SELECT m.id, m.objective_id, m.value, m.measurement_date, m.notes, m.recorded_by, m.created_at
+FROM quality_objective_measurements m
+JOIN quality_objectives o ON o.id = m.objective_id
+WHERE m.id = $1 AND o.company_id = $2
 `
 
-func (q *Queries) GetQualityObjectiveMeasurement(ctx context.Context, id int64) (QualityObjectiveMeasurement, error) {
-	row := q.db.QueryRow(ctx, getQualityObjectiveMeasurement, id)
+type GetQualityObjectiveMeasurementParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetQualityObjectiveMeasurement(ctx context.Context, arg GetQualityObjectiveMeasurementParams) (QualityObjectiveMeasurement, error) {
+	row := q.db.QueryRow(ctx, getQualityObjectiveMeasurement, arg.ID, arg.CompanyID)
 	var i QualityObjectiveMeasurement
 	err := row.Scan(
 		&i.ID,
@@ -655,11 +718,16 @@ func (q *Queries) GetQualityObjectiveMeasurement(ctx context.Context, id int64) 
 }
 
 const getSPCChart = `-- name: GetSPCChart :one
-SELECT id, company_id, name, characteristic, ucl, lcl, uwl, lwl, target_value, sample_interval_min, is_active, created_at FROM qms_spc_charts WHERE id = $1
+SELECT id, company_id, name, characteristic, ucl, lcl, uwl, lwl, target_value, sample_interval_min, is_active, created_at FROM qms_spc_charts WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetSPCChart(ctx context.Context, id int64) (QmsSpcChart, error) {
-	row := q.db.QueryRow(ctx, getSPCChart, id)
+type GetSPCChartParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetSPCChart(ctx context.Context, arg GetSPCChartParams) (QmsSpcChart, error) {
+	row := q.db.QueryRow(ctx, getSPCChart, arg.ID, arg.CompanyID)
 	var i QmsSpcChart
 	err := row.Scan(
 		&i.ID,
@@ -679,16 +747,22 @@ func (q *Queries) GetSPCChart(ctx context.Context, id int64) (QmsSpcChart, error
 }
 
 const getSPCSamples = `-- name: GetSPCSamples :many
-SELECT id, chart_id, value, sampled_at, operator_id, is_outlier, notes FROM qms_spc_samples WHERE chart_id = $1 ORDER BY sampled_at DESC LIMIT $2
+SELECT s.id, s.chart_id, s.value, s.sampled_at, s.operator_id, s.is_outlier, s.notes
+FROM qms_spc_samples s
+JOIN qms_spc_charts c ON c.id = s.chart_id
+WHERE s.chart_id = $1 AND c.company_id = $3
+ORDER BY s.sampled_at DESC
+LIMIT $2
 `
 
 type GetSPCSamplesParams struct {
-	ChartID int64 `json:"chart_id"`
-	Limit   int32 `json:"limit"`
+	ChartID   int64 `json:"chart_id"`
+	Limit     int32 `json:"limit"`
+	CompanyID int64 `json:"company_id"`
 }
 
 func (q *Queries) GetSPCSamples(ctx context.Context, arg GetSPCSamplesParams) ([]QmsSpcSample, error) {
-	rows, err := q.db.Query(ctx, getSPCSamples, arg.ChartID, arg.Limit)
+	rows, err := q.db.Query(ctx, getSPCSamples, arg.ChartID, arg.Limit, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -719,11 +793,16 @@ const getSupplierAudit = `-- name: GetSupplierAudit :one
 SELECT id, company_id, supplier_id, audit_number, audit_type, status, standard,
        planned_date, actual_date, score, lead_auditor_id, report_number, created_by, created_at, updated_at
 FROM supplier_audits
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetSupplierAudit(ctx context.Context, id int64) (SupplierAudit, error) {
-	row := q.db.QueryRow(ctx, getSupplierAudit, id)
+type GetSupplierAuditParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetSupplierAudit(ctx context.Context, arg GetSupplierAuditParams) (SupplierAudit, error) {
+	row := q.db.QueryRow(ctx, getSupplierAudit, arg.ID, arg.CompanyID)
 	var i SupplierAudit
 	err := row.Scan(
 		&i.ID,
@@ -749,11 +828,16 @@ const getSupplierQuality = `-- name: GetSupplierQuality :one
 SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
        approved_date, expiry_date, last_audit_date, next_audit_date, notes, created_by, created_at, updated_at
 FROM supplier_quality
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetSupplierQuality(ctx context.Context, id int64) (SupplierQuality, error) {
-	row := q.db.QueryRow(ctx, getSupplierQuality, id)
+type GetSupplierQualityParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetSupplierQuality(ctx context.Context, arg GetSupplierQualityParams) (SupplierQuality, error) {
+	row := q.db.QueryRow(ctx, getSupplierQuality, arg.ID, arg.CompanyID)
 	var i SupplierQuality
 	err := row.Scan(
 		&i.ID,
@@ -958,8 +1042,8 @@ func (q *Queries) InsertCAPA(ctx context.Context, arg InsertCAPAParams) (int64, 
 const insertCustomerComplaint = `-- name: InsertCustomerComplaint :one
 
 INSERT INTO customer_complaints (company_id, complaint_number, customer_id, title, description,
-                                 status, severity, assigned_to, received_at, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                                 status, severity, assigned_to, received_at, created_by, updated_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
 RETURNING id
 `
 
@@ -1119,8 +1203,8 @@ func (q *Queries) InsertQMSHold(ctx context.Context, arg InsertQMSHoldParams) (i
 const insertQMSInspection = `-- name: InsertQMSInspection :one
 
 INSERT INTO qms_inspections (company_id, name, description, reference_module, reference_id,
-                             status, inspector_id, scheduled_at, started_at, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                             status, inspector_id, scheduled_at, started_at, created_by, updated_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
 RETURNING id
 `
 
@@ -1394,16 +1478,22 @@ func (q *Queries) InsertSupplierQuality(ctx context.Context, arg InsertSupplierQ
 }
 
 const listAuditFindings = `-- name: ListAuditFindings :many
-SELECT id, audit_id, finding_number, category, clause, description, evidence,
-       requirement, risk_level, status, response, response_due_date, response_date,
-       assigned_to, verified_by, verified_at, created_at, updated_at
-FROM audit_findings
-WHERE audit_id = $1
-ORDER BY created_at
+SELECT f.id, f.audit_id, f.finding_number, f.category, f.clause, f.description, f.evidence,
+       f.requirement, f.risk_level, f.status, f.response, f.response_due_date, f.response_date,
+       f.assigned_to, f.verified_by, f.verified_at, f.created_at, f.updated_at
+FROM audit_findings f
+JOIN audits a ON a.id = f.audit_id
+WHERE f.audit_id = $1 AND a.company_id = $2
+ORDER BY f.created_at, f.id
 `
 
-func (q *Queries) ListAuditFindings(ctx context.Context, auditID int64) ([]AuditFinding, error) {
-	rows, err := q.db.Query(ctx, listAuditFindings, auditID)
+type ListAuditFindingsParams struct {
+	AuditID   int64 `json:"audit_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ListAuditFindings(ctx context.Context, arg ListAuditFindingsParams) ([]AuditFinding, error) {
+	rows, err := q.db.Query(ctx, listAuditFindings, arg.AuditID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1814,9 +1904,14 @@ func (q *Queries) ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]Q
 const listQMSInspectionResults = `-- name: ListQMSInspectionResults :many
 SELECT id, company_id, inspection_id, characteristic_name, expected_value, actual_value, is_conforming, notes, created_by, created_at
 FROM qms_inspection_results
-WHERE inspection_id = $1
-ORDER BY created_at ASC
+WHERE inspection_id = $1 AND company_id = $2
+ORDER BY created_at ASC, id ASC
 `
+
+type ListQMSInspectionResultsParams struct {
+	InspectionID int64 `json:"inspection_id"`
+	CompanyID    int64 `json:"company_id"`
+}
 
 type ListQMSInspectionResultsRow struct {
 	ID                 int64              `json:"id"`
@@ -1831,8 +1926,8 @@ type ListQMSInspectionResultsRow struct {
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 }
 
-func (q *Queries) ListQMSInspectionResults(ctx context.Context, inspectionID int64) ([]ListQMSInspectionResultsRow, error) {
-	rows, err := q.db.Query(ctx, listQMSInspectionResults, inspectionID)
+func (q *Queries) ListQMSInspectionResults(ctx context.Context, arg ListQMSInspectionResultsParams) ([]ListQMSInspectionResultsRow, error) {
+	rows, err := q.db.Query(ctx, listQMSInspectionResults, arg.InspectionID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1941,20 +2036,22 @@ func (q *Queries) ListQMSInspections(ctx context.Context, arg ListQMSInspections
 }
 
 const listQualityObjectiveMeasurements = `-- name: ListQualityObjectiveMeasurements :many
-SELECT id, objective_id, value, measurement_date, notes, recorded_by, created_at
-FROM quality_objective_measurements
-WHERE objective_id = $1
-ORDER BY measurement_date DESC
+SELECT m.id, m.objective_id, m.value, m.measurement_date, m.notes, m.recorded_by, m.created_at
+FROM quality_objective_measurements m
+JOIN quality_objectives o ON o.id = m.objective_id
+WHERE m.objective_id = $1 AND o.company_id = $3
+ORDER BY m.measurement_date DESC
 LIMIT $2
 `
 
 type ListQualityObjectiveMeasurementsParams struct {
 	ObjectiveID int64 `json:"objective_id"`
 	Limit       int32 `json:"limit"`
+	CompanyID   int64 `json:"company_id"`
 }
 
 func (q *Queries) ListQualityObjectiveMeasurements(ctx context.Context, arg ListQualityObjectiveMeasurementsParams) ([]QualityObjectiveMeasurement, error) {
-	rows, err := q.db.Query(ctx, listQualityObjectiveMeasurements, arg.ObjectiveID, arg.Limit)
+	rows, err := q.db.Query(ctx, listQualityObjectiveMeasurements, arg.ObjectiveID, arg.Limit, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -2146,36 +2243,44 @@ func (q *Queries) ListSupplierQuality(ctx context.Context, arg ListSupplierQuali
 	return items, nil
 }
 
-const qMSUpdateCAPAStatus = `-- name: QMSUpdateCAPAStatus :exec
+const qMSUpdateCAPAStatus = `-- name: QMSUpdateCAPAStatus :execrows
 UPDATE capas
 SET status = $2, updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $3
 `
 
 type QMSUpdateCAPAStatusParams struct {
-	ID     int64  `json:"id"`
-	Status string `json:"status"`
+	ID        int64  `json:"id"`
+	Status    string `json:"status"`
+	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) QMSUpdateCAPAStatus(ctx context.Context, arg QMSUpdateCAPAStatusParams) error {
-	_, err := q.db.Exec(ctx, qMSUpdateCAPAStatus, arg.ID, arg.Status)
-	return err
+func (q *Queries) QMSUpdateCAPAStatus(ctx context.Context, arg QMSUpdateCAPAStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, qMSUpdateCAPAStatus, arg.ID, arg.Status, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const qMSUpdateNCRStatus = `-- name: QMSUpdateNCRStatus :exec
+const qMSUpdateNCRStatus = `-- name: QMSUpdateNCRStatus :execrows
 UPDATE ncrs
 SET status = $2, updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $3
 `
 
 type QMSUpdateNCRStatusParams struct {
-	ID     int64  `json:"id"`
-	Status string `json:"status"`
+	ID        int64  `json:"id"`
+	Status    string `json:"status"`
+	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) QMSUpdateNCRStatus(ctx context.Context, arg QMSUpdateNCRStatusParams) error {
-	_, err := q.db.Exec(ctx, qMSUpdateNCRStatus, arg.ID, arg.Status)
-	return err
+func (q *Queries) QMSUpdateNCRStatus(ctx context.Context, arg QMSUpdateNCRStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, qMSUpdateNCRStatus, arg.ID, arg.Status, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const releaseQMSHold = `-- name: ReleaseQMSHold :exec
@@ -2195,11 +2300,34 @@ func (q *Queries) ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) 
 	return err
 }
 
-const updateAudit = `-- name: UpdateAudit :exec
+const supplierVisibleToCompany = `-- name: SupplierVisibleToCompany :one
+
+SELECT EXISTS (
+    SELECT 1 FROM suppliers WHERE id = $1 AND (company_id IS NULL OR company_id = $2)
+) AS visible
+`
+
+type SupplierVisibleToCompanyParams struct {
+	ID        int64       `json:"id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+}
+
+// =============================================================================
+// SUPPLIER VISIBILITY
+// =============================================================================
+// A supplier with no company is shared by every company.
+func (q *Queries) SupplierVisibleToCompany(ctx context.Context, arg SupplierVisibleToCompanyParams) (bool, error) {
+	row := q.db.QueryRow(ctx, supplierVisibleToCompany, arg.ID, arg.CompanyID)
+	var visible bool
+	err := row.Scan(&visible)
+	return visible, err
+}
+
+const updateAudit = `-- name: UpdateAudit :execrows
 UPDATE audits
 SET title = $2, description = $3, scope = $4, lead_auditor_id = $5,
     audit_team_ids = $6, auditee_id = $7, planned_start = $8, planned_end = $9, updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $10
 `
 
 type UpdateAuditParams struct {
@@ -2212,10 +2340,11 @@ type UpdateAuditParams struct {
 	AuditeeID     pgtype.Int8 `json:"auditee_id"`
 	PlannedStart  pgtype.Date `json:"planned_start"`
 	PlannedEnd    pgtype.Date `json:"planned_end"`
+	CompanyID     int64       `json:"company_id"`
 }
 
-func (q *Queries) UpdateAudit(ctx context.Context, arg UpdateAuditParams) error {
-	_, err := q.db.Exec(ctx, updateAudit,
+func (q *Queries) UpdateAudit(ctx context.Context, arg UpdateAuditParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateAudit,
 		arg.ID,
 		arg.Title,
 		arg.Description,
@@ -2225,16 +2354,21 @@ func (q *Queries) UpdateAudit(ctx context.Context, arg UpdateAuditParams) error 
 		arg.AuditeeID,
 		arg.PlannedStart,
 		arg.PlannedEnd,
+		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateAuditFinding = `-- name: UpdateAuditFinding :exec
-UPDATE audit_findings
+const updateAuditFinding = `-- name: UpdateAuditFinding :execrows
+UPDATE audit_findings f
 SET category = $2, description = $3, evidence = $4, requirement = $5, risk_level = $6,
     status = $7, response = $8, response_due_date = $9, assigned_to = $10,
     verified_by = $11, verified_at = $12, updated_at = NOW()
-WHERE id = $1
+FROM audits a
+WHERE f.id = $1 AND a.id = f.audit_id AND a.company_id = $13
 `
 
 type UpdateAuditFindingParams struct {
@@ -2250,10 +2384,11 @@ type UpdateAuditFindingParams struct {
 	AssignedTo      pgtype.Int8        `json:"assigned_to"`
 	VerifiedBy      pgtype.Int8        `json:"verified_by"`
 	VerifiedAt      pgtype.Timestamptz `json:"verified_at"`
+	CompanyID       int64              `json:"company_id"`
 }
 
-func (q *Queries) UpdateAuditFinding(ctx context.Context, arg UpdateAuditFindingParams) error {
-	_, err := q.db.Exec(ctx, updateAuditFinding,
+func (q *Queries) UpdateAuditFinding(ctx context.Context, arg UpdateAuditFindingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateAuditFinding,
 		arg.ID,
 		arg.Category,
 		arg.Description,
@@ -2266,17 +2401,21 @@ func (q *Queries) UpdateAuditFinding(ctx context.Context, arg UpdateAuditFinding
 		arg.AssignedTo,
 		arg.VerifiedBy,
 		arg.VerifiedAt,
+		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateCAPA = `-- name: UpdateCAPA :exec
+const updateCAPA = `-- name: UpdateCAPA :execrows
 UPDATE capas
 SET title = $2, description = $3, priority = $4, owner_id = $5, team_members = $6,
     root_cause = $7, root_cause_method = $8, corrective_action = $9, preventive_action = $10,
     verification_method = $11, verification_result = $12, effectiveness_check = $13,
     target_date = $14, updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $15
 `
 
 type UpdateCAPAParams struct {
@@ -2294,10 +2433,11 @@ type UpdateCAPAParams struct {
 	VerificationResult pgtype.Text `json:"verification_result"`
 	EffectivenessCheck pgtype.Text `json:"effectiveness_check"`
 	TargetDate         pgtype.Date `json:"target_date"`
+	CompanyID          int64       `json:"company_id"`
 }
 
-func (q *Queries) UpdateCAPA(ctx context.Context, arg UpdateCAPAParams) error {
-	_, err := q.db.Exec(ctx, updateCAPA,
+func (q *Queries) UpdateCAPA(ctx context.Context, arg UpdateCAPAParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateCAPA,
 		arg.ID,
 		arg.Title,
 		arg.Description,
@@ -2312,15 +2452,19 @@ func (q *Queries) UpdateCAPA(ctx context.Context, arg UpdateCAPAParams) error {
 		arg.VerificationResult,
 		arg.EffectivenessCheck,
 		arg.TargetDate,
+		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateCustomerComplaint = `-- name: UpdateCustomerComplaint :exec
+const updateCustomerComplaint = `-- name: UpdateCustomerComplaint :execrows
 UPDATE customer_complaints
 SET title = $2, description = $3, severity = $4, assigned_to = $5,
     response_evidence = $6, updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $7
 `
 
 type UpdateCustomerComplaintParams struct {
@@ -2330,58 +2474,81 @@ type UpdateCustomerComplaintParams struct {
 	Severity         string      `json:"severity"`
 	AssignedTo       pgtype.Int8 `json:"assigned_to"`
 	ResponseEvidence pgtype.Text `json:"response_evidence"`
+	CompanyID        int64       `json:"company_id"`
 }
 
-func (q *Queries) UpdateCustomerComplaint(ctx context.Context, arg UpdateCustomerComplaintParams) error {
-	_, err := q.db.Exec(ctx, updateCustomerComplaint,
+func (q *Queries) UpdateCustomerComplaint(ctx context.Context, arg UpdateCustomerComplaintParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateCustomerComplaint,
 		arg.ID,
 		arg.Title,
 		arg.Description,
 		arg.Severity,
 		arg.AssignedTo,
 		arg.ResponseEvidence,
+		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateCustomerComplaintStatus = `-- name: UpdateCustomerComplaintStatus :exec
+const updateCustomerComplaintStatus = `-- name: UpdateCustomerComplaintStatus :execrows
 UPDATE customer_complaints
 SET status = $2, closed_at = $3, updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $4
 `
 
 type UpdateCustomerComplaintStatusParams struct {
-	ID       int64              `json:"id"`
-	Status   string             `json:"status"`
-	ClosedAt pgtype.Timestamptz `json:"closed_at"`
+	ID        int64              `json:"id"`
+	Status    string             `json:"status"`
+	ClosedAt  pgtype.Timestamptz `json:"closed_at"`
+	CompanyID int64              `json:"company_id"`
 }
 
-func (q *Queries) UpdateCustomerComplaintStatus(ctx context.Context, arg UpdateCustomerComplaintStatusParams) error {
-	_, err := q.db.Exec(ctx, updateCustomerComplaintStatus, arg.ID, arg.Status, arg.ClosedAt)
-	return err
+func (q *Queries) UpdateCustomerComplaintStatus(ctx context.Context, arg UpdateCustomerComplaintStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateCustomerComplaintStatus,
+		arg.ID,
+		arg.Status,
+		arg.ClosedAt,
+		arg.CompanyID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateLabSampleStatus = `-- name: UpdateLabSampleStatus :exec
-UPDATE qms_lab_samples SET status = $2, completed_at = $3 WHERE id = $1
+const updateLabSampleStatus = `-- name: UpdateLabSampleStatus :execrows
+UPDATE qms_lab_samples SET status = $2, completed_at = $3 WHERE id = $1 AND company_id = $4
 `
 
 type UpdateLabSampleStatusParams struct {
 	ID          int64              `json:"id"`
 	Status      string             `json:"status"`
 	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	CompanyID   int64              `json:"company_id"`
 }
 
-func (q *Queries) UpdateLabSampleStatus(ctx context.Context, arg UpdateLabSampleStatusParams) error {
-	_, err := q.db.Exec(ctx, updateLabSampleStatus, arg.ID, arg.Status, arg.CompletedAt)
-	return err
+func (q *Queries) UpdateLabSampleStatus(ctx context.Context, arg UpdateLabSampleStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateLabSampleStatus,
+		arg.ID,
+		arg.Status,
+		arg.CompletedAt,
+		arg.CompanyID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateNCR = `-- name: UpdateNCR :exec
+const updateNCR = `-- name: UpdateNCR :execrows
 UPDATE ncrs
 SET title = $2, description = $3, category = $4, severity = $5,
     responsible_party_id = $6, assigned_to = $7, target_closure_date = $8,
     root_cause = $9, containment_action = $10, updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $11
 `
 
 type UpdateNCRParams struct {
@@ -2395,10 +2562,11 @@ type UpdateNCRParams struct {
 	TargetClosureDate  pgtype.Date `json:"target_closure_date"`
 	RootCause          pgtype.Text `json:"root_cause"`
 	ContainmentAction  pgtype.Text `json:"containment_action"`
+	CompanyID          int64       `json:"company_id"`
 }
 
-func (q *Queries) UpdateNCR(ctx context.Context, arg UpdateNCRParams) error {
-	_, err := q.db.Exec(ctx, updateNCR,
+func (q *Queries) UpdateNCR(ctx context.Context, arg UpdateNCRParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateNCR,
 		arg.ID,
 		arg.Title,
 		arg.Description,
@@ -2409,14 +2577,18 @@ func (q *Queries) UpdateNCR(ctx context.Context, arg UpdateNCRParams) error {
 		arg.TargetClosureDate,
 		arg.RootCause,
 		arg.ContainmentAction,
+		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateQMSInspectionStatus = `-- name: UpdateQMSInspectionStatus :exec
+const updateQMSInspectionStatus = `-- name: UpdateQMSInspectionStatus :execrows
 UPDATE qms_inspections
 SET status = $2, started_at = COALESCE(started_at, $3), completed_at = $4, updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $5
 `
 
 type UpdateQMSInspectionStatusParams struct {
@@ -2424,23 +2596,28 @@ type UpdateQMSInspectionStatusParams struct {
 	Status      string             `json:"status"`
 	StartedAt   pgtype.Timestamptz `json:"started_at"`
 	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	CompanyID   int64              `json:"company_id"`
 }
 
-func (q *Queries) UpdateQMSInspectionStatus(ctx context.Context, arg UpdateQMSInspectionStatusParams) error {
-	_, err := q.db.Exec(ctx, updateQMSInspectionStatus,
+func (q *Queries) UpdateQMSInspectionStatus(ctx context.Context, arg UpdateQMSInspectionStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateQMSInspectionStatus,
 		arg.ID,
 		arg.Status,
 		arg.StartedAt,
 		arg.CompletedAt,
+		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateQualityObjective = `-- name: UpdateQualityObjective :exec
+const updateQualityObjective = `-- name: UpdateQualityObjective :execrows
 UPDATE quality_objectives
 SET name = $2, description = $3, target_value = $4, current_value = $5, owner_id = $6,
     status = $7, end_date = $8, updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $9
 `
 
 type UpdateQualityObjectiveParams struct {
@@ -2452,10 +2629,11 @@ type UpdateQualityObjectiveParams struct {
 	OwnerID      int64       `json:"owner_id"`
 	Status       string      `json:"status"`
 	EndDate      pgtype.Date `json:"end_date"`
+	CompanyID    int64       `json:"company_id"`
 }
 
-func (q *Queries) UpdateQualityObjective(ctx context.Context, arg UpdateQualityObjectiveParams) error {
-	_, err := q.db.Exec(ctx, updateQualityObjective,
+func (q *Queries) UpdateQualityObjective(ctx context.Context, arg UpdateQualityObjectiveParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateQualityObjective,
 		arg.ID,
 		arg.Name,
 		arg.Description,
@@ -2464,15 +2642,19 @@ func (q *Queries) UpdateQualityObjective(ctx context.Context, arg UpdateQualityO
 		arg.OwnerID,
 		arg.Status,
 		arg.EndDate,
+		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateSupplierQuality = `-- name: UpdateSupplierQuality :exec
+const updateSupplierQuality = `-- name: UpdateSupplierQuality :execrows
 UPDATE supplier_quality
 SET status = $2, quality_rating = $3, risk_level = $4, approved_date = $5,
     expiry_date = $6, last_audit_date = $7, next_audit_date = $8, notes = $9, updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $10
 `
 
 type UpdateSupplierQualityParams struct {
@@ -2485,10 +2667,11 @@ type UpdateSupplierQualityParams struct {
 	LastAuditDate pgtype.Date `json:"last_audit_date"`
 	NextAuditDate pgtype.Date `json:"next_audit_date"`
 	Notes         pgtype.Text `json:"notes"`
+	CompanyID     int64       `json:"company_id"`
 }
 
-func (q *Queries) UpdateSupplierQuality(ctx context.Context, arg UpdateSupplierQualityParams) error {
-	_, err := q.db.Exec(ctx, updateSupplierQuality,
+func (q *Queries) UpdateSupplierQuality(ctx context.Context, arg UpdateSupplierQualityParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateSupplierQuality,
 		arg.ID,
 		arg.Status,
 		arg.QualityRating,
@@ -2498,6 +2681,10 @@ func (q *Queries) UpdateSupplierQuality(ctx context.Context, arg UpdateSupplierQ
 		arg.LastAuditDate,
 		arg.NextAuditDate,
 		arg.Notes,
+		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

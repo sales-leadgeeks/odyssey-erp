@@ -102,19 +102,5 @@ sql/queries/procurement_contracts.sql:UpdateScorecardScores # pre-existing (audi
 sql/queries/procurement_contracts.sql:PublishSupplierScorecard # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/procurement_contracts.sql:ApprovePOVariance # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/procurement_contracts.sql:RejectPOVariance # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
-sql/queries/qms.sql:UpdateNCR # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:QMSUpdateNCRStatus # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:UpdateCAPA # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:QMSUpdateCAPAStatus # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:UpdateAudit # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:UpdateSupplierQuality # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:UpdateQualityObjective # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:UpdateQMSInspectionStatus # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:UpdateCustomerComplaint # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:UpdateCustomerComplaintStatus # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:GetSPCChart # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:GetATEIntegration # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:GetLabSample # pre-existing (audit 2026-11-04), removed by S11|S12
-sql/queries/qms.sql:UpdateLabSampleStatus # pre-existing (audit 2026-11-04), removed by S11|S12
 sql/queries/reporting.sql:UpdateReportRunStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/variance.sql:VarLoadAccountingPeriod # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)

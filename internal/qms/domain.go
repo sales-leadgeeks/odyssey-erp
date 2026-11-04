@@ -11,25 +11,25 @@ type Status string
 
 const (
 	// NCR Statuses
-	NCRStatusOpen           Status = "OPEN"
-	NCRStatusUnderReview    Status = "UNDER_REVIEW"
-	NCRStatusDispositioned  Status = "DISPOSITIONED"
-	NCRStatusClosed         Status = "CLOSED"
-	NCRStatusCancelled      Status = "CANCELLED"
+	NCRStatusOpen          Status = "OPEN"
+	NCRStatusUnderReview   Status = "UNDER_REVIEW"
+	NCRStatusDispositioned Status = "DISPOSITIONED"
+	NCRStatusClosed        Status = "CLOSED"
+	NCRStatusCancelled     Status = "CANCELLED"
 
 	// CAPA Statuses (reuses OPEN, CLOSED from NCR — same string values are intentional)
-	CAPAStatusOpen      = NCRStatusOpen
+	CAPAStatusOpen              = NCRStatusOpen
 	CAPAStatusInProgress Status = "IN_PROGRESS"
 	CAPAStatusVerifying  Status = "VERIFYING"
 	CAPAStatusEffective  Status = "EFFECTIVE"
-	CAPAStatusClosed     = NCRStatusClosed
+	CAPAStatusClosed            = NCRStatusClosed
 
 	// Audit Statuses
 	AuditStatusPlanned    Status = "PLANNED"
-	AuditStatusInProgress = CAPAStatusInProgress
+	AuditStatusInProgress        = CAPAStatusInProgress
 	AuditStatusCompleted  Status = "COMPLETED"
 	AuditStatusReported   Status = "REPORTED"
-	AuditStatusClosed     = NCRStatusClosed
+	AuditStatusClosed            = NCRStatusClosed
 
 	// Supplier Quality Statuses
 	SupplierStatusApproved    Status = "APPROVED"
@@ -40,29 +40,29 @@ const (
 
 // NonConformanceReport represents a non-conformance record.
 type NonConformanceReport struct {
-	ID                  int64
-	CompanyID           int64
-	Number              string
-	Title               string
-	Description         string
-	SourceType          string // INTERNAL, SUPPLIER, CUSTOMER, AUDIT, PRODUCTION
-	SourceID            *int64
-	SourceReference     string
-	Category            string // MATERIAL, PROCESS, PRODUCT, DOCUMENTATION, SERVICE
-	Severity            string // MINOR, MAJOR, CRITICAL
-	Status              Status
-	DetectedBy          int64
-	DetectedAt          time.Time
-	DetectedLocation    string
-	ResponsiblePartyID  *int64
-	AssignedTo          *int64
-	TargetClosureDate   *time.Time
-	ActualClosureDate   *time.Time
-	RootCause           string
-	ContainmentAction   string
-	CreatedBy           int64
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	ID                 int64
+	CompanyID          int64
+	Number             string
+	Title              string
+	Description        string
+	SourceType         string // INTERNAL, SUPPLIER, CUSTOMER, AUDIT, PRODUCTION
+	SourceID           *int64
+	SourceReference    string
+	Category           string // MATERIAL, PROCESS, PRODUCT, DOCUMENTATION, SERVICE
+	Severity           string // MINOR, MAJOR, CRITICAL
+	Status             Status
+	DetectedBy         int64
+	DetectedAt         time.Time
+	DetectedLocation   string
+	ResponsiblePartyID *int64
+	AssignedTo         *int64
+	TargetClosureDate  *time.Time
+	ActualClosureDate  *time.Time
+	RootCause          string
+	ContainmentAction  string
+	CreatedBy          int64
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 // NCRDisposition represents the disposition decision for an NCR.
@@ -78,56 +78,56 @@ type NCRDisposition struct {
 
 // CorrectiveAction represents a CAPA record.
 type CorrectiveAction struct {
-	ID                  int64
-	CompanyID           int64
-	Number              string
-	Title               string
-	Description         string
-	SourceType          string // NCR, AUDIT, CUSTOMER_COMPLAINT, REGULATORY, INTERNAL
-	SourceID            *int64
-	SourceReference     string
-	Status              Status
-	Priority            string // LOW, MEDIUM, HIGH, CRITICAL
-	OwnerID             int64
-	TeamMembers         []int64
-	RootCause           string
-	RootCauseMethod     string // FIVE_WHYS, FISHBONE, FAULT_TREE, PARETO
-	CorrectiveAction    string
-	PreventiveAction    string
-	VerificationMethod  string
-	VerificationResult  string
-	EffectivenessCheck  string
-	TargetDate          *time.Time
-	CompletionDate      *time.Time
-	EffectivenessDate   *time.Time
-	CreatedBy           int64
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	ID                 int64
+	CompanyID          int64
+	Number             string
+	Title              string
+	Description        string
+	SourceType         string // NCR, AUDIT, CUSTOMER_COMPLAINT, REGULATORY, INTERNAL
+	SourceID           *int64
+	SourceReference    string
+	Status             Status
+	Priority           string // LOW, MEDIUM, HIGH, CRITICAL
+	OwnerID            int64
+	TeamMembers        []int64
+	RootCause          string
+	RootCauseMethod    string // FIVE_WHYS, FISHBONE, FAULT_TREE, PARETO
+	CorrectiveAction   string
+	PreventiveAction   string
+	VerificationMethod string
+	VerificationResult string
+	EffectivenessCheck string
+	TargetDate         *time.Time
+	CompletionDate     *time.Time
+	EffectivenessDate  *time.Time
+	CreatedBy          int64
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 // Audit represents a quality audit.
 type Audit struct {
-	ID              int64
-	CompanyID       int64
-	Number          string
-	Title           string
-	Description     string
-	AuditType       string // INTERNAL, SUPPLIER, REGULATORY, CERTIFICATION, PROCESS, PRODUCT
-	Status          Status
-	Standard        string // ISO9001, ISO13485, IATF16949, AS9100, CUSTOM
-	Scope           string
-	LeadAuditorID   int64
-	AuditTeamIDs    []int64
-	AuditeeID       *int64
-	PlannedStart    *time.Time
-	PlannedEnd      *time.Time
-	ActualStart     *time.Time
-	ActualEnd       *time.Time
-	ReportNumber    string
-	ReportDate      *time.Time
-	CreatedBy       int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID            int64
+	CompanyID     int64
+	Number        string
+	Title         string
+	Description   string
+	AuditType     string // INTERNAL, SUPPLIER, REGULATORY, CERTIFICATION, PROCESS, PRODUCT
+	Status        Status
+	Standard      string // ISO9001, ISO13485, IATF16949, AS9100, CUSTOM
+	Scope         string
+	LeadAuditorID int64
+	AuditTeamIDs  []int64
+	AuditeeID     *int64
+	PlannedStart  *time.Time
+	PlannedEnd    *time.Time
+	ActualStart   *time.Time
+	ActualEnd     *time.Time
+	ReportNumber  string
+	ReportDate    *time.Time
+	CreatedBy     int64
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // AuditFinding represents a finding from an audit.
@@ -154,59 +154,59 @@ type AuditFinding struct {
 
 // SupplierQuality represents a supplier quality record.
 type SupplierQuality struct {
-	ID              int64
-	CompanyID       int64
-	SupplierID      int64
-	SupplierName    string
-	Status          Status
-	QualityRating   float64 // 0-100
-	RiskLevel       string // LOW, MEDIUM, HIGH, CRITICAL
-	ApprovedDate    *time.Time
-	ExpiryDate      *time.Time
-	LastAuditDate   *time.Time
-	NextAuditDate   *time.Time
-	Notes           string
-	CreatedBy       int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID            int64
+	CompanyID     int64
+	SupplierID    int64
+	SupplierName  string
+	Status        Status
+	QualityRating float64 // 0-100
+	RiskLevel     string  // LOW, MEDIUM, HIGH, CRITICAL
+	ApprovedDate  *time.Time
+	ExpiryDate    *time.Time
+	LastAuditDate *time.Time
+	NextAuditDate *time.Time
+	Notes         string
+	CreatedBy     int64
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // SupplierAudit represents a supplier audit.
 type SupplierAudit struct {
-	ID              int64
-	CompanyID       int64
-	SupplierID      int64
-	AuditNumber     string
-	AuditType       string // INITIAL, SURVEILLANCE, REQUALIFICATION, FOR_CAUSE
-	Status          Status
-	Standard        string
-	PlannedDate     *time.Time
-	ActualDate      *time.Time
-	Score           float64
-	LeadAuditorID   int64
-	ReportNumber    string
-	CreatedBy       int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID            int64
+	CompanyID     int64
+	SupplierID    int64
+	AuditNumber   string
+	AuditType     string // INITIAL, SURVEILLANCE, REQUALIFICATION, FOR_CAUSE
+	Status        Status
+	Standard      string
+	PlannedDate   *time.Time
+	ActualDate    *time.Time
+	Score         float64
+	LeadAuditorID int64
+	ReportNumber  string
+	CreatedBy     int64
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // QualityObjective represents a quality objective/KPI.
 type QualityObjective struct {
-	ID              int64
-	CompanyID       int64
-	Name            string
-	Description     string
-	MetricType      string // DPPM, FPY, COQ, OTD, CUSTOMER_COMPLAINTS
-	TargetValue     float64
-	CurrentValue    float64
-	Unit            string
-	Frequency       string // DAILY, WEEKLY, MONTHLY, QUARTERLY, ANNUAL
-	OwnerID         int64
-	Status          string // ACTIVE, INACTIVE, ACHIEVED
-	StartDate       time.Time
-	EndDate         *time.Time
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID           int64
+	CompanyID    int64
+	Name         string
+	Description  string
+	MetricType   string // DPPM, FPY, COQ, OTD, CUSTOMER_COMPLAINTS
+	TargetValue  float64
+	CurrentValue float64
+	Unit         string
+	Frequency    string // DAILY, WEEKLY, MONTHLY, QUARTERLY, ANNUAL
+	OwnerID      int64
+	Status       string // ACTIVE, INACTIVE, ACHIEVED
+	StartDate    time.Time
+	EndDate      *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // QualityObjectiveMeasurement represents a measurement for a quality objective.
@@ -257,18 +257,18 @@ func (r CreateNCRRequest) Validate() error {
 
 // CreateCAPARequest defines the payload for creating a CAPA.
 type CreateCAPARequest struct {
-	CompanyID        int64
-	Title            string
-	Description      string
-	SourceType       string
-	SourceID         *int64
-	SourceReference  string
-	Priority         string
-	OwnerID          int64
-	TeamMembers      []int64
-	RootCauseMethod  string
-	TargetDate       *time.Time
-	ActorID          int64
+	CompanyID       int64
+	Title           string
+	Description     string
+	SourceType      string
+	SourceID        *int64
+	SourceReference string
+	Priority        string
+	OwnerID         int64
+	TeamMembers     []int64
+	RootCauseMethod string
+	TargetDate      *time.Time
+	ActorID         int64
 }
 
 // Validate ensures the creation request can be processed.
@@ -323,38 +323,49 @@ func (r CreateAuditRequest) Validate() error {
 
 // ListNCRsFilter configures ListNCRs queries.
 type ListNCRsFilter struct {
-	CompanyID         int64
-	SourceType        string
-	Category          string
-	Severity          string
-	Status            *Status
-	AssignedTo        *int64
-	DateFrom          *time.Time
-	DateTo            *time.Time
-	Limit             int
-	Offset            int
+	CompanyID  int64
+	SourceType string
+	Category   string
+	Severity   string
+	Status     *Status
+	AssignedTo *int64
+	DateFrom   *time.Time
+	DateTo     *time.Time
+	Limit      int
+	Offset     int
 }
 
 // ListCAPAsFilter configures ListCAPAs queries.
 type ListCAPAsFilter struct {
-	CompanyID   int64
-	SourceType  string
-	Status      *Status
-	Priority    string
-	OwnerID     *int64
-	DateFrom    *time.Time
-	DateTo      *time.Time
-	Limit       int
-	Offset      int
+	CompanyID  int64
+	SourceType string
+	Status     *Status
+	Priority   string
+	OwnerID    *int64
+	DateFrom   *time.Time
+	DateTo     *time.Time
+	Limit      int
+	Offset     int
 }
 
 var (
-	ErrNCRNotFound    = errors.New("qms: non-conformance report not found")
-	ErrCAPANotFound   = errors.New("qms: corrective action not found")
-	ErrAuditNotFound  = errors.New("qms: audit not found")
-	ErrInvalidStatus  = errors.New("qms: invalid status transition")
+	ErrNCRNotFound        = errors.New("qms: non-conformance report not found")
+	ErrCAPANotFound       = errors.New("qms: corrective action not found")
+	ErrAuditNotFound      = errors.New("qms: audit not found")
+	ErrInvalidStatus      = errors.New("qms: invalid status transition")
 	ErrInspectionNotFound = errors.New("qms: inspection not found")
 	ErrComplaintNotFound  = errors.New("qms: customer complaint not found")
+
+	ErrFindingNotFound          = errors.New("qms: audit finding not found")
+	ErrSupplierQualityNotFound  = errors.New("qms: supplier quality record not found")
+	ErrSupplierAuditNotFound    = errors.New("qms: supplier audit not found")
+	ErrSupplierNotFound         = errors.New("qms: supplier not found")
+	ErrQualityObjectiveNotFound = errors.New("qms: quality objective not found")
+	ErrMeasurementNotFound      = errors.New("qms: quality objective measurement not found")
+	ErrInspectionPlanNotFound   = errors.New("qms: inspection plan not found")
+	ErrSPCChartNotFound         = errors.New("qms: SPC chart not found")
+	ErrATENotFound              = errors.New("qms: ATE integration not found")
+	ErrLabSampleNotFound        = errors.New("qms: lab sample not found")
 )
 
 // Inspection represents a QMS Inspection.
@@ -435,13 +446,13 @@ func (r CreateInspectionRequest) Validate() error {
 
 // CreateComplaintRequest defines the payload for creating a Customer Complaint.
 type CreateComplaintRequest struct {
-	CompanyID       int64
-	CustomerID      int64
-	Title           string
-	Description     string
-	Severity        string
-	AssignedTo      *int64
-	ActorID         int64
+	CompanyID   int64
+	CustomerID  int64
+	Title       string
+	Description string
+	Severity    string
+	AssignedTo  *int64
+	ActorID     int64
 }
 
 func (r CreateComplaintRequest) Validate() error {
@@ -462,15 +473,15 @@ func (r CreateComplaintRequest) Validate() error {
 
 // QualityHold represents a blocking hold on an entity in QMS.
 type QualityHold struct {
-	ID              int64     `json:"id"`
-	CompanyID       int64     `json:"company_id"`
-	ReferenceModule string    `json:"reference_module"`
-	ReferenceID     int64     `json:"reference_id"`
-	Reason          string    `json:"reason"`
-	Status          string    `json:"status"` // ACTIVE, RELEASED
-	CreatedBy       int64     `json:"created_by"`
-	CreatedAt       time.Time `json:"created_at"`
-	ReleasedBy      *int64    `json:"released_by"`
+	ID              int64      `json:"id"`
+	CompanyID       int64      `json:"company_id"`
+	ReferenceModule string     `json:"reference_module"`
+	ReferenceID     int64      `json:"reference_id"`
+	Reason          string     `json:"reason"`
+	Status          string     `json:"status"` // ACTIVE, RELEASED
+	CreatedBy       int64      `json:"created_by"`
+	CreatedAt       time.Time  `json:"created_at"`
+	ReleasedBy      *int64     `json:"released_by"`
 	ReleasedAt      *time.Time `json:"released_at"`
 }
 
@@ -557,13 +568,13 @@ type SPCChart struct {
 
 // SPCSample represents a data point on an SPC chart
 type SPCSample struct {
-	ID            int64
-	ChartID       int64
-	Value         float64
-	SampledAt     time.Time
-	OperatorID    int64
-	IsOutlier     bool
-	Notes         string
+	ID         int64
+	ChartID    int64
+	Value      float64
+	SampledAt  time.Time
+	OperatorID int64
+	IsOutlier  bool
+	Notes      string
 }
 
 // ATEIntegration represents a configuration for Automated Test Equipment (ATE)
@@ -591,28 +602,28 @@ type ATETestResult struct {
 
 // LabSample represents a sample sent to the laboratory for testing (LIMS)
 type LabSample struct {
-	ID               int64
-	CompanyID        int64
-	SampleNumber     string
-	SourceType       string // INCOMING_MATERIAL, WIP, FINISHED_GOODS
-	SourceID         int64
-	Status           string // LOGGED, IN_TESTING, COMPLETED, DISCARDED
-	Priority         string // ROUTINE, URGENT
-	AssignedLab      string
-	CollectedBy      int64
-	CollectedAt      time.Time
-	CompletedAt      *time.Time
-	CreatedAt        time.Time
+	ID           int64
+	CompanyID    int64
+	SampleNumber string
+	SourceType   string // INCOMING_MATERIAL, WIP, FINISHED_GOODS
+	SourceID     int64
+	Status       string // LOGGED, IN_TESTING, COMPLETED, DISCARDED
+	Priority     string // ROUTINE, URGENT
+	AssignedLab  string
+	CollectedBy  int64
+	CollectedAt  time.Time
+	CompletedAt  *time.Time
+	CreatedAt    time.Time
 }
 
 // LabTest represents a specific test run on a LabSample (LIMS)
 type LabTest struct {
-	ID             int64
-	SampleID       int64
-	TestName       string
-	Method         string
-	ResultValue    string
-	IsPass         bool
-	TestedBy       int64
-	TestedAt       time.Time
+	ID          int64
+	SampleID    int64
+	TestName    string
+	Method      string
+	ResultValue string
+	IsPass      bool
+	TestedBy    int64
+	TestedAt    time.Time
 }

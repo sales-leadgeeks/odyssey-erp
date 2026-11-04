@@ -6,7 +6,13 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrSupplierNotFound, "Supplier not found.")
+}
 
 // Service orchestrates QMS operations.
 type Service struct {
@@ -54,9 +60,10 @@ func (s *Service) generateNCRNumber(ctx context.Context, companyID int64) (strin
 	return fmt.Sprintf("%s%05d", prefix, count+1), nil
 }
 
-// GetNCR loads a single NCR.
-func (s *Service) GetNCR(ctx context.Context, id int64) (NonConformanceReport, error) {
-	return s.repo.GetNCR(ctx, id)
+// GetNCR loads an NCR of companyID; ErrNCRNotFound for a missing id or an
+// NCR of another company.
+func (s *Service) GetNCR(ctx context.Context, id, companyID int64) (NonConformanceReport, error) {
+	return s.repo.GetNCR(ctx, id, companyID)
 }
 
 // ListNCRs returns NCRs filtered by criteria.
@@ -64,25 +71,28 @@ func (s *Service) ListNCRs(ctx context.Context, filter ListNCRsFilter) ([]NonCon
 	return s.repo.ListNCRs(ctx, filter)
 }
 
-// UpdateNCR updates an NCR.
-func (s *Service) UpdateNCR(ctx context.Context, id int64, req UpdateNCRRequest) (NonConformanceReport, error) {
+// UpdateNCR updates an NCR of companyID.
+func (s *Service) UpdateNCR(ctx context.Context, id, companyID int64, req UpdateNCRRequest) (NonConformanceReport, error) {
 	if err := req.Validate(); err != nil {
 		return NonConformanceReport{}, err
 	}
-	return s.repo.UpdateNCR(ctx, id, req)
+	return s.repo.UpdateNCR(ctx, id, companyID, req)
 }
 
-// UpdateNCRStatus transitions an NCR's status.
-func (s *Service) UpdateNCRStatus(ctx context.Context, id int64, status Status, actorID int64) (NonConformanceReport, error) {
+// UpdateNCRStatus transitions the status of an NCR of companyID.
+func (s *Service) UpdateNCRStatus(ctx context.Context, id, companyID int64, status Status, actorID int64) (NonConformanceReport, error) {
 	if err := validateNCRStatusTransition(status); err != nil {
 		return NonConformanceReport{}, err
 	}
-	return s.repo.UpdateNCRStatus(ctx, id, status, actorID)
+	return s.repo.UpdateNCRStatus(ctx, id, companyID, status, actorID)
 }
 
-// RecordDisposition records the disposition for an NCR.
+// RecordDisposition records the disposition for an NCR of req.CompanyID.
 func (s *Service) RecordDisposition(ctx context.Context, req RecordDispositionRequest) (NCRDisposition, error) {
 	if err := req.Validate(); err != nil {
+		return NCRDisposition{}, err
+	}
+	if _, err := s.repo.GetNCR(ctx, req.NCRID, req.CompanyID); err != nil {
 		return NCRDisposition{}, err
 	}
 	return s.repo.InsertDisposition(ctx, req)
@@ -116,9 +126,9 @@ func (s *Service) generateCAPANumber(ctx context.Context, companyID int64) (stri
 	return fmt.Sprintf("%s%05d", prefix, count+1), nil
 }
 
-// GetCAPA loads a single CAPA.
-func (s *Service) GetCAPA(ctx context.Context, id int64) (CorrectiveAction, error) {
-	return s.repo.GetCAPA(ctx, id)
+// GetCAPA loads a CAPA of companyID; ErrCAPANotFound otherwise.
+func (s *Service) GetCAPA(ctx context.Context, id, companyID int64) (CorrectiveAction, error) {
+	return s.repo.GetCAPA(ctx, id, companyID)
 }
 
 // ListCAPAs returns CAPAs filtered by criteria.
@@ -126,20 +136,20 @@ func (s *Service) ListCAPAs(ctx context.Context, filter ListCAPAsFilter) ([]Corr
 	return s.repo.ListCAPAs(ctx, filter)
 }
 
-// UpdateCAPA updates a CAPA.
-func (s *Service) UpdateCAPA(ctx context.Context, id int64, req UpdateCAPARequest) (CorrectiveAction, error) {
+// UpdateCAPA updates a CAPA of companyID.
+func (s *Service) UpdateCAPA(ctx context.Context, id, companyID int64, req UpdateCAPARequest) (CorrectiveAction, error) {
 	if err := req.Validate(); err != nil {
 		return CorrectiveAction{}, err
 	}
-	return s.repo.UpdateCAPA(ctx, id, req)
+	return s.repo.UpdateCAPA(ctx, id, companyID, req)
 }
 
-// UpdateCAPAStatus transitions a CAPA's status.
-func (s *Service) UpdateCAPAStatus(ctx context.Context, id int64, status Status, actorID int64) (CorrectiveAction, error) {
+// UpdateCAPAStatus transitions the status of a CAPA of companyID.
+func (s *Service) UpdateCAPAStatus(ctx context.Context, id, companyID int64, status Status, actorID int64) (CorrectiveAction, error) {
 	if err := validateCAPAStatusTransition(status); err != nil {
 		return CorrectiveAction{}, err
 	}
-	return s.repo.UpdateCAPAStatus(ctx, id, status, actorID)
+	return s.repo.UpdateCAPAStatus(ctx, id, companyID, status, actorID)
 }
 
 // CreateAudit creates a new audit.
@@ -170,9 +180,9 @@ func (s *Service) generateAuditNumber(ctx context.Context, companyID int64) (str
 	return fmt.Sprintf("%s%05d", prefix, count+1), nil
 }
 
-// GetAudit loads a single audit.
-func (s *Service) GetAudit(ctx context.Context, id int64) (Audit, error) {
-	return s.repo.GetAudit(ctx, id)
+// GetAudit loads an audit of companyID; ErrAuditNotFound otherwise.
+func (s *Service) GetAudit(ctx context.Context, id, companyID int64) (Audit, error) {
+	return s.repo.GetAudit(ctx, id, companyID)
 }
 
 // ListAudits returns audits filtered by criteria.
@@ -182,40 +192,67 @@ func (s *Service) ListAudits(ctx context.Context, companyID int64, status *Statu
 
 // ============================================================================
 
-// UpdateAudit updates an audit.
-func (s *Service) UpdateAudit(ctx context.Context, id int64, req UpdateAuditRequest) (Audit, error) {
-	return s.repo.UpdateAudit(ctx, id, req)
+// UpdateAudit updates an audit of companyID.
+func (s *Service) UpdateAudit(ctx context.Context, id, companyID int64, req UpdateAuditRequest) (Audit, error) {
+	return s.repo.UpdateAudit(ctx, id, companyID, req)
 }
 
-// AddFinding adds a finding to an audit.
+// AddFinding adds a finding to an audit of req.CompanyID.
 func (s *Service) AddFinding(ctx context.Context, req CreateFindingRequest) (AuditFinding, error) {
 	if err := req.Validate(); err != nil {
+		return AuditFinding{}, err
+	}
+	if _, err := s.repo.GetAudit(ctx, req.AuditID, req.CompanyID); err != nil {
 		return AuditFinding{}, err
 	}
 	return s.repo.InsertFinding(ctx, req)
 }
 
-// GetFindings returns findings for an audit.
-func (s *Service) GetFindings(ctx context.Context, auditID int64) ([]AuditFinding, error) {
-	return s.repo.GetFindings(ctx, auditID)
+// GetFinding loads a finding whose audit belongs to companyID;
+// ErrFindingNotFound otherwise.
+func (s *Service) GetFinding(ctx context.Context, id, companyID int64) (AuditFinding, error) {
+	return s.repo.GetFinding(ctx, id, companyID)
 }
 
-// UpdateFinding updates an audit finding.
-func (s *Service) UpdateFinding(ctx context.Context, id int64, req UpdateFindingRequest) (AuditFinding, error) {
-	return s.repo.UpdateFinding(ctx, id, req)
+// GetFindings returns the findings of an audit of companyID.
+func (s *Service) GetFindings(ctx context.Context, auditID, companyID int64) ([]AuditFinding, error) {
+	return s.repo.GetFindings(ctx, auditID, companyID)
 }
 
-// CreateSupplierQuality creates a supplier quality record.
+// UpdateFinding updates a finding whose audit belongs to companyID.
+func (s *Service) UpdateFinding(ctx context.Context, id, companyID int64, req UpdateFindingRequest) (AuditFinding, error) {
+	return s.repo.UpdateFinding(ctx, id, companyID, req)
+}
+
+// supplierVisible returns ErrSupplierNotFound unless the supplier is shared
+// (no company) or belongs to companyID.
+func (s *Service) supplierVisible(ctx context.Context, supplierID, companyID int64) error {
+	ok, err := s.repo.SupplierVisibleToCompany(ctx, supplierID, companyID)
+	if err != nil {
+		return fmt.Errorf("qms: check supplier: %w", err)
+	}
+	if !ok {
+		return ErrSupplierNotFound
+	}
+	return nil
+}
+
+// CreateSupplierQuality creates a supplier quality record for a supplier
+// visible to req.CompanyID.
 func (s *Service) CreateSupplierQuality(ctx context.Context, req CreateSupplierQualityRequest) (SupplierQuality, error) {
 	if err := req.Validate(); err != nil {
+		return SupplierQuality{}, err
+	}
+	if err := s.supplierVisible(ctx, req.SupplierID, req.CompanyID); err != nil {
 		return SupplierQuality{}, err
 	}
 	return s.repo.InsertSupplierQuality(ctx, req)
 }
 
-// GetSupplierQuality loads a supplier quality record.
-func (s *Service) GetSupplierQuality(ctx context.Context, id int64) (SupplierQuality, error) {
-	return s.repo.GetSupplierQuality(ctx, id)
+// GetSupplierQuality loads a supplier quality record of companyID;
+// ErrSupplierQualityNotFound otherwise.
+func (s *Service) GetSupplierQuality(ctx context.Context, id, companyID int64) (SupplierQuality, error) {
+	return s.repo.GetSupplierQuality(ctx, id, companyID)
 }
 
 // ListSupplierQuality returns supplier quality records.
@@ -223,9 +260,13 @@ func (s *Service) ListSupplierQuality(ctx context.Context, companyID int64, stat
 	return s.repo.ListSupplierQuality(ctx, companyID, status, limit, offset)
 }
 
-// CreateSupplierAudit creates a supplier audit.
+// CreateSupplierAudit creates a supplier audit for a supplier visible to
+// req.CompanyID.
 func (s *Service) CreateSupplierAudit(ctx context.Context, req CreateSupplierAuditRequest) (SupplierAudit, error) {
 	if err := req.Validate(); err != nil {
+		return SupplierAudit{}, err
+	}
+	if err := s.supplierVisible(ctx, req.SupplierID, req.CompanyID); err != nil {
 		return SupplierAudit{}, err
 	}
 	return s.repo.InsertSupplierAudit(ctx, req)
@@ -239,17 +280,21 @@ func (s *Service) CreateQualityObjective(ctx context.Context, req CreateQualityO
 	return s.repo.InsertQualityObjective(ctx, req)
 }
 
-// RecordMeasurement records a measurement for a quality objective.
+// RecordMeasurement records a measurement for a quality objective of
+// req.CompanyID.
 func (s *Service) RecordMeasurement(ctx context.Context, req RecordMeasurementRequest) (QualityObjectiveMeasurement, error) {
 	if err := req.Validate(); err != nil {
+		return QualityObjectiveMeasurement{}, err
+	}
+	if _, err := s.repo.GetQualityObjective(ctx, req.ObjectiveID, req.CompanyID); err != nil {
 		return QualityObjectiveMeasurement{}, err
 	}
 	return s.repo.InsertMeasurement(ctx, req)
 }
 
-// GetMeasurements returns measurements for an objective.
-func (s *Service) GetMeasurements(ctx context.Context, objectiveID int64, limit int) ([]QualityObjectiveMeasurement, error) {
-	return s.repo.GetMeasurements(ctx, objectiveID, limit)
+// GetMeasurements returns measurements for an objective of companyID.
+func (s *Service) GetMeasurements(ctx context.Context, objectiveID, companyID int64, limit int) ([]QualityObjectiveMeasurement, error) {
+	return s.repo.GetMeasurements(ctx, objectiveID, companyID, limit)
 }
 
 // UpdateNCRRequest defines the payload for updating an NCR.
@@ -275,6 +320,7 @@ func (r UpdateNCRRequest) Validate() error {
 
 // RecordDispositionRequest defines the payload for recording a disposition.
 type RecordDispositionRequest struct {
+	CompanyID       int64
 	NCRID           int64
 	DispositionType string
 	Description     string
@@ -338,6 +384,7 @@ type UpdateAuditRequest struct {
 
 // CreateFindingRequest defines the payload for creating an audit finding.
 type CreateFindingRequest struct {
+	CompanyID       int64
 	AuditID         int64
 	Category        string
 	Clause          string
@@ -470,6 +517,7 @@ func (r CreateQualityObjectiveRequest) Validate() error {
 
 // RecordMeasurementRequest defines the payload for recording a measurement.
 type RecordMeasurementRequest struct {
+	CompanyID       int64
 	ObjectiveID     int64
 	Value           float64
 	MeasurementDate time.Time
@@ -537,9 +585,10 @@ func (s *Service) CreateInspectionPlan(ctx context.Context, req CreateInspection
 	return s.repo.InsertInspectionPlan(ctx, req)
 }
 
-// GetInspection retrieves an inspection by ID.
-func (s *Service) GetInspection(ctx context.Context, id int64) (Inspection, error) {
-	return s.repo.GetInspection(ctx, id)
+// GetInspection retrieves an inspection of companyID; ErrInspectionNotFound
+// otherwise.
+func (s *Service) GetInspection(ctx context.Context, id, companyID int64) (Inspection, error) {
+	return s.repo.GetInspection(ctx, id, companyID)
 }
 
 // ListInspections retrieves a page of inspections.
@@ -547,8 +596,8 @@ func (s *Service) ListInspections(ctx context.Context, companyID int64, status, 
 	return s.repo.ListInspections(ctx, companyID, status, refModule, limit, offset)
 }
 
-// UpdateInspectionStatus transitions the state of an inspection.
-func (s *Service) UpdateInspectionStatus(ctx context.Context, id int64, status string) error {
+// UpdateInspectionStatus transitions the state of an inspection of companyID.
+func (s *Service) UpdateInspectionStatus(ctx context.Context, id, companyID int64, status string) error {
 	var startedAt, completedAt *time.Time
 	now := s.now()
 
@@ -559,7 +608,7 @@ func (s *Service) UpdateInspectionStatus(ctx context.Context, id int64, status s
 		completedAt = &now
 	}
 
-	return s.repo.UpdateInspectionStatus(ctx, id, status, startedAt, completedAt)
+	return s.repo.UpdateInspectionStatus(ctx, id, companyID, status, startedAt, completedAt)
 }
 
 // =============================================================================
@@ -577,9 +626,10 @@ func (s *Service) CreateComplaint(ctx context.Context, req CreateComplaintReques
 	return s.repo.InsertComplaint(ctx, req, number)
 }
 
-// GetComplaint retrieves a complaint by ID.
-func (s *Service) GetComplaint(ctx context.Context, id int64) (CustomerComplaint, error) {
-	return s.repo.GetComplaint(ctx, id)
+// GetComplaint retrieves a complaint of companyID; ErrComplaintNotFound
+// otherwise.
+func (s *Service) GetComplaint(ctx context.Context, id, companyID int64) (CustomerComplaint, error) {
+	return s.repo.GetComplaint(ctx, id, companyID)
 }
 
 // ListComplaints retrieves a page of complaints.
@@ -587,15 +637,15 @@ func (s *Service) ListComplaints(ctx context.Context, companyID int64, status, s
 	return s.repo.ListComplaints(ctx, companyID, status, severity, customerID, limit, offset)
 }
 
-// UpdateComplaintStatus transitions the state of a complaint.
-func (s *Service) UpdateComplaintStatus(ctx context.Context, id int64, status string) error {
+// UpdateComplaintStatus transitions the state of a complaint of companyID.
+func (s *Service) UpdateComplaintStatus(ctx context.Context, id, companyID int64, status string) error {
 	var closedAt *time.Time
 	if status == "CLOSED" {
 		now := s.now()
 		closedAt = &now
 	}
 
-	return s.repo.UpdateComplaintStatus(ctx, id, status, closedAt)
+	return s.repo.UpdateComplaintStatus(ctx, id, companyID, status, closedAt)
 }
 
 // =============================================================================
@@ -661,10 +711,11 @@ func (s *Service) CreateSPCChart(ctx context.Context, chart SPCChart) (SPCChart,
 	return s.repo.InsertSPCChart(ctx, chart)
 }
 
-// RecordSPCSample records a data point on an SPC chart
-func (s *Service) RecordSPCSample(ctx context.Context, sample SPCSample) (SPCSample, error) {
+// RecordSPCSample records a data point on an SPC chart of companyID; a chart
+// of another company is ErrSPCChartNotFound.
+func (s *Service) RecordSPCSample(ctx context.Context, companyID int64, sample SPCSample) (SPCSample, error) {
 	// 1. Fetch the corresponding chart
-	chart, err := s.repo.GetSPCChart(ctx, sample.ChartID)
+	chart, err := s.repo.GetSPCChart(ctx, sample.ChartID, companyID)
 	if err != nil {
 		return SPCSample{}, fmt.Errorf("qms: failed to fetch SPC chart: %w", err)
 	}
@@ -735,8 +786,9 @@ func (s *Service) LogLabSample(ctx context.Context, sample LabSample) (LabSample
 	return s.repo.InsertLabSample(ctx, sample)
 }
 
-// RecordLabTest records a test run against a LabSample
-func (s *Service) RecordLabTest(ctx context.Context, test LabTest) (LabTest, error) {
+// RecordLabTest records a test run against a LabSample of companyID; a sample
+// of another company is ErrLabSampleNotFound.
+func (s *Service) RecordLabTest(ctx context.Context, companyID int64, test LabTest) (LabTest, error) {
 	if test.SampleID <= 0 {
 		return LabTest{}, fmt.Errorf("qms: sample ID is required")
 	}
@@ -745,13 +797,13 @@ func (s *Service) RecordLabTest(ctx context.Context, test LabTest) (LabTest, err
 	}
 
 	// Ensure the sample exists and update its status to IN_TESTING
-	sample, err := s.repo.GetLabSample(ctx, test.SampleID)
+	sample, err := s.repo.GetLabSample(ctx, test.SampleID, companyID)
 	if err != nil {
 		return LabTest{}, fmt.Errorf("qms: failed to fetch lab sample: %w", err)
 	}
 
 	if sample.Status == "LOGGED" {
-		err = s.repo.UpdateLabSampleStatus(ctx, sample.ID, "IN_TESTING", nil)
+		err = s.repo.UpdateLabSampleStatus(ctx, sample.ID, companyID, "IN_TESTING", nil)
 		if err != nil {
 			return LabTest{}, err
 		}

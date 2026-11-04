@@ -15,7 +15,7 @@ SELECT id, company_id, number, title, description, source_type, source_id, sourc
        responsible_party_id, assigned_to, target_closure_date, actual_closure_date,
        root_cause, containment_action, created_by, created_at, updated_at
 FROM ncrs
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- name: ListNCRs :many
 SELECT id, company_id, number, title, description, source_type, source_id, source_reference,
@@ -34,17 +34,17 @@ WHERE company_id = $1
 ORDER BY detected_at DESC
 LIMIT $9 OFFSET $10;
 
--- name: UpdateNCR :exec
+-- name: UpdateNCR :execrows
 UPDATE ncrs
 SET title = $2, description = $3, category = $4, severity = $5,
     responsible_party_id = $6, assigned_to = $7, target_closure_date = $8,
     root_cause = $9, containment_action = $10, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $11;
 
--- name: QMSUpdateNCRStatus :exec
+-- name: QMSUpdateNCRStatus :execrows
 UPDATE ncrs
 SET status = $2, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $3;
 
 -- name: CountNCRsWithPrefix :one
 SELECT COUNT(*) FROM ncrs WHERE company_id = $1 AND number LIKE $2 || '%';
@@ -59,10 +59,11 @@ VALUES ($1, $2, $3, $4, $5)
 RETURNING id;
 
 -- name: GetNCRDisposition :one
-SELECT id, ncr_id, disposition_type, description, approved_by, approved_at, created_at
-FROM ncr_dispositions
-WHERE ncr_id = $1
-ORDER BY created_at DESC
+SELECT d.id, d.ncr_id, d.disposition_type, d.description, d.approved_by, d.approved_at, d.created_at
+FROM ncr_dispositions d
+JOIN ncrs n ON n.id = d.ncr_id
+WHERE d.ncr_id = $1 AND n.company_id = $2
+ORDER BY d.created_at DESC, d.id DESC
 LIMIT 1;
 
 -- =============================================================================
@@ -82,7 +83,7 @@ SELECT id, company_id, number, title, description, source_type, source_id, sourc
        effectiveness_check, target_date, completion_date, effectiveness_date,
        created_by, created_at, updated_at
 FROM capas
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- name: ListCAPAs :many
 SELECT id, company_id, number, title, description, source_type, source_id, source_reference,
@@ -101,18 +102,18 @@ WHERE company_id = $1
 ORDER BY created_at DESC
 LIMIT $8 OFFSET $9;
 
--- name: UpdateCAPA :exec
+-- name: UpdateCAPA :execrows
 UPDATE capas
 SET title = $2, description = $3, priority = $4, owner_id = $5, team_members = $6,
     root_cause = $7, root_cause_method = $8, corrective_action = $9, preventive_action = $10,
     verification_method = $11, verification_result = $12, effectiveness_check = $13,
     target_date = $14, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $15;
 
--- name: QMSUpdateCAPAStatus :exec
+-- name: QMSUpdateCAPAStatus :execrows
 UPDATE capas
 SET status = $2, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $3;
 
 -- name: CountCAPAsWithPrefix :one
 SELECT COUNT(*) FROM capas WHERE company_id = $1 AND number LIKE $2 || '%';
@@ -134,7 +135,7 @@ SELECT id, company_id, number, title, description, audit_type, status, standard,
        planned_start, planned_end, actual_start, actual_end,
        report_number, report_date, created_by, created_at, updated_at
 FROM audits
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- name: ListAudits :many
 SELECT id, company_id, number, title, description, audit_type, status, standard,
@@ -148,11 +149,11 @@ WHERE company_id = $1
 ORDER BY planned_start DESC NULLS LAST
 LIMIT $4 OFFSET $5;
 
--- name: UpdateAudit :exec
+-- name: UpdateAudit :execrows
 UPDATE audits
 SET title = $2, description = $3, scope = $4, lead_auditor_id = $5,
     audit_team_ids = $6, auditee_id = $7, planned_start = $8, planned_end = $9, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $10;
 
 -- name: CountAuditsWithPrefix :one
 SELECT COUNT(*) FROM audits WHERE company_id = $1 AND number LIKE $2 || '%';
@@ -168,26 +169,29 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 RETURNING id;
 
 -- name: GetAuditFinding :one
-SELECT id, audit_id, finding_number, category, clause, description, evidence,
-       requirement, risk_level, status, response, response_due_date, response_date,
-       assigned_to, verified_by, verified_at, created_at, updated_at
-FROM audit_findings
-WHERE id = $1;
+SELECT f.id, f.audit_id, f.finding_number, f.category, f.clause, f.description, f.evidence,
+       f.requirement, f.risk_level, f.status, f.response, f.response_due_date, f.response_date,
+       f.assigned_to, f.verified_by, f.verified_at, f.created_at, f.updated_at
+FROM audit_findings f
+JOIN audits a ON a.id = f.audit_id
+WHERE f.id = $1 AND a.company_id = $2;
 
 -- name: ListAuditFindings :many
-SELECT id, audit_id, finding_number, category, clause, description, evidence,
-       requirement, risk_level, status, response, response_due_date, response_date,
-       assigned_to, verified_by, verified_at, created_at, updated_at
-FROM audit_findings
-WHERE audit_id = $1
-ORDER BY created_at;
+SELECT f.id, f.audit_id, f.finding_number, f.category, f.clause, f.description, f.evidence,
+       f.requirement, f.risk_level, f.status, f.response, f.response_due_date, f.response_date,
+       f.assigned_to, f.verified_by, f.verified_at, f.created_at, f.updated_at
+FROM audit_findings f
+JOIN audits a ON a.id = f.audit_id
+WHERE f.audit_id = $1 AND a.company_id = $2
+ORDER BY f.created_at, f.id;
 
--- name: UpdateAuditFinding :exec
-UPDATE audit_findings
+-- name: UpdateAuditFinding :execrows
+UPDATE audit_findings f
 SET category = $2, description = $3, evidence = $4, requirement = $5, risk_level = $6,
     status = $7, response = $8, response_due_date = $9, assigned_to = $10,
     verified_by = $11, verified_at = $12, updated_at = NOW()
-WHERE id = $1;
+FROM audits a
+WHERE f.id = $1 AND a.id = f.audit_id AND a.company_id = $13;
 
 -- =============================================================================
 -- SUPPLIER QUALITY
@@ -203,7 +207,7 @@ RETURNING id;
 SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
        approved_date, expiry_date, last_audit_date, next_audit_date, notes, created_by, created_at, updated_at
 FROM supplier_quality
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- name: GetSupplierQualityBySupplier :one
 SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
@@ -222,11 +226,11 @@ WHERE company_id = $1
 ORDER BY supplier_id
 LIMIT $3 OFFSET $4;
 
--- name: UpdateSupplierQuality :exec
+-- name: UpdateSupplierQuality :execrows
 UPDATE supplier_quality
 SET status = $2, quality_rating = $3, risk_level = $4, approved_date = $5,
     expiry_date = $6, last_audit_date = $7, next_audit_date = $8, notes = $9, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $10;
 
 -- =============================================================================
 -- SUPPLIER AUDITS
@@ -242,7 +246,7 @@ RETURNING id;
 SELECT id, company_id, supplier_id, audit_number, audit_type, status, standard,
        planned_date, actual_date, score, lead_auditor_id, report_number, created_by, created_at, updated_at
 FROM supplier_audits
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- name: ListSupplierAudits :many
 SELECT id, company_id, supplier_id, audit_number, audit_type, status, standard,
@@ -267,7 +271,7 @@ RETURNING id;
 SELECT id, company_id, name, description, metric_type, target_value, current_value,
        unit, frequency, owner_id, status, start_date, end_date, created_at, updated_at
 FROM quality_objectives
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- name: ListQualityObjectives :many
 SELECT id, company_id, name, description, metric_type, target_value, current_value,
@@ -277,11 +281,11 @@ WHERE company_id = $1
   AND ($2::text IS NULL OR status = $2)
 ORDER BY name;
 
--- name: UpdateQualityObjective :exec
+-- name: UpdateQualityObjective :execrows
 UPDATE quality_objectives
 SET name = $2, description = $3, target_value = $4, current_value = $5, owner_id = $6,
     status = $7, end_date = $8, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $9;
 
 -- =============================================================================
 -- QUALITY OBJECTIVE MEASUREMENTS
@@ -293,15 +297,17 @@ VALUES ($1, $2, $3, $4, $5)
 RETURNING id;
 
 -- name: GetQualityObjectiveMeasurement :one
-SELECT id, objective_id, value, measurement_date, notes, recorded_by, created_at
-FROM quality_objective_measurements
-WHERE id = $1;
+SELECT m.id, m.objective_id, m.value, m.measurement_date, m.notes, m.recorded_by, m.created_at
+FROM quality_objective_measurements m
+JOIN quality_objectives o ON o.id = m.objective_id
+WHERE m.id = $1 AND o.company_id = $2;
 
 -- name: ListQualityObjectiveMeasurements :many
-SELECT id, objective_id, value, measurement_date, notes, recorded_by, created_at
-FROM quality_objective_measurements
-WHERE objective_id = $1
-ORDER BY measurement_date DESC
+SELECT m.id, m.objective_id, m.value, m.measurement_date, m.notes, m.recorded_by, m.created_at
+FROM quality_objective_measurements m
+JOIN quality_objectives o ON o.id = m.objective_id
+WHERE m.objective_id = $1 AND o.company_id = $3
+ORDER BY m.measurement_date DESC
 LIMIT $2;
 
 -- =============================================================================
@@ -310,8 +316,8 @@ LIMIT $2;
 
 -- name: InsertQMSInspection :one
 INSERT INTO qms_inspections (company_id, name, description, reference_module, reference_id,
-                             status, inspector_id, scheduled_at, started_at, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                             status, inspector_id, scheduled_at, started_at, created_by, updated_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
 RETURNING id;
 
 -- name: GetQMSInspection :one
@@ -319,7 +325,7 @@ SELECT id, company_id, name, description, reference_module, reference_id,
        status, inspector_id, scheduled_at, started_at, completed_at,
        created_by, created_at, updated_at
 FROM qms_inspections
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- name: ListQMSInspections :many
 SELECT id, company_id, name, description, reference_module, reference_id,
@@ -332,10 +338,10 @@ WHERE company_id = $1
 ORDER BY created_at DESC
 LIMIT $4 OFFSET $5;
 
--- name: UpdateQMSInspectionStatus :exec
+-- name: UpdateQMSInspectionStatus :execrows
 UPDATE qms_inspections
 SET status = $2, started_at = COALESCE(started_at, $3), completed_at = $4, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $5;
 
 -- =============================================================================
 -- QMS INSPECTION RESULTS
@@ -349,8 +355,8 @@ RETURNING id;
 -- name: ListQMSInspectionResults :many
 SELECT id, company_id, inspection_id, characteristic_name, expected_value, actual_value, is_conforming, notes, created_by, created_at
 FROM qms_inspection_results
-WHERE inspection_id = $1
-ORDER BY created_at ASC;
+WHERE inspection_id = $1 AND company_id = $2
+ORDER BY created_at ASC, id ASC;
 
 -- =============================================================================
 -- CUSTOMER COMPLAINTS
@@ -358,8 +364,8 @@ ORDER BY created_at ASC;
 
 -- name: InsertCustomerComplaint :one
 INSERT INTO customer_complaints (company_id, complaint_number, customer_id, title, description,
-                                 status, severity, assigned_to, received_at, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                                 status, severity, assigned_to, received_at, created_by, updated_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
 RETURNING id;
 
 -- name: GetCustomerComplaint :one
@@ -367,7 +373,7 @@ SELECT id, company_id, complaint_number, customer_id, title, description,
        status, severity, assigned_to, response_evidence, received_at, closed_at,
        created_by, created_at, updated_at
 FROM customer_complaints
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- name: ListCustomerComplaints :many
 SELECT id, company_id, complaint_number, customer_id, title, description,
@@ -381,16 +387,16 @@ WHERE company_id = $1
 ORDER BY received_at DESC
 LIMIT $5 OFFSET $6;
 
--- name: UpdateCustomerComplaint :exec
+-- name: UpdateCustomerComplaint :execrows
 UPDATE customer_complaints
 SET title = $2, description = $3, severity = $4, assigned_to = $5,
     response_evidence = $6, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $7;
 
--- name: UpdateCustomerComplaintStatus :exec
+-- name: UpdateCustomerComplaintStatus :execrows
 UPDATE customer_complaints
 SET status = $2, closed_at = $3, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $4;
 
 -- =============================================================================
 -- QMS HOLDS
@@ -414,7 +420,7 @@ INSERT INTO qms_spc_charts (
 ) RETURNING id;
 
 -- name: GetSPCChart :one
-SELECT * FROM qms_spc_charts WHERE id = $1;
+SELECT * FROM qms_spc_charts WHERE id = $1 AND company_id = $2;
 
 -- name: CreateSPCSample :one
 INSERT INTO qms_spc_samples (
@@ -424,7 +430,12 @@ INSERT INTO qms_spc_samples (
 ) RETURNING id;
 
 -- name: GetSPCSamples :many
-SELECT * FROM qms_spc_samples WHERE chart_id = $1 ORDER BY sampled_at DESC LIMIT $2;
+SELECT s.id, s.chart_id, s.value, s.sampled_at, s.operator_id, s.is_outlier, s.notes
+FROM qms_spc_samples s
+JOIN qms_spc_charts c ON c.id = s.chart_id
+WHERE s.chart_id = $1 AND c.company_id = $3
+ORDER BY s.sampled_at DESC
+LIMIT $2;
 
 -- name: CreateATEIntegration :one
 INSERT INTO qms_ate_integrations (
@@ -434,7 +445,7 @@ INSERT INTO qms_ate_integrations (
 ) RETURNING id;
 
 -- name: GetATEIntegration :one
-SELECT * FROM qms_ate_integrations WHERE id = $1;
+SELECT * FROM qms_ate_integrations WHERE id = $1 AND company_id = $2;
 
 -- name: CreateATETestResult :one
 INSERT INTO qms_ate_test_results (
@@ -451,10 +462,10 @@ INSERT INTO qms_lab_samples (
 ) RETURNING id;
 
 -- name: GetLabSample :one
-SELECT * FROM qms_lab_samples WHERE id = $1;
+SELECT * FROM qms_lab_samples WHERE id = $1 AND company_id = $2;
 
--- name: UpdateLabSampleStatus :exec
-UPDATE qms_lab_samples SET status = $2, completed_at = $3 WHERE id = $1;
+-- name: UpdateLabSampleStatus :execrows
+UPDATE qms_lab_samples SET status = $2, completed_at = $3 WHERE id = $1 AND company_id = $4;
 
 -- name: CreateLabTest :one
 INSERT INTO qms_lab_tests (
@@ -483,4 +494,13 @@ RETURNING id;
 -- name: GetQMSInspectionPlan :one
 SELECT id, company_id, name, description, reference_module, reference_id, is_active, created_at, updated_at, created_by
 FROM qms_inspection_plans
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
+-- =============================================================================
+-- SUPPLIER VISIBILITY
+-- =============================================================================
+
+-- name: SupplierVisibleToCompany :one
+-- A supplier with no company is shared by every company.
+SELECT EXISTS (
+    SELECT 1 FROM suppliers WHERE id = $1 AND (company_id IS NULL OR company_id = $2)
+) AS visible;

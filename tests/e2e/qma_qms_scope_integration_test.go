@@ -1,0 +1,210 @@
+//go:build integration
+
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/qms"
+)
+
+// TestQMAQMSScopeByIdRoutes opens every QMS by-id route with a row of the
+// active company (found) and a row of another company (404, nothing written),
+// and creates supplier-quality records for a supplier of another company
+// (refused) and of our own company (created).
+func TestQMAQMSScopeByIdRoutes(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newQMAQMSHarness(t, p, f)
+
+	// requireForeign404 asserts a 404 whose body leaks none of the markers.
+	requireForeign404 := func(res rc11Result, what string, markers ...string) {
+		t.Helper()
+		require.Equal(t, http.StatusNotFound, res.status, what)
+		for _, m := range markers {
+			require.NotContains(t, string(res.body), m, what)
+		}
+	}
+
+	// NCRs: GET, POST status, POST disposition.
+	ownNCR := h.createNCR("QMA scope NCR " + f.Suffix)
+	ownNCRPath := fmt.Sprintf("/qms/ncrs/%d", ownNCR)
+	require.Equal(t, http.StatusOK, h.get(ownNCRPath).status, "own NCR")
+	h.requireFlash(h.postForm(ownNCRPath+"/status", url.Values{"status": {"UNDER_REVIEW"}}), "success")
+	require.Equal(t, "UNDER_REVIEW", h.str(`SELECT status FROM ncrs WHERE id=$1`, ownNCR))
+	h.requireFlash(h.postForm(ownNCRPath+"/disposition", url.Values{"disposition_type": {"REWORK"}, "description": {"qma"}}), "success")
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM ncr_dispositions WHERE ncr_id=$1`, ownNCR))
+
+	foreignNCR := h.foreignNCR()
+	foreignNCRPath := fmt.Sprintf("/qms/ncrs/%d", foreignNCR)
+	foreignNCRNumber := h.str(`SELECT number FROM ncrs WHERE id=$1`, foreignNCR)
+	requireForeign404(h.get(foreignNCRPath), "foreign NCR", foreignNCRNumber, "QMA foreign NCR")
+	requireForeign404(h.postForm(foreignNCRPath+"/status", url.Values{"status": {"CLOSED"}}), "foreign NCR status")
+	require.Equal(t, "OPEN", h.str(`SELECT status FROM ncrs WHERE id=$1`, foreignNCR))
+	requireForeign404(h.postForm(foreignNCRPath+"/disposition", url.Values{"disposition_type": {"SCRAP"}}), "foreign NCR disposition")
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM ncr_dispositions WHERE ncr_id=$1`, foreignNCR))
+
+	// CAPAs: GET, POST status.
+	ownCAPA := h.createCAPA("QMA scope CAPA " + f.Suffix)
+	ownCAPAPath := fmt.Sprintf("/qms/capas/%d", ownCAPA)
+	require.Equal(t, http.StatusOK, h.get(ownCAPAPath).status, "own CAPA")
+	h.requireFlash(h.postForm(ownCAPAPath+"/status", url.Values{"status": {"IN_PROGRESS"}}), "success")
+	require.Equal(t, "IN_PROGRESS", h.str(`SELECT status FROM capas WHERE id=$1`, ownCAPA))
+
+	foreignCAPA := h.foreignCAPA()
+	foreignCAPAPath := fmt.Sprintf("/qms/capas/%d", foreignCAPA)
+	foreignCAPANumber := h.str(`SELECT number FROM capas WHERE id=$1`, foreignCAPA)
+	requireForeign404(h.get(foreignCAPAPath), "foreign CAPA", foreignCAPANumber, "QMA foreign CAPA")
+	requireForeign404(h.postForm(foreignCAPAPath+"/status", url.Values{"status": {"CLOSED"}}), "foreign CAPA status")
+	require.Equal(t, "OPEN", h.str(`SELECT status FROM capas WHERE id=$1`, foreignCAPA))
+
+	// Audits: GET, POST findings, POST calibration.
+	ownAudit := h.createAudit("QMA scope audit " + f.Suffix)
+	ownAuditPath := fmt.Sprintf("/qms/audits/%d", ownAudit)
+	require.Equal(t, http.StatusOK, h.get(ownAuditPath).status, "own audit")
+	h.requireFlash(h.postForm(ownAuditPath+"/findings", url.Values{
+		"category": {"MINOR"}, "description": {"QMA own finding " + f.Suffix}, "risk_level": {"LOW"},
+	}), "success")
+	ownFinding := h.id(`SELECT id FROM audit_findings WHERE audit_id=$1`, ownAudit)
+	calibrations := func(findingID int64) int {
+		return h.count(`SELECT COUNT(*) FROM outbox_events WHERE event_type='qms.calibration.required' AND aggregate_id=$1`, findingID)
+	}
+	h.requireFlash(h.postForm(fmt.Sprintf("%s/findings/%d/calibration", ownAuditPath, ownFinding), url.Values{
+		"asset_id": {strconv.FormatInt(f.AssetID, 10)},
+	}), "success")
+	require.Equal(t, 1, calibrations(ownFinding))
+
+	foreignAudit := h.foreignAudit()
+	foreignAuditPath := fmt.Sprintf("/qms/audits/%d", foreignAudit)
+	foreignAuditNumber := h.str(`SELECT number FROM audits WHERE id=$1`, foreignAudit)
+	foreignFinding := h.id(`INSERT INTO audit_findings(audit_id,category,description,risk_level,status)
+		VALUES($1,'MAJOR','QMA foreign finding','HIGH','OPEN') RETURNING id`, foreignAudit)
+	requireForeign404(h.get(foreignAuditPath), "foreign audit", foreignAuditNumber, "QMA foreign audit", "QMA foreign finding")
+	requireForeign404(h.postForm(foreignAuditPath+"/findings", url.Values{
+		"category": {"MINOR"}, "description": {"QMA stray finding " + f.Suffix}, "risk_level": {"LOW"},
+	}), "foreign audit finding")
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM audit_findings WHERE audit_id=$1`, foreignAudit))
+	assetForm := url.Values{"asset_id": {strconv.FormatInt(f.AssetID, 10)}}
+	requireForeign404(h.postForm(fmt.Sprintf("%s/findings/%d/calibration", foreignAuditPath, foreignFinding), assetForm), "foreign audit calibration")
+	// A foreign finding under our own audit id is not found either.
+	requireForeign404(h.postForm(fmt.Sprintf("%s/findings/%d/calibration", ownAuditPath, foreignFinding), assetForm), "foreign finding under own audit")
+	require.Zero(t, calibrations(foreignFinding))
+
+	// Supplier quality: GET.
+	ownSQ := h.createSupplierQuality()
+	require.Equal(t, http.StatusOK, h.get(fmt.Sprintf("/qms/supplier-quality/%d", ownSQ)).status, "own supplier quality")
+	foreignSQ := h.foreignSupplierQuality()
+	requireForeign404(h.get(fmt.Sprintf("/qms/supplier-quality/%d", foreignSQ)), "foreign supplier quality", "QMA other supplier")
+
+	// Supplier quality create: a supplier of another company is refused.
+	foreignSupplier := h.foreign.SupplierID
+	res := h.postForm("/qms/supplier-quality", url.Values{
+		"supplier_id": {strconv.FormatInt(foreignSupplier, 10)}, "status": {"APPROVED"},
+		"quality_rating": {"80"}, "risk_level": {"LOW"},
+	})
+	h.requireFlash(res, "danger")
+	require.Equal(t, "/qms/supplier-quality/new", res.location)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM supplier_quality WHERE company_id=$1 AND supplier_id=$2`, f.CompanyID, foreignSupplier))
+	// A shared supplier (no company) is visible to every company.
+	sharedSupplier := h.id(`INSERT INTO suppliers(code,name) VALUES($1,'QMA shared supplier') RETURNING id`, "QMAS-SH-"+f.Suffix)
+	sharedSQ := h.redirectID(h.postForm("/qms/supplier-quality", url.Values{
+		"supplier_id": {strconv.FormatInt(sharedSupplier, 10)}, "status": {"APPROVED"},
+		"quality_rating": {"75"}, "risk_level": {"LOW"},
+	}), "/qms/supplier-quality/")
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM supplier_quality WHERE id=$1 AND company_id=$2 AND supplier_id=$3`, sharedSQ, f.CompanyID, sharedSupplier))
+
+	// Inspections: GET.
+	ownInspection := h.createInspection()
+	require.Equal(t, http.StatusOK, h.get(fmt.Sprintf("/qms/inspections/%d", ownInspection)).status, "own inspection")
+	foreignInspection := h.foreignInspection()
+	foreignInspectionName := h.str(`SELECT name FROM qms_inspections WHERE id=$1`, foreignInspection)
+	requireForeign404(h.get(fmt.Sprintf("/qms/inspections/%d", foreignInspection)), "foreign inspection", foreignInspectionName)
+
+	// Complaints: GET.
+	ownComplaint := h.createComplaint()
+	require.Equal(t, http.StatusOK, h.get(fmt.Sprintf("/qms/complaints/%d", ownComplaint)).status, "own complaint")
+	foreignComplaint := h.foreignComplaint()
+	foreignComplaintNumber := h.str(`SELECT complaint_number FROM customer_complaints WHERE id=$1`, foreignComplaint)
+	requireForeign404(h.get(fmt.Sprintf("/qms/complaints/%d", foreignComplaint)), "foreign complaint", foreignComplaintNumber, "QMA foreign complaint")
+
+	// SPC data and LIMS results for a chart or sample of another company.
+	foreignChart := h.foreignSPCChart()
+	require.Equal(t, http.StatusNotFound, h.postJSON("/qms/spc/data", map[string]any{"ChartID": foreignChart, "Value": 10}).status, "foreign SPC chart")
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM qms_spc_samples WHERE chart_id=$1`, foreignChart))
+	ownChart := h.createSPCChart()
+	require.Equal(t, http.StatusCreated, h.postJSON("/qms/spc/data", map[string]any{"ChartID": ownChart, "Value": 10, "OperatorID": f.AdminID}).status, "own SPC chart")
+
+	foreignSample := h.foreignLabSample()
+	require.Equal(t, http.StatusNotFound, h.postJSON("/qms/lims/results", map[string]any{
+		"SampleID": foreignSample, "TestName": "pH", "Method": "probe", "ResultValue": "7", "IsPass": true, "TestedBy": f.AdminID,
+	}).status, "foreign lab sample")
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM qms_lab_tests WHERE sample_id=$1`, foreignSample))
+	require.Equal(t, "LOGGED", h.str(`SELECT status FROM qms_lab_samples WHERE id=$1`, foreignSample))
+	ownSample := h.createLabSample()
+	require.Equal(t, http.StatusCreated, h.postJSON("/qms/lims/results", map[string]any{
+		"SampleID": ownSample, "TestName": "pH", "Method": "probe", "ResultValue": "7", "IsPass": true, "TestedBy": f.AdminID,
+	}).status, "own lab sample")
+	require.Equal(t, "IN_TESTING", h.str(`SELECT status FROM qms_lab_samples WHERE id=$1`, ownSample))
+
+	// Service-level by-id methods without a route yet refuse rows of another
+	// company and leave them unchanged.
+	ctx := context.Background()
+	co := f.CompanyID
+	_, err := h.svc.UpdateNCR(ctx, foreignNCR, co, qms.UpdateNCRRequest{Title: "QMA stray", Category: "MATERIAL", Severity: "MINOR", ActorID: f.AdminID})
+	require.ErrorIs(t, err, qms.ErrNCRNotFound)
+	require.Equal(t, "QMA foreign NCR", h.str(`SELECT title FROM ncrs WHERE id=$1`, foreignNCR))
+	_, err = h.svc.UpdateCAPA(ctx, foreignCAPA, co, qms.UpdateCAPARequest{Title: "QMA stray", Priority: "LOW", ActorID: f.AdminID})
+	require.ErrorIs(t, err, qms.ErrCAPANotFound)
+	_, err = h.svc.UpdateAudit(ctx, foreignAudit, co, qms.UpdateAuditRequest{Title: "QMA stray", ActorID: f.AdminID})
+	require.ErrorIs(t, err, qms.ErrAuditNotFound)
+	_, err = h.svc.UpdateFinding(ctx, foreignFinding, co, qms.UpdateFindingRequest{Category: "MINOR", Description: "QMA stray", RiskLevel: "LOW", Status: "CLOSED", ActorID: f.AdminID})
+	require.ErrorIs(t, err, qms.ErrFindingNotFound)
+	require.Equal(t, "OPEN", h.str(`SELECT status FROM audit_findings WHERE id=$1`, foreignFinding))
+	findings, err := h.svc.GetFindings(ctx, foreignAudit, co)
+	require.NoError(t, err)
+	require.Empty(t, findings)
+	require.ErrorIs(t, h.svc.UpdateInspectionStatus(ctx, foreignInspection, co, "IN_PROGRESS"), qms.ErrInspectionNotFound)
+	require.Equal(t, "PLANNED", h.str(`SELECT status FROM qms_inspections WHERE id=$1`, foreignInspection))
+	require.ErrorIs(t, h.svc.UpdateComplaintStatus(ctx, foreignComplaint, co, "CLOSED"), qms.ErrComplaintNotFound)
+	require.Equal(t, "RECEIVED", h.str(`SELECT status FROM customer_complaints WHERE id=$1`, foreignComplaint))
+	require.NoError(t, h.svc.UpdateInspectionStatus(ctx, ownInspection, co, "IN_PROGRESS"))
+	require.NoError(t, h.svc.UpdateComplaintStatus(ctx, ownComplaint, co, "TRIAGED"))
+	foreignCo, _ := h.foreignCompany()
+	foreignObjective := h.id(`INSERT INTO quality_objectives(company_id,name,metric_type,target_value,frequency,owner_id,start_date)
+		VALUES($1,'QMA foreign objective','PERCENTAGE',95,'MONTHLY',$2,CURRENT_DATE) RETURNING id`, foreignCo, h.foreign.UserID)
+	_, err = h.svc.RecordMeasurement(ctx, qms.RecordMeasurementRequest{CompanyID: co, ObjectiveID: foreignObjective, Value: 1, RecordedBy: f.AdminID, ActorID: f.AdminID})
+	require.ErrorIs(t, err, qms.ErrQualityObjectiveNotFound)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM quality_objective_measurements WHERE objective_id=$1`, foreignObjective))
+
+	// Supplier audits: a supplier of another company is refused.
+	_, err = h.svc.CreateSupplierAudit(ctx, qms.CreateSupplierAuditRequest{CompanyID: co, SupplierID: foreignSupplier, AuditType: "INITIAL", LeadAuditorID: f.AdminID, ActorID: f.AdminID})
+	require.ErrorIs(t, err, qms.ErrSupplierNotFound)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM supplier_audits WHERE company_id=$1 AND supplier_id=$2`, co, foreignSupplier))
+	sa, err := h.svc.CreateSupplierAudit(ctx, qms.CreateSupplierAuditRequest{CompanyID: co, SupplierID: f.SupplierID, AuditType: "INITIAL", LeadAuditorID: f.AdminID, ActorID: f.AdminID})
+	require.NoError(t, err)
+	require.Equal(t, co, sa.CompanyID)
+}
+
+// TestQMAQMSCreateSetsUpdatedBy is the regression for InsertQMSInspection
+// and InsertCustomerComplaint omitting the NOT NULL updated_by column
+// (SQLSTATE 23502 on every create through the route, the service or the
+// outbox): both now record the creator as updated_by.
+func TestQMAQMSCreateSetsUpdatedBy(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newQMAQMSHarness(t, p, f)
+	ctx := context.Background()
+
+	insp, err := h.svc.CreateInspection(ctx, qms.CreateInspectionRequest{CompanyID: f.CompanyID, Name: h.uniq("QMA-INSP-UB"), ActorID: f.OtherUserID})
+	require.NoError(t, err)
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM qms_inspections WHERE id=$1 AND company_id=$2 AND created_by=$3 AND updated_by=$3`, insp.ID, f.CompanyID, f.OtherUserID))
+
+	c, err := h.svc.CreateComplaint(ctx, qms.CreateComplaintRequest{CompanyID: f.CompanyID, CustomerID: f.CustomerID, Title: h.uniq("QMA complaint UB"), Description: "qma", Severity: "LOW", ActorID: f.OtherUserID})
+	require.NoError(t, err)
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM customer_complaints WHERE id=$1 AND company_id=$2 AND created_by=$3 AND updated_by=$3`, c.ID, f.CompanyID, f.OtherUserID))
+}

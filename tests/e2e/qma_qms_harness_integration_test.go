@@ -327,27 +327,30 @@ func (h *qmaQMSHarness) createSupplierQuality() int64 {
 	return h.redirectID(res, "/qms/supplier-quality/")
 }
 
-// createInspection inserts an own-company inspection by SQL. POST
-// /qms/inspections cannot be used yet: InsertQMSInspection (sql/queries/qms.sql)
-// omits the NOT NULL updated_by column, so every create through the route,
-// the service or the outbox fails with SQLSTATE 23502. Switch this helper to
-// the route once that is fixed.
+// createInspection creates an own-company inspection through the service:
+// POST /qms/inspections is gated by qms.inspection.manage, which is not a
+// seeded permission (S14 fixes the route permissions).
 func (h *qmaQMSHarness) createInspection() int64 {
 	h.t.Helper()
-	return h.id(`INSERT INTO qms_inspections(company_id,name,description,reference_module,reference_id,created_by,updated_by)
-		VALUES($1,$2,'qma','PRODUCT',$3,$4,$4) RETURNING id`, h.f.CompanyID, h.uniq("QMA-INSP"), h.f.ProductID, h.f.AdminID)
+	ref := h.f.ProductID
+	insp, err := h.svc.CreateInspection(context.Background(), qms.CreateInspectionRequest{
+		CompanyID: h.f.CompanyID, Name: h.uniq("QMA-INSP"), Description: "qma",
+		ReferenceModule: "PRODUCT", ReferenceID: &ref, ActorID: h.f.AdminID,
+	})
+	require.NoError(h.t, err)
+	return insp.ID
 }
 
-// createComplaint inserts an own-company complaint for the fixture customer
-// by SQL. QMS mounts no complaint create route, and qms.Service.CreateComplaint
-// cannot be used yet: InsertCustomerComplaint (sql/queries/qms.sql) omits the
-// NOT NULL updated_by column (SQLSTATE 23502). Switch to the service once that
-// is fixed.
+// createComplaint creates an own-company complaint for the fixture customer
+// through the service: QMS mounts no complaint create route.
 func (h *qmaQMSHarness) createComplaint() int64 {
 	h.t.Helper()
-	return h.id(`INSERT INTO customer_complaints(company_id,complaint_number,customer_id,title,description,created_by,updated_by)
-		VALUES($1,$2,$3,$4,'qma',$5,$5) RETURNING id`,
-		h.f.CompanyID, h.uniq("CC"), h.f.CustomerID, h.uniq("QMA complaint"), h.f.AdminID)
+	c, err := h.svc.CreateComplaint(context.Background(), qms.CreateComplaintRequest{
+		CompanyID: h.f.CompanyID, CustomerID: h.f.CustomerID, Title: h.uniq("QMA complaint"),
+		Description: "qma", Severity: "LOW", ActorID: h.f.AdminID,
+	})
+	require.NoError(h.t, err)
+	return c.ID
 }
 
 func (h *qmaQMSHarness) createSPCChart() int64 {

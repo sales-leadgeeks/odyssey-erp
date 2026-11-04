@@ -15,12 +15,12 @@ func TestServiceRejectsInvalidRequestsWithoutRepository(t *testing.T) {
 		call func() error
 	}{
 		{"NCR", func() error { _, err := svc.CreateNCR(ctx, CreateNCRRequest{}); return err }},
-		{"NCR update", func() error { _, err := svc.UpdateNCR(ctx, 1, UpdateNCRRequest{}); return err }},
-		{"NCR status", func() error { _, err := svc.UpdateNCRStatus(ctx, 1, Status("UNKNOWN"), 1); return err }},
+		{"NCR update", func() error { _, err := svc.UpdateNCR(ctx, 1, 1, UpdateNCRRequest{}); return err }},
+		{"NCR status", func() error { _, err := svc.UpdateNCRStatus(ctx, 1, 1, Status("UNKNOWN"), 1); return err }},
 		{"disposition", func() error { _, err := svc.RecordDisposition(ctx, RecordDispositionRequest{}); return err }},
 		{"CAPA", func() error { _, err := svc.CreateCAPA(ctx, CreateCAPARequest{}); return err }},
-		{"CAPA update", func() error { _, err := svc.UpdateCAPA(ctx, 1, UpdateCAPARequest{}); return err }},
-		{"CAPA status", func() error { _, err := svc.UpdateCAPAStatus(ctx, 1, Status("UNKNOWN"), 1); return err }},
+		{"CAPA update", func() error { _, err := svc.UpdateCAPA(ctx, 1, 1, UpdateCAPARequest{}); return err }},
+		{"CAPA status", func() error { _, err := svc.UpdateCAPAStatus(ctx, 1, 1, Status("UNKNOWN"), 1); return err }},
 		{"audit", func() error { _, err := svc.CreateAudit(ctx, CreateAuditRequest{}); return err }},
 		{"finding", func() error { _, err := svc.AddFinding(ctx, CreateFindingRequest{}); return err }},
 		{"supplier quality", func() error { _, err := svc.CreateSupplierQuality(ctx, CreateSupplierQualityRequest{}); return err }},

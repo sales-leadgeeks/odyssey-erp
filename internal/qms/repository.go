@@ -33,32 +33,37 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 
 func (r *Repository) InsertNCR(ctx context.Context, req CreateNCRRequest, number string) (NonConformanceReport, error) {
 	id, err := r.queries.InsertNCR(ctx, sqlc.InsertNCRParams{
-		CompanyID:        req.CompanyID,
-		Number:           number,
-		Title:            req.Title,
-		Description:      pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		SourceType:       req.SourceType,
-		SourceID:         pgtype.Int8{Int64: 0, Valid: false},
-		SourceReference:  pgtype.Text{String: req.SourceReference, Valid: req.SourceReference != ""},
-		Category:         req.Category,
-		Severity:         req.Severity,
-		Status:           string(NCRStatusOpen),
-		DetectedBy:       req.DetectedBy,
-		DetectedAt:       pgtype.Timestamptz{Time: time.Now(), Valid: true},
-		DetectedLocation: pgtype.Text{String: req.DetectedLocation, Valid: req.DetectedLocation != ""},
+		CompanyID:          req.CompanyID,
+		Number:             number,
+		Title:              req.Title,
+		Description:        pgtype.Text{String: req.Description, Valid: req.Description != ""},
+		SourceType:         req.SourceType,
+		SourceID:           pgtype.Int8{Int64: 0, Valid: false},
+		SourceReference:    pgtype.Text{String: req.SourceReference, Valid: req.SourceReference != ""},
+		Category:           req.Category,
+		Severity:           req.Severity,
+		Status:             string(NCRStatusOpen),
+		DetectedBy:         req.DetectedBy,
+		DetectedAt:         pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		DetectedLocation:   pgtype.Text{String: req.DetectedLocation, Valid: req.DetectedLocation != ""},
 		ResponsiblePartyID: pgtype.Int8{Valid: false},
-		AssignedTo:       pgtype.Int8{Int64: valueOrZero(req.AssignedTo), Valid: req.AssignedTo != nil},
-		TargetClosureDate: pgtype.Date{Valid: false},
-		CreatedBy:        req.ActorID,
+		AssignedTo:         pgtype.Int8{Int64: valueOrZero(req.AssignedTo), Valid: req.AssignedTo != nil},
+		TargetClosureDate:  pgtype.Date{Valid: false},
+		CreatedBy:          req.ActorID,
 	})
 	if err != nil {
 		return NonConformanceReport{}, err
 	}
-	return r.GetNCR(ctx, id)
+	return r.GetNCR(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetNCR(ctx context.Context, id int64) (NonConformanceReport, error) {
-	row, err := r.queries.GetNCR(ctx, id)
+// GetNCR loads an NCR of companyID; ErrNCRNotFound when it does not exist or
+// belongs to another company.
+func (r *Repository) GetNCR(ctx context.Context, id, companyID int64) (NonConformanceReport, error) {
+	if companyID <= 0 {
+		return NonConformanceReport{}, ErrNCRNotFound
+	}
+	row, err := r.queries.GetNCR(ctx, sqlc.GetNCRParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return NonConformanceReport{}, ErrNCRNotFound
@@ -70,16 +75,16 @@ func (r *Repository) GetNCR(ctx context.Context, id int64) (NonConformanceReport
 
 func (r *Repository) ListNCRs(ctx context.Context, filter ListNCRsFilter) ([]NonConformanceReport, error) {
 	rows, err := r.queries.ListNCRs(ctx, sqlc.ListNCRsParams{
-		CompanyID:  filter.CompanyID,
-		Column2:    filter.SourceType,
-		Column3:    filter.Category,
-		Column4:    filter.Severity,
-		Column5:    stringStatus(filter.Status),
-		Column6:    valueOrZero(filter.AssignedTo),
-		Column7:    pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateFrom), Valid: filter.DateFrom != nil},
-		Column8:    pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateTo), Valid: filter.DateTo != nil},
-		Limit:      int32(filter.Limit),
-		Offset:     int32(filter.Offset),
+		CompanyID: filter.CompanyID,
+		Column2:   filter.SourceType,
+		Column3:   filter.Category,
+		Column4:   filter.Severity,
+		Column5:   stringStatus(filter.Status),
+		Column6:   valueOrZero(filter.AssignedTo),
+		Column7:   pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateFrom), Valid: filter.DateFrom != nil},
+		Column8:   pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateTo), Valid: filter.DateTo != nil},
+		Limit:     int32(filter.Limit),
+		Offset:    int32(filter.Offset),
 	})
 	if err != nil {
 		return nil, err
@@ -91,9 +96,10 @@ func (r *Repository) ListNCRs(ctx context.Context, filter ListNCRsFilter) ([]Non
 	return items, nil
 }
 
-func (r *Repository) UpdateNCR(ctx context.Context, id int64, req UpdateNCRRequest) (NonConformanceReport, error) {
-	err := r.queries.UpdateNCR(ctx, sqlc.UpdateNCRParams{
+func (r *Repository) UpdateNCR(ctx context.Context, id, companyID int64, req UpdateNCRRequest) (NonConformanceReport, error) {
+	n, err := r.queries.UpdateNCR(ctx, sqlc.UpdateNCRParams{
 		ID:                 id,
+		CompanyID:          companyID,
 		Title:              req.Title,
 		Description:        pgtype.Text{String: req.Description, Valid: req.Description != ""},
 		Category:           req.Category,
@@ -107,18 +113,25 @@ func (r *Repository) UpdateNCR(ctx context.Context, id int64, req UpdateNCRReque
 	if err != nil {
 		return NonConformanceReport{}, err
 	}
-	return r.GetNCR(ctx, id)
+	if n == 0 {
+		return NonConformanceReport{}, ErrNCRNotFound
+	}
+	return r.GetNCR(ctx, id, companyID)
 }
 
-func (r *Repository) UpdateNCRStatus(ctx context.Context, id int64, status Status, actorID int64) (NonConformanceReport, error) {
-	err := r.queries.QMSUpdateNCRStatus(ctx, sqlc.QMSUpdateNCRStatusParams{
-		ID:     id,
-		Status: string(status),
+func (r *Repository) UpdateNCRStatus(ctx context.Context, id, companyID int64, status Status, actorID int64) (NonConformanceReport, error) {
+	n, err := r.queries.QMSUpdateNCRStatus(ctx, sqlc.QMSUpdateNCRStatusParams{
+		ID:        id,
+		Status:    string(status),
+		CompanyID: companyID,
 	})
 	if err != nil {
 		return NonConformanceReport{}, err
 	}
-	return r.GetNCR(ctx, id)
+	if n == 0 {
+		return NonConformanceReport{}, ErrNCRNotFound
+	}
+	return r.GetNCR(ctx, id, companyID)
 }
 
 func (r *Repository) CountNCRsWithPrefix(ctx context.Context, companyID int64, prefix string) (int64, error) {
@@ -139,7 +152,7 @@ func (r *Repository) InsertDisposition(ctx context.Context, req RecordDispositio
 	if err != nil {
 		return NCRDisposition{}, err
 	}
-	row, err := r.queries.GetNCRDisposition(ctx, req.NCRID)
+	row, err := r.queries.GetNCRDisposition(ctx, sqlc.GetNCRDispositionParams{NcrID: req.NCRID, CompanyID: req.CompanyID})
 	if err != nil {
 		return NCRDisposition{}, err
 	}
@@ -178,11 +191,15 @@ func (r *Repository) InsertCAPA(ctx context.Context, req CreateCAPARequest, numb
 	if err != nil {
 		return CorrectiveAction{}, err
 	}
-	return r.GetCAPA(ctx, id)
+	return r.GetCAPA(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetCAPA(ctx context.Context, id int64) (CorrectiveAction, error) {
-	row, err := r.queries.GetCAPA(ctx, id)
+// GetCAPA loads a CAPA of companyID; ErrCAPANotFound otherwise.
+func (r *Repository) GetCAPA(ctx context.Context, id, companyID int64) (CorrectiveAction, error) {
+	if companyID <= 0 {
+		return CorrectiveAction{}, ErrCAPANotFound
+	}
+	row, err := r.queries.GetCAPA(ctx, sqlc.GetCAPAParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return CorrectiveAction{}, ErrCAPANotFound
@@ -194,15 +211,15 @@ func (r *Repository) GetCAPA(ctx context.Context, id int64) (CorrectiveAction, e
 
 func (r *Repository) ListCAPAs(ctx context.Context, filter ListCAPAsFilter) ([]CorrectiveAction, error) {
 	rows, err := r.queries.ListCAPAs(ctx, sqlc.ListCAPAsParams{
-		CompanyID:  filter.CompanyID,
-		Column2:    filter.SourceType,
-		Column3:    stringStatus(filter.Status),
-		Column4:    filter.Priority,
-		Column5:    valueOrZero(filter.OwnerID),
-		Column6:    pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateFrom), Valid: filter.DateFrom != nil},
-		Column7:    pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateTo), Valid: filter.DateTo != nil},
-		Limit:      int32(filter.Limit),
-		Offset:     int32(filter.Offset),
+		CompanyID: filter.CompanyID,
+		Column2:   filter.SourceType,
+		Column3:   stringStatus(filter.Status),
+		Column4:   filter.Priority,
+		Column5:   valueOrZero(filter.OwnerID),
+		Column6:   pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateFrom), Valid: filter.DateFrom != nil},
+		Column7:   pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateTo), Valid: filter.DateTo != nil},
+		Limit:     int32(filter.Limit),
+		Offset:    int32(filter.Offset),
 	})
 	if err != nil {
 		return nil, err
@@ -214,9 +231,10 @@ func (r *Repository) ListCAPAs(ctx context.Context, filter ListCAPAsFilter) ([]C
 	return items, nil
 }
 
-func (r *Repository) UpdateCAPA(ctx context.Context, id int64, req UpdateCAPARequest) (CorrectiveAction, error) {
-	err := r.queries.UpdateCAPA(ctx, sqlc.UpdateCAPAParams{
+func (r *Repository) UpdateCAPA(ctx context.Context, id, companyID int64, req UpdateCAPARequest) (CorrectiveAction, error) {
+	n, err := r.queries.UpdateCAPA(ctx, sqlc.UpdateCAPAParams{
 		ID:                 id,
+		CompanyID:          companyID,
 		Title:              req.Title,
 		Description:        pgtype.Text{String: req.Description, Valid: req.Description != ""},
 		Priority:           req.Priority,
@@ -234,18 +252,25 @@ func (r *Repository) UpdateCAPA(ctx context.Context, id int64, req UpdateCAPAReq
 	if err != nil {
 		return CorrectiveAction{}, err
 	}
-	return r.GetCAPA(ctx, id)
+	if n == 0 {
+		return CorrectiveAction{}, ErrCAPANotFound
+	}
+	return r.GetCAPA(ctx, id, companyID)
 }
 
-func (r *Repository) UpdateCAPAStatus(ctx context.Context, id int64, status Status, actorID int64) (CorrectiveAction, error) {
-	err := r.queries.QMSUpdateCAPAStatus(ctx, sqlc.QMSUpdateCAPAStatusParams{
-		ID:     id,
-		Status: string(status),
+func (r *Repository) UpdateCAPAStatus(ctx context.Context, id, companyID int64, status Status, actorID int64) (CorrectiveAction, error) {
+	n, err := r.queries.QMSUpdateCAPAStatus(ctx, sqlc.QMSUpdateCAPAStatusParams{
+		ID:        id,
+		Status:    string(status),
+		CompanyID: companyID,
 	})
 	if err != nil {
 		return CorrectiveAction{}, err
 	}
-	return r.GetCAPA(ctx, id)
+	if n == 0 {
+		return CorrectiveAction{}, ErrCAPANotFound
+	}
+	return r.GetCAPA(ctx, id, companyID)
 }
 
 func (r *Repository) CountCAPAsWithPrefix(ctx context.Context, companyID int64, prefix string) (int64, error) {
@@ -279,11 +304,15 @@ func (r *Repository) InsertAudit(ctx context.Context, req CreateAuditRequest, nu
 	if err != nil {
 		return Audit{}, err
 	}
-	return r.GetAudit(ctx, id)
+	return r.GetAudit(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetAudit(ctx context.Context, id int64) (Audit, error) {
-	row, err := r.queries.GetAudit(ctx, id)
+// GetAudit loads an audit of companyID; ErrAuditNotFound otherwise.
+func (r *Repository) GetAudit(ctx context.Context, id, companyID int64) (Audit, error) {
+	if companyID <= 0 {
+		return Audit{}, ErrAuditNotFound
+	}
+	row, err := r.queries.GetAudit(ctx, sqlc.GetAuditParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Audit{}, ErrAuditNotFound
@@ -311,22 +340,26 @@ func (r *Repository) ListAudits(ctx context.Context, companyID int64, status *St
 	return items, nil
 }
 
-func (r *Repository) UpdateAudit(ctx context.Context, id int64, req UpdateAuditRequest) (Audit, error) {
-	err := r.queries.UpdateAudit(ctx, sqlc.UpdateAuditParams{
-		ID:           id,
-		Title:        req.Title,
-		Description:  pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		Scope:        pgtype.Text{String: req.Scope, Valid: req.Scope != ""},
+func (r *Repository) UpdateAudit(ctx context.Context, id, companyID int64, req UpdateAuditRequest) (Audit, error) {
+	n, err := r.queries.UpdateAudit(ctx, sqlc.UpdateAuditParams{
+		ID:            id,
+		CompanyID:     companyID,
+		Title:         req.Title,
+		Description:   pgtype.Text{String: req.Description, Valid: req.Description != ""},
+		Scope:         pgtype.Text{String: req.Scope, Valid: req.Scope != ""},
 		LeadAuditorID: valueOrZero((*int64)(nil)),
-		AuditTeamIds: nil,
-		AuditeeID:    pgtype.Int8{Valid: false},
-		PlannedStart: pgtype.Date{Valid: false},
-		PlannedEnd:   pgtype.Date{Valid: false},
+		AuditTeamIds:  nil,
+		AuditeeID:     pgtype.Int8{Valid: false},
+		PlannedStart:  pgtype.Date{Valid: false},
+		PlannedEnd:    pgtype.Date{Valid: false},
 	})
 	if err != nil {
 		return Audit{}, err
 	}
-	return r.GetAudit(ctx, id)
+	if n == 0 {
+		return Audit{}, ErrAuditNotFound
+	}
+	return r.GetAudit(ctx, id, companyID)
 }
 
 func (r *Repository) CountAuditsWithPrefix(ctx context.Context, companyID int64, prefix string) (int64, error) {
@@ -353,22 +386,29 @@ func (r *Repository) InsertFinding(ctx context.Context, req CreateFindingRequest
 	if err != nil {
 		return AuditFinding{}, err
 	}
-	return r.GetFinding(ctx, id)
+	return r.GetFinding(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetFinding(ctx context.Context, id int64) (AuditFinding, error) {
-	row, err := r.queries.GetAuditFinding(ctx, id)
+// GetFinding loads a finding whose audit belongs to companyID;
+// ErrFindingNotFound otherwise.
+func (r *Repository) GetFinding(ctx context.Context, id, companyID int64) (AuditFinding, error) {
+	if companyID <= 0 {
+		return AuditFinding{}, ErrFindingNotFound
+	}
+	row, err := r.queries.GetAuditFinding(ctx, sqlc.GetAuditFindingParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return AuditFinding{}, errors.New("qms: finding not found")
+			return AuditFinding{}, ErrFindingNotFound
 		}
 		return AuditFinding{}, err
 	}
 	return toFinding(row), nil
 }
 
-func (r *Repository) GetFindings(ctx context.Context, auditID int64) ([]AuditFinding, error) {
-	rows, err := r.queries.ListAuditFindings(ctx, auditID)
+// GetFindings lists the findings of an audit of companyID (none for an audit
+// of another company).
+func (r *Repository) GetFindings(ctx context.Context, auditID, companyID int64) ([]AuditFinding, error) {
+	rows, err := r.queries.ListAuditFindings(ctx, sqlc.ListAuditFindingsParams{AuditID: auditID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -379,9 +419,10 @@ func (r *Repository) GetFindings(ctx context.Context, auditID int64) ([]AuditFin
 	return items, nil
 }
 
-func (r *Repository) UpdateFinding(ctx context.Context, id int64, req UpdateFindingRequest) (AuditFinding, error) {
-	err := r.queries.UpdateAuditFinding(ctx, sqlc.UpdateAuditFindingParams{
+func (r *Repository) UpdateFinding(ctx context.Context, id, companyID int64, req UpdateFindingRequest) (AuditFinding, error) {
+	n, err := r.queries.UpdateAuditFinding(ctx, sqlc.UpdateAuditFindingParams{
 		ID:              id,
+		CompanyID:       companyID,
 		Category:        req.Category,
 		Description:     req.Description,
 		Evidence:        pgtype.Text{String: req.Evidence, Valid: req.Evidence != ""},
@@ -397,7 +438,10 @@ func (r *Repository) UpdateFinding(ctx context.Context, id int64, req UpdateFind
 	if err != nil {
 		return AuditFinding{}, err
 	}
-	return r.GetFinding(ctx, id)
+	if n == 0 {
+		return AuditFinding{}, ErrFindingNotFound
+	}
+	return r.GetFinding(ctx, id, companyID)
 }
 
 // =============================================================================
@@ -421,14 +465,19 @@ func (r *Repository) InsertSupplierQuality(ctx context.Context, req CreateSuppli
 	if err != nil {
 		return SupplierQuality{}, err
 	}
-	return r.GetSupplierQuality(ctx, id)
+	return r.GetSupplierQuality(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetSupplierQuality(ctx context.Context, id int64) (SupplierQuality, error) {
-	row, err := r.queries.GetSupplierQuality(ctx, id)
+// GetSupplierQuality loads a supplier quality record of companyID;
+// ErrSupplierQualityNotFound otherwise.
+func (r *Repository) GetSupplierQuality(ctx context.Context, id, companyID int64) (SupplierQuality, error) {
+	if companyID <= 0 {
+		return SupplierQuality{}, ErrSupplierQualityNotFound
+	}
+	row, err := r.queries.GetSupplierQuality(ctx, sqlc.GetSupplierQualityParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return SupplierQuality{}, errors.New("qms: supplier quality record not found")
+			return SupplierQuality{}, ErrSupplierQualityNotFound
 		}
 		return SupplierQuality{}, err
 	}
@@ -470,8 +519,11 @@ func (r *Repository) InsertSupplierAudit(ctx context.Context, req CreateSupplier
 	if err != nil {
 		return SupplierAudit{}, err
 	}
-	row, err := r.queries.GetSupplierAudit(ctx, id)
+	row, err := r.queries.GetSupplierAudit(ctx, sqlc.GetSupplierAuditParams{ID: id, CompanyID: req.CompanyID})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return SupplierAudit{}, ErrSupplierAuditNotFound
+		}
 		return SupplierAudit{}, err
 	}
 	return SupplierAudit{
@@ -484,6 +536,18 @@ func (r *Repository) InsertSupplierAudit(ctx context.Context, req CreateSupplier
 		LeadAuditorID: row.LeadAuditorID,
 		CreatedAt:     row.CreatedAt.Time,
 	}, nil
+}
+
+// SupplierVisibleToCompany reports whether the supplier exists and is either
+// shared (no company) or owned by companyID.
+func (r *Repository) SupplierVisibleToCompany(ctx context.Context, supplierID, companyID int64) (bool, error) {
+	if supplierID <= 0 || companyID <= 0 {
+		return false, nil
+	}
+	return r.queries.SupplierVisibleToCompany(ctx, sqlc.SupplierVisibleToCompanyParams{
+		ID:        supplierID,
+		CompanyID: pgtype.Int8{Int64: companyID, Valid: true},
+	})
 }
 
 // =============================================================================
@@ -507,8 +571,20 @@ func (r *Repository) InsertQualityObjective(ctx context.Context, req CreateQuali
 	if err != nil {
 		return QualityObjective{}, err
 	}
-	row, err := r.queries.GetQualityObjective(ctx, id)
+	return r.GetQualityObjective(ctx, id, req.CompanyID)
+}
+
+// GetQualityObjective loads a quality objective of companyID;
+// ErrQualityObjectiveNotFound otherwise.
+func (r *Repository) GetQualityObjective(ctx context.Context, id, companyID int64) (QualityObjective, error) {
+	if companyID <= 0 {
+		return QualityObjective{}, ErrQualityObjectiveNotFound
+	}
+	row, err := r.queries.GetQualityObjective(ctx, sqlc.GetQualityObjectiveParams{ID: id, CompanyID: companyID})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return QualityObjective{}, ErrQualityObjectiveNotFound
+		}
 		return QualityObjective{}, err
 	}
 	return toQualityObjective(row), nil
@@ -525,8 +601,11 @@ func (r *Repository) InsertMeasurement(ctx context.Context, req RecordMeasuremen
 	if err != nil {
 		return QualityObjectiveMeasurement{}, err
 	}
-	row, err := r.queries.GetQualityObjectiveMeasurement(ctx, id)
+	row, err := r.queries.GetQualityObjectiveMeasurement(ctx, sqlc.GetQualityObjectiveMeasurementParams{ID: id, CompanyID: req.CompanyID})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return QualityObjectiveMeasurement{}, ErrMeasurementNotFound
+		}
 		return QualityObjectiveMeasurement{}, err
 	}
 	return QualityObjectiveMeasurement{
@@ -540,10 +619,13 @@ func (r *Repository) InsertMeasurement(ctx context.Context, req RecordMeasuremen
 	}, nil
 }
 
-func (r *Repository) GetMeasurements(ctx context.Context, objectiveID int64, limit int) ([]QualityObjectiveMeasurement, error) {
+// GetMeasurements lists measurements of an objective of companyID (none for
+// an objective of another company).
+func (r *Repository) GetMeasurements(ctx context.Context, objectiveID, companyID int64, limit int) ([]QualityObjectiveMeasurement, error) {
 	rows, err := r.queries.ListQualityObjectiveMeasurements(ctx, sqlc.ListQualityObjectiveMeasurementsParams{
 		ObjectiveID: objectiveID,
 		Limit:       int32(limit),
+		CompanyID:   companyID,
 	})
 	if err != nil {
 		return nil, err
@@ -569,24 +651,24 @@ func (r *Repository) GetMeasurements(ctx context.Context, objectiveID int64, lim
 
 func toNCR(row sqlc.Ncr) NonConformanceReport {
 	return NonConformanceReport{
-		ID:               row.ID,
-		CompanyID:        row.CompanyID,
-		Number:           row.Number,
-		Title:            row.Title,
-		Description:      row.Description.String,
-		SourceType:       row.SourceType,
-		SourceReference:  row.SourceReference.String,
-		Category:         row.Category,
-		Severity:         row.Severity,
-		Status:           Status(row.Status),
-		DetectedBy:       row.DetectedBy,
-		DetectedAt:       row.DetectedAt.Time,
-		DetectedLocation: row.DetectedLocation.String,
-		RootCause:        row.RootCause.String,
+		ID:                row.ID,
+		CompanyID:         row.CompanyID,
+		Number:            row.Number,
+		Title:             row.Title,
+		Description:       row.Description.String,
+		SourceType:        row.SourceType,
+		SourceReference:   row.SourceReference.String,
+		Category:          row.Category,
+		Severity:          row.Severity,
+		Status:            Status(row.Status),
+		DetectedBy:        row.DetectedBy,
+		DetectedAt:        row.DetectedAt.Time,
+		DetectedLocation:  row.DetectedLocation.String,
+		RootCause:         row.RootCause.String,
 		ContainmentAction: row.ContainmentAction.String,
-		CreatedBy:        row.CreatedBy,
-		CreatedAt:        row.CreatedAt.Time,
-		UpdatedAt:        row.UpdatedAt.Time,
+		CreatedBy:         row.CreatedBy,
+		CreatedAt:         row.CreatedAt.Time,
+		UpdatedAt:         row.UpdatedAt.Time,
 	}
 }
 
@@ -665,7 +747,6 @@ func toSupplierQuality(row sqlc.SupplierQuality) SupplierQuality {
 	}
 }
 
-
 func toQualityObjective(row sqlc.QualityObjective) QualityObjective {
 	return QualityObjective{
 		ID:           row.ID,
@@ -729,11 +810,16 @@ func (r *Repository) InsertInspection(ctx context.Context, req CreateInspectionR
 	if err != nil {
 		return Inspection{}, err
 	}
-	return r.GetInspection(ctx, id)
+	return r.GetInspection(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetInspection(ctx context.Context, id int64) (Inspection, error) {
-	row, err := r.queries.GetQMSInspection(ctx, id)
+// GetInspection loads an inspection of companyID; ErrInspectionNotFound
+// otherwise.
+func (r *Repository) GetInspection(ctx context.Context, id, companyID int64) (Inspection, error) {
+	if companyID <= 0 {
+		return Inspection{}, ErrInspectionNotFound
+	}
+	row, err := r.queries.GetQMSInspection(ctx, sqlc.GetQMSInspectionParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Inspection{}, ErrInspectionNotFound
@@ -761,13 +847,21 @@ func (r *Repository) ListInspections(ctx context.Context, companyID int64, statu
 	return items, nil
 }
 
-func (r *Repository) UpdateInspectionStatus(ctx context.Context, id int64, status string, startedAt, completedAt *time.Time) error {
-	return r.queries.UpdateQMSInspectionStatus(ctx, sqlc.UpdateQMSInspectionStatusParams{
+func (r *Repository) UpdateInspectionStatus(ctx context.Context, id, companyID int64, status string, startedAt, completedAt *time.Time) error {
+	n, err := r.queries.UpdateQMSInspectionStatus(ctx, sqlc.UpdateQMSInspectionStatusParams{
 		ID:          id,
 		Status:      status,
 		StartedAt:   pgtype.Timestamptz{Time: valueOrZeroTime(startedAt), Valid: startedAt != nil},
 		CompletedAt: pgtype.Timestamptz{Time: valueOrZeroTime(completedAt), Valid: completedAt != nil},
+		CompanyID:   companyID,
 	})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrInspectionNotFound
+	}
+	return nil
 }
 
 // =============================================================================
@@ -790,11 +884,15 @@ func (r *Repository) InsertComplaint(ctx context.Context, req CreateComplaintReq
 	if err != nil {
 		return CustomerComplaint{}, err
 	}
-	return r.GetComplaint(ctx, id)
+	return r.GetComplaint(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetComplaint(ctx context.Context, id int64) (CustomerComplaint, error) {
-	row, err := r.queries.GetCustomerComplaint(ctx, id)
+// GetComplaint loads a complaint of companyID; ErrComplaintNotFound otherwise.
+func (r *Repository) GetComplaint(ctx context.Context, id, companyID int64) (CustomerComplaint, error) {
+	if companyID <= 0 {
+		return CustomerComplaint{}, ErrComplaintNotFound
+	}
+	row, err := r.queries.GetCustomerComplaint(ctx, sqlc.GetCustomerComplaintParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return CustomerComplaint{}, ErrComplaintNotFound
@@ -824,16 +922,24 @@ func (r *Repository) ListComplaints(ctx context.Context, companyID int64, status
 	return items, nil
 }
 
-func (r *Repository) UpdateComplaintStatus(ctx context.Context, id int64, status string, closedAt *time.Time) error {
+func (r *Repository) UpdateComplaintStatus(ctx context.Context, id, companyID int64, status string, closedAt *time.Time) error {
 	var closed pgtype.Timestamptz
 	if closedAt != nil {
 		closed = pgtype.Timestamptz{Time: *closedAt, Valid: true}
 	}
-	return r.queries.UpdateCustomerComplaintStatus(ctx, sqlc.UpdateCustomerComplaintStatusParams{
-		ID:       id,
-		Status:   status,
-		ClosedAt: closed,
+	n, err := r.queries.UpdateCustomerComplaintStatus(ctx, sqlc.UpdateCustomerComplaintStatusParams{
+		ID:        id,
+		Status:    status,
+		ClosedAt:  closed,
+		CompanyID: companyID,
 	})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrComplaintNotFound
+	}
+	return nil
 }
 
 // =============================================================================
@@ -869,15 +975,45 @@ func toInspection(row sqlc.GetQMSInspectionRow) Inspection {
 		Name:            row.Name,
 		Description:     row.Description.String,
 		ReferenceModule: row.ReferenceModule.String,
-		ReferenceID:     func() *int64 { if row.ReferenceID.Valid { return &row.ReferenceID.Int64 } else { return nil } }(),
-		Status:          row.Status,
-		InspectorID:     func() *int64 { if row.InspectorID.Valid { return &row.InspectorID.Int64 } else { return nil } }(),
-		ScheduledAt:     func() *time.Time { if row.ScheduledAt.Valid { return &row.ScheduledAt.Time } else { return nil } }(),
-		StartedAt:       func() *time.Time { if row.StartedAt.Valid { return &row.StartedAt.Time } else { return nil } }(),
-		CompletedAt:     func() *time.Time { if row.CompletedAt.Valid { return &row.CompletedAt.Time } else { return nil } }(),
-		CreatedBy:       row.CreatedBy,
-		CreatedAt:       row.CreatedAt.Time,
-		UpdatedAt:       row.UpdatedAt.Time,
+		ReferenceID: func() *int64 {
+			if row.ReferenceID.Valid {
+				return &row.ReferenceID.Int64
+			} else {
+				return nil
+			}
+		}(),
+		Status: row.Status,
+		InspectorID: func() *int64 {
+			if row.InspectorID.Valid {
+				return &row.InspectorID.Int64
+			} else {
+				return nil
+			}
+		}(),
+		ScheduledAt: func() *time.Time {
+			if row.ScheduledAt.Valid {
+				return &row.ScheduledAt.Time
+			} else {
+				return nil
+			}
+		}(),
+		StartedAt: func() *time.Time {
+			if row.StartedAt.Valid {
+				return &row.StartedAt.Time
+			} else {
+				return nil
+			}
+		}(),
+		CompletedAt: func() *time.Time {
+			if row.CompletedAt.Valid {
+				return &row.CompletedAt.Time
+			} else {
+				return nil
+			}
+		}(),
+		CreatedBy: row.CreatedBy,
+		CreatedAt: row.CreatedAt.Time,
+		UpdatedAt: row.UpdatedAt.Time,
 	}
 }
 
@@ -888,55 +1024,109 @@ func toInspectionFromList(row sqlc.ListQMSInspectionsRow) Inspection {
 		Name:            row.Name,
 		Description:     row.Description.String,
 		ReferenceModule: row.ReferenceModule.String,
-		ReferenceID:     func() *int64 { if row.ReferenceID.Valid { return &row.ReferenceID.Int64 } else { return nil } }(),
-		Status:          row.Status,
-		InspectorID:     func() *int64 { if row.InspectorID.Valid { return &row.InspectorID.Int64 } else { return nil } }(),
-		ScheduledAt:     func() *time.Time { if row.ScheduledAt.Valid { return &row.ScheduledAt.Time } else { return nil } }(),
-		StartedAt:       func() *time.Time { if row.StartedAt.Valid { return &row.StartedAt.Time } else { return nil } }(),
-		CompletedAt:     func() *time.Time { if row.CompletedAt.Valid { return &row.CompletedAt.Time } else { return nil } }(),
-		CreatedBy:       row.CreatedBy,
-		CreatedAt:       row.CreatedAt.Time,
-		UpdatedAt:       row.UpdatedAt.Time,
+		ReferenceID: func() *int64 {
+			if row.ReferenceID.Valid {
+				return &row.ReferenceID.Int64
+			} else {
+				return nil
+			}
+		}(),
+		Status: row.Status,
+		InspectorID: func() *int64 {
+			if row.InspectorID.Valid {
+				return &row.InspectorID.Int64
+			} else {
+				return nil
+			}
+		}(),
+		ScheduledAt: func() *time.Time {
+			if row.ScheduledAt.Valid {
+				return &row.ScheduledAt.Time
+			} else {
+				return nil
+			}
+		}(),
+		StartedAt: func() *time.Time {
+			if row.StartedAt.Valid {
+				return &row.StartedAt.Time
+			} else {
+				return nil
+			}
+		}(),
+		CompletedAt: func() *time.Time {
+			if row.CompletedAt.Valid {
+				return &row.CompletedAt.Time
+			} else {
+				return nil
+			}
+		}(),
+		CreatedBy: row.CreatedBy,
+		CreatedAt: row.CreatedAt.Time,
+		UpdatedAt: row.UpdatedAt.Time,
 	}
 }
 
 func toComplaint(row sqlc.GetCustomerComplaintRow) CustomerComplaint {
 	return CustomerComplaint{
-		ID:               row.ID,
-		CompanyID:        row.CompanyID,
-		ComplaintNumber:  row.ComplaintNumber,
-		CustomerID:       row.CustomerID,
-		Title:            row.Title,
-		Description:      row.Description,
-		Status:           row.Status,
-		Severity:         row.Severity,
-		AssignedTo:       func() *int64 { if row.AssignedTo.Valid { return &row.AssignedTo.Int64 } else { return nil } }(),
+		ID:              row.ID,
+		CompanyID:       row.CompanyID,
+		ComplaintNumber: row.ComplaintNumber,
+		CustomerID:      row.CustomerID,
+		Title:           row.Title,
+		Description:     row.Description,
+		Status:          row.Status,
+		Severity:        row.Severity,
+		AssignedTo: func() *int64 {
+			if row.AssignedTo.Valid {
+				return &row.AssignedTo.Int64
+			} else {
+				return nil
+			}
+		}(),
 		ResponseEvidence: row.ResponseEvidence.String,
 		ReceivedAt:       row.ReceivedAt.Time,
-		ClosedAt:         func() *time.Time { if row.ClosedAt.Valid { return &row.ClosedAt.Time } else { return nil } }(),
-		CreatedBy:        row.CreatedBy,
-		CreatedAt:        row.CreatedAt.Time,
-		UpdatedAt:        row.UpdatedAt.Time,
+		ClosedAt: func() *time.Time {
+			if row.ClosedAt.Valid {
+				return &row.ClosedAt.Time
+			} else {
+				return nil
+			}
+		}(),
+		CreatedBy: row.CreatedBy,
+		CreatedAt: row.CreatedAt.Time,
+		UpdatedAt: row.UpdatedAt.Time,
 	}
 }
 
 func toComplaintFromList(row sqlc.ListCustomerComplaintsRow) CustomerComplaint {
 	return CustomerComplaint{
-		ID:               row.ID,
-		CompanyID:        row.CompanyID,
-		ComplaintNumber:  row.ComplaintNumber,
-		CustomerID:       row.CustomerID,
-		Title:            row.Title,
-		Description:      row.Description,
-		Status:           row.Status,
-		Severity:         row.Severity,
-		AssignedTo:       func() *int64 { if row.AssignedTo.Valid { return &row.AssignedTo.Int64 } else { return nil } }(),
+		ID:              row.ID,
+		CompanyID:       row.CompanyID,
+		ComplaintNumber: row.ComplaintNumber,
+		CustomerID:      row.CustomerID,
+		Title:           row.Title,
+		Description:     row.Description,
+		Status:          row.Status,
+		Severity:        row.Severity,
+		AssignedTo: func() *int64 {
+			if row.AssignedTo.Valid {
+				return &row.AssignedTo.Int64
+			} else {
+				return nil
+			}
+		}(),
 		ResponseEvidence: row.ResponseEvidence.String,
 		ReceivedAt:       row.ReceivedAt.Time,
-		ClosedAt:         func() *time.Time { if row.ClosedAt.Valid { return &row.ClosedAt.Time } else { return nil } }(),
-		CreatedBy:        row.CreatedBy,
-		CreatedAt:        row.CreatedAt.Time,
-		UpdatedAt:        row.UpdatedAt.Time,
+		ClosedAt: func() *time.Time {
+			if row.ClosedAt.Valid {
+				return &row.ClosedAt.Time
+			} else {
+				return nil
+			}
+		}(),
+		CreatedBy: row.CreatedBy,
+		CreatedAt: row.CreatedAt.Time,
+		UpdatedAt: row.UpdatedAt.Time,
 	}
 }
 
@@ -952,12 +1142,20 @@ func (r *Repository) InsertInspectionPlan(ctx context.Context, req CreateInspect
 	if err != nil {
 		return InspectionPlan{}, err
 	}
-	return r.GetInspectionPlan(ctx, id)
+	return r.GetInspectionPlan(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetInspectionPlan(ctx context.Context, id int64) (InspectionPlan, error) {
-	row, err := r.queries.GetQMSInspectionPlan(ctx, id)
+// GetInspectionPlan loads an inspection plan of companyID;
+// ErrInspectionPlanNotFound otherwise.
+func (r *Repository) GetInspectionPlan(ctx context.Context, id, companyID int64) (InspectionPlan, error) {
+	if companyID <= 0 {
+		return InspectionPlan{}, ErrInspectionPlanNotFound
+	}
+	row, err := r.queries.GetQMSInspectionPlan(ctx, sqlc.GetQMSInspectionPlanParams{ID: id, CompanyID: companyID})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return InspectionPlan{}, ErrInspectionPlanNotFound
+		}
 		return InspectionPlan{}, err
 	}
 	return InspectionPlan{
@@ -994,12 +1192,19 @@ func (r *Repository) InsertSPCChart(ctx context.Context, chart SPCChart) (SPCCha
 	if err != nil {
 		return SPCChart{}, err
 	}
-	return r.GetSPCChart(ctx, id)
+	return r.GetSPCChart(ctx, id, chart.CompanyID)
 }
 
-func (r *Repository) GetSPCChart(ctx context.Context, id int64) (SPCChart, error) {
-	row, err := r.queries.GetSPCChart(ctx, id)
+// GetSPCChart loads an SPC chart of companyID; ErrSPCChartNotFound otherwise.
+func (r *Repository) GetSPCChart(ctx context.Context, id, companyID int64) (SPCChart, error) {
+	if companyID <= 0 {
+		return SPCChart{}, ErrSPCChartNotFound
+	}
+	row, err := r.queries.GetSPCChart(ctx, sqlc.GetSPCChartParams{ID: id, CompanyID: companyID})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return SPCChart{}, ErrSPCChartNotFound
+		}
 		return SPCChart{}, err
 	}
 	return SPCChart{
@@ -1034,21 +1239,24 @@ func (r *Repository) InsertSPCSample(ctx context.Context, sample SPCSample) (SPC
 	if err != nil {
 		return SPCSample{}, err
 	}
-	
-	// We just return the input mutated with the ID. 
+
+	// We just return the input mutated with the ID.
 	sample.ID = id
 	return sample, nil
 }
 
-func (r *Repository) GetSPCSamples(ctx context.Context, chartID int64, limit int32) ([]SPCSample, error) {
+// GetSPCSamples lists samples of a chart of companyID (none for a chart of
+// another company).
+func (r *Repository) GetSPCSamples(ctx context.Context, chartID, companyID int64, limit int32) ([]SPCSample, error) {
 	rows, err := r.queries.GetSPCSamples(ctx, sqlc.GetSPCSamplesParams{
-		ChartID: chartID,
-		Limit:   limit,
+		ChartID:   chartID,
+		Limit:     limit,
+		CompanyID: companyID,
 	})
 	if err != nil {
 		return nil, err
 	}
-	
+
 	var samples []SPCSample
 	for _, row := range rows {
 		notes := ""
@@ -1104,12 +1312,20 @@ func (r *Repository) InsertATEIntegration(ctx context.Context, ate ATEIntegratio
 	if err != nil {
 		return ATEIntegration{}, err
 	}
-	return r.GetATEIntegration(ctx, id)
+	return r.GetATEIntegration(ctx, id, ate.CompanyID)
 }
 
-func (r *Repository) GetATEIntegration(ctx context.Context, id int64) (ATEIntegration, error) {
-	row, err := r.queries.GetATEIntegration(ctx, id)
+// GetATEIntegration loads an ATE integration of companyID; ErrATENotFound
+// otherwise.
+func (r *Repository) GetATEIntegration(ctx context.Context, id, companyID int64) (ATEIntegration, error) {
+	if companyID <= 0 {
+		return ATEIntegration{}, ErrATENotFound
+	}
+	row, err := r.queries.GetATEIntegration(ctx, sqlc.GetATEIntegrationParams{ID: id, CompanyID: companyID})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ATEIntegration{}, ErrATENotFound
+		}
 		return ATEIntegration{}, err
 	}
 	var lastPing *time.Time
@@ -1163,12 +1379,20 @@ func (r *Repository) InsertLabSample(ctx context.Context, sample LabSample) (Lab
 	if err != nil {
 		return LabSample{}, err
 	}
-	return r.GetLabSample(ctx, id)
+	return r.GetLabSample(ctx, id, sample.CompanyID)
 }
 
-func (r *Repository) GetLabSample(ctx context.Context, id int64) (LabSample, error) {
-	row, err := r.queries.GetLabSample(ctx, id)
+// GetLabSample loads a lab sample of companyID; ErrLabSampleNotFound
+// otherwise.
+func (r *Repository) GetLabSample(ctx context.Context, id, companyID int64) (LabSample, error) {
+	if companyID <= 0 {
+		return LabSample{}, ErrLabSampleNotFound
+	}
+	row, err := r.queries.GetLabSample(ctx, sqlc.GetLabSampleParams{ID: id, CompanyID: companyID})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return LabSample{}, ErrLabSampleNotFound
+		}
 		return LabSample{}, err
 	}
 	var completedAt *time.Time
@@ -1191,16 +1415,24 @@ func (r *Repository) GetLabSample(ctx context.Context, id int64) (LabSample, err
 	}, nil
 }
 
-func (r *Repository) UpdateLabSampleStatus(ctx context.Context, id int64, status string, completedAt *time.Time) error {
+func (r *Repository) UpdateLabSampleStatus(ctx context.Context, id, companyID int64, status string, completedAt *time.Time) error {
 	var compAt pgtype.Timestamptz
 	if completedAt != nil {
 		compAt = pgtype.Timestamptz{Time: *completedAt, Valid: true}
 	}
-	return r.queries.UpdateLabSampleStatus(ctx, sqlc.UpdateLabSampleStatusParams{
+	n, err := r.queries.UpdateLabSampleStatus(ctx, sqlc.UpdateLabSampleStatusParams{
 		ID:          id,
 		Status:      status,
 		CompletedAt: compAt,
+		CompanyID:   companyID,
 	})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrLabSampleNotFound
+	}
+	return nil
 }
 
 func (r *Repository) InsertLabTest(ctx context.Context, test LabTest) (LabTest, error) {
