@@ -3,8 +3,13 @@ package qms
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 func TestServiceRejectsInvalidRequestsWithoutRepository(t *testing.T) {
@@ -132,5 +137,178 @@ func TestDispositionAndVerifyValidateWithoutRepository(t *testing.T) {
 	}
 	if _, err := svc.VerifyCAPA(ctx, 1, 1, 2, "  "); !errors.Is(err, ErrVerificationResultRequired) {
 		t.Fatalf("verify: err=%v want ErrVerificationResultRequired", err)
+	}
+}
+
+// requireValidationError fails unless err is a *ValidationError that
+// unwraps to shared.ErrValidation (the JSON handlers' 400 contract).
+func requireValidationError(t *testing.T, err error) {
+	t.Helper()
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("err=%v want *ValidationError", err)
+	}
+	if !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("err=%v does not unwrap to shared.ErrValidation", err)
+	}
+	if shared.HTTPStatus(err) != 400 {
+		t.Fatalf("HTTPStatus=%d want 400", shared.HTTPStatus(err))
+	}
+}
+
+func TestSupplierQualityRatingValidation(t *testing.T) {
+	base := CreateSupplierQualityRequest{CompanyID: 1, SupplierID: 1, ActorID: 1}
+	for _, tt := range []struct {
+		name   string
+		rating float64
+		ok     bool
+	}{
+		{"NaN", math.NaN(), false},
+		{"+Inf", math.Inf(1), false},
+		{"-Inf", math.Inf(-1), false},
+		{"101", 101, false},
+		{"-1", -1, false},
+		{"1e7", 1e7, false},
+		{"0", 0, true},
+		{"100", 100, true},
+		{"55.5", 55.5, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := base
+			req.QualityRating = tt.rating
+			err := req.Validate()
+			if tt.ok {
+				if err != nil {
+					t.Fatalf("unexpected error %v", err)
+				}
+				return
+			}
+			requireValidationError(t, err)
+		})
+	}
+}
+
+func TestSPCChartValidation(t *testing.T) {
+	valid := SPCChart{CompanyID: 1, Name: "c", Characteristic: "d", UCL: 10.5, UWL: 10.3, TargetValue: 10, LWL: 9.7, LCL: 9.5, SampleIntervalMin: 30}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid chart: %v", err)
+	}
+	equalLimits := valid
+	equalLimits.UWL, equalLimits.LWL = valid.UCL, valid.LCL
+	if err := equalLimits.Validate(); err != nil {
+		t.Fatalf("warning limits equal to the control limits: %v", err)
+	}
+	negative := SPCChart{Name: "c", Characteristic: "d", UCL: -1, UWL: -2, TargetValue: -3, LWL: -4, LCL: -5}
+	if err := negative.Validate(); err != nil {
+		t.Fatalf("negative limits are valid values: %v", err)
+	}
+
+	for _, tt := range []struct {
+		name string
+		mut  func(c *SPCChart)
+	}{
+		{"name required", func(c *SPCChart) { c.Name = "" }},
+		{"characteristic required", func(c *SPCChart) { c.Characteristic = " " }},
+		{"UCL NaN", func(c *SPCChart) { c.UCL = math.NaN() }},
+		{"LCL -Inf", func(c *SPCChart) { c.LCL = math.Inf(-1) }},
+		{"UWL +Inf", func(c *SPCChart) { c.UWL = math.Inf(1) }},
+		{"LWL NaN", func(c *SPCChart) { c.LWL = math.NaN() }},
+		{"target NaN", func(c *SPCChart) { c.TargetValue = math.NaN() }},
+		{"UCL 1e7", func(c *SPCChart) { c.UCL = 1e7 }},
+		{"LCL -1e7", func(c *SPCChart) { c.LCL = -1e7 }},
+		{"UCL 1e6", func(c *SPCChart) { c.UCL = 1e6 }},
+		{"UCL not above LCL", func(c *SPCChart) { c.UCL = c.LCL }},
+		{"LWL below LCL", func(c *SPCChart) { c.LWL = 9.4 }},
+		{"target below LWL", func(c *SPCChart) { c.TargetValue = 9.6 }},
+		{"target above UWL", func(c *SPCChart) { c.TargetValue = 10.4 }},
+		{"UWL above UCL", func(c *SPCChart) { c.UWL = 101 }},
+		{"sample interval -1", func(c *SPCChart) { c.SampleIntervalMin = -1 }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := valid
+			tt.mut(&c)
+			requireValidationError(t, c.Validate())
+		})
+	}
+}
+
+// The service validates before it touches the (nil) repository.
+func TestSPCServiceValidatesWithoutRepository(t *testing.T) {
+	svc := NewService(nil)
+	ctx := context.Background()
+	_, err := svc.CreateSPCChart(ctx, SPCChart{Name: "c", Characteristic: "d", UCL: 1e7, LCL: 0})
+	requireValidationError(t, err)
+
+	for _, tt := range []struct {
+		name  string
+		value float64
+	}{
+		{"NaN", math.NaN()},
+		{"+Inf", math.Inf(1)},
+		{"-Inf", math.Inf(-1)},
+		{"1e7", 1e7},
+		{"-1e7", -1e7},
+		{"1e6", 1e6},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := svc.RecordSPCSample(ctx, 1, SPCSample{ChartID: 1, Value: tt.value})
+			requireValidationError(t, err)
+		})
+	}
+	_, err = svc.RecordSPCSample(ctx, 1, SPCSample{Value: 1})
+	requireValidationError(t, err)
+}
+
+func TestSPCSampleValueValidation(t *testing.T) {
+	for _, v := range []float64{-1, 0, 101, 999999.9999, -999999.9999} {
+		if err := validateSPCValue("value", v); err != nil {
+			t.Errorf("value %v: unexpected error %v", v, err)
+		}
+	}
+}
+
+func TestAuditPlannedDatesValidation(t *testing.T) {
+	start := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	before := start.AddDate(0, 0, -1)
+	after := start.AddDate(0, 0, 1)
+	base := CreateAuditRequest{CompanyID: 1, Title: "a", LeadAuditorID: 1, ActorID: 1}
+
+	for _, tt := range []struct {
+		name       string
+		start, end *time.Time
+		ok         bool
+	}{
+		{"both unset", nil, nil, true},
+		{"start only", &start, nil, true},
+		{"end only", nil, &start, true},
+		{"same day", &start, &start, true},
+		{"end after start", &start, &after, true},
+		{"end before start", &start, &before, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := base
+			req.PlannedStart, req.PlannedEnd = tt.start, tt.end
+			err := req.Validate()
+			if tt.ok {
+				if err != nil {
+					t.Fatalf("unexpected error %v", err)
+				}
+				return
+			}
+			requireValidationError(t, err)
+		})
+	}
+}
+
+func TestUserMessageShowsValidationReason(t *testing.T) {
+	err := fmt.Errorf("wrapped: %w", invalidf("Quality rating must be between 0 and %d.", 100))
+	if got := UserMessage(err); got != "Quality rating must be between 0 and 100." {
+		t.Fatalf("UserMessage=%q", got)
+	}
+	if got := err.Error(); got != "wrapped: qms: Quality rating must be between 0 and 100." {
+		t.Fatalf("Error=%q", got)
+	}
+	if got := UserMessage(errors.New("pg: boom")); got != shared.UserSafeMessage(errors.New("pg: boom")) {
+		t.Fatalf("unknown error leaked: %q", got)
 	}
 }

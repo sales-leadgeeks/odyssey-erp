@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
@@ -197,7 +198,7 @@ func (h *Handler) createNCR(w http.ResponseWriter, r *http.Request) {
 	ncr, err := h.service.CreateNCR(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create ncr", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/ncrs/new", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/ncrs/new", "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(ncr.ID, 10), "success", "NCR "+ncr.Number+" created")
@@ -241,7 +242,7 @@ func (h *Handler) updateNCRStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logger.Warn("update ncr status", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(id, 10), "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(id, 10), "success", "NCR status updated")
@@ -269,7 +270,7 @@ func (h *Handler) recordDisposition(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logger.Warn("record ncr disposition", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(id, 10), "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(id, 10), "success", "Disposition recorded")
@@ -346,7 +347,7 @@ func (h *Handler) createCAPA(w http.ResponseWriter, r *http.Request) {
 	capa, err := h.service.CreateCAPA(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create capa", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/capas/new", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/capas/new", "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(capa.ID, 10), "success", "CAPA "+capa.Number+" created")
@@ -389,7 +390,7 @@ func (h *Handler) updateCAPAStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logger.Warn("update capa status", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "success", "CAPA status updated")
@@ -411,7 +412,7 @@ func (h *Handler) verifyCAPA(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logger.Warn("verify capa", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "success", "CAPA verified effective")
@@ -483,7 +484,7 @@ func (h *Handler) createAudit(w http.ResponseWriter, r *http.Request) {
 	audit, err := h.service.CreateAudit(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create audit", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/audits/new", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/audits/new", "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/audits/"+strconv.FormatInt(audit.ID, 10), "success", "Audit "+audit.Number+" created")
@@ -537,7 +538,7 @@ func (h *Handler) addFinding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logger.Warn("add finding", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/audits/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/audits/"+strconv.FormatInt(id, 10), "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/audits/"+strconv.FormatInt(id, 10), "success", "Finding added")
@@ -598,7 +599,7 @@ func (h *Handler) createSupplierQuality(w http.ResponseWriter, r *http.Request) 
 	record, err := h.service.CreateSupplierQuality(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create supplier quality", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/supplier-quality/new", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/supplier-quality/new", "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/supplier-quality/"+strconv.FormatInt(record.ID, 10), "success", "Supplier quality record created")
@@ -767,7 +768,7 @@ func (h *Handler) createInspection(w http.ResponseWriter, r *http.Request) {
 	_, err := h.service.CreateInspection(r.Context(), req)
 	if err != nil {
 		h.logger.Error("create inspection", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", qms.UserMessage(err))
 		return
 	}
 
@@ -891,6 +892,30 @@ func (h *Handler) requestCalibration(w http.ResponseWriter, r *http.Request) {
 // Advanced QMS (SPC, ATE, LIMS)
 // ============================================================================
 
+// jsonServiceError answers a service error on the JSON routes: 404 for the
+// listed not-found sentinels; 400 for a validation error (its message) and
+// for values Postgres refuses as out of range or malformed (SQLSTATE 22003
+// numeric_value_out_of_range, 22P02 invalid_text_representation); 500
+// otherwise, with the shared safe message.
+func jsonServiceError(w http.ResponseWriter, err error, notFound ...error) {
+	for _, sentinel := range notFound {
+		if errors.Is(err, sentinel) {
+			shared.JSONErrorFrom(w, http.StatusNotFound, err)
+			return
+		}
+	}
+	if errors.Is(err, shared.ErrValidation) {
+		shared.JSONError(w, http.StatusBadRequest, qms.UserMessage(err))
+		return
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == "22003" || pgErr.Code == "22P02") {
+		shared.JSONErrorFrom(w, http.StatusBadRequest, shared.ErrInvalidInput)
+		return
+	}
+	shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+}
+
 func (h *Handler) createSPCControlChart(w http.ResponseWriter, r *http.Request) {
 	var in qms.SPCChart
 	if err := shared.DecodeJSON(r, &in); err != nil {
@@ -900,7 +925,7 @@ func (h *Handler) createSPCControlChart(w http.ResponseWriter, r *http.Request) 
 	in.CompanyID = currentCompany(r)
 	created, err := h.service.CreateSPCChart(r.Context(), in)
 	if err != nil {
-		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+		jsonServiceError(w, err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)
@@ -915,11 +940,7 @@ func (h *Handler) recordSPCDataPoint(w http.ResponseWriter, r *http.Request) {
 	in.OperatorID = currentUser(r)
 	created, err := h.service.RecordSPCSample(r.Context(), currentCompany(r), in)
 	if err != nil {
-		if errors.Is(err, qms.ErrSPCChartNotFound) {
-			shared.JSONErrorFrom(w, http.StatusNotFound, err)
-			return
-		}
-		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+		jsonServiceError(w, err, qms.ErrSPCChartNotFound)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)
@@ -934,11 +955,7 @@ func (h *Handler) processATEResult(w http.ResponseWriter, r *http.Request) {
 	in.CompanyID = currentCompany(r)
 	created, err := h.service.RecordATETestResult(r.Context(), in)
 	if err != nil {
-		if errors.Is(err, qms.ErrATENotFound) {
-			shared.JSONErrorFrom(w, http.StatusNotFound, err)
-			return
-		}
-		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+		jsonServiceError(w, err, qms.ErrATENotFound)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)
@@ -954,7 +971,7 @@ func (h *Handler) createLIMSSample(w http.ResponseWriter, r *http.Request) {
 	in.CollectedBy = currentUser(r)
 	created, err := h.service.LogLabSample(r.Context(), in)
 	if err != nil {
-		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+		jsonServiceError(w, err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)
@@ -969,11 +986,7 @@ func (h *Handler) recordLIMSResult(w http.ResponseWriter, r *http.Request) {
 	in.TestedBy = currentUser(r)
 	created, err := h.service.RecordLabTest(r.Context(), currentCompany(r), in)
 	if err != nil {
-		if errors.Is(err, qms.ErrLabSampleNotFound) {
-			shared.JSONErrorFrom(w, http.StatusNotFound, err)
-			return
-		}
-		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+		jsonServiceError(w, err, qms.ErrLabSampleNotFound)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)

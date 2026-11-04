@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -565,6 +566,9 @@ func (r CreateSupplierQualityRequest) Validate() error {
 	if r.ActorID <= 0 {
 		return errors.New("qms: actor id required")
 	}
+	if math.IsNaN(r.QualityRating) || r.QualityRating < 0 || r.QualityRating > 100 {
+		return invalidf("Quality rating must be a number between 0 and 100.")
+	}
 	return nil
 }
 
@@ -784,11 +788,8 @@ func (s *Service) ReleaseQualityHold(ctx context.Context, id, companyID, actorID
 
 // CreateSPCChart creates a new SPC Chart for statistical process control
 func (s *Service) CreateSPCChart(ctx context.Context, chart SPCChart) (SPCChart, error) {
-	if chart.Name == "" || chart.Characteristic == "" {
-		return SPCChart{}, fmt.Errorf("qms: chart name and characteristic are required")
-	}
-	if chart.UCL <= chart.LCL {
-		return SPCChart{}, fmt.Errorf("qms: UCL must be greater than LCL")
+	if err := chart.Validate(); err != nil {
+		return SPCChart{}, err
 	}
 
 	// Default values if not specified
@@ -802,6 +803,12 @@ func (s *Service) CreateSPCChart(ctx context.Context, chart SPCChart) (SPCChart,
 // RecordSPCSample records a data point on an SPC chart of companyID; a chart
 // of another company is ErrSPCChartNotFound.
 func (s *Service) RecordSPCSample(ctx context.Context, companyID int64, sample SPCSample) (SPCSample, error) {
+	if sample.ChartID <= 0 {
+		return SPCSample{}, invalidf("Chart ID is required.")
+	}
+	if err := validateSPCValue("Value", sample.Value); err != nil {
+		return SPCSample{}, err
+	}
 	// 1. Fetch the corresponding chart
 	chart, err := s.repo.GetSPCChart(ctx, sample.ChartID, companyID)
 	if err != nil {
@@ -835,7 +842,7 @@ func (s *Service) RecordSPCSample(ctx context.Context, companyID int64, sample S
 // RegisterATEIntegration registers a new automated test equipment
 func (s *Service) RegisterATEIntegration(ctx context.Context, ate ATEIntegration) (ATEIntegration, error) {
 	if ate.EquipmentName == "" {
-		return ATEIntegration{}, fmt.Errorf("qms: equipment name is required")
+		return ATEIntegration{}, invalidf("Equipment name is required.")
 	}
 	if ate.Status == "" {
 		ate.Status = "ONLINE"
@@ -847,7 +854,7 @@ func (s *Service) RegisterATEIntegration(ctx context.Context, ate ATEIntegration
 // result.CompanyID; equipment of another company is ErrATENotFound.
 func (s *Service) RecordATETestResult(ctx context.Context, result ATETestResult) (ATETestResult, error) {
 	if result.EquipmentID <= 0 {
-		return ATETestResult{}, fmt.Errorf("qms: equipment ID is required")
+		return ATETestResult{}, invalidf("Equipment ID is required.")
 	}
 	equipment, err := s.repo.GetATEIntegration(ctx, result.EquipmentID, result.CompanyID)
 	if err != nil {
@@ -871,7 +878,7 @@ func (s *Service) RecordATETestResult(ctx context.Context, result ATETestResult)
 // LogLabSample registers a new sample into the Laboratory Information Management System (LIMS)
 func (s *Service) LogLabSample(ctx context.Context, sample LabSample) (LabSample, error) {
 	if sample.SampleNumber == "" {
-		return LabSample{}, fmt.Errorf("qms: sample number is required")
+		return LabSample{}, invalidf("Sample number is required.")
 	}
 	if sample.Status == "" {
 		sample.Status = "LOGGED"
@@ -886,7 +893,7 @@ func (s *Service) LogLabSample(ctx context.Context, sample LabSample) (LabSample
 // of another company is ErrLabSampleNotFound.
 func (s *Service) RecordLabTest(ctx context.Context, companyID int64, test LabTest) (LabTest, error) {
 	if test.SampleID <= 0 {
-		return LabTest{}, fmt.Errorf("qms: sample ID is required")
+		return LabTest{}, invalidf("Sample ID is required.")
 	}
 	if test.TestedAt.IsZero() {
 		test.TestedAt = s.now()

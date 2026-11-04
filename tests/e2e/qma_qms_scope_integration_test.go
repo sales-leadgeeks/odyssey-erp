@@ -264,3 +264,48 @@ func TestQMAQMSScopeTelemetry(t *testing.T) {
 	require.Equal(t, f.AdminID, h.id(`SELECT tested_by FROM qms_lab_tests WHERE id=$1`, testID), "tester is the session user")
 	require.Equal(t, "IN_TESTING", h.str(`SELECT status FROM qms_lab_samples WHERE id=$1`, ownSample))
 }
+
+// TestQMAQMSValidation posts out-of-range QMS input: an SPC sample or chart
+// limit past NUMERIC(10,4) answers 400 (it used to reach Postgres, raise
+// SQLSTATE 22003 and answer 500) and writes nothing; a NaN supplier quality
+// rating and an audit ending before it starts are refused with a danger
+// flash.
+func TestQMAQMSValidation(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newQMAQMSHarness(t, p, f)
+
+	chart := h.createSPCChart()
+	res := h.postJSON("/qms/spc/data", map[string]any{"ChartID": chart, "Value": 1e7})
+	require.Equal(t, http.StatusBadRequest, res.status, "SPC sample 1e7: body %s", res.body)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM qms_spc_samples WHERE chart_id=$1`, chart))
+
+	name := h.uniq("QMA SPC big")
+	res = h.postJSON("/qms/spc/charts", map[string]any{
+		"Name": name, "Characteristic": "diameter",
+		"UCL": 1e7, "LCL": 9.5, "UWL": 10.3, "LWL": 9.7, "TargetValue": 10, "SampleIntervalMin": 30,
+	})
+	require.Equal(t, http.StatusBadRequest, res.status, "SPC chart UCL 1e7: body %s", res.body)
+	res = h.postJSON("/qms/spc/charts", map[string]any{
+		"Name": name, "Characteristic": "diameter",
+		"UCL": 10.5, "LCL": 9.5, "UWL": 10.3, "LWL": 9.7, "TargetValue": 11, "SampleIntervalMin": 30,
+	})
+	require.Equal(t, http.StatusBadRequest, res.status, "SPC chart target above UWL: body %s", res.body)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM qms_spc_charts WHERE name=$1`, name))
+
+	notes := h.uniq("qma NaN rating")
+	res = h.postForm("/qms/supplier-quality", url.Values{
+		"supplier_id": {strconv.FormatInt(f.SupplierID, 10)}, "status": {"APPROVED"},
+		"quality_rating": {"NaN"}, "risk_level": {"LOW"}, "notes": {notes},
+	})
+	h.requireFlash(res, "danger")
+	require.Equal(t, "/qms/supplier-quality/new", res.location)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM supplier_quality WHERE notes=$1`, notes))
+
+	title := h.uniq("QMA audit backwards")
+	res = h.postForm("/qms/audits", url.Values{
+		"title": {title}, "audit_type": {"INTERNAL"}, "standard": {"ISO9001"}, "scope": {"qma"},
+		"planned_start": {"2026-12-10"}, "planned_end": {"2026-12-01"},
+	})
+	h.requireFlash(res, "danger")
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM audits WHERE title=$1`, title))
+}

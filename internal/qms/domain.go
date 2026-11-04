@@ -3,8 +3,11 @@ package qms
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // Status captures the state of a quality record.
@@ -319,6 +322,9 @@ func (r CreateAuditRequest) Validate() error {
 	if r.ActorID <= 0 {
 		return errors.New("qms: actor id required")
 	}
+	if r.PlannedStart != nil && r.PlannedEnd != nil && r.PlannedEnd.Before(*r.PlannedStart) {
+		return invalidf("The planned end date cannot be before the planned start date.")
+	}
 	return nil
 }
 
@@ -552,6 +558,33 @@ func (r CreateComplaintRequest) Validate() error {
 	return nil
 }
 
+// ValidationError reports QMS input refused by a validator. It unwraps to
+// shared.ErrValidation, so the JSON handlers answer 400, and its Message is
+// written for users (UserMessage shows it in flashes and JSON errors).
+type ValidationError struct {
+	Message string
+}
+
+func (e *ValidationError) Error() string { return "qms: " + e.Message }
+
+// Unwrap makes errors.Is(err, shared.ErrValidation) hold.
+func (e *ValidationError) Unwrap() error { return shared.ErrValidation }
+
+// invalidf builds a *ValidationError with a user-facing message.
+func invalidf(format string, args ...any) error {
+	return &ValidationError{Message: fmt.Sprintf(format, args...)}
+}
+
+// UserMessage is the text a handler shows for err: the message of a
+// *ValidationError, otherwise shared.UserSafeMessage.
+func UserMessage(err error) string {
+	var ve *ValidationError
+	if errors.As(err, &ve) {
+		return ve.Message
+	}
+	return shared.UserSafeMessage(err)
+}
+
 // QualityHold represents a blocking hold on an entity in QMS.
 type QualityHold struct {
 	ID              int64      `json:"id"`
@@ -645,6 +678,49 @@ type SPCChart struct {
 	SampleIntervalMin int
 	IsActive          bool
 	CreatedAt         time.Time
+}
+
+// SPCValueLimit bounds every SPC limit and sample value: the columns are
+// NUMERIC(10,4) (migrations/000090), so |v| >= 1e6 raises SQLSTATE 22003.
+const SPCValueLimit = 1e6
+
+// Validate checks the chart definition: name and characteristic set, every
+// limit finite and inside SPCValueLimit, LCL <= LWL <= TargetValue <= UWL <=
+// UCL with UCL > LCL, and a non-negative sample interval (0 takes the
+// default).
+func (c SPCChart) Validate() error {
+	if strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Characteristic) == "" {
+		return invalidf("Chart name and characteristic are required.")
+	}
+	for _, f := range []struct {
+		name string
+		v    float64
+	}{{"UCL", c.UCL}, {"LCL", c.LCL}, {"UWL", c.UWL}, {"LWL", c.LWL}, {"Target value", c.TargetValue}} {
+		if err := validateSPCValue(f.name, f.v); err != nil {
+			return err
+		}
+	}
+	if c.UCL <= c.LCL {
+		return invalidf("UCL must be greater than LCL.")
+	}
+	if !(c.LCL <= c.LWL && c.LWL <= c.TargetValue && c.TargetValue <= c.UWL && c.UWL <= c.UCL) {
+		return invalidf("Limits must satisfy LCL <= LWL <= target value <= UWL <= UCL.")
+	}
+	if c.SampleIntervalMin < 0 {
+		return invalidf("Sample interval cannot be negative.")
+	}
+	return nil
+}
+
+// validateSPCValue refuses a non-finite value or one outside SPCValueLimit.
+func validateSPCValue(name string, v float64) error {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return invalidf("%s must be a finite number.", name)
+	}
+	if math.Abs(v) >= SPCValueLimit {
+		return invalidf("%s must be between -%g and %g (exclusive).", name, SPCValueLimit, SPCValueLimit)
+	}
+	return nil
 }
 
 // SPCSample represents a data point on an SPC chart

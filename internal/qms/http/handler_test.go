@@ -2,15 +2,20 @@ package qmshttp
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
@@ -45,6 +50,62 @@ func TestCreateNCRRedirectsForInvalidInput(t *testing.T) {
 	}
 	if got := rec.Header().Get("Location"); got != "/qms/ncrs/new" {
 		t.Fatalf("redirect=%q", got)
+	}
+}
+
+// A NaN quality rating (strconv.ParseFloat accepts "NaN") is refused by the
+// validator before the supplier lookup and surfaces as a danger flash naming
+// the rule; the nil-repo service would panic if the request reached it.
+func TestCreateSupplierQualityRefusesNaNRating(t *testing.T) {
+	h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), qms.NewService(nil), nil, nil, rbac.Middleware{}, nil, nil)
+	form := url.Values{"supplier_id": {"1"}, "status": {"APPROVED"}, "quality_rating": {"NaN"}, "risk_level": {"LOW"}}
+	req := qmsRequestWithSession(t, http.MethodPost, "/qms/supplier-quality/", "7", "3")
+	req.Body = io.NopCloser(strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+
+	h.createSupplierQuality(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status=%d want %d", rec.Code, http.StatusSeeOther)
+	}
+	if got := rec.Header().Get("Location"); got != "/qms/supplier-quality/new" {
+		t.Fatalf("redirect=%q", got)
+	}
+	flash := shared.SessionFromContext(req.Context()).PopFlash()
+	if flash == nil || flash.Kind != "danger" {
+		t.Fatalf("flash=%+v want danger", flash)
+	}
+	if !strings.Contains(flash.Message, "rating") {
+		t.Fatalf("flash message %q does not name the rating rule", flash.Message)
+	}
+}
+
+// The JSON routes answer 400 for validation errors and for the SQLSTATEs
+// Postgres raises on out-of-range or malformed values, 404 for the listed
+// not-found sentinel, and 500 for anything else.
+func TestJSONServiceErrorStatus(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"validation", fmt.Errorf("x: %w", &qms.ValidationError{Message: "bad"}), http.StatusBadRequest},
+		{"shared validation", shared.ErrValidation, http.StatusBadRequest},
+		{"22003", fmt.Errorf("insert: %w", &pgconn.PgError{Code: "22003"}), http.StatusBadRequest},
+		{"22P02", &pgconn.PgError{Code: "22P02"}, http.StatusBadRequest},
+		{"other SQLSTATE", &pgconn.PgError{Code: "23503"}, http.StatusInternalServerError},
+		{"not found", fmt.Errorf("fetch: %w", qms.ErrSPCChartNotFound), http.StatusNotFound},
+		{"unknown", errors.New("boom"), http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			jsonServiceError(rec, tt.err, qms.ErrSPCChartNotFound)
+			if rec.Code != tt.want {
+				t.Fatalf("status=%d want %d", rec.Code, tt.want)
+			}
+		})
 	}
 }
 
