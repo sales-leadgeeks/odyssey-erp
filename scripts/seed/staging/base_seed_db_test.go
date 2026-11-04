@@ -22,9 +22,15 @@ import (
 // fully migrated (migration 000124) but NOT seeded. Every test gets its own
 // throwaway copy of that database (CREATE DATABASE ... TEMPLATE), so the
 // template is never written and tests cannot affect each other. They are
-// never meant for staging.
+// never meant for staging. A template migrated through 000142 (main/v0.11
+// line) is also accepted; see roleOneRevokeMigration.
 
 const baseTestDSNEnv = "STAGING_SEED_PG_DSN"
+
+// roleOneRevokeMigration is the migration that revokes the 000083
+// cmms/qms/documents grant from a non-admin role 1. On a template at or
+// above it baseRevokeRoleOneSQL finds nothing left to revoke.
+const roleOneRevokeMigration = 142
 
 var baseTestCreds = baseCredentials{
 	AdminEmail: "admin@staging.odyssey.local", AdminPassword: "admin-test-pw",
@@ -168,6 +174,16 @@ func (d *baseTestDB) snapshot(t *testing.T) map[string]string {
 	return out
 }
 
+// migrationVersion returns the template's schema_migrations version.
+func (d *baseTestDB) migrationVersion(t *testing.T) int {
+	t.Helper()
+	var v int
+	if err := d.Pool.QueryRow(context.Background(), `SELECT version FROM schema_migrations`).Scan(&v); err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	return v
+}
+
 func stepIDs(res *baseResult) map[string]int64 {
 	out := map[string]int64{}
 	for _, s := range res.Steps {
@@ -181,7 +197,8 @@ func TestBaseSeedDBCleanApply(t *testing.T) {
 	ctx := context.Background()
 
 	// On a migrations-only database some admin permissions already exist
-	// (migrations insert them) and role 1 holds the 000083 module grants.
+	// (migrations insert them) and role 1 holds the 000083 module grants,
+	// unless the template is at or above 000142, which revokes them.
 	migrationPerms := d.scalar(t, `SELECT COUNT(*)::text FROM permissions WHERE name = ANY($1)`, baseAdminPermissions)
 	roleOneGrants := d.scalar(t, `SELECT COUNT(*)::text FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
 		WHERE rp.role_id = 1 AND (p.name LIKE 'cmms.%' OR p.name LIKE 'qms.%' OR p.name LIKE 'documents.%')`)
@@ -200,7 +217,11 @@ func TestBaseSeedDBCleanApply(t *testing.T) {
 	if fmt.Sprint(res.count("reused")) != migrationPerms || res.count("created")+res.count("reused") != len(res.Steps) || len(res.Steps) < 20 {
 		t.Fatalf("clean apply: %d created, %d reused of %d steps; want all created except the %s migration permissions", res.count("created"), res.count("reused"), len(res.Steps), migrationPerms)
 	}
-	if fmt.Sprint(len(res.Revoked)) != roleOneGrants || roleOneGrants == "0" || res.RevokedRole != roleOneName {
+	if d.migrationVersion(t) >= roleOneRevokeMigration {
+		if roleOneGrants != "0" || len(res.Revoked) != 0 {
+			t.Errorf("template at or above %06d: role 1 %q had %s cmms/qms/documents grants and the seeder revoked %d; want 0 and 0", roleOneRevokeMigration, roleOneName, roleOneGrants, len(res.Revoked))
+		}
+	} else if fmt.Sprint(len(res.Revoked)) != roleOneGrants || roleOneGrants == "0" || res.RevokedRole != roleOneName {
 		t.Errorf("revoked %d grant(s) from %q; want the %s cmms/qms/documents grants of role 1 %q", len(res.Revoked), res.RevokedRole, roleOneGrants, roleOneName)
 	}
 	if !res.GRNCreated || res.POID <= 0 {
@@ -587,8 +608,11 @@ func TestBaseSeedDBCheckMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("check on unseeded db: %v", err)
 	}
-	if !res.Check || res.count("created") == 0 || len(res.Revoked) == 0 {
-		t.Fatalf("check on unseeded db: check=%v missing=%d revoke=%d; want missing rows and pending revocations", res.Check, res.count("created"), len(res.Revoked))
+	// Below 000142 role 1 still holds the 000083 grants, so --check reports
+	// them as pending revocations; from 000142 the migration has removed them.
+	wantRevocations := d.migrationVersion(t) < roleOneRevokeMigration
+	if !res.Check || res.count("created") == 0 || (len(res.Revoked) != 0) != wantRevocations {
+		t.Fatalf("check on unseeded db: check=%v missing=%d revoke=%d; want missing rows and pending revocations=%v", res.Check, res.count("created"), len(res.Revoked), wantRevocations)
 	}
 	if got := d.snapshot(t); fmt.Sprint(got) != fmt.Sprint(before) {
 		t.Fatalf("--check wrote to the database")
