@@ -1,0 +1,126 @@
+# Tenancy-check allowlist: sqlc queries that look up a company-scoped table by id
+# without referencing company_id. One entry per line: file:QueryName # reason
+# Entries are an inventory for a later sweep; remove a line once the query is scoped.
+# make tenancy-check warns about entries that no longer match a flagged query.
+sql/queries/ap.sql:UpdateAPStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/ap.sql:PostAPInvoice # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/ap.sql:VoidAPInvoice # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/ap.sql:GetAPInvoice # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/ap.sql:GetAPInvoiceBalance # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/ap.sql:GetAPInvoiceBalanceWithDebitNotes # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/banking.sql:GetBankAccount # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/banking.sql:UpdateBankAccount # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/boardpack.sql:MarkInProgress # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/boardpack.sql:MarkReady # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/boardpack.sql:MarkFailed # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/boardpack.sql:AggregateAccountBalances # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/close.sql:UpdateAccountingPeriodStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/close.sql:UpdateRunStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/cmms.sql:UpdateWorkOrder # pre-existing (audit 2026-11-04), removed by S2
+sql/queries/cmms.sql:UpdateAsset # pre-existing (audit 2026-11-04), removed by S2
+sql/queries/cmms.sql:LinkWorkOrderPMSchedule # pre-existing (audit 2026-11-04), removed by S2
+sql/queries/cmms.sql:UpdatePMScheduleNextDue # pre-existing (audit 2026-11-04), removed by S2
+sql/queries/cmms.sql:UpdateIoTSensorReading # pre-existing (audit 2026-11-04), removed by S2
+sql/queries/cmms.sql:ResolvePredictiveAlert # pre-existing (audit 2026-11-04), removed by S2
+sql/queries/connectors.sql:ClaimOutboxCommand # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/connectors.sql:UpdateOutboxCommandState # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/connectors.sql:MarkInboxEventProcessed # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/connectors.sql:UpdateSyncRun # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:IncrementNumberingSequence # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:UpdateDocument # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:DeleteDocument # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:SetCurrentDocumentVersion # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:LockDocumentVersionStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:UpdateDocumentVersionStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:DeleteDocumentACL # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:DeleteDocumentLink # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:UpdateReviewStepStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:ReleaseLegalHold # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:UpdateDispositionExecution # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:MarkDocumentRetentionExpired # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:GetDocumentOCRJob # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:UpdateDocumentOCRJob # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/documents.sql:DisableCollaborationSession # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/elimination.sql:ElimLoadAccountingPeriod # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_ap_q1.sql:UpdateAPInvoiceDuplicateStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_bankfeeds.sql:GetBankConnection # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_bankfeeds.sql:UpdateBankConnectionStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_forecasting.sql:GetForecastScenario # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_forecasting.sql:UpdateForecastRunStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_forecasting.sql:GetForecastRun # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_treasury.sql:UpdateTreasurySupplierBankAccountVerification # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_treasury.sql:GetTreasurySupplierBankAccount # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_treasury_batches.sql:GetTreasuryPaymentBatch # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_treasury_batches.sql:UpdateTreasuryPaymentBatchStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_treasury_batches.sql:UpdateTreasuryPaymentBatchRevision # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_treasury_batches.sql:UpdateTreasuryPaymentBatchTotal # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_treasury_export.sql:UpdateTreasuryPaymentBatchExport # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/finance_treasury_settlement.sql:UpdateTreasuryPaymentBatchSettlement # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/freight.sql:DeleteRateSurcharge # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:GetRouteOptimizationJob # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:UpdateRouteOptimizationJobStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:GetCarrier # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:UpdateCarrierStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:GetFleet # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:UpdateFleetStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:GetVehicle # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:UpdateVehicleStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:GetDriver # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:UpdateDriverStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:GetShipment # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:UpdateShipmentStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:AssignShipmentTransportCarrier # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:AssignShipmentTransportFleet # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:GetTrip # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/logistics.sql:UpdateTripStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/masterdata.sql:UpdateCategory # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/masterdata.sql:DeleteCategory # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/masterdata.sql:UpdateSupplier # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/masterdata.sql:DeleteSupplier # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/masterdata.sql:DeleteBranch # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/masterdata.sql:UpdateProduct # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/masterdata.sql:DeleteProduct # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/masterdata.sql:SoftDeleteProduct # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/mrp_governance.sql:UpdatePolicyStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/mrp_governance.sql:MarkChallengeUsed # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/mrp_governance.sql:UpdateInspectionStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/mrp_governance.sql:UpdateHoldStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/mrp_governance.sql:UpdateNCRStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/mrp_governance.sql:UpdateCAPAStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/mrp_governance.sql:UpdateSubcontractReceiptStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/orders.sql:UpdateStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/orders.sql:UpdateStatusConfirmed # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/orders.sql:LockReturnDeliveryOrder # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/outbox.sql:MarkOutboxEventPublished # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/outbox.sql:MarkOutboxEventFailed # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement.sql:UpdatePRStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement.sql:UpdatePOStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement.sql:SetPOApproval # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement.sql:UpdateGRNStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement.sql:UpdateGoodsReturnGRNStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement.sql:ConfirmGoodsReturnGRN # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement.sql:CancelGoodsReturnGRN # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement_contracts.sql:UpdateSupplierContractStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement_contracts.sql:ApproveSupplierContract # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement_contracts.sql:TerminateSupplierContract # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement_contracts.sql:SetContractExpiryNotificationSent # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement_contracts.sql:UpdateScorecardScores # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement_contracts.sql:PublishSupplierScorecard # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement_contracts.sql:ApprovePOVariance # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/procurement_contracts.sql:RejectPOVariance # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/qms.sql:UpdateNCR # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:QMSUpdateNCRStatus # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:UpdateCAPA # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:QMSUpdateCAPAStatus # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:UpdateAudit # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:UpdateSupplierQuality # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:UpdateQualityObjective # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:UpdateQMSInspectionStatus # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:UpdateCustomerComplaint # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:UpdateCustomerComplaintStatus # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:GetSPCChart # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:GetATEIntegration # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:GetLabSample # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/qms.sql:UpdateLabSampleStatus # pre-existing (audit 2026-11-04), removed by S11|S12
+sql/queries/reporting.sql:UpdateReportRunStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
+sql/queries/variance.sql:VarLoadAccountingPeriod # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
