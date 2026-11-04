@@ -250,6 +250,37 @@ jobs:
             exit 1
           fi
 
+      # Quality / maintenance audit suites (tests/e2e/qma_*_integration_test.go):
+      # CMMS and QMS tenancy, state machines, audit trail, numbering, outbox and
+      # migration backfills. Same triggers and database as the O2C step above.
+      # Unlike that step there is no "no suites yet" gate: the suites exist, so
+      # a filter that matches nothing must fail the PASS grep.
+      - name: Integration tests (quality-maintenance audit)
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' &&
+           (github.base_ref == 'main' || github.base_ref == 'release/v0.11-finance-prep'))
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          MIGRATE_BIN="$(command -v migrate)"
+          export MIGRATE_BIN
+          go test -tags integration ./tests/e2e/ -p 1 -count=1 -v -timeout 10m \
+            -run 'TestQMA' \
+            2>&1 | tee qma-integration.log
+          # A suite that skips (for example for a missing PG_DSN) or a filter
+          # that matches nothing would otherwise be a silent green. Any SKIP
+          # line fails, top-level TestQMA* suites and their subtests alike.
+          if grep -q -- '--- SKIP' qma-integration.log; then
+            echo "qma integration suite was skipped" >&2
+            exit 1
+          fi
+          if ! grep -q -- '--- PASS' qma-integration.log; then
+            echo "no qma integration test ran" >&2
+            exit 1
+          fi
+
       - name: Application logs
         if: failure()
         run: tail -n 300 server.log || true
