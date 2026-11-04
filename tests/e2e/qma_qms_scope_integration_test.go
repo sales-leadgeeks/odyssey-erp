@@ -39,7 +39,9 @@ func TestQMAQMSScopeByIdRoutes(t *testing.T) {
 	require.Equal(t, http.StatusOK, h.get(ownNCRPath).status, "own NCR")
 	h.requireFlash(h.postForm(ownNCRPath+"/status", url.Values{"status": {"UNDER_REVIEW"}}), "success")
 	require.Equal(t, "UNDER_REVIEW", h.str(`SELECT status FROM ncrs WHERE id=$1`, ownNCR))
-	h.requireFlash(h.postForm(ownNCRPath+"/disposition", url.Values{"disposition_type": {"REWORK"}, "description": {"qma"}}), "success")
+	// The approver must not be the NCR's detector/creator (S13).
+	approver := h.as(h.otherUser(h.ncrActor[ownNCR]))
+	h.requireFlash(approver.postForm(ownNCRPath+"/disposition", url.Values{"disposition_type": {"REWORK"}, "description": {"qma"}}), "success")
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM ncr_dispositions WHERE ncr_id=$1`, ownNCR))
 
 	foreignNCR := h.foreignNCR()

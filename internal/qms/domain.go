@@ -2,6 +2,7 @@ package qms
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -366,7 +367,87 @@ var (
 	ErrSPCChartNotFound         = errors.New("qms: SPC chart not found")
 	ErrATENotFound              = errors.New("qms: ATE integration not found")
 	ErrLabSampleNotFound        = errors.New("qms: lab sample not found")
+
+	// ErrInvalidTransition is returned (wrapped with the pair) when a status
+	// change is not in the NCR or CAPA transition table, or targets a status
+	// owned by a dedicated action (DISPOSITIONED, EFFECTIVE).
+	ErrInvalidTransition = errors.New("qms: invalid status transition")
+	// ErrStatusChanged is returned when the record left the status it was
+	// read in before the compare-and-set update ran.
+	ErrStatusChanged = errors.New("qms: status changed concurrently")
+	// ErrSelfApproval: the detector or creator of an NCR cannot approve its
+	// disposition.
+	ErrSelfApproval = errors.New("qms: the detector or creator of an NCR cannot approve its disposition")
+	// ErrSelfVerification: the owner of a CAPA cannot verify its effectiveness.
+	ErrSelfVerification = errors.New("qms: the owner of a CAPA cannot verify it")
+	// ErrNCRNotDispositionable: only OPEN or UNDER_REVIEW NCRs take a
+	// disposition.
+	ErrNCRNotDispositionable = errors.New("qms: NCR cannot be dispositioned in its current status")
+	// ErrNCRAlreadyDispositioned: an NCR takes exactly one disposition.
+	ErrNCRAlreadyDispositioned = errors.New("qms: NCR already has a disposition")
+	// ErrInvalidDispositionType: the disposition type is not one of
+	// DispositionTypes.
+	ErrInvalidDispositionType = errors.New("qms: invalid disposition type")
+	// ErrVerificationResultRequired: VerifyCAPA records the verification
+	// result, so it must be given.
+	ErrVerificationResultRequired = errors.New("qms: verification result required")
 )
+
+// DispositionTypes are the accepted ncr_dispositions.disposition_type values.
+var DispositionTypes = []string{"REWORK", "REPAIR", "USE_AS_IS", "SCRAP", "RETURN_TO_SUPPLIER"}
+
+// ncrTransitions lists the statuses an NCR may move to through the status
+// action. DISPOSITIONED is reachable only through RecordDisposition; CLOSED
+// and CANCELLED are terminal.
+var ncrTransitions = map[Status][]Status{
+	NCRStatusOpen:          {NCRStatusUnderReview, NCRStatusCancelled},
+	NCRStatusUnderReview:   {NCRStatusOpen, NCRStatusCancelled},
+	NCRStatusDispositioned: {NCRStatusClosed},
+	NCRStatusClosed:        nil,
+	NCRStatusCancelled:     nil,
+}
+
+// capaTransitions lists the statuses a CAPA may move to. EFFECTIVE is
+// reachable only through VerifyCAPA (VERIFYING -> EFFECTIVE); CLOSED is
+// terminal.
+var capaTransitions = map[Status][]Status{
+	CAPAStatusOpen:       {CAPAStatusInProgress},
+	CAPAStatusInProgress: {CAPAStatusVerifying},
+	CAPAStatusVerifying:  {CAPAStatusInProgress, CAPAStatusEffective},
+	CAPAStatusEffective:  {CAPAStatusClosed},
+	CAPAStatusClosed:     nil,
+}
+
+// NextNCRStatus reports whether an NCR may move from one status to another.
+// from == to is an idempotent no-op for any known status.
+func NextNCRStatus(from, to Status) error {
+	return nextStatus("NCR", ncrTransitions, from, to)
+}
+
+// NextCAPAStatus reports whether a CAPA may move from one status to another.
+// from == to is an idempotent no-op for any known status.
+func NextCAPAStatus(from, to Status) error {
+	return nextStatus("CAPA", capaTransitions, from, to)
+}
+
+func nextStatus(kind string, table map[Status][]Status, from, to Status) error {
+	allowed, known := table[from]
+	if !known {
+		return fmt.Errorf("%w: unknown %s status %s", ErrInvalidTransition, kind, from)
+	}
+	if _, ok := table[to]; !ok {
+		return fmt.Errorf("%w: unknown %s status %s", ErrInvalidTransition, kind, to)
+	}
+	if from == to {
+		return nil
+	}
+	for _, s := range allowed {
+		if s == to {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s %s to %s", ErrInvalidTransition, kind, from, to)
+}
 
 // Inspection represents a QMS Inspection.
 type Inspection struct {

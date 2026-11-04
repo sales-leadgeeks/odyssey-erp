@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,12 +13,26 @@ import (
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrSupplierNotFound, "Supplier not found.")
+	shared.RegisterUserSafeMessage(ErrInvalidTransition, "This status change is not allowed from the current status.")
+	shared.RegisterUserSafeMessage(ErrStatusChanged, "The record was changed by someone else. Reload and try again.")
+	shared.RegisterUserSafeMessage(ErrSelfApproval, "The user who detected or created this NCR cannot approve its disposition.")
+	shared.RegisterUserSafeMessage(ErrSelfVerification, "The CAPA owner cannot verify its effectiveness.")
+	shared.RegisterUserSafeMessage(ErrNCRNotDispositionable, "Only an open or under-review NCR can be dispositioned.")
+	shared.RegisterUserSafeMessage(ErrNCRAlreadyDispositioned, "This NCR already has a disposition.")
+	shared.RegisterUserSafeMessage(ErrInvalidDispositionType, "Choose a valid disposition type.")
+	shared.RegisterUserSafeMessage(ErrVerificationResultRequired, "Enter the verification result.")
 }
+
+// NCRGuard is a per-target check UpdateNCRStatus runs on the loaded NCR
+// before the compare-and-set update; a non-nil error refuses the change.
+type NCRGuard func(ctx context.Context, ncr NonConformanceReport) error
 
 // Service orchestrates QMS operations.
 type Service struct {
 	repo *Repository
 	now  func() time.Time
+	// closeGuards run before an NCR moves to CLOSED.
+	closeGuards []NCRGuard
 }
 
 // NewService constructs a Service instance.
@@ -79,23 +94,75 @@ func (s *Service) UpdateNCR(ctx context.Context, id, companyID int64, req Update
 	return s.repo.UpdateNCR(ctx, id, companyID, req)
 }
 
-// UpdateNCRStatus transitions the status of an NCR of companyID.
+// UpdateNCRStatus moves an NCR of companyID along the NCR transition table
+// (NextNCRStatus): load scoped, check the transition, run the per-target
+// guards, then compare-and-set on the status read. DISPOSITIONED is refused
+// here (RecordDisposition owns it); setting the current status is a no-op.
 func (s *Service) UpdateNCRStatus(ctx context.Context, id, companyID int64, status Status, actorID int64) (NonConformanceReport, error) {
-	if err := validateNCRStatusTransition(status); err != nil {
+	if _, known := ncrTransitions[status]; !known {
+		return NonConformanceReport{}, fmt.Errorf("%w: unknown NCR status %s", ErrInvalidTransition, status)
+	}
+	if status == NCRStatusDispositioned {
+		return NonConformanceReport{}, fmt.Errorf("%w: record a disposition to move an NCR to %s", ErrInvalidTransition, status)
+	}
+	if actorID <= 0 {
+		return NonConformanceReport{}, errors.New("qms: actor id required")
+	}
+	ncr, err := s.repo.GetNCR(ctx, id, companyID)
+	if err != nil {
 		return NonConformanceReport{}, err
 	}
-	return s.repo.UpdateNCRStatus(ctx, id, companyID, status, actorID)
+	if err := NextNCRStatus(ncr.Status, status); err != nil {
+		return NonConformanceReport{}, err
+	}
+	if ncr.Status == status {
+		return ncr, nil
+	}
+	if status == NCRStatusClosed {
+		for _, guard := range s.closeGuards {
+			if err := guard(ctx, ncr); err != nil {
+				return NonConformanceReport{}, err
+			}
+		}
+	}
+	return s.repo.UpdateNCRStatus(ctx, id, companyID, ncr.Status, status)
 }
 
-// RecordDisposition records the disposition for an NCR of req.CompanyID.
+// RecordDisposition records the single disposition of an NCR of
+// req.CompanyID and moves it to DISPOSITIONED, in one transaction with the
+// NCR row locked. Only an OPEN or UNDER_REVIEW NCR takes a disposition, and
+// the approver may be neither its detector nor its creator.
 func (s *Service) RecordDisposition(ctx context.Context, req RecordDispositionRequest) (NCRDisposition, error) {
 	if err := req.Validate(); err != nil {
 		return NCRDisposition{}, err
 	}
-	if _, err := s.repo.GetNCR(ctx, req.NCRID, req.CompanyID); err != nil {
+	var out NCRDisposition
+	err := s.repo.WithTx(ctx, func(tx *Repository) error {
+		ncr, err := tx.GetNCRForUpdate(ctx, req.NCRID, req.CompanyID)
+		if err != nil {
+			return err
+		}
+		switch ncr.Status {
+		case NCRStatusOpen, NCRStatusUnderReview:
+		case NCRStatusDispositioned:
+			return fmt.Errorf("%w: NCR %d", ErrNCRAlreadyDispositioned, ncr.ID)
+		default:
+			return fmt.Errorf("%w: NCR %d is %s", ErrNCRNotDispositionable, ncr.ID, ncr.Status)
+		}
+		if req.ApprovedBy == ncr.DetectedBy || req.ApprovedBy == ncr.CreatedBy {
+			return fmt.Errorf("%w: user %d on NCR %d", ErrSelfApproval, req.ApprovedBy, ncr.ID)
+		}
+		out, err = tx.InsertDisposition(ctx, req)
+		if err != nil {
+			return err
+		}
+		_, err = tx.UpdateNCRStatus(ctx, ncr.ID, req.CompanyID, ncr.Status, NCRStatusDispositioned)
+		return err
+	})
+	if err != nil {
 		return NCRDisposition{}, err
 	}
-	return s.repo.InsertDisposition(ctx, req)
+	return out, nil
 }
 
 // CreateCAPA creates a new corrective/preventive action.
@@ -144,12 +211,56 @@ func (s *Service) UpdateCAPA(ctx context.Context, id, companyID int64, req Updat
 	return s.repo.UpdateCAPA(ctx, id, companyID, req)
 }
 
-// UpdateCAPAStatus transitions the status of a CAPA of companyID.
+// UpdateCAPAStatus moves a CAPA of companyID along the CAPA transition
+// table (NextCAPAStatus) with a compare-and-set on the status read. EFFECTIVE
+// is refused here (VerifyCAPA owns it); setting the current status is a
+// no-op.
 func (s *Service) UpdateCAPAStatus(ctx context.Context, id, companyID int64, status Status, actorID int64) (CorrectiveAction, error) {
-	if err := validateCAPAStatusTransition(status); err != nil {
+	if _, known := capaTransitions[status]; !known {
+		return CorrectiveAction{}, fmt.Errorf("%w: unknown CAPA status %s", ErrInvalidTransition, status)
+	}
+	if status == CAPAStatusEffective {
+		return CorrectiveAction{}, fmt.Errorf("%w: use verify to mark a CAPA %s", ErrInvalidTransition, status)
+	}
+	if actorID <= 0 {
+		return CorrectiveAction{}, errors.New("qms: actor id required")
+	}
+	capa, err := s.repo.GetCAPA(ctx, id, companyID)
+	if err != nil {
 		return CorrectiveAction{}, err
 	}
-	return s.repo.UpdateCAPAStatus(ctx, id, companyID, status, actorID)
+	if err := NextCAPAStatus(capa.Status, status); err != nil {
+		return CorrectiveAction{}, err
+	}
+	if capa.Status == status {
+		return capa, nil
+	}
+	return s.repo.UpdateCAPAStatus(ctx, id, companyID, capa.Status, status)
+}
+
+// VerifyCAPA records the effectiveness verification of a VERIFYING CAPA of
+// companyID and moves it to EFFECTIVE. The CAPA owner cannot verify it
+// (ErrSelfVerification); the route holding qms.capa.verify is the only
+// caller.
+func (s *Service) VerifyCAPA(ctx context.Context, id, companyID, actorID int64, result string) (CorrectiveAction, error) {
+	result = strings.TrimSpace(result)
+	if result == "" {
+		return CorrectiveAction{}, ErrVerificationResultRequired
+	}
+	if actorID <= 0 {
+		return CorrectiveAction{}, errors.New("qms: actor id required")
+	}
+	capa, err := s.repo.GetCAPA(ctx, id, companyID)
+	if err != nil {
+		return CorrectiveAction{}, err
+	}
+	if capa.Status != CAPAStatusVerifying {
+		return CorrectiveAction{}, fmt.Errorf("%w: only a %s CAPA can be verified, CAPA %d is %s", ErrInvalidTransition, CAPAStatusVerifying, id, capa.Status)
+	}
+	if actorID == capa.OwnerID {
+		return CorrectiveAction{}, fmt.Errorf("%w: user %d on CAPA %d", ErrSelfVerification, actorID, id)
+	}
+	return s.repo.VerifyCAPA(ctx, id, companyID, result)
 }
 
 // CreateAudit creates a new audit.
@@ -334,6 +445,9 @@ func (r RecordDispositionRequest) Validate() error {
 	}
 	if strings.TrimSpace(r.DispositionType) == "" {
 		return errors.New("qms: disposition type required")
+	}
+	if !slices.Contains(DispositionTypes, r.DispositionType) {
+		return fmt.Errorf("%w: %s", ErrInvalidDispositionType, r.DispositionType)
 	}
 	if r.ApprovedBy <= 0 {
 		return errors.New("qms: approved by required")
@@ -537,32 +651,6 @@ func (r RecordMeasurementRequest) Validate() error {
 		return errors.New("qms: actor id required")
 	}
 	return nil
-}
-
-func validateNCRStatusTransition(newStatus Status) error {
-	validStatuses := []Status{
-		NCRStatusOpen, NCRStatusUnderReview, NCRStatusDispositioned,
-		NCRStatusClosed, NCRStatusCancelled,
-	}
-	for _, s := range validStatuses {
-		if s == newStatus {
-			return nil
-		}
-	}
-	return fmt.Errorf("qms: invalid NCR status %s", newStatus)
-}
-
-func validateCAPAStatusTransition(newStatus Status) error {
-	validStatuses := []Status{
-		CAPAStatusOpen, CAPAStatusInProgress, CAPAStatusVerifying,
-		CAPAStatusEffective, CAPAStatusClosed,
-	}
-	for _, s := range validStatuses {
-		if s == newStatus {
-			return nil
-		}
-	}
-	return fmt.Errorf("qms: invalid CAPA status %s", newStatus)
 }
 
 // =============================================================================

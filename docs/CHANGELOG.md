@@ -62,6 +62,14 @@ remain immutable. See the [release notes](releases/v0.10.0-rc.4.md).
   readings, predictive models and new alerts. The log-only
   `fixed_assets.asset.disposed` CMMS handler was removed; those events are now
   acknowledged as unhandled.
+- QMS NCR and CAPA status changes follow transition tables and are
+  compare-and-set updates. An NCR takes a single disposition, which moves it
+  to `DISPOSITIONED`; only a dispositioned NCR can be closed. A CAPA becomes
+  `EFFECTIVE` only through the new verify action, gated by `qms.capa.verify`.
+  Separation of duties: the detector or creator of an NCR cannot approve its
+  disposition and the CAPA owner cannot verify it, so a company needs a second
+  user with `qms.ncr.manage` / `qms.capa.verify`
+  ([QMS guide](guides/qms.md#separation-of-duties)).
 - Migrations `000138` (composite company foreign keys for CMMS references),
   `000139` (backfill `next_due_meter` for meter-based schedules) and `000140`
   (unique open predictive alert per sensor/model) are for the main/v0.11 line

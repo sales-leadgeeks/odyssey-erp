@@ -2,6 +2,7 @@ package qms
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -50,5 +51,86 @@ func TestNormaliseStatus(t *testing.T) {
 	}
 	if got := NormaliseStatus("unknown"); got != NCRStatusOpen {
 		t.Fatalf("invalid status=%q want %q", got, NCRStatusOpen)
+	}
+}
+
+func TestNextNCRStatus(t *testing.T) {
+	statuses := []Status{NCRStatusOpen, NCRStatusUnderReview, NCRStatusDispositioned, NCRStatusClosed, NCRStatusCancelled}
+	allowed := map[[2]Status]bool{
+		{NCRStatusOpen, NCRStatusUnderReview}:      true,
+		{NCRStatusOpen, NCRStatusCancelled}:        true,
+		{NCRStatusUnderReview, NCRStatusOpen}:      true,
+		{NCRStatusUnderReview, NCRStatusCancelled}: true,
+		{NCRStatusDispositioned, NCRStatusClosed}:  true,
+	}
+	for _, from := range statuses {
+		for _, to := range statuses {
+			err := NextNCRStatus(from, to)
+			want := from == to || allowed[[2]Status{from, to}]
+			if want && err != nil {
+				t.Errorf("%s -> %s: unexpected error %v", from, to, err)
+			}
+			if !want && !errors.Is(err, ErrInvalidTransition) {
+				t.Errorf("%s -> %s: err=%v want ErrInvalidTransition", from, to, err)
+			}
+		}
+	}
+	for _, pair := range [][2]Status{{"BOGUS", NCRStatusOpen}, {NCRStatusOpen, "BOGUS"}, {NCRStatusOpen, CAPAStatusVerifying}} {
+		if err := NextNCRStatus(pair[0], pair[1]); !errors.Is(err, ErrInvalidTransition) {
+			t.Errorf("%s -> %s: err=%v want ErrInvalidTransition", pair[0], pair[1], err)
+		}
+	}
+}
+
+func TestNextCAPAStatus(t *testing.T) {
+	statuses := []Status{CAPAStatusOpen, CAPAStatusInProgress, CAPAStatusVerifying, CAPAStatusEffective, CAPAStatusClosed}
+	allowed := map[[2]Status]bool{
+		{CAPAStatusOpen, CAPAStatusInProgress}:      true,
+		{CAPAStatusInProgress, CAPAStatusVerifying}: true,
+		{CAPAStatusVerifying, CAPAStatusInProgress}: true,
+		{CAPAStatusVerifying, CAPAStatusEffective}:  true,
+		{CAPAStatusEffective, CAPAStatusClosed}:     true,
+	}
+	for _, from := range statuses {
+		for _, to := range statuses {
+			err := NextCAPAStatus(from, to)
+			want := from == to || allowed[[2]Status{from, to}]
+			if want && err != nil {
+				t.Errorf("%s -> %s: unexpected error %v", from, to, err)
+			}
+			if !want && !errors.Is(err, ErrInvalidTransition) {
+				t.Errorf("%s -> %s: err=%v want ErrInvalidTransition", from, to, err)
+			}
+		}
+	}
+	for _, pair := range [][2]Status{{"BOGUS", CAPAStatusOpen}, {CAPAStatusOpen, "BOGUS"}, {CAPAStatusOpen, NCRStatusCancelled}} {
+		if err := NextCAPAStatus(pair[0], pair[1]); !errors.Is(err, ErrInvalidTransition) {
+			t.Errorf("%s -> %s: err=%v want ErrInvalidTransition", pair[0], pair[1], err)
+		}
+	}
+}
+
+// The status routes refuse the targets owned by RecordDisposition and
+// VerifyCAPA before touching the repository.
+func TestStatusRoutesRefuseActionOwnedTargets(t *testing.T) {
+	svc := NewService(nil)
+	ctx := context.Background()
+	if _, err := svc.UpdateNCRStatus(ctx, 1, 1, NCRStatusDispositioned, 1); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("NCR DISPOSITIONED: err=%v want ErrInvalidTransition", err)
+	}
+	if _, err := svc.UpdateCAPAStatus(ctx, 1, 1, CAPAStatusEffective, 1); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("CAPA EFFECTIVE: err=%v want ErrInvalidTransition", err)
+	}
+}
+
+func TestDispositionAndVerifyValidateWithoutRepository(t *testing.T) {
+	svc := NewService(nil)
+	ctx := context.Background()
+	_, err := svc.RecordDisposition(ctx, RecordDispositionRequest{CompanyID: 1, NCRID: 1, DispositionType: "BURN", ApprovedBy: 2, ActorID: 2})
+	if !errors.Is(err, ErrInvalidDispositionType) {
+		t.Fatalf("disposition type: err=%v want ErrInvalidDispositionType", err)
+	}
+	if _, err := svc.VerifyCAPA(ctx, 1, 1, 2, "  "); !errors.Is(err, ErrVerificationResultRequired) {
+		t.Fatalf("verify: err=%v want ErrVerificationResultRequired", err)
 	}
 }

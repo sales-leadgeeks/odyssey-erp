@@ -390,6 +390,7 @@ type Querier interface {
 	GetMeterReading(ctx context.Context, arg GetMeterReadingParams) (MeterReading, error)
 	GetNCR(ctx context.Context, arg GetNCRParams) (Ncr, error)
 	GetNCRDisposition(ctx context.Context, arg GetNCRDispositionParams) (NcrDisposition, error)
+	GetNCRForUpdate(ctx context.Context, arg GetNCRForUpdateParams) (Ncr, error)
 	GetNumberingRuleForCategory(ctx context.Context, arg GetNumberingRuleForCategoryParams) (DocumentNumberingRule, error)
 	GetObjectMappingByLocal(ctx context.Context, arg GetObjectMappingByLocalParams) (ConnectorObjectMapping, error)
 	GetObjectMappingByRemote(ctx context.Context, arg GetObjectMappingByRemoteParams) (ConnectorObjectMapping, error)
@@ -897,8 +898,15 @@ type Querier interface {
 	PostAPInvoice(ctx context.Context, arg PostAPInvoiceParams) error
 	PostARInvoice(ctx context.Context, arg PostARInvoiceParams) error
 	PublishSupplierScorecard(ctx context.Context, arg PublishSupplierScorecardParams) error
+	// QMSUpdateCAPAStatus is a compare-and-set on the status the caller read:
+	// 0 rows means the CAPA changed concurrently (or is not the company's).
 	QMSUpdateCAPAStatus(ctx context.Context, arg QMSUpdateCAPAStatusParams) (int64, error)
+	// QMSUpdateNCRStatus is a compare-and-set on the status the caller read:
+	// 0 rows means the NCR changed concurrently (or is not the company's).
 	QMSUpdateNCRStatus(ctx context.Context, arg QMSUpdateNCRStatusParams) (int64, error)
+	// QMSVerifyCAPA moves a VERIFYING CAPA to EFFECTIVE and records the
+	// verification result (compare-and-set like QMSUpdateCAPAStatus).
+	QMSVerifyCAPA(ctx context.Context, arg QMSVerifyCAPAParams) (int64, error)
 	RbacCompleteAccessReview(ctx context.Context, arg RbacCompleteAccessReviewParams) (RbacAccessReview, error)
 	RbacCreateRole(ctx context.Context, arg RbacCreateRoleParams) (Role, error)
 	RbacCreateScopedRoleAssignment(ctx context.Context, arg RbacCreateScopedRoleAssignmentParams) (RbacUserRoleAssignment, error)

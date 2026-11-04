@@ -17,6 +17,8 @@ import (
 type Repository struct {
 	pool    *pgxpool.Pool
 	queries *sqlc.Queries
+	// tx is set on the transaction-bound copy WithTx hands to its callback.
+	tx pgx.Tx
 }
 
 // NewRepository constructs a QMS repository.
@@ -25,6 +27,25 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 		pool:    pool,
 		queries: sqlc.New(pool),
 	}
+}
+
+// WithTx runs fn in one transaction with a Repository bound to it: every
+// repository method called on txRepo runs inside the transaction, which
+// commits when fn returns nil and rolls back otherwise. Called on a
+// transaction-bound Repository it reuses that transaction.
+func (r *Repository) WithTx(ctx context.Context, fn func(txRepo *Repository) error) error {
+	if r.tx != nil {
+		return fn(r)
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("qms: begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := fn(&Repository{pool: r.pool, queries: r.queries.WithTx(tx), tx: tx}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // =============================================================================
@@ -119,17 +140,36 @@ func (r *Repository) UpdateNCR(ctx context.Context, id, companyID int64, req Upd
 	return r.GetNCR(ctx, id, companyID)
 }
 
-func (r *Repository) UpdateNCRStatus(ctx context.Context, id, companyID int64, status Status, actorID int64) (NonConformanceReport, error) {
+// GetNCRForUpdate loads an NCR of companyID and locks its row; it must run
+// inside WithTx. ErrNCRNotFound for a missing id or another company's NCR.
+func (r *Repository) GetNCRForUpdate(ctx context.Context, id, companyID int64) (NonConformanceReport, error) {
+	if companyID <= 0 {
+		return NonConformanceReport{}, ErrNCRNotFound
+	}
+	row, err := r.queries.GetNCRForUpdate(ctx, sqlc.GetNCRForUpdateParams{ID: id, CompanyID: companyID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return NonConformanceReport{}, ErrNCRNotFound
+		}
+		return NonConformanceReport{}, err
+	}
+	return toNCR(row), nil
+}
+
+// UpdateNCRStatus moves an NCR of companyID from `from` to `to` as a
+// compare-and-set; ErrStatusChanged when it is no longer in `from`.
+func (r *Repository) UpdateNCRStatus(ctx context.Context, id, companyID int64, from, to Status) (NonConformanceReport, error) {
 	n, err := r.queries.QMSUpdateNCRStatus(ctx, sqlc.QMSUpdateNCRStatusParams{
-		ID:        id,
-		Status:    string(status),
-		CompanyID: companyID,
+		ID:         id,
+		CompanyID:  companyID,
+		FromStatus: string(from),
+		ToStatus:   string(to),
 	})
 	if err != nil {
 		return NonConformanceReport{}, err
 	}
 	if n == 0 {
-		return NonConformanceReport{}, ErrNCRNotFound
+		return NonConformanceReport{}, fmt.Errorf("%w: NCR %d is no longer %s", ErrStatusChanged, id, from)
 	}
 	return r.GetNCR(ctx, id, companyID)
 }
@@ -258,17 +298,37 @@ func (r *Repository) UpdateCAPA(ctx context.Context, id, companyID int64, req Up
 	return r.GetCAPA(ctx, id, companyID)
 }
 
-func (r *Repository) UpdateCAPAStatus(ctx context.Context, id, companyID int64, status Status, actorID int64) (CorrectiveAction, error) {
+// UpdateCAPAStatus moves a CAPA of companyID from `from` to `to` as a
+// compare-and-set; ErrStatusChanged when it is no longer in `from`.
+func (r *Repository) UpdateCAPAStatus(ctx context.Context, id, companyID int64, from, to Status) (CorrectiveAction, error) {
 	n, err := r.queries.QMSUpdateCAPAStatus(ctx, sqlc.QMSUpdateCAPAStatusParams{
-		ID:        id,
-		Status:    string(status),
-		CompanyID: companyID,
+		ID:         id,
+		CompanyID:  companyID,
+		FromStatus: string(from),
+		ToStatus:   string(to),
 	})
 	if err != nil {
 		return CorrectiveAction{}, err
 	}
 	if n == 0 {
-		return CorrectiveAction{}, ErrCAPANotFound
+		return CorrectiveAction{}, fmt.Errorf("%w: CAPA %d is no longer %s", ErrStatusChanged, id, from)
+	}
+	return r.GetCAPA(ctx, id, companyID)
+}
+
+// VerifyCAPA moves a VERIFYING CAPA of companyID to EFFECTIVE with the
+// verification result; ErrStatusChanged when it is no longer VERIFYING.
+func (r *Repository) VerifyCAPA(ctx context.Context, id, companyID int64, result string) (CorrectiveAction, error) {
+	n, err := r.queries.QMSVerifyCAPA(ctx, sqlc.QMSVerifyCAPAParams{
+		ID:                 id,
+		CompanyID:          companyID,
+		VerificationResult: result,
+	})
+	if err != nil {
+		return CorrectiveAction{}, err
+	}
+	if n == 0 {
+		return CorrectiveAction{}, fmt.Errorf("%w: CAPA %d is no longer %s", ErrStatusChanged, id, CAPAStatusVerifying)
 	}
 	return r.GetCAPA(ctx, id, companyID)
 }

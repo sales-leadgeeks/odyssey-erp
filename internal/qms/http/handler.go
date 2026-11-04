@@ -64,6 +64,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny(shared.PermQMSCAPACreate)).Post("/", h.createCAPA)
 		r.Get("/{id}", h.getCAPA)
 		r.With(h.rbac.RequireAny(shared.PermQMSCAPAManage)).Post("/{id}/status", h.updateCAPAStatus)
+		r.With(h.rbac.RequireAny(shared.PermQMSCAPAVerify)).Post("/{id}/verify", h.verifyCAPA)
 	})
 
 	// Audits
@@ -216,10 +217,11 @@ func (h *Handler) getNCR(w http.ResponseWriter, r *http.Request) {
 	}
 	h.render(w, r, "pages/qms/ncr_detail.html", "NCR "+ncr.Number, map[string]any{
 		"NCR":              ncr,
-		"DispositionTypes": []string{"REWORK", "REPAIR", "USE_AS_IS", "SCRAP", "RETURN_TO_SUPPLIER"},
+		"DispositionTypes": qms.DispositionTypes,
+		// DISPOSITIONED is set by the disposition form, not the status form.
 		"Statuses": []qms.Status{
 			qms.NCRStatusOpen, qms.NCRStatusUnderReview,
-			qms.NCRStatusDispositioned, qms.NCRStatusClosed, qms.NCRStatusCancelled,
+			qms.NCRStatusClosed, qms.NCRStatusCancelled,
 		},
 	})
 }
@@ -364,9 +366,10 @@ func (h *Handler) getCAPA(w http.ResponseWriter, r *http.Request) {
 	}
 	h.render(w, r, "pages/qms/capa_detail.html", "CAPA "+capa.Number, map[string]any{
 		"CAPA": capa,
+		// EFFECTIVE is set by the verify form, not the status form.
 		"Statuses": []qms.Status{
 			qms.CAPAStatusOpen, qms.CAPAStatusInProgress,
-			qms.CAPAStatusVerifying, qms.CAPAStatusEffective, qms.CAPAStatusClosed,
+			qms.CAPAStatusVerifying, qms.CAPAStatusClosed,
 		},
 	})
 }
@@ -390,6 +393,28 @@ func (h *Handler) updateCAPAStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "success", "CAPA status updated")
+}
+
+// verifyCAPA records the effectiveness verification of a VERIFYING CAPA
+// (qms.capa.verify); the service refuses the CAPA owner.
+func (h *Handler) verifyCAPA(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	id := parseInt64(chi.URLParam(r, "id"))
+	result := r.PostFormValue("verification_result")
+
+	if _, err := h.service.VerifyCAPA(r.Context(), id, currentCompany(r), currentUser(r), result); err != nil {
+		if errors.Is(err, qms.ErrCAPANotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Warn("verify capa", slog.Any("error", err))
+		h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "success", "CAPA verified effective")
 }
 
 // ============================================================================

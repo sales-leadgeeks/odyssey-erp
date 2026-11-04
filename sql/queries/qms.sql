@@ -41,10 +41,23 @@ SET title = $2, description = $3, category = $4, severity = $5,
     root_cause = $9, containment_action = $10, updated_at = NOW()
 WHERE id = $1 AND company_id = $11;
 
+-- name: GetNCRForUpdate :one
+SELECT id, company_id, number, title, description, source_type, source_id, source_reference,
+       category, severity, status, detected_by, detected_at, detected_location,
+       responsible_party_id, assigned_to, target_closure_date, actual_closure_date,
+       root_cause, containment_action, created_by, created_at, updated_at
+FROM ncrs
+WHERE id = $1 AND company_id = $2
+FOR UPDATE;
+
+-- QMSUpdateNCRStatus is a compare-and-set on the status the caller read:
+-- 0 rows means the NCR changed concurrently (or is not the company's).
 -- name: QMSUpdateNCRStatus :execrows
 UPDATE ncrs
-SET status = $2, updated_at = NOW()
-WHERE id = $1 AND company_id = $3;
+SET status = sqlc.arg(to_status)::text,
+    actual_closure_date = CASE WHEN sqlc.arg(to_status)::text = 'CLOSED' THEN CURRENT_DATE ELSE actual_closure_date END,
+    updated_at = NOW()
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id) AND status = sqlc.arg(from_status)::text;
 
 -- name: CountNCRsWithPrefix :one
 SELECT COUNT(*) FROM ncrs WHERE company_id = $1 AND number LIKE $2 || '%';
@@ -110,10 +123,25 @@ SET title = $2, description = $3, priority = $4, owner_id = $5, team_members = $
     target_date = $14, updated_at = NOW()
 WHERE id = $1 AND company_id = $15;
 
+-- QMSUpdateCAPAStatus is a compare-and-set on the status the caller read:
+-- 0 rows means the CAPA changed concurrently (or is not the company's).
 -- name: QMSUpdateCAPAStatus :execrows
 UPDATE capas
-SET status = $2, updated_at = NOW()
-WHERE id = $1 AND company_id = $3;
+SET status = sqlc.arg(to_status)::text,
+    effectiveness_date = CASE WHEN sqlc.arg(to_status)::text = 'EFFECTIVE' THEN CURRENT_DATE ELSE effectiveness_date END,
+    completion_date = CASE WHEN sqlc.arg(to_status)::text = 'CLOSED' THEN COALESCE(completion_date, CURRENT_DATE) ELSE completion_date END,
+    updated_at = NOW()
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id) AND status = sqlc.arg(from_status)::text;
+
+-- QMSVerifyCAPA moves a VERIFYING CAPA to EFFECTIVE and records the
+-- verification result (compare-and-set like QMSUpdateCAPAStatus).
+-- name: QMSVerifyCAPA :execrows
+UPDATE capas
+SET status = 'EFFECTIVE',
+    verification_result = sqlc.arg(verification_result)::text,
+    effectiveness_date = CURRENT_DATE,
+    updated_at = NOW()
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id) AND status = 'VERIFYING';
 
 -- name: CountCAPAsWithPrefix :one
 SELECT COUNT(*) FROM capas WHERE company_id = $1 AND number LIKE $2 || '%';

@@ -1,6 +1,7 @@
 package qmshttp
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
@@ -44,6 +46,43 @@ func TestCreateNCRRedirectsForInvalidInput(t *testing.T) {
 	if got := rec.Header().Get("Location"); got != "/qms/ncrs/new" {
 		t.Fatalf("redirect=%q", got)
 	}
+}
+
+// POST /qms/capas/{id}/verify is gated by qms.capa.verify, not by
+// qms.capa.manage. The nil-repo service answers with a validation redirect
+// (or a recovered 500) once the gate opens; anything but 403 proves it did.
+func TestVerifyCAPARequiresVerifyPermission(t *testing.T) {
+	tests := []struct {
+		name      string
+		perms     staticPerms
+		forbidden bool
+	}{
+		{"manage only", staticPerms{shared.PermQMSCAPAView, shared.PermQMSCAPAManage}, true},
+		{"verify", staticPerms{shared.PermQMSCAPAView, shared.PermQMSCAPAVerify}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router := chi.NewRouter()
+			router.Use(middleware.Recoverer)
+			h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), qms.NewService(nil), nil, nil, rbac.Middleware{Service: tt.perms}, nil, nil)
+			router.Route("/qms", h.MountRoutes)
+
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, qmsRequestWithSession(t, http.MethodPost, "/qms/capas/1/verify", "7", "3"))
+			if tt.forbidden && rec.Code != http.StatusForbidden {
+				t.Fatalf("status=%d want %d", rec.Code, http.StatusForbidden)
+			}
+			if !tt.forbidden && rec.Code == http.StatusForbidden {
+				t.Fatalf("status=%d, verify permission was refused", rec.Code)
+			}
+		})
+	}
+}
+
+type staticPerms []string
+
+func (p staticPerms) EffectivePermissions(context.Context, int64) ([]string, error) {
+	return p, nil
 }
 
 func qmsRequestWithSession(t *testing.T, method, path, userID, companyID string) *http.Request {

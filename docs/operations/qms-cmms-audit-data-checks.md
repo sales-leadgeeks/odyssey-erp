@@ -199,3 +199,73 @@ WHERE i.id IS NULL;
 
 Deleting an SPC chart, ATE equipment or lab sample cascades to its samples,
 results or tests (000090, 000091).
+
+## NCRs and CAPAs that the separation-of-duties rules leave stuck
+
+Since S13 an NCR takes exactly one disposition, which moves it to
+`DISPOSITIONED`, and the approver must be neither the NCR's detector
+(`detected_by`) nor its creator (`created_by`). A CAPA reaches `EFFECTIVE`
+only through the verify action (`qms.capa.verify`), which its owner
+(`owner_id`) cannot use. A company whose only `qms.ncr.manage` holder is the
+detector, or whose only `qms.capa.verify` holder is the owner, cannot move
+those records on. Grant the permission to a second user of the company (a
+global `user_roles` role, with an active `rbac_user_role_assignments` row for
+the company). Nothing here blocks a migration; see
+[QMS separation of duties](../guides/qms.md#separation-of-duties).
+
+Open NCRs with no `qms.ncr.manage` holder in the company other than the
+detector and the creator:
+
+```sql
+WITH holders AS (
+  SELECT DISTINCT a.company_id, ur.user_id
+  FROM rbac_user_role_assignments a
+  JOIN user_roles ur ON ur.user_id = a.user_id
+  JOIN role_permissions rp ON rp.role_id = ur.role_id
+  JOIN permissions p ON p.id = rp.permission_id
+  WHERE p.name = 'qms.ncr.manage'
+    AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW())
+)
+SELECT n.id, n.company_id, n.number, n.status, n.detected_by, n.created_by
+FROM ncrs n
+WHERE n.status IN ('OPEN', 'UNDER_REVIEW')
+  AND NOT EXISTS (
+    SELECT 1 FROM holders h
+    WHERE h.company_id = n.company_id
+      AND h.user_id NOT IN (n.detected_by, n.created_by));
+```
+
+Unverified CAPAs with no `qms.capa.verify` holder in the company other than
+the owner:
+
+```sql
+WITH holders AS (
+  SELECT DISTINCT a.company_id, ur.user_id
+  FROM rbac_user_role_assignments a
+  JOIN user_roles ur ON ur.user_id = a.user_id
+  JOIN role_permissions rp ON rp.role_id = ur.role_id
+  JOIN permissions p ON p.id = rp.permission_id
+  WHERE p.name = 'qms.capa.verify'
+    AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW())
+)
+SELECT c.id, c.company_id, c.number, c.status, c.owner_id
+FROM capas c
+WHERE c.status IN ('OPEN', 'IN_PROGRESS', 'VERIFYING')
+  AND NOT EXISTS (
+    SELECT 1 FROM holders h
+    WHERE h.company_id = c.company_id AND h.user_id <> c.owner_id);
+```
+
+Before S13 a disposition did not move the NCR, and repeated dispositions
+were accepted. NCRs still `OPEN` or `UNDER_REVIEW` that already have a
+disposition would accept another one; NCRs with several dispositions show
+only the latest. Decide per NCR whether to set it to `DISPOSITIONED` by hand
+or delete the extra rows:
+
+```sql
+SELECT n.id, n.company_id, n.number, n.status, COUNT(d.id) AS dispositions
+FROM ncrs n
+JOIN ncr_dispositions d ON d.ncr_id = n.id
+GROUP BY n.id, n.company_id, n.number, n.status
+HAVING COUNT(d.id) > 1 OR n.status IN ('OPEN', 'UNDER_REVIEW');
+```

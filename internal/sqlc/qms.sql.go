@@ -579,6 +579,52 @@ func (q *Queries) GetNCRDisposition(ctx context.Context, arg GetNCRDispositionPa
 	return i, err
 }
 
+const getNCRForUpdate = `-- name: GetNCRForUpdate :one
+SELECT id, company_id, number, title, description, source_type, source_id, source_reference,
+       category, severity, status, detected_by, detected_at, detected_location,
+       responsible_party_id, assigned_to, target_closure_date, actual_closure_date,
+       root_cause, containment_action, created_by, created_at, updated_at
+FROM ncrs
+WHERE id = $1 AND company_id = $2
+FOR UPDATE
+`
+
+type GetNCRForUpdateParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetNCRForUpdate(ctx context.Context, arg GetNCRForUpdateParams) (Ncr, error) {
+	row := q.db.QueryRow(ctx, getNCRForUpdate, arg.ID, arg.CompanyID)
+	var i Ncr
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.Number,
+		&i.Title,
+		&i.Description,
+		&i.SourceType,
+		&i.SourceID,
+		&i.SourceReference,
+		&i.Category,
+		&i.Severity,
+		&i.Status,
+		&i.DetectedBy,
+		&i.DetectedAt,
+		&i.DetectedLocation,
+		&i.ResponsiblePartyID,
+		&i.AssignedTo,
+		&i.TargetClosureDate,
+		&i.ActualClosureDate,
+		&i.RootCause,
+		&i.ContainmentAction,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getQMSInspection = `-- name: GetQMSInspection :one
 SELECT id, company_id, name, description, reference_module, reference_id,
        status, inspector_id, scheduled_at, started_at, completed_at,
@@ -2250,18 +2296,29 @@ func (q *Queries) ListSupplierQuality(ctx context.Context, arg ListSupplierQuali
 
 const qMSUpdateCAPAStatus = `-- name: QMSUpdateCAPAStatus :execrows
 UPDATE capas
-SET status = $2, updated_at = NOW()
-WHERE id = $1 AND company_id = $3
+SET status = $1::text,
+    effectiveness_date = CASE WHEN $1::text = 'EFFECTIVE' THEN CURRENT_DATE ELSE effectiveness_date END,
+    completion_date = CASE WHEN $1::text = 'CLOSED' THEN COALESCE(completion_date, CURRENT_DATE) ELSE completion_date END,
+    updated_at = NOW()
+WHERE id = $2 AND company_id = $3 AND status = $4::text
 `
 
 type QMSUpdateCAPAStatusParams struct {
-	ID        int64  `json:"id"`
-	Status    string `json:"status"`
-	CompanyID int64  `json:"company_id"`
+	ToStatus   string `json:"to_status"`
+	ID         int64  `json:"id"`
+	CompanyID  int64  `json:"company_id"`
+	FromStatus string `json:"from_status"`
 }
 
+// QMSUpdateCAPAStatus is a compare-and-set on the status the caller read:
+// 0 rows means the CAPA changed concurrently (or is not the company's).
 func (q *Queries) QMSUpdateCAPAStatus(ctx context.Context, arg QMSUpdateCAPAStatusParams) (int64, error) {
-	result, err := q.db.Exec(ctx, qMSUpdateCAPAStatus, arg.ID, arg.Status, arg.CompanyID)
+	result, err := q.db.Exec(ctx, qMSUpdateCAPAStatus,
+		arg.ToStatus,
+		arg.ID,
+		arg.CompanyID,
+		arg.FromStatus,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -2270,18 +2327,53 @@ func (q *Queries) QMSUpdateCAPAStatus(ctx context.Context, arg QMSUpdateCAPAStat
 
 const qMSUpdateNCRStatus = `-- name: QMSUpdateNCRStatus :execrows
 UPDATE ncrs
-SET status = $2, updated_at = NOW()
-WHERE id = $1 AND company_id = $3
+SET status = $1::text,
+    actual_closure_date = CASE WHEN $1::text = 'CLOSED' THEN CURRENT_DATE ELSE actual_closure_date END,
+    updated_at = NOW()
+WHERE id = $2 AND company_id = $3 AND status = $4::text
 `
 
 type QMSUpdateNCRStatusParams struct {
-	ID        int64  `json:"id"`
-	Status    string `json:"status"`
-	CompanyID int64  `json:"company_id"`
+	ToStatus   string `json:"to_status"`
+	ID         int64  `json:"id"`
+	CompanyID  int64  `json:"company_id"`
+	FromStatus string `json:"from_status"`
 }
 
+// QMSUpdateNCRStatus is a compare-and-set on the status the caller read:
+// 0 rows means the NCR changed concurrently (or is not the company's).
 func (q *Queries) QMSUpdateNCRStatus(ctx context.Context, arg QMSUpdateNCRStatusParams) (int64, error) {
-	result, err := q.db.Exec(ctx, qMSUpdateNCRStatus, arg.ID, arg.Status, arg.CompanyID)
+	result, err := q.db.Exec(ctx, qMSUpdateNCRStatus,
+		arg.ToStatus,
+		arg.ID,
+		arg.CompanyID,
+		arg.FromStatus,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const qMSVerifyCAPA = `-- name: QMSVerifyCAPA :execrows
+UPDATE capas
+SET status = 'EFFECTIVE',
+    verification_result = $1::text,
+    effectiveness_date = CURRENT_DATE,
+    updated_at = NOW()
+WHERE id = $2 AND company_id = $3 AND status = 'VERIFYING'
+`
+
+type QMSVerifyCAPAParams struct {
+	VerificationResult string `json:"verification_result"`
+	ID                 int64  `json:"id"`
+	CompanyID          int64  `json:"company_id"`
+}
+
+// QMSVerifyCAPA moves a VERIFYING CAPA to EFFECTIVE and records the
+// verification result (compare-and-set like QMSUpdateCAPAStatus).
+func (q *Queries) QMSVerifyCAPA(ctx context.Context, arg QMSVerifyCAPAParams) (int64, error) {
+	result, err := q.db.Exec(ctx, qMSVerifyCAPA, arg.VerificationResult, arg.ID, arg.CompanyID)
 	if err != nil {
 		return 0, err
 	}
