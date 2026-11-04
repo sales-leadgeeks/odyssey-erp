@@ -448,11 +448,14 @@ INSERT INTO qms_ate_integrations (
 SELECT * FROM qms_ate_integrations WHERE id = $1 AND company_id = $2;
 
 -- name: CreateATETestResult :one
+-- company_id follows the equipment (000141).
 INSERT INTO qms_ate_test_results (
-    equipment_id, product_serial, test_sequence, pass, raw_data, tested_at
-) VALUES (
-    $1, $2, $3, $4, $5, $6
-) RETURNING id;
+    company_id, equipment_id, product_serial, test_sequence, pass, raw_data, tested_at
+)
+SELECT i.company_id, $1, $2, $3, $4, $5, $6
+FROM qms_ate_integrations i
+WHERE i.id = $1
+RETURNING id;
 
 -- name: CreateLabSample :one
 INSERT INTO qms_lab_samples (

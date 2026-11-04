@@ -153,3 +153,49 @@ WHERE a.resolved_at IS NULL
 GROUP BY a.company_id, a.asset_id, a.sensor_id, a.model_id
 HAVING COUNT(*) > 1;
 ```
+
+## SPC, ATE and LIMS rows with an unknown company
+
+Before S12, `qms_spc_charts`, `qms_ate_integrations` and `qms_lab_samples`
+stored a `company_id` without a foreign key, and `qms_ate_test_results` had
+no company at all. Migration 000141 adds `company_id` to ATE test results
+(backfilled from the equipment, then `NOT NULL`) and foreign keys to
+`companies(id)` on all four tables.
+
+Migration 000141 counts parent rows whose company does not exist before it
+changes anything. When any exist it stops with
+`qms: N rows name an unknown company, see docs/operations/qms-cmms-audit-data-checks.md`
+and applies nothing. It also stops if an ATE test result still has no
+company after the backfill, which the `NOT NULL` equipment foreign key from
+000091 rules out. The file runs as a single transaction, so on
+failure run `migrate -path migrations -database "$PG_DSN" force 140`,
+correct or delete the rows, then run `migrate ... up` again. An empty result
+from all four queries means the migration will apply.
+
+SPC charts, ATE equipment and lab samples whose company does not exist:
+
+```sql
+SELECT 'qms_spc_charts' AS tbl, x.id, x.company_id
+FROM qms_spc_charts x
+WHERE NOT EXISTS (SELECT 1 FROM companies c WHERE c.id = x.company_id)
+UNION ALL
+SELECT 'qms_ate_integrations', x.id, x.company_id
+FROM qms_ate_integrations x
+WHERE NOT EXISTS (SELECT 1 FROM companies c WHERE c.id = x.company_id)
+UNION ALL
+SELECT 'qms_lab_samples', x.id, x.company_id
+FROM qms_lab_samples x
+WHERE NOT EXISTS (SELECT 1 FROM companies c WHERE c.id = x.company_id);
+```
+
+ATE test results the backfill could not give a company (expected empty):
+
+```sql
+SELECT r.id, r.equipment_id
+FROM qms_ate_test_results r
+LEFT JOIN qms_ate_integrations i ON i.id = r.equipment_id
+WHERE i.id IS NULL;
+```
+
+Deleting an SPC chart, ATE equipment or lab sample cascades to its samples,
+results or tests (000090, 000091).

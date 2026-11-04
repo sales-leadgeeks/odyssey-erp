@@ -92,10 +92,12 @@ func (q *Queries) CreateATEIntegration(ctx context.Context, arg CreateATEIntegra
 
 const createATETestResult = `-- name: CreateATETestResult :one
 INSERT INTO qms_ate_test_results (
-    equipment_id, product_serial, test_sequence, pass, raw_data, tested_at
-) VALUES (
-    $1, $2, $3, $4, $5, $6
-) RETURNING id
+    company_id, equipment_id, product_serial, test_sequence, pass, raw_data, tested_at
+)
+SELECT i.company_id, $1, $2, $3, $4, $5, $6
+FROM qms_ate_integrations i
+WHERE i.id = $1
+RETURNING id
 `
 
 type CreateATETestResultParams struct {
@@ -107,6 +109,7 @@ type CreateATETestResultParams struct {
 	TestedAt      pgtype.Timestamptz `json:"tested_at"`
 }
 
+// company_id follows the equipment (000141).
 func (q *Queries) CreateATETestResult(ctx context.Context, arg CreateATETestResultParams) (int64, error) {
 	row := q.db.QueryRow(ctx, createATETestResult,
 		arg.EquipmentID,

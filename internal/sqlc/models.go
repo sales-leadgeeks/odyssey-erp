@@ -4863,6 +4863,7 @@ type QmsAteTestResult struct {
 	Pass          bool               `json:"pass"`
 	RawData       string             `json:"raw_data"`
 	TestedAt      pgtype.Timestamptz `json:"tested_at"`
+	CompanyID     int64              `json:"company_id"`
 }
 
 type QmsHold struct {
