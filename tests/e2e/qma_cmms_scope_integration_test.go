@@ -4,7 +4,9 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
+	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
 )
 
 // TestQMACMMSScopeByIdRoutes opens every CMMS by-id route with a row of the
@@ -123,4 +126,94 @@ func TestQMACMMSScopeByIdRoutes(t *testing.T) {
 	_, err = h.svc.RegisterIoTSensor(ctx, cmms.IoTSensor{CompanyID: f.CompanyID, AssetID: foreignAssetID, SensorCode: "QMA-S-O-" + f.Suffix})
 	require.Error(t, err)
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM cmms_iot_sensors WHERE asset_id=$1`, foreignAssetID))
+}
+
+// qmaOutboxRegistrar captures the handlers RegisterOutboxHandlers registers,
+// so a test can call one directly without claiming the shared outbox table.
+type qmaOutboxRegistrar map[string][]outbox.Handler
+
+func (r qmaOutboxRegistrar) Register(eventType string, handler outbox.Handler) {
+	r[eventType] = append(r[eventType], handler)
+}
+
+// TestQMACMMSCreateRefusesForeignReferences creates work orders, assets,
+// locations and PM schedules that point at rows of another company, and
+// raises a calibration event for a foreign asset: each is refused and writes
+// nothing.
+func TestQMACMMSCreateRefusesForeignReferences(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newRC11CMMSHarness(t, p, f)
+	ctx := context.Background()
+
+	foreignCompanyID, foreignAssetID := h.foreignCompany()
+	var foreignLocationID, foreignTemplateID, ownLocationID int64
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO locations(company_id,code,name) VALUES($1,$2,'QMA foreign site') RETURNING id`, foreignCompanyID, "QMA-LOC-O-"+f.Suffix).Scan(&foreignLocationID))
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO task_templates(company_id,name) VALUES($1,'QMA foreign template') RETURNING id`, foreignCompanyID).Scan(&foreignTemplateID))
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO locations(company_id,code,name) VALUES($1,$2,'QMA own site') RETURNING id`, f.CompanyID, "QMA-LOC-"+f.Suffix).Scan(&ownLocationID))
+
+	// Work orders: a foreign asset or location is refused with a danger flash.
+	for name, field := range map[string]url.Values{
+		"asset":    {"asset_id": {strconv.FormatInt(foreignAssetID, 10)}},
+		"location": {"asset_id": {strconv.FormatInt(f.AssetID, 10)}, "location_id": {strconv.FormatInt(foreignLocationID, 10)}},
+	} {
+		title := "QMA foreign " + name + " " + f.Suffix
+		form := url.Values{"title": {title}, "priority": {"MEDIUM"}, "category": {"CORRECTIVE"}}
+		for k, v := range field {
+			form[k] = v
+		}
+		h.requireFlash(h.post("/cmms/work-orders", "/cmms/work-orders/new", form), "danger")
+		require.Zero(t, h.count(`SELECT COUNT(*) FROM work_orders WHERE title=$1`, title), "work order with foreign %s", name)
+	}
+	// Our own asset and location still work.
+	ownTitle := "QMA own refs " + f.Suffix
+	h.requireFlash(h.post("/cmms/work-orders", "/cmms/work-orders/new", url.Values{
+		"title": {ownTitle}, "priority": {"MEDIUM"}, "category": {"CORRECTIVE"},
+		"asset_id": {strconv.FormatInt(f.AssetID, 10)}, "location_id": {strconv.FormatInt(ownLocationID, 10)},
+	}), "success")
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM work_orders WHERE title=$1 AND company_id=$2`, ownTitle, f.CompanyID))
+
+	// Assets: a foreign location or parent is refused.
+	for name, field := range map[string]url.Values{
+		"location": {"location_id": {strconv.FormatInt(foreignLocationID, 10)}},
+		"parent":   {"parent_id": {strconv.FormatInt(foreignAssetID, 10)}},
+	} {
+		code := "QMA-AST-" + name + "-" + f.Suffix
+		form := url.Values{"code": {code}, "name": {"QMA asset " + name}, "asset_type": {"EQUIPMENT"}, "criticality": {"MEDIUM"}}
+		for k, v := range field {
+			form[k] = v
+		}
+		h.requireFlash(h.post("/cmms/assets", "/cmms/assets/new", form), "danger")
+		require.Zero(t, h.count(`SELECT COUNT(*) FROM assets WHERE code=$1`, code), "asset with foreign %s", name)
+	}
+
+	// Locations: a foreign parent is refused.
+	_, err := h.svc.CreateLocation(ctx, cmms.CreateLocationRequest{CompanyID: f.CompanyID, Code: "QMA-LOC-P-" + f.Suffix, Name: "QMA child site", ParentID: &foreignLocationID, ActorID: f.AdminID})
+	require.ErrorIs(t, err, cmms.ErrLocationNotFound)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM locations WHERE code=$1`, "QMA-LOC-P-"+f.Suffix))
+
+	// PM schedules: a foreign asset or task template is refused.
+	_, err = h.svc.CreatePMSchedule(ctx, cmms.CreatePMScheduleRequest{CompanyID: f.CompanyID, AssetID: foreignAssetID, Name: "QMA foreign asset PM", FrequencyType: "DAILY", FrequencyValue: 1, Active: true, ActorID: f.AdminID})
+	require.ErrorIs(t, err, cmms.ErrAssetNotFound)
+	_, err = h.svc.CreatePMSchedule(ctx, cmms.CreatePMScheduleRequest{CompanyID: f.CompanyID, AssetID: f.AssetID, Name: "QMA foreign template PM", FrequencyType: "DAILY", FrequencyValue: 1, TaskTemplateID: &foreignTemplateID, Active: true, ActorID: f.AdminID})
+	require.ErrorIs(t, err, cmms.ErrTaskTemplateNotFound)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM pm_schedules WHERE name IN ('QMA foreign asset PM','QMA foreign template PM') AND company_id=$1`, f.CompanyID))
+
+	// Calibration events: a foreign asset is acknowledged without a work
+	// order, our own asset gets one.
+	reg := qmaOutboxRegistrar{}
+	cmms.RegisterOutboxHandlers(reg, h.svc, slog.New(slog.NewTextHandler(rc11LogWriter{t}, nil)))
+	require.Len(t, reg["qms.calibration.required"], 1)
+	calibrate := reg["qms.calibration.required"][0]
+	event := func(assetID, findingID int64) outbox.Event {
+		payload, err := json.Marshal(cmms.CalibrationRequestedPayload{FindingID: findingID, AssetID: assetID, ActorID: f.AdminID})
+		require.NoError(t, err)
+		return outbox.Event{ID: findingID, CompanyID: f.CompanyID, EventType: "qms.calibration.required", Payload: payload}
+	}
+	foreignFinding := time.Now().UnixNano()
+	require.NoError(t, calibrate(ctx, event(foreignAssetID, foreignFinding)))
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM work_orders WHERE category='CALIBRATION' AND description LIKE $1`, fmt.Sprintf("%%Finding %d", foreignFinding)))
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM work_orders WHERE asset_id=$1 AND company_id=$2`, foreignAssetID, f.CompanyID))
+	ownFinding := foreignFinding + 1
+	require.NoError(t, calibrate(ctx, event(f.AssetID, ownFinding)))
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM work_orders WHERE category='CALIBRATION' AND company_id=$1 AND asset_id=$2 AND description LIKE $3`, f.CompanyID, f.AssetID, fmt.Sprintf("%%Finding %d", ownFinding)))
 }

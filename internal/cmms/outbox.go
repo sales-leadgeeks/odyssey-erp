@@ -3,6 +3,7 @@ package cmms
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -23,8 +24,13 @@ type CalibrationRequestedPayload struct {
 	ActorID   int64 `json:"actor_id"`
 }
 
+// OutboxRegistrar is the part of *outbox.Dispatcher the CMMS handlers need.
+type OutboxRegistrar interface {
+	Register(eventType string, handler outbox.Handler)
+}
+
 // RegisterOutboxHandlers connects CMMS logic to shared outbox events.
-func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, service *Service, logger *slog.Logger) {
+func RegisterOutboxHandlers(dispatcher OutboxRegistrar, service *Service, logger *slog.Logger) {
 	dispatcher.Register("fixed_assets.asset.disposed", func(ctx context.Context, event outbox.Event) error {
 		logger.Info("received fixed_assets.asset.disposed event", slog.Int64("event_id", event.ID), slog.Int64("aggregate_id", event.AggregateID))
 
@@ -49,6 +55,17 @@ func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, service *Service, log
 		var payload CalibrationRequestedPayload
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {
 			return fmt.Errorf("failed to decode calibration payload: %w", err)
+		}
+
+		// An asset outside the event's company is never going to resolve,
+		// so acknowledge the event instead of letting the dispatcher retry it.
+		if _, err := service.AssetForCompany(ctx, payload.AssetID, event.CompanyID); err != nil {
+			if errors.Is(err, ErrAssetNotFound) {
+				logger.Warn("calibration asset not in event company; no work order created",
+					slog.Int64("event_id", event.ID), slog.Int64("company_id", event.CompanyID), slog.Int64("asset_id", payload.AssetID))
+				return nil
+			}
+			return fmt.Errorf("load calibration asset: %w", err)
 		}
 
 		// Create a Work Order for the requested calibration

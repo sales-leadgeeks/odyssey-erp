@@ -1,0 +1,106 @@
+# QMS and CMMS Audit Data Checks
+
+Read-only queries that find rows written before the quality and maintenance
+audit fixes (`.plans/quality-maintenance-audit-fixes.md`) which the fixed code
+and schema would now refuse. They report only: fix or delete the rows by hand
+after the owning team has decided what each one should point at. Run them in
+a read-only session (`SET default_transaction_read_only = on;`).
+
+## Cross-company CMMS references
+
+Before S3, creating a work order, asset, location or PM schedule accepted any
+asset, location, parent or task-template id, including one of another
+company. The service now resolves each reference within the creating company
+(`ErrAssetNotFound`, `ErrLocationNotFound`, `ErrTaskTemplateNotFound`), and
+migration 000138 adds composite `(company_id, ...)` foreign keys so the
+database refuses them too.
+
+Migration 000138 counts these rows before it changes anything. When any
+exist it stops with
+`cmms: N cross-company references, see docs/operations/qms-cmms-audit-data-checks.md`
+and applies nothing. Run the queries below, correct every row they return,
+then run the migration again. An empty result from all nine means the
+migration will apply.
+
+Work orders whose asset belongs to another company:
+
+```sql
+SELECT wo.id, wo.company_id, a.company_id AS asset_company
+FROM work_orders wo JOIN assets a ON a.id = wo.asset_id
+WHERE a.company_id <> wo.company_id;
+```
+
+Work orders whose location belongs to another company:
+
+```sql
+SELECT wo.id, wo.company_id, l.company_id AS location_company
+FROM work_orders wo JOIN locations l ON l.id = wo.location_id
+WHERE l.company_id <> wo.company_id;
+```
+
+Assets whose location belongs to another company:
+
+```sql
+SELECT a.id, a.company_id, l.company_id AS location_company
+FROM assets a JOIN locations l ON l.id = a.location_id
+WHERE l.company_id <> a.company_id;
+```
+
+Assets whose parent asset belongs to another company:
+
+```sql
+SELECT a.id, a.company_id, p.company_id AS parent_company
+FROM assets a JOIN assets p ON p.id = a.parent_id
+WHERE p.company_id <> a.company_id;
+```
+
+Locations whose parent location belongs to another company:
+
+```sql
+SELECT l.id, l.company_id, p.company_id AS parent_company
+FROM locations l JOIN locations p ON p.id = l.parent_id
+WHERE p.company_id <> l.company_id;
+```
+
+PM schedules whose asset belongs to another company:
+
+```sql
+SELECT s.id, s.company_id, a.company_id AS asset_company
+FROM pm_schedules s JOIN assets a ON a.id = s.asset_id
+WHERE a.company_id <> s.company_id;
+```
+
+PM schedules whose task template belongs to another company:
+
+```sql
+SELECT s.id, s.company_id, t.company_id AS template_company
+FROM pm_schedules s JOIN task_templates t ON t.id = s.task_template_id
+WHERE t.company_id <> s.company_id;
+```
+
+IoT sensors whose asset belongs to another company:
+
+```sql
+SELECT s.id, s.company_id, a.company_id AS asset_company
+FROM cmms_iot_sensors s JOIN assets a ON a.id = s.asset_id
+WHERE a.company_id <> s.company_id;
+```
+
+Predictive alerts whose asset belongs to another company:
+
+```sql
+SELECT pa.id, pa.company_id, a.company_id AS asset_company
+FROM cmms_predictive_alerts pa JOIN assets a ON a.id = pa.asset_id
+WHERE a.company_id <> pa.company_id;
+```
+
+### Tables without a company column
+
+`meter_readings`, `work_order_tasks`, `work_order_spare_parts` and
+`cmms_iot_readings` have no `company_id`. Every query scopes them through
+their parent (`assets`, `work_orders`, `cmms_iot_sensors`) by the parent's
+company, so they carry no composite foreign key of their own and need no
+check here.
+
+Work-order requesters and assignees are users, which are not company-scoped,
+so they are not checked either.

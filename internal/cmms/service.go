@@ -46,6 +46,7 @@ type ServiceRepository interface {
 	InsertLocation(ctx context.Context, req CreateLocationRequest) (Location, error)
 	GetLocation(ctx context.Context, id, companyID int64) (Location, error)
 	ListLocations(ctx context.Context, companyID int64) ([]Location, error)
+	GetTaskTemplate(ctx context.Context, id, companyID int64) (TaskTemplate, error)
 	InsertPMSchedule(ctx context.Context, req CreatePMScheduleRequest) (PreventiveMaintenanceSchedule, error)
 	GetPMSchedule(ctx context.Context, id, companyID int64) (PreventiveMaintenanceSchedule, error)
 	ListPMSchedules(ctx context.Context, companyID, assetID int64) ([]PreventiveMaintenanceSchedule, error)
@@ -153,10 +154,23 @@ func (s *Service) WithNow(now func() time.Time) {
 	}
 }
 
-// CreateWorkOrder inserts a new work order after validating inputs.
+// CreateWorkOrder inserts a new work order after validating inputs. The
+// asset and location must belong to req.CompanyID (ErrAssetNotFound,
+// ErrLocationNotFound). RequesterID and AssigneeID are users, which are not
+// company-scoped, so they are not checked here.
 func (s *Service) CreateWorkOrder(ctx context.Context, req CreateWorkOrderRequest) (WorkOrder, error) {
 	if err := req.Validate(); err != nil {
 		return WorkOrder{}, err
+	}
+	if req.AssetID != nil {
+		if _, err := s.AssetForCompany(ctx, *req.AssetID, req.CompanyID); err != nil {
+			return WorkOrder{}, err
+		}
+	}
+	if req.LocationID != nil {
+		if _, err := s.locationForCompany(ctx, *req.LocationID, req.CompanyID); err != nil {
+			return WorkOrder{}, err
+		}
 	}
 
 	// Generate work order number
@@ -306,10 +320,21 @@ func (s *Service) ListWorkOrderTasks(ctx context.Context, companyID, workOrderID
 	return s.repo.ListWorkOrderTasks(ctx, companyID, workOrderID)
 }
 
-// CreateAsset creates a new asset.
+// CreateAsset creates a new asset. Its location and parent asset must
+// belong to req.CompanyID (ErrLocationNotFound, ErrAssetNotFound).
 func (s *Service) CreateAsset(ctx context.Context, req CreateAssetRequest) (Asset, error) {
 	if err := req.Validate(); err != nil {
 		return Asset{}, err
+	}
+	if req.LocationID != nil {
+		if _, err := s.locationForCompany(ctx, *req.LocationID, req.CompanyID); err != nil {
+			return Asset{}, err
+		}
+	}
+	if req.ParentID != nil {
+		if _, err := s.AssetForCompany(ctx, *req.ParentID, req.CompanyID); err != nil {
+			return Asset{}, err
+		}
 	}
 	asset, err := s.repo.InsertAsset(ctx, req)
 	if err != nil {
@@ -338,16 +363,28 @@ func (s *Service) ListAssets(ctx context.Context, filter ListAssetsFilter) ([]As
 	return s.repo.ListAssets(ctx, filter)
 }
 
-// CreateLocation creates a new location.
+// CreateLocation creates a new location. Its parent must belong to
+// req.CompanyID (ErrLocationNotFound).
 func (s *Service) CreateLocation(ctx context.Context, req CreateLocationRequest) (Location, error) {
 	if err := req.Validate(); err != nil {
 		return Location{}, err
+	}
+	if req.ParentID != nil {
+		if _, err := s.locationForCompany(ctx, *req.ParentID, req.CompanyID); err != nil {
+			return Location{}, err
+		}
 	}
 	return s.repo.InsertLocation(ctx, req)
 }
 
 // GetLocation loads a location of the company; ErrLocationNotFound otherwise.
 func (s *Service) GetLocation(ctx context.Context, id, companyID int64) (Location, error) {
+	return s.locationForCompany(ctx, id, companyID)
+}
+
+// locationForCompany loads a location of the company (scoped in SQL); one
+// of another company is ErrLocationNotFound.
+func (s *Service) locationForCompany(ctx context.Context, id, companyID int64) (Location, error) {
 	if companyID <= 0 {
 		return Location{}, errors.New("cmms: company id required")
 	}
@@ -359,10 +396,20 @@ func (s *Service) ListLocations(ctx context.Context, companyID int64) ([]Locatio
 	return s.repo.ListLocations(ctx, companyID)
 }
 
-// CreatePMSchedule creates a preventive maintenance schedule.
+// CreatePMSchedule creates a preventive maintenance schedule. The asset and
+// the task template, when set, must belong to req.CompanyID
+// (ErrAssetNotFound, ErrTaskTemplateNotFound).
 func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequest) (PreventiveMaintenanceSchedule, error) {
 	if err := req.Validate(); err != nil {
 		return PreventiveMaintenanceSchedule{}, err
+	}
+	if _, err := s.AssetForCompany(ctx, req.AssetID, req.CompanyID); err != nil {
+		return PreventiveMaintenanceSchedule{}, err
+	}
+	if req.TaskTemplateID != nil {
+		if _, err := s.repo.GetTaskTemplate(ctx, *req.TaskTemplateID, req.CompanyID); err != nil {
+			return PreventiveMaintenanceSchedule{}, err
+		}
 	}
 	// A calendar schedule without a first due date is due today (UTC), so
 	// the next run-due picks it up; meter schedules keep a nil date.

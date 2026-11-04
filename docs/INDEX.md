@@ -79,6 +79,7 @@ Detailed guides for various business domains and technical workflows.
 * [Boardpack Runbook](./guides/runbook-boardpack.md)
 * [Marketplace Import (Parked)](./operations/marketplace-import-parked.md)
 * [Order-to-Cash Audit Data Checks](./operations/o2c-audit-data-checks.md)
+* [QMS and CMMS Audit Data Checks](./operations/qms-cmms-audit-data-checks.md)
 * [How-to Boardpack](./guides/howto-boardpack.md)
 
 ## Reference

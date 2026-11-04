@@ -385,7 +385,7 @@ func (r *Repository) GetTaskTemplate(ctx context.Context, id, companyID int64) (
 	row, err := r.queries.GetTaskTemplate(ctx, sqlc.GetTaskTemplateParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return TaskTemplate{}, errors.New("cmms: task template not found")
+			return TaskTemplate{}, ErrTaskTemplateNotFound
 		}
 		return TaskTemplate{}, err
 	}
