@@ -1,5 +1,7 @@
 -- 000138 down: drop the composite company foreign keys, then their unique
--- targets, in reverse order. The single-column foreign keys are untouched.
+-- targets, in reverse order. The single-column foreign keys (including the
+-- ON DELETE CASCADE ones on cmms_iot_sensors and cmms_predictive_alerts) are
+-- untouched, so dropping the composite keys restores the 000137 behaviour.
 
 ALTER TABLE cmms_predictive_alerts DROP CONSTRAINT IF EXISTS fk_cmms_predictive_alerts_company_asset;
 ALTER TABLE cmms_iot_sensors DROP CONSTRAINT IF EXISTS fk_cmms_iot_sensors_company_asset;

@@ -265,3 +265,56 @@ func TestQMACMMSSchemaRefusesForeignReferences(t *testing.T) {
 		})
 	}
 }
+
+// TestQMACMMSCompositeKeysMatchOnDelete checks that each composite company
+// foreign key of migration 000138 has the same ON DELETE action as the
+// single-column key on the same reference, and that deleting an asset with an
+// IoT sensor and a predictive alert cascades to both (with NO ACTION on the
+// composite keys the delete could fail with 23503, depending on trigger
+// firing order).
+func TestQMACMMSCompositeKeysMatchOnDelete(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	ctx := context.Background()
+
+	rows, err := p.Query(ctx, `
+		SELECT c.conname, c.confdeltype::text, s.conname, s.confdeltype::text
+		FROM pg_constraint c
+		JOIN pg_constraint s
+		  ON s.conrelid = c.conrelid AND s.confrelid = c.confrelid AND s.contype = 'f'
+		 AND array_length(s.conkey, 1) = 1 AND s.conkey[1] = c.conkey[2]
+		WHERE c.contype = 'f' AND c.conname LIKE 'fk\_%\_company\_%'
+		  AND c.conrelid::regclass::text IN ('work_orders','assets','locations','pm_schedules','cmms_iot_sensors','cmms_predictive_alerts')`)
+	require.NoError(t, err)
+	type pair struct{ comp, compDel, single, singleDel string }
+	var pairs []pair
+	for rows.Next() {
+		var x pair
+		if err := rows.Scan(&x.comp, &x.compDel, &x.single, &x.singleDel); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		pairs = append(pairs, x)
+	}
+	rows.Close()
+	require.NoError(t, rows.Err())
+	require.Len(t, pairs, 9, "composite keys of 000138 paired with their single-column keys")
+	for _, x := range pairs {
+		require.Equal(t, x.singleDel, x.compDel, "%s ON DELETE differs from %s", x.comp, x.single)
+	}
+
+	var assetID int64
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO assets(company_id,code,name) VALUES($1,$2,'QMA cascade asset') RETURNING id`,
+		f.CompanyID, "QMA-CASC-"+f.Suffix).Scan(&assetID))
+	_, err = p.Exec(ctx, `INSERT INTO cmms_iot_sensors(company_id,asset_id,sensor_code,sensor_type) VALUES($1,$2,$3,'TEMP')`,
+		f.CompanyID, assetID, "QMA-CASC-S-"+f.Suffix)
+	require.NoError(t, err)
+	_, err = p.Exec(ctx, `INSERT INTO cmms_predictive_alerts(company_id,asset_id,severity,description) VALUES($1,$2,'HIGH','QMA cascade alert')`,
+		f.CompanyID, assetID)
+	require.NoError(t, err)
+
+	_, err = p.Exec(ctx, `DELETE FROM assets WHERE id=$1`, assetID)
+	require.NoError(t, err, "deleting an asset with a sensor and an alert")
+	var n int
+	require.NoError(t, p.QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM cmms_iot_sensors WHERE asset_id=$1) + (SELECT COUNT(*) FROM cmms_predictive_alerts WHERE asset_id=$1)`, assetID).Scan(&n))
+	require.Zero(t, n, "sensor and alert rows survived the asset delete")
+}
