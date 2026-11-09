@@ -114,9 +114,32 @@ remain immutable. See the [release notes](releases/v0.10.0-rc.4.md).
   ATE and LIMS), `000142` (revoke the CMMS/QMS/documents grant from role 1
   unless it is an admin role) and `000143` (QMS status, severity, source and
   disposition checks, supplier foreign keys) are for the main/v0.11 line
-  only; the v0.10-core line stays capped at `000124`. `000143` refuses to
-  apply while existing rows violate a check; the
-  [audit data checks](operations/qms-cmms-audit-data-checks.md) list them.
+  only; the v0.10-core line stays capped at `000124`. Before its checks,
+  `000143` rewrites legacy values that have one safe mapping (empty NCR
+  severity/category from `mrp.ncr.requested` to `MAJOR`/`MATERIAL`, empty
+  NCR/CAPA source type to `INTERNAL`, MRP inspection statuses
+  `PENDING`/`RELEASED` to `PLANNED`/`CLOSED`) and logs the counts; it then
+  refuses to apply while other rows violate a check. The
+  [audit data checks](operations/qms-cmms-audit-data-checks.md#qms-values-outside-the-000143-constraints)
+  list them with a remediation for each.
+- **Rollout order for `000138`-`000146`:** run the migrations, then deploy the
+  new web (`cmd/odyssey`) and worker (`cmd/worker`) binaries immediately, with
+  no window in which old binaries run against the migrated schema. After
+  `000141` sets `qms_ate_test_results.company_id` NOT NULL, an old web binary's
+  ATE result insert (which sends no company) fails. After `000143`, an old
+  worker still stores `mrp.ncr.requested` NCRs with `severity=''`, which
+  `chk_ncrs_severity` refuses, so those outbox events retry and dead-letter.
+  Drain or pause the worker before migrating if old binaries cannot be
+  replaced at once.
+- QMS and CMMS list pages (NCRs, CAPAs, audits, supplier quality,
+  inspections, complaints, assets, work orders, PM schedules) and the asset
+  dropdowns showed no rows when no filter was set; the list queries now treat
+  an unset filter as "any". Closing an NCR and linking a CAPA to it are
+  serialised on the NCR row, and a CAPA cannot be linked explicitly to a
+  closed or cancelled NCR. A quality hold's product, warehouse and lot are
+  checked against its company. `000138` composite keys on IoT sensors and
+  predictive alerts now cascade on asset delete like their single-column
+  keys. MRP `QUALITY_HOLD` record snapshots read `qms_holds`.
 - Migrations `000138` (composite company foreign keys for CMMS references),
   `000139` (backfill `next_due_meter` for meter-based schedules) and `000140`
   (unique open predictive alert per sensor/model) are for the main/v0.11 line
