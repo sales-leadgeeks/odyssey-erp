@@ -1,5 +1,7 @@
--- 000143 down: drop every constraint 000143 added. No data was changed by
--- up, so nothing else is restored.
+-- 000143 down: drop every constraint 000143 added. The data fix in up is
+-- not reverted: the rows it rewrote (ncrs severity/category/source_type '',
+-- capas source_type '', qms_inspections status PENDING/RELEASED) keep their
+-- canonical values, because the old values carried no information to restore.
 
 ALTER TABLE customer_complaints DROP CONSTRAINT IF EXISTS chk_customer_complaints_status;
 ALTER TABLE qms_inspections DROP CONSTRAINT IF EXISTS chk_qms_inspections_status;

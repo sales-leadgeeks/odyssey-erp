@@ -291,12 +291,28 @@ the rows, then run `migrate ... up` again. An empty result from every query
 below means the migration will apply. `qms_holds` is not covered here
 (000144 owns its constraints).
 
+Before the pre-check, 000143 rewrites the legacy values that have one safe
+canonical value and logs each count as a `NOTICE` (`qms 000143: ...`):
+empty `ncrs.severity` becomes `MAJOR` and empty `ncrs.category` becomes
+`MATERIAL` (NCRs raised by `mrp.ncr.requested` stored both as `''`), empty
+`ncrs.source_type` and `capas.source_type` become `INTERNAL` (the column
+defaults), and `qms_inspections.status` `PENDING`/`RELEASED` copied from
+`mrp_inspections` become `PLANNED`/`CLOSED`. The down migration does not
+revert these rewrites. A failed pre-check rolls the rewrites back with the
+rest of the file, so the queries below still list those rows; they need no
+action. Every other row needs a decision, as each remediation note says.
+
 ### ncrs.status
 
 ```sql
 SELECT id, company_id, number, status FROM ncrs
 WHERE status NOT IN ('OPEN', 'UNDER_REVIEW', 'DISPOSITIONED', 'CLOSED', 'CANCELLED');
 ```
+
+Remediation: `NormaliseStatus` mapped unknown input to `OPEN`, so an
+unknown value is not something the application wrote. Ask the QA owner for
+the real state and set it, or `OPEN` when unsure (the NCR then goes
+through review again).
 
 ### ncrs.severity
 
@@ -305,12 +321,21 @@ SELECT id, company_id, number, severity FROM ncrs
 WHERE severity NOT IN ('MINOR', 'MAJOR', 'CRITICAL');
 ```
 
+Remediation: empty values are fixed by 000143 itself (`MAJOR`). Any other
+value (for example a lowercase `major`) needs the intended severity:
+`UPDATE ncrs SET severity = upper(btrim(severity)) WHERE upper(btrim(severity)) IN ('MINOR', 'MAJOR', 'CRITICAL');`
+then set what remains by hand.
+
 ### ncrs.source_type
 
 ```sql
 SELECT id, company_id, number, source_type FROM ncrs
 WHERE source_type NOT IN ('INTERNAL', 'SUPPLIER', 'CUSTOMER', 'AUDIT', 'PRODUCTION', 'INSPECTION');
 ```
+
+Remediation: empty values become `INTERNAL` in 000143. Map anything else
+to the closest listed source (an MRP-raised NCR is `INSPECTION`), or
+`INTERNAL` when the source is unknown.
 
 ### capas.source_type
 
@@ -319,12 +344,17 @@ SELECT id, company_id, number, source_type FROM capas
 WHERE source_type NOT IN ('NCR', 'AUDIT', 'CUSTOMER_COMPLAINT', 'REGULATORY', 'INTERNAL');
 ```
 
+Remediation: empty values become `INTERNAL` in 000143. Map anything else
+to the closest listed source; a CAPA raised from an NCR is `NCR`.
+
 ### capas.status
 
 ```sql
 SELECT id, company_id, number, status FROM capas
 WHERE status NOT IN ('OPEN', 'IN_PROGRESS', 'VERIFYING', 'EFFECTIVE', 'CLOSED');
 ```
+
+Remediation: set the CAPA's real state, or `OPEN` when unsure.
 
 ### audits.status
 
@@ -333,6 +363,8 @@ SELECT id, company_id, number, status FROM audits
 WHERE status NOT IN ('PLANNED', 'IN_PROGRESS', 'COMPLETED', 'REPORTED', 'CLOSED');
 ```
 
+Remediation: set the audit's real state, or `PLANNED` when unsure.
+
 ### audits.planned_dates
 
 ```sql
@@ -340,12 +372,20 @@ SELECT id, company_id, number, planned_start, planned_end FROM audits
 WHERE planned_end < planned_start;
 ```
 
+Remediation: swap or correct the dates with the audit owner; clearing
+`planned_end` (NULL) also satisfies the constraint.
+
 ### supplier_quality.status
 
 ```sql
 SELECT id, company_id, supplier_id, status FROM supplier_quality
 WHERE status NOT IN ('APPROVED', 'CONDITIONAL', 'REJECTED', 'ON_HOLD');
 ```
+
+Remediation: no safe default exists. `NormaliseStatus` turned an empty or
+unknown form value into `OPEN`, and the column default `APPROVED` would
+silently approve a supplier. Ask purchasing or QA for the real status; use
+`ON_HOLD` while it is unknown, because that blocks rather than approves.
 
 ### supplier_quality.quality_rating
 
@@ -377,6 +417,11 @@ SELECT id, ncr_id, disposition_type FROM ncr_dispositions
 WHERE disposition_type NOT IN ('REWORK', 'REPAIR', 'USE_AS_IS', 'SCRAP', 'RETURN_TO_SUPPLIER');
 ```
 
+Remediation: the disposition was free text (non-empty, uppercased), so a
+value outside the list needs a person to read `description` and pick the
+matching type. Uppercase and trim first, since that fixes most rows:
+`UPDATE ncr_dispositions SET disposition_type = upper(btrim(disposition_type)) WHERE upper(btrim(disposition_type)) IN ('REWORK', 'REPAIR', 'USE_AS_IS', 'SCRAP', 'RETURN_TO_SUPPLIER');`
+
 ### qms_inspections.status
 
 ```sql
@@ -384,12 +429,18 @@ SELECT id, company_id, name, status FROM qms_inspections
 WHERE status NOT IN ('PLANNED', 'IN_PROGRESS', 'PASSED', 'FAILED', 'HOLD', 'CLOSED');
 ```
 
+Remediation: `PENDING` and `RELEASED` (the MRP vocabulary) become
+`PLANNED` and `CLOSED` in 000143. Set any other value to the inspection's
+real state, or `PLANNED` when unsure.
+
 ### customer_complaints.status
 
 ```sql
 SELECT id, company_id, complaint_number, status FROM customer_complaints
 WHERE status NOT IN ('RECEIVED', 'TRIAGED', 'INVESTIGATING', 'RESPONDED', 'CLOSED');
 ```
+
+Remediation: set the complaint's real state, or `RECEIVED` when unsure.
 
 ## QMS holds outside the 000144 constraints
 

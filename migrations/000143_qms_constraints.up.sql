@@ -13,11 +13,58 @@
 -- unique key, so the supplier foreign keys are single-column, matching the
 -- other suppliers(id) references (ON DELETE RESTRICT).
 --
+-- Data fix, before the pre-check: rows that older code paths wrote with a
+-- value that has one safe canonical mapping are rewritten, and each count is
+-- logged with RAISE NOTICE. Down does not revert these UPDATEs.
+--   - ncrs.severity '' -> 'MAJOR' and ncrs.category '' -> 'MATERIAL': the
+--     mrp.ncr.requested payload (internal/mrp/handler.go) carried no
+--     severity or category, so CreateNCR stored ''. These are the 000083
+--     column defaults and the values CreateNCR now defaults to.
+--   - ncrs.source_type '' and capas.source_type '' -> 'INTERNAL': the 000083
+--     column default.
+--   - qms_inspections.status 'PENDING' -> 'PLANNED' and 'RELEASED' ->
+--     'CLOSED': rows copied from mrp_inspections by the old cutover script
+--     kept the MRP vocabulary; scripts/migrations/mrpquality maps the same
+--     way. QMS code never wrote either value.
+-- Values without a safe mapping (for example a supplier_quality.status of
+-- 'OPEN' or a free-text disposition_type) are left for the pre-check; the
+-- finder doc gives the remediation for each.
+--
 -- Pre-check: every constraint is counted first, in one block, before any
 -- ALTER TABLE. If any existing row would violate one, the migration raises
 -- with the counts and the finder-doc section names and applies nothing. The
 -- finder queries are in docs/operations/qms-cmms-audit-data-checks.md,
 -- section "QMS values outside the 000143 constraints".
+
+DO $$
+DECLARE
+    n bigint;
+BEGIN
+    UPDATE ncrs SET severity = 'MAJOR' WHERE severity = '';
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RAISE NOTICE 'qms 000143: ncrs.severity '''' -> MAJOR on % rows', n;
+
+    UPDATE ncrs SET category = 'MATERIAL' WHERE category = '';
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RAISE NOTICE 'qms 000143: ncrs.category '''' -> MATERIAL on % rows', n;
+
+    UPDATE ncrs SET source_type = 'INTERNAL' WHERE source_type = '';
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RAISE NOTICE 'qms 000143: ncrs.source_type '''' -> INTERNAL on % rows', n;
+
+    UPDATE capas SET source_type = 'INTERNAL' WHERE source_type = '';
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RAISE NOTICE 'qms 000143: capas.source_type '''' -> INTERNAL on % rows', n;
+
+    UPDATE qms_inspections SET status = 'PLANNED' WHERE status = 'PENDING';
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RAISE NOTICE 'qms 000143: qms_inspections.status PENDING -> PLANNED on % rows', n;
+
+    UPDATE qms_inspections SET status = 'CLOSED' WHERE status = 'RELEASED';
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RAISE NOTICE 'qms 000143: qms_inspections.status RELEASED -> CLOSED on % rows', n;
+END
+$$;
 
 DO $$
 DECLARE
