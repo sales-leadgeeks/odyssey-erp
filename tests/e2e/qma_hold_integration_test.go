@@ -31,6 +31,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/pos"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
+	qmshttp "github.com/odyssey-erp/odyssey-erp/internal/qms/http"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
@@ -634,4 +635,149 @@ func TestQMAHoldBlocksOutbound(t *testing.T) {
 		require.Equal(t, scoped, qh.HoldID)
 		h.release(scoped, f.CompanyID)
 	})
+}
+
+// qmaHoldManagePerms grants the QMS hold routes to one user.
+type qmaHoldManagePerms struct{ userID int64 }
+
+func (p qmaHoldManagePerms) EffectivePermissions(_ context.Context, userID int64) ([]string, error) {
+	if userID != p.userID {
+		return nil, nil
+	}
+	return []string{shared.PermQMSHoldView, shared.PermQMSHoldManage, "mrp.manage"}, nil
+}
+
+// TestQMAHoldBlocksMRPCompletion (S25): with the QMS service attached as the
+// MRP executor's hold checker, an ACTIVE WORK_ORDER hold refuses Complete
+// with the hold error and moves nothing. POST /qms/holds/{id}/release from
+// another company's session is a 404 and leaves the hold ACTIVE; from the
+// owning company it releases (audited) and Complete then succeeds; a second
+// release is a 404 (ErrHoldNotFound), which the outbox release handler
+// acknowledges instead of retrying.
+func TestQMAHoldBlocksMRPCompletion(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newQMAHoldHarness(t, p, f)
+	h.holds.SetAuditLogger(shared.NewAuditLogger(p))
+	ctx := context.Background()
+
+	templates, err := view.NewEngine()
+	require.NoError(t, err)
+	logger := slog.New(slog.NewTextHandler(rc11LogWriter{t}, nil))
+	rbacMW := rbac.Middleware{Service: qmaHoldManagePerms{userID: f.AdminID}, Logger: logger}
+	qmsRouter := chi.NewRouter()
+	qmsRouter.Use(middleware.Recoverer)
+	qmsRouter.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			next.ServeHTTP(w, req.WithContext(shared.ContextWithSession(req.Context(), h.sess)))
+		})
+	})
+	qmsRouter.Route("/qms", qmshttp.NewHandler(logger, h.holds, templates, shared.NewCSRFManager("qma-hold-secret"), rbacMW, p, nil).MountRoutes)
+	// The MRP handler as cmd/odyssey wires it under RELEASE_PROFILE=full: the
+	// checker is attached before SetInventoryService builds the executor.
+	mrpHandler := mrp.NewHandler(nil, rbacMW, p)
+	mrpHandler.SetHoldChecker(h.holds)
+	mrpHandler.SetInventoryService(h.inv)
+	qmsRouter.Route("/mrp", mrpHandler.MountRoutes)
+	release := func(holdID int64) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		qmsRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/qms/holds/%d/release", holdID), nil))
+		return rec
+	}
+
+	// Work order consuming a free component, issued to WIP.
+	component := h.product("QMA WO component")
+	finished := h.product("QMA WO finished good")
+	wipWH := h.warehouse("QMA WO WIP")
+	h.stock(f.WarehouseID, component, 10)
+	bomID := h.id(`INSERT INTO mrp_boms(company_id,product_id,version,effective_from,created_by) VALUES($1,$2,$3,CURRENT_DATE,$4) RETURNING id`,
+		f.CompanyID, finished, h.uniq("V"), f.AdminID)
+	h.exec(`INSERT INTO mrp_bom_lines(bom_id,component_product_id,quantity) VALUES($1,$2,1)`, bomID, component)
+	workOrderID := h.id(`INSERT INTO mrp_work_orders(company_id,number,product_id,bom_id,planned_qty,status,created_by,warehouse_id) VALUES($1,$2,$3,$4,1,'IN_PROGRESS',$5,$6) RETURNING id`,
+		f.CompanyID, h.uniq("WO-QMAH"), finished, bomID, f.AdminID, f.WarehouseID)
+	h.exec(`INSERT INTO mrp_wip_locations(company_id,warehouse_id,wip_warehouse_id,name,created_by) VALUES($1,$2,$3,'QMA WO WIP',$4)`,
+		f.CompanyID, f.WarehouseID, wipWH, f.AdminID)
+
+	executor := mrp.NewProductionExecutor(p, h.inv)
+	executor.SetHoldChecker(h.holds)
+	require.NoError(t, executor.MoveMaterial(ctx, mrp.MaterialMovementInput{
+		CompanyID: f.CompanyID, ActorID: f.AdminID, WorkOrderID: workOrderID, ProductID: component, Quantity: 1, IdempotencyKey: h.uniq("QMAH-ISSUE"),
+	}))
+	componentMoves := h.moves(component)
+
+	// The MRP producers' "MRP" module lands as WORK_ORDER.
+	hold, err := h.holds.CreateQualityHold(ctx, qms.CreateQualityHoldRequest{
+		CompanyID: f.CompanyID, ReferenceModule: "MRP", ReferenceID: workOrderID, Reason: h.uniq("QMA WO hold"), ActorID: f.AdminID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, qms.HoldModuleWorkOrder, h.str(`SELECT reference_module FROM qms_holds WHERE id=$1`, hold.ID))
+
+	complete := func() (mrp.WorkOrder, error) {
+		return executor.Complete(ctx, mrp.CompletionInput{CompanyID: f.CompanyID, ActorID: f.AdminID, WorkOrderID: workOrderID, Quantity: 1, IdempotencyKey: h.uniq("QMAH-DONE")})
+	}
+
+	_, err = complete()
+	require.ErrorIs(t, err, inventory.ErrQualityHold)
+	require.ErrorIs(t, err, mrp.ErrInvalidState, "the hold error keeps the handler's existing mapping")
+	var qh *inventory.QualityHoldError
+	require.ErrorAs(t, err, &qh)
+	require.Equal(t, hold.ID, qh.HoldID)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM mrp_production_events WHERE work_order_id=$1`, workOrderID))
+	require.Equal(t, "IN_PROGRESS", h.str(`SELECT status FROM mrp_work_orders WHERE id=$1`, workOrderID))
+	require.Equal(t, componentMoves, h.moves(component))
+	require.Zero(t, h.moves(finished))
+
+	// Through POST /mrp/work-orders/{id}/complete the refusal keeps today's
+	// ErrInvalidState mapping (400) and names the hold.
+	completeReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/mrp/work-orders/%d/complete", workOrderID), strings.NewReader(`{"quantity":1}`))
+	completeReq.Header.Set("Content-Type", "application/json")
+	completeReq.Header.Set("Idempotency-Key", h.uniq("QMAH-HTTP-DONE"))
+	rec := httptest.NewRecorder()
+	qmsRouter.ServeHTTP(rec, completeReq)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM mrp_production_events WHERE work_order_id=$1`, workOrderID))
+
+	// The hold list shows it under the WORK_ORDER filter.
+	rec = httptest.NewRecorder()
+	qmsRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/qms/holds/?module=WORK_ORDER&reference_id=%d", workOrderID), nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), fmt.Sprintf("/qms/holds/%d/release", hold.ID))
+
+	// Another company's session cannot release it.
+	foreignCo := h.id(`INSERT INTO companies(code,name,base_currency) VALUES($1,'QMA hold release other','IDR') RETURNING id`, h.uniq("QMAHRCO"))
+	h.sess.Set("company_id", strconv.FormatInt(foreignCo, 10))
+	require.Equal(t, http.StatusNotFound, release(hold.ID).Code)
+	h.sess.Set("company_id", strconv.FormatInt(f.CompanyID, 10))
+	require.Equal(t, "ACTIVE", h.str(`SELECT status FROM qms_holds WHERE id=$1`, hold.ID))
+	_, err = complete()
+	require.ErrorIs(t, err, inventory.ErrQualityHold)
+
+	// The owning company releases it (audited), then Complete succeeds.
+	rec = release(hold.ID)
+	require.Equal(t, http.StatusSeeOther, rec.Code, rec.Body.String())
+	require.Equal(t, "/qms/holds", rec.Header().Get("Location"))
+	flash := h.sess.PopFlash()
+	require.NotNil(t, flash)
+	require.Equal(t, "success", flash.Kind)
+	require.Equal(t, "RELEASED", h.str(`SELECT status FROM qms_holds WHERE id=$1`, hold.ID))
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM audit_logs WHERE entity='qms_hold' AND action='release' AND entity_id=$1 AND actor_id=$2`,
+		strconv.FormatInt(hold.ID, 10), f.AdminID))
+
+	order, err := complete()
+	require.NoError(t, err)
+	require.Equal(t, "COMPLETED", order.Status)
+	require.InDelta(t, 1, h.balance(f.WarehouseID, finished), 1e-9)
+
+	// A second release finds no ACTIVE hold.
+	require.Equal(t, http.StatusNotFound, release(hold.ID).Code)
+	require.ErrorIs(t, h.holds.ReleaseQualityHold(ctx, hold.ID, f.CompanyID, f.AdminID), qms.ErrHoldNotFound)
+
+	// The outbox release handler treats ErrHoldNotFound as done (no retry).
+	reg := qmaOutboxRegistrar{}
+	qms.RegisterOutboxHandlers(reg, h.holds, f.AdminID, logger)
+	require.Len(t, reg["mrp.quality_hold.release_requested"], 1)
+	payload, err := json.Marshal(map[string]int64{"hold_id": hold.ID, "actor_id": f.AdminID})
+	require.NoError(t, err)
+	require.NoError(t, reg["mrp.quality_hold.release_requested"][0](ctx, outbox.Event{
+		CompanyID: f.CompanyID, EventType: "mrp.quality_hold.release_requested", AggregateType: "WorkOrder", Payload: payload,
+	}))
 }

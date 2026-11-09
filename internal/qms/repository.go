@@ -1103,12 +1103,60 @@ func (r *Repository) ActiveHoldForReference(ctx context.Context, tx pgx.Tx, comp
 	return row.ID, row.Reason, nil
 }
 
+// ListQualityHolds lists the company's holds, newest first. module ("" = any)
+// and referenceID (nil = any) filter.
+func (r *Repository) ListQualityHolds(ctx context.Context, companyID int64, module string, referenceID *int64, limit int32) ([]QualityHold, error) {
+	params := sqlc.ListQMSHoldsParams{CompanyID: companyID, RowLimit: limit}
+	if module != "" {
+		params.ReferenceModule = pgtype.Text{String: module, Valid: true}
+	}
+	if referenceID != nil {
+		params.ReferenceID = pgtype.Int8{Int64: *referenceID, Valid: true}
+	}
+	rows, err := r.queries.ListQMSHolds(ctx, params)
+	if err != nil {
+		return nil, fmt.Errorf("qms: list holds: %w", err)
+	}
+	items := make([]QualityHold, len(rows))
+	for i, row := range rows {
+		hold := QualityHold{
+			ID:              row.ID,
+			CompanyID:       row.CompanyID,
+			ReferenceModule: row.ReferenceModule,
+			ReferenceID:     row.ReferenceID,
+			Reason:          row.Reason,
+			Status:          row.Status,
+			CreatedBy:       row.CreatedBy,
+			CreatedAt:       row.CreatedAt.Time,
+		}
+		if row.ReleasedBy.Valid {
+			v := row.ReleasedBy.Int64
+			hold.ReleasedBy = &v
+		}
+		if row.ReleasedAt.Valid {
+			v := row.ReleasedAt.Time
+			hold.ReleasedAt = &v
+		}
+		items[i] = hold
+	}
+	return items, nil
+}
+
+// ReleaseQualityHold releases an ACTIVE hold of the company. ErrHoldNotFound
+// when no row changed (unknown id, another company's hold, already released).
 func (r *Repository) ReleaseQualityHold(ctx context.Context, id, companyID, actorID int64) error {
-	return r.queries.ReleaseQMSHold(ctx, sqlc.ReleaseQMSHoldParams{
+	n, err := r.queries.ReleaseQMSHold(ctx, sqlc.ReleaseQMSHoldParams{
 		ID:         id,
 		CompanyID:  companyID,
 		ReleasedBy: pgtype.Int8{Int64: actorID, Valid: true},
 	})
+	if err != nil {
+		return fmt.Errorf("qms: release hold: %w", err)
+	}
+	if n == 0 {
+		return ErrHoldNotFound
+	}
+	return nil
 }
 
 // =============================================================================

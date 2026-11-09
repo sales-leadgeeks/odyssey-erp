@@ -27,7 +27,7 @@ func TestRoutesRequireAuthenticatedPermission(t *testing.T) {
 	h := NewHandler(nil, nil, nil, nil, rbac.Middleware{}, nil, nil)
 	router.Route("/qms", h.MountRoutes)
 
-	for _, path := range []string{"/qms/ncrs/", "/qms/capas/", "/qms/audits/", "/qms/supplier-quality/", "/qms/inspections/", "/qms/complaints/"} {
+	for _, path := range []string{"/qms/ncrs/", "/qms/capas/", "/qms/audits/", "/qms/supplier-quality/", "/qms/inspections/", "/qms/complaints/", "/qms/holds/"} {
 		t.Run(path, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -140,6 +140,35 @@ func TestVerifyCAPARequiresVerifyPermission(t *testing.T) {
 	}
 }
 
+// POST /qms/holds/{id}/release is gated by qms.hold.manage: refused under
+// qms.hold.view alone, open (the nil-repo service then panics into a
+// recovered 500) once qms.hold.manage is held. GET /qms/holds/ opens under
+// qms.hold.view.
+func TestHoldRoutesRequireHoldPermissions(t *testing.T) {
+	serve := func(t *testing.T, perms staticPerms, method, path string) int {
+		t.Helper()
+		router := chi.NewRouter()
+		router.Use(middleware.Recoverer)
+		h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), qms.NewService(nil), nil, nil, rbac.Middleware{Service: perms}, nil, nil)
+		router.Route("/qms", h.MountRoutes)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, qmsRequestWithSession(t, method, path, "7", "3"))
+		return rec.Code
+	}
+	if code := serve(t, staticPerms{shared.PermQMSHoldView}, http.MethodPost, "/qms/holds/1/release"); code != http.StatusForbidden {
+		t.Fatalf("release under qms.hold.view: status=%d want %d", code, http.StatusForbidden)
+	}
+	if code := serve(t, staticPerms{shared.PermQMSHoldView, shared.PermQMSHoldManage}, http.MethodPost, "/qms/holds/1/release"); code == http.StatusForbidden {
+		t.Fatalf("release under qms.hold.manage: status=%d, the permission was refused", code)
+	}
+	if code := serve(t, staticPerms{shared.PermQMSHoldManage}, http.MethodPost, "/qms/holds/1/release"); code != http.StatusForbidden {
+		t.Fatalf("release without qms.hold.view: status=%d want %d", code, http.StatusForbidden)
+	}
+	if code := serve(t, staticPerms{shared.PermQMSHoldView}, http.MethodGet, "/qms/holds/"); code == http.StatusForbidden {
+		t.Fatalf("list under qms.hold.view: status=%d, the permission was refused", code)
+	}
+}
+
 // qmsViewOnly holds every QMS view permission and nothing else.
 var qmsViewOnly = staticPerms{
 	shared.PermQMSSpecificationView,
@@ -178,6 +207,7 @@ func TestWriteRoutesRequireSeededPermission(t *testing.T) {
 		{"/qms/ate/results", shared.PermQMSInspectionExecute},
 		{"/qms/lims/samples", shared.PermQMSInspectionExecute},
 		{"/qms/lims/results", shared.PermQMSInspectionExecute},
+		{"/qms/holds/1/release", shared.PermQMSHoldManage},
 	}
 	serve := func(t *testing.T, perms staticPerms, path string) int {
 		t.Helper()

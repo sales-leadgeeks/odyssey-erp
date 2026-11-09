@@ -3,6 +3,7 @@ package qms
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -26,7 +27,7 @@ func RegisterOutboxHandlers(dispatcher OutboxRegistrar, service *Service, system
 		}
 		// ensure company id is set from event
 		req.CompanyID = event.CompanyID
-		// The MRP payload carries "MRP"; normalise before the service sees it
+		// Older MRP payloads carry "MRP"; normalise before the service sees it
 		// (the service normalises again, which is idempotent).
 		req.ReferenceModule = NormaliseHoldModule(req.ReferenceModule)
 		if req.ActorID <= 0 {
@@ -52,6 +53,12 @@ func RegisterOutboxHandlers(dispatcher OutboxRegistrar, service *Service, system
 			payload.ActorID = systemUserID
 		}
 		err := service.ReleaseQualityHold(ctx, payload.HoldID, event.CompanyID, payload.ActorID)
+		if errors.Is(err, ErrHoldNotFound) {
+			// Unknown, foreign or already released: retrying cannot succeed.
+			logger.Warn("quality hold release from outbox: no active hold",
+				slog.Int64("hold_id", payload.HoldID), slog.Int64("company_id", event.CompanyID))
+			return nil
+		}
 		if err != nil {
 			return err
 		}

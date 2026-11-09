@@ -807,6 +807,7 @@ type Querier interface {
 	ListPredictiveAnomalies(ctx context.Context, companyID int64) ([]ListPredictiveAnomaliesRow, error)
 	ListPriceHistoryBySupplierProduct(ctx context.Context, arg ListPriceHistoryBySupplierProductParams) ([]PriceHistory, error)
 	ListPriceHistoryTrend(ctx context.Context, arg ListPriceHistoryTrendParams) ([]ListPriceHistoryTrendRow, error)
+	// The company's holds, newest first; module and reference_id filter when set.
 	ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]ListQMSHoldsRow, error)
 	ListQMSInspectionResults(ctx context.Context, arg ListQMSInspectionResultsParams) ([]ListQMSInspectionResultsRow, error)
 	ListQMSInspections(ctx context.Context, arg ListQMSInspectionsParams) ([]ListQMSInspectionsRow, error)
@@ -951,7 +952,9 @@ type Querier interface {
 	RecordPriceHistory(ctx context.Context, arg RecordPriceHistoryParams) (int64, error)
 	RejectPOVariance(ctx context.Context, arg RejectPOVarianceParams) error
 	ReleaseLegalHold(ctx context.Context, arg ReleaseLegalHoldParams) error
-	ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) error
+	// Zero rows: no ACTIVE hold with that id in the company (unknown, foreign or
+	// already released).
+	ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) (int64, error)
 	RemoveRoleFromUser(ctx context.Context, arg RemoveRoleFromUserParams) error
 	RemoveTreasuryPaymentBatchItem(ctx context.Context, id int64) error
 	// Lock the current exception, apply one terminal transition, and append its

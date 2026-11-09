@@ -104,6 +104,13 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/{id}", h.getComplaint)
 	})
 
+	// Quality holds
+	r.Route("/holds", func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermQMSHoldView))
+		r.Get("/", h.listHolds)
+		r.With(h.rbac.RequireAny(shared.PermQMSHoldManage)).Post("/{id}/release", h.releaseHold)
+	})
+
 	// Advanced QMS Features (SPC, ATE, LIMS)
 	r.Route("/spc", func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermQMSInspectionView, shared.PermQMSAdmin))
@@ -810,6 +817,54 @@ func (h *Handler) getComplaint(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/qms/complaint_detail.html", "Complaint "+complaint.ComplaintNumber, map[string]any{
 		"Complaint": complaint,
 	})
+}
+
+// ============================================================================
+// Quality holds
+// ============================================================================
+
+// holdModules are the module filter options of the hold list.
+var holdModules = []string{qms.HoldModuleWorkOrder, qms.HoldModuleGRN, qms.HoldModuleProduct, qms.HoldModuleInspection}
+
+func (h *Handler) listHolds(w http.ResponseWriter, r *http.Request) {
+	companyID := currentCompany(r)
+	module := strings.TrimSpace(r.URL.Query().Get("module"))
+	var referenceID *int64
+	if ref := parseInt64(r.URL.Query().Get("reference_id")); ref > 0 {
+		referenceID = &ref
+	}
+	holds, err := h.service.ListQualityHolds(r.Context(), companyID, module, referenceID)
+	if err != nil {
+		h.logger.Error("list quality holds", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	h.render(w, r, "pages/qms/holds.html", "Quality Holds", map[string]any{
+		"Holds":       holds,
+		"Modules":     holdModules,
+		"Module":      qms.NormaliseHoldModule(module),
+		"ReferenceID": r.URL.Query().Get("reference_id"),
+	})
+}
+
+// releaseHold releases an ACTIVE hold of the active company
+// (qms.hold.manage). An unknown, foreign or already released hold is a 404.
+func (h *Handler) releaseHold(w http.ResponseWriter, r *http.Request) {
+	id := parseInt64(chi.URLParam(r, "id"))
+	if id <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	if err := h.service.ReleaseQualityHold(r.Context(), id, currentCompany(r), currentUser(r)); err != nil {
+		if errors.Is(err, qms.ErrHoldNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Warn("release quality hold", slog.Any("error", err))
+		h.redirectWithFlash(w, r, "/qms/holds", "danger", qms.UserMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, "/qms/holds", "success", "Quality hold #"+strconv.FormatInt(id, 10)+" released")
 }
 
 // CalibrationRequestedPayload defines the payload for qms.calibration.required

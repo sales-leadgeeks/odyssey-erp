@@ -451,7 +451,9 @@ VALUES (
 )
 RETURNING id;
 
--- name: ReleaseQMSHold :exec
+-- name: ReleaseQMSHold :execrows
+-- Zero rows: no ACTIVE hold with that id in the company (unknown, foreign or
+-- already released).
 UPDATE qms_holds
 SET status = 'RELEASED', released_by = $2, released_at = NOW()
 WHERE id = $1 AND company_id = $3 AND status = 'ACTIVE';
@@ -553,12 +555,14 @@ INSERT INTO qms_lab_tests (
 ) RETURNING id;
 
 -- name: ListQMSHolds :many
+-- The company's holds, newest first; module and reference_id filter when set.
 SELECT id, company_id, reference_module, reference_id, reason, status, created_by, created_at, released_by, released_at
 FROM qms_holds
-WHERE company_id = $1
-  AND ($2::text IS NULL OR reference_module = $2)
-  AND ($3::int8 IS NULL OR reference_id = $3)
-ORDER BY created_at DESC;
+WHERE company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(reference_module)::text IS NULL OR reference_module = sqlc.narg(reference_module)::text)
+  AND (sqlc.narg(reference_id)::int8 IS NULL OR reference_id = sqlc.narg(reference_id)::int8)
+ORDER BY created_at DESC, id DESC
+LIMIT sqlc.arg(row_limit);
 
 -- =============================================================================
 -- QMS INSPECTION PLANS

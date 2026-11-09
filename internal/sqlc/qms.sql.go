@@ -1936,15 +1936,17 @@ const listQMSHolds = `-- name: ListQMSHolds :many
 SELECT id, company_id, reference_module, reference_id, reason, status, created_by, created_at, released_by, released_at
 FROM qms_holds
 WHERE company_id = $1
-  AND ($2::text IS NULL OR reference_module = $2)
-  AND ($3::int8 IS NULL OR reference_id = $3)
-ORDER BY created_at DESC
+  AND ($2::text IS NULL OR reference_module = $2::text)
+  AND ($3::int8 IS NULL OR reference_id = $3::int8)
+ORDER BY created_at DESC, id DESC
+LIMIT $4
 `
 
 type ListQMSHoldsParams struct {
-	CompanyID int64  `json:"company_id"`
-	Column2   string `json:"column_2"`
-	Column3   int64  `json:"column_3"`
+	CompanyID       int64       `json:"company_id"`
+	ReferenceModule pgtype.Text `json:"reference_module"`
+	ReferenceID     pgtype.Int8 `json:"reference_id"`
+	RowLimit        int32       `json:"row_limit"`
 }
 
 type ListQMSHoldsRow struct {
@@ -1960,8 +1962,14 @@ type ListQMSHoldsRow struct {
 	ReleasedAt      pgtype.Timestamptz `json:"released_at"`
 }
 
+// The company's holds, newest first; module and reference_id filter when set.
 func (q *Queries) ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]ListQMSHoldsRow, error) {
-	rows, err := q.db.Query(ctx, listQMSHolds, arg.CompanyID, arg.Column2, arg.Column3)
+	rows, err := q.db.Query(ctx, listQMSHolds,
+		arg.CompanyID,
+		arg.ReferenceModule,
+		arg.ReferenceID,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -2550,7 +2558,7 @@ func (q *Queries) QMSVerifyCAPA(ctx context.Context, arg QMSVerifyCAPAParams) (i
 	return result.RowsAffected(), nil
 }
 
-const releaseQMSHold = `-- name: ReleaseQMSHold :exec
+const releaseQMSHold = `-- name: ReleaseQMSHold :execrows
 UPDATE qms_holds
 SET status = 'RELEASED', released_by = $2, released_at = NOW()
 WHERE id = $1 AND company_id = $3 AND status = 'ACTIVE'
@@ -2562,9 +2570,14 @@ type ReleaseQMSHoldParams struct {
 	CompanyID  int64       `json:"company_id"`
 }
 
-func (q *Queries) ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) error {
-	_, err := q.db.Exec(ctx, releaseQMSHold, arg.ID, arg.ReleasedBy, arg.CompanyID)
-	return err
+// Zero rows: no ACTIVE hold with that id in the company (unknown, foreign or
+// already released).
+func (q *Queries) ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseQMSHold, arg.ID, arg.ReleasedBy, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const supplierVisibleToCompany = `-- name: SupplierVisibleToCompany :one

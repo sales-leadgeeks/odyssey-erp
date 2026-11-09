@@ -381,6 +381,7 @@ var (
 	ErrQualityObjectiveNotFound = errors.New("qms: quality objective not found")
 	ErrMeasurementNotFound      = errors.New("qms: quality objective measurement not found")
 	ErrInspectionPlanNotFound   = errors.New("qms: inspection plan not found")
+	ErrHoldNotFound             = errors.New("qms: active quality hold not found")
 	ErrSPCChartNotFound         = errors.New("qms: SPC chart not found")
 	ErrATENotFound              = errors.New("qms: ATE integration not found")
 	ErrLabSampleNotFound        = errors.New("qms: lab sample not found")

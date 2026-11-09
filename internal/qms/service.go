@@ -879,6 +879,21 @@ func (s *Service) CreateQualityHold(ctx context.Context, req CreateQualityHoldRe
 	}, nil
 }
 
+// ListQualityHolds lists the company's holds (newest first, at most 200).
+// module is normalised (NormaliseHoldModule) when set; referenceID nil = any.
+func (s *Service) ListQualityHolds(ctx context.Context, companyID int64, module string, referenceID *int64) ([]QualityHold, error) {
+	if companyID <= 0 {
+		return nil, errors.New("qms: company id required")
+	}
+	if strings.TrimSpace(module) != "" {
+		module = NormaliseHoldModule(module)
+	}
+	return s.repo.ListQualityHolds(ctx, companyID, module, referenceID, 200)
+}
+
+// ReleaseQualityHold releases an ACTIVE hold of companyID and audits it
+// (qms_hold/release). ErrHoldNotFound when the hold is unknown, belongs to
+// another company or is already released.
 func (s *Service) ReleaseQualityHold(ctx context.Context, id, companyID, actorID int64) error {
 	if id <= 0 || companyID <= 0 || actorID <= 0 {
 		return errors.New("qms: invalid arguments for release hold")
