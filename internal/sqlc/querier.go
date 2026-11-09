@@ -401,6 +401,9 @@ type Querier interface {
 	GetMeterReading(ctx context.Context, arg GetMeterReadingParams) (MeterReading, error)
 	GetNCR(ctx context.Context, arg GetNCRParams) (Ncr, error)
 	GetNCRDisposition(ctx context.Context, arg GetNCRDispositionParams) (NcrDisposition, error)
+	// GetNCRForShare locks an NCR against a concurrent status change while a
+	// CAPA is linked to it (UpdateNCRStatus takes FOR UPDATE).
+	GetNCRForShare(ctx context.Context, arg GetNCRForShareParams) (Ncr, error)
 	GetNCRForUpdate(ctx context.Context, arg GetNCRForUpdateParams) (Ncr, error)
 	GetNumberingRuleForCategory(ctx context.Context, arg GetNumberingRuleForCategoryParams) (DocumentNumberingRule, error)
 	GetObjectMappingByLocal(ctx context.Context, arg GetObjectMappingByLocalParams) (ConnectorObjectMapping, error)

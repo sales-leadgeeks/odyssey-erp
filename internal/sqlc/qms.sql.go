@@ -658,6 +658,54 @@ func (q *Queries) GetNCRDisposition(ctx context.Context, arg GetNCRDispositionPa
 	return i, err
 }
 
+const getNCRForShare = `-- name: GetNCRForShare :one
+SELECT id, company_id, number, title, description, source_type, source_id, source_reference,
+       category, severity, status, detected_by, detected_at, detected_location,
+       responsible_party_id, assigned_to, target_closure_date, actual_closure_date,
+       root_cause, containment_action, created_by, created_at, updated_at
+FROM ncrs
+WHERE id = $1 AND company_id = $2
+FOR SHARE
+`
+
+type GetNCRForShareParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// GetNCRForShare locks an NCR against a concurrent status change while a
+// CAPA is linked to it (UpdateNCRStatus takes FOR UPDATE).
+func (q *Queries) GetNCRForShare(ctx context.Context, arg GetNCRForShareParams) (Ncr, error) {
+	row := q.db.QueryRow(ctx, getNCRForShare, arg.ID, arg.CompanyID)
+	var i Ncr
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.Number,
+		&i.Title,
+		&i.Description,
+		&i.SourceType,
+		&i.SourceID,
+		&i.SourceReference,
+		&i.Category,
+		&i.Severity,
+		&i.Status,
+		&i.DetectedBy,
+		&i.DetectedAt,
+		&i.DetectedLocation,
+		&i.ResponsiblePartyID,
+		&i.AssignedTo,
+		&i.TargetClosureDate,
+		&i.ActualClosureDate,
+		&i.RootCause,
+		&i.ContainmentAction,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getNCRForUpdate = `-- name: GetNCRForUpdate :one
 SELECT id, company_id, number, title, description, source_type, source_id, source_reference,
        category, severity, status, detected_by, detected_at, detected_location,

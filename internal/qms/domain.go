@@ -325,6 +325,29 @@ func ResolveCAPANCRLink(r CreateCAPARequest) (ncrID *int64, explicit bool) {
 	return nil, false
 }
 
+// CAPANCRLinkDecision decides whether a CAPA keeps the NCR link that
+// ResolveCAPANCRLink produced, given the result of loading that NCR (ncr,
+// loadErr). An explicit link is refused when the NCR does not resolve
+// (ErrNCRNotFound) or is CLOSED or CANCELLED (ErrNCRNotLinkable). A derived
+// link is dropped (keep=false, no error) in both cases, per plan constraint
+// M3. Any other load error is returned.
+func CAPANCRLinkDecision(ncr NonConformanceReport, loadErr error, explicit bool) (keep bool, err error) {
+	if loadErr != nil {
+		if errors.Is(loadErr, ErrNCRNotFound) && !explicit {
+			return false, nil
+		}
+		return false, loadErr
+	}
+	switch ncr.Status {
+	case NCRStatusClosed, NCRStatusCancelled:
+		if explicit {
+			return false, fmt.Errorf("%w: NCR %d is %s", ErrNCRNotLinkable, ncr.ID, ncr.Status)
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
 // CreateAuditRequest defines the payload for creating an audit.
 type CreateAuditRequest struct {
 	CompanyID     int64
@@ -438,6 +461,9 @@ var (
 	// ErrNCROpenCAPAs: an NCR with linked CAPAs that are not yet EFFECTIVE
 	// or CLOSED cannot be closed (wrapped with the count).
 	ErrNCROpenCAPAs = errors.New("qms: NCR has open CAPAs")
+	// ErrNCRNotLinkable: a CAPA cannot be linked to a CLOSED or CANCELLED
+	// NCR (wrapped with the NCR id and status).
+	ErrNCRNotLinkable = errors.New("qms: CAPA cannot be linked to a closed or cancelled NCR")
 	// ErrInspectionNotOpen: results are recorded only on a PLANNED or
 	// IN_PROGRESS inspection.
 	ErrInspectionNotOpen = errors.New("qms: inspection is not open for results")

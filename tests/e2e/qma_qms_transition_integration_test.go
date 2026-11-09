@@ -358,11 +358,113 @@ func TestQMAQMSNCRCloseGuard(t *testing.T) {
 	require.Equal(t, "/qms/capas/new", res.location)
 	require.Equal(t, shared.UserSafeMessage(qms.ErrNCRNotFound), res.flash.Message)
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM capas WHERE title=$1`, foreignTitle))
-
 	// A non-positive NCR id is a validation error.
 	res = h.postForm("/qms/capas", url.Values{
 		"title": {foreignTitle}, "source_type": {"NCR"}, "priority": {"LOW"}, "ncr_id": {"0"},
 	})
 	h.requireFlash(res, "danger")
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM capas WHERE title=$1`, foreignTitle))
+
+	// A CAPA cannot be linked to the now CLOSED or the CANCELLED NCR: an
+	// explicit link is ErrNCRNotLinkable and writes nothing (form: flash), a
+	// derived one creates the CAPA with ncr_id NULL (plan M3).
+	for _, target := range []int64{ncr, cancelled} {
+		title := h.uniq("QMA close guard CAPA on closed")
+		req := qms.CreateCAPARequest{CompanyID: f.CompanyID, Title: title, Priority: "LOW", OwnerID: f.AdminID, ActorID: f.AdminID, NCRID: &target}
+		_, err = h.svc.CreateCAPA(ctx, req)
+		require.ErrorIs(t, err, qms.ErrNCRNotLinkable)
+		require.Zero(t, h.count(`SELECT COUNT(*) FROM capas WHERE title=$1`, title))
+
+		formTitle := h.uniq("QMA close guard CAPA form on closed")
+		res = h.postForm("/qms/capas", url.Values{
+			"title": {formTitle}, "source_type": {"NCR"}, "priority": {"LOW"}, "ncr_id": {fmt.Sprint(target)},
+		})
+		h.requireFlash(res, "danger")
+		require.Equal(t, shared.UserSafeMessage(qms.ErrNCRNotLinkable), res.flash.Message)
+		require.Zero(t, h.count(`SELECT COUNT(*) FROM capas WHERE title=$1`, formTitle))
+
+		derived := h.uniq("QMA close guard CAPA derived on closed")
+		src := target
+		capa, err := h.svc.CreateCAPA(ctx, qms.CreateCAPARequest{CompanyID: f.CompanyID, Title: derived, Priority: "LOW",
+			OwnerID: f.AdminID, ActorID: f.AdminID, SourceType: "NCR", SourceID: &src})
+		require.NoError(t, err)
+		require.Nil(t, capa.NCRID)
+		require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM capas WHERE id=$1 AND ncr_id IS NULL AND source_id=$2`, capa.ID, target))
+	}
+}
+
+// TestQMAQMSNCRCloseCAPARace: the close guard and the CAPA link serialise on
+// the NCR row. While another transaction holds the NCR FOR UPDATE (a close in
+// progress), CreateCAPA waits and then refuses the now CLOSED NCR; while
+// another transaction holds it FOR SHARE and adds an open CAPA (a link in
+// progress), UpdateNCRStatus(CLOSED) waits and then counts that CAPA.
+func TestQMAQMSNCRCloseCAPARace(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newQMAQMSHarness(t, p, f)
+	ctx := context.Background()
+
+	dispositioned := func(title string) int64 {
+		id := h.createNCR(title)
+		_, err := h.svc.RecordDisposition(ctx, qms.RecordDispositionRequest{CompanyID: f.CompanyID, NCRID: id,
+			DispositionType: "REWORK", Description: "rework", ApprovedBy: h.secondUser(), ActorID: h.secondUser()})
+		require.NoError(t, err)
+		return id
+	}
+	waitBlocked := func() {
+		require.Eventually(t, func() bool {
+			return h.count(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) > 0
+		}, 10*time.Second, 20*time.Millisecond, "the service call never waited on the NCR lock")
+	}
+
+	// A close in progress: CreateCAPA blocks on FOR SHARE, then refuses.
+	ncr := dispositioned("QMA race close first " + f.Suffix)
+	tx, err := p.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `SELECT id FROM ncrs WHERE id=$1 FOR UPDATE`, ncr)
+	require.NoError(t, err)
+	title := h.uniq("QMA race CAPA")
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.svc.CreateCAPA(ctx, qms.CreateCAPARequest{CompanyID: f.CompanyID, Title: title, Priority: "LOW",
+			OwnerID: f.AdminID, ActorID: f.AdminID, NCRID: &ncr})
+		done <- err
+	}()
+	waitBlocked()
+	_, err = tx.Exec(ctx, `UPDATE ncrs SET status='CLOSED' WHERE id=$1`, ncr)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("CreateCAPA did not return after the close committed")
+	}
+	require.ErrorIs(t, err, qms.ErrNCRNotLinkable)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM capas WHERE title=$1`, title))
+
+	// A link in progress: UpdateNCRStatus blocks on FOR UPDATE, then sees
+	// the committed open CAPA and refuses the close.
+	ncr2 := dispositioned("QMA race link first " + f.Suffix)
+	tx2, err := p.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx2.Rollback(ctx) }()
+	_, err = tx2.Exec(ctx, `SELECT id FROM ncrs WHERE id=$1 FOR SHARE`, ncr2)
+	require.NoError(t, err)
+	_, err = tx2.Exec(ctx, `INSERT INTO capas(company_id,number,title,source_type,source_id,ncr_id,owner_id,created_by)
+		VALUES($1,$2,'QMA race linked CAPA','NCR',$3,$3,$4,$4)`, f.CompanyID, "CAPA-RACE-"+f.Suffix, ncr2, f.AdminID)
+	require.NoError(t, err)
+	go func() {
+		_, err := h.svc.UpdateNCRStatus(ctx, ncr2, f.CompanyID, qms.NCRStatusClosed, f.AdminID)
+		done <- err
+	}()
+	waitBlocked()
+	require.NoError(t, tx2.Commit(ctx))
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("UpdateNCRStatus did not return after the link committed")
+	}
+	require.ErrorIs(t, err, qms.ErrNCROpenCAPAs)
+	require.Equal(t, "DISPOSITIONED", h.str(`SELECT status FROM ncrs WHERE id=$1`, ncr2))
+
 }

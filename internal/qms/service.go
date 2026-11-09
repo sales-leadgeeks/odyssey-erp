@@ -31,6 +31,7 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrNumberCollision, "The next document number is already in use. Try again.")
 	shared.RegisterUserSafeMessage(ErrNCRNotFound, "NCR not found.")
 	shared.RegisterUserSafeMessage(ErrNCROpenCAPAs, "This NCR still has open CAPAs. Make them effective or close them before closing the NCR.")
+	shared.RegisterUserSafeMessage(ErrNCRNotLinkable, "A CAPA cannot be linked to a closed or cancelled NCR.")
 }
 
 // AuditPort records audit events for QMS writes.
@@ -59,9 +60,10 @@ const (
 	AuditEntityLabTest          = "qms_lab_test"
 )
 
-// NCRGuard is a per-target check UpdateNCRStatus runs on the loaded NCR
-// before the compare-and-set update; a non-nil error refuses the change.
-type NCRGuard func(ctx context.Context, ncr NonConformanceReport) error
+// NCRGuard is a per-target check UpdateNCRStatus runs on the NCR it loaded
+// FOR UPDATE, inside the same transaction (repo is bound to it), before the
+// compare-and-set update; a non-nil error refuses the change.
+type NCRGuard func(ctx context.Context, repo *Repository, ncr NonConformanceReport) error
 
 // Service orchestrates QMS operations.
 type Service struct {
@@ -101,14 +103,16 @@ func (s *Service) record(ctx context.Context, actorID int64, entity, action stri
 // NewService constructs a Service instance.
 func NewService(repo *Repository) *Service {
 	s := &Service{repo: repo, now: time.Now}
-	s.closeGuards = append(s.closeGuards, s.guardNoOpenCAPAs)
+	s.closeGuards = append(s.closeGuards, guardNoOpenCAPAs)
 	return s
 }
 
 // guardNoOpenCAPAs refuses closing an NCR while CAPAs linked to it are not
-// yet EFFECTIVE or CLOSED (ErrNCROpenCAPAs wrapping the count).
-func (s *Service) guardNoOpenCAPAs(ctx context.Context, ncr NonConformanceReport) error {
-	n, err := s.repo.CountOpenCAPAsForNCR(ctx, ncr.CompanyID, ncr.ID)
+// yet EFFECTIVE or CLOSED (ErrNCROpenCAPAs wrapping the count). It runs with
+// the NCR locked FOR UPDATE; CreateCAPA locks it FOR SHARE before linking,
+// so a CAPA cannot be linked between this count and the status update.
+func guardNoOpenCAPAs(ctx context.Context, repo *Repository, ncr NonConformanceReport) error {
+	n, err := repo.CountOpenCAPAsForNCR(ctx, ncr.CompanyID, ncr.ID)
 	if err != nil {
 		return fmt.Errorf("qms: count open CAPAs of NCR %d: %w", ncr.ID, err)
 	}
@@ -182,9 +186,10 @@ func (s *Service) UpdateNCR(ctx context.Context, id, companyID int64, req Update
 }
 
 // UpdateNCRStatus moves an NCR of companyID along the NCR transition table
-// (NextNCRStatus): load scoped, check the transition, run the per-target
-// guards, then compare-and-set on the status read. DISPOSITIONED is refused
-// here (RecordDisposition owns it); setting the current status is a no-op.
+// (NextNCRStatus). In one transaction it loads the NCR FOR UPDATE, checks the
+// transition, runs the per-target guards, then compare-and-sets the status.
+// DISPOSITIONED is refused here (RecordDisposition owns it); setting the
+// current status is a no-op.
 func (s *Service) UpdateNCRStatus(ctx context.Context, id, companyID int64, status Status, actorID int64) (NonConformanceReport, error) {
 	if _, known := ncrTransitions[status]; !known {
 		return NonConformanceReport{}, fmt.Errorf("%w: unknown NCR status %s", ErrInvalidTransition, status)
@@ -195,28 +200,39 @@ func (s *Service) UpdateNCRStatus(ctx context.Context, id, companyID int64, stat
 	if actorID <= 0 {
 		return NonConformanceReport{}, errors.New("qms: actor id required")
 	}
-	ncr, err := s.repo.GetNCR(ctx, id, companyID)
-	if err != nil {
-		return NonConformanceReport{}, err
-	}
-	if err := NextNCRStatus(ncr.Status, status); err != nil {
-		return NonConformanceReport{}, err
-	}
-	if ncr.Status == status {
-		return ncr, nil
-	}
-	if status == NCRStatusClosed {
-		for _, guard := range s.closeGuards {
-			if err := guard(ctx, ncr); err != nil {
-				return NonConformanceReport{}, err
+	var updated NonConformanceReport
+	var from Status
+	changed := false
+	err := s.repo.WithTx(ctx, func(tx *Repository) error {
+		ncr, err := tx.GetNCRForUpdate(ctx, id, companyID)
+		if err != nil {
+			return err
+		}
+		if err := NextNCRStatus(ncr.Status, status); err != nil {
+			return err
+		}
+		if ncr.Status == status {
+			updated = ncr
+			return nil
+		}
+		if status == NCRStatusClosed {
+			for _, guard := range s.closeGuards {
+				if err := guard(ctx, tx, ncr); err != nil {
+					return err
+				}
 			}
 		}
-	}
-	updated, err := s.repo.UpdateNCRStatus(ctx, id, companyID, ncr.Status, status)
+		from = ncr.Status
+		updated, err = tx.UpdateNCRStatus(ctx, id, companyID, ncr.Status, status)
+		changed = err == nil
+		return err
+	})
 	if err != nil {
 		return NonConformanceReport{}, err
 	}
-	s.record(ctx, actorID, AuditEntityNCR, "status", id, map[string]any{"from": string(ncr.Status), "to": string(status)})
+	if changed {
+		s.record(ctx, actorID, AuditEntityNCR, "status", id, map[string]any{"from": string(from), "to": string(status)})
+	}
 	return updated, nil
 }
 
@@ -265,12 +281,15 @@ func (s *Service) RecordDisposition(ctx context.Context, req RecordDispositionRe
 }
 
 // CreateCAPA creates a new corrective/preventive action. Its NCR link
-// follows ResolveCAPANCRLink: the linked NCR is loaded in req.CompanyID
-// before the insert; an explicit NCRID that does not resolve is
-// ErrNCRNotFound, a link derived from SourceType NCR + SourceID that does
-// not resolve leaves ncr_id NULL (logged), like the 000145 backfill. A
-// linked CAPA with an empty source type gets NCR, and an NCR-sourced one
-// without a source id gets the NCR id.
+// follows ResolveCAPANCRLink: the linked NCR is loaded in req.CompanyID FOR
+// SHARE, in the same transaction as the insert, so it cannot be closed
+// while the CAPA is linked. An explicit NCRID that does not resolve is
+// ErrNCRNotFound and one that is CLOSED or CANCELLED is ErrNCRNotLinkable;
+// a link derived from SourceType NCR + SourceID that does not resolve, or
+// resolves to a closed or cancelled NCR, leaves ncr_id NULL (logged), like
+// the 000145 backfill (plan constraint M3). A linked CAPA with an empty
+// source type gets NCR, and an NCR-sourced one without a source id gets the
+// NCR id.
 func (s *Service) CreateCAPA(ctx context.Context, req CreateCAPARequest) (CorrectiveAction, error) {
 	req.SourceType = NormaliseSourceType(req.SourceType)
 	ncrID, explicit := ResolveCAPANCRLink(req)
@@ -280,23 +299,31 @@ func (s *Service) CreateCAPA(ctx context.Context, req CreateCAPARequest) (Correc
 	if err := req.Validate(); err != nil {
 		return CorrectiveAction{}, err
 	}
-	if ncrID != nil {
-		if _, err := s.repo.GetNCR(ctx, *ncrID, req.CompanyID); err != nil {
-			if !errors.Is(err, ErrNCRNotFound) || explicit {
-				return CorrectiveAction{}, err
+	var capa CorrectiveAction
+	err := s.repo.WithTx(ctx, func(tx *Repository) error {
+		link := ncrID
+		if link != nil {
+			ncr, err := tx.GetNCRForShare(ctx, *link, req.CompanyID)
+			keep, err := CAPANCRLinkDecision(ncr, err, explicit)
+			if err != nil {
+				return err
 			}
-			slog.Default().Warn("qms: CAPA source NCR not found in company; creating CAPA without NCR link",
-				slog.Int64("company_id", req.CompanyID), slog.Int64("source_id", *ncrID))
-			ncrID = nil
+			if !keep {
+				slog.Default().Warn("qms: CAPA source NCR not found in company or not open; creating CAPA without NCR link",
+					slog.Int64("company_id", req.CompanyID), slog.Int64("source_id", *link), slog.String("ncr_status", string(ncr.Status)))
+				link = nil
+			}
 		}
-	}
-	req.NCRID = ncrID
-	if ncrID != nil && req.SourceType == "NCR" && req.SourceID == nil {
-		id := *ncrID
-		req.SourceID = &id
-	}
-
-	capa, err := s.repo.InsertCAPA(ctx, req, s.now().Year())
+		in := req
+		in.NCRID = link
+		if link != nil && in.SourceType == "NCR" && in.SourceID == nil {
+			id := *link
+			in.SourceID = &id
+		}
+		var err error
+		capa, err = tx.InsertCAPA(ctx, in, s.now().Year())
+		return err
+	})
 	if err != nil {
 		return CorrectiveAction{}, err
 	}

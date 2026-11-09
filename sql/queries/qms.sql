@@ -50,6 +50,17 @@ FROM ncrs
 WHERE id = $1 AND company_id = $2
 FOR UPDATE;
 
+-- GetNCRForShare locks an NCR against a concurrent status change while a
+-- CAPA is linked to it (UpdateNCRStatus takes FOR UPDATE).
+-- name: GetNCRForShare :one
+SELECT id, company_id, number, title, description, source_type, source_id, source_reference,
+       category, severity, status, detected_by, detected_at, detected_location,
+       responsible_party_id, assigned_to, target_closure_date, actual_closure_date,
+       root_cause, containment_action, created_by, created_at, updated_at
+FROM ncrs
+WHERE id = $1 AND company_id = $2
+FOR SHARE;
+
 -- QMSUpdateNCRStatus is a compare-and-set on the status the caller read:
 -- 0 rows means the NCR changed concurrently (or is not the company's).
 -- name: QMSUpdateNCRStatus :execrows

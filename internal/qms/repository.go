@@ -257,6 +257,23 @@ func (r *Repository) UpdateNCR(ctx context.Context, id, companyID int64, req Upd
 	return r.GetNCR(ctx, id, companyID)
 }
 
+// GetNCRForShare loads an NCR of companyID with FOR SHARE, so a concurrent
+// status change waits for the caller's transaction; ErrNCRNotFound otherwise.
+// Call it inside WithTx.
+func (r *Repository) GetNCRForShare(ctx context.Context, id, companyID int64) (NonConformanceReport, error) {
+	if companyID <= 0 {
+		return NonConformanceReport{}, ErrNCRNotFound
+	}
+	row, err := r.queries.GetNCRForShare(ctx, sqlc.GetNCRForShareParams{ID: id, CompanyID: companyID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return NonConformanceReport{}, ErrNCRNotFound
+		}
+		return NonConformanceReport{}, err
+	}
+	return toNCR(row), nil
+}
+
 // GetNCRForUpdate loads an NCR of companyID and locks its row; it must run
 // inside WithTx. ErrNCRNotFound for a missing id or another company's NCR.
 func (r *Repository) GetNCRForUpdate(ctx context.Context, id, companyID int64) (NonConformanceReport, error) {

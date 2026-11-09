@@ -485,6 +485,49 @@ func TestResolveCAPANCRLink(t *testing.T) {
 	}
 }
 
+// CAPANCRLinkDecision: an explicit link to a missing, closed or cancelled
+// NCR is refused; a derived one is dropped without error (plan M3); an open
+// NCR keeps the link either way; other load errors pass through.
+func TestCAPANCRLinkDecision(t *testing.T) {
+	boom := errors.New("boom")
+	tests := []struct {
+		name     string
+		status   Status
+		loadErr  error
+		explicit bool
+		wantKeep bool
+		wantErr  error
+	}{
+		{"explicit open", NCRStatusOpen, nil, true, true, nil},
+		{"explicit dispositioned", NCRStatusDispositioned, nil, true, true, nil},
+		{"derived under review", NCRStatusUnderReview, nil, false, true, nil},
+		{"explicit closed", NCRStatusClosed, nil, true, false, ErrNCRNotLinkable},
+		{"explicit cancelled", NCRStatusCancelled, nil, true, false, ErrNCRNotLinkable},
+		{"derived closed", NCRStatusClosed, nil, false, false, nil},
+		{"derived cancelled", NCRStatusCancelled, nil, false, false, nil},
+		{"explicit missing", "", ErrNCRNotFound, true, false, ErrNCRNotFound},
+		{"derived missing", "", ErrNCRNotFound, false, false, nil},
+		{"derived other error", "", boom, false, false, boom},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keep, err := CAPANCRLinkDecision(NonConformanceReport{ID: 7, Status: tt.status}, tt.loadErr, tt.explicit)
+			if keep != tt.wantKeep {
+				t.Fatalf("keep = %v, want %v", keep, tt.wantKeep)
+			}
+			if tt.wantErr == nil && err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+	if got := UserMessage(fmt.Errorf("%w: NCR 7 is CLOSED", ErrNCRNotLinkable)); !strings.Contains(got, "closed or cancelled NCR") {
+		t.Fatalf("UserMessage = %q", got)
+	}
+}
+
 func TestNCROpenCAPAsUserMessage(t *testing.T) {
 	err := fmt.Errorf("%w: NCR 4 has 2 open CAPA(s)", ErrNCROpenCAPAs)
 	if got := UserMessage(err); !strings.Contains(got, "open CAPAs") {
