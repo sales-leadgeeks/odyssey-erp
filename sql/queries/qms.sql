@@ -18,21 +18,23 @@ FROM ncrs
 WHERE id = $1 AND company_id = $2;
 
 -- name: ListNCRs :many
+-- Every filter is nullable: NULL means "any" (an empty string or 0 would
+-- match nothing).
 SELECT id, company_id, number, title, description, source_type, source_id, source_reference,
        category, severity, status, detected_by, detected_at, detected_location,
        responsible_party_id, assigned_to, target_closure_date, actual_closure_date,
        root_cause, containment_action, created_by, created_at, updated_at
 FROM ncrs
-WHERE company_id = $1
-  AND ($2::text IS NULL OR source_type = $2)
-  AND ($3::text IS NULL OR category = $3)
-  AND ($4::text IS NULL OR severity = $4)
-  AND ($5::text IS NULL OR status = $5)
-  AND ($6::int8 IS NULL OR assigned_to = $6)
-  AND ($7::timestamptz IS NULL OR detected_at >= $7)
-  AND ($8::timestamptz IS NULL OR detected_at <= $8)
+WHERE company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(source_type)::text IS NULL OR source_type = sqlc.narg(source_type)::text)
+  AND (sqlc.narg(category)::text IS NULL OR category = sqlc.narg(category)::text)
+  AND (sqlc.narg(severity)::text IS NULL OR severity = sqlc.narg(severity)::text)
+  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+  AND (sqlc.narg(assigned_to)::int8 IS NULL OR assigned_to = sqlc.narg(assigned_to)::int8)
+  AND (sqlc.narg(date_from)::timestamptz IS NULL OR detected_at >= sqlc.narg(date_from)::timestamptz)
+  AND (sqlc.narg(date_to)::timestamptz IS NULL OR detected_at <= sqlc.narg(date_to)::timestamptz)
 ORDER BY detected_at DESC
-LIMIT $9 OFFSET $10;
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- name: UpdateNCR :execrows
 UPDATE ncrs
@@ -115,21 +117,22 @@ FROM capas
 WHERE id = $1 AND company_id = $2;
 
 -- name: ListCAPAs :many
+-- Every filter is nullable: NULL means "any".
 SELECT id, company_id, number, title, description, source_type, source_id, source_reference,
        status, priority, owner_id, team_members, root_cause, root_cause_method,
        corrective_action, preventive_action, verification_method, verification_result,
        effectiveness_check, target_date, completion_date, effectiveness_date,
        created_by, created_at, updated_at, ncr_id
 FROM capas
-WHERE company_id = $1
-  AND ($2::text IS NULL OR source_type = $2)
-  AND ($3::text IS NULL OR status = $3)
-  AND ($4::text IS NULL OR priority = $4)
-  AND ($5::int8 IS NULL OR owner_id = $5)
-  AND ($6::timestamptz IS NULL OR created_at >= $6)
-  AND ($7::timestamptz IS NULL OR created_at <= $7)
+WHERE company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(source_type)::text IS NULL OR source_type = sqlc.narg(source_type)::text)
+  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+  AND (sqlc.narg(priority)::text IS NULL OR priority = sqlc.narg(priority)::text)
+  AND (sqlc.narg(owner_id)::int8 IS NULL OR owner_id = sqlc.narg(owner_id)::int8)
+  AND (sqlc.narg(date_from)::timestamptz IS NULL OR created_at >= sqlc.narg(date_from)::timestamptz)
+  AND (sqlc.narg(date_to)::timestamptz IS NULL OR created_at <= sqlc.narg(date_to)::timestamptz)
 ORDER BY created_at DESC
-LIMIT $8 OFFSET $9;
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- CountOpenCAPAsForNCR counts the company's CAPAs linked to an NCR that are
 -- not yet EFFECTIVE or CLOSED (the NCR close guard).
@@ -199,11 +202,11 @@ SELECT id, company_id, number, title, description, audit_type, status, standard,
        planned_start, planned_end, actual_start, actual_end,
        report_number, report_date, created_by, created_at, updated_at
 FROM audits
-WHERE company_id = $1
-  AND ($2::text IS NULL OR status = $2)
-  AND ($3::text IS NULL OR audit_type = $3)
+WHERE company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+  AND (sqlc.narg(audit_type)::text IS NULL OR audit_type = sqlc.narg(audit_type)::text)
 ORDER BY planned_start DESC NULLS LAST
-LIMIT $4 OFFSET $5;
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- name: MaxAuditNumberSuffix :one
 SELECT COALESCE(MAX(SUBSTRING(number FROM '[0-9]+$')::bigint), 0)::bigint
@@ -283,10 +286,10 @@ LIMIT 1;
 SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
        approved_date, expiry_date, last_audit_date, next_audit_date, notes, created_by, created_at, updated_at
 FROM supplier_quality
-WHERE company_id = $1
-  AND ($2::text IS NULL OR status = $2)
+WHERE company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
 ORDER BY supplier_id
-LIMIT $3 OFFSET $4;
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- name: UpdateSupplierQuality :execrows
 UPDATE supplier_quality
@@ -394,11 +397,11 @@ SELECT id, company_id, name, description, reference_module, reference_id,
        status, inspector_id, scheduled_at, started_at, completed_at,
        created_by, created_at, updated_at
 FROM qms_inspections
-WHERE company_id = $1
-  AND ($2::text IS NULL OR status = $2)
-  AND ($3::text IS NULL OR reference_module = $3)
+WHERE company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+  AND (sqlc.narg(reference_module)::text IS NULL OR reference_module = sqlc.narg(reference_module)::text)
 ORDER BY created_at DESC
-LIMIT $4 OFFSET $5;
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- GetQMSInspectionForUpdate loads an inspection of the company and locks it
 -- for the results transaction (RecordInspectionResults).
@@ -473,12 +476,12 @@ SELECT id, company_id, complaint_number, customer_id, title, description,
        status, severity, assigned_to, response_evidence, received_at, closed_at,
        created_by, created_at, updated_at
 FROM customer_complaints
-WHERE company_id = $1
-  AND ($2::text IS NULL OR status = $2)
-  AND ($3::text IS NULL OR severity = $3)
-  AND ($4::int8 IS NULL OR customer_id = $4)
+WHERE company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+  AND (sqlc.narg(severity)::text IS NULL OR severity = sqlc.narg(severity)::text)
+  AND (sqlc.narg(customer_id)::int8 IS NULL OR customer_id = sqlc.narg(customer_id)::int8)
 ORDER BY received_at DESC
-LIMIT $5 OFFSET $6;
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- name: UpdateCustomerComplaint :execrows
 UPDATE customer_complaints

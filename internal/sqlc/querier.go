@@ -753,6 +753,7 @@ type Querier interface {
 	ListBoardPacks(ctx context.Context, arg ListBoardPacksParams) ([]ListBoardPacksRow, error)
 	ListBudgetsByPeriod(ctx context.Context, arg ListBudgetsByPeriodParams) ([]AccountingBudget, error)
 	ListBudgetsByYear(ctx context.Context, periodYear int32) ([]AccountingBudget, error)
+	// Every filter is nullable: NULL means "any".
 	ListCAPAs(ctx context.Context, arg ListCAPAsParams) ([]Capa, error)
 	ListCAPAsByCompany(ctx context.Context, companyID int64) ([]QualityCapa, error)
 	ListCAPAsForNCR(ctx context.Context, arg ListCAPAsForNCRParams) ([]Capa, error)
@@ -812,6 +813,8 @@ type Querier interface {
 	ListMatchingRunLines(ctx context.Context, apMatchingRunID int64) ([]ApMatchingRunLine, error)
 	// Scoped through the asset's company.
 	ListMeterReadings(ctx context.Context, arg ListMeterReadingsParams) ([]MeterReading, error)
+	// Every filter is nullable: NULL means "any" (an empty string or 0 would
+	// match nothing).
 	ListNCRs(ctx context.Context, arg ListNCRsParams) ([]Ncr, error)
 	ListNCRsByCompany(ctx context.Context, companyID int64) ([]QualityNcr, error)
 	ListOpenHolds(ctx context.Context, companyID int64) ([]QualityHold, error)

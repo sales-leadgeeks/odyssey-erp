@@ -27,17 +27,17 @@ SELECT wo.id, wo.company_id, wo.number, wo.title, wo.description, wo.asset_id, w
 FROM work_orders wo
 LEFT JOIN assets a ON wo.asset_id = a.id
 LEFT JOIN locations l ON wo.location_id = l.id
-WHERE wo.company_id = $1
-  AND ($2::int8 IS NULL OR wo.asset_id = $2)
-  AND ($3::int8 IS NULL OR wo.location_id = $3)
-  AND ($4::int8 IS NULL OR wo.assignee_id = $4)
-  AND ($5::text IS NULL OR wo.status = $5)
-  AND ($6::text IS NULL OR wo.priority = $6)
-  AND ($7::text IS NULL OR wo.category = $7)
-  AND ($8::timestamptz IS NULL OR wo.planned_start >= $8)
-  AND ($9::timestamptz IS NULL OR wo.planned_end <= $9)
+WHERE wo.company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(asset_id)::int8 IS NULL OR wo.asset_id = sqlc.narg(asset_id)::int8)
+  AND (sqlc.narg(location_id)::int8 IS NULL OR wo.location_id = sqlc.narg(location_id)::int8)
+  AND (sqlc.narg(assignee_id)::int8 IS NULL OR wo.assignee_id = sqlc.narg(assignee_id)::int8)
+  AND (sqlc.narg(status)::text IS NULL OR wo.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(priority)::text IS NULL OR wo.priority = sqlc.narg(priority)::text)
+  AND (sqlc.narg(category)::text IS NULL OR wo.category = sqlc.narg(category)::text)
+  AND (sqlc.narg(date_from)::timestamptz IS NULL OR wo.planned_start >= sqlc.narg(date_from)::timestamptz)
+  AND (sqlc.narg(date_to)::timestamptz IS NULL OR wo.planned_end <= sqlc.narg(date_to)::timestamptz)
 ORDER BY wo.planned_start ASC NULLS LAST
-LIMIT $10 OFFSET $11;
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- name: UpdateWorkOrderStatus :execrows
 -- Compare-and-set on the status the caller validated the transition from.
@@ -106,13 +106,13 @@ SELECT id, company_id, code, name, description, asset_type, parent_id, location_
        manufacturer, model, serial_number, install_date, warranty_expiry,
        status, criticality, created_at, updated_at
 FROM assets
-WHERE company_id = $1
-  AND ($2::int8 IS NULL OR location_id = $2)
-  AND ($3::text IS NULL OR asset_type = $3)
-  AND ($4::text IS NULL OR status = $4)
-  AND ($5::text IS NULL OR code ILIKE '%' || $5 || '%' OR name ILIKE '%' || $5 || '%')
+WHERE company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(location_id)::int8 IS NULL OR location_id = sqlc.narg(location_id)::int8)
+  AND (sqlc.narg(asset_type)::text IS NULL OR asset_type = sqlc.narg(asset_type)::text)
+  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
+  AND (sqlc.narg(search)::text IS NULL OR code ILIKE '%' || sqlc.narg(search)::text || '%' OR name ILIKE '%' || sqlc.narg(search)::text || '%')
 ORDER BY code
-LIMIT $6 OFFSET $7;
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- =============================================================================
 -- LOCATIONS

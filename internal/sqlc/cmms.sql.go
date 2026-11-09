@@ -1126,22 +1126,22 @@ SELECT id, company_id, code, name, description, asset_type, parent_id, location_
        status, criticality, created_at, updated_at
 FROM assets
 WHERE company_id = $1
-  AND ($2::int8 IS NULL OR location_id = $2)
-  AND ($3::text IS NULL OR asset_type = $3)
-  AND ($4::text IS NULL OR status = $4)
-  AND ($5::text IS NULL OR code ILIKE '%' || $5 || '%' OR name ILIKE '%' || $5 || '%')
+  AND ($2::int8 IS NULL OR location_id = $2::int8)
+  AND ($3::text IS NULL OR asset_type = $3::text)
+  AND ($4::text IS NULL OR status = $4::text)
+  AND ($5::text IS NULL OR code ILIKE '%' || $5::text || '%' OR name ILIKE '%' || $5::text || '%')
 ORDER BY code
-LIMIT $6 OFFSET $7
+LIMIT $7 OFFSET $6
 `
 
 type ListAssetsParams struct {
-	CompanyID int64  `json:"company_id"`
-	Column2   int64  `json:"column_2"`
-	Column3   string `json:"column_3"`
-	Column4   string `json:"column_4"`
-	Column5   string `json:"column_5"`
-	Limit     int32  `json:"limit"`
-	Offset    int32  `json:"offset"`
+	CompanyID  int64       `json:"company_id"`
+	LocationID pgtype.Int8 `json:"location_id"`
+	AssetType  pgtype.Text `json:"asset_type"`
+	Status     pgtype.Text `json:"status"`
+	Search     pgtype.Text `json:"search"`
+	RowOffset  int32       `json:"row_offset"`
+	RowLimit   int32       `json:"row_limit"`
 }
 
 type ListAssetsRow struct {
@@ -1167,12 +1167,12 @@ type ListAssetsRow struct {
 func (q *Queries) ListAssets(ctx context.Context, arg ListAssetsParams) ([]ListAssetsRow, error) {
 	rows, err := q.db.Query(ctx, listAssets,
 		arg.CompanyID,
-		arg.Column2,
-		arg.Column3,
-		arg.Column4,
-		arg.Column5,
-		arg.Limit,
-		arg.Offset,
+		arg.LocationID,
+		arg.AssetType,
+		arg.Status,
+		arg.Search,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -1841,30 +1841,30 @@ FROM work_orders wo
 LEFT JOIN assets a ON wo.asset_id = a.id
 LEFT JOIN locations l ON wo.location_id = l.id
 WHERE wo.company_id = $1
-  AND ($2::int8 IS NULL OR wo.asset_id = $2)
-  AND ($3::int8 IS NULL OR wo.location_id = $3)
-  AND ($4::int8 IS NULL OR wo.assignee_id = $4)
-  AND ($5::text IS NULL OR wo.status = $5)
-  AND ($6::text IS NULL OR wo.priority = $6)
-  AND ($7::text IS NULL OR wo.category = $7)
-  AND ($8::timestamptz IS NULL OR wo.planned_start >= $8)
-  AND ($9::timestamptz IS NULL OR wo.planned_end <= $9)
+  AND ($2::int8 IS NULL OR wo.asset_id = $2::int8)
+  AND ($3::int8 IS NULL OR wo.location_id = $3::int8)
+  AND ($4::int8 IS NULL OR wo.assignee_id = $4::int8)
+  AND ($5::text IS NULL OR wo.status = $5::text)
+  AND ($6::text IS NULL OR wo.priority = $6::text)
+  AND ($7::text IS NULL OR wo.category = $7::text)
+  AND ($8::timestamptz IS NULL OR wo.planned_start >= $8::timestamptz)
+  AND ($9::timestamptz IS NULL OR wo.planned_end <= $9::timestamptz)
 ORDER BY wo.planned_start ASC NULLS LAST
-LIMIT $10 OFFSET $11
+LIMIT $11 OFFSET $10
 `
 
 type ListWorkOrdersParams struct {
-	CompanyID int64              `json:"company_id"`
-	Column2   int64              `json:"column_2"`
-	Column3   int64              `json:"column_3"`
-	Column4   int64              `json:"column_4"`
-	Column5   string             `json:"column_5"`
-	Column6   string             `json:"column_6"`
-	Column7   string             `json:"column_7"`
-	Column8   pgtype.Timestamptz `json:"column_8"`
-	Column9   pgtype.Timestamptz `json:"column_9"`
-	Limit     int32              `json:"limit"`
-	Offset    int32              `json:"offset"`
+	CompanyID  int64              `json:"company_id"`
+	AssetID    pgtype.Int8        `json:"asset_id"`
+	LocationID pgtype.Int8        `json:"location_id"`
+	AssigneeID pgtype.Int8        `json:"assignee_id"`
+	Status     pgtype.Text        `json:"status"`
+	Priority   pgtype.Text        `json:"priority"`
+	Category   pgtype.Text        `json:"category"`
+	DateFrom   pgtype.Timestamptz `json:"date_from"`
+	DateTo     pgtype.Timestamptz `json:"date_to"`
+	RowOffset  int32              `json:"row_offset"`
+	RowLimit   int32              `json:"row_limit"`
 }
 
 type ListWorkOrdersRow struct {
@@ -1896,16 +1896,16 @@ type ListWorkOrdersRow struct {
 func (q *Queries) ListWorkOrders(ctx context.Context, arg ListWorkOrdersParams) ([]ListWorkOrdersRow, error) {
 	rows, err := q.db.Query(ctx, listWorkOrders,
 		arg.CompanyID,
-		arg.Column2,
-		arg.Column3,
-		arg.Column4,
-		arg.Column5,
-		arg.Column6,
-		arg.Column7,
-		arg.Column8,
-		arg.Column9,
-		arg.Limit,
-		arg.Offset,
+		arg.AssetID,
+		arg.LocationID,
+		arg.AssigneeID,
+		arg.Status,
+		arg.Priority,
+		arg.Category,
+		arg.DateFrom,
+		arg.DateTo,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err

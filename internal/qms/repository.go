@@ -213,16 +213,16 @@ func (r *Repository) GetNCR(ctx context.Context, id, companyID int64) (NonConfor
 
 func (r *Repository) ListNCRs(ctx context.Context, filter ListNCRsFilter) ([]NonConformanceReport, error) {
 	rows, err := r.queries.ListNCRs(ctx, sqlc.ListNCRsParams{
-		CompanyID: filter.CompanyID,
-		Column2:   filter.SourceType,
-		Column3:   filter.Category,
-		Column4:   filter.Severity,
-		Column5:   stringStatus(filter.Status),
-		Column6:   valueOrZero(filter.AssignedTo),
-		Column7:   pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateFrom), Valid: filter.DateFrom != nil},
-		Column8:   pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateTo), Valid: filter.DateTo != nil},
-		Limit:     int32(filter.Limit),
-		Offset:    int32(filter.Offset),
+		CompanyID:  filter.CompanyID,
+		SourceType: optText(filter.SourceType),
+		Category:   optText(filter.Category),
+		Severity:   optText(filter.Severity),
+		Status:     optText(stringStatus(filter.Status)),
+		AssignedTo: int8Ptr(filter.AssignedTo),
+		DateFrom:   optTime(filter.DateFrom),
+		DateTo:     optTime(filter.DateTo),
+		RowLimit:   listLimit(filter.Limit),
+		RowOffset:  int32(filter.Offset),
 	})
 	if err != nil {
 		return nil, err
@@ -406,15 +406,15 @@ func (r *Repository) GetCAPA(ctx context.Context, id, companyID int64) (Correcti
 
 func (r *Repository) ListCAPAs(ctx context.Context, filter ListCAPAsFilter) ([]CorrectiveAction, error) {
 	rows, err := r.queries.ListCAPAs(ctx, sqlc.ListCAPAsParams{
-		CompanyID: filter.CompanyID,
-		Column2:   filter.SourceType,
-		Column3:   stringStatus(filter.Status),
-		Column4:   filter.Priority,
-		Column5:   valueOrZero(filter.OwnerID),
-		Column6:   pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateFrom), Valid: filter.DateFrom != nil},
-		Column7:   pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateTo), Valid: filter.DateTo != nil},
-		Limit:     int32(filter.Limit),
-		Offset:    int32(filter.Offset),
+		CompanyID:  filter.CompanyID,
+		SourceType: optText(filter.SourceType),
+		Status:     optText(stringStatus(filter.Status)),
+		Priority:   optText(filter.Priority),
+		OwnerID:    int8Ptr(filter.OwnerID),
+		DateFrom:   optTime(filter.DateFrom),
+		DateTo:     optTime(filter.DateTo),
+		RowLimit:   listLimit(filter.Limit),
+		RowOffset:  int32(filter.Offset),
 	})
 	if err != nil {
 		return nil, err
@@ -514,10 +514,10 @@ func (r *Repository) GetAudit(ctx context.Context, id, companyID int64) (Audit, 
 func (r *Repository) ListAudits(ctx context.Context, companyID int64, status *Status, auditType string, limit, offset int) ([]Audit, error) {
 	rows, err := r.queries.ListAudits(ctx, sqlc.ListAuditsParams{
 		CompanyID: companyID,
-		Column2:   stringStatus(status),
-		Column3:   auditType,
-		Limit:     int32(limit),
-		Offset:    int32(offset),
+		Status:    optText(stringStatus(status)),
+		AuditType: optText(auditType),
+		RowLimit:  listLimit(limit),
+		RowOffset: int32(offset),
 	})
 	if err != nil {
 		return nil, err
@@ -647,9 +647,9 @@ func (r *Repository) GetSupplierQuality(ctx context.Context, id, companyID int64
 func (r *Repository) ListSupplierQuality(ctx context.Context, companyID int64, status *Status, limit, offset int) ([]SupplierQuality, error) {
 	rows, err := r.queries.ListSupplierQuality(ctx, sqlc.ListSupplierQualityParams{
 		CompanyID: companyID,
-		Column2:   stringStatus(status),
-		Limit:     int32(limit),
-		Offset:    int32(offset),
+		Status:    optText(stringStatus(status)),
+		RowLimit:  listLimit(limit),
+		RowOffset: int32(offset),
 	})
 	if err != nil {
 		return nil, err
@@ -1000,6 +1000,33 @@ func valueOrZeroTime(v *time.Time) time.Time {
 	return *v
 }
 
+// optText maps a list filter onto a nullable query argument: "" (after
+// trimming) is NULL, which the list queries read as "any".
+func optText(v string) pgtype.Text {
+	v = strings.TrimSpace(v)
+	return pgtype.Text{String: v, Valid: v != ""}
+}
+
+// optTime maps an optional time filter onto a nullable query argument.
+func optTime(v *time.Time) pgtype.Timestamptz {
+	if v == nil {
+		return pgtype.Timestamptz{}
+	}
+	return pgtype.Timestamptz{Time: *v, Valid: true}
+}
+
+// defaultListLimit is the page size of a list call that passes no limit.
+const defaultListLimit = 50
+
+// listLimit returns limit, or defaultListLimit when it is not positive (a
+// LIMIT 0 would return no rows).
+func listLimit(limit int) int32 {
+	if limit <= 0 {
+		return defaultListLimit
+	}
+	return int32(limit)
+}
+
 func stringStatus(v *Status) string {
 	if v == nil {
 		return ""
@@ -1048,11 +1075,11 @@ func (r *Repository) GetInspection(ctx context.Context, id, companyID int64) (In
 
 func (r *Repository) ListInspections(ctx context.Context, companyID int64, status, refModule string, limit, offset int32) ([]Inspection, error) {
 	rows, err := r.queries.ListQMSInspections(ctx, sqlc.ListQMSInspectionsParams{
-		CompanyID: companyID,
-		Column2:   status,
-		Column3:   refModule,
-		Limit:     limit,
-		Offset:    offset,
+		CompanyID:       companyID,
+		Status:          optText(status),
+		ReferenceModule: optText(refModule),
+		RowLimit:        listLimit(int(limit)),
+		RowOffset:       offset,
 	})
 	if err != nil {
 		return nil, err
@@ -1212,12 +1239,12 @@ func (r *Repository) GetComplaint(ctx context.Context, id, companyID int64) (Cus
 
 func (r *Repository) ListComplaints(ctx context.Context, companyID int64, status, severity string, customerID *int64, limit, offset int32) ([]CustomerComplaint, error) {
 	rows, err := r.queries.ListCustomerComplaints(ctx, sqlc.ListCustomerComplaintsParams{
-		CompanyID: companyID,
-		Column2:   status,
-		Column3:   severity,
-		Column4:   valueOrZero(customerID),
-		Limit:     limit,
-		Offset:    offset,
+		CompanyID:  companyID,
+		Status:     optText(status),
+		Severity:   optText(severity),
+		CustomerID: int8Ptr(customerID),
+		RowLimit:   listLimit(int(limit)),
+		RowOffset:  offset,
 	})
 	if err != nil {
 		return nil, err

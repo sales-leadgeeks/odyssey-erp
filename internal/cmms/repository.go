@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -70,17 +71,17 @@ func (r *Repository) GetWorkOrder(ctx context.Context, id, companyID int64) (Wor
 
 func (r *Repository) ListWorkOrders(ctx context.Context, filter ListWorkOrdersFilter) ([]WorkOrder, error) {
 	rows, err := r.queries.ListWorkOrders(ctx, sqlc.ListWorkOrdersParams{
-		CompanyID: filter.CompanyID,
-		Column2:   valueOrZero(filter.AssetID),
-		Column3:   valueOrZero(filter.LocationID),
-		Column4:   valueOrZero(filter.AssigneeID),
-		Column5:   statusStringOrEmpty(filter.Status),
-		Column6:   priorityStringOrEmpty(filter.Priority),
-		Column7:   filter.Category,
-		Column8:   pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateFrom), Valid: filter.DateFrom != nil},
-		Column9:   pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateTo), Valid: filter.DateTo != nil},
-		Limit:     int32(filter.Limit),
-		Offset:    int32(filter.Offset),
+		CompanyID:  filter.CompanyID,
+		AssetID:    optInt8(filter.AssetID),
+		LocationID: optInt8(filter.LocationID),
+		AssigneeID: optInt8(filter.AssigneeID),
+		Status:     optText(statusStringOrEmpty(filter.Status)),
+		Priority:   optText(priorityStringOrEmpty(filter.Priority)),
+		Category:   optText(filter.Category),
+		DateFrom:   optTime(filter.DateFrom),
+		DateTo:     optTime(filter.DateTo),
+		RowLimit:   listLimit(filter.Limit),
+		RowOffset:  int32(filter.Offset),
 	})
 	if err != nil {
 		return nil, err
@@ -229,13 +230,13 @@ func (r *Repository) GetAsset(ctx context.Context, id, companyID int64) (Asset, 
 
 func (r *Repository) ListAssets(ctx context.Context, filter ListAssetsFilter) ([]Asset, error) {
 	rows, err := r.queries.ListAssets(ctx, sqlc.ListAssetsParams{
-		CompanyID: filter.CompanyID,
-		Column2:   valueOrZero(filter.LocationID),
-		Column3:   filter.AssetType,
-		Column4:   filter.Status,
-		Column5:   filter.Search,
-		Limit:     int32(filter.Limit),
-		Offset:    int32(filter.Offset),
+		CompanyID:  filter.CompanyID,
+		LocationID: optInt8(filter.LocationID),
+		AssetType:  optText(filter.AssetType),
+		Status:     optText(filter.Status),
+		Search:     optText(filter.Search),
+		RowLimit:   listLimit(filter.Limit),
+		RowOffset:  int32(filter.Offset),
 	})
 	if err != nil {
 		return nil, err
@@ -1067,6 +1068,41 @@ func valueOrZeroFloat(ptr *float64) float64 {
 		return 0
 	}
 	return *ptr
+}
+
+// optText maps a list filter onto a nullable query argument: "" (after
+// trimming) is NULL, which the list queries read as "any".
+func optText(v string) pgtype.Text {
+	v = strings.TrimSpace(v)
+	return pgtype.Text{String: v, Valid: v != ""}
+}
+
+// optInt8 maps an optional id filter onto a nullable query argument.
+func optInt8(v *int64) pgtype.Int8 {
+	if v == nil {
+		return pgtype.Int8{}
+	}
+	return pgtype.Int8{Int64: *v, Valid: true}
+}
+
+// optTime maps an optional time filter onto a nullable query argument.
+func optTime(v *time.Time) pgtype.Timestamptz {
+	if v == nil {
+		return pgtype.Timestamptz{}
+	}
+	return pgtype.Timestamptz{Time: *v, Valid: true}
+}
+
+// defaultListLimit is the page size of a list call that passes no limit.
+const defaultListLimit = 50
+
+// listLimit returns limit, or defaultListLimit when it is not positive (a
+// LIMIT 0 would return no rows).
+func listLimit(limit int) int32 {
+	if limit <= 0 {
+		return defaultListLimit
+	}
+	return int32(limit)
 }
 
 func statusStringOrEmpty(s *Status) string {

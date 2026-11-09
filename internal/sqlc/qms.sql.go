@@ -1806,27 +1806,27 @@ SELECT id, company_id, number, title, description, audit_type, status, standard,
        report_number, report_date, created_by, created_at, updated_at
 FROM audits
 WHERE company_id = $1
-  AND ($2::text IS NULL OR status = $2)
-  AND ($3::text IS NULL OR audit_type = $3)
+  AND ($2::text IS NULL OR status = $2::text)
+  AND ($3::text IS NULL OR audit_type = $3::text)
 ORDER BY planned_start DESC NULLS LAST
-LIMIT $4 OFFSET $5
+LIMIT $5 OFFSET $4
 `
 
 type ListAuditsParams struct {
-	CompanyID int64  `json:"company_id"`
-	Column2   string `json:"column_2"`
-	Column3   string `json:"column_3"`
-	Limit     int32  `json:"limit"`
-	Offset    int32  `json:"offset"`
+	CompanyID int64       `json:"company_id"`
+	Status    pgtype.Text `json:"status"`
+	AuditType pgtype.Text `json:"audit_type"`
+	RowOffset int32       `json:"row_offset"`
+	RowLimit  int32       `json:"row_limit"`
 }
 
 func (q *Queries) ListAudits(ctx context.Context, arg ListAuditsParams) ([]Audit, error) {
 	rows, err := q.db.Query(ctx, listAudits,
 		arg.CompanyID,
-		arg.Column2,
-		arg.Column3,
-		arg.Limit,
-		arg.Offset,
+		arg.Status,
+		arg.AuditType,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -1876,39 +1876,40 @@ SELECT id, company_id, number, title, description, source_type, source_id, sourc
        created_by, created_at, updated_at, ncr_id
 FROM capas
 WHERE company_id = $1
-  AND ($2::text IS NULL OR source_type = $2)
-  AND ($3::text IS NULL OR status = $3)
-  AND ($4::text IS NULL OR priority = $4)
-  AND ($5::int8 IS NULL OR owner_id = $5)
-  AND ($6::timestamptz IS NULL OR created_at >= $6)
-  AND ($7::timestamptz IS NULL OR created_at <= $7)
+  AND ($2::text IS NULL OR source_type = $2::text)
+  AND ($3::text IS NULL OR status = $3::text)
+  AND ($4::text IS NULL OR priority = $4::text)
+  AND ($5::int8 IS NULL OR owner_id = $5::int8)
+  AND ($6::timestamptz IS NULL OR created_at >= $6::timestamptz)
+  AND ($7::timestamptz IS NULL OR created_at <= $7::timestamptz)
 ORDER BY created_at DESC
-LIMIT $8 OFFSET $9
+LIMIT $9 OFFSET $8
 `
 
 type ListCAPAsParams struct {
-	CompanyID int64              `json:"company_id"`
-	Column2   string             `json:"column_2"`
-	Column3   string             `json:"column_3"`
-	Column4   string             `json:"column_4"`
-	Column5   int64              `json:"column_5"`
-	Column6   pgtype.Timestamptz `json:"column_6"`
-	Column7   pgtype.Timestamptz `json:"column_7"`
-	Limit     int32              `json:"limit"`
-	Offset    int32              `json:"offset"`
+	CompanyID  int64              `json:"company_id"`
+	SourceType pgtype.Text        `json:"source_type"`
+	Status     pgtype.Text        `json:"status"`
+	Priority   pgtype.Text        `json:"priority"`
+	OwnerID    pgtype.Int8        `json:"owner_id"`
+	DateFrom   pgtype.Timestamptz `json:"date_from"`
+	DateTo     pgtype.Timestamptz `json:"date_to"`
+	RowOffset  int32              `json:"row_offset"`
+	RowLimit   int32              `json:"row_limit"`
 }
 
+// Every filter is nullable: NULL means "any".
 func (q *Queries) ListCAPAs(ctx context.Context, arg ListCAPAsParams) ([]Capa, error) {
 	rows, err := q.db.Query(ctx, listCAPAs,
 		arg.CompanyID,
-		arg.Column2,
-		arg.Column3,
-		arg.Column4,
-		arg.Column5,
-		arg.Column6,
-		arg.Column7,
-		arg.Limit,
-		arg.Offset,
+		arg.SourceType,
+		arg.Status,
+		arg.Priority,
+		arg.OwnerID,
+		arg.DateFrom,
+		arg.DateTo,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -2024,20 +2025,20 @@ SELECT id, company_id, complaint_number, customer_id, title, description,
        created_by, created_at, updated_at
 FROM customer_complaints
 WHERE company_id = $1
-  AND ($2::text IS NULL OR status = $2)
-  AND ($3::text IS NULL OR severity = $3)
-  AND ($4::int8 IS NULL OR customer_id = $4)
+  AND ($2::text IS NULL OR status = $2::text)
+  AND ($3::text IS NULL OR severity = $3::text)
+  AND ($4::int8 IS NULL OR customer_id = $4::int8)
 ORDER BY received_at DESC
-LIMIT $5 OFFSET $6
+LIMIT $6 OFFSET $5
 `
 
 type ListCustomerComplaintsParams struct {
-	CompanyID int64  `json:"company_id"`
-	Column2   string `json:"column_2"`
-	Column3   string `json:"column_3"`
-	Column4   int64  `json:"column_4"`
-	Limit     int32  `json:"limit"`
-	Offset    int32  `json:"offset"`
+	CompanyID  int64       `json:"company_id"`
+	Status     pgtype.Text `json:"status"`
+	Severity   pgtype.Text `json:"severity"`
+	CustomerID pgtype.Int8 `json:"customer_id"`
+	RowOffset  int32       `json:"row_offset"`
+	RowLimit   int32       `json:"row_limit"`
 }
 
 type ListCustomerComplaintsRow struct {
@@ -2061,11 +2062,11 @@ type ListCustomerComplaintsRow struct {
 func (q *Queries) ListCustomerComplaints(ctx context.Context, arg ListCustomerComplaintsParams) ([]ListCustomerComplaintsRow, error) {
 	rows, err := q.db.Query(ctx, listCustomerComplaints,
 		arg.CompanyID,
-		arg.Column2,
-		arg.Column3,
-		arg.Column4,
-		arg.Limit,
-		arg.Offset,
+		arg.Status,
+		arg.Severity,
+		arg.CustomerID,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -2108,42 +2109,44 @@ SELECT id, company_id, number, title, description, source_type, source_id, sourc
        root_cause, containment_action, created_by, created_at, updated_at
 FROM ncrs
 WHERE company_id = $1
-  AND ($2::text IS NULL OR source_type = $2)
-  AND ($3::text IS NULL OR category = $3)
-  AND ($4::text IS NULL OR severity = $4)
-  AND ($5::text IS NULL OR status = $5)
-  AND ($6::int8 IS NULL OR assigned_to = $6)
-  AND ($7::timestamptz IS NULL OR detected_at >= $7)
-  AND ($8::timestamptz IS NULL OR detected_at <= $8)
+  AND ($2::text IS NULL OR source_type = $2::text)
+  AND ($3::text IS NULL OR category = $3::text)
+  AND ($4::text IS NULL OR severity = $4::text)
+  AND ($5::text IS NULL OR status = $5::text)
+  AND ($6::int8 IS NULL OR assigned_to = $6::int8)
+  AND ($7::timestamptz IS NULL OR detected_at >= $7::timestamptz)
+  AND ($8::timestamptz IS NULL OR detected_at <= $8::timestamptz)
 ORDER BY detected_at DESC
-LIMIT $9 OFFSET $10
+LIMIT $10 OFFSET $9
 `
 
 type ListNCRsParams struct {
-	CompanyID int64              `json:"company_id"`
-	Column2   string             `json:"column_2"`
-	Column3   string             `json:"column_3"`
-	Column4   string             `json:"column_4"`
-	Column5   string             `json:"column_5"`
-	Column6   int64              `json:"column_6"`
-	Column7   pgtype.Timestamptz `json:"column_7"`
-	Column8   pgtype.Timestamptz `json:"column_8"`
-	Limit     int32              `json:"limit"`
-	Offset    int32              `json:"offset"`
+	CompanyID  int64              `json:"company_id"`
+	SourceType pgtype.Text        `json:"source_type"`
+	Category   pgtype.Text        `json:"category"`
+	Severity   pgtype.Text        `json:"severity"`
+	Status     pgtype.Text        `json:"status"`
+	AssignedTo pgtype.Int8        `json:"assigned_to"`
+	DateFrom   pgtype.Timestamptz `json:"date_from"`
+	DateTo     pgtype.Timestamptz `json:"date_to"`
+	RowOffset  int32              `json:"row_offset"`
+	RowLimit   int32              `json:"row_limit"`
 }
 
+// Every filter is nullable: NULL means "any" (an empty string or 0 would
+// match nothing).
 func (q *Queries) ListNCRs(ctx context.Context, arg ListNCRsParams) ([]Ncr, error) {
 	rows, err := q.db.Query(ctx, listNCRs,
 		arg.CompanyID,
-		arg.Column2,
-		arg.Column3,
-		arg.Column4,
-		arg.Column5,
-		arg.Column6,
-		arg.Column7,
-		arg.Column8,
-		arg.Limit,
-		arg.Offset,
+		arg.SourceType,
+		arg.Category,
+		arg.Severity,
+		arg.Status,
+		arg.AssignedTo,
+		arg.DateFrom,
+		arg.DateTo,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -2316,18 +2319,18 @@ SELECT id, company_id, name, description, reference_module, reference_id,
        created_by, created_at, updated_at
 FROM qms_inspections
 WHERE company_id = $1
-  AND ($2::text IS NULL OR status = $2)
-  AND ($3::text IS NULL OR reference_module = $3)
+  AND ($2::text IS NULL OR status = $2::text)
+  AND ($3::text IS NULL OR reference_module = $3::text)
 ORDER BY created_at DESC
-LIMIT $4 OFFSET $5
+LIMIT $5 OFFSET $4
 `
 
 type ListQMSInspectionsParams struct {
-	CompanyID int64  `json:"company_id"`
-	Column2   string `json:"column_2"`
-	Column3   string `json:"column_3"`
-	Limit     int32  `json:"limit"`
-	Offset    int32  `json:"offset"`
+	CompanyID       int64       `json:"company_id"`
+	Status          pgtype.Text `json:"status"`
+	ReferenceModule pgtype.Text `json:"reference_module"`
+	RowOffset       int32       `json:"row_offset"`
+	RowLimit        int32       `json:"row_limit"`
 }
 
 type ListQMSInspectionsRow struct {
@@ -2350,10 +2353,10 @@ type ListQMSInspectionsRow struct {
 func (q *Queries) ListQMSInspections(ctx context.Context, arg ListQMSInspectionsParams) ([]ListQMSInspectionsRow, error) {
 	rows, err := q.db.Query(ctx, listQMSInspections,
 		arg.CompanyID,
-		arg.Column2,
-		arg.Column3,
-		arg.Limit,
-		arg.Offset,
+		arg.Status,
+		arg.ReferenceModule,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -2544,24 +2547,24 @@ SELECT id, company_id, supplier_id, status, quality_rating, risk_level,
        approved_date, expiry_date, last_audit_date, next_audit_date, notes, created_by, created_at, updated_at
 FROM supplier_quality
 WHERE company_id = $1
-  AND ($2::text IS NULL OR status = $2)
+  AND ($2::text IS NULL OR status = $2::text)
 ORDER BY supplier_id
-LIMIT $3 OFFSET $4
+LIMIT $4 OFFSET $3
 `
 
 type ListSupplierQualityParams struct {
-	CompanyID int64  `json:"company_id"`
-	Column2   string `json:"column_2"`
-	Limit     int32  `json:"limit"`
-	Offset    int32  `json:"offset"`
+	CompanyID int64       `json:"company_id"`
+	Status    pgtype.Text `json:"status"`
+	RowOffset int32       `json:"row_offset"`
+	RowLimit  int32       `json:"row_limit"`
 }
 
 func (q *Queries) ListSupplierQuality(ctx context.Context, arg ListSupplierQualityParams) ([]SupplierQuality, error) {
 	rows, err := q.db.Query(ctx, listSupplierQuality,
 		arg.CompanyID,
-		arg.Column2,
-		arg.Limit,
-		arg.Offset,
+		arg.Status,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
