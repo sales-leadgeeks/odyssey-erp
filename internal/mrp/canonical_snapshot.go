@@ -31,6 +31,24 @@ type canonicalRecordSnapshot struct {
 	SnapshotID    int64
 }
 
+// qualityHoldSnapshotSQL loads a QUALITY_HOLD controlled record from
+// qms_holds, the table the MRP hold producers write (through the
+// mrp.quality_hold.requested outbox event) and the work-order completion
+// gate reads: a WORK_ORDER hold of the same company. mrp_quality_holds is no
+// longer written. Released holds still load (their version is
+// status:released_at), so a signature over an ACTIVE hold can be verified
+// after the release changes the version.
+const qualityHoldSnapshotSQL = `
+			SELECT jsonb_build_object(
+				'record_type', 'QUALITY_HOLD',
+				'record_id', h.id,
+				'record', to_jsonb(h)
+			)::text, h.status || ':' || COALESCE(h.released_at::text, ''),
+				COALESCE(h.released_at, h.created_at), h.created_by
+			FROM qms_holds h
+			WHERE h.company_id = $1 AND h.id = $2 AND h.reference_module = 'WORK_ORDER'
+			FOR UPDATE`
+
 func normalizeRecordType(recordType string) (string, error) {
 	switch strings.ToUpper(strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.TrimSpace(recordType))) {
 	case "BOM", "BOMREVISION", "MRPBOM":
@@ -165,16 +183,7 @@ func loadCanonicalRecordSnapshot(ctx context.Context, tx pgx.Tx, companyID int64
 			WHERE i.company_id = $1 AND i.id = $2
 			FOR UPDATE`
 	case "QUALITY_HOLD":
-		query = `
-			SELECT jsonb_build_object(
-				'record_type', 'QUALITY_HOLD',
-				'record_id', h.id,
-				'record', to_jsonb(h)
-			)::text, h.status || ':' || COALESCE(h.released_at::text, ''),
-				COALESCE(h.released_at, h.created_at), h.created_by
-			FROM mrp_quality_holds h
-			WHERE h.company_id = $1 AND h.id = $2
-			FOR UPDATE`
+		query = qualityHoldSnapshotSQL
 	case "NCR":
 		query = `
 			SELECT jsonb_build_object(

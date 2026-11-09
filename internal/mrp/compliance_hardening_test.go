@@ -3,6 +3,7 @@ package mrp
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -37,6 +38,27 @@ func TestCanonicalSnapshotHashAndRecordTypes(t *testing.T) {
 	}
 	if recordTypesEqual("WorkOrder", "BOM") {
 		t.Fatal("different record types must not compare equal")
+	}
+}
+
+// The QUALITY_HOLD snapshot reads qms_holds (WORK_ORDER holds of the
+// company), the table the completion gate checks, not the dead
+// mrp_quality_holds.
+func TestQualityHoldSnapshotReadsQMSHolds(t *testing.T) {
+	q := strings.Join(strings.Fields(qualityHoldSnapshotSQL), " ")
+	for _, want := range []string{
+		"FROM qms_holds h",
+		"h.company_id = $1",
+		"h.id = $2",
+		"h.reference_module = 'WORK_ORDER'",
+		"FOR UPDATE",
+	} {
+		if !strings.Contains(q, want) {
+			t.Errorf("quality hold snapshot SQL missing %q: %s", want, q)
+		}
+	}
+	if strings.Contains(q, "mrp_quality_holds") {
+		t.Error("quality hold snapshot SQL still reads mrp_quality_holds")
 	}
 }
 
