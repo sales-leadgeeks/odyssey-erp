@@ -389,6 +389,29 @@ WHERE company_id = $1
 ORDER BY created_at DESC
 LIMIT $4 OFFSET $5;
 
+-- GetQMSInspectionForUpdate loads an inspection of the company and locks it
+-- for the results transaction (RecordInspectionResults).
+-- name: GetQMSInspectionForUpdate :one
+SELECT id, company_id, name, description, reference_module, reference_id,
+       status, inspector_id, scheduled_at, started_at, completed_at,
+       created_by, created_at, updated_at
+FROM qms_inspections
+WHERE id = $1 AND company_id = $2
+FOR UPDATE;
+
+-- CompleteQMSInspection records the outcome of a results post (PASSED or
+-- HOLD) as a compare-and-set from PLANNED/IN_PROGRESS: 0 rows means the
+-- inspection is no longer open (or is not the company's).
+-- name: CompleteQMSInspection :execrows
+UPDATE qms_inspections
+SET status = sqlc.arg(status)::text,
+    started_at = COALESCE(started_at, NOW()),
+    completed_at = sqlc.narg(completed_at),
+    updated_by = sqlc.arg(updated_by),
+    updated_at = NOW()
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id)
+  AND status IN ('PLANNED', 'IN_PROGRESS');
+
 -- name: UpdateQMSInspectionStatus :execrows
 UPDATE qms_inspections
 SET status = $2, started_at = COALESCE(started_at, $3), completed_at = $4, updated_at = NOW()

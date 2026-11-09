@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -437,6 +438,9 @@ var (
 	// ErrNCROpenCAPAs: an NCR with linked CAPAs that are not yet EFFECTIVE
 	// or CLOSED cannot be closed (wrapped with the count).
 	ErrNCROpenCAPAs = errors.New("qms: NCR has open CAPAs")
+	// ErrInspectionNotOpen: results are recorded only on a PLANNED or
+	// IN_PROGRESS inspection.
+	ErrInspectionNotOpen = errors.New("qms: inspection is not open for results")
 )
 
 // DispositionTypes are the accepted ncr_dispositions.disposition_type values.
@@ -593,6 +597,79 @@ func (r CreateInspectionRequest) Validate() error {
 		return errors.New("qms: actor id required")
 	}
 	return nil
+}
+
+// InspectionResultInput is one characteristic posted by RecordInspectionResults.
+type InspectionResultInput struct {
+	CharacteristicName string
+	ExpectedValue      string
+	ActualValue        string
+	IsConforming       bool
+	Notes              string
+}
+
+// inspectionResultFieldMax is the VARCHAR(200) width of
+// characteristic_name, expected_value and actual_value (000084).
+const inspectionResultFieldMax = 200
+
+// ValidateInspectionResults checks a results post: at least one result, each
+// with a non-empty characteristic name, and no field wider than its column.
+func ValidateInspectionResults(results []InspectionResultInput) error {
+	if len(results) == 0 {
+		return invalidf("record at least one inspection result")
+	}
+	for i, res := range results {
+		if strings.TrimSpace(res.CharacteristicName) == "" {
+			return invalidf("result %d: characteristic name required", i+1)
+		}
+		for _, field := range []struct{ name, value string }{
+			{"characteristic name", res.CharacteristicName},
+			{"expected value", res.ExpectedValue},
+			{"actual value", res.ActualValue},
+		} {
+			if utf8.RuneCountInString(strings.TrimSpace(field.value)) > inspectionResultFieldMax {
+				return invalidf("result %d: %s is longer than %d characters", i+1, field.name, inspectionResultFieldMax)
+			}
+		}
+	}
+	return nil
+}
+
+// InspectionPassed reports whether every result conforms (the pass fold).
+func InspectionPassed(results []InspectionResultInput) bool {
+	for _, res := range results {
+		if !res.IsConforming {
+			return false
+		}
+	}
+	return true
+}
+
+// FirstNonConforming returns the characteristic name of the first
+// non-conforming result, or "".
+func FirstNonConforming(results []InspectionResultInput) string {
+	for _, res := range results {
+		if !res.IsConforming {
+			return strings.TrimSpace(res.CharacteristicName)
+		}
+	}
+	return ""
+}
+
+// InspectionHoldTarget maps a failed inspection onto the hold it raises: the
+// inspection's reference (module normalised by NormaliseHoldModule) when the
+// module is WORK_ORDER, GRN or PRODUCT and a reference id is set, otherwise
+// the inspection itself (HoldModuleInspection, inspectionID). Unknown or
+// empty modules never fail.
+func InspectionHoldTarget(referenceModule string, referenceID *int64, inspectionID int64) (string, int64) {
+	module := NormaliseHoldModule(referenceModule)
+	switch module {
+	case HoldModuleWorkOrder, HoldModuleGRN, HoldModuleProduct:
+		if referenceID != nil && *referenceID > 0 {
+			return module, *referenceID
+		}
+	}
+	return HoldModuleInspection, inspectionID
 }
 
 // CreateComplaintRequest defines the payload for creating a Customer Complaint.

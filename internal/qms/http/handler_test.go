@@ -202,6 +202,7 @@ func TestWriteRoutesRequireSeededPermission(t *testing.T) {
 		{"/qms/audits/1/findings/1/calibration", shared.PermQMSAuditManage},
 		{"/qms/supplier-quality/", shared.PermQMSSupplierQualityManage},
 		{"/qms/inspections/", shared.PermQMSInspectionExecute},
+		{"/qms/inspections/1/results", shared.PermQMSInspectionExecute},
 		{"/qms/spc/charts", shared.PermQMSSpecificationManage},
 		{"/qms/spc/data", shared.PermQMSInspectionExecute},
 		{"/qms/ate/results", shared.PermQMSInspectionExecute},
@@ -229,6 +230,83 @@ func TestWriteRoutesRequireSeededPermission(t *testing.T) {
 				t.Fatalf("with %s: status=%d, the seeded permission was refused", tt.perm, code)
 			}
 		})
+	}
+}
+
+// POST /qms/inspections/{id}/results is refused under qms.inspection.view
+// and opens under qms.inspection.execute; with an empty form the nil-repo
+// service refuses the post by validation (danger flash), so nothing panics.
+// Parallel arrays of different lengths, or a non-boolean is_conforming[],
+// are a 400 before the service is reached.
+func TestInspectionResultsRoute(t *testing.T) {
+	serve := func(t *testing.T, perms staticPerms, form url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+		router := chi.NewRouter()
+		router.Use(middleware.Recoverer)
+		h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), qms.NewService(nil), nil, nil, rbac.Middleware{Service: perms}, nil, nil)
+		router.Route("/qms", h.MountRoutes)
+		req := qmsRequestWithSession(t, http.MethodPost, "/qms/inspections/1/results", "7", "3")
+		req.Body = io.NopCloser(strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	view := staticPerms{shared.PermQMSInspectionView}
+	execute := staticPerms{shared.PermQMSInspectionView, shared.PermQMSInspectionExecute}
+
+	if rec := serve(t, view, url.Values{}); rec.Code != http.StatusForbidden {
+		t.Fatalf("under qms.inspection.view: status=%d want %d", rec.Code, http.StatusForbidden)
+	}
+	rec := serve(t, execute, url.Values{})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("under qms.inspection.execute: status=%d want %d (%s)", rec.Code, http.StatusSeeOther, rec.Body.String())
+	}
+	if got := rec.Header().Get("Location"); got != "/qms/inspections/1" {
+		t.Fatalf("redirect=%q", got)
+	}
+
+	full := func() url.Values {
+		return url.Values{
+			"characteristic_name[]": {"diameter", "length"},
+			"expected_value[]":      {"10", "20"},
+			"actual_value[]":        {"10", "21"},
+			"is_conforming[]":       {"true", "false"},
+			"notes[]":               {"", ""},
+		}
+	}
+	for _, field := range []string{"characteristic_name[]", "expected_value[]", "actual_value[]", "is_conforming[]", "notes[]"} {
+		t.Run("short "+field, func(t *testing.T) {
+			form := full()
+			form[field] = form[field][:1]
+			if rec := serve(t, execute, form); rec.Code != http.StatusBadRequest {
+				t.Fatalf("status=%d want %d", rec.Code, http.StatusBadRequest)
+			}
+		})
+	}
+	t.Run("non-boolean is_conforming", func(t *testing.T) {
+		form := full()
+		form["is_conforming[]"] = []string{"true", "maybe"}
+		if rec := serve(t, execute, form); rec.Code != http.StatusBadRequest {
+			t.Fatalf("status=%d want %d", rec.Code, http.StatusBadRequest)
+		}
+	})
+}
+
+func TestParseInspectionResultsSkipsBlankRows(t *testing.T) {
+	got, err := parseInspectionResults(url.Values{
+		"characteristic_name[]": {"diameter", "", "colour"},
+		"expected_value[]":      {"10", "", "red"},
+		"actual_value[]":        {"10", " ", "blue"},
+		"is_conforming[]":       {"true", "true", "false"},
+		"notes[]":               {"", "", "faded"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].CharacteristicName != "diameter" || !got[0].IsConforming ||
+		got[1].CharacteristicName != "colour" || got[1].IsConforming || got[1].Notes != "faded" {
+		t.Fatalf("results=%+v", got)
 	}
 }
 

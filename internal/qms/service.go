@@ -27,6 +27,7 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrNCRAlreadyDispositioned, "This NCR already has a disposition.")
 	shared.RegisterUserSafeMessage(ErrInvalidDispositionType, "Choose a valid disposition type.")
 	shared.RegisterUserSafeMessage(ErrVerificationResultRequired, "Enter the verification result.")
+	shared.RegisterUserSafeMessage(ErrInspectionNotOpen, "Results can only be recorded on a planned or in-progress inspection.")
 	shared.RegisterUserSafeMessage(ErrNumberCollision, "The next document number is already in use. Try again.")
 	shared.RegisterUserSafeMessage(ErrNCRNotFound, "NCR not found.")
 	shared.RegisterUserSafeMessage(ErrNCROpenCAPAs, "This NCR still has open CAPAs. Make them effective or close them before closing the NCR.")
@@ -825,6 +826,142 @@ func (s *Service) UpdateInspectionStatus(ctx context.Context, id, companyID int6
 	}
 	s.record(ctx, actorID, AuditEntityInspection, "status", id, map[string]any{"from": current.Status, "to": status})
 	return nil
+}
+
+// InspectionStatusPassed and InspectionStatusHold are the outcomes of a
+// results post.
+const (
+	InspectionStatusPassed = "PASSED"
+	InspectionStatusHold   = "HOLD"
+)
+
+// inspectionNCRCategory is the category of the NCR a failed inspection
+// raises.
+const inspectionNCRCategory = "PRODUCT"
+
+// RecordInspectionResults records the results of an open (PLANNED or
+// IN_PROGRESS) inspection of companyID in one transaction with the
+// inspection row locked. When every result conforms the inspection becomes
+// PASSED with completed_at set. Otherwise it becomes HOLD, an ACTIVE
+// qms_holds row is raised on InspectionHoldTarget (a PRODUCT hold takes
+// product_id = reference id, and the product must be visible to the company,
+// ErrProductNotFound otherwise, which fails the whole post), and an OPEN MAJOR
+// NCR (source INSPECTION, detected by actorID) is numbered in the NCR series.
+// ErrInspectionNotOpen for any other status. The audit events (inspection
+// results, hold create, NCR create) are written after commit.
+func (s *Service) RecordInspectionResults(ctx context.Context, inspectionID, companyID int64, results []InspectionResultInput, actorID int64) (Inspection, error) {
+	if companyID <= 0 {
+		return Inspection{}, errors.New("qms: company id required")
+	}
+	if actorID <= 0 {
+		return Inspection{}, errors.New("qms: actor id required")
+	}
+	if err := ValidateInspectionResults(results); err != nil {
+		return Inspection{}, err
+	}
+	pass := InspectionPassed(results)
+	now := s.now()
+
+	var (
+		out    Inspection
+		from   string
+		hold   CreateQualityHoldRequest
+		holdID int64
+		ncr    NonConformanceReport
+	)
+	err := s.repo.WithTx(ctx, func(tx *Repository) error {
+		insp, err := tx.GetInspectionForUpdate(ctx, inspectionID, companyID)
+		if err != nil {
+			return err
+		}
+		if insp.Status != "PLANNED" && insp.Status != "IN_PROGRESS" {
+			return fmt.Errorf("%w: inspection %d is %s", ErrInspectionNotOpen, insp.ID, insp.Status)
+		}
+		from = insp.Status
+		for _, res := range results {
+			if _, err := tx.InsertInspectionResult(ctx, insp.CompanyID, insp.ID, actorID, res); err != nil {
+				return err
+			}
+		}
+		if pass {
+			if err := tx.CompleteInspection(ctx, insp.ID, companyID, InspectionStatusPassed, &now, actorID); err != nil {
+				return err
+			}
+		} else {
+			module, refID := InspectionHoldTarget(insp.ReferenceModule, insp.ReferenceID, insp.ID)
+			hold = CreateQualityHoldRequest{
+				CompanyID:       companyID,
+				ReferenceModule: module,
+				ReferenceID:     refID,
+				Reason:          fmt.Sprintf("Inspection %d failed", insp.ID),
+				ActorID:         actorID,
+			}
+			if module == HoldModuleProduct {
+				productID := refID
+				hold.ProductID = &productID
+				ok, err := tx.ProductVisibleToCompany(ctx, productID, companyID)
+				if err != nil {
+					return fmt.Errorf("qms: check product: %w", err)
+				}
+				if !ok {
+					return ErrProductNotFound
+				}
+			}
+			if holdID, err = tx.InsertQualityHold(ctx, hold); err != nil {
+				return fmt.Errorf("qms: insert inspection hold: %w", err)
+			}
+			sourceID := insp.ID
+			req := normaliseNCRRequest(CreateNCRRequest{
+				CompanyID:   companyID,
+				Title:       fmt.Sprintf("Inspection %d failed: %s", insp.ID, FirstNonConforming(results)),
+				Description: fmt.Sprintf("Raised by the failed results of inspection %d (%s).", insp.ID, insp.Name),
+				SourceType:  "INSPECTION",
+				SourceID:    &sourceID,
+				Category:    inspectionNCRCategory,
+				Severity:    "MAJOR",
+				DetectedBy:  actorID,
+				ActorID:     actorID,
+			})
+			if err := req.Validate(); err != nil {
+				return err
+			}
+			ncrID, err := tx.insertNCRWithRetry(ctx, tx.tx, req, now.Year())
+			if err != nil {
+				return err
+			}
+			if ncr, err = tx.GetNCR(ctx, ncrID, companyID); err != nil {
+				return err
+			}
+			if err := tx.CompleteInspection(ctx, insp.ID, companyID, InspectionStatusHold, nil, actorID); err != nil {
+				return err
+			}
+		}
+		out, err = tx.GetInspection(ctx, insp.ID, companyID)
+		return err
+	})
+	if err != nil {
+		return Inspection{}, err
+	}
+
+	// Recorded after WithTx committed: a rolled-back post leaves no audit row.
+	meta := map[string]any{"pass": pass, "from": from, "to": out.Status, "results": len(results)}
+	if !pass {
+		meta["hold_id"] = holdID
+		meta["ncr_id"] = ncr.ID
+		s.record(ctx, actorID, AuditEntityHold, "create", holdID, map[string]any{
+			"company_id": companyID, "reference_module": hold.ReferenceModule, "reference_id": hold.ReferenceID, "inspection_id": out.ID,
+		})
+		s.record(ctx, actorID, AuditEntityNCR, "create", ncr.ID, map[string]any{
+			"number": ncr.Number, "company_id": companyID, "inspection_id": out.ID,
+		})
+	}
+	s.record(ctx, actorID, AuditEntityInspection, "results", out.ID, meta)
+	return out, nil
+}
+
+// ListInspectionResults lists the results of an inspection of companyID.
+func (s *Service) ListInspectionResults(ctx context.Context, inspectionID, companyID int64) ([]InspectionResult, error) {
+	return s.repo.ListInspectionResults(ctx, inspectionID, companyID)
 }
 
 // =============================================================================

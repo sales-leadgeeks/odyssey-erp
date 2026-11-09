@@ -80,6 +80,42 @@ func (q *Queries) ActiveQMSHoldForReference(ctx context.Context, arg ActiveQMSHo
 	return i, err
 }
 
+const completeQMSInspection = `-- name: CompleteQMSInspection :execrows
+UPDATE qms_inspections
+SET status = $1::text,
+    started_at = COALESCE(started_at, NOW()),
+    completed_at = $2,
+    updated_by = $3,
+    updated_at = NOW()
+WHERE id = $4 AND company_id = $5
+  AND status IN ('PLANNED', 'IN_PROGRESS')
+`
+
+type CompleteQMSInspectionParams struct {
+	Status      string             `json:"status"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	UpdatedBy   int64              `json:"updated_by"`
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+}
+
+// CompleteQMSInspection records the outcome of a results post (PASSED or
+// HOLD) as a compare-and-set from PLANNED/IN_PROGRESS: 0 rows means the
+// inspection is no longer open (or is not the company's).
+func (q *Queries) CompleteQMSInspection(ctx context.Context, arg CompleteQMSInspectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, completeQMSInspection,
+		arg.Status,
+		arg.CompletedAt,
+		arg.UpdatedBy,
+		arg.ID,
+		arg.CompanyID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countOpenCAPAsForNCR = `-- name: CountOpenCAPAsForNCR :one
 SELECT COUNT(*)::bigint
 FROM capas
@@ -701,6 +737,61 @@ type GetQMSInspectionRow struct {
 func (q *Queries) GetQMSInspection(ctx context.Context, arg GetQMSInspectionParams) (GetQMSInspectionRow, error) {
 	row := q.db.QueryRow(ctx, getQMSInspection, arg.ID, arg.CompanyID)
 	var i GetQMSInspectionRow
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.Name,
+		&i.Description,
+		&i.ReferenceModule,
+		&i.ReferenceID,
+		&i.Status,
+		&i.InspectorID,
+		&i.ScheduledAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getQMSInspectionForUpdate = `-- name: GetQMSInspectionForUpdate :one
+SELECT id, company_id, name, description, reference_module, reference_id,
+       status, inspector_id, scheduled_at, started_at, completed_at,
+       created_by, created_at, updated_at
+FROM qms_inspections
+WHERE id = $1 AND company_id = $2
+FOR UPDATE
+`
+
+type GetQMSInspectionForUpdateParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type GetQMSInspectionForUpdateRow struct {
+	ID              int64              `json:"id"`
+	CompanyID       int64              `json:"company_id"`
+	Name            string             `json:"name"`
+	Description     pgtype.Text        `json:"description"`
+	ReferenceModule pgtype.Text        `json:"reference_module"`
+	ReferenceID     pgtype.Int8        `json:"reference_id"`
+	Status          string             `json:"status"`
+	InspectorID     pgtype.Int8        `json:"inspector_id"`
+	ScheduledAt     pgtype.Timestamptz `json:"scheduled_at"`
+	StartedAt       pgtype.Timestamptz `json:"started_at"`
+	CompletedAt     pgtype.Timestamptz `json:"completed_at"`
+	CreatedBy       int64              `json:"created_by"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+// GetQMSInspectionForUpdate loads an inspection of the company and locks it
+// for the results transaction (RecordInspectionResults).
+func (q *Queries) GetQMSInspectionForUpdate(ctx context.Context, arg GetQMSInspectionForUpdateParams) (GetQMSInspectionForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getQMSInspectionForUpdate, arg.ID, arg.CompanyID)
+	var i GetQMSInspectionForUpdateRow
 	err := row.Scan(
 		&i.ID,
 		&i.CompanyID,

@@ -2,8 +2,10 @@ package qmshttp
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -95,6 +97,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/new", h.newInspection)
 		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/", h.createInspection)
 		r.Get("/{id}", h.getInspection)
+		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/{id}/results", h.recordInspectionResults)
 	})
 
 	// Complaints
@@ -739,9 +742,94 @@ func (h *Handler) getInspection(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
+	results, err := h.service.ListInspectionResults(r.Context(), inspection.ID, currentCompany(r))
+	if err != nil {
+		h.logger.Error("list inspection results", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 	h.render(w, r, "pages/qms/inspection_detail.html", "Inspection "+inspection.Name, map[string]any{
 		"Inspection": inspection,
+		"Results":    results,
+		"Open":       inspection.Status == "PLANNED" || inspection.Status == "IN_PROGRESS",
+		"ResultRows": make([]struct{}, inspectionResultFormRows),
 	})
+}
+
+// inspectionResultFormRows is the number of blank result rows the detail
+// page offers; fully blank rows are skipped on post.
+const inspectionResultFormRows = 5
+
+// parseInspectionResults reads the parallel result arrays of the results
+// form. Every array must have the same length (a mismatch is an error, the
+// caller answers 400); rows whose fields are all blank are skipped, and
+// is_conforming[] must parse as a boolean.
+func parseInspectionResults(form url.Values) ([]qms.InspectionResultInput, error) {
+	names := form["characteristic_name[]"]
+	expected := form["expected_value[]"]
+	actual := form["actual_value[]"]
+	conforming := form["is_conforming[]"]
+	notes := form["notes[]"]
+	n := len(names)
+	if len(expected) != n || len(actual) != n || len(conforming) != n || len(notes) != n {
+		return nil, fmt.Errorf("result arrays differ in length: characteristic_name[]=%d expected_value[]=%d actual_value[]=%d is_conforming[]=%d notes[]=%d",
+			n, len(expected), len(actual), len(conforming), len(notes))
+	}
+	results := make([]qms.InspectionResultInput, 0, n)
+	for i := 0; i < n; i++ {
+		if strings.TrimSpace(names[i]) == "" && strings.TrimSpace(expected[i]) == "" &&
+			strings.TrimSpace(actual[i]) == "" && strings.TrimSpace(notes[i]) == "" {
+			continue
+		}
+		ok, err := strconv.ParseBool(strings.TrimSpace(conforming[i]))
+		if err != nil {
+			return nil, fmt.Errorf("is_conforming[%d]: %q is not a boolean", i, conforming[i])
+		}
+		results = append(results, qms.InspectionResultInput{
+			CharacteristicName: names[i],
+			ExpectedValue:      expected[i],
+			ActualValue:        actual[i],
+			IsConforming:       ok,
+			Notes:              notes[i],
+		})
+	}
+	return results, nil
+}
+
+// recordInspectionResults posts the results of an inspection of the active
+// company (qms.inspection.execute): PASSED, or HOLD with a quality hold and
+// an NCR. Malformed arrays are a 400; an unknown or foreign inspection a 404.
+func (h *Handler) recordInspectionResults(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	id := parseInt64(chi.URLParam(r, "id"))
+	if id <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	results, err := parseInspectionResults(r.PostForm)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	location := "/qms/inspections/" + strconv.FormatInt(id, 10)
+	inspection, err := h.service.RecordInspectionResults(r.Context(), id, currentCompany(r), results, currentUser(r))
+	if err != nil {
+		if errors.Is(err, qms.ErrInspectionNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Warn("record inspection results", slog.Any("error", err))
+		h.redirectWithFlash(w, r, location, "danger", qms.UserMessage(err))
+		return
+	}
+	if inspection.Status == qms.InspectionStatusHold {
+		h.redirectWithFlash(w, r, location, "warning", "Inspection failed: a quality hold and an NCR were raised.")
+		return
+	}
+	h.redirectWithFlash(w, r, location, "success", "Inspection passed.")
 }
 
 func (h *Handler) newInspection(w http.ResponseWriter, r *http.Request) {

@@ -55,6 +55,10 @@ type Querier interface {
 	ClaimOutboxCommand(ctx context.Context, id int64) (ConnectorOutboxCommand, error)
 	CloseWorkOrder(ctx context.Context, arg CloseWorkOrderParams) (int64, error)
 	CompareMonthlyNetRevenue(ctx context.Context, arg CompareMonthlyNetRevenueParams) ([]CompareMonthlyNetRevenueRow, error)
+	// CompleteQMSInspection records the outcome of a results post (PASSED or
+	// HOLD) as a compare-and-set from PLANNED/IN_PROGRESS: 0 rows means the
+	// inspection is no longer open (or is not the company's).
+	CompleteQMSInspection(ctx context.Context, arg CompleteQMSInspectionParams) (int64, error)
 	CompleteWorkOrder(ctx context.Context, arg CompleteWorkOrderParams) (int64, error)
 	ConfirmGoodsReturnGRN(ctx context.Context, arg ConfirmGoodsReturnGRNParams) error
 	ConsolBalancesByType(ctx context.Context, arg ConsolBalancesByTypeParams) ([]ConsolBalancesByTypeRow, error)
@@ -425,6 +429,9 @@ type Querier interface {
 	// =============================================================================
 	GetProduct(ctx context.Context, id int64) (GetProductRow, error)
 	GetQMSInspection(ctx context.Context, arg GetQMSInspectionParams) (GetQMSInspectionRow, error)
+	// GetQMSInspectionForUpdate loads an inspection of the company and locks it
+	// for the results transaction (RecordInspectionResults).
+	GetQMSInspectionForUpdate(ctx context.Context, arg GetQMSInspectionForUpdateParams) (GetQMSInspectionForUpdateRow, error)
 	GetQMSInspectionPlan(ctx context.Context, arg GetQMSInspectionPlanParams) (QmsInspectionPlan, error)
 	GetQualityCAPA(ctx context.Context, id int64) (QualityCapa, error)
 	GetQualityHold(ctx context.Context, id int64) (QualityHold, error)

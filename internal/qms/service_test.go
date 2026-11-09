@@ -491,3 +491,101 @@ func TestNCROpenCAPAsUserMessage(t *testing.T) {
 		t.Fatalf("UserMessage = %q", got)
 	}
 }
+
+// RecordInspectionResults validates before touching the repository (nil
+// here): no results, a blank characteristic name, an over-long field, or a
+// missing company or actor are refused; the first three as *ValidationError.
+func TestRecordInspectionResultsValidation(t *testing.T) {
+	svc := NewService(nil)
+	ctx := context.Background()
+	ok := []InspectionResultInput{{CharacteristicName: "diameter", IsConforming: true}}
+	tests := []struct {
+		name       string
+		companyID  int64
+		actorID    int64
+		results    []InspectionResultInput
+		validation bool
+	}{
+		{"no results", 1, 1, nil, true},
+		{"blank name", 1, 1, []InspectionResultInput{{CharacteristicName: "  ", IsConforming: true}}, true},
+		{"long actual value", 1, 1, []InspectionResultInput{{CharacteristicName: "d", ActualValue: strings.Repeat("x", 201)}}, true},
+		{"no company", 0, 1, ok, false},
+		{"no actor", 1, 0, ok, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := svc.RecordInspectionResults(ctx, 1, tt.companyID, tt.results, tt.actorID)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if got := errors.Is(err, shared.ErrValidation); got != tt.validation {
+				t.Fatalf("validation error = %v, want %v (%v)", got, tt.validation, err)
+			}
+		})
+	}
+	if err := ValidateInspectionResults([]InspectionResultInput{{CharacteristicName: strings.Repeat("é", 200)}}); err != nil {
+		t.Fatalf("200 characters fit the column: %v", err)
+	}
+}
+
+func TestInspectionPassedFold(t *testing.T) {
+	yes := InspectionResultInput{CharacteristicName: "a", IsConforming: true}
+	no := InspectionResultInput{CharacteristicName: "b", IsConforming: false}
+	tests := []struct {
+		name    string
+		results []InspectionResultInput
+		pass    bool
+		first   string
+	}{
+		{"all conforming", []InspectionResultInput{yes, yes}, true, ""},
+		{"one non-conforming", []InspectionResultInput{yes, no}, false, "b"},
+		{"first non-conforming wins", []InspectionResultInput{no, {CharacteristicName: "c"}}, false, "b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := InspectionPassed(tt.results); got != tt.pass {
+				t.Fatalf("pass=%v want %v", got, tt.pass)
+			}
+			if got := FirstNonConforming(tt.results); got != tt.first {
+				t.Fatalf("first=%q want %q", got, tt.first)
+			}
+		})
+	}
+}
+
+func TestInspectionHoldTarget(t *testing.T) {
+	ref := int64(42)
+	zero := int64(0)
+	tests := []struct {
+		module     string
+		ref        *int64
+		wantModule string
+		wantRef    int64
+	}{
+		{"MRP", &ref, HoldModuleWorkOrder, 42},
+		{"mrp_work_order", &ref, HoldModuleWorkOrder, 42},
+		{"WORK_ORDER", &ref, HoldModuleWorkOrder, 42},
+		{"grn", &ref, HoldModuleGRN, 42},
+		{"PRODUCT", &ref, HoldModuleProduct, 42},
+		{"PRODUCT", nil, HoldModuleInspection, 7},
+		{"MRP", &zero, HoldModuleInspection, 7},
+		{"", &ref, HoldModuleInspection, 7},
+		{"FOO", &ref, HoldModuleInspection, 7},
+		{"INVENTORY", &ref, HoldModuleInspection, 7},
+	}
+	for _, tt := range tests {
+		t.Run(tt.module, func(t *testing.T) {
+			module, refID := InspectionHoldTarget(tt.module, tt.ref, 7)
+			if module != tt.wantModule || refID != tt.wantRef {
+				t.Fatalf("got (%s, %d) want (%s, %d)", module, refID, tt.wantModule, tt.wantRef)
+			}
+		})
+	}
+}
+
+func TestInspectionNotOpenUserMessage(t *testing.T) {
+	err := fmt.Errorf("%w: inspection 1 is PASSED", ErrInspectionNotOpen)
+	if got := UserMessage(err); !strings.Contains(got, "planned or in-progress") {
+		t.Fatalf("user message %q", got)
+	}
+}

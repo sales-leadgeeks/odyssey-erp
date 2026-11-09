@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -68,9 +69,10 @@ const (
 //
 // Every statement runs on r.queries, so on a transaction-bound Repository
 // the sequence and insert share the caller's transaction. A failed insert
-// aborts a transaction, so a caller inside one must wrap each attempt in a
-// savepoint before relying on the retry; on the pool each statement commits
-// on its own and the retry is safe.
+// aborts a transaction, so there each insert attempt runs in its own
+// savepoint (insertAttempt): a unique violation rolls back to it and the
+// retry takes the next sequence value in a second savepoint, leaving the
+// outer transaction usable. On the pool each statement commits on its own.
 func (r *Repository) insertWithNumber(ctx context.Context, companyID int64, docType string, year int,
 	maxSuffix func(prefix string) (int64, error), insert func(number string) (int64, error)) (int64, error) {
 	prefix := fmt.Sprintf("%s-%d-", docType, year)
@@ -85,7 +87,8 @@ func (r *Repository) insertWithNumber(ctx context.Context, companyID int64, docT
 		if err != nil {
 			return 0, fmt.Errorf("qms: next %s number: %w", docType, err)
 		}
-		id, err := insert(fmt.Sprintf("%s%05d", prefix, seq))
+		number := fmt.Sprintf("%s%05d", prefix, seq)
+		id, err := r.insertAttempt(ctx, func() (int64, error) { return insert(number) })
 		if err == nil {
 			return id, nil
 		}
@@ -96,14 +99,51 @@ func (r *Repository) insertWithNumber(ctx context.Context, companyID int64, docT
 	return 0, fmt.Errorf("%w: %s series %s", ErrNumberCollision, docType, prefix)
 }
 
+// insertAttempt runs insert directly on the pool, or inside a savepoint
+// (pgx nests a SAVEPOINT on a pgx.Tx) on a transaction-bound Repository: a
+// failed insert rolls back to the savepoint only, so the caller's
+// transaction stays usable for a retry.
+func (r *Repository) insertAttempt(ctx context.Context, insert func() (int64, error)) (int64, error) {
+	if r.tx == nil {
+		return insert()
+	}
+	sp, err := r.tx.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("qms: savepoint: %w", err)
+	}
+	id, err := insert()
+	if err != nil {
+		if rbErr := sp.Rollback(ctx); rbErr != nil {
+			return 0, errors.Join(err, fmt.Errorf("qms: rollback to savepoint: %w", rbErr))
+		}
+		return 0, err
+	}
+	if err := sp.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("qms: release savepoint: %w", err)
+	}
+	return id, nil
+}
+
+// bindTx returns r bound to tx (r itself when it already is, or tx is nil).
+func (r *Repository) bindTx(tx pgx.Tx) *Repository {
+	if tx == nil || tx == r.tx {
+		return r
+	}
+	return &Repository{pool: r.pool, queries: r.queries.WithTx(tx), tx: tx}
+}
+
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 // insertNCRWithRetry numbers and inserts an NCR of req.CompanyID in the
-// year's NCR series (insertWithNumber) and returns its id.
-func (r *Repository) insertNCRWithRetry(ctx context.Context, req CreateNCRRequest, year int) (int64, error) {
+// year's NCR series (insertWithNumber) inside tx and returns its id. Each
+// insert attempt runs in a savepoint of tx, so a legacy-number collision is
+// retried without aborting the caller's transaction (CreateNCR's own, or the
+// inspection results transaction).
+func (r *Repository) insertNCRWithRetry(ctx context.Context, tx pgx.Tx, req CreateNCRRequest, year int) (int64, error) {
+	r = r.bindTx(tx)
 	return r.insertWithNumber(ctx, req.CompanyID, docTypeNCR, year,
 		func(prefix string) (int64, error) {
 			return r.queries.MaxNCRNumberSuffix(ctx, sqlc.MaxNCRNumberSuffixParams{CompanyID: req.CompanyID, Prefix: prefix})
@@ -137,12 +177,22 @@ func (r *Repository) insertNCRWithRetry(ctx context.Context, req CreateNCRReques
 
 // InsertNCR inserts an NCR numbered in the year's NCR series
 // (NCR-<year>-<NNNNN>).
+// It runs in its own transaction (or the caller's, on a transaction-bound
+// Repository).
 func (r *Repository) InsertNCR(ctx context.Context, req CreateNCRRequest, year int) (NonConformanceReport, error) {
-	id, err := r.insertNCRWithRetry(ctx, req, year)
+	var ncr NonConformanceReport
+	err := r.WithTx(ctx, func(txRepo *Repository) error {
+		id, err := txRepo.insertNCRWithRetry(ctx, txRepo.tx, req, year)
+		if err != nil {
+			return err
+		}
+		ncr, err = txRepo.GetNCR(ctx, id, req.CompanyID)
+		return err
+	})
 	if err != nil {
 		return NonConformanceReport{}, err
 	}
-	return r.GetNCR(ctx, id, req.CompanyID)
+	return ncr, nil
 }
 
 // GetNCR loads an NCR of companyID; ErrNCRNotFound when it does not exist or
@@ -970,6 +1020,89 @@ func (r *Repository) ListInspections(ctx context.Context, companyID int64, statu
 		items[i] = toInspectionFromList(row)
 	}
 	return items, nil
+}
+
+// GetInspectionForUpdate loads and locks an inspection of companyID inside
+// the repository's transaction; ErrInspectionNotFound otherwise.
+func (r *Repository) GetInspectionForUpdate(ctx context.Context, id, companyID int64) (Inspection, error) {
+	if companyID <= 0 {
+		return Inspection{}, ErrInspectionNotFound
+	}
+	row, err := r.queries.GetQMSInspectionForUpdate(ctx, sqlc.GetQMSInspectionForUpdateParams{ID: id, CompanyID: companyID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Inspection{}, ErrInspectionNotFound
+		}
+		return Inspection{}, err
+	}
+	return toInspection(sqlc.GetQMSInspectionRow(row)), nil
+}
+
+// InsertInspectionResult inserts one result row of an inspection of
+// companyID and returns its id.
+func (r *Repository) InsertInspectionResult(ctx context.Context, companyID, inspectionID, actorID int64, in InspectionResultInput) (int64, error) {
+	text := func(v string) pgtype.Text {
+		v = strings.TrimSpace(v)
+		return pgtype.Text{String: v, Valid: v != ""}
+	}
+	id, err := r.queries.InsertQMSInspectionResult(ctx, sqlc.InsertQMSInspectionResultParams{
+		CompanyID:          companyID,
+		InspectionID:       inspectionID,
+		CharacteristicName: strings.TrimSpace(in.CharacteristicName),
+		ExpectedValue:      text(in.ExpectedValue),
+		ActualValue:        text(in.ActualValue),
+		IsConforming:       in.IsConforming,
+		Notes:              text(in.Notes),
+		CreatedBy:          actorID,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("qms: insert inspection result: %w", err)
+	}
+	return id, nil
+}
+
+// ListInspectionResults lists the results of an inspection of companyID in
+// recording order.
+func (r *Repository) ListInspectionResults(ctx context.Context, inspectionID, companyID int64) ([]InspectionResult, error) {
+	rows, err := r.queries.ListQMSInspectionResults(ctx, sqlc.ListQMSInspectionResultsParams{InspectionID: inspectionID, CompanyID: companyID})
+	if err != nil {
+		return nil, fmt.Errorf("qms: list inspection results: %w", err)
+	}
+	items := make([]InspectionResult, len(rows))
+	for i, row := range rows {
+		items[i] = InspectionResult{
+			ID:                 row.ID,
+			CompanyID:          row.CompanyID,
+			InspectionID:       row.InspectionID,
+			CharacteristicName: row.CharacteristicName,
+			ExpectedValue:      row.ExpectedValue.String,
+			ActualValue:        row.ActualValue.String,
+			IsConforming:       row.IsConforming,
+			Notes:              row.Notes.String,
+			CreatedBy:          row.CreatedBy,
+			CreatedAt:          row.CreatedAt.Time,
+		}
+	}
+	return items, nil
+}
+
+// CompleteInspection moves an open (PLANNED/IN_PROGRESS) inspection of
+// companyID to status; ErrInspectionNotOpen when no row changed.
+func (r *Repository) CompleteInspection(ctx context.Context, id, companyID int64, status string, completedAt *time.Time, actorID int64) error {
+	n, err := r.queries.CompleteQMSInspection(ctx, sqlc.CompleteQMSInspectionParams{
+		Status:      status,
+		CompletedAt: pgtype.Timestamptz{Time: valueOrZeroTime(completedAt), Valid: completedAt != nil},
+		UpdatedBy:   actorID,
+		ID:          id,
+		CompanyID:   companyID,
+	})
+	if err != nil {
+		return fmt.Errorf("qms: complete inspection: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: inspection %d", ErrInspectionNotOpen, id)
+	}
+	return nil
 }
 
 func (r *Repository) UpdateInspectionStatus(ctx context.Context, id, companyID int64, status string, startedAt, completedAt *time.Time) error {
