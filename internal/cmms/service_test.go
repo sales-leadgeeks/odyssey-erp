@@ -338,6 +338,11 @@ func TestRequestValidateRejectsNonFiniteAndNegativeNumbers(t *testing.T) {
 		{"spare part negative reorder point", part(func(r *CreateSparePartRequest) { r.ReorderPoint = -1 }), true},
 		{"spare part max below min", part(func(r *CreateSparePartRequest) { r.MinQuantity, r.MaxQuantity = 5, 2 }), true},
 		{"spare part negative lead time", part(func(r *CreateSparePartRequest) { r.LeadTimeDays = -1 }), true},
+		{"spare part product and warehouse links", part(func(r *CreateSparePartRequest) { r.ProductID, r.WarehouseID = ptrInt64(3), ptrInt64(4) }), false},
+		{"spare part zero product id", part(func(r *CreateSparePartRequest) { r.ProductID = ptrInt64(0) }), true},
+		{"spare part negative product id", part(func(r *CreateSparePartRequest) { r.ProductID = ptrInt64(-2) }), true},
+		{"spare part zero warehouse id", part(func(r *CreateSparePartRequest) { r.WarehouseID = ptrInt64(0) }), true},
+		{"spare part negative warehouse id", part(func(r *CreateSparePartRequest) { r.WarehouseID = ptrInt64(-2) }), true},
 
 		{"meter reading valid", meter(func(r *CreateMeterReadingRequest) { r.Value = 120 }), false},
 		{"meter reading NaN", meter(func(r *CreateMeterReadingRequest) { r.Value = nan }), true},
@@ -355,3 +360,5 @@ func TestRequestValidateRejectsNonFiniteAndNegativeNumbers(t *testing.T) {
 		})
 	}
 }
+
+func ptrInt64(v int64) *int64 { return &v }

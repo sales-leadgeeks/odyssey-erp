@@ -19,6 +19,8 @@
             <th>Code</th>
             <th>Name</th>
             <th>Category</th>
+            <th>Product</th>
+            <th>Warehouse</th>
             <th>Unit Cost</th>
             <th>Critical</th>
             <th>Actions</th>
@@ -30,7 +32,9 @@
             <tr>
               <td><strong>{{ .Code }}</strong></td>
               <td>{{ .Name }}</td>
-              <td>{{ .Data.Category }}</td>
+              <td>{{ .Category }}</td>
+              <td>{{ if .ProductSKU }}{{ .ProductSKU }}{{ else }}<span class="text-muted">-</span>{{ end }}</td>
+              <td>{{ if .WarehouseCode }}{{ .WarehouseCode }}{{ else }}<span class="text-muted">-</span>{{ end }}</td>
               <td>${{ .UnitCost }}</td>
               <td>{{ if .CriticalSpare }}<span class="badge bg-danger">Yes</span>{{ else }}No{{ end }}</td>
               <td>
@@ -39,7 +43,7 @@
             </tr>
             {{ end }}
           {{ else }}
-            <tr><td colspan="6" class="text-center text-muted py-4">No spare parts found.</td></tr>
+            <tr><td colspan="8" class="text-center text-muted py-4">No spare parts found.</td></tr>
           {{ end }}
         </tbody>
       </table>

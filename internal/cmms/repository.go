@@ -446,6 +446,8 @@ func (r *Repository) InsertSparePart(ctx context.Context, req CreateSparePartReq
 		LeadTimeDays:  int32(req.LeadTimeDays),
 		UnitCost:      req.UnitCost,
 		CriticalSpare: req.CriticalSpare,
+		ProductID:     pgtype.Int8{Int64: valueOrZero(req.ProductID), Valid: req.ProductID != nil},
+		WarehouseID:   pgtype.Int8{Int64: valueOrZero(req.WarehouseID), Valid: req.WarehouseID != nil},
 	})
 	if err != nil {
 		return SparePart{}, err
@@ -473,7 +475,53 @@ func (r *Repository) ListSpareParts(ctx context.Context, companyID int64) ([]Spa
 	}
 	items := make([]SparePart, len(rows))
 	for i, row := range rows {
-		items[i] = toSparePart(row)
+		part := toSparePart(sqlc.SparePart{
+			ID: row.ID, CompanyID: row.CompanyID, Code: row.Code, Name: row.Name,
+			Description: row.Description, Category: row.Category, UnitOfMeasure: row.UnitOfMeasure,
+			MinQuantity: row.MinQuantity, MaxQuantity: row.MaxQuantity, ReorderPoint: row.ReorderPoint,
+			LeadTimeDays: row.LeadTimeDays, UnitCost: row.UnitCost, CriticalSpare: row.CriticalSpare,
+			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+			ProductID: row.ProductID, WarehouseID: row.WarehouseID,
+		})
+		part.ProductSKU = row.ProductSku.String
+		part.WarehouseCode = row.WarehouseCode.String
+		items[i] = part
+	}
+	return items, nil
+}
+
+// SparePartProductVisible reports whether the product belongs to the company
+// or is shared.
+func (r *Repository) SparePartProductVisible(ctx context.Context, productID, companyID int64) (bool, error) {
+	return r.queries.SparePartProductVisible(ctx, sqlc.SparePartProductVisibleParams{ProductID: productID, CompanyID: pgtype.Int8{Int64: companyID, Valid: true}})
+}
+
+// SparePartWarehouseVisible reports whether the warehouse's branch belongs to
+// the company.
+func (r *Repository) SparePartWarehouseVisible(ctx context.Context, warehouseID, companyID int64) (bool, error) {
+	return r.queries.SparePartWarehouseVisible(ctx, sqlc.SparePartWarehouseVisibleParams{WarehouseID: warehouseID, CompanyID: companyID})
+}
+
+func (r *Repository) ListSparePartProductOptions(ctx context.Context, companyID int64) ([]SparePartOption, error) {
+	rows, err := r.queries.ListSparePartProductOptions(ctx, pgtype.Int8{Int64: companyID, Valid: true})
+	if err != nil {
+		return nil, err
+	}
+	items := make([]SparePartOption, len(rows))
+	for i, row := range rows {
+		items[i] = SparePartOption{ID: row.ID, Code: row.Sku, Name: row.Name}
+	}
+	return items, nil
+}
+
+func (r *Repository) ListSparePartWarehouseOptions(ctx context.Context, companyID int64) ([]SparePartOption, error) {
+	rows, err := r.queries.ListSparePartWarehouseOptions(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]SparePartOption, len(rows))
+	for i, row := range rows {
+		items[i] = SparePartOption{ID: row.ID, Code: row.Code, Name: row.Name}
 	}
 	return items, nil
 }
@@ -936,6 +984,13 @@ func toPMScheduleFromDueListRow(row sqlc.ListDuePMSchedulesRow) PreventiveMainte
 }
 
 func toSparePart(row sqlc.SparePart) SparePart {
+	var productID, warehouseID *int64
+	if row.ProductID.Valid {
+		productID = &row.ProductID.Int64
+	}
+	if row.WarehouseID.Valid {
+		warehouseID = &row.WarehouseID.Int64
+	}
 	return SparePart{
 		ID:            row.ID,
 		CompanyID:     row.CompanyID,
@@ -950,6 +1005,8 @@ func toSparePart(row sqlc.SparePart) SparePart {
 		LeadTimeDays:  int(row.LeadTimeDays),
 		UnitCost:      row.UnitCost,
 		CriticalSpare: row.CriticalSpare,
+		ProductID:     productID,
+		WarehouseID:   warehouseID,
 		CreatedAt:     row.CreatedAt.Time,
 		UpdatedAt:     row.UpdatedAt.Time,
 	}

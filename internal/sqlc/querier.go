@@ -834,7 +834,14 @@ type Querier interface {
 	ListShipmentLines(ctx context.Context, shipmentID int64) ([]ShipmentLine, error)
 	ListShipments(ctx context.Context, arg ListShipmentsParams) ([]Shipment, error)
 	ListSnapshots(ctx context.Context, arg ListSnapshotsParams) ([]ListSnapshotsRow, error)
-	ListSpareParts(ctx context.Context, companyID int64) ([]SparePart, error)
+	// Active products of the company plus shared ones, for the spare-part form;
+	// the company's own products come first, the list is capped at 500.
+	ListSparePartProductOptions(ctx context.Context, companyID pgtype.Int8) ([]ListSparePartProductOptionsRow, error)
+	// Warehouses whose branch belongs to the company, for the spare-part form.
+	ListSparePartWarehouseOptions(ctx context.Context, companyID int64) ([]ListSparePartWarehouseOptionsRow, error)
+	// Carries the linked product's SKU and warehouse's code for display; the
+	// links were checked against the company on create.
+	ListSpareParts(ctx context.Context, companyID int64) ([]ListSparePartsRow, error)
 	ListStockTakes(ctx context.Context) ([]ListStockTakesRow, error)
 	ListSubcontractsByWorkOrder(ctx context.Context, workOrderID int64) ([]SubcontractReceipt, error)
 	ListSupplierAudits(ctx context.Context, arg ListSupplierAuditsParams) ([]SupplierAudit, error)
@@ -988,6 +995,11 @@ type Querier interface {
 	SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) error
 	SetPOApproval(ctx context.Context, arg SetPOApprovalParams) error
 	SoftDeleteProduct(ctx context.Context, arg SoftDeleteProductParams) error
+	// A product links to a spare part when it belongs to the company or is shared
+	// (company_id NULL), the sales-plan rule.
+	SparePartProductVisible(ctx context.Context, arg SparePartProductVisibleParams) (bool, error)
+	// A warehouse links to a spare part when its branch belongs to the company.
+	SparePartWarehouseVisible(ctx context.Context, arg SparePartWarehouseVisibleParams) (bool, error)
 	SumAccountBalance(ctx context.Context, arg SumAccountBalanceParams) (float64, error)
 	SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error)
 	SupplierBelongsToCompany(ctx context.Context, arg SupplierBelongsToCompanyParams) (bool, error)

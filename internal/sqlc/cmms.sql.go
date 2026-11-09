@@ -1510,24 +1510,123 @@ func (q *Queries) ListPredictiveAnomalies(ctx context.Context, companyID int64) 
 	return items, nil
 }
 
-const listSpareParts = `-- name: ListSpareParts :many
-SELECT id, company_id, code, name, description, category, unit_of_measure,
-       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at,
-       product_id, warehouse_id
-FROM spare_parts
-WHERE company_id = $1
-ORDER BY code
+const listSparePartProductOptions = `-- name: ListSparePartProductOptions :many
+SELECT id, sku, name
+FROM products
+WHERE (company_id IS NULL OR company_id = $1)
+  AND is_active AND deleted_at IS NULL
+ORDER BY (company_id IS NULL), sku
+LIMIT 500
 `
 
-func (q *Queries) ListSpareParts(ctx context.Context, companyID int64) ([]SparePart, error) {
+type ListSparePartProductOptionsRow struct {
+	ID   int64  `json:"id"`
+	Sku  string `json:"sku"`
+	Name string `json:"name"`
+}
+
+// Active products of the company plus shared ones, for the spare-part form;
+// the company's own products come first, the list is capped at 500.
+func (q *Queries) ListSparePartProductOptions(ctx context.Context, companyID pgtype.Int8) ([]ListSparePartProductOptionsRow, error) {
+	rows, err := q.db.Query(ctx, listSparePartProductOptions, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSparePartProductOptionsRow
+	for rows.Next() {
+		var i ListSparePartProductOptionsRow
+		if err := rows.Scan(&i.ID, &i.Sku, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSparePartWarehouseOptions = `-- name: ListSparePartWarehouseOptions :many
+SELECT w.id, w.code, w.name
+FROM warehouses w
+JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = $1
+ORDER BY w.code
+`
+
+type ListSparePartWarehouseOptionsRow struct {
+	ID   int64  `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+// Warehouses whose branch belongs to the company, for the spare-part form.
+func (q *Queries) ListSparePartWarehouseOptions(ctx context.Context, companyID int64) ([]ListSparePartWarehouseOptionsRow, error) {
+	rows, err := q.db.Query(ctx, listSparePartWarehouseOptions, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSparePartWarehouseOptionsRow
+	for rows.Next() {
+		var i ListSparePartWarehouseOptionsRow
+		if err := rows.Scan(&i.ID, &i.Code, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSpareParts = `-- name: ListSpareParts :many
+SELECT sp.id, sp.company_id, sp.code, sp.name, sp.description, sp.category, sp.unit_of_measure,
+       sp.min_quantity, sp.max_quantity, sp.reorder_point, sp.lead_time_days, sp.unit_cost, sp.critical_spare,
+       sp.created_at, sp.updated_at, sp.product_id, sp.warehouse_id,
+       p.sku AS product_sku, w.code AS warehouse_code
+FROM spare_parts sp
+LEFT JOIN products p ON p.id = sp.product_id
+LEFT JOIN warehouses w ON w.id = sp.warehouse_id
+WHERE sp.company_id = $1
+ORDER BY sp.code
+`
+
+type ListSparePartsRow struct {
+	ID            int64              `json:"id"`
+	CompanyID     int64              `json:"company_id"`
+	Code          string             `json:"code"`
+	Name          string             `json:"name"`
+	Description   pgtype.Text        `json:"description"`
+	Category      pgtype.Text        `json:"category"`
+	UnitOfMeasure string             `json:"unit_of_measure"`
+	MinQuantity   float64            `json:"min_quantity"`
+	MaxQuantity   float64            `json:"max_quantity"`
+	ReorderPoint  float64            `json:"reorder_point"`
+	LeadTimeDays  int32              `json:"lead_time_days"`
+	UnitCost      float64            `json:"unit_cost"`
+	CriticalSpare bool               `json:"critical_spare"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	ProductID     pgtype.Int8        `json:"product_id"`
+	WarehouseID   pgtype.Int8        `json:"warehouse_id"`
+	ProductSku    pgtype.Text        `json:"product_sku"`
+	WarehouseCode pgtype.Text        `json:"warehouse_code"`
+}
+
+// Carries the linked product's SKU and warehouse's code for display; the
+// links were checked against the company on create.
+func (q *Queries) ListSpareParts(ctx context.Context, companyID int64) ([]ListSparePartsRow, error) {
 	rows, err := q.db.Query(ctx, listSpareParts, companyID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []SparePart
+	var items []ListSparePartsRow
 	for rows.Next() {
-		var i SparePart
+		var i ListSparePartsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.CompanyID,
@@ -1546,6 +1645,8 @@ func (q *Queries) ListSpareParts(ctx context.Context, companyID int64) ([]SpareP
 			&i.UpdatedAt,
 			&i.ProductID,
 			&i.WarehouseID,
+			&i.ProductSku,
+			&i.WarehouseCode,
 		); err != nil {
 			return nil, err
 		}
@@ -1862,6 +1963,50 @@ type ResolvePredictiveAlertParams struct {
 func (q *Queries) ResolvePredictiveAlert(ctx context.Context, arg ResolvePredictiveAlertParams) error {
 	_, err := q.db.Exec(ctx, resolvePredictiveAlert, arg.ID, arg.CompanyID)
 	return err
+}
+
+const sparePartProductVisible = `-- name: SparePartProductVisible :one
+SELECT EXISTS (
+    SELECT 1 FROM products
+    WHERE id = $1
+      AND (company_id IS NULL OR company_id = $2)
+      AND deleted_at IS NULL
+) AS visible
+`
+
+type SparePartProductVisibleParams struct {
+	ProductID int64       `json:"product_id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+}
+
+// A product links to a spare part when it belongs to the company or is shared
+// (company_id NULL), the sales-plan rule.
+func (q *Queries) SparePartProductVisible(ctx context.Context, arg SparePartProductVisibleParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sparePartProductVisible, arg.ProductID, arg.CompanyID)
+	var visible bool
+	err := row.Scan(&visible)
+	return visible, err
+}
+
+const sparePartWarehouseVisible = `-- name: SparePartWarehouseVisible :one
+SELECT EXISTS (
+    SELECT 1 FROM warehouses w
+    JOIN branches b ON b.id = w.branch_id
+    WHERE w.id = $1 AND b.company_id = $2
+) AS visible
+`
+
+type SparePartWarehouseVisibleParams struct {
+	WarehouseID int64 `json:"warehouse_id"`
+	CompanyID   int64 `json:"company_id"`
+}
+
+// A warehouse links to a spare part when its branch belongs to the company.
+func (q *Queries) SparePartWarehouseVisible(ctx context.Context, arg SparePartWarehouseVisibleParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sparePartWarehouseVisible, arg.WarehouseID, arg.CompanyID)
+	var visible bool
+	err := row.Scan(&visible)
+	return visible, err
 }
 
 const updateIoTSensorReading = `-- name: UpdateIoTSensorReading :exec

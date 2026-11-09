@@ -61,6 +61,10 @@ type ServiceRepository interface {
 	InsertSparePart(ctx context.Context, req CreateSparePartRequest) (SparePart, error)
 	GetSparePart(ctx context.Context, id, companyID int64) (SparePart, error)
 	ListSpareParts(ctx context.Context, companyID int64) ([]SparePart, error)
+	SparePartProductVisible(ctx context.Context, productID, companyID int64) (bool, error)
+	SparePartWarehouseVisible(ctx context.Context, warehouseID, companyID int64) (bool, error)
+	ListSparePartProductOptions(ctx context.Context, companyID int64) ([]SparePartOption, error)
+	ListSparePartWarehouseOptions(ctx context.Context, companyID int64) ([]SparePartOption, error)
 	InsertWorkOrderSparePart(ctx context.Context, req AddSparePartRequest) (WorkOrderSparePart, error)
 	IssueSparePart(ctx context.Context, id, companyID, actorID int64) (bool, error)
 	GetIoTSensor(ctx context.Context, id, companyID int64) (IoTSensor, error)
@@ -663,17 +667,56 @@ func (s *Service) GetMeterReadings(ctx context.Context, companyID, assetID int64
 	return s.repo.GetMeterReadings(ctx, companyID, assetID, readingType, limit)
 }
 
-// CreateSparePart creates a new spare part.
+// CreateSparePart creates a new spare part. An optional product link must
+// name a product of the company or a shared one (ErrProductNotFound); an
+// optional warehouse link must name a warehouse whose branch belongs to the
+// company (ErrWarehouseNotFound). No stock movement is posted.
 func (s *Service) CreateSparePart(ctx context.Context, req CreateSparePartRequest) (SparePart, error) {
 	if err := req.Validate(); err != nil {
 		return SparePart{}, err
+	}
+	if req.ProductID != nil {
+		ok, err := s.repo.SparePartProductVisible(ctx, *req.ProductID, req.CompanyID)
+		if err != nil {
+			return SparePart{}, fmt.Errorf("check spare part product: %w", err)
+		}
+		if !ok {
+			return SparePart{}, ErrProductNotFound
+		}
+	}
+	if req.WarehouseID != nil {
+		ok, err := s.repo.SparePartWarehouseVisible(ctx, *req.WarehouseID, req.CompanyID)
+		if err != nil {
+			return SparePart{}, fmt.Errorf("check spare part warehouse: %w", err)
+		}
+		if !ok {
+			return SparePart{}, ErrWarehouseNotFound
+		}
 	}
 	part, err := s.repo.InsertSparePart(ctx, req)
 	if err != nil {
 		return SparePart{}, err
 	}
-	s.record(ctx, req.ActorID, AuditEntitySparePart, "create", part.ID, map[string]any{"code": part.Code, "company_id": part.CompanyID})
+	s.record(ctx, req.ActorID, AuditEntitySparePart, "create", part.ID, map[string]any{
+		"code": part.Code, "company_id": part.CompanyID,
+		"product_id": part.ProductID, "warehouse_id": part.WarehouseID,
+	})
 	return part, nil
+}
+
+// SparePartFormOptions returns the products (of the company or shared) and
+// the warehouses of the company offered as spare-part links.
+func (s *Service) SparePartFormOptions(ctx context.Context, companyID int64) (products, warehouses []SparePartOption, err error) {
+	if companyID <= 0 {
+		return nil, nil, errors.New("cmms: company id required")
+	}
+	if products, err = s.repo.ListSparePartProductOptions(ctx, companyID); err != nil {
+		return nil, nil, fmt.Errorf("list spare part product options: %w", err)
+	}
+	if warehouses, err = s.repo.ListSparePartWarehouseOptions(ctx, companyID); err != nil {
+		return nil, nil, fmt.Errorf("list spare part warehouse options: %w", err)
+	}
+	return products, warehouses, nil
 }
 
 // GetSparePart loads a spare part of the company; ErrSparePartNotFound
@@ -917,7 +960,12 @@ type CreateSparePartRequest struct {
 	LeadTimeDays  int
 	UnitCost      float64
 	CriticalSpare bool
-	ActorID       int64
+	// ProductID and WarehouseID optionally link the spare part to an
+	// inventory product (of the company or shared) and a warehouse of the
+	// company. Nil means no link.
+	ProductID   *int64
+	WarehouseID *int64
+	ActorID     int64
 }
 
 func (r CreateSparePartRequest) Validate() error {
@@ -948,6 +996,12 @@ func (r CreateSparePartRequest) Validate() error {
 	}
 	if r.LeadTimeDays < 0 {
 		return errors.New("cmms: lead time days must not be negative")
+	}
+	if r.ProductID != nil && *r.ProductID <= 0 {
+		return errors.New("cmms: product id must be positive")
+	}
+	if r.WarehouseID != nil && *r.WarehouseID <= 0 {
+		return errors.New("cmms: warehouse id must be positive")
 	}
 	if r.ActorID <= 0 {
 		return errors.New("cmms: actor id required")

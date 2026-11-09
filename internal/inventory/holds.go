@@ -27,6 +27,11 @@ import (
 //   - procurement goods return (pre-checked before the return transaction)
 //   - distribution load delivery (pre-checked before the item loop)
 //
+// Also gated, outside this package: MRP work-order completion and operation
+// reports (internal/mrp ProductionExecutor.checkWorkOrderHold) ask the same
+// checker's ActiveHoldForReference for an ACTIVE WORK_ORDER hold on the work
+// order; the MRP executor gets the checker under the same full-profile wiring.
+//
 // Not gated:
 //   - stock takes (PostStockTake sets SkipHoldCheck: a count records what is
 //     physically there)

@@ -255,12 +255,53 @@ FROM spare_parts
 WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
 -- name: ListSpareParts :many
-SELECT id, company_id, code, name, description, category, unit_of_measure,
-       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at,
-       product_id, warehouse_id
-FROM spare_parts
-WHERE company_id = $1
-ORDER BY code;
+-- Carries the linked product's SKU and warehouse's code for display; the
+-- links were checked against the company on create.
+SELECT sp.id, sp.company_id, sp.code, sp.name, sp.description, sp.category, sp.unit_of_measure,
+       sp.min_quantity, sp.max_quantity, sp.reorder_point, sp.lead_time_days, sp.unit_cost, sp.critical_spare,
+       sp.created_at, sp.updated_at, sp.product_id, sp.warehouse_id,
+       p.sku AS product_sku, w.code AS warehouse_code
+FROM spare_parts sp
+LEFT JOIN products p ON p.id = sp.product_id
+LEFT JOIN warehouses w ON w.id = sp.warehouse_id
+WHERE sp.company_id = $1
+ORDER BY sp.code;
+
+-- name: SparePartProductVisible :one
+-- A product links to a spare part when it belongs to the company or is shared
+-- (company_id NULL), the sales-plan rule.
+SELECT EXISTS (
+    SELECT 1 FROM products
+    WHERE id = sqlc.arg(product_id)
+      AND (company_id IS NULL OR company_id = sqlc.arg(company_id))
+      AND deleted_at IS NULL
+) AS visible;
+
+-- name: SparePartWarehouseVisible :one
+-- A warehouse links to a spare part when its branch belongs to the company.
+SELECT EXISTS (
+    SELECT 1 FROM warehouses w
+    JOIN branches b ON b.id = w.branch_id
+    WHERE w.id = sqlc.arg(warehouse_id) AND b.company_id = sqlc.arg(company_id)
+) AS visible;
+
+-- name: ListSparePartProductOptions :many
+-- Active products of the company plus shared ones, for the spare-part form;
+-- the company's own products come first, the list is capped at 500.
+SELECT id, sku, name
+FROM products
+WHERE (company_id IS NULL OR company_id = sqlc.arg(company_id))
+  AND is_active AND deleted_at IS NULL
+ORDER BY (company_id IS NULL), sku
+LIMIT 500;
+
+-- name: ListSparePartWarehouseOptions :many
+-- Warehouses whose branch belongs to the company, for the spare-part form.
+SELECT w.id, w.code, w.name
+FROM warehouses w
+JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = sqlc.arg(company_id)
+ORDER BY w.code;
 
 -- =============================================================================
 -- WORK ORDER SPARE PARTS

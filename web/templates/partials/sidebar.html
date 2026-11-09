@@ -90,7 +90,7 @@
             </details>
 
             {{ if pathAllowed "/qms" }}
-            <details class="sidebar-menu" data-sidebar-menu{{ if or (isActive .CurrentPath "/qms/inspections") (isActive .CurrentPath "/qms/complaints") (isActive .CurrentPath "/qms/ncrs") (isActive .CurrentPath "/qms/capas") (isActive .CurrentPath "/qms/audits") (isActive .CurrentPath "/qms/supplier-quality") }} open{{ end }}>
+            <details class="sidebar-menu" data-sidebar-menu{{ if or (isActive .CurrentPath "/qms/inspections") (isActive .CurrentPath "/qms/complaints") (isActive .CurrentPath "/qms/ncrs") (isActive .CurrentPath "/qms/capas") (isActive .CurrentPath "/qms/audits") (isActive .CurrentPath "/qms/supplier-quality") (isActive .CurrentPath "/qms/holds") }} open{{ end }}>
                 <summary data-tooltip="Quality (QMS)"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></span><span class="nav-item-text">Quality (QMS)</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
                     <a href="/qms/inspections" class="nav-item{{ if isActive .CurrentPath "/qms/inspections" }} active{{ end }}" data-tooltip="Inspeksi"><span class="nav-item-text">Inspections</span></a>
@@ -99,6 +99,7 @@
                     <a href="/qms/capas" class="nav-item{{ if isActive .CurrentPath "/qms/capas" }} active{{ end }}" data-tooltip="CAPAs"><span class="nav-item-text">CAPAs</span></a>
                     <a href="/qms/audits" class="nav-item{{ if isActive .CurrentPath "/qms/audits" }} active{{ end }}" data-tooltip="Audits"><span class="nav-item-text">Audits</span></a>
                     <a href="/qms/supplier-quality" class="nav-item{{ if isActive .CurrentPath "/qms/supplier-quality" }} active{{ end }}" data-tooltip="Supplier Quality"><span class="nav-item-text">Supplier Quality</span></a>
+                    <a href="/qms/holds" class="nav-item{{ if isActive .CurrentPath "/qms/holds" }} active{{ end }}" data-tooltip="Quality Holds"><span class="nav-item-text">Quality Holds</span></a>
                     <a href="/qms/dashboard" class="nav-item{{ if isActive .CurrentPath "/qms/dashboard" }} active{{ end }}" data-tooltip="SPC & Calibration"><span class="nav-item-text">SPC &amp; Calibration</span></a>
                 </div>
             </details>

@@ -85,9 +85,31 @@ remain immutable. See the [release notes](releases/v0.10.0-rc.4.md).
   before writing; NCRs raised by `mrp.ncr.requested` without a severity or
   category default to `MAJOR` / `MATERIAL`. The unrouted CAPA and audit
   update paths, which dropped fields, were removed.
-- Quality holds are recorded and released through MRP events but are **not
-  yet enforced** on production or delivery progression; enforcement is
-  planned in Batch C.
+- Quality holds (Batch C): `qms_holds` is the single hold table. Under
+  `RELEASE_PROFILE=full` (or unset) only, an `ACTIVE` product hold blocks
+  outbound stock movements (adjustment documents, delivery confirmation, WMS
+  ship, POS sale, MRP component issue, procurement goods return, distribution
+  load delivery) and an `ACTIVE` work-order hold blocks MRP completion and
+  operation reports; the bounded profiles wire no checker and keep their
+  previous behaviour. Holds are listed at `/qms/holds` (`qms.hold.view`) and
+  released there (`qms.hold.manage`). Operation-level hold semantics were
+  dropped: a work-order hold blocks every operation of the work order
+  ([QMS guide](guides/qms.md#quality-hold-enforcement)).
+- QMS inspection results (Batch C): posting results marks an inspection
+  `PASSED`, or `HOLD` with a hold and an automatic `MAJOR` NCR in the same
+  transaction. The NCR records the posting user as detector, so under the
+  separation-of-duties rules a second user must approve its disposition.
+- QMS CAPAs link to their NCR (`ncr_id`), and an NCR cannot be closed while a
+  linked CAPA is not `EFFECTIVE` or `CLOSED`.
+- CMMS spare parts can link to an inventory product (of the company or
+  shared) and a warehouse of the company; the links are catalogue information
+  only and spare-part usage still posts no stock movement.
+- Migrations `000144` (hold product/warehouse/lot columns, status check, legacy
+  `OPEN`/`MRP` value fixes), `000145` (`capas.ncr_id` with backfill) and
+  `000146` (spare-part product and warehouse links) are for the main/v0.11
+  line only; the v0.10-core line stays capped at `000124`. The
+  [audit data checks](operations/qms-cmms-audit-data-checks.md) list the rows
+  `000144` changes or refuses and the CAPAs `000145` leaves unlinked.
 - Migrations `000141` (company on ATE results, company foreign keys for SPC,
   ATE and LIMS), `000142` (revoke the CMMS/QMS/documents grant from role 1
   unless it is an admin role) and `000143` (QMS status, severity, source and

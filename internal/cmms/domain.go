@@ -185,8 +185,22 @@ type SparePart struct {
 	LeadTimeDays  int
 	UnitCost      float64
 	CriticalSpare bool
+	// ProductID and WarehouseID are optional catalogue links to inventory;
+	// no stock movement is posted for spare-part usage.
+	ProductID   *int64
+	WarehouseID *int64
+	// ProductSKU and WarehouseCode are filled by ListSpareParts for display.
+	ProductSKU    string
+	WarehouseCode string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+}
+
+// SparePartOption is one product or warehouse offered as a spare-part link.
+type SparePartOption struct {
+	ID   int64
+	Code string
+	Name string
 }
 
 // WorkOrderSparePart represents a spare part used in a work order.
@@ -330,6 +344,10 @@ var (
 	ErrSparePartUsageNotFound = errors.New("cmms: work order spare part not found")
 	ErrSparePartAlreadyIssued = errors.New("cmms: spare part already issued")
 	ErrWorkOrderNotOpen       = errors.New("cmms: work order is completed, closed or cancelled")
+	// ErrProductNotFound and ErrWarehouseNotFound report a spare-part link to
+	// a product or warehouse the company cannot see.
+	ErrProductNotFound   = errors.New("cmms: product not found")
+	ErrWarehouseNotFound = errors.New("cmms: warehouse not found")
 	// ErrPMScheduleAdvanced reports that a PM schedule no longer has the due
 	// values a work order was being generated from: an overlapping scan has
 	// already generated it and advanced the schedule.

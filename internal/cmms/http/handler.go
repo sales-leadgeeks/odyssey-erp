@@ -708,8 +708,16 @@ func (h *Handler) listSpareParts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) newSparePartForm(w http.ResponseWriter, r *http.Request) {
+	products, warehouses, err := h.service.SparePartFormOptions(r.Context(), currentCompany(r))
+	if err != nil {
+		h.logger.Error("spare part form options", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 	h.render(w, r, "pages/cmms/spare_part_new.html", "New Spare Part", map[string]any{
-		"UOMs": []string{"EA", "PCS", "KG", "M", "L", "BOX", "SET"},
+		"UOMs":       []string{"EA", "PCS", "KG", "M", "L", "BOX", "SET"},
+		"Products":   products,
+		"Warehouses": warehouses,
 	})
 }
 
@@ -741,13 +749,22 @@ func (h *Handler) createSparePart(w http.ResponseWriter, r *http.Request) {
 		MinQuantity:   numbers[1],
 		ReorderPoint:  numbers[2],
 		CriticalSpare: r.PostFormValue("critical_spare") == "true",
+		ProductID:     optionalIDField(r, "product_id"),
+		WarehouseID:   optionalIDField(r, "warehouse_id"),
 		ActorID:       actorID,
 	}
 
 	part, err := h.service.CreateSparePart(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create spare part", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/cmms/spare-parts/new", "danger", shared.UserSafeMessage(err))
+		msg := shared.UserSafeMessage(err)
+		switch {
+		case errors.Is(err, cmms.ErrProductNotFound):
+			msg = "The selected product was not found for this company."
+		case errors.Is(err, cmms.ErrWarehouseNotFound):
+			msg = "The selected warehouse was not found for this company."
+		}
+		h.redirectWithFlash(w, r, "/cmms/spare-parts/new", "danger", msg)
 		return
 	}
 	h.redirectWithFlash(w, r, "/cmms/spare-parts/"+strconv.FormatInt(part.ID, 10), "success", "Spare part created")
@@ -807,6 +824,18 @@ func parseInt64(value string) int64 {
 		return 0
 	}
 	return v
+}
+
+// optionalIDField reads an optional id form field: empty means nil; any other
+// value is returned as parsed, with unparsable input as 0 so the request's
+// Validate rejects it.
+func optionalIDField(r *http.Request, name string) *int64 {
+	raw := strings.TrimSpace(r.PostFormValue(name))
+	if raw == "" {
+		return nil
+	}
+	v := parseInt64(raw)
+	return &v
 }
 
 // parseFloatField reads an optional numeric form field: empty means 0, while

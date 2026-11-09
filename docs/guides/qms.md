@@ -19,6 +19,11 @@ only by the `full` release profile; the bounded profiles (`v0.10-core`,
 - **Numbering:** NCR, CAPA, audit and complaint numbers come from
   `document_sequences` per company and year, so concurrent creates never
   collide.
+- **Holds, inspections and CAPA links (Batch C):** quality holds in
+  `qms_holds` are enforced on outbound stock movements and on MRP completion
+  and operation reports, and are listed and released at `/qms/holds`;
+  inspection results post `PASSED`, or `HOLD` plus a hold and an NCR; a CAPA
+  links to its NCR and an NCR with open CAPAs cannot be closed.
 
 ## Supported scope
 
@@ -27,12 +32,15 @@ only by the `full` release profile; the bounded profiles (`v0.10-core`,
 - **Audits & Findings:** Planning and execution of internal, supplier, and regulatory audits against specific standards (ISO9001, AS9100, etc.). Includes finding tracking and risk assessments.
 - **Supplier Quality:** Supplier approval status, quality ratings, risk levels, and specific supplier audit tracking.
 - **Quality Objectives:** Definition and tracking of KPIs (e.g., DPPM, First Pass Yield, On-Time Delivery) with measurement logging.
-- **Inspections:** Execution of inspection plans recording expected vs. actual values for product characteristics.
+- **Inspections:** Execution of inspection plans recording expected vs. actual values for product characteristics. Results are posted at `POST /qms/inspections/{id}/results` (`qms.inspection.execute` or `qms.admin`); see [Inspection results](#inspection-results).
 - **Customer Complaints:** Logging, triage, and response tracking for customer issues.
-- **Quality Holds:** recorded and released via MRP events
-  (`mrp.quality_hold.requested`, `mrp.quality_hold.release_requested`);
-  `PRODUCT` holds are enforced on outbound stock moves (see
-  [Quality hold enforcement](#quality-hold-enforcement)).
+- **Quality Holds:** raised by failed inspections and by MRP events
+  (`mrp.quality_hold.requested`, `mrp.quality_hold.release_requested`),
+  enforced on outbound stock movements and MRP completion/operation reports
+  via `qms_holds`, listed at `GET /qms/holds/` (`qms.hold.view`, filters
+  `module` and `reference_id`) and released at
+  `POST /qms/holds/{id}/release` (`qms.hold.manage`); see
+  [Quality hold enforcement](#quality-hold-enforcement).
 - **Statistical Process Control (SPC):** JSON endpoints `POST /qms/spc/charts`
   (control chart with limits; `qms.specification.manage` or `qms.admin`) and
   `POST /qms/spc/data` (a sample on a chart of the session company, flagged
@@ -70,6 +78,36 @@ concurrent changes one wins and the other is told the record changed.
   the verification result and the effectiveness date. `qms.capa.manage`
   alone cannot mark a CAPA effective.
 
+### NCR and CAPA link
+
+A CAPA carries `ncr_id` (migration `000145`). The CAPA form's NCR field, or
+a CAPA created with source type `NCR` and a source id (including the
+`mrp.capa.requested` event), links the CAPA to that NCR of the same company.
+An explicit NCR id that does not resolve in the company is refused; a link
+derived from the source fields that does not resolve leaves `ncr_id` empty,
+as the `000145` backfill does. The NCR detail page lists its linked CAPAs.
+
+Closing an NCR is refused while any linked CAPA is not `EFFECTIVE` or
+`CLOSED` (cancelling is not guarded).
+
+## Inspection results
+
+`POST /qms/inspections/{id}/results` records one or more characteristic
+results on a `PLANNED` or `IN_PROGRESS` inspection of the session company, in
+one transaction:
+
+- every result conforming: the inspection becomes `PASSED`;
+- any result non-conforming: the inspection becomes `HOLD`, an `ACTIVE`
+  hold is written to `qms_holds` and an NCR (`OPEN`, severity `MAJOR`,
+  source type `INSPECTION`, detected by the acting user) is raised. The hold
+  is on the inspection's reference when it is a work order (`WORK_ORDER`,
+  including MRP-created inspections), a GRN or a product (`PRODUCT`, with
+  `product_id` set, so the product's outbound moves are blocked); otherwise
+  it is on the inspection itself (`INSPECTION`).
+
+Posting results again is refused; the inspection detail page shows the
+recorded results.
+
 ## Quality hold enforcement
 
 `qms_holds` is the single hold table. Under `RELEASE_PROFILE=full` (the
@@ -98,7 +136,13 @@ Gated:
 - MRP completion consuming a held component from WIP (the whole completion
   rolls back);
 - procurement goods return confirmation and distribution load delivery
-  (the error reaches the caller through the existing error mapping).
+  (the error reaches the caller through the existing error mapping);
+- MRP work-order completion (`POST /mrp/work-orders/{id}/complete`) and
+  operation reports (`POST /mrp/work-orders/{id}/operations/{operationID}/report`)
+  while the work order has an `ACTIVE` `WORK_ORDER` hold
+  (`reference_id` = the work order id; `400` with the hold error, nothing
+  written). A work-order hold blocks every operation of the work order;
+  operation-level holds are not supported.
 
 POS, procurement returns and distribution post one movement per line in
 separate transactions, so they check every line before the first one moves:
@@ -112,7 +156,8 @@ Not gated:
 - GRN putaway and lot-level enforcement (deferred).
 
 A product hold stops shipping that product company-wide until it is
-released; check the hold before raising it.
+released at `/qms/holds`; check the hold before raising it. A release
+matching no `ACTIVE` hold of the session company answers `404`.
 
 ## Separation of duties
 
@@ -123,15 +168,19 @@ A company with a single QMS user therefore cannot disposition its own NCRs
 or verify its own CAPAs: give `qms.ncr.manage` and `qms.capa.verify` to at
 least two users of each company that uses QMS. The rules apply to every
 NCR, including ones raised automatically: whoever is recorded as detector
-cannot approve the disposition. The
+cannot approve the disposition. An NCR raised by a failed inspection records
+the user who posted the results as detector, so a second user must approve
+its disposition. The
 [audit data checks](../operations/qms-cmms-audit-data-checks.md#ncrs-and-capas-that-the-separation-of-duties-rules-leave-stuck)
 list the NCRs and CAPAs that no other user of the company can move on.
 
 ## Gaps
 
-- Work-order holds do not yet gate MRP completion or operation reports, and
-  there are no QMS pages to list or release holds; NCR to CAPA linkage and
-  inspection results driving holds are planned (Batch C).
+- Holds raised by failed inspections leave `lot_id` empty: inspections
+  carry no lot, so enforcement is per product (and warehouse), not per lot.
+  Lot-level enforcement, GRN putaway gating and transfer gating are deferred.
+- Severity rules for inspection NCRs and inspection-plan step enforcement are
+  not implemented (every failure raises a `MAJOR` NCR).
 - SPC, ATE and LIMS have JSON write endpoints only; there are no list or
   chart pages for them yet.
 - Calibration management beyond raising a CMMS calibration work order from

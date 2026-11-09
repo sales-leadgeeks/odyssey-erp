@@ -42,6 +42,26 @@
           </div>
         </div>
 
+        <div class="row mb-3">
+          <div class="col-md-6">
+            <label class="form-label fw-bold" for="spare-product">Inventory Product (optional)</label>
+            <select name="product_id" id="spare-product" class="form-select">
+              <option value="">No product link</option>
+              {{ range .Data.Products }}<option value="{{ .ID }}">{{ .Code }} - {{ .Name }}</option>{{ end }}
+            </select>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label fw-bold" for="spare-warehouse">Warehouse (optional)</label>
+            <select name="warehouse_id" id="spare-warehouse" class="form-select">
+              <option value="">No warehouse link</option>
+              {{ range .Data.Warehouses }}<option value="{{ .ID }}">{{ .Code }} - {{ .Name }}</option>{{ end }}
+            </select>
+          </div>
+          <div class="col-12">
+            <small class="text-muted">Catalogue links only: using a spare part on a work order does not post a stock movement.</small>
+          </div>
+        </div>
+
         <div class="mb-3 form-check">
           <input type="checkbox" class="checkbox-input" id="critical" name="critical_spare" value="true">
           <label class="form-check-label fw-bold" for="critical">Critical Spare Part (Required for operations)</label>

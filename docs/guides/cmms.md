@@ -15,7 +15,7 @@ calibrated ML platform.
 - **Locations:** Hierarchical physical locations with GPS coordinates.
 - **Preventive Maintenance (PM):** Scheduling based on calendar frequency (daily, weekly, monthly, etc.) or meter readings (hours, cycles, distance). A meter-based schedule is due once the latest reading of its meter type reaches `next_due_meter`. Generating a PM work order is a compare-and-set on the schedule's `next_due_date`/`next_due_meter`, so two concurrent runs (the hourly worker scan and "Run due") create one work order per due point.
 - **Task Templates:** Reusable task templates with step-by-step instructions and safety notes for standardized maintenance procedures.
-- **Spare Parts:** A spare-part catalogue (unit cost, min/max quantity, reorder point, lead time) and usage tracking on work orders: parts are added to an open work order and later marked issued. Spare-part stock movement is not posted: adding or issuing a part writes no inventory movement and no journal entry (that bridge is Batch C work). A completed, closed or cancelled work order refuses new or issued parts.
+- **Spare Parts:** A spare-part catalogue (unit cost, min/max quantity, reorder point, lead time) with optional product/warehouse links, and usage tracking on work orders: parts are added to an open work order and later marked issued. The create form offers the company's products (and shared ones) and the warehouses of the company's branches; a product or warehouse of another company is refused (migration `000146`, `spare_parts.product_id` / `warehouse_id`). The list shows the linked product SKU and warehouse code. Stock movement is not posted: the links are catalogue information only, and adding or issuing a part writes no inventory movement and no journal entry. A completed, closed or cancelled work order refuses new or issued parts.
 - **Meter Readings:** Tracking of usage or environmental metrics (e.g., hours, temperature, pressure) against assets.
 - **IoT Readings:** Company-checked sensor readings are persisted with their event
   timestamp and update the sensor's latest state.
@@ -45,7 +45,8 @@ calibrated ML platform.
   calibration work order for the asset, when the asset belongs to the event's company.
 - **Fixed assets:** none. CMMS does not handle `fixed_assets.asset.disposed`; the
   outbox dispatcher acknowledges those events as unhandled.
-- **Inventory, procurement and accounting:** none. Spare-part usage posts no stock
+- **Inventory, procurement and accounting:** a spare part may link to an inventory
+  product and warehouse (catalogue links only). Spare-part usage posts no stock
   movement, purchase request or cost entry.
 
 ## Gaps

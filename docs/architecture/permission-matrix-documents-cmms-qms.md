@@ -69,8 +69,8 @@ The 20 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` 
 | `qms.specification.manage` | Create specifications, inspection plans and SPC control charts | `POST /qms/spc/charts` |
 | `qms.inspection.view` | View inspections and SPC, ATE and LIMS data | `GET /qms/inspections/*`, `/qms/spc/*` group |
 | `qms.inspection.execute` | Create inspections, record SPC samples, ATE results, lab samples and lab results | `POST /qms/inspections/`, `POST /qms/spc/data`, `POST /qms/ate/results`, `POST /qms/lims/samples`, `POST /qms/lims/results` |
-| `qms.hold.view` | View quality holds | module entry only (no hold route) |
-| `qms.hold.manage` | Raise and release quality holds | seeded, no route; holds are raised and released by the MRP outbox events (`internal/qms/outbox.go`) |
+| `qms.hold.view` | View quality holds | `GET /qms/holds/` (list, filters `module` and `reference_id`) |
+| `qms.hold.manage` | Release quality holds | `POST /qms/holds/{id}/release` (also needs `qms.hold.view`); holds are raised by failed inspection results and the MRP outbox events (`internal/qms/outbox.go`) |
 | `qms.ncr.view` | View NCRs | `GET /qms/ncrs/*` |
 | `qms.ncr.create` | Create NCRs | `POST /qms/ncrs/` |
 | `qms.ncr.manage` | Change NCR status and record the disposition | `POST /qms/ncrs/{id}/status`, `POST /qms/ncrs/{id}/disposition` |
@@ -101,10 +101,11 @@ See `docs/guides/qms.md` for the single-user impact of these rules.
 - QMS inspections/NCRs/CAPAs can require document attachments → `documents.upload`
 
 ### CMMS integrations (not implemented)
-CMMS does not call any other module yet, so no cross-module permission applies to it. The following integrations are planned: document attachments (Documents), linked fixed assets and capitalization (Fixed Assets), spare-part issue and reservation (Inventory; spare-part issue is covered by the quality-maintenance Batch C work), external service requests and vendors (Procurement), expense posting (Accounting) and downtime and work center references (MRP).
+CMMS does not call any other module yet, so no cross-module permission applies to it. The following integrations are planned: document attachments (Documents), linked fixed assets and capitalization (Fixed Assets), spare-part issue and reservation (Inventory; Batch C added only catalogue links from a spare part to a product and warehouse of the company, with no stock movement), external service requests and vendors (Procurement), expense posting (Accounting) and downtime and work center references (MRP).
 
 ### QMS ↔ MRP
-- MRP raises and releases quality holds through the outbox events `mrp.quality_hold.requested` and `mrp.quality_hold.release_requested`, consumed by `internal/qms/outbox.go`. The MRP routes that publish them (`POST /mrp/quality-holds`, `POST /mrp/quality-holds/{id}/release`) are gated by `mrp.manage`; no QMS permission is checked on that path, so `qms.hold.manage` has no enforcement point today.
+- MRP raises and releases quality holds through the outbox events `mrp.quality_hold.requested` and `mrp.quality_hold.release_requested`, consumed by `internal/qms/outbox.go`. The MRP routes that publish them (`POST /mrp/quality-holds`, `POST /mrp/quality-holds/{id}/release`) are gated by `mrp.manage`; no QMS permission is checked on that path. The QMS release route `POST /qms/holds/{id}/release` is gated by `qms.hold.manage`.
+- Under `RELEASE_PROFILE=full` an `ACTIVE` `WORK_ORDER` hold blocks MRP completion (`POST /mrp/work-orders/{id}/complete`) and operation reports (`POST /mrp/work-orders/{id}/operations/{operationID}/report`); no QMS permission is involved in the check.
 
 ### QMS → Procurement
 - No integration. Supplier quality records stay in QMS and do not publish a rating to Procurement.
