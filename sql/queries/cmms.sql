@@ -242,19 +242,22 @@ ORDER BY s.sequence;
 
 -- name: InsertSparePart :one
 INSERT INTO spare_parts (company_id, code, name, description, category, unit_of_measure,
-                         min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                         min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare,
+                         product_id, warehouse_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 RETURNING id;
 
 -- name: GetSparePart :one
 SELECT id, company_id, code, name, description, category, unit_of_measure,
-       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at
+       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at,
+       product_id, warehouse_id
 FROM spare_parts
 WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
 -- name: ListSpareParts :many
 SELECT id, company_id, code, name, description, category, unit_of_measure,
-       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at
+       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at,
+       product_id, warehouse_id
 FROM spare_parts
 WHERE company_id = $1
 ORDER BY code;

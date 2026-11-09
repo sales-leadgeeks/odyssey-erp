@@ -5596,6 +5596,8 @@ type SparePart struct {
 	CriticalSpare bool               `json:"critical_spare"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	ProductID     pgtype.Int8        `json:"product_id"`
+	WarehouseID   pgtype.Int8        `json:"warehouse_id"`
 }
 
 type StatementImportRun struct {

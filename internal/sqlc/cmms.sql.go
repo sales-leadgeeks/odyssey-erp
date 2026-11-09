@@ -363,7 +363,8 @@ func (q *Queries) GetPMSchedule(ctx context.Context, arg GetPMScheduleParams) (G
 
 const getSparePart = `-- name: GetSparePart :one
 SELECT id, company_id, code, name, description, category, unit_of_measure,
-       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at
+       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at,
+       product_id, warehouse_id
 FROM spare_parts
 WHERE id = $1 AND company_id = $2
 `
@@ -392,6 +393,8 @@ func (q *Queries) GetSparePart(ctx context.Context, arg GetSparePartParams) (Spa
 		&i.CriticalSpare,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProductID,
+		&i.WarehouseID,
 	)
 	return i, err
 }
@@ -780,8 +783,9 @@ func (q *Queries) InsertPMSchedule(ctx context.Context, arg InsertPMSchedulePara
 const insertSparePart = `-- name: InsertSparePart :one
 
 INSERT INTO spare_parts (company_id, code, name, description, category, unit_of_measure,
-                         min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                         min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare,
+                         product_id, warehouse_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 RETURNING id
 `
 
@@ -798,6 +802,8 @@ type InsertSparePartParams struct {
 	LeadTimeDays  int32       `json:"lead_time_days"`
 	UnitCost      float64     `json:"unit_cost"`
 	CriticalSpare bool        `json:"critical_spare"`
+	ProductID     pgtype.Int8 `json:"product_id"`
+	WarehouseID   pgtype.Int8 `json:"warehouse_id"`
 }
 
 // =============================================================================
@@ -817,6 +823,8 @@ func (q *Queries) InsertSparePart(ctx context.Context, arg InsertSparePartParams
 		arg.LeadTimeDays,
 		arg.UnitCost,
 		arg.CriticalSpare,
+		arg.ProductID,
+		arg.WarehouseID,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -1504,7 +1512,8 @@ func (q *Queries) ListPredictiveAnomalies(ctx context.Context, companyID int64) 
 
 const listSpareParts = `-- name: ListSpareParts :many
 SELECT id, company_id, code, name, description, category, unit_of_measure,
-       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at
+       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at,
+       product_id, warehouse_id
 FROM spare_parts
 WHERE company_id = $1
 ORDER BY code
@@ -1535,6 +1544,8 @@ func (q *Queries) ListSpareParts(ctx context.Context, companyID int64) ([]SpareP
 			&i.CriticalSpare,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ProductID,
+			&i.WarehouseID,
 		); err != nil {
 			return nil, err
 		}
