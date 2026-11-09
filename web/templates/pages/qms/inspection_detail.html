@@ -121,16 +121,16 @@
           <tbody>
             {{ range .Data.ResultRows }}
             <tr>
-              <td><input type="text" class="form-control form-control-sm" name="characteristic_name[]" maxlength="200" aria-label="Characteristic"></td>
-              <td><input type="text" class="form-control form-control-sm" name="expected_value[]" maxlength="200" aria-label="Expected value"></td>
-              <td><input type="text" class="form-control form-control-sm" name="actual_value[]" maxlength="200" aria-label="Actual value"></td>
+              <td><input type="text" class="form-input" name="characteristic_name[]" maxlength="200" aria-label="Characteristic"></td>
+              <td><input type="text" class="form-input" name="expected_value[]" maxlength="200" aria-label="Expected value"></td>
+              <td><input type="text" class="form-input" name="actual_value[]" maxlength="200" aria-label="Actual value"></td>
               <td>
                 <select class="form-select form-select-sm" name="is_conforming[]" aria-label="Conforming">
                   <option value="true">Yes</option>
                   <option value="false">No</option>
                 </select>
               </td>
-              <td><input type="text" class="form-control form-control-sm" name="notes[]" aria-label="Notes"></td>
+              <td><input type="text" class="form-input" name="notes[]" aria-label="Notes"></td>
             </tr>
             {{ end }}
           </tbody>
