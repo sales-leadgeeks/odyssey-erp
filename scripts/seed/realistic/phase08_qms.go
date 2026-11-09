@@ -104,22 +104,22 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 		// 1. Non-Conformance Reports (6 NCRs Across MINOR, MAJOR, CRITICAL Severities)
 		// -------------------------------------------------------------------------
 		type ncrDef struct {
-			number       string
-			title        string
-			description  string
-			sourceType   string
-			sourceRef    string
-			category     string
-			severity     string
-			status       string
-			detectedAt   string
-			location     string
-			targetClose  string
-			actualClose  *string
-			rootCause    string
-			containment  string
-			disposition  *string
-			dispDesc     *string
+			number      string
+			title       string
+			description string
+			sourceType  string
+			sourceRef   string
+			category    string
+			severity    string
+			status      string
+			detectedAt  string
+			location    string
+			targetClose string
+			actualClose *string
+			rootCause   string
+			containment string
+			disposition *string
+			dispDesc    *string
 		}
 
 		actClose1 := "2026-03-24"
@@ -303,21 +303,21 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 		// 2. Corrective & Preventive Actions (4 CAPAs Linked to NCRs)
 		// -------------------------------------------------------------------------
 		type capaDef struct {
-			number       string
-			title        string
-			description  string
-			ncrNumber    string
-			status       string
-			priority     string
-			method       string
-			rootCause    string
-			corrAction   string
-			prevAction   string
-			verifMethod  string
-			verifResult  string
-			targetDate   string
-			compDate     *string
-			effectDate   *string
+			number      string
+			title       string
+			description string
+			ncrNumber   string
+			status      string
+			priority    string
+			method      string
+			rootCause   string
+			corrAction  string
+			prevAction  string
+			verifMethod string
+			verifResult string
+			targetDate  string
+			compDate    *string
+			effectDate  *string
 		}
 
 		capaComp1 := "2026-04-12"
@@ -415,17 +415,20 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 					company_id, number, title, description, source_type, source_id, source_reference,
 					status, priority, owner_id, team_members, root_cause, root_cause_method,
 					corrective_action, preventive_action, verification_method, verification_result,
-					target_date, completion_date, effectiveness_date, created_by, created_at, updated_at
+					target_date, completion_date, effectiveness_date, created_by, created_at, updated_at,
+					ncr_id
 				) VALUES (
 					$1, $2, $3, $4, 'NCR', $5, $6,
 					$7, $8, $9, $10, $11, $12,
 					$13, $14, $15, $16,
-					$17, $18, $19, $9, NOW(), NOW()
+					$17, $18, $19, $9, NOW(), NOW(),
+					$5
 				)
 				ON CONFLICT (company_id, number) DO UPDATE SET
 					title = EXCLUDED.title,
 					description = EXCLUDED.description,
 					source_id = EXCLUDED.source_id,
+					ncr_id = EXCLUDED.ncr_id,
 					source_reference = EXCLUDED.source_reference,
 					status = EXCLUDED.status,
 					priority = EXCLUDED.priority,

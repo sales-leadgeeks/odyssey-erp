@@ -309,7 +309,8 @@ func TestQMAQMSValidation(t *testing.T) {
 
 // TestQMAQMSSchemaChecks pins migration 000143: a status outside the NCR
 // vocabulary is refused by a CHECK (23514) and a supplier_quality row for a
-// supplier that does not exist is refused by the foreign key (23503).
+// supplier that does not exist is refused by the foreign key (23503). It also
+// pins the 000144 qms_holds checks and the 000145 capas.ncr_id company FK.
 func TestQMAQMSSchemaChecks(t *testing.T) {
 	p, f := newRC11Fixture(t)
 	h := newQMAQMSHarness(t, p, f)
@@ -352,4 +353,22 @@ func TestQMAQMSSchemaChecks(t *testing.T) {
 	require.Equal(t, "23514", pgErr.Code, pgErr.Message)
 	require.Equal(t, "chk_qms_holds_product_has_product_id", pgErr.ConstraintName)
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM qms_holds WHERE company_id = $1 AND reference_module = 'PRODUCT'`, f.CompanyID))
+
+	// 000145: capas.ncr_id is pinned to the CAPA's company by the composite
+	// FK fk_capas_company_ncr; another company's NCR is refused (23503) and
+	// the company's own NCR is accepted.
+	foreignNCR := h.foreignNCR()
+	foreignNumber := "QMA-NCRLINK-F-" + f.Suffix
+	_, err = p.Exec(ctx, `INSERT INTO capas (company_id, number, title, source_type, source_id, ncr_id, owner_id, created_by)
+		VALUES ($1, $2, 'QMA foreign NCR link', 'NCR', $3, $3, $4, $4)`, f.CompanyID, foreignNumber, foreignNCR, f.AdminID)
+	pgErr = nil
+	require.ErrorAs(t, err, &pgErr, "a CAPA linked to another company's NCR was accepted")
+	require.Equal(t, "23503", pgErr.Code, pgErr.Message)
+	require.Equal(t, "fk_capas_company_ncr", pgErr.ConstraintName)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM capas WHERE company_id = $1 AND number = $2`, f.CompanyID, foreignNumber))
+
+	ownNumber := "QMA-NCRLINK-O-" + f.Suffix
+	capaID := h.id(`INSERT INTO capas (company_id, number, title, source_type, source_id, ncr_id, owner_id, created_by)
+		VALUES ($1, $2, 'QMA own NCR link', 'NCR', $3, $3, $4, $4) RETURNING id`, f.CompanyID, ownNumber, ncr, f.AdminID)
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM capas WHERE id = $1 AND ncr_id = $2`, capaID, ncr))
 }

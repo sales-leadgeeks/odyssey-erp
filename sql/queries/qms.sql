@@ -99,7 +99,7 @@ SELECT id, company_id, number, title, description, source_type, source_id, sourc
        status, priority, owner_id, team_members, root_cause, root_cause_method,
        corrective_action, preventive_action, verification_method, verification_result,
        effectiveness_check, target_date, completion_date, effectiveness_date,
-       created_by, created_at, updated_at
+       created_by, created_at, updated_at, ncr_id
 FROM capas
 WHERE id = $1 AND company_id = $2;
 
@@ -108,7 +108,7 @@ SELECT id, company_id, number, title, description, source_type, source_id, sourc
        status, priority, owner_id, team_members, root_cause, root_cause_method,
        corrective_action, preventive_action, verification_method, verification_result,
        effectiveness_check, target_date, completion_date, effectiveness_date,
-       created_by, created_at, updated_at
+       created_by, created_at, updated_at, ncr_id
 FROM capas
 WHERE company_id = $1
   AND ($2::text IS NULL OR source_type = $2)

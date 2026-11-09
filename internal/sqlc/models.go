@@ -1571,6 +1571,7 @@ type Capa struct {
 	CreatedBy          int64              `json:"created_by"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	NcrID              pgtype.Int8        `json:"ncr_id"`
 }
 
 type Carrier struct {

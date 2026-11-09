@@ -464,3 +464,27 @@ SELECT reference_module, status, COUNT(*) FROM qms_holds
 WHERE reference_module NOT IN ('WORK_ORDER', 'GRN', 'PRODUCT', 'INSPECTION')
 GROUP BY reference_module, status;
 ```
+
+## CAPAs whose NCR source does not resolve (000145)
+
+Migration 000145 adds `capas.ncr_id` with the composite foreign key
+`fk_capas_company_ncr` (`(company_id, ncr_id)` references
+`ncrs (company_id, id)`, backed by the new `uq_ncrs_company_id`). It
+backfills `ncr_id = source_id` for CAPAs with `source_type = 'NCR'` when that
+NCR belongs to the CAPA's company, and logs the count with a `RAISE NOTICE`.
+It never fails on the rows it cannot link: a CAPA whose `source_id` points at
+another company's NCR, or at no NCR at all, keeps `ncr_id` NULL. Run this
+after migrating (before migrating it lists the same rows) to find them, then
+point `source_id` at the right NCR of the same company and set `ncr_id`, or
+change `source_type`:
+
+```sql
+SELECT c.id, c.company_id, c.number, c.source_id, c.status,
+       n.company_id AS ncr_company,
+       CASE WHEN n.id IS NULL THEN 'missing NCR' ELSE 'other company NCR' END AS problem
+FROM capas c
+LEFT JOIN ncrs n ON n.id = c.source_id
+WHERE c.source_type = 'NCR'
+  AND (c.source_id IS NULL OR n.id IS NULL OR n.company_id <> c.company_id)
+ORDER BY c.company_id, c.id;
+```
