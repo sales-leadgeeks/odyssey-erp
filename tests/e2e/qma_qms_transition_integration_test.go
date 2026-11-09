@@ -4,8 +4,10 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"testing"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -210,4 +213,156 @@ func TestQMAQMSCAPATransitions(t *testing.T) {
 	require.Equal(t, 1, ok)
 	require.Equal(t, 1, changed)
 	require.Equal(t, "IN_PROGRESS", h.str(`SELECT status FROM capas WHERE id=$1`, raced))
+}
+
+// TestQMAQMSCAPAAutoLink checks the CAPA-to-NCR link rule (S27, M3): a CAPA
+// sourced from an own NCR links to it; an explicit NCRID of another company
+// is ErrNCRNotFound and writes nothing; a link derived from SourceType NCR +
+// SourceID that does not resolve creates the CAPA with ncr_id NULL (like
+// the 000145 backfill); and the mrp.capa.requested payload MRP builds links
+// through the registered outbox handler.
+func TestQMAQMSCAPAAutoLink(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newQMAQMSHarness(t, p, f)
+	ctx := context.Background()
+
+	ownNCR := h.createNCR("QMA autolink NCR " + f.Suffix)
+	foreignNCR := h.foreignNCR()
+	base := func(title string) qms.CreateCAPARequest {
+		return qms.CreateCAPARequest{CompanyID: f.CompanyID, Title: title, Priority: "MEDIUM", OwnerID: f.AdminID, ActorID: f.AdminID}
+	}
+
+	// Derived from SourceType NCR + SourceID of an own NCR.
+	req := base(h.uniq("QMA autolink derived"))
+	req.SourceType = "NCR"
+	req.SourceID = &ownNCR
+	capa, err := h.svc.CreateCAPA(ctx, req)
+	require.NoError(t, err)
+	require.NotNil(t, capa.NCRID)
+	require.Equal(t, ownNCR, *capa.NCRID)
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM capas WHERE id=$1 AND ncr_id=$2 AND source_type='NCR' AND source_id=$2`, capa.ID, ownNCR))
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM audit_logs WHERE entity='qms_capa' AND action='create'
+		AND entity_id=$1 AND (meta->>'ncr_id')::bigint=$2`, fmt.Sprint(capa.ID), ownNCR))
+
+	// Explicit NCRID with no source type: linked, source filled as NCR.
+	req = base(h.uniq("QMA autolink explicit"))
+	req.NCRID = &ownNCR
+	capa, err = h.svc.CreateCAPA(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM capas WHERE id=$1 AND ncr_id=$2 AND source_type='NCR' AND source_id=$2`, capa.ID, ownNCR))
+
+	// Explicit NCRID of another company: ErrNCRNotFound, no row.
+	title := h.uniq("QMA autolink explicit foreign")
+	req = base(title)
+	req.SourceType = "NCR"
+	req.NCRID = &foreignNCR
+	_, err = h.svc.CreateCAPA(ctx, req)
+	require.ErrorIs(t, err, qms.ErrNCRNotFound)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM capas WHERE title=$1`, title))
+
+	// Derived link to another company's NCR: created, ncr_id NULL.
+	title = h.uniq("QMA autolink derived foreign")
+	req = base(title)
+	req.SourceType = "NCR"
+	req.SourceID = &foreignNCR
+	capa, err = h.svc.CreateCAPA(ctx, req)
+	require.NoError(t, err)
+	require.Nil(t, capa.NCRID)
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM capas WHERE id=$1 AND ncr_id IS NULL AND source_type='NCR' AND source_id=$2`, capa.ID, foreignNCR))
+
+	// mrp.capa.requested with the payload internal/mrp/handler.go builds.
+	reg := qmaOutboxRegistrar{}
+	qms.RegisterOutboxHandlers(reg, h.svc, f.AdminID, slog.New(slog.NewTextHandler(rc11LogWriter{t}, nil)))
+	require.Len(t, reg["mrp.capa.requested"], 1)
+	title = h.uniq("QMA autolink MRP")
+	mrpNCR := ownNCR
+	payload, err := json.Marshal(qms.CreateCAPARequest{
+		CompanyID: f.CompanyID, Title: title, Description: "mrp action",
+		SourceType: "NCR", SourceID: &mrpNCR, ActorID: f.AdminID, OwnerID: f.AdminID,
+	})
+	require.NoError(t, err)
+	require.NoError(t, reg["mrp.capa.requested"][0](ctx, outbox.Event{
+		CompanyID: f.CompanyID, EventType: "mrp.capa.requested", AggregateType: "WorkOrder", AggregateID: ownNCR, Payload: payload,
+	}))
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM capas WHERE company_id=$1 AND title=$2 AND ncr_id=$3`, f.CompanyID, title, ownNCR))
+}
+
+// TestQMAQMSNCRCloseGuard: an NCR with a linked CAPA that is not yet
+// EFFECTIVE or CLOSED cannot be closed (S27); once the CAPA is verified
+// effective the close succeeds. CANCELLED is not guarded, and the CAPA form
+// refuses an NCR of another company.
+func TestQMAQMSNCRCloseGuard(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newQMAQMSHarness(t, p, f)
+	ctx := context.Background()
+
+	ncr := h.createNCR("QMA close guard NCR " + f.Suffix)
+	path := fmt.Sprintf("/qms/ncrs/%d", ncr)
+	// S13 SoD: the second user approves the admin's NCR disposition.
+	h.requireFlash(h.as(h.secondUser()).postForm(path+"/disposition", url.Values{"disposition_type": {"REWORK"}, "description": {"rework"}}), "success")
+	require.Equal(t, "DISPOSITIONED", h.str(`SELECT status FROM ncrs WHERE id=$1`, ncr))
+
+	// The form opened from the NCR prefills the link.
+	form := h.get(fmt.Sprintf("/qms/capas/new?ncr_id=%d", ncr))
+	require.Equal(t, http.StatusOK, form.status)
+	require.Contains(t, string(form.body), fmt.Sprintf(`value="%d"`, ncr))
+
+	capaTitle := h.uniq("QMA close guard CAPA")
+	capa := h.redirectID(h.postForm("/qms/capas", url.Values{
+		"title": {capaTitle}, "description": {"fix"}, "source_type": {"NCR"}, "priority": {"HIGH"},
+		"ncr_id": {fmt.Sprint(ncr)},
+	}), "/qms/capas/")
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM capas WHERE id=$1 AND ncr_id=$2 AND status='OPEN'`, capa, ncr))
+
+	// The NCR detail lists the linked CAPA.
+	page := h.get(path)
+	require.Equal(t, http.StatusOK, page.status)
+	require.Contains(t, string(page.body), fmt.Sprintf("/qms/capas/%d", capa))
+
+	// OPEN CAPA: close refused with the user-safe flash.
+	res := h.postForm(path+"/status", url.Values{"status": {"CLOSED"}})
+	h.requireFlash(res, "danger")
+	require.Equal(t, shared.UserSafeMessage(qms.ErrNCROpenCAPAs), res.flash.Message)
+	require.Equal(t, "DISPOSITIONED", h.str(`SELECT status FROM ncrs WHERE id=$1`, ncr))
+	_, err := h.svc.UpdateNCRStatus(ctx, ncr, f.CompanyID, qms.NCRStatusClosed, f.AdminID)
+	require.ErrorIs(t, err, qms.ErrNCROpenCAPAs)
+
+	// CAPA -> IN_PROGRESS -> VERIFYING (still open: refused), verified by
+	// the second user -> EFFECTIVE.
+	capaPath := fmt.Sprintf("/qms/capas/%d", capa)
+	h.requireFlash(h.postForm(capaPath+"/status", url.Values{"status": {"IN_PROGRESS"}}), "success")
+	h.requireFlash(h.postForm(capaPath+"/status", url.Values{"status": {"VERIFYING"}}), "success")
+	h.requireFlash(h.postForm(path+"/status", url.Values{"status": {"CLOSED"}}), "danger")
+	h.requireFlash(h.as(h.secondUser()).postForm(capaPath+"/verify", url.Values{"verification_result": {"effective"}}), "success")
+	require.Equal(t, "EFFECTIVE", h.str(`SELECT status FROM capas WHERE id=$1`, capa))
+
+	// Now the close succeeds and stamps today's closure date.
+	h.requireFlash(h.postForm(path+"/status", url.Values{"status": {"CLOSED"}}), "success")
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM ncrs WHERE id=$1 AND status='CLOSED' AND actual_closure_date = CURRENT_DATE`, ncr))
+
+	// CANCELLED is not guarded by open CAPAs.
+	cancelled := h.createNCR("QMA close guard NCR cancelled " + f.Suffix)
+	h.redirectID(h.postForm("/qms/capas", url.Values{
+		"title": {h.uniq("QMA close guard CAPA cancelled")}, "source_type": {"NCR"}, "priority": {"LOW"},
+		"ncr_id": {fmt.Sprint(cancelled)},
+	}), "/qms/capas/")
+	h.requireFlash(h.postForm(fmt.Sprintf("/qms/ncrs/%d/status", cancelled), url.Values{"status": {"CANCELLED"}}), "success")
+	require.Equal(t, "CANCELLED", h.str(`SELECT status FROM ncrs WHERE id=$1`, cancelled))
+
+	// The CAPA form with another company's NCR id: flash, no CAPA row.
+	foreignTitle := h.uniq("QMA close guard CAPA foreign")
+	res = h.postForm("/qms/capas", url.Values{
+		"title": {foreignTitle}, "source_type": {"NCR"}, "priority": {"LOW"}, "ncr_id": {fmt.Sprint(h.foreignNCR())},
+	})
+	h.requireFlash(res, "danger")
+	require.Equal(t, "/qms/capas/new", res.location)
+	require.Equal(t, shared.UserSafeMessage(qms.ErrNCRNotFound), res.flash.Message)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM capas WHERE title=$1`, foreignTitle))
+
+	// A non-positive NCR id is a validation error.
+	res = h.postForm("/qms/capas", url.Values{
+		"title": {foreignTitle}, "source_type": {"NCR"}, "priority": {"LOW"}, "ncr_id": {"0"},
+	})
+	h.requireFlash(res, "danger")
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM capas WHERE title=$1`, foreignTitle))
 }

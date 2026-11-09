@@ -115,7 +115,7 @@ func (r *Repository) insertNCRWithRetry(ctx context.Context, req CreateNCRReques
 				Title:              req.Title,
 				Description:        pgtype.Text{String: req.Description, Valid: req.Description != ""},
 				SourceType:         req.SourceType,
-				SourceID:           pgtype.Int8{Int64: 0, Valid: false},
+				SourceID:           int8Ptr(req.SourceID),
 				SourceReference:    pgtype.Text{String: req.SourceReference, Valid: req.SourceReference != ""},
 				Category:           req.Category,
 				Severity:           req.Severity,
@@ -285,7 +285,7 @@ func (r *Repository) InsertCAPA(ctx context.Context, req CreateCAPARequest, year
 				Title:           req.Title,
 				Description:     pgtype.Text{String: req.Description, Valid: req.Description != ""},
 				SourceType:      req.SourceType,
-				SourceID:        pgtype.Int8{Valid: false},
+				SourceID:        int8Ptr(req.SourceID),
 				SourceReference: pgtype.Text{String: req.SourceReference, Valid: req.SourceReference != ""},
 				Status:          string(CAPAStatusOpen),
 				Priority:        req.Priority,
@@ -294,12 +294,32 @@ func (r *Repository) InsertCAPA(ctx context.Context, req CreateCAPARequest, year
 				RootCauseMethod: pgtype.Text{String: req.RootCauseMethod, Valid: req.RootCauseMethod != ""},
 				TargetDate:      pgtype.Date{Valid: false},
 				CreatedBy:       req.ActorID,
+				NcrID:           int8Ptr(req.NCRID),
 			})
 		})
 	if err != nil {
 		return CorrectiveAction{}, err
 	}
 	return r.GetCAPA(ctx, id, req.CompanyID)
+}
+
+// CountOpenCAPAsForNCR counts the CAPAs of companyID linked to ncrID that
+// are not yet EFFECTIVE or CLOSED.
+func (r *Repository) CountOpenCAPAsForNCR(ctx context.Context, companyID, ncrID int64) (int64, error) {
+	return r.queries.CountOpenCAPAsForNCR(ctx, sqlc.CountOpenCAPAsForNCRParams{CompanyID: companyID, NcrID: ncrID})
+}
+
+// ListCAPAsForNCR lists the CAPAs of companyID linked to ncrID, newest first.
+func (r *Repository) ListCAPAsForNCR(ctx context.Context, companyID, ncrID int64) ([]CorrectiveAction, error) {
+	rows, err := r.queries.ListCAPAsForNCR(ctx, sqlc.ListCAPAsForNCRParams{CompanyID: companyID, NcrID: ncrID})
+	if err != nil {
+		return nil, err
+	}
+	items := make([]CorrectiveAction, len(rows))
+	for i, row := range rows {
+		items[i] = toCAPA(row)
+	}
+	return items, nil
 }
 
 // GetCAPA loads a CAPA of companyID; ErrCAPANotFound otherwise.
@@ -742,6 +762,7 @@ func toNCR(row sqlc.Ncr) NonConformanceReport {
 		Title:             row.Title,
 		Description:       row.Description.String,
 		SourceType:        row.SourceType,
+		SourceID:          int64Ptr(row.SourceID),
 		SourceReference:   row.SourceReference.String,
 		Category:          row.Category,
 		Severity:          row.Severity,
@@ -765,7 +786,9 @@ func toCAPA(row sqlc.Capa) CorrectiveAction {
 		Title:              row.Title,
 		Description:        row.Description.String,
 		SourceType:         row.SourceType,
+		SourceID:           int64Ptr(row.SourceID),
 		SourceReference:    row.SourceReference.String,
+		NCRID:              int64Ptr(row.NcrID),
 		Status:             Status(row.Status),
 		Priority:           row.Priority,
 		OwnerID:            row.OwnerID,
@@ -859,6 +882,23 @@ func valueOrZero(v *int64) int64 {
 		return 0
 	}
 	return *v
+}
+
+// int8Ptr maps an optional id onto a nullable column value.
+func int8Ptr(v *int64) pgtype.Int8 {
+	if v == nil {
+		return pgtype.Int8{}
+	}
+	return pgtype.Int8{Int64: *v, Valid: true}
+}
+
+// int64Ptr maps a nullable column value onto an optional id.
+func int64Ptr(v pgtype.Int8) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	id := v.Int64
+	return &id
 }
 
 func valueOrZeroTime(v *time.Time) time.Time {

@@ -63,6 +63,9 @@ type Querier interface {
 	ConsumeDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (ConsumeDocumentSignatureChallengeRow, error)
 	ContributionByBranch(ctx context.Context, arg ContributionByBranchParams) ([]ContributionByBranchRow, error)
 	CountARInvoicesByDelivery(ctx context.Context, deliveryOrderID pgtype.Int8) (int64, error)
+	// CountOpenCAPAsForNCR counts the company's CAPAs linked to an NCR that are
+	// not yet EFFECTIVE or CLOSED (the NCR close guard).
+	CountOpenCAPAsForNCR(ctx context.Context, arg CountOpenCAPAsForNCRParams) (int64, error)
 	CountOpenDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error)
 	CountPendingChecklistItems(ctx context.Context, periodCloseRunID int64) (int64, error)
 	CountRuns(ctx context.Context) (int64, error)
@@ -738,6 +741,7 @@ type Querier interface {
 	ListBudgetsByYear(ctx context.Context, periodYear int32) ([]AccountingBudget, error)
 	ListCAPAs(ctx context.Context, arg ListCAPAsParams) ([]Capa, error)
 	ListCAPAsByCompany(ctx context.Context, companyID int64) ([]QualityCapa, error)
+	ListCAPAsForNCR(ctx context.Context, arg ListCAPAsForNCRParams) ([]Capa, error)
 	ListCarrierRateCards(ctx context.Context, carrierID int64) ([]CarrierRateCard, error)
 	ListCarriers(ctx context.Context, arg ListCarriersParams) ([]Carrier, error)
 	ListChecklistItems(ctx context.Context, periodCloseRunID int64) ([]PeriodCloseChecklistItem, error)

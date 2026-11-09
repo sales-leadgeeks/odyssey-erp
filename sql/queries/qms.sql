@@ -90,8 +90,8 @@ LIMIT 1;
 
 -- name: InsertCAPA :one
 INSERT INTO capas (company_id, number, title, description, source_type, source_id, source_reference,
-                   status, priority, owner_id, team_members, root_cause_method, target_date, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                   status, priority, owner_id, team_members, root_cause_method, target_date, created_by, ncr_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 RETURNING id;
 
 -- name: GetCAPA :one
@@ -119,6 +119,24 @@ WHERE company_id = $1
   AND ($7::timestamptz IS NULL OR created_at <= $7)
 ORDER BY created_at DESC
 LIMIT $8 OFFSET $9;
+
+-- CountOpenCAPAsForNCR counts the company's CAPAs linked to an NCR that are
+-- not yet EFFECTIVE or CLOSED (the NCR close guard).
+-- name: CountOpenCAPAsForNCR :one
+SELECT COUNT(*)::bigint
+FROM capas
+WHERE company_id = sqlc.arg(company_id) AND ncr_id = sqlc.arg(ncr_id)::bigint
+  AND status NOT IN ('EFFECTIVE', 'CLOSED');
+
+-- name: ListCAPAsForNCR :many
+SELECT id, company_id, number, title, description, source_type, source_id, source_reference,
+       status, priority, owner_id, team_members, root_cause, root_cause_method,
+       corrective_action, preventive_action, verification_method, verification_result,
+       effectiveness_check, target_date, completion_date, effectiveness_date,
+       created_by, created_at, updated_at, ncr_id
+FROM capas
+WHERE company_id = sqlc.arg(company_id) AND ncr_id = sqlc.arg(ncr_id)::bigint
+ORDER BY created_at DESC, id DESC;
 
 -- QMSUpdateCAPAStatus is a compare-and-set on the status the caller read:
 -- 0 rows means the CAPA changed concurrently (or is not the company's).

@@ -47,8 +47,8 @@ func TestQMAQMSMRPNCRRequestedDefaultsSeverity(t *testing.T) {
 	})))
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM ncrs
 		WHERE company_id=$1 AND title=$2 AND status='OPEN' AND severity='MAJOR'
-		AND category='MATERIAL' AND source_type='INSPECTION'`,
-		f.CompanyID, title))
+		AND category='MATERIAL' AND source_type='INSPECTION' AND source_id=$3`,
+		f.CompanyID, title, inspectionID))
 
 	bogus := h.uniq("QMA-MRP-NCR-BOGUS")
 	err := handle(ctx, event(qms.CreateNCRRequest{

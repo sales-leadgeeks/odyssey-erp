@@ -223,8 +223,15 @@ func (h *Handler) getNCR(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
+	capas, err := h.service.ListCAPAsForNCR(r.Context(), ncr.ID, currentCompany(r))
+	if err != nil {
+		h.logger.Error("list ncr capas", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 	h.render(w, r, "pages/qms/ncr_detail.html", "NCR "+ncr.Number, map[string]any{
 		"NCR":              ncr,
+		"CAPAs":            capas,
 		"DispositionTypes": qms.DispositionTypes,
 		// DISPOSITIONED is set by the disposition form, not the status form.
 		"Statuses": []qms.Status{
@@ -320,6 +327,8 @@ func (h *Handler) listCAPAs(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) newCAPAForm(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/qms/capa_new.html", "New CAPA", map[string]any{
+		// Prefills the NCR link when the form is opened from an NCR.
+		"NCRID":            strings.TrimSpace(r.URL.Query().Get("ncr_id")),
 		"Priorities":       []string{"LOW", "MEDIUM", "HIGH", "CRITICAL"},
 		"SourceTypes":      qms.CAPASourceTypes,
 		"RootCauseMethods": []string{"FIVE_WHYS", "FISHBONE", "FAULT_TREE", "PARETO"},
@@ -349,6 +358,11 @@ func (h *Handler) createCAPA(w http.ResponseWriter, r *http.Request) {
 		if t, err := time.Parse("2006-01-02", td); err == nil {
 			req.TargetDate = &t
 		}
+	}
+	// A non-numeric ncr_id parses to 0, which Validate refuses.
+	if raw := strings.TrimSpace(r.PostFormValue("ncr_id")); raw != "" {
+		ncrID := parseInt64(raw)
+		req.NCRID = &ncrID
 	}
 
 	capa, err := h.service.CreateCAPA(r.Context(), req)

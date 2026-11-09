@@ -429,3 +429,65 @@ func TestNormaliseHoldModule(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateCAPARequestRejectsNonPositiveNCRID(t *testing.T) {
+	base := CreateCAPARequest{CompanyID: 1, Title: "t", OwnerID: 2, ActorID: 2, SourceType: "NCR"}
+	for _, id := range []int64{0, -3} {
+		req := base
+		req.NCRID = &id
+		err := req.Validate()
+		if !errors.Is(err, shared.ErrValidation) {
+			t.Fatalf("NCRID %d: want validation error, got %v", id, err)
+		}
+	}
+	ok := int64(5)
+	req := base
+	req.NCRID = &ok
+	if err := req.Validate(); err != nil {
+		t.Fatalf("NCRID 5: unexpected error %v", err)
+	}
+	// The service refuses it before touching the repository.
+	zero := int64(0)
+	req.NCRID = &zero
+	if _, err := NewService(nil).CreateCAPA(context.Background(), req); !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("CreateCAPA with NCRID 0: want validation error, got %v", err)
+	}
+}
+
+func TestResolveCAPANCRLink(t *testing.T) {
+	i64 := func(v int64) *int64 { return &v }
+	tests := []struct {
+		name         string
+		req          CreateCAPARequest
+		want         *int64
+		wantExplicit bool
+	}{
+		{"derived from NCR source", CreateCAPARequest{SourceType: "NCR", SourceID: i64(7)}, i64(7), false},
+		{"derived, lower-case source type", CreateCAPARequest{SourceType: " ncr ", SourceID: i64(7)}, i64(7), false},
+		{"explicit wins over source", CreateCAPARequest{SourceType: "NCR", SourceID: i64(7), NCRID: i64(9)}, i64(9), true},
+		{"explicit with another source type", CreateCAPARequest{SourceType: "AUDIT", NCRID: i64(9)}, i64(9), true},
+		{"audit source is not a link", CreateCAPARequest{SourceType: "AUDIT", SourceID: i64(7)}, nil, false},
+		{"NCR source without id", CreateCAPARequest{SourceType: "NCR"}, nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, explicit := ResolveCAPANCRLink(tt.req)
+			if explicit != tt.wantExplicit {
+				t.Fatalf("explicit = %v, want %v", explicit, tt.wantExplicit)
+			}
+			switch {
+			case tt.want == nil && got != nil:
+				t.Fatalf("got %d, want nil", *got)
+			case tt.want != nil && (got == nil || *got != *tt.want):
+				t.Fatalf("got %v, want %d", got, *tt.want)
+			}
+		})
+	}
+}
+
+func TestNCROpenCAPAsUserMessage(t *testing.T) {
+	err := fmt.Errorf("%w: NCR 4 has 2 open CAPA(s)", ErrNCROpenCAPAs)
+	if got := UserMessage(err); !strings.Contains(got, "open CAPAs") {
+		t.Fatalf("UserMessage = %q", got)
+	}
+}

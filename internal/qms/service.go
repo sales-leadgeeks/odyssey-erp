@@ -28,6 +28,8 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrInvalidDispositionType, "Choose a valid disposition type.")
 	shared.RegisterUserSafeMessage(ErrVerificationResultRequired, "Enter the verification result.")
 	shared.RegisterUserSafeMessage(ErrNumberCollision, "The next document number is already in use. Try again.")
+	shared.RegisterUserSafeMessage(ErrNCRNotFound, "NCR not found.")
+	shared.RegisterUserSafeMessage(ErrNCROpenCAPAs, "This NCR still has open CAPAs. Make them effective or close them before closing the NCR.")
 }
 
 // AuditPort records audit events for QMS writes.
@@ -97,7 +99,22 @@ func (s *Service) record(ctx context.Context, actorID int64, entity, action stri
 
 // NewService constructs a Service instance.
 func NewService(repo *Repository) *Service {
-	return &Service{repo: repo, now: time.Now}
+	s := &Service{repo: repo, now: time.Now}
+	s.closeGuards = append(s.closeGuards, s.guardNoOpenCAPAs)
+	return s
+}
+
+// guardNoOpenCAPAs refuses closing an NCR while CAPAs linked to it are not
+// yet EFFECTIVE or CLOSED (ErrNCROpenCAPAs wrapping the count).
+func (s *Service) guardNoOpenCAPAs(ctx context.Context, ncr NonConformanceReport) error {
+	n, err := s.repo.CountOpenCAPAsForNCR(ctx, ncr.CompanyID, ncr.ID)
+	if err != nil {
+		return fmt.Errorf("qms: count open CAPAs of NCR %d: %w", ncr.ID, err)
+	}
+	if n > 0 {
+		return fmt.Errorf("%w: NCR %d has %d open CAPA(s)", ErrNCROpenCAPAs, ncr.ID, n)
+	}
+	return nil
 }
 
 // WithNow overrides the clock for deterministic tests.
@@ -246,19 +263,57 @@ func (s *Service) RecordDisposition(ctx context.Context, req RecordDispositionRe
 	return out, nil
 }
 
-// CreateCAPA creates a new corrective/preventive action.
+// CreateCAPA creates a new corrective/preventive action. Its NCR link
+// follows ResolveCAPANCRLink: the linked NCR is loaded in req.CompanyID
+// before the insert; an explicit NCRID that does not resolve is
+// ErrNCRNotFound, a link derived from SourceType NCR + SourceID that does
+// not resolve leaves ncr_id NULL (logged), like the 000145 backfill. A
+// linked CAPA with an empty source type gets NCR, and an NCR-sourced one
+// without a source id gets the NCR id.
 func (s *Service) CreateCAPA(ctx context.Context, req CreateCAPARequest) (CorrectiveAction, error) {
 	req.SourceType = NormaliseSourceType(req.SourceType)
+	ncrID, explicit := ResolveCAPANCRLink(req)
+	if explicit && req.SourceType == "" {
+		req.SourceType = "NCR"
+	}
 	if err := req.Validate(); err != nil {
 		return CorrectiveAction{}, err
+	}
+	if ncrID != nil {
+		if _, err := s.repo.GetNCR(ctx, *ncrID, req.CompanyID); err != nil {
+			if !errors.Is(err, ErrNCRNotFound) || explicit {
+				return CorrectiveAction{}, err
+			}
+			slog.Default().Warn("qms: CAPA source NCR not found in company; creating CAPA without NCR link",
+				slog.Int64("company_id", req.CompanyID), slog.Int64("source_id", *ncrID))
+			ncrID = nil
+		}
+	}
+	req.NCRID = ncrID
+	if ncrID != nil && req.SourceType == "NCR" && req.SourceID == nil {
+		id := *ncrID
+		req.SourceID = &id
 	}
 
 	capa, err := s.repo.InsertCAPA(ctx, req, s.now().Year())
 	if err != nil {
 		return CorrectiveAction{}, err
 	}
-	s.record(ctx, req.ActorID, AuditEntityCAPA, "create", capa.ID, map[string]any{"number": capa.Number, "company_id": req.CompanyID})
+	var linked any
+	if capa.NCRID != nil {
+		linked = *capa.NCRID
+	}
+	s.record(ctx, req.ActorID, AuditEntityCAPA, "create", capa.ID, map[string]any{"number": capa.Number, "company_id": req.CompanyID, "ncr_id": linked})
 	return capa, nil
+}
+
+// ListCAPAsForNCR lists the CAPAs linked to an NCR of companyID; the NCR
+// must belong to the company (ErrNCRNotFound otherwise).
+func (s *Service) ListCAPAsForNCR(ctx context.Context, ncrID, companyID int64) ([]CorrectiveAction, error) {
+	if _, err := s.repo.GetNCR(ctx, ncrID, companyID); err != nil {
+		return nil, err
+	}
+	return s.repo.ListCAPAsForNCR(ctx, companyID, ncrID)
 }
 
 // GetCAPA loads a CAPA of companyID; ErrCAPANotFound otherwise.

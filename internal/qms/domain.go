@@ -91,6 +91,7 @@ type CorrectiveAction struct {
 	SourceType         string // NCR, AUDIT, CUSTOMER_COMPLAINT, REGULATORY, INTERNAL
 	SourceID           *int64
 	SourceReference    string
+	NCRID              *int64 // capas.ncr_id: linked NCR of the same company, nil when none
 	Status             Status
 	Priority           string // LOW, MEDIUM, HIGH, CRITICAL
 	OwnerID            int64
@@ -274,6 +275,7 @@ type CreateCAPARequest struct {
 	SourceType      string
 	SourceID        *int64
 	SourceReference string
+	NCRID           *int64 // explicit NCR link; see ResolveCAPANCRLink
 	Priority        string
 	OwnerID         int64
 	TeamMembers     []int64
@@ -299,7 +301,27 @@ func (r CreateCAPARequest) Validate() error {
 	if !slices.Contains(CAPASourceTypes, NormaliseSourceType(r.SourceType)) {
 		return invalidf("unknown CAPA source type %q", r.SourceType)
 	}
+	if r.NCRID != nil && *r.NCRID <= 0 {
+		return invalidf("NCR id must be a positive number")
+	}
 	return nil
+}
+
+// ResolveCAPANCRLink applies the CAPA-to-NCR link rule (the same as the
+// 000145 backfill): an explicit NCRID wins; otherwise a CAPA whose source
+// type is NCR links to its SourceID. explicit reports whether the id came
+// from NCRID: only an explicit link that does not resolve is an error, a
+// derived one is dropped (mrp.capa.requested carries an unvalidated id).
+func ResolveCAPANCRLink(r CreateCAPARequest) (ncrID *int64, explicit bool) {
+	if r.NCRID != nil {
+		id := *r.NCRID
+		return &id, true
+	}
+	if NormaliseSourceType(r.SourceType) == "NCR" && r.SourceID != nil && *r.SourceID > 0 {
+		id := *r.SourceID
+		return &id, false
+	}
+	return nil, false
 }
 
 // CreateAuditRequest defines the payload for creating an audit.
@@ -412,6 +434,9 @@ var (
 	// ErrNumberCollision reports that the next document number was taken
 	// twice in a row (rows numbered outside document_sequences).
 	ErrNumberCollision = errors.New("qms: document number already in use")
+	// ErrNCROpenCAPAs: an NCR with linked CAPAs that are not yet EFFECTIVE
+	// or CLOSED cannot be closed (wrapped with the count).
+	ErrNCROpenCAPAs = errors.New("qms: NCR has open CAPAs")
 )
 
 // DispositionTypes are the accepted ncr_dispositions.disposition_type values.

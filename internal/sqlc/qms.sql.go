@@ -80,6 +80,27 @@ func (q *Queries) ActiveQMSHoldForReference(ctx context.Context, arg ActiveQMSHo
 	return i, err
 }
 
+const countOpenCAPAsForNCR = `-- name: CountOpenCAPAsForNCR :one
+SELECT COUNT(*)::bigint
+FROM capas
+WHERE company_id = $1 AND ncr_id = $2::bigint
+  AND status NOT IN ('EFFECTIVE', 'CLOSED')
+`
+
+type CountOpenCAPAsForNCRParams struct {
+	CompanyID int64 `json:"company_id"`
+	NcrID     int64 `json:"ncr_id"`
+}
+
+// CountOpenCAPAsForNCR counts the company's CAPAs linked to an NCR that are
+// not yet EFFECTIVE or CLOSED (the NCR close guard).
+func (q *Queries) CountOpenCAPAsForNCR(ctx context.Context, arg CountOpenCAPAsForNCRParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenCAPAsForNCR, arg.CompanyID, arg.NcrID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createATEIntegration = `-- name: CreateATEIntegration :one
 INSERT INTO qms_ate_integrations (
     company_id, equipment_name, ip_address, protocol, status, last_ping_at
@@ -1065,8 +1086,8 @@ func (q *Queries) InsertAuditFinding(ctx context.Context, arg InsertAuditFinding
 const insertCAPA = `-- name: InsertCAPA :one
 
 INSERT INTO capas (company_id, number, title, description, source_type, source_id, source_reference,
-                   status, priority, owner_id, team_members, root_cause_method, target_date, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                   status, priority, owner_id, team_members, root_cause_method, target_date, created_by, ncr_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 RETURNING id
 `
 
@@ -1085,6 +1106,7 @@ type InsertCAPAParams struct {
 	RootCauseMethod pgtype.Text `json:"root_cause_method"`
 	TargetDate      pgtype.Date `json:"target_date"`
 	CreatedBy       int64       `json:"created_by"`
+	NcrID           pgtype.Int8 `json:"ncr_id"`
 }
 
 // =============================================================================
@@ -1106,6 +1128,7 @@ func (q *Queries) InsertCAPA(ctx context.Context, arg InsertCAPAParams) (int64, 
 		arg.RootCauseMethod,
 		arg.TargetDate,
 		arg.CreatedBy,
+		arg.NcrID,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -1720,6 +1743,69 @@ func (q *Queries) ListCAPAs(ctx context.Context, arg ListCAPAsParams) ([]Capa, e
 		arg.Limit,
 		arg.Offset,
 	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Capa
+	for rows.Next() {
+		var i Capa
+		if err := rows.Scan(
+			&i.ID,
+			&i.CompanyID,
+			&i.Number,
+			&i.Title,
+			&i.Description,
+			&i.SourceType,
+			&i.SourceID,
+			&i.SourceReference,
+			&i.Status,
+			&i.Priority,
+			&i.OwnerID,
+			&i.TeamMembers,
+			&i.RootCause,
+			&i.RootCauseMethod,
+			&i.CorrectiveAction,
+			&i.PreventiveAction,
+			&i.VerificationMethod,
+			&i.VerificationResult,
+			&i.EffectivenessCheck,
+			&i.TargetDate,
+			&i.CompletionDate,
+			&i.EffectivenessDate,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.NcrID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCAPAsForNCR = `-- name: ListCAPAsForNCR :many
+SELECT id, company_id, number, title, description, source_type, source_id, source_reference,
+       status, priority, owner_id, team_members, root_cause, root_cause_method,
+       corrective_action, preventive_action, verification_method, verification_result,
+       effectiveness_check, target_date, completion_date, effectiveness_date,
+       created_by, created_at, updated_at, ncr_id
+FROM capas
+WHERE company_id = $1 AND ncr_id = $2::bigint
+ORDER BY created_at DESC, id DESC
+`
+
+type ListCAPAsForNCRParams struct {
+	CompanyID int64 `json:"company_id"`
+	NcrID     int64 `json:"ncr_id"`
+}
+
+func (q *Queries) ListCAPAsForNCR(ctx context.Context, arg ListCAPAsForNCRParams) ([]Capa, error) {
+	rows, err := q.db.Query(ctx, listCAPAsForNCR, arg.CompanyID, arg.NcrID)
 	if err != nil {
 		return nil, err
 	}
