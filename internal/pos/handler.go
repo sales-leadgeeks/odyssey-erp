@@ -232,30 +232,42 @@ func (h *Handler) payment(w http.ResponseWriter, r *http.Request) {
 	}
 	p.ID = u
 	p.TicketID = id
+	// The sale's stock lines are read and hold-checked before the payment:
+	// they are posted one transaction per line after AddPayment commits, so
+	// a held line must refuse the payment itself rather than leave earlier
+	// lines moved.
+	var warehouse int64
+	var lines []saleLine
+	if h.stock != nil && h.pool != nil {
+		var err error
+		warehouse, lines, err = h.saleLines(r.Context(), c, id)
+		if err != nil {
+			shared.WriteErrorStatus(w, 400, err)
+			return
+		}
+		if warehouse > 0 {
+			inputs := make([]inventory.AdjustmentInput, 0, len(lines))
+			for _, l := range lines {
+				inputs = append(inputs, l.adjustment(id, warehouse, u))
+			}
+			if err := h.stock.CheckOutboundHolds(r.Context(), inputs); err != nil {
+				writeStockError(w, err)
+				return
+			}
+		}
+	}
 	p2, e := h.service.AddPayment(r.Context(), c, id, p)
 	if e != nil {
 		shared.WriteErrorStatus(w, 400, e)
 		return
 	}
-	if h.stock != nil && h.pool != nil {
+	if h.stock != nil && h.pool != nil && warehouse > 0 {
 		var status string
 		if err := h.pool.QueryRow(r.Context(), `SELECT status FROM pos_tickets WHERE id=$1 AND company_id=$2`, id, c).Scan(&status); err == nil && status == "COMPLETED" {
-			var warehouse int64
-			_ = h.pool.QueryRow(r.Context(), `SELECT COALESCE(t.warehouse_id,0) FROM pos_sessions s JOIN pos_terminals t ON t.id=s.terminal_id WHERE s.id=(SELECT session_id FROM pos_tickets WHERE id=$1)`, id).Scan(&warehouse)
-			if warehouse > 0 {
-				rows, qerr := h.pool.Query(r.Context(), `SELECT id,product_id,quantity::float8 FROM pos_ticket_lines WHERE ticket_id=$1 ORDER BY id`, id)
-				if qerr == nil {
-					defer rows.Close()
-					for rows.Next() {
-						var lineID, productID int64
-						var qty float64
-						if rows.Scan(&lineID, &productID, &qty) == nil {
-							if _, qerr = h.stock.PostAdjustment(r.Context(), inventory.AdjustmentInput{Code: fmt.Sprintf("POS-SALE-%d-%d", id, lineID), WarehouseID: warehouse, ProductID: productID, Qty: -qty, Note: "POS sale", ActorID: u, RefModule: "POS"}); qerr != nil {
-								shared.WriteErrorStatus(w, 400, qerr)
-								return
-							}
-						}
-					}
+			for _, l := range lines {
+				if _, err := h.stock.PostAdjustment(r.Context(), l.adjustment(id, warehouse, u)); err != nil {
+					writeStockError(w, err)
+					return
 				}
 			}
 		}
@@ -284,6 +296,55 @@ func (h *Handler) payment(w http.ResponseWriter, r *http.Request) {
 	}
 	out(w, 200, p2)
 }
+
+// saleLine is one ticket line as the sale's stock movement sees it.
+type saleLine struct {
+	id, productID int64
+	qty           float64
+}
+
+func (l saleLine) adjustment(ticketID, warehouse, actorID int64) inventory.AdjustmentInput {
+	return inventory.AdjustmentInput{Code: fmt.Sprintf("POS-SALE-%d-%d", ticketID, l.id), WarehouseID: warehouse, ProductID: l.productID, Qty: -l.qty, Note: "POS sale", ActorID: actorID, RefModule: "POS"}
+}
+
+// saleLines returns the terminal warehouse (0 = none, no stock movement) and
+// the lines of the company's ticket.
+func (h *Handler) saleLines(ctx context.Context, companyID, ticketID int64) (int64, []saleLine, error) {
+	var warehouse int64
+	_ = h.pool.QueryRow(ctx, `SELECT COALESCE(t.warehouse_id,0) FROM pos_sessions s JOIN pos_terminals t ON t.id=s.terminal_id WHERE s.id=(SELECT session_id FROM pos_tickets WHERE id=$1 AND company_id=$2)`, ticketID, companyID).Scan(&warehouse)
+	if warehouse == 0 {
+		return 0, nil, nil
+	}
+	rows, err := h.pool.Query(ctx, `SELECT l.id,l.product_id,l.quantity::float8 FROM pos_ticket_lines l JOIN pos_tickets t ON t.id=l.ticket_id WHERE l.ticket_id=$1 AND t.company_id=$2 ORDER BY l.id`, ticketID, companyID)
+	if err != nil {
+		return 0, nil, fmt.Errorf("pos: load ticket lines: %w", err)
+	}
+	defer rows.Close()
+	var lines []saleLine
+	for rows.Next() {
+		var l saleLine
+		if err := rows.Scan(&l.id, &l.productID, &l.qty); err != nil {
+			return 0, nil, fmt.Errorf("pos: scan ticket line: %w", err)
+		}
+		lines = append(lines, l)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, fmt.Errorf("pos: load ticket lines: %w", err)
+	}
+	return warehouse, lines, nil
+}
+
+// writeStockError answers 409 with the hold for a quality hold and 400
+// otherwise.
+func writeStockError(w http.ResponseWriter, err error) {
+	var qh *inventory.QualityHoldError
+	if errors.As(err, &qh) {
+		out(w, http.StatusConflict, map[string]any{"error": "quality hold", "hold_id": qh.HoldID, "reason": qh.Reason})
+		return
+	}
+	shared.WriteErrorStatus(w, 400, err)
+}
+
 func (h *Handler) refund(w http.ResponseWriter, r *http.Request) {
 	u, c, ok := ids(r)
 	if !ok {

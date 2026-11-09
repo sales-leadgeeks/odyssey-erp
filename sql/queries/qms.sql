@@ -456,6 +456,37 @@ UPDATE qms_holds
 SET status = 'RELEASED', released_by = $2, released_at = NOW()
 WHERE id = $1 AND company_id = $3 AND status = 'ACTIVE';
 
+-- name: ActiveQMSHoldForReference :one
+-- The oldest ACTIVE hold on (module, reference_id) in the company.
+SELECT id, reason
+FROM qms_holds
+WHERE company_id = sqlc.arg(company_id)
+  AND reference_module = sqlc.arg(reference_module)
+  AND reference_id = sqlc.arg(reference_id)
+  AND status = 'ACTIVE'
+ORDER BY id
+LIMIT 1;
+
+-- name: ActiveQMSHoldForProduct :one
+-- The oldest ACTIVE hold blocking an outbound move of the product from the
+-- warehouse. The company is the warehouse's (warehouses.branch_id ->
+-- branches.company_id). A hold without a warehouse blocks every warehouse of
+-- its company; a hold without a lot (or lot_id = 0) blocks every lot.
+SELECT h.id, h.reason
+FROM qms_holds h
+WHERE h.company_id = (
+        SELECT b.company_id
+        FROM warehouses w
+        JOIN branches b ON b.id = w.branch_id
+        WHERE w.id = sqlc.arg(warehouse_id)::bigint
+    )
+  AND h.product_id = sqlc.arg(product_id)::bigint
+  AND h.status = 'ACTIVE'
+  AND (h.warehouse_id IS NULL OR h.warehouse_id = sqlc.arg(warehouse_id)::bigint)
+  AND (h.lot_id IS NULL OR sqlc.arg(lot_id)::bigint = 0 OR h.lot_id = sqlc.arg(lot_id)::bigint)
+ORDER BY h.id
+LIMIT 1;
+
 -- name: CreateSPCChart :one
 INSERT INTO qms_spc_charts (
     company_id, name, characteristic, ucl, lcl, uwl, lwl, target_value, sample_interval_min, is_active

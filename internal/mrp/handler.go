@@ -35,6 +35,7 @@ type Handler struct {
 	csrf       *shared.CSRFManager
 	qms        QMSService
 	outbox     *outbox.Repository
+	holds      inventory.HoldChecker
 }
 
 type QMSService interface {
@@ -56,6 +57,18 @@ func (h *Handler) SetInventoryService(stock *inventory.Service) {
 }
 func (h *Handler) SetQMSService(qms QMSService) {
 	h.qms = qms
+}
+
+// SetHoldChecker stores the quality-hold checker. Only the full release
+// profile wires it (cmd/odyssey wireQualityHolds); SetQMSService never does.
+// Applying it to the production executor's work-order gates is S25.
+func (h *Handler) SetHoldChecker(checker inventory.HoldChecker) {
+	h.holds = checker
+}
+
+// HoldCheckerConfigured reports whether a quality-hold checker is attached.
+func (h *Handler) HoldCheckerConfigured() bool {
+	return h.holds != nil
 }
 func (h *Handler) SetManufacturingAccounting(accounting ManufacturingAccounting) {
 	if h.executor != nil {

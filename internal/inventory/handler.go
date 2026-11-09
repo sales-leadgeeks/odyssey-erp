@@ -277,7 +277,11 @@ func (h *Handler) handlePostAdjustment(w http.ResponseWriter, r *http.Request) {
 	if err := h.service.PostAdjustmentDocument(r.Context(), id, userID); err != nil {
 		h.logger.Error("post adjustment", slog.Any("error", err), slog.Int64("id", id))
 		if sess != nil {
-			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: shared.UserSafeMessage(err)})
+			msg, held := QualityHoldMessage(err)
+			if !held {
+				msg = shared.UserSafeMessage(err)
+			}
+			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: msg})
 		}
 		http.Redirect(w, r, "/inventory/adjustments/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
 		return

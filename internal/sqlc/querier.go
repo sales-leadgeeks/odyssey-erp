@@ -16,6 +16,13 @@ type Querier interface {
 	APExceptionExists(ctx context.Context, arg APExceptionExistsParams) (bool, error)
 	APInvoiceEligibleForTreasuryPayment(ctx context.Context, arg APInvoiceEligibleForTreasuryPaymentParams) (bool, error)
 	ActiveConsolidationPeriod(ctx context.Context) (string, error)
+	// The oldest ACTIVE hold blocking an outbound move of the product from the
+	// warehouse. The company is the warehouse's (warehouses.branch_id ->
+	// branches.company_id). A hold without a warehouse blocks every warehouse of
+	// its company; a hold without a lot (or lot_id = 0) blocks every lot.
+	ActiveQMSHoldForProduct(ctx context.Context, arg ActiveQMSHoldForProductParams) (ActiveQMSHoldForProductRow, error)
+	// The oldest ACTIVE hold on (module, reference_id) in the company.
+	ActiveQMSHoldForReference(ctx context.Context, arg ActiveQMSHoldForReferenceParams) (ActiveQMSHoldForReferenceRow, error)
 	AddShipmentLine(ctx context.Context, arg AddShipmentLineParams) (int64, error)
 	AddTripStop(ctx context.Context, arg AddTripStopParams) (int64, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)

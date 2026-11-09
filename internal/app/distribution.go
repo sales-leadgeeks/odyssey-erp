@@ -95,7 +95,23 @@ type inventoryDistributionGateway struct {
 }
 
 func (g inventoryDistributionGateway) PostAdjustment(ctx context.Context, input distribution.InventoryAdjustmentInput) error {
-	_, err := g.service.PostAdjustment(ctx, inventory.AdjustmentInput{
+	_, err := g.service.PostAdjustment(ctx, distributionAdjustment(input))
+	return err
+}
+
+var _ distribution.OutboundHoldChecker = inventoryDistributionGateway{}
+
+// CheckOutboundHolds implements distribution.OutboundHoldChecker.
+func (g inventoryDistributionGateway) CheckOutboundHolds(ctx context.Context, inputs []distribution.InventoryAdjustmentInput) error {
+	adjustments := make([]inventory.AdjustmentInput, 0, len(inputs))
+	for _, input := range inputs {
+		adjustments = append(adjustments, distributionAdjustment(input))
+	}
+	return g.service.CheckOutboundHolds(ctx, adjustments)
+}
+
+func distributionAdjustment(input distribution.InventoryAdjustmentInput) inventory.AdjustmentInput {
+	return inventory.AdjustmentInput{
 		Code:        input.Code,
 		WarehouseID: input.WarehouseID,
 		ProductID:   input.ProductID,
@@ -104,8 +120,7 @@ func (g inventoryDistributionGateway) PostAdjustment(ctx context.Context, input 
 		ActorID:     input.ActorID,
 		RefModule:   input.RefModule,
 		RefID:       input.RefID,
-	})
-	return err
+	}
 }
 
 func moneyFloat(value string) float64 {

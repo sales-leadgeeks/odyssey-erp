@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -407,10 +408,18 @@ func (h *Handler) redirect(w http.ResponseWriter, r *http.Request, url, message 
 
 // actionFailed answers a failed action on an order or return: 404 when it
 // is unknown or belongs to another company (ErrNotFound), otherwise a
-// redirect to url with the error as the flash message.
+// redirect to url with the error as the flash message ("Quality hold #<id>:
+// <reason>" for a quality hold on the stock movement).
 func (h *Handler) actionFailed(w http.ResponseWriter, r *http.Request, err error, url string) {
 	if errors.Is(err, ErrNotFound) {
 		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+	if msg, held := inventory.QualityHoldMessage(err); held {
+		if sess := shared.SessionFromContext(r.Context()); sess != nil {
+			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: msg})
+		}
+		http.Redirect(w, r, url, http.StatusSeeOther)
 		return
 	}
 	h.redirect(w, r, url, shared.UserSafeMessage(err))

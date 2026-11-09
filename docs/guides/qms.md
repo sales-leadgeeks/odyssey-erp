@@ -31,7 +31,8 @@ only by the `full` release profile; the bounded profiles (`v0.10-core`,
 - **Customer Complaints:** Logging, triage, and response tracking for customer issues.
 - **Quality Holds:** recorded and released via MRP events
   (`mrp.quality_hold.requested`, `mrp.quality_hold.release_requested`);
-  **not yet enforced** on production/delivery progression (Batch C).
+  `PRODUCT` holds are enforced on outbound stock moves (see
+  [Quality hold enforcement](#quality-hold-enforcement)).
 - **Statistical Process Control (SPC):** JSON endpoints `POST /qms/spc/charts`
   (control chart with limits; `qms.specification.manage` or `qms.admin`) and
   `POST /qms/spc/data` (a sample on a chart of the session company, flagged
@@ -69,6 +70,50 @@ concurrent changes one wins and the other is told the record changed.
   the verification result and the effectiveness date. `qms.capa.manage`
   alone cannot mark a CAPA effective.
 
+## Quality hold enforcement
+
+`qms_holds` is the single hold table. Under `RELEASE_PROFILE=full` (the
+default when the variable is unset) the QMS service is wired as the inventory
+hold checker (`cmd/odyssey/wiring.go`, `wireQualityHolds`); the bounded
+profiles (`v0.10-core`, `v0.11-finance`) do not serve QMS and wire no checker,
+so their stock behaviour is unchanged.
+
+Every outbound adjustment (quantity below zero) asks for an `ACTIVE` hold
+with `product_id` = the moved product in the company of the source warehouse
+(`warehouses.branch_id` → `branches.company_id`). A hold without a warehouse
+blocks every warehouse of its company; a hold with `warehouse_id` blocks that
+warehouse only. A blocked move writes nothing and reports
+`Quality hold #<id>: <reason>`. The check applies whether or not the move
+posts to the general ledger.
+
+Gated:
+
+- inventory adjustment documents (`POST /inventory/adjustments/{id}/post`:
+  flash message, the document stays `DRAFT`);
+- delivery order confirmation (flash message, status unchanged);
+- WMS ship (`POST /wms/pick-tasks/{id}/ship`: `409` JSON with `hold_id` and
+  `reason`);
+- POS sale (`POST /pos/tickets/{id}/payments`: `409` JSON before the payment
+  is recorded, so no payment row is written);
+- MRP completion consuming a held component from WIP (the whole completion
+  rolls back);
+- procurement goods return confirmation and distribution load delivery
+  (the error reaches the caller through the existing error mapping).
+
+POS, procurement returns and distribution post one movement per line in
+separate transactions, so they check every line before the first one moves:
+a held line 2 leaves line 1 unmoved.
+
+Not gated:
+
+- stock takes (a count records what is physically there);
+- transfers, including the MRP material issue to WIP;
+- inbound movements and refunds;
+- GRN putaway and lot-level enforcement (deferred).
+
+A product hold stops shipping that product company-wide until it is
+released; check the hold before raising it.
+
 ## Separation of duties
 
 - The user who detected or created an NCR cannot approve its disposition.
@@ -84,9 +129,9 @@ list the NCRs and CAPAs that no other user of the company can move on.
 
 ## Gaps
 
-- Quality holds are not enforced on production or delivery progression;
-  hold enforcement, NCR to CAPA linkage and inspection results driving lot
-  status are planned (Batch C).
+- Work-order holds do not yet gate MRP completion or operation reports, and
+  there are no QMS pages to list or release holds; NCR to CAPA linkage and
+  inspection results driving holds are planned (Batch C).
 - SPC, ATE and LIMS have JSON write endpoints only; there are no list or
   chart pages for them yet.
 - Calibration management beyond raising a CMMS calibration work order from

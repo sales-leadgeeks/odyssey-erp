@@ -1060,6 +1060,49 @@ func optInt8(v *int64) pgtype.Int8 {
 	return pgtype.Int8{Int64: *v, Valid: true}
 }
 
+// holdQueries runs on tx when it is set (the caller's stock transaction) and
+// on the repository's own queries otherwise.
+func (r *Repository) holdQueries(tx pgx.Tx) *sqlc.Queries {
+	if tx != nil {
+		return sqlc.New(tx)
+	}
+	return r.queries
+}
+
+// ActiveHoldForProduct returns the oldest ACTIVE hold blocking an outbound
+// move of productID from warehouseID (lotID 0 = any lot), or (0, "", nil).
+func (r *Repository) ActiveHoldForProduct(ctx context.Context, tx pgx.Tx, productID, warehouseID, lotID int64) (int64, string, error) {
+	row, err := r.holdQueries(tx).ActiveQMSHoldForProduct(ctx, sqlc.ActiveQMSHoldForProductParams{
+		WarehouseID: warehouseID,
+		ProductID:   productID,
+		LotID:       lotID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, "", nil
+	}
+	if err != nil {
+		return 0, "", fmt.Errorf("qms: active hold for product: %w", err)
+	}
+	return row.ID, row.Reason, nil
+}
+
+// ActiveHoldForReference returns the oldest ACTIVE hold on (module,
+// referenceID) in companyID, or (0, "", nil).
+func (r *Repository) ActiveHoldForReference(ctx context.Context, tx pgx.Tx, companyID int64, module string, referenceID int64) (int64, string, error) {
+	row, err := r.holdQueries(tx).ActiveQMSHoldForReference(ctx, sqlc.ActiveQMSHoldForReferenceParams{
+		CompanyID:       companyID,
+		ReferenceModule: module,
+		ReferenceID:     referenceID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, "", nil
+	}
+	if err != nil {
+		return 0, "", fmt.Errorf("qms: active hold for reference: %w", err)
+	}
+	return row.ID, row.Reason, nil
+}
+
 func (r *Repository) ReleaseQualityHold(ctx context.Context, id, companyID, actorID int64) error {
 	return r.queries.ReleaseQMSHold(ctx, sqlc.ReleaseQMSHoldParams{
 		ID:         id,

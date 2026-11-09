@@ -3,15 +3,38 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/app"
+	"github.com/odyssey-erp/odyssey-erp/internal/delivery"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
+	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
+	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
+	"github.com/odyssey-erp/odyssey-erp/internal/pos"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
+	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/view"
+	"github.com/odyssey-erp/odyssey-erp/internal/wms"
 )
 
 // TestQMAHoldOutboxMRPPayload feeds the registered mrp.quality_hold.requested
@@ -84,4 +107,531 @@ func TestQMAHoldProductRule(t *testing.T) {
 	})
 	require.ErrorIs(t, err, qms.ErrProductNotFound)
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM qms_holds WHERE reason=$1`, foreignReason))
+}
+
+// qmaHoldPerms grants the outbound-move routes to one user.
+type qmaHoldPerms struct{ userID int64 }
+
+func (p qmaHoldPerms) EffectivePermissions(_ context.Context, userID int64) ([]string, error) {
+	if userID != p.userID {
+		return nil, nil
+	}
+	return []string{
+		"inventory.view", "inventory.edit", "wms.manage", "pos.manage",
+		shared.PermDeliveryOrderView, shared.PermDeliveryOrderCreate, shared.PermDeliveryOrderConfirm,
+	}, nil
+}
+
+// qmaHoldHarness wires the real inventory service with the real QMS service
+// as its hold checker (what wireQualityHolds does under RELEASE_PROFILE=full)
+// and mounts every outbound-move route that has an HTTP entry point
+// (inventory adjustments, delivery orders, WMS, POS, distribution) behind one
+// session of the fixture admin with the fixture company active. CSRF is not
+// checked here (the app router does it); none of these handlers checks it.
+type qmaHoldHarness struct {
+	t      *testing.T
+	p      *pgxpool.Pool
+	f      rc11Fixture
+	router http.Handler
+	sess   *shared.Session
+	inv    *inventory.Service
+	holds  *qms.Service
+	cat    int64
+	unit   int64
+	seq    int
+}
+
+func newQMAHoldHarness(t *testing.T, p *pgxpool.Pool, f rc11Fixture) *qmaHoldHarness {
+	t.Helper()
+	ctx := context.Background()
+	templates, err := view.NewEngine()
+	require.NoError(t, err)
+	logger := slog.New(slog.NewTextHandler(rc11LogWriter{t}, nil))
+	csrf := shared.NewCSRFManager("qma-hold-secret")
+	sessions := shared.NewSessionManager(nil, "odyssey_session", "qma-hold-secret", time.Hour, false)
+	sess, err := sessions.Load(ctx, httptest.NewRequest(http.MethodGet, "/", nil))
+	require.NoError(t, err)
+	sess.SetUser(strconv.FormatInt(f.AdminID, 10))
+	sess.Set("company_id", strconv.FormatInt(f.CompanyID, 10))
+
+	h := &qmaHoldHarness{t: t, p: p, f: f, sess: sess}
+	h.inv = inventory.NewService(inventory.NewRepository(p), shared.NewAuditLogger(p), shared.NewIdempotencyStore(p), inventory.ServiceConfig{}, nil)
+	h.holds = qms.NewService(qms.NewRepository(p))
+	h.inv.SetHoldChecker(h.holds)
+	require.True(t, h.inv.HoldCheckerConfigured())
+
+	rbacMW := rbac.Middleware{Service: qmaHoldPerms{userID: f.AdminID}, Logger: logger}
+	wmsHandler := wms.NewHandler(wms.NewService(wms.NewRepository(p)), rbacMW, p)
+	wmsHandler.SetInventoryService(h.inv)
+	posHandler := pos.NewHandler(pos.NewService(pos.NewRepository(p)), rbacMW, p)
+	posHandler.SetInventoryService(h.inv)
+
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			next.ServeHTTP(w, req.WithContext(shared.ContextWithSession(req.Context(), sess)))
+		})
+	})
+	r.Route("/inventory", inventory.NewHandler(logger, h.inv, templates, csrf, sessions, rbacMW, p).MountRoutes)
+	r.Route("/delivery", func(r chi.Router) {
+		delivery.MountRoutes(r, p, logger, templates, csrf, rbacMW, h.inv)
+	})
+	r.Route("/wms", wmsHandler.MountRoutes)
+	r.Route("/pos", posHandler.MountRoutes)
+	// app.NewDistributionHandler is the cmd/odyssey wiring, including the
+	// inventory gateway that implements distribution.OutboundHoldChecker.
+	r.Route("/distribution", app.NewDistributionHandler(p, logistics.NewService(p), h.inv).MountRoutes)
+	h.router = r
+
+	h.cat = h.id(`INSERT INTO categories(code,name,company_id) VALUES($1,'QMA hold cat',$2) RETURNING id`, h.uniq("QMAHCAT"), f.CompanyID)
+	h.unit = h.id(`INSERT INTO units(code,name) VALUES($1,'Unit') RETURNING id`, h.uniq("QMAHU"))
+	return h
+}
+
+func (h *qmaHoldHarness) do(method, path, contentType string, body io.Reader) rc11Result {
+	h.t.Helper()
+	req := httptest.NewRequest(method, path, body)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	rec := httptest.NewRecorder()
+	h.router.ServeHTTP(rec, req)
+	res := rc11Result{status: rec.Code, location: rec.Header().Get("Location"), body: rec.Body.Bytes(), header: rec.Header()}
+	if rec.Code == http.StatusSeeOther {
+		res.flash = h.sess.PopFlash()
+	}
+	return res
+}
+
+func (h *qmaHoldHarness) postForm(path string, values url.Values) rc11Result {
+	return h.do(http.MethodPost, path, "application/x-www-form-urlencoded", strings.NewReader(values.Encode()))
+}
+
+func (h *qmaHoldHarness) postJSON(path string, body any) rc11Result {
+	h.t.Helper()
+	raw, err := json.Marshal(body)
+	require.NoError(h.t, err)
+	return h.do(http.MethodPost, path, "application/json", bytes.NewReader(raw))
+}
+
+func (h *qmaHoldHarness) id(sql string, args ...any) int64 {
+	h.t.Helper()
+	var v int64
+	require.NoError(h.t, h.p.QueryRow(context.Background(), sql, args...).Scan(&v), sql)
+	return v
+}
+
+func (h *qmaHoldHarness) count(sql string, args ...any) int {
+	h.t.Helper()
+	var n int
+	require.NoError(h.t, h.p.QueryRow(context.Background(), sql, args...).Scan(&n), sql)
+	return n
+}
+
+func (h *qmaHoldHarness) str(sql string, args ...any) string {
+	h.t.Helper()
+	var v string
+	require.NoError(h.t, h.p.QueryRow(context.Background(), sql, args...).Scan(&v), sql)
+	return v
+}
+
+func (h *qmaHoldHarness) exec(sql string, args ...any) {
+	h.t.Helper()
+	_, err := h.p.Exec(context.Background(), sql, args...)
+	require.NoError(h.t, err, sql)
+}
+
+func (h *qmaHoldHarness) uniq(prefix string) string {
+	h.seq++
+	return fmt.Sprintf("%s-%s-%d", prefix, h.f.Suffix, h.seq)
+}
+
+// product inserts a product of the fixture company.
+func (h *qmaHoldHarness) product(name string) int64 {
+	h.t.Helper()
+	return h.id(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id) VALUES($1,$2,$3,$4,100,$5) RETURNING id`,
+		h.uniq("QMAHSKU"), name, h.cat, h.unit, h.f.CompanyID)
+}
+
+// warehouse inserts another warehouse in the fixture branch.
+func (h *qmaHoldHarness) warehouse(name string) int64 {
+	h.t.Helper()
+	return h.id(`INSERT INTO warehouses(branch_id,code,name) VALUES($1,$2,$3) RETURNING id`, h.f.BranchID, h.uniq("QMAHWH"), name)
+}
+
+// stock posts an inbound adjustment (not gated) of qty units.
+func (h *qmaHoldHarness) stock(warehouseID, productID int64, qty float64) {
+	h.t.Helper()
+	_, err := h.inv.PostAdjustment(context.Background(), inventory.AdjustmentInput{
+		Code: h.uniq("QMAH-IN"), WarehouseID: warehouseID, ProductID: productID, Qty: qty, UnitCost: 10,
+		ActorID: h.f.AdminID, RefModule: "QMA_TEST",
+	})
+	require.NoError(h.t, err)
+}
+
+// moves counts the stock movement lines of productID (every warehouse).
+func (h *qmaHoldHarness) moves(productID int64) int {
+	h.t.Helper()
+	return h.count(`SELECT COUNT(*) FROM inventory_tx_lines WHERE product_id=$1`, productID)
+}
+
+func (h *qmaHoldHarness) balance(warehouseID, productID int64) float64 {
+	h.t.Helper()
+	var qty float64
+	require.NoError(h.t, h.p.QueryRow(context.Background(),
+		`SELECT COALESCE((SELECT qty::float8 FROM inventory_balances WHERE warehouse_id=$1 AND product_id=$2),0)`, warehouseID, productID).Scan(&qty))
+	return qty
+}
+
+// hold raises an ACTIVE PRODUCT hold in companyID through the QMS service.
+func (h *qmaHoldHarness) hold(companyID, productID int64, warehouseID *int64) int64 {
+	h.t.Helper()
+	hold, err := h.holds.CreateQualityHold(context.Background(), qms.CreateQualityHoldRequest{
+		CompanyID: companyID, ReferenceModule: qms.HoldModuleProduct, ReferenceID: productID,
+		WarehouseID: warehouseID, Reason: h.uniq("QMA contaminated batch"), ActorID: h.f.AdminID,
+	})
+	require.NoError(h.t, err)
+	return hold.ID
+}
+
+func (h *qmaHoldHarness) release(holdID, companyID int64) {
+	h.t.Helper()
+	require.NoError(h.t, h.holds.ReleaseQualityHold(context.Background(), holdID, companyID, h.f.AdminID))
+}
+
+func (h *qmaHoldHarness) requireHoldFlash(res rc11Result, holdID int64) {
+	h.t.Helper()
+	require.Equal(h.t, http.StatusSeeOther, res.status, string(res.body))
+	require.NotNil(h.t, res.flash, "a flash message is expected")
+	require.Equal(h.t, "error", res.flash.Kind)
+	require.Contains(h.t, res.flash.Message, fmt.Sprintf("Quality hold #%d: ", holdID))
+}
+
+func (h *qmaHoldHarness) requireHold409(res rc11Result, holdID int64) {
+	h.t.Helper()
+	require.Equal(h.t, http.StatusConflict, res.status, string(res.body))
+	var body struct {
+		Error  string `json:"error"`
+		HoldID int64  `json:"hold_id"`
+		Reason string `json:"reason"`
+	}
+	require.NoError(h.t, json.Unmarshal(res.body, &body), string(res.body))
+	require.Equal(h.t, "quality hold", body.Error)
+	require.Equal(h.t, holdID, body.HoldID)
+	require.NotEmpty(h.t, body.Reason)
+}
+
+// posTicket creates a ticket through POST /pos/tickets and returns its id and
+// total in cents.
+func (h *qmaHoldHarness) posTicket(sessionID int64, productIDs ...int64) (int64, int64) {
+	h.t.Helper()
+	lines := make([]map[string]any, 0, len(productIDs))
+	for _, productID := range productIDs {
+		lines = append(lines, map[string]any{"product_id": productID, "quantity": 1, "unit_price_cents": 10000})
+	}
+	res := h.postJSON("/pos/tickets", map[string]any{"session_id": sessionID, "currency": "IDR", "lines": lines})
+	require.Equal(h.t, http.StatusCreated, res.status, string(res.body))
+	var ticket struct {
+		ID         int64 `json:"id"`
+		TotalCents int64 `json:"total_cents"`
+	}
+	require.NoError(h.t, json.Unmarshal(res.body, &ticket), string(res.body))
+	require.NotZero(h.t, ticket.ID)
+	return ticket.ID, ticket.TotalCents
+}
+
+func (h *qmaHoldHarness) posPay(ticketID, totalCents int64) rc11Result {
+	return h.postJSON(fmt.Sprintf("/pos/tickets/%d/payments", ticketID), map[string]any{
+		"method": "CASH", "amount_cents": totalCents, "idempotency_key": h.uniq("QMAH-PAY"),
+	})
+}
+
+// TestQMAHoldBlocksOutbound (S24): with the QMS service wired as the
+// inventory hold checker, an ACTIVE company-wide PRODUCT hold on the fixture
+// product blocks every outbound caller before any stock moves, and the
+// multi-line callers (POS, procurement return, distribution) move nothing for
+// a free line 1 when line 2 is held. Releasing the hold lets each succeed.
+// Transfers (MRP material issue) and stock takes are not gated. A hold of
+// another company and a hold scoped to another warehouse do not block.
+func TestQMAHoldBlocksOutbound(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newQMAHoldHarness(t, p, f)
+	ctx := context.Background()
+
+	held := f.ProductID
+	free := h.product("QMA free widget")
+	h.stock(f.WarehouseID, held, 100)
+	h.stock(f.WarehouseID, free, 100)
+
+	// --- Setup of every caller, before the hold exists. ---
+
+	// Inventory adjustment document with one OUT line. The document number
+	// embeds AdjustmentAt's month and UnixNano()%1000, so a far-future month
+	// per run keeps it unique across reruns.
+	n := time.Now().UnixNano()
+	adjAt := time.Date(2100+int(n%800), time.Month(1+(n/800)%12), 1, 0, 0, 0, 0, time.UTC)
+	adjID, err := h.inv.CreateAdjustment(ctx, inventory.CreateAdjustmentInput{WarehouseID: f.WarehouseID, AdjustmentAt: adjAt, Note: "QMA hold"}, f.AdminID)
+	require.NoError(t, err)
+	require.NoError(t, h.inv.AddAdjustmentLine(ctx, adjID, inventory.AddAdjustmentLineInput{ProductID: held, Qty: -1, Note: "QMA out"}))
+	adjPath := fmt.Sprintf("/inventory/adjustments/%d/post", adjID)
+
+	// Delivery order for the held product, created through the route.
+	soID := h.id(`INSERT INTO sales_orders(doc_number,company_id,customer_id,order_date,status,currency,created_by)
+		VALUES($1,$2,$3,CURRENT_DATE,'CONFIRMED','IDR',$4) RETURNING id`, h.uniq("SO-QMAH"), f.CompanyID, f.CustomerID, f.AdminID)
+	soLineID := h.id(`INSERT INTO sales_order_lines(sales_order_id,product_id,quantity,uom,unit_price,line_total,fulfillment_warehouse_id)
+		VALUES($1,$2,1,'EA',100,100,$3) RETURNING id`, soID, held, f.WarehouseID)
+	// generate_delivery_order_number numbers per company and month while
+	// delivery_orders.doc_number is globally unique, so a fresh fixture
+	// company collides with any earlier DO of the same month. Pick a
+	// far-future month and retry another one on a collision (the form then
+	// re-renders with 200).
+	var create rc11Result
+	for attempt := int64(0); attempt < 8; attempt++ {
+		m := n/1000 + attempt*7919
+		doDate := time.Date(2100+int(m%800), time.Month(1+(m/800)%12), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+		create = h.postForm("/delivery/orders", url.Values{
+			"sales_order_id": {strconv.FormatInt(soID, 10)},
+			"warehouse_id":   {strconv.FormatInt(f.WarehouseID, 10)},
+			"delivery_date":  {doDate},
+			"so_line_id[]":   {strconv.FormatInt(soLineID, 10)},
+			"product_id[]":   {strconv.FormatInt(held, 10)},
+			"quantity[]":     {"1"},
+		})
+		if create.status == http.StatusSeeOther {
+			break
+		}
+	}
+	require.Equal(t, http.StatusSeeOther, create.status, string(create.body))
+	doID := h.id(`SELECT id FROM delivery_orders WHERE sales_order_id=$1 AND company_id=$2`, soID, f.CompanyID)
+	doStatus := h.str(`SELECT status::text FROM delivery_orders WHERE id=$1`, doID)
+	confirmPath := fmt.Sprintf("/delivery/orders/%d/confirm", doID)
+
+	// WMS pick task, packed and ready to ship.
+	waveID := h.id(`INSERT INTO wms_pick_waves(company_id,warehouse_id,number,status,created_by) VALUES($1,$2,$3,'RELEASED',$4) RETURNING id`,
+		f.CompanyID, f.WarehouseID, h.uniq("QMAH-WAVE"), f.AdminID)
+	binID := h.id(`INSERT INTO wms_bins(company_id,warehouse_id,code,name) VALUES($1,$2,$3,'QMA bin') RETURNING id`, f.CompanyID, f.WarehouseID, h.uniq("QMAH-BIN"))
+	taskID := h.id(`INSERT INTO wms_pick_tasks(company_id,wave_id,product_id,source_bin_id,requested_qty,picked_qty,status) VALUES($1,$2,$3,$4,1,1,'PACKED') RETURNING id`,
+		f.CompanyID, waveID, held, binID)
+	shipPath := fmt.Sprintf("/wms/pick-tasks/%d/ship", taskID)
+
+	// MRP work order consuming the held product from a WIP warehouse.
+	finished := h.product("QMA finished good")
+	wipWH := h.warehouse("QMA WIP")
+	bomID := h.id(`INSERT INTO mrp_boms(company_id,product_id,version,effective_from,created_by) VALUES($1,$2,$3,CURRENT_DATE,$4) RETURNING id`,
+		f.CompanyID, finished, h.uniq("V"), f.AdminID)
+	h.exec(`INSERT INTO mrp_bom_lines(bom_id,component_product_id,quantity) VALUES($1,$2,1)`, bomID, held)
+	workOrderID := h.id(`INSERT INTO mrp_work_orders(company_id,number,product_id,bom_id,planned_qty,status,created_by,warehouse_id) VALUES($1,$2,$3,$4,1,'IN_PROGRESS',$5,$6) RETURNING id`,
+		f.CompanyID, h.uniq("WO-QMAH"), finished, bomID, f.AdminID, f.WarehouseID)
+	h.exec(`INSERT INTO mrp_wip_locations(company_id,warehouse_id,wip_warehouse_id,name,created_by) VALUES($1,$2,$3,'QMA WIP',$4)`,
+		f.CompanyID, f.WarehouseID, wipWH, f.AdminID)
+	executor := mrp.NewProductionExecutor(p, h.inv)
+
+	// Procurement goods returns: one line of the held product, and a second
+	// GRN whose return has a free line 1 and a held line 2.
+	procSvc := procurement.NewService(slog.New(slog.NewTextHandler(rc11LogWriter{t}, nil)), procurement.NewRepository(p), h.inv, nil, nil, nil, nil)
+	grnLineID := h.id(`SELECT id FROM grn_lines WHERE grn_id=$1 AND product_id=$2`, f.GRNID, held)
+	singleReturn, err := procSvc.CreateGoodsReturnGRN(ctx, procurement.CreateGoodsReturnGRNInput{
+		GRNID: f.GRNID, CompanyID: f.CompanyID, CreatedBy: f.AdminID, Reason: "QMA single",
+		Lines: []procurement.GoodsReturnGRNLineInput{{GRNLineID: grnLineID, ProductID: held, QuantityReturned: 1, UnitCost: 100, LineOrder: 1}},
+	})
+	require.NoError(t, err)
+	grn2 := h.id(`INSERT INTO grns(number,po_id,supplier_id,warehouse_id,status,company_id) VALUES($1,$2,$3,$4,'POSTED',$5) RETURNING id`,
+		h.uniq("GRN-QMAH"), f.POID, f.SupplierID, f.WarehouseID, f.CompanyID)
+	grn2Free := h.id(`INSERT INTO grn_lines(grn_id,product_id,qty,unit_cost) VALUES($1,$2,5,100) RETURNING id`, grn2, free)
+	grn2Held := h.id(`INSERT INTO grn_lines(grn_id,product_id,qty,unit_cost) VALUES($1,$2,5,100) RETURNING id`, grn2, held)
+	multiReturn, err := procSvc.CreateGoodsReturnGRN(ctx, procurement.CreateGoodsReturnGRNInput{
+		GRNID: grn2, CompanyID: f.CompanyID, CreatedBy: f.AdminID, Reason: "QMA multi",
+		Lines: []procurement.GoodsReturnGRNLineInput{
+			{GRNLineID: grn2Free, ProductID: free, QuantityReturned: 1, UnitCost: 100, LineOrder: 1},
+			{GRNLineID: grn2Held, ProductID: held, QuantityReturned: 1, UnitCost: 100, LineOrder: 2},
+		},
+	})
+	require.NoError(t, err)
+
+	// POS terminal on the fixture warehouse, an open session, and two tickets.
+	terminalID := h.id(`INSERT INTO pos_terminals(company_id,code,name,warehouse_id) VALUES($1,$2,'QMA terminal',$3) RETURNING id`, f.CompanyID, h.uniq("QMAH-T"), f.WarehouseID)
+	posSessionID := h.id(`INSERT INTO pos_sessions(company_id,terminal_id,cashier_id,status) VALUES($1,$2,$3,'OPEN') RETURNING id`, f.CompanyID, terminalID, f.AdminID)
+	singleTicket, singleTotal := h.posTicket(posSessionID, held)
+	multiTicket, multiTotal := h.posTicket(posSessionID, free, held)
+
+	// Distribution load in transit with a free item 1 and a held item 2.
+	today := time.Now().UTC().Format("2006-01-02")
+	res := h.postJSON("/distribution/planning/horizons", map[string]any{
+		"warehouse_id": f.WarehouseID, "planning_start_date": today, "planning_end_date": time.Now().UTC().AddDate(0, 0, 7).Format("2006-01-02"),
+	})
+	require.Less(t, res.status, 300, string(res.body))
+	res = h.postJSON("/distribution/loads/", map[string]any{"origin_warehouse_id": f.WarehouseID, "destination_city": "Jakarta", "destination_country": "ID"})
+	require.Equal(t, http.StatusCreated, res.status, string(res.body))
+	loadID := h.id(`SELECT id FROM loads WHERE company_id=$1 ORDER BY id DESC LIMIT 1`, f.CompanyID)
+	res = h.postJSON(fmt.Sprintf("/distribution/loads/%d/shipments", loadID), map[string]any{
+		"shipment_number": h.uniq("QMAH-SHIP"), "shipment_type": "DELIVERY",
+		"lines": []map[string]any{{"product_id": free, "quantity": 1}, {"product_id": held, "quantity": 1}},
+	})
+	require.Equal(t, http.StatusCreated, res.status, string(res.body))
+	res = h.postJSON(fmt.Sprintf("/distribution/loads/%d/ready", loadID), map[string]any{})
+	require.Equal(t, http.StatusOK, res.status, string(res.body))
+	carrierID := h.id(`INSERT INTO carriers(company_id,carrier_name,carrier_code,created_by,updated_by) VALUES($1,'QMA carrier',$2,$3,$3) RETURNING id`, f.CompanyID, h.uniq("QMAH-CAR"), f.AdminID)
+	res = h.postJSON(fmt.Sprintf("/distribution/loads/%d/dispatch", loadID), map[string]any{"carrier_id": carrierID, "carrier_service_type": "STANDARD"})
+	require.Equal(t, http.StatusOK, res.status, string(res.body))
+	require.Equal(t, "IN_TRANSIT", h.str(`SELECT status FROM loads WHERE id=$1`, loadID))
+	deliverPath := fmt.Sprintf("/distribution/loads/%d/deliver", loadID)
+
+	// --- The hold: ACTIVE, PRODUCT, company-wide (no warehouse). ---
+	holdID := h.hold(f.CompanyID, held, nil)
+
+	t.Run("blocked", func(t *testing.T) {
+		heldMoves, freeMoves := h.moves(held), h.moves(free)
+		requireNoMove := func(step string) {
+			t.Helper()
+			require.Equal(t, heldMoves, h.moves(held), "%s: no movement of the held product", step)
+			require.Equal(t, freeMoves, h.moves(free), "%s: no movement of the free product", step)
+		}
+
+		// Inventory adjustment document: flash, still DRAFT.
+		h.requireHoldFlash(h.postForm(adjPath, url.Values{}), holdID)
+		require.Equal(t, "DRAFT", h.str(`SELECT status::text FROM inventory_adjustments WHERE id=$1`, adjID))
+		requireNoMove("adjustment document")
+
+		// Delivery Confirm: flash, status unchanged.
+		h.requireHoldFlash(h.postForm(confirmPath, url.Values{}), holdID)
+		require.Equal(t, doStatus, h.str(`SELECT status::text FROM delivery_orders WHERE id=$1`, doID))
+		requireNoMove("delivery confirm")
+
+		// WMS ship: 409 with the hold, task still PACKED.
+		h.requireHold409(h.do(http.MethodPost, shipPath, "", nil), holdID)
+		require.Equal(t, "PACKED", h.str(`SELECT status FROM wms_pick_tasks WHERE id=$1`, taskID))
+		requireNoMove("wms ship")
+
+		// MRP: the material issue is a transfer and is not gated...
+		require.NoError(t, executor.MoveMaterial(ctx, mrp.MaterialMovementInput{
+			CompanyID: f.CompanyID, ActorID: f.AdminID, WorkOrderID: workOrderID, ProductID: held, Quantity: 1, IdempotencyKey: h.uniq("QMAH-ISSUE"),
+		}))
+		require.InDelta(t, 1, h.balance(wipWH, held), 1e-9, "the issue transfer posts while the hold is active")
+		heldMoves = h.moves(held)
+		// ...but Complete consumes the held component from WIP (Qty < 0).
+		_, err := executor.Complete(ctx, mrp.CompletionInput{CompanyID: f.CompanyID, ActorID: f.AdminID, WorkOrderID: workOrderID, Quantity: 1, IdempotencyKey: h.uniq("QMAH-DONE")})
+		require.ErrorIs(t, err, inventory.ErrQualityHold)
+		require.Zero(t, h.count(`SELECT COUNT(*) FROM mrp_production_events WHERE work_order_id=$1`, workOrderID))
+		require.Equal(t, "IN_PROGRESS", h.str(`SELECT status FROM mrp_work_orders WHERE id=$1`, workOrderID))
+		require.InDelta(t, 1, h.balance(wipWH, held), 1e-9)
+		requireNoMove("mrp complete")
+
+		// Procurement goods return, single and multi-line: nothing moves.
+		_, err = procSvc.ConfirmGoodsReturnGRN(ctx, singleReturn.ID, f.AdminID)
+		require.ErrorIs(t, err, inventory.ErrQualityHold)
+		_, err = procSvc.ConfirmGoodsReturnGRN(ctx, multiReturn.ID, f.AdminID)
+		var qh *inventory.QualityHoldError
+		require.ErrorAs(t, err, &qh)
+		require.Equal(t, holdID, qh.HoldID)
+		require.Equal(t, 2, h.count(`SELECT COUNT(*) FROM goods_return_grns WHERE id IN ($1,$2) AND status='DRAFT'`, singleReturn.ID, multiReturn.ID))
+		requireNoMove("procurement return")
+
+		// POS, single and multi-line: 409 before AddPayment, no payment.
+		h.requireHold409(h.posPay(singleTicket, singleTotal), holdID)
+		h.requireHold409(h.posPay(multiTicket, multiTotal), holdID)
+		require.Zero(t, h.count(`SELECT COUNT(*) FROM pos_payments WHERE ticket_id IN ($1,$2)`, singleTicket, multiTicket))
+		require.Equal(t, 2, h.count(`SELECT COUNT(*) FROM pos_tickets WHERE id IN ($1,$2) AND status='DRAFT'`, singleTicket, multiTicket))
+		requireNoMove("pos sale")
+
+		// Distribution load with a free item 1 and a held item 2. The
+		// distribution error mapping is unchanged by S24 (the typed error
+		// surfaces as its generic 500); the same request succeeds once the
+		// hold is released (below), so the refusal is the hold's.
+		res := h.postJSON(deliverPath, map[string]any{})
+		require.Equal(t, http.StatusInternalServerError, res.status, string(res.body))
+		require.Equal(t, "IN_TRANSIT", h.str(`SELECT status FROM loads WHERE id=$1`, loadID))
+		requireNoMove("distribution deliver")
+
+		// A stock take with a negative variance on the held product posts.
+		before := h.balance(f.WarehouseID, held)
+		takeID, err := h.inv.CreateStockTake(ctx, inventory.CreateStockTakeInput{WarehouseID: f.WarehouseID, Note: "QMA count", TakenAt: time.Now().UTC(), CreatedBy: f.AdminID})
+		require.NoError(t, err)
+		require.NoError(t, h.inv.AddStockTakeLine(ctx, inventory.AddStockTakeLineInput{StockTakeID: takeID, ProductID: held, PhysicalQty: before - 1, Note: "QMA short"}))
+		require.NoError(t, h.inv.PostStockTake(ctx, takeID, f.AdminID))
+		require.Equal(t, heldMoves+1, h.moves(held), "the stock take moves the held product")
+		require.InDelta(t, before-1, h.balance(f.WarehouseID, held), 1e-9)
+	})
+
+	h.release(holdID, f.CompanyID)
+
+	t.Run("released", func(t *testing.T) {
+		freeMoves := h.moves(free)
+
+		res := h.postForm(adjPath, url.Values{})
+		require.Equal(t, http.StatusSeeOther, res.status)
+		require.NotNil(t, res.flash)
+		require.Equal(t, "success", res.flash.Kind)
+		require.Equal(t, "POSTED", h.str(`SELECT status::text FROM inventory_adjustments WHERE id=$1`, adjID))
+
+		res = h.postForm(confirmPath, url.Values{})
+		require.Equal(t, http.StatusSeeOther, res.status)
+		require.Equal(t, "CONFIRMED", h.str(`SELECT status::text FROM delivery_orders WHERE id=$1`, doID))
+
+		res = h.do(http.MethodPost, shipPath, "", nil)
+		require.Equal(t, http.StatusOK, res.status, string(res.body))
+		require.Equal(t, "SHIPPED", h.str(`SELECT status FROM wms_pick_tasks WHERE id=$1`, taskID))
+
+		order, err := executor.Complete(ctx, mrp.CompletionInput{CompanyID: f.CompanyID, ActorID: f.AdminID, WorkOrderID: workOrderID, Quantity: 1, IdempotencyKey: h.uniq("QMAH-DONE")})
+		require.NoError(t, err)
+		require.Equal(t, "COMPLETED", order.Status)
+		require.InDelta(t, 0, h.balance(wipWH, held), 1e-9)
+
+		ret, err := procSvc.ConfirmGoodsReturnGRN(ctx, singleReturn.ID, f.AdminID)
+		require.NoError(t, err)
+		require.Equal(t, procurement.GoodsReturnStatusConfirmed, ret.Status)
+		ret, err = procSvc.ConfirmGoodsReturnGRN(ctx, multiReturn.ID, f.AdminID)
+		require.NoError(t, err)
+		require.Equal(t, procurement.GoodsReturnStatusConfirmed, ret.Status)
+
+		res = h.posPay(singleTicket, singleTotal)
+		require.Equal(t, http.StatusOK, res.status, string(res.body))
+		res = h.posPay(multiTicket, multiTotal)
+		require.Equal(t, http.StatusOK, res.status, string(res.body))
+		require.Equal(t, 2, h.count(`SELECT COUNT(*) FROM pos_tickets WHERE id IN ($1,$2) AND status='COMPLETED'`, singleTicket, multiTicket))
+
+		res = h.postJSON(deliverPath, map[string]any{})
+		require.Equal(t, http.StatusOK, res.status, string(res.body))
+		require.Equal(t, "DELIVERED", h.str(`SELECT status FROM loads WHERE id=$1`, loadID))
+
+		// The free product left in the multi-line return, POS ticket and load.
+		require.Equal(t, freeMoves+3, h.moves(free))
+	})
+
+	t.Run("another company's hold has no effect", func(t *testing.T) {
+		// A shared product (no company) can be held by any company; the
+		// checker derives the company from the warehouse, so a foreign hold
+		// blocks the foreign warehouse only.
+		sharedProduct := h.id(`INSERT INTO products(sku,name,category_id,unit_id,price) VALUES($1,'QMA shared widget',$2,$3,100) RETURNING id`, h.uniq("QMAHSH"), h.cat, h.unit)
+		foreignCo := h.id(`INSERT INTO companies(code,name,base_currency) VALUES($1,'QMA hold other','IDR') RETURNING id`, h.uniq("QMAHCO"))
+		foreignBranch := h.id(`INSERT INTO branches(company_id,code,name) VALUES($1,$2,'QMA hold other branch') RETURNING id`, foreignCo, h.uniq("QMAHBR"))
+		foreignWH := h.id(`INSERT INTO warehouses(branch_id,code,name) VALUES($1,$2,'QMA hold other wh') RETURNING id`, foreignBranch, h.uniq("QMAHFWH"))
+		h.stock(f.WarehouseID, sharedProduct, 5)
+		h.stock(foreignWH, sharedProduct, 5)
+		foreignHold := h.hold(foreignCo, sharedProduct, nil)
+
+		_, err := h.inv.PostAdjustment(ctx, inventory.AdjustmentInput{Code: h.uniq("QMAH-OUT"), WarehouseID: f.WarehouseID, ProductID: sharedProduct, Qty: -1, ActorID: f.AdminID})
+		require.NoError(t, err, "a foreign company's hold must not block this company's warehouse")
+		_, err = h.inv.PostAdjustment(ctx, inventory.AdjustmentInput{Code: h.uniq("QMAH-OUT"), WarehouseID: foreignWH, ProductID: sharedProduct, Qty: -1, ActorID: f.AdminID})
+		var qh *inventory.QualityHoldError
+		require.ErrorAs(t, err, &qh, "the same hold blocks its own company's warehouse")
+		require.Equal(t, foreignHold, qh.HoldID)
+		h.release(foreignHold, foreignCo)
+	})
+
+	t.Run("a warehouse-scoped hold blocks only that warehouse", func(t *testing.T) {
+		product := h.product("QMA scoped widget")
+		whB := h.warehouse("QMA warehouse B")
+		h.stock(f.WarehouseID, product, 5)
+		h.stock(whB, product, 5)
+		scoped := h.hold(f.CompanyID, product, &whB)
+
+		_, err := h.inv.PostAdjustment(ctx, inventory.AdjustmentInput{Code: h.uniq("QMAH-OUT"), WarehouseID: f.WarehouseID, ProductID: product, Qty: -1, ActorID: f.AdminID})
+		require.NoError(t, err, "a hold scoped to warehouse B must not block warehouse A")
+		_, err = h.inv.PostAdjustment(ctx, inventory.AdjustmentInput{Code: h.uniq("QMAH-OUT"), WarehouseID: whB, ProductID: product, Qty: -1, ActorID: f.AdminID})
+		var qh *inventory.QualityHoldError
+		require.ErrorAs(t, err, &qh)
+		require.Equal(t, scoped, qh.HoldID)
+		h.release(scoped, f.CompanyID)
+	})
 }

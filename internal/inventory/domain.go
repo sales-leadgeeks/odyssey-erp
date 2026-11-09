@@ -83,6 +83,9 @@ type AdjustmentInput struct {
 	// a physical sub-ledger and post their own accounting entry in the caller's
 	// transaction (for example, manufacturing WIP).
 	SkipIntegration bool
+	// SkipHoldCheck is set only by PostStockTake; a stock take records what is
+	// physically there and must not be blocked by a hold.
+	SkipHoldCheck bool
 }
 
 // TransferInput describes transfer request between warehouses.

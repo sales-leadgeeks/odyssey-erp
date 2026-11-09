@@ -78,6 +78,9 @@ func (r *Repository) WithTx(ctx context.Context, fn func(context.Context, TxRepo
 	return tx.Commit(ctx)
 }
 
+// PGXTx exposes the underlying transaction so the hold checker runs inside it.
+func (t *txRepo) PGXTx() pgx.Tx { return t.tx }
+
 func (r *Repository) TransactionRepository(tx pgx.Tx) TxRepository {
 	return &txRepo{queries: r.queries.WithTx(tx), tx: tx}
 }

@@ -11,6 +11,75 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const activeQMSHoldForProduct = `-- name: ActiveQMSHoldForProduct :one
+SELECT h.id, h.reason
+FROM qms_holds h
+WHERE h.company_id = (
+        SELECT b.company_id
+        FROM warehouses w
+        JOIN branches b ON b.id = w.branch_id
+        WHERE w.id = $1::bigint
+    )
+  AND h.product_id = $2::bigint
+  AND h.status = 'ACTIVE'
+  AND (h.warehouse_id IS NULL OR h.warehouse_id = $1::bigint)
+  AND (h.lot_id IS NULL OR $3::bigint = 0 OR h.lot_id = $3::bigint)
+ORDER BY h.id
+LIMIT 1
+`
+
+type ActiveQMSHoldForProductParams struct {
+	WarehouseID int64 `json:"warehouse_id"`
+	ProductID   int64 `json:"product_id"`
+	LotID       int64 `json:"lot_id"`
+}
+
+type ActiveQMSHoldForProductRow struct {
+	ID     int64  `json:"id"`
+	Reason string `json:"reason"`
+}
+
+// The oldest ACTIVE hold blocking an outbound move of the product from the
+// warehouse. The company is the warehouse's (warehouses.branch_id ->
+// branches.company_id). A hold without a warehouse blocks every warehouse of
+// its company; a hold without a lot (or lot_id = 0) blocks every lot.
+func (q *Queries) ActiveQMSHoldForProduct(ctx context.Context, arg ActiveQMSHoldForProductParams) (ActiveQMSHoldForProductRow, error) {
+	row := q.db.QueryRow(ctx, activeQMSHoldForProduct, arg.WarehouseID, arg.ProductID, arg.LotID)
+	var i ActiveQMSHoldForProductRow
+	err := row.Scan(&i.ID, &i.Reason)
+	return i, err
+}
+
+const activeQMSHoldForReference = `-- name: ActiveQMSHoldForReference :one
+SELECT id, reason
+FROM qms_holds
+WHERE company_id = $1
+  AND reference_module = $2
+  AND reference_id = $3
+  AND status = 'ACTIVE'
+ORDER BY id
+LIMIT 1
+`
+
+type ActiveQMSHoldForReferenceParams struct {
+	CompanyID       int64  `json:"company_id"`
+	ReferenceModule string `json:"reference_module"`
+	ReferenceID     int64  `json:"reference_id"`
+}
+
+type ActiveQMSHoldForReferenceRow struct {
+	ID     int64  `json:"id"`
+	Reason string `json:"reason"`
+}
+
+// The oldest ACTIVE hold on (module, reference_id) in the company.
+func (q *Queries) ActiveQMSHoldForReference(ctx context.Context, arg ActiveQMSHoldForReferenceParams) (ActiveQMSHoldForReferenceRow, error) {
+	row := q.db.QueryRow(ctx, activeQMSHoldForReference, arg.CompanyID, arg.ReferenceModule, arg.ReferenceID)
+	var i ActiveQMSHoldForReferenceRow
+	err := row.Scan(&i.ID, &i.Reason)
+	return i, err
+}
+
 const createATEIntegration = `-- name: CreateATEIntegration :one
 INSERT INTO qms_ate_integrations (
     company_id, equipment_name, ip_address, protocol, status, last_ping_at

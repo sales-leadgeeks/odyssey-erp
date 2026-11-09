@@ -2,8 +2,11 @@ package main
 
 import (
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
+	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
+	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -17,4 +20,18 @@ func wireAuditLoggers(audit *shared.AuditLogger, arService *ar.Service, apServic
 	apService.SetAuditLogger(audit)
 	cmmsService.SetAuditLogger(audit)
 	qmsService.SetAuditLogger(audit)
+}
+
+// wireQualityHolds attaches the QMS service as the quality-hold checker of
+// inventory (every outbound adjustment) and of the MRP handler, only under
+// RELEASE_PROFILE=full (unset counts as full). The bounded profiles do not
+// serve QMS, so they keep today's behaviour: no checker, no hold lookups.
+// It reports whether it wired.
+func wireQualityHolds(profile app.ReleaseProfile, inventoryService *inventory.Service, mrpHandler *mrp.Handler, qmsService *qms.Service) bool {
+	if profile != app.ReleaseProfileFull {
+		return false
+	}
+	inventoryService.SetHoldChecker(qmsService)
+	mrpHandler.SetHoldChecker(qmsService)
+	return true
 }

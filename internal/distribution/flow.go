@@ -24,6 +24,14 @@ type InventoryGateway interface {
 	PostAdjustment(context.Context, InventoryAdjustmentInput) error
 }
 
+// OutboundHoldChecker is an optional InventoryGateway extension: when the
+// gateway implements it, DeliverLoad checks every item for an active quality
+// hold before posting the first one. Gateways (and test fakes) without it skip
+// the pre-check.
+type OutboundHoldChecker interface {
+	CheckOutboundHolds(context.Context, []InventoryAdjustmentInput) error
+}
+
 type ShipmentCreateInput struct {
 	CompanyID              int64
 	ShipmentNumber         string

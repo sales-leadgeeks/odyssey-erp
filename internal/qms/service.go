@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -886,6 +888,21 @@ func (s *Service) ReleaseQualityHold(ctx context.Context, id, companyID, actorID
 	}
 	s.record(ctx, actorID, AuditEntityHold, "release", id, nil)
 	return nil
+}
+
+// ActiveHold implements inventory.HoldChecker: it reports the active hold
+// blocking an outbound move of productID from warehouseID (lotID 0 = any
+// lot). The company is derived from the warehouse. With tx nil the query runs
+// on the pool; "no hold" is (0, "", nil).
+func (s *Service) ActiveHold(ctx context.Context, tx pgx.Tx, productID, warehouseID, lotID int64) (int64, string, error) {
+	return s.repo.ActiveHoldForProduct(ctx, tx, productID, warehouseID, lotID)
+}
+
+// ActiveHoldForReference implements inventory.HoldChecker: it reports the
+// active hold on (module, referenceID) in companyID. With tx nil the query
+// runs on the pool; "no hold" is (0, "", nil).
+func (s *Service) ActiveHoldForReference(ctx context.Context, tx pgx.Tx, companyID int64, module string, referenceID int64) (int64, string, error) {
+	return s.repo.ActiveHoldForReference(ctx, tx, companyID, module, referenceID)
 }
 
 // =============================================================================
