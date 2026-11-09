@@ -644,3 +644,21 @@ SELECT EXISTS (
 SELECT EXISTS (
     SELECT 1 FROM products WHERE id = $1 AND (company_id IS NULL OR company_id = $2)
 ) AS visible;
+
+-- name: WarehouseInCompany :one
+-- warehouses has no company_id; the company is the branch's.
+SELECT EXISTS (
+    SELECT 1 FROM warehouses w
+    JOIN branches b ON b.id = w.branch_id
+    WHERE w.id = sqlc.arg(warehouse_id)::bigint AND b.company_id = sqlc.arg(company_id)::bigint
+) AS in_company;
+
+-- name: GetLotForHold :one
+-- The lot's product and warehouse, when the lot's warehouse belongs to the
+-- company (inventory_lots.warehouse_id -> warehouses.branch_id ->
+-- branches.company_id).
+SELECT l.product_id, l.warehouse_id
+FROM inventory_lots l
+JOIN warehouses w ON w.id = l.warehouse_id
+JOIN branches b ON b.id = w.branch_id
+WHERE l.id = sqlc.arg(lot_id)::bigint AND b.company_id = sqlc.arg(company_id)::bigint;

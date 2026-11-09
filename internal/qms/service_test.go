@@ -528,6 +528,44 @@ func TestCAPANCRLinkDecision(t *testing.T) {
 	}
 }
 
+// ValidateHoldScope (and CreateQualityHold before any repository call,
+// repo nil here) refuses a PRODUCT hold whose ProductID differs from its
+// ReferenceID, a lot without a product, and non-positive ids.
+func TestValidateHoldScope(t *testing.T) {
+	ptr := func(v int64) *int64 { return &v }
+	tests := []struct {
+		name string
+		req  CreateQualityHoldRequest
+		ok   bool
+	}{
+		{"product hold, same product", CreateQualityHoldRequest{ReferenceModule: HoldModuleProduct, ReferenceID: 5, ProductID: ptr(5)}, true},
+		{"product hold, other product", CreateQualityHoldRequest{ReferenceModule: HoldModuleProduct, ReferenceID: 5, ProductID: ptr(6)}, false},
+		{"work order hold with product and lot", CreateQualityHoldRequest{ReferenceModule: HoldModuleWorkOrder, ReferenceID: 9, ProductID: ptr(6), LotID: ptr(3)}, true},
+		{"lot without product", CreateQualityHoldRequest{ReferenceModule: HoldModuleWorkOrder, ReferenceID: 9, LotID: ptr(3)}, false},
+		{"zero warehouse", CreateQualityHoldRequest{ReferenceModule: HoldModuleWorkOrder, ReferenceID: 9, WarehouseID: ptr(0)}, false},
+		{"negative product", CreateQualityHoldRequest{ReferenceModule: HoldModuleWorkOrder, ReferenceID: 9, ProductID: ptr(-1)}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateHoldScope(tt.req)
+			if tt.ok && err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			if !tt.ok && !errors.Is(err, ErrInvalidHoldScope) {
+				t.Fatalf("err = %v, want ErrInvalidHoldScope", err)
+			}
+		})
+	}
+
+	svc := NewService(nil)
+	_, err := svc.CreateQualityHold(context.Background(), CreateQualityHoldRequest{
+		CompanyID: 1, ActorID: 1, ReferenceModule: "product", ReferenceID: 5, ProductID: ptr(6),
+	})
+	if !errors.Is(err, ErrInvalidHoldScope) {
+		t.Fatalf("CreateQualityHold err = %v, want ErrInvalidHoldScope", err)
+	}
+}
+
 func TestNCROpenCAPAsUserMessage(t *testing.T) {
 	err := fmt.Errorf("%w: NCR 4 has 2 open CAPA(s)", ErrNCROpenCAPAs)
 	if got := UserMessage(err); !strings.Contains(got, "open CAPAs") {

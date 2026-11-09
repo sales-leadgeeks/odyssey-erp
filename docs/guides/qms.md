@@ -159,6 +159,13 @@ A product hold stops shipping that product company-wide until it is
 released at `/qms/holds`; check the hold before raising it. A release
 matching no `ACTIVE` hold of the session company answers `404`.
 
+Every hold's scope is checked against its company when it is raised: a
+`PRODUCT` hold's product is its reference (a different product is
+refused), any hold's product must be visible to the company, its warehouse
+must belong to one of the company's branches, and a lot needs a product and
+must be a lot of that product (and of the hold's warehouse, when one is
+set) in one of the company's warehouses.
+
 ## Separation of duties
 
 - The user who detected or created an NCR cannot approve its disposition.

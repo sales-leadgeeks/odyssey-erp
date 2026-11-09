@@ -712,6 +712,31 @@ func (r *Repository) SupplierVisibleToCompany(ctx context.Context, supplierID, c
 
 // ProductVisibleToCompany reports whether the product exists and is either
 // shared (no company) or owned by companyID.
+// WarehouseInCompany reports whether the warehouse belongs to companyID
+// through its branch (warehouses has no company_id).
+func (r *Repository) WarehouseInCompany(ctx context.Context, warehouseID, companyID int64) (bool, error) {
+	if warehouseID <= 0 || companyID <= 0 {
+		return false, nil
+	}
+	return r.queries.WarehouseInCompany(ctx, sqlc.WarehouseInCompanyParams{WarehouseID: warehouseID, CompanyID: companyID})
+}
+
+// LotInCompany returns the product and warehouse of a lot whose warehouse
+// belongs to companyID; found is false otherwise.
+func (r *Repository) LotInCompany(ctx context.Context, lotID, companyID int64) (productID, warehouseID int64, found bool, err error) {
+	if lotID <= 0 || companyID <= 0 {
+		return 0, 0, false, nil
+	}
+	row, err := r.queries.GetLotForHold(ctx, sqlc.GetLotForHoldParams{LotID: lotID, CompanyID: companyID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, 0, false, nil
+		}
+		return 0, 0, false, err
+	}
+	return row.ProductID, row.WarehouseID, true, nil
+}
+
 func (r *Repository) ProductVisibleToCompany(ctx context.Context, productID, companyID int64) (bool, error) {
 	if productID <= 0 || companyID <= 0 {
 		return false, nil

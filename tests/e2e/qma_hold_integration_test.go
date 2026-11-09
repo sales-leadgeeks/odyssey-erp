@@ -110,6 +110,64 @@ func TestQMAHoldProductRule(t *testing.T) {
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM qms_holds WHERE reason=$1`, foreignReason))
 }
 
+// TestQMAHoldScopeRule: CreateQualityHold checks every scope field against
+// the company. A PRODUCT hold with a different ProductID, a product, warehouse
+// or lot of another company, a lot without a product, and a lot of another
+// product or warehouse are refused and write nothing; a WORK_ORDER hold may
+// carry the company's product, warehouse and lot.
+func TestQMAHoldScopeRule(t *testing.T) {
+	p, f := newRC11Fixture(t)
+	h := newQMAQMSHarness(t, p, f)
+	ctx := context.Background()
+
+	foreignCo, _ := h.foreignCompany()
+	categoryID := h.id(`INSERT INTO categories(code,name,company_id) VALUES($1,'QMA scope cat',$2) RETURNING id`, h.uniq("QMASCAT"), foreignCo)
+	unitID := h.id(`INSERT INTO units(code,name) VALUES($1,'Unit') RETURNING id`, h.uniq("QMASU"))
+	foreignProduct := h.id(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id) VALUES($1,'QMA scope foreign widget',$2,$3,100,$4) RETURNING id`,
+		h.uniq("QMASSKU"), categoryID, unitID, foreignCo)
+	ownProduct2 := h.id(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id) VALUES($1,'QMA scope own widget 2',$2,$3,100,$4) RETURNING id`,
+		h.uniq("QMASSKU"), categoryID, unitID, f.CompanyID)
+	foreignBranch := h.id(`INSERT INTO branches(company_id,code,name) VALUES($1,$2,'QMA scope foreign branch') RETURNING id`, foreignCo, h.uniq("QMASBR"))
+	foreignWarehouse := h.id(`INSERT INTO warehouses(branch_id,code,name) VALUES($1,$2,'QMA scope foreign wh') RETURNING id`, foreignBranch, h.uniq("QMASWH"))
+	ownWarehouse2 := h.id(`INSERT INTO warehouses(branch_id,code,name) VALUES($1,$2,'QMA scope own wh 2') RETURNING id`, f.BranchID, h.uniq("QMASWH"))
+	ownLot := h.id(`INSERT INTO inventory_lots(product_id,warehouse_id,lot_number) VALUES($1,$2,$3) RETURNING id`, f.ProductID, f.WarehouseID, h.uniq("QMASLOT"))
+	foreignLot := h.id(`INSERT INTO inventory_lots(product_id,warehouse_id,lot_number) VALUES($1,$2,$3) RETURNING id`, f.ProductID, foreignWarehouse, h.uniq("QMASLOT"))
+
+	ptr := func(v int64) *int64 { return &v }
+	workOrder := h.id(`SELECT COALESCE(MAX(reference_id), 0) + 1000 FROM qms_holds`)
+	for _, tc := range []struct {
+		name    string
+		req     qms.CreateQualityHoldRequest
+		wantErr error
+	}{
+		{"product hold with another product", qms.CreateQualityHoldRequest{ReferenceModule: qms.HoldModuleProduct, ReferenceID: f.ProductID, ProductID: ptr(ownProduct2)}, qms.ErrInvalidHoldScope},
+		{"work order hold with a foreign product", qms.CreateQualityHoldRequest{ReferenceModule: qms.HoldModuleWorkOrder, ReferenceID: workOrder, ProductID: ptr(foreignProduct)}, qms.ErrProductNotFound},
+		{"product hold in a foreign warehouse", qms.CreateQualityHoldRequest{ReferenceModule: qms.HoldModuleProduct, ReferenceID: f.ProductID, WarehouseID: ptr(foreignWarehouse)}, qms.ErrWarehouseNotFound},
+		{"product hold on a foreign lot", qms.CreateQualityHoldRequest{ReferenceModule: qms.HoldModuleProduct, ReferenceID: f.ProductID, LotID: ptr(foreignLot)}, qms.ErrLotNotFound},
+		{"lot without a product", qms.CreateQualityHoldRequest{ReferenceModule: qms.HoldModuleWorkOrder, ReferenceID: workOrder, LotID: ptr(ownLot)}, qms.ErrInvalidHoldScope},
+		{"lot of another product", qms.CreateQualityHoldRequest{ReferenceModule: qms.HoldModuleProduct, ReferenceID: ownProduct2, LotID: ptr(ownLot)}, qms.ErrInvalidHoldScope},
+		{"lot of another warehouse", qms.CreateQualityHoldRequest{ReferenceModule: qms.HoldModuleProduct, ReferenceID: f.ProductID, WarehouseID: ptr(ownWarehouse2), LotID: ptr(ownLot)}, qms.ErrInvalidHoldScope},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reason := h.uniq("QMA-SCOPE-HOLD")
+			req := tc.req
+			req.CompanyID, req.ActorID, req.Reason = f.CompanyID, f.AdminID, reason
+			_, err := h.svc.CreateQualityHold(ctx, req)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Zero(t, h.count(`SELECT COUNT(*) FROM qms_holds WHERE reason=$1`, reason))
+		})
+	}
+
+	reason := h.uniq("QMA-SCOPE-HOLD-OK")
+	hold, err := h.svc.CreateQualityHold(ctx, qms.CreateQualityHoldRequest{
+		CompanyID: f.CompanyID, ActorID: f.AdminID, Reason: reason, ReferenceModule: qms.HoldModuleWorkOrder, ReferenceID: workOrder,
+		ProductID: ptr(f.ProductID), WarehouseID: ptr(f.WarehouseID), LotID: ptr(ownLot),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM qms_holds WHERE id=$1 AND product_id=$2 AND warehouse_id=$3 AND lot_id=$4`,
+		hold.ID, f.ProductID, f.WarehouseID, ownLot))
+}
+
 // qmaHoldPerms grants the outbound-move routes to one user.
 type qmaHoldPerms struct{ userID int64 }
 

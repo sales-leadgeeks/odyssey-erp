@@ -584,6 +584,34 @@ func (q *Queries) GetLabSample(ctx context.Context, arg GetLabSampleParams) (Qms
 	return i, err
 }
 
+const getLotForHold = `-- name: GetLotForHold :one
+SELECT l.product_id, l.warehouse_id
+FROM inventory_lots l
+JOIN warehouses w ON w.id = l.warehouse_id
+JOIN branches b ON b.id = w.branch_id
+WHERE l.id = $1::bigint AND b.company_id = $2::bigint
+`
+
+type GetLotForHoldParams struct {
+	LotID     int64 `json:"lot_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type GetLotForHoldRow struct {
+	ProductID   int64 `json:"product_id"`
+	WarehouseID int64 `json:"warehouse_id"`
+}
+
+// The lot's product and warehouse, when the lot's warehouse belongs to the
+// company (inventory_lots.warehouse_id -> warehouses.branch_id ->
+// branches.company_id).
+func (q *Queries) GetLotForHold(ctx context.Context, arg GetLotForHoldParams) (GetLotForHoldRow, error) {
+	row := q.db.QueryRow(ctx, getLotForHold, arg.LotID, arg.CompanyID)
+	var i GetLotForHoldRow
+	err := row.Scan(&i.ProductID, &i.WarehouseID)
+	return i, err
+}
+
 const getNCR = `-- name: GetNCR :one
 SELECT id, company_id, number, title, description, source_type, source_id, source_reference,
        category, severity, status, detected_by, detected_at, detected_location,
@@ -3104,4 +3132,25 @@ func (q *Queries) UpdateSupplierQuality(ctx context.Context, arg UpdateSupplierQ
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const warehouseInCompany = `-- name: WarehouseInCompany :one
+SELECT EXISTS (
+    SELECT 1 FROM warehouses w
+    JOIN branches b ON b.id = w.branch_id
+    WHERE w.id = $1::bigint AND b.company_id = $2::bigint
+) AS in_company
+`
+
+type WarehouseInCompanyParams struct {
+	WarehouseID int64 `json:"warehouse_id"`
+	CompanyID   int64 `json:"company_id"`
+}
+
+// warehouses has no company_id; the company is the branch's.
+func (q *Queries) WarehouseInCompany(ctx context.Context, arg WarehouseInCompanyParams) (bool, error) {
+	row := q.db.QueryRow(ctx, warehouseInCompany, arg.WarehouseID, arg.CompanyID)
+	var in_company bool
+	err := row.Scan(&in_company)
+	return in_company, err
 }

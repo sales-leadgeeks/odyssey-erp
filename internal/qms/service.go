@@ -32,6 +32,9 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrNCRNotFound, "NCR not found.")
 	shared.RegisterUserSafeMessage(ErrNCROpenCAPAs, "This NCR still has open CAPAs. Make them effective or close them before closing the NCR.")
 	shared.RegisterUserSafeMessage(ErrNCRNotLinkable, "A CAPA cannot be linked to a closed or cancelled NCR.")
+	shared.RegisterUserSafeMessage(ErrInvalidHoldScope, "The hold's product, warehouse and lot do not match.")
+	shared.RegisterUserSafeMessage(ErrWarehouseNotFound, "Warehouse not found.")
+	shared.RegisterUserSafeMessage(ErrLotNotFound, "Lot not found.")
 }
 
 // AuditPort records audit events for QMS writes.
@@ -1050,8 +1053,16 @@ func (s *Service) UpdateComplaintStatus(ctx context.Context, id, companyID int64
 
 // CreateQualityHold records an ACTIVE hold. The reference module is
 // normalised (NormaliseHoldModule), so MRP producers sending "MRP" land as
-// WORK_ORDER. A PRODUCT hold takes ProductID = ReferenceID when unset, and
-// the product must be visible to the company (ErrProductNotFound otherwise).
+// WORK_ORDER. A PRODUCT hold takes ProductID = ReferenceID when unset and
+// refuses a different ProductID (ValidateHoldScope, ErrInvalidHoldScope).
+// Because ActiveQMSHoldForProduct blocks moves by product_id within the
+// hold's company, every hold's scope is checked against the company:
+//   - ProductID (any module) must be visible to it (ErrProductNotFound);
+//   - WarehouseID must be one of its warehouses, through branches.company_id
+//     (ErrWarehouseNotFound);
+//   - LotID needs a ProductID, must sit in one of its warehouses
+//     (ErrLotNotFound), and must be a lot of that product and, when
+//     WarehouseID is set, of that warehouse (ErrInvalidHoldScope).
 func (s *Service) CreateQualityHold(ctx context.Context, req CreateQualityHoldRequest) (QualityHold, error) {
 	if req.CompanyID <= 0 {
 		return QualityHold{}, errors.New("qms: company id required")
@@ -1066,18 +1077,15 @@ func (s *Service) CreateQualityHold(ctx context.Context, req CreateQualityHoldRe
 	if req.ActorID <= 0 {
 		return QualityHold{}, errors.New("qms: actor id required")
 	}
-	if req.ReferenceModule == HoldModuleProduct {
-		if req.ProductID == nil {
-			productID := req.ReferenceID
-			req.ProductID = &productID
-		}
-		ok, err := s.repo.ProductVisibleToCompany(ctx, *req.ProductID, req.CompanyID)
-		if err != nil {
-			return QualityHold{}, fmt.Errorf("qms: check product: %w", err)
-		}
-		if !ok {
-			return QualityHold{}, ErrProductNotFound
-		}
+	if req.ReferenceModule == HoldModuleProduct && req.ProductID == nil {
+		productID := req.ReferenceID
+		req.ProductID = &productID
+	}
+	if err := ValidateHoldScope(req); err != nil {
+		return QualityHold{}, err
+	}
+	if err := s.checkHoldScope(ctx, req); err != nil {
+		return QualityHold{}, err
 	}
 
 	id, err := s.repo.InsertQualityHold(ctx, req)
@@ -1096,6 +1104,45 @@ func (s *Service) CreateQualityHold(ctx context.Context, req CreateQualityHoldRe
 		CreatedBy:       req.ActorID,
 		CreatedAt:       s.now(),
 	}, nil
+}
+
+// checkHoldScope checks a hold's product, warehouse and lot against its
+// company (see CreateQualityHold).
+func (s *Service) checkHoldScope(ctx context.Context, req CreateQualityHoldRequest) error {
+	if req.ProductID != nil {
+		ok, err := s.repo.ProductVisibleToCompany(ctx, *req.ProductID, req.CompanyID)
+		if err != nil {
+			return fmt.Errorf("qms: check product: %w", err)
+		}
+		if !ok {
+			return ErrProductNotFound
+		}
+	}
+	if req.WarehouseID != nil {
+		ok, err := s.repo.WarehouseInCompany(ctx, *req.WarehouseID, req.CompanyID)
+		if err != nil {
+			return fmt.Errorf("qms: check warehouse: %w", err)
+		}
+		if !ok {
+			return ErrWarehouseNotFound
+		}
+	}
+	if req.LotID != nil {
+		lotProduct, lotWarehouse, found, err := s.repo.LotInCompany(ctx, *req.LotID, req.CompanyID)
+		if err != nil {
+			return fmt.Errorf("qms: check lot: %w", err)
+		}
+		if !found {
+			return ErrLotNotFound
+		}
+		if lotProduct != *req.ProductID {
+			return fmt.Errorf("%w: lot %d is not a lot of product %d", ErrInvalidHoldScope, *req.LotID, *req.ProductID)
+		}
+		if req.WarehouseID != nil && lotWarehouse != *req.WarehouseID {
+			return fmt.Errorf("%w: lot %d is not in warehouse %d", ErrInvalidHoldScope, *req.LotID, *req.WarehouseID)
+		}
+	}
+	return nil
 }
 
 // ListQualityHolds lists the company's holds (newest first, at most 200).

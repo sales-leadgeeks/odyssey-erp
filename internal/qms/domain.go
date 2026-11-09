@@ -464,6 +464,15 @@ var (
 	// ErrNCRNotLinkable: a CAPA cannot be linked to a CLOSED or CANCELLED
 	// NCR (wrapped with the NCR id and status).
 	ErrNCRNotLinkable = errors.New("qms: CAPA cannot be linked to a closed or cancelled NCR")
+	// ErrInvalidHoldScope: a hold's product, warehouse or lot fields do not
+	// fit together (a PRODUCT hold whose ProductID differs from ReferenceID,
+	// a lot without a product, a non-positive id, a lot of another product
+	// or warehouse).
+	ErrInvalidHoldScope = errors.New("qms: invalid quality hold scope")
+	// ErrWarehouseNotFound: the hold's warehouse is not one of the company's.
+	ErrWarehouseNotFound = errors.New("qms: warehouse not found")
+	// ErrLotNotFound: the hold's lot is not in one of the company's warehouses.
+	ErrLotNotFound = errors.New("qms: lot not found")
 	// ErrInspectionNotOpen: results are recorded only on a PLANNED or
 	// IN_PROGRESS inspection.
 	ErrInspectionNotOpen = errors.New("qms: inspection is not open for results")
@@ -792,7 +801,9 @@ func NormaliseHoldModule(s string) string {
 
 // CreateQualityHoldRequest contains input for creating a hold. ProductID,
 // WarehouseID and LotID are optional; for a PRODUCT hold ProductID defaults
-// to ReferenceID.
+// to ReferenceID and must equal it. Any hold may carry a ProductID (a failed
+// inspection's hold does), so the product is always checked against the
+// company; see CreateQualityHold.
 type CreateQualityHoldRequest struct {
 	CompanyID       int64
 	ReferenceModule string
@@ -802,6 +813,30 @@ type CreateQualityHoldRequest struct {
 	ProductID       *int64
 	WarehouseID     *int64
 	LotID           *int64
+}
+
+// ValidateHoldScope checks the shape of a hold's product, warehouse and lot
+// fields after CreateQualityHold has defaulted a PRODUCT hold's ProductID
+// to its ReferenceID: every set id is positive, a PRODUCT hold's ProductID
+// equals its ReferenceID, and a lot needs a product (the hold checker
+// matches holds by product first, so a lot-only hold would never block).
+// Company membership is checked against the database afterwards.
+func ValidateHoldScope(req CreateQualityHoldRequest) error {
+	for _, f := range []struct {
+		name string
+		id   *int64
+	}{{"product", req.ProductID}, {"warehouse", req.WarehouseID}, {"lot", req.LotID}} {
+		if f.id != nil && *f.id <= 0 {
+			return fmt.Errorf("%w: %s id must be positive", ErrInvalidHoldScope, f.name)
+		}
+	}
+	if req.ReferenceModule == HoldModuleProduct && (req.ProductID == nil || *req.ProductID != req.ReferenceID) {
+		return fmt.Errorf("%w: a PRODUCT hold's product must be its reference %d", ErrInvalidHoldScope, req.ReferenceID)
+	}
+	if req.LotID != nil && req.ProductID == nil {
+		return fmt.Errorf("%w: a lot hold needs a product", ErrInvalidHoldScope)
+	}
+	return nil
 }
 
 // CreateInspectionPlanRequest defines the payload for creating an InspectionPlan.

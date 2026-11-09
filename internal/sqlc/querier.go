@@ -396,6 +396,10 @@ type Querier interface {
 	GetLines(ctx context.Context, deliveryOrderID int64) ([]DeliveryOrderLine, error)
 	GetLinesWithDetails(ctx context.Context, deliveryOrderID int64) ([]GetLinesWithDetailsRow, error)
 	GetLocation(ctx context.Context, arg GetLocationParams) (Location, error)
+	// The lot's product and warehouse, when the lot's warehouse belongs to the
+	// company (inventory_lots.warehouse_id -> warehouses.branch_id ->
+	// branches.company_id).
+	GetLotForHold(ctx context.Context, arg GetLotForHoldParams) (GetLotForHoldRow, error)
 	GetMatchingRun(ctx context.Context, id int64) (ApMatchingRun, error)
 	// Scoped through the asset's company.
 	GetMeterReading(ctx context.Context, arg GetMeterReadingParams) (MeterReading, error)
@@ -1125,6 +1129,8 @@ type Querier interface {
 	VoidAPDebitNote(ctx context.Context, arg VoidAPDebitNoteParams) error
 	VoidAPInvoice(ctx context.Context, arg VoidAPInvoiceParams) error
 	VoidARInvoice(ctx context.Context, arg VoidARInvoiceParams) error
+	// warehouses has no company_id; the company is the branch's.
+	WarehouseInCompany(ctx context.Context, arg WarehouseInCompanyParams) (bool, error)
 }
 
 var _ Querier = (*Queries)(nil)
