@@ -16,6 +16,7 @@ import (
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrSupplierNotFound, "Supplier not found.")
+	shared.RegisterUserSafeMessage(ErrProductNotFound, "Product not found.")
 	shared.RegisterUserSafeMessage(ErrInvalidTransition, "This status change is not allowed from the current status.")
 	shared.RegisterUserSafeMessage(ErrStatusChanged, "The record was changed by someone else. Reload and try again.")
 	shared.RegisterUserSafeMessage(ErrSelfApproval, "The user who detected or created this NCR cannot approve its disposition.")
@@ -826,10 +827,15 @@ func (s *Service) UpdateComplaintStatus(ctx context.Context, id, companyID int64
 // Holds & Plans
 // =============================================================================
 
+// CreateQualityHold records an ACTIVE hold. The reference module is
+// normalised (NormaliseHoldModule), so MRP producers sending "MRP" land as
+// WORK_ORDER. A PRODUCT hold takes ProductID = ReferenceID when unset, and
+// the product must be visible to the company (ErrProductNotFound otherwise).
 func (s *Service) CreateQualityHold(ctx context.Context, req CreateQualityHoldRequest) (QualityHold, error) {
 	if req.CompanyID <= 0 {
 		return QualityHold{}, errors.New("qms: company id required")
 	}
+	req.ReferenceModule = NormaliseHoldModule(req.ReferenceModule)
 	if req.ReferenceModule == "" {
 		return QualityHold{}, errors.New("qms: reference module required")
 	}
@@ -838,6 +844,19 @@ func (s *Service) CreateQualityHold(ctx context.Context, req CreateQualityHoldRe
 	}
 	if req.ActorID <= 0 {
 		return QualityHold{}, errors.New("qms: actor id required")
+	}
+	if req.ReferenceModule == HoldModuleProduct {
+		if req.ProductID == nil {
+			productID := req.ReferenceID
+			req.ProductID = &productID
+		}
+		ok, err := s.repo.ProductVisibleToCompany(ctx, *req.ProductID, req.CompanyID)
+		if err != nil {
+			return QualityHold{}, fmt.Errorf("qms: check product: %w", err)
+		}
+		if !ok {
+			return QualityHold{}, ErrProductNotFound
+		}
 	}
 
 	id, err := s.repo.InsertQualityHold(ctx, req)

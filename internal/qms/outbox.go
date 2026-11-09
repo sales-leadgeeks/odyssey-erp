@@ -26,6 +26,9 @@ func RegisterOutboxHandlers(dispatcher OutboxRegistrar, service *Service, system
 		}
 		// ensure company id is set from event
 		req.CompanyID = event.CompanyID
+		// The MRP payload carries "MRP"; normalise before the service sees it
+		// (the service normalises again, which is idempotent).
+		req.ReferenceModule = NormaliseHoldModule(req.ReferenceModule)
 		if req.ActorID <= 0 {
 			req.ActorID = systemUserID
 		}

@@ -377,6 +377,7 @@ var (
 	ErrSupplierQualityNotFound  = errors.New("qms: supplier quality record not found")
 	ErrSupplierAuditNotFound    = errors.New("qms: supplier audit not found")
 	ErrSupplierNotFound         = errors.New("qms: supplier not found")
+	ErrProductNotFound          = errors.New("qms: product not found")
 	ErrQualityObjectiveNotFound = errors.New("qms: quality objective not found")
 	ErrMeasurementNotFound      = errors.New("qms: quality objective measurement not found")
 	ErrInspectionPlanNotFound   = errors.New("qms: inspection plan not found")
@@ -636,13 +637,42 @@ type QualityHold struct {
 	ReleasedAt      *time.Time `json:"released_at"`
 }
 
-// CreateQualityHoldRequest contains input for creating a hold.
+// Hold reference modules: the values qms_holds.reference_module holds after
+// NormaliseHoldModule. The column has no CHECK (000144), so these are the
+// only values the hold checker matches.
+const (
+	HoldModuleWorkOrder  = "WORK_ORDER"
+	HoldModuleGRN        = "GRN"
+	HoldModuleProduct    = "PRODUCT"
+	HoldModuleInspection = "INSPECTION"
+)
+
+// NormaliseHoldModule maps a producer's reference module onto the hold
+// module vocabulary: MRP, MRP_WORK_ORDER and WORK_ORDER become WORK_ORDER;
+// every other value is trimmed and uppercased (so known values in any case
+// match, and unknown ones are kept for the finder doc to report).
+func NormaliseHoldModule(s string) string {
+	v := strings.ToUpper(strings.TrimSpace(s))
+	switch v {
+	case "MRP", "MRP_WORK_ORDER", HoldModuleWorkOrder:
+		return HoldModuleWorkOrder
+	default:
+		return v
+	}
+}
+
+// CreateQualityHoldRequest contains input for creating a hold. ProductID,
+// WarehouseID and LotID are optional; for a PRODUCT hold ProductID defaults
+// to ReferenceID.
 type CreateQualityHoldRequest struct {
 	CompanyID       int64
 	ReferenceModule string
 	ReferenceID     int64
 	Reason          string
 	ActorID         int64
+	ProductID       *int64
+	WarehouseID     *int64
+	LotID           *int64
 }
 
 // CreateInspectionPlanRequest defines the payload for creating an InspectionPlan.

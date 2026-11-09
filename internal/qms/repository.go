@@ -623,6 +623,18 @@ func (r *Repository) SupplierVisibleToCompany(ctx context.Context, supplierID, c
 	})
 }
 
+// ProductVisibleToCompany reports whether the product exists and is either
+// shared (no company) or owned by companyID.
+func (r *Repository) ProductVisibleToCompany(ctx context.Context, productID, companyID int64) (bool, error) {
+	if productID <= 0 || companyID <= 0 {
+		return false, nil
+	}
+	return r.queries.ProductVisibleToCompany(ctx, sqlc.ProductVisibleToCompanyParams{
+		ID:        productID,
+		CompanyID: pgtype.Int8{Int64: companyID, Valid: true},
+	})
+}
+
 // =============================================================================
 // Quality Objectives
 // =============================================================================
@@ -1034,7 +1046,18 @@ func (r *Repository) InsertQualityHold(ctx context.Context, req CreateQualityHol
 		ReferenceID:     req.ReferenceID,
 		Reason:          req.Reason,
 		CreatedBy:       req.ActorID,
+		ProductID:       optInt8(req.ProductID),
+		WarehouseID:     optInt8(req.WarehouseID),
+		LotID:           optInt8(req.LotID),
 	})
+}
+
+// optInt8 converts an optional id to a nullable column value.
+func optInt8(v *int64) pgtype.Int8 {
+	if v == nil {
+		return pgtype.Int8{}
+	}
+	return pgtype.Int8{Int64: *v, Valid: true}
 }
 
 func (r *Repository) ReleaseQualityHold(ctx context.Context, id, companyID, actorID int64) error {

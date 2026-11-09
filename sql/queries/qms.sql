@@ -444,8 +444,11 @@ WHERE id = $1 AND company_id = $4;
 -- =============================================================================
 
 -- name: InsertQMSHold :one
-INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by, product_id, warehouse_id, lot_id)
+VALUES (
+    sqlc.arg(company_id), sqlc.arg(reference_module), sqlc.arg(reference_id), sqlc.arg(reason), sqlc.arg(created_by),
+    sqlc.narg(product_id), sqlc.narg(warehouse_id), sqlc.narg(lot_id)
+)
 RETURNING id;
 
 -- name: ReleaseQMSHold :exec
@@ -547,4 +550,10 @@ WHERE id = $1 AND company_id = $2;
 -- A supplier with no company is shared by every company.
 SELECT EXISTS (
     SELECT 1 FROM suppliers WHERE id = $1 AND (company_id IS NULL OR company_id = $2)
+) AS visible;
+
+-- name: ProductVisibleToCompany :one
+-- A product with no company is shared by every company.
+SELECT EXISTS (
+    SELECT 1 FROM products WHERE id = $1 AND (company_id IS NULL OR company_id = $2)
 ) AS visible;

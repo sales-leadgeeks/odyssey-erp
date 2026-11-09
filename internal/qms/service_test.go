@@ -407,3 +407,25 @@ func TestNCRSeverityDefaultAndValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestNormaliseHoldModule(t *testing.T) {
+	tests := []struct {
+		in, want string
+	}{
+		{"MRP", HoldModuleWorkOrder},
+		{"MRP_WORK_ORDER", HoldModuleWorkOrder},
+		{"WORK_ORDER", HoldModuleWorkOrder},
+		{" mrp ", HoldModuleWorkOrder},
+		{"work_order", HoldModuleWorkOrder},
+		{"grn", HoldModuleGRN},
+		{" Product", HoldModuleProduct},
+		{"INSPECTION", HoldModuleInspection},
+		{"procurement", "PROCUREMENT"},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		if got := NormaliseHoldModule(tt.in); got != tt.want {
+			t.Errorf("NormaliseHoldModule(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}

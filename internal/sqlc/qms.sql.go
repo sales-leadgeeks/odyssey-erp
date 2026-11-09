@@ -1170,17 +1170,23 @@ func (q *Queries) InsertNCRDisposition(ctx context.Context, arg InsertNCRDisposi
 
 const insertQMSHold = `-- name: InsertQMSHold :one
 
-INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by, product_id, warehouse_id, lot_id)
+VALUES (
+    $1, $2, $3, $4, $5,
+    $6, $7, $8
+)
 RETURNING id
 `
 
 type InsertQMSHoldParams struct {
-	CompanyID       int64  `json:"company_id"`
-	ReferenceModule string `json:"reference_module"`
-	ReferenceID     int64  `json:"reference_id"`
-	Reason          string `json:"reason"`
-	CreatedBy       int64  `json:"created_by"`
+	CompanyID       int64       `json:"company_id"`
+	ReferenceModule string      `json:"reference_module"`
+	ReferenceID     int64       `json:"reference_id"`
+	Reason          string      `json:"reason"`
+	CreatedBy       int64       `json:"created_by"`
+	ProductID       pgtype.Int8 `json:"product_id"`
+	WarehouseID     pgtype.Int8 `json:"warehouse_id"`
+	LotID           pgtype.Int8 `json:"lot_id"`
 }
 
 // =============================================================================
@@ -1193,6 +1199,9 @@ func (q *Queries) InsertQMSHold(ctx context.Context, arg InsertQMSHoldParams) (i
 		arg.ReferenceID,
 		arg.Reason,
 		arg.CreatedBy,
+		arg.ProductID,
+		arg.WarehouseID,
+		arg.LotID,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -2365,6 +2374,25 @@ func (q *Queries) NextQMSDocumentSequence(ctx context.Context, arg NextQMSDocume
 	var seq int64
 	err := row.Scan(&seq)
 	return seq, err
+}
+
+const productVisibleToCompany = `-- name: ProductVisibleToCompany :one
+SELECT EXISTS (
+    SELECT 1 FROM products WHERE id = $1 AND (company_id IS NULL OR company_id = $2)
+) AS visible
+`
+
+type ProductVisibleToCompanyParams struct {
+	ID        int64       `json:"id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+}
+
+// A product with no company is shared by every company.
+func (q *Queries) ProductVisibleToCompany(ctx context.Context, arg ProductVisibleToCompanyParams) (bool, error) {
+	row := q.db.QueryRow(ctx, productVisibleToCompany, arg.ID, arg.CompanyID)
+	var visible bool
+	err := row.Scan(&visible)
+	return visible, err
 }
 
 const qMSUpdateCAPAStatus = `-- name: QMSUpdateCAPAStatus :execrows
