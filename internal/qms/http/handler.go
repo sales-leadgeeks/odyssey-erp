@@ -2,14 +2,17 @@ package qmshttp
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
@@ -64,6 +67,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny(shared.PermQMSCAPACreate)).Post("/", h.createCAPA)
 		r.Get("/{id}", h.getCAPA)
 		r.With(h.rbac.RequireAny(shared.PermQMSCAPAManage)).Post("/{id}/status", h.updateCAPAStatus)
+		r.With(h.rbac.RequireAny(shared.PermQMSCAPAVerify)).Post("/{id}/verify", h.verifyCAPA)
 	})
 
 	// Audits
@@ -88,32 +92,40 @@ func (h *Handler) MountRoutes(r chi.Router) {
 
 	// Inspections
 	r.Route("/inspections", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("qms.inspection.view", shared.PermQMSAdmin))
+		r.Use(h.rbac.RequireAny(shared.PermQMSInspectionView, shared.PermQMSAdmin))
 		r.Get("/", h.listInspections)
 		r.Get("/new", h.newInspection)
-		r.With(h.rbac.RequireAny("qms.inspection.manage", shared.PermQMSAdmin)).Post("/", h.createInspection)
+		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/", h.createInspection)
 		r.Get("/{id}", h.getInspection)
+		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/{id}/results", h.recordInspectionResults)
 	})
 
 	// Complaints
 	r.Route("/complaints", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("qms.complaint.view", shared.PermQMSAdmin))
+		r.Use(h.rbac.RequireAny(shared.PermQMSComplaintView, shared.PermQMSAdmin))
 		r.Get("/", h.listComplaints)
 		r.Get("/{id}", h.getComplaint)
 	})
 
+	// Quality holds
+	r.Route("/holds", func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermQMSHoldView))
+		r.Get("/", h.listHolds)
+		r.With(h.rbac.RequireAny(shared.PermQMSHoldManage)).Post("/{id}/release", h.releaseHold)
+	})
+
 	// Advanced QMS Features (SPC, ATE, LIMS)
 	r.Route("/spc", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("qms.inspection.view", shared.PermQMSAdmin))
-		r.Post("/charts", h.createSPCControlChart)
-		r.Post("/data", h.recordSPCDataPoint)
+		r.Use(h.rbac.RequireAny(shared.PermQMSInspectionView, shared.PermQMSAdmin))
+		r.With(h.rbac.RequireAny(shared.PermQMSSpecificationManage, shared.PermQMSAdmin)).Post("/charts", h.createSPCControlChart)
+		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/data", h.recordSPCDataPoint)
 	})
 	r.Route("/ate", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("qms.inspection.manage", shared.PermQMSAdmin))
+		r.Use(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin))
 		r.Post("/results", h.processATEResult)
 	})
 	r.Route("/lims", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("qms.inspection.manage", shared.PermQMSAdmin))
+		r.Use(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin))
 		r.Post("/samples", h.createLIMSSample)
 		r.Post("/results", h.recordLIMSResult)
 	})
@@ -160,7 +172,7 @@ func (h *Handler) newNCRForm(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/qms/ncr_new.html", "New NCR", map[string]any{
 		"Categories":  []string{"MATERIAL", "PROCESS", "PRODUCT", "DOCUMENTATION", "SERVICE"},
 		"Severities":  []string{"MINOR", "MAJOR", "CRITICAL"},
-		"SourceTypes": []string{"INTERNAL", "SUPPLIER", "CUSTOMER", "AUDIT", "PRODUCTION"},
+		"SourceTypes": qms.NCRSourceTypes,
 	})
 }
 
@@ -196,7 +208,7 @@ func (h *Handler) createNCR(w http.ResponseWriter, r *http.Request) {
 	ncr, err := h.service.CreateNCR(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create ncr", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/ncrs/new", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/ncrs/new", "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(ncr.ID, 10), "success", "NCR "+ncr.Number+" created")
@@ -204,7 +216,7 @@ func (h *Handler) createNCR(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getNCR(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	ncr, err := h.service.GetNCR(r.Context(), id)
+	ncr, err := h.service.GetNCR(r.Context(), id, currentCompany(r))
 	if err != nil {
 		if errors.Is(err, qms.ErrNCRNotFound) {
 			http.NotFound(w, r)
@@ -214,12 +226,20 @@ func (h *Handler) getNCR(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
+	capas, err := h.service.ListCAPAsForNCR(r.Context(), ncr.ID, currentCompany(r))
+	if err != nil {
+		h.logger.Error("list ncr capas", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 	h.render(w, r, "pages/qms/ncr_detail.html", "NCR "+ncr.Number, map[string]any{
 		"NCR":              ncr,
-		"DispositionTypes": []string{"REWORK", "REPAIR", "USE_AS_IS", "SCRAP", "RETURN_TO_SUPPLIER"},
+		"CAPAs":            capas,
+		"DispositionTypes": qms.DispositionTypes,
+		// DISPOSITIONED is set by the disposition form, not the status form.
 		"Statuses": []qms.Status{
 			qms.NCRStatusOpen, qms.NCRStatusUnderReview,
-			qms.NCRStatusDispositioned, qms.NCRStatusClosed, qms.NCRStatusCancelled,
+			qms.NCRStatusClosed, qms.NCRStatusCancelled,
 		},
 	})
 }
@@ -233,9 +253,13 @@ func (h *Handler) updateNCRStatus(w http.ResponseWriter, r *http.Request) {
 	status := qms.NormaliseStatus(r.PostFormValue("status"))
 	actorID := currentUser(r)
 
-	if _, err := h.service.UpdateNCRStatus(r.Context(), id, status, actorID); err != nil {
+	if _, err := h.service.UpdateNCRStatus(r.Context(), id, currentCompany(r), status, actorID); err != nil {
+		if errors.Is(err, qms.ErrNCRNotFound) {
+			http.NotFound(w, r)
+			return
+		}
 		h.logger.Warn("update ncr status", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(id, 10), "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(id, 10), "success", "NCR status updated")
@@ -250,6 +274,7 @@ func (h *Handler) recordDisposition(w http.ResponseWriter, r *http.Request) {
 	actorID := currentUser(r)
 
 	req := qms.RecordDispositionRequest{
+		CompanyID:       currentCompany(r),
 		NCRID:           id,
 		DispositionType: strings.ToUpper(strings.TrimSpace(r.PostFormValue("disposition_type"))),
 		Description:     strings.TrimSpace(r.PostFormValue("description")),
@@ -257,8 +282,12 @@ func (h *Handler) recordDisposition(w http.ResponseWriter, r *http.Request) {
 		ActorID:         actorID,
 	}
 	if _, err := h.service.RecordDisposition(r.Context(), req); err != nil {
+		if errors.Is(err, qms.ErrNCRNotFound) {
+			http.NotFound(w, r)
+			return
+		}
 		h.logger.Warn("record ncr disposition", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(id, 10), "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/ncrs/"+strconv.FormatInt(id, 10), "success", "Disposition recorded")
@@ -301,8 +330,10 @@ func (h *Handler) listCAPAs(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) newCAPAForm(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/qms/capa_new.html", "New CAPA", map[string]any{
+		// Prefills the NCR link when the form is opened from an NCR.
+		"NCRID":            strings.TrimSpace(r.URL.Query().Get("ncr_id")),
 		"Priorities":       []string{"LOW", "MEDIUM", "HIGH", "CRITICAL"},
-		"SourceTypes":      []string{"NCR", "AUDIT", "CUSTOMER_COMPLAINT", "REGULATORY", "INTERNAL"},
+		"SourceTypes":      qms.CAPASourceTypes,
 		"RootCauseMethods": []string{"FIVE_WHYS", "FISHBONE", "FAULT_TREE", "PARETO"},
 	})
 }
@@ -331,11 +362,16 @@ func (h *Handler) createCAPA(w http.ResponseWriter, r *http.Request) {
 			req.TargetDate = &t
 		}
 	}
+	// A non-numeric ncr_id parses to 0, which Validate refuses.
+	if raw := strings.TrimSpace(r.PostFormValue("ncr_id")); raw != "" {
+		ncrID := parseInt64(raw)
+		req.NCRID = &ncrID
+	}
 
 	capa, err := h.service.CreateCAPA(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create capa", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/capas/new", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/capas/new", "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(capa.ID, 10), "success", "CAPA "+capa.Number+" created")
@@ -343,7 +379,7 @@ func (h *Handler) createCAPA(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getCAPA(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	capa, err := h.service.GetCAPA(r.Context(), id)
+	capa, err := h.service.GetCAPA(r.Context(), id, currentCompany(r))
 	if err != nil {
 		if errors.Is(err, qms.ErrCAPANotFound) {
 			http.NotFound(w, r)
@@ -355,9 +391,10 @@ func (h *Handler) getCAPA(w http.ResponseWriter, r *http.Request) {
 	}
 	h.render(w, r, "pages/qms/capa_detail.html", "CAPA "+capa.Number, map[string]any{
 		"CAPA": capa,
+		// EFFECTIVE is set by the verify form, not the status form.
 		"Statuses": []qms.Status{
 			qms.CAPAStatusOpen, qms.CAPAStatusInProgress,
-			qms.CAPAStatusVerifying, qms.CAPAStatusEffective, qms.CAPAStatusClosed,
+			qms.CAPAStatusVerifying, qms.CAPAStatusClosed,
 		},
 	})
 }
@@ -371,12 +408,38 @@ func (h *Handler) updateCAPAStatus(w http.ResponseWriter, r *http.Request) {
 	status := qms.NormaliseStatus(r.PostFormValue("status"))
 	actorID := currentUser(r)
 
-	if _, err := h.service.UpdateCAPAStatus(r.Context(), id, status, actorID); err != nil {
+	if _, err := h.service.UpdateCAPAStatus(r.Context(), id, currentCompany(r), status, actorID); err != nil {
+		if errors.Is(err, qms.ErrCAPANotFound) {
+			http.NotFound(w, r)
+			return
+		}
 		h.logger.Warn("update capa status", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "success", "CAPA status updated")
+}
+
+// verifyCAPA records the effectiveness verification of a VERIFYING CAPA
+// (qms.capa.verify); the service refuses the CAPA owner.
+func (h *Handler) verifyCAPA(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	id := parseInt64(chi.URLParam(r, "id"))
+	result := r.PostFormValue("verification_result")
+
+	if _, err := h.service.VerifyCAPA(r.Context(), id, currentCompany(r), currentUser(r), result); err != nil {
+		if errors.Is(err, qms.ErrCAPANotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Warn("verify capa", slog.Any("error", err))
+		h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "danger", qms.UserMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, "/qms/capas/"+strconv.FormatInt(id, 10), "success", "CAPA verified effective")
 }
 
 // ============================================================================
@@ -445,7 +508,7 @@ func (h *Handler) createAudit(w http.ResponseWriter, r *http.Request) {
 	audit, err := h.service.CreateAudit(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create audit", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/audits/new", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/audits/new", "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/audits/"+strconv.FormatInt(audit.ID, 10), "success", "Audit "+audit.Number+" created")
@@ -453,7 +516,8 @@ func (h *Handler) createAudit(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getAudit(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	audit, err := h.service.GetAudit(r.Context(), id)
+	companyID := currentCompany(r)
+	audit, err := h.service.GetAudit(r.Context(), id, companyID)
 	if err != nil {
 		if errors.Is(err, qms.ErrAuditNotFound) {
 			http.NotFound(w, r)
@@ -463,7 +527,7 @@ func (h *Handler) getAudit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	findings, _ := h.service.GetFindings(r.Context(), audit.ID)
+	findings, _ := h.service.GetFindings(r.Context(), audit.ID, companyID)
 	h.render(w, r, "pages/qms/audit_detail.html", "Audit "+audit.Number, map[string]any{
 		"Audit":             audit,
 		"Findings":          findings,
@@ -481,6 +545,7 @@ func (h *Handler) addFinding(w http.ResponseWriter, r *http.Request) {
 	actorID := currentUser(r)
 
 	req := qms.CreateFindingRequest{
+		CompanyID:   currentCompany(r),
 		AuditID:     id,
 		Category:    strings.ToUpper(strings.TrimSpace(r.PostFormValue("category"))),
 		Clause:      strings.TrimSpace(r.PostFormValue("clause")),
@@ -492,8 +557,12 @@ func (h *Handler) addFinding(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := h.service.AddFinding(r.Context(), req); err != nil {
+		if errors.Is(err, qms.ErrAuditNotFound) {
+			http.NotFound(w, r)
+			return
+		}
 		h.logger.Warn("add finding", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/audits/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/audits/"+strconv.FormatInt(id, 10), "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/audits/"+strconv.FormatInt(id, 10), "success", "Finding added")
@@ -554,7 +623,7 @@ func (h *Handler) createSupplierQuality(w http.ResponseWriter, r *http.Request) 
 	record, err := h.service.CreateSupplierQuality(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create supplier quality", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/supplier-quality/new", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/supplier-quality/new", "danger", qms.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/qms/supplier-quality/"+strconv.FormatInt(record.ID, 10), "success", "Supplier quality record created")
@@ -562,9 +631,14 @@ func (h *Handler) createSupplierQuality(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) getSupplierQuality(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	record, err := h.service.GetSupplierQuality(r.Context(), id)
+	record, err := h.service.GetSupplierQuality(r.Context(), id, currentCompany(r))
 	if err != nil {
-		http.NotFound(w, r)
+		if errors.Is(err, qms.ErrSupplierQualityNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Error("get supplier quality", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 	h.render(w, r, "pages/qms/supplier_quality_detail.html", "Supplier Quality Record", map[string]any{
@@ -658,7 +732,7 @@ func (h *Handler) listInspections(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getInspection(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	inspection, err := h.service.GetInspection(r.Context(), id)
+	inspection, err := h.service.GetInspection(r.Context(), id, currentCompany(r))
 	if err != nil {
 		if errors.Is(err, qms.ErrInspectionNotFound) {
 			http.NotFound(w, r)
@@ -668,9 +742,94 @@ func (h *Handler) getInspection(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
+	results, err := h.service.ListInspectionResults(r.Context(), inspection.ID, currentCompany(r))
+	if err != nil {
+		h.logger.Error("list inspection results", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 	h.render(w, r, "pages/qms/inspection_detail.html", "Inspection "+inspection.Name, map[string]any{
 		"Inspection": inspection,
+		"Results":    results,
+		"Open":       inspection.Status == "PLANNED" || inspection.Status == "IN_PROGRESS",
+		"ResultRows": make([]struct{}, inspectionResultFormRows),
 	})
+}
+
+// inspectionResultFormRows is the number of blank result rows the detail
+// page offers; fully blank rows are skipped on post.
+const inspectionResultFormRows = 5
+
+// parseInspectionResults reads the parallel result arrays of the results
+// form. Every array must have the same length (a mismatch is an error, the
+// caller answers 400); rows whose fields are all blank are skipped, and
+// is_conforming[] must parse as a boolean.
+func parseInspectionResults(form url.Values) ([]qms.InspectionResultInput, error) {
+	names := form["characteristic_name[]"]
+	expected := form["expected_value[]"]
+	actual := form["actual_value[]"]
+	conforming := form["is_conforming[]"]
+	notes := form["notes[]"]
+	n := len(names)
+	if len(expected) != n || len(actual) != n || len(conforming) != n || len(notes) != n {
+		return nil, fmt.Errorf("result arrays differ in length: characteristic_name[]=%d expected_value[]=%d actual_value[]=%d is_conforming[]=%d notes[]=%d",
+			n, len(expected), len(actual), len(conforming), len(notes))
+	}
+	results := make([]qms.InspectionResultInput, 0, n)
+	for i := 0; i < n; i++ {
+		if strings.TrimSpace(names[i]) == "" && strings.TrimSpace(expected[i]) == "" &&
+			strings.TrimSpace(actual[i]) == "" && strings.TrimSpace(notes[i]) == "" {
+			continue
+		}
+		ok, err := strconv.ParseBool(strings.TrimSpace(conforming[i]))
+		if err != nil {
+			return nil, fmt.Errorf("is_conforming[%d]: %q is not a boolean", i, conforming[i])
+		}
+		results = append(results, qms.InspectionResultInput{
+			CharacteristicName: names[i],
+			ExpectedValue:      expected[i],
+			ActualValue:        actual[i],
+			IsConforming:       ok,
+			Notes:              notes[i],
+		})
+	}
+	return results, nil
+}
+
+// recordInspectionResults posts the results of an inspection of the active
+// company (qms.inspection.execute): PASSED, or HOLD with a quality hold and
+// an NCR. Malformed arrays are a 400; an unknown or foreign inspection a 404.
+func (h *Handler) recordInspectionResults(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	id := parseInt64(chi.URLParam(r, "id"))
+	if id <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	results, err := parseInspectionResults(r.PostForm)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	location := "/qms/inspections/" + strconv.FormatInt(id, 10)
+	inspection, err := h.service.RecordInspectionResults(r.Context(), id, currentCompany(r), results, currentUser(r))
+	if err != nil {
+		if errors.Is(err, qms.ErrInspectionNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Warn("record inspection results", slog.Any("error", err))
+		h.redirectWithFlash(w, r, location, "danger", qms.UserMessage(err))
+		return
+	}
+	if inspection.Status == qms.InspectionStatusHold {
+		h.redirectWithFlash(w, r, location, "warning", "Inspection failed: a quality hold and an NCR were raised.")
+		return
+	}
+	h.redirectWithFlash(w, r, location, "success", "Inspection passed.")
 }
 
 func (h *Handler) newInspection(w http.ResponseWriter, r *http.Request) {
@@ -718,7 +877,7 @@ func (h *Handler) createInspection(w http.ResponseWriter, r *http.Request) {
 	_, err := h.service.CreateInspection(r.Context(), req)
 	if err != nil {
 		h.logger.Error("create inspection", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", qms.UserMessage(err))
 		return
 	}
 
@@ -747,7 +906,7 @@ func (h *Handler) listComplaints(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getComplaint(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	complaint, err := h.service.GetComplaint(r.Context(), id)
+	complaint, err := h.service.GetComplaint(r.Context(), id, currentCompany(r))
 	if err != nil {
 		if errors.Is(err, qms.ErrComplaintNotFound) {
 			http.NotFound(w, r)
@@ -760,6 +919,54 @@ func (h *Handler) getComplaint(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/qms/complaint_detail.html", "Complaint "+complaint.ComplaintNumber, map[string]any{
 		"Complaint": complaint,
 	})
+}
+
+// ============================================================================
+// Quality holds
+// ============================================================================
+
+// holdModules are the module filter options of the hold list.
+var holdModules = []string{qms.HoldModuleWorkOrder, qms.HoldModuleGRN, qms.HoldModuleProduct, qms.HoldModuleInspection}
+
+func (h *Handler) listHolds(w http.ResponseWriter, r *http.Request) {
+	companyID := currentCompany(r)
+	module := strings.TrimSpace(r.URL.Query().Get("module"))
+	var referenceID *int64
+	if ref := parseInt64(r.URL.Query().Get("reference_id")); ref > 0 {
+		referenceID = &ref
+	}
+	holds, err := h.service.ListQualityHolds(r.Context(), companyID, module, referenceID)
+	if err != nil {
+		h.logger.Error("list quality holds", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	h.render(w, r, "pages/qms/holds.html", "Quality Holds", map[string]any{
+		"Holds":       holds,
+		"Modules":     holdModules,
+		"Module":      qms.NormaliseHoldModule(module),
+		"ReferenceID": r.URL.Query().Get("reference_id"),
+	})
+}
+
+// releaseHold releases an ACTIVE hold of the active company
+// (qms.hold.manage). An unknown, foreign or already released hold is a 404.
+func (h *Handler) releaseHold(w http.ResponseWriter, r *http.Request) {
+	id := parseInt64(chi.URLParam(r, "id"))
+	if id <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	if err := h.service.ReleaseQualityHold(r.Context(), id, currentCompany(r), currentUser(r)); err != nil {
+		if errors.Is(err, qms.ErrHoldNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Warn("release quality hold", slog.Any("error", err))
+		h.redirectWithFlash(w, r, "/qms/holds", "danger", qms.UserMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, "/qms/holds", "success", "Quality hold #"+strconv.FormatInt(id, 10)+" released")
 }
 
 // CalibrationRequestedPayload defines the payload for qms.calibration.required
@@ -783,6 +990,30 @@ func (h *Handler) requestCalibration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The audit and the finding must both belong to the session company, and
+	// the finding to that audit, before anything is published.
+	companyID := currentCompany(r)
+	audit, err := h.service.GetAudit(ctx, parseInt64(auditID), companyID)
+	if err != nil {
+		if errors.Is(err, qms.ErrAuditNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Error("load audit for calibration", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	finding, err := h.service.GetFinding(ctx, findingID, companyID)
+	if err != nil || finding.AuditID != audit.ID {
+		if err == nil || errors.Is(err, qms.ErrFindingNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Error("load finding for calibration", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+
 	assetID, err := strconv.ParseInt(r.FormValue("asset_id"), 10, 64)
 	if err != nil {
 		h.redirectWithFlash(w, r, "/qms/audits/"+auditID, "danger", "Asset ID is required for calibration.")
@@ -790,7 +1021,6 @@ func (h *Handler) requestCalibration(w http.ResponseWriter, r *http.Request) {
 	}
 
 	session := shared.SessionFromContext(ctx)
-	companyID := currentCompany(r)
 	actorID := parseInt64(session.User())
 
 	_, err = h.outbox.InsertEvent(ctx, outbox.PublishRequest{
@@ -819,6 +1049,30 @@ func (h *Handler) requestCalibration(w http.ResponseWriter, r *http.Request) {
 // Advanced QMS (SPC, ATE, LIMS)
 // ============================================================================
 
+// jsonServiceError answers a service error on the JSON routes: 404 for the
+// listed not-found sentinels; 400 for a validation error (its message) and
+// for values Postgres refuses as out of range or malformed (SQLSTATE 22003
+// numeric_value_out_of_range, 22P02 invalid_text_representation); 500
+// otherwise, with the shared safe message.
+func jsonServiceError(w http.ResponseWriter, err error, notFound ...error) {
+	for _, sentinel := range notFound {
+		if errors.Is(err, sentinel) {
+			shared.JSONErrorFrom(w, http.StatusNotFound, err)
+			return
+		}
+	}
+	if errors.Is(err, shared.ErrValidation) {
+		shared.JSONError(w, http.StatusBadRequest, qms.UserMessage(err))
+		return
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == "22003" || pgErr.Code == "22P02") {
+		shared.JSONErrorFrom(w, http.StatusBadRequest, shared.ErrInvalidInput)
+		return
+	}
+	shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+}
+
 func (h *Handler) createSPCControlChart(w http.ResponseWriter, r *http.Request) {
 	var in qms.SPCChart
 	if err := shared.DecodeJSON(r, &in); err != nil {
@@ -826,9 +1080,9 @@ func (h *Handler) createSPCControlChart(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	in.CompanyID = currentCompany(r)
-	created, err := h.service.CreateSPCChart(r.Context(), in)
+	created, err := h.service.CreateSPCChart(r.Context(), in, currentUser(r))
 	if err != nil {
-		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+		jsonServiceError(w, err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)
@@ -840,9 +1094,10 @@ func (h *Handler) recordSPCDataPoint(w http.ResponseWriter, r *http.Request) {
 		shared.JSONErrorFrom(w, http.StatusBadRequest, err)
 		return
 	}
-	created, err := h.service.RecordSPCSample(r.Context(), in)
+	in.OperatorID = currentUser(r)
+	created, err := h.service.RecordSPCSample(r.Context(), currentCompany(r), in)
 	if err != nil {
-		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+		jsonServiceError(w, err, qms.ErrSPCChartNotFound)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)
@@ -854,10 +1109,10 @@ func (h *Handler) processATEResult(w http.ResponseWriter, r *http.Request) {
 		shared.JSONErrorFrom(w, http.StatusBadRequest, err)
 		return
 	}
-	// no company id on result, but wait, lets ignore
-	created, err := h.service.RecordATETestResult(r.Context(), in)
+	in.CompanyID = currentCompany(r)
+	created, err := h.service.RecordATETestResult(r.Context(), in, currentUser(r))
 	if err != nil {
-		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+		jsonServiceError(w, err, qms.ErrATENotFound)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)
@@ -870,9 +1125,10 @@ func (h *Handler) createLIMSSample(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.CompanyID = currentCompany(r)
+	in.CollectedBy = currentUser(r)
 	created, err := h.service.LogLabSample(r.Context(), in)
 	if err != nil {
-		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+		jsonServiceError(w, err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)
@@ -884,9 +1140,10 @@ func (h *Handler) recordLIMSResult(w http.ResponseWriter, r *http.Request) {
 		shared.JSONErrorFrom(w, http.StatusBadRequest, err)
 		return
 	}
-	created, err := h.service.RecordLabTest(r.Context(), in)
+	in.TestedBy = currentUser(r)
+	created, err := h.service.RecordLabTest(r.Context(), currentCompany(r), in)
 	if err != nil {
-		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+		jsonServiceError(w, err, qms.ErrLabSampleNotFound)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)

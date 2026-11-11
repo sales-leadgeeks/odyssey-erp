@@ -2,6 +2,7 @@ package cmms
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"time"
 )
@@ -184,8 +185,22 @@ type SparePart struct {
 	LeadTimeDays  int
 	UnitCost      float64
 	CriticalSpare bool
+	// ProductID and WarehouseID are optional catalogue links to inventory;
+	// no stock movement is posted for spare-part usage.
+	ProductID   *int64
+	WarehouseID *int64
+	// ProductSKU and WarehouseCode are filled by ListSpareParts for display.
+	ProductSKU    string
+	WarehouseCode string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+}
+
+// SparePartOption is one product or warehouse offered as a spare-part link.
+type SparePartOption struct {
+	ID   int64
+	Code string
+	Name string
 }
 
 // WorkOrderSparePart represents a spare part used in a work order.
@@ -240,6 +255,9 @@ func (r CreateWorkOrderRequest) Validate() error {
 	}
 	if r.RequesterID <= 0 {
 		return errors.New("cmms: requester id required")
+	}
+	if math.IsNaN(r.EstimatedHours) || math.IsInf(r.EstimatedHours, 0) || r.EstimatedHours < 0 {
+		return errors.New("cmms: estimated hours must be a finite, non-negative number")
 	}
 	if r.ActorID <= 0 {
 		return errors.New("cmms: actor id required")
@@ -314,10 +332,26 @@ var (
 	ErrLocationNotFound  = errors.New("cmms: location not found")
 	ErrInvalidStatus     = errors.New("cmms: invalid status transition")
 
+	ErrPMScheduleNotFound   = errors.New("cmms: pm schedule not found")
+	ErrIoTSensorNotFound    = errors.New("cmms: IoT sensor not found")
+	ErrTaskTemplateNotFound = errors.New("cmms: task template not found")
+
+	// ErrPredictiveAlertExists reports that an open alert already exists for
+	// the same company, asset, sensor and model (uq_cmms_predictive_alert_open).
+	ErrPredictiveAlertExists = errors.New("cmms: open predictive alert already exists")
+
 	ErrSparePartNotFound      = errors.New("cmms: spare part not found")
 	ErrSparePartUsageNotFound = errors.New("cmms: work order spare part not found")
 	ErrSparePartAlreadyIssued = errors.New("cmms: spare part already issued")
-	ErrWorkOrderNotOpen       = errors.New("cmms: work order is closed or cancelled")
+	ErrWorkOrderNotOpen       = errors.New("cmms: work order is completed, closed or cancelled")
+	// ErrProductNotFound and ErrWarehouseNotFound report a spare-part link to
+	// a product or warehouse the company cannot see.
+	ErrProductNotFound   = errors.New("cmms: product not found")
+	ErrWarehouseNotFound = errors.New("cmms: warehouse not found")
+	// ErrPMScheduleAdvanced reports that a PM schedule no longer has the due
+	// values a work order was being generated from: an overlapping scan has
+	// already generated it and advanced the schedule.
+	ErrPMScheduleAdvanced = errors.New("cmms: PM schedule already advanced")
 )
 
 // NormaliseStatus uppercases and trims the provided status string.
@@ -393,6 +427,19 @@ type PredictiveAlert struct {
 	Description string
 	GeneratedAt time.Time
 	ResolvedAt  *time.Time
+}
+
+// Validate requires the sensor and model ids: the open-alert unique index
+// (uq_cmms_predictive_alert_open) ignores rows where either is NULL, so an
+// alert without them would bypass the dedupe.
+func (a PredictiveAlert) Validate() error {
+	if a.CompanyID <= 0 || a.AssetID <= 0 {
+		return errors.New("cmms: predictive alert company and asset are required")
+	}
+	if a.SensorID == nil || *a.SensorID <= 0 || a.ModelID == nil || *a.ModelID <= 0 {
+		return errors.New("cmms: predictive alert sensor and model are required")
+	}
+	return nil
 }
 
 // PredictiveAnomaly is a repository projection used to turn the latest

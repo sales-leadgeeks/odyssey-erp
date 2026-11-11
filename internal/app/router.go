@@ -544,22 +544,6 @@ func NewRouter(params RouterParams) http.Handler {
 		}
 		_ = params.Templates.Render(w, "pages/pos/terminal.html", view.TemplateData{Title: "POS Terminal", CSRFToken: csrfToken, CurrentPath: "/pos/terminal"})
 	})
-	r.Get("/cmms/dashboard", func(w http.ResponseWriter, r *http.Request) {
-		sess := shared.SessionFromContext(r.Context())
-		var csrfToken string
-		if sess != nil && params.CSRFManager != nil {
-			csrfToken, _ = params.CSRFManager.EnsureToken(r.Context(), sess)
-		}
-		_ = params.Templates.Render(w, "pages/cmms/dashboard.html", view.TemplateData{Title: "CMMS Dashboard", CSRFToken: csrfToken, CurrentPath: "/cmms/dashboard"})
-	})
-	r.Get("/qms/dashboard", func(w http.ResponseWriter, r *http.Request) {
-		sess := shared.SessionFromContext(r.Context())
-		var csrfToken string
-		if sess != nil && params.CSRFManager != nil {
-			csrfToken, _ = params.CSRFManager.EnsureToken(r.Context(), sess)
-		}
-		_ = params.Templates.Render(w, "pages/qms/dashboard.html", view.TemplateData{Title: "QMS Dashboard", CSRFToken: csrfToken, CurrentPath: "/qms/dashboard"})
-	})
 	r.Get("/documents/workspace", func(w http.ResponseWriter, r *http.Request) {
 		sess := shared.SessionFromContext(r.Context())
 		var csrfToken string
@@ -1084,12 +1068,19 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.CMMSHandler != nil {
 		r.Route("/cmms", companyScoped(func(r chi.Router) {
-			useCoreScope(r, shared.PermCMMSAssetView, shared.PermCMMSPlanView, shared.PermCMMSWorkOrderView)
+			useCoreScope(r, cmmsViewPermissions...)
+			r.With(params.RBACMiddleware.RequireAny(cmmsViewPermissions...)).
+				Get("/dashboard", moduleDashboardHandler(params, "pages/cmms/dashboard.html", "CMMS Dashboard", "/cmms/dashboard"))
 			params.CMMSHandler.MountRoutes(r)
 		}))
 	}
 	if params.QMSHandler != nil {
-		r.Route("/qms", params.QMSHandler.MountRoutes)
+		r.Route("/qms", companyScoped(func(r chi.Router) {
+			useCoreScope(r, qmsViewPermissions...)
+			r.With(params.RBACMiddleware.RequireAny(qmsViewPermissions...)).
+				Get("/dashboard", moduleDashboardHandler(params, "pages/qms/dashboard.html", "QMS Dashboard", "/qms/dashboard"))
+			params.QMSHandler.MountRoutes(r)
+		}))
 	}
 	if params.ConnectorsHandler != nil {
 		r.Route("/webhooks/connectors", params.ConnectorsHandler.MountRoutes)
@@ -1189,6 +1180,38 @@ func NewRouter(params RouterParams) http.Handler {
 func releaseProfileScopesPermissions(profileName string) bool {
 	profile, err := ParseReleaseProfile(profileName)
 	return err == nil && profile.RequiresScopedAccess()
+}
+
+// cmmsViewPermissions grants entry to the /cmms group and its dashboard.
+var cmmsViewPermissions = []string{
+	shared.PermCMMSAssetView,
+	shared.PermCMMSPlanView,
+	shared.PermCMMSWorkOrderView,
+}
+
+// qmsViewPermissions grants entry to the /qms group and its dashboard.
+var qmsViewPermissions = []string{
+	shared.PermQMSNCRView,
+	shared.PermQMSCAPAView,
+	shared.PermQMSAuditView,
+	shared.PermQMSInspectionView,
+	shared.PermQMSComplaintView,
+	shared.PermQMSSupplierQualityView,
+	shared.PermQMSHoldView,
+	shared.PermQMSAdmin,
+}
+
+// moduleDashboardHandler renders a static module dashboard page with a CSRF
+// token for the current session.
+func moduleDashboardHandler(params RouterParams, template, title, path string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess := shared.SessionFromContext(r.Context())
+		var csrfToken string
+		if sess != nil && params.CSRFManager != nil {
+			csrfToken, _ = params.CSRFManager.EnsureToken(r.Context(), sess)
+		}
+		_ = params.Templates.Render(w, template, view.TemplateData{Title: title, CSRFToken: csrfToken, CurrentPath: path})
+	}
 }
 
 // applyScopedPermissions marks router as tenant-scoped and requires any of

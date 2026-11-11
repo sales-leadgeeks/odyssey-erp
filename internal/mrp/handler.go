@@ -35,6 +35,7 @@ type Handler struct {
 	csrf       *shared.CSRFManager
 	qms        QMSService
 	outbox     *outbox.Repository
+	holds      inventory.HoldChecker
 }
 
 type QMSService interface {
@@ -53,9 +54,27 @@ func NewHandler(s *Service, m rbac.Middleware, pools ...*pgxpool.Pool) *Handler 
 func (h *Handler) SetInventoryService(stock *inventory.Service) {
 	h.stock = stock
 	h.executor = NewProductionExecutor(h.pool, stock)
+	h.executor.SetHoldChecker(h.holds)
 }
 func (h *Handler) SetQMSService(qms QMSService) {
 	h.qms = qms
+}
+
+// SetHoldChecker stores the quality-hold checker and applies it to the
+// production executor, whose Complete and ReportOperation then refuse a work
+// order with an ACTIVE WORK_ORDER hold. It is re-applied when
+// SetInventoryService rebuilds the executor. Only the full release profile
+// wires it (cmd/odyssey wireQualityHolds); SetQMSService never does.
+func (h *Handler) SetHoldChecker(checker inventory.HoldChecker) {
+	h.holds = checker
+	if h.executor != nil {
+		h.executor.SetHoldChecker(checker)
+	}
+}
+
+// HoldCheckerConfigured reports whether a quality-hold checker is attached.
+func (h *Handler) HoldCheckerConfigured() bool {
+	return h.holds != nil
 }
 func (h *Handler) SetManufacturingAccounting(accounting ManufacturingAccounting) {
 	if h.executor != nil {
@@ -629,7 +648,7 @@ func (h *Handler) createInspection(w http.ResponseWriter, r *http.Request) {
 		CompanyID:       c,
 		Name:            fmt.Sprintf("MRP Inspection - WO %d", in.WorkOrderID),
 		Description:     "Migrated from MRP",
-		ReferenceModule: "MRP",
+		ReferenceModule: qms.HoldModuleWorkOrder,
 		ReferenceID:     &in.WorkOrderID,
 		ActorID:         u,
 	}
@@ -681,7 +700,7 @@ func (h *Handler) createInspectionPlan(w http.ResponseWriter, r *http.Request) {
 		CompanyID:       c,
 		Name:            in.Name,
 		Description:     "Migrated from MRP",
-		ReferenceModule: "MRP",
+		ReferenceModule: qms.HoldModuleProduct,
 		ReferenceID:     in.ProductID,
 		ActorID:         u,
 	}
@@ -1000,7 +1019,7 @@ func (h *Handler) createQualityHold(w http.ResponseWriter, r *http.Request) {
 
 	req := qms.CreateQualityHoldRequest{
 		CompanyID:       c,
-		ReferenceModule: "MRP",
+		ReferenceModule: qms.HoldModuleWorkOrder,
 		ReferenceID:     in.WorkOrderID,
 		Reason:          in.Reason,
 		ActorID:         u,

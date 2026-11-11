@@ -1571,6 +1571,7 @@ type Capa struct {
 	CreatedBy          int64              `json:"created_by"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	NcrID              pgtype.Int8        `json:"ncr_id"`
 }
 
 type Carrier struct {
@@ -4863,6 +4864,7 @@ type QmsAteTestResult struct {
 	Pass          bool               `json:"pass"`
 	RawData       string             `json:"raw_data"`
 	TestedAt      pgtype.Timestamptz `json:"tested_at"`
+	CompanyID     int64              `json:"company_id"`
 }
 
 type QmsHold struct {
@@ -4876,6 +4878,9 @@ type QmsHold struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	ReleasedBy      pgtype.Int8        `json:"released_by"`
 	ReleasedAt      pgtype.Timestamptz `json:"released_at"`
+	ProductID       pgtype.Int8        `json:"product_id"`
+	WarehouseID     pgtype.Int8        `json:"warehouse_id"`
+	LotID           pgtype.Int8        `json:"lot_id"`
 }
 
 type QmsInspection struct {
@@ -5591,6 +5596,8 @@ type SparePart struct {
 	CriticalSpare bool               `json:"critical_spare"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	ProductID     pgtype.Int8        `json:"product_id"`
+	WarehouseID   pgtype.Int8        `json:"warehouse_id"`
 }
 
 type StatementImportRun struct {

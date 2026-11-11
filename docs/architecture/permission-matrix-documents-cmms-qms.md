@@ -28,21 +28,23 @@ This document defines the complete permission matrix for the three new modules. 
 
 ## CMMS Permissions
 
-| Permission | Description | Seeded To | Separation of Duties |
-|------------|-------------|-----------|---------------------|
-| `cmms.asset.view` | View maintainable assets and hierarchy | Maintenance Techs, Planners | — |
-| `cmms.asset.manage` | Create/modify assets, meters, criticality | Maintenance Managers | — |
-| `cmms.request.create` | Create maintenance requests | All Internal, Operators | — |
-| `cmms.request.triage` | Triage and prioritize requests | Maintenance Planners, Supervisors | — |
-| `cmms.plan.view` | View preventive maintenance plans | Maintenance Techs, Planners | — |
-| `cmms.plan.manage` | Create/modify/activate PM strategies | Maintenance Managers, Planners | — |
-| `cmms.work_order.view` | View work orders and details | All Maintenance | — |
-| `cmms.work_order.release` | Release planned work orders | Maintenance Supervisors | Cannot release own planned WO |
-| `cmms.work_order.execute` | Execute work (labor, readings, checklists) | Maintenance Techs | Cannot close own WO |
-| `cmms.work_order.close` | Close completed work orders | Maintenance Supervisors, QA | Cannot close own executed WO |
-| `cmms.cost.view` | View maintenance costs (labor, parts, vendor) | Maintenance Managers, Finance | — |
-| `cmms.cost.approve` | Approve cost exceptions, capital improvements | Maintenance Managers, Plant Manager | Cannot approve own WO costs |
-| `cmms.admin` | Full administrative access to CMMS | System Admins | — |
+The 13 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` and gated in `internal/cmms/http/handler.go` (`MountRoutes`). Every `/cmms` route also needs one of `cmms.asset.view`, `cmms.plan.view` or `cmms.work_order.view` to enter the module (`cmmsViewPermissions` in `internal/app/router.go`).
+
+| Permission | Description | Enforced at |
+|------------|-------------|-------------|
+| `cmms.asset.view` | View assets, meter readings and spare parts | `GET /cmms/assets/*`, `GET /cmms/spare-parts/*` |
+| `cmms.asset.manage` | Create assets, record meter readings, create spare parts, register IoT sensors and readings | `POST /cmms/assets/`, `POST /cmms/assets/{id}/meter-readings`, `POST /cmms/spare-parts/`, `POST /cmms/iot/sensors`, `POST /cmms/iot/readings` |
+| `cmms.request.create` | Create work orders | `POST /cmms/work-orders/` |
+| `cmms.request.triage` | Triage and prioritize requests | seeded, no route yet |
+| `cmms.plan.view` | View preventive maintenance schedules | `GET /cmms/pm-schedules/*` |
+| `cmms.plan.manage` | Create PM schedules, generate due work orders, manage predictive models and alerts | `POST /cmms/pm-schedules/`, `POST /cmms/pm-schedules/run-due`, `POST /cmms/predictive/models`, `POST /cmms/predictive/evaluate` |
+| `cmms.work_order.view` | View work orders and details | `GET /cmms/work-orders/*` |
+| `cmms.work_order.release` | Release planned work orders | seeded, no route yet |
+| `cmms.work_order.execute` | Change status, complete work, add and issue spare parts | `POST /cmms/work-orders/{id}/status`, `POST /cmms/work-orders/{id}/complete`, `POST /cmms/work-orders/{id}/spare-parts`, `POST /cmms/work-order-spare-parts/{id}/issue` |
+| `cmms.work_order.close` | Close completed work orders | `POST /cmms/work-orders/{id}/close` |
+| `cmms.cost.view` | View maintenance costs | seeded, no route yet |
+| `cmms.cost.approve` | Approve cost exceptions, capital improvements | seeded, no route yet |
+| `cmms.admin` | Full administrative access to CMMS | seeded, no route yet |
 
 ### CMMS Separation of Duties Matrix
 
@@ -57,107 +59,56 @@ This document defines the complete permission matrix for the three new modules. 
 
 ## QMS Permissions
 
-### Specification & Inspection Plan Family
-| Permission | Description | Seeded To | Separation of Duties |
-|------------|-------------|-----------|---------------------|
-| `qms.specification.view` | View specifications, inspection plans | Quality, Production | — |
-| `qms.specification.manage` | Create/modify specifications, plans | Quality Engineers, QA Managers | — |
-| `qms.specification.approve` | Approve specifications for effectiveness | QA Managers | Cannot approve own draft |
+The 20 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` and gated in `internal/qms/http/handler.go` (`MountRoutes`). Every `/qms` route also needs one of `qms.ncr.view`, `qms.capa.view`, `qms.audit.view`, `qms.inspection.view`, `qms.complaint.view`, `qms.supplier_quality.view`, `qms.hold.view` or `qms.admin` to enter the module (`qmsViewPermissions` in `internal/app/router.go`). Write routes are nested inside their group, so a write also needs the group's view code (for example `POST /qms/spc/data` needs `qms.inspection.view` and `qms.inspection.execute`).
 
-### Inspection Family
-| Permission | Description | Seeded To | Separation of Duties |
-|------------|-------------|-----------|---------------------|
-| `qms.inspection.view` | View inspections and results | Quality, Production | — |
-| `qms.inspection.execute` | Perform inspections, record results | Quality Inspectors | Cannot disposition own inspection |
-| `qms.inspection.disposition` | Approve inspection disposition (pass/fail/hold) | Quality Engineers, QA | Cannot disposition own execution |
+`qms.admin` is not a wildcard: it opens only the routes that list it below (inspections, complaints, SPC, ATE and LIMS).
 
-### Hold Family
-| Permission | Description | Seeded To | Separation of Duties |
-|------------|-------------|-----------|---------------------|
-| `qms.hold.view` | View quality holds | Quality, Production | — |
-| `qms.hold.create` | Place quality holds | Quality Inspectors, QA | — |
-| `qms.hold.release` | Release quality holds | Quality Engineers, QA Managers | Cannot release own hold |
+| Permission | Description | Enforced at |
+|------------|-------------|-------------|
+| `qms.specification.view` | View specifications and inspection plans | seeded, no route yet |
+| `qms.specification.manage` | Create specifications, inspection plans and SPC control charts | `POST /qms/spc/charts` |
+| `qms.inspection.view` | View inspections and SPC, ATE and LIMS data | `GET /qms/inspections/*`, `/qms/spc/*` group |
+| `qms.inspection.execute` | Create inspections, record SPC samples, ATE results, lab samples and lab results | `POST /qms/inspections/`, `POST /qms/spc/data`, `POST /qms/ate/results`, `POST /qms/lims/samples`, `POST /qms/lims/results` |
+| `qms.hold.view` | View quality holds | `GET /qms/holds/` (list, filters `module` and `reference_id`) |
+| `qms.hold.manage` | Release quality holds | `POST /qms/holds/{id}/release` (also needs `qms.hold.view`); holds are raised by failed inspection results and the MRP outbox events (`internal/qms/outbox.go`) |
+| `qms.ncr.view` | View NCRs | `GET /qms/ncrs/*` |
+| `qms.ncr.create` | Create NCRs | `POST /qms/ncrs/` |
+| `qms.ncr.manage` | Change NCR status and record the disposition | `POST /qms/ncrs/{id}/status`, `POST /qms/ncrs/{id}/disposition` |
+| `qms.capa.view` | View CAPAs | `GET /qms/capas/*` |
+| `qms.capa.create` | Create CAPAs | `POST /qms/capas/` |
+| `qms.capa.manage` | Change CAPA status (not to `EFFECTIVE`) | `POST /qms/capas/{id}/status` |
+| `qms.capa.verify` | Verify CAPA effectiveness | `POST /qms/capas/{id}/verify` |
+| `qms.audit.view` | View audits and findings | `GET /qms/audits/*` |
+| `qms.audit.manage` | Create audits, add findings, request calibration from a finding | `POST /qms/audits/`, `POST /qms/audits/{id}/findings`, `POST /qms/audits/{id}/findings/{findingID}/calibration` |
+| `qms.complaint.view` | View customer complaints | `GET /qms/complaints/*` |
+| `qms.complaint.manage` | Create and manage complaints | seeded, no route yet |
+| `qms.supplier_quality.view` | View supplier quality records | `GET /qms/supplier-quality/*` |
+| `qms.supplier_quality.manage` | Create supplier quality records | `POST /qms/supplier-quality/` |
+| `qms.admin` | QMS administration | module entry; alternative to the view and write codes on `/qms/inspections/*`, `/qms/complaints/*`, `/qms/spc/*`, `/qms/ate/*`, `/qms/lims/*` |
 
-### NCR Family
-| Permission | Description | Seeded To | Separation of Duties |
-|------------|-------------|-----------|---------------------|
-| `qms.ncr.view` | View NCRs | Quality, Production | — |
-| `qms.ncr.create` | Create NCRs | Quality Inspectors, Production | — |
-| `qms.ncr.investigate` | Investigate and propose disposition | Quality Engineers | — |
-| `qms.ncr.disposition` | Approve NCR disposition | QA Managers | Cannot disposition own investigation |
+### QMS Separation of Duties
 
-### CAPA Family
-| Permission | Description | Seeded To | Separation of Duties |
-|------------|-------------|-----------|---------------------|
-| `qms.capa.view` | View CAPAs | Quality, Production | — |
-| `qms.capa.create` | Create CAPAs from NCRs/audits | Quality Engineers | — |
-| `qms.capa.implement` | Implement action plans | Responsible Parties | Cannot verify own implementation |
-| `qms.capa.verify` | Verify CAPA effectiveness | QA Managers, Independent Verifiers | Cannot verify own implementation |
+Enforced in `internal/qms/service.go`, independent of the permissions above:
+- An NCR disposition's approver (the acting user holding `qms.ncr.manage`) must differ from the NCR's detector and creator.
+- A CAPA cannot be verified by its owner; `EFFECTIVE` is reachable only through `POST /qms/capas/{id}/verify`.
 
-### Audit Family
-| Permission | Description | Seeded To | Separation of Duties |
-|------------|-------------|-----------|---------------------|
-| `qms.audit.view` | View audits and findings | Quality, Management | — |
-| `qms.audit.plan` | Plan and schedule audits | QA Managers | — |
-| `qms.audit.execute` | Conduct audits, record findings | Auditors | Cannot audit own area |
-| `qms.audit.followup` | Track and close audit findings | Quality Engineers, QA | — |
-
-### Complaint Family
-| Permission | Description | Seeded To | Separation of Duties |
-|------------|-------------|-----------|---------------------|
-| `qms.complaint.view` | View customer complaints | Quality, Customer Service | — |
-| `qms.complaint.manage` | Create, investigate, respond to complaints | Quality Engineers, CS Managers | — |
-| `qms.complaint.close` | Close complaints with evidence | QA Managers | Cannot close own investigation |
-
-### Supplier Quality Family
-| Permission | Description | Seeded To | Separation of Duties |
-|------------|-------------|-----------|---------------------|
-| `qms.supplier_quality.view` | View supplier quality cases | Quality, Procurement | — |
-| `qms.supplier_quality.manage` | Create/manage supplier quality cases | Quality Engineers, SQE | — |
-| `qms.supplier_quality.score` | Publish quality component to Procurement | QA Managers | Automated on case closure |
-
-### QMS Admin
-| Permission | Description | Seeded To |
-|------------|-------------|-----------|
-| `qms.admin` | Full administrative access to QMS | System Admins |
+See `docs/guides/qms.md` for the single-user impact of these rules.
 
 ## Cross-Module Permission Dependencies
-
-### Documents → CMMS
-- CMMS links documents (manuals, certificates, photos) via `documents.view` + document ACL
-- CMMS work orders can require document attachments → `documents.upload`
 
 ### Documents → QMS
 - QMS links documents (specifications, certificates, evidence) via `documents.view` + document ACL
 - QMS inspections/NCRs/CAPAs can require document attachments → `documents.upload`
 
-### CMMS → Fixed Assets
-- `cmms.asset.view` + `fixedassets.asset.view` to see linked fixed asset
-- Capital improvement workflow requires `fixedassets.capitalization.approve`
+### CMMS integrations (not implemented)
+CMMS does not call any other module yet, so no cross-module permission applies to it. The following integrations are planned: document attachments (Documents), linked fixed assets and capitalization (Fixed Assets), spare-part issue and reservation (Inventory; Batch C added only catalogue links from a spare part to a product and warehouse of the company, with no stock movement), external service requests and vendors (Procurement), expense posting (Accounting) and downtime and work center references (MRP).
 
-### CMMS → Inventory
-- `cmms.work_order.execute` + `inventory.stock.issue` for parts issuance
-- `cmms.work_order.execute` + `inventory.stock.reserve` for parts reservation
-
-### CMMS → Procurement
-- `cmms.work_order.execute` + `procurement.pr.create` for external services
-- Vendor references via `procurement.supplier.view`
-
-### CMMS → Accounting
-- `cmms.cost.view` + `accounting.journal.view` for expense posting
-- `cmms.cost.approve` + `accounting.journal.approve` for capitalization
-
-### CMMS → MRP
-- `cmms.work_order.close` publishes downtime → `mrp.capacity.view`
-- Requires `mrp.workcenter.view` for work center references
-
-### QMS → MRP
-- `qms.inspection.execute` + `mrp.operation.complete` for inspection gates
-- `qms.hold.release` required before `mrp.operation.complete` / `mrp.receipt.create`
+### QMS ↔ MRP
+- MRP raises and releases quality holds through the outbox events `mrp.quality_hold.requested` and `mrp.quality_hold.release_requested`, consumed by `internal/qms/outbox.go`. The MRP routes that publish them (`POST /mrp/quality-holds`, `POST /mrp/quality-holds/{id}/release`) are gated by `mrp.manage`; no QMS permission is checked on that path. The QMS release route `POST /qms/holds/{id}/release` is gated by `qms.hold.manage`.
+- Under `RELEASE_PROFILE=full` an `ACTIVE` `WORK_ORDER` hold blocks MRP completion (`POST /mrp/work-orders/{id}/complete`) and operation reports (`POST /mrp/work-orders/{id}/operations/{operationID}/report`); no QMS permission is involved in the check.
 
 ### QMS → Procurement
-- `qms.supplier_quality.score` publishes quality component → `procurement.supplier.quality_component`
-- Does NOT grant `procurement.supplier.rating.manage` (commercial rating stays in Procurement)
+- No integration. Supplier quality records stay in QMS and do not publish a rating to Procurement.
 
 ### QMS → Documents
 - All quality records link evidence via Document Management

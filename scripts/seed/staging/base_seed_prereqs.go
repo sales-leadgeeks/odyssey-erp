@@ -95,8 +95,11 @@ var baseAdminPermissions = []string{
 // rows. Migration 000083 grants cmms.%, qms.% and documents.% to role_id = 1,
 // which is 'Sales Manager' on a migrations-only database (000013), not an
 // administrator. The grant is revoked only while role 1 is not named
-// admin/administrator; the permanent fix (a migration keyed on the role name)
-// is deferred to v0.11. base_seed_sql_test.go allows exactly this literal.
+// admin/administrator. Migration 000142 (main/v0.11 line) performs this
+// revoke with the same predicate; the seeder keeps it for templates below
+// 000142 (the v0.10-core line is capped at 000124), and on a database at or
+// above 000142 it finds nothing to revoke. base_seed_sql_test.go allows
+// exactly this literal.
 const baseRevokeRoleOneSQL = `DELETE FROM role_permissions rp
 	USING roles r, permissions p
 	WHERE rp.role_id = 1 AND r.id = rp.role_id AND p.id = rp.permission_id

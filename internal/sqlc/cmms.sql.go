@@ -50,22 +50,6 @@ func (q *Queries) CompleteWorkOrder(ctx context.Context, arg CompleteWorkOrderPa
 	return result.RowsAffected(), nil
 }
 
-const completeWorkOrderTask = `-- name: CompleteWorkOrderTask :exec
-UPDATE work_order_tasks
-SET status = 'COMPLETED', actual_hours = $2, completed_at = NOW(), updated_at = NOW()
-WHERE id = $1
-`
-
-type CompleteWorkOrderTaskParams struct {
-	ID          int64   `json:"id"`
-	ActualHours float64 `json:"actual_hours"`
-}
-
-func (q *Queries) CompleteWorkOrderTask(ctx context.Context, arg CompleteWorkOrderTaskParams) error {
-	_, err := q.db.Exec(ctx, completeWorkOrderTask, arg.ID, arg.ActualHours)
-	return err
-}
-
 const countWorkOrdersWithPrefix = `-- name: CountWorkOrdersWithPrefix :one
 SELECT COUNT(*) FROM work_orders WHERE company_id = $1 AND number LIKE $2 || '%'
 `
@@ -116,7 +100,11 @@ INSERT INTO cmms_predictive_alerts (
     company_id, asset_id, sensor_id, model_id, severity, description
 ) VALUES (
     $1, $2, $3, $4, $5, $6
-) RETURNING id
+)
+ON CONFLICT (company_id, asset_id, sensor_id, model_id)
+    WHERE resolved_at IS NULL AND sensor_id IS NOT NULL AND model_id IS NOT NULL
+    DO NOTHING
+RETURNING id
 `
 
 type CreatePredictiveAlertParams struct {
@@ -128,6 +116,8 @@ type CreatePredictiveAlertParams struct {
 	Description string      `json:"description"`
 }
 
+// Returns no row when an open alert already exists for the same company,
+// asset, sensor and model (uq_cmms_predictive_alert_open, 000140).
 func (q *Queries) CreatePredictiveAlert(ctx context.Context, arg CreatePredictiveAlertParams) (int64, error) {
 	row := q.db.QueryRow(ctx, createPredictiveAlert,
 		arg.CompanyID,
@@ -178,8 +168,13 @@ SELECT id, company_id, code, name, description, asset_type, parent_id, location_
        manufacturer, model, serial_number, install_date, warranty_expiry,
        status, criticality, created_at, updated_at
 FROM assets
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
+
+type GetAssetParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetAssetRow struct {
 	ID             int64              `json:"id"`
@@ -201,8 +196,8 @@ type GetAssetRow struct {
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) GetAsset(ctx context.Context, id int64) (GetAssetRow, error) {
-	row := q.db.QueryRow(ctx, getAsset, id)
+func (q *Queries) GetAsset(ctx context.Context, arg GetAssetParams) (GetAssetRow, error) {
+	row := q.db.QueryRow(ctx, getAsset, arg.ID, arg.CompanyID)
 	var i GetAssetRow
 	err := row.Scan(
 		&i.ID,
@@ -230,11 +225,16 @@ const getIoTSensor = `-- name: GetIoTSensor :one
 SELECT id, company_id, asset_id, sensor_code, sensor_type, status,
        last_reading_at, last_reading_value, created_at
 FROM cmms_iot_sensors
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetIoTSensor(ctx context.Context, id int64) (CmmsIotSensor, error) {
-	row := q.db.QueryRow(ctx, getIoTSensor, id)
+type GetIoTSensorParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetIoTSensor(ctx context.Context, arg GetIoTSensorParams) (CmmsIotSensor, error) {
+	row := q.db.QueryRow(ctx, getIoTSensor, arg.ID, arg.CompanyID)
 	var i CmmsIotSensor
 	err := row.Scan(
 		&i.ID,
@@ -253,11 +253,16 @@ func (q *Queries) GetIoTSensor(ctx context.Context, id int64) (CmmsIotSensor, er
 const getLocation = `-- name: GetLocation :one
 SELECT id, company_id, code, name, description, parent_id, address, gps_lat, gps_lng, active, created_at, updated_at
 FROM locations
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetLocation(ctx context.Context, id int64) (Location, error) {
-	row := q.db.QueryRow(ctx, getLocation, id)
+type GetLocationParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetLocation(ctx context.Context, arg GetLocationParams) (Location, error) {
+	row := q.db.QueryRow(ctx, getLocation, arg.ID, arg.CompanyID)
 	var i Location
 	err := row.Scan(
 		&i.ID,
@@ -277,13 +282,20 @@ func (q *Queries) GetLocation(ctx context.Context, id int64) (Location, error) {
 }
 
 const getMeterReading = `-- name: GetMeterReading :one
-SELECT id, asset_id, reading_type, value, reading_date, entered_by, notes, created_at
-FROM meter_readings
-WHERE id = $1
+SELECT m.id, m.asset_id, m.reading_type, m.value, m.reading_date, m.entered_by, m.notes, m.created_at
+FROM meter_readings m
+JOIN assets a ON a.id = m.asset_id
+WHERE m.id = $1 AND a.company_id = $2
 `
 
-func (q *Queries) GetMeterReading(ctx context.Context, id int64) (MeterReading, error) {
-	row := q.db.QueryRow(ctx, getMeterReading, id)
+type GetMeterReadingParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// Scoped through the asset's company.
+func (q *Queries) GetMeterReading(ctx context.Context, arg GetMeterReadingParams) (MeterReading, error) {
+	row := q.db.QueryRow(ctx, getMeterReading, arg.ID, arg.CompanyID)
 	var i MeterReading
 	err := row.Scan(
 		&i.ID,
@@ -302,8 +314,13 @@ const getPMSchedule = `-- name: GetPMSchedule :one
 SELECT id, company_id, asset_id, name, description, frequency_type, frequency_value,
        meter_reading_type, task_template_id, next_due_date, next_due_meter, active, created_at, updated_at
 FROM pm_schedules
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
+
+type GetPMScheduleParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetPMScheduleRow struct {
 	ID               int64              `json:"id"`
@@ -322,8 +339,8 @@ type GetPMScheduleRow struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) GetPMSchedule(ctx context.Context, id int64) (GetPMScheduleRow, error) {
-	row := q.db.QueryRow(ctx, getPMSchedule, id)
+func (q *Queries) GetPMSchedule(ctx context.Context, arg GetPMScheduleParams) (GetPMScheduleRow, error) {
+	row := q.db.QueryRow(ctx, getPMSchedule, arg.ID, arg.CompanyID)
 	var i GetPMScheduleRow
 	err := row.Scan(
 		&i.ID,
@@ -346,13 +363,19 @@ func (q *Queries) GetPMSchedule(ctx context.Context, id int64) (GetPMScheduleRow
 
 const getSparePart = `-- name: GetSparePart :one
 SELECT id, company_id, code, name, description, category, unit_of_measure,
-       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at
+       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at,
+       product_id, warehouse_id
 FROM spare_parts
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetSparePart(ctx context.Context, id int64) (SparePart, error) {
-	row := q.db.QueryRow(ctx, getSparePart, id)
+type GetSparePartParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetSparePart(ctx context.Context, arg GetSparePartParams) (SparePart, error) {
+	row := q.db.QueryRow(ctx, getSparePart, arg.ID, arg.CompanyID)
 	var i SparePart
 	err := row.Scan(
 		&i.ID,
@@ -370,6 +393,8 @@ func (q *Queries) GetSparePart(ctx context.Context, id int64) (SparePart, error)
 		&i.CriticalSpare,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProductID,
+		&i.WarehouseID,
 	)
 	return i, err
 }
@@ -377,11 +402,16 @@ func (q *Queries) GetSparePart(ctx context.Context, id int64) (SparePart, error)
 const getTaskTemplate = `-- name: GetTaskTemplate :one
 SELECT id, company_id, name, description, category, estimated_hours, instructions, safety_notes, created_at, updated_at
 FROM task_templates
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetTaskTemplate(ctx context.Context, id int64) (TaskTemplate, error) {
-	row := q.db.QueryRow(ctx, getTaskTemplate, id)
+type GetTaskTemplateParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetTaskTemplate(ctx context.Context, arg GetTaskTemplateParams) (TaskTemplate, error) {
+	row := q.db.QueryRow(ctx, getTaskTemplate, arg.ID, arg.CompanyID)
 	var i TaskTemplate
 	err := row.Scan(
 		&i.ID,
@@ -405,10 +435,15 @@ SELECT wo.id, wo.company_id, wo.number, wo.title, wo.description, wo.asset_id, w
        wo.estimated_hours, wo.actual_hours, wo.created_by, wo.created_at, wo.updated_at,
        a.name AS asset_name, l.name AS location_name
 FROM work_orders wo
-LEFT JOIN assets a ON wo.asset_id = a.id
-LEFT JOIN locations l ON wo.location_id = l.id
-WHERE wo.id = $1
+LEFT JOIN assets a ON wo.asset_id = a.id AND a.company_id = wo.company_id
+LEFT JOIN locations l ON wo.location_id = l.id AND l.company_id = wo.company_id
+WHERE wo.id = $1 AND wo.company_id = $2
 `
+
+type GetWorkOrderParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetWorkOrderRow struct {
 	ID             int64              `json:"id"`
@@ -436,8 +471,8 @@ type GetWorkOrderRow struct {
 	LocationName   pgtype.Text        `json:"location_name"`
 }
 
-func (q *Queries) GetWorkOrder(ctx context.Context, id int64) (GetWorkOrderRow, error) {
-	row := q.db.QueryRow(ctx, getWorkOrder, id)
+func (q *Queries) GetWorkOrder(ctx context.Context, arg GetWorkOrderParams) (GetWorkOrderRow, error) {
+	row := q.db.QueryRow(ctx, getWorkOrder, arg.ID, arg.CompanyID)
 	var i GetWorkOrderRow
 	err := row.Scan(
 		&i.ID,
@@ -468,13 +503,20 @@ func (q *Queries) GetWorkOrder(ctx context.Context, id int64) (GetWorkOrderRow, 
 }
 
 const getWorkOrderSparePart = `-- name: GetWorkOrderSparePart :one
-SELECT id, work_order_id, spare_part_id, quantity, unit_cost, total_cost, issued_at, issued_by, created_at
-FROM work_order_spare_parts
-WHERE id = $1
+SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity, u.unit_cost, u.total_cost, u.issued_at, u.issued_by, u.created_at
+FROM work_order_spare_parts u
+JOIN work_orders wo ON wo.id = u.work_order_id
+WHERE u.id = $1 AND wo.company_id = $2
 `
 
-func (q *Queries) GetWorkOrderSparePart(ctx context.Context, id int64) (WorkOrderSparePart, error) {
-	row := q.db.QueryRow(ctx, getWorkOrderSparePart, id)
+type GetWorkOrderSparePartParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// Scoped through the work order's company.
+func (q *Queries) GetWorkOrderSparePart(ctx context.Context, arg GetWorkOrderSparePartParams) (WorkOrderSparePart, error) {
+	row := q.db.QueryRow(ctx, getWorkOrderSparePart, arg.ID, arg.CompanyID)
 	var i WorkOrderSparePart
 	err := row.Scan(
 		&i.ID,
@@ -491,14 +533,21 @@ func (q *Queries) GetWorkOrderSparePart(ctx context.Context, id int64) (WorkOrde
 }
 
 const getWorkOrderTask = `-- name: GetWorkOrderTask :one
-SELECT id, work_order_id, sequence, title, description, status, assignee_id,
-       estimated_hours, actual_hours, completed_at, created_at, updated_at
-FROM work_order_tasks
-WHERE id = $1
+SELECT t.id, t.work_order_id, t.sequence, t.title, t.description, t.status, t.assignee_id,
+       t.estimated_hours, t.actual_hours, t.completed_at, t.created_at, t.updated_at
+FROM work_order_tasks t
+JOIN work_orders wo ON wo.id = t.work_order_id
+WHERE t.id = $1 AND wo.company_id = $2
 `
 
-func (q *Queries) GetWorkOrderTask(ctx context.Context, id int64) (WorkOrderTask, error) {
-	row := q.db.QueryRow(ctx, getWorkOrderTask, id)
+type GetWorkOrderTaskParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// Scoped through the work order's company.
+func (q *Queries) GetWorkOrderTask(ctx context.Context, arg GetWorkOrderTaskParams) (WorkOrderTask, error) {
+	row := q.db.QueryRow(ctx, getWorkOrderTask, arg.ID, arg.CompanyID)
 	var i WorkOrderTask
 	err := row.Scan(
 		&i.ID,
@@ -588,21 +637,28 @@ func (q *Queries) InsertIoTReading(ctx context.Context, arg InsertIoTReadingPara
 }
 
 const insertIoTReadingAt = `-- name: InsertIoTReadingAt :one
-INSERT INTO cmms_iot_readings (
-    sensor_id, value, timestamp
-) VALUES (
-    $1, $2, $3
-) RETURNING id
+INSERT INTO cmms_iot_readings (sensor_id, value, timestamp)
+SELECT s.id, $1, $2
+FROM cmms_iot_sensors s
+WHERE s.id = $3 AND s.company_id = $4
+RETURNING id
 `
 
 type InsertIoTReadingAtParams struct {
-	SensorID  int64              `json:"sensor_id"`
 	Value     pgtype.Numeric     `json:"value"`
-	Timestamp pgtype.Timestamptz `json:"timestamp"`
+	ReadingAt pgtype.Timestamptz `json:"reading_at"`
+	SensorID  int64              `json:"sensor_id"`
+	CompanyID int64              `json:"company_id"`
 }
 
+// Inserts only for a sensor of the company; no row otherwise.
 func (q *Queries) InsertIoTReadingAt(ctx context.Context, arg InsertIoTReadingAtParams) (int64, error) {
-	row := q.db.QueryRow(ctx, insertIoTReadingAt, arg.SensorID, arg.Value, arg.Timestamp)
+	row := q.db.QueryRow(ctx, insertIoTReadingAt,
+		arg.Value,
+		arg.ReadingAt,
+		arg.SensorID,
+		arg.CompanyID,
+	)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
@@ -727,8 +783,9 @@ func (q *Queries) InsertPMSchedule(ctx context.Context, arg InsertPMSchedulePara
 const insertSparePart = `-- name: InsertSparePart :one
 
 INSERT INTO spare_parts (company_id, code, name, description, category, unit_of_measure,
-                         min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                         min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare,
+                         product_id, warehouse_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 RETURNING id
 `
 
@@ -745,6 +802,8 @@ type InsertSparePartParams struct {
 	LeadTimeDays  int32       `json:"lead_time_days"`
 	UnitCost      float64     `json:"unit_cost"`
 	CriticalSpare bool        `json:"critical_spare"`
+	ProductID     pgtype.Int8 `json:"product_id"`
+	WarehouseID   pgtype.Int8 `json:"warehouse_id"`
 }
 
 // =============================================================================
@@ -764,6 +823,8 @@ func (q *Queries) InsertSparePart(ctx context.Context, arg InsertSparePartParams
 		arg.LeadTimeDays,
 		arg.UnitCost,
 		arg.CriticalSpare,
+		arg.ProductID,
+		arg.WarehouseID,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -953,19 +1014,23 @@ func (q *Queries) InsertWorkOrderTask(ctx context.Context, arg InsertWorkOrderTa
 }
 
 const issueWorkOrderSparePart = `-- name: IssueWorkOrderSparePart :execrows
-UPDATE work_order_spare_parts
-SET issued_at = NOW(), issued_by = $2
-WHERE id = $1 AND issued_at IS NULL
+UPDATE work_order_spare_parts u
+SET issued_at = NOW(), issued_by = $1
+FROM work_orders wo
+WHERE u.id = $2 AND u.issued_at IS NULL
+  AND wo.id = u.work_order_id AND wo.company_id = $3
 `
 
 type IssueWorkOrderSparePartParams struct {
-	ID       int64       `json:"id"`
-	IssuedBy pgtype.Int8 `json:"issued_by"`
+	IssuedBy  pgtype.Int8 `json:"issued_by"`
+	ID        int64       `json:"id"`
+	CompanyID int64       `json:"company_id"`
 }
 
-// Issues a usage once; a second call matches no row.
+// Issues a usage of a work order of the company once; a second call matches
+// no row.
 func (q *Queries) IssueWorkOrderSparePart(ctx context.Context, arg IssueWorkOrderSparePartParams) (int64, error) {
-	result, err := q.db.Exec(ctx, issueWorkOrderSparePart, arg.ID, arg.IssuedBy)
+	result, err := q.db.Exec(ctx, issueWorkOrderSparePart, arg.IssuedBy, arg.ID, arg.CompanyID)
 	if err != nil {
 		return 0, err
 	}
@@ -973,16 +1038,18 @@ func (q *Queries) IssueWorkOrderSparePart(ctx context.Context, arg IssueWorkOrde
 }
 
 const linkWorkOrderPMSchedule = `-- name: LinkWorkOrderPMSchedule :exec
-UPDATE work_orders SET pm_schedule_id = $2 WHERE id = $1
+UPDATE work_orders SET pm_schedule_id = $1
+WHERE id = $2 AND company_id = $3
 `
 
 type LinkWorkOrderPMScheduleParams struct {
-	ID           int64       `json:"id"`
 	PmScheduleID pgtype.Int8 `json:"pm_schedule_id"`
+	ID           int64       `json:"id"`
+	CompanyID    int64       `json:"company_id"`
 }
 
 func (q *Queries) LinkWorkOrderPMSchedule(ctx context.Context, arg LinkWorkOrderPMScheduleParams) error {
-	_, err := q.db.Exec(ctx, linkWorkOrderPMSchedule, arg.ID, arg.PmScheduleID)
+	_, err := q.db.Exec(ctx, linkWorkOrderPMSchedule, arg.PmScheduleID, arg.ID, arg.CompanyID)
 	return err
 }
 
@@ -995,7 +1062,7 @@ WHERE active = true
        OR next_due_meter IS NOT NULL AND next_due_meter <= (
            SELECT value FROM meter_readings WHERE asset_id = pm_schedules.asset_id
            AND reading_type = pm_schedules.meter_reading_type
-           ORDER BY reading_date DESC LIMIT 1
+           ORDER BY reading_date DESC, id DESC LIMIT 1
        ))
 ORDER BY company_id ASC, next_due_date ASC NULLS LAST
 `
@@ -1059,22 +1126,22 @@ SELECT id, company_id, code, name, description, asset_type, parent_id, location_
        status, criticality, created_at, updated_at
 FROM assets
 WHERE company_id = $1
-  AND ($2::int8 IS NULL OR location_id = $2)
-  AND ($3::text IS NULL OR asset_type = $3)
-  AND ($4::text IS NULL OR status = $4)
-  AND ($5::text IS NULL OR code ILIKE '%' || $5 || '%' OR name ILIKE '%' || $5 || '%')
+  AND ($2::int8 IS NULL OR location_id = $2::int8)
+  AND ($3::text IS NULL OR asset_type = $3::text)
+  AND ($4::text IS NULL OR status = $4::text)
+  AND ($5::text IS NULL OR code ILIKE '%' || $5::text || '%' OR name ILIKE '%' || $5::text || '%')
 ORDER BY code
-LIMIT $6 OFFSET $7
+LIMIT $7 OFFSET $6
 `
 
 type ListAssetsParams struct {
-	CompanyID int64  `json:"company_id"`
-	Column2   int64  `json:"column_2"`
-	Column3   string `json:"column_3"`
-	Column4   string `json:"column_4"`
-	Column5   string `json:"column_5"`
-	Limit     int32  `json:"limit"`
-	Offset    int32  `json:"offset"`
+	CompanyID  int64       `json:"company_id"`
+	LocationID pgtype.Int8 `json:"location_id"`
+	AssetType  pgtype.Text `json:"asset_type"`
+	Status     pgtype.Text `json:"status"`
+	Search     pgtype.Text `json:"search"`
+	RowOffset  int32       `json:"row_offset"`
+	RowLimit   int32       `json:"row_limit"`
 }
 
 type ListAssetsRow struct {
@@ -1100,12 +1167,12 @@ type ListAssetsRow struct {
 func (q *Queries) ListAssets(ctx context.Context, arg ListAssetsParams) ([]ListAssetsRow, error) {
 	rows, err := q.db.Query(ctx, listAssets,
 		arg.CompanyID,
-		arg.Column2,
-		arg.Column3,
-		arg.Column4,
-		arg.Column5,
-		arg.Limit,
-		arg.Offset,
+		arg.LocationID,
+		arg.AssetType,
+		arg.Status,
+		arg.Search,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -1153,7 +1220,7 @@ WHERE company_id = $1
        OR next_due_meter IS NOT NULL AND next_due_meter <= (
            SELECT value FROM meter_readings WHERE asset_id = pm_schedules.asset_id
            AND reading_type = pm_schedules.meter_reading_type
-           ORDER BY reading_date DESC LIMIT 1
+           ORDER BY reading_date DESC, id DESC LIMIT 1
        ))
 ORDER BY next_due_date ASC NULLS LAST
 `
@@ -1258,22 +1325,30 @@ func (q *Queries) ListLocations(ctx context.Context, companyID int64) ([]Locatio
 }
 
 const listMeterReadings = `-- name: ListMeterReadings :many
-SELECT id, asset_id, reading_type, value, reading_date, entered_by, notes, created_at
-FROM meter_readings
-WHERE asset_id = $1
-  AND ($2::text IS NULL OR reading_type = $2)
-ORDER BY reading_date DESC, id DESC
-LIMIT $3
+SELECT m.id, m.asset_id, m.reading_type, m.value, m.reading_date, m.entered_by, m.notes, m.created_at
+FROM meter_readings m
+JOIN assets a ON a.id = m.asset_id
+WHERE m.asset_id = $1 AND a.company_id = $2
+  AND ($3::text IS NULL OR m.reading_type = $3)
+ORDER BY m.reading_date DESC, m.id DESC
+LIMIT $4
 `
 
 type ListMeterReadingsParams struct {
 	AssetID     int64       `json:"asset_id"`
+	CompanyID   int64       `json:"company_id"`
 	ReadingType pgtype.Text `json:"reading_type"`
 	RowLimit    int32       `json:"row_limit"`
 }
 
+// Scoped through the asset's company.
 func (q *Queries) ListMeterReadings(ctx context.Context, arg ListMeterReadingsParams) ([]MeterReading, error) {
-	rows, err := q.db.Query(ctx, listMeterReadings, arg.AssetID, arg.ReadingType, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listMeterReadings,
+		arg.AssetID,
+		arg.CompanyID,
+		arg.ReadingType,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1305,9 +1380,14 @@ const listPMSchedules = `-- name: ListPMSchedules :many
 SELECT id, company_id, asset_id, name, description, frequency_type, frequency_value,
        meter_reading_type, task_template_id, next_due_date, next_due_meter, active, created_at, updated_at
 FROM pm_schedules
-WHERE asset_id = $1
+WHERE company_id = $1 AND asset_id = $2
 ORDER BY created_at
 `
+
+type ListPMSchedulesParams struct {
+	CompanyID int64 `json:"company_id"`
+	AssetID   int64 `json:"asset_id"`
+}
 
 type ListPMSchedulesRow struct {
 	ID               int64              `json:"id"`
@@ -1326,8 +1406,8 @@ type ListPMSchedulesRow struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) ListPMSchedules(ctx context.Context, assetID int64) ([]ListPMSchedulesRow, error) {
-	rows, err := q.db.Query(ctx, listPMSchedules, assetID)
+func (q *Queries) ListPMSchedules(ctx context.Context, arg ListPMSchedulesParams) ([]ListPMSchedulesRow, error) {
+	rows, err := q.db.Query(ctx, listPMSchedules, arg.CompanyID, arg.AssetID)
 	if err != nil {
 		return nil, err
 	}
@@ -1430,23 +1510,123 @@ func (q *Queries) ListPredictiveAnomalies(ctx context.Context, companyID int64) 
 	return items, nil
 }
 
-const listSpareParts = `-- name: ListSpareParts :many
-SELECT id, company_id, code, name, description, category, unit_of_measure,
-       min_quantity, max_quantity, reorder_point, lead_time_days, unit_cost, critical_spare, created_at, updated_at
-FROM spare_parts
-WHERE company_id = $1
-ORDER BY code
+const listSparePartProductOptions = `-- name: ListSparePartProductOptions :many
+SELECT id, sku, name
+FROM products
+WHERE (company_id IS NULL OR company_id = $1)
+  AND is_active AND deleted_at IS NULL
+ORDER BY (company_id IS NULL), sku
+LIMIT 500
 `
 
-func (q *Queries) ListSpareParts(ctx context.Context, companyID int64) ([]SparePart, error) {
+type ListSparePartProductOptionsRow struct {
+	ID   int64  `json:"id"`
+	Sku  string `json:"sku"`
+	Name string `json:"name"`
+}
+
+// Active products of the company plus shared ones, for the spare-part form;
+// the company's own products come first, the list is capped at 500.
+func (q *Queries) ListSparePartProductOptions(ctx context.Context, companyID pgtype.Int8) ([]ListSparePartProductOptionsRow, error) {
+	rows, err := q.db.Query(ctx, listSparePartProductOptions, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSparePartProductOptionsRow
+	for rows.Next() {
+		var i ListSparePartProductOptionsRow
+		if err := rows.Scan(&i.ID, &i.Sku, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSparePartWarehouseOptions = `-- name: ListSparePartWarehouseOptions :many
+SELECT w.id, w.code, w.name
+FROM warehouses w
+JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = $1
+ORDER BY w.code
+`
+
+type ListSparePartWarehouseOptionsRow struct {
+	ID   int64  `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+// Warehouses whose branch belongs to the company, for the spare-part form.
+func (q *Queries) ListSparePartWarehouseOptions(ctx context.Context, companyID int64) ([]ListSparePartWarehouseOptionsRow, error) {
+	rows, err := q.db.Query(ctx, listSparePartWarehouseOptions, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSparePartWarehouseOptionsRow
+	for rows.Next() {
+		var i ListSparePartWarehouseOptionsRow
+		if err := rows.Scan(&i.ID, &i.Code, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSpareParts = `-- name: ListSpareParts :many
+SELECT sp.id, sp.company_id, sp.code, sp.name, sp.description, sp.category, sp.unit_of_measure,
+       sp.min_quantity, sp.max_quantity, sp.reorder_point, sp.lead_time_days, sp.unit_cost, sp.critical_spare,
+       sp.created_at, sp.updated_at, sp.product_id, sp.warehouse_id,
+       p.sku AS product_sku, w.code AS warehouse_code
+FROM spare_parts sp
+LEFT JOIN products p ON p.id = sp.product_id
+LEFT JOIN warehouses w ON w.id = sp.warehouse_id
+WHERE sp.company_id = $1
+ORDER BY sp.code
+`
+
+type ListSparePartsRow struct {
+	ID            int64              `json:"id"`
+	CompanyID     int64              `json:"company_id"`
+	Code          string             `json:"code"`
+	Name          string             `json:"name"`
+	Description   pgtype.Text        `json:"description"`
+	Category      pgtype.Text        `json:"category"`
+	UnitOfMeasure string             `json:"unit_of_measure"`
+	MinQuantity   float64            `json:"min_quantity"`
+	MaxQuantity   float64            `json:"max_quantity"`
+	ReorderPoint  float64            `json:"reorder_point"`
+	LeadTimeDays  int32              `json:"lead_time_days"`
+	UnitCost      float64            `json:"unit_cost"`
+	CriticalSpare bool               `json:"critical_spare"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	ProductID     pgtype.Int8        `json:"product_id"`
+	WarehouseID   pgtype.Int8        `json:"warehouse_id"`
+	ProductSku    pgtype.Text        `json:"product_sku"`
+	WarehouseCode pgtype.Text        `json:"warehouse_code"`
+}
+
+// Carries the linked product's SKU and warehouse's code for display; the
+// links were checked against the company on create.
+func (q *Queries) ListSpareParts(ctx context.Context, companyID int64) ([]ListSparePartsRow, error) {
 	rows, err := q.db.Query(ctx, listSpareParts, companyID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []SparePart
+	var items []ListSparePartsRow
 	for rows.Next() {
-		var i SparePart
+		var i ListSparePartsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.CompanyID,
@@ -1463,6 +1643,10 @@ func (q *Queries) ListSpareParts(ctx context.Context, companyID int64) ([]SpareP
 			&i.CriticalSpare,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ProductID,
+			&i.WarehouseID,
+			&i.ProductSku,
+			&i.WarehouseCode,
 		); err != nil {
 			return nil, err
 		}
@@ -1475,14 +1659,21 @@ func (q *Queries) ListSpareParts(ctx context.Context, companyID int64) ([]SpareP
 }
 
 const listTaskTemplateSteps = `-- name: ListTaskTemplateSteps :many
-SELECT id, task_template_id, sequence, title, description, estimated_hours, instructions, created_at
-FROM task_template_steps
-WHERE task_template_id = $1
-ORDER BY sequence
+SELECT s.id, s.task_template_id, s.sequence, s.title, s.description, s.estimated_hours, s.instructions, s.created_at
+FROM task_template_steps s
+JOIN task_templates tt ON tt.id = s.task_template_id
+WHERE s.task_template_id = $1 AND tt.company_id = $2
+ORDER BY s.sequence
 `
 
-func (q *Queries) ListTaskTemplateSteps(ctx context.Context, taskTemplateID int64) ([]TaskTemplateStep, error) {
-	rows, err := q.db.Query(ctx, listTaskTemplateSteps, taskTemplateID)
+type ListTaskTemplateStepsParams struct {
+	TaskTemplateID int64 `json:"task_template_id"`
+	CompanyID      int64 `json:"company_id"`
+}
+
+// Scoped through the task template's company.
+func (q *Queries) ListTaskTemplateSteps(ctx context.Context, arg ListTaskTemplateStepsParams) ([]TaskTemplateStep, error) {
+	rows, err := q.db.Query(ctx, listTaskTemplateSteps, arg.TaskTemplateID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1549,13 +1740,21 @@ func (q *Queries) ListTaskTemplates(ctx context.Context, companyID int64) ([]Tas
 }
 
 const listWorkOrderSpareParts = `-- name: ListWorkOrderSpareParts :many
-SELECT id, work_order_id, spare_part_id, quantity, unit_cost, total_cost, issued_at, issued_by, created_at
-FROM work_order_spare_parts
-WHERE work_order_id = $1
+SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity, u.unit_cost, u.total_cost, u.issued_at, u.issued_by, u.created_at
+FROM work_order_spare_parts u
+JOIN work_orders wo ON wo.id = u.work_order_id
+WHERE u.work_order_id = $1 AND wo.company_id = $2
+ORDER BY u.id
 `
 
-func (q *Queries) ListWorkOrderSpareParts(ctx context.Context, workOrderID int64) ([]WorkOrderSparePart, error) {
-	rows, err := q.db.Query(ctx, listWorkOrderSpareParts, workOrderID)
+type ListWorkOrderSparePartsParams struct {
+	WorkOrderID int64 `json:"work_order_id"`
+	CompanyID   int64 `json:"company_id"`
+}
+
+// Scoped through the work order's company.
+func (q *Queries) ListWorkOrderSpareParts(ctx context.Context, arg ListWorkOrderSparePartsParams) ([]WorkOrderSparePart, error) {
+	rows, err := q.db.Query(ctx, listWorkOrderSpareParts, arg.WorkOrderID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1585,15 +1784,22 @@ func (q *Queries) ListWorkOrderSpareParts(ctx context.Context, workOrderID int64
 }
 
 const listWorkOrderTasks = `-- name: ListWorkOrderTasks :many
-SELECT id, work_order_id, sequence, title, description, status, assignee_id,
-       estimated_hours, actual_hours, completed_at, created_at, updated_at
-FROM work_order_tasks
-WHERE work_order_id = $1
-ORDER BY sequence
+SELECT t.id, t.work_order_id, t.sequence, t.title, t.description, t.status, t.assignee_id,
+       t.estimated_hours, t.actual_hours, t.completed_at, t.created_at, t.updated_at
+FROM work_order_tasks t
+JOIN work_orders wo ON wo.id = t.work_order_id
+WHERE t.work_order_id = $1 AND wo.company_id = $2
+ORDER BY t.sequence
 `
 
-func (q *Queries) ListWorkOrderTasks(ctx context.Context, workOrderID int64) ([]WorkOrderTask, error) {
-	rows, err := q.db.Query(ctx, listWorkOrderTasks, workOrderID)
+type ListWorkOrderTasksParams struct {
+	WorkOrderID int64 `json:"work_order_id"`
+	CompanyID   int64 `json:"company_id"`
+}
+
+// Scoped through the work order's company.
+func (q *Queries) ListWorkOrderTasks(ctx context.Context, arg ListWorkOrderTasksParams) ([]WorkOrderTask, error) {
+	rows, err := q.db.Query(ctx, listWorkOrderTasks, arg.WorkOrderID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1635,30 +1841,30 @@ FROM work_orders wo
 LEFT JOIN assets a ON wo.asset_id = a.id
 LEFT JOIN locations l ON wo.location_id = l.id
 WHERE wo.company_id = $1
-  AND ($2::int8 IS NULL OR wo.asset_id = $2)
-  AND ($3::int8 IS NULL OR wo.location_id = $3)
-  AND ($4::int8 IS NULL OR wo.assignee_id = $4)
-  AND ($5::text IS NULL OR wo.status = $5)
-  AND ($6::text IS NULL OR wo.priority = $6)
-  AND ($7::text IS NULL OR wo.category = $7)
-  AND ($8::timestamptz IS NULL OR wo.planned_start >= $8)
-  AND ($9::timestamptz IS NULL OR wo.planned_end <= $9)
+  AND ($2::int8 IS NULL OR wo.asset_id = $2::int8)
+  AND ($3::int8 IS NULL OR wo.location_id = $3::int8)
+  AND ($4::int8 IS NULL OR wo.assignee_id = $4::int8)
+  AND ($5::text IS NULL OR wo.status = $5::text)
+  AND ($6::text IS NULL OR wo.priority = $6::text)
+  AND ($7::text IS NULL OR wo.category = $7::text)
+  AND ($8::timestamptz IS NULL OR wo.planned_start >= $8::timestamptz)
+  AND ($9::timestamptz IS NULL OR wo.planned_end <= $9::timestamptz)
 ORDER BY wo.planned_start ASC NULLS LAST
-LIMIT $10 OFFSET $11
+LIMIT $11 OFFSET $10
 `
 
 type ListWorkOrdersParams struct {
-	CompanyID int64              `json:"company_id"`
-	Column2   int64              `json:"column_2"`
-	Column3   int64              `json:"column_3"`
-	Column4   int64              `json:"column_4"`
-	Column5   string             `json:"column_5"`
-	Column6   string             `json:"column_6"`
-	Column7   string             `json:"column_7"`
-	Column8   pgtype.Timestamptz `json:"column_8"`
-	Column9   pgtype.Timestamptz `json:"column_9"`
-	Limit     int32              `json:"limit"`
-	Offset    int32              `json:"offset"`
+	CompanyID  int64              `json:"company_id"`
+	AssetID    pgtype.Int8        `json:"asset_id"`
+	LocationID pgtype.Int8        `json:"location_id"`
+	AssigneeID pgtype.Int8        `json:"assignee_id"`
+	Status     pgtype.Text        `json:"status"`
+	Priority   pgtype.Text        `json:"priority"`
+	Category   pgtype.Text        `json:"category"`
+	DateFrom   pgtype.Timestamptz `json:"date_from"`
+	DateTo     pgtype.Timestamptz `json:"date_to"`
+	RowOffset  int32              `json:"row_offset"`
+	RowLimit   int32              `json:"row_limit"`
 }
 
 type ListWorkOrdersRow struct {
@@ -1690,16 +1896,16 @@ type ListWorkOrdersRow struct {
 func (q *Queries) ListWorkOrders(ctx context.Context, arg ListWorkOrdersParams) ([]ListWorkOrdersRow, error) {
 	rows, err := q.db.Query(ctx, listWorkOrders,
 		arg.CompanyID,
-		arg.Column2,
-		arg.Column3,
-		arg.Column4,
-		arg.Column5,
-		arg.Column6,
-		arg.Column7,
-		arg.Column8,
-		arg.Column9,
-		arg.Limit,
-		arg.Offset,
+		arg.AssetID,
+		arg.LocationID,
+		arg.AssigneeID,
+		arg.Status,
+		arg.Priority,
+		arg.Category,
+		arg.DateFrom,
+		arg.DateTo,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -1746,122 +1952,119 @@ func (q *Queries) ListWorkOrders(ctx context.Context, arg ListWorkOrdersParams) 
 const resolvePredictiveAlert = `-- name: ResolvePredictiveAlert :exec
 UPDATE cmms_predictive_alerts
 SET resolved_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) ResolvePredictiveAlert(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, resolvePredictiveAlert, id)
+type ResolvePredictiveAlertParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ResolvePredictiveAlert(ctx context.Context, arg ResolvePredictiveAlertParams) error {
+	_, err := q.db.Exec(ctx, resolvePredictiveAlert, arg.ID, arg.CompanyID)
 	return err
 }
 
-const updateAsset = `-- name: UpdateAsset :exec
-UPDATE assets
-SET name = $2, description = $3, location_id = $4, manufacturer = $5, model = $6,
-    serial_number = $7, warranty_expiry = $8, status = $9, criticality = $10, updated_at = NOW()
-WHERE id = $1
+const sparePartProductVisible = `-- name: SparePartProductVisible :one
+SELECT EXISTS (
+    SELECT 1 FROM products
+    WHERE id = $1
+      AND (company_id IS NULL OR company_id = $2)
+      AND deleted_at IS NULL
+) AS visible
 `
 
-type UpdateAssetParams struct {
-	ID             int64       `json:"id"`
-	Name           string      `json:"name"`
-	Description    pgtype.Text `json:"description"`
-	LocationID     pgtype.Int8 `json:"location_id"`
-	Manufacturer   pgtype.Text `json:"manufacturer"`
-	Model          pgtype.Text `json:"model"`
-	SerialNumber   pgtype.Text `json:"serial_number"`
-	WarrantyExpiry pgtype.Date `json:"warranty_expiry"`
-	Status         string      `json:"status"`
-	Criticality    string      `json:"criticality"`
+type SparePartProductVisibleParams struct {
+	ProductID int64       `json:"product_id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
 }
 
-func (q *Queries) UpdateAsset(ctx context.Context, arg UpdateAssetParams) error {
-	_, err := q.db.Exec(ctx, updateAsset,
-		arg.ID,
-		arg.Name,
-		arg.Description,
-		arg.LocationID,
-		arg.Manufacturer,
-		arg.Model,
-		arg.SerialNumber,
-		arg.WarrantyExpiry,
-		arg.Status,
-		arg.Criticality,
-	)
-	return err
+// A product links to a spare part when it belongs to the company or is shared
+// (company_id NULL), the sales-plan rule.
+func (q *Queries) SparePartProductVisible(ctx context.Context, arg SparePartProductVisibleParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sparePartProductVisible, arg.ProductID, arg.CompanyID)
+	var visible bool
+	err := row.Scan(&visible)
+	return visible, err
+}
+
+const sparePartWarehouseVisible = `-- name: SparePartWarehouseVisible :one
+SELECT EXISTS (
+    SELECT 1 FROM warehouses w
+    JOIN branches b ON b.id = w.branch_id
+    WHERE w.id = $1 AND b.company_id = $2
+) AS visible
+`
+
+type SparePartWarehouseVisibleParams struct {
+	WarehouseID int64 `json:"warehouse_id"`
+	CompanyID   int64 `json:"company_id"`
+}
+
+// A warehouse links to a spare part when its branch belongs to the company.
+func (q *Queries) SparePartWarehouseVisible(ctx context.Context, arg SparePartWarehouseVisibleParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sparePartWarehouseVisible, arg.WarehouseID, arg.CompanyID)
+	var visible bool
+	err := row.Scan(&visible)
+	return visible, err
 }
 
 const updateIoTSensorReading = `-- name: UpdateIoTSensorReading :exec
 UPDATE cmms_iot_sensors
-SET last_reading_at = $2, last_reading_value = $3
-WHERE id = $1
-  AND (last_reading_at IS NULL OR last_reading_at <= $2)
+SET last_reading_at = $1, last_reading_value = $2
+WHERE id = $3 AND company_id = $4
+  AND (last_reading_at IS NULL OR last_reading_at <= $1)
 `
 
 type UpdateIoTSensorReadingParams struct {
-	ID               int64              `json:"id"`
 	LastReadingAt    pgtype.Timestamptz `json:"last_reading_at"`
 	LastReadingValue pgtype.Numeric     `json:"last_reading_value"`
+	ID               int64              `json:"id"`
+	CompanyID        int64              `json:"company_id"`
 }
 
 func (q *Queries) UpdateIoTSensorReading(ctx context.Context, arg UpdateIoTSensorReadingParams) error {
-	_, err := q.db.Exec(ctx, updateIoTSensorReading, arg.ID, arg.LastReadingAt, arg.LastReadingValue)
+	_, err := q.db.Exec(ctx, updateIoTSensorReading,
+		arg.LastReadingAt,
+		arg.LastReadingValue,
+		arg.ID,
+		arg.CompanyID,
+	)
 	return err
 }
 
-const updatePMScheduleNextDue = `-- name: UpdatePMScheduleNextDue :exec
+const updatePMScheduleNextDue = `-- name: UpdatePMScheduleNextDue :execrows
 UPDATE pm_schedules
-SET next_due_date = $2, next_due_meter = $3, updated_at = NOW()
-WHERE id = $1
+SET next_due_date = $1, next_due_meter = $2, updated_at = NOW()
+WHERE id = $3 AND company_id = $4
+  AND next_due_date IS NOT DISTINCT FROM $5::date
+  AND next_due_meter IS NOT DISTINCT FROM $6::float8
 `
 
 type UpdatePMScheduleNextDueParams struct {
-	ID           int64         `json:"id"`
-	NextDueDate  pgtype.Date   `json:"next_due_date"`
-	NextDueMeter pgtype.Float8 `json:"next_due_meter"`
+	NextDueDate   pgtype.Date   `json:"next_due_date"`
+	NextDueMeter  pgtype.Float8 `json:"next_due_meter"`
+	ID            int64         `json:"id"`
+	CompanyID     int64         `json:"company_id"`
+	ExpectedDate  pgtype.Date   `json:"expected_date"`
+	ExpectedMeter pgtype.Float8 `json:"expected_meter"`
 }
 
-func (q *Queries) UpdatePMScheduleNextDue(ctx context.Context, arg UpdatePMScheduleNextDueParams) error {
-	_, err := q.db.Exec(ctx, updatePMScheduleNextDue, arg.ID, arg.NextDueDate, arg.NextDueMeter)
-	return err
-}
-
-const updateWorkOrder = `-- name: UpdateWorkOrder :exec
-UPDATE work_orders
-SET title = $2, description = $3, asset_id = $4, location_id = $5, priority = $6,
-    category = $7, assignee_id = $8, planned_start = $9, planned_end = $10,
-    estimated_hours = $11, updated_at = NOW()
-WHERE id = $1
-`
-
-type UpdateWorkOrderParams struct {
-	ID             int64              `json:"id"`
-	Title          string             `json:"title"`
-	Description    pgtype.Text        `json:"description"`
-	AssetID        pgtype.Int8        `json:"asset_id"`
-	LocationID     pgtype.Int8        `json:"location_id"`
-	Priority       string             `json:"priority"`
-	Category       string             `json:"category"`
-	AssigneeID     pgtype.Int8        `json:"assignee_id"`
-	PlannedStart   pgtype.Timestamptz `json:"planned_start"`
-	PlannedEnd     pgtype.Timestamptz `json:"planned_end"`
-	EstimatedHours float64            `json:"estimated_hours"`
-}
-
-func (q *Queries) UpdateWorkOrder(ctx context.Context, arg UpdateWorkOrderParams) error {
-	_, err := q.db.Exec(ctx, updateWorkOrder,
+// Compare-and-set: advances the schedule only while it still has the due
+// values the caller generated from, so overlapping scans advance it once.
+func (q *Queries) UpdatePMScheduleNextDue(ctx context.Context, arg UpdatePMScheduleNextDueParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updatePMScheduleNextDue,
+		arg.NextDueDate,
+		arg.NextDueMeter,
 		arg.ID,
-		arg.Title,
-		arg.Description,
-		arg.AssetID,
-		arg.LocationID,
-		arg.Priority,
-		arg.Category,
-		arg.AssigneeID,
-		arg.PlannedStart,
-		arg.PlannedEnd,
-		arg.EstimatedHours,
+		arg.CompanyID,
+		arg.ExpectedDate,
+		arg.ExpectedMeter,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateWorkOrderStatus = `-- name: UpdateWorkOrderStatus :execrows
@@ -1889,29 +2092,4 @@ func (q *Queries) UpdateWorkOrderStatus(ctx context.Context, arg UpdateWorkOrder
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const updateWorkOrderTask = `-- name: UpdateWorkOrderTask :exec
-UPDATE work_order_tasks
-SET title = $2, description = $3, assignee_id = $4, estimated_hours = $5, updated_at = NOW()
-WHERE id = $1
-`
-
-type UpdateWorkOrderTaskParams struct {
-	ID             int64       `json:"id"`
-	Title          string      `json:"title"`
-	Description    pgtype.Text `json:"description"`
-	AssigneeID     pgtype.Int8 `json:"assignee_id"`
-	EstimatedHours float64     `json:"estimated_hours"`
-}
-
-func (q *Queries) UpdateWorkOrderTask(ctx context.Context, arg UpdateWorkOrderTaskParams) error {
-	_, err := q.db.Exec(ctx, updateWorkOrderTask,
-		arg.ID,
-		arg.Title,
-		arg.Description,
-		arg.AssigneeID,
-		arg.EstimatedHours,
-	)
-	return err
 }

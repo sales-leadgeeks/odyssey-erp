@@ -1,0 +1,103 @@
+{{ define "pages/qms/holds.html" }}
+{{ template "layouts/base.html" . }}
+{{ end }}
+
+{{ define "title" }}Quality Holds{{ end }}
+
+{{ define "content" }}
+
+<div class="container-fluid mt-4">
+  <div class="qms-header-danger d-flex justify-content-between align-items-center mb-4">
+    <div>
+      <h1 class="h3 mb-1 fw-bold text-dark">
+        <i class="bi bi-sign-stop text-danger me-2"></i> Quality Holds
+      </h1>
+      <p class="text-muted mb-0 small">An active hold blocks outbound stock moves of a product, or the completion and operation reports of a work order, until it is released.</p>
+    </div>
+  </div>
+
+  <div class="qms-card mb-4 p-4">
+    <form method="get" action="/qms/holds" class="row g-3 align-items-end">
+      <div class="col-md-3">
+        <label for="hold-module" class="form-label text-muted small fw-bold">MODULE</label>
+        <select id="hold-module" name="module" class="form-select border-0 bg-light shadow-sm">
+          <option value="">All Modules</option>
+          {{ $current := .Data.Module }}
+          {{ range .Data.Modules }}
+          <option value="{{ . }}"{{ if eq . $current }} selected{{ end }}>{{ . }}</option>
+          {{ end }}
+        </select>
+      </div>
+      <div class="col-md-3">
+        <label for="hold-reference" class="form-label text-muted small fw-bold">REFERENCE ID</label>
+        <input id="hold-reference" type="number" min="1" name="reference_id" value="{{ .Data.ReferenceID }}" class="form-input form-control border-0 bg-light shadow-sm">
+      </div>
+      <div class="col-md-2">
+        <button type="submit" class="btn btn-dark w-100 shadow-sm border-0">
+          <i class="bi bi-search me-1"></i> Filter
+        </button>
+      </div>
+    </form>
+  </div>
+
+  <div class="qms-card p-0 overflow-hidden mb-5">
+    <div class="table-responsive">
+      <table class="table qms-table mb-0 align-middle">
+        <thead>
+          <tr>
+            <th class="ps-4 py-3">Hold</th>
+            <th class="py-3">Reference</th>
+            <th class="py-3">Status</th>
+            <th class="py-3">Raised On</th>
+            <th class="pe-4 py-3 text-end">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{ if .Data.Holds }}
+            {{ $csrf := .CSRFToken }}
+            {{ range .Data.Holds }}
+            <tr>
+              <td class="ps-4 py-3">
+                <div class="fw-bold text-dark">#{{ .ID }}</div>
+                <div class="small text-muted text-truncate">{{ .Reason }}</div>
+              </td>
+              <td class="py-3">
+                <span class="qms-badge qms-badge-medium">{{ .ReferenceModule }}</span>
+                <span class="small text-muted ms-1">{{ .ReferenceID }}</span>
+              </td>
+              <td class="py-3">
+                {{ if eq .Status "ACTIVE" }}<span class="qms-badge qms-badge-critical"><i class="bi bi-lock-fill me-1"></i>Active</span>
+                {{ else }}<span class="qms-badge status-badge-closed"><i class="bi bi-unlock me-1"></i>Released</span>{{ end }}
+              </td>
+              <td class="py-3 text-muted small">
+                <i class="bi bi-calendar3 me-1"></i>{{ .CreatedAt.Format "Jan 02, 2006" }}
+              </td>
+              <td class="pe-4 py-3 text-end">
+                {{ if eq .Status "ACTIVE" }}
+                <form action="/qms/holds/{{ .ID }}/release" method="POST" class="d-inline">
+                  <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                  <button type="submit" class="btn btn-sm btn-light border shadow-sm text-danger rounded-pill px-3">
+                    Release <i class="bi bi-unlock ms-1"></i>
+                  </button>
+                </form>
+                {{ else if .ReleasedAt }}
+                <span class="small text-muted">Released {{ .ReleasedAt.Format "Jan 02, 2006" }}</span>
+                {{ end }}
+              </td>
+            </tr>
+            {{ end }}
+          {{ else }}
+            <tr>
+              <td colspan="5" class="text-center py-5">
+                <h5 class="fw-bold text-dark">No Quality Holds Found</h5>
+                <p class="text-muted small">No holds match your filters.</p>
+              </td>
+            </tr>
+          {{ end }}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+{{ end }}

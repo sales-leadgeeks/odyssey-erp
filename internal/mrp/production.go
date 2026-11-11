@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
+	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 )
 
 // CompletionInput identifies one retry-safe finished-goods receipt.
@@ -43,6 +44,7 @@ type ProductionExecutor struct {
 	pool       *pgxpool.Pool
 	stock      *inventory.Service
 	accounting ManufacturingAccounting
+	holds      inventory.HoldChecker
 }
 type ManufacturingAccounting interface {
 	PostWIPToFinishedGoods(context.Context, int64, float64) error
@@ -53,6 +55,34 @@ func NewProductionExecutor(pool *pgxpool.Pool, stock *inventory.Service) *Produc
 }
 func (e *ProductionExecutor) SetAccounting(accounting ManufacturingAccounting) {
 	e.accounting = accounting
+}
+
+// SetHoldChecker attaches the quality-hold checker that gates Complete and
+// ReportOperation on an ACTIVE qms_holds row for the work order
+// (reference_module WORK_ORDER). nil detaches it: no gate.
+func (e *ProductionExecutor) SetHoldChecker(checker inventory.HoldChecker) {
+	e.holds = checker
+}
+
+// checkWorkOrderHold refuses a work order that carries an ACTIVE WORK_ORDER
+// hold in companyID. The error wraps both ErrInvalidState (so the handlers map
+// it as before) and an *inventory.QualityHoldError (errors.Is(err,
+// inventory.ErrQualityHold) and errors.As expose the hold). A WORK_ORDER hold
+// blocks completion and every operation report of the work order; the old
+// per-operation MRP holds (their operation_id) are not carried over.
+// With no checker attached the gate is open.
+func (e *ProductionExecutor) checkWorkOrderHold(ctx context.Context, tx pgx.Tx, companyID, workOrderID int64) error {
+	if e.holds == nil {
+		return nil
+	}
+	holdID, reason, err := e.holds.ActiveHoldForReference(ctx, tx, companyID, qms.HoldModuleWorkOrder, workOrderID)
+	if err != nil {
+		return fmt.Errorf("mrp: check work order hold: %w", err)
+	}
+	if holdID == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", ErrInvalidState, &inventory.QualityHoldError{HoldID: holdID, Reason: reason})
 }
 
 func (e *ProductionExecutor) Complete(ctx context.Context, input CompletionInput) (WorkOrder, error) {
@@ -116,10 +146,8 @@ func (e *ProductionExecutor) Complete(ctx context.Context, input CompletionInput
 		bomProductID != order.ProductID || order.CompletedQty+input.Quantity > order.PlannedQty {
 		return WorkOrder{}, ErrInvalidState
 	}
-	if held, err := qualityHoldOpen(ctx, tx, input.CompanyID, order.ID, 0); err != nil {
+	if err := e.checkWorkOrderHold(ctx, tx, input.CompanyID, order.ID); err != nil {
 		return WorkOrder{}, err
-	} else if held {
-		return WorkOrder{}, fmt.Errorf("%w: quality hold is open", ErrInvalidState)
 	}
 	var wipWarehouseID int64
 	err = tx.QueryRow(ctx, `SELECT location.wip_warehouse_id FROM mrp_wip_locations location
@@ -253,10 +281,8 @@ func (e *ProductionExecutor) ReportOperation(ctx context.Context, in OperationRe
 		return WorkOrderOperation{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if held, err := qualityHoldOpen(ctx, tx, in.CompanyID, in.WorkOrderID, in.OperationID); err != nil {
+	if err := e.checkWorkOrderHold(ctx, tx, in.CompanyID, in.WorkOrderID); err != nil {
 		return WorkOrderOperation{}, err
-	} else if held {
-		return WorkOrderOperation{}, fmt.Errorf("%w: quality hold is open", ErrInvalidState)
 	}
 	var out WorkOrderOperation
 	err = tx.QueryRow(ctx, `UPDATE mrp_work_order_operations op SET status=CASE WHEN $5 THEN 'COMPLETED' ELSE 'IN_PROGRESS' END,actual_setup_minutes=actual_setup_minutes+$6,actual_run_minutes=actual_run_minutes+$7,good_quantity=good_quantity+$8,scrap_quantity=scrap_quantity+$9,operator_id=$4,started_at=COALESCE(started_at,NOW()),completed_at=CASE WHEN $5 THEN NOW() ELSE completed_at END,updated_at=NOW() FROM mrp_work_orders wo WHERE op.id=$1 AND op.work_order_id=$2 AND op.company_id=$3 AND wo.id=op.work_order_id AND wo.status IN ('RELEASED','IN_PROGRESS') AND op.status IN ('READY','IN_PROGRESS') RETURNING op.id,op.company_id,op.work_order_id,COALESCE(op.routing_operation_id,0),op.work_center_id,op.sequence,op.code,op.name,op.status,op.planned_setup_minutes::float8,op.planned_run_minutes::float8,op.actual_setup_minutes::float8,op.actual_run_minutes::float8,op.good_quantity::float8,op.scrap_quantity::float8,op.operator_id`, in.OperationID, in.WorkOrderID, in.CompanyID, in.ActorID, in.Complete, in.SetupMinutes, in.RunMinutes, in.GoodQuantity, in.ScrapQuantity).Scan(&out.ID, &out.CompanyID, &out.WorkOrderID, &out.RoutingOperationID, &out.WorkCenterID, &out.Sequence, &out.Code, &out.Name, &out.Status, &out.PlannedSetupMinutes, &out.PlannedRunMinutes, &out.ActualSetupMinutes, &out.ActualRunMinutes, &out.GoodQuantity, &out.ScrapQuantity, &out.OperatorID)
@@ -317,10 +343,4 @@ func (e *ProductionExecutor) MoveMaterial(ctx context.Context, in MaterialMoveme
 		}
 	}
 	return tx.Commit(ctx)
-}
-
-func qualityHoldOpen(ctx context.Context, tx pgx.Tx, companyID, workOrderID, operationID int64) (bool, error) {
-	var held bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mrp_quality_holds WHERE company_id=$1 AND work_order_id=$2 AND status='OPEN' AND ($3=0 OR operation_id IS NULL OR operation_id=$3))`, companyID, workOrderID, operationID).Scan(&held)
-	return held, err
 }

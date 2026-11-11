@@ -12,6 +12,10 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
+	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
+	"github.com/odyssey-erp/odyssey-erp/internal/qms"
+	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/storage"
 )
@@ -20,8 +24,9 @@ func TestWireAuditLoggers(t *testing.T) {
 	arService := ar.NewService(ar.NewRepository(nil))
 	apService := ap.NewService(ap.NewRepository(nil), nil)
 	cmmsService := cmms.NewService(cmms.NewRepository(nil))
+	qmsService := qms.NewService(qms.NewRepository(nil))
 
-	wireAuditLoggers(shared.NewAuditLogger(nil), arService, apService, cmmsService)
+	wireAuditLoggers(shared.NewAuditLogger(nil), arService, apService, cmmsService, qmsService)
 
 	tests := []struct {
 		name    string
@@ -30,6 +35,7 @@ func TestWireAuditLoggers(t *testing.T) {
 		{name: "ar", service: arService},
 		{name: "ap", service: apService},
 		{name: "cmms", service: cmmsService},
+		{name: "qms", service: qmsService},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,5 +92,67 @@ func TestDocumentStorageUsesSharedResolver(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("documents storage wrote %d entries under the working directory", len(entries))
+	}
+}
+
+// TestWireQualityHoldsFollowsReleaseProfile: the hold checker is attached to
+// inventory and MRP only under the full profile; the bounded profiles keep
+// today's behaviour (no checker).
+func TestWireQualityHoldsFollowsReleaseProfile(t *testing.T) {
+	tests := []struct {
+		profile app.ReleaseProfile
+		want    bool
+	}{
+		{profile: app.ReleaseProfileV010Core, want: false},
+		{profile: app.ReleaseProfileV011Finance, want: false},
+		{profile: app.ReleaseProfileFull, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(string(tc.profile), func(t *testing.T) {
+			inventoryService := inventory.NewService(nil, nil, nil, inventory.ServiceConfig{}, nil)
+			mrpHandler := mrp.NewHandler(nil, rbac.Middleware{})
+			qmsService := qms.NewService(qms.NewRepository(nil))
+
+			if got := wireQualityHolds(tc.profile, inventoryService, mrpHandler, qmsService); got != tc.want {
+				t.Fatalf("wireQualityHolds(%s) = %v, want %v", tc.profile, got, tc.want)
+			}
+			if got := inventoryService.HoldCheckerConfigured(); got != tc.want {
+				t.Fatalf("inventory HoldCheckerConfigured = %v, want %v", got, tc.want)
+			}
+			if got := mrpHandler.HoldCheckerConfigured(); got != tc.want {
+				t.Fatalf("mrp HoldCheckerConfigured = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestReleaseProfileDefaultIsFull: with RELEASE_PROFILE unset (not empty) the
+// loader's default is full, so a plain development start enforces holds.
+// ParseReleaseProfile("") is an error, so the default is checked through
+// LoadConfig.
+func TestReleaseProfileDefaultIsFull(t *testing.T) {
+	t.Setenv("SESSION_SECRET", "test-session-secret")
+	t.Setenv("CSRF_SECRET", "test-csrf-secret")
+	t.Setenv("APP_ENV", "development")
+	// t.Setenv registers the restore of the original value; Unsetenv then
+	// makes the variable truly absent for envconfig's default to apply.
+	t.Setenv("RELEASE_PROFILE", "")
+	if err := os.Unsetenv("RELEASE_PROFILE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, set := os.LookupEnv("RELEASE_PROFILE"); set {
+		t.Fatal("RELEASE_PROFILE is still set")
+	}
+
+	cfg, err := app.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile)
+	if err != nil {
+		t.Fatalf("ParseReleaseProfile(%q): %v", cfg.ReleaseProfile, err)
+	}
+	if profile != app.ReleaseProfileFull {
+		t.Fatalf("default release profile = %q, want %q", profile, app.ReleaseProfileFull)
 	}
 }

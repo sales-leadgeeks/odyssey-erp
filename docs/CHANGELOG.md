@@ -48,6 +48,102 @@ remain immutable. See the [release notes](releases/v0.10.0-rc.4.md).
 
 ## Unreleased
 
+- CMMS/QMS audit fixes (Batch A): `/qms` is served only by the `full` release
+  profile, and the CMMS and QMS dashboards require an active company and a module
+  view permission. Every CMMS by-id read and write is scoped by company, and
+  creates refuse another company's asset, location, parent or task template. IoT
+  and predictive writes require the manage permissions.
+- CMMS meter-based PM schedules now become due from meter readings and advance
+  their next due meter; PM generation is a compare-and-set on the schedule, so
+  concurrent runs create one work order. Predictive-alert dedupe is atomic
+  (`ON CONFLICT DO NOTHING` on a unique open-alert index).
+- CMMS refuses adding or issuing spare parts on completed work orders, rejects
+  NaN, Inf and negative hours, costs and quantities, and audits IoT sensors, IoT
+  readings, predictive models and new alerts. The log-only
+  `fixed_assets.asset.disposed` CMMS handler was removed; those events are now
+  acknowledged as unhandled.
+- QMS NCR and CAPA status changes follow transition tables and are
+  compare-and-set updates. An NCR takes a single disposition, which moves it
+  to `DISPOSITIONED`; only a dispositioned NCR can be closed. A CAPA becomes
+  `EFFECTIVE` only through the new verify action, gated by `qms.capa.verify`.
+  Separation of duties: the detector or creator of an NCR cannot approve its
+  disposition and the CAPA owner cannot verify it, so a company needs a second
+  user with `qms.ncr.manage` / `qms.capa.verify`
+  ([QMS guide](guides/qms.md#separation-of-duties)).
+- QMS hardening (Batch B): every NCR, CAPA, audit, finding, supplier,
+  inspection, complaint, SPC, ATE and LIMS by-id action is scoped by the
+  session company, and inspection, SPC, ATE and LIMS writes require the
+  seeded `qms.inspection.execute` / `qms.specification.manage` (or
+  `qms.admin`) permissions. The separation-of-duties rules above apply to
+  every NCR and CAPA, including ones raised by MRP events.
+- QMS numbers NCRs, CAPAs, audits and complaints from `document_sequences`
+  (per company and year, continuing after the highest existing number), so
+  concurrent creates no longer collide. Every QMS mutation writes an
+  `audit_logs` row with the acting user.
+- QMS validates supplier ratings (0-100), SPC control limits and sample
+  values, audit planned dates, NCR and CAPA source types and NCR severity
+  before writing; NCRs raised by `mrp.ncr.requested` without a severity or
+  category default to `MAJOR` / `MATERIAL`. The unrouted CAPA and audit
+  update paths, which dropped fields, were removed.
+- Quality holds (Batch C): `qms_holds` is the single hold table. Under
+  `RELEASE_PROFILE=full` (or unset) only, an `ACTIVE` product hold blocks
+  outbound stock movements (adjustment documents, delivery confirmation, WMS
+  ship, POS sale, MRP component issue, procurement goods return, distribution
+  load delivery) and an `ACTIVE` work-order hold blocks MRP completion and
+  operation reports; the bounded profiles wire no checker and keep their
+  previous behaviour. Holds are listed at `/qms/holds` (`qms.hold.view`) and
+  released there (`qms.hold.manage`). Operation-level hold semantics were
+  dropped: a work-order hold blocks every operation of the work order
+  ([QMS guide](guides/qms.md#quality-hold-enforcement)).
+- QMS inspection results (Batch C): posting results marks an inspection
+  `PASSED`, or `HOLD` with a hold and an automatic `MAJOR` NCR in the same
+  transaction. The NCR records the posting user as detector, so under the
+  separation-of-duties rules a second user must approve its disposition.
+- QMS CAPAs link to their NCR (`ncr_id`), and an NCR cannot be closed while a
+  linked CAPA is not `EFFECTIVE` or `CLOSED`.
+- CMMS spare parts can link to an inventory product (of the company or
+  shared) and a warehouse of the company; the links are catalogue information
+  only and spare-part usage still posts no stock movement.
+- Migrations `000144` (hold product/warehouse/lot columns, status check, legacy
+  `OPEN`/`MRP` value fixes), `000145` (`capas.ncr_id` with backfill) and
+  `000146` (spare-part product and warehouse links) are for the main/v0.11
+  line only; the v0.10-core line stays capped at `000124`. The
+  [audit data checks](operations/qms-cmms-audit-data-checks.md) list the rows
+  `000144` changes or refuses and the CAPAs `000145` leaves unlinked.
+- Migrations `000141` (company on ATE results, company foreign keys for SPC,
+  ATE and LIMS), `000142` (revoke the CMMS/QMS/documents grant from role 1
+  unless it is an admin role) and `000143` (QMS status, severity, source and
+  disposition checks, supplier foreign keys) are for the main/v0.11 line
+  only; the v0.10-core line stays capped at `000124`. Before its checks,
+  `000143` rewrites legacy values that have one safe mapping (empty NCR
+  severity/category from `mrp.ncr.requested` to `MAJOR`/`MATERIAL`, empty
+  NCR/CAPA source type to `INTERNAL`, MRP inspection statuses
+  `PENDING`/`RELEASED` to `PLANNED`/`CLOSED`) and logs the counts; it then
+  refuses to apply while other rows violate a check. The
+  [audit data checks](operations/qms-cmms-audit-data-checks.md#qms-values-outside-the-000143-constraints)
+  list them with a remediation for each.
+- **Rollout order for `000138`-`000146`:** run the migrations, then deploy the
+  new web (`cmd/odyssey`) and worker (`cmd/worker`) binaries immediately, with
+  no window in which old binaries run against the migrated schema. After
+  `000141` sets `qms_ate_test_results.company_id` NOT NULL, an old web binary's
+  ATE result insert (which sends no company) fails. After `000143`, an old
+  worker still stores `mrp.ncr.requested` NCRs with `severity=''`, which
+  `chk_ncrs_severity` refuses, so those outbox events retry and dead-letter.
+  Drain or pause the worker before migrating if old binaries cannot be
+  replaced at once.
+- QMS and CMMS list pages (NCRs, CAPAs, audits, supplier quality,
+  inspections, complaints, assets, work orders, PM schedules) and the asset
+  dropdowns showed no rows when no filter was set; the list queries now treat
+  an unset filter as "any". Closing an NCR and linking a CAPA to it are
+  serialised on the NCR row, and a CAPA cannot be linked explicitly to a
+  closed or cancelled NCR. A quality hold's product, warehouse and lot are
+  checked against its company. `000138` composite keys on IoT sensors and
+  predictive alerts now cascade on asset delete like their single-column
+  keys. MRP `QUALITY_HOLD` record snapshots read `qms_holds`.
+- Migrations `000138` (composite company foreign keys for CMMS references),
+  `000139` (backfill `next_due_meter` for meter-based schedules) and `000140`
+  (unique open predictive alert per sensor/model) are for the main/v0.11 line
+  only; the v0.10-core line stays capped at `000124`.
 - Added the cumulative `v0.11-finance` roadmap handoff: scoped finance routes,
   verified statement transport, tax/payment/PO forecast readers, exact decimal
   treasury amounts, and durable payment-result/effect idempotency. Production

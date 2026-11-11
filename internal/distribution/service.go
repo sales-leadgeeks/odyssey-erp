@@ -412,11 +412,12 @@ func (s *Service) DeliverLoad(ctx context.Context, loadID, actorID int64, delive
 	if len(shipmentIDs) == 0 {
 		return fmt.Errorf("load has no linked shipments")
 	}
+	adjustments := make([]InventoryAdjustmentInput, 0, len(items))
 	for _, item := range items {
 		if item.ShipmentID == nil {
 			return fmt.Errorf("load item %d has no shipment", item.ID)
 		}
-		if err := s.inventory.PostAdjustment(ctx, InventoryAdjustmentInput{
+		adjustments = append(adjustments, InventoryAdjustmentInput{
 			Code:        fmt.Sprintf("DIST-LOAD-%d-ITEM-%d", loadID, item.ID),
 			WarehouseID: load.OriginWarehouseID,
 			ProductID:   item.ProductID,
@@ -425,7 +426,17 @@ func (s *Service) DeliverLoad(ctx context.Context, loadID, actorID int64, delive
 			ActorID:     actorID,
 			RefModule:   "DISTRIBUTION",
 			RefID:       strconv.FormatInt(loadID, 10),
-		}); err != nil {
+		})
+	}
+	// Each item posts in its own inventory transaction, so every item is
+	// hold-checked before the first one moves.
+	if checker, ok := s.inventory.(OutboundHoldChecker); ok {
+		if err := checker.CheckOutboundHolds(ctx, adjustments); err != nil {
+			return fmt.Errorf("load %s: %w", load.LoadNumber, err)
+		}
+	}
+	for i, item := range items {
+		if err := s.inventory.PostAdjustment(ctx, adjustments[i]); err != nil {
 			return fmt.Errorf("failed to post inventory for load item %d: %w", item.ID, err)
 		}
 	}

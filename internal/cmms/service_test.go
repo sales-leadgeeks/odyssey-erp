@@ -3,6 +3,7 @@ package cmms
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -25,9 +26,42 @@ func TestServiceRejectsInvalidRequestsWithoutRepository(t *testing.T) {
 		{"spare part", func() error { _, err := svc.CreateSparePart(ctx, CreateSparePartRequest{}); return err }},
 		{"work order spare part", func() error { _, err := svc.AddSparePartToWorkOrder(ctx, AddSparePartRequest{}); return err }},
 		{"invalid status", func() error { _, err := svc.UpdateWorkOrderStatus(ctx, 1, 1, Status("UNKNOWN"), 1); return err }},
-		{"IoT reading", func() error { _, err := svc.RecordIoTReading(ctx, IoTReading{}); return err }},
-		{"predictive model", func() error { _, err := svc.CreatePredictiveModel(ctx, PredictiveModel{}); return err }},
-		{"predictive alerts", func() error { _, err := svc.EvaluatePredictiveAlertsBatch(ctx, 0); return err }},
+		{"IoT reading", func() error { _, err := svc.RecordIoTReading(ctx, IoTReading{}, 1); return err }},
+		{"predictive model", func() error { _, err := svc.CreatePredictiveModel(ctx, PredictiveModel{}, 1); return err }},
+		{"predictive alerts", func() error { _, err := svc.EvaluatePredictiveAlertsBatch(ctx, 0, 1); return err }},
+		// By-id reads and writes refuse a missing company before any lookup.
+		{"task without company", func() error {
+			_, err := svc.AddTask(ctx, CreateTaskRequest{WorkOrderID: 1, Title: "t", ActorID: 1})
+			return err
+		}},
+		{"get work order", func() error { _, err := svc.GetWorkOrder(ctx, 1, 0); return err }},
+		{"list work order tasks", func() error { _, err := svc.ListWorkOrderTasks(ctx, 0, 1); return err }},
+		{"get asset", func() error { _, err := svc.GetAsset(ctx, 1, 0); return err }},
+		{"asset for company", func() error { _, err := svc.AssetForCompany(ctx, 1, 0); return err }},
+		{"get location", func() error { _, err := svc.GetLocation(ctx, 1, 0); return err }},
+		{"get PM schedule", func() error { _, err := svc.GetPMSchedule(ctx, 1, 0); return err }},
+		{"list PM schedules", func() error { _, err := svc.ListPMSchedules(ctx, 0, 1); return err }},
+		{"get meter readings", func() error { _, err := svc.GetMeterReadings(ctx, 0, 1, "", 10); return err }},
+		{"get spare part", func() error { _, err := svc.GetSparePart(ctx, 1, 0); return err }},
+		{"list work order spare parts", func() error { _, err := svc.ListWorkOrderSpareParts(ctx, 0, 1); return err }},
+		{"issue spare part", func() error { _, err := svc.IssueSparePart(ctx, 1, 0, 1); return err }},
+		{"IoT reading without company", func() error { _, err := svc.RecordIoTReading(ctx, IoTReading{SensorID: 1, Value: 1}, 1); return err }},
+		{"process IoT reading without company", func() error { return svc.ProcessIoTReading(ctx, 0, 1, 1, 1) }},
+		// Telemetry writes are audited, so they refuse a missing actor.
+		{"IoT sensor without actor", func() error {
+			_, err := svc.RegisterIoTSensor(ctx, IoTSensor{CompanyID: 1, AssetID: 1, SensorCode: "S"}, 0)
+			return err
+		}},
+		{"IoT reading without actor", func() error {
+			_, err := svc.RecordIoTReading(ctx, IoTReading{CompanyID: 1, SensorID: 1, Value: 1}, 0)
+			return err
+		}},
+		{"predictive model without actor", func() error {
+			_, err := svc.CreatePredictiveModel(ctx, PredictiveModel{CompanyID: 1, AssetType: "PUMP", ModelName: "m", Version: "1"}, 0)
+			return err
+		}},
+		{"predictive alerts without actor", func() error { _, err := svc.EvaluatePredictiveAlertsBatch(ctx, 1, 0); return err }},
+		{"direct predictive alert without actor", func() error { return svc.EvaluatePredictiveAlerts(ctx, 1, 1, 1, 1, 1, 0) }},
 	}
 
 	for _, tt := range tests {
@@ -199,3 +233,132 @@ func TestNextDueDate(t *testing.T) {
 		})
 	}
 }
+
+func TestCreatePMScheduleRequestValidateMeterType(t *testing.T) {
+	base := CreatePMScheduleRequest{CompanyID: 1, AssetID: 1, Name: "PM", FrequencyValue: 50, ActorID: 1}
+	tests := []struct {
+		name      string
+		freqType  string
+		meterType string
+		wantErr   bool
+	}{
+		{"meter based without reading type", FrequencyMeterBased, "", true},
+		{"meter based with blank reading type", FrequencyMeterBased, "  ", true},
+		{"meter based with reading type", FrequencyMeterBased, "HOURS", false},
+		{"calendar ignores missing reading type", FrequencyDaily, "", false},
+		{"calendar ignores reading type", FrequencyMonthly, "HOURS", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := base
+			req.FrequencyType = tt.freqType
+			req.MeterReadingType = tt.meterType
+			err := req.Validate()
+			if tt.wantErr && err == nil {
+				t.Fatal("want error, got nil")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("want nil, got %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkOrderOpen(t *testing.T) {
+	tests := []struct {
+		status Status
+		open   bool
+	}{
+		{WorkOrderStatusDraft, true},
+		{WorkOrderStatusRequested, true},
+		{WorkOrderStatusPlanned, true},
+		{WorkOrderStatusScheduled, true},
+		{WorkOrderStatusInProgress, true},
+		{WorkOrderStatusOnHold, true},
+		{WorkOrderStatusCompleted, false},
+		{WorkOrderStatusCancelled, false},
+		{WorkOrderStatusClosed, false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.status), func(t *testing.T) {
+			if got := workOrderOpen(tt.status); got != tt.open {
+				t.Fatalf("workOrderOpen(%s) = %v, want %v", tt.status, got, tt.open)
+			}
+		})
+	}
+}
+
+// Every numeric field a request carries must be finite, and the quantities,
+// costs and hours must not be negative.
+func TestRequestValidateRejectsNonFiniteAndNegativeNumbers(t *testing.T) {
+	nan, inf := math.NaN(), math.Inf(1)
+	wo := func(mut func(*CreateWorkOrderRequest)) error {
+		req := CreateWorkOrderRequest{CompanyID: 1, Title: "WO", RequesterID: 1, ActorID: 1}
+		mut(&req)
+		return req.Validate()
+	}
+	part := func(mut func(*CreateSparePartRequest)) error {
+		req := CreateSparePartRequest{CompanyID: 1, Code: "P", Name: "Part", ActorID: 1}
+		mut(&req)
+		return req.Validate()
+	}
+	meter := func(mut func(*CreateMeterReadingRequest)) error {
+		req := CreateMeterReadingRequest{CompanyID: 1, AssetID: 1, ReadingType: "HOURS", EnteredBy: 1, ActorID: 1}
+		mut(&req)
+		return req.Validate()
+	}
+	tests := []struct {
+		name    string
+		err     error
+		wantErr bool
+	}{
+		{"work order valid", wo(func(r *CreateWorkOrderRequest) { r.EstimatedHours = 2.5 }), false},
+		{"work order zero hours", wo(func(r *CreateWorkOrderRequest) {}), false},
+		{"work order NaN hours", wo(func(r *CreateWorkOrderRequest) { r.EstimatedHours = nan }), true},
+		{"work order +Inf hours", wo(func(r *CreateWorkOrderRequest) { r.EstimatedHours = inf }), true},
+		{"work order -Inf hours", wo(func(r *CreateWorkOrderRequest) { r.EstimatedHours = -inf }), true},
+		{"work order negative hours", wo(func(r *CreateWorkOrderRequest) { r.EstimatedHours = -1 }), true},
+
+		{"spare part valid", part(func(r *CreateSparePartRequest) {
+			r.UnitCost, r.MinQuantity, r.MaxQuantity, r.ReorderPoint, r.LeadTimeDays = 10, 1, 5, 2, 3
+		}), false},
+		{"spare part zero values", part(func(r *CreateSparePartRequest) {}), false},
+		{"spare part min without max", part(func(r *CreateSparePartRequest) { r.MinQuantity = 4 }), false},
+		{"spare part NaN unit cost", part(func(r *CreateSparePartRequest) { r.UnitCost = nan }), true},
+		{"spare part +Inf unit cost", part(func(r *CreateSparePartRequest) { r.UnitCost = inf }), true},
+		{"spare part negative unit cost", part(func(r *CreateSparePartRequest) { r.UnitCost = -1 }), true},
+		{"spare part NaN min", part(func(r *CreateSparePartRequest) { r.MinQuantity = nan }), true},
+		{"spare part +Inf min", part(func(r *CreateSparePartRequest) { r.MinQuantity = inf }), true},
+		{"spare part negative min", part(func(r *CreateSparePartRequest) { r.MinQuantity = -1 }), true},
+		{"spare part NaN max", part(func(r *CreateSparePartRequest) { r.MaxQuantity = nan }), true},
+		{"spare part +Inf max", part(func(r *CreateSparePartRequest) { r.MaxQuantity = inf }), true},
+		{"spare part negative max", part(func(r *CreateSparePartRequest) { r.MaxQuantity = -1 }), true},
+		{"spare part NaN reorder point", part(func(r *CreateSparePartRequest) { r.ReorderPoint = nan }), true},
+		{"spare part +Inf reorder point", part(func(r *CreateSparePartRequest) { r.ReorderPoint = inf }), true},
+		{"spare part negative reorder point", part(func(r *CreateSparePartRequest) { r.ReorderPoint = -1 }), true},
+		{"spare part max below min", part(func(r *CreateSparePartRequest) { r.MinQuantity, r.MaxQuantity = 5, 2 }), true},
+		{"spare part negative lead time", part(func(r *CreateSparePartRequest) { r.LeadTimeDays = -1 }), true},
+		{"spare part product and warehouse links", part(func(r *CreateSparePartRequest) { r.ProductID, r.WarehouseID = ptrInt64(3), ptrInt64(4) }), false},
+		{"spare part zero product id", part(func(r *CreateSparePartRequest) { r.ProductID = ptrInt64(0) }), true},
+		{"spare part negative product id", part(func(r *CreateSparePartRequest) { r.ProductID = ptrInt64(-2) }), true},
+		{"spare part zero warehouse id", part(func(r *CreateSparePartRequest) { r.WarehouseID = ptrInt64(0) }), true},
+		{"spare part negative warehouse id", part(func(r *CreateSparePartRequest) { r.WarehouseID = ptrInt64(-2) }), true},
+
+		{"meter reading valid", meter(func(r *CreateMeterReadingRequest) { r.Value = 120 }), false},
+		{"meter reading NaN", meter(func(r *CreateMeterReadingRequest) { r.Value = nan }), true},
+		{"meter reading +Inf", meter(func(r *CreateMeterReadingRequest) { r.Value = inf }), true},
+		{"meter reading -Inf", meter(func(r *CreateMeterReadingRequest) { r.Value = -inf }), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.wantErr && tt.err == nil {
+				t.Fatal("want error, got nil")
+			}
+			if !tt.wantErr && tt.err != nil {
+				t.Fatalf("want nil, got %v", tt.err)
+			}
+		})
+	}
+}
+
+func ptrInt64(v int64) *int64 { return &v }

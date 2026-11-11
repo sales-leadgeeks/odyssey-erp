@@ -25,7 +25,7 @@ CERT_GO_CACHE?=/tmp/odyssey-cert-go-cache
 export APP_ENV?=development
 export PG_DSN?=postgres://odyssey:odyssey@localhost:5434/odyssey?sslmode=disable
 
-.PHONY: dev air lint vet vet-consol test build docs-check integration-test release-check pdf-release-check production-build-check production-release-check finance-sandbox-check midtrans-sandbox-certify migrate-guard migrate-up migrate-down migrate-up-remote migrate-down-remote migrate-status test-migrate sqlc-gen seed seed-production seed-phase3 seed-phase4 seed-realistic refresh-mv reports-demo pdf-sample export-demo fx-tools analytics-dashboard analytics-dashboard-pdf analytics-dashboard-csv prom-up grafana-load alert-test monitor-demo release-phase6
+.PHONY: dev air lint vet vet-consol test build docs-check tenancy-check integration-test release-check pdf-release-check production-build-check production-release-check finance-sandbox-check midtrans-sandbox-certify migrate-guard migrate-up migrate-down migrate-up-remote migrate-down-remote migrate-status test-migrate sqlc-gen seed seed-production seed-phase3 seed-phase4 seed-realistic refresh-mv reports-demo pdf-sample export-demo fx-tools analytics-dashboard analytics-dashboard-pdf analytics-dashboard-csv prom-up grafana-load alert-test monitor-demo release-phase6
 
 dev:
 	docker compose up --build
@@ -61,18 +61,22 @@ test:
 build:
 	$(GO_BIN) build ./...
 
-# Database-backed RC11 suites (build tag "integration"). They need a migrated
+# Database-backed RC11 and QMA suites (build tag "integration"). They need a migrated
 # PostgreSQL given through PG_DSN and skip cleanly without it. The Makefile's
 # own default PG_DSN is ignored here so an unset variable really skips.
 integration-test:
 	@if [ "$(origin PG_DSN)" = "file" ]; then unset PG_DSN; fi; \
 	ODYSSEY_TEST_MODE=1 GOTENBERG_URL=http://127.0.0.1:0 \
-	$(GO_BIN) test -tags integration ./tests/e2e/ -run 'TestRC11' -p 1 -count=1 -v
+	$(GO_BIN) test -tags integration ./tests/e2e/ -run 'TestRC11|TestQMA' -p 1 -count=1 -v
 
 docs-check:
 	bash scripts/check-docs.sh
 
-release-check: docs-check
+# Flags sqlc by-id queries on company-scoped tables that never mention company_id.
+tenancy-check:
+	$(GO_BIN) run ./scripts/tenancycheck
+
+release-check: docs-check tenancy-check
 	bash scripts/check-release-hygiene.sh
 	if [ "$${RELEASE_PROFILE:-}" = "v0.11-finance" ]; then bash scripts/check-finance-sandbox-handoff.sh; fi
 

@@ -86,12 +86,26 @@ func TestFinanceProfileAddsFinanceAutomationToCorePaths(t *testing.T) {
 		{path: "/documents//search", wantCore: false, wantFinance: false},
 		{path: "/cmms/./iot/readings", wantCore: false, wantFinance: false},
 		{path: "/cmms/predictive/evaluate", wantCore: false, wantFinance: false},
+		{path: "/cmms/dashboard", wantCore: true, wantFinance: true},
+		// QMS is served only by the full profile.
+		{path: "/qms", wantCore: false, wantFinance: false},
+		{path: "/qms/ncrs", wantCore: false, wantFinance: false},
+		{path: "/qms/holds", wantCore: false, wantFinance: false},
+		{path: "/qms/dashboard", wantCore: false, wantFinance: false},
 	} {
 		if got := ReleaseProfileV010Core.AllowsPath(test.path); got != test.wantCore {
 			t.Errorf("core AllowsPath(%q) = %v, want %v", test.path, got, test.wantCore)
 		}
 		if got := ReleaseProfileV011Finance.AllowsPath(test.path); got != test.wantFinance {
 			t.Errorf("finance AllowsPath(%q) = %v, want %v", test.path, got, test.wantFinance)
+		}
+	}
+}
+
+func TestFullProfileServesQMS(t *testing.T) {
+	for _, path := range []string{"/qms/ncrs", "/qms/dashboard"} {
+		if !ReleaseProfileFull.AllowsPath(path) {
+			t.Errorf("full AllowsPath(%q) = false, want true", path)
 		}
 	}
 }

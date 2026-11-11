@@ -72,20 +72,75 @@
     
     <div class="col-lg-4">
       <div class="qms-card p-4 h-100">
-        <h5 class="fw-bold mb-3 text-dark"><i class="bi bi-lightning-charge me-2 text-warning"></i> Quick Actions</h5>
-        <p class="small text-muted mb-4">Complete the inspection checklist and record the final disposition decision.</p>
-        
-        <div class="d-flex flex-column gap-3">
-          <button class="btn action-btn action-btn-pass w-100 hover-lift" onclick="alert('API endpoint not wired for Pass')">
-            <i class="bi bi-check-circle me-2"></i> Pass Inspection
-          </button>
-          <button class="btn action-btn action-btn-fail w-100 hover-lift" onclick="alert('API endpoint not wired for Fail')">
-            <i class="bi bi-x-circle me-2"></i> Fail Inspection
-          </button>
-        </div>
+        <h5 class="fw-bold mb-3 text-dark"><i class="bi bi-lightning-charge me-2 text-warning"></i> Outcome</h5>
+        {{ if .Data.Open }}
+        <p class="small text-muted mb-0">Record the characteristics below. If every result conforms the inspection passes; any non-conforming result puts it on HOLD and raises a quality hold and an NCR.</p>
+        {{ else }}
+        <p class="small text-muted mb-0">Results were recorded; this inspection is {{ .Data.Inspection.Status }}. Holds raised by a failed inspection are listed under <a href="/qms/holds">Quality Holds</a>.</p>
+        {{ end }}
       </div>
     </div>
   </div>
+
+  <div class="qms-card p-4 mt-4">
+    <h5 class="fw-bold mb-3 text-dark"><i class="bi bi-list-check me-2 text-primary"></i> Results</h5>
+    {{ if .Data.Results }}
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead>
+          <tr><th>Characteristic</th><th>Expected</th><th>Actual</th><th>Conforming</th><th>Notes</th></tr>
+        </thead>
+        <tbody>
+          {{ range .Data.Results }}
+          <tr>
+            <td class="fw-500">{{ .CharacteristicName }}</td>
+            <td>{{ .ExpectedValue }}</td>
+            <td>{{ .ActualValue }}</td>
+            <td>{{ if .IsConforming }}<span class="badge bg-success">Yes</span>{{ else }}<span class="badge bg-danger">No</span>{{ end }}</td>
+            <td class="text-muted small">{{ .Notes }}</td>
+          </tr>
+          {{ end }}
+        </tbody>
+      </table>
+    </div>
+    {{ else }}
+    <p class="text-muted fst-italic mb-0">No results recorded yet.</p>
+    {{ end }}
+  </div>
+
+  {{ if .Data.Open }}
+  <div class="qms-card p-4 mt-4">
+    <h5 class="fw-bold mb-3 text-dark"><i class="bi bi-clipboard-check me-2 text-primary"></i> Record Results</h5>
+    <form method="post" action="/qms/inspections/{{ .Data.Inspection.ID }}/results">
+      <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+      <div class="table-responsive">
+        <table class="table table-sm align-middle">
+          <thead>
+            <tr><th>Characteristic</th><th>Expected</th><th>Actual</th><th>Conforming</th><th>Notes</th></tr>
+          </thead>
+          <tbody>
+            {{ range .Data.ResultRows }}
+            <tr>
+              <td><input type="text" class="form-input" name="characteristic_name[]" maxlength="200" aria-label="Characteristic"></td>
+              <td><input type="text" class="form-input" name="expected_value[]" maxlength="200" aria-label="Expected value"></td>
+              <td><input type="text" class="form-input" name="actual_value[]" maxlength="200" aria-label="Actual value"></td>
+              <td>
+                <select class="form-select form-select-sm" name="is_conforming[]" aria-label="Conforming">
+                  <option value="true">Yes</option>
+                  <option value="false">No</option>
+                </select>
+              </td>
+              <td><input type="text" class="form-input" name="notes[]" aria-label="Notes"></td>
+            </tr>
+            {{ end }}
+          </tbody>
+        </table>
+      </div>
+      <p class="small text-muted">Blank rows are ignored.</p>
+      <button type="submit" class="btn btn-primary"><i class="bi bi-check2-square me-1"></i> Record Results</button>
+    </form>
+  </div>
+  {{ end }}
 </div>
 
 {{ end }}

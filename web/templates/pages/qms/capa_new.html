@@ -54,6 +54,12 @@
             </div>
           </div>
 
+          <div class="mb-4">
+            <label class="form-label" for="capa-ncr-id">Linked NCR ID</label>
+            <input type="number" id="capa-ncr-id" name="ncr_id" class="form-input" min="1" step="1" value="{{ .Data.NCRID }}" placeholder="Optional: the NCR this CAPA addresses">
+            <div class="form-text small text-muted">An NCR cannot be closed while CAPAs linked to it are still open.</div>
+          </div>
+
           <div class="d-flex justify-content-end gap-3 pt-4 border-top">
             <a href="/qms/capas" class="qms-btn-secondary text-decoration-none">Cancel</a>
             <button type="submit" class="btn qms-btn-capa">Initiate CAPA</button>

@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -440,4 +441,171 @@ func TestCallerTxAdjustmentsLeaveAuditToCaller(t *testing.T) {
 	require.Equal(t, "inventory_tx", audit.logs[0].Entity)
 	require.Equal(t, int64(4), audit.logs[0].ActorID)
 	require.Equal(t, "Delivery X Confirmed", audit.logs[0].Meta["note"])
+}
+
+// fakeHoldChecker reports a hold for every product in held and records each
+// ActiveHold call.
+type fakeHoldChecker struct {
+	held  map[int64]int64 // product id -> hold id
+	calls []holdCall
+}
+
+type holdCall struct {
+	tx                     pgx.Tx
+	productID, warehouseID int64
+}
+
+func (f *fakeHoldChecker) ActiveHold(_ context.Context, tx pgx.Tx, productID, warehouseID, _ int64) (int64, string, error) {
+	f.calls = append(f.calls, holdCall{tx: tx, productID: productID, warehouseID: warehouseID})
+	if id, ok := f.held[productID]; ok {
+		return id, "contaminated batch", nil
+	}
+	return 0, "", nil
+}
+
+func (f *fakeHoldChecker) ActiveHoldForReference(context.Context, pgx.Tx, int64, string, int64) (int64, string, error) {
+	return 0, "", nil
+}
+
+func TestNegativeAdjustmentBlockedByQualityHold(t *testing.T) {
+	repo := newMemoryRepo()
+	seedBalance(repo, 1, 1, 5)
+	checker := &fakeHoldChecker{held: map[int64]int64{1: 42}}
+	svc := NewService(repo, nil, nil, ServiceConfig{}, nil)
+	svc.SetHoldChecker(checker)
+	require.True(t, svc.HoldCheckerConfigured())
+
+	_, err := svc.PostAdjustment(context.Background(), AdjustmentInput{Code: "H-1", WarehouseID: 1, ProductID: 1, Qty: -1})
+	require.ErrorIs(t, err, ErrQualityHold)
+	var qh *QualityHoldError
+	require.True(t, errors.As(err, &qh))
+	require.Equal(t, int64(42), qh.HoldID)
+	require.Equal(t, "contaminated batch", qh.Reason)
+	require.Empty(t, repo.events, "no inventory_tx insert")
+	require.InDelta(t, 5, repo.balances[key(1, 1)].Qty, 1e-9)
+	require.Len(t, checker.calls, 1)
+	require.Equal(t, holdCall{productID: 1, warehouseID: 1}, checker.calls[0])
+
+	// The caller-transaction entry point is gated the same way.
+	_, err = svc.PostAdjustmentsTx(context.Background(), &fakePgxTx{}, []AdjustmentInput{{Code: "H-2", WarehouseID: 1, ProductID: 1, Qty: -1}})
+	require.ErrorIs(t, err, ErrQualityHold)
+	require.Empty(t, repo.events)
+}
+
+func TestPositiveAdjustmentNeverCallsHoldChecker(t *testing.T) {
+	repo := newMemoryRepo()
+	checker := &fakeHoldChecker{held: map[int64]int64{1: 42}}
+	svc := NewService(repo, nil, nil, ServiceConfig{}, nil)
+	svc.SetHoldChecker(checker)
+
+	_, err := svc.PostAdjustment(context.Background(), AdjustmentInput{Code: "P-1", WarehouseID: 1, ProductID: 1, Qty: 3, UnitCost: 10})
+	require.NoError(t, err)
+	require.Empty(t, checker.calls)
+}
+
+func TestTransferOutLegNeverCallsHoldChecker(t *testing.T) {
+	repo := newMemoryRepo()
+	seedBalance(repo, 1, 1, 5)
+	checker := &fakeHoldChecker{held: map[int64]int64{1: 42}}
+	svc := NewService(repo, nil, nil, ServiceConfig{}, nil)
+	svc.SetHoldChecker(checker)
+
+	_, _, err := svc.PostTransferTx(context.Background(), &fakePgxTx{}, TransferInput{Code: "T-1", SrcWarehouse: 1, DstWarehouse: 2, ProductID: 1, Qty: 2, UnitCost: 10})
+	require.NoError(t, err)
+	require.Empty(t, checker.calls)
+}
+
+func TestStockTakeSkipsHoldCheck(t *testing.T) {
+	repo := newMemoryRepo()
+	seedBalance(repo, 1, 1, 5)
+	checker := &fakeHoldChecker{held: map[int64]int64{1: 42}}
+	svc := NewService(repo, nil, nil, ServiceConfig{}, nil)
+	svc.SetHoldChecker(checker)
+
+	repo.takes[9] = StockTake{ID: 9, Number: "ST-9", WarehouseID: 1, Status: StockTakeStatusDraft, Lines: []StockTakeLine{{ProductID: 1, VarianceQty: -2}}}
+	require.NoError(t, svc.PostStockTake(context.Background(), 9, 3))
+	require.Empty(t, checker.calls)
+	require.InDelta(t, 3, repo.balances[key(1, 1)].Qty, 1e-9)
+	require.Equal(t, StockTakeStatusPosted, repo.takes[9].Status)
+}
+
+func TestCheckOutboundHolds(t *testing.T) {
+	inputs := []AdjustmentInput{
+		{WarehouseID: 1, ProductID: 7, Qty: 2},  // inbound: never checked
+		{WarehouseID: 1, ProductID: 1, Qty: -1}, // free
+		{WarehouseID: 1, ProductID: 2, Qty: -1}, // first held
+		{WarehouseID: 1, ProductID: 3, Qty: -1}, // also held, not reached
+	}
+
+	svc := NewService(newMemoryRepo(), nil, nil, ServiceConfig{}, nil)
+	require.False(t, svc.HoldCheckerConfigured())
+	require.NoError(t, svc.CheckOutboundHolds(context.Background(), inputs))
+
+	checker := &fakeHoldChecker{held: map[int64]int64{2: 20, 3: 30}}
+	svc.SetHoldChecker(checker)
+	err := svc.CheckOutboundHolds(context.Background(), inputs)
+	var qh *QualityHoldError
+	require.True(t, errors.As(err, &qh))
+	require.Equal(t, int64(20), qh.HoldID)
+	require.Equal(t, []holdCall{{productID: 1, warehouseID: 1}, {productID: 2, warehouseID: 1}}, checker.calls)
+	require.Nil(t, checker.calls[0].tx, "the pre-check runs on the pool")
+}
+
+// pgxTxMemoryRepo hands out a TxRepository that exposes a caller pgx.Tx the
+// way the real txRepo does, so the checker can be seen running inside it.
+type pgxTxMemoryRepo struct {
+	*memoryRepo
+	tx pgx.Tx
+}
+
+type pgxMemoryTx struct {
+	*memoryTx
+	tx pgx.Tx
+}
+
+func (t *pgxMemoryTx) PGXTx() pgx.Tx { return t.tx }
+
+func (r *pgxTxMemoryRepo) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
+	return fn(ctx, &pgxMemoryTx{memoryTx: &memoryTx{repo: r.memoryRepo}, tx: r.tx})
+}
+
+func TestHoldCheckRunsInsideTheStockTransaction(t *testing.T) {
+	inner := newMemoryRepo()
+	seedBalance(inner, 1, 1, 5)
+	stockTx := &fakePgxTx{}
+	checker := &fakeHoldChecker{}
+	svc := NewService(&pgxTxMemoryRepo{memoryRepo: inner, tx: stockTx}, nil, nil, ServiceConfig{}, nil)
+	svc.SetHoldChecker(checker)
+
+	_, err := svc.PostAdjustment(context.Background(), AdjustmentInput{Code: "IN-1", WarehouseID: 1, ProductID: 1, Qty: -1})
+	require.NoError(t, err)
+	require.Len(t, checker.calls, 1)
+	require.Same(t, stockTx, checker.calls[0].tx)
+}
+
+// TestNilHoldCheckerKeepsBehaviour is the regression guard for the bounded
+// release profiles: with no checker the same negative adjustment succeeds and
+// the repository sees exactly the calls it saw before holds existed.
+func TestNilHoldCheckerKeepsBehaviour(t *testing.T) {
+	run := func(svc *Service, repo *memoryRepo) ([]string, float64, error) {
+		_, err := svc.PostAdjustment(context.Background(), AdjustmentInput{Code: "N-1", WarehouseID: 1, ProductID: 1, Qty: -1})
+		return repo.events, repo.balances[key(1, 1)].Qty, err
+	}
+
+	baseRepo := newMemoryRepo()
+	seedBalance(baseRepo, 1, 1, 5)
+	baseEvents, baseQty, err := run(NewService(baseRepo, nil, nil, ServiceConfig{}, nil), baseRepo)
+	require.NoError(t, err)
+
+	repo := newMemoryRepo()
+	seedBalance(repo, 1, 1, 5)
+	svc := NewService(repo, nil, nil, ServiceConfig{}, nil)
+	svc.SetHoldChecker(nil)
+	require.False(t, svc.HoldCheckerConfigured())
+	events, qty, err := run(svc, repo)
+	require.NoError(t, err)
+	require.Equal(t, baseEvents, events)
+	require.Equal(t, []string{"tx:N-1"}, events)
+	require.InDelta(t, baseQty, qty, 1e-9)
+	require.InDelta(t, 4, qty, 1e-9)
 }

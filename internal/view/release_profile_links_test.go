@@ -54,3 +54,46 @@ func TestAPExceptionLinksFollowReleaseProfile(t *testing.T) {
 		})
 	}
 }
+
+// QMS is served only by the full profile. The sidebar's QMS menu must be left
+// out under both bounded profiles and stay present under full and an engine
+// built without a profile.
+func TestQMSLinksFollowReleaseProfile(t *testing.T) {
+	const link = `href="/qms/ncrs"`
+
+	tests := []struct {
+		name    string
+		options []view.Option
+		want    bool
+	}{
+		{name: "v0.10-core", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileV010Core.AllowsPath)}, want: false},
+		{name: "v0.11-finance", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileV011Finance.AllowsPath)}, want: false},
+		{name: "full", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileFull.AllowsPath)}, want: true},
+		{name: "no profile", want: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			engine, err := view.NewEngine(test.options...)
+			require.NoError(t, err)
+
+			recorder := httptest.NewRecorder()
+			err = engine.Render(recorder, "pages/ap/ap_invoice_list.html", view.TemplateData{
+				Title:       "AP Invoices",
+				CurrentPath: "/finance/ap/invoices",
+				Data:        map[string]any{"Invoices": nil},
+			})
+			require.NoError(t, err)
+			body := recorder.Body.String()
+
+			// The neighbouring CMMS menu is unaffected.
+			require.Contains(t, body, `href="/cmms/work-orders"`)
+			if test.want {
+				require.Contains(t, body, link)
+				require.Contains(t, body, `href="/qms/dashboard"`)
+			} else {
+				require.NotContains(t, body, `href="/qms/`)
+			}
+		})
+	}
+}

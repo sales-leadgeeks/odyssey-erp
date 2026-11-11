@@ -38,6 +38,15 @@ type InventoryPort interface {
 	PostAdjustment(ctx context.Context, input inventory.AdjustmentInput) (inventory.StockCardEntry, error)
 }
 
+// OutboundHoldChecker is implemented by *inventory.Service. It is asserted
+// optionally on the InventoryPort so test fakes need not implement it; a port
+// without it skips the all-lines quality-hold pre-check.
+type OutboundHoldChecker interface {
+	CheckOutboundHolds(ctx context.Context, inputs []inventory.AdjustmentInput) error
+}
+
+var _ OutboundHoldChecker = (*inventory.Service)(nil)
+
 // AuditPort reused from shared.
 type AuditPort interface {
 	Record(ctx context.Context, log shared.AuditLog) error
@@ -743,27 +752,37 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID i
 	if ret.Status != GoodsReturnStatusDraft {
 		return GoodsReturnGRN{}, ErrInvalidState
 	}
+	adjustments := make([]inventory.AdjustmentInput, 0, len(lines))
+	for _, line := range lines {
+		refID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN-RET:%d:%d", ret.ID, line.ProductID)))
+		adjustments = append(adjustments, inventory.AdjustmentInput{
+			Code:        fmt.Sprintf("GRN-RET-%s-%d", ret.Number, line.ProductID),
+			WarehouseID: ret.WarehouseID,
+			ProductID:   line.ProductID,
+			Qty:         -line.QuantityReturned,
+			UnitCost:    line.UnitCost,
+			Note:        fmt.Sprintf("Goods return %s", ret.Number),
+			ActorID:     actorID,
+			RefModule:   "PURCHASE_RETURN",
+			RefID:       refID.String(),
+		})
+	}
+	// Each line posts in its own inventory transaction, so every line is
+	// hold-checked before the first one moves.
+	if checker, ok := s.inventory.(OutboundHoldChecker); ok {
+		if err := checker.CheckOutboundHolds(ctx, adjustments); err != nil {
+			return GoodsReturnGRN{}, err
+		}
+	}
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		if err := tx.ConfirmGoodsReturnGRN(ctx, id, actorID); err != nil {
 			return err
 		}
-		for _, line := range lines {
+		for _, adj := range adjustments {
 			if s.inventory == nil {
 				return errors.New("inventory integration not configured")
 			}
-			refID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN-RET:%d:%d", ret.ID, line.ProductID)))
-			_, err := s.inventory.PostAdjustment(ctx, inventory.AdjustmentInput{
-				Code:        fmt.Sprintf("GRN-RET-%s-%d", ret.Number, line.ProductID),
-				WarehouseID: ret.WarehouseID,
-				ProductID:   line.ProductID,
-				Qty:         -line.QuantityReturned,
-				UnitCost:    line.UnitCost,
-				Note:        fmt.Sprintf("Goods return %s", ret.Number),
-				ActorID:     actorID,
-				RefModule:   "PURCHASE_RETURN",
-				RefID:       refID.String(),
-			})
-			if err != nil {
+			if _, err := s.inventory.PostAdjustment(ctx, adj); err != nil {
 				return err
 			}
 		}

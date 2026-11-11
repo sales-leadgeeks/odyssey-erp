@@ -58,6 +58,15 @@ Do not pass `*sqlc.Queries`, `sqlc.*Params`, or `pgtype.*` values through servic
 domain, or handler interfaces. Define a local input/row contract and map it in
 the repository implementation instead.
 
+Scope by-id queries in SQL, not only in the service: a query in `sql/queries/*.sql`
+that reads or writes a company-scoped table `WHERE id = ...` must also filter on
+`company_id` (child tables join their company-bearing parent). `make tenancy-check`
+(part of `make release-check`) runs `scripts/tenancycheck`, which learns the
+company-scoped tables from `migrations/*.up.sql` and fails on any unscoped by-id
+query. Known pre-existing hits are listed in `scripts/tenancycheck/allowlist.txt`
+as `file:QueryName # reason`; remove the entry when you scope the query, and do
+not add new ones for new code.
+
 ## 4. Testing
 
 - Write table-driven tests covering:

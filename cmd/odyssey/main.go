@@ -673,14 +673,17 @@ func main() {
 
 	cmmsRepo := cmms.NewRepository(dbpool)
 	cmmsService := cmms.NewService(cmmsRepo)
-	wireAuditLoggers(auditLogger, arService, apService, cmmsService)
 	cmmsHandler := cmmshttp.NewHandler(logger, cmmsService, templates, csrfManager, rbacMiddleware, dbpool)
 
 	qmsRepo := qms.NewRepository(dbpool)
 	qmsService := qms.NewService(qmsRepo)
+	wireAuditLoggers(auditLogger, arService, apService, cmmsService, qmsService)
 	qmsHandler := qmshttp.NewHandler(logger, qmsService, templates, csrfManager, rbacMiddleware, dbpool, outboxRepo)
 
 	mrpHandler.SetQMSService(qmsService)
+	if wireQualityHolds(releaseProfile, inventoryService, mrpHandler, qmsService) {
+		logger.Info("quality holds enforced on outbound stock moves", slog.String("release_profile", string(releaseProfile)))
+	}
 
 	logisticsService := logistics.NewService(dbpool)
 	distributionHandler := app.NewDistributionHandler(dbpool, logisticsService, inventoryService)

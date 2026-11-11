@@ -49,6 +49,7 @@ type Service struct {
 	allowNeg       bool
 	integration    IntegrationHandler
 	reorderCreator func(context.Context, ReorderRequest) error
+	holds          HoldChecker
 }
 
 // SetReorderRequestCreator connects inventory replenishment to the procurement workflow.
@@ -269,7 +270,8 @@ func (s *Service) postAdjustmentInternal(ctx context.Context, tx TxRepository, i
 }
 
 // postAdjustmentMovement validates and posts the stock movement of one
-// adjustment, without any GL hook.
+// adjustment, without any GL hook. A negative input consults the hold checker
+// (see holds.go) unless SkipHoldCheck is set; the check runs inside tx.
 func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, input AdjustmentInput) (StockCardEntry, error) {
 	if input.WarehouseID == 0 || input.ProductID == 0 {
 		return StockCardEntry{}, errors.New("inventory: warehouse and product required")
@@ -279,6 +281,15 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 	}
 	if input.Qty > 0 && input.UnitCost < 0 {
 		return StockCardEntry{}, ErrInvalidUnitCost
+	}
+	if input.Qty < 0 && s.holds != nil && !input.SkipHoldCheck {
+		var pgxTx pgx.Tx
+		if p, ok := tx.(interface{ PGXTx() pgx.Tx }); ok {
+			pgxTx = p.PGXTx()
+		}
+		if err := s.checkHold(ctx, pgxTx, input); err != nil {
+			return StockCardEntry{}, err
+		}
 	}
 	params := movementParams{
 		Code:        input.Code,
@@ -659,6 +670,9 @@ func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) e
 				ActorID:     postedBy,
 				RefModule:   "STOCK_TAKE",
 				RefID:       st.UUID,
+				// A stock take records what is physically there; a hold
+				// must not block it.
+				SkipHoldCheck: true,
 			}
 
 			if _, err := s.postAdjustmentInternal(ctx, tx, adjInput); err != nil {

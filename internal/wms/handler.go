@@ -296,6 +296,13 @@ func (h *Handler) ship(w http.ResponseWriter, r *http.Request) {
 		err = h.pool.QueryRow(r.Context(), `SELECT b.warehouse_id,t.product_id,t.picked_qty FROM wms_pick_tasks t JOIN wms_bins b ON b.id=t.source_bin_id WHERE t.company_id=$1 AND t.id=$2`, cid, id).Scan(&warehouse, &product, &qty)
 		if err == nil && qty > 0 {
 			if _, err = h.stock.PostAdjustment(r.Context(), inventory.AdjustmentInput{Code: fmt.Sprintf("WMS-SHIP-%d", id), WarehouseID: warehouse, ProductID: product, Qty: -qty, Note: "WMS shipment", ActorID: uid, RefModule: "WMS"}); err != nil {
+				var qh *inventory.QualityHoldError
+				if errors.As(err, &qh) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusConflict)
+					_ = json.NewEncoder(w).Encode(map[string]any{"error": "quality hold", "hold_id": qh.HoldID, "reason": qh.Reason})
+					return
+				}
 				shared.WriteErrorStatus(w, http.StatusBadRequest, err)
 				return
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -52,11 +53,13 @@ func (r *Repository) InsertWorkOrder(ctx context.Context, req CreateWorkOrderReq
 	if err != nil {
 		return WorkOrder{}, err
 	}
-	return r.GetWorkOrder(ctx, id)
+	return r.GetWorkOrder(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetWorkOrder(ctx context.Context, id int64) (WorkOrder, error) {
-	row, err := r.queries.GetWorkOrder(ctx, id)
+// GetWorkOrder loads a work order of the company; ErrWorkOrderNotFound when
+// the id is unknown or belongs to another company.
+func (r *Repository) GetWorkOrder(ctx context.Context, id, companyID int64) (WorkOrder, error) {
+	row, err := r.queries.GetWorkOrder(ctx, sqlc.GetWorkOrderParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return WorkOrder{}, ErrWorkOrderNotFound
@@ -68,17 +71,17 @@ func (r *Repository) GetWorkOrder(ctx context.Context, id int64) (WorkOrder, err
 
 func (r *Repository) ListWorkOrders(ctx context.Context, filter ListWorkOrdersFilter) ([]WorkOrder, error) {
 	rows, err := r.queries.ListWorkOrders(ctx, sqlc.ListWorkOrdersParams{
-		CompanyID: filter.CompanyID,
-		Column2:   valueOrZero(filter.AssetID),
-		Column3:   valueOrZero(filter.LocationID),
-		Column4:   valueOrZero(filter.AssigneeID),
-		Column5:   statusStringOrEmpty(filter.Status),
-		Column6:   priorityStringOrEmpty(filter.Priority),
-		Column7:   filter.Category,
-		Column8:   pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateFrom), Valid: filter.DateFrom != nil},
-		Column9:   pgtype.Timestamptz{Time: valueOrZeroTime(filter.DateTo), Valid: filter.DateTo != nil},
-		Limit:     int32(filter.Limit),
-		Offset:    int32(filter.Offset),
+		CompanyID:  filter.CompanyID,
+		AssetID:    optInt8(filter.AssetID),
+		LocationID: optInt8(filter.LocationID),
+		AssigneeID: optInt8(filter.AssigneeID),
+		Status:     optText(statusStringOrEmpty(filter.Status)),
+		Priority:   optText(priorityStringOrEmpty(filter.Priority)),
+		Category:   optText(filter.Category),
+		DateFrom:   optTime(filter.DateFrom),
+		DateTo:     optTime(filter.DateTo),
+		RowLimit:   listLimit(filter.Limit),
+		RowOffset:  int32(filter.Offset),
 	})
 	if err != nil {
 		return nil, err
@@ -88,26 +91,6 @@ func (r *Repository) ListWorkOrders(ctx context.Context, filter ListWorkOrdersFi
 		items[i] = toWorkOrderFromListRow(row)
 	}
 	return items, nil
-}
-
-func (r *Repository) UpdateWorkOrder(ctx context.Context, id int64, req UpdateWorkOrderRequest) (WorkOrder, error) {
-	err := r.queries.UpdateWorkOrder(ctx, sqlc.UpdateWorkOrderParams{
-		ID:             id,
-		Title:          req.Title,
-		Description:    pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		AssetID:        pgtype.Int8{Int64: valueOrZero(req.AssetID), Valid: req.AssetID != nil},
-		LocationID:     pgtype.Int8{Int64: valueOrZero(req.LocationID), Valid: req.LocationID != nil},
-		Priority:       priorityStringOrEmpty(req.Priority),
-		Category:       req.Category,
-		AssigneeID:     pgtype.Int8{Int64: valueOrZero(req.AssigneeID), Valid: req.AssigneeID != nil},
-		PlannedStart:   pgtype.Timestamptz{Time: valueOrZeroTime(req.PlannedStart), Valid: req.PlannedStart != nil},
-		PlannedEnd:     pgtype.Timestamptz{Time: valueOrZeroTime(req.PlannedEnd), Valid: req.PlannedEnd != nil},
-		EstimatedHours: req.EstimatedHours,
-	})
-	if err != nil {
-		return WorkOrder{}, err
-	}
-	return r.GetWorkOrder(ctx, id)
 }
 
 // UpdateWorkOrderStatus moves a work order of the company from one status to
@@ -162,6 +145,8 @@ func (r *Repository) CountWorkOrdersWithPrefix(ctx context.Context, companyID in
 // Work Order Tasks
 // =============================================================================
 
+// InsertTask adds a task to a work order. The caller checks that the work
+// order belongs to req.CompanyID.
 func (r *Repository) InsertTask(ctx context.Context, req CreateTaskRequest) (WorkOrderTask, error) {
 	id, err := r.queries.InsertWorkOrderTask(ctx, sqlc.InsertWorkOrderTaskParams{
 		WorkOrderID:    req.WorkOrderID,
@@ -175,11 +160,12 @@ func (r *Repository) InsertTask(ctx context.Context, req CreateTaskRequest) (Wor
 	if err != nil {
 		return WorkOrderTask{}, err
 	}
-	return r.GetWorkOrderTask(ctx, id)
+	return r.GetWorkOrderTask(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetWorkOrderTask(ctx context.Context, id int64) (WorkOrderTask, error) {
-	row, err := r.queries.GetWorkOrderTask(ctx, id)
+// GetWorkOrderTask loads a task of a work order of the company.
+func (r *Repository) GetWorkOrderTask(ctx context.Context, id, companyID int64) (WorkOrderTask, error) {
+	row, err := r.queries.GetWorkOrderTask(ctx, sqlc.GetWorkOrderTaskParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return WorkOrderTask{}, errors.New("cmms: task not found")
@@ -189,8 +175,9 @@ func (r *Repository) GetWorkOrderTask(ctx context.Context, id int64) (WorkOrderT
 	return toWorkOrderTask(row), nil
 }
 
-func (r *Repository) ListWorkOrderTasks(ctx context.Context, workOrderID int64) ([]WorkOrderTask, error) {
-	rows, err := r.queries.ListWorkOrderTasks(ctx, workOrderID)
+// ListWorkOrderTasks lists the tasks of a work order of the company.
+func (r *Repository) ListWorkOrderTasks(ctx context.Context, companyID, workOrderID int64) ([]WorkOrderTask, error) {
+	rows, err := r.queries.ListWorkOrderTasks(ctx, sqlc.ListWorkOrderTasksParams{WorkOrderID: workOrderID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -199,31 +186,6 @@ func (r *Repository) ListWorkOrderTasks(ctx context.Context, workOrderID int64) 
 		items[i] = toWorkOrderTask(row)
 	}
 	return items, nil
-}
-
-func (r *Repository) UpdateTask(ctx context.Context, id int64, req UpdateTaskRequest) (WorkOrderTask, error) {
-	err := r.queries.UpdateWorkOrderTask(ctx, sqlc.UpdateWorkOrderTaskParams{
-		ID:             id,
-		Title:          req.Title,
-		Description:    pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		AssigneeID:     pgtype.Int8{Int64: valueOrZero(req.AssigneeID), Valid: req.AssigneeID != nil},
-		EstimatedHours: req.EstimatedHours,
-	})
-	if err != nil {
-		return WorkOrderTask{}, err
-	}
-	return r.GetWorkOrderTask(ctx, id)
-}
-
-func (r *Repository) CompleteTask(ctx context.Context, id int64, actorID int64, actualHours float64) (WorkOrderTask, error) {
-	err := r.queries.CompleteWorkOrderTask(ctx, sqlc.CompleteWorkOrderTaskParams{
-		ID:          id,
-		ActualHours: actualHours,
-	})
-	if err != nil {
-		return WorkOrderTask{}, err
-	}
-	return r.GetWorkOrderTask(ctx, id)
 }
 
 // =============================================================================
@@ -250,11 +212,13 @@ func (r *Repository) InsertAsset(ctx context.Context, req CreateAssetRequest) (A
 	if err != nil {
 		return Asset{}, err
 	}
-	return r.GetAsset(ctx, id)
+	return r.GetAsset(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetAsset(ctx context.Context, id int64) (Asset, error) {
-	row, err := r.queries.GetAsset(ctx, id)
+// GetAsset loads an asset of the company; ErrAssetNotFound when the id is
+// unknown or belongs to another company.
+func (r *Repository) GetAsset(ctx context.Context, id, companyID int64) (Asset, error) {
+	row, err := r.queries.GetAsset(ctx, sqlc.GetAssetParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Asset{}, ErrAssetNotFound
@@ -266,13 +230,13 @@ func (r *Repository) GetAsset(ctx context.Context, id int64) (Asset, error) {
 
 func (r *Repository) ListAssets(ctx context.Context, filter ListAssetsFilter) ([]Asset, error) {
 	rows, err := r.queries.ListAssets(ctx, sqlc.ListAssetsParams{
-		CompanyID: filter.CompanyID,
-		Column2:   valueOrZero(filter.LocationID),
-		Column3:   filter.AssetType,
-		Column4:   filter.Status,
-		Column5:   filter.Search,
-		Limit:     int32(filter.Limit),
-		Offset:    int32(filter.Offset),
+		CompanyID:  filter.CompanyID,
+		LocationID: optInt8(filter.LocationID),
+		AssetType:  optText(filter.AssetType),
+		Status:     optText(filter.Status),
+		Search:     optText(filter.Search),
+		RowLimit:   listLimit(filter.Limit),
+		RowOffset:  int32(filter.Offset),
 	})
 	if err != nil {
 		return nil, err
@@ -282,25 +246,6 @@ func (r *Repository) ListAssets(ctx context.Context, filter ListAssetsFilter) ([
 		items[i] = toAssetFromListRow(row)
 	}
 	return items, nil
-}
-
-func (r *Repository) UpdateAsset(ctx context.Context, id int64, req UpdateAssetRequest) (Asset, error) {
-	err := r.queries.UpdateAsset(ctx, sqlc.UpdateAssetParams{
-		ID:             id,
-		Name:           req.Name,
-		Description:    pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		LocationID:     pgtype.Int8{Int64: valueOrZero(req.LocationID), Valid: req.LocationID != nil},
-		Manufacturer:   pgtype.Text{String: req.Manufacturer, Valid: req.Manufacturer != ""},
-		Model:          pgtype.Text{String: req.Model, Valid: req.Model != ""},
-		SerialNumber:   pgtype.Text{String: req.SerialNumber, Valid: req.SerialNumber != ""},
-		WarrantyExpiry: pgtype.Date{Time: valueOrZeroTime(req.WarrantyExpiry), Valid: req.WarrantyExpiry != nil},
-		Status:         req.Status,
-		Criticality:    req.Criticality,
-	})
-	if err != nil {
-		return Asset{}, err
-	}
-	return r.GetAsset(ctx, id)
 }
 
 // =============================================================================
@@ -322,11 +267,12 @@ func (r *Repository) InsertLocation(ctx context.Context, req CreateLocationReque
 	if err != nil {
 		return Location{}, err
 	}
-	return r.GetLocation(ctx, id)
+	return r.GetLocation(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetLocation(ctx context.Context, id int64) (Location, error) {
-	row, err := r.queries.GetLocation(ctx, id)
+// GetLocation loads a location of the company; ErrLocationNotFound otherwise.
+func (r *Repository) GetLocation(ctx context.Context, id, companyID int64) (Location, error) {
+	row, err := r.queries.GetLocation(ctx, sqlc.GetLocationParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Location{}, ErrLocationNotFound
@@ -363,28 +309,31 @@ func (r *Repository) InsertPMSchedule(ctx context.Context, req CreatePMScheduleR
 		MeterReadingType: pgtype.Text{String: req.MeterReadingType, Valid: req.MeterReadingType != ""},
 		TaskTemplateID:   pgtype.Int8{Int64: valueOrZero(req.TaskTemplateID), Valid: req.TaskTemplateID != nil},
 		NextDueDate:      pgtype.Date{Time: valueOrZeroTime(req.NextDueDate), Valid: req.NextDueDate != nil},
-		NextDueMeter:     pgtype.Float8{Float64: 0, Valid: false},
+		NextDueMeter:     pgtype.Float8{Float64: valueOrZeroFloat(req.NextDueMeter), Valid: req.NextDueMeter != nil},
 		Active:           req.Active,
 	})
 	if err != nil {
 		return PreventiveMaintenanceSchedule{}, err
 	}
-	return r.GetPMSchedule(ctx, id)
+	return r.GetPMSchedule(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetPMSchedule(ctx context.Context, id int64) (PreventiveMaintenanceSchedule, error) {
-	row, err := r.queries.GetPMSchedule(ctx, id)
+// GetPMSchedule loads a PM schedule of the company; ErrPMScheduleNotFound
+// when the id is unknown or belongs to another company.
+func (r *Repository) GetPMSchedule(ctx context.Context, id, companyID int64) (PreventiveMaintenanceSchedule, error) {
+	row, err := r.queries.GetPMSchedule(ctx, sqlc.GetPMScheduleParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return PreventiveMaintenanceSchedule{}, errors.New("cmms: pm schedule not found")
+			return PreventiveMaintenanceSchedule{}, ErrPMScheduleNotFound
 		}
 		return PreventiveMaintenanceSchedule{}, err
 	}
 	return toPMSchedule(row), nil
 }
 
-func (r *Repository) ListPMSchedules(ctx context.Context, assetID int64) ([]PreventiveMaintenanceSchedule, error) {
-	rows, err := r.queries.ListPMSchedules(ctx, assetID)
+// ListPMSchedules lists the PM schedules of the company for one asset.
+func (r *Repository) ListPMSchedules(ctx context.Context, companyID, assetID int64) ([]PreventiveMaintenanceSchedule, error) {
+	rows, err := r.queries.ListPMSchedules(ctx, sqlc.ListPMSchedulesParams{CompanyID: companyID, AssetID: assetID})
 	if err != nil {
 		return nil, err
 	}
@@ -429,14 +378,15 @@ func (r *Repository) InsertTaskTemplate(ctx context.Context, companyID int64, na
 	if err != nil {
 		return TaskTemplate{}, err
 	}
-	return r.GetTaskTemplate(ctx, id)
+	return r.GetTaskTemplate(ctx, id, companyID)
 }
 
-func (r *Repository) GetTaskTemplate(ctx context.Context, id int64) (TaskTemplate, error) {
-	row, err := r.queries.GetTaskTemplate(ctx, id)
+// GetTaskTemplate loads a task template of the company.
+func (r *Repository) GetTaskTemplate(ctx context.Context, id, companyID int64) (TaskTemplate, error) {
+	row, err := r.queries.GetTaskTemplate(ctx, sqlc.GetTaskTemplateParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return TaskTemplate{}, errors.New("cmms: task template not found")
+			return TaskTemplate{}, ErrTaskTemplateNotFound
 		}
 		return TaskTemplate{}, err
 	}
@@ -466,8 +416,9 @@ func (r *Repository) InsertTaskTemplateStep(ctx context.Context, taskTemplateID 
 	})
 }
 
-func (r *Repository) ListTaskTemplateSteps(ctx context.Context, taskTemplateID int64) ([]TaskTemplateStep, error) {
-	rows, err := r.queries.ListTaskTemplateSteps(ctx, taskTemplateID)
+// ListTaskTemplateSteps lists the steps of a task template of the company.
+func (r *Repository) ListTaskTemplateSteps(ctx context.Context, companyID, taskTemplateID int64) ([]TaskTemplateStep, error) {
+	rows, err := r.queries.ListTaskTemplateSteps(ctx, sqlc.ListTaskTemplateStepsParams{TaskTemplateID: taskTemplateID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -496,15 +447,19 @@ func (r *Repository) InsertSparePart(ctx context.Context, req CreateSparePartReq
 		LeadTimeDays:  int32(req.LeadTimeDays),
 		UnitCost:      req.UnitCost,
 		CriticalSpare: req.CriticalSpare,
+		ProductID:     pgtype.Int8{Int64: valueOrZero(req.ProductID), Valid: req.ProductID != nil},
+		WarehouseID:   pgtype.Int8{Int64: valueOrZero(req.WarehouseID), Valid: req.WarehouseID != nil},
 	})
 	if err != nil {
 		return SparePart{}, err
 	}
-	return r.GetSparePart(ctx, id)
+	return r.GetSparePart(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetSparePart(ctx context.Context, id int64) (SparePart, error) {
-	row, err := r.queries.GetSparePart(ctx, id)
+// GetSparePart loads a spare part of the company; ErrSparePartNotFound
+// otherwise.
+func (r *Repository) GetSparePart(ctx context.Context, id, companyID int64) (SparePart, error) {
+	row, err := r.queries.GetSparePart(ctx, sqlc.GetSparePartParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SparePart{}, ErrSparePartNotFound
@@ -521,7 +476,53 @@ func (r *Repository) ListSpareParts(ctx context.Context, companyID int64) ([]Spa
 	}
 	items := make([]SparePart, len(rows))
 	for i, row := range rows {
-		items[i] = toSparePart(row)
+		part := toSparePart(sqlc.SparePart{
+			ID: row.ID, CompanyID: row.CompanyID, Code: row.Code, Name: row.Name,
+			Description: row.Description, Category: row.Category, UnitOfMeasure: row.UnitOfMeasure,
+			MinQuantity: row.MinQuantity, MaxQuantity: row.MaxQuantity, ReorderPoint: row.ReorderPoint,
+			LeadTimeDays: row.LeadTimeDays, UnitCost: row.UnitCost, CriticalSpare: row.CriticalSpare,
+			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+			ProductID: row.ProductID, WarehouseID: row.WarehouseID,
+		})
+		part.ProductSKU = row.ProductSku.String
+		part.WarehouseCode = row.WarehouseCode.String
+		items[i] = part
+	}
+	return items, nil
+}
+
+// SparePartProductVisible reports whether the product belongs to the company
+// or is shared.
+func (r *Repository) SparePartProductVisible(ctx context.Context, productID, companyID int64) (bool, error) {
+	return r.queries.SparePartProductVisible(ctx, sqlc.SparePartProductVisibleParams{ProductID: productID, CompanyID: pgtype.Int8{Int64: companyID, Valid: true}})
+}
+
+// SparePartWarehouseVisible reports whether the warehouse's branch belongs to
+// the company.
+func (r *Repository) SparePartWarehouseVisible(ctx context.Context, warehouseID, companyID int64) (bool, error) {
+	return r.queries.SparePartWarehouseVisible(ctx, sqlc.SparePartWarehouseVisibleParams{WarehouseID: warehouseID, CompanyID: companyID})
+}
+
+func (r *Repository) ListSparePartProductOptions(ctx context.Context, companyID int64) ([]SparePartOption, error) {
+	rows, err := r.queries.ListSparePartProductOptions(ctx, pgtype.Int8{Int64: companyID, Valid: true})
+	if err != nil {
+		return nil, err
+	}
+	items := make([]SparePartOption, len(rows))
+	for i, row := range rows {
+		items[i] = SparePartOption{ID: row.ID, Code: row.Sku, Name: row.Name}
+	}
+	return items, nil
+}
+
+func (r *Repository) ListSparePartWarehouseOptions(ctx context.Context, companyID int64) ([]SparePartOption, error) {
+	rows, err := r.queries.ListSparePartWarehouseOptions(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]SparePartOption, len(rows))
+	for i, row := range rows {
+		items[i] = SparePartOption{ID: row.ID, Code: row.Code, Name: row.Name}
 	}
 	return items, nil
 }
@@ -541,11 +542,13 @@ func (r *Repository) InsertWorkOrderSparePart(ctx context.Context, req AddSpareP
 	if err != nil {
 		return WorkOrderSparePart{}, err
 	}
-	return r.GetWorkOrderSparePart(ctx, id)
+	return r.GetWorkOrderSparePart(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetWorkOrderSparePart(ctx context.Context, id int64) (WorkOrderSparePart, error) {
-	row, err := r.queries.GetWorkOrderSparePart(ctx, id)
+// GetWorkOrderSparePart loads a spare-part usage of a work order of the
+// company; ErrSparePartUsageNotFound otherwise.
+func (r *Repository) GetWorkOrderSparePart(ctx context.Context, id, companyID int64) (WorkOrderSparePart, error) {
+	row, err := r.queries.GetWorkOrderSparePart(ctx, sqlc.GetWorkOrderSparePartParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return WorkOrderSparePart{}, ErrSparePartUsageNotFound
@@ -555,8 +558,10 @@ func (r *Repository) GetWorkOrderSparePart(ctx context.Context, id int64) (WorkO
 	return toWorkOrderSparePart(row), nil
 }
 
-func (r *Repository) ListWorkOrderSpareParts(ctx context.Context, workOrderID int64) ([]WorkOrderSparePart, error) {
-	rows, err := r.queries.ListWorkOrderSpareParts(ctx, workOrderID)
+// ListWorkOrderSpareParts lists the spare-part usages of a work order of the
+// company.
+func (r *Repository) ListWorkOrderSpareParts(ctx context.Context, companyID, workOrderID int64) ([]WorkOrderSparePart, error) {
+	rows, err := r.queries.ListWorkOrderSpareParts(ctx, sqlc.ListWorkOrderSparePartsParams{WorkOrderID: workOrderID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -567,12 +572,14 @@ func (r *Repository) ListWorkOrderSpareParts(ctx context.Context, workOrderID in
 	return items, nil
 }
 
-// IssueSparePart marks a usage issued by actorID. It reports false when the
-// usage was already issued (or does not exist).
-func (r *Repository) IssueSparePart(ctx context.Context, id int64, actorID int64) (bool, error) {
+// IssueSparePart marks a usage of a work order of the company issued by
+// actorID. It reports false when the usage was already issued (or does not
+// exist in the company).
+func (r *Repository) IssueSparePart(ctx context.Context, id, companyID, actorID int64) (bool, error) {
 	n, err := r.queries.IssueWorkOrderSparePart(ctx, sqlc.IssueWorkOrderSparePartParams{
-		ID:       id,
-		IssuedBy: pgtype.Int8{Int64: actorID, Valid: true},
+		ID:        id,
+		CompanyID: companyID,
+		IssuedBy:  pgtype.Int8{Int64: actorID, Valid: true},
 	})
 	if err != nil {
 		return false, err
@@ -596,11 +603,12 @@ func (r *Repository) InsertMeterReading(ctx context.Context, req CreateMeterRead
 	if err != nil {
 		return MeterReading{}, err
 	}
-	return r.GetMeterReading(ctx, id)
+	return r.GetMeterReading(ctx, id, req.CompanyID)
 }
 
-func (r *Repository) GetMeterReading(ctx context.Context, id int64) (MeterReading, error) {
-	row, err := r.queries.GetMeterReading(ctx, id)
+// GetMeterReading loads a meter reading of an asset of the company.
+func (r *Repository) GetMeterReading(ctx context.Context, id, companyID int64) (MeterReading, error) {
+	row, err := r.queries.GetMeterReading(ctx, sqlc.GetMeterReadingParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return MeterReading{}, errors.New("cmms: meter reading not found")
@@ -610,9 +618,11 @@ func (r *Repository) GetMeterReading(ctx context.Context, id int64) (MeterReadin
 	return toMeterReading(row), nil
 }
 
-func (r *Repository) GetMeterReadings(ctx context.Context, assetID int64, readingType string, limit int) ([]MeterReading, error) {
+// GetMeterReadings lists the latest readings of an asset of the company.
+func (r *Repository) GetMeterReadings(ctx context.Context, companyID, assetID int64, readingType string, limit int) ([]MeterReading, error) {
 	rows, err := r.queries.ListMeterReadings(ctx, sqlc.ListMeterReadingsParams{
 		AssetID:     assetID,
+		CompanyID:   companyID,
 		ReadingType: pgtype.Text{String: readingType, Valid: readingType != ""},
 		RowLimit:    int32(limit),
 	})
@@ -975,6 +985,13 @@ func toPMScheduleFromDueListRow(row sqlc.ListDuePMSchedulesRow) PreventiveMainte
 }
 
 func toSparePart(row sqlc.SparePart) SparePart {
+	var productID, warehouseID *int64
+	if row.ProductID.Valid {
+		productID = &row.ProductID.Int64
+	}
+	if row.WarehouseID.Valid {
+		warehouseID = &row.WarehouseID.Int64
+	}
 	return SparePart{
 		ID:            row.ID,
 		CompanyID:     row.CompanyID,
@@ -989,6 +1006,8 @@ func toSparePart(row sqlc.SparePart) SparePart {
 		LeadTimeDays:  int(row.LeadTimeDays),
 		UnitCost:      row.UnitCost,
 		CriticalSpare: row.CriticalSpare,
+		ProductID:     productID,
+		WarehouseID:   warehouseID,
 		CreatedAt:     row.CreatedAt.Time,
 		UpdatedAt:     row.UpdatedAt.Time,
 	}
@@ -1051,6 +1070,41 @@ func valueOrZeroFloat(ptr *float64) float64 {
 	return *ptr
 }
 
+// optText maps a list filter onto a nullable query argument: "" (after
+// trimming) is NULL, which the list queries read as "any".
+func optText(v string) pgtype.Text {
+	v = strings.TrimSpace(v)
+	return pgtype.Text{String: v, Valid: v != ""}
+}
+
+// optInt8 maps an optional id filter onto a nullable query argument.
+func optInt8(v *int64) pgtype.Int8 {
+	if v == nil {
+		return pgtype.Int8{}
+	}
+	return pgtype.Int8{Int64: *v, Valid: true}
+}
+
+// optTime maps an optional time filter onto a nullable query argument.
+func optTime(v *time.Time) pgtype.Timestamptz {
+	if v == nil {
+		return pgtype.Timestamptz{}
+	}
+	return pgtype.Timestamptz{Time: *v, Valid: true}
+}
+
+// defaultListLimit is the page size of a list call that passes no limit.
+const defaultListLimit = 50
+
+// listLimit returns limit, or defaultListLimit when it is not positive (a
+// LIMIT 0 would return no rows).
+func listLimit(limit int) int32 {
+	if limit <= 0 {
+		return defaultListLimit
+	}
+	return int32(limit)
+}
+
 func statusStringOrEmpty(s *Status) string {
 	if s == nil {
 		return ""
@@ -1079,7 +1133,17 @@ func (r *Repository) ListAllDuePMSchedules(ctx context.Context, asOf time.Time) 
 	return items, nil
 }
 
-func (r *Repository) GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOrderRequest, number string, schedID int64, nextDate time.Time, nextMeter float64) (WorkOrder, error) {
+// GeneratePMWorkOrderTx advances a schedule of the company and inserts and
+// links its PM work order in one transaction. The advance runs first as a
+// compare-and-set against the due values sched was loaded with
+// (sched.NextDueDate, sched.NextDueMeter); when another scan has already
+// advanced the schedule it matches no row and the transaction rolls back with
+// ErrPMScheduleAdvanced before any work order is inserted.
+func (r *Repository) GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOrderRequest, number string, sched PreventiveMaintenanceSchedule, nextDate time.Time, nextMeter float64) (WorkOrder, error) {
+	schedID, companyID := sched.ID, sched.CompanyID
+	if companyID <= 0 || req.CompanyID != companyID {
+		return WorkOrder{}, errors.New("cmms: PM work order company does not match the schedule company")
+	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return WorkOrder{}, err
@@ -1087,6 +1151,37 @@ func (r *Repository) GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOr
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	qtx := r.queries.WithTx(tx)
+
+	var nextDatePg pgtype.Date
+	if !nextDate.IsZero() {
+		nextDatePg = pgtype.Date{Time: nextDate, Valid: true}
+	}
+	var nextMeterPg pgtype.Float8
+	if nextMeter > 0 {
+		nextMeterPg = pgtype.Float8{Float64: nextMeter, Valid: true}
+	}
+	var expectedDatePg pgtype.Date
+	if sched.NextDueDate != nil {
+		expectedDatePg = pgtype.Date{Time: *sched.NextDueDate, Valid: true}
+	}
+	var expectedMeterPg pgtype.Float8
+	if sched.NextDueMeter != nil {
+		expectedMeterPg = pgtype.Float8{Float64: *sched.NextDueMeter, Valid: true}
+	}
+	advanced, err := qtx.UpdatePMScheduleNextDue(ctx, sqlc.UpdatePMScheduleNextDueParams{
+		ID:            schedID,
+		CompanyID:     companyID,
+		NextDueDate:   nextDatePg,
+		NextDueMeter:  nextMeterPg,
+		ExpectedDate:  expectedDatePg,
+		ExpectedMeter: expectedMeterPg,
+	})
+	if err != nil {
+		return WorkOrder{}, err
+	}
+	if advanced == 0 {
+		return WorkOrder{}, ErrPMScheduleAdvanced
+	}
 
 	woID, err := qtx.InsertWorkOrder(ctx, sqlc.InsertWorkOrderParams{
 		CompanyID:      req.CompanyID,
@@ -1110,24 +1205,8 @@ func (r *Repository) GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOr
 	}
 	if err := qtx.LinkWorkOrderPMSchedule(ctx, sqlc.LinkWorkOrderPMScheduleParams{
 		ID:           woID,
+		CompanyID:    companyID,
 		PmScheduleID: pgtype.Int8{Int64: schedID, Valid: true},
-	}); err != nil {
-		return WorkOrder{}, err
-	}
-
-	var nextDatePg pgtype.Date
-	if !nextDate.IsZero() {
-		nextDatePg = pgtype.Date{Time: nextDate, Valid: true}
-	}
-	var nextMeterPg pgtype.Float8
-	if nextMeter > 0 {
-		nextMeterPg = pgtype.Float8{Float64: nextMeter, Valid: true}
-	}
-
-	if err := qtx.UpdatePMScheduleNextDue(ctx, sqlc.UpdatePMScheduleNextDueParams{
-		ID:           schedID,
-		NextDueDate:  nextDatePg,
-		NextDueMeter: nextMeterPg,
 	}); err != nil {
 		return WorkOrder{}, err
 	}
@@ -1136,24 +1215,7 @@ func (r *Repository) GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOr
 		return WorkOrder{}, err
 	}
 
-	return r.GetWorkOrder(ctx, woID)
-}
-
-func (r *Repository) UpdatePMScheduleNextDue(ctx context.Context, id int64, nextDate time.Time, nextMeter float64) error {
-	var nextDatePg pgtype.Date
-	if !nextDate.IsZero() {
-		nextDatePg = pgtype.Date{Time: nextDate, Valid: true}
-	}
-	var nextMeterPg pgtype.Float8
-	if nextMeter > 0 {
-		nextMeterPg = pgtype.Float8{Float64: nextMeter, Valid: true}
-	}
-
-	return r.queries.UpdatePMScheduleNextDue(ctx, sqlc.UpdatePMScheduleNextDueParams{
-		ID:           id,
-		NextDueDate:  nextDatePg,
-		NextDueMeter: nextMeterPg,
-	})
+	return r.GetWorkOrder(ctx, woID, companyID)
 }
 
 func toPMScheduleFromAllDueListRow(row sqlc.ListAllDuePMSchedulesRow) PreventiveMaintenanceSchedule {
@@ -1201,11 +1263,12 @@ func (r *Repository) CreateIoTSensor(ctx context.Context, sensor IoTSensor) (int
 	})
 }
 
-func (r *Repository) GetIoTSensor(ctx context.Context, id int64) (IoTSensor, error) {
-	row, err := r.queries.GetIoTSensor(ctx, id)
+// GetIoTSensor loads an IoT sensor of the company.
+func (r *Repository) GetIoTSensor(ctx context.Context, id, companyID int64) (IoTSensor, error) {
+	row, err := r.queries.GetIoTSensor(ctx, sqlc.GetIoTSensorParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return IoTSensor{}, errors.New("cmms: IoT sensor not found")
+			return IoTSensor{}, ErrIoTSensorNotFound
 		}
 		return IoTSensor{}, err
 	}
@@ -1245,19 +1308,28 @@ func (r *Repository) InsertIoTReading(ctx context.Context, sensorID int64, value
 	})
 }
 
-func (r *Repository) InsertIoTReadingAt(ctx context.Context, sensorID int64, value float64, timestamp time.Time) (int64, error) {
+// InsertIoTReadingAt stores a reading of a sensor of the company. A sensor
+// of another company inserts nothing and returns ErrIoTSensorNotFound.
+func (r *Repository) InsertIoTReadingAt(ctx context.Context, companyID, sensorID int64, value float64, timestamp time.Time) (int64, error) {
 	val := pgtype.Numeric{}
 	if err := val.Scan(fmt.Sprintf("%f", value)); err != nil {
 		return 0, err
 	}
-	return r.queries.InsertIoTReadingAt(ctx, sqlc.InsertIoTReadingAtParams{
+	id, err := r.queries.InsertIoTReadingAt(ctx, sqlc.InsertIoTReadingAtParams{
 		SensorID:  sensorID,
+		CompanyID: companyID,
 		Value:     val,
-		Timestamp: pgtype.Timestamptz{Time: timestamp, Valid: true},
+		ReadingAt: pgtype.Timestamptz{Time: timestamp, Valid: true},
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrIoTSensorNotFound
+	}
+	return id, err
 }
 
-func (r *Repository) UpdateIoTSensorReading(ctx context.Context, sensorID int64, val float64, ts time.Time) error {
+// UpdateIoTSensorReading records the latest reading on a sensor of the
+// company.
+func (r *Repository) UpdateIoTSensorReading(ctx context.Context, companyID, sensorID int64, val float64, ts time.Time) error {
 	numericVal := pgtype.Numeric{}
 	if err := numericVal.Scan(fmt.Sprintf("%f", val)); err != nil {
 		return err
@@ -1267,6 +1339,7 @@ func (r *Repository) UpdateIoTSensorReading(ctx context.Context, sensorID int64,
 	lastReading.Valid = true
 	return r.queries.UpdateIoTSensorReading(ctx, sqlc.UpdateIoTSensorReadingParams{
 		ID:               sensorID,
+		CompanyID:        companyID,
 		LastReadingAt:    lastReading,
 		LastReadingValue: numericVal,
 	})
@@ -1287,23 +1360,25 @@ func (r *Repository) CreatePredictiveModel(ctx context.Context, model Predictive
 	})
 }
 
+// CreatePredictiveAlert inserts an open alert. It returns
+// ErrPredictiveAlertExists when an open alert for the same company, asset,
+// sensor and model already exists.
 func (r *Repository) CreatePredictiveAlert(ctx context.Context, alert PredictiveAlert) (int64, error) {
-	var sensorID pgtype.Int8
-	if alert.SensorID != nil {
-		sensorID = pgtype.Int8{Int64: *alert.SensorID, Valid: true}
+	if err := alert.Validate(); err != nil {
+		return 0, err
 	}
-	var modelID pgtype.Int8
-	if alert.ModelID != nil {
-		modelID = pgtype.Int8{Int64: *alert.ModelID, Valid: true}
-	}
-	return r.queries.CreatePredictiveAlert(ctx, sqlc.CreatePredictiveAlertParams{
+	id, err := r.queries.CreatePredictiveAlert(ctx, sqlc.CreatePredictiveAlertParams{
 		CompanyID:   alert.CompanyID,
 		AssetID:     alert.AssetID,
-		SensorID:    sensorID,
-		ModelID:     modelID,
+		SensorID:    pgtype.Int8{Int64: *alert.SensorID, Valid: true},
+		ModelID:     pgtype.Int8{Int64: *alert.ModelID, Valid: true},
 		Severity:    alert.Severity,
 		Description: alert.Description,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrPredictiveAlertExists
+	}
+	return id, err
 }
 
 // Keep the projection query local to the repository until sqlc is regenerated.
@@ -1383,6 +1458,7 @@ func (r *Repository) ListPredictiveAnomalies(ctx context.Context, companyID int6
 	return items, nil
 }
 
-func (r *Repository) ResolvePredictiveAlert(ctx context.Context, id int64) error {
-	return r.queries.ResolvePredictiveAlert(ctx, id)
+// ResolvePredictiveAlert resolves a predictive alert of the company.
+func (r *Repository) ResolvePredictiveAlert(ctx context.Context, id, companyID int64) error {
+	return r.queries.ResolvePredictiveAlert(ctx, sqlc.ResolvePredictiveAlertParams{ID: id, CompanyID: companyID})
 }

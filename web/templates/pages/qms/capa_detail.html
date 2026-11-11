@@ -93,6 +93,26 @@
             <i class="bi bi-cloud-arrow-up me-1"></i> Update Status
           </button>
         </form>
+
+        {{ if eq .Data.CAPA.Status "VERIFYING" }}
+        <form action="/qms/capas/{{ .Data.CAPA.ID }}/verify" method="POST" class="bg-white p-3 rounded shadow-sm border border-opacity-50 mt-4">
+          <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+          <label class="form-label fw-bold text-muted small" for="verification_result">VERIFY EFFECTIVENESS</label>
+          <p class="small text-muted mb-2">Requires the CAPA verify permission. The CAPA owner cannot verify it.</p>
+          <textarea id="verification_result" name="verification_result" class="form-textarea mb-3" rows="3" placeholder="Verification evidence and result..." required></textarea>
+          <button class="btn qms-btn-capa w-100" type="submit">
+            <i class="bi bi-patch-check me-1"></i> Verify as Effective
+          </button>
+        </form>
+        {{ end }}
+
+        {{ if .Data.CAPA.VerificationResult }}
+        <div class="p-3 rounded bg-light border mt-4">
+          <div class="small text-muted fw-bold mb-1 text-uppercase">Verification Result</div>
+          <div class="text-dark">{{ .Data.CAPA.VerificationResult }}</div>
+          {{ with .Data.CAPA.EffectivenessDate }}<div class="small text-muted mt-2">Effective since {{ .Format "2006-01-02" }}</div>{{ end }}
+        </div>
+        {{ end }}
       </div>
     </div>
   </div>

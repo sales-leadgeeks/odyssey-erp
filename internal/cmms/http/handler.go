@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -85,14 +86,15 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny(shared.PermCMMSAssetManage)).Post("/", h.createSparePart)
 	})
 
-	// IoT and Predictive Maintenance
+	// IoT and Predictive Maintenance: write-only groups, so the manage
+	// permission gates the whole prefix.
 	r.Route("/iot", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny(shared.PermCMMSAssetView))
+		r.Use(h.rbac.RequireAny(shared.PermCMMSAssetManage))
 		r.Post("/sensors", h.registerIoTSensor)
 		r.Post("/readings", h.recordIoTReading)
 	})
 	r.Route("/predictive", func(r chi.Router) {
-		r.Use(h.rbac.RequireAny(shared.PermCMMSPlanView))
+		r.Use(h.rbac.RequireAny(shared.PermCMMSPlanManage))
 		r.Post("/models", h.createPredictiveModel)
 		r.Post("/evaluate", h.evaluatePredictiveAlerts)
 	})
@@ -162,6 +164,11 @@ func (h *Handler) createWorkOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	actorID := currentUser(r)
 	companyID := currentCompany(r)
+	estimatedHours, err := parseFloatField(r, "estimated_hours")
+	if err != nil {
+		h.redirectWithFlash(w, r, "/cmms/work-orders/new", "danger", "Estimated hours must be a finite number.")
+		return
+	}
 
 	req := cmms.CreateWorkOrderRequest{
 		CompanyID:      companyID,
@@ -170,7 +177,7 @@ func (h *Handler) createWorkOrder(w http.ResponseWriter, r *http.Request) {
 		Priority:       cmms.NormalisePriority(r.PostFormValue("priority")),
 		Category:       strings.ToUpper(strings.TrimSpace(r.PostFormValue("category"))),
 		RequesterID:    actorID,
-		EstimatedHours: parseFloat64(r.PostFormValue("estimated_hours")),
+		EstimatedHours: estimatedHours,
 		ActorID:        actorID,
 	}
 	if assetID := parseInt64(r.PostFormValue("asset_id")); assetID > 0 {
@@ -204,7 +211,13 @@ func (h *Handler) createWorkOrder(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getWorkOrder(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	wo, err := h.service.GetWorkOrder(r.Context(), id)
+	companyID := currentCompany(r)
+	// Another company's work order (or no active company) is not found.
+	if companyID <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	wo, err := h.service.GetWorkOrder(r.Context(), id, companyID)
 	if err != nil {
 		if errors.Is(err, cmms.ErrWorkOrderNotFound) {
 			http.NotFound(w, r)
@@ -214,12 +227,7 @@ func (h *Handler) getWorkOrder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	// Another company's work order (or no active company) is not found.
-	if wo.CompanyID != currentCompany(r) {
-		http.NotFound(w, r)
-		return
-	}
-	usages, err := h.service.ListWorkOrderSpareParts(r.Context(), wo.ID)
+	usages, err := h.service.ListWorkOrderSpareParts(r.Context(), companyID, wo.ID)
 	if err != nil {
 		h.logger.Error("list work order spare parts", slog.Any("error", err))
 	}
@@ -360,12 +368,14 @@ func cmmsErrorMessage(err error) string {
 		return "Work order not found."
 	case errors.Is(err, cmms.ErrAssetNotFound):
 		return "Asset not found."
+	case errors.Is(err, cmms.ErrPMScheduleNotFound):
+		return "PM schedule not found."
 	case errors.Is(err, cmms.ErrSparePartNotFound):
 		return "Spare part not found."
 	case errors.Is(err, cmms.ErrSparePartUsageNotFound):
 		return "Work-order spare part not found."
 	case errors.Is(err, cmms.ErrWorkOrderNotOpen):
-		return "The work order is closed or cancelled."
+		return "The work order is completed, closed or cancelled."
 	}
 	return shared.UserSafeMessage(err)
 }
@@ -447,7 +457,12 @@ func (h *Handler) createAsset(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getAsset(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	asset, err := h.service.GetAsset(r.Context(), id)
+	companyID := currentCompany(r)
+	if companyID <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	asset, err := h.service.GetAsset(r.Context(), id, companyID)
 	if err != nil {
 		if errors.Is(err, cmms.ErrAssetNotFound) {
 			http.NotFound(w, r)
@@ -465,7 +480,10 @@ func (h *Handler) getAsset(w http.ResponseWriter, r *http.Request) {
 		Limit:     10,
 	})
 	// Load PM schedules for this asset
-	schedules, _ := h.service.ListPMSchedules(r.Context(), asset.ID)
+	schedules, err := h.service.ListPMSchedules(r.Context(), companyID, asset.ID)
+	if err != nil {
+		h.logger.Error("list asset pm schedules", slog.Int64("asset_id", asset.ID), slog.Any("error", err))
+	}
 	h.render(w, r, "pages/cmms/asset_detail.html", "Asset "+asset.Code, map[string]any{
 		"Asset":      asset,
 		"WorkOrders": wos,
@@ -478,7 +496,12 @@ var meterReadingTypes = []string{"HOURS", "CYCLES", "DISTANCE", "TEMPERATURE", "
 
 func (h *Handler) listMeterReadings(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	asset, err := h.service.AssetForCompany(r.Context(), id, currentCompany(r))
+	companyID := currentCompany(r)
+	if companyID <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	asset, err := h.service.AssetForCompany(r.Context(), id, companyID)
 	if err != nil {
 		if errors.Is(err, cmms.ErrAssetNotFound) {
 			http.NotFound(w, r)
@@ -488,7 +511,7 @@ func (h *Handler) listMeterReadings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	readings, err := h.service.GetMeterReadings(r.Context(), asset.ID, "", 100)
+	readings, err := h.service.GetMeterReadings(r.Context(), companyID, asset.ID, "", 100)
 	if err != nil {
 		h.logger.Error("list meter readings", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
@@ -572,7 +595,7 @@ func (h *Handler) listPMSchedules(w http.ResponseWriter, r *http.Request) {
 	// Build list across all assets
 	var schedules []cmms.PreventiveMaintenanceSchedule
 	for _, a := range assets {
-		sched, err := h.service.ListPMSchedules(r.Context(), a.ID)
+		sched, err := h.service.ListPMSchedules(r.Context(), companyID, a.ID)
 		if err != nil {
 			continue
 		}
@@ -647,9 +670,19 @@ func (h *Handler) runDuePMSchedules(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getPMSchedule(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	sched, err := h.service.GetPMSchedule(r.Context(), id)
-	if err != nil {
+	companyID := currentCompany(r)
+	if companyID <= 0 {
 		http.NotFound(w, r)
+		return
+	}
+	sched, err := h.service.GetPMSchedule(r.Context(), id, companyID)
+	if err != nil {
+		if errors.Is(err, cmms.ErrPMScheduleNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		h.logger.Error("get pm schedule", slog.Int64("pm_schedule_id", id), slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 	h.render(w, r, "pages/cmms/pm_schedule_detail.html", "PM Schedule", map[string]any{
@@ -675,8 +708,16 @@ func (h *Handler) listSpareParts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) newSparePartForm(w http.ResponseWriter, r *http.Request) {
+	products, warehouses, err := h.service.SparePartFormOptions(r.Context(), currentCompany(r))
+	if err != nil {
+		h.logger.Error("spare part form options", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 	h.render(w, r, "pages/cmms/spare_part_new.html", "New Spare Part", map[string]any{
-		"UOMs": []string{"EA", "PCS", "KG", "M", "L", "BOX", "SET"},
+		"UOMs":       []string{"EA", "PCS", "KG", "M", "L", "BOX", "SET"},
+		"Products":   products,
+		"Warehouses": warehouses,
 	})
 }
 
@@ -687,6 +728,15 @@ func (h *Handler) createSparePart(w http.ResponseWriter, r *http.Request) {
 	}
 	actorID := currentUser(r)
 	companyID := currentCompany(r)
+	var numbers [3]float64
+	for i, name := range []string{"unit_cost", "min_quantity", "reorder_point"} {
+		v, err := parseFloatField(r, name)
+		if err != nil {
+			h.redirectWithFlash(w, r, "/cmms/spare-parts/new", "danger", "Unit cost, minimum quantity and reorder point must be finite numbers.")
+			return
+		}
+		numbers[i] = v
+	}
 
 	req := cmms.CreateSparePartRequest{
 		CompanyID:     companyID,
@@ -695,17 +745,26 @@ func (h *Handler) createSparePart(w http.ResponseWriter, r *http.Request) {
 		Description:   strings.TrimSpace(r.PostFormValue("description")),
 		Category:      strings.TrimSpace(r.PostFormValue("category")),
 		UnitOfMeasure: strings.TrimSpace(r.PostFormValue("unit_of_measure")),
-		UnitCost:      parseFloat64(r.PostFormValue("unit_cost")),
-		MinQuantity:   parseFloat64(r.PostFormValue("min_quantity")),
-		ReorderPoint:  parseFloat64(r.PostFormValue("reorder_point")),
+		UnitCost:      numbers[0],
+		MinQuantity:   numbers[1],
+		ReorderPoint:  numbers[2],
 		CriticalSpare: r.PostFormValue("critical_spare") == "true",
+		ProductID:     optionalIDField(r, "product_id"),
+		WarehouseID:   optionalIDField(r, "warehouse_id"),
 		ActorID:       actorID,
 	}
 
 	part, err := h.service.CreateSparePart(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create spare part", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/cmms/spare-parts/new", "danger", shared.UserSafeMessage(err))
+		msg := shared.UserSafeMessage(err)
+		switch {
+		case errors.Is(err, cmms.ErrProductNotFound):
+			msg = "The selected product was not found for this company."
+		case errors.Is(err, cmms.ErrWarehouseNotFound):
+			msg = "The selected warehouse was not found for this company."
+		}
+		h.redirectWithFlash(w, r, "/cmms/spare-parts/new", "danger", msg)
 		return
 	}
 	h.redirectWithFlash(w, r, "/cmms/spare-parts/"+strconv.FormatInt(part.ID, 10), "success", "Spare part created")
@@ -767,12 +826,33 @@ func parseInt64(value string) int64 {
 	return v
 }
 
-func parseFloat64(value string) float64 {
-	v, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-	if err != nil {
-		return 0
+// optionalIDField reads an optional id form field: empty means nil; any other
+// value is returned as parsed, with unparsable input as 0 so the request's
+// Validate rejects it.
+func optionalIDField(r *http.Request, name string) *int64 {
+	raw := strings.TrimSpace(r.PostFormValue(name))
+	if raw == "" {
+		return nil
 	}
-	return v
+	v := parseInt64(raw)
+	return &v
+}
+
+// parseFloatField reads an optional numeric form field: empty means 0, while
+// unparsable or non-finite input (NaN, Inf) is an error rather than a silent 0.
+func parseFloatField(r *http.Request, name string) (float64, error) {
+	raw := strings.TrimSpace(r.PostFormValue(name))
+	if raw == "" {
+		return 0, nil
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", name, err)
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("%s must be finite", name)
+	}
+	return v, nil
 }
 
 // ============================================================================
@@ -786,7 +866,7 @@ func (h *Handler) registerIoTSensor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.CompanyID = currentCompany(r)
-	created, err := h.service.RegisterIoTSensor(r.Context(), in)
+	created, err := h.service.RegisterIoTSensor(r.Context(), in, currentUser(r))
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return
@@ -801,7 +881,7 @@ func (h *Handler) recordIoTReading(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.CompanyID = currentCompany(r)
-	created, err := h.service.RecordIoTReading(r.Context(), in)
+	created, err := h.service.RecordIoTReading(r.Context(), in, currentUser(r))
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return
@@ -816,7 +896,7 @@ func (h *Handler) createPredictiveModel(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	in.CompanyID = currentCompany(r)
-	created, err := h.service.CreatePredictiveModel(r.Context(), in)
+	created, err := h.service.CreatePredictiveModel(r.Context(), in, currentUser(r))
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return
@@ -826,7 +906,7 @@ func (h *Handler) createPredictiveModel(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) evaluatePredictiveAlerts(w http.ResponseWriter, r *http.Request) {
 	companyID := currentCompany(r)
-	alerts, err := h.service.EvaluatePredictiveAlertsBatch(r.Context(), companyID)
+	alerts, err := h.service.EvaluatePredictiveAlertsBatch(r.Context(), companyID, currentUser(r))
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return

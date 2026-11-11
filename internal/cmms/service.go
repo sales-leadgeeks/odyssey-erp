@@ -26,6 +26,10 @@ const (
 	AuditEntityMeterReading       = "cmms_meter_reading"
 	AuditEntitySparePart          = "cmms_spare_part"
 	AuditEntityWorkOrderSparePart = "cmms_work_order_spare_part"
+	AuditEntityIoTSensor          = "cmms_iot_sensor"
+	AuditEntityIoTReading         = "cmms_iot_reading"
+	AuditEntityPredictiveModel    = "cmms_predictive_model"
+	AuditEntityPredictiveAlert    = "cmms_predictive_alert"
 )
 
 // ServiceRepository is the persistence contract used by the CMMS service.
@@ -34,45 +38,47 @@ const (
 // implementation.
 type ServiceRepository interface {
 	InsertWorkOrder(ctx context.Context, req CreateWorkOrderRequest, number string) (WorkOrder, error)
-	GetWorkOrder(ctx context.Context, id int64) (WorkOrder, error)
+	GetWorkOrder(ctx context.Context, id, companyID int64) (WorkOrder, error)
 	ListWorkOrders(ctx context.Context, filter ListWorkOrdersFilter) ([]WorkOrder, error)
-	UpdateWorkOrder(ctx context.Context, id int64, req UpdateWorkOrderRequest) (WorkOrder, error)
 	UpdateWorkOrderStatus(ctx context.Context, id, companyID int64, from, to Status) (bool, error)
 	CountWorkOrdersWithPrefix(ctx context.Context, companyID int64, prefix string) (int64, error)
 	InsertTask(ctx context.Context, req CreateTaskRequest) (WorkOrderTask, error)
-	UpdateTask(ctx context.Context, id int64, req UpdateTaskRequest) (WorkOrderTask, error)
-	CompleteTask(ctx context.Context, id int64, actorID int64, actualHours float64) (WorkOrderTask, error)
+	ListWorkOrderTasks(ctx context.Context, companyID, workOrderID int64) ([]WorkOrderTask, error)
 	InsertAsset(ctx context.Context, req CreateAssetRequest) (Asset, error)
-	GetAsset(ctx context.Context, id int64) (Asset, error)
+	GetAsset(ctx context.Context, id, companyID int64) (Asset, error)
 	ListAssets(ctx context.Context, filter ListAssetsFilter) ([]Asset, error)
-	UpdateAsset(ctx context.Context, id int64, req UpdateAssetRequest) (Asset, error)
 	InsertLocation(ctx context.Context, req CreateLocationRequest) (Location, error)
-	GetLocation(ctx context.Context, id int64) (Location, error)
+	GetLocation(ctx context.Context, id, companyID int64) (Location, error)
 	ListLocations(ctx context.Context, companyID int64) ([]Location, error)
+	GetTaskTemplate(ctx context.Context, id, companyID int64) (TaskTemplate, error)
 	InsertPMSchedule(ctx context.Context, req CreatePMScheduleRequest) (PreventiveMaintenanceSchedule, error)
-	GetPMSchedule(ctx context.Context, id int64) (PreventiveMaintenanceSchedule, error)
-	ListPMSchedules(ctx context.Context, assetID int64) ([]PreventiveMaintenanceSchedule, error)
+	GetPMSchedule(ctx context.Context, id, companyID int64) (PreventiveMaintenanceSchedule, error)
+	ListPMSchedules(ctx context.Context, companyID, assetID int64) ([]PreventiveMaintenanceSchedule, error)
 	ListAllDuePMSchedules(ctx context.Context, asOf time.Time) ([]PreventiveMaintenanceSchedule, error)
-	GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOrderRequest, number string, schedID int64, nextDate time.Time, nextMeter float64) (WorkOrder, error)
+	GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOrderRequest, number string, sched PreventiveMaintenanceSchedule, nextDate time.Time, nextMeter float64) (WorkOrder, error)
 	InsertMeterReading(ctx context.Context, req CreateMeterReadingRequest) (MeterReading, error)
-	GetMeterReadings(ctx context.Context, assetID int64, readingType string, limit int) ([]MeterReading, error)
+	GetMeterReadings(ctx context.Context, companyID, assetID int64, readingType string, limit int) ([]MeterReading, error)
 	InsertSparePart(ctx context.Context, req CreateSparePartRequest) (SparePart, error)
-	GetSparePart(ctx context.Context, id int64) (SparePart, error)
+	GetSparePart(ctx context.Context, id, companyID int64) (SparePart, error)
 	ListSpareParts(ctx context.Context, companyID int64) ([]SparePart, error)
+	SparePartProductVisible(ctx context.Context, productID, companyID int64) (bool, error)
+	SparePartWarehouseVisible(ctx context.Context, warehouseID, companyID int64) (bool, error)
+	ListSparePartProductOptions(ctx context.Context, companyID int64) ([]SparePartOption, error)
+	ListSparePartWarehouseOptions(ctx context.Context, companyID int64) ([]SparePartOption, error)
 	InsertWorkOrderSparePart(ctx context.Context, req AddSparePartRequest) (WorkOrderSparePart, error)
-	IssueSparePart(ctx context.Context, id int64, actorID int64) (bool, error)
-	GetIoTSensor(ctx context.Context, id int64) (IoTSensor, error)
+	IssueSparePart(ctx context.Context, id, companyID, actorID int64) (bool, error)
+	GetIoTSensor(ctx context.Context, id, companyID int64) (IoTSensor, error)
 	CreateIoTSensor(ctx context.Context, sensor IoTSensor) (int64, error)
-	InsertIoTReadingAt(ctx context.Context, sensorID int64, value float64, timestamp time.Time) (int64, error)
-	UpdateIoTSensorReading(ctx context.Context, sensorID int64, val float64, ts time.Time) error
+	InsertIoTReadingAt(ctx context.Context, companyID, sensorID int64, value float64, timestamp time.Time) (int64, error)
+	UpdateIoTSensorReading(ctx context.Context, companyID, sensorID int64, val float64, ts time.Time) error
 	CreatePredictiveModel(ctx context.Context, model PredictiveModel) (int64, error)
 	CreatePredictiveAlert(ctx context.Context, alert PredictiveAlert) (int64, error)
 	ListPredictiveAnomalies(ctx context.Context, companyID int64) ([]PredictiveAnomaly, error)
 	CloseWorkOrder(ctx context.Context, id, companyID int64) (bool, error)
 	CompleteWorkOrder(ctx context.Context, id, companyID int64, actualHours *float64) (bool, error)
-	GetWorkOrderSparePart(ctx context.Context, id int64) (WorkOrderSparePart, error)
+	GetWorkOrderSparePart(ctx context.Context, id, companyID int64) (WorkOrderSparePart, error)
 	ListDuePMSchedules(ctx context.Context, companyID int64, asOf time.Time) ([]PreventiveMaintenanceSchedule, error)
-	ListWorkOrderSpareParts(ctx context.Context, workOrderID int64) ([]WorkOrderSparePart, error)
+	ListWorkOrderSpareParts(ctx context.Context, companyID, workOrderID int64) ([]WorkOrderSparePart, error)
 }
 
 var _ ServiceRepository = (*Repository)(nil)
@@ -156,10 +162,23 @@ func (s *Service) WithNow(now func() time.Time) {
 	}
 }
 
-// CreateWorkOrder inserts a new work order after validating inputs.
+// CreateWorkOrder inserts a new work order after validating inputs. The
+// asset and location must belong to req.CompanyID (ErrAssetNotFound,
+// ErrLocationNotFound). RequesterID and AssigneeID are users, which are not
+// company-scoped, so they are not checked here.
 func (s *Service) CreateWorkOrder(ctx context.Context, req CreateWorkOrderRequest) (WorkOrder, error) {
 	if err := req.Validate(); err != nil {
 		return WorkOrder{}, err
+	}
+	if req.AssetID != nil {
+		if _, err := s.AssetForCompany(ctx, *req.AssetID, req.CompanyID); err != nil {
+			return WorkOrder{}, err
+		}
+	}
+	if req.LocationID != nil {
+		if _, err := s.locationForCompany(ctx, *req.LocationID, req.CompanyID); err != nil {
+			return WorkOrder{}, err
+		}
 	}
 
 	// Generate work order number
@@ -187,22 +206,15 @@ func (s *Service) generateWorkOrderNumber(ctx context.Context, companyID int64) 
 	return fmt.Sprintf("%s%05d", prefix, count+1), nil
 }
 
-// GetWorkOrder loads a single work order.
-func (s *Service) GetWorkOrder(ctx context.Context, id int64) (WorkOrder, error) {
-	return s.repo.GetWorkOrder(ctx, id)
+// GetWorkOrder loads a work order of the company; ErrWorkOrderNotFound for
+// an unknown id or one of another company.
+func (s *Service) GetWorkOrder(ctx context.Context, id, companyID int64) (WorkOrder, error) {
+	return s.workOrderForCompany(ctx, id, companyID)
 }
 
 // ListWorkOrders returns work orders filtered by various criteria.
 func (s *Service) ListWorkOrders(ctx context.Context, filter ListWorkOrdersFilter) ([]WorkOrder, error) {
 	return s.repo.ListWorkOrders(ctx, filter)
-}
-
-// UpdateWorkOrder updates a work order.
-func (s *Service) UpdateWorkOrder(ctx context.Context, id int64, req UpdateWorkOrderRequest) (WorkOrder, error) {
-	if err := req.Validate(); err != nil {
-		return WorkOrder{}, err
-	}
-	return s.repo.UpdateWorkOrder(ctx, id, req)
 }
 
 // UpdateWorkOrderStatus transitions a work order of the company along the
@@ -237,7 +249,7 @@ func (s *Service) UpdateWorkOrderStatus(ctx context.Context, id, companyID int64
 		return WorkOrder{}, fmt.Errorf("%w: work order %d changed concurrently", ErrInvalidStatus, id)
 	}
 	s.record(ctx, actorID, AuditEntityWorkOrder, "status", id, map[string]any{"from": string(wo.Status), "to": string(status)})
-	return s.repo.GetWorkOrder(ctx, id)
+	return s.repo.GetWorkOrder(ctx, id, companyID)
 }
 
 // CompleteWorkOrder moves an IN_PROGRESS or ON_HOLD work order of the
@@ -288,43 +300,49 @@ func (s *Service) finishWorkOrder(ctx context.Context, id, companyID, actorID in
 	return wo, nil
 }
 
-// workOrderForCompany loads a work order and hides one of another company.
+// workOrderForCompany loads a work order of the company (scoped in SQL);
+// one of another company is ErrWorkOrderNotFound.
 func (s *Service) workOrderForCompany(ctx context.Context, id, companyID int64) (WorkOrder, error) {
 	if companyID <= 0 {
 		return WorkOrder{}, errors.New("cmms: company id required")
 	}
-	wo, err := s.repo.GetWorkOrder(ctx, id)
-	if err != nil {
-		return WorkOrder{}, err
-	}
-	if wo.CompanyID != companyID {
-		return WorkOrder{}, ErrWorkOrderNotFound
-	}
-	return wo, nil
+	return s.repo.GetWorkOrder(ctx, id, companyID)
 }
 
-// AddTask adds a task to a work order.
+// AddTask adds a task to a work order of req.CompanyID.
 func (s *Service) AddTask(ctx context.Context, req CreateTaskRequest) (WorkOrderTask, error) {
 	if err := req.Validate(); err != nil {
+		return WorkOrderTask{}, err
+	}
+	if _, err := s.workOrderForCompany(ctx, req.WorkOrderID, req.CompanyID); err != nil {
 		return WorkOrderTask{}, err
 	}
 	return s.repo.InsertTask(ctx, req)
 }
 
-// UpdateTask updates a work order task.
-func (s *Service) UpdateTask(ctx context.Context, id int64, req UpdateTaskRequest) (WorkOrderTask, error) {
-	return s.repo.UpdateTask(ctx, id, req)
+// ListWorkOrderTasks returns the tasks of a work order of the company.
+func (s *Service) ListWorkOrderTasks(ctx context.Context, companyID, workOrderID int64) ([]WorkOrderTask, error) {
+	if companyID <= 0 {
+		return nil, errors.New("cmms: company id required")
+	}
+	return s.repo.ListWorkOrderTasks(ctx, companyID, workOrderID)
 }
 
-// CompleteTask marks a task as completed.
-func (s *Service) CompleteTask(ctx context.Context, id int64, actorID int64, actualHours float64) (WorkOrderTask, error) {
-	return s.repo.CompleteTask(ctx, id, actorID, actualHours)
-}
-
-// CreateAsset creates a new asset.
+// CreateAsset creates a new asset. Its location and parent asset must
+// belong to req.CompanyID (ErrLocationNotFound, ErrAssetNotFound).
 func (s *Service) CreateAsset(ctx context.Context, req CreateAssetRequest) (Asset, error) {
 	if err := req.Validate(); err != nil {
 		return Asset{}, err
+	}
+	if req.LocationID != nil {
+		if _, err := s.locationForCompany(ctx, *req.LocationID, req.CompanyID); err != nil {
+			return Asset{}, err
+		}
+	}
+	if req.ParentID != nil {
+		if _, err := s.AssetForCompany(ctx, *req.ParentID, req.CompanyID); err != nil {
+			return Asset{}, err
+		}
 	}
 	asset, err := s.repo.InsertAsset(ctx, req)
 	if err != nil {
@@ -334,24 +352,18 @@ func (s *Service) CreateAsset(ctx context.Context, req CreateAssetRequest) (Asse
 	return asset, nil
 }
 
-// AssetForCompany loads an asset and hides one of another company.
+// AssetForCompany loads an asset of the company (scoped in SQL); one of
+// another company is ErrAssetNotFound.
 func (s *Service) AssetForCompany(ctx context.Context, id, companyID int64) (Asset, error) {
 	if companyID <= 0 {
 		return Asset{}, errors.New("cmms: company id required")
 	}
-	asset, err := s.repo.GetAsset(ctx, id)
-	if err != nil {
-		return Asset{}, err
-	}
-	if asset.CompanyID != companyID {
-		return Asset{}, ErrAssetNotFound
-	}
-	return asset, nil
+	return s.repo.GetAsset(ctx, id, companyID)
 }
 
-// GetAsset loads a single asset.
-func (s *Service) GetAsset(ctx context.Context, id int64) (Asset, error) {
-	return s.repo.GetAsset(ctx, id)
+// GetAsset loads an asset of the company; ErrAssetNotFound otherwise.
+func (s *Service) GetAsset(ctx context.Context, id, companyID int64) (Asset, error) {
+	return s.AssetForCompany(ctx, id, companyID)
 }
 
 // ListAssets returns assets filtered by criteria.
@@ -359,22 +371,32 @@ func (s *Service) ListAssets(ctx context.Context, filter ListAssetsFilter) ([]As
 	return s.repo.ListAssets(ctx, filter)
 }
 
-// UpdateAsset updates an asset.
-func (s *Service) UpdateAsset(ctx context.Context, id int64, req UpdateAssetRequest) (Asset, error) {
-	return s.repo.UpdateAsset(ctx, id, req)
-}
-
-// CreateLocation creates a new location.
+// CreateLocation creates a new location. Its parent must belong to
+// req.CompanyID (ErrLocationNotFound).
 func (s *Service) CreateLocation(ctx context.Context, req CreateLocationRequest) (Location, error) {
 	if err := req.Validate(); err != nil {
 		return Location{}, err
 	}
+	if req.ParentID != nil {
+		if _, err := s.locationForCompany(ctx, *req.ParentID, req.CompanyID); err != nil {
+			return Location{}, err
+		}
+	}
 	return s.repo.InsertLocation(ctx, req)
 }
 
-// GetLocation loads a single location.
-func (s *Service) GetLocation(ctx context.Context, id int64) (Location, error) {
-	return s.repo.GetLocation(ctx, id)
+// GetLocation loads a location of the company; ErrLocationNotFound otherwise.
+func (s *Service) GetLocation(ctx context.Context, id, companyID int64) (Location, error) {
+	return s.locationForCompany(ctx, id, companyID)
+}
+
+// locationForCompany loads a location of the company (scoped in SQL); one
+// of another company is ErrLocationNotFound.
+func (s *Service) locationForCompany(ctx context.Context, id, companyID int64) (Location, error) {
+	if companyID <= 0 {
+		return Location{}, errors.New("cmms: company id required")
+	}
+	return s.repo.GetLocation(ctx, id, companyID)
 }
 
 // ListLocations returns locations for a company.
@@ -382,14 +404,37 @@ func (s *Service) ListLocations(ctx context.Context, companyID int64) ([]Locatio
 	return s.repo.ListLocations(ctx, companyID)
 }
 
-// CreatePMSchedule creates a preventive maintenance schedule.
+// CreatePMSchedule creates a preventive maintenance schedule. The asset and
+// the task template, when set, must belong to req.CompanyID
+// (ErrAssetNotFound, ErrTaskTemplateNotFound).
 func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequest) (PreventiveMaintenanceSchedule, error) {
 	if err := req.Validate(); err != nil {
 		return PreventiveMaintenanceSchedule{}, err
 	}
-	// A calendar schedule without a first due date is due today (UTC), so
-	// the next run-due picks it up; meter schedules keep a nil date.
-	if req.NextDueDate == nil && req.FrequencyType != FrequencyMeterBased {
+	if _, err := s.AssetForCompany(ctx, req.AssetID, req.CompanyID); err != nil {
+		return PreventiveMaintenanceSchedule{}, err
+	}
+	if req.TaskTemplateID != nil {
+		if _, err := s.repo.GetTaskTemplate(ctx, *req.TaskTemplateID, req.CompanyID); err != nil {
+			return PreventiveMaintenanceSchedule{}, err
+		}
+	}
+	if req.FrequencyType == FrequencyMeterBased {
+		// A meter schedule is first due one frequency past the latest
+		// reading of its type (or at the frequency when there is none), the
+		// same rule migration 000139 backfills; it keeps a nil date.
+		readings, err := s.GetMeterReadings(ctx, req.CompanyID, req.AssetID, req.MeterReadingType, 1)
+		if err != nil {
+			return PreventiveMaintenanceSchedule{}, fmt.Errorf("cmms: latest meter reading: %w", err)
+		}
+		next := float64(req.FrequencyValue)
+		if len(readings) > 0 {
+			next += readings[0].Value
+		}
+		req.NextDueMeter = &next
+	} else if req.NextDueDate == nil {
+		// A calendar schedule without a first due date is due today (UTC),
+		// so the next run-due picks it up.
 		today := utcDate(s.now())
 		req.NextDueDate = &today
 	}
@@ -397,18 +442,29 @@ func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequ
 	if err != nil {
 		return PreventiveMaintenanceSchedule{}, err
 	}
-	s.record(ctx, req.ActorID, AuditEntityPMSchedule, "create", sched.ID, map[string]any{"asset_id": sched.AssetID, "frequency_type": sched.FrequencyType, "frequency_value": sched.FrequencyValue})
+	meta := map[string]any{"asset_id": sched.AssetID, "frequency_type": sched.FrequencyType, "frequency_value": sched.FrequencyValue}
+	if sched.NextDueMeter != nil {
+		meta["next_due_meter"] = *sched.NextDueMeter
+	}
+	s.record(ctx, req.ActorID, AuditEntityPMSchedule, "create", sched.ID, meta)
 	return sched, nil
 }
 
-// GetPMSchedule loads a PM schedule.
-func (s *Service) GetPMSchedule(ctx context.Context, id int64) (PreventiveMaintenanceSchedule, error) {
-	return s.repo.GetPMSchedule(ctx, id)
+// GetPMSchedule loads a PM schedule of the company; ErrPMScheduleNotFound
+// otherwise.
+func (s *Service) GetPMSchedule(ctx context.Context, id, companyID int64) (PreventiveMaintenanceSchedule, error) {
+	if companyID <= 0 {
+		return PreventiveMaintenanceSchedule{}, errors.New("cmms: company id required")
+	}
+	return s.repo.GetPMSchedule(ctx, id, companyID)
 }
 
-// ListPMSchedules returns PM schedules for an asset.
-func (s *Service) ListPMSchedules(ctx context.Context, assetID int64) ([]PreventiveMaintenanceSchedule, error) {
-	return s.repo.ListPMSchedules(ctx, assetID)
+// ListPMSchedules returns the PM schedules of the company for an asset.
+func (s *Service) ListPMSchedules(ctx context.Context, companyID, assetID int64) ([]PreventiveMaintenanceSchedule, error) {
+	if companyID <= 0 {
+		return nil, errors.New("cmms: company id required")
+	}
+	return s.repo.ListPMSchedules(ctx, companyID, assetID)
 }
 
 // GenerateDuePMWorkOrders generates one PREVENTIVE work order for every
@@ -434,8 +490,9 @@ func (s *Service) GenerateDuePMWorkOrders(ctx context.Context, companyID, actorI
 // GenerateAllPMWorkOrders generates work orders from all due PM schedules
 // across all companies (the worker's hourly scan), with actorID (the
 // configured CMMS system user) as requester. Like GenerateDuePMWorkOrders it
-// returns the joined per-schedule failures. Overlapping scans are not
-// serialised (FIND-007, deferred).
+// returns the joined per-schedule failures. Overlapping scans are safe: the
+// schedule advance is a compare-and-set, so only one scan generates each due
+// work order and the others skip it.
 func (s *Service) GenerateAllPMWorkOrders(ctx context.Context, actorID int64) ([]WorkOrder, error) {
 	if actorID <= 0 {
 		return nil, errors.New("cmms: system user id required for the PM scan")
@@ -455,6 +512,11 @@ func (s *Service) generateWorkOrdersForSchedules(ctx context.Context, schedules 
 	)
 	for _, sched := range schedules {
 		wo, err := s.generateWorkOrderForSchedule(ctx, sched, actorID, asOf)
+		if errors.Is(err, ErrPMScheduleAdvanced) {
+			// An overlapping scan generated this one; nothing to do.
+			slog.Default().Debug("cmms: PM schedule already advanced by another scan", slog.Int64("pm_schedule_id", sched.ID), slog.Int64("company_id", sched.CompanyID))
+			continue
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("cmms: PM schedule %d: %w", sched.ID, err))
 			continue
@@ -484,7 +546,7 @@ func (s *Service) generateWorkOrderForSchedule(ctx context.Context, sched Preven
 	if err != nil {
 		return WorkOrder{}, fmt.Errorf("number work order: %w", err)
 	}
-	wo, err := s.repo.GeneratePMWorkOrderTx(ctx, req, number, sched.ID, nextDate, nextMeter)
+	wo, err := s.repo.GeneratePMWorkOrderTx(ctx, req, number, sched, nextDate, nextMeter)
 	if err != nil {
 		return WorkOrder{}, fmt.Errorf("generate work order: %w", err)
 	}
@@ -597,27 +659,73 @@ func (s *Service) RecordMeterReading(ctx context.Context, req CreateMeterReading
 	return reading, nil
 }
 
-// GetMeterReadings returns meter readings for an asset.
-func (s *Service) GetMeterReadings(ctx context.Context, assetID int64, readingType string, limit int) ([]MeterReading, error) {
-	return s.repo.GetMeterReadings(ctx, assetID, readingType, limit)
+// GetMeterReadings returns the meter readings of an asset of the company.
+func (s *Service) GetMeterReadings(ctx context.Context, companyID, assetID int64, readingType string, limit int) ([]MeterReading, error) {
+	if companyID <= 0 {
+		return nil, errors.New("cmms: company id required")
+	}
+	return s.repo.GetMeterReadings(ctx, companyID, assetID, readingType, limit)
 }
 
-// CreateSparePart creates a new spare part.
+// CreateSparePart creates a new spare part. An optional product link must
+// name a product of the company or a shared one (ErrProductNotFound); an
+// optional warehouse link must name a warehouse whose branch belongs to the
+// company (ErrWarehouseNotFound). No stock movement is posted.
 func (s *Service) CreateSparePart(ctx context.Context, req CreateSparePartRequest) (SparePart, error) {
 	if err := req.Validate(); err != nil {
 		return SparePart{}, err
+	}
+	if req.ProductID != nil {
+		ok, err := s.repo.SparePartProductVisible(ctx, *req.ProductID, req.CompanyID)
+		if err != nil {
+			return SparePart{}, fmt.Errorf("check spare part product: %w", err)
+		}
+		if !ok {
+			return SparePart{}, ErrProductNotFound
+		}
+	}
+	if req.WarehouseID != nil {
+		ok, err := s.repo.SparePartWarehouseVisible(ctx, *req.WarehouseID, req.CompanyID)
+		if err != nil {
+			return SparePart{}, fmt.Errorf("check spare part warehouse: %w", err)
+		}
+		if !ok {
+			return SparePart{}, ErrWarehouseNotFound
+		}
 	}
 	part, err := s.repo.InsertSparePart(ctx, req)
 	if err != nil {
 		return SparePart{}, err
 	}
-	s.record(ctx, req.ActorID, AuditEntitySparePart, "create", part.ID, map[string]any{"code": part.Code, "company_id": part.CompanyID})
+	s.record(ctx, req.ActorID, AuditEntitySparePart, "create", part.ID, map[string]any{
+		"code": part.Code, "company_id": part.CompanyID,
+		"product_id": part.ProductID, "warehouse_id": part.WarehouseID,
+	})
 	return part, nil
 }
 
-// GetSparePart loads a spare part.
-func (s *Service) GetSparePart(ctx context.Context, id int64) (SparePart, error) {
-	return s.repo.GetSparePart(ctx, id)
+// SparePartFormOptions returns the products (of the company or shared) and
+// the warehouses of the company offered as spare-part links.
+func (s *Service) SparePartFormOptions(ctx context.Context, companyID int64) (products, warehouses []SparePartOption, err error) {
+	if companyID <= 0 {
+		return nil, nil, errors.New("cmms: company id required")
+	}
+	if products, err = s.repo.ListSparePartProductOptions(ctx, companyID); err != nil {
+		return nil, nil, fmt.Errorf("list spare part product options: %w", err)
+	}
+	if warehouses, err = s.repo.ListSparePartWarehouseOptions(ctx, companyID); err != nil {
+		return nil, nil, fmt.Errorf("list spare part warehouse options: %w", err)
+	}
+	return products, warehouses, nil
+}
+
+// GetSparePart loads a spare part of the company; ErrSparePartNotFound
+// otherwise.
+func (s *Service) GetSparePart(ctx context.Context, id, companyID int64) (SparePart, error) {
+	if companyID <= 0 {
+		return SparePart{}, errors.New("cmms: company id required")
+	}
+	return s.repo.GetSparePart(ctx, id, companyID)
 }
 
 // ListSpareParts returns spare parts for a company.
@@ -639,12 +747,8 @@ func (s *Service) AddSparePartToWorkOrder(ctx context.Context, req AddSparePartR
 	if !workOrderOpen(wo.Status) {
 		return WorkOrderSparePart{}, ErrWorkOrderNotOpen
 	}
-	part, err := s.repo.GetSparePart(ctx, req.SparePartID)
-	if err != nil {
+	if _, err := s.repo.GetSparePart(ctx, req.SparePartID, req.CompanyID); err != nil {
 		return WorkOrderSparePart{}, err
-	}
-	if part.CompanyID != req.CompanyID {
-		return WorkOrderSparePart{}, ErrSparePartNotFound
 	}
 	usage, err := s.repo.InsertWorkOrderSparePart(ctx, req)
 	if err != nil {
@@ -654,9 +758,13 @@ func (s *Service) AddSparePartToWorkOrder(ctx context.Context, req AddSparePartR
 	return usage, nil
 }
 
-// ListWorkOrderSpareParts returns the spare-part usages of a work order.
-func (s *Service) ListWorkOrderSpareParts(ctx context.Context, workOrderID int64) ([]WorkOrderSparePart, error) {
-	return s.repo.ListWorkOrderSpareParts(ctx, workOrderID)
+// ListWorkOrderSpareParts returns the spare-part usages of a work order of
+// the company.
+func (s *Service) ListWorkOrderSpareParts(ctx context.Context, companyID, workOrderID int64) ([]WorkOrderSparePart, error) {
+	if companyID <= 0 {
+		return nil, errors.New("cmms: company id required")
+	}
+	return s.repo.ListWorkOrderSpareParts(ctx, companyID, workOrderID)
 }
 
 // IssueSparePart marks a spare-part usage of an open work order of the
@@ -666,7 +774,10 @@ func (s *Service) IssueSparePart(ctx context.Context, id, companyID, actorID int
 	if actorID <= 0 {
 		return WorkOrderSparePart{}, errors.New("cmms: actor id required")
 	}
-	usage, err := s.repo.GetWorkOrderSparePart(ctx, id)
+	if companyID <= 0 {
+		return WorkOrderSparePart{}, errors.New("cmms: company id required")
+	}
+	usage, err := s.repo.GetWorkOrderSparePart(ctx, id, companyID)
 	if err != nil {
 		return WorkOrderSparePart{}, err
 	}
@@ -683,7 +794,7 @@ func (s *Service) IssueSparePart(ctx context.Context, id, companyID, actorID int
 	if !workOrderOpen(wo.Status) {
 		return usage, ErrWorkOrderNotOpen
 	}
-	issued, err := s.repo.IssueSparePart(ctx, id, actorID)
+	issued, err := s.repo.IssueSparePart(ctx, id, companyID, actorID)
 	if err != nil {
 		return WorkOrderSparePart{}, err
 	}
@@ -691,38 +802,23 @@ func (s *Service) IssueSparePart(ctx context.Context, id, companyID, actorID int
 		return usage, ErrSparePartAlreadyIssued
 	}
 	s.record(ctx, actorID, AuditEntityWorkOrderSparePart, "issue", id, map[string]any{"work_order_id": usage.WorkOrderID})
-	return s.repo.GetWorkOrderSparePart(ctx, id)
+	return s.repo.GetWorkOrderSparePart(ctx, id, companyID)
 }
 
-// workOrderOpen reports whether spare parts may still be added or issued.
+// workOrderOpen reports whether spare parts may still be added or issued:
+// once a work order is completed its parts are final, so COMPLETED, CLOSED
+// and CANCELLED all refuse them.
 func workOrderOpen(status Status) bool {
-	return status != WorkOrderStatusClosed && status != WorkOrderStatusCancelled
-}
-
-// UpdateWorkOrderRequest defines the payload for updating a work order.
-type UpdateWorkOrderRequest struct {
-	Title          string
-	Description    string
-	AssetID        *int64
-	LocationID     *int64
-	Priority       *Priority
-	Category       string
-	AssigneeID     *int64
-	PlannedStart   *time.Time
-	PlannedEnd     *time.Time
-	EstimatedHours float64
-	ActorID        int64
-}
-
-func (r UpdateWorkOrderRequest) Validate() error {
-	if r.ActorID <= 0 {
-		return errors.New("cmms: actor id required")
+	switch status {
+	case WorkOrderStatusCompleted, WorkOrderStatusClosed, WorkOrderStatusCancelled:
+		return false
 	}
-	return nil
+	return true
 }
 
 // CreateTaskRequest defines the payload for creating a task.
 type CreateTaskRequest struct {
+	CompanyID      int64 // the work order must belong to it
 	WorkOrderID    int64
 	Sequence       int
 	Title          string
@@ -733,6 +829,9 @@ type CreateTaskRequest struct {
 }
 
 func (r CreateTaskRequest) Validate() error {
+	if r.CompanyID <= 0 {
+		return errors.New("cmms: company id required")
+	}
 	if r.WorkOrderID <= 0 {
 		return errors.New("cmms: work order id required")
 	}
@@ -743,29 +842,6 @@ func (r CreateTaskRequest) Validate() error {
 		return errors.New("cmms: actor id required")
 	}
 	return nil
-}
-
-// UpdateTaskRequest defines the payload for updating a task.
-type UpdateTaskRequest struct {
-	Title          string
-	Description    string
-	AssigneeID     *int64
-	EstimatedHours float64
-	ActorID        int64
-}
-
-// UpdateAssetRequest defines the payload for updating an asset.
-type UpdateAssetRequest struct {
-	Name           string
-	Description    string
-	LocationID     *int64
-	Manufacturer   string
-	Model          string
-	SerialNumber   string
-	WarrantyExpiry *time.Time
-	Status         string
-	Criticality    string
-	ActorID        int64
 }
 
 // CreateLocationRequest defines the payload for creating a location.
@@ -809,6 +885,7 @@ type CreatePMScheduleRequest struct {
 	MeterReadingType string
 	TaskTemplateID   *int64
 	NextDueDate      *time.Time // first due date; defaults to today (UTC) for calendar schedules
+	NextDueMeter     *float64   // set by CreatePMSchedule for METER_BASED schedules
 	Active           bool
 	ActorID          int64
 }
@@ -825,6 +902,9 @@ func (r CreatePMScheduleRequest) Validate() error {
 	}
 	if r.FrequencyValue <= 0 {
 		return errors.New("cmms: frequency value required")
+	}
+	if r.FrequencyType == FrequencyMeterBased && strings.TrimSpace(r.MeterReadingType) == "" {
+		return errors.New("cmms: meter reading type required for meter-based schedules")
 	}
 	if r.ActorID <= 0 {
 		return errors.New("cmms: actor id required")
@@ -880,7 +960,12 @@ type CreateSparePartRequest struct {
 	LeadTimeDays  int
 	UnitCost      float64
 	CriticalSpare bool
-	ActorID       int64
+	// ProductID and WarehouseID optionally link the spare part to an
+	// inventory product (of the company or shared) and a warehouse of the
+	// company. Nil means no link.
+	ProductID   *int64
+	WarehouseID *int64
+	ActorID     int64
 }
 
 func (r CreateSparePartRequest) Validate() error {
@@ -892,6 +977,31 @@ func (r CreateSparePartRequest) Validate() error {
 	}
 	if strings.TrimSpace(r.Name) == "" {
 		return errors.New("cmms: name required")
+	}
+	for _, f := range []struct {
+		name  string
+		value float64
+	}{
+		{"unit cost", r.UnitCost},
+		{"minimum quantity", r.MinQuantity},
+		{"maximum quantity", r.MaxQuantity},
+		{"reorder point", r.ReorderPoint},
+	} {
+		if math.IsNaN(f.value) || math.IsInf(f.value, 0) || f.value < 0 {
+			return fmt.Errorf("cmms: %s must be a finite, non-negative number", f.name)
+		}
+	}
+	if r.MinQuantity > 0 && r.MaxQuantity > 0 && r.MaxQuantity < r.MinQuantity {
+		return errors.New("cmms: maximum quantity must not be below minimum quantity")
+	}
+	if r.LeadTimeDays < 0 {
+		return errors.New("cmms: lead time days must not be negative")
+	}
+	if r.ProductID != nil && *r.ProductID <= 0 {
+		return errors.New("cmms: product id must be positive")
+	}
+	if r.WarehouseID != nil && *r.WarehouseID <= 0 {
+		return errors.New("cmms: warehouse id must be positive")
 	}
 	if r.ActorID <= 0 {
 		return errors.New("cmms: actor id required")
@@ -972,17 +1082,24 @@ func validateWorkOrderStatusTransition(from, to Status) error {
 // Advanced CMMS Features (Predictive Maintenance, IoT)
 // =============================================================================
 
-// RegisterIoTSensor registers a new IoT sensor attached to an asset.
-func (s *Service) RegisterIoTSensor(ctx context.Context, sensor IoTSensor) (IoTSensor, error) {
+// errActorRequired is returned by the telemetry writes, which take the actor
+// as a parameter instead of a request field.
+var errActorRequired = errors.New("cmms: actor id required")
+
+// RegisterIoTSensor registers a new IoT sensor attached to an asset and
+// audits it as actorID.
+func (s *Service) RegisterIoTSensor(ctx context.Context, sensor IoTSensor, actorID int64) (IoTSensor, error) {
 	if sensor.CompanyID <= 0 || sensor.AssetID <= 0 || sensor.SensorCode == "" {
 		return IoTSensor{}, errors.New("cmms: invalid sensor data")
 	}
-	asset, err := s.repo.GetAsset(ctx, sensor.AssetID)
-	if err != nil {
-		return IoTSensor{}, fmt.Errorf("cmms: load sensor asset: %w", err)
+	if actorID <= 0 {
+		return IoTSensor{}, errActorRequired
 	}
-	if asset.CompanyID != sensor.CompanyID {
-		return IoTSensor{}, errors.New("cmms: sensor asset does not belong to company")
+	if _, err := s.repo.GetAsset(ctx, sensor.AssetID, sensor.CompanyID); err != nil {
+		if errors.Is(err, ErrAssetNotFound) {
+			return IoTSensor{}, errors.New("cmms: sensor asset does not belong to company")
+		}
+		return IoTSensor{}, fmt.Errorf("cmms: load sensor asset: %w", err)
 	}
 	sensor.Status = "ACTIVE"
 
@@ -991,18 +1108,24 @@ func (s *Service) RegisterIoTSensor(ctx context.Context, sensor IoTSensor) (IoTS
 		return IoTSensor{}, fmt.Errorf("cmms: failed to register IoT sensor: %w", err)
 	}
 	sensor.ID = id
+	s.record(ctx, actorID, AuditEntityIoTSensor, "create", sensor.ID, map[string]any{"company_id": sensor.CompanyID, "asset_id": sensor.AssetID, "sensor_code": sensor.SensorCode})
 	return sensor, nil
 }
 
-// ProcessIoTReading ingests a time-series reading from an IoT sensor and updates its latest state.
-func (s *Service) ProcessIoTReading(ctx context.Context, sensorID int64, value float64) error {
-	_, err := s.RecordIoTReading(ctx, IoTReading{SensorID: sensorID, Value: value, Timestamp: s.now()})
+// ProcessIoTReading ingests a time-series reading from an IoT sensor of the
+// company and updates its latest state, auditing it as actorID.
+func (s *Service) ProcessIoTReading(ctx context.Context, companyID, sensorID int64, value float64, actorID int64) error {
+	_, err := s.RecordIoTReading(ctx, IoTReading{CompanyID: companyID, SensorID: sensorID, Value: value, Timestamp: s.now()}, actorID)
 	return err
 }
 
 // EvaluatePredictiveAlerts runs a simplified heuristic model evaluation over incoming sensor data.
 // In a real system, this would call out to an external ML inference service or rule engine.
-func (s *Service) EvaluatePredictiveAlerts(ctx context.Context, companyID, assetID int64, modelID int64, sensorID int64, reading float64) error {
+// An alert it opens is audited as actorID.
+func (s *Service) EvaluatePredictiveAlerts(ctx context.Context, companyID, assetID int64, modelID int64, sensorID int64, reading float64, actorID int64) error {
+	if actorID <= 0 {
+		return errActorRequired
+	}
 	anomaly := PredictiveAnomaly{
 		CompanyID: companyID,
 		AssetID:   assetID,
@@ -1029,10 +1152,28 @@ func (s *Service) EvaluatePredictiveAlerts(ctx context.Context, companyID, asset
 		Severity:    "CRITICAL",
 		Description: fmt.Sprintf("Predictive Model detected anomaly in sensor reading: %f", reading),
 	}
-	if _, err := s.repo.CreatePredictiveAlert(ctx, alert); err != nil {
+	id, err := s.repo.CreatePredictiveAlert(ctx, alert)
+	if err != nil {
+		if errors.Is(err, ErrPredictiveAlertExists) {
+			// Already open for this sensor and model: nothing to do.
+			return nil
+		}
 		return fmt.Errorf("cmms: failed to generate predictive alert: %w", err)
 	}
+	alert.ID = id
+	s.recordPredictiveAlert(ctx, actorID, alert)
 	return nil
+}
+
+func (s *Service) recordPredictiveAlert(ctx context.Context, actorID int64, alert PredictiveAlert) {
+	meta := map[string]any{"company_id": alert.CompanyID, "asset_id": alert.AssetID, "severity": alert.Severity}
+	if alert.SensorID != nil {
+		meta["sensor_id"] = *alert.SensorID
+	}
+	if alert.ModelID != nil {
+		meta["model_id"] = *alert.ModelID
+	}
+	s.record(ctx, actorID, AuditEntityPredictiveAlert, "create", alert.ID, meta)
 }
 
 func (s *Service) predictiveThresholdFor(anomaly PredictiveAnomaly) (float64, error) {
@@ -1054,40 +1195,50 @@ func validatePredictiveFinite(name string, value float64) error {
 	return nil
 }
 
-func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading) (IoTReading, error) {
+// RecordIoTReading stores a reading for an active sensor of the company and
+// audits it as actorID.
+func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading, actorID int64) (IoTReading, error) {
 	if reading.SensorID <= 0 {
 		return IoTReading{}, errors.New("cmms: sensor id required")
+	}
+	if reading.CompanyID <= 0 {
+		return IoTReading{}, errors.New("cmms: company id required")
+	}
+	if actorID <= 0 {
+		return IoTReading{}, errActorRequired
 	}
 	if math.IsNaN(reading.Value) || math.IsInf(reading.Value, 0) {
 		return IoTReading{}, errors.New("cmms: IoT reading must be finite")
 	}
-	sensor, err := s.repo.GetIoTSensor(ctx, reading.SensorID)
+	sensor, err := s.repo.GetIoTSensor(ctx, reading.SensorID, reading.CompanyID)
 	if err != nil {
 		return IoTReading{}, fmt.Errorf("cmms: load IoT sensor: %w", err)
 	}
 	if sensor.Status != "ACTIVE" {
 		return IoTReading{}, errors.New("cmms: IoT sensor is not active")
 	}
-	if reading.CompanyID > 0 && sensor.CompanyID != reading.CompanyID {
-		return IoTReading{}, errors.New("cmms: IoT sensor does not belong to company")
-	}
 	if reading.Timestamp.IsZero() {
 		reading.Timestamp = s.now()
 	}
-	reading.ID, err = s.repo.InsertIoTReadingAt(ctx, reading.SensorID, reading.Value, reading.Timestamp)
+	reading.ID, err = s.repo.InsertIoTReadingAt(ctx, reading.CompanyID, reading.SensorID, reading.Value, reading.Timestamp)
 	if err != nil {
 		return IoTReading{}, fmt.Errorf("cmms: insert IoT reading: %w", err)
 	}
-	if err := s.repo.UpdateIoTSensorReading(ctx, reading.SensorID, reading.Value, reading.Timestamp); err != nil {
+	if err := s.repo.UpdateIoTSensorReading(ctx, reading.CompanyID, reading.SensorID, reading.Value, reading.Timestamp); err != nil {
 		return IoTReading{}, fmt.Errorf("cmms: update IoT sensor state: %w", err)
 	}
 	reading.CompanyID = sensor.CompanyID
+	s.record(ctx, actorID, AuditEntityIoTReading, "create", reading.ID, map[string]any{"company_id": reading.CompanyID, "sensor_id": reading.SensorID, "value": reading.Value})
 	return reading, nil
 }
 
-func (s *Service) CreatePredictiveModel(ctx context.Context, model PredictiveModel) (PredictiveModel, error) {
+// CreatePredictiveModel stores a predictive model and audits it as actorID.
+func (s *Service) CreatePredictiveModel(ctx context.Context, model PredictiveModel, actorID int64) (PredictiveModel, error) {
 	if model.CompanyID <= 0 || strings.TrimSpace(model.AssetType) == "" || strings.TrimSpace(model.ModelName) == "" || strings.TrimSpace(model.Version) == "" {
 		return PredictiveModel{}, errors.New("cmms: company, asset type, model name, and version are required")
+	}
+	if actorID <= 0 {
+		return PredictiveModel{}, errActorRequired
 	}
 	if model.Accuracy < 0 || model.Accuracy > 1 || math.IsNaN(model.Accuracy) || math.IsInf(model.Accuracy, 0) {
 		return PredictiveModel{}, errors.New("cmms: model accuracy must be between 0 and 1")
@@ -1103,12 +1254,18 @@ func (s *Service) CreatePredictiveModel(ctx context.Context, model PredictiveMod
 		return PredictiveModel{}, fmt.Errorf("cmms: create predictive model: %w", err)
 	}
 	model.ID = id
+	s.record(ctx, actorID, AuditEntityPredictiveModel, "create", model.ID, map[string]any{"company_id": model.CompanyID, "asset_type": model.AssetType, "model_name": model.ModelName, "version": model.Version})
 	return model, nil
 }
 
-func (s *Service) EvaluatePredictiveAlertsBatch(ctx context.Context, companyID int64) ([]PredictiveAlert, error) {
+// EvaluatePredictiveAlertsBatch opens an alert for every anomaly of the
+// company over its threshold and audits each new alert as actorID.
+func (s *Service) EvaluatePredictiveAlertsBatch(ctx context.Context, companyID, actorID int64) ([]PredictiveAlert, error) {
 	if companyID <= 0 {
 		return nil, errors.New("cmms: company id required")
+	}
+	if actorID <= 0 {
+		return nil, errActorRequired
 	}
 	anomalies, err := s.repo.ListPredictiveAnomalies(ctx, companyID)
 	if err != nil {
@@ -1137,12 +1294,17 @@ func (s *Service) EvaluatePredictiveAlertsBatch(ctx context.Context, companyID i
 			GeneratedAt: anomaly.Timestamp,
 		}
 		alert.ID, err = s.repo.CreatePredictiveAlert(ctx, alert)
+		if errors.Is(err, ErrPredictiveAlertExists) {
+			// A concurrent evaluation opened it after the anomaly scan.
+			continue
+		}
 		if err != nil {
 			return alerts, fmt.Errorf("cmms: create predictive alert: %w", err)
 		}
 		if alert.GeneratedAt.IsZero() {
 			alert.GeneratedAt = s.now()
 		}
+		s.recordPredictiveAlert(ctx, actorID, alert)
 		alerts = append(alerts, alert)
 	}
 	return alerts, nil

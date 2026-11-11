@@ -3,16 +3,24 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/redis/go-redis/v9"
+
+	cmmshttp "github.com/odyssey-erp/odyssey-erp/internal/cmms/http"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
+	qmshttp "github.com/odyssey-erp/odyssey-erp/internal/qms/http"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
 type forecastRoutePermissionReader struct {
@@ -201,5 +209,117 @@ func TestCoreProfileIgnoresScopedAssignments(t *testing.T) {
 				t.Fatalf("%s status = %d, want %d", test.profile, response.Code, test.want)
 			}
 		})
+	}
+}
+
+// qualityRouter builds the full application router for releaseProfile with
+// the CMMS and QMS handlers mounted (nil services; the tests below stop at the
+// profile, company and permission gates or render the static dashboards) and
+// returns a session cookie for user 42. companyID "" leaves the session
+// without an active company.
+func qualityRouter(t *testing.T, releaseProfile, companyID string, permissions []string) (http.Handler, *http.Cookie) {
+	t.Helper()
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	engine, err := view.NewEngine()
+	if err != nil {
+		t.Fatalf("view engine: %v", err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sessions := shared.NewSessionManager(client, "session", "secret", time.Hour, false)
+	csrf := shared.NewCSRFManager("csrfsecret")
+	middleware := rbac.Middleware{Service: forecastRoutePermissionReader{permissions: permissions}}
+
+	router := NewRouter(RouterParams{
+		Logger:         logger,
+		Config:         &Config{ReleaseProfile: releaseProfile},
+		Templates:      engine,
+		SessionManager: sessions,
+		CSRFManager:    csrf,
+		RBACMiddleware: middleware,
+		CMMSHandler:    cmmshttp.NewHandler(logger, nil, engine, csrf, middleware, nil),
+		QMSHandler:     qmshttp.NewHandler(logger, nil, engine, csrf, middleware, nil, nil),
+	})
+
+	seedReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	sess, err := sessions.Load(context.Background(), seedReq)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	sess.SetUser("42")
+	if companyID != "" {
+		sess.Set("company_id", companyID)
+	}
+	rec := httptest.NewRecorder()
+	if err := sessions.Commit(context.Background(), rec, seedReq, sess); err != nil {
+		t.Fatalf("commit session: %v", err)
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("session cookie missing")
+	}
+	return router, cookies[0]
+}
+
+func serveWithCookie(router http.Handler, cookie *http.Cookie, path string) int {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func allQualityViewPermissions() []string {
+	return append(append([]string(nil), cmmsViewPermissions...), qmsViewPermissions...)
+}
+
+// QMS is served only by the full profile: both bounded profiles answer every
+// /qms path with 404 even for a user holding every QMS permission.
+func TestBoundedProfilesServeNoQMSPath(t *testing.T) {
+	for _, profile := range []ReleaseProfile{ReleaseProfileV010Core, ReleaseProfileV011Finance} {
+		router, cookie := qualityRouter(t, string(profile), "7", allQualityViewPermissions())
+		for _, path := range []string{"/qms/ncrs/", "/qms/dashboard", "/qms/capas/", "/qms/holds"} {
+			if got := serveWithCookie(router, cookie, path); got != http.StatusNotFound {
+				t.Errorf("%s GET %s = %d, want 404", profile, path, got)
+			}
+		}
+	}
+}
+
+func TestQualityDashboardsRequireViewPermission(t *testing.T) {
+	router, cookie := qualityRouter(t, string(ReleaseProfileFull), "7", []string{shared.PermFinanceARView})
+	for _, path := range []string{"/cmms/dashboard", "/qms/dashboard"} {
+		if got := serveWithCookie(router, cookie, path); got != http.StatusForbidden {
+			t.Errorf("GET %s without view permission = %d, want 403", path, got)
+		}
+	}
+}
+
+func TestQualityDashboardsRequireActiveCompany(t *testing.T) {
+	router, cookie := qualityRouter(t, string(ReleaseProfileFull), "", allQualityViewPermissions())
+	for _, path := range []string{"/cmms/dashboard", "/qms/dashboard", "/qms/ncrs/"} {
+		if got := serveWithCookie(router, cookie, path); got != http.StatusForbidden {
+			t.Errorf("GET %s without active company = %d, want 403", path, got)
+		}
+	}
+}
+
+func TestQualityDashboardsRenderForViewer(t *testing.T) {
+	cases := map[string]string{
+		"/cmms/dashboard": shared.PermCMMSWorkOrderView,
+		"/qms/dashboard":  shared.PermQMSHoldView,
+	}
+	for path, permission := range cases {
+		router, cookie := qualityRouter(t, string(ReleaseProfileFull), "7", []string{permission})
+		if got := serveWithCookie(router, cookie, path); got != http.StatusOK {
+			t.Errorf("GET %s with %s = %d, want 200", path, permission, got)
+		}
+	}
+	// The CMMS dashboard stays in the v0.10-core release.
+	router, cookie := qualityRouter(t, string(ReleaseProfileV010Core), "7", []string{shared.PermCMMSAssetView})
+	if got := serveWithCookie(router, cookie, "/cmms/dashboard"); got != http.StatusOK {
+		t.Errorf("v0.10-core GET /cmms/dashboard = %d, want 200", got)
 	}
 }
