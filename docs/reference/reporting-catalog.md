@@ -12,11 +12,14 @@ and HR coverage, and their certification sequence are planned in the
 
 | Report / KPI | Status | Route | Data source | Filters | Export |
 |---|---|---|---|---|---|
-| Trial balance | Implemented | `/accounting/reports/trial-balance` | Posted GL journals | Company, period, account | PDF route exists; verify current handler before advertising CSV |
-| Balance sheet | Implemented route; PDF tag required | `/finance/consol/bs` | Consolidated/posting snapshots | Group, period, FX | HTML, CSV; PDF requires `production pdf` build tags |
-| Profit & loss | Implemented route; PDF tag required | `/finance/consol/pl` | Consolidated/posting snapshots | Group, period, FX, dimensions | HTML, CSV; PDF requires `production pdf` build tags |
-| Cash flow | Implemented | `/finance/cashflow` | Bank transactions and accounting cash movements | Company, period | HTML; export contract needs explicit documentation |
-| Budget vs actual | Implemented | `/accounting/budget` | `accounting_budgets` plus posted journal actuals | Company, month, department/cost center | Scheduled email and Excel are documented |
+| Trial balance | Implemented | `/accounting/trial-balance` | Posted GL journals | Active company (whole-entry rule); optional `as_of` date | PDF route exists; verify current handler before advertising CSV |
+| Balance sheet (consolidated) | Implemented route; PDF tag required | `/finance/consol/bs` | Consolidated/posting snapshots | Group, period, FX | HTML, CSV; PDF requires `production pdf` build tags |
+| Profit & loss (consolidated) | Implemented route; PDF tag required | `/finance/consol/pl` | Consolidated/posting snapshots | Group, period, FX, dimensions | HTML, CSV; PDF requires `production pdf` build tags |
+| Cash flow (treasury) | Implemented | `/finance/cashflow` | Bank transactions and accounting cash movements | Company, period | HTML; export contract needs explicit documentation |
+| Balance sheet (accounting) | Implemented | `/accounting/balance-sheet` | Posted GL journals | Active company (whole-entry rule); optional `as_of` date | HTML |
+| Profit & loss (accounting) | Implemented | `/accounting/pnl` | Posted GL journals | Active company (whole-entry rule), month, department/cost centre | HTML, Excel |
+| Cash flow (accounting) | Implemented | `/accounting/cash-flow` | Posted GL journals | Active company (whole-entry rule); optional `as_of` date | HTML |
+| Budget vs actual | Implemented | `/accounting/budget` | `accounting_budgets` plus posted journal actuals | Active company (whole-entry rule), month, department/cost center | Scheduled email and Excel are documented |
 | AR aging / customer balances | Implemented | `/finance/ar/aging` | AR invoices, payments, allocations | Company, customer, as-of date | HTML/PDF behavior should be documented per handler |
 | AP aging / vendor balances | Implemented | `/finance/ap/aging` | AP invoices, payments, allocations | Company, vendor, as-of date | HTML/PDF behavior should be documented per handler |
 | Consolidated P&L / BS | Implemented route; PDF tag required | `/finance/consol/pl`, `/finance/consol/bs` | Company-group consolidation, FX and eliminations | Group, period, FX | CSV; PDF requires `production pdf` build tags |
@@ -44,6 +47,10 @@ and HR coverage, and their certification sequence are planned in the
 | Net profit | Implemented | P&L / analytics | Posted GL journals | Company, period, dimensions | CSV/PDF via report surfaces |
 
 Route and export claims should be verified against handlers when a report is changed. The catalog intentionally distinguishes “implemented report” from “requested business report”; unsupported rows are documentation backlog items, not implied features.
+
+## Company scope of the accounting statements
+
+The `/accounting/*` statements (Trial Balance, Balance Sheet, Profit & loss, Cash Flow and Budget vs actual) show the active company's view of the shared ledger. A journal entry is left out in full when any of its lines is tagged to another company or posts to another company's account. Entries with no company information on shared accounts appear for every company. Entries that span two companies, such as eliminations, appear for neither company and belong to the consolidation reports. The Board Pack, variance and consolidation reports count only lines tagged to the company, so they can show different totals from these statements.
 
 ## HR dashboard and reports
 
