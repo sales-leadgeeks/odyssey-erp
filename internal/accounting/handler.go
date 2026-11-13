@@ -2,6 +2,8 @@ package accounting
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -19,6 +21,8 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/reports"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/schedules"
+	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -38,6 +42,18 @@ type Handler struct {
 	assets         *assets.Service
 	dimensions     *dimensions.Service
 	schedules      *schedules.Service
+	ledgerGuard    func(http.Handler) http.Handler
+	assetDisposer  AssetDisposer
+}
+
+// AssetDisposer disposes a fixed asset atomically (journal, disposal row, status).
+type AssetDisposer interface {
+	Dispose(context.Context, fixedassets.DisposeInput) error
+}
+
+// SetAssetDisposer sets the fixed-asset disposal service.
+func (h *Handler) SetAssetDisposer(d AssetDisposer) {
+	h.assetDisposer = d
 }
 
 // NewHandler builds a Handler instance.
@@ -79,6 +95,24 @@ func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, c
 	}
 }
 
+// SetLedgerMutationGuard sets the middleware that protects ledger-mutating
+// routes (finance.gl.edit). It may be called after MountRoutes.
+func (h *Handler) SetLedgerMutationGuard(mw func(http.Handler) http.Handler) {
+	h.ledgerGuard = mw
+}
+
+// requireLedgerMutation resolves the guard at request time and fails closed
+// with 403 when none is set.
+func (h *Handler) requireLedgerMutation(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.ledgerGuard == nil {
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+			return
+		}
+		h.ledgerGuard(next).ServeHTTP(w, r)
+	})
+}
+
 // MountRoutes registers HTTP routes for the ledger module.
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Route("/coa", func(r chi.Router) {
@@ -108,7 +142,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Post("/fixed-assets", h.createFixedAsset)
 	r.Get("/fixed-assets/categories", h.handleFixedAssetCategories)
 	r.Post("/fixed-assets/categories", h.createFixedAssetCategory)
-	r.Post("/fixed-assets/{id}/dispose", h.disposeFixedAsset)
+	r.With(h.requireLedgerMutation).Post("/fixed-assets/{id}/dispose", h.disposeFixedAsset)
 	r.Get("/pnl/export.xlsx", h.handleProfitLossExcel)
 	r.Get("/budget/export.xlsx", h.handleBudgetExcel)
 
@@ -329,19 +363,86 @@ func (h *Handler) createFixedAsset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) disposeFixedAsset(w http.ResponseWriter, r *http.Request) {
+	companyID := h.companyID(r)
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	proceeds, _ := strconv.ParseFloat(r.PostFormValue("proceeds"), 64)
-	date, err := time.Parse("2006-01-02", r.PostFormValue("disposal_date"))
-	if err != nil {
-		shared.WriteHTTPError(w, 400, "Tanggal disposal tidak valid")
+	if companyID <= 0 || id <= 0 {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Aset tidak valid")
 		return
 	}
-	if err := h.assets.DisposeAsset(r.Context(), id, date, proceeds); err != nil {
-		h.reportError(w, err)
+	date, err := time.Parse("2006-01-02", r.PostFormValue("disposal_date"))
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Tanggal disposal tidak valid")
+		return
+	}
+	proceeds, err := fixedassets.ParseCents(r.PostFormValue("proceeds"))
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Hasil penjualan tidak valid")
+		return
+	}
+	actorID := h.actorID(r)
+	if actorID <= 0 {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Pengguna tidak valid")
+		return
+	}
+	if h.assetDisposer == nil {
+		shared.WriteHTTPError(w, http.StatusServiceUnavailable, "Disposal aset belum tersedia")
+		return
+	}
+	err = h.assetDisposer.Dispose(r.Context(), fixedassets.DisposeInput{
+		CompanyID:     companyID,
+		AssetID:       id,
+		Date:          date,
+		ProceedsCents: proceeds,
+		ActorID:       actorID,
+	})
+	if err != nil {
+		if status, msg, ok := disposalErrorResponse(err); ok {
+			shared.WriteHTTPError(w, status, msg)
+			return
+		}
+		h.logger.Error("dispose fixed asset", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "Gagal melakukan disposal aset")
 		return
 	}
 	h.auditRecord(r, "dispose", "fixed_asset", strconv.FormatInt(id, 10))
 	http.Redirect(w, r, "/accounting/fixed-assets", http.StatusSeeOther)
+}
+
+// disposalErrorResponse maps typed disposal errors to an HTTP status and a
+// specific user-facing message.
+func disposalErrorResponse(err error) (int, string, bool) {
+	switch {
+	case errors.Is(err, fixedassets.ErrAssetNotFound):
+		return http.StatusNotFound, "Aset tidak ditemukan", true
+	case errors.Is(err, fixedassets.ErrAlreadyDisposed):
+		return http.StatusConflict, "Aset sudah dilepas", true
+	case errors.Is(err, accountingshared.ErrSourceAlreadyLinked):
+		return http.StatusConflict, "Jurnal disposal untuk aset ini sudah ada dan perlu ditinjau secara manual", true
+	case errors.Is(err, accountingshared.ErrPeriodLocked):
+		return http.StatusBadRequest, "Periode akuntansi sudah ditutup permanen", true
+	case errors.Is(err, fixedassets.ErrNoOpenPeriod):
+		return http.StatusBadRequest, "Tidak ada periode akuntansi terbuka untuk tanggal disposal", true
+	case errors.Is(err, fixedassets.ErrInvalidDisposalDate):
+		return http.StatusBadRequest, "Tanggal disposal tidak valid untuk aset ini", true
+	case errors.Is(err, fixedassets.ErrCashAccountRequired):
+		return http.StatusBadRequest, "Akun kas hasil penjualan belum diatur pada kategori aset", true
+	case errors.Is(err, fixedassets.ErrGainAccountRequired):
+		return http.StatusBadRequest, "Akun keuntungan disposal belum diatur pada kategori aset", true
+	case errors.Is(err, fixedassets.ErrLossAccountRequired):
+		return http.StatusBadRequest, "Akun kerugian disposal belum diatur pada kategori aset", true
+	case errors.Is(err, fixedassets.ErrInvalidAmount), errors.Is(err, fixedassets.ErrInvalidDisposalInput):
+		return http.StatusBadRequest, "Data disposal tidak valid", true
+	}
+	return 0, "", false
+}
+
+func (h *Handler) actorID(r *http.Request) int64 {
+	sess := shared.SessionFromContext(r.Context())
+	if sess == nil {
+		return 0
+	}
+	id, _ := strconv.ParseInt(sess.User(), 10, 64)
+	return id
 }
 
 func (h *Handler) toggleReportSchedule(w http.ResponseWriter, r *http.Request) {

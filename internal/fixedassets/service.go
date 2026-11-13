@@ -2,60 +2,157 @@ package fixedassets
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
+
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
-	"time"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
+	closepkg "github.com/odyssey-erp/odyssey-erp/internal/close"
+)
+
+const (
+	sourceModuleDepreciation = "FIXED_ASSET_DEPRECIATION"
+	sourceModuleDisposal     = "FIXED_ASSET_DISPOSAL"
+	eventAssetDisposed       = "fixed_assets.asset.disposed"
 )
 
 // Service owns monthly straight-line depreciation and disposal accounting.
 type Service struct {
 	db       *pgxpool.Pool
 	journals *journals.Service
+	guard    journals.PeriodGuard
 }
 
+// NewService builds the fixed assets service. RunMonthlyDepreciation posts with
+// no actor (PostedBy 0), so the journal service given to a depreciation runner
+// must not have a transactional audit port: audit_logs.actor_id is a NOT NULL
+// foreign key to users and would reject the system actor. Build it like the
+// worker does: journals.NewService(journals.NewRepository(p), nil, nil).
 func NewService(db *pgxpool.Pool, journalService *journals.Service) *Service {
 	return &Service{db: db, journals: journalService}
 }
 
-// RunMonthlyDepreciation posts one journal per eligible asset for the supplied month.
+// WithPeriodGuard sets the optional hard-close guard consulted before posting.
+// PostJournalInTx does not call the guard itself, so the service does.
+func (s *Service) WithPeriodGuard(g journals.PeriodGuard) *Service {
+	s.guard = g
+	return s
+}
+
+// ensurePeriodOpen calls the optional hard-close guard. A hard-closed period
+// maps to shared.ErrPeriodLocked, exactly as journals.Service.PostJournal does;
+// a ledger period with no close-management row maps to ErrNoOpenPeriod.
+func (s *Service) ensurePeriodOpen(ctx context.Context, periodID int64) error {
+	if s.guard == nil {
+		return nil
+	}
+	if err := s.guard.EnsurePeriodOpenForPosting(ctx, periodID); err != nil {
+		switch {
+		case errors.Is(err, closepkg.ErrPeriodHardClosed):
+			return shared.ErrPeriodLocked
+		case errors.Is(err, pgx.ErrNoRows):
+			return ErrNoOpenPeriod
+		default:
+			return fmt.Errorf("fixed assets: check period %d: %w", periodID, err)
+		}
+	}
+	return nil
+}
+
+type depreciationCandidate struct {
+	assetID  int64
+	periodID int64
+}
+
+// RunMonthlyDepreciation posts one journal per eligible asset for the supplied
+// month. Each asset is depreciated in its own transaction under the same
+// fixed_assets row lock that Dispose takes, so the two cannot interleave.
+// Depreciation posts with no actor; do not give this service a journal service
+// that has a transactional audit port (see NewService).
 func (s *Service) RunMonthlyDepreciation(ctx context.Context, month time.Time) (int, error) {
 	if s.db == nil || s.journals == nil {
 		return 0, fmt.Errorf("fixed assets not configured")
 	}
 	month = time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
-	rows, err := s.db.Query(ctx, `SELECT a.id,a.name,a.acquisition_cost,a.residual_value,a.useful_life_months,a.accumulated_depreciation,c.depreciation_expense_account_id,c.accumulated_depreciation_account_id,p.id
+	rows, err := s.db.Query(ctx, `SELECT a.id,p.id
  FROM fixed_assets a JOIN fixed_asset_categories c ON c.id=a.category_id JOIN periods p ON $1 BETWEEN p.start_date AND p.end_date
  WHERE a.status='ACTIVE' AND a.in_service_date <= $1 AND (a.last_depreciated_on IS NULL OR a.last_depreciated_on < $1) AND p.status='OPEN'`, month)
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
-	count := 0
+	var candidates []depreciationCandidate
 	for rows.Next() {
-		var id, expense, accum, periodID int64
-		var name string
-		var cost, residual, life, accumulated float64
-		if err := rows.Scan(&id, &name, &cost, &residual, &life, &accumulated, &expense, &accum, &periodID); err != nil {
-			return count, err
+		var c depreciationCandidate
+		if err := rows.Scan(&c.assetID, &c.periodID); err != nil {
+			rows.Close()
+			return 0, err
 		}
-		amount := monthlyDepreciation(cost, residual, life, accumulated)
-		if amount <= 0 {
-			continue
-		}
-		source := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("asset-depreciation:%d:%s", id, month.Format("2006-01"))))
-		_, err = s.journals.PostJournal(ctx, journals.PostingInput{PeriodID: periodID, Date: month, SourceModule: "FIXED_ASSET_DEPRECIATION", SourceID: source, Memo: "Depreciation: " + name, Lines: []journals.PostingLineInput{{AccountID: expense, Debit: amount}, {AccountID: accum, Credit: amount}}})
-		if err != nil {
-			return count, err
-		}
-		_, err = s.db.Exec(ctx, `UPDATE fixed_assets SET accumulated_depreciation=accumulated_depreciation+$1,last_depreciated_on=$2,status=CASE WHEN accumulated_depreciation+$1>=acquisition_cost-residual_value THEN 'FULLY_DEPRECIATED' ELSE status END,updated_at=NOW() WHERE id=$3`, amount, month, id)
-		if err != nil {
-			return count, err
-		}
-		count++
+		candidates = append(candidates, c)
 	}
-	return count, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, c := range candidates {
+		posted, err := s.depreciateAsset(ctx, c, month)
+		if err != nil {
+			return count, err
+		}
+		if posted {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// depreciateAsset re-reads one asset under a row lock and, if it is still
+// ACTIVE and not yet depreciated for the month, posts the journal and updates
+// the asset in the same transaction. It reports whether a journal was posted.
+func (s *Service) depreciateAsset(ctx context.Context, c depreciationCandidate, month time.Time) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var expense, accum int64
+	var name string
+	var cost, residual, life, accumulated float64
+	err = tx.QueryRow(ctx, `SELECT a.name,a.acquisition_cost,a.residual_value,a.useful_life_months,a.accumulated_depreciation,c.depreciation_expense_account_id,c.accumulated_depreciation_account_id
+ FROM fixed_assets a JOIN fixed_asset_categories c ON c.id=a.category_id
+ WHERE a.id=$1 AND a.status='ACTIVE' AND (a.last_depreciated_on IS NULL OR a.last_depreciated_on < $2)
+ FOR UPDATE OF a`, c.assetID, month).Scan(&name, &cost, &residual, &life, &accumulated, &expense, &accum)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Disposed or already depreciated for this month meanwhile.
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	amount := monthlyDepreciation(cost, residual, life, accumulated)
+	if amount <= 0 {
+		return false, nil
+	}
+	if err := s.ensurePeriodOpen(ctx, c.periodID); err != nil {
+		return false, err
+	}
+	source := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("asset-depreciation:%d:%s", c.assetID, month.Format("2006-01"))))
+	if _, err := s.journals.PostJournalInTx(ctx, tx, journals.PostingInput{PeriodID: c.periodID, Date: month, SourceModule: sourceModuleDepreciation, SourceID: source, Memo: "Depreciation: " + name, Lines: []journals.PostingLineInput{{AccountID: expense, Debit: amount}, {AccountID: accum, Credit: amount}}}); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE fixed_assets SET accumulated_depreciation=accumulated_depreciation+$1,last_depreciated_on=$2,status=CASE WHEN accumulated_depreciation+$1>=acquisition_cost-residual_value THEN 'FULLY_DEPRECIATED' ELSE status END,updated_at=NOW() WHERE id=$3`, amount, month, c.assetID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func monthlyDepreciation(cost, residual, usefulLifeMonths, accumulated float64) float64 {
@@ -70,44 +167,139 @@ func monthlyDepreciation(cost, residual, usefulLifeMonths, accumulated float64) 
 	return amount
 }
 
-// Dispose posts the derecognition journal and marks an asset disposed.
-func (s *Service) Dispose(ctx context.Context, assetID int64, date time.Time, proceeds float64) error {
-	if assetID <= 0 || proceeds < 0 || date.IsZero() {
-		return fmt.Errorf("fixed assets: invalid disposal input")
+// DisposeInput is one disposal request. CompanyID and ActorID come from the
+// session, never from the form.
+type DisposeInput struct {
+	CompanyID     int64
+	AssetID       int64
+	Date          time.Time
+	ProceedsCents int64
+	ActorID       int64
+}
+
+func (in DisposeInput) validate() error {
+	if in.CompanyID <= 0 || in.AssetID <= 0 || in.ActorID <= 0 || in.ProceedsCents < 0 || in.Date.IsZero() {
+		return ErrInvalidDisposalInput
 	}
-	var periodID, assetAccount, accumAccount, cashAccount, gainAccount, lossAccount, companyID int64
-	var name string
-	var cost, accumulated float64
-	err := s.db.QueryRow(ctx, `SELECT p.id,c.asset_account_id,c.accumulated_depreciation_account_id,COALESCE(c.cash_proceeds_account_id,0),COALESCE(c.disposal_gain_account_id,0),COALESCE(c.disposal_loss_account_id,0),a.name,a.acquisition_cost,a.accumulated_depreciation,a.company_id
-		FROM fixed_assets a JOIN fixed_asset_categories c ON c.id=a.category_id JOIN periods p ON $2 BETWEEN p.start_date AND p.end_date WHERE a.id=$1 AND a.status!='DISPOSED' AND p.status='OPEN'`, assetID, date).Scan(&periodID, &assetAccount, &accumAccount, &cashAccount, &gainAccount, &lossAccount, &name, &cost, &accumulated, &companyID)
+	return nil
+}
+
+// disposalPayload keeps the keys of the previous hand-built payload; proceeds
+// is an exact JSON number rendered from cents.
+type disposalPayload struct {
+	AssetID  int64       `json:"asset_id"`
+	Date     string      `json:"date"`
+	Proceeds json.Number `json:"proceeds"`
+}
+
+func disposalSourceID(assetID int64) uuid.UUID {
+	return uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("asset-disposal:%d", assetID)))
+}
+
+// Dispose posts the derecognition journal, records the disposal, marks the
+// asset disposed and emits the outbox event, all in one transaction.
+func (s *Service) Dispose(ctx context.Context, in DisposeInput) error {
+	if err := in.validate(); err != nil {
+		return err
+	}
+	if s.db == nil || s.journals == nil {
+		return fmt.Errorf("fixed assets not configured")
+	}
+	date := time.Date(in.Date.Year(), in.Date.Month(), in.Date.Day(), 0, 0, 0, 0, time.UTC)
+
+	// READ COMMITTED: a lock that had to wait re-reads the committed row.
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
-	book := cost - accumulated
-	lines := []journals.PostingLineInput{{AccountID: accumAccount, Debit: accumulated}, {AccountID: assetAccount, Credit: cost}}
-	if proceeds > 0 && cashAccount > 0 {
-		lines = append(lines, journals.PostingLineInput{AccountID: cashAccount, Debit: proceeds})
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var acc disposalAccounts
+	var name, status string
+	var costCents, accumulatedCents int64
+	var inService time.Time
+	var lastDepreciated *time.Time
+	err = tx.QueryRow(ctx, `SELECT a.name,c.asset_account_id,c.accumulated_depreciation_account_id,COALESCE(c.cash_proceeds_account_id,0),COALESCE(c.disposal_gain_account_id,0),COALESCE(c.disposal_loss_account_id,0),
+ ROUND(a.acquisition_cost*100)::bigint,ROUND(a.accumulated_depreciation*100)::bigint,a.in_service_date,a.last_depreciated_on,a.status
+ FROM fixed_assets a JOIN fixed_asset_categories c ON c.id=a.category_id AND c.company_id=a.company_id
+ WHERE a.id=$1 AND a.company_id=$2
+ FOR UPDATE OF a`, in.AssetID, in.CompanyID).Scan(&name, &acc.Asset, &acc.Accumulated, &acc.Cash, &acc.Gain, &acc.Loss, &costCents, &accumulatedCents, &inService, &lastDepreciated, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrAssetNotFound
 	}
-	difference := proceeds - book
-	if difference > 0 && gainAccount > 0 {
-		lines = append(lines, journals.PostingLineInput{AccountID: gainAccount, Credit: difference})
-	} else if difference < 0 && lossAccount > 0 {
-		lines = append(lines, journals.PostingLineInput{AccountID: lossAccount, Debit: -difference})
-	} else if difference != 0 {
-		return fmt.Errorf("fixed assets: disposal gain/loss account is required")
+	if err != nil {
+		return fmt.Errorf("fixed assets: load asset %d: %w", in.AssetID, err)
 	}
-	entry, err := s.journals.PostJournal(ctx, journals.PostingInput{PeriodID: periodID, Date: date, SourceModule: "FIXED_ASSET_DISPOSAL", SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("asset-disposal:%d", assetID))), Memo: "Disposal: " + name, Lines: lines})
+	if status == "DISPOSED" {
+		return ErrAlreadyDisposed
+	}
+	if date.Before(inService) || (lastDepreciated != nil && date.Before(*lastDepreciated)) {
+		return ErrInvalidDisposalDate
+	}
+
+	var periodID int64
+	err = tx.QueryRow(ctx, `SELECT id FROM periods WHERE $1 BETWEEN start_date AND end_date AND status='OPEN' ORDER BY start_date, id LIMIT 1`, date).Scan(&periodID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNoOpenPeriod
+	}
+	if err != nil {
+		return fmt.Errorf("fixed assets: find period: %w", err)
+	}
+	if err := s.ensurePeriodOpen(ctx, periodID); err != nil {
+		return err
+	}
+
+	lines, err := disposalLines(costCents, accumulatedCents, in.ProceedsCents, acc)
 	if err != nil {
 		return err
 	}
-	
-	payloadJSON := fmt.Sprintf(`{"asset_id":%d,"date":"%s","proceeds":%f}`, assetID, date.Format(time.RFC3339), proceeds)
-	
-	_, err = s.db.Exec(ctx, `
-		INSERT INTO fixed_asset_disposals(asset_id,disposal_date,proceeds,journal_entry_id) VALUES($1,$2,$3,$4); 
-		UPDATE fixed_assets SET status='DISPOSED',updated_at=NOW() WHERE id=$1;
-		INSERT INTO outbox_events (company_id, correlation_id, event_type, aggregate_type, aggregate_id, payload)
-		VALUES ($5, gen_random_uuid(), 'fixed_assets.asset.disposed', 'fixed_asset', $1, $6);
-	`, assetID, date, proceeds, entry.ID, companyID, payloadJSON)
-	return err
+
+	// PostJournalInTx cannot report a duplicate source link in production
+	// (LinkSource asserts the pgconn v1 error type on a pgx v5 pool), so check
+	// explicitly. The asset row lock serialises disposals of one asset.
+	sourceID := disposalSourceID(in.AssetID)
+	var linked bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM source_links WHERE module=$1 AND ref_id=$2)`, sourceModuleDisposal, sourceID).Scan(&linked); err != nil {
+		return fmt.Errorf("fixed assets: check source link: %w", err)
+	}
+	if linked {
+		return shared.ErrSourceAlreadyLinked
+	}
+
+	entry, err := s.journals.PostJournalInTx(ctx, tx, journals.PostingInput{
+		PeriodID:     periodID,
+		Date:         date,
+		SourceModule: sourceModuleDisposal,
+		SourceID:     sourceID,
+		Memo:         "Disposal: " + name,
+		PostedBy:     in.ActorID,
+		Lines:        lines,
+	})
+	if err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `INSERT INTO fixed_asset_disposals(asset_id,disposal_date,proceeds,journal_entry_id) VALUES($1,$2,$3::numeric/100,$4)`, in.AssetID, date, in.ProceedsCents, entry.ID); err != nil {
+		return fmt.Errorf("fixed assets: record disposal: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `UPDATE fixed_assets SET status='DISPOSED',updated_at=NOW() WHERE id=$1 AND company_id=$2`, in.AssetID, in.CompanyID)
+	if err != nil {
+		return fmt.Errorf("fixed assets: mark disposed: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrAssetNotFound
+	}
+	payload, err := json.Marshal(disposalPayload{
+		AssetID:  in.AssetID,
+		Date:     date.Format(time.RFC3339),
+		Proceeds: json.Number(formatCents(in.ProceedsCents)),
+	})
+	if err != nil {
+		return fmt.Errorf("fixed assets: encode event: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO outbox_events (company_id, correlation_id, event_type, aggregate_type, aggregate_id, payload)
+ VALUES ($1, gen_random_uuid(), $2, 'fixed_asset', $3, $4::jsonb)`, in.CompanyID, eventAssetDisposed, in.AssetID, string(payload)); err != nil {
+		return fmt.Errorf("fixed assets: enqueue event: %w", err)
+	}
+	return tx.Commit(ctx)
 }

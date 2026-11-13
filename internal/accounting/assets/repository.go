@@ -2,7 +2,6 @@ package assets
 
 import (
 	"context"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -58,10 +57,5 @@ func (r *repository) CreateAsset(ctx context.Context, input CreateAssetInput) er
 
 func (r *repository) CreateCategory(ctx context.Context, input CreateCategoryInput) error {
 	_, err := r.pool.Exec(ctx, `INSERT INTO fixed_asset_categories (company_id, code, name, asset_account_id, accumulated_depreciation_account_id, depreciation_expense_account_id, cash_proceeds_account_id, disposal_gain_account_id, disposal_loss_account_id, useful_life_months, residual_rate) VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,0),NULLIF($8,0),NULLIF($9,0),$10,$11)`, input.CompanyID, input.Code, input.Name, input.AssetAccountID, input.AccumDepAccountID, input.DepExpenseAccountID, input.CashProceedsAccountID, input.DisposalGainAccountID, input.DisposalLossAccountID, input.UsefulLifeMonths, input.ResidualRate)
-	return err
-}
-
-func (r *repository) DisposeAsset(ctx context.Context, id int64, date time.Time, proceeds float64) error {
-	_, err := r.pool.Exec(ctx, `UPDATE fixed_assets SET status='DISPOSED', disposal_date=$2, disposal_proceeds=$3 WHERE id=$1`, id, date, proceeds)
 	return err
 }

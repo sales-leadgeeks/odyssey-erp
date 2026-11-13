@@ -70,6 +70,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
+	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
 	fxservice "github.com/odyssey-erp/odyssey-erp/internal/fx"
 	hrattendance "github.com/odyssey-erp/odyssey-erp/internal/hr/attendance"
@@ -271,6 +272,7 @@ func main() {
 
 	journalService := journals.NewService(journalRepo, auditLogger, closeService)
 	accountingHandler := accounting.NewHandler(logger, dbpool, templates, csrfManager, auditLogger, closeService)
+	accountingHandler.SetAssetDisposer(fixedassets.NewService(dbpool, journalService).WithPeriodGuard(closeService))
 	integrationHooks := integration.NewHooks(journalService, periodRepo, mappingRepo)
 
 	bankingRepo := banking.NewRepository(dbpool)
@@ -317,6 +319,7 @@ func main() {
 
 	rbacService := rbac.NewService(rbac.NewRepository(dbpool))
 	rbacMiddleware := rbac.Middleware{Service: rbacService, Logger: logger}
+	accountingHandler.SetLedgerMutationGuard(rbacMiddleware.RequireAny(shared.PermFinanceGLEdit))
 
 	usersRepo := users.NewRepository(dbpool)
 	usersService := users.NewService(usersRepo)

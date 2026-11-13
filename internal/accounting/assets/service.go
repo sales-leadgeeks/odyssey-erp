@@ -33,13 +33,13 @@ func (s *Service) CreateAsset(ctx context.Context, companyID int64, categoryID i
 		return errors.New("invalid asset data")
 	}
 	return s.repo.CreateAsset(ctx, CreateAssetInput{
-		CompanyID:       companyID,
-		CategoryID:      categoryID,
-		Number:          number,
-		Name:            name,
-		AcquisitionDate: acquisitionDate,
-		InServiceDate:   inServiceDate,
-		AcquisitionCost: acquisitionCost,
+		CompanyID:        companyID,
+		CategoryID:       categoryID,
+		Number:           number,
+		Name:             name,
+		AcquisitionDate:  acquisitionDate,
+		InServiceDate:    inServiceDate,
+		AcquisitionCost:  acquisitionCost,
 		UsefulLifeMonths: usefulLifeMonths,
 	})
 }
@@ -61,11 +61,4 @@ func (s *Service) CreateCategory(ctx context.Context, companyID int64, code, nam
 		UsefulLifeMonths:      usefulLifeMonths,
 		ResidualRate:          residualRate,
 	})
-}
-
-func (s *Service) DisposeAsset(ctx context.Context, id int64, date time.Time, proceeds float64) error {
-	if id <= 0 {
-		return errors.New("invalid asset ID")
-	}
-	return s.repo.DisposeAsset(ctx, id, date, proceeds)
 }

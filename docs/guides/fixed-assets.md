@@ -44,6 +44,21 @@ posts the resulting gain or loss to the configured category account. Disposal
 requires an open accounting period and the relevant proceeds/gain/loss accounts
 when the calculation produces those amounts.
 
+Disposal requires the `finance.gl.edit` permission and runs in one transaction:
+the journal, the disposal record, the status change and the outbox event are
+committed together or not at all. Proceeds are entered with at most two decimals;
+enter `0` for a scrapped asset. Rejected cases:
+
+* Asset not found in the active company: 404.
+* Asset already disposed, or a disposal journal already exists for it (needs
+  manual review): 409.
+* Disposal date before the in-service date or before the last depreciation run,
+  no open period for the date, a hard-closed period, or a missing cash, gain or
+  loss account for the amounts produced: 400 with a specific message.
+
+Disposal uses accumulated depreciation as recorded; it does not catch up
+depreciation to the disposal date.
+
 ## Manual journals and reporting dimensions
 
 Use **Accounting → Journals → New journal entry** to post a balanced manual

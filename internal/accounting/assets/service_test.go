@@ -11,7 +11,6 @@ type serviceRepo struct {
 	categoryInput CreateCategoryInput
 	assetCalls    int
 	categoryCalls int
-	disposedID    int64
 }
 
 func (r *serviceRepo) ListAssets(context.Context, int64) ([]Asset, error) {
@@ -30,10 +29,6 @@ func (r *serviceRepo) CreateCategory(_ context.Context, in CreateCategoryInput) 
 	r.categoryInput = in
 	return nil
 }
-func (r *serviceRepo) DisposeAsset(_ context.Context, id int64, _ time.Time, _ float64) error {
-	r.disposedID = id
-	return nil
-}
 
 func TestServiceValidatesInputsBeforeRepository(t *testing.T) {
 	repo := &serviceRepo{}
@@ -48,9 +43,6 @@ func TestServiceValidatesInputsBeforeRepository(t *testing.T) {
 	}
 	if err := svc.CreateCategory(ctx, 1, "CAT", "Category", 0, 2, 3, 0, 0, 0, 12, 0); err == nil {
 		t.Fatal("CreateCategory() accepted a missing asset account")
-	}
-	if err := svc.DisposeAsset(ctx, 0, time.Now(), 1); err == nil {
-		t.Fatal("DisposeAsset() accepted a missing asset ID")
 	}
 	if repo.assetCalls != 0 || repo.categoryCalls != 0 {
 		t.Fatal("invalid inputs reached the repository")
@@ -72,8 +64,5 @@ func TestServiceForwardsValidAssetOperations(t *testing.T) {
 	}
 	if repo.categoryInput.DisposalLossAccountID != 15 || repo.categoryInput.ResidualRate != 0.1 {
 		t.Fatalf("CreateCategory() input = %#v", repo.categoryInput)
-	}
-	if err := svc.DisposeAsset(context.Background(), 9, when, 100); err != nil || repo.disposedID != 9 {
-		t.Fatalf("DisposeAsset() = %v, id %d", err, repo.disposedID)
 	}
 }
