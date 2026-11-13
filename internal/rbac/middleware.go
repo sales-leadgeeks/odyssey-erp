@@ -86,6 +86,38 @@ func (m Middleware) RequireAny(perms ...string) func(http.Handler) http.Handler 
 	}
 }
 
+// ErrNoRequestUser is returned by Granted when the request carries no usable
+// authenticated user (or, on scoped routes, no usable company scope).
+var ErrNoRequestUser = errors.New("rbac: request has no authenticated user")
+
+// Granted returns the permissions the request's user holds, resolved with the
+// same branch as RequireAny: in the session company/branch scope on routes
+// marked with ScopedRoute, and globally otherwise. Callers use it to decide
+// what to render or include; it never writes a response. A missing user or
+// scope yields ErrNoRequestUser; lookup failures are returned as-is.
+func (m Middleware) Granted(r *http.Request) ([]string, error) {
+	if isScopedRoute(r.Context()) {
+		identity, ok := shared.IdentityFromContext(r.Context())
+		if !ok {
+			return nil, ErrNoRequestUser
+		}
+		scope, ok := m.currentScope(r, identity.CompanyID)
+		if !ok {
+			return nil, ErrNoRequestUser
+		}
+		reader, ok := m.scopedReader()
+		if !ok {
+			return nil, ErrScopedRepositoryUnavailable
+		}
+		return reader.EffectivePermissionsInScope(r.Context(), identity.UserID, scope, time.Now().UTC())
+	}
+	userID, ok := m.currentUserID(r)
+	if !ok {
+		return nil, ErrNoRequestUser
+	}
+	return m.Service.EffectivePermissions(r.Context(), userID)
+}
+
 // RequireAll ensures the current user has all required permissions.
 func (m Middleware) RequireAll(perms ...string) func(http.Handler) http.Handler {
 	normalized := normalizePermissions(perms)

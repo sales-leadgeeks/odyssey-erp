@@ -249,3 +249,121 @@ func TestScopedMiddlewareAnyAndAll(t *testing.T) {
 		})
 	}
 }
+
+func TestMiddlewareGranted(t *testing.T) {
+	lookupErr := errors.New("lookup failed")
+	scopedHandler := func(called *bool, m Middleware, got *[]string, gotErr *error) http.Handler {
+		return ScopedRoute(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			*called = true
+			*got, *gotErr = m.Granted(r)
+		}))
+	}
+
+	tests := []struct {
+		name       string
+		scoped     bool
+		reader     func() PermissionReader
+		request    func(t *testing.T) *http.Request
+		want       []string
+		wantErr    error
+		wantScoped int64
+	}{
+		{
+			name: "global returns effective permissions",
+			reader: func() PermissionReader {
+				return stubPermissionReader{permissions: []string{"users.view", "roles.view"}}
+			},
+			request: func(t *testing.T) *http.Request { return authorizedRequest(t, "42") },
+			want:    []string{"users.view", "roles.view"},
+		},
+		{
+			name:    "global propagates lookup error",
+			reader:  func() PermissionReader { return stubPermissionReader{err: lookupErr} },
+			request: func(t *testing.T) *http.Request { return authorizedRequest(t, "42") },
+			wantErr: lookupErr,
+		},
+		{
+			name:    "global without user",
+			reader:  func() PermissionReader { return stubPermissionReader{permissions: []string{"users.view"}} },
+			request: func(*testing.T) *http.Request { return httptest.NewRequest(http.MethodGet, "/protected", nil) },
+			wantErr: ErrNoRequestUser,
+		},
+		{
+			name:   "scoped returns in-scope permissions",
+			scoped: true,
+			reader: func() PermissionReader {
+				return &stubScopedPermissionReader{scopedPermissions: []string{"inventory.view"}}
+			},
+			request:    func(t *testing.T) *http.Request { return requestWithSession(t, "42", "7", "") },
+			want:       []string{"inventory.view"},
+			wantScoped: 7,
+		},
+		{
+			name:    "scoped propagates lookup error",
+			scoped:  true,
+			reader:  func() PermissionReader { return &stubScopedPermissionReader{scopedErr: lookupErr} },
+			request: func(t *testing.T) *http.Request { return requestWithSession(t, "42", "7", "") },
+			wantErr: lookupErr,
+		},
+		{
+			name:   "scoped without user",
+			scoped: true,
+			reader: func() PermissionReader {
+				return &stubScopedPermissionReader{scopedPermissions: []string{"inventory.view"}}
+			},
+			request: func(*testing.T) *http.Request { return httptest.NewRequest(http.MethodGet, "/protected", nil) },
+			wantErr: ErrNoRequestUser,
+		},
+		{
+			name:   "scoped without company",
+			scoped: true,
+			reader: func() PermissionReader {
+				return &stubScopedPermissionReader{scopedPermissions: []string{"inventory.view"}}
+			},
+			request: func(t *testing.T) *http.Request { return authorizedRequest(t, "42") },
+			wantErr: ErrNoRequestUser,
+		},
+		{
+			name:    "scoped with legacy reader",
+			scoped:  true,
+			reader:  func() PermissionReader { return stubPermissionReader{permissions: []string{"users.view"}} },
+			request: func(t *testing.T) *http.Request { return requestWithSession(t, "42", "7", "") },
+			wantErr: ErrScopedRepositoryUnavailable,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := Middleware{Service: tt.reader()}
+			var (
+				got    []string
+				gotErr error
+			)
+			if tt.scoped {
+				called := false
+				scopedHandler(&called, m, &got, &gotErr).ServeHTTP(httptest.NewRecorder(), tt.request(t))
+				if !called {
+					t.Fatal("handler not invoked")
+				}
+				if tt.wantScoped != 0 {
+					reader := m.Service.(*stubScopedPermissionReader)
+					if reader.calls != 1 || reader.scope.CompanyID != tt.wantScoped {
+						t.Fatalf("scoped lookup = calls:%d scope:%+v", reader.calls, reader.scope)
+					}
+				}
+			} else {
+				got, gotErr = m.Granted(tt.request(t))
+			}
+			if !errors.Is(gotErr, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", gotErr, tt.wantErr)
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("granted = %v, want %v", got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Fatalf("granted = %v, want %v", got, tt.want)
+				}
+			}
+		})
+	}
+}
