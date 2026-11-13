@@ -52,7 +52,6 @@ type BankStatementLine struct {
 type Repository interface {
 	ImportStatement(ctx context.Context, accountID int64, statementDate time.Time, lines []ParsedStatementLine) (int64, error)
 	ConfirmStatement(ctx context.Context, id int64) error
-	PerformTransfer(ctx context.Context, req TransferRequest) error
 	BankAccountIDForCompany(ctx context.Context, companyID int64) (int64, error)
 	ListStatements(ctx context.Context, accountID int64, limit, offset int32) ([]BankStatement, error)
 	GetStatement(ctx context.Context, id int64) (BankStatement, error)
@@ -76,17 +75,6 @@ func (s *Service) ImportStatement(ctx context.Context, accountID int64, statemen
 // ConfirmStatement marks a statement as reconciled and accepts all suggested matches.
 func (s *Service) ConfirmStatement(ctx context.Context, id int64) error {
 	return s.repo.ConfirmStatement(ctx, id)
-}
-
-// PerformTransfer executes a bank transfer by creating a balanced journal entry.
-func (s *Service) PerformTransfer(ctx context.Context, req TransferRequest) error {
-	if req.FromBankAccountID == req.ToBankAccountID {
-		return ErrSameTransferAccount
-	}
-	if req.Amount <= 0 {
-		return ErrInvalidTransferAmount
-	}
-	return s.repo.PerformTransfer(ctx, req)
 }
 
 func (s *Service) BankAccountIDForCompany(ctx context.Context, companyID int64) (int64, error) {
