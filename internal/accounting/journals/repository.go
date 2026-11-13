@@ -225,6 +225,11 @@ func (r *txRepository) SourceLinked(ctx context.Context, module string, ref uuid
 	return exists, err
 }
 
+// EntryForeignToCompany reports whether any line of the entry is tagged to
+// another company or posts to another company's account (NULL is shared).
+// This predicate MUST stay identical to the foreign_entries CTE built by
+// buildScopeSQL in internal/accounting/accounts/repository.go, which keeps
+// foreign entries out of Trial Balance, Balance Sheet, Cash Flow and P&L.
 func (r *txRepository) EntryForeignToCompany(ctx context.Context, entryID, companyID int64) (bool, error) {
 	var foreign bool
 	err := r.tx.QueryRow(ctx, `SELECT EXISTS(

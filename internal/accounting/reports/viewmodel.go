@@ -1,5 +1,15 @@
 package reports
 
+import "time"
+
+// BalanceScope limits the account balance queries to one company's view of
+// the shared ledger and, optionally, to entries dated on or before AsOf.
+// A zero AsOf means no date bound. CompanyID must be positive.
+type BalanceScope struct {
+	CompanyID int64
+	AsOf      time.Time
+}
+
 // DimensionFilter limits reports to posted lines carrying a reporting dimension.
 type DimensionFilter struct {
 	DepartmentID int64

@@ -17,6 +17,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/accounts"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/reports"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	closepkg "github.com/odyssey-erp/odyssey-erp/internal/close"
 	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -607,10 +608,11 @@ func TestJournalVoidReverseTargetPeriodGuard(t *testing.T) {
 }
 
 // balanceOf returns the debit/credit that accounts.ListBalances (Trial Balance,
-// Balance Sheet, Cash Flow) reports for one account.
+// Balance Sheet, Cash Flow) reports for one account. The scope is the suite's
+// company: both accounts and every line it posts belong to it.
 func (s *jvSuite) balanceOf(accountID int64) (debit, credit float64) {
 	s.t.Helper()
-	rows, err := accounts.NewRepository(s.pool).ListBalances(context.Background())
+	rows, err := accounts.NewRepository(s.pool).ListBalances(context.Background(), reports.BalanceScope{CompanyID: s.companyID})
 	require.NoError(s.t, err)
 	for _, b := range rows {
 		if b.ID == accountID {

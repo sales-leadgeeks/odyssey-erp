@@ -21,12 +21,13 @@ import (
 // against them: go test ./internal/accounting/ -run TestReportPagesGolden -update
 var updateGolden = flag.Bool("update", false, "rewrite golden files in testdata/")
 
-// goldenRepo returns a fixed balances result for every balance query.
+// goldenRepo returns a fixed balances result for every balance query,
+// whatever the scope (the handlers' scoping is covered by report_scope_test.go).
 type goldenRepo struct{}
 
 func (goldenRepo) List(context.Context) ([]accounts.Account, error) { return nil, nil }
 
-func (goldenRepo) ListBalances(context.Context) ([]reports.AccountBalance, error) {
+func (goldenRepo) ListBalances(context.Context, reports.BalanceScope) ([]reports.AccountBalance, error) {
 	return []reports.AccountBalance{
 		{ID: 1, Code: "1100", Name: "Kas", Type: "ASSET", Opening: 1000, Debit: 5000, Credit: 1500},
 		{ID: 2, Code: "1200", Name: "Piutang Usaha", Type: "ASSET", Debit: 2500, Credit: 500},
@@ -37,11 +38,11 @@ func (goldenRepo) ListBalances(context.Context) ([]reports.AccountBalance, error
 	}, nil
 }
 
-func (goldenRepo) ListBalancesForPeriod(context.Context, int, time.Month) ([]reports.AccountBalance, error) {
+func (goldenRepo) ListBalancesForPeriod(context.Context, reports.BalanceScope, int, time.Month) ([]reports.AccountBalance, error) {
 	return nil, nil
 }
 
-func (goldenRepo) ListBalancesForPeriodAndDimensions(context.Context, int, time.Month, reports.DimensionFilter) ([]reports.AccountBalance, error) {
+func (goldenRepo) ListBalancesForPeriodAndDimensions(context.Context, reports.BalanceScope, int, time.Month, reports.DimensionFilter) ([]reports.AccountBalance, error) {
 	return nil, nil
 }
 
@@ -49,6 +50,8 @@ func (goldenRepo) ListBalancesForPeriodAndDimensions(context.Context, int, time.
 // through the real template engine with fixed data, session and clock, and
 // compares the bodies with testdata/*.golden.html. The CSRF manager is nil so
 // the token is empty; the clock is injected so the Balance Sheet date is fixed.
+// The session company is 1. Each page is rendered with no as_of and with an
+// empty as_of= (both mean no date bound) and both must equal the same golden.
 // Regenerate only for an intended template or output change (for example the
 // Phase 7.1 "Download PDF" links), never to silence a diff.
 func TestReportPagesGolden(t *testing.T) {
@@ -70,33 +73,45 @@ func TestReportPagesGolden(t *testing.T) {
 		{"balance sheet", "/accounting/balance-sheet", h.handleBalanceSheet, "balance_sheet.golden.html"},
 		{"cash flow", "/accounting/cash-flow", h.handleCashFlow, "cashflow.golden.html"},
 	}
+	queries := []struct {
+		name  string
+		query string
+	}{
+		{"no as_of", ""},
+		{"empty as_of", "?as_of="},
+	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := sessionContext(t, "7", "1")
-			req := httptest.NewRequest(http.MethodGet, tc.path, nil).WithContext(ctx)
-			rec := httptest.NewRecorder()
-			tc.handler(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		for _, q := range queries {
+			if *updateGolden && q.query != "" {
+				continue
 			}
-			got := rec.Body.Bytes()
-			path := filepath.Join("testdata", tc.golden)
-			if *updateGolden {
-				if err := os.MkdirAll("testdata", 0o755); err != nil {
-					t.Fatal(err)
+			t.Run(tc.name+"/"+q.name, func(t *testing.T) {
+				ctx := sessionContext(t, "7", "1")
+				req := httptest.NewRequest(http.MethodGet, tc.path+q.query, nil).WithContext(ctx)
+				rec := httptest.NewRecorder()
+				tc.handler(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 				}
-				if err := os.WriteFile(path, got, 0o644); err != nil {
-					t.Fatal(err)
+				got := rec.Body.Bytes()
+				path := filepath.Join("testdata", tc.golden)
+				if *updateGolden {
+					if err := os.MkdirAll("testdata", 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, got, 0o644); err != nil {
+						t.Fatal(err)
+					}
+					return
 				}
-				return
-			}
-			want, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read golden (run with -update to create): %v", err)
-			}
-			if string(want) != string(got) {
-				t.Errorf("%s differs from golden (run with -update only for an intended change)\n--- want (%d bytes)\n+++ got (%d bytes)", tc.golden, len(want), len(got))
-			}
-		})
+				want, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("read golden (run with -update to create): %v", err)
+				}
+				if string(want) != string(got) {
+					t.Errorf("%s differs from golden (run with -update only for an intended change)\n--- want (%d bytes)\n+++ got (%d bytes)", tc.golden, len(want), len(got))
+				}
+			})
+		}
 	}
 }

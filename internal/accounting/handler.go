@@ -474,8 +474,57 @@ func (h *Handler) handleGeneralLedger(w http.ResponseWriter, r *http.Request) {
 	h.accountHandler.List(w, r)
 }
 
+// reportScope returns the balance scope for the session's active company.
+// The company only ever comes from the session, never from the query or form.
+// Without a positive company it writes 403 and returns false, before any
+// query (the same fail-closed outcome as requireActiveCompany in
+// internal/app/router.go).
+func (h *Handler) reportScope(w http.ResponseWriter, r *http.Request) (reports.BalanceScope, bool) {
+	companyID := h.companyID(r)
+	if companyID <= 0 {
+		shared.WriteHTTPError(w, http.StatusForbidden, "")
+		return reports.BalanceScope{}, false
+	}
+	return reports.BalanceScope{CompanyID: companyID}, true
+}
+
+// reportAsOf applies the optional as_of=YYYY-MM-DD query parameter (Trial
+// Balance, Balance Sheet, Cash Flow) to scope. Absent or empty means no date
+// bound; any other value must parse as a date, else it writes 400 and
+// returns false.
+func reportAsOf(w http.ResponseWriter, r *http.Request, scope *reports.BalanceScope) bool {
+	raw := r.URL.Query().Get("as_of")
+	if raw == "" {
+		return true
+	}
+	asOf, err := time.Parse("2006-01-02", raw)
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Tanggal as_of harus berformat YYYY-MM-DD")
+		return false
+	}
+	scope.AsOf = asOf
+	return true
+}
+
+// writeScopeError writes 403 for accounts.ErrCompanyRequired (a second line
+// of defence behind reportScope) and reports whether it handled err.
+func writeScopeError(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, accounts.ErrCompanyRequired) {
+		shared.WriteHTTPError(w, http.StatusForbidden, "")
+		return true
+	}
+	return false
+}
+
 func (h *Handler) handleTrialBalance(w http.ResponseWriter, r *http.Request) {
-	balances, err := h.accountService.ListBalances(r.Context())
+	scope, ok := h.reportScope(w, r)
+	if !ok || !reportAsOf(w, r, &scope) {
+		return
+	}
+	balances, err := h.accountService.ListBalances(r.Context(), scope)
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.reportError(w, err)
 		return
@@ -488,26 +537,44 @@ func (h *Handler) handleTrialBalance(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleBalanceSheet(w http.ResponseWriter, r *http.Request) {
-	balances, err := h.accountService.ListBalances(r.Context())
+	scope, ok := h.reportScope(w, r)
+	if !ok || !reportAsOf(w, r, &scope) {
+		return
+	}
+	balances, err := h.accountService.ListBalances(r.Context(), scope)
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.reportError(w, err)
 		return
 	}
 	bs := reports.BuildBalanceSheet(balances)
 	data := map[string]any{"Report": bs, "AsOfDate": h.now()}
+	if !scope.AsOf.IsZero() {
+		// Date only: formatDate would print a time of day ("00:00").
+		data["AsOfLabel"] = scope.AsOf.Format("02 Jan 2006")
+	}
 	if err := h.templates.Render(w, "pages/finance/balance_sheet.html", view.TemplateData{Title: "Balance Sheet", CSRFToken: h.csrfToken(r), Data: data}); err != nil {
 		h.reportError(w, err)
 	}
 }
 
 func (h *Handler) handleProfitLoss(w http.ResponseWriter, r *http.Request) {
+	scope, ok := h.reportScope(w, r)
+	if !ok {
+		return
+	}
 	year, month, err := budgetPeriod(r, time.Now())
 	if err != nil {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "Periode harus berformat YYYY-MM")
 		return
 	}
 	filter := dimensionFilter(r)
-	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), year, month, filter)
+	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), scope, year, month, filter)
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.reportError(w, err)
 		return
@@ -521,7 +588,14 @@ func (h *Handler) handleNotImplemented(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *Handler) handleCashFlow(w http.ResponseWriter, r *http.Request) {
-	balances, err := h.accountService.ListBalances(r.Context())
+	scope, ok := h.reportScope(w, r)
+	if !ok || !reportAsOf(w, r, &scope) {
+		return
+	}
+	balances, err := h.accountService.ListBalances(r.Context(), scope)
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.logger.Error("list balances for cash flow", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "Gagal memuat data laporan")
@@ -543,13 +617,20 @@ func (h *Handler) handleCashFlow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleBudget(w http.ResponseWriter, r *http.Request) {
+	scope, ok := h.reportScope(w, r)
+	if !ok {
+		return
+	}
 	year, month, err := budgetPeriod(r, time.Now())
 	if err != nil {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "Periode harus berformat YYYY-MM")
 		return
 	}
 	filter := dimensionFilter(r)
-	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), year, month, filter)
+	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), scope, year, month, filter)
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.logger.Error("list balances for budget", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "Gagal memuat data laporan")
@@ -625,12 +706,19 @@ func (h *Handler) renderProfitLoss(w http.ResponseWriter, r *http.Request, repor
 }
 
 func (h *Handler) handleProfitLossExcel(w http.ResponseWriter, r *http.Request) {
+	scope, ok := h.reportScope(w, r)
+	if !ok {
+		return
+	}
 	year, month, err := budgetPeriod(r, time.Now())
 	if err != nil {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "Periode harus berformat YYYY-MM")
 		return
 	}
-	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), year, month, dimensionFilter(r))
+	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), scope, year, month, dimensionFilter(r))
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.reportError(w, err)
 		return
@@ -649,12 +737,19 @@ func (h *Handler) handleProfitLossExcel(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handleBudgetExcel(w http.ResponseWriter, r *http.Request) {
+	scope, ok := h.reportScope(w, r)
+	if !ok {
+		return
+	}
 	year, month, err := budgetPeriod(r, time.Now())
 	if err != nil {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "Periode harus berformat YYYY-MM")
 		return
 	}
-	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), year, month, dimensionFilter(r))
+	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), scope, year, month, dimensionFilter(r))
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.reportError(w, err)
 		return

@@ -5,22 +5,74 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/reports"
 )
 
 type Repository interface {
 	List(ctx context.Context) ([]Account, error)
-	ListBalances(ctx context.Context) ([]reports.AccountBalance, error)
-	ListBalancesForPeriod(ctx context.Context, year int, month time.Month) ([]reports.AccountBalance, error)
-	ListBalancesForPeriodAndDimensions(ctx context.Context, year int, month time.Month, filter reports.DimensionFilter) ([]reports.AccountBalance, error)
+	ListBalances(ctx context.Context, scope reports.BalanceScope) ([]reports.AccountBalance, error)
+	ListBalancesForPeriod(ctx context.Context, scope reports.BalanceScope, year int, month time.Month) ([]reports.AccountBalance, error)
+	ListBalancesForPeriodAndDimensions(ctx context.Context, scope reports.BalanceScope, year int, month time.Month, filter reports.DimensionFilter) ([]reports.AccountBalance, error)
 }
 
-func (r *repository) ListBalancesForPeriod(ctx context.Context, year int, month time.Month) ([]reports.AccountBalance, error) {
-	return r.ListBalancesForPeriodAndDimensions(ctx, year, month, reports.DimensionFilter{})
+// Querier is the one database method the repository needs; *pgxpool.Pool
+// satisfies it, and so does pgxmock in tests.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-func (r *repository) ListBalancesForPeriodAndDimensions(ctx context.Context, year int, month time.Month, filter reports.DimensionFilter) ([]reports.AccountBalance, error) {
+// scopeSQL holds the SQL fragments that apply a reports.BalanceScope to a
+// balance query.
+type scopeSQL struct {
+	// CTE is prefixed to the query and lists the ids of the journal entries
+	// that are foreign to the scope's company.
+	CTE string
+	// EntryFilter is appended to the conditions on journal_entries je (it
+	// starts with " AND "): it drops foreign entries in full and, when AsOf is
+	// set, entries dated after it.
+	EntryFilter string
+	// AccountWhere is the outer predicate on accounts a: shared accounts and
+	// the company's own accounts stay listed, other companies' do not.
+	AccountWhere string
+	// Args are the caller's args with the company id (and the as-of date when
+	// set) appended.
+	Args []any
+}
+
+// buildScopeSQL returns the fragments for scope, numbering its placeholders
+// after the len(args) arguments the caller already uses.
+//
+// An entry is foreign to company C when any of its lines has dim_company_id
+// set to another company, or posts to an account whose company_id is another
+// company; NULL on either column is shared. This predicate MUST stay identical
+// to journals txRepository.EntryForeignToCompany
+// (internal/accounting/journals/repository.go), which void/reverse uses to
+// decide which entries a company owns.
+func buildScopeSQL(scope reports.BalanceScope, args []any) scopeSQL {
+	out := make([]any, len(args), len(args)+2)
+	copy(out, args)
+	out = append(out, scope.CompanyID)
+	company := fmt.Sprintf("$%d", len(out))
+	entry := " AND NOT EXISTS (SELECT 1 FROM foreign_entries fe WHERE fe.je_id = je.id)"
+	if !scope.AsOf.IsZero() {
+		out = append(out, scope.AsOf)
+		entry += fmt.Sprintf(" AND je.date <= $%d", len(out))
+	}
+	return scopeSQL{
+		CTE: "WITH foreign_entries AS (SELECT DISTINCT fl.je_id FROM journal_lines fl LEFT JOIN accounts fa ON fa.id = fl.account_id WHERE (fl.dim_company_id IS NOT NULL AND fl.dim_company_id <> " +
+			company + ") OR (fa.company_id IS NOT NULL AND fa.company_id <> " + company + "))",
+		EntryFilter:  entry,
+		AccountWhere: "(a.company_id IS NULL OR a.company_id = " + company + ")",
+		Args:         out,
+	}
+}
+
+func (r *repository) ListBalancesForPeriod(ctx context.Context, scope reports.BalanceScope, year int, month time.Month) ([]reports.AccountBalance, error) {
+	return r.ListBalancesForPeriodAndDimensions(ctx, scope, year, month, reports.DimensionFilter{})
+}
+
+func (r *repository) ListBalancesForPeriodAndDimensions(ctx context.Context, scope reports.BalanceScope, year int, month time.Month, filter reports.DimensionFilter) ([]reports.AccountBalance, error) {
 	start := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(0, 1, 0)
 	args := []any{start, end}
@@ -33,7 +85,9 @@ func (r *repository) ListBalancesForPeriodAndDimensions(ctx context.Context, yea
 		args = append(args, filter.CostCenterID)
 		where += " AND jl.cost_center_id = $" + fmt.Sprint(len(args))
 	}
-	rows, err := r.db.Query(ctx, `
+	sc := buildScopeSQL(scope, args)
+	where += sc.EntryFilter
+	rows, err := r.db.Query(ctx, sc.CTE+`
 		SELECT a.id, a.code, a.name, a.type,
 		       0.0 AS opening,
 		       COALESCE(SUM(jl.debit), 0)::double precision AS debit,
@@ -45,8 +99,9 @@ func (r *repository) ListBalancesForPeriodAndDimensions(ctx context.Context, yea
 			JOIN journal_entries je ON je.id = jl.je_id
 		`+where+`
 		) jl ON a.id = jl.account_id
+		WHERE `+sc.AccountWhere+`
 		GROUP BY a.id, a.code, a.name, a.type
-		ORDER BY a.code`, args...)
+		ORDER BY a.code`, sc.Args...)
 	if err != nil {
 		return nil, err
 	}
@@ -64,10 +119,11 @@ func (r *repository) ListBalancesForPeriodAndDimensions(ctx context.Context, yea
 }
 
 type repository struct {
-	db *pgxpool.Pool
+	db Querier
 }
 
-func NewRepository(db *pgxpool.Pool) Repository {
+// NewRepository returns the PostgreSQL repository; pass a *pgxpool.Pool.
+func NewRepository(db Querier) Repository {
 	return &repository{db: db}
 }
 
@@ -89,9 +145,13 @@ func (r *repository) List(ctx context.Context) ([]Account, error) {
 	return accounts, rows.Err()
 }
 
-func (r *repository) ListBalances(ctx context.Context) ([]reports.AccountBalance, error) {
+func (r *repository) ListBalances(ctx context.Context, scope reports.BalanceScope) ([]reports.AccountBalance, error) {
 	// Simple aggregation of POSTED journal lines (VOID entries are excluded; accounts without lines are kept). In a production app, we'd use a summary table or MV.
-	rows, err := r.db.Query(ctx, `
+	// The scope's entry conditions sit in the inner join's ON clause, inside
+	// the parentheses: an outer WHERE on jl/je would turn the LEFT JOIN into an
+	// inner join and drop visible accounts that have no qualifying lines.
+	sc := buildScopeSQL(scope, nil)
+	rows, err := r.db.Query(ctx, sc.CTE+`
 		SELECT a.id, a.code, a.name, a.type,
 		       0.0 AS opening,
 		       COALESCE(SUM(jl.debit), 0)::double precision AS debit,
@@ -99,11 +159,12 @@ func (r *repository) ListBalances(ctx context.Context) ([]reports.AccountBalance
 		FROM accounts a
 		LEFT JOIN (
 			journal_lines jl
-			JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED'
+			JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED'`+sc.EntryFilter+`
 		) ON a.id = jl.account_id
+		WHERE `+sc.AccountWhere+`
 		GROUP BY a.id, a.code, a.name, a.type
 		ORDER BY a.code
-	`)
+	`, sc.Args...)
 	if err != nil {
 		return nil, err
 	}
