@@ -272,7 +272,9 @@ func main() {
 	mappingRepo := mappings.NewRepository(dbpool)
 
 	journalService := journals.NewService(journalRepo, auditLogger, closeService)
+	reportClient := report.NewClient(cfg.GotenbergURL)
 	accountingHandler := accounting.NewHandler(logger, dbpool, templates, csrfManager, auditLogger, closeService)
+	accountingHandler.SetPDFClient(reportClient)
 	accountingHandler.SetAssetDisposer(fixedassets.NewService(dbpool, journalService).WithPeriodGuard(closeService))
 	integrationHooks := integration.NewHooks(journalService, periodRepo, mappingRepo)
 
@@ -569,7 +571,6 @@ func main() {
 
 	masterdataHandler := masterdata.NewHandler(logger, dbpool, templates, csrfManager, sessionManager, rbacMiddleware)
 
-	reportClient := report.NewClient(cfg.GotenbergURL)
 	payrollProcessor := payroll.NewPayslipProcessor(payrollRepo, reportClient, nil)
 	payrollHandler := payroll.NewHandler(logger, payrollService, payrollProcessor, templates, csrfManager, rbacMiddleware)
 	reportHandler := report.NewHandler(reportClient, logger)

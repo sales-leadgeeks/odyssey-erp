@@ -44,6 +44,7 @@
             <h1 class="page-title">Balance sheet</h1>
             <p class="page-subtitle">Financial position as of {{ if .Data.AsOfLabel }}{{ .Data.AsOfLabel }}{{ else }}{{ .Data.AsOfDate | formatDate }}{{ end }}.</p>
         </div>
+        <a class="btn btn--secondary" href="/accounting/finance/reports/bs/pdf{{ if .Data.AsOfValue }}?as_of={{ .Data.AsOfValue }}{{ end }}">Download PDF</a>
     </header>
 
     {{ template "finance/bs-section" .Data.Report.Assets }}

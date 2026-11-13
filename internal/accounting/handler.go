@@ -37,14 +37,18 @@ type Handler struct {
 	banksHandler   *banks.Handler
 	budgets        BudgetRepository
 	db             *pgxpool.Pool
-	audit          journals.AuditPort
-	csrf           *shared.CSRFManager
-	assets         *assets.Service
-	dimensions     *dimensions.Service
-	schedules      *schedules.Service
-	ledgerGuard    func(http.Handler) http.Handler
-	assetDisposer  AssetDisposer
-	now            func() time.Time
+	// dimensionLister overrides the database read in listDimensions (tests).
+	dimensionLister func(r *http.Request, table string) []reportDimension
+	audit           journals.AuditPort
+	csrf            *shared.CSRFManager
+	assets          *assets.Service
+	dimensions      *dimensions.Service
+	schedules       *schedules.Service
+	ledgerGuard     func(http.Handler) http.Handler
+	assetDisposer   AssetDisposer
+	now             func() time.Time
+	pdf             PDFClient
+	companyName     CompanyNameFunc
 }
 
 // AssetDisposer disposes a fixed asset atomically (journal, disposal row, status).
@@ -94,6 +98,7 @@ func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, c
 		dimensions:     dimService,
 		schedules:      schedService,
 		now:            time.Now,
+		companyName:    companyNameFromDB(db),
 	}
 }
 
@@ -148,9 +153,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Get("/pnl/export.xlsx", h.handleProfitLossExcel)
 	r.Get("/budget/export.xlsx", h.handleBudgetExcel)
 
-	r.Get("/finance/reports/trial-balance/pdf", h.handleNotImplemented)
-	r.Get("/finance/reports/pl/pdf", h.handleNotImplemented)
-	r.Get("/finance/reports/bs/pdf", h.handleNotImplemented)
+	r.Get("/finance/reports/trial-balance/pdf", h.handleTrialBalancePDF)
+	r.Get("/finance/reports/pl/pdf", h.handleProfitLossPDF)
+	r.Get("/finance/reports/bs/pdf", h.handleBalanceSheetPDF)
 }
 
 func (h *Handler) companyID(r *http.Request) int64 {
@@ -490,15 +495,16 @@ func (h *Handler) reportScope(w http.ResponseWriter, r *http.Request) (reports.B
 
 // reportAsOf applies the optional as_of=YYYY-MM-DD query parameter (Trial
 // Balance, Balance Sheet, Cash Flow) to scope. Absent or empty means no date
-// bound; any other value must parse as a date, else it writes 400 and
-// returns false.
+// bound; any other value must parse as a date in or after 1900 (so that, for
+// example, 0001-01-01 cannot pass as a zero "no bound" date), else it writes
+// 400 and returns false.
 func reportAsOf(w http.ResponseWriter, r *http.Request, scope *reports.BalanceScope) bool {
 	raw := r.URL.Query().Get("as_of")
 	if raw == "" {
 		return true
 	}
 	asOf, err := time.Parse("2006-01-02", raw)
-	if err != nil {
+	if err != nil || asOf.Year() < 1900 {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "Tanggal as_of harus berformat YYYY-MM-DD")
 		return false
 	}
@@ -531,6 +537,9 @@ func (h *Handler) handleTrialBalance(w http.ResponseWriter, r *http.Request) {
 	}
 	tb := reports.BuildTrialBalance(balances)
 	data := map[string]any{"Report": tb}
+	if !scope.AsOf.IsZero() {
+		data["AsOfValue"] = scope.AsOf.Format("2006-01-02")
+	}
 	if err := h.templates.Render(w, "pages/finance/trial_balance.html", view.TemplateData{Title: "Trial Balance", CSRFToken: h.csrfToken(r), Data: data}); err != nil {
 		h.reportError(w, err)
 	}
@@ -554,6 +563,7 @@ func (h *Handler) handleBalanceSheet(w http.ResponseWriter, r *http.Request) {
 	if !scope.AsOf.IsZero() {
 		// Date only: formatDate would print a time of day ("00:00").
 		data["AsOfLabel"] = scope.AsOf.Format("02 Jan 2006")
+		data["AsOfValue"] = scope.AsOf.Format("2006-01-02")
 	}
 	if err := h.templates.Render(w, "pages/finance/balance_sheet.html", view.TemplateData{Title: "Balance Sheet", CSRFToken: h.csrfToken(r), Data: data}); err != nil {
 		h.reportError(w, err)
@@ -580,11 +590,6 @@ func (h *Handler) handleProfitLoss(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.renderProfitLoss(w, r, reports.BuildProfitAndLoss(balances), year, month, filter)
-}
-
-func (h *Handler) handleNotImplemented(w http.ResponseWriter, _ *http.Request) {
-	h.logger.Info("ledger handler invoked", slog.String("path", "finance"))
-	shared.WriteHTTPError(w, http.StatusNotImplemented, "")
 }
 
 func (h *Handler) handleCashFlow(w http.ResponseWriter, r *http.Request) {
@@ -680,6 +685,12 @@ func dimensionFilter(r *http.Request) reports.DimensionFilter {
 
 func (h *Handler) listDimensions(r *http.Request, table string) []reportDimension {
 	if table != "departments" && table != "cost_centers" {
+		return nil
+	}
+	if h.dimensionLister != nil {
+		return h.dimensionLister(r, table)
+	}
+	if h.db == nil {
 		return nil
 	}
 	rows, err := h.db.Query(r.Context(), "SELECT id, name FROM "+table+" WHERE is_active = true ORDER BY name")

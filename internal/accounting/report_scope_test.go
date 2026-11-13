@@ -149,6 +149,9 @@ func TestReportAsOfParameter(t *testing.T) {
 		{"invalid month", "?as_of=2026-13-01", http.StatusBadRequest, time.Time{}},
 		{"wrong layout", "?as_of=15/06/2026", http.StatusBadRequest, time.Time{}},
 		{"with time", "?as_of=2026-06-15T10:00:00Z", http.StatusBadRequest, time.Time{}},
+		{"year 1 would mean no bound", "?as_of=0001-01-01", http.StatusBadRequest, time.Time{}},
+		{"before 1900", "?as_of=1899-12-31", http.StatusBadRequest, time.Time{}},
+		{"1900 accepted", "?as_of=1900-01-01", http.StatusOK, time.Date(1900, time.January, 1, 0, 0, 0, 0, time.UTC)},
 	}
 	for _, hc := range asOfHandlers {
 		for _, tc := range cases {
@@ -177,7 +180,7 @@ func TestReportAsOfParameter(t *testing.T) {
 							t.Fatalf("balance sheet without as_of lost the clock label: %s", body)
 						}
 					} else {
-						if !strings.Contains(body, "as of 15 Jun 2026.") || strings.Contains(body, "00:00") {
+						if !strings.Contains(body, "as of "+tc.wantAsOf.Format("02 Jan 2006")+".") || strings.Contains(body, "00:00") {
 							t.Fatalf("balance sheet as_of label wrong: %s", body)
 						}
 					}

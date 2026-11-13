@@ -52,8 +52,9 @@ func (goldenRepo) ListBalancesForPeriodAndDimensions(context.Context, reports.Ba
 // the token is empty; the clock is injected so the Balance Sheet date is fixed.
 // The session company is 1. Each page is rendered with no as_of and with an
 // empty as_of= (both mean no date bound) and both must equal the same golden.
-// Regenerate only for an intended template or output change (for example the
-// Phase 7.1 "Download PDF" links), never to silence a diff.
+// Regenerate only for an intended template or output change, never to silence
+// a diff. Step 7.1 regenerated trial_balance and balance_sheet for its
+// intended "Download PDF" links (one added line each; cash flow unchanged).
 func TestReportPagesGolden(t *testing.T) {
 	engine, err := view.NewEngine()
 	if err != nil {
