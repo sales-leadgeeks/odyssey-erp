@@ -90,14 +90,17 @@ func (r *repository) List(ctx context.Context) ([]Account, error) {
 }
 
 func (r *repository) ListBalances(ctx context.Context) ([]reports.AccountBalance, error) {
-	// Simple aggregation of journal lines. In a production app, we'd use a summary table or MV.
+	// Simple aggregation of POSTED journal lines (VOID entries are excluded; accounts without lines are kept). In a production app, we'd use a summary table or MV.
 	rows, err := r.db.Query(ctx, `
 		SELECT a.id, a.code, a.name, a.type,
 		       0.0 AS opening,
 		       COALESCE(SUM(jl.debit), 0)::double precision AS debit,
 		       COALESCE(SUM(jl.credit), 0)::double precision AS credit
 		FROM accounts a
-		LEFT JOIN journal_lines jl ON a.id = jl.account_id
+		LEFT JOIN (
+			journal_lines jl
+			JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED'
+		) ON a.id = jl.account_id
 		GROUP BY a.id, a.code, a.name, a.type
 		ORDER BY a.code
 	`)
