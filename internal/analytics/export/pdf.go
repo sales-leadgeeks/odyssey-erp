@@ -46,7 +46,7 @@ func (p *PDFExporter) RenderDashboard(ctx context.Context, payload DashboardPayl
 	html := buildHTML(payload)
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
-	part, err := writer.CreateFormFile("files", "dashboard.html")
+	part, err := writer.CreateFormFile("files", "index.html")
 	if err != nil {
 		return nil, err
 	}

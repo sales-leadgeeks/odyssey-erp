@@ -35,6 +35,16 @@ func TestPDFExporterRender(t *testing.T) {
 		if err := r.ParseMultipartForm(4 << 10); err != nil {
 			t.Fatalf("unexpected parse error: %v", err)
 		}
+		for field, headers := range r.MultipartForm.File {
+			for _, fh := range headers {
+				if field != "files" || fh.Filename != "index.html" {
+					t.Fatalf("unexpected part field=%q filename=%q, want files/index.html", field, fh.Filename)
+				}
+			}
+		}
+		if len(r.MultipartForm.File["files"]) != 1 {
+			t.Fatalf("expected one files part, got %d", len(r.MultipartForm.File["files"]))
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("PDF"))
 	}))
