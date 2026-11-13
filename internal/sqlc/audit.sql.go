@@ -32,15 +32,25 @@ WHERE a.occurred_at BETWEEN $1 AND $2
   AND ($3::text IS NULL OR a.actor_id::text = $3::text)
   AND ($4::text IS NULL OR a.entity = $4::text)
   AND ($5::text IS NULL OR a.action = $5::text)
+  AND COALESCE(CASE WHEN a.meta->>'company_id' ~ '^[1-9][0-9]{0,17}$'
+                    THEN (a.meta->>'company_id')::bigint END,
+               $6::bigint) = $6::bigint
+  AND (je.id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM journal_lines jl
+        LEFT JOIN accounts ac ON ac.id = jl.account_id
+        WHERE jl.je_id = je.id
+          AND ((jl.dim_company_id IS NOT NULL AND jl.dim_company_id <> $6::bigint)
+            OR (ac.company_id IS NOT NULL AND ac.company_id <> $6::bigint))))
 ORDER BY a.occurred_at DESC
 `
 
 type AuditTimelineAllParams struct {
-	FromAt pgtype.Timestamptz `json:"from_at"`
-	ToAt   pgtype.Timestamptz `json:"to_at"`
-	Actor  pgtype.Text        `json:"actor"`
-	Entity pgtype.Text        `json:"entity"`
-	Action pgtype.Text        `json:"action"`
+	FromAt    pgtype.Timestamptz `json:"from_at"`
+	ToAt      pgtype.Timestamptz `json:"to_at"`
+	Actor     pgtype.Text        `json:"actor"`
+	Entity    pgtype.Text        `json:"entity"`
+	Action    pgtype.Text        `json:"action"`
+	CompanyID int64              `json:"company_id"`
 }
 
 type AuditTimelineAllRow struct {
@@ -60,6 +70,7 @@ func (q *Queries) AuditTimelineAll(ctx context.Context, arg AuditTimelineAllPara
 		arg.Actor,
 		arg.Entity,
 		arg.Action,
+		arg.CompanyID,
 	)
 	if err != nil {
 		return nil, err
@@ -87,7 +98,7 @@ func (q *Queries) AuditTimelineAll(ctx context.Context, arg AuditTimelineAllPara
 	return items, nil
 }
 
-const auditTimelineWindow = `-- name: AuditTimelineWindow :many
+const auditTimelineLimited = `-- name: AuditTimelineLimited :many
 SELECT a.occurred_at AS at,
        COALESCE(u.email, a.actor_id::text) AS actor,
        a.action,
@@ -108,8 +119,110 @@ WHERE a.occurred_at BETWEEN $1 AND $2
   AND ($3::text IS NULL OR a.actor_id::text = $3::text)
   AND ($4::text IS NULL OR a.entity = $4::text)
   AND ($5::text IS NULL OR a.action = $5::text)
+  AND COALESCE(CASE WHEN a.meta->>'company_id' ~ '^[1-9][0-9]{0,17}$'
+                    THEN (a.meta->>'company_id')::bigint END,
+               $6::bigint) = $6::bigint
+  AND (je.id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM journal_lines jl
+        LEFT JOIN accounts ac ON ac.id = jl.account_id
+        WHERE jl.je_id = je.id
+          AND ((jl.dim_company_id IS NOT NULL AND jl.dim_company_id <> $6::bigint)
+            OR (ac.company_id IS NOT NULL AND ac.company_id <> $6::bigint))))
 ORDER BY a.occurred_at DESC
-LIMIT $7 OFFSET $6
+LIMIT $7
+`
+
+type AuditTimelineLimitedParams struct {
+	FromAt    pgtype.Timestamptz `json:"from_at"`
+	ToAt      pgtype.Timestamptz `json:"to_at"`
+	Actor     pgtype.Text        `json:"actor"`
+	Entity    pgtype.Text        `json:"entity"`
+	Action    pgtype.Text        `json:"action"`
+	CompanyID int64              `json:"company_id"`
+	LimitRows int32              `json:"limit_rows"`
+}
+
+type AuditTimelineLimitedRow struct {
+	At         pgtype.Timestamptz `json:"at"`
+	Actor      string             `json:"actor"`
+	Action     string             `json:"action"`
+	Entity     string             `json:"entity"`
+	EntityID   string             `json:"entity_id"`
+	JournalNo  pgtype.Int8        `json:"journal_no"`
+	PeriodCode pgtype.Text        `json:"period_code"`
+}
+
+// Same rows and order as AuditTimelineAll, capped in SQL. The PDF export asks
+// for one row more than it prints so it can tell that the result was cut.
+func (q *Queries) AuditTimelineLimited(ctx context.Context, arg AuditTimelineLimitedParams) ([]AuditTimelineLimitedRow, error) {
+	rows, err := q.db.Query(ctx, auditTimelineLimited,
+		arg.FromAt,
+		arg.ToAt,
+		arg.Actor,
+		arg.Entity,
+		arg.Action,
+		arg.CompanyID,
+		arg.LimitRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditTimelineLimitedRow
+	for rows.Next() {
+		var i AuditTimelineLimitedRow
+		if err := rows.Scan(
+			&i.At,
+			&i.Actor,
+			&i.Action,
+			&i.Entity,
+			&i.EntityID,
+			&i.JournalNo,
+			&i.PeriodCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const auditTimelineWindow = `-- name: AuditTimelineWindow :many
+
+SELECT a.occurred_at AS at,
+       COALESCE(u.email, a.actor_id::text) AS actor,
+       a.action,
+       a.entity,
+       a.entity_id::text AS entity_id,
+       je.number AS journal_no,
+       p.code AS period_code
+FROM audit_logs a
+LEFT JOIN users u ON u.id = a.actor_id
+LEFT JOIN source_links sl
+       ON sl.module = a.entity
+      AND sl.ref_id::text = a.entity_id::text
+LEFT JOIN journal_entries je
+       ON (a.entity = 'journal_entries' AND je.id::text = a.entity_id::text)
+       OR (sl.je_id = je.id)
+LEFT JOIN periods p ON p.id = je.period_id
+WHERE a.occurred_at BETWEEN $1 AND $2
+  AND ($3::text IS NULL OR a.actor_id::text = $3::text)
+  AND ($4::text IS NULL OR a.entity = $4::text)
+  AND ($5::text IS NULL OR a.action = $5::text)
+  AND COALESCE(CASE WHEN a.meta->>'company_id' ~ '^[1-9][0-9]{0,17}$'
+                    THEN (a.meta->>'company_id')::bigint END,
+               $6::bigint) = $6::bigint
+  AND (je.id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM journal_lines jl
+        LEFT JOIN accounts ac ON ac.id = jl.account_id
+        WHERE jl.je_id = je.id
+          AND ((jl.dim_company_id IS NOT NULL AND jl.dim_company_id <> $6::bigint)
+            OR (ac.company_id IS NOT NULL AND ac.company_id <> $6::bigint))))
+ORDER BY a.occurred_at DESC
+LIMIT $8 OFFSET $7
 `
 
 type AuditTimelineWindowParams struct {
@@ -118,6 +231,7 @@ type AuditTimelineWindowParams struct {
 	Actor      pgtype.Text        `json:"actor"`
 	Entity     pgtype.Text        `json:"entity"`
 	Action     pgtype.Text        `json:"action"`
+	CompanyID  int64              `json:"company_id"`
 	OffsetRows int32              `json:"offset_rows"`
 	LimitRows  int32              `json:"limit_rows"`
 }
@@ -132,6 +246,18 @@ type AuditTimelineWindowRow struct {
 	PeriodCode pgtype.Text        `json:"period_code"`
 }
 
+// Company scope (all audit timeline queries): an audit row is hidden from
+// company C when it is explicitly another company's, that is when
+//
+//	(a) meta->>'company_id' is a positive integer other than C, or
+//	(b) the journal entry it resolves to (directly for entity
+//	    'journal_entries', or through source_links) is foreign to C: any line
+//	    tagged with dim_company_id <> C or posting to an account whose
+//	    company_id <> C. This is the EntryForeignToCompany predicate
+//	    (internal/accounting/journals/repository.go).
+//
+// audit_logs has no company column, so rows with neither attribution stay
+// visible to every company. sqlc.arg(company_id) always comes from the session.
 func (q *Queries) AuditTimelineWindow(ctx context.Context, arg AuditTimelineWindowParams) ([]AuditTimelineWindowRow, error) {
 	rows, err := q.db.Query(ctx, auditTimelineWindow,
 		arg.FromAt,
@@ -139,6 +265,7 @@ func (q *Queries) AuditTimelineWindow(ctx context.Context, arg AuditTimelineWind
 		arg.Actor,
 		arg.Entity,
 		arg.Action,
+		arg.CompanyID,
 		arg.OffsetRows,
 		arg.LimitRows,
 	)

@@ -551,6 +551,7 @@ func main() {
 	auditRepo := audit.NewRepository(dbpool)
 	auditService := audit.NewService(auditRepo)
 	auditExporter := audit.NewExporter(templates)
+	auditExporter.SetPDFClient(reportClient)
 	auditHandler := audithttp.NewHandler(logger, auditService, templates, auditExporter, rbacService)
 	metrics := observability.NewMetrics()
 	jobmetrics.NewMetrics(metrics.Registerer())

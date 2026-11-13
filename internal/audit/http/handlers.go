@@ -26,6 +26,7 @@ const (
 type TimelineService interface {
 	Timeline(ctx context.Context, filters audit.TimelineFilters) (audit.Result, error)
 	Export(ctx context.Context, filters audit.TimelineFilters) ([]audit.TimelineRow, error)
+	ExportLimited(ctx context.Context, filters audit.TimelineFilters, limit int) ([]audit.TimelineRow, error)
 }
 
 // Exporter writes audit timeline exports.
@@ -75,16 +76,21 @@ func (h *Handler) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		h.respondAuthError(w, err)
 		return
 	}
+	companyID, ok := requireCompany(w, sess)
+	if !ok {
+		return
+	}
 
 	filters, err := h.parseFilters(r)
 	if err != nil {
 		h.handleFilterError(w, err)
 		return
 	}
+	filters.CompanyID = companyID
 
 	result, err := h.service.Timeline(r.Context(), filters)
 	if err != nil {
-		h.handleServerError(w, "load audit timeline", err)
+		h.handleQueryError(w, "load audit timeline", err)
 		return
 	}
 
@@ -115,14 +121,19 @@ func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request) {
 		h.respondAuthError(w, err)
 		return
 	}
+	companyID, ok := requireCompany(w, sess)
+	if !ok {
+		return
+	}
 	filters, err := h.parseFilters(r)
 	if err != nil {
 		h.handleFilterError(w, err)
 		return
 	}
+	filters.CompanyID = companyID
 	rows, err := h.service.Export(r.Context(), filters)
 	if err != nil {
-		h.handleServerError(w, "export audit timeline", err)
+		h.handleQueryError(w, "export audit timeline", err)
 		return
 	}
 	csvBytes, err := h.exporter.WriteCSV(rows)
@@ -147,24 +158,34 @@ func (h *Handler) handlePDF(w http.ResponseWriter, r *http.Request) {
 		h.respondAuthError(w, err)
 		return
 	}
+	companyID, ok := requireCompany(w, sess)
+	if !ok {
+		return
+	}
 	filters, err := h.parseFilters(r)
 	if err != nil {
 		h.handleFilterError(w, err)
 		return
 	}
-	rows, err := h.service.Export(r.Context(), filters)
+	filters.CompanyID = companyID
+	// One row past the cap tells RenderPDF that the timeline was cut.
+	rows, err := h.service.ExportLimited(r.Context(), filters, audit.MaxPDFRows+1)
 	if err != nil {
-		h.handleServerError(w, "export pdf data", err)
+		h.handleQueryError(w, "export pdf data", err)
 		return
 	}
 	vm := h.buildViewModel(filters, audit.Result{Rows: rows, Paging: audit.PagingInfo{Page: 1, PageSize: len(rows)}})
 	pdfBytes, err := h.exporter.RenderPDF(r.Context(), vm)
 	if err != nil {
-		if errors.Is(err, audit.ErrPDFUnavailable) {
-			http.Error(w, "PDF export belum tersedia", http.StatusNotImplemented)
-			return
+		switch {
+		case errors.Is(err, audit.ErrPDFUnavailable):
+			http.Error(w, "Layanan PDF belum tersedia", http.StatusServiceUnavailable)
+		case errors.Is(err, audit.ErrPDFConversion):
+			h.logger.Error("convert audit timeline pdf", slog.Any("error", err))
+			http.Error(w, "Gagal membuat PDF audit timeline", http.StatusBadGateway)
+		default:
+			h.handleServerError(w, "render audit timeline pdf", err)
 		}
-		h.handleServerError(w, "render pdf", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/pdf")
@@ -272,6 +293,32 @@ func (h *Handler) authorize(ctx context.Context, sess *shared.Session, perm stri
 		}
 	}
 	return errPermissionDenied
+}
+
+// requireCompany returns the session's active company. The company only ever
+// comes from the session, never from the query string or form. Without a
+// positive company it writes 403 and returns false, before any timeline query
+// (the same rule as reportScope in internal/accounting/handler.go).
+func requireCompany(w http.ResponseWriter, sess *shared.Session) (int64, bool) {
+	var companyID int64
+	if sess != nil {
+		companyID, _ = strconv.ParseInt(strings.TrimSpace(sess.Get("company_id")), 10, 64)
+	}
+	if companyID <= 0 {
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		return 0, false
+	}
+	return companyID, true
+}
+
+// handleQueryError maps audit.ErrCompanyRequired to 403 as a second line of
+// defence behind requireCompany; any other error is a 500.
+func (h *Handler) handleQueryError(w http.ResponseWriter, message string, err error) {
+	if errors.Is(err, audit.ErrCompanyRequired) {
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		return
+	}
+	h.handleServerError(w, message, err)
 }
 
 func (h *Handler) respondAuthError(w http.ResponseWriter, err error) {

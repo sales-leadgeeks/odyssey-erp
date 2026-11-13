@@ -37,6 +37,19 @@ type Querier interface {
 	AssignShipmentTransportFleet(ctx context.Context, arg AssignShipmentTransportFleetParams) error
 	AttachPermissionToRole(ctx context.Context, arg AttachPermissionToRoleParams) error
 	AuditTimelineAll(ctx context.Context, arg AuditTimelineAllParams) ([]AuditTimelineAllRow, error)
+	// Same rows and order as AuditTimelineAll, capped in SQL. The PDF export asks
+	// for one row more than it prints so it can tell that the result was cut.
+	AuditTimelineLimited(ctx context.Context, arg AuditTimelineLimitedParams) ([]AuditTimelineLimitedRow, error)
+	// Company scope (all audit timeline queries): an audit row is hidden from
+	// company C when it is explicitly another company's, that is when
+	//   (a) meta->>'company_id' is a positive integer other than C, or
+	//   (b) the journal entry it resolves to (directly for entity
+	//       'journal_entries', or through source_links) is foreign to C: any line
+	//       tagged with dim_company_id <> C or posting to an account whose
+	//       company_id <> C. This is the EntryForeignToCompany predicate
+	//       (internal/accounting/journals/repository.go).
+	// audit_logs has no company column, so rows with neither attribution stay
+	// visible to every company. sqlc.arg(company_id) always comes from the session.
 	AuditTimelineWindow(ctx context.Context, arg AuditTimelineWindowParams) ([]AuditTimelineWindowRow, error)
 	AuthGetUserByEmail(ctx context.Context, email string) (AuthGetUserByEmailRow, error)
 	AuthGetUserByID(ctx context.Context, id int64) (AuthGetUserByIDRow, error)
