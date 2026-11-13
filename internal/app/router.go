@@ -1052,7 +1052,7 @@ func NewRouter(params RouterParams) http.Handler {
 		params.PortalHandler.MountRoutes(r)
 	}
 	if params.POSHandler != nil {
-		r.Route("/pos", params.POSHandler.MountRoutes)
+		r.Route("/pos", companyScoped(params.POSHandler.MountRoutes))
 	}
 	if params.ProjectsHandler != nil {
 		r.Route("/projects", params.ProjectsHandler.MountRoutes)

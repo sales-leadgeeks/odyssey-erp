@@ -199,7 +199,7 @@ type Repository interface {
 	RecordPayment(context.Context, Payment) (Payment, bool, error)
 	UpdateTicket(context.Context, Ticket) error
 
-	CreatePOSHardware(context.Context, POSHardware) (POSHardware, error)
+	CreatePOSHardware(ctx context.Context, companyID int64, h POSHardware) (POSHardware, error)
 	CreateLoyaltyMember(context.Context, LoyaltyMember) (LoyaltyMember, error)
 	CreateGiftCard(context.Context, GiftCard) (GiftCard, error)
 }
@@ -321,7 +321,7 @@ type GiftCard struct {
 	Status    string
 }
 
-func (s *Service) CreatePOSHardware(ctx context.Context, h POSHardware) (POSHardware, error) {
+func (s *Service) CreatePOSHardware(ctx context.Context, companyID int64, h POSHardware) (POSHardware, error) {
 	if s == nil || s.repo == nil {
 		return POSHardware{}, errors.New("pos: repository is required")
 	}
@@ -329,7 +329,7 @@ func (s *Service) CreatePOSHardware(ctx context.Context, h POSHardware) (POSHard
 		return POSHardware{}, errors.New("pos: terminal_id and device_type are required")
 	}
 	h.Status = "ONLINE"
-	return s.repo.CreatePOSHardware(ctx, h)
+	return s.repo.CreatePOSHardware(ctx, companyID, h)
 }
 
 func (s *Service) CreateLoyaltyMember(ctx context.Context, lm LoyaltyMember) (LoyaltyMember, error) {

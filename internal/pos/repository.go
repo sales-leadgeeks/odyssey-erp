@@ -76,9 +76,12 @@ func (r *SQLRepository) UpdateTicket(ctx context.Context, t Ticket) error {
 // Advanced POS Features (Hardware, Loyalty, Gift Cards, Split Tender)
 // =============================================================================
 
-func (r *SQLRepository) CreatePOSHardware(ctx context.Context, h POSHardware) (POSHardware, error) {
-	err := r.pool.QueryRow(ctx, `INSERT INTO pos_hardware (terminal_id, device_type, device_ip, device_config, status) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		h.TerminalID, h.DeviceType, h.DeviceIP, h.DeviceConfig, h.Status).Scan(&h.ID)
+func (r *SQLRepository) CreatePOSHardware(ctx context.Context, companyID int64, h POSHardware) (POSHardware, error) {
+	err := r.pool.QueryRow(ctx, `INSERT INTO pos_hardware (terminal_id, device_type, device_ip, device_config, status) SELECT $1,$2,$3,$4,$5 FROM pos_terminals t WHERE t.id=$1 AND t.company_id=$6 RETURNING id`,
+		h.TerminalID, h.DeviceType, h.DeviceIP, h.DeviceConfig, h.Status, companyID).Scan(&h.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return POSHardware{}, ErrNotFound
+	}
 	return h, err
 }
 
