@@ -37,6 +37,10 @@ Webhook inbox keys use provider event IDs where available and a SHA-256 payload 
 
 ## Provider credential payloads
 
+Connections are created at `/settings/integrations`. Viewing the page requires login and an active company. Creating a connection and enabling or disabling one require `org.edit`; the create and status POST routes are guarded by that permission. New connections start `disabled`, and an administrator can mark them `healthy` or `disabled` from the connections table. The status is informational for now: neither checkout-intent creation nor the SSO path checks it, so setting `disabled` does not stop a connection from being used. The status endpoint accepts only `healthy` and `disabled` and acts on the session company. The provider list is built from the catalog, but a provider is selectable only when its adapter is registered in the running process. MockPay is registered only when `CONNECTORS_DEVELOPMENT_MODE=true`. OIDC appears as "Not available" and cannot be created from the page (the service rejects it too) until the SSO flow enforces connection status and company binding; the OIDC adapter stays registered.
+
+The secret field takes the provider credential payload as a single `secret` value. It is encrypted with the vault before storage, so `APP_MASTER_KEY` is required. The value is limited to 160 bytes because the encrypted value is stored in a 255-character column. Providers that need longer credentials cannot be configured from this page until a future migration widens the column. Connection names are limited to 100 characters.
+
 The integration administration flow encrypts the provider credential JSON before storing it in `Connection.SecretRef`. The following fields are the provider contract; they are a schema reference for the administration/API layer, not a reason to insert plaintext secrets directly into the database:
 
 | Provider | Required fields | Optional fields |

@@ -450,7 +450,7 @@ func main() {
 
 	connectorsService := connectors.NewService(connectorsRepo, vault, connectorsRegistry)
 	integrationHooks.SetConnectorsService(connectorsService)
-	connectorsAdminHandler := connectors.NewAdminHandler(connectorsService, logger, templates, csrfManager)
+	connectorsAdminHandler := connectors.NewAdminHandler(connectorsService, logger, templates, csrfManager, rbacMiddleware)
 
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)

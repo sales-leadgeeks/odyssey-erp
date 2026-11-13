@@ -509,30 +509,6 @@ func NewRouter(params RouterParams) http.Handler {
 
 	if params.ConnectorsAdminHandler != nil {
 		r.Route("/settings/integrations", params.ConnectorsAdminHandler.MountSettingsRoutes)
-	} else {
-		r.Get("/settings/integrations", func(w http.ResponseWriter, r *http.Request) {
-			sess := shared.SessionFromContext(r.Context())
-			if sess == nil || sess.User() == "" {
-				http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-				return
-			}
-
-			providers := []map[string]any{
-				{"Provider": "Stripe", "Name": "Stripe", "Icon": "credit-card", "Description": "Process payments and subscriptions.", "Active": true},
-				{"Provider": "MockPay", "Name": "MockPay", "Icon": "banknote", "Description": "Test payment gateway for sandbox environments.", "Active": true},
-				{"Provider": "Shopify", "Name": "Shopify", "Icon": "shopping-bag", "Description": "Sync products, orders, and customers.", "Active": false},
-				{"Provider": "WhatsApp", "Name": "WhatsApp", "Icon": "message-circle", "Description": "Send notifications and chat with customers.", "Active": false},
-				{"Provider": "OpenAI", "Name": "OpenAI", "Icon": "cpu", "Description": "AI generation and automation features.", "Active": false},
-				{"Provider": "DHL", "Name": "DHL", "Icon": "truck", "Description": "Book shipments and track deliveries.", "Active": false},
-				{"Provider": "OIDC/SSO", "Name": "OIDC/SSO", "Icon": "shield-check", "Description": "Single Sign-On and directory sync.", "Active": true},
-			}
-
-			_ = params.Templates.Render(w, "pages/integrations.html", view.TemplateData{
-				Title:     "Integrations",
-				CSRFToken: shared.CSRFTokenFromContext(r.Context()),
-				Data:      map[string]any{"Providers": providers},
-			})
-		})
 	}
 
 	// Module UI Frontend Endpoints

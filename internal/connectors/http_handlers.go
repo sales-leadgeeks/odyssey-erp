@@ -1,28 +1,52 @@
 package connectors
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
+// adminService is the part of *Service the settings handler uses.
+type adminService interface {
+	ListConnections(ctx context.Context, companyID int64) ([]Connection, error)
+	CreateConnection(ctx context.Context, params CreateConnectionParams) (Connection, error)
+	UpdateConnectionStatus(ctx context.Context, companyID int64, connectionID int64, status string) (Connection, error)
+	ProviderRegistered(key string) bool
+}
+
+// Input limits for connection creation. The secret cap keeps the AES-GCM
+// base64 ciphertext within connector_connections.secret_ref VARCHAR(255)
+// (12-byte nonce + 16-byte tag + 160 bytes -> 252 base64 characters).
+const (
+	maxConnectionNameRunes   = 100
+	maxConnectionSecretBytes = 160
+)
+
 type AdminHandler struct {
-	service   *Service
+	service   adminService
 	logger    *slog.Logger
 	templates *view.Engine
 	csrf      *shared.CSRFManager
+	rbac      rbac.Middleware
 }
 
-func NewAdminHandler(service *Service, logger *slog.Logger, templates *view.Engine, csrf *shared.CSRFManager) *AdminHandler {
+func NewAdminHandler(service *Service, logger *slog.Logger, templates *view.Engine, csrf *shared.CSRFManager, rbacMiddleware rbac.Middleware) *AdminHandler {
 	return &AdminHandler{
 		service:   service,
 		logger:    logger,
 		templates: templates,
 		csrf:      csrf,
+		rbac:      rbacMiddleware,
 	}
 }
 
@@ -39,20 +63,78 @@ func (h *AdminHandler) MountSettingsRoutes(r chi.Router) {
 	})
 
 	r.Get("/", h.handleList)
-	r.Post("/", h.handleCreate)
-	r.Post("/{id}/status", h.handleUpdateStatus)
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermOrgEdit))
+		r.Post("/", h.handleCreate)
+		r.Post("/{id}/status", h.handleUpdateStatus)
+	})
+}
+
+// CatalogView is a catalog entry as rendered on the settings page.
+// Available is true only when the entry's adapter is registered in the live
+// registry. Connections counts the company's connections for this provider,
+// and Connected is true when at least one of them is not disabled.
+type CatalogView struct {
+	CatalogEntry
+	Available   bool
+	Connections int
+	Connected   bool
+}
+
+func (h *AdminHandler) catalogViews(connections []Connection) []CatalogView {
+	views := make([]CatalogView, 0, len(Catalog))
+	for _, entry := range Catalog {
+		v := CatalogView{
+			CatalogEntry: entry,
+			Available:    !entry.Disabled && h.service.ProviderRegistered(entry.Key),
+		}
+		for _, conn := range connections {
+			if !strings.EqualFold(strings.TrimSpace(conn.Provider), entry.Key) {
+				continue
+			}
+			v.Connections++
+			if conn.Status != StatusDisabled {
+				v.Connected = true
+			}
+		}
+		views = append(views, v)
+	}
+	return views
+}
+
+// canManage reports whether the current user may create or toggle
+// connections (org.edit). Lookup failures render the page read-only.
+func (h *AdminHandler) canManage(r *http.Request) bool {
+	perms, err := h.rbac.Granted(r)
+	if err != nil {
+		return false
+	}
+	for _, perm := range perms {
+		if strings.EqualFold(strings.TrimSpace(perm), shared.PermOrgEdit) {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionCompanyID returns the active company from the session, or false
+// when it is missing or not a positive integer.
+func sessionCompanyID(sess *shared.Session) (int64, bool) {
+	if sess == nil {
+		return 0, false
+	}
+	companyID, err := strconv.ParseInt(strings.TrimSpace(sess.Get("company_id")), 10, 64)
+	if err != nil || companyID <= 0 {
+		return 0, false
+	}
+	return companyID, true
 }
 
 func (h *AdminHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	sess := shared.SessionFromContext(r.Context())
-	companyIDStr := sess.Get("company_id")
-	if companyIDStr == "" {
+	companyID, ok := sessionCompanyID(sess)
+	if !ok {
 		h.logger.Error("no active company selected")
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
-	}
-	companyID, err := strconv.ParseInt(companyIDStr, 10, 64)
-	if err != nil {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
@@ -64,20 +146,17 @@ func (h *AdminHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// We can still pass the available catalog of providers alongside the active connections.
-	catalog := []map[string]any{
-		{"Provider": "Stripe", "Type": "payment", "Icon": "credit-card", "Description": "Process payments and subscriptions."},
-		{"Provider": "MockPay", "Type": "payment", "Icon": "banknote", "Description": "Test payment gateway for sandbox environments."},
-		{"Provider": "Shopify", "Type": "marketplace", "Icon": "shopping-bag", "Description": "Sync products, orders, and customers."},
-		{"Provider": "WhatsApp", "Type": "messaging", "Icon": "message-circle", "Description": "Send notifications and chat with customers."},
-		{"Provider": "OpenAI", "Type": "ai", "Icon": "cpu", "Description": "AI generation and automation features."},
-		{"Provider": "DHL", "Type": "shipping", "Icon": "truck", "Description": "Book shipments and track deliveries."},
-		{"Provider": "OIDC/SSO", "Type": "identity", "Icon": "shield-check", "Description": "Single Sign-On and directory sync."},
-	}
-
 	var csrfToken string
 	if h.csrf != nil {
 		csrfToken, _ = h.csrf.EnsureToken(r.Context(), sess)
+	}
+
+	catalog := h.catalogViews(connections)
+	canManage := h.canManage(r)
+	// ?provider=<key> (from a card link) preselects an available provider.
+	var selected string
+	if entry, ok := LookupCatalog(r.URL.Query().Get("provider")); ok && !entry.Disabled && h.service.ProviderRegistered(entry.Key) {
+		selected = entry.Key
 	}
 
 	_ = h.templates.Render(w, "pages/integrations.html", view.TemplateData{
@@ -85,49 +164,84 @@ func (h *AdminHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		CurrentPath: "/settings/integrations",
 		CSRFToken:   csrfToken,
 		Data: map[string]any{
-			"Connections": connections,
-			"Catalog":     catalog,
+			"Connections":      connections,
+			"Catalog":          catalog,
+			"CanManage":        canManage,
+			"SelectedProvider": selected,
 		},
 		Flash: sess.PopFlash(),
 	})
 }
 
+func (h *AdminHandler) createFailed(w http.ResponseWriter, r *http.Request, sess *shared.Session, message string) {
+	sess.AddFlash(shared.FlashMessage{Kind: "error", Message: message})
+	http.Redirect(w, r, "/settings/integrations", http.StatusSeeOther)
+}
+
 func (h *AdminHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	sess := shared.SessionFromContext(r.Context())
-	companyID, _ := strconv.ParseInt(sess.Get("company_id"), 10, 64)
+	companyID, ok := sessionCompanyID(sess)
+	if !ok {
+		shared.WriteHTTPError(w, http.StatusForbidden, "")
+		return
+	}
 
-	provider := r.FormValue("provider")
-	connType := r.FormValue("type")
-	name := r.FormValue("name")
-	secret := r.FormValue("secret")
+	provider := strings.ToLower(strings.TrimSpace(r.FormValue("provider")))
+	connType := strings.ToLower(strings.TrimSpace(r.FormValue("type")))
+	name := strings.TrimSpace(r.FormValue("name"))
+	secret := strings.TrimSpace(r.FormValue("secret"))
 
-	if provider == "" || connType == "" || name == "" || secret == "" {
-		sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "All fields are required"})
-		http.Redirect(w, r, "/settings/integrations", http.StatusSeeOther)
+	if provider == "" || name == "" || secret == "" {
+		h.createFailed(w, r, sess, "All fields are required")
+		return
+	}
+	entry, ok := LookupCatalog(provider)
+	if !ok || (connType != "" && connType != entry.Type) {
+		h.createFailed(w, r, sess, "Unknown integration provider")
+		return
+	}
+	if entry.Disabled || !h.service.ProviderRegistered(entry.Key) {
+		h.createFailed(w, r, sess, "This integration is not available")
+		return
+	}
+	if utf8.RuneCountInString(name) > maxConnectionNameRunes {
+		h.createFailed(w, r, sess, fmt.Sprintf("Name must be at most %d characters", maxConnectionNameRunes))
+		return
+	}
+	if len(secret) > maxConnectionSecretBytes {
+		h.createFailed(w, r, sess, fmt.Sprintf("Secret must be at most %d characters", maxConnectionSecretBytes))
 		return
 	}
 
 	_, err := h.service.CreateConnection(r.Context(), CreateConnectionParams{
 		CompanyID:       companyID,
-		Provider:        provider,
-		Type:            connType,
+		Provider:        entry.Key,
+		Type:            entry.Type,
 		Name:            name,
 		SecretPlaintext: secret,
 	})
 
-	if err != nil {
-		h.logger.Error("create connection", slog.Any("error", err))
-		sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Failed to create connection"})
-	} else {
-		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Connection created successfully"})
+	switch {
+	case errors.Is(err, ErrUnknownProvider), errors.Is(err, ErrProviderDisabled):
+		h.createFailed(w, r, sess, "This integration is not available")
+		return
+	case err != nil:
+		h.logger.Error("create connection", slog.String("provider", entry.Key), slog.Any("error", err))
+		h.createFailed(w, r, sess, "Failed to create connection")
+		return
 	}
 
+	sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Connection created successfully"})
 	http.Redirect(w, r, "/settings/integrations", http.StatusSeeOther)
 }
 
 func (h *AdminHandler) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	sess := shared.SessionFromContext(r.Context())
-	companyID, _ := strconv.ParseInt(sess.Get("company_id"), 10, 64)
+	companyID, ok := sessionCompanyID(sess)
+	if !ok {
+		shared.WriteHTTPError(w, http.StatusForbidden, "")
+		return
+	}
 
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
@@ -136,9 +250,9 @@ func (h *AdminHandler) handleUpdateStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	status := r.FormValue("status")
-	if status == "" {
-		http.Error(w, "Status is required", http.StatusBadRequest)
+	status := strings.TrimSpace(r.FormValue("status"))
+	if status != string(StatusHealthy) && status != string(StatusDisabled) {
+		http.Error(w, "Status must be healthy or disabled", http.StatusBadRequest)
 		return
 	}
 
