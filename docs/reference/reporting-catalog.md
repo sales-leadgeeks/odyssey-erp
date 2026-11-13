@@ -12,13 +12,14 @@ and HR coverage, and their certification sequence are planned in the
 
 | Report / KPI | Status | Route | Data source | Filters | Export |
 |---|---|---|---|---|---|
-| Trial balance | Implemented | `/accounting/trial-balance` | Posted GL journals | Active company (whole-entry rule); optional `as_of` date | PDF route exists; verify current handler before advertising CSV |
+| Trial balance | Implemented | `/accounting/trial-balance` | Posted GL journals | Active company (whole-entry rule); optional `as_of` date | PDF at `/accounting/finance/reports/trial-balance/pdf` (Gotenberg; same company scope and `as_of` rule as the page); 502 when Gotenberg fails or is unreachable; 503 only when no Gotenberg client is configured (production always configures one); no CSV |
 | Balance sheet (consolidated) | Implemented route; PDF tag required | `/finance/consol/bs` | Consolidated/posting snapshots | Group, period, FX | HTML, CSV; PDF requires `production pdf` build tags |
 | Profit & loss (consolidated) | Implemented route; PDF tag required | `/finance/consol/pl` | Consolidated/posting snapshots | Group, period, FX, dimensions | HTML, CSV; PDF requires `production pdf` build tags |
 | Cash flow (treasury) | Implemented | `/finance/cashflow` | Bank transactions and accounting cash movements | Company, period | HTML; export contract needs explicit documentation |
-| Balance sheet (accounting) | Implemented | `/accounting/balance-sheet` | Posted GL journals | Active company (whole-entry rule); optional `as_of` date | HTML |
-| Profit & loss (accounting) | Implemented | `/accounting/pnl` | Posted GL journals | Active company (whole-entry rule), month, department/cost centre | HTML, Excel |
-| Cash flow (accounting) | Implemented | `/accounting/cash-flow` | Posted GL journals | Active company (whole-entry rule); optional `as_of` date | HTML |
+| Balance sheet (accounting) | Implemented | `/accounting/balance-sheet` | Posted GL journals | Active company (whole-entry rule); optional `as_of` date | HTML; PDF at `/accounting/finance/reports/bs/pdf` (same scope and `as_of` rule; 502 when Gotenberg fails or is unreachable, 503 only when no Gotenberg client is configured) |
+| Profit & loss (accounting) | Implemented | `/accounting/pnl` | Posted GL journals | Active company (whole-entry rule), month, department/cost centre | HTML, Excel; PDF at `/accounting/finance/reports/pl/pdf` (same scope, month and dimension rules; 502 when Gotenberg fails or is unreachable, 503 only when no Gotenberg client is configured) |
+| Cash flow (accounting) | Implemented | `/accounting/cash-flow` | Posted GL journals | Active company (whole-entry rule); optional `as_of` date | HTML only; no PDF |
+| Audit timeline | Implemented | `/audit` | Audit trail records | Active company (403 without one; the page, CSV and PDF all apply it, and a `company_id` query parameter is ignored); date range (90 days at most), filters. Audit records carry no company column, so the scope is partial: a record is hidden when its metadata names another company, or when the journal entry it links to (directly or through a source link) is foreign to the active company under the whole-entry rule. Records with neither (for example many AR/AP, inventory, procurement and HR events) stay visible to every company | CSV at `/audit/export.csv` (unbounded within the range); PDF at `/audit/pdf` through Gotenberg, limited to 2000 rows in the query; when more exist its "Truncated" footer says so and points to the CSV; 502 when Gotenberg fails or is unreachable, 503 only when no Gotenberg client is configured |
 | Budget vs actual | Implemented | `/accounting/budget` | `accounting_budgets` plus posted journal actuals | Active company (whole-entry rule), month, department/cost center | Scheduled email and Excel are documented |
 | AR aging / customer balances | Implemented | `/finance/ar/aging` | AR invoices, payments, allocations | Company, customer, as-of date | HTML/PDF behavior should be documented per handler |
 | AP aging / vendor balances | Implemented | `/finance/ap/aging` | AP invoices, payments, allocations | Company, vendor, as-of date | HTML/PDF behavior should be documented per handler |
@@ -49,6 +50,8 @@ and HR coverage, and their certification sequence are planned in the
 Route and export claims should be verified against handlers when a report is changed. The catalog intentionally distinguishes “implemented report” from “requested business report”; unsupported rows are documentation backlog items, not implied features.
 
 ## Company scope of the accounting statements
+
+The accounting PDFs and the audit timeline PDF are part of the default build; they do not need the `production pdf` build tags that the consolidation PDFs use.
 
 The `/accounting/*` statements (Trial Balance, Balance Sheet, Profit & loss, Cash Flow and Budget vs actual) show the active company's view of the shared ledger. A journal entry is left out in full when any of its lines is tagged to another company or posts to another company's account. Entries with no company information on shared accounts appear for every company. Entries that span two companies, such as eliminations, appear for neither company and belong to the consolidation reports. The Board Pack, variance and consolidation reports count only lines tagged to the company, so they can show different totals from these statements.
 
