@@ -246,6 +246,7 @@ type Querier interface {
 	// ═══════════════════════════════════════════════════════════════════════════
 	CreateTrip(ctx context.Context, arg CreateTripParams) (int64, error)
 	CreateUnit(ctx context.Context, arg CreateUnitParams) (Unit, error)
+	CreateUser(ctx context.Context, arg CreateUserParams) (int64, error)
 	CreateVehicle(ctx context.Context, arg CreateVehicleParams) (int64, error)
 	CreateWarehouse(ctx context.Context, arg CreateWarehouseParams) (Warehouse, error)
 	DeactivateRateCard(ctx context.Context, arg DeactivateRateCardParams) error
@@ -526,6 +527,9 @@ type Querier interface {
 	GetWorkOrderSparePart(ctx context.Context, arg GetWorkOrderSparePartParams) (WorkOrderSparePart, error)
 	// Scoped through the work order's company.
 	GetWorkOrderTask(ctx context.Context, arg GetWorkOrderTaskParams) (WorkOrderTask, error)
+	// Single-company, company-wide (no branch) assignment starting now; idempotent
+	// on the company scope key.
+	GrantCompanyAssignment(ctx context.Context, arg GrantCompanyAssignmentParams) error
 	// Same shape as migration 000124: one company-wide assignment per existing
 	// company, starting at the fixed epoch marker, idempotent on the company
 	// scope key.

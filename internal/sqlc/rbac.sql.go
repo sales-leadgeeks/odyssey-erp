@@ -106,6 +106,41 @@ func (q *Queries) GetRole(ctx context.Context, id int64) (Role, error) {
 	return i, err
 }
 
+const grantCompanyAssignment = `-- name: GrantCompanyAssignment :exec
+INSERT INTO rbac_user_role_assignments (
+    company_id,
+    user_id,
+    role_id,
+    branch_id,
+    valid_from,
+    valid_to
+)
+VALUES (
+    $1::bigint,
+    $2::bigint,
+    $3::bigint,
+    NULL,
+    NOW(),
+    NULL
+)
+ON CONFLICT (company_id, user_id, role_id, valid_from)
+    WHERE branch_id IS NULL
+DO NOTHING
+`
+
+type GrantCompanyAssignmentParams struct {
+	CompanyID int64 `json:"company_id"`
+	UserID    int64 `json:"user_id"`
+	RoleID    int64 `json:"role_id"`
+}
+
+// Single-company, company-wide (no branch) assignment starting now; idempotent
+// on the company scope key.
+func (q *Queries) GrantCompanyAssignment(ctx context.Context, arg GrantCompanyAssignmentParams) error {
+	_, err := q.db.Exec(ctx, grantCompanyAssignment, arg.CompanyID, arg.UserID, arg.RoleID)
+	return err
+}
+
 const grantCompanyWideAssignment = `-- name: GrantCompanyWideAssignment :execrows
 INSERT INTO rbac_user_role_assignments (
     company_id,

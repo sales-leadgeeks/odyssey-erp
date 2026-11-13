@@ -121,3 +121,26 @@ FROM companies c
 ON CONFLICT (company_id, user_id, role_id, valid_from)
     WHERE branch_id IS NULL
 DO NOTHING;
+
+-- name: GrantCompanyAssignment :exec
+-- Single-company, company-wide (no branch) assignment starting now; idempotent
+-- on the company scope key.
+INSERT INTO rbac_user_role_assignments (
+    company_id,
+    user_id,
+    role_id,
+    branch_id,
+    valid_from,
+    valid_to
+)
+VALUES (
+    sqlc.arg(company_id)::bigint,
+    sqlc.arg(user_id)::bigint,
+    sqlc.arg(role_id)::bigint,
+    NULL,
+    NOW(),
+    NULL
+)
+ON CONFLICT (company_id, user_id, role_id, valid_from)
+    WHERE branch_id IS NULL
+DO NOTHING;

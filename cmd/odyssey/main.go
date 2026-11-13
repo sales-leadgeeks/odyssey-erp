@@ -323,8 +323,8 @@ func main() {
 	accountingHandler.SetLedgerMutationGuard(rbacMiddleware.RequireAny(shared.PermFinanceGLEdit))
 
 	usersRepo := users.NewRepository(dbpool)
-	usersService := users.NewService(usersRepo)
-	usersHandler := users.NewHandler(logger, usersService, templates, csrfManager, sessionManager, rbacMiddleware)
+	usersService := users.NewService(usersRepo, cfg.GlobalRoleNames()...)
+	usersHandler := users.NewHandler(logger, usersService, templates, csrfManager, sessionManager, rbacMiddleware, cfg.GlobalRoleNames()...)
 
 	rolesRepo := roles.NewRepository(dbpool)
 	rolesService := roles.NewService(rolesRepo)
