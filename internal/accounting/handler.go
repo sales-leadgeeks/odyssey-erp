@@ -44,6 +44,7 @@ type Handler struct {
 	schedules      *schedules.Service
 	ledgerGuard    func(http.Handler) http.Handler
 	assetDisposer  AssetDisposer
+	now            func() time.Time
 }
 
 // AssetDisposer disposes a fixed asset atomically (journal, disposal row, status).
@@ -92,6 +93,7 @@ func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, c
 		assets:         assetService,
 		dimensions:     dimService,
 		schedules:      schedService,
+		now:            time.Now,
 	}
 }
 
@@ -492,7 +494,7 @@ func (h *Handler) handleBalanceSheet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bs := reports.BuildBalanceSheet(balances)
-	data := map[string]any{"Report": bs, "AsOfDate": time.Now()}
+	data := map[string]any{"Report": bs, "AsOfDate": h.now()}
 	if err := h.templates.Render(w, "pages/finance/balance_sheet.html", view.TemplateData{Title: "Balance Sheet", CSRFToken: h.csrfToken(r), Data: data}); err != nil {
 		h.reportError(w, err)
 	}
