@@ -1,5 +1,7 @@
 # Manufacturing Governance - Visual Execution Map
 
+> **Superseded (2026-11-13):** the 8-step gate code this document describes was removed; the live governance path is described in [Governance pages](manufacturing-mrp.md#governance-pages).
+
 ```mermaid
 graph TD
     A["🎯 Manufacturing Governance<br/>Start"] --> P1["Phase 1: Schema & Models<br/>5 tasks"]

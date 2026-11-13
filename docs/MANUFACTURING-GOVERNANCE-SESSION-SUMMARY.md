@@ -1,5 +1,7 @@
 # Manufacturing Governance Implementation - Session Summary
 
+> **Superseded (2026-11-13):** the 8-step gate code this document describes was removed; the live governance path is described in [Governance pages](guides/manufacturing-mrp.md#governance-pages).
+
 ## Completion Status: Phases 1-4 ✓ Complete
 
 This session completed Phases 1-4 of the manufacturing governance execution plan for Odyssey ERP, establishing the foundation for controlled-record policies and staging certification gates for manufacturing decisions.

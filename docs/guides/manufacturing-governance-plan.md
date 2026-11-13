@@ -1,5 +1,7 @@
 # Manufacturing Governance Execution Plan
 
+> **Superseded (2026-11-13):** the 8-step gate code this document describes was removed; the live governance path is described in [Governance pages](manufacturing-mrp.md#governance-pages).
+
 **Status:** Partial implementation. The central controlled-decision path now has
 canonical immutable snapshots, policy-role checks, actor-bound challenges, real
 password/TOTP reauthentication, and immutable audit evidence. Mandatory integration
