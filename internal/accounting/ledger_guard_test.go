@@ -11,7 +11,8 @@ import (
 
 // With an empty form, disposeFixedAsset and createFixedAsset reject the input
 // with 400 before touching any dependency, so 400 proves the handler was
-// reached. handleNotImplemented answers 501 for the GET case.
+// reached; the journal routes answer 401 without a session actor, which
+// likewise proves the handler was reached. handleNotImplemented answers 501 for the GET case.
 func TestLedgerMutationGuardRouting(t *testing.T) {
 	denied := false
 	deny := func(http.Handler) http.Handler {
@@ -33,6 +34,12 @@ func TestLedgerMutationGuardRouting(t *testing.T) {
 		{"dispose without guard fails closed", nil, http.MethodPost, "/fixed-assets/1/dispose", http.StatusForbidden, false},
 		{"dispose guard denies", deny, http.MethodPost, "/fixed-assets/1/dispose", http.StatusForbidden, true},
 		{"dispose guard allows", allow, http.MethodPost, "/fixed-assets/1/dispose", http.StatusBadRequest, false},
+		{"journal void without guard fails closed", nil, http.MethodPost, "/journals/1/void", http.StatusForbidden, false},
+		{"journal void guard denies", deny, http.MethodPost, "/journals/1/void", http.StatusForbidden, true},
+		{"journal void guard allows", allow, http.MethodPost, "/journals/1/void", http.StatusUnauthorized, false},
+		{"journal reverse without guard fails closed", nil, http.MethodPost, "/journals/1/reverse", http.StatusForbidden, false},
+		{"journal reverse guard denies", deny, http.MethodPost, "/journals/1/reverse", http.StatusForbidden, true},
+		{"journal reverse guard allows", allow, http.MethodPost, "/journals/1/reverse", http.StatusUnauthorized, false},
 		{"GET unaffected without guard", nil, http.MethodGet, "/finance/reports/pl/pdf", http.StatusNotImplemented, false},
 		{"GET unaffected by denying guard", deny, http.MethodGet, "/finance/reports/pl/pdf", http.StatusNotImplemented, false},
 		{"create asset unaffected without guard", nil, http.MethodPost, "/fixed-assets", http.StatusBadRequest, false},

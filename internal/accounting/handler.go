@@ -119,7 +119,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		h.accountHandler.MountRoutes(r)
 	})
 	r.Route("/journals", func(r chi.Router) {
-		h.journalHandler.MountRoutes(r)
+		h.journalHandler.MountRoutes(r, h.requireLedgerMutation)
 	})
 	r.Route("/banks", func(r chi.Router) {
 		h.banksHandler.MountRoutes(r)

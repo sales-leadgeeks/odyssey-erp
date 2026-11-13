@@ -1,19 +1,38 @@
 package journals
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
+// reversalSuffix marks the source module of a reversal entry
+// ("MANUAL:REVERSAL"); such entries can never be voided or reversed.
+const reversalSuffix = ":REVERSAL"
+
+// journalService is the part of *Service the handler uses.
+type journalService interface {
+	List(ctx context.Context) ([]JournalEntry, error)
+	PostJournal(ctx context.Context, input PostingInput) (JournalEntry, error)
+	Get(ctx context.Context, companyID, id int64) (JournalEntry, error)
+	VoidJournal(ctx context.Context, input VoidInput) (JournalEntry, error)
+	ReverseJournal(ctx context.Context, input ReverseInput) (JournalEntry, error)
+}
+
 type Handler struct {
-	service   *Service
+	service   journalService
 	logger    *slog.Logger
 	templates *view.Engine
 	db        *pgxpool.Pool
@@ -141,10 +160,191 @@ func rowsToMaps(rows interface {
 	return result
 }
 
-func (h *Handler) Void(w http.ResponseWriter, r *http.Request) {
-	http.Error(w, "Not implemented yet", http.StatusNotImplemented)
+// Show renders one journal entry with its lines. Entries whose lines belong
+// to another company are reported as not found.
+func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
+	id, ok := entryIDParam(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	companyID := sessionCompanyID(r)
+	if companyID <= 0 {
+		shared.WriteHTTPError(w, http.StatusForbidden, "Select an active company first")
+		return
+	}
+	entry, err := h.service.Get(r.Context(), companyID, id)
+	if err != nil {
+		h.writeActionError(w, "show journal", err)
+		return
+	}
+	var totalDebit, totalCredit float64
+	for _, line := range entry.Lines {
+		totalDebit += line.Debit
+		totalCredit += line.Credit
+	}
+	sess := shared.SessionFromContext(r.Context())
+	var flash *shared.FlashMessage
+	if sess != nil {
+		flash = sess.PopFlash()
+	}
+	token := shared.CSRFTokenFromContext(r.Context())
+	if h.csrf != nil {
+		token, _ = h.csrf.EnsureToken(r.Context(), sess)
+	}
+	data := map[string]any{
+		"Entry":       entry,
+		"Status":      string(entry.Status),
+		"TotalDebit":  totalDebit,
+		"TotalCredit": totalCredit,
+		"CanModify":   entry.Status == JournalStatusPosted && entry.SourceModule == manualSourceModule,
+		"IsReversal":  strings.HasSuffix(entry.SourceModule, reversalSuffix),
+	}
+	viewData := view.TemplateData{Title: fmt.Sprintf("Journal entry #%d", entry.Number), CSRFToken: token, Flash: flash, Data: data}
+	if err := h.templates.Render(w, "pages/accounting/journal_detail.html", viewData); err != nil {
+		h.logger.Error("render journal detail", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+	}
 }
 
+// Void marks a POSTED manual entry VOID. Company and actor come from the
+// session only; the route is behind the ledger-mutation guard.
+func (h *Handler) Void(w http.ResponseWriter, r *http.Request) {
+	id, actorID, companyID, ok := h.actionContext(w, r)
+	if !ok {
+		return
+	}
+	reason := strings.TrimSpace(r.PostFormValue("reason"))
+	if reason == "" {
+		http.Error(w, "reason is required", http.StatusBadRequest)
+		return
+	}
+	_, err := h.service.VoidJournal(r.Context(), VoidInput{
+		EntryID:   id,
+		CompanyID: companyID,
+		ActorID:   actorID,
+		Reason:    reason,
+	})
+	if err != nil {
+		h.writeActionError(w, "void journal", err)
+		return
+	}
+	addFlash(r, "success", "Journal entry voided")
+	http.Redirect(w, r, entryPath(id), http.StatusSeeOther)
+}
+
+// Reverse posts the debit/credit swap of a POSTED manual entry and redirects
+// to the new reversal entry. Override is never set, so a LOCKED original
+// period is always rejected.
 func (h *Handler) Reverse(w http.ResponseWriter, r *http.Request) {
-	http.Error(w, "Not implemented yet", http.StatusNotImplemented)
+	id, actorID, companyID, ok := h.actionContext(w, r)
+	if !ok {
+		return
+	}
+	reversal, err := h.service.ReverseJournal(r.Context(), ReverseInput{
+		EntryID:   id,
+		CompanyID: companyID,
+		ActorID:   actorID,
+		Memo:      strings.TrimSpace(r.PostFormValue("memo")),
+	})
+	if err != nil {
+		h.writeActionError(w, "reverse journal", err)
+		return
+	}
+	addFlash(r, "success", "Reversal entry posted")
+	http.Redirect(w, r, entryPath(reversal.ID), http.StatusSeeOther)
+}
+
+// actionContext resolves the entry id, the session actor (401 when absent)
+// and the session company (403 when absent), and parses the form.
+func (h *Handler) actionContext(w http.ResponseWriter, r *http.Request) (id, actorID, companyID int64, ok bool) {
+	id, ok = entryIDParam(r)
+	if !ok {
+		http.NotFound(w, r)
+		return 0, 0, 0, false
+	}
+	actorID = sessionActorID(r)
+	if actorID <= 0 {
+		shared.WriteHTTPError(w, http.StatusUnauthorized, "")
+		return 0, 0, 0, false
+	}
+	companyID = sessionCompanyID(r)
+	if companyID <= 0 {
+		shared.WriteHTTPError(w, http.StatusForbidden, "Select an active company first")
+		return 0, 0, 0, false
+	}
+	if err := r.ParseForm(); err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Invalid form")
+		return 0, 0, 0, false
+	}
+	return id, actorID, companyID, true
+}
+
+// actionErrorStatus maps journal service errors to an HTTP status and a
+// user-facing message. ok is false for unexpected errors.
+func actionErrorStatus(err error) (status int, message string, ok bool) {
+	switch {
+	case errors.Is(err, accountingshared.ErrJournalNotFound):
+		return http.StatusNotFound, "Journal entry not found", true
+	case errors.Is(err, accountingshared.ErrInvalidStatus):
+		return http.StatusConflict, "Only posted journal entries can be voided or reversed", true
+	case errors.Is(err, accountingshared.ErrAlreadyReversed):
+		return http.StatusConflict, "This journal entry has already been reversed", true
+	case errors.Is(err, accountingshared.ErrInvalidSource):
+		return http.StatusConflict, "Only manual journal entries can be voided or reversed", true
+	case errors.Is(err, accountingshared.ErrConcurrentUpdate):
+		return http.StatusConflict, "The journal entry was changed by another request; reload and try again", true
+	case errors.Is(err, accountingshared.ErrPeriodLocked):
+		return http.StatusBadRequest, "The accounting period is locked", true
+	case errors.Is(err, accountingshared.ErrInvalidPeriod):
+		return http.StatusBadRequest, "No open accounting period is available for this operation", true
+	case errors.Is(err, accountingshared.ErrDateOutOfRange):
+		return http.StatusBadRequest, "The date is outside the accounting period", true
+	}
+	return 0, "", false
+}
+
+func (h *Handler) writeActionError(w http.ResponseWriter, op string, err error) {
+	if status, msg, ok := actionErrorStatus(err); ok {
+		shared.WriteHTTPError(w, status, msg)
+		return
+	}
+	h.logger.Error(op, slog.Any("error", err))
+	shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+}
+
+func entryIDParam(r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
+func entryPath(id int64) string {
+	return "/accounting/journals/" + strconv.FormatInt(id, 10)
+}
+
+func sessionActorID(r *http.Request) int64 {
+	sess := shared.SessionFromContext(r.Context())
+	if sess == nil {
+		return 0
+	}
+	id, _ := strconv.ParseInt(sess.User(), 10, 64)
+	return id
+}
+
+func sessionCompanyID(r *http.Request) int64 {
+	sess := shared.SessionFromContext(r.Context())
+	if sess == nil {
+		return 0
+	}
+	id, _ := strconv.ParseInt(sess.Get("company_id"), 10, 64)
+	return id
+}
+
+func addFlash(r *http.Request, kind, message string) {
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		sess.AddFlash(shared.FlashMessage{Kind: kind, Message: message})
+	}
 }

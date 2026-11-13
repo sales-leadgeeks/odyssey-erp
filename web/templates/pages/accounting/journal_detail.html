@@ -1,0 +1,109 @@
+{{ define "pages/accounting/journal_detail.html" }}
+{{ template "layouts/base.html" . }}
+{{ end }}
+
+{{ define "title" }}{{ .Title }}{{ end }}
+
+{{ define "content" }}
+{{ $entry := .Data.Entry }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">{{ $entry.SourceModule }} · {{ template "partials/ui/status_badge.html" .Data.Status }}</p>
+        </div>
+        <div class="page-header__actions">
+            <a href="/accounting/journals" class="btn btn--secondary">Journal Entries</a>
+        </div>
+    </header>
+
+    <div class="page-content">
+        <section class="card">
+            <div class="card__header">
+                <h2 class="card__title">Entry details</h2>
+            </div>
+            <dl class="responsive-grid responsive-grid--wide">
+                <div><dt class="label">Number</dt><dd>{{ $entry.Number }}</dd></div>
+                <div><dt class="label">Date</dt><dd>{{ $entry.Date.Format "2006-01-02" }}</dd></div>
+                <div><dt class="label">Period</dt><dd>#{{ $entry.PeriodID }}</dd></div>
+                <div><dt class="label">Source</dt><dd>{{ $entry.SourceModule }}</dd></div>
+                <div><dt class="label">Posted by</dt><dd>{{ if $entry.PostedBy }}#{{ $entry.PostedBy }}{{ else }}-{{ end }}</dd></div>
+                <div><dt class="label">Posted at</dt><dd>{{ $entry.PostedAt.Format "2006-01-02 15:04" }}</dd></div>
+                <div><dt class="label">Memo</dt><dd>{{ if $entry.Memo }}{{ $entry.Memo }}{{ else }}-{{ end }}</dd></div>
+            </dl>
+        </section>
+
+        <section class="card p-0 overflow-hidden">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>Account</th>
+                            <th>Department</th>
+                            <th>Cost centre</th>
+                            <th class="text-right">Debit</th>
+                            <th class="text-right">Credit</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {{ range $entry.Lines }}
+                        <tr>
+                            <td>#{{ .AccountID }}</td>
+                            <td>{{ with .DepartmentID }}#{{ . }}{{ else }}-{{ end }}</td>
+                            <td>{{ with .CostCenterID }}#{{ . }}{{ else }}-{{ end }}</td>
+                            <td class="text-right">{{ .Debit | formatCurrency "IDR" }}</td>
+                            <td class="text-right">{{ .Credit | formatCurrency "IDR" }}</td>
+                        </tr>
+                        {{ else }}
+                        <tr>
+                            <td colspan="5" class="table-empty">No journal lines</td>
+                        </tr>
+                        {{ end }}
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <th colspan="3">Total</th>
+                            <th class="text-right">{{ .Data.TotalDebit | formatCurrency "IDR" }}</th>
+                            <th class="text-right">{{ .Data.TotalCredit | formatCurrency "IDR" }}</th>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+        </section>
+
+        {{ if .Data.IsReversal }}
+        <p class="text-muted">Reversal entries cannot be voided or reversed.</p>
+        {{ else if .Data.CanModify }}
+        <section class="card">
+            <div class="card__header">
+                <h2 class="card__title">Reverse entry</h2>
+            </div>
+            <form method="post" action="/accounting/journals/{{ $entry.ID }}/reverse" class="form-grid">
+                <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                <label class="form-group">
+                    <span class="form-label">Memo</span>
+                    <input class="form-input" type="text" name="memo" maxlength="500">
+                </label>
+                <div class="form-group form-group--actions">
+                    <button class="btn btn--primary">Post reversal</button>
+                </div>
+            </form>
+            <div class="divider"></div>
+            <div class="card__header">
+                <h2 class="card__title">Void entry</h2>
+            </div>
+            <form method="post" action="/accounting/journals/{{ $entry.ID }}/void" class="form-grid">
+                <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                <label class="form-group">
+                    <span class="form-label">Reason</span>
+                    <input class="form-input" type="text" name="reason" maxlength="500" required>
+                </label>
+                <div class="form-group form-group--actions">
+                    <button class="btn btn--danger">Void entry</button>
+                </div>
+            </form>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

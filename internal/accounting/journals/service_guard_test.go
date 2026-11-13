@@ -68,6 +68,18 @@ func (tx stubTx) UpdateJournalStatus(ctx context.Context, entryID int64, status 
 	return nil
 }
 
+func (tx stubTx) TouchJournal(ctx context.Context, entryID int64) error {
+	return nil
+}
+
+func (tx stubTx) SourceLinked(ctx context.Context, module string, ref uuid.UUID) (bool, error) {
+	return false, nil
+}
+
+func (tx stubTx) EntryForeignToCompany(ctx context.Context, entryID, companyID int64) (bool, error) {
+	return false, nil
+}
+
 type stubGuard struct {
 	err error
 }
