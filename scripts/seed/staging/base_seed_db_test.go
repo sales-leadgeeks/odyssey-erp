@@ -47,6 +47,7 @@ var baseWrittenTables = []string{
 	"permissions", "role_permissions", "pos", "po_lines", "ap_matching_policies",
 	"accounts", "account_mappings", "periods", "accounting_periods",
 	"tax_rule_versions", "tax_codes", "company_tax_identities", "tax_account_mappings", "tax_invoice_number_ranges",
+	"mrp_controlled_record_policies",
 }
 
 type baseTestDB struct {
@@ -372,6 +373,74 @@ func TestBaseSeedDBIdempotentRerun(t *testing.T) {
 	}
 	if got := d.snapshot(t); fmt.Sprint(got) != fmt.Sprint(snapAfterFirst) {
 		t.Fatalf("second run modified existing rows:\nbefore %v\nafter  %v", snapAfterFirst, got)
+	}
+}
+
+// TestBaseSeedDBMRPPoliciesAreCaseInsensitive: a clean apply seeds the eight
+// canonical MRP controlled-record policies for the primary company; when a
+// policy already exists in another case (bom), the seeder reuses it as is,
+// creates the other seven, and never leaves two rows that differ only by
+// case. A rerun creates nothing.
+func TestBaseSeedDBMRPPoliciesAreCaseInsensitive(t *testing.T) {
+	d := newBaseTestDB(t)
+	ctx := context.Background()
+
+	// The primary company does not exist yet on an unseeded template, so
+	// create it first exactly as the seeder would, then plant the policy.
+	d.exec(t, `INSERT INTO companies (code, name, address, tax_id) VALUES ($1, $2, 'Jl. Sudirman No. 100, Jakarta', '01.234.567.8-901.000')`, baseCompanyCode, baseCompanyName)
+	companyID := d.scalar(t, `SELECT id::text FROM companies WHERE code = $1`, baseCompanyCode)
+	d.exec(t, `INSERT INTO mrp_controlled_record_policies (company_id, record_type, requires_signature, approver_roles) VALUES ($1::bigint, ' bom ', FALSE, ARRAY['qa_manager'])`, companyID)
+	plantedID := d.scalar(t, `SELECT id::text FROM mrp_controlled_record_policies WHERE company_id = $1::bigint`, companyID)
+
+	res, err := runBaseSeed(ctx, d.opts())
+	if err != nil {
+		t.Fatalf("seed with planted lowercase policy: %v", err)
+	}
+	statuses := map[string]string{}
+	for _, s := range res.Steps {
+		if s.Table == "mrp_controlled_record_policies" {
+			statuses[s.Name] = s.Status
+			if s.Name == "mrp_policy_bom" && fmt.Sprint(s.ID) != plantedID {
+				t.Errorf("mrp_policy_bom reused id %d, want planted id %s", s.ID, plantedID)
+			}
+		}
+	}
+	want := map[string]string{}
+	for _, recordType := range baseMRPPolicyRecordTypes {
+		want["mrp_policy_"+strings.ToLower(recordType)] = "created"
+	}
+	want["mrp_policy_bom"] = "reused"
+	if fmt.Sprint(statuses) != fmt.Sprint(want) {
+		t.Fatalf("policy steps = %v, want %v", statuses, want)
+	}
+	if got := d.scalar(t, `SELECT COUNT(*)::text FROM mrp_controlled_record_policies WHERE company_id = $1::bigint`, companyID); got != "8" {
+		t.Fatalf("policies for the primary company = %s, want 8 (7 created + 1 planted)", got)
+	}
+	if got := d.scalar(t, `SELECT record_type || ':' || requires_signature || ':' || array_to_string(approver_roles, ',') FROM mrp_controlled_record_policies WHERE id = $1::bigint`, plantedID); got != " bom :false:qa_manager" {
+		t.Errorf("planted policy changed to %q", got)
+	}
+	if got := d.scalar(t, `SELECT string_agg(record_type || '=' || array_to_string(approver_roles, ','), ' ' ORDER BY record_type) FROM mrp_controlled_record_policies WHERE company_id = $1::bigint AND id <> $2::bigint AND requires_signature AND reauthentication_required AND active AND retention_days = 2555`, companyID, plantedID); got != "CAPA=admin INSPECTION=admin NCR=admin OPERATION=admin QUALITY_HOLD=admin ROUTING=admin WORK_ORDER=admin" {
+		t.Errorf("seeded policies = %q", got)
+	}
+	duplicates := `SELECT COUNT(*)::text FROM (SELECT company_id, LOWER(TRIM(record_type)) FROM mrp_controlled_record_policies GROUP BY 1, 2 HAVING COUNT(*) > 1) d`
+	if got := d.scalar(t, duplicates); got != "0" {
+		t.Fatalf("case-insensitive duplicate policies after first run: %s", got)
+	}
+
+	second, err := runBaseSeed(ctx, d.opts())
+	if err != nil {
+		t.Fatalf("rerun: %v", err)
+	}
+	for _, s := range second.Steps {
+		if s.Table == "mrp_controlled_record_policies" && s.Status != "reused" {
+			t.Errorf("rerun %s = %s, want reused", s.Name, s.Status)
+		}
+	}
+	if got := d.scalar(t, duplicates); got != "0" {
+		t.Fatalf("case-insensitive duplicate policies after rerun: %s", got)
+	}
+	if got := d.scalar(t, `SELECT COUNT(*)::text FROM mrp_controlled_record_policies WHERE company_id = $1::bigint`, companyID); got != "8" {
+		t.Fatalf("policies after rerun = %s, want 8", got)
 	}
 }
 

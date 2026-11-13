@@ -92,10 +92,6 @@ type Querier interface {
 	// Inserts nothing (no row) unless the equipment belongs to company_id.
 	CreateATETestResult(ctx context.Context, arg CreateATETestResultParams) (int64, error)
 	CreateAdminUser(ctx context.Context, arg CreateAdminUserParams) (int64, error)
-	// =============================================================================
-	// AUDIT EVENTS
-	// =============================================================================
-	CreateAuditEvent(ctx context.Context, arg CreateAuditEventParams) (AuditEvent, error)
 	CreateBankAccount(ctx context.Context, arg CreateBankAccountParams) (BankAccount, error)
 	CreateBankConnection(ctx context.Context, arg CreateBankConnectionParams) (BankConnection, error)
 	CreateBankConnectionAccount(ctx context.Context, arg CreateBankConnectionAccountParams) (BankConnectionAccount, error)
@@ -114,10 +110,6 @@ type Querier interface {
 	CreateCollaborationChange(ctx context.Context, arg CreateCollaborationChangeParams) (CreateCollaborationChangeRow, error)
 	CreateCollaborationSession(ctx context.Context, arg CreateCollaborationSessionParams) (int64, error)
 	CreateCompany(ctx context.Context, arg CreateCompanyParams) (CreateCompanyRow, error)
-	// =============================================================================
-	// COMPLIANCE DECISIONS
-	// =============================================================================
-	CreateComplianceDecision(ctx context.Context, arg CreateComplianceDecisionParams) (CreateComplianceDecisionRow, error)
 	CreateConnection(ctx context.Context, arg CreateConnectionParams) (ConnectorConnection, error)
 	CreateCustomer(ctx context.Context, arg CreateCustomerParams) (int64, error)
 	CreateDeliveryOrder(ctx context.Context, arg CreateDeliveryOrderParams) (int64, error)
@@ -127,10 +119,6 @@ type Querier interface {
 	// DRIVERS
 	// ═══════════════════════════════════════════════════════════════════════════
 	CreateDriver(ctx context.Context, arg CreateDriverParams) (int64, error)
-	// =============================================================================
-	// EVIDENCE RECORDS
-	// =============================================================================
-	CreateEvidenceRecord(ctx context.Context, arg CreateEvidenceRecordParams) (EvidenceRecord, error)
 	// ═══════════════════════════════════════════════════════════════════════════
 	// FLEETS & VEHICLES
 	// ═══════════════════════════════════════════════════════════════════════════
@@ -176,31 +164,11 @@ type Querier interface {
 	CreatePaymentIntent(ctx context.Context, arg CreatePaymentIntentParams) (PaymentIntent, error)
 	CreatePaymentRefund(ctx context.Context, arg CreatePaymentRefundParams) (PaymentRefund, error)
 	CreatePermission(ctx context.Context, arg CreatePermissionParams) (Permission, error)
-	// =============================================================================
-	// POLICY VERSIONS
-	// =============================================================================
-	CreatePolicyVersion(ctx context.Context, arg CreatePolicyVersionParams) (PolicyVersion, error)
 	// Returns no row when an open alert already exists for the same company,
 	// asset, sensor and model (uq_cmms_predictive_alert_open, 000140).
 	CreatePredictiveAlert(ctx context.Context, arg CreatePredictiveAlertParams) (int64, error)
 	CreatePredictiveModel(ctx context.Context, arg CreatePredictiveModelParams) (int64, error)
 	CreateProduct(ctx context.Context, arg CreateProductParams) (CreateProductRow, error)
-	// =============================================================================
-	// QUALITY CAPAs
-	// =============================================================================
-	CreateQualityCAPA(ctx context.Context, arg CreateQualityCAPAParams) (QualityCapa, error)
-	// =============================================================================
-	// QUALITY HOLDS
-	// =============================================================================
-	CreateQualityHold(ctx context.Context, arg CreateQualityHoldParams) (QualityHold, error)
-	// =============================================================================
-	// QUALITY INSPECTIONS
-	// =============================================================================
-	CreateQualityInspection(ctx context.Context, arg CreateQualityInspectionParams) (QualityInspection, error)
-	// =============================================================================
-	// QUALITY NCRs
-	// =============================================================================
-	CreateQualityNCR(ctx context.Context, arg CreateQualityNCRParams) (QualityNcr, error)
 	CreateQuotation(ctx context.Context, arg CreateQuotationParams) (int64, error)
 	// Phase 6: Freight Finance SQL Queries
 	CreateRateCard(ctx context.Context, arg CreateRateCardParams) (RateCard, error)
@@ -218,15 +186,7 @@ type Querier interface {
 	// SHIPMENTS
 	// ═══════════════════════════════════════════════════════════════════════════
 	CreateShipment(ctx context.Context, arg CreateShipmentParams) (int64, error)
-	// =============================================================================
-	// SIGNATURE CHALLENGES
-	// =============================================================================
-	CreateSignatureChallenge(ctx context.Context, arg CreateSignatureChallengeParams) (CreateSignatureChallengeRow, error)
 	CreateStatementImportRun(ctx context.Context, arg CreateStatementImportRunParams) (StatementImportRun, error)
-	// =============================================================================
-	// SUBCONTRACT RECEIPTS
-	// =============================================================================
-	CreateSubcontractReceipt(ctx context.Context, arg CreateSubcontractReceiptParams) (SubcontractReceipt, error)
 	CreateSupplier(ctx context.Context, arg CreateSupplierParams) (CreateSupplierRow, error)
 	// =============================================================================
 	// SUPPLIER CONTRACTS (Phase 3: Vendor Intelligence)
@@ -309,14 +269,12 @@ type Querier interface {
 	GetATEIntegration(ctx context.Context, arg GetATEIntegrationParams) (QmsAteIntegration, error)
 	GetAccounts(ctx context.Context) ([]GetAccountsRow, error)
 	GetActiveMatchingPolicy(ctx context.Context, arg GetActiveMatchingPolicyParams) (ApMatchingPolicy, error)
-	GetActivePolicyForDecision(ctx context.Context, arg GetActivePolicyForDecisionParams) (PolicyVersion, error)
 	GetActiveRetentionPolicyForVersion(ctx context.Context, id int64) (GetActiveRetentionPolicyForVersionRow, error)
 	GetAdjustment(ctx context.Context, id int64) (GetAdjustmentRow, error)
 	GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]GetAdjustmentLinesRow, error)
 	GetApplicableRateCard(ctx context.Context, arg GetApplicableRateCardParams) (RateCard, error)
 	GetAsset(ctx context.Context, arg GetAssetParams) (GetAssetRow, error)
 	GetAudit(ctx context.Context, arg GetAuditParams) (Audit, error)
-	GetAuditEvent(ctx context.Context, id int64) (AuditEvent, error)
 	GetAuditFinding(ctx context.Context, arg GetAuditFindingParams) (AuditFinding, error)
 	GetBalanceForUpdate(ctx context.Context, arg GetBalanceForUpdateParams) (InventoryBalance, error)
 	GetBankAccount(ctx context.Context, id int64) (BankAccount, error)
@@ -344,8 +302,6 @@ type Querier interface {
 	GetCollaborationSession(ctx context.Context, sessionToken string) (DocCollaborationSession, error)
 	GetCollaborationSessionByID(ctx context.Context, id int64) (DocCollaborationSession, error)
 	GetCompany(ctx context.Context, id int64) (GetCompanyRow, error)
-	GetComplianceDecision(ctx context.Context, id int64) (GetComplianceDecisionRow, error)
-	GetComplianceDecisionByUUID(ctx context.Context, decisionID pgtype.UUID) (GetComplianceDecisionByUUIDRow, error)
 	GetConnection(ctx context.Context, arg GetConnectionParams) (ConnectorConnection, error)
 	GetContractPriceLineForProduct(ctx context.Context, arg GetContractPriceLineForProductParams) (ContractPriceLine, error)
 	GetContractPriceLines(ctx context.Context, contractID int64) ([]ContractPriceLine, error)
@@ -369,7 +325,6 @@ type Querier interface {
 	GetDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (GetDocumentSignatureChallengeRow, error)
 	GetDocumentVersion(ctx context.Context, id int64) (GetDocumentVersionRow, error)
 	GetDriver(ctx context.Context, id int64) (Driver, error)
-	GetEvidenceRecordsForDecision(ctx context.Context, decisionID int64) ([]EvidenceRecord, error)
 	GetFleet(ctx context.Context, id int64) (Fleet, error)
 	GetForecastRun(ctx context.Context, id int64) (ForecastRun, error)
 	GetForecastScenario(ctx context.Context, id int64) (ForecastScenario, error)
@@ -441,10 +396,6 @@ type Querier interface {
 	// for the results transaction (RecordInspectionResults).
 	GetQMSInspectionForUpdate(ctx context.Context, arg GetQMSInspectionForUpdateParams) (GetQMSInspectionForUpdateRow, error)
 	GetQMSInspectionPlan(ctx context.Context, arg GetQMSInspectionPlanParams) (QmsInspectionPlan, error)
-	GetQualityCAPA(ctx context.Context, id int64) (QualityCapa, error)
-	GetQualityHold(ctx context.Context, id int64) (QualityHold, error)
-	GetQualityInspection(ctx context.Context, id int64) (QualityInspection, error)
-	GetQualityNCR(ctx context.Context, id int64) (QualityNcr, error)
 	GetQualityObjective(ctx context.Context, arg GetQualityObjectiveParams) (QualityObjective, error)
 	GetQualityObjectiveMeasurement(ctx context.Context, arg GetQualityObjectiveMeasurementParams) (QualityObjectiveMeasurement, error)
 	// =============================================================================
@@ -472,7 +423,6 @@ type Querier interface {
 	GetSalesOrderDetails(ctx context.Context, id int64) (GetSalesOrderDetailsRow, error)
 	GetSalesOrderLines(ctx context.Context, salesOrderID int64) ([]GetSalesOrderLinesRow, error)
 	GetShipment(ctx context.Context, id int64) (Shipment, error)
-	GetSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (GetSignatureChallengeRow, error)
 	GetSnapshot(ctx context.Context, id int64) (GetSnapshotRow, error)
 	GetSparePart(ctx context.Context, arg GetSparePartParams) (SparePart, error)
 	GetStockBalance(ctx context.Context, arg GetStockBalanceParams) (InventoryBalance, error)
@@ -484,7 +434,6 @@ type Querier interface {
 	// STORAGE BLOBS
 	// =============================================================================
 	GetStorageBlob(ctx context.Context, id int64) (StorageBlob, error)
-	GetSubcontractReceipt(ctx context.Context, id int64) (SubcontractReceipt, error)
 	// =============================================================================
 	// SUPPLIERS (id, code, name, phone, email, address, is_active) - no timestamps
 	// =============================================================================
@@ -743,8 +692,6 @@ type Querier interface {
 	// as_of is the caller's UTC date (see ListDuePMSchedules).
 	ListAllDuePMSchedules(ctx context.Context, asOf pgtype.Date) ([]ListAllDuePMSchedulesRow, error)
 	ListAssets(ctx context.Context, arg ListAssetsParams) ([]ListAssetsRow, error)
-	ListAuditEventsByCompany(ctx context.Context, arg ListAuditEventsByCompanyParams) ([]AuditEvent, error)
-	ListAuditEventsByCorrelation(ctx context.Context, correlationID pgtype.UUID) ([]AuditEvent, error)
 	ListAuditFindings(ctx context.Context, arg ListAuditFindingsParams) ([]AuditFinding, error)
 	ListAudits(ctx context.Context, arg ListAuditsParams) ([]Audit, error)
 	ListAvailableVehicles(ctx context.Context, companyID int64) ([]Vehicle, error)
@@ -759,7 +706,6 @@ type Querier interface {
 	ListBudgetsByYear(ctx context.Context, periodYear int32) ([]AccountingBudget, error)
 	// Every filter is nullable: NULL means "any".
 	ListCAPAs(ctx context.Context, arg ListCAPAsParams) ([]Capa, error)
-	ListCAPAsByCompany(ctx context.Context, companyID int64) ([]QualityCapa, error)
 	ListCAPAsForNCR(ctx context.Context, arg ListCAPAsForNCRParams) ([]Capa, error)
 	ListCarrierRateCards(ctx context.Context, carrierID int64) ([]CarrierRateCard, error)
 	ListCarriers(ctx context.Context, arg ListCarriersParams) ([]Carrier, error)
@@ -767,8 +713,6 @@ type Querier interface {
 	ListCompanies(ctx context.Context) ([]ListCompaniesRow, error)
 	ListConnections(ctx context.Context, companyID int64) ([]ConnectorConnection, error)
 	ListCustomerComplaints(ctx context.Context, arg ListCustomerComplaintsParams) ([]ListCustomerComplaintsRow, error)
-	ListDecisionsByCompany(ctx context.Context, arg ListDecisionsByCompanyParams) ([]ListDecisionsByCompanyRow, error)
-	ListDecisionsByRecord(ctx context.Context, arg ListDecisionsByRecordParams) ([]ListDecisionsByRecordRow, error)
 	ListDocumentACLs(ctx context.Context, arg ListDocumentACLsParams) ([]DocumentAcl, error)
 	// =============================================================================
 	// DOCUMENT CATEGORIES
@@ -796,7 +740,6 @@ type Querier interface {
 	// as_of is the caller's UTC date, so due-ness does not depend on the
 	// session time zone.
 	ListDuePMSchedules(ctx context.Context, arg ListDuePMSchedulesParams) ([]ListDuePMSchedulesRow, error)
-	ListExpiredChallenges(ctx context.Context, limit int32) ([]ListExpiredChallengesRow, error)
 	ListExpiredDocumentRetention(ctx context.Context) ([]ListExpiredDocumentRetentionRow, error)
 	ListFleets(ctx context.Context, companyID int64) ([]Fleet, error)
 	ListForecastAdjustments(ctx context.Context, scenarioID int64) ([]ForecastAdjustment, error)
@@ -810,7 +753,6 @@ type Querier interface {
 	ListGoodsReturnGRNLines(ctx context.Context, goodsReturnGrnID int64) ([]GoodsReturnGrnLine, error)
 	ListGoodsReturnGRNs(ctx context.Context) ([]GoodsReturnGrn, error)
 	ListGroupIDs(ctx context.Context) ([]int64, error)
-	ListInspectionsByWorkOrder(ctx context.Context, workOrderID pgtype.Int8) ([]QualityInspection, error)
 	ListInvoicePayments(ctx context.Context, arInvoiceID int64) ([]ListInvoicePaymentsRow, error)
 	ListLandedCosts(ctx context.Context, arg ListLandedCostsParams) ([]LandedCost, error)
 	ListLocations(ctx context.Context, companyID int64) ([]Location, error)
@@ -820,15 +762,12 @@ type Querier interface {
 	// Every filter is nullable: NULL means "any" (an empty string or 0 would
 	// match nothing).
 	ListNCRs(ctx context.Context, arg ListNCRsParams) ([]Ncr, error)
-	ListNCRsByCompany(ctx context.Context, companyID int64) ([]QualityNcr, error)
-	ListOpenHolds(ctx context.Context, companyID int64) ([]QualityHold, error)
 	ListPMSchedules(ctx context.Context, arg ListPMSchedulesParams) ([]ListPMSchedulesRow, error)
 	ListPOVariancesByPO(ctx context.Context, poID int64) ([]PoContractVariance, error)
 	ListPaymentAllocations(ctx context.Context, arPaymentID int64) ([]ListPaymentAllocationsRow, error)
 	ListPendingVariances(ctx context.Context, companyID int64) ([]PoContractVariance, error)
 	ListPeriods(ctx context.Context, arg ListPeriodsParams) ([]ListPeriodsRow, error)
 	ListPermissions(ctx context.Context) ([]Permission, error)
-	ListPoliciesByCompany(ctx context.Context, companyID int64) ([]PolicyVersion, error)
 	ListPredictiveAnomalies(ctx context.Context, companyID int64) ([]ListPredictiveAnomaliesRow, error)
 	ListPriceHistoryBySupplierProduct(ctx context.Context, arg ListPriceHistoryBySupplierProductParams) ([]PriceHistory, error)
 	ListPriceHistoryTrend(ctx context.Context, arg ListPriceHistoryTrendParams) ([]ListPriceHistoryTrendRow, error)
@@ -857,7 +796,6 @@ type Querier interface {
 	// links were checked against the company on create.
 	ListSpareParts(ctx context.Context, companyID int64) ([]ListSparePartsRow, error)
 	ListStockTakes(ctx context.Context) ([]ListStockTakesRow, error)
-	ListSubcontractsByWorkOrder(ctx context.Context, workOrderID int64) ([]SubcontractReceipt, error)
 	ListSupplierAudits(ctx context.Context, arg ListSupplierAuditsParams) ([]SupplierAudit, error)
 	ListSupplierContracts(ctx context.Context, companyID int64) ([]SupplierContract, error)
 	ListSupplierQuality(ctx context.Context, arg ListSupplierQualityParams) ([]SupplierQuality, error)
@@ -902,7 +840,6 @@ type Querier interface {
 	// locked in id order so no two writers can take them in opposite orders.
 	LockSalesOrderLines(ctx context.Context, salesOrderID int64) ([]int64, error)
 	LookupAccountID(ctx context.Context, code string) (int64, error)
-	MarkChallengeUsed(ctx context.Context, id int64) error
 	MarkDocumentRetentionExpired(ctx context.Context, id int64) error
 	MarkFailed(ctx context.Context, arg MarkFailedParams) error
 	MarkInProgress(ctx context.Context, id int64) error
@@ -1044,7 +981,6 @@ type Querier interface {
 	UpdateBankStatementStatus(ctx context.Context, arg UpdateBankStatementStatusParams) error
 	UpdateBankTransactionStatus(ctx context.Context, arg UpdateBankTransactionStatusParams) error
 	UpdateBranch(ctx context.Context, arg UpdateBranchParams) error
-	UpdateCAPAStatus(ctx context.Context, arg UpdateCAPAStatusParams) error
 	UpdateCarrierStatus(ctx context.Context, arg UpdateCarrierStatusParams) error
 	UpdateCategory(ctx context.Context, arg UpdateCategoryParams) error
 	UpdateChecklistStatus(ctx context.Context, arg UpdateChecklistStatusParams) (PeriodCloseChecklistItem, error)
@@ -1066,14 +1002,11 @@ type Querier interface {
 	UpdateFreightCostCenter(ctx context.Context, arg UpdateFreightCostCenterParams) (UpdateFreightCostCenterRow, error)
 	UpdateGRNStatus(ctx context.Context, arg UpdateGRNStatusParams) error
 	UpdateGoodsReturnGRNStatus(ctx context.Context, arg UpdateGoodsReturnGRNStatusParams) error
-	UpdateHoldStatus(ctx context.Context, arg UpdateHoldStatusParams) error
-	UpdateInspectionStatus(ctx context.Context, arg UpdateInspectionStatusParams) error
 	UpdateIoTSensorReading(ctx context.Context, arg UpdateIoTSensorReadingParams) error
 	UpdateLabSampleStatus(ctx context.Context, arg UpdateLabSampleStatusParams) (int64, error)
 	UpdateLegacyPeriodStatus(ctx context.Context, arg UpdateLegacyPeriodStatusParams) error
 	UpdateLineQuantity(ctx context.Context, arg UpdateLineQuantityParams) error
 	UpdateNCR(ctx context.Context, arg UpdateNCRParams) (int64, error)
-	UpdateNCRStatus(ctx context.Context, arg UpdateNCRStatusParams) error
 	UpdateOutboxCommandState(ctx context.Context, arg UpdateOutboxCommandStateParams) (ConnectorOutboxCommand, error)
 	// Compare-and-set: advances the schedule only while it still has the due
 	// values the caller generated from, so overlapping scans advance it once.
@@ -1083,7 +1016,6 @@ type Querier interface {
 	UpdatePaymentDisputeStatus(ctx context.Context, arg UpdatePaymentDisputeStatusParams) (PaymentDispute, error)
 	UpdatePaymentIntentStatus(ctx context.Context, arg UpdatePaymentIntentStatusParams) (PaymentIntent, error)
 	UpdatePaymentRefundStatus(ctx context.Context, arg UpdatePaymentRefundStatusParams) (PaymentRefund, error)
-	UpdatePolicyStatus(ctx context.Context, arg UpdatePolicyStatusParams) error
 	UpdateProduct(ctx context.Context, arg UpdateProductParams) error
 	UpdateQMSInspectionStatus(ctx context.Context, arg UpdateQMSInspectionStatusParams) (int64, error)
 	UpdateQualityObjective(ctx context.Context, arg UpdateQualityObjectiveParams) (int64, error)
@@ -1101,7 +1033,6 @@ type Querier interface {
 	UpdateStatus(ctx context.Context, arg UpdateStatusParams) error
 	UpdateStatusConfirmed(ctx context.Context, arg UpdateStatusConfirmedParams) error
 	UpdateStockTakeStatus(ctx context.Context, arg UpdateStockTakeStatusParams) error
-	UpdateSubcontractReceiptStatus(ctx context.Context, arg UpdateSubcontractReceiptStatusParams) error
 	UpdateSupplier(ctx context.Context, arg UpdateSupplierParams) error
 	UpdateSupplierContractStatus(ctx context.Context, arg UpdateSupplierContractStatusParams) error
 	UpdateSupplierQuality(ctx context.Context, arg UpdateSupplierQualityParams) (int64, error)

@@ -45,7 +45,7 @@ func TestCanonicalSnapshotHashAndRecordTypes(t *testing.T) {
 // company), the table the completion gate checks, not the dead
 // mrp_quality_holds.
 func TestQualityHoldSnapshotReadsQMSHolds(t *testing.T) {
-	q := strings.Join(strings.Fields(qualityHoldSnapshotSQL), " ")
+	q := strings.Join(strings.Fields(snapshotQuery("QUALITY_HOLD", true)), " ")
 	for _, want := range []string{
 		"FROM qms_holds h",
 		"h.company_id = $1",

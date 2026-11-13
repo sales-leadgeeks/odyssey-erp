@@ -107,6 +107,10 @@ const baseRevokeRoleOneSQL = `DELETE FROM role_permissions rp
 	  AND (p.name LIKE 'cmms.%' OR p.name LIKE 'qms.%' OR p.name LIKE 'documents.%')
 	RETURNING r.name, p.name`
 
+// baseMRPPolicyRecordTypes are the canonical MRP controlled-record type
+// names (internal/mrp normalizeRecordType) that get a default signing policy.
+var baseMRPPolicyRecordTypes = []string{"BOM", "WORK_ORDER", "OPERATION", "ROUTING", "INSPECTION", "QUALITY_HOLD", "NCR", "CAPA"}
+
 // baseLedgerAccounts is the minimal chart of accounts the AR, AP and
 // inventory-adjustment posting hooks need, keyed by code. An account is
 // created or checked only when an absent mapping needs it (see

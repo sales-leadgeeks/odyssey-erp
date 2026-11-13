@@ -16,6 +16,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+// ComplianceGateError represents an error from the compliance gate
+type ComplianceGateError struct {
+	Code    string
+	Message string
+	Details map[string]interface{}
+}
+
+func (e *ComplianceGateError) Error() string {
+	return fmt.Sprintf("[%s] %s", e.Code, e.Message)
+}
+
 // canonicalRecordSnapshot is the only record representation accepted by the
 // compliance gate and electronic-signature writer. The JSON is generated from
 // locked database rows; callers never supply the signed payload.
@@ -46,8 +57,7 @@ const qualityHoldSnapshotSQL = `
 			)::text, h.status || ':' || COALESCE(h.released_at::text, ''),
 				COALESCE(h.released_at, h.created_at), h.created_by
 			FROM qms_holds h
-			WHERE h.company_id = $1 AND h.id = $2 AND h.reference_module = 'WORK_ORDER'
-			FOR UPDATE`
+			WHERE h.company_id = $1 AND h.id = $2 AND h.reference_module = 'WORK_ORDER'`
 
 func normalizeRecordType(recordType string) (string, error) {
 	switch strings.ToUpper(strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.TrimSpace(recordType))) {
@@ -103,11 +113,13 @@ func hashCanonicalJSON(canonical []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// loadCanonicalRecordSnapshot locks the current record and its child rows for
-// the duration of the caller's transaction. Every supported record type uses
-// the live schema and includes its relevant child collection in the signed
-// envelope.
-func loadCanonicalRecordSnapshot(ctx context.Context, tx pgx.Tx, companyID int64, recordType string, recordID int64) (canonicalRecordSnapshot, error) {
+// loadCanonicalRecordSnapshot loads the current record and its child rows.
+// When lock is true the record row is locked (SELECT ... FOR UPDATE) for the
+// duration of the caller's transaction, which the signing path requires; when
+// lock is false no row lock is taken, so the caller may use a READ ONLY
+// transaction. Every supported record type uses the live schema and includes
+// its relevant child collection in the signed envelope.
+func loadCanonicalRecordSnapshot(ctx context.Context, tx pgx.Tx, companyID int64, recordType string, recordID int64, lock bool) (canonicalRecordSnapshot, error) {
 	if companyID <= 0 || recordID <= 0 {
 		return canonicalRecordSnapshot{}, fmt.Errorf("company, record, and record id are required")
 	}
@@ -124,88 +136,7 @@ func loadCanonicalRecordSnapshot(ctx context.Context, tx pgx.Tx, companyID int64
 		createdBy   pgtype.Int8
 	)
 
-	query := ""
-	switch normalizedType {
-	case "BOM":
-		query = `
-			SELECT jsonb_build_object(
-				'record_type', 'BOM',
-				'record_id', b.id,
-				'record', to_jsonb(b),
-				'lines', COALESCE((SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id)
-					FROM mrp_bom_lines l WHERE l.bom_id = b.id), '[]'::jsonb)
-			)::text, b.version, b.created_at, b.created_by
-			FROM mrp_boms b
-			WHERE b.company_id = $1 AND b.id = $2
-			FOR UPDATE`
-	case "WORK_ORDER":
-		query = `
-			SELECT jsonb_build_object(
-				'record_type', 'WORK_ORDER',
-				'record_id', wo.id,
-				'record', to_jsonb(wo),
-				'operations', COALESCE((SELECT jsonb_agg(to_jsonb(op) ORDER BY op.sequence, op.id)
-					FROM mrp_work_order_operations op WHERE op.work_order_id = wo.id), '[]'::jsonb)
-			)::text, '', wo.updated_at, wo.created_by
-			FROM mrp_work_orders wo
-			WHERE wo.company_id = $1 AND wo.id = $2
-			FOR UPDATE`
-	case "OPERATION":
-		query = `
-			SELECT jsonb_build_object(
-				'record_type', 'OPERATION',
-				'record_id', op.id,
-				'record', to_jsonb(op)
-			)::text, '', op.updated_at, NULL::bigint
-			FROM mrp_work_order_operations op
-			WHERE op.company_id = $1 AND op.id = $2
-			FOR UPDATE`
-	case "ROUTING":
-		query = `
-			SELECT jsonb_build_object(
-				'record_type', 'ROUTING',
-				'record_id', r.id,
-				'record', to_jsonb(r),
-				'operations', COALESCE((SELECT jsonb_agg(to_jsonb(op) ORDER BY op.sequence, op.id)
-					FROM mrp_routing_operations op WHERE op.routing_id = r.id), '[]'::jsonb)
-			)::text, r.version, r.created_at, r.created_by
-			FROM mrp_routings r
-			WHERE r.company_id = $1 AND r.id = $2
-			FOR UPDATE`
-	case "INSPECTION":
-		query = `
-			SELECT jsonb_build_object(
-				'record_type', 'INSPECTION',
-				'record_id', i.id,
-				'record', to_jsonb(i)
-			)::text, '', i.updated_at, i.inspector_id
-			FROM mrp_inspections i
-			WHERE i.company_id = $1 AND i.id = $2
-			FOR UPDATE`
-	case "QUALITY_HOLD":
-		query = qualityHoldSnapshotSQL
-	case "NCR":
-		query = `
-			SELECT jsonb_build_object(
-				'record_type', 'NCR',
-				'record_id', n.id,
-				'record', to_jsonb(n)
-			)::text, n.status || ':' || COALESCE(n.owner_id::text, ''), n.created_at, n.owner_id
-			FROM mrp_nonconformances n
-			WHERE n.company_id = $1 AND n.id = $2
-			FOR UPDATE`
-	case "CAPA":
-		query = `
-			SELECT jsonb_build_object(
-				'record_type', 'CAPA',
-				'record_id', c.id,
-				'record', to_jsonb(c)
-			)::text, c.status || ':' || COALESCE(c.closed_at::text, ''),
-				COALESCE(c.closed_at, TIMESTAMPTZ 'epoch'), c.owner_id
-			FROM mrp_capas c
-			WHERE c.company_id = $1 AND c.id = $2
-			FOR UPDATE`
-	}
+	query := snapshotQuery(normalizedType, lock)
 
 	if err := tx.QueryRow(ctx, query, companyID, recordID).Scan(&rawJSON, &versionText, &versionTime, &createdBy); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -252,6 +183,93 @@ func loadCanonicalRecordSnapshot(ctx context.Context, tx pgx.Tx, companyID int64
 		CapturedAt:    time.Now().UTC(),
 		CreatedBy:     int8Pointer(&createdBy),
 	}, nil
+}
+
+// snapshotQuery returns the SQL that loads the canonical snapshot of a record
+// of the given normalized type. With lock set, the query ends in FOR UPDATE so
+// the record row is locked for the caller's transaction (the signing path);
+// without it the query takes no row locks and can run in a READ ONLY
+// transaction (the gate page). An unknown type returns "".
+func snapshotQuery(normalizedType string, lock bool) string {
+	query := ""
+	switch normalizedType {
+	case "BOM":
+		query = `
+			SELECT jsonb_build_object(
+				'record_type', 'BOM',
+				'record_id', b.id,
+				'record', to_jsonb(b),
+				'lines', COALESCE((SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id)
+					FROM mrp_bom_lines l WHERE l.bom_id = b.id), '[]'::jsonb)
+			)::text, b.version, COALESCE(b.approved_at, TIMESTAMPTZ 'epoch'), b.created_by
+			FROM mrp_boms b
+			WHERE b.company_id = $1 AND b.id = $2`
+	case "WORK_ORDER":
+		query = `
+			SELECT jsonb_build_object(
+				'record_type', 'WORK_ORDER',
+				'record_id', wo.id,
+				'record', to_jsonb(wo),
+				'operations', COALESCE((SELECT jsonb_agg(to_jsonb(op) ORDER BY op.sequence, op.id)
+					FROM mrp_work_order_operations op WHERE op.work_order_id = wo.id), '[]'::jsonb)
+			)::text, '', wo.updated_at, wo.created_by
+			FROM mrp_work_orders wo
+			WHERE wo.company_id = $1 AND wo.id = $2`
+	case "OPERATION":
+		query = `
+			SELECT jsonb_build_object(
+				'record_type', 'OPERATION',
+				'record_id', op.id,
+				'record', to_jsonb(op)
+			)::text, '', op.updated_at, NULL::bigint
+			FROM mrp_work_order_operations op
+			WHERE op.company_id = $1 AND op.id = $2`
+	case "ROUTING":
+		query = `
+			SELECT jsonb_build_object(
+				'record_type', 'ROUTING',
+				'record_id', r.id,
+				'record', to_jsonb(r),
+				'operations', COALESCE((SELECT jsonb_agg(to_jsonb(op) ORDER BY op.sequence, op.id)
+					FROM mrp_routing_operations op WHERE op.routing_id = r.id), '[]'::jsonb)
+			)::text, r.version, r.created_at, r.created_by
+			FROM mrp_routings r
+			WHERE r.company_id = $1 AND r.id = $2`
+	case "INSPECTION":
+		query = `
+			SELECT jsonb_build_object(
+				'record_type', 'INSPECTION',
+				'record_id', i.id,
+				'record', to_jsonb(i)
+			)::text, '', i.updated_at, i.inspector_id
+			FROM mrp_inspections i
+			WHERE i.company_id = $1 AND i.id = $2`
+	case "QUALITY_HOLD":
+		query = qualityHoldSnapshotSQL
+	case "NCR":
+		query = `
+			SELECT jsonb_build_object(
+				'record_type', 'NCR',
+				'record_id', n.id,
+				'record', to_jsonb(n)
+			)::text, n.status || ':' || COALESCE(n.owner_id::text, ''), n.created_at, n.owner_id
+			FROM mrp_nonconformances n
+			WHERE n.company_id = $1 AND n.id = $2`
+	case "CAPA":
+		query = `
+			SELECT jsonb_build_object(
+				'record_type', 'CAPA',
+				'record_id', c.id,
+				'record', to_jsonb(c)
+			)::text, c.status || ':' || COALESCE(c.closed_at::text, ''),
+				COALESCE(c.closed_at, TIMESTAMPTZ 'epoch'), c.owner_id
+			FROM mrp_capas c
+			WHERE c.company_id = $1 AND c.id = $2`
+	}
+	if lock && query != "" {
+		query += "\n\t\t\tFOR UPDATE"
+	}
+	return query
 }
 
 func int8Pointer(value *pgtype.Int8) *int64 {

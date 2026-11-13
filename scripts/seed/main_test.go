@@ -55,3 +55,32 @@ func TestSyncGlobalRoleAssignmentsReturnsExecutorError(t *testing.T) {
 		t.Fatalf("error = %v, want wrapped %v", err, want)
 	}
 }
+
+func TestSeedMRPGovernancePoliciesIsCaseInsensitiveAndNeverUpdates(t *testing.T) {
+	executor := &recordingSeedExecutor{}
+	if err := seedMRPGovernancePolicies(context.Background(), executor); err != nil {
+		t.Fatal(err)
+	}
+	if len(executor.queries) != 1 {
+		t.Fatalf("queries = %d, want 1", len(executor.queries))
+	}
+	query := strings.Join(strings.Fields(executor.queries[0]), " ")
+	for _, fragment := range []string{
+		"INSERT INTO mrp_controlled_record_policies",
+		"ARRAY['admin','manager']",
+		"WHERE c.code = ANY($2)",
+		"NOT EXISTS ( SELECT 1 FROM mrp_controlled_record_policies p WHERE p.company_id = c.id AND LOWER(TRIM(p.record_type)) = LOWER(TRIM(t.record_type)) )",
+		"ON CONFLICT (company_id, record_type) DO NOTHING",
+	} {
+		if !strings.Contains(query, fragment) {
+			t.Errorf("policy seed SQL missing %q: %s", fragment, query)
+		}
+	}
+	if strings.Contains(strings.ToUpper(query), "DO UPDATE") || strings.Contains(strings.ToUpper(query), "UPDATE MRP_") {
+		t.Errorf("policy seed SQL must never modify rows: %s", query)
+	}
+	want := []string{"BOM", "WORK_ORDER", "OPERATION", "ROUTING", "INSPECTION", "QUALITY_HOLD", "NCR", "CAPA"}
+	if strings.Join(mrpGovernanceRecordTypes, ",") != strings.Join(want, ",") {
+		t.Errorf("record types = %v, want canonical %v", mrpGovernanceRecordTypes, want)
+	}
+}

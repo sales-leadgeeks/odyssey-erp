@@ -57,7 +57,7 @@ func TestQualityHoldSnapshotFromQMSHolds(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		return loadCanonicalRecordSnapshot(ctx, tx, companyID, "QUALITY_HOLD", id)
+		return loadCanonicalRecordSnapshot(ctx, tx, companyID, "QUALITY_HOLD", id, true)
 	}
 
 	snap, err := load(holdID)

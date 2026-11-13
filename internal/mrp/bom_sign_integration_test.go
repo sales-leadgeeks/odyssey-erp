@@ -1,0 +1,116 @@
+//go:build integration
+
+package mrp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/bcrypt"
+)
+
+// TestSignBOMEndToEnd signs a BOM through ComplianceService.Sign against a
+// migrated database (PG_DSN): an active policy that requires a signature and
+// reauthentication, an approver holding the policy role, and password
+// reauthentication. The BOM snapshot query once selected a column mrp_boms
+// does not have, so BOM signing always failed with SNAPSHOT_LOAD_FAILED.
+// mrp_electronic_signatures, mrp_record_snapshots and mrp_audit_events are
+// immutable, so the rows created here are left behind; use a disposable
+// database.
+func TestSignBOMEndToEnd(t *testing.T) {
+	dsn := os.Getenv("PG_DSN")
+	if dsn == "" {
+		t.Skip("PG_DSN is not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	svc := NewComplianceService(pool)
+
+	const password = "bom-sign-pass"
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := time.Now().UnixNano()
+	mustScan := func(dst *int64, sql string, args ...any) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, sql, args...).Scan(dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustExec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var companyID, userID, roleID, categoryID, unitID, productID, componentID, bomID int64
+	mustScan(&companyID, `INSERT INTO companies(code,name) VALUES($1,'MRP BOM sign') RETURNING id`, fmt.Sprintf("MRPBOM-%d", suffix))
+	mustScan(&userID, `INSERT INTO users(email,password_hash) VALUES($1,$2) RETURNING id`, fmt.Sprintf("mrp-bom-sign-%d@example.test", suffix), string(hash))
+	role := fmt.Sprintf("bom_approver_%d", suffix)
+	mustScan(&roleID, `INSERT INTO roles(name) VALUES($1) RETURNING id`, role)
+	mustExec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, userID, roleID)
+	mustScan(&categoryID, `INSERT INTO categories(code,name) VALUES($1,'BOM sign') RETURNING id`, fmt.Sprintf("BOMCAT-%d", suffix))
+	mustScan(&unitID, `INSERT INTO units(code,name) VALUES($1,'BOM sign unit') RETURNING id`, fmt.Sprintf("BOMU-%d", suffix))
+	mustScan(&productID, `INSERT INTO products(company_id,sku,name,category_id,unit_id,price) VALUES($1,$2,'BOM parent',$3,$4,0) RETURNING id`, companyID, fmt.Sprintf("BOMP-%d", suffix), categoryID, unitID)
+	mustScan(&componentID, `INSERT INTO products(company_id,sku,name,category_id,unit_id,price) VALUES($1,$2,'BOM component',$3,$4,0) RETURNING id`, companyID, fmt.Sprintf("BOMC-%d", suffix), categoryID, unitID)
+	mustScan(&bomID, `INSERT INTO mrp_boms(company_id,product_id,version,effective_from,created_by) VALUES($1,$2,'R1',CURRENT_DATE,$3) RETURNING id`, companyID, productID, userID)
+	mustExec(`INSERT INTO mrp_bom_lines(bom_id,component_product_id,quantity) VALUES($1,$2,2)`, bomID, componentID)
+	// Upper-case role in the policy: role matching is case-insensitive.
+	mustExec(`INSERT INTO mrp_controlled_record_policies(company_id,record_type,requires_signature,reauthentication_required,active,approver_roles) VALUES($1,'BOM',true,true,true,ARRAY[UPPER($2)])`, companyID, role)
+
+	version, recordHash, err := svc.CurrentRecordVersion(ctx, companyID, "BOM", bomID)
+	if err != nil {
+		t.Fatalf("CurrentRecordVersion(BOM): %v", err)
+	}
+	if version != "R1" || len(recordHash) != 64 {
+		t.Fatalf("CurrentRecordVersion(BOM) = %q, %q; want R1 and a sha256 hex hash", version, recordHash)
+	}
+
+	in := SignatureInput{RecordType: "bom", RecordID: bomID, RecordVersion: version, Meaning: "Approve: structure verified", ReauthToken: "wrong-password"}
+	if err := svc.Sign(ctx, companyID, userID, in); !errors.Is(err, ErrReauthFailed) {
+		t.Fatalf("Sign with a wrong password: err = %v, want ErrReauthFailed", err)
+	}
+	stale := in
+	stale.RecordVersion, stale.ReauthToken = "R0", password
+	if err := svc.Sign(ctx, companyID, userID, stale); !errors.Is(err, ErrRecordVersionMismatch) {
+		t.Fatalf("Sign with a stale version: err = %v, want ErrRecordVersionMismatch", err)
+	}
+	in.ReauthToken = password
+	if err := svc.Sign(ctx, companyID, userID, in); err != nil {
+		t.Fatalf("Sign(BOM): %v", err)
+	}
+
+	sigs, err := svc.ListSignatures(ctx, companyID, "BOM", bomID)
+	if err != nil {
+		t.Fatalf("ListSignatures(BOM): %v", err)
+	}
+	if len(sigs) != 1 {
+		t.Fatalf("signatures = %+v, want exactly one", sigs)
+	}
+	sig := sigs[0]
+	if sig.RecordType != "BOM" || sig.RecordVersion != "R1" || sig.SignerID != userID || sig.RecordHash != recordHash || sig.AuthMethod != "PASSWORD" || sig.Meaning != "Approve: structure verified" || sig.SnapshotID == nil {
+		t.Fatalf("signature = %+v", sig)
+	}
+	var snapshotHash string
+	if err := pool.QueryRow(ctx, `SELECT s.record_hash FROM mrp_electronic_signatures e JOIN mrp_record_snapshots s ON s.id = e.snapshot_id WHERE e.company_id=$1 AND e.record_type='BOM' AND e.record_id=$2`, companyID, bomID).Scan(&snapshotHash); err != nil {
+		t.Fatal(err)
+	}
+	if snapshotHash != recordHash {
+		t.Fatalf("snapshot hash = %q, want the gate page hash %q", snapshotHash, recordHash)
+	}
+	var audits int64
+	mustScan(&audits, `SELECT COUNT(*) FROM mrp_audit_events WHERE company_id=$1 AND record_type='BOM' AND record_id=$2 AND event_type='ELECTRONIC_SIGNATURE'`, companyID, bomID)
+	if audits != 1 {
+		t.Fatalf("ELECTRONIC_SIGNATURE audit events = %d, want 1", audits)
+	}
+}

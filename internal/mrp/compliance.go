@@ -9,7 +9,36 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
+
+// Sign failure sentinels. Each wraps ErrInvalidState, so errors.Is(err,
+// ErrInvalidState) keeps holding for existing callers, and each is registered
+// with shared.RegisterUserSafeMessage so the signing form and the JSON
+// endpoint can show a specific message. ErrInvalidState itself is not
+// registered: UserSafeMessage ranges over a map, and two registered sentinels
+// in one chain would resolve nondeterministically.
+var (
+	ErrReauthRequired         = fmt.Errorf("%w: reauthentication is required", ErrInvalidState)
+	ErrPolicyUnavailable      = fmt.Errorf("%w: controlled-record policy unavailable", ErrInvalidState)
+	ErrPolicyForbidsSignature = fmt.Errorf("%w: controlled-record policy does not permit a signature", ErrInvalidState)
+	ErrRecordVersionMismatch  = fmt.Errorf("%w: record version does not match current server snapshot", ErrInvalidState)
+	ErrReauthFailed           = fmt.Errorf("%w: reauthentication failed", ErrInvalidState)
+	// ErrSignerNotApprover covers every signer/role failure (missing roles,
+	// empty policy roles, inactive signer, no matching role) with one message;
+	// the specific cause stays in the wrapped error text for server logs.
+	ErrSignerNotApprover = fmt.Errorf("%w: signature actor does not hold a policy approver role", ErrInvalidState)
+)
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrReauthRequired, "reauthentication is required")
+	shared.RegisterUserSafeMessage(ErrPolicyUnavailable, "controlled-record policy unavailable")
+	shared.RegisterUserSafeMessage(ErrPolicyForbidsSignature, "controlled-record policy does not permit a signature")
+	shared.RegisterUserSafeMessage(ErrRecordVersionMismatch, "record version does not match current server snapshot")
+	shared.RegisterUserSafeMessage(ErrReauthFailed, "reauthentication failed")
+	shared.RegisterUserSafeMessage(ErrSignerNotApprover, "signature actor does not hold a policy approver role")
+}
 
 type SignatureInput struct {
 	RecordType               string `json:"record_type"`
@@ -40,7 +69,7 @@ func (s *ComplianceService) Sign(ctx context.Context, companyID, actorID int64, 
 		token = strings.TrimSpace(in.ReauthenticationEvidence)
 	}
 	if token == "" {
-		return fmt.Errorf("%w: reauthentication is required", ErrInvalidState)
+		return ErrReauthRequired
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -61,21 +90,21 @@ func (s *ComplianceService) Sign(ctx context.Context, companyID, actorID int64, 
 		FROM mrp_controlled_record_policies
 		WHERE company_id = $1 AND LOWER(TRIM(record_type)) = LOWER(TRIM($2))
 		FOR SHARE`, companyID, in.RecordType).Scan(&requiresSignature, &retentionDays, &active, &roles, &requiresReauth); err != nil {
-		return fmt.Errorf("%w: controlled-record policy unavailable", ErrInvalidState)
+		return ErrPolicyUnavailable
 	}
 	if !active || !requiresSignature || !requiresReauth {
-		return fmt.Errorf("%w: controlled-record policy does not permit a signature", ErrInvalidState)
+		return ErrPolicyForbidsSignature
 	}
 	if err := validateSignatureActor(ctx, tx, actorID, roles); err != nil {
 		return err
 	}
 
-	snapshot, err := loadCanonicalRecordSnapshot(ctx, tx, companyID, in.RecordType, in.RecordID)
+	snapshot, err := loadCanonicalRecordSnapshot(ctx, tx, companyID, in.RecordType, in.RecordID, true)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(in.RecordVersion) != "" && in.RecordVersion != snapshot.RecordVersion {
-		return fmt.Errorf("%w: record version does not match current server snapshot", ErrInvalidState)
+		return ErrRecordVersionMismatch
 	}
 
 	authMethod, valid, err := verifyUserReauthentication(ctx, tx, actorID, token)
@@ -83,7 +112,7 @@ func (s *ComplianceService) Sign(ctx context.Context, companyID, actorID int64, 
 		return err
 	}
 	if !valid {
-		return fmt.Errorf("%w: reauthentication failed", ErrInvalidState)
+		return ErrReauthFailed
 	}
 	snapshotID, err := persistCanonicalSnapshot(ctx, tx, snapshot, actorID, &retentionDays)
 	if err != nil {
@@ -126,7 +155,7 @@ func (s *ComplianceService) Sign(ctx context.Context, companyID, actorID int64, 
 
 func validateSignatureActor(ctx context.Context, tx pgx.Tx, actorID int64, requiredRoles []string) error {
 	if actorID <= 0 || len(requiredRoles) == 0 {
-		return fmt.Errorf("%w: signature actor or policy roles are missing", ErrInvalidState)
+		return fmt.Errorf("%w: signature actor or policy roles are missing", ErrSignerNotApprover)
 	}
 	roles := make([]string, 0, len(requiredRoles))
 	for _, role := range requiredRoles {
@@ -135,14 +164,14 @@ func validateSignatureActor(ctx context.Context, tx pgx.Tx, actorID int64, requi
 		}
 	}
 	if len(roles) == 0 {
-		return fmt.Errorf("%w: signature policy has no approver roles", ErrInvalidState)
+		return fmt.Errorf("%w: signature policy has no approver roles", ErrSignerNotApprover)
 	}
 	var active bool
 	if err := tx.QueryRow(ctx, `SELECT is_active FROM users WHERE id = $1`, actorID).Scan(&active); err != nil {
 		return err
 	}
 	if !active {
-		return fmt.Errorf("%w: signature actor is inactive", ErrInvalidState)
+		return fmt.Errorf("%w: signature actor is inactive", ErrSignerNotApprover)
 	}
 	var hasRole bool
 	if err := tx.QueryRow(ctx, `
@@ -156,7 +185,7 @@ func validateSignatureActor(ctx context.Context, tx pgx.Tx, actorID int64, requi
 		return err
 	}
 	if !hasRole {
-		return fmt.Errorf("%w: signature actor does not hold a policy approver role", ErrInvalidState)
+		return ErrSignerNotApprover
 	}
 	return nil
 }
