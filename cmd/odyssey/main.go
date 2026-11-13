@@ -105,6 +105,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/roles"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales"
+	"github.com/odyssey-erp/odyssey-erp/internal/search"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/internal/users"
@@ -736,6 +737,7 @@ func main() {
 		FreightService:         freightService,
 		Metrics:                metrics,
 		DashboardHandler:       dashboardHandler,
+		SearchHandler:          search.NewHandler(logger, search.NewService(dbpool), rbacMiddleware),
 		NotificationHandler:    notificationHandler,
 		NotificationDispatcher: notificationDispatcher,
 		ApprovalsHandler:       approvalsHandler,

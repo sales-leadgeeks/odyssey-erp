@@ -1159,7 +1159,15 @@ func NewRouter(params RouterParams) http.Handler {
 		params.DashboardHandler.MountRoutes(r)
 	}
 	if params.SearchHandler != nil {
-		params.SearchHandler.MountRoutes(r)
+		// Search results are company data: require an active company and, on
+		// bounded profiles, mark the route scoped so Granted evaluates the
+		// same in-scope permissions as the destination routes.
+		r.Group(companyScoped(func(r chi.Router) {
+			if coreScoped {
+				r.Use(rbac.ScopedRoute)
+			}
+			params.SearchHandler.MountRoutes(r)
+		}))
 	}
 
 	staticFS, err := fs.Sub(web.Static, "static")
