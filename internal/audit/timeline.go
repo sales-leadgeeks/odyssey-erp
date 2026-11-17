@@ -3,14 +3,17 @@ package audit
 import "time"
 
 // TimelineFilters menampung filter dasar untuk audit timeline.
+// CompanyID is the session's active company; handlers never take it from
+// the request.
 type TimelineFilters struct {
-	From     time.Time
-	To       time.Time
-	Actor    string
-	Entity   string
-	Action   string
-	Page     int
-	PageSize int
+	CompanyID int64
+	From      time.Time
+	To        time.Time
+	Actor     string
+	Entity    string
+	Action    string
+	Page      int
+	PageSize  int
 }
 
 // TimelineRow mewakili satu baris audit timeline.

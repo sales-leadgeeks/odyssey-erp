@@ -70,6 +70,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
+	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
 	fxservice "github.com/odyssey-erp/odyssey-erp/internal/fx"
 	hrattendance "github.com/odyssey-erp/odyssey-erp/internal/hr/attendance"
@@ -104,6 +105,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/roles"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales"
+	"github.com/odyssey-erp/odyssey-erp/internal/search"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/internal/users"
@@ -270,7 +272,10 @@ func main() {
 	mappingRepo := mappings.NewRepository(dbpool)
 
 	journalService := journals.NewService(journalRepo, auditLogger, closeService)
+	reportClient := report.NewClient(cfg.GotenbergURL)
 	accountingHandler := accounting.NewHandler(logger, dbpool, templates, csrfManager, auditLogger, closeService)
+	accountingHandler.SetPDFClient(reportClient)
+	accountingHandler.SetAssetDisposer(fixedassets.NewService(dbpool, journalService).WithPeriodGuard(closeService))
 	integrationHooks := integration.NewHooks(journalService, periodRepo, mappingRepo)
 
 	bankingRepo := banking.NewRepository(dbpool)
@@ -317,10 +322,11 @@ func main() {
 
 	rbacService := rbac.NewService(rbac.NewRepository(dbpool))
 	rbacMiddleware := rbac.Middleware{Service: rbacService, Logger: logger}
+	accountingHandler.SetLedgerMutationGuard(rbacMiddleware.RequireAny(shared.PermFinanceGLEdit))
 
 	usersRepo := users.NewRepository(dbpool)
-	usersService := users.NewService(usersRepo)
-	usersHandler := users.NewHandler(logger, usersService, templates, csrfManager, sessionManager, rbacMiddleware)
+	usersService := users.NewService(usersRepo, cfg.GlobalRoleNames()...)
+	usersHandler := users.NewHandler(logger, usersService, templates, csrfManager, sessionManager, rbacMiddleware, cfg.GlobalRoleNames()...)
 
 	rolesRepo := roles.NewRepository(dbpool)
 	rolesService := roles.NewService(rolesRepo)
@@ -446,7 +452,7 @@ func main() {
 
 	connectorsService := connectors.NewService(connectorsRepo, vault, connectorsRegistry)
 	integrationHooks.SetConnectorsService(connectorsService)
-	connectorsAdminHandler := connectors.NewAdminHandler(connectorsService, logger, templates, csrfManager)
+	connectorsAdminHandler := connectors.NewAdminHandler(connectorsService, logger, templates, csrfManager, rbacMiddleware)
 
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)
@@ -545,6 +551,7 @@ func main() {
 	auditRepo := audit.NewRepository(dbpool)
 	auditService := audit.NewService(auditRepo)
 	auditExporter := audit.NewExporter(templates)
+	auditExporter.SetPDFClient(reportClient)
 	auditHandler := audithttp.NewHandler(logger, auditService, templates, auditExporter, rbacService)
 	metrics := observability.NewMetrics()
 	jobmetrics.NewMetrics(metrics.Registerer())
@@ -565,7 +572,6 @@ func main() {
 
 	masterdataHandler := masterdata.NewHandler(logger, dbpool, templates, csrfManager, sessionManager, rbacMiddleware)
 
-	reportClient := report.NewClient(cfg.GotenbergURL)
 	payrollProcessor := payroll.NewPayslipProcessor(payrollRepo, reportClient, nil)
 	payrollHandler := payroll.NewHandler(logger, payrollService, payrollProcessor, templates, csrfManager, rbacMiddleware)
 	reportHandler := report.NewHandler(reportClient, logger)
@@ -733,6 +739,7 @@ func main() {
 		FreightService:         freightService,
 		Metrics:                metrics,
 		DashboardHandler:       dashboardHandler,
+		SearchHandler:          search.NewHandler(logger, search.NewService(dbpool), rbacMiddleware),
 		NotificationHandler:    notificationHandler,
 		NotificationDispatcher: notificationDispatcher,
 		ApprovalsHandler:       approvalsHandler,

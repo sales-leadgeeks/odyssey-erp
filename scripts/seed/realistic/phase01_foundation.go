@@ -114,6 +114,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 			{"wms.manage", "Manage WMS picking, putaway and bin locations"},
 			{"mrp.view", "View manufacturing MRP plans and BOMs"},
 			{"mrp.manage", "Manage manufacturing work orders and routings"},
+			{"mrp.quality.approve", "Release quality holds and dispositions"},
 			{"pos.view", "View point of sale terminal operations"},
 			{"pos.manage", "Manage POS terminals and cash sessions"},
 			{"projects.view", "View project plans and timesheets"},
@@ -238,6 +239,10 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 					"qms.admin",
 					"documents.view", "documents.upload", "documents.version", "documents.review", "documents.approve",
 					"inventory.view", "mrp.view", "master.view", "report.view",
+					// Signs MRP governance decisions (approver role in the
+					// seeded controlled-record policies) without operating
+					// MRP (no mrp.manage).
+					"mrp.quality.approve",
 				},
 			},
 			{
@@ -356,6 +361,16 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 				sctx.CompanyNDMID = compID
 			}
 		}
+
+		// Default MRP controlled-record policies (signature and
+		// reauthentication required; approvers admin and qa_manager) for
+		// both companies, under the canonical record type names.
+		tag, err := tx.Exec(ctx, seedMRPGovernancePoliciesSQL,
+			mrpGovernanceRecordTypes, []int64{sctx.CompanyNTPID, sctx.CompanyNDMID})
+		if err != nil {
+			return fmt.Errorf("seed mrp governance policies: %w", err)
+		}
+		fmt.Printf("  MRP governance policies: %d new\n", tag.RowsAffected())
 
 		// -------------------------------------------------------------------------
 		// 4. Branches (4 Branches across Java)
@@ -728,3 +743,27 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 		return nil
 	})
 }
+
+// mrpGovernanceRecordTypes are the canonical controlled-record type names
+// (internal/mrp normalizeRecordType). Policies use them because the gate page
+// looks policies up by the canonical name and signatures store it.
+var mrpGovernanceRecordTypes = []string{"BOM", "WORK_ORDER", "OPERATION", "ROUTING", "INSPECTION", "QUALITY_HOLD", "NCR", "CAPA"}
+
+// seedMRPGovernancePoliciesSQL inserts a default signing policy per canonical
+// record type for each company id in $2. The table's unique key is
+// case-sensitive while signing matches record_type with LOWER(TRIM()), so the
+// NOT EXISTS guard skips a type that already has a row in any case; existing
+// rows are never modified. ON CONFLICT guards a concurrent run.
+const seedMRPGovernancePoliciesSQL = `
+	INSERT INTO mrp_controlled_record_policies (
+		company_id, record_type, requires_signature, retention_days, active, approver_roles, reauthentication_required
+	)
+	SELECT c.id, t.record_type, true, 2555, true, ARRAY['admin','qa_manager'], true
+	FROM companies c
+	CROSS JOIN unnest($1::text[]) AS t(record_type)
+	WHERE c.id = ANY($2::bigint[])
+	  AND NOT EXISTS (
+		SELECT 1 FROM mrp_controlled_record_policies p
+		WHERE p.company_id = c.id AND LOWER(TRIM(p.record_type)) = LOWER(TRIM(t.record_type))
+	  )
+	ON CONFLICT (company_id, record_type) DO NOTHING`

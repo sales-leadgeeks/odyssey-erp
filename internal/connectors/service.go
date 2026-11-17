@@ -193,8 +193,35 @@ func (s *Service) ListConnections(ctx context.Context, companyID int64) ([]Conne
 	return s.repo.ListConnections(ctx, companyID)
 }
 
+// ErrUnknownProvider is returned when a connection names a provider that has
+// no adapter registered in the live registry (for example mockpay outside
+// connector development mode).
+var ErrUnknownProvider = errors.New("connectors: unknown provider")
+
+// ErrProviderDisabled is returned when a connection names a catalog provider
+// that is deliberately not creatable yet (for example oidc).
+var ErrProviderDisabled = errors.New("connectors: provider not available")
+
+// ProviderRegistered reports whether an adapter is registered under key.
+func (s *Service) ProviderRegistered(key string) bool {
+	if s == nil || s.registry == nil {
+		return false
+	}
+	_, err := s.registry.GetAdapter(key)
+	return err == nil
+}
+
 // CreateConnection creates a new connection, encrypting the secret before storage.
+// The provider must have an adapter registered; otherwise ErrUnknownProvider
+// is returned and nothing is stored. Catalog-disabled providers return
+// ErrProviderDisabled.
 func (s *Service) CreateConnection(ctx context.Context, params CreateConnectionParams) (Connection, error) {
+	if ProviderDisabled(params.Provider) {
+		return Connection{}, fmt.Errorf("%w: %q", ErrProviderDisabled, params.Provider)
+	}
+	if !s.ProviderRegistered(params.Provider) {
+		return Connection{}, fmt.Errorf("%w: %q", ErrUnknownProvider, params.Provider)
+	}
 	if s.vault == nil {
 		return Connection{}, errors.New("connectors: credential vault is unavailable")
 	}

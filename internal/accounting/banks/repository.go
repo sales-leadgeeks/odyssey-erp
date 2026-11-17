@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -114,46 +113,6 @@ func (r *PGRepository) ConfirmStatement(ctx context.Context, id int64) error {
 	}); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
-}
-
-func (r *PGRepository) PerformTransfer(ctx context.Context, req TransferRequest) error {
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var fromGL int64
-	if err := tx.QueryRow(ctx, "SELECT gl_account_id FROM bank_accounts WHERE id = $1", req.FromBankAccountID).Scan(&fromGL); err != nil {
-		return fmt.Errorf("from bank account not found: %w", err)
-	}
-	var toGL int64
-	if err := tx.QueryRow(ctx, "SELECT gl_account_id FROM bank_accounts WHERE id = $1", req.ToBankAccountID).Scan(&toGL); err != nil {
-		return fmt.Errorf("to bank account not found: %w", err)
-	}
-
-	qtx := r.queries.WithTx(tx)
-	for _, entry := range []struct {
-		accountID int64
-		amount    float64
-	}{
-		{accountID: req.FromBankAccountID, amount: -req.Amount},
-		{accountID: req.ToBankAccountID, amount: req.Amount},
-	} {
-		if _, err := qtx.CreateBankTransaction(ctx, sqlc.CreateBankTransactionParams{
-			ID:            pgtype.UUID{Bytes: uuid.New(), Valid: true},
-			BankAccountID: entry.accountID,
-			Date:          pgtype.Date{Time: req.TransferDate, Valid: true},
-			Amount:        numericOf(entry.amount),
-			Description:   req.Notes,
-			Reference:     optionalText(req.Reference),
-			Status:        "CLEARED",
-		}); err != nil {
-			return fmt.Errorf("create bank transaction: %w", err)
-		}
-	}
-
 	return tx.Commit(ctx)
 }
 

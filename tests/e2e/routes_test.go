@@ -37,8 +37,11 @@ func TestIsPageRoute(t *testing.T) {
 		"/accounting/budget/export.xlsx",     // file payload
 		"/report/ping",                       // Gotenberg diagnostic
 		"/finance/reports/trial-balance/pdf", // file payload
-		"/permissions/access-reviews",        // scoped JSON endpoint
-		"/permissions/scoped-assignments",    // scoped JSON endpoint
+		"/accounting/finance/reports/trial-balance/pdf", // file payload (503 without a PDF client)
+		"/accounting/finance/reports/pl/pdf",            // file payload (503 without a PDF client)
+		"/accounting/finance/reports/bs/pdf",            // file payload (503 without a PDF client)
+		"/permissions/access-reviews",                   // scoped JSON endpoint
+		"/permissions/scoped-assignments",               // scoped JSON endpoint
 	}
 	for _, pattern := range nonPages {
 		if isPageRoute(pattern) {

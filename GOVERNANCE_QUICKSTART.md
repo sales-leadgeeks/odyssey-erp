@@ -1,3 +1,5 @@
+> **Superseded (2026-11-13):** this guide (including `scripts/seed_governance.sql`, now deleted) describes removed governance code; see [Governance pages](docs/guides/manufacturing-mrp.md#governance-pages) for the live path.
+
 # Manufacturing Governance System - Quick Start Guide
 
 ## Prerequisites

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	closepkg "github.com/odyssey-erp/odyssey-erp/internal/close"
@@ -157,12 +158,140 @@ func (s *Service) PostJournalInTx(ctx context.Context, dbtx pgx.Tx, input Postin
 	return entry, nil
 }
 
+// manualSourceModule is the only source module that may be voided or
+// reversed from the UI; subledger journals (AR/AP/inventory/payroll) stay
+// consistent with their documents. A reversal is posted as
+// "MANUAL:REVERSAL" and therefore can itself never be voided or reversed.
+const manualSourceModule = "MANUAL"
+
+var errCompanyRequired = errors.New("accounting: company id required")
+
+// txProvider is implemented by the production txRepository; fakes need not.
+type txProvider interface {
+	Tx() pgx.Tx
+}
+
+// reversalSourceModule and reversalSourceID form the deterministic
+// source_links key of the reversal of an entry, so an entry can be reversed at
+// most once (uq_source_links (module, ref_id)).
+func reversalSourceModule(original JournalEntry) string {
+	return original.SourceModule + ":REVERSAL"
+}
+
+func reversalSourceID(originalID int64) uuid.UUID {
+	return uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("journal-reversal:%d", originalID)))
+}
+
+// mapVoidReverseError translates the pgx v5 SQLSTATEs that a void/reverse race
+// produces into domain errors. Used only by VoidJournal and ReverseJournal.
+func mapVoidReverseError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, shared.ErrSourceConflict) {
+		return shared.ErrAlreadyReversed
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "40001", "40P01":
+			return fmt.Errorf("%w (sqlstate %s)", shared.ErrConcurrentUpdate, pgErr.Code)
+		case "23505":
+			if pgErr.ConstraintName == "uq_source_links" {
+				return shared.ErrAlreadyReversed
+			}
+		}
+	}
+	return err
+}
+
+// loadForCompany loads an entry with its lines and hides entries whose lines
+// belong to another company behind the same not-found error as a missing one.
+func loadForCompany(ctx context.Context, tx TxRepository, entryID, companyID int64) (JournalEntry, []JournalLine, error) {
+	entry, lines, err := tx.GetJournalWithLines(ctx, entryID)
+	if err != nil {
+		return JournalEntry{}, nil, err
+	}
+	if err := ensureEntryInCompany(ctx, tx, entryID, companyID); err != nil {
+		return JournalEntry{}, nil, err
+	}
+	return entry, lines, nil
+}
+
+func ensureEntryInCompany(ctx context.Context, tx TxRepository, entryID, companyID int64) error {
+	foreign, err := tx.EntryForeignToCompany(ctx, entryID, companyID)
+	if err != nil {
+		return err
+	}
+	if foreign {
+		return shared.ErrJournalNotFound
+	}
+	return nil
+}
+
+// recordAuditInTx writes the audit row in the caller's transaction when both
+// the audit port and the transaction support it. It reports whether it did.
+func (s *Service) recordAuditInTx(ctx context.Context, tx TxRepository, log internalShared.AuditLog) (bool, error) {
+	audit, ok := s.audit.(TransactionalAuditPort)
+	if !ok {
+		return false, nil
+	}
+	provider, ok := tx.(txProvider)
+	if !ok {
+		return false, nil
+	}
+	if err := audit.RecordTx(ctx, provider.Tx(), log); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Get returns an entry with its lines, or ErrJournalNotFound when it does not
+// exist or its lines belong to another company.
+func (s *Service) Get(ctx context.Context, companyID, id int64) (JournalEntry, error) {
+	if companyID <= 0 {
+		return JournalEntry{}, errCompanyRequired
+	}
+	if id <= 0 {
+		return JournalEntry{}, shared.ErrJournalNotFound
+	}
+	var entry JournalEntry
+	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		current, lines, err := loadForCompany(ctx, tx, id, companyID)
+		if err != nil {
+			return err
+		}
+		entry = current
+		entry.Lines = lines
+		return nil
+	})
+	if err != nil {
+		return JournalEntry{}, err
+	}
+	return entry, nil
+}
+
+// VoidJournal marks a POSTED manual entry VOID. Statement order (shared with
+// ReverseJournal): original period lock, then the journal row write.
 func (s *Service) VoidJournal(ctx context.Context, input VoidInput) (JournalEntry, error) {
 	if input.EntryID == 0 {
 		return JournalEntry{}, errors.New("accounting: entry id required")
 	}
+	if input.CompanyID <= 0 {
+		return JournalEntry{}, errCompanyRequired
+	}
 	var entry JournalEntry
-	var lines []JournalLine
+	auditLog := internalShared.AuditLog{
+		ActorID:  input.ActorID,
+		Action:   "journal.void",
+		Entity:   "journal_entry",
+		EntityID: fmt.Sprintf("%d", input.EntryID),
+		Meta: map[string]any{
+			"reason":     input.Reason,
+			"company_id": input.CompanyID,
+		},
+	}
+	auditedInTx := false
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		current, currLines, err := tx.GetJournalWithLines(ctx, input.EntryID)
 		if err != nil {
@@ -172,58 +301,97 @@ func (s *Service) VoidJournal(ctx context.Context, input VoidInput) (JournalEntr
 		if err != nil {
 			return err
 		}
+		if err := ensureEntryInCompany(ctx, tx, current.ID, input.CompanyID); err != nil {
+			return err
+		}
+		if current.Status != JournalStatusPosted {
+			return shared.ErrInvalidStatus
+		}
+		if current.SourceModule != manualSourceModule {
+			return shared.ErrInvalidSource
+		}
 		if period.Status == periods.PeriodStatusLocked {
 			return shared.ErrPeriodLocked
 		}
 		if period.Status == periods.PeriodStatusClosed {
 			return shared.ErrInvalidPeriod
 		}
-		if current.Status != JournalStatusPosted {
-			return shared.ErrInvalidStatus
+		reversed, err := tx.SourceLinked(ctx, reversalSourceModule(current), reversalSourceID(current.ID))
+		if err != nil {
+			return err
+		}
+		if reversed {
+			return shared.ErrAlreadyReversed
 		}
 		if err := tx.UpdateJournalStatus(ctx, current.ID, JournalStatusVoid); err != nil {
 			return err
 		}
+		auditLog.Meta["number"] = current.Number
+		if auditedInTx, err = s.recordAuditInTx(ctx, tx, auditLog); err != nil {
+			return err
+		}
 		entry = current
 		entry.Status = JournalStatusVoid
-		lines = currLines
+		entry.Lines = currLines
 		return nil
 	})
 	if err != nil {
-		return JournalEntry{}, err
+		return JournalEntry{}, mapVoidReverseError(err)
 	}
-	entry.Lines = lines
-	if s.audit != nil {
-		_ = s.audit.Record(ctx, internalShared.AuditLog{
-			ActorID:  input.ActorID,
-			Action:   "journal.void",
-			Entity:   "journal_entry",
-			EntityID: fmt.Sprintf("%d", entry.ID),
-			Meta: map[string]any{
-				"reason": input.Reason,
-			},
-			At: s.now(),
-		})
+	if !auditedInTx && s.audit != nil {
+		auditLog.At = s.now()
+		_ = s.audit.Record(ctx, auditLog)
 	}
 	return entry, nil
 }
 
+// ReverseJournal posts the debit/credit swap of a POSTED manual entry, at most
+// once per entry. Statement order (shared with VoidJournal): original period
+// lock, then the journal row write (TouchJournal), then the target period lock.
+// Period locks are thus only taken in ascending date order.
 func (s *Service) ReverseJournal(ctx context.Context, input ReverseInput) (JournalEntry, error) {
 	if input.EntryID == 0 {
 		return JournalEntry{}, errors.New("accounting: entry id required")
 	}
+	if input.CompanyID <= 0 {
+		return JournalEntry{}, errCompanyRequired
+	}
 	var reversal JournalEntry
+	auditLog := internalShared.AuditLog{
+		ActorID:  input.ActorID,
+		Action:   "journal.reverse",
+		Entity:   "journal_entry",
+		EntityID: fmt.Sprintf("%d", input.EntryID),
+	}
+	auditedInTx := false
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		original, lines, err := tx.GetJournalWithLines(ctx, input.EntryID)
+		original, lines, err := loadForCompany(ctx, tx, input.EntryID, input.CompanyID)
 		if err != nil {
 			return err
 		}
 		if original.Status != JournalStatusPosted {
 			return shared.ErrInvalidStatus
 		}
+		if original.SourceModule != manualSourceModule {
+			return shared.ErrInvalidSource
+		}
 		period, err := tx.GetPeriodForUpdate(ctx, original.PeriodID)
 		if err != nil {
 			return err
+		}
+		// Write the original row right after the original period lock and
+		// never before it: this is what makes a concurrent void conflict.
+		if err := tx.TouchJournal(ctx, original.ID); err != nil {
+			return err
+		}
+		sourceModule := reversalSourceModule(original)
+		sourceID := reversalSourceID(original.ID)
+		reversed, err := tx.SourceLinked(ctx, sourceModule, sourceID)
+		if err != nil {
+			return err
+		}
+		if reversed {
+			return shared.ErrAlreadyReversed
 		}
 		targetPeriod := period
 		targetDate := original.Date
@@ -238,17 +406,38 @@ func (s *Service) ReverseJournal(ctx context.Context, input ReverseInput) (Journ
 			if err != nil {
 				return err
 			}
-			targetPeriod = next
-			targetDate = next.StartDate
+			// GetNextOpenPeriodAfter takes no lock: lock the target and
+			// re-check that it is still OPEN.
+			locked, err := tx.GetPeriodForUpdate(ctx, next.ID)
+			if err != nil {
+				return err
+			}
+			if locked.Status != periods.PeriodStatusOpen {
+				return shared.ErrInvalidPeriod
+			}
+			targetPeriod = locked
+			targetDate = locked.StartDate
 		}
 		if targetDate.Before(targetPeriod.StartDate) || targetDate.After(targetPeriod.EndDate) {
 			return shared.ErrDateOutOfRange
 		}
+		if s.guard != nil {
+			if err := s.guard.EnsurePeriodOpenForPosting(ctx, targetPeriod.ID); err != nil {
+				if errors.Is(err, closepkg.ErrPeriodHardClosed) {
+					return shared.ErrPeriodLocked
+				}
+				if errors.Is(err, pgx.ErrNoRows) {
+					// No close-management row for the ledger period: fail closed.
+					return shared.ErrInvalidPeriod
+				}
+				return err
+			}
+		}
 		posting := PostingInput{
 			PeriodID:     targetPeriod.ID,
 			Date:         targetDate,
-			SourceModule: original.SourceModule + ":REVERSAL",
-			SourceID:     uuid.New(),
+			SourceModule: sourceModule,
+			SourceID:     sourceID,
 			Memo:         defaultReversalMemo(input.Memo, original.Number),
 			PostedBy:     input.ActorID,
 			Lines:        reverseLines(lines),
@@ -263,25 +452,25 @@ func (s *Service) ReverseJournal(ctx context.Context, input ReverseInput) (Journ
 		if err := tx.LinkSource(ctx, posting.SourceModule, posting.SourceID, inserted.ID); err != nil {
 			return err
 		}
+		auditLog.Meta = map[string]any{
+			"number":          original.Number,
+			"reversal_id":     inserted.ID,
+			"reversal_number": inserted.Number,
+			"company_id":      input.CompanyID,
+		}
+		if auditedInTx, err = s.recordAuditInTx(ctx, tx, auditLog); err != nil {
+			return err
+		}
 		reversal = inserted
 		reversal.Lines = toJournalLines(inserted.ID, posting.Lines, s.now())
 		return nil
 	})
 	if err != nil {
-		return JournalEntry{}, err
+		return JournalEntry{}, mapVoidReverseError(err)
 	}
-	if s.audit != nil {
-		_ = s.audit.Record(ctx, internalShared.AuditLog{
-			ActorID:  input.ActorID,
-			Action:   "journal.reverse",
-			Entity:   "journal_entry",
-			EntityID: fmt.Sprintf("%d", input.EntryID),
-			Meta: map[string]any{
-				"reversal_id":     reversal.ID,
-				"reversal_number": reversal.Number,
-			},
-			At: s.now(),
-		})
+	if !auditedInTx && s.audit != nil {
+		auditLog.At = s.now()
+		_ = s.audit.Record(ctx, auditLog)
 	}
 	return reversal, nil
 }
@@ -296,6 +485,9 @@ func reverseLines(lines []JournalLine) []PostingLineInput {
 			CompanyID: line.DimCompanyID,
 			BranchID:  line.DimBranchID,
 			Warehouse: line.DimWarehouseID,
+			// Keep every dimension of the original line.
+			DepartmentID: line.DepartmentID,
+			CostCenterID: line.CostCenterID,
 		})
 	}
 	return out

@@ -53,44 +53,6 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Post("/statements/import", h.importStatement)
 	r.Get("/statements/{id}", h.viewStatement)
 	r.Post("/statements/{id}/confirm", h.confirmStatement)
-	r.Post("/transfer", h.transferFunds)
-}
-
-func (h *Handler) transferFunds(w http.ResponseWriter, r *http.Request) {
-	err := r.ParseForm()
-	if err != nil {
-		http.Error(w, "Invalid form data", http.StatusBadRequest)
-		return
-	}
-
-	fromID, _ := strconv.ParseInt(r.FormValue("from_account_id"), 10, 64)
-	toID, _ := strconv.ParseInt(r.FormValue("to_account_id"), 10, 64)
-	amount, _ := strconv.ParseFloat(r.FormValue("amount"), 64)
-	dateStr := r.FormValue("transfer_date")
-	transferDate, err := time.Parse("2006-01-02", dateStr)
-	if err != nil {
-		transferDate = time.Now()
-	}
-
-	req := TransferRequest{
-		FromBankAccountID: fromID,
-		ToBankAccountID:   toID,
-		Amount:            amount,
-		TransferDate:      transferDate,
-		Reference:         r.FormValue("reference"),
-		Notes:             r.FormValue("notes"),
-		CreatedBy:         1, // Hardcoded for MVP
-	}
-
-	err = h.service.PerformTransfer(r.Context(), req)
-	if err != nil {
-		h.logger.Error("perform transfer", slog.Any("error", err))
-		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
-		return
-	}
-
-	// Redirect to bank accounts list (assuming it exists, otherwise dashboard)
-	http.Redirect(w, r, "/finance/banking/accounts", http.StatusSeeOther)
 }
 
 func (h *Handler) confirmStatement(w http.ResponseWriter, r *http.Request) {

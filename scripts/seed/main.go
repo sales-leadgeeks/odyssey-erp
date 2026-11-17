@@ -115,7 +115,49 @@ func main() {
 		log.Fatalf("seed company assignments: %v", err)
 	}
 
+	// Runs after master data: the policies need the companies to exist.
+	fmt.Println("→ Seeding MRP governance policies...")
+	if err := seedMRPGovernancePolicies(ctx, pool); err != nil {
+		log.Fatalf("seed mrp governance policies: %v", err)
+	}
+
 	fmt.Println("Seed complete at", time.Now().Format(time.RFC3339))
+}
+
+// mrpGovernanceRecordTypes are the canonical controlled-record type names
+// (internal/mrp normalizeRecordType). Policies use them because the gate page
+// looks policies up by the canonical name and signatures store it.
+var mrpGovernanceRecordTypes = []string{"BOM", "WORK_ORDER", "OPERATION", "ROUTING", "INSPECTION", "QUALITY_HOLD", "NCR", "CAPA"}
+
+// seedMRPGovernancePoliciesSQL inserts a default signing policy per canonical
+// record type for each seeded company. The table's unique key is
+// case-sensitive while signing matches record_type with LOWER(TRIM()), so the
+// NOT EXISTS guard skips a type that already has a row in any case; existing
+// rows are never modified. ON CONFLICT guards a concurrent run.
+const seedMRPGovernancePoliciesSQL = `
+	INSERT INTO mrp_controlled_record_policies (
+		company_id, record_type, requires_signature, retention_days, active, approver_roles, reauthentication_required
+	)
+	SELECT c.id, t.record_type, true, 2555, true, ARRAY['admin','manager'], true
+	FROM companies c
+	CROSS JOIN unnest($1::text[]) AS t(record_type)
+	WHERE c.code = ANY($2)
+	  AND NOT EXISTS (
+		SELECT 1 FROM mrp_controlled_record_policies p
+		WHERE p.company_id = c.id AND LOWER(TRIM(p.record_type)) = LOWER(TRIM(t.record_type))
+	  )
+	ON CONFLICT (company_id, record_type) DO NOTHING`
+
+// seedMRPGovernancePolicies seeds the default controlled-record policies
+// (signature and reauthentication required, approvers admin and manager) for
+// ODY-01 and ODY-02. Idempotent.
+func seedMRPGovernancePolicies(ctx context.Context, db seedExecutor) error {
+	tag, err := db.Exec(ctx, seedMRPGovernancePoliciesSQL, mrpGovernanceRecordTypes, []string{"ODY-01", "ODY-02"})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("  mrp governance policies: %d new\n", tag.RowsAffected())
+	return nil
 }
 
 // seedAssignments gives every seeded user role a company-wide assignment in
@@ -349,6 +391,7 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 		{"wms.manage", "Manage bins and picking"},
 		{"mrp.view", "View manufacturing planning"},
 		{"mrp.manage", "Manage BOMs and work orders"},
+		{"mrp.quality.approve", "Release quality holds and dispositions"},
 		{"pos.view", "View point of sale"},
 		{"pos.manage", "Manage terminals and POS sessions"},
 		{"projects.view", "View projects and timesheets"},
@@ -430,7 +473,7 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 			"procurement.supplier_rating.view", "procurement.supplier_rating.create", "procurement.supplier_rating.publish", "procurement.price_history.view", "procurement.variance.view", "procurement.variance.approve",
 			"finance.ap.view", "finance.ap.edit", "finance.ap.create", "finance.ap.post", "finance.ap.void", "finance.ap.payment", "finance.boardpack", "finance.ar.view", "finance.ar.edit", "finance.gl.view",
 			"finance.fx.view", "finance.fx.manage", "finance.fx.revalue", "finance.fx.override",
-			"wms.view", "wms.manage", "mrp.view", "mrp.manage", "pos.view", "pos.manage",
+			"wms.view", "wms.manage", "mrp.view", "mrp.manage", "mrp.quality.approve", "pos.view", "pos.manage",
 			"projects.view", "projects.manage", "api.manage", "webhooks.manage", "portal.manage",
 			"finance.view_analytics", "finance.export_analytics", "finance.view_insights", "finance.export_insights", "finance.view_audit",
 			"sales.customer.view", "sales.customer.create", "sales.customer.edit", "sales.customer.delete",
@@ -447,6 +490,9 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 			"sales.customer.view", "sales.customer.create", "sales.customer.edit",
 			"sales.quotation.view", "sales.quotation.create", "sales.quotation.edit", "sales.quotation.approve", "sales.quotation.reject", "sales.quotation.convert",
 			"sales.order.view", "sales.order.create", "sales.order.edit", "sales.order.confirm", "sales.order.cancel",
+			// Signs MRP governance decisions without operating MRP
+			// (no mrp.manage): separation of duties.
+			"mrp.view", "mrp.quality.approve",
 		}},
 		{"viewer", "Read-only access", []string{
 			"org.view", "master.view", "report.view",

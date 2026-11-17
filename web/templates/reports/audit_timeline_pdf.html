@@ -3,11 +3,76 @@
 <html lang="id">
 <head>
     <meta charset="utf-8">
-    <title>Audit Timeline PDF</title>
+    <title>Audit Timeline</title>
+    <style>
+        body { font-family: "Helvetica", Arial, sans-serif; font-size: 11px; }
+        header { text-align: center; margin-bottom: 24px; }
+        .filters { margin-bottom: 16px; }
+        .filters dl { display: grid; grid-template-columns: max-content auto; gap: 2px 12px; margin: 0; }
+        .filters dt { font-weight: bold; }
+        .filters dd { margin: 0; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { border: 1px solid #222; padding: 4px 6px; vertical-align: top; }
+        th { background: #f0f0f0; text-align: left; }
+        thead { display: table-header-group; }
+        tr { page-break-inside: avoid; }
+        footer { margin-top: 16px; font-size: 10px; }
+        .truncated { font-weight: bold; }
+    </style>
 </head>
 <body>
-    <h1>Audit Timeline</h1>
-    <p>Ekspor PDF belum tersedia pada versi ini.</p>
+    {{ $data := .Data }}
+    <header>
+        <h1 id="audit-timeline-report-title">Audit Timeline</h1>
+        <p>Periode {{ $data.Filters.From.Format "02 Jan 2006" }} – {{ $data.Filters.To.Format "02 Jan 2006" }}</p>
+    </header>
+    <section class="filters" aria-label="Filter">
+        <dl>
+            <dt>Dari</dt><dd>{{ $data.Filters.From.Format "2006-01-02" }}</dd>
+            <dt>Sampai</dt><dd>{{ $data.Filters.To.Format "2006-01-02" }}</dd>
+            <dt>Actor</dt><dd>{{ if $data.Filters.Actor }}{{ $data.Filters.Actor }}{{ else }}Semua{{ end }}</dd>
+            <dt>Entity</dt><dd>{{ if $data.Filters.Entity }}{{ $data.Filters.Entity }}{{ else }}Semua{{ end }}</dd>
+            <dt>Action</dt><dd>{{ if $data.Filters.Action }}{{ $data.Filters.Action }}{{ else }}Semua{{ end }}</dd>
+        </dl>
+    </section>
+    <table class="table" aria-labelledby="audit-timeline-report-title">
+        <thead>
+            <tr>
+                <th>Timestamp</th>
+                <th>Actor</th>
+                <th>Action</th>
+                <th>Entity</th>
+                <th>Entity ID</th>
+                <th>Period</th>
+                <th>Journal No</th>
+            </tr>
+        </thead>
+        <tbody>
+        {{ range $row := $data.Rows }}
+            <tr>
+                <td>{{ $row.At.Format "2006-01-02 15:04:05 MST" }}</td>
+                <td>{{ $row.Actor }}</td>
+                <td>{{ $row.Action }}</td>
+                <td>{{ $row.Entity }}</td>
+                <td>{{ $row.EntityID }}</td>
+                <td>{{ $row.Period }}</td>
+                <td>{{ $row.JournalNo }}</td>
+            </tr>
+        {{ else }}
+            <tr>
+                <td colspan="7">Tidak ada aktivitas audit untuk filter ini.</td>
+            </tr>
+        {{ end }}
+        </tbody>
+    </table>
+    <footer>
+        {{ if $data.Truncated }}
+        <p class="truncated">Truncated: terdapat lebih dari {{ $data.MaxRows }} baris; PDF ini hanya menampilkan {{ len $data.Rows }} baris terbaru. Gunakan ekspor CSV untuk data lengkap, atau filter yang lebih sempit.</p>
+        {{ else }}
+        <p>{{ len $data.Rows }} baris.</p>
+        {{ end }}
+        <p>Dibuat {{ $data.GeneratedAt.Format "2006-01-02 15:04 MST" }}</p>
+    </footer>
 </body>
 </html>
 {{ end }}

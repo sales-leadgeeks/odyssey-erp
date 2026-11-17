@@ -1,0 +1,56 @@
+{{ define "pages/mrp/governance/audit_log.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Governance audit log{{ end }}
+{{ define "ui-page-header-title" }}Governance audit log{{ end }}
+{{ define "ui-page-header-subtitle" }}Immutable MRP compliance events for this company, newest first.{{ end }}
+{{ define "ui-page-header-actions" }}{{ if .Data.CanExport }}<a href="/mrp/compliance/audit-export.csv" class="btn btn--secondary">Download CSV</a>{{ end }}{{ end }}
+{{ define "ui-filter-action" }}/mrp/decisions/audit{{ end }}
+{{ define "ui-filter-fields" }}
+<div class="form-group"><label class="form-label" for="record_type">Record type</label><select class="form-select" name="record_type" id="record_type"><option value="">All</option>{{ range .Data.RecordTypes }}<option value="{{ . }}"{{ if eq . $.Data.Filters.RecordType }} selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
+<div class="form-group"><label class="form-label" for="event_type">Event type</label><input class="form-input" type="text" name="event_type" id="event_type" maxlength="100" value="{{ .Data.Filters.EventType }}" placeholder="ELECTRONIC_SIGNATURE"></div>
+<div class="form-group"><label class="form-label" for="record_id">Record ID</label><input class="form-input" type="number" name="record_id" id="record_id" min="1" value="{{ .Data.Filters.RecordID }}"></div>
+{{ end }}
+{{ define "ui-filter-actions" }}<button type="submit" class="btn btn--primary">Filter</button><a href="/mrp/decisions/audit" class="btn btn--ghost">Clear</a>{{ end }}
+{{ define "ui-empty-state-icon" }}<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>{{ end }}
+{{ define "ui-empty-state-title" }}No audit events{{ end }}
+{{ define "ui-empty-state-description" }}No governance events match these filters.{{ end }}
+{{ define "ui-empty-state-action" }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    {{ template "partials/ui/page_header.html" . }}
+    {{ template "partials/mrp/governance_tabs.html" . }}
+    <div class="page-content">
+        {{ template "partials/ui/filter_bar.html" . }}
+        {{ if .Data.Rows }}
+        <section class="card card-table">
+            <div class="table-responsive">
+                <table class="table">
+                    <thead><tr><th scope="col">When</th><th scope="col">Record type</th><th scope="col">Record ID</th><th scope="col">Event</th><th scope="col">Actor</th><th scope="col">Detail</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Rows }}
+                        <tr>
+                            <td>{{ formatDateTime .CreatedAt }}</td>
+                            <td>{{ .RecordType }}</td>
+                            <td><a class="link" href="/mrp/gates/{{ .RecordType }}/status?record_id={{ .RecordID }}">#{{ .RecordID }}</a></td>
+                            <td>{{ .EventType }}</td>
+                            <td>{{ if .ActorEmail }}{{ .ActorEmail }}{{ else }}#{{ .ActorID }}{{ end }}</td>
+                            <td>{{ with index .Detail "meaning" }}<div>Meaning: {{ . }}</div>{{ end }}{{ with index .Detail "auth_method" }}<div>Auth: {{ . }}</div>{{ end }}{{ with index .Detail "record_version" }}<div>Version: <code>{{ . }}</code></div>{{ end }}</td>
+                        </tr>
+                        {{ end }}
+                    </tbody>
+                </table>
+            </div>
+            <footer class="card__footer">
+                <nav class="pagination" aria-label="Pagination">
+                    <span class="pagination__info">Showing {{ .Data.From }}–{{ .Data.To }} of {{ .Data.Total }}</span>
+                    {{ if .Data.HasPrev }}<a href="{{ .Data.PrevURL }}" class="btn btn--secondary btn--sm">Previous</a>{{ end }}
+                    {{ if .Data.HasNext }}<a href="{{ .Data.NextURL }}" class="btn btn--secondary btn--sm">Next</a>{{ end }}
+                </nav>
+            </footer>
+        </section>
+        {{ else }}
+        {{ template "partials/ui/empty_state.html" . }}
+        {{ if .Data.HasPrev }}<nav class="pagination" aria-label="Pagination"><a href="{{ .Data.PrevURL }}" class="btn btn--secondary btn--sm">Previous</a></nav>{{ end }}
+        {{ end }}
+    </div>
+</div>
+{{ end }}

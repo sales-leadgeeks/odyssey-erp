@@ -305,6 +305,22 @@ Or through the Go service:
 err := rbacService.AssignRoleToUser(ctx, userID, roleID)
 ```
 
+#### Create users in the web UI
+
+Users with `users.edit` can create accounts at **Users > New** (`/users/new`):
+
+- The administrator sets the initial password. Minimum 12 characters, maximum
+  72 bytes. No invite email is sent and the user is not forced to change it.
+- The new user gets the chosen role and access to the creator's active company
+  only.
+- The creator can assign only roles whose permissions they already hold.
+- Roles listed in `RBAC_GLOBAL_ROLES` (which see every company) can never be
+  assigned from this form and are not offered in it.
+- The email is stored exactly as typed. Login matches case-sensitively and the
+  address is not lowercased, so enter it with the same spelling the user will
+  use to sign in.
+- `cmd/bootstrap-admin` remains the way to create the first administrator.
+
 ### 4. Test Access Control
 
 Verify that permissions are enforced:

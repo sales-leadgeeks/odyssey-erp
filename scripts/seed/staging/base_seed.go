@@ -802,6 +802,30 @@ func seedStagingFixtures(ctx context.Context, pool *pgxpool.Pool, creds baseCred
 		return nil, err
 	}
 
+	// MRP controlled-record policies for the primary company, one per
+	// canonical record type (approver role admin; signature and
+	// reauthentication required). The unique key (company_id, record_type)
+	// is case-sensitive but signing matches LOWER(TRIM(record_type)), so the
+	// case-insensitive lookup runs first: an existing row in any case is
+	// reused as is and never changed. No mrp.* permission is granted here
+	// (baseAdminPermissions stays pinned to the certified route handlers).
+	for _, recordType := range baseMRPPolicyRecordTypes {
+		if _, _, err := s.ensure(ctx, baseFixture{
+			Name: "mrp_policy_" + strings.ToLower(recordType), Table: "mrp_controlled_record_policies",
+			Insert: `INSERT INTO mrp_controlled_record_policies (company_id, record_type, requires_signature, retention_days, active, approver_roles, reauthentication_required)
+			VALUES ($1, $2, TRUE, 2555, TRUE, ARRAY['admin'], TRUE) ON CONFLICT DO NOTHING RETURNING id`,
+			InsertArgs: []any{primaryCompanyID, recordType},
+			Lookup: `SELECT id, 'ok' FROM mrp_controlled_record_policies
+			WHERE company_id = $1 AND LOWER(TRIM(record_type)) = LOWER(TRIM($2))
+			ORDER BY id LIMIT 1`,
+			LookupArgs:  []any{primaryCompanyID, recordType},
+			Want:        "ok",
+			LookupFirst: true,
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	if !check {
 		if err := tx.Commit(ctx); err != nil {
 			return nil, fmt.Errorf("commit tx: %w", err)

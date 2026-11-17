@@ -23,4 +23,10 @@ var (
 	ErrMappingNotFound = errors.New("accounting: account mapping not found")
 	// ErrSourceConflict indicates the source link already exists.
 	ErrSourceConflict = errors.New("accounting: source link conflict")
+	// ErrAlreadyReversed indicates the journal entry already has a reversal.
+	ErrAlreadyReversed = errors.New("accounting: journal entry already reversed")
+	// ErrConcurrentUpdate indicates a concurrent change won the race; retry.
+	ErrConcurrentUpdate = errors.New("accounting: journal entry changed concurrently, retry")
+	// ErrInvalidSource indicates the entry's source module does not allow the operation.
+	ErrInvalidSource = errors.New("accounting: operation not allowed for this journal source")
 )

@@ -29,9 +29,9 @@ func TestAccountingRequestHelpers(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	h.logger = slog.Default()
-	h.handleNotImplemented(w, request)
-	if w.Code != 501 {
-		t.Fatalf("handleNotImplemented() status = %d", w.Code)
+	h.handleTrialBalancePDF(w, request)
+	if w.Code != 503 {
+		t.Fatalf("handleTrialBalancePDF() without a PDF client: status = %d, want 503", w.Code)
 	}
 }
 

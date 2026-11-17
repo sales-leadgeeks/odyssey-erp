@@ -11,13 +11,13 @@
             <p class="page-subtitle">Connect Odyssey ERP with your favorite external services and platforms.</p>
         </div>
         <div class="page-header__actions">
-            <button class="btn btn--primary" onclick="alert('Feature coming soon')">+ New Integration</button>
+            {{ if .Data.CanManage }}<a class="btn btn--primary" href="#new-integration">+ New Integration</a>{{ end }}
         </div>
     </header>
 
     <div class="integrations-grid">
-        {{ range (or .Data.Catalog .Data.Providers) }}
-        <div class="integration-card {{ if .Active }}active{{ else }}inactive{{ end }}">
+        {{ range .Data.Catalog }}
+        <div class="integration-card {{ if .Connected }}active{{ else }}inactive{{ end }}">
             <div class="integration-card__header">
                 <div class="integration-icon-wrapper">
                     {{ if eq .Icon "credit-card" }}
@@ -39,8 +39,10 @@
                     {{ end }}
                 </div>
                 <div class="integration-status">
-                    {{ if .Active }}
+                    {{ if .Connected }}
                         <span class="badge badge--success">Connected</span>
+                    {{ else if .Connections }}
+                        <span class="badge badge--warning">Disabled</span>
                     {{ else }}
                         <span class="badge badge--neutral">Not Configured</span>
                     {{ end }}
@@ -48,21 +50,103 @@
             </div>
             
             <div class="integration-card__body">
-                <h3 class="integration-name">{{ or .Provider .Name }}</h3>
+                <h3 class="integration-name">{{ .Provider }}</h3>
                 <p class="integration-desc">{{ .Description }}</p>
                 {{ if .Type }}<small style="color: var(--text-muted); text-transform: uppercase;">{{ .Type }}</small>{{ end }}
             </div>
             
             <div class="integration-card__footer">
-                {{ if .Active }}
-                    <button class="btn btn--secondary btn--sm">Configure</button>
-                    <button class="btn btn--danger btn--sm btn--outline">Disconnect</button>
-                {{ else }}
-                    <button class="btn btn--primary btn--sm">Connect</button>
+                {{ if not .Available }}
+                    <span class="badge badge--neutral">Not available</span>
+                {{ else if $.Data.CanManage }}
+                    <a class="btn btn--primary btn--sm" href="/settings/integrations?provider={{ .Key }}#new-integration">Connect</a>
                 {{ end }}
             </div>
         </div>
         {{ end }}
     </div>
+
+    <section class="card integrations-connections" aria-labelledby="connections-title">
+        <header class="card__header">
+            <h2 class="card__title" id="connections-title">Connections</h2>
+        </header>
+        <div class="table-wrap">
+            <table class="table" aria-labelledby="connections-title">
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Provider</th>
+                        <th>Type</th>
+                        <th>Status</th>
+                        {{ if .Data.CanManage }}<th>Actions</th>{{ end }}
+                    </tr>
+                </thead>
+                <tbody>
+                    {{ if not .Data.Connections }}
+                    <tr>
+                        <td colspan="{{ if .Data.CanManage }}5{{ else }}4{{ end }}" class="text-center text-secondary py-4">No connections yet.</td>
+                    </tr>
+                    {{ end }}
+                    {{ range .Data.Connections }}
+                    <tr>
+                        <td class="font-bold">{{ .Name }}</td>
+                        <td>{{ .Provider }}</td>
+                        <td>{{ .Type }}</td>
+                        <td>
+                            <span class="badge {{ if eq (printf "%s" .Status) "disabled" }}badge--neutral{{ else if eq (printf "%s" .Status) "healthy" }}badge--success{{ else }}badge--warning{{ end }}">{{ .Status }}</span>
+                        </td>
+                        {{ if $.Data.CanManage }}
+                        <td>
+                            <form method="post" action="/settings/integrations/{{ .ID }}/status">
+                                <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                {{ if eq (printf "%s" .Status) "disabled" }}
+                                <input type="hidden" name="status" value="healthy">
+                                <button type="submit" class="btn btn--primary btn--sm">Enable</button>
+                                {{ else }}
+                                <input type="hidden" name="status" value="disabled">
+                                <button type="submit" class="btn btn--secondary btn--sm">Disable</button>
+                                {{ end }}
+                            </form>
+                        </td>
+                        {{ end }}
+                    </tr>
+                    {{ end }}
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    {{ if .Data.CanManage }}
+    <section class="card integrations-new" id="new-integration" aria-labelledby="new-integration-title">
+        <header class="card__header">
+            <h2 class="card__title" id="new-integration-title">New Integration</h2>
+        </header>
+        <form method="post" action="/settings/integrations" class="integrations-form">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <div class="form-group">
+                <label for="integration-provider" class="form-label">Provider</label>
+                <select id="integration-provider" name="provider" class="form-select" required>
+                    <option value="">Select a provider</option>
+                    {{ range .Data.Catalog }}{{ if .Available }}
+                    <option value="{{ .Key }}"{{ if eq .Key $.Data.SelectedProvider }} selected{{ end }}>{{ .Provider }} ({{ .Type }})</option>
+                    {{ end }}{{ end }}
+                </select>
+                <small class="text-secondary">The connection type is derived from the provider.</small>
+            </div>
+            <div class="form-group">
+                <label for="integration-name" class="form-label">Name</label>
+                <input type="text" id="integration-name" name="name" class="form-input" maxlength="100" required>
+            </div>
+            <div class="form-group">
+                <label for="integration-secret" class="form-label">Secret / API key</label>
+                <input type="password" id="integration-secret" name="secret" class="form-input" maxlength="160" autocomplete="off" required>
+                <small class="text-secondary">Stored encrypted. New connections start disabled.</small>
+            </div>
+            <div class="form-actions">
+                <button type="submit" class="btn btn--primary">Create connection</button>
+            </div>
+        </form>
+    </section>
+    {{ end }}
 </div>
 {{ end }}

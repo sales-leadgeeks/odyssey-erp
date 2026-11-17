@@ -13,6 +13,11 @@ dimension, report-schedule, and fixed-asset workflows.
 - Reconciliation and statement import are managed under `/accounting/banks`.
 - Use the reports at `/accounting/trial-balance`, `/accounting/pnl`,
   `/accounting/balance-sheet`, `/accounting/cash-flow`, and `/accounting/budget`.
+  These reports are for the active company; see
+  [Company scope of the accounting statements](../reference/reporting-catalog.md#company-scope-of-the-accounting-statements).
+  Trial Balance, Balance Sheet and Cash Flow accept an optional
+  `as_of=YYYY-MM-DD` query parameter: figures run up to and including that date,
+  and cover all dates when it is omitted.
 
 ## Related references
 

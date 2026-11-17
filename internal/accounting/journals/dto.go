@@ -79,15 +79,21 @@ func (in PostingInput) Validate() error {
 }
 
 // VoidInput wraps parameters for voiding.
+// CompanyID is the caller's active company (required, > 0); entries whose
+// lines belong to another company are reported as not found.
 type VoidInput struct {
-	EntryID int64
-	ActorID int64
-	Reason  string
+	EntryID   int64
+	CompanyID int64
+	ActorID   int64
+	Reason    string
 }
 
-// ReverseInput wraps parameters for reversal.
+// ReverseInput wraps parameters for reversal. CompanyID is the caller's active
+// company (required, > 0). Override is kept for completeness; no web caller
+// sets it, so a LOCKED original period is always rejected.
 type ReverseInput struct {
 	EntryID    int64
+	CompanyID  int64
 	ActorID    int64
 	Memo       string
 	Override   bool

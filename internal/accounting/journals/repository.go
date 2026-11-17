@@ -35,6 +35,15 @@ type TxRepository interface {
 	LinkSource(ctx context.Context, module string, ref uuid.UUID, entryID int64) error
 	GetJournalWithLines(ctx context.Context, entryID int64) (JournalEntry, []JournalLine, error)
 	UpdateJournalStatus(ctx context.Context, entryID int64, status JournalStatus) error
+	// TouchJournal writes the journal_entries row (updated_at only) so that a
+	// concurrent void/reverse of the same entry conflicts under REPEATABLE READ.
+	TouchJournal(ctx context.Context, entryID int64) error
+	// SourceLinked reports whether a source_links row exists for (module, ref).
+	SourceLinked(ctx context.Context, module string, ref uuid.UUID) (bool, error)
+	// EntryForeignToCompany reports whether any line of the entry names another
+	// company through journal_lines.dim_company_id or accounts.company_id.
+	// NULL on either column is treated as shared.
+	EntryForeignToCompany(ctx context.Context, entryID, companyID int64) (bool, error)
 
 	// Period operations needed within journal transactions
 	GetPeriodForUpdate(ctx context.Context, periodID int64) (periods.Period, error)
@@ -97,6 +106,10 @@ func (r *repository) TxRepositoryFor(tx pgx.Tx) TxRepository { return &txReposit
 type txRepository struct {
 	tx pgx.Tx
 }
+
+// Tx exposes the underlying transaction so the service can write audit rows
+// in the same commit. Reached through an optional interface.
+func (r *txRepository) Tx() pgx.Tx { return r.tx }
 
 func (r *txRepository) InsertJournalEntry(ctx context.Context, in PostingInput) (JournalEntry, error) {
 	row := r.tx.QueryRow(ctx, `INSERT INTO journal_entries (period_id, date, source_module, source_id, memo, posted_by, status)
@@ -193,6 +206,39 @@ func (r *txRepository) UpdateJournalStatus(ctx context.Context, entryID int64, s
 		return shared.ErrJournalNotFound
 	}
 	return nil
+}
+
+func (r *txRepository) TouchJournal(ctx context.Context, entryID int64) error {
+	cmd, err := r.tx.Exec(ctx, `UPDATE journal_entries SET updated_at=NOW() WHERE id=$1`, entryID)
+	if err != nil {
+		return err
+	}
+	if cmd.RowsAffected() == 0 {
+		return shared.ErrJournalNotFound
+	}
+	return nil
+}
+
+func (r *txRepository) SourceLinked(ctx context.Context, module string, ref uuid.UUID) (bool, error) {
+	var exists bool
+	err := r.tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM source_links WHERE module=$1 AND ref_id=$2)`, module, ref).Scan(&exists)
+	return exists, err
+}
+
+// EntryForeignToCompany reports whether any line of the entry is tagged to
+// another company or posts to another company's account (NULL is shared).
+// This predicate MUST stay identical to the foreign_entries CTE built by
+// buildScopeSQL in internal/accounting/accounts/repository.go, which keeps
+// foreign entries out of Trial Balance, Balance Sheet, Cash Flow and P&L.
+func (r *txRepository) EntryForeignToCompany(ctx context.Context, entryID, companyID int64) (bool, error) {
+	var foreign bool
+	err := r.tx.QueryRow(ctx, `SELECT EXISTS(
+SELECT 1 FROM journal_lines jl
+LEFT JOIN accounts a ON a.id = jl.account_id
+WHERE jl.je_id=$1
+  AND ((jl.dim_company_id IS NOT NULL AND jl.dim_company_id <> $2)
+    OR (a.company_id IS NOT NULL AND a.company_id <> $2)))`, entryID, companyID).Scan(&foreign)
+	return foreign, err
 }
 
 // GetPeriodForUpdate fetches period with a lock - duplicated logic from periods repo but needed here for transaction context

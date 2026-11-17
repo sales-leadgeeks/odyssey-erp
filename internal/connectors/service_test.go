@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 func TestCreateCheckoutIntentPersistsBeforeProviderCallAndUsesIDRUnits(t *testing.T) {
@@ -133,3 +135,104 @@ func (a *checkoutAdapter) TranslateWebhook(context.Context, *connectors.Connecti
 
 var _ connectors.Repository = (*checkoutRepo)(nil)
 var _ connectors.ProviderAdapter = (*checkoutAdapter)(nil)
+
+type countingCreateRepo struct {
+	checkoutRepo
+	creates int
+	input   connectors.ConnectionCreateInput
+}
+
+func (r *countingCreateRepo) CreateConnection(_ context.Context, input connectors.ConnectionCreateInput) (connectors.Connection, error) {
+	r.creates++
+	r.input = input
+	return connectors.Connection{ID: 1, CompanyID: input.CompanyID, Provider: input.Provider}, nil
+}
+
+func TestCreateConnectionRejectsUnregisteredProvider(t *testing.T) {
+	t.Setenv("APP_MASTER_KEY", "test-master-key")
+	vault, err := shared.NewVault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := connectors.NewRegistry()
+	registry.Register("stripe", &checkoutAdapter{})
+
+	for _, tc := range []struct {
+		name     string
+		registry *connectors.DefaultRegistry
+		provider string
+	}{
+		{name: "not registered", registry: registry, provider: "mockpay"},
+		{name: "empty provider", registry: registry, provider: ""},
+		{name: "case differs from registry key", registry: registry, provider: "Stripe"},
+		{name: "nil registry", registry: nil, provider: "stripe"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &countingCreateRepo{}
+			service := connectors.NewService(repo, vault, tc.registry)
+			_, err := service.CreateConnection(context.Background(), connectors.CreateConnectionParams{
+				CompanyID: 42, Provider: tc.provider, Type: "payment", Name: "x", SecretPlaintext: "sk_test_secret",
+			})
+			if !errors.Is(err, connectors.ErrUnknownProvider) {
+				t.Fatalf("err=%v, want ErrUnknownProvider", err)
+			}
+			if repo.creates != 0 {
+				t.Fatalf("repository called %d times for an unknown provider", repo.creates)
+			}
+		})
+	}
+}
+
+func TestCreateConnectionRejectsCatalogDisabledProvider(t *testing.T) {
+	t.Setenv("APP_MASTER_KEY", "test-master-key")
+	vault, err := shared.NewVault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := connectors.NewRegistry()
+	registry.Register("oidc", &checkoutAdapter{}) // adapter registry stays untouched; the catalog blocks creation
+	repo := &countingCreateRepo{}
+	service := connectors.NewService(repo, vault, registry)
+	for _, provider := range []string{"oidc", "OIDC", " oidc "} {
+		_, err := service.CreateConnection(context.Background(), connectors.CreateConnectionParams{
+			CompanyID: 42, Provider: provider, Type: "identity", Name: "SSO", SecretPlaintext: "s",
+		})
+		if !errors.Is(err, connectors.ErrProviderDisabled) {
+			t.Fatalf("%q: err=%v, want ErrProviderDisabled", provider, err)
+		}
+	}
+	if repo.creates != 0 {
+		t.Fatalf("repository called %d times", repo.creates)
+	}
+}
+
+func TestCreateConnectionRegisteredProviderEncryptsWithinColumnLimit(t *testing.T) {
+	t.Setenv("APP_MASTER_KEY", "test-master-key")
+	vault, err := shared.NewVault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := connectors.NewRegistry()
+	registry.Register("stripe", &checkoutAdapter{})
+	repo := &countingCreateRepo{}
+	service := connectors.NewService(repo, vault, registry)
+	if !service.ProviderRegistered("stripe") || service.ProviderRegistered("mockpay") {
+		t.Fatal("ProviderRegistered does not reflect the registry")
+	}
+
+	secret := strings.Repeat("s", 160) // handler cap
+	if _, err := service.CreateConnection(context.Background(), connectors.CreateConnectionParams{
+		CompanyID: 42, Provider: "stripe", Type: "payment", Name: "Stripe live", SecretPlaintext: secret,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.creates != 1 || repo.input.CompanyID != 42 || repo.input.Provider != "stripe" {
+		t.Fatalf("repo input=%#v creates=%d", repo.input, repo.creates)
+	}
+	if repo.input.SecretRef == secret || strings.Contains(repo.input.SecretRef, secret) {
+		t.Fatal("secret stored in plaintext")
+	}
+	if n := len(repo.input.SecretRef); n > 255 {
+		t.Fatalf("ciphertext length %d exceeds secret_ref VARCHAR(255)", n)
+	}
+}

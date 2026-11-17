@@ -12,6 +12,9 @@ type memoryRepo struct {
 	ticket   Ticket
 	payments map[string]Payment
 	updated  []Ticket
+
+	hardwareCompany int64
+	hardwareErr     error
 }
 
 func (r *memoryRepo) CreateTicket(_ context.Context, t Ticket) (Ticket, error) {
@@ -41,8 +44,13 @@ func (r *memoryRepo) UpdateTicket(_ context.Context, t Ticket) error {
 	return nil
 }
 
-func (r *memoryRepo) CreatePOSHardware(_ context.Context, h POSHardware) (POSHardware, error) { return h, nil }
-func (r *memoryRepo) CreateLoyaltyMember(_ context.Context, m LoyaltyMember) (LoyaltyMember, error) { return m, nil }
+func (r *memoryRepo) CreatePOSHardware(_ context.Context, companyID int64, h POSHardware) (POSHardware, error) {
+	r.hardwareCompany = companyID
+	return h, r.hardwareErr
+}
+func (r *memoryRepo) CreateLoyaltyMember(_ context.Context, m LoyaltyMember) (LoyaltyMember, error) {
+	return m, nil
+}
 func (r *memoryRepo) CreateGiftCard(_ context.Context, g GiftCard) (GiftCard, error) { return g, nil }
 func TestTicketPaymentAndRefund(t *testing.T) {
 	r := &memoryRepo{payments: map[string]Payment{}}
@@ -83,4 +91,12 @@ func TestTicketJSONSerialization(t *testing.T) {
 	require.Equal(t, "CASH", p1.Method)
 	require.Equal(t, "k-123", p1.IdempotencyKey)
 	require.Equal(t, "REF-01", p1.Reference)
+}
+
+func TestCreatePOSHardwarePassesCompany(t *testing.T) {
+	r := &memoryRepo{payments: map[string]Payment{}}
+	s := NewService(r)
+	_, err := s.CreatePOSHardware(context.Background(), 42, POSHardware{TerminalID: 5, DeviceType: "PRINTER"})
+	require.NoError(t, err)
+	require.Equal(t, int64(42), r.hardwareCompany)
 }

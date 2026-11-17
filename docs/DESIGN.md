@@ -82,7 +82,6 @@ Styles are modularized within `web/static/css/`:
 *   `dropdown.css` — Context menus and dropdowns.
 *   `dashboard.css` — Dashboard widgets and KPI cards.
 *   `calendar.css` — Calendar grid and event styles.
-*   `governance.css` — Governance module specifics.
 *   `reports.css` — Reports module specifics.
 *   `toasts.css` — Toast notifications.
 *   `print.css` — Print-specific media queries.

@@ -9,7 +9,7 @@
     <header class="page-header">
         <div class="page-header__content">
             <h1 class="page-title">New User</h1>
-            <p class="page-subtitle">User provisioning is not available from the web interface yet.</p>
+            <p class="page-subtitle">The new user gets the selected role and access to your active company only.</p>
         </div>
         <div class="page-header__actions">
             <a href="/users" class="btn btn--secondary">Back to Users</a>
@@ -18,27 +18,59 @@
 
     <div class="page-content">
         {{ with index .Data.Errors "general" }}
-        <div class="feedback feedback--warning" role="alert"><div class="feedback__content">{{ . }}</div></div>
-        {{ else }}
-        <div class="feedback feedback--info" role="status">
-            <div class="feedback__content">Use the production bootstrap command for the first administrator. Additional user provisioning will be enabled in a future release.</div>
-        </div>
+        <div class="feedback feedback--error" role="alert"><div class="feedback__content">{{ . }}</div></div>
         {{ end }}
 
         <section class="card">
-            <div class="card__body p-6">
-                <div class="form-grid">
-                    <div class="form-group">
-                        <label class="form-label" for="email">Email</label>
-                        <input class="form-input" id="email" type="email" disabled placeholder="user@example.com">
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" for="role">Role</label>
-                        <input class="form-input" id="role" disabled placeholder="Role assignment unavailable">
-                    </div>
+            <form method="post" action="/users" data-component="form" novalidate>
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-section">
+                    {{ template "partials/ui/form_grid.html" . }}
                 </div>
-            </div>
+                <div class="card__footer flex justify-end gap-3">
+                    <a href="/users" class="btn btn--secondary">Cancel</a>
+                    <button type="submit" class="btn btn--primary">Create user</button>
+                </div>
+            </form>
         </section>
     </div>
 </div>
+{{ end }}
+
+{{ define "ui-form-grid-fields" }}
+{{ $errs := .Data.Errors }}
+{{ $form := .Data.Form }}
+                    <div class="form-group{{ if index $errs "name" }} is-invalid{{ end }}">
+                        <label for="name" class="form-label">Name</label>
+                        <input id="name" name="name" type="text" class="form-input" required maxlength="200" autocomplete="name" value="{{ with $form }}{{ .Name }}{{ end }}"{{ if index $errs "name" }} aria-invalid="true" aria-describedby="name-error"{{ end }}>
+                        {{ with index $errs "name" }}<p id="name-error" class="error-text">{{ . }}</p>{{ end }}
+                    </div>
+                    <div class="form-group{{ if index $errs "email" }} is-invalid{{ end }}">
+                        <label for="email" class="form-label">Email</label>
+                        <input id="email" name="email" type="email" class="form-input" required maxlength="254" autocomplete="off" placeholder="user@example.com" value="{{ with $form }}{{ .Email }}{{ end }}"{{ if index $errs "email" }} aria-invalid="true" aria-describedby="email-error"{{ end }}>
+                        {{ with index $errs "email" }}<p id="email-error" class="error-text">{{ . }}</p>{{ end }}
+                    </div>
+                    <div class="form-group{{ if index $errs "password" }} is-invalid{{ end }}">
+                        <label for="password" class="form-label">Initial password</label>
+                        <input id="password" name="password" type="password" class="form-input" required minlength="12" autocomplete="new-password" aria-describedby="password-help{{ if index $errs "password" }} password-error{{ end }}"{{ if index $errs "password" }} aria-invalid="true"{{ end }}>
+                        <p id="password-help" class="help">At least 12 characters. Share it with the user through a secure channel.</p>
+                        {{ with index $errs "password" }}<p id="password-error" class="error-text">{{ . }}</p>{{ end }}
+                    </div>
+                    <div class="form-group{{ if index $errs "password_confirm" }} is-invalid{{ end }}">
+                        <label for="password_confirm" class="form-label">Confirm password</label>
+                        <input id="password_confirm" name="password_confirm" type="password" class="form-input" required minlength="12" autocomplete="new-password"{{ if index $errs "password_confirm" }} aria-invalid="true" aria-describedby="password_confirm-error"{{ end }}>
+                        {{ with index $errs "password_confirm" }}<p id="password_confirm-error" class="error-text">{{ . }}</p>{{ end }}
+                    </div>
+                    <div class="form-group{{ if index $errs "role_id" }} is-invalid{{ end }}">
+                        <label for="role_id" class="form-label">Role</label>
+                        <select id="role_id" name="role_id" class="form-select" required{{ if index $errs "role_id" }} aria-invalid="true" aria-describedby="role_id-error"{{ end }}>
+                            <option value="">Choose a role</option>
+                            {{ $selected := 0 }}{{ with $form }}{{ $selected = .RoleID }}{{ end }}
+                            {{ range .Data.Roles }}
+                            <option value="{{ .ID }}"{{ if eq .ID $selected }} selected{{ end }}>{{ .Name }}</option>
+                            {{ end }}
+                        </select>
+                        <p class="help">Only roles whose permissions you already hold are listed.</p>
+                        {{ with index $errs "role_id" }}<p id="role_id-error" class="error-text">{{ . }}</p>{{ end }}
+                    </div>
 {{ end }}

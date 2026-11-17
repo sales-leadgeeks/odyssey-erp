@@ -1,5 +1,7 @@
 # Manufacturing Governance - Quick Start Guide
 
+> **Superseded (2026-11-13):** the 8-step gate code this document describes was removed; the live governance path is described in [Governance pages](manufacturing-mrp.md#governance-pages).
+
 **Status:** Planning baseline complete. Use the [authoritative feature matrix](../reference/feature-matrix.md)
 to distinguish implemented controls from integrated and production-certified scope.
 **Created:** 2026-08-03
@@ -36,7 +38,7 @@ This is NOT a standalone QMS. Quality remains embedded within manufacturing exec
 ## Architecture: 3 Core Components
 
 ### 1. Compliance Gate (Central Service)
-- **File:** `internal/mrp/compliance_gate.go`
+- **File:** internal/mrp/compliance_gate.go (removed; see the Superseded note at the top)
 - **Method:** `DecideDecision(ctx, request) → (grant, error)`
 - **Flow (8 steps, atomic transaction):**
   1. Lock & load effective policy for company/record/action
@@ -51,13 +53,13 @@ This is NOT a standalone QMS. Quality remains embedded within manufacturing exec
 All 8 steps in single database transaction; rollback on any failure.
 
 ### 2. Signature Challenge (One-Time Proof)
-- **File:** `internal/mrp/signature_challenge.go`
+- **File:** internal/mrp/signature_challenge.go (removed; see the Superseded note at the top)
 - **Challenge generation:** 5-minute expiry, one-time use
 - **Reauthentication:** Password verification via existing auth service (v1)
 - **No password storage:** Only verify against live auth service
 
 ### 3. Record Snapshot (Server-Generated)
-- **File:** `internal/mrp/record_snapshot.go`
+- **File:** internal/mrp/record_snapshot.go (removed; see the Superseded note at the top)
 - **Replace:** Client-supplied JSON → server canonical snapshots
 - **Content:** Full record + all related lines as immutable JSON
 - **Hash:** SHA-256 of canonical form prevents tampering

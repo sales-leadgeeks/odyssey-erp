@@ -1,0 +1,64 @@
+{{ define "pages/mrp/governance/decision_form.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Submit governance decision{{ end }}
+{{ define "ui-page-header-title" }}Submit governance decision{{ end }}
+{{ define "ui-page-header-subtitle" }}Sign a controlled MRP record. Your signature is bound to the record's current server version.{{ end }}
+{{ define "ui-page-header-actions" }}<a href="/mrp/decisions/audit" class="btn btn--secondary">Audit log</a>{{ end }}
+{{ define "ui-empty-state-icon" }}<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>{{ end }}
+{{ define "ui-empty-state-title" }}No policies{{ end }}
+{{ define "ui-empty-state-description" }}No controlled-record policies are configured for this company. A signature is rejected until a policy exists for the record type.{{ end }}
+{{ define "ui-empty-state-action" }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    {{ template "partials/ui/page_header.html" . }}
+    {{ template "partials/mrp/governance_tabs.html" . }}
+    <div class="page-content">
+        {{ if .Data.Error }}<div class="alert alert--danger" role="alert">{{ .Data.Error }}</div>{{ end }}
+        {{ if not .Data.Policies }}{{ template "partials/ui/empty_state.html" . }}{{ end }}
+        <section class="card">
+            <div class="card__body">
+                <form method="post" action="/mrp/decisions" class="form-grid">
+                    <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                    {{ if .Data.Form.RecordVersion }}
+                    <input type="hidden" name="record_version" value="{{ .Data.Form.RecordVersion }}">
+                    <p class="form-group">Signing record version: <code>{{ .Data.Form.RecordVersion }}</code><br><span class="form-text text-muted small">If the record changes before you submit, the signature is rejected and you must review it again.</span></p>
+                    {{ end }}
+                    <div class="form-group">
+                        <label class="form-label" for="record_type">Record type</label>
+                        {{ if .Data.Policies }}
+                        <select class="form-select" name="record_type" id="record_type" required>
+                            {{ range .Data.Policies }}<option value="{{ .RecordType }}"{{ if eq .RecordType $.Data.Form.RecordType }} selected{{ end }}>{{ .RecordType }} ({{ if .RequiresSignature }}signature required{{ else }}no signature required{{ end }}; approvers: {{ range $i, $role := .ApproverRoles }}{{ if $i }}, {{ end }}{{ $role }}{{ else }}none{{ end }})</option>{{ end }}
+                        </select>
+                        {{ else }}
+                        <input class="form-input" type="text" name="record_type" id="record_type" required maxlength="64" value="{{ .Data.Form.RecordType }}" placeholder="BOM, WORK_ORDER, QUALITY_HOLD">
+                        {{ end }}
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="record_id">Record ID</label>
+                        <input class="form-input" type="number" name="record_id" id="record_id" min="1" required value="{{ .Data.Form.RecordID }}" aria-describedby="record_id_help">
+                        <span class="form-text text-muted small" id="record_id_help">For QUALITY_HOLD, the QMS hold id of a work-order hold.</span>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="meaning">Meaning</label>
+                        <select class="form-select" name="meaning" id="meaning" required>
+                            {{ range .Data.Meanings }}<option value="{{ . }}"{{ if eq . $.Data.Form.Meaning }} selected{{ end }}>{{ . }}</option>{{ end }}
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="reason">Reason (optional)</label>
+                        <textarea class="form-textarea" name="reason" id="reason" maxlength="500" rows="3" aria-describedby="reason_help">{{ .Data.Form.Reason }}</textarea>
+                        <span class="form-text text-muted small" id="reason_help">Up to 500 characters; recorded with the meaning.</span>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="reauth_token">Reauthenticate</label>
+                        <input class="form-input" type="password" name="reauth_token" id="reauth_token" autocomplete="current-password" required aria-describedby="reauth_help">
+                        <span class="form-text text-muted small" id="reauth_help">Current password or authenticator code; never stored.</span>
+                    </div>
+                    <div class="form-group">
+                        <button type="submit" class="btn btn--primary">Sign record</button>
+                    </div>
+                </form>
+            </div>
+        </section>
+    </div>
+</div>
+{{ end }}

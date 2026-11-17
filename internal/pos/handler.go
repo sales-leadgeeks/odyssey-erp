@@ -177,7 +177,7 @@ func ids(r *http.Request) (int64, int64, bool) {
 	}
 	c, e := strconv.ParseInt(s.Get("company_id"), 10, 64)
 	if e != nil || c < 1 {
-		c = 1
+		return 0, 0, false
 	}
 	return u, c, true
 }
@@ -422,8 +422,11 @@ func (h *Handler) createHardware(w http.ResponseWriter, r *http.Request) {
 		shared.WriteErrorStatus(w, 400, err)
 		return
 	}
-	_ = cid // POSHardware doesn't have CompanyID currently
-	created, err := h.service.CreatePOSHardware(r.Context(), in)
+	created, err := h.service.CreatePOSHardware(r.Context(), cid, in)
+	if errors.Is(err, ErrNotFound) {
+		http.Error(w, "terminal not found", http.StatusNotFound)
+		return
+	}
 	if err != nil {
 		shared.WriteErrorStatus(w, 500, err)
 		return

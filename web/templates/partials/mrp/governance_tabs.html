@@ -1,0 +1,9 @@
+{{ define "partials/mrp/governance_tabs.html" }}
+<nav class="tabs" aria-label="Governance">
+    <div class="tabs-list">
+        <a href="/mrp/decisions/audit" class="tab{{ if isActive .CurrentPath "/mrp/decisions/audit" }} active{{ end }}"{{ if isActive .CurrentPath "/mrp/decisions/audit" }} aria-current="page"{{ end }}>Audit log</a>
+        <a href="/mrp/gates/{{ if .Data.GateType }}{{ .Data.GateType }}{{ else }}BOM{{ end }}/status" class="tab{{ if isActive .CurrentPath "/mrp/gates" }} active{{ end }}"{{ if isActive .CurrentPath "/mrp/gates" }} aria-current="page"{{ end }}>Gate status</a>
+        {{ if .Data.CanSign }}<a href="/mrp/decisions/form" class="tab{{ if isActive .CurrentPath "/mrp/decisions/form" }} active{{ end }}"{{ if isActive .CurrentPath "/mrp/decisions/form" }} aria-current="page"{{ end }}>Decision</a>{{ end }}
+    </div>
+</nav>
+{{ end }}

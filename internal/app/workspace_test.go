@@ -3,15 +3,23 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/pashagolub/pgxmock/v4"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/pos"
+	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
 // The workspace company scope reads rbac_user_role_assignments through the
@@ -256,4 +264,60 @@ func TestWorkspaceBranchPermittedLookupErrorFailsClosed(t *testing.T) {
 	ok, err := workspaceBranchPermitted(context.Background(), mock, 7, 3, 5, nil)
 	require.Error(t, err)
 	require.False(t, ok)
+}
+
+// /pos is mounted behind companyScoped: a signed-in user without an active
+// company gets 403 before any POS handler runs. The POS handler here has no
+// database pool, so reaching it would answer 503 instead.
+func TestPOSRouteRequiresActiveCompany(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	engine, err := view.NewEngine()
+	require.NoError(t, err)
+	sessions := shared.NewSessionManager(client, "session", "secret", time.Hour, false)
+	middleware := rbac.Middleware{Service: forecastRoutePermissionReader{permissions: []string{"pos.view"}}}
+	router := NewRouter(RouterParams{
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Templates:      engine,
+		SessionManager: sessions,
+		CSRFManager:    shared.NewCSRFManager("csrfsecret"),
+		RBACMiddleware: middleware,
+		POSHandler:     pos.NewHandler(pos.NewService(nil), middleware),
+	})
+
+	cases := []struct {
+		name    string
+		company string
+		want    int
+	}{
+		{"no company", "", http.StatusForbidden},
+		{"company 0", "0", http.StatusForbidden},
+		// Company set: the request passes companyScoped and reaches the POS
+		// handler, which has no pool and answers 503.
+		{"company set", "3", http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			seedReq := httptest.NewRequest(http.MethodGet, "/", nil)
+			sess, err := sessions.Load(context.Background(), seedReq)
+			require.NoError(t, err)
+			sess.SetUser("7")
+			if tc.company != "" {
+				sess.Set("company_id", tc.company)
+			}
+			seedRec := httptest.NewRecorder()
+			require.NoError(t, sessions.Commit(context.Background(), seedRec, seedReq, sess))
+			cookies := seedRec.Result().Cookies()
+			require.NotEmpty(t, cookies)
+
+			req := httptest.NewRequest(http.MethodGet, "/pos/catalog", nil)
+			req.AddCookie(cookies[0])
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			require.Equal(t, tc.want == http.StatusServiceUnavailable, strings.Contains(rec.Body.String(), "POS database unavailable"))
+		})
+	}
 }

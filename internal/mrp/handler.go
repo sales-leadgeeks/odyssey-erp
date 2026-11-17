@@ -14,10 +14,13 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type Handler struct {
@@ -30,7 +33,7 @@ type Handler struct {
 	scheduler  *SchedulingService
 	exceptions *ExceptionService
 	analytics  *ManufacturingAnalytics
-	compliance *ComplianceService
+	compliance GovernanceStore
 	templates  *view.Engine
 	csrf       *shared.CSRFManager
 	qms        QMSService
@@ -58,6 +61,13 @@ func (h *Handler) SetInventoryService(stock *inventory.Service) {
 }
 func (h *Handler) SetQMSService(qms QMSService) {
 	h.qms = qms
+}
+
+// SetGovernanceStore replaces the governance store (signing and the
+// governance read models). Production keeps the ComplianceService built by
+// NewHandler; handler tests inject a fake.
+func (h *Handler) SetGovernanceStore(store GovernanceStore) {
+	h.compliance = store
 }
 
 // SetHoldChecker stores the quality-hold checker and applies it to the
@@ -137,10 +147,22 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/work-orders/{id}/operations/{operationID}/report", h.reportOperation)
 		r.Post("/work-orders/{id}/materials/issue", h.issueMaterial)
 		r.Post("/work-orders/{id}/materials/return", h.returnMaterial)
-		// Governance UI routes
-		r.Get("/decisions/form", h.decisionSubmissionForm)
+	})
+	// Governance read pages: any MRP user may read the audit log and gates.
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny("mrp.view", "mrp.manage"))
 		r.Get("/decisions/audit", h.auditLogViewer)
 		r.Get("/gates/{gateType}/status", h.gateStatusDisplay)
+	})
+	// Governance signing: the decision form and its POST need
+	// mrp.quality.approve; which record types a signer may sign is still
+	// decided per policy (approver_roles) inside ComplianceService.Sign. The
+	// POST is rate limited per user after the RBAC check, because every
+	// attempt verifies a password or TOTP code.
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny("mrp.quality.approve"))
+		r.Get("/decisions/form", h.decisionSubmissionForm)
+		r.With(decisionRateLimiter()).Post("/decisions", h.submitDecision)
 	})
 }
 func (h *Handler) listWorkOrderOperations(w http.ResponseWriter, r *http.Request) {
@@ -1471,140 +1493,341 @@ func (h *Handler) moveMaterial(w http.ResponseWriter, r *http.Request, returning
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// decisionSubmissionForm serves the governance decision form template
-func (h *Handler) decisionSubmissionForm(w http.ResponseWriter, r *http.Request) {
+// governanceAuditPageSize is the fixed page size of the governance audit log.
+const governanceAuditPageSize = 50
+
+// governanceRecordTypes are the canonical record type names produced by
+// normalizeRecordType, in display order.
+var governanceRecordTypes = []string{"BOM", "WORK_ORDER", "OPERATION", "ROUTING", "INSPECTION", "QUALITY_HOLD", "NCR", "CAPA"}
+
+// governanceMeanings are the signature meanings the decision form accepts.
+var governanceMeanings = []string{"Approve", "Release", "Complete", "Reject", "Revise"}
+
+// governanceNav carries what the governance tab bar needs on every page.
+type governanceNav struct {
+	CanSign  bool
+	GateType string
+}
+
+// decisionFormValues re-populates the decision form. It never holds the
+// reauthentication token.
+type decisionFormValues struct {
+	RecordType    string
+	RecordID      string
+	Meaning       string
+	Reason        string
+	RecordVersion string
+}
+
+type decisionFormPage struct {
+	governanceNav
+	Policies []ControlledRecordPolicy
+	Meanings []string
+	Form     decisionFormValues
+	Error    string
+}
+
+type auditLogFilters struct {
+	RecordType string
+	EventType  string
+	RecordID   string
+}
+
+type auditLogPage struct {
+	governanceNav
+	CanExport   bool
+	RecordTypes []string
+	Filters     auditLogFilters
+	Rows        []AuditEventRow
+	Page        int
+	From        int
+	To          int
+	Total       int
+	HasPrev     bool
+	HasNext     bool
+	PrevURL     string
+	NextURL     string
+}
+
+type gateStatusPage struct {
+	governanceNav
+	RecordType         string
+	HasPolicy          bool
+	Policy             ControlledRecordPolicy
+	RecordID           int64
+	Status             string
+	Signatures         []SignatureRow
+	CurrentVersion     string
+	HashPrefix         string
+	VersionKnown       bool
+	RecordNotFound     bool
+	VersionUnavailable bool
+	// CanSubmit mirrors the preconditions Sign enforces before it looks at
+	// the record: a "Submit decision" entry point is shown only when the
+	// submission could pass the policy check.
+	CanSubmit bool
+}
+
+// governancePageIDs runs the guard shared by the governance pages: 503
+// without templates or a governance store, 401 without a session user and
+// company. It returns ok=false after writing the response.
+func (h *Handler) governancePageIDs(w http.ResponseWriter, r *http.Request) (int64, int64, bool) {
+	if h.templates == nil {
+		http.Error(w, "governance UI unavailable", http.StatusServiceUnavailable)
+		return 0, 0, false
+	}
 	u, c, ok := ids(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
+		return 0, 0, false
 	}
-
-	// Render decision submission template
-	data := map[string]interface{}{
-		"userID":      u,
-		"companyID":   c,
-		"recordTypes": []string{"BOM", "WorkOrder", "Operation", "QualityHold", "NCR", "CAPA"},
-		"actions":     []string{"Approve", "Release", "Complete", "Reject", "Revise"},
+	if h.compliance == nil {
+		http.Error(w, "governance service unavailable", http.StatusServiceUnavailable)
+		return 0, 0, false
 	}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := h.renderTemplate(w, "governance/decision_submission.html", data); err != nil {
-		shared.WriteErrorStatus(w, 500, err)
-	}
+	return u, c, true
 }
 
-// auditLogViewer serves the governance audit log viewer template
-func (h *Handler) auditLogViewer(w http.ResponseWriter, r *http.Request) {
-	u, c, ok := ids(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-
-	// Parse pagination params
-	page := 1
-	if p := r.URL.Query().Get("page"); p != "" {
-		if parsed, err := strconv.Atoi(p); err == nil && parsed > 0 {
-			page = parsed
-		}
-	}
-
-	// Fetch audit log from repository (if available)
-	var auditEvents []map[string]interface{}
-	if h.pool != nil {
-		// Query audit events (mock for now, would use repository)
-		auditEvents = []map[string]interface{}{
-			{
-				"id":         1,
-				"recordType": "BOM",
-				"recordID":   1,
-				"action":     "Approve",
-				"actorID":    u,
-				"actorRole":  "QUALITY_LEAD",
-				"timestamp":  "2026-08-03T11:00:00Z",
-				"status":     "APPROVED",
-				"reason":     "BOM structure verified",
-			},
-		}
-	}
-
-	// Render audit log template
-	data := map[string]interface{}{
-		"userID":       u,
-		"companyID":    c,
-		"auditEvents":  auditEvents,
-		"currentPage":  page,
-		"pageSize":     50,
-		"totalRecords": len(auditEvents),
-	}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := h.renderTemplate(w, "governance/audit_log_viewer.html", data); err != nil {
-		shared.WriteErrorStatus(w, 500, err)
-	}
-}
-
-// gateStatusDisplay serves the certification gate status template
-func (h *Handler) gateStatusDisplay(w http.ResponseWriter, r *http.Request) {
-	u, c, ok := ids(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-
-	gateType := chi.URLParam(r, "gateType")
-
-	// Map gate types to required actors
-	gateRequirements := map[string][]string{
-		"BOM":       {"QUALITY_LEAD", "ENGINEERING"},
-		"WorkOrder": {"PLANNER", "PRODUCTION_MANAGER"},
-		"Hold":      {"QUALITY_MANAGER"},
-		"NCR":       {"QUALITY_LEAD", "ENGINEERING"},
-		"CAPA":      {"QUALITY_MANAGER", "PROCESS_OWNER"},
-	}
-
-	requiredActors, ok := gateRequirements[gateType]
-	if !ok {
-		http.Error(w, "unknown gate type", http.StatusBadRequest)
-		return
-	}
-
-	// Mock signatures (would come from repository)
-	signatures := []map[string]interface{}{}
-	for i, actor := range requiredActors {
-		signatures = append(signatures, map[string]interface{}{
-			"actorID":   100 + int64(i),
-			"actorRole": actor,
-			"decision":  "PENDING",
-			"timestamp": nil,
-		})
-	}
-
-	// Render gate status template
-	data := map[string]interface{}{
-		"userID":         u,
-		"companyID":      c,
-		"gateType":       gateType,
-		"requiredActors": requiredActors,
-		"signatures":     signatures,
-		"status":         "PENDING",
-		"actorCount":     len(requiredActors),
-		"signedCount":    0,
-	}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := h.renderTemplate(w, "governance/certification_gate_display.html", data); err != nil {
-		shared.WriteErrorStatus(w, 500, err)
-	}
-}
-
-// renderTemplate renders an HTML template with data
-func (h *Handler) renderTemplate(w http.ResponseWriter, templateName string, data interface{}) error {
-	// Mock template rendering (would use actual template engine)
-	// This is a placeholder that writes JSON response
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if _, err := w.Write([]byte("<html><body>Governance UI - " + templateName + "</body></html>")); err != nil {
-		return err
+// popFlash returns the session's oldest flash message, or nil without a
+// session.
+func popFlash(r *http.Request) *shared.FlashMessage {
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		return sess.PopFlash()
 	}
 	return nil
+}
+
+// cappedVersion trims a record version and drops it when it exceeds the
+// 200-character cap.
+func cappedVersion(raw string) (string, bool) {
+	v := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(v) > decisionRecordVersionMax {
+		return "", false
+	}
+	return v, true
+}
+
+// decisionSubmissionForm renders the governance decision form (GET
+// /mrp/decisions/form), pre-filled from record_type, record_id and
+// record_version query parameters (the gate page's "Submit decision" link).
+func (h *Handler) decisionSubmissionForm(w http.ResponseWriter, r *http.Request) {
+	_, c, ok := h.governancePageIDs(w, r)
+	if !ok {
+		return
+	}
+	policies, err := h.compliance.ListControlledRecordPolicies(r.Context(), c)
+	if err != nil {
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
+	}
+	q := r.URL.Query()
+	form := decisionFormValues{Meaning: governanceMeanings[0]}
+	if rt := strings.TrimSpace(q.Get("record_type")); rt != "" {
+		if canonical, err := normalizeRecordType(rt); err == nil {
+			form.RecordType = canonical
+		}
+	}
+	if id, err := strconv.ParseInt(strings.TrimSpace(q.Get("record_id")), 10, 64); err == nil && id > 0 {
+		form.RecordID = strconv.FormatInt(id, 10)
+	}
+	if v, ok := cappedVersion(q.Get("record_version")); ok {
+		form.RecordVersion = v
+	}
+	data := decisionFormPage{
+		governanceNav: governanceNav{CanSign: h.canSign(r), GateType: form.RecordType},
+		Policies:      policies,
+		Meanings:      governanceMeanings,
+		Form:          form,
+	}
+	if err := h.templates.Render(w, "pages/mrp/governance/decision_form.html", view.TemplateData{Title: "Submit governance decision", CurrentPath: r.URL.Path, CSRFToken: h.csrfToken(r), Flash: popFlash(r), Data: data}); err != nil {
+		http.Error(w, "render decision form", http.StatusInternalServerError)
+	}
+}
+
+// renderDecisionForm re-renders the decision form after a rejected POST with
+// the submitted values (never the token) and an error message.
+func (h *Handler) renderDecisionForm(w http.ResponseWriter, r *http.Request, companyID int64, form decisionFormValues, message string) {
+	policies, err := h.compliance.ListControlledRecordPolicies(r.Context(), companyID)
+	if err != nil {
+		policies = nil
+	}
+	gateType := ""
+	if canonical, err := normalizeRecordType(form.RecordType); err == nil {
+		gateType = canonical
+	}
+	data := decisionFormPage{
+		governanceNav: governanceNav{CanSign: h.canSign(r), GateType: gateType},
+		Policies:      policies,
+		Meanings:      governanceMeanings,
+		Form:          form,
+		Error:         message,
+	}
+	if err := h.templates.RenderStatus(w, "pages/mrp/governance/decision_form.html", view.TemplateData{Title: "Submit governance decision", CurrentPath: "/mrp/decisions/form", CSRFToken: h.csrfToken(r), Data: data}, http.StatusBadRequest); err != nil {
+		http.Error(w, "render decision form", http.StatusInternalServerError)
+	}
+}
+
+// auditLogViewer renders one page of mrp_audit_events (GET
+// /mrp/decisions/audit) with record type, event type and record id filters.
+func (h *Handler) auditLogViewer(w http.ResponseWriter, r *http.Request) {
+	_, c, ok := h.governancePageIDs(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	page := 1
+	if parsed, err := strconv.Atoi(q.Get("page")); err == nil && parsed > 0 {
+		page = parsed
+	}
+	filters := auditLogFilters{EventType: strings.TrimSpace(q.Get("event_type"))}
+	if utf8.RuneCountInString(filters.EventType) > 100 {
+		filters.EventType = ""
+	}
+	if rt := strings.TrimSpace(q.Get("record_type")); rt != "" {
+		if canonical, err := normalizeRecordType(rt); err == nil {
+			filters.RecordType = canonical
+		}
+	}
+	var recordID int64
+	if id, err := strconv.ParseInt(strings.TrimSpace(q.Get("record_id")), 10, 64); err == nil && id > 0 {
+		recordID = id
+		filters.RecordID = strconv.FormatInt(id, 10)
+	}
+	offset := (page - 1) * governanceAuditPageSize
+	rows, total, err := h.compliance.ListAuditEvents(r.Context(), c, AuditEventFilter{RecordType: filters.RecordType, EventType: filters.EventType, RecordID: recordID, Limit: governanceAuditPageSize, Offset: offset})
+	if err != nil {
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
+	}
+	data := auditLogPage{
+		governanceNav: governanceNav{CanSign: h.canSign(r)},
+		CanExport:     h.hasPermission(r, "mrp.manage"),
+		RecordTypes:   governanceRecordTypes,
+		Filters:       filters,
+		Rows:          rows,
+		Page:          page,
+		Total:         total,
+	}
+	if len(rows) > 0 {
+		data.From = offset + 1
+		data.To = offset + len(rows)
+	}
+	pageURL := func(p int) string {
+		v := url.Values{}
+		if filters.RecordType != "" {
+			v.Set("record_type", filters.RecordType)
+		}
+		if filters.EventType != "" {
+			v.Set("event_type", filters.EventType)
+		}
+		if filters.RecordID != "" {
+			v.Set("record_id", filters.RecordID)
+		}
+		v.Set("page", strconv.Itoa(p))
+		return "/mrp/decisions/audit?" + v.Encode()
+	}
+	if page > 1 {
+		data.HasPrev = true
+		prev := page - 1
+		if lastPage := (total + governanceAuditPageSize - 1) / governanceAuditPageSize; lastPage >= 1 && prev > lastPage {
+			prev = lastPage
+		}
+		data.PrevURL = pageURL(prev)
+	}
+	if offset+len(rows) < total {
+		data.HasNext = true
+		data.NextURL = pageURL(page + 1)
+	}
+	if err := h.templates.Render(w, "pages/mrp/governance/audit_log.html", view.TemplateData{Title: "Governance audit log", CurrentPath: r.URL.Path, CSRFToken: h.csrfToken(r), Flash: popFlash(r), Data: data}); err != nil {
+		http.Error(w, "render audit log", http.StatusInternalServerError)
+	}
+}
+
+// gateStatus derives the gate badge for one record. An inactive policy is
+// INACTIVE and a policy that needs no signature is NOT_REQUIRED. With a known
+// current version, SIGNED needs a signature over that exact version (a
+// signature over an older version leaves the gate PENDING); when the version
+// is unknown any signature counts and the page says the check was skipped.
+func gateStatus(data gateStatusPage, signatures []SignatureRow) string {
+	switch {
+	case data.HasPolicy && !data.Policy.Active:
+		return "INACTIVE"
+	case data.HasPolicy && !data.Policy.RequiresSignature:
+		return "NOT_REQUIRED"
+	case data.VersionKnown:
+		for _, sig := range signatures {
+			if sig.RecordVersion == data.CurrentVersion {
+				return "SIGNED"
+			}
+		}
+		return "PENDING"
+	case len(signatures) > 0:
+		return "SIGNED"
+	default:
+		return "PENDING"
+	}
+}
+
+// gateStatusDisplay renders the policy and signatures of one controlled
+// record type (GET /mrp/gates/{gateType}/status). The type is normalized to
+// its canonical name; only an unknown type is a 404. A missing policy renders
+// an empty state while historical signatures stay visible.
+func (h *Handler) gateStatusDisplay(w http.ResponseWriter, r *http.Request) {
+	canonicalType, err := normalizeRecordType(chi.URLParam(r, "gateType"))
+	if err != nil {
+		http.Error(w, "unknown gate type", http.StatusNotFound)
+		return
+	}
+	_, c, ok := h.governancePageIDs(w, r)
+	if !ok {
+		return
+	}
+	data := gateStatusPage{
+		governanceNav: governanceNav{CanSign: h.canSign(r), GateType: canonicalType},
+		RecordType:    canonicalType,
+	}
+	policy, err := h.compliance.GetControlledRecordPolicy(r.Context(), c, canonicalType)
+	switch {
+	case err == nil:
+		data.HasPolicy, data.Policy = true, policy
+	case errors.Is(err, ErrPolicyNotFound):
+	default:
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
+	}
+	if id, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("record_id")), 10, 64); err == nil && id > 0 {
+		data.RecordID = id
+		signatures, err := h.compliance.ListSignatures(r.Context(), c, canonicalType, id)
+		if err != nil {
+			shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+			return
+		}
+		data.Signatures = signatures
+		version, hash, err := h.compliance.CurrentRecordVersion(r.Context(), c, canonicalType, id)
+		var gateErr *ComplianceGateError
+		switch {
+		case err == nil:
+			data.CurrentVersion, data.VersionKnown = version, true
+			data.HashPrefix = hash
+			if len(hash) > 12 {
+				data.HashPrefix = hash[:12]
+			}
+		case errors.As(err, &gateErr) && gateErr.Code == "RECORD_NOT_FOUND":
+			data.RecordNotFound = true
+		default:
+			code := "UNKNOWN"
+			if gateErr != nil {
+				code = gateErr.Code
+			}
+			// err.Error() is "[code] message" for a gate error and never
+			// includes Details, which can carry raw database text.
+			slog.ErrorContext(r.Context(), "mrp governance: current record version unavailable", slog.String("code", code), slog.String("record_type", canonicalType), slog.Int64("record_id", id), slog.String("error", err.Error()))
+			data.VersionUnavailable = true
+		}
+		data.Status = gateStatus(data, signatures)
+	}
+	data.CanSubmit = data.CanSign && data.HasPolicy && data.Policy.Active && data.Policy.RequiresSignature && data.Policy.ReauthenticationRequired
+	if err := h.templates.Render(w, "pages/mrp/governance/gate_status.html", view.TemplateData{Title: "Certification gate: " + canonicalType, CurrentPath: r.URL.Path, CSRFToken: h.csrfToken(r), Flash: popFlash(r), Data: data}); err != nil {
+		http.Error(w, "render gate status", http.StatusInternalServerError)
+	}
 }

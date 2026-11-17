@@ -2,6 +2,8 @@ package accounting
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -19,6 +21,8 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/reports"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/schedules"
+	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -33,11 +37,28 @@ type Handler struct {
 	banksHandler   *banks.Handler
 	budgets        BudgetRepository
 	db             *pgxpool.Pool
-	audit          journals.AuditPort
-	csrf           *shared.CSRFManager
-	assets         *assets.Service
-	dimensions     *dimensions.Service
-	schedules      *schedules.Service
+	// dimensionLister overrides the database read in listDimensions (tests).
+	dimensionLister func(r *http.Request, table string) []reportDimension
+	audit           journals.AuditPort
+	csrf            *shared.CSRFManager
+	assets          *assets.Service
+	dimensions      *dimensions.Service
+	schedules       *schedules.Service
+	ledgerGuard     func(http.Handler) http.Handler
+	assetDisposer   AssetDisposer
+	now             func() time.Time
+	pdf             PDFClient
+	companyName     CompanyNameFunc
+}
+
+// AssetDisposer disposes a fixed asset atomically (journal, disposal row, status).
+type AssetDisposer interface {
+	Dispose(context.Context, fixedassets.DisposeInput) error
+}
+
+// SetAssetDisposer sets the fixed-asset disposal service.
+func (h *Handler) SetAssetDisposer(d AssetDisposer) {
+	h.assetDisposer = d
 }
 
 // NewHandler builds a Handler instance.
@@ -76,7 +97,27 @@ func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, c
 		assets:         assetService,
 		dimensions:     dimService,
 		schedules:      schedService,
+		now:            time.Now,
+		companyName:    companyNameFromDB(db),
 	}
+}
+
+// SetLedgerMutationGuard sets the middleware that protects ledger-mutating
+// routes (finance.gl.edit). It may be called after MountRoutes.
+func (h *Handler) SetLedgerMutationGuard(mw func(http.Handler) http.Handler) {
+	h.ledgerGuard = mw
+}
+
+// requireLedgerMutation resolves the guard at request time and fails closed
+// with 403 when none is set.
+func (h *Handler) requireLedgerMutation(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.ledgerGuard == nil {
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+			return
+		}
+		h.ledgerGuard(next).ServeHTTP(w, r)
+	})
 }
 
 // MountRoutes registers HTTP routes for the ledger module.
@@ -85,7 +126,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		h.accountHandler.MountRoutes(r)
 	})
 	r.Route("/journals", func(r chi.Router) {
-		h.journalHandler.MountRoutes(r)
+		h.journalHandler.MountRoutes(r, h.requireLedgerMutation)
 	})
 	r.Route("/banks", func(r chi.Router) {
 		h.banksHandler.MountRoutes(r)
@@ -108,13 +149,13 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Post("/fixed-assets", h.createFixedAsset)
 	r.Get("/fixed-assets/categories", h.handleFixedAssetCategories)
 	r.Post("/fixed-assets/categories", h.createFixedAssetCategory)
-	r.Post("/fixed-assets/{id}/dispose", h.disposeFixedAsset)
+	r.With(h.requireLedgerMutation).Post("/fixed-assets/{id}/dispose", h.disposeFixedAsset)
 	r.Get("/pnl/export.xlsx", h.handleProfitLossExcel)
 	r.Get("/budget/export.xlsx", h.handleBudgetExcel)
 
-	r.Get("/finance/reports/trial-balance/pdf", h.handleNotImplemented)
-	r.Get("/finance/reports/pl/pdf", h.handleNotImplemented)
-	r.Get("/finance/reports/bs/pdf", h.handleNotImplemented)
+	r.Get("/finance/reports/trial-balance/pdf", h.handleTrialBalancePDF)
+	r.Get("/finance/reports/pl/pdf", h.handleProfitLossPDF)
+	r.Get("/finance/reports/bs/pdf", h.handleBalanceSheetPDF)
 }
 
 func (h *Handler) companyID(r *http.Request) int64 {
@@ -329,19 +370,86 @@ func (h *Handler) createFixedAsset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) disposeFixedAsset(w http.ResponseWriter, r *http.Request) {
+	companyID := h.companyID(r)
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	proceeds, _ := strconv.ParseFloat(r.PostFormValue("proceeds"), 64)
-	date, err := time.Parse("2006-01-02", r.PostFormValue("disposal_date"))
-	if err != nil {
-		shared.WriteHTTPError(w, 400, "Tanggal disposal tidak valid")
+	if companyID <= 0 || id <= 0 {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Aset tidak valid")
 		return
 	}
-	if err := h.assets.DisposeAsset(r.Context(), id, date, proceeds); err != nil {
-		h.reportError(w, err)
+	date, err := time.Parse("2006-01-02", r.PostFormValue("disposal_date"))
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Tanggal disposal tidak valid")
+		return
+	}
+	proceeds, err := fixedassets.ParseCents(r.PostFormValue("proceeds"))
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Hasil penjualan tidak valid")
+		return
+	}
+	actorID := h.actorID(r)
+	if actorID <= 0 {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Pengguna tidak valid")
+		return
+	}
+	if h.assetDisposer == nil {
+		shared.WriteHTTPError(w, http.StatusServiceUnavailable, "Disposal aset belum tersedia")
+		return
+	}
+	err = h.assetDisposer.Dispose(r.Context(), fixedassets.DisposeInput{
+		CompanyID:     companyID,
+		AssetID:       id,
+		Date:          date,
+		ProceedsCents: proceeds,
+		ActorID:       actorID,
+	})
+	if err != nil {
+		if status, msg, ok := disposalErrorResponse(err); ok {
+			shared.WriteHTTPError(w, status, msg)
+			return
+		}
+		h.logger.Error("dispose fixed asset", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "Gagal melakukan disposal aset")
 		return
 	}
 	h.auditRecord(r, "dispose", "fixed_asset", strconv.FormatInt(id, 10))
 	http.Redirect(w, r, "/accounting/fixed-assets", http.StatusSeeOther)
+}
+
+// disposalErrorResponse maps typed disposal errors to an HTTP status and a
+// specific user-facing message.
+func disposalErrorResponse(err error) (int, string, bool) {
+	switch {
+	case errors.Is(err, fixedassets.ErrAssetNotFound):
+		return http.StatusNotFound, "Aset tidak ditemukan", true
+	case errors.Is(err, fixedassets.ErrAlreadyDisposed):
+		return http.StatusConflict, "Aset sudah dilepas", true
+	case errors.Is(err, accountingshared.ErrSourceAlreadyLinked):
+		return http.StatusConflict, "Jurnal disposal untuk aset ini sudah ada dan perlu ditinjau secara manual", true
+	case errors.Is(err, accountingshared.ErrPeriodLocked):
+		return http.StatusBadRequest, "Periode akuntansi sudah ditutup permanen", true
+	case errors.Is(err, fixedassets.ErrNoOpenPeriod):
+		return http.StatusBadRequest, "Tidak ada periode akuntansi terbuka untuk tanggal disposal", true
+	case errors.Is(err, fixedassets.ErrInvalidDisposalDate):
+		return http.StatusBadRequest, "Tanggal disposal tidak valid untuk aset ini", true
+	case errors.Is(err, fixedassets.ErrCashAccountRequired):
+		return http.StatusBadRequest, "Akun kas hasil penjualan belum diatur pada kategori aset", true
+	case errors.Is(err, fixedassets.ErrGainAccountRequired):
+		return http.StatusBadRequest, "Akun keuntungan disposal belum diatur pada kategori aset", true
+	case errors.Is(err, fixedassets.ErrLossAccountRequired):
+		return http.StatusBadRequest, "Akun kerugian disposal belum diatur pada kategori aset", true
+	case errors.Is(err, fixedassets.ErrInvalidAmount), errors.Is(err, fixedassets.ErrInvalidDisposalInput):
+		return http.StatusBadRequest, "Data disposal tidak valid", true
+	}
+	return 0, "", false
+}
+
+func (h *Handler) actorID(r *http.Request) int64 {
+	sess := shared.SessionFromContext(r.Context())
+	if sess == nil {
+		return 0
+	}
+	id, _ := strconv.ParseInt(sess.User(), 10, 64)
+	return id
 }
 
 func (h *Handler) toggleReportSchedule(w http.ResponseWriter, r *http.Request) {
@@ -371,40 +479,112 @@ func (h *Handler) handleGeneralLedger(w http.ResponseWriter, r *http.Request) {
 	h.accountHandler.List(w, r)
 }
 
+// reportScope returns the balance scope for the session's active company.
+// The company only ever comes from the session, never from the query or form.
+// Without a positive company it writes 403 and returns false, before any
+// query (the same fail-closed outcome as requireActiveCompany in
+// internal/app/router.go).
+func (h *Handler) reportScope(w http.ResponseWriter, r *http.Request) (reports.BalanceScope, bool) {
+	companyID := h.companyID(r)
+	if companyID <= 0 {
+		shared.WriteHTTPError(w, http.StatusForbidden, "")
+		return reports.BalanceScope{}, false
+	}
+	return reports.BalanceScope{CompanyID: companyID}, true
+}
+
+// reportAsOf applies the optional as_of=YYYY-MM-DD query parameter (Trial
+// Balance, Balance Sheet, Cash Flow) to scope. Absent or empty means no date
+// bound; any other value must parse as a date in or after 1900 (so that, for
+// example, 0001-01-01 cannot pass as a zero "no bound" date), else it writes
+// 400 and returns false.
+func reportAsOf(w http.ResponseWriter, r *http.Request, scope *reports.BalanceScope) bool {
+	raw := r.URL.Query().Get("as_of")
+	if raw == "" {
+		return true
+	}
+	asOf, err := time.Parse("2006-01-02", raw)
+	if err != nil || asOf.Year() < 1900 {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Tanggal as_of harus berformat YYYY-MM-DD")
+		return false
+	}
+	scope.AsOf = asOf
+	return true
+}
+
+// writeScopeError writes 403 for accounts.ErrCompanyRequired (a second line
+// of defence behind reportScope) and reports whether it handled err.
+func writeScopeError(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, accounts.ErrCompanyRequired) {
+		shared.WriteHTTPError(w, http.StatusForbidden, "")
+		return true
+	}
+	return false
+}
+
 func (h *Handler) handleTrialBalance(w http.ResponseWriter, r *http.Request) {
-	balances, err := h.accountService.ListBalances(r.Context())
+	scope, ok := h.reportScope(w, r)
+	if !ok || !reportAsOf(w, r, &scope) {
+		return
+	}
+	balances, err := h.accountService.ListBalances(r.Context(), scope)
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.reportError(w, err)
 		return
 	}
 	tb := reports.BuildTrialBalance(balances)
 	data := map[string]any{"Report": tb}
+	if !scope.AsOf.IsZero() {
+		data["AsOfValue"] = scope.AsOf.Format("2006-01-02")
+	}
 	if err := h.templates.Render(w, "pages/finance/trial_balance.html", view.TemplateData{Title: "Trial Balance", CSRFToken: h.csrfToken(r), Data: data}); err != nil {
 		h.reportError(w, err)
 	}
 }
 
 func (h *Handler) handleBalanceSheet(w http.ResponseWriter, r *http.Request) {
-	balances, err := h.accountService.ListBalances(r.Context())
+	scope, ok := h.reportScope(w, r)
+	if !ok || !reportAsOf(w, r, &scope) {
+		return
+	}
+	balances, err := h.accountService.ListBalances(r.Context(), scope)
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.reportError(w, err)
 		return
 	}
 	bs := reports.BuildBalanceSheet(balances)
-	data := map[string]any{"Report": bs, "AsOfDate": time.Now()}
+	data := map[string]any{"Report": bs, "AsOfDate": h.now()}
+	if !scope.AsOf.IsZero() {
+		// Date only: formatDate would print a time of day ("00:00").
+		data["AsOfLabel"] = scope.AsOf.Format("02 Jan 2006")
+		data["AsOfValue"] = scope.AsOf.Format("2006-01-02")
+	}
 	if err := h.templates.Render(w, "pages/finance/balance_sheet.html", view.TemplateData{Title: "Balance Sheet", CSRFToken: h.csrfToken(r), Data: data}); err != nil {
 		h.reportError(w, err)
 	}
 }
 
 func (h *Handler) handleProfitLoss(w http.ResponseWriter, r *http.Request) {
+	scope, ok := h.reportScope(w, r)
+	if !ok {
+		return
+	}
 	year, month, err := budgetPeriod(r, time.Now())
 	if err != nil {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "Periode harus berformat YYYY-MM")
 		return
 	}
 	filter := dimensionFilter(r)
-	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), year, month, filter)
+	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), scope, year, month, filter)
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.reportError(w, err)
 		return
@@ -412,13 +592,15 @@ func (h *Handler) handleProfitLoss(w http.ResponseWriter, r *http.Request) {
 	h.renderProfitLoss(w, r, reports.BuildProfitAndLoss(balances), year, month, filter)
 }
 
-func (h *Handler) handleNotImplemented(w http.ResponseWriter, _ *http.Request) {
-	h.logger.Info("ledger handler invoked", slog.String("path", "finance"))
-	shared.WriteHTTPError(w, http.StatusNotImplemented, "")
-}
-
 func (h *Handler) handleCashFlow(w http.ResponseWriter, r *http.Request) {
-	balances, err := h.accountService.ListBalances(r.Context())
+	scope, ok := h.reportScope(w, r)
+	if !ok || !reportAsOf(w, r, &scope) {
+		return
+	}
+	balances, err := h.accountService.ListBalances(r.Context(), scope)
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.logger.Error("list balances for cash flow", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "Gagal memuat data laporan")
@@ -440,13 +622,20 @@ func (h *Handler) handleCashFlow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleBudget(w http.ResponseWriter, r *http.Request) {
+	scope, ok := h.reportScope(w, r)
+	if !ok {
+		return
+	}
 	year, month, err := budgetPeriod(r, time.Now())
 	if err != nil {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "Periode harus berformat YYYY-MM")
 		return
 	}
 	filter := dimensionFilter(r)
-	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), year, month, filter)
+	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), scope, year, month, filter)
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.logger.Error("list balances for budget", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "Gagal memuat data laporan")
@@ -498,6 +687,12 @@ func (h *Handler) listDimensions(r *http.Request, table string) []reportDimensio
 	if table != "departments" && table != "cost_centers" {
 		return nil
 	}
+	if h.dimensionLister != nil {
+		return h.dimensionLister(r, table)
+	}
+	if h.db == nil {
+		return nil
+	}
 	rows, err := h.db.Query(r.Context(), "SELECT id, name FROM "+table+" WHERE is_active = true ORDER BY name")
 	if err != nil {
 		return nil
@@ -522,12 +717,19 @@ func (h *Handler) renderProfitLoss(w http.ResponseWriter, r *http.Request, repor
 }
 
 func (h *Handler) handleProfitLossExcel(w http.ResponseWriter, r *http.Request) {
+	scope, ok := h.reportScope(w, r)
+	if !ok {
+		return
+	}
 	year, month, err := budgetPeriod(r, time.Now())
 	if err != nil {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "Periode harus berformat YYYY-MM")
 		return
 	}
-	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), year, month, dimensionFilter(r))
+	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), scope, year, month, dimensionFilter(r))
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.reportError(w, err)
 		return
@@ -546,12 +748,19 @@ func (h *Handler) handleProfitLossExcel(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handleBudgetExcel(w http.ResponseWriter, r *http.Request) {
+	scope, ok := h.reportScope(w, r)
+	if !ok {
+		return
+	}
 	year, month, err := budgetPeriod(r, time.Now())
 	if err != nil {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "Periode harus berformat YYYY-MM")
 		return
 	}
-	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), year, month, dimensionFilter(r))
+	balances, err := h.accountService.ListBalancesForPeriodAndDimensions(r.Context(), scope, year, month, dimensionFilter(r))
+	if writeScopeError(w, err) {
+		return
+	}
 	if err != nil {
 		h.reportError(w, err)
 		return

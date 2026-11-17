@@ -1,5 +1,7 @@
 # Manufacturing Governance Execution Plan - Detailed Implementation Guide
 
+> **Superseded (2026-11-13):** the 8-step gate code this document describes was removed; the live governance path is described in [Governance pages](manufacturing-mrp.md#governance-pages).
+
 **Status:** Planning baseline complete. Implementation and production certification
 are tracked in the [authoritative feature matrix](../reference/feature-matrix.md).
 

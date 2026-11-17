@@ -60,7 +60,7 @@ func (c *gotenbergPDFClient) RenderHTML(ctx context.Context, html string) ([]byt
 	}
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
-	part, err := writer.CreateFormFile("files", "report.html")
+	part, err := writer.CreateFormFile("files", "index.html")
 	if err != nil {
 		return nil, err
 	}

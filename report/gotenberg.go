@@ -49,7 +49,7 @@ func (c *Client) Ping(ctx context.Context) error {
 func (c *Client) RenderHTML(ctx context.Context, html string) ([]byte, error) {
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
-	part, err := writer.CreateFormFile("files", "document.html")
+	part, err := writer.CreateFormFile("files", "index.html")
 	if err != nil {
 		return nil, err
 	}

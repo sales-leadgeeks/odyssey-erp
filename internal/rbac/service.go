@@ -100,6 +100,11 @@ func (s *Service) ListPermissions(ctx context.Context) ([]Permission, error) {
 	return s.repo.ListPermissions(ctx)
 }
 
+// ListRolePermissions returns the permissions attached to a role.
+func (s *Service) ListRolePermissions(ctx context.Context, roleID int64) ([]Permission, error) {
+	return s.repo.ListRolePermissions(ctx, roleID)
+}
+
 func (s *Service) EnsurePermission(ctx context.Context, name, description string) (Permission, error) {
 	return s.repo.EnsurePermission(ctx, strings.TrimSpace(name), strings.TrimSpace(description))
 }

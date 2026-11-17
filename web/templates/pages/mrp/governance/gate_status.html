@@ -1,0 +1,88 @@
+{{ define "pages/mrp/governance/gate_status.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Certification gate: {{ .Data.RecordType }}{{ end }}
+{{ define "ui-page-header-title" }}Certification gate: {{ .Data.RecordType }}{{ end }}
+{{ define "ui-page-header-subtitle" }}Controlled-record policy and electronic signatures for {{ .Data.RecordType }} records.{{ end }}
+{{ define "ui-page-header-actions" }}{{ end }}
+{{ define "ui-empty-state-icon" }}<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>{{ end }}
+{{ define "ui-empty-state-title" }}No policy{{ end }}
+{{ define "ui-empty-state-description" }}No controlled-record policy is configured for {{ .Data.RecordType }} in this company; signatures cannot be submitted until one exists.{{ end }}
+{{ define "ui-empty-state-action" }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    {{ template "partials/ui/page_header.html" . }}
+    {{ template "partials/mrp/governance_tabs.html" . }}
+    <div class="page-content">
+        {{ if .Data.HasPolicy }}
+        <section class="card">
+            <div class="card__header"><h2 class="card__title">Policy</h2></div>
+            <div class="card__body">
+                <dl>
+                    <dt>Active</dt><dd>{{ if .Data.Policy.Active }}Yes{{ else }}No{{ end }}</dd>
+                    <dt>Signature required</dt><dd>{{ if .Data.Policy.RequiresSignature }}Yes{{ else }}No{{ end }}</dd>
+                    <dt>Reauthentication required</dt><dd>{{ if .Data.Policy.ReauthenticationRequired }}Yes{{ else }}No{{ end }}</dd>
+                    <dt>Retention days</dt><dd>{{ .Data.Policy.RetentionDays }}</dd>
+                    <dt>Approver roles</dt><dd>{{ range .Data.Policy.ApproverRoles }}<span class="sys-badge">{{ . }}</span> {{ else }}None{{ end }}</dd>
+                </dl>
+                <p class="form-text text-muted small">Any one holder of these roles may sign.</p>
+            </div>
+        </section>
+        {{ else }}
+        {{ template "partials/ui/empty_state.html" . }}
+        {{ end }}
+        <p class="form-text text-muted small">Approver roles are role names; the database default <code>mrp.manager</code> is a permission key and must be replaced by real role names for signing to work.</p>
+
+        <section class="card">
+            <div class="card__header"><h2 class="card__title">Look up a record</h2></div>
+            <div class="card__body">
+                <form method="get" action="/mrp/gates/{{ .Data.RecordType }}/status" class="form-grid">
+                    <div class="form-group">
+                        <label class="form-label" for="record_id">{{ if eq .Data.RecordType "QUALITY_HOLD" }}QMS hold id (work-order holds){{ else }}Record ID{{ end }}</label>
+                        <input class="form-input" type="number" name="record_id" id="record_id" min="1" required value="{{ if gt .Data.RecordID 0 }}{{ .Data.RecordID }}{{ end }}">
+                    </div>
+                    <div class="form-group"><button type="submit" class="btn btn--secondary">Look up</button></div>
+                </form>
+            </div>
+        </section>
+
+        {{ if gt .Data.RecordID 0 }}
+        <section class="card card-table">
+            <div class="card__header">
+                <h2 class="card__title">{{ .Data.RecordType }} #{{ .Data.RecordID }}</h2>
+                <div>Status: {{ template "partials/ui/status_badge.html" .Data.Status }}</div>
+            </div>
+            <div class="card__body">
+                {{ if .Data.RecordNotFound }}
+                <p>Record not found.</p>
+                {{ else if .Data.VersionUnavailable }}
+                <p>Current version unavailable.</p>
+                {{ else }}
+                <p>Current record version: <code>{{ .Data.CurrentVersion }}</code>{{ if .Data.HashPrefix }} (hash <code>{{ .Data.HashPrefix }}</code>){{ end }}</p>
+                {{ if .Data.CanSubmit }}<p><a class="btn btn--primary" href="/mrp/decisions/form?record_type={{ .Data.RecordType }}&amp;record_id={{ .Data.RecordID }}&amp;record_version={{ .Data.CurrentVersion }}">Submit decision</a></p>{{ else if and .Data.CanSign .Data.HasPolicy }}<p class="form-text text-muted small">This policy does not accept signatures: it must be active and require both a signature and reauthentication.</p>{{ end }}
+                {{ end }}
+                {{ if and .Data.Signatures (not .Data.VersionKnown) }}<p class="form-text text-muted small" data-version-unknown="true">The current record version is unknown, so these signatures could not be checked for staleness.</p>{{ end }}
+            </div>
+            {{ if .Data.Signatures }}
+            <div class="table-responsive">
+                <table class="table">
+                    <thead><tr><th scope="col">Signed at</th><th scope="col">Signer</th><th scope="col">Meaning</th><th scope="col">Record version</th><th scope="col">Auth method</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Signatures }}
+                        <tr>
+                            <td>{{ formatDateTime .CreatedAt }}</td>
+                            <td>{{ if .SignerEmail }}{{ .SignerEmail }}{{ else }}#{{ .SignerID }}{{ end }}</td>
+                            <td>{{ .Meaning }}</td>
+                            <td><code>{{ .RecordVersion }}</code>{{ if and $.Data.VersionKnown (ne .RecordVersion $.Data.CurrentVersion) }} <span class="sys-badge sys-badge--warning" data-stale="true">stale: record changed since signing</span>{{ end }}</td>
+                            <td>{{ if .AuthMethod }}{{ .AuthMethod }}{{ else }}-{{ end }}</td>
+                        </tr>
+                        {{ end }}
+                    </tbody>
+                </table>
+            </div>
+            {{ else }}
+            <div class="card__body"><p>No signatures recorded for this record.</p></div>
+            {{ end }}
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}
