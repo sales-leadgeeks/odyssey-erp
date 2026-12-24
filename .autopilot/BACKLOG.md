@@ -67,7 +67,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-04 | Close run can never reach CANCELLED | done 2800dab |
 | F-05 | Fixed assets: disposal/soft-close race, second pool connection under a row lock, category validation, stale source link aborts depreciation run | done 0d65782 |
 | F-06 | Journals: void/reverse offered on a reversed entry, void skips hard close, dimension lists by company | done 0d65782 |
-| F-07 | FIND-039 and FIND-040 are already fixed (`internal/delivery/orders/repository.go:765`, `internal/sales/orders/service.go:100`); correct the docs that list them open | todo |
+| F-07 | FIND-039 and FIND-040 are already fixed (`internal/delivery/orders/repository.go:765`, `internal/sales/orders/service.go:100`); correct the docs that list them open | done: noted in `docs/CHANGELOG.md`; the release notes that list them are records and stay |
 | F-08 | Materialized views are never refreshed at runtime; `RefreshFinancialViews` has no caller (`jobs/fin_views_refresh.go:11`) | todo |
 | F-09 | `consol:refresh` runs DELETE/INSERT on a materialized view and needs a period state nothing sets (`sql/queries/consol.sql:21`) | doing: refresh and period choice done 2800dab; member names in the view and currencies open |
 | F-10 | Dashboard KPIs use missing columns and hide the errors (`internal/dashboard/service.go:89-150`) | done 764728e |

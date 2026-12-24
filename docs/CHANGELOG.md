@@ -17,6 +17,16 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A Prometheus scraper of the web application needs `METRICS_TOKEN`.
 - Customers are not sent overdue reminders until a company sets an interval on
   its master-data page.
+- Before migrating, run the read-only queries at the top of migrations `000150`
+  (accounting periods with two open close runs, which stop it) and `000151`
+  (payables whose company cannot be derived, which nobody sees until it is set).
+- Set `APP_BASE_URL` for the worker, or report mails carry no link.
+- Companies, and master data that every company uses, change only with `org.edit`
+  or in an installation with one company. New products, suppliers and categories
+  belong to the active company unless marked as shared.
+- Consolidated figures and elimination rules are open to users who work in every
+  company concerned. Approval policies are created for the active company.
+- A monthly report schedule sends at the start of each calendar month.
 
 ### Fixed
 
@@ -32,6 +42,18 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Closing a period: a soft close can no longer reopen a hard-closed ledger, a
   close run can be cancelled and a soft-closed period reopened with a reason,
   and each step is audited.
+- Records of one company could be opened, changed or listed from another in
+  payables, inventory, bank statements, master data, journals, eliminations,
+  consolidation, variance, board packs, documents and work orders. A sweep now
+  signs in an administrator of an empty company and tries every seeded record,
+  form and list of another.
+- Deleting master data that is in use took the records referring to it along; it
+  is refused now. Creating or changing a tax always failed.
+- `FIND-039` and `FIND-040`, listed as open in the rc.11 notes, are fixed:
+  delivery returns work through the routes, and the fulfillment warehouse of a
+  sales order line is checked against the company.
+- `docker compose --profile full up --build` starts a working worker, and
+  `make seed-realistic` runs after `make seed`.
 - Journals: duplicates are recognised inside a caller's transaction, a posting
   on the last day of a period is accepted whatever the time, and manual entries
   only take the active company's accounts, periods and dimensions.

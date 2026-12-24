@@ -45,6 +45,8 @@ vet:
 	GOFLAGS='-mod=readonly' \
 	ODYSSEY_TEST_MODE=$(if $(ODYSSEY_TEST_MODE),$(ODYSSEY_TEST_MODE),1) \
 	$(GO_BIN) vet $(VET_PKGS)
+	@echo "==> go vet (integration suites)"
+	@timeout 180s $(GO_BIN) vet -tags integration $(VET_PKGS)
 
 vet-consol:
 	@echo "==> go vet (consol)"
