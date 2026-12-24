@@ -531,8 +531,9 @@ SELECT
     COALESCE(SUM(pa.amount), 0)::NUMERIC AS paid_amount,
     (i.total - COALESCE(SUM(pa.amount), 0))::NUMERIC AS balance
 FROM ap_invoices i
+JOIN suppliers s ON s.id = i.supplier_id
 LEFT JOIN ap_payment_allocations pa ON pa.ap_invoice_id = i.id
-WHERE i.status = 'POSTED' AND i.company_id = $1
+WHERE i.status = 'POSTED' AND COALESCE(i.company_id, s.company_id) = $1::bigint
 GROUP BY i.id, i.due_at, i.total
 HAVING (i.total - COALESCE(SUM(pa.amount), 0)) > 0
 `
@@ -545,7 +546,7 @@ type GetAPInvoiceBalancesBatchRow struct {
 	Balance    pgtype.Numeric `json:"balance"`
 }
 
-func (q *Queries) GetAPInvoiceBalancesBatch(ctx context.Context, companyID pgtype.Int8) ([]GetAPInvoiceBalancesBatchRow, error) {
+func (q *Queries) GetAPInvoiceBalancesBatch(ctx context.Context, companyID int64) ([]GetAPInvoiceBalancesBatchRow, error) {
 	rows, err := q.db.Query(ctx, getAPInvoiceBalancesBatch, companyID)
 	if err != nil {
 		return nil, err
@@ -1142,14 +1143,14 @@ SELECT
     created_by, created_at, updated_at, i.company_id
 FROM ap_invoices i
 JOIN suppliers s ON s.id = i.supplier_id
-WHERE i.company_id = $1
+WHERE COALESCE(i.company_id, s.company_id) = $1::bigint
   AND ($2::text IS NULL OR i.status = $2)
   AND ($3::bigint IS NULL OR i.supplier_id = $3)
 ORDER BY i.created_at DESC, i.id DESC
 `
 
 type ListAPInvoicesParams struct {
-	CompanyID  pgtype.Int8 `json:"company_id"`
+	CompanyID  int64       `json:"company_id"`
 	Status     pgtype.Text `json:"status"`
 	SupplierID pgtype.Int8 `json:"supplier_id"`
 }
@@ -1178,6 +1179,8 @@ type ListAPInvoicesRow struct {
 	CompanyID    pgtype.Int8        `json:"company_id"`
 }
 
+// The release before 000151 leaves the company out, also while the new one is
+// being rolled out; its supplier then says whose invoice it is.
 func (q *Queries) ListAPInvoices(ctx context.Context, arg ListAPInvoicesParams) ([]ListAPInvoicesRow, error) {
 	rows, err := q.db.Query(ctx, listAPInvoices, arg.CompanyID, arg.Status, arg.SupplierID)
 	if err != nil {

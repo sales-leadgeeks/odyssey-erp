@@ -152,11 +152,13 @@ func (r *repository) Create(ctx context.Context, company Company) (Company, erro
 		return Company{}, err
 	}
 	// Nobody works in a new company yet, so nobody could open it: the user who
-	// creates it holds the same roles there as where they created it from.
+	// creates it holds the same roles there as where they created it from. The
+	// first company of an installation is created from none, with global roles.
 	scope := shared.ScopeFrom(ctx)
 	if _, err := tx.Exec(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id)
 		SELECT DISTINCT $1::bigint, user_id, role_id FROM rbac_user_role_assignments
-		WHERE user_id=$2 AND company_id=$3 AND branch_id IS NULL AND valid_from <= NOW() AND (valid_to IS NULL OR valid_to > NOW())`, row.ID, scope.UserID, scope.CompanyID); err != nil {
+		WHERE user_id=$2 AND company_id=$3 AND branch_id IS NULL AND valid_from <= NOW() AND (valid_to IS NULL OR valid_to > NOW())
+		UNION SELECT $1::bigint, user_id, role_id FROM user_roles WHERE user_id=$2 AND $3::bigint=0`, row.ID, scope.UserID, scope.CompanyID); err != nil {
 		return Company{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

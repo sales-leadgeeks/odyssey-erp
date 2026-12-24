@@ -277,7 +277,7 @@ type Querier interface {
 	GetAPInvoice(ctx context.Context, id int64) (GetAPInvoiceRow, error)
 	GetAPInvoiceBalance(ctx context.Context, id int64) (GetAPInvoiceBalanceRow, error)
 	GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, id int64) (GetAPInvoiceBalanceWithDebitNotesRow, error)
-	GetAPInvoiceBalancesBatch(ctx context.Context, companyID pgtype.Int8) ([]GetAPInvoiceBalancesBatchRow, error)
+	GetAPInvoiceBalancesBatch(ctx context.Context, companyID int64) ([]GetAPInvoiceBalancesBatchRow, error)
 	GetAPInvoiceByNumber(ctx context.Context, number string) (GetAPInvoiceByNumberRow, error)
 	GetAPPayment(ctx context.Context, id int64) (GetAPPaymentRow, error)
 	GetARInvoice(ctx context.Context, id int64) (GetARInvoiceRow, error)
@@ -694,6 +694,8 @@ type Querier interface {
 	ListAPExceptionsForCompany(ctx context.Context, arg ListAPExceptionsForCompanyParams) ([]ApException, error)
 	ListAPInvoiceLines(ctx context.Context, apInvoiceID int64) ([]ListAPInvoiceLinesRow, error)
 	ListAPInvoicePayments(ctx context.Context, apInvoiceID int64) ([]ListAPInvoicePaymentsRow, error)
+	// The release before 000151 leaves the company out, also while the new one is
+	// being rolled out; its supplier then says whose invoice it is.
 	ListAPInvoices(ctx context.Context, arg ListAPInvoicesParams) ([]ListAPInvoicesRow, error)
 	ListAPPaymentAllocations(ctx context.Context, apPaymentID int64) ([]ListAPPaymentAllocationsRow, error)
 	ListAPPayments(ctx context.Context, companyID int64) ([]ListAPPaymentsRow, error)

@@ -527,7 +527,7 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 				Qty:           line.Qty,
 				UnitCost:      line.UnitCost,
 				Note:          fmt.Sprintf("GRN %s", grn.Number),
-				ActorID:       0,
+				ActorID:       requestUser(ctx),
 				RefModule:     "PROCUREMENT",
 				RefID:         refID.String(),
 				LotNumber:     line.LotNumber,
@@ -907,11 +907,17 @@ func (s *Service) getGoodsReturnGRNWithLines(ctx context.Context, id int64) (Goo
 	return GoodsReturnGRN{}, nil, errors.New("goods return repository not available")
 }
 
+// requestUser returns the user whose request this is, 0 outside of one.
+func requestUser(ctx context.Context) int64 {
+	identity, _ := shared.IdentityFromContext(ctx)
+	return identity.UserID
+}
+
 func (s *Service) recordAudit(ctx context.Context, action string, entityID int64, meta map[string]any) {
 	if s.audit == nil {
 		return
 	}
-	_ = s.audit.Record(ctx, shared.AuditLog{ActorID: 0, Action: action, Entity: "procurement", EntityID: fmt.Sprintf("%d", entityID), Meta: meta})
+	_ = s.audit.Record(ctx, shared.AuditLog{ActorID: requestUser(ctx), Action: action, Entity: "procurement", EntityID: fmt.Sprintf("%d", entityID), Meta: meta})
 }
 
 func generateNumber(prefix string) string {

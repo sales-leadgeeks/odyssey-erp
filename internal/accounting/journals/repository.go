@@ -60,7 +60,8 @@ func NewRepository(db *pgxpool.Pool) Repository {
 
 func (r *repository) List(ctx context.Context, companyID int64) ([]JournalEntry, error) {
 	rows, err := r.db.Query(ctx, `SELECT id, number, period_id, date, source_module, source_id, memo, posted_by, posted_at, status, created_at, updated_at FROM journal_entries je
-		WHERE NOT EXISTS (SELECT 1 FROM journal_lines l WHERE l.je_id = je.id AND l.dim_company_id <> $1) ORDER BY number DESC`, companyID)
+		WHERE NOT EXISTS (SELECT 1 FROM journal_lines l JOIN accounts a ON a.id = l.account_id
+			WHERE l.je_id = je.id AND (l.dim_company_id <> $1 OR a.company_id <> $1)) ORDER BY number DESC`, companyID)
 	if err != nil {
 		return nil, err
 	}

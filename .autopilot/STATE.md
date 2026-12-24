@@ -1,12 +1,22 @@
 STATUS: RUNNING
 
 - **Iteration:** 1
-- **Branch:** `claude/gracious-wozniak-rbdyg5` (decision 1). CI does not run for it: `ci.yml` triggers on `main`, `staging`, release branches and pull requests.
-- **Phase:** 1. Open in phase 0: P0-4 and P0-5.
-- **In progress:** F-01, real recipients and PDFs for AR invoice and purchase order email. `jobs/sales_order_email_task.go` with `internal/sales/orders/pdf.go` is the pattern to follow.
-- **Next:** S-27, S-26, S-13, S-14 with the tenant sweep X-03, then L-03 to L-08.
+- **Branch:** `claude/gracious-wozniak-rbdyg5` (decision 1). CI does not run for it: `ci.yml` triggers on `main`, `staging`, release branches and pull requests. `main` is red at the lint step; this branch fixes that.
+- **Phase:** 1. Phase 0 is closed.
+- **In progress:** nothing half-done.
+- **Next:** the rest of the access items with the sweeps as the measure: X-09, then S-03, S-04, S-12, S-28, S-29, S-08, S-22, S-25; then L-03 to L-08 (stock correctness) and F-23, F-13, F-28 (ledger correctness).
 - **Environment:** `bash .autopilot/setup.sh && source ~/.odyssey-auto/env.sh`. The host exports AWS credentials; `env.sh` unsets them, never use them.
-- **Tools built for this run:** `scripts/integration` (all tagged suites on private clones, `RUN=` filters), `scripts/sqlcheck` (plans every static SQL statement), `cmd/odyssey/access_sweep_integration_test.go` (every route, three profiles), `cmd/odyssey/suite_integration_test.go` (HTTP suite with users, companies and sign-in).
-- **Gates at `bc3d6be`:** build, vet, docs, tenancy and release checks, sqlc: pass. Lint failed, gofmt 44 files, integration 1 failure and 6 skips.
-- **Last run, at `0d65782`:** lint, gofmt, unit, docs, tenancy, release-check: pass. Integration: 384 passed, one failure fixed before the commit and re-run alone.
-- **Not run yet:** pdf-release-check, production-build-check, race, `TestRegressionFlow` against a live server, server and worker start per profile, down to 000146 on the full chain, real PDF and email checks.
+- **Not possible here:** building the production image. Its `apk` step needs `dl-cdn.alpinelinux.org`, which the network refuses. The Compose wiring was tried with the same binaries in another base image.
+
+## Tools built for this run
+
+| Tool | Use |
+|---|---|
+| `go run ./scripts/integration -run '<regexp>'` | Every tagged suite on private database clones; fails on a skip. About 90 seconds for all |
+| `.autopilot/live.sh [profile...]` | Migrations up, down to 000146 and up; seeds twice; server, worker and `TestRegressionFlow` per profile. About 14 minutes, paced by the rate limiter. Run it in the background |
+| `TestTenantSweep` | An administrator of an empty company tries every seeded record, form and list of another |
+| `TestScopedProfileSweep`, `TestAccessSweep*` | Every route per profile: anonymous, without permission, with permissions held in another company |
+| `TestLinksLeadSomewhere` | Follows every link, form and asset of every page |
+| `TestStaticSQLPlansAgainstTheSchema` | Plans every static SQL statement and lists the dynamic ones it cannot |
+| `cmd/odyssey/suite_integration_test.go` | HTTP suite with users, companies, sign-in |
+| `make live-check` | Real Gotenberg and Mailpit |

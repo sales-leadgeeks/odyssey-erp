@@ -74,7 +74,9 @@ SELECT
     created_by, created_at, updated_at, i.company_id
 FROM ap_invoices i
 JOIN suppliers s ON s.id = i.supplier_id
-WHERE i.company_id = @company_id
+-- The release before 000151 leaves the company out, also while the new one is
+-- being rolled out; its supplier then says whose invoice it is.
+WHERE COALESCE(i.company_id, s.company_id) = @company_id::bigint
   AND (sqlc.narg(status)::text IS NULL OR i.status = sqlc.narg(status))
   AND (sqlc.narg(supplier_id)::bigint IS NULL OR i.supplier_id = sqlc.narg(supplier_id))
 ORDER BY i.created_at DESC, i.id DESC;
@@ -170,8 +172,9 @@ SELECT
     COALESCE(SUM(pa.amount), 0)::NUMERIC AS paid_amount,
     (i.total - COALESCE(SUM(pa.amount), 0))::NUMERIC AS balance
 FROM ap_invoices i
+JOIN suppliers s ON s.id = i.supplier_id
 LEFT JOIN ap_payment_allocations pa ON pa.ap_invoice_id = i.id
-WHERE i.status = 'POSTED' AND i.company_id = @company_id
+WHERE i.status = 'POSTED' AND COALESCE(i.company_id, s.company_id) = @company_id::bigint
 GROUP BY i.id, i.due_at, i.total
 HAVING (i.total - COALESCE(SUM(pa.amount), 0)) > 0;
 

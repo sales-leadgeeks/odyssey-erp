@@ -55,20 +55,22 @@ func init() {
 // Owner is the company of a row, or NULL when every company uses it.
 type Table struct {
 	Name, Owner, Visible string
+	// Column is what other tables call a reference to a row.
+	Column string
 	// Setup lists the tables that a new row fills by itself. They go with it
 	// and do not keep it from being deleted.
 	Setup []string
 }
 
 var (
-	Companies  = Table{Name: "companies", Owner: "NULL::bigint", Visible: "$1::bigint IS NOT NULL AND t.id = ANY($2::bigint[])", Setup: []string{"crm_pipeline_stages", "finance_automation_settings", "rbac_user_role_assignments"}}
-	Branches   = Table{Name: "branches", Owner: "t.company_id", Visible: "t.company_id = $1::bigint AND $2::bigint[] IS NOT NULL"}
-	Warehouses = Table{Name: "warehouses", Owner: "(SELECT b.company_id FROM branches b WHERE b.id = t.branch_id)", Visible: "EXISTS (SELECT 1 FROM branches b WHERE b.id = t.branch_id AND b.company_id = $1::bigint) AND $2::bigint[] IS NOT NULL"}
-	Products   = Table{Name: "products", Owner: "t.company_id", Visible: ownOrShared}
-	Suppliers  = Table{Name: "suppliers", Owner: "t.company_id", Visible: ownOrShared}
-	Categories = Table{Name: "categories", Owner: "t.company_id", Visible: ownOrShared}
-	Units      = Table{Name: "units", Owner: "NULL::bigint", Visible: everyone}
-	Taxes      = Table{Name: "taxes", Owner: "NULL::bigint", Visible: everyone}
+	Companies  = Table{Name: "companies", Column: "company_id", Owner: "NULL::bigint", Visible: "$1::bigint IS NOT NULL AND t.id = ANY($2::bigint[])", Setup: []string{"crm_pipeline_stages", "finance_automation_settings", "rbac_user_role_assignments"}}
+	Branches   = Table{Name: "branches", Column: "branch_id", Owner: "t.company_id", Visible: "t.company_id = $1::bigint AND $2::bigint[] IS NOT NULL"}
+	Warehouses = Table{Name: "warehouses", Column: "warehouse_id", Owner: "(SELECT b.company_id FROM branches b WHERE b.id = t.branch_id)", Visible: "EXISTS (SELECT 1 FROM branches b WHERE b.id = t.branch_id AND b.company_id = $1::bigint) AND $2::bigint[] IS NOT NULL"}
+	Products   = Table{Name: "products", Column: "product_id", Owner: "t.company_id", Visible: ownOrShared}
+	Suppliers  = Table{Name: "suppliers", Column: "supplier_id", Owner: "t.company_id", Visible: ownOrShared}
+	Categories = Table{Name: "categories", Column: "category_id", Owner: "t.company_id", Visible: ownOrShared}
+	Units      = Table{Name: "units", Column: "unit_id", Owner: "NULL::bigint", Visible: everyone}
+	Taxes      = Table{Name: "taxes", Column: "tax_id", Owner: "NULL::bigint", Visible: everyone}
 )
 
 const (
@@ -159,7 +161,12 @@ func Delete(ctx context.Context, pool *pgxpool.Pool, table Table, id int64) erro
 			WHERE k.contype = 'f' AND k.confrelid = $1::regclass
 			  AND k.confkey[ARRAY_POSITION(k.conkey, a.attnum)] = target.attnum
 			  AND c.relname <> ALL($2::text[])
-			ORDER BY 1, 2`, table.Name, append([]string{}, table.Setup...))
+			UNION
+			-- Columns that name the record without a foreign key.
+			SELECT c.relname::text, a.attname::text FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+			WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace AND NOT a.attisdropped AND a.atttypid = 'bigint'::regtype
+			  AND a.attname = $3 AND c.relname <> $1::text AND c.relname <> ALL($2::text[])
+			ORDER BY 1, 2`, table.Name, append([]string{}, table.Setup...), table.Column)
 		if err != nil {
 			return err
 		}

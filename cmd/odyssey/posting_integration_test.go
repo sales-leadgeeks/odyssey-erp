@@ -1,0 +1,144 @@
+//go:build integration
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
+	accounting "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
+	closing "github.com/odyssey-erp/odyssey-erp/internal/close"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+)
+
+// mapping gives a ledger key an account, unless the seed has one.
+func (f *httpSuite) mapping(module, key string, account int64) {
+	f.exec(`INSERT INTO account_mappings(module,key,account_id) SELECT $1,$2,$3 WHERE NOT EXISTS (SELECT 1 FROM account_mappings WHERE module=$1 AND key=$2)`, module, key, account)
+}
+
+// posted describes the journal of a document: how many, balanced or not, and
+// whether the user who caused it is on record.
+func (f *httpSuite) posted(module, source string, user int64) string {
+	f.t.Helper()
+	id := uuid.NewSHA1(uuid.Nil, []byte(source))
+	return f.text(`SELECT COUNT(DISTINCT e.id)||' entry, '||COALESCE(SUM(l.debit),0)::int||'/'||COALESCE(SUM(l.credit),0)::int||', by '||
+		COALESCE(MIN(CASE WHEN e.posted_by=$3 THEN 'user' ELSE 'nobody' END),'-')||', '||
+		(SELECT COUNT(*) FROM audit_logs a JOIN source_links s ON s.je_id::text=a.entity_id WHERE s.module=$1 AND s.ref_id=$2 AND a.entity='journal_entry' AND a.actor_id=$3)||' audited'
+		FROM source_links s JOIN journal_entries e ON e.id=s.je_id JOIN journal_lines l ON l.je_id=e.id WHERE s.module=$1 AND s.ref_id=$2`, module, id, user)
+}
+
+// TestDocumentsReachTheLedger posts what the subledgers post, through the pages
+// a user presses, and looks for the journal of each. A posting that fails is
+// not always visible to the user, so nothing less than counting shows it.
+func TestDocumentsReachTheLedger(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, supplier := f.company("A")
+	user := f.user("bookkeeper", company, "procurement.view", "procurement.edit", "finance.ap.view", "finance.ap.create", "finance.ap.post", "finance.ap.payment", "finance.ap.debit_note.create", "finance.ap.debit_note.post", "mrp.manage")
+	c := f.signIn("bookkeeper")
+	unit := f.id(`INSERT INTO units(code,name) VALUES($1,'Unit') RETURNING id`, "U"+f.suffix)
+	category := f.id(`INSERT INTO categories(code,name) VALUES($1,'x') RETURNING id`, "C"+f.suffix)
+	product := func(name string) int64 {
+		return f.id(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id) VALUES($1,$1,$2,$3,1,$4) RETURNING id`, name+f.suffix, category, unit, company)
+	}
+	warehouse := f.warehouse(company, "W")
+	account := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, "L"+f.suffix[8:])
+	contra := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','LIABILITY') RETURNING id`, "M"+f.suffix[8:])
+	for _, m := range [][2]string{{"GRN", "grn.inventory"}, {"AP", "ap.payment.cash"}, {"AP", "ap.debit_note.ap"}, {"INVENTORY", "manufacturing.finished_goods.inventory"}} {
+		f.mapping(m[0], m[1], account)
+	}
+	for _, m := range [][2]string{{"GRN", "grn.grir"}, {"AP", "ap.payment.ap"}, {"AP", "ap.debit_note.expense"}, {"AP", "ap.debit_note.inventory"}, {"INVENTORY", "manufacturing.wip.inventory"}} {
+		f.mapping(m[0], m[1], contra)
+	}
+
+	part := product("PART")
+	receipt := f.id(`INSERT INTO grns(number,supplier_id,warehouse_id,status,received_at,note,company_id) VALUES($1,$2,$3,'DRAFT',NOW(),'',$4) RETURNING id`, "GRN"+f.suffix, supplier, warehouse, company)
+	f.exec(`INSERT INTO grn_lines(grn_id,product_id,qty,unit_cost) VALUES($1,$2,4,250)`, receipt, part)
+	page := fmt.Sprintf("/procurement/grns/%d", receipt)
+	require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), `action="`+page+`/post"`)
+	w := c.do(http.MethodPost, page+"/post", nil, nil)
+	require.Equal(t, http.StatusSeeOther, w.Code, w.Body.String())
+	require.Equal(t, "1 entry, 1000/1000, by user, 1 audited", f.posted("PROCUREMENT.GRN", fmt.Sprintf("GRN:%d", receipt), user))
+	require.EqualValues(t, 4, f.id(`SELECT qty::bigint FROM inventory_balances WHERE product_id=$1 AND warehouse_id=$2`, part, warehouse))
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='procurement' AND action='GRN_POST' AND entity_id=$1 AND actor_id=$2`, fmt.Sprint(receipt), user), "the receipt itself is on record too")
+	require.NotContains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), page+"/post", "it cannot be posted twice")
+
+	// The invoice is one the previous release wrote: without a company.
+	invoice := f.id(`INSERT INTO ap_invoices(number,supplier_id,grn_id,currency,subtotal,total,status,due_at,posted_at) VALUES($1,$2,$3,'IDR',1000,1000,'POSTED',NOW(),NOW()) RETURNING id`, "AP"+f.suffix, supplier, receipt)
+	line := f.id(`INSERT INTO ap_invoice_lines(ap_invoice_id,product_id,description,quantity,unit_price,subtotal,total) VALUES($1,$2,'x',4,250,1000,1000) RETURNING id`, invoice, part)
+	require.Contains(t, c.do(http.MethodGet, "/finance/ap/invoices", nil, nil).Body.String(), "AP"+f.suffix)
+	w = c.do(http.MethodPost, "/finance/ap/payments", url.Values{"supplier_id": {fmt.Sprint(supplier)}, "amount": {"400"}, "paid_at": {time.Now().Format("2006-01-02")}, "method": {"TRANSFER"}, "ap_invoice_id": {fmt.Sprint(invoice)}, "allocation_amount": {"400"}}, nil)
+	require.Equal(t, http.StatusSeeOther, w.Code, w.Body.String())
+	payment := f.id(`SELECT ap_payment_id FROM ap_payment_allocations WHERE ap_invoice_id=$1`, invoice)
+	require.Equal(t, "1 entry, 400/400, by user, 1 audited", f.posted("PROCUREMENT.AP_PAYMENT", fmt.Sprintf("APPAY:%d", payment), user))
+
+	note := f.id(`INSERT INTO ap_debit_notes(number,supplier_id,ap_invoice_id,subtotal,total,created_by) VALUES($1,$2,$3,100,100,$4) RETURNING id`, "DN"+f.suffix, supplier, invoice, user)
+	f.exec(`INSERT INTO ap_debit_note_lines(ap_debit_note_id,ap_invoice_line_id,product_id,description,quantity,unit_price,subtotal,total) VALUES($1,$2,$3,'x',1,100,100,100)`, note, line, part)
+	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, fmt.Sprintf("/finance/ap/debit-notes/%d/post", note), nil, nil).Code)
+	require.Equal(t, "1 entry, 100/100, by user, 1 audited", f.posted("PROCUREMENT.AP_DEBIT_NOTE", fmt.Sprintf("APDN:%d", note), user))
+}
+
+// TestAPostingWithoutAUserIsStillPosted: background work may have no user to
+// name. The audit log needs one, the ledger does not.
+func TestAPostingWithoutAUserIsStillPosted(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	_, ledger := f.period(company, 2082, 1)
+	account := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Suite','ASSET',$2) RETURNING id`, "N"+f.suffix[8:], company)
+	service := journals.NewService(journals.NewRepository(f.pool), shared.NewAuditLogger(f.pool), closing.NewService(closing.NewRepository(f.pool)))
+	entry, err := service.PostJournal(t.Context(), journals.PostingInput{PeriodID: ledger, Date: time.Date(2082, 1, 5, 0, 0, 0, 0, time.UTC), SourceModule: "SUITE", SourceID: uuid.New(), Memo: "nightly",
+		Lines: []journals.PostingLineInput{{AccountID: account, Debit: 5, CompanyID: &company}, {AccountID: account, Credit: 5, CompanyID: &company}}})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM journal_entries WHERE id=$1 AND status='POSTED' AND posted_by IS NULL`, entry.ID))
+}
+
+// TestSimultaneousReversalsDoNotWaitForEachOther uses a pool smaller than the
+// number of reversals: each has to manage with the one connection it holds.
+func TestSimultaneousReversalsDoNotWaitForEachOther(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	user := f.user("reverser", company)
+	_, ledger := f.period(company, 2081, 1)
+	account := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Suite','ASSET',$2) RETURNING id`, "R"+f.suffix[8:], company)
+	config := f.pool.Config()
+	config.MaxConns = 3
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	service := journals.NewService(journals.NewRepository(pool), shared.NewAuditLogger(pool), closing.NewService(closing.NewRepository(pool)))
+	day := time.Date(2081, 1, 5, 0, 0, 0, 0, time.UTC)
+	entries := make([]int64, 9)
+	for i := range entries {
+		entry, err := service.PostJournal(t.Context(), journals.PostingInput{PeriodID: ledger, Date: day, SourceModule: "MANUAL", SourceID: uuid.New(), Memo: "x", PostedBy: user,
+			Lines: []journals.PostingLineInput{{AccountID: account, Debit: 5, CompanyID: &company}, {AccountID: account, Credit: 5, CompanyID: &company}}})
+		require.NoError(t, err)
+		entries[i] = entry.ID
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	errs := make([]error, len(entries))
+	for i, id := range entries {
+		wg.Go(func() {
+			for range 10 { // a lost race over the period is the user's to repeat
+				if _, errs[i] = service.ReverseJournal(ctx, journals.ReverseInput{EntryID: id, CompanyID: company, ActorID: user}); !errors.Is(errs[i], accounting.ErrConcurrentUpdate) {
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+}

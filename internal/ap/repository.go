@@ -467,7 +467,7 @@ func (r *pgRepository) CountInvoicesByGRN(ctx context.Context, grnID int64) (int
 }
 
 func (r *pgRepository) GetAPInvoiceBalancesBatch(ctx context.Context, companyID int64) ([]APInvoiceBalance, error) {
-	rows, err := r.q.GetAPInvoiceBalancesBatch(ctx, pgtype.Int8{Int64: companyID, Valid: true})
+	rows, err := r.q.GetAPInvoiceBalancesBatch(ctx, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -566,7 +566,7 @@ func (r *pgRepository) GetAPInvoiceWithDetails(ctx context.Context, id int64) (A
 
 func (r *pgRepository) ListAPInvoices(ctx context.Context, req ListAPInvoicesRequest) ([]APInvoice, error) {
 	rows, err := r.q.ListAPInvoices(ctx, sqlc.ListAPInvoicesParams{
-		CompanyID:  pgtype.Int8{Int64: req.CompanyID, Valid: true},
+		CompanyID:  req.CompanyID,
 		Status:     pgtype.Text{String: string(req.Status), Valid: req.Status != ""},
 		SupplierID: pgtype.Int8{Int64: req.SupplierID, Valid: req.SupplierID != 0},
 	})

@@ -226,11 +226,7 @@ func (r *Repository) InsertCloseRun(ctx context.Context, tx pgx.Tx, in StartClos
 		CreatedBy: in.ActorID,
 		Notes:     pgtype.Text{String: in.Notes, Valid: true},
 	})
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.ConstraintName == "uq_period_close_runs_open" {
-		return CloseRun{}, ErrActiveRunExists // another start got there first
-	}
-	if err != nil {
+	if err = openRunError(err); err != nil {
 		return CloseRun{}, err
 	}
 
@@ -357,10 +353,19 @@ func (r *Repository) CancelRun(ctx context.Context, tx pgx.Tx, companyID, runID 
 // UpdateRunStatus sets the run status and completion timestamp.
 func (r *Repository) UpdateRunStatus(ctx context.Context, tx pgx.Tx, runID int64, status RunStatus) error {
 	q := sqlc.New(tx)
-	return q.UpdateRunStatus(ctx, sqlc.UpdateRunStatusParams{
+	return openRunError(q.UpdateRunStatus(ctx, sqlc.UpdateRunStatusParams{
 		ID:     runID,
 		Status: sqlc.PeriodCloseRunStatus(status),
-	})
+	}))
+}
+
+// openRunError names the refusal of a second open run for a period.
+func openRunError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.ConstraintName == "uq_period_close_runs_open" {
+		return ErrActiveRunExists
+	}
+	return err
 }
 
 func legacyStatusFromAccounting(status PeriodStatus) string {

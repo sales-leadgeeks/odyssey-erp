@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -54,6 +55,7 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 	if err := input.Validate(); err != nil {
 		return JournalEntry{}, err
 	}
+	input.PostedBy = postingActor(ctx, input)
 	// The guard reads through the connection pool. Inside the transaction it
 	// would need a second connection while holding the first, and posts at the
 	// same moment would wait for each other. The locked row below decides again.
@@ -103,8 +105,11 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 			return err
 		}
 		inserted.Lines = toJournalLines(inserted.ID, input.Lines, s.now())
-		if audited, err = s.recordAuditInTx(ctx, tx, auditOf(inserted)); err != nil {
-			return err
+		// An audit row needs a user. Without one the entry still has to be posted.
+		if input.PostedBy > 0 {
+			if audited, err = s.recordAuditInTx(ctx, tx, auditOf(inserted)); err != nil {
+				return err
+			}
 		}
 		entry = inserted
 		return nil
@@ -119,9 +124,21 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 		return JournalEntry{}, err
 	}
 	if s.audit != nil && !audited {
-		_ = s.audit.Record(ctx, auditOf(entry))
+		if err := s.audit.Record(ctx, auditOf(entry)); err != nil {
+			slog.WarnContext(ctx, "journal posted without an audit row", slog.Int64("entry_id", entry.ID), slog.String("source_module", input.SourceModule), slog.Any("error", err))
+		}
 	}
 	return entry, nil
+}
+
+// postingActor returns the user a posting is recorded for: the one named, else
+// the one whose request this is. Subledger events do not all name one.
+func postingActor(ctx context.Context, input PostingInput) int64 {
+	if input.PostedBy > 0 {
+		return input.PostedBy
+	}
+	identity, _ := internalShared.IdentityFromContext(ctx)
+	return identity.UserID
 }
 
 // checkPostingPeriod decides whether input may post into period, whose row the
@@ -164,6 +181,7 @@ func (s *Service) PostJournalInTx(ctx context.Context, dbtx pgx.Tx, input Postin
 	if err := input.Validate(); err != nil {
 		return JournalEntry{}, err
 	}
+	input.PostedBy = postingActor(ctx, input)
 	factory, ok := s.repo.(ExistingTxRepository)
 	if !ok {
 		return JournalEntry{}, errors.New("accounting: repository does not support caller transaction")
@@ -277,6 +295,19 @@ func ensureEntryInCompany(ctx context.Context, tx TxRepository, entryID, company
 		return shared.ErrJournalNotFound
 	}
 	return nil
+}
+
+// ensureOpenInTx asks the period guard on the connection of the transaction
+// where both support it. Another connection from the pool, taken while holding
+// this one, lets simultaneous reversals wait for each other.
+func (s *Service) ensureOpenInTx(ctx context.Context, tx TxRepository, periodID int64) error {
+	guard, ok := s.guard.(interface {
+		EnsurePeriodOpenForPostingTx(ctx context.Context, tx pgx.Tx, ledgerPeriodID int64) error
+	})
+	if provider, hasTx := tx.(txProvider); ok && hasTx {
+		return guard.EnsurePeriodOpenForPostingTx(ctx, provider.Tx(), periodID)
+	}
+	return s.guard.EnsurePeriodOpenForPosting(ctx, periodID)
 }
 
 // recordAuditInTx writes the audit row in the caller's transaction when both
@@ -476,7 +507,7 @@ func (s *Service) ReverseJournal(ctx context.Context, input ReverseInput) (Journ
 			return shared.ErrDateOutOfRange
 		}
 		if s.guard != nil {
-			if err := s.guard.EnsurePeriodOpenForPosting(ctx, targetPeriod.ID); err != nil {
+			if err := s.ensureOpenInTx(ctx, tx, targetPeriod.ID); err != nil {
 				if errors.Is(err, closepkg.ErrPeriodHardClosed) {
 					return shared.ErrPeriodLocked
 				}

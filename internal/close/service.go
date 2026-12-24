@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 // auditPort records a transition in the transaction that makes it.
@@ -370,7 +371,20 @@ func (s *Service) CancelRun(ctx context.Context, in TransitionInput) error {
 
 // EnsurePeriodOpenForPosting validates that the ledger period is not hard closed.
 func (s *Service) EnsurePeriodOpenForPosting(ctx context.Context, ledgerPeriodID int64) error {
-	period, err := s.repo.LoadPeriodByLedgerID(ctx, ledgerPeriodID)
+	return ensureOpen(s.repo.LoadPeriodByLedgerID(ctx, ledgerPeriodID))
+}
+
+// EnsurePeriodOpenForPostingTx is EnsurePeriodOpenForPosting on the connection
+// of the caller's transaction.
+func (s *Service) EnsurePeriodOpenForPostingTx(ctx context.Context, tx pgx.Tx, ledgerPeriodID int64) error {
+	row, err := sqlc.New(tx).LoadPeriodByLedgerID(ctx, ledgerPeriodID)
+	if err != nil {
+		return err
+	}
+	return ensureOpen(mapPeriodByLedger(row), nil)
+}
+
+func ensureOpen(period Period, err error) error {
 	if err != nil {
 		return err
 	}
