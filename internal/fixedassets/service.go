@@ -98,23 +98,35 @@ func (s *Service) RunMonthlyDepreciation(ctx context.Context, month time.Time) (
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
+	// One asset that cannot be posted must not hold back the others. The run
+	// still fails, naming each of them, so it is retried and reported.
 	count := 0
+	var failures []error
 	for _, c := range candidates {
 		posted, err := s.depreciateAsset(ctx, c, month)
+		if ctx.Err() != nil {
+			return count, errors.Join(append(failures, ctx.Err())...)
+		}
 		if err != nil {
-			return count, err
+			failures = append(failures, fmt.Errorf("fixed assets: depreciate asset %d for %s: %w", c.assetID, month.Format("2006-01"), err))
+			continue
 		}
 		if posted {
 			count++
 		}
 	}
-	return count, nil
+	return count, errors.Join(failures...)
 }
 
 // depreciateAsset re-reads one asset under a row lock and, if it is still
 // ACTIVE and not yet depreciated for the month, posts the journal and updates
 // the asset in the same transaction. It reports whether a journal was posted.
 func (s *Service) depreciateAsset(ctx context.Context, c depreciationCandidate, month time.Time) (bool, error) {
+	// The guard uses the pool, so it runs before this takes a connection and a
+	// row lock. The posting re-checks the period under its lock.
+	if err := s.ensurePeriodOpen(ctx, c.periodID); err != nil {
+		return false, err
+	}
 	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, err
@@ -139,11 +151,8 @@ func (s *Service) depreciateAsset(ctx context.Context, c depreciationCandidate, 
 	if amount <= 0 {
 		return false, nil
 	}
-	if err := s.ensurePeriodOpen(ctx, c.periodID); err != nil {
-		return false, err
-	}
 	source := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("asset-depreciation:%d:%s", c.assetID, month.Format("2006-01"))))
-	if _, err := s.journals.PostJournalInTx(ctx, tx, journals.PostingInput{PeriodID: c.periodID, Date: month, SourceModule: sourceModuleDepreciation, SourceID: source, Memo: "Depreciation: " + name, Lines: []journals.PostingLineInput{{AccountID: expense, Debit: amount}, {AccountID: accum, Credit: amount}}}); err != nil {
+	if _, err := s.journals.PostJournalInTx(ctx, tx, journals.PostingInput{PeriodID: c.periodID, Date: month, SourceModule: sourceModuleDepreciation, SourceID: source, Memo: "Depreciation: " + name, OpenPeriodOnly: true, Lines: []journals.PostingLineInput{{AccountID: expense, Debit: amount}, {AccountID: accum, Credit: amount}}}); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE fixed_assets SET accumulated_depreciation=accumulated_depreciation+$1,last_depreciated_on=$2,status=CASE WHEN accumulated_depreciation+$1>=acquisition_cost-residual_value THEN 'FULLY_DEPRECIATED' ELSE status END,updated_at=NOW() WHERE id=$3`, amount, month, c.assetID); err != nil {
@@ -207,6 +216,19 @@ func (s *Service) Dispose(ctx context.Context, in DisposeInput) error {
 	}
 	date := time.Date(in.Date.Year(), in.Date.Month(), in.Date.Day(), 0, 0, 0, 0, time.UTC)
 
+	// Found and checked before the transaction, so nothing waits for a second
+	// connection while the asset is locked. OpenPeriodOnly makes the posting
+	// re-check it under the period lock, which a concurrent close also takes.
+	var periodID int64
+	periodErr := s.db.QueryRow(ctx, `SELECT id FROM periods WHERE $1 BETWEEN start_date AND end_date AND status='OPEN' ORDER BY start_date, id LIMIT 1`, date).Scan(&periodID)
+	if periodErr == nil {
+		periodErr = s.ensurePeriodOpen(ctx, periodID)
+	} else if errors.Is(periodErr, pgx.ErrNoRows) {
+		periodErr = ErrNoOpenPeriod
+	} else {
+		return fmt.Errorf("fixed assets: find period: %w", periodErr)
+	}
+
 	// READ COMMITTED: a lock that had to wait re-reads the committed row.
 	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -236,17 +258,10 @@ func (s *Service) Dispose(ctx context.Context, in DisposeInput) error {
 	if date.Before(inService) || (lastDepreciated != nil && date.Before(*lastDepreciated)) {
 		return ErrInvalidDisposalDate
 	}
-
-	var periodID int64
-	err = tx.QueryRow(ctx, `SELECT id FROM periods WHERE $1 BETWEEN start_date AND end_date AND status='OPEN' ORDER BY start_date, id LIMIT 1`, date).Scan(&periodID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNoOpenPeriod
-	}
-	if err != nil {
-		return fmt.Errorf("fixed assets: find period: %w", err)
-	}
-	if err := s.ensurePeriodOpen(ctx, periodID); err != nil {
-		return err
+	// Reported only now: an asset that is missing or already disposed says so
+	// first, whatever its period.
+	if periodErr != nil {
+		return periodErr
 	}
 
 	lines, err := disposalLines(costCents, accumulatedCents, in.ProceedsCents, acc)
@@ -254,27 +269,19 @@ func (s *Service) Dispose(ctx context.Context, in DisposeInput) error {
 		return err
 	}
 
-	// PostJournalInTx cannot report a duplicate source link in production
-	// (LinkSource asserts the pgconn v1 error type on a pgx v5 pool), so check
-	// explicitly. The asset row lock serialises disposals of one asset.
-	sourceID := disposalSourceID(in.AssetID)
-	var linked bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM source_links WHERE module=$1 AND ref_id=$2)`, sourceModuleDisposal, sourceID).Scan(&linked); err != nil {
-		return fmt.Errorf("fixed assets: check source link: %w", err)
-	}
-	if linked {
-		return shared.ErrSourceAlreadyLinked
-	}
-
 	entry, err := s.journals.PostJournalInTx(ctx, tx, journals.PostingInput{
-		PeriodID:     periodID,
-		Date:         date,
-		SourceModule: sourceModuleDisposal,
-		SourceID:     sourceID,
-		Memo:         "Disposal: " + name,
-		PostedBy:     in.ActorID,
-		Lines:        lines,
+		PeriodID:       periodID,
+		Date:           date,
+		SourceModule:   sourceModuleDisposal,
+		SourceID:       disposalSourceID(in.AssetID),
+		OpenPeriodOnly: true,
+		Memo:           "Disposal: " + name,
+		PostedBy:       in.ActorID,
+		Lines:          lines,
 	})
+	if errors.Is(err, shared.ErrInvalidPeriod) {
+		return ErrNoOpenPeriod
+	}
 	if err != nil {
 		return err
 	}

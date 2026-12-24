@@ -20,14 +20,14 @@ title and module only. Rediscover the detail from the code; fix them early.
 | P0-5 | Compose worker exits without `WORKER_SYSTEM_USER_ID`; documented commands alone must give a working stack | todo |
 | P0-6 | Dev-seed admin lacks permissions served by the app (HRIS scopes, finance payment/forecast/bank feed, p2p exception, rfq) `scripts/seed/main.go:524`; same for `cmd/bootstrap-admin/main.go:147` | todo |
 | P0-7 | Seed roles used by code: procurement_officer, logistics_manager, finance, finance manager, finance user, Purchasing Manager | todo |
-| P0-8 | Module inventory: supply chain, sales side, operations, people, platform recorded below; finance pending | doing |
+| P0-8 | Module inventory, six read-only passes, recorded below | done |
 
 ## Phase 1: known defects
 
 ### Access control and tenancy `[S]`
 | Id | Item | Status |
 |---|---|---|
-| S-01 | `[S]` Logistics pages: access control review (`internal/app`) | todo |
+| S-01 | `[S]` Logistics pages: access control review (`internal/app`) | doing |
 | S-02 | `[S]` Portal invitations review (`internal/portal`) | todo |
 | S-03 | `[S]` Payroll by-id scope review (`internal/payroll`) | todo |
 | S-04 | `[S]` Documents by-id scope and ACL enforcement (`internal/documents`) | todo |
@@ -53,6 +53,11 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-24 | `[S]` MFA secret storage and recovery (`internal/auth`) | todo |
 | S-25 | `[S]` User lists scope (`internal/users`, `hr`, `approvals`) | todo |
 
+| S-26 | `[S]` AP company scope (`internal/ap`) | todo |
+| S-27 | `[S]` Close, board pack and variance scope (`internal/close`, `boardpack`, `variance`) | todo |
+| S-28 | `[S]` Tax and bank statement by-id scope (`internal/tax`, `internal/accounting/banks`, `internal/finance/banking`) | todo |
+| S-29 | `[S]` Journal, account, budget, elimination and consolidation scope (`internal/accounting`, `elimination`, `consol`) | todo |
+
 ### Sales, finance and accounting
 | Id | Item | Status |
 |---|---|---|
@@ -77,6 +82,24 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-19 | POS: warehouse query uses a missing column (`internal/pos/handler.go:94,568`), empty device config 500 (`repository.go:80`), payment/refund not atomic with stock and ledger (`handler.go:259-402`), tax booked as revenue (`internal/integration/hooks.go:183`), variance ignores refunds, no UI for sessions/refund | todo |
 | F-20 | Projects: timesheet status never selected so the workflow always fails (`internal/projects/repository.go:43`); no read routes or member management; mock Gantt | todo |
 | F-21 | Portal: profile save uses missing columns (`internal/portal/handler.go:67`), invitees get no company, mock data on `/portal/app` | todo |
+| F-22 | Posting fails on the last day of a period: `time.Now()` compared with a midnight end date (`internal/accounting/journals/service.go:75,137`) | todo |
+| F-23 | Voiding a posted AR/AP invoice posts no reversal, and a part-paid invoice can be voided (`internal/ar/service.go:558`, `internal/ap/service.go:503`) | todo |
+| F-24 | Soft close on a HARD_CLOSED period reopens it (`internal/close/service.go:172`) | todo |
+| F-25 | Most journals carry no company (see phase 2) | todo |
+| F-26 | FX: stored rate direction disagrees with `CalculateBaseAmount` (`internal/fx/exchangerateapi.go`); web AR/AP have no resolver (`cmd/odyssey/main.go`); realized FX journals use actor 0 (`internal/ar/fx_payments.go`); revaluation never built | todo |
+| F-27 | Credit note, debit note and AP payment journals post after commit without retry (`internal/ar/credit_note_service.go:197`, `internal/ap/debit_note_service.go:88`, `internal/ap/service.go:727`) | todo |
+| F-28 | GRN-backed AP invoice debits inventory again, GRIR never clears (`internal/integration/hooks.go`) | todo |
+| F-29 | Bank transfer always fails without a source id (`internal/finance/banking/service.go:210`); account pickers inert; statement import fails on deposits (`sql/queries/accounting_banks.sql:44`) | todo |
+| F-30 | Balance sheet omits current earnings, no year-end close; trial balance opening fixed at 0 (`internal/accounting/accounts/repository.go:92`) | todo |
+| F-31 | Periods are unique by date across companies (000004) | todo |
+| F-32 | Elimination posting uses a random source id and three commits (`internal/elimination/service.go:133`) | todo |
+| F-33 | AP matching: quantity compared with the PO rather than the receipt, resolved exceptions never postable, `from-grn` and `from-po` drafts skip matching, tax always 0, no policy UI (`internal/ap/matching.go:89`) | todo |
+| F-34 | AR invoice and payment forms post to a GET-only path (`web/templates/pages/ar/ar_invoice_form.html:14`); detail page has no post, void or email action | todo |
+| F-35 | Chart of accounts create/edit links 404 and no write service; no budget or account-mapping UI | todo |
+| F-36 | Variance rule without thresholds breaks its pages (`internal/sqlc/variance.sql.go`); report schedules page errors once a schedule exists; schedule enable is a no-op | todo |
+| F-37 | Period policy documents reopen, override and nightly GL integrity that do not exist (`jobs/gl_integrity.go:9`) | todo |
+| F-38 | Treasury settlement marks SETTLED without AP payment or ledger (`cmd/odyssey/main.go`); bank feeds have no connection route | todo |
+| F-39 | AP payment balance checked outside the transaction (`internal/ap/service.go:578`); aging ignores debit notes; customer statement has no filter | todo |
 
 ### Inventory, procurement and logistics
 | Id | Item | Status |

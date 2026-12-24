@@ -29,6 +29,8 @@ type JournalEntry struct {
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	Lines        []JournalLine
+	// Reversed is set by Service.Get when a reversal of the entry exists.
+	Reversed bool
 }
 
 // JournalLine stores debit or credit amount for an account.

@@ -5,6 +5,32 @@ release notes are immutable records under `docs/releases/`; completed phase logs
 and older changelog material live in `docs/archive/`. Release readiness is tracked
 only in the [authoritative feature matrix](reference/feature-matrix.md).
 
+## Unreleased
+
+### Upgrade notes
+
+- Every route now refuses anonymous callers unless it is on a short public
+  list, and routes that answered any signed-in user need a permission. The
+  administrator role is granted them by migration `000147`; give other roles the
+  ones they need (see the [RBAC reference](reference/rbac.md)). Accountants in
+  particular need `finance.gl.view` or `finance.gl.edit` for `/accounting`.
+- A Prometheus scraper of the web application needs `METRICS_TOKEN`.
+- Customers are not sent overdue reminders until a company sets an interval on
+  its master-data page.
+
+### Fixed
+
+- 22 SQL statements that PostgreSQL always refused, among them every accounting
+  period close, the tax recapitulation, scheduled reports, bank statement
+  import, the consolidation refresh, POS terminals and WMS bins. A test now
+  plans every static statement in the module against the schema.
+- Closing a period: a soft close can no longer reopen a hard-closed ledger, a
+  close run can be cancelled and a soft-closed period reopened with a reason,
+  and each step is audited.
+- Journals: duplicates are recognised inside a caller's transaction, a posting
+  on the last day of a period is accepted whatever the time, and manual entries
+  only take the active company's accounts, periods and dimensions.
+
 ## v0.10.0-rc.7 — 2026-08-26
 
 The active `v0.10-core` candidate is the immutable rc.7 tag at commit

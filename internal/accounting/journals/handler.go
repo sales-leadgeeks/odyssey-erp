@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -69,6 +70,11 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid date", 400)
 		return
 	}
+	companyID := sessionCompanyID(r)
+	if companyID <= 0 {
+		shared.WriteHTTPError(w, http.StatusForbidden, "Select an active company first")
+		return
+	}
 	accountIDs := r.PostForm["account_id"]
 	debits := r.PostForm["debit"]
 	credits := r.PostForm["credit"]
@@ -77,8 +83,12 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	lines := make([]PostingLineInput, 0, len(accountIDs))
 	for i, raw := range accountIDs {
 		accountID, _ := strconv.ParseInt(raw, 10, 64)
-		debit, _ := strconv.ParseFloat(valueAt(debits, i), 64)
-		credit, _ := strconv.ParseFloat(valueAt(credits, i), 64)
+		debit, debitErr := formAmount(valueAt(debits, i))
+		credit, creditErr := formAmount(valueAt(credits, i))
+		if debitErr != nil || creditErr != nil {
+			shared.WriteHTTPError(w, http.StatusBadRequest, fmt.Sprintf("Line %d: debit and credit must be plain numbers", i+1))
+			return
+		}
 		departmentID, _ := strconv.ParseInt(valueAt(departments, i), 10, 64)
 		centerID, _ := strconv.ParseInt(valueAt(centers, i), 10, 64)
 		var department, center *int64
@@ -88,12 +98,21 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		if centerID > 0 {
 			center = &centerID
 		}
-		lines = append(lines, PostingLineInput{AccountID: accountID, Debit: debit, Credit: credit, DepartmentID: department, CostCenterID: center})
+		lines = append(lines, PostingLineInput{AccountID: accountID, DebitDecimal: debit, CreditDecimal: credit, CompanyID: &companyID, DepartmentID: department, CostCenterID: center})
 	}
 	sess := shared.SessionFromContext(r.Context())
 	actorID := int64(0)
 	if sess != nil {
 		actorID, _ = strconv.ParseInt(sess.User(), 10, 64)
+	}
+	if err := h.checkReferences(r.Context(), companyID, periodID, lines); err != nil {
+		if !errors.Is(err, errForeignReference) {
+			h.logger.Error("check journal references", slog.Any("error", err))
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
+		}
+		shared.WriteHTTPError(w, http.StatusBadRequest, "A period, account, department or cost center is not available in this company")
+		return
 	}
 	_, err = h.service.PostJournal(r.Context(), PostingInput{PeriodID: periodID, Date: date, SourceModule: "MANUAL", SourceID: uuid.New(), Memo: r.PostFormValue("memo"), PostedBy: actorID, Lines: lines})
 	if err != nil {
@@ -103,36 +122,99 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/accounting/journals", http.StatusSeeOther)
 }
 
+var errForeignReference = errors.New("accounting: reference outside the company")
+
+// formAmount reads a debit or credit cell; blank is zero.
+func formAmount(raw string) (fx.Decimal, error) {
+	if strings.TrimSpace(raw) == "" {
+		return fx.Decimal{}, nil
+	}
+	text, err := shared.ParseAmountText(raw)
+	if err != nil {
+		return fx.Decimal{}, err
+	}
+	amount, err := fx.ParseDecimal(text)
+	if err != nil {
+		return fx.Decimal{}, err
+	}
+	if amount.Cmp(amount.Round(2)) != 0 {
+		return fx.Decimal{}, shared.ErrInvalidAmount
+	}
+	return amount, nil
+}
+
+// The choices a company has on a manual journal. Accounts and periods without
+// a company are shared; departments and cost centers always have one.
+const (
+	journalPeriodsSQL     = `SELECT p.id,p.code,p.code FROM periods p LEFT JOIN accounting_periods ap ON ap.period_id=p.id WHERE p.status='OPEN' AND (ap.company_id=$1 OR ap.company_id IS NULL)`
+	journalAccountsSQL    = `SELECT a.id,a.code,a.name FROM accounts a WHERE a.is_active AND (a.company_id=$1 OR a.company_id IS NULL)`
+	journalDepartmentsSQL = `SELECT d.id,d.code,d.name FROM departments d WHERE d.is_active AND d.company_id=$1`
+	journalCentersSQL     = `SELECT c.id,c.code,c.name FROM cost_centers c WHERE c.is_active AND c.company_id=$1`
+)
+
+// checkReferences refuses ids that the form would not have offered.
+func (h *Handler) checkReferences(ctx context.Context, companyID, periodID int64, lines []PostingLineInput) error {
+	if h.db == nil {
+		return nil
+	}
+	var accounts, departments, centers []int64
+	for _, line := range lines {
+		accounts = append(accounts, line.AccountID)
+		if line.DepartmentID != nil {
+			departments = append(departments, *line.DepartmentID)
+		}
+		if line.CostCenterID != nil {
+			centers = append(centers, *line.CostCenterID)
+		}
+	}
+	for _, check := range []struct {
+		choices string
+		ids     []int64
+	}{{journalAccountsSQL, accounts}, {journalDepartmentsSQL, departments}, {journalCentersSQL, centers}} {
+		var foreign bool
+		if err := h.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM unnest($2::bigint[]) given(id) WHERE given.id NOT IN (SELECT id FROM (`+check.choices+`) offered))`, companyID, check.ids).Scan(&foreign); err != nil {
+			return err
+		}
+		if foreign {
+			return errForeignReference
+		}
+	}
+	// The period's own status is judged under lock when posting; here only its
+	// owner matters.
+	var foreign bool
+	if err := h.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM accounting_periods WHERE period_id=$1 AND company_id IS NOT NULL AND company_id<>$2)`, periodID, companyID).Scan(&foreign); err != nil {
+		return err
+	}
+	if foreign {
+		return errForeignReference
+	}
+	return nil
+}
+
 func (h *Handler) New(w http.ResponseWriter, r *http.Request) {
 	if h.db == nil {
 		http.Error(w, "Database unavailable", 500)
 		return
 	}
-	periods, _ := h.db.Query(r.Context(), `SELECT id,code,code FROM periods WHERE status='OPEN' ORDER BY start_date`)
-	defer func() {
-		if periods != nil {
-			periods.Close()
+	companyID := sessionCompanyID(r)
+	if companyID <= 0 {
+		shared.WriteHTTPError(w, http.StatusForbidden, "Select an active company first")
+		return
+	}
+	data := map[string]any{"Today": time.Now().Format("2006-01-02")}
+	for name, query := range map[string]string{
+		"Periods": journalPeriodsSQL + ` ORDER BY p.start_date`, "Accounts": journalAccountsSQL + ` ORDER BY a.code`,
+		"Departments": journalDepartmentsSQL + ` ORDER BY d.code`, "CostCenters": journalCentersSQL + ` ORDER BY c.code`,
+	} {
+		rows, err := h.db.Query(r.Context(), query, companyID)
+		if err != nil {
+			h.logger.Error("journal form choices", slog.String("list", name), slog.Any("error", err))
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
 		}
-	}()
-	accounts, _ := h.db.Query(r.Context(), `SELECT id,code,name FROM accounts WHERE is_active=true ORDER BY code`)
-	defer func() {
-		if accounts != nil {
-			accounts.Close()
-		}
-	}()
-	departments, _ := h.db.Query(r.Context(), `SELECT id,code,name FROM departments WHERE is_active=true ORDER BY code`)
-	defer func() {
-		if departments != nil {
-			departments.Close()
-		}
-	}()
-	centers, _ := h.db.Query(r.Context(), `SELECT id,code,name FROM cost_centers WHERE is_active=true ORDER BY code`)
-	defer func() {
-		if centers != nil {
-			centers.Close()
-		}
-	}()
-	data := map[string]any{"Periods": rowsToMaps(periods), "Accounts": rowsToMaps(accounts), "Departments": rowsToMaps(departments), "CostCenters": rowsToMaps(centers), "Today": time.Now().Format("2006-01-02")}
+		data[name] = rowsToMaps(rows)
+		rows.Close()
+	}
 	token := ""
 	if h.csrf != nil {
 		token, _ = h.csrf.EnsureToken(r.Context(), shared.SessionFromContext(r.Context()))
@@ -197,7 +279,8 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		"Status":      string(entry.Status),
 		"TotalDebit":  totalDebit,
 		"TotalCredit": totalCredit,
-		"CanModify":   entry.Status == JournalStatusPosted && entry.SourceModule == manualSourceModule,
+		"CanModify":   entry.Status == JournalStatusPosted && entry.SourceModule == manualSourceModule && !entry.Reversed,
+		"Reversed":    entry.Reversed,
 		"IsReversal":  strings.HasSuffix(entry.SourceModule, reversalSuffix),
 	}
 	viewData := view.TemplateData{Title: fmt.Sprintf("Journal entry #%d", entry.Number), CSRFToken: token, Flash: flash, Data: data}

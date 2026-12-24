@@ -296,12 +296,12 @@ func (h *Handler) handleFixedAssetCategories(w http.ResponseWriter, r *http.Requ
 		h.reportError(w, err)
 		return
 	}
-	accounts, _ := h.db.Query(r.Context(), `SELECT id,code,name FROM accounts WHERE is_active=true ORDER BY code`)
-	defer func() {
-		if accounts != nil {
-			accounts.Close()
-		}
-	}()
+	accounts, err := h.db.Query(r.Context(), `SELECT id,code,name FROM accounts WHERE is_active AND (company_id=$1 OR company_id IS NULL) ORDER BY code`, companyID)
+	if err != nil {
+		h.reportError(w, err)
+		return
+	}
+	defer accounts.Close()
 	h.renderAdmin(w, r, "pages/finance/fixed_asset_categories.html", "Fixed asset categories", map[string]any{"Categories": cats, "Accounts": rowsToDimensionMaps(accounts)})
 }
 
@@ -313,12 +313,16 @@ func (h *Handler) createFixedAssetCategory(w http.ResponseWriter, r *http.Reques
 		ids = append(ids, id)
 	}
 	life, _ := strconv.Atoi(r.PostFormValue("useful_life_months"))
-	residual, _ := strconv.ParseFloat(r.PostFormValue("residual_rate"), 64)
-	if companyID == 0 || life <= 0 || ids[0] == 0 || ids[1] == 0 || ids[2] == 0 {
+	residual, residualErr := shared.ParseOptionalAmount(r.PostFormValue("residual_rate"))
+	if residualErr != nil || residual < 0 || residual > 100 || companyID == 0 || life <= 0 || ids[0] == 0 || ids[1] == 0 || ids[2] == 0 {
 		shared.WriteHTTPError(w, 400, "Kategori aset tidak valid")
 		return
 	}
 	if err := h.assets.CreateCategory(r.Context(), companyID, r.PostFormValue("code"), r.PostFormValue("name"), ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], life, residual); err != nil {
+		if errors.Is(err, assets.ErrAccountUnavailable) {
+			shared.WriteHTTPError(w, http.StatusBadRequest, "Akun tidak tersedia untuk perusahaan ini")
+			return
+		}
 		h.reportError(w, err)
 		return
 	}
@@ -354,14 +358,18 @@ func rowsToDimensionMaps(rows interface {
 func (h *Handler) createFixedAsset(w http.ResponseWriter, r *http.Request) {
 	companyID := h.companyID(r)
 	categoryID, _ := strconv.ParseInt(r.PostFormValue("category_id"), 10, 64)
-	cost, _ := strconv.ParseFloat(r.PostFormValue("acquisition_cost"), 64)
+	cost, costErr := shared.ParseAmount(r.PostFormValue("acquisition_cost"))
 	life, _ := strconv.Atoi(r.PostFormValue("useful_life_months"))
 	date, err := time.Parse("2006-01-02", r.PostFormValue("in_service_date"))
-	if err != nil || companyID == 0 || categoryID == 0 || cost <= 0 || life <= 0 {
+	if err != nil || costErr != nil || companyID == 0 || categoryID == 0 || cost <= 0 || life <= 0 {
 		shared.WriteHTTPError(w, 400, "Data aset tidak valid")
 		return
 	}
 	if err := h.assets.CreateAsset(r.Context(), companyID, categoryID, r.PostFormValue("number"), r.PostFormValue("name"), date, date, cost, life); err != nil {
+		if errors.Is(err, assets.ErrCategoryUnavailable) {
+			shared.WriteHTTPError(w, http.StatusBadRequest, "Kategori aset tidak tersedia untuk perusahaan ini")
+			return
+		}
 		h.reportError(w, err)
 		return
 	}
@@ -693,7 +701,7 @@ func (h *Handler) listDimensions(r *http.Request, table string) []reportDimensio
 	if h.db == nil {
 		return nil
 	}
-	rows, err := h.db.Query(r.Context(), "SELECT id, name FROM "+table+" WHERE is_active = true ORDER BY name")
+	rows, err := h.db.Query(r.Context(), "SELECT id, name FROM "+table+" WHERE is_active = true AND company_id = $1 ORDER BY name", h.companyID(r))
 	if err != nil {
 		return nil
 	}

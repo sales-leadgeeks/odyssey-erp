@@ -2,8 +2,18 @@ package assets
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var (
+	// ErrCategoryUnavailable reports a category that is missing, inactive or
+	// another company's.
+	ErrCategoryUnavailable = errors.New("fixed asset category is not available")
+	// ErrAccountUnavailable reports an account that is missing, inactive or
+	// another company's.
+	ErrAccountUnavailable = errors.New("account is not available")
 )
 
 type repository struct {
@@ -51,11 +61,31 @@ func (r *repository) ListCategories(ctx context.Context, companyID int64) ([]Cat
 }
 
 func (r *repository) CreateAsset(ctx context.Context, input CreateAssetInput) error {
-	_, err := r.pool.Exec(ctx, `INSERT INTO fixed_assets (company_id, category_id, number, name, acquisition_date, in_service_date, acquisition_cost, useful_life_months) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, input.CompanyID, input.CategoryID, input.Number, input.Name, input.AcquisitionDate, input.InServiceDate, input.AcquisitionCost, input.UsefulLifeMonths)
-	return err
+	// The category supplies the residual rate and must be an active one of the
+	// same company.
+	tag, err := r.pool.Exec(ctx, `INSERT INTO fixed_assets (company_id, category_id, number, name, acquisition_date, in_service_date, acquisition_cost, residual_value, useful_life_months)
+SELECT c.company_id, c.id, $3, $4, $5, $6, $7::numeric, ROUND($7::numeric*c.residual_rate/100,2), $8
+FROM fixed_asset_categories c WHERE c.id=$2 AND c.company_id=$1 AND c.is_active`, input.CompanyID, input.CategoryID, input.Number, input.Name, input.AcquisitionDate, input.InServiceDate, input.AcquisitionCost, input.UsefulLifeMonths)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrCategoryUnavailable
+	}
+	return nil
 }
 
 func (r *repository) CreateCategory(ctx context.Context, input CreateCategoryInput) error {
-	_, err := r.pool.Exec(ctx, `INSERT INTO fixed_asset_categories (company_id, code, name, asset_account_id, accumulated_depreciation_account_id, depreciation_expense_account_id, cash_proceeds_account_id, disposal_gain_account_id, disposal_loss_account_id, useful_life_months, residual_rate) VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,0),NULLIF($8,0),NULLIF($9,0),$10,$11)`, input.CompanyID, input.Code, input.Name, input.AssetAccountID, input.AccumDepAccountID, input.DepExpenseAccountID, input.CashProceedsAccountID, input.DisposalGainAccountID, input.DisposalLossAccountID, input.UsefulLifeMonths, input.ResidualRate)
-	return err
+	tag, err := r.pool.Exec(ctx, `INSERT INTO fixed_asset_categories (company_id, code, name, asset_account_id, accumulated_depreciation_account_id, depreciation_expense_account_id, cash_proceeds_account_id, disposal_gain_account_id, disposal_loss_account_id, useful_life_months, residual_rate)
+SELECT $1,$2,$3,$4,$5,$6,NULLIF($7::bigint,0),NULLIF($8::bigint,0),NULLIF($9::bigint,0),$10,$11
+WHERE NOT EXISTS (
+  SELECT 1 FROM unnest(ARRAY[$4,$5,$6,$7,$8,$9]::bigint[]) given(id)
+  WHERE given.id<>0 AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id=given.id AND a.is_active AND (a.company_id=$1 OR a.company_id IS NULL)))`, input.CompanyID, input.Code, input.Name, input.AssetAccountID, input.AccumDepAccountID, input.DepExpenseAccountID, input.CashProceedsAccountID, input.DisposalGainAccountID, input.DisposalLossAccountID, input.UsefulLifeMonths, input.ResidualRate)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrAccountUnavailable
+	}
+	return nil
 }

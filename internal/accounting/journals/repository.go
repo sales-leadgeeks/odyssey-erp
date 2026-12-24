@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgconn"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
@@ -149,7 +149,8 @@ func decimalOrFloat(d fx.Decimal, legacy float64) any {
 func (r *txRepository) LinkSource(ctx context.Context, module string, ref uuid.UUID, entryID int64) error {
 	_, err := r.tx.Exec(ctx, `INSERT INTO source_links (module, ref_id, je_id) VALUES ($1,$2,$3)`, module, ref, entryID)
 	if err != nil {
-		if pgErr, ok := err.(*pgconn.PgError); ok && pgErr.ConstraintName == "uq_source_links" {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.ConstraintName == "uq_source_links" {
 			return shared.ErrSourceConflict
 		}
 		return err
@@ -241,10 +242,16 @@ WHERE jl.je_id=$1
 	return foreign, err
 }
 
-// GetPeriodForUpdate fetches period with a lock - duplicated logic from periods repo but needed here for transaction context
+// GetPeriodForUpdate locks a ledger period and returns its status. A period
+// hard-closed in close management reads as LOCKED whatever its own row says,
+// so no caller has to consult close management separately. Closing updates both
+// rows in one transaction, so the lock taken here also orders it against
+// postings.
 func (r *txRepository) GetPeriodForUpdate(ctx context.Context, periodID int64) (periods.Period, error) {
 	var p periods.Period
-	err := r.tx.QueryRow(ctx, `SELECT id, code, start_date, end_date, status, closed_at, locked_by, created_at, updated_at
+	err := r.tx.QueryRow(ctx, `SELECT id, code, start_date, end_date,
+  CASE WHEN EXISTS (SELECT 1 FROM accounting_periods ap WHERE ap.period_id=periods.id AND ap.status='HARD_CLOSED') THEN 'LOCKED' ELSE status END,
+  closed_at, locked_by, created_at, updated_at
 FROM periods WHERE id=$1 FOR UPDATE`, periodID).
 		Scan(&p.ID, &p.Code, &p.StartDate, &p.EndDate, &p.Status, &p.ClosedAt, &p.LockedBy, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {

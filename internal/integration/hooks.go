@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -87,10 +86,8 @@ func (h *Hooks) post(ctx context.Context, input journals.PostingInput) error {
 		return errors.New("integration: source id required")
 	}
 	_, err := h.ledger.PostJournal(ctx, input)
-	if err != nil {
-		if errors.Is(err, shared.ErrSourceAlreadyLinked) || strings.Contains(err.Error(), "uq_source_links") {
-			return nil
-		}
+	if errors.Is(err, shared.ErrSourceAlreadyLinked) {
+		return nil
 	}
 	return err
 }

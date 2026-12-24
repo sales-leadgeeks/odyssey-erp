@@ -66,14 +66,8 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 		if err != nil {
 			return err
 		}
-		if period.Status == periods.PeriodStatusLocked {
-			return shared.ErrPeriodLocked
-		}
-		if period.Status != periods.PeriodStatusOpen && period.Status != periods.PeriodStatusClosed {
-			return shared.ErrInvalidPeriod
-		}
-		if input.Date.Before(period.StartDate) || input.Date.After(period.EndDate) {
-			return shared.ErrDateOutOfRange
+		if err := checkPostingPeriod(input, period); err != nil {
+			return err
 		}
 		inserted, err := tx.InsertJournalEntry(ctx, input)
 		if err != nil {
@@ -112,9 +106,42 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 	return entry, nil
 }
 
+// checkPostingPeriod decides whether input may post into period, whose row the
+// caller has locked. Dates are compared as calendar days: a period's end date
+// is midnight, so a clock time on its last day would otherwise be refused.
+func checkPostingPeriod(input PostingInput, period periods.Period) error {
+	switch {
+	case period.Status == periods.PeriodStatusLocked:
+		return shared.ErrPeriodLocked
+	case period.Status == periods.PeriodStatusClosed && !input.OpenPeriodOnly, period.Status == periods.PeriodStatusOpen:
+	default:
+		return shared.ErrInvalidPeriod
+	}
+	if outsidePeriod(input.Date, period) {
+		return shared.ErrDateOutOfRange
+	}
+	return nil
+}
+
+func outsidePeriod(date time.Time, period periods.Period) bool {
+	day := calendarDay(date)
+	return day.Before(calendarDay(period.StartDate)) || day.After(calendarDay(period.EndDate))
+}
+
+// calendarDay drops the clock but keeps the day the value shows in its own
+// location, which is also the day PostgreSQL stores for a DATE parameter.
+func calendarDay(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
 // PostJournalInTx posts a journal using the caller's transaction. This keeps
 // the journal, source link, audit event, and the caller's state transition in
 // one commit boundary.
+//
+// The posting runs in a savepoint. When it fails, most importantly with
+// ErrSourceAlreadyLinked, nothing of it remains and the caller's transaction
+// is still usable, so a caller may treat a duplicate as already done.
 func (s *Service) PostJournalInTx(ctx context.Context, dbtx pgx.Tx, input PostingInput) (JournalEntry, error) {
 	if err := input.Validate(); err != nil {
 		return JournalEntry{}, err
@@ -123,37 +150,35 @@ func (s *Service) PostJournalInTx(ctx context.Context, dbtx pgx.Tx, input Postin
 	if !ok {
 		return JournalEntry{}, errors.New("accounting: repository does not support caller transaction")
 	}
-	tx := factory.TxRepositoryFor(dbtx)
-	period, err := tx.GetPeriodForUpdate(ctx, input.PeriodID)
+	var entry JournalEntry
+	err := pgx.BeginFunc(ctx, dbtx, func(savepoint pgx.Tx) error {
+		tx := factory.TxRepositoryFor(savepoint)
+		period, err := tx.GetPeriodForUpdate(ctx, input.PeriodID)
+		if err != nil {
+			return err
+		}
+		if err := checkPostingPeriod(input, period); err != nil {
+			return err
+		}
+		if entry, err = tx.InsertJournalEntry(ctx, input); err != nil {
+			return err
+		}
+		if err := tx.InsertJournalLines(ctx, entry.ID, input.Lines); err != nil {
+			return err
+		}
+		if err := tx.LinkSource(ctx, input.SourceModule, input.SourceID, entry.ID); err != nil {
+			if errors.Is(err, shared.ErrSourceConflict) {
+				return shared.ErrSourceAlreadyLinked
+			}
+			return err
+		}
+		if audit, ok := s.audit.(TransactionalAuditPort); ok {
+			return audit.RecordTx(ctx, savepoint, internalShared.AuditLog{ActorID: input.PostedBy, Action: "journal.post", Entity: "journal_entry", EntityID: fmt.Sprint(entry.ID), Meta: map[string]any{"source_module": input.SourceModule}})
+		}
+		return nil
+	})
 	if err != nil {
 		return JournalEntry{}, err
-	}
-	if period.Status == periods.PeriodStatusLocked {
-		return JournalEntry{}, shared.ErrPeriodLocked
-	}
-	if period.Status != periods.PeriodStatusOpen && period.Status != periods.PeriodStatusClosed {
-		return JournalEntry{}, shared.ErrInvalidPeriod
-	}
-	if input.Date.Before(period.StartDate) || input.Date.After(period.EndDate) {
-		return JournalEntry{}, shared.ErrDateOutOfRange
-	}
-	entry, err := tx.InsertJournalEntry(ctx, input)
-	if err != nil {
-		return JournalEntry{}, err
-	}
-	if err := tx.InsertJournalLines(ctx, entry.ID, input.Lines); err != nil {
-		return JournalEntry{}, err
-	}
-	if err := tx.LinkSource(ctx, input.SourceModule, input.SourceID, entry.ID); err != nil {
-		if errors.Is(err, shared.ErrSourceConflict) {
-			return JournalEntry{}, shared.ErrSourceAlreadyLinked
-		}
-		return JournalEntry{}, err
-	}
-	if audit, ok := s.audit.(TransactionalAuditPort); ok {
-		if err := audit.RecordTx(ctx, dbtx, internalShared.AuditLog{ActorID: input.PostedBy, Action: "journal.post", Entity: "journal_entry", EntityID: fmt.Sprint(entry.ID), Meta: map[string]any{"source_module": input.SourceModule}}); err != nil {
-			return JournalEntry{}, err
-		}
 	}
 	return entry, nil
 }
@@ -263,7 +288,8 @@ func (s *Service) Get(ctx context.Context, companyID, id int64) (JournalEntry, e
 		}
 		entry = current
 		entry.Lines = lines
-		return nil
+		entry.Reversed, err = tx.SourceLinked(ctx, reversalSourceModule(current), reversalSourceID(current.ID))
+		return err
 	})
 	if err != nil {
 		return JournalEntry{}, err
@@ -412,13 +438,16 @@ func (s *Service) ReverseJournal(ctx context.Context, input ReverseInput) (Journ
 			if err != nil {
 				return err
 			}
+			if locked.Status == periods.PeriodStatusLocked {
+				return shared.ErrPeriodLocked
+			}
 			if locked.Status != periods.PeriodStatusOpen {
 				return shared.ErrInvalidPeriod
 			}
 			targetPeriod = locked
 			targetDate = locked.StartDate
 		}
-		if targetDate.Before(targetPeriod.StartDate) || targetDate.After(targetPeriod.EndDate) {
+		if outsidePeriod(targetDate, targetPeriod) {
 			return shared.ErrDateOutOfRange
 		}
 		if s.guard != nil {

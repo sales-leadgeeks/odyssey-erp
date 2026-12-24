@@ -34,7 +34,10 @@ type PostingInput struct {
 	SourceID     uuid.UUID
 	Memo         string
 	PostedBy     int64
-	Lines        []PostingLineInput
+	// OpenPeriodOnly refuses a soft-closed period, which otherwise still takes
+	// adjustments.
+	OpenPeriodOnly bool
+	Lines          []PostingLineInput
 }
 
 // Validate ensures posting input meets minimum criteria.
@@ -51,11 +54,16 @@ func (in PostingInput) Validate() error {
 			return fmt.Errorf("accounting: line %d missing account", idx)
 		}
 		lineDebit, lineCredit := line.DebitDecimal, line.CreditDecimal
+		var err error
 		if lineDebit.IsZero() {
-			lineDebit = fx.MustDecimal(fmt.Sprintf("%.2f", line.Debit))
+			if lineDebit, err = fx.ParseDecimal(fmt.Sprintf("%.2f", line.Debit)); err != nil {
+				return fmt.Errorf("accounting: line %d debit is not a number", idx)
+			}
 		}
 		if lineCredit.IsZero() {
-			lineCredit = fx.MustDecimal(fmt.Sprintf("%.2f", line.Credit))
+			if lineCredit, err = fx.ParseDecimal(fmt.Sprintf("%.2f", line.Credit)); err != nil {
+				return fmt.Errorf("accounting: line %d credit is not a number", idx)
+			}
 		}
 		if lineDebit.Cmp(fx.MustDecimal("0")) < 0 || lineCredit.Cmp(fx.MustDecimal("0")) < 0 {
 			return fmt.Errorf("accounting: line %d negative amount", idx)

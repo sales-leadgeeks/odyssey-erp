@@ -73,6 +73,8 @@
 
         {{ if .Data.IsReversal }}
         <p class="text-muted">Reversal entries cannot be voided or reversed.</p>
+        {{ else if .Data.Reversed }}
+        <p class="text-muted">This entry has been reversed. It cannot be voided or reversed again.</p>
         {{ else if .Data.CanModify }}
         <section class="card">
             <div class="card__header">
