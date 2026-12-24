@@ -205,22 +205,32 @@ func parseCSV(content []byte, currency string) ([]NormalizedStatementEntry, erro
 			problems.add(r.line, fmt.Sprintf("tanggal %q tidak dikenali", field(r, "date")), fmt.Sprintf("the date %q is not known", field(r, "date")))
 			continue
 		}
-		if indonesian, english := oddDate(entry.Date); english != "" {
+		indonesian, english := oddDate(entry.Date)
+		if layout == shortYear && entry.Date.Before(time.Now().AddDate(-2, 0, 0)) {
+			// 26/07/01 is the first of July 2026 for some, and the 26th of July 2001.
+			indonesian, english = "sudah lama sekali", "is long ago"
+		}
+		if english != "" {
 			problems.add(r.line, fmt.Sprintf("tanggal %q %s; tulis 2026-12-31", field(r, "date"), indonesian), fmt.Sprintf("the date %q %s; write 2026-12-31", field(r, "date"), english))
 			continue
 		}
-		if place := places["amount"]; reader.Comma == ',' && place >= 0 && place+1 < len(r.fields) && splitAmount(r.fields[place], r.fields[place+1]) {
-			problems.add(r.line, "jumlahnya terpotong oleh koma; beri tanda kutip, atau tulis dua desimal", "a comma seems to cut the amount in two; put it in quotes, or write two decimals")
+		if reader.Comma == ',' && (splitAmount(r.fields, places["amount"]) || splitAmount(r.fields, places["credit"]) || places["credit"] != places["debit"]+1 && splitAmount(r.fields, places["debit"])) {
+			problems.add(r.line, "jumlahnya terpotong oleh koma; beri tanda kutip, misalnya \"1,500.00\", atau tulis 1.00 bila memang satu", "a comma seems to cut the amount in two; put it in quotes, as \"1,500.00\", or write 1.00 if it is one")
 			continue
 		}
 		amount := field(r, "amount")
 		if places["sign"] >= 0 {
-			word, known := signs[strings.ToUpper(field(r, "sign"))]
+			word, known := signOf(field(r, "sign"))
 			if !known {
 				problems.add(r.line, "tidak jelas apakah uangnya masuk atau keluar (DB atau CR)", "it does not say whether the money came in or went out (DB or CR)")
 				continue
 			}
-			amount += word
+			// An amount with a sign of its own has to agree.
+			if negative := strings.HasPrefix(amount, "-"); negative && word == "CR" || strings.HasPrefix(amount, "+") && word == "DB" {
+				problems.add(r.line, fmt.Sprintf("tanda jumlah %s bertentangan dengan %s", amount, field(r, "sign")), fmt.Sprintf("the sign of %s contradicts %s", amount, field(r, "sign")))
+				continue
+			}
+			amount = strings.TrimLeft(amount, "+-") + word
 		}
 		if places["amount"] < 0 {
 			if amount, err = inOrOut(field(r, "debit"), field(r, "credit")); err != nil {
@@ -244,15 +254,15 @@ func parseCSV(content []byte, currency string) ([]NormalizedStatementEntry, erro
 	return entries, nil
 }
 
-// splitAmount reports whether a comma without quotes seems to have cut an amount, such as
-// 1,500.00, into two fields.
-func splitAmount(field, next string) bool {
-	return cutBefore.MatchString(strings.TrimSpace(field)) && cutAfter.MatchString(strings.TrimSpace(next))
+// splitAmount reports whether a comma without quotes seems to have cut the amount at a
+// place, such as 1,500.00, into two fields. Without decimals nobody can tell.
+func splitAmount(fields []string, place int) bool {
+	return place >= 0 && place+1 < len(fields) && cutBefore.MatchString(strings.TrimSpace(fields[place])) && cutAfter.MatchString(strings.TrimSpace(fields[place+1]))
 }
 
 var (
 	cutBefore = regexp.MustCompile(`^[-+]?\d{1,3}$`)
-	cutAfter  = regexp.MustCompile(`^\d{3}(\.\d{1,2})?$`)
+	cutAfter  = regexp.MustCompile(`^\d{3}\.\d{1,2}$`)
 )
 
 // signs are the words for money that went out (DB) or came in (CR).
@@ -264,17 +274,31 @@ var signs = map[string]string{
 // plainSigns are the words that say nothing else than that.
 var plainSigns = map[string]bool{"DB": true, "DR": true, "DEBIT": true, "DEBET": true, "KELUAR": true, "CR": true, "CREDIT": true, "KREDIT": true, "MASUK": true}
 
+// signOf reads a word for money that went out (DB) or came in (CR).
+func signOf(word string) (string, bool) {
+	sign, known := signs[strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(word), "."))]
+	return sign, known
+}
+
 // signTitles are other titles under which banks say it, or something else.
 var signTitles = []string{"", "type", "tipe", "jenis", "mutasi", "transaction type", "jenis transaksi", "tipe transaksi"}
 
 // findSign finds the column that says whether money went out or came in. Passing over one
 // would turn payments into receipts, so a column that may be one is used or refused, never
-// ignored: used when it has a fitting title and nothing but such words, refused when it has
-// another title or other words as well.
+// ignored: used when it has a fitting title and nothing but words for it, refused when it
+// has another title, other words as well, or a fitting title above words that are not known
+// next to amounts without any sign.
 func findSign(header []string, places map[string]int, rows [][]string) error {
 	if places["amount"] < 0 {
 		places["sign"] = -1 // the columns for debit and credit say it
 		return nil
+	}
+	signed := false
+	for _, row := range rows {
+		if place := places["amount"]; place < len(row) {
+			amount := strings.ToUpper(strings.TrimSpace(row[place]))
+			signed = signed || strings.HasPrefix(amount, "-") || strings.HasSuffix(amount, "DB") || strings.HasSuffix(amount, "DR")
+		}
 	}
 	taken := map[int]bool{}
 	for _, place := range places {
@@ -289,7 +313,7 @@ func findSign(header []string, places map[string]int, rows [][]string) error {
 			if place >= len(row) || strings.TrimSpace(row[place]) == "" {
 				continue
 			}
-			word := strings.ToUpper(strings.TrimSpace(row[place]))
+			word := strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(row[place]), "."))
 			if signs[word] == "" {
 				others = true
 				continue
@@ -297,15 +321,18 @@ func findSign(header []string, places map[string]int, rows [][]string) error {
 			words[word] = true
 			plain = plain || plainSigns[word]
 		}
-		// Letters and dashes can be branches or stand for nothing, when others are there.
-		if len(words) == 0 || others && !plain {
+		fits := slices.Contains(signTitles, strings.ToLower(strings.TrimSpace(name)))
+		switch {
+		case len(words) == 0 && !others, // empty
+			!fits && !plain,                      // letters and dashes mean anything under another title
+			len(words) == 0 && (signed || !fits), // a kind of transaction
+			fits && others && !plain && signed:   // the same, with a letter among them
+			continue
+		case fits && !others && !(len(words) == 1 && words["-"]) && places["sign"] < 0:
+			places["sign"] = place
 			continue
 		}
-		onlyDashes := len(words) == 1 && words["-"]
-		if others || onlyDashes || places["sign"] >= 0 || !slices.Contains(signTitles, strings.ToLower(strings.TrimSpace(name))) {
-			return refuseFile(fmt.Sprintf("Kolom %q mungkin menyatakan uang masuk atau keluar. Isi seluruhnya dengan DB atau CR dan beri judul D/K, atau hapus kolomnya / The column %q may say whether money came in or went out. Fill all of it with DB or CR under the title D/K, or remove it", name, name))
-		}
-		places["sign"] = place
+		return refuseFile(fmt.Sprintf("Kolom %q mungkin menyatakan uang masuk atau keluar. Isi seluruhnya dengan DB atau CR dan beri judul D/K, atau hapus kolomnya / The column %q may say whether money came in or went out. Fill all of it with DB or CR under the title D/K, or remove it", name, name))
 	}
 	return nil
 }
@@ -336,11 +363,13 @@ func inOrOut(debit, credit string) (string, error) {
 	return "", ErrAmount
 }
 
+const shortYear = "02/01/06"
+
 // dateLayout finds the one way in which all dates of a file are written. Days come before
 // months unless one of the dates would then not exist. Reading every date on its own would
 // take 03/04 and 03/25 of one file differently.
 func dateLayout(dates []string) string {
-	layouts := []string{"2006-01-02", "20060102", "02/01/2006", "02-01-2006", "02.01.2006", "02/01/06", "2 Jan 2006", "01/02/2006"}
+	layouts := []string{"2006-01-02", "20060102", "02/01/2006", "02-01-2006", "02.01.2006", shortYear, "2 Jan 2006", "01/02/2006"}
 	for _, layout := range layouts {
 		if !slices.ContainsFunc(dates, func(text string) bool { _, err := time.Parse(layout, text); return err != nil }) {
 			return layout

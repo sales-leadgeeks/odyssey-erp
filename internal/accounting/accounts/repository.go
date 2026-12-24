@@ -60,7 +60,7 @@ func buildScopeSQL(scope reports.BalanceScope, args []any) scopeSQL {
 		entry += fmt.Sprintf(" AND je.date <= $%d", len(out))
 	}
 	if scope.CashOnly {
-		entry += " AND EXISTS (SELECT 1 FROM journal_lines cl JOIN accounts ca ON ca.id = cl.account_id WHERE cl.je_id = je.id AND ca.type IN ('ASSET','LIABILITY'))"
+		entry += " AND (SELECT NOT BOOL_OR(ca.type = 'EQUITY') OR BOOL_OR(ca.type IN ('ASSET','LIABILITY')) FROM journal_lines cl JOIN accounts ca ON ca.id = cl.account_id WHERE cl.je_id = je.id)"
 	}
 	return scopeSQL{
 		CTE: "WITH foreign_entries AS (SELECT DISTINCT fl.je_id FROM journal_lines fl LEFT JOIN accounts fa ON fa.id = fl.account_id WHERE (fl.dim_company_id IS NOT NULL AND fl.dim_company_id <> " +

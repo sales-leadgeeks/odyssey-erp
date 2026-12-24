@@ -56,19 +56,22 @@ A file with any mistake is not imported at all; the page names the lines. In par
   amount such as `1.000` could be one or a thousand, so it is refused.
 - `DB` or `CR`, or a word such as `Debit`, `Kredit`, `Masuk` or `Keluar`, can stand behind
   the amount or in a column of its own, titled `D/K`, `Type`, `Jenis`, `Mutasi` or not at
-  all. When such a column has other titles or other words as well, the file is refused:
-  passing over it would turn payments into receipts.
+  all. An amount with a sign of its own has to agree. When such words are in a column with
+  another title or among other words, or when a column with such a title has words that are
+  not known and no amount has a sign, the file is refused: passing over it would turn
+  payments into receipts.
 - An OFX file with several accounts, in another currency than the account, or with a type
   that contradicts the sign of the amount is refused.
 - The file is UTF-8 or the older Western encoding of Windows.
 
 A row is known when the account has one from a statement with the same date, amount,
-reference and description. With another description, the reference has to occur only once in
-the file and in the account; without a reference, or with one such as `-` or `0`, the
+reference and description. With another description, that date, amount and reference have to
+occur once in the file and in the account; without a reference, or with one such as `-` or `0`, the
 description decides. The number that a bank gives a row (`FITID`) is its reference, because
 some banks start again with every file. Two equal rows in one file are two transactions,
-unless the bank gave them one number. The same rows are recognised in another file format,
-and those that an earlier release imported.
+unless the bank gave them one number. The same rows are recognised in another file format
+when the reference is the same there, and so are those that an earlier release imported.
+Look at the preview: a payment that is wrongly shown as known can be recorded by hand.
 
 Bank feeds use the same import, with the number of their provider. They never post and
 never reconcile.

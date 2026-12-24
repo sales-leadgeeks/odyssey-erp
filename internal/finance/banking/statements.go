@@ -19,6 +19,7 @@ import (
 type stored struct {
 	ID                                                          uuid.UUID
 	Date, Amount, Reference, External, Fingerprint, Description string
+	feed                                                        bool
 	used                                                        bool
 }
 
@@ -70,11 +71,67 @@ func (s shelf) take(key ...string) *stored {
 	return nil
 }
 
+// arrangement keeps the rows of an account by what a row of a statement can share with them.
+type arrangement struct {
+	exact        shelf          // date, amount, reference, description
+	referenced   shelf          // date, amount, reference
+	described    shelf          // date, amount, description
+	unreferenced shelf          // the same, of rows without a reference
+	bare         shelf          // date, amount, of rows without both
+	money        shelf          // date, amount
+	times        map[string]int // of date, amount and reference
+}
+
+func arrange(rows []*stored) arrangement {
+	a := arrangement{shelf{}, shelf{}, shelf{}, shelf{}, shelf{}, shelf{}, map[string]int{}}
+	for _, s := range rows {
+		for _, reference := range []string{s.Reference, s.External} {
+			if reference != "" {
+				a.exact.put(s, s.Date, s.Amount, reference, s.Description)
+				a.referenced.put(s, s.Date, s.Amount, reference)
+				a.times[strings.Join([]string{s.Date, s.Amount, reference}, "\x00")]++
+			}
+		}
+		a.described.put(s, s.Date, s.Amount, s.Description)
+		a.money.put(s, s.Date, s.Amount)
+		if s.Reference == "" && s.External == "" {
+			a.unreferenced.put(s, s.Date, s.Amount, s.Description)
+			if s.Description == noDescription {
+				a.bare.put(s, s.Date, s.Amount)
+			}
+		}
+	}
+	return a
+}
+
+// looks is the number of ways to find a row, see look.
+const looks = 4
+
+// look finds the row of an account that a row of a statement is, in one of several ways.
+// here is how often the statement has the date, amount and reference.
+func (a arrangement) look(way int, e NormalizedStatementEntry, date, amount string, here int) *stored {
+	switch {
+	case way == 0 && e.Reference != "":
+		return a.exact.take(date, amount, e.Reference, e.Description)
+	case way == 1 && e.Reference != "" && here == 1 && a.times[strings.Join([]string{date, amount, e.Reference}, "\x00")] == 1:
+		return a.referenced.take(date, amount, e.Reference)
+	case way == 2 && e.Reference == "":
+		return a.described.take(date, amount, e.Description)
+	case way == 2:
+		return a.unreferenced.take(date, amount, e.Description)
+	case way == 3 && e.Reference == "" && e.Description == noDescription:
+		return a.money.take(date, amount)
+	case way == 3:
+		return a.bare.take(date, amount)
+	}
+	return nil
+}
+
 // known says for each row of a statement whether the account has it already. A feed gives
 // a row the number of its provider, or a fingerprint. Rows of a file are the same when
-// date, amount, reference and description are; when only the reference is, it has to occur
-// once in the file and in the account; and where one of the two has no reference, the
-// description decides. Each stored row stands for one row of the statement: two equal withdrawals
+// date, amount, reference and description are; with another description, date, amount and
+// reference have to occur once in the file and in the account; and where one of the two has
+// no reference, the description decides. Each stored row stands for one row of the statement: two equal withdrawals
 // of a day are two.
 //
 // Earlier releases knew fewer columns of a file, so what they stored can lack the
@@ -95,14 +152,15 @@ func known(ctx context.Context, db querier, account int64, entries []NormalizedS
 			prints = append(prints, entry.Fingerprint)
 		}
 	}
-	rows, err := db.Query(ctx, `SELECT id,date::text,amount::text,COALESCE(reference,''),COALESCE(external_reference,''),COALESCE(fingerprint,''),description FROM bank_transactions
+	rows, err := db.Query(ctx, `SELECT id,date::text,amount::text,COALESCE(reference,''),COALESCE(external_reference,''),COALESCE(fingerprint,''),description,
+			EXISTS (SELECT 1 FROM statement_import_runs r WHERE r.id=import_run_id AND r.filename LIKE 'feed\_sync\_run\_%') FROM bank_transactions
 		WHERE bank_account_id=$1 AND (import_run_id IS NOT NULL AND date BETWEEN $2::text::date AND $3::text::date OR external_reference=ANY($4) OR fingerprint=ANY($5)) ORDER BY created_at,id`, account, first, last, numbers, prints)
 	if err != nil {
 		return nil, err
 	}
 	have, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*stored, error) {
 		s := &stored{}
-		err := row.Scan(&s.ID, &s.Date, &s.Amount, &s.Reference, &s.External, &s.Fingerprint, &s.Description)
+		err := row.Scan(&s.ID, &s.Date, &s.Amount, &s.Reference, &s.External, &s.Fingerprint, &s.Description, &s.feed)
 		s.Amount = sum(s.Amount)
 		return s, err
 	})
@@ -113,17 +171,7 @@ func known(ctx context.Context, db querier, account int64, entries []NormalizedS
 		number = "number"
 		mark   = "mark"
 	)
-	all := shelf{}                                         // by the number or the fingerprint of a feed
-	exact := shelf{}                                       // date, amount, reference, description
-	referenced := shelf{}                                  // date, amount, reference
-	described := shelf{}                                   // date, amount, description
-	unreferenced := shelf{}                                // the same, of rows without a reference
-	bare := shelf{}                                        // date, amount, of rows without both
-	money := shelf{}                                       // date, amount
-	times, timesHere := map[string]int{}, map[string]int{} // of references, in the account and in the file
-	for _, entry := range entries {
-		timesHere[entry.Reference]++
-	}
+	all := shelf{} // by the number or the fingerprint of a feed
 	for _, s := range have {
 		all.put(s, number, s.External)
 		all.put(s, mark, s.Fingerprint)
@@ -131,22 +179,13 @@ func known(ctx context.Context, db querier, account int64, entries []NormalizedS
 		if s.External = telling(s.External); s.External == s.Reference {
 			s.External = ""
 		}
-		times[s.Reference]++
-		times[s.External]++
-		for _, reference := range []string{s.Reference, s.External} {
-			if reference != "" {
-				exact.put(s, s.Date, s.Amount, reference, s.Description)
-				referenced.put(s, s.Date, s.Amount, reference)
-			}
-		}
-		described.put(s, s.Date, s.Amount, s.Description)
-		money.put(s, s.Date, s.Amount)
-		if s.Reference == "" && s.External == "" {
-			unreferenced.put(s, s.Date, s.Amount, s.Description)
-			if s.Description == noDescription {
-				bare.put(s, s.Date, s.Amount)
-			}
-		}
+	}
+	shelves := arrange(have)
+	// A feed tells its own rows apart; only those of files are compared with it.
+	ofFiles := arrange(slices.DeleteFunc(slices.Clone(have), func(s *stored) bool { return s.feed }))
+	times := map[string]int{} // of date, amount and reference in the file
+	for _, entry := range entries {
+		times[strings.Join([]string{day(entry), sum(entry.Amount.Amount.Amount), telling(entry.Reference)}, "\x00")]++
 	}
 
 	seen := map[string]bool{}
@@ -167,38 +206,19 @@ func known(ctx context.Context, db querier, account int64, entries []NormalizedS
 		seen[key] = true
 	}
 	// The surest ones first, so that a weaker one does not take their row.
-	for _, look := range []func(e NormalizedStatementEntry, day, amount string) *stored{
-		func(e NormalizedStatementEntry, day, amount string) *stored {
-			if e.Reference == "" {
-				return nil
-			}
-			return exact.take(day, amount, e.Reference, e.Description)
-		},
-		func(e NormalizedStatementEntry, day, amount string) *stored {
-			if e.Reference == "" || times[e.Reference] > 1 || timesHere[e.Reference] > 1 {
-				return nil
-			}
-			return referenced.take(day, amount, e.Reference)
-		},
-		func(e NormalizedStatementEntry, day, amount string) *stored {
-			if e.Reference == "" {
-				return described.take(day, amount, e.Description)
-			}
-			return unreferenced.take(day, amount, e.Description)
-		},
-		func(e NormalizedStatementEntry, day, amount string) *stored {
-			if e.Reference == "" && e.Description == noDescription {
-				return money.take(day, amount)
-			}
-			return bare.take(day, amount)
-		},
-	} {
+	for look := range looks {
 		for i, entry := range entries {
-			if !found[i].known {
-				entry.Reference = telling(entry.Reference)
-				found[i].row = look(entry, day(entry), sum(entry.Amount.Amount.Amount))
-				found[i].known = found[i].row != nil
+			if found[i].known {
+				continue
 			}
+			from := shelves
+			if entry.External != "" || entry.Fingerprint != "" {
+				from = ofFiles
+			}
+			entry.Reference = telling(entry.Reference)
+			date, amount := day(entry), sum(entry.Amount.Amount.Amount)
+			found[i].row = from.look(look, entry, date, amount, times[strings.Join([]string{date, amount, entry.Reference}, "\x00")])
+			found[i].known = found[i].row != nil
 		}
 	}
 	return found, nil

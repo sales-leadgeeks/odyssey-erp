@@ -298,6 +298,9 @@ func TestAnImportIsUndoneUntilItsRowsAreUsed(t *testing.T) {
 	require.Equal(t, "1 0", take("d2.csv", "date,amount,description,reference\n"+day+",-32,ATM,N2\n"))
 	require.Equal(t, "2 0", take("e.csv", "date,amount,description,reference\n"+day+",-33,Admin fee,-\n"+day+",-33,ATM,-\n"))
 	require.Equal(t, "1 1", take("e1.csv", "date,amount,description,reference\n"+day+",-33,Parking,-\n"+day+",-33,Admin fee,-\n"), "with the description first")
+	// A payment and its fee have one reference, and the other format other words.
+	require.Equal(t, "2 0", take("t.csv", "date,amount,description,reference\n"+day+",-1000,Transfer,T1\n"+day+",-6.5,Fee,T1\n"))
+	require.Equal(t, "0 2", take("t.ofx", "<OFX>"+row("-1000", "T1", "TRSF OUT")+row("-6.50", "T1", "ADM")+"</OFX>"))
 	require.Equal(t, "ATM,Admin fee,Parking", f.text(`SELECT STRING_AGG(description,',' ORDER BY description) FROM bank_transactions WHERE bank_account_id=$1 AND amount=-33`, id))
 
 	path := fmt.Sprintf("/finance/banking/accounts/%d", id)
@@ -378,7 +381,7 @@ func TestAFeedBringsEveryPaymentOnce(t *testing.T) {
 	account := f.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'Main','1','IDR',$2) RETURNING id`, company, ledger)
 	connection := f.id(`INSERT INTO bank_connections(company_id,provider_id,connection_ref) VALUES($1,'suite',$2) RETURNING id`, company, f.suffix)
 	f.exec(`INSERT INTO bank_connection_accounts(connection_id,bank_account_id,external_account_id,cursor) VALUES($1,$2,'X','')`, connection, account)
-	feed := &feedOfSuite{payments: []string{"P1 -100", "P2 -100", "P2 -100"}}
+	feed := &feedOfSuite{payments: []string{"P1 -100", "P2 -100", "P2 -100"}, description: "ATM"}
 	service := bankfeeds.NewServiceWithProviderRouter(bankfeeds.NewPGRepository(f.pool), banking.NewService(f.pool, slog.New(slog.DiscardHandler), nil, nil), bankfeeds.NewProviderRouter(map[string]bankfeeds.FeedPort{"suite": feed}))
 	rows := func() string {
 		return f.text(`SELECT COALESCE(STRING_AGG(external_reference||' '||TRIM_SCALE(amount),',' ORDER BY external_reference),'') FROM bank_transactions WHERE bank_account_id=$1`, account)
@@ -392,10 +395,24 @@ func TestAFeedBringsEveryPaymentOnce(t *testing.T) {
 	}
 	wg.Wait()
 	require.Equal(t, "P1 -100,P2 -100,P3 7", rows())
+	// A provider without numbers: its second withdrawal of the day is not the first one.
+	at := time.Now().UTC().Truncate(24 * time.Hour)
+	bare := banking.NewService(f.pool, slog.New(slog.DiscardHandler), nil, nil)
+	target, err := bare.Account(t.Context(), company, account)
+	require.NoError(t, err)
+	amount := automation.ExactAmount{Amount: money.Must("-50", 2), Currency: "IDR"}
+	for i, print := range []string{"F1", "F2", "F1"} {
+		got, err := bare.ImportStatement(t.Context(), target, []banking.NormalizedStatementEntry{{Date: at, Amount: amount, Description: "ATM", Fingerprint: print}}, fmt.Sprint("feed_sync_run_", i), "")
+		require.NoError(t, err)
+		require.Equal(t, i == 2, got.Skipped == 1, print)
+	}
 }
 
 // feedOfSuite is a provider that sends all its payments every time.
-type feedOfSuite struct{ payments []string }
+type feedOfSuite struct {
+	payments    []string
+	description string
+}
 
 func (*feedOfSuite) ValidateConnection(context.Context, automation.ConnectionRef) error { return nil }
 func (*feedOfSuite) ListAccounts(context.Context, automation.ConnectionRef) ([]bankfeeds.Account, error) {
@@ -414,7 +431,7 @@ func (f *feedOfSuite) Transactions(_ context.Context, request bankfeeds.SyncRequ
 		}
 		page.Transactions = append(page.Transactions, bankfeeds.Transaction{
 			Reference: automation.ExternalReference{Connection: request.Connection, ObjectType: "transaction", ObjectID: number},
-			Account:   request.Account, Amount: automation.ExactAmount{Amount: exact, Currency: "IDR"}, BookedAt: time.Now(), Description: "Payment " + number, ProviderStatus: "BOOKED",
+			Account:   request.Account, Amount: automation.ExactAmount{Amount: exact, Currency: "IDR"}, BookedAt: time.Now(), Description: f.description, ProviderStatus: "BOOKED",
 		})
 	}
 	return page, nil

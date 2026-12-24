@@ -83,6 +83,15 @@ func TestReportsOverTwoFiscalYears(t *testing.T) {
 		require.Equal(t, today, now())
 		require.Contains(t, strings.Join(read("/accounting/balance-sheet?as_of="+tomorrow), "|"), "11 — Cash 5.577,75")
 
+		// A correction between two expenses is in the lines of the cash flow.
+		other = account("52", "Advertising", "EXPENSE")
+		post("2009-02-01", rent, cash, "100", company)
+		post("2009-02-02", other, rent, "60", company)
+		lines := strings.Join(read("/accounting/cash-flow?as_of=2009-02-28"), "|")
+		require.Contains(t, lines, "51 - Rent -40,00")
+		require.Contains(t, lines, "52 - Advertising -60,00")
+		f.exec(`DELETE FROM journal_entries WHERE date BETWEEN '2009-02-01' AND '2009-02-02'`)
+
 		// A company whose year starts in July.
 		path := fmt.Sprintf("/masterdata/companies/%d", company)
 		form := url.Values{"code": {"A" + f.suffix}, "name": {"A"}, "fiscal_year_start": {"7"}}

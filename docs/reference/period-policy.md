@@ -68,4 +68,5 @@ on its master-data page (January unless changed), and the reports carry the resu
 An accountant may still move the result to an account of the equity by journal, for
 example when the owners decide about it. Date it on the last day of the year: the line for
 earlier years then falls by that amount, and the profit and loss report of that month
-shows the journal as well. The cash flow statement leaves it out, for it moves no cash.
+shows the journal as well. The cash flow statement leaves it
+out, for it moves no cash; post tax that is still owed in a journal of its own.
