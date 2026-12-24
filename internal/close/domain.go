@@ -177,3 +177,7 @@ var ErrRunNotCancellable = errors.New("close: only a running close of an open pe
 
 // ErrReasonRequired indicates a transition without its justification.
 var ErrReasonRequired = errors.New("close: reason required")
+
+// ErrPeriodShared indicates a period no company owns on an installation with
+// several of them.
+var ErrPeriodShared = errors.New("close: period is shared by all companies")

@@ -81,6 +81,8 @@ func TestClosePeriodLifecycle(t *testing.T) {
 	require.Equal(t, "SOFT_CLOSED/CLOSED", status(), "reopening needs a reason")
 	post(c, page+"/reopen", url.Values{"reason": {"late invoice"}})
 	require.Equal(t, "OPEN/OPEN", status())
+	start(c)
+	require.EqualValues(t, 2, runs(), "the reopened run goes on; there is no second one beside it")
 	post(c, page+"/soft-close", nil)
 
 	post(c, page+"/hard-close", nil)
@@ -102,6 +104,14 @@ func TestClosePeriodLifecycle(t *testing.T) {
 		post(c, path, url.Values{"status": {"DONE"}})
 	}
 	require.Equal(t, "COMPLETED", f.text(`SELECT status FROM period_close_runs WHERE id=$1`, run))
+	post(c, page+"/reopen", url.Values{"reason": {"one more correction"}})
+	post(c, page+"/hard-close", nil)
+	require.Equal(t, "OPEN/OPEN", status(), "reopening withdraws the sign-off")
+	require.EqualValues(t, len(items), f.id(`SELECT COUNT(*) FROM period_close_checklist_items WHERE period_close_run_id=$1 AND status='PENDING'`, run))
+	post(c, page+"/soft-close", nil)
+	for _, item := range items {
+		post(c, fmt.Sprintf("%s/checklist/%d", page, item), url.Values{"status": {"DONE"}})
+	}
 	post(c, fmt.Sprintf("%s/checklist/%d", page, items[0]), url.Values{"status": {"PENDING"}})
 	require.Equal(t, "IN_PROGRESS", f.text(`SELECT status FROM period_close_runs WHERE id=$1`, run), "an item set back makes the run incomplete again")
 	post(c, fmt.Sprintf("%s/checklist/%d", page, items[0]), url.Values{"status": {"DONE"}})
@@ -114,10 +124,20 @@ func TestClosePeriodLifecycle(t *testing.T) {
 	}
 	require.Equal(t, "CANCELLED,COMPLETED", f.text(`SELECT string_agg(status::text, ',' ORDER BY id) FROM period_close_runs WHERE period_id=$1`, period))
 
-	require.Equal(t, "period.soft_close,period.reopen,period.soft_close,period.hard_close",
+	require.Equal(t, "period.soft_close,period.reopen,period.soft_close,period.reopen,period.soft_close,period.hard_close",
 		f.text(`SELECT string_agg(action, ',' ORDER BY id) FROM audit_logs WHERE actor_id=$1 AND entity='period' AND entity_id=$2`, controller, fmt.Sprint(period)))
-	require.Equal(t, "late invoice", f.text(`SELECT meta->>'reason' FROM audit_logs WHERE entity='period' AND entity_id=$1 AND action='period.reopen'`, fmt.Sprint(period)))
+	require.Equal(t, "late invoice", f.text(`SELECT meta->>'reason' FROM audit_logs WHERE entity='period' AND entity_id=$1 AND action='period.reopen' ORDER BY id LIMIT 1`, fmt.Sprint(period)))
 	_ = ledger
+}
+
+func TestSharedPeriodIsNotOneCompanysToClose(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	f.user("controller", company, "finance.period.close")
+	period, _ := f.period(company, 2091, 7)
+	f.exec(`UPDATE accounting_periods SET company_id=NULL WHERE id=$1`, period)
+	f.signIn("controller").do(http.MethodPost, fmt.Sprintf("/accounting/periods/%d/close-run", period), nil, nil)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM period_close_runs WHERE period_id=$1`, period))
 }
 
 func TestManualJournalStaysInsideTheCompany(t *testing.T) {
@@ -126,7 +146,7 @@ func TestManualJournalStaysInsideTheCompany(t *testing.T) {
 	other, _, _ := f.company("B")
 	f.user("clerk", company, "finance.gl.edit")
 	_, ledger := f.period(company, 2092, 1)
-	_, foreignLedger := f.period(other, 2092, 2)
+	f.period(other, 2092, 2)
 	account := func(company int64, code string) int64 {
 		return f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,$1,'ASSET',$2) RETURNING id`, code+f.suffix, company)
 	}
@@ -145,7 +165,6 @@ func TestManualJournalStaysInsideTheCompany(t *testing.T) {
 	for name, change := range map[string]func(url.Values){
 		"foreign account":    func(v url.Values) { v["account_id"][1] = fmt.Sprint(foreign) },
 		"foreign department": func(v url.Values) { v["department_id"] = []string{fmt.Sprint(department)} },
-		"foreign period":     func(v url.Values) { v.Set("period_id", fmt.Sprint(foreignLedger)); v.Set("date", "2092-02-01") },
 		"not a number":       func(v url.Values) { v["debit"][0], v["credit"][1] = "NaN", "NaN" },
 		"infinite":           func(v url.Values) { v["debit"][0], v["credit"][1] = "Inf", "Inf" },
 		"fraction of a cent": func(v url.Values) { v["debit"][0], v["credit"][1] = "1.005", "1.005" },
@@ -163,6 +182,7 @@ func TestManualJournalStaysInsideTheCompany(t *testing.T) {
 	require.Contains(t, newForm, "D"+f.suffix)
 	require.NotContains(t, newForm, "F"+f.suffix)
 	require.NotContains(t, newForm, "Foreign department")
+	require.Contains(t, newForm, f.text(`SELECT code FROM periods WHERE start_date='2092-02-01'`), "the calendar is shared, whoever created the month")
 
 	page := fmt.Sprintf("/accounting/journals/%d", entry)
 	require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), page+"/void")

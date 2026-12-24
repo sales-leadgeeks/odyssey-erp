@@ -52,6 +52,7 @@ func TestOverdueRemindersFollowTheCompanyInterval(t *testing.T) {
 	due := invoice("DUE", 7, " due@example.test ", -3, 100, 40)
 	invoice("OFF", nil, "off@example.test", -3, 100, 0)
 	invoice("LATER", 7, "later@example.test", 60, 100, 0)
+	invoice("TODAY", 7, "today@example.test", 0, 100, 0)
 	invoice("PAID", 7, "paid@example.test", -3, 100, 100)
 	invoice("NOADDRESS", 7, "", -3, 100, 0)
 
@@ -68,7 +69,7 @@ func TestOverdueRemindersFollowTheCompanyInterval(t *testing.T) {
 		}
 		return out
 	}
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(8 * time.Hour) // the scan runs at 08:00
 	var wg sync.WaitGroup
 	for range 4 { // scans at the same moment send one reminder
 		wg.Add(1)
@@ -85,10 +86,12 @@ func TestOverdueRemindersFollowTheCompanyInterval(t *testing.T) {
 	require.Contains(t, mails[0].BodyHTML, "Cust &lt;i&gt;")
 	require.NotContains(t, mails[0].BodyHTML, "<b>")
 
+	_, err = pool.Exec(ctx, `UPDATE ar_invoices SET due_at=NOW()+INTERVAL '90 days' WHERE number=$1`, "TODAY-"+suffix)
+	require.NoError(t, err)
 	require.NoError(t, remindOverdueInvoices(ctx, logger, pool, client, now.AddDate(0, 0, 6)))
 	require.Len(t, queued(), 1, "still within the interval")
-	require.NoError(t, remindOverdueInvoices(ctx, logger, pool, client, now.AddDate(0, 0, 7)))
-	require.Len(t, queued(), 2)
+	require.NoError(t, remindOverdueInvoices(ctx, logger, pool, client, now.AddDate(0, 0, 7).Add(-40*time.Millisecond)))
+	require.Len(t, queued(), 2, "a scan that starts a moment earlier than the last still counts as the day")
 
 	// A queue that is down leaves the invoice unmarked, so it is retried.
 	broken := asynq.NewClient(asynq.RedisClientOpt{Addr: "127.0.0.1:1", DialTimeout: 200 * time.Millisecond})

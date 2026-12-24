@@ -388,3 +388,19 @@ func TestSendEmailCredentialsFollowNetSMTPForHeloOnlyServer(t *testing.T) {
 		require.Equal(t, verbs(want.commands), verbs(got.commands))
 	})
 }
+
+func TestSendEmailKeepsLineBreaksOutOfHeaders(t *testing.T) {
+	const evil = "INV-1\r\nReply-To: attacker@evil.test\r\n\r\n<h1>Pay here</h1>"
+	server := startSMTPStub(t, &smtpStub{})
+	client := NewMailClient(MailConfig{Host: "127.0.0.1", Port: server.port(), From: "erp@example.com"})
+	require.NoError(t, client.SendEmail(context.Background(), "ayu@example.com", "Invoice "+evil, "<p>real body</p>", &Attachment{Filename: evil + `".pdf`, ContentType: "application/pdf", Data: []byte("x")}))
+	_, data := server.transcript()
+	header, _, _ := strings.Cut(data, "\r\n\r\n")
+	require.NotContains(t, header, "\r\nReply-To")
+	for _, line := range strings.Split(data, "\r\n") {
+		require.False(t, strings.HasPrefix(line, "Reply-To") || strings.HasPrefix(line, "<h1>"), line)
+	}
+	for _, to := range []string{"a@example.com\r\nBcc: b@evil.test", "a@example.com\nx"} {
+		require.Error(t, client.SendEmail(context.Background(), to, "s", "b", nil))
+	}
+}

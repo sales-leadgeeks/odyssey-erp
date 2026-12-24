@@ -82,6 +82,7 @@ type Querier interface {
 	ConsumeDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (ConsumeDocumentSignatureChallengeRow, error)
 	ContributionByBranch(ctx context.Context, arg ContributionByBranchParams) ([]ContributionByBranchRow, error)
 	CountARInvoicesByDelivery(ctx context.Context, deliveryOrderID pgtype.Int8) (int64, error)
+	CountCompanies(ctx context.Context) (int64, error)
 	// CountOpenCAPAsForNCR counts the company's CAPAs linked to an NCR that are
 	// not yet EFFECTIVE or CLOSED (the NCR close guard).
 	CountOpenCAPAsForNCR(ctx context.Context, arg CountOpenCAPAsForNCRParams) (int64, error)
@@ -945,6 +946,7 @@ type Querier interface {
 	ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) (int64, error)
 	RemoveRoleFromUser(ctx context.Context, arg RemoveRoleFromUserParams) error
 	RemoveTreasuryPaymentBatchItem(ctx context.Context, id int64) error
+	ResetCloseRunChecklist(ctx context.Context, runID int64) error
 	// Lock the current exception, apply one terminal transition, and append its
 	// resolution evidence in the same statement/transaction. A terminal row is
 	// deliberately not transitioned a second time.

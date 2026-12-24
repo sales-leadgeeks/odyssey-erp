@@ -59,9 +59,10 @@ func (c constants) text(e ast.Expr) (string, bool) {
 
 type found struct{ where, sql string }
 
-func collect(t *testing.T, root string) []found {
+// collect returns the statements it can evaluate, and where dynamic SQL starts
+// that it cannot.
+func collect(t *testing.T, root string) (out []found, dynamic []string) {
 	t.Helper()
-	var out []found
 	require.NoError(t, filepath.WalkDir(root, func(dir string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() {
 			return err
@@ -106,8 +107,16 @@ func collect(t *testing.T, root string) []found {
 					switch e := e.(type) {
 					case *ast.BasicLit, *ast.BinaryExpr:
 						s, ok := known.text(e)
-						if ok && statement.MatchString(s) && !strings.Contains(s, "%s") && !strings.Contains(s, "%d") && !strings.Contains(s, "%v") {
-							out = append(out, found{fset.Position(e.Pos()).String(), s})
+						if !ok {
+							// The leftmost fragment tells whether it was SQL.
+							s, _ = known.text(leftmost(e))
+						}
+						switch where := fset.Position(e.Pos()).String(); {
+						case !statement.MatchString(s):
+						case !ok, strings.Contains(s, "%s"), strings.Contains(s, "%d"), strings.Contains(s, "%v"):
+							dynamic = append(dynamic, strings.TrimPrefix(where, "../../"))
+						default:
+							out = append(out, found{where, s})
 						}
 						// A concatenation that cannot be evaluated is dynamic
 						// SQL; its fragments are not statements.
@@ -120,8 +129,23 @@ func collect(t *testing.T, root string) []found {
 		}
 		return nil
 	}))
-	return out
+	return out, dynamic
 }
+
+func leftmost(e ast.Expr) ast.Expr {
+	for {
+		b, ok := e.(*ast.BinaryExpr)
+		if !ok {
+			return e
+		}
+		e = b.X
+	}
+}
+
+// maxDynamic is how many statements are assembled at run time and therefore
+// not checked here. Lower it when one becomes static; raising it needs a test
+// that runs the new statement.
+const maxDynamic = 100
 
 func TestStaticSQLPlansAgainstTheSchema(t *testing.T) {
 	if os.Getenv("PG_DSN") == "" {
@@ -134,7 +158,9 @@ func TestStaticSQLPlansAgainstTheSchema(t *testing.T) {
 	_, err = conn.Exec(ctx, `SET plan_cache_mode = force_generic_plan`)
 	require.NoError(t, err)
 
-	statements := collect(t, filepath.Join("..", ".."))
+	statements, dynamic := collect(t, filepath.Join("..", ".."))
+	t.Logf("%d statements checked; %d assembled at run time are not:\n%s", len(statements), len(dynamic), strings.Join(dynamic, "\n"))
+	require.LessOrEqual(t, len(dynamic), maxDynamic, "more dynamic SQL than before")
 	require.Greater(t, len(statements), 1500, "the collector finds the module's statements")
 	var broken []string
 	for i, s := range statements {

@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net"
 	"net/smtp"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 // Default SMTP deadlines used when MailConfig leaves them zero.
@@ -58,6 +60,15 @@ func (c *MailClient) SendEmail(ctx context.Context, to, subject, body string, at
 		_, _ = fmt.Fprintf(&msg, format, args...)
 	}
 
+	for _, header := range []string{c.config.From, to} {
+		if strings.ContainsAny(header, "\r\n") {
+			return errors.New("mail: address contains a line break")
+		}
+	}
+	// Document numbers and names end up in the subject and the file name; a
+	// line break in one must not start a header of its own.
+	subject = headerText(subject)
+
 	// Use multipart if attachment is present
 	if attachment != nil {
 		boundary := "----=_Part_0_1234567890.1234567890"
@@ -77,9 +88,9 @@ func (c *MailClient) SendEmail(ctx context.Context, to, subject, body string, at
 
 		// Attachment part
 		write("--%s\r\n", boundary)
-		write("Content-Type: %s; name=\"%s\"\r\n", attachment.ContentType, attachment.Filename)
+		write("Content-Type: %s; name=\"%s\"\r\n", headerText(attachment.ContentType), headerParameter(attachment.Filename))
 		msg.WriteString("Content-Transfer-Encoding: base64\r\n")
-		write("Content-Disposition: attachment; filename=\"%s\"\r\n", attachment.Filename)
+		write("Content-Disposition: attachment; filename=\"%s\"\r\n", headerParameter(attachment.Filename))
 		msg.WriteString("\r\n")
 		msg.WriteString(encodeBase64(attachment.Data))
 		msg.WriteString("\r\n")
@@ -106,6 +117,28 @@ func (c *MailClient) SendEmail(ctx context.Context, to, subject, body string, at
 	}
 
 	return nil
+}
+
+// headerText makes text safe as an unstructured header value: control
+// characters become spaces, and anything beyond ASCII is encoded (RFC 2047).
+func headerText(text string) string {
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, text)
+	return mime.QEncoding.Encode("UTF-8", text)
+}
+
+// headerParameter makes text safe inside a quoted header parameter.
+func headerParameter(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '"' || r == '\\' {
+			return '_'
+		}
+		return r
+	}, text)
 }
 
 // heloTracker records whether the SMTP client fell back from EHLO to HELO.

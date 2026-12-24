@@ -105,6 +105,16 @@ func (s *Service) StartCloseRun(ctx context.Context, in StartCloseRunInput) (Clo
 		if period.CompanyID != 0 && period.CompanyID != in.CompanyID {
 			return ErrPeriodNotFound
 		}
+		if period.CompanyID == 0 {
+			// Closing it would lock everyone's ledger on one company's word.
+			sole, err := s.repo.SoleCompany(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if !sole {
+				return ErrPeriodShared
+			}
+		}
 		if period.Status == PeriodStatusHardClosed {
 			return ErrPeriodHardClosed
 		}
@@ -263,16 +273,20 @@ func (s *Service) SoftClose(ctx context.Context, in TransitionInput) (Period, er
 	})
 }
 
-// Reopen returns a SOFT_CLOSED period to OPEN and says why. A hard close is
-// final here.
+// Reopen returns a SOFT_CLOSED period to OPEN and says why. The checklist
+// starts over, because what it signed off may now change. A hard close is final
+// here.
 func (s *Service) Reopen(ctx context.Context, in TransitionInput) (Period, error) {
 	if in.Reason = strings.TrimSpace(in.Reason); in.Reason == "" {
 		return Period{}, ErrReasonRequired
 	}
-	return s.transition(ctx, in, "period.reopen", PeriodStatusOpen, func(_ context.Context, _ pgx.Tx, _ CloseRun, period Period) error {
+	return s.transition(ctx, in, "period.reopen", PeriodStatusOpen, func(ctx context.Context, tx pgx.Tx, run CloseRun, period Period) error {
 		switch period.Status {
 		case PeriodStatusSoftClosed:
-			return nil
+			if err := s.repo.ResetChecklist(ctx, tx, run.ID); err != nil {
+				return err
+			}
+			return s.repo.UpdateRunStatus(ctx, tx, run.ID, RunStatusInProgress)
 		case PeriodStatusHardClosed:
 			return ErrPeriodHardClosed
 		}
@@ -359,7 +373,8 @@ var registerMessages = sync.OnceFunc(func() {
 		ErrPeriodOverlap:          "Periode tumpang tindih dengan periode lain.",
 		ErrInvalidChecklistStatus: "Status checklist tidak valid.",
 		ErrChecklistIncomplete:    "Selesaikan semua checklist sebelum hard close.",
-		ErrActiveRunExists:        "Periode ini sudah memiliki close run yang berjalan.",
+		ErrActiveRunExists:        "Periode ini sudah memiliki close run. Lanjutkan atau batalkan dahulu.",
+		ErrPeriodShared:           "Periode ini dipakai semua perusahaan. Administrator harus menetapkannya ke satu perusahaan sebelum ditutup.",
 		ErrPeriodTransition:       "Status periode sudah berubah. Muat ulang halaman.",
 		ErrRunNotCancellable:      "Hanya close run yang periodenya masih terbuka yang dapat dibatalkan.",
 		ErrReasonRequired:         "Alasan wajib diisi.",

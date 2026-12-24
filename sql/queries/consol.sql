@@ -36,8 +36,8 @@ LIMIT 1;
 SELECT mv.group_account_id,
        ga.code,
        ga.name,
-       mv.local_ccy_amt,
-       mv.group_ccy_amt,
+       mv.local_ccy_amt::float8 AS local_ccy_amt,
+       mv.group_ccy_amt::float8 AS group_ccy_amt,
        mv.members
 FROM mv_consol_balances mv
 JOIN consol_group_accounts ga ON ga.id = mv.group_account_id
@@ -50,8 +50,8 @@ SELECT
     ga.code,
     ga.name,
     ga.type,
-    mv.local_ccy_amt,
-    mv.group_ccy_amt,
+    mv.local_ccy_amt::float8 AS local_ccy_amt,
+    mv.group_ccy_amt::float8 AS group_ccy_amt,
     mv.members
 FROM mv_consol_balances mv
 JOIN consol_group_accounts ga ON ga.id = mv.group_account_id

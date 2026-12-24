@@ -397,8 +397,8 @@ func (h *Hooks) HandleInventoryAdjustmentPosted(ctx context.Context, evt invento
 // (TransactionalLedger.PostJournalInTx), so the stock movement, the caller's
 // status change and the GL entry commit or roll back together. Unlike
 // postTx it returns a source-link conflict instead of treating it as
-// success: the failed INSERT has already aborted the caller's transaction,
-// and the caller must see why its commit cannot succeed.
+// success: the caller is recording a stock movement along with it, and a
+// movement whose journal belongs to an earlier one must not be committed.
 func (h *Hooks) HandleInventoryAdjustmentPostedTx(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPostedEvent) error {
 	input, err := h.inventoryAdjustmentJournal(ctx, evt)
 	if err != nil || input == nil {

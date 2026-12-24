@@ -107,7 +107,7 @@ LIMIT 1;
 
 -- name: PeriodHasActiveRun :one
 SELECT 1 FROM period_close_runs
-WHERE period_id = $1 AND status IN ('DRAFT','IN_PROGRESS')
+WHERE period_id = $1 AND status <> 'CANCELLED'
 LIMIT 1;
 
 -- name: InsertCloseRun :one
@@ -150,6 +150,14 @@ SELECT period_close_run_id FROM period_close_checklist_items WHERE id = $1 FOR U
 SELECT COUNT(*) 
 FROM period_close_checklist_items
 WHERE period_close_run_id = $1 AND status NOT IN ('DONE','SKIPPED');
+
+-- name: ResetCloseRunChecklist :exec
+UPDATE period_close_checklist_items
+SET status = 'PENDING', completed_at = NULL, updated_at = NOW()
+WHERE period_close_run_id = sqlc.arg(run_id);
+
+-- name: CountCompanies :one
+SELECT COUNT(*) FROM companies;
 
 -- name: CancelCloseRun :exec
 UPDATE period_close_runs

@@ -30,6 +30,17 @@ func (q *Queries) CancelCloseRun(ctx context.Context, arg CancelCloseRunParams) 
 	return err
 }
 
+const countCompanies = `-- name: CountCompanies :one
+SELECT COUNT(*) FROM companies
+`
+
+func (q *Queries) CountCompanies(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countCompanies)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPendingChecklistItems = `-- name: CountPendingChecklistItems :one
 SELECT COUNT(*) 
 FROM period_close_checklist_items
@@ -545,7 +556,7 @@ func (q *Queries) LockChecklistItemRun(ctx context.Context, id int64) (int64, er
 
 const periodHasActiveRun = `-- name: PeriodHasActiveRun :one
 SELECT 1 FROM period_close_runs
-WHERE period_id = $1 AND status IN ('DRAFT','IN_PROGRESS')
+WHERE period_id = $1 AND status <> 'CANCELLED'
 LIMIT 1
 `
 
@@ -575,6 +586,17 @@ func (q *Queries) PeriodRangeConflict(ctx context.Context, arg PeriodRangeConfli
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const resetCloseRunChecklist = `-- name: ResetCloseRunChecklist :exec
+UPDATE period_close_checklist_items
+SET status = 'PENDING', completed_at = NULL, updated_at = NOW()
+WHERE period_close_run_id = $1
+`
+
+func (q *Queries) ResetCloseRunChecklist(ctx context.Context, runID int64) error {
+	_, err := q.db.Exec(ctx, resetCloseRunChecklist, runID)
+	return err
 }
 
 const updateAccountingPeriodStatus = `-- name: UpdateAccountingPeriodStatus :exec

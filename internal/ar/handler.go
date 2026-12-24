@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 
@@ -187,18 +188,33 @@ func (h *Handler) createARInvoice(w http.ResponseWriter, r *http.Request) {
 
 	customerID, _ := strconv.ParseInt(r.PostFormValue("customer_id"), 10, 64)
 	soID, _ := strconv.ParseInt(r.PostFormValue("so_id"), 10, 64)
-	total, _ := strconv.ParseFloat(r.PostFormValue("total"), 64)
+	total, totalErr := shared.ParseAmount(r.PostFormValue("total"))
 	// subtotal and tax_amount are optional: when both are absent the service
 	// treats the whole total as revenue.
-	subtotal, _ := strconv.ParseFloat(r.PostFormValue("subtotal"), 64)
-	taxAmount, _ := strconv.ParseFloat(r.PostFormValue("tax_amount"), 64)
-	dueDate, _ := time.Parse("2006-01-02", r.PostFormValue("due_date"))
+	subtotal, subtotalErr := shared.ParseOptionalAmount(r.PostFormValue("subtotal"))
+	taxAmount, taxErr := shared.ParseOptionalAmount(r.PostFormValue("tax_amount"))
+	dueDate, dueErr := time.Parse("2006-01-02", r.PostFormValue("due_date"))
+	number := strings.TrimSpace(r.PostFormValue("number"))
+	invalid := formErrors{}
+	if totalErr != nil || subtotalErr != nil || taxErr != nil {
+		invalid["general"] = "Nilai harus berupa angka biasa, misalnya 1250000.50 / Amounts must be plain numbers"
+	}
+	if dueErr != nil {
+		invalid["general"] = "Tanggal jatuh tempo wajib diisi / A due date is required"
+	}
+	if strings.ContainsFunc(number, unicode.IsControl) {
+		invalid["general"] = "Nomor invoice mengandung karakter yang tidak diizinkan / The invoice number has characters that are not allowed"
+	}
+	if len(invalid) > 0 {
+		h.render(w, r, "pages/ar/ar_invoice_form.html", map[string]any{"Errors": invalid}, http.StatusBadRequest)
+		return
+	}
 	userID := ident.UserID
 
 	invoice, err := h.service.CreateARInvoice(r.Context(), ident.CompanyID, CreateARInvoiceInput{
 		CustomerID: customerID,
 		SOID:       soID,
-		Number:     strings.TrimSpace(r.PostFormValue("number")),
+		Number:     number,
 		Currency:   r.PostFormValue("currency"),
 		Subtotal:   subtotal,
 		TaxAmount:  taxAmount,

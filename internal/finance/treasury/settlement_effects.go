@@ -572,12 +572,23 @@ func validateSettlementQuote(quote fx.FXQuote, base, currency string, settlement
 	return quote, nil
 }
 
+// lockOpenPeriod returns the ledger period a settlement posts into and holds
+// it until the transaction ends. Closing a period takes the same row, so a
+// close either waits for the posting or is seen by it.
+func lockOpenPeriod(ctx context.Context, tx pgx.Tx, day time.Time) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx, `
+		SELECT p.id FROM periods p
+		WHERE p.status = 'OPEN' AND $1::date BETWEEN p.start_date AND p.end_date
+		  AND NOT EXISTS (SELECT 1 FROM accounting_periods ap WHERE ap.period_id = p.id AND ap.status = 'HARD_CLOSED')
+		ORDER BY p.start_date DESC LIMIT 1
+		FOR UPDATE OF p`, day).Scan(&id)
+	return id, err
+}
+
 func postSettlementJournal(ctx context.Context, tx pgx.Tx, result payments.SettlementResult, paidAt time.Time, sourceGLAccountID int64, settledBaseAmount, providerFeeBaseAmount, bankBaseAmount string) (int64, error) {
-	var periodID int64
-	if err := tx.QueryRow(ctx, `
-		SELECT id FROM periods
-		WHERE status = 'OPEN' AND $1::date BETWEEN start_date AND end_date
-		ORDER BY start_date DESC LIMIT 1`, paidAt).Scan(&periodID); err != nil {
+	periodID, err := lockOpenPeriod(ctx, tx, paidAt)
+	if err != nil {
 		return 0, fmt.Errorf("treasury: find open accounting period: %w", err)
 	}
 	apAccountID, err := settlementMapping(ctx, tx, result.CompanyID, "ap.payment.ap")
@@ -644,8 +655,8 @@ func postAPRealizedFXJournal(ctx context.Context, tx pgx.Tx, companyID, paymentI
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("treasury: load realized FX journal claim: %w", err)
 	}
-	var periodID int64
-	if err := tx.QueryRow(ctx, `SELECT id FROM periods WHERE status='OPEN' AND $1::date BETWEEN start_date AND end_date ORDER BY start_date DESC LIMIT 1`, paidAt).Scan(&periodID); err != nil {
+	periodID, err := lockOpenPeriod(ctx, tx, paidAt)
+	if err != nil {
 		return 0, fmt.Errorf("treasury: find realized FX period: %w", err)
 	}
 	apAccountID, err := settlementMappingForModule(ctx, tx, companyID, "AP", "ap.invoice.ap")

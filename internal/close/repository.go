@@ -328,6 +328,17 @@ func (r *Repository) ChecklistCompletionState(ctx context.Context, tx pgx.Tx, ru
 	return pending == 0, nil
 }
 
+// ResetChecklist returns every item of a run to PENDING.
+func (r *Repository) ResetChecklist(ctx context.Context, tx pgx.Tx, runID int64) error {
+	return sqlc.New(tx).ResetCloseRunChecklist(ctx, runID)
+}
+
+// SoleCompany reports whether the installation has no more than one company.
+func (r *Repository) SoleCompany(ctx context.Context, tx pgx.Tx) (bool, error) {
+	n, err := sqlc.New(tx).CountCompanies(ctx)
+	return n <= 1, err
+}
+
 // CancelRun marks a run cancelled and keeps the reason with its notes.
 func (r *Repository) CancelRun(ctx context.Context, tx pgx.Tx, companyID, runID int64, reason string) error {
 	return sqlc.New(tx).CancelCloseRun(ctx, sqlc.CancelCloseRunParams{ID: runID, CompanyID: companyID, Reason: reason})

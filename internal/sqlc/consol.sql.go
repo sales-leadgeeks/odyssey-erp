@@ -31,8 +31,8 @@ const balances = `-- name: Balances :many
 SELECT mv.group_account_id,
        ga.code,
        ga.name,
-       mv.local_ccy_amt,
-       mv.group_ccy_amt,
+       mv.local_ccy_amt::float8 AS local_ccy_amt,
+       mv.group_ccy_amt::float8 AS group_ccy_amt,
        mv.members
 FROM mv_consol_balances mv
 JOIN consol_group_accounts ga ON ga.id = mv.group_account_id
@@ -46,12 +46,12 @@ type BalancesParams struct {
 }
 
 type BalancesRow struct {
-	GroupAccountID int64  `json:"group_account_id"`
-	Code           string `json:"code"`
-	Name           string `json:"name"`
-	LocalCcyAmt    int64  `json:"local_ccy_amt"`
-	GroupCcyAmt    int64  `json:"group_ccy_amt"`
-	Members        []byte `json:"members"`
+	GroupAccountID int64   `json:"group_account_id"`
+	Code           string  `json:"code"`
+	Name           string  `json:"name"`
+	LocalCcyAmt    float64 `json:"local_ccy_amt"`
+	GroupCcyAmt    float64 `json:"group_ccy_amt"`
+	Members        []byte  `json:"members"`
 }
 
 func (q *Queries) Balances(ctx context.Context, arg BalancesParams) ([]BalancesRow, error) {
@@ -87,8 +87,8 @@ SELECT
     ga.code,
     ga.name,
     ga.type,
-    mv.local_ccy_amt,
-    mv.group_ccy_amt,
+    mv.local_ccy_amt::float8 AS local_ccy_amt,
+    mv.group_ccy_amt::float8 AS group_ccy_amt,
     mv.members
 FROM mv_consol_balances mv
 JOIN consol_group_accounts ga ON ga.id = mv.group_account_id
@@ -106,8 +106,8 @@ type ConsolBalancesByTypeRow struct {
 	Code           string      `json:"code"`
 	Name           string      `json:"name"`
 	Type           AccountType `json:"type"`
-	LocalCcyAmt    int64       `json:"local_ccy_amt"`
-	GroupCcyAmt    int64       `json:"group_ccy_amt"`
+	LocalCcyAmt    float64     `json:"local_ccy_amt"`
+	GroupCcyAmt    float64     `json:"group_ccy_amt"`
 	Members        []byte      `json:"members"`
 }
 

@@ -105,13 +105,13 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	if sess != nil {
 		actorID, _ = strconv.ParseInt(sess.User(), 10, 64)
 	}
-	if err := h.checkReferences(r.Context(), companyID, periodID, lines); err != nil {
+	if err := h.checkReferences(r.Context(), companyID, lines); err != nil {
 		if !errors.Is(err, errForeignReference) {
 			h.logger.Error("check journal references", slog.Any("error", err))
 			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 			return
 		}
-		shared.WriteHTTPError(w, http.StatusBadRequest, "A period, account, department or cost center is not available in this company")
+		shared.WriteHTTPError(w, http.StatusBadRequest, "An account, department or cost center is not available in this company")
 		return
 	}
 	_, err = h.service.PostJournal(r.Context(), PostingInput{PeriodID: periodID, Date: date, SourceModule: "MANUAL", SourceID: uuid.New(), Memo: r.PostFormValue("memo"), PostedBy: actorID, Lines: lines})
@@ -143,17 +143,19 @@ func formAmount(raw string) (fx.Decimal, error) {
 	return amount, nil
 }
 
-// The choices a company has on a manual journal. Accounts and periods without
-// a company are shared; departments and cost centers always have one.
+// The choices a company has on a manual journal. Accounts without a company are
+// shared; departments and cost centers always have one. Every company posts
+// into the same calendar: a ledger period is unique by its dates, so the ones
+// another company created are the only ones there are.
 const (
-	journalPeriodsSQL     = `SELECT p.id,p.code,p.code FROM periods p LEFT JOIN accounting_periods ap ON ap.period_id=p.id WHERE p.status='OPEN' AND (ap.company_id=$1 OR ap.company_id IS NULL)`
+	journalPeriodsSQL     = `SELECT p.id,p.code,p.code FROM periods p WHERE p.status='OPEN' AND $1::bigint > 0`
 	journalAccountsSQL    = `SELECT a.id,a.code,a.name FROM accounts a WHERE a.is_active AND (a.company_id=$1 OR a.company_id IS NULL)`
 	journalDepartmentsSQL = `SELECT d.id,d.code,d.name FROM departments d WHERE d.is_active AND d.company_id=$1`
 	journalCentersSQL     = `SELECT c.id,c.code,c.name FROM cost_centers c WHERE c.is_active AND c.company_id=$1`
 )
 
 // checkReferences refuses ids that the form would not have offered.
-func (h *Handler) checkReferences(ctx context.Context, companyID, periodID int64, lines []PostingLineInput) error {
+func (h *Handler) checkReferences(ctx context.Context, companyID int64, lines []PostingLineInput) error {
 	if h.db == nil {
 		return nil
 	}
@@ -178,15 +180,6 @@ func (h *Handler) checkReferences(ctx context.Context, companyID, periodID int64
 		if foreign {
 			return errForeignReference
 		}
-	}
-	// The period's own status is judged under lock when posting; here only its
-	// owner matters.
-	var foreign bool
-	if err := h.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM accounting_periods WHERE period_id=$1 AND company_id IS NOT NULL AND company_id<>$2)`, periodID, companyID).Scan(&foreign); err != nil {
-		return err
-	}
-	if foreign {
-		return errForeignReference
 	}
 	return nil
 }

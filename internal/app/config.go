@@ -17,6 +17,8 @@ type Config struct {
 	AppWriteTimeout   time.Duration `envconfig:"APP_WRITE_TIMEOUT" default:"15s"`
 	AppRequestTimeout time.Duration `envconfig:"APP_REQUEST_TIMEOUT" default:"30s"`
 	WorkerMetricsAddr string        `envconfig:"WORKER_METRICS_ADDR" default:":9091"`
+	// AppBaseURL is the public address of the application, for links in emails.
+	AppBaseURL string `envconfig:"APP_BASE_URL" default:""`
 	// MetricsToken is the bearer token a scraper sends to /metrics/prometheus.
 	// Empty means only signed-in operators can read it.
 	MetricsToken string `envconfig:"METRICS_TOKEN" default:""`

@@ -29,10 +29,13 @@ FROM ar_invoices i
 JOIN v_ar_invoice_balance b ON b.id = i.id
 JOIN customers c ON c.id = i.customer_id
 JOIN companies co ON co.id = c.company_id
-WHERE i.status = 'POSTED' AND b.balance > 0 AND i.due_at < $1
+WHERE i.status = 'POSTED' AND b.balance > 0
+  -- Whole days: due today is not overdue, and a scan that starts a moment
+  -- earlier than the last one still counts as the next day.
+  AND i.due_at::date < $1::date
   AND co.ar_reminder_interval_days IS NOT NULL
   AND c.is_active AND TRIM(COALESCE(c.email, '')) <> ''
-  AND (i.last_reminded_at IS NULL OR i.last_reminded_at <= $1::timestamptz - make_interval(days => co.ar_reminder_interval_days))`
+  AND (i.last_reminded_at IS NULL OR i.last_reminded_at::date <= $1::date - co.ar_reminder_interval_days)`
 
 type overdueInvoice struct {
 	ID       int64
@@ -100,6 +103,11 @@ func remindOne(ctx context.Context, db *pgxpool.Pool, client *asynq.Client, invo
 	}
 	sent := false
 	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		// The lock comes first and alone: a scan that waited for it then checks
+		// the invoice as the other one left it.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM ar_invoices WHERE id = $1 FOR UPDATE`, invoice.ID); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `UPDATE ar_invoices SET last_reminded_at = $1 WHERE id = $2 AND id IN (SELECT i.id`+overdueDue+`)`, now, invoice.ID)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err

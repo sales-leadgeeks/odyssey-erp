@@ -175,19 +175,9 @@ func (r *Repository) Balances(ctx context.Context, groupID, periodID int64) ([]B
 			GroupAccountID:   row.GroupAccountID,
 			GroupAccountCode: row.Code,
 			GroupAccountName: row.Name,
-			LocalAmount:      float64(row.LocalCcyAmt),
-			// Wait, SQLC generated int64 for Amounts because SUM returns bigint if input is integer?
-			// But amounts should be numeric/decimal.
-			// Let's check schema. `journal_lines` `debit`/`credit` are usually numeric.
-			// `SUM(numeric)` -> `numeric`.
-			// SQLC `numeric` -> `pgtype.Numeric`.
-			// Why did generated code show `int64`?
-			// "db_type: int8" override? No.
-			// Ah, `repo.sql.go` line 242 used `float64`.
-			// Generated code showed `LocalCcyAmt int64`.
-			// Let me double check generated code.
-			GroupAmount: float64(row.GroupCcyAmt),
-			MembersJSON: row.Members,
+			LocalAmount:      row.LocalCcyAmt,
+			GroupAmount:      row.GroupCcyAmt,
+			MembersJSON:      row.Members,
 		}
 	}
 	return balances, nil
@@ -222,8 +212,8 @@ func (r *Repository) ConsolBalancesByType(ctx context.Context, groupID int64, pe
 			GroupAccountCode: row.Code,
 			GroupAccountName: row.Name,
 			AccountType:      string(row.Type),
-			LocalAmount:      float64(row.LocalCcyAmt),
-			GroupAmount:      float64(row.GroupCcyAmt),
+			LocalAmount:      row.LocalCcyAmt,
+			GroupAmount:      row.GroupCcyAmt,
 			MembersJSON:      row.Members,
 		}
 	}
