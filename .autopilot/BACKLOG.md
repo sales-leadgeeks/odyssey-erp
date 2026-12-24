@@ -34,7 +34,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-05 | `[S]` SSO binding review (`internal/auth`) | doing: the unsafe flow is removed and its addresses lead back to the form; single sign-on itself is to be built with a rule for people of several companies |
 | S-06 | `[S]` Banking and accounting route permissions (`internal/app`, `internal/finance/banking`) | done 764728e, 625fa0a |
 | S-07 | `[S]` Treasury per-duty permissions (`internal/app`) | done 764728e, 625fa0a |
-| S-08 | `[S]` Distribution access control review (`internal/distribution`) | doing: route permissions done 764728e; company, lock and self-approval open |
+| S-08 | `[S]` Distribution access control review (`internal/distribution`) | done: company by the central check, own permission and another person for the approval, each status changes once |
 | S-09 | `[S]` Freight API route permissions (`internal/freight`) | done 764728e, 625fa0a |
 | S-10 | `[S]` Dashboard, analytics and insights scope (`internal/dashboard`, `analytics`, `insights`) | done 764728e, 625fa0a |
 | S-11 | `[S]` Operational endpoints and static pages (`internal/app`) | done 764728e, 625fa0a |
@@ -45,7 +45,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-16 | `[S]` Scoped role assignment and access-review effects (`internal/rbac`) | done: one set of rules in `internal/access`, for the pages and the older addresses |
 | S-17 | `[S]` Session lifecycle review (`internal/shared`) | done: `internal/shared/session.go`, 000166 (`TestSessionsEnd*`, `TestNobodyChooses*`) |
 | S-18 | `[S]` POS price, session and view/manage review (`internal/pos`) | done (price, tax and totals from the server; `pos.sell`; own session)  |
-| S-19 | `[S]` Projects write scope (`internal/projects`) | doing: records of other companies refused by the central check `internal/app/record_access.go`; view and manage still to be told apart |
+| S-19 | `[S]` Projects write scope (`internal/projects`) | done: every change takes `projects.manage`; the workflow itself is F-20 |
 | S-20 | `[S]` Export cell escaping in audit and payroll CSV (`internal/audit`, `payroll`) | done: `TestCSVCellsAreNeutralised` |
 | S-21 | `[S]` MRP hold release and JSON signing parity (`internal/mrp`) | done: the permissions of quality on both |
 | S-22 | `[S]` Approval engine: approver company, self-approval (`internal/approvals`) | done: policies by company 8935ce1; company, role scope, delegation and self-approval in `internal/approvals/repository.go` (000165, `TestNobodyApproves*`, `TestARoleApproves*`) |
@@ -58,7 +58,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-28 | `[S]` Tax and bank statement by-id scope (`internal/tax`, `internal/accounting/banks`, `internal/finance/banking`) | done: central check `internal/app/record_access.go` |
 | S-29 | `[S]` Journal, account, budget, elimination and consolidation scope (`internal/accounting`, `elimination`, `consol`) | doing: journals, eliminations, consolidation, accounts done; budgets open |
 | S-30 | An order whose approval was rejected cannot be freed: no reject route and the inbox entry is not reused; the repeater of an approval is recorded as its approver (`internal/approvals`) | done: decisions that did not arrive are repeated from the list, in the name of whoever took them (`TestADecisionReachesItsOrder`) |
-| S-31 | Cross-docking accepts a receipt without a company (`internal/wms`) | todo |
+| S-31 | Cross-docking accepts a receipt without a company (`internal/wms`) | done: the receipt has to carry the company |
 | S-32 | Codes of branches, warehouses and other master data are unique in the installation, so a second company cannot have a branch `HQ` (000001 `branches_code_key`); belongs to Phase 2 | todo |
 | S-33 | Styles of single pages apply everywhere: `analytics.css` aligns every cell of `.table-responsive` to the right, `close.css` and `login.css` restyle headers, cards and form labels. Mark numeric columns, then scope the rules; belongs to Phase 5, interface | todo |
 | S-34 | Rights for one branch: `rbac_user_role_assignments.branch_id` exists, but `v0.11-finance` does not serve `/branch/select` and the other profiles ignore the branch. No longer offered; existing rows count for the company. Belongs to Phase 2 | todo |

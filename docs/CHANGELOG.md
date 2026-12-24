@@ -74,6 +74,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   documents that will no longer be open to everybody with the permission. `v0.10-core`
   keeps what its certification describes. The list of documents, which was always
   empty, shows them.
+- A transfer between warehouses under `/distribution` is approved by somebody other
+  than its creator, administrators included, and says by whom. The query at the top of
+  migration `000169` lists those approved before.
 - Releasing a quality hold through `/mrp/quality-holds/{id}/release` also takes
   `qms.hold.manage`, and signing through `/mrp/compliance/signatures` takes
   `mrp.quality.approve` instead of `mrp.manage`, like the pages for both.

@@ -752,7 +752,8 @@ func (h *Handler) AddTransferItemHandler(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) ApproveTransferHandler(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := requestScope(r); err != nil {
+	_, actorID, err := requestScope(r)
+	if err != nil {
 		respondError(w, err)
 		return
 	}
@@ -761,7 +762,7 @@ func (h *Handler) ApproveTransferHandler(w http.ResponseWriter, r *http.Request)
 		respondClientError(w, err)
 		return
 	}
-	if err := h.service.ApproveTransfer(r.Context(), transferID); err != nil {
+	if err := h.service.ApproveTransfer(r.Context(), transferID, actorID); err != nil {
 		respondError(w, err)
 		return
 	}

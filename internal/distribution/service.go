@@ -10,6 +10,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+)
+
+var (
+	// ErrOwnTransfer refuses to approve a transfer that the approver created.
+	ErrOwnTransfer = fmt.Errorf("distribution: the creator of a transfer does not approve it: %w", shared.ErrForbidden)
+	// ErrStatusChanged reports that somebody else changed the record meanwhile.
+	ErrStatusChanged = fmt.Errorf("distribution: status has been changed by somebody else: %w", shared.ErrConflict)
 )
 
 // Service handles planning and distribution lifecycle transitions.
@@ -267,7 +275,7 @@ func (s *Service) MarkLoadReady(ctx context.Context, loadID int64) ([]string, er
 	if !valid {
 		return violations, fmt.Errorf("load violates planning rules")
 	}
-	if err := s.repo.UpdateLoadStatus(ctx, loadID, LoadStatusReady); err != nil {
+	if err := s.repo.UpdateLoadStatus(ctx, loadID, load.Status, LoadStatusReady); err != nil {
 		return nil, fmt.Errorf("failed to ready load: %w", err)
 	}
 	return violations, nil
@@ -368,7 +376,7 @@ func (s *Service) DispatchLoad(ctx context.Context, loadID int64, vehicleID, dri
 	if err := s.repo.UpdateLoadDispatch(ctx, loadID, vehicleID, driverID, carrierID, carrierService); err != nil {
 		return fmt.Errorf("failed to assign load transport: %w", err)
 	}
-	if err := s.repo.UpdateLoadStatus(ctx, loadID, LoadStatusDispatched); err != nil {
+	if err := s.repo.UpdateLoadStatus(ctx, loadID, LoadStatusReady, LoadStatusDispatched); err != nil {
 		return fmt.Errorf("failed to mark load dispatched: %w", err)
 	}
 	for _, shipmentID := range shipmentIDs {
@@ -379,7 +387,7 @@ func (s *Service) DispatchLoad(ctx context.Context, loadID int64, vehicleID, dri
 			return fmt.Errorf("failed to start shipment %d: %w", shipmentID, err)
 		}
 	}
-	if err := s.repo.UpdateLoadStatus(ctx, loadID, LoadStatusInTransit); err != nil {
+	if err := s.repo.UpdateLoadStatus(ctx, loadID, LoadStatusDispatched, LoadStatusInTransit); err != nil {
 		return fmt.Errorf("failed to mark load in transit: %w", err)
 	}
 	return nil
@@ -445,7 +453,7 @@ func (s *Service) DeliverLoad(ctx context.Context, loadID, actorID int64, delive
 			return fmt.Errorf("failed to deliver shipment %d: %w", shipmentID, err)
 		}
 	}
-	if err := s.repo.UpdateLoadStatus(ctx, loadID, LoadStatusDelivered); err != nil {
+	if err := s.repo.UpdateLoadStatus(ctx, loadID, LoadStatusInTransit, LoadStatusDelivered); err != nil {
 		return fmt.Errorf("failed to mark load delivered: %w", err)
 	}
 	return nil
@@ -551,7 +559,7 @@ func (s *Service) ApproveRoute(ctx context.Context, routeID int64) error {
 	if route.Status != RouteStatusOptimized {
 		return fmt.Errorf("can only approve OPTIMIZED routes, current status: %s", route.Status)
 	}
-	if err := s.repo.UpdateRouteStatus(ctx, routeID, RouteStatusApproved); err != nil {
+	if err := s.repo.UpdateRouteStatus(ctx, routeID, RouteStatusOptimized, RouteStatusApproved); err != nil {
 		return fmt.Errorf("failed to approve route: %w", err)
 	}
 	return nil
@@ -624,13 +632,18 @@ func (s *Service) AddTransferItem(ctx context.Context, transferID, productID int
 	return nil
 }
 
-func (s *Service) ApproveTransfer(ctx context.Context, transferID int64) error {
+// ApproveTransfer releases a transfer for dispatch. Nobody approves their own,
+// whatever rights they hold.
+func (s *Service) ApproveTransfer(ctx context.Context, transferID, actorID int64) error {
 	transfer, err := s.repo.GetTransferOrder(ctx, transferID)
 	if err != nil {
 		return fmt.Errorf("transfer order not found: %w", err)
 	}
 	if transfer.Status != TransferStatusDraft {
 		return fmt.Errorf("can only approve DRAFT transfers, current status: %s", transfer.Status)
+	}
+	if actorID <= 0 || transfer.CreatedBy == actorID {
+		return ErrOwnTransfer
 	}
 	lines, err := s.repo.GetTransferLines(ctx, transferID)
 	if err != nil {
@@ -644,7 +657,7 @@ func (s *Service) ApproveTransfer(ctx context.Context, transferID int64) error {
 			return fmt.Errorf("transfer line %d must have a positive quantity", line.ID)
 		}
 	}
-	if err := s.repo.UpdateTransferStatus(ctx, transferID, TransferStatusApproved); err != nil {
+	if err := s.repo.ApproveTransfer(ctx, transferID, actorID); err != nil {
 		return fmt.Errorf("failed to approve transfer: %w", err)
 	}
 	return nil
@@ -669,10 +682,10 @@ func (s *Service) DispatchTransfer(ctx context.Context, transferID int64, vehicl
 	if err := s.repo.UpdateTransferDispatch(ctx, transferID, vehicleID, driverID, carrierID); err != nil {
 		return fmt.Errorf("failed to dispatch transfer: %w", err)
 	}
-	if err := s.repo.UpdateTransferStatus(ctx, transferID, TransferStatusDispatched); err != nil {
+	if err := s.repo.UpdateTransferStatus(ctx, transferID, TransferStatusApproved, TransferStatusDispatched); err != nil {
 		return fmt.Errorf("failed to mark transfer dispatched: %w", err)
 	}
-	if err := s.repo.UpdateTransferStatus(ctx, transferID, TransferStatusInTransit); err != nil {
+	if err := s.repo.UpdateTransferStatus(ctx, transferID, TransferStatusDispatched, TransferStatusInTransit); err != nil {
 		return fmt.Errorf("failed to mark transfer in transit: %w", err)
 	}
 	return nil
@@ -695,7 +708,7 @@ func (s *Service) ReceiveTransfer(ctx context.Context, transferID int64, receive
 			return fmt.Errorf("failed to receive transfer line %d: %w", line.ID, err)
 		}
 	}
-	if err := s.repo.UpdateTransferStatus(ctx, transferID, TransferStatusReceived); err != nil {
+	if err := s.repo.UpdateTransferStatus(ctx, transferID, TransferStatusInTransit, TransferStatusReceived); err != nil {
 		return fmt.Errorf("failed to mark transfer received: %w", err)
 	}
 	_ = receivedAt // the repository records the receipt transition timestamp.

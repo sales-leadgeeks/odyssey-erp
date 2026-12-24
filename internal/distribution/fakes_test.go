@@ -124,8 +124,11 @@ func (r *fakeDistributionRepository) ListLoads(_ context.Context, companyID int6
 	return result, nil
 }
 
-func (r *fakeDistributionRepository) UpdateLoadStatus(_ context.Context, id int64, status LoadStatus) error {
+func (r *fakeDistributionRepository) UpdateLoadStatus(_ context.Context, id int64, from, status LoadStatus) error {
 	load := r.loads[id]
+	if load.Status != from {
+		return ErrStatusChanged
+	}
 	load.Status = status
 	now := time.Now().UTC()
 	if status == LoadStatusDispatched || status == LoadStatusInTransit {
@@ -177,7 +180,10 @@ func (r *fakeDistributionRepository) ListRoutes(_ context.Context, companyID int
 	return result, nil
 }
 
-func (r *fakeDistributionRepository) UpdateRouteStatus(_ context.Context, id int64, status RouteStatus) error {
+func (r *fakeDistributionRepository) UpdateRouteStatus(_ context.Context, id int64, from, status RouteStatus) error {
+	if r.routes[id].Status != from {
+		return ErrStatusChanged
+	}
 	r.routes[id].Status = status
 	return nil
 }
@@ -306,9 +312,16 @@ func (r *fakeDistributionRepository) ListTransferOrders(_ context.Context, compa
 	return result, nil
 }
 
-func (r *fakeDistributionRepository) UpdateTransferStatus(_ context.Context, id int64, status TransferStatus) error {
+func (r *fakeDistributionRepository) UpdateTransferStatus(_ context.Context, id int64, from, status TransferStatus) error {
+	if r.transfers[id].Status != from {
+		return ErrStatusChanged
+	}
 	r.transfers[id].Status = status
 	return nil
+}
+
+func (r *fakeDistributionRepository) ApproveTransfer(ctx context.Context, id, _ int64) error {
+	return r.UpdateTransferStatus(ctx, id, TransferStatusDraft, TransferStatusApproved)
 }
 
 func (r *fakeDistributionRepository) UpdateTransferDispatch(_ context.Context, id int64, vehicleID, driverID, carrierID *int64) error {

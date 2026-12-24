@@ -43,7 +43,7 @@ All endpoints require an authenticated session with a `company_id` scope.
 | `GET` | `/distribution/transfers` | List transfer orders; accepts `status` |
 | `POST` | `/distribution/transfers` | Create a draft transfer order |
 | `POST` | `/distribution/transfers/{id}/lines` | Add a transfer line |
-| `POST` | `/distribution/transfers/{id}/approve` | Validate and approve a transfer |
+| `POST` | `/distribution/transfers/{id}/approve` | Validate and approve a transfer, by somebody other than its creator |
 | `POST` | `/distribution/transfers/{id}/dispatch` | Assign transport and start transit |
 | `POST` | `/distribution/transfers/{id}/receive` | Receive all requested quantities |
 

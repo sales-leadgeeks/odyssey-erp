@@ -114,10 +114,11 @@ func (r *SQLRepository) CreatePutAwayTask(ctx context.Context, task PutAwayTask)
 }
 
 // CreateCrossDockingPlan returns ErrNotFound for a receipt, sales order or
-// product that the company does not have.
+// product that the company does not have. A receipt that carries no company is
+// nobody's.
 func (r *SQLRepository) CreateCrossDockingPlan(ctx context.Context, plan CrossDockingPlan) (CrossDockingPlan, error) {
 	err := r.pool.QueryRow(ctx, `INSERT INTO wms_cross_docking_plans (company_id, product_id, source_receipt_id, target_order_id, quantity, status)
-		SELECT o.company_id, p.id, g.id, o.id, $5, $6 FROM sales_orders o JOIN grns g ON g.id = $3 AND COALESCE(g.company_id, o.company_id) = o.company_id
+		SELECT o.company_id, p.id, g.id, o.id, $5, $6 FROM sales_orders o JOIN grns g ON g.id = $3 AND g.company_id = o.company_id
 		JOIN products p ON p.id = $2 AND COALESCE(p.company_id, o.company_id) = o.company_id
 		WHERE o.id = $4 AND o.company_id = $1 RETURNING id`,
 		plan.CompanyID, plan.ProductID, plan.SourceReceiptID, plan.TargetOrderID, plan.Quantity, plan.Status).Scan(&plan.ID)
