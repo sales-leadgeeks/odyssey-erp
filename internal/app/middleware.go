@@ -143,7 +143,10 @@ func MiddlewareStack(cfg MiddlewareConfig) []func(http.Handler) http.Handler {
 	if cfg.Config != nil {
 		var err error
 		if trusted, err = parseTrustedProxies(cfg.Config.TrustedProxies); err != nil {
+			// LoadConfig refuses such a list. Here nobody is trusted: this is the
+			// address of no peer, and an empty list would be the built-in one.
 			cfg.Logger.Error("read trusted proxies; none is trusted", slog.Any("error", err))
+			trusted = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/32")}
 		}
 	}
 	signedInRequests := 300

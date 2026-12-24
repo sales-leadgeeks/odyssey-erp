@@ -38,6 +38,22 @@ func TestLoadConfigRefusesProviderDoublesInService(t *testing.T) {
 	}
 }
 
+// TestLoadConfigRefusesProxiesItCannotRead: without a list private networks are
+// trusted, so a mistake must not count as no list.
+func TestLoadConfigRefusesProxiesItCannotRead(t *testing.T) {
+	t.Setenv("SESSION_SECRET", "session")
+	t.Setenv("CSRF_SECRET", "csrf")
+	t.Setenv("RELEASE_PROFILE", "full")
+	t.Setenv("TRUSTED_PROXIES", "203.0.113.0/244")
+	if _, err := LoadConfig(); err == nil {
+		t.Fatal("a network that does not exist was accepted")
+	}
+	t.Setenv("TRUSTED_PROXIES", "127.0.0.1,203.0.113.0/24")
+	if _, err := LoadConfig(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLoadConfigAcceptsCoreProfile(t *testing.T) {
 	t.Setenv("APP_ENV", "staging")
 	t.Setenv("SESSION_SECRET", "test-session-secret")

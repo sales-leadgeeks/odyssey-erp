@@ -24,17 +24,25 @@
   </section>
 </div>
 <script>
-async function submitBOM(path, payload) {
-  const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
-  if (!response.ok) throw new Error(await response.text());
-  window.location.reload();
+async function submitBOM(event, path, payload) {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector('[type="submit"]');
+  button.disabled = true;
+  try {
+    const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+    if (!response.ok) throw new Error(await response.text());
+    window.location.reload();
+  } catch (error) {
+    button.disabled = false;
+    alert(error.message);
+  }
 }
-document.getElementById('bom-revision-create')?.addEventListener('submit', async (event) => {
-  event.preventDefault(); const form = new FormData(event.currentTarget);
-  try { await submitBOM('/mrp/boms/' + form.get('source_bom_id') + '/revisions', {version: form.get('version'), effective_from: form.get('effective_from') + 'T00:00:00Z', change_reason: form.get('change_reason')}); } catch (error) { alert(error.message); }
+document.getElementById('bom-revision-create')?.addEventListener('submit', (event) => {
+  const form = new FormData(event.currentTarget);
+  submitBOM(event, '/mrp/boms/' + form.get('source_bom_id') + '/revisions', {version: form.get('version'), effective_from: form.get('effective_from') + 'T00:00:00Z', change_reason: form.get('change_reason')});
 });
-document.querySelectorAll('.bom-approve').forEach((form) => form.addEventListener('submit', async (event) => {
-  event.preventDefault(); try { await submitBOM('/mrp/boms/' + form.dataset.bomId + '/approve', {change_reason: new FormData(form).get('change_reason')}); } catch (error) { alert(error.message); }
+document.querySelectorAll('.bom-approve').forEach((form) => form.addEventListener('submit', (event) => {
+  submitBOM(event, '/mrp/boms/' + form.dataset.bomId + '/approve', {change_reason: new FormData(form).get('change_reason')});
 }));
 </script>
 {{ end }}

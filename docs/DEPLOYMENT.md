@@ -706,7 +706,7 @@ psql "$PG_DSN" -c "SELECT email FROM users WHERE totp_secret LIKE 'v1:%'"
 ```
 
 ```bash
-/opt/odyssey/current/bootstrap-admin --reset-second-step person@example.com
+PG_DSN=... /opt/odyssey/current/bootstrap-admin --reset-second-step person@example.com
 ```
 
 ```bash

@@ -42,13 +42,18 @@ Each proxy appends who asked it, so the last entry that is not one of them count
 `TRUSTED_PROXIES` lists their addresses or networks. Without it, one proxy on the
 same host or in a private network is assumed: the last entry counts, whatever it is.
 
+- **No proxy, for example Compose on a developer's machine or an office network:** set
+  `TRUSTED_PROXIES=127.0.0.1`. Without it, whoever is in the private network can name
+  any address as if they were the proxy.
 - **One nginx on the same host:** set `TRUSTED_PROXIES=127.0.0.1,::1`, and let the
-  application listen on `127.0.0.1:8080` only.
+  application listen on `127.0.0.1:8080` only. When the application runs in a
+  container, it sees nginx as the gateway of the container network, such as
+  `172.17.0.1`; list that address.
 - **Several proxies in a row, or a load balancer or CDN:** list all of them, with the
   published networks of the provider. Otherwise all visitors count as one address, and
   soon get "too many requests".
 - **Never list a network in which users sit.** Whoever is in a listed network can claim
-  any address, and guess passwords without a limit. That is also why the port of the
+  any address, and guess passwords without a limit. A mistake in the list stops the application. That is also why the port of the
   application must not be reachable for them.
 
 ## Second step

@@ -69,6 +69,12 @@ const Forms = {
     // collected the form: a disabled button is left out, and its name with it.
     setupSubmitGuard(form) {
         let sent = false;
+        let disabled = [];
+        const release = () => {
+            sent = false;
+            disabled.forEach(button => { button.disabled = false; });
+            disabled = [];
+        };
         form.addEventListener('submit', (e) => {
             if (sent) {
                 e.preventDefault();
@@ -77,14 +83,17 @@ const Forms = {
             }
             sent = true;
             setTimeout(() => {
-                if (e.defaultPrevented) {
-                    // A script sends it, or the user was asked and declined.
-                    setTimeout(() => { sent = false; }, 1000);
-                    return;
+                if (!e.defaultPrevented) {
+                    disabled = [...form.querySelectorAll('[type="submit"]')].filter(button => !button.disabled);
+                    disabled.forEach(button => { button.disabled = true; });
                 }
-                form.querySelectorAll('[type="submit"]').forEach(button => { button.disabled = true; });
+                // The page stays when a script sends the form, when the user declined to
+                // send it, and when the answer is a file.
+                if (e.defaultPrevented || 'download' in form.dataset) setTimeout(release, 1000);
             });
         }, true);
+        // Going back shows the page as it was left.
+        window.addEventListener('pageshow', (e) => { if (e.persisted) release(); });
     },
 
     setupCurrencyInputs() {

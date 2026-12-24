@@ -136,6 +136,10 @@ func LoadConfig() (*Config, error) {
 	if cfg.ConnectorDevelopmentMode && (cfg.AppEnv == "staging" || cfg.IsFinanceSandbox() || cfg.IsProduction()) {
 		return nil, errors.New("CONNECTORS_DEVELOPMENT_MODE must be false for staging, finance-sandbox, or production")
 	}
+	// A list with a mistake in it must not fall back to the built-in one.
+	if _, err := parseTrustedProxies(cfg.TrustedProxies); err != nil {
+		return nil, err
+	}
 	if cfg.PGMaxConns < 0 {
 		return nil, errors.New("PG_MAX_CONNS must not be negative")
 	}
