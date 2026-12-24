@@ -106,14 +106,14 @@ title and module only. Rediscover the detail from the code; fix them early.
 |---|---|---|
 | L-01 | Inventory sync always queued for company 1 and requires connector values that do not exist (`internal/integration/hooks.go:441`, `internal/connectors/service.go:466`) | todo |
 | L-02 | Freight records the company as actor (`internal/freight/service.go:208,219,272,324`, `gl_posting.go:264,345,367`) | todo |
-| L-03 | Stock take and adjustment reuse one transaction code per line, so 2+ lines never post, and the ledger entry of line 1 survives (`internal/inventory/service.go:665,834`) | todo |
-| L-04 | Numbering clashes: `ADJ/YYYYMM/nano%1000`, nano-based PR/PO/GRN/ST numbers, unlocked MAX+1 for returns (000041:185), CMMS work orders COUNT+1; use `document_sequences` per company | todo |
+| L-03 | Stock take and adjustment reuse one transaction code per line, so 2+ lines never post, and the ledger entry of line 1 survives (`internal/inventory/service.go:665,834`) | done: `TestAnAdjustmentPostsAllItsLines`, `TestAStockTakePostsTheLastCountOfEachProduct` |
+| L-04 | Numbering clashes: `ADJ/YYYYMM/nano%1000`, nano-based PR/PO/GRN/ST numbers, unlocked MAX+1 for returns (000041:185), CMMS work orders COUNT+1; use `document_sequences` per company | doing: one locked generator (000152) for sales, purchasing, stock, payables, receivables and maintenance; shipments, trips and customer codes keep their own |
 | L-05 | PR-based purchase orders always have price 0 (`internal/procurement/service.go:237`) | todo |
-| L-06 | GRN posting commits per line and posts to the ledger after commit (`internal/procurement/service.go:514-566`) | todo |
-| L-07 | Positive adjustments and stock-take gains are valued at zero (`internal/inventory/service.go:664,835`); FIFO valuation inverted (`service.go:890`) | todo |
-| L-08 | Transfers are two transactions, use a typed unit cost and skip holds (`internal/inventory/service.go:376`) | todo |
+| L-06 | GRN posting commits per line and posts to the ledger after commit (`internal/procurement/service.go:514-566`) | done: `TestAReceiptIsPostedWholeOrNotAtAll`, `TestSimultaneousReceiptsAllCount` |
+| L-07 | Positive adjustments and stock-take gains are valued at zero (`internal/inventory/service.go:664,835`); FIFO valuation inverted (`service.go:890`) | done: 000153, `TestAdjustmentTakesItsCostFromStock`, `TestFIFOValuesTheStockAtItsLastReceipts` |
+| L-08 | Transfers are two transactions, use a typed unit cost and skip holds (`internal/inventory/service.go:376`) | done: `TestATransferKeepsTheValue`, `TestTransferRespectsHolds` |
 | L-09 | Reorder requests always fail over HTTP (`cmd/odyssey/main.go:319`) | done 594217b |
-| L-10 | Procurement audit never stored: actor 0 (`internal/procurement/service.go:902,530`) | todo |
+| L-10 | Procurement audit never stored: actor 0 (`internal/procurement/service.go:902,530`) | done 81b7a25 |
 | L-11 | Contracts: create fixed in a0d318c; still no submit route, JSON-only, templates never rendered, scorecard and expiry jobs are TODO, variances never checked on PO approval (`internal/procurement/contracts_integration.go`) | doing |
 | L-12 | Purchase returns have no routes (`internal/procurement/service.go:616`) | todo |
 | L-13 | Logistics: `logistics.NewHandler` never built, trip completion skips effects (`internal/logistics/service.go:262-437`), dead links, forms without tokens, invoice button posts nothing | doing: rate card form, form tokens and dead links done; `logistics.NewHandler`, trip effects and the invoice button open |
@@ -123,6 +123,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 | L-17 | Procurement UI: no PR submit or list, no GRN post button, no PO reject, one-line forms, dead detail links, no navigation | doing: receipt page with posting, dead links done; request list and submit, PO reject, multi-line forms, navigation open |
 | L-18 | `inventory:revaluation` and `procurement:reindex` only print and are never enqueued (`jobs/`) | todo |
 | L-19 | UI and seed create suppliers/products without company, which RFQ and WMS then reject | doing: UI stamps the company 1e34d0d; seed still creates shared products and suppliers |
+| L-20 | Outbound stock never reduces `inventory_lots.qty_on_hand` and never releases a serial (`internal/inventory/service.go`), so lots only grow | todo |
+| L-21 | Issuing material posts no journal while completion credits the WIP account, so WIP only goes down (`internal/mrp/production.go`) | todo |
 
 ### Platform, quality and manufacturing
 | Id | Item | Status |
@@ -170,6 +172,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 | X-14 | Request bodies have no limit of their own outside JSON; set one per route kind (part of Phase 5) | todo |
 | X-15 | An elimination rule stores any `group_id` (`internal/elimination/service.go`); check that the group holds both companies | todo |
 | X-16 | Mail identity lasts 10 seconds (`jobs/`): a double click across the boundary sends two. Use an id from the form | todo |
+| X-17 | A record of another company answers 404 and one without permission 403, so a signed-in user can tell which numbers exist elsewhere (`internal/app/record_access.go`). Accepted: numbers are sequential, the answer shows nothing else | shelved: accepted risk, see decision 27 |
+| X-18 | `/portal/admin/invitations` stores a second party id of the other type unchecked (`internal/portal`) | todo |
 
 ## Phases 2 to 6
 Seeded from the prompt, section 6; split into items when the phase opens. Extra
