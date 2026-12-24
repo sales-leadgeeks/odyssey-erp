@@ -14,6 +14,10 @@ type BalanceScope struct {
 	AsOf      time.Time
 	From      time.Time
 	YearStart time.Time
+	// CashOnly leaves out entries that neither an asset nor a liability is part of, such
+	// as a closing journal: they move no cash, and would show the earnings of a year as
+	// money of its owners.
+	CashOnly bool
 }
 
 // YearStart returns the first day of the fiscal year of day, for years that

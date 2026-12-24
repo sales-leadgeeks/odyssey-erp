@@ -76,7 +76,8 @@ func BuildBalanceSheet(accounts []AccountBalance) BalanceSheet {
 
 	total := liabilities.Total + equity.Total
 	difference := assets.Total - total
-	if math.Abs(difference) < 0.005 {
+	// Adding up large amounts is off by a few units in the last of about 16 digits.
+	if math.Abs(difference) < max(0.005, math.Abs(total)*1e-13) {
 		difference = 0
 	}
 	return BalanceSheet{Assets: assets, Liabilities: liabilities, Equity: equity, TotalLiabilitiesAndEquity: total, Difference: difference}

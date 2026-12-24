@@ -76,6 +76,16 @@ func TestBuildBalanceSheet(t *testing.T) {
 	if got := BuildBalanceSheet(accounts).Difference; got != 1 {
 		t.Fatalf("difference = %v", got)
 	}
+	// Forty trillion in many accounts, each with cents.
+	var large []AccountBalance
+	for i := range 400 {
+		amount := 100_000_000_000 + float64(i)/7
+		large = append(large, AccountBalance{Code: "1", Type: "ASSET", Debit: amount})
+		large = append(large, AccountBalance{Code: "2", Type: []string{"LIABILITY", "REVENUE"}[i%2], Opening: -amount / 3, Credit: amount - amount/3})
+	}
+	if sheet := BuildBalanceSheet(large); sheet.Difference != 0 {
+		t.Fatalf("difference = %v of %v", sheet.Difference, sheet.Assets.Total)
+	}
 }
 
 func TestYearStart(t *testing.T) {

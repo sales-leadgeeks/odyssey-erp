@@ -210,8 +210,8 @@ func TestReportPDFAsOf(t *testing.T) {
 		wantAsOf  time.Time
 		wantLabel string
 	}{
-		{"absent", "", time.Time{}, "Period as of 30 Jun 2026 ·"},
-		{"empty", "?as_of=", time.Time{}, "Period as of 30 Jun 2026 ·"},
+		{"absent", "", time.Date(2026, time.June, 30, 0, 0, 0, 0, time.UTC), "Period as of 30 Jun 2026 ·"},
+		{"empty", "?as_of=", time.Date(2026, time.June, 30, 0, 0, 0, 0, time.UTC), "Period as of 30 Jun 2026 ·"},
 		{"given", "?as_of=2026-03-31", time.Date(2026, time.March, 31, 0, 0, 0, 0, time.UTC), "Period as of 31 Mar 2026 ·"},
 	}
 	for _, rc := range pdfRoutes() {

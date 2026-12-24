@@ -129,7 +129,7 @@ func TestWriteScopeErrorMapsCompanyRequiredTo403(t *testing.T) {
 }
 
 // TestReportAsOfParameter: Trial Balance, Balance Sheet and Cash Flow read an
-// optional as_of date; absent or empty means no bound, invalid means 400.
+// optional as_of date; absent or empty means today, invalid means 400.
 func TestReportAsOfParameter(t *testing.T) {
 	engine, err := view.NewEngine()
 	if err != nil {
@@ -143,8 +143,8 @@ func TestReportAsOfParameter(t *testing.T) {
 		wantStatus int
 		wantAsOf   time.Time
 	}{
-		{"absent", "", http.StatusOK, time.Time{}},
-		{"empty", "?as_of=", http.StatusOK, time.Time{}},
+		{"absent", "", http.StatusOK, time.Date(2026, time.June, 30, 0, 0, 0, 0, time.UTC)},
+		{"empty", "?as_of=", http.StatusOK, time.Date(2026, time.June, 30, 0, 0, 0, 0, time.UTC)},
 		{"valid", "?as_of=2026-06-15", http.StatusOK, time.Date(2026, time.June, 15, 0, 0, 0, 0, time.UTC)},
 		{"invalid month", "?as_of=2026-13-01", http.StatusBadRequest, time.Time{}},
 		{"wrong layout", "?as_of=15/06/2026", http.StatusBadRequest, time.Time{}},
@@ -175,11 +175,7 @@ func TestReportAsOfParameter(t *testing.T) {
 				}
 				if hc.name == "balance sheet" {
 					body := rec.Body.String()
-					day := tc.wantAsOf
-					if day.IsZero() {
-						day = h.now()
-					}
-					if !strings.Contains(body, "as of</span> "+day.Format("02 Jan 2006")+".") || strings.Contains(body, "00:00") {
+					if !strings.Contains(body, "as of</span> "+tc.wantAsOf.Format("02 Jan 2006")+".") || strings.Contains(body, "00:00") {
 						t.Fatalf("balance sheet as_of label wrong: %s", body)
 					}
 				}

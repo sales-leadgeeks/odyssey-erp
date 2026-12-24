@@ -548,8 +548,8 @@ func (h *Handler) reportScope(w http.ResponseWriter, r *http.Request) (reports.B
 }
 
 // reportAsOf applies the optional as_of=YYYY-MM-DD query parameter (Trial
-// Balance, Balance Sheet, Cash Flow) to scope. Absent or empty means no date
-// bound; any other value must parse as a date in or after 1900 (so that, for
+// Balance, Balance Sheet, Cash Flow) to scope. Absent or empty means today, see
+// reportYear; any other value must parse as a date in or after 1900 (so that, for
 // example, 0001-01-01 cannot pass as a zero "no bound" date), else it writes
 // 400 and returns false.
 func reportAsOf(w http.ResponseWriter, r *http.Request, scope *reports.BalanceScope) bool {
@@ -578,10 +578,13 @@ func (h *Handler) reportYear(w http.ResponseWriter, r *http.Request, scope *repo
 	if !ok {
 		return books, false
 	}
-	last := scope.AsOf
-	if last.IsZero() {
-		last = h.now()
+	// Without a day it is today: entries with a later date, perhaps of the next year, do
+	// not belong to a report that names this day.
+	if scope.AsOf.IsZero() {
+		now := h.now()
+		scope.AsOf = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	}
+	last := scope.AsOf
 	scope.YearStart = reports.YearStart(last, books.FiscalYearStart)
 	scope.From = scope.YearStart
 	if raw := r.URL.Query().Get("from"); raw != "" {
@@ -597,15 +600,8 @@ func (h *Handler) reportYear(w http.ResponseWriter, r *http.Request, scope *repo
 
 // reportFields are what the pages of cumulative reports show besides the report.
 func (h *Handler) reportFields(report any, scope reports.BalanceScope, books Books) map[string]any {
-	last := scope.AsOf
-	data := map[string]any{"Report": report, "Currency": books.Currency, "From": scope.From, "FromValue": scope.From.Format(time.DateOnly)}
-	if last.IsZero() {
-		last = h.now()
-	} else {
-		data["AsOfValue"] = last.Format(time.DateOnly)
-	}
-	data["AsOf"] = time.Date(last.Year(), last.Month(), last.Day(), 0, 0, 0, 0, time.UTC)
-	return data
+	return map[string]any{"Report": report, "Currency": books.Currency, "From": scope.From, "FromValue": scope.From.Format(time.DateOnly),
+		"AsOf": scope.AsOf, "AsOfValue": scope.AsOf.Format(time.DateOnly)}
 }
 
 // writeScopeError writes 403 for accounts.ErrCompanyRequired (a second line
@@ -699,6 +695,7 @@ func (h *Handler) handleCashFlow(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	scope.CashOnly = true
 	balances, err := h.accountService.ListBalances(r.Context(), scope)
 	if writeScopeError(w, err) {
 		return

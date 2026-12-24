@@ -75,6 +75,14 @@ func TestReportsOverTwoFiscalYears(t *testing.T) {
 		require.Contains(t, flow, "Net Change in Cash 57,00")
 		require.Equal(t, http.StatusBadRequest, c.do(http.MethodGet, "/accounting/trial-balance?as_of=2011-08-31&from=2010-12-31", nil, nil).Code)
 
+		// What is dated later than today does not count without a day.
+		tomorrow := f.text(`SELECT (CURRENT_DATE+1)::text`)
+		now := func() string { return strings.Join(read("/accounting/balance-sheet"), "|") }
+		today := now()
+		post(tomorrow, cash, sales, "4321", company)
+		require.Equal(t, today, now())
+		require.Contains(t, strings.Join(read("/accounting/balance-sheet?as_of="+tomorrow), "|"), "11 — Cash 5.577,75")
+
 		// A company whose year starts in July.
 		path := fmt.Sprintf("/masterdata/companies/%d", company)
 		form := url.Values{"code": {"A" + f.suffix}, "name": {"A"}, "fiscal_year_start": {"7"}}
@@ -94,7 +102,9 @@ func TestReportsOverTwoFiscalYears(t *testing.T) {
 
 		// An accountant who closed the years by hand finds nothing twice.
 		post("2011-06-30", sales, capital, "350", company)
+		before := read("/accounting/cash-flow?as_of=2011-06-29&from=2010-07-01")
 		post("2011-06-30", capital, rent, "100.25", company)
+		require.Equal(t, before, read("/accounting/cash-flow?as_of=2011-06-30&from=2010-07-01"), "closing a year moves no cash")
 		sheet = read("/accounting/balance-sheet?as_of=2011-08-31")
 		require.Contains(t, sheet, "31 — Capital 1.249,75")
 		require.NotContains(t, strings.Join(sheet, "|"), "Earnings of earlier years")
