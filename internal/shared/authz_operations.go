@@ -24,6 +24,7 @@ const (
 	PermPOSManage      = "pos.manage"
 	PermProjectsView   = "projects.view"
 	PermProjectsManage = "projects.manage"
+	PermProjectsTime   = "projects.time"
 
 	// PermSystemOperationsView opens the job queue and metrics pages.
 	PermSystemOperationsView = "system.operations.view"
@@ -52,6 +53,7 @@ func OperationsScopes() []string {
 		PermPOSManage,
 		PermProjectsView,
 		PermProjectsManage,
+		PermProjectsTime,
 		PermSystemOperationsView,
 	}
 }

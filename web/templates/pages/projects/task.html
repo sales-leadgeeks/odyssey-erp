@@ -1,0 +1,31 @@
+{{ define "pages/projects/task.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $t := .Data.Task }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ $t.Name }}</h1>
+            <p class="page-subtitle">{{ .Data.Project.Code }} {{ .Data.Project.Name }} · {{ $t.Code }} · {{ $t.Spent }} <span>jam disetujui / hours approved</span></p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/projects/workspace/{{ .Data.Project.ID }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card">
+            {{ if .Data.Ended }}<p class="text-muted">Proyek ini tidak menerima perubahan. / This project does not take changes.</p>{{ else }}
+            <form class="form-grid" method="post" action="/projects/workspace/{{ .Data.Project.ID }}/tasks/{{ $t.ID }}">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Kode / Code</span><input class="form-input" name="code" value="{{ $t.Code }}" maxlength="50" required></label>
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" value="{{ $t.Name }}" maxlength="300" required></label>
+                <label class="form-group"><span class="form-label">Status</span><select class="form-select" name="status">{{ range .Data.TaskStatuses }}<option{{ if eq . $t.Status }} selected{{ end }}>{{ . }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="assignee_id"><option value="">-- belum ada / none yet --</option>{{ range .Data.Members }}<option value="{{ .UserID }}"{{ if $t.AssigneeID }}{{ if eq .UserID (val $t.AssigneeID) }} selected{{ end }}{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Mulai / Start</span><input class="form-input" type="date" name="starts_on" value="{{ formatDateInput $t.Starts }}"></label>
+                <label class="form-group"><span class="form-label">Selesai / End</span><input class="form-input" type="date" name="ends_on" value="{{ formatDateInput $t.Ends }}"></label>
+                <label class="form-group"><span class="form-label">Perkiraan (jam) / Estimate (hours)</span><input class="form-input" name="estimated_hours" inputmode="decimal" value="{{ $t.Estimate }}"></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Simpan / Save</button></div>
+            </form>
+            {{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

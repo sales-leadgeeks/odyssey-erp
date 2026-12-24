@@ -31,6 +31,7 @@
 @import url('./components/progress.css');
 @import url('./components/combobox.css');
 @import url('./components/search.css');
+@import url('./components/schedule.css');
 
 /* Pages */
 @import url('./pages/dashboard.css');

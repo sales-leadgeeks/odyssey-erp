@@ -1,0 +1,65 @@
+{{ define "pages/projects/hours.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $e := .Data.Entry }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Simpan sebagai draf, lalu ajukan kepada manajer proyek. / Save as drafts, then submit them to the manager of the project.</p>
+        </div>
+        <div class="page-header__actions">{{ if .Data.Manage }}<a class="btn btn--secondary" href="/projects/hours/decisions">Persetujuan / Approvals</a>{{ end }}{{ if $e.ID }}<a class="btn btn--secondary" href="/projects/hours">Batal / Cancel</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        <section class="card mb-6">
+            <div class="card__header"><h2 class="card__title">{{ if $e.ID }}Ubah / Change{{ else }}Catat jam / Book hours{{ end }}</h2></div>
+            {{ if $e.Note }}<p><span>Ditolak / Rejected</span>: {{ $e.Note }}</p>{{ end }}
+            {{ if .Data.Choices }}
+            <form class="form-grid" method="post" action="/projects/hours{{ if $e.ID }}/{{ $e.ID }}{{ end }}">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Tugas / Task</span><select class="form-select" name="task_id" required><option value="">-- pilih / choose --</option>{{ range .Data.Choices }}<option value="{{ .Task }}"{{ if eq .Task $e.TaskID }} selected{{ end }}>{{ .Project }} · {{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Tanggal / Date</span><input class="form-input" type="date" name="work_date" value="{{ $e.WorkDate }}" required></label>
+                <label class="form-group"><span class="form-label">Jam / Hours</span><input class="form-input" name="hours" inputmode="decimal" value="{{ $e.Hours }}" placeholder="7.5" required></label>
+                <label class="form-group"><span class="form-label">Keterangan / Description</span><input class="form-input" name="description" value="{{ $e.Description }}" maxlength="1000"></label>
+                <label class="check"><input class="check__input" type="checkbox" name="billable" value="1"{{ if $e.Billable }} checked{{ end }}><span>Ditagihkan / Billable</span></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Simpan / Save</button></div>
+            </form>
+            {{ else }}<p class="text-muted">Anda belum menjadi anggota proyek yang terbuka dengan tugas. Hubungi manajer proyek. / You are not a member of an open project with tasks yet. Ask the manager of the project.</p>{{ end }}
+        </section>
+        <section class="card card-table">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Ajukan / Submit</th><th scope="col">Tanggal / Date</th><th scope="col">Tugas / Task</th><th scope="col">Keterangan / Description</th><th scope="col" class="numeric-right">Jam / Hours</th><th scope="col">Status</th><th scope="col"></th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Sheets }}
+                        <tr>
+                            <td>{{ if eq .Status "DRAFT" }}<input class="check__input" type="checkbox" form="submit-hours" name="sheet" value="{{ .ID }}" checked aria-label="Ajukan / Submit {{ .WorkDate }} {{ .Task }}">{{ end }}</td>
+                            <td>{{ .WorkDate }}</td>
+                            <td>{{ .Task }}<br><small class="text-muted">{{ .Project }}</small></td>
+                            <td>{{ .Description }}</td>
+                            <td class="numeric-right">{{ .Hours }}</td>
+                            <td><span class="badge">{{ .Status }}</span>{{ if and .Note (eq .Status "REJECTED") }}<br><small>{{ .Note }}</small>{{ end }}</td>
+                            <td>{{ if or (eq .Status "DRAFT") (eq .Status "REJECTED") }}
+                                <form class="button-group" method="post" action="/projects/hours/{{ .ID }}/remove">
+                                    <a class="btn btn--secondary btn--sm" href="/projects/hours/{{ .ID }}">Ubah / Change</a>
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button class="btn btn--secondary btn--sm" type="submit">Hapus / Delete</button>
+                                </form>{{ end }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="7" class="table-empty">Belum ada jam kerja. / No hours yet.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+            <form id="submit-hours" class="button-group mt-6" method="post" action="/projects/hours/submit">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <button class="btn btn--primary" type="submit">Ajukan yang dipilih / Submit the chosen ones</button>
+            </form>
+            {{ if or .Data.Before .Data.After }}
+            <nav class="button-group mt-6" aria-label="Halaman / Pages">
+                {{ with .Data.Before }}<a class="btn btn--secondary btn--sm" href="/projects/hours?page={{ . }}">Lebih baru / Newer</a>{{ end }}
+                {{ with .Data.After }}<a class="btn btn--secondary btn--sm" href="/projects/hours?page={{ . }}">Lebih lama / Older</a>{{ end }}
+            </nav>
+            {{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

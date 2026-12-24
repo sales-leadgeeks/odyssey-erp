@@ -1,43 +1,46 @@
 package projects
 
 import (
-	"context"
-	"github.com/stretchr/testify/require"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
-type memoryRepo struct {
-	project Project
-	task    Task
-	sheet   Timesheet
-	member  bool
+func TestThePlanPlacesTasksInTime(t *testing.T) {
+	on := func(text string) *time.Time {
+		date, err := day(text)
+		require.NoError(t, err)
+		return date
+	}
+	plan := Plan([]Task{
+		{Code: "A", Status: "DONE", Starts: on("2026-01-01"), Ends: on("2026-01-10")},
+		{Code: "B", Status: "OPEN", Starts: on("2026-01-11"), Ends: on("2026-01-31")},
+		{Code: "C", Status: "OPEN", Ends: on("2026-02-10")},
+		{Code: "D", Status: "OPEN"},
+		{Code: "E", Status: "CANCELLED", Starts: on("2020-01-01")},
+	}, []Milestone{{Name: "Launch", DueDate: "2026-04-10", Status: "PENDING"}, {Name: "Dropped", DueDate: "2030-01-01", Status: "CANCELLED"}}, *on("2026-02-05"))
+	require.Equal(t, "2026-01-01 2026-04-10", plan.From.Format(time.DateOnly)+" "+plan.Until.Format(time.DateOnly))
+	require.Len(t, plan.Bars, 3)
+	require.Equal(t, []int{0, 100, 400}, []int{plan.Bars[0].Place, plan.Bars[1].Place, plan.Bars[2].Place}, "a hundred days")
+	require.Equal(t, []int{100, 210, 10}, []int{plan.Bars[0].Length, plan.Bars[1].Length, plan.Bars[2].Length})
+	require.Equal(t, []bool{false, true, false}, []bool{plan.Bars[0].Late, plan.Bars[1].Late, plan.Bars[2].Late})
+	require.Equal(t, "D", plan.Unplanned[0].Code)
+	require.Equal(t, []Mark{{"2026-02-01", "", 310}, {"2026-03-01", "", 590}, {"2026-04-01", "", 900}}, plan.Months)
+	require.Equal(t, []Mark{{"2026-04-10", "Launch", 990}}, plan.Days)
+	require.Equal(t, 350, plan.Today)
+	require.Equal(t, -1, Plan(nil, nil, time.Now()).Today)
 }
 
-func (r *memoryRepo) GetProjectTask(context.Context, int64, int64) (Project, Task, error) {
-	return r.project, r.task, nil
-}
-func (r *memoryRepo) IsProjectMember(context.Context, int64, int64, int64) (bool, error) {
-	return r.member, nil
-}
-func (r *memoryRepo) CreateTimesheet(_ context.Context, s Timesheet) (Timesheet, error) {
-	s.ID = 1
-	r.sheet = s
-	return s, nil
-}
-func (r *memoryRepo) GetTimesheet(context.Context, int64, int64) (Timesheet, error) {
-	return r.sheet, nil
-}
-func (r *memoryRepo) UpdateTimesheet(_ context.Context, s Timesheet) error { r.sheet = s; return nil }
-func TestTimesheetApprovalAndLock(t *testing.T) {
-	r := &memoryRepo{project: Project{ID: 1, CompanyID: 2, ManagerID: 9}, task: Task{ID: 3, ProjectID: 1, Status: "OPEN"}, member: true}
-	s := NewService(r)
-	sheet, e := s.CreateTimesheet(context.Background(), Timesheet{CompanyID: 2, ProjectID: 1, TaskID: 3, EmployeeID: 5, Hours: 8})
-	require.NoError(t, e)
-	_, e = s.Submit(context.Background(), 2, 5, sheet.ID)
-	require.NoError(t, e)
-	_, e = s.Approve(context.Background(), 2, 9, sheet.ID)
-	require.NoError(t, e)
-	locked, e := s.Lock(context.Background(), 2, 9, sheet.ID)
-	require.NoError(t, e)
-	require.Equal(t, "LOCKED", locked.Status)
+func TestNumbersInFormsArePlain(t *testing.T) {
+	for _, text := range []string{"-1", "1.234", "NaN", "1e3", "1,5", "x"} {
+		_, err := amount(text, 2)
+		require.Error(t, err, text)
+	}
+	value, err := amount(" 7.25 ", 2)
+	require.NoError(t, err)
+	require.Equal(t, "7.25", *value)
+	value, err = amount("  ", 2)
+	require.NoError(t, err)
+	require.Nil(t, value)
 }

@@ -1,0 +1,148 @@
+{{ define "pages/projects/project.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $p := .Data.Project }}{{ $change := and .Data.Manage (not .Data.Ended) }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ $p.Name }}</h1>
+            <p class="page-subtitle">{{ $p.Code }} · {{ $p.Status }} · {{ $p.Currency }} · <span>Manajer / Manager</span>: {{ or $p.Manager "-" }}</p>
+        </div>
+        <div class="page-header__actions">
+            <a class="btn btn--secondary" href="/projects/workspace">Semua proyek / All projects</a>
+            <a class="btn btn--secondary" href="/projects/gantt?project={{ $p.ID }}">Jadwal / Schedule</a>
+        </div>
+    </header>
+    <div class="page-content">
+        <section class="card card-table mb-6">
+            <div class="card__header"><h2 class="card__title">Tugas / Tasks</h2></div>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Tugas / Task</th><th scope="col">Orang / Person</th><th scope="col">Mulai / Start</th><th scope="col">Selesai / End</th><th scope="col">Status</th><th scope="col" class="numeric-right">Perkiraan (jam) / Estimate (hours)</th><th scope="col" class="numeric-right">Jam disetujui / Approved hours</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Tasks }}
+                        <tr>
+                            <td>{{ if $.Data.Manage }}<a href="/projects/workspace/{{ $p.ID }}/tasks/{{ .ID }}">{{ .Code }} — {{ .Name }}</a>{{ else }}{{ .Code }} — {{ .Name }}{{ end }}</td>
+                            <td>{{ or .Assignee "-" }}</td>
+                            <td>{{ if .Starts }}{{ formatDateInput .Starts }}{{ else }}-{{ end }}</td>
+                            <td>{{ if .Ends }}{{ formatDateInput .Ends }}{{ else }}-{{ end }}</td>
+                            <td><span class="badge">{{ .Status }}</span></td>
+                            <td class="numeric-right">{{ or .Estimate "-" }}</td>
+                            <td class="numeric-right">{{ .Spent }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="7" class="table-empty">Belum ada tugas. / No tasks yet.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+            {{ if $change }}
+            <form class="form-grid mt-6" method="post" action="/projects/workspace/{{ $p.ID }}/tasks">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Kode / Code</span><input class="form-input" name="code" maxlength="50" required></label>
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" maxlength="300" required></label>
+                <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="assignee_id"><option value="">-- belum ada / none yet --</option>{{ range .Data.Members }}<option value="{{ .UserID }}">{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Mulai / Start</span><input class="form-input" type="date" name="starts_on"></label>
+                <label class="form-group"><span class="form-label">Selesai / End</span><input class="form-input" type="date" name="ends_on"></label>
+                <label class="form-group"><span class="form-label">Perkiraan (jam) / Estimate (hours)</span><input class="form-input" name="estimated_hours" inputmode="decimal"></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Tambah tugas / Add task</button></div>
+            </form>
+            {{ end }}
+        </section>
+
+        <section class="card card-table mb-6">
+            <div class="card__header"><h2 class="card__title">Anggota / Members</h2></div>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Orang / Person</th><th scope="col" class="numeric-right"><span>Tarif per jam / Rate per hour</span> ({{ $p.Currency }})</th><th scope="col"></th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Members }}
+                        <tr>
+                            <td>{{ .Name }}{{ if not .Here }} <small class="text-muted">tidak lagi bekerja di perusahaan ini / no longer works in this company</small>{{ end }}</td>
+                            <td class="numeric-right">{{ if $.Data.Manage }}{{ .Rate }}{{ else }}-{{ end }}</td>
+                            <td>{{ if $change }}
+                                <form method="post" action="/projects/workspace/{{ $p.ID }}/members/{{ .UserID }}/remove">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button class="btn btn--secondary btn--sm" type="submit">Keluarkan / Remove</button>
+                                </form>{{ end }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="3" class="table-empty">Belum ada anggota. / No members yet.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+            {{ if $change }}
+            <form class="form-grid mt-6" method="post" action="/projects/workspace/{{ $p.ID }}/members">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="user_id" required><option value="">-- pilih / choose --</option>{{ range .Data.People }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label"><span>Tarif per jam / Rate per hour</span> ({{ $p.Currency }})</span><input class="form-input" name="rate" inputmode="decimal" placeholder="0"></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Simpan anggota / Save member</button></div>
+            </form>
+            <p class="text-muted text-sm">Tarif baru berlaku untuk jam yang dicatat sesudahnya. / A new rate counts for hours booked afterwards.</p>
+            {{ end }}
+        </section>
+
+        <section class="card card-table mb-6">
+            <div class="card__header"><h2 class="card__title">Tonggak / Milestones</h2></div>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Tonggak / Milestone</th><th scope="col">Tanggal / Date</th><th scope="col">Status</th><th scope="col"></th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Milestones }}
+                        <tr>
+                            <td>{{ .Name }}</td><td>{{ or .DueDate "-" }}</td><td><span class="badge">{{ .Status }}</span></td>
+                            <td>{{ if $change }}
+                                <form class="button-group" method="post" action="/projects/workspace/{{ $p.ID }}/milestones/{{ .ID }}">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                    {{ if eq .Status "PENDING" }}<button class="btn btn--secondary btn--sm" name="status" value="COMPLETED" type="submit">Tercapai / Reached</button>
+                                    <button class="btn btn--secondary btn--sm" name="status" value="CANCELLED" type="submit">Batalkan / Cancel</button>
+                                    {{ else }}<button class="btn btn--secondary btn--sm" name="status" value="PENDING" type="submit">Buka lagi / Open again</button>{{ end }}
+                                </form>{{ end }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="4" class="table-empty">Belum ada tonggak. / No milestones yet.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+            {{ if $change }}
+            <form class="form-grid mt-6" method="post" action="/projects/workspace/{{ $p.ID }}/milestones">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" maxlength="255" required></label>
+                <label class="form-group"><span class="form-label">Tanggal / Date</span><input class="form-input" type="date" name="due_date"></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Tambah tonggak / Add milestone</button></div>
+            </form>
+            {{ end }}
+        </section>
+
+        <section class="card card-table mb-6">
+            <div class="card__header"><h2 class="card__title">Jam kerja / Hours</h2>{{ if .Data.Manage }}<a class="btn btn--secondary btn--sm" href="/projects/hours/decisions">Persetujuan / Approvals</a>{{ end }}</div>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Status</th><th scope="col" class="numeric-right">Jam / Hours</th><th scope="col" class="numeric-right"><span>Nilai / Value</span> ({{ $p.Currency }})</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Totals }}<tr><td><span class="badge">{{ .Status }}</span></td><td class="numeric-right">{{ .Hours }}</td><td class="numeric-right">{{ if $.Data.Manage }}{{ .Amount }}{{ else }}-{{ end }}</td></tr>
+                        {{ else }}<tr><td colspan="3" class="table-empty">Belum ada jam kerja. / No hours yet.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        {{ if .Data.Manage }}
+        <section class="card">
+            <div class="card__header"><h2 class="card__title">Proyek / Project</h2></div>
+            {{ if $change }}
+            <form class="form-grid" method="post" action="/projects/workspace/{{ $p.ID }}">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" value="{{ $p.Name }}" maxlength="200" required></label>
+                <label class="form-group"><span class="form-label">Manajer / Manager</span><select class="form-select" name="manager_id"><option value="">-- tanpa / none --</option>
+                    {{ $listed := false }}{{ range .Data.People }}{{ $is := false }}{{ if $p.ManagerID }}{{ if eq .ID (val $p.ManagerID) }}{{ $is = true }}{{ $listed = true }}{{ end }}{{ end }}<option value="{{ .ID }}"{{ if $is }} selected{{ end }}>{{ .Name }}</option>{{ end }}
+                    {{ if and $p.ManagerID (not $listed) }}<option value="{{ val $p.ManagerID }}" selected>{{ $p.Manager }}</option>{{ end }}</select></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Simpan / Save</button></div>
+            </form>
+            {{ end }}
+            <form class="form-grid mt-6" method="post" action="/projects/workspace/{{ $p.ID }}/status">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Status baru / New status</span><select class="form-select" name="status">{{ range .Data.Next }}<option>{{ . }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Alasan / Reason</span><input class="form-input" name="reason" maxlength="500" placeholder="Wajib untuk membatalkan atau membuka lagi / Needed to cancel or open again"></label>
+                <div class="form-group form-group--actions"><button class="btn btn--secondary" type="submit">Ubah status / Change status</button></div>
+            </form>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

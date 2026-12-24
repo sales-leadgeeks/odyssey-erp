@@ -1,122 +1,127 @@
+// Package projects plans work in projects and tasks, and books the hours that people
+// spend on them.
 package projects
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
+// Refusals. Each has a text for the user.
 var (
 	ErrNotFound     = errors.New("projects: not found")
-	ErrInvalidState = errors.New("projects: invalid state")
+	ErrInvalidState = errors.New("projects: status does not allow it")
+	ErrInvalid      = errors.New("projects: entry is not valid")
+	ErrCode         = errors.New("projects: code is taken")
+	ErrPerson       = errors.New("projects: person does not work in the company")
+	ErrNotMember    = errors.New("projects: not a member of the project")
+	ErrDates        = errors.New("projects: end before start")
+	ErrClosed       = errors.New("projects: project does not take changes in its status")
+	ErrOpenWork     = errors.New("projects: open work")
+	ErrReason       = errors.New("projects: reason is required")
+	ErrDay          = errors.New("projects: more than 24 hours in a day")
+	ErrFuture       = errors.New("projects: day has not come")
+	ErrOwnHours     = errors.New("projects: own hours")
+	ErrApprover     = errors.New("projects: another person decides about these hours")
+	ErrNothing      = errors.New("projects: nothing chosen")
 )
 
-type Project struct {
-	ID, CompanyID, ManagerID     int64
-	Code, Name, Currency, Status string
+func init() {
+	for err, text := range map[error]string{
+		ErrNotFound:     "Tidak ditemukan di perusahaan ini / Not found in this company",
+		ErrInvalidState: "Statusnya sudah berubah atau tidak mengizinkan ini; muat ulang halaman / Its status has changed or does not allow this; reload the page",
+		ErrInvalid:      "Isian belum lengkap atau tidak sah / The entry is incomplete or not valid",
+		ErrCode:         "Kode ini sudah dipakai / This code is taken",
+		ErrPerson:       "Orang ini tidak bekerja di perusahaan ini / This person does not work in this company",
+		ErrNotMember:    "Hanya anggota proyek yang dapat dipilih di sini / Only members of the project can do this or be chosen",
+		ErrDates:        "Tanggal selesai mendahului tanggal mulai / The end is before the start",
+		ErrClosed:       "Proyek ini tidak menerima perubahan; buka lagi dahulu / This project does not take changes; open it first",
+		ErrOpenWork:     "Masih ada tugas, tonggak atau jam kerja yang belum selesai / There are tasks, milestones or hours that are not finished",
+		ErrReason:       "Tuliskan alasannya / Enter the reason",
+		ErrDay:          "Lebih dari 24 jam dalam sehari / More than 24 hours in one day",
+		ErrFuture:       "Hari itu belum tiba / That day has not come yet",
+		ErrOwnHours:     "Jam kerja sendiri diputuskan oleh orang lain / Somebody else decides about your own hours",
+		ErrApprover:     "Jam kerja ini diputuskan oleh manajer proyek / The manager of the project decides about these hours",
+		ErrNothing:      "Pilih setidaknya satu baris / Choose at least one row",
+	} {
+		shared.RegisterUserSafeMessage(err, text)
+	}
 }
+
+// Statuses of a project, and where each leads. Reopening one that has ended takes a
+// reason.
+const (
+	StatusDraft     = "DRAFT"
+	StatusOpen      = "OPEN"
+	StatusOnHold    = "ON_HOLD"
+	StatusCompleted = "COMPLETED"
+	StatusCancelled = "CANCELLED"
+)
+
+var next = map[string][]string{
+	StatusDraft:     {StatusOpen, StatusCancelled},
+	StatusOpen:      {StatusOnHold, StatusCompleted, StatusCancelled},
+	StatusOnHold:    {StatusOpen, StatusCancelled},
+	StatusCompleted: {StatusOpen},
+	StatusCancelled: {StatusOpen},
+}
+
+// Next returns the statuses that a project can change to.
+func Next(status string) []string { return next[status] }
+
+// ended reports that a project takes no changes.
+func ended(status string) bool { return status == StatusCompleted || status == StatusCancelled }
+
+// TaskStatuses are the statuses of a task.
+var TaskStatuses = []string{"OPEN", "IN_PROGRESS", "DONE", "CANCELLED"}
+
+// Project is a project of a company.
+type Project struct {
+	ID        int64      `json:"id"`
+	ManagerID *int64     `json:"manager_id,omitempty"`
+	Code      string     `json:"code"`
+	Name      string     `json:"name"`
+	Currency  string     `json:"currency"`
+	Status    string     `json:"status"`
+	Manager   string     `json:"-"`
+	OpenTasks int        `json:"-"`
+	Hours     string     `json:"-"` // approved
+	Ends      *time.Time `json:"-"` // the last end of a task
+}
+
+// Task is a piece of work in a project.
 type Task struct {
 	ID, ProjectID      int64
 	Code, Name, Status string
-}
-type Timesheet struct {
-	ID, CompanyID, ProjectID, TaskID, EmployeeID int64
-	WorkDate                                     string
-	Currency, BaseCurrency, FXRateSource         string
-	BillableRate, BaseAmount, FXRate             float64
-	FXRateLockedAt                               string
-	Hours                                        float64
-	Description                                  string
-	Billable                                     bool
-	Status                                       string
+	AssigneeID         *int64     `json:",omitempty"`
+	Assignee           string     `json:"-"`
+	Starts, Ends       *time.Time `json:",omitempty"`
+	Estimate           string     `json:",omitempty"`
+	Spent              string     `json:"-"` // approved hours
 }
 
-type Repository interface {
-	GetProjectTask(context.Context, int64, int64) (Project, Task, error)
-	IsProjectMember(context.Context, int64, int64, int64) (bool, error)
-	CreateTimesheet(context.Context, Timesheet) (Timesheet, error)
-	GetTimesheet(context.Context, int64, int64) (Timesheet, error)
-	UpdateTimesheet(context.Context, Timesheet) error
+// Member works on a project at a rate.
+type Member struct {
+	UserID int64
+	Name   string
+	Rate   string
+	Here   bool // still works in the company
 }
 
-type Service struct{ repo Repository }
-
-func NewService(repo Repository) *Service { return &Service{repo: repo} }
-
-func (s *Service) CreateTimesheet(ctx context.Context, sheet Timesheet) (Timesheet, error) {
-	if sheet.CompanyID == 0 || sheet.ProjectID == 0 || sheet.TaskID == 0 || sheet.EmployeeID == 0 || sheet.Hours <= 0 || sheet.Hours > 24 {
-		return Timesheet{}, errors.New("projects: invalid timesheet")
-	}
-	project, task, err := s.repo.GetProjectTask(ctx, sheet.ProjectID, sheet.TaskID)
-	if err != nil {
-		return Timesheet{}, err
-	}
-	if project.CompanyID != sheet.CompanyID || task.ProjectID != sheet.ProjectID || task.Status == "CANCELLED" {
-		return Timesheet{}, ErrNotFound
-	}
-	sheet.Status = "DRAFT"
-	return s.repo.CreateTimesheet(ctx, sheet)
-}
-
-func (s *Service) Submit(ctx context.Context, companyID, employeeID, id int64) (Timesheet, error) {
-	return s.transition(ctx, companyID, employeeID, id, "DRAFT", "SUBMITTED")
-}
-func (s *Service) Reject(ctx context.Context, companyID, managerID, id int64) (Timesheet, error) {
-	return s.transition(ctx, companyID, managerID, id, "SUBMITTED", "REJECTED")
-}
-func (s *Service) Approve(ctx context.Context, companyID, managerID, id int64) (Timesheet, error) {
-	return s.transition(ctx, companyID, managerID, id, "SUBMITTED", "APPROVED")
-}
-func (s *Service) Lock(ctx context.Context, companyID, managerID, id int64) (Timesheet, error) {
-	return s.transition(ctx, companyID, managerID, id, "APPROVED", "LOCKED")
-}
-
-func (s *Service) transition(ctx context.Context, companyID, actorID, id int64, from, to string) (Timesheet, error) {
-	sheet, err := s.repo.GetTimesheet(ctx, companyID, id)
-	if err != nil {
-		return Timesheet{}, err
-	}
-	if sheet.Status != from {
-		return Timesheet{}, fmt.Errorf("%w: timesheet is %s", ErrInvalidState, sheet.Status)
-	}
-	if from == "DRAFT" && sheet.EmployeeID != actorID {
-		return Timesheet{}, ErrNotFound
-	}
-	if from == "DRAFT" {
-		members, ok := s.repo.(interface {
-			IsProjectMember(context.Context, int64, int64, int64) (bool, error)
-		})
-		if ok {
-			member, err := members.IsProjectMember(ctx, sheet.CompanyID, sheet.ProjectID, actorID)
-			if err != nil {
-				return Timesheet{}, err
-			}
-			if !member {
-				return Timesheet{}, ErrNotFound
-			}
-		}
-	}
-	if from != "DRAFT" {
-		project, _, err := s.repo.GetProjectTask(ctx, sheet.ProjectID, sheet.TaskID)
-		if err != nil {
-			return Timesheet{}, err
-		}
-		if project.ManagerID != 0 && project.ManagerID != actorID {
-			return Timesheet{}, ErrNotFound
-		}
-	}
-	sheet.Status = to
-	if err := s.repo.UpdateTimesheet(ctx, sheet); err != nil {
-		return Timesheet{}, err
-	}
-	return sheet, nil
-}
-
-// =============================================================================
-// Advanced Project Features (Milestones, Resource Allocation, Expenses)
-// =============================================================================
-
-type ProjectMilestone struct {
+// Milestone is a date that matters.
+type Milestone struct {
 	ID          int64
 	ProjectID   int64
 	Name        string
@@ -125,6 +130,25 @@ type ProjectMilestone struct {
 	Status      string
 }
 
+// Timesheet is what somebody worked on a task on one day. Numbers are exact text.
+type Timesheet struct {
+	ID, CompanyID, ProjectID, TaskID, EmployeeID int64
+	WorkDate                                     string
+	Hours                                        json.Number
+	Description                                  string
+	Billable                                     bool
+	BillableRate                                 json.Number
+	Status                                       string
+	Currency, BaseCurrency                       string
+	BaseAmount, FXRate                           json.Number
+	FXRateSource, FXRateLockedAt                 string
+
+	Project, Task, Person string `json:"-"`
+	Note, DecidedBy       string `json:"-"`
+	Mine                  bool   `json:"-"` // the viewer decides about it
+}
+
+// ResourceAllocation plans hours of an employee for a project.
 type ResourceAllocation struct {
 	ID             int64
 	ProjectID      int64
@@ -134,6 +158,7 @@ type ResourceAllocation struct {
 	EndDate        string
 }
 
+// ProjectExpense is a cost that somebody reports for a project.
 type ProjectExpense struct {
 	ID          int64
 	ProjectID   int64
@@ -145,44 +170,100 @@ type ProjectExpense struct {
 	Status      string
 }
 
-func (s *Service) CreateMilestone(ctx context.Context, companyID int64, milestone ProjectMilestone) (ProjectMilestone, error) {
-	if s == nil || s.repo == nil {
-		return ProjectMilestone{}, errors.New("projects: repository is required")
-	}
-	if milestone.ProjectID == 0 || milestone.Name == "" {
-		return ProjectMilestone{}, errors.New("projects: invalid milestone data")
-	}
-	milestone.Status = "PENDING"
-	return s.repo.(AdvancedRepository).CreateMilestone(ctx, companyID, milestone)
+// Actor is who does something, in the company of their session.
+type Actor struct{ UserID, CompanyID int64 }
+
+// Rates finds the exchange rate of a day.
+type Rates interface {
+	Resolve(ctx context.Context, base, quote string, date time.Time) (fx.FXQuote, error)
 }
 
-func (s *Service) AllocateResource(ctx context.Context, companyID int64, allocation ResourceAllocation) (ResourceAllocation, error) {
-	if s == nil || s.repo == nil {
-		return ResourceAllocation{}, errors.New("projects: repository is required")
-	}
-	if allocation.ProjectID == 0 || allocation.EmployeeID == 0 || allocation.AllocatedHours <= 0 {
-		return ResourceAllocation{}, errors.New("projects: invalid allocation data")
-	}
-	return s.repo.(AdvancedRepository).AllocateResource(ctx, companyID, allocation)
+// Service keeps projects.
+type Service struct {
+	pool  *pgxpool.Pool
+	audit *shared.AuditLogger
+	rates Rates
 }
 
-func (s *Service) SubmitExpense(ctx context.Context, companyID int64, expense ProjectExpense) (ProjectExpense, error) {
-	if s == nil || s.repo == nil {
-		return ProjectExpense{}, errors.New("projects: repository is required")
-	}
-	if expense.ProjectID == 0 || expense.EmployeeID == 0 || expense.Amount <= 0 {
-		return ProjectExpense{}, errors.New("projects: invalid expense data")
-	}
-	expense.Status = "SUBMITTED"
-	if expense.Currency == "" {
-		expense.Currency = "IDR"
-	}
-	return s.repo.(AdvancedRepository).SubmitExpense(ctx, companyID, expense)
+// NewService returns a service. Without rates, hours in a foreign currency cannot be
+// approved.
+func NewService(pool *pgxpool.Pool, rates Rates) *Service {
+	return &Service{pool: pool, audit: shared.NewAuditLogger(pool), rates: rates}
 }
 
-type AdvancedRepository interface {
-	Repository
-	CreateMilestone(context.Context, int64, ProjectMilestone) (ProjectMilestone, error)
-	AllocateResource(context.Context, int64, ResourceAllocation) (ResourceAllocation, error)
-	SubmitExpense(context.Context, int64, ProjectExpense) (ProjectExpense, error)
+func (s *Service) record(ctx context.Context, tx pgx.Tx, actor Actor, action, entity string, id int64, meta map[string]any) error {
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["company_id"] = actor.CompanyID
+	return s.audit.RecordTx(ctx, tx, shared.AuditLog{ActorID: actor.UserID, Action: action, Entity: entity, EntityID: strconv.FormatInt(id, 10), Meta: meta})
+}
+
+// worksHere is the condition that user u works in company $1, now or later.
+const worksHere = `EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.company_id=$1 AND (a.valid_to IS NULL OR a.valid_to>NOW()))`
+
+func (s *Service) works(ctx context.Context, tx pgx.Tx, company, user int64) error {
+	var here bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.is_active AND `+worksHere+`)`, company, user).Scan(&here)
+	if err == nil && !here {
+		return ErrPerson
+	}
+	return err
+}
+
+// Person can be chosen in a form.
+type Person struct {
+	ID   int64
+	Name string
+}
+
+// People lists who works in the company.
+func (s *Service) People(ctx context.Context, company int64) ([]Person, error) {
+	rows, err := s.pool.Query(ctx, `SELECT u.id,COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.is_active AND `+worksHere+` ORDER BY 2,1`, company)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Person])
+}
+
+// known turns failures of the database that a user can do something about into refusals.
+func known(err error) error {
+	var pg *pgconn.PgError
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ErrNotFound
+	case errors.As(err, &pg) && pg.Code == "23505":
+		return ErrCode
+	case errors.As(err, &pg) && slices.Contains([]string{"22001", "22003", "22007", "22008", "22P02", "23514"}, pg.Code):
+		return ErrInvalid
+	}
+	return err
+}
+
+// day reads a date from a form. Blank is no date.
+func day(text string) (*time.Time, error) {
+	if text = strings.TrimSpace(text); text == "" {
+		return nil, nil
+	}
+	date, err := time.Parse(time.DateOnly, text)
+	if err != nil || date.Year() < 1900 || date.Year() > 9999 {
+		return nil, ErrInvalid
+	}
+	return &date, nil
+}
+
+// amount reads a number that is not negative, with at most so many decimals. Blank is
+// nothing.
+func amount(text string, decimals int) (*string, error) {
+	if strings.TrimSpace(text) == "" {
+		return nil, nil
+	}
+	text, err := shared.ParseAmountText(text)
+	if err != nil {
+		return nil, err
+	}
+	if _, after, _ := strings.Cut(text, "."); strings.HasPrefix(text, "-") || len(after) > decimals {
+		return nil, ErrInvalid
+	}
+	return &text, nil
 }

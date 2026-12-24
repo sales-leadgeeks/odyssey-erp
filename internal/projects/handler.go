@@ -4,272 +4,504 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
+// Handler serves the pages of projects, and JSON for the older addresses.
 type Handler struct {
-	service *Service
-	rbac    rbac.Middleware
-	pool    *pgxpool.Pool
+	logger    *slog.Logger
+	service   *Service
+	rbac      rbac.Middleware
+	templates *view.Engine
+	csrf      *shared.CSRFManager
 }
 
-func NewHandler(service *Service, middleware rbac.Middleware, pools ...*pgxpool.Pool) *Handler {
-	var pool *pgxpool.Pool
-	if len(pools) > 0 {
-		pool = pools[0]
-	}
-	return &Handler{service: service, rbac: middleware, pool: pool}
+// NewHandler builds the handler.
+func NewHandler(logger *slog.Logger, service *Service, middleware rbac.Middleware, templates *view.Engine, csrf *shared.CSRFManager) *Handler {
+	return &Handler{logger: logger, service: service, rbac: middleware, templates: templates, csrf: csrf}
 }
+
+// MountRoutes registers the routes below /projects.
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("projects.manage"))
-		r.Post("/", h.createProject)
-		r.Post("/{id}/tasks", h.createTask)
-		r.Post("/timesheets", h.create)
-		r.Post("/timesheets/{id}/submit", h.submit)
-		r.Post("/timesheets/{id}/approve", h.approve)
-		r.Post("/timesheets/{id}/reject", h.reject)
-		r.Post("/timesheets/{id}/lock", h.lock)
-
-		// Advanced Projects
-		r.Post("/{id}/milestones", h.createMilestone)
-		r.Post("/{id}/resources", h.allocateResource)
-		r.Post("/{id}/expenses", h.submitExpense)
+		r.Use(h.rbac.RequireAny(shared.PermProjectsView, shared.PermProjectsManage))
+		r.Get("/gantt", h.gantt)
+		r.Get("/workspace", h.list)
+		r.Get("/workspace/{id}", h.project)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermProjectsManage))
+		// JSON
+		r.Post("/", h.createJSON)
+		r.Post("/{id}/tasks", h.createTaskJSON)
+		r.Post("/{id}/milestones", h.createMilestoneJSON)
+		r.Post("/{id}/resources", h.allocateResourceJSON)
+		r.Post("/{id}/expenses", h.submitExpenseJSON)
+		r.Post("/timesheets", h.createHoursJSON)
+		for _, action := range []string{"submit", "approve", "reject", "lock"} {
+			r.Post("/timesheets/{id}/"+action, h.moveJSON(action))
+		}
+		// Pages
+		r.Post("/workspace", h.create)
+		r.Post("/workspace/{id}", h.update)
+		r.Post("/workspace/{id}/status", h.setStatus)
+		r.Post("/workspace/{id}/tasks", h.saveTask)
+		r.Get("/workspace/{id}/tasks/{taskID}", h.task)
+		r.Post("/workspace/{id}/tasks/{taskID}", h.saveTask)
+		r.Post("/workspace/{id}/members", h.setMember)
+		r.Post("/workspace/{id}/members/{memberID}/remove", h.removeMember)
+		r.Post("/workspace/{id}/milestones", h.addMilestone)
+		r.Post("/workspace/{id}/milestones/{milestoneID}", h.setMilestone)
+		r.Get("/hours/decisions", h.decisions)
+		r.Post("/hours/decisions", h.decide)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermProjectsTime))
+		r.Get("/hours", h.hours)
+		r.Post("/hours", h.saveHours)
+		r.Post("/hours/submit", h.submitHours)
+		r.Get("/hours/{sheetID}", h.hours)
+		r.Post("/hours/{sheetID}", h.saveHours)
+		r.Post("/hours/{sheetID}/remove", h.removeHours)
 	})
 }
 
-func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
-	if h.pool == nil {
-		http.Error(w, "projects database is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	u, c, ok := ids(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var in struct {
-		Code, Name, Currency string
-		ManagerID            *int64 `json:"manager_id"`
-	}
-	if !decode(w, r, &in) || in.Code == "" || in.Name == "" {
-		if in.Code == "" {
-			http.Error(w, "code and name are required", 400)
-		}
-		return
-	}
-	if in.Currency == "" {
-		in.Currency = "IDR"
-	}
-	var response struct {
-		ID                           int64 `json:"id"`
-		Code, Name, Currency, Status string
-	}
-	err := h.pool.QueryRow(r.Context(), `INSERT INTO projects(company_id,code,name,currency,status,manager_id,created_by) VALUES($1,$2,$3,$4,'OPEN',$5,$6) RETURNING id,code,name,currency,status`, c, in.Code, in.Name, in.Currency, in.ManagerID, u).Scan(&response.ID, &response.Code, &response.Name, &response.Currency, &response.Status)
-	if err != nil {
-		shared.WriteErrorStatus(w, 400, err)
-		return
-	}
-	jsonOut(w, 201, response)
+func actorOf(r *http.Request) Actor {
+	identity, _ := shared.IdentityFromContext(r.Context())
+	return Actor{UserID: identity.UserID, CompanyID: identity.CompanyID}
 }
 
-func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
-	if h.pool == nil {
-		http.Error(w, "projects database is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	_, c, ok := ids(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	projectID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid project id", 400)
-		return
-	}
-	var in struct{ Code, Name string }
-	if !decode(w, r, &in) || in.Code == "" || in.Name == "" {
-		http.Error(w, "code and name are required", 400)
-		return
-	}
-	var response struct {
-		ID, ProjectID      int64
-		Code, Name, Status string
-	}
-	err = h.pool.QueryRow(r.Context(), `INSERT INTO project_tasks(project_id,code,name) SELECT id,$2,$3 FROM projects WHERE id=$1 AND company_id=$4 RETURNING id,project_id,code,name,status`, projectID, in.Code, in.Name, c).Scan(&response.ID, &response.ProjectID, &response.Code, &response.Name, &response.Status)
-	if err != nil {
-		shared.WriteErrorStatus(w, 400, err)
-		return
-	}
-	jsonOut(w, 201, response)
+func pathID(r *http.Request, name string) int64 {
+	id, _ := strconv.ParseInt(chi.URLParam(r, name), 10, 64)
+	return id
 }
-func ids(r *http.Request) (int64, int64, bool) {
-	s := shared.SessionFromContext(r.Context())
-	if s == nil {
-		return 0, 0, false
+
+func optionalID(text string) *int64 {
+	if id, err := strconv.ParseInt(text, 10, 64); err == nil && id > 0 {
+		return &id
 	}
-	u, e := strconv.ParseInt(s.User(), 10, 64)
-	if e != nil || u < 1 {
-		return 0, 0, false
-	}
-	c, e := strconv.ParseInt(s.Get("company_id"), 10, 64)
-	return u, c, e == nil && c > 0
+	return nil
 }
+
+func pageOf(r *http.Request) int {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	return min(max(page, 1), 100000)
+}
+
+func (h *Handler) render(w http.ResponseWriter, r *http.Request, page, title string, data map[string]any) {
+	sess := shared.SessionFromContext(r.Context())
+	token, _ := h.csrf.EnsureToken(r.Context(), sess)
+	var flash *shared.FlashMessage
+	if sess != nil {
+		flash = sess.PopFlash()
+	}
+	if err := h.templates.Render(w, page, view.TemplateData{Title: title, CSRFToken: token, Flash: flash, CurrentPath: r.URL.Path, Data: data}); err != nil {
+		h.fail(w, r, err)
+	}
+}
+
+func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, ErrNotFound) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
+	h.logger.ErrorContext(r.Context(), "projects", slog.String("path", r.URL.Path), slog.Any("error", err))
+	shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+}
+
+// outcome goes to a page with what happened.
+func (h *Handler) outcome(w http.ResponseWriter, r *http.Request, path, success string, err error) {
+	message := shared.FlashMessage{Kind: "success", Message: success}
+	if err != nil {
+		h.logger.WarnContext(r.Context(), "projects: refused", slog.String("path", r.URL.Path), slog.Any("error", err))
+		message = shared.FlashMessage{Kind: "danger", Message: shared.UserSafeMessage(err)}
+	}
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		sess.AddFlash(message)
+	}
+	http.Redirect(w, r, path, http.StatusSeeOther)
+}
+
+func (h *Handler) manages(r *http.Request) bool {
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		return false
+	}
+	for _, permission := range granted {
+		if permission == shared.PermProjectsManage {
+			return true
+		}
+	}
+	return false
+}
+
+// ---------------------------------------------------------------- pages
+
+func projectPath(id int64) string { return "/projects/workspace/" + strconv.FormatInt(id, 10) }
+
+var statuses = []string{StatusDraft, StatusOpen, StatusOnHold, StatusCompleted, StatusCancelled}
+
+func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
+	actor, query := actorOf(r), r.URL.Query()
+	page := pageOf(r)
+	projects, more, err := h.service.List(r.Context(), actor.CompanyID, query.Get("status"), query.Get("q"), page)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	data := map[string]any{"Projects": projects, "Statuses": statuses, "Status": query.Get("status"), "Search": query.Get("q"), "Page": page, "Manage": h.manages(r)}
+	if page > 1 {
+		data["Before"] = page - 1
+	}
+	if more {
+		data["After"] = page + 1
+	}
+	if h.manages(r) {
+		if data["People"], err = h.service.People(r.Context(), actor.CompanyID); err != nil {
+			h.fail(w, r, err)
+			return
+		}
+	}
+	h.render(w, r, "pages/projects/list.html", "Proyek / Projects", data)
+}
+
+func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
+	project, err := h.service.Create(r.Context(), actorOf(r), Project{Code: r.PostFormValue("code"), Name: r.PostFormValue("name"), Currency: r.PostFormValue("currency"), Status: r.PostFormValue("status"), ManagerID: optionalID(r.PostFormValue("manager_id"))})
+	path := "/projects/workspace"
+	if err == nil {
+		path = projectPath(project.ID)
+	}
+	h.outcome(w, r, path, "Proyek dibuat / Project created", err)
+}
+
+func (h *Handler) project(w http.ResponseWriter, r *http.Request) {
+	ctx, company, id := r.Context(), actorOf(r).CompanyID, pathID(r, "id")
+	project, err := h.service.Get(ctx, company, id)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	data := map[string]any{"Project": project, "Next": Next(project.Status), "Ended": ended(project.Status), "Manage": h.manages(r), "TaskStatuses": TaskStatuses}
+	load := func(name string, get func() (any, error)) {
+		if err == nil {
+			data[name], err = get()
+		}
+	}
+	load("Tasks", func() (any, error) { return h.service.Tasks(ctx, company, id) })
+	load("Members", func() (any, error) { return h.service.Members(ctx, company, id) })
+	load("Milestones", func() (any, error) { return h.service.Milestones(ctx, company, id) })
+	load("Totals", func() (any, error) { return h.service.Summary(ctx, company, id) })
+	load("People", func() (any, error) { return h.service.People(ctx, company) })
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.render(w, r, "pages/projects/project.html", project.Code+" "+project.Name, data)
+}
+
+func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r, "id")
+	h.outcome(w, r, projectPath(id), "Proyek disimpan / Project saved", h.service.Update(r.Context(), actorOf(r), id, r.PostFormValue("name"), optionalID(r.PostFormValue("manager_id"))))
+}
+
+func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r, "id")
+	h.outcome(w, r, projectPath(id), "Status proyek diubah / Project status changed", h.service.SetStatus(r.Context(), actorOf(r), id, r.PostFormValue("status"), r.PostFormValue("reason")))
+}
+
+func (h *Handler) task(w http.ResponseWriter, r *http.Request) {
+	ctx, company, id := r.Context(), actorOf(r).CompanyID, pathID(r, "id")
+	project, err := h.service.Get(ctx, company, id)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	tasks, err := h.service.Tasks(ctx, company, id)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	members, err := h.service.Members(ctx, company, id)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	for _, task := range tasks {
+		if task.ID == pathID(r, "taskID") {
+			h.render(w, r, "pages/projects/task.html", task.Code+" "+task.Name, map[string]any{"Project": project, "Task": task, "Members": members, "TaskStatuses": TaskStatuses, "Ended": ended(project.Status)})
+			return
+		}
+	}
+	h.fail(w, r, ErrNotFound)
+}
+
+func (h *Handler) saveTask(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r, "id")
+	_, err := h.service.SaveTask(r.Context(), actorOf(r), id, pathID(r, "taskID"), TaskEntry{Code: r.PostFormValue("code"), Name: r.PostFormValue("name"), Status: r.PostFormValue("status"),
+		Assignee: optionalID(r.PostFormValue("assignee_id")), Starts: r.PostFormValue("starts_on"), Ends: r.PostFormValue("ends_on"), Estimate: r.PostFormValue("estimated_hours")})
+	path := projectPath(id)
+	if err != nil && pathID(r, "taskID") != 0 {
+		path = r.URL.Path
+	}
+	h.outcome(w, r, path, "Tugas disimpan / Task saved", err)
+}
+
+func (h *Handler) setMember(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r, "id")
+	user, _ := strconv.ParseInt(r.PostFormValue("user_id"), 10, 64)
+	h.outcome(w, r, projectPath(id), "Anggota disimpan / Member saved", h.service.SetMember(r.Context(), actorOf(r), id, user, r.PostFormValue("rate")))
+}
+
+func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r, "id")
+	h.outcome(w, r, projectPath(id), "Anggota dikeluarkan / Member removed", h.service.RemoveMember(r.Context(), actorOf(r), id, pathID(r, "memberID")))
+}
+
+func (h *Handler) addMilestone(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r, "id")
+	_, err := h.service.CreateMilestone(r.Context(), actorOf(r), Milestone{ProjectID: id, Name: r.PostFormValue("name"), DueDate: r.PostFormValue("due_date")})
+	h.outcome(w, r, projectPath(id), "Tonggak ditambahkan / Milestone added", err)
+}
+
+func (h *Handler) setMilestone(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r, "id")
+	h.outcome(w, r, projectPath(id), "Tonggak disimpan / Milestone saved", h.service.SetMilestone(r.Context(), actorOf(r), id, pathID(r, "milestoneID"), r.PostFormValue("status")))
+}
+
+func (h *Handler) gantt(w http.ResponseWriter, r *http.Request) {
+	ctx, company := r.Context(), actorOf(r).CompanyID
+	projects, _, err := h.service.List(ctx, company, "", "", 1)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	data := map[string]any{"Projects": projects}
+	id, _ := strconv.ParseInt(r.URL.Query().Get("project"), 10, 64)
+	if id == 0 && len(projects) > 0 {
+		id = projects[0].ID
+	}
+	if id != 0 {
+		project, err := h.service.Get(ctx, company, id)
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		tasks, err := h.service.Tasks(ctx, company, id)
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		milestones, err := h.service.Milestones(ctx, company, id)
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		data["Project"], data["Schedule"] = project, Plan(tasks, milestones, time.Now().UTC().Truncate(day24))
+	}
+	h.render(w, r, "pages/projects/gantt.html", "Jadwal proyek / Project schedule", data)
+}
+
+func (h *Handler) hours(w http.ResponseWriter, r *http.Request) {
+	ctx, actor, page := r.Context(), actorOf(r), pageOf(r)
+	sheets, more, err := h.service.OwnHours(ctx, actor, page)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	choices, err := h.service.Choices(ctx, actor)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	entry := Timesheet{WorkDate: time.Now().Format(time.DateOnly), Billable: true}
+	if id := pathID(r, "sheetID"); id != 0 {
+		if entry, err = sheet(ctx, h.service.pool, actor.CompanyID, id); err == nil && (entry.EmployeeID != actor.UserID || entry.Status != "DRAFT" && entry.Status != "REJECTED") {
+			err = ErrNotFound
+		}
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+	}
+	data := map[string]any{"Sheets": sheets, "Choices": choices, "Entry": entry, "Page": page, "Manage": h.manages(r)}
+	if page > 1 {
+		data["Before"] = page - 1
+	}
+	if more {
+		data["After"] = page + 1
+	}
+	h.render(w, r, "pages/projects/hours.html", "Jam kerja saya / My hours", data)
+}
+
+func (h *Handler) saveHours(w http.ResponseWriter, r *http.Request) {
+	task, _ := strconv.ParseInt(r.PostFormValue("task_id"), 10, 64)
+	_, err := h.service.SaveHours(r.Context(), actorOf(r), Timesheet{ID: pathID(r, "sheetID"), TaskID: task, WorkDate: r.PostFormValue("work_date"), Hours: json.Number(r.PostFormValue("hours")), Description: r.PostFormValue("description"), Billable: r.PostFormValue("billable") != ""})
+	path := "/projects/hours"
+	if err != nil {
+		path = r.URL.Path
+	}
+	h.outcome(w, r, path, "Jam kerja disimpan sebagai draf / Hours saved as a draft", err)
+}
+
+func (h *Handler) removeHours(w http.ResponseWriter, r *http.Request) {
+	h.outcome(w, r, "/projects/hours", "Jam kerja dihapus / Hours removed", h.service.RemoveHours(r.Context(), actorOf(r), pathID(r, "sheetID")))
+}
+
+func chosen(r *http.Request) []int64 {
+	_ = r.ParseForm()
+	var ids []int64
+	for _, text := range r.PostForm["sheet"] {
+		if id := optionalID(text); id != nil {
+			ids = append(ids, *id)
+		}
+	}
+	return ids
+}
+
+func (h *Handler) submitHours(w http.ResponseWriter, r *http.Request) {
+	_, err := h.service.Move(r.Context(), actorOf(r), "submit", chosen(r), "")
+	h.outcome(w, r, "/projects/hours", "Jam kerja diajukan / Hours submitted", err)
+}
+
+func (h *Handler) decisions(w http.ResponseWriter, r *http.Request) {
+	status := strings.ToUpper(r.URL.Query().Get("status"))
+	if status != "APPROVED" {
+		status = "SUBMITTED"
+	}
+	sheets, more, err := h.service.HoursIn(r.Context(), actorOf(r), status, 0, r.URL.Query().Get("all") == "")
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	mine := slices.ContainsFunc(sheets, func(sheet Timesheet) bool { return sheet.Mine })
+	h.render(w, r, "pages/projects/decisions.html", "Persetujuan jam kerja / Approve hours", map[string]any{"Sheets": sheets, "Mine": mine, "Status": status, "More": more, "All": r.URL.Query().Get("all") != ""})
+}
+
+func (h *Handler) decide(w http.ResponseWriter, r *http.Request) {
+	ids := chosen(r)
+	action := r.PostFormValue("action")
+	path, messages := "/projects/hours/decisions", map[string]string{"approve": "Jam kerja disetujui / Hours approved", "reject": "Jam kerja ditolak / Hours rejected", "lock": "Jam kerja dikunci / Hours locked"}
+	if action == "lock" {
+		path += "?status=APPROVED"
+	}
+	err := ErrInvalid
+	if messages[action] != "" {
+		_, err = h.service.Move(r.Context(), actorOf(r), action, ids, r.PostFormValue("note"))
+	}
+	h.outcome(w, r, path, messages[action], err)
+}
+
+// ---------------------------------------------------------------- JSON
+
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	if e := json.NewDecoder(r.Body).Decode(v); e != nil {
-		http.Error(w, "invalid JSON", 400)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return false
 	}
 	return true
 }
-func jsonOut(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
-	u, c, ok := ids(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var s Timesheet
-	if !decode(w, r, &s) {
-		return
-	}
-	s.CompanyID = c
-	s.EmployeeID = u
-	out, e := h.service.CreateTimesheet(r.Context(), s)
-	if e != nil {
-		shared.WriteErrorStatus(w, 400, e)
-		return
-	}
-	jsonOut(w, 201, out)
-}
-func (h *Handler) transition(w http.ResponseWriter, r *http.Request, fn func(context.Context, int64, int64, int64) (Timesheet, error)) {
-	u, c, ok := ids(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	id, e := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if e != nil {
-		http.Error(w, "invalid timesheet id", 400)
-		return
-	}
-	s, e := fn(r.Context(), c, u, id)
-	if errors.Is(e, ErrNotFound) {
-		http.Error(w, "not found", 404)
-		return
-	}
-	if e != nil {
-		shared.WriteErrorStatus(w, 400, e)
-		return
-	}
-	jsonOut(w, 200, s)
-}
-func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, h.service.Submit)
-}
-func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, h.service.Approve)
-}
-func (h *Handler) reject(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, h.service.Reject)
-}
-func (h *Handler) lock(w http.ResponseWriter, r *http.Request) { h.transition(w, r, h.service.Lock) }
 
-// ============================================================================
-// Advanced Projects
-// ============================================================================
+func answer(w http.ResponseWriter, status int, v any, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+	case errors.Is(err, ErrOwnHours), errors.Is(err, ErrApprover):
+		shared.WriteErrorStatus(w, http.StatusForbidden, err)
+	case err != nil:
+		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
+	default:
+		shared.JSONResponse(w, status, v)
+	}
+}
 
-func (h *Handler) createMilestone(w http.ResponseWriter, r *http.Request) {
-	_, company, ok := ids(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	project, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid project id", http.StatusBadRequest)
-		return
-	}
-	var in ProjectMilestone
+func (h *Handler) createJSON(w http.ResponseWriter, r *http.Request) {
+	var in Project
 	if !decode(w, r, &in) {
 		return
 	}
-	in.ProjectID = project // the address names the project, not the body
-	created, err := h.service.CreateMilestone(r.Context(), company, in)
-	if errors.Is(err, ErrNotFound) {
-		shared.WriteHTTPError(w, http.StatusNotFound, "")
-		return
-	}
-	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusCreated, created)
+	in.Status = ""
+	created, err := h.service.Create(r.Context(), actorOf(r), in)
+	answer(w, http.StatusCreated, created, err)
 }
 
-func (h *Handler) allocateResource(w http.ResponseWriter, r *http.Request) {
-	_, company, ok := ids(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+func (h *Handler) createTaskJSON(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Code, Name string }
+	if !decode(w, r, &in) {
 		return
 	}
-	project, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid project id", http.StatusBadRequest)
+	created, err := h.service.SaveTask(r.Context(), actorOf(r), pathID(r, "id"), 0, TaskEntry{Code: in.Code, Name: in.Name})
+	answer(w, http.StatusCreated, created, err)
+}
+
+func (h *Handler) createMilestoneJSON(w http.ResponseWriter, r *http.Request) {
+	var in Milestone
+	if !decode(w, r, &in) {
 		return
 	}
+	in.ProjectID = pathID(r, "id") // the address names the project, not the body
+	created, err := h.service.CreateMilestone(r.Context(), actorOf(r), in)
+	answer(w, http.StatusCreated, created, err)
+}
+
+func (h *Handler) allocateResourceJSON(w http.ResponseWriter, r *http.Request) {
 	var in ResourceAllocation
 	if !decode(w, r, &in) {
 		return
 	}
-	in.ProjectID = project // the address names the project, not the body
-	created, err := h.service.AllocateResource(r.Context(), company, in)
-	if errors.Is(err, ErrNotFound) {
-		shared.WriteHTTPError(w, http.StatusNotFound, "")
-		return
-	}
-	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusCreated, created)
+	in.ProjectID = pathID(r, "id")
+	created, err := h.service.AllocateResource(r.Context(), actorOf(r), in)
+	answer(w, http.StatusCreated, created, err)
 }
 
-func (h *Handler) submitExpense(w http.ResponseWriter, r *http.Request) {
-	_, company, ok := ids(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	project, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid project id", http.StatusBadRequest)
-		return
-	}
+func (h *Handler) submitExpenseJSON(w http.ResponseWriter, r *http.Request) {
 	var in ProjectExpense
 	if !decode(w, r, &in) {
 		return
 	}
-	in.ProjectID = project // the address names the project, not the body
-	created, err := h.service.SubmitExpense(r.Context(), company, in)
-	if errors.Is(err, ErrNotFound) {
-		shared.WriteHTTPError(w, http.StatusNotFound, "")
+	in.ProjectID = pathID(r, "id")
+	created, err := h.service.SubmitExpense(r.Context(), actorOf(r), in)
+	answer(w, http.StatusCreated, created, err)
+}
+
+func (h *Handler) createHoursJSON(w http.ResponseWriter, r *http.Request) {
+	var in Timesheet
+	if !decode(w, r, &in) {
 		return
 	}
+	in.ID = 0
+	created, err := h.service.SaveHours(r.Context(), actorOf(r), in)
+	answer(w, http.StatusCreated, created, err)
+}
+
+func (h *Handler) moveJSON(action string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Note string }
+		if r.ContentLength > 0 && !decode(w, r, &in) {
+			return
+		}
+		moved, err := h.move(r.Context(), actorOf(r), action, pathID(r, "id"), in.Note)
+		answer(w, http.StatusOK, moved, err)
+	}
+}
+
+func (h *Handler) move(ctx context.Context, actor Actor, action string, id int64, note string) (Timesheet, error) {
+	if action == "reject" && note == "" {
+		note = "-" // the older address has no place for one
+	}
+	moved, err := h.service.Move(ctx, actor, action, []int64{id}, note)
 	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
+		return Timesheet{}, err
 	}
-	shared.JSONResponse(w, http.StatusCreated, created)
+	return moved[0], nil
 }

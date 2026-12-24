@@ -76,6 +76,9 @@ func TestFinanceProfileAddsFinanceAutomationToCorePaths(t *testing.T) {
 		{path: "/finance/forecasting", wantCore: false, wantFinance: true},
 		{path: "/finance/treasury", wantCore: false, wantFinance: true},
 		{path: "/finance/ap/exceptions", wantCore: false, wantFinance: true},
+		{path: "/projects/workspace", wantCore: false, wantFinance: true},
+		{path: "/projects/hours/1", wantCore: false, wantFinance: true},
+		{path: "/projects/gantt", wantCore: true, wantFinance: true},
 		{path: "/finance/ap/exceptions/9/resolve", wantCore: false, wantFinance: true},
 		{path: "/documents/control/4/archive", wantCore: false, wantFinance: true},
 		{path: "/permissions/scoped-assignments", wantCore: false, wantFinance: true},
@@ -153,6 +156,8 @@ func TestBlockedPathPrefixesOnlyForCore(t *testing.T) {
 		"/finance/ap/exceptions",
 		"/permissions/access-reviews",
 		"/permissions/scoped-assignments",
+		"/projects/hours",
+		"/projects/workspace",
 	}
 	if got := ReleaseProfileV010Core.BlockedPathPrefixes(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("v0.10-core BlockedPathPrefixes() = %v, want %v", got, want)
@@ -192,7 +197,7 @@ func TestWorkspaceFieldsExposeBlockedPrefixesForCoreOnly(t *testing.T) {
 
 	core := encode("v0.10-core", ReleaseProfileV010Core)
 	blocked, ok := core["blockedPathPrefixes"].([]any)
-	if !ok || len(blocked) != 7 || blocked[4] != "/finance/ap/exceptions" {
+	if !ok || len(blocked) != 9 || blocked[4] != "/finance/ap/exceptions" {
 		t.Fatalf("v0.10-core blockedPathPrefixes = %v", core["blockedPathPrefixes"])
 	}
 	if core["releaseProfile"] != "v0.10-core" {

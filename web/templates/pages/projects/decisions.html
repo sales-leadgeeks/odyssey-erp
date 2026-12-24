@@ -1,0 +1,54 @@
+{{ define "pages/projects/decisions.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Manajer proyek memutuskan; jam kerja sendiri diputuskan orang lain. / The manager of the project decides; somebody else decides about your own hours.</p>
+        </div>
+        <div class="page-header__actions">
+            {{ if eq .Data.Status "SUBMITTED" }}<a class="btn btn--secondary" href="?status=APPROVED">Yang disetujui / Approved ones</a>{{ else }}<a class="btn btn--secondary" href="/projects/hours/decisions">Yang diajukan / Submitted ones</a>{{ end }}
+            {{ if .Data.All }}<a class="btn btn--secondary" href="?status={{ .Data.Status }}">Hanya bagian saya / Only mine</a>{{ else }}<a class="btn btn--secondary" href="?status={{ .Data.Status }}&amp;all=1">Semua proyek / All projects</a>{{ end }}
+        </div>
+    </header>
+    <div class="page-content">
+        <section class="card card-table">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Pilih / Choose</th><th scope="col">Tanggal / Date</th><th scope="col">Orang / Person</th><th scope="col">Tugas / Task</th><th scope="col">Keterangan / Description</th><th scope="col" class="numeric-right">Jam / Hours</th><th scope="col" class="numeric-right">Tarif / Rate</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Sheets }}
+                        <tr>
+                            <td>{{ if .Mine }}<input class="check__input" type="checkbox" form="decide-hours" name="sheet" value="{{ .ID }}" aria-label="Pilih / Choose {{ .Person }} {{ .WorkDate }}">{{ else }}<small class="text-muted">Orang lain / Somebody else</small>{{ end }}</td>
+                            <td>{{ .WorkDate }}</td>
+                            <td>{{ .Person }}</td>
+                            <td>{{ .Task }}<br><small class="text-muted">{{ .Project }}</small></td>
+                            <td>{{ .Description }}</td>
+                            <td class="numeric-right">{{ .Hours }}</td>
+                            <td class="numeric-right">{{ if .Billable }}{{ .Currency }} {{ .BillableRate }}{{ else }}Tidak ditagihkan / Not billable{{ end }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="7" class="table-empty">Tidak ada jam kerja yang menunggu. / No hours are waiting.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+            {{ if .Data.More }}<p class="text-muted text-sm mt-4">Hanya 200 yang terlama ditampilkan. / Only the 200 oldest are shown.</p>{{ end }}
+            {{ if .Data.Mine }}
+            <form id="decide-hours" class="form-grid mt-6" method="post" action="/projects/hours/decisions">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                {{ if eq .Data.Status "SUBMITTED" }}
+                <label class="form-group"><span class="form-label">Alasan penolakan / Reason for rejecting</span><input class="form-input" name="note" maxlength="1000"></label>
+                <div class="form-group form-group--actions">
+                    <button class="btn btn--primary" name="action" value="approve" type="submit">Setujui / Approve</button>
+                    <button class="btn btn--danger" name="action" value="reject" type="submit">Tolak / Reject</button>
+                </div>
+                {{ else }}
+                <div class="form-group form-group--actions"><button class="btn btn--primary" name="action" value="lock" type="submit">Kunci / Lock</button></div>
+                {{ end }}
+            </form>
+            {{ if eq .Data.Status "APPROVED" }}<p class="text-muted text-sm">Kunci jam yang sudah ditagihkan atau digaji. / Lock hours that have been invoiced or paid.</p>{{ end }}
+            {{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

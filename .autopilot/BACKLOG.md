@@ -62,6 +62,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-32 | Codes of branches, warehouses and other master data are unique in the installation, so a second company cannot have a branch `HQ` (000001 `branches_code_key`); belongs to Phase 2 | todo |
 | S-33 | Styles of single pages apply everywhere: `analytics.css` aligns every cell of `.table-responsive` to the right, `close.css` and `login.css` restyle headers, cards and form labels. Mark numeric columns, then scope the rules; belongs to Phase 5, interface | todo |
 | S-34 | Rights for one branch: `rbac_user_role_assignments.branch_id` exists, but `v0.11-finance` does not serve `/branch/select` and the other profiles ignore the branch. No longer offered; existing rows count for the company. Belongs to Phase 2 | todo |
+| S-35 | The language of a page is chosen by a script that cuts every text at " / " (`localizeBilingualContent` in `web/static/js/main.js`), so a name such as "Kabel / Wire" is shown in part. Texts of the templates are checked (`TestValuesAreShownInBothLanguages`); values need the choice on the server. Belongs to Phase 4, locale | todo |
 
 ### Sales, finance and accounting
 | Id | Item | Status |
@@ -85,7 +86,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-17 | Sales: line-item scripts collide, no order email button, credit limit / quotation validity / inactive customer unenforced | todo |
 | F-18 | CRM: reminder queue can jam (`internal/crm/service.go:306`), errors not user-safe, no contacts UI or lead edit, DISQUALIFIED unreachable, times parsed as UTC | todo |
 | F-19 | POS: warehouse query uses a missing column (`internal/pos/handler.go:94,568`), empty device config 500 (`repository.go:80`), payment/refund not atomic with stock and ledger (`handler.go:259-402`), tax booked as revenue (`internal/integration/hooks.go:183`), variance ignores refunds, no UI for sessions/refund | done (`internal/pos/till.go`, 000164, `TestTheTill*`)  |
-| F-20 | Projects: timesheet status never selected so the workflow always fails (`internal/projects/repository.go:43`); no read routes or member management; mock Gantt | todo |
+| F-20 | Projects: timesheet status never selected so the workflow always fails (`internal/projects/repository.go:43`); no read routes or member management; mock Gantt | done: pages and one service for projects, tasks, members, milestones, schedule and hours (`TestAProjectFromPlanToApprovedHours`, `TestHoursAtTheSameTime`); employee allocations and project expenses still have no page, see F-47 |
 | F-21 | Portal: profile save uses missing columns (`internal/portal/handler.go:67`), invitees get no company, mock data on `/portal/app` | todo |
 | F-22 | Posting fails on the last day of a period: `time.Now()` compared with a midnight end date (`internal/accounting/journals/service.go:75,137`) | done 0d65782 |
 | F-23 | Voiding a posted AR/AP invoice posts no reversal, and a part-paid invoice can be voided (`internal/ar/service.go:558`, `internal/ap/service.go:503`) | done: `TestReceivablesMatchTheirControlAccount`, `TestPayablesMatchTheirControlAccount` |
@@ -110,6 +111,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-44 | An order with one receipt that has a journal and one that has none puts its whole invoice on stock (`internal/integration/hooks.go` `goodsAccount`); only orders that span the upgrade to 000161 | todo |
 | F-45 | Exchange rates cannot be entered on a page, although messages ask for it | done: `/accounting/exchange-rates`, `TestARateCanBeEntered` |
 | F-46 | POS: card and bank payments stay on the till account until a settlement exists; drawer differences post no journal; no return of single lines; no list of sessions and tickets (`internal/pos/till.go`) | todo |
+| F-47 | Employee allocations and project expenses (`/projects/{id}/resources`, `/expenses`) are stored and shown nowhere; expenses should be claims of HR with a project, and allocations part of the plan. Belongs to Phase 4, projects | todo |
 | F-38 | Treasury settlement marks SETTLED without AP payment or ledger (`cmd/odyssey/main.go`); bank feeds have no connection route | todo |
 | F-39 | AP payment balance checked outside the transaction (`internal/ap/service.go:578`); aging ignores debit notes; customer statement has no filter | doing: balance checked under a lock, aging deducts debit notes; customer statement open |
 
@@ -130,7 +132,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | L-12 | Purchase returns have no routes (`internal/procurement/service.go:616`) | todo |
 | L-13 | Logistics: `logistics.NewHandler` never built, trip completion skips effects (`internal/logistics/service.go:262-437`), dead links, forms without tokens, invoice button posts nothing | doing: rate card form, form tokens and dead links done; `logistics.NewHandler`, trip effects and the invoice button open |
 | L-14 | WMS: wave and bin creation use a missing column (`internal/wms/handler.go:123`), ship never deducts stock (`repository.go:50`), `/wms/operations` is mock data | doing: columns fixed, shipping posts stock with the status (`TestOnlyAPackedTaskIsShipped`); picked goods of a delivery order and the operations page open |
-| L-15 | Distribution: 500 for unknown ids and holds, unlocked approval, loads stuck in DISPATCHED (`service.go:368`), some rule types block every load (`service.go:331`) | todo |
+| L-15 | Distribution: 500 for unknown ids and holds, unlocked approval, loads stuck in DISPATCHED (`service.go:368`), some rule types block every load (`service.go:331`). A load stays DISPATCHED for good when one shipment fails after its status has changed: check service and shipments first, or do all in one transaction | todo |
 | L-16 | Freight ledger posting never wired; account codes used as ids (`internal/freight/gl_posting.go:49`) | todo |
 | L-17 | Procurement UI: no PR submit or list, no GRN post button, no PO reject, one-line forms, dead detail links, no navigation | doing: receipt page with posting, dead links done; request list and submit, PO reject, multi-line forms, navigation open |
 | L-18 | `inventory:revaluation` and `procurement:reindex` only print and are never enqueued (`jobs/`) | todo |

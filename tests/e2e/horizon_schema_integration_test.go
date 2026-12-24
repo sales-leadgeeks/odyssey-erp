@@ -15,6 +15,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/integration"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/pos"
@@ -72,11 +73,15 @@ func TestHorizonSchemaAndAdminPermissions(t *testing.T) {
 	if err := p.QueryRow(ctx, `INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',CURRENT_DATE,15000,'HORIZON-TEST-'||gen_random_uuid()::text) RETURNING id`).Scan(new(int64)); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.QueryRow(ctx, `INSERT INTO timesheets(company_id,project_id,task_id,employee_id,work_date,hours,billable,billable_rate) VALUES($1,$2,$3,$4,CURRENT_DATE,2,TRUE,10) RETURNING id`, companyID, projectID, taskID, userID).Scan(&sheetID); err != nil {
+	if err := p.QueryRow(ctx, `INSERT INTO timesheets(company_id,project_id,task_id,employee_id,work_date,hours,billable,billable_rate,status) VALUES($1,$2,$3,$4,CURRENT_DATE,2,TRUE,10,'SUBMITTED') RETURNING id`, companyID, projectID, taskID, userID).Scan(&sheetID); err != nil {
 		t.Fatal(err)
 	}
-	repo := projects.NewRepository(p)
-	if err := repo.UpdateTimesheet(ctx, projects.Timesheet{ID: sheetID, CompanyID: companyID, Status: "APPROVED"}); err != nil {
+	// The manager worked these hours, so somebody else approves them.
+	var approverID int64
+	if err := p.QueryRow(ctx, `INSERT INTO users(email,password_hash) VALUES('horizon-approver-'||gen_random_uuid()::text,'test') RETURNING id`).Scan(&approverID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := projects.NewService(p, fx.Resolver{Repo: fx.NewRepository(p)}).Move(ctx, projects.Actor{UserID: approverID, CompanyID: companyID}, "approve", []int64{sheetID}, ""); err != nil {
 		t.Fatal(err)
 	}
 	var baseAmount, rate float64

@@ -21,6 +21,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   (accounting periods with two open close runs, which stop it) and `000151`
   (payables whose company cannot be derived, which nobody sees until it is set).
 - Set `APP_BASE_URL` for the worker, or report mails carry no link.
+- Projects have pages for tasks, members, milestones, schedule and hours. Migration
+  `000171` adds `projects.time` for booking own hours; give it to the roles of those who
+  only work on projects. Nobody approves their own hours.
 - The audit timeline includes the whole last day, finds an actor by a part of the mail
   address, and exports at most 100,000 rows at once; more are refused with a message.
 - Companies, and master data that every company uses, change only with `org.edit`

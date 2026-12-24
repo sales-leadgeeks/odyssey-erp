@@ -1,18 +1,51 @@
-# Projects and Timesheets
+# Projects and hours
 
-## Current status
+Pages: `/projects/workspace` (projects), `/projects/gantt` (schedule), `/projects/hours`
+(own hours) and `/projects/hours/decisions` (approval). `v0.10-core` serves the schedule
+only. The code is in `internal/projects/`; the public API is described in
+[integrations](integrations.md).
 
-**Partial.** The Horizon foundation supports company-scoped projects, tasks, members, timesheets, and FX snapshots. The core logic is in `internal/projects/` and the public API is documented in [`integrations.md`](integrations.md).
+## Who may do what
 
-## Supported scope
+| Permission | Allows |
+| --- | --- |
+| `projects.view` | See every project of the company and its schedule, without rates |
+| `projects.manage` | Create and change projects, tasks, members, rates and milestones; decide about hours |
+| `projects.time` | Book own hours on open projects of which one is a member |
 
-- **Projects & Tasks:** Project creation, company isolation, and hierarchical task assignment.
-- **Members:** Project membership validation for timesheet entry.
-- **Timesheets:** Time tracking at the project/task level with hours, descriptions, and billable flags.
-- **Workflow & Approvals:** A complete timesheet state machine (DRAFT -> SUBMITTED -> APPROVED/REJECTED -> LOCKED) involving employees and project managers.
-- **Financial Integration:** Timesheet persistence with explicit currency definitions, base amounts, and FX snapshot rate locking.
-- **Idempotency:** Idempotent project creation through the public API.
+Migration `000171` gives `projects.time` to the roles that hold `projects.manage`. Give it
+to the roles of everybody else who works on projects.
 
-## Gaps
+## Projects
 
-Milestones, Kanban boards, Gantt charts, project budgets, comprehensive project cost accounting, and resource-capacity allocation are not currently supported. Their ownership, lifecycle, integration, and delivery milestones are defined in the [`Product Workflow Depth Execution Plan`](product-workflow-depth-plan.md).
+- A project is a draft, open, on hold, completed or cancelled. It is completed only when
+  its tasks are done or cancelled, its milestones reached or cancelled, and nobody has
+  hours that are not decided. Cancelling and opening again take a reason.
+- A completed or cancelled project takes no changes.
+- Its currency is that of the company unless another is given, and does not change.
+- Members are people who work in the company. Each has a rate per hour in the currency of
+  the project, which counts for hours booked afterwards. The manager is always a member.
+- Tasks have a person from among the members, a start, an end and an estimate. The
+  schedule shows them with the milestones and marks tasks that are late; tasks without
+  dates are listed below it.
+
+## Hours
+
+1. A member books hours on a task as a draft. A day has at most 24 hours over all
+   projects and companies, and cannot be in the future.
+2. They submit them. What has been submitted does not change any more.
+3. The manager of the project approves or rejects them, with a reason. Hours of the
+   manager, and those in projects without one, are for anybody else with
+   `projects.manage`. Nobody decides about their own.
+4. Approving fixes the exchange rate of the day of work and the value in the currency of
+   the company. Without a rate the hours stay submitted; see
+   `/accounting/exchange-rates`. Hours that are not billable have no value.
+5. Approved hours can be locked once they have been invoiced or paid.
+
+Each step is in the audit trail.
+
+## Not there yet
+
+Dependencies between tasks, boards, budgets, cost of projects and invoices from hours are
+planned in the [product workflow plan](product-workflow-depth-plan.md). Employee
+allocations and project expenses can only be sent as JSON; no page shows them.
