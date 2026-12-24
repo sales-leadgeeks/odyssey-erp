@@ -57,7 +57,14 @@ func TestRegressionFlow(t *testing.T) {
 	}
 
 	// The shell's company switcher and user menu depend on this endpoint.
-	assertWorkspaceAPI(t, client, baseURL)
+	// The seed puts its documents in the first company it creates. Signing in
+	// opens the first one by name, which is another, so choose.
+	seeded := assertWorkspaceAPI(t, client, baseURL)
+	response = postForm(t, client, baseURL+"/company/select", url.Values{"company_id": {strconv.FormatInt(seeded, 10)}, "csrf_token": {fetchCSRF(t, client, baseURL+"/profile")}})
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusSeeOther {
+		t.Fatalf("select the seeded company: status = %d, want %d", response.StatusCode, http.StatusSeeOther)
+	}
 
 	pages, detailRoutes, reservedPaths, mutationRoutes := pagesUnderTest(t)
 	t.Logf("checking %d page routes", len(pages))
@@ -512,7 +519,9 @@ var seededListings = map[string]string{
 // on: if this endpoint breaks, main.js swallows the error and every
 // authenticated page silently falls back to "Memuat perusahaan..." and
 // "Pengguna" with nothing failing.
-func assertWorkspaceAPI(t *testing.T, client *http.Client, baseURL string) {
+//
+// It returns the company that was created first.
+func assertWorkspaceAPI(t *testing.T, client *http.Client, baseURL string) int64 {
 	t.Helper()
 	response := get(t, client, baseURL+"/api/me")
 	payload, err := io.ReadAll(response.Body)
@@ -543,11 +552,16 @@ func assertWorkspaceAPI(t *testing.T, client *http.Client, baseURL string) {
 	if len(workspace.Companies) == 0 {
 		t.Errorf("GET /api/me returned no companies; the company switcher would stay disabled")
 	}
+	var first int64
 	for _, company := range workspace.Companies {
 		if company.ID == 0 || company.Name == "" {
 			t.Errorf("GET /api/me returned an unusable company entry %+v", company)
 		}
+		if first == 0 || company.ID < first {
+			first = company.ID
+		}
 	}
+	return first
 }
 
 // assertSeededListingHasRows checks that a listing the seed populates actually
