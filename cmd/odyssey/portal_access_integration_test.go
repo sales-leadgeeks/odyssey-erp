@@ -54,6 +54,12 @@ func TestPortalInvitationNeverChangesAnExistingAccount(t *testing.T) {
 	require.Equal(t, http.StatusConflict, accept(f.invite(company, customer, f.email("left")), suitePassword))
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM users WHERE id=$1 AND NOT is_active`, left))
 
+	// Somebody else made this password, so it opens nothing yet.
+	waiting := f.user("waiting", company)
+	f.exec(`UPDATE users SET password_change_required=TRUE WHERE id=$1`, waiting)
+	require.Equal(t, http.StatusConflict, accept(f.invite(company, customer, f.email("waiting")), suitePassword))
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM portal_users WHERE user_id=$1`, waiting))
+
 	require.Equal(t, http.StatusOK, accept(f.invite(company, customer, f.email("fresh")), "fresh-password-1"))
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM users WHERE email=$1 AND is_active`, f.email("fresh")))
 }

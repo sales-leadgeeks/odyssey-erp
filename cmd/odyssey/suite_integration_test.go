@@ -62,7 +62,7 @@ func (f *httpSuite) user(name string, company int64, permissions ...string) int6
 	for _, p := range permissions {
 		f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE name=$2`, role, p)
 	}
-	f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, user, role)
+	f.exec(`INSERT INTO user_roles(user_id,role_id,from_company) VALUES($1,$2,TRUE)`, user, role)
 	f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, company, user, role)
 	return user
 }

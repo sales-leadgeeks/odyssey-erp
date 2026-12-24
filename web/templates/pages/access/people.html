@@ -8,8 +8,8 @@
             <p class="page-subtitle">Siapa yang bekerja di perusahaan ini, dan dengan peran apa. / Who works in this company, and in which role.</p>
         </div>
         <div class="page-header__actions">
-            {{ if pathAllowed "/access/reviews" }}<a class="btn btn--secondary" href="/access/reviews">Tinjauan akses / Access reviews</a>{{ end }}
-            <a class="btn btn--primary" href="/users/new">Tambah pengguna / Add user</a>
+            {{ if and .Data.MayReview (pathAllowed "/access/reviews") }}<a class="btn btn--secondary" href="/access/reviews">Tinjauan akses / Access reviews</a>{{ end }}
+            {{ if .Data.MayAdd }}<a class="btn btn--primary" href="/users/new">Tambah pengguna / Add user</a>{{ end }}
         </div>
     </header>
     <div class="page-content">

@@ -37,6 +37,8 @@ type Querier interface {
 	ApprovePOVariance(ctx context.Context, arg ApprovePOVarianceParams) error
 	ApproveSupplierContract(ctx context.Context, arg ApproveSupplierContractParams) error
 	AreAllReviewStepsApproved(ctx context.Context, documentVersionID int64) (bool, error)
+	// A role given together with an assignment in a company: it goes when that ends.
+	AssignRoleOfCompany(ctx context.Context, arg AssignRoleOfCompanyParams) error
 	AssignRoleToUser(ctx context.Context, arg AssignRoleToUserParams) error
 	AssignShipmentTransportCarrier(ctx context.Context, arg AssignShipmentTransportCarrierParams) error
 	AssignShipmentTransportFleet(ctx context.Context, arg AssignShipmentTransportFleetParams) error

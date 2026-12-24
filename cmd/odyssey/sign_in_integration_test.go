@@ -144,6 +144,30 @@ func TestSessionsEndWhenTheAccountChanges(t *testing.T) {
 	require.False(t, signedIn(laptop))
 }
 
+// TestAnOldPasswordDoesNotUndoANewOne: somebody who knows the old password changes it
+// at the moment in which an administrator hands out another one.
+func TestAnOldPasswordDoesNotUndoANewOne(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	user := f.user("worker", company)
+	c := f.signIn("worker")
+	tx, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	_, err = tx.Exec(t.Context(), `UPDATE users SET password_hash='reset',password_change_required=TRUE,session_epoch=session_epoch+1 WHERE id=$1`, user)
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.do(http.MethodPost, "/settings/security/password", url.Values{"current_password": {suitePassword}, "new_password": {"mine-again-4"}, "confirm_password": {"mine-again-4"}}, nil)
+	}()
+	require.Eventually(t, func() bool {
+		return f.id(`SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%FROM users WHERE id=$1%' AND datname=current_database()`) > 0
+	}, 5*time.Second, 20*time.Millisecond, "the change waits for the reset")
+	require.NoError(t, tx.Commit(t.Context()))
+	<-done
+	require.Equal(t, "reset true", f.text(`SELECT password_hash||' '||password_change_required FROM users WHERE id=$1`, user))
+}
+
 // browserless is a request without a cookie, such as a health check.
 func (f *httpSuite) browserless(method, path string) *httptest.ResponseRecorder {
 	return (&sweepClient{handler: f.router, peer: &f.peer}).do(method, path, nil, nil)

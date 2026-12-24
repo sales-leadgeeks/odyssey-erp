@@ -1,5 +1,5 @@
 -- name: RbacListScopedRoleAssignments :many
-SELECT id, company_id, user_id, role_id, branch_id, valid_from, valid_to, created_at
+SELECT id, company_id, user_id, role_id, branch_id, valid_from, valid_to, created_at, pending
 FROM rbac_user_role_assignments
 WHERE company_id = @company_id
   AND user_id = @user_id

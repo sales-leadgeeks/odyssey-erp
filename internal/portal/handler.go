@@ -266,6 +266,10 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "this email already has an account; accept with that account's password", http.StatusConflict)
 		return
 	}
+	if errors.Is(err, errChooseFirst) {
+		http.Error(w, "sign in once and choose your own password, then accept the invitation with it", http.StatusConflict)
+		return
+	}
 	if errors.Is(err, signin.ErrTooManyAttempts) || errors.Is(err, signin.ErrNetworkBusy) {
 		shared.WriteErrorStatus(w, http.StatusTooManyRequests, err)
 		return

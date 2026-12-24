@@ -62,6 +62,12 @@ JOIN permissions p ON p.id = rp.permission_id
 WHERE rp.role_id = $1
 ORDER BY p.name;
 
+-- name: AssignRoleOfCompany :exec
+-- A role given together with an assignment in a company: it goes when that ends.
+INSERT INTO user_roles (user_id, role_id, from_company)
+VALUES ($1, $2, TRUE)
+ON CONFLICT DO NOTHING;
+
 -- name: AssignRoleToUser :exec
 INSERT INTO user_roles (user_id, role_id)
 VALUES ($1, $2)

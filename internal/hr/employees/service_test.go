@@ -145,6 +145,7 @@ func TestCreateWritesEmployeeHistoryAndCompensationInOneTx(t *testing.T) {
 		db.ExpectQuery(q("SELECT 1 FROM hr_employees WHERE id=$1 AND company_id=$2")).WithArgs(manager, int64(2)).WillReturnRows(pgxmock.NewRows([]string{"x"}).AddRow(1))
 	}
 	expectInserts := func(db pgxmock.PgxPoolIface) {
+		db.ExpectQuery(q("SELECT EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND")).WithArgs(int64(2), user).WillReturnRows(pgxmock.NewRows([]string{"x"}).AddRow(true))
 		db.ExpectQuery(q("INSERT INTO hr_employees(")).
 			WithArgs(&user, int64(2), "E-007", "Ada Lovelace", "ada@example.com", &department, &position, &manager, hireDate,
 				&dob, "FEMALE", "3171999", "NPWP-1", "", 0, "0812", "", "", "Jakarta", "", "", "",

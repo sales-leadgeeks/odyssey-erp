@@ -342,7 +342,7 @@ type fakeQueries struct {
 	getRoleErr  error
 	gotCreate   sqlc.CreateUserParams
 	gotGrant    sqlc.GrantCompanyAssignmentParams
-	gotAssign   sqlc.AssignRoleToUserParams
+	gotAssign   sqlc.AssignRoleOfCompanyParams
 	permissions []sqlc.Permission
 }
 
@@ -365,7 +365,7 @@ func (q *fakeQueries) CreateUser(_ context.Context, arg sqlc.CreateUserParams) (
 	return 9, nil
 }
 
-func (q *fakeQueries) AssignRoleToUser(_ context.Context, arg sqlc.AssignRoleToUserParams) error {
+func (q *fakeQueries) AssignRoleOfCompany(_ context.Context, arg sqlc.AssignRoleOfCompanyParams) error {
 	q.gotAssign = arg
 	return nil
 }
@@ -434,7 +434,7 @@ func TestCreateTxWritesAndAudit(t *testing.T) {
 	if err := tx.RecordAudit(ctx, shared.AuditLog{Action: AuditActionCreate}); err != nil {
 		t.Fatal(err)
 	}
-	if q.gotAssign != (sqlc.AssignRoleToUserParams{UserID: 9, RoleID: 1}) {
+	if q.gotAssign != (sqlc.AssignRoleOfCompanyParams{UserID: 9, RoleID: 1}) {
 		t.Fatalf("assign = %+v", q.gotAssign)
 	}
 	if q.gotGrant != (sqlc.GrantCompanyAssignmentParams{CompanyID: 7, UserID: 9, RoleID: 1}) {

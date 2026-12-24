@@ -63,11 +63,11 @@ func Status(err error) int {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, ErrOwn), errors.Is(err, ErrGlobalRole), errors.Is(err, ErrMoreRights), errors.Is(err, ErrOtherCompany), errors.Is(err, ErrEveryCompany):
+	case errors.Is(err, ErrOwn), errors.Is(err, ErrGlobalRole), errors.Is(err, ErrNoLonger), errors.Is(err, ErrMoreRights), errors.Is(err, ErrOtherCompany), errors.Is(err, ErrEveryCompany):
 		return http.StatusForbidden
-	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrChanged), errors.Is(err, ErrLastOfItsKind):
+	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrReviewName), errors.Is(err, ErrChanged), errors.Is(err, ErrLastOfItsKind):
 		return http.StatusConflict
-	case errors.Is(err, ErrInvalid), errors.Is(err, ErrRole):
+	case errors.Is(err, ErrInvalid), errors.Is(err, ErrRole), errors.Is(err, ErrBranch):
 		return http.StatusBadRequest
 	}
 	return http.StatusInternalServerError
@@ -186,12 +186,7 @@ func (h *Handler) done(w http.ResponseWriter, r *http.Request, path, success str
 func personPath(id int64) string { return "/access/users/" + strconv.FormatInt(id, 10) }
 
 func (h *Handler) people(w http.ResponseWriter, r *http.Request) {
-	people, err := h.service.People(r.Context(), ActorOf(r))
-	if err != nil {
-		h.fail(w, r, err)
-		return
-	}
-	h.render(w, r, "pages/access/people.html", "Pengguna / People", map[string]any{"People": people})
+	http.Redirect(w, r, "/users", http.StatusSeeOther) // the list has one address
 }
 
 func (h *Handler) person(w http.ResponseWriter, r *http.Request) {
@@ -204,14 +199,18 @@ func (h *Handler) personPage(w http.ResponseWriter, r *http.Request, password st
 		h.fail(w, r, err)
 		return
 	}
-	refused := ""
-	if person.Refusal != nil {
-		refused = shared.UserSafeMessage(person.Refusal)
-	}
 	if password != "" {
 		w.Header().Set("Cache-Control", "no-store")
 	}
-	h.render(w, r, "pages/access/person.html", person.Email, map[string]any{"Person": person, "Refused": refused, "Password": password, "ReviewKey": time.Now().Format("2006-01")})
+	h.render(w, r, "pages/access/person.html", person.Email, map[string]any{"Person": person, "Refused": reason(person.Refusal), "NotGiven": reason(person.GiveRefusal), "Password": password, "ReviewKey": time.Now().Format("2006-01")})
+}
+
+// reason is a refusal in words, or nothing.
+func reason(refusal error) string {
+	if refusal == nil {
+		return ""
+	}
+	return shared.UserSafeMessage(refusal)
 }
 
 // account changes what is the same in every company: name, email, password, and
@@ -241,9 +240,6 @@ func (h *Handler) giveRole(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r)
 	var in NewRole
 	in.RoleID, _ = strconv.ParseInt(r.PostFormValue("role_id"), 10, 64)
-	if branch, err := strconv.ParseInt(r.PostFormValue("branch_id"), 10, 64); err == nil {
-		in.BranchID = &branch
-	}
 	if text := r.PostFormValue("until"); text != "" {
 		day, err := time.ParseInLocation("2006-01-02", text, time.Local)
 		if err != nil {
@@ -299,13 +295,13 @@ type permissionGroup struct {
 
 func (h *Handler) role(w http.ResponseWriter, r *http.Request) {
 	actor := ActorOf(r)
-	name, permissions, err := h.service.Role(r.Context(), actor, pathID(r))
+	page, err := h.service.Role(r.Context(), actor, pathID(r))
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
 	var groups []permissionGroup
-	for _, p := range permissions {
+	for _, p := range page.Permissions {
 		area, _, _ := strings.Cut(p.Name, ".")
 		if len(groups) == 0 || groups[len(groups)-1].Name != area {
 			groups = append(groups, permissionGroup{Name: area})
@@ -313,7 +309,7 @@ func (h *Handler) role(w http.ResponseWriter, r *http.Request) {
 		last := &groups[len(groups)-1]
 		last.Permissions = append(last.Permissions, p)
 	}
-	h.render(w, r, "pages/access/role.html", name, map[string]any{"ID": pathID(r), "Name": name, "Groups": groups, "Organization": actor.Organization})
+	h.render(w, r, "pages/access/role.html", page.Name, map[string]any{"ID": pathID(r), "Name": page.Name, "Groups": groups, "Refused": reason(page.Refusal)})
 }
 
 func (h *Handler) setRole(w http.ResponseWriter, r *http.Request) {

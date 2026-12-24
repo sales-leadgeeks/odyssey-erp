@@ -8,23 +8,29 @@ Code: `internal/access` (rules and pages), `internal/users` (new accounts),
 
 A database may hold companies whose administrators do not trust each other.
 
-1. **Nobody passes on or takes over more than they hold.** A role is given or ended,
-   and an account changed, only by somebody who holds all the rights in question in
-   the same company. Rights held for one branch do not count for the whole company.
-2. **An account belongs to its owner in every company they work in.** Name, email,
-   password and closing are changed only by somebody who administers people in all
-   of these companies.
+1. **Nobody passes on, takes or takes over more than they hold.** A role is given or
+   ended, and an account changed, only by somebody who holds all the rights in question
+   in the same company.
+2. **An account belongs to its owner in every company they belong to.** That is where
+   they have, or ever had, a role, a portal or an employment. Name, email, password and
+   closing are changed only by somebody who holds `users.edit` in all of these
+   companies. When there is no such person, the operator of the server helps.
 
 Nobody changes their own access, and roles named in `RBAC_GLOBAL_ROLES` are only
-managed by the operator of the server.
+managed by the operator. All changes of access wait for each other and check the rights
+again afterwards, so two administrators cannot take their roles from each other.
 
 ## Who sees whom
 
-`/users` lists the people who work in the active company. Users with `org.edit`, and
-those of an installation with one company, also see people who work nowhere yet and
-those who work only in companies where they do too. That is how somebody gets a role
-in a second company. A person who works in a company you do not work in is not found;
-ask an administrator who works in both, or the operator.
+`/users` lists the people who have a role in the active company, and those who belong
+to no other, such as somebody whose last role here has ended. Users with `org.edit`,
+and those of an installation with one company, also see people who belong to no company
+yet, and those who belong only to companies where they work too. That is how somebody
+gets a role in a second company. Anybody else is not found; ask an administrator who
+works in both companies, or the operator.
+
+An email address can have one account in the installation. Whoever creates or renames
+an account learns when an address is taken, but not where.
 
 ## Pages
 
@@ -33,22 +39,23 @@ ask an administrator who works in both, or the operator.
 | `/users` | `users.view` | The list, with roles here, second step, last sign-in |
 | `/users/new` | `users.edit` | A new account with a role in this company |
 | `/access/users/{id}` | `users.view`, `users.edit` or `permissions.assign` | Roles here, and what the permissions below allow |
-| … give and end roles | `permissions.assign` | For the company or one branch, for good or until a day, which still counts |
+| … give and end roles | `permissions.assign` | For good or until a day, which still counts |
 | … name, email, password, close, open | `users.edit` | |
 | `/access/reviews` | `permissions.review` | Open a review of somebody, keep their roles, or end all of them in this company |
 | `/access/roles/{id}` | `roles.view`, `roles.edit` or `permissions.assign` | What a role allows |
-| … change it | `permissions.assign` and `org.edit` | For every company, because roles are shared |
+| … change it | `permissions.assign` and `org.edit` | For every company, because roles are shared. Takes `permissions.assign` in each company where somebody holds the role, and each right that is given or taken there as well |
 
 The JSON addresses under `/permissions/scoped-assignments` and
 `/permissions/access-reviews` follow the same rules.
 
 - **A new password** is shown once, to the administrator who asked for it. It ends all
-  sessions of the account, and its owner has to choose another before anything else.
+  sessions of the account, and its owner has to choose another before anything else,
+  also before accepting an invitation to a portal.
   That also holds for accounts created on `/users/new`. The second step stays; losing
   it is a matter for the operator (see [sign-in](sign-in.md)).
 - **Closing an account** ends its sessions with the next request.
-- **A review** never decides about its own subject. Ending the roles leaves those in
-  other companies alone.
+- **A review** never decides about its own subject. Ending the roles takes the rights
+  to end each of them, and leaves those in other companies alone.
 - **The page of a role** writes only what was changed on it, and refuses a permission
   that somebody else has changed since.
 
@@ -57,15 +64,18 @@ The JSON addresses under `/permissions/scoped-assignments` and
 | Profile | Rights come from | A role given in a company counts |
 | --- | --- | --- |
 | `v0.11-finance` | the roles held in the active company | there |
-| `v0.10-core`, `full` | all roles together (`user_roles`) | in every company the person works in, so it takes an administrator of all of them |
+| `v0.10-core`, `full` | all roles together (`user_roles`) | in every company the person works in. It takes an administrator of all of them, and somebody new to a company brings all their rights along, so these must not exceed the administrator's |
 
 `rbac_user_role_assignments` is the record of who holds what, where and until when.
-`user_roles` follows it: at once when a role is given or ended, and every 15 minutes
-in the worker (`access:sync_roles`) for roles whose time has begun or is over. Roles
-that were never held in a company, such as those the operator gave, are left alone,
-and one that somebody took out of `user_roles` by hand does not come back. The queries
-at the top of migration `000167` list roles held in no company, and those that the
-worker takes away after the upgrade.
+`user_roles` follows it: at once when a role is given or ended, and every 15 minutes in
+the worker (`access:sync_roles`) for roles whose time has begun or is over.
+`user_roles.from_company` tells apart what was given in a company, which goes when it
+is held in none any more, from what the operator gave, which stays and is named on the
+page of the person. A role that somebody took out of `user_roles` by hand does not come
+back. The queries at the top of migration `000167` list the exceptions in existing data.
+
+Roles for one branch are not given: no profile limits rights to a branch yet. Existing
+ones count as before, on `v0.10-core` and `full` for the whole company.
 
 Everything is in the audit log: `users.role_given`, `users.role_ended`,
 `users.renamed`, `users.closed`, `users.reopened`, `users.password_reset`,

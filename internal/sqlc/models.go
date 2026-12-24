@@ -5184,6 +5184,7 @@ type RbacUserRoleAssignment struct {
 	ValidFrom pgtype.Timestamptz `json:"valid_from"`
 	ValidTo   pgtype.Timestamptz `json:"valid_to"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	Pending   bool               `json:"pending"`
 }
 
 type ReportRun struct {
@@ -6216,9 +6217,10 @@ type UserRecoveryCode struct {
 }
 
 type UserRole struct {
-	UserID    int64              `json:"user_id"`
-	RoleID    int64              `json:"role_id"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UserID      int64              `json:"user_id"`
+	RoleID      int64              `json:"role_id"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	FromCompany bool               `json:"from_company"`
 }
 
 type VApInvoiceBalance struct {

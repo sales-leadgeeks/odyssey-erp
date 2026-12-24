@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -99,7 +100,13 @@ func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 		return
 	}
-	h.render(w, r, "pages/access/people.html", map[string]any{"People": people}, http.StatusOK)
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		h.logger.Error("list users failed", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return
+	}
+	h.render(w, r, "pages/access/people.html", map[string]any{"People": people, "MayAdd": slices.Contains(granted, shared.PermUsersEdit), "MayReview": slices.Contains(granted, shared.PermPermissionsReview)}, http.StatusOK)
 }
 
 // actor resolves the acting user and active company from the session and

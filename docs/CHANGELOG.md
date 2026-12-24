@@ -58,6 +58,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   of the active company, and on `v0.11-finance` the permissions for both are read in
   that company. Read the queries at the top of migration `000167`: they list roles held in
   no company, and people who lose a role because every assignment of it is over.
+  Migrate first and then replace all servers at once: the new release does not run on
+  the old schema, and the old one does not ask for a new password.
 - Approvals: whoever submits a document does not approve it any more, unless the
   policy allows it, and a step needs people who are active, work in the company and
   hold `approvals.inbox`. That includes the managers who approve leave, overtime,

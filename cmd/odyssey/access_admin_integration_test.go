@@ -3,17 +3,23 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/access"
+	"github.com/odyssey-erp/odyssey-erp/internal/hr/employees"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // tell posts a form and returns the status, and the page it leads to with the
@@ -36,7 +42,7 @@ func (f *httpSuite) role(name string, permissions ...string) int64 {
 // works gives a role in a company, as an administrator would have.
 func (f *httpSuite) works(user, company, role int64) {
 	f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, company, user, role)
-	f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, user, role)
+	f.exec(`INSERT INTO user_roles(user_id,role_id,from_company) VALUES($1,$2,TRUE) ON CONFLICT DO NOTHING`, user, role)
 }
 
 var administrator = []string{"users.view", "users.edit", "permissions.assign", "permissions.review", "roles.view", "sales.customer.view"}
@@ -105,9 +111,6 @@ func TestRolesAreGivenAndTaken(t *testing.T) {
 		require.Contains(t, page, "Choose a role that exists")
 		_, page = give(c, boss, f.role("tiny"))
 		require.Contains(t, page, "changed by another administrator")
-		branch := f.id(`INSERT INTO branches(company_id,code,name) VALUES($1,'X'||$2,'Theirs') RETURNING id`, theirs, f.suffix)
-		_, page = give(c, worker, f.role("branch"), "branch_id", fmt.Sprint(branch))
-		require.Contains(t, page, "Check the form")
 		_, page = give(c, worker, f.role("past"), "until", "2020-01-01")
 		require.Contains(t, page, "Check the form")
 		code, _ := give(c, stranger, small)
@@ -133,6 +136,7 @@ func TestRolesAreGivenAndTaken(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, script(small, boss))
 		require.Equal(t, http.StatusNotFound, script(small, stranger))
 		require.Equal(t, http.StatusConflict, script(small, worker))
+		require.Equal(t, http.StatusBadRequest, c.sendJSON(http.MethodPost, "/permissions/scoped-assignments", fmt.Sprintf(`{"user_id":%d,"role_id":%d,"branch_id":1}`, worker, f.role("branch"))).Code)
 		require.Equal(t, http.StatusCreated, script(f.role("empty"), worker))
 
 		// Taking one away.
@@ -282,7 +286,7 @@ func TestAnAccessReviewTakesTheRolesAway(t *testing.T) {
 		both := f.user("both", ours, "sales.customer.view")
 		elsewhere := f.role("elsewhere")
 		f.works(both, theirs, elsewhere)
-		second := f.role("second", "finance.gl.edit")
+		second := f.role("second", "users.view")
 		f.works(both, ours, second)
 		f.works(boss, ours, f.role("spare"))
 		c := f.signIn("boss")
@@ -298,6 +302,7 @@ func TestAnAccessReviewTakesTheRolesAway(t *testing.T) {
 		require.Contains(t, page, f.email("both"))
 		same, _ := open(both, "2026-Q4")
 		require.Equal(t, review, same)
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action='access_review.opened' AND entity_id=$1::text`, fmt.Sprint(review)))
 		code, _ := decide(f.signIn("other"), review, "end")
 		require.Equal(t, http.StatusNotFound, code)
 		_, page = decide(c, review, "whatever")
@@ -307,6 +312,15 @@ func TestAnAccessReviewTakesTheRolesAway(t *testing.T) {
 		require.Contains(t, f.rolesOf(both), "second")
 		_, page = decide(c, review, "end")
 		require.Contains(t, page, "has been decided")
+		_, page = open(both, "2026-Q4")
+		require.Contains(t, page, "choose another name")
+
+		// Ending takes the rights that ending each role takes.
+		chief := f.user("chief", ours, "finance.gl.edit")
+		above, _ := open(chief, "2026-Q4")
+		_, page = decide(c, above, "end")
+		require.Contains(t, page, "rights that you do not hold")
+		require.Contains(t, f.rolesOf(chief), "A:chief")
 
 		own, _ := open(boss, "2026-Q4")
 		held := f.rolesOf(boss)
@@ -320,7 +334,7 @@ func TestAnAccessReviewTakesTheRolesAway(t *testing.T) {
 		require.Contains(t, page, "Decision saved")
 		require.Equal(t, fmt.Sprintf("elsewhere-%[1]s | B:elsewhere-%[1]s", f.suffix), f.rolesOf(both), "what is held in another company stays")
 		require.Equal(t, "COMPLETED REVOKE", f.text(`SELECT status||' '||decision FROM rbac_access_reviews WHERE id=$1`, review))
-		require.Equal(t, http.StatusNotFound, c.do(http.MethodGet, fmt.Sprintf("/access/users/%d", both), nil, nil).Code, "no longer works here")
+		require.Equal(t, http.StatusNotFound, c.do(http.MethodGet, fmt.Sprintf("/access/users/%d", both), nil, nil).Code, "only works elsewhere now")
 	})
 }
 
@@ -373,73 +387,249 @@ func TestTheRolePageChangesOnlyWhatItsUserHolds(t *testing.T) {
 }
 
 // TestRolesForATime begin and end by themselves, in both places where rights are
-// read, and what the operator gave stays.
+// read, and what the operator gave or took by hand stays so.
 func TestRolesForATime(t *testing.T) {
 	f := newHTTPSuiteFor(t, "full")
 	ctx := t.Context()
 	ours, _, _ := f.company("A")
-	theirs, _, _ := f.company("B")
 	org := f.user("org", ours, append([]string{"org.edit"}, administrator...)...)
 	worker := f.user("worker", ours)
 	operator := f.role("Operator", "sales.customer.view")
-	byHand := f.role("byhand")
-	f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2),($1,$3)`, worker, byHand, operator)
+	byHand, both := f.role("byhand"), f.role("both")
+	f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2),($1,$3),($1,$4)`, worker, byHand, operator, both)
 	service := access.NewService(f.pool, []string{" operator-" + f.suffix + " "}, false)
 	actor := access.Actor{UserID: org, CompanyID: ours, Companies: []int64{ours}, Organization: true}
+	global := func() string { return strings.Split(f.rolesOf(worker), " | ")[0] }
+	give := func(role int64, from, until *time.Time) int64 {
+		id, err := service.GiveRole(ctx, actor, worker, access.NewRole{RoleID: role, From: from, Until: until})
+		require.NoError(t, err)
+		return id
+	}
+	sync := func() { require.NoError(t, service.SyncRoles(ctx)) }
+	before := func(id int64, column string) {
+		f.exec(`UPDATE rbac_user_role_assignments SET `+column+`=NOW()-INTERVAL '1 minute' WHERE id=$1`, id)
+	}
 
 	soon, later := time.Now().Add(time.Hour), time.Now().Add(2*time.Hour)
 	role := f.role("temporary", "sales.customer.view")
-	id, err := service.GiveRole(ctx, actor, worker, access.NewRole{RoleID: role, From: &soon, Until: &later})
-	require.NoError(t, err)
-	require.NoError(t, service.SyncRoles(ctx))
-	require.NotContains(t, f.rolesOf(worker), "temporary")
-	f.exec(`UPDATE rbac_user_role_assignments SET created_at=NOW()-INTERVAL '2 hours',valid_from=NOW()-INTERVAL '1 hour' WHERE id=$1`, id)
-	require.NoError(t, service.SyncRoles(ctx))
-	require.Contains(t, f.rolesOf(worker), "temporary-"+f.suffix+",")
-	f.exec(`UPDATE rbac_user_role_assignments SET valid_to=NOW()-INTERVAL '1 minute' WHERE id=$1`, id)
-	require.NoError(t, service.SyncRoles(ctx))
-	require.NotContains(t, f.rolesOf(worker), "temporary")
-	require.Contains(t, f.rolesOf(worker), "byhand", "a role that is held in no company is left alone")
+	id := give(role, &soon, &later)
+	sync()
+	require.NotContains(t, global(), "temporary")
+	before(id, "valid_from")
+	sync()
+	require.Contains(t, global(), "temporary")
+	f.exec(`DELETE FROM user_roles WHERE user_id=$1 AND role_id=$2`, worker, role)
+	sync()
+	require.NotContains(t, global(), "temporary", "taken away by hand")
+	f.exec(`UPDATE rbac_user_role_assignments SET valid_from=NOW()-INTERVAL '1 hour' WHERE id=$1`, id)
+	before(id, "valid_to")
+	id = give(role, nil, nil)
+	require.Contains(t, global(), "temporary")
+	f.exec(`UPDATE rbac_user_role_assignments SET valid_from=NOW()-INTERVAL '1 hour' WHERE id=$1`, id)
+	before(id, "valid_to")
+	sync()
+	require.NotContains(t, global(), "temporary", "its time is over")
 
-	// What somebody took away by hand does not come back, not even with another role.
-	f.exec(`DELETE FROM user_roles WHERE user_id=$1 AND role_id=(SELECT id FROM roles WHERE name=$2)`, worker, "worker-"+f.suffix)
-	other, err := service.GiveRole(ctx, actor, worker, access.NewRole{RoleID: f.role("other")})
-	require.NoError(t, err)
-	require.NoError(t, service.SyncRoles(ctx))
-	require.Contains(t, f.rolesOf(worker), "other-")
-	require.NotContains(t, strings.Split(f.rolesOf(worker), " | ")[0], "worker-")
-	require.NoError(t, service.EndRole(ctx, actor, other))
-
-	// Ending a role that has not begun leaves nothing behind.
-	id, err = service.GiveRole(ctx, actor, worker, access.NewRole{RoleID: role, From: &soon})
-	require.NoError(t, err)
+	// A role that the operator gave as well stays whatever happens to the other.
+	id = give(both, &soon, nil)
+	sync()
+	require.Contains(t, global(), "both")
 	require.NoError(t, service.EndRole(ctx, actor, id))
-	require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM rbac_user_role_assignments WHERE id=$1`, id))
+	require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM rbac_user_role_assignments WHERE id=$1`, id), "one that has not begun leaves nothing behind")
+	require.NoError(t, service.EndRole(ctx, actor, give(both, nil, nil)))
+	require.Contains(t, global(), "both")
+	require.Contains(t, global(), "byhand")
+	person, err := service.Person(ctx, actor, worker)
+	require.NoError(t, err)
+	require.Contains(t, person.Operator, "both")
 
 	// Roles that work in every company are the operator's.
 	_, err = service.GiveRole(ctx, actor, worker, access.NewRole{RoleID: operator})
 	require.ErrorIs(t, err, access.ErrGlobalRole)
 	require.ErrorIs(t, service.SetRole(ctx, actor, operator, nil, nil), access.ErrGlobalRole)
-	review, err := service.OpenReview(ctx, actor, worker, "q")
-	require.NoError(t, err)
-	require.ErrorIs(t, service.DecideReview(ctx, actor, review, false), access.ErrGlobalRole)
 	require.ErrorIs(t, service.SetActive(ctx, actor, worker, false), access.ErrMoreRights)
-	f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,valid_from,valid_to) VALUES($1,$2,$3,'2020-01-01','2020-02-01')`, theirs, worker, operator)
-	require.NoError(t, service.SyncRoles(ctx))
-	require.Contains(t, f.rolesOf(worker), "Operator")
+}
 
-	// Somebody without a company can be brought into one, and so can whoever works
-	// where the administrator does; others stay unknown.
-	nobody := f.id(`INSERT INTO users(email,password_hash,name) VALUES($1,'x','nobody') RETURNING id`, f.email("nobody"))
-	_, err = service.GiveRole(ctx, actor, nobody, access.NewRole{RoleID: role})
+// TestWhoeverBelongsElsewhereIsNotTakenOver: having had a role, a portal or an
+// employment in another company keeps an account out of reach.
+func TestWhoeverBelongsElsewhereIsNotTakenOver(t *testing.T) {
+	onBothProfiles(t, func(t *testing.T, f *httpSuite, inCompany bool) {
+		ctx := t.Context()
+		ours, _, _ := f.company("A")
+		theirs, _, _ := f.company("B")
+		org := f.user("org", ours, append([]string{"org.edit"}, administrator...)...)
+		service := access.NewService(f.pool, nil, inCompany)
+		actor := access.Actor{UserID: org, CompanyID: ours, Companies: []int64{ours}, Organization: true}
+		sees := func(who access.Actor, user int64) bool {
+			_, err := service.Person(ctx, who, user)
+			if err != nil {
+				require.ErrorIs(t, err, access.ErrNotFound)
+			}
+			people, err := service.People(ctx, who)
+			require.NoError(t, err)
+			listed := slices.ContainsFunc(people, func(e access.Entry) bool { return e.ID == user })
+			_, err = service.Person(ctx, who, user)
+			require.Equal(t, err == nil, listed, "the list and the page agree")
+			return listed
+		}
+		plain := actor
+		plain.Organization = false
+
+		nobody := f.id(`INSERT INTO users(email,password_hash,name) VALUES($1,'x','nobody') RETURNING id`, f.email("nobody"))
+		require.True(t, sees(actor, nobody), "belongs to no company yet")
+		require.False(t, sees(plain, nobody))
+
+		employee := func(user, company int64, name string) {
+			f.exec(`INSERT INTO hr_employees(company_id,user_id,employee_number,name,email,hire_date) VALUES($1,$2,$3,$3,$3,'2020-01-01')`, company, user, name+f.suffix)
+		}
+		former := f.user("former", theirs)
+		f.exec(`UPDATE rbac_user_role_assignments SET valid_from='2020-01-01',valid_to='2020-02-01' WHERE user_id=$1`, former)
+		require.False(t, sees(actor, former), "worked in the other company")
+		clerk := f.id(`INSERT INTO users(email,password_hash,name) VALUES($1,'x','clerk') RETURNING id`, f.email("clerk"))
+		employee(clerk, theirs, "E1")
+		require.False(t, sees(actor, clerk), "employed in the other company")
+		both := f.user("both", ours)
+		employee(both, theirs, "E2")
+		require.True(t, sees(actor, both))
+		_, err := service.ResetPassword(ctx, actor, both)
+		require.ErrorIs(t, err, access.ErrOtherCompany)
+		require.ErrorIs(t, service.Rename(ctx, actor, both, "x", "x@example.com"), access.ErrOtherCompany)
+		require.ErrorIs(t, service.SetActive(ctx, actor, both, false), access.ErrOtherCompany)
+
+		// Somebody of this company alone is found again after their last role.
+		own := f.user("own", ours)
+		f.exec(`UPDATE rbac_user_role_assignments SET valid_from='2020-01-01',valid_to='2020-02-01' WHERE user_id=$1`, own)
+		require.True(t, sees(plain, own))
+		_, err = service.GiveRole(ctx, plain, own, access.NewRole{RoleID: f.role("again")})
+		require.NoError(t, err)
+
+		// To work in the other company is not to administer people there.
+		viewer := f.role("viewer")
+		f.works(org, theirs, viewer)
+		actor.Companies = []int64{ours, theirs}
+		_, err = service.ResetPassword(ctx, actor, both)
+		if inCompany {
+			require.ErrorIs(t, err, access.ErrOtherCompany)
+			f.works(org, theirs, f.role("people", "users.edit", "permissions.assign"))
+			_, err = service.ResetPassword(ctx, actor, both)
+		}
+		require.NoError(t, err)
+		require.True(t, sees(actor, former), "administrators of both companies can bring people back")
+
+		// Bringing somebody in brings their rights along where these count everywhere.
+		cfo := f.user("cfo", theirs, "finance.gl.edit")
+		_, err = service.GiveRole(ctx, actor, cfo, access.NewRole{RoleID: viewer})
+		if inCompany {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, access.ErrMoreRights)
+		}
+
+		// A role is changed only by who administers wherever somebody holds it.
+		sales := f.id(`SELECT id FROM permissions WHERE name='sales.customer.view'`)
+		third, _, _ := f.company("C")
+		common := f.role("common")
+		require.NoError(t, service.SetRole(ctx, actor, common, nil, []int64{sales}))
+		f.works(f.user("far", third), third, common)
+		require.ErrorIs(t, service.SetRole(ctx, actor, common, []int64{sales}, nil), access.ErrOtherCompany)
+		if inCompany {
+			// Held by the actor in the other company, without the right in question there.
+			mine := f.role("mine")
+			f.works(org, theirs, mine)
+			require.ErrorIs(t, service.SetRole(ctx, actor, mine, nil, []int64{sales}), access.ErrMoreRights)
+			require.Equal(t, "", f.text(`SELECT COALESCE((SELECT 'given' FROM role_permissions WHERE role_id=$1),'')`, mine))
+		}
+	})
+}
+
+// TestChangesOfAccessWaitForEachOther: two administrators cannot leave a company
+// without one, and nothing that is given is lost.
+func TestChangesOfAccessWaitForEachOther(t *testing.T) {
+	onBothProfiles(t, func(t *testing.T, f *httpSuite, inCompany bool) {
+		ctx := context.Background()
+		service := access.NewService(f.pool, nil, inCompany)
+		boss := f.role("boss", administrator...)
+		small, other := f.role("small", "sales.customer.view"), f.role("other", "sales.customer.view")
+		for i := range 12 {
+			company, _, _ := f.company(fmt.Sprint("R", i))
+			first, second := f.user(fmt.Sprint("first", i), company), f.user(fmt.Sprint("second", i), company)
+			f.works(first, company, boss)
+			f.works(second, company, boss)
+			held := func(user, role int64) int64 {
+				return f.id(`SELECT id FROM rbac_user_role_assignments WHERE user_id=$1 AND role_id=$2 AND company_id=$3`, user, role, company)
+			}
+			a, b := held(first, boss), held(second, boss)
+			worker := f.user(fmt.Sprint("worker", i), company)
+			as := func(user int64) access.Actor {
+				return access.Actor{UserID: user, CompanyID: company, Companies: []int64{company}}
+			}
+			ending, err := service.GiveRole(ctx, as(first), worker, access.NewRole{RoleID: small})
+			require.NoError(t, err)
+			review, err := service.OpenReview(ctx, as(first), second, "q")
+			require.NoError(t, err)
+
+			var wg sync.WaitGroup
+			wg.Go(func() { assertRefusal(t, service.EndRole(ctx, as(first), ending)) })
+			wg.Go(func() {
+				if _, err := service.GiveRole(ctx, as(first), worker, access.NewRole{RoleID: other}); err != nil {
+					assertRefusal(t, err)
+				}
+			})
+			wg.Go(func() { assertRefusal(t, service.SyncRoles(ctx)) })
+			wg.Go(func() { _, err := service.OpenReview(ctx, as(first), worker, "q"); assertRefusal(t, err) })
+			wg.Wait()
+			require.Contains(t, strings.Split(f.rolesOf(worker), " | ")[0], "other-", "given while another role ended")
+			require.NotContains(t, strings.Split(f.rolesOf(worker), " | ")[0], "small-")
+
+			wg.Go(func() { assertRefusal(t, service.EndRole(ctx, as(second), a)) })
+			wg.Go(func() { assertRefusal(t, service.EndRole(ctx, as(first), b)) })
+			wg.Go(func() { assertRefusal(t, service.DecideReview(ctx, as(first), review, false)) })
+			wg.Wait()
+			require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM rbac_user_role_assignments WHERE company_id=$1 AND role_id=$2 AND (valid_to IS NULL OR valid_to>NOW())`, company, boss), "one administrator is left")
+		}
+	})
+}
+
+// assertRefusal accepts success and the reasons a change may be refused for after it
+// has waited, and nothing else.
+func assertRefusal(t *testing.T, err error) {
+	t.Helper()
+	for _, reason := range []error{nil, access.ErrNoLonger, access.ErrMoreRights, access.ErrNotFound, access.ErrReviewClosed} {
+		if errors.Is(err, reason) {
+			return
+		}
+	}
+	t.Errorf("failed instead of being refused: %v", err)
+}
+
+// TestTheLinkedAccountStays: saving an employee does not drop their account, and
+// nobody links one of another company.
+func TestTheLinkedAccountStays(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	other, _, _ := f.company("B")
+	f.exec(`INSERT INTO hr_employees(company_id,user_id,employee_number,name,email,hire_date) VALUES($1,$2,$3,'Portal',$3,'2020-01-01')`, company, f.id(`INSERT INTO users(email,password_hash,name) VALUES($1,'x','portal') RETURNING id`, f.email("portal")), "E"+f.suffix)
+	employee := f.id(`SELECT id FROM hr_employees WHERE employee_number=$1`, "E"+f.suffix)
+	linked := f.id(`SELECT user_id FROM hr_employees WHERE id=$1`, employee)
+	stranger := f.user("stranger", other)
+	service := employees.NewService(f.pool, shared.NewAuditLogger(f.pool))
+	offered := func() []int64 {
+		users, err := service.ListAvailableUsers(t.Context(), company)
+		require.NoError(t, err)
+		ids := []int64{}
+		for _, u := range users {
+			ids = append(ids, u.ID)
+		}
+		return ids
+	}
+	require.Equal(t, []int64{linked}, offered())
+	f.exec(`UPDATE users SET is_active=FALSE WHERE id=$1`, linked)
+	require.Equal(t, []int64{linked}, offered(), "also when it is closed")
+	change := employees.UpdateInput{UserID: &stranger, EmployeeNumber: "E" + f.suffix, Name: "Portal", Email: "p@example.com", HireDate: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), ActorID: linked}
+	_, err := service.Update(t.Context(), company, employee, change)
+	require.ErrorIs(t, err, employees.ErrAccountElsewhere)
+	change.UserID = &linked
+	_, err = service.Update(t.Context(), company, employee, change)
 	require.NoError(t, err)
-	stranger := f.user("stranger", theirs)
-	_, err = service.GiveRole(ctx, actor, stranger, access.NewRole{RoleID: role})
-	require.ErrorIs(t, err, access.ErrNotFound)
-	actor.Companies = append(actor.Companies, theirs)
-	_, err = service.GiveRole(ctx, actor, stranger, access.NewRole{RoleID: role})
-	require.NoError(t, err)
-	actor.Organization = false
-	_, err = service.Person(ctx, actor, f.user("another", theirs))
-	require.ErrorIs(t, err, access.ErrNotFound)
+	require.Equal(t, linked, f.id(`SELECT user_id FROM hr_employees WHERE id=$1`, employee))
 }

@@ -135,10 +135,12 @@ func (c *Checker) Password(ctx context.Context, who, hash, password string) erro
 	return c.attempts.Forget(ctx, key)
 }
 
-// Own checks the password of a signed-in user again.
+// Own checks the password of a signed-in user again. The account stays locked for the
+// transaction: whoever changes something with an old password must not undo a new one
+// that is being set at the same moment.
 func (c *Checker) Own(ctx context.Context, tx pgx.Tx, userID int64, password string) error {
 	var hash string
-	if err := tx.QueryRow(ctx, `SELECT password_hash FROM users WHERE id=$1 AND is_active`, userID).Scan(&hash); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT password_hash FROM users WHERE id=$1 AND is_active FOR NO KEY UPDATE`, userID).Scan(&hash); err != nil {
 		return err
 	}
 	return c.Password(ctx, fmt.Sprintf("user:%d", userID), hash, password)

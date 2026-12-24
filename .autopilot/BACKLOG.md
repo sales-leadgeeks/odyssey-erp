@@ -61,6 +61,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-31 | Cross-docking accepts a receipt without a company (`internal/wms`) | todo |
 | S-32 | Codes of branches, warehouses and other master data are unique in the installation, so a second company cannot have a branch `HQ` (000001 `branches_code_key`); belongs to Phase 2 | todo |
 | S-33 | Styles of single pages apply everywhere: `analytics.css` aligns every cell of `.table-responsive` to the right, `close.css` and `login.css` restyle headers, cards and form labels. Mark numeric columns, then scope the rules; belongs to Phase 5, interface | todo |
+| S-34 | Rights for one branch: `rbac_user_role_assignments.branch_id` exists, but `v0.11-finance` does not serve `/branch/select` and the other profiles ignore the branch. No longer offered; existing rows count for the company. Belongs to Phase 2 | todo |
 
 ### Sales, finance and accounting
 | Id | Item | Status |

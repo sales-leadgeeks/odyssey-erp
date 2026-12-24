@@ -1,7 +1,7 @@
 {{ define "pages/access/role.html" }}{{ template "layouts/base.html" . }}{{ end }}
 {{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
-{{ $change := and .Data.Organization .Data.May.permissions_assign }}
+{{ $change := and (not .Data.Refused) .Data.May.permissions_assign }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
@@ -11,7 +11,7 @@
         <div class="page-header__actions"><a class="btn btn--secondary" href="/roles">Semua peran / All roles</a></div>
     </header>
     <div class="page-content">
-        {{ if not $change }}<p class="text-muted">Hanya administrator organisasi yang dapat mengubah peran. / Only an administrator of the organization can change roles.</p>{{ end }}
+        {{ with .Data.Refused }}<p class="text-muted">{{ . }}</p>{{ end }}
         <form method="post" action="/access/roles/{{ .Data.ID }}">
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
             {{ range .Data.Groups }}

@@ -322,6 +322,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Employee, error) 
 		if err := validateRefs(ctx, tx, in.CompanyID, in.DepartmentID, in.PositionID, in.ManagerID); err != nil {
 			return err
 		}
+		if err := linkable(ctx, tx, in.CompanyID, in.UserID); err != nil {
+			return err
+		}
 		p := in.Profile
 		err := tx.QueryRow(ctx, `INSERT INTO hr_employees(user_id,company_id,employee_number,name,email,department_id,position_id,manager_id,hire_date,
 date_of_birth,gender,national_id,tax_id,marital_status,dependents_count,phone,address_line1,address_line2,city,province,postal_code,country,
@@ -405,6 +408,11 @@ func (s *Service) updateTx(ctx context.Context, tx pgx.Tx, companyID, id int64, 
 	}
 	if err != nil {
 		return Employee{}, fmt.Errorf("lock employee: %w", err)
+	}
+	if !sameID(old.UserID, in.UserID) {
+		if err := linkable(ctx, tx, companyID, in.UserID); err != nil {
+			return Employee{}, err
+		}
 	}
 	next := old
 	next.UserID = in.UserID
@@ -668,11 +676,39 @@ func (s *Service) CreatePosition(ctx context.Context, companyID int64, code, nam
 	return p, err
 }
 
-// ListAvailableUsers lists the accounts an employee of the company can have: those
-// that work there.
+// accountsHere is the condition that account u can be linked to an employee of company
+// $1: its owner has a role there or the portal for employees, or is linked already.
+const accountsHere = `(u.is_active AND (EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.company_id=$1 AND (a.valid_to IS NULL OR a.valid_to>NOW()))
+		OR EXISTS (SELECT 1 FROM portal_users m WHERE m.user_id=u.id AND m.company_id=$1 AND m.portal_type='EMPLOYEE'))
+	OR EXISTS (SELECT 1 FROM hr_employees e WHERE e.user_id=u.id AND e.company_id=$1))`
+
+// ErrAccountElsewhere refuses to link an account that has nothing to do with the
+// company.
+var ErrAccountElsewhere = errors.New("hr: account does not belong to the company")
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrAccountElsewhere, "Akun ini tidak bekerja di perusahaan ini; beri peran dahulu / This account does not work in this company; give it a role first")
+}
+
+// linkable refuses an account that ListAvailableUsers does not offer.
+func linkable(ctx context.Context, q DBTX, companyID int64, userID *int64) error {
+	if userID == nil {
+		return nil
+	}
+	var here bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND `+accountsHere+`)`, companyID, *userID).Scan(&here); err != nil {
+		return fmt.Errorf("check linked account: %w", err)
+	}
+	if !here {
+		return ErrAccountElsewhere
+	}
+	return nil
+}
+
+// ListAvailableUsers lists the accounts an employee of the company can have. Those
+// that are linked already are among them, or a form that shows one would drop it.
 func (s *Service) ListAvailableUsers(ctx context.Context, companyID int64) ([]UserOption, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, COALESCE(name, ''), email FROM users u WHERE is_active=TRUE
-		AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.company_id=$1 AND (a.valid_to IS NULL OR a.valid_to>NOW())) ORDER BY email`, companyID)
+	rows, err := s.pool.Query(ctx, `SELECT id, COALESCE(name, ''), email FROM users u WHERE `+accountsHere+` ORDER BY email`, companyID)
 	if err != nil {
 		return nil, err
 	}

@@ -2,16 +2,20 @@
 // company, reviews of these roles, and what a role allows.
 //
 // A database holds companies whose administrators do not trust each other. Two
-// rules follow. Nobody gives, takes or takes over more than they hold themselves.
-// And an account, which is the same in every company, is only changed by somebody
-// who administers people in all the companies its owner works in.
+// rules follow. Nobody gives, takes or takes over more than they hold themselves in
+// the same company. And an account, which is the same in every company, is only
+// changed by somebody who administers people in all the companies its owner belongs
+// to.
+//
+// All changes wait for each other, and read the rights of the actor afterwards: two
+// administrators cannot take the role from each other, and no role is given while
+// another change decides what is held.
 package access
 
 import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"fmt"
 	"net/mail"
 	"slices"
 	"strconv"
@@ -19,7 +23,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 
@@ -41,6 +44,9 @@ var (
 	ErrChanged       = errors.New("access: role has been changed since")
 	ErrEveryCompany  = errors.New("access: roles are the same in every company")
 	ErrLastOfItsKind = errors.New("access: the actor would lose access to this page")
+	ErrNoLonger      = errors.New("access: the actor does not hold the permission any more")
+	ErrBranch        = errors.New("access: roles for one branch are not supported")
+	ErrReviewName    = errors.New("access: a review with this name has been decided")
 )
 
 func init() {
@@ -48,7 +54,7 @@ func init() {
 		ErrNotFound:      "Tidak ditemukan di perusahaan ini / Not found in this company",
 		ErrOwn:           "Akses sendiri diubah oleh administrator lain / Your own access is changed by another administrator",
 		ErrMoreRights:    "Orang atau peran ini memiliki hak yang tidak Anda miliki / This person or role has rights that you do not hold",
-		ErrOtherCompany:  "Orang ini juga bekerja di perusahaan yang tidak Anda kelola; akunnya hanya dapat diubah oleh administrator semua perusahaan itu / This person also works in a company you do not administer; only an administrator of all of them can change the account",
+		ErrOtherCompany:  "Ini juga menyangkut perusahaan yang tidak Anda kelola; hanya administrator semua perusahaan itu, atau operator server, yang dapat mengubahnya / This also concerns a company you do not administer; only an administrator of all of them, or the operator of the server, can change it",
 		ErrAlready:       "Orang ini sudah memegang peran itu / This person holds that role already",
 		ErrRole:          "Pilih peran yang ada / Choose a role that exists",
 		ErrGlobalRole:    "Peran ini berlaku di semua perusahaan dan hanya dikelola oleh operator server / This role works in every company, and only the operator of the server manages it",
@@ -57,6 +63,9 @@ func init() {
 		ErrReviewClosed:  "Tinjauan ini sudah diputuskan / This review has been decided",
 		ErrChanged:       "Seseorang telah mengubah peran ini sejak halaman dibuka; periksa lagi / Somebody has changed this role since the page was opened; check it again",
 		ErrEveryCompany:  "Peran berlaku di semua perusahaan; hanya administrator organisasi yang dapat mengubahnya / A role is the same in every company; only an administrator of the organization can change it",
+		ErrNoLonger:      "Anda tidak lagi memiliki izin untuk ini / You no longer have the permission for this",
+		ErrBranch:        "Peran untuk satu cabang belum didukung / Roles for one branch are not supported yet",
+		ErrReviewName:    "Tinjauan dengan nama ini sudah diputuskan; pilih nama lain / A review with this name has been decided; choose another name",
 		ErrLastOfItsKind: "Anda akan kehilangan akses ke halaman ini / You would lose access to this page",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -89,50 +98,92 @@ func NewService(pool *pgxpool.Pool, globalRoles []string, rolesInCompany bool) *
 	return s
 }
 
-// lasting is the condition that an assignment a counts now or later.
-const lasting = `(a.valid_to IS NULL OR a.valid_to>NOW())`
+// lasting is the condition that an assignment a counts now or later, and holding the
+// condition that m counts now, in the whole company.
+const (
+	lasting = `(a.valid_to IS NULL OR a.valid_to>clock_timestamp())`
+	holding = `(m.branch_id IS NULL AND m.valid_from<=clock_timestamp() AND (m.valid_to IS NULL OR m.valid_to>clock_timestamp()))`
+)
 
-// holds is the condition that user $1 has the permission of rp now: in company $2
-// on a profile that reads permissions there ($3), otherwise through any role.
-const holds = `CASE WHEN $3 THEN EXISTS (SELECT 1 FROM rbac_user_role_assignments m JOIN role_permissions mp ON mp.role_id=m.role_id
-		WHERE m.user_id=$1 AND m.company_id=$2 AND m.branch_id IS NULL AND m.valid_from<=NOW() AND (m.valid_to IS NULL OR m.valid_to>NOW()) AND mp.permission_id=rp.permission_id)
-	ELSE EXISTS (SELECT 1 FROM user_roles m JOIN role_permissions mp ON mp.role_id=m.role_id WHERE m.user_id=$1 AND mp.permission_id=rp.permission_id) END`
+// may is the condition that user $1 has a permission in a company: read there on a
+// profile that does so ($3), otherwise through any role. Whether the user works in the
+// company at all is another question.
+func may(permissionID, company string) string {
+	return `CASE WHEN $3::boolean THEN EXISTS (SELECT 1 FROM rbac_user_role_assignments m JOIN role_permissions mp ON mp.role_id=m.role_id
+			WHERE m.user_id=$1 AND m.company_id=` + company + ` AND ` + holding + ` AND mp.permission_id=` + permissionID + `)
+		ELSE EXISTS (SELECT 1 FROM user_roles m JOIN role_permissions mp ON mp.role_id=m.role_id WHERE m.user_id=$1 AND mp.permission_id=` + permissionID + `) END`
+}
+
+// begin runs a change after all others, for an actor who still works in the company
+// and has the permission.
+func (s *Service) begin(ctx context.Context, actor Actor, permission string, do func(tx pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lock(ctx, tx); err != nil {
+			return err
+		}
+		var still bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id=$1 AND is_active)
+				AND (`+global("$1", "$5")+` OR EXISTS (SELECT 1 FROM rbac_user_role_assignments m WHERE m.user_id=$1 AND m.company_id=$2 AND `+holding+`))
+				AND COALESCE(BOOL_OR(`+may("p.id", "$2")+`),FALSE)
+			FROM permissions p WHERE p.name=$4`, actor.UserID, actor.CompanyID, s.rolesInCompany, permission, s.globalRoles).Scan(&still)
+		if err != nil {
+			return err
+		}
+		if !still {
+			return ErrNoLonger
+		}
+		return do(tx)
+	})
+}
+
+// lock makes changes of access wait for each other. They are rare, and most of them
+// read who holds what in several tables.
+func lock(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('access'))`)
+	return err
+}
 
 // person is what decides about an account.
 type person struct {
 	ID          int64
 	Email, Name string
 	Active      bool
-	Here        bool    // works in the company of the actor
-	Companies   []int64 // in which the person works or will, or has a portal
+	Here        bool    // has a role in the company of the actor, now or later
+	Works       []int64 // where the person has one
+	Belongs     []int64 // where the person has or had a role, a portal or an employment
 	Portal      bool    // a customer, a supplier or an employee with a portal
 	Global      bool    // holds a role that works in every company
 }
 
-// find returns an account the actor may see: of somebody who works in the active
-// company, and for an administrator of the organization also of whoever works
-// elsewhere, but only in companies where the actor does too, or nowhere yet.
-func (s *Service) find(ctx context.Context, tx pgx.Tx, actor Actor, userID int64, lock string) (person, error) {
+// belongs lists the companies of user u. Somebody who has left a company still belongs
+// to it: their account opens their payslips there, and may be needed again.
+const belongs = `(SELECT a.company_id FROM rbac_user_role_assignments a WHERE a.user_id=u.id
+	UNION SELECT m.company_id FROM portal_users m WHERE m.user_id=u.id UNION SELECT e.company_id FROM hr_employees e WHERE e.user_id=u.id)`
+
+// visible is the condition that the actor may see user u: somebody who has a role in
+// the active company ($1), or belongs to no other. An administrator of the
+// organization ($2) also sees who belongs only to companies in which the actor works
+// ($3), or to none yet. Portals have pages of their own.
+const visible = `(EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.company_id=$1 AND ` + lasting + `)
+	OR NOT EXISTS (SELECT 1 FROM portal_users m WHERE m.user_id=u.id)
+		AND (NOT EXISTS (SELECT 1 FROM ` + belongs + ` b WHERE b.company_id<>$1) AND EXISTS (SELECT 1 FROM ` + belongs + ` b)
+			OR $2 AND NOT EXISTS (SELECT 1 FROM ` + belongs + ` b WHERE b.company_id<>ALL($3))))`
+
+// find returns an account the actor may see.
+func (s *Service) find(ctx context.Context, db querier, actor Actor, userID int64) (person, error) {
 	var p person
-	err := tx.QueryRow(ctx, `SELECT u.id,u.email,u.name,u.is_active,
-			EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.company_id=$2 AND `+lasting+`),
-			ARRAY(SELECT a.company_id FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND `+lasting+` UNION SELECT m.company_id FROM portal_users m WHERE m.user_id=u.id ORDER BY 1),
+	err := db.QueryRow(ctx, `SELECT u.id,u.email,u.name,u.is_active,
+			ARRAY(SELECT DISTINCT a.company_id FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND `+lasting+` ORDER BY 1),
+			ARRAY(SELECT company_id FROM `+belongs+` b ORDER BY 1),
 			EXISTS (SELECT 1 FROM portal_users m WHERE m.user_id=u.id),
-			`+global("u.id", "$3")+`
-		FROM users u WHERE u.id=$1 `+lock, userID, actor.CompanyID, s.globalRoles).Scan(&p.ID, &p.Email, &p.Name, &p.Active, &p.Here, &p.Companies, &p.Portal, &p.Global)
+			`+global("u.id", "$4")+`
+		FROM users u WHERE u.id=$5 AND `+visible, actor.CompanyID, actor.Organization, actor.companies(), s.globalRoles, userID).Scan(&p.ID, &p.Email, &p.Name, &p.Active, &p.Works, &p.Belongs, &p.Portal, &p.Global)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, ErrNotFound
 	}
-	if err != nil {
-		return p, err
-	}
-	if !p.Here && (!actor.Organization || p.Portal || !actor.worksInAll(p.Companies)) {
-		return p, ErrNotFound
-	}
-	return p, nil
+	p.Here = slices.Contains(p.Works, actor.CompanyID)
+	return p, err
 }
-
-const forUpdate = `FOR NO KEY UPDATE OF u`
 
 // global is the condition that a user holds one of the roles that work in every
 // company.
@@ -140,36 +191,53 @@ func global(user, roles string) string {
 	return `EXISTS (SELECT 1 FROM user_roles g JOIN roles r ON r.id=g.role_id WHERE g.user_id=` + user + ` AND LOWER(TRIM(r.name))=ANY(` + roles + `))`
 }
 
-func (a Actor) worksInAll(companies []int64) bool {
-	return !slices.ContainsFunc(companies, func(id int64) bool { return !slices.Contains(a.Companies, id) })
+func (a Actor) companies() []int64 { return append([]int64{}, a.Companies...) }
+
+// administers reports whether the actor has a permission in all of the companies.
+func (s *Service) administers(ctx context.Context, db querier, actor Actor, permission string, companies []int64) (bool, error) {
+	if slices.ContainsFunc(companies, func(id int64) bool { return !slices.Contains(actor.Companies, id) }) {
+		return false, nil
+	}
+	var missing bool
+	err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM UNNEST($2::bigint[]) c(id) WHERE NOT EXISTS (SELECT 1 FROM permissions p WHERE p.name=$4 AND `+may("p.id", "c.id")+`))`, actor.UserID, append([]int64{}, companies...), s.rolesInCompany, permission).Scan(&missing)
+	return !missing, err
 }
+
+// everywhere are the permissions that every profile reads from user_roles, because
+// they are about the installation: see installationWide in the sweep of the routes.
+const everywhere = `(p.name LIKE 'roles.%' OR p.name LIKE 'system.%')`
 
 // mayChangeAccount refuses changes that reach beyond the companies of the actor, or
 // would let the actor act with more rights than their own.
-func (s *Service) mayChangeAccount(ctx context.Context, tx pgx.Tx, actor Actor, p person) error {
+func (s *Service) mayChangeAccount(ctx context.Context, db querier, actor Actor, p person) error {
 	if p.ID == actor.UserID {
 		return ErrOwn
 	}
-	if !actor.worksInAll(p.Companies) {
-		return ErrOtherCompany
-	}
-	var actorGlobal, more bool
-	// Rights are compared over all roles, and where a profile reads them in a
-	// company also in each company in which the person has some.
-	err := tx.QueryRow(ctx, `SELECT `+global("$1", "$3")+`,
-		EXISTS (SELECT 1 FROM user_roles t JOIN role_permissions rp ON rp.role_id=t.role_id WHERE t.user_id=$2
-			AND NOT EXISTS (SELECT 1 FROM user_roles m JOIN role_permissions mp ON mp.role_id=m.role_id WHERE m.user_id=$1 AND mp.permission_id=rp.permission_id))
-		OR $4 AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a JOIN role_permissions rp ON rp.role_id=a.role_id WHERE a.user_id=$2 AND `+lasting+`
-			AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments m JOIN role_permissions mp ON mp.role_id=m.role_id
-				WHERE m.user_id=$1 AND m.company_id=a.company_id AND m.branch_id IS NULL AND m.valid_from<=NOW() AND (m.valid_to IS NULL OR m.valid_to>NOW()) AND mp.permission_id=rp.permission_id))`,
-		actor.UserID, p.ID, s.globalRoles, s.rolesInCompany).Scan(&actorGlobal, &more)
+	all, err := s.administers(ctx, db, actor, shared.PermUsersEdit, p.Belongs)
 	if err != nil {
 		return err
 	}
-	if more || (p.Global && !actorGlobal) {
+	if !all {
+		return ErrOtherCompany
+	}
+	more, err := s.holdsMore(ctx, db, actor, p)
+	if err == nil && more {
 		return ErrMoreRights
 	}
-	return nil
+	return err
+}
+
+// holdsMore reports whether the person has a right that the actor does not have in the
+// same place.
+func (s *Service) holdsMore(ctx context.Context, db querier, actor Actor, p person) (more bool, err error) {
+	err = db.QueryRow(ctx, `SELECT `+global("$4", "$5")+` AND NOT `+global("$1", "$5")+`
+		OR EXISTS (SELECT 1 FROM user_roles t JOIN role_permissions rp ON rp.role_id=t.role_id JOIN permissions p ON p.id=rp.permission_id
+			WHERE t.user_id=$4 AND (NOT $3 OR `+everywhere+`)
+			AND NOT EXISTS (SELECT 1 FROM user_roles m JOIN role_permissions mp ON mp.role_id=m.role_id WHERE m.user_id=$1 AND mp.permission_id=rp.permission_id))
+		OR $3 AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a JOIN role_permissions rp ON rp.role_id=a.role_id
+			WHERE a.user_id=$4 AND $2::bigint IS NOT NULL AND `+lasting+` AND NOT (`+may("rp.permission_id", "a.company_id")+`))`,
+		actor.UserID, actor.CompanyID, s.rolesInCompany, p.ID, s.globalRoles).Scan(&more)
+	return more, err
 }
 
 // isGlobal reports whether a role works in every company.
@@ -179,10 +247,10 @@ func (s *Service) isGlobal(role string) bool {
 
 // role returns the name of a role the actor can give and end in the company: one
 // whose rights the actor holds there.
-func (s *Service) role(ctx context.Context, tx pgx.Tx, actor Actor, roleID int64) (name string, err error) {
+func (s *Service) role(ctx context.Context, db querier, actor Actor, roleID int64) (name string, err error) {
 	var more bool
-	err = tx.QueryRow(ctx, `SELECT r.name, EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id=r.id AND NOT `+holds+`)
-		FROM roles r WHERE r.id=$4 FOR SHARE OF r`, actor.UserID, actor.CompanyID, s.rolesInCompany, roleID).Scan(&name, &more)
+	err = db.QueryRow(ctx, `SELECT r.name, EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id=r.id AND NOT (`+may("rp.permission_id", "$2")+`))
+		FROM roles r WHERE r.id=$4`, actor.UserID, actor.CompanyID, s.rolesInCompany, roleID).Scan(&name, &more)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return "", ErrRole
@@ -199,7 +267,7 @@ func (s *Service) role(ctx context.Context, tx pgx.Tx, actor Actor, roleID int64
 // Rights lists the permissions the actor can pass on in the company. Those held for
 // a branch only are not among them.
 func (s *Service) Rights(ctx context.Context, actor Actor) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT p.name FROM permissions p CROSS JOIN LATERAL (SELECT p.id AS permission_id) rp WHERE `+holds+` ORDER BY p.name`, actor.UserID, actor.CompanyID, s.rolesInCompany)
+	rows, err := s.pool.Query(ctx, `SELECT p.name FROM permissions p WHERE `+may("p.id", "$2")+` ORDER BY p.name`, actor.UserID, actor.CompanyID, s.rolesInCompany)
 	if err != nil {
 		return nil, err
 	}
@@ -214,9 +282,13 @@ func (s *Service) record(ctx context.Context, tx pgx.Tx, actor Actor, action, en
 	return s.audit.RecordTx(ctx, tx, shared.AuditLog{ActorID: actor.UserID, Action: action, Entity: entity, EntityID: strconv.FormatInt(id, 10), Meta: meta})
 }
 
-func (s *Service) change(ctx context.Context, actor Actor, userID int64, do func(tx pgx.Tx, p person) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		p, err := s.find(ctx, tx, actor, userID, forUpdate)
+// change changes something about an account the actor may see.
+func (s *Service) change(ctx context.Context, actor Actor, permission string, userID int64, do func(tx pgx.Tx, p person) error) error {
+	return s.begin(ctx, actor, permission, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id=$1 FOR NO KEY UPDATE`, userID); err != nil {
+			return err
+		}
+		p, err := s.find(ctx, tx, actor, userID)
 		if err != nil {
 			return err
 		}
@@ -227,62 +299,83 @@ func (s *Service) change(ctx context.Context, actor Actor, userID int64, do func
 // NewRole is a role given to somebody in the company of the actor.
 type NewRole struct {
 	RoleID   int64
-	BranchID *int64
+	BranchID *int64     // refused: no profile limits rights to a branch yet
 	From     *time.Time // now when nil
 	Until    *time.Time
 }
 
+// mayGive refuses to give a role to somebody. On a profile that reads the roles of a
+// person together, a role given here also counts in the other companies the person
+// works in, and somebody who is new here brings along all the rights they have.
+func (s *Service) mayGive(ctx context.Context, db querier, actor Actor, p person) error {
+	if p.ID == actor.UserID {
+		return ErrOwn
+	}
+	if s.rolesInCompany {
+		return nil
+	}
+	all, err := s.administers(ctx, db, actor, shared.PermPermissionsAssign, p.Works)
+	if err != nil {
+		return err
+	}
+	if !all {
+		return ErrOtherCompany
+	}
+	if p.Here {
+		return nil
+	}
+	more, err := s.holdsMore(ctx, db, actor, p)
+	if err == nil && more {
+		return ErrMoreRights
+	}
+	return err
+}
+
 // GiveRole gives a role in the company, for a time or for good.
 func (s *Service) GiveRole(ctx context.Context, actor Actor, userID int64, in NewRole) (assignmentID int64, err error) {
-	err = s.change(ctx, actor, userID, func(tx pgx.Tx, p person) error {
-		if p.ID == actor.UserID {
-			return ErrOwn
+	if in.BranchID != nil {
+		return 0, ErrBranch
+	}
+	err = s.change(ctx, actor, shared.PermPermissionsAssign, userID, func(tx pgx.Tx, p person) error {
+		if err := s.mayGive(ctx, tx, actor, p); err != nil {
+			return err
 		}
 		name, err := s.role(ctx, tx, actor, in.RoleID)
 		if err != nil {
 			return err
 		}
-		// Where a role counts in every company its holder works in, giving it here
-		// gives it there as well.
-		if !s.rolesInCompany && !actor.worksInAll(p.Companies) {
-			return ErrOtherCompany
-		}
-		var held, over bool
-		if err := tx.QueryRow(ctx, `SELECT $5::timestamptz IS NOT NULL AND $5<=GREATEST(NOW(),$6::timestamptz), EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=$1 AND a.company_id=$2 AND a.role_id=$3 AND a.branch_id IS NOT DISTINCT FROM $4 AND `+lasting+`)`, userID, actor.CompanyID, in.RoleID, in.BranchID, in.Until, in.From).Scan(&over, &held); err != nil {
+		var now time.Time
+		var held bool
+		if err := tx.QueryRow(ctx, `SELECT clock_timestamp(), EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=$1 AND a.company_id=$2 AND a.role_id=$3 AND a.branch_id IS NULL AND `+lasting+`)`, userID, actor.CompanyID, in.RoleID).Scan(&now, &held); err != nil {
 			return err
-		}
-		if over {
-			return ErrInvalid
 		}
 		if held {
 			return ErrAlready
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,branch_id,valid_from,valid_to) VALUES($1,$2,$3,$4,COALESCE($5,NOW()),$6) RETURNING id`, actor.CompanyID, userID, in.RoleID, in.BranchID, in.From, in.Until).Scan(&assignmentID)
-		if constraint(err) == "rbac_user_role_assignments_branch_company_fk" {
+		from := now
+		if in.From != nil {
+			from = *in.From
+		}
+		if in.Until != nil && (!in.Until.After(from) || !in.Until.After(now)) {
 			return ErrInvalid
 		}
-		if err != nil {
+		later := from.After(now)
+		if err := tx.QueryRow(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,valid_from,valid_to,pending) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, actor.CompanyID, userID, in.RoleID, from, in.Until, later).Scan(&assignmentID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO user_roles(user_id,role_id) SELECT user_id,role_id FROM rbac_user_role_assignments WHERE id=$1 AND valid_from<=NOW() ON CONFLICT DO NOTHING`, assignmentID); err != nil {
-			return err
+		if !later {
+			if _, err := tx.Exec(ctx, `INSERT INTO user_roles(user_id,role_id,from_company) VALUES($1,$2,TRUE) ON CONFLICT DO NOTHING`, userID, in.RoleID); err != nil {
+				return err
+			}
 		}
-		return s.record(ctx, tx, actor, "users.role_given", "user", userID, map[string]any{"role": name, "assignment_id": assignmentID, "until": in.Until})
+		return s.record(ctx, tx, actor, "users.role_given", "user", userID, map[string]any{"role": name, "assignment_id": assignmentID, "from": from, "until": in.Until})
 	})
 	return assignmentID, err
 }
 
-func constraint(err error) string {
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) {
-		return pg.ConstraintName
-	}
-	return ""
-}
-
 // EndRole takes a role away in the company of the actor.
 func (s *Service) EndRole(ctx context.Context, actor Actor, assignmentID int64) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return s.begin(ctx, actor, shared.PermPermissionsAssign, func(tx pgx.Tx) error {
 		var userID, roleID int64
 		err := tx.QueryRow(ctx, `SELECT user_id,role_id FROM rbac_user_role_assignments a WHERE id=$1 AND company_id=$2 AND `+lasting, assignmentID, actor.CompanyID).Scan(&userID, &roleID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -294,55 +387,47 @@ func (s *Service) EndRole(ctx context.Context, actor Actor, assignmentID int64) 
 		if userID == actor.UserID {
 			return ErrOwn
 		}
-		if _, err := s.find(ctx, tx, actor, userID, forUpdate); err != nil {
-			return err
-		}
 		name, err := s.role(ctx, tx, actor, roleID)
 		if err != nil {
 			return err
 		}
-		if err := endAssignments(ctx, tx, `a.id=$1`, assignmentID); err != nil {
-			return err
-		}
-		if err := s.syncRoles(ctx, tx, &userID); err != nil {
+		if err := s.end(ctx, tx, userID, []int64{assignmentID}); err != nil {
 			return err
 		}
 		return s.record(ctx, tx, actor, "users.role_ended", "user", userID, map[string]any{"role": name, "assignment_id": assignmentID})
 	})
 }
 
-// endAssignments ends what has begun and removes what has not.
-func endAssignments(ctx context.Context, tx pgx.Tx, which string, args ...any) error {
-	if _, err := tx.Exec(ctx, `DELETE FROM rbac_user_role_assignments a WHERE `+which+` AND a.valid_from>=NOW()`, args...); err != nil {
+// end ends assignments of somebody that have begun and removes those that have not.
+func (s *Service) end(ctx context.Context, tx pgx.Tx, userID int64, assignments []int64) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM rbac_user_role_assignments WHERE id=ANY($1) AND valid_from>=clock_timestamp()`, assignments); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE rbac_user_role_assignments a SET valid_to=NOW() WHERE `+which+` AND `+lasting, args...)
-	return err
+	if _, err := tx.Exec(ctx, `UPDATE rbac_user_role_assignments SET valid_to=clock_timestamp(),pending=FALSE WHERE id=ANY($1)`, assignments); err != nil {
+		return err
+	}
+	return s.syncRoles(ctx, tx, &userID)
 }
 
 // syncRoles makes user_roles, from which some profiles read all permissions, follow
-// the roles held in companies: a role whose time has begun is added, and one that is
-// held in no company any more is taken out. Three things are left alone: roles that
-// were never held in a company, those that work in every company, and a role that is
-// missing although it was not given ahead of time, because somebody took it away
-// there. userID nil means everybody.
+// the roles held in companies: one that was given ahead of time is added when it
+// begins, and one that is held in no company any more is taken out. Rows without the
+// mark from_company were given by the operator and stay, and what somebody took out by
+// hand does not come back. userID nil means everybody.
 func (s *Service) syncRoles(ctx context.Context, tx pgx.Tx, userID *int64) error {
-	const where = `($1::bigint IS NULL OR %[1]s.user_id=$1) AND NOT EXISTS (SELECT 1 FROM roles r WHERE r.id=%[1]s.role_id AND LOWER(TRIM(r.name))=ANY($2))`
-	const current = `a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW())`
-	if _, err := tx.Exec(ctx, `INSERT INTO user_roles(user_id,role_id) SELECT DISTINCT a.user_id,a.role_id FROM rbac_user_role_assignments a WHERE `+fmt.Sprintf(where, "a")+` AND `+current+` AND a.valid_from>a.created_at ON CONFLICT DO NOTHING`, userID, s.globalRoles); err != nil {
+	if _, err := tx.Exec(ctx, `WITH begun AS (UPDATE rbac_user_role_assignments a SET pending=FALSE WHERE pending AND a.valid_from<=clock_timestamp() AND ($1::bigint IS NULL OR a.user_id=$1) RETURNING a.user_id,a.role_id,`+lasting+` AS lasts)
+		INSERT INTO user_roles(user_id,role_id,from_company) SELECT DISTINCT user_id,role_id,TRUE FROM begun WHERE lasts ON CONFLICT DO NOTHING`, userID); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `DELETE FROM user_roles ur WHERE `+fmt.Sprintf(where, "ur")+`
-		AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=ur.user_id AND a.role_id=ur.role_id)
-		AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=ur.user_id AND a.role_id=ur.role_id AND `+current+`)`, userID, s.globalRoles)
+	_, err := tx.Exec(ctx, `DELETE FROM user_roles ur WHERE ur.from_company AND ($1::bigint IS NULL OR ur.user_id=$1)
+		AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=ur.user_id AND a.role_id=ur.role_id AND a.valid_from<=clock_timestamp() AND `+lasting+`)`, userID)
 	return err
 }
 
 // SyncRoles applies the roles whose time has begun or is over.
 func (s *Service) SyncRoles(ctx context.Context) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// So that no role is given between reading what is held and taking away the rest.
-		if _, err := tx.Exec(ctx, `LOCK TABLE rbac_user_role_assignments IN SHARE MODE`); err != nil {
+		if err := lock(ctx, tx); err != nil {
 			return err
 		}
 		return s.syncRoles(ctx, tx, nil)
@@ -355,7 +440,7 @@ func (s *Service) Rename(ctx context.Context, actor Actor, userID int64, name, e
 	if addr, err := mail.ParseAddress(email); name == "" || len(name) > 200 || len(email) > 254 || err != nil || addr.Address != email {
 		return ErrInvalid
 	}
-	return s.change(ctx, actor, userID, func(tx pgx.Tx, p person) error {
+	return s.change(ctx, actor, shared.PermUsersEdit, userID, func(tx pgx.Tx, p person) error {
 		if err := s.mayChangeAccount(ctx, tx, actor, p); err != nil {
 			return err
 		}
@@ -375,7 +460,7 @@ func (s *Service) Rename(ctx context.Context, actor Actor, userID int64, name, e
 
 // SetActive closes an account, which ends its sessions, or opens it again.
 func (s *Service) SetActive(ctx context.Context, actor Actor, userID int64, active bool) error {
-	return s.change(ctx, actor, userID, func(tx pgx.Tx, p person) error {
+	return s.change(ctx, actor, shared.PermUsersEdit, userID, func(tx pgx.Tx, p person) error {
 		if err := s.mayChangeAccount(ctx, tx, actor, p); err != nil {
 			return err
 		}
@@ -396,7 +481,7 @@ func (s *Service) ResetPassword(ctx context.Context, actor Actor, userID int64) 
 	if err != nil {
 		return "", err
 	}
-	err = s.change(ctx, actor, userID, func(tx pgx.Tx, p person) error {
+	err = s.change(ctx, actor, shared.PermUsersEdit, userID, func(tx pgx.Tx, p person) error {
 		if err := s.mayChangeAccount(ctx, tx, actor, p); err != nil {
 			return err
 		}
@@ -420,13 +505,19 @@ func (s *Service) OpenReview(ctx context.Context, actor Actor, userID int64, key
 	if key = strings.TrimSpace(key); key == "" || len(key) > 100 {
 		return 0, ErrInvalid
 	}
-	err = s.change(ctx, actor, userID, func(tx pgx.Tx, p person) error {
+	err = s.change(ctx, actor, shared.PermPermissionsReview, userID, func(tx pgx.Tx, p person) error {
 		if !p.Here {
 			return ErrNotFound
 		}
-		err := tx.QueryRow(ctx, `INSERT INTO rbac_access_reviews(company_id,subject_user_id,review_key,opened_by_user_id) VALUES($1,$2,$3,$4)
-			ON CONFLICT (company_id,subject_user_id,review_key) DO UPDATE SET review_key=EXCLUDED.review_key RETURNING id`, actor.CompanyID, userID, key, actor.UserID).Scan(&reviewID)
-		if err != nil {
+		var status string
+		err := tx.QueryRow(ctx, `SELECT id,status FROM rbac_access_reviews WHERE company_id=$1 AND subject_user_id=$2 AND review_key=$3`, actor.CompanyID, userID, key).Scan(&reviewID, &status)
+		if err == nil && status != "OPEN" {
+			return ErrReviewName
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO rbac_access_reviews(company_id,subject_user_id,review_key,opened_by_user_id) VALUES($1,$2,$3,$4) RETURNING id`, actor.CompanyID, userID, key, actor.UserID).Scan(&reviewID); err != nil {
 			return err
 		}
 		return s.record(ctx, tx, actor, "access_review.opened", "access_review", reviewID, map[string]any{"user_id": userID, "key": key})
@@ -434,10 +525,10 @@ func (s *Service) OpenReview(ctx context.Context, actor Actor, userID int64, key
 	return reviewID, err
 }
 
-// DecideReview lets the person keep the roles, or ends all of them in the company.
-// Nobody decides about their own.
+// DecideReview lets the person keep the roles, or ends all of them in the company,
+// which takes the rights to end each of them. Nobody decides about their own.
 func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64, keep bool) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return s.begin(ctx, actor, shared.PermPermissionsReview, func(tx pgx.Tx) error {
 		var userID int64
 		var status string
 		err := tx.QueryRow(ctx, `SELECT subject_user_id,status FROM rbac_access_reviews WHERE id=$1 AND company_id=$2 FOR UPDATE`, reviewID, actor.CompanyID).Scan(&userID, &status)
@@ -456,17 +547,22 @@ func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64,
 		decision := "APPROVE"
 		if !keep {
 			decision = "REVOKE"
-			p, err := s.find(ctx, tx, actor, userID, forUpdate)
-			if err != nil && !errors.Is(err, ErrNotFound) { // may have left meanwhile
+			rows, err := tx.Query(ctx, `SELECT a.id,a.role_id FROM rbac_user_role_assignments a WHERE a.user_id=$1 AND a.company_id=$2 AND `+lasting, userID, actor.CompanyID)
+			if err != nil {
 				return err
 			}
-			if p.Global {
-				return ErrGlobalRole
-			}
-			if err := endAssignments(ctx, tx, `a.user_id=$1 AND a.company_id=$2`, userID, actor.CompanyID); err != nil {
+			held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ ID, RoleID int64 }])
+			if err != nil {
 				return err
 			}
-			if err := s.syncRoles(ctx, tx, &userID); err != nil {
+			var assignments []int64
+			for _, assignment := range held {
+				if _, err := s.role(ctx, tx, actor, assignment.RoleID); err != nil {
+					return err
+				}
+				assignments = append(assignments, assignment.ID)
+			}
+			if err := s.end(ctx, tx, userID, assignments); err != nil {
 				return err
 			}
 		}
@@ -485,53 +581,71 @@ type RolePermission struct {
 	Mine              bool // the actor holds it, and may give or take it
 }
 
-// Role returns a role and every permission there is.
-func (s *Service) Role(ctx context.Context, actor Actor, roleID int64) (name string, permissions []RolePermission, err error) {
-	return s.readRole(ctx, s.pool, actor, roleID)
-}
-
 type querier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func (s *Service) readRole(ctx context.Context, db querier, actor Actor, roleID int64) (name string, permissions []RolePermission, err error) {
-	if err := db.QueryRow(ctx, `SELECT name FROM roles WHERE id=$1`, roleID).Scan(&name); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = ErrNotFound
-		}
-		return "", nil, err
+// RolePage is what a role allows, and why the actor may not change it, if so.
+type RolePage struct {
+	Name        string
+	Permissions []RolePermission
+	Refusal     error
+}
+
+// Role returns a role and every permission there is.
+func (s *Service) Role(ctx context.Context, actor Actor, roleID int64) (RolePage, error) {
+	return s.readRole(ctx, s.pool, actor, roleID)
+}
+
+// readRole reads a role. Because it is the same in every company, a permission of it
+// is the actor's to give or take only if the actor holds it wherever somebody has the
+// role, and the role is only changed by who gives roles in all of these companies.
+func (s *Service) readRole(ctx context.Context, db querier, actor Actor, roleID int64) (page RolePage, err error) {
+	var held []int64
+	err = db.QueryRow(ctx, `SELECT name,ARRAY(SELECT DISTINCT a.company_id FROM rbac_user_role_assignments a WHERE a.role_id=r.id AND `+lasting+`) FROM roles r WHERE id=$1`, roleID).Scan(&page.Name, &held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return page, ErrNotFound
+	}
+	if err != nil {
+		return page, err
+	}
+	all, err := s.administers(ctx, db, actor, shared.PermPermissionsAssign, held)
+	if err != nil {
+		return page, err
+	}
+	switch {
+	case !actor.Organization:
+		page.Refusal = ErrEveryCompany
+	case s.isGlobal(page.Name):
+		page.Refusal = ErrGlobalRole
+	case !all:
+		page.Refusal = ErrOtherCompany
 	}
 	rows, err := db.Query(ctx, `SELECT p.id,p.name,COALESCE(p.description,''),
 			EXISTS (SELECT 1 FROM role_permissions g WHERE g.role_id=$4 AND g.permission_id=p.id),
-			`+holds+`
-		FROM permissions p CROSS JOIN LATERAL (SELECT p.id AS permission_id) rp ORDER BY p.name`, actor.UserID, actor.CompanyID, s.rolesInCompany, roleID)
+			NOT EXISTS (SELECT 1 FROM UNNEST($2::bigint[]) c(id) WHERE NOT (`+may("p.id", "c.id")+`))
+		FROM permissions p ORDER BY p.name`, actor.UserID, append(held, actor.CompanyID), s.rolesInCompany, roleID)
 	if err != nil {
-		return "", nil, err
+		return page, err
 	}
-	permissions, err = pgx.CollectRows(rows, pgx.RowToStructByPos[RolePermission])
-	return name, permissions, err
+	page.Permissions, err = pgx.CollectRows(rows, pgx.RowToStructByPos[RolePermission])
+	return page, err
 }
 
 // SetRole changes what a role allows, in every company. opened are the permissions
 // the page showed as granted, granted those it was sent back with.
 func (s *Service) SetRole(ctx context.Context, actor Actor, roleID int64, opened, granted []int64) error {
-	if !actor.Organization {
-		return ErrEveryCompany
-	}
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM roles WHERE id=$1 FOR UPDATE`, roleID); err != nil {
-			return err
-		}
-		name, permissions, err := s.readRole(ctx, tx, actor, roleID)
+	return s.begin(ctx, actor, shared.PermPermissionsAssign, func(tx pgx.Tx) error {
+		page, err := s.readRole(ctx, tx, actor, roleID)
 		if err != nil {
 			return err
 		}
-		if s.isGlobal(name) {
-			return ErrGlobalRole
+		if page.Refusal != nil {
+			return page.Refusal
 		}
 		var given, taken []string
-		for _, p := range permissions {
+		for _, p := range page.Permissions {
 			was, want := slices.Contains(opened, p.ID), slices.Contains(granted, p.ID)
 			if was == want || p.Granted == want {
 				continue
@@ -557,14 +671,14 @@ func (s *Service) SetRole(ctx context.Context, actor Actor, roleID int64, opened
 			return nil
 		}
 		if slices.Contains(taken, shared.PermPermissionsAssign) {
-			_, left, err := s.readRole(ctx, tx, actor, roleID)
+			still, err := s.administers(ctx, tx, actor, shared.PermPermissionsAssign, []int64{actor.CompanyID})
 			if err != nil {
 				return err
 			}
-			if !slices.ContainsFunc(left, func(p RolePermission) bool { return p.Name == shared.PermPermissionsAssign && p.Mine }) {
+			if !still {
 				return ErrLastOfItsKind
 			}
 		}
-		return s.record(ctx, tx, actor, "roles.permissions_changed", "role", roleID, map[string]any{"role": name, "given": given, "taken": taken})
+		return s.record(ctx, tx, actor, "roles.permissions_changed", "role", roleID, map[string]any{"role": page.Name, "given": given, "taken": taken})
 	})
 }

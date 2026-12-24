@@ -9,6 +9,23 @@ import (
 	"context"
 )
 
+const assignRoleOfCompany = `-- name: AssignRoleOfCompany :exec
+INSERT INTO user_roles (user_id, role_id, from_company)
+VALUES ($1, $2, TRUE)
+ON CONFLICT DO NOTHING
+`
+
+type AssignRoleOfCompanyParams struct {
+	UserID int64 `json:"user_id"`
+	RoleID int64 `json:"role_id"`
+}
+
+// A role given together with an assignment in a company: it goes when that ends.
+func (q *Queries) AssignRoleOfCompany(ctx context.Context, arg AssignRoleOfCompanyParams) error {
+	_, err := q.db.Exec(ctx, assignRoleOfCompany, arg.UserID, arg.RoleID)
+	return err
+}
+
 const assignRoleToUser = `-- name: AssignRoleToUser :exec
 INSERT INTO user_roles (user_id, role_id)
 VALUES ($1, $2)

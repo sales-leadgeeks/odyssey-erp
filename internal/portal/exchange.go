@@ -34,7 +34,10 @@ func invitationRateLimiter() func(http.Handler) http.Handler {
 	return httprate.Limit(5, time.Minute, httprate.WithKeyFuncs(httprate.KeyByIP))
 }
 
-var errInvitedAccount = errors.New("portal: invited email has an account with another password")
+var (
+	errInvitedAccount = errors.New("portal: invited email has an account with another password")
+	errChooseFirst    = errors.New("portal: the password of the account was made by somebody else")
+)
 
 // invitedUser returns the account an accepted invitation is attached to. A new
 // email gets an account with the chosen password. An existing one is only
@@ -43,8 +46,8 @@ var errInvitedAccount = errors.New("portal: invited email has an account with an
 func (h *Handler) invitedUser(ctx context.Context, tx pgx.Tx, email, name, password, network string) (int64, error) {
 	var id int64
 	var hash string
-	var active bool
-	err := tx.QueryRow(ctx, `SELECT id,password_hash,is_active FROM users WHERE LOWER(email)=LOWER($1) ORDER BY id LIMIT 1 FOR NO KEY UPDATE`, email).Scan(&id, &hash, &active)
+	var active, choose bool
+	err := tx.QueryRow(ctx, `SELECT id,password_hash,is_active,password_change_required FROM users WHERE LOWER(email)=LOWER($1) ORDER BY id LIMIT 1 FOR NO KEY UPDATE`, email).Scan(&id, &hash, &active, &choose)
 	switch {
 	case err == nil:
 		if !active {
@@ -58,6 +61,9 @@ func (h *Handler) invitedUser(ctx context.Context, tx pgx.Tx, email, name, passw
 			return 0, errInvitedAccount
 		} else if err != nil {
 			return 0, err
+		}
+		if choose {
+			return 0, errChooseFirst // somebody else knows this password
 		}
 		return id, nil
 	case !errors.Is(err, pgx.ErrNoRows):

@@ -50,7 +50,7 @@ type createQueries interface {
 	GetRole(ctx context.Context, id int64) (sqlc.Role, error)
 	ListRolePermissions(ctx context.Context, roleID int64) ([]sqlc.Permission, error)
 	CreateUser(ctx context.Context, arg sqlc.CreateUserParams) (int64, error)
-	AssignRoleToUser(ctx context.Context, arg sqlc.AssignRoleToUserParams) error
+	AssignRoleOfCompany(ctx context.Context, arg sqlc.AssignRoleOfCompanyParams) error
 	GrantCompanyAssignment(ctx context.Context, arg sqlc.GrantCompanyAssignmentParams) error
 }
 
@@ -102,7 +102,7 @@ func (c *createTx) InsertUser(ctx context.Context, rec NewUserRecord) (int64, er
 }
 
 func (c *createTx) AssignRole(ctx context.Context, userID, roleID int64) error {
-	return c.q.AssignRoleToUser(ctx, sqlc.AssignRoleToUserParams{UserID: userID, RoleID: roleID})
+	return c.q.AssignRoleOfCompany(ctx, sqlc.AssignRoleOfCompanyParams{UserID: userID, RoleID: roleID})
 }
 
 func (c *createTx) GrantCompanyAccess(ctx context.Context, companyID, userID, roleID int64) error {
