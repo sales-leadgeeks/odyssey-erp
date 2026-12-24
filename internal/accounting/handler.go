@@ -128,6 +128,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Route("/coa", func(r chi.Router) {
 		h.accountHandler.MountRoutes(r)
 	})
+	r.Route("/account-mappings", func(r chi.Router) {
+		h.accountHandler.MountMappings(r)
+	})
 	r.Route("/journals", func(r chi.Router) {
 		h.journalHandler.MountRoutes(r, h.requireLedgerMutation)
 	})

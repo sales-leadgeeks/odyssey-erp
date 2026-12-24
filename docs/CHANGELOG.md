@@ -75,6 +75,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   at all. An invoice with a payment or credit on it can no longer be voided.
 - The invoice for received goods debited stock a second time. It settles goods
   received and not invoiced, where a difference in price stays visible.
+- The accounts that automatic journals use can be chosen under Finance, Account
+  mapping (not in `v0.10-core`). The page counts what is still missing.
 - An online payment is booked with the amount the provider captured instead of the
   balance of the invoice, and by a worker that posts to the ledger. Money for an
   invoice with nothing open is kept as a failed event for somebody to decide.

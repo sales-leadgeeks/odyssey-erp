@@ -134,9 +134,10 @@ var coreRouteBlockedPrefixes = []string{
 }
 
 // v0.11-only surfaces that live under prefixes the v0.10-core profile
-// otherwise admits (/finance/ap, /permissions). They stay unavailable under
+// otherwise admits (/accounting, /finance/ap, /permissions). They stay unavailable under
 // v0.10-core and are served by v0.11-finance and full.
 var coreOnlyBlockedPrefixes = []string{
+	"/accounting/account-mappings",
 	"/finance/ap/exceptions",
 	"/permissions/scoped-assignments",
 	"/permissions/access-reviews",

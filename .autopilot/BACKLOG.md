@@ -95,7 +95,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-32 | Elimination posting uses a random source id and three commits (`internal/elimination/service.go:133`) | todo |
 | F-33 | AP matching: quantity compared with the PO rather than the receipt, resolved exceptions never postable, `from-grn` and `from-po` drafts skip matching, tax always 0, no policy UI (`internal/ap/matching.go:89`) | todo |
 | F-34 | AR invoice and payment forms post to a GET-only path (`web/templates/pages/ar/ar_invoice_form.html:14`); detail page has no post, void or email action | doing: forms and actions done dc0add2; voiding a posted invoice waits for F-23 |
-| F-35 | Chart of accounts create/edit links 404 and no write service; no budget or account-mapping UI | doing: accounts can be created and edited; budget and account-mapping pages open |
+| F-35 | Chart of accounts create/edit links 404 and no write service; no budget or account-mapping UI | doing: accounts and the account mapping have pages; the budget page is open |
 | F-36 | Variance rule without thresholds breaks its pages (`internal/sqlc/variance.sql.go`); report schedules page errors once a schedule exists; schedule enable is a no-op | done 377a3cf |
 | F-37 | Period policy documents reopen, override and nightly GL integrity that do not exist (`jobs/gl_integrity.go:9`) | todo |
 | F-40 | Tax documents are recorded and cancelled after the invoice is saved (`internal/ar/service.go`, `internal/ap/service.go`), so a failure leaves an invoice without one | todo |
@@ -176,6 +176,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | X-16 | Mail identity lasts 10 seconds (`jobs/`): a double click across the boundary sends two. Use an id from the form | todo |
 | X-17 | A record of another company answers 404 and one without permission 403, so a signed-in user can tell which numbers exist elsewhere (`internal/app/record_access.go`). Accepted: numbers are sequential, the answer shows nothing else | shelved: accepted risk, see decision 27 |
 | X-18 | `/portal/admin/invitations` stores a second party id of the other type unchecked (`internal/portal`) | todo |
+| X-19 | Templates use classes that no stylesheet defines, among them `form-error` and `feedback--*` (`web/static/css`), so messages have no style; check classes like links | todo |
 
 ## Phases 2 to 6
 Seeded from the prompt, section 6; split into items when the phase opens. Extra

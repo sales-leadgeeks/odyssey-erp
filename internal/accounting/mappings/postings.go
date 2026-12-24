@@ -1,0 +1,58 @@
+package mappings
+
+// Posting is one side of an automatic journal, for which somebody has to choose
+// an account.
+type Posting struct {
+	Module, Key string
+	Group       string // Indonesian / English, as on the pages
+	Label       string
+	Types       []string // of the accounts that make sense
+}
+
+var (
+	money      = []string{"ASSET"}
+	receivable = []string{"ASSET"}
+	stock      = []string{"ASSET"}
+	payable    = []string{"LIABILITY"}
+	revenue    = []string{"REVENUE"}
+	expense    = []string{"EXPENSE"}
+	gain       = []string{"REVENUE", "EXPENSE"}
+	taxes      = []string{"LIABILITY", "ASSET"}
+)
+
+// Postings lists every account the posting hooks look up.
+// TestEveryPostingIsListed compares it with their source.
+var Postings = []Posting{
+	{"AR", "ar.invoice.ar", "Penjualan / Sales", "Piutang usaha / Receivables", receivable},
+	{"AR", "ar.invoice.revenue", "Penjualan / Sales", "Pendapatan / Revenue", revenue},
+	{"AR", "ar.invoice.tax", "Penjualan / Sales", "PPN keluaran / Output tax", taxes},
+	{"AR", "ar.payment.cash", "Penjualan / Sales", "Kas atau bank penerimaan / Cash or bank received", money},
+	{"AR", "ar.payment.ar", "Penjualan / Sales", "Piutang yang dilunasi / Receivables settled", receivable},
+	{"AR", "ar.return.cogs", "Penjualan / Sales", "Harga pokok barang retur / Cost of returned goods", expense},
+	{"POS", "pos.cash", "Penjualan / Sales", "Kas kasir / Till", money},
+	{"POS", "pos.sales", "Penjualan / Sales", "Penjualan kasir / Point of sale revenue", revenue},
+
+	{"GRN", "grn.inventory", "Pembelian / Purchasing", "Persediaan barang diterima / Stock received", stock},
+	{"GRN", "grn.grir", "Pembelian / Purchasing", "Barang diterima belum ditagih / Goods received not invoiced", payable},
+	{"AP", "ap.invoice.ap", "Pembelian / Purchasing", "Utang usaha / Payables", payable},
+	{"AP", "ap.invoice.expense", "Pembelian / Purchasing", "Beban tanpa penerimaan barang / Expense without a receipt", expense},
+	{"AP", "ap.invoice.inventory", "Pembelian / Purchasing", "Persediaan, penerimaan tanpa jurnal / Stock, receipt without a journal", stock},
+	{"AP", "ap.payment.ap", "Pembelian / Purchasing", "Utang yang dibayar / Payables settled", payable},
+	{"AP", "ap.payment.cash", "Pembelian / Purchasing", "Kas atau bank pembayaran / Cash or bank paid", money},
+	{"AP", "ap.payment.fee", "Pembelian / Purchasing", "Biaya bank / Bank charges", expense},
+	{"AP", "ap.payment.fx_loss", "Pembelian / Purchasing", "Selisih kurs pembayaran / Payment exchange difference", gain},
+	{"AP", "ap.debit_note.ap", "Pembelian / Purchasing", "Utang pada nota debit / Payables on a debit note", payable},
+	{"AP", "ap.debit_note.expense", "Pembelian / Purchasing", "Beban pada nota debit / Expense on a debit note", expense},
+	{"AP", "ap.debit_note.inventory", "Pembelian / Purchasing", "Persediaan pada nota debit / Stock on a debit note", stock},
+
+	{"INVENTORY", "inventory.adjustment.inventory", "Persediaan / Stock", "Persediaan / Stock", stock},
+	{"INVENTORY", "inventory.adjustment.gain", "Persediaan / Stock", "Selisih lebih / Gain", gain},
+	{"INVENTORY", "inventory.adjustment.loss", "Persediaan / Stock", "Selisih kurang / Loss", expense},
+	{"INVENTORY", "manufacturing.wip.inventory", "Persediaan / Stock", "Barang dalam proses / Work in progress", stock},
+	{"INVENTORY", "manufacturing.finished_goods.inventory", "Persediaan / Stock", "Barang jadi / Finished goods", stock},
+
+	{"FX", "fx.realized.gain", "Kurs / Exchange rates", "Laba kurs terealisasi / Realized gain", gain},
+	{"FX", "fx.realized.loss", "Kurs / Exchange rates", "Rugi kurs terealisasi / Realized loss", gain},
+	{"FX", "fx.revaluation.gain", "Kurs / Exchange rates", "Laba revaluasi / Revaluation gain", gain},
+	{"FX", "fx.revaluation.loss", "Kurs / Exchange rates", "Rugi revaluasi / Revaluation loss", gain},
+}

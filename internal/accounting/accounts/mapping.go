@@ -1,0 +1,198 @@
+package accounts
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
+	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/view"
+)
+
+var errMappingAccount = errors.New("accounts: account cannot receive this posting")
+
+func init() {
+	shared.RegisterUserSafeMessage(errMappingAccount, "Akun yang dipilih tidak dapat menerima posting ini / The chosen account cannot receive this posting")
+}
+
+// MountMappings registers the page that chooses the accounts of automatic
+// journals. A mapping holds for the installation, so changing it takes the same
+// right as other data every company uses.
+func (h *Handler) MountMappings(r chi.Router) {
+	if h.pool == nil {
+		return
+	}
+	r.Get("/", h.mappings)
+	r.Post("/", h.saveMappings)
+}
+
+type mappable struct {
+	ID         int64
+	Code, Name string
+	Type       string
+}
+
+// mappableSQL lists the accounts a mapping may use. All companies post through
+// it, so one company's own account is only allowed when there is no other.
+const mappableSQL = `SELECT a.id, a.code, a.name, a.type::text FROM accounts a
+	WHERE a.is_active AND (a.company_id IS NULL OR (SELECT COUNT(*) FROM companies) = 1) ORDER BY a.code`
+
+func mappingField(p mappings.Posting) string { return p.Module + ":" + p.Key }
+
+func (h *Handler) mappings(w http.ResponseWriter, r *http.Request) {
+	h.mappingPage(w, r, nil, nil, http.StatusOK)
+}
+
+func (h *Handler) mappingPage(w http.ResponseWriter, r *http.Request, chosen map[string]int64, problem error, status int) {
+	ctx := r.Context()
+	rows, err := h.pool.Query(ctx, mappableSQL)
+	if err != nil {
+		h.fail(w, "list accounts for mappings", err)
+		return
+	}
+	accounts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[mappable])
+	if err != nil {
+		h.fail(w, "list accounts for mappings", err)
+		return
+	}
+	current, err := currentMappings(ctx, h.pool)
+	if err != nil {
+		h.fail(w, "read account mappings", err)
+		return
+	}
+	type choice struct {
+		mappable
+		Selected bool
+	}
+	type line struct {
+		Field, Label string
+		Missing      bool
+		Choices      []choice
+	}
+	type group struct {
+		Title string
+		Lines []line
+	}
+	var groups []group
+	missing := 0
+	for _, p := range mappings.Postings {
+		if len(groups) == 0 || groups[len(groups)-1].Title != p.Group {
+			groups = append(groups, group{Title: p.Group})
+		}
+		field := mappingField(p)
+		mapped := current[field]
+		l := line{Field: field, Label: p.Label, Missing: mapped == 0}
+		if l.Missing {
+			missing++
+		}
+		if id, ok := chosen[field]; ok {
+			mapped = id
+		}
+		for _, a := range accounts {
+			if slices.Contains(p.Types, a.Type) || a.ID == mapped {
+				l.Choices = append(l.Choices, choice{a, a.ID == mapped})
+			}
+		}
+		groups[len(groups)-1].Lines = append(groups[len(groups)-1].Lines, l)
+	}
+	message := ""
+	if problem != nil {
+		message = shared.UserSafeMessage(problem)
+	}
+	var flash *shared.FlashMessage
+	if sess := shared.SessionFromContext(ctx); sess != nil {
+		flash = sess.PopFlash()
+	}
+	data := map[string]any{"Groups": groups, "Missing": missing, "MayChange": mdshared.ScopeFrom(ctx).Shared, "Error": message}
+	if err := h.templates.RenderStatus(w, "pages/accounting/account_mappings.html", view.TemplateData{Title: "Pemetaan akun / Account mapping", CSRFToken: shared.CSRFTokenFromContext(ctx), Flash: flash, CurrentPath: r.URL.Path, Data: data}, status); err != nil {
+		h.fail(w, "render account mappings", err)
+	}
+}
+
+type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func currentMappings(ctx context.Context, db querier) (map[string]int64, error) {
+	rows, err := db.Query(ctx, `SELECT module || ':' || key, account_id FROM account_mappings`)
+	if err != nil {
+		return nil, err
+	}
+	current := map[string]int64{}
+	var field string
+	var account int64
+	_, err = pgx.ForEachRow(rows, []any{&field, &account}, func() error {
+		current[field] = account
+		return nil
+	})
+	return current, err
+}
+
+// saveMappings stores what has changed, with an audit row for each. A posting
+// left empty keeps its account: without one its documents are refused.
+func (h *Handler) saveMappings(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	scope := mdshared.ScopeFrom(ctx)
+	if !scope.Shared {
+		shared.WriteHTTPError(w, http.StatusForbidden, shared.UserSafeMessage(mdshared.ErrSharedRecord))
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "")
+		return
+	}
+	chosen := map[string]int64{}
+	for _, p := range mappings.Postings {
+		if id, err := strconv.ParseInt(r.PostFormValue(mappingField(p)), 10, 64); err == nil && id > 0 {
+			chosen[mappingField(p)] = id
+		}
+	}
+	err := pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `LOCK TABLE account_mappings IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return err
+		}
+		current, err := currentMappings(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, p := range mappings.Postings {
+			field := mappingField(p)
+			id, before := chosen[field], current[field]
+			if id == 0 || id == before {
+				continue
+			}
+			changed, err := tx.Exec(ctx, `INSERT INTO account_mappings(module,key,account_id)
+				SELECT $1,$2,a.id FROM (`+mappableSQL+`) a WHERE a.id=$3 AND a.type = ANY($4)
+				ON CONFLICT (module,key) DO UPDATE SET account_id=EXCLUDED.account_id, updated_at=NOW()`, p.Module, p.Key, id, p.Types)
+			if err != nil {
+				return err
+			}
+			if changed.RowsAffected() != 1 {
+				return errMappingAccount
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO audit_logs(actor_id,action,entity,entity_id,meta) VALUES($1,'account_mapping.update','account_mapping',$2,jsonb_build_object('from',NULLIF($3::bigint,0),'to',$4::bigint))`, scope.UserID, field, before, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errMappingAccount) {
+		h.mappingPage(w, r, chosen, err, http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		h.fail(w, "save account mappings", err)
+		return
+	}
+	if sess := shared.SessionFromContext(ctx); sess != nil {
+		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Pemetaan akun disimpan / Account mapping saved"})
+	}
+	http.Redirect(w, r, "/accounting/account-mappings", http.StatusSeeOther)
+}
