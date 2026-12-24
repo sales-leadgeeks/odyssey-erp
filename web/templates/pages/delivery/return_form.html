@@ -17,14 +17,14 @@
             </div>
             <div class="table-wrap">
                 <table class="table" aria-label="Return delivery lines">
-                    <thead><tr><th>Product</th><th class="numeric-right">Delivered</th><th class="numeric-right">Return Qty</th><th>Receiving Warehouse ID</th></tr></thead>
+                    <thead><tr><th>Product</th><th class="numeric-right">Delivered</th><th class="numeric-right">Return Qty</th><th>Gudang penerima / Receiving warehouse</th></tr></thead>
                     <tbody>
-                        {{ range $order.Lines }}
+                        {{ range .Data.Lines }}
                         <tr>
-                            <td>#{{ .ProductID }}<input type="hidden" name="delivery_order_line_id[]" value="{{ .ID }}"><input type="hidden" name="product_id[]" value="{{ .ProductID }}"><input type="hidden" name="unit_price[]" value="{{ .UnitPrice }}"></td>
+                            <td>{{ .ProductName }}<br><small class="text-muted">{{ .ProductCode }}</small><input type="hidden" name="delivery_order_line_id[]" value="{{ .ID }}"><input type="hidden" name="product_id[]" value="{{ .ProductID }}"><input type="hidden" name="unit_price[]" value="{{ .UnitPrice }}"></td>
                             <td class="numeric-right">{{ printf "%.2f" .QuantityDelivered }}</td>
                             <td><input class="form-input" name="quantity[]" type="number" min="0" max="{{ .QuantityDelivered }}" step="0.0001" value="0"></td>
-                            <td><input class="form-input" name="restock_warehouse_id[]" type="number" min="1" value="{{ $order.WarehouseID }}"></td>
+                            <td><select class="form-select" name="restock_warehouse_id[]" aria-label="Gudang penerima / Receiving warehouse">{{ range $.Data.Warehouses }}<option value="{{ .ID }}"{{ if eq .ID $order.WarehouseID }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></td>
                         </tr>
                         {{ end }}
                     </tbody>

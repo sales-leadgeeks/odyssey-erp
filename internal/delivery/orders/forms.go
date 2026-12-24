@@ -1,0 +1,113 @@
+package orders
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Forms reads what the pages offer to choose from.
+type Forms struct{ pool *pgxpool.Pool }
+
+// NewForms returns the choices of the delivery pages.
+func NewForms(pool *pgxpool.Pool) *Forms { return &Forms{pool: pool} }
+
+// OrderToDeliver is a sales order with goods that no delivery order has taken yet.
+type OrderToDeliver struct {
+	ID               int64
+	Number, Customer string
+	Date             time.Time
+	Status           string
+	Lines            int // with something left
+}
+
+// LineToDeliver is a line of a sales order. Quantities are exact text; Remaining is what
+// a delivery may still take: ordered, less delivered, less reserved by others.
+type LineToDeliver struct {
+	SalesOrderLineID, ProductID             int64
+	SKU, Name, UOM                          string
+	Ordered, Delivered, Reserved, Remaining string
+	Left                                    bool // something remains
+	WarehouseID                             *int64
+	Warehouse                               string
+	Quantity, Notes                         string // as entered
+}
+
+// lineLeft joins what other open delivery orders reserve, as OpenDeliveryQuantities
+// counts it. $3 is the delivery order that is being changed, or 0.
+const lineLeft = ` CROSS JOIN LATERAL (SELECT COALESCE(SUM(dl.quantity_to_deliver),0) AS quantity FROM delivery_order_lines dl JOIN delivery_orders d ON d.id=dl.delivery_order_id
+	WHERE dl.sales_order_line_id=l.id AND d.id<>$3 AND d.status IN ('DRAFT','CONFIRMED','IN_TRANSIT')) open `
+
+const orderColumns = `o.id,o.doc_number,c.name,o.order_date::timestamptz,o.status::text`
+
+// Orders lists confirmed sales orders with goods left to deliver, oldest first.
+func (f *Forms) Orders(ctx context.Context, companyID int64, search string) ([]OrderToDeliver, error) {
+	rows, err := f.pool.Query(ctx, `SELECT `+orderColumns+`,COUNT(*)::int FROM sales_orders o JOIN customers c ON c.id=o.customer_id JOIN sales_order_lines l ON l.sales_order_id=o.id`+lineLeft+`
+		WHERE o.company_id=$1 AND o.status::text IN ('CONFIRMED','PROCESSING') AND l.quantity-l.quantity_delivered-open.quantity>0
+		AND ($2='' OR POSITION(LOWER($2) IN LOWER(o.doc_number||' '||c.name))>0)
+		GROUP BY o.id,c.name ORDER BY o.order_date,o.id LIMIT 100`, companyID, strings.TrimSpace(search), int64(0))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[OrderToDeliver])
+}
+
+// Lines returns a sales order of the company and its lines. except is a delivery order
+// whose own quantities do not count as reserved.
+func (f *Forms) Lines(ctx context.Context, companyID, salesOrderID, except int64) (OrderToDeliver, []LineToDeliver, error) {
+	var order OrderToDeliver
+	err := f.pool.QueryRow(ctx, `SELECT `+orderColumns+` FROM sales_orders o JOIN customers c ON c.id=o.customer_id WHERE o.company_id=$1 AND o.id=$2`, companyID, salesOrderID).
+		Scan(&order.ID, &order.Number, &order.Customer, &order.Date, &order.Status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return order, nil, ErrNotFound
+	}
+	if err != nil {
+		return order, nil, err
+	}
+	rows, err := f.pool.Query(ctx, `SELECT l.id,l.product_id,p.sku,p.name,l.uom,TRIM_SCALE(l.quantity)::text,TRIM_SCALE(l.quantity_delivered)::text,TRIM_SCALE(open.quantity)::text,
+			TRIM_SCALE(GREATEST(l.quantity-l.quantity_delivered-open.quantity,0))::text,l.quantity-l.quantity_delivered-open.quantity>0,l.fulfillment_warehouse_id,COALESCE(w.name,''),'',''
+		FROM sales_order_lines l JOIN sales_orders o ON o.id=l.sales_order_id JOIN products p ON p.id=l.product_id LEFT JOIN warehouses w ON w.id=l.fulfillment_warehouse_id`+lineLeft+`
+		WHERE o.company_id=$1 AND o.id=$2 ORDER BY l.line_order,l.id`, companyID, salesOrderID, except)
+	if err != nil {
+		return order, nil, err
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowToStructByPos[LineToDeliver])
+	for _, line := range lines {
+		if line.Left {
+			order.Lines++
+		}
+	}
+	return order, lines, err
+}
+
+// Warehouse can be chosen in a form.
+type Warehouse struct {
+	ID   int64
+	Name string
+}
+
+// Warehouses lists the warehouses of the company.
+func (f *Forms) Warehouses(ctx context.Context, companyID int64) ([]Warehouse, error) {
+	rows, err := f.pool.Query(ctx, `SELECT w.id,w.name FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1 ORDER BY w.name,w.id`, companyID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Warehouse])
+}
+
+// warehousesOf are the warehouses that still have to deliver something.
+func warehousesOf(lines []LineToDeliver) []Warehouse {
+	var found []Warehouse
+	seen := map[int64]bool{}
+	for _, line := range lines {
+		if line.WarehouseID != nil && line.Left && !seen[*line.WarehouseID] {
+			seen[*line.WarehouseID] = true
+			found = append(found, Warehouse{ID: *line.WarehouseID, Name: line.Warehouse})
+		}
+	}
+	return found
+}

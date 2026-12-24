@@ -36,6 +36,7 @@ func MountRoutes(
 	ordersSvc := orders.NewService(ordersRepo)
 	ordersSvc.SetInventory(orders.NewInventoryAdapter(inventorySvc))
 	ordersHandler := orders.NewHandler(logger, ordersSvc, templates, csrf, rbacMW)
+	ordersHandler.SetForms(orders.NewForms(pool))
 
 	r.Route("/orders", func(r chi.Router) {
 		ordersHandler.MountRoutes(r)

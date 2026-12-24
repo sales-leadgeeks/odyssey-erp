@@ -43,7 +43,7 @@
             <a href="/delivery/orders/{{ .Data.DeliveryOrder.ID }}/returns/new" class="btn btn--primary">Create Return</a>
             {{ end }}
 
-            {{ if or (eq .Data.DeliveryOrder.Status "DRAFT") (eq .Data.DeliveryOrder.Status "CONFIRMED") (eq .Data.DeliveryOrder.Status "IN_TRANSIT") }}
+            {{ if or (eq .Data.DeliveryOrder.Status "DRAFT") (eq .Data.DeliveryOrder.Status "CONFIRMED") }}
             <button type="button" class="btn btn--danger" data-dialog-open="cancelModal">Cancel Order</button>
             {{ end }}
         </div>

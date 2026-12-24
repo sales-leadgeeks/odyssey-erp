@@ -1,0 +1,37 @@
+{{ define "pages/delivery/order_pick.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Surat jalan baru / New delivery order{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Surat jalan baru / New delivery order</h1>
+            <p class="page-subtitle">Pilih pesanan penjualan yang barangnya belum dikirim. / Choose a sales order with goods that have not been delivered.</p>
+        </div>
+        <div class="page-header__actions"><a href="/delivery/orders" class="btn btn--secondary">Semua surat jalan / All delivery orders</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card card-table">
+            <form class="form-grid mb-6" method="get" action="/delivery/orders/new">
+                <label class="form-group"><span class="form-label">Cari / Search</span><input class="form-input" name="q" value="{{ .Data.Search }}" placeholder="Nomor atau pelanggan / Number or customer"></label>
+                <div class="form-group form-group--actions"><button class="btn btn--secondary" type="submit">Tampilkan / Show</button></div>
+            </form>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Pesanan / Order</th><th scope="col">Pelanggan / Customer</th><th scope="col">Tanggal / Date</th><th scope="col" class="numeric-right">Baris tersisa / Lines left</th><th scope="col"></th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Orders }}
+                        <tr>
+                            <td><a href="/sales/orders/{{ .ID }}">{{ .Number }}</a></td>
+                            <td>{{ .Customer }}</td>
+                            <td>{{ formatDate .Date }}</td>
+                            <td class="numeric-right">{{ .Lines }}</td>
+                            <td><a class="btn btn--primary btn--sm" href="/delivery/orders/new?sales_order_id={{ .ID }}">Kirim / Deliver</a></td>
+                        </tr>
+                        {{ else }}<tr><td colspan="5" class="table-empty">Tidak ada pesanan terkonfirmasi yang menunggu pengiriman. / No confirmed orders are waiting for delivery.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+</div>
+{{ end }}

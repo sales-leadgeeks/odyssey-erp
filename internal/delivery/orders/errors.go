@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // Domain errors for delivery orders.
@@ -57,10 +59,57 @@ var (
 	// the return's company.
 	ErrRestockWarehouse = errors.New("restock warehouse not found in this company")
 	ErrNoLines          = errors.New("cannot confirm without lines")
+	// ErrStock: the warehouse has less than the delivery asks for.
+	ErrStock = errors.New("insufficient stock")
+	// ErrNotDelivered: only delivered goods come back.
+	ErrNotDelivered = errors.New("original delivery order must be delivered")
+	// ErrReturnLine: a return names a line that the delivery order does not have.
+	ErrReturnLine = errors.New("line is not one of the delivery order")
+	// ErrReturnStatus: the return is no longer in a status for this action.
+	ErrReturnStatus = errors.New("return is not in a status for this")
+	// ErrCreditNote: a return whose credit note counts cannot be cancelled.
+	ErrCreditNote = errors.New("cannot cancel a return delivery order with an active credit note")
+	// ErrOtherWarehouse: a delivery order takes goods from one warehouse only.
+	ErrOtherWarehouse = errors.New("line belongs to another warehouse")
 
 	// External service errors.
 	ErrInventoryFailed = errors.New("inventory service operation failed")
 )
+
+func init() {
+	const stale = "Statusnya sudah berubah; muat ulang halaman / Its status has changed; reload the page"
+	for err, text := range map[error]string{
+		ErrCannotEdit:             "Hanya draf yang dapat diubah / Only a draft can be changed",
+		ErrCannotConfirm:          stale,
+		ErrCannotShip:             stale,
+		ErrCannotDeliver:          stale,
+		ErrCannotCancel:           stale,
+		ErrStatusChanged:          stale,
+		ErrEmptyLines:             "Masukkan jumlah untuk setidaknya satu baris / Enter a quantity for at least one line",
+		ErrNoLines:                "Surat jalan ini tidak memiliki baris / This delivery order has no lines",
+		ErrInvalidQuantity:        "Jumlah harus lebih besar dari nol / A quantity has to be more than zero",
+		ErrQuantityTooLarge:       "Jumlah terlalu besar / A quantity is too large",
+		ErrReasonTooShort:         "Tuliskan alasan dengan sedikitnya 10 huruf / Enter a reason of at least 10 characters",
+		ErrSOLineNotFound:         "Salah satu baris sudah terkirim seluruhnya; muat ulang halaman / One of the lines has been delivered already; reload the page",
+		ErrDuplicateLine:          "Baris yang sama muncul dua kali / The same line appears twice",
+		ErrOverDelivery:           "Jumlah melebihi sisa pesanan, termasuk yang dipesan oleh surat jalan lain / A quantity is more than what is left of the order, with what other delivery orders reserve",
+		ErrProductMismatch:        "Barang tidak sesuai dengan pesanan; muat ulang halaman / The product is not that of the order; reload the page",
+		ErrReturnExceedsDelivered: "Jumlah retur melebihi yang dikirim / More is returned than was delivered",
+		ErrNoDeliverableLines:     "Pesanan ini sudah terkirim seluruhnya / This order has been delivered in full",
+		ErrSONotDeliverable:       "Pesanan penjualan harus dikonfirmasi dahulu / The sales order has to be confirmed first",
+		ErrCompanyMismatch:        "Pesanan penjualan tidak ditemukan di perusahaan ini / The sales order was not found in this company",
+		ErrWarehouseNotFound:      "Gudang tidak ditemukan di perusahaan ini / The warehouse was not found in this company",
+		ErrRestockWarehouse:       "Gudang penerima tidak ditemukan di perusahaan ini / The receiving warehouse was not found in this company",
+		ErrStock:                  "Stok gudang tidak cukup / The warehouse does not have enough stock",
+		ErrNotDelivered:           "Hanya barang yang sudah terkirim dapat diretur / Only delivered goods can be returned",
+		ErrReturnLine:             "Baris retur tidak sesuai dengan surat jalan; muat ulang halaman / A line does not belong to this delivery order; reload the page",
+		ErrReturnStatus:           stale,
+		ErrCreditNote:             "Batalkan nota kreditnya dahulu / Void its credit note first",
+		ErrOtherWarehouse:         "Setiap surat jalan mengambil barang dari satu gudang / A delivery order takes goods from one warehouse",
+	} {
+		shared.RegisterUserSafeMessage(err, text)
+	}
+}
 
 // mapReturnQuantityError maps the over-return error of the database trigger
 // enforce_return_delivery_quantity to ErrReturnExceedsDelivered; any other

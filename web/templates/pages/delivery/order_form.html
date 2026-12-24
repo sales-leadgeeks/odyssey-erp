@@ -1,184 +1,65 @@
-{{ define "pages/delivery/order_form.html" }}
-{{ template "layouts/base.html" . }}
-{{ end }}
-
-{{ define "title" }}New Delivery Order{{ end }}
-
+{{ define "pages/delivery/order_form.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ if .Data.Delivery }}Ubah surat jalan / Edit delivery order{{ else }}Surat jalan baru / New delivery order{{ end }}{{ end }}
 {{ define "content" }}
+{{ $d := .Data.Delivery }}{{ $e := .Data.Entry }}{{ $so := .Data.SalesOrder }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
-            <h1 class="page-title">Create Delivery Order</h1>
-            <p class="page-subtitle">Create a new delivery order from a sales order</p>
+            <h1 class="page-title">{{ if $d }}<span>Ubah / Edit</span> {{ $d.DocNumber }}{{ else }}Surat jalan baru / New delivery order{{ end }}</h1>
+            {{ if $so }}<p class="page-subtitle"><a href="/sales/orders/{{ $so.ID }}">{{ $so.Number }}</a> · {{ $so.Customer }}</p>{{ end }}
         </div>
-        <div class="page-header__actions">
-            <a href="/delivery/orders" class="btn btn--secondary">Cancel</a>
-        </div>
+        <div class="page-header__actions"><a href="{{ if $d }}/delivery/orders/{{ $d.ID }}{{ else }}/delivery/orders/new{{ end }}" class="btn btn--secondary">Kembali / Back</a></div>
     </header>
-
     <div class="page-content">
-        <!-- Flash Messages -->
-        {{ if .Flash }}
-        <div class="feedback feedback--{{ if eq .Flash.Kind "success" }}success{{ else }}error{{ end }} mb-6">
-            <div class="feedback__content">
-                {{ .Flash.Message }}
-            </div>
-        </div>
-        {{ end }}
-
-        <!-- Validation Errors -->
         {{ if .Data.Errors }}
-        <div class="feedback feedback--error mb-6">
+        <div class="feedback feedback--error mb-6" role="alert">
             <div class="feedback__content">
                 <p class="font-bold mb-2">Please correct the following errors:</p>
-                <ul class="list-disc list-inside text-sm">
-                    {{ range $field, $error := .Data.Errors }}
-                    <li><span class="font-medium capitalize">{{ $field }}:</span> {{ $error }}</li>
-                    {{ end }}
-                </ul>
+                <ul>{{ range $field, $error := .Data.Errors }}<li>{{ $error }}</li>{{ end }}</ul>
             </div>
         </div>
         {{ end }}
-
-        <form method="post" action="/delivery/orders" id="deliveryOrderForm" data-component="form">
+        {{ if and $so (not $d) }}{{ if gt (len .Data.Warehouses) 1 }}
+        <nav class="button-group mb-6" aria-label="Gudang / Warehouse">
+            {{ range .Data.Warehouses }}<a class="btn {{ if eq .ID $.Data.WarehouseID }}btn--primary{{ else }}btn--secondary{{ end }}" href="/delivery/orders/new?sales_order_id={{ $so.ID }}&amp;warehouse_id={{ .ID }}">{{ .Name }}</a>{{ end }}
+        </nav>
+        {{ end }}{{ end }}
+        <form method="post" action="/delivery/orders{{ if $d }}/{{ $d.ID }}/edit{{ end }}">
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-
-            <div class="responsive-grid responsive-grid--wide gap-6 items-start">
-                <div class="responsive-grid__span-2 flex flex-col gap-6">
-                    <!-- Header Information -->
-                    <div class="card">
-                        <div class="card__header">
-                            <h2 class="text-lg font-semibold">Delivery Information</h2>
-                        </div>
-                        <div class="card__body p-6">
-                            <div class="form-grid">
-                                <div class="form-group">
-                                    <label for="sales_order_id" class="form-label">Sales Order ID <span class="text-danger">*</span></label>
-                                    <input type="number" name="sales_order_id" id="sales_order_id" class="form-input" required
-                                        placeholder="Enter sales order ID"
-                                        value="{{ if .Data.SalesOrderID }}{{ .Data.SalesOrderID }}{{ else if .Data.FormData }}{{ index .Data.FormData "sales_order_id" }}{{ end }}">
-                                    <span class="help">Sales order to create delivery from</span>
-                                </div>
-                                <div class="form-group">
-                                    <label for="warehouse_id" class="form-label">Warehouse <span class="text-danger">*</span></label>
-                                    <input type="number" name="warehouse_id" id="warehouse_id" class="form-input" required
-                                        placeholder="Enter warehouse ID"
-                                        value="{{ if .Data.FormData }}{{ index .Data.FormData "warehouse_id" }}{{ end }}">
-                                    <span class="help">Warehouse to fulfill from</span>
-                                </div>
-                            </div>
-
-                            <div class="form-grid mt-6">
-                                <div class="form-group">
-                                    <label for="delivery_date" class="form-label">Scheduled Delivery Date <span class="text-danger">*</span></label>
-                                    <input type="date" name="delivery_date" id="delivery_date" class="form-input" required
-                                        value="{{ if .Data.FormData }}{{ index .Data.FormData "delivery_date" }}{{ end }}">
-                                </div>
-                                <div class="form-group">
-                                    <label for="driver_name" class="form-label">Driver Name</label>
-                                    <input type="text" name="driver_name" id="driver_name" class="form-input"
-                                        placeholder="Driver name"
-                                        value="{{ if .Data.FormData }}{{ index .Data.FormData "driver_name" }}{{ end }}">
-                                </div>
-                            </div>
-
-                            <div class="form-grid mt-6">
-                                <div class="form-group">
-                                    <label for="vehicle_number" class="form-label">Vehicle Number</label>
-                                    <input type="text" name="vehicle_number" id="vehicle_number" class="form-input"
-                                        placeholder="Vehicle registration"
-                                        value="{{ if .Data.FormData }}{{ index .Data.FormData "vehicle_number" }}{{ end }}">
-                                </div>
-                                <div class="form-group">
-                                    <label for="tracking_number" class="form-label">Tracking Number</label>
-                                    <input type="text" name="tracking_number" id="tracking_number" class="form-input"
-                                        placeholder="Shipment tracking number"
-                                        value="{{ if .Data.FormData }}{{ index .Data.FormData "tracking_number" }}{{ end }}">
-                                </div>
-                            </div>
-
-                            <div class="form-group mt-6">
-                                <label for="notes" class="form-label">Notes</label>
-                                <textarea name="notes" id="notes" class="form-textarea" rows="3"
-                                    placeholder="Additional notes for this delivery">{{ if .Data.FormData }}{{ index .Data.FormData "notes" }}{{ end }}</textarea>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Line Items -->
-                    <div class="card">
-                        <div class="card__header flex justify-between items-center">
-                            <h2 class="text-lg font-semibold">Items to Deliver</h2>
-                            <button type="button" class="btn btn--secondary btn--sm" data-action="add-line">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                    <line x1="12" y1="5" x2="12" y2="19" />
-                                    <line x1="5" y1="12" x2="19" y2="12" />
-                                </svg>
-                                Add Item
-                            </button>
-                        </div>
-                        <div class="card__body p-6">
-                            <div id="lineItemsContainer" class="flex flex-col gap-4">
-                                <div class="line-item p-4 bg-surface-muted border rounded-md" data-index="0">
-                                    <div class="form-grid">
-                                        <div class="form-group">
-                                            <label class="form-label">SO Line ID <span class="text-danger">*</span></label>
-                                            <input type="number" name="so_line_id[]" class="form-input" required placeholder="SO Line ID">
-                                        </div>
-                                        <div class="form-group">
-                                            <label class="form-label">Product ID <span class="text-danger">*</span></label>
-                                            <input type="number" name="product_id[]" class="form-input" required placeholder="Product ID">
-                                        </div>
-                                        <div class="form-group">
-                                            <label class="form-label">Quantity <span class="text-danger">*</span></label>
-                                            <input type="number" name="quantity[]" class="form-input" step="0.01" min="0.01" required placeholder="Qty">
-                                        </div>
-                                        <div class="form-group">
-                                            <label class="form-label">Notes</label>
-                                            <div class="flex gap-2">
-                                                <input type="text" name="line_notes[]" class="form-input flex-1" placeholder="Line notes">
-                                                <button type="button" class="btn btn--ghost btn--sm text-error" data-action="remove-line" aria-label="Remove item">
-                                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                                        <polyline points="3 6 5 6 21 6" />
-                                                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                                                    </svg>
-                                                </button>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+            {{ if $so }}<input type="hidden" name="sales_order_id" value="{{ $so.ID }}"><input type="hidden" name="warehouse_id" value="{{ .Data.WarehouseID }}">{{ end }}
+            <section class="card card-table mb-6">
+                <div class="card__header"><h2 class="card__title">Barang / Items</h2></div>
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th scope="col">Barang / Product</th><th scope="col">Gudang / Warehouse</th><th scope="col" class="numeric-right">Dipesan / Ordered</th><th scope="col" class="numeric-right">Terkirim / Delivered</th><th scope="col" class="numeric-right">Surat jalan lain / Other deliveries</th><th scope="col">Jumlah kirim / Quantity to deliver</th><th scope="col">Catatan / Note</th></tr></thead>
+                        <tbody>
+                            {{ range .Data.Lines }}
+                            <tr>
+                                <td>{{ .Name }}<br><small class="text-muted">{{ .SKU }}</small><input type="hidden" name="so_line_id[]" value="{{ .SalesOrderLineID }}"><input type="hidden" name="product_id[]" value="{{ .ProductID }}"></td>
+                                <td>{{ .Warehouse }}</td>
+                                <td class="numeric-right">{{ .Ordered }} {{ .UOM }}</td>
+                                <td class="numeric-right">{{ .Delivered }}</td>
+                                <td class="numeric-right">{{ .Reserved }}</td>
+                                <td><input class="form-input" type="number" name="quantity[]" min="0" max="{{ .Remaining }}" step="0.0001" value="{{ .Quantity }}" aria-label="Jumlah kirim / Quantity to deliver: {{ .Name }}"></td>
+                                <td><input class="form-input" name="line_notes[]" value="{{ .Notes }}" maxlength="500" aria-label="Catatan / Note: {{ .Name }}"></td>
+                            </tr>
+                            {{ else }}<tr><td colspan="7" class="table-empty">Tidak ada yang tersisa untuk dikirim. / Nothing is left to deliver.</td></tr>{{ end }}
+                        </tbody>
+                    </table>
                 </div>
-
-                <div class="flex flex-col gap-6">
-                    <!-- Actions Card -->
-                    <div class="card">
-                        <div class="card__header">
-                            <h2 class="text-md font-semibold">Fulfillment Actions</h2>
-                        </div>
-                        <div class="card__body p-5 flex flex-col gap-3">
-                            <button type="submit" class="btn btn--primary w-full">
-                                Create Delivery Order
-                            </button>
-                            <a href="/delivery/orders" class="btn btn--secondary w-full">
-                                Cancel
-                            </a>
-                        </div>
-                    </div>
-
-                    <!-- Guidance Card -->
-                    <div class="card">
-                        <div class="card__body p-5">
-                            <p class="text-xs text-muted leading-relaxed">
-                                Ensure the Sales Order ID is valid and has undelivered items.
-                                Deliveries will update the fulfillment status of the source order.
-                            </p>
-                        </div>
-                    </div>
+                <p class="text-muted text-sm mt-4">Kosongkan jumlah untuk melewati satu baris. / Leave a quantity blank to skip a line.</p>
+            </section>
+            <section class="card">
+                <div class="card__header"><h2 class="card__title">Pengiriman / Delivery</h2></div>
+                <div class="form-grid">
+                    <label class="form-group"><span class="form-label">Tanggal kirim / Delivery date</span><input class="form-input" type="date" name="delivery_date" value="{{ $e.DeliveryDate }}" required></label>
+                    <label class="form-group"><span class="form-label">Pengemudi / Driver</span><input class="form-input" name="driver_name" value="{{ $e.DriverName }}" maxlength="200"></label>
+                    <label class="form-group"><span class="form-label">Kendaraan / Vehicle</span><input class="form-input" name="vehicle_number" value="{{ $e.VehicleNumber }}" maxlength="50"></label>
+                    <label class="form-group"><span class="form-label">Nomor resi / Tracking number</span><input class="form-input" name="tracking_number" value="{{ $e.TrackingNumber }}" maxlength="100"></label>
+                    <label class="form-group"><span class="form-label">Catatan / Notes</span><textarea class="form-textarea" name="notes" rows="2">{{ $e.Notes }}</textarea></label>
+                    <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit"{{ if not .Data.Lines }} disabled{{ end }}>{{ if $d }}Simpan / Save{{ else }}Buat draf / Create draft{{ end }}</button></div>
                 </div>
-            </div>
+            </section>
         </form>
     </div>
 </div>

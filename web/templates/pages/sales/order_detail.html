@@ -42,6 +42,10 @@
             </form>
             {{ end }}
 
+            {{ if or (eq .Data.Order.Status "CONFIRMED") (eq .Data.Order.Status "PROCESSING") }}
+            <a href="/delivery/orders/new?sales_order_id={{ .Data.Order.ID }}" class="btn btn--primary">Kirim barang / Deliver</a>
+            {{ end }}
+
             {{ if or (eq .Data.Order.Status "DRAFT") (eq .Data.Order.Status "CONFIRMED") (eq .Data.Order.Status "PROCESSING") }}
             <button type="button" class="btn btn--danger" data-dialog-open="cancelModal">Cancel Order</button>
             {{ end }}

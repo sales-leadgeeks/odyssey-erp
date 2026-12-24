@@ -25,6 +25,7 @@ type Handler struct {
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
+	forms     *Forms
 }
 
 // NewHandler creates a new handler.
@@ -132,7 +133,13 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		req.Search = &s
 	}
 
-	h.logger.Info("List orders request", "companyID", companyID)
+	if date, err := time.Parse(time.DateOnly, r.URL.Query().Get("date_from")); err == nil {
+		req.DateFrom = &date
+	}
+	if date, err := time.Parse(time.DateOnly, r.URL.Query().Get("date_to")); err == nil {
+		req.DateTo = &date
+	}
+
 	orders, total, err := h.service.List(ctx, req)
 	if err != nil {
 		h.logger.Error("list orders failed", "error", err)
@@ -180,113 +187,236 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// showForm handles GET /delivery/orders/new
+// SetForms connects the choices that the pages offer.
+func (h *Handler) SetForms(forms *Forms) { h.forms = forms }
+
+// entry is what a form says about a delivery besides its lines.
+type entry struct {
+	DeliveryDate, DriverName, VehicleNumber, TrackingNumber, Notes string
+}
+
+func entryOf(r *http.Request) entry {
+	return entry{DeliveryDate: r.FormValue("delivery_date"), DriverName: r.FormValue("driver_name"), VehicleNumber: r.FormValue("vehicle_number"), TrackingNumber: r.FormValue("tracking_number"), Notes: r.FormValue("notes")}
+}
+
+// enteredLines are the quantities and notes of a form, by sales order line.
+func enteredLines(r *http.Request) map[string][2]string {
+	entered := map[string][2]string{}
+	for i, id := range r.Form["so_line_id[]"] {
+		entered[strings.TrimSpace(id)] = [2]string{valueAt(r.Form["quantity[]"], i), valueAt(r.Form["line_notes[]"], i)}
+	}
+	return entered
+}
+
+// showForm handles GET /delivery/orders/new: first the sales orders that wait for goods,
+// then the lines of the one that was chosen.
 func (h *Handler) showForm(w http.ResponseWriter, r *http.Request) {
-	soID := r.URL.Query().Get("sales_order_id")
-	h.render(w, r, "pages/delivery/order_form.html", map[string]interface{}{
-		"SalesOrderID": soID,
-	})
+	query := r.URL.Query()
+	salesOrderID, _ := strconv.ParseInt(query.Get("sales_order_id"), 10, 64)
+	if salesOrderID <= 0 && h.forms != nil {
+		orders, err := h.forms.Orders(r.Context(), getCompanyID(r), query.Get("q"))
+		if err != nil {
+			h.logger.Error("list sales orders to deliver", "error", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		h.render(w, r, "pages/delivery/order_pick.html", map[string]interface{}{"Orders": orders, "Search": query.Get("q")})
+		return
+	}
+	warehouseID, _ := strconv.ParseInt(query.Get("warehouse_id"), 10, 64)
+	h.form(w, r, http.StatusOK, nil, salesOrderID, warehouseID, entry{DeliveryDate: time.Now().Format(time.DateOnly)}, nil, nil)
 }
 
-// create handles POST /delivery/orders
-func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	userID := getUserID(r)
-	companyID := getCompanyID(r)
-
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid form", http.StatusBadRequest)
-		return
-	}
-
-	salesOrderID, _ := strconv.ParseInt(r.FormValue("sales_order_id"), 10, 64)
-	warehouseID, _ := strconv.ParseInt(r.FormValue("warehouse_id"), 10, 64)
-	deliveryDate, _ := time.Parse("2006-01-02", r.FormValue("delivery_date"))
-
-	lines, formErr := parseLines(r)
-	if formErr != nil {
-		h.renderFormErrorStatus(w, r, formErr, http.StatusBadRequest)
-		return
-	}
-
-	req := CreateRequest{
-		CompanyID:    companyID,
-		SalesOrderID: salesOrderID,
-		WarehouseID:  warehouseID,
-		DeliveryDate: deliveryDate,
-		Lines:        lines,
-	}
-	if v := r.FormValue("driver_name"); v != "" {
-		req.DriverName = &v
-	}
-	if v := r.FormValue("vehicle_number"); v != "" {
-		req.VehicleNumber = &v
-	}
-	if v := r.FormValue("notes"); v != "" {
-		req.Notes = &v
-	}
-
-	order, err := h.service.Create(ctx, req, userID)
-	if err != nil {
-		h.logger.Error("create order failed", "error", err)
-		h.renderFormError(w, r, map[string]string{"_form": shared.UserSafeMessage(err)})
-		return
-	}
-
-	h.redirect(w, r, "/delivery/orders/"+strconv.FormatInt(order.ID, 10), "Order created")
-}
-
-// showEditForm handles GET /delivery/orders/{id}/edit
-func (h *Handler) showEditForm(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-
-	// The edit form shows the sales order number and warehouse name, which only
-	// the joined view carries; GetByID returns the bare record without them.
-	order, err := h.service.GetWithDetails(ctx, id, getCompanyID(r))
-	if err != nil {
-		http.Error(w, "Not Found", http.StatusNotFound)
-		return
-	}
-
-	h.render(w, r, "pages/delivery/order_edit.html", map[string]interface{}{
-		"DeliveryOrder": order,
-	})
-}
-
-// update handles POST /delivery/orders/{id}/edit
-func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid form", http.StatusBadRequest)
-		return
-	}
-
-	req := UpdateRequest{}
-	if d := r.FormValue("delivery_date"); d != "" {
-		t, _ := time.Parse("2006-01-02", d)
-		req.DeliveryDate = &t
-	}
-	if v := r.FormValue("driver_name"); v != "" {
-		req.DriverName = &v
-	}
-	if v := r.FormValue("notes"); v != "" {
-		req.Notes = &v
-	}
-
-	if _, err := h.service.Update(ctx, id, getCompanyID(r), req); err != nil {
-		h.logger.Error("update failed", "error", err, "id", id)
+// form renders the lines that can be delivered. order is the delivery order that is being
+// changed, nil for a new one; entered what was typed before, nil for everything that is
+// left.
+func (h *Handler) form(w http.ResponseWriter, r *http.Request, status int, order *WithDetails, salesOrderID, warehouseID int64, header entry, entered map[string][2]string, problems map[string]string) {
+	data := map[string]interface{}{"Entry": header, "Errors": problems, "Delivery": order}
+	if h.forms != nil && salesOrderID > 0 {
+		var except int64
+		if order != nil {
+			except = order.ID
+		}
+		source, lines, err := h.forms.Lines(r.Context(), getCompanyID(r), salesOrderID, except)
 		if errors.Is(err, ErrNotFound) {
 			http.Error(w, "Not Found", http.StatusNotFound)
 			return
 		}
-		h.renderFormError(w, r, map[string]string{"_form": shared.UserSafeMessage(err)})
+		if err != nil {
+			h.logger.Error("read lines to deliver", "error", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		warehouses := warehousesOf(lines)
+		if warehouseID <= 0 && len(warehouses) > 0 {
+			warehouseID = warehouses[0].ID
+		}
+		var own []LineToDeliver
+		for _, line := range lines {
+			typed, known := entered[strconv.FormatInt(line.SalesOrderLineID, 10)]
+			if line.WarehouseID == nil || *line.WarehouseID != warehouseID || !line.Left && !known {
+				continue
+			}
+			line.Quantity = line.Remaining
+			if entered != nil {
+				line.Quantity, line.Notes = typed[0], typed[1]
+			}
+			own = append(own, line)
+		}
+		data["SalesOrder"], data["Lines"], data["Warehouses"], data["WarehouseID"] = source, own, warehouses, warehouseID
+	}
+	h.renderStatus(w, r, "pages/delivery/order_form.html", data, status)
+}
+
+// optional is a text that a form can leave blank.
+func optional(text string) *string {
+	if text = strings.TrimSpace(text); text == "" {
+		return nil
+	}
+	return &text
+}
+
+func deliveryDate(text string) (time.Time, map[string]string) {
+	date, err := time.Parse(time.DateOnly, strings.TrimSpace(text))
+	if err != nil {
+		return date, map[string]string{"delivery_date": "Masukkan tanggal pengiriman / Enter the date of the delivery"}
+	}
+	return date, nil
+}
+
+// create handles POST /delivery/orders
+func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form", http.StatusBadRequest)
 		return
 	}
+	salesOrderID, _ := strconv.ParseInt(r.FormValue("sales_order_id"), 10, 64)
+	warehouseID, _ := strconv.ParseInt(r.FormValue("warehouse_id"), 10, 64)
+	header := entryOf(r)
+	refuse := func(status int, problems map[string]string) {
+		h.form(w, r, status, nil, salesOrderID, warehouseID, header, enteredLines(r), problems)
+	}
+	date, problems := deliveryDate(header.DeliveryDate)
+	lines, lineProblems := parseLines(r)
+	if lineProblems != nil {
+		problems = lineProblems
+	}
+	if problems != nil {
+		refuse(http.StatusBadRequest, problems)
+		return
+	}
+	order, err := h.service.Create(r.Context(), CreateRequest{
+		CompanyID:      getCompanyID(r),
+		SalesOrderID:   salesOrderID,
+		WarehouseID:    warehouseID,
+		DeliveryDate:   date,
+		DriverName:     optional(header.DriverName),
+		VehicleNumber:  optional(header.VehicleNumber),
+		TrackingNumber: optional(header.TrackingNumber),
+		Notes:          optional(header.Notes),
+		Lines:          lines,
+	}, getUserID(r))
+	if err != nil {
+		h.logger.Error("create order failed", "error", err)
+		refuse(http.StatusUnprocessableEntity, map[string]string{"_form": shared.UserSafeMessage(err)})
+		return
+	}
+	h.redirect(w, r, "/delivery/orders/"+strconv.FormatInt(order.ID, 10), "Surat jalan dibuat sebagai draf / Delivery order created as a draft")
+}
 
-	h.redirect(w, r, "/delivery/orders/"+strconv.FormatInt(id, 10), "Order updated")
+// showEditForm handles GET /delivery/orders/{id}/edit
+func (h *Handler) showEditForm(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	order, err := h.service.GetWithDetails(r.Context(), id, getCompanyID(r))
+	if err != nil {
+		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+	if !order.Status.CanEdit() {
+		h.actionFailed(w, r, ErrCannotEdit, "/delivery/orders/"+strconv.FormatInt(id, 10))
+		return
+	}
+	lines, err := h.service.GetLinesWithDetails(r.Context(), id)
+	if err != nil {
+		h.logger.Error("read delivery lines", "error", err, "id", id)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	entered := map[string][2]string{}
+	for _, line := range lines {
+		note := ""
+		if line.Notes != nil {
+			note = *line.Notes
+		}
+		entered[strconv.FormatInt(line.SalesOrderLineID, 10)] = [2]string{strconv.FormatFloat(line.QuantityToDeliver, 'f', -1, 64), note}
+	}
+	text := func(value *string) string {
+		if value == nil {
+			return ""
+		}
+		return *value
+	}
+	header := entry{DeliveryDate: order.DeliveryDate.Format(time.DateOnly), DriverName: text(order.DriverName), VehicleNumber: text(order.VehicleNumber), TrackingNumber: text(order.TrackingNumber), Notes: text(order.Notes)}
+	h.form(w, r, http.StatusOK, order, order.SalesOrderID, order.WarehouseID, header, entered, nil)
+}
+
+// update handles POST /delivery/orders/{id}/edit. A blank field clears what was there, and
+// a line without a quantity is taken out.
+func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form", http.StatusBadRequest)
+		return
+	}
+	order, err := h.service.GetWithDetails(r.Context(), id, getCompanyID(r))
+	if err != nil {
+		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+	header := entryOf(r)
+	refuse := func(status int, problems map[string]string) {
+		h.form(w, r, status, order, order.SalesOrderID, order.WarehouseID, header, enteredLines(r), problems)
+	}
+	// A field that the request does not have stays as it is.
+	sent := func(field string, value *string) *string {
+		if !r.PostForm.Has(field) {
+			return nil
+		}
+		return value
+	}
+	req := UpdateRequest{
+		DriverName:     sent("driver_name", &header.DriverName),
+		VehicleNumber:  sent("vehicle_number", &header.VehicleNumber),
+		TrackingNumber: sent("tracking_number", &header.TrackingNumber),
+		Notes:          sent("notes", &header.Notes),
+	}
+	var problems map[string]string
+	if r.PostForm.Has("delivery_date") {
+		var date time.Time
+		date, problems = deliveryDate(header.DeliveryDate)
+		req.DeliveryDate = &date
+	}
+	if r.PostForm.Has("so_line_id[]") {
+		lines, lineProblems := parseLines(r)
+		if req.Lines = &lines; lineProblems != nil {
+			problems = lineProblems
+		}
+	}
+	if problems != nil {
+		refuse(http.StatusBadRequest, problems)
+		return
+	}
+	_, err = h.service.Update(r.Context(), id, getCompanyID(r), req)
+	if errors.Is(err, ErrNotFound) {
+		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		h.logger.Error("update failed", "error", err, "id", id)
+		refuse(http.StatusUnprocessableEntity, map[string]string{"_form": shared.UserSafeMessage(err)})
+		return
+	}
+	h.redirect(w, r, "/delivery/orders/"+strconv.FormatInt(id, 10), "Surat jalan disimpan / Delivery order saved")
 }
 
 // confirm handles POST /delivery/orders/{id}/confirm
@@ -357,7 +487,7 @@ func (h *Handler) cancel(w http.ResponseWriter, r *http.Request) {
 
 	reason := r.FormValue("cancellation_reason")
 	if reason == "" {
-		h.redirect(w, r, "/delivery/orders/"+strconv.FormatInt(id, 10), "Reason required")
+		h.refused(w, r, "/delivery/orders/"+strconv.FormatInt(id, 10), "Tuliskan alasan pembatalan / Enter the reason for cancelling")
 		return
 	}
 
@@ -392,7 +522,7 @@ func (h *Handler) renderStatus(w http.ResponseWriter, r *http.Request, tmpl stri
 	}
 	data["CSRFToken"] = csrfToken
 
-	td := view.TemplateData{CSRFToken: csrfToken, Flash: flash, Data: data}
+	td := view.TemplateData{Title: "Surat jalan / Delivery order", CSRFToken: csrfToken, Flash: flash, CurrentPath: r.URL.Path, Data: data}
 	if err := h.templates.RenderStatus(w, tmpl, td, status); err != nil {
 		h.logger.Error("render failed", "error", err, "template", tmpl)
 		http.Error(w, "Render Error", http.StatusInternalServerError)
@@ -415,27 +545,18 @@ func (h *Handler) actionFailed(w http.ResponseWriter, r *http.Request, err error
 		http.Error(w, "Not Found", http.StatusNotFound)
 		return
 	}
-	if msg, held := inventory.QualityHoldMessage(err); held {
-		if sess := shared.SessionFromContext(r.Context()); sess != nil {
-			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: msg})
-		}
-		http.Redirect(w, r, url, http.StatusSeeOther)
-		return
+	message := shared.UserSafeMessage(err)
+	if hold, held := inventory.QualityHoldMessage(err); held {
+		message = hold
 	}
-	h.redirect(w, r, url, shared.UserSafeMessage(err))
+	h.refused(w, r, url, message)
 }
 
-func (h *Handler) renderFormError(w http.ResponseWriter, r *http.Request, errors map[string]string) {
-	h.renderFormErrorStatus(w, r, errors, http.StatusOK)
-}
-
-// renderFormErrorStatus re-renders the delivery order form with errors and
-// the given status.
-func (h *Handler) renderFormErrorStatus(w http.ResponseWriter, r *http.Request, errors map[string]string, status int) {
-	h.renderStatus(w, r, "pages/delivery/order_form.html", map[string]interface{}{
-		"Errors":   errors,
-		"FormData": r.Form,
-	}, status)
+func (h *Handler) refused(w http.ResponseWriter, r *http.Request, url, message string) {
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		sess.AddFlash(shared.FlashMessage{Kind: "error", Message: message})
+	}
+	http.Redirect(w, r, url, http.StatusSeeOther)
 }
 
 // getUserID returns the signed-in user from the session, or 0 when there is
@@ -468,7 +589,8 @@ func getCompanyID(r *http.Request) int64 {
 // parseLines reads the posted delivery line arrays. so_line_id[],
 // product_id[] and quantity[] must have one value per line ("line %d is
 // incomplete" otherwise) and every value must parse; an error names the
-// field and line. The second result is the form errors to render with 400.
+// field and line. Lines without a quantity are left out. The second result is the form
+// errors to render with 400.
 func parseLines(r *http.Request) ([]CreateLineReq, map[string]string) {
 	soLineIDs := r.Form["so_line_id[]"]
 	productIDs := r.Form["product_id[]"]
@@ -497,17 +619,24 @@ func parseLines(r *http.Request) ([]CreateLineReq, map[string]string) {
 		}
 		// Rejects NaN, infinities and what NUMERIC(14,4) cannot hold; the
 		// message is "line N: quantity is not a number" / "is too large".
-		qty, err := salesshared.ParseFormNumber("quantity", line, quantities[i], false)
+		qty, err := salesshared.ParseFormNumber("quantity", line, quantities[i], true)
 		if err != nil {
 			return nil, map[string]string{"lines": err.Error()}
+		}
+		if qty == 0 {
+			continue
 		}
 
 		lines = append(lines, CreateLineReq{
 			SalesOrderLineID:  soLineID,
 			ProductID:         productID,
 			QuantityToDeliver: qty,
+			Notes:             optional(valueAt(r.Form["line_notes[]"], i)),
 			LineOrder:         i,
 		})
+	}
+	if len(lines) == 0 {
+		return nil, map[string]string{"lines": "Masukkan jumlah untuk setidaknya satu baris / Enter a quantity for at least one line"}
 	}
 
 	return lines, nil

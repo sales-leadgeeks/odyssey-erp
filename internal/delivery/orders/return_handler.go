@@ -21,7 +21,17 @@ func (h *Handler) showReturnForm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Delivery order not found", http.StatusNotFound)
 		return
 	}
-	h.render(w, r, "pages/delivery/return_form.html", map[string]interface{}{"DeliveryOrder": order, "Today": time.Now().Format("2006-01-02")})
+	lines, err := h.service.GetLinesWithDetails(r.Context(), id)
+	var warehouses []Warehouse
+	if err == nil && h.forms != nil {
+		warehouses, err = h.forms.Warehouses(r.Context(), getCompanyID(r))
+	}
+	if err != nil {
+		h.logger.Error("read what can be returned", "error", err, "id", id)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	h.render(w, r, "pages/delivery/return_form.html", map[string]interface{}{"DeliveryOrder": order, "Lines": lines, "Warehouses": warehouses, "Today": time.Now().Format("2006-01-02")})
 }
 
 func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {

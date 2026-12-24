@@ -107,6 +107,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- Delivery orders are made by choosing a sales order and entering quantities; the
+  form asked for numbers of database rows. Editing shows the lines and keeps the
+  vehicle, tracking number, notes and lines, which it dropped without a word. A
+  refused action is no longer shown as a success, and says why.
 - 22 SQL statements that PostgreSQL always refused, among them every accounting
   period close, the tax recapitulation, scheduled reports, bank statement
   import, the consolidation refresh, POS terminals and WMS bins. A test now
