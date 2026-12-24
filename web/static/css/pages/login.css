@@ -532,21 +532,26 @@
         font-size: 16px; /* Prevent iOS zoom */
     }
 
-    .login-page .btn-login,
+    .login-page .btn-login {
+        height: 48px;
+    }
 }
 
 /* ==========================================================================
    DARK MODE SUPPORT
    ========================================================================== */
 
-[data-theme="dark"] .login-card,
+[data-theme="dark"] .login-card {
+    background: var(--bg-surface);
+    border-color: var(--border-subtle);
+}
+
 @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) .login-card {
         background: var(--bg-surface);
         border-color: var(--border-subtle);
     }
-
-    :root:not([data-theme="light"])     :root:not([data-theme="light"])     :root:not([data-theme="light"]) }
+}
 
 /* Second step */
 .second-step__qr { display: block; margin: 0 auto; background: #fff; padding: 0.5rem; }

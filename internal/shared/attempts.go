@@ -15,19 +15,23 @@ import (
 // counts nothing; only tests use that.
 type Attempts struct{ client *redis.Client }
 
+// Both are one step in Redis, because a window can close between two. Counting
+// opens a window whenever there is none, so no count stays for good, and nothing is
+// taken back from a window that has closed.
+var (
+	addAttempt = redis.NewScript(`local n = redis.call('INCR', KEYS[1])
+if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
+return n`)
+	takeBackAttempt = redis.NewScript(`if tonumber(redis.call('GET', KEYS[1]) or 0) > 0 then return redis.call('DECR', KEYS[1]) end
+return 0`)
+)
+
 // Add counts one attempt in the window that the first one opened.
 func (a *Attempts) Add(ctx context.Context, key string, window time.Duration) (int64, error) {
 	if a == nil {
 		return 0, nil
 	}
-	key = "attempts:" + key
-	pipe := a.client.TxPipeline()
-	pipe.SetNX(ctx, key, 0, window)
-	count := pipe.Incr(ctx, key)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return 0, err
-	}
-	return count.Val(), nil
+	return addAttempt.Run(ctx, a.client, []string{"attempts:" + key}, window.Milliseconds()).Int64()
 }
 
 // Forget starts over, after a success.
@@ -43,7 +47,7 @@ func (a *Attempts) TakeBack(ctx context.Context, key string) error {
 	if a == nil {
 		return nil
 	}
-	return a.client.Decr(ctx, "attempts:"+key).Err()
+	return takeBackAttempt.Run(ctx, a.client, []string{"attempts:" + key}).Err()
 }
 
 // Digest is what is stored of a value that must not be readable in storage.

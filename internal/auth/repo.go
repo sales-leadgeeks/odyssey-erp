@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -118,7 +119,14 @@ func (r *PGRepository) DeleteSession(ctx context.Context, sessionID string) erro
 
 // RenameSession implements Repository.
 func (r *PGRepository) RenameSession(ctx context.Context, from, to string) error {
-	_, err := r.pool.Exec(ctx, `UPDATE sessions SET id=$2 WHERE id=$1`, shared.Digest(from), shared.Digest(to))
+	return RenameSession(ctx, r.pool, from, to)
+}
+
+// RenameSession keeps the entry of a session that gets a new id.
+func RenameSession(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, from, to string) error {
+	_, err := db.Exec(ctx, `UPDATE sessions SET id=$2 WHERE id=$1`, shared.Digest(from), shared.Digest(to))
 	return err
 }
 

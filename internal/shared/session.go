@@ -136,6 +136,11 @@ func (sm *SessionManager) Commit(ctx context.Context, w http.ResponseWriter, r *
 	if !sess.dirty && !sess.isNew {
 		return nil
 	}
+	if sess.isNew && sess.replaces == "" && sess.userID == "" && len(sess.values) == 0 && len(sess.flashes) == 0 {
+		// Nothing to remember. A page that was opened before the sign-in and still
+		// brings the old id must not put an empty session in the place of the new one.
+		return nil
+	}
 	data, err := json.Marshal(sessionPayload{Values: sess.values, UserID: sess.userID, Flashes: sess.flashes, SignedInAt: signedInUnix(sess), Epoch: sess.epoch})
 	if err != nil {
 		return err
@@ -295,7 +300,6 @@ func (sm *SessionManager) newSession() *Session {
 		values:  make(map[string]string),
 		manager: sm,
 		isNew:   true,
-		dirty:   true,
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
@@ -106,6 +107,11 @@ func TestSessionsEndWhenTheAccountChanges(t *testing.T) {
 	require.False(t, signedIn(stolen), "whoever knew the id of the visitor is not signed in")
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM sessions WHERE user_id=$1 AND id=$2`, user, shared.Digest(visitor.cookie.Value)), "the list does not hold the id itself")
 
+	late := stolen.do(http.MethodGet, "/api/me", nil, nil)
+	require.Equal(t, http.StatusUnauthorized, late.Code)
+	require.Empty(t, late.Result().Cookies(), "a page that still brings the old id does not take the new one away")
+	require.Empty(t, f.browserless(http.MethodGet, "/healthz").Result().Cookies())
+
 	laptop, phone := f.signIn("worker"), f.signIn("worker")
 	form := url.Values{"current_password": {"wrong"}, "new_password": {"another-password-2"}, "confirm_password": {"another-password-2"}}
 	laptop.do(http.MethodPost, "/settings/security/password", form, nil)
@@ -115,6 +121,7 @@ func TestSessionsEndWhenTheAccountChanges(t *testing.T) {
 	laptop.do(http.MethodPost, "/settings/security/password", form, nil)
 	require.NotEqual(t, kept, laptop.cookie.Value)
 	require.True(t, signedIn(laptop), "the session that changed the password goes on")
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM sessions WHERE user_id=$1 AND id=$2`, user, shared.Digest(laptop.cookie.Value)), "and is in the list under its new id")
 	w := phone.do(http.MethodGet, "/profile", nil, http.Header{"Accept": {"text/html"}})
 	require.Equal(t, []any{http.StatusSeeOther, "/auth/login"}, []any{w.Code, w.Header().Get("Location")})
 	require.Equal(t, http.StatusUnauthorized, f.signedOutScript(visitor))
@@ -128,13 +135,18 @@ func TestSessionsEndWhenTheAccountChanges(t *testing.T) {
 		f.exec(`UPDATE users SET password_hash=(SELECT password_hash FROM users WHERE id=$2) WHERE id=$1`, user, f.user("twin", company))
 		return f.enable(laptop)
 	}()
-	late := f.browser()
-	_, to = f.password(late, "worker", suitePassword)
+	slow := f.browser()
+	_, to = f.password(slow, "worker", suitePassword)
 	require.Equal(t, "/auth/mfa/verify", to)
 	f.exec(`UPDATE users SET session_epoch=session_epoch+1 WHERE id=$1`, user)
-	require.Equal(t, "/auth/login", f.verify(late, codeOf(t, secret, 0)))
-	require.False(t, signedIn(late))
+	require.Equal(t, "/auth/login", f.verify(slow, codeOf(t, secret, 0)))
+	require.False(t, signedIn(slow))
 	require.False(t, signedIn(laptop))
+}
+
+// browserless is a request without a cookie, such as a health check.
+func (f *httpSuite) browserless(method, path string) *httptest.ResponseRecorder {
+	return (&sweepClient{handler: f.router, peer: &f.peer}).do(method, path, nil, nil)
 }
 
 // signedOutScript is what a page script gets for an ended session.
@@ -234,14 +246,29 @@ func TestPasswordsAreGuessedSlowly(t *testing.T) {
 		code, _ := try("203.0.113.1", "worker", suitePassword)
 		require.Equal(t, http.StatusSeeOther, code)
 	}
-	for i := range 5 {
+	for i := range 20 {
 		code, page := try("203.0.113.1", fmt.Sprint("nobody", i), "x")
 		require.Equal(t, http.StatusBadRequest, code)
 		require.Contains(t, page, "Email atau password tidak valid")
 	}
 	code, page := try("203.0.113.1", "worker", suitePassword)
 	require.Equal(t, http.StatusTooManyRequests, code)
-	require.Contains(t, page, "Too many attempts")
+	require.Contains(t, page, "Too many attempts from your network")
+
+	// An office that signs in at the same moment.
+	codes := make([]int, 12)
+	var wg sync.WaitGroup
+	for i := range codes {
+		name := fmt.Sprint("colleague", i)
+		f.user(name, company)
+		c, peer := f.browser(), 5000*(i+1)
+		c.peer = &peer
+		wg.Go(func() {
+			codes[i], _ = c.from("203.0.113.9", "/auth/login", url.Values{"email": {f.email(name)}, "password": {suitePassword}})
+		})
+	}
+	wg.Wait()
+	require.NotContains(t, codes, http.StatusTooManyRequests)
 
 	// The owner signs in from elsewhere, whatever somebody else is doing.
 	for i := range 30 {

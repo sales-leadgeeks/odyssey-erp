@@ -21,7 +21,7 @@ A session lives in Redis under a random id, which the browser keeps in an `HttpO
 
 | What | Limit | Counted for |
 | --- | --- | --- |
-| Failed sign-ins | 5 a minute | the network of the visitor: an IPv4 address or an IPv6 /64 |
+| Failed sign-ins, and those still being checked | 20 a minute | the network of the visitor: an IPv4 address or an IPv6 /64 |
 | Wrong passwords | 10 in 15 minutes | the account and that network together |
 | Wrong codes of the second step | 10 in 15 minutes | the account; the password was right |
 | Own password entered again (settings, signatures) | 10 in 15 minutes | the account |
@@ -36,20 +36,20 @@ passwords within an hour. Use the second step for accounts that matter.
 ## Behind a proxy
 
 The address of a visitor is read from `X-Forwarded-For`, or from `X-Real-IP` when
-there is no such header, but only when the request comes from a network in
-`TRUSTED_PROXIES`. The last entry that is not such a network counts. The default
-trusts loopback and private networks:
+there is no such header, but only when the request comes from one of our proxies.
+Each proxy appends who asked it, so the last entry that is not one of them counts.
 
-```
-TRUSTED_PROXIES=127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7
-```
+`TRUSTED_PROXIES` lists their addresses or networks. Without it, one proxy on the
+same host or in a private network is assumed: the last entry counts, whatever it is.
 
-- **nginx on the same host:** set it to `127.0.0.1` and `::1`, and let the application
-  listen on `127.0.0.1:8080` only.
-- **Load balancer or CDN with public addresses:** add its published networks.
-  Otherwise all visitors count as one address; the log says so once.
-- **Office or VPN users who can reach the port of the application directly:** leave
-  their network out, or they can claim any address.
+- **One nginx on the same host:** set `TRUSTED_PROXIES=127.0.0.1,::1`, and let the
+  application listen on `127.0.0.1:8080` only.
+- **Several proxies in a row, or a load balancer or CDN:** list all of them, with the
+  published networks of the provider. Otherwise all visitors count as one address, and
+  soon get "too many requests".
+- **Never list a network in which users sit.** Whoever is in a listed network can claim
+  any address, and guess passwords without a limit. That is also why the port of the
+  application must not be reachable for them.
 
 ## Second step
 
@@ -62,6 +62,7 @@ password and a code.
 - The secret is encrypted with `APP_MASTER_KEY`. Without that key nobody can switch
   the second step on, and with another key nobody who uses it can sign in: the page
   says that the server cannot check it, and the log names the key.
+- The picture is good for 30 minutes; then the page shows another one and says so.
 - Signing a controlled record takes the password or a code, not a recovery code. A
   code that was just used to sign in does not sign.
 

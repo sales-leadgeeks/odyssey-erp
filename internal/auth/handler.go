@@ -22,9 +22,19 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
-// secondStepTime is how long the second step may follow the password, and how
-// long a new secret waits to be confirmed.
-const secondStepTime = 5 * time.Minute
+const (
+	// secondStepTime is how long the second step may follow the password.
+	secondStepTime = 5 * time.Minute
+	// setupTime is how long a new secret waits to be confirmed: time enough to
+	// install an authenticator.
+	setupTime = 30 * time.Minute
+)
+
+var errNewPicture = errors.New("auth: the secret on the page has been replaced")
+
+func init() {
+	shared.RegisterUserSafeMessage(errNewPicture, "Gambar tadi sudah kedaluwarsa. Hapus entri lama di aplikasi, lalu pindai gambar yang baru / The picture had expired. Remove the old entry from the application and scan the new picture")
+}
 
 // Handler wires HTTP endpoints for authentication flows.
 type Handler struct {
@@ -94,7 +104,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, shared.ErrInvalidCredentials):
 		refuse(http.StatusBadRequest, "Email atau password tidak valid")
 		return
-	case errors.Is(err, signin.ErrTooManyAttempts):
+	case errors.Is(err, signin.ErrTooManyAttempts), errors.Is(err, signin.ErrNetworkBusy):
 		refuse(http.StatusTooManyRequests, shared.UserSafeMessage(err))
 		return
 	case err != nil:
@@ -275,7 +285,7 @@ func (h *Handler) setupPage(w http.ResponseWriter, r *http.Request, sess *shared
 		}
 		page.Left = left
 	} else {
-		key, err := h.newKey(sess, user)
+		key, _, err := h.newKey(sess, user)
 		if err == nil {
 			page.Secret = key.Secret()
 			page.QR, err = picture(key)
@@ -290,18 +300,19 @@ func (h *Handler) setupPage(w http.ResponseWriter, r *http.Request, sess *shared
 }
 
 // newKey returns the secret this session is about to confirm, or a new one.
-func (h *Handler) newKey(sess *shared.Session, user *User) (*otp.Key, error) {
+func (h *Handler) newKey(sess *shared.Session, user *User) (key *otp.Key, fresh bool, err error) {
 	since, _ := strconv.ParseInt(sess.Get("mfa_setup_since"), 10, 64)
-	if stored := sess.Get("mfa_setup_key"); stored != "" && time.Since(time.Unix(since, 0)) < secondStepTime {
-		return otp.NewKeyFromURL(stored)
+	if stored := sess.Get("mfa_setup_key"); stored != "" && time.Since(time.Unix(since, 0)) < setupTime {
+		key, err = otp.NewKeyFromURL(stored)
+		return key, false, err
 	}
-	key, err := totp.Generate(totp.GenerateOpts{Issuer: "Odyssey ERP", AccountName: user.Email})
+	key, err = totp.Generate(totp.GenerateOpts{Issuer: "Odyssey ERP", AccountName: user.Email})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	sess.Set("mfa_setup_key", key.URL())
 	sess.Set("mfa_setup_since", strconv.FormatInt(time.Now().Unix(), 10))
-	return key, nil
+	return key, true, nil
 }
 
 func picture(key *otp.Key) (template.URL, error) {
@@ -329,9 +340,12 @@ func (h *Handler) handleMFASetup(w http.ResponseWriter, r *http.Request) {
 	epoch := user.SessionEpoch
 	change := map[string]func(tx pgx.Tx) error{
 		"enable": func(tx pgx.Tx) error {
-			key, err := h.newKey(sess, user)
+			key, fresh, err := h.newKey(sess, user)
 			if err != nil {
 				return err
+			}
+			if fresh {
+				return errNewPicture
 			}
 			page.Codes, epoch, err = h.service.checker.Enable(ctx, tx, user.ID, key.Secret(), code)
 			return err

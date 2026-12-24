@@ -65,19 +65,26 @@ const Forms = {
         });
     },
 
+    // One submission at a time. The buttons are disabled only after the browser has
+    // collected the form: a disabled button is left out, and its name with it.
     setupSubmitGuard(form) {
+        let sent = false;
         form.addEventListener('submit', (e) => {
-            const submitBtn = form.querySelector('[type="submit"]');
-            if (submitBtn && submitBtn.classList.contains('loading')) {
+            if (sent) {
                 e.preventDefault();
+                e.stopImmediatePropagation();
                 return;
             }
-
-            if (submitBtn) {
-                submitBtn.classList.add('loading');
-                submitBtn.disabled = true;
-            }
-        });
+            sent = true;
+            setTimeout(() => {
+                if (e.defaultPrevented) {
+                    // A script sends it, or the user was asked and declined.
+                    setTimeout(() => { sent = false; }, 1000);
+                    return;
+                }
+                form.querySelectorAll('[type="submit"]').forEach(button => { button.disabled = true; });
+            });
+        }, true);
     },
 
     setupCurrencyInputs() {

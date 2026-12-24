@@ -23,7 +23,7 @@ const (
 	attemptWindow      = 15 * time.Minute
 	passwordAttempts   = 10 // wrong passwords for an account from one network
 	codeAttempts       = 10 // wrong codes for an account; the password was right
-	networkAttempts    = 5  // failed sign-ins from one network in a minute
+	networkAttempts    = 20 // failed sign-ins from one network in a minute
 	guessedFromAfar    = 50 // wrong passwords for an account in an hour, for the log
 	codePeriod         = 30 // seconds
 	recoveryCodes      = 10
@@ -34,8 +34,10 @@ const (
 var (
 	ErrWrongPassword   = errors.New("signin: wrong password")
 	ErrTooManyAttempts = errors.New("signin: too many attempts")
-	ErrWrongCode       = errors.New("signin: wrong code")
-	ErrCodeUsed        = errors.New("signin: code has been used")
+	// ErrNetworkBusy means that others in the same network have failed often.
+	ErrNetworkBusy = errors.New("signin: too many attempts from one network")
+	ErrWrongCode   = errors.New("signin: wrong code")
+	ErrCodeUsed    = errors.New("signin: code has been used")
 	// ErrUnavailable means that the second step cannot be checked or switched on
 	// because APP_MASTER_KEY is missing or is another one.
 	ErrUnavailable = errors.New("signin: second step is not available")
@@ -45,6 +47,7 @@ func init() {
 	for err, message := range map[error]string{
 		ErrWrongPassword:   "Password tidak tepat / The password is not right",
 		ErrTooManyAttempts: "Terlalu banyak percobaan. Coba lagi dalam 15 menit / Too many attempts. Try again in 15 minutes",
+		ErrNetworkBusy:     "Terlalu banyak percobaan dari jaringan Anda. Coba lagi dalam satu menit / Too many attempts from your network. Try again in a minute",
 		ErrWrongCode:       "Kode tidak tepat / The code is not right",
 		ErrCodeUsed:        "Kode ini sudah dipakai; tunggu kode berikutnya / This code has been used; wait for the next one",
 		ErrUnavailable:     "Verifikasi dua langkah tidak dapat diperiksa sekarang; hubungi administrator server / The second step cannot be checked now; contact the administrator of the server",
@@ -81,7 +84,8 @@ var nobodysHash = func() []byte {
 
 // SignIn checks the password of somebody who is not signed in. An account that
 // does not exist has no hash, takes as long, and gets the same answers. Only
-// failures count against the network, so that an office can sign in together.
+// failures count against the network, and what is still being checked, so the limit
+// leaves room for an office that signs in together.
 func (c *Checker) SignIn(ctx context.Context, email, network, hash, password string) error {
 	place := "network:" + network
 	n, err := c.attempts.Add(ctx, place, time.Minute)
@@ -89,7 +93,7 @@ func (c *Checker) SignIn(ctx context.Context, email, network, hash, password str
 		return err
 	}
 	if n > networkAttempts {
-		return ErrTooManyAttempts
+		return ErrNetworkBusy
 	}
 	if err := c.Password(ctx, strings.ToLower(strings.TrimSpace(email))+"|"+network, hash, password); err != nil {
 		if errors.Is(err, ErrWrongPassword) {

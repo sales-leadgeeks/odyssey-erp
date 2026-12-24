@@ -54,8 +54,9 @@ type Config struct {
 	SignedInRequests int `envconfig:"REQUESTS_PER_USER_MINUTE" default:"300"`
 
 	// TrustedProxies are the networks of our own reverse proxies. Only their
-	// X-Forwarded-For and X-Real-IP say where a request comes from.
-	TrustedProxies []string `envconfig:"TRUSTED_PROXIES" default:"127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"`
+	// forwarding headers are believed, and entries of theirs are passed over.
+	// Empty means one proxy on this host or in a private network.
+	TrustedProxies []string `envconfig:"TRUSTED_PROXIES"`
 
 	// ConnectorDevelopmentMode must be explicitly enabled before provider
 	// adapters may use local/test fakes. It defaults to false so production

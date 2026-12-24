@@ -2,6 +2,8 @@
 -- lock these accounts out. Switch their second step off first, with
 -- "bootstrap-admin --reset-second-step <email>":
 --   SELECT id, email FROM users WHERE totp_secret LIKE 'v1:%';
+-- When this migration has refused, it has changed nothing: run "migrate force 166"
+-- before trying again.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM users WHERE totp_secret LIKE 'v1:%') THEN

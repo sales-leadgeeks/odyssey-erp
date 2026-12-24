@@ -696,6 +696,19 @@ expr: cache_hit_ratio < 0.7
 
 ### Quick Rollback (< 5 minutes)
 
+Going back behind migration 000166 locks out whoever has switched the second step on
+since, because the earlier release cannot read an encrypted secret. List them, tell
+them, and switch their second step off with the **newer** binary before changing the
+link:
+
+```bash
+psql "$PG_DSN" -c "SELECT email FROM users WHERE totp_secret LIKE 'v1:%'"
+```
+
+```bash
+/opt/odyssey/current/bootstrap-admin --reset-second-step person@example.com
+```
+
 ```bash
 # Point the current symlink at a previously verified release
 sudo ln -sfn /opt/odyssey/releases/<previous-short-sha> /opt/odyssey/current

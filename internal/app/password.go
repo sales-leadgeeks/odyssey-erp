@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/auth"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/signin"
@@ -62,8 +63,12 @@ func (p RouterParams) changePassword(w http.ResponseWriter, r *http.Request) {
 		done("error", "Password tidak dapat diperbarui / The password cannot be changed")
 		return
 	}
+	before := sess.ID
 	sess.SetEpoch(epoch)
 	sess.Renew()
+	if err := auth.RenameSession(ctx, p.Pool, before, sess.ID); err != nil {
+		p.Logger.Warn("list renewed session", slog.Any("error", err))
+	}
 	if p.NotificationDispatcher != nil {
 		if err := p.NotificationDispatcher.Dispatch(ctx, notifications.PasswordReset(id, chimw.GetReqID(ctx))); err != nil {
 			p.Logger.Warn("dispatch password notification", slog.Any("error", err))

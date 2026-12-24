@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -30,19 +31,47 @@ func parseTrustedProxies(list []string) ([]netip.Prefix, error) {
 	return networks, nil
 }
 
+// nearbyProxies are believed when TRUSTED_PROXIES is not set.
+var nearbyProxies = mustParseProxies("127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+
+func mustParseProxies(list ...string) []netip.Prefix {
+	networks, err := parseTrustedProxies(list)
+	if err != nil {
+		panic(err)
+	}
+	return networks
+}
+
+// forwardedAddress reads an entry of X-Forwarded-For; some proxies add the port.
+func forwardedAddress(entry string) (netip.Addr, bool) {
+	entry = strings.TrimSpace(entry)
+	addr, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(entry, "["), "]"))
+	if err != nil {
+		withPort, portErr := netip.ParseAddrPort(entry)
+		if portErr != nil {
+			return netip.Addr{}, false
+		}
+		addr = withPort.Addr()
+	}
+	return addr.Unmap(), true
+}
+
 // clientAddress puts the address of the visitor into r.RemoteAddr. Behind proxies
 // that is the last entry of X-Forwarded-For that is not a proxy of ours: each
 // proxy appends who asked it, and whatever stands before was sent by the visitor
 // and can be anything. X-Real-IP is used when there is no such list. A request
 // that does not come from a trusted proxy is taken as it comes.
+//
+// Without a list of proxies a private address is believed as the peer, but not
+// passed over in the header: it may as well be somebody in the office, who could
+// then name any address. The last entry counts, so there is one proxy.
 func clientAddress(trusted []netip.Prefix, logger *slog.Logger) func(http.Handler) http.Handler {
+	listed := len(trusted) > 0
+	if !listed {
+		trusted = nearbyProxies
+	}
 	ours := func(addr netip.Addr) bool {
-		for _, network := range trusted {
-			if network.Contains(addr) {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(trusted, func(network netip.Prefix) bool { return network.Contains(addr) })
 	}
 	var warn sync.Once
 	return func(next http.Handler) http.Handler {
@@ -68,17 +97,17 @@ func clientAddress(trusted []netip.Prefix, logger *slog.Logger) func(http.Handle
 			if forwarded != "" {
 				entries := strings.Split(forwarded, ",")
 				for i := len(entries) - 1; i >= 0; i-- {
-					addr, err := netip.ParseAddr(strings.TrimSpace(entries[i]))
-					if err != nil {
+					addr, ok := forwardedAddress(entries[i])
+					if !ok {
 						break // what stands before it is not to be believed either
 					}
-					client = addr.Unmap()
-					if !ours(client) {
+					client = addr
+					if !listed || !ours(client) {
 						break
 					}
 				}
-			} else if addr, err := netip.ParseAddr(strings.TrimSpace(realIP)); err == nil {
-				client = addr.Unmap()
+			} else if addr, ok := forwardedAddress(realIP); ok {
+				client = addr
 			}
 			r.RemoteAddr = client.String()
 			next.ServeHTTP(w, r)

@@ -46,8 +46,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   of the company, and need a manual correction.
 - Sign-in: run migration `000166` before the new release. Sessions stay open, and end
   `SESSION_TTL` after signing in from then on. `TRUSTED_PROXIES` says whose
-  `X-Forwarded-For` is believed; behind a load balancer or CDN with public addresses
-  add its networks, or all visitors share one allowance. Second steps keep working;
+  `X-Forwarded-For` is believed; behind more than one proxy, a
+  load balancer or a CDN list all of them, or all visitors share one allowance; never
+  list a network in which users sit. Second steps keep working;
   encrypt their secrets with `bootstrap-admin --seal-second-steps` once the earlier
   release will not be started again.
 - Approvals: whoever submits a document does not approve it any more, unless the

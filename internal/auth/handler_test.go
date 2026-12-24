@@ -197,17 +197,17 @@ func TestLoginRateLimit(t *testing.T) {
 	router := chi.NewRouter()
 	handler.MountRoutes(router)
 
-	for attempt := 1; attempt <= 6; attempt++ {
+	for attempt := 1; attempt <= 11; attempt++ {
 		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("email=user%40example.com&password=invalid"))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.RemoteAddr = "198.51.100.25:1234"
 		res := httptest.NewRecorder()
 		router.ServeHTTP(res, req)
-		if attempt <= 5 && res.Code == http.StatusTooManyRequests {
+		if attempt <= 10 && res.Code == http.StatusTooManyRequests {
 			t.Fatalf("attempt %d was rate limited too early", attempt)
 		}
-		if attempt == 6 && res.Code != http.StatusTooManyRequests {
-			t.Fatalf("attempt 6 status = %d, want %d", res.Code, http.StatusTooManyRequests)
+		if attempt == 11 && res.Code != http.StatusTooManyRequests {
+			t.Fatalf("attempt 11 status = %d, want %d", res.Code, http.StatusTooManyRequests)
 		}
 	}
 }
