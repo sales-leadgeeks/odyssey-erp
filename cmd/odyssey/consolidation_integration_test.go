@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -32,7 +33,9 @@ func TestAGroupAddsUpItsMembers(t *testing.T) {
 			c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(home)}}, nil)
 			_, first := f.period(home, 2012+i, 2)
 			_, second := f.period(home, 2012+i, 3)
-			codeOf := func(period int64) string { return f.text(`SELECT TO_CHAR(start_date,'YYYY-MM') FROM periods WHERE id=$1`, period) }
+			codeOf := func(period int64) string {
+				return f.text(`SELECT TO_CHAR(start_date,'YYYY-MM') FROM periods WHERE id=$1`, period)
+			}
 
 			group := f.id(`INSERT INTO consol_groups(name,reporting_currency) VALUES($1,'IDR') RETURNING id`, "Group"+f.suffix)
 			other := f.id(`INSERT INTO consol_groups(name,reporting_currency) VALUES($1,'IDR') RETURNING id`, "Hidden"+f.suffix)
@@ -104,10 +107,86 @@ func TestAGroupAddsUpItsMembers(t *testing.T) {
 			require.Contains(t, body, "Totals,,Balanced,,false")
 			problems, err := consol.NewService(consol.NewRepository(f.pool)).Check(t.Context(), group, codeOf(second))
 			require.NoError(t, err)
-			require.Len(t, problems, 1)
+			require.Len(t, problems, 1, "%v", problems)
 			f.exec(`UPDATE consol_members SET enabled=FALSE WHERE company_id=$1`, abroad)
 			_, body = page("tb", codeOf(second), "export.csv")
 			require.Contains(t, body, "1000,G1000,95.00,95.00", "one currency has a local amount")
 		})
 	}
+}
+
+// TestAnEliminationIsForGroupsOfBothCompanies: Alpha is in a group with Beta and in one
+// with Gamma, and lent money to Beta.
+func TestAnEliminationIsForGroupsOfBothCompanies(t *testing.T) {
+	f := newHTTPSuiteFor(t, "v0.11-finance")
+	alpha, _, _ := f.company("A")
+	beta, _, _ := f.company("B")
+	gamma, _, _ := f.company("C")
+	dollar, _, _ := f.company("D")
+	f.exec(`UPDATE companies SET base_currency='USD' WHERE id=$1`, dollar)
+	user := f.user("controller", alpha, shared.PermFinanceConsolView, shared.PermFinanceConsolManage, shared.PermFinanceConsolExport)
+	f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT c,user_id,role_id FROM rbac_user_role_assignments, UNNEST($1::bigint[]) c WHERE user_id=$2`, []int64{beta, gamma, dollar}, user)
+	c := f.signIn("controller")
+	c.tell("/company/select", url.Values{"company_id": {fmt.Sprint(alpha)}})
+	period, ledger := f.period(alpha, 2011, 7)
+	month := f.text(`SELECT TO_CHAR(start_date,'YYYY-MM') FROM periods WHERE id=$1`, ledger)
+	account := func(company int64, kind string) int64 {
+		return f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,$2,$3::account_type,$4) RETURNING id`, fmt.Sprint(kind[:2], company, f.suffix[12:]), kind, kind, company)
+	}
+	accounts := map[int64][2]int64{} // what a company has, and what it owes
+	for _, company := range []int64{alpha, beta, gamma, dollar} {
+		accounts[company] = [2]int64{account(company, "ASSET"), account(company, "LIABILITY")}
+		entry := f.id(`INSERT INTO journal_entries(period_id,date,source_module,source_id,memo,company_id) VALUES($1,'2011-07-05','SUITE',$2::uuid,'x',$3) RETURNING id`, ledger, uuid.NewString(), company)
+		f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id) VALUES($1,$2,1000,0,$4),($1,$3,0,1000,$4)`, entry, accounts[company][0], accounts[company][1], company)
+	}
+	group := func(members ...int64) int64 {
+		id := f.id(`INSERT INTO consol_groups(name,reporting_currency) VALUES($1,'IDR') RETURNING id`, fmt.Sprint("G", members, f.suffix))
+		for side, kind := range []string{"ASSET", "LIABILITY"} {
+			target := f.id(`INSERT INTO consol_group_accounts(group_id,code,name,type) VALUES($1,$2,$2,$3::account_type) RETURNING id`, id, kind, kind)
+			for _, member := range members {
+				f.exec(`INSERT INTO consol_members(group_id,company_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, id, member)
+				f.exec(`INSERT INTO account_map(group_id,company_id,local_account_id,group_account_id) VALUES($1,$2,$3,$4)`, id, member, accounts[member][side], target)
+			}
+		}
+		return id
+	}
+	ab, ac := group(alpha, beta), group(alpha, gamma)
+	sheet := func(group int64, entities string) string {
+		body := c.do(http.MethodGet, fmt.Sprintf("/finance/consol/bs/export.csv?group=%d&period=%s&entities=%s", group, month, entities), nil, nil).Body.String()
+		value := func(name string) string {
+			_, rest, _ := strings.Cut(body, "Totals,,"+name+",,")
+			rest, _, _ = strings.Cut(rest, "\r\n")
+			return rest
+		}
+		return value("Assets") + " " + value("Liabilities + Equity") + " " + value("Balanced")
+	}
+	rule := func(target int64) string {
+		_, page := c.tell("/eliminations/rules", url.Values{"name": {fmt.Sprint("Loan ", target, f.suffix)}, "source_company_id": {fmt.Sprint(alpha)}, "target_company_id": {fmt.Sprint(target)},
+			"account_src": {f.text(`SELECT code FROM accounts WHERE id=$1`, accounts[alpha][0])}, "account_tgt": {f.text(`SELECT code FROM accounts WHERE id=$1`, accounts[target][1])}})
+		return page
+	}
+	eliminate := func(target int64) string {
+		_, page := c.tell("/eliminations/runs", url.Values{"period_id": {fmt.Sprint(period)}, "rule_id": {f.text(`SELECT id::text FROM elimination_rules WHERE target_company_id=$1`, target)}})
+		require.Contains(t, page, "Run created")
+		_, page = c.tell("/eliminations/runs/"+f.text(`SELECT MAX(id)::text FROM elimination_runs`)+"/post", nil)
+		return page
+	}
+	require.Equal(t, "2000.00 2000.00 true", sheet(ab, ""))
+	require.Contains(t, rule(beta), "Rule created")
+	require.Contains(t, eliminate(beta), "Journal posted")
+	require.Equal(t, "1000.00 1000.00 true", sheet(ab, ""), "between its two members")
+	require.Equal(t, "2000.00 2000.00 true", sheet(ac, ""), "Beta is not in this group")
+	require.Equal(t, "1000.00 1000.00 true", sheet(ab, fmt.Sprint(alpha)), "Alpha alone")
+	f.exec(`UPDATE consol_members SET enabled=FALSE WHERE group_id=$1 AND company_id=$2`, ab, beta)
+	require.Equal(t, "1000.00 1000.00 true", sheet(ab, ""), "Beta has left the group")
+
+	// 1000 dollars are not 1000 rupiah.
+	require.Contains(t, rule(dollar), "different currencies")
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM elimination_rules WHERE target_company_id=$1`, dollar))
+	f.exec(`UPDATE companies SET base_currency='IDR' WHERE id=$1`, dollar)
+	require.Contains(t, rule(dollar), "Rule created")
+	f.exec(`UPDATE companies SET base_currency='USD' WHERE id=$1`, dollar)
+	before := f.id(`SELECT MAX(id) FROM journal_entries`)
+	require.Contains(t, eliminate(dollar), "different currencies")
+	require.Equal(t, before, f.id(`SELECT MAX(id) FROM journal_entries`))
 }

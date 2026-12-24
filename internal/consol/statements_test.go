@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -32,11 +31,14 @@ func (l ledger) FxRateForPeriod(_ context.Context, _ time.Time, pair string) (fx
 	}
 	return fx.Quote{}, ErrFxRateNotFound
 }
-func (l ledger) Unmapped(context.Context, int64, string, bool) ([]string, error) { return nil, nil }
-func (l ledger) ConsolBalancesByType(context.Context, int64, string) ([]ConsolBalanceByTypeQueryRow, error) {
+func (l ledger) Unmapped(context.Context, int64, []int64, string, bool) ([]string, error) {
+	return nil, nil
+}
+func (l ledger) WithoutCompany(context.Context, string) (int64, error) { return 2, nil }
+func (l ledger) ConsolBalancesByType(context.Context, int64, []int64, string) ([]ConsolBalanceByTypeQueryRow, error) {
 	return l.rows, nil
 }
-func (l ledger) ClosingBalances(context.Context, int64, string) ([]ConsolBalanceByTypeQueryRow, error) {
+func (l ledger) ClosingBalances(context.Context, int64, []int64, string) ([]ConsolBalanceByTypeQueryRow, error) {
 	return l.rows, nil
 }
 func (l ledger) GetGroup(context.Context, int64) (string, string, error) { return "Group", "USD", nil }
@@ -123,7 +125,34 @@ func TestMembersAreTranslatedOrThereIsNoStatement(t *testing.T) {
 	}
 	problems, err := NewService(books("EUR", map[string]fx.Quote{"EURUSD": {Closing: 3}})).Check(ctx, 1, "2024-01")
 	require.NoError(t, err)
-	require.True(t, strings.Contains(strings.Join(problems, ""), "EURUSD"), "the average rate is missing")
+	require.Len(t, problems, 2)
+	require.Contains(t, problems[0], "EURUSD", "the average rate is missing")
+	require.Contains(t, problems[1], "2 journals do not say whose they are")
+}
+
+// TestSmallRatesAreReadTheOtherWayRound: six decimals leave two digits of what a rupiah is
+// worth in dollars.
+func TestSmallRatesAreReadTheOtherWayRound(t *testing.T) {
+	at := func(v float64) fx.Quote { return fx.Quote{Average: v, Closing: v} }
+	for name, test := range map[string]struct {
+		rates map[string]fx.Quote
+		want  float64
+	}{
+		"both":          {map[string]fx.Quote{"IDRUSD": at(0.000061), "USDIDR": at(16300)}, 60.0 / 16300},
+		"only reversed": {map[string]fx.Quote{"USDIDR": at(16300)}, 60.0 / 16300},
+		"only small":    {map[string]fx.Quote{"IDRUSD": at(0.000061)}, 60 * 0.000061},
+		"large":         {map[string]fx.Quote{"IDRUSD": at(3), "USDIDR": at(2)}, 180},
+	} {
+		trial, err := NewService(books("IDR", test.rates)).GetConsolidatedTB(context.Background(), Filters{GroupID: 1, Period: "2024-01", Entities: []int64{2}})
+		require.NoError(t, err, name)
+		require.InDelta(t, test.want, trial.Lines[0].GroupAmount, 1e-12, name)
+	}
+}
+
+func TestLargeStatementsMayDifferInTheirLastDigit(t *testing.T) {
+	require.True(t, balances(0.02, 4_398_772_502_028.64))
+	require.False(t, balances(1, 4_398_772_502_028.64))
+	require.False(t, balances(0.02, 1000))
 }
 
 func TestStatementsNeedAPeriod(t *testing.T) {

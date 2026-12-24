@@ -1,4 +1,4 @@
-{{ define "consol_tb_pdf.html" }}
+{{ define "reports/finance/consol_tb_pdf.html" }}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -11,11 +11,20 @@
         th, td { border: 1px solid #ccc; padding: 6px; text-align: left; }
         th.num, td.num { text-align: right; }
         .totals { margin-top: 12px; }
+        .warnings { margin: 12px 0; padding: 8px; border: 1px solid #f7c948; background: #fff8e1; }
     </style>
 </head>
 <body>
     <h1 id="consol-tb-report-title">Consolidated Trial Balance</h1>
     <p>Group: {{ .GroupName }} | Reporting CCY: {{ .ReportingCCY }} | Period: {{ .Filters.Period }}</p>
+    {{ if .Warnings }}
+    <div class="warnings">
+        <strong>Peringatan:</strong>
+        <ul>
+            {{ range .Warnings }}<li>{{ . }}</li>{{ end }}
+        </ul>
+    </div>
+    {{ end }}
     <section class="totals">
         <p><strong>Local Amount:</strong> {{ if .Totals.Mixed }}-{{ else }}{{ formatDecimal .Totals.Local }}{{ end }}</p>
         <p><strong>Group Amount:</strong> {{ formatDecimal .Totals.Group }}</p>

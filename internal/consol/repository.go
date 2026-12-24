@@ -167,22 +167,22 @@ func (r *Repository) ActiveConsolidationPeriod(ctx context.Context) (string, err
 	return code, nil
 }
 
-// ConsolBalancesByType returns the movements of a month.
-func (r *Repository) ConsolBalancesByType(ctx context.Context, groupID int64, periodCode string) ([]ConsolBalanceByTypeQueryRow, error) {
+// ConsolBalancesByType returns the movements of some members in a month.
+func (r *Repository) ConsolBalancesByType(ctx context.Context, groupID int64, companies []int64, periodCode string) ([]ConsolBalanceByTypeQueryRow, error) {
 	first, last, err := month(periodCode)
 	if err != nil {
 		return nil, err
 	}
-	return r.amounts(ctx, sqlc.ConsolAmountsParams{GroupID: groupID, FromDate: first, ToDate: last})
+	return r.amounts(ctx, sqlc.ConsolAmountsParams{GroupID: groupID, Companies: companies, FromDate: first, ToDate: last})
 }
 
-// ClosingBalances returns the balances on the last day of a month.
-func (r *Repository) ClosingBalances(ctx context.Context, groupID int64, periodCode string) ([]ConsolBalanceByTypeQueryRow, error) {
+// ClosingBalances returns the balances of some members on the last day of a month.
+func (r *Repository) ClosingBalances(ctx context.Context, groupID int64, companies []int64, periodCode string) ([]ConsolBalanceByTypeQueryRow, error) {
 	_, last, err := month(periodCode)
 	if err != nil {
 		return nil, err
 	}
-	return r.amounts(ctx, sqlc.ConsolAmountsParams{GroupID: groupID, ToDate: last})
+	return r.amounts(ctx, sqlc.ConsolAmountsParams{GroupID: groupID, Companies: companies, ToDate: last})
 }
 
 func (r *Repository) amounts(ctx context.Context, params sqlc.ConsolAmountsParams) ([]ConsolBalanceByTypeQueryRow, error) {
@@ -207,12 +207,12 @@ func (r *Repository) amounts(ctx context.Context, params sqlc.ConsolAmountsParam
 // Unmapped names the accounts that a statement lacks because no group account takes them
 // in: those with a balance on the last day of the period, or, for the result, revenue and
 // expenses of the period.
-func (r *Repository) Unmapped(ctx context.Context, groupID int64, periodCode string, result bool) ([]string, error) {
+func (r *Repository) Unmapped(ctx context.Context, groupID int64, companies []int64, periodCode string, result bool) ([]string, error) {
 	first, last, err := month(periodCode)
 	if err != nil {
 		return nil, err
 	}
-	params := sqlc.ConsolUnmappedParams{GroupID: groupID, ToDate: last, ResultOnly: result}
+	params := sqlc.ConsolUnmappedParams{GroupID: groupID, Companies: companies, ToDate: last, ResultOnly: result}
 	if result {
 		params.FromDate = first
 	}
@@ -229,6 +229,15 @@ func (r *Repository) Unmapped(ctx context.Context, groupID int64, periodCode str
 		missing = append(missing, fmt.Sprintf("Dan %d akun lain / And %d other accounts", more, more))
 	}
 	return missing, nil
+}
+
+// WithoutCompany counts the entries up to the end of a month that do not say whose they are.
+func (r *Repository) WithoutCompany(ctx context.Context, periodCode string) (int64, error) {
+	_, last, err := month(periodCode)
+	if err != nil {
+		return 0, err
+	}
+	return r.queries.ConsolWithoutCompany(ctx, last)
 }
 
 // ParseMembers decodes the JSON members payload from the materialised view.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -51,7 +50,7 @@ type BalanceSheetReport struct {
 
 type BalanceSheetRepository interface {
 	fxRepository
-	ClosingBalances(ctx context.Context, groupID int64, periodCode string) ([]ConsolBalanceByTypeQueryRow, error)
+	ClosingBalances(ctx context.Context, groupID int64, companies []int64, periodCode string) ([]ConsolBalanceByTypeQueryRow, error)
 }
 
 type BalanceSheetService struct {
@@ -76,11 +75,11 @@ func (s *BalanceSheetService) Build(ctx context.Context, filters BalanceSheetFil
 	if err != nil {
 		return BalanceSheetReport{}, nil, err
 	}
-	rows, err := s.repo.ClosingBalances(ctx, filters.GroupID, filters.Period)
+	rows, err := s.repo.ClosingBalances(ctx, filters.GroupID, m.companies, filters.Period)
 	if err != nil {
 		return BalanceSheetReport{}, nil, err
 	}
-	warnings, err := s.repo.Unmapped(ctx, filters.GroupID, filters.Period, false)
+	warnings, err := s.repo.Unmapped(ctx, filters.GroupID, m.companies, filters.Period, false)
 	if err != nil {
 		return BalanceSheetReport{}, nil, err
 	}
@@ -123,9 +122,12 @@ func (s *BalanceSheetService) Build(ctx context.Context, filters BalanceSheetFil
 		return a.AccountCode < b.AccountCode
 	})
 	report.LiabilitiesEq = append(report.LiabilitiesEq, earned)
-	report.Totals.Balanced = math.Abs(report.Totals.Assets-report.Totals.LiabEquity) <= 0.01
+	report.Totals.Balanced = balances(report.Totals.Assets-report.Totals.LiabEquity, report.Totals.Assets)
 	for _, part := range assets.list() {
 		report.Contributions = append(report.Contributions, BalanceSheetContribution{EntityName: part.Entity, GroupAmount: part.Amount, Percent: part.Percent})
+	}
+	if !report.Totals.Balanced {
+		warnings = append(warnings, "Kedua sisi neraca ini tidak sama / The two sides of this balance sheet differ")
 	}
 	return report, warnings, nil
 }

@@ -41,6 +41,9 @@ func (s *Service) CreateRule(ctx context.Context, input CreateRuleInput) (Rule, 
 	if !(Rule{SourceCompanyID: input.SourceCompanyID, TargetCompanyID: input.TargetCompanyID}).Within(input.Companies) {
 		return Rule{}, ErrRuleNotFound
 	}
+	if err := s.repo.CheckCurrency(ctx, input.SourceCompanyID, input.TargetCompanyID); err != nil {
+		return Rule{}, err
+	}
 	return s.repo.InsertRule(ctx, input)
 }
 
@@ -182,6 +185,9 @@ func (s *Service) calculateSummary(ctx context.Context, run Run) (SimulationSumm
 			return SimulationSummary{}, err
 		}
 		rule = &fetched
+	}
+	if err := s.repo.CheckCurrency(ctx, rule.SourceCompanyID, rule.TargetCompanyID); err != nil {
+		return SimulationSummary{}, err
 	}
 	srcBalance, err := s.repo.SumAccountBalance(ctx, run.PeriodID, rule.SourceCompanyID, rule.AccountSource)
 	if err != nil {

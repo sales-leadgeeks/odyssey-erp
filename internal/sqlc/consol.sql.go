@@ -28,15 +28,19 @@ func (q *Queries) ActiveConsolidationPeriod(ctx context.Context) (string, error)
 }
 
 const consolAmounts = `-- name: ConsolAmounts :many
-WITH amounts AS (
-    SELECT am.group_account_id, cm.company_id, SUM(jl.debit - jl.credit) AS amount
-    FROM consol_members cm
-    JOIN journal_lines jl ON jl.dim_company_id = cm.company_id
-    JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED' AND je.date <= $1::date
-        AND ($2::date IS NULL OR je.date >= $2::date)
-    JOIN account_map am ON am.group_id = cm.group_id AND am.company_id = cm.company_id AND am.local_account_id = jl.account_id
-    WHERE cm.group_id = $3 AND cm.enabled
-    GROUP BY am.group_account_id, cm.company_id
+WITH booked AS MATERIALIZED (
+    SELECT jl.dim_company_id AS company_id, jl.account_id, SUM(jl.debit - jl.credit) AS amount
+    FROM journal_lines jl
+    JOIN journal_entries je ON je.id = jl.je_id
+    WHERE jl.dim_company_id = ANY($1::bigint[]) AND je.status = 'POSTED' AND je.date <= $2::date
+        AND ($3::date IS NULL OR je.date >= $3::date)
+        AND (je.company_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM journal_lines o WHERE o.je_id = je.id AND o.dim_company_id <> ALL($1::bigint[])))
+    GROUP BY jl.dim_company_id, jl.account_id
+), amounts AS (
+    SELECT am.group_account_id, b.company_id, SUM(b.amount) AS amount
+    FROM booked b
+    JOIN account_map am ON am.group_id = $4 AND am.company_id = b.company_id AND am.local_account_id = b.account_id
+    GROUP BY am.group_account_id, b.company_id
 )
 SELECT ga.id, ga.code, ga.name, ga.type, SUM(x.amount)::float8 AS amount,
     JSONB_AGG(JSONB_BUILD_OBJECT('company_id', c.id, 'company_name', c.name, 'local_ccy_amt', x.amount) ORDER BY c.name, c.id) AS members
@@ -48,9 +52,10 @@ ORDER BY ga.code
 `
 
 type ConsolAmountsParams struct {
-	ToDate   pgtype.Date `json:"to_date"`
-	FromDate pgtype.Date `json:"from_date"`
-	GroupID  int64       `json:"group_id"`
+	Companies []int64     `json:"companies"`
+	ToDate    pgtype.Date `json:"to_date"`
+	FromDate  pgtype.Date `json:"from_date"`
+	GroupID   int64       `json:"group_id"`
 }
 
 type ConsolAmountsRow struct {
@@ -62,10 +67,16 @@ type ConsolAmountsRow struct {
 	Members []byte      `json:"members"`
 }
 
-// What the members have in each group account, debit less credit, in their own currency.
-// Without from_date it is the balance on to_date.
+// What the companies of a statement have in each group account, debit less credit, in their
+// own currency. Without from_date it is the balance on to_date. An entry between companies,
+// such as an elimination, counts only when all of them are in the statement.
 func (q *Queries) ConsolAmounts(ctx context.Context, arg ConsolAmountsParams) ([]ConsolAmountsRow, error) {
-	rows, err := q.db.Query(ctx, consolAmounts, arg.ToDate, arg.FromDate, arg.GroupID)
+	rows, err := q.db.Query(ctx, consolAmounts,
+		arg.Companies,
+		arg.ToDate,
+		arg.FromDate,
+		arg.GroupID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -132,27 +143,31 @@ func (q *Queries) ConsolGroupsOf(ctx context.Context, arg ConsolGroupsOfParams) 
 }
 
 const consolUnmapped = `-- name: ConsolUnmapped :many
-SELECT c.name AS company, a.code, a.name, SUM(jl.debit - jl.credit)::float8 AS amount, COUNT(*) OVER () AS total
-FROM consol_members cm
-JOIN companies c ON c.id = cm.company_id
-JOIN journal_lines jl ON jl.dim_company_id = cm.company_id
-JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED' AND je.date <= $1::date
-    AND ($2::date IS NULL OR je.date >= $2::date)
-JOIN accounts a ON a.id = jl.account_id
-LEFT JOIN account_map am ON am.group_id = cm.group_id AND am.company_id = cm.company_id AND am.local_account_id = jl.account_id
-WHERE cm.group_id = $3 AND cm.enabled AND am.id IS NULL
-    AND (NOT $4::boolean OR a.type IN ('REVENUE', 'EXPENSE'))
-GROUP BY c.id, a.id
-HAVING SUM(jl.debit - jl.credit) <> 0
+WITH booked AS MATERIALIZED (
+    SELECT jl.dim_company_id AS company_id, jl.account_id, SUM(jl.debit - jl.credit) AS amount
+    FROM journal_lines jl
+    JOIN journal_entries je ON je.id = jl.je_id
+    WHERE jl.dim_company_id = ANY($3::bigint[]) AND je.status = 'POSTED' AND je.date <= $4::date
+        AND ($5::date IS NULL OR je.date >= $5::date)
+        AND (je.company_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM journal_lines o WHERE o.je_id = je.id AND o.dim_company_id <> ALL($3::bigint[])))
+    GROUP BY jl.dim_company_id, jl.account_id
+)
+SELECT c.name AS company, a.code, a.name, b.amount::float8 AS amount, COUNT(*) OVER () AS total
+FROM booked b
+JOIN companies c ON c.id = b.company_id
+JOIN accounts a ON a.id = b.account_id
+LEFT JOIN account_map am ON am.group_id = $1 AND am.company_id = b.company_id AND am.local_account_id = b.account_id
+WHERE b.amount <> 0 AND am.id IS NULL AND (NOT $2::boolean OR a.type IN ('REVENUE', 'EXPENSE'))
 ORDER BY c.name, a.code
 LIMIT 10
 `
 
 type ConsolUnmappedParams struct {
-	ToDate     pgtype.Date `json:"to_date"`
-	FromDate   pgtype.Date `json:"from_date"`
 	GroupID    int64       `json:"group_id"`
 	ResultOnly bool        `json:"result_only"`
+	Companies  []int64     `json:"companies"`
+	ToDate     pgtype.Date `json:"to_date"`
+	FromDate   pgtype.Date `json:"from_date"`
 }
 
 type ConsolUnmappedRow struct {
@@ -163,14 +178,15 @@ type ConsolUnmappedRow struct {
 	Total   int64   `json:"total"`
 }
 
-// Accounts with a balance on to_date, or movements since from_date, that no group account
-// takes in: the statements lack them.
+// The accounts among the same amounts that no group account takes in: the statement lacks
+// them.
 func (q *Queries) ConsolUnmapped(ctx context.Context, arg ConsolUnmappedParams) ([]ConsolUnmappedRow, error) {
 	rows, err := q.db.Query(ctx, consolUnmapped,
-		arg.ToDate,
-		arg.FromDate,
 		arg.GroupID,
 		arg.ResultOnly,
+		arg.Companies,
+		arg.ToDate,
+		arg.FromDate,
 	)
 	if err != nil {
 		return nil, err
@@ -194,6 +210,20 @@ func (q *Queries) ConsolUnmapped(ctx context.Context, arg ConsolUnmappedParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const consolWithoutCompany = `-- name: ConsolWithoutCompany :one
+SELECT COUNT(*) FROM journal_entries je
+WHERE je.company_id IS NULL AND je.status = 'POSTED' AND je.date <= $1::date
+    AND EXISTS (SELECT 1 FROM journal_lines jl WHERE jl.je_id = je.id AND jl.dim_company_id IS NULL)
+`
+
+// Posted entries that do not say whose they are, so no statement of a group has them.
+func (q *Queries) ConsolWithoutCompany(ctx context.Context, toDate pgtype.Date) (int64, error) {
+	row := q.db.QueryRow(ctx, consolWithoutCompany, toDate)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const fxRateForPeriod = `-- name: FxRateForPeriod :one

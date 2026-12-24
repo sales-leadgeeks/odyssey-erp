@@ -10,11 +10,11 @@
     <div class="page-header__content">
         <h1>Consolidated Trial Balance</h1>
         <div class="text-sm text-secondary">
-            Group {{ .Data.GroupName }} — Reporting Currency {{ .Data.ReportingCCY }}
+            {{ if .Data.ReportingCCY }}Group {{ .Data.GroupName }} — Reporting Currency {{ .Data.ReportingCCY }}{{ end }}
         </div>
     </div>
     <div class="page-header__actions">
-        {{ if and (gt .Data.Filters.GroupID 0) .Data.Filters.Period }}
+        {{ if .Data.ReportingCCY }}
         <a href="/finance/consol/tb/export.csv?group={{ .Data.Filters.GroupID }}&period={{ .Data.Filters.Period }}{{ if .Data.Filters.Entities }}&entities={{ range $i, $id := .Data.Filters.Entities }}{{ if $i }},{{ end }}{{ $id }}{{ end }}{{ end }}"
             class="btn btn--secondary">
             Export CSV
@@ -34,7 +34,7 @@
             {{ if .Data.Groups }}
             <select id="group" name="group" class="form-select" required>{{ range .Data.Groups }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Filters.GroupID }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select>
             {{ else }}
-            <input type="number" id="group" name="group" class="form-input" value="{{ .Data.Filters.GroupID }}" min="1" required aria-describedby="group-none">
+            <input type="number" id="group" name="group" class="form-input" value="{{ with .Data.Filters.GroupID }}{{ . }}{{ end }}" min="1" required aria-describedby="group-none">
             <small class="text-muted" id="group-none">Tidak ada grup yang semua anggotanya perusahaan Anda. / There is no group whose members are all companies of yours.</small>
             {{ end }}
         </div>
@@ -70,6 +70,7 @@
 <div class="alert alert--error mb-6">{{ . }}</div>
 {{ end }}
 
+{{ if .Data.ReportingCCY }}
 <section class="card mb-6">
     <header class="card__header">
         <h2 class="card__title">Totals</h2>
@@ -161,5 +162,6 @@
         </table>
     </div>
 </section>
+{{ end }}
 </div>
 {{ end }}

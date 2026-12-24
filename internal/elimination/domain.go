@@ -155,7 +155,12 @@ func (in CreateRunInput) Validate() error {
 // both of its companies.
 var ErrGroupWithoutCompanies = errors.New("elimination: group does not hold both companies")
 
+// ErrSeveralCurrencies refuses to compare the balances of companies that keep their books
+// in different currencies: 100 rupiah are not 100 dollars.
+var ErrSeveralCurrencies = errors.New("elimination: companies have different currencies")
+
 func init() {
+	shared.RegisterUserSafeMessage(ErrSeveralCurrencies, "Kedua perusahaan memakai mata uang pembukuan yang berbeda, jadi saldonya tidak dapat dieliminasi otomatis / The two companies keep their books in different currencies, so their balances cannot be eliminated automatically")
 	shared.RegisterUserSafeMessage(ErrGroupWithoutCompanies, "Grup ini tidak memuat kedua perusahaan / This group does not contain both companies")
 }
 

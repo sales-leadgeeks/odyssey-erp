@@ -632,9 +632,6 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	auditHandler := audithttp.NewHandler(logger, auditService, templates, auditExporter, rbacService)
 	metrics := observability.NewMetrics()
 	jobmetrics.NewMetrics(metrics.Registerer())
-	if err := consolhttp.SetupCacheMetrics(metrics.Registerer()); err != nil {
-		logger.Warn("register consol cache metrics", slog.Any("error", err))
-	}
 
 	inventoryHandler := inventory.NewHandler(logger, inventoryService, templates, csrfManager, sessionManager, rbacMiddleware, dbpool)
 	procurementHandler := procurement.NewHandler(logger, procurementService, templates, csrfManager, sessionManager, rbacMiddleware, documentSender)

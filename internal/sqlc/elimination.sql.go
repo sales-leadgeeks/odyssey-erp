@@ -237,6 +237,23 @@ func (q *Queries) ElimLoadAccountingPeriod(ctx context.Context, id int64) (ElimL
 	return i, err
 }
 
+const elimOneCurrency = `-- name: ElimOneCurrency :one
+SELECT COUNT(DISTINCT UPPER(TRIM(base_currency))) = 1 FROM companies WHERE id IN ($1::bigint, $2::bigint)
+`
+
+type ElimOneCurrencyParams struct {
+	Source int64 `json:"source"`
+	Target int64 `json:"target"`
+}
+
+// Whether two companies keep their books in the same currency.
+func (q *Queries) ElimOneCurrency(ctx context.Context, arg ElimOneCurrencyParams) (bool, error) {
+	row := q.db.QueryRow(ctx, elimOneCurrency, arg.Source, arg.Target)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getRun = `-- name: GetRun :one
 SELECT er.id, er.period_id, er.rule_id, er.status, er.created_by, er.created_at, er.simulated_at, er.posted_at, er.journal_entry_id, er.summary,
        ru.id, ru.group_id, ru.name, ru.source_company_id, ru.target_company_id, ru.account_src, ru.account_tgt, ru.match_criteria,

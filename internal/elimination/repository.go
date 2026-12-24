@@ -184,6 +184,15 @@ func (r *Repository) MarkRunPosted(ctx context.Context, id int64, journalID int6
 	})
 }
 
+// CheckCurrency refuses companies that keep their books in different currencies.
+func (r *Repository) CheckCurrency(ctx context.Context, source, target int64) error {
+	one, err := r.queries.ElimOneCurrency(ctx, sqlc.ElimOneCurrencyParams{Source: source, Target: target})
+	if err == nil && !one {
+		err = ErrSeveralCurrencies
+	}
+	return err
+}
+
 // SumAccountBalance aggregates net balance for company+account in a period.
 func (r *Repository) SumAccountBalance(ctx context.Context, accountingPeriodID, companyID int64, accountCode string) (float64, error) {
 	val, err := r.queries.SumAccountBalance(ctx, sqlc.SumAccountBalanceParams{

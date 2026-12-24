@@ -95,3 +95,7 @@ SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
 FROM accounting_periods ap
 ORDER BY ap.start_date DESC
 LIMIT $1;
+
+-- name: ElimOneCurrency :one
+-- Whether two companies keep their books in the same currency.
+SELECT COUNT(DISTINCT UPPER(TRIM(base_currency))) = 1 FROM companies WHERE id IN (@source::bigint, @target::bigint);

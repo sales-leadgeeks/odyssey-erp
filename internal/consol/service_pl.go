@@ -49,7 +49,7 @@ type ProfitLossReport struct {
 
 type ProfitLossRepository interface {
 	fxRepository
-	ConsolBalancesByType(ctx context.Context, groupID int64, periodCode string) ([]ConsolBalanceByTypeQueryRow, error)
+	ConsolBalancesByType(ctx context.Context, groupID int64, companies []int64, periodCode string) ([]ConsolBalanceByTypeQueryRow, error)
 }
 
 type ProfitLossService struct {
@@ -72,11 +72,11 @@ func (s *ProfitLossService) Build(ctx context.Context, filters ProfitLossFilters
 	if err != nil {
 		return ProfitLossReport{}, nil, err
 	}
-	rows, err := s.repo.ConsolBalancesByType(ctx, filters.GroupID, filters.Period)
+	rows, err := s.repo.ConsolBalancesByType(ctx, filters.GroupID, m.companies, filters.Period)
 	if err != nil {
 		return ProfitLossReport{}, nil, err
 	}
-	warnings, err := s.repo.Unmapped(ctx, filters.GroupID, filters.Period, true)
+	warnings, err := s.repo.Unmapped(ctx, filters.GroupID, m.companies, filters.Period, true)
 	if err != nil {
 		return ProfitLossReport{}, nil, err
 	}

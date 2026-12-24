@@ -8,16 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"log/slog"
-
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
-	dto "github.com/prometheus/client_model/go"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/consol"
 	"github.com/odyssey-erp/odyssey-erp/internal/consol/fx"
@@ -25,12 +20,6 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
-
-func init() {
-	if err := SetupCacheMetrics(prometheus.NewRegistry()); err != nil {
-		panic(err)
-	}
-}
 
 type member struct {
 	id     int64
@@ -69,8 +58,6 @@ func makeMembersJSON(t *testing.T, members ...member) []byte {
 }
 
 type stubPLRepo struct {
-	mu               sync.Mutex
-	calls            int
 	rows             []consol.ConsolBalanceByTypeQueryRow
 	groupCurrency    string
 	memberCurrencies map[int64]string
@@ -78,10 +65,7 @@ type stubPLRepo struct {
 	unmapped         []string
 }
 
-func (r *stubPLRepo) ConsolBalancesByType(ctx context.Context, groupID int64, period string) ([]consol.ConsolBalanceByTypeQueryRow, error) {
-	r.mu.Lock()
-	r.calls++
-	r.mu.Unlock()
+func (r *stubPLRepo) ConsolBalancesByType(ctx context.Context, groupID int64, companies []int64, period string) ([]consol.ConsolBalanceByTypeQueryRow, error) {
 	out := make([]consol.ConsolBalanceByTypeQueryRow, len(r.rows))
 	copy(out, r.rows)
 	return out, nil
@@ -109,22 +93,17 @@ func (r *stubPLRepo) FxRateForPeriod(ctx context.Context, asOf time.Time, pair s
 	if quote, ok := r.quotes[pair]; ok {
 		return quote, nil
 	}
-	return fx.Quote{}, fmt.Errorf("rate missing")
+	return fx.Quote{}, consol.ErrFxRateNotFound
 }
 
 type stubBSRepo struct {
-	mu               sync.Mutex
-	calls            int
 	rows             []consol.ConsolBalanceByTypeQueryRow
 	groupCurrency    string
 	memberCurrencies map[int64]string
 	quotes           map[string]fx.Quote
 }
 
-func (r *stubBSRepo) ClosingBalances(ctx context.Context, groupID int64, period string) ([]consol.ConsolBalanceByTypeQueryRow, error) {
-	r.mu.Lock()
-	r.calls++
-	r.mu.Unlock()
+func (r *stubBSRepo) ClosingBalances(ctx context.Context, groupID int64, companies []int64, period string) ([]consol.ConsolBalanceByTypeQueryRow, error) {
 	out := make([]consol.ConsolBalanceByTypeQueryRow, len(r.rows))
 	copy(out, r.rows)
 	return out, nil
@@ -152,83 +131,16 @@ func (r *stubBSRepo) FxRateForPeriod(ctx context.Context, asOf time.Time, pair s
 	if quote, ok := r.quotes[pair]; ok {
 		return quote, nil
 	}
-	return fx.Quote{}, fmt.Errorf("rate missing")
+	return fx.Quote{}, consol.ErrFxRateNotFound
 }
 
-type slowPLRepo struct {
-	*stubPLRepo
-	delay time.Duration
-}
-
-func (r *slowPLRepo) ConsolBalancesByType(ctx context.Context, groupID int64, period string) ([]consol.ConsolBalanceByTypeQueryRow, error) {
-	time.Sleep(r.delay)
-	return r.stubPLRepo.ConsolBalancesByType(ctx, groupID, period)
-}
-
-func (r *stubPLRepo) Unmapped(context.Context, int64, string, bool) ([]string, error) {
+func (r *stubPLRepo) Unmapped(context.Context, int64, []int64, string, bool) ([]string, error) {
 	return r.unmapped, nil
 }
 
 // The balance sheet of the stub lacks an account.
-func (r *stubBSRepo) Unmapped(context.Context, int64, string, bool) ([]string, error) {
+func (r *stubBSRepo) Unmapped(context.Context, int64, []int64, string, bool) ([]string, error) {
 	return []string{"Alpha: account 1999 is not mapped"}, nil
-}
-
-func resetCacheMetrics(t *testing.T) {
-	t.Helper()
-	if cacheHitCounter != nil {
-		cacheHitCounter.Reset()
-	}
-	if cacheMissCounter != nil {
-		cacheMissCounter.Reset()
-	}
-	if vmBuildHistogram != nil {
-		vmBuildHistogram.Reset()
-	}
-}
-
-func histogramSampleCount(t *testing.T, vec *prometheus.HistogramVec, labels prometheus.Labels) uint64 {
-	t.Helper()
-	if vec == nil {
-		return 0
-	}
-	metricsCh := make(chan prometheus.Metric, 16)
-	go func() {
-		vec.Collect(metricsCh)
-		close(metricsCh)
-	}()
-	for metric := range metricsCh {
-		dtoMetric := &dto.Metric{}
-		if err := metric.Write(dtoMetric); err != nil {
-			t.Fatalf("write histogram metric: %v", err)
-		}
-		if dtoMetric.GetHistogram() == nil {
-			continue
-		}
-		if labelsMatch(dtoMetric, labels) {
-			return dtoMetric.GetHistogram().GetSampleCount()
-		}
-	}
-	return 0
-}
-
-func labelsMatch(metric *dto.Metric, labels prometheus.Labels) bool {
-	if metric == nil {
-		return false
-	}
-	pairs := metric.GetLabel()
-	if len(pairs) != len(labels) {
-		return false
-	}
-	for _, pair := range pairs {
-		if pair == nil {
-			continue
-		}
-		if val, ok := labels[pair.GetName()]; !ok || val != pair.GetValue() {
-			return false
-		}
-	}
-	return true
 }
 
 type permissionReaderStub struct {
@@ -243,209 +155,9 @@ func newRBACMiddleware(perms map[int64][]string) rbac.Middleware {
 	return rbac.Middleware{Service: permissionReaderStub{perms: perms}}
 }
 
-func TestProfitLossHandleGetCachesViewModel(t *testing.T) {
-	BustConsolViewCache()
-	repo := &stubPLRepo{
-		rows: []consol.ConsolBalanceByTypeQueryRow{
-			{
-				GroupAccountID:   1,
-				GroupAccountCode: "4000",
-				GroupAccountName: "Revenue",
-				AccountType:      "REVENUE",
-				LocalAmount:      -1000,
-				MembersJSON: makeMembersJSON(t,
-					member{id: 1, name: "Alpha", amount: -1000},
-				),
-			},
-			{
-				GroupAccountID:   2,
-				GroupAccountCode: "5000",
-				GroupAccountName: "COGS",
-				AccountType:      "EXPENSE",
-				LocalAmount:      600,
-				MembersJSON: makeMembersJSON(t,
-					member{id: 1, name: "Alpha", amount: 600},
-				),
-			},
-		},
-	}
-	service := consol.NewProfitLossService(repo)
-	templates := newTestTemplates(t)
-	handler, err := NewProfitLossHandler(newTestLogger(), service, templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{}, nil)
-	if err != nil {
-		t.Fatalf("failed to init handler: %v", err)
-	}
-	req := httptest.NewRequest(http.MethodGet, "/finance/consol/pl?group=1&period=2024-01&fx=off", nil)
-	rr := httptest.NewRecorder()
-	handler.HandleGet(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("unexpected status %d", rr.Code)
-	}
-	if repo.calls != 1 {
-		t.Fatalf("expected 1 build call, got %d", repo.calls)
-	}
-	rr = httptest.NewRecorder()
-	handler.HandleGet(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("unexpected status %d", rr.Code)
-	}
-	if repo.calls != 1 {
-		t.Fatalf("expected cache hit to avoid new build, got %d calls", repo.calls)
-	}
-}
-
-func TestBalanceSheetHandleGetCachesViewModel(t *testing.T) {
-	BustConsolViewCache()
-	repo := &stubBSRepo{
-		rows: []consol.ConsolBalanceByTypeQueryRow{
-			{
-				GroupAccountID:   1,
-				GroupAccountCode: "1000",
-				GroupAccountName: "Cash",
-				AccountType:      "ASSET",
-				LocalAmount:      1000,
-				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: 1000}),
-			},
-			{
-				GroupAccountID:   2,
-				GroupAccountCode: "2000",
-				GroupAccountName: "Accounts Payable",
-				AccountType:      "LIABILITY",
-				LocalAmount:      -1000,
-				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: -1000}),
-			},
-		},
-	}
-	service := consol.NewBalanceSheetService(repo)
-	templates := newTestTemplates(t)
-	handler, err := NewBalanceSheetHandler(newTestLogger(), service, templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{}, nil)
-	if err != nil {
-		t.Fatalf("failed to init handler: %v", err)
-	}
-	req := httptest.NewRequest(http.MethodGet, "/finance/consol/bs?group=1&period=2024-01&fx=off", nil)
-	rr := httptest.NewRecorder()
-	handler.HandleGet(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("unexpected status %d", rr.Code)
-	}
-	if repo.calls != 1 {
-		t.Fatalf("expected 1 build call, got %d", repo.calls)
-	}
-	rr = httptest.NewRecorder()
-	handler.HandleGet(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("unexpected status %d", rr.Code)
-	}
-	if repo.calls != 1 {
-		t.Fatalf("expected cache hit to avoid new build, got %d calls", repo.calls)
-	}
-}
-
-func TestConsolHandlersRecordCacheMetrics(t *testing.T) {
-	BustConsolViewCache()
-	resetCacheMetrics(t)
-	repo := &stubPLRepo{
-		rows: []consol.ConsolBalanceByTypeQueryRow{
-			{
-				GroupAccountID:   1,
-				GroupAccountCode: "4000",
-				GroupAccountName: "Revenue",
-				AccountType:      "REVENUE",
-				LocalAmount:      -1000,
-				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: -1000}),
-			},
-			{
-				GroupAccountID:   2,
-				GroupAccountCode: "5000",
-				GroupAccountName: "COGS",
-				AccountType:      "EXPENSE",
-				LocalAmount:      600,
-				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: 600}),
-			},
-		},
-	}
-	service := consol.NewProfitLossService(repo)
-	templates := newTestTemplates(t)
-	handler, err := NewProfitLossHandler(newTestLogger(), service, templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{}, nil)
-	if err != nil {
-		t.Fatalf("failed to init handler: %v", err)
-	}
-	req := httptest.NewRequest(http.MethodGet, "/finance/consol/pl?group=1&period=2024-01&fx=off", nil)
-	rr := httptest.NewRecorder()
-	handler.HandleGet(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("unexpected status %d", rr.Code)
-	}
-	rr = httptest.NewRecorder()
-	handler.HandleGet(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("unexpected status %d", rr.Code)
-	}
-	if got := testutil.ToFloat64(cacheMissCounter.WithLabelValues("pl", "1", "2024-01")); got != 1 {
-		t.Fatalf("expected 1 cache miss metric, got %v", got)
-	}
-	if got := testutil.ToFloat64(cacheHitCounter.WithLabelValues("pl", "1", "2024-01")); got != 1 {
-		t.Fatalf("expected 1 cache hit metric, got %v", got)
-	}
-	if count := histogramSampleCount(t, vmBuildHistogram, prometheus.Labels{"report": "pl", "group": "1", "period": "2024-01"}); count == 0 {
-		t.Fatalf("expected vm build duration metric sample")
-	}
-}
-
-func TestProfitLossHandleGetSingleflightPreventsStampede(t *testing.T) {
-	BustConsolViewCache()
-	resetCacheMetrics(t)
-	base := &stubPLRepo{
-		rows: []consol.ConsolBalanceByTypeQueryRow{
-			{
-				GroupAccountID:   1,
-				GroupAccountCode: "4000",
-				GroupAccountName: "Revenue",
-				AccountType:      "REVENUE",
-				LocalAmount:      -1000,
-				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: -1000}),
-			},
-		},
-	}
-	repo := &slowPLRepo{stubPLRepo: base, delay: 50 * time.Millisecond}
-	service := consol.NewProfitLossService(repo)
-	templates := newTestTemplates(t)
-	handler, err := NewProfitLossHandler(newTestLogger(), service, templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{}, nil)
-	if err != nil {
-		t.Fatalf("failed to init handler: %v", err)
-	}
-	req := httptest.NewRequest(http.MethodGet, "/finance/consol/pl?group=1&period=2024-01&fx=off", nil)
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < 5; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			rr := httptest.NewRecorder()
-			handler.HandleGet(rr, req)
-			if rr.Code != http.StatusOK {
-				t.Errorf("unexpected status %d", rr.Code)
-			}
-		}()
-	}
-	close(start)
-	wg.Wait()
-	if repo.calls != 1 {
-		t.Fatalf("expected single build call, got %d", repo.calls)
-	}
-	if got := testutil.ToFloat64(cacheMissCounter.WithLabelValues("pl", "1", "2024-01")); got != 1 {
-		t.Fatalf("expected one cache miss metric, got %v", got)
-	}
-	if got := testutil.ToFloat64(cacheHitCounter.WithLabelValues("pl", "1", "2024-01")); got != 0 {
-		t.Fatalf("expected zero cache hit metrics during stampede, got %v", got)
-	}
-}
-
 // Without a rate the amounts would be of several currencies: the page asks for it and
 // shows none. The figures without translation that it fell back to were wrong.
 func TestProfitLossAsksForAMissingRate(t *testing.T) {
-	BustConsolViewCache()
 	repo := &stubPLRepo{
 		rows: []consol.ConsolBalanceByTypeQueryRow{
 			{
@@ -479,8 +191,8 @@ func TestProfitLossAsksForAMissingRate(t *testing.T) {
 	if !strings.Contains(page, "The rates IDRUSD for 2024-01 are missing") || strings.Contains(page, "500.00") {
 		t.Fatalf("page = %s", page)
 	}
-	if _, ok := viewModelCache.Get(buildCacheKey("pl", 1, "2024-01", nil, true)); ok {
-		t.Fatal("a failure is not kept")
+	if strings.Contains(page, "Net Income") || !strings.Contains(page, `value="2024-01"`) || !strings.Contains(page, `value="1"`) {
+		t.Fatalf("the page shows figures, or lost what was asked for: %s", page)
 	}
 	rr = httptest.NewRecorder()
 	handler.HandleExportCSV(rr, req)
@@ -490,7 +202,6 @@ func TestProfitLossAsksForAMissingRate(t *testing.T) {
 }
 
 func TestProfitLossCSVExportWarningHeaderAndMime(t *testing.T) {
-	BustConsolViewCache()
 	repo := &stubPLRepo{
 		rows: []consol.ConsolBalanceByTypeQueryRow{
 			{
@@ -528,7 +239,6 @@ func TestProfitLossCSVExportWarningHeaderAndMime(t *testing.T) {
 }
 
 func TestProfitLossExportRequiresPermission(t *testing.T) {
-	BustConsolViewCache()
 	repo := &stubPLRepo{
 		rows: []consol.ConsolBalanceByTypeQueryRow{
 			{
@@ -592,7 +302,6 @@ func TestProfitLossExportRequiresPermission(t *testing.T) {
 }
 
 func TestProfitLossExportRateLimit(t *testing.T) {
-	BustConsolViewCache()
 	repo := &stubPLRepo{
 		rows: []consol.ConsolBalanceByTypeQueryRow{
 			{
@@ -637,7 +346,6 @@ func TestProfitLossExportRateLimit(t *testing.T) {
 }
 
 func TestProfitLossExportPDFUnavailable(t *testing.T) {
-	BustConsolViewCache()
 	repo := &stubPLRepo{
 		rows: []consol.ConsolBalanceByTypeQueryRow{
 			{
@@ -673,14 +381,61 @@ func TestProfitLossExportPDFUnavailable(t *testing.T) {
 	}
 }
 
-func TestBustConsolViewCacheClearsEntries(t *testing.T) {
-	key := buildCacheKey("pl", 1, "2024-01", nil, false)
-	viewModelCache.Set(key, ConsolPLViewModel{})
-	if _, ok := viewModelCache.Get(key); !ok {
-		t.Fatalf("expected value to be cached")
+// cash and payables of two companies.
+func balancedBooks(t *testing.T) *stubBSRepo {
+	return &stubBSRepo{rows: []consol.ConsolBalanceByTypeQueryRow{
+		{GroupAccountCode: "1000", GroupAccountName: "Cash", AccountType: "ASSET", MembersJSON: makeMembersJSON(t, member{id: 1, name: "Alpha", amount: 1000}, member{id: 2, name: "Beta", amount: 7})},
+		{GroupAccountCode: "2000", GroupAccountName: "Payables", AccountType: "LIABILITY", MembersJSON: makeMembersJSON(t, member{id: 1, name: "Alpha", amount: -1000}, member{id: 2, name: "Beta", amount: -7})},
+	}}
+}
+
+// TestBalanceSheetPage shows what the books say now, and exports what it shows.
+func TestBalanceSheetPage(t *testing.T) {
+	repo := balancedBooks(t)
+	handler, err := NewBalanceSheetHandler(newTestLogger(), consol.NewBalanceSheetService(repo), newTestTemplates(t), shared.NewCSRFManager("secret"), nil, rbac.Middleware{}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	BustConsolViewCache()
-	if _, ok := viewModelCache.Get(key); ok {
-		t.Fatalf("expected cache to be cleared")
+	page := func(query string) string {
+		rr := httptest.NewRecorder()
+		handler.HandleGet(rr, httptest.NewRequest(http.MethodGet, "/finance/consol/bs?"+query, nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d", rr.Code)
+		}
+		return rr.Body.String()
+	}
+	if body := page("group=1&period=2024-01"); !strings.Contains(body, "1.007,00") || !strings.Contains(body, "Beta") {
+		t.Errorf("both companies: %s", body)
+	}
+	body := page("group=1&period=2024-01&entities=1")
+	for _, want := range []string{"1.000,00", `id="entities" name="entities" class="form-input" value="1"`, "bs/export.csv?group=1&period=2024-01&entities=1", "bs/pdf?group=1&period=2024-01&entities=1"} {
+		if !strings.Contains(strings.Join(strings.Fields(body), " "), want) {
+			t.Errorf("one company lacks %s", want)
+		}
+	}
+	if strings.Contains(body, "Beta") {
+		t.Error("the other company is shown")
+	}
+	repo.rows = nil
+	if strings.Contains(page("group=1&period=2024-01"), "1.007,00") {
+		t.Error("the page shows figures of before")
+	}
+	for query, want := range map[string]string{"group=x&period=2024-01": "Choose a group", "group=1": "Enter a period", "group=1&period=January": "Write the period as 2026-01", "group=1&period=2024-01&entities=x": "Write the entities as numbers"} {
+		if body := page(query); !strings.Contains(body, want) || strings.Contains(body, "Balanced") {
+			t.Errorf("%s: %s", query, body)
+		}
+	}
+}
+
+func TestWarningsStayOnTheirLine(t *testing.T) {
+	repo := &stubPLRepo{unmapped: []string{"Alpha: account 1\r\n=cmd|x"}}
+	handler, err := NewProfitLossHandler(newTestLogger(), consol.NewProfitLossService(repo), newTestTemplates(t), shared.NewCSRFManager("secret"), nil, rbac.Middleware{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	handler.HandleExportCSV(rr, httptest.NewRequest(http.MethodGet, "/finance/consol/pl/export.csv?group=1&period=2024-01", nil))
+	if !strings.Contains(rr.Body.String(), "# Warnings: Alpha: account 1 =cmd|x\r\n") {
+		t.Fatalf("%q", rr.Body.String())
 	}
 }

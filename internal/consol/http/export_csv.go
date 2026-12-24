@@ -215,7 +215,7 @@ func writeMetadata(streamer *csvStreamer, reportName string, groupID int64, peri
 	}
 	joined := make([]string, len(warnings))
 	for i, w := range warnings {
-		joined[i] = strings.TrimSpace(w)
+		joined[i] = strings.Join(strings.Fields(w), " ") // a line break would begin a row
 	}
 	return streamer.writeComment("# Warnings: " + strings.Join(joined, "; "))
 }

@@ -2,7 +2,10 @@ package consol
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -31,16 +34,17 @@ type fxRepository interface {
 	GroupReportingCurrency(ctx context.Context, groupID int64) (string, error)
 	MemberCurrencies(ctx context.Context, groupID int64) (map[int64]string, error)
 	FxRateForPeriod(ctx context.Context, asOf time.Time, pair string) (fx.Quote, error)
-	Unmapped(ctx context.Context, groupID int64, period string, result bool) ([]string, error)
+	Unmapped(ctx context.Context, groupID int64, companies []int64, period string, result bool) ([]string, error)
 }
 
 // members are the companies of one statement, with the rate of each to the currency of
 // the group.
 type members struct {
-	currency string            // of the group
-	rates    map[int64]float64 // by company
-	mixed    bool              // they keep their books in several currencies
-	foreign  bool              // one of them in another than the group
+	currency  string // of the group
+	companies []int64
+	rates     map[int64]float64 // by company
+	mixed     bool              // they keep their books in several currencies
+	foreign   bool              // one of them in another than the group
 }
 
 // chosen reads the members of a statement. entities picks some of them; none means all.
@@ -80,14 +84,19 @@ func chosen(ctx context.Context, repo fxRepository, groupID int64, period string
 			value = 1
 			if own != m.currency {
 				m.foreign = true
-				quote, err := repo.FxRateForPeriod(ctx, month, own+m.currency)
-				if value = rate(quote); err != nil || value <= 0 {
+				if value, err = exchange(ctx, repo, month, own, m.currency, rate); err != nil {
+					return m, err
+				}
+				if value <= 0 {
 					missing = append(missing, own+m.currency)
 				}
 			}
 			used[own] = value
 		}
 		m.rates[id] = value
+		if !slices.Contains(m.companies, id) {
+			m.companies = append(m.companies, id)
+		}
 	}
 	m.mixed = len(used) > 1
 	if len(missing) > 0 {
@@ -95,6 +104,34 @@ func chosen(ctx context.Context, repo fxRepository, groupID int64, period string
 		return m, &MissingRatesError{Pairs: missing, Period: period}
 	}
 	return m, nil
+}
+
+// exchange returns what one unit of a currency is worth in another, zero when nobody said.
+// Rates have six decimals, too few for one such as 0.00006, so below 1 the pair is read
+// the other way round when that is known.
+func exchange(ctx context.Context, repo fxRepository, month time.Time, from, to string, rate func(fx.Quote) float64) (float64, error) {
+	read := func(pair string) (float64, error) {
+		quote, err := repo.FxRateForPeriod(ctx, month, pair)
+		if errors.Is(err, ErrFxRateNotFound) {
+			return 0, nil
+		}
+		return rate(quote), err
+	}
+	value, err := read(from + to)
+	if err != nil || value >= 1 {
+		return value, err
+	}
+	reverse, err := read(to + from)
+	if err == nil && reverse > 0 {
+		value = 1 / reverse
+	}
+	return value, err
+}
+
+// balances reports whether a difference is nothing, given the size of what was added up:
+// a float64 has some sixteen digits.
+func balances(difference, size float64) bool {
+	return math.Abs(difference) <= max(0.01, math.Abs(size)*1e-13)
 }
 
 // amount is what the members have in one group account.

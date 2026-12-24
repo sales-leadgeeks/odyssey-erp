@@ -4,14 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
-	"strconv"
-	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/httprate"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/consol"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
@@ -34,11 +29,6 @@ type Handler struct {
 	rateLimit   func(http.Handler) http.Handler
 }
 
-type pdfExporter interface {
-	Ready() bool
-	Serve(http.ResponseWriter, *http.Request, *Handler)
-}
-
 // PDFRenderClient defines the minimal subset of the report client we use.
 type PDFRenderClient interface {
 	RenderHTML(ctx context.Context, html string) ([]byte, error)
@@ -53,19 +43,6 @@ func NewHandler(logger *slog.Logger, service *consol.Service, bs *BalanceSheetHa
 	if err != nil {
 		return nil, err
 	}
-	limiter := httprate.Limit(10, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
-		sess := shared.SessionFromContext(r.Context())
-		if sess != nil {
-			if user := strings.TrimSpace(sess.User()); user != "" {
-				return "user:" + user, nil
-			}
-		}
-		host, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			return "ip:" + r.RemoteAddr, nil
-		}
-		return "ip:" + host, nil
-	}))
 	return &Handler{
 		logger:      logger,
 		service:     service,
@@ -76,7 +53,7 @@ func NewHandler(logger *slog.Logger, service *consol.Service, bs *BalanceSheetHa
 		csrf:        csrf,
 		sessions:    sessions,
 		rbac:        rbac,
-		rateLimit:   limiter,
+		rateLimit:   exportLimit(),
 	}, nil
 }
 
@@ -112,17 +89,17 @@ func (h *Handler) handleGetTB(w http.ResponseWriter, r *http.Request) {
 	if sess != nil {
 		flash = sess.PopFlash()
 	}
-	filter, errors := h.parseFilters(r)
-	vm := ConsolTBVM{Errors: errors}
-	if len(errors) == 0 {
+	filter, problems := parseFilters(r)
+	vm := FromDomain(consol.TrialBalance{Filters: filter})
+	if len(problems) == 0 {
 		tb, err := h.service.GetConsolidatedTB(r.Context(), filter)
 		if err != nil {
-			errors["general"] = message(err)
+			problems["general"] = message(err)
 		} else {
 			vm = FromDomain(tb)
-			vm.Errors = errors
 		}
 	}
+	vm.Errors = problems
 	vm.Groups = groupsOf(r, h.groups)
 	data := view.TemplateData{
 		Title:       "Consolidated Trial Balance",
@@ -138,15 +115,8 @@ func (h *Handler) handleGetTB(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleExportCSV(w http.ResponseWriter, r *http.Request) {
-	filter, errors := h.parseFilters(r)
-	if len(errors) > 0 {
-		http.Error(w, strings.Join(mapValues(errors), "; "), http.StatusBadRequest)
-		return
-	}
-	tb, err := h.service.GetConsolidatedTB(r.Context(), filter)
-	if err != nil {
-		h.logger.Error("get consol tb csv", slog.Any("error", err))
-		shared.WriteHTTPError(w, http.StatusBadRequest, message(err))
+	tb, ok := h.build(w, r)
+	if !ok {
 		return
 	}
 	w.Header().Set("Content-Type", "text/csv")
@@ -157,11 +127,23 @@ func (h *Handler) handleExportCSV(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleExportPDF(w http.ResponseWriter, r *http.Request) {
-	if h.pdfExporter == nil || !h.pdfExporter.Ready() {
+	if h.pdfExporter == nil {
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 		return
 	}
-	h.pdfExporter.Serve(w, r, h)
+	if tb, ok := h.build(w, r); ok {
+		h.pdfExporter.Serve(w, r, "consol_tb_pdf.html", "consolidated_tb.pdf", FromDomain(tb))
+	}
+}
+
+// build makes the trial balance of an export, or answers why there is none.
+func (h *Handler) build(w http.ResponseWriter, r *http.Request) (tb consol.TrialBalance, ok bool) {
+	filter, problems := parseFilters(r)
+	var err error
+	if len(problems) == 0 {
+		tb, err = h.service.GetConsolidatedTB(r.Context(), filter)
+	}
+	return tb, !refuse(w, h.logger, problems, err)
 }
 
 func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -183,48 +165,4 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		h.logger.Error("render consol dashboard", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 	}
-}
-
-func (h *Handler) parseFilters(r *http.Request) (consol.Filters, map[string]string) {
-	q := r.URL.Query()
-	errors := make(map[string]string)
-	groupID, err := strconv.ParseInt(q.Get("group"), 10, 64)
-	if err != nil || groupID <= 0 {
-		errors["group"] = "Group tidak valid"
-	}
-	period := q.Get("period")
-	if period == "" {
-		errors["period"] = "Periode wajib diisi"
-	}
-	entitiesParam := strings.TrimSpace(q.Get("entities"))
-	var entityIDs []int64
-	switch {
-	case entitiesParam == "" || strings.EqualFold(entitiesParam, "all"):
-	default:
-		parts := strings.Split(entitiesParam, ",")
-		for _, p := range parts {
-			p = strings.TrimSpace(p)
-			if p == "" {
-				continue
-			}
-			id, parseErr := strconv.ParseInt(p, 10, 64)
-			if parseErr != nil {
-				errors["entities"] = "Daftar entitas tidak valid"
-				break
-			}
-			entityIDs = append(entityIDs, id)
-		}
-	}
-	if len(errors) > 0 {
-		return consol.Filters{}, errors
-	}
-	return consol.Filters{GroupID: groupID, Period: period, Entities: entityIDs}, errors
-}
-
-func mapValues(m map[string]string) []string {
-	values := make([]string, 0, len(m))
-	for _, v := range m {
-		values = append(values, v)
-	}
-	return values
 }

@@ -85,14 +85,17 @@ type Querier interface {
 	CompleteQMSInspection(ctx context.Context, arg CompleteQMSInspectionParams) (int64, error)
 	CompleteWorkOrder(ctx context.Context, arg CompleteWorkOrderParams) (int64, error)
 	ConfirmGoodsReturnGRN(ctx context.Context, arg ConfirmGoodsReturnGRNParams) (int64, error)
-	// What the members have in each group account, debit less credit, in their own currency.
-	// Without from_date it is the balance on to_date.
+	// What the companies of a statement have in each group account, debit less credit, in their
+	// own currency. Without from_date it is the balance on to_date. An entry between companies,
+	// such as an elimination, counts only when all of them are in the statement.
 	ConsolAmounts(ctx context.Context, arg ConsolAmountsParams) ([]ConsolAmountsRow, error)
 	// The groups whose members are all among the companies, one of them being current.
 	ConsolGroupsOf(ctx context.Context, arg ConsolGroupsOfParams) ([]ConsolGroupsOfRow, error)
-	// Accounts with a balance on to_date, or movements since from_date, that no group account
-	// takes in: the statements lack them.
+	// The accounts among the same amounts that no group account takes in: the statement lacks
+	// them.
 	ConsolUnmapped(ctx context.Context, arg ConsolUnmappedParams) ([]ConsolUnmappedRow, error)
+	// Posted entries that do not say whose they are, so no statement of a group has them.
+	ConsolWithoutCompany(ctx context.Context, toDate pgtype.Date) (int64, error)
 	// Atomically marks an unused, unexpired challenge as used. No row means the
 	// challenge is unknown, already used or expired.
 	ConsumeDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (ConsumeDocumentSignatureChallengeRow, error)
@@ -264,6 +267,8 @@ type Querier interface {
 	ElimListRecentPeriods(ctx context.Context, limit int32) ([]ElimListRecentPeriodsRow, error)
 	ElimListRules(ctx context.Context, arg ElimListRulesParams) ([]EliminationRule, error)
 	ElimLoadAccountingPeriod(ctx context.Context, id int64) (ElimLoadAccountingPeriodRow, error)
+	// Whether two companies keep their books in the same currency.
+	ElimOneCurrency(ctx context.Context, arg ElimOneCurrencyParams) (bool, error)
 	EnqueueOutboxCommand(ctx context.Context, arg EnqueueOutboxCommandParams) (ConnectorOutboxCommand, error)
 	// A row to lock, so that two first movements of a product wait for each other.
 	EnsureBalance(ctx context.Context, arg EnsureBalanceParams) error
