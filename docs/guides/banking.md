@@ -35,8 +35,9 @@ an account that is not active, or whose ledger account is not.
    - **Reconcile** it when another document has recorded it in the ledger, such as a
      customer receipt.
 
-An import can be undone on the page while none of its rows has been posted, matched or
-reconciled.
+An import by a user can be undone on the page while none of its rows has been posted,
+matched or reconciled. Rows that a later import passed over as known are gone as well then:
+import that file again.
 
 A CSV file needs a column for the date (`date`, `tanggal`) and one for the amount
 (`amount`, `jumlah`, `nominal`), or one each for `debit` and `credit`. Columns may be in any
@@ -47,22 +48,27 @@ A file with any mistake is not imported at all; the page names the lines. In par
 
 - Two columns of the same meaning are refused, for either could be meant. So is an amount
   next to a column for debit or credit.
-- All dates of a file are read in one way: year first, day first, or, when a date would
-  then not exist or not have come yet, month first. A date in the future is refused.
+- All dates of a file are read in one way: year first, day first, or, when one of them
+  would then not exist, month first. A date in the future, or more than ten years ago, is
+  refused: it shows that day, month and year were taken for each other.
 - `1,000.50` and `1.000,50` are both understood; in a file with commas between the columns
-  they need quotes, and a line with too many fields is refused. An amount such as `1.000`
-  could be one or a thousand, so it is refused.
-- `DB` or `CR` can stand behind the amount, or in a column of its own that has no title or
-  the title `D/K`. Under any other title the file is refused, for passing over it would
-  turn payments into receipts.
-- An OFX file with several accounts, or in another currency than the account, is refused.
+  they need quotes, and a line where a comma seems to have cut an amount is refused. An
+  amount such as `1.000` could be one or a thousand, so it is refused.
+- `DB` or `CR`, or a word such as `Debit`, `Kredit`, `Masuk` or `Keluar`, can stand behind
+  the amount or in a column of its own, titled `D/K`, `Type`, `Jenis`, `Mutasi` or not at
+  all. When such a column has other titles or other words as well, the file is refused:
+  passing over it would turn payments into receipts.
+- An OFX file with several accounts, in another currency than the account, or with a type
+  that contradicts the sign of the amount is refused.
 - The file is UTF-8 or the older Western encoding of Windows.
 
-A row is known when the account has one from a statement with the same date, amount and
-reference; without a reference, the description decides. The number that a bank gives a row
-(`FITID`) is its reference, because some banks start again with every file. Two equal rows
-in one file are two transactions, unless the bank gave them one number. The same rows are
-recognised in another file format, and those that an earlier release imported.
+A row is known when the account has one from a statement with the same date, amount,
+reference and description. With another description, the reference has to occur only once in
+the file and in the account; without a reference, or with one such as `-` or `0`, the
+description decides. The number that a bank gives a row (`FITID`) is its reference, because
+some banks start again with every file. Two equal rows in one file are two transactions,
+unless the bank gave them one number. The same rows are recognised in another file format,
+and those that an earlier release imported.
 
 Bank feeds use the same import, with the number of their provider. They never post and
 never reconcile.

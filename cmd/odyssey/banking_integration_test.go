@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"mime/multipart"
@@ -16,13 +17,19 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // TestMoneyMovesBetweenBankAccounts with its journal, in any currency, once.
@@ -283,10 +290,32 @@ func TestAnImportIsUndoneUntilItsRowsAreUsed(t *testing.T) {
 	require.Equal(t, "1 2", take("c.ofx", "<OFX>"+row("10", "F1", "x")+row("20", "F2", "y")+row("30", "F3", "z")+"</OFX>"), "the same rows in another format")
 	require.Equal(t, "Two,One", f.text(`SELECT STRING_AGG(description,',' ORDER BY created_at DESC) FROM bank_transactions WHERE bank_account_id=$1 AND amount IN (-100,-700)`, id), "in the order of the file")
 
+	// Two payments under a number that says nothing, and a withdrawal that gets its number
+	// with a later file, which is then told from the next one.
+	require.Equal(t, "2 0", take("d.ofx", "<OFX>"+row("-31", "0", "ATM Sudirman")+row("-31", "0", "Parking")+"</OFX>"))
+	require.Equal(t, "1 0", take("d.csv", "date,amount,description\n"+day+",-32,ATM\n"))
+	require.Equal(t, "0 1", take("d1.csv", "date,amount,description,reference\n"+day+",-32,ATM,N1\n"))
+	require.Equal(t, "1 0", take("d2.csv", "date,amount,description,reference\n"+day+",-32,ATM,N2\n"))
+	require.Equal(t, "2 0", take("e.csv", "date,amount,description,reference\n"+day+",-33,Admin fee,-\n"+day+",-33,ATM,-\n"))
+	require.Equal(t, "1 1", take("e1.csv", "date,amount,description,reference\n"+day+",-33,Parking,-\n"+day+",-33,Admin fee,-\n"), "with the description first")
+	require.Equal(t, "ATM,Admin fee,Parking", f.text(`SELECT STRING_AGG(description,',' ORDER BY description) FROM bank_transactions WHERE bank_account_id=$1 AND amount=-33`, id))
+
 	path := fmt.Sprintf("/finance/banking/accounts/%d", id)
 	run := f.id(`SELECT id FROM statement_import_runs WHERE bank_account_id=$1 AND filename='a.ofx'`, id)
 	undo := fmt.Sprintf("/finance/banking/imports/%d/undo", run)
-	require.Contains(t, c.do(http.MethodGet, path, nil, nil).Body.String(), undo)
+	_, page := c.tell(undo, nil)
+	require.Contains(t, page, "came from a bank feed", "nobody imported it")
+	f.exec(`UPDATE statement_import_runs SET imported_by=$2 WHERE bank_account_id=$1`, id, user)
+	listed := func(run int64) bool {
+		return strings.Contains(c.do(http.MethodGet, path, nil, nil).Body.String(), fmt.Sprintf("/finance/banking/imports/%d/undo", run))
+	}
+	worksheet := func(status string) {
+		f.exec(`UPDATE bank_statements SET status=$2::bank_statement_status WHERE id=(SELECT bank_statement_id FROM statement_import_runs WHERE id=$1)`, run, status)
+	}
+	require.True(t, listed(run))
+	worksheet("RECONCILED")
+	require.False(t, listed(run), "its worksheet is finished")
+	worksheet("DRAFT")
 	require.Equal(t, http.StatusForbidden, r.do(http.MethodPost, undo, nil, nil).Code)
 	require.Equal(t, http.StatusNotFound, x.do(http.MethodPost, undo, nil, nil).Code)
 	rows := []string{f.text(`SELECT id::text FROM bank_transactions WHERE import_run_id=$1 ORDER BY amount LIMIT 1`, run), f.text(`SELECT id::text FROM bank_transactions WHERE import_run_id=$1 ORDER BY amount DESC LIMIT 1`, run)}
@@ -314,11 +343,14 @@ func TestAnImportIsUndoneUntilItsRowsAreUsed(t *testing.T) {
 	next := f.id(`SELECT id FROM statement_import_runs WHERE bank_account_id=$1 AND filename='c.csv'`, id)
 	worksheets := func() int64 { return f.id(`SELECT COUNT(*) FROM bank_statements WHERE bank_account_id=$1`, id) }
 	before := worksheets()
-	_, page := c.tell(fmt.Sprintf("/finance/banking/imports/%d/undo", next), nil)
+	_, page = c.tell(fmt.Sprintf("/finance/banking/imports/%d/undo", next), nil)
 	require.Contains(t, page, "Import undone")
+	c.do(http.MethodPost, fmt.Sprintf("/finance/banking/imports/%d/undo", next), nil, nil) // the audit counts it once
+	c.do(http.MethodGet, "/profile", nil, nil)                                             // shows its message
 	require.Equal(t, before-1, worksheets())
 	require.Equal(t, "2 0", take("c.csv", "date,amount,fitid\n"+day+",10,F1\n"+day+",20,F2\n"), "it can be taken in again")
 	last := f.id(`SELECT MAX(id) FROM statement_import_runs WHERE bank_account_id=$1`, id)
+	f.exec(`UPDATE statement_import_runs SET imported_by=$2 WHERE id=$1`, last, user)
 	_, _ = c.tell("/finance/banking/transactions/"+f.text(`SELECT id::text FROM bank_transactions WHERE import_run_id=$1 LIMIT 1`, last)+"/reconcile", nil)
 	_, page = c.tell(fmt.Sprintf("/finance/banking/imports/%d/undo", last), nil)
 	require.Contains(t, page, "This import cannot be undone")
@@ -334,6 +366,94 @@ func TestAnImportIsUndoneUntilItsRowsAreUsed(t *testing.T) {
 	require.Equal(t, "60000 0", take("large.csv", large.String()))
 	require.Equal(t, "0 60000", take("large.csv", large.String()))
 	require.Less(t, statements.Load()-ran, int64(40), "not a statement for every row")
+	require.Equal(t, "30000 0", take("equal.csv", "date,amount,description\n"+strings.Repeat(day+",1.11,Toll\n", 30000)))
+	require.Equal(t, "1 30000", take("equal.csv", "date,amount,description\n"+strings.Repeat(day+",1.11,Toll\n", 30001)))
+}
+
+// TestAFeedBringsEveryPaymentOnce, through the lease and the import that the worker uses.
+func TestAFeedBringsEveryPaymentOnce(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	ledger := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Bank','ASSET') RETURNING id`, "B"+f.suffix[6:])
+	account := f.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'Main','1','IDR',$2) RETURNING id`, company, ledger)
+	connection := f.id(`INSERT INTO bank_connections(company_id,provider_id,connection_ref) VALUES($1,'suite',$2) RETURNING id`, company, f.suffix)
+	f.exec(`INSERT INTO bank_connection_accounts(connection_id,bank_account_id,external_account_id,cursor) VALUES($1,$2,'X','')`, connection, account)
+	feed := &feedOfSuite{payments: []string{"P1 -100", "P2 -100", "P2 -100"}}
+	service := bankfeeds.NewServiceWithProviderRouter(bankfeeds.NewPGRepository(f.pool), banking.NewService(f.pool, slog.New(slog.DiscardHandler), nil, nil), bankfeeds.NewProviderRouter(map[string]bankfeeds.FeedPort{"suite": feed}))
+	rows := func() string {
+		return f.text(`SELECT COALESCE(STRING_AGG(external_reference||' '||TRIM_SCALE(amount),',' ORDER BY external_reference),'') FROM bank_transactions WHERE bank_account_id=$1`, account)
+	}
+	require.NoError(t, service.SyncConnection(t.Context(), connection))
+	require.Equal(t, "P1 -100,P2 -100", rows())
+	feed.payments = append(feed.payments, "P3 7")
+	var wg sync.WaitGroup
+	for range 3 { // whoever does not get the lease leaves it to the other
+		wg.Go(func() { _ = service.SyncConnection(t.Context(), connection) })
+	}
+	wg.Wait()
+	require.Equal(t, "P1 -100,P2 -100,P3 7", rows())
+}
+
+// feedOfSuite is a provider that sends all its payments every time.
+type feedOfSuite struct{ payments []string }
+
+func (*feedOfSuite) ValidateConnection(context.Context, automation.ConnectionRef) error { return nil }
+func (*feedOfSuite) ListAccounts(context.Context, automation.ConnectionRef) ([]bankfeeds.Account, error) {
+	return nil, nil
+}
+func (*feedOfSuite) Balances(context.Context, automation.ConnectionRef, []automation.ExternalReference) ([]bankfeeds.Balance, error) {
+	return nil, nil
+}
+func (f *feedOfSuite) Transactions(_ context.Context, request bankfeeds.SyncRequest) (bankfeeds.TransactionPage, error) {
+	var page bankfeeds.TransactionPage
+	for _, payment := range f.payments {
+		number, amount, _ := strings.Cut(payment, " ")
+		exact, err := money.Parse(amount, 2)
+		if err != nil {
+			return page, err
+		}
+		page.Transactions = append(page.Transactions, bankfeeds.Transaction{
+			Reference: automation.ExternalReference{Connection: request.Connection, ObjectType: "transaction", ObjectID: number},
+			Account:   request.Account, Amount: automation.ExactAmount{Amount: exact, Currency: "IDR"}, BookedAt: time.Now(), Description: "Payment " + number, ProviderStatus: "BOOKED",
+		})
+	}
+	return page, nil
+}
+
+// TestRowsOfSeveralMonthsArePostedAtOnce by two people, in different accounts: posting
+// locks the periods, and both take them in one order.
+func TestRowsOfSeveralMonthsArePostedAtOnce(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	user := f.user("cashier", company, "finance.gl.view", "finance.gl.edit")
+	fees := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Fees','EXPENSE') RETURNING id`, "F"+f.suffix[6:])
+	for month := 1; month <= 6; month++ {
+		f.period(company, 2094, month)
+	}
+	service := banking.NewService(f.pool, slog.New(slog.DiscardHandler), journals.NewService(journals.NewRepository(f.pool), shared.NewAuditLogger(f.pool), nil), nil)
+	var accounts [2]int64
+	for i := range accounts {
+		ledger := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Bank','ASSET') RETURNING id`, fmt.Sprint("B", i, f.suffix[6:]))
+		accounts[i] = f.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,$2,'1','IDR',$3) RETURNING id`, company, fmt.Sprint("N", i), ledger)
+	}
+	for range 6 {
+		var wg sync.WaitGroup
+		var failed [2]error
+		for i, account := range accounts {
+			var rows []uuid.UUID
+			for month := 1; month <= 6; month++ {
+				id := uuid.New()
+				f.exec(`INSERT INTO bank_transactions(id,bank_account_id,date,amount,description,status) VALUES($1,$2,MAKE_DATE(2094,$3,5),-1,'x','PENDING')`, id, account, month)
+				rows = append(rows, id)
+			}
+			wg.Go(func() {
+				failed[i] = service.Book(t.Context(), banking.Actor{UserID: user, CompanyID: company}, account, rows, fees)
+			})
+		}
+		wg.Wait()
+		require.NoError(t, errors.Join(failed[:]...))
+	}
+	require.EqualValues(t, 72, f.id(`SELECT COUNT(*) FROM journal_lines WHERE account_id=$1`, fees))
 }
 
 // TestMoneyThatWasRecordedBeforeCountsOnce: the bank reports an entry that is in the
@@ -431,7 +551,9 @@ func TestJournalsOfReconciledTransactionsComeBack(t *testing.T) {
 		($1,$2,'R','settlement.gl_journal','journal_entry',$3),($1,$2,'R','settlement.bank_transaction','bank_transaction',$4)`, company, key, fmt.Sprint(paid), settled)
 	migration, err := os.ReadFile("../../migrations/000172_bank_transaction_journals.up.sql")
 	require.NoError(t, err)
-	_, repairs, found := strings.Cut(string(migration), "\n\nUPDATE ")
+	_, repairs, found := strings.Cut(string(migration), "\nUPDATE ")
+	require.True(t, found)
+	repairs, _, found = strings.Cut(repairs, "\n\nCREATE INDEX")
 	require.True(t, found)
 	for range 2 { // they may be repeated, the schema is there already
 		_, err = f.pool.Exec(t.Context(), "UPDATE "+repairs)

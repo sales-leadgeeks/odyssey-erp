@@ -60,7 +60,7 @@ func init() {
 		ErrWorthless:   "Jumlah ini bernilai nol dalam mata uang perusahaan, jadi tidak dapat dijurnal / This amount is worth nothing in the currency of the company, so it cannot be posted",
 		ErrOneCurrency: "Mata uangnya sama; kosongkan jumlah yang diterima, dan catat biaya bank sebagai transaksi sendiri / The currency is the same; leave the received amount empty and record bank charges as a transaction of their own",
 		ErrExists:      "Rekening dengan nama dan nomor ini sudah ada / A bank account with this name and number exists already",
-		ErrImportUsed:  "Impor ini tidak dapat dibatalkan: sebagian barisnya sudah dijurnal atau dicocokkan / This import cannot be undone: some of its rows have been posted or matched",
+		ErrImportUsed:  "Impor ini tidak dapat dibatalkan: sebagian barisnya sudah dijurnal atau dicocokkan, atau berasal dari umpan bank / This import cannot be undone: some of its rows have been posted or matched, or it came from a bank feed",
 		ErrNoRows:      "Pilih setidaknya satu baris / Choose at least one row",
 		ErrTwice:       "Transaksi ini sudah dicatat / This transaction has been recorded already",
 	} {
@@ -633,6 +633,8 @@ func (s *Service) Book(ctx context.Context, actor Actor, accountID int64, ids []
 		if contra == bank.GLAccountID {
 			return ErrLedger
 		}
+		// Posting locks the accounting period, so everybody takes them in one order.
+		slices.SortStableFunc(waiting, func(a, b Transaction) int { return a.Date.Compare(b.Date) })
 		for _, t := range waiting {
 			amount, err := amountOf(t.Amount)
 			if err != nil {

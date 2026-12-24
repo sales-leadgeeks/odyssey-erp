@@ -80,7 +80,7 @@
                     <thead><tr><th scope="col">Impor terakhir / Latest imports</th><th scope="col">Tanggal / Date</th><th scope="col">Oleh / By</th><th scope="col" class="numeric-right">Baris / Rows</th><th scope="col"></th></tr></thead>
                     <tbody>
                         {{ range .Data.Imports }}
-                        <tr><td>{{ .Filename }}</td><td>{{ formatDate .At }}</td><td>{{ or .By "-" }}</td><td class="numeric-right">{{ .Rows }}</td><td>{{ if and .Unused (pathAllowed "/finance/banking/imports") }}<form method="post" action="/finance/banking/imports/{{ .ID }}/undo"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button class="btn btn--secondary btn--sm" type="submit">Batalkan impor / Undo import</button></form>{{ end }}</td></tr>
+                        <tr><td>{{ .Filename }}</td><td>{{ formatDate .At }}</td><td>{{ or .By "-" }}</td><td class="numeric-right">{{ .Rows }}</td><td>{{ if and .Undoable (pathAllowed "/finance/banking/imports") }}<form method="post" action="/finance/banking/imports/{{ .ID }}/undo"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button class="btn btn--secondary btn--sm" type="submit">Batalkan impor / Undo import</button></form>{{ end }}</td></tr>
                         {{ end }}
                     </tbody>
                 </table>

@@ -19,18 +19,11 @@
 --   SELECT b.company_id, b.name, r.filename, t.date, t.amount, t.description FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id
 --     JOIN statement_import_runs r ON r.id = t.import_run_id WHERE ABS(t.amount) < 1000 ORDER BY 1, 2, 4;
 --
--- Locks: ACCESS EXCLUSIVE on the three tables for a moment (nothing is rewritten), and
--- writes to bank_transactions wait while its indexes are built and the rows are repaired:
--- about ten seconds for 400,000 of them. Apply it before the new programs start. An old
--- program that still runs can erase a journal number again; the last two statements may be
--- repeated afterwards.
-ALTER TABLE bank_transactions ADD COLUMN same_as UUID REFERENCES bank_transactions(id);
-CREATE UNIQUE INDEX uq_bank_transactions_same_as ON bank_transactions(same_as) WHERE same_as IS NOT NULL;
-CREATE INDEX idx_bank_transactions_money ON bank_transactions(bank_account_id, amount, date);
-CREATE INDEX idx_bank_transactions_import_run ON bank_transactions(import_run_id) WHERE import_run_id IS NOT NULL;
-ALTER TABLE statement_import_runs ADD COLUMN bank_statement_id BIGINT REFERENCES bank_statements(id) ON DELETE SET NULL;
-ALTER TABLE bank_statement_lines ALTER COLUMN amount TYPE NUMERIC(15,2);
-
+-- Locks: writes to bank_transactions wait while its rows are repaired and its indexes are
+-- built, about ten seconds for 400,000 rows; reading goes on. The changes of the tables come
+-- last, because they shut out readers as well, for a moment. Apply it before the new
+-- programs start. An old program that still runs can erase a journal number again; the
+-- first two statements may be repeated afterwards.
 UPDATE bank_transactions t SET gl_journal_id = l.je_id, updated_at = NOW()
 FROM source_links l
 WHERE t.gl_journal_id IS NULL AND l.module = 'FINANCE.BANKING' AND l.ref_id = t.id;
@@ -40,3 +33,11 @@ FROM payment_settlement_effect_links own
     JOIN payment_settlement_effect_links posted ON posted.company_id = own.company_id AND posted.effect_key = own.effect_key AND posted.link_type = 'settlement.gl_journal'
     JOIN journal_entries j ON j.id::text = posted.entity_id
 WHERE t.gl_journal_id IS NULL AND own.link_type = 'settlement.bank_transaction' AND own.entity_id = t.id::text;
+
+CREATE INDEX idx_bank_transactions_money ON bank_transactions(bank_account_id, amount, date);
+CREATE INDEX idx_bank_transactions_import_run ON bank_transactions(import_run_id) WHERE import_run_id IS NOT NULL;
+
+ALTER TABLE bank_transactions ADD COLUMN same_as UUID REFERENCES bank_transactions(id);
+CREATE UNIQUE INDEX uq_bank_transactions_same_as ON bank_transactions(same_as) WHERE same_as IS NOT NULL;
+ALTER TABLE statement_import_runs ADD COLUMN bank_statement_id BIGINT REFERENCES bank_statements(id) ON DELETE SET NULL;
+ALTER TABLE bank_statement_lines ALTER COLUMN amount TYPE NUMERIC(15,2);

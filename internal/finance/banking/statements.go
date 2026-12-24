@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
@@ -14,6 +17,7 @@ import (
 
 // stored is a row that the account has from a statement or a feed.
 type stored struct {
+	ID                                                          uuid.UUID
 	Date, Amount, Reference, External, Fingerprint, Description string
 	used                                                        bool
 }
@@ -29,102 +33,171 @@ func sum(amount string) string {
 	return amount
 }
 
-// known says for each row of a statement whether the account has it already. The bank may
-// give a row a number of its own. Rows without one are the same when date, amount and
-// reference are, or, where one of the two has no reference, the description. Each stored
-// row stands for one row of the statement: two equal withdrawals of a day are two.
+// match is what is known about a row of a statement. row is the one that the account has;
+// a row that the file has twice under one number of the bank is known without one.
+type match struct {
+	known bool
+	row   *stored
+}
+
+// shelf keeps stored rows by what they have in common, to be taken one by one.
+type shelf map[string][]*stored
+
+// telling returns a reference, or nothing when it cannot tell one payment from another:
+// many files fill the column with a dash or a zero.
+func telling(reference string) string {
+	if strings.Trim(reference, " -.0/_*#") == "" {
+		return ""
+	}
+	return reference
+}
+
+func (s shelf) put(row *stored, key ...string) {
+	k := strings.Join(key, "\x00")
+	s[k] = append(s[k], row)
+}
+
+func (s shelf) take(key ...string) *stored {
+	k := strings.Join(key, "\x00")
+	for len(s[k]) > 0 {
+		row := s[k][0]
+		s[k] = s[k][1:]
+		if !row.used {
+			row.used = true
+			return row
+		}
+	}
+	return nil
+}
+
+// known says for each row of a statement whether the account has it already. A feed gives
+// a row the number of its provider, or a fingerprint. Rows of a file are the same when
+// date, amount, reference and description are; when only the reference is, it has to occur
+// once in the file and in the account; and where one of the two has no reference, the
+// description decides. Each stored row stands for one row of the statement: two equal withdrawals
+// of a day are two.
 //
 // Earlier releases knew fewer columns of a file, so what they stored can lack the
 // reference and the description that the same row has now.
-func known(ctx context.Context, db querier, account int64, entries []NormalizedStatementEntry) ([]bool, error) {
+func known(ctx context.Context, db querier, account int64, entries []NormalizedStatementEntry) ([]match, error) {
+	found := make([]match, len(entries))
 	if len(entries) == 0 {
-		return nil, nil
+		return found, nil
 	}
-	first, last := entries[0].Date.Format(time.DateOnly), entries[0].Date.Format(time.DateOnly)
+	day := func(entry NormalizedStatementEntry) string { return entry.Date.Format(time.DateOnly) }
+	first, last := day(entries[0]), day(entries[0])
 	var numbers, prints []string
 	for _, entry := range entries {
-		day := entry.Date.Format(time.DateOnly)
-		first, last = min(first, day), max(last, day)
+		first, last = min(first, day(entry)), max(last, day(entry))
 		if entry.External != "" {
 			numbers = append(numbers, entry.External)
-		}
-		if entry.Fingerprint != "" {
+		} else if entry.Fingerprint != "" {
 			prints = append(prints, entry.Fingerprint)
 		}
 	}
-	rows, err := db.Query(ctx, `SELECT date::text,amount::text,COALESCE(reference,''),COALESCE(external_reference,''),COALESCE(fingerprint,''),description FROM bank_transactions
+	rows, err := db.Query(ctx, `SELECT id,date::text,amount::text,COALESCE(reference,''),COALESCE(external_reference,''),COALESCE(fingerprint,''),description FROM bank_transactions
 		WHERE bank_account_id=$1 AND (import_run_id IS NOT NULL AND date BETWEEN $2::text::date AND $3::text::date OR external_reference=ANY($4) OR fingerprint=ANY($5)) ORDER BY created_at,id`, account, first, last, numbers, prints)
 	if err != nil {
 		return nil, err
 	}
 	have, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*stored, error) {
 		s := &stored{}
-		err := row.Scan(&s.Date, &s.Amount, &s.Reference, &s.External, &s.Fingerprint, &s.Description)
+		err := row.Scan(&s.ID, &s.Date, &s.Amount, &s.Reference, &s.External, &s.Fingerprint, &s.Description)
+		s.Amount = sum(s.Amount)
 		return s, err
 	})
 	if err != nil {
 		return nil, err
 	}
-	byNumber, byPrint, byMoney := map[string]*stored{}, map[string]*stored{}, map[string][]*stored{}
+	const (
+		number = "number"
+		mark   = "mark"
+	)
+	all := shelf{}                                         // by the number or the fingerprint of a feed
+	exact := shelf{}                                       // date, amount, reference, description
+	referenced := shelf{}                                  // date, amount, reference
+	described := shelf{}                                   // date, amount, description
+	unreferenced := shelf{}                                // the same, of rows without a reference
+	bare := shelf{}                                        // date, amount, of rows without both
+	money := shelf{}                                       // date, amount
+	times, timesHere := map[string]int{}, map[string]int{} // of references, in the account and in the file
+	for _, entry := range entries {
+		timesHere[entry.Reference]++
+	}
 	for _, s := range have {
-		if s.External != "" {
-			byNumber[s.External] = s
+		all.put(s, number, s.External)
+		all.put(s, mark, s.Fingerprint)
+		s.Reference = telling(s.Reference)
+		if s.External = telling(s.External); s.External == s.Reference {
+			s.External = ""
 		}
-		if s.Fingerprint != "" {
-			byPrint[s.Fingerprint] = s
-		}
-		key := s.Date + "|" + sum(s.Amount)
-		byMoney[key] = append(byMoney[key], s)
-	}
-
-	found := make([]bool, len(entries))
-	seen := map[string]bool{}
-	take := func(i int, s *stored) {
-		if s != nil && !s.used {
-			s.used, found[i] = true, true
-		}
-	}
-	for i, entry := range entries {
-		// What the bank numbers appears once, also within one file.
-		for _, number := range []string{entry.External, entry.Fingerprint} {
-			if number != "" {
-				found[i] = found[i] || seen[number]
-				seen[number] = true
+		times[s.Reference]++
+		times[s.External]++
+		for _, reference := range []string{s.Reference, s.External} {
+			if reference != "" {
+				exact.put(s, s.Date, s.Amount, reference, s.Description)
+				referenced.put(s, s.Date, s.Amount, reference)
 			}
 		}
-		if entry.numbered {
-			key := entry.Reference + "|" + entry.Date.Format(time.DateOnly) + "|" + sum(entry.Amount.Amount.Amount)
-			found[i] = found[i] || seen[key]
-			seen[key] = true
-		}
-		if !found[i] && entry.External != "" {
-			take(i, byNumber[entry.External])
-		}
-		if !found[i] && entry.Fingerprint != "" {
-			take(i, byPrint[entry.Fingerprint])
+		described.put(s, s.Date, s.Amount, s.Description)
+		money.put(s, s.Date, s.Amount)
+		if s.Reference == "" && s.External == "" {
+			unreferenced.put(s, s.Date, s.Amount, s.Description)
+			if s.Description == noDescription {
+				bare.put(s, s.Date, s.Amount)
+			}
 		}
 	}
+
+	seen := map[string]bool{}
+	for i, entry := range entries {
+		// What the bank numbers is there once, also within one file.
+		key := ""
+		switch {
+		case entry.External != "":
+			key = number + "\x00" + entry.External
+			found[i].row = all.take(number, entry.External)
+		case entry.Fingerprint != "":
+			key = mark + "\x00" + entry.Fingerprint
+			found[i].row = all.take(mark, entry.Fingerprint)
+		case entry.numbered:
+			key = strings.Join([]string{entry.Reference, day(entry), sum(entry.Amount.Amount.Amount), entry.Description}, "\x00")
+		}
+		found[i].known = found[i].row != nil || key != "" && seen[key]
+		seen[key] = true
+	}
 	// The surest ones first, so that a weaker one does not take their row.
-	for _, same := range []func(NormalizedStatementEntry, *stored) bool{
-		func(e NormalizedStatementEntry, s *stored) bool {
-			return e.Reference != "" && (e.Reference == s.Reference || e.Reference == s.External)
+	for _, look := range []func(e NormalizedStatementEntry, day, amount string) *stored{
+		func(e NormalizedStatementEntry, day, amount string) *stored {
+			if e.Reference == "" {
+				return nil
+			}
+			return exact.take(day, amount, e.Reference, e.Description)
 		},
-		func(e NormalizedStatementEntry, s *stored) bool {
-			return (e.Reference == "" || s.Reference == "" && s.External == "") && e.Description == s.Description
+		func(e NormalizedStatementEntry, day, amount string) *stored {
+			if e.Reference == "" || times[e.Reference] > 1 || timesHere[e.Reference] > 1 {
+				return nil
+			}
+			return referenced.take(day, amount, e.Reference)
 		},
-		func(e NormalizedStatementEntry, s *stored) bool {
-			return s.Reference == "" && s.External == "" && s.Description == noDescription || e.Reference == "" && e.Description == noDescription
+		func(e NormalizedStatementEntry, day, amount string) *stored {
+			if e.Reference == "" {
+				return described.take(day, amount, e.Description)
+			}
+			return unreferenced.take(day, amount, e.Description)
+		},
+		func(e NormalizedStatementEntry, day, amount string) *stored {
+			if e.Reference == "" && e.Description == noDescription {
+				return money.take(day, amount)
+			}
+			return bare.take(day, amount)
 		},
 	} {
 		for i, entry := range entries {
-			if found[i] {
-				continue
-			}
-			for _, s := range byMoney[entry.Date.Format(time.DateOnly)+"|"+sum(entry.Amount.Amount.Amount)] {
-				if !s.used && same(entry, s) {
-					take(i, s)
-					break
-				}
+			if !found[i].known {
+				entry.Reference = telling(entry.Reference)
+				found[i].row = look(entry, day(entry), sum(entry.Amount.Amount.Amount))
+				found[i].known = found[i].row != nil
 			}
 		}
 	}
@@ -133,7 +206,15 @@ func known(ctx context.Context, db querier, account int64, entries []NormalizedS
 
 // Known says for each row of a statement whether the account has it already.
 func (s *Service) Known(ctx context.Context, account BankAccount, entries []NormalizedStatementEntry) ([]bool, error) {
-	return known(ctx, s.pool, account.ID, entries)
+	found, err := known(ctx, s.pool, account.ID, entries)
+	if err != nil {
+		return nil, err
+	}
+	known := make([]bool, len(found))
+	for i := range found {
+		known[i] = found[i].known
+	}
+	return known, nil
 }
 
 // ImportResult says how many rows of a statement were new.
@@ -165,10 +246,15 @@ func (s *Service) importAs(ctx context.Context, user *int64, account BankAccount
 			return err
 		}
 		var dates, amounts, descriptions, references, externals, prints []string
+		var ids []uuid.UUID // of known rows that have no reference yet
+		var late []string
 		var last time.Time
 		for i, entry := range entries {
-			if found[i] {
+			if found[i].known {
 				result.Skipped++
+				if row := found[i].row; row != nil && row.Reference == "" && row.External == "" && telling(entry.Reference) != "" {
+					ids, late = append(ids, row.ID), append(late, entry.Reference)
+				}
 				continue
 			}
 			result.Imported++
@@ -178,6 +264,12 @@ func (s *Service) importAs(ctx context.Context, user *int64, account BankAccount
 			dates, amounts = append(dates, entry.Date.Format(time.DateOnly)), append(amounts, entry.Amount.Amount.Amount)
 			descriptions, references = append(descriptions, entry.Description), append(references, entry.Reference)
 			externals, prints = append(externals, entry.External), append(prints, entry.Fingerprint)
+		}
+		// With the reference that this file has, the next one is told from other rows.
+		if len(ids) > 0 {
+			if _, err := tx.Exec(ctx, `UPDATE bank_transactions t SET reference=row.reference,updated_at=NOW() FROM UNNEST($1::uuid[],$2::text[]) AS row(id,reference) WHERE t.id=row.id AND t.external_reference IS NULL`, ids, late); err != nil {
+				return err
+			}
 		}
 		var statement *int64
 		if result.Imported > 0 {
@@ -217,14 +309,18 @@ type Import struct {
 	At       time.Time
 	By       string
 	Rows     int
-	Unused   bool // no row was posted, matched or reconciled, so it can be undone
+	Undoable bool // by a user, and nothing of it was posted, matched or reconciled
 }
+
+// undoable is the condition that the worksheet of an import r has not been used. A feed
+// does not send its rows again, so its imports stay.
+const undoable = `r.imported_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bank_statements s WHERE s.id=r.bank_statement_id AND (s.status<>'DRAFT' OR EXISTS (SELECT 1 FROM bank_statement_lines l WHERE l.statement_id=s.id AND l.status='MATCHED')))`
 
 // Imports lists the latest imports of an account that still have rows.
 func (s *Service) Imports(ctx context.Context, account int64) ([]Import, error) {
-	rows, err := s.pool.Query(ctx, `SELECT r.id,r.filename,r.imported_at,COALESCE(u.email,''),m.rows,m.unused FROM statement_import_runs r LEFT JOIN users u ON u.id=r.imported_by
+	rows, err := s.pool.Query(ctx, `SELECT r.id,r.filename,r.imported_at,COALESCE(u.email,''),m.rows,m.unused AND `+undoable+` FROM statement_import_runs r LEFT JOIN users u ON u.id=r.imported_by
 		CROSS JOIN LATERAL (SELECT COUNT(*)::int AS rows,BOOL_AND(`+waiting+`) AS unused FROM bank_transactions t WHERE t.import_run_id=r.id) m
-		WHERE r.bank_account_id=$1 AND m.rows>0 ORDER BY r.id DESC LIMIT 5`, account)
+		WHERE r.bank_account_id=$1 AND m.rows>0 ORDER BY r.id DESC LIMIT 10`, account)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +332,8 @@ func (s *Service) UndoImport(ctx context.Context, actor Actor, run int64) (bankA
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var filename string
 		var statement *int64
-		err := tx.QueryRow(ctx, `SELECT r.bank_account_id,r.filename,r.bank_statement_id FROM statement_import_runs r JOIN bank_accounts b ON b.id=r.bank_account_id WHERE r.id=$1 AND b.company_id=$2 FOR UPDATE OF r`, run, actor.CompanyID).Scan(&bankAccount, &filename, &statement)
+		var may bool
+		err := tx.QueryRow(ctx, `SELECT r.bank_account_id,r.filename,r.bank_statement_id,`+undoable+` FROM statement_import_runs r JOIN bank_accounts b ON b.id=r.bank_account_id WHERE r.id=$1 AND b.company_id=$2 FOR UPDATE OF r`, run, actor.CompanyID).Scan(&bankAccount, &filename, &statement, &may)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -251,15 +348,17 @@ func (s *Service) UndoImport(ctx context.Context, actor Actor, run int64) (bankA
 		if err != nil {
 			return err
 		}
-		for _, unused := range unused {
-			if !unused {
-				return ErrImportUsed
-			}
+		if !may || slices.Contains(unused, false) {
+			return ErrImportUsed
+		}
+		if len(unused) == 0 {
+			return nil // undone before
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM bank_transactions WHERE import_run_id=$1`, run); err != nil {
 			return err
 		}
 		if statement != nil {
+			// Its lines may have been matched on another page since they were looked at.
 			done, err := tx.Exec(ctx, `DELETE FROM bank_statements s WHERE s.id=$1 AND s.status='DRAFT' AND NOT EXISTS (SELECT 1 FROM bank_statement_lines l WHERE l.statement_id=s.id AND l.status='MATCHED')`, *statement)
 			if err != nil {
 				return err

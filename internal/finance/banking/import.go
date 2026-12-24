@@ -61,6 +61,9 @@ func ParseStatement(filename string, content []byte, currency string) ([]Normali
 		return nil, refuseFile("Berkas ini bukan teks biasa; simpan sebagai CSV UTF-8 / This file is not plain text; save it as CSV UTF-8")
 	}
 	if !utf8.Valid(content) {
+		if hasUTF8(content) {
+			return nil, refuseFile("Berkas ini berisi karakter yang rusak; simpan lagi sebagai CSV UTF-8 / This file has broken characters; save it again as CSV UTF-8")
+		}
 		// Older programs of Windows write Western text in one byte per character.
 		decoded, err := charmap.Windows1252.NewDecoder().Bytes(content)
 		if err != nil {
@@ -73,6 +76,19 @@ func ParseStatement(filename string, content []byte, currency string) ([]Normali
 		return parseOFX(content, currency)
 	}
 	return parseCSV(content, currency)
+}
+
+// hasUTF8 reports whether a text has characters that only UTF-8 writes so. It is then not
+// one of an older encoding.
+func hasUTF8(content []byte) bool {
+	for len(content) > 0 {
+		char, size := utf8.DecodeRune(content)
+		if size > 1 && char != utf8.RuneError {
+			return true
+		}
+		content = content[size:]
+	}
+	return false
 }
 
 // The columns of a statement, by the names that banks give them.
@@ -189,17 +205,22 @@ func parseCSV(content []byte, currency string) ([]NormalizedStatementEntry, erro
 			problems.add(r.line, fmt.Sprintf("tanggal %q tidak dikenali", field(r, "date")), fmt.Sprintf("the date %q is not known", field(r, "date")))
 			continue
 		}
-		if entry.Date.After(tomorrow()) {
-			problems.add(r.line, fmt.Sprintf("tanggal %q belum terjadi; tulis 2026-12-31", field(r, "date")), fmt.Sprintf("the date %q is in the future; write 2026-12-31", field(r, "date")))
+		if indonesian, english := oddDate(entry.Date); english != "" {
+			problems.add(r.line, fmt.Sprintf("tanggal %q %s; tulis 2026-12-31", field(r, "date"), indonesian), fmt.Sprintf("the date %q %s; write 2026-12-31", field(r, "date"), english))
+			continue
+		}
+		if place := places["amount"]; reader.Comma == ',' && place >= 0 && place+1 < len(r.fields) && splitAmount(r.fields[place], r.fields[place+1]) {
+			problems.add(r.line, "jumlahnya terpotong oleh koma; beri tanda kutip, atau tulis dua desimal", "a comma seems to cut the amount in two; put it in quotes, or write two decimals")
 			continue
 		}
 		amount := field(r, "amount")
 		if places["sign"] >= 0 {
-			amount += field(r, "sign")
-			if _, known := signs[strings.ToUpper(field(r, "sign"))]; !known {
+			word, known := signs[strings.ToUpper(field(r, "sign"))]
+			if !known {
 				problems.add(r.line, "tidak jelas apakah uangnya masuk atau keluar (DB atau CR)", "it does not say whether the money came in or went out (DB or CR)")
 				continue
 			}
+			amount += word
 		}
 		if places["amount"] < 0 {
 			if amount, err = inOrOut(field(r, "debit"), field(r, "credit")); err != nil {
@@ -223,12 +244,33 @@ func parseCSV(content []byte, currency string) ([]NormalizedStatementEntry, erro
 	return entries, nil
 }
 
-// signs are the words for money that went out or came in.
-var signs = map[string]bool{"DB": true, "DR": true, "D": true, "CR": true, "K": true, "C": true}
+// splitAmount reports whether a comma without quotes seems to have cut an amount, such as
+// 1,500.00, into two fields.
+func splitAmount(field, next string) bool {
+	return cutBefore.MatchString(strings.TrimSpace(field)) && cutAfter.MatchString(strings.TrimSpace(next))
+}
 
-// findSign finds the column that says whether money went out or came in. Banks often give
-// it no name. A column with a name that is not known is not taken for one: guessing would
-// turn payments around, and passing over it as well.
+var (
+	cutBefore = regexp.MustCompile(`^[-+]?\d{1,3}$`)
+	cutAfter  = regexp.MustCompile(`^\d{3}(\.\d{1,2})?$`)
+)
+
+// signs are the words for money that went out (DB) or came in (CR).
+var signs = map[string]string{
+	"DB": "DB", "DR": "DB", "DEBIT": "DB", "DEBET": "DB", "KELUAR": "DB", "CR": "CR", "CREDIT": "CR", "KREDIT": "CR", "MASUK": "CR",
+	"D": "DB", "OUT": "DB", "-": "DB", "K": "CR", "C": "CR", "IN": "CR", "+": "CR",
+}
+
+// plainSigns are the words that say nothing else than that.
+var plainSigns = map[string]bool{"DB": true, "DR": true, "DEBIT": true, "DEBET": true, "KELUAR": true, "CR": true, "CREDIT": true, "KREDIT": true, "MASUK": true}
+
+// signTitles are other titles under which banks say it, or something else.
+var signTitles = []string{"", "type", "tipe", "jenis", "mutasi", "transaction type", "jenis transaksi", "tipe transaksi"}
+
+// findSign finds the column that says whether money went out or came in. Passing over one
+// would turn payments into receipts, so a column that may be one is used or refused, never
+// ignored: used when it has a fitting title and nothing but such words, refused when it has
+// another title or other words as well.
 func findSign(header []string, places map[string]int, rows [][]string) error {
 	if places["amount"] < 0 {
 		places["sign"] = -1 // the columns for debit and credit say it
@@ -242,30 +284,44 @@ func findSign(header []string, places map[string]int, rows [][]string) error {
 		if taken[place] {
 			continue
 		}
-		words := 0
+		words, others, plain := map[string]bool{}, false, false
 		for _, row := range rows {
 			if place >= len(row) || strings.TrimSpace(row[place]) == "" {
 				continue
 			}
-			if !signs[strings.ToUpper(strings.TrimSpace(row[place]))] {
-				words = 0
-				break
+			word := strings.ToUpper(strings.TrimSpace(row[place]))
+			if signs[word] == "" {
+				others = true
+				continue
 			}
-			words++
+			words[word] = true
+			plain = plain || plainSigns[word]
 		}
-		if words == 0 {
+		// Letters and dashes can be branches or stand for nothing, when others are there.
+		if len(words) == 0 || others && !plain {
 			continue
 		}
-		if strings.TrimSpace(name) != "" || places["sign"] >= 0 {
-			return refuseFile(fmt.Sprintf("Kolom %q berisi DB atau CR; beri judul D/K, atau hapus kolomnya / The column %q says DB or CR; give it the title D/K, or remove it", name, name))
+		onlyDashes := len(words) == 1 && words["-"]
+		if others || onlyDashes || places["sign"] >= 0 || !slices.Contains(signTitles, strings.ToLower(strings.TrimSpace(name))) {
+			return refuseFile(fmt.Sprintf("Kolom %q mungkin menyatakan uang masuk atau keluar. Isi seluruhnya dengan DB atau CR dan beri judul D/K, atau hapus kolomnya / The column %q may say whether money came in or went out. Fill all of it with DB or CR under the title D/K, or remove it", name, name))
 		}
 		places["sign"] = place
 	}
 	return nil
 }
 
-// tomorrow is the last day a statement can have, wherever its bank is.
-func tomorrow() time.Time { return time.Now().Add(24 * time.Hour) }
+// oddDate says what is wrong with a date that no current statement has: one in the future,
+// wherever the bank is, or many years ago. Either shows that day, month and year were
+// taken for each other.
+func oddDate(date time.Time) (indonesian, english string) {
+	switch now := time.Now(); {
+	case date.After(now.Add(24 * time.Hour)):
+		return "belum terjadi", "is in the future"
+	case date.Before(now.AddDate(-10, 0, 0)):
+		return "sudah lebih dari sepuluh tahun", "is more than ten years ago"
+	}
+	return "", ""
+}
 
 // inOrOut makes one amount of two columns, of which the bank fills one: debit is money
 // that left the account.
@@ -281,26 +337,14 @@ func inOrOut(debit, credit string) (string, error) {
 }
 
 // dateLayout finds the one way in which all dates of a file are written. Days come before
-// months unless a date would then not exist or not have come yet. Reading every date on
-// its own would take 03/04 and 03/25 of one file differently.
+// months unless one of the dates would then not exist. Reading every date on its own would
+// take 03/04 and 03/25 of one file differently.
 func dateLayout(dates []string) string {
 	layouts := []string{"2006-01-02", "20060102", "02/01/2006", "02-01-2006", "02.01.2006", "02/01/06", "2 Jan 2006", "01/02/2006"}
-	future := ""
 	for _, layout := range layouts {
-		all, past := true, true
-		for _, text := range dates {
-			date, err := time.Parse(layout, text)
-			all, past = all && err == nil, past && !date.After(tomorrow())
-		}
-		if all && past {
+		if !slices.ContainsFunc(dates, func(text string) bool { _, err := time.Parse(layout, text); return err != nil }) {
 			return layout
 		}
-		if all && future == "" {
-			future = layout
-		}
-	}
-	if future != "" {
-		return future
 	}
 	// Nothing fits all: the lines that do not fit the best one are named.
 	best, most := layouts[0], -1
@@ -357,14 +401,19 @@ func parseOFX(content []byte, currency string) ([]NormalizedStatementEntry, erro
 			problems.add(i+1, fmt.Sprintf("tanggal %q tidak dikenali", posted), fmt.Sprintf("the date %q is not known", posted))
 			continue
 		}
-		if date.After(tomorrow()) {
-			problems.add(i+1, fmt.Sprintf("tanggal %q belum terjadi", posted), fmt.Sprintf("the date %q is in the future", posted))
+		if indonesian, english := oddDate(date); english != "" {
+			problems.add(i+1, fmt.Sprintf("tanggal %q %s", posted, indonesian), fmt.Sprintf("the date %q %s", posted, english))
 			continue
 		}
 		amount, err := parseStatementAmount(fields["TRNAMT"], currency)
 		if err != nil {
 			indonesian, english, _ := strings.Cut(amountProblem(err), " / ")
 			problems.add(i+1, fmt.Sprintf("%q: %s", fields["TRNAMT"], indonesian), fmt.Sprintf("%q: %s", fields["TRNAMT"], english))
+			continue
+		}
+		out := strings.HasPrefix(amount.Amount.Amount, "-")
+		if kind := strings.ToUpper(fields["TRNTYPE"]); kind == "DEBIT" && !out || kind == "CREDIT" && out {
+			problems.add(i+1, fmt.Sprintf("jenisnya %s tetapi jumlahnya %s", kind, fields["TRNAMT"]), fmt.Sprintf("its type is %s but its amount is %s", kind, fields["TRNAMT"]))
 			continue
 		}
 		description := fields["NAME"]
