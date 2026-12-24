@@ -33,8 +33,17 @@ func main() {
 	fmt.Println("Seed complete at", time.Now().Format(time.RFC3339))
 }
 
-// seedAll fills an empty database. Run again, it leaves what is there alone.
+// seedAll fills an empty database. Once it has, it changes nothing any more: people work
+// with the demo data, and "docker compose up" runs it every time.
 func seedAll(ctx context.Context, pool *pgxpool.Pool) error {
+	var seeded bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entries WHERE source_module = 'SEED')`).Scan(&seeded); err != nil {
+		return fmt.Errorf("look for the demo data: %w", err)
+	}
+	if seeded {
+		fmt.Println("→ The demo data are there already; nothing is changed.")
+		return nil
+	}
 	for _, step := range []struct {
 		name string
 		run  func(context.Context, *pgxpool.Pool) error
@@ -49,7 +58,6 @@ func seedAll(ctx context.Context, pool *pgxpool.Pool) error {
 		{"sales", seedSales},
 		{"eliminations", seedEliminations},
 		{"variance", seedVariance},
-		{"journals", seedJournals},
 		{"inventory", seedInventory},
 		{"board pack templates", seedBoardPackTemplates},
 		// Needs the rules, templates and periods from above.
@@ -59,6 +67,8 @@ func seedAll(ctx context.Context, pool *pgxpool.Pool) error {
 		// Both need the companies.
 		{"company assignments", seedAssignments},
 		{"MRP governance policies", func(ctx context.Context, pool *pgxpool.Pool) error { return seedMRPGovernancePolicies(ctx, pool) }},
+		// Last: they say that everything else is there.
+		{"journals", seedJournals},
 	} {
 		fmt.Printf("→ Seeding %s...\n", step.name)
 		if err := step.run(ctx, pool); err != nil {
@@ -227,13 +237,14 @@ const syncGlobalRoleAssignmentsSQL = `
 		NULL
 	FROM companies c
 	CROSS JOIN user_roles ur
+	JOIN users u ON u.id = ur.user_id
+	WHERE c.code LIKE 'ODY-%' AND u.email LIKE '%@odyssey.local'
 	ON CONFLICT (company_id, user_id, role_id, valid_from)
 		WHERE branch_id IS NULL
 	DO NOTHING`
 
-// syncGlobalRoleAssignments preserves the legacy global-role contract after
-// seedMasterData creates companies. Migration 000124 runs before a fresh seed,
-// so its equivalent compatibility insert sees no companies on an empty DB.
+// syncGlobalRoleAssignments lets the demo users work in the demo companies with
+// the roles they have. Other users and companies are none of its business.
 func syncGlobalRoleAssignments(ctx context.Context, db seedExecutor) error {
 	if _, err := db.Exec(ctx, syncGlobalRoleAssignmentsSQL); err != nil {
 		return fmt.Errorf("materialize global roles in company scopes: %w", err)
@@ -1292,7 +1303,7 @@ func seedJournals(ctx context.Context, pool *pgxpool.Pool) error {
 			WITH entry AS (
 				INSERT INTO journal_entries (period_id, date, source_module, memo, status, posted_at, posted_by, company_id)
 				SELECT $1, CURRENT_DATE, 'SEED', $2, 'POSTED', NOW(), $3, $4
-				WHERE NOT EXISTS (SELECT 1 FROM journal_entries WHERE source_module = 'SEED' AND memo = $2 AND period_id = $1)
+				WHERE NOT EXISTS (SELECT 1 FROM journal_entries WHERE source_module = 'SEED' AND memo = $2)
 				RETURNING id
 			)
 			INSERT INTO journal_lines (je_id, account_id, debit, credit, ic_party_id, dim_company_id)

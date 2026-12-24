@@ -22,17 +22,18 @@ func TestSeedingAgainChangesNothing(t *testing.T) {
 	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	require.NoError(t, err)
 	require.NotEmpty(t, tables)
-	count := func() map[string]int {
-		counts := map[string]int{}
+	content := func() map[string]string {
+		sums := map[string]string{}
 		for _, table := range tables {
-			var n int
-			require.NoError(t, pool.QueryRow(t.Context(), fmt.Sprintf(`SELECT COUNT(*) FROM %s`, pgx.Identifier{table}.Sanitize())).Scan(&n))
-			counts[table] = n
+			var sum string
+			name := pgx.Identifier{table}.Sanitize()
+			require.NoError(t, pool.QueryRow(t.Context(), fmt.Sprintf(`SELECT COUNT(*)||' '||COALESCE(MD5(STRING_AGG(MD5(%[1]s::text),'' ORDER BY MD5(%[1]s::text))),'') FROM %[1]s`, name)).Scan(&sum))
+			sums[table] = sum
 		}
-		return counts
+		return sums
 	}
-	before := count()
-	require.NotZero(t, before["journal_lines"])
+	before := content()
+	require.NotEqual(t, "0 ", before["journal_lines"])
 	require.NoError(t, seedAll(t.Context(), pool))
-	require.Equal(t, before, count())
+	require.Equal(t, before, content())
 }

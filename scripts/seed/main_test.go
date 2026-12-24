@@ -37,6 +37,7 @@ func TestSyncGlobalRoleAssignmentsUsesIdempotentCompanyWideCompatibilityRows(t *
 		"INSERT INTO rbac_user_role_assignments",
 		"FROM companies c",
 		"CROSS JOIN user_roles ur",
+		"c.code LIKE 'ODY-%' AND u.email LIKE '%@odyssey.local'",
 		"TIMESTAMPTZ '1970-01-01 00:00:00+00'",
 		"ON CONFLICT (company_id, user_id, role_id, valid_from)",
 		"WHERE branch_id IS NULL",
