@@ -89,6 +89,7 @@ type Querier interface {
 	CountOpenDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error)
 	CountPendingChecklistItems(ctx context.Context, periodCloseRunID int64) (int64, error)
 	CountRuns(ctx context.Context) (int64, error)
+	CountSnapshots(ctx context.Context, companyID int64) (int64, error)
 	CountWorkOrdersWithPrefix(ctx context.Context, arg CountWorkOrdersWithPrefixParams) (int64, error)
 	// =============================================================================
 	// AP DEBIT NOTES
@@ -1080,9 +1081,12 @@ type Querier interface {
 	UserEffectivePermissions(ctx context.Context, userID int64) ([]string, error)
 	UserGlobalRoleNames(ctx context.Context, userID int64) ([]string, error)
 	UserHasActiveCompanyAssignment(ctx context.Context, arg UserHasActiveCompanyAssignmentParams) (bool, error)
-	VarGetRule(ctx context.Context, id int64) (VarGetRuleRow, error)
-	VarInsertRule(ctx context.Context, arg VarInsertRuleParams) (VarInsertRuleRow, error)
-	VarListRules(ctx context.Context, companyID int64) ([]VarListRulesRow, error)
+	VarGetRule(ctx context.Context, id int64) (VarianceRule, error)
+	VarInsertRule(ctx context.Context, arg VarInsertRuleParams) (VarianceRule, error)
+	// The calendar is shared: a ledger period is unique by its dates, whichever
+	// company created it. Amounts are filtered by company when aggregated.
+	VarListPeriods(ctx context.Context) ([]VarListPeriodsRow, error)
+	VarListRules(ctx context.Context, companyID int64) ([]VarianceRule, error)
 	VarLoadAccountingPeriod(ctx context.Context, id int64) (VarLoadAccountingPeriodRow, error)
 	VarUpdateStatus(ctx context.Context, arg VarUpdateStatusParams) error
 	VoidAPDebitNote(ctx context.Context, arg VoidAPDebitNoteParams) error

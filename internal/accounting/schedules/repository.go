@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -58,12 +59,11 @@ func (r *repository) List(ctx context.Context, companyID int64) ([]Schedule, err
 }
 
 func (r *repository) Create(ctx context.Context, input CreateScheduleInput) error {
-	_, err := r.pool.Exec(ctx, `INSERT INTO report_schedules (company_id, report_type, recipients, frequency, department_id, cost_center_id, period_offset_months) VALUES ($1,$2,$3,$4,NULLIF($5,0),NULLIF($6,0),$7)`, input.CompanyID, input.Type, input.Recipients, input.Frequency, input.DepartmentID, input.CostCenterID, input.PeriodOffset)
-	return err
+	return create(ctx, r.pool, input)
 }
 
 func (r *repository) Toggle(ctx context.Context, id, companyID int64) error {
-	_, err := r.pool.Exec(ctx, `UPDATE report_schedules SET is_active=NOT is_active, updated_at=NOW() WHERE id=$1 AND company_id=$2 AND is_active=true`, id, companyID)
+	_, err := r.pool.Exec(ctx, `UPDATE report_schedules SET is_active=NOT is_active, updated_at=NOW() WHERE id=$1 AND company_id=$2`, id, companyID)
 	return err
 }
 
@@ -72,17 +72,33 @@ func (r *repository) Retry(ctx context.Context, id, companyID int64) error {
 	return err
 }
 
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// create stores a schedule whose filters, if any, belong to the company.
+func create(ctx context.Context, db execer, input CreateScheduleInput) error {
+	tag, err := db.Exec(ctx, `INSERT INTO report_schedules (company_id, report_type, recipients, frequency, department_id, cost_center_id, period_offset_months)
+		SELECT $1::bigint,$2,$3,$4,NULLIF($5::bigint,0),NULLIF($6::bigint,0),$7
+		WHERE ($5::bigint=0 OR EXISTS(SELECT 1 FROM departments WHERE id=$5 AND company_id=$1))
+		  AND ($6::bigint=0 OR EXISTS(SELECT 1 FROM cost_centers WHERE id=$6 AND company_id=$1))`,
+		input.CompanyID, input.Type, input.Recipients, input.Frequency, input.DepartmentID, input.CostCenterID, input.PeriodOffset)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrInvalidSchedule
+	}
+	return err
+}
+
 type txRepo struct {
 	tx pgx.Tx
 }
 
 func (r *txRepo) Create(ctx context.Context, input CreateScheduleInput) error {
-	_, err := r.tx.Exec(ctx, `INSERT INTO report_schedules (company_id, report_type, recipients, frequency, department_id, cost_center_id, period_offset_months) VALUES ($1,$2,$3,$4,NULLIF($5,0),NULLIF($6,0),$7)`, input.CompanyID, input.Type, input.Recipients, input.Frequency, input.DepartmentID, input.CostCenterID, input.PeriodOffset)
-	return err
+	return create(ctx, r.tx, input)
 }
 
 func (r *txRepo) Toggle(ctx context.Context, id, companyID int64) error {
-	_, err := r.tx.Exec(ctx, `UPDATE report_schedules SET is_active=NOT is_active, updated_at=NOW() WHERE id=$1 AND company_id=$2 AND is_active=true`, id, companyID)
+	_, err := r.tx.Exec(ctx, `UPDATE report_schedules SET is_active=NOT is_active, updated_at=NOW() WHERE id=$1 AND company_id=$2`, id, companyID)
 	return err
 }
 

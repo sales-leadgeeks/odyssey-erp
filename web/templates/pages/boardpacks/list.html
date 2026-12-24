@@ -13,13 +13,7 @@
 
 <section class="filters-card">
     <form method="get" class="filters-form"><div class="filters-grid">
-        <div class="form-group"><label class="form-label" for="company_id">Company</label>
-            <select class="form-select" name="company_id">
-                <option value="">Semua</option>
-                {{ range $c := .Data.Companies }}
-                    <option value="{{ $c.ID }}" {{ if eq $.Data.Filter.CompanyID $c.ID }}selected{{ end }}>{{ $c.Name }}</option>
-                {{ end }}
-            </select></div>
+        
         <div class="form-group"><label class="form-label" for="period_id">Period ID</label><input class="form-input" id="period_id" type="number" name="period_id" value="{{ if gt .Data.Filter.PeriodID 0 }}{{ .Data.Filter.PeriodID }}{{ end }}"></div>
         <div class="form-group"><label class="form-label" for="status">Status</label>
             <select class="form-select" name="status">

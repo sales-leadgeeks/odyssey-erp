@@ -8,10 +8,11 @@ import (
 
 // ListFilters captures pagination and sorting parameters.
 type ListFilters struct {
-	Page    int
-	Limit   int
-	SortBy  string
-	SortDir string
+	CompanyID int64
+	Page      int
+	Limit     int
+	SortBy    string
+	SortDir   string
 }
 
 // SnapshotStatus enumerates async job lifecycle values.
@@ -104,6 +105,11 @@ func (in CreateRuleInput) Validate() error {
 	if in.ActorID == 0 {
 		return errors.New("variance: actor required")
 	}
+	for _, threshold := range []*float64{in.ThresholdAmount, in.ThresholdPercent} {
+		if threshold != nil && *threshold < 0 {
+			return errors.New("variance: thresholds cannot be negative")
+		}
+	}
 	if in.ComparisonType == ComparisonActualVsPrior && (in.ComparePeriodID == nil || *in.ComparePeriodID == 0) {
 		return errors.New("variance: compare period required")
 	}
@@ -112,9 +118,10 @@ func (in CreateRuleInput) Validate() error {
 
 // SnapshotRequest configures a trigger for variance computation.
 type SnapshotRequest struct {
-	RuleID   int64
-	PeriodID int64
-	ActorID  int64
+	CompanyID int64
+	RuleID    int64
+	PeriodID  int64
+	ActorID   int64
 }
 
 // Validate ensures request is valid.
@@ -134,3 +141,6 @@ var (
 	// ErrSnapshotNotFound occurs when snapshot missing.
 	ErrSnapshotNotFound = errors.New("variance: snapshot not found")
 )
+
+// ErrPeriodNotFound indicates a missing accounting period.
+var ErrPeriodNotFound = errors.New("variance: accounting period not found")

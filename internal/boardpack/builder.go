@@ -15,7 +15,7 @@ import (
 
 // VarianceProvider exposes the variance payload loader used by the builder.
 type VarianceProvider interface {
-	LoadSnapshotPayload(ctx context.Context, id int64) ([]variance.VarianceRow, error)
+	LoadSnapshotPayload(ctx context.Context, companyID, id int64) ([]variance.VarianceRow, error)
 }
 
 // KPIProvider exposes KPI summary queries used in the exec summary.
@@ -158,7 +158,7 @@ func (b *Builder) loadTopVariances(ctx context.Context, pack BoardPack, limit in
 	if pack.VarianceSnapshotID == nil || b.variance == nil {
 		return nil, ""
 	}
-	rows, err := b.variance.LoadSnapshotPayload(ctx, *pack.VarianceSnapshotID)
+	rows, err := b.variance.LoadSnapshotPayload(ctx, pack.CompanyID, *pack.VarianceSnapshotID)
 	if err != nil {
 		return nil, fmt.Sprintf("Gagal memuat variance snapshot #%d: %v", *pack.VarianceSnapshotID, err)
 	}

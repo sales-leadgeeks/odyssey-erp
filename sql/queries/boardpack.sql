@@ -119,19 +119,17 @@ FROM accounting_periods WHERE id = $1;
 -- name: ListRecentPeriods :many
 SELECT id, name, start_date, end_date, status, COALESCE(company_id, 0) as company_id
 FROM accounting_periods
-WHERE ($1::bigint = 0)
-   OR company_id = $1
-   OR company_id IS NULL
+WHERE company_id = @company_id OR company_id IS NULL
 ORDER BY start_date DESC
-LIMIT $2;
+LIMIT @page_limit;
 
 -- name: ListVarianceSnapshots :many
 SELECT vs.id, COALESCE(vr.name,'') as rule_name, vs.period_id, vr.company_id, vs.status
 FROM variance_snapshots vs
 JOIN variance_rules vr ON vr.id = vs.rule_id
-WHERE vs.status = 'READY' AND ($1::bigint = 0 OR vr.company_id = $1)
+WHERE vs.status = 'READY' AND vr.company_id = @company_id
 ORDER BY vs.updated_at DESC
-LIMIT $2;
+LIMIT @page_limit;
 
 -- name: GetVarianceSnapshot :one
 SELECT vs.id, COALESCE(vr.name,'') as rule_name, vs.period_id, vr.company_id, vs.status

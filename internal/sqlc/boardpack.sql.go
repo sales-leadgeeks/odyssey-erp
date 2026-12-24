@@ -486,16 +486,14 @@ func (q *Queries) ListCompanies(ctx context.Context) ([]ListCompaniesRow, error)
 const listRecentPeriods = `-- name: ListRecentPeriods :many
 SELECT id, name, start_date, end_date, status, COALESCE(company_id, 0) as company_id
 FROM accounting_periods
-WHERE ($1::bigint = 0)
-   OR company_id = $1
-   OR company_id IS NULL
+WHERE company_id = $1 OR company_id IS NULL
 ORDER BY start_date DESC
 LIMIT $2
 `
 
 type ListRecentPeriodsParams struct {
-	Column1 int64 `json:"column_1"`
-	Limit   int32 `json:"limit"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+	PageLimit int32       `json:"page_limit"`
 }
 
 type ListRecentPeriodsRow struct {
@@ -508,7 +506,7 @@ type ListRecentPeriodsRow struct {
 }
 
 func (q *Queries) ListRecentPeriods(ctx context.Context, arg ListRecentPeriodsParams) ([]ListRecentPeriodsRow, error) {
-	rows, err := q.db.Query(ctx, listRecentPeriods, arg.Column1, arg.Limit)
+	rows, err := q.db.Query(ctx, listRecentPeriods, arg.CompanyID, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -587,14 +585,14 @@ const listVarianceSnapshots = `-- name: ListVarianceSnapshots :many
 SELECT vs.id, COALESCE(vr.name,'') as rule_name, vs.period_id, vr.company_id, vs.status
 FROM variance_snapshots vs
 JOIN variance_rules vr ON vr.id = vs.rule_id
-WHERE vs.status = 'READY' AND ($1::bigint = 0 OR vr.company_id = $1)
+WHERE vs.status = 'READY' AND vr.company_id = $1
 ORDER BY vs.updated_at DESC
 LIMIT $2
 `
 
 type ListVarianceSnapshotsParams struct {
-	Column1 int64 `json:"column_1"`
-	Limit   int32 `json:"limit"`
+	CompanyID int64 `json:"company_id"`
+	PageLimit int32 `json:"page_limit"`
 }
 
 type ListVarianceSnapshotsRow struct {
@@ -606,7 +604,7 @@ type ListVarianceSnapshotsRow struct {
 }
 
 func (q *Queries) ListVarianceSnapshots(ctx context.Context, arg ListVarianceSnapshotsParams) ([]ListVarianceSnapshotsRow, error) {
-	rows, err := q.db.Query(ctx, listVarianceSnapshots, arg.Column1, arg.Limit)
+	rows, err := q.db.Query(ctx, listVarianceSnapshots, arg.CompanyID, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}

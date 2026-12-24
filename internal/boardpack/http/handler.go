@@ -47,24 +47,21 @@ func (h *Handler) MountRoutes(r chi.Router) {
 
 type listPageData struct {
 	Packs     []boardpack.BoardPack
-	Companies []boardpack.Company
 	Filter    boardpack.ListFilter
 	Statuses  []boardpack.Status
 	Templates []boardpack.Template
 }
 
 type newPageData struct {
-	Companies       []boardpack.Company
-	Periods         []boardpack.Period
-	Templates       []boardpack.Template
-	Snapshots       []boardpack.VarianceSnapshot
-	SelectedCompany int64
+	Periods   []boardpack.Period
+	Templates []boardpack.Template
+	Snapshots []boardpack.VarianceSnapshot
 }
 
 // list renders board pack history.
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	filter := boardpack.ListFilter{
-		CompanyID: parseInt64(r.URL.Query().Get("company_id")),
+		CompanyID: sessionCompany(r),
 		PeriodID:  parseInt64(r.URL.Query().Get("period_id")),
 		Limit:     50,
 	}
@@ -77,11 +74,9 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	companies, _ := h.service.ListCompanies(r.Context())
 	templates, _ := h.service.ListTemplates(r.Context())
 	data := listPageData{
 		Packs:     packs,
-		Companies: companies,
 		Filter:    filter,
 		Statuses:  []boardpack.Status{boardpack.StatusPending, boardpack.StatusInProgress, boardpack.StatusReady, boardpack.StatusFailed},
 		Templates: templates,
@@ -91,13 +86,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 
 // newForm renders the creation form.
 func (h *Handler) newForm(w http.ResponseWriter, r *http.Request) {
-	companyID := parseInt64(r.URL.Query().Get("company_id"))
-	companies, err := h.service.ListCompanies(r.Context())
-	if err != nil {
-		h.logger.Error("list companies", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
+	companyID := sessionCompany(r)
 	periods, err := h.service.ListPeriods(r.Context(), companyID, 36)
 	if err != nil {
 		h.logger.Error("list periods", slog.Any("error", err))
@@ -112,11 +101,9 @@ func (h *Handler) newForm(w http.ResponseWriter, r *http.Request) {
 	}
 	snapshots, _ := h.service.ListVarianceSnapshots(r.Context(), companyID, 20)
 	data := newPageData{
-		Companies:       companies,
-		Periods:         periods,
-		Templates:       templates,
-		Snapshots:       snapshots,
-		SelectedCompany: companyID,
+		Periods:   periods,
+		Templates: templates,
+		Snapshots: snapshots,
 	}
 	h.render(w, r, "pages/boardpacks/new.html", "Generate Board Pack", data)
 }
@@ -128,7 +115,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := boardpack.CreateRequest{
-		CompanyID:          parseInt64(r.PostFormValue("company_id")),
+		CompanyID:          sessionCompany(r),
 		PeriodID:           parseInt64(r.PostFormValue("period_id")),
 		TemplateID:         parseInt64(r.PostFormValue("template_id")),
 		VarianceSnapshotID: parseOptionalInt(r.PostFormValue("variance_snapshot_id")),
@@ -152,7 +139,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 // detail renders a single board pack record.
 func (h *Handler) detail(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	pack, err := h.service.Get(r.Context(), id)
+	pack, err := h.service.GetForCompany(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		if errors.Is(err, boardpack.ErrBoardPackNotFound) {
 			http.NotFound(w, r)
@@ -168,7 +155,7 @@ func (h *Handler) detail(w http.ResponseWriter, r *http.Request) {
 // download streams the generated PDF.
 func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	pack, err := h.service.Get(r.Context(), id)
+	pack, err := h.service.GetForCompany(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		if errors.Is(err, boardpack.ErrBoardPackNotFound) {
 			http.NotFound(w, r)
@@ -224,6 +211,11 @@ func (h *Handler) redirectWithFlash(w http.ResponseWriter, r *http.Request, loca
 		sess.AddFlash(shared.FlashMessage{Kind: kind, Message: message})
 	}
 	http.Redirect(w, r, location, http.StatusSeeOther)
+}
+
+func sessionCompany(r *http.Request) int64 {
+	id, _ := shared.CompanyIDFromContext(r.Context())
+	return id
 }
 
 func currentUser(r *http.Request) int64 {

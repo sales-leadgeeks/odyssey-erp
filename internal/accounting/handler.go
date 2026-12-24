@@ -261,6 +261,10 @@ func (h *Handler) createReportSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := h.schedules.Create(r.Context(), companyID, typ, frequency, departmentID, costCenterID, offset, recipients); err != nil {
+		if errors.Is(err, schedules.ErrInvalidSchedule) {
+			shared.WriteHTTPError(w, http.StatusBadRequest, "Periksa laporan, frekuensi, departemen, dan alamat email penerima")
+			return
+		}
 		h.reportError(w, err)
 		return
 	}

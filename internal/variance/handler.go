@@ -2,6 +2,7 @@ package variance
 
 import (
 	"encoding/csv"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -44,13 +45,28 @@ func (h *Handler) MountRoutes(r chi.Router) {
 }
 
 func (h *Handler) listRules(w http.ResponseWriter, r *http.Request) {
-	rules, err := h.service.ListRules(r.Context(), 0)
+	rules, err := h.service.ListRules(r.Context(), sessionCompany(r))
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
+	periods, err := h.service.ListPeriods(r.Context())
+	if err != nil {
+		h.logger.Error("list periods for variance", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	names, compareWith := periodNames(periods), map[int64]string{}
+	for _, rule := range rules {
+		if rule.ComparePeriodID != nil {
+			compareWith[rule.ID] = names[*rule.ComparePeriodID]
+		}
+	}
 	h.render(w, r, "pages/variance/rules.html", "Variance Rules", map[string]any{
-		"Rules": rules,
+		"Rules":       rules,
+		"CompareWith": compareWith,
+		"Periods":     periods,
+		"PeriodNames": names,
 	}, http.StatusOK)
 }
 
@@ -61,13 +77,21 @@ func (h *Handler) createRule(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := currentUser(r)
 	compare := parseOptionalInt(r.PostFormValue("compare_period_id"))
+	amount, amountErr := parseThreshold(r.PostFormValue("threshold_amount"))
+	percent, percentErr := parseThreshold(r.PostFormValue("threshold_percent"))
+	if amountErr != nil || percentErr != nil {
+		h.redirectWithFlash(w, r, "/variance/rules", "danger", "Ambang batas harus berupa angka / Thresholds must be numbers")
+		return
+	}
 	input := CreateRuleInput{
-		CompanyID:       parseInt64(r.PostFormValue("company_id")),
-		Name:            strings.TrimSpace(r.PostFormValue("name")),
-		ComparisonType:  RuleComparison(strings.ToUpper(strings.TrimSpace(r.PostFormValue("comparison_type")))),
-		BasePeriodID:    parseInt64(r.PostFormValue("base_period_id")),
-		ComparePeriodID: compare,
-		ActorID:         actor,
+		ThresholdAmount:  amount,
+		ThresholdPercent: percent,
+		CompanyID:        sessionCompany(r),
+		Name:             strings.TrimSpace(r.PostFormValue("name")),
+		ComparisonType:   RuleComparison(strings.ToUpper(strings.TrimSpace(r.PostFormValue("comparison_type")))),
+		BasePeriodID:     parseInt64(r.PostFormValue("base_period_id")),
+		ComparePeriodID:  compare,
+		ActorID:          actor,
 	}
 	if _, err := h.service.CreateRule(r.Context(), input); err != nil {
 		h.logger.Warn("create variance rule", slog.Any("error", err))
@@ -84,10 +108,11 @@ func (h *Handler) listSnapshots(w http.ResponseWriter, r *http.Request) {
 	dir := r.URL.Query().Get("dir")
 
 	filters := ListFilters{
-		Page:    page,
-		Limit:   limit,
-		SortBy:  sort,
-		SortDir: dir,
+		CompanyID: sessionCompany(r),
+		Page:      page,
+		Limit:     limit,
+		SortBy:    sort,
+		SortDir:   dir,
 	}
 
 	snapshots, total, err := h.service.ListSnapshots(r.Context(), filters)
@@ -96,17 +121,25 @@ func (h *Handler) listSnapshots(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	rules, err := h.service.ListRules(r.Context(), 0)
+	rules, err := h.service.ListRules(r.Context(), sessionCompany(r))
 	if err != nil {
 		h.logger.Error("list rules", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
+	periods, err := h.service.ListPeriods(r.Context())
+	if err != nil {
+		h.logger.Error("list periods for variance", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 	h.render(w, r, "pages/variance/snapshots.html", "Variance Snapshots", map[string]any{
-		"Snapshots": snapshots,
-		"Rules":     rules,
-		"Total":     total,
-		"Filters":   filters,
+		"Snapshots":   snapshots,
+		"Rules":       rules,
+		"Periods":     periods,
+		"PeriodNames": periodNames(periods),
+		"Total":       total,
+		"Filters":     filters,
 	}, http.StatusOK)
 }
 
@@ -116,9 +149,10 @@ func (h *Handler) triggerSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := SnapshotRequest{
-		RuleID:   parseInt64(r.PostFormValue("rule_id")),
-		PeriodID: parseInt64(r.PostFormValue("period_id")),
-		ActorID:  currentUser(r),
+		CompanyID: sessionCompany(r),
+		RuleID:    parseInt64(r.PostFormValue("rule_id")),
+		PeriodID:  parseInt64(r.PostFormValue("period_id")),
+		ActorID:   currentUser(r),
 	}
 	snapshot, err := h.service.TriggerSnapshot(r.Context(), req)
 	if err != nil {
@@ -136,7 +170,7 @@ func (h *Handler) triggerSnapshot(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) showSnapshot(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	snapshot, err := h.service.GetSnapshot(r.Context(), id)
+	snapshot, err := h.service.GetSnapshot(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		if err == ErrSnapshotNotFound {
 			http.NotFound(w, r)
@@ -148,7 +182,7 @@ func (h *Handler) showSnapshot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	rows, err := h.service.LoadSnapshotPayload(r.Context(), id)
+	rows, err := h.service.LoadSnapshotPayload(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		if h.logger != nil {
 			h.logger.Error("load variance snapshot payload", slog.Any("error", err), slog.Int64("id", id))
@@ -164,7 +198,11 @@ func (h *Handler) showSnapshot(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) exportSnapshot(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	rows, err := h.service.LoadSnapshotPayload(r.Context(), id)
+	rows, err := h.service.LoadSnapshotPayload(r.Context(), sessionCompany(r), id)
+	if errors.Is(err, ErrSnapshotNotFound) {
+		http.NotFound(w, r)
+		return
+	}
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -177,7 +215,7 @@ func (h *Handler) exportSnapshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", "attachment; filename=variance_snapshot.csv")
 	writer := csv.NewWriter(w)
 	for _, row := range ExportRows(rows) {
-		if err := writer.Write(row); err != nil {
+		if err := shared.WriteCSVRow(writer, row...); err != nil {
 			break
 		}
 	}
@@ -238,6 +276,30 @@ func parseInt(value string, def int) int {
 		return def
 	}
 	return v
+}
+
+func parseThreshold(raw string) (*float64, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	value, err := shared.ParseAmount(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
+func periodNames(periods []PeriodView) map[int64]string {
+	names := make(map[int64]string, len(periods))
+	for _, p := range periods {
+		names[p.ID] = p.Name
+	}
+	return names
+}
+
+func sessionCompany(r *http.Request) int64 {
+	id, _ := shared.CompanyIDFromContext(r.Context())
+	return id
 }
 
 func currentUser(r *http.Request) int64 {

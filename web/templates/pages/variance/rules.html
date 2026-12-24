@@ -24,11 +24,6 @@
                 </div>
 
                 <div class="form-group">
-                    <label for="company_id" class="form-label">Company ID</label>
-                    <input type="number" id="company_id" name="company_id" class="form-input" required>
-                </div>
-
-                <div class="form-group">
                     <label for="comparison_type" class="form-label">Comparison Type</label>
                     <select id="comparison_type" name="comparison_type" class="form-select">
                         <option value="ACTUAL_VS_ACTUAL">Actual vs Actual</option>
@@ -36,15 +31,29 @@
                 </div>
 
                 <div class="form-group">
-                    <label for="base_period_id" class="form-label">Base Period ID</label>
-                    <input type="number" id="base_period_id" name="base_period_id" class="form-input" required
-                        placeholder="accounting_periods.id">
+                    <label for="base_period_id" class="form-label">Periode dasar / Base period</label>
+                    <select id="base_period_id" name="base_period_id" class="form-select" required>
+                        <option value="">-- pilih --</option>
+                        {{ range .Data.Periods }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}
+                    </select>
                 </div>
 
                 <div class="form-group">
-                    <label for="compare_period_id" class="form-label">Comparison Period ID</label>
-                    <input type="number" id="compare_period_id" name="compare_period_id" class="form-input"
-                        placeholder="Optional">
+                    <label for="compare_period_id" class="form-label">Periode pembanding / Comparison period</label>
+                    <select id="compare_period_id" name="compare_period_id" class="form-select" required>
+                        <option value="">-- pilih --</option>
+                        {{ range .Data.Periods }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="threshold_amount" class="form-label">Tandai selisih mulai / Flag from amount</label>
+                    <input type="text" inputmode="decimal" id="threshold_amount" name="threshold_amount" class="form-input" placeholder="Opsional / Optional">
+                </div>
+
+                <div class="form-group">
+                    <label for="threshold_percent" class="form-label">Tandai selisih mulai (%) / Flag from percent</label>
+                    <input type="text" inputmode="decimal" id="threshold_percent" name="threshold_percent" class="form-input" placeholder="Opsional / Optional">
                 </div>
 
                 <div class="form-actions">
@@ -63,7 +72,6 @@
                 <thead>
                     <tr>
                         <th>Rule Name</th>
-                        <th>Company</th>
                         <th>Base Period</th>
                         <th>Compare Period</th>
                     </tr>
@@ -71,15 +79,14 @@
                 <tbody>
                     {{ if eq (len .Data.Rules) 0 }}
                     <tr>
-                        <td colspan="4" class="text-center text-secondary py-4">Belum ada aturan / No rules defined.</td>
+                        <td colspan="3" class="text-center text-secondary py-4">Belum ada aturan / No rules defined.</td>
                     </tr>
                     {{ end }}
                     {{ range $rule := .Data.Rules }}
                     <tr>
                         <td class="font-bold">{{ $rule.Name }}</td>
-                        <td>{{ $rule.CompanyID }}</td>
-                        <td>{{ $rule.BasePeriodID }}</td>
-                        <td>{{ if $rule.ComparePeriodID }}{{ $rule.ComparePeriodID }}{{ else }}-{{ end }}</td>
+                        <td>{{ index $.Data.PeriodNames $rule.BasePeriodID }}</td>
+                        <td>{{ or (index $.Data.CompareWith $rule.ID) "-" }}</td>
                     </tr>
                     {{ end }}
                 </tbody>

@@ -29,7 +29,7 @@ type stubVariance struct {
 	rows []variance.VarianceRow
 }
 
-func (s stubVariance) LoadSnapshotPayload(ctx context.Context, id int64) ([]variance.VarianceRow, error) {
+func (s stubVariance) LoadSnapshotPayload(ctx context.Context, companyID, id int64) ([]variance.VarianceRow, error) {
 	return s.rows, nil
 }
 

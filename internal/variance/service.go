@@ -38,13 +38,22 @@ func (s *Service) ListRules(ctx context.Context, companyID int64) ([]Rule, error
 	return s.repo.ListRules(ctx, companyID)
 }
 
+// ListPeriods returns the periods that can be compared, newest first.
+func (s *Service) ListPeriods(ctx context.Context) ([]PeriodView, error) {
+	return s.repo.ListPeriods(ctx)
+}
+
 // TriggerSnapshot inserts a pending snapshot.
 func (s *Service) TriggerSnapshot(ctx context.Context, req SnapshotRequest) (Snapshot, error) {
 	if err := req.Validate(); err != nil {
 		return Snapshot{}, err
 	}
-	if _, err := s.repo.GetRule(ctx, req.RuleID); err != nil {
+	rule, err := s.repo.GetRule(ctx, req.RuleID)
+	if err != nil {
 		return Snapshot{}, err
+	}
+	if rule.CompanyID != req.CompanyID {
+		return Snapshot{}, ErrRuleNotFound
 	}
 	if _, err := s.repo.LoadAccountingPeriod(ctx, req.PeriodID); err != nil {
 		return Snapshot{}, err
@@ -57,13 +66,23 @@ func (s *Service) ListSnapshots(ctx context.Context, filters ListFilters) ([]Sna
 	return s.repo.ListSnapshots(ctx, filters)
 }
 
-// GetSnapshot returns metadata by id.
-func (s *Service) GetSnapshot(ctx context.Context, id int64) (Snapshot, error) {
-	return s.repo.GetSnapshot(ctx, id)
+// GetSnapshot returns a snapshot of the company.
+func (s *Service) GetSnapshot(ctx context.Context, companyID, id int64) (Snapshot, error) {
+	snapshot, err := s.repo.GetSnapshot(ctx, id)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if snapshot.Rule == nil || snapshot.Rule.CompanyID != companyID {
+		return Snapshot{}, ErrSnapshotNotFound
+	}
+	return snapshot, nil
 }
 
-// LoadSnapshotPayload returns previously generated variance rows.
-func (s *Service) LoadSnapshotPayload(ctx context.Context, id int64) ([]VarianceRow, error) {
+// LoadSnapshotPayload returns the variance rows of a snapshot of the company.
+func (s *Service) LoadSnapshotPayload(ctx context.Context, companyID, id int64) ([]VarianceRow, error) {
+	if _, err := s.GetSnapshot(ctx, companyID, id); err != nil {
+		return nil, err
+	}
 	return s.repo.LoadPayload(ctx, id)
 }
 
@@ -85,7 +104,9 @@ func (s *Service) ProcessSnapshot(ctx context.Context, snapshotID int64) error {
 		}
 		rule = &fetched
 	}
-	base, err := s.repo.AggregateBalances(ctx, rule.BasePeriodID, rule.CompanyID)
+	// The period chosen for the snapshot is the one under review. Without a
+	// comparison period on the rule, it is held against the rule's base.
+	base, err := s.repo.AggregateBalances(ctx, snap.PeriodID, rule.CompanyID)
 	if err != nil {
 		_ = s.repo.SavePayload(ctx, snap.ID, nil, err.Error())
 		_ = s.repo.UpdateStatus(ctx, snap.ID, SnapshotFailed)

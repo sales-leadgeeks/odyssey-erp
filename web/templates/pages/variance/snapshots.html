@@ -28,9 +28,11 @@
                 </div>
 
                 <div class="form-group">
-                    <label for="period_id" class="form-label">Accounting Period ID</label>
-                    <input type="number" id="period_id" name="period_id" class="form-input" required
-                        placeholder="e.g. 202401">
+                    <label for="period_id" class="form-label">Periode yang ditinjau / Period under review</label>
+                    <select id="period_id" name="period_id" class="form-select" required>
+                        <option value="">-- pilih --</option>
+                        {{ range .Data.Periods }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}
+                    </select>
                 </div>
 
                 <div class="form-actions">

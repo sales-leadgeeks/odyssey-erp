@@ -89,14 +89,21 @@ func (s *Service) Get(ctx context.Context, id int64) (BoardPack, error) {
 	return s.repo.GetBoardPack(ctx, id)
 }
 
+// GetForCompany loads a board pack of the company.
+func (s *Service) GetForCompany(ctx context.Context, companyID, id int64) (BoardPack, error) {
+	pack, err := s.repo.GetBoardPack(ctx, id)
+	if err != nil {
+		return BoardPack{}, err
+	}
+	if companyID <= 0 || pack.CompanyID != companyID {
+		return BoardPack{}, ErrBoardPackNotFound
+	}
+	return pack, nil
+}
+
 // ListTemplates enumerates available templates for UI consumption.
 func (s *Service) ListTemplates(ctx context.Context) ([]Template, error) {
 	return s.repo.ListTemplates(ctx, false)
-}
-
-// ListCompanies enumerates companies for the dropdown.
-func (s *Service) ListCompanies(ctx context.Context) ([]Company, error) {
-	return s.repo.ListCompanies(ctx)
 }
 
 // ListPeriods returns recent accounting periods.

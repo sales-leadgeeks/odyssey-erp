@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,11 +36,14 @@ func (r *Repository) InsertRule(ctx context.Context, input CreateRuleInput) (Rul
 		BasePeriodID:    input.BasePeriodID,
 		ComparePeriodID: int8ToPointerInt8Original(input.ComparePeriodID),
 		CreatedBy:       input.ActorID,
+
+		ThresholdAmount:  numericParam(input.ThresholdAmount),
+		ThresholdPercent: numericParam(input.ThresholdPercent),
 	})
 	if err != nil {
 		return Rule{}, err
 	}
-	return mapRuleFromInsert(row), nil
+	return mapRule(row), nil
 }
 
 // ListRules returns rules for a company.
@@ -50,7 +54,7 @@ func (r *Repository) ListRules(ctx context.Context, companyID int64) ([]Rule, er
 	}
 	rules := make([]Rule, len(rows))
 	for i, row := range rows {
-		rules[i] = mapRuleFromList(row)
+		rules[i] = mapRule(row)
 	}
 	return rules, nil
 }
@@ -64,7 +68,7 @@ func (r *Repository) GetRule(ctx context.Context, id int64) (Rule, error) {
 		}
 		return Rule{}, err
 	}
-	return mapRuleFromGet(row), nil
+	return mapRule(row), nil
 }
 
 // InsertSnapshot enqueues a snapshot record.
@@ -90,18 +94,17 @@ func (r *Repository) ListSnapshots(ctx context.Context, filters ListFilters) ([]
 	}
 	offset := (filters.Page - 1) * filters.Limit
 
-	// Count total using raw SQL as before
-	var total int
-	err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM variance_snapshots`).Scan(&total)
+	total, err := r.queries.CountSnapshots(ctx, filters.CompanyID)
 	if err != nil {
 		return nil, 0, err
 	}
 
 	rows, err := r.queries.ListSnapshots(ctx, sqlc.ListSnapshotsParams{
-		Limit:   int32(filters.Limit),
-		Offset:  int32(offset),
-		SortBy:  filters.SortBy,
-		SortDir: filters.SortDir,
+		CompanyID:  filters.CompanyID,
+		PageLimit:  int32(filters.Limit),
+		PageOffset: int32(offset),
+		SortBy:     filters.SortBy,
+		SortDir:    filters.SortDir,
 	})
 	if err != nil {
 		return nil, 0, err
@@ -111,7 +114,7 @@ func (r *Repository) ListSnapshots(ctx context.Context, filters ListFilters) ([]
 	for i, row := range rows {
 		snapshots[i] = mapSnapshotFromList(row)
 	}
-	return snapshots, total, nil
+	return snapshots, int(total), nil
 }
 
 // GetSnapshot loads by id.
@@ -182,12 +185,25 @@ func (r *Repository) AggregateBalances(ctx context.Context, accountingPeriodID, 
 	return result, nil
 }
 
+// ListPeriods returns the periods that can be compared, newest first.
+func (r *Repository) ListPeriods(ctx context.Context) ([]PeriodView, error) {
+	rows, err := r.queries.VarListPeriods(ctx)
+	if err != nil {
+		return nil, err
+	}
+	periods := make([]PeriodView, len(rows))
+	for i, row := range rows {
+		periods[i] = PeriodView{ID: row.ID, LedgerID: row.PeriodID, Name: row.Name, StartDate: row.StartDate.Time, EndDate: row.EndDate.Time}
+	}
+	return periods, nil
+}
+
 // LoadAccountingPeriod resolves ledger period id.
 func (r *Repository) LoadAccountingPeriod(ctx context.Context, id int64) (PeriodView, error) {
 	row, err := r.queries.VarLoadAccountingPeriod(ctx, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return PeriodView{}, ErrSnapshotNotFound
+			return PeriodView{}, ErrPeriodNotFound
 		}
 		return PeriodView{}, err
 	}
@@ -241,20 +257,25 @@ func timeToPointer(t pgtype.Timestamptz) *time.Time {
 	return &v
 }
 
-func float64Ref(v float64) *float64 {
-	// If we assume 0 means nil/unset for threshold, we handle it here.
-	// Or if valid, we return ptr.
-	// Original code had NullFloat64.
-	// If SQLC returns float64, we can't detect NULL vs 0.0 easily unless relying on value.
-	// For thresholds, 0.0 might be valid (0% threshold).
-	// But since I cast it, I lose null info.
-	// I'll return pointer to value.
-	return &v
+func numericRef(n pgtype.Numeric) *float64 {
+	value, err := n.Float64Value()
+	if err != nil || !value.Valid {
+		return nil
+	}
+	return &value.Float64
+}
+
+func numericParam(v *float64) pgtype.Numeric {
+	var n pgtype.Numeric
+	if v != nil {
+		_ = n.Scan(strconv.FormatFloat(*v, 'f', 2, 64))
+	}
+	return n
 }
 
 // Mappers
 
-func mapRuleFromInsert(row sqlc.VarInsertRuleRow) Rule {
+func mapRule(row sqlc.VarianceRule) Rule {
 	r := Rule{
 		ID:               row.ID,
 		CompanyID:        row.CompanyID,
@@ -265,52 +286,8 @@ func mapRuleFromInsert(row sqlc.VarInsertRuleRow) Rule {
 		Active:           row.IsActive,
 		CreatedBy:        row.CreatedBy,
 		CreatedAt:        row.CreatedAt.Time,
-		ThresholdAmount:  float64Ref(row.ThresholdAmount),
-		ThresholdPercent: float64Ref(row.ThresholdPercent),
-	}
-	if len(row.DimensionFilters) > 0 {
-		_ = json.Unmarshal(row.DimensionFilters, &r.DimensionFilter)
-	} else {
-		r.DimensionFilter = map[string]any{}
-	}
-	return r
-}
-
-func mapRuleFromList(row sqlc.VarListRulesRow) Rule {
-	r := Rule{
-		ID:               row.ID,
-		CompanyID:        row.CompanyID,
-		Name:             row.Name,
-		ComparisonType:   RuleComparison(row.ComparisonType),
-		BasePeriodID:     row.BasePeriodID,
-		ComparePeriodID:  int8ToPointer(row.ComparePeriodID),
-		Active:           row.IsActive,
-		CreatedBy:        row.CreatedBy,
-		CreatedAt:        row.CreatedAt.Time,
-		ThresholdAmount:  float64Ref(row.ThresholdAmount),
-		ThresholdPercent: float64Ref(row.ThresholdPercent),
-	}
-	if len(row.DimensionFilters) > 0 {
-		_ = json.Unmarshal(row.DimensionFilters, &r.DimensionFilter)
-	} else {
-		r.DimensionFilter = map[string]any{}
-	}
-	return r
-}
-
-func mapRuleFromGet(row sqlc.VarGetRuleRow) Rule {
-	r := Rule{
-		ID:               row.ID,
-		CompanyID:        row.CompanyID,
-		Name:             row.Name,
-		ComparisonType:   RuleComparison(row.ComparisonType),
-		BasePeriodID:     row.BasePeriodID,
-		ComparePeriodID:  int8ToPointer(row.ComparePeriodID),
-		Active:           row.IsActive,
-		CreatedBy:        row.CreatedBy,
-		CreatedAt:        row.CreatedAt.Time,
-		ThresholdAmount:  float64Ref(row.ThresholdAmount),
-		ThresholdPercent: float64Ref(row.ThresholdPercent),
+		ThresholdAmount:  numericRef(row.ThresholdAmount),
+		ThresholdPercent: numericRef(row.ThresholdPercent),
 	}
 	if len(row.DimensionFilters) > 0 {
 		_ = json.Unmarshal(row.DimensionFilters, &r.DimensionFilter)
@@ -364,8 +341,8 @@ func mapSnapshotFromList(row sqlc.ListSnapshotsRow) Snapshot {
 		Active:           row.IsActive,
 		CreatedBy:        row.CreatedBy,
 		CreatedAt:        row.CreatedAt_2.Time,
-		ThresholdAmount:  float64Ref(row.VrThresholdAmount),
-		ThresholdPercent: float64Ref(row.VrThresholdPercent),
+		ThresholdAmount:  numericRef(row.ThresholdAmount),
+		ThresholdPercent: numericRef(row.ThresholdPercent),
 	}
 
 	if len(row.DimensionFilters) > 0 {
@@ -404,8 +381,8 @@ func mapSnapshotFromGet(row sqlc.GetSnapshotRow) Snapshot {
 		Active:           row.IsActive,
 		CreatedBy:        row.CreatedBy,
 		CreatedAt:        row.CreatedAt_2.Time,
-		ThresholdAmount:  float64Ref(row.VrThresholdAmount),
-		ThresholdPercent: float64Ref(row.VrThresholdPercent),
+		ThresholdAmount:  numericRef(row.ThresholdAmount),
+		ThresholdPercent: numericRef(row.ThresholdPercent),
 	}
 
 	if len(row.DimensionFilters) > 0 {

@@ -150,23 +150,6 @@ func (r *Repository) MarkFailed(ctx context.Context, id int64, msg string) error
 	})
 }
 
-// ListCompanies returns companies ordered by name for dropdowns.
-func (r *Repository) ListCompanies(ctx context.Context) ([]Company, error) {
-	rows, err := r.queries.ListCompanies(ctx)
-	if err != nil {
-		return nil, err
-	}
-	companies := make([]Company, len(rows))
-	for i, row := range rows {
-		companies[i] = Company{
-			ID:   row.ID,
-			Code: row.Code,
-			Name: row.Name,
-		}
-	}
-	return companies, nil
-}
-
 // GetCompany returns company metadata by id.
 func (r *Repository) GetCompany(ctx context.Context, id int64) (Company, error) {
 	row, err := r.queries.GetCompany(ctx, id)
@@ -208,8 +191,8 @@ func (r *Repository) ListRecentPeriods(ctx context.Context, companyID int64, lim
 		limit = 36
 	}
 	rows, err := r.queries.ListRecentPeriods(ctx, sqlc.ListRecentPeriodsParams{
-		Column1: companyID,
-		Limit:   int32(limit),
+		CompanyID: pgtype.Int8{Int64: companyID, Valid: true},
+		PageLimit: int32(limit),
 	})
 	if err != nil {
 		return nil, err
@@ -234,8 +217,8 @@ func (r *Repository) ListVarianceSnapshots(ctx context.Context, companyID int64,
 		limit = 20
 	}
 	rows, err := r.queries.ListVarianceSnapshots(ctx, sqlc.ListVarianceSnapshotsParams{
-		Column1: companyID,
-		Limit:   int32(limit),
+		CompanyID: companyID,
+		PageLimit: int32(limit),
 	})
 	if err != nil {
 		return nil, err

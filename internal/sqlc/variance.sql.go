@@ -52,39 +52,50 @@ func (q *Queries) AggregateBalances(ctx context.Context, arg AggregateBalancesPa
 	return items, nil
 }
 
+const countSnapshots = `-- name: CountSnapshots :one
+SELECT COUNT(*) FROM variance_snapshots vs JOIN variance_rules vr ON vr.id = vs.rule_id WHERE vr.company_id = $1
+`
+
+func (q *Queries) CountSnapshots(ctx context.Context, companyID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countSnapshots, companyID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const getSnapshot = `-- name: GetSnapshot :one
 SELECT vs.id, vs.rule_id, vs.period_id, vs.status, vs.generated_at, vs.generated_by, vs.error_message, vs.payload,
        vs.created_at, vs.updated_at,
        vr.id, vr.company_id, vr.name, vr.comparison_type, vr.base_period_id, vr.compare_period_id, vr.dimension_filters,
-       vr.threshold_amount::float8, vr.threshold_percent::float8, vr.is_active, vr.created_by, vr.created_at
+       vr.threshold_amount, vr.threshold_percent, vr.is_active, vr.created_by, vr.created_at
 FROM variance_snapshots vs
 JOIN variance_rules vr ON vr.id = vs.rule_id
 WHERE vs.id = $1
 `
 
 type GetSnapshotRow struct {
-	ID                 int64                  `json:"id"`
-	RuleID             int64                  `json:"rule_id"`
-	PeriodID           int64                  `json:"period_id"`
-	Status             VarianceSnapshotStatus `json:"status"`
-	GeneratedAt        pgtype.Timestamptz     `json:"generated_at"`
-	GeneratedBy        pgtype.Int8            `json:"generated_by"`
-	ErrorMessage       pgtype.Text            `json:"error_message"`
-	Payload            []byte                 `json:"payload"`
-	CreatedAt          pgtype.Timestamptz     `json:"created_at"`
-	UpdatedAt          pgtype.Timestamptz     `json:"updated_at"`
-	ID_2               int64                  `json:"id_2"`
-	CompanyID          int64                  `json:"company_id"`
-	Name               string                 `json:"name"`
-	ComparisonType     string                 `json:"comparison_type"`
-	BasePeriodID       int64                  `json:"base_period_id"`
-	ComparePeriodID    pgtype.Int8            `json:"compare_period_id"`
-	DimensionFilters   []byte                 `json:"dimension_filters"`
-	VrThresholdAmount  float64                `json:"vr_threshold_amount"`
-	VrThresholdPercent float64                `json:"vr_threshold_percent"`
-	IsActive           bool                   `json:"is_active"`
-	CreatedBy          int64                  `json:"created_by"`
-	CreatedAt_2        pgtype.Timestamptz     `json:"created_at_2"`
+	ID               int64                  `json:"id"`
+	RuleID           int64                  `json:"rule_id"`
+	PeriodID         int64                  `json:"period_id"`
+	Status           VarianceSnapshotStatus `json:"status"`
+	GeneratedAt      pgtype.Timestamptz     `json:"generated_at"`
+	GeneratedBy      pgtype.Int8            `json:"generated_by"`
+	ErrorMessage     pgtype.Text            `json:"error_message"`
+	Payload          []byte                 `json:"payload"`
+	CreatedAt        pgtype.Timestamptz     `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz     `json:"updated_at"`
+	ID_2             int64                  `json:"id_2"`
+	CompanyID        int64                  `json:"company_id"`
+	Name             string                 `json:"name"`
+	ComparisonType   string                 `json:"comparison_type"`
+	BasePeriodID     int64                  `json:"base_period_id"`
+	ComparePeriodID  pgtype.Int8            `json:"compare_period_id"`
+	DimensionFilters []byte                 `json:"dimension_filters"`
+	ThresholdAmount  pgtype.Numeric         `json:"threshold_amount"`
+	ThresholdPercent pgtype.Numeric         `json:"threshold_percent"`
+	IsActive         bool                   `json:"is_active"`
+	CreatedBy        int64                  `json:"created_by"`
+	CreatedAt_2      pgtype.Timestamptz     `json:"created_at_2"`
 }
 
 func (q *Queries) GetSnapshot(ctx context.Context, id int64) (GetSnapshotRow, error) {
@@ -108,8 +119,8 @@ func (q *Queries) GetSnapshot(ctx context.Context, id int64) (GetSnapshotRow, er
 		&i.BasePeriodID,
 		&i.ComparePeriodID,
 		&i.DimensionFilters,
-		&i.VrThresholdAmount,
-		&i.VrThresholdPercent,
+		&i.ThresholdAmount,
+		&i.ThresholdPercent,
 		&i.IsActive,
 		&i.CreatedBy,
 		&i.CreatedAt_2,
@@ -151,58 +162,61 @@ const listSnapshots = `-- name: ListSnapshots :many
 SELECT vs.id, vs.rule_id, vs.period_id, vs.status, vs.generated_at, vs.generated_by, vs.error_message, vs.payload,
        vs.created_at, vs.updated_at,
        vr.id, vr.company_id, vr.name, vr.comparison_type, vr.base_period_id, vr.compare_period_id, vr.dimension_filters,
-       vr.threshold_amount::float8, vr.threshold_percent::float8, vr.is_active, vr.created_by, vr.created_at
+       vr.threshold_amount, vr.threshold_percent, vr.is_active, vr.created_by, vr.created_at
 FROM variance_snapshots vs
 JOIN variance_rules vr ON vr.id = vs.rule_id
+WHERE vr.company_id = $1
 ORDER BY
-  CASE WHEN $3::text = 'created_at' AND $4::text = 'asc' THEN vs.created_at END ASC,
-  CASE WHEN $3::text = 'created_at' AND $4::text = 'desc' THEN vs.created_at END DESC,
-  CASE WHEN $3::text = 'status' AND $4::text = 'asc' THEN vs.status END ASC,
-  CASE WHEN $3::text = 'status' AND $4::text = 'desc' THEN vs.status END DESC,
-  CASE WHEN $3::text = 'period_id' AND $4::text = 'asc' THEN vs.period_id END ASC,
-  CASE WHEN $3::text = 'period_id' AND $4::text = 'desc' THEN vs.period_id END DESC,
+  CASE WHEN $2::text = 'created_at' AND $3::text = 'asc' THEN vs.created_at END ASC,
+  CASE WHEN $2::text = 'created_at' AND $3::text = 'desc' THEN vs.created_at END DESC,
+  CASE WHEN $2::text = 'status' AND $3::text = 'asc' THEN vs.status END ASC,
+  CASE WHEN $2::text = 'status' AND $3::text = 'desc' THEN vs.status END DESC,
+  CASE WHEN $2::text = 'period_id' AND $3::text = 'asc' THEN vs.period_id END ASC,
+  CASE WHEN $2::text = 'period_id' AND $3::text = 'desc' THEN vs.period_id END DESC,
   vs.created_at DESC -- Default
-LIMIT $1 OFFSET $2
+LIMIT $5 OFFSET $4
 `
 
 type ListSnapshotsParams struct {
-	Limit   int32  `json:"limit"`
-	Offset  int32  `json:"offset"`
-	SortBy  string `json:"sort_by"`
-	SortDir string `json:"sort_dir"`
+	CompanyID  int64  `json:"company_id"`
+	SortBy     string `json:"sort_by"`
+	SortDir    string `json:"sort_dir"`
+	PageOffset int32  `json:"page_offset"`
+	PageLimit  int32  `json:"page_limit"`
 }
 
 type ListSnapshotsRow struct {
-	ID                 int64                  `json:"id"`
-	RuleID             int64                  `json:"rule_id"`
-	PeriodID           int64                  `json:"period_id"`
-	Status             VarianceSnapshotStatus `json:"status"`
-	GeneratedAt        pgtype.Timestamptz     `json:"generated_at"`
-	GeneratedBy        pgtype.Int8            `json:"generated_by"`
-	ErrorMessage       pgtype.Text            `json:"error_message"`
-	Payload            []byte                 `json:"payload"`
-	CreatedAt          pgtype.Timestamptz     `json:"created_at"`
-	UpdatedAt          pgtype.Timestamptz     `json:"updated_at"`
-	ID_2               int64                  `json:"id_2"`
-	CompanyID          int64                  `json:"company_id"`
-	Name               string                 `json:"name"`
-	ComparisonType     string                 `json:"comparison_type"`
-	BasePeriodID       int64                  `json:"base_period_id"`
-	ComparePeriodID    pgtype.Int8            `json:"compare_period_id"`
-	DimensionFilters   []byte                 `json:"dimension_filters"`
-	VrThresholdAmount  float64                `json:"vr_threshold_amount"`
-	VrThresholdPercent float64                `json:"vr_threshold_percent"`
-	IsActive           bool                   `json:"is_active"`
-	CreatedBy          int64                  `json:"created_by"`
-	CreatedAt_2        pgtype.Timestamptz     `json:"created_at_2"`
+	ID               int64                  `json:"id"`
+	RuleID           int64                  `json:"rule_id"`
+	PeriodID         int64                  `json:"period_id"`
+	Status           VarianceSnapshotStatus `json:"status"`
+	GeneratedAt      pgtype.Timestamptz     `json:"generated_at"`
+	GeneratedBy      pgtype.Int8            `json:"generated_by"`
+	ErrorMessage     pgtype.Text            `json:"error_message"`
+	Payload          []byte                 `json:"payload"`
+	CreatedAt        pgtype.Timestamptz     `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz     `json:"updated_at"`
+	ID_2             int64                  `json:"id_2"`
+	CompanyID        int64                  `json:"company_id"`
+	Name             string                 `json:"name"`
+	ComparisonType   string                 `json:"comparison_type"`
+	BasePeriodID     int64                  `json:"base_period_id"`
+	ComparePeriodID  pgtype.Int8            `json:"compare_period_id"`
+	DimensionFilters []byte                 `json:"dimension_filters"`
+	ThresholdAmount  pgtype.Numeric         `json:"threshold_amount"`
+	ThresholdPercent pgtype.Numeric         `json:"threshold_percent"`
+	IsActive         bool                   `json:"is_active"`
+	CreatedBy        int64                  `json:"created_by"`
+	CreatedAt_2      pgtype.Timestamptz     `json:"created_at_2"`
 }
 
 func (q *Queries) ListSnapshots(ctx context.Context, arg ListSnapshotsParams) ([]ListSnapshotsRow, error) {
 	rows, err := q.db.Query(ctx, listSnapshots,
-		arg.Limit,
-		arg.Offset,
+		arg.CompanyID,
 		arg.SortBy,
 		arg.SortDir,
+		arg.PageOffset,
+		arg.PageLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -229,8 +243,8 @@ func (q *Queries) ListSnapshots(ctx context.Context, arg ListSnapshotsParams) ([
 			&i.BasePeriodID,
 			&i.ComparePeriodID,
 			&i.DimensionFilters,
-			&i.VrThresholdAmount,
-			&i.VrThresholdPercent,
+			&i.ThresholdAmount,
+			&i.ThresholdPercent,
 			&i.IsActive,
 			&i.CreatedBy,
 			&i.CreatedAt_2,
@@ -278,28 +292,13 @@ func (q *Queries) SavePayload(ctx context.Context, arg SavePayloadParams) error 
 
 const varGetRule = `-- name: VarGetRule :one
 SELECT id, company_id, name, comparison_type, base_period_id, compare_period_id, dimension_filters,
-       threshold_amount::float8, threshold_percent::float8, is_active, created_by, created_at
+       threshold_amount, threshold_percent, is_active, created_by, created_at
 FROM variance_rules WHERE id = $1
 `
 
-type VarGetRuleRow struct {
-	ID               int64              `json:"id"`
-	CompanyID        int64              `json:"company_id"`
-	Name             string             `json:"name"`
-	ComparisonType   string             `json:"comparison_type"`
-	BasePeriodID     int64              `json:"base_period_id"`
-	ComparePeriodID  pgtype.Int8        `json:"compare_period_id"`
-	DimensionFilters []byte             `json:"dimension_filters"`
-	ThresholdAmount  float64            `json:"threshold_amount"`
-	ThresholdPercent float64            `json:"threshold_percent"`
-	IsActive         bool               `json:"is_active"`
-	CreatedBy        int64              `json:"created_by"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
-}
-
-func (q *Queries) VarGetRule(ctx context.Context, id int64) (VarGetRuleRow, error) {
+func (q *Queries) VarGetRule(ctx context.Context, id int64) (VarianceRule, error) {
 	row := q.db.QueryRow(ctx, varGetRule, id)
-	var i VarGetRuleRow
+	var i VarianceRule
 	err := row.Scan(
 		&i.ID,
 		&i.CompanyID,
@@ -318,37 +317,24 @@ func (q *Queries) VarGetRule(ctx context.Context, id int64) (VarGetRuleRow, erro
 }
 
 const varInsertRule = `-- name: VarInsertRule :one
-INSERT INTO variance_rules (company_id, name, comparison_type, base_period_id, compare_period_id, created_by)
-VALUES ($1,$2,$3,$4,$5,$6)
+INSERT INTO variance_rules (company_id, name, comparison_type, base_period_id, compare_period_id, created_by, threshold_amount, threshold_percent)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 RETURNING id, company_id, name, comparison_type, base_period_id, compare_period_id, dimension_filters,
-          threshold_amount::float8, threshold_percent::float8, is_active, created_by, created_at
+          threshold_amount, threshold_percent, is_active, created_by, created_at
 `
 
 type VarInsertRuleParams struct {
-	CompanyID       int64       `json:"company_id"`
-	Name            string      `json:"name"`
-	ComparisonType  string      `json:"comparison_type"`
-	BasePeriodID    int64       `json:"base_period_id"`
-	ComparePeriodID pgtype.Int8 `json:"compare_period_id"`
-	CreatedBy       int64       `json:"created_by"`
+	CompanyID        int64          `json:"company_id"`
+	Name             string         `json:"name"`
+	ComparisonType   string         `json:"comparison_type"`
+	BasePeriodID     int64          `json:"base_period_id"`
+	ComparePeriodID  pgtype.Int8    `json:"compare_period_id"`
+	CreatedBy        int64          `json:"created_by"`
+	ThresholdAmount  pgtype.Numeric `json:"threshold_amount"`
+	ThresholdPercent pgtype.Numeric `json:"threshold_percent"`
 }
 
-type VarInsertRuleRow struct {
-	ID               int64              `json:"id"`
-	CompanyID        int64              `json:"company_id"`
-	Name             string             `json:"name"`
-	ComparisonType   string             `json:"comparison_type"`
-	BasePeriodID     int64              `json:"base_period_id"`
-	ComparePeriodID  pgtype.Int8        `json:"compare_period_id"`
-	DimensionFilters []byte             `json:"dimension_filters"`
-	ThresholdAmount  float64            `json:"threshold_amount"`
-	ThresholdPercent float64            `json:"threshold_percent"`
-	IsActive         bool               `json:"is_active"`
-	CreatedBy        int64              `json:"created_by"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
-}
-
-func (q *Queries) VarInsertRule(ctx context.Context, arg VarInsertRuleParams) (VarInsertRuleRow, error) {
+func (q *Queries) VarInsertRule(ctx context.Context, arg VarInsertRuleParams) (VarianceRule, error) {
 	row := q.db.QueryRow(ctx, varInsertRule,
 		arg.CompanyID,
 		arg.Name,
@@ -356,8 +342,10 @@ func (q *Queries) VarInsertRule(ctx context.Context, arg VarInsertRuleParams) (V
 		arg.BasePeriodID,
 		arg.ComparePeriodID,
 		arg.CreatedBy,
+		arg.ThresholdAmount,
+		arg.ThresholdPercent,
 	)
-	var i VarInsertRuleRow
+	var i VarianceRule
 	err := row.Scan(
 		&i.ID,
 		&i.CompanyID,
@@ -375,39 +363,67 @@ func (q *Queries) VarInsertRule(ctx context.Context, arg VarInsertRuleParams) (V
 	return i, err
 }
 
+const varListPeriods = `-- name: VarListPeriods :many
+SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
+FROM accounting_periods ap
+ORDER BY ap.start_date DESC, ap.id DESC
+LIMIT 120
+`
+
+type VarListPeriodsRow struct {
+	ID        int64       `json:"id"`
+	PeriodID  int64       `json:"period_id"`
+	Name      string      `json:"name"`
+	StartDate pgtype.Date `json:"start_date"`
+	EndDate   pgtype.Date `json:"end_date"`
+}
+
+// The calendar is shared: a ledger period is unique by its dates, whichever
+// company created it. Amounts are filtered by company when aggregated.
+func (q *Queries) VarListPeriods(ctx context.Context) ([]VarListPeriodsRow, error) {
+	rows, err := q.db.Query(ctx, varListPeriods)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []VarListPeriodsRow
+	for rows.Next() {
+		var i VarListPeriodsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PeriodID,
+			&i.Name,
+			&i.StartDate,
+			&i.EndDate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const varListRules = `-- name: VarListRules :many
 SELECT id, company_id, name, comparison_type, base_period_id, compare_period_id, dimension_filters,
-       threshold_amount::float8, threshold_percent::float8, is_active, created_by, created_at
+       threshold_amount, threshold_percent, is_active, created_by, created_at
 FROM variance_rules
-WHERE ($1::bigint = 0 OR company_id = $1)
+WHERE company_id = $1
 ORDER BY created_at DESC
 LIMIT 100
 `
 
-type VarListRulesRow struct {
-	ID               int64              `json:"id"`
-	CompanyID        int64              `json:"company_id"`
-	Name             string             `json:"name"`
-	ComparisonType   string             `json:"comparison_type"`
-	BasePeriodID     int64              `json:"base_period_id"`
-	ComparePeriodID  pgtype.Int8        `json:"compare_period_id"`
-	DimensionFilters []byte             `json:"dimension_filters"`
-	ThresholdAmount  float64            `json:"threshold_amount"`
-	ThresholdPercent float64            `json:"threshold_percent"`
-	IsActive         bool               `json:"is_active"`
-	CreatedBy        int64              `json:"created_by"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
-}
-
-func (q *Queries) VarListRules(ctx context.Context, companyID int64) ([]VarListRulesRow, error) {
+func (q *Queries) VarListRules(ctx context.Context, companyID int64) ([]VarianceRule, error) {
 	rows, err := q.db.Query(ctx, varListRules, companyID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []VarListRulesRow
+	var items []VarianceRule
 	for rows.Next() {
-		var i VarListRulesRow
+		var i VarianceRule
 		if err := rows.Scan(
 			&i.ID,
 			&i.CompanyID,

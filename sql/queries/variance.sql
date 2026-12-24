@@ -1,20 +1,20 @@
 -- name: VarInsertRule :one
-INSERT INTO variance_rules (company_id, name, comparison_type, base_period_id, compare_period_id, created_by)
-VALUES ($1,$2,$3,$4,$5,$6)
+INSERT INTO variance_rules (company_id, name, comparison_type, base_period_id, compare_period_id, created_by, threshold_amount, threshold_percent)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 RETURNING id, company_id, name, comparison_type, base_period_id, compare_period_id, dimension_filters,
-          threshold_amount::float8, threshold_percent::float8, is_active, created_by, created_at;
+          threshold_amount, threshold_percent, is_active, created_by, created_at;
 
 -- name: VarListRules :many
 SELECT id, company_id, name, comparison_type, base_period_id, compare_period_id, dimension_filters,
-       threshold_amount::float8, threshold_percent::float8, is_active, created_by, created_at
+       threshold_amount, threshold_percent, is_active, created_by, created_at
 FROM variance_rules
-WHERE (@company_id::bigint = 0 OR company_id = @company_id)
+WHERE company_id = @company_id
 ORDER BY created_at DESC
 LIMIT 100;
 
 -- name: VarGetRule :one
 SELECT id, company_id, name, comparison_type, base_period_id, compare_period_id, dimension_filters,
-       threshold_amount::float8, threshold_percent::float8, is_active, created_by, created_at
+       threshold_amount, threshold_percent, is_active, created_by, created_at
 FROM variance_rules WHERE id = $1;
 
 -- name: InsertSnapshot :one
@@ -26,9 +26,10 @@ RETURNING id, rule_id, period_id, status, generated_at, generated_by, error_mess
 SELECT vs.id, vs.rule_id, vs.period_id, vs.status, vs.generated_at, vs.generated_by, vs.error_message, vs.payload,
        vs.created_at, vs.updated_at,
        vr.id, vr.company_id, vr.name, vr.comparison_type, vr.base_period_id, vr.compare_period_id, vr.dimension_filters,
-       vr.threshold_amount::float8, vr.threshold_percent::float8, vr.is_active, vr.created_by, vr.created_at
+       vr.threshold_amount, vr.threshold_percent, vr.is_active, vr.created_by, vr.created_at
 FROM variance_snapshots vs
 JOIN variance_rules vr ON vr.id = vs.rule_id
+WHERE vr.company_id = @company_id
 ORDER BY
   CASE WHEN @sort_by::text = 'created_at' AND @sort_dir::text = 'asc' THEN vs.created_at END ASC,
   CASE WHEN @sort_by::text = 'created_at' AND @sort_dir::text = 'desc' THEN vs.created_at END DESC,
@@ -37,13 +38,16 @@ ORDER BY
   CASE WHEN @sort_by::text = 'period_id' AND @sort_dir::text = 'asc' THEN vs.period_id END ASC,
   CASE WHEN @sort_by::text = 'period_id' AND @sort_dir::text = 'desc' THEN vs.period_id END DESC,
   vs.created_at DESC -- Default
-LIMIT $1 OFFSET $2;
+LIMIT @page_limit OFFSET @page_offset;
+
+-- name: CountSnapshots :one
+SELECT COUNT(*) FROM variance_snapshots vs JOIN variance_rules vr ON vr.id = vs.rule_id WHERE vr.company_id = @company_id;
 
 -- name: GetSnapshot :one
 SELECT vs.id, vs.rule_id, vs.period_id, vs.status, vs.generated_at, vs.generated_by, vs.error_message, vs.payload,
        vs.created_at, vs.updated_at,
        vr.id, vr.company_id, vr.name, vr.comparison_type, vr.base_period_id, vr.compare_period_id, vr.dimension_filters,
-       vr.threshold_amount::float8, vr.threshold_percent::float8, vr.is_active, vr.created_by, vr.created_at
+       vr.threshold_amount, vr.threshold_percent, vr.is_active, vr.created_by, vr.created_at
 FROM variance_snapshots vs
 JOIN variance_rules vr ON vr.id = vs.rule_id
 WHERE vs.id = $1;
@@ -74,3 +78,11 @@ GROUP BY acc.code, acc.name;
 -- name: VarLoadAccountingPeriod :one
 SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
 FROM accounting_periods ap WHERE ap.id = $1;
+
+-- The calendar is shared: a ledger period is unique by its dates, whichever
+-- company created it. Amounts are filtered by company when aggregated.
+-- name: VarListPeriods :many
+SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
+FROM accounting_periods ap
+ORDER BY ap.start_date DESC, ap.id DESC
+LIMIT 120;
