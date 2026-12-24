@@ -36,7 +36,7 @@ func (r *scopeRepo) record(scope reports.BalanceScope) ([]reports.AccountBalance
 	return goldenRepo{}.ListBalances(context.Background(), scope)
 }
 
-func (r *scopeRepo) List(context.Context) ([]accounts.Account, error) { return nil, nil }
+func (r *scopeRepo) List(context.Context, int64) ([]accounts.Account, error) { return nil, nil }
 func (r *scopeRepo) ListBalances(_ context.Context, scope reports.BalanceScope) ([]reports.AccountBalance, error) {
 	return r.record(scope)
 }

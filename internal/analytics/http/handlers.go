@@ -192,7 +192,8 @@ func (h *Handler) handlePDF(w http.ResponseWriter, r *http.Request) {
 	}
 	pdfBytes, err := h.pdf.RenderDashboard(ctx, payload)
 	if err != nil {
-		h.handleServerError(w, "render pdf", err)
+		h.logError("render pdf", err)
+		http.Error(w, "Layanan PDF tidak dapat dihubungi / The PDF service cannot be reached", http.StatusBadGateway)
 		return
 	}
 

@@ -69,7 +69,6 @@ sql/queries/logistics.sql:GetTrip # pre-existing (audit 2026-11-04), tracked in 
 sql/queries/logistics.sql:UpdateTripStatus # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/masterdata.sql:UpdateCategory # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/masterdata.sql:UpdateSupplier # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
-sql/queries/masterdata.sql:DeleteBranch # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/masterdata.sql:UpdateProduct # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/masterdata.sql:DeleteProduct # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/masterdata.sql:SoftDeleteProduct # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)

@@ -53,7 +53,7 @@ func (p *PDFExporter) RenderDashboard(ctx context.Context, payload DashboardPayl
 	if _, err := io.WriteString(part, html); err != nil {
 		return nil, err
 	}
-	if err := writer.WriteField("waitDelay", "500"); err != nil {
+	if err := writer.WriteField("waitDelay", "500ms"); err != nil {
 		return nil, err
 	}
 	if err := writer.Close(); err != nil {

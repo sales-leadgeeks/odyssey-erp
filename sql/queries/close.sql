@@ -6,7 +6,7 @@ FROM accounting_periods ap
 LEFT JOIN LATERAL (
     SELECT id
     FROM period_close_runs r
-    WHERE r.period_id = ap.id AND r.status <> 'CANCELLED'
+    WHERE r.period_id = ap.id AND r.company_id = $1 AND r.status <> 'CANCELLED'
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE

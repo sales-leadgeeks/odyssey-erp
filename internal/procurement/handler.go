@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +62,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/pos/new", h.showPOForm)
 		r.Get("/grns", h.handleListGRNs)
 		r.Get("/grns/new", h.showGRNForm)
+		r.Get("/grns/{id}", h.showGRN)
 
 	})
 	r.Group(func(r chi.Router) {
@@ -502,6 +504,33 @@ func (h *Handler) createGRN(w http.ResponseWriter, r *http.Request) {
 	h.redirectWithFlash(w, r, "/procurement/grns", "success", "GRN dibuat")
 }
 
+// showGRN shows a goods receipt and lets it be posted while it is a draft.
+func (h *Handler) showGRN(w http.ResponseWriter, r *http.Request) {
+	companyID, ok := requireCompany(w, r)
+	if !ok {
+		return
+	}
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	doc, err := h.service.GRNDocument(r.Context(), companyID, id)
+	if errors.Is(err, ErrNotFound) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
+	if err != nil {
+		h.logger.Error("show GRN", slog.Any("error", err), slog.Int64("id", id))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return
+	}
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		h.logger.Error("GRN permissions", slog.Any("error", err))
+	}
+	h.render(w, r, "pages/procurement/grn_detail.html", map[string]any{
+		"GRN": doc.GRN, "Lines": doc.Lines, "Supplier": doc.Supplier, "Warehouse": doc.Warehouse, "PONumber": doc.PONumber,
+		"CanPost": doc.GRN.Status == GRNStatusDraft && slices.Contains(granted, "procurement.edit"),
+	}, http.StatusOK)
+}
+
 func (h *Handler) postGRN(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireCompany(w, r); !ok {
 		return
@@ -515,7 +544,7 @@ func (h *Handler) postGRN(w http.ResponseWriter, r *http.Request) {
 		h.render(w, r, "pages/procurement/grn_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusBadRequest)
 		return
 	}
-	h.redirectWithFlash(w, r, "/procurement/grns", "success", "GRN diposting")
+	h.redirectWithFlash(w, r, "/procurement/grns/"+strconv.FormatInt(id, 10), "success", "GRN diposting")
 }
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, template string, data map[string]any, status int) {

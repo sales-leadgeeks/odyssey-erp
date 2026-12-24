@@ -1,0 +1,36 @@
+{{ define "pages/logistics/new_rate_card.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}New Rate Card{{ end }}
+{{ define "content" }}
+{{ $form := .Data.Form }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Kartu tarif baru / New rate card</h1>
+            <p class="page-subtitle">Tarif angkutan menurut rute, tingkat layanan, dan masa berlaku. / Freight price by route, service level and validity.</p>
+        </div>
+        <div class="page-header__actions"><a href="/logistics/rate-cards" class="btn btn--secondary">Batal / Cancel</a></div>
+    </header>
+    <div class="page-content">
+        {{ if .Data.Error }}<div class="feedback feedback--error" role="alert"><div class="feedback__content">{{ .Data.Error }}</div></div>{{ end }}
+        <form class="card p-4" method="post" action="/logistics/rate-cards/new">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="origin_city">Kota asal / Origin city</label><input class="form-input" id="origin_city" name="origin_city" required maxlength="100" value="{{ $form.Get "origin_city" }}"></div>
+                <div class="form-group"><label class="form-label" for="origin_country">Negara asal / Origin country</label><input class="form-input" id="origin_country" name="origin_country" required maxlength="100" value="{{ or ($form.Get "origin_country") "ID" }}"></div>
+                <div class="form-group"><label class="form-label" for="destination_city">Kota tujuan / Destination city</label><input class="form-input" id="destination_city" name="destination_city" required maxlength="100" value="{{ $form.Get "destination_city" }}"></div>
+                <div class="form-group"><label class="form-label" for="destination_country">Negara tujuan / Destination country</label><input class="form-input" id="destination_country" name="destination_country" required maxlength="100" value="{{ or ($form.Get "destination_country") "ID" }}"></div>
+                <div class="form-group"><label class="form-label" for="service_level">Layanan / Service level</label><select class="form-select" id="service_level" name="service_level" required>{{ range .Data.ServiceLevels }}<option value="{{ . }}" {{ if eq (printf "%s" .) ($form.Get "service_level") }}selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="currency">Mata uang / Currency</label><input class="form-input" id="currency" name="currency" required minlength="3" maxlength="3" value="{{ or ($form.Get "currency") "IDR" }}"></div>
+                <div class="form-group"><label class="form-label" for="base_rate">Tarif dasar / Base rate</label><input class="form-input" id="base_rate" name="base_rate" inputmode="decimal" required value="{{ $form.Get "base_rate" }}"></div>
+                <div class="form-group"><label class="form-label" for="per_kg_rate">Tarif per kg / Rate per kg</label><input class="form-input" id="per_kg_rate" name="per_kg_rate" inputmode="decimal" value="{{ $form.Get "per_kg_rate" }}"></div>
+                <div class="form-group"><label class="form-label" for="per_cbm_rate">Tarif per m³ / Rate per m³</label><input class="form-input" id="per_cbm_rate" name="per_cbm_rate" inputmode="decimal" value="{{ $form.Get "per_cbm_rate" }}"></div>
+                <div class="form-group"><label class="form-label" for="min_weight_kg">Berat minimum (kg) / Minimum weight</label><input class="form-input" id="min_weight_kg" name="min_weight_kg" inputmode="decimal" value="{{ $form.Get "min_weight_kg" }}"></div>
+                <div class="form-group"><label class="form-label" for="max_weight_kg">Berat maksimum (kg) / Maximum weight</label><input class="form-input" id="max_weight_kg" name="max_weight_kg" inputmode="decimal" value="{{ $form.Get "max_weight_kg" }}"></div>
+                <div class="form-group"><label class="form-label" for="effective_date">Berlaku sejak / Valid from</label><input class="form-input" type="date" id="effective_date" name="effective_date" required value="{{ or ($form.Get "effective_date") .Data.Today }}"></div>
+                <div class="form-group"><label class="form-label" for="expiration_date">Berlaku sampai / Valid until</label><input class="form-input" type="date" id="expiration_date" name="expiration_date" value="{{ $form.Get "expiration_date" }}"></div>
+            </div>
+            <div class="card__footer flex justify-end gap-3"><button type="submit" class="btn btn--primary">Simpan / Save</button></div>
+        </form>
+    </div>
+</div>
+{{ end }}

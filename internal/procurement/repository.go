@@ -204,6 +204,27 @@ func (r *Repository) GetPO(ctx context.Context, id int64) (PurchaseOrder, []POLi
 }
 
 // GetGRN returns GRN and lines.
+// GRNDocument reads a goods receipt of the company, or ErrNotFound.
+func (r *Repository) GRNDocument(ctx context.Context, companyID, id int64) (GRNDocument, error) {
+	var d GRNDocument
+	err := r.pool.QueryRow(ctx, `SELECT g.id, g.number, g.status, g.received_at, g.note, s.name, w.name, COALESCE(o.number, '')
+		FROM grns g JOIN suppliers s ON s.id=g.supplier_id JOIN warehouses w ON w.id=g.warehouse_id JOIN branches b ON b.id=w.branch_id LEFT JOIN pos o ON o.id=g.po_id
+		WHERE g.id=$1 AND COALESCE(g.company_id, b.company_id)=$2`, id, companyID).
+		Scan(&d.GRN.ID, &d.GRN.Number, &d.GRN.Status, &d.GRN.ReceivedAt, &d.GRN.Note, &d.Supplier, &d.Warehouse, &d.PONumber)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return GRNDocument{}, ErrNotFound
+	}
+	if err != nil {
+		return GRNDocument{}, err
+	}
+	rows, err := r.pool.Query(ctx, `SELECT p.sku||' — '||p.name, TRIM_SCALE(l.qty)::text, ROUND(l.unit_cost,2)::text FROM grn_lines l JOIN products p ON p.id=l.product_id WHERE l.grn_id=$1 ORDER BY l.id`, id)
+	if err != nil {
+		return GRNDocument{}, err
+	}
+	d.Lines, err = pgx.CollectRows(rows, pgx.RowToStructByPos[GRNDocumentLine])
+	return d, err
+}
+
 func (r *Repository) GetGRN(ctx context.Context, id int64) (GoodsReceipt, []GRNLine, error) {
 	row, err := r.queries.GetGRN(ctx, id)
 	if err != nil {

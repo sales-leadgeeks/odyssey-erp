@@ -101,6 +101,17 @@ type GoodsReceipt struct {
 	Note        string
 }
 
+// GRNDocument is a goods receipt as a page shows it. Amounts are text, exactly
+// as stored.
+type GRNDocument struct {
+	GRN                           GoodsReceipt
+	Supplier, Warehouse, PONumber string
+	Lines                         []GRNDocumentLine
+}
+
+// GRNDocumentLine is one line of a GRNDocument.
+type GRNDocumentLine struct{ Product, Quantity, UnitCost string }
+
 // GRNLine describes received goods.
 type GRNLine struct {
 	ID            int64

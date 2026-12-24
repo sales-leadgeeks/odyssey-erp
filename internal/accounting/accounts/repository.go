@@ -10,7 +10,7 @@ import (
 )
 
 type Repository interface {
-	List(ctx context.Context) ([]Account, error)
+	List(ctx context.Context, companyID int64) ([]Account, error)
 	ListBalances(ctx context.Context, scope reports.BalanceScope) ([]reports.AccountBalance, error)
 	ListBalancesForPeriod(ctx context.Context, scope reports.BalanceScope, year int, month time.Month) ([]reports.AccountBalance, error)
 	ListBalancesForPeriodAndDimensions(ctx context.Context, scope reports.BalanceScope, year int, month time.Month, filter reports.DimensionFilter) ([]reports.AccountBalance, error)
@@ -127,8 +127,8 @@ func NewRepository(db Querier) Repository {
 	return &repository{db: db}
 }
 
-func (r *repository) List(ctx context.Context) ([]Account, error) {
-	rows, err := r.db.Query(ctx, `SELECT id, code, name, type, parent_id, is_active, created_at, updated_at FROM accounts ORDER BY code`)
+func (r *repository) List(ctx context.Context, companyID int64) ([]Account, error) {
+	rows, err := r.db.Query(ctx, `SELECT id, code, name, type, parent_id, is_active, created_at, updated_at FROM accounts WHERE company_id=$1 OR company_id IS NULL ORDER BY code`, companyID)
 	if err != nil {
 		return nil, err
 	}

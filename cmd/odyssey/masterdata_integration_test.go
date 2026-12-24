@@ -117,3 +117,76 @@ func TestMasterDataInUseIsNotDeleted(t *testing.T) {
 	remove("companies", fresh)
 	require.False(t, exists("companies", fresh))
 }
+
+func TestChartOfAccountsCanBeEdited(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	other, _, _ := f.company("B")
+	editor := f.user("editor", company, "finance.gl.view", "finance.gl.edit")
+	f.user("reader", company, "finance.gl.view")
+	c, reader := f.signIn("editor"), f.signIn("reader")
+	code := func(s string) string { return s + f.suffix[8:] }
+	form := func(c, name, kind string, parent int64) url.Values {
+		return url.Values{"code": {code(c)}, "name": {name}, "type": {kind}, "parent_id": {fmt.Sprint(parent)}, "is_active": {"on"}}
+	}
+	post := func(path string, v url.Values) int { return c.do(http.MethodPost, path, v, nil).Code }
+	id := func(c string) int64 { return f.id(`SELECT COALESCE(MIN(id),0) FROM accounts WHERE code=$1`, code(c)) }
+
+	require.Equal(t, http.StatusForbidden, reader.do(http.MethodPost, "/accounting/coa", form("R", "x", "ASSET", 0), nil).Code)
+	require.Equal(t, http.StatusSeeOther, post("/accounting/coa", form("P", "Cash", "ASSET", 0)))
+	parent := id("P")
+	require.EqualValues(t, company, f.id(`SELECT company_id FROM accounts WHERE id=$1`, parent))
+	require.Equal(t, http.StatusSeeOther, post("/accounting/coa", form("K", "Petty cash", "ASSET", parent)))
+	child := id("K")
+	foreign := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Foreign','ASSET',$2) RETURNING id`, code("F"), other)
+	shared := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Shared','ASSET') RETURNING id`, code("S"))
+	for name, v := range map[string]url.Values{
+		"a code that is taken":     form("P", "Twice", "ASSET", 0),
+		"another company's parent": form("X", "x", "ASSET", foreign),
+		"a parent of another type": form("X", "x", "REVENUE", parent),
+		"an unknown type":          form("X", "x", "MAGIC", 0),
+		"no name":                  form("X", " ", "ASSET", 0),
+	} {
+		require.Equal(t, http.StatusBadRequest, post("/accounting/coa", v), name)
+	}
+	require.Zero(t, id("X"))
+	edit := func(id int64) string { return fmt.Sprintf("/accounting/coa/%d/edit", id) }
+	require.Equal(t, http.StatusBadRequest, post(edit(parent), form("P", "Cash", "ASSET", child)), "a circle")
+	require.Equal(t, http.StatusNotFound, post(edit(foreign), form("F", "Mine", "ASSET", 0)))
+	require.Equal(t, http.StatusForbidden, post(edit(shared), form("S", "Mine", "ASSET", 0)))
+	require.Equal(t, http.StatusSeeOther, post(edit(child), form("K", "Petty cash box", "ASSET", parent)))
+	require.Contains(t, c.do(http.MethodGet, edit(child), nil, nil).Body.String(), "Petty cash box")
+
+	_, ledger := f.period(company, 2083, 1)
+	entry := f.id(`INSERT INTO journal_entries(period_id,date,source_module,memo,status) SELECT id,start_date,'SUITE','x','POSTED' FROM periods WHERE id=$1 RETURNING id`, ledger)
+	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id) VALUES($1,$2,1,0,$3)`, entry, child, company)
+	require.Equal(t, http.StatusBadRequest, post(edit(child), form("K", "Petty cash box", "EXPENSE", 0)), "it has entries")
+
+	list := c.do(http.MethodGet, "/accounting/coa", nil, nil).Body.String()
+	require.Contains(t, list, code("K"))
+	require.Contains(t, list, code("S"))
+	require.NotContains(t, list, code("F"))
+	require.EqualValues(t, 3, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='account' AND actor_id=$1`, editor))
+}
+
+func TestRateCardForm(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	f.user("planner", company, "logistics.freight.view", "logistics.freight.manage")
+	f.user("reader", company, "logistics.freight.view")
+	c := f.signIn("planner")
+	form := func(rate, until string) url.Values {
+		return url.Values{"origin_city": {"Kediri"}, "origin_country": {"ID"}, "destination_city": {"Surabaya"}, "destination_country": {"ID"}, "service_level": {"EXPRESS"}, "currency": {"idr"}, "base_rate": {rate}, "per_kg_rate": {"1500.50"}, "effective_date": {"2026-02-01"}, "expiration_date": {until}}
+	}
+	cards := func() int64 { return f.id(`SELECT COUNT(*) FROM rate_cards WHERE company_id=$1`, company) }
+	require.Equal(t, http.StatusForbidden, f.signIn("reader").do(http.MethodPost, "/logistics/rate-cards/new", form("1", ""), nil).Code)
+	for _, bad := range []url.Values{form("NaN", ""), form("-5", ""), form("", ""), form("10", "2026-01-01")} {
+		w := c.do(http.MethodPost, "/logistics/rate-cards/new", bad, nil)
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		require.Contains(t, w.Body.String(), `value="Kediri"`, "what was typed stays")
+	}
+	require.Zero(t, cards())
+	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, "/logistics/rate-cards/new", form("250000", "2026-12-31"), nil).Code)
+	require.EqualValues(t, 1, cards())
+	require.Contains(t, c.do(http.MethodGet, "/logistics/rate-cards", nil, nil).Body.String(), "Surabaya")
+}

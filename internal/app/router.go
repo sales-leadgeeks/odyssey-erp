@@ -845,6 +845,14 @@ func NewRouter(params RouterParams) http.Handler {
 		})
 	})
 
+	logisticsRoute(shared.PermLogisticsFreightManage).Get("/logistics/rate-cards/new", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		params.renderRateCardForm(w, r, csrfForReq(r), "", http.StatusOK)
+	})
+	logisticsRoute(shared.PermLogisticsFreightManage).Post("/logistics/rate-cards/new", func(w http.ResponseWriter, r *http.Request) {
+		params.createRateCard(w, r, identity(r), csrfForReq(r))
+	})
+
 	logisticsRoute(shared.PermLogisticsFreightView, shared.PermLogisticsFreightManage).Get("/logistics/freight", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		companyID := identity(r).CompanyID
@@ -957,6 +965,7 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.AccountingHandler != nil {
 		r.Route("/accounting", companyScoped(func(r chi.Router) {
+			r.Use(params.masterDataScope(globalRoles)) // the chart of accounts is master data
 			useCoreScope(r, shared.PermFinanceGLView)
 			r.Use(params.readWrite([]string{shared.PermFinanceGLView}, []string{shared.PermFinanceGLEdit}))
 			params.AccountingHandler.MountRoutes(r)

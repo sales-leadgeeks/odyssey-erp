@@ -80,6 +80,9 @@ func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, c
 
 	// Handlers
 	accountHandler := accounts.NewHandler(logger, accountService, templates)
+	if db != nil {
+		accountHandler.EnableEditing(db)
+	}
 	journalHandler := journals.NewHandler(logger, journalService, templates, db, csrf)
 	banksHandler := banks.NewHandler(logger, bankService, templates, csrf)
 

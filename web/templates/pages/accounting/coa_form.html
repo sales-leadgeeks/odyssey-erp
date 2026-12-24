@@ -1,0 +1,18 @@
+{{ define "pages/accounting/coa_form.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}{{ template "partials/masterdata/form.html" . }}{{ end }}
+{{ define "ui-page-header-title" }}{{ .Title }}{{ end }}
+{{ define "ui-page-header-subtitle" }}Akun menentukan letak transaksi di laporan keuangan. / An account decides where a transaction appears in the financial statements.{{ end }}
+{{ define "ui-page-header-actions" }}<a class="btn btn--secondary" href="/accounting/coa">Kembali / Back</a>{{ end }}
+{{ define "masterdata-form-action" }}{{ if .Data.Account.ID }}/accounting/coa/{{ .Data.Account.ID }}/edit{{ else }}/accounting/coa{{ end }}{{ end }}
+{{ define "masterdata-form-cancel-url" }}/accounting/coa{{ end }}
+{{ define "masterdata-form-fields" }}
+<div class="form-grid">
+    <div class="form-group"><label class="form-label" for="code">Kode / Code</label><input class="form-input" id="code" name="code" required maxlength="20" value="{{ .Data.Account.Code }}"></div>
+    <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" required maxlength="120" value="{{ .Data.Account.Name }}"></div>
+    <div class="form-group"><label class="form-label" for="type">Tipe / Type</label><select class="form-select" id="type" name="type" required><option value="">-- pilih / choose --</option>{{ range .Data.Types }}<option value="{{ . }}" {{ if eq . $.Data.Account.Type }}selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
+    <div class="form-group"><label class="form-label" for="parent_id">Akun induk / Parent account</label><select class="form-select" id="parent_id" name="parent_id"><option value="">-- tidak ada / none --</option>{{ range .Data.Parents }}<option value="{{ .ID }}" {{ if eq .ID $.Data.ParentID }}selected{{ end }}>{{ .Code }} — {{ .Name }} ({{ .Type }})</option>{{ end }}</select></div>
+</div>
+<label class="check mt-6"><input class="check__input" type="checkbox" name="is_active" {{ if .Data.Account.IsActive }}checked{{ end }}> Aktif / Active</label>
+{{ if and (not .Data.Account.ID) .Data.MayShare }}<label class="check mt-6"><input class="check__input" type="checkbox" name="for_everyone" {{ if .Data.ForEveryone }}checked{{ end }}> Dipakai semua perusahaan / Used by every company</label>{{ end }}
+{{ end }}

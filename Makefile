@@ -73,7 +73,7 @@ integration-test:
 # Renders a PDF with a real Gotenberg and delivers it through a real SMTP server.
 # Needs GOTENBERG_URL, SMTP_HOST, SMTP_PORT and MAILPIT_URL on this machine.
 live-check:
-	$(GO_BIN) test -tags live -count=1 ./internal/docmail
+	$(GO_BIN) test -tags live -count=1 ./internal/docmail ./internal/analytics/export
 
 docs-check:
 	bash scripts/check-docs.sh

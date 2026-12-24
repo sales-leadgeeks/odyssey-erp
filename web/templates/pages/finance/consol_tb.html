@@ -14,6 +14,7 @@
         </div>
     </div>
     <div class="page-header__actions">
+        {{ if and (gt .Data.Filters.GroupID 0) .Data.Filters.Period }}
         <a href="/finance/consol/tb/export.csv?group={{ .Data.Filters.GroupID }}&period={{ .Data.Filters.Period }}{{ if .Data.Filters.Entities }}&entities={{ range $i, $id := .Data.Filters.Entities }}{{ if $i }},{{ end }}{{ $id }}{{ end }}{{ end }}"
             class="btn btn--secondary">
             Export CSV
@@ -22,6 +23,7 @@
             class="btn btn--secondary">
             Export PDF
         </a>
+        {{ end }}
     </div>
 </header>
 

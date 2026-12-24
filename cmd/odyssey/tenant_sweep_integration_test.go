@@ -317,6 +317,7 @@ func TestTenantSweep(t *testing.T) {
 // sharedPages show records that belong to no company, or to the installation.
 var sharedPages = map[string]string{
 	"/accounting/journals/{id}":                               "seeded entries carry no company; journals get one in backlog item F-25",
+	"/accounting/coa/{id}/edit":                               "seeded accounts have no company; saving takes org.edit",
 	"/masterdata/units/{id}":                                  "units have no company",
 	"/masterdata/units/{id}/edit":                             "units have no company; saving takes org.edit",
 	"/masterdata/taxes/{id}":                                  "taxes have no company",

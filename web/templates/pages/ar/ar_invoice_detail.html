@@ -22,7 +22,7 @@
             </p>
         </div>
         <div class="page-header__actions">
-            {{ if or (eq (printf "%s" $inv.Status) "POSTED") (eq (printf "%s" $inv.Status) "PAID") }}<a href="/delivery/orders/{{ $inv.DeliveryOrderID }}/returns/new" class="btn btn--primary">Create Return</a>{{ end }}
+            {{ if and $inv.DeliveryOrderID (or (eq (printf "%s" $inv.Status) "POSTED") (eq (printf "%s" $inv.Status) "PAID")) }}<a href="/delivery/orders/{{ $inv.DeliveryOrderID }}/returns/new" class="btn btn--primary">Create Return</a>{{ end }}
             {{ if eq (printf "%s" $inv.Status) "POSTED" }}
             <form action="/finance/ar/invoices/{{ $inv.ID }}/email" method="post" class="inline-form">
                 <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">

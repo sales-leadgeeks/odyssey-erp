@@ -74,7 +74,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-11 | Overdue invoice scan selects missing columns (`jobs/scheduler.go:31`) | done 2800dab |
 | F-12 | AR/AP aging in analytics needs a month-end `as_of` the view never has (`sql/queries/analytics.sql:29`) | todo |
 | F-13 | AR payments post no cash journal (`internal/ar/service.go:726`); captured amount ignored for online payments (`ar/events.go:87`); worker AR service lacks ledger, tax, FX and audit wiring (`cmd/worker/main.go:625`) | todo |
-| F-14 | Analytics PDF sends a unit-less `waitDelay` (`internal/analytics/export/pdf.go:56`) | todo |
+| F-14 | Analytics PDF sends a unit-less `waitDelay` (`internal/analytics/export/pdf.go:56`) | done, checked with Gotenberg in `make live-check` |
 | F-15 | Period validation at start-up queries a missing column (`cmd/odyssey/main.go:161`) | done 2800dab |
 | F-16 | Delivery edit loads no lines and drops changes; creation needs an id the UI never shows; returns restock at sales price (`internal/delivery/orders/service.go:479,946`); failures flash as success (`handler.go:402`) | todo |
 | F-17 | Sales: line-item scripts collide, no order email button, credit limit / quotation validity / inactive customer unenforced | todo |
@@ -95,7 +95,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-32 | Elimination posting uses a random source id and three commits (`internal/elimination/service.go:133`) | todo |
 | F-33 | AP matching: quantity compared with the PO rather than the receipt, resolved exceptions never postable, `from-grn` and `from-po` drafts skip matching, tax always 0, no policy UI (`internal/ap/matching.go:89`) | todo |
 | F-34 | AR invoice and payment forms post to a GET-only path (`web/templates/pages/ar/ar_invoice_form.html:14`); detail page has no post, void or email action | doing: forms and actions done dc0add2; voiding a posted invoice waits for F-23 |
-| F-35 | Chart of accounts create/edit links 404 and no write service; no budget or account-mapping UI | todo |
+| F-35 | Chart of accounts create/edit links 404 and no write service; no budget or account-mapping UI | doing: accounts can be created and edited; budget and account-mapping pages open |
 | F-36 | Variance rule without thresholds breaks its pages (`internal/sqlc/variance.sql.go`); report schedules page errors once a schedule exists; schedule enable is a no-op | done 377a3cf |
 | F-37 | Period policy documents reopen, override and nightly GL integrity that do not exist (`jobs/gl_integrity.go:9`) | todo |
 | F-38 | Treasury settlement marks SETTLED without AP payment or ledger (`cmd/odyssey/main.go`); bank feeds have no connection route | todo |
@@ -116,11 +116,11 @@ title and module only. Rediscover the detail from the code; fix them early.
 | L-10 | Procurement audit never stored: actor 0 (`internal/procurement/service.go:902,530`) | todo |
 | L-11 | Contracts: create fixed in a0d318c; still no submit route, JSON-only, templates never rendered, scorecard and expiry jobs are TODO, variances never checked on PO approval (`internal/procurement/contracts_integration.go`) | doing |
 | L-12 | Purchase returns have no routes (`internal/procurement/service.go:616`) | todo |
-| L-13 | Logistics: `logistics.NewHandler` never built, trip completion skips effects (`internal/logistics/service.go:262-437`), dead links, forms without tokens, invoice button posts nothing | todo |
+| L-13 | Logistics: `logistics.NewHandler` never built, trip completion skips effects (`internal/logistics/service.go:262-437`), dead links, forms without tokens, invoice button posts nothing | doing: rate card form, form tokens and dead links done; `logistics.NewHandler`, trip effects and the invoice button open |
 | L-14 | WMS: wave and bin creation use a missing column (`internal/wms/handler.go:123`), ship never deducts stock (`repository.go:50`), `/wms/operations` is mock data | todo |
 | L-15 | Distribution: 500 for unknown ids and holds, unlocked approval, loads stuck in DISPATCHED (`service.go:368`), some rule types block every load (`service.go:331`) | todo |
 | L-16 | Freight ledger posting never wired; account codes used as ids (`internal/freight/gl_posting.go:49`) | todo |
-| L-17 | Procurement UI: no PR submit or list, no GRN post button, no PO reject, one-line forms, dead detail links, no navigation | todo |
+| L-17 | Procurement UI: no PR submit or list, no GRN post button, no PO reject, one-line forms, dead detail links, no navigation | doing: receipt page with posting, dead links done; request list and submit, PO reject, multi-line forms, navigation open |
 | L-18 | `inventory:revaluation` and `procurement:reindex` only print and are never enqueued (`jobs/`) | todo |
 | L-19 | UI and seed create suppliers/products without company, which RFQ and WMS then reject | doing: UI stamps the company 1e34d0d; seed still creates shared products and suppliers |
 
@@ -155,7 +155,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Id | Item | Status |
 |---|---|---|
 | X-01 | `/close-runs` is not served by the bounded profiles although `/accounting/periods` links to it (`internal/app/capabilities.go`): serve it in v0.11-finance, hide the action in v0.10-core | done |
-| X-02 | Template link sweep: every static `href`, `action` and script URL must match a registered route in each profile that serves the page | todo |
+| X-02 | Template link sweep: every static `href`, `action` and script URL must match a registered route in each profile that serves the page | done: `TestLinksLeadSomewhere` follows every link, form and asset in the three profiles |
 | X-03 | Tenant sweep: an administrator of company B requests every by-id route with ids of company A; extends `cmd/odyssey/access_sweep_integration_test.go` | done 8935ce1; extend its examples as the seed grows (40 of 82 by-id pages have none yet) |
 | X-04 | POS catalog GET creates a terminal and a session (`internal/pos/handler.go`) | todo |
 | X-05 | `make vet` does not see integration-tagged files; add `go vet -tags integration` | done |

@@ -19,7 +19,7 @@
     <div class="page-content">
         <div class="card card--lg">
             <form method="post" action="/logistics/trips/new">
-                {{ .Data.CSRFField }}
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
 
                 <div class="card__header">
                     <h2 class="card__title">Trip Details</h2>

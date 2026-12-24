@@ -1,0 +1,40 @@
+{{ define "pages/procurement/grn_detail.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Goods Receipt {{ .Data.GRN.Number }}{{ end }}
+{{ define "content" }}
+{{ $grn := .Data.GRN }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Penerimaan barang / Goods receipt</h1>
+            <p class="page-subtitle">{{ $grn.Number }} · {{ $grn.Status }} · {{ $grn.ReceivedAt.Format "02 Jan 2006" }} · {{ .Data.Warehouse }}</p>
+        </div>
+        <div class="page-header__actions">
+            <a href="/procurement/grns" class="btn btn--secondary">Kembali / Back</a>
+            {{ if .Data.CanPost }}
+            <form method="post" action="/procurement/grns/{{ $grn.ID }}/post" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <button type="submit" class="btn btn--primary">Posting ke stok / Post to stock</button>
+            </form>
+            {{ end }}
+        </div>
+    </header>
+    <div class="page-content">
+        <div class="card p-4">
+            <p><strong>Pemasok / Supplier</strong>: {{ .Data.Supplier }}</p>
+            <p><strong>PO</strong>: {{ or .Data.PONumber "-" }}</p>
+            {{ if $grn.Note }}<p><strong>Catatan / Note</strong>: {{ $grn.Note }}</p>{{ end }}
+        </div>
+        <div class="card p-0 overflow-hidden mt-6">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Produk / Product</th><th>Jumlah / Quantity</th><th>Biaya satuan / Unit cost</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Lines }}<tr><td>{{ .Product }}</td><td>{{ .Quantity }}</td><td>{{ .UnitCost }}</td></tr>
+                        {{ else }}<tr><td colspan="3" class="table-empty">Belum ada barang / No lines</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{{ end }}

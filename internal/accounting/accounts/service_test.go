@@ -19,7 +19,7 @@ type serviceRepo struct {
 	calls    int
 }
 
-func (r *serviceRepo) List(context.Context) ([]Account, error) { return r.accounts, nil }
+func (r *serviceRepo) List(context.Context, int64) ([]Account, error) { return r.accounts, nil }
 func (r *serviceRepo) ListBalances(_ context.Context, scope reports.BalanceScope) ([]reports.AccountBalance, error) {
 	r.calls++
 	r.scope = scope
@@ -45,7 +45,7 @@ func TestServiceDelegatesAccountAndBalanceQueries(t *testing.T) {
 	ctx := context.Background()
 	scope := reports.BalanceScope{CompanyID: 3, AsOf: time.Date(2026, time.June, 30, 0, 0, 0, 0, time.UTC)}
 
-	accounts, err := svc.List(ctx)
+	accounts, err := svc.List(ctx, 1)
 	if err != nil || len(accounts) != 1 {
 		t.Fatalf("List() = %#v, %v", accounts, err)
 	}

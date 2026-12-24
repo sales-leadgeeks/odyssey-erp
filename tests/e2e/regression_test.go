@@ -179,6 +179,19 @@ func TestRegressionFlow(t *testing.T) {
 	t.Run("bank-feed webhook uses provider boundary instead of browser CSRF", func(t *testing.T) {
 		assertBankFeedWebhookContract(t, client, baseURL)
 	})
+	// Payment, carrier and marketplace callbacks carry a signature, no session.
+	// A profile without them answers 404, which refuses just as well.
+	t.Run("connector webhook refuses an unsigned call", func(t *testing.T) {
+		pace()
+		response, err := http.Post(baseURL+"/webhooks/connectors/1/1", "application/json", strings.NewReader(`{"type":"e2e.probe"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode < 400 || response.StatusCode >= 500 {
+			t.Errorf("unsigned connector webhook = %d, want a 4xx refusal", response.StatusCode)
+		}
+	})
 }
 
 // pageRoute is one HTML page the suite asserts on.
@@ -593,7 +606,7 @@ func mutatingRoutes(entries []routeEntry) []routeEntry {
 		if strings.Contains(entry.Pattern, "*") || strings.HasPrefix(entry.Pattern, "/static") {
 			continue
 		}
-		if isBankFeedWebhookRoute(entry.Pattern) {
+		if isProviderWebhookRoute(entry.Pattern) {
 			continue
 		}
 		routes = append(routes, entry)
@@ -601,8 +614,8 @@ func mutatingRoutes(entries []routeEntry) []routeEntry {
 	return routes
 }
 
-func isBankFeedWebhookRoute(pattern string) bool {
-	return strings.HasPrefix(pattern, "/finance/bankfeeds/webhooks/")
+func isProviderWebhookRoute(pattern string) bool {
+	return strings.HasPrefix(pattern, "/finance/bankfeeds/webhooks/") || strings.HasPrefix(pattern, "/webhooks/connectors/")
 }
 
 func assertBankFeedWebhookContract(t *testing.T, client *http.Client, baseURL string) {

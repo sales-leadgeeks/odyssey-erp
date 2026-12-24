@@ -52,7 +52,7 @@ func (r *Repository) WithTx(ctx context.Context, fn func(context.Context, pgx.Tx
 // ListPeriods returns paginated periods for a company.
 func (r *Repository) ListPeriods(ctx context.Context, companyID int64, limit, offset int) ([]Period, error) {
 	rows, err := r.queries.ListPeriods(ctx, sqlc.ListPeriodsParams{
-		CompanyID: int8FromInt64(companyID),
+		CompanyID: companyID,
 		Limit:     int32(limit),
 		Offset:    int32(offset),
 	})

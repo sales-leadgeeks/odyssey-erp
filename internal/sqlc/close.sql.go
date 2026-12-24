@@ -259,7 +259,7 @@ FROM accounting_periods ap
 LEFT JOIN LATERAL (
     SELECT id
     FROM period_close_runs r
-    WHERE r.period_id = ap.id AND r.status <> 'CANCELLED'
+    WHERE r.period_id = ap.id AND r.company_id = $1 AND r.status <> 'CANCELLED'
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
@@ -269,9 +269,9 @@ LIMIT $2 OFFSET $3
 `
 
 type ListPeriodsParams struct {
-	CompanyID pgtype.Int8 `json:"company_id"`
-	Limit     int32       `json:"limit"`
-	Offset    int32       `json:"offset"`
+	CompanyID int64 `json:"company_id"`
+	Limit     int32 `json:"limit"`
+	Offset    int32 `json:"offset"`
 }
 
 type ListPeriodsRow struct {

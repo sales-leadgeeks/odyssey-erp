@@ -578,6 +578,18 @@ func (s *Service) GetGRNWithLines(ctx context.Context, id int64) (GoodsReceipt, 
 	return grn, lines, nil
 }
 
+// GRNDocument returns a goods receipt of the company with the names it is
+// shown with.
+func (s *Service) GRNDocument(ctx context.Context, companyID, id int64) (GRNDocument, error) {
+	reader, ok := s.repo.(interface {
+		GRNDocument(ctx context.Context, companyID, id int64) (GRNDocument, error)
+	})
+	if !ok {
+		return GRNDocument{}, errors.New("procurement: repository cannot read documents")
+	}
+	return reader.GRNDocument(ctx, companyID, id)
+}
+
 // GetPOWithLines exposes PO details for other modules (e.g. AP)
 func (s *Service) GetPOWithLines(ctx context.Context, id int64) (PurchaseOrder, []POLine, error) {
 	po, lines, err := s.repo.GetPO(ctx, id)

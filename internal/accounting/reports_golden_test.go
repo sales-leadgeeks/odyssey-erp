@@ -25,7 +25,7 @@ var updateGolden = flag.Bool("update", false, "rewrite golden files in testdata/
 // whatever the scope (the handlers' scoping is covered by report_scope_test.go).
 type goldenRepo struct{}
 
-func (goldenRepo) List(context.Context) ([]accounts.Account, error) { return nil, nil }
+func (goldenRepo) List(context.Context, int64) ([]accounts.Account, error) { return nil, nil }
 
 func (goldenRepo) ListBalances(context.Context, reports.BalanceScope) ([]reports.AccountBalance, error) {
 	return []reports.AccountBalance{

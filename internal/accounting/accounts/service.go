@@ -20,8 +20,8 @@ func NewService(repo Repository) *Service {
 	return &Service{repo: repo}
 }
 
-func (s *Service) List(ctx context.Context) ([]Account, error) {
-	return s.repo.List(ctx)
+func (s *Service) List(ctx context.Context, companyID int64) ([]Account, error) {
+	return s.repo.List(ctx, companyID)
 }
 
 // ListBalances returns cumulative posted activity per account visible to the
