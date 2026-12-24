@@ -21,6 +21,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   (accounting periods with two open close runs, which stop it) and `000151`
   (payables whose company cannot be derived, which nobody sees until it is set).
 - Set `APP_BASE_URL` for the worker, or report mails carry no link.
+- A load is dispatched and delivered as a whole. Loads that an earlier release left in
+  `DISPATCHED` with shipments that never started are found with
+  `SELECT l.id, l.load_number FROM loads l WHERE l.status = 'DISPATCHED'`; set them back to
+  `READY` and dispatch them again.
 - Projects have pages for tasks, members, milestones, schedule and hours. Migration
   `000171` adds `projects.time` for booking own hours; give it to the roles of those who
   only work on projects. Nobody approves their own hours.

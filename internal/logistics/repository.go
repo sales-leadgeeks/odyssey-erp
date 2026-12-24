@@ -77,7 +77,7 @@ type Repository interface {
 
 // LogisticsRepository implements Repository interface
 type LogisticsRepository struct {
-	db *pgxpool.Pool
+	db sqlc.DBTX // a pool or a transaction
 }
 
 // NewRepository creates a new logistics repository

@@ -2,13 +2,18 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/distribution"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // logisticsDistributionGateway adapts the logistics service to the narrow
@@ -25,6 +30,10 @@ func NewDistributionHandler(db *pgxpool.Pool, logisticsService *logistics.Servic
 	service := distribution.NewServiceWithDependencies(distribution.NewRepository(db), distribution.Dependencies{
 		Shipments: logisticsDistributionGateway{service: logisticsService},
 		Inventory: inventoryDistributionGateway{service: inventoryService},
+		Join: func(tx pgx.Tx) (distribution.ShipmentGateway, distribution.InventoryGateway, func(context.Context)) {
+			stock := inventoryDistributionGateway{service: inventoryService, tx: tx, posted: new([]inventory.AdjustmentInput)}
+			return logisticsDistributionGateway{service: logistics.InTx(tx)}, stock, stock.committed
+		},
 	})
 	return distribution.NewHandler(service)
 }
@@ -73,10 +82,22 @@ func (g logisticsDistributionGateway) GetShipmentLines(ctx context.Context, ship
 	return result, nil
 }
 
+var carrierServices = []logistics.CarrierServiceType{logistics.CarrierServiceStandard, logistics.CarrierServiceExpress, logistics.CarrierServiceOvernight, logistics.CarrierServiceEconomy}
+
 func (g logisticsDistributionGateway) DispatchShipment(ctx context.Context, shipmentID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
+	shipment, err := g.service.GetShipment(ctx, shipmentID)
+	if err != nil {
+		return err
+	}
+	if shipment.Status != logistics.ShipmentStatusDraft && shipment.Status != logistics.ShipmentStatusConfirmed {
+		return &distribution.Refusal{Kind: shared.ErrConflict, Text: fmt.Sprintf("Shipment %s is %s and cannot be dispatched", shipment.ShipmentNumber, shipment.Status)}
+	}
 	var serviceType *logistics.CarrierServiceType
 	if carrierService != nil {
 		value := logistics.CarrierServiceType(*carrierService)
+		if !slices.Contains(carrierServices, value) {
+			return &distribution.Refusal{Kind: shared.ErrInvalidInput, Text: fmt.Sprintf("The service of the carrier is one of %v", carrierServices)}
+		}
 		serviceType = &value
 	}
 	return g.service.DispatchShipment(ctx, shipmentID, vehicleID, driverID, carrierID, serviceType)
@@ -90,24 +111,47 @@ func (g logisticsDistributionGateway) MarkShipmentDelivered(ctx context.Context,
 	return g.service.MarkShipmentDelivered(ctx, shipmentID, deliveredAt)
 }
 
+func (g logisticsDistributionGateway) VehicleType(ctx context.Context, vehicleID int64) (string, error) {
+	vehicle, err := g.service.GetVehicle(ctx, vehicleID)
+	if err != nil {
+		return "", err
+	}
+	return string(vehicle.VehicleType), nil
+}
+
+// inventoryDistributionGateway posts stock, in a transaction of distribution when it has
+// one.
 type inventoryDistributionGateway struct {
 	service *inventory.Service
+	tx      pgx.Tx
+	posted  *[]inventory.AdjustmentInput
 }
 
-func (g inventoryDistributionGateway) PostAdjustment(ctx context.Context, input distribution.InventoryAdjustmentInput) error {
-	_, err := g.service.PostAdjustment(ctx, distributionAdjustment(input))
-	return err
-}
-
-var _ distribution.OutboundHoldChecker = inventoryDistributionGateway{}
-
-// CheckOutboundHolds implements distribution.OutboundHoldChecker.
-func (g inventoryDistributionGateway) CheckOutboundHolds(ctx context.Context, inputs []distribution.InventoryAdjustmentInput) error {
+func (g inventoryDistributionGateway) PostAdjustments(ctx context.Context, inputs []distribution.InventoryAdjustmentInput) error {
 	adjustments := make([]inventory.AdjustmentInput, 0, len(inputs))
 	for _, input := range inputs {
 		adjustments = append(adjustments, distributionAdjustment(input))
 	}
-	return g.service.CheckOutboundHolds(ctx, adjustments)
+	var err error
+	if g.tx == nil {
+		_, err = g.service.PostAdjustments(ctx, adjustments)
+	} else if _, err = g.service.PostAdjustmentsTx(ctx, g.tx, adjustments); err == nil {
+		*g.posted = append(*g.posted, adjustments...)
+	}
+	switch {
+	case errors.Is(err, inventory.ErrQualityHold):
+		return &distribution.Refusal{Kind: shared.ErrConflict, Text: "The load holds goods that are on a quality hold"}
+	case errors.Is(err, inventory.ErrNegativeStock):
+		return &distribution.Refusal{Kind: shared.ErrConflict, Text: "There is not enough stock of the goods on the load"}
+	}
+	return err
+}
+
+// committed records in the trail what the transaction has posted.
+func (g inventoryDistributionGateway) committed(ctx context.Context) {
+	for _, input := range *g.posted {
+		g.service.RecordAdjustmentAudit(ctx, input)
+	}
 }
 
 func distributionAdjustment(input distribution.InventoryAdjustmentInput) inventory.AdjustmentInput {

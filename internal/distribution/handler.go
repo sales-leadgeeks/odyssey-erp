@@ -2,12 +2,16 @@ package distribution
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -28,6 +32,8 @@ func (h *Handler) MountRoutes(r chi.Router, require func(...string) func(http.Ha
 		r.With(require(shared.PermDistributionPlanningView, shared.PermDistributionPlanningManage)).Get("/horizons", h.ListPlanningHorizonsHandler)
 		manage.Post("/horizons", h.CreatePlanningHorizonHandler)
 		manage.Post("/rules", h.AddPlanningRuleHandler)
+		r.With(require(shared.PermDistributionPlanningView, shared.PermDistributionPlanningManage)).Get("/rules", h.ListPlanningRulesHandler)
+		manage.Post("/rules/{id}/active", h.SetPlanningRuleActiveHandler)
 	})
 	r.Route("/loads", func(r chi.Router) {
 		view := require(shared.PermDistributionLoadsView, shared.PermDistributionLoadsCreate, shared.PermDistributionLoadsDispatch)
@@ -122,6 +128,48 @@ func (h *Handler) CreatePlanningHorizonHandler(w http.ResponseWriter, r *http.Re
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, map[string]any{"horizon": horizon})
+}
+
+// ListPlanningRulesHandler lists the active rules of the warehouse in warehouse_id.
+func (h *Handler) ListPlanningRulesHandler(w http.ResponseWriter, r *http.Request) {
+	warehouseID, err := strconv.ParseInt(r.URL.Query().Get("warehouse_id"), 10, 64)
+	if err != nil {
+		respondError(w, refusef("warehouse_id is required"))
+		return
+	}
+	companyID, _, err := requestScope(r)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	rules, err := h.service.ListRules(r.Context(), warehouseID)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	own := slices.DeleteFunc(rules, func(rule *PlanningRule) bool { return rule.CompanyID != companyID })
+	shared.JSONResponse(w, http.StatusOK, map[string]any{"rules": own})
+}
+
+// SetPlanningRuleActiveHandler switches a rule on or off.
+func (h *Handler) SetPlanningRuleActiveHandler(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		respondClientError(w, err)
+		return
+	}
+	var request struct {
+		Active *bool `json:"active"`
+	}
+	if err := shared.DecodeJSON(r, &request); err != nil || request.Active == nil {
+		respondError(w, refusef("active is required"))
+		return
+	}
+	if err := h.service.SetRuleActive(r.Context(), id, *request.Active); err != nil {
+		respondError(w, err)
+		return
+	}
+	shared.JSONResponse(w, http.StatusOK, map[string]any{"active": *request.Active})
 }
 
 func (h *Handler) ListPlanningHorizonsHandler(w http.ResponseWriter, r *http.Request) {
@@ -896,25 +944,22 @@ func pathID(r *http.Request, name string) (int64, error) {
 }
 
 func respondError(w http.ResponseWriter, err error) {
-	status := shared.HTTPStatus(err)
-	if status == http.StatusInternalServerError && looksLikeClientError(err) {
-		status = http.StatusBadRequest
+	var refusal *Refusal
+	switch {
+	case errors.As(err, &refusal):
+		shared.JSONError(w, shared.HTTPStatus(err), refusal.Text)
+	case errors.Is(err, pgx.ErrNoRows):
+		shared.JSONErrorFrom(w, http.StatusNotFound, shared.ErrNotFound)
+	default:
+		if shared.HTTPStatus(err) == http.StatusInternalServerError {
+			slog.Error("distribution", slog.Any("error", err))
+		}
+		shared.JSONErrorFrom(w, shared.HTTPStatus(err), err)
 	}
-	shared.JSONErrorFrom(w, status, err)
 }
 
 func respondClientError(w http.ResponseWriter, err error) {
 	shared.JSONErrorFrom(w, http.StatusBadRequest, err)
-}
-
-func looksLikeClientError(err error) bool {
-	message := strings.ToLower(err.Error())
-	for _, token := range []string{"required", "invalid", "cannot", "can only", "must ", "positive", "violates", "not configured", "does not match"} {
-		if strings.Contains(message, token) {
-			return true
-		}
-	}
-	return false
 }
 
 func parseDate(value string) (time.Time, error) {

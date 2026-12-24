@@ -132,14 +132,14 @@ title and module only. Rediscover the detail from the code; fix them early.
 | L-12 | Purchase returns have no routes (`internal/procurement/service.go:616`) | todo |
 | L-13 | Logistics: `logistics.NewHandler` never built, trip completion skips effects (`internal/logistics/service.go:262-437`), dead links, forms without tokens, invoice button posts nothing | doing: rate card form, form tokens and dead links done; `logistics.NewHandler`, trip effects and the invoice button open |
 | L-14 | WMS: wave and bin creation use a missing column (`internal/wms/handler.go:123`), ship never deducts stock (`repository.go:50`), `/wms/operations` is mock data | doing: columns fixed, shipping posts stock with the status (`TestOnlyAPackedTaskIsShipped`); picked goods of a delivery order and the operations page open |
-| L-15 | Distribution: 500 for unknown ids and holds, unlocked approval, loads stuck in DISPATCHED (`service.go:368`), some rule types block every load (`service.go:331`). A load stays DISPATCHED for good when one shipment fails after its status has changed: check service and shipments first, or do all in one transaction | todo |
+| L-15 | Distribution: 500 for unknown ids and holds, unlocked approval, loads stuck in DISPATCHED (`service.go:368`), some rule types block every load (`service.go:331`). A load stays DISPATCHED for good when one shipment fails after its status has changed: check service and shipments first, or do all in one transaction | done: one transaction for load, shipments and stock, reasons for refusals, 404 for unknown ids, vehicle rules asked at dispatch, rules can be switched off (`TestALoadMovesAsAWhole`) |
 | L-16 | Freight ledger posting never wired; account codes used as ids (`internal/freight/gl_posting.go:49`) | todo |
 | L-17 | Procurement UI: no PR submit or list, no GRN post button, no PO reject, one-line forms, dead detail links, no navigation | doing: receipt page with posting, dead links done; request list and submit, PO reject, multi-line forms, navigation open |
 | L-18 | `inventory:revaluation` and `procurement:reindex` only print and are never enqueued (`jobs/`) | todo |
 | L-19 | UI and seed create suppliers/products without company, which RFQ and WMS then reject | doing: UI stamps the company 1e34d0d; seed still creates shared products and suppliers |
 | L-20 | Outbound stock never reduces `inventory_lots.qty_on_hand` and never releases a serial (`internal/inventory/service.go`), so lots only grow | todo |
 | L-21 | Issuing material posts no journal while completion credits the WIP account, so WIP only goes down (`internal/mrp/production.go`) | done: `TestProductionReachesTheLedger` |
-| L-22 | Distribution loads post stock line by line, apart from their status (`internal/distribution/service.go:439`); use `PostAdjustments` in one transaction with the load | todo |
+| L-22 | Distribution loads post stock line by line, apart from their status (`internal/distribution/service.go:439`); use `PostAdjustments` in one transaction with the load | done: see L-15 |
 | L-23 | `CreateReorderRequests` opens a second connection inside its transaction and is not atomic (`internal/inventory/service.go`) | todo |
 | L-24 | Every `make seed` adds the lines of the seeded orders and receipts again | todo |
 

@@ -3,6 +3,8 @@ package distribution
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // ShipmentGateway is the small logistics port used by distribution. Keeping
@@ -15,21 +17,16 @@ type ShipmentGateway interface {
 	DispatchShipment(context.Context, int64, *int64, *int64, *int64, *string) error
 	MarkShipmentInTransit(context.Context, int64) error
 	MarkShipmentDelivered(context.Context, int64, time.Time) error
+	// VehicleType is the type of a vehicle, for planning rules that require one.
+	VehicleType(context.Context, int64) (string, error)
 }
 
 // InventoryGateway is the inventory boundary used when a delivered load
 // leaves its origin warehouse. Implementations are responsible for invoking
-// the normal inventory-to-GL integration hooks.
+// the normal inventory-to-GL integration hooks, and refuse goods that are on a quality
+// hold.
 type InventoryGateway interface {
-	PostAdjustment(context.Context, InventoryAdjustmentInput) error
-}
-
-// OutboundHoldChecker is an optional InventoryGateway extension: when the
-// gateway implements it, DeliverLoad checks every item for an active quality
-// hold before posting the first one. Gateways (and test fakes) without it skip
-// the pre-check.
-type OutboundHoldChecker interface {
-	CheckOutboundHolds(context.Context, []InventoryAdjustmentInput) error
+	PostAdjustments(context.Context, []InventoryAdjustmentInput) error
 }
 
 type ShipmentCreateInput struct {
@@ -71,7 +68,11 @@ type InventoryAdjustmentInput struct {
 	RefID       string
 }
 
+// Dependencies are the modules that take part in the life of a load.
 type Dependencies struct {
 	Shipments ShipmentGateway
 	Inventory InventoryGateway
+	// Join returns both bound to a transaction, and what is left to do once it has
+	// been committed. Without it they work beside the transaction.
+	Join func(pgx.Tx) (ShipmentGateway, InventoryGateway, func(context.Context))
 }

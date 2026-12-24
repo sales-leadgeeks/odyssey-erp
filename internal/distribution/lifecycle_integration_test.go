@@ -161,9 +161,17 @@ type integrationInventoryGateway struct {
 	service *inventory.Service
 }
 
-func (g integrationInventoryGateway) PostAdjustment(ctx context.Context, input InventoryAdjustmentInput) error {
-	_, err := g.service.PostAdjustment(ctx, inventory.AdjustmentInput{Code: input.Code, WarehouseID: input.WarehouseID, ProductID: input.ProductID, Qty: input.Quantity, ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID, Note: input.Note})
-	return err
+func (g integrationInventoryGateway) PostAdjustments(ctx context.Context, inputs []InventoryAdjustmentInput) error {
+	for _, input := range inputs {
+		if _, err := g.service.PostAdjustment(ctx, inventory.AdjustmentInput{Code: input.Code, WarehouseID: input.WarehouseID, ProductID: input.ProductID, Qty: input.Quantity, ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID, Note: input.Note}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g integrationShipmentGateway) VehicleType(context.Context, int64) (string, error) {
+	return "", nil
 }
 
 func insertID(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int64 {

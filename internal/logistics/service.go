@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -21,6 +22,11 @@ func NewService(db *pgxpool.Pool) *Service {
 	return &Service{
 		repo: NewRepository(db),
 	}
+}
+
+// InTx returns a service that works in a transaction of the caller.
+func InTx(tx pgx.Tx) *Service {
+	return &Service{repo: &LogisticsRepository{db: tx}}
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -113,6 +119,16 @@ func (s *Service) RegisterVehicle(ctx context.Context, input CreateVehicleInput)
 		return nil, fmt.Errorf("failed to register vehicle: %w", err)
 	}
 
+	return s.repo.GetVehicle(ctx, vehicleID)
+}
+
+// GetShipment returns a shipment.
+func (s *Service) GetShipment(ctx context.Context, shipmentID int64) (*Shipment, error) {
+	return s.repo.GetShipment(ctx, shipmentID)
+}
+
+// GetVehicle returns a vehicle.
+func (s *Service) GetVehicle(ctx context.Context, vehicleID int64) (*Vehicle, error) {
 	return s.repo.GetVehicle(ctx, vehicleID)
 }
 

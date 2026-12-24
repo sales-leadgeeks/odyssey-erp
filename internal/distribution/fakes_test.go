@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 )
 
@@ -34,6 +36,10 @@ func newFakeDistributionRepository() *fakeDistributionRepository {
 		transfers: map[int64]*TransferOrder{},
 		lines:     map[int64][]*TransferOrderLine{},
 	}
+}
+
+func (r *fakeDistributionRepository) InTx(_ context.Context, do func(Repository, pgx.Tx) error) error {
+	return do(r, nil)
 }
 
 func (r *fakeDistributionRepository) id() int64 {
@@ -405,7 +411,11 @@ type fakeInventoryGateway struct {
 	adjustments []InventoryAdjustmentInput
 }
 
-func (g *fakeInventoryGateway) PostAdjustment(_ context.Context, input InventoryAdjustmentInput) error {
-	g.adjustments = append(g.adjustments, input)
+func (g *fakeInventoryGateway) PostAdjustments(_ context.Context, inputs []InventoryAdjustmentInput) error {
+	g.adjustments = append(g.adjustments, inputs...)
 	return nil
+}
+
+func (g *fakeShipmentGateway) VehicleType(context.Context, int64) (string, error) {
+	return "TRUCK", nil
 }

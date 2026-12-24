@@ -78,6 +78,7 @@ var pathRecords = map[string]string{
 	"/delivery/orders/returns/{returnID}":               ownedBy("return_delivery_orders"),
 	"/delivery/orders/{id}":                             ownedBy("delivery_orders"),
 	"/distribution/loads/{id}":                          ownedBy("loads"),
+	"/distribution/planning/rules/{id}":                 ownedBy("planning_rules"),
 	"/distribution/routes/{id}":                         ownedBy("delivery_routes"),
 	"/distribution/transfers/{id}":                      ownedBy("transfer_orders"),
 	"/documents/control/{id}":                           ownedBy("documents"),

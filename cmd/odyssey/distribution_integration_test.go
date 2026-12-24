@@ -78,3 +78,121 @@ func TestARefusedDispatchChangesNothing(t *testing.T) {
 		require.Equal(t, fmt.Sprint("IN_TRANSIT ", carriers[winner]), f.text(`SELECT status||' '||carrier_id FROM transfer_orders WHERE id=$1`, transfer))
 	}
 }
+
+// TestALoadMovesAsAWhole: dispatching and delivering change the load, its shipments,
+// the stock and the ledger together, or nothing.
+func TestALoadMovesAsAWhole(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	from, product, second := f.warehouse(company, "F"), f.product(company, "P"), f.product(company, "Q")
+	user, c := f.everything("planner", company)
+	f.exec(`INSERT INTO inventory_balances(warehouse_id,product_id,qty,avg_cost) VALUES($1,$2,10,5),($1,$3,1,5)`, from, product, second)
+	carrier := f.id(`INSERT INTO carriers(company_id,carrier_code,carrier_name,created_by,updated_by) VALUES($1,$2,'C',$3,$3) RETURNING id`, company, "C"+f.suffix, user)
+	post := func(path, body string) (int, string) {
+		w := c.sendJSON(http.MethodPost, path, body)
+		return w.Code, w.Body.String()
+	}
+	ready := func(quantities ...string) int64 {
+		code, body := post("/distribution/loads", fmt.Sprintf(`{"origin_warehouse_id":%d,"destination_city":"Bandung","destination_country":"ID"}`, from))
+		require.Equal(t, http.StatusCreated, code, body)
+		load := f.id(`SELECT MAX(id) FROM loads WHERE company_id=$1`, company)
+		for i, quantity := range quantities {
+			code, body = post(fmt.Sprintf("/distribution/loads/%d/shipments", load), fmt.Sprintf(`{"shipment_type":"DELIVERY","lines":[{"product_id":%d,"quantity":%s}]}`, []int64{product, second}[i], quantity))
+			require.Equal(t, http.StatusCreated, code, body)
+		}
+		code, body = post(fmt.Sprintf("/distribution/loads/%d/ready", load), "")
+		require.Equal(t, http.StatusOK, code, body)
+		return load
+	}
+	state := func(load int64) string {
+		return f.text(`SELECT l.status||' '||COALESCE(l.carrier_id::text,'-')||' '||(SELECT STRING_AGG(DISTINCT s.status,',' ORDER BY s.status) FROM shipments s JOIN load_items i ON i.shipment_id=s.id WHERE i.load_id=l.id) FROM loads l WHERE l.id=$1`, load)
+	}
+	stock := func() string {
+		return f.text(`SELECT STRING_AGG(TRIM_SCALE(qty)::text,' ' ORDER BY product_id) FROM inventory_balances WHERE warehouse_id=$1`, from)
+	}
+	step := func(load int64, name, body string) (int, string) {
+		return post(fmt.Sprintf("/distribution/loads/%d/%s", load, name), body)
+	}
+	with := func(service string) string {
+		return fmt.Sprintf(`{"carrier_id":%d,"carrier_service_type":"%s"}`, carrier, service)
+	}
+
+	// A mistake, corrected, does not leave the load behind.
+	load := ready("4", "1")
+	before := state(load)
+	code, body := step(load, "dispatch", with("EXPRES"))
+	require.Equal(t, http.StatusBadRequest, code, body)
+	require.Contains(t, body, "OVERNIGHT")
+	require.Equal(t, before, state(load))
+	f.exec(`UPDATE shipments SET status='CANCELLED' WHERE id=(SELECT MAX(shipment_id) FROM load_items WHERE load_id=$1)`, load)
+	code, body = step(load, "dispatch", with("EXPRESS"))
+	require.Equal(t, http.StatusConflict, code, body)
+	require.Contains(t, body, "CANCELLED")
+	require.Contains(t, state(load), "READY - ")
+	f.exec(`UPDATE shipments SET status='DRAFT' WHERE id=(SELECT MAX(shipment_id) FROM load_items WHERE load_id=$1)`, load)
+	code, body = step(load, "dispatch", with(" express"))
+	require.Equal(t, http.StatusOK, code, body)
+	require.Equal(t, fmt.Sprint("IN_TRANSIT ", carrier, " IN_TRANSIT"), state(load))
+
+	// Goods on hold, and goods that are not there, stop all of it.
+	hold := f.id(`INSERT INTO qms_holds(company_id,reference_module,reference_id,product_id,warehouse_id,reason,status,created_by) VALUES($1,'MANUAL',1,$2,$3,'Broken','ACTIVE',$4) RETURNING id`, company, second, from, user)
+	code, body = step(load, "deliver", "{}")
+	require.Equal(t, http.StatusConflict, code, body)
+	require.Contains(t, body, "quality hold")
+	require.Equal(t, "10 1", stock())
+	require.Contains(t, state(load), "IN_TRANSIT")
+	f.exec(`UPDATE qms_holds SET status='RELEASED' WHERE id=$1`, hold)
+	f.exec(`UPDATE inventory_balances SET qty=0 WHERE warehouse_id=$1 AND product_id=$2`, from, second)
+	code, body = step(load, "deliver", "{}")
+	require.Equal(t, http.StatusConflict, code, body)
+	require.Contains(t, body, "not enough stock")
+	require.Equal(t, "10 0", stock())
+	f.exec(`UPDATE inventory_balances SET qty=1 WHERE warehouse_id=$1 AND product_id=$2`, from, second)
+
+	// Delivered by several people at once, the goods leave once.
+	var codes [4]int
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Go(func() { codes[i], _ = step(load, "deliver", "{}") })
+	}
+	wg.Wait()
+	delivered := 0
+	for _, code := range codes {
+		if code == http.StatusOK {
+			delivered++
+		}
+	}
+	require.Equal(t, 1, delivered, "%v", codes)
+	require.Equal(t, "6 0", stock())
+	require.Contains(t, state(load), "DELIVERED")
+	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM inventory_tx WHERE ref_module='DISTRIBUTION' AND warehouse_id=$1`, from))
+
+	// A rule about the vehicle is asked when there is one.
+	rule := func(kind string) (int, string) {
+		return post("/distribution/planning/rules", fmt.Sprintf(`{"warehouse_id":%d,"rule_name":"Big ones","rule_type":"%s","vehicle_type_required":"truck","custom_rule_expression":"x"}`, from, kind))
+	}
+	code, _ = rule("CUSTOM")
+	require.Equal(t, http.StatusBadRequest, code)
+	code, body = rule("VEHICLE_TYPE")
+	require.Equal(t, http.StatusCreated, code, body)
+	// One with an expression from before blocks loads until it is switched off.
+	old := f.id(`INSERT INTO planning_rules(company_id,warehouse_id,rule_name,rule_type,custom_rule_expression,is_active,created_by) VALUES($1,$2,'Old','CUSTOM','x',TRUE,$3) RETURNING id`, company, from, user)
+	require.Contains(t, c.do(http.MethodGet, fmt.Sprintf("/distribution/planning/rules?warehouse_id=%d", from), nil, nil).Body.String(), "Old")
+	_, stranger := f.everything("stranger", f.id(`INSERT INTO companies(code,name) VALUES($1,'B') RETURNING id`, "B"+f.suffix))
+	require.Equal(t, http.StatusNotFound, stranger.sendJSON(http.MethodPost, fmt.Sprintf("/distribution/planning/rules/%d/active", old), `{"active":false}`).Code)
+	code, body = post(fmt.Sprintf("/distribution/planning/rules/%d/active", old), `{"active":false}`)
+	require.Equal(t, http.StatusOK, code, body)
+	load = ready("1")
+	fleet := f.id(`INSERT INTO fleets(company_id,fleet_name,fleet_code,fleet_type,created_by) VALUES($1,'F',$2,'OWN',$3) RETURNING id`, company, "FL"+f.suffix, user)
+	van := f.id(`INSERT INTO vehicles(company_id,fleet_id,vehicle_registration,license_plate,vehicle_type,created_by) VALUES($1,$2,$3,$3,'VAN',$4) RETURNING id`, company, fleet, "V"+f.suffix, user)
+	driver := f.id(`INSERT INTO drivers(company_id,driver_name,driver_code,license_number,created_by) VALUES($1,'D',$2,$2,$3) RETURNING id`, company, "D"+f.suffix, user)
+	own := fmt.Sprintf(`{"vehicle_id":%d,"driver_id":%d}`, van, driver)
+	code, body = step(load, "dispatch", own)
+	require.Equal(t, http.StatusBadRequest, code, body)
+	require.Contains(t, body, "requires a vehicle of type TRUCK")
+	f.exec(`UPDATE vehicles SET vehicle_type='TRUCK' WHERE id=$1`, van)
+	code, body = step(load, "dispatch", own)
+	require.Equal(t, http.StatusOK, code, body)
+	code, _ = step(987654321, "dispatch", own)
+	require.Equal(t, http.StatusNotFound, code)
+}

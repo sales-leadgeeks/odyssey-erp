@@ -20,6 +20,7 @@ import (
 // exposes distribution-owned types only; SQL and pgx types stay below this
 // boundary.
 type Repository interface {
+	InTx(ctx context.Context, do func(Repository, pgx.Tx) error) error
 	CreatePlanningHorizon(context.Context, CreatePlanningHorizonInput) (int64, error)
 	GetPlanningHorizon(context.Context, int64) (*PlanningHorizon, error)
 	ListPlanningHorizons(context.Context, int64) ([]*PlanningHorizon, error)
@@ -65,7 +66,20 @@ type Repository interface {
 }
 
 type DistributionRepository struct {
-	db *pgxpool.Pool
+	db database
+}
+
+// database is a pool, or a transaction, in which Begin sets a savepoint.
+type database interface {
+	Begin(context.Context) (pgx.Tx, error)
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// InTx runs do in a transaction, with a repository that belongs to it.
+func (r *DistributionRepository) InTx(ctx context.Context, do func(Repository, pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error { return do(&DistributionRepository{db: tx}, tx) })
 }
 
 func NewRepository(db *pgxpool.Pool) *DistributionRepository {
@@ -488,24 +502,24 @@ func changed(tag pgconn.CommandTag, err error) error {
 // while a route is being resequenced.
 func (r *DistributionRepository) UpdateRouteOptimization(ctx context.Context, routeID int64, input RouteOptimizationUpdate) error {
 	if routeID <= 0 {
-		return fmt.Errorf("route ID is required")
+		return refusef("route ID is required")
 	}
 	if input.CompanyID == 0 {
-		return fmt.Errorf("company ID is required")
+		return refusef("company ID is required")
 	}
 	if len(input.OrderedStopIDs) == 0 {
-		return fmt.Errorf("at least one route stop is required")
+		return refusef("at least one route stop is required")
 	}
 	if input.TotalDistanceKm == nil || input.EstimatedDurationMinutes == nil || input.OptimizationScore == nil {
-		return fmt.Errorf("route optimization metrics are required")
+		return refusef("route optimization metrics are required")
 	}
 	seen := make(map[int64]struct{}, len(input.OrderedStopIDs))
 	for _, stopID := range input.OrderedStopIDs {
 		if stopID <= 0 {
-			return fmt.Errorf("route stop ID must be positive")
+			return refusef("route stop ID must be positive")
 		}
 		if _, ok := seen[stopID]; ok {
-			return fmt.Errorf("route stop IDs must be unique")
+			return refusef("route stop IDs must be unique")
 		}
 		seen[stopID] = struct{}{}
 	}
@@ -525,10 +539,10 @@ func (r *DistributionRepository) UpdateRouteOptimization(ctx context.Context, ro
 		return fmt.Errorf("route not found: %w", err)
 	}
 	if routeCompanyID != input.CompanyID {
-		return fmt.Errorf("route company does not match optimization company")
+		return refusef("route company does not match optimization company")
 	}
 	if RouteStatus(status) != RouteStatusDraft {
-		return fmt.Errorf("can only optimize DRAFT routes, current status: %s", status)
+		return refusef("can only optimize DRAFT routes, current status: %s", status)
 	}
 
 	var stopCount int64
@@ -539,7 +553,7 @@ func (r *DistributionRepository) UpdateRouteOptimization(ctx context.Context, ro
 		return fmt.Errorf("failed to verify route stops: %w", err)
 	}
 	if stopCount != int64(len(input.OrderedStopIDs)) {
-		return fmt.Errorf("route stop set changed during optimization")
+		return refusef("route stop set changed during optimization")
 	}
 
 	if _, err := tx.Exec(ctx,
@@ -559,7 +573,7 @@ func (r *DistributionRepository) UpdateRouteOptimization(ctx context.Context, ro
 			return fmt.Errorf("failed to persist route stop sequence: %w", err)
 		}
 		if result.RowsAffected() != 1 {
-			return fmt.Errorf("route stop %d was not found for route", stopID)
+			return refusef("route stop %d was not found for route", stopID)
 		}
 	}
 
@@ -778,7 +792,7 @@ func (r *DistributionRepository) ApproveTransfer(ctx context.Context, id, actorI
 		if err != nil {
 			return err
 		}
-		return shared.NewAuditLogger(r.db).RecordTx(ctx, tx, shared.AuditLog{ActorID: actorID, Action: "distribution.transfer_approved", Entity: "transfer_order", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"company_id": companyID}})
+		return new(shared.AuditLogger).RecordTx(ctx, tx, shared.AuditLog{ActorID: actorID, Action: "distribution.transfer_approved", Entity: "transfer_order", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"company_id": companyID}})
 	})
 }
 

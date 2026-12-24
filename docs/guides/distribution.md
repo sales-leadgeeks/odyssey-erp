@@ -15,7 +15,9 @@ planning horizon → load → shipment line → ready → dispatch → in transi
 
 `DispatchLoad` advances linked logistics shipments to `IN_TRANSIT`, and
 `DeliverLoad` posts one deterministic negative inventory adjustment per load
-item before marking the shipments and load delivered. The application adapter
+item and marks the shipments and the load delivered. Each happens in one
+transaction with the shipments, the stock and its journals, or not at all, and a
+refusal says why. The application adapter
 keeps SQLC and logistics repository types out of the distribution package.
 
 ## HTTP endpoints
@@ -26,7 +28,9 @@ All endpoints require an authenticated session with a `company_id` scope.
 | --- | --- | --- |
 | `GET` | `/distribution/planning/horizons` | List active horizons |
 | `POST` | `/distribution/planning/horizons` | Create a warehouse horizon |
-| `POST` | `/distribution/planning/rules` | Add a capacity, weight, time-window, vehicle, or custom rule |
+| `GET` | `/distribution/planning/rules` | List the active rules of `warehouse_id` |
+| `POST` | `/distribution/planning/rules` | Add a capacity, weight, time-window or vehicle rule; the last is asked when own transport is dispatched |
+| `POST` | `/distribution/planning/rules/{id}/active` | Switch a rule on or off; a rule with an expression from an earlier release blocks its warehouse until it is off |
 | `GET` | `/distribution/loads` | List company loads; accepts `status` |
 | `POST` | `/distribution/loads` | Create a draft load |
 | `GET` | `/distribution/loads/{id}` | Read a load and its items |
@@ -73,7 +77,7 @@ or carrier routing providers.
 ## Inventory and GL behavior
 
 Distribution does not write journals directly. The application adapter calls
-`inventory.Service.PostAdjustment` with `RefModule: "DISTRIBUTION"` and a
+`inventory.Service.PostAdjustmentsTx` with `RefModule: "DISTRIBUTION"` and a
 deterministic reference code. The inventory service invokes its configured
 integration hooks, which resolve the open accounting period and inventory
 adjustment mappings before posting GL. A production environment must therefore
