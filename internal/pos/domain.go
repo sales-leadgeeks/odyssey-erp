@@ -139,6 +139,9 @@ type Payment struct {
 	AmountCents    int64  `json:"amount_cents"`
 	Reference      string `json:"reference"`
 	IdempotencyKey string `json:"idempotency_key"`
+	// TicketStatus is that of the ticket after the payment, or now when the
+	// payment had been taken before.
+	TicketStatus string `json:"ticket_status,omitempty"`
 }
 
 func (p *Payment) UnmarshalJSON(data []byte) error {

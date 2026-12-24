@@ -60,7 +60,7 @@
 
         <div class="pos-header__actions">
             <button class="btn pos-action-btn" id="posTicketsBtn" type="button">Tiket</button>
-            <button class="btn pos-action-btn" id="posSessionBtn" type="button">Buka kasir</button>
+            <button class="btn pos-action-btn" id="posSessionBtn" type="button">Kasir</button>
 
             <!-- Theme Toggle Button -->
             <button class="btn pos-icon-btn" id="posThemeToggleBtn" title="Ganti Tema (Dark / Light)" aria-label="Ganti Tema" data-theme-toggle>
@@ -301,12 +301,14 @@
     <div class="pos-modal-backdrop" id="posSessionModal">
         <div class="pos-modal">
             <div class="pos-modal__header">
-                <h3>Buka kasir</h3>
+                <h3>Kasir</h3>
                 <button class="btn pos-modal__close" data-modal-close aria-label="Tutup modal">&times;</button>
             </div>
             <div class="pos-modal__body">
+                <div id="posOpeningFloatGroup">
                 <label class="pos-form-label" for="posOpeningFloat">Modal awal di laci</label>
                 <input type="number" id="posOpeningFloat" class="form-input pos-field" min="0" step="any" value="0">
+                </div>
                 <div id="posTerminalList"></div>
                 <div id="posNewTerminal" hidden>
                     <strong>Terminal baru</strong>
@@ -329,7 +331,27 @@
                 <h3>Tiket terakhir</h3>
                 <button class="btn pos-modal__close" data-modal-close aria-label="Tutup modal">&times;</button>
             </div>
-            <div class="pos-modal__body" id="posTicketList"></div>
+            <div class="pos-modal__body">
+                <label class="pos-form-label" for="posTicketSearch">Cari nomor tiket</label>
+                <input type="search" class="form-input pos-field" id="posTicketSearch" autocomplete="off">
+                <div id="posTicketList"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 6: Count the drawer and close -->
+    <div class="pos-modal-backdrop" id="posCloseModal">
+        <div class="pos-modal">
+            <div class="pos-modal__header">
+                <h3>Tutup <span id="posCloseTerminal"></span></h3>
+                <button class="btn pos-modal__close" data-modal-close aria-label="Tutup modal">&times;</button>
+            </div>
+            <div class="pos-modal__body">
+                <label class="pos-form-label" for="posCountedCash">Uang tunai di laci, hasil hitung, tanpa titik pemisah ribuan</label>
+                <input type="number" class="form-input pos-field" id="posCountedCash" min="0" step="any">
+                <strong id="posCountedCashText" aria-live="polite"></strong>
+                <button class="btn pos-pay-btn" id="posCloseBtn" type="button">Tutup kasir</button>
+            </div>
         </div>
     </div>
 

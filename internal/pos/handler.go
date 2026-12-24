@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -83,11 +84,14 @@ func (h *Handler) cashier(w http.ResponseWriter, r *http.Request) (Cashier, bool
 // answer writes the result of a step at the till, or why it was refused.
 func answer(w http.ResponseWriter, r *http.Request, status int, result any, err error) {
 	var held *inventory.QualityHoldError
+	var part *PaidInPartError
 	switch {
 	case err == nil:
 		out(w, status, result)
 	case errors.As(err, &held):
 		out(w, http.StatusConflict, map[string]any{"error": "quality hold", "hold_id": held.HoldID, "reason": held.Reason})
+	case errors.As(err, &part):
+		shared.WriteHTTPError(w, http.StatusBadRequest, shared.UserSafeMessage(err)+" ("+part.Number+")")
 	case errors.Is(err, ErrNotFound):
 		http.Error(w, "not found", http.StatusNotFound)
 	case errors.Is(err, ErrPriceChanged), errors.Is(err, ErrTerminalBusy):
@@ -391,6 +395,7 @@ type RecentTicket struct {
 	PaidCents     int64     `json:"paid_cents"`
 	Status        string    `json:"status"`
 	CreatedAt     time.Time `json:"created_at"`
+	Method        string    `json:"method"` // of the last payment
 }
 
 func (h *Handler) catalog(w http.ResponseWriter, r *http.Request) {
@@ -451,6 +456,8 @@ func (h *Handler) loadCatalog(ctx context.Context, c Cashier) (CatalogResponse, 
 	return data, nil
 }
 
+// recentTickets lists those that are paid in part first, as they keep a session
+// from being closed, and then the last ones, or those whose number is asked for.
 func (h *Handler) recentTickets(w http.ResponseWriter, r *http.Request) {
 	if h.pool == nil {
 		http.Error(w, "POS database unavailable", http.StatusServiceUnavailable)
@@ -465,12 +472,12 @@ func (h *Handler) recentTickets(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.pool.Query(r.Context(), `
 		SELECT t.id, t.number, t.currency, (t.subtotal * 100)::bigint, (t.tax_amount * 100)::bigint,
 		       (t.total * 100)::bigint, COALESCE((SELECT SUM(amount*100) FROM pos_payments WHERE ticket_id = t.id), 0)::bigint,
-		       t.status, t.created_at
+		       t.status, t.created_at, COALESCE((SELECT method FROM pos_payments WHERE ticket_id = t.id ORDER BY id DESC LIMIT 1), '')
 		FROM pos_tickets t
-		WHERE t.company_id = $1
-		ORDER BY t.id DESC
-		LIMIT 10
-	`, companyID)
+		WHERE t.company_id = $1 AND ($2 = '' OR POSITION(UPPER($2) IN t.number) > 0)
+		ORDER BY t.number = $2 DESC, t.status = 'DRAFT' AND EXISTS (SELECT 1 FROM pos_payments WHERE ticket_id = t.id) DESC, t.id DESC
+		LIMIT 20
+	`, companyID, strings.TrimSpace(r.URL.Query().Get("number")))
 	if err != nil {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return

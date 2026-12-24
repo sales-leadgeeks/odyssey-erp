@@ -35,8 +35,10 @@ records without a workflow. The page is `/pos/terminal`, the code is in
 - A ticket can be paid in parts (`CASH`, `CARD`, `BANK`). The payment that settles it
   completes it, takes the goods out of stock and posts the journal in one
   transaction; when one of them is refused, nothing is saved.
-- Each payment carries an `idempotency_key`. Repeating it returns the first answer,
-  so a lost connection does not charge twice.
+- Each payment carries an `idempotency_key`. Repeating it returns the first payment
+  and the status of its ticket, so a lost connection does not charge twice. The page
+  keeps such a sale until the server has said what became of it, and does not let the
+  cart be changed before that.
 
 | Journal of a sale | Debit | Credit |
 | --- | --- | --- |
@@ -60,7 +62,18 @@ The expected amount is the opening float, plus the cash taken, less the cash giv
 back out of this drawer. Closing records the counted amount and the difference; it
 posts no journal, because which account takes a difference is the owner's decision.
 Tickets nobody has paid become `VOID`. A ticket that is paid in part has to be
-completed or refunded first.
+completed or refunded first; the refusal names it, and the list of tickets shows it
+at the top. Search that list by number to refund an older sale.
+
+## After an upgrade
+
+Run the migrations before starting the new release: migration `000164` lets those
+sell who could until now. Its checks list what the earlier release left behind:
+
+- sessions that are open. Only their own cashier or a manager can close them, and
+  nobody else can open the same terminal before that;
+- tickets paid in part, which a manager refunds or a cashier completes;
+- sales and refunds without their journal or stock, which need a manual correction.
 
 ## Gaps
 

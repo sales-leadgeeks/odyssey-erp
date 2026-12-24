@@ -860,6 +860,8 @@ body.pos-body {
 button.pos-card { font: inherit; text-align: start; width: 100%; }
 button.pos-card > span:first-child, .pos-card__category, .pos-card__title, .pos-card__sku { display: block; }
 .pos-card__title { font-weight: 600; margin: 0.25rem 0; }
+.pos-card__footer { flex-wrap: wrap; gap: 0.25rem; }
+.pos-card__price { white-space: nowrap; }
 button.pos-card:focus-visible { outline: 2px solid var(--pos-primary, #1d4ed8); outline-offset: 2px; }
 
 .pos-modal .pos-field { width: 100%; padding: 0.6rem 0.75rem; background: var(--pos-surface); color: var(--pos-text); border: 1px solid var(--pos-border); border-radius: 8px; font: inherit; }

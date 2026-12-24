@@ -48,6 +48,12 @@ func init() {
 	}
 }
 
+// PaidInPartError names a ticket that keeps a session from being closed.
+type PaidInPartError struct{ Number string }
+
+func (e *PaidInPartError) Error() string { return ErrPaidInPart.Error() + ": " + e.Number }
+func (e *PaidInPartError) Unwrap() error { return ErrPaidInPart }
+
 // Cashier is who stands at the till. Whoever manages the point of sale may also
 // finish what another cashier has begun.
 type Cashier struct {
@@ -152,17 +158,17 @@ func (t *Till) Close(ctx context.Context, c Cashier, sessionID, countedCents int
 		}
 		// Money taken, less what was given back out of this drawer. An earlier
 		// release did not record the drawer of a refund: it was that of the sale.
-		var paidInPart bool
+		var paidInPart *string
 		if err := tx.QueryRow(ctx, `SELECT
-				EXISTS(SELECT 1 FROM pos_tickets t JOIN pos_payments p ON p.ticket_id=t.id WHERE t.session_id=$1 AND t.status='DRAFT'),
+				(SELECT MIN(t.number) FROM pos_tickets t JOIN pos_payments p ON p.ticket_id=t.id WHERE t.session_id=$1 AND t.status='DRAFT'),
 				((SELECT opening_float FROM pos_sessions WHERE id=$1)
 				+COALESCE((SELECT SUM(p.amount) FROM pos_payments p JOIN pos_tickets t ON t.id=p.ticket_id WHERE t.session_id=$1 AND p.method='CASH'
 					AND NOT (t.status='REFUNDED' AND NOT EXISTS(SELECT 1 FROM pos_refunds r WHERE r.ticket_id=t.id))),0)
 				-COALESCE((SELECT SUM(cash_amount) FROM pos_refunds WHERE session_id=$1),0))*100`, sessionID).Scan(&paidInPart, &s.ExpectedCents); err != nil {
 			return err
 		}
-		if paidInPart {
-			return ErrPaidInPart
+		if paidInPart != nil {
+			return &PaidInPartError{Number: *paidInPart}
 		}
 		// A ticket that somebody holds is waiting for this session, and will find
 		// it closed.
@@ -189,6 +195,9 @@ func drawer(ctx context.Context, tx pgx.Tx, c Cashier, sessionID int64) error {
 	}
 	return err
 }
+
+// maxCents bounds a line, so that its tax cannot overflow.
+const maxCents = 1e13
 
 // lineTax rounds half up. basisPoints is the rate of the tax in hundredths of a
 // percent.
@@ -234,8 +243,11 @@ func (t *Till) Sell(ctx context.Context, c Cashier, in Ticket) (Ticket, error) {
 				return ErrPriceChanged
 			}
 			line.UnitPriceCents = priceCents
+			if line.Quantity > maxCents/max(priceCents, 1) {
+				return ErrInvalidAmount
+			}
 			net := line.Quantity*priceCents - line.DiscountCents
-			if net < 0 || line.Quantity > 1_000_000 {
+			if net < 0 {
 				return ErrInvalidAmount
 			}
 			line.TaxCents = lineTax(net, *rate)
@@ -311,6 +323,7 @@ func (t *Till) Pay(ctx context.Context, c Cashier, ticketID int64, p Payment) (P
 			return err
 		}
 		err = tx.QueryRow(ctx, `SELECT id,method,(amount*100)::bigint,COALESCE(reference,'') FROM pos_payments WHERE ticket_id=$1 AND idempotency_key=$2`, ticketID, p.IdempotencyKey).Scan(&p.ID, &p.Method, &p.AmountCents, &p.Reference)
+		p.TicketStatus = sold.Status
 		if err == nil || !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -336,7 +349,8 @@ func (t *Till) Pay(ctx context.Context, c Cashier, ticketID int64, p Payment) (P
 		if sold.PaidCents+p.AmountCents < sold.TotalCents {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE pos_tickets SET status='COMPLETED' WHERE id=$1`, ticketID); err != nil {
+		p.TicketStatus = "COMPLETED"
+		if _, err := tx.Exec(ctx, `UPDATE pos_tickets SET status=$2 WHERE id=$1`, ticketID, p.TicketStatus); err != nil {
 			return err
 		}
 		if moved, err = movements(ctx, tx, ticketID, c.UserID); err != nil {
@@ -382,7 +396,7 @@ func (t *Till) Refund(ctx context.Context, c Cashier, ticketID int64, reason str
 			return err
 		}
 		session := sold.SessionID
-		err = tx.QueryRow(ctx, `SELECT s.id FROM pos_sessions s WHERE s.terminal_id=(SELECT terminal_id FROM pos_sessions WHERE id=$1) AND s.status='OPEN' ORDER BY s.id DESC LIMIT 1 FOR SHARE`, sold.SessionID).Scan(&session)
+		err = tx.QueryRow(ctx, `SELECT s.id FROM pos_sessions s WHERE s.terminal_id=(SELECT terminal_id FROM pos_sessions WHERE id=$1) AND s.status='OPEN' ORDER BY (s.id=$1) DESC,s.id DESC LIMIT 1 FOR SHARE`, sold.SessionID).Scan(&session)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if cashCents > 0 {
 				return ErrNoDrawer

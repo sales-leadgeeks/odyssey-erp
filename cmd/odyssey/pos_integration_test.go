@@ -113,6 +113,7 @@ func TestTheTillSellsAndGivesBack(t *testing.T) {
 
 	// Price and tax are those of the product data, whatever the till sends.
 	f.refused(f.cashier, http.StatusConflict, "price of a product has changed", "/tickets", fmt.Sprintf(`{"session_id":%d,"lines":[{"product_id":%d,"quantity":1,"unit_price_cents":1}]}`, session, f.a))
+	f.refused(f.cashier, http.StatusBadRequest, "amount cannot be used", "/tickets", fmt.Sprintf(`{"session_id":%d,"lines":[%s]}`, session, `{"product_id":`+fmt.Sprint(f.a)+`,"quantity":9000000000000000000}`))
 	f.refused(f.cashier, http.StatusBadRequest, "Only a manager", "/tickets", fmt.Sprintf(`{"session_id":%d,"lines":[{"product_id":%d,"quantity":1,"discount_cents":9999}]}`, session, f.a))
 	sale := f.did(f.cashier, "/tickets", fmt.Sprintf(`{"session_id":%d,"total_cents":1,"tax_cents":0,"lines":[{"product_id":%d,"quantity":2,"unit_price_cents":10000,"tax_cents":0},%s]}`, session, f.a, f.line(f.b, 1)))
 	require.Equal(t, "205 23 228 DRAFT", f.text(`SELECT subtotal::float8||' '||tax_amount::float8||' '||total::float8||' '||status FROM pos_tickets WHERE id=$1`, sale))
@@ -123,9 +124,11 @@ func TestTheTillSellsAndGivesBack(t *testing.T) {
 	f.refused(f.cashier, http.StatusBadRequest, "amount cannot be used", payments, pay("CASH", 12801, "two"))
 	require.Equal(t, "DRAFT 100", f.status(sale))
 	require.Equal(t, "0 0 0", f.books())
+	require.Contains(t, f.call(f.cashier, payments, pay("CARD", 10000, "one")).Body.String(), `"ticket_status":"DRAFT"`)
 	paid := f.did(f.cashier, payments, pay("CASH", 12800, "two"))
 	require.Equal(t, "COMPLETED 228", f.status(sale))
 	require.Equal(t, paid, f.did(f.cashier, payments, pay("CASH", 12800, "two")), "the same key is the same payment")
+	require.Contains(t, f.call(f.cashier, payments, pay("CARD", 1, "two")).Body.String(), `"method":"CASH","amount_cents":12800`, "what was recorded, not what is sent now")
 	require.Equal(t, "228 -205 -23", f.books())
 	require.Equal(t, "8@40", f.have(f.a))
 	require.Equal(t, "9@2", f.have(f.b))
@@ -139,6 +142,7 @@ func TestTheTillSellsAndGivesBack(t *testing.T) {
 	require.Equal(t, "0 0 0", f.books())
 	require.Equal(t, "10@56", f.have(f.a), "8 at 60 and 2 at 40")
 	f.refused(f.manager, http.StatusBadRequest, "current status", refund, `{"reason":"again"}`)
+	require.Contains(t, f.call(f.cashier, payments, pay("CASH", 12800, "two")).Body.String(), `"ticket_status":"REFUNDED"`, "a till that asks late learns that this is no sale any more")
 	require.Equal(t, fmt.Sprintf("%d 128 broken %d", session, f.managerID), f.text(`SELECT session_id||' '||cash_amount::float8||' '||reason||' '||created_by FROM pos_refunds WHERE ticket_id=$1`, sale))
 
 	// Another sale, a ticket nobody pays, and one that is paid in part.
@@ -148,7 +152,19 @@ func TestTheTillSellsAndGivesBack(t *testing.T) {
 	part := f.sell(f.cashier, session, f.line(f.b, 3))
 	f.did(f.cashier, fmt.Sprintf("/tickets/%d/payments", part), pay("CASH", 500, "k"))
 	closing := fmt.Sprintf("/sessions/%d/close", session)
+	for range 20 {
+		f.sell(f.cashier, session, f.line(f.b, 1))
+	}
+	number := f.text(`SELECT number FROM pos_tickets WHERE id=$1`, part)
 	f.refused(f.cashier, http.StatusBadRequest, "paid in part", closing, `{"closing_amount":215.5}`)
+	f.refused(f.cashier, http.StatusBadRequest, "("+number+")", closing, `{"closing_amount":215.5}`)
+	recent := func(query string) string {
+		return viewer.do(http.MethodGet, "/pos/tickets/recent"+query, nil, nil).Body.String()
+	}
+	require.Contains(t, recent(""), number, "it is in the way, so it is listed however old it is")
+	sold := f.text(`SELECT number FROM pos_tickets WHERE id=$1`, sale)
+	require.NotContains(t, recent(""), sold)
+	require.Contains(t, recent("?number="+sold), sold)
 	f.did(f.manager, fmt.Sprintf("/tickets/%d/refund", part), `{"reason":"left"}`)
 	require.Equal(t, "VOID 5", f.status(part))
 	require.Equal(t, "10 -10 0", f.books(), "only the second sale")
@@ -277,6 +293,13 @@ func TestTicketsOfTheEarlierReleaseCanBeRefunded(t *testing.T) {
 	require.Equal(t, "REFUNDED 111.5", f.status(bare))
 	require.Equal(t, "10@40", f.have(f.a), "the goods had never left")
 	require.Equal(t, "0 0 0", f.books())
+
+	// Two sessions were open on one terminal. The money goes back to the drawer
+	// it came from.
+	twin := f.id(`INSERT INTO pos_sessions(company_id,terminal_id,cashier_id,status) VALUES($1,$2,$3,'OPEN') RETURNING id`, f.company, f.terminal, f.managerID)
+	require.EqualValues(t, session, f.id(`SELECT session_id FROM pos_refunds WHERE ticket_id=$1`, bare))
+	f.did(f.manager, fmt.Sprintf("/tickets/%d/refund", ticket("mine")), `{"reason":"x"}`)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM pos_refunds WHERE session_id=$1`, twin))
 
 	// Refunded by that release, out of the drawer of the sale and without a word.
 	f.exec(`UPDATE pos_tickets SET status='REFUNDED' WHERE id=$1`, ticket("silent"))
