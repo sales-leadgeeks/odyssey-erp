@@ -617,9 +617,9 @@ func postSettlementJournal(ctx context.Context, tx pgx.Tx, result payments.Settl
 	sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("MIDTRANS_IRIS:%d:%s", result.CompanyID, result.ResultID)))
 	var journalID int64
 	err = tx.QueryRow(ctx, `
-		INSERT INTO journal_entries (period_id, date, source_module, source_id, memo, posted_by, status)
-		VALUES ($1, $2::date, 'FINANCE.MIDTRANS_IRIS', $3, $4, NULL, 'POSTED')
-		RETURNING id`, periodID, paidAt, sourceID, "Midtrans Iris settlement "+result.ResultID).Scan(&journalID)
+		INSERT INTO journal_entries (period_id, date, source_module, source_id, memo, posted_by, status, company_id)
+		VALUES ($1, $2::date, 'FINANCE.MIDTRANS_IRIS', $3, $4, NULL, 'POSTED', $5)
+		RETURNING id`, periodID, paidAt, sourceID, "Midtrans Iris settlement "+result.ResultID, result.CompanyID).Scan(&journalID)
 	if err != nil {
 		return 0, fmt.Errorf("treasury: create settlement journal: %w", err)
 	}
@@ -680,8 +680,8 @@ func postAPRealizedFXJournal(ctx context.Context, tx pgx.Tx, companyID, paymentI
 	sourceID := uuid.NewSHA1(uuid.Nil, []byte(sourceKey))
 	var journalID int64
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO journal_entries (period_id, date, source_module, source_id, memo, posted_by, status)
-		VALUES ($1, $2::date, 'AP.PAYMENT.FX', $3, $4, NULL, 'POSTED') RETURNING id`, periodID, paidAt, sourceID, "AP realized FX settlement "+result.ResultID).Scan(&journalID); err != nil {
+		INSERT INTO journal_entries (period_id, date, source_module, source_id, memo, posted_by, status, company_id)
+		VALUES ($1, $2::date, 'AP.PAYMENT.FX', $3, $4, NULL, 'POSTED', $5) RETURNING id`, periodID, paidAt, sourceID, "AP realized FX settlement "+result.ResultID, companyID).Scan(&journalID); err != nil {
 		return 0, fmt.Errorf("treasury: create realized FX journal: %w", err)
 	}
 	zero := fx.MustDecimal("0")

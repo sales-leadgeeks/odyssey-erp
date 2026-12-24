@@ -97,6 +97,7 @@ func TestPostJournalRejectsHardClosedGuard(t *testing.T) {
 	}}
 	service := NewService(repo, nil, stubGuard{err: closepkg.ErrPeriodHardClosed})
 	input := PostingInput{
+		CompanyID:    1,
 		PeriodID:     1,
 		Date:         time.Now(),
 		SourceModule: "TEST",
@@ -122,6 +123,7 @@ func TestPostJournalAllowsSoftClosedPeriod(t *testing.T) {
 	}}
 	service := NewService(repo, nil, nil)
 	input := PostingInput{
+		CompanyID:    1,
 		PeriodID:     1,
 		Date:         time.Now(),
 		SourceModule: "TEST",

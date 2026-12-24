@@ -170,6 +170,19 @@ func (s *absSuite) scan(dst any, sql string, args ...any) {
 	require.NoError(s.t, s.pool.QueryRow(context.Background(), sql, args...).Scan(dst), sql)
 }
 
+// oldEntry writes an entry whose lines do not all say whose they are, as releases before
+// 000175 did.
+func (s *absSuite) oldEntry(period int64, date time.Time, actor int64, lines ...journals.PostingLineInput) int64 {
+	s.t.Helper()
+	var id int64
+	s.scan(&id, `INSERT INTO journal_entries(period_id,date,source_module,source_id,memo,posted_by,status) VALUES($1,$2,'MANUAL',$3,'balance scope',$4,'POSTED') RETURNING id`, period, date, uuid.New(), actor)
+	for _, l := range lines {
+		_, err := s.pool.Exec(context.Background(), `INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id,department_id) VALUES($1,$2,$3,$4,$5,$6)`, id, l.AccountID, l.Debit, l.Credit, l.CompanyID, l.DepartmentID)
+		require.NoError(s.t, err)
+	}
+	return id
+}
+
 func (s *absSuite) build() {
 	ctx := context.Background()
 	for _, c := range []string{"A", "B"} {
@@ -231,7 +244,21 @@ func (s *absSuite) build() {
 			dept := s.departmentA
 			debitLine.DepartmentID = &dept
 		}
+		if e.debitCo == "" || e.creditCo == "" { // as an earlier release left it
+			s.entryIDs[e.name] = s.oldEntry(periodFor(e.date), date, actor, debitLine, line(e.credit, 0, e.amount, e.creditCo))
+			if e.void {
+				_, err := s.pool.Exec(ctx, `UPDATE journal_entries SET status='VOID' WHERE id=$1`, s.entryIDs[e.name])
+				require.NoError(s.t, err)
+			}
+			continue
+		}
+		company := s.companies[e.debitCo]
+		if e.debitCo != e.creditCo {
+			company = 0
+		}
 		entry, err := svc.PostJournal(ctx, journals.PostingInput{
+			CompanyID:    company,
+			Group:        company == 0,
 			PeriodID:     periodFor(e.date),
 			Date:         date,
 			SourceModule: "MANUAL",

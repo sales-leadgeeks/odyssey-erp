@@ -55,6 +55,7 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 	if err := input.Validate(); err != nil {
 		return JournalEntry{}, err
 	}
+	input = input.stamped()
 	input.PostedBy = postingActor(ctx, input)
 	// The guard reads through the connection pool. Inside the transaction it
 	// would need a second connection while holding the first, and posts at the
@@ -181,6 +182,7 @@ func (s *Service) PostJournalInTx(ctx context.Context, dbtx pgx.Tx, input Postin
 	if err := input.Validate(); err != nil {
 		return JournalEntry{}, err
 	}
+	input = input.stamped()
 	input.PostedBy = postingActor(ctx, input)
 	factory, ok := s.repo.(ExistingTxRepository)
 	if !ok {
@@ -225,6 +227,8 @@ func (s *Service) PostJournalInTx(ctx context.Context, dbtx pgx.Tx, input Postin
 
 // SourceReversal takes back the journal of a document that has been voided.
 type SourceReversal struct {
+	// CompanyID is used when the journal does not say whose it is.
+	CompanyID    int64
 	SourceModule string
 	SourceID     uuid.UUID
 	PeriodID     int64
@@ -250,8 +254,12 @@ func (s *Service) ReverseSourceInTx(ctx context.Context, dbtx pgx.Tx, in SourceR
 	if err != nil {
 		return JournalEntry{}, err
 	}
+	company := original.CompanyID
+	if company == 0 { // of an earlier release
+		company = in.CompanyID
+	}
 	return s.PostJournalInTx(ctx, dbtx, PostingInput{
-		PeriodID: in.PeriodID, Date: in.Date, Memo: defaultReversalMemo(in.Memo, original.Number), PostedBy: in.PostedBy,
+		CompanyID: company, PeriodID: in.PeriodID, Date: in.Date, Memo: defaultReversalMemo(in.Memo, original.Number), PostedBy: in.PostedBy,
 		SourceModule: reversalSourceModule(original), SourceID: reversalSourceID(original.ID), Lines: reverseLines(lines),
 	})
 }
@@ -565,6 +573,7 @@ func (s *Service) ReverseJournal(ctx context.Context, input ReverseInput) (Journ
 			}
 		}
 		posting := PostingInput{
+			CompanyID:    input.CompanyID, // the entry is its, see ensureEntryInCompany
 			PeriodID:     targetPeriod.ID,
 			Date:         targetDate,
 			SourceModule: sourceModule,
@@ -573,6 +582,7 @@ func (s *Service) ReverseJournal(ctx context.Context, input ReverseInput) (Journ
 			PostedBy:     input.ActorID,
 			Lines:        reverseLines(lines),
 		}
+		posting = posting.stamped()
 		inserted, err := tx.InsertJournalEntry(ctx, posting)
 		if err != nil {
 			return err

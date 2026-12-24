@@ -112,6 +112,7 @@ func (s *jvSuite) post(periodID int64, month time.Time, module string) journals.
 	s.t.Helper()
 	cid := s.companyID
 	entry, err := s.svc.PostJournal(context.Background(), journals.PostingInput{
+		CompanyID:    cid,
 		PeriodID:     periodID,
 		Date:         month.AddDate(0, 0, 4),
 		SourceModule: module,

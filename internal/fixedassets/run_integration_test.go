@@ -158,7 +158,7 @@ func TestPostingInsideACallersTransaction(t *testing.T) {
 	ledger := f.period(2093, 4)
 	service := journals.NewService(journals.NewRepository(f.pool), nil, nil)
 	input := func(source uuid.UUID, at time.Time) journals.PostingInput {
-		return journals.PostingInput{PeriodID: ledger, Date: at, SourceModule: "SUITE", SourceID: source, Memo: "suite", Lines: []journals.PostingLineInput{{AccountID: f.accounts[0], Debit: 5}, {AccountID: f.accounts[1], Credit: 5}}}
+		return journals.PostingInput{CompanyID: f.company, PeriodID: ledger, Date: at, SourceModule: "SUITE", SourceID: source, Memo: "suite", Lines: []journals.PostingLineInput{{AccountID: f.accounts[0], Debit: 5}, {AccountID: f.accounts[1], Credit: 5}}}
 	}
 	entries := func() int64 { return f.id(`SELECT COUNT(*) FROM journal_entries WHERE period_id=$1`, ledger) }
 	source := uuid.New()

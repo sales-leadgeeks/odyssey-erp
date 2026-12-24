@@ -113,7 +113,7 @@ func (s *Service) Post(ctx context.Context, runID, actorID int64) (Run, error) {
 	if mappings.SalaryExpense == 0 || mappings.EmployerBPJSExpense == 0 || mappings.PayrollPayable == 0 || mappings.PPh21Payable == 0 || mappings.BPJSPayable == 0 || accountingPeriodID == 0 {
 		return Run{}, ErrConfiguration
 	}
-	posting := journals.PostingInput{PeriodID: accountingPeriodID, Date: run.PayDate, SourceModule: "PAYROLL", SourceID: run.RunUUID, Memo: fmt.Sprintf("Payroll %s", run.PeriodCode), PostedBy: actorID}
+	posting := journals.PostingInput{CompanyID: run.CompanyID, PeriodID: accountingPeriodID, Date: run.PayDate, SourceModule: "PAYROLL", SourceID: run.RunUUID, Memo: fmt.Sprintf("Payroll %s", run.PeriodCode), PostedBy: actorID}
 	for _, group := range groups {
 		companyID := run.CompanyID
 		posting.Lines = append(posting.Lines,

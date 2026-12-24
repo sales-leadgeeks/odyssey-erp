@@ -37,7 +37,7 @@ type memoryTx struct {
 
 type recordingIntegration struct{ calls int }
 
-func (*recordingIntegration) ReverseUnpostedDocument(context.Context, pgx.Tx, string, []int64, int64) error {
+func (*recordingIntegration) ReverseUnpostedDocument(context.Context, pgx.Tx, string, int64, []int64, int64) error {
 	return nil
 }
 
@@ -322,7 +322,7 @@ type txIntegration struct {
 	txSeen []pgx.Tx
 }
 
-func (*txIntegration) ReverseUnpostedDocument(context.Context, pgx.Tx, string, []int64, int64) error {
+func (*txIntegration) ReverseUnpostedDocument(context.Context, pgx.Tx, string, int64, []int64, int64) error {
 	return nil
 }
 

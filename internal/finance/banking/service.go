@@ -410,9 +410,8 @@ func (s *Service) post(ctx context.Context, tx pgx.Tx, actor Actor, module strin
 	if err != nil {
 		return nil, err
 	}
-	company := actor.CompanyID
-	entry, err := s.ledger.PostJournalInTx(ctx, tx, journals.PostingInput{PeriodID: period, Date: date, SourceModule: module, SourceID: source, Memo: memo, PostedBy: actor.UserID, OpenPeriodOnly: true,
-		Lines: []journals.PostingLineInput{{AccountID: debit, DebitDecimal: base, CompanyID: &company}, {AccountID: credit, CreditDecimal: base, CompanyID: &company}}})
+	entry, err := s.ledger.PostJournalInTx(ctx, tx, journals.PostingInput{CompanyID: actor.CompanyID, PeriodID: period, Date: date, SourceModule: module, SourceID: source, Memo: memo, PostedBy: actor.UserID, OpenPeriodOnly: true,
+		Lines: []journals.PostingLineInput{{AccountID: debit, DebitDecimal: base}, {AccountID: credit, CreditDecimal: base}}})
 	if errors.Is(err, accountingshared.ErrSourceAlreadyLinked) {
 		return nil, ErrTwice
 	}

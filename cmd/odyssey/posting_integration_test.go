@@ -97,12 +97,12 @@ func TestAPostingWithoutAUserIsStillPosted(t *testing.T) {
 	_, ledger := f.period(company, 2082, 1)
 	account := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Suite','ASSET',$2) RETURNING id`, "N"+f.suffix[8:], company)
 	service := journals.NewService(journals.NewRepository(f.pool), shared.NewAuditLogger(f.pool), closing.NewService(closing.NewRepository(f.pool)))
-	entry, err := service.PostJournal(t.Context(), journals.PostingInput{PeriodID: ledger, Date: time.Date(2082, 1, 5, 0, 0, 0, 0, time.UTC), SourceModule: "SUITE", SourceID: uuid.New(), Memo: "nightly",
+	entry, err := service.PostJournal(t.Context(), journals.PostingInput{CompanyID: company, PeriodID: ledger, Date: time.Date(2082, 1, 5, 0, 0, 0, 0, time.UTC), SourceModule: "SUITE", SourceID: uuid.New(), Memo: "nightly",
 		Lines: []journals.PostingLineInput{{AccountID: account, Debit: 5, CompanyID: &company}, {AccountID: account, Credit: 5, CompanyID: &company}}})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM journal_entries WHERE id=$1 AND status='POSTED' AND posted_by IS NULL`, entry.ID))
 	require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
-		_, err := service.PostJournalInTx(t.Context(), tx, journals.PostingInput{PeriodID: ledger, Date: time.Date(2082, 1, 5, 0, 0, 0, 0, time.UTC), SourceModule: "SUITE", SourceID: uuid.New(), Memo: "nightly",
+		_, err := service.PostJournalInTx(t.Context(), tx, journals.PostingInput{CompanyID: company, PeriodID: ledger, Date: time.Date(2082, 1, 5, 0, 0, 0, 0, time.UTC), SourceModule: "SUITE", SourceID: uuid.New(), Memo: "nightly",
 			Lines: []journals.PostingLineInput{{AccountID: account, Debit: 5, CompanyID: &company}, {AccountID: account, Credit: 5, CompanyID: &company}}})
 		return err
 	}))
@@ -231,7 +231,7 @@ func TestSimultaneousReversalsDoNotWaitForEachOther(t *testing.T) {
 	day := time.Date(2081, 1, 5, 0, 0, 0, 0, time.UTC)
 	entries := make([]int64, 9)
 	for i := range entries {
-		entry, err := service.PostJournal(t.Context(), journals.PostingInput{PeriodID: ledger, Date: day, SourceModule: "MANUAL", SourceID: uuid.New(), Memo: "x", PostedBy: user,
+		entry, err := service.PostJournal(t.Context(), journals.PostingInput{CompanyID: company, PeriodID: ledger, Date: day, SourceModule: "MANUAL", SourceID: uuid.New(), Memo: "x", PostedBy: user,
 			Lines: []journals.PostingLineInput{{AccountID: account, Debit: 5, CompanyID: &company}, {AccountID: account, Credit: 5, CompanyID: &company}}})
 		require.NoError(t, err)
 		entries[i] = entry.ID

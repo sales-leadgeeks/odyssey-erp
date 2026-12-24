@@ -3339,6 +3339,7 @@ type JournalEntry struct {
 	Status       JournalStatus      `json:"status"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	CompanyID    pgtype.Int8        `json:"company_id"`
 }
 
 type JournalLine struct {

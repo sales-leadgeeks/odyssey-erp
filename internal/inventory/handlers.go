@@ -13,5 +13,5 @@ type IntegrationHandler interface {
 	HandleInventoryAdjustmentPosted(ctx context.Context, tx pgx.Tx, evt AdjustmentPostedEvent) error
 	// ReverseUnpostedDocument takes back what an earlier release booked for
 	// the products of a document that it then failed to post.
-	ReverseUnpostedDocument(ctx context.Context, tx pgx.Tx, number string, products []int64, actorID int64) error
+	ReverseUnpostedDocument(ctx context.Context, tx pgx.Tx, number string, warehouseID int64, products []int64, actorID int64) error
 }

@@ -142,6 +142,7 @@ func (s *Service) PostRun(ctx context.Context, companies Reach, id int64, actorI
 	}
 	lines := buildLines(summary, srcAccountID, tgtAccountID, rule.SourceCompanyID, rule.TargetCompanyID)
 	posting := journals.PostingInput{
+		Group:        true,
 		PeriodID:     period.LedgerID,
 		Date:         period.EndDate,
 		SourceModule: sourceModule,

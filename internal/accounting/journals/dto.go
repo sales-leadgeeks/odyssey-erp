@@ -3,6 +3,7 @@ package journals
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +29,12 @@ type PostingLineInput struct {
 
 // PostingInput groups fields required to create a journal entry.
 type PostingInput struct {
+	// CompanyID is whose entry it is; lines without a company take it over. Every entry
+	// has one, except those of a Group.
+	CompanyID int64
+	// Group marks an entry between companies, such as an elimination. It belongs to
+	// none of them, and every line names its own.
+	Group        bool
 	PeriodID     int64
 	Date         time.Time
 	SourceModule string
@@ -40,6 +47,19 @@ type PostingInput struct {
 	Lines          []PostingLineInput
 }
 
+// stamped returns the input with the company of the entry on every line.
+func (in PostingInput) stamped() PostingInput {
+	if in.Group {
+		return in
+	}
+	lines := slices.Clone(in.Lines)
+	for i := range lines {
+		lines[i].CompanyID = &in.CompanyID
+	}
+	in.Lines = lines
+	return in
+}
+
 // Validate ensures posting input meets minimum criteria.
 func (in PostingInput) Validate() error {
 	if in.PeriodID == 0 {
@@ -47,6 +67,15 @@ func (in PostingInput) Validate() error {
 	}
 	if len(in.Lines) < 2 {
 		return shared.ErrTooFewLines
+	}
+	if in.Group == (in.CompanyID > 0) {
+		return shared.ErrCompanyRequired
+	}
+	for _, line := range in.Lines {
+		own := line.CompanyID != nil && *line.CompanyID > 0
+		if in.Group && !own || !in.Group && own && *line.CompanyID != in.CompanyID {
+			return shared.ErrCompanyRequired
+		}
 	}
 	var debit, credit fx.Decimal
 	for idx, line := range in.Lines {

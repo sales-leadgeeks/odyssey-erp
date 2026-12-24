@@ -65,8 +65,8 @@ func (s *Service) ensurePeriodOpen(ctx context.Context, periodID int64) error {
 }
 
 type depreciationCandidate struct {
-	assetID  int64
-	periodID int64
+	assetID, companyID int64
+	periodID           int64
 }
 
 // RunMonthlyDepreciation posts one journal per eligible asset for the supplied
@@ -79,7 +79,7 @@ func (s *Service) RunMonthlyDepreciation(ctx context.Context, month time.Time) (
 		return 0, fmt.Errorf("fixed assets not configured")
 	}
 	month = time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
-	rows, err := s.db.Query(ctx, `SELECT a.id,p.id
+	rows, err := s.db.Query(ctx, `SELECT a.id,a.company_id,p.id
  FROM fixed_assets a JOIN fixed_asset_categories c ON c.id=a.category_id JOIN periods p ON $1 BETWEEN p.start_date AND p.end_date
  WHERE a.status='ACTIVE' AND a.in_service_date <= $1 AND (a.last_depreciated_on IS NULL OR a.last_depreciated_on < $1) AND p.status='OPEN'`, month)
 	if err != nil {
@@ -88,7 +88,7 @@ func (s *Service) RunMonthlyDepreciation(ctx context.Context, month time.Time) (
 	var candidates []depreciationCandidate
 	for rows.Next() {
 		var c depreciationCandidate
-		if err := rows.Scan(&c.assetID, &c.periodID); err != nil {
+		if err := rows.Scan(&c.assetID, &c.companyID, &c.periodID); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -152,7 +152,7 @@ func (s *Service) depreciateAsset(ctx context.Context, c depreciationCandidate, 
 		return false, nil
 	}
 	source := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("asset-depreciation:%d:%s", c.assetID, month.Format("2006-01"))))
-	if _, err := s.journals.PostJournalInTx(ctx, tx, journals.PostingInput{PeriodID: c.periodID, Date: month, SourceModule: sourceModuleDepreciation, SourceID: source, Memo: "Depreciation: " + name, OpenPeriodOnly: true, Lines: []journals.PostingLineInput{{AccountID: expense, Debit: amount}, {AccountID: accum, Credit: amount}}}); err != nil {
+	if _, err := s.journals.PostJournalInTx(ctx, tx, journals.PostingInput{CompanyID: c.companyID, PeriodID: c.periodID, Date: month, SourceModule: sourceModuleDepreciation, SourceID: source, Memo: "Depreciation: " + name, OpenPeriodOnly: true, Lines: []journals.PostingLineInput{{AccountID: expense, Debit: amount}, {AccountID: accum, Credit: amount}}}); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE fixed_assets SET accumulated_depreciation=accumulated_depreciation+$1,last_depreciated_on=$2,status=CASE WHEN accumulated_depreciation+$1>=acquisition_cost-residual_value THEN 'FULLY_DEPRECIATED' ELSE status END,updated_at=NOW() WHERE id=$3`, amount, month, c.assetID); err != nil {
@@ -270,6 +270,7 @@ func (s *Service) Dispose(ctx context.Context, in DisposeInput) error {
 	}
 
 	entry, err := s.journals.PostJournalInTx(ctx, tx, journals.PostingInput{
+		CompanyID:      in.CompanyID,
 		PeriodID:       periodID,
 		Date:           date,
 		SourceModule:   sourceModuleDisposal,

@@ -32,12 +32,18 @@ func (l *txLedgerCapture) PostJournal(context.Context, journals.PostingInput) (j
 }
 
 func (l *txLedgerCapture) PostJournalInTx(_ context.Context, tx pgx.Tx, input journals.PostingInput) (journals.JournalEntry, error) {
+	if input.CompanyID != ownCompany {
+		l.t.Errorf("%s is posted for company %d", input.SourceModule, input.CompanyID)
+	}
 	l.postings = append(l.postings, input)
 	l.txs = append(l.txs, tx)
 	return journals.JournalEntry{}, l.err
 }
 
 func (l *txLedgerCapture) ReverseSourceInTx(_ context.Context, tx pgx.Tx, in journals.SourceReversal) (journals.JournalEntry, error) {
+	if in.CompanyID != ownCompany {
+		l.t.Errorf("%s is reversed for company %d", in.SourceModule, in.CompanyID)
+	}
 	l.reversals = append(l.reversals, in)
 	l.txs = append(l.txs, tx)
 	return journals.JournalEntry{}, l.err
@@ -49,8 +55,17 @@ func (l *txLedgerCapture) HasSourceInTx(_ context.Context, _ pgx.Tx, module stri
 
 type hooksFakeTx struct{ pgx.Tx }
 
+const ownCompany = 5
+
+// ownedHooks are hooks whose documents all belong to one company.
+func ownedHooks(ledger Ledger, periods PeriodRepository, mappings AccountMappingRepository) *Hooks {
+	hooks := NewHooks(ledger, periods, mappings)
+	hooks.owns = func(owner, int64) (int64, error) { return ownCompany, nil }
+	return hooks
+}
+
 func newTxHooks(ledger Ledger, postedAt time.Time) *Hooks {
-	return NewHooks(ledger, periodFake{period: periods.Period{ID: 1, StartDate: postedAt, EndDate: postedAt, Status: periods.PeriodStatusOpen}}, mappingFake{
+	return ownedHooks(ledger, periodFake{period: periods.Period{ID: 1, StartDate: postedAt, EndDate: postedAt, Status: periods.PeriodStatusOpen}}, mappingFake{
 		"inventory.adjustment.inventory": 40, "inventory.adjustment.gain": 41, "inventory.adjustment.loss": 42, "ar.return.cogs": 50,
 	})
 }

@@ -150,6 +150,7 @@ func (gps *glPostingService) PostFreightToGL(ctx context.Context, input PostFrei
 	}
 	sourceID := freightSourceID(input.CompanyID, input.FreightChargeID)
 	entry, err := gps.accounting.PostJournal(ctx, journals.PostingInput{
+		CompanyID:    companyID,
 		PeriodID:     input.PeriodID,
 		Date:         postingDate,
 		SourceModule: freightSourceModule,

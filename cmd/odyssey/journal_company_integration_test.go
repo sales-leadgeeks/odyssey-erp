@@ -1,0 +1,205 @@
+//go:build integration
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
+	"github.com/odyssey-erp/odyssey-erp/internal/ap"
+	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/integration"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
+	"github.com/odyssey-erp/odyssey-erp/internal/pos"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+)
+
+// TestEveryDocumentLeadsToItsCompany posts one document of every kind for two companies
+// through the hooks that the application uses, and then lets migration 000176 find the
+// companies again, as for the entries of an earlier release.
+func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	service := journals.NewService(journals.NewRepository(f.pool), nil, nil)
+	hooks := integration.NewHooks(service, periods.NewRepository(f.pool), mappings.NewRepository(f.pool))
+	account := func(name string) int64 {
+		return f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, name+f.suffix[8:])
+	}
+	debit, credit := account("JD"), account("JC")
+	// The other suites of this package use the mapping of the seed.
+	kept := "kept_mappings_" + f.suffix
+	f.exec(`CREATE TABLE ` + kept + ` AS SELECT * FROM account_mappings`)
+	t.Cleanup(func() {
+		_, err := f.pool.Exec(context.Background(), `DELETE FROM account_mappings; INSERT INTO account_mappings SELECT * FROM `+kept+`; DROP TABLE `+kept)
+		require.NoError(t, err)
+	})
+	f.exec(`DELETE FROM account_mappings`)
+	for _, m := range [][2]string{
+		{"AR", "ar.invoice.ar"}, {"AR", "ar.invoice.revenue"}, {"AR", "ar.payment.cash"}, {"AR", "ar.payment.ar"}, {"AR", "ar.return.cogs"},
+		{"AP", "ap.invoice.expense"}, {"AP", "ap.invoice.ap"}, {"AP", "ap.payment.ap"}, {"AP", "ap.payment.cash"}, {"AP", "ap.debit_note.ap"}, {"AP", "ap.debit_note.expense"},
+		{"GRN", "grn.inventory"}, {"GRN", "grn.grir"}, {"POS", "pos.cash"}, {"POS", "pos.sales"},
+		{"INVENTORY", "inventory.adjustment.inventory"}, {"INVENTORY", "inventory.adjustment.gain"}, {"INVENTORY", "inventory.adjustment.loss"}, {"INVENTORY", "manufacturing.wip.inventory"}, {"INVENTORY", "manufacturing.finished_goods.inventory"},
+		{"FX", "fx.realized.gain"}, {"FX", "fx.realized.loss"}, {"FX", "fx.revaluation.gain"}, {"FX", "fx.revaluation.loss"},
+	} {
+		target := debit
+		if strings.HasSuffix(m[1], ".revenue") || strings.HasSuffix(m[1], ".ap") || strings.HasSuffix(m[1], ".loss") || strings.HasSuffix(m[1], "wip.inventory") {
+			target = credit
+		}
+		f.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES($1,$2,$3)`, m[0], m[1], target)
+	}
+	now := time.Now().UTC()
+	day := now.Format(time.DateOnly)
+	period := f.id(`SELECT id FROM periods WHERE CURRENT_DATE BETWEEN start_date AND end_date`)
+	first := f.id(`SELECT COALESCE(MAX(id),0) FROM journal_entries`)
+	base := money.Must("100", 2)
+	rate := func(v string) fx.Decimal { return fx.MustDecimal(v) }
+	posted := func() string {
+		return f.text(`SELECT STRING_AGG(e.id||'='||COALESCE(e.company_id::text,'-')||'/'||(SELECT STRING_AGG(DISTINCT COALESCE(l.dim_company_id::text,'-'),',') FROM journal_lines l WHERE l.je_id=e.id),' ' ORDER BY e.id) FROM journal_entries e WHERE e.id>$1`, first)
+	}
+	for i, name := range []string{"A", "B"} {
+		company, customer, _ := f.company(name)
+		user := f.user("poster"+name, company)
+		// Suppliers and products can be shared, so they do not decide.
+		supplier := f.id(`INSERT INTO suppliers(code,name) VALUES($1,$1) RETURNING id`, "SH"+name+f.suffix)
+		warehouse, product := f.warehouse(company, "J"+name), f.product(company, "J"+name)
+		number := name + f.suffix
+		before := f.id(`SELECT MAX(id) FROM journal_entries`)
+		tx := func(post func(ctx context.Context, tx pgx.Tx) error) {
+			t.Helper()
+			require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { return post(t.Context(), tx) }))
+		}
+
+		invoice := f.id(`INSERT INTO ar_invoices(number,customer_id,total,status,due_at,fx_rate) VALUES($1,$2,100,'POSTED',$3::date,2) RETURNING id`, "I"+number, customer, day)
+		payment := f.id(`INSERT INTO ar_payments(number,ar_invoice_id,amount) VALUES($1,$2,100) RETURNING id`, "P"+number, invoice)
+		f.exec(`INSERT INTO ar_payment_allocations(ar_payment_id,ar_invoice_id,amount) VALUES($1,$2,100)`, payment, invoice)
+		note := f.id(`INSERT INTO ar_credit_notes(number,customer_id,ar_invoice_id,created_by) VALUES($1,$2,$3,$4) RETURNING id`, "N"+number, customer, invoice, user)
+		receivable := &ar.ARInvoice{ID: invoice, Number: "I" + number, Total: 100, BaseAmount: base, FXRate: rate("2"), PostedAt: &now}
+		tx(func(ctx context.Context, tx pgx.Tx) error { return hooks.CreateARPostingJournalTx(ctx, tx, receivable) })
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.CreateARPaymentJournalTx(ctx, tx, &ar.ARPayment{ID: payment, Amount: 100, BaseAmount: base, PaidAt: now})
+		})
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.CreateARRealizedFXJournalTx(ctx, tx, &ar.ARPayment{ID: payment, FXRate: rate("3"), PaidAt: now}, receivable, ar.ARAllocationValuation{InvoiceID: invoice, OriginalAmount: base})
+		})
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.CreateARCreditNoteJournalTx(ctx, tx, &ar.ARCreditNote{ID: note, Total: 10, PostedAt: &now}, receivable)
+		})
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			_, err := hooks.CreateRevaluationJournalTx(ctx, tx, fx.RevaluationJournal{PeriodID: period, DocumentID: invoice, DocumentType: fx.ARInvoice, Amount: rate("5"), Date: now, ActorID: user})
+			return err
+		})
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.ReverseARInvoiceJournalTx(ctx, tx, receivable, user)
+		})
+
+		bill := f.id(`INSERT INTO ap_invoices(number,supplier_id,company_id,total,status,fx_rate) VALUES($1,$2,$3,100,'POSTED',2) RETURNING id`, "B"+number, supplier, company)
+		paid := f.id(`INSERT INTO ap_payments(number,supplier_id,amount) VALUES($1,$2,100) RETURNING id`, "Q"+number, supplier)
+		f.exec(`INSERT INTO ap_payment_allocations(ap_payment_id,ap_invoice_id,amount) VALUES($1,$2,100)`, paid, bill)
+		debitNote := f.id(`INSERT INTO ap_debit_notes(number,supplier_id,ap_invoice_id,created_by) VALUES($1,$2,$3,$4) RETURNING id`, "D"+number, supplier, bill, user)
+		receipt := f.id(`INSERT INTO grns(number,supplier_id,warehouse_id,status) VALUES($1,$2,$3,'POSTED') RETURNING id`, "G"+number, supplier, warehouse)
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.HandleAPInvoicePosted(ctx, tx, procurement.APInvoicePostedEvent{ID: bill, Total: 100, PostedAt: now})
+		})
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.HandleAPPaymentPosted(ctx, tx, procurement.APPaymentPostedEvent{ID: paid, BaseAmount: 100, PaidAt: now})
+		})
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.CreateAPRealizedFXJournalTx(ctx, tx, &ap.APPayment{ID: paid, FXRate: rate("3"), PaidAt: now}, &ap.APInvoice{ID: bill, FXRate: rate("2")}, ap.APAllocationValuation{InvoiceID: bill, OriginalAmount: base})
+		})
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.HandleDebitNotePosted(ctx, tx, procurement.DebitNotePostedEvent{ID: debitNote, BaseAmount: 10, PostedAt: now})
+		})
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.HandleGRNPosted(ctx, tx, procurement.GRNPostedEvent{ID: receipt, ReceivedAt: now, Lines: []procurement.GRNLineEvent{{ProductID: product, Qty: 2, UnitCost: 5}}})
+		})
+
+		terminal := f.id(`INSERT INTO pos_terminals(company_id,code,name) VALUES($1,'T','T') RETURNING id`, company)
+		session := f.id(`INSERT INTO pos_sessions(company_id,terminal_id,cashier_id) VALUES($1,$2,$3) RETURNING id`, company, terminal, user)
+		ticket := f.id(`INSERT INTO pos_tickets(company_id,session_id,number,created_by) VALUES($1,$2,$3,$4) RETURNING id`, company, session, "T"+number, user)
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.HandlePOSSalePosted(ctx, tx, pos.SalePostedEvent{TicketID: ticket, Gross: 11, ActorID: user})
+		})
+
+		order := f.id(`INSERT INTO mrp_work_orders(company_id,number,product_id,planned_qty,created_by) VALUES($1,$2,$3,1,$4) RETURNING id`, company, "W"+number, product, user)
+		movement := f.id(`INSERT INTO mrp_material_movements(company_id,work_order_id,product_id,source_warehouse_id,destination_warehouse_id,quantity,movement_type,idempotency_key,created_by) VALUES($1,$2,$3,$4,$5,1,'ISSUE',$6,$7) RETURNING id`, company, order, product, warehouse, f.warehouse(company, "K"+name), "M"+number, user)
+		event := f.id(`INSERT INTO mrp_production_events(company_id,work_order_id,event_type,idempotency_key,quantity,created_by) VALUES($1,$2,'COMPLETE',$3,1,$4) RETURNING id`, company, order, "E"+number, user)
+		tx(func(ctx context.Context, tx pgx.Tx) error { return hooks.PostMaterialToWIP(ctx, tx, movement, user, 7) })
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.PostWIPToFinishedGoods(ctx, tx, event, user, 7)
+		})
+
+		// Movements of stock: a count, goods sent back to a supplier, and goods that came
+		// back from a customer.
+		sales := f.id(`INSERT INTO sales_orders(doc_number,company_id,customer_id,order_date,status,created_by) VALUES($1,$2,$3,$4::date,'CONFIRMED',$5) RETURNING id`, "O"+number, company, customer, day, user)
+		delivery := f.id(`INSERT INTO delivery_orders(doc_number,company_id,sales_order_id,warehouse_id,customer_id,delivery_date,status,created_by) VALUES($1,$2,$3,$4,$5,$6::date,'DELIVERED',$7) RETURNING id`, "V"+number, company, sales, warehouse, customer, day, user)
+		back := f.id(`INSERT INTO return_delivery_orders(number,company_id,customer_id,original_delivery_order_id,warehouse_id,return_date,created_by) VALUES($1,$2,$3,$4,$5,$6::date,$7) RETURNING id`, "R"+number, company, customer, delivery, warehouse, day, user)
+		for _, move := range []struct{ code, module, ref string }{
+			{"ADJ-" + number, "ADJUSTMENT", ""}, {"RTN-" + number, "PURCHASE_RETURN", ""}, {fmt.Sprintf("RDO-R%s-C-%d", number, back), "RETURN_DELIVERY", fmt.Sprint(back)},
+		} {
+			stock := f.id(`INSERT INTO inventory_tx(code,tx_type,warehouse_id,ref_module) VALUES($1,'ADJUST',$2,$3) RETURNING id`, move.code, warehouse, move.module)
+			f.exec(`INSERT INTO inventory_tx_lines(tx_id,product_id,qty) VALUES($1,$2,1)`, stock, product)
+			tx(func(ctx context.Context, tx pgx.Tx) error {
+				return hooks.HandleInventoryAdjustmentPosted(ctx, tx, inventory.AdjustmentPostedEvent{Code: move.code, WarehouseID: warehouse, ProductID: product, Qty: 1, UnitCost: 9, PostedAt: now, RefModule: move.module, RefID: move.ref, ActorID: user})
+			})
+		}
+		kinds := f.text(`SELECT STRING_AGG(source_module,',' ORDER BY source_module COLLATE "C") FROM journal_entries WHERE id>$1`, before)
+		require.Equal(t, strings.Join(modulesOfHooks(t), ","), kinds, "every kind of journal that the hooks can post, once")
+		require.Zero(t, f.id(`SELECT COUNT(*) FROM journal_entries e WHERE e.id>$1 AND (e.company_id IS DISTINCT FROM $2 OR EXISTS (SELECT 1 FROM journal_lines l WHERE l.je_id=e.id AND l.dim_company_id IS DISTINCT FROM $2))`, before, company), "company %d", i)
+	}
+
+	want := posted()
+	f.exec(`UPDATE journal_lines SET dim_company_id=NULL WHERE je_id>$1`, first)
+	f.exec(`UPDATE journal_entries SET company_id=NULL WHERE id>$1`, first)
+	// Nobody can tell whose this one is.
+	lost := f.id(`INSERT INTO journal_entries(period_id,date,source_module,source_id,memo) VALUES($1,CURRENT_DATE,'AR.INVOICE',gen_random_uuid(),'x') RETURNING id`, period)
+	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit) VALUES($1,$2,1,0),($1,$3,0,1)`, lost, debit, credit)
+	migration, err := os.ReadFile("../../migrations/000176_journal_company_backfill.up.sql")
+	require.NoError(t, err)
+	backfill, _, found := strings.Cut(string(migration), "CREATE INDEX")
+	require.True(t, found)
+	for range 2 {
+		_, err = f.pool.Exec(t.Context(), backfill)
+		require.NoError(t, err)
+		require.Equal(t, fmt.Sprintf("%s %d=-/-", want, lost), posted())
+	}
+}
+
+// modulesOfHooks reads from the source which journals the hooks post, so that a new one
+// has to be added above and to the migration of its release.
+func modulesOfHooks(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob("../../internal/integration/*.go")
+	require.NoError(t, err)
+	literal := regexp.MustCompile(`(?:SourceModule:\s*|document\{|adjustmentModule = )"([A-Z_.]+)"`)
+	seen := map[string]bool{"AR.INVOICE:REVERSAL": true}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		source, err := os.ReadFile(file)
+		require.NoError(t, err)
+		for _, match := range literal.FindAllStringSubmatch(string(source), -1) {
+			seen[match[1]] = true
+		}
+	}
+	var modules []string
+	for module := range seen {
+		modules = append(modules, module)
+	}
+	sort.Strings(modules)
+	return modules
+}

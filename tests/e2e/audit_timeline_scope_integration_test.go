@@ -112,7 +112,13 @@ func (s *atsSuite) build() {
 			id := s.companies[co]
 			return journals.PostingLineInput{AccountID: accts[code], Debit: debit, Credit: credit, CompanyID: &id}
 		}
+		company := s.companies[debitCo]
+		if debitCo != creditCo { // between companies
+			company = 0
+		}
 		entry, err := svc.PostJournal(ctx, journals.PostingInput{
+			CompanyID:    company,
+			Group:        company == 0,
 			PeriodID:     periodID,
 			Date:         time.Date(2031, 1, 5, 0, 0, 0, 0, time.UTC),
 			SourceModule: "MANUAL",

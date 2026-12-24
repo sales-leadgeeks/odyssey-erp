@@ -16,6 +16,7 @@ const (
 
 // JournalEntry captures posting metadata.
 type JournalEntry struct {
+	CompanyID    int64 // zero for an entry between companies, and for old ones that lead to none
 	ID           int64
 	Number       int64
 	PeriodID     int64

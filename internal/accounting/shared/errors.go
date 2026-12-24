@@ -31,6 +31,9 @@ var (
 	ErrAlreadyReversed = errors.New("accounting: journal entry already reversed")
 	// ErrConcurrentUpdate indicates a concurrent change won the race; retry.
 	ErrConcurrentUpdate = errors.New("accounting: journal entry changed concurrently, retry")
+	// ErrCompanyRequired indicates an entry that does not say whose it is, or a line of
+	// another company.
+	ErrCompanyRequired = errors.New("accounting: journal entry needs one company")
 	// ErrInvalidSource indicates the entry's source module does not allow the operation.
 	ErrInvalidSource = errors.New("accounting: operation not allowed for this journal source")
 )
@@ -40,6 +43,7 @@ func init() {
 		ErrInvalidPeriod:   "No accounting period is open for this date.",
 		ErrPeriodLocked:    "The accounting period of this date is closed.",
 		ErrDateOutOfRange:  "The date is outside its accounting period.",
+		ErrCompanyRequired: "Dokumen ini tidak menyebut satu perusahaan, jadi tidak dapat dijurnal / This document does not lead to one company, so it cannot be posted",
 		ErrMappingNotFound: "An account for this posting is not set up yet. Ask your accountant to complete the account mapping, then try again.",
 	} {
 		shared.RegisterUserSafeMessage(err, message)

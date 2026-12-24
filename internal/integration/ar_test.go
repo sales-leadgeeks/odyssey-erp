@@ -46,7 +46,7 @@ func money(amount string) accountingmoney.Money { return accountingmoney.Must(am
 func TestReceivablesPostAtTheRateOfTheInvoice(t *testing.T) {
 	postedAt := time.Date(2026, 7, 30, 9, 0, 0, 0, time.UTC)
 	ledger, ctx := &txLedgerCapture{t: t}, context.Background()
-	hooks := NewHooks(ledger, openPeriod(postedAt), mappingFake{"ar.invoice.ar": 10, "ar.invoice.revenue": 20, "ar.invoice.tax": 30, "ar.payment.ar": 10, "ar.payment.cash": 40})
+	hooks := ownedHooks(ledger, openPeriod(postedAt), mappingFake{"ar.invoice.ar": 10, "ar.invoice.revenue": 20, "ar.invoice.tax": 30, "ar.payment.ar": 10, "ar.payment.cash": 40})
 	invoice := &ar.ARInvoice{ID: 8, Number: "INV-8", Subtotal: 100, TaxAmount: 10, Total: 110, BaseAmount: money("1100"), PostedAt: &postedAt}
 
 	require.NoError(t, hooks.CreateARPostingJournalTx(ctx, &hooksFakeTx{}, invoice))
@@ -67,7 +67,7 @@ func TestReceivablesPostAtTheRateOfTheInvoice(t *testing.T) {
 // TestVoidingADocumentWithoutAJournal has nothing to take back.
 func TestVoidingADocumentWithoutAJournal(t *testing.T) {
 	ledger := &txLedgerCapture{t: t, err: accountingshared.ErrJournalNotFound}
-	hooks := NewHooks(ledger, openPeriod(time.Now()), mappingFake{})
+	hooks := ownedHooks(ledger, openPeriod(time.Now()), mappingFake{})
 	require.NoError(t, hooks.HandleAPInvoiceVoided(context.Background(), &hooksFakeTx{}, procurement.APInvoiceVoidedEvent{ID: 1, Number: "BILL-1"}))
 	ledger.err = accountingshared.ErrPeriodLocked
 	require.ErrorIs(t, hooks.HandleAPInvoiceVoided(context.Background(), &hooksFakeTx{}, procurement.APInvoiceVoidedEvent{ID: 1, Number: "BILL-1"}), accountingshared.ErrPeriodLocked)
@@ -76,7 +76,7 @@ func TestVoidingADocumentWithoutAJournal(t *testing.T) {
 func TestReturnInventoryReversesCOGS(t *testing.T) {
 	postedAt := time.Date(2026, 7, 30, 9, 0, 0, 0, time.UTC)
 	ledger := &txLedgerCapture{t: t}
-	hooks := NewHooks(ledger, periodFake{period: periods.Period{ID: 1, StartDate: postedAt, EndDate: postedAt, Status: periods.PeriodStatusOpen}}, mappingFake{
+	hooks := ownedHooks(ledger, periodFake{period: periods.Period{ID: 1, StartDate: postedAt, EndDate: postedAt, Status: periods.PeriodStatusOpen}}, mappingFake{
 		"inventory.adjustment.inventory": 40, "ar.return.cogs": 50,
 	})
 
@@ -92,7 +92,7 @@ func TestPayablesPostWhatTheyAreFor(t *testing.T) {
 	postedAt := time.Date(2026, 7, 30, 9, 0, 0, 0, time.UTC)
 	mapping := mappingFake{"ap.invoice.expense": 11, "ap.invoice.ap": 20, "ap.debit_note.ap": 20, "ap.debit_note.expense": 11, "grn.grir": 30, "ap.payment.ap": 20, "ap.payment.cash": 40}
 	ledger := &txLedgerCapture{t: t}
-	hooks, ctx, tx := NewHooks(ledger, openPeriod(postedAt), mapping), context.Background(), &hooksFakeTx{}
+	hooks, ctx, tx := ownedHooks(ledger, openPeriod(postedAt), mapping), context.Background(), &hooksFakeTx{}
 	require.NoError(t, hooks.HandleAPInvoicePosted(ctx, tx, procurement.APInvoicePostedEvent{ID: 3, Number: "BILL-3", Total: 100, PostedAt: postedAt, PostedBy: 7}))
 	require.NoError(t, hooks.HandleDebitNotePosted(ctx, tx, procurement.DebitNotePostedEvent{ID: 9, Number: "DN-9", BaseAmount: 30, PostedAt: postedAt, PostedBy: 7}))
 	require.NoError(t, hooks.HandleDebitNotePosted(ctx, tx, procurement.DebitNotePostedEvent{ID: 10, Number: "DN-10", GRNID: 4, GoodsReturnID: 2, BaseAmount: 30, PostedAt: postedAt, PostedBy: 7}))
@@ -116,9 +116,9 @@ func TestHooksFailWithoutLedger(t *testing.T) {
 	invoice := &ar.ARInvoice{ID: 8, Number: "INV-8", Subtotal: 100, Total: 100, PostedAt: &postedAt}
 	for name, hooks := range map[string]*Hooks{
 		"nil hooks":             nil,
-		"no ledger":             NewHooks(nil, period, mapping),
-		"no period repository":  NewHooks(&txLedgerCapture{t: t}, nil, mapping),
-		"no mapping repository": NewHooks(&txLedgerCapture{t: t}, period, nil),
+		"no ledger":             ownedHooks(nil, period, mapping),
+		"no period repository":  ownedHooks(&txLedgerCapture{t: t}, nil, mapping),
+		"no mapping repository": ownedHooks(&txLedgerCapture{t: t}, period, nil),
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()

@@ -158,6 +158,7 @@ func TestDisposalLines(t *testing.T) {
 				t.Fatalf("debit cents %d != credit cents %d", debit, credit)
 			}
 			input := journals.PostingInput{
+				CompanyID:    1,
 				PeriodID:     1,
 				Date:         time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC),
 				SourceModule: sourceModuleDisposal,

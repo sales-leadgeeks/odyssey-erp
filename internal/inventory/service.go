@@ -702,7 +702,7 @@ func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) e
 				SkipHoldCheck: true,
 			})
 		}
-		return s.postDocument(ctx, tx, st.Number, counted, adjustments, postedBy)
+		return s.postDocument(ctx, tx, st.Number, st.WarehouseID, counted, adjustments, postedBy)
 	})
 	if err != nil {
 		return err
@@ -717,12 +717,12 @@ func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) e
 // what a failed attempt of an earlier release left in the ledger. The products
 // are all that the document names: one that was counted again may have nothing
 // left to adjust, and still have a journal.
-func (s *Service) postDocument(ctx context.Context, tx TxRepository, number string, products []int64, lines []AdjustmentInput, actorID int64) error {
+func (s *Service) postDocument(ctx context.Context, tx TxRepository, number string, warehouseID int64, products []int64, lines []AdjustmentInput, actorID int64) error {
 	if _, err := s.postAdjustments(ctx, tx, lines); err != nil || s.integration == nil {
 		return err
 	}
 	slices.Sort(products)
-	return s.integration.ReverseUnpostedDocument(ctx, tx.PGXTx(), number, slices.Compact(products), actorID)
+	return s.integration.ReverseUnpostedDocument(ctx, tx.PGXTx(), number, warehouseID, slices.Compact(products), actorID)
 }
 
 func valueOr(value *float64, otherwise float64) float64 {
@@ -905,7 +905,7 @@ func (s *Service) PostAdjustmentDocument(ctx context.Context, id int64, userID i
 				RefID:         adj.UUID,
 			})
 		}
-		return s.postDocument(ctx, tx, adj.Number, products, adjustments, userID)
+		return s.postDocument(ctx, tx, adj.Number, adj.WarehouseID, products, adjustments, userID)
 	})
 	if errors.Is(err, ErrCostUnknown) {
 		return ErrDraftWithoutCost
