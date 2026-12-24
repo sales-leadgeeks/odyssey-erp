@@ -28,14 +28,15 @@ func NewRepository(db db) Repository {
 // OnTx returns the repository reading on the transaction.
 func (r *repository) OnTx(tx pgx.Tx) Repository { return &repository{db: tx} }
 
-// Get resolves an account mapping for the specified key.
+// Get resolves an account mapping for the specified key. An account that is no
+// longer active takes no new postings, as if none had been chosen.
 func (r *repository) Get(ctx context.Context, module, key string) (AccountMapping, error) {
 	if module == "" || key == "" {
 		return AccountMapping{}, errors.New("accounting: module and key required")
 	}
 	normalized := strings.ToUpper(module)
 	var mapping AccountMapping
-	err := r.db.QueryRow(ctx, `SELECT module, key, account_id, created_at, updated_at FROM account_mappings WHERE module=$1 AND key=$2`, normalized, key).
+	err := r.db.QueryRow(ctx, `SELECT m.module, m.key, m.account_id, m.created_at, m.updated_at FROM account_mappings m JOIN accounts a ON a.id=m.account_id AND a.is_active WHERE m.module=$1 AND m.key=$2`, normalized, key).
 		Scan(&mapping.Module, &mapping.Key, &mapping.AccountID, &mapping.CreatedAt, &mapping.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

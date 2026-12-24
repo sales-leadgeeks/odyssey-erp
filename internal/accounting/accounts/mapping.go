@@ -22,7 +22,7 @@ var (
 )
 
 func init() {
-	shared.RegisterUserSafeMessage(errMappingChanged, "Seseorang telah mengubah akun ini sejak halaman dibuka; periksa lagi lalu simpan / Somebody has changed this account since the page was opened; check it and save again")
+	shared.RegisterUserSafeMessage(errMappingChanged, "Seseorang telah mengubah akun yang ditandai sejak halaman dibuka; belum ada yang disimpan. Periksa lagi lalu simpan / Somebody has changed the marked account since the page was opened; nothing has been saved. Check it and save again")
 	shared.RegisterUserSafeMessage(errMappingAccount, "Akun yang dipilih tidak dapat menerima posting ini / The chosen account cannot receive this posting")
 }
 
@@ -51,10 +51,16 @@ const mappableSQL = `SELECT a.id, a.code, a.name, a.type::text FROM accounts a
 func mappingField(p mappings.Posting) string { return p.Module + ":" + p.Key }
 
 func (h *Handler) mappings(w http.ResponseWriter, r *http.Request) {
-	h.mappingPage(w, r, nil, nil, http.StatusOK)
+	h.mappingPage(w, r, mappingForm{}, nil, http.StatusOK)
 }
 
-func (h *Handler) mappingPage(w http.ResponseWriter, r *http.Request, chosen map[string]int64, problem error, status int) {
+// mappingForm is what was sent, to show it again when it is refused.
+type mappingForm struct {
+	chosen, opened map[string]int64
+	conflict       string // the field somebody else has changed since
+}
+
+func (h *Handler) mappingPage(w http.ResponseWriter, r *http.Request, form mappingForm, problem error, status int) {
 	ctx := r.Context()
 	rows, err := h.pool.Query(ctx, mappableSQL)
 	if err != nil {
@@ -71,6 +77,20 @@ func (h *Handler) mappingPage(w http.ResponseWriter, r *http.Request, chosen map
 		h.fail(w, "read account mappings", err)
 		return
 	}
+	rows, err = h.pool.Query(ctx, `SELECT id FROM accounts WHERE is_active AND id IN (SELECT account_id FROM account_mappings)`)
+	if err != nil {
+		h.fail(w, "read mapped accounts", err)
+		return
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		h.fail(w, "read mapped accounts", err)
+		return
+	}
+	active := map[int64]bool{}
+	for _, id := range ids {
+		active[id] = true
+	}
 	type choice struct {
 		mappable
 		Selected bool
@@ -79,6 +99,8 @@ func (h *Handler) mappingPage(w http.ResponseWriter, r *http.Request, chosen map
 		Field, Label string
 		Mapped       int64 // what the page was opened with
 		Missing      bool
+		OneCompany   bool
+		Changed      bool // by somebody else, since the page was opened
 		Choices      []choice
 	}
 	type group struct {
@@ -93,13 +115,17 @@ func (h *Handler) mappingPage(w http.ResponseWriter, r *http.Request, chosen map
 		}
 		field := mappingField(p)
 		mapped := current[field]
-		l := line{Field: field, Label: p.Label, Mapped: mapped}
-		// One that is not active any more, or belongs to one of several
-		// companies, takes no postings either.
-		if l.Missing = !slices.ContainsFunc(accounts, func(a mappable) bool { return a.ID == mapped }); l.Missing {
+		l := line{Field: field, Label: p.Label, Mapped: mapped, Changed: field == form.conflict}
+		if shown, ok := form.opened[field]; ok && !l.Changed {
+			l.Mapped = shown
+		}
+		// An account that is no longer active takes no postings. One that belongs
+		// to a single company still does, for all of them.
+		if l.Missing = !active[mapped]; l.Missing {
 			missing++
 		}
-		if id, ok := chosen[field]; ok {
+		l.OneCompany = !l.Missing && !slices.ContainsFunc(accounts, func(a mappable) bool { return a.ID == mapped })
+		if id, ok := form.chosen[field]; ok && !l.Changed {
 			mapped = id
 		}
 		for _, a := range accounts {
@@ -157,12 +183,12 @@ func (h *Handler) saveMappings(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only what has been changed on the page is written: a page that was open for
 	// a while must not take back what somebody else has saved.
-	chosen, opened := map[string]int64{}, map[string]int64{}
+	form := mappingForm{chosen: map[string]int64{}, opened: map[string]int64{}}
 	for _, p := range mappings.Postings {
 		field := mappingField(p)
-		opened[field], _ = strconv.ParseInt(r.PostFormValue("opened:"+field), 10, 64)
-		if id, err := strconv.ParseInt(r.PostFormValue(field), 10, 64); err == nil && id > 0 && id != opened[field] {
-			chosen[field] = id
+		form.opened[field], _ = strconv.ParseInt(r.PostFormValue("opened:"+field), 10, 64)
+		if id, err := strconv.ParseInt(r.PostFormValue(field), 10, 64); err == nil && id > 0 && id != form.opened[field] {
+			form.chosen[field] = id
 		}
 	}
 	err := pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
@@ -175,11 +201,12 @@ func (h *Handler) saveMappings(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, p := range mappings.Postings {
 			field := mappingField(p)
-			id, before := chosen[field], current[field]
+			id, before := form.chosen[field], current[field]
 			if id == 0 || id == before {
 				continue
 			}
-			if before != opened[field] {
+			if before != form.opened[field] {
+				form.conflict = field
 				return errMappingChanged
 			}
 			changed, err := tx.Exec(ctx, `INSERT INTO account_mappings(module,key,account_id)
@@ -198,11 +225,11 @@ func (h *Handler) saveMappings(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if errors.Is(err, errMappingAccount) {
-		h.mappingPage(w, r, chosen, err, http.StatusBadRequest)
+		h.mappingPage(w, r, form, err, http.StatusBadRequest)
 		return
 	}
 	if errors.Is(err, errMappingChanged) {
-		h.mappingPage(w, r, nil, err, http.StatusConflict)
+		h.mappingPage(w, r, form, err, http.StatusConflict)
 		return
 	}
 	if err != nil {

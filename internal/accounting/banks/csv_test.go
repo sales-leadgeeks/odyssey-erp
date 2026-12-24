@@ -42,13 +42,17 @@ func TestStatementAmountsAsBanksWriteThem(t *testing.T) {
 			t.Errorf("statementAmount(%q) = %v, %v, want %v", text, got, err, want)
 		}
 	}
-	for _, text := range []string{"", "1.000", "-25.500", "NaN", "Inf", "abc", "1,00,000", "1.00.000", "1e9"} {
+	for _, text := range []string{"", "1.000", "-25.500", "NaN", "Inf", "abc", "1,00,000", "1.00.000", "1e9", "+-500", "--500", "-", "+"} {
 		if got, err := statementAmount(text); err == nil {
 			t.Errorf("statementAmount(%q) = %v, want an error", text, got)
 		}
 	}
 	_, err := ParseCSV(strings.NewReader("Date,Description,Amount,Reference\n2026-01-02,a,100,r\n2026-01-03,b,1.000,r\n"))
-	if err == nil || !strings.Contains(err.Error(), "line 3") {
-		t.Errorf("ParseCSV error = %v, want the line", err)
+	if message := importMessage(err); !strings.HasPrefix(message, "Baris 3: Jumlah") || !strings.Contains(message, " / Line 3: An amount") {
+		t.Errorf("message = %q, want the line in both languages", message)
+	}
+	_, err = ParseCSV(strings.NewReader("Date,Description,Amount,Reference\nJan 2,a,100,r\n"))
+	if message := importMessage(err); !strings.Contains(message, "Line 2: Dates are written") {
+		t.Errorf("message = %q, want the line of the date", message)
 	}
 }

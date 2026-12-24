@@ -26,6 +26,8 @@
                             <option value="">-- belum dipilih / not chosen --</option>
                             {{ range .Choices }}<option value="{{ .ID }}" {{ if .Selected }}selected{{ end }}>{{ .Code }} — {{ .Name }}</option>{{ end }}
                         </select>
+                        {{ if .Changed }}<p class="text-danger text-sm">Diubah oleh orang lain / Changed by somebody else</p>{{ end }}
+                        {{ if .OneCompany }}<p class="text-warning text-sm">Akun ini milik satu perusahaan, tetapi dipakai oleh semua; pilih akun bersama. / This account belongs to one company but serves all of them; choose a shared one.</p>{{ end }}
                         {{ if .Missing }}<p class="text-danger text-sm" id="{{ .Field }}-missing">Belum ada akun / No account yet</p>{{ end }}
                     </div>
                     {{ end }}

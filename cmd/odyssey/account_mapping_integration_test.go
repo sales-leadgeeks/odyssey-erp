@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
+	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
 
@@ -63,14 +66,20 @@ func TestAccountsOfAutomaticPostingsCanBeChosen(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, page, second, nil).Code)
 	require.Equal(t, till, mapped())
 	require.Equal(t, sales, f.text(`SELECT account_id::text FROM account_mappings WHERE key='ar.invoice.revenue'`))
-	w := c.do(http.MethodPost, page, opened(account("SAFE", "ASSET", nil), ""), nil)
+	sales2 := account("SALES2", "REVENUE", nil)
+	w := c.do(http.MethodPost, page, opened(account("SAFE", "ASSET", nil), sales2), nil)
 	require.Equal(t, http.StatusConflict, w.Code)
-	require.Contains(t, w.Body.String(), "Somebody has changed this account")
+	require.Contains(t, w.Body.String(), "changed the marked account")
+	require.Contains(t, w.Body.String(), "Changed by somebody else")
+	require.Contains(t, w.Body.String(), `<option value="`+sales2+`" selected>`, "the other choice is still on the page")
 	require.Equal(t, till, mapped())
+	require.Equal(t, sales, f.text(`SELECT account_id::text FROM account_mappings WHERE key='ar.invoice.revenue'`))
 
 	// An account that is not active any more takes no postings.
 	f.exec(`UPDATE accounts SET is_active=FALSE WHERE id=$1::bigint`, till)
 	require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "AR:ar.payment.cash-missing")
+	_, err := mappings.NewRepository(f.pool).Get(context.Background(), "AR", "ar.payment.cash")
+	require.ErrorIs(t, err, accountingshared.ErrMappingNotFound)
 }
 
 // TestARateCanBeEntered: a document in a foreign currency waits for one.

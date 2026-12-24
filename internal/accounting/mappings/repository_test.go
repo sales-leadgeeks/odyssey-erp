@@ -31,7 +31,7 @@ func TestGetNormalizesModuleAndMapsRows(t *testing.T) {
 	}
 	defer db.Close()
 	repo := &repository{db: db}
-	db.ExpectQuery("SELECT module, key, account_id, created_at, updated_at FROM account_mappings").
+	db.ExpectQuery("FROM account_mappings m JOIN accounts a ON a.id=m.account_id AND a.is_active").
 		WithArgs("SALES", "invoice").
 		WillReturnRows(pgxmock.NewRows([]string{"module", "key", "account_id", "created_at", "updated_at"}).
 			AddRow("SALES", "invoice", int64(12), nil, nil))
@@ -51,7 +51,7 @@ func TestGetMapsMissingRowsToDomainError(t *testing.T) {
 	}
 	defer db.Close()
 	repo := &repository{db: db}
-	db.ExpectQuery("SELECT module, key, account_id, created_at, updated_at FROM account_mappings").
+	db.ExpectQuery("FROM account_mappings m JOIN accounts a ON a.id=m.account_id AND a.is_active").
 		WithArgs("SALES", "missing").WillReturnRows(pgxmock.NewRows([]string{"module", "key", "account_id", "created_at", "updated_at"}))
 	_, err = repo.Get(context.Background(), "SALES", "missing")
 	if !errors.Is(err, shared.ErrMappingNotFound) {

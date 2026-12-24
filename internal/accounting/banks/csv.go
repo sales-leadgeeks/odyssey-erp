@@ -53,15 +53,14 @@ func ParseCSV(r io.Reader) ([]ParsedStatementLine, error) {
 			// Try another common format DD/MM/YYYY
 			date, err = time.Parse("02/01/2006", dateStr)
 			if err != nil {
-				return nil, fmt.Errorf("invalid date format %q: %w", dateStr, err)
+				return nil, lineError(reader, 0, fmt.Errorf("date %q: %w", dateStr, errStatementDate))
 			}
 		}
 
 		desc := strings.TrimSpace(record[1])
 		amount, err := statementAmount(record[2])
 		if err != nil {
-			row, _ := reader.FieldPos(2)
-			return nil, fmt.Errorf("line %d: amount %q: %w", row, record[2], err)
+			return nil, lineError(reader, 2, fmt.Errorf("amount %q: %w", record[2], err))
 		}
 
 		ref := strings.TrimSpace(record[3])
@@ -90,10 +89,12 @@ var (
 func statementAmount(raw string) (float64, error) {
 	text := strings.ReplaceAll(strings.TrimSpace(raw), " ", "")
 	sign := ""
-	if strings.HasPrefix(text, "-") {
-		sign = "-"
+	if text != "" && (text[0] == '-' || text[0] == '+') {
+		sign, text = strings.TrimPrefix(text[:1], "+"), text[1:]
 	}
-	text = strings.TrimLeft(text, "+-")
+	if strings.HasPrefix(text, "-") {
+		return 0, shared.ErrInvalidAmount
+	}
 	switch {
 	case groupedByComma.MatchString(text):
 		text = strings.ReplaceAll(text, ",", "")
@@ -111,8 +112,39 @@ func statementAmount(raw string) (float64, error) {
 	return shared.ParseAmount(sign + text)
 }
 
-var errAmbiguousAmount = errors.New("banks: amount could be thousands or decimals")
+var (
+	errAmbiguousAmount = errors.New("banks: amount could be thousands or decimals")
+	errStatementDate   = errors.New("banks: date is not in a known format")
+)
+
+// LineError is what is wrong with a line of a statement.
+type LineError struct {
+	Line int
+	Err  error
+}
+
+func (e *LineError) Error() string { return fmt.Sprintf("line %d: %v", e.Line, e.Err) }
+func (e *LineError) Unwrap() error { return e.Err }
+
+func lineError(reader *csv.Reader, field int, err error) error {
+	line, _ := reader.FieldPos(field)
+	return &LineError{Line: line, Err: err}
+}
+
+// importMessage tells the user which line to correct.
+func importMessage(err error) string {
+	message := shared.UserSafeMessage(err)
+	var at *LineError
+	if !errors.As(err, &at) {
+		return message
+	}
+	if indonesian, english, both := strings.Cut(message, " / "); both {
+		return fmt.Sprintf("Baris %d: %s / Line %d: %s", at.Line, indonesian, at.Line, english)
+	}
+	return fmt.Sprintf("Baris %d / Line %d: %s", at.Line, at.Line, message)
+}
 
 func init() {
+	shared.RegisterUserSafeMessage(errStatementDate, "Tanggal ditulis 2026-12-31 atau 31/12/2026 / Dates are written 2026-12-31 or 31/12/2026")
 	shared.RegisterUserSafeMessage(errAmbiguousAmount, "Jumlah seperti 1.000 dapat berarti seribu atau satu; tulis 1000 atau 1000.00 di berkas / An amount such as 1.000 could be a thousand or one; write 1000 or 1000.00 in the file")
 }

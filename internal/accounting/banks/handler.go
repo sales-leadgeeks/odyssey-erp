@@ -160,8 +160,8 @@ func (h *Handler) importStatement(w http.ResponseWriter, r *http.Request) {
 
 	lines, err := ParseCSV(file)
 	if err != nil {
-		h.logger.Error("parse csv", slog.Any("error", err))
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
+		h.logger.Warn("parse csv", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusBadRequest, importMessage(err))
 		return
 	}
 

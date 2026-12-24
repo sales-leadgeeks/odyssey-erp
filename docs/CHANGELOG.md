@@ -113,6 +113,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Bank statements with amounts such as `1.250.000,75` were refused or read wrongly.
   The import takes both ways of writing, names the line it cannot read, and refuses
   `1.000`, which could be a thousand or one.
+- An account that is no longer active takes no new automatic postings; the account
+  mapping page counts it as missing.
 - Exchange rates can be entered under Finance, Exchange rates (not in
   `v0.10-core`), by whoever holds `finance.fx.override` and may change what all
   companies share. For its day an entered rate goes before a fetched one.
