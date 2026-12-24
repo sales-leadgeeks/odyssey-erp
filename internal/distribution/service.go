@@ -306,6 +306,15 @@ func (s *Service) createShipmentForLoad(ctx context.Context, loadID int64, input
 }
 
 func (s *Service) MarkLoadReady(ctx context.Context, loadID int64) ([]string, error) {
+	var violations []string
+	err := s.atomically(ctx, func(s *Service) (err error) {
+		violations, err = s.markLoadReady(ctx, loadID)
+		return err
+	})
+	return violations, err
+}
+
+func (s *Service) markLoadReady(ctx context.Context, loadID int64) ([]string, error) {
 	load, err := s.repo.GetLoad(ctx, loadID)
 	if err != nil {
 		return nil, fmt.Errorf("load not found: %w", err)
@@ -325,7 +334,7 @@ func (s *Service) MarkLoadReady(ctx context.Context, loadID int64) ([]string, er
 		return nil, err
 	}
 	if !valid {
-		return violations, refusef("load violates planning rules")
+		return violations, refusef("load violates planning rules: %s", strings.Join(violations, "; "))
 	}
 	if err := s.repo.UpdateLoadStatus(ctx, loadID, load.Status, LoadStatusReady); err != nil {
 		return nil, fmt.Errorf("failed to ready load: %w", err)

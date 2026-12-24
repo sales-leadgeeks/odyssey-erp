@@ -66,7 +66,8 @@ type Repository interface {
 }
 
 type DistributionRepository struct {
-	db database
+	db   database
+	lock string // " FOR UPDATE" in a transaction of InTx
 }
 
 // database is a pool, or a transaction, in which Begin sets a savepoint.
@@ -77,9 +78,10 @@ type database interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-// InTx runs do in a transaction, with a repository that belongs to it.
+// InTx runs do in a transaction, with a repository that belongs to it. It locks the load
+// or transfer that it reads, so that nobody adds to one that is about to leave.
 func (r *DistributionRepository) InTx(ctx context.Context, do func(Repository, pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error { return do(&DistributionRepository{db: tx}, tx) })
+	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error { return do(&DistributionRepository{db: tx, lock: " FOR UPDATE"}, tx) })
 }
 
 func NewRepository(db *pgxpool.Pool) *DistributionRepository {
@@ -234,7 +236,10 @@ func (r *DistributionRepository) ListPlanningRules(ctx context.Context, warehous
 }
 
 func (r *DistributionRepository) UpdateRuleActive(ctx context.Context, id int64, active bool) error {
-	_, err := r.db.Exec(ctx, `UPDATE planning_rules SET is_active = $1 WHERE id = $2`, active, id)
+	done, err := r.db.Exec(ctx, `UPDATE planning_rules SET is_active = $1 WHERE id = $2`, active, id)
+	if err == nil && done.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
 	return err
 }
 
@@ -301,7 +306,7 @@ const loadSelect = `
 	updated_at, created_by`
 
 func (r *DistributionRepository) GetLoad(ctx context.Context, id int64) (*Load, error) {
-	return scanLoad(r.db.QueryRow(ctx, `SELECT `+loadSelect+` FROM loads WHERE id = $1`, id))
+	return scanLoad(r.db.QueryRow(ctx, `SELECT `+loadSelect+` FROM loads WHERE id = $1`+r.lock, id))
 }
 
 func (r *DistributionRepository) ListLoads(ctx context.Context, companyID int64, status *LoadStatus) ([]*Load, error) {
@@ -743,7 +748,7 @@ const transferSelect = `
 	created_at, updated_at, created_by`
 
 func (r *DistributionRepository) GetTransferOrder(ctx context.Context, id int64) (*TransferOrder, error) {
-	return scanTransfer(r.db.QueryRow(ctx, `SELECT `+transferSelect+` FROM transfer_orders WHERE id = $1`, id))
+	return scanTransfer(r.db.QueryRow(ctx, `SELECT `+transferSelect+` FROM transfer_orders WHERE id = $1`+r.lock, id))
 }
 
 func (r *DistributionRepository) ListTransferOrders(ctx context.Context, companyID int64, status *TransferStatus) ([]*TransferOrder, error) {

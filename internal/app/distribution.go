@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/distribution"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
@@ -144,6 +145,8 @@ func (g inventoryDistributionGateway) PostAdjustments(ctx context.Context, input
 		return &distribution.Refusal{Kind: shared.ErrConflict, Text: "quality hold", Details: map[string]any{"hold_id": hold.HoldID, "reason": hold.Reason}}
 	case errors.Is(err, inventory.ErrNegativeStock):
 		return &distribution.Refusal{Kind: shared.ErrConflict, Text: "There is not enough stock of the goods on the load"}
+	case errors.Is(err, accountingshared.ErrInvalidPeriod), errors.Is(err, accountingshared.ErrPeriodLocked):
+		return &distribution.Refusal{Kind: shared.ErrConflict, Text: shared.UserSafeMessage(err)}
 	}
 	return err
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -946,6 +947,7 @@ func pathID(r *http.Request, name string) (int64, error) {
 
 func respondError(w http.ResponseWriter, err error) {
 	var refusal *Refusal
+	var pg *pgconn.PgError
 	switch {
 	case errors.As(err, &refusal):
 		answer := map[string]any{"error": refusal.Text}
@@ -953,6 +955,8 @@ func respondError(w http.ResponseWriter, err error) {
 		shared.JSONResponse(w, shared.HTTPStatus(err), answer)
 	case errors.Is(err, pgx.ErrNoRows):
 		shared.JSONErrorFrom(w, http.StatusNotFound, shared.ErrNotFound)
+	case errors.As(err, &pg) && pg.Code == "23503": // a vehicle, carrier or product
+		shared.JSONError(w, http.StatusBadRequest, "The request names a record that does not exist")
 	default:
 		if shared.HTTPStatus(err) == http.StatusInternalServerError {
 			slog.Error("distribution", slog.Any("error", err))

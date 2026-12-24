@@ -134,6 +134,21 @@ func TestALoadMovesAsAWhole(t *testing.T) {
 	require.Equal(t, http.StatusOK, code, body)
 	require.Equal(t, fmt.Sprint("IN_TRANSIT ", carrier, " IN_TRANSIT"), state(load))
 
+	// Nothing joins a load that is about to leave.
+	for range 12 {
+		racing := ready("1")
+		var wg sync.WaitGroup
+		wg.Go(func() { step(racing, "dispatch", with("EXPRESS")) })
+		wg.Go(func() {
+			post(fmt.Sprintf("/distribution/loads/%d/shipments", racing), fmt.Sprintf(`{"shipment_type":"DELIVERY","lines":[{"product_id":%d,"quantity":1}]}`, second))
+		})
+		wg.Wait()
+		require.Equal(t, fmt.Sprint("IN_TRANSIT ", carrier, " IN_TRANSIT"), state(racing))
+	}
+	unknown := ready("1")
+	code, _ = step(unknown, "dispatch", `{"carrier_id":987654321,"carrier_service_type":"EXPRESS"}`)
+	require.Contains(t, []int{http.StatusBadRequest, http.StatusNotFound}, code)
+
 	// Goods on hold, and goods that are not there, stop all of it.
 	hold := f.id(`INSERT INTO qms_holds(company_id,reference_module,reference_id,product_id,warehouse_id,reason,status,created_by) VALUES($1,'MANUAL',1,$2,$3,'Broken','ACTIVE',$4) RETURNING id`, company, second, from, user)
 	code, body = step(load, "deliver", "{}")
@@ -182,6 +197,18 @@ func TestALoadMovesAsAWhole(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, stranger.sendJSON(http.MethodPost, fmt.Sprintf("/distribution/planning/rules/%d/active", old), `{"active":false}`).Code)
 	code, body = post(fmt.Sprintf("/distribution/planning/rules/%d/active", old), `{"active":false}`)
 	require.Equal(t, http.StatusOK, code, body)
+	code, _ = post("/distribution/planning/rules/987654321/active", `{"active":false}`)
+	require.Equal(t, http.StatusNotFound, code)
+	heavy := f.id(`INSERT INTO planning_rules(company_id,warehouse_id,rule_name,rule_type,max_items_per_load,is_active,created_by) VALUES($1,$2,'At most none','CAPACITY',0,TRUE,$3) RETURNING id`, company, from, user)
+	code, body = post("/distribution/loads", fmt.Sprintf(`{"origin_warehouse_id":%d,"destination_city":"Bandung","destination_country":"ID"}`, from))
+	require.Equal(t, http.StatusCreated, code, body)
+	full := f.id(`SELECT MAX(id) FROM loads WHERE company_id=$1`, company)
+	code, body = post(fmt.Sprintf("/distribution/loads/%d/shipments", full), fmt.Sprintf(`{"shipment_type":"DELIVERY","lines":[{"product_id":%d,"quantity":1}]}`, product))
+	require.Equal(t, http.StatusCreated, code, body)
+	code, body = step(full, "ready", "")
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Contains(t, body, "At most none")
+	f.exec(`UPDATE planning_rules SET is_active=FALSE WHERE id=$1`, heavy)
 	load = ready("1")
 	fleet := f.id(`INSERT INTO fleets(company_id,fleet_name,fleet_code,fleet_type,created_by) VALUES($1,'F',$2,'OWN',$3) RETURNING id`, company, "FL"+f.suffix, user)
 	van := f.id(`INSERT INTO vehicles(company_id,fleet_id,vehicle_registration,license_plate,vehicle_type,created_by) VALUES($1,$2,$3,$3,'VAN',$4) RETURNING id`, company, fleet, "V"+f.suffix, user)
