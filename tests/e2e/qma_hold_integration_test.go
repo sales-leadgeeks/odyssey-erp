@@ -612,12 +612,8 @@ func TestQMAHoldBlocksOutbound(t *testing.T) {
 		require.Equal(t, 2, h.count(`SELECT COUNT(*) FROM pos_tickets WHERE id IN ($1,$2) AND status='DRAFT'`, singleTicket, multiTicket))
 		requireNoMove("pos sale")
 
-		// Distribution load with a free item 1 and a held item 2. The
-		// distribution error mapping is unchanged by S24 (the typed error
-		// surfaces as its generic 500); the same request succeeds once the
-		// hold is released (below), so the refusal is the hold's.
-		res := h.postJSON(deliverPath, map[string]any{})
-		require.Equal(t, http.StatusInternalServerError, res.status, string(res.body))
+		// Distribution load with a free item 1 and a held item 2: neither moves.
+		h.requireHold409(h.postJSON(deliverPath, map[string]any{}), holdID)
 		require.Equal(t, "IN_TRANSIT", h.str(`SELECT status FROM loads WHERE id=$1`, loadID))
 		requireNoMove("distribution deliver")
 

@@ -10,8 +10,9 @@ import (
 // Refusal is an answer that the user can act on. Its text is shown as it is, so it holds
 // nothing but what they asked about.
 type Refusal struct {
-	Kind error // of internal/shared, which decides the status
-	Text string
+	Kind    error // of internal/shared, which decides the status
+	Text    string
+	Details map[string]any // further fields of the answer
 }
 
 func (r *Refusal) Error() string { return "distribution: " + r.Text }

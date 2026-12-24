@@ -3,6 +3,7 @@ package distribution
 import (
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -947,7 +948,9 @@ func respondError(w http.ResponseWriter, err error) {
 	var refusal *Refusal
 	switch {
 	case errors.As(err, &refusal):
-		shared.JSONError(w, shared.HTTPStatus(err), refusal.Text)
+		answer := map[string]any{"error": refusal.Text}
+		maps.Copy(answer, refusal.Details)
+		shared.JSONResponse(w, shared.HTTPStatus(err), answer)
 	case errors.Is(err, pgx.ErrNoRows):
 		shared.JSONErrorFrom(w, http.StatusNotFound, shared.ErrNotFound)
 	default:

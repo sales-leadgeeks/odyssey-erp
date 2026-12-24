@@ -138,9 +138,10 @@ func (g inventoryDistributionGateway) PostAdjustments(ctx context.Context, input
 	} else if _, err = g.service.PostAdjustmentsTx(ctx, g.tx, adjustments); err == nil {
 		*g.posted = append(*g.posted, adjustments...)
 	}
+	var hold *inventory.QualityHoldError
 	switch {
-	case errors.Is(err, inventory.ErrQualityHold):
-		return &distribution.Refusal{Kind: shared.ErrConflict, Text: "The load holds goods that are on a quality hold"}
+	case errors.As(err, &hold): // answered as by the tills and the warehouse
+		return &distribution.Refusal{Kind: shared.ErrConflict, Text: "quality hold", Details: map[string]any{"hold_id": hold.HoldID, "reason": hold.Reason}}
 	case errors.Is(err, inventory.ErrNegativeStock):
 		return &distribution.Refusal{Kind: shared.ErrConflict, Text: "There is not enough stock of the goods on the load"}
 	}
