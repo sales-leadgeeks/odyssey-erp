@@ -666,6 +666,14 @@ func NewRouter(params RouterParams) http.Handler {
 	// company (requireActiveCompany) and, on v0.11-finance, read permissions in
 	// that company. "/", "/auth/*", "/api/me",
 	// "/company/select", "/settings" and "/healthz" stay reachable.
+	// scopedGroup mounts routes that work without an active company in the
+	// profiles that read roles globally.
+	scopedGroup := func(mount func(chi.Router)) {
+		r.Group(func(r chi.Router) {
+			r.Use(params.scoped)
+			mount(r)
+		})
+	}
 	companyScoped := func(mount func(chi.Router)) func(chi.Router) {
 		return func(r chi.Router) {
 			r.Use(requireActiveCompany, params.scoped)
@@ -905,7 +913,7 @@ func NewRouter(params RouterParams) http.Handler {
 		params.NotificationHandler.MountRoutes(r)
 	}
 	if params.ApprovalsHandler != nil {
-		r.Route("/approvals", params.ApprovalsHandler.MountRoutes)
+		r.With(params.scoped).Route("/approvals", params.ApprovalsHandler.MountRoutes)
 	}
 	if params.HREmployeesHandler != nil {
 		r.Route("/hr/employees", companyScoped(params.HREmployeesHandler.MountRoutes))
@@ -983,7 +991,7 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Group(companyScoped(params.BoardPackHandler.MountRoutes))
 	}
 	if params.EliminationHandler != nil {
-		params.EliminationHandler.MountRoutes(r)
+		scopedGroup(params.EliminationHandler.MountRoutes)
 	}
 	if params.VarianceHandler != nil {
 		r.Group(companyScoped(params.VarianceHandler.MountRoutes))
@@ -1083,7 +1091,7 @@ func NewRouter(params RouterParams) http.Handler {
 		r.With(requireActiveCompany, params.scoped, params.RBACMiddleware.RequireAny(shared.PermReportView)).Route("/report", params.ReportHandler.MountRoutes)
 	}
 	if params.ConsolHandler != nil {
-		params.ConsolHandler.MountRoutes(r)
+		scopedGroup(params.ConsolHandler.MountRoutes)
 	}
 	if params.BankingHandler != nil {
 		r.Route("/finance/banking", guarded([]string{shared.PermFinanceGLView}, []string{shared.PermFinanceGLEdit}, params.BankingHandler.MountRoutes))
@@ -1116,13 +1124,13 @@ func NewRouter(params RouterParams) http.Handler {
 		r.With(params.RBACMiddleware.RequireAny(shared.PermSystemOperationsView)).Route("/jobs", params.JobHandler.MountRoutes)
 	}
 	if params.AnalyticsHandler != nil {
-		params.AnalyticsHandler.MountRoutes(r)
+		scopedGroup(params.AnalyticsHandler.MountRoutes)
 	}
 	if params.InsightsHandler != nil {
-		params.InsightsHandler.MountRoutes(r)
+		scopedGroup(params.InsightsHandler.MountRoutes)
 	}
 	if params.AuditHandler != nil {
-		params.AuditHandler.MountRoutes(r)
+		scopedGroup(params.AuditHandler.MountRoutes)
 	}
 	if params.PermissionsHandler != nil {
 		r.Route("/permissions", params.PermissionsHandler.MountRoutes)

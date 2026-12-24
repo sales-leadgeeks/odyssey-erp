@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // ErrNotFound indicates that the requested record does not exist.
@@ -145,7 +147,21 @@ func (s *Service) RemoveRole(ctx context.Context, userID, roleID int64) error {
 	return s.repo.RemoveRoleFromUser(ctx, userID, roleID)
 }
 
+// On a route marked with ScopedRoute they are the ones held in the company the
+// request works in, so that a handler asking for them directly gets the same
+// answer as the route's own guard.
 func (s *Service) EffectivePermissions(ctx context.Context, userID int64) ([]string, error) {
+	if isScopedRoute(ctx) {
+		identity, ok := shared.IdentityFromContext(ctx)
+		if !ok {
+			return nil, ErrNoRequestUser
+		}
+		scope, ok := scopeFromContext(ctx, identity.CompanyID)
+		if !ok {
+			return nil, ErrNoRequestUser
+		}
+		return s.EffectivePermissionsInScope(ctx, userID, scope, time.Now().UTC())
+	}
 	return s.repo.EffectivePermissions(ctx, userID)
 }
 

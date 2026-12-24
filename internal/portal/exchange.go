@@ -63,7 +63,7 @@ func (h *Handler) invitedUser(ctx context.Context, tx pgx.Tx, email, name, passw
 }
 
 func (h *Handler) updateProfile(w http.ResponseWriter, r *http.Request) {
-	uid, _, err := h.partyUser(r)
+	uid, err := portalUserID(r)
 	if err != nil {
 		shared.WriteError(w, err)
 		return
@@ -95,27 +95,26 @@ type chat struct {
 }
 
 // chatThread returns the conversation the caller takes part in. A customer or
-// supplier has one with the company; an account that is both picks one, and
-// asking for anyone else's gets the caller's own.
+// supplier has one with the company and need not name it; an account that is
+// both may. Asking for one the caller has no part in is refused, never answered
+// with another.
 // Staff who manage the portal choose one of the company they work in, by naming
 // the customer or supplier.
 func (h *Handler) chatThread(r *http.Request, requested string) (chat, error) {
-	var own []string
-	var company int64
+	var own []chat
 	for _, kind := range []string{"CUSTOMER", "SUPPLIER"} {
 		_, cid, id, err := h.access(r, kind)
 		if err == nil && id > 0 {
-			own, company = append(own, fmt.Sprintf("%s:%d", strings.ToLower(kind), id)), cid
+			own = append(own, chat{cid, fmt.Sprintf("%s:%d", strings.ToLower(kind), id)})
 		}
 		if err != nil && !errors.Is(err, shared.ErrUnauthorized) {
 			return chat{}, err
 		}
 	}
-	if slices.Contains(own, requested) {
-		return chat{company, requested}, nil
-	}
-	if len(own) > 0 {
-		return chat{company, own[0]}, nil
+	for _, c := range own {
+		if requested == "" || requested == c.thread {
+			return c, nil
+		}
 	}
 	_, company, ok := portalUser(r)
 	if !ok {
@@ -245,7 +244,15 @@ func (h *Handler) negotiateRFQ(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) recordAnalyticsEvent(w http.ResponseWriter, r *http.Request) {
-	uid, cid, err := h.partyUser(r)
+	uid, err := portalUserID(r)
+	if err != nil {
+		shared.WriteError(w, err)
+		return
+	}
+	cid, err := h.openPortal(r)
+	if err == nil && cid == 0 {
+		err = shared.ErrForbidden // belongs to no portal, so there is nothing to count
+	}
 	if err != nil {
 		shared.WriteError(w, err)
 		return

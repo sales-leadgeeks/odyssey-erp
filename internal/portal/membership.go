@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -32,43 +33,68 @@ func (h *Handler) memberships(r *http.Request, userID int64) ([]membership, erro
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[membership])
 }
 
-// partyUser returns the signed-in user and the company whose portal they use:
-// the one they picked, while they still belong to it; else the company they
-// work in; else the first that invited them.
-func (h *Handler) partyUser(r *http.Request) (userID, companyID int64, err error) {
+// portalUserID returns the signed-in user.
+func portalUserID(r *http.Request) (int64, error) {
 	sess := shared.SessionFromContext(r.Context())
 	if sess == nil {
-		return 0, 0, shared.ErrUnauthorized
+		return 0, shared.ErrUnauthorized
 	}
-	userID, err = strconv.ParseInt(sess.User(), 10, 64)
-	if err != nil || userID <= 0 {
-		return 0, 0, shared.ErrUnauthorized
+	id, err := strconv.ParseInt(sess.User(), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, shared.ErrUnauthorized
 	}
+	return id, nil
+}
+
+// portalCompanies returns the companies in which to look for the user as a
+// customer, supplier or employee, in this order. The company they picked is
+// the only one where they are a customer or supplier; without a pick it is the
+// one they work in, then the ones that invited them. An employee's own company
+// always comes first, whichever portal they picked.
+func (h *Handler) portalCompanies(r *http.Request, userID int64, kind string) ([]int64, error) {
 	member, err := h.memberships(r, userID)
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
+	sess := shared.SessionFromContext(r.Context())
 	picked, _ := strconv.ParseInt(sess.Get(portalCompanyKey), 10, 64)
-	if slices.ContainsFunc(member, func(m membership) bool { return m.CompanyID == picked }) {
-		return userID, picked, nil
+	working, _ := strconv.ParseInt(sess.Get("company_id"), 10, 64)
+	if kind != "EMPLOYEE" && slices.ContainsFunc(member, func(m membership) bool { return m.CompanyID == picked }) {
+		return []int64{picked}, nil
 	}
-	if working, _ := strconv.ParseInt(sess.Get("company_id"), 10, 64); working > 0 {
-		return userID, working, nil
+	var companies []int64
+	if working > 0 {
+		companies = append(companies, working)
 	}
-	if len(member) > 0 {
-		return userID, member[0].CompanyID, nil
+	for _, m := range member {
+		if m.CompanyID != working {
+			companies = append(companies, m.CompanyID)
+		}
 	}
-	return 0, 0, shared.ErrUnauthorized
+	return companies, nil
+}
+
+// openPortal returns the company whose portal the page shows, 0 for none.
+func (h *Handler) openPortal(r *http.Request) (int64, error) {
+	for _, kind := range []string{"CUSTOMER", "SUPPLIER", "EMPLOYEE"} {
+		_, company, _, err := h.access(r, kind)
+		if err == nil {
+			return company, nil
+		}
+		if !errors.Is(err, shared.ErrUnauthorized) {
+			return 0, err
+		}
+	}
+	return 0, nil
 }
 
 // selectCompany picks which company's portal to use.
 func (h *Handler) selectCompany(w http.ResponseWriter, r *http.Request) {
-	sess := shared.SessionFromContext(r.Context())
-	if sess == nil || sess.User() == "" {
-		shared.WriteHTTPError(w, http.StatusUnauthorized, "")
+	userID, err := portalUserID(r)
+	if err != nil {
+		shared.WriteError(w, err)
 		return
 	}
-	userID, _ := strconv.ParseInt(sess.User(), 10, 64)
 	wanted, _ := strconv.ParseInt(r.PostFormValue("company_id"), 10, 64)
 	member, err := h.memberships(r, userID)
 	if err != nil {
@@ -79,6 +105,6 @@ func (h *Handler) selectCompany(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusNotFound, "")
 		return
 	}
-	sess.Set(portalCompanyKey, strconv.FormatInt(wanted, 10))
+	shared.SessionFromContext(r.Context()).Set(portalCompanyKey, strconv.FormatInt(wanted, 10))
 	http.Redirect(w, r, "/portal/app", http.StatusSeeOther)
 }

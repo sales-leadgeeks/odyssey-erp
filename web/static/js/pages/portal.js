@@ -96,7 +96,7 @@ document.getElementById('chatForm').addEventListener('submit', async (e) => {
     input.value = '';
 
     try {
-        await postJSON('/portal/chat', { context: 'general', message: msg });
+        await postJSON('/portal/chat', { message: msg });
         trackEvent('chat_sent');
     } catch (err) {
         console.error("Chat failed to send");

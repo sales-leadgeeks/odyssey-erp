@@ -120,16 +120,22 @@ func (h *Handler) app(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	data := map[string]any{}
-	if userID, companyID, err := h.partyUser(r); err == nil {
-		member, err := h.memberships(r, userID)
+	var page struct {
+		Memberships []membership
+		CompanyID   int64
+	}
+	if userID, err := portalUserID(r); err == nil {
+		if page.Memberships, err = h.memberships(r, userID); err == nil {
+			page.CompanyID, err = h.openPortal(r)
+		}
 		if err != nil {
 			shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 			return
 		}
-		data["Memberships"], data["CompanyID"] = member, companyID
 	}
-	_ = h.templates.Render(w, "pages/portal_app.html", view.TemplateData{Title: "Portal", CSRFToken: token, Data: data})
+	if err := h.templates.Render(w, "pages/portal_app.html", view.TemplateData{Title: "Portal", CSRFToken: token, Data: page}); err != nil {
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+	}
 }
 
 func invitationToken() (string, string, error) {
@@ -283,45 +289,51 @@ func portalUser(r *http.Request) (int64, int64, bool) {
 	return uid, cid, true
 }
 
-func (h *Handler) access(r *http.Request, kind string) (int64, int64, int64, error) {
-	uid, cid, err := h.partyUser(r)
+// access returns the user, the company and the customer, supplier or employee
+// they are there. Anyone who is none gets shared.ErrUnauthorized.
+func (h *Handler) access(r *http.Request, kind string) (userID, companyID, partyID int64, err error) {
+	userID, err = portalUserID(r)
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	var id int64
-	query := `SELECT COALESCE(pu.customer_id,0) FROM portal_users pu JOIN customers c ON c.id=pu.customer_id AND c.company_id=pu.company_id WHERE pu.user_id=$1 AND pu.company_id=$2 AND pu.portal_type=$3 AND pu.active`
-	if kind == "SUPPLIER" {
-		query = `SELECT COALESCE(pu.supplier_id,0) FROM portal_users pu JOIN suppliers s ON s.id=pu.supplier_id AND s.company_id=pu.company_id WHERE pu.user_id=$1 AND pu.company_id=$2 AND pu.portal_type=$3 AND pu.active`
-	}
-	if kind == "EMPLOYEE" {
-		if h.resolveEmployee != nil {
-			id, err := h.resolveEmployee(r.Context(), uid, cid)
-			if err != nil {
-				return 0, 0, 0, err
-			}
-			if id <= 0 {
-				return 0, 0, 0, shared.ErrUnauthorized
-			}
-			return uid, cid, id, nil
-		}
-		query = `SELECT id FROM hr_employees WHERE user_id=$1 AND company_id=$2 AND status='ACTIVE'`
-	}
-	if h.pool == nil {
-		return 0, 0, 0, shared.ErrUnauthorized
-	}
-	var row pgx.Row
-	if kind == "EMPLOYEE" {
-		row = h.pool.QueryRow(r.Context(), query, uid, cid)
-	} else {
-		row = h.pool.QueryRow(r.Context(), query, uid, cid, kind)
-	}
-	if err := row.Scan(&id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, 0, 0, shared.ErrUnauthorized
-		}
+	companies, err := h.portalCompanies(r, userID, kind)
+	if err != nil {
 		return 0, 0, 0, err
 	}
-	return uid, cid, id, nil
+	for _, company := range companies {
+		party, err := h.partyIn(r.Context(), userID, company, kind)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		if party > 0 {
+			return userID, company, party, nil
+		}
+	}
+	return 0, 0, 0, shared.ErrUnauthorized
+}
+
+// partyIn returns the id under which the user is known to the company, or 0.
+func (h *Handler) partyIn(ctx context.Context, userID, companyID int64, kind string) (int64, error) {
+	if kind == "EMPLOYEE" && h.resolveEmployee != nil {
+		return h.resolveEmployee(ctx, userID, companyID)
+	}
+	if h.pool == nil {
+		return 0, nil
+	}
+	query := map[string]string{
+		"CUSTOMER": `SELECT c.id FROM portal_users pu JOIN customers c ON c.id=pu.customer_id AND c.company_id=pu.company_id WHERE pu.user_id=$1 AND pu.company_id=$2 AND pu.portal_type='CUSTOMER' AND pu.active`,
+		"SUPPLIER": `SELECT s.id FROM portal_users pu JOIN suppliers s ON s.id=pu.supplier_id AND s.company_id=pu.company_id WHERE pu.user_id=$1 AND pu.company_id=$2 AND pu.portal_type='SUPPLIER' AND pu.active`,
+		"EMPLOYEE": `SELECT id FROM hr_employees WHERE user_id=$1 AND company_id=$2 AND status='ACTIVE'`,
+	}[kind]
+	if query == "" {
+		return 0, nil
+	}
+	var id int64
+	err := h.pool.QueryRow(ctx, query, userID, companyID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
 }
 
 func portalJSON(w http.ResponseWriter, value any) {

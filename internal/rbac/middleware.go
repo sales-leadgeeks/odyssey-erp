@@ -230,20 +230,26 @@ func (m Middleware) scopedReader() (ScopedPermissionReader, bool) {
 }
 
 func (m Middleware) currentScope(r *http.Request, companyID int64) (AccessScope, bool) {
-	sess := shared.SessionFromContext(r.Context())
+	scope, ok := scopeFromContext(r.Context(), companyID)
+	if !ok && m.Logger != nil {
+		m.Logger.Warn("rbac: request has no usable session or branch")
+	}
+	return scope, ok
+}
+
+// scopeFromContext returns the company given and the branch of the session, if
+// it names one. It reports false without a session or with an invalid branch.
+func scopeFromContext(ctx context.Context, companyID int64) (AccessScope, bool) {
+	sess := shared.SessionFromContext(ctx)
 	if sess == nil {
 		return AccessScope{}, false
 	}
-
-	rawBranchID := strings.TrimSpace(sess.Get("branch_id"))
-	if rawBranchID == "" {
+	raw := strings.TrimSpace(sess.Get("branch_id"))
+	if raw == "" {
 		return AccessScope{CompanyID: companyID}, true
 	}
-	branchID, err := strconv.ParseInt(rawBranchID, 10, 64)
+	branchID, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || branchID <= 0 {
-		if m.Logger != nil {
-			m.Logger.Error("rbac parse branch id", slog.String("value", rawBranchID))
-		}
 		return AccessScope{}, false
 	}
 	return AccessScope{CompanyID: companyID, BranchID: &branchID}, true

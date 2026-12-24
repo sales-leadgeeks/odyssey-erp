@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -105,7 +106,6 @@ func TestBeingACustomerOpensNoInternalPage(t *testing.T) {
 
 			c := f.signIn("clerk")
 			c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(seller)}}, nil)
-			c.do(http.MethodPost, "/portal/company", url.Values{"company_id": {fmt.Sprint(seller)}}, nil)
 			require.Contains(t, c.do(http.MethodGet, "/portal/customer", nil, nil).Body.String(), "SELLER-"+f.suffix)
 			require.NotContains(t, c.do(http.MethodGet, "/finance/ar/invoices", nil, nil).Body.String(), "SELLER-"+f.suffix)
 			require.Contains(t, c.do(http.MethodGet, "/api/dashboard/kpis", nil, nil).Body.String(), `"ar_outstanding":0`)
@@ -115,6 +115,47 @@ func TestBeingACustomerOpensNoInternalPage(t *testing.T) {
 			require.Equal(t, http.StatusNotFound, c.do(http.MethodPost, "/portal/company", url.Values{"company_id": {"1"}}, nil).Code, "not a member there")
 		})
 	}
+}
+
+// TestEmployeeWithPortalsKeepsTheirOwnCompany: someone employed by one company
+// and buying from two others opens one of those portals.
+func TestEmployeeWithPortalsKeepsTheirOwnCompany(t *testing.T) {
+	f := newHTTPSuite(t)
+	employer, employersCustomer, _ := f.company("A")
+	first, firstCustomer, _ := f.company("B")
+	second, secondCustomer, _ := f.company("C")
+	user := f.user("worker", employer, "portal.manage")
+	f.exec(`INSERT INTO hr_employees(company_id,user_id,employee_number,name,email,hire_date) VALUES($1,$2,$3,'Worker',$3,'2020-01-01')`, employer, user, "E"+f.suffix)
+	for company, customer := range map[int64]int64{first: firstCustomer, second: secondCustomer} {
+		f.exec(`INSERT INTO portal_users(company_id,user_id,portal_type,customer_id) VALUES($1,$2,'CUSTOMER',$3)`, company, user, customer)
+		f.exec(`INSERT INTO ar_invoices(number,customer_id,total,status,due_at) VALUES($1,$2,10,'POSTED',NOW())`, fmt.Sprintf("OF-%d-%s", company, f.suffix), customer)
+	}
+	c := f.signIn("worker")
+	page := c.do(http.MethodGet, "/portal/app", nil, nil).Body.String()
+	require.Contains(t, page, `action="/portal/company"`)
+	for _, company := range []int64{second, first} {
+		require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, "/portal/company", url.Values{"company_id": {fmt.Sprint(company)}}, nil).Code)
+		require.Contains(t, c.do(http.MethodGet, "/portal/app", nil, nil).Body.String(), fmt.Sprintf(`<option value="%d" selected`, company))
+		body := c.do(http.MethodGet, "/portal/customer", nil, nil).Body.String()
+		for _, other := range []int64{first, second} {
+			require.Equal(t, other == company, strings.Contains(body, fmt.Sprintf("OF-%d-%s", other, f.suffix)))
+		}
+		require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/portal/employee/leave", nil, nil).Code, "self-service stays with the employer")
+	}
+	// As staff they answer their employer's customer, not the open portal's.
+	require.Equal(t, http.StatusCreated, c.sendJSON(http.MethodPost, "/portal/chat", fmt.Sprintf(`{"context":"customer:%d","message":"hello"}`, employersCustomer)).Code)
+	require.Equal(t, fmt.Sprintf("%d customer:%d", employer, employersCustomer), f.text(`SELECT company_id||' '||context FROM portal_chat_messages WHERE sender_id=$1`, user))
+	require.Equal(t, http.StatusNotFound, c.do(http.MethodGet, fmt.Sprintf("/portal/chat?context=customer:%d", secondCustomer), nil, nil).Code, "neither the open portal nor their employer's customer")
+}
+
+func TestPortalPageForSomeoneWithoutACompany(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	user := f.user("nobody", company)
+	f.exec(`DELETE FROM rbac_user_role_assignments WHERE user_id=$1`, user)
+	w := f.signIn("nobody").do(http.MethodGet, "/portal/app", nil, nil)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), "</html>")
 }
 
 func TestPortalInvitationIsNoPasswordOracle(t *testing.T) {
@@ -178,16 +219,19 @@ func TestPortalConversationsAreSeparate(t *testing.T) {
 	threadOne := fmt.Sprintf("customer:%d", one)
 
 	require.Equal(t, http.StatusCreated, first.sendJSON(http.MethodPost, "/portal/chat", `{"message":"hello from one"}`).Code)
-	require.Equal(t, http.StatusCreated, second.sendJSON(http.MethodPost, "/portal/chat", fmt.Sprintf(`{"context":%q,"message":"from two"}`, threadOne)).Code)
+	require.Equal(t, http.StatusForbidden, second.sendJSON(http.MethodPost, "/portal/chat", fmt.Sprintf(`{"context":%q,"message":"not mine"}`, threadOne)).Code)
+	require.Equal(t, http.StatusCreated, second.sendJSON(http.MethodPost, "/portal/chat", `{"message":"from two"}`).Code)
 	require.Equal(t, http.StatusCreated, manager.sendJSON(http.MethodPost, "/portal/chat", fmt.Sprintf(`{"context":%q,"message":"reply to one"}`, threadOne)).Code)
 
 	_, got := read(first, "")
 	require.Equal(t, []string{"hello from one", "reply to one"}, got)
-	_, got = read(second, threadOne)
-	require.Equal(t, []string{"from two"}, got, "asking for another thread returns the caller's own")
+	_, got = read(second, "")
+	require.Equal(t, []string{"from two"}, got)
+	code, _ := read(second, threadOne)
+	require.Equal(t, http.StatusForbidden, code)
 	_, got = read(manager, threadOne)
 	require.Len(t, got, 2)
-	code, _ := read(manager, fmt.Sprintf("customer:%d", foreign))
+	code, _ = read(manager, fmt.Sprintf("customer:%d", foreign))
 	require.Equal(t, http.StatusNotFound, code)
 	code, _ = read(clerk, threadOne)
 	require.Equal(t, http.StatusForbidden, code)
