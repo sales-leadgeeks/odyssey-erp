@@ -138,6 +138,7 @@ var coreRouteBlockedPrefixes = []string{
 // v0.10-core and are served by v0.11-finance and full.
 var coreOnlyBlockedPrefixes = []string{
 	"/accounting/account-mappings",
+	"/accounting/exchange-rates",
 	"/finance/ap/exceptions",
 	"/permissions/scoped-assignments",
 	"/permissions/access-reviews",

@@ -43,4 +43,6 @@ func TestFetchedRatesCanBeStoredAndUsed(t *testing.T) {
 	require.NoError(t, err)
 	_, err = resolver.Resolve(t.Context(), "IDR", "SGD", past.AddDate(0, 0, 10))
 	require.ErrorIs(t, err, ErrRateStale)
+	_, err = resolver.Resolve(t.Context(), "IDR", "SGD", today)
+	require.ErrorIs(t, err, ErrRateStale, "although it was entered today")
 }

@@ -291,12 +291,13 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 		fxEnd := time.Date(2026, 8, 31, 0, 0, 0, 0, time.UTC)
 
 		totalDays := int(fxEnd.Sub(fxStart).Hours()/24) + 1
-		for i := 0; i < totalDays; i++ {
+		// Up to today, or no document in dollars could be posted.
+		for i := 0; i < totalDays || !fxStart.AddDate(0, 0, i).After(time.Now()); i++ {
 			rateDate := fxStart.AddDate(0, 0, i)
 			dayIndex := float64(i)
 
 			// Upward curve March-July (15,520 -> 16,180) then slight cooling in August (-> 15,920)
-			progress := dayIndex / float64(totalDays-1)
+			progress := min(dayIndex/float64(totalDays-1), 1)
 			baseRate := 15520.0 + 660.0*math.Sin(progress*math.Pi*0.95)
 			// Small deterministically calculated daily fluctuation (+/- 25 IDR)
 			dailyNoise := float64((i*17)%50) - 25.0

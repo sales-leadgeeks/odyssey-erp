@@ -4,6 +4,8 @@ package shared
 const (
 	PermFinanceGLView      = "finance.gl.view"
 	PermFinanceGLEdit      = "finance.gl.edit"
+	PermFinanceFXView      = "finance.fx.view"
+	PermFinanceFXOverride  = "finance.fx.override"
 	PermFinancePeriodClose = "finance.period.close"
 	PermFinanceOverride    = "finance.override.lock"
 	PermFinanceBoardPack   = "finance.boardpack"
@@ -40,6 +42,8 @@ func FinanceScopes() []string {
 	return []string{
 		PermFinanceGLView,
 		PermFinanceGLEdit,
+		PermFinanceFXView,
+		PermFinanceFXOverride,
 		PermFinancePeriodClose,
 		PermFinanceOverride,
 		PermFinanceBoardPack,

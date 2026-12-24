@@ -25,6 +25,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
+	rateshttp "github.com/odyssey-erp/odyssey-erp/internal/accounting/rates"
 	"github.com/odyssey-erp/odyssey-erp/internal/analytics"
 	"github.com/odyssey-erp/odyssey-erp/internal/analytics/export"
 	analytichttp "github.com/odyssey-erp/odyssey-erp/internal/analytics/http"
@@ -774,6 +775,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		RolesHandler:           rolesHandler,
 		UsersHandler:           usersHandler,
 		CloseHandler:           closeHandler,
+		RatesHandler:           rateshttp.NewHandler(logger, dbpool, templates),
 		EliminationHandler:     eliminationHandler,
 		VarianceHandler:        varianceHandler,
 		BoardPackHandler:       boardpackHandler,

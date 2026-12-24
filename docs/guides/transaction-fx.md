@@ -34,6 +34,12 @@ Fetches are stored in `fx_daily_rates` and audited in `fx_fetch_runs`. The
 worker determines the business date in `Asia/Jakarta`, fetches one rate set for
 each configured company base currency, and retries transient failures.
 
+Rates can be entered at `/accounting/exchange-rates` with `finance.fx.override` and,
+in an installation with several companies, `org.edit`. Each entry is audited, and
+goes before a fetched rate of the same day. A rate serves a document for
+`FX_MAX_RATE_AGE` after its day; a rate for today must also have been fetched or
+entered within that time.
+
 Manual operations:
 
 ```bash

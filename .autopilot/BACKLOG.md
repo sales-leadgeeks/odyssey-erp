@@ -102,6 +102,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-41 | Payments cannot be reversed: no void for `ar_payments` or `ap_payments` | todo |
 | F-42 | Partial payments of a foreign invoice at fractional rates can leave a cent on the control account; the last one should take the rest (`internal/integration/fx_payments.go`) | todo |
 | F-43 | Stripe and the mock provider send payment events without an order id, so they are never booked (`internal/connectors/providers`) | todo |
+| F-44 | An order with one receipt that has a journal and one that has none puts its whole invoice on stock (`internal/integration/hooks.go` `goodsAccount`); only orders that span the upgrade to 000161 | todo |
+| F-45 | Exchange rates cannot be entered on a page, although messages ask for it | done: `/accounting/exchange-rates`, `TestARateCanBeEntered` |
 | F-38 | Treasury settlement marks SETTLED without AP payment or ledger (`cmd/odyssey/main.go`); bank feeds have no connection route | todo |
 | F-39 | AP payment balance checked outside the transaction (`internal/ap/service.go:578`); aging ignores debit notes; customer statement has no filter | doing: balance checked under a lock, aging deducts debit notes; customer statement open |
 

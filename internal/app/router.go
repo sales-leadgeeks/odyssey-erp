@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/rates"
 	analytichttp "github.com/odyssey-erp/odyssey-erp/internal/analytics/http"
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
 	apihttp "github.com/odyssey-erp/odyssey-erp/internal/api"
@@ -92,6 +93,7 @@ type RouterParams struct {
 	RolesHandler       *roles.Handler
 	UsersHandler       *users.Handler
 	CloseHandler       *closehttp.Handler
+	RatesHandler       *rates.Handler
 	EliminationHandler *eliminationhttp.Handler
 	VarianceHandler    *variance.Handler
 	InsightsHandler    *insightshhtp.Handler
@@ -1019,6 +1021,13 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Route("/users", func(r chi.Router) {
 			params.UsersHandler.MountRoutes(r)
 		})
+	}
+	if params.RatesHandler != nil {
+		r.Route("/accounting/exchange-rates", companyScoped(func(r chi.Router) {
+			r.Use(params.masterDataScope(globalRoles)) // all companies use the same rates
+			r.Use(params.readWrite([]string{shared.PermFinanceGLView, shared.PermFinanceFXView, shared.PermFinanceFXOverride}, []string{shared.PermFinanceFXOverride}))
+			params.RatesHandler.MountRoutes(r)
+		}))
 	}
 	if params.CloseHandler != nil {
 		r.Group(companyScoped(params.CloseHandler.MountRoutes))

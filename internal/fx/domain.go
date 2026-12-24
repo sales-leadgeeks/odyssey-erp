@@ -15,16 +15,15 @@ import (
 var isoCurrency = regexp.MustCompile(`^[A-Z]{3}$`)
 
 var (
-	ErrRateNotFound         = errors.New("fx: rate not found")
-	ErrRateStale            = errors.New("fx: rate is stale")
-	ErrInvalidCurrency      = errors.New("fx: invalid currency")
-	ErrInvalidRate          = errors.New("fx: invalid rate")
-	ErrManualOverrideDenied = errors.New("fx: manual rate override requires authorization")
+	ErrRateNotFound    = errors.New("fx: rate not found")
+	ErrRateStale       = errors.New("fx: rate is stale")
+	ErrInvalidCurrency = errors.New("fx: invalid currency")
+	ErrInvalidRate     = errors.New("fx: invalid rate")
 )
 
 func init() {
-	shared.RegisterUserSafeMessage(ErrRateNotFound, "There is no exchange rate for this currency yet. Add one or wait for the daily rates, then try again.")
-	shared.RegisterUserSafeMessage(ErrRateStale, "The last exchange rate for this currency is too old. Update the rates, then try again.")
+	shared.RegisterUserSafeMessage(ErrRateNotFound, "There is no exchange rate for this currency yet. Enter one under Exchange rates or wait for the daily rates, then try again.")
+	shared.RegisterUserSafeMessage(ErrRateStale, "The last exchange rate for this currency is too old. Enter one for the date of the document under Exchange rates, then try again.")
 }
 
 // Decimal is an exact decimal value. It is intentionally backed by a string

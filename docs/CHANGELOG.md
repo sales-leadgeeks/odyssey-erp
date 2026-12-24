@@ -100,6 +100,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   and would have stored the inverse of what the documents expect. Rates are stored
   as the value of one foreign unit in the base currency, and invoices and payments
   in a foreign currency can be posted from the pages.
+- Exchange rates can be entered under Finance, Exchange rates (not in
+  `v0.10-core`), by whoever holds `finance.fx.override` and may change what all
+  companies share. For its day an entered rate goes before a fetched one.
 - A receipt of an order in a foreign currency is converted at the rate of the day.
 - An invoice made from an order settles the goods received for it instead of
   booking them a second time as an expense.

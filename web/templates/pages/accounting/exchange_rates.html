@@ -1,0 +1,42 @@
+{{ define "pages/accounting/exchange_rates.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Nilai satu unit mata uang asing dalam mata uang perusahaan. / What one unit of a foreign currency is worth in the currency of the company.</p>
+        </div>
+    </header>
+    <div class="page-content">
+        {{ if .Data.Error }}<div class="alert alert-error" role="alert">{{ .Data.Error }}</div>{{ end }}
+        {{ if .Data.MayEnter }}
+        <section class="card mb-6">
+            <div class="card-header"><h2 class="card-title">Masukkan kurs / Enter a rate</h2></div>
+            <form method="post" action="/accounting/exchange-rates">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="quote">Mata uang asing / Foreign currency</label><input class="form-input" id="quote" name="quote" required maxlength="3" placeholder="USD" value="{{ .Data.Form.quote }}"></div>
+                    <div class="form-group"><label class="form-label" for="rate">Kurs / Rate</label><input class="form-input" id="rate" name="rate" type="number" step="any" min="0" required placeholder="16300.50" value="{{ .Data.Form.rate }}"></div>
+                    <div class="form-group"><label class="form-label" for="base">Mata uang perusahaan / Company currency</label><select class="form-select" id="base" name="base" required>{{ range .Data.Bases }}<option value="{{ . }}" {{ if eq . $.Data.Form.base }}selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="date">Tanggal / Date</label><input class="form-input" id="date" name="date" type="date" required max="{{ .Data.Today }}" value="{{ or .Data.Form.date .Data.Today }}"></div>
+                    <div class="form-group"><label class="form-label" for="reason">Sumber atau alasan / Source or reason</label><input class="form-input" id="reason" name="reason" required maxlength="200" placeholder="JISDOR Bank Indonesia" value="{{ .Data.Form.reason }}"></div>
+                </div>
+                <div class="form-actions"><button class="btn btn--primary" type="submit">Simpan / Save</button></div>
+            </form>
+        </section>
+        {{ else }}<p class="text-muted mb-4">Kurs dipakai semua perusahaan; hanya administrator organisasi yang dapat memasukkannya. / Every company uses these rates; only an organization administrator can enter one.</p>{{ end }}
+        <div class="card p-0 overflow-hidden">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Tanggal / Date</th><th>Mata uang / Currency</th><th class="text-right">Kurs / Rate</th><th>Sumber / Source</th><th>Keterangan / Note</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Rates }}<tr><td>{{ .Day.Format "02 Jan 2006" }}</td><td>1 {{ .Quote }}</td><td class="text-right">{{ .Rate }} {{ .Base }}</td><td>{{ .Source }}</td><td>{{ .Referred }}</td></tr>
+                        {{ else }}<tr><td colspan="5" class="table-empty">Belum ada kurs. Dokumen dalam mata uang asing menunggu sampai ada. / No rates yet. Documents in a foreign currency wait until there is one.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{{ end }}
