@@ -7,6 +7,10 @@ WHERE source_company_id = ANY(@companies::bigint[]) AND target_company_id = ANY(
 ORDER BY created_at DESC
 LIMIT @page_limit;
 
+-- name: ElimGroupHoldsCompanies :one
+SELECT (COUNT(DISTINCT m.company_id) = 2)::bool AS holds FROM consol_members m
+WHERE m.group_id = @group_id AND m.company_id IN (@source_company_id, @target_company_id);
+
 -- name: ElimInsertRule :one
 INSERT INTO elimination_rules (group_id, name, source_company_id, target_company_id, account_src, account_tgt, match_criteria, created_by)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)

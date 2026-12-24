@@ -253,6 +253,7 @@ type Querier interface {
 	DetachPermissionFromRole(ctx context.Context, arg DetachPermissionFromRoleParams) error
 	DisableCollaborationSession(ctx context.Context, id int64) error
 	ElimGetRule(ctx context.Context, id int64) (EliminationRule, error)
+	ElimGroupHoldsCompanies(ctx context.Context, arg ElimGroupHoldsCompaniesParams) (bool, error)
 	ElimInsertRule(ctx context.Context, arg ElimInsertRuleParams) (EliminationRule, error)
 	ElimListRecentPeriods(ctx context.Context, limit int32) ([]ElimListRecentPeriodsRow, error)
 	ElimListRules(ctx context.Context, arg ElimListRulesParams) ([]EliminationRule, error)

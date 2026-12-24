@@ -183,7 +183,7 @@ func TestPortalInvitationIsNoPasswordOracle(t *testing.T) {
 
 func TestPortalInvitationNamesTheCompanysOwnParty(t *testing.T) {
 	f := newHTTPSuite(t)
-	company, own, _ := f.company("A")
+	company, own, supplier := f.company("A")
 	_, foreign, _ := f.company("B")
 	f.user("manager", company, "portal.manage")
 	c := f.signIn("manager")
@@ -192,6 +192,9 @@ func TestPortalInvitationNamesTheCompanysOwnParty(t *testing.T) {
 	}
 	require.Equal(t, http.StatusOK, invite(own))
 	require.Equal(t, http.StatusBadRequest, invite(foreign))
+	// A party of the other kind is not what the invitation is for.
+	require.Equal(t, http.StatusOK, c.sendJSON(http.MethodPost, "/portal/admin/invitations", fmt.Sprintf(`{"email":"both@example.test","portal_type":"CUSTOMER","customer_id":%d,"supplier_id":%d}`, own, supplier)).Code)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM portal_invitations WHERE company_id=$1 AND supplier_id IS NOT NULL`, company))
 }
 
 func TestPortalConversationsAreSeparate(t *testing.T) {

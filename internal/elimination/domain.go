@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // ListFilters captures pagination and sorting parameters.
@@ -147,6 +149,14 @@ func (in CreateRunInput) Validate() error {
 		return errors.New("elimination: actor required")
 	}
 	return nil
+}
+
+// ErrGroupWithoutCompanies refuses a rule for a group that does not consolidate
+// both of its companies.
+var ErrGroupWithoutCompanies = errors.New("elimination: group does not hold both companies")
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrGroupWithoutCompanies, "Grup ini tidak memuat kedua perusahaan / This group does not contain both companies")
 }
 
 // ErrRuleNotFound occurs when rule lookup fails.

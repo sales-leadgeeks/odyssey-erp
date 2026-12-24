@@ -155,6 +155,15 @@ func TestGroupFiguresNeedEveryCompany(t *testing.T) {
 			require.Zero(t, rule(company, stranger))
 			require.Zero(t, rule(sister, stranger))
 			require.Contains(t, c.do(http.MethodGet, "/eliminations/rules", nil, nil).Body.String(), "R"+f.suffix)
+
+			// A rule belongs to a group only if that consolidates both sides.
+			ruleFor := func(group string) int64 {
+				id := f.text(`SELECT id::text FROM consol_groups WHERE name=$1`, group+f.suffix)
+				c.do(http.MethodPost, "/eliminations/rules", url.Values{"group_id": {id}, "name": {group}, "source_company_id": {fmt.Sprint(company)}, "target_company_id": {fmt.Sprint(sister)}, "account_src": {"1"}, "account_tgt": {"2"}}, nil)
+				return f.id(`SELECT COUNT(*) FROM elimination_rules WHERE group_id=$1::bigint`, id)
+			}
+			require.EqualValues(t, 1, ruleFor("ours"))
+			require.Zero(t, ruleFor("wider"))
 		})
 	}
 }

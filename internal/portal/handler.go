@@ -187,6 +187,13 @@ func (h *Handler) createInvitation(w http.ResponseWriter, r *http.Request) {
 	if in.PortalType == "SUPPLIER" {
 		partyID = in.SupplierID
 	}
+	// Only the one that has been checked is stored.
+	if in.PortalType != "CUSTOMER" {
+		in.CustomerID = nil
+	}
+	if in.PortalType != "SUPPLIER" {
+		in.SupplierID = nil
+	}
 	if partyTable != "" {
 		var own bool
 		if partyID != nil {

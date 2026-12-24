@@ -55,6 +55,24 @@ func (q *Queries) ElimGetRule(ctx context.Context, id int64) (EliminationRule, e
 	return i, err
 }
 
+const elimGroupHoldsCompanies = `-- name: ElimGroupHoldsCompanies :one
+SELECT (COUNT(DISTINCT m.company_id) = 2)::bool AS holds FROM consol_members m
+WHERE m.group_id = $1 AND m.company_id IN ($2, $3)
+`
+
+type ElimGroupHoldsCompaniesParams struct {
+	GroupID         int64 `json:"group_id"`
+	SourceCompanyID int64 `json:"source_company_id"`
+	TargetCompanyID int64 `json:"target_company_id"`
+}
+
+func (q *Queries) ElimGroupHoldsCompanies(ctx context.Context, arg ElimGroupHoldsCompaniesParams) (bool, error) {
+	row := q.db.QueryRow(ctx, elimGroupHoldsCompanies, arg.GroupID, arg.SourceCompanyID, arg.TargetCompanyID)
+	var holds bool
+	err := row.Scan(&holds)
+	return holds, err
+}
+
 const elimInsertRule = `-- name: ElimInsertRule :one
 INSERT INTO elimination_rules (group_id, name, source_company_id, target_company_id, account_src, account_tgt, match_criteria, created_by)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)

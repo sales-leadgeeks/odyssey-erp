@@ -49,6 +49,15 @@ func (r *Repository) InsertRule(ctx context.Context, input CreateRuleInput) (Rul
 		return Rule{}, err
 	}
 
+	if input.GroupID != nil {
+		holds, err := r.queries.ElimGroupHoldsCompanies(ctx, sqlc.ElimGroupHoldsCompaniesParams{GroupID: *input.GroupID, SourceCompanyID: input.SourceCompanyID, TargetCompanyID: input.TargetCompanyID})
+		if err != nil {
+			return Rule{}, err
+		}
+		if !holds {
+			return Rule{}, ErrGroupWithoutCompanies
+		}
+	}
 	row, err := r.queries.ElimInsertRule(ctx, sqlc.ElimInsertRuleParams{
 		GroupID:         int8ToPointerInt8Original(input.GroupID),
 		Name:            input.Name,
