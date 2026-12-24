@@ -31,7 +31,7 @@ func init() {
 	for err, message := range map[error]string{
 		ErrInvalid:        "Periksa kembali isian: ada nilai atau pilihan yang kurang atau tidak dapat dipakai / Check the form: a value or choice is missing or cannot be used",
 		ErrNoPolicy:       "Belum ada kebijakan persetujuan yang berlaku untuk dokumen ini / No approval policy applies to this document yet",
-		ErrNoApprovers:    "Tidak cukup penyetuju untuk kebijakan ini: mereka harus aktif dan bekerja di perusahaan ini, dan pemohon tidak dihitung kecuali kebijakan mengizinkannya / This policy has not enough approvers: they have to be active and work in this company, and the requester does not count unless the policy allows it",
+		ErrNoApprovers:    "Tidak cukup penyetuju untuk kebijakan ini: mereka harus aktif dan bekerja di perusahaan ini dan dapat membuka persetujuan, dan pemohon tidak dihitung kecuali kebijakan mengizinkannya / This policy has not enough approvers: they have to be active, work in this company and be able to open approvals, and the requester does not count unless the policy allows it",
 		ErrOwnRequest:     "Permintaan sendiri tidak dapat disetujui sendiri / You cannot approve your own request",
 		ErrNotAssigned:    "Permintaan ini tidak ditugaskan kepada Anda / This request is not assigned to you",
 		ErrAlreadyDecided: "Permintaan ini sudah diputuskan / This request has already been decided",
@@ -50,7 +50,8 @@ type Store interface {
 	CreatePolicy(context.Context, CreatePolicyInput) (Policy, error)
 	// Staff lists the active users who may work in the company.
 	Staff(ctx context.Context, companyID int64) ([]Person, error)
-	SetPolicyActive(ctx context.Context, policyID, companyID int64, shared, active bool) error
+	SetPolicy(ctx context.Context, companyID int64, everyCompany bool, change PolicyChange) error
+	Refresh(ctx context.Context) ([]Assignment, error)
 	EscalateOverdue(context.Context) ([]Assignment, error)
 	CreateDelegation(context.Context, DelegationInput) error
 	FindPendingRequest(context.Context, string, int64) (Request, error)
@@ -243,13 +244,13 @@ func (s *Service) CreatePolicy(ctx context.Context, in CreatePolicyInput) (Polic
 	return s.store.CreatePolicy(ctx, in)
 }
 
-// SetPolicyActive switches a policy on or off. Requests that were made under it
-// go on.
-func (s *Service) SetPolicyActive(ctx context.Context, policyID, companyID int64, shared, active bool) error {
-	if policyID <= 0 || companyID <= 0 {
+// SetPolicy switches a policy, or whether it lets the requester approve. Requests
+// that were made under one that is switched off go on.
+func (s *Service) SetPolicy(ctx context.Context, companyID int64, everyCompany bool, change PolicyChange) error {
+	if change.PolicyID <= 0 || companyID <= 0 {
 		return ErrInvalid
 	}
-	return s.store.SetPolicyActive(ctx, policyID, companyID, shared, active)
+	return s.store.SetPolicy(ctx, companyID, everyCompany, change)
 }
 
 // Staff lists the active users who may work in the company.
@@ -260,8 +261,18 @@ func (s *Service) Staff(ctx context.Context, companyID int64) ([]Person, error) 
 // Modules lists what can be approved.
 func (s *Service) Modules() []string { return slices.Sorted(maps.Keys(s.finalizers)) }
 
-// Escalate reminds the approvers of overdue steps, once a day each.
+// Escalate asks whoever has become responsible for a pending step, and reminds the
+// approvers of overdue ones, once a day each.
 func (s *Service) Escalate(ctx context.Context) (int, error) {
+	added, err := s.store.Refresh(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, a := range added {
+		if s.notifier != nil {
+			_ = s.notifier.Assigned(ctx, a.ApproverID, Request{ID: a.RequestID, Module: a.Module, DocumentID: a.DocumentID, CurrentStep: a.StepOrder, Status: StatusPending})
+		}
+	}
 	items, err := s.store.EscalateOverdue(ctx)
 	if err != nil {
 		return 0, err

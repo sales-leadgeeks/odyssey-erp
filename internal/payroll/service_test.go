@@ -3,6 +3,7 @@ package payroll
 import (
 	"context"
 	"errors"
+	"github.com/jackc/pgx/v5"
 	"testing"
 	"time"
 
@@ -31,7 +32,11 @@ func (s *storeFake) CreateDraft(context.Context, int64, int64, int64) (Run, erro
 func (s *storeFake) Calculate(context.Context, int64) (Run, error)                 { return s.run, nil }
 func (s *storeFake) GetRun(context.Context, int64) (Run, error)                    { return s.run, nil }
 func (s *storeFake) ListRuns(context.Context, int64) ([]Run, error)                { return []Run{s.run}, nil }
-func (s *storeFake) SetApproval(_ context.Context, _ int64, id int64) error {
+func (s *storeFake) Submit(_ context.Context, _ int64, submit func(pgx.Tx) (int64, error)) error {
+	id, err := submit(nil)
+	if err != nil {
+		return err
+	}
 	s.approvalID = id
 	s.run.Status = StatusApproval
 	return nil
@@ -65,17 +70,17 @@ func (s *storeFake) PaymentInstructions(context.Context, int64) ([]PaymentInstru
 
 type approvalFake struct{}
 
-func (approvalFake) Submit(context.Context, approvals.Submission) (approvals.Request, error) {
-	return approvals.Request{ID: 44}, nil
+func (approvalFake) SubmitTx(context.Context, pgx.Tx, approvals.Submission) (approvals.Request, func(context.Context), error) {
+	return approvals.Request{ID: 44}, func(context.Context) {}, nil
 }
 
 type approvalCapture struct {
 	submission approvals.Submission
 }
 
-func (a *approvalCapture) Submit(_ context.Context, submission approvals.Submission) (approvals.Request, error) {
+func (a *approvalCapture) SubmitTx(_ context.Context, _ pgx.Tx, submission approvals.Submission) (approvals.Request, func(context.Context), error) {
 	a.submission = submission
-	return approvals.Request{ID: 44}, nil
+	return approvals.Request{ID: 44}, func(context.Context) {}, nil
 }
 
 type ledgerFake struct {
@@ -187,8 +192,14 @@ func TestPostedPayslipEnqueueCanBeRetried(t *testing.T) {
 }
 
 func TestRejectedApprovalPersistsActorAndNote(t *testing.T) {
-	store := &storeFake{run: Run{ID: 7, Status: StatusApproval}}
-	err := NewService(store, nil, nil, nil).FinalizeApproval(context.Background(), approvals.Request{DocumentID: 7}, approvals.StatusRejected, 12, "incorrect allowance")
+	current := int64(44)
+	store := &storeFake{run: Run{ID: 7, Status: StatusApproval, ApprovalRequestID: &current}}
+	service := NewService(store, nil, nil, nil)
+	// A decision about figures that have been submitted again since.
+	require.NoError(t, service.FinalizeApproval(context.Background(), approvals.Request{ID: 43, DocumentID: 7}, approvals.StatusRejected, 12, "old"))
+	require.Zero(t, store.rejectedBy)
+	require.ErrorIs(t, service.FinalizeApproval(context.Background(), approvals.Request{ID: 43, DocumentID: 7}, approvals.StatusApproved, 12, "old"), ErrInvalidState)
+	err := service.FinalizeApproval(context.Background(), approvals.Request{ID: 44, DocumentID: 7}, approvals.StatusRejected, 12, "incorrect allowance")
 	require.NoError(t, err)
 	require.Equal(t, int64(12), store.rejectedBy)
 	require.Equal(t, "incorrect allowance", store.rejectNote)

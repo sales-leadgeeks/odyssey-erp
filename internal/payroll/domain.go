@@ -2,6 +2,7 @@ package payroll
 
 import (
 	"context"
+	"github.com/jackc/pgx/v5"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,7 +56,9 @@ type Store interface {
 	Calculate(context.Context, int64) (Run, error)
 	GetRun(context.Context, int64) (Run, error)
 	ListRuns(context.Context, int64) ([]Run, error)
-	SetApproval(context.Context, int64, int64) error
+	// Submit moves a draft run on together with the request that submit makes on
+	// the same transaction.
+	Submit(ctx context.Context, runID int64, submit func(pgx.Tx) (requestID int64, err error)) error
 	ResetRejected(context.Context, int64, int64, string) error
 	PostingData(context.Context, int64) (Run, []PostingGroup, AccountMappings, int64, error)
 	MarkPosted(context.Context, int64, int64) ([]RunLine, error)
@@ -65,7 +68,7 @@ type Store interface {
 }
 
 type ApprovalEngine interface {
-	Submit(context.Context, approvals.Submission) (approvals.Request, error)
+	SubmitTx(context.Context, pgx.Tx, approvals.Submission) (approvals.Request, func(context.Context), error)
 }
 
 type JournalPoster interface {

@@ -71,6 +71,7 @@ var (
 	ErrInvalidAmount          = errors.New("hr: expense amount must be a positive decimal with at most 2 decimal places")
 	ErrCategoryRequired       = errors.New("hr: expense category required")
 	ErrManagerRequired        = errors.New("hr: employee manager must have a user account")
+	ErrNoApprovers            = errors.New("hr: the manager or approver must be active, work in this company and have access to approvals")
 	ErrNoPolicy               = errors.New("hr: no approval policy configured for expense claims")
 	ErrSubmitFailed           = errors.New("hr: could not submit expense claim for approval")
 	ErrNotPending             = errors.New("hr: only pending expense claims can be cancelled")
@@ -266,6 +267,9 @@ func (s *Service) Submit(ctx context.Context, in SubmitInput) (Claim, error) {
 		class, userErr := "approval_error", ErrSubmitFailed
 		if errors.Is(err, approvals.ErrNoPolicy) {
 			class, userErr = "no_policy", ErrNoPolicy
+		}
+		if errors.Is(err, approvals.ErrNoApprovers) {
+			class, userErr = "no_approvers", ErrNoApprovers
 		}
 		if cerr := s.compensate(ctx, in.UserID, claim.ID, class); cerr != nil {
 			return Claim{}, fmt.Errorf("%w (cleanup failed: %v)", userErr, cerr)

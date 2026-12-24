@@ -58,9 +58,7 @@ func expectDecisionRecorded(mock pgxmock.PgxPoolIface, requestID, actorID int64,
 		WithArgs(requestID).
 		WillReturnRows(pgxmock.NewRows([]string{"id", "policy_id", "module", "document_id", "company_id", "amount", "requester_id", "current_step", "status", "submitted_at"}).
 			AddRow(requestID, int64(3), "LEAVE", int64(77), (*int64)(nil), float64(2), int64(40), currentStep, StatusPending, time.Now()))
-	mock.ExpectQuery(regexp.QuoteMeta(`$3=$4 AND NOT (SELECT allow_requester`)).
-		WithArgs((*int64)(nil), []string(nil), actorID, int64(40), int64(3)).
-		WillReturnRows(pgxmock.NewRows([]string{"staff", "own"}).AddRow(true, false))
+	expectApproversNow(mock, currentStep, actorID)
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id,policy_step_id FROM approval_assignments`)).
 		WithArgs(requestID, currentStep, actorID).
 		WillReturnRows(pgxmock.NewRows([]string{"id", "policy_step_id"}).AddRow(int64(10), int64(20)))
@@ -70,6 +68,19 @@ func expectDecisionRecorded(mock pgxmock.PgxPoolIface, requestID, actorID int64,
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO approval_decisions`)).
 		WithArgs(requestID, int64(10), actorID, pgxmock.AnyArg(), pgxmock.AnyArg()).
 		WillReturnResult(pgxmock.NewResult("INSERT", 1))
+}
+
+// expectApproversNow covers asking who would approve the step today.
+func expectApproversNow(mock pgxmock.PgxPoolIface, step int, approver int64) {
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM approval_policies WHERE id=$1`)).WithArgs(int64(3)).
+		WillReturnRows(pgxmock.NewRows([]string{"id", "name", "module", "company_id", "min_amount", "max_amount", "is_active", "allow_requester"}).
+			AddRow(int64(3), "p", "LEAVE", (*int64)(nil), float64(0), (*float64)(nil), true, false))
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM approval_policy_steps WHERE policy_id=$1`)).WithArgs(int64(3)).
+		WillReturnRows(pgxmock.NewRows([]string{"id", "policy_id", "step_order", "name", "approver_user_id", "approver_role_id", "approver_manager", "required_approvals", "escalation_hours"}).
+			AddRow(int64(20), int64(3), step, "s", &approver, (*int64)(nil), false, 1, (*int)(nil)))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT DISTINCT ON (approver)`)).
+		WithArgs((*int64)(nil), []string(nil), false, &approver, (*int64)(nil), int64(40), false, "LEAVE").
+		WillReturnRows(pgxmock.NewRows([]string{"approver", "delegator"}).AddRow(approver, (*int64)(nil)))
 }
 
 func expectStepSatisfied(mock pgxmock.PgxPoolIface, requestID int64, currentStep int) {
@@ -123,6 +134,16 @@ func TestRepositoryDecideAdvanceReturnsNextStepAndAssignees(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE approval_requests SET current_step=$2`)).
 		WithArgs(int64(6), 2).
 		WillReturnResult(pgxmock.NewResult("UPDATE", 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM approval_requests WHERE id=$1 AND status='PENDING' FOR UPDATE`)).WithArgs(int64(6)).
+		WillReturnRows(pgxmock.NewRows([]string{"id", "policy_id", "module", "document_id", "company_id", "requester_id", "current_step"}).
+			AddRow(int64(6), int64(3), "LEAVE", int64(77), (*int64)(nil), int64(40), 2))
+	expectApproversNow(mock, 2, 60)
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO approval_assignments`)).
+		WithArgs(int64(6), int64(3), int64(60), (*int64)(nil), 2).
+		WillReturnResult(pgxmock.NewResult("INSERT", 0))
+	mock.ExpectExec(regexp.QuoteMeta(`approver_id<>ALL($3)`)).
+		WithArgs(int64(6), 2, []int64{60}).
+		WillReturnResult(pgxmock.NewResult("UPDATE", 0))
 	mock.ExpectExec(regexp.QuoteMeta(`SET due_at=NOW()+s.escalation_hours`)).
 		WithArgs(int64(6), 2).
 		WillReturnResult(pgxmock.NewResult("UPDATE", 1))

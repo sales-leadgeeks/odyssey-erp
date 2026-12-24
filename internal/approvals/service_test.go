@@ -119,9 +119,10 @@ func (m *memoryStore) Submit(ctx context.Context, _ pgx.Tx, in Submission) (Requ
 	}
 	return m.CreateRequest(ctx, policy, in)
 }
-func (*memoryStore) MarkApplied(context.Context, int64) error                        { return nil }
-func (*memoryStore) Staff(context.Context, int64) ([]Person, error)                  { return nil, nil }
-func (*memoryStore) SetPolicyActive(context.Context, int64, int64, bool, bool) error { return nil }
+func (*memoryStore) MarkApplied(context.Context, int64) error                   { return nil }
+func (*memoryStore) Staff(context.Context, int64) ([]Person, error)             { return nil, nil }
+func (*memoryStore) SetPolicy(context.Context, int64, bool, PolicyChange) error { return nil }
+func (*memoryStore) Refresh(context.Context) ([]Assignment, error)              { return nil, nil }
 func (*memoryStore) FindDecidedRequest(context.Context, int64, string, int64) (Request, error) {
 	return Request{}, pgx.ErrNoRows
 }
@@ -290,11 +291,10 @@ func (s *phase3ApprovalStore) Submit(ctx context.Context, _ pgx.Tx, in Submissio
 	}
 	return s.CreateRequest(ctx, policy, in)
 }
-func (*phase3ApprovalStore) MarkApplied(context.Context, int64) error       { return nil }
-func (*phase3ApprovalStore) Staff(context.Context, int64) ([]Person, error) { return nil, nil }
-func (*phase3ApprovalStore) SetPolicyActive(context.Context, int64, int64, bool, bool) error {
-	return nil
-}
+func (*phase3ApprovalStore) MarkApplied(context.Context, int64) error                   { return nil }
+func (*phase3ApprovalStore) Staff(context.Context, int64) ([]Person, error)             { return nil, nil }
+func (*phase3ApprovalStore) SetPolicy(context.Context, int64, bool, PolicyChange) error { return nil }
+func (*phase3ApprovalStore) Refresh(context.Context) ([]Assignment, error)              { return nil, nil }
 func (*phase3ApprovalStore) FindDecidedRequest(context.Context, int64, string, int64) (Request, error) {
 	return Request{}, pgx.ErrNoRows
 }

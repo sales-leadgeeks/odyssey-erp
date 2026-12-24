@@ -683,6 +683,8 @@ func main() {
 		os.Exit(1)
 	}
 
+	approvalRepo := approvals.NewRepository(pool)
+	approvalRepo.SetAccess(cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile))
 	handlers := []jobs.TaskHandler{
 		{Type: jobs.TaskAnalyticsInsightsWarmup, Handler: warmupJob.Handle},
 		{Type: jobs.TaskAnalyticsAnomalyScan, Handler: anomalyJob.Handle},
@@ -716,7 +718,7 @@ func main() {
 		{Type: jobs.TaskPaymentReconciliation, Handler: jobs.HandlePaymentReconciliation(paymentReconciliation)},
 		{Type: jobs.TaskConnectorDeadLetterAudit, Handler: jobs.HandleConnectorDeadLetterAudit(paymentReconciliation)},
 		{Type: jobs.TaskHRChecklistReminders, Handler: jobs.HandleHRChecklistReminders(checklistService)},
-		{Type: jobs.TaskApprovalReminders, Handler: jobs.HandleApprovalReminders(logger, approvals.NewService(approvals.NewRepository(pool), approvals.NewNotificationAdapter(notificationDispatcher)))},
+		{Type: jobs.TaskApprovalReminders, Handler: jobs.HandleApprovalReminders(logger, approvals.NewService(approvalRepo, approvals.NewNotificationAdapter(notificationDispatcher)))},
 		{Type: jobs.TaskProcessAPInvoice, Handler: jobs.HandleProcessAPInvoice(apOrchestrator.ProcessInvoice, ap.ErrInvoiceNotFound, ap.ErrActorMismatch)},
 		{Type: jobs.TaskHRApplyJobChanges, Handler: jobs.HandleHRApplyJobChanges(newHRJobChangeApplier(pool), mustLocation("Asia/Jakarta"))},
 	}

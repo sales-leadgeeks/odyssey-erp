@@ -80,6 +80,7 @@ var (
 	ErrAlreadyRequested        = errors.New("hr: overtime already requested for that day")
 	ErrPayrollPosted           = errors.New("hr: payroll for that date is already posted")
 	ErrPayrollAwaitingApproval = errors.New("hr: payroll run awaiting approval")
+	ErrNoApprovers             = errors.New("hr: the manager or approver must be active, work in this company and have access to approvals")
 	ErrNoPolicy                = errors.New("hr: no approval policy configured for overtime")
 	ErrSubmitFailed            = errors.New("hr: could not submit overtime request for approval")
 	ErrNotPending              = errors.New("hr: only pending overtime requests can be cancelled")
@@ -271,6 +272,9 @@ func (s *Service) Submit(ctx context.Context, in SubmitInput) (Request, error) {
 		class, userErr := "approval_error", ErrSubmitFailed
 		if errors.Is(err, approvals.ErrNoPolicy) {
 			class, userErr = "no_policy", ErrNoPolicy
+		}
+		if errors.Is(err, approvals.ErrNoApprovers) {
+			class, userErr = "no_approvers", ErrNoApprovers
 		}
 		if cerr := s.compensate(ctx, in.UserID, req.ID, class); cerr != nil {
 			return Request{}, fmt.Errorf("%w (cleanup failed: %v)", userErr, cerr)

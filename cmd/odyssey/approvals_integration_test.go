@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/approvals"
 )
 
@@ -83,8 +86,16 @@ func (f *approvalSuite) role() *int64 {
 	return &role
 }
 
+// refresh does what the worker does every hour.
+func (f *approvalSuite) refresh(profile string) {
+	repo := approvals.NewRepository(f.pool)
+	repo.SetAccess(nil, app.ScopesPermissions(profile))
+	_, err := repo.Refresh(context.Background())
+	require.NoError(f.t, err)
+}
+
 func TestNobodyApprovesTheirOwnRequest(t *testing.T) {
-	for _, profile := range []string{"v0.10-core", "full"} {
+	for _, profile := range []string{"v0.10-core", "v0.11-finance", "full"} {
 		t.Run(profile, func(t *testing.T) {
 			f := newApprovalSuite(t, profile)
 			f.policy(false, 1, &f.buyer, nil)
@@ -116,7 +127,7 @@ func TestNobodyApprovesTheirOwnRequest(t *testing.T) {
 }
 
 func TestARoleApprovesInItsCompany(t *testing.T) {
-	for _, profile := range []string{"v0.10-core", "full"} {
+	for _, profile := range []string{"v0.10-core", "v0.11-finance", "full"} {
 		t.Run(profile, func(t *testing.T) {
 			f := newApprovalSuite(t, profile)
 			role := f.role()
@@ -151,6 +162,43 @@ func TestARoleApprovesInItsCompany(t *testing.T) {
 			f.exec(`UPDATE rbac_user_role_assignments SET valid_to=NULL WHERE user_id=$1`, two)
 			f.decide(second, f.request(order), "approve")
 			require.Equal(t, "APPROVED", f.status(order))
+
+			// Neither does somebody whose role was taken away, or a delegate whose time
+			// is over: whoever is responsible now is asked instead.
+			f.policy(false, 1, nil, role)
+			f.exec(`INSERT INTO approval_delegations(delegator_id,delegate_id,starts_at,ends_at) VALUES($1,$2,NOW()-INTERVAL '1 day',NOW()+INTERVAL '1 day')`, two, f.user("stand-in", f.company, "approvals.inbox"))
+			order = f.order()
+			f.submit(order)
+			f.exec(`UPDATE approval_delegations SET is_active=FALSE WHERE delegator_id=$1`, two)
+			f.exec(`DELETE FROM user_roles WHERE user_id=$1 AND role_id=$2`, one, *role)
+			f.exec(`DELETE FROM rbac_user_role_assignments WHERE user_id=$1 AND role_id=$2`, one, *role)
+			f.decide(first, f.request(order), "approve")
+			f.decide(f.signIn("stand-in"), f.request(order), "approve")
+			require.Equal(t, "APPROVAL", f.status(order))
+			f.refresh(profile)
+			require.Equal(t, fmt.Sprint(two), f.text(`SELECT STRING_AGG(approver_id::text,',') FROM approval_assignments WHERE request_id=$1 AND status='PENDING'`, f.request(order)))
+			f.decide(second, f.request(order), "approve")
+			require.Equal(t, "APPROVED", f.status(order))
+			f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, one, *role)
+			f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, f.company, one, *role)
+			f.exec(`DELETE FROM approval_delegations WHERE delegator_id=$1`, two)
+
+			// A role for one branch does not decide for the company where roles are
+			// held in one.
+			branch := f.id(`INSERT INTO branches(company_id,code,name) VALUES($1,$2,'Branch') RETURNING id`, f.company, "BR"+f.suffix)
+			local := f.user("local", f.company, "approvals.inbox")
+			f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,branch_id) VALUES($1,$2,$3,$4)`, f.company, local, *role, branch)
+			order = f.order()
+			f.submit(order)
+			require.NotContains(t, assigned(order), fmt.Sprint(local))
+
+			// Somebody who cannot open the approvals does not hold a document up.
+			f.exec(`DELETE FROM role_permissions WHERE role_id=(SELECT role_id FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=$1 AND r.name=$2)`, one, "one-"+f.suffix)
+			order = f.order()
+			f.submit(order)
+			require.Equal(t, fmt.Sprint(two), assigned(order))
+			f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT r.id,p.id FROM roles r, permissions p WHERE r.name=$1 AND p.name='approvals.inbox'`, "one-"+f.suffix)
+			f.policy(false, 2, nil, role)
 
 			// One delegate for both is one person, which is not enough.
 			deputy := f.user("deputy", f.company, "approvals.inbox")
@@ -211,6 +259,20 @@ func TestADecisionReachesItsOrder(t *testing.T) {
 		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM approval_requests WHERE id=$1 AND applied_at IS NOT NULL`, request))
 	}
 
+	// Only the last request of an order counts. An older decision that never
+	// arrived says nothing about it any more.
+	order = f.order()
+	f.submit(order)
+	old := f.request(order)
+	f.exec(`UPDATE pos SET status='DRAFT' WHERE id=$1`, order)
+	f.decide(c, old, "reject")
+	require.Contains(t, c.do(http.MethodGet, "/approvals", nil, nil).Body.String(), fmt.Sprintf("/approvals/%d/reject", old))
+	f.submit(order)
+	require.Greater(t, f.request(order), old)
+	require.NotContains(t, c.do(http.MethodGet, "/approvals", nil, nil).Body.String(), fmt.Sprintf("/approvals/%d/reject", old))
+	f.decide(c, old, "reject")
+	require.Equal(t, "APPROVAL", f.status(order))
+
 	// The page of the order repeats it in the name of whoever decided.
 	order = f.order()
 	f.submit(order)
@@ -265,6 +327,8 @@ func TestAPolicyIsWrittenOnThePage(t *testing.T) {
 	require.Contains(t, stored(), "true")
 	c.do(http.MethodPost, page, off, nil)
 	require.Equal(t, "false false 1 First 2 24, false false 2 Second 1 0", stored())
+	c.do(http.MethodPost, page, url.Values{"policy_id": {fmt.Sprint(policy)}, "allow_requester": {"true"}}, nil)
+	require.Equal(t, "false true 1 First 2 24, false true 2 Second 1 0", stored())
 	shared := f.id(`INSERT INTO approval_policies(name,module,created_by) VALUES('everyone','SUITE',$1) RETURNING id`, f.buyer)
 	c.do(http.MethodPost, page, url.Values{"policy_id": {fmt.Sprint(shared)}, "active": {"false"}}, nil)
 	require.Equal(t, "true", f.text(`SELECT is_active::text FROM approval_policies WHERE id=$1`, shared), "one that serves every company takes more")
@@ -299,4 +363,67 @@ func TestOverdueStepsAreRemembered(t *testing.T) {
 	require.Equal(t, "24", due(1), "and again tomorrow")
 	f.decide(f.signIn("boss"), f.request(order), "approve")
 	require.Equal(t, "48", due(2))
+}
+
+// TestAnOldPayrollDecisionDoesNotTouchNewFigures: a run that was rejected is
+// calculated and submitted again. Repeating the rejection, or an approval of the
+// figures before, must not move it.
+func TestAnOldPayrollDecisionDoesNotTouchNewFigures(t *testing.T) {
+	f := newApprovalSuite(t, "full")
+	boss := f.user("boss", f.company, "approvals.inbox")
+	f.user("clerk", f.company, "payroll.view", "payroll.process")
+	f.exec(`INSERT INTO approval_policies(name,module,company_id,created_by) VALUES('pay','PAYROLL',$1,$2)`, f.company, f.buyer)
+	f.exec(`INSERT INTO approval_policy_steps(policy_id,step_order,name,approver_user_id) SELECT id,1,'one',$2 FROM approval_policies WHERE company_id=$1 AND module='PAYROLL'`, f.company, boss)
+	employee := f.id(`INSERT INTO hr_employees(company_id,employee_number,name,email,hire_date) VALUES($1,'E1','Ayu',$2,DATE '2025-01-01') RETURNING id`, f.company, f.email("ayu"))
+	policy := f.id(`INSERT INTO payroll_company_policies(rule_version_id,company_id,effective_from) SELECT id,$1,DATE '2026-01-01' FROM payroll_rule_versions WHERE rule_type='TAX' ORDER BY id LIMIT 1 RETURNING id`, f.company)
+	period := f.id(`INSERT INTO payroll_periods(company_id,code,starts_on,ends_on,pay_date) VALUES($1,'2026-07',DATE '2026-07-01',DATE '2026-07-31',DATE '2026-07-31') RETURNING id`, f.company)
+	run := f.id(`INSERT INTO payroll_runs(run_uuid,company_id,period_id,tax_rule_version_id,bpjs_rule_version_id,company_policy_id,created_by)
+		SELECT gen_random_uuid(),$1,$2,(SELECT id FROM payroll_rule_versions WHERE rule_type='TAX' ORDER BY id LIMIT 1),(SELECT id FROM payroll_rule_versions WHERE rule_type='BPJS' ORDER BY id LIMIT 1),$3,$4 RETURNING id`, f.company, period, policy, f.buyer)
+	f.exec(`INSERT INTO payroll_run_lines(run_id,employee_id,ptkp_code,ter_category,base_salary,gross,net_pay,breakdown) VALUES($1,$2,'TK/0','A',10000000,10000000,9000000,'{}'::jsonb)`, run, employee)
+	clerk, c := f.signIn("clerk"), f.signIn("boss")
+	submit := func() int64 {
+		before := f.id(`SELECT COALESCE(MAX(id),0) FROM approval_requests`)
+		for range 2 { // pressed twice
+			clerk.do(http.MethodPost, fmt.Sprintf("/payroll/%d/submit", run), nil, nil)
+		}
+		request := f.id(`SELECT COALESCE(MAX(id),0) FROM approval_requests WHERE module='PAYROLL' AND document_id=$1`, run)
+		require.Greater(t, request, before)
+		require.Equal(t, fmt.Sprint("APPROVAL ", request), f.text(`SELECT status||' '||approval_request_id FROM payroll_runs WHERE id=$1`, run))
+		return request
+	}
+	status := func() string { return f.text(`SELECT status FROM payroll_runs WHERE id=$1`, run) }
+	first := submit()
+	f.decide(c, first, "reject")
+	require.Equal(t, "DRAFT", status())
+	f.exec(`UPDATE approval_requests SET applied_at=NULL WHERE id=$1`, first) // as an earlier release leaves it
+	second := submit()
+	require.NotContains(t, c.do(http.MethodGet, "/approvals", nil, nil).Body.String(), "does not know yet")
+	f.decide(c, first, "reject")
+	require.Equal(t, "APPROVAL", status(), "the figures of the second request")
+
+	// Approved while it could not be posted, corrected, and submitted again.
+	f.exec(`UPDATE payroll_runs SET status='DRAFT' WHERE id=$1`, run)
+	require.Contains(t, f.decide(c, second, "approve"), "applying the result failed")
+	third := submit()
+	f.decide(c, second, "approve")
+	require.Equal(t, "APPROVAL", status())
+	require.Equal(t, "PENDING", f.text(`SELECT status FROM approval_requests WHERE id=$1`, third))
+}
+
+// TestRealisticManagersCanApprove: the demo data has somebody to send leave to.
+func TestRealisticManagersCanApprove(t *testing.T) {
+	f := newHTTPSuite(t)
+	repo := approvals.NewRepository(f.pool)
+	repo.SetAccess(nil, true)
+	rows, err := f.pool.Query(context.Background(), `SELECT DISTINCT e.company_id,m.user_id FROM hr_employees e JOIN hr_employees m ON m.id=e.manager_id WHERE e.status='ACTIVE'`)
+	require.NoError(t, err)
+	type report struct{ Company, Manager int64 }
+	reports, err := pgx.CollectRows(rows, pgx.RowToStructByPos[report])
+	require.NoError(t, err)
+	require.NotEmpty(t, reports)
+	for _, r := range reports {
+		staff, err := repo.Staff(context.Background(), r.Company)
+		require.NoError(t, err)
+		require.True(t, slices.ContainsFunc(staff, func(p approvals.Person) bool { return p.ID == r.Manager }), "user %d in company %d", r.Manager, r.Company)
+	}
 }

@@ -226,13 +226,26 @@ func (r *Repository) ListRuns(ctx context.Context, companyID int64) ([]Run, erro
 	return out, rows.Err()
 }
 
-func (r *Repository) SetApproval(ctx context.Context, runID, requestID int64) error {
-	tag, err := r.pool.Exec(ctx, `UPDATE payroll_runs SET status='APPROVAL',approval_request_id=$2,submitted_at=NOW(),updated_at=NOW() WHERE id=$1 AND status='DRAFT'`, runID, requestID)
-	if err == nil && tag.RowsAffected() != 1 {
-		return ErrInvalidState
-	}
-	return err
+// Submit implements Store. The run is locked first, so that pressing twice makes
+// one request.
+func (r *Repository) Submit(ctx context.Context, runID int64, submit func(pgx.Tx) (int64, error)) error {
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE payroll_runs SET status='APPROVAL',submitted_at=NOW(),updated_at=NOW() WHERE id=$1 AND status='DRAFT'`, runID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrInvalidState
+		}
+		requestID, err := submit(tx)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE payroll_runs SET approval_request_id=$2 WHERE id=$1`, runID, requestID)
+		return err
+	})
 }
+
 func (r *Repository) ResetRejected(ctx context.Context, runID, actorID int64, note string) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {

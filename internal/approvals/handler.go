@@ -200,8 +200,8 @@ func parseOptionalInt(v string) *int64 {
 	return &id
 }
 
-// createPolicy stores a new policy, or switches the one named by policy_id. A
-// policy is not edited: requests refer to the steps they were made under.
+// createPolicy stores a new policy, or switches the one named by policy_id. Its
+// steps are not edited: requests refer to those they were made under.
 func (h *Handler) createPolicy(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
@@ -209,8 +209,8 @@ func (h *Handler) createPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	company := companyID(r)
 	if policy := parseOptionalInt(r.PostFormValue("policy_id")); policy != nil {
-		active := r.PostFormValue("active") == "true"
-		if err := h.service.SetPolicyActive(r.Context(), *policy, company, mdshared.ScopeFrom(r.Context()).Shared, active); err != nil {
+		change := PolicyChange{PolicyID: *policy, Active: formSwitch(r, "active"), AllowRequester: formSwitch(r, "allow_requester")}
+		if err := h.service.SetPolicy(r.Context(), company, mdshared.ScopeFrom(r.Context()).Shared, change); err != nil {
 			flashRedirect(w, r, "/approvals/policies", "error", shared.UserSafeMessage(err))
 			return
 		}
@@ -227,6 +227,15 @@ func (h *Handler) createPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flashRedirect(w, r, "/approvals/policies", "success", "Kebijakan dibuat / Policy created")
+}
+
+// formSwitch reads a field that is true, false or left out.
+func formSwitch(r *http.Request, name string) *bool {
+	value, err := strconv.ParseBool(r.PostFormValue(name))
+	if err != nil {
+		return nil
+	}
+	return &value
 }
 
 func policyFromForm(r *http.Request, company int64) (CreatePolicyInput, error) {

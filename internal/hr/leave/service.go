@@ -337,6 +337,10 @@ SELECT ins.id,ins.employee_id,ins.leave_type_id,ins.start_date,ins.end_date,ins.
 			class = "no_policy"
 			userErr = errors.New("hr: no approval policy configured for leave")
 		}
+		if errors.Is(err, approvals.ErrNoApprovers) {
+			class = "no_approvers"
+			userErr = errors.New("hr: the manager or approver must be active, work in this company and have access to approvals")
+		}
 		if cerr := s.compensate(ctx, in.UserID, req.ID, employeeID, in.LeaveTypeID, year, days, class); cerr != nil {
 			return Request{}, fmt.Errorf("%w (cleanup failed: %v)", userErr, cerr)
 		}

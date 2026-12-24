@@ -59,6 +59,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-29 | `[S]` Journal, account, budget, elimination and consolidation scope (`internal/accounting`, `elimination`, `consol`) | doing: journals, eliminations, consolidation, accounts done; budgets open |
 | S-30 | An order whose approval was rejected cannot be freed: no reject route and the inbox entry is not reused; the repeater of an approval is recorded as its approver (`internal/approvals`) | done: decisions that did not arrive are repeated from the list, in the name of whoever took them (`TestADecisionReachesItsOrder`) |
 | S-31 | Cross-docking accepts a receipt without a company (`internal/wms`) | todo |
+| S-32 | Codes of branches, warehouses and other master data are unique in the installation, so a second company cannot have a branch `HQ` (000001 `branches_code_key`); belongs to Phase 2 | todo |
 
 ### Sales, finance and accounting
 | Id | Item | Status |

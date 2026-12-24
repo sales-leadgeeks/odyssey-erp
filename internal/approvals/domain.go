@@ -83,6 +83,12 @@ type CreatePolicyInput struct {
 	Steps          []PolicyStep
 }
 
+// PolicyChange is what may change on a policy that has requests; nil keeps it.
+type PolicyChange struct {
+	PolicyID               int64
+	Active, AllowRequester *bool
+}
+
 // Person is somebody a policy can name, or a role.
 type Person struct {
 	ID   int64

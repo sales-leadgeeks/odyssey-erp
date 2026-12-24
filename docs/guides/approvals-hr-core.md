@@ -19,9 +19,10 @@ Policy resolution uses:
 A step names a person, a role, or the manager of the requesting employee. These
 rules decide who that is, when the document is submitted:
 
-- They are active and may work in the company of the document. A role counts where
-  it is held: in the company in the profiles that check permissions there, and
-  through `user_roles` in `v0.10-core`.
+- They are active, may work in the company of the document, and hold
+  `approvals.inbox`. A role counts where it is held: in the company, not in one of
+  its branches, in the profiles that check permissions there (`v0.11-finance`), and
+  through `user_roles` in the others.
 - An active delegation replaces somebody by their delegate, who has to meet the
   same rules. `delegated_from` keeps the original on the assignment.
 - The requester does not count, and neither does a delegate the requester has
@@ -30,15 +31,18 @@ rules decide who that is, when the document is submitted:
 - Everybody counts once. A step that has fewer people than the approvals it needs
   refuses the document, which stays a draft.
 
-Whoever has left the company, or is the requester, is refused at the decision as
-well, also for requests that were made before.
+The same question is asked again at the decision: only who would be asked today
+decides. Every hour the worker asks it for all pending requests, so that somebody
+who has taken over a role finds the request, and a delegate whose time is over no
+longer does. If nobody is left, give somebody the role, or let the requester approve
+on the page of the policies.
 
 `/approvals` lists what waits for the user, from every company they work in, and
 decisions of the user that did not reach their document. `/approvals/policies`
 creates policies with up to three steps, approvals needed from a role, and the hours
 after which the approvers are reminded, for every module that asks for approvals. A
-policy is not edited: create a new one and switch the old one off. RBAC permissions
-are:
+policy can be switched off, and so can whether it lets the requester approve; its
+steps are not edited: create a new policy instead. RBAC permissions are:
 
 - `approvals.inbox`
 - `approvals.policy.admin`
@@ -50,7 +54,8 @@ sets it to `APPROVED`; a rejection cancels it.
 
 A decision is stored before it is applied to the document. When that fails, the
 person who decided finds it in the list with the reason, and repeats it there;
-`applied_at` on the request says that it has arrived. Pages of HR repeat their own.
+`applied_at` on the request says that it has arrived. Only the last request of a
+document can be repeated. Pages of HR repeat their own.
 
 Notifications are sent for an assignment, an overdue step, and the final decision.
 The time of a step starts when it is reached. The worker looks for overdue steps

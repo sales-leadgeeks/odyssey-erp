@@ -45,10 +45,12 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   receipts in a foreign currency that were booked as if they were in the currency
   of the company, and need a manual correction.
 - Approvals: whoever submits a document does not approve it any more, unless the
-  policy allows it, and a step needs people who are active and work in the company.
-  Documents under a policy that nobody else can fulfil stay drafts, with the reason.
-  The queries at the top of migration `000165` list steps and requests that need a
-  change.
+  policy allows it, and a step needs people who are active, work in the company and
+  hold `approvals.inbox`. That includes the managers who approve leave, overtime,
+  expenses and profile changes. Documents that nobody can approve stay drafts, with
+  the reason; pending ones wait until somebody can. The queries at the top of
+  migration `000165` list the policies, managers and requests that need a change; the
+  page of the policies switches whether the requester may approve.
 - The point of sale sells a product only once its tax is chosen in the product data
   (0% if it is not taxed); the first query at the top of migration `000164` lists the
   products that have none. Selling is the permission `pos.sell`, which every role

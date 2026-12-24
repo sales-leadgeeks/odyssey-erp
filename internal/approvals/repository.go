@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // dbPool is the subset of *pgxpool.Pool the repository uses; tests substitute pgxmock.
@@ -37,25 +40,33 @@ func (r *Repository) SetAccess(globalRoles []string, rolesInCompany bool) {
 	r.rolesInCompany = rolesInCompany
 }
 
-// staffSQL lists the active users who may work in company $1 ($2: roles that work
-// in every company). A request without a company takes any active user.
-const staffSQL = `SELECT u.id FROM users u WHERE u.is_active AND ($1::bigint IS NULL
-	OR EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.company_id=$1 AND a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW()))
-	OR EXISTS (SELECT 1 FROM user_roles g JOIN roles r ON r.id=g.role_id WHERE g.user_id=u.id AND LOWER(r.name)=ANY(COALESCE($2::text[],'{}'))))`
+// currentAssignment is the condition that an assignment a counts now.
+const currentAssignment = `a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW())`
 
-// approversSQL turns a step into people: the named user ($3) or the holders of
-// the role ($4), each replaced by a delegate, and each person once. The requester
-// ($5) is left out before that, so that nobody chooses who approves for them.
-const approversSQL = `WITH staff AS (SELECT id FROM (` + staffSQL + `) s WHERE id<>$5 OR $6)
+// staffSQL lists the active users who may work in company $1 ($2: roles that work
+// in every company) and can open the approvals; $3 says that roles are held in a
+// company. A request without a company takes any active user.
+const staffSQL = `SELECT u.id FROM users u WHERE u.is_active AND ($1::bigint IS NULL
+	OR EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.company_id=$1 AND ` + currentAssignment + `)
+	OR EXISTS (SELECT 1 FROM user_roles g JOIN roles r ON r.id=g.role_id WHERE g.user_id=u.id AND LOWER(r.name)=ANY(COALESCE($2::text[],'{}'))))
+	AND EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id AND p.name='` + shared.PermApprovalsInbox + `' WHERE
+		rp.role_id IN (SELECT role_id FROM user_roles WHERE user_id=u.id AND NOT $3)
+		OR rp.role_id IN (SELECT a.role_id FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND $3 AND ` + currentAssignment + `))`
+
+// approversSQL turns a step into people: the named user ($4) or the holders of
+// the role ($5), each replaced by a delegate, and each person once. The requester
+// ($6) is left out before that unless $7, so that nobody chooses who approves for
+// them. A role held for one branch does not count for the company.
+const approversSQL = `WITH staff AS (SELECT id FROM (` + staffSQL + `) s WHERE id<>$6 OR $7)
 SELECT DISTINCT ON (approver) approver, delegator FROM (
 	SELECT COALESCE(d.delegate_id,s.id) AS approver, CASE WHEN d.delegate_id IS NOT NULL THEN s.id END AS delegator
 	FROM staff s
 	LEFT JOIN LATERAL (SELECT d.delegate_id FROM approval_delegations d
-		WHERE d.delegator_id=s.id AND d.is_active AND d.starts_at<=NOW() AND d.ends_at>=NOW() AND (d.module IS NULL OR d.module=$7)
+		WHERE d.delegator_id=s.id AND d.is_active AND d.starts_at<=NOW() AND d.ends_at>=NOW() AND (d.module IS NULL OR d.module=$8)
 		  AND d.delegate_id IN (SELECT id FROM staff) ORDER BY d.starts_at DESC,d.id DESC LIMIT 1) d ON TRUE
-	WHERE s.id=$3::bigint
-	   OR ($8 AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=s.id AND a.role_id=$4::bigint AND ($1::bigint IS NULL OR a.company_id=$1) AND a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW())))
-	   OR (NOT $8 AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id=s.id AND ur.role_id=$4::bigint))
+	WHERE s.id=$4::bigint
+	   OR ($3 AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=s.id AND a.role_id=$5::bigint AND a.branch_id IS NULL AND ($1::bigint IS NULL OR a.company_id=$1) AND ` + currentAssignment + `))
+	   OR (NOT $3 AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id=s.id AND ur.role_id=$5::bigint))
 ) c ORDER BY approver, delegator NULLS FIRST`
 
 const policyColumns = `id,name,module,company_id,min_amount,max_amount,is_active,allow_requester`
@@ -176,7 +187,7 @@ func (r *Repository) approvers(ctx context.Context, tx pgx.Tx, policy Policy, st
 	if step.ApproverManager {
 		user = &in.ManagerID
 	}
-	rows, err := tx.Query(ctx, approversSQL, in.CompanyID, r.globalRoles, user, step.ApproverRoleID, in.RequesterID, policy.AllowRequester, in.Module, r.rolesInCompany)
+	rows, err := tx.Query(ctx, approversSQL, in.CompanyID, r.globalRoles, r.rolesInCompany, user, step.ApproverRoleID, in.RequesterID, policy.AllowRequester, in.Module)
 	if err != nil {
 		return nil, err
 	}
@@ -185,6 +196,33 @@ func (r *Repository) approvers(ctx context.Context, tx pgx.Tx, policy Policy, st
 		err := row.Scan(&u.userID, &u.delegatedFrom)
 		return u, err
 	})
+}
+
+// approversNow resolves the current step of a request again, and says whether the
+// requester is among those left out. The manager of an employee is whoever was
+// asked at the time.
+func (r *Repository) approversNow(ctx context.Context, tx pgx.Tx, req Request) (people []resolvedUser, requesterLeftOut bool, err error) {
+	policy, err := scanPolicy(tx.QueryRow(ctx, `SELECT `+policyColumns+` FROM approval_policies WHERE id=$1`, req.PolicyID))
+	if err != nil {
+		return nil, false, err
+	}
+	steps, err := r.loadSteps(ctx, tx, policy.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	at := slices.IndexFunc(steps, func(s PolicyStep) bool { return s.Order == req.CurrentStep })
+	if at < 0 {
+		return nil, false, ErrInvalid
+	}
+	step := steps[at]
+	in := Submission{Module: req.Module, CompanyID: req.CompanyID, RequesterID: req.RequesterID}
+	if step.ApproverManager {
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(delegated_from,approver_id) FROM approval_assignments WHERE request_id=$1 AND step_order=$2 ORDER BY id LIMIT 1`, req.ID, req.CurrentStep).Scan(&in.ManagerID); err != nil {
+			return nil, false, err
+		}
+	}
+	people, err = r.approvers(ctx, tx, policy, step, in)
+	return people, !policy.AllowRequester, err
 }
 
 func (r *Repository) assigneesForStep(ctx context.Context, requestID int64, step int) []int64 {
@@ -214,13 +252,17 @@ func (r *Repository) Decide(ctx context.Context, requestID, actorID int64, decis
 	if req.Status != StatusPending {
 		return DecisionResult{}, ErrAlreadyDecided
 	}
-	// Rights may have changed since the request was made.
-	var staff, own bool
-	err = tx.QueryRow(ctx, `SELECT $3 IN (`+staffSQL+`), $3=$4 AND NOT (SELECT allow_requester FROM approval_policies WHERE id=$5)`, req.CompanyID, r.globalRoles, actorID, req.RequesterID, req.PolicyID).Scan(&staff, &own)
+	// Rights, delegations and the policy may have changed since the request was
+	// made: only who would be asked today decides.
+	people, own, err := r.approversNow(ctx, tx, req)
 	if err != nil {
 		return DecisionResult{}, err
 	}
-	if !staff {
+	asked := slices.ContainsFunc(people, func(u resolvedUser) bool { return u.userID == actorID })
+	if own = own && actorID == req.RequesterID; !asked && (!own || decision == DecisionApprove) {
+		if own {
+			return DecisionResult{}, ErrOwnRequest
+		}
 		return DecisionResult{}, ErrNotAssigned
 	}
 	var assignmentID, stepID int64
@@ -230,9 +272,6 @@ func (r *Repository) Decide(ctx context.Context, requestID, actorID int64, decis
 	}
 	if err != nil {
 		return DecisionResult{}, err
-	}
-	if own && decision == DecisionApprove {
-		return DecisionResult{}, ErrOwnRequest
 	}
 	status := StatusApproved
 	if decision == DecisionReject {
@@ -272,6 +311,9 @@ func (r *Repository) Decide(ctx context.Context, requestID, actorID int64, decis
 			} else if err == nil {
 				_, err = tx.Exec(ctx, `UPDATE approval_requests SET current_step=$2,updated_at=NOW() WHERE id=$1`, requestID, next)
 				if err == nil {
+					_, err = r.refresh(ctx, tx, requestID) // who is responsible by now
+				}
+				if err == nil {
 					_, err = tx.Exec(ctx, `UPDATE approval_assignments a SET due_at=NOW()+s.escalation_hours*INTERVAL '1 hour' FROM approval_policy_steps s WHERE s.id=a.policy_step_id AND a.request_id=$1 AND a.step_order=$2`, requestID, next)
 				}
 				req.CurrentStep = next
@@ -303,7 +345,7 @@ func (r *Repository) ListInbox(ctx context.Context, userID int64) ([]Assignment,
 			CASE WHEN r.status='PENDING' THEN '' ELSE r.status END
 		FROM approval_assignments a JOIN approval_requests r ON r.id=a.request_id JOIN approval_policies p ON p.id=r.policy_id JOIN approval_policy_steps s ON s.id=a.policy_step_id
 		WHERE a.approver_id=$1 AND ((a.status='PENDING' AND r.status='PENDING' AND a.step_order=r.current_step)
-			OR (r.applied_at IS NULL AND r.status IN ('APPROVED','REJECTED') AND r.module IN ('PO','RFQ_AWARD','PAYROLL')
+			OR (r.applied_at IS NULL AND r.status IN ('APPROVED','REJECTED') AND r.module IN ('PO','RFQ_AWARD','PAYROLL') AND `+latestRequest+`
 				AND a.id=(SELECT d.assignment_id FROM approval_decisions d WHERE d.request_id=r.id ORDER BY d.id DESC LIMIT 1)))
 		ORDER BY a.created_at,a.id`, userID)
 	if err != nil {
@@ -351,7 +393,7 @@ func (r *Repository) CreatePolicy(ctx context.Context, in CreatePolicyInput) (Po
 		if s.ApproverUserID == nil {
 			continue
 		}
-		if err := tx.QueryRow(ctx, `SELECT $3::bigint IN (`+staffSQL+`)`, in.CompanyID, r.globalRoles, *s.ApproverUserID).Scan(&works); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT $4::bigint IN (`+staffSQL+`)`, in.CompanyID, r.globalRoles, r.rolesInCompany, *s.ApproverUserID).Scan(&works); err != nil {
 			return Policy{}, err
 		}
 		if !works {
@@ -384,6 +426,65 @@ func (r *Repository) CreatePolicy(ctx context.Context, in CreatePolicyInput) (Po
 	return p, nil
 }
 
+// Refresh asks who is responsible for the current step of every pending request
+// again: whoever took over a role or whose delegate is gone is asked, and whoever
+// lost the right no longer is. It returns the new assignments. A step for which
+// nobody is left stays as it is until there is somebody.
+func (r *Repository) Refresh(ctx context.Context) ([]Assignment, error) {
+	rows, err := r.pool.Query(ctx, `SELECT id FROM approval_requests WHERE status='PENDING' ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, err
+	}
+	var added []Assignment
+	for _, id := range ids {
+		err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+			found, err := r.refresh(ctx, tx, id)
+			added = append(added, found...)
+			return err
+		})
+		if err != nil {
+			slog.WarnContext(ctx, "refresh approvers", slog.Int64("request_id", id), slog.Any("error", err))
+		}
+	}
+	return added, nil
+}
+
+func (r *Repository) refresh(ctx context.Context, tx pgx.Tx, id int64) ([]Assignment, error) {
+	var req Request
+	err := tx.QueryRow(ctx, `SELECT id,policy_id,module,document_id,company_id,requester_id,current_step FROM approval_requests WHERE id=$1 AND status='PENDING' FOR UPDATE`, id).
+		Scan(&req.ID, &req.PolicyID, &req.Module, &req.DocumentID, &req.CompanyID, &req.RequesterID, &req.CurrentStep)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil // decided meanwhile
+	}
+	if err != nil {
+		return nil, err
+	}
+	people, _, err := r.approversNow(ctx, tx, req)
+	if err != nil || len(people) == 0 {
+		return nil, err
+	}
+	asked := make([]int64, len(people))
+	var added []Assignment
+	for i, p := range people {
+		asked[i] = p.userID
+		tag, err := tx.Exec(ctx, `INSERT INTO approval_assignments(request_id,policy_step_id,step_order,approver_id,delegated_from,status,due_at)
+			SELECT $1,s.id,s.step_order,$3,$4,'PENDING',(SELECT MIN(due_at) FROM approval_assignments WHERE request_id=$1 AND policy_step_id=s.id) FROM approval_policy_steps s WHERE s.policy_id=$2 AND s.step_order=$5
+			ON CONFLICT (request_id,policy_step_id,approver_id) DO UPDATE SET status='PENDING',delegated_from=EXCLUDED.delegated_from,updated_at=NOW() WHERE approval_assignments.status='CANCELLED'`, id, req.PolicyID, p.userID, p.delegatedFrom, req.CurrentStep)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() > 0 {
+			added = append(added, Assignment{RequestID: id, ApproverID: p.userID, Module: req.Module, DocumentID: req.DocumentID, StepOrder: req.CurrentStep})
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE approval_assignments SET status='CANCELLED',updated_at=NOW() WHERE request_id=$1 AND step_order=$2 AND status='PENDING' AND approver_id<>ALL($3)`, id, req.CurrentStep, asked)
+	return added, err
+}
+
 // EscalateOverdue returns the assignments of the current steps that are overdue,
 // and gives each another day.
 func (r *Repository) EscalateOverdue(ctx context.Context) ([]Assignment, error) {
@@ -398,13 +499,17 @@ func (r *Repository) EscalateOverdue(ctx context.Context) ([]Assignment, error) 
 	})
 }
 
-// FindDecidedRequest returns a request that has been decided, with its last
-// decision: the one with that id, or the last one of the document.
+// latestRequest is the condition that no other request was made for the document
+// of request r since. An older decision says nothing about the document any more.
+const latestRequest = `NOT EXISTS (SELECT 1 FROM approval_requests l WHERE l.module=r.module AND l.document_id=r.document_id AND l.id>r.id)`
+
+// FindDecidedRequest returns the last request of a document when it has been
+// decided, with its last decision. It is named by its id or by the document.
 func (r *Repository) FindDecidedRequest(ctx context.Context, id int64, module string, documentID int64) (Request, error) {
 	var q Request
 	err := r.pool.QueryRow(ctx, `SELECT r.id,r.policy_id,r.module,r.document_id,r.company_id,r.amount,r.requester_id,r.current_step,r.status,r.submitted_at,r.applied_at IS NOT NULL,COALESCE(d.actor_id,0),COALESCE(d.note,'')
 		FROM approval_requests r LEFT JOIN LATERAL (SELECT actor_id,note FROM approval_decisions WHERE request_id=r.id ORDER BY id DESC LIMIT 1) d ON TRUE
-		WHERE r.status IN ('APPROVED','REJECTED') AND (r.id=$1 OR ($1=0 AND r.module=$2 AND r.document_id=$3)) ORDER BY r.id DESC LIMIT 1`, id, module, documentID).
+		WHERE r.status IN ('APPROVED','REJECTED') AND (r.id=$1 OR ($1=0 AND r.module=$2 AND r.document_id=$3)) AND `+latestRequest, id, module, documentID).
 		Scan(&q.ID, &q.PolicyID, &q.Module, &q.DocumentID, &q.CompanyID, &q.Amount, &q.RequesterID, &q.CurrentStep, &q.Status, &q.SubmittedAt, &q.Applied, &q.DecidedBy, &q.Note)
 	return q, err
 }
@@ -416,17 +521,17 @@ func (r *Repository) MarkApplied(ctx context.Context, requestID int64) error {
 }
 
 func (r *Repository) Staff(ctx context.Context, companyID int64) ([]Person, error) {
-	rows, err := r.pool.Query(ctx, `SELECT id,COALESCE(NULLIF(name,''),email) FROM users WHERE id IN (`+staffSQL+`) ORDER BY 2,1`, companyID, r.globalRoles)
+	rows, err := r.pool.Query(ctx, `SELECT id,COALESCE(NULLIF(name,''),email) FROM users WHERE id IN (`+staffSQL+`) ORDER BY 2,1`, companyID, r.globalRoles, r.rolesInCompany)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Person])
 }
 
-// SetPolicyActive switches a policy of the company on or off; one that every
-// company uses needs shared.
-func (r *Repository) SetPolicyActive(ctx context.Context, policyID, companyID int64, shared, active bool) error {
-	tag, err := r.pool.Exec(ctx, `UPDATE approval_policies SET is_active=$4,updated_at=NOW() WHERE id=$1 AND (company_id=$2 OR (company_id IS NULL AND $3))`, policyID, companyID, shared, active)
+// SetPolicy switches a policy of the company, or whether it lets the requester
+// approve; one that every company uses needs everyCompany.
+func (r *Repository) SetPolicy(ctx context.Context, companyID int64, everyCompany bool, change PolicyChange) error {
+	tag, err := r.pool.Exec(ctx, `UPDATE approval_policies SET is_active=COALESCE($4,is_active),allow_requester=COALESCE($5,allow_requester),updated_at=NOW() WHERE id=$1 AND (company_id=$2 OR (company_id IS NULL AND $3))`, change.PolicyID, companyID, everyCompany, change.Active, change.AllowRequester)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrInvalid
 	}

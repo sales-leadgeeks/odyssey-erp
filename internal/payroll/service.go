@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"strconv"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
@@ -54,27 +55,42 @@ func (s *Service) Submit(ctx context.Context, runID, actorID int64) (Run, error)
 	if run.Status != StatusDraft || run.Gross <= 0 || s.approvals == nil {
 		return Run{}, ErrInvalidState
 	}
-	request, err := s.approvals.Submit(ctx, approvals.Submission{Module: "PAYROLL", DocumentID: run.ID, RequesterID: actorID, CompanyID: &run.CompanyID, Amount: float64(run.Gross)})
+	var request approvals.Request
+	var notify func(context.Context)
+	err = s.store.Submit(ctx, run.ID, func(tx pgx.Tx) (int64, error) {
+		request, notify, err = s.approvals.SubmitTx(ctx, tx, approvals.Submission{Module: "PAYROLL", DocumentID: run.ID, RequesterID: actorID, CompanyID: &run.CompanyID, Amount: float64(run.Gross)})
+		return request.ID, err
+	})
 	if err != nil {
 		return Run{}, err
 	}
-	if err = s.store.SetApproval(ctx, run.ID, request.ID); err != nil {
-		return Run{}, err
-	}
+	notify(ctx)
 	run.Status, run.ApprovalRequestID = StatusApproval, &request.ID
 	return run, nil
 }
 
 // FinalizeApproval implements approvals.Finalizer. Approval posts and locks the run;
-// rejection returns it to draft so corrections never mutate a posted run.
+// rejection returns it to draft so corrections never mutate a posted run. A
+// decision only touches the run while it waits for that very request: repeated, or
+// about figures that have been submitted again, it has nothing left to do.
 func (s *Service) FinalizeApproval(ctx context.Context, request approvals.Request, status string, actorID int64, note string) error {
+	run, err := s.store.GetRun(ctx, request.DocumentID)
+	if err != nil {
+		return err
+	}
+	if run.Status != StatusApproval || run.ApprovalRequestID == nil || *run.ApprovalRequestID != request.ID {
+		if status == approvals.StatusRejected || run.Status == StatusPosted {
+			return nil
+		}
+		return ErrInvalidState
+	}
 	if status == approvals.StatusRejected {
 		return s.store.ResetRejected(ctx, request.DocumentID, actorID, note)
 	}
 	if status != approvals.StatusApproved {
 		return ErrInvalidState
 	}
-	_, err := s.Post(ctx, request.DocumentID, actorID)
+	_, err = s.Post(ctx, request.DocumentID, actorID)
 	return err
 }
 

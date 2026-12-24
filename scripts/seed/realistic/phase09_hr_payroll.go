@@ -411,6 +411,24 @@ func seedPhase09HRPayroll(ctx context.Context, sctx *SeedContext) error {
 			}
 		}
 
+		// Employees with an account work in their company, and managers can open the
+		// approvals their people send them.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO rbac_user_role_assignments (company_id, user_id, role_id, valid_from)
+			SELECT DISTINCT e.company_id, e.user_id, ur.role_id, TIMESTAMPTZ '1970-01-01 00:00:00+00'
+			FROM hr_employees e JOIN user_roles ur ON ur.user_id = e.user_id
+			WHERE NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.company_id = e.company_id AND a.user_id = e.user_id AND a.role_id = ur.role_id AND a.branch_id IS NULL)`); err != nil {
+			return fmt.Errorf("assign employees to their company: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO role_permissions (role_id, permission_id)
+			SELECT DISTINCT ur.role_id, p.id
+			FROM hr_employees e JOIN hr_employees m ON m.id = e.manager_id JOIN user_roles ur ON ur.user_id = m.user_id
+			CROSS JOIN permissions p WHERE p.name = 'approvals.inbox'
+			ON CONFLICT DO NOTHING`); err != nil {
+			return fmt.Errorf("let managers open approvals: %w", err)
+		}
+
 		// Job history: one row per seeded employee, effective from hire date.
 		// Idempotent on (employee_id, valid_from); new columns use defaults.
 		for _, e := range employees {
