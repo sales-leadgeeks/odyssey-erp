@@ -71,6 +71,10 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 			sctx.CompanyNDMID = companyNDM
 		}
 
+		// Only the documents of this data set are posted. The development seed
+		// may share the database, and its documents belong to other companies.
+		companies := []int64{companyNTP, companyNDM}
+
 		branchHQ := sctx.BranchIDs["BR-JKT-HQ"]
 		if branchHQ == 0 {
 			branchHQ, _ = LookupBranchID(ctx, tx, "BR-JKT-HQ")
@@ -282,8 +286,8 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 			       COALESCE(posted_at, created_at) AS tx_date,
 			       COALESCE(posted_by, created_by, 1) AS actor_id
 			FROM ar_invoices
-			WHERE status IN ('POSTED', 'PAID')
-			ORDER BY id`)
+			WHERE status IN ('POSTED', 'PAID') AND customer_id IN (SELECT id FROM customers WHERE company_id = ANY($1))
+			ORDER BY id`, companies)
 		if err != nil {
 			return fmt.Errorf("query posted AR invoices: %w", err)
 		}
@@ -353,7 +357,8 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 			SELECT p.id, p.number, i.number, p.amount, p.paid_at, COALESCE(p.created_by, 1)
 			FROM ar_payments p
 			JOIN ar_invoices i ON i.id = p.ar_invoice_id
-			ORDER BY p.id`)
+			WHERE i.customer_id IN (SELECT id FROM customers WHERE company_id = ANY($1))
+			ORDER BY p.id`, companies)
 		if err != nil {
 			return fmt.Errorf("query AR payments: %w", err)
 		}
@@ -418,8 +423,8 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 				       COALESCE(posted_at, created_at) AS tx_date,
 				       COALESCE(created_by, 1) AS actor_id
 				FROM ar_credit_notes
-				WHERE status = 'POSTED'
-				ORDER BY id`)
+				WHERE status = 'POSTED' AND customer_id IN (SELECT id FROM customers WHERE company_id = ANY($1))
+				ORDER BY id`, companies)
 			if err == nil {
 				var crNotes []arCreditNoteRow
 				for crnRows.Next() {
@@ -493,8 +498,8 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 			       COALESCE(posted_at, issued_at, created_at) AS tx_date,
 			       COALESCE(posted_by, created_by, 1) AS actor_id
 			FROM ap_invoices
-			WHERE status IN ('POSTED', 'PAID')
-			ORDER BY id`)
+			WHERE status IN ('POSTED', 'PAID') AND company_id = ANY($1)
+			ORDER BY id`, companies)
 		if err != nil {
 			return fmt.Errorf("query posted AP invoices: %w", err)
 		}
@@ -595,7 +600,8 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 			       COALESCE(p.created_by, 1)
 			FROM ap_payments p
 			JOIN ap_invoices i ON i.id = p.ap_invoice_id
-			ORDER BY p.id`)
+			WHERE i.company_id = ANY($1)
+			ORDER BY p.id`, companies)
 		if err != nil {
 			return fmt.Errorf("query AP payments: %w", err)
 		}
@@ -674,8 +680,8 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 				       COALESCE(posted_at, created_at) AS tx_date,
 				       COALESCE(created_by, 1) AS actor_id
 				FROM ap_debit_notes
-				WHERE status = 'POSTED'
-				ORDER BY id`)
+				WHERE status = 'POSTED' AND ap_invoice_id IN (SELECT id FROM ap_invoices WHERE company_id = ANY($1))
+				ORDER BY id`, companies)
 			if err == nil {
 				var debitNotes []apDebitNoteRow
 				for dnRows.Next() {
@@ -755,9 +761,9 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 				       COALESCE(SUM(l.net_pay), 0) AS total_net_pay
 				FROM payroll_runs r
 				JOIN payroll_run_lines l ON l.run_id = r.id
-				WHERE r.status = 'POSTED'
+				WHERE r.status = 'POSTED' AND r.company_id = ANY($1)
 				GROUP BY r.id, r.run_uuid, r.company_id, r.posted_at, r.created_at, r.created_by
-				LIMIT 1`)
+				LIMIT 1`, companies)
 
 			var prSum payrollRunSummary
 			if err := prRow.Scan(&prSum.id, &prSum.runUUID, &prSum.companyID, &prSum.txDate, &prSum.actorID,
@@ -819,8 +825,8 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 			faRows, err := tx.Query(ctx, `
 				SELECT id, number, acquisition_cost, residual_value, useful_life_months, in_service_date, status
 				FROM fixed_assets
-				WHERE in_service_date IS NOT NULL
-				ORDER BY id`)
+				WHERE in_service_date IS NOT NULL AND company_id = ANY($1)
+				ORDER BY id`, companies)
 			if err == nil {
 				var faList []fixedAssetRow
 				for faRows.Next() {
@@ -905,7 +911,8 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 						SELECT d.id, d.asset_id, d.disposal_date, d.proceeds, a.acquisition_cost, a.accumulated_depreciation, a.number
 						FROM fixed_asset_disposals d
 						JOIN fixed_assets a ON a.id = d.asset_id
-						LIMIT 1`)
+						WHERE a.company_id = ANY($1)
+						LIMIT 1`, companies)
 
 					var disp disposalRow
 					if err := dRow.Scan(&disp.id, &disp.assetID, &disp.date, &disp.proceeds, &disp.cost, &disp.accumDepr, &disp.number); err == nil {
@@ -976,8 +983,8 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 				       COALESCE(posted_at, adjustment_at, created_at) AS adj_date,
 				       COALESCE(posted_by, created_by, 1) AS actor_id
 				FROM inventory_adjustments
-				WHERE status = 'POSTED'
-				ORDER BY id`)
+				WHERE status = 'POSTED' AND warehouse_id IN (SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = ANY($1))
+				ORDER BY id`, companies)
 			if err == nil {
 				var adjs []invAdjRow
 				for adjRows.Next() {
@@ -1083,8 +1090,8 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 			tktRows, err := tx.Query(ctx, `
 				SELECT id, number, subtotal, tax_amount, total, status, created_at, COALESCE(created_by, 1)
 				FROM pos_tickets
-				WHERE status IN ('COMPLETED', 'REFUNDED')
-				ORDER BY id`)
+				WHERE status IN ('COMPLETED', 'REFUNDED') AND company_id = ANY($1)
+				ORDER BY id`, companies)
 			if err == nil {
 				var tickets []posTicketRow
 				for tktRows.Next() {

@@ -1704,9 +1704,9 @@ func seedListingFixtures(ctx context.Context, pool *pgxpool.Pool) error {
 	if customerID != 0 {
 		var invoiceID int64
 		err := pool.QueryRow(ctx, `
-			INSERT INTO ar_invoices (number, customer_id, currency, total, status, due_at)
-			VALUES ('INV-SEED-0001', $1, 'IDR', 12500000, 'POSTED', NOW() + INTERVAL '30 days')
-			ON CONFLICT (number) DO NOTHING
+			INSERT INTO ar_invoices (number, customer_id, currency, subtotal, total, status, due_at)
+			VALUES ('INV-SEED-0001', $1, 'IDR', 12500000, 12500000, 'POSTED', NOW() + INTERVAL '30 days')
+			ON CONFLICT (number) DO UPDATE SET subtotal = EXCLUDED.subtotal WHERE ar_invoices.subtotal = 0 AND ar_invoices.tax_amount = 0
 			RETURNING id`, customerID).Scan(&invoiceID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("ar invoice: %w", err)
