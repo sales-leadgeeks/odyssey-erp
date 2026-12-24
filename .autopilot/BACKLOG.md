@@ -1,0 +1,137 @@
+# Backlog
+
+Statuses: `todo`, `doing`, `done <commit>`, `blocked-external` + operator step,
+`shelved` + reason. `a=` counts attempts. Evidence paths are from the inventory
+at `f7cca74`; confirm before changing anything. Unless an item says otherwise,
+its acceptance is: a test that fails without the change, the behaviour reachable
+over HTTP or the worker, company and permission checks, and docs in line.
+
+**Security rule:** this repository is public. Items marked `[S]` carry a neutral
+title and module only. Rediscover the detail from the code; fix them early.
+
+## Phase 0: baseline and inventory
+
+| Id | Item | Status |
+|---|---|---|
+| P0-1 | `setup.sh`, state files, baseline gates | done f7cca74 |
+| P0-2 | golangci-lint v2 config, pinned in CI and `setup.sh`, findings fixed | done 65a7bde |
+| P0-3 | Integration suites: root causes, run all in make and CI, fail on skip. The four older failures (`TestARScope*`, `TestDeliveryStockTxReturn*`, `TestHorizonSchema*`, `TestFXARAPDatabaseIntegration`) pass at `bc3d6be`, sharded and serially in one database | done a0d318c |
+| P0-4 | `make seed` then `make seed-realistic` conflicts on `INV-SEED-0001` (`scripts/seed/main.go:1661`: header without lines breaks the GL balance check in phase 18) | todo |
+| P0-5 | Compose worker exits without `WORKER_SYSTEM_USER_ID`; documented commands alone must give a working stack | todo |
+| P0-6 | Dev-seed admin lacks permissions served by the app (HRIS scopes, finance payment/forecast/bank feed, p2p exception, rfq) `scripts/seed/main.go:524`; same for `cmd/bootstrap-admin/main.go:147` | todo |
+| P0-7 | Seed roles used by code: procurement_officer, logistics_manager, finance, finance manager, finance user, Purchasing Manager | todo |
+| P0-8 | Module inventory: supply chain, sales side, operations, people, platform recorded below; finance pending | doing |
+
+## Phase 1: known defects
+
+### Access control and tenancy `[S]`
+| Id | Item | Status |
+|---|---|---|
+| S-01 | `[S]` Logistics pages: access control review (`internal/app`) | todo |
+| S-02 | `[S]` Portal invitations review (`internal/portal`) | todo |
+| S-03 | `[S]` Payroll by-id scope review (`internal/payroll`) | todo |
+| S-04 | `[S]` Documents by-id scope and ACL enforcement (`internal/documents`) | todo |
+| S-05 | `[S]` SSO binding review (`internal/auth`) | todo |
+| S-06 | `[S]` Banking and accounting route permissions (`internal/app`, `internal/finance/banking`) | todo |
+| S-07 | `[S]` Treasury per-duty permissions (`internal/app`) | todo |
+| S-08 | `[S]` Distribution access control review (`internal/distribution`) | todo |
+| S-09 | `[S]` Freight API route permissions (`internal/freight`) | todo |
+| S-10 | `[S]` Dashboard, analytics and insights scope (`internal/dashboard`, `analytics`, `insights`) | todo |
+| S-11 | `[S]` Operational endpoints and static pages (`internal/app`) | todo |
+| S-12 | `[S]` Contract, scorecard and variance by-id scope (`internal/procurement`) | todo |
+| S-13 | `[S]` Inventory company scope (`internal/inventory`) | todo |
+| S-14 | `[S]` Master data scope and destructive deletes (`internal/masterdata`) | todo |
+| S-15 | `[S]` Portal chat, offers and document status scope (`internal/portal`) | todo |
+| S-16 | `[S]` Scoped role assignment and access-review effects (`internal/rbac`) | todo |
+| S-17 | `[S]` Session lifecycle review (`internal/shared`) | todo |
+| S-18 | `[S]` POS price, session and view/manage review (`internal/pos`) | todo |
+| S-19 | `[S]` Projects write scope (`internal/projects`) | todo |
+| S-20 | `[S]` Export cell escaping in audit and payroll CSV (`internal/audit`, `payroll`) | todo |
+| S-21 | `[S]` MRP hold release and JSON signing parity (`internal/mrp`) | todo |
+| S-22 | `[S]` Approval engine: approver company, self-approval (`internal/approvals`) | todo |
+| S-23 | `[S]` Reporting compiler operator validation (`internal/reporting`) | todo |
+| S-24 | `[S]` MFA secret storage and recovery (`internal/auth`) | todo |
+| S-25 | `[S]` User lists scope (`internal/users`, `hr`, `approvals`) | todo |
+
+### Sales, finance and accounting
+| Id | Item | Status |
+|---|---|---|
+| F-01 | AR invoice email goes to a fixed address and claims an attachment (`internal/ar/handler.go:344`); same defect in PO email (`internal/procurement/handler.go:422`) and overdue scan (`jobs/scheduler.go:58`) | todo |
+| F-02 | `internal/accounting/journals/repository.go:139` checks pgconn v1 errors; review callers, especially `postTx` | todo |
+| F-03 | AR and CRM amounts accept NaN/Inf (`internal/crm/handler.go:157,220`, `crm/service.go:69`) | todo |
+| F-04 | Close run can never reach CANCELLED | todo |
+| F-05 | Fixed assets: disposal/soft-close race, second pool connection under a row lock, category validation, stale source link aborts depreciation run | todo |
+| F-06 | Journals: void/reverse offered on a reversed entry, void skips hard close, dimension lists by company | todo |
+| F-07 | FIND-039 and FIND-040 are already fixed (`internal/delivery/orders/repository.go:765`, `internal/sales/orders/service.go:100`); correct the docs that list them open | todo |
+| F-08 | Materialized views are never refreshed at runtime; `RefreshFinancialViews` has no caller (`jobs/fin_views_refresh.go:11`) | todo |
+| F-09 | `consol:refresh` runs DELETE/INSERT on a materialized view and needs a period state nothing sets (`sql/queries/consol.sql:21`) | todo |
+| F-10 | Dashboard KPIs use missing columns and hide the errors (`internal/dashboard/service.go:89-150`) | todo |
+| F-11 | Overdue invoice scan selects missing columns (`jobs/scheduler.go:31`) | todo |
+| F-12 | AR/AP aging in analytics needs a month-end `as_of` the view never has (`sql/queries/analytics.sql:29`) | todo |
+| F-13 | AR payments post no cash journal (`internal/ar/service.go:726`); captured amount ignored for online payments (`ar/events.go:87`); worker AR service lacks ledger, tax, FX and audit wiring (`cmd/worker/main.go:625`) | todo |
+| F-14 | Analytics PDF sends a unit-less `waitDelay` (`internal/analytics/export/pdf.go:56`) | todo |
+| F-15 | Period validation at start-up queries a missing column (`cmd/odyssey/main.go:161`) | todo |
+| F-16 | Delivery edit loads no lines and drops changes; creation needs an id the UI never shows; returns restock at sales price (`internal/delivery/orders/service.go:479,946`); failures flash as success (`handler.go:402`) | todo |
+| F-17 | Sales: line-item scripts collide, no order email button, credit limit / quotation validity / inactive customer unenforced | todo |
+| F-18 | CRM: reminder queue can jam (`internal/crm/service.go:306`), errors not user-safe, no contacts UI or lead edit, DISQUALIFIED unreachable, times parsed as UTC | todo |
+| F-19 | POS: warehouse query uses a missing column (`internal/pos/handler.go:94,568`), empty device config 500 (`repository.go:80`), payment/refund not atomic with stock and ledger (`handler.go:259-402`), tax booked as revenue (`internal/integration/hooks.go:183`), variance ignores refunds, no UI for sessions/refund | todo |
+| F-20 | Projects: timesheet status never selected so the workflow always fails (`internal/projects/repository.go:43`); no read routes or member management; mock Gantt | todo |
+| F-21 | Portal: profile save uses missing columns (`internal/portal/handler.go:67`), invitees get no company, mock data on `/portal/app` | todo |
+
+### Inventory, procurement and logistics
+| Id | Item | Status |
+|---|---|---|
+| L-01 | Inventory sync always queued for company 1 and requires connector values that do not exist (`internal/integration/hooks.go:441`, `internal/connectors/service.go:466`) | todo |
+| L-02 | Freight records the company as actor (`internal/freight/service.go:208,219,272,324`, `gl_posting.go:264,345,367`) | todo |
+| L-03 | Stock take and adjustment reuse one transaction code per line, so 2+ lines never post, and the ledger entry of line 1 survives (`internal/inventory/service.go:665,834`) | todo |
+| L-04 | Numbering clashes: `ADJ/YYYYMM/nano%1000`, nano-based PR/PO/GRN/ST numbers, unlocked MAX+1 for returns (000041:185), CMMS work orders COUNT+1; use `document_sequences` per company | todo |
+| L-05 | PR-based purchase orders always have price 0 (`internal/procurement/service.go:237`) | todo |
+| L-06 | GRN posting commits per line and posts to the ledger after commit (`internal/procurement/service.go:514-566`) | todo |
+| L-07 | Positive adjustments and stock-take gains are valued at zero (`internal/inventory/service.go:664,835`); FIFO valuation inverted (`service.go:890`) | todo |
+| L-08 | Transfers are two transactions, use a typed unit cost and skip holds (`internal/inventory/service.go:376`) | todo |
+| L-09 | Reorder requests always fail over HTTP (`cmd/odyssey/main.go:319`) | todo |
+| L-10 | Procurement audit never stored: actor 0 (`internal/procurement/service.go:902,530`) | todo |
+| L-11 | Contracts: create fixed in a0d318c; still no submit route, JSON-only, templates never rendered, scorecard and expiry jobs are TODO, variances never checked on PO approval (`internal/procurement/contracts_integration.go`) | doing |
+| L-12 | Purchase returns have no routes (`internal/procurement/service.go:616`) | todo |
+| L-13 | Logistics: `logistics.NewHandler` never built, trip completion skips effects (`internal/logistics/service.go:262-437`), dead links, forms without tokens, invoice button posts nothing | todo |
+| L-14 | WMS: wave and bin creation use a missing column (`internal/wms/handler.go:123`), ship never deducts stock (`repository.go:50`), `/wms/operations` is mock data | todo |
+| L-15 | Distribution: 500 for unknown ids and holds, unlocked approval, loads stuck in DISPATCHED (`service.go:368`), some rule types block every load (`service.go:331`) | todo |
+| L-16 | Freight ledger posting never wired; account codes used as ids (`internal/freight/gl_posting.go:49`) | todo |
+| L-17 | Procurement UI: no PR submit or list, no GRN post button, no PO reject, one-line forms, dead detail links, no navigation | todo |
+| L-18 | `inventory:revaluation` and `procurement:reindex` only print and are never enqueued (`jobs/`) | todo |
+| L-19 | UI and seed create suppliers/products without company, which RFQ and WMS then reject | todo |
+
+### Platform, quality and manufacturing
+| Id | Item | Status |
+|---|---|---|
+| Q-01 | Approval escalation unscheduled; `EscalationHours` never set; dedupe key ignores the step (`internal/approvals/service.go:134`, `handler.go:224`) | todo |
+| Q-02 | Approval policy form covers only PO and LEAVE and lacks company/escalation/quorum fields; no edit or deactivate | todo |
+| Q-03 | Connectors: disabled is not enforced (`internal/connectors/outbox_worker.go:112` and others) | todo |
+| Q-04 | Connector webhooks and API-key POSTs are refused by CSRF middleware (`internal/app/middleware.go:170`) | todo |
+| Q-05 | BI export never enqueued; `awss3` missing from the catalog (`jobs/bi_export.go:24`) | todo |
+| Q-06 | Connector secret column VARCHAR(255) and 160-byte UI cap (000087, `internal/connectors/http_handlers.go:32`) | todo |
+| Q-07 | PDF errors drop Gotenberg's message (`report/gotenberg.go:77`) | todo |
+| Q-08 | Audit: tie-breaker, CSV bound, "to" day excluded, actor filter by id only (`sql/queries/audit.sql`, `internal/audit/http/handlers.go:204`) | todo |
+| Q-09 | Payment events: intent committed before the outbox event (`internal/connectors/inbox_processor.go:112`), recovery publishes none (`reconciliation.go:252`), Stripe captures lack the order id, "Pay Online" form broken | todo |
+| Q-10 | Outbox claim takes no lease; unhandled events marked published (`internal/outbox/dispatcher.go:87,131`); webhook batch abort (`internal/api/webhooks.go:98`) | todo |
+| Q-11 | CMMS: spare-part detail route missing (create redirects to a 404), meter PM impossible from the UI, mock dashboard, uncalled location/task/alert services | todo |
+| Q-12 | QMS: audit page template errors (`audit_detail.html:64,107`), list filters treat zero as a value (`sql/queries/qms.sql:321,346`), dropped dates, mock dashboard, complaints read-only, ATE registration unreachable | todo |
+| Q-13 | Documents: library and ACL lists always empty (`sql/queries/documents.sql:99,236`), status button without route, no review UI, disposition unreachable, no numbering rule for new companies, approval metadata not stored | todo |
+| Q-14 | MRP: draft signature not stale after approval (`internal/mrp/canonical_snapshot.go:204`), inactive policies unmarked, `approver_roles` default (000118) | todo |
+| Q-15 | MRP pages: scripts blocked by CSP and missing CSRF header, JSON tags missing, split query fails (`internal/mrp/handler.go:466`), scheduler breaks after a completed operation (`scheduling.go:62`), quality inputs discarded behind 202, gates read tables nothing writes | todo |
+| Q-16 | MRP planning: one uncovered demand aborts the run, open orders ignored, future-dated BOM supersedes at once, dependencies need consecutive sequences, exception actions only mark RESOLVED | todo |
+| Q-17 | Payroll: run stuck in APPROVAL, no UI or service for periods, policies, mappings; annual PPh 21 reconciliation unwired | todo |
+| Q-18 | Users: no edit, deactivate, reset or role change; no role-permission page | todo |
+| Q-19 | Mock pages: home, `/documents/workspace`, `/wms/operations`, `/projects/gantt`, `/cmms/dashboard`, `/qms/dashboard`, `/mrp/quality` | todo |
+| Q-20 | Stock-card and GRN PDFs always empty (`report/sample.go:225,261`) | todo |
+| Q-21 | HR: leave has no retry, offboarding orphans approvals, delegation form behind the wrong permission, approved expenses reach no ledger, payslip mail can stall | todo |
+| Q-22 | Scheduled report emails contain relative links and no report (`jobs/report_schedule.go:46`) | todo |
+| Q-23 | Navigation lacks ledger pages, reports, contracts, scorecards; `partials/nav.html` unused | todo |
+
+## Phases 2 to 6
+Seeded from the prompt, section 6; split into items when the phase opens. Extra
+input from the inventory:
+- Privacy service is a mock (`internal/users/privacy.go`); `internal/reporting` has no callers.
+- Feature matrix has no rows for CRM, POS, Projects, HR, payroll, approvals, users, notifications, and overstates MRP and QMS.
+- `.disabled` test files: two in `internal/procurement`, one in `internal/distribution`.
+- Dead code: `internal/hr/benefits`, `internal/payroll/indonesia.go`, `internal/shared/esignature.go`, `internal/freight/mock_repository.go`.
