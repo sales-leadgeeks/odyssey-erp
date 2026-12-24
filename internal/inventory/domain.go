@@ -248,6 +248,7 @@ type ReorderAlert struct {
 
 // ReorderRequest is the procurement-ready result of a low-stock alert.
 type ReorderRequest struct {
+	CompanyID   int64
 	SupplierID  int64
 	RequestedBy int64
 	Note        string

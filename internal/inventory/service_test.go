@@ -69,7 +69,7 @@ func (r *memoryRepo) GetStockTake(ctx context.Context, id int64) (StockTake, err
 	return r.takes[id], nil
 }
 
-func (r *memoryRepo) ListStockTakes(ctx context.Context) ([]StockTake, error) {
+func (r *memoryRepo) ListStockTakes(ctx context.Context, companyID int64) ([]StockTake, error) {
 	var res []StockTake
 	for _, t := range r.takes {
 		res = append(res, t)
@@ -84,11 +84,11 @@ func (r *memoryRepo) UpdateStockTakeStatus(ctx context.Context, update StockTake
 	return nil
 }
 
-func (r *memoryRepo) GetValuation(ctx context.Context, warehouseID int64) ([]ValuationEntry, error) {
+func (r *memoryRepo) GetValuation(ctx context.Context, companyID, warehouseID int64) ([]ValuationEntry, error) {
 	return nil, nil
 }
 
-func (r *memoryRepo) GetReorderAlerts(ctx context.Context) ([]ReorderAlert, error) {
+func (r *memoryRepo) GetReorderAlerts(ctx context.Context, companyID int64) ([]ReorderAlert, error) {
 	return nil, nil
 }
 
@@ -100,7 +100,7 @@ func (r *memoryRepo) GetAdjustment(ctx context.Context, id int64) (StockAdjustme
 	return StockAdjustment{}, nil
 }
 
-func (r *memoryRepo) ListAdjustments(ctx context.Context) ([]StockAdjustment, error) {
+func (r *memoryRepo) ListAdjustments(ctx context.Context, companyID int64) ([]StockAdjustment, error) {
 	return nil, nil
 }
 

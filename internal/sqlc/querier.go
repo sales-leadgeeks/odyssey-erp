@@ -296,7 +296,7 @@ type Querier interface {
 	GetBankConnection(ctx context.Context, id int64) (BankConnection, error)
 	GetBankConnectionAccount(ctx context.Context, arg GetBankConnectionAccountParams) (BankConnectionAccount, error)
 	GetBankFeedEvent(ctx context.Context, id int64) (BankFeedEvent, error)
-	GetBankStatement(ctx context.Context, id int64) (BankStatement, error)
+	GetBankStatement(ctx context.Context, arg GetBankStatementParams) (BankStatement, error)
 	GetBankStatementLine(ctx context.Context, id int64) (BankStatementLine, error)
 	GetBankTransaction(ctx context.Context, id pgtype.UUID) (BankTransaction, error)
 	GetBoardPack(ctx context.Context, id int64) (GetBoardPackRow, error)
@@ -421,7 +421,6 @@ type Querier interface {
 	GetQuotationByDocNumber(ctx context.Context, arg GetQuotationByDocNumberParams) (GetQuotationByDocNumberRow, error)
 	GetQuotationLines(ctx context.Context, quotationID int64) ([]QuotationLine, error)
 	GetRateCard(ctx context.Context, arg GetRateCardParams) (RateCard, error)
-	GetReorderAlerts(ctx context.Context) ([]GetReorderAlertsRow, error)
 	GetReportingDataset(ctx context.Context, arg GetReportingDatasetParams) (ReportingDataset, error)
 	GetRetentionPolicyForCompany(ctx context.Context, arg GetRetentionPolicyForCompanyParams) (GetRetentionPolicyForCompanyRow, error)
 	GetRole(ctx context.Context, id int64) (Role, error)
@@ -444,7 +443,7 @@ type Querier interface {
 	GetStockCard(ctx context.Context, arg GetStockCardParams) ([]GetStockCardRow, error)
 	GetStockTake(ctx context.Context, id int64) (GetStockTakeRow, error)
 	GetStockTakeLines(ctx context.Context, stockTakeID int64) ([]GetStockTakeLinesRow, error)
-	GetStockValuation(ctx context.Context, warehouseID int64) ([]GetStockValuationRow, error)
+	GetStockValuation(ctx context.Context, arg GetStockValuationParams) ([]GetStockValuationRow, error)
 	// =============================================================================
 	// STORAGE BLOBS
 	// =============================================================================
@@ -703,7 +702,7 @@ type Querier interface {
 	ListAROutstanding(ctx context.Context) ([]ListAROutstandingRow, error)
 	ListARPayments(ctx context.Context) ([]ListARPaymentsRow, error)
 	ListActiveContractsBySupplier(ctx context.Context, arg ListActiveContractsBySupplierParams) ([]SupplierContract, error)
-	ListAdjustments(ctx context.Context) ([]ListAdjustmentsRow, error)
+	ListAdjustments(ctx context.Context, companyID int64) ([]ListAdjustmentsRow, error)
 	// as_of is the caller's UTC date (see ListDuePMSchedules).
 	ListAllDuePMSchedules(ctx context.Context, asOf pgtype.Date) ([]ListAllDuePMSchedulesRow, error)
 	ListAssets(ctx context.Context, arg ListAssetsParams) ([]ListAssetsRow, error)
@@ -810,7 +809,7 @@ type Querier interface {
 	// Carries the linked product's SKU and warehouse's code for display; the
 	// links were checked against the company on create.
 	ListSpareParts(ctx context.Context, companyID int64) ([]ListSparePartsRow, error)
-	ListStockTakes(ctx context.Context) ([]ListStockTakesRow, error)
+	ListStockTakes(ctx context.Context, companyID int64) ([]ListStockTakesRow, error)
 	ListSupplierAudits(ctx context.Context, arg ListSupplierAuditsParams) ([]SupplierAudit, error)
 	ListSupplierContracts(ctx context.Context, companyID int64) ([]SupplierContract, error)
 	ListSupplierQuality(ctx context.Context, arg ListSupplierQualityParams) ([]SupplierQuality, error)

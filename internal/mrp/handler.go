@@ -98,6 +98,7 @@ func (h *Handler) SetOutboxRepository(repo *outbox.Repository) {
 	h.outbox = repo
 }
 func (h *Handler) MountRoutes(r chi.Router) {
+	workOrder := shared.OwnRecord(h.pool, nil, "id", `SELECT 1 FROM mrp_work_orders WHERE id=$1 AND company_id=$2`)
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny("mrp.manage"))
 		r.Get("/boms", h.bomRevisionPage)
@@ -140,9 +141,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/work-orders/{id}/release", h.release)
 		r.Post("/work-orders/{id}/start", h.start)
 		r.Post("/work-orders/{id}/complete", h.complete)
-		r.Get("/work-orders/{id}/operations", h.listWorkOrderOperations)
-		r.Get("/work-orders/{id}/wip", h.workOrderWIP)
-		r.Get("/work-orders/{id}/dispatch", h.dispatchPage)
+		r.With(workOrder).Get("/work-orders/{id}/operations", h.listWorkOrderOperations)
+		r.With(workOrder).Get("/work-orders/{id}/wip", h.workOrderWIP)
+		r.With(workOrder).Get("/work-orders/{id}/dispatch", h.dispatchPage)
 		r.Get("/dispatch", h.dispatch)
 		r.Post("/work-orders/{id}/operations/{operationID}/report", h.reportOperation)
 		r.Post("/work-orders/{id}/materials/issue", h.issueMaterial)

@@ -88,7 +88,7 @@ func (r *PGRepository) ImportStatement(ctx context.Context, accountID int64, sta
 	return statement.ID, nil
 }
 
-func (r *PGRepository) ConfirmStatement(ctx context.Context, id int64) error {
+func (r *PGRepository) ConfirmStatement(ctx context.Context, companyID, id int64) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -96,6 +96,9 @@ func (r *PGRepository) ConfirmStatement(ctx context.Context, id int64) error {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	qtx := r.queries.WithTx(tx)
+	if _, err := qtx.GetBankStatement(ctx, sqlc.GetBankStatementParams{ID: id, CompanyID: companyID}); err != nil {
+		return err
+	}
 	lines, err := qtx.ListBankStatementLines(ctx, id)
 	if err != nil {
 		return err
@@ -152,8 +155,8 @@ func (r *PGRepository) ListStatements(ctx context.Context, accountID int64, limi
 	return items, nil
 }
 
-func (r *PGRepository) GetStatement(ctx context.Context, id int64) (BankStatement, error) {
-	row, err := r.queries.GetBankStatement(ctx, id)
+func (r *PGRepository) GetStatement(ctx context.Context, companyID, id int64) (BankStatement, error) {
+	row, err := r.queries.GetBankStatement(ctx, sqlc.GetBankStatementParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return BankStatement{}, err
 	}

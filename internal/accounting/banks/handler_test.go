@@ -26,7 +26,7 @@ type statementsRepository struct {
 func (r *statementsRepository) ImportStatement(context.Context, int64, time.Time, []ParsedStatementLine) (int64, error) {
 	return 0, nil
 }
-func (r *statementsRepository) ConfirmStatement(context.Context, int64) error { return nil }
+func (r *statementsRepository) ConfirmStatement(context.Context, int64, int64) error { return nil }
 func (r *statementsRepository) BankAccountIDForCompany(_ context.Context, companyID int64) (int64, error) {
 	r.companyID = companyID
 	return r.accountID, r.accountErr
@@ -35,7 +35,7 @@ func (r *statementsRepository) ListStatements(context.Context, int64, int32, int
 	r.listCalled = true
 	return r.statements, r.statementsErr
 }
-func (r *statementsRepository) GetStatement(context.Context, int64) (BankStatement, error) {
+func (r *statementsRepository) GetStatement(context.Context, int64, int64) (BankStatement, error) {
 	return BankStatement{}, nil
 }
 func (r *statementsRepository) ListStatementLines(context.Context, int64) ([]BankStatementLine, error) {

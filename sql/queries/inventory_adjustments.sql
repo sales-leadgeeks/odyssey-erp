@@ -16,6 +16,8 @@ WHERE adj.id = $1;
 SELECT adj.*, w.name as warehouse_name
 FROM inventory_adjustments adj
 JOIN warehouses w ON adj.warehouse_id = w.id
+JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = @company_id
 ORDER BY adj.created_at DESC;
 
 -- name: InsertAdjustmentLine :exec

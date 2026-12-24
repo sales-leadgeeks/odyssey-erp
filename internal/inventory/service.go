@@ -19,16 +19,16 @@ type RepositoryPort interface {
 	WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error
 	GetStockCard(ctx context.Context, filter StockCardFilter) ([]StockCardEntry, error)
 	GetStockTake(ctx context.Context, id int64) (StockTake, error)
-	ListStockTakes(ctx context.Context) ([]StockTake, error)
+	ListStockTakes(ctx context.Context, companyID int64) ([]StockTake, error)
 	UpdateStockTakeStatus(ctx context.Context, update StockTakeStatusUpdate) error
-	GetValuation(ctx context.Context, warehouseID int64) ([]ValuationEntry, error)
-	GetReorderAlerts(ctx context.Context) ([]ReorderAlert, error)
+	GetValuation(ctx context.Context, companyID, warehouseID int64) ([]ValuationEntry, error)
+	GetReorderAlerts(ctx context.Context, companyID int64) ([]ReorderAlert, error)
 	GetStockBalance(ctx context.Context, query StockBalanceQuery) (StockBalanceResult, error)
 
 	// Stock Adjustments
 	InsertAdjustment(ctx context.Context, input AdjustmentInsert) (int64, error)
 	GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error)
-	ListAdjustments(ctx context.Context) ([]StockAdjustment, error)
+	ListAdjustments(ctx context.Context, companyID int64) ([]StockAdjustment, error)
 	InsertAdjustmentLine(ctx context.Context, input AdjustmentLineInsert) error
 	GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]StockAdjustmentLine, error)
 	UpdateAdjustmentStatus(ctx context.Context, update AdjustmentStatusUpdate) error
@@ -699,24 +699,24 @@ func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) e
 	return nil
 }
 
-func (s *Service) GetValuation(ctx context.Context, warehouseID int64) ([]ValuationEntry, error) {
-	return s.repo.GetValuation(ctx, warehouseID)
+func (s *Service) GetValuation(ctx context.Context, companyID, warehouseID int64) ([]ValuationEntry, error) {
+	return s.repo.GetValuation(ctx, companyID, warehouseID)
 }
 
-func (s *Service) GetReorderAlerts(ctx context.Context) ([]ReorderAlert, error) {
-	return s.repo.GetReorderAlerts(ctx)
+func (s *Service) GetReorderAlerts(ctx context.Context, companyID int64) ([]ReorderAlert, error) {
+	return s.repo.GetReorderAlerts(ctx, companyID)
 }
 
 // CreateReorderRequests creates draft purchase requests grouped by preferred supplier.
 // Approval remains required before a purchase order can be issued.
-func (s *Service) CreateReorderRequests(ctx context.Context, actorID int64) (int, error) {
+func (s *Service) CreateReorderRequests(ctx context.Context, companyID, actorID int64) (int, error) {
 	if actorID <= 0 {
 		return 0, errors.New("inventory: authenticated user required")
 	}
 	if s.reorderCreator == nil {
 		return 0, errors.New("inventory: procurement replenishment is not configured")
 	}
-	alerts, err := s.repo.GetReorderAlerts(ctx)
+	alerts, err := s.repo.GetReorderAlerts(ctx, companyID)
 	if err != nil {
 		return 0, err
 	}
@@ -735,7 +735,7 @@ func (s *Service) CreateReorderRequests(ctx context.Context, actorID int64) (int
 		}
 		request := grouped[alert.PreferredSupplierID]
 		if request == nil {
-			request = &ReorderRequest{SupplierID: alert.PreferredSupplierID, RequestedBy: actorID, Note: "Automatically created from inventory reorder alerts"}
+			request = &ReorderRequest{CompanyID: companyID, SupplierID: alert.PreferredSupplierID, RequestedBy: actorID, Note: "Automatically created from inventory reorder alerts"}
 			grouped[alert.PreferredSupplierID] = request
 		}
 		request.Lines = append(request.Lines, ReorderRequestLine{ProductID: alert.ProductID, Qty: qty, Note: fmt.Sprintf("Replenish %s for %s", alert.SKU, alert.WarehouseName)})
@@ -782,8 +782,8 @@ func (s *Service) CreateAdjustment(ctx context.Context, input CreateAdjustmentIn
 	return s.repo.InsertAdjustment(ctx, arg)
 }
 
-func (s *Service) ListAdjustments(ctx context.Context) ([]StockAdjustment, error) {
-	return s.repo.ListAdjustments(ctx)
+func (s *Service) ListAdjustments(ctx context.Context, companyID int64) ([]StockAdjustment, error) {
+	return s.repo.ListAdjustments(ctx, companyID)
 }
 
 func (s *Service) GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error) {
@@ -862,9 +862,9 @@ func baseCode(code string) string {
 	return fmt.Sprintf("TRF-%d", time.Now().UnixNano())
 }
 
-func (s *Service) GetFIFOValuation(ctx context.Context, warehouseID int64) ([]ValuationEntry, error) {
+func (s *Service) GetFIFOValuation(ctx context.Context, companyID, warehouseID int64) ([]ValuationEntry, error) {
 	// 1. Get current balances
-	entries, err := s.repo.GetValuation(ctx, warehouseID)
+	entries, err := s.repo.GetValuation(ctx, companyID, warehouseID)
 	if err != nil {
 		return nil, err
 	}

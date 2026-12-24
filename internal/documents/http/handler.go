@@ -198,6 +198,16 @@ func (h *Handler) getDocument(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) listVersions(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
 	companyID := currentCompany(r)
+	doc, err := h.service.Get(r.Context(), id)
+	if errors.Is(err, documents.ErrDocumentNotFound) || (err == nil && doc.CompanyID != companyID) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		h.logger.Error("get document", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 	versions, err := h.service.ListVersions(r.Context(), documents.ListVersionsFilter{
 		CompanyID:  companyID,
 		DocumentID: id,
@@ -208,7 +218,6 @@ func (h *Handler) listVersions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	doc, _ := h.service.Get(r.Context(), id)
 	h.render(w, r, "pages/documents/versions.html", "Document Versions", map[string]any{
 		"Document": doc,
 		"Versions": versions,

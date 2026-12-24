@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -32,8 +33,58 @@ func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, c
 	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac, pool: pool}
 }
 
+// Stock documents belong to the company of their warehouse.
+const (
+	ownWarehouse  = `SELECT 1 FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE w.id=$1 AND b.company_id=$2`
+	ownAdjustment = `SELECT 1 FROM inventory_adjustments d JOIN warehouses w ON w.id=d.warehouse_id JOIN branches b ON b.id=w.branch_id WHERE d.id=$1 AND b.company_id=$2`
+	ownStockTake  = `SELECT 1 FROM inventory_stock_takes d JOIN warehouses w ON w.id=d.warehouse_id JOIN branches b ON b.id=w.branch_id WHERE d.id=$1 AND b.company_id=$2`
+	usableProduct = `SELECT 1 FROM products WHERE id=$1 AND (company_id=$2 OR company_id IS NULL)`
+)
+
+var errUnavailable = errors.New("inventory: warehouse or product is not available in this company")
+
+var errQuantity = errors.New("inventory: quantity is not a number")
+
+func init() {
+	shared.RegisterUserSafeMessage(errQuantity, "Jumlah harus berupa angka / The quantity must be a number")
+	shared.RegisterUserSafeMessage(errUnavailable, "Gudang atau produk tidak tersedia di perusahaan ini / The warehouse or product is not available in this company")
+}
+
+func (h *Handler) flash(r *http.Request, kind, message string) {
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		sess.AddFlash(shared.FlashMessage{Kind: kind, Message: message})
+	}
+}
+
+func sessionCompany(r *http.Request) int64 {
+	id, _ := shared.CompanyIDFromContext(r.Context())
+	return id
+}
+
+// usable checks the warehouses and the product a form names; 0 names none.
+func (h *Handler) usable(r *http.Request, productID int64, warehouseIDs ...int64) error {
+	check := func(query string, id int64) error {
+		found, err := shared.FindsRow(r.Context(), h.pool, query, id, sessionCompany(r))
+		if err == nil && !found {
+			err = errUnavailable
+		}
+		return err
+	}
+	for _, id := range warehouseIDs {
+		if err := check(ownWarehouse, id); err != nil {
+			return err
+		}
+	}
+	if productID == 0 {
+		return nil
+	}
+	return check(usableProduct, productID)
+}
+
 // MountRoutes registers inventory routes.
 func (h *Handler) MountRoutes(r chi.Router) {
+	adjustment := shared.OwnRecord(h.pool, h.logger, "id", ownAdjustment)
+	stockTake := shared.OwnRecord(h.pool, h.logger, "id", ownStockTake)
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny("inventory.view"))
 		r.Get("/stock-card", h.handleStockCard)
@@ -44,9 +95,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/adjustments", h.handleListAdjustments)
 		r.Get("/adjustments/new", h.showAdjustmentForm)
 		r.Post("/adjustments", h.handleCreateAdjustment)
-		r.Get("/adjustments/{id}", h.handleShowAdjustment)
-		r.Post("/adjustments/{id}/lines", h.handleAddAdjustmentLine)
-		r.Post("/adjustments/{id}/post", h.handlePostAdjustment)
+		r.With(adjustment).Get("/adjustments/{id}", h.handleShowAdjustment)
+		r.With(adjustment).Post("/adjustments/{id}/lines", h.handleAddAdjustmentLine)
+		r.With(adjustment).Post("/adjustments/{id}/post", h.handlePostAdjustment)
 		r.Get("/transfers", h.showTransferForm)
 		r.Post("/transfers", h.handleTransfer)
 		r.Post("/reorder-requests", h.handleCreateReorderRequests)
@@ -54,16 +105,16 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/stock-takes", h.handleListStockTakes)
 		r.Get("/stock-takes/new", h.showCreateStockTakeForm)
 		r.Post("/stock-takes", h.handleCreateStockTake)
-		r.Get("/stock-takes/{id}", h.handleShowStockTake)
-		r.Post("/stock-takes/{id}/lines", h.handleAddStockTakeLine)
-		r.Post("/stock-takes/{id}/post", h.handlePostStockTake)
+		r.With(stockTake).Get("/stock-takes/{id}", h.handleShowStockTake)
+		r.With(stockTake).Post("/stock-takes/{id}/lines", h.handleAddStockTakeLine)
+		r.With(stockTake).Post("/stock-takes/{id}/post", h.handlePostStockTake)
 		r.Get("/valuation", h.handleValuation)
 	})
 }
 
 func (h *Handler) handleCreateReorderRequests(w http.ResponseWriter, r *http.Request) {
 	sess, _ := h.sessions.Load(r.Context(), r)
-	count, err := h.service.CreateReorderRequests(r.Context(), currentUserID(sess))
+	count, err := h.service.CreateReorderRequests(r.Context(), sessionCompany(r), currentUserID(sess))
 	if err != nil {
 		if sess != nil {
 			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: shared.UserSafeMessage(err)})
@@ -139,7 +190,11 @@ func (h *Handler) handleStockCard(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(data.Errors) == 0 {
-			entries, err := h.service.GetStockCard(r.Context(), StockCardFilter{WarehouseID: data.WarehouseID, ProductID: data.ProductID, From: fromTime, To: toTime, Limit: 500})
+			var entries []StockCardEntry
+			err := h.usable(r, data.ProductID, data.WarehouseID)
+			if err == nil {
+				entries, err = h.service.GetStockCard(r.Context(), StockCardFilter{WarehouseID: data.WarehouseID, ProductID: data.ProductID, From: fromTime, To: toTime, Limit: 500})
+			}
 			if err != nil {
 				data.Errors["general"] = shared.UserSafeMessage(err)
 				h.logger.Error("failed to get stock card", slog.Any("error", err))
@@ -168,7 +223,7 @@ func (h *Handler) handleStockCard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleListAdjustments(w http.ResponseWriter, r *http.Request) {
-	items, err := h.service.ListAdjustments(r.Context())
+	items, err := h.service.ListAdjustments(r.Context(), sessionCompany(r))
 	if err != nil {
 		h.logger.Error("list adjustments", slog.Any("error", err))
 		http.Error(w, "Gagal memuat daftar penyesuaian", http.StatusInternalServerError)
@@ -180,7 +235,7 @@ func (h *Handler) handleListAdjustments(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) showAdjustmentForm(w http.ResponseWriter, r *http.Request) {
-	warehouses, err := h.getWarehouses(r.Context())
+	warehouses, err := h.getWarehouses(r.Context(), sessionCompany(r))
 	if err != nil {
 		h.logger.Error("get warehouses", slog.Any("error", err))
 		http.Error(w, "Gagal memuat gudang", http.StatusInternalServerError)
@@ -204,12 +259,15 @@ func (h *Handler) handleCreateAdjustment(w http.ResponseWriter, r *http.Request)
 
 	sess := shared.SessionFromContext(r.Context())
 
-	id, err := h.service.CreateAdjustment(r.Context(), CreateAdjustmentInput{
-		WarehouseID:  warehouseID,
-		AdjustmentAt: adjustmentAt,
-		Note:         r.PostFormValue("note"),
-	}, currentUserID(sess))
-
+	var id int64
+	err := h.usable(r, 0, warehouseID)
+	if err == nil {
+		id, err = h.service.CreateAdjustment(r.Context(), CreateAdjustmentInput{
+			WarehouseID:  warehouseID,
+			AdjustmentAt: adjustmentAt,
+			Note:         r.PostFormValue("note"),
+		}, currentUserID(sess))
+	}
 	if err != nil {
 		h.logger.Error("create adjustment", slog.Any("error", err))
 		if sess != nil {
@@ -232,7 +290,7 @@ func (h *Handler) handleShowAdjustment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Penyesuaian tidak ditemukan", http.StatusNotFound)
 		return
 	}
-	products, _ := h.getProducts(r.Context())
+	products, _ := h.getProducts(r.Context(), sessionCompany(r))
 
 	h.render(w, r, "pages/inventory/adjustment_detail.html", map[string]any{
 		"Adjustment": adj,
@@ -247,14 +305,17 @@ func (h *Handler) handleAddAdjustmentLine(w http.ResponseWriter, r *http.Request
 		return
 	}
 	productID, _ := strconv.ParseInt(r.PostFormValue("product_id"), 10, 64)
-	qty, _ := strconv.ParseFloat(r.PostFormValue("qty"), 64)
+	qty, _ := shared.ParseOptionalAmount(r.PostFormValue("qty")) // the service refuses 0
 
 	sess := shared.SessionFromContext(r.Context())
-	err := h.service.AddAdjustmentLine(r.Context(), id, AddAdjustmentLineInput{
-		ProductID: productID,
-		Qty:       qty,
-		Note:      r.PostFormValue("note"),
-	})
+	err := h.usable(r, productID)
+	if err == nil {
+		err = h.service.AddAdjustmentLine(r.Context(), id, AddAdjustmentLineInput{
+			ProductID: productID,
+			Qty:       qty,
+			Note:      r.PostFormValue("note"),
+		})
+	}
 	if err != nil {
 		h.logger.Error("add adjustment line", slog.Any("error", err))
 		if sess != nil {
@@ -304,6 +365,11 @@ func (h *Handler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	sess := shared.SessionFromContext(r.Context())
 	form, errors := parseTransferForm(r)
 	if len(errors) == 0 {
+		if err := h.usable(r, form.ProductID, form.SrcWarehouse, form.DstWarehouse); err != nil {
+			errors["general"] = shared.UserSafeMessage(err)
+		}
+	}
+	if len(errors) == 0 {
 		_, _, err := h.service.PostTransfer(r.Context(), TransferInput{
 			Code:         form.Code,
 			ProductID:    form.ProductID,
@@ -337,8 +403,8 @@ func (h *Handler) renderTransfer(w http.ResponseWriter, r *http.Request, form tr
 		flash = sess.PopFlash()
 	}
 
-	warehouses, _ := h.getWarehouses(r.Context())
-	products, _ := h.getProducts(r.Context())
+	warehouses, _ := h.getWarehouses(r.Context(), sessionCompany(r))
+	products, _ := h.getProducts(r.Context(), sessionCompany(r))
 
 	viewData := view.TemplateData{
 		Title:       "Transfer Stok",
@@ -376,12 +442,12 @@ func parseTransferForm(r *http.Request) (transferForm, map[string]string) {
 	} else {
 		errors["product_id"] = "Produk wajib"
 	}
-	if qty, err := strconv.ParseFloat(r.PostFormValue("qty"), 64); err == nil {
+	if qty, err := shared.ParseAmount(r.PostFormValue("qty")); err == nil {
 		form.Qty = qty
 	} else {
 		errors["qty"] = "Qty tidak valid"
 	}
-	if cost, err := strconv.ParseFloat(r.PostFormValue("unit_cost"), 64); err == nil {
+	if cost, err := shared.ParseAmount(r.PostFormValue("unit_cost")); err == nil {
 		form.UnitCost = cost
 	} else {
 		errors["unit_cost"] = "Biaya tidak valid"
@@ -398,7 +464,7 @@ func currentUserID(sess *shared.Session) int64 {
 }
 
 func (h *Handler) handleListStockTakes(w http.ResponseWriter, r *http.Request) {
-	st, err := h.service.repo.ListStockTakes(r.Context())
+	st, err := h.service.repo.ListStockTakes(r.Context(), sessionCompany(r))
 	if err != nil {
 		h.logger.Error("list stock takes failed", slog.Any("error", err))
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -411,7 +477,7 @@ func (h *Handler) handleListStockTakes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) showCreateStockTakeForm(w http.ResponseWriter, r *http.Request) {
-	warehouses, _ := h.getWarehouses(r.Context())
+	warehouses, _ := h.getWarehouses(r.Context(), sessionCompany(r))
 	h.render(w, r, "pages/inventory/stock_take_form.html", map[string]any{
 		"Warehouses": warehouses,
 	}, http.StatusOK)
@@ -431,6 +497,10 @@ func (h *Handler) handleCreateStockTake(w http.ResponseWriter, r *http.Request) 
 	}
 
 	sess := shared.SessionFromContext(r.Context())
+	if err := h.usable(r, 0, warehouseID); err != nil {
+		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
+		return
+	}
 	id, err := h.service.CreateStockTake(r.Context(), CreateStockTakeInput{
 		WarehouseID: warehouseID,
 		Note:        note,
@@ -456,7 +526,7 @@ func (h *Handler) handleShowStockTake(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	products, _ := h.getProducts(r.Context())
+	products, _ := h.getProducts(r.Context(), sessionCompany(r))
 
 	h.render(w, r, "pages/inventory/stock_take_detail.html", map[string]any{
 		"StockTake": st,
@@ -472,19 +542,25 @@ func (h *Handler) handleAddStockTakeLine(w http.ResponseWriter, r *http.Request)
 	}
 
 	productID, _ := strconv.ParseInt(r.FormValue("product_id"), 10, 64)
-	physicalQty, _ := strconv.ParseFloat(r.FormValue("physical_qty"), 64)
+	physicalQty, err := shared.ParseAmount(r.FormValue("physical_qty"))
 	note := r.FormValue("note")
-
-	err := h.service.AddStockTakeLine(r.Context(), AddStockTakeLineInput{
-		StockTakeID: id,
-		ProductID:   productID,
-		PhysicalQty: physicalQty,
-		Note:        note,
-	})
-
+	if err != nil {
+		err = errQuantity
+	}
+	if err == nil {
+		err = h.usable(r, productID)
+	}
+	if err == nil {
+		err = h.service.AddStockTakeLine(r.Context(), AddStockTakeLineInput{
+			StockTakeID: id,
+			ProductID:   productID,
+			PhysicalQty: physicalQty,
+			Note:        note,
+		})
+	}
 	if err != nil {
 		h.logger.Error("add line failed", slog.Any("error", err))
-		// flash error and redirect
+		h.flash(r, "error", shared.UserSafeMessage(err))
 	}
 
 	http.Redirect(w, r, "/inventory/stock-takes/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
@@ -496,7 +572,11 @@ func (h *Handler) handlePostStockTake(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.service.PostStockTake(r.Context(), id, currentUserID(sess)); err != nil {
 		h.logger.Error("post stock take failed", slog.Any("error", err))
-		// flash error
+		message, held := QualityHoldMessage(err)
+		if !held {
+			message = shared.UserSafeMessage(err)
+		}
+		h.flash(r, "error", message)
 	} else {
 		if sess != nil {
 			sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Stock Take posted successfully"})
@@ -507,7 +587,7 @@ func (h *Handler) handlePostStockTake(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	alerts, err := h.service.GetReorderAlerts(r.Context())
+	alerts, err := h.service.GetReorderAlerts(r.Context(), sessionCompany(r))
 	if err != nil {
 		h.logger.Error("failed to get reorder alerts", slog.Any("error", err))
 	}
@@ -529,9 +609,9 @@ func (h *Handler) handleValuation(w http.ResponseWriter, r *http.Request) {
 	var err error
 
 	if method == "FIFO" {
-		entries, err = h.service.GetFIFOValuation(r.Context(), warehouseID)
+		entries, err = h.service.GetFIFOValuation(r.Context(), sessionCompany(r), warehouseID)
 	} else {
-		entries, err = h.service.GetValuation(r.Context(), warehouseID)
+		entries, err = h.service.GetValuation(r.Context(), sessionCompany(r), warehouseID)
 	}
 
 	if err != nil {
@@ -540,7 +620,7 @@ func (h *Handler) handleValuation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	warehouses, _ := h.getWarehouses(r.Context())
+	warehouses, _ := h.getWarehouses(r.Context(), sessionCompany(r))
 
 	var totalValuation float64
 	for _, e := range entries {
@@ -576,8 +656,8 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, template string
 	}
 }
 
-func (h *Handler) getWarehouses(ctx context.Context) ([]map[string]any, error) {
-	rows, err := h.pool.Query(ctx, "SELECT id, name FROM warehouses ORDER BY name")
+func (h *Handler) getWarehouses(ctx context.Context, companyID int64) ([]map[string]any, error) {
+	rows, err := h.pool.Query(ctx, "SELECT w.id, w.name FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1 ORDER BY w.name", companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -594,8 +674,8 @@ func (h *Handler) getWarehouses(ctx context.Context) ([]map[string]any, error) {
 	return res, nil
 }
 
-func (h *Handler) getProducts(ctx context.Context) ([]map[string]any, error) {
-	rows, err := h.pool.Query(ctx, "SELECT id, name, sku FROM products WHERE is_active = true ORDER BY name")
+func (h *Handler) getProducts(ctx context.Context, companyID int64) ([]map[string]any, error) {
+	rows, err := h.pool.Query(ctx, "SELECT id, name, sku FROM products WHERE is_active = true AND (company_id=$1 OR company_id IS NULL) ORDER BY name", companyID)
 	if err != nil {
 		return nil, err
 	}

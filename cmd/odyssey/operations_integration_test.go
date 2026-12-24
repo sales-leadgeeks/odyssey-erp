@@ -97,7 +97,7 @@ func TestBankImportSuggestsTheCompanysOwnInvoice(t *testing.T) {
 		{Date: day, Description: "ours", Amount: 1250.75}, {Date: day, Description: "theirs", Amount: 99.10}, {Date: day, Description: "fee", Amount: -5},
 	})
 	require.NoError(t, err)
-	require.NoError(t, repo.ConfirmStatement(t.Context(), statement))
+	require.NoError(t, repo.ConfirmStatement(t.Context(), company, statement))
 	require.Equal(t, fmt.Sprintf("ours:MATCHED:%d,theirs:UNMATCHED:0,fee:UNMATCHED:0", mine),
 		f.text(`SELECT string_agg(description||':'||status||':'||COALESCE(matched_doc_id,0), ',' ORDER BY id) FROM bank_statement_lines WHERE statement_id=$1`, statement))
 }

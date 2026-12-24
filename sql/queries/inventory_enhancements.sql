@@ -16,6 +16,8 @@ WHERE st.id = $1;
 SELECT st.*, w.name as warehouse_name
 FROM inventory_stock_takes st
 JOIN warehouses w ON st.warehouse_id = w.id
+JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = @company_id
 ORDER BY st.created_at DESC;
 
 -- name: InsertStockTakeLine :exec
@@ -41,12 +43,6 @@ SELECT b.warehouse_id, w.name as warehouse_name, b.product_id, p.name as product
 FROM inventory_balances b
 JOIN warehouses w ON b.warehouse_id = w.id
 JOIN products p ON b.product_id = p.id
-WHERE (b.warehouse_id = $1 OR $1 = 0)
+JOIN branches br ON br.id = w.branch_id
+WHERE br.company_id = @company_id AND (b.warehouse_id = @warehouse_id OR @warehouse_id = 0)
 ORDER BY w.name, p.name;
-
--- name: GetReorderAlerts :many
-SELECT p.id, p.name, p.sku, p.min_stock, b.warehouse_id, w.name as warehouse_name, b.qty
-FROM products p
-JOIN inventory_balances b ON p.id = b.product_id
-JOIN warehouses w ON b.warehouse_id = w.id
-WHERE b.qty < p.min_stock AND p.is_active = true;

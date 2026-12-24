@@ -6,7 +6,8 @@ INSERT INTO bank_statements (
 ) RETURNING *;
 
 -- name: GetBankStatement :one
-SELECT * FROM bank_statements WHERE id = $1;
+SELECT st.* FROM bank_statements st JOIN bank_accounts a ON a.id = st.bank_account_id
+WHERE st.id = @id AND a.company_id = @company_id;
 
 -- name: UpdateBankStatementStatus :exec
 UPDATE bank_statements SET status = $2, updated_at = NOW() WHERE id = $1;

@@ -381,7 +381,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		for _, line := range request.Lines {
 			lines = append(lines, procurement.PRLineInput{ProductID: line.ProductID, Qty: line.Qty, Note: line.Note})
 		}
-		_, err := procurementService.CreatePurchaseRequest(ctx, procurement.CreatePRInput{SupplierID: request.SupplierID, RequestBy: request.RequestedBy, Note: request.Note, Lines: lines})
+		_, err := procurementService.CreatePurchaseRequest(ctx, procurement.CreatePRInput{CompanyID: request.CompanyID, SupplierID: request.SupplierID, RequestBy: request.RequestedBy, Note: request.Note, Lines: lines})
 		return err
 	})
 

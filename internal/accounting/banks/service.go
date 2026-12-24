@@ -51,10 +51,10 @@ type BankStatementLine struct {
 // Repository owns all SQLC and database-specific details for bank statements.
 type Repository interface {
 	ImportStatement(ctx context.Context, accountID int64, statementDate time.Time, lines []ParsedStatementLine) (int64, error)
-	ConfirmStatement(ctx context.Context, id int64) error
+	ConfirmStatement(ctx context.Context, companyID, id int64) error
 	BankAccountIDForCompany(ctx context.Context, companyID int64) (int64, error)
 	ListStatements(ctx context.Context, accountID int64, limit, offset int32) ([]BankStatement, error)
-	GetStatement(ctx context.Context, id int64) (BankStatement, error)
+	GetStatement(ctx context.Context, companyID, id int64) (BankStatement, error)
 	ListStatementLines(ctx context.Context, statementID int64) ([]BankStatementLine, error)
 }
 
@@ -73,8 +73,8 @@ func (s *Service) ImportStatement(ctx context.Context, accountID int64, statemen
 }
 
 // ConfirmStatement marks a statement as reconciled and accepts all suggested matches.
-func (s *Service) ConfirmStatement(ctx context.Context, id int64) error {
-	return s.repo.ConfirmStatement(ctx, id)
+func (s *Service) ConfirmStatement(ctx context.Context, companyID, id int64) error {
+	return s.repo.ConfirmStatement(ctx, companyID, id)
 }
 
 func (s *Service) BankAccountIDForCompany(ctx context.Context, companyID int64) (int64, error) {
@@ -85,8 +85,8 @@ func (s *Service) ListStatements(ctx context.Context, accountID int64, limit, of
 	return s.repo.ListStatements(ctx, accountID, limit, offset)
 }
 
-func (s *Service) GetStatement(ctx context.Context, id int64) (BankStatement, error) {
-	return s.repo.GetStatement(ctx, id)
+func (s *Service) GetStatement(ctx context.Context, companyID, id int64) (BankStatement, error) {
+	return s.repo.GetStatement(ctx, companyID, id)
 }
 
 func (s *Service) ListStatementLines(ctx context.Context, statementID int64) ([]BankStatementLine, error) {

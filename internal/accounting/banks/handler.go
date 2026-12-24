@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -55,6 +56,11 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Post("/statements/{id}/confirm", h.confirmStatement)
 }
 
+func companyID(r *http.Request) int64 {
+	id, _ := shared.CompanyIDFromContext(r.Context())
+	return id
+}
+
 func (h *Handler) confirmStatement(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
@@ -63,7 +69,11 @@ func (h *Handler) confirmStatement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = h.service.ConfirmStatement(r.Context(), id)
+	err = h.service.ConfirmStatement(r.Context(), companyID(r), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
 	if err != nil {
 		h.logger.Error("confirm statement", slog.Any("error", err))
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
@@ -173,7 +183,7 @@ func (h *Handler) viewStatement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stmt, err := h.service.GetStatement(r.Context(), id)
+	stmt, err := h.service.GetStatement(r.Context(), companyID(r), id)
 	if err != nil {
 		h.logger.Error("get statement", slog.Any("error", err))
 		shared.WriteErrorStatus(w, http.StatusNotFound, err)

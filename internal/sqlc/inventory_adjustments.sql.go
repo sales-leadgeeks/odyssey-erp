@@ -159,6 +159,8 @@ const listAdjustments = `-- name: ListAdjustments :many
 SELECT adj.id, adj.uuid, adj.number, adj.warehouse_id, adj.status, adj.note, adj.adjustment_at, adj.created_by, adj.posted_by, adj.posted_at, adj.created_at, w.name as warehouse_name
 FROM inventory_adjustments adj
 JOIN warehouses w ON adj.warehouse_id = w.id
+JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = $1
 ORDER BY adj.created_at DESC
 `
 
@@ -177,8 +179,8 @@ type ListAdjustmentsRow struct {
 	WarehouseName string             `json:"warehouse_name"`
 }
 
-func (q *Queries) ListAdjustments(ctx context.Context) ([]ListAdjustmentsRow, error) {
-	rows, err := q.db.Query(ctx, listAdjustments)
+func (q *Queries) ListAdjustments(ctx context.Context, companyID int64) ([]ListAdjustmentsRow, error) {
+	rows, err := q.db.Query(ctx, listAdjustments, companyID)
 	if err != nil {
 		return nil, err
 	}

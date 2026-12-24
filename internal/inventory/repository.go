@@ -124,8 +124,8 @@ func (r *Repository) GetStockTake(ctx context.Context, id int64) (StockTake, err
 	return st, nil
 }
 
-func (r *Repository) ListStockTakes(ctx context.Context) ([]StockTake, error) {
-	rows, err := r.queries.ListStockTakes(ctx)
+func (r *Repository) ListStockTakes(ctx context.Context, companyID int64) ([]StockTake, error) {
+	rows, err := r.queries.ListStockTakes(ctx, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -156,8 +156,8 @@ func (r *Repository) UpdateStockTakeStatus(ctx context.Context, update StockTake
 	})
 }
 
-func (r *Repository) GetValuation(ctx context.Context, warehouseID int64) ([]ValuationEntry, error) {
-	rows, err := r.queries.GetStockValuation(ctx, warehouseID)
+func (r *Repository) GetValuation(ctx context.Context, companyID, warehouseID int64) ([]ValuationEntry, error) {
+	rows, err := r.queries.GetStockValuation(ctx, sqlc.GetStockValuationParams{CompanyID: companyID, WarehouseID: warehouseID})
 	if err != nil {
 		return nil, err
 	}
@@ -194,11 +194,12 @@ func (r *Repository) GetStockBalance(ctx context.Context, query StockBalanceQuer
 	}, nil
 }
 
-func (r *Repository) GetReorderAlerts(ctx context.Context) ([]ReorderAlert, error) {
+func (r *Repository) GetReorderAlerts(ctx context.Context, companyID int64) ([]ReorderAlert, error) {
 	rows, err := r.pool.Query(ctx, `SELECT p.id, p.name, p.sku, p.min_stock, b.warehouse_id, w.name, b.qty,
 		p.reorder_target, p.preferred_supplier_id
 		FROM products p JOIN inventory_balances b ON p.id = b.product_id JOIN warehouses w ON b.warehouse_id = w.id
-		WHERE b.qty < p.min_stock AND p.is_active = true ORDER BY w.name, p.name`)
+		JOIN branches br ON br.id = w.branch_id
+		WHERE br.company_id = $1 AND b.qty < p.min_stock AND p.is_active = true ORDER BY w.name, p.name`, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -527,8 +528,8 @@ func (r *Repository) GetAdjustment(ctx context.Context, id int64) (StockAdjustme
 	return adj, nil
 }
 
-func (r *Repository) ListAdjustments(ctx context.Context) ([]StockAdjustment, error) {
-	rows, err := r.queries.ListAdjustments(ctx)
+func (r *Repository) ListAdjustments(ctx context.Context, companyID int64) ([]StockAdjustment, error) {
+	rows, err := r.queries.ListAdjustments(ctx, companyID)
 	if err != nil {
 		return nil, err
 	}

@@ -154,11 +154,17 @@ func (q *Queries) FindUnpaidARInvoicesForMatching(ctx context.Context, arg FindU
 }
 
 const getBankStatement = `-- name: GetBankStatement :one
-SELECT id, bank_account_id, statement_date, starting_balance, ending_balance, status, imported_at, created_at, updated_at FROM bank_statements WHERE id = $1
+SELECT st.id, st.bank_account_id, st.statement_date, st.starting_balance, st.ending_balance, st.status, st.imported_at, st.created_at, st.updated_at FROM bank_statements st JOIN bank_accounts a ON a.id = st.bank_account_id
+WHERE st.id = $1 AND a.company_id = $2
 `
 
-func (q *Queries) GetBankStatement(ctx context.Context, id int64) (BankStatement, error) {
-	row := q.db.QueryRow(ctx, getBankStatement, id)
+type GetBankStatementParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetBankStatement(ctx context.Context, arg GetBankStatementParams) (BankStatement, error) {
+	row := q.db.QueryRow(ctx, getBankStatement, arg.ID, arg.CompanyID)
 	var i BankStatement
 	err := row.Scan(
 		&i.ID,

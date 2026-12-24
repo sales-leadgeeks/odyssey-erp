@@ -11,52 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const getReorderAlerts = `-- name: GetReorderAlerts :many
-SELECT p.id, p.name, p.sku, p.min_stock, b.warehouse_id, w.name as warehouse_name, b.qty
-FROM products p
-JOIN inventory_balances b ON p.id = b.product_id
-JOIN warehouses w ON b.warehouse_id = w.id
-WHERE b.qty < p.min_stock AND p.is_active = true
-`
-
-type GetReorderAlertsRow struct {
-	ID            int64          `json:"id"`
-	Name          string         `json:"name"`
-	Sku           string         `json:"sku"`
-	MinStock      pgtype.Numeric `json:"min_stock"`
-	WarehouseID   int64          `json:"warehouse_id"`
-	WarehouseName string         `json:"warehouse_name"`
-	Qty           pgtype.Numeric `json:"qty"`
-}
-
-func (q *Queries) GetReorderAlerts(ctx context.Context) ([]GetReorderAlertsRow, error) {
-	rows, err := q.db.Query(ctx, getReorderAlerts)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []GetReorderAlertsRow
-	for rows.Next() {
-		var i GetReorderAlertsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Sku,
-			&i.MinStock,
-			&i.WarehouseID,
-			&i.WarehouseName,
-			&i.Qty,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getStockTake = `-- name: GetStockTake :one
 SELECT st.id, st.uuid, st.number, st.warehouse_id, st.status, st.note, st.taken_at, st.created_by, st.posted_by, st.posted_at, st.created_at, w.name as warehouse_name, u.email as creator_email
 FROM inventory_stock_takes st
@@ -154,9 +108,15 @@ SELECT b.warehouse_id, w.name as warehouse_name, b.product_id, p.name as product
 FROM inventory_balances b
 JOIN warehouses w ON b.warehouse_id = w.id
 JOIN products p ON b.product_id = p.id
-WHERE (b.warehouse_id = $1 OR $1 = 0)
+JOIN branches br ON br.id = w.branch_id
+WHERE br.company_id = $1 AND (b.warehouse_id = $2 OR $2 = 0)
 ORDER BY w.name, p.name
 `
+
+type GetStockValuationParams struct {
+	CompanyID   int64 `json:"company_id"`
+	WarehouseID int64 `json:"warehouse_id"`
+}
 
 type GetStockValuationRow struct {
 	WarehouseID   int64          `json:"warehouse_id"`
@@ -169,8 +129,8 @@ type GetStockValuationRow struct {
 	TotalValue    pgtype.Numeric `json:"total_value"`
 }
 
-func (q *Queries) GetStockValuation(ctx context.Context, warehouseID int64) ([]GetStockValuationRow, error) {
-	rows, err := q.db.Query(ctx, getStockValuation, warehouseID)
+func (q *Queries) GetStockValuation(ctx context.Context, arg GetStockValuationParams) ([]GetStockValuationRow, error) {
+	rows, err := q.db.Query(ctx, getStockValuation, arg.CompanyID, arg.WarehouseID)
 	if err != nil {
 		return nil, err
 	}
@@ -260,6 +220,8 @@ const listStockTakes = `-- name: ListStockTakes :many
 SELECT st.id, st.uuid, st.number, st.warehouse_id, st.status, st.note, st.taken_at, st.created_by, st.posted_by, st.posted_at, st.created_at, w.name as warehouse_name
 FROM inventory_stock_takes st
 JOIN warehouses w ON st.warehouse_id = w.id
+JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = $1
 ORDER BY st.created_at DESC
 `
 
@@ -278,8 +240,8 @@ type ListStockTakesRow struct {
 	WarehouseName string             `json:"warehouse_name"`
 }
 
-func (q *Queries) ListStockTakes(ctx context.Context) ([]ListStockTakesRow, error) {
-	rows, err := q.db.Query(ctx, listStockTakes)
+func (q *Queries) ListStockTakes(ctx context.Context, companyID int64) ([]ListStockTakesRow, error) {
+	rows, err := q.db.Query(ctx, listStockTakes, companyID)
 	if err != nil {
 		return nil, err
 	}
