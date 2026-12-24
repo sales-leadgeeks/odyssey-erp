@@ -139,7 +139,14 @@
         const cart = readStored(storageKey('cart'), null);
         state.cartId = cart?.id || newID();
         state.cart = Array.isArray(cart?.items) ? cart.items : [];
-        const held = readStored(storageKey('held'), []);
+        let held = readStored(storageKey('held'), null);
+        if (!held) { // where an earlier release kept them, for every company
+            held = readStored('odyssey.pos.held_orders', []);
+            store(storageKey('held'), held);
+            try {
+                localStorage.removeItem('odyssey.pos.held_orders');
+            } catch (_) {}
+        }
         state.heldOrders = Array.isArray(held) ? held : [];
     }
 
@@ -467,7 +474,11 @@
     // Cart Operations. The cart stays as it is while nobody knows whether it has
     // been paid.
     async function changeCart(change) {
-        if (!state.selling && await settle()) change();
+        if (state.selling) {
+            audio.error(); // the cart is being paid
+            return;
+        }
+        if (await settle() && !state.selling) change();
     }
 
     function addToCart(product) {
@@ -522,6 +533,10 @@
         );
 
         if (found) {
+            if (state.selling) {
+                audio.error(); // scan it again when the payment is done
+                return;
+            }
             changeCart(() => addToCart(found));
             const scannerInput = document.getElementById('posScannerInput');
             if (scannerInput) scannerInput.value = '';
@@ -639,7 +654,8 @@
 
     // A payment is remembered before it is sent, by the cart it belongs to, until
     // its outcome is known. An answer can get lost after the money was recorded,
-    // and the server may still be at work for as long as it works on a request.
+    // and the server may still be at work for as long as it works on a request:
+    // APP_REQUEST_TIMEOUT, 30 seconds unless it has been raised.
     const SERVER_WORKS_MS = 35000;
 
     function pendingSale() {
@@ -671,7 +687,12 @@
             change: Math.max(0, tendered - sale.ticket.total_cents),
             method
         });
-        if (state.cartId === sale.cartId) newCart();
+        // Another tab may have started the next cart since.
+        if (readStored(storageKey('cart'), {}).id === sale.cartId) newCart();
+        else {
+            loadCartLocal();
+            renderCart(false);
+        }
     }
 
     // Finds out what became of the payment of this cart. False while nobody knows:
@@ -707,7 +728,7 @@
 
     async function processTransaction() {
         const { totalCents } = calculateTotals();
-        if (state.selling || totalCents <= 0 || state.cart.length === 0 || !state.terminal) return;
+        if (state.selling || state.settling || totalCents <= 0 || state.cart.length === 0 || !state.terminal) return;
         if (state.payment.method === 'CASH' && state.payment.tenderedCents < totalCents) return;
         if (readStored(storageKey('cart'), {}).id !== state.cartId || state.payment.totalCents !== totalCents) {
             loadCartLocal();
@@ -754,6 +775,19 @@
             audio.error();
             alert(err.known ? err.message : 'Sambungan terputus; belum ada yang tercatat. Coba lagi.');
             await reloadAfter(err);
+            return;
+        }
+        if (readStored(storageKey('cart'), {}).id !== sale.cartId || (sale.attempts === 0 && pendingSale())) {
+            alert('Keranjang ini sedang dibayar di tab lain.');
+            closeModals();
+            loadCartLocal();
+            renderCart(false);
+            return;
+        }
+        if (sale.ticket.total_cents !== totalCents) {
+            alert(`Totalnya sekarang ${formatMoney(sale.ticket.total_cents)}, karena harga atau pajak berubah. Periksa, lalu tekan Bayar lagi.`);
+            closeModals();
+            await loadCatalog();
             return;
         }
         Object.assign(sale, { method: state.payment.method, tendered: state.payment.tenderedCents, attempts: sale.attempts + 1, sentAt: Date.now() });
