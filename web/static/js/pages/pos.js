@@ -20,6 +20,8 @@
         company: { id: 0, name: '' },
         currency: 'IDR',
         cartId: '', // told apart from other carts, also in other tabs
+        selling: false, // a payment is on its way
+        settling: null,
         heldOrders: [],
         payment: {
             method: 'CASH',
@@ -29,9 +31,6 @@
         soundMuted: false
     };
 
-    const CART_STORAGE_KEY = 'odyssey.pos.draft_cart';
-    const HELD_STORAGE_KEY = 'odyssey.pos.held_orders';
-    const PENDING_STORAGE_KEY = 'odyssey.pos.pending_sale';
 
     // Audio effects via Web Audio API (no external asset dependencies)
     const audio = {
@@ -127,16 +126,20 @@
         return document.querySelector('meta[name="csrf-token"]')?.content || '';
     }
 
-    // Local Storage Persistence
+    // Local Storage Persistence, apart for each company
+    function storageKey(name) {
+        return `odyssey.pos.${name}.${state.company.id}`;
+    }
+
     function saveCartLocal() {
-        store(CART_STORAGE_KEY, { id: state.cartId, items: state.cart });
+        store(storageKey('cart'), { id: state.cartId, items: state.cart });
     }
 
     function loadCartLocal() {
-        const cart = readStored(CART_STORAGE_KEY, null);
+        const cart = readStored(storageKey('cart'), null);
         state.cartId = cart?.id || newID();
         state.cart = Array.isArray(cart?.items) ? cart.items : [];
-        const held = readStored(HELD_STORAGE_KEY, []);
+        const held = readStored(storageKey('held'), []);
         state.heldOrders = Array.isArray(held) ? held : [];
     }
 
@@ -169,7 +172,10 @@
         state.terminals = data.terminals || [];
         state.warehouses = data.warehouses || [];
         state.cashier = data.cashier;
-        state.company = data.company;
+        if (state.company.id !== data.company.id) {
+            state.company = data.company;
+            loadCartLocal();
+        }
         state.currency = data.currency;
         state.terminal = state.terminals.find(t => t.session_id && t.cashier_id === state.cashier.id) || null;
         const gone = new Set();
@@ -264,8 +270,12 @@
 
     // Tickets: the last ones, those paid in part, or those with a number
     async function findTickets(number) {
-        const res = await fetch(`/pos/tickets/recent?number=${encodeURIComponent(number)}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } }).catch(() => null);
-        return res && res.ok ? res.json() : null;
+        try {
+            const res = await fetch(`/pos/tickets/recent?number=${encodeURIComponent(number)}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+            return res.ok ? await res.json() : null;
+        } catch (_) {
+            return null; // no answer, or not one of the till
+        }
     }
 
     async function showTickets() {
@@ -457,7 +467,7 @@
     // Cart Operations. The cart stays as it is while nobody knows whether it has
     // been paid.
     async function changeCart(change) {
-        if (await settle()) change();
+        if (!state.selling && await settle()) change();
     }
 
     function addToCart(product) {
@@ -534,7 +544,7 @@
             totalCents: calculateTotals().totalCents
         };
         state.heldOrders.push(order);
-        store(HELD_STORAGE_KEY, state.heldOrders);
+        store(storageKey('held'), state.heldOrders);
         newCart();
         audio.beep(750, 0.1);
         alert(`Order ${order.id} berhasil ditunda.`);
@@ -565,7 +575,7 @@
         if (!state.heldOrders[index]) return;
         if (state.cart.length > 0 && !confirm('Ganti keranjang aktif dengan order yang ditunda?')) return;
         const [order] = state.heldOrders.splice(index, 1);
-        store(HELD_STORAGE_KEY, state.heldOrders);
+        store(storageKey('held'), state.heldOrders);
         newCart(order.cart);
         closeModals();
         audio.beep(900, 0.08);
@@ -578,6 +588,7 @@
 
         state.payment.method = 'CASH';
         state.payment.tenderedCents = totalCents;
+        state.payment.totalCents = totalCents;
 
         document.getElementById('posPayTotalDisplay').textContent = formatMoney(totalCents);
         const tenderInput = document.getElementById('posTenderInput');
@@ -627,20 +638,23 @@
     }
 
     // A payment is remembered before it is sent, by the cart it belongs to, until
-    // its outcome is known. An answer can get lost after the money was recorded.
+    // its outcome is known. An answer can get lost after the money was recorded,
+    // and the server may still be at work for as long as it works on a request.
+    const SERVER_WORKS_MS = 35000;
+
     function pendingSale() {
-        return readStored(PENDING_STORAGE_KEY, {})[state.cartId] || null;
+        return readStored(storageKey('pending'), {})[state.cartId] || null;
     }
 
     function rememberSale(cartID, sale) {
-        const sales = readStored(PENDING_STORAGE_KEY, {});
+        const sales = readStored(storageKey('pending'), {});
         if (sale) sales[cartID] = sale;
         else delete sales[cartID];
-        store(PENDING_STORAGE_KEY, sales);
+        store(storageKey('pending'), sales);
     }
 
     function finishSale(sale, method) {
-        rememberSale(state.cartId, null);
+        rememberSale(sale.cartId, null);
         const tendered = method === 'CASH' && sale.method === 'CASH' ? sale.tendered : sale.ticket.total_cents;
         audio.success();
         showReceiptModal({
@@ -657,14 +671,21 @@
             change: Math.max(0, tendered - sale.ticket.total_cents),
             method
         });
-        newCart();
+        if (state.cartId === sale.cartId) newCart();
     }
 
-    // Finds out what became of the payment of this cart. False while nobody knows.
-    async function settle() {
+    // Finds out what became of the payment of this cart. False while nobody knows:
+    // then only the same payment can be sent again.
+    function settle() {
+        state.settling ??= askForSale().finally(() => { state.settling = null; });
+        return state.settling;
+    }
+
+    async function askForSale() {
         const sale = pendingSale();
         if (!sale) return true;
         const found = await findTickets(sale.ticket.number);
+        const wait = Math.ceil((sale.sentAt + SERVER_WORKS_MS - Date.now()) / 1000);
         if (!found || found.length === 0) {
             audio.error();
             alert(`Belum pasti apakah pembayaran ${sale.ticket.number} tercatat, dan server tidak menjawab. Periksa sambungan lalu coba lagi; keranjang tidak diubah.`);
@@ -674,47 +695,70 @@
             finishSale(sale, found[0].method);
             return true;
         }
-        rememberSale(state.cartId, null);
+        if (found[0].status === 'DRAFT' && wait > 0) {
+            audio.error();
+            alert(`Pembayaran ${sale.ticket.number} mungkin masih diproses. Tekan Bayar sekali lagi, atau ubah keranjang setelah ${wait} detik.`);
+            return false;
+        }
+        rememberSale(sale.cartId, null);
         alert(`Pembayaran ${sale.ticket.number} tidak tercatat. Keranjang masih ada; catat pembayarannya sekali lagi.`);
         return true;
     }
 
     async function processTransaction() {
         const { totalCents } = calculateTotals();
-        if (totalCents <= 0 || state.cart.length === 0 || !state.terminal) return;
+        if (state.selling || totalCents <= 0 || state.cart.length === 0 || !state.terminal) return;
         if (state.payment.method === 'CASH' && state.payment.tenderedCents < totalCents) return;
-
-        const confirmBtn = document.getElementById('posConfirmPayBtn');
-        if (confirmBtn.disabled) return;
-        if (readStored(CART_STORAGE_KEY, {}).id !== state.cartId) {
+        if (readStored(storageKey('cart'), {}).id !== state.cartId || state.payment.totalCents !== totalCents) {
             loadCartLocal();
             closeModals();
-            await loadCatalog();
-            alert('Keranjang ini sudah diselesaikan atau diganti di tab lain.');
+            renderCart(false);
+            alert('Keranjang ini sudah diselesaikan atau diubah. Periksa isinya, lalu tekan Bayar lagi.');
             return;
         }
+        const confirmBtn = document.getElementById('posConfirmPayBtn');
+        state.selling = true;
         confirmBtn.disabled = true;
         confirmBtn.textContent = 'Memproses...';
-        let sale = pendingSale();
         try {
-            if (sale && sale.ticket.total_cents !== totalCents) { // a price has changed since
-                if (!(await settle()) || state.cart.length === 0) return;
-                sale = null;
-            }
+            await sell(totalCents);
+        } finally {
+            state.selling = false;
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = 'Konfirmasi & Cetak Struk [Enter]';
+        }
+    }
+
+    async function sell(totalCents) {
+        let sale = pendingSale();
+        if (sale && sale.ticket.total_cents !== totalCents) { // a price has changed since
+            if (!(await settle())) return;
+            if (state.cart.length === 0) return; // it had been paid
+            sale = null;
+        }
+        try {
             if (!sale) {
                 const ticket = await send('/pos/tickets', {
                     session_id: state.terminal.session_id,
                     lines: state.cart.map(item => ({ product_id: item.product.id, quantity: item.quantity, unit_price_cents: item.product.price_cents }))
                 });
                 sale = {
+                    cartId: state.cartId,
+                    attempts: 0,
                     ticket: { id: ticket.id, number: ticket.number, subtotal_cents: ticket.subtotal_cents, tax_cents: ticket.tax_cents, total_cents: ticket.total_cents },
                     terminal: state.terminal.name,
                     items: state.cart.map(item => ({ product: { name: item.product.name, price_cents: item.product.price_cents }, quantity: item.quantity }))
                 };
             }
-            sale.method = state.payment.method;
-            sale.tendered = state.payment.tenderedCents;
-            rememberSale(state.cartId, sale);
+        } catch (err) {
+            audio.error();
+            alert(err.known ? err.message : 'Sambungan terputus; belum ada yang tercatat. Coba lagi.');
+            await reloadAfter(err);
+            return;
+        }
+        Object.assign(sale, { method: state.payment.method, tendered: state.payment.tenderedCents, attempts: sale.attempts + 1, sentAt: Date.now() });
+        rememberSale(sale.cartId, sale);
+        try {
             const paid = await send(`/pos/tickets/${sale.ticket.id}/payments`, {
                 method: sale.method,
                 amount_cents: sale.ticket.total_cents,
@@ -725,26 +769,27 @@
                 finishSale(sale, paid.method);
                 return;
             }
-            rememberSale(state.cartId, null);
+            rememberSale(sale.cartId, null);
             alert(`Tiket ${sale.ticket.number} sudah dibatalkan atau dikembalikan. Keranjang masih ada; catat pembayarannya sekali lagi.`);
         } catch (err) {
             audio.error();
             if (!err.known) {
-                alert(sale
-                    ? 'Belum pasti apakah pembayaran tercatat. Tekan Konfirmasi sekali lagi; pembayaran yang sama tidak dicatat dua kali.'
-                    : 'Sambungan terputus; belum ada yang tercatat. Coba lagi.');
+                alert('Belum pasti apakah pembayaran tercatat. Tekan Konfirmasi sekali lagi; pembayaran yang sama tidak dicatat dua kali.');
                 return;
             }
-            rememberSale(state.cartId, null);
             alert(err.message);
-            if (err.status === 409) {
-                closeModals();
-                await loadCatalog();
-            }
-        } finally {
-            confirmBtn.disabled = false;
-            confirmBtn.textContent = 'Konfirmasi & Cetak Struk [Enter]';
+            // This attempt was refused. What came of one before it, only the
+            // server knows.
+            if (sale.attempts > 1) await settle();
+            else rememberSale(sale.cartId, null);
+            await reloadAfter(err);
         }
+    }
+
+    async function reloadAfter(err) {
+        if (err.status !== 409) return;
+        closeModals();
+        await loadCatalog();
     }
 
     // Receipt Modal & Thermal Printer Layout
@@ -884,9 +929,10 @@ Kembalian         : ${formatMoney(data.change)}
 
         // Another tab has changed the cart
         window.addEventListener('storage', e => {
-            if (e.key !== CART_STORAGE_KEY && e.key !== HELD_STORAGE_KEY) return;
+            if (state.selling || ![storageKey('cart'), storageKey('held')].includes(e.key)) return;
             loadCartLocal();
             renderCart(false);
+            document.getElementById('posPaymentModal').classList.remove('is-open');
         });
         document.getElementById('posTicketsBtn')?.addEventListener('click', openTicketsModal);
         document.getElementById('posTicketList')?.addEventListener('click', e => {
@@ -1031,7 +1077,6 @@ Kembalian         : ${formatMoney(data.change)}
 
     // Initialize POS
     document.addEventListener('DOMContentLoaded', () => {
-        loadCartLocal();
         setupEventListeners();
         loadCatalog();
     });

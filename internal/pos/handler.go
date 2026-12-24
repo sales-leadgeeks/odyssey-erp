@@ -470,13 +470,18 @@ func (h *Handler) recentTickets(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.pool.Query(r.Context(), `
+		WITH picked AS (
+			(SELECT id, 1 AS place FROM pos_tickets WHERE company_id = $1 AND number = $2)
+			UNION ALL
+			(SELECT id, 2 FROM pos_tickets t WHERE company_id = $1 AND status = 'DRAFT' AND $2 = '' AND EXISTS (SELECT 1 FROM pos_payments WHERE ticket_id = t.id) ORDER BY id DESC LIMIT 20)
+			UNION ALL
+			(SELECT id, 3 FROM pos_tickets WHERE company_id = $1 AND ($2 = '' OR POSITION(UPPER($2) IN number) > 0) ORDER BY id DESC LIMIT 20)
+		)
 		SELECT t.id, t.number, t.currency, (t.subtotal * 100)::bigint, (t.tax_amount * 100)::bigint,
 		       (t.total * 100)::bigint, COALESCE((SELECT SUM(amount*100) FROM pos_payments WHERE ticket_id = t.id), 0)::bigint,
 		       t.status, t.created_at, COALESCE((SELECT method FROM pos_payments WHERE ticket_id = t.id ORDER BY id DESC LIMIT 1), '')
-		FROM pos_tickets t
-		WHERE t.company_id = $1 AND ($2 = '' OR POSITION(UPPER($2) IN t.number) > 0)
-		ORDER BY t.number = $2 DESC, t.status = 'DRAFT' AND EXISTS (SELECT 1 FROM pos_payments WHERE ticket_id = t.id) DESC, t.id DESC
-		LIMIT 20
+		FROM (SELECT id, MIN(place) AS place FROM picked GROUP BY id) p JOIN pos_tickets t ON t.id = p.id
+		ORDER BY p.place, t.id DESC
 	`, companyID, strings.TrimSpace(r.URL.Query().Get("number")))
 	if err != nil {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)

@@ -20,11 +20,12 @@
 -- Tickets paid in part, which keep their session from being closed until they are
 -- completed or refunded:
 --   SELECT t.id, t.number, t.session_id FROM pos_tickets t WHERE t.status = 'DRAFT' AND EXISTS (SELECT 1 FROM pos_payments p WHERE p.ticket_id = t.id);
--- Refunds of an earlier release that did not take back the journal or the stock of
--- the sale; these need a manual journal and adjustment:
+-- Refunds that did not take back the journal or the stock of the sale; these need a
+-- manual journal and adjustment:
 --   SELECT t.id, t.number FROM pos_tickets t WHERE t.status = 'REFUNDED' AND (
 --     EXISTS (SELECT 1 FROM journal_entries e WHERE e.source_module = 'POS.SALE' AND e.memo = 'POS sale ' || t.id)
---       AND NOT EXISTS (SELECT 1 FROM journal_entries e WHERE e.source_module = 'POS.REFUND' AND e.memo = 'POS refund ' || t.id)
+--       AND NOT EXISTS (SELECT 1 FROM journal_entries e WHERE e.source_module = 'POS.REFUND' AND e.memo = 'POS refund ' || t.id
+--         OR e.source_module = 'POS.SALE:REVERSAL' AND e.memo = 'Void POS sale ' || t.id)
 --     OR EXISTS (SELECT 1 FROM pos_ticket_lines l JOIN inventory_tx x ON x.code = 'POS-SALE-' || t.id || '-' || l.id WHERE l.ticket_id = t.id
 --       AND NOT EXISTS (SELECT 1 FROM inventory_tx b WHERE b.code = 'POS-REFUND-' || t.id || '-' || l.id)));
 -- Sessions that are open. An earlier release opened one for whoever looked at the
@@ -33,8 +34,8 @@
 --
 -- Run it before the new release is started: until then nobody but managers sells.
 -- Locks: the foreign keys and the index stop writes to pos_tickets, pos_sessions
--- and users for a moment. After 5 seconds of waiting for them it gives up, and can
--- be run again.
+-- and users for a moment. After 5 seconds of waiting for them it gives up and has
+-- changed nothing; run "migrate force 163" and then the migration again.
 SET lock_timeout = '5s';
 CREATE TABLE pos_refunds (
     ticket_id   BIGINT PRIMARY KEY REFERENCES pos_tickets(id) ON DELETE CASCADE,
