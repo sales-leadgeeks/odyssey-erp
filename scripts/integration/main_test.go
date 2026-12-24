@@ -33,14 +33,14 @@ func TestSplitKeepsEveryTest(t *testing.T) {
 		names = append(names, string(rune('A'+i)))
 	}
 	seen := 0
-	shards := split("./tests/e2e", names, 4)
+	shards := split("./tests/e2e", "template", names, 4)
 	require.Len(t, shards, 4)
 	for _, s := range shards {
 		seen += len(s.tests)
 	}
 	require.Equal(t, len(names), seen)
-	require.Len(t, split("./internal/crm", names[:5], 4), 1)
-	require.Empty(t, split("./internal/crm", nil, 4))
+	require.Len(t, split("./internal/crm", "template", names[:5], 4), 1)
+	require.Empty(t, split("./internal/crm", "template", nil, 4))
 }
 
 func TestReportFailsOnAnythingButAPass(t *testing.T) {

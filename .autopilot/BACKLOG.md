@@ -29,8 +29,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 |---|---|---|
 | S-01 | `[S]` Logistics pages: access control review (`internal/app`) | done 764728e, 625fa0a |
 | S-02 | `[S]` Portal invitations review (`internal/portal`) | done 764728e, 625fa0a |
-| S-03 | `[S]` Payroll by-id scope review (`internal/payroll`) | todo |
-| S-04 | `[S]` Documents by-id scope and ACL enforcement (`internal/documents`) | todo |
+| S-03 | `[S]` Payroll by-id scope review (`internal/payroll`) | done: central check `internal/app/record_access.go`, `TestRealisticRecordsStayInTheirCompany` |
+| S-04 | `[S]` Documents by-id scope and ACL enforcement (`internal/documents`) | doing: company scope done with the central check `internal/app/record_access.go`; the ACL of a document is still not read |
 | S-05 | `[S]` SSO binding review (`internal/auth`) | todo |
 | S-06 | `[S]` Banking and accounting route permissions (`internal/app`, `internal/finance/banking`) | done 764728e, 625fa0a |
 | S-07 | `[S]` Treasury per-duty permissions (`internal/app`) | done 764728e, 625fa0a |
@@ -38,14 +38,14 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-09 | `[S]` Freight API route permissions (`internal/freight`) | done 764728e, 625fa0a |
 | S-10 | `[S]` Dashboard, analytics and insights scope (`internal/dashboard`, `analytics`, `insights`) | done 764728e, 625fa0a |
 | S-11 | `[S]` Operational endpoints and static pages (`internal/app`) | done 764728e, 625fa0a |
-| S-12 | `[S]` Contract, scorecard and variance by-id scope (`internal/procurement`) | todo |
+| S-12 | `[S]` Contract, scorecard and variance by-id scope (`internal/procurement`) | done: central check `internal/app/record_access.go` |
 | S-13 | `[S]` Inventory company scope (`internal/inventory`) | done 594217b |
 | S-14 | `[S]` Master data scope and destructive deletes (`internal/masterdata`) | done 1e34d0d |
 | S-15 | `[S]` Portal chat, offers and document status scope (`internal/portal`) | done 764728e, 625fa0a |
 | S-16 | `[S]` Scoped role assignment and access-review effects (`internal/rbac`) | todo |
 | S-17 | `[S]` Session lifecycle review (`internal/shared`) | todo |
 | S-18 | `[S]` POS price, session and view/manage review (`internal/pos`) | todo |
-| S-19 | `[S]` Projects write scope (`internal/projects`) | todo |
+| S-19 | `[S]` Projects write scope (`internal/projects`) | doing: records of other companies refused by the central check `internal/app/record_access.go`; view and manage still to be told apart |
 | S-20 | `[S]` Export cell escaping in audit and payroll CSV (`internal/audit`, `payroll`) | todo |
 | S-21 | `[S]` MRP hold release and JSON signing parity (`internal/mrp`) | todo |
 | S-22 | `[S]` Approval engine: approver company, self-approval (`internal/approvals`) | doing: policies by company done 8935ce1; approver company, role lookup by scope (`internal/approvals/repository.go:121`) and self-approval open |
@@ -55,8 +55,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 
 | S-26 | `[S]` AP company scope (`internal/ap`) | done d86a436 |
 | S-27 | `[S]` Close, board pack and variance scope (`internal/close`, `boardpack`, `variance`) | done 2800dab, 377a3cf |
-| S-28 | `[S]` Tax and bank statement by-id scope (`internal/tax`, `internal/accounting/banks`, `internal/finance/banking`) | doing: bank statements done 594217b; tax and `internal/finance/banking` open |
-| S-29 | `[S]` Journal, account, budget, elimination and consolidation scope (`internal/accounting`, `elimination`, `consol`) | doing: journals 0d65782, 594217b, eliminations and consolidation 8935ce1 done; accounts, budgets and ledger reports open |
+| S-28 | `[S]` Tax and bank statement by-id scope (`internal/tax`, `internal/accounting/banks`, `internal/finance/banking`) | done: central check `internal/app/record_access.go` |
+| S-29 | `[S]` Journal, account, budget, elimination and consolidation scope (`internal/accounting`, `elimination`, `consol`) | doing: journals, eliminations, consolidation, accounts done; budgets open |
 
 ### Sales, finance and accounting
 | Id | Item | Status |
@@ -161,11 +161,15 @@ title and module only. Rediscover the detail from the code; fix them early.
 | X-05 | `make vet` does not see integration-tagged files; add `go vet -tags integration` | done |
 | X-06 | Tax retry query concatenates a number into an interval (`internal/tax/repository.go:451`); use `make_interval` | todo |
 | X-07 | AR/AP invoice email and overdue reminders need a public base URL before they can link back | todo |
-| X-09 | Test the four stages the tenant sweep cannot reach: JSON APIs, by-id POST routes without a form (about 180), pages without a seeded example, downloads | todo |
+| X-09 | Test the four stages the tenant sweep cannot reach: JSON APIs, by-id POST routes without a form (about 180), pages without a seeded example, downloads | done differently: every by-id route and every id field is checked against the schema (`TestRealisticRecordAccess`), and new ones fail the build |
 | X-10 | Exception actions accept any word and resolve the exception (`internal/mrp/exceptions.go:51`; part of Q-16) | todo |
 | X-11 | MRP signature roles are looked up globally on v0.11-finance (`internal/mrp/compliance.go:180`) | todo |
 | X-12 | Development provider `mockpay` accepts any signature when `CONNECTORS_DEVELOPMENT_MODE=true`; refuse that mode in production | todo |
 | X-08 | Portal: invitation by email with an accept page; the token is still returned to the inviting user (part of F-21) | todo |
+| X-13 | No page or seed creates document classifications (`internal/documents/http/handler.go:648`), so a fresh installation cannot classify a document | todo |
+| X-14 | Request bodies have no limit of their own outside JSON; set one per route kind (part of Phase 5) | todo |
+| X-15 | An elimination rule stores any `group_id` (`internal/elimination/service.go`); check that the group holds both companies | todo |
+| X-16 | Mail identity lasts 10 seconds (`jobs/`): a double click across the boundary sends two. Use an id from the form | todo |
 
 ## Phases 2 to 6
 Seeded from the prompt, section 6; split into items when the phase opens. Extra

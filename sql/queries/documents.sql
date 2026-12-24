@@ -5,6 +5,7 @@
 -- name: ListDocumentClassifications :many
 SELECT id, company_id, code, name, description, default_retention_policy_id, requires_approval, requires_signature, allowed_extensions, max_size_bytes, sort_order, active, created_at, created_by
 FROM document_classifications
+WHERE company_id = $1
 ORDER BY sort_order, code;
 
 -- name: GetDocumentClassification :one

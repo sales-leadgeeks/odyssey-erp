@@ -42,6 +42,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Closing a period: a soft close can no longer reopen a hard-closed ledger, a
   close run can be cancelled and a soft-closed period reopened with a reason,
   and each step is audited.
+- A request that names a record of another company, in its address, a form or a
+  JSON body, is refused before a module sees it: `404` for the address, `400`
+  with an explanation for a form. This closes payroll bank files, documents,
+  contracts, bank transactions, projects, tax and the remaining modules at once.
+  A form sent after the company was changed in another tab gets the same answer.
 - Records of one company could be opened, changed or listed from another in
   payables, inventory, bank statements, master data, journals, eliminations,
   consolidation, variance, board packs, documents and work orders. A sweep now

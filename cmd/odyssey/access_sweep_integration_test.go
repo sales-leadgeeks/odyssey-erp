@@ -178,8 +178,12 @@ func sweepRoutes(t *testing.T, router http.Handler, profile string) []app.RouteE
 	return routes
 }
 
+// noSuchRecord is no record of anyone: one of another company is answered with
+// 404 before the permission is read, and that is not what the sweeps ask.
+const noSuchRecord = "999999999"
+
 func sweepPath(pattern string) string {
-	return strings.TrimSuffix(pathParam.ReplaceAllString(pattern, "1"), "*")
+	return strings.TrimSuffix(pathParam.ReplaceAllString(pattern, noSuchRecord), "*")
 }
 
 func refused(w *httptest.ResponseRecorder) bool {

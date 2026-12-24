@@ -110,7 +110,10 @@ func (in CreateRuleInput) Validate() error {
 			return errors.New("variance: thresholds cannot be negative")
 		}
 	}
-	if in.ComparisonType == ComparisonActualVsPrior && (in.ComparePeriodID == nil || *in.ComparePeriodID == 0) {
+	if in.ComparisonType != ComparisonActualVsPrior {
+		return errors.New("variance: unknown comparison type")
+	}
+	if in.ComparePeriodID == nil || *in.ComparePeriodID == 0 {
 		return errors.New("variance: compare period required")
 	}
 	return nil

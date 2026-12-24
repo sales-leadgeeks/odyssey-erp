@@ -117,7 +117,7 @@ func (h *Handler) listDocuments(w http.ResponseWriter, r *http.Request) {
 	}
 
 	categories, _ := h.service.ListCategories(r.Context(), companyID)
-	classifications, _ := h.service.ListClassifications(r.Context())
+	classifications, _ := h.service.ListClassifications(r.Context(), currentCompany(r))
 
 	h.render(w, r, "pages/documents/library.html", "Document Library", map[string]any{
 		"Documents":       docs,
@@ -134,7 +134,7 @@ func (h *Handler) listDocuments(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) newDocumentForm(w http.ResponseWriter, r *http.Request) {
 	companyID := currentCompany(r)
 	categories, _ := h.service.ListCategories(r.Context(), companyID)
-	classifications, _ := h.service.ListClassifications(r.Context())
+	classifications, _ := h.service.ListClassifications(r.Context(), currentCompany(r))
 	h.render(w, r, "pages/documents/document_new.html", "New Document", map[string]any{
 		"Categories":      categories,
 		"Classifications": classifications,
@@ -646,7 +646,7 @@ func (h *Handler) createCategory(w http.ResponseWriter, r *http.Request) {
 // ============================================================================
 
 func (h *Handler) listClassifications(w http.ResponseWriter, r *http.Request) {
-	classifications, err := h.service.ListClassifications(r.Context())
+	classifications, err := h.service.ListClassifications(r.Context(), currentCompany(r))
 	if err != nil {
 		h.logger.Error("list classifications", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)

@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/html"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/app"
 )
 
 // The tenant sweep signs in an administrator of the seeded company and one of
@@ -152,7 +154,12 @@ func (f *httpSuite) watchWrites() func() []string {
 	}
 }
 
-func TestTenantSweep(t *testing.T) {
+func TestTenantSweep(t *testing.T) { tenantSweep(t) }
+
+// TestRealisticTenantSweep has records to open in far more modules.
+func TestRealisticTenantSweep(t *testing.T) { tenantSweep(t) }
+
+func tenantSweep(t *testing.T) {
 	f := newHTTPSuiteFor(t, "full")
 	seeded := f.id(`SELECT MIN(id) FROM companies`)
 	other, otherCustomer, _ := f.company("B")
@@ -345,4 +352,12 @@ func matchesPattern(pattern, path string) bool {
 		}
 	}
 	return true
+}
+
+// TestEveryRecordInAPathHasAnOwner demands a decision for each route with a
+// parameter: the company of the record, or the reason why there is none.
+func TestEveryRecordInAPathHasAnOwner(t *testing.T) {
+	missing, err := app.UncheckedRecordPaths(newSweepApp(t, "full"))
+	require.NoError(t, err)
+	require.Empty(t, missing, "add them to pathRecords or otherPaths in internal/app/record_access.go")
 }

@@ -739,7 +739,7 @@ type Querier interface {
 	// =============================================================================
 	// DOCUMENT CLASSIFICATIONS
 	// =============================================================================
-	ListDocumentClassifications(ctx context.Context) ([]DocumentClassification, error)
+	ListDocumentClassifications(ctx context.Context, companyID int64) ([]DocumentClassification, error)
 	ListDocumentLinks(ctx context.Context, documentVersionID int64) ([]DocumentLink, error)
 	// =============================================================================
 	// DOCUMENT NUMBERING RULES

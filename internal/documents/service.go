@@ -842,8 +842,8 @@ func (s *Service) failDisposition(ctx context.Context, id int64, errMsg string) 
 }
 
 // ListClassifications returns all active classifications.
-func (s *Service) ListClassifications(ctx context.Context) ([]DocumentClassification, error) {
-	return s.repo.ListClassifications(ctx)
+func (s *Service) ListClassifications(ctx context.Context, companyID int64) ([]DocumentClassification, error) {
+	return s.repo.ListClassifications(ctx, companyID)
 }
 
 // GetClassification returns a classification by ID.

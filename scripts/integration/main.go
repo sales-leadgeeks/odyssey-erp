@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,10 @@ import (
 // liveServerTests need ODYSSEY_E2E_URL and are run by the E2E route sweep.
 var liveServerTests = regexp.MustCompile(`^(TestRegressionFlow|TestVisual\w*)$`)
 
+// realisticTests run on a database that also holds the realistic demo data:
+// several companies with records of every module.
+var realisticTests = regexp.MustCompile(`^TestRealistic`)
+
 // dbPrefix names this run's databases, so two runs can share a server.
 var dbPrefix = fmt.Sprintf("odyssey_itest_%d_", os.Getpid())
 
@@ -44,6 +49,7 @@ type shard struct {
 	name  string
 	pkg   string
 	tests []string
+	data  string // the template this shard runs on
 	log   bytes.Buffer
 	err   error
 }
@@ -101,7 +107,16 @@ func execute(ctx context.Context, run string, shardCount int, logDir string) err
 	for i, pkg := range packages {
 		tests := compiled[i][pkg]
 		total += len(tests)
-		work = append(work, split(pkg, tests, shardCount)...)
+		var plain, realistic []string
+		for _, name := range tests {
+			if realisticTests.MatchString(name) {
+				realistic = append(realistic, name)
+			} else {
+				plain = append(plain, name)
+			}
+		}
+		work = append(work, split(pkg, "template", plain, shardCount)...)
+		work = append(work, split(pkg, "realistic", realistic, shardCount)...)
 	}
 	if total == 0 {
 		return errors.New("no integration test matches")
@@ -118,12 +133,22 @@ func execute(ctx context.Context, run string, shardCount int, logDir string) err
 		return err
 	}
 	defer drop(ctx, admin, template)
-	if err := prepare(ctx, withDatabase(target, template)); err != nil {
+	if err := prepare(ctx, withDatabase(target, template), "migrate-up", "seed", "seed-phase4"); err != nil {
 		return err
 	}
-	for i := range work {
+	if slices.ContainsFunc(work, func(s *shard) bool { return s.data == "realistic" }) {
+		realistic := dbPrefix + "realistic"
+		if err := recreate(ctx, admin, realistic, template); err != nil {
+			return err
+		}
+		defer drop(ctx, admin, realistic)
+		if err := prepare(ctx, withDatabase(target, realistic), "seed-realistic"); err != nil {
+			return err
+		}
+	}
+	for i, s := range work {
 		name := fmt.Sprintf("%s%d", dbPrefix, i)
-		if err := recreate(ctx, admin, name, template); err != nil {
+		if err := recreate(ctx, admin, name, dbPrefix+s.data); err != nil {
 			return err
 		}
 		defer drop(ctx, admin, name)
@@ -222,14 +247,14 @@ func compile(ctx context.Context, pkg, bin string, filter *regexp.Regexp) ([]str
 }
 
 // split deals tests out round-robin, at least three to a database.
-func split(pkg string, tests []string, shards int) []*shard {
+func split(pkg, data string, tests []string, shards int) []*shard {
 	if len(tests) == 0 {
 		return nil
 	}
 	n := max(1, min(shards, len(tests)/3))
 	out := make([]*shard, n)
 	for i := range out {
-		out[i] = &shard{pkg: pkg, name: fmt.Sprintf("%s#%d", pkg, i)}
+		out[i] = &shard{pkg: pkg, data: data, name: fmt.Sprintf("%s#%s%d", pkg, strings.TrimPrefix(data, "template"), i)}
 	}
 	for i, name := range tests {
 		out[i%n].tests = append(out[i%n].tests, name)
@@ -249,8 +274,8 @@ func testEnv(dsn string) []string {
 	return append(os.Environ(), "PG_DSN="+dsn, "ODYSSEY_PG_DSN=", "ODYSSEY_TEST_MODE=1", "GOTENBERG_URL=http://127.0.0.1:0", "ODYSSEY_E2E_URL=")
 }
 
-func prepare(ctx context.Context, dsn string) error {
-	for _, target := range []string{"migrate-up", "seed", "seed-phase4"} {
+func prepare(ctx context.Context, dsn string, targets ...string) error {
+	for _, target := range targets {
 		cmd := exec.CommandContext(ctx, "make", target)
 		cmd.Env = append(os.Environ(), "PG_DSN="+dsn, "APP_ENV=development")
 		if out, err := cmd.CombinedOutput(); err != nil {

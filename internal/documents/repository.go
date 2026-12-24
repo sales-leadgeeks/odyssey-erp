@@ -33,8 +33,8 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 
 // Classifications
 
-func (r *Repository) ListClassifications(ctx context.Context) ([]DocumentClassification, error) {
-	rows, err := r.queries.ListDocumentClassifications(ctx)
+func (r *Repository) ListClassifications(ctx context.Context, companyID int64) ([]DocumentClassification, error) {
+	rows, err := r.queries.ListDocumentClassifications(ctx, companyID)
 	if err != nil {
 		return nil, err
 	}

@@ -83,3 +83,25 @@ not add new ones for new code.
 - Ensure forms include hidden CSRF token inputs.
 
 Adhering to these patterns keeps our handlers predictable, testable, and easy to maintain.
+
+## Records of another company
+
+`internal/app/record_access.go` refuses a request that names a record of another
+company before any handler runs. It knows the company of a record from two tables:
+
+- `pathRecords`: the route pattern up to the parameter, for example
+  `/payroll/{id}`, and the query that finds the owner. `ownedBy("payroll_runs")`
+  is enough for a table with a `company_id`.
+- `recordFields`: the name of a form or JSON field, for example `supplier_id`,
+  with a path prefix where the same name means something else.
+
+Add an entry with each new route or field. What has no company, or is judged by
+the module, goes into `otherPaths` or `otherFields` with the reason. Three tests
+hold this together: `TestEveryRecordInAPathHasAnOwner` and
+`TestEveryRecordInAFormHasAnOwner` fail on a missing entry, and
+`TestRealisticRecordAccess` runs every query against the schema and tries the
+demo data as its own company, as another one and without any.
+
+The check does not replace the filter in the query. Lists, record numbers,
+workers and API keys do not pass through it, and it leaves records without a
+company to the module.

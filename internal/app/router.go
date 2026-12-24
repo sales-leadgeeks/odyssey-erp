@@ -306,6 +306,9 @@ func NewRouter(params RouterParams) http.Handler {
 	r.Use(activeUserMiddleware(poolUserActiveLookup(params.Pool), params.SessionManager, params.Logger))
 	r.Use(requireSignIn)
 	r.Use(activeCompanyMiddleware(params.Pool, params.Logger, globalRoles))
+	if params.Pool != nil {
+		r.Use(recordAccess(params.Pool, r, params.Logger))
+	}
 	// Only the v0.11-finance profile checks route permissions in the active
 	// company/branch scope (rbac.ScopedRoute, rbac_user_role_assignments).
 	// v0.10-core keeps the rc.11 contract: permissions come only from

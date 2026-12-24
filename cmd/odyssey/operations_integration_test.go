@@ -63,7 +63,7 @@ func TestSplittingAnOperationMakesRoomBehindIt(t *testing.T) {
 		operations[i] = f.id(`INSERT INTO mrp_work_order_operations(company_id,work_order_id,work_center_id,sequence,code,name,planned_run_minutes) VALUES($1,$2,$3,$4,$5,$5,60) RETURNING id`, company, order, center, i+1, fmt.Sprintf("OP%d", i+1))
 	}
 	path := fmt.Sprintf("/mrp/operations/%d/split", operations[0])
-	require.Equal(t, http.StatusBadRequest, f.signIn("outsider").sendJSON(http.MethodPost, path, `{"run_minutes":20}`).Code)
+	require.Equal(t, http.StatusNotFound, f.signIn("outsider").sendJSON(http.MethodPost, path, `{"run_minutes":20}`).Code)
 	c := f.signIn("planner")
 	require.Equal(t, http.StatusBadRequest, c.sendJSON(http.MethodPost, path, `{"run_minutes":60}`).Code, "nothing would be left")
 	w := c.sendJSON(http.MethodPost, path, `{"run_minutes":20}`)
