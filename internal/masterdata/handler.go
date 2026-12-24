@@ -56,7 +56,7 @@ func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, c
 
 	// Handlers
 	companiesHandler := companies.NewHandler(logger, companyService, templates, csrf, sessions, rbac)
-	branchesHandler := branches.NewHandler(logger, branchService, companyService, templates, csrf, sessions, rbac)
+	branchesHandler := branches.NewHandler(logger, branchService, templates, csrf, sessions, rbac)
 	warehousesHandler := warehouses.NewHandler(logger, warehouseService, branchService, templates, csrf, sessions, rbac)
 	// (Note: warehouse handler needs branchService for list options)
 

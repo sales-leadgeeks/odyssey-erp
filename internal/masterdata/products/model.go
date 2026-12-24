@@ -23,6 +23,7 @@ type Product struct {
 	TrackSerial         bool       `json:"track_serial"`
 	TaxID               int64      `json:"tax_id"`
 	IsActive            bool       `json:"is_active"`
+	ForEveryone         bool       `json:"-"` // new products only: every company uses it
 	DeletedAt           *time.Time `json:"deleted_at,omitempty"`
 	CreatedAt           time.Time  `json:"created_at"` // not in DB, kept for backward compat
 	UpdatedAt           time.Time  `json:"updated_at"` // not in DB, kept for backward compat

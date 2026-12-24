@@ -31,9 +31,9 @@ func NewRepository(pool *pgxpool.Pool) Repository {
 
 // List uses dynamic query (not sqlc) due to filter complexity
 func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Supplier, int, error) {
-	query := `SELECT id, code, name, address, email, phone, is_active FROM suppliers WHERE 1=1`
-	args := []interface{}{}
-	argCount := 0
+	query := `SELECT id, code, name, address, email, phone, is_active FROM suppliers t WHERE ` + shared.Suppliers.Visible
+	args := shared.ScopeFrom(ctx).Args()
+	argCount := len(args)
 
 	if filters.Search != "" {
 		argCount++
@@ -42,11 +42,11 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Su
 	}
 
 	// Count
-	countQuery := `SELECT COUNT(*) FROM suppliers WHERE 1=1`
-	countArgs := []interface{}{}
+	countQuery := `SELECT COUNT(*) FROM suppliers t WHERE ` + shared.Suppliers.Visible
+	countArgs := shared.ScopeFrom(ctx).Args()
 	if filters.Search != "" {
 		countArgs = append(countArgs, "%"+filters.Search+"%")
-		countQuery += ` AND (name ILIKE $1 OR code ILIKE $1)`
+		countQuery += ` AND (name ILIKE $3 OR code ILIKE $3)`
 	}
 
 	var total int
@@ -91,6 +91,9 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Su
 
 // Get uses sqlc generated query
 func (r *repository) Get(ctx context.Context, id int64) (Supplier, error) {
+	if err := shared.Find(ctx, r.pool, shared.Suppliers, id, false); err != nil {
+		return Supplier{}, err
+	}
 	row, err := r.queries.GetSupplier(ctx, id)
 	if err != nil {
 		return Supplier{}, err
@@ -108,13 +111,18 @@ func (r *repository) Get(ctx context.Context, id int64) (Supplier, error) {
 
 // Create uses sqlc generated query
 func (r *repository) Create(ctx context.Context, supplier Supplier) (Supplier, error) {
+	owner, err := shared.OwnerOf(ctx, supplier.ForEveryone)
+	if err != nil {
+		return Supplier{}, err
+	}
 	row, err := r.queries.CreateSupplier(ctx, sqlc.CreateSupplierParams{
-		Code:     supplier.Code,
-		Name:     supplier.Name,
-		Phone:    supplier.Phone,
-		Email:    supplier.Email,
-		Address:  supplier.Address,
-		IsActive: supplier.IsActive,
+		Code:      supplier.Code,
+		Name:      supplier.Name,
+		Phone:     supplier.Phone,
+		Email:     supplier.Email,
+		Address:   supplier.Address,
+		IsActive:  supplier.IsActive,
+		CompanyID: shared.Int8(owner),
 	})
 	if err != nil {
 		return Supplier{}, err
@@ -126,6 +134,9 @@ func (r *repository) Create(ctx context.Context, supplier Supplier) (Supplier, e
 
 // Update uses sqlc generated query
 func (r *repository) Update(ctx context.Context, id int64, supplier Supplier) error {
+	if err := shared.Find(ctx, r.pool, shared.Suppliers, id, true); err != nil {
+		return err
+	}
 	return r.queries.UpdateSupplier(ctx, sqlc.UpdateSupplierParams{
 		Code:     supplier.Code,
 		Name:     supplier.Name,
@@ -137,9 +148,8 @@ func (r *repository) Update(ctx context.Context, id int64, supplier Supplier) er
 	})
 }
 
-// Delete uses sqlc generated query
 func (r *repository) Delete(ctx context.Context, id int64) error {
-	return r.queries.DeleteSupplier(ctx, id)
+	return shared.Delete(ctx, r.pool, shared.Suppliers, id)
 }
 
 func sortOrder(sortBy, sortDir string) string {

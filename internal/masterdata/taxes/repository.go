@@ -32,9 +32,9 @@ func NewRepository(pool *pgxpool.Pool) Repository {
 
 // List uses dynamic query (not sqlc) due to filter complexity
 func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Tax, int, error) {
-	query := `SELECT id, code, name, rate FROM taxes WHERE 1=1`
-	args := []interface{}{}
-	argCount := 0
+	query := `SELECT id, code, name, rate FROM taxes t WHERE ` + shared.Taxes.Visible
+	args := shared.ScopeFrom(ctx).Args()
+	argCount := len(args)
 
 	if filters.Search != "" {
 		argCount++
@@ -43,11 +43,11 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Ta
 	}
 
 	// Count
-	countQuery := `SELECT COUNT(*) FROM taxes WHERE 1=1`
-	countArgs := []interface{}{}
+	countQuery := `SELECT COUNT(*) FROM taxes t WHERE ` + shared.Taxes.Visible
+	countArgs := shared.ScopeFrom(ctx).Args()
 	if filters.Search != "" {
 		countArgs = append(countArgs, "%"+filters.Search+"%")
-		countQuery += ` AND (name ILIKE $1 OR code ILIKE $1)`
+		countQuery += ` AND (name ILIKE $3 OR code ILIKE $3)`
 	}
 
 	var total int
@@ -92,6 +92,9 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Ta
 
 // Get uses sqlc generated query
 func (r *repository) Get(ctx context.Context, id int64) (Tax, error) {
+	if err := shared.Find(ctx, r.pool, shared.Taxes, id, false); err != nil {
+		return Tax{}, err
+	}
 	row, err := r.queries.GetTax(ctx, id)
 	if err != nil {
 		return Tax{}, err
@@ -111,10 +114,13 @@ func (r *repository) Get(ctx context.Context, id int64) (Tax, error) {
 
 // Create uses sqlc generated query
 func (r *repository) Create(ctx context.Context, tax Tax) (Tax, error) {
+	if !shared.ScopeFrom(ctx).Shared {
+		return Tax{}, shared.ErrSharedRecord
+	}
 	row, err := r.queries.CreateTax(ctx, sqlc.CreateTaxParams{
 		Code: tax.Code,
 		Name: tax.Name,
-		Rate: pgtype.Numeric{Valid: true},
+		Rate: rateOf(tax.Rate),
 	})
 	if err != nil {
 		return Tax{}, err
@@ -134,17 +140,26 @@ func (r *repository) Create(ctx context.Context, tax Tax) (Tax, error) {
 
 // Update uses sqlc generated query
 func (r *repository) Update(ctx context.Context, id int64, tax Tax) error {
+	if err := shared.Find(ctx, r.pool, shared.Taxes, id, true); err != nil {
+		return err
+	}
 	return r.queries.UpdateTax(ctx, sqlc.UpdateTaxParams{
 		Code: tax.Code,
 		Name: tax.Name,
-		Rate: pgtype.Numeric{Valid: true},
+		Rate: rateOf(tax.Rate),
 		ID:   id,
 	})
 }
 
-// Delete uses sqlc generated query
 func (r *repository) Delete(ctx context.Context, id int64) error {
-	return r.queries.DeleteTax(ctx, id)
+	return shared.Delete(ctx, r.pool, shared.Taxes, id)
+}
+
+func rateOf(rate float64) pgtype.Numeric {
+	var n pgtype.Numeric
+	// The handler accepts plain decimals only, which always scan.
+	_ = n.Scan(strconv.FormatFloat(rate, 'f', -1, 64))
+	return n
 }
 
 func sortOrder(sortBy, sortDir string) string {

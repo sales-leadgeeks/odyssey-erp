@@ -33,9 +33,9 @@ func NewRepository(pool *pgxpool.Pool) Repository {
 
 // List uses dynamic query (not sqlc) due to filter complexity
 func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Category, int, error) {
-	query := `SELECT id, code, name, parent_id FROM categories WHERE 1=1`
-	args := []interface{}{}
-	argCount := 0
+	query := `SELECT id, code, name, parent_id FROM categories t WHERE ` + shared.Categories.Visible
+	args := shared.ScopeFrom(ctx).Args()
+	argCount := len(args)
 
 	if filters.Search != "" {
 		argCount++
@@ -44,11 +44,11 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Ca
 	}
 
 	// Count
-	countQuery := `SELECT COUNT(*) FROM categories WHERE 1=1`
-	countArgs := []interface{}{}
+	countQuery := `SELECT COUNT(*) FROM categories t WHERE ` + shared.Categories.Visible
+	countArgs := shared.ScopeFrom(ctx).Args()
 	if filters.Search != "" {
 		countArgs = append(countArgs, "%"+filters.Search+"%")
-		countQuery += ` AND (name ILIKE $1 OR code ILIKE $1)`
+		countQuery += ` AND (name ILIKE $3 OR code ILIKE $3)`
 	}
 
 	var total int
@@ -93,6 +93,9 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Ca
 
 // Get uses sqlc generated query
 func (r *repository) Get(ctx context.Context, id int64) (Category, error) {
+	if err := shared.Find(ctx, r.pool, shared.Categories, id, false); err != nil {
+		return Category{}, err
+	}
 	row, err := r.queries.GetCategory(ctx, id)
 	if err != nil {
 		return Category{}, err
@@ -106,8 +109,13 @@ func (r *repository) Get(ctx context.Context, id int64) (Category, error) {
 
 // Create uses sqlc generated query
 func (r *repository) Create(ctx context.Context, category Category) (Category, error) {
+	owner, err := shared.OwnerOf(ctx, false)
+	if err != nil {
+		return Category{}, err
+	}
 	now := time.Now()
 	row, err := r.queries.CreateCategory(ctx, sqlc.CreateCategoryParams{
+		CompanyID: shared.Int8(owner),
 		Code:      category.Code,
 		Name:      category.Name,
 		CreatedAt: pgtype.Timestamptz{Time: now, Valid: true},
@@ -125,6 +133,9 @@ func (r *repository) Create(ctx context.Context, category Category) (Category, e
 
 // Update uses sqlc generated query
 func (r *repository) Update(ctx context.Context, id int64, category Category) error {
+	if err := shared.Find(ctx, r.pool, shared.Categories, id, true); err != nil {
+		return err
+	}
 	return r.queries.UpdateCategory(ctx, sqlc.UpdateCategoryParams{
 		Code:      category.Code,
 		Name:      category.Name,
@@ -133,9 +144,8 @@ func (r *repository) Update(ctx context.Context, id int64, category Category) er
 	})
 }
 
-// Delete uses sqlc generated query
 func (r *repository) Delete(ctx context.Context, id int64) error {
-	return r.queries.DeleteCategory(ctx, id)
+	return shared.Delete(ctx, r.pool, shared.Categories, id)
 }
 
 func sortOrder(sortBy, sortDir string) string {

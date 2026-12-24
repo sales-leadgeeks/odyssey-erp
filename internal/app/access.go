@@ -2,11 +2,16 @@ package app
 
 import (
 	"crypto/subtle"
+	"errors"
+	"log/slog"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 
+	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -131,4 +136,48 @@ func (p RouterParams) metricsAccess(next http.Handler) http.Handler {
 // module's own API.
 func (p RouterParams) modulePage(r chi.Router, path, template, title string, permissions ...string) {
 	r.With(requireActiveCompany, p.scoped, p.RBACMiddleware.RequireAny(permissions...)).Get(path, moduleDashboardHandler(p, template, title, path))
+}
+
+// masterDataScope says which companies and shared records a request may reach
+// in the master data. Companies, and records that every company uses, change
+// for all: that takes org.edit, or an installation with one company.
+func (p RouterParams) masterDataScope(globalRoles []string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return p.scoped(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			scope, err := p.loadMasterDataScope(r, globalRoles)
+			if err != nil {
+				if p.Logger != nil {
+					p.Logger.Error("master data scope", slog.Any("error", err))
+				}
+				shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(mdshared.WithScope(r.Context(), scope)))
+		}))
+	}
+}
+
+func (p RouterParams) loadMasterDataScope(r *http.Request, globalRoles []string) (mdshared.Scope, error) {
+	var scope mdshared.Scope
+	sess := shared.SessionFromContext(r.Context())
+	if sess == nil || p.Pool == nil {
+		return scope, nil // the route's own guard refuses it
+	}
+	scope.UserID, _ = strconv.ParseInt(sess.User(), 10, 64)
+	scope.CompanyID, _ = strconv.ParseInt(sess.Get("company_id"), 10, 64)
+	companies, err := loadWorkspaceCompanies(r.Context(), p.Pool, scope.UserID, globalRoles)
+	if err != nil {
+		return scope, err
+	}
+	for _, c := range companies {
+		scope.Companies = append(scope.Companies, c.ID)
+	}
+	granted, err := p.RBACMiddleware.Granted(r)
+	if err != nil && !errors.Is(err, rbac.ErrNoRequestUser) {
+		return scope, err
+	}
+	if scope.Shared = slices.Contains(granted, shared.PermOrgEdit); !scope.Shared {
+		err = p.Pool.QueryRow(r.Context(), `SELECT COUNT(*) <= 1 FROM companies`).Scan(&scope.Shared)
+	}
+	return scope, err
 }

@@ -10,4 +10,6 @@ type Supplier struct {
 	Email    string `json:"email"`
 	Phone    string `json:"phone"`
 	IsActive bool   `json:"is_active"`
+
+	ForEveryone bool `json:"-"` // new suppliers only: every company uses it
 }

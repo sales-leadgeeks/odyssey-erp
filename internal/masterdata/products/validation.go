@@ -18,6 +18,9 @@ func (s *Service) validate(p Product) error {
 	if p.CostMethod != "AVG" && p.CostMethod != "FIFO" {
 		return errors.New("cost method must be AVG or FIFO")
 	}
+	if p.Price < 0 {
+		return errors.New("price cannot be negative")
+	}
 	if p.MinStock < 0 || p.ReorderTarget < 0 {
 		return errors.New("stock thresholds cannot be negative")
 	}

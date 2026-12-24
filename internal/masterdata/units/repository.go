@@ -33,9 +33,9 @@ func NewRepository(pool *pgxpool.Pool) Repository {
 
 // List uses dynamic query (not sqlc) due to filter complexity
 func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Unit, int, error) {
-	query := `SELECT id, code, name FROM units WHERE 1=1`
-	args := []interface{}{}
-	argCount := 0
+	query := `SELECT id, code, name FROM units t WHERE ` + shared.Units.Visible
+	args := shared.ScopeFrom(ctx).Args()
+	argCount := len(args)
 
 	if filters.Search != "" {
 		argCount++
@@ -44,11 +44,11 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Un
 	}
 
 	// Count
-	countQuery := `SELECT COUNT(*) FROM units WHERE 1=1`
-	countArgs := []interface{}{}
+	countQuery := `SELECT COUNT(*) FROM units t WHERE ` + shared.Units.Visible
+	countArgs := shared.ScopeFrom(ctx).Args()
 	if filters.Search != "" {
 		countArgs = append(countArgs, "%"+filters.Search+"%")
-		countQuery += ` AND (name ILIKE $1 OR code ILIKE $1)`
+		countQuery += ` AND (name ILIKE $3 OR code ILIKE $3)`
 	}
 
 	var total int
@@ -93,6 +93,9 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Un
 
 // Get uses sqlc generated query
 func (r *repository) Get(ctx context.Context, id int64) (Unit, error) {
+	if err := shared.Find(ctx, r.pool, shared.Units, id, false); err != nil {
+		return Unit{}, err
+	}
 	row, err := r.queries.GetUnit(ctx, id)
 	if err != nil {
 		return Unit{}, err
@@ -106,6 +109,9 @@ func (r *repository) Get(ctx context.Context, id int64) (Unit, error) {
 
 // Create uses sqlc generated query
 func (r *repository) Create(ctx context.Context, unit Unit) (Unit, error) {
+	if !shared.ScopeFrom(ctx).Shared {
+		return Unit{}, shared.ErrSharedRecord
+	}
 	now := time.Now()
 	row, err := r.queries.CreateUnit(ctx, sqlc.CreateUnitParams{
 		Code:      unit.Code,
@@ -125,6 +131,9 @@ func (r *repository) Create(ctx context.Context, unit Unit) (Unit, error) {
 
 // Update uses sqlc generated query
 func (r *repository) Update(ctx context.Context, id int64, unit Unit) error {
+	if err := shared.Find(ctx, r.pool, shared.Units, id, true); err != nil {
+		return err
+	}
 	return r.queries.UpdateUnit(ctx, sqlc.UpdateUnitParams{
 		Code:      unit.Code,
 		Name:      unit.Name,
@@ -133,9 +142,8 @@ func (r *repository) Update(ctx context.Context, id int64, unit Unit) error {
 	})
 }
 
-// Delete uses sqlc generated query
 func (r *repository) Delete(ctx context.Context, id int64) error {
-	return r.queries.DeleteUnit(ctx, id)
+	return shared.Delete(ctx, r.pool, shared.Units, id)
 }
 
 func sortOrder(sortBy, sortDir string) string {

@@ -33,9 +33,9 @@ func NewRepository(pool *pgxpool.Pool) Repository {
 
 // List uses dynamic query (not sqlc) due to filter complexity
 func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Warehouse, int, error) {
-	query := `SELECT id, branch_id, code, name, address FROM warehouses WHERE 1=1`
-	args := []interface{}{}
-	argCount := 0
+	query := `SELECT id, branch_id, code, name, address FROM warehouses t WHERE ` + shared.Warehouses.Visible
+	args := shared.ScopeFrom(ctx).Args()
+	argCount := len(args)
 
 	if filters.BranchID != nil {
 		argCount++
@@ -50,9 +50,9 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Wa
 	}
 
 	// Count
-	countQuery := `SELECT COUNT(*) FROM warehouses WHERE 1=1`
-	countArgs := []interface{}{}
-	countArgCount := 0
+	countQuery := `SELECT COUNT(*) FROM warehouses t WHERE ` + shared.Warehouses.Visible
+	countArgs := shared.ScopeFrom(ctx).Args()
+	countArgCount := len(countArgs)
 
 	if filters.BranchID != nil {
 		countArgCount++
@@ -109,6 +109,9 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Wa
 
 // Get uses sqlc generated query
 func (r *repository) Get(ctx context.Context, id int64) (Warehouse, error) {
+	if err := shared.Find(ctx, r.pool, shared.Warehouses, id, false); err != nil {
+		return Warehouse{}, err
+	}
 	row, err := r.queries.GetWarehouse(ctx, id)
 	if err != nil {
 		return Warehouse{}, err
@@ -124,6 +127,9 @@ func (r *repository) Get(ctx context.Context, id int64) (Warehouse, error) {
 
 // Create uses sqlc generated query
 func (r *repository) Create(ctx context.Context, warehouse Warehouse) (Warehouse, error) {
+	if err := shared.Choice(ctx, r.pool, shared.Branches, warehouse.BranchID); err != nil {
+		return Warehouse{}, err
+	}
 	now := time.Now()
 	row, err := r.queries.CreateWarehouse(ctx, sqlc.CreateWarehouseParams{
 		BranchID:  warehouse.BranchID,
@@ -147,6 +153,12 @@ func (r *repository) Create(ctx context.Context, warehouse Warehouse) (Warehouse
 
 // Update uses sqlc generated query
 func (r *repository) Update(ctx context.Context, id int64, warehouse Warehouse) error {
+	if err := shared.Choice(ctx, r.pool, shared.Branches, warehouse.BranchID); err != nil {
+		return err
+	}
+	if err := shared.Find(ctx, r.pool, shared.Warehouses, id, true); err != nil {
+		return err
+	}
 	return r.queries.UpdateWarehouse(ctx, sqlc.UpdateWarehouseParams{
 		BranchID:  warehouse.BranchID,
 		Code:      warehouse.Code,
@@ -157,9 +169,8 @@ func (r *repository) Update(ctx context.Context, id int64, warehouse Warehouse) 
 	})
 }
 
-// Delete uses sqlc generated query
 func (r *repository) Delete(ctx context.Context, id int64) error {
-	return r.queries.DeleteWarehouse(ctx, id)
+	return shared.Delete(ctx, r.pool, shared.Warehouses, id)
 }
 
 func sortOrder(sortBy, sortDir string) string {

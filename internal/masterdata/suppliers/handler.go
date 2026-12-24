@@ -96,6 +96,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		Address: r.PostFormValue("address"),
 		Email:   r.PostFormValue("email"),
 		Phone:   r.PostFormValue("phone"),
+
+		IsActive: r.PostFormValue("is_active") == "on", ForEveryone: r.PostFormValue("for_everyone") == "on",
 	}
 
 	created, err := h.service.Create(r.Context(), supplier)
@@ -149,6 +151,8 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		Address: r.PostFormValue("address"),
 		Email:   r.PostFormValue("email"),
 		Phone:   r.PostFormValue("phone"),
+
+		IsActive: r.PostFormValue("is_active") == "on", ForEveryone: r.PostFormValue("for_everyone") == "on",
 	}
 
 	err = h.service.Update(r.Context(), id, supplier)
@@ -182,6 +186,7 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, template string, data map[string]any, status int) {
+	data["MayShare"] = shared.ScopeFrom(r.Context()).Shared
 	sess := internalShared.SessionFromContext(r.Context())
 	csrfToken, _ := h.csrf.EnsureToken(r.Context(), sess)
 	var flash *internalShared.FlashMessage

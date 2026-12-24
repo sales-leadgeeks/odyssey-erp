@@ -49,8 +49,8 @@ func (q *Queries) CreateBranch(ctx context.Context, arg CreateBranchParams) (Bra
 }
 
 const createCategory = `-- name: CreateCategory :one
-INSERT INTO categories (code, name, created_at, updated_at) 
-VALUES ($1, $2, $3, $4) 
+INSERT INTO categories (code, name, created_at, updated_at, company_id)
+VALUES ($1, $2, $3, $4, $5)
 RETURNING id, code, name, parent_id, company_id, created_at, updated_at
 `
 
@@ -59,6 +59,7 @@ type CreateCategoryParams struct {
 	Name      string             `json:"name"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	CompanyID pgtype.Int8        `json:"company_id"`
 }
 
 type CreateCategoryRow struct {
@@ -77,6 +78,7 @@ func (q *Queries) CreateCategory(ctx context.Context, arg CreateCategoryParams) 
 		arg.Name,
 		arg.CreatedAt,
 		arg.UpdatedAt,
+		arg.CompanyID,
 	)
 	var i CreateCategoryRow
 	err := row.Scan(
@@ -196,18 +198,19 @@ func (q *Queries) CreateProduct(ctx context.Context, arg CreateProductParams) (C
 }
 
 const createSupplier = `-- name: CreateSupplier :one
-INSERT INTO suppliers (code, name, phone, email, address, is_active) 
-VALUES ($1, $2, $3, $4, $5, $6) 
+INSERT INTO suppliers (code, name, phone, email, address, is_active, company_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id, code, name, phone, email, address, is_active, company_id
 `
 
 type CreateSupplierParams struct {
-	Code     string `json:"code"`
-	Name     string `json:"name"`
-	Phone    string `json:"phone"`
-	Email    string `json:"email"`
-	Address  string `json:"address"`
-	IsActive bool   `json:"is_active"`
+	Code      string      `json:"code"`
+	Name      string      `json:"name"`
+	Phone     string      `json:"phone"`
+	Email     string      `json:"email"`
+	Address   string      `json:"address"`
+	IsActive  bool        `json:"is_active"`
+	CompanyID pgtype.Int8 `json:"company_id"`
 }
 
 type CreateSupplierRow struct {
@@ -229,6 +232,7 @@ func (q *Queries) CreateSupplier(ctx context.Context, arg CreateSupplierParams) 
 		arg.Email,
 		arg.Address,
 		arg.IsActive,
+		arg.CompanyID,
 	)
 	var i CreateSupplierRow
 	err := row.Scan(
@@ -334,75 +338,12 @@ func (q *Queries) CreateWarehouse(ctx context.Context, arg CreateWarehouseParams
 	return i, err
 }
 
-const deleteBranch = `-- name: DeleteBranch :exec
-DELETE FROM branches WHERE id = $1
-`
-
-func (q *Queries) DeleteBranch(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteBranch, id)
-	return err
-}
-
-const deleteCategory = `-- name: DeleteCategory :exec
-DELETE FROM categories WHERE id = $1
-`
-
-func (q *Queries) DeleteCategory(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteCategory, id)
-	return err
-}
-
-const deleteCompany = `-- name: DeleteCompany :exec
-DELETE FROM companies WHERE id = $1
-`
-
-func (q *Queries) DeleteCompany(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteCompany, id)
-	return err
-}
-
 const deleteProduct = `-- name: DeleteProduct :exec
 DELETE FROM products WHERE id = $1
 `
 
 func (q *Queries) DeleteProduct(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, deleteProduct, id)
-	return err
-}
-
-const deleteSupplier = `-- name: DeleteSupplier :exec
-DELETE FROM suppliers WHERE id = $1
-`
-
-func (q *Queries) DeleteSupplier(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteSupplier, id)
-	return err
-}
-
-const deleteTax = `-- name: DeleteTax :exec
-DELETE FROM taxes WHERE id = $1
-`
-
-func (q *Queries) DeleteTax(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteTax, id)
-	return err
-}
-
-const deleteUnit = `-- name: DeleteUnit :exec
-DELETE FROM units WHERE id = $1
-`
-
-func (q *Queries) DeleteUnit(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteUnit, id)
-	return err
-}
-
-const deleteWarehouse = `-- name: DeleteWarehouse :exec
-DELETE FROM warehouses WHERE id = $1
-`
-
-func (q *Queries) DeleteWarehouse(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteWarehouse, id)
 	return err
 }
 

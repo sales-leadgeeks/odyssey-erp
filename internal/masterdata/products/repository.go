@@ -35,9 +35,9 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Pr
 	// Note: DB uses 'sku' column, but we map to 'code' for backward compatibility
 	query := `SELECT id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at,
 		cost_method, min_stock, reorder_target, preferred_supplier_id, track_batch, track_serial
-		FROM products WHERE 1=1`
-	args := []interface{}{}
-	argCount := 0
+		FROM products t WHERE ` + shared.Products.Visible
+	args := shared.ScopeFrom(ctx).Args()
+	argCount := len(args)
 
 	if filters.CategoryID != nil {
 		argCount++
@@ -58,9 +58,9 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Pr
 	}
 
 	// Count
-	countQuery := `SELECT COUNT(*) FROM products WHERE 1=1`
-	countArgs := []interface{}{}
-	countArgCount := 0
+	countQuery := `SELECT COUNT(*) FROM products t WHERE ` + shared.Products.Visible
+	countArgs := shared.ScopeFrom(ctx).Args()
+	countArgCount := len(countArgs)
 
 	if filters.CategoryID != nil {
 		countArgCount++
@@ -147,6 +147,9 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Pr
 }
 
 func (r *repository) Get(ctx context.Context, id int64) (Product, error) {
+	if err := shared.Find(ctx, r.pool, shared.Products, id, false); err != nil {
+		return Product{}, err
+	}
 	items, _, err := r.listByQuery(ctx, `WHERE id = $1`, []interface{}{id})
 	if err != nil {
 		return Product{}, err
@@ -157,16 +160,33 @@ func (r *repository) Get(ctx context.Context, id int64) (Product, error) {
 	return items[0], nil
 }
 
+// choices checks what the form refers to.
+func (r *repository) choices(ctx context.Context, product Product) error {
+	for table, id := range map[*shared.Table]int64{&shared.Categories: product.CategoryID, &shared.Suppliers: product.PreferredSupplierID} {
+		if err := shared.Choice(ctx, r.pool, *table, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *repository) Create(ctx context.Context, product Product) (Product, error) {
+	owner, err := shared.OwnerOf(ctx, product.ForEveryone)
+	if err != nil {
+		return Product{}, err
+	}
+	if err := r.choices(ctx, product); err != nil {
+		return Product{}, err
+	}
 	var supplierID *int64
 	if product.PreferredSupplierID > 0 {
 		supplierID = &product.PreferredSupplierID
 	}
-	err := r.pool.QueryRow(ctx, `INSERT INTO products
-		(sku, name, category_id, unit_id, price, tax_id, is_active, cost_method, min_stock, reorder_target, preferred_supplier_id, track_batch, track_serial)
-		VALUES ($1,$2,$3,$4,$5,NULLIF($6,0),$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+	err = r.pool.QueryRow(ctx, `INSERT INTO products
+		(sku, name, category_id, unit_id, price, tax_id, is_active, cost_method, min_stock, reorder_target, preferred_supplier_id, track_batch, track_serial, company_id)
+		VALUES ($1,$2,$3,$4,$5,NULLIF($6,0),$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
 		product.Code, product.Name, product.CategoryID, product.UnitID, product.Price, product.TaxID, product.IsActive,
-		product.CostMethod, product.MinStock, product.ReorderTarget, supplierID, product.TrackBatch, product.TrackSerial).Scan(&product.ID)
+		product.CostMethod, product.MinStock, product.ReorderTarget, supplierID, product.TrackBatch, product.TrackSerial, owner).Scan(&product.ID)
 	if err != nil {
 		return Product{}, err
 	}
@@ -174,6 +194,12 @@ func (r *repository) Create(ctx context.Context, product Product) (Product, erro
 }
 
 func (r *repository) Update(ctx context.Context, id int64, product Product) error {
+	if err := shared.Find(ctx, r.pool, shared.Products, id, true); err != nil {
+		return err
+	}
+	if err := r.choices(ctx, product); err != nil {
+		return err
+	}
 	var supplierID *int64
 	if product.PreferredSupplierID > 0 {
 		supplierID = &product.PreferredSupplierID
@@ -230,9 +256,8 @@ func (r *repository) listByQuery(ctx context.Context, suffix string, args []inte
 	return result, len(result), rows.Err()
 }
 
-// Delete uses sqlc generated query
 func (r *repository) Delete(ctx context.Context, id int64) error {
-	return r.queries.DeleteProduct(ctx, id)
+	return shared.Delete(ctx, r.pool, shared.Products, id)
 }
 
 func sortOrder(sortBy, sortDir string) string {

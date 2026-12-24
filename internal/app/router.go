@@ -1020,6 +1020,7 @@ func NewRouter(params RouterParams) http.Handler {
 	if params.MasterDataHandler != nil {
 		r.Route("/masterdata", func(r chi.Router) {
 			useCoreScope(r, shared.PermMasterView)
+			r.Use(params.masterDataScope(globalRoles))
 			params.MasterDataHandler.MountRoutes(r)
 		})
 	}

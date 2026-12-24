@@ -13,9 +13,6 @@ RETURNING id, code, name, created_at, updated_at;
 -- name: UpdateUnit :exec
 UPDATE units SET code = $1, name = $2, updated_at = $3 WHERE id = $4;
 
--- name: DeleteUnit :exec
-DELETE FROM units WHERE id = $1;
-
 -- =============================================================================
 -- TAXES (id, code, name, rate) - no timestamps in schema
 -- =============================================================================
@@ -29,9 +26,6 @@ INSERT INTO taxes (code, name, rate) VALUES ($1, $2, $3) RETURNING id, code, nam
 -- name: UpdateTax :exec
 UPDATE taxes SET code = $1, name = $2, rate = $3 WHERE id = $4;
 
--- name: DeleteTax :exec
-DELETE FROM taxes WHERE id = $1;
-
 -- =============================================================================
 -- CATEGORIES (id, code, name, created_at, updated_at, parent_id nullable)
 -- =============================================================================
@@ -40,15 +34,12 @@ DELETE FROM taxes WHERE id = $1;
 SELECT id, code, name, parent_id, company_id, created_at, updated_at FROM categories WHERE id = $1;
 
 -- name: CreateCategory :one
-INSERT INTO categories (code, name, created_at, updated_at) 
-VALUES ($1, $2, $3, $4) 
+INSERT INTO categories (code, name, created_at, updated_at, company_id)
+VALUES ($1, $2, $3, $4, sqlc.narg(company_id))
 RETURNING id, code, name, parent_id, company_id, created_at, updated_at;
 
 -- name: UpdateCategory :exec
 UPDATE categories SET code = $1, name = $2, updated_at = $3 WHERE id = $4;
-
--- name: DeleteCategory :exec
-DELETE FROM categories WHERE id = $1;
 
 -- =============================================================================
 -- SUPPLIERS (id, code, name, phone, email, address, is_active) - no timestamps
@@ -59,17 +50,14 @@ SELECT id, code, name, phone, email, address, is_active, company_id
 FROM suppliers WHERE id = $1;
 
 -- name: CreateSupplier :one
-INSERT INTO suppliers (code, name, phone, email, address, is_active) 
-VALUES ($1, $2, $3, $4, $5, $6) 
+INSERT INTO suppliers (code, name, phone, email, address, is_active, company_id)
+VALUES ($1, $2, $3, $4, $5, $6, sqlc.narg(company_id))
 RETURNING id, code, name, phone, email, address, is_active, company_id;
 
 -- name: UpdateSupplier :exec
 UPDATE suppliers 
 SET code = $1, name = $2, phone = $3, email = $4, address = $5, is_active = $6 
 WHERE id = $7;
-
--- name: DeleteSupplier :exec
-DELETE FROM suppliers WHERE id = $1;
 
 -- =============================================================================
 -- COMPANIES (id, code, name, address, tax_id, created_at, updated_at)
@@ -89,9 +77,6 @@ UPDATE companies
 SET code = $1, name = $2, address = $3, tax_id = $4, updated_at = $5, ar_reminder_interval_days = sqlc.narg(ar_reminder_interval_days)
 WHERE id = $6;
 
--- name: DeleteCompany :exec
-DELETE FROM companies WHERE id = $1;
-
 -- =============================================================================
 -- BRANCHES (id, company_id, code, name, address, created_at, updated_at)
 -- =============================================================================
@@ -110,9 +95,6 @@ UPDATE branches
 SET company_id = $1, code = $2, name = $3, address = $4, updated_at = $5 
 WHERE id = $6;
 
--- name: DeleteBranch :exec
-DELETE FROM branches WHERE id = $1;
-
 -- =============================================================================
 -- WAREHOUSES (id, branch_id, code, name, address, created_at, updated_at)
 -- =============================================================================
@@ -130,9 +112,6 @@ RETURNING id, branch_id, code, name, address, created_at, updated_at;
 UPDATE warehouses 
 SET branch_id = $1, code = $2, name = $3, address = $4, updated_at = $5 
 WHERE id = $6;
-
--- name: DeleteWarehouse :exec
-DELETE FROM warehouses WHERE id = $1;
 
 -- =============================================================================
 -- PRODUCTS (id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at)

@@ -33,9 +33,9 @@ func NewRepository(pool *pgxpool.Pool) Repository {
 
 // List uses dynamic query (not sqlc) due to filter complexity
 func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Company, int, error) {
-	query := `SELECT id, code, name, address, tax_id, created_at, updated_at FROM companies WHERE 1=1`
-	args := []interface{}{}
-	argCount := 0
+	query := `SELECT id, code, name, address, tax_id, created_at, updated_at FROM companies t WHERE ` + shared.Companies.Visible
+	args := shared.ScopeFrom(ctx).Args()
+	argCount := len(args)
 
 	if filters.Search != "" {
 		argCount++
@@ -44,11 +44,11 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Co
 	}
 
 	// Count query
-	countQuery := `SELECT COUNT(*) FROM companies WHERE 1=1`
-	countArgs := []interface{}{}
+	countQuery := `SELECT COUNT(*) FROM companies t WHERE ` + shared.Companies.Visible
+	countArgs := shared.ScopeFrom(ctx).Args()
 	if filters.Search != "" {
 		countArgs = append(countArgs, "%"+filters.Search+"%")
-		countQuery += ` AND (name ILIKE $1 OR code ILIKE $1)`
+		countQuery += ` AND (name ILIKE $3 OR code ILIKE $3)`
 	}
 
 	var total int
@@ -102,6 +102,9 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Co
 
 // Get uses sqlc generated query
 func (r *repository) Get(ctx context.Context, id int64) (Company, error) {
+	if err := shared.Find(ctx, r.pool, shared.Companies, id, false); err != nil {
+		return Company{}, err
+	}
 	row, err := r.queries.MdGetCompany(ctx, id)
 	if err != nil {
 		return Company{}, err
@@ -126,8 +129,16 @@ func (r *repository) Get(ctx context.Context, id int64) (Company, error) {
 
 // Create uses sqlc generated query
 func (r *repository) Create(ctx context.Context, company Company) (Company, error) {
+	if !shared.ScopeFrom(ctx).Shared {
+		return Company{}, shared.ErrSharedRecord
+	}
 	now := time.Now()
-	row, err := r.queries.CreateCompany(ctx, sqlc.CreateCompanyParams{
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return Company{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	row, err := r.queries.WithTx(tx).CreateCompany(ctx, sqlc.CreateCompanyParams{
 		Code:      company.Code,
 		Name:      company.Name,
 		Address:   company.Address,
@@ -138,6 +149,17 @@ func (r *repository) Create(ctx context.Context, company Company) (Company, erro
 		ArReminderIntervalDays: reminderDays(company),
 	})
 	if err != nil {
+		return Company{}, err
+	}
+	// Nobody works in a new company yet, so nobody could open it: the user who
+	// creates it holds the same roles there as where they created it from.
+	scope := shared.ScopeFrom(ctx)
+	if _, err := tx.Exec(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id)
+		SELECT DISTINCT $1::bigint, user_id, role_id FROM rbac_user_role_assignments
+		WHERE user_id=$2 AND company_id=$3 AND branch_id IS NULL AND valid_from <= NOW() AND (valid_to IS NULL OR valid_to > NOW())`, row.ID, scope.UserID, scope.CompanyID); err != nil {
+		return Company{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return Company{}, err
 	}
 	return Company{
@@ -155,6 +177,9 @@ func (r *repository) Create(ctx context.Context, company Company) (Company, erro
 
 // Update uses sqlc generated query
 func (r *repository) Update(ctx context.Context, id int64, company Company) error {
+	if err := shared.Find(ctx, r.pool, shared.Companies, id, true); err != nil {
+		return err
+	}
 	return r.queries.UpdateCompany(ctx, sqlc.UpdateCompanyParams{
 		Code:      company.Code,
 		Name:      company.Name,
@@ -171,9 +196,8 @@ func reminderDays(company Company) pgtype.Int4 {
 	return pgtype.Int4{Int32: int32(company.ARReminderDays), Valid: company.ARReminderDays > 0}
 }
 
-// Delete uses sqlc generated query
 func (r *repository) Delete(ctx context.Context, id int64) error {
-	return r.queries.DeleteCompany(ctx, id)
+	return shared.Delete(ctx, r.pool, shared.Companies, id)
 }
 
 func sortOrder(sortBy, sortDir string) string {

@@ -33,9 +33,9 @@ func NewRepository(pool *pgxpool.Pool) Repository {
 
 // List uses dynamic query (not sqlc) due to filter complexity
 func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Branch, int, error) {
-	query := `SELECT id, company_id, code, name, address FROM branches WHERE 1=1`
-	args := []interface{}{}
-	argCount := 0
+	query := `SELECT id, company_id, code, name, address FROM branches t WHERE ` + shared.Branches.Visible
+	args := shared.ScopeFrom(ctx).Args()
+	argCount := len(args)
 
 	if filters.CompanyID != nil {
 		argCount++
@@ -50,9 +50,9 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Br
 	}
 
 	// Count
-	countQuery := `SELECT COUNT(*) FROM branches WHERE 1=1`
-	countArgs := []interface{}{}
-	countArgCount := 0
+	countQuery := `SELECT COUNT(*) FROM branches t WHERE ` + shared.Branches.Visible
+	countArgs := shared.ScopeFrom(ctx).Args()
+	countArgCount := len(countArgs)
 
 	if filters.CompanyID != nil {
 		countArgCount++
@@ -109,6 +109,9 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Br
 
 // Get uses sqlc generated query
 func (r *repository) Get(ctx context.Context, id int64) (Branch, error) {
+	if err := shared.Find(ctx, r.pool, shared.Branches, id, false); err != nil {
+		return Branch{}, err
+	}
 	row, err := r.queries.GetBranch(ctx, id)
 	if err != nil {
 		return Branch{}, err
@@ -124,6 +127,12 @@ func (r *repository) Get(ctx context.Context, id int64) (Branch, error) {
 
 // Create uses sqlc generated query
 func (r *repository) Create(ctx context.Context, branch Branch) (Branch, error) {
+	// A branch belongs to the company it is created in.
+	owner, err := shared.OwnerOf(ctx, false)
+	if err != nil {
+		return Branch{}, err
+	}
+	branch.CompanyID = *owner
 	now := time.Now()
 	row, err := r.queries.CreateBranch(ctx, sqlc.CreateBranchParams{
 		CompanyID: branch.CompanyID,
@@ -147,6 +156,9 @@ func (r *repository) Create(ctx context.Context, branch Branch) (Branch, error) 
 
 // Update uses sqlc generated query
 func (r *repository) Update(ctx context.Context, id int64, branch Branch) error {
+	if err := shared.Find(ctx, r.pool, shared.Branches, id, true); err != nil {
+		return err
+	}
 	return r.queries.UpdateBranch(ctx, sqlc.UpdateBranchParams{
 		CompanyID: branch.CompanyID,
 		Code:      branch.Code,
@@ -157,9 +169,8 @@ func (r *repository) Update(ctx context.Context, id int64, branch Branch) error 
 	})
 }
 
-// Delete uses sqlc generated query
 func (r *repository) Delete(ctx context.Context, id int64) error {
-	return r.queries.DeleteBranch(ctx, id)
+	return shared.Delete(ctx, r.pool, shared.Branches, id)
 }
 
 func sortOrder(sortBy, sortDir string) string {

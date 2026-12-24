@@ -230,9 +230,6 @@ type Querier interface {
 	DeactivateRateCard(ctx context.Context, arg DeactivateRateCardParams) error
 	DeadLetterExhaustedOutboxCommands(ctx context.Context) (int64, error)
 	DeleteBankStatement(ctx context.Context, id int64) error
-	DeleteBranch(ctx context.Context, id int64) error
-	DeleteCategory(ctx context.Context, id int64) error
-	DeleteCompany(ctx context.Context, id int64) error
 	DeleteContractPriceLines(ctx context.Context, contractID int64) error
 	DeleteDocument(ctx context.Context, id int64) error
 	DeleteDocumentACL(ctx context.Context, id int64) error
@@ -246,10 +243,6 @@ type Querier interface {
 	DeleteSalesOrderLines(ctx context.Context, salesOrderID int64) error
 	DeleteSession(ctx context.Context, id string) error
 	DeleteStorageBlob(ctx context.Context, arg DeleteStorageBlobParams) error
-	DeleteSupplier(ctx context.Context, id int64) error
-	DeleteTax(ctx context.Context, id int64) error
-	DeleteUnit(ctx context.Context, id int64) error
-	DeleteWarehouse(ctx context.Context, id int64) error
 	DetachPermissionFromRole(ctx context.Context, arg DetachPermissionFromRoleParams) error
 	DisableCollaborationSession(ctx context.Context, id int64) error
 	ElimGetRule(ctx context.Context, id int64) (EliminationRule, error)

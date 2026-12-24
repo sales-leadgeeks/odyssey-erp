@@ -7,7 +7,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/companies"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	internalShared "github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -15,17 +14,16 @@ import (
 )
 
 type Handler struct {
-	logger         *slog.Logger
-	service        *Service
-	companyService *companies.Service
-	templates      *view.Engine
-	csrf           *internalShared.CSRFManager
-	sessions       *internalShared.SessionManager
-	rbac           rbac.Middleware
+	logger    *slog.Logger
+	service   *Service
+	templates *view.Engine
+	csrf      *internalShared.CSRFManager
+	sessions  *internalShared.SessionManager
+	rbac      rbac.Middleware
 }
 
-func NewHandler(logger *slog.Logger, service *Service, companyService *companies.Service, templates *view.Engine, csrf *internalShared.CSRFManager, sessions *internalShared.SessionManager, rbac rbac.Middleware) *Handler {
-	return &Handler{logger: logger, service: service, companyService: companyService, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac}
+func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *internalShared.CSRFManager, sessions *internalShared.SessionManager, rbac rbac.Middleware) *Handler {
+	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac}
 }
 
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
@@ -44,13 +42,6 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		Search:  r.URL.Query().Get("search"),
 		SortBy:  r.URL.Query().Get("sort"),
 		SortDir: r.URL.Query().Get("dir"),
-	}
-
-	companyIDStr := r.URL.Query().Get("company_id")
-	if companyIDStr != "" {
-		if parsed, err := strconv.ParseInt(companyIDStr, 10, 64); err == nil {
-			filters.CompanyID = &parsed
-		}
 	}
 
 	branches, total, err := h.service.List(r.Context(), filters)
@@ -87,16 +78,9 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Form(w http.ResponseWriter, r *http.Request) {
-	companiesList, _, err := h.companyService.List(r.Context(), shared.ListFilters{})
-	if err != nil {
-		h.logger.Error("list companies failed", "error", err)
-		companiesList = []companies.Company{}
-	}
-
 	h.render(w, r, "pages/masterdata/branch_form.html", map[string]any{
-		"Errors":    map[string]string{},
-		"Branch":    nil,
-		"Companies": companiesList,
+		"Errors": map[string]string{},
+		"Branch": nil,
 	}, http.StatusOK)
 }
 
@@ -106,9 +90,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	companyID, _ := strconv.ParseInt(r.PostFormValue("company_id"), 10, 64)
 	branch := Branch{
-		CompanyID: companyID,
+		CompanyID: shared.ScopeFrom(r.Context()).CompanyID,
 		Code:      r.PostFormValue("code"),
 		Name:      r.PostFormValue("name"),
 		Address:   r.PostFormValue("address"),
@@ -117,11 +100,9 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	created, err := h.service.Create(r.Context(), branch)
 	if err != nil {
 		h.logger.Error("create branch failed", "error", err)
-		companiesList, _, _ := h.companyService.List(r.Context(), shared.ListFilters{})
 		h.render(w, r, "pages/masterdata/branch_form.html", map[string]any{
-			"Errors":    map[string]string{"general": internalShared.UserSafeMessage(err)},
-			"Branch":    nil,
-			"Companies": companiesList,
+			"Errors": map[string]string{"general": internalShared.UserSafeMessage(err)},
+			"Branch": nil,
 		}, http.StatusBadRequest)
 		return
 	}
@@ -143,16 +124,9 @@ func (h *Handler) EditForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	companiesList, _, err := h.companyService.List(r.Context(), shared.ListFilters{})
-	if err != nil {
-		h.logger.Error("list companies failed", "error", err)
-		companiesList = []companies.Company{}
-	}
-
 	h.render(w, r, "pages/masterdata/branch_form.html", map[string]any{
-		"Errors":    map[string]string{},
-		"Branch":    branch,
-		"Companies": companiesList,
+		"Errors": map[string]string{},
+		"Branch": branch,
 	}, http.StatusOK)
 }
 
@@ -168,9 +142,8 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	companyID, _ := strconv.ParseInt(r.PostFormValue("company_id"), 10, 64)
 	branch := Branch{
-		CompanyID: companyID,
+		CompanyID: shared.ScopeFrom(r.Context()).CompanyID,
 		Code:      r.PostFormValue("code"),
 		Name:      r.PostFormValue("name"),
 		Address:   r.PostFormValue("address"),
@@ -179,11 +152,9 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	err = h.service.Update(r.Context(), id, branch)
 	if err != nil {
 		h.logger.Error("update branch failed", "error", err, "id", id)
-		companiesList, _, _ := h.companyService.List(r.Context(), shared.ListFilters{})
 		h.render(w, r, "pages/masterdata/branch_form.html", map[string]any{
-			"Errors":    map[string]string{"general": internalShared.UserSafeMessage(err)},
-			"Branch":    branch,
-			"Companies": companiesList,
+			"Errors": map[string]string{"general": internalShared.UserSafeMessage(err)},
+			"Branch": branch,
 		}, http.StatusBadRequest)
 		return
 	}

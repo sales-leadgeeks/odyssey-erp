@@ -142,10 +142,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	catID, _ := strconv.ParseInt(r.PostFormValue("category_id"), 10, 64)
 	unitID, _ := strconv.ParseInt(r.PostFormValue("unit_id"), 10, 64)
 	taxID, _ := strconv.ParseInt(r.PostFormValue("tax_id"), 10, 64)
-	price, _ := strconv.ParseFloat(r.PostFormValue("price"), 64)
-	cost, _ := strconv.ParseFloat(r.PostFormValue("cost"), 64)
-	minStock, _ := strconv.ParseFloat(r.PostFormValue("min_stock"), 64)
-	reorderTarget, _ := strconv.ParseFloat(r.PostFormValue("reorder_target"), 64)
+	price, minStock, reorderTarget := amount(r, "price"), amount(r, "min_stock"), amount(r, "reorder_target")
 	preferredSupplierID, _ := strconv.ParseInt(r.PostFormValue("preferred_supplier_id"), 10, 64)
 	active := r.PostFormValue("is_active") == "on"
 
@@ -156,11 +153,10 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		UnitID:     unitID,
 		TaxID:      taxID,
 		Price:      price,
-		Cost:       cost,
 		CostMethod: r.PostFormValue("cost_method"),
 		MinStock:   minStock, ReorderTarget: reorderTarget, PreferredSupplierID: preferredSupplierID,
 		TrackBatch: r.PostFormValue("track_batch") == "on", TrackSerial: r.PostFormValue("track_serial") == "on",
-		IsActive: active,
+		IsActive: active, ForEveryone: r.PostFormValue("for_everyone") == "on",
 	}
 
 	created, err := h.service.Create(r.Context(), product)
@@ -182,6 +178,16 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.redirectWithFlash(w, r, "/masterdata/products/"+strconv.FormatInt(created.ID, 10), "success", "Product created successfully")
+}
+
+// amount reads a number of the form, blank being zero. Anything that is not a
+// plain decimal becomes -1, which the service refuses with its message.
+func amount(r *http.Request, field string) float64 {
+	v, err := internalShared.ParseOptionalAmount(r.PostFormValue(field))
+	if err != nil {
+		return -1
+	}
+	return v
 }
 
 func (h *Handler) EditForm(w http.ResponseWriter, r *http.Request) {
@@ -228,10 +234,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	catID, _ := strconv.ParseInt(r.PostFormValue("category_id"), 10, 64)
 	unitID, _ := strconv.ParseInt(r.PostFormValue("unit_id"), 10, 64)
 	taxID, _ := strconv.ParseInt(r.PostFormValue("tax_id"), 10, 64)
-	price, _ := strconv.ParseFloat(r.PostFormValue("price"), 64)
-	cost, _ := strconv.ParseFloat(r.PostFormValue("cost"), 64)
-	minStock, _ := strconv.ParseFloat(r.PostFormValue("min_stock"), 64)
-	reorderTarget, _ := strconv.ParseFloat(r.PostFormValue("reorder_target"), 64)
+	price, minStock, reorderTarget := amount(r, "price"), amount(r, "min_stock"), amount(r, "reorder_target")
 	preferredSupplierID, _ := strconv.ParseInt(r.PostFormValue("preferred_supplier_id"), 10, 64)
 	active := r.PostFormValue("is_active") == "on"
 
@@ -242,7 +245,6 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		UnitID:     unitID,
 		TaxID:      taxID,
 		Price:      price,
-		Cost:       cost,
 		CostMethod: r.PostFormValue("cost_method"),
 		MinStock:   minStock, ReorderTarget: reorderTarget, PreferredSupplierID: preferredSupplierID,
 		TrackBatch: r.PostFormValue("track_batch") == "on", TrackSerial: r.PostFormValue("track_serial") == "on",
@@ -288,6 +290,7 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, template string, data map[string]any, status int) {
+	data["MayShare"] = shared.ScopeFrom(r.Context()).Shared
 	sess := internalShared.SessionFromContext(r.Context())
 	csrfToken, _ := h.csrf.EnsureToken(r.Context(), sess)
 	var flash *internalShared.FlashMessage

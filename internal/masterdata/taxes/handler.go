@@ -90,7 +90,10 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rate, _ := strconv.ParseFloat(r.PostFormValue("rate"), 64)
+	rate, rateErr := internalShared.ParseOptionalAmount(r.PostFormValue("rate"))
+	if rateErr != nil {
+		rate = -1 // refused by the service, with its message
+	}
 	tax := Tax{
 		Code: r.PostFormValue("code"),
 		Name: r.PostFormValue("name"),
@@ -142,7 +145,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rate, _ := strconv.ParseFloat(r.PostFormValue("rate"), 64)
+	rate, rateErr := internalShared.ParseOptionalAmount(r.PostFormValue("rate"))
+	if rateErr != nil {
+		rate = -1 // refused by the service, with its message
+	}
 	tax := Tax{
 		Code: r.PostFormValue("code"),
 		Name: r.PostFormValue("name"),

@@ -15,4 +15,6 @@
     <div class="form-group"><label class="form-label" for="phone">Phone</label><input class="form-input" type="tel" id="phone" name="phone" maxlength="50" value="{{ with .Data.Supplier }}{{ .Phone }}{{ end }}"></div>
 </div>
 <div class="form-group mt-6"><label class="form-label" for="address">Address</label><textarea class="form-textarea" id="address" name="address" maxlength="500">{{ with .Data.Supplier }}{{ .Address }}{{ end }}</textarea></div>
+<label class="check mt-6"><input class="check__input" type="checkbox" name="is_active" {{ if .Data.Supplier }}{{ if .Data.Supplier.IsActive }}checked{{ end }}{{ else }}checked{{ end }}> Active</label>
+{{ if and (not .Data.Supplier) .Data.MayShare }}<label class="check mt-6"><input class="check__input" type="checkbox" name="for_everyone"> Dipakai semua perusahaan / Used by every company</label>{{ end }}
 {{ end }}
