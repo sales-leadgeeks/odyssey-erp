@@ -41,16 +41,16 @@ func calculateWithholding(base Money, rateBPS int64) Money {
 }
 
 func (r *Repository) CaptureARInvoice(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT c.company_id,i.id,'AR_INVOICE',i.number,'INVOICE','OUTPUT',COALESCE(i.posted_at,i.created_at),c.name,COALESCE(c.tax_id,''),ROUND(i.subtotal)::bigint,ROUND(i.tax_amount)::bigint,ROUND(i.total)::bigint,1 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=$1 AND i.status IN ('POSTED','PAID') FOR SHARE OF i`)
+	return r.capture(ctx, id, actorID, `SELECT c.company_id,i.id,'AR_INVOICE',i.number,'INVOICE','OUTPUT',COALESCE(i.posted_at,i.created_at),c.name,COALESCE(c.tax_id,''),ROUND(i.subtotal)::bigint,ROUND(i.tax_amount)::bigint,ROUND(i.total)::bigint,1 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=$1 AND i.status IN ('POSTED','PAID') FOR NO KEY UPDATE OF i`)
 }
 func (r *Repository) CaptureARCreditNote(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT c.company_id,n.id,'AR_CREDIT_NOTE',n.number,'CREDIT_NOTE','OUTPUT',COALESCE(n.posted_at,n.created_at),c.name,COALESCE(c.tax_id,''),ROUND(n.subtotal)::bigint,ROUND(n.tax_amount)::bigint,ROUND(n.total)::bigint,-1 FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE n.id=$1 AND n.status='POSTED' FOR SHARE OF n`)
+	return r.capture(ctx, id, actorID, `SELECT c.company_id,n.id,'AR_CREDIT_NOTE',n.number,'CREDIT_NOTE','OUTPUT',COALESCE(n.posted_at,n.created_at),c.name,COALESCE(c.tax_id,''),ROUND(n.subtotal)::bigint,ROUND(n.tax_amount)::bigint,ROUND(n.total)::bigint,-1 FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE n.id=$1 AND n.status='POSTED' FOR NO KEY UPDATE OF n`)
 }
 func (r *Repository) CaptureAPInvoice(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),i.id,'AP_INVOICE',i.number,'INVOICE','INPUT',COALESCE(i.posted_at,i.created_at),s.name,COALESCE(s.tax_id,''),ROUND(i.subtotal)::bigint,ROUND(i.tax_amount)::bigint,ROUND(i.total)::bigint,1 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1 AND i.status IN ('POSTED','PAID') FOR SHARE OF i`)
+	return r.capture(ctx, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),i.id,'AP_INVOICE',i.number,'INVOICE','INPUT',COALESCE(i.posted_at,i.created_at),s.name,COALESCE(s.tax_id,''),ROUND(i.subtotal)::bigint,ROUND(i.tax_amount)::bigint,ROUND(i.total)::bigint,1 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1 AND i.status IN ('POSTED','PAID') FOR NO KEY UPDATE OF i`)
 }
 func (r *Repository) CaptureAPDebitNote(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),n.id,'AP_DEBIT_NOTE',n.number,'DEBIT_NOTE','INPUT',COALESCE(n.posted_at,n.created_at),s.name,COALESCE(s.tax_id,''),ROUND(n.subtotal)::bigint,ROUND(n.tax_amount)::bigint,ROUND(n.total)::bigint,-1 FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE n.id=$1 AND n.status='POSTED' FOR SHARE OF n`)
+	return r.capture(ctx, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),n.id,'AP_DEBIT_NOTE',n.number,'DEBIT_NOTE','INPUT',COALESCE(n.posted_at,n.created_at),s.name,COALESCE(s.tax_id,''),ROUND(n.subtotal)::bigint,ROUND(n.tax_amount)::bigint,ROUND(n.total)::bigint,-1 FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE n.id=$1 AND n.status='POSTED' FOR NO KEY UPDATE OF n`)
 }
 
 func (r *Repository) capture(ctx context.Context, sourceID, actorID int64, query string) (Document, error) {
@@ -240,7 +240,7 @@ func cancelDocument(ctx context.Context, tx pgx.Tx, documentID, actorID int64, r
 		return err
 	}
 	var locked bool
-	if err := tx.QueryRow(ctx, `SELECT status='LOCKED' FROM tax_periods WHERE id=$1`, periodID).Scan(&locked); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT status='LOCKED' FROM tax_periods WHERE id=$1 FOR SHARE`, periodID).Scan(&locked); err != nil {
 		return err
 	}
 	if locked {
@@ -326,7 +326,7 @@ func (r *Repository) ReplaceDocument(ctx context.Context, originalID, replacemen
 			return ErrInvalidInput
 		}
 		var locked bool
-		if err = tx.QueryRow(ctx, `SELECT status='LOCKED' FROM tax_periods WHERE id=$1`, periodID).Scan(&locked); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT status='LOCKED' FROM tax_periods WHERE id=$1 FOR SHARE`, periodID).Scan(&locked); err != nil {
 			return err
 		}
 		if locked {

@@ -49,8 +49,9 @@ type TxRepository interface {
 	// ErrInvalidState when it is no draft. A second posting waits for the first.
 	// The rate is the zero value for a receipt in the currency of the company.
 	PostGRNHeader(ctx context.Context, id, companyID int64, rate fx.FXQuote) error
-	// ProductsBookedForGRN returns the products of which an earlier release
-	// booked one line before it failed to post the receipt.
+	// ProductsBookedForGRN locks the receipt and returns the products of which
+	// an earlier release booked one line before it failed to post it. That
+	// release may still be running, so the lock comes first.
 	ProductsBookedForGRN(ctx context.Context, id, companyID int64, refs []uuid.UUID) ([]int64, error)
 
 	// Goods return operations
@@ -802,6 +803,9 @@ func (tx *txRepo) PostGRNHeader(ctx context.Context, id, companyID int64, rate f
 }
 
 func (tx *txRepo) ProductsBookedForGRN(ctx context.Context, id, companyID int64, refs []uuid.UUID) ([]int64, error) {
+	if _, err := tx.tx.Exec(ctx, `SELECT 1 FROM grns WHERE id=$1 FOR UPDATE`, id); err != nil {
+		return nil, err
+	}
 	params := sqlc.ProductsBookedForGRNParams{ID: id, CompanyID: companyID}
 	for _, ref := range refs {
 		params.Refs = append(params.Refs, pgtype.UUID{Bytes: ref, Valid: true})

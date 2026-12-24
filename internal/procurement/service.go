@@ -540,10 +540,7 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 	if s.inventory == nil {
 		return errors.New("inventory integration not configured")
 	}
-	rate, err := s.receiptRate(ctx, grn)
-	if err != nil {
-		return err
-	}
+	rate, rateErr := s.receiptRate(ctx, grn)
 	var receipts []inventory.InboundInput
 	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		earlier := make([]uuid.UUID, 0, len(lines)) // what a release before 000161 called its movements
@@ -559,6 +556,8 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 			// currency helps nobody: it is finished as it was begun, and the
 			// check of 000163 lists it for a correction.
 			rate = fx.FXQuote{}
+		} else if rateErr != nil {
+			return rateErr
 		}
 		if err := tx.PostGRNHeader(ctx, grnID, grn.CompanyID, rate); err != nil {
 			return err

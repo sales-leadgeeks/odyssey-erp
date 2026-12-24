@@ -171,6 +171,11 @@ func (r *PGRepository) APInvoiceAllocationAvailable(ctx context.Context, invoice
 			          WHERE pa.ap_invoice_id = i.id
 			        ), 0)
 			      - COALESCE((
+			          SELECT SUM(da.amount)
+			          FROM ap_debit_note_allocations da
+			          WHERE da.ap_invoice_id = i.id
+			        ), 0)
+			      - COALESCE((
 			          SELECT SUM(bi.amount)
 			          FROM treasury_payment_batch_items bi
 			          JOIN treasury_payment_batches b ON b.id = bi.batch_id
@@ -322,11 +327,15 @@ func (r *PGRepository) CreatePaymentBatchItemAtomically(ctx context.Context, inp
 		var totalText, paidText, reservedText string
 		err := tx.QueryRow(ctx, `
 			SELECT i.total::text,
-			       COALESCE((
+			       (COALESCE((
 			           SELECT SUM(pa.amount)
 			           FROM ap_payment_allocations pa
 			           WHERE pa.ap_invoice_id = i.id
-			       ), 0)::text,
+			       ), 0) + COALESCE((
+			           SELECT SUM(da.amount)
+			           FROM ap_debit_note_allocations da
+			           WHERE da.ap_invoice_id = i.id
+			       ), 0))::text,
 			       COALESCE((
 			           SELECT SUM(bi.amount)
 			           FROM treasury_payment_batch_items bi

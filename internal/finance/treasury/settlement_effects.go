@@ -359,7 +359,8 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 		}
 		if _, err = tx.Exec(ctx, `
 			UPDATE ap_invoices SET status = 'PAID', updated_at = NOW()
-			WHERE id = $1 AND status = 'POSTED' AND total <= COALESCE((SELECT SUM(amount) FROM ap_payment_allocations WHERE ap_invoice_id = $1), 0)`, invoiceID.Int64); err != nil {
+			WHERE id = $1 AND status = 'POSTED' AND total <= COALESCE((SELECT SUM(amount) FROM ap_payment_allocations WHERE ap_invoice_id = $1), 0)
+			  + COALESCE((SELECT SUM(amount) FROM ap_debit_note_allocations WHERE ap_invoice_id = $1), 0)`, invoiceID.Int64); err != nil {
 			return nil, fmt.Errorf("treasury: update AP invoice status: %w", err)
 		}
 		invoiceCarryingBaseAmount, err = fx.CalculateBaseAmount(settledDecimal, invoiceRate)

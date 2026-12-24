@@ -188,7 +188,7 @@ func TestAnEarlierReleasesHalfPostingIsFinishedNotRepeated(t *testing.T) {
 
 	// In another currency it is finished unconverted, as it was begun: stock and
 	// ledger agree, and the check of 000163 finds it.
-	f.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',CURRENT_DATE,16000,'SUITE') ON CONFLICT DO NOTHING`)
+	f.exec(`DELETE FROM fx_daily_rates`)
 	dollars := f.receipt(f.b, 6, 5, time.Now())
 	f.exec(`UPDATE grns SET po_id=(SELECT id FROM pos WHERE number=$2) WHERE id=$1`, dollars, f.foreignOrder())
 	f.exec(`INSERT INTO inventory_tx_lines(tx_id,product_id,qty,unit_cost,dst_warehouse_id) SELECT id,$1,6,5,$2 FROM inventory_tx WHERE id=$3`, f.b, f.warehouse, f.id(`INSERT INTO inventory_tx(code,tx_type,warehouse_id,ref_id) SELECT 'GRN-'||number||'-'||$2::bigint,'IN',$3,$4 FROM grns WHERE id=$1 RETURNING id`, dollars, f.b, f.warehouse, uuid.NewSHA1(uuid.Nil, fmt.Appendf(nil, "GRN:%d:%d", dollars, f.b))))
