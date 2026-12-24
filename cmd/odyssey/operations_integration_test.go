@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -160,4 +161,38 @@ func TestRevaluationSeesWhatIsStillOwedInForeignCurrency(t *testing.T) {
 		}
 	}
 	require.True(t, found)
+}
+
+// TestAnExceptionTakesOnlyKnownActions: a misspelt one used to resolve it.
+func TestAnExceptionTakesOnlyKnownActions(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	_, c := f.everything("planner", company)
+	id := f.id(`INSERT INTO mrp_exceptions(company_id,fingerprint,exception_type,severity) VALUES($1,'x','MATERIAL_SHORTAGE','HIGH') RETURNING id`, company)
+	act := func(action string) string {
+		c.sendJSON(http.MethodPost, fmt.Sprintf("/mrp/exceptions/%d/actions", id), fmt.Sprintf(`{"action":%q}`, action))
+		return f.text(`SELECT status FROM mrp_exceptions WHERE id=$1`, id)
+	}
+	require.Equal(t, "OPEN", act("resheduel"))
+	require.Equal(t, "OPEN", act(""))
+	require.Equal(t, "ASSIGNED", act("assign"))
+	require.Equal(t, "RESOLVED", act("firm"))
+}
+
+// TestAnAmountIsANumber: NaN passes every comparison that should refuse it.
+func TestAnAmountIsANumber(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, supplier := f.company("A")
+	_, c := f.everything("clerk", company)
+	warehouse, product := f.warehouse(company, "W"), f.product(company, "P")
+	for _, value := range []string{"NaN", "Inf", "-Inf", "1e400", "0x10", "abc"} {
+		c.do(http.MethodPost, "/procurement/grns", url.Values{"number": {"G" + value + f.suffix}, "supplier_id": {fmt.Sprint(supplier)}, "warehouse_id": {fmt.Sprint(warehouse)}, "product_id": {fmt.Sprint(product)}, "qty": {"1"}, "unit_cost": {value}}, nil)
+		c.do(http.MethodPost, "/procurement/prs", url.Values{"supplier_id": {fmt.Sprint(supplier)}, "product_id": {fmt.Sprint(product)}, "qty": {value}}, nil)
+		c.do(http.MethodPost, "/sales/customers", url.Values{"code": {"C" + value + f.suffix}, "name": {"x"}, "country": {"ID"}, "credit_limit": {value}}, nil)
+		c.do(http.MethodPost, "/finance/banking/accounts", url.Values{"name": {"x"}, "account_number": {value}, "currency": {"IDR"}, "initial_balance": {value}}, nil)
+	}
+	require.Zero(t, f.id(`SELECT (SELECT COUNT(*) FROM grns WHERE company_id=$1)+(SELECT COUNT(*) FROM prs WHERE company_id=$1)+(SELECT COUNT(*) FROM customers WHERE company_id=$1 AND code LIKE 'C%'||$2)+(SELECT COUNT(*) FROM bank_accounts WHERE company_id=$1)`, company, f.suffix)-1, "only the customer of the suite")
+	// A line without a quantity field is no line, and no crash either.
+	w := c.do(http.MethodPost, "/procurement/prs", url.Values{"supplier_id": {fmt.Sprint(supplier)}, "product_id": {fmt.Sprint(product)}}, nil)
+	require.Less(t, w.Code, 500)
 }

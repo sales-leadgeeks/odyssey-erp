@@ -9,11 +9,11 @@ import (
 // Injection"). When the cell, after trimming leading spaces, starts with one
 // of = + - @ TAB or CR, the original value is prefixed with a single quote so
 // spreadsheet applications treat it as text. Other values are returned
-// unchanged. Server-formatted negative numbers are prefixed too; consumers
-// that need the numeric value strip the leading quote.
+// unchanged, and so is a plain negative number: it computes nothing, and as text
+// it would be missing from every sum.
 func CSVSafeCell(s string) string {
 	trimmed := strings.TrimLeft(s, " ")
-	if trimmed == "" {
+	if trimmed == "" || plainDecimal.MatchString(s) {
 		return s
 	}
 	switch trimmed[0] {

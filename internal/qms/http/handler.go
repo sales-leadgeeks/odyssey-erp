@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -702,10 +703,12 @@ func parseInt64(value string) int64 {
 	return v
 }
 
+// parseFloat64 is 0 for a blank field and NaN for one that holds no number,
+// which the validator refuses by the name of its rule.
 func parseFloat64(value string) float64 {
-	v, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	v, err := shared.ParseOptionalAmount(value)
 	if err != nil {
-		return 0
+		return math.NaN()
 	}
 	return v
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/approvals"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 var (
@@ -171,7 +172,8 @@ func (s *Service) BankCSV(ctx context.Context, runID int64) ([]byte, error) {
 		if item.BankCode == "" || item.AccountNumber == "" {
 			return nil, ErrConfiguration
 		}
-		_ = writer.Write([]string{item.EmployeeNumber, item.EmployeeName, item.BankCode, item.AccountNumber, item.AccountName, strconv.FormatInt(int64(item.Amount), 10), "IDR"})
+		// The names come from the employees themselves.
+		_ = shared.WriteCSVRow(writer, item.EmployeeNumber, item.EmployeeName, item.BankCode, item.AccountNumber, item.AccountName, strconv.FormatInt(int64(item.Amount), 10), "IDR")
 	}
 	writer.Flush()
 	if err = writer.Error(); err != nil {

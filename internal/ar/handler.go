@@ -421,7 +421,7 @@ func (h *Handler) createARPayment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	invoiceID, _ := strconv.ParseInt(r.PostFormValue("ar_invoice_id"), 10, 64)
-	amount, _ := strconv.ParseFloat(r.PostFormValue("amount"), 64)
+	amount, _ := shared.ParseAmount(r.PostFormValue("amount")) // the service refuses 0
 	paidAt, _ := time.Parse("2006-01-02", r.PostFormValue("paid_at"))
 	if paidAt.IsZero() {
 		paidAt = time.Now()

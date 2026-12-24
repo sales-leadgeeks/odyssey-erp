@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/csv"
 	"fmt"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type BankFormatEncoder interface {
@@ -25,13 +27,13 @@ func (e *CSVEncoder) Encode(batch PaymentBatch, items []PaymentBatchItem) ([]byt
 		return nil, "", err
 	}
 	for _, item := range items {
-		if err := writer.Write([]string{
+		if err := shared.WriteCSVRow(writer,
 			batch.ReferenceCode,
 			fmt.Sprintf("%d", item.SupplierID),
 			fmt.Sprintf("%d", item.BankAccountID),
 			item.Amount.String(),
 			batch.Currency,
-		}); err != nil {
+		); err != nil {
 			return nil, "", err
 		}
 	}

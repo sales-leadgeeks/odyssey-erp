@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"math/big"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // Service handles business logic for logistics operations
@@ -494,14 +494,14 @@ func (s *Service) CalculateFreight(ctx context.Context, carrierID int64, fromCit
 	}
 	var w, v float64
 	if weightKg != nil {
-		parsed, err := strconv.ParseFloat(weightKg.Amount, 64)
+		parsed, err := shared.ParseAmount(weightKg.Amount)
 		if err != nil {
 			return accountingmoney.Money{}, fmt.Errorf("invalid weight: %w", err)
 		}
 		w = parsed
 	}
 	if volumeCbm != nil {
-		parsed, err := strconv.ParseFloat(volumeCbm.Amount, 64)
+		parsed, err := shared.ParseAmount(volumeCbm.Amount)
 		if err != nil {
 			return accountingmoney.Money{}, fmt.Errorf("invalid volume: %w", err)
 		}

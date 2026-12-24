@@ -4,9 +4,10 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type ParsedStatementLine struct {
@@ -58,7 +59,7 @@ func ParseCSV(r io.Reader) ([]ParsedStatementLine, error) {
 		amountStr := strings.TrimSpace(record[2])
 		amountStr = strings.ReplaceAll(amountStr, ",", "") // Remove commas
 
-		amount, err := strconv.ParseFloat(amountStr, 64)
+		amount, err := shared.ParseAmount(amountStr)
 		if err != nil {
 			return nil, fmt.Errorf("invalid amount %q: %w", amountStr, err)
 		}

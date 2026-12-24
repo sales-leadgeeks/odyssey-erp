@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -274,7 +273,7 @@ func (h *Handler) completeWorkOrder(w http.ResponseWriter, r *http.Request) {
 	path := "/cmms/work-orders/" + strconv.FormatInt(id, 10)
 	var actualHours *float64
 	if raw := strings.TrimSpace(r.PostFormValue("actual_hours")); raw != "" {
-		v, err := strconv.ParseFloat(raw, 64)
+		v, err := shared.ParseAmount(raw)
 		if err != nil {
 			h.redirectWithFlash(w, r, path, "danger", "Actual hours must be a number.")
 			return
@@ -311,11 +310,11 @@ func (h *Handler) addWorkOrderSparePart(w http.ResponseWriter, r *http.Request) 
 	}
 	id := parseInt64(chi.URLParam(r, "id"))
 	path := "/cmms/work-orders/" + strconv.FormatInt(id, 10)
-	quantity, qErr := strconv.ParseFloat(strings.TrimSpace(r.PostFormValue("quantity")), 64)
+	quantity, qErr := shared.ParseAmount(r.PostFormValue("quantity"))
 	unitCost := 0.0
 	var cErr error
 	if raw := strings.TrimSpace(r.PostFormValue("unit_cost")); raw != "" {
-		unitCost, cErr = strconv.ParseFloat(raw, 64)
+		unitCost, cErr = shared.ParseAmount(raw)
 	}
 	if qErr != nil || cErr != nil {
 		h.redirectWithFlash(w, r, path, "danger", "Quantity and unit cost must be numbers.")
@@ -534,7 +533,7 @@ func (h *Handler) recordMeterReading(w http.ResponseWriter, r *http.Request) {
 	path := "/cmms/assets/" + strconv.FormatInt(id, 10) + "/meter-readings"
 	actorID := currentUser(r)
 
-	value, err := strconv.ParseFloat(strings.TrimSpace(r.PostFormValue("value")), 64)
+	value, err := shared.ParseAmount(r.PostFormValue("value"))
 	if err != nil {
 		h.redirectWithFlash(w, r, path, "danger", "Reading value must be a number.")
 		return
@@ -845,12 +844,9 @@ func parseFloatField(r *http.Request, name string) (float64, error) {
 	if raw == "" {
 		return 0, nil
 	}
-	v, err := strconv.ParseFloat(raw, 64)
+	v, err := shared.ParseAmount(raw)
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", name, err)
-	}
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0, fmt.Errorf("%s must be finite", name)
 	}
 	return v, nil
 }

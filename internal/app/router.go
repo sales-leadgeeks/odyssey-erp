@@ -792,8 +792,12 @@ func NewRouter(params RouterParams) http.Handler {
 			CreatedBy:           userID,
 		}
 		if maxW := r.FormValue("max_weight"); maxW != "" {
-			w, _ := strconv.ParseFloat(maxW, 64)
-			input.MaxWeightKg = &w
+			kg, err := shared.ParseAmount(maxW)
+			if err != nil {
+				http.Redirect(w, r, "/logistics/fleet/new?error=1", http.StatusSeeOther)
+				return
+			}
+			input.MaxWeightKg = &kg
 		}
 		_, err := params.LogisticsService.RegisterVehicle(ctx, input)
 		if err != nil {

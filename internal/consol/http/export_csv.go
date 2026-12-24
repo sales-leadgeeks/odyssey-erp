@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/consol"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 const (
@@ -49,7 +50,7 @@ func (s *csvStreamer) writeRow(row []string) error {
 	if s == nil || s.csv == nil {
 		return fmt.Errorf("csv streamer not initialised")
 	}
-	if err := s.csv.Write(row); err != nil {
+	if err := shared.WriteCSVRow(s.csv, row...); err != nil {
 		return err
 	}
 	s.pendingLines++

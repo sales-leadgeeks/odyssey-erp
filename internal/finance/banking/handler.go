@@ -128,7 +128,11 @@ func (h *Handler) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	acctNum := r.FormValue("account_number")
 	currency := r.FormValue("currency")
 	glID, _ := strconv.ParseInt(r.FormValue("gl_account_id"), 10, 64)
-	initialBal, _ := strconv.ParseFloat(r.FormValue("initial_balance"), 64)
+	initialBal, err := shared.ParseOptionalAmount(r.FormValue("initial_balance"))
+	if err != nil {
+		h.redirectWithFlash(w, r, "/finance/banking/accounts", "error", shared.UserSafeMessage(err))
+		return
+	}
 
 	input := CreateAccountInput{
 		CompanyID:      companyID,
@@ -200,7 +204,7 @@ func (h *Handler) handleCreateTransaction(w http.ResponseWriter, r *http.Request
 	// Parse form
 	dateStr := r.FormValue("date")
 	date, err := time.Parse("2006-01-02", dateStr)
-	amount, amountErr := strconv.ParseFloat(r.FormValue("amount"), 64)
+	amount, amountErr := shared.ParseAmount(r.FormValue("amount"))
 	desc := r.FormValue("description")
 	ref := r.FormValue("reference")
 	contraID, _ := strconv.ParseInt(r.FormValue("contra_account_id"), 10, 64)
@@ -269,7 +273,7 @@ func (h *Handler) handleTransferFunds(w http.ResponseWriter, r *http.Request) {
 	}
 	fromID, _ := strconv.ParseInt(r.FormValue("from_account_id"), 10, 64)
 	toID, _ := strconv.ParseInt(r.FormValue("to_account_id"), 10, 64)
-	amount, _ := strconv.ParseFloat(r.FormValue("amount"), 64)
+	amount, _ := shared.ParseAmount(r.FormValue("amount")) // 0 is refused below
 	dateStr := r.FormValue("date")
 	date, err := time.Parse("2006-01-02", dateStr)
 	desc := r.FormValue("description")

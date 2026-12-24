@@ -12,7 +12,8 @@ func TestCSVSafeCell(t *testing.T) {
 	}{
 		{"formula", "=SUM(A1)", "'=SUM(A1)"},
 		{"plus", "+1", "'+1"},
-		{"minus", "-1", "'-1"},
+		{"minus", "-1+cmd", "'-1+cmd"},
+		{"negative number unchanged", "-1250.50", "-1250.50"},
 		{"at", "@cmd", "'@cmd"},
 		{"tab prefixed", "\t=1+1", "'\t=1+1"},
 		{"carriage return prefixed", "\r=1+1", "'\r=1+1"},
@@ -37,14 +38,14 @@ func TestCSVSafeCell(t *testing.T) {
 func TestWriteCSVRowEscapesEveryCell(t *testing.T) {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
-	if err := WriteCSVRow(w, "plain", "=1+1", "@x", "-5"); err != nil {
+	if err := WriteCSVRow(w, "plain", "=1+1", "@x", "-5", "-5+1"); err != nil {
 		t.Fatal(err)
 	}
 	w.Flush()
 	if err := w.Error(); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := buf.String(), "plain,'=1+1,'@x,'-5\n"; got != want {
+	if got, want := buf.String(), "plain,'=1+1,'@x,-5,'-5+1\n"; got != want {
 		t.Fatalf("row = %q, want %q", got, want)
 	}
 }

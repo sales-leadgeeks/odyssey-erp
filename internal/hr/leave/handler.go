@@ -190,9 +190,10 @@ func (h *Handler) seedBalance(w http.ResponseWriter, r *http.Request) {
 	if year == 0 {
 		year = time.Now().Year()
 	}
-	days, _ := strconv.ParseFloat(r.FormValue("days"), 64)
-
-	err := h.service.SeedBalance(r.Context(), company, employeeID, typeID, year, days)
+	days, err := shared.ParseOptionalAmount(r.FormValue("days"))
+	if err == nil {
+		err = h.service.SeedBalance(r.Context(), company, employeeID, typeID, year, days)
+	}
 	if err != nil {
 		s.AddFlash(shared.FlashMessage{Kind: "error", Message: hrFlashError(err)})
 	} else {
@@ -211,9 +212,10 @@ func (h *Handler) createType(w http.ResponseWriter, r *http.Request) {
 	company := ident.CompanyID
 	code := r.FormValue("code")
 	name := r.FormValue("name")
-	defaultDays, _ := strconv.ParseFloat(r.FormValue("default_days"), 64)
-
-	_, err := h.service.CreateType(r.Context(), company, code, name, defaultDays)
+	defaultDays, err := shared.ParseOptionalAmount(r.FormValue("default_days"))
+	if err == nil {
+		_, err = h.service.CreateType(r.Context(), company, code, name, defaultDays)
+	}
 	if err != nil {
 		s.AddFlash(shared.FlashMessage{Kind: "error", Message: hrFlashError(err)})
 	} else {

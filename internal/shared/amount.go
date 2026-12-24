@@ -11,6 +11,10 @@ import (
 // ErrInvalidAmount reports text that is not a plain decimal number.
 var ErrInvalidAmount = errors.New("invalid amount")
 
+func init() {
+	RegisterUserSafeMessage(ErrInvalidAmount, "Masukkan angka biasa, misalnya 1250.50 / Enter a plain number, such as 1250.50")
+}
+
 // plainDecimal leaves out what the parsers of Go accept beyond a number a
 // person types: NaN, Inf, exponents, hexadecimal, fractions, underscores.
 var plainDecimal = regexp.MustCompile(`^-?[0-9]{1,18}(\.[0-9]{1,10})?$`)

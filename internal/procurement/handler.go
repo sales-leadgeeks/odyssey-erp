@@ -145,7 +145,7 @@ func (h *Handler) showPRForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	productID, _ := strconv.ParseInt(r.URL.Query().Get("product_id"), 10, 64)
-	qty, _ := strconv.ParseFloat(r.URL.Query().Get("qty"), 64)
+	qty, _ := shared.ParseOptionalAmount(r.URL.Query().Get("qty"))
 
 	h.render(w, r, "pages/procurement/pr_form.html", map[string]any{
 		"Errors":    formErrors{},
@@ -255,7 +255,11 @@ func (h *Handler) createPR(w http.ResponseWriter, r *http.Request) {
 	qtys := r.PostForm["qty"]
 	for i := range productIDs {
 		pid, _ := strconv.ParseInt(productIDs[i], 10, 64)
-		qty, _ := strconv.ParseFloat(qtys[i], 64)
+		qty, err := lineNumber(qtys, i)
+		if err != nil {
+			h.render(w, r, "pages/procurement/pr_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusBadRequest)
+			return
+		}
 		if pid == 0 || qty <= 0 {
 			continue
 		}
@@ -280,6 +284,14 @@ func (h *Handler) createPR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.redirectWithFlash(w, r, "/procurement/prs", "success", "PR berhasil dibuat")
+}
+
+// lineNumber is the number of line i of a form, 0 when the line has none.
+func lineNumber(values []string, i int) (float64, error) {
+	if i >= len(values) {
+		return 0, nil
+	}
+	return shared.ParseOptionalAmount(values[i])
 }
 
 func currentCompany(r *http.Request) int64 {
@@ -461,8 +473,12 @@ func (h *Handler) createGRN(w http.ResponseWriter, r *http.Request) {
 	var lines []GRNLineInput
 	for i := range productIDs {
 		pid, _ := strconv.ParseInt(productIDs[i], 10, 64)
-		qty, _ := strconv.ParseFloat(qtys[i], 64)
-		cost, _ := strconv.ParseFloat(costs[i], 64)
+		qty, qtyErr := lineNumber(qtys, i)
+		cost, costErr := lineNumber(costs, i)
+		if err := errors.Join(qtyErr, costErr); err != nil || cost < 0 {
+			h.render(w, r, "pages/procurement/grn_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(shared.ErrInvalidAmount)}}, http.StatusBadRequest)
+			return
+		}
 		if pid == 0 || qty <= 0 {
 			continue
 		}

@@ -46,7 +46,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-17 | `[S]` Session lifecycle review (`internal/shared`) | todo |
 | S-18 | `[S]` POS price, session and view/manage review (`internal/pos`) | todo |
 | S-19 | `[S]` Projects write scope (`internal/projects`) | doing: records of other companies refused by the central check `internal/app/record_access.go`; view and manage still to be told apart |
-| S-20 | `[S]` Export cell escaping in audit and payroll CSV (`internal/audit`, `payroll`) | todo |
+| S-20 | `[S]` Export cell escaping in audit and payroll CSV (`internal/audit`, `payroll`) | done: `TestCSVCellsAreNeutralised` |
 | S-21 | `[S]` MRP hold release and JSON signing parity (`internal/mrp`) | todo |
 | S-22 | `[S]` Approval engine: approver company, self-approval (`internal/approvals`) | doing: policies by company done 8935ce1; approver company, role lookup by scope (`internal/approvals/repository.go:121`) and self-approval open |
 | S-23 | `[S]` Reporting compiler operator validation (`internal/reporting`) | todo |
@@ -63,7 +63,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 |---|---|---|
 | F-01 | AR invoice email goes to a fixed address and claims an attachment (`internal/ar/handler.go:344`); same defect in PO email (`internal/procurement/handler.go:422`) and overdue scan (`jobs/scheduler.go:58`) | done dc0add2, 7378ff1, 8935ce1 |
 | F-02 | `internal/accounting/journals/repository.go:139` checks pgconn v1 errors; review callers, especially `postTx` | done 0d65782 |
-| F-03 | AR and CRM amounts accept NaN/Inf (`internal/crm/handler.go:157,220`, `crm/service.go:69`) | todo |
+| F-03 | AR and CRM amounts accept NaN/Inf (`internal/crm/handler.go:157,220`, `crm/service.go:69`) | done: `TestNumbersAreParsedInOnePlace`, `TestAnAmountIsANumber` |
 | F-04 | Close run can never reach CANCELLED | done 2800dab |
 | F-05 | Fixed assets: disposal/soft-close race, second pool connection under a row lock, category validation, stale source link aborts depreciation run | done 0d65782 |
 | F-06 | Journals: void/reverse offered on a reversed entry, void skips hard close, dimension lists by company | done 0d65782 |
@@ -171,16 +171,16 @@ title and module only. Rediscover the detail from the code; fix them early.
 | X-06 | Tax retry query concatenates a number into an interval (`internal/tax/repository.go:451`); use `make_interval` | todo |
 | X-07 | AR/AP invoice email and overdue reminders need a public base URL before they can link back | todo |
 | X-09 | Test the four stages the tenant sweep cannot reach: JSON APIs, by-id POST routes without a form (about 180), pages without a seeded example, downloads | done differently: every by-id route and every id field is checked against the schema (`TestRealisticRecordAccess`), and new ones fail the build |
-| X-10 | Exception actions accept any word and resolve the exception (`internal/mrp/exceptions.go:51`; part of Q-16) | todo |
+| X-10 | Exception actions accept any word and resolve the exception (`internal/mrp/exceptions.go:51`; part of Q-16) | done: `TestAnExceptionTakesOnlyKnownActions`; that an action changes the plan is Q-16 |
 | X-11 | MRP signature roles are looked up globally on v0.11-finance (`internal/mrp/compliance.go:180`) | todo |
-| X-12 | Development provider `mockpay` accepts any signature when `CONNECTORS_DEVELOPMENT_MODE=true`; refuse that mode in production | todo |
+| X-12 | Development provider `mockpay` accepts any signature when `CONNECTORS_DEVELOPMENT_MODE=true`; refuse that mode in production | done: `TestLoadConfigRefusesProviderDoublesInService` |
 | X-08 | Portal: invitation by email with an accept page; the token is still returned to the inviting user (part of F-21) | todo |
 | X-13 | No page or seed creates document classifications (`internal/documents/http/handler.go:648`), so a fresh installation cannot classify a document | todo |
 | X-14 | Request bodies have no limit of their own outside JSON; set one per route kind (part of Phase 5) | todo |
-| X-15 | An elimination rule stores any `group_id` (`internal/elimination/service.go`); check that the group holds both companies | todo |
+| X-15 | An elimination rule stores any `group_id` (`internal/elimination/service.go`); check that the group holds both companies | done: `TestGroupFiguresNeedEveryCompany` |
 | X-16 | Mail identity lasts 10 seconds (`jobs/`): a double click across the boundary sends two. Use an id from the form | todo |
 | X-17 | A record of another company answers 404 and one without permission 403, so a signed-in user can tell which numbers exist elsewhere (`internal/app/record_access.go`). Accepted: numbers are sequential, the answer shows nothing else | shelved: accepted risk, see decision 27 |
-| X-18 | `/portal/admin/invitations` stores a second party id of the other type unchecked (`internal/portal`) | todo |
+| X-18 | `/portal/admin/invitations` stores a second party id of the other type unchecked (`internal/portal`) | done: `TestPortalInvitationNamesTheCompanysOwnParty` |
 | X-19 | Templates use classes that no stylesheet defines, among them `form-error` and `feedback--*` (`web/static/css`), so messages have no style; check classes like links | todo |
 
 ## Phases 2 to 6

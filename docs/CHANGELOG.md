@@ -39,6 +39,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   after it had booked part of them. Posting such a draft now books what is missing
   and takes back a journal that was left over; a draft nobody wants any more needs
   a manual journal.
+- `CONNECTORS_DEVELOPMENT_MODE=true` stops the application and the worker in
+  staging, finance-sandbox and production.
 - Read the query at the top of migration `000163` before migrating: it lists goods
   receipts in a foreign currency that were booked as if they were in the currency
   of the company, and need a manual correction.
@@ -108,6 +110,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Only the company that had opened a month could record bank transactions and tax
   documents in it.
 - Payables aging deducts debit notes.
+- Amounts such as `NaN` or `Inf` were accepted by forms of purchasing, sales, CRM,
+  leave, banking and maintenance. Every form takes plain numbers only and says so.
+- Text in the audit, payroll, treasury and consolidation files can no longer start
+  a formula in a spreadsheet, and negative numbers stay numbers.
 - The accounts that automatic journals use can be chosen under Finance, Account
   mapping (not in `v0.10-core`). The page counts what is still missing.
 - An online payment is booked with the amount the provider captured instead of the

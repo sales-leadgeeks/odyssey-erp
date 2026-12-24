@@ -154,8 +154,11 @@ func (h *Handler) lead(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/crm/lead_detail.html", "CRM Lead", map[string]any{"Lead": lead, "Activities": activities, "Events": events})
 }
 func (h *Handler) qualify(w http.ResponseWriter, r *http.Request) {
-	value, _ := strconv.ParseFloat(r.FormValue("expected_value"), 64)
-	opp, err := h.service.Qualify(r.Context(), h.scope(r), QualifyInput{LeadID: routeID(r), OpportunityName: r.FormValue("name"), ExpectedValue: value, CloseDate: parseDate(r.FormValue("close_date"))})
+	var opp Opportunity
+	value, err := shared.ParseOptionalAmount(r.FormValue("expected_value"))
+	if err == nil {
+		opp, err = h.service.Qualify(r.Context(), h.scope(r), QualifyInput{LeadID: routeID(r), OpportunityName: r.FormValue("name"), ExpectedValue: value, CloseDate: parseDate(r.FormValue("close_date"))})
+	}
 	target := "/crm/leads/" + strconv.FormatInt(routeID(r), 10)
 	if err == nil {
 		target = "/crm/opportunities/" + strconv.FormatInt(opp.ID, 10)
@@ -217,8 +220,12 @@ func (h *Handler) convertForm(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) convert(w http.ResponseWriter, r *http.Request) {
 	customer, _ := strconv.ParseInt(r.FormValue("customer_id"), 10, 64)
 	product, _ := strconv.ParseInt(r.FormValue("product_id"), 10, 64)
-	qty, _ := strconv.ParseFloat(r.FormValue("quantity"), 64)
-	price, _ := strconv.ParseFloat(r.FormValue("unit_price"), 64)
+	qty, qtyErr := shared.ParseOptionalAmount(r.FormValue("quantity"))
+	price, priceErr := shared.ParseOptionalAmount(r.FormValue("unit_price"))
+	if qtyErr != nil || priceErr != nil {
+		h.redirect(w, r, "/crm/opportunities/"+strconv.FormatInt(routeID(r), 10), shared.ErrInvalidAmount, "")
+		return
+	}
 	var lines []quotations.CreateQuotationLineReq
 	if product > 0 && qty > 0 {
 		lines = []quotations.CreateQuotationLineReq{{ProductID: product, Quantity: qty, UOM: r.FormValue("uom"), UnitPrice: price}}

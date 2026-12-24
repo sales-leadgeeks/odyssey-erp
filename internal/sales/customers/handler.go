@@ -168,7 +168,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	userID := ident.UserID
 
 	// Parse form data
-	creditLimit, _ := strconv.ParseFloat(r.PostFormValue("credit_limit"), 64)
+	creditLimit, creditErr := shared.ParseOptionalAmount(r.PostFormValue("credit_limit"))
 	paymentTerms, _ := strconv.Atoi(r.PostFormValue("payment_terms_days"))
 
 	req := CreateCustomerRequest{
@@ -209,7 +209,11 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		req.Notes = &notes
 	}
 
-	customer, err := h.service.Create(r.Context(), req, userID)
+	var customer *Customer
+	err := creditErr
+	if err == nil {
+		customer, err = h.service.Create(r.Context(), req, userID)
+	}
 	if err != nil {
 		h.logger.Error("create customer failed", "error", err)
 		h.render(w, r, "pages/sales/customer_form.html", map[string]any{
@@ -282,8 +286,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	if taxID := r.PostFormValue("tax_id"); taxID != "" {
 		req.TaxID = &taxID
 	}
+	var creditErr error
 	if creditLimit := r.PostFormValue("credit_limit"); creditLimit != "" {
-		if val, err := strconv.ParseFloat(creditLimit, 64); err == nil {
+		var val float64
+		if val, creditErr = shared.ParseAmount(creditLimit); creditErr == nil {
 			req.CreditLimit = &val
 		}
 	}
@@ -318,7 +324,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		req.IsActive = &val
 	}
 
-	customer, err := h.service.Update(r.Context(), ident.CompanyID, id, req)
+	var customer *Customer
+	if err = creditErr; err == nil {
+		customer, err = h.service.Update(r.Context(), ident.CompanyID, id, req)
+	}
 	if err != nil {
 		h.logger.Error("update customer failed", "error", err, "id", id)
 		h.render(w, r, "pages/sales/customer_form.html", map[string]any{

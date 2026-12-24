@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 	"github.com/odyssey-erp/odyssey-erp/web"
 )
@@ -76,7 +77,7 @@ func (e *Exporter) WriteCSV(rows []TimelineRow) ([]byte, error) {
 			row.Period,
 			row.JournalNo,
 		}
-		if err := writer.Write(record); err != nil {
+		if err := shared.WriteCSVRow(writer, record...); err != nil {
 			return nil, err
 		}
 	}
