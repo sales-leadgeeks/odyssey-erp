@@ -109,7 +109,7 @@ async function negotiate(rfqId) {
     if (!price) return;
 
     try {
-        await postJSON('/portal/rfq/negotiate', { rfq_id: rfqId, supplier_id: 1, proposed_price: parseFloat(price) });
+        await postJSON('/portal/rfq/negotiate', { rfq_id: rfqId, proposed_price: parseFloat(price) });
         alert("Proposal sent successfully!");
         trackEvent('rfq_negotiated', { rfq_id: rfqId, price: price });
     } catch (err) {

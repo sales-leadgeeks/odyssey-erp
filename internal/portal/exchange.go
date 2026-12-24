@@ -1,0 +1,243 @@
+package portal
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"golang.org/x/crypto/bcrypt"
+
+	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+)
+
+const (
+	permPortalManage  = "portal.manage"
+	maxPortalMessage  = 4000
+	maxPortalMetadata = 4096
+)
+
+var errInvitedAccount = errors.New("portal: invited email has an account with another password")
+
+// invitedUser returns the account an accepted invitation is attached to. A new
+// email gets an account with the chosen password. An existing one is only
+// linked when the caller knows its password: the invitation proves that a
+// company invited the address, not that the caller owns the account.
+func (h *Handler) invitedUser(ctx context.Context, tx pgx.Tx, email, name, password string) (int64, error) {
+	var id int64
+	var hash string
+	var active bool
+	err := tx.QueryRow(ctx, `SELECT id,password_hash,is_active FROM users WHERE LOWER(email)=LOWER($1) ORDER BY id LIMIT 1 FOR UPDATE`, email).Scan(&id, &hash, &active)
+	switch {
+	case err == nil:
+		if !active || bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
+			return 0, errInvitedAccount
+		}
+		return id, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return 0, err
+	}
+	created, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return 0, err
+	}
+	// A concurrent insert of the same address fails here on the unique key.
+	err = tx.QueryRow(ctx, `INSERT INTO users(email,password_hash,name,is_active) VALUES($1,$2,$3,TRUE) RETURNING id`, email, string(created), name).Scan(&id)
+	return id, err
+}
+
+func (h *Handler) updateProfile(w http.ResponseWriter, r *http.Request) {
+	uid, _, ok := portalUser(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var in struct {
+		DisplayName string `json:"display_name"`
+		Phone       string `json:"phone"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
+		return
+	}
+	in.DisplayName, in.Phone = strings.TrimSpace(in.DisplayName), strings.TrimSpace(in.Phone)
+	if in.DisplayName == "" || len(in.DisplayName) > 200 || len(in.Phone) > 40 {
+		http.Error(w, "display_name is required and phone must be at most 40 characters", http.StatusBadRequest)
+		return
+	}
+	if _, err := h.pool.Exec(r.Context(), `UPDATE users SET name=$1, phone=NULLIF($2,''), updated_at=NOW() WHERE id=$3`, in.DisplayName, in.Phone, uid); err != nil {
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// chatThread returns the conversation the caller takes part in. A customer or
+// supplier has exactly one, with the company, whatever the request asks for.
+// Staff who manage the portal choose one by naming the customer or supplier.
+func (h *Handler) chatThread(r *http.Request, requested string) (string, error) {
+	_, cid, ok := portalUser(r)
+	if !ok {
+		return "", shared.ErrUnauthorized
+	}
+	for _, kind := range []string{"CUSTOMER", "SUPPLIER"} {
+		_, _, id, err := h.access(r, kind)
+		if err == nil && id > 0 {
+			return fmt.Sprintf("%s:%d", strings.ToLower(kind), id), nil
+		}
+		if err != nil && !errors.Is(err, shared.ErrUnauthorized) {
+			return "", err
+		}
+	}
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		return "", err
+	}
+	if !slices.Contains(granted, permPortalManage) {
+		return "", shared.ErrForbidden
+	}
+	kind, raw, _ := strings.Cut(requested, ":")
+	id, err := strconv.ParseInt(raw, 10, 64)
+	table := map[string]string{"customer": "customers", "supplier": "suppliers"}[kind]
+	if err != nil || table == "" {
+		return "", shared.ErrInvalidInput
+	}
+	var own bool
+	if err := h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM `+table+` WHERE id=$1 AND company_id=$2)`, id, cid).Scan(&own); err != nil {
+		return "", err
+	}
+	if !own {
+		return "", shared.ErrNotFound
+	}
+	return fmt.Sprintf("%s:%d", kind, id), nil
+}
+
+func (h *Handler) sendChatMessage(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Context string `json:"context"`
+		Message string `json:"message"`
+	}
+	// Access is decided before the body is judged: a body that does not parse
+	// leaves the context empty, which names no thread.
+	decodeErr := json.NewDecoder(r.Body).Decode(&in)
+	thread, err := h.chatThread(r, in.Context)
+	if err != nil {
+		shared.WriteError(w, err)
+		return
+	}
+	if decodeErr != nil {
+		shared.WriteErrorStatus(w, http.StatusBadRequest, decodeErr)
+		return
+	}
+	in.Message = strings.TrimSpace(in.Message)
+	if in.Message == "" || len(in.Message) > maxPortalMessage {
+		http.Error(w, "message must have 1 to 4000 characters", http.StatusBadRequest)
+		return
+	}
+	uid, cid, _ := portalUser(r)
+	if _, err := h.pool.Exec(r.Context(), `INSERT INTO portal_chat_messages(company_id, sender_id, context, message) VALUES($1,$2,$3,$4)`, cid, uid, thread, in.Message); err != nil {
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (h *Handler) getChatMessages(w http.ResponseWriter, r *http.Request) {
+	thread, err := h.chatThread(r, r.URL.Query().Get("context"))
+	if err != nil {
+		shared.WriteError(w, err)
+		return
+	}
+	uid, cid, _ := portalUser(r)
+	type message struct {
+		SenderID  int64     `json:"sender_id"`
+		Mine      bool      `json:"mine"`
+		Message   string    `json:"message"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	rows, err := h.pool.Query(r.Context(), `SELECT sender_id, sender_id=$3, message, created_at FROM (
+		SELECT id, sender_id, message, created_at FROM portal_chat_messages WHERE company_id=$1 AND context=$2 ORDER BY id DESC LIMIT 200) recent ORDER BY id`, cid, thread, uid)
+	if err != nil {
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
+	}
+	messages, err := pgx.CollectRows(rows, pgx.RowToStructByPos[message])
+	if err != nil {
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
+	}
+	portalJSON(w, messages)
+}
+
+// negotiateRFQ records a supplier's price proposal. The supplier is the one
+// the portal account belongs to, and only an open RFQ it was invited to
+// accepts one.
+func (h *Handler) negotiateRFQ(w http.ResponseWriter, r *http.Request) {
+	_, cid, supplierID, err := h.access(r, "SUPPLIER")
+	if err != nil {
+		if errors.Is(err, shared.ErrUnauthorized) {
+			err = shared.ErrForbidden
+		}
+		shared.WriteError(w, err)
+		return
+	}
+	var in struct {
+		RFQID         int64       `json:"rfq_id"`
+		ProposedPrice json.Number `json:"proposed_price"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
+		return
+	}
+	price, err := accountingmoney.Parse(in.ProposedPrice.String(), 4)
+	if err != nil || price.Cmp(accountingmoney.Must("0", 4)) <= 0 {
+		http.Error(w, "proposed_price must be a positive amount", http.StatusBadRequest)
+		return
+	}
+	tag, err := h.pool.Exec(r.Context(), `INSERT INTO portal_rfq_negotiations(company_id, rfq_id, supplier_id, proposed_price)
+		SELECT q.company_id, q.id, s.supplier_id, $4::numeric
+		FROM rfqs q JOIN rfq_suppliers s ON s.rfq_id=q.id AND s.supplier_id=$3
+		WHERE q.id=$1 AND q.company_id=$2 AND q.status='ISSUED' AND q.response_due_at>NOW() AND s.status<>'DECLINED'`, in.RFQID, cid, supplierID, price.String())
+	if err != nil {
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		shared.WriteError(w, shared.ErrNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (h *Handler) recordAnalyticsEvent(w http.ResponseWriter, r *http.Request) {
+	uid, cid, ok := portalUser(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var in struct {
+		EventType string         `json:"event_type"`
+		Metadata  map[string]any `json:"metadata"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*maxPortalMetadata)).Decode(&in); err != nil {
+		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
+		return
+	}
+	meta, err := json.Marshal(in.Metadata)
+	if err != nil || in.EventType == "" || len(in.EventType) > 100 || len(meta) > maxPortalMetadata {
+		http.Error(w, "event_type is required and metadata must be small", http.StatusBadRequest)
+		return
+	}
+	if _, err := h.pool.Exec(r.Context(), `INSERT INTO portal_analytics_events(company_id, user_id, event_type, metadata) VALUES($1,$2,$3,$4)`, cid, uid, in.EventType, meta); err != nil {
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+}

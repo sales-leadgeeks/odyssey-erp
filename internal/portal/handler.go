@@ -20,7 +20,6 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
-	"golang.org/x/crypto/bcrypt"
 )
 
 type Handler struct {
@@ -44,132 +43,6 @@ type Handler struct {
 	// resolveEmployee overrides the hr_employees lookup used by
 	// access(r, "EMPLOYEE"); nil uses the database.
 	resolveEmployee func(ctx context.Context, userID, companyID int64) (int64, error)
-}
-
-// =============================================================================
-// Advanced Portal Features (Profile Updates, RFQ Negotiation, Chat, Analytics)
-// =============================================================================
-
-func (h *Handler) updateProfile(w http.ResponseWriter, r *http.Request) {
-	uid, cid, ok := portalUser(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var in struct {
-		DisplayName string `json:"display_name"`
-		Phone       string `json:"phone"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		shared.WriteErrorStatus(w, 400, err)
-		return
-	}
-	_, err := h.pool.Exec(r.Context(), `UPDATE users SET display_name=$1 WHERE id=$2 AND company_id=$3`, in.DisplayName, uid, cid)
-	if err != nil {
-		shared.WriteErrorStatus(w, 500, err)
-		return
-	}
-	w.WriteHeader(http.StatusOK)
-}
-
-func (h *Handler) sendChatMessage(w http.ResponseWriter, r *http.Request) {
-	uid, cid, ok := portalUser(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var in struct {
-		Context string `json:"context"`
-		Message string `json:"message"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		shared.WriteErrorStatus(w, 400, err)
-		return
-	}
-	_, err := h.pool.Exec(r.Context(), `INSERT INTO portal_chat_messages(company_id, sender_id, context, message) VALUES($1,$2,$3,$4)`, cid, uid, in.Context, in.Message)
-	if err != nil {
-		shared.WriteErrorStatus(w, 500, err)
-		return
-	}
-	w.WriteHeader(http.StatusCreated)
-}
-
-func (h *Handler) getChatMessages(w http.ResponseWriter, r *http.Request) {
-	_, cid, ok := portalUser(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	ctxStr := r.URL.Query().Get("context")
-	rows, err := h.pool.Query(r.Context(), `SELECT sender_id, message, created_at FROM portal_chat_messages WHERE company_id=$1 AND context=$2 ORDER BY created_at ASC`, cid, ctxStr)
-	if err != nil {
-		shared.WriteErrorStatus(w, 500, err)
-		return
-	}
-	defer rows.Close()
-	type msg struct {
-		SenderID  int64     `json:"sender_id"`
-		Message   string    `json:"message"`
-		CreatedAt time.Time `json:"created_at"`
-	}
-	var out []msg
-	for rows.Next() {
-		var m msg
-		if err := rows.Scan(&m.SenderID, &m.Message, &m.CreatedAt); err != nil {
-			shared.WriteErrorStatus(w, 500, err)
-			return
-		}
-		out = append(out, m)
-	}
-	if err := json.NewEncoder(w).Encode(out); err != nil {
-		return
-	}
-}
-
-func (h *Handler) negotiateRFQ(w http.ResponseWriter, r *http.Request) {
-	_, cid, ok := portalUser(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var in struct {
-		RFQID         int64   `json:"rfq_id"`
-		SupplierID    int64   `json:"supplier_id"`
-		ProposedPrice float64 `json:"proposed_price"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		shared.WriteErrorStatus(w, 400, err)
-		return
-	}
-	_, err := h.pool.Exec(r.Context(), `INSERT INTO portal_rfq_negotiations(company_id, rfq_id, supplier_id, proposed_price) VALUES($1,$2,$3,$4)`, cid, in.RFQID, in.SupplierID, in.ProposedPrice)
-	if err != nil {
-		shared.WriteErrorStatus(w, 500, err)
-		return
-	}
-	w.WriteHeader(http.StatusCreated)
-}
-
-func (h *Handler) recordAnalyticsEvent(w http.ResponseWriter, r *http.Request) {
-	uid, cid, ok := portalUser(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var in struct {
-		EventType string         `json:"event_type"`
-		Metadata  map[string]any `json:"metadata"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		shared.WriteErrorStatus(w, 400, err)
-		return
-	}
-	meta, _ := json.Marshal(in.Metadata)
-	_, err := h.pool.Exec(r.Context(), `INSERT INTO portal_analytics_events(company_id, user_id, event_type, metadata) VALUES($1,$2,$3,$4)`, cid, uid, in.EventType, meta)
-	if err != nil {
-		shared.WriteErrorStatus(w, 500, err)
-		return
-	}
-	w.WriteHeader(http.StatusCreated)
 }
 
 // NewHandler builds the portal handler. csrf issues the token rendered into
@@ -292,8 +165,27 @@ func (h *Handler) createInvitation(w http.ResponseWriter, r *http.Request) {
 		shared.WriteErrorStatus(w, 500, err)
 		return
 	}
+	// The party must be the inviting company's own.
+	partyTable := map[string]string{"CUSTOMER": "customers", "SUPPLIER": "suppliers"}[in.PortalType]
+	partyID := in.CustomerID
+	if in.PortalType == "SUPPLIER" {
+		partyID = in.SupplierID
+	}
+	if partyTable != "" {
+		var own bool
+		if partyID != nil {
+			if err := h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM `+partyTable+` WHERE id=$1 AND company_id=$2)`, *partyID, cid).Scan(&own); err != nil {
+				shared.WriteErrorStatus(w, 500, err)
+				return
+			}
+		}
+		if !own {
+			http.Error(w, "customer or supplier not found", http.StatusBadRequest)
+			return
+		}
+	}
 	var id int64
-	err = h.pool.QueryRow(r.Context(), `INSERT INTO portal_invitations(company_id,email,display_name,portal_type,customer_id,supplier_id,token_hash,expires_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,NOW()+($8||' hours')::interval,$9) RETURNING id`, cid, in.Email, in.DisplayName, in.PortalType, in.CustomerID, in.SupplierID, hash, in.ExpiresHours, uid).Scan(&id)
+	err = h.pool.QueryRow(r.Context(), `INSERT INTO portal_invitations(company_id,email,display_name,portal_type,customer_id,supplier_id,token_hash,expires_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,NOW()+make_interval(hours => $8),$9) RETURNING id`, cid, in.Email, in.DisplayName, in.PortalType, in.CustomerID, in.SupplierID, hash, in.ExpiresHours, uid).Scan(&id)
 	if err != nil {
 		shared.WriteErrorStatus(w, 400, err)
 		return
@@ -323,20 +215,18 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		Email, DisplayName, PortalType string
 		CustomerID, SupplierID         *int64
 	}
-	err = tx.QueryRow(r.Context(), `SELECT id,company_id,email,display_name,portal_type,customer_id,supplier_id FROM portal_invitations WHERE token_hash=$1 AND accepted_at IS NULL AND expires_at>NOW()`, hash).Scan(&inv.ID, &inv.CompanyID, &inv.Email, &inv.DisplayName, &inv.PortalType, &inv.CustomerID, &inv.SupplierID)
+	err = tx.QueryRow(r.Context(), `SELECT id,company_id,email,display_name,portal_type,customer_id,supplier_id FROM portal_invitations WHERE token_hash=$1 AND accepted_at IS NULL AND expires_at>NOW() FOR UPDATE`, hash).Scan(&inv.ID, &inv.CompanyID, &inv.Email, &inv.DisplayName, &inv.PortalType, &inv.CustomerID, &inv.SupplierID)
 	if err != nil {
 		http.Error(w, "invalid or expired invitation", http.StatusBadRequest)
 		return
 	}
-	pw, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
-	if err != nil {
-		shared.WriteErrorStatus(w, 500, err)
+	uid, err := h.invitedUser(r.Context(), tx, inv.Email, inv.DisplayName, in.Password)
+	if errors.Is(err, errInvitedAccount) {
+		http.Error(w, "this email already has an account; accept with that account's password", http.StatusConflict)
 		return
 	}
-	var uid int64
-	err = tx.QueryRow(r.Context(), `INSERT INTO users(email,password_hash,is_active) VALUES($1,$2,TRUE) ON CONFLICT(email) DO UPDATE SET password_hash=EXCLUDED.password_hash,is_active=TRUE RETURNING id`, inv.Email, string(pw)).Scan(&uid)
 	if err != nil {
-		shared.WriteErrorStatus(w, 400, err)
+		shared.WriteErrorStatus(w, 500, err)
 		return
 	}
 	_, err = tx.Exec(r.Context(), `INSERT INTO portal_users(company_id,user_id,portal_type,customer_id,supplier_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id,portal_type) DO UPDATE SET company_id=EXCLUDED.company_id,customer_id=EXCLUDED.customer_id,supplier_id=EXCLUDED.supplier_id,active=TRUE`, inv.CompanyID, uid, inv.PortalType, inv.CustomerID, inv.SupplierID)
@@ -422,7 +312,7 @@ func (h *Handler) customer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT i.number,i.total::float8,i.status FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.customer_id=$1 AND c.company_id=$2 ORDER BY i.id DESC LIMIT 100`, id, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT i.number,i.total::float8,i.status FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.customer_id=$1 AND c.company_id=$2 AND i.status<>'DRAFT' ORDER BY i.id DESC LIMIT 100`, id, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -450,7 +340,7 @@ func (h *Handler) supplier(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT i.number,i.total::float8,i.status FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.supplier_id=$1 AND s.company_id=$2 ORDER BY i.id DESC LIMIT 100`, id, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT i.number,i.total::float8,i.status FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.supplier_id=$1 AND s.company_id=$2 AND i.status<>'DRAFT' ORDER BY i.id DESC LIMIT 100`, id, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -511,7 +401,7 @@ func (h *Handler) customerOrders(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT o.id,o.doc_number,o.order_date::text,o.status::text,o.currency,o.total_amount,COALESCE(string_agg(d.status::text,',' ORDER BY d.id),'') FROM sales_orders o LEFT JOIN delivery_orders d ON d.sales_order_id=o.id WHERE o.company_id=$1 AND o.customer_id=$2 GROUP BY o.id ORDER BY o.id DESC LIMIT 100`, cid, customerID)
+	rows, err := h.pool.Query(r.Context(), `SELECT o.id,o.doc_number,o.order_date::text,o.status::text,o.currency,o.total_amount,COALESCE(string_agg(d.status::text,',' ORDER BY d.id),'') FROM sales_orders o LEFT JOIN delivery_orders d ON d.sales_order_id=o.id WHERE o.company_id=$1 AND o.customer_id=$2 AND o.status<>'DRAFT' GROUP BY o.id ORDER BY o.id DESC LIMIT 100`, cid, customerID)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -659,7 +549,7 @@ func (h *Handler) customerCreditNotes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT n.number,n.total::float8,n.status FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE n.customer_id=$1 AND c.company_id=$2 ORDER BY n.id DESC LIMIT 100`, customerID, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT n.number,n.total::float8,n.status FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE n.customer_id=$1 AND c.company_id=$2 AND n.status<>'DRAFT' ORDER BY n.id DESC LIMIT 100`, customerID, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -688,7 +578,7 @@ func (h *Handler) supplierOrders(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT p.number,p.status,p.currency FROM pos p JOIN suppliers s ON s.id=p.supplier_id WHERE p.supplier_id=$1 AND s.company_id=$2 ORDER BY p.id DESC LIMIT 100`, supplierID, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT p.number,p.status,p.currency FROM pos p JOIN suppliers s ON s.id=p.supplier_id WHERE p.supplier_id=$1 AND s.company_id=$2 AND p.status NOT IN ('DRAFT','APPROVAL') ORDER BY p.id DESC LIMIT 100`, supplierID, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -713,7 +603,7 @@ func (h *Handler) supplierDeliveries(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT g.number,g.status,g.received_at::text,g.warehouse_id FROM grns g JOIN suppliers s ON s.id=g.supplier_id WHERE g.supplier_id=$1 AND s.company_id=$2 ORDER BY g.id DESC LIMIT 100`, supplierID, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT g.number,g.status,g.received_at::text,g.warehouse_id FROM grns g JOIN suppliers s ON s.id=g.supplier_id WHERE g.supplier_id=$1 AND s.company_id=$2 AND g.status<>'DRAFT' ORDER BY g.id DESC LIMIT 100`, supplierID, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -826,7 +716,7 @@ func (h *Handler) supplierDebitNotes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT n.number,n.total::float8,n.status FROM ap_debit_notes n JOIN suppliers s ON s.id=n.supplier_id WHERE n.supplier_id=$1 AND s.company_id=$2 ORDER BY n.id DESC LIMIT 100`, supplierID, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT n.number,n.total::float8,n.status FROM ap_debit_notes n JOIN suppliers s ON s.id=n.supplier_id WHERE n.supplier_id=$1 AND s.company_id=$2 AND n.status<>'DRAFT' ORDER BY n.id DESC LIMIT 100`, supplierID, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
