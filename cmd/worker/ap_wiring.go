@@ -7,6 +7,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
+	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	closepkg "github.com/odyssey-erp/odyssey-erp/internal/close"
 	"github.com/odyssey-erp/odyssey-erp/internal/integration"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -20,9 +21,7 @@ import (
 // this path. configureAPWorkerService fails closed when the ledger, tax or
 // FX boundary is missing.
 func newWorkerAPStack(pool *pgxpool.Pool, taxService ap.TaxServicePort, fxResolver ap.FXRateResolver) (*ap.Service, *ap.Orchestrator, error) {
-	auditLogger := shared.NewAuditLogger(pool)
-	journalService := journals.NewService(journals.NewRepository(pool), auditLogger, closepkg.NewService(closepkg.NewRepository(pool)))
-	hooks := integration.NewHooks(journalService, periods.NewRepository(pool), mappings.NewRepository(pool))
+	auditLogger, hooks := newWorkerLedger(pool)
 
 	apRepo := ap.NewRepository(pool)
 	apService := ap.NewService(apRepo, nil)
@@ -31,4 +30,24 @@ func newWorkerAPStack(pool *pgxpool.Pool, taxService ap.TaxServicePort, fxResolv
 	}
 	apService.SetAuditLogger(auditLogger)
 	return apService, ap.NewOrchestrator(ap.NewMatchingService(apRepo), ap.NewExceptionService(apRepo), apService, apRepo), nil
+}
+
+// newWorkerLedger builds the hooks that post to the general ledger.
+func newWorkerLedger(pool *pgxpool.Pool) (*shared.AuditLogger, *integration.Hooks) {
+	auditLogger := shared.NewAuditLogger(pool)
+	journalService := journals.NewService(journals.NewRepository(pool), auditLogger, closepkg.NewService(closepkg.NewRepository(pool)))
+	return auditLogger, integration.NewHooks(journalService, periods.NewRepository(pool), mappings.NewRepository(pool))
+}
+
+// newWorkerARService builds the service that registers online payments. It has
+// the same ledger, tax, FX and audit as the one behind the pages, so a payment
+// is booked alike whoever records it.
+func newWorkerARService(pool *pgxpool.Pool, taxService ar.TaxServicePort, fxResolver ar.FXRateResolver) *ar.Service {
+	auditLogger, hooks := newWorkerLedger(pool)
+	service := ar.NewService(ar.NewRepository(pool))
+	service.SetAccountingService(hooks)
+	service.SetTaxService(taxService)
+	service.SetFXResolver(fxResolver)
+	service.SetAuditLogger(auditLogger)
+	return service
 }

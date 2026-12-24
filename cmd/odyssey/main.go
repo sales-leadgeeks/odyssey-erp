@@ -570,7 +570,6 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	arService.SetReturnDeliveryService(arInvoicing)
 	arService.SetAccountingService(integrationHooks)
 	arService.SetTaxService(taxService)
-	arService.SetTaxService(taxService)
 
 	documentSender := docmail.NewSender(dbpool, jobClient.AsynqClient())
 	arHandler := ar.NewHandler(logger, arService, templates, csrfManager, sessionManager, rbacMiddleware, documentSender, checkoutAdapter{svc: connectorsService})

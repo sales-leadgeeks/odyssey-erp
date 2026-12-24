@@ -37,7 +37,7 @@ type Repository interface {
 	GetAPDebitNote(ctx context.Context, id int64) (*APDebitNote, error)
 	GetAPDebitNoteWithDetails(ctx context.Context, id int64) (*APDebitNoteWithDetails, error)
 	ListAPDebitNotes(ctx context.Context, req ListAPDebitNotesRequest) ([]APDebitNote, error)
-	PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64) error
+	PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, journal func(context.Context, pgx.Tx) error) error
 	VoidAPDebitNote(ctx context.Context, id, voidedBy int64, reason string) error
 
 	// Q1 Additions
@@ -73,6 +73,13 @@ type TxRepository interface {
 	UpdateAPStatus(ctx context.Context, id int64, status APInvoiceStatus) error
 	PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) error
 	VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) error
+
+	// LockInvoices locks the invoices in id order and returns their status and
+	// what is still open after payments and debit notes, read under the lock.
+	// Whatever pays, credits or voids an invoice starts with it.
+	LockInvoices(ctx context.Context, ids []int64) (map[int64]LockedInvoice, error)
+	// PGXTx is the transaction, for the ledger and the audit log.
+	PGXTx() pgx.Tx
 
 	CreateAPPayment(ctx context.Context, input CreateAPPaymentInput) (int64, error)
 	CreatePaymentAllocation(ctx context.Context, input PaymentAllocationInput, paymentID int64) error
@@ -742,6 +749,45 @@ type pgTxRepository struct {
 }
 
 func (tx *pgTxRepository) PGXTx() pgx.Tx { return tx.tx }
+
+// LockedInvoice is an invoice row held by the transaction.
+type LockedInvoice struct {
+	Status         APInvoiceStatus
+	Total, Balance fx.Decimal
+}
+
+func (tx *pgTxRepository) LockInvoices(ctx context.Context, ids []int64) (map[int64]LockedInvoice, error) {
+	if _, err := tx.tx.Exec(ctx, `SELECT 1 FROM ap_invoices WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids); err != nil {
+		return nil, err
+	}
+	// A second statement: under READ COMMITTED it sees what the transaction
+	// before this one has allocated.
+	rows, err := tx.tx.Query(ctx, `SELECT i.id, i.status::text, i.total::text, (i.total
+			- COALESCE((SELECT SUM(a.amount) FROM ap_payment_allocations a WHERE a.ap_invoice_id=i.id),0)
+			- COALESCE((SELECT SUM(a.amount) FROM ap_debit_note_allocations a WHERE a.ap_invoice_id=i.id),0))::text
+		FROM ap_invoices i WHERE i.id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	locked := make(map[int64]LockedInvoice, len(ids))
+	for rows.Next() {
+		var id int64
+		var status, total, balance string
+		if err := rows.Scan(&id, &status, &total, &balance); err != nil {
+			return nil, err
+		}
+		invoice := LockedInvoice{Status: APInvoiceStatus(status)}
+		if invoice.Total, err = fx.ParseDecimal(total); err != nil {
+			return nil, err
+		}
+		if invoice.Balance, err = fx.ParseDecimal(balance); err != nil {
+			return nil, err
+		}
+		locked[id] = invoice
+	}
+	return locked, rows.Err()
+}
 
 func (tx *pgTxRepository) PostAPInvoiceWithValuation(ctx context.Context, input PostAPInvoiceInput, v APInvoiceValuation) error {
 	var status string

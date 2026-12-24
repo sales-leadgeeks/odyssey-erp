@@ -137,3 +137,7 @@ func TestPostJournalAllowsSoftClosedPeriod(t *testing.T) {
 		t.Fatalf("expected success, got %v", err)
 	}
 }
+
+func (stubTx) SourceEntry(context.Context, string, uuid.UUID) (int64, error) {
+	return 0, shared.ErrJournalNotFound
+}

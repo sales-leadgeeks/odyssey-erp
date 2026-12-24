@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
+
+	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -31,7 +33,9 @@ type CreditNoteRepositoryPort interface {
 	GetARCreditNote(ctx context.Context, id int64) (*ARCreditNote, error)
 	GetARCreditNoteWithDetails(ctx context.Context, id int64) (*ARCreditNoteWithDetails, error)
 	ListARCreditNotes(ctx context.Context, req ListARCreditNotesRequest) ([]ARCreditNote, error)
-	PostARCreditNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64) error
+	// PostARCreditNote posts the note against what is open on the invoice, and
+	// then runs journal on the same transaction.
+	PostARCreditNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, journal func(context.Context, pgx.Tx) error) error
 	VoidARCreditNote(ctx context.Context, id, voidedBy int64, reason string) error
 	GenerateCreditNoteNumber(ctx context.Context) (string, error)
 	GetInvoiceCreditAvailable(ctx context.Context, invoiceID int64) (float64, error)
@@ -218,16 +222,15 @@ func (s *Service) PostARCreditNote(ctx context.Context, companyID int64, input P
 	if creditNote.Total > available {
 		return ErrCreditExceedsBalance
 	}
-	if err := s.creditNotes.PostARCreditNote(ctx, creditNote.ID, invoice.ID, input.PostedBy, creditNote.Total); err != nil {
-		return err
-	}
-	creditNote.Status = ARCreditNoteStatusPosted
-	postedBy := input.PostedBy
-	creditNote.PostedBy = &postedBy
-	if s.accounting != nil {
-		if err = s.accounting.CreateARCreditNoteJournal(ctx, creditNote); err != nil {
-			return err
+	posted := *creditNote
+	posted.Status, posted.PostedBy = ARCreditNoteStatusPosted, &input.PostedBy
+	if err := s.creditNotes.PostARCreditNote(ctx, creditNote.ID, invoice.ID, input.PostedBy, creditNote.Total, func(ctx context.Context, tx pgx.Tx) error {
+		if s.accounting == nil {
+			return nil
 		}
+		return s.accounting.CreateARCreditNoteJournalTx(ctx, tx, &posted, invoice)
+	}); err != nil {
+		return err
 	}
 	if s.tax != nil {
 		err = s.tax.RecordARCreditNote(ctx, creditNote.ID, input.PostedBy)
@@ -254,7 +257,7 @@ func (s *Service) VoidARCreditNote(ctx context.Context, companyID int64, input V
 		return ErrInvalidStatus
 	}
 	if input.VoidReason == "" {
-		return errors.New("ar: void reason required")
+		return ErrVoidReasonRequired
 	}
 	return s.creditNotes.VoidARCreditNote(ctx, creditNote.ID, input.VoidedBy, input.VoidReason)
 }

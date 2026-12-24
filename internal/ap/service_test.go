@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -318,7 +320,7 @@ func (r *memoryAPRepo) ListAPDebitNotes(ctx context.Context, req ListAPDebitNote
 	return notes, nil
 }
 
-func (r *memoryAPRepo) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64) error {
+func (r *memoryAPRepo) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, journal func(context.Context, pgx.Tx) error) error {
 	note, err := r.GetAPDebitNote(ctx, id)
 	if err != nil {
 		return err
@@ -333,7 +335,7 @@ func (r *memoryAPRepo) PostAPDebitNote(ctx context.Context, id, invoiceID, poste
 	note.Status = APDebitNoteStatusPosted
 	note.PostedBy = &postedBy
 	r.debitAmounts[invoiceID] += amount
-	return nil
+	return journal(ctx, nil)
 }
 
 func (r *memoryAPRepo) VoidAPDebitNote(ctx context.Context, id, voidedBy int64, reason string) error {
@@ -435,6 +437,22 @@ func (tx *memoryAPTx) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInpu
 	inv.UpdatedAt = now
 	tx.repo.invoices[input.InvoiceID] = inv
 	return nil
+}
+
+func (tx *memoryAPTx) PGXTx() pgx.Tx { return nil }
+
+func (tx *memoryAPTx) LockInvoices(ctx context.Context, ids []int64) (map[int64]LockedInvoice, error) {
+	locked := map[int64]LockedInvoice{}
+	for _, id := range ids {
+		detail, err := tx.repo.GetAPInvoiceWithDetails(ctx, id)
+		if err != nil {
+			continue
+		}
+		total, _ := fx.FromLegacyFloat(detail.Total, 2)
+		balance, _ := fx.FromLegacyFloat(detail.Balance, 2)
+		locked[id] = LockedInvoice{Status: detail.Status, Total: total, Balance: balance}
+	}
+	return locked, nil
 }
 
 func (tx *memoryAPTx) CreateAPPayment(ctx context.Context, input CreateAPPaymentInput) (int64, error) {

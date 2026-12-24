@@ -172,7 +172,26 @@ func (r *memoryARRepo) ListARInvoiceLines(ctx context.Context, invoiceID int64) 
 	return r.invoiceLines[invoiceID], nil
 }
 
-func (r *memoryARRepo) PostARInvoice(ctx context.Context, id int64, postedBy int64) error {
+func (r *memoryARRepo) PGXTx() pgx.Tx { return nil }
+
+func (r *memoryARRepo) UpdateARPaymentValuation(context.Context, int64, ARPaymentValuation) error {
+	return nil
+}
+
+func (r *memoryARRepo) UpdateARAllocationValuation(context.Context, int64, int64, ARAllocationValuation) error {
+	return nil
+}
+
+func (r *memoryARRepo) PaymentExists(_ context.Context, number string) (bool, error) {
+	for _, p := range r.payments {
+		if p.Number == number {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *memoryARRepo) PostARInvoiceWithValuation(_ context.Context, id, postedBy int64, _ ARInvoiceValuation) error {
 	inv, ok := r.invoices[id]
 	if !ok {
 		return ErrInvoiceNotFound
@@ -598,18 +617,33 @@ func TestCalculateARAging(t *testing.T) {
 	require.Equal(t, 300.0, bucket.Bucket60)
 }
 
-type arAccountingCapture struct{ postedBy []int64 }
+// quietLedger accepts every posting. Fakes embed it and record what they are
+// about.
+type quietLedger struct{}
 
-func (a *arAccountingCapture) CreateARPostingJournal(_ context.Context, invoice *ARInvoice) error {
+func (quietLedger) CreateARPostingJournalTx(context.Context, pgx.Tx, *ARInvoice) error { return nil }
+func (quietLedger) ReverseARInvoiceJournalTx(context.Context, pgx.Tx, *ARInvoice, int64) error {
+	return nil
+}
+func (quietLedger) CreateARCreditNoteJournalTx(context.Context, pgx.Tx, *ARCreditNote, *ARInvoice) error {
+	return nil
+}
+func (quietLedger) CreateARPaymentJournalTx(context.Context, pgx.Tx, *ARPayment) error { return nil }
+func (quietLedger) CreateARRealizedFXJournalTx(context.Context, pgx.Tx, *ARPayment, *ARInvoice, ARAllocationValuation) error {
+	return nil
+}
+
+type arAccountingCapture struct {
+	quietLedger
+	postedBy []int64
+}
+
+func (a *arAccountingCapture) CreateARPostingJournalTx(_ context.Context, _ pgx.Tx, invoice *ARInvoice) error {
 	var by int64
 	if invoice.PostedBy != nil {
 		by = *invoice.PostedBy
 	}
 	a.postedBy = append(a.postedBy, by)
-	return nil
-}
-
-func (a *arAccountingCapture) CreateARCreditNoteJournal(context.Context, *ARCreditNote) error {
 	return nil
 }
 
@@ -629,14 +663,15 @@ func TestPostARInvoiceJournalCarriesPoster(t *testing.T) {
 }
 
 // arHookCounter counts accounting and tax hook calls.
-type arHookCounter struct{ journals, taxes int }
+type arHookCounter struct {
+	quietLedger
+	journals, taxes int
+}
 
-func (h *arHookCounter) CreateARPostingJournal(context.Context, *ARInvoice) error {
+func (h *arHookCounter) CreateARPostingJournalTx(context.Context, pgx.Tx, *ARInvoice) error {
 	h.journals++
 	return nil
 }
-
-func (h *arHookCounter) CreateARCreditNoteJournal(context.Context, *ARCreditNote) error { return nil }
 
 func (h *arHookCounter) RecordARPayment(context.Context, int64, int64) error { return nil }
 

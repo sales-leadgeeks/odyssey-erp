@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // RegisterOutboxHandlers connects AR logic to shared outbox events.
@@ -76,28 +77,37 @@ func processPaymentCaptured(ctx context.Context, service *Service, systemUserID 
 		return fmt.Errorf("ar: load invoice %d: %w", invoiceID, err)
 	}
 
-	if invoice.Balance <= 0 {
-		logger.Info("invoice already paid", slog.Int64("invoice_id", invoiceID))
+	captured, err := capturedAmount(payloadMap, invoice.Currency)
+	if err != nil {
+		return fmt.Errorf("ar: payment %s: %w: %w", orderID, err, outbox.ErrPermanent)
+	}
+	// One number for each checkout: capture and settlement of the same one are
+	// one payment, a second checkout for the rest of the invoice is another.
+	number := "PAY-ONL-" + orderID
+	recorded, err := service.repo.PaymentExists(ctx, number)
+	if err != nil {
+		return fmt.Errorf("ar: look for payment %s: %w", number, err)
+	}
+	if recorded {
+		logger.Info("payment already registered", slog.String("number", number))
 		return nil
 	}
+	if invoice.Balance <= 0 {
+		// Money has come in that no invoice waits for. Somebody has to decide
+		// about it, so the event is kept with its error.
+		return fmt.Errorf("ar: payment %s of %v for invoice %d, which has nothing open: %w", orderID, captured, invoiceID, outbox.ErrPermanent)
+	}
 
+	// What was paid beyond the balance stays on the customer's account.
 	input := CreateARPaymentInput{
-		// The provider reference is stable for a retry. A deterministic number
-		// gives the database unique constraint a second line of defence after
-		// inbox/outbox deduplication and avoids time-based duplicate payments.
-		Number:    fmt.Sprintf("PAY-ONL-%d", invoiceID),
-		Currency:  invoice.Currency,
-		Amount:    invoice.Balance,
-		PaidAt:    time.Now(),
-		Method:    "online",
-		Note:      fmt.Sprintf("Payment via Provider Ref: %s", orderID),
-		CreatedBy: systemUserID,
-		Allocations: []PaymentAllocationInput{
-			{
-				ARInvoiceID: invoiceID,
-				Amount:      invoice.Balance,
-			},
-		},
+		Number:      number,
+		Currency:    invoice.Currency,
+		Amount:      captured,
+		PaidAt:      time.Now(),
+		Method:      "online",
+		Note:        fmt.Sprintf("Payment via Provider Ref: %s", orderID),
+		CreatedBy:   systemUserID,
+		Allocations: []PaymentAllocationInput{{ARInvoiceID: invoiceID, Amount: min(captured, invoice.Balance)}},
 	}
 
 	payment, err := service.RegisterARPayment(ctx, event.CompanyID, input)
@@ -111,4 +121,24 @@ func processPaymentCaptured(ctx context.Context, service *Service, systemUserID 
 	logger.Info("successfully registered AR payment", slog.Int64("payment_id", payment.ID))
 
 	return nil
+}
+
+// capturedAmount returns the money the provider reports. An event without it,
+// or in another currency than the invoice, is not guessed at.
+func capturedAmount(payload map[string]any, currency string) (float64, error) {
+	if paid, ok := payload["currency"].(string); ok && paid != "" && currency != "" && !strings.EqualFold(paid, currency) {
+		return 0, fmt.Errorf("paid in %s, the invoice is in %s", paid, currency)
+	}
+	var amount float64
+	var err error
+	switch value := payload["gross_amount"].(type) {
+	case string:
+		amount, err = shared.ParseAmount(value)
+	case float64:
+		amount = value
+	}
+	if err != nil || amount <= 0 {
+		return 0, errors.New("no captured amount in the event")
+	}
+	return amount, nil
 }

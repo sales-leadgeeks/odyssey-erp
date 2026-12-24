@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +15,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/pos"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
@@ -25,6 +28,8 @@ type Ledger interface {
 
 type TransactionalLedger interface {
 	PostJournalInTx(ctx context.Context, tx pgx.Tx, input journals.PostingInput) (journals.JournalEntry, error)
+	ReverseSourceInTx(ctx context.Context, tx pgx.Tx, in journals.SourceReversal) (journals.JournalEntry, error)
+	HasSourceInTx(ctx context.Context, tx pgx.Tx, module string, id uuid.UUID) (bool, error)
 }
 
 // PeriodRepository provides period lookups.
@@ -123,6 +128,48 @@ func (h *Hooks) postTx(ctx context.Context, tx pgx.Tx, input journals.PostingInp
 	}
 	_, err := ledger.PostJournalInTx(ctx, tx, input)
 	if errors.Is(err, shared.ErrSourceAlreadyLinked) {
+		return nil
+	}
+	return err
+}
+
+// document identifies the journal of a document.
+type document struct {
+	module string // journal source module
+	key    string // hashed into the source id
+	memo   string
+}
+
+func (d document) sourceID() uuid.UUID { return uuid.NewSHA1(uuid.Nil, []byte(d.key)) }
+
+func arInvoiceDocument(id int64, number string) document {
+	return document{"AR.INVOICE", fmt.Sprintf("ARINV:%d", id), "AR Invoice " + number}
+}
+
+func apInvoiceDocument(id int64, number string) document {
+	return document{"PROCUREMENT.AP_INVOICE", fmt.Sprintf("APINV:%d", id), "AP Invoice " + number}
+}
+
+// reverseTx takes back the journal of a voided document, today: the period it
+// was posted in may be closed. An invoice posted before its journal was part of
+// the posting may have none, then there is nothing to take back.
+func (h *Hooks) reverseTx(ctx context.Context, tx pgx.Tx, d document, actorID int64) error {
+	h = h.on(tx)
+	if err := h.ledgerReady(); err != nil {
+		return err
+	}
+	ledger, ok := h.ledger.(TransactionalLedger)
+	if !ok {
+		return errors.New("integration: ledger does not support caller transaction")
+	}
+	now := time.Now()
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, now)
+	if err != nil {
+		return err
+	}
+	_, err = ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{SourceModule: d.module, SourceID: d.sourceID(), PeriodID: period.ID, Date: now, Memo: "Void " + d.memo, PostedBy: actorID})
+	if errors.Is(err, shared.ErrJournalNotFound) {
+		slog.WarnContext(ctx, "voided a document without a journal", slog.String("document", d.memo))
 		return nil
 	}
 	return err
@@ -251,56 +298,12 @@ func (h *Hooks) HandlePOSRefunded(ctx context.Context, evt pos.SalePostedEvent) 
 	return h.post(ctx, journals.PostingInput{PeriodID: period.ID, Date: time.Now().UTC(), SourceModule: "POS.REFUND", SourceID: sourceID, Memo: fmt.Sprintf("POS refund %d", evt.TicketID), PostedBy: evt.ActorID, Lines: []journals.PostingLineInput{{AccountID: revenue, Debit: evt.BaseAmount}, {AccountID: cash, Credit: evt.BaseAmount}}})
 }
 
-// HandleAPInvoicePosted posts the accounting entry for an AP invoice.
-func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, evt procurement.APInvoicePostedEvent) error {
-	if err := h.ledgerReady(); err != nil {
-		return err
-	}
-	if evt.PostedAt.IsZero() {
-		return errors.New("integration: AP invoice post date required")
-	}
-	if evt.Total <= 0 {
-		return nil
-	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, evt.PostedAt)
-	if err != nil {
-		return err
-	}
-	var debitKey string
-	if evt.GRNID != 0 {
-		debitKey = "ap.invoice.inventory"
-	} else {
-		debitKey = "ap.invoice.expense"
-	}
-	debitAccount, err := h.resolveAccount(ctx, "AP", debitKey)
-	if err != nil {
-		return err
-	}
-	apAccount, err := h.resolveAccount(ctx, "AP", "ap.invoice.ap")
-	if err != nil {
-		return err
-	}
-	amount := round2(evt.Total)
-	if evt.BaseAmount > 0 {
-		amount = round2(evt.BaseAmount)
-	}
-	sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("APINV:%d", evt.ID)))
-	input := journals.PostingInput{
-		PeriodID:     period.ID,
-		Date:         evt.PostedAt,
-		SourceModule: "PROCUREMENT.AP_INVOICE",
-		SourceID:     sourceID,
-		Memo:         fmt.Sprintf("AP Invoice %s", evt.Number),
-		PostedBy:     evt.PostedBy,
-		Lines: []journals.PostingLineInput{
-			{AccountID: debitAccount, Debit: amount},
-			{AccountID: apAccount, Credit: amount},
-		},
-	}
-	return h.post(ctx, input)
-}
-
-func (h *Hooks) HandleAPInvoicePostedTx(ctx context.Context, tx pgx.Tx, evt procurement.APInvoicePostedEvent) error {
+// HandleAPInvoicePosted posts the accounting entry of an AP invoice on the
+// transaction that posts it. Goods that came with a receipt are in stock
+// already, against goods received and not invoiced; the invoice settles that
+// account. What it charges more or less than the receipt stays there as the
+// difference to clear.
+func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, tx pgx.Tx, evt procurement.APInvoicePostedEvent) error {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
 		return err
@@ -315,15 +318,11 @@ func (h *Hooks) HandleAPInvoicePostedTx(ctx context.Context, tx pgx.Tx, evt proc
 	if err != nil {
 		return err
 	}
-	key := "ap.invoice.expense"
-	if evt.GRNID != 0 {
-		key = "ap.invoice.inventory"
-	}
-	debit, err := h.resolveAccount(ctx, "AP", key)
+	debit, err := h.goodsAccount(ctx, tx, evt.GRNID, "ap.invoice")
 	if err != nil {
 		return err
 	}
-	ap, err := h.resolveAccount(ctx, "AP", "ap.invoice.ap")
+	payable, err := h.resolveAccount(ctx, "AP", "ap.invoice.ap")
 	if err != nil {
 		return err
 	}
@@ -331,54 +330,92 @@ func (h *Hooks) HandleAPInvoicePostedTx(ctx context.Context, tx pgx.Tx, evt proc
 	if evt.BaseAmount > 0 {
 		amount = round2(evt.BaseAmount)
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.AP_INVOICE", SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("APINV:%d", evt.ID))), Memo: fmt.Sprintf("AP Invoice %s", evt.Number), PostedBy: evt.PostedBy, Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: ap, Credit: amount}}})
+	d := apInvoiceDocument(evt.ID, evt.Number)
+	return h.postTx(ctx, tx, journals.PostingInput{PeriodID: period.ID, Date: evt.PostedAt, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: evt.PostedBy,
+		Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: payable, Credit: amount}}})
 }
 
-// HandleAPPaymentPosted posts the accounting entry for an AP payment.
-func (h *Hooks) HandleAPPaymentPosted(ctx context.Context, evt procurement.APPaymentPostedEvent) error {
-	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
-		return nil
+// goodsAccount is what an invoice or debit note is posted against. A receipt
+// that posted a journal has the goods in stock against goods received and not
+// invoiced. One that did not, from a release or an installation without that
+// journal, leaves the stock to the invoice.
+func (h *Hooks) goodsAccount(ctx context.Context, tx pgx.Tx, grnID int64, document string) (int64, error) {
+	if grnID == 0 {
+		return h.resolveAccount(ctx, "AP", document+".expense")
 	}
+	ledger, ok := h.ledger.(TransactionalLedger)
+	if !ok {
+		return 0, errors.New("integration: ledger does not support caller transaction")
+	}
+	received, err := ledger.HasSourceInTx(ctx, tx, "PROCUREMENT.GRN", uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d", grnID))))
+	if err != nil {
+		return 0, err
+	}
+	if received {
+		return h.resolveAccount(ctx, "GRN", "grn.grir")
+	}
+	return h.resolveAccount(ctx, "AP", document+".inventory")
+}
+
+// HandleAPInvoiceVoided takes back the journal of a voided invoice.
+func (h *Hooks) HandleAPInvoiceVoided(ctx context.Context, tx pgx.Tx, evt procurement.APInvoiceVoidedEvent) error {
+	return h.reverseTx(ctx, tx, apInvoiceDocument(evt.ID, evt.Number), evt.VoidedBy)
+}
+
+// HandleAPPaymentPosted posts the accounting entry of a supplier payment on the
+// transaction that records it.
+func (h *Hooks) HandleAPPaymentPosted(ctx context.Context, tx pgx.Tx, evt procurement.APPaymentPostedEvent) error {
 	if evt.PaidAt.IsZero() {
 		return errors.New("integration: AP payment date required")
 	}
-	if evt.Amount <= 0 {
+	return h.postPair(ctx, tx, document{"PROCUREMENT.AP_PAYMENT", fmt.Sprintf("APPAY:%d", evt.ID), "AP Payment " + evt.Number}, evt.PaidAt, evt.PostedBy, evt.BaseAmount, "AP", "ap.payment.ap", "ap.payment.cash")
+}
+
+// CreateARPaymentJournalTx posts the money a customer paid. The difference to
+// the rate of the invoice is posted by CreateARRealizedFXJournalTx.
+func (h *Hooks) CreateARPaymentJournalTx(ctx context.Context, tx pgx.Tx, payment *ar.ARPayment) error {
+	amount, err := strconv.ParseFloat(payment.BaseAmount.String(), 64)
+	if err != nil {
+		return err
+	}
+	return h.postPair(ctx, tx, document{"AR.PAYMENT", fmt.Sprintf("ARPAY:%d", payment.ID), "AR Payment " + payment.Number}, payment.PaidAt, payment.CreatedBy, amount, "AR", "ar.payment.cash", "ar.payment.ar")
+}
+
+// postPair posts one amount from one mapped account to another.
+func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.Time, actorID int64, amount float64, module, debitKey, creditKey string) error {
+	h = h.on(tx)
+	if err := h.ledgerReady(); err != nil {
+		return err
+	}
+	if amount = round2(amount); amount <= 0 {
 		return nil
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, evt.PaidAt)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, date)
 	if err != nil {
 		return err
 	}
-	apAccount, err := h.resolveAccount(ctx, "AP", "ap.payment.ap")
+	debit, err := h.resolveAccount(ctx, module, debitKey)
 	if err != nil {
 		return err
 	}
-	cashAccount, err := h.resolveAccount(ctx, "AP", "ap.payment.cash")
+	credit, err := h.resolveAccount(ctx, module, creditKey)
 	if err != nil {
 		return err
 	}
-	amount := round2(evt.Amount)
-	sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("APPAY:%d", evt.ID)))
-	input := journals.PostingInput{
-		PeriodID:     period.ID,
-		Date:         evt.PaidAt,
-		SourceModule: "PROCUREMENT.AP_PAYMENT",
-		SourceID:     sourceID,
-		Memo:         fmt.Sprintf("AP Payment %s", evt.Number),
-		Lines: []journals.PostingLineInput{
-			{AccountID: apAccount, Debit: amount},
-			{AccountID: cashAccount, Credit: amount},
-		},
-	}
-	return h.post(ctx, input)
+	return h.postTx(ctx, tx, journals.PostingInput{PeriodID: period.ID, Date: date, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: actorID,
+		Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: credit, Credit: amount}}})
 }
 
-func (h *Hooks) HandleGoodsReturnConfirmed(ctx context.Context, evt procurement.GoodsReturnConfirmedEvent) error {
-	return nil
-}
-
-func (h *Hooks) HandleDebitNotePosted(ctx context.Context, evt procurement.DebitNotePostedEvent) error {
-	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil || evt.Total <= 0 {
+// HandleDebitNotePosted posts a debit note on the transaction that posts it.
+// The return of the goods has credited stock against goods received and not
+// invoiced, which the debit note settles.
+func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procurement.DebitNotePostedEvent) error {
+	h = h.on(tx)
+	if err := h.ledgerReady(); err != nil {
+		return err
+	}
+	amount := round2(evt.BaseAmount)
+	if amount <= 0 {
 		return nil
 	}
 	if evt.PostedAt.IsZero() {
@@ -388,24 +425,17 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, evt procurement.Debit
 	if err != nil {
 		return err
 	}
-	apAccount, err := h.resolveAccount(ctx, "AP", "ap.debit_note.ap")
+	payable, err := h.resolveAccount(ctx, "AP", "ap.debit_note.ap")
 	if err != nil {
 		return err
 	}
-	creditKey := "ap.debit_note.expense"
-	if evt.GRNID != 0 {
-		creditKey = "ap.debit_note.inventory"
-	}
-	creditAccount, err := h.resolveAccount(ctx, "AP", creditKey)
+	credit, err := h.goodsAccount(ctx, tx, evt.GRNID, "ap.debit_note")
 	if err != nil {
 		return err
 	}
-	amount := round2(evt.Total)
-	return h.post(ctx, journals.PostingInput{
-		PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.AP_DEBIT_NOTE",
-		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("APDN:%d", evt.ID))), Memo: fmt.Sprintf("AP Debit Note %s", evt.Number),
-		Lines: []journals.PostingLineInput{{AccountID: apAccount, Debit: amount}, {AccountID: creditAccount, Credit: amount}},
-	})
+	return h.postTx(ctx, tx, journals.PostingInput{PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.AP_DEBIT_NOTE",
+		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("APDN:%d", evt.ID))), Memo: fmt.Sprintf("AP Debit Note %s", evt.Number), PostedBy: evt.PostedBy,
+		Lines: []journals.PostingLineInput{{AccountID: payable, Debit: amount}, {AccountID: credit, Credit: amount}}})
 }
 
 // HandleInventoryAdjustmentPosted posts the accounting entry of a stock
@@ -485,6 +515,19 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, evt inventory.Ad
 			Memo:         fmt.Sprintf("Sales Return Inventory %s", evt.Code),
 			Lines:        lines,
 		}, nil
+	}
+	if evt.RefModule == "PURCHASE_RETURN" {
+		grir, err := h.resolveAccount(ctx, "GRN", "grn.grir")
+		if err != nil {
+			return nil, err
+		}
+		amount := round2(abs(evt.Qty) * evt.UnitCost)
+		if amount == 0 {
+			return nil, nil
+		}
+		return &journals.PostingInput{PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.GOODS_RETURN",
+			SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", evt.Code, evt.ProductID))), Memo: "Goods Return " + evt.Code,
+			Lines: []journals.PostingLineInput{{AccountID: grir, Debit: amount}, {AccountID: inventoryAccount, Credit: amount}}}, nil
 	}
 	gainAccount, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.gain")
 	if err != nil {

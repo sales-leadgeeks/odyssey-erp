@@ -27,6 +27,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Consolidated figures and elimination rules are open to users who work in every
   company concerned. Approval policies are created for the active company.
 - A monthly report schedule sends at the start of each calendar month.
+- Migration `000154` maps the accounts for customer payments from those of
+  invoices and supplier payments. Its checks list what is still missing, without
+  which a customer payment is refused, and the payments of earlier releases, which
+  have no journal and need a manual correction.
 - Migration `000152` changes the numbers of new documents: `PO-2612-00001` instead
   of a timestamp, `BILL-` and `APPAY-` for payables. It can only be reverted while
   no two companies have used the same number; it names those that have.
@@ -65,6 +69,16 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A transfer, and material issued to production, keeps its average cost. The FIFO
   report values the stock at its last receipts instead of its first.
 - Held goods cannot be transferred to a warehouse where nothing holds them.
+- A customer payment posted no journal, so cash and receivables never moved, and
+  voiding a posted invoice left its journal. Both are booked now, and invoices,
+  payments, credit and debit notes are saved together with their journal or not
+  at all. An invoice with a payment or credit on it can no longer be voided.
+- The invoice for received goods debited stock a second time. It settles goods
+  received and not invoiced, where a difference in price stays visible.
+- An online payment is booked with the amount the provider captured instead of the
+  balance of the invoice, and by a worker that posts to the ledger. Money for an
+  invoice with nothing open is kept as a failed event for somebody to decide.
+- Two payments at the same moment can no longer settle a supplier invoice twice.
 - Records of one company could be opened, changed or listed from another in
   payables, inventory, bank statements, master data, journals, eliminations,
   consolidation, variance, board packs, documents and work orders. A sweep now

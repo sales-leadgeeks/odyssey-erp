@@ -791,28 +791,6 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID i
 		s.inventory.RecordAdjustmentAudit(ctx, adjustment)
 	}
 	s.recordAudit(ctx, "GOODS_RETURN_CONFIRM", id, map[string]any{"number": ret.Number})
-	if s.integration != nil {
-		evt := GoodsReturnConfirmedEvent{
-			ID:          ret.ID,
-			Number:      ret.Number,
-			SupplierID:  ret.SupplierID,
-			GRNID:       ret.GRNID,
-			WarehouseID: ret.WarehouseID,
-			ReturnDate:  ret.ReturnDate,
-		}
-		for _, line := range lines {
-			evt.Lines = append(evt.Lines, GoodsReturnLineEvent{
-				GoodsReturnGRNLineID: line.ID,
-				GRNLineID:            line.GRNLineID,
-				ProductID:            line.ProductID,
-				QuantityReturned:     line.QuantityReturned,
-				UnitCost:             line.UnitCost,
-			})
-		}
-		if err := s.integration.HandleGoodsReturnConfirmed(ctx, evt); err != nil {
-			return GoodsReturnGRN{}, err
-		}
-	}
 	return s.getGoodsReturnGRN(ctx, id)
 }
 

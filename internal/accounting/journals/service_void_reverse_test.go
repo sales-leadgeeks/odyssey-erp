@@ -600,3 +600,7 @@ func TestMapVoidReverseError(t *testing.T) {
 		t.Fatalf("other unique violation must pass through, got %v", got)
 	}
 }
+
+func (*vrTx) SourceEntry(context.Context, string, uuid.UUID) (int64, error) {
+	return 0, shared.ErrJournalNotFound
+}

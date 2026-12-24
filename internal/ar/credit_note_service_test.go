@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -63,12 +64,12 @@ func (r *creditNoteMemoryRepo) ListARCreditNotes(_ context.Context, req ListARCr
 	return notes, nil
 }
 
-func (r *creditNoteMemoryRepo) PostARCreditNote(_ context.Context, id, _ int64, postedBy int64, amount float64) error {
+func (r *creditNoteMemoryRepo) PostARCreditNote(ctx context.Context, id, _ int64, postedBy int64, amount float64, journal func(context.Context, pgx.Tx) error) error {
 	note := r.notes[id]
 	note.Status = ARCreditNoteStatusPosted
 	note.PostedBy = &postedBy
 	r.available -= amount
-	return nil
+	return journal(ctx, nil)
 }
 
 func (r *creditNoteMemoryRepo) VoidARCreditNote(_ context.Context, id, voidedBy int64, reason string) error {
@@ -94,10 +95,12 @@ func (f returnDeliveryFake) GetReturnForCreditNote(context.Context, int64) (*Ret
 	return &info, nil
 }
 
-type accountingFake struct{ creditNotes []ARCreditNote }
+type accountingFake struct {
+	quietLedger
+	creditNotes []ARCreditNote
+}
 
-func (f *accountingFake) CreateARPostingJournal(context.Context, *ARInvoice) error { return nil }
-func (f *accountingFake) CreateARCreditNoteJournal(_ context.Context, note *ARCreditNote) error {
+func (f *accountingFake) CreateARCreditNoteJournalTx(_ context.Context, _ pgx.Tx, note *ARCreditNote, _ *ARInvoice) error {
 	f.creditNotes = append(f.creditNotes, *note)
 	return nil
 }
@@ -122,7 +125,7 @@ func TestCreateAndPostCreditNoteFromConfirmedReturn(t *testing.T) {
 	invoice, err := service.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 7, DeliveryOrderID: 55, Number: "INV-55", Currency: "IDR", Subtotal: 1000, TaxAmount: 100, Total: 1100, Lines: []CreateARInvoiceLineInput{{DeliveryOrderLineID: 77, ProductID: 9, Description: "Returned item", Quantity: 10, UnitPrice: 100, TaxPct: 10}}})
 	require.NoError(t, err)
 	repo.invoiceLines[invoice.ID][0].DeliveryOrderLineID = 77
-	require.NoError(t, repo.PostARInvoice(ctx, invoice.ID, 3))
+	require.NoError(t, repo.PostARInvoiceWithValuation(ctx, invoice.ID, 3, ARInvoiceValuation{}))
 
 	service.SetReturnDeliveryService(returnDeliveryFake{info: ReturnDeliveryInfo{ID: 5, CompanyID: testCompanyID, OriginalDeliveryOrderID: 55, CustomerID: 7, Status: "CONFIRMED", Lines: []ReturnDeliveryLineInfo{{ID: 8, DeliveryOrderLineID: 77, ProductID: 9, Quantity: 2}}}})
 	ledger := &accountingFake{}

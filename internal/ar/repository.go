@@ -281,25 +281,6 @@ func (r *Repository) GetARInvoice(ctx context.Context, id int64) (*ARInvoice, er
 	return &inv, nil
 }
 
-func (r *Repository) PostARInvoiceWithValuation(ctx context.Context, id, postedBy int64, v ARInvoiceValuation) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var status string
-	if err = tx.QueryRow(ctx, `SELECT status FROM ar_invoices WHERE id=$1 FOR UPDATE`, id).Scan(&status); err != nil {
-		return err
-	}
-	if status != string(ARStatusDraft) {
-		return ErrInvalidStatus
-	}
-	if _, err = tx.Exec(ctx, `UPDATE ar_invoices SET original_currency_amount=$2, base_currency=$3, base_amount=$4, fx_rate=$5, fx_rate_date=$6, fx_rate_source=$7, fx_rate_locked_at=$8, status='POSTED', posted_at=NOW(), posted_by=$9, updated_at=NOW() WHERE id=$1`, id, v.OriginalAmount.String(), v.BaseCurrency, v.BaseAmount.String(), v.Rate.String(), v.RateDate, v.Source, v.LockedAt, postedBy); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 // loadInvoiceValuation reads NUMERIC columns as text. The legacy float fields
 // above remain projections for templates; they are not used for valuation.
 func (r *Repository) loadInvoiceValuation(ctx context.Context, id int64, inv *ARInvoice) error {
@@ -527,40 +508,6 @@ func (r *Repository) ListARInvoiceLines(ctx context.Context, invoiceID int64) ([
 	return lines, nil
 }
 
-// PostARInvoice posts a draft invoice.
-func (r *Repository) PostARInvoice(ctx context.Context, id int64, postedBy int64) error {
-	query := `
-		UPDATE ar_invoices
-		SET status = 'POSTED', posted_at = NOW(), posted_by = $2, updated_at = NOW()
-		WHERE id = $1 AND status = 'DRAFT'`
-
-	result, err := r.pool.Exec(ctx, query, id, postedBy)
-	if err != nil {
-		return err
-	}
-	if result.RowsAffected() == 0 {
-		return errors.New("invoice not found or not in DRAFT status")
-	}
-	return nil
-}
-
-// VoidARInvoice voids an invoice.
-func (r *Repository) VoidARInvoice(ctx context.Context, id int64, voidedBy int64, reason string) error {
-	query := `
-		UPDATE ar_invoices
-		SET status = 'VOID', voided_at = NOW(), voided_by = $2, void_reason = $3, updated_at = NOW()
-		WHERE id = $1 AND status IN ('DRAFT', 'POSTED')`
-
-	result, err := r.pool.Exec(ctx, query, id, voidedBy, reason)
-	if err != nil {
-		return err
-	}
-	if result.RowsAffected() == 0 {
-		return errors.New("invoice not found or cannot be voided")
-	}
-	return nil
-}
-
 // GetInvoiceBalance returns the balance for an invoice.
 func (r *Repository) GetInvoiceBalance(ctx context.Context, id int64) (total, paid, balance float64, err error) {
 	query := `
@@ -609,68 +556,11 @@ func (r *Repository) GenerateInvoiceNumber(ctx context.Context) (string, error) 
 
 // --- Payment Operations ---
 
-// CreateARPayment creates a new payment.
-func (r *Repository) CreateARPayment(ctx context.Context, input CreateARPaymentInput) (*ARPayment, error) {
-	number := input.Number
-	if number == "" {
-		var err error
-		number, err = r.GeneratePaymentNumber(ctx)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	// Use first allocation's invoice for legacy ar_invoice_id field
-	var invoiceID int64
-	if len(input.Allocations) > 0 {
-		invoiceID = input.Allocations[0].ARInvoiceID
-	}
-
-	query := `
-		INSERT INTO ar_payments (
-			number, ar_invoice_id, amount, paid_at, method, note, created_by, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
-		RETURNING id, created_at, updated_at`
-
-	var createdBy pgtype.Int8
-	if input.CreatedBy > 0 {
-		createdBy = pgtype.Int8{Int64: input.CreatedBy, Valid: true}
-	}
-
-	var payment ARPayment
-	err := r.pool.QueryRow(ctx, query,
-		number,
-		invoiceID,
-		input.Amount,
-		input.PaidAt,
-		input.Method,
-		input.Note,
-		createdBy,
-	).Scan(&payment.ID, &payment.CreatedAt, &payment.UpdatedAt)
-
-	if err != nil {
-		return nil, err
-	}
-
-	payment.Number = number
-	payment.ARInvoiceID = invoiceID
-	payment.Amount = input.Amount
-	payment.PaidAt = input.PaidAt
-	payment.Method = input.Method
-	payment.Note = input.Note
-	payment.CreatedBy = input.CreatedBy
-
-	return &payment, nil
-}
-
-// CreatePaymentAllocation allocates a payment to an invoice.
-func (r *Repository) CreatePaymentAllocation(ctx context.Context, paymentID, invoiceID int64, amount float64) error {
-	query := `
-		INSERT INTO ar_payment_allocations (ar_payment_id, ar_invoice_id, amount, created_at)
-		VALUES ($1, $2, $3, NOW())`
-
-	_, err := r.pool.Exec(ctx, query, paymentID, invoiceID, amount)
-	return err
+// PaymentExists implements RepositoryPort.
+func (r *Repository) PaymentExists(ctx context.Context, number string) (bool, error) {
+	var exists bool
+	err := r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ar_payments WHERE number = $1)`, number).Scan(&exists)
+	return exists, err
 }
 
 // ListARPayments returns the payments of a company, scoped through each
@@ -788,9 +678,13 @@ func numericToFloat64(n pgtype.Numeric) float64 {
 
 // TxRepository exposes transactional operations.
 type TxRepository interface {
-	CreateARInvoice(ctx context.Context, input CreateARInvoiceInput) (*ARInvoice, error)
-	CreateARInvoiceLine(ctx context.Context, invoiceID int64, line CreateARInvoiceLineInput) (*ARInvoiceLine, error)
-	PostARInvoice(ctx context.Context, id int64, postedBy int64) error
+	// PostARInvoiceWithValuation posts a draft at a locked rate.
+	PostARInvoiceWithValuation(ctx context.Context, id, postedBy int64, valuation ARInvoiceValuation) error
+	VoidARInvoice(ctx context.Context, id, voidedBy int64, reason string) error
+	UpdateARPaymentValuation(ctx context.Context, id int64, valuation ARPaymentValuation) error
+	UpdateARAllocationValuation(ctx context.Context, paymentID, invoiceID int64, valuation ARAllocationValuation) error
+	// PGXTx is the transaction, for the ledger and the audit log.
+	PGXTx() pgx.Tx
 	CreateARPayment(ctx context.Context, input CreateARPaymentInput) (*ARPayment, error)
 	CreatePaymentAllocation(ctx context.Context, paymentID, invoiceID int64, amount float64) error
 	GeneratePaymentNumber(ctx context.Context) (string, error)
@@ -801,11 +695,6 @@ type TxRepository interface {
 	// InvoiceBalancesTx returns total - payment allocations - credit-note
 	// allocations per invoice, read inside the transaction (after the lock).
 	InvoiceBalancesTx(ctx context.Context, ids []int64) (map[int64]float64, error)
-}
-
-// WithTx wraps callback in repeatable-read transaction.
-func (r *Repository) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
-	return r.WithTxIsolation(ctx, pgx.RepeatableRead, fn)
 }
 
 // WithTxIsolation wraps callback in a transaction at isolation level iso.
@@ -914,17 +803,9 @@ func (t *txRepo) PostARInvoiceWithValuation(ctx context.Context, id, postedBy in
 	return err
 }
 
-func (t *txRepo) CreateARInvoice(ctx context.Context, input CreateARInvoiceInput) (*ARInvoice, error) {
-	// Simplified - use main repo logic with tx
-	return nil, errors.New("not implemented in tx")
-}
-
-func (t *txRepo) CreateARInvoiceLine(ctx context.Context, invoiceID int64, line CreateARInvoiceLineInput) (*ARInvoiceLine, error) {
-	return nil, errors.New("not implemented in tx")
-}
-
-func (t *txRepo) PostARInvoice(ctx context.Context, id int64, postedBy int64) error {
-	return errors.New("not implemented in tx")
+func (t *txRepo) VoidARInvoice(ctx context.Context, id, voidedBy int64, reason string) error {
+	_, err := t.tx.Exec(ctx, `UPDATE ar_invoices SET status='VOID', voided_at=NOW(), voided_by=$2, void_reason=$3, updated_at=NOW() WHERE id=$1`, id, voidedBy, reason)
+	return err
 }
 
 func (t *txRepo) CreateARPayment(ctx context.Context, input CreateARPaymentInput) (*ARPayment, error) {

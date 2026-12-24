@@ -136,6 +136,8 @@ var baseLedgerAccounts = []struct{ Code, Name, Type string }{
 var baseLedgerMappings = []struct{ Module, Key, Code string }{
 	{"AR", "ar.invoice.ar", "1200"},
 	{"AR", "ar.invoice.revenue", "4000"},
+	{"AR", "ar.payment.ar", "1200"},
+	{"AR", "ar.payment.cash", "1100"},
 	{"AP", "ap.invoice.inventory", "1300"},
 	{"AP", "ap.invoice.expense", "5000"},
 	{"AP", "ap.invoice.ap", "2100"},

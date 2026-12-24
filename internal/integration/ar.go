@@ -2,7 +2,6 @@ package integration
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -11,51 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
-	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 )
 
-func (h *Hooks) CreateARPostingJournal(ctx context.Context, invoice *ar.ARInvoice) error {
-	if err := h.ledgerReady(); err != nil {
-		return err
-	}
-	postingDate := time.Now()
-	if invoice.PostedAt != nil {
-		postingDate = *invoice.PostedAt
-	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, postingDate)
-	if err != nil {
-		return err
-	}
-	receivable, err := h.resolveAccount(ctx, "AR", "ar.invoice.ar")
-	if err != nil {
-		return err
-	}
-	revenue, err := h.resolveAccount(ctx, "AR", "ar.invoice.revenue")
-	if err != nil {
-		return err
-	}
-	lines := []journals.PostingLineInput{
-		{AccountID: receivable, Debit: round2(invoice.Total)},
-		{AccountID: revenue, Credit: round2(invoice.Subtotal)},
-	}
-	if invoice.TaxAmount > 0 {
-		tax, err := h.resolveAccount(ctx, "AR", "ar.invoice.tax")
-		if err != nil {
-			return err
-		}
-		lines = append(lines, journals.PostingLineInput{AccountID: tax, Credit: round2(invoice.TaxAmount)})
-	}
-	return h.post(ctx, journals.PostingInput{
-		PeriodID: period.ID, Date: postingDate, SourceModule: "AR.INVOICE",
-		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ARINV:%d", invoice.ID))),
-		Memo:     fmt.Sprintf("AR Invoice %s", invoice.Number), PostedBy: pointerValue(invoice.PostedBy), Lines: lines,
-	})
-}
-
-// CreateARPostingJournalTx is the transaction-aware counterpart used by
-// invoice posting. It deliberately shares the same source key as the normal
-// path so retries remain idempotent.
+// CreateARPostingJournalTx posts the accounting entry of a customer invoice on
+// the transaction that posts it.
 func (h *Hooks) CreateARPostingJournalTx(ctx context.Context, tx pgx.Tx, invoice *ar.ARInvoice) error {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
@@ -77,25 +36,40 @@ func (h *Hooks) CreateARPostingJournalTx(ctx context.Context, tx pgx.Tx, invoice
 	if err != nil {
 		return err
 	}
-	total, subtotal, taxAmount := invoice.Total, invoice.Subtotal, invoice.TaxAmount
-	if invoice.BaseAmount.Amount != "" && invoice.BaseAmount.Amount != "0" {
-		if base, parseErr := strconv.ParseFloat(invoice.BaseAmount.String(), 64); parseErr == nil && invoice.Total != 0 {
-			ratio := base / invoice.Total
-			total, subtotal, taxAmount = base, invoice.Subtotal*ratio, invoice.TaxAmount*ratio
-		}
-	}
-	lines := []journals.PostingLineInput{{AccountID: receivable, Debit: round2(total)}, {AccountID: revenue, Credit: round2(subtotal)}}
+	d, rate := arInvoiceDocument(invoice.ID, invoice.Number), baseRate(invoice)
+	total, taxAmount := round2(invoice.Total*rate), round2(invoice.TaxAmount*rate)
+	lines := []journals.PostingLineInput{{AccountID: receivable, Debit: total}, {AccountID: revenue, Credit: round2(total - taxAmount)}}
 	if taxAmount > 0 {
 		tax, err := h.resolveAccount(ctx, "AR", "ar.invoice.tax")
 		if err != nil {
 			return err
 		}
-		lines = append(lines, journals.PostingLineInput{AccountID: tax, Credit: round2(taxAmount)})
+		lines = append(lines, journals.PostingLineInput{AccountID: tax, Credit: taxAmount})
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{PeriodID: period.ID, Date: postingDate, SourceModule: "AR.INVOICE", SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ARINV:%d", invoice.ID))), Memo: fmt.Sprintf("AR Invoice %s", invoice.Number), PostedBy: pointerValue(invoice.PostedBy), Lines: lines})
+	return h.postTx(ctx, tx, journals.PostingInput{PeriodID: period.ID, Date: postingDate, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: pointerValue(invoice.PostedBy), Lines: lines})
 }
 
-func (h *Hooks) CreateARCreditNoteJournal(ctx context.Context, note *ar.ARCreditNote) error {
+// baseRate converts the amounts of an invoice to the base currency at the rate
+// it was posted with.
+func baseRate(invoice *ar.ARInvoice) float64 {
+	if invoice == nil || invoice.Total == 0 {
+		return 1
+	}
+	if base, err := strconv.ParseFloat(invoice.BaseAmount.String(), 64); err == nil && base > 0 {
+		return base / invoice.Total
+	}
+	return 1
+}
+
+// ReverseARInvoiceJournalTx takes back the journal of a voided invoice.
+func (h *Hooks) ReverseARInvoiceJournalTx(ctx context.Context, tx pgx.Tx, invoice *ar.ARInvoice, actorID int64) error {
+	return h.reverseTx(ctx, tx, arInvoiceDocument(invoice.ID, invoice.Number), actorID)
+}
+
+// CreateARCreditNoteJournalTx posts a credit note on the transaction that posts
+// it, at the rate of the invoice it credits.
+func (h *Hooks) CreateARCreditNoteJournalTx(ctx context.Context, tx pgx.Tx, note *ar.ARCreditNote, invoice *ar.ARInvoice) error {
+	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
 		return err
 	}
@@ -115,26 +89,18 @@ func (h *Hooks) CreateARCreditNoteJournal(ctx context.Context, note *ar.ARCredit
 	if err != nil {
 		return err
 	}
-	lines := []journals.PostingLineInput{
-		{AccountID: revenue, Debit: round2(note.Subtotal)},
-		{AccountID: receivable, Credit: round2(note.Total)},
-	}
-	if note.TaxAmount > 0 {
+	rate := baseRate(invoice)
+	total, taxAmount := round2(note.Total*rate), round2(note.TaxAmount*rate)
+	lines := []journals.PostingLineInput{{AccountID: revenue, Debit: round2(total - taxAmount)}, {AccountID: receivable, Credit: total}}
+	if taxAmount > 0 {
 		tax, err := h.resolveAccount(ctx, "AR", "ar.invoice.tax")
 		if err != nil {
 			return err
 		}
-		lines = append(lines, journals.PostingLineInput{AccountID: tax, Debit: round2(note.TaxAmount)})
+		lines = append(lines, journals.PostingLineInput{AccountID: tax, Debit: taxAmount})
 	}
-	_, err = h.ledger.PostJournal(ctx, journals.PostingInput{
-		PeriodID: period.ID, Date: postingDate, SourceModule: "AR.CREDIT_NOTE",
-		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ARCN:%d", note.ID))),
-		Memo:     fmt.Sprintf("AR Credit Note %s", note.Number), PostedBy: pointerValue(note.PostedBy), Lines: lines,
-	})
-	if errors.Is(err, accountingshared.ErrSourceAlreadyLinked) {
-		return nil
-	}
-	return err
+	return h.postTx(ctx, tx, journals.PostingInput{PeriodID: period.ID, Date: postingDate, SourceModule: "AR.CREDIT_NOTE",
+		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ARCN:%d", note.ID))), Memo: fmt.Sprintf("AR Credit Note %s", note.Number), PostedBy: pointerValue(note.PostedBy), Lines: lines})
 }
 
 func pointerValue(value *int64) int64 {

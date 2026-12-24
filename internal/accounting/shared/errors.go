@@ -1,6 +1,10 @@
 package shared
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+)
 
 var (
 	// ErrUnbalanced indicates debit != credit.
@@ -30,3 +34,14 @@ var (
 	// ErrInvalidSource indicates the entry's source module does not allow the operation.
 	ErrInvalidSource = errors.New("accounting: operation not allowed for this journal source")
 )
+
+func init() {
+	for err, message := range map[error]string{
+		ErrInvalidPeriod:   "No accounting period is open for this date. Nothing was saved.",
+		ErrPeriodLocked:    "The accounting period of this date is closed. Nothing was saved.",
+		ErrDateOutOfRange:  "The date is outside its accounting period. Nothing was saved.",
+		ErrMappingNotFound: "An account for this posting is not set up yet. Nothing was saved; ask your accountant to complete the account mapping.",
+	} {
+		shared.RegisterUserSafeMessage(err, message)
+	}
+}

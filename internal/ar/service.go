@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"sort"
 	"strconv"
@@ -23,7 +22,11 @@ var (
 	ErrInvoiceNotFound    = errors.New("ar: invoice not found")
 	ErrInvalidStatus      = errors.New("ar: invalid invoice status for this operation")
 	ErrInsufficientAmount = errors.New("ar: payment amount exceeds invoice balance")
-	ErrAlreadyInvoiced    = errors.New("ar: delivery order already invoiced")
+	// ErrInvoicePartlySettled refuses to void an invoice that has payments or
+	// credit notes.
+	ErrInvoicePartlySettled = errors.New("ar: invoice has payments or credit notes")
+	ErrVoidReasonRequired   = errors.New("ar: void reason required")
+	ErrAlreadyInvoiced      = errors.New("ar: delivery order already invoiced")
 	// ErrDuplicateInvoiceNumber is returned when ar_invoices.number (globally
 	// unique) is already taken.
 	ErrDuplicateInvoiceNumber = errors.New("ar: invoice number already exists")
@@ -42,6 +45,9 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrAlreadyInvoiced, "This delivery order already has an invoice.")
 	shared.RegisterUserSafeMessage(ErrDuplicateInvoiceNumber, "Invoice number already exists.")
 	shared.RegisterUserSafeMessage(ErrInvoiceTotalsMismatch, "Subtotal plus tax must equal the total.")
+	shared.RegisterUserSafeMessage(ErrInvoicePartlySettled, "This invoice has payments or credit notes and cannot be voided. Correct it with a credit note.")
+	shared.RegisterUserSafeMessage(ErrVoidReasonRequired, "Give the reason for voiding.")
+	shared.RegisterUserSafeMessage(ErrInsufficientAmount, "The payment is more than what is still open on the invoice.")
 	shared.RegisterUserSafeMessage(ErrInvoiceNotFound, "Invoice not found.")
 	shared.RegisterUserSafeMessage(ErrCustomerNotFound, "Customer not found.")
 	shared.RegisterUserSafeMessage(ErrDeliveryOrderNotFound, "Delivery order not found.")
@@ -67,15 +73,13 @@ type RepositoryPort interface {
 	GetARInvoiceWithDetails(ctx context.Context, id int64) (*ARInvoiceWithDetails, error)
 	ListARInvoices(ctx context.Context, req ListARInvoicesRequest) ([]ARInvoice, error)
 	ListARInvoiceLines(ctx context.Context, invoiceID int64) ([]ARInvoiceLine, error)
-	PostARInvoice(ctx context.Context, id int64, postedBy int64) error
-	VoidARInvoice(ctx context.Context, id int64, voidedBy int64, reason string) error
 	GetInvoiceBalance(ctx context.Context, id int64) (total, paid, balance float64, err error)
 	CountInvoicesByDelivery(ctx context.Context, deliveryOrderID int64) (int, error)
 	GenerateInvoiceNumber(ctx context.Context) (string, error)
 
 	// Payment operations
-	CreateARPayment(ctx context.Context, input CreateARPaymentInput) (*ARPayment, error)
-	CreatePaymentAllocation(ctx context.Context, paymentID, invoiceID int64, amount float64) error
+	// PaymentExists reports whether a payment has this number.
+	PaymentExists(ctx context.Context, number string) (bool, error)
 	GeneratePaymentNumber(ctx context.Context) (string, error)
 	ListARPayments(ctx context.Context, companyID int64) ([]ARPayment, error)
 	ListInvoicePayments(ctx context.Context, invoiceID int64) ([]ARPaymentSummary, error)
@@ -119,10 +123,17 @@ type DeliveryLineInfo struct {
 	TaxPct      float64
 }
 
-// AccountingServicePort for creating journal entries.
+// AccountingServicePort posts receivables to the ledger, on the transaction that
+// changes the document: neither exists without the other.
 type AccountingServicePort interface {
-	CreateARPostingJournal(ctx context.Context, invoice *ARInvoice) error
-	CreateARCreditNoteJournal(ctx context.Context, creditNote *ARCreditNote) error
+	CreateARPostingJournalTx(ctx context.Context, tx pgx.Tx, invoice *ARInvoice) error
+	// ReverseARInvoiceJournalTx takes back the journal of a voided invoice.
+	ReverseARInvoiceJournalTx(ctx context.Context, tx pgx.Tx, invoice *ARInvoice, actorID int64) error
+	CreateARCreditNoteJournalTx(ctx context.Context, tx pgx.Tx, creditNote *ARCreditNote, invoice *ARInvoice) error
+	CreateARPaymentJournalTx(ctx context.Context, tx pgx.Tx, payment *ARPayment) error
+	// CreateARRealizedFXJournalTx posts the difference between the rates of the
+	// invoice and of the payment.
+	CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, payment *ARPayment, invoice *ARInvoice, allocation ARAllocationValuation) error
 }
 
 // FXRateResolver is the only FX dependency AR is allowed to call.
@@ -130,16 +141,6 @@ type FXRateResolver interface {
 	Resolve(ctx context.Context, base, quote string, date time.Time) (fx.FXQuote, error)
 }
 
-type ValuatedARInvoicePoster interface {
-	PostARInvoiceWithValuation(context.Context, int64, int64, ARInvoiceValuation) error
-}
-
-type TxValuatedARInvoicePoster interface {
-	PostARInvoiceWithValuation(context.Context, int64, int64, ARInvoiceValuation) error
-}
-type TransactionalAccountingServicePort interface {
-	CreateARPostingJournalTx(context.Context, pgx.Tx, *ARInvoice) error
-}
 type AuditPort interface {
 	Record(context.Context, shared.AuditLog) error
 }
@@ -174,14 +175,6 @@ type ARAllocationValuation struct {
 	Source                     string
 	LockedAt                   time.Time
 }
-type TxARPaymentValuationWriter interface {
-	UpdateARPaymentValuation(context.Context, int64, ARPaymentValuation) error
-	UpdateARAllocationValuation(context.Context, int64, int64, ARAllocationValuation) error
-}
-type TransactionalARPaymentFXJournalPort interface {
-	CreateARRealizedFXJournalTx(context.Context, pgx.Tx, *ARPayment, *ARInvoice, ARAllocationValuation) error
-}
-
 type TaxServicePort interface {
 	RecordARInvoice(context.Context, int64, int64) error
 	RecordARCreditNote(context.Context, int64, int64) error
@@ -463,50 +456,21 @@ func (s *Service) PostARInvoice(ctx context.Context, companyID int64, input Post
 
 	invoice.BaseCurrency, invoice.BaseAmount, invoice.FXRate = valuation.BaseCurrency, valuation.BaseAmount, valuation.Rate
 	invoice.FXRateDate, invoice.FXRateSource, invoice.FXRateLockedAt = valuation.RateDate, valuation.Source, valuation.LockedAt
-	journalInTx := false
-	if repo, ok := s.repo.(interface {
-		WithTx(context.Context, func(context.Context, TxRepository) error) error
-	}); ok {
-		err = repo.WithTx(ctx, func(txctx context.Context, tx TxRepository) error {
-			if poster, ok := tx.(TxValuatedARInvoicePoster); ok {
-				if err := poster.PostARInvoiceWithValuation(txctx, input.InvoiceID, input.PostedBy, *valuation); err != nil {
-					return err
-				}
-			} else if err := tx.PostARInvoice(txctx, input.InvoiceID, input.PostedBy); err != nil {
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(txctx context.Context, tx TxRepository) error {
+		if err := tx.PostARInvoiceWithValuation(txctx, input.InvoiceID, input.PostedBy, *valuation); err != nil {
+			return err
+		}
+		if s.accounting != nil {
+			if err := s.accounting.CreateARPostingJournalTx(txctx, tx.PGXTx(), invoice); err != nil {
 				return err
 			}
-			if handle, ok := tx.(interface{ PGXTx() pgx.Tx }); ok {
-				if accounting, ok := s.accounting.(TransactionalAccountingServicePort); ok {
-					if err := accounting.CreateARPostingJournalTx(txctx, handle.PGXTx(), invoice); err != nil {
-						return err
-					}
-					journalInTx = true
-				}
-				if audit, ok := s.audit.(TransactionalAuditPort); ok {
-					if err := audit.RecordTx(txctx, handle.PGXTx(), shared.AuditLog{ActorID: input.PostedBy, Action: "post", Entity: "ar_invoice", EntityID: strconv.FormatInt(invoice.ID, 10), Meta: map[string]any{"fx_rate": valuation.Rate.String()}}); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
-		})
-	} else if poster, ok := s.repo.(ValuatedARInvoicePoster); ok {
-		err = poster.PostARInvoiceWithValuation(ctx, input.InvoiceID, input.PostedBy, *valuation)
-	} else {
-		err = s.repo.PostARInvoice(ctx, input.InvoiceID, input.PostedBy)
-	}
+		}
+		return s.auditTx(txctx, tx, shared.AuditLog{ActorID: input.PostedBy, Action: "post", Entity: "ar_invoice", EntityID: strconv.FormatInt(invoice.ID, 10), Meta: map[string]any{"fx_rate": valuation.Rate.String()}})
+	})
 	if err != nil {
 		return err
 	}
 
-	// Create accounting journal entry if service available
-	if s.accounting != nil && !journalInTx {
-		invoice.Status = ARStatusPosted
-		if err := s.accounting.CreateARPostingJournal(ctx, invoice); err != nil {
-			slog.Error("create AR posting journal", slog.Any("error", err), slog.Int64("invoice_id", input.InvoiceID))
-			return err
-		}
-	}
 	if s.tax != nil {
 		err = s.tax.RecordARInvoice(ctx, invoice.ID, input.PostedBy)
 		if err != nil {
@@ -514,6 +478,14 @@ func (s *Service) PostARInvoice(ctx context.Context, companyID int64, input Post
 		}
 	}
 
+	return nil
+}
+
+// auditTx records the change on its transaction when the audit log can.
+func (s *Service) auditTx(ctx context.Context, tx TxRepository, entry shared.AuditLog) error {
+	if audit, ok := s.audit.(TransactionalAuditPort); ok {
+		return audit.RecordTx(ctx, tx.PGXTx(), entry)
+	}
 	return nil
 }
 
@@ -554,10 +526,15 @@ func (s *Service) resolveInvoiceValuation(ctx context.Context, inv *ARInvoice) (
 	return &ARInvoiceValuation{OriginalAmount: accountingmoney.Must(original.String(), 2), BaseCurrency: base, BaseAmount: baseAmount, Rate: quote.Rate, RateDate: quote.RateDate, Source: quote.Source, LockedAt: now}, nil
 }
 
-// VoidARInvoice voids an invoice of companyID.
+// VoidARInvoice voids an invoice of companyID that nothing has been paid or
+// credited on. The journal of a posted one is taken back in the same
+// transaction.
 func (s *Service) VoidARInvoice(ctx context.Context, companyID int64, input VoidARInvoiceInput) error {
 	if err := s.invoiceForCompany(ctx, companyID, input.InvoiceID); err != nil {
 		return err
+	}
+	if strings.TrimSpace(input.VoidReason) == "" {
+		return ErrVoidReasonRequired
 	}
 	invoice, err := s.repo.GetARInvoice(ctx, input.InvoiceID)
 	if err != nil {
@@ -566,17 +543,41 @@ func (s *Service) VoidARInvoice(ctx context.Context, companyID int64, input Void
 	if invoice == nil {
 		return ErrInvoiceNotFound
 	}
-	if invoice.Status != ARStatusDraft && invoice.Status != ARStatusPosted {
-		return ErrInvalidStatus
-	}
-	if input.VoidReason == "" {
-		return errors.New("void reason required")
-	}
-
-	if err = s.repo.VoidARInvoice(ctx, input.InvoiceID, input.VoidedBy, input.VoidReason); err != nil {
+	posted := false
+	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
+		ids := []int64{invoice.ID}
+		locked, err := tx.LockInvoicesForUpdate(ctx, ids)
+		if err != nil {
+			return err
+		}
+		if len(locked) != 1 {
+			return ErrInvoiceNotFound
+		}
+		balances, err := tx.InvoiceBalancesTx(ctx, ids)
+		if err != nil {
+			return err
+		}
+		if math.Abs(balances[invoice.ID]-locked[0].Total) > 0.004 {
+			return ErrInvoicePartlySettled
+		}
+		if locked[0].Status != ARStatusDraft && locked[0].Status != ARStatusPosted {
+			return ErrInvalidStatus
+		}
+		posted = locked[0].Status == ARStatusPosted
+		if err := tx.VoidARInvoice(ctx, invoice.ID, input.VoidedBy, input.VoidReason); err != nil {
+			return err
+		}
+		if posted && s.accounting != nil {
+			if err := s.accounting.ReverseARInvoiceJournalTx(ctx, tx.PGXTx(), invoice, input.VoidedBy); err != nil {
+				return err
+			}
+		}
+		return s.auditTx(ctx, tx, shared.AuditLog{ActorID: input.VoidedBy, Action: "void", Entity: "ar_invoice", EntityID: strconv.FormatInt(invoice.ID, 10), Meta: map[string]any{"reason": input.VoidReason}})
+	})
+	if err != nil {
 		return err
 	}
-	if invoice.Status == ARStatusPosted && s.tax != nil {
+	if posted && s.tax != nil {
 		return s.tax.CancelARInvoice(ctx, input.InvoiceID, input.VoidedBy, input.VoidReason)
 	}
 	return nil
@@ -600,6 +601,7 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 	allocatedPerInvoice := make(map[int64]fx.Decimal, len(input.Allocations))
 	invoiceIDs := make([]int64, 0, len(input.Allocations))
 	var firstInvoice *ARInvoice
+	invoices := make(map[int64]*ARInvoice, len(input.Allocations))
 	for _, alloc := range input.Allocations {
 		allocated, err := fx.FromLegacyFloat(alloc.Amount, 2)
 		if err != nil || allocated.Cmp(fx.MustDecimal("0")) <= 0 {
@@ -623,6 +625,7 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 		if firstInvoice == nil {
 			firstInvoice = invoice
 		}
+		invoices[invoice.ID] = invoice
 		if input.Currency == "" {
 			input.Currency = invoice.Currency
 		}
@@ -664,8 +667,7 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 	paymentVal := ARPaymentValuation{Currency: input.Currency, BaseCurrency: baseCurrency, OriginalAmount: accountingmoney.Must(amount.String(), 2), BaseAmount: accountingmoney.Must(paymentBase.String(), 2), Rate: paymentRate, RateDate: rate.RateDate, Source: rate.Source, LockedAt: time.Now()}
 	allocVals := make([]ARAllocationValuation, 0, len(input.Allocations))
 	for _, alloc := range input.Allocations {
-		invoice, _ := s.repo.GetARInvoice(ctx, alloc.ARInvoiceID)
-		invoiceRate := invoice.FXRate
+		invoiceRate := invoices[alloc.ARInvoiceID].FXRate
 		if invoiceRate.IsZero() {
 			invoiceRate = fx.MustDecimal("1")
 		}
@@ -707,9 +709,11 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 			return err
 		}
 		payment.ID = created.ID
-		writer, _ := tx.(TxARPaymentValuationWriter)
-		if writer != nil {
-			if err := writer.UpdateARPaymentValuation(txctx, payment.ID, paymentVal); err != nil {
+		if err := tx.UpdateARPaymentValuation(txctx, payment.ID, paymentVal); err != nil {
+			return err
+		}
+		if s.accounting != nil {
+			if err := s.accounting.CreateARPaymentJournalTx(txctx, tx.PGXTx(), payment); err != nil {
 				return err
 			}
 		}
@@ -717,23 +721,16 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 			if err := tx.CreatePaymentAllocation(txctx, payment.ID, alloc.ARInvoiceID, alloc.Amount); err != nil {
 				return err
 			}
-			if writer != nil {
-				if err := writer.UpdateARAllocationValuation(txctx, payment.ID, alloc.ARInvoiceID, allocVals[i]); err != nil {
+			if err := tx.UpdateARAllocationValuation(txctx, payment.ID, alloc.ARInvoiceID, allocVals[i]); err != nil {
+				return err
+			}
+			if s.accounting != nil {
+				if err := s.accounting.CreateARRealizedFXJournalTx(txctx, tx.PGXTx(), payment, invoices[alloc.ARInvoiceID], allocVals[i]); err != nil {
 					return err
 				}
 			}
-			if handle, ok := tx.(interface{ PGXTx() pgx.Tx }); ok {
-				if journal, ok := s.accounting.(TransactionalARPaymentFXJournalPort); ok {
-					invoice, _ := s.repo.GetARInvoice(ctx, alloc.ARInvoiceID)
-					if err := journal.CreateARRealizedFXJournalTx(txctx, handle.PGXTx(), payment, invoice, allocVals[i]); err != nil {
-						return err
-					}
-				}
-				if audit, ok := s.audit.(TransactionalAuditPort); ok {
-					if err := audit.RecordTx(txctx, handle.PGXTx(), shared.AuditLog{ActorID: input.CreatedBy, Action: "record", Entity: "ar_payment", EntityID: strconv.FormatInt(payment.ID, 10), Meta: map[string]any{"fx_rate": paymentVal.Rate.String(), "allocation_id": alloc.ARInvoiceID}}); err != nil {
-						return err
-					}
-				}
+			if err := s.auditTx(txctx, tx, shared.AuditLog{ActorID: input.CreatedBy, Action: "record", Entity: "ar_payment", EntityID: strconv.FormatInt(payment.ID, 10), Meta: map[string]any{"fx_rate": paymentVal.Rate.String(), "allocation_id": alloc.ARInvoiceID}}); err != nil {
+				return err
 			}
 		}
 		return nil

@@ -263,19 +263,19 @@ func (apWorkerAccountingFake) HandleGRNPosted(context.Context, pgx.Tx, procureme
 	return nil
 }
 
-func (apWorkerAccountingFake) HandleAPInvoicePosted(context.Context, procurement.APInvoicePostedEvent) error {
+func (apWorkerAccountingFake) HandleAPInvoicePosted(context.Context, pgx.Tx, procurement.APInvoicePostedEvent) error {
 	return nil
 }
 
-func (apWorkerAccountingFake) HandleAPPaymentPosted(context.Context, procurement.APPaymentPostedEvent) error {
+func (apWorkerAccountingFake) HandleAPInvoiceVoided(context.Context, pgx.Tx, procurement.APInvoiceVoidedEvent) error {
 	return nil
 }
 
-func (apWorkerAccountingFake) HandleGoodsReturnConfirmed(context.Context, procurement.GoodsReturnConfirmedEvent) error {
+func (apWorkerAccountingFake) HandleAPPaymentPosted(context.Context, pgx.Tx, procurement.APPaymentPostedEvent) error {
 	return nil
 }
 
-func (apWorkerAccountingFake) HandleDebitNotePosted(context.Context, procurement.DebitNotePostedEvent) error {
+func (apWorkerAccountingFake) HandleDebitNotePosted(context.Context, pgx.Tx, procurement.DebitNotePostedEvent) error {
 	return nil
 }
 

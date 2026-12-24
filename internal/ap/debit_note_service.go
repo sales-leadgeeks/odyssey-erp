@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 )
 
@@ -110,17 +112,21 @@ func (s *Service) PostAPDebitNote(ctx context.Context, input PostAPDebitNoteInpu
 	if invoice.Status != APStatusPosted && invoice.Status != APStatusPaid {
 		return ErrInvalidStatus
 	}
-	if err := s.repo.PostAPDebitNote(ctx, note.ID, invoice.ID, input.PostedBy, note.Total); err != nil {
-		return err
+	rate := 1.0
+	if base := moneyFloat(invoice.BaseAmount); base > 0 && invoice.Total != 0 {
+		rate = base / invoice.Total
 	}
-	if s.integration != nil {
-		var grnID int64
-		if invoice.GRNID != nil {
-			grnID = *invoice.GRNID
+	evt := procurement.DebitNotePostedEvent{ID: note.ID, Number: note.Number, SupplierID: note.SupplierID, APInvoiceID: invoice.ID, BaseAmount: note.Total * rate, PostedAt: time.Now(), PostedBy: input.PostedBy}
+	if invoice.GRNID != nil {
+		evt.GRNID = *invoice.GRNID
+	}
+	if err := s.repo.PostAPDebitNote(ctx, note.ID, invoice.ID, input.PostedBy, note.Total, func(ctx context.Context, tx pgx.Tx) error {
+		if s.integration == nil {
+			return nil
 		}
-		if err = s.integration.HandleDebitNotePosted(ctx, procurement.DebitNotePostedEvent{ID: note.ID, Number: note.Number, SupplierID: note.SupplierID, APInvoiceID: invoice.ID, GRNID: grnID, Total: note.Total, Subtotal: note.Subtotal, TaxAmount: note.TaxAmount, PostedAt: time.Now()}); err != nil {
-			return err
-		}
+		return s.integration.HandleDebitNotePosted(ctx, tx, evt)
+	}); err != nil {
+		return err
 	}
 	if s.tax != nil {
 		return s.tax.RecordAPDebitNote(ctx, note.ID, input.PostedBy)

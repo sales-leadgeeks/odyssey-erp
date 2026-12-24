@@ -627,8 +627,7 @@ func main() {
 	cmms.RegisterOutboxHandlers(outboxDispatcher, cmmsService, logger)
 	qms.RegisterOutboxHandlers(outboxDispatcher, qmsService, cfg.WorkerSystemUserID, logger)
 
-	arRepo := ar.NewRepository(pool)
-	arService := ar.NewService(arRepo)
+	arService := newWorkerARService(pool, taxService, fxResolver)
 	ar.RegisterOutboxHandlers(outboxDispatcher, arService, cfg.WorkerSystemUserID, logger)
 
 	// Marketplace order import is parked: created events stay in the outbox.

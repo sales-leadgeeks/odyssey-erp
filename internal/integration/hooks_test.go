@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
@@ -17,10 +18,12 @@ import (
 // txLedgerCapture records postings made on a caller transaction and fails
 // the test if anything posts on its own connection.
 type txLedgerCapture struct {
-	t        *testing.T
-	postings []journals.PostingInput
-	txs      []pgx.Tx
-	err      error
+	t         *testing.T
+	postings  []journals.PostingInput
+	reversals []journals.SourceReversal
+	has       map[string]bool // modules whose documents have a journal
+	txs       []pgx.Tx
+	err       error
 }
 
 func (l *txLedgerCapture) PostJournal(context.Context, journals.PostingInput) (journals.JournalEntry, error) {
@@ -32,6 +35,16 @@ func (l *txLedgerCapture) PostJournalInTx(_ context.Context, tx pgx.Tx, input jo
 	l.postings = append(l.postings, input)
 	l.txs = append(l.txs, tx)
 	return journals.JournalEntry{}, l.err
+}
+
+func (l *txLedgerCapture) ReverseSourceInTx(_ context.Context, tx pgx.Tx, in journals.SourceReversal) (journals.JournalEntry, error) {
+	l.reversals = append(l.reversals, in)
+	l.txs = append(l.txs, tx)
+	return journals.JournalEntry{}, l.err
+}
+
+func (l *txLedgerCapture) HasSourceInTx(_ context.Context, _ pgx.Tx, module string, _ uuid.UUID) (bool, error) {
+	return l.has[module], nil
 }
 
 type hooksFakeTx struct{ pgx.Tx }

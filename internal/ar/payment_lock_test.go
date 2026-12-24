@@ -117,6 +117,7 @@ func TestRegisterARPaymentLocksBeforeBalanceBeforeInsert(t *testing.T) {
 	svc := NewService(l)
 	first := postedInvoice(t, svc, "INV-L1", 100)
 	second := postedInvoice(t, svc, "INV-L2", 100)
+	l.isolation, l.calls = nil, nil
 
 	_, err := svc.RegisterARPayment(context.Background(), testCompanyID, CreateARPaymentInput{
 		Number: "PAY-L", Amount: 150, CreatedBy: 2,

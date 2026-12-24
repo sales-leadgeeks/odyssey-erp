@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -30,10 +32,17 @@ var (
 	// ErrGRNLineHasNoPOLine is returned when a GRN line's product is not on
 	// the GRN's purchase order.
 	ErrGRNLineHasNoPOLine = errors.New("ap: GRN line product is not on the purchase order")
+	// ErrInvoicePartlySettled refuses to void an invoice that has payments or
+	// debit notes.
+	ErrInvoicePartlySettled = errors.New("ap: invoice has payments or debit notes")
+	// ErrAllocationExceedsBalance refuses to pay more than is open.
+	ErrAllocationExceedsBalance = errors.New("ap: allocation exceeds invoice balance")
 )
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrGRNHasNoPO, "GRN has no purchase order; create a PO-backed GRN or a PO invoice.")
+	shared.RegisterUserSafeMessage(ErrInvoicePartlySettled, "This invoice has payments or debit notes and cannot be voided. Correct it with a debit note.")
+	shared.RegisterUserSafeMessage(ErrAllocationExceedsBalance, "The payment is more than what is still open on the invoice.")
 	shared.RegisterUserSafeMessage(ErrGRNLineHasNoPOLine, "A GRN line's product is not on the purchase order.")
 }
 
@@ -64,9 +73,6 @@ type ValuatedAPInvoicePoster interface {
 
 type TxValuatedAPInvoicePoster interface {
 	PostAPInvoiceWithValuation(context.Context, PostAPInvoiceInput, APInvoiceValuation) error
-}
-type TransactionalAPAccountingPort interface {
-	HandleAPInvoicePostedTx(context.Context, pgx.Tx, procurement.APInvoicePostedEvent) error
 }
 type AuditPort interface {
 	Record(context.Context, shared.AuditLog) error
@@ -414,7 +420,6 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 	if err != nil {
 		return err
 	}
-	journalInTx := false
 	if err := s.repo.WithTx(ctx, func(txctx context.Context, tx TxRepository) error {
 		if poster, ok := tx.(TxValuatedAPInvoicePoster); ok {
 			if err := poster.PostAPInvoiceWithValuation(txctx, input, *valuation); err != nil {
@@ -423,61 +428,36 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 		} else if err := tx.PostAPInvoice(txctx, input); err != nil {
 			return err
 		}
-		if handle, ok := tx.(interface{ PGXTx() pgx.Tx }); ok {
-			if accounting, ok := s.integration.(TransactionalAPAccountingPort); ok {
-				baseTotal, _ := strconv.ParseFloat(valuation.BaseAmount.String(), 64)
-				evt := procurement.APInvoicePostedEvent{ID: inv.ID, Number: inv.Number, SupplierID: inv.SupplierID, Total: inv.Total, BaseAmount: baseTotal, PostedAt: time.Now(), PostedBy: input.PostedBy}
-				if inv.GRNID != nil {
-					evt.GRNID = *inv.GRNID
-				}
-				if err := accounting.HandleAPInvoicePostedTx(txctx, handle.PGXTx(), evt); err != nil {
-					return err
-				}
-				journalInTx = true
+		if s.integration != nil {
+			evt := procurement.APInvoicePostedEvent{ID: inv.ID, Number: inv.Number, SupplierID: inv.SupplierID, Total: inv.Total, BaseAmount: moneyFloat(valuation.BaseAmount), PostedAt: time.Now(), PostedBy: input.PostedBy}
+			if inv.GRNID != nil {
+				evt.GRNID = *inv.GRNID
 			}
-			if audit, ok := s.audit.(TransactionalAuditPort); ok {
-				if err := audit.RecordTx(txctx, handle.PGXTx(), shared.AuditLog{ActorID: input.PostedBy, Action: "post", Entity: "ap_invoice", EntityID: strconv.FormatInt(inv.ID, 10), Meta: map[string]any{"fx_rate": valuation.Rate.String()}}); err != nil {
-					return err
-				}
+			if err := s.integration.HandleAPInvoicePosted(txctx, tx.PGXTx(), evt); err != nil {
+				return err
 			}
 		}
-		return nil
+		return s.auditTx(txctx, tx, shared.AuditLog{ActorID: input.PostedBy, Action: "post", Entity: "ap_invoice", EntityID: strconv.FormatInt(inv.ID, 10), Meta: map[string]any{"fx_rate": valuation.Rate.String()}})
 	}); err != nil {
 		return err
-	}
-
-	if s.integration != nil && !journalInTx {
-		invoice, err := s.repo.GetAPInvoice(ctx, input.InvoiceID)
-		if err != nil {
-			return err
-		}
-		var grnID int64
-		if invoice.GRNID != nil {
-			grnID = *invoice.GRNID
-		}
-		postedAt := invoice.PostedAt
-		if postedAt == nil {
-			now := time.Now()
-			postedAt = &now
-		}
-		baseTotal, _ := strconv.ParseFloat(invoice.BaseAmount.String(), 64)
-		if err := s.integration.HandleAPInvoicePosted(ctx, procurement.APInvoicePostedEvent{
-			ID:         invoice.ID,
-			Number:     invoice.Number,
-			SupplierID: invoice.SupplierID,
-			GRNID:      grnID,
-			Total:      invoice.Total,
-			BaseAmount: baseTotal,
-			PostedAt:   *postedAt,
-			PostedBy:   input.PostedBy,
-		}); err != nil {
-			return err
-		}
 	}
 	if s.tax != nil {
 		return s.tax.RecordAPInvoice(ctx, input.InvoiceID, input.PostedBy)
 	}
 	return nil
+}
+
+// auditTx records the change on its transaction when the audit log can.
+func (s *Service) auditTx(ctx context.Context, tx TxRepository, entry shared.AuditLog) error {
+	if audit, ok := s.audit.(TransactionalAuditPort); ok {
+		return audit.RecordTx(ctx, tx.PGXTx(), entry)
+	}
+	return nil
+}
+
+func moneyFloat(amount accountingmoney.Money) float64 {
+	value, _ := strconv.ParseFloat(amount.String(), 64)
+	return value
 }
 
 func (s *Service) resolveInvoiceValuation(ctx context.Context, inv APInvoice) (*APInvoiceValuation, error) {
@@ -527,22 +507,44 @@ func (s *Service) resolvePaymentRate(ctx context.Context, base, currency string,
 	return s.fxResolver.Resolve(ctx, base, currency, date)
 }
 
-// VoidAPInvoice voids an invoice.
+// VoidAPInvoice voids an invoice that nothing has been paid or credited on. The
+// journal of a posted one is taken back in the same transaction.
 func (s *Service) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) error {
 	inv, err := s.ownInvoice(ctx, input.CompanyID, input.InvoiceID)
 	if err != nil {
 		return err
 	}
-	if inv.Status == APStatusPaid || inv.Status == APStatusVoid {
-		return ErrInvalidStatus
-	}
+	posted := false
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		return tx.VoidAPInvoice(ctx, input)
+		locked, err := tx.LockInvoices(ctx, []int64{inv.ID})
+		if err != nil {
+			return err
+		}
+		current, ok := locked[inv.ID]
+		if !ok {
+			return ErrInvoiceNotFound
+		}
+		if current.Balance.Cmp(current.Total) != 0 {
+			return ErrInvoicePartlySettled
+		}
+		if current.Status != APStatusDraft && current.Status != APStatusPosted {
+			return ErrInvalidStatus
+		}
+		posted = current.Status == APStatusPosted
+		if err := tx.VoidAPInvoice(ctx, input); err != nil {
+			return err
+		}
+		if posted && s.integration != nil {
+			if err := s.integration.HandleAPInvoiceVoided(ctx, tx.PGXTx(), procurement.APInvoiceVoidedEvent{ID: inv.ID, Number: inv.Number, VoidedBy: input.VoidedBy}); err != nil {
+				return err
+			}
+		}
+		return s.auditTx(ctx, tx, shared.AuditLog{ActorID: input.VoidedBy, Action: "void", Entity: "ap_invoice", EntityID: strconv.FormatInt(inv.ID, 10), Meta: map[string]any{"reason": input.VoidReason}})
 	})
 	if err != nil {
 		return err
 	}
-	if inv.Status == APStatusPosted && s.tax != nil {
+	if posted && s.tax != nil {
 		return s.tax.CancelAPInvoice(ctx, input.InvoiceID, input.VoidedBy, input.VoidReason)
 	}
 	return nil
@@ -609,7 +611,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 		}
 		balance, err := fx.FromLegacyFloat(detail.Balance, 2)
 		if err != nil || allocTotal.Cmp(balance) > 0 {
-			return APPayment{}, fmt.Errorf("allocation exceeds invoice %s balance", inv.Number)
+			return APPayment{}, fmt.Errorf("%w: %s", ErrAllocationExceedsBalance, inv.Number)
 		}
 	}
 	if input.SupplierID == 0 && supplierID != 0 {
@@ -664,6 +666,24 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 	var allocationInvoiceID int64
 	paymentValuation := paymentVal
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		// The checks above were made without a lock. Another payment, a debit
+		// note or a void may have come in between.
+		locked, err := tx.LockInvoices(ctx, slices.Collect(maps.Keys(invoiceTotals)))
+		if err != nil {
+			return err
+		}
+		for invoiceID, allocated := range invoiceTotals {
+			current, ok := locked[invoiceID]
+			if !ok {
+				return ErrInvoiceNotFound
+			}
+			if current.Status != APStatusPosted {
+				return ErrInvalidStatus
+			}
+			if allocated.Cmp(current.Balance) > 0 {
+				return ErrAllocationExceedsBalance
+			}
+		}
 		if input.Number == "" {
 			num, err := tx.GenerateAPPaymentNumber(ctx)
 			if err != nil {
@@ -696,40 +716,33 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 					return err
 				}
 			}
-			if handle, ok := tx.(interface{ PGXTx() pgx.Tx }); ok {
-				if journal, ok := s.integration.(TransactionalAPPaymentFXJournalPort); ok {
-					p := &APPayment{ID: id, Number: input.Number, Amount: input.Amount, Currency: input.Currency, OriginalAmount: paymentVal.OriginalAmount, BaseCurrency: paymentVal.BaseCurrency, BaseAmount: paymentVal.BaseAmount, FXRate: paymentVal.Rate, FXRateDate: paymentVal.RateDate, FXRateSource: paymentVal.Source, FXRateLockedAt: paymentVal.LockedAt, PaidAt: input.PaidAt}
-					invoice := invoices[alloc.APInvoiceID]
-					if err := journal.CreateAPRealizedFXJournalTx(ctx, handle.PGXTx(), p, &invoice, allocVals[i]); err != nil {
-						return err
-					}
+			if journal, ok := s.integration.(TransactionalAPPaymentFXJournalPort); ok {
+				p := &APPayment{ID: id, Number: input.Number, Amount: input.Amount, Currency: input.Currency, OriginalAmount: paymentVal.OriginalAmount, BaseCurrency: paymentVal.BaseCurrency, BaseAmount: paymentVal.BaseAmount, FXRate: paymentVal.Rate, FXRateDate: paymentVal.RateDate, FXRateSource: paymentVal.Source, FXRateLockedAt: paymentVal.LockedAt, PaidAt: input.PaidAt}
+				invoice := invoices[alloc.APInvoiceID]
+				if err := journal.CreateAPRealizedFXJournalTx(ctx, tx.PGXTx(), p, &invoice, allocVals[i]); err != nil {
+					return err
 				}
-				if audit, ok := s.audit.(TransactionalAuditPort); ok {
-					if err := audit.RecordTx(ctx, handle.PGXTx(), shared.AuditLog{ActorID: input.CreatedBy, Action: "record", Entity: "ap_payment", EntityID: strconv.FormatInt(paymentID, 10), Meta: map[string]any{"fx_rate": paymentVal.Rate.String(), "allocation_id": alloc.APInvoiceID}}); err != nil {
-						return err
-					}
+			}
+			if err := s.auditTx(ctx, tx, shared.AuditLog{ActorID: input.CreatedBy, Action: "record", Entity: "ap_payment", EntityID: strconv.FormatInt(paymentID, 10), Meta: map[string]any{"fx_rate": paymentVal.Rate.String(), "allocation_id": alloc.APInvoiceID}}); err != nil {
+				return err
+			}
+		}
+		for invoiceID, allocated := range invoiceTotals {
+			if allocated.Cmp(locked[invoiceID].Balance) == 0 {
+				if err := tx.UpdateAPStatus(ctx, invoiceID, APStatusPaid); err != nil {
+					return err
 				}
 			}
 		}
-		return nil
+		if s.integration == nil {
+			return nil
+		}
+		return s.integration.HandleAPPaymentPosted(ctx, tx.PGXTx(), procurement.APPaymentPostedEvent{
+			ID: paymentID, Number: input.Number, APInvoiceID: allocationInvoiceID, BaseAmount: moneyFloat(paymentVal.BaseAmount), PaidAt: input.PaidAt, PostedBy: input.CreatedBy,
+		})
 	})
-
 	if err != nil {
 		return APPayment{}, err
-	}
-
-	for invoiceID := range invoiceTotals {
-		detail, err := s.repo.GetAPInvoiceWithDetails(ctx, invoiceID)
-		if err != nil {
-			return APPayment{}, err
-		}
-		if detail.Status == APStatusPosted && detail.Balance <= 0 {
-			if err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-				return tx.UpdateAPStatus(ctx, invoiceID, APStatusPaid)
-			}); err != nil {
-				return APPayment{}, err
-			}
-		}
 	}
 
 	var apInvoiceIDPtr *int64
@@ -744,24 +757,6 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 		PaidAt: input.PaidAt, Method: input.Method, Note: input.Note,
 	}
 
-	if s.integration != nil {
-		apInvoiceID := allocationInvoiceID
-		if apInvoiceID == 0 {
-			for invoiceID := range invoiceTotals {
-				apInvoiceID = invoiceID
-				break
-			}
-		}
-		if err := s.integration.HandleAPPaymentPosted(ctx, procurement.APPaymentPostedEvent{
-			ID:          paymentID,
-			Number:      input.Number,
-			APInvoiceID: apInvoiceID,
-			Amount:      input.Amount,
-			PaidAt:      input.PaidAt,
-		}); err != nil {
-			return payment, wrapLedgerPostError(err)
-		}
-	}
 	if s.tax != nil {
 		if err := s.tax.RecordAPPayment(ctx, paymentID, input.CreatedBy); err != nil {
 			return payment, err

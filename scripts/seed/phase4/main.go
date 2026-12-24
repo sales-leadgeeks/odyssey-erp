@@ -103,6 +103,8 @@ func seedMappings(ctx context.Context, pool *pgxpool.Pool) error {
 		"ar.invoice.ar":                  "1200",
 		"ar.invoice.revenue":             "4000",
 		"ar.invoice.tax":                 "4160",
+		"ar.payment.ar":                  "1200",
+		"ar.payment.cash":                "1110",
 		"ar.payment.fx_gain":             "4200",
 		"ar.payment.fx_loss":             "5200",
 		"fx.realized.gain":               "4200",

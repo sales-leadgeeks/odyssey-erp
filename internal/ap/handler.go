@@ -512,15 +512,6 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 		Allocations: allocations,
 	})
 	if err != nil {
-		var ledgerErr *LedgerPostError
-		if errors.As(err, &ledgerErr) && payment.ID != 0 {
-			message := ledgerErr.Error()
-			if ledgerErr.Retryable {
-				message = message + ". Retry posting after updating ledger period/mapping."
-			}
-			h.redirectWithFlash(w, r, "/finance/ap/payments/"+strconv.FormatInt(payment.ID, 10), "warning", message)
-			return
-		}
 		h.logger.Error("create AP payment", slog.Any("error", err))
 		invoices, _ := h.service.ListAPInvoices(r.Context(), ListAPInvoicesRequest{
 			CompanyID: sessionCompany(r),

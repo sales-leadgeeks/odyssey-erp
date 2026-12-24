@@ -185,6 +185,8 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			"ar.invoice.ar":                  "1200", // Accounts Receivable IDR
 			"ar.invoice.revenue":             "4100", // Manufacturing IoT Revenue
 			"ar.invoice.tax":                 "2210", // PPN Keluaran 11%
+			"ar.payment.ar":                  "1200", // Piutang
+			"ar.payment.cash":                "1110", // Bank Operasional BCA
 			"ar.payment.fx_gain":             "4400", // FX Gain
 			"ar.payment.fx_loss":             "5500", // FX Loss
 			"fx.realized.gain":               "4400", // Realized FX Gain

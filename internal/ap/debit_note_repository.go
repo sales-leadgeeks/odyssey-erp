@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -134,31 +136,40 @@ func (r *pgRepository) ListAPDebitNotes(ctx context.Context, req ListAPDebitNote
 	return notes, rows.Err()
 }
 
-func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+// PostAPDebitNote posts the note against what is open on the invoice, and then
+// runs journal on the same transaction.
+func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, journal func(context.Context, pgx.Tx) error) error {
+	requested, err := fx.FromLegacyFloat(amount, 2)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var available float64
-	err = tx.QueryRow(ctx, `SELECT i.total - COALESCE((SELECT SUM(a.amount) FROM ap_payment_allocations a WHERE a.ap_invoice_id=i.id),0) - COALESCE((SELECT SUM(a.amount) FROM ap_debit_note_allocations a WHERE a.ap_invoice_id=i.id),0) FROM ap_invoices i WHERE i.id=$1 FOR UPDATE`, invoiceID).Scan(&available)
-	if err != nil {
-		return err
-	}
-	if amount > available {
-		return ErrDebitExceedsBalance
-	}
-	cmd, err := tx.Exec(ctx, `UPDATE ap_debit_notes SET status='POSTED', posted_at=NOW(), posted_by=$2, updated_at=NOW() WHERE id=$1 AND status='DRAFT'`, id, postedBy)
-	if err != nil {
-		return err
-	}
-	if cmd.RowsAffected() == 0 {
-		return ErrInvalidStatus
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO ap_debit_note_allocations (ap_debit_note_id, ap_invoice_id, amount) VALUES ($1,$2,$3)`, id, invoiceID, amount); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		locked, err := (&pgTxRepository{tx: tx}).LockInvoices(ctx, []int64{invoiceID})
+		if err != nil {
+			return err
+		}
+		invoice, ok := locked[invoiceID]
+		if !ok {
+			return ErrInvoiceNotFound
+		}
+		if invoice.Status != APStatusPosted && invoice.Status != APStatusPaid {
+			return ErrInvalidStatus
+		}
+		if requested.Cmp(invoice.Balance) > 0 {
+			return ErrDebitExceedsBalance
+		}
+		cmd, err := tx.Exec(ctx, `UPDATE ap_debit_notes SET status='POSTED', posted_at=NOW(), posted_by=$2, updated_at=NOW() WHERE id=$1 AND status='DRAFT'`, id, postedBy)
+		if err != nil {
+			return err
+		}
+		if cmd.RowsAffected() == 0 {
+			return ErrInvalidStatus
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO ap_debit_note_allocations (ap_debit_note_id, ap_invoice_id, amount) VALUES ($1,$2,$3)`, id, invoiceID, amount); err != nil {
+			return err
+		}
+		return journal(ctx, tx)
+	})
 }
 
 func (r *pgRepository) VoidAPDebitNote(ctx context.Context, id, voidedBy int64, reason string) error {

@@ -40,6 +40,13 @@
                 <button type="submit" class="btn btn--danger">Batalkan draft / Discard</button>
             </form>
             {{ end }}
+            {{ if eq (printf "%s" $inv.Status) "POSTED" }}
+            <form action="/finance/ar/invoices/{{ $inv.ID }}/void" method="post" class="inline-form" data-confirm="Jurnal faktur akan dibalik. Lanjutkan?">
+                <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                <input type="text" name="reason" class="form-input" aria-label="Alasan pembatalan" placeholder="Alasan pembatalan" required maxlength="500">
+                <button type="submit" class="btn btn--danger">Batalkan faktur / Void</button>
+            </form>
+            {{ end }}
             <a href="/finance/ar/credit-notes?invoice_id={{ $inv.ID }}" class="btn btn--secondary">Credit Notes</a>
             <a href="/finance/ar/invoices" class="btn btn--secondary">Back to List</a>
         </div>

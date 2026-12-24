@@ -223,6 +223,48 @@ func (s *Service) PostJournalInTx(ctx context.Context, dbtx pgx.Tx, input Postin
 	return entry, nil
 }
 
+// SourceReversal takes back the journal of a document that has been voided.
+type SourceReversal struct {
+	SourceModule string
+	SourceID     uuid.UUID
+	PeriodID     int64
+	Date         time.Time
+	Memo         string
+	PostedBy     int64
+}
+
+// ReverseSourceInTx posts the opposite of the journal of a document on the
+// caller's transaction, with its amounts and dimensions, in the given period.
+// It can happen once. ErrJournalNotFound says that the document has none.
+func (s *Service) ReverseSourceInTx(ctx context.Context, dbtx pgx.Tx, in SourceReversal) (JournalEntry, error) {
+	factory, ok := s.repo.(ExistingTxRepository)
+	if !ok {
+		return JournalEntry{}, errors.New("accounting: repository does not support caller transaction")
+	}
+	tx := factory.TxRepositoryFor(dbtx)
+	entryID, err := tx.SourceEntry(ctx, in.SourceModule, in.SourceID)
+	if err != nil {
+		return JournalEntry{}, err
+	}
+	original, lines, err := tx.GetJournalWithLines(ctx, entryID)
+	if err != nil {
+		return JournalEntry{}, err
+	}
+	return s.PostJournalInTx(ctx, dbtx, PostingInput{
+		PeriodID: in.PeriodID, Date: in.Date, Memo: defaultReversalMemo(in.Memo, original.Number), PostedBy: in.PostedBy,
+		SourceModule: reversalSourceModule(original), SourceID: reversalSourceID(original.ID), Lines: reverseLines(lines),
+	})
+}
+
+// HasSourceInTx reports whether a journal was posted for a document.
+func (s *Service) HasSourceInTx(ctx context.Context, dbtx pgx.Tx, module string, id uuid.UUID) (bool, error) {
+	factory, ok := s.repo.(ExistingTxRepository)
+	if !ok {
+		return false, errors.New("accounting: repository does not support caller transaction")
+	}
+	return factory.TxRepositoryFor(dbtx).SourceLinked(ctx, module, id)
+}
+
 // manualSourceModule is the only source module that may be voided or
 // reversed from the UI; subledger journals (AR/AP/inventory/payroll) stay
 // consistent with their documents. A reversal is posted as

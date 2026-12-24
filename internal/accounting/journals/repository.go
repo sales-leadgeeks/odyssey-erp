@@ -40,6 +40,9 @@ type TxRepository interface {
 	TouchJournal(ctx context.Context, entryID int64) error
 	// SourceLinked reports whether a source_links row exists for (module, ref).
 	SourceLinked(ctx context.Context, module string, ref uuid.UUID) (bool, error)
+	// SourceEntry returns the entry posted for (module, ref),
+	// ErrJournalNotFound when there is none.
+	SourceEntry(ctx context.Context, module string, ref uuid.UUID) (int64, error)
 	// EntryForeignToCompany reports whether any line of the entry names another
 	// company through journal_lines.dim_company_id or accounts.company_id.
 	// NULL on either column is treated as shared.
@@ -226,6 +229,16 @@ func (r *txRepository) SourceLinked(ctx context.Context, module string, ref uuid
 	var exists bool
 	err := r.tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM source_links WHERE module=$1 AND ref_id=$2)`, module, ref).Scan(&exists)
 	return exists, err
+}
+
+// SourceEntry implements TxRepository.
+func (r *txRepository) SourceEntry(ctx context.Context, module string, ref uuid.UUID) (int64, error) {
+	var id int64
+	err := r.tx.QueryRow(ctx, `SELECT je_id FROM source_links WHERE module=$1 AND ref_id=$2`, module, ref).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, shared.ErrJournalNotFound
+	}
+	return id, err
 }
 
 // EntryForeignToCompany reports whether any line of the entry is tagged to

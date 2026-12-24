@@ -319,13 +319,16 @@ func (r *Repository) ListARCreditNotes(ctx context.Context, req ListARCreditNote
 
 // PostARCreditNote posts a DRAFT credit note and allocates amount to its
 // invoice, in a READ COMMITTED transaction running postCreditNoteTx.
-func (r *Repository) PostARCreditNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64) error {
+func (r *Repository) PostARCreditNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, journal func(context.Context, pgx.Tx) error) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := postCreditNoteTx(ctx, &txRepo{tx: tx}, id, invoiceID, postedBy, amount); err != nil {
+		return err
+	}
+	if err := journal(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

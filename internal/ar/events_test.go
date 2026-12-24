@@ -22,7 +22,11 @@ func paymentEventFixture() *memoryARRepo {
 }
 
 func paymentEvent(companyID int64, orderID string) outbox.Event {
-	return outbox.Event{ID: 11, CompanyID: companyID, EventType: "payment.captured", Payload: []byte(`{"order_id":"` + orderID + `"}`)}
+	return capturedEvent(companyID, orderID, `"1000.00"`)
+}
+
+func capturedEvent(companyID int64, orderID, amount string) outbox.Event {
+	return outbox.Event{ID: 11, CompanyID: companyID, EventType: "payment.captured", Payload: []byte(`{"order_id":"` + orderID + `","gross_amount":` + amount + `,"currency":"IDR"}`)}
 }
 
 func TestProcessPaymentCapturedPermanentFailures(t *testing.T) {
@@ -67,4 +71,31 @@ func TestProcessPaymentCapturedRecordsPaymentAsSystemUser(t *testing.T) {
 		require.Equal(t, int64(42), p.CreatedBy, "the payment is recorded as the worker system user")
 		require.Equal(t, 1000.0, p.Amount)
 	}
+}
+
+// TestOnlinePaymentsRecordWhatWasCaptured: the provider's amount counts, not the
+// balance, and each checkout counts once.
+func TestOnlinePaymentsRecordWhatWasCaptured(t *testing.T) {
+	repo := paymentEventFixture()
+	service, logger := NewService(repo), slog.New(slog.DiscardHandler)
+	process := func(event outbox.Event) error {
+		return processPaymentCaptured(context.Background(), service, 42, logger, event)
+	}
+	require.NoError(t, process(capturedEvent(1, "inv-1-1", `"400.00"`)))
+	require.NoError(t, process(capturedEvent(1, "inv-1-1", `"400.00"`)), "captured and settled")
+	require.Len(t, repo.payments, 1)
+	require.NoError(t, process(capturedEvent(1, "inv-1-2", `700`)), "the rest, and 100 too much")
+	require.Len(t, repo.payments, 2)
+	require.Equal(t, 700.0, repo.payments[2].Amount)
+	require.Equal(t, 600.0, repo.allocations[2][0].Amount)
+
+	for name, event := range map[string]outbox.Event{
+		"nothing is open any more": capturedEvent(1, "inv-1-3", `"5.00"`),
+		"no amount":                capturedEvent(1, "inv-1-4", `null`),
+		"no number":                capturedEvent(1, "inv-1-4", `"NaN"`),
+		"another currency":         {CompanyID: 1, Payload: []byte(`{"order_id":"inv-1-4","gross_amount":"5","currency":"USD"}`)},
+	} {
+		require.ErrorIs(t, process(event), outbox.ErrPermanent, name)
+	}
+	require.Len(t, repo.payments, 2)
 }
