@@ -26,7 +26,7 @@
             {{ if eq .Data.DeliveryOrder.Status "DRAFT" }}
             <a href="/delivery/orders/{{ .Data.DeliveryOrder.ID }}/edit" class="btn btn--secondary">Edit</a>
             <form method="post" action="/delivery/orders/{{ .Data.DeliveryOrder.ID }}/confirm" class="inline-flex">
-                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Data.Seen }}">
                 <button type="submit" class="btn btn--primary">Confirm Order</button>
             </form>
             {{ end }}

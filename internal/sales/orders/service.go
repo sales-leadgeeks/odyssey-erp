@@ -13,6 +13,8 @@ import (
 
 var (
 	ErrInvalidStatus = errors.New("invalid status transition")
+	// ErrHasDeliveries: goods of the order have left, or a delivery order reserves them.
+	ErrHasDeliveries = fmt.Errorf("%w: order has open or completed deliveries", ErrInvalidStatus)
 	// ErrQuotationCustomerMismatch reports a sales order whose customer is not
 	// the customer of the quotation it converts.
 	ErrQuotationCustomerMismatch = errors.New("quotation belongs to a different customer")
@@ -377,7 +379,7 @@ func (s *Service) Cancel(ctx context.Context, companyID, id int64, cancelledBy i
 			return fmt.Errorf("sum delivered quantity: %w", err)
 		}
 		if open > 0 || delivered > 0 {
-			return fmt.Errorf("%w: order has open or completed deliveries", ErrInvalidStatus)
+			return ErrHasDeliveries
 		}
 		return repo.UpdateStatus(ctx, companyID, id, cancellableStatuses, SalesOrderStatusCancelled, cancelledBy, &reason)
 	})

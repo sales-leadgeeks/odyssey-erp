@@ -19,6 +19,9 @@
             </div>
         </div>
         {{ end }}
+        {{ if .Data.Unassigned }}
+        <div class="feedback feedback--info mb-6" role="status"><div class="feedback__content"><p>{{ .Data.Unassigned }}</p></div></div>
+        {{ end }}
         {{ if and $so (not $d) }}{{ if gt (len .Data.Warehouses) 1 }}
         <nav class="button-group mb-6" aria-label="Gudang / Warehouse">
             {{ range .Data.Warehouses }}<a class="btn {{ if eq .ID $.Data.WarehouseID }}btn--primary{{ else }}btn--secondary{{ end }}" href="/delivery/orders/new?sales_order_id={{ $so.ID }}&amp;warehouse_id={{ .ID }}">{{ .Name }}</a>{{ end }}

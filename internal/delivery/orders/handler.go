@@ -184,6 +184,7 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/delivery/order_detail.html", map[string]interface{}{
 		"DeliveryOrder": order,
 		"Lines":         lines,
+		"Seen":          order.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	})
 }
 
@@ -257,9 +258,10 @@ func (h *Handler) form(w http.ResponseWriter, r *http.Request, status int, order
 		if order == nil && !source.Deliverable() {
 			data["Reason"], lines, warehouses = shared.UserSafeMessage(ErrSONotDeliverable), nil, nil
 		}
-		unassigned := false
+		unassigned, started := false, false
 		for _, line := range lines {
 			products[line.SalesOrderLineID] = line.Name
+			started = started || line.Delivered != "0" || line.Reserved != "0"
 			typed, known := entered[strconv.FormatInt(line.SalesOrderLineID, 10)]
 			// What the draft has stays in its form, or saving would take it out.
 			if order == nil || !known {
@@ -274,8 +276,12 @@ func (h *Handler) form(w http.ResponseWriter, r *http.Request, status int, order
 			}
 			own = append(own, line)
 		}
-		if len(own) == 0 && unassigned {
-			data["Reason"] = "Barang di pesanan lama ini belum memiliki gudang, jadi tidak dapat dikirim. Batalkan pesanannya dan buat yang baru. / The goods of this old order have no warehouse, so they cannot be delivered. Cancel the order and enter it again."
+		if unassigned {
+			advice := "Batalkan pesanannya dan buat yang baru. / %s Cancel the order and enter it again."
+			if started {
+				advice = "Buat pesanan baru untuk sisanya. / %s Enter a new order for the rest."
+			}
+			data["Unassigned"] = "Sebagian barang di pesanan lama ini belum memiliki gudang, jadi tidak dapat dikirim. " + fmt.Sprintf(advice, "Some goods of this old order have no warehouse, so they cannot be delivered.")
 		}
 		data["SalesOrder"], data["Lines"], data["Warehouses"], data["WarehouseID"] = source, own, warehouses, warehouseID
 	}
@@ -451,7 +457,15 @@ func (h *Handler) confirm(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	userID := getUserID(r)
 
-	if _, err := h.service.Confirm(ctx, id, getCompanyID(r), userID); err != nil {
+	seen := time.Time{} // when the page had last been changed; a request may leave it out
+	if text := r.FormValue("seen"); text != "" {
+		var err error
+		if seen, err = time.Parse(time.RFC3339Nano, text); err != nil {
+			http.Error(w, "Invalid form", http.StatusBadRequest)
+			return
+		}
+	}
+	if _, err := h.service.ConfirmSeen(ctx, id, getCompanyID(r), userID, seen); err != nil {
 		h.logger.Error("confirm failed", "error", err, "id", id)
 		var line *LineError
 		if errors.As(err, &line) {

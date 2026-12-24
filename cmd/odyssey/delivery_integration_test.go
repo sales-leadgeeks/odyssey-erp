@@ -189,7 +189,14 @@ func TestSavingADraftLosesNothing(t *testing.T) {
 		for range 6 {
 			c.do(http.MethodGet, "/profile", nil, nil)
 		}
-		_, page = c.tell(path+"/confirm", nil)
+		// What leaves is what the page showed.
+		confirm := url.Values{"seen": {form.Get("seen")}}
+		_, page = c.tell(path+"/confirm", confirm)
+		require.Contains(t, page, "was changed after you opened this page")
+		shown := regexp.MustCompile(`name="seen" value="([^"]+)"`).FindStringSubmatch(c.do(http.MethodGet, path, nil, nil).Body.String())
+		require.NotNil(t, shown)
+		confirm.Set("seen", strings.ReplaceAll(shown[1], "&#43;", "+"))
+		_, page = c.tell(path+"/confirm", confirm)
 		require.Regexp(t, `Pear\d*: The warehouse does not have enough stock`, page)
 
 		// Why an order cannot be delivered, and with what.
@@ -206,6 +213,10 @@ func TestSavingADraftLosesNothing(t *testing.T) {
 		old := order("PROCESSING")
 		line(old, apple, nil)
 		require.Contains(t, get(fmt.Sprintf("/delivery/orders/new?sales_order_id=%d", old)), "have no warehouse")
+		require.Contains(t, get(fmt.Sprintf("/delivery/orders/new?sales_order_id=%d", old)), "Cancel the order and enter it again")
+		require.Contains(t, get(fmt.Sprintf("/delivery/orders/new?sales_order_id=%d", confirmed)), "Enter a new order for the rest", "the other line has a warehouse")
+		_, page = c.tell(fmt.Sprintf("/sales/orders/%d/cancel", confirmed), url.Values{"reason": {"Entered by mistake"}})
+		require.Contains(t, page, "This order has delivery orders")
 		for _, status := range []string{"DRAFT", "COMPLETED", "CANCELLED"} {
 			other := order(status)
 			line(other, apple, warehouse)
@@ -214,6 +225,7 @@ func TestSavingADraftLosesNothing(t *testing.T) {
 			require.NotContains(t, page, `name="quantity[]"`, status)
 		}
 		require.Equal(t, http.StatusBadRequest, c.do(http.MethodGet, "/delivery/orders/new?q=%00", nil, nil).Code)
+		require.Equal(t, http.StatusBadRequest, c.do(http.MethodPost, "/auth/login", url.Values{"email": {"a\x00b@example.com"}, "password": {"x"}}, nil).Code)
 		require.NotContains(t, get("/delivery/orders/new"), "Only the 100 oldest")
 		f.exec(`WITH o AS (INSERT INTO sales_orders(doc_number,company_id,customer_id,order_date,status,created_by) SELECT 'MANY-'||$1||n,$2,$3,'2031-01-06','CONFIRMED',$4 FROM GENERATE_SERIES(1,100) n RETURNING id)
 			INSERT INTO sales_order_lines(sales_order_id,product_id,quantity,uom,unit_price,line_total,line_order,fulfillment_warehouse_id) SELECT id,$5,1,'PCS',1,1,1,$6 FROM o`, f.suffix, company, customer, user, apple, warehouse)

@@ -65,6 +65,7 @@ func NewHandler(
 func init() {
 	shared.RegisterUserSafeMessage(ErrProductNotAvailable, "A product on this order is not available to the active company.")
 	shared.RegisterUserSafeMessage(ErrWarehouseNotAvailable, "The fulfillment warehouse does not belong to the active company.")
+	shared.RegisterUserSafeMessage(ErrHasDeliveries, "Pesanan ini memiliki surat jalan; batalkan dahulu yang belum dikirim. Pesanan yang sebagian sudah dikirim tidak dapat dibatalkan. / This order has delivery orders; cancel those that have not left first. An order that was delivered in part cannot be cancelled.")
 	shared.RegisterUserSafeMessage(ErrQuotationCustomerMismatch, "The quotation belongs to a different customer.")
 }
 

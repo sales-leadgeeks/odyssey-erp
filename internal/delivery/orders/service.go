@@ -391,6 +391,12 @@ func checkOpenQuantities(ctx context.Context, tx TxRepository, salesOrderID, exc
 
 // Confirm confirms a delivery order of the company and reduces inventory.
 func (s *Service) Confirm(ctx context.Context, id, companyID, confirmedBy int64) (*DeliveryOrder, error) {
+	return s.ConfirmSeen(ctx, id, companyID, confirmedBy, time.Time{})
+}
+
+// ConfirmSeen is Confirm for a page that showed the order as it was last changed at seen:
+// what leaves the warehouse is what the user saw.
+func (s *Service) ConfirmSeen(ctx context.Context, id, companyID, confirmedBy int64, seen time.Time) (*DeliveryOrder, error) {
 	existing, err := s.orderForCompany(ctx, id, companyID)
 	if err != nil {
 		return nil, err
@@ -400,6 +406,9 @@ func (s *Service) Confirm(ctx context.Context, id, companyID, confirmedBy int64)
 		return nil, fmt.Errorf("%w: %s", ErrCannotConfirm, existing.Status)
 	}
 
+	if !seen.IsZero() && !existing.UpdatedAt.Equal(seen) {
+		return nil, ErrEdited // asked again under the lock
+	}
 	if len(existing.Lines) == 0 {
 		return nil, ErrNoLines
 	}
@@ -433,6 +442,11 @@ func (s *Service) Confirm(ctx context.Context, id, companyID, confirmedBy int64)
 	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
 		if err := tx.LockSalesOrderLines(ctx, existing.SalesOrderID); err != nil {
 			return err
+		}
+		if !seen.IsZero() {
+			if err := tx.UnchangedSince(ctx, id, seen); err != nil {
+				return err
+			}
 		}
 		updates := map[string]interface{}{
 			"confirmed_by": confirmedBy,
