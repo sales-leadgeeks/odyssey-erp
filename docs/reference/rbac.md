@@ -38,6 +38,38 @@ Examples:
 1. **Sales Module** - Customer management, quotations, and sales orders
 2. **Delivery Module** - Delivery order processing and fulfillment
 
+## Default Deny
+
+Every route needs a signed-in user unless it is on the public list in
+`internal/app/access.go`: sign-in, the landing and legal pages, static files,
+the health check, portal invitations, and endpoints that authenticate a system
+by API key, provider signature or `METRICS_TOKEN`. An anonymous page view is
+sent to the sign-in form; anything else gets 401. Company data also needs an
+active company.
+
+`cmd/odyssey/access_sweep_integration_test.go` calls every registered route
+under every release profile, once anonymously and once as a user whose role
+holds nothing. A new route that answers either of them fails the build until it
+gets a permission, or an entry in that file saying why it needs none.
+
+An administrator created by `cmd/bootstrap-admin`, and the development seed's
+`admin` role, hold every permission in `shared.AllPermissionNames` plus those
+defined only by migrations. Run `cmd/bootstrap-admin` again after an upgrade to
+pick up new ones; it does not change the password unless told to.
+
+| Routes | View | Change |
+|--------|------|--------|
+| `/accounting`, `/finance/banking` | `finance.gl.view` | `finance.gl.edit` |
+| `/finance/treasury` | `finance.payment.view` | `finance.payment.propose`, `.approve`, `.export`, `.execute` per step |
+| `/finance/forecasting` | `finance.forecast.view` | `finance.forecast.manage` |
+| `/logistics/fleet` | `logistics.fleet.view` | `logistics.fleet.manage` |
+| `/logistics/trips` | `logistics.plan.view` | `logistics.plan.manage` |
+| `/logistics/freight`, `/logistics/rate-cards`, `/api/freight` | `logistics.freight.view` | `logistics.freight.manage` |
+| `/distribution` | `distribution.*.view` | one permission per duty; approving a transfer is `distribution.transfers.approve` |
+| `/report` | `report.view` | `report.view` |
+| `/jobs`, `/metrics` | `system.operations.view` | none |
+| `/settings/integrations` | `org.view` | `org.edit` |
+
 ## Permission Catalog
 
 ### Customer Permissions

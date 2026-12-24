@@ -11,87 +11,88 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-type dashboardServiceStub struct {
-	kpis          *KPIData
-	kpisErr       error
-	activities    []RecentActivity
-	activitiesErr error
-	companyID     int64
-	activityLimit int
+type serviceStub struct {
+	kpis       *KPIData
+	activities []RecentActivity
+	err        error
+
+	companyID, userID int64
+	access            Access
 }
 
-func (s *dashboardServiceStub) GetKPIs(_ context.Context, companyID int64) (*KPIData, error) {
-	s.companyID = companyID
-	return s.kpis, s.kpisErr
+func (s *serviceStub) GetKPIs(_ context.Context, companyID int64, access Access) (*KPIData, error) {
+	s.companyID, s.access = companyID, access
+	return s.kpis, s.err
 }
 
-func (s *dashboardServiceStub) GetRecentActivity(_ context.Context, limit int) ([]RecentActivity, error) {
-	s.activityLimit = limit
-	return s.activities, s.activitiesErr
+func (s *serviceStub) GetRecentActivity(_ context.Context, userID int64, _ int) ([]RecentActivity, error) {
+	s.userID = userID
+	return s.activities, s.err
 }
 
-func TestDashboardRoutesReturnJSON(t *testing.T) {
-	svc := &dashboardServiceStub{
-		kpis:       &KPIData{OpenSalesOrders: 4, LowStockItems: 2},
-		activities: []RecentActivity{{At: time.Date(2026, 8, 9, 0, 0, 0, 0, time.UTC), Actor: "ops@example.com", Action: "CREATE", Entity: "sales_order", EntityID: "SO-1"}},
-	}
+type grants struct {
+	names []string
+	err   error
+}
+
+func (g grants) Granted(*http.Request) ([]string, error) { return g.names, g.err }
+
+func serve(svc *serviceStub, g grants, path string, signedIn bool) *httptest.ResponseRecorder {
 	router := chi.NewRouter()
-	NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), svc, nil, nil).MountRoutes(router)
+	NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), svc, g).MountRoutes(router)
+	r := httptest.NewRequest(http.MethodGet, path, nil)
+	if signedIn {
+		sess := &shared.Session{}
+		sess.SetUser("42")
+		sess.Set("company_id", "7")
+		r = r.WithContext(shared.ContextWithSession(r.Context(), sess))
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, r)
+	return w
+}
 
-	for _, tc := range []struct {
-		path string
-		body string
+func TestKPIsUseTheSessionCompanyAndPermissions(t *testing.T) {
+	open := 4
+	svc := &serviceStub{kpis: &KPIData{OpenSalesOrders: &open}}
+	w := serve(svc, grants{names: []string{shared.PermSalesOrderView, shared.PermInventoryView}}, "/api/dashboard/kpis", true)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.JSONEq(t, `{"open_sales_orders":4}`, w.Body.String(), "figures outside the caller's permissions are absent")
+	require.EqualValues(t, 7, svc.companyID)
+	require.Equal(t, Access{SalesOrders: true, Inventory: true}, svc.access)
+}
+
+func TestActivityIsTheCallersOwn(t *testing.T) {
+	svc := &serviceStub{activities: []RecentActivity{{At: time.Date(2026, 8, 9, 0, 0, 0, 0, time.UTC), Action: "CREATE", Entity: "sales_order", EntityID: "1"}}}
+	w := serve(svc, grants{}, "/api/dashboard/activity", true)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"entity":"sales_order"`)
+	require.EqualValues(t, 42, svc.userID)
+}
+
+func TestDashboardFailures(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path     string
+		svcErr   error
+		grantErr error
+		signedIn bool
+		status   int
 	}{
-		{"/api/dashboard/kpis", `"open_sales_orders":4`},
-		{"/api/dashboard/activity", `"actor":"ops@example.com"`},
+		"kpis without identity":     {path: "/api/dashboard/kpis", status: http.StatusForbidden},
+		"activity without identity": {path: "/api/dashboard/activity", status: http.StatusForbidden},
+		"kpis query failure":        {path: "/api/dashboard/kpis", svcErr: errors.New("boom"), signedIn: true, status: http.StatusInternalServerError},
+		"activity query failure":    {path: "/api/dashboard/activity", svcErr: errors.New("boom"), signedIn: true, status: http.StatusInternalServerError},
+		"permission lookup failure": {path: "/api/dashboard/kpis", grantErr: errors.New("boom"), signedIn: true, status: http.StatusInternalServerError},
 	} {
-		t.Run(tc.path, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
-			if rec.Code != http.StatusOK {
-				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-			}
-			if rec.Header().Get("Content-Type") != "application/json" {
-				t.Fatalf("content type=%q", rec.Header().Get("Content-Type"))
-			}
-			if !containsJSON(rec.Body.String(), tc.body) {
-				t.Fatalf("body=%s, missing %s", rec.Body.String(), tc.body)
-			}
+		t.Run(name, func(t *testing.T) {
+			w := serve(&serviceStub{err: tc.svcErr}, grants{err: tc.grantErr}, tc.path, tc.signedIn)
+			require.Equal(t, tc.status, w.Code)
+			require.NotContains(t, w.Body.String(), "boom")
 		})
 	}
-
-	if svc.companyID != 1 || svc.activityLimit != 10 {
-		t.Fatalf("service calls company=%d activityLimit=%d", svc.companyID, svc.activityLimit)
-	}
-}
-
-func TestDashboardRoutesReturnServerErrorWhenServiceFails(t *testing.T) {
-	svc := &dashboardServiceStub{kpisErr: errors.New("kpis unavailable"), activitiesErr: errors.New("activity unavailable")}
-	router := chi.NewRouter()
-	NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), svc, nil, nil).MountRoutes(router)
-
-	for _, path := range []string{"/api/dashboard/kpis", "/api/dashboard/activity"} {
-		t.Run(path, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-			if rec.Code != http.StatusInternalServerError {
-				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-			}
-		})
-	}
-}
-
-func containsJSON(body, fragment string) bool {
-	return len(body) >= len(fragment) && contains(body, fragment)
-}
-
-func contains(value, fragment string) bool {
-	for i := 0; i+len(fragment) <= len(value); i++ {
-		if value[i:i+len(fragment)] == fragment {
-			return true
-		}
-	}
-	return false
 }

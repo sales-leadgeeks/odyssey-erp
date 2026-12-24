@@ -1,46 +1,91 @@
-(function() {
-    function formatCurrency(amount) {
-        if (amount >= 1000000000) return 'Rp ' + (amount / 1000000000).toFixed(1) + ' M';
-        if (amount >= 1000000) return 'Rp ' + (amount / 1000000).toFixed(0) + ' jt';
-        if (amount >= 1000) return 'Rp ' + (amount / 1000).toFixed(0) + ' rb';
-        return 'Rp ' + amount.toFixed(0);
+// Fills the home page. The API leaves out every figure the user may not see;
+// those cards, rows and panels stay hidden.
+(function () {
+    const money = (amount, currency) =>
+        new Intl.NumberFormat('id-ID', { style: 'currency', currency: currency || 'IDR', maximumFractionDigits: 0 }).format(amount);
+    const shown = (value) => value !== undefined && value !== null;
+
+    function cell(text, className) {
+        const td = document.createElement('td');
+        if (className) td.className = className;
+        td.textContent = text;
+        return td;
     }
 
-    fetch('/api/dashboard/kpis')
-        .then(r => r.json())
-        .then(data => {
-            document.getElementById('kpi-open-so').textContent = data.open_sales_orders || 0;
-            const overdueEl = document.getElementById('kpi-overdue-so');
-            if (data.overdue_so > 0) {
-                overdueEl.textContent = data.overdue_so + ' overdue';
-            }
-            document.getElementById('kpi-pending-do').textContent = data.pending_deliveries || 0;
-            document.getElementById('kpi-ap-due').textContent = formatCurrency(data.ap_due_this_week || 0);
-            document.getElementById('kpi-low-stock').textContent = data.low_stock_items || 0;
-        })
-        .catch(err => console.error('Failed to load KPIs:', err));
+    function load(url) {
+        return fetch(url, { headers: { Accept: 'application/json' } }).then((r) => {
+            if (!r.ok) throw new Error(url + ' answered ' + r.status);
+            return r.json();
+        });
+    }
 
-    const activityContainer = document.getElementById('recent-activity');
-    if (activityContainer) {
-        fetch('/api/dashboard/activity')
-            .then(r => r.json())
-            .then(activities => {
-                if (!activities || activities.length === 0) return;
-                activityContainer.innerHTML = activities.map(a => `
-                    <li class="pending-item">
-                        <div class="pending-icon">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <circle cx="12" cy="12" r="10"/>
-                                <polyline points="12 6 12 12 16 14"/>
-                            </svg>
-                        </div>
-                        <div class="pending-content">
-                            <span class="pending-text">${a.actor} ${a.action} ${a.entity}</span>
-                            <small style="color: var(--text-muted)">${new Date(a.at).toLocaleString()}</small>
-                        </div>
-                    </li>
-                `).join('');
+    function fail(message) {
+        const box = document.getElementById('dashboard-error');
+        if (!box) return;
+        box.textContent = message;
+        box.hidden = false;
+    }
+
+    function fillFigures(data) {
+        document.querySelectorAll('[data-kpi]').forEach((el) => {
+            const value = data[el.dataset.kpi];
+            const card = el.closest('[data-kpi-card]');
+            if (!shown(value)) return;
+            el.textContent = el.dataset.kpiFormat === 'money' ? money(value) : String(value);
+            if (card) card.hidden = card.dataset.kpiCard === 'nonzero' && !value;
+        });
+        const actions = document.getElementById('action-items');
+        if (actions && actions.querySelector('[data-kpi-card]:not([hidden])')) {
+            document.getElementById('action-items-empty').hidden = true;
+        }
+    }
+
+    function fillOrders(orders) {
+        const panel = document.getElementById('recent-orders-panel');
+        if (!panel || !orders) return;
+        panel.hidden = false;
+        const body = document.getElementById('recent-orders');
+        orders.forEach((o) => {
+            const row = document.createElement('tr');
+            const ref = document.createElement('td');
+            const link = document.createElement('a');
+            link.href = '/sales/orders/' + encodeURIComponent(o.id);
+            link.className = 'doc-link font-mono';
+            link.textContent = o.number;
+            ref.append(link);
+            row.append(ref, cell(o.customer), cell(o.status), cell(money(o.total, o.currency), 'col-amount text-right font-mono numeric'));
+            body.append(row);
+        });
+    }
+
+    load('/api/dashboard/kpis')
+        .then((data) => {
+            fillFigures(data);
+            fillOrders(data.recent_orders);
+        })
+        .catch(() => fail('Ringkasan tidak dapat dimuat. Muat ulang halaman untuk mencoba lagi.'));
+
+    const activity = document.getElementById('recent-activity');
+    if (activity) {
+        load('/api/dashboard/activity')
+            .then((entries) => {
+                if (!entries || entries.length === 0) return;
+                document.getElementById('recent-activity-empty').hidden = true;
+                entries.forEach((a) => {
+                    const item = document.createElement('li');
+                    item.className = 'pending-item';
+                    const content = document.createElement('div');
+                    content.className = 'pending-content';
+                    const text = document.createElement('span');
+                    text.className = 'pending-text';
+                    text.textContent = a.action + ' ' + a.entity + ' ' + a.entity_id;
+                    const when = document.createElement('small');
+                    when.textContent = new Date(a.at).toLocaleString('id-ID');
+                    content.append(text, when);
+                    item.append(content);
+                    activity.append(item);
+                });
             })
-            .catch(err => console.error('Failed to load activity:', err));
+            .catch(() => fail('Aktivitas terakhir tidak dapat dimuat.'));
     }
 })();

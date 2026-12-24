@@ -325,13 +325,10 @@ func (h *Handler) parseFilters(r *http.Request) (ui.DashboardFilters, error) {
 		return ui.DashboardFilters{}, validationError{field: "period"}
 	}
 
-	companyStr := strings.TrimSpace(r.URL.Query().Get("company_id"))
-	if companyStr == "" {
-		companyStr = "1"
-	}
-	companyID, err := strconv.ParseInt(companyStr, 10, 64)
-	if err != nil || companyID <= 0 {
-		return ui.DashboardFilters{}, validationError{field: "company_id"}
+	// The company is the active one; a query parameter must not choose it.
+	companyID, ok := shared.CompanyIDFromContext(r.Context())
+	if !ok {
+		return ui.DashboardFilters{}, validationError{field: "company"}
 	}
 
 	var branchID *int64

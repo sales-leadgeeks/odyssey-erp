@@ -489,6 +489,7 @@ type Querier interface {
 	GetWorkOrderSparePart(ctx context.Context, arg GetWorkOrderSparePartParams) (WorkOrderSparePart, error)
 	// Scoped through the work order's company.
 	GetWorkOrderTask(ctx context.Context, arg GetWorkOrderTaskParams) (WorkOrderTask, error)
+	GrantAllPermissionsToRole(ctx context.Context, roleID int64) error
 	// Single-company, company-wide (no branch) assignment starting now; idempotent
 	// on the company scope key.
 	GrantCompanyAssignment(ctx context.Context, arg GrantCompanyAssignmentParams) error

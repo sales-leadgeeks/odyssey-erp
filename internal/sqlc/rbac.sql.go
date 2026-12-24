@@ -106,6 +106,17 @@ func (q *Queries) GetRole(ctx context.Context, id int64) (Role, error) {
 	return i, err
 }
 
+const grantAllPermissionsToRole = `-- name: GrantAllPermissionsToRole :exec
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT $1, id FROM permissions
+ON CONFLICT DO NOTHING
+`
+
+func (q *Queries) GrantAllPermissionsToRole(ctx context.Context, roleID int64) error {
+	_, err := q.db.Exec(ctx, grantAllPermissionsToRole, roleID)
+	return err
+}
+
 const grantCompanyAssignment = `-- name: GrantCompanyAssignment :exec
 INSERT INTO rbac_user_role_assignments (
     company_id,

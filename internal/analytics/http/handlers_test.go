@@ -122,9 +122,10 @@ func TestDashboardRequiresPermission(t *testing.T) {
 
 func TestDashboardSuccess(t *testing.T) {
 	handler := newTestHandler(t, []string{shared.PermFinanceAnalyticsView})
-	req := httptest.NewRequest(http.MethodGet, "/finance/analytics?company_id=2&branch_id=5&period=2025-01", nil)
+	req := httptest.NewRequest(http.MethodGet, "/finance/analytics?company_id=9&branch_id=5&period=2025-01", nil)
 	sess := &shared.Session{}
 	sess.SetUser("42")
+	sess.Set("company_id", "2")
 	req = req.WithContext(shared.ContextWithSession(req.Context(), sess))
 	rr := httptest.NewRecorder()
 	handler.handleDashboard(rr, req)
@@ -143,9 +144,10 @@ func TestDashboardSuccess(t *testing.T) {
 func TestCSVExport(t *testing.T) {
 	handler := newTestHandler(t, []string{shared.PermFinanceAnalyticsExport})
 	handler.pdf = &stubPDF{}
-	req := httptest.NewRequest(http.MethodGet, "/finance/analytics/export.csv?company_id=2", nil)
+	req := httptest.NewRequest(http.MethodGet, "/finance/analytics/export.csv?company_id=9", nil)
 	sess := &shared.Session{}
 	sess.SetUser("7")
+	sess.Set("company_id", "2")
 	req = req.WithContext(shared.ContextWithSession(req.Context(), sess))
 	rr := httptest.NewRecorder()
 	handler.handleCSV(rr, req)
@@ -168,9 +170,10 @@ func TestPDFExport(t *testing.T) {
 	pdf := &stubPDF{}
 	handler := newTestHandler(t, []string{shared.PermFinanceAnalyticsExport})
 	handler.pdf = pdf
-	req := httptest.NewRequest(http.MethodGet, "/finance/analytics/pdf?company_id=2", nil)
+	req := httptest.NewRequest(http.MethodGet, "/finance/analytics/pdf?company_id=9", nil)
 	sess := &shared.Session{}
 	sess.SetUser("99")
+	sess.Set("company_id", "2")
 	req = req.WithContext(shared.ContextWithSession(req.Context(), sess))
 	rr := httptest.NewRecorder()
 	handler.handlePDF(rr, req)

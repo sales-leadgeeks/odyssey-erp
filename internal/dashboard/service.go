@@ -2,51 +2,68 @@ package dashboard
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// KPIData holds all dashboard KPI metrics.
+// Access says which figures the caller may see. Each one follows the view
+// permission of the module the figure comes from.
+type Access struct {
+	SalesOrders bool
+	Deliveries  bool
+	Receivables bool
+	Payables    bool
+	Inventory   bool
+	Purchasing  bool
+	Results     bool
+}
+
+// KPIData holds the dashboard figures of one company. A figure the caller may
+// not see is absent from the JSON, which is different from a figure of zero.
 type KPIData struct {
-	// Sales KPIs
-	OpenSalesOrders     int     `json:"open_sales_orders"`
-	OverdueSO           int     `json:"overdue_so"`
-	PendingDeliveries   int     `json:"pending_deliveries"`
-	TotalSalesThisMonth float64 `json:"total_sales_this_month"`
+	OpenSalesOrders   *int          `json:"open_sales_orders,omitempty"`
+	OverdueSO         *int          `json:"overdue_so,omitempty"`
+	SOPendingApproval *int          `json:"so_pending_approval,omitempty"`
+	RecentOrders      []RecentOrder `json:"recent_orders,omitempty"`
 
-	// AR KPIs
-	AROutstanding float64 `json:"ar_outstanding"`
-	AROverdue     float64 `json:"ar_overdue"`
-	ARCurrent     float64 `json:"ar_current"`
+	PendingDeliveries *int `json:"pending_deliveries,omitempty"`
 
-	// AP KPIs
-	APOutstanding float64 `json:"ap_outstanding"`
-	APDueThisWeek float64 `json:"ap_due_this_week"`
+	AROutstanding *float64 `json:"ar_outstanding,omitempty"`
+	AROverdue     *float64 `json:"ar_overdue,omitempty"`
+	ARCurrent     *float64 `json:"ar_current,omitempty"`
 
-	// Inventory KPIs
-	LowStockItems       int     `json:"low_stock_items"`
-	TotalInventoryValue float64 `json:"total_inventory_value"`
+	APOutstanding   *float64 `json:"ap_outstanding,omitempty"`
+	APDueThisWeek   *float64 `json:"ap_due_this_week,omitempty"`
+	InvoicesPending *int     `json:"invoices_pending,omitempty"`
 
-	// Finance KPIs
-	CashPosition     float64 `json:"cash_position"`
-	NetProfitMTD     float64 `json:"net_profit_mtd"`
-	RevenueThisMonth float64 `json:"revenue_this_month"`
+	LowStockItems       *int     `json:"low_stock_items,omitempty"`
+	TotalInventoryValue *float64 `json:"total_inventory_value,omitempty"`
 
-	// Pending Actions
-	SOPendingApproval int `json:"so_pending_approval"`
-	POPendingApproval int `json:"po_pending_approval"`
-	InvoicesPending   int `json:"invoices_pending"`
+	POPendingApproval *int `json:"po_pending_approval,omitempty"`
+
+	RevenueThisMonth *float64 `json:"revenue_this_month,omitempty"`
+	NetProfitMTD     *float64 `json:"net_profit_mtd,omitempty"`
+}
+
+// RecentOrder is one row of the latest sales orders.
+type RecentOrder struct {
+	ID       int64   `json:"id"`
+	Number   string  `json:"number"`
+	Customer string  `json:"customer"`
+	Status   string  `json:"status"`
+	Currency string  `json:"currency"`
+	Total    float64 `json:"total"`
 }
 
 // RecentActivity represents a single activity entry.
 type RecentActivity struct {
 	At       time.Time `json:"at"`
-	Actor    string    `json:"actor"`
 	Action   string    `json:"action"`
 	Entity   string    `json:"entity"`
 	EntityID string    `json:"entity_id"`
-	Summary  string    `json:"summary"`
 }
 
 // Service provides dashboard data.
@@ -59,115 +76,132 @@ func NewService(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool}
 }
 
-// GetKPIs fetches all dashboard KPIs.
-func (s *Service) GetKPIs(ctx context.Context, companyID int64) (*KPIData, error) {
+// GetKPIs reads the figures of one company that access allows. Any failing
+// query fails the call: a dashboard that shows zero for "unknown" is worse
+// than one that says it could not load.
+func (s *Service) GetKPIs(ctx context.Context, companyID int64, access Access) (*KPIData, error) {
 	kpi := &KPIData{}
-
-	// Open Sales Orders and overdue
-	row := s.pool.QueryRow(ctx, `
-		SELECT 
-			COUNT(*) FILTER (WHERE status IN ('DRAFT', 'CONFIRMED', 'PROCESSING')),
-			COUNT(*) FILTER (WHERE status IN ('CONFIRMED', 'PROCESSING') AND expected_delivery_date < CURRENT_DATE)
-		FROM sales_orders
-		WHERE company_id = $1
-	`, companyID)
-	_ = row.Scan(&kpi.OpenSalesOrders, &kpi.OverdueSO)
-
-	// Pending Deliveries
-	row = s.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM delivery_orders 
-		WHERE status IN ('DRAFT', 'CONFIRMED') AND company_id = $1
-	`, companyID)
-	_ = row.Scan(&kpi.PendingDeliveries)
-
-	// AR Outstanding and Overdue
-	row = s.pool.QueryRow(ctx, `
-		SELECT 
-			COALESCE(SUM(total_amount - COALESCE(paid_amount, 0)), 0),
-			COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE THEN total_amount - COALESCE(paid_amount, 0) ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN due_date >= CURRENT_DATE THEN total_amount - COALESCE(paid_amount, 0) ELSE 0 END), 0)
-		FROM ar_invoices
-		WHERE company_id = $1 AND status = 'POSTED'
-	`, companyID)
-	_ = row.Scan(&kpi.AROutstanding, &kpi.AROverdue, &kpi.ARCurrent)
-
-	// AP Outstanding and Due This Week
-	row = s.pool.QueryRow(ctx, `
-		SELECT 
-			COALESCE(SUM(total_amount - COALESCE(paid_amount, 0)), 0),
-			COALESCE(SUM(CASE WHEN due_date <= CURRENT_DATE + INTERVAL '7 days' THEN total_amount - COALESCE(paid_amount, 0) ELSE 0 END), 0)
-		FROM ap_invoices
-		WHERE status = 'POSTED'
-	`, companyID)
-	_ = row.Scan(&kpi.APOutstanding, &kpi.APDueThisWeek)
-
-	// Pending Approvals
-	row = s.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM sales_orders WHERE status = 'DRAFT' AND company_id = $1
-	`, companyID)
-	_ = row.Scan(&kpi.SOPendingApproval)
-
-	row = s.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM pos WHERE status = 'APPROVAL'
-	`)
-	_ = row.Scan(&kpi.POPendingApproval)
-
-	// Low stock items (items with qty < 10 as threshold)
-	row = s.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM inventory_balances WHERE qty < 10 AND qty > 0
-	`)
-	_ = row.Scan(&kpi.LowStockItems)
-
-	// Total Inventory Value
-	row = s.pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(qty * avg_cost), 0) FROM inventory_balances
-	`)
-	_ = row.Scan(&kpi.TotalInventoryValue)
-
-	// Revenue this month from analytics MV if available
-	row = s.pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(revenue), 0), COALESCE(SUM(net), 0)
-		FROM mv_pl_monthly 
-		WHERE period = TO_CHAR(CURRENT_DATE, 'YYYY-MM')
-		  AND company_id = $1
-	`, companyID)
-	_ = row.Scan(&kpi.RevenueThisMonth, &kpi.NetProfitMTD)
-
+	read := func(name, query string, dest ...any) error {
+		if err := s.pool.QueryRow(ctx, query, companyID).Scan(dest...); err != nil {
+			return fmt.Errorf("dashboard: %s: %w", name, err)
+		}
+		return nil
+	}
+	if access.SalesOrders {
+		if err := read("sales orders", `
+			SELECT COUNT(*) FILTER (WHERE status IN ('DRAFT', 'CONFIRMED', 'PROCESSING')),
+			       COUNT(*) FILTER (WHERE status IN ('CONFIRMED', 'PROCESSING') AND expected_delivery_date < CURRENT_DATE),
+			       COUNT(*) FILTER (WHERE status = 'DRAFT')
+			FROM sales_orders WHERE company_id = $1`,
+			&kpi.OpenSalesOrders, &kpi.OverdueSO, &kpi.SOPendingApproval); err != nil {
+			return nil, err
+		}
+		orders, err := s.recentOrders(ctx, companyID)
+		if err != nil {
+			return nil, err
+		}
+		kpi.RecentOrders = orders
+	}
+	if access.Deliveries {
+		if err := read("deliveries", `
+			SELECT COUNT(*) FROM delivery_orders WHERE status IN ('DRAFT', 'CONFIRMED') AND company_id = $1`,
+			&kpi.PendingDeliveries); err != nil {
+			return nil, err
+		}
+	}
+	if access.Receivables {
+		// An AR invoice belongs to the company of its customer.
+		if err := read("receivables", `
+			SELECT COALESCE(SUM(b.balance), 0),
+			       COALESCE(SUM(b.balance) FILTER (WHERE b.due_at < CURRENT_DATE), 0),
+			       COALESCE(SUM(b.balance) FILTER (WHERE b.due_at >= CURRENT_DATE), 0)
+			FROM v_ar_invoice_balance b JOIN customers c ON c.id = b.customer_id
+			WHERE c.company_id = $1 AND b.status = 'POSTED'`,
+			&kpi.AROutstanding, &kpi.AROverdue, &kpi.ARCurrent); err != nil {
+			return nil, err
+		}
+	}
+	if access.Payables {
+		if err := read("payables", `
+			SELECT COALESCE(SUM(b.balance), 0),
+			       COALESCE(SUM(b.balance) FILTER (WHERE b.due_at <= CURRENT_DATE + 7), 0),
+			       COUNT(*) FILTER (WHERE b.balance > 0)
+			FROM v_ap_invoice_balance b JOIN ap_invoices i ON i.id = b.id
+			WHERE i.company_id = $1 AND b.status = 'POSTED'`,
+			&kpi.APOutstanding, &kpi.APDueThisWeek, &kpi.InvoicesPending); err != nil {
+			return nil, err
+		}
+	}
+	if access.Inventory {
+		if err := read("low stock", `
+			SELECT COUNT(*) FROM (
+				SELECT p.id
+				FROM products p
+				JOIN inventory_balances ib ON ib.product_id = p.id
+				JOIN warehouses w ON w.id = ib.warehouse_id
+				JOIN branches b ON b.id = w.branch_id
+				WHERE b.company_id = $1 AND p.min_stock > 0
+				GROUP BY p.id, p.min_stock
+				HAVING SUM(ib.qty) < p.min_stock) low`,
+			&kpi.LowStockItems); err != nil {
+			return nil, err
+		}
+		if err := read("inventory value", `
+			SELECT COALESCE(SUM(ib.qty * ib.avg_cost), 0)
+			FROM inventory_balances ib
+			JOIN warehouses w ON w.id = ib.warehouse_id
+			JOIN branches b ON b.id = w.branch_id
+			WHERE b.company_id = $1`,
+			&kpi.TotalInventoryValue); err != nil {
+			return nil, err
+		}
+	}
+	if access.Purchasing {
+		if err := read("purchase orders", `SELECT COUNT(*) FROM pos WHERE status = 'APPROVAL' AND company_id = $1`, &kpi.POPendingApproval); err != nil {
+			return nil, err
+		}
+	}
+	if access.Results {
+		if err := read("results", `
+			SELECT COALESCE(SUM(revenue), 0), COALESCE(SUM(net), 0)
+			FROM mv_pl_monthly WHERE period = TO_CHAR(CURRENT_DATE, 'YYYY-MM') AND company_id = $1`,
+			&kpi.RevenueThisMonth, &kpi.NetProfitMTD); err != nil {
+			return nil, err
+		}
+	}
 	return kpi, nil
 }
 
-// GetRecentActivity fetches recent audit log entries.
-func (s *Service) GetRecentActivity(ctx context.Context, limit int) ([]RecentActivity, error) {
-	if limit <= 0 {
-		limit = 10
-	}
-
+func (s *Service) recentOrders(ctx context.Context, companyID int64) ([]RecentOrder, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT 
-			a.created_at,
-			COALESCE(u.email, 'System'),
-			a.action,
-			a.entity_type,
-			COALESCE(a.entity_id, ''),
-			COALESCE(a.meta->>'summary', a.action || ' ' || a.entity_type)
-		FROM audit_logs a
-		LEFT JOIN users u ON u.id = a.actor_id
-		ORDER BY a.created_at DESC
-		LIMIT $1
-	`, limit)
+		SELECT o.id, o.doc_number, c.name, o.status::text, o.currency, o.total_amount::float8
+		FROM sales_orders o JOIN customers c ON c.id = o.customer_id
+		WHERE o.company_id = $1
+		ORDER BY o.order_date DESC, o.id DESC LIMIT 5`, companyID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("dashboard: recent orders: %w", err)
 	}
-	defer rows.Close()
-
-	var activities []RecentActivity
-	for rows.Next() {
-		var act RecentActivity
-		if err := rows.Scan(&act.At, &act.Actor, &act.Action, &act.Entity, &act.EntityID, &act.Summary); err != nil {
-			continue
-		}
-		activities = append(activities, act)
+	orders, err := pgx.CollectRows(rows, pgx.RowToStructByPos[RecentOrder])
+	if err != nil {
+		return nil, fmt.Errorf("dashboard: recent orders: %w", err)
 	}
+	return orders, nil
+}
 
+// GetRecentActivity returns the user's own latest audited actions. Audit
+// records name no company, so anyone else's would leak across tenants; the
+// audit timeline has its own permission.
+func (s *Service) GetRecentActivity(ctx context.Context, userID int64, limit int) ([]RecentActivity, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT occurred_at, action, entity, entity_id
+		FROM audit_logs WHERE actor_id = $1
+		ORDER BY occurred_at DESC, id DESC LIMIT $2`, userID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("dashboard: activity: %w", err)
+	}
+	activities, err := pgx.CollectRows(rows, pgx.RowToStructByPos[RecentActivity])
+	if err != nil {
+		return nil, fmt.Errorf("dashboard: activity: %w", err)
+	}
 	return activities, nil
 }

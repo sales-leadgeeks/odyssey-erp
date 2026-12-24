@@ -240,7 +240,13 @@ func newQMAHoldHarness(t *testing.T, p *pgxpool.Pool, f rc11Fixture) *qmaHoldHar
 	r.Route("/pos", posHandler.MountRoutes)
 	// app.NewDistributionHandler is the cmd/odyssey wiring, including the
 	// inventory gateway that implements distribution.OutboundHoldChecker.
-	r.Route("/distribution", app.NewDistributionHandler(p, logistics.NewService(p), h.inv).MountRoutes)
+	r.Route("/distribution", func(r chi.Router) {
+		// Route permissions are covered by the access sweep; this suite is
+		// about holds.
+		app.NewDistributionHandler(p, logistics.NewService(p), h.inv).MountRoutes(r, func(...string) func(http.Handler) http.Handler {
+			return func(next http.Handler) http.Handler { return next }
+		})
+	})
 	h.router = r
 
 	h.cat = h.id(`INSERT INTO categories(code,name,company_id) VALUES($1,'QMA hold cat',$2) RETURNING id`, h.uniq("QMAHCAT"), f.CompanyID)

@@ -304,6 +304,7 @@ func NewRouter(params RouterParams) http.Handler {
 
 	r.Use(chimw.Logger)
 	r.Use(activeUserMiddleware(poolUserActiveLookup(params.Pool), params.SessionManager, params.Logger))
+	r.Use(requireSignIn)
 	r.Use(activeCompanyMiddleware(params.Pool, params.Logger, globalRoles))
 	// Only the v0.11-finance profile checks route permissions in the active
 	// company/branch scope (rbac.ScopedRoute, rbac_user_role_assignments).
@@ -511,39 +512,11 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Route("/settings/integrations", params.ConnectorsAdminHandler.MountSettingsRoutes)
 	}
 
-	// Module UI Frontend Endpoints
-	r.Get("/pos/terminal", func(w http.ResponseWriter, r *http.Request) {
-		sess := shared.SessionFromContext(r.Context())
-		var csrfToken string
-		if sess != nil && params.CSRFManager != nil {
-			csrfToken, _ = params.CSRFManager.EnsureToken(r.Context(), sess)
-		}
-		_ = params.Templates.Render(w, "pages/pos/terminal.html", view.TemplateData{Title: "POS Terminal", CSRFToken: csrfToken, CurrentPath: "/pos/terminal"})
-	})
-	r.Get("/documents/workspace", func(w http.ResponseWriter, r *http.Request) {
-		sess := shared.SessionFromContext(r.Context())
-		var csrfToken string
-		if sess != nil && params.CSRFManager != nil {
-			csrfToken, _ = params.CSRFManager.EnsureToken(r.Context(), sess)
-		}
-		_ = params.Templates.Render(w, "pages/documents/workspace.html", view.TemplateData{Title: "Document Workspace", CSRFToken: csrfToken, CurrentPath: "/documents/workspace"})
-	})
-	r.Get("/wms/operations", func(w http.ResponseWriter, r *http.Request) {
-		sess := shared.SessionFromContext(r.Context())
-		var csrfToken string
-		if sess != nil && params.CSRFManager != nil {
-			csrfToken, _ = params.CSRFManager.EnsureToken(r.Context(), sess)
-		}
-		_ = params.Templates.Render(w, "pages/wms/operations.html", view.TemplateData{Title: "WMS Operations", CSRFToken: csrfToken, CurrentPath: "/wms/operations"})
-	})
-	r.Get("/projects/gantt", func(w http.ResponseWriter, r *http.Request) {
-		sess := shared.SessionFromContext(r.Context())
-		var csrfToken string
-		if sess != nil && params.CSRFManager != nil {
-			csrfToken, _ = params.CSRFManager.EnsureToken(r.Context(), sess)
-		}
-		_ = params.Templates.Render(w, "pages/projects/gantt.html", view.TemplateData{Title: "Project Management", CSRFToken: csrfToken, CurrentPath: "/projects/gantt"})
-	})
+	// Module pages that are only a template.
+	params.modulePage(r, "/pos/terminal", "pages/pos/terminal.html", "POS Terminal", shared.PermPOSView, shared.PermPOSManage)
+	params.modulePage(r, "/documents/workspace", "pages/documents/workspace.html", "Document Workspace", shared.PermDocumentsView)
+	params.modulePage(r, "/wms/operations", "pages/wms/operations.html", "WMS Operations", shared.PermWMSView, shared.PermWMSManage)
+	params.modulePage(r, "/projects/gantt", "pages/projects/gantt.html", "Project Management", shared.PermProjectsView, shared.PermProjectsManage)
 
 	r.Post("/settings", func(w http.ResponseWriter, r *http.Request) {
 		sess := shared.SessionFromContext(r.Context())
@@ -689,8 +662,26 @@ func NewRouter(params RouterParams) http.Handler {
 		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Cabang aktif diperbarui"})
 		redirectBackToWorkspace(w, r)
 	})
+	// Company-scoped route groups refuse a signed-in user without an active
+	// company (requireActiveCompany). "/", "/auth/*", "/api/me",
+	// "/company/select", "/settings" and "/healthz" stay reachable.
+	companyScoped := func(mount func(chi.Router)) func(chi.Router) {
+		return func(r chi.Router) {
+			r.Use(requireActiveCompany)
+			mount(r)
+		}
+	}
+	// guarded is companyScoped plus read and write permissions, for modules that
+	// do not declare permissions per route.
+	guarded := func(read, write []string, mount func(chi.Router)) func(chi.Router) {
+		return companyScoped(func(r chi.Router) {
+			r.Use(params.readWrite(read, write))
+			mount(r)
+		})
+	}
+
 	// Register freight routes
-	freight.NewHandler(params.FreightService).RegisterRoutes(r)
+	r.Group(guarded([]string{shared.PermLogisticsFreightView}, []string{shared.PermLogisticsFreightManage}, freight.NewHandler(params.FreightService).RegisterRoutes))
 
 	// Register Logistics UI form routes
 	csrfForReq := func(r *http.Request) string {
@@ -701,9 +692,19 @@ func NewRouter(params RouterParams) http.Handler {
 		return ""
 	}
 
-	r.Get("/logistics/fleet", func(w http.ResponseWriter, r *http.Request) {
+	// The company and user always come from the session: requireActiveCompany and
+	// the permission check have already refused callers without them.
+	identity := func(r *http.Request) shared.RequestIdentity {
+		id, _ := shared.IdentityFromContext(r.Context())
+		return id
+	}
+	logisticsRoute := func(permissions ...string) chi.Router {
+		return r.With(requireActiveCompany, params.RBACMiddleware.RequireAny(permissions...))
+	}
+
+	logisticsRoute(shared.PermLogisticsFleetView, shared.PermLogisticsFleetManage).Get("/logistics/fleet", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		companyID := int64(1)
+		companyID := identity(r).CompanyID
 
 		vehicles, _ := params.LogisticsService.ListVehicles(ctx, companyID)
 		available, inUse, inMaintenance := 0, 0, 0
@@ -730,9 +731,9 @@ func NewRouter(params RouterParams) http.Handler {
 			},
 		})
 	})
-	r.Get("/logistics/fleet/new", func(w http.ResponseWriter, r *http.Request) {
+	logisticsRoute(shared.PermLogisticsFleetManage, shared.PermLogisticsFleetManage).Get("/logistics/fleet/new", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		companyID := int64(1)
+		companyID := identity(r).CompanyID
 		fleets, _ := params.LogisticsService.ListFleets(ctx, companyID)
 		_ = params.Templates.Render(w, "pages/logistics/new_vehicle.html", view.TemplateData{
 			Title:       "Register Vehicle",
@@ -741,10 +742,10 @@ func NewRouter(params RouterParams) http.Handler {
 			Data:        map[string]interface{}{"Fleets": fleets},
 		})
 	})
-	r.Post("/logistics/fleet/new", func(w http.ResponseWriter, r *http.Request) {
+	logisticsRoute(shared.PermLogisticsFleetManage, shared.PermLogisticsFleetManage).Post("/logistics/fleet/new", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		companyID := int64(1)
-		userID := int64(1)
+		companyID := identity(r).CompanyID
+		userID := identity(r).UserID
 		_ = r.ParseForm()
 		fleetID, _ := strconv.ParseInt(r.FormValue("fleet_id"), 10, 64)
 		input := logistics.CreateVehicleInput{
@@ -770,9 +771,9 @@ func NewRouter(params RouterParams) http.Handler {
 		http.Redirect(w, r, "/logistics/fleet", http.StatusSeeOther)
 	})
 
-	r.Get("/logistics/trips", func(w http.ResponseWriter, r *http.Request) {
+	logisticsRoute(shared.PermLogisticsPlanView, shared.PermLogisticsPlanManage).Get("/logistics/trips", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		companyID := int64(1)
+		companyID := identity(r).CompanyID
 
 		trips, _ := params.LogisticsService.ListActiveTrips(ctx, companyID)
 		_ = params.Templates.Render(w, "pages/logistics/trip_management.html", view.TemplateData{
@@ -782,9 +783,9 @@ func NewRouter(params RouterParams) http.Handler {
 			Data:        map[string]interface{}{"Trips": trips},
 		})
 	})
-	r.Get("/logistics/trips/new", func(w http.ResponseWriter, r *http.Request) {
+	logisticsRoute(shared.PermLogisticsPlanManage, shared.PermLogisticsPlanManage).Get("/logistics/trips/new", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		companyID := int64(1)
+		companyID := identity(r).CompanyID
 		vehicles, _ := params.LogisticsService.ListAvailableVehicles(ctx, companyID)
 		drivers, _ := params.LogisticsService.ListAvailableDrivers(ctx, companyID)
 		_ = params.Templates.Render(w, "pages/logistics/new_trip.html", view.TemplateData{
@@ -794,10 +795,10 @@ func NewRouter(params RouterParams) http.Handler {
 			Data:        map[string]interface{}{"Vehicles": vehicles, "Drivers": drivers},
 		})
 	})
-	r.Post("/logistics/trips/new", func(w http.ResponseWriter, r *http.Request) {
+	logisticsRoute(shared.PermLogisticsPlanManage, shared.PermLogisticsPlanManage).Post("/logistics/trips/new", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		companyID := int64(1)
-		userID := int64(1)
+		companyID := identity(r).CompanyID
+		userID := identity(r).UserID
 		_ = r.ParseForm()
 		vehicleID, _ := strconv.ParseInt(r.FormValue("vehicle_id"), 10, 64)
 		driverID, _ := strconv.ParseInt(r.FormValue("driver_id"), 10, 64)
@@ -821,9 +822,9 @@ func NewRouter(params RouterParams) http.Handler {
 		http.Redirect(w, r, "/logistics/trips", http.StatusSeeOther)
 	})
 
-	r.Get("/logistics/rate-cards", func(w http.ResponseWriter, r *http.Request) {
+	logisticsRoute(shared.PermLogisticsFreightView, shared.PermLogisticsFreightManage).Get("/logistics/rate-cards", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		companyID := int64(1)
+		companyID := identity(r).CompanyID
 
 		filter := freight.RateCardFilter{} // fetch all
 		rateCards, _ := params.FreightService.ListRateCards(ctx, companyID, filter)
@@ -835,9 +836,9 @@ func NewRouter(params RouterParams) http.Handler {
 		})
 	})
 
-	r.Get("/logistics/freight", func(w http.ResponseWriter, r *http.Request) {
+	logisticsRoute(shared.PermLogisticsFreightView, shared.PermLogisticsFreightManage).Get("/logistics/freight", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		companyID := int64(1)
+		companyID := identity(r).CompanyID
 
 		filter := freight.FreightChargeFilter{}
 		charges, _ := params.FreightService.ListFreightCharges(ctx, companyID, filter)
@@ -849,9 +850,9 @@ func NewRouter(params RouterParams) http.Handler {
 		})
 	})
 
-	r.Post("/logistics/freight/{id}/invoice", func(w http.ResponseWriter, r *http.Request) {
+	logisticsRoute(shared.PermLogisticsFreightManage, shared.PermLogisticsFreightManage).Post("/logistics/freight/{id}/invoice", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		companyID := int64(1)
+		companyID := identity(r).CompanyID
 		chargeIDStr := chi.URLParam(r, "id")
 		chargeID, _ := strconv.ParseInt(chargeIDStr, 10, 64)
 
@@ -899,15 +900,6 @@ func NewRouter(params RouterParams) http.Handler {
 		payload["activeCompanyID"] = activeCompanyID
 		_ = json.NewEncoder(w).Encode(payload)
 	})
-	// Company-scoped route groups refuse a signed-in user without an active
-	// company (requireActiveCompany). "/", "/auth/*", "/api/me",
-	// "/company/select", "/settings" and "/healthz" stay reachable.
-	companyScoped := func(mount func(chi.Router)) func(chi.Router) {
-		return func(r chi.Router) {
-			r.Use(requireActiveCompany)
-			mount(r)
-		}
-	}
 	if params.NotificationHandler != nil {
 		params.NotificationHandler.MountRoutes(r)
 	}
@@ -946,19 +938,20 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Group(companyScoped(params.HRReportsHandler.MountRoutes))
 	}
 	if params.PayrollHandler != nil {
-		r.Route("/payroll", params.PayrollHandler.MountRoutes)
+		r.Route("/payroll", companyScoped(params.PayrollHandler.MountRoutes))
 	}
 	if params.TaxHandler != nil {
-		r.Route("/tax", params.TaxHandler.MountRoutes)
+		r.Route("/tax", companyScoped(params.TaxHandler.MountRoutes))
 	}
 	if params.CRMHandler != nil {
-		r.Route("/crm", params.CRMHandler.MountRoutes)
+		r.Route("/crm", companyScoped(params.CRMHandler.MountRoutes))
 	}
 	if params.AccountingHandler != nil {
-		r.Route("/accounting", func(r chi.Router) {
+		r.Route("/accounting", companyScoped(func(r chi.Router) {
 			useCoreScope(r, shared.PermFinanceGLView)
+			r.Use(params.readWrite([]string{shared.PermFinanceGLView}, []string{shared.PermFinanceGLEdit}))
 			params.AccountingHandler.MountRoutes(r)
-		})
+		}))
 	}
 	if params.ARHandler != nil {
 		r.Route("/finance/ar", companyScoped(func(r chi.Router) {
@@ -1001,10 +994,12 @@ func NewRouter(params RouterParams) http.Handler {
 		}))
 	}
 	if params.DistributionHandler != nil {
-		r.Route("/distribution", params.DistributionHandler.MountRoutes)
+		r.Route("/distribution", companyScoped(func(r chi.Router) {
+			params.DistributionHandler.MountRoutes(r, params.RBACMiddleware.RequireAny)
+		}))
 	}
 	if params.ProcurementHandler != nil {
-		r.Route("/procurement", params.ProcurementHandler.MountRoutes)
+		r.Route("/procurement", companyScoped(params.ProcurementHandler.MountRoutes))
 	}
 	if params.SalesHandler != nil {
 		r.Route("/sales", companyScoped(func(r chi.Router) {
@@ -1019,7 +1014,7 @@ func NewRouter(params RouterParams) http.Handler {
 		})
 	}
 	if params.WMSHandler != nil {
-		r.Route("/wms", params.WMSHandler.MountRoutes)
+		r.Route("/wms", companyScoped(params.WMSHandler.MountRoutes))
 	}
 	if params.APIHandler != nil {
 		params.APIHandler.MountRoutes(r)
@@ -1031,10 +1026,10 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Route("/pos", companyScoped(params.POSHandler.MountRoutes))
 	}
 	if params.ProjectsHandler != nil {
-		r.Route("/projects", params.ProjectsHandler.MountRoutes)
+		r.Route("/projects", companyScoped(params.ProjectsHandler.MountRoutes))
 	}
 	if params.MRPHandler != nil {
-		r.Route("/mrp", params.MRPHandler.MountRoutes)
+		r.Route("/mrp", companyScoped(params.MRPHandler.MountRoutes))
 	}
 	if params.DocumentsHandler != nil {
 		r.Route("/documents", companyScoped(func(r chi.Router) {
@@ -1080,13 +1075,13 @@ func NewRouter(params RouterParams) http.Handler {
 		delivery.MountRoutes(r, params.Pool, params.Logger, params.Templates, params.CSRFManager, params.RBACMiddleware, params.InventoryService)
 	})
 	if params.ReportHandler != nil {
-		r.Route("/report", params.ReportHandler.MountRoutes)
+		r.With(params.RBACMiddleware.RequireAny(shared.PermReportView)).Route("/report", params.ReportHandler.MountRoutes)
 	}
 	if params.ConsolHandler != nil {
 		params.ConsolHandler.MountRoutes(r)
 	}
 	if params.BankingHandler != nil {
-		r.Route("/finance/banking", companyScoped(params.BankingHandler.MountRoutes))
+		r.Route("/finance/banking", guarded([]string{shared.PermFinanceGLView}, []string{shared.PermFinanceGLEdit}, params.BankingHandler.MountRoutes))
 	}
 	if params.BankFeedsHandler != nil {
 		r.Route("/finance/bankfeeds", companyScoped(func(r chi.Router) {
@@ -1105,7 +1100,7 @@ func NewRouter(params RouterParams) http.Handler {
 	if params.TreasuryHandler != nil {
 		r.Route("/finance/treasury", companyScoped(func(r chi.Router) {
 			if !coreScoped {
-				params.TreasuryHandler.MountRoutes(r)
+				params.TreasuryHandler.MountScopedRoutes(r, params.RBACMiddleware.RequireAny)
 				return
 			}
 			r.Use(rbac.ScopedRoute)
@@ -1113,7 +1108,7 @@ func NewRouter(params RouterParams) http.Handler {
 		}))
 	}
 	if params.JobHandler != nil {
-		r.Route("/jobs", params.JobHandler.MountRoutes)
+		r.With(params.RBACMiddleware.RequireAny(shared.PermSystemOperationsView)).Route("/jobs", params.JobHandler.MountRoutes)
 	}
 	if params.AnalyticsHandler != nil {
 		params.AnalyticsHandler.MountRoutes(r)
@@ -1128,11 +1123,16 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Route("/permissions", params.PermissionsHandler.MountRoutes)
 	}
 	if params.Metrics != nil {
-		r.Get("/metrics", params.Metrics.HTMLHandler().ServeHTTP)
-		r.Method(http.MethodGet, "/metrics/prometheus", params.Metrics.Handler())
+		r.With(params.RBACMiddleware.RequireAny(shared.PermSystemOperationsView)).Get("/metrics", params.Metrics.HTMLHandler().ServeHTTP)
+		r.With(params.metricsAccess).Method(http.MethodGet, "/metrics/prometheus", params.Metrics.Handler())
 	}
 	if params.DashboardHandler != nil {
-		params.DashboardHandler.MountRoutes(r)
+		r.Group(companyScoped(func(r chi.Router) {
+			if coreScoped {
+				r.Use(rbac.ScopedRoute)
+			}
+			params.DashboardHandler.MountRoutes(r)
+		}))
 	}
 	if params.SearchHandler != nil {
 		// Search results are company data: require an active company and, on
@@ -1153,7 +1153,8 @@ func NewRouter(params RouterParams) http.Handler {
 		// Static file server with Cache-Control headers
 		// Note: Static files are served without rate limiting (no session/CSRF needed)
 		fileServer := http.StripPrefix("/static/", http.FileServer(http.FS(staticFS)))
-		r.Handle("/static/*", staticCacheHandler(fileServer))
+		r.Method(http.MethodGet, "/static/*", staticCacheHandler(fileServer))
+		r.Method(http.MethodHead, "/static/*", staticCacheHandler(fileServer))
 	}
 
 	return r
@@ -1212,16 +1213,16 @@ func applyScopedPermissions(router chi.Router, scoped bool, middleware rbac.Midd
 // mountForecastingRoutes keeps read and trigger permissions separate. A
 // forecast viewer may inspect an existing run, but starting a new snapshot is
 // a stateful/expensive operation and requires the company-scoped manage grant.
-// Full local development retains the existing unscoped route behavior; bounded
-// v0.10/v0.11 profiles use the tenant-aware middleware.
+// v0.11-finance checks the grant in the active company scope; the other
+// profiles check the user's roles.
 func mountForecastingRoutes(router chi.Router, handler *forecasting.Handler, coreScoped bool, middleware rbac.Middleware) {
-	if !coreScoped {
-		handler.MountRoutes(router)
-		return
+	require := middleware.RequireAny
+	if coreScoped {
+		router.Use(rbac.ScopedRoute)
+		require = middleware.RequireAnyInScope
 	}
-	router.Use(rbac.ScopedRoute)
-	router.With(middleware.RequireAnyInScope(shared.PermFinanceForecastView, shared.PermFinanceForecastManage)).Get("/runs/latest", handler.GetLatestRun)
-	router.With(middleware.RequireAnyInScope(shared.PermFinanceForecastManage)).Post("/runs", handler.TriggerRun)
+	router.With(require(shared.PermFinanceForecastView, shared.PermFinanceForecastManage)).Get("/runs/latest", handler.GetLatestRun)
+	router.With(require(shared.PermFinanceForecastManage)).Post("/runs", handler.TriggerRun)
 }
 
 // staticCacheHandler wraps a file server with Cache-Control headers.

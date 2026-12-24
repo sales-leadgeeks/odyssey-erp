@@ -659,15 +659,10 @@ sudo systemctl restart systemd-journald
 Enable in application:
 
 ```bash
-# Access metrics endpoint
-curl -s https://app.odyssey.com/metrics
-
-# Prometheus format output with:
-# - HTTP request counts
-# - Response time histogram
-# - Database query times
-# - Cache hit ratio
-# - Active connections
+# Prometheus format. Set METRICS_TOKEN in the app's environment and give the
+# scraper the same value; without it the endpoint only answers signed-in users
+# holding system.operations.view. /metrics is the same data as a page.
+curl -s -H "Authorization: Bearer $METRICS_TOKEN" http://127.0.0.1:8080/metrics/prometheus
 
 # The worker exposes reconciliation and connector recovery counters separately.
 curl -s http://127.0.0.1:9091/metrics
@@ -775,9 +770,6 @@ database:
 ### 3. Cache Configuration
 
 ```bash
-# Monitor cache performance
-curl -s https://app.odyssey.com/metrics/cache
-
 # If hit ratio < 70%, increase TTL values
 # If memory usage high, reduce TTL or max_size
 ```
@@ -830,7 +822,7 @@ git log --all --source --remotes | grep -i password
 
 ```bash
 # View live metrics
-curl -s https://app.odyssey.com/metrics
+curl -s -H "Authorization: Bearer $METRICS_TOKEN" http://127.0.0.1:8080/metrics/prometheus
 
 # Create database backup
 pg_dump odyssey | gzip > /backups/odyssey_$(date +%Y%m%d).sql.gz

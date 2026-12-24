@@ -603,6 +603,11 @@ small {
 }
 
 /* Visibility */
+/* The attribute must win over components that set display. */
+[hidden] {
+    display: none !important;
+}
+
 .hidden {
     display: none;
 }

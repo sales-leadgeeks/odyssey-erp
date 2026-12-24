@@ -46,6 +46,11 @@ INSERT INTO role_permissions (role_id, permission_id)
 VALUES ($1, $2)
 ON CONFLICT DO NOTHING;
 
+-- name: GrantAllPermissionsToRole :exec
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT sqlc.arg(role_id), id FROM permissions
+ON CONFLICT DO NOTHING;
+
 -- name: DetachPermissionFromRole :exec
 DELETE FROM role_permissions
 WHERE role_id = $1 AND permission_id = $2;

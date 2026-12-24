@@ -71,9 +71,10 @@ func TestInsightsRendersChart(t *testing.T) {
 		},
 	}
 	handler := newInsightsHandler(t, service, []string{shared.PermFinanceInsightsView})
-	req := httptest.NewRequest(http.MethodGet, "/finance/insights?from=2024-01&to=2024-03&company_id=2", nil)
+	req := httptest.NewRequest(http.MethodGet, "/finance/insights?from=2024-01&to=2024-03&company_id=9", nil)
 	sess := &shared.Session{}
 	sess.SetUser("42")
+	sess.Set("company_id", "2")
 	ctx := shared.ContextWithSession(req.Context(), sess)
 	req = req.WithContext(ctx)
 	rr := httptest.NewRecorder()

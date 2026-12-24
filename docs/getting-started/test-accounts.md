@@ -13,6 +13,17 @@ Password: admin123
 
 **Akses:** Full access ke semua modul
 
+### Akun lain
+
+| Email | Password | Role |
+|---|---|---|
+| `manager@odyssey.local` | `manager123` | `manager` |
+| `accountant@odyssey.local` | `accountant123` | `finance user` |
+
+`make seed` juga membuat role `viewer`, `procurement_officer`,
+`logistics_manager` dan `finance manager` tanpa akun; tetapkan role tersebut
+saat membuat pengguna di `/users/new`.
+
 ## Setup Database & Create Test Account
 
 ### Option 1: Automatic Setup (Recommended)

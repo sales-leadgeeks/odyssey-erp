@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -442,6 +443,10 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 			description string
 		}{permission.Name, permission.Description})
 	}
+	described := make(map[string]bool, len(perms))
+	for _, perm := range perms {
+		described[perm.name] = true
+	}
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -458,30 +463,24 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 	}
 
+	// Permissions the application checks but nothing above describes. A
+	// migration may already have described them better.
+	for _, name := range shared.AllPermissionNames() {
+		if described[name] {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO permissions (name, description) VALUES ($1, 'Odyssey application permission') ON CONFLICT (name) DO NOTHING`, name); err != nil {
+			return err
+		}
+	}
+
 	roles := []struct {
 		name        string
 		description string
 		permissions []string
 	}{
-		{"admin", "Full access to all modules", []string{
-			"users.view", "users.edit", "roles.view", "roles.edit", "permissions.view", "permissions.assign", "permissions.review",
-			"org.view", "org.edit", "master.view", "master.edit", "master.import",
-			"rbac.view", "rbac.edit", "report.view",
-			"inventory.view", "inventory.edit",
-			"procurement.view", "procurement.edit",
-			"procurement.contract.view", "procurement.contract.manage", "procurement.contract.create", "procurement.contract.submit", "procurement.contract.approve", "procurement.contract.terminate",
-			"procurement.supplier_rating.view", "procurement.supplier_rating.create", "procurement.supplier_rating.publish", "procurement.price_history.view", "procurement.variance.view", "procurement.variance.approve",
-			"finance.ap.view", "finance.ap.edit", "finance.ap.create", "finance.ap.post", "finance.ap.void", "finance.ap.payment", "finance.boardpack", "finance.ar.view", "finance.ar.edit", "finance.gl.view",
-			"finance.fx.view", "finance.fx.manage", "finance.fx.revalue", "finance.fx.override",
-			"wms.view", "wms.manage", "mrp.view", "mrp.manage", "mrp.quality.approve", "pos.view", "pos.manage",
-			"projects.view", "projects.manage", "api.manage", "webhooks.manage", "portal.manage",
-			"finance.view_analytics", "finance.export_analytics", "finance.view_insights", "finance.export_insights", "finance.view_audit",
-			"sales.customer.view", "sales.customer.create", "sales.customer.edit", "sales.customer.delete",
-			"sales.quotation.view", "sales.quotation.create", "sales.quotation.edit", "sales.quotation.approve", "sales.quotation.reject", "sales.quotation.convert",
-			"sales.order.view", "sales.order.create", "sales.order.edit", "sales.order.confirm", "sales.order.cancel",
-			"delivery.order.view", "delivery.order.create", "delivery.order.edit", "delivery.order.confirm", "delivery.order.ship", "delivery.order.complete", "delivery.order.cancel",
-			"finance.view_consolidation", "finance.post_elimination", "finance.manage_consolidation", "finance.export_consolidation", "finance.period.close",
-		}},
+		// The administrator is granted every permission below.
+		{"admin", "Full access to all modules", nil},
 		{"manager", "Manage operations", []string{
 			"org.view", "org.edit", "master.view", "master.edit", "master.import", "report.view",
 			"inventory.view", "inventory.edit",
@@ -498,6 +497,48 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 			"org.view", "master.view", "report.view",
 			"inventory.view", "procurement.view", "finance.ap.view",
 			"sales.customer.view", "sales.quotation.view", "sales.order.view",
+		}},
+		{"procurement_officer", "Source, order and receive goods", []string{
+			"org.view", "master.view", "report.view", "inventory.view", "finance.ap.view",
+			"procurement.view", "procurement.edit",
+			"procurement.rfq.view", "procurement.rfq.manage",
+			"procurement.contract.view", "procurement.contract.create", "procurement.contract.submit",
+			"procurement.supplier_rating.view", "procurement.supplier_rating.create",
+			"procurement.price_history.view", "procurement.variance.view", "procurement.p2p_exception.view",
+		}},
+		{"logistics_manager", "Run transport, loads and transfers", append([]string{
+			"org.view", "master.view", "report.view", "inventory.view", "sales.order.view",
+			"wms.view", "wms.manage",
+			"distribution.planning.view", "distribution.planning.manage",
+			"distribution.loads.view", "distribution.loads.create", "distribution.loads.dispatch",
+			"distribution.routes.view", "distribution.routes.create", "distribution.routes.optimize",
+			"distribution.transfers.view", "distribution.transfers.create", "distribution.transfers.approve", "distribution.transfers.dispatch", "distribution.transfers.receive",
+			"logistics.carrier.view", "logistics.carrier.manage", "logistics.fleet.view", "logistics.fleet.manage",
+			"logistics.plan.view", "logistics.plan.manage", "logistics.dispatch.manage",
+			"logistics.freight.view", "logistics.freight.manage",
+		}, shared.DeliveryScopes()...)},
+		// Payment recovery notices go to the holders of these two role names.
+		{"finance manager", "Approve payments, post and close the books", []string{
+			"org.view", "master.view", "report.view", "procurement.view",
+			"finance.gl.view", "finance.gl.edit", "finance.period.close", "finance.boardpack",
+			"finance.ar.view", "finance.ar.edit",
+			"finance.ap.view", "finance.ap.edit", "finance.ap.create", "finance.ap.post", "finance.ap.void", "finance.ap.payment",
+			"finance.payment.view", "finance.payment.approve", "finance.payment.export", "finance.payment.execute",
+			"finance.bank_feed.manage", "finance.forecast.view", "finance.forecast.manage",
+			"finance.fx.view", "finance.fx.manage", "finance.fx.revalue",
+			"finance.view_analytics", "finance.export_analytics", "finance.view_insights", "finance.export_insights", "finance.view_audit",
+			"finance.view_consolidation", "finance.manage_consolidation", "finance.export_consolidation", "finance.post_elimination",
+			"procurement.p2p_exception.view", "procurement.p2p_exception.resolve",
+			"approvals.inbox",
+		}},
+		{"finance user", "Prepare invoices, payments and journals", []string{
+			"org.view", "master.view", "report.view", "procurement.view",
+			"finance.gl.view", "finance.gl.edit",
+			"finance.ar.view", "finance.ar.edit",
+			"finance.ap.view", "finance.ap.edit", "finance.ap.create", "finance.ap.post", "finance.ap.payment",
+			"finance.payment.view", "finance.payment.propose",
+			"finance.bank_feed.manage", "finance.forecast.view", "finance.fx.view",
+			"finance.view_analytics", "finance.view_insights", "procurement.p2p_exception.view",
 		}},
 	}
 
@@ -519,11 +560,16 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 		if _, err := tx.Exec(ctx, `UPDATE roles SET description = $2, updated_at = NOW() WHERE id = $1`, roleID, role.description); err != nil {
 			return err
 		}
-		permissions := role.permissions
 		if role.name == "admin" {
-			permissions = append(append([]string{}, permissions...), shared.Phase1To6PermissionNames()...)
+			if _, err := tx.Exec(ctx, `INSERT INTO role_permissions (role_id, permission_id) SELECT $1, id FROM permissions ON CONFLICT DO NOTHING`, roleID); err != nil {
+				return err
+			}
 		}
-		for _, permName := range permissions {
+		for _, permName := range role.permissions {
+			// A misspelt name would otherwise just grant nothing.
+			if !described[permName] && !slices.Contains(shared.AllPermissionNames(), permName) {
+				return fmt.Errorf("role %s: unknown permission %s", role.name, permName)
+			}
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO role_permissions (role_id, permission_id)
 				SELECT $1, id FROM permissions WHERE name = $2
@@ -561,7 +607,7 @@ func seededUserRoles() map[string]string {
 	return map[string]string{
 		"admin@odyssey.local":      "admin",
 		"manager@odyssey.local":    "manager",
-		"accountant@odyssey.local": "viewer",
+		"accountant@odyssey.local": "finance user",
 	}
 }
 

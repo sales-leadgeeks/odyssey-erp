@@ -1,0 +1,55 @@
+package shared
+
+// Distribution, warehouse, point of sale, project and platform permissions.
+// The rows come from migrations; these names keep routes and seeds in step.
+const (
+	PermDistributionPlanningView      = "distribution.planning.view"
+	PermDistributionPlanningManage    = "distribution.planning.manage"
+	PermDistributionLoadsView         = "distribution.loads.view"
+	PermDistributionLoadsCreate       = "distribution.loads.create"
+	PermDistributionLoadsDispatch     = "distribution.loads.dispatch"
+	PermDistributionRoutesView        = "distribution.routes.view"
+	PermDistributionRoutesCreate      = "distribution.routes.create"
+	PermDistributionRoutesOptimize    = "distribution.routes.optimize"
+	PermDistributionTransfersView     = "distribution.transfers.view"
+	PermDistributionTransfersCreate   = "distribution.transfers.create"
+	PermDistributionTransfersApprove  = "distribution.transfers.approve"
+	PermDistributionTransfersDispatch = "distribution.transfers.dispatch"
+	PermDistributionTransfersReceive  = "distribution.transfers.receive"
+
+	PermWMSView        = "wms.view"
+	PermWMSManage      = "wms.manage"
+	PermPOSView        = "pos.view"
+	PermPOSManage      = "pos.manage"
+	PermProjectsView   = "projects.view"
+	PermProjectsManage = "projects.manage"
+
+	// PermSystemOperationsView opens the job queue and metrics pages.
+	PermSystemOperationsView = "system.operations.view"
+)
+
+// OperationsScopes lists every permission declared above.
+func OperationsScopes() []string {
+	return []string{
+		PermDistributionPlanningView,
+		PermDistributionPlanningManage,
+		PermDistributionLoadsView,
+		PermDistributionLoadsCreate,
+		PermDistributionLoadsDispatch,
+		PermDistributionRoutesView,
+		PermDistributionRoutesCreate,
+		PermDistributionRoutesOptimize,
+		PermDistributionTransfersView,
+		PermDistributionTransfersCreate,
+		PermDistributionTransfersApprove,
+		PermDistributionTransfersDispatch,
+		PermDistributionTransfersReceive,
+		PermWMSView,
+		PermWMSManage,
+		PermPOSView,
+		PermPOSManage,
+		PermProjectsView,
+		PermProjectsManage,
+		PermSystemOperationsView,
+	}
+}

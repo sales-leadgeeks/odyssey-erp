@@ -62,7 +62,7 @@ func (h *AdminHandler) MountSettingsRoutes(r chi.Router) {
 		})
 	})
 
-	r.Get("/", h.handleList)
+	r.With(h.rbac.RequireAny(shared.PermOrgView, shared.PermOrgEdit)).Get("/", h.handleList)
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermOrgEdit))
 		r.Post("/", h.handleCreate)

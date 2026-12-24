@@ -187,13 +187,12 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 func apiError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
-	if errors.Is(err, ErrUnauthorized) {
+	switch {
+	case errors.Is(err, ErrUnauthorized):
 		status = http.StatusUnauthorized
-	}
-	if errors.Is(err, ErrForbidden) {
+	case errors.Is(err, ErrForbidden):
 		status = http.StatusForbidden
-	}
-	if strings.HasPrefix(err.Error(), "api: ") || errors.Is(err, pgx.ErrNoRows) {
+	case strings.HasPrefix(err.Error(), "api: ") || errors.Is(err, pgx.ErrNoRows):
 		status = http.StatusBadRequest
 	}
 	publicErr := err

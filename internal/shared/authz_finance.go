@@ -66,3 +66,25 @@ func FinanceScopes() []string {
 		PermFixedAssetsWarrantyManage,
 	}
 }
+
+// FinanceAutomationScopes lists the bank feed, forecast, payment, matching
+// exception and asset operation permissions.
+func FinanceAutomationScopes() []string {
+	return []string{
+		PermFinanceAutomationManage,
+		PermFinanceBankFeedManage,
+		PermFinanceForecastView,
+		PermFinanceForecastManage,
+		PermFinancePaymentPropose,
+		PermFinancePaymentApprove,
+		PermFinancePaymentExport,
+		PermFinancePaymentExecute,
+		PermFinancePaymentView,
+		PermProcurementP2PExceptionView,
+		PermProcurementP2PExceptionResolve,
+		PermFixedAssetsLocationManage,
+		PermFixedAssetsTransferManage,
+		PermFixedAssetsMaintenanceManage,
+		PermFixedAssetsWarrantyManage,
+	}
+}

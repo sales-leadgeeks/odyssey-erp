@@ -101,7 +101,7 @@ func bootstrapAdmin(ctx context.Context, q *sqlc.Queries, email, passwordHash st
 	}
 
 	// 3. Upsert permissions and attach to role
-	for _, name := range adminPermissions() {
+	for _, name := range shared.AllPermissionNames() {
 		perm, err := q.CreatePermission(ctx, sqlc.CreatePermissionParams{
 			Name:        name,
 			Description: "Odyssey application permission",
@@ -115,6 +115,12 @@ func bootstrapAdmin(ctx context.Context, q *sqlc.Queries, email, passwordHash st
 		}); err != nil {
 			return fmt.Errorf("assign permission %s: %w", name, err)
 		}
+	}
+
+	// Migrations define permissions of their own; an administrator holds those
+	// too.
+	if err := q.GrantAllPermissionsToRole(ctx, role.ID); err != nil {
+		return fmt.Errorf("assign defined permissions: %w", err)
 	}
 
 	// 4. Assign role to user
@@ -142,15 +148,4 @@ func bootstrapAdmin(ctx context.Context, q *sqlc.Queries, email, passwordHash st
 		log.Println("administrator role assigned; password not changed")
 	}
 	return nil
-}
-
-func adminPermissions() []string {
-	permissions := shared.CoreScopes()
-	permissions = append(permissions, shared.FinanceScopes()...)
-	permissions = append(permissions, shared.FinanceAnalyticsScopes()...)
-	permissions = append(permissions, shared.FinanceAuditScopes()...)
-	permissions = append(permissions, shared.FinanceConsolidationScopes()...)
-	permissions = append(permissions, shared.FinanceInsightsScopes()...)
-	permissions = append(permissions, shared.AllSalesDeliveryScopes()...)
-	return permissions
 }

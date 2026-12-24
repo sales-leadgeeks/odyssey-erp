@@ -1,6 +1,6 @@
 # Finance Observability SLO/SLA
 
-This document captures service objectives for the Odyssey ERP finance surface. All metrics are collected from Prometheus via the consolidated `/metrics` endpoint and surfaced in Grafana dashboards located in `deploy/grafana/dashboards/finance.json`.
+This document captures service objectives for the Odyssey ERP finance surface. All metrics are collected from Prometheus via the `/metrics/prometheus` endpoint (bearer token `METRICS_TOKEN`) and surfaced in Grafana dashboards located in `deploy/grafana/dashboards/finance.json`.
 
 ## Service Level Objectives
 

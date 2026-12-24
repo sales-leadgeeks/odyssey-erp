@@ -11,316 +11,120 @@
         Belum ada perusahaan yang ditugaskan ke akun Anda. Hubungi administrator untuk mendapatkan akses perusahaan.
     </div>
     {{ end }}
-    <!-- Dashboard Header -->
     <div class="dashboard-header">
         <div class="dashboard-header-content">
             <h1 class="dashboard-title">Dashboard</h1>
-            <p class="dashboard-subtitle">Ringkasan operasional & keuangan hari ini</p>
-        </div>
-        <div class="dashboard-actions">
-            <button class="btn btn--secondary date-range-select">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-                    <line x1="16" y1="2" x2="16" y2="6" />
-                    <line x1="8" y1="2" x2="8" y2="6" />
-                    <line x1="3" y1="10" x2="21" y2="10" />
-                </svg>
-                Hari Ini
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="6 9 12 15 18 9" />
-                </svg>
-            </button>
-            <button class="btn btn--secondary" onclick="location.reload()">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="23 4 23 10 17 10" />
-                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-                </svg>
-                Refresh
-            </button>
+            <p class="dashboard-subtitle">Ringkasan operasional &amp; keuangan perusahaan aktif</p>
         </div>
     </div>
+    {{ if not .Data.NoCompanyAssigned }}
+    <div class="alert alert-warning" id="dashboard-error" role="alert" hidden></div>
 
-    <!-- KPI Summary Cards -->
+    {{/* Each card stays hidden until the API returns its figure, which it only
+         does for users who may see it. */}}
     <div class="kpi-grid">
-        <!-- Open Sales Orders -->
-        <div class="kpi-card kpi-card--accent-info">
+        <div class="kpi-card kpi-card--accent-info" data-kpi-card hidden>
             <div class="kpi-content">
-                <div class="kpi-header-row">
-                    <span class="kpi-label font-mono">[01 // SALES] OPEN SO</span>
-                    <span class="sys-badge sys-badge--info">ACTIVE</span>
-                </div>
-                <div class="kpi-value font-mono" id="kpi-open-so">-</div>
-                <p class="kpi-subtitle warning" id="kpi-overdue-so"></p>
+                <span class="kpi-label font-mono">Sales order terbuka</span>
+                <div class="kpi-value font-mono" data-kpi="open_sales_orders"></div>
+                <p class="kpi-subtitle warning">Terlambat: <span data-kpi="overdue_so">0</span></p>
             </div>
         </div>
-
-        <!-- Pending Deliveries -->
-        <div class="kpi-card kpi-card--accent-warn">
+        <div class="kpi-card kpi-card--accent-warn" data-kpi-card hidden>
             <div class="kpi-content">
-                <div class="kpi-header-row">
-                    <span class="kpi-label font-mono">[02 // LOGISTICS] PENDING DO</span>
-                    <span class="sys-badge sys-badge--warning">IN_QUEUE</span>
-                </div>
-                <div class="kpi-value font-mono" id="kpi-pending-do">-</div>
-                <p class="kpi-subtitle">DO to process</p>
+                <span class="kpi-label font-mono">Pengiriman belum selesai</span>
+                <div class="kpi-value font-mono" data-kpi="pending_deliveries"></div>
             </div>
         </div>
-
-        <!-- AP Invoices -->
-        <div class="kpi-card kpi-card--accent-warn">
+        <div class="kpi-card kpi-card--accent-info" data-kpi-card hidden>
             <div class="kpi-content">
-                <div class="kpi-header-row">
-                    <span class="kpi-label font-mono">[03 // FINANCE] AP DUE</span>
-                    <span class="sys-badge sys-badge--warning">THIS_WEEK</span>
-                </div>
-                <div class="kpi-value font-mono" id="kpi-ap-due">-</div>
-                <p class="kpi-subtitle warning">Due this week</p>
+                <span class="kpi-label font-mono">Piutang</span>
+                <div class="kpi-value font-mono" data-kpi="ar_outstanding" data-kpi-format="money"></div>
+                <p class="kpi-subtitle warning">Jatuh tempo: <span data-kpi="ar_overdue" data-kpi-format="money"></span></p>
             </div>
         </div>
-
-        <!-- Inventory Alerts -->
-        <div class="kpi-card kpi-card--accent-error">
+        <div class="kpi-card kpi-card--accent-warn" data-kpi-card hidden>
             <div class="kpi-content">
-                <div class="kpi-header-row">
-                    <span class="kpi-label font-mono">[04 // INVENTORY] ALERTS</span>
-                    <span class="sys-badge sys-badge--danger">LOW_STOCK</span>
-                </div>
-                <div class="kpi-value font-mono" id="kpi-low-stock">-</div>
-                <p class="kpi-subtitle error">Items low stock</p>
+                <span class="kpi-label font-mono">Hutang jatuh tempo 7 hari</span>
+                <div class="kpi-value font-mono" data-kpi="ap_due_this_week" data-kpi-format="money"></div>
+            </div>
+        </div>
+        <div class="kpi-card kpi-card--accent-error" data-kpi-card hidden>
+            <div class="kpi-content">
+                <span class="kpi-label font-mono">Produk di bawah stok minimum</span>
+                <div class="kpi-value font-mono" data-kpi="low_stock_items"></div>
             </div>
         </div>
     </div>
 
-    <!-- Main Content Grid -->
     <div class="dashboard-grid">
-        <!-- Left Column -->
         <div class="dashboard-main">
-            <!-- Recent Sales Orders -->
-            <div class="dashboard-panel">
+            <div class="dashboard-panel" id="recent-orders-panel" hidden>
                 <div class="panel-header">
-                    <h3 class="panel-title font-mono">[ RECENT SALES ORDERS ]</h3>
-                    <a href="/sales/orders" class="panel-action font-mono">LIHAT SEMUA →</a>
+                    <h2 class="panel-title font-mono">Sales order terbaru</h2>
+                    <a href="/sales/orders" class="panel-action font-mono">Lihat semua</a>
                 </div>
                 <div class="panel-body table-responsive">
-                    <table class="table table--compact mini-table" aria-label="Recent sales orders">
+                    <table class="table table--compact mini-table" aria-label="Sales order terbaru">
                         <thead>
                             <tr>
-                                <th>REF_NO</th>
-                                <th>CUSTOMER</th>
-                                <th>STATUS</th>
-                                <th class="col-amount text-right">TOTAL_AMOUNT</th>
+                                <th scope="col">Nomor</th>
+                                <th scope="col">Pelanggan</th>
+                                <th scope="col">Status</th>
+                                <th scope="col" class="col-amount text-right">Total</th>
                             </tr>
                         </thead>
-                        <tbody>
-                            <tr>
-                                <td><a href="/sales/orders/1" class="doc-link font-mono">SO-2024-0124</a></td>
-                                <td>PT Maju Bersama</td>
-                                <td><span class="sys-badge sys-badge--emerald">CONFIRMED</span></td>
-                                <td class="col-amount text-right font-mono numeric">Rp 45.500.000</td>
-                            </tr>
-                            <tr>
-                                <td><a href="/sales/orders/2" class="doc-link font-mono">SO-2024-0123</a></td>
-                                <td>CV Sentosa Jaya</td>
-                                <td><span class="sys-badge sys-badge--info">PROCESSING</span></td>
-                                <td class="col-amount text-right font-mono numeric">Rp 12.750.000</td>
-                            </tr>
-                            <tr>
-                                <td><a href="/sales/orders/3" class="doc-link font-mono">SO-2024-0122</a></td>
-                                <td>PT Abadi Makmur</td>
-                                <td><span class="sys-badge sys-badge--warning">PENDING</span></td>
-                                <td class="col-amount text-right font-mono numeric">Rp 89.200.000</td>
-                            </tr>
-                            <tr>
-                                <td><a href="/sales/orders/4" class="doc-link font-mono">SO-2024-0121</a></td>
-                                <td>Toko Sejahtera</td>
-                                <td><span class="sys-badge sys-badge--emerald">DELIVERED</span></td>
-                                <td class="col-amount text-right font-mono numeric">Rp 5.350.000</td>
-                            </tr>
-                            <tr>
-                                <td><a href="/sales/orders/5" class="doc-link font-mono">SO-2024-0120</a></td>
-                                <td>PT Global Indonesia</td>
-                                <td><span class="sys-badge">DRAFT</span></td>
-                                <td class="col-amount text-right font-mono numeric">Rp 156.000.000</td>
-                            </tr>
-                        </tbody>
+                        <tbody id="recent-orders"></tbody>
                     </table>
                 </div>
             </div>
 
-            <!-- Pending Actions -->
-            <div class="dashboard-panel" style="margin-top: var(--space-4);">
+            <div class="dashboard-panel">
                 <div class="panel-header">
-                    <h3 class="panel-title font-mono">[ ACTION ITEMS REQUIRED ]</h3>
+                    <h2 class="panel-title font-mono">Perlu tindakan</h2>
                 </div>
                 <div class="panel-body">
-                    <ul class="pending-list">
-                        <li class="pending-item">
-                            <span class="sys-badge sys-badge--warning sys-pulse">
-                                <span class="sys-badge__dot"></span>
-                                PENDING
-                            </span>
+                    <ul class="pending-list" id="action-items">
+                        <li class="pending-item" data-kpi-card="nonzero" hidden>
                             <div class="pending-content">
-                                <span class="pending-count font-mono">[3]</span>
-                                <span class="pending-text">Sales Orders menunggu approval</span>
+                                <span class="pending-count font-mono" data-kpi="so_pending_approval"></span>
+                                <span class="pending-text">sales order masih draft</span>
                             </div>
-                            <a href="/sales/orders?status=DRAFT" class="pending-action font-mono">Review →</a>
+                            <a href="/sales/orders?status=DRAFT" class="pending-action font-mono">Tinjau</a>
                         </li>
-                        <li class="pending-item">
-                            <span class="sys-badge sys-badge--warning">
-                                IN_QUEUE
-                            </span>
+                        <li class="pending-item" data-kpi-card="nonzero" hidden>
                             <div class="pending-content">
-                                <span class="pending-count font-mono">[2]</span>
-                                <span class="pending-text">Delivery Orders belum diproses</span>
+                                <span class="pending-count font-mono" data-kpi="po_pending_approval"></span>
+                                <span class="pending-text">purchase order menunggu persetujuan</span>
                             </div>
-                            <a href="/delivery/orders?status=DRAFT" class="pending-action font-mono">Process →</a>
+                            <a href="/procurement/pos" class="pending-action font-mono">Tinjau</a>
                         </li>
-                        <li class="pending-item">
-                            <span class="sys-badge sys-badge--danger sys-pulse">
-                                <span class="sys-badge__dot"></span>
-                                URGENT
-                            </span>
+                        <li class="pending-item" data-kpi-card="nonzero" hidden>
                             <div class="pending-content">
-                                <span class="pending-count font-mono">[1]</span>
-                                <span class="pending-text">Period close pending</span>
+                                <span class="pending-count font-mono" data-kpi="invoices_pending"></span>
+                                <span class="pending-text">invoice pemasok belum lunas</span>
                             </div>
-                            <a href="/accounting/periods" class="pending-action font-mono">Close →</a>
-                        </li>
-                        <li class="pending-item">
-                            <span class="sys-badge sys-badge--info">
-                                DUE_PAY
-                            </span>
-                            <div class="pending-content">
-                                <span class="pending-count font-mono">[5]</span>
-                                <span class="pending-text">AP Invoices perlu pembayaran</span>
-                            </div>
-                            <a href="/finance/ap/invoices?status=POSTED" class="pending-action font-mono">Pay →</a>
+                            <a href="/finance/ap/invoices?status=POSTED" class="pending-action font-mono">Bayar</a>
                         </li>
                     </ul>
+                    <p class="text-muted" id="action-items-empty">Tidak ada yang menunggu tindakan Anda.</p>
                 </div>
             </div>
         </div>
 
-        <!-- Right Sidebar -->
         <div class="dashboard-sidebar">
-            <!-- System Status -->
             <div class="dashboard-panel">
                 <div class="panel-header">
-                    <h3 class="panel-title font-mono">[ SYSTEM TELEMETRY ]</h3>
+                    <h2 class="panel-title font-mono">Aktivitas saya</h2>
                 </div>
                 <div class="panel-body">
-                    <ul class="status-list">
-                        <li class="status-item">
-                            <span class="status-name font-mono">CMD_HTTP</span>
-                            <span class="sys-badge sys-badge--emerald">
-                                <span class="sys-badge__dot"></span>
-                                OPERATIONAL
-                            </span>
-                        </li>
-                        <li class="status-item">
-                            <span class="status-name font-mono">POSTGRES_DB</span>
-                            <span class="sys-badge sys-badge--emerald">
-                                <span class="sys-badge__dot"></span>
-                                OPERATIONAL
-                            </span>
-                        </li>
-                        <li class="status-item">
-                            <span class="status-name font-mono">ASYNQ_WORKER</span>
-                            <span class="sys-badge sys-badge--warning">
-                                1 DELAYED
-                            </span>
-                        </li>
-                        <li class="status-item">
-                            <span class="status-name font-mono">GOTENBERG_PDF</span>
-                            <span class="sys-badge sys-badge--emerald">
-                                <span class="sys-badge__dot"></span>
-                                OPERATIONAL
-                            </span>
-                        </li>
-                    </ul>
-                </div>
-            </div>
-
-            <!-- Quick Actions -->
-            <div class="dashboard-panel">
-                <div class="panel-header">
-                    <h3 class="panel-title font-mono">[ QUICK ACTIONS ]</h3>
-                </div>
-                            <span class="status-value">
-                                <span class="status-dot"></span>
-                                <span class="status-text">Operational</span>
-                            </span>
-                        </li>
-                    </ul>
-                </div>
-            </div>
-
-            <!-- Quick Actions -->
-            <div class="dashboard-panel">
-                <div class="panel-header">
-                    <h3 class="panel-title">Quick Actions</h3>
-                </div>
-                <div class="panel-body padded">
-                    <div class="quick-actions">
-                        <a href="/sales/orders/new" class="quick-action-btn">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                stroke-width="2">
-                                <line x1="12" y1="5" x2="12" y2="19" />
-                                <line x1="5" y1="12" x2="19" y2="12" />
-                            </svg>
-                            New Sales Order
-                        </a>
-                        <a href="/procurement/pos/new" class="quick-action-btn">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                stroke-width="2">
-                                <line x1="12" y1="5" x2="12" y2="19" />
-                                <line x1="5" y1="12" x2="19" y2="12" />
-                            </svg>
-                            New Purchase Order
-                        </a>
-                        <a href="/sales/customers/new" class="quick-action-btn">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                stroke-width="2">
-                                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                                <circle cx="9" cy="7" r="4" />
-                                <line x1="19" y1="8" x2="19" y2="14" />
-                                <line x1="22" y1="11" x2="16" y2="11" />
-                            </svg>
-                            New Customer
-                        </a>
-                        <form method="post" action="/report/sample" style="margin: 0;">
-                            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-                            <button type="submit" class="btn btn--primary quick-action-btn" style="width: 100%; border: none;">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                    stroke-width="2">
-                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                                    <polyline points="14 2 14 8 20 8" />
-                                    <line x1="12" y1="18" x2="12" y2="12" />
-                                    <line x1="9" y1="15" x2="15" y2="15" />
-                                </svg>
-                                Generate Sample PDF
-                            </button>
-                        </form>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Environment Info -->
-            <div class="metadata-block">
-                <div class="metadata-title">Environment</div>
-                <div class="metadata-list">
-                    <div class="metadata-item">
-                        <span class="metadata-label">Mode</span>
-                        <span class="metadata-value">{{ index .Data "AppEnv" }}</span>
-                    </div>
-                    <div class="metadata-item">
-                        <span class="metadata-label">Version</span>
-                        <span class="metadata-value">v1.0.0</span>
-                    </div>
+                    <ul class="pending-list" id="recent-activity"></ul>
+                    <p class="text-muted" id="recent-activity-empty">Belum ada aktivitas tercatat.</p>
                 </div>
             </div>
         </div>
     </div>
+    {{ end }}
 </div>
 <script src="/static/js/dashboard.js" defer></script>
 {{ end }}

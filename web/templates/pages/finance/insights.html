@@ -100,10 +100,6 @@
     <input class="form-input" id="insights-to" type="month" name="to" value="{{ .Data.Filters.To }}">
 </div>
 <div class="form-group">
-    <label class="form-label" for="insights-company">ID Perusahaan</label>
-    <input class="form-input" id="insights-company" type="number" name="company_id" min="1" value="{{ with .Data.Filters.CompanyID }}{{ . }}{{ end }}">
-</div>
-<div class="form-group">
     <label class="form-label" for="insights-branch">ID Cabang</label>
     <input class="form-input" id="insights-branch" type="number" name="branch_id" min="1" value="{{ with .Data.Filters.BranchID }}{{ . }}{{ end }}">
 </div>

@@ -143,13 +143,10 @@ func (h *Handler) parseFilters(r *http.Request) (insights.CompareFilters, error)
 		return insights.CompareFilters{}, validationError{field: "range"}
 	}
 
-	companyStr := strings.TrimSpace(r.URL.Query().Get("company_id"))
-	if companyStr == "" {
-		companyStr = "1"
-	}
-	companyID, err := strconv.ParseInt(companyStr, 10, 64)
-	if err != nil || companyID <= 0 {
-		return insights.CompareFilters{}, validationError{field: "company_id"}
+	// The company is the active one; a query parameter must not choose it.
+	companyID, ok := shared.CompanyIDFromContext(r.Context())
+	if !ok {
+		return insights.CompareFilters{}, validationError{field: "company"}
 	}
 
 	var branchID *int64

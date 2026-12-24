@@ -20,47 +20,56 @@ func NewHandler(service *Service) *Handler {
 	return &Handler{service: service}
 }
 
-// MountRoutes exposes the distribution lifecycle under /distribution.
-func (h *Handler) MountRoutes(r chi.Router) {
+// MountRoutes exposes the distribution lifecycle under /distribution. require
+// builds the middleware that admits holders of any of the given permissions.
+func (h *Handler) MountRoutes(r chi.Router, require func(...string) func(http.Handler) http.Handler) {
 	r.Route("/planning", func(r chi.Router) {
-		r.Get("/horizons", h.ListPlanningHorizonsHandler)
-		r.Post("/horizons", h.CreatePlanningHorizonHandler)
-		r.Post("/rules", h.AddPlanningRuleHandler)
+		manage := r.With(require(shared.PermDistributionPlanningManage))
+		r.With(require(shared.PermDistributionPlanningView, shared.PermDistributionPlanningManage)).Get("/horizons", h.ListPlanningHorizonsHandler)
+		manage.Post("/horizons", h.CreatePlanningHorizonHandler)
+		manage.Post("/rules", h.AddPlanningRuleHandler)
 	})
 	r.Route("/loads", func(r chi.Router) {
-		r.Get("/", h.ListLoadsHandler)
-		r.Post("/", h.CreateLoadHandler)
+		view := require(shared.PermDistributionLoadsView, shared.PermDistributionLoadsCreate, shared.PermDistributionLoadsDispatch)
+		create, dispatch := require(shared.PermDistributionLoadsCreate), require(shared.PermDistributionLoadsDispatch)
+		r.With(view).Get("/", h.ListLoadsHandler)
+		r.With(create).Post("/", h.CreateLoadHandler)
 		r.Route("/{id}", func(r chi.Router) {
 			// Static child paths are registered before the resource root so the
 			// lifecycle actions are unambiguous to chi.
-			r.Post("/shipments", h.CreateShipmentHandler)
-			r.Post("/ready", h.MarkLoadReadyHandler)
-			r.Post("/dispatch", h.DispatchLoadHandler)
-			r.Post("/deliver", h.DeliverLoadHandler)
-			r.Get("/utilization", h.GetLoadUtilizationHandler)
-			r.Get("/", h.GetLoadHandler)
+			r.With(create).Post("/shipments", h.CreateShipmentHandler)
+			r.With(create).Post("/ready", h.MarkLoadReadyHandler)
+			r.With(dispatch).Post("/dispatch", h.DispatchLoadHandler)
+			r.With(dispatch).Post("/deliver", h.DeliverLoadHandler)
+			r.With(view).Get("/utilization", h.GetLoadUtilizationHandler)
+			r.With(view).Get("/", h.GetLoadHandler)
 		})
 	})
 	r.Route("/routes", func(r chi.Router) {
-		r.Get("/", h.ListRoutesHandler)
-		r.Post("/", h.PlanRouteHandler)
+		view := require(shared.PermDistributionRoutesView, shared.PermDistributionRoutesCreate, shared.PermDistributionRoutesOptimize)
+		create, optimize := require(shared.PermDistributionRoutesCreate), require(shared.PermDistributionRoutesOptimize)
+		r.With(view).Get("/", h.ListRoutesHandler)
+		r.With(create).Post("/", h.PlanRouteHandler)
 		r.Route("/{id}", func(r chi.Router) {
-			r.Post("/stops", h.AddRouteStopHandler)
-			r.Post("/optimize", h.OptimizeRouteHandler)
-			r.Post("/approve", h.ApproveRouteHandler)
-			r.Get("/metrics", h.GetRouteMetricsHandler)
-			r.Get("/", h.GetRouteHandler)
+			r.With(create).Post("/stops", h.AddRouteStopHandler)
+			r.With(optimize).Post("/optimize", h.OptimizeRouteHandler)
+			r.With(optimize).Post("/approve", h.ApproveRouteHandler)
+			r.With(view).Get("/metrics", h.GetRouteMetricsHandler)
+			r.With(view).Get("/", h.GetRouteHandler)
 		})
 	})
 	r.Route("/transfers", func(r chi.Router) {
-		r.Get("/", h.ListTransfersHandler)
-		r.Post("/", h.CreateTransferHandler)
+		view := require(shared.PermDistributionTransfersView, shared.PermDistributionTransfersCreate, shared.PermDistributionTransfersApprove,
+			shared.PermDistributionTransfersDispatch, shared.PermDistributionTransfersReceive)
+		create := require(shared.PermDistributionTransfersCreate)
+		r.With(view).Get("/", h.ListTransfersHandler)
+		r.With(create).Post("/", h.CreateTransferHandler)
 		r.Route("/{id}", func(r chi.Router) {
-			r.Post("/lines", h.AddTransferItemHandler)
-			r.Post("/approve", h.ApproveTransferHandler)
-			r.Post("/dispatch", h.DispatchTransferHandler)
-			r.Post("/receive", h.ReceiveTransferHandler)
-			r.Get("/", h.GetTransferHandler)
+			r.With(create).Post("/lines", h.AddTransferItemHandler)
+			r.With(require(shared.PermDistributionTransfersApprove)).Post("/approve", h.ApproveTransferHandler)
+			r.With(require(shared.PermDistributionTransfersDispatch)).Post("/dispatch", h.DispatchTransferHandler)
+			r.With(require(shared.PermDistributionTransfersReceive)).Post("/receive", h.ReceiveTransferHandler)
+			r.With(view).Get("/", h.GetTransferHandler)
 		})
 	})
 }

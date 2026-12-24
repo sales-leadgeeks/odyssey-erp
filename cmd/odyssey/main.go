@@ -217,30 +217,91 @@ func main() {
 
 	logger := app.NewLogger(cfg)
 
-	dbpool, err := db.New(ctx, cfg.PGDSN)
+	router, cleanup, err := buildRouter(ctx, cfg, logger)
 	if err != nil {
-		logger.Error("connect postgres", slog.Any("error", err))
+		logger.Error("start application", slog.Any("error", err))
 		os.Exit(1)
 	}
-	defer dbpool.Close()
+	defer cleanup()
+
+	// Route dump mode: print the real routing table and exit without serving.
+	// The E2E suite uses this to derive its page coverage from the router
+	// rather than a hand-maintained list. Bounded profiles emit only their
+	// admitted surface so the manifest and running server share one contract.
+	if os.Getenv("ODYSSEY_DUMP_ROUTES") != "" {
+		if err := app.WriteRoutesForProfile(router, cfg.ReleaseProfile, os.Stdout); err != nil {
+			logger.Error("dump routes", slog.Any("error", err))
+			os.Exit(1)
+		}
+		return
+	}
+
+	// Workspace tenancy: holders of these roles see every company; everyone
+	// else sees the companies of their active role assignments.
+	logger.Info("rbac global roles", slog.Any("roles", cfg.GlobalRoleNames()))
+
+	server := &http.Server{
+		Addr:         cfg.AppAddr,
+		Handler:      router,
+		ReadTimeout:  cfg.AppReadTimeout,
+		WriteTimeout: cfg.AppWriteTimeout,
+	}
+
+	go func() {
+		logger.Info("starting http server", slog.String("addr", cfg.AppAddr))
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Error("http server", slog.Any("error", err))
+			stop()
+		}
+	}()
+
+	<-ctx.Done()
+	logger.Info("shutting down")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		logger.Error("graceful shutdown", slog.Any("error", err))
+	}
+}
+
+// buildRouter composes the whole HTTP application. The returned cleanup closes
+// every client it opened, in reverse order; it is also what tests use, so they
+// exercise the routes, services and middleware that ship.
+func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ http.Handler, _ func(), err error) {
+	var closers []func()
+	release := func() {
+		for i := len(closers) - 1; i >= 0; i-- {
+			closers[i]()
+		}
+	}
+	defer func() {
+		if err != nil {
+			release()
+		}
+	}()
+
+	dbpool, err := db.New(ctx, cfg.PGDSN)
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect postgres: %w", err)
+	}
+	closers = append(closers, dbpool.Close)
 
 	redisClient, err := cache.New(ctx, cfg.RedisAddr)
 	if err != nil {
-		logger.Error("connect redis", slog.Any("error", err))
-		os.Exit(1)
+		return nil, nil, fmt.Errorf("connect redis: %w", err)
 	}
 	if err := redisClient.Ping(ctx).Err(); err != nil {
 		logger.Warn("redis ping", slog.Any("error", err))
 	}
-	defer func() {
+	closers = append(closers, func() {
 		if err := redisClient.Close(); err != nil {
 			logger.Warn("redis close", slog.Any("error", err))
 		}
-	}()
+	})
 	redisOpts, err := cache.AsynqOptions(cfg.RedisAddr)
 	if err != nil {
-		logger.Error("parse redis configuration", slog.Any("error", err))
-		os.Exit(1)
+		return nil, nil, fmt.Errorf("parse redis configuration: %w", err)
 	}
 
 	sessionManager := shared.NewSessionManager(redisClient, "odyssey_session", cfg.SessionSecret, cfg.SessionTTL, cfg.IsProduction())
@@ -248,13 +309,11 @@ func main() {
 
 	releaseProfile, err := app.ParseReleaseProfile(cfg.ReleaseProfile)
 	if err != nil {
-		logger.Error("parse release profile", slog.Any("error", err))
-		os.Exit(1)
+		return nil, nil, fmt.Errorf("parse release profile: %w", err)
 	}
 	templates, err := view.NewEngine(view.WithPathAllowed(releaseProfile.AllowsPath))
 	if err != nil {
-		logger.Error("parse templates", slog.Any("error", err))
-		os.Exit(1)
+		return nil, nil, fmt.Errorf("parse templates: %w", err)
 	}
 
 	authRepo := auth.NewRepository(dbpool)
@@ -336,14 +395,13 @@ func main() {
 
 	jobClient, err := jobs.NewClient(redisOpts)
 	if err != nil {
-		logger.Error("init job client", slog.Any("error", err))
-		os.Exit(1)
+		return nil, nil, fmt.Errorf("init job client: %w", err)
 	}
-	defer func() {
+	closers = append(closers, func() {
 		if err := jobClient.Close(); err != nil {
 			logger.Warn("close job client", slog.Any("error", err))
 		}
-	}()
+	})
 	bankFeedsHandler.SetEventEnqueuer(func(ctx context.Context, eventID int64) error {
 		_, err := jobClient.EnqueueBankFeedsEvent(ctx, eventID)
 		return err
@@ -356,10 +414,10 @@ func main() {
 	}
 	vault, err := shared.NewVault()
 	if err != nil {
-		logger.Error("init vault", slog.Any("error", err))
 		if cfg.IsProduction() {
-			os.Exit(1)
+			return nil, nil, fmt.Errorf("init vault: %w", err)
 		}
+		logger.Error("init vault", slog.Any("error", err))
 	}
 	providerOptions := connectors.ProviderOptions{
 		Vault:           vault,
@@ -577,21 +635,18 @@ func main() {
 	reportHandler := report.NewHandler(reportClient, logger)
 	creditNotePDF, err := ar.NewCreditNotePDFRenderer(reportClient)
 	if err != nil {
-		logger.Error("init AR credit note PDF renderer", slog.Any("error", err))
-		os.Exit(1)
+		return nil, nil, fmt.Errorf("init AR credit note PDF renderer: %w", err)
 	}
 	arHandler.SetCreditNotePDFRenderer(creditNotePDF)
 	debitNotePDF, err := ap.NewDebitNotePDFRenderer(reportClient)
 	if err != nil {
-		logger.Error("init AP debit note PDF renderer", slog.Any("error", err))
-		os.Exit(1)
+		return nil, nil, fmt.Errorf("init AP debit note PDF renderer: %w", err)
 	}
 	apHandler.SetDebitNotePDFRenderer(debitNotePDF)
 
 	consolPDFClient, err := consolhttp.NewPDFRenderClient(cfg.GotenbergURL)
 	if err != nil {
-		logger.Error("init consol pdf client", slog.Any("error", err))
-		os.Exit(1)
+		return nil, nil, fmt.Errorf("init consol pdf client: %w", err)
 	}
 
 	consolRepo := consol.NewRepository(dbpool)
@@ -601,20 +656,17 @@ func main() {
 
 	consolBSHandler, err := consolhttp.NewBalanceSheetHandler(logger, consolBSService, templates, csrfManager, sessionManager, rbacMiddleware, consolPDFClient)
 	if err != nil {
-		logger.Error("init consol bs handler", slog.Any("error", err))
-		os.Exit(1)
+		return nil, nil, fmt.Errorf("init consol bs handler: %w", err)
 	}
 
 	consolPLHandler, err := consolhttp.NewProfitLossHandler(logger, consolPLService, templates, csrfManager, sessionManager, rbacMiddleware, consolPDFClient)
 	if err != nil {
-		logger.Error("init consol pl handler", slog.Any("error", err))
-		os.Exit(1)
+		return nil, nil, fmt.Errorf("init consol pl handler: %w", err)
 	}
 
 	consolHandler, err := consolhttp.NewHandler(logger, consolService, consolBSHandler, consolPLHandler, templates, csrfManager, sessionManager, rbacMiddleware, consolPDFClient)
 	if err != nil {
-		logger.Error("init consolidation handler", slog.Any("error", err))
-		os.Exit(1)
+		return nil, nil, fmt.Errorf("init consolidation handler: %w", err)
 	}
 	varianceRepo := variancepkg.NewRepository(dbpool)
 	varianceService := variancepkg.NewService(varianceRepo)
@@ -632,22 +684,21 @@ func main() {
 		AutoCreate:      cfg.BoardPackS3AutoCreate,
 	})
 	if err != nil {
-		logger.Error("init board pack storage", slog.Any("error", err))
-		os.Exit(1)
+		return nil, nil, fmt.Errorf("init board pack storage: %w", err)
 	}
 
 	varianceHandler := variancepkg.NewHandler(logger, varianceService, templates, csrfManager, rbacMiddleware, jobClient)
 	boardpackHandler := boardpackhttp.NewHandler(logger, boardpackService, templates, csrfManager, rbacMiddleware, jobClient, boardpackStorage)
 
 	inspector := asynq.NewInspector(redisOpts)
-	defer func() {
+	closers = append(closers, func() {
 		if err := inspector.Close(); err != nil {
 			logger.Warn("inspector close", slog.Any("error", err))
 		}
-	}()
+	})
 	jobHandler := jobs.NewHandler(inspector, logger, jobsTemplates{engine: templates})
 	dashboardService := dashboard.NewService(dbpool)
-	dashboardHandler := dashboard.NewHandler(logger, dashboardService, templates, csrfManager)
+	dashboardHandler := dashboard.NewHandler(logger, dashboardService, rbacMiddleware)
 	wmsHandler := wms.NewHandler(wms.NewService(wms.NewRepository(dbpool)), rbacMiddleware, dbpool)
 	wmsHandler.SetInventoryService(inventoryService)
 	apiHandler := apihttp.NewHandler(dbpool, []byte(cfg.SessionSecret))
@@ -668,8 +719,7 @@ func main() {
 	sharedStorage, documentStorageDir, err := openDocumentStorage(ctx, cfg)
 	if err != nil {
 		if app.DocumentStorageRequired(cfg) {
-			logger.Error("init documents storage", slog.String("dir", documentStorageDir), slog.Any("error", err))
-			os.Exit(1)
+			return nil, nil, fmt.Errorf("init documents storage: %w", err)
 		}
 		logger.Warn("init documents storage", slog.String("dir", documentStorageDir), slog.Any("error", err))
 	}
@@ -768,46 +818,7 @@ func main() {
 		ConnectorsHandler:      connectorsHandler,
 		ConnectorsAdminHandler: connectorsAdminHandler,
 	})
-
-	// Route dump mode: print the real routing table and exit without serving.
-	// The E2E suite uses this to derive its page coverage from the router
-	// rather than a hand-maintained list. Bounded profiles emit only their
-	// admitted surface so the manifest and running server share one contract.
-	if os.Getenv("ODYSSEY_DUMP_ROUTES") != "" {
-		if err := app.WriteRoutesForProfile(router, cfg.ReleaseProfile, os.Stdout); err != nil {
-			logger.Error("dump routes", slog.Any("error", err))
-			os.Exit(1)
-		}
-		return
-	}
-
-	// Workspace tenancy: holders of these roles see every company; everyone
-	// else sees the companies of their active role assignments.
-	logger.Info("rbac global roles", slog.Any("roles", cfg.GlobalRoleNames()))
-
-	server := &http.Server{
-		Addr:         cfg.AppAddr,
-		Handler:      router,
-		ReadTimeout:  cfg.AppReadTimeout,
-		WriteTimeout: cfg.AppWriteTimeout,
-	}
-
-	go func() {
-		logger.Info("starting http server", slog.String("addr", cfg.AppAddr))
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			logger.Error("http server", slog.Any("error", err))
-			stop()
-		}
-	}()
-
-	<-ctx.Done()
-	logger.Info("shutting down")
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		logger.Error("graceful shutdown", slog.Any("error", err))
-	}
+	return router, release, nil
 }
 
 func runFXCommand(ctx context.Context, args []string) error {
