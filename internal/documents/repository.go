@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -678,7 +679,9 @@ func (r *Repository) UpdateDispositionExecution(ctx context.Context, update Disp
 
 // ACLs
 
-func (r *Repository) InsertACL(ctx context.Context, req CreateACLRequest) (DocumentACL, error) {
+// InsertACL adds an entry in place of one for the same person or role and permission,
+// whose effects it returns.
+func (r *Repository) InsertACL(ctx context.Context, req CreateACLRequest) (added DocumentACL, replaced []string, err error) {
 	var documentID, classificationID pgtype.Int8
 	if req.DocumentID != nil {
 		documentID = pgtype.Int8{Int64: *req.DocumentID, Valid: true}
@@ -695,7 +698,7 @@ func (r *Repository) InsertACL(ctx context.Context, req CreateACLRequest) (Docum
 	if req.ExpiresAt != nil {
 		expiresAt = pgtype.Timestamptz{Time: *req.ExpiresAt, Valid: true}
 	}
-	if err := r.queries.ReplaceDocumentACL(ctx, sqlc.ReplaceDocumentACLParams{
+	before, err := r.queries.ReplaceDocumentACL(ctx, sqlc.ReplaceDocumentACLParams{
 		CompanyID:        req.CompanyID,
 		DocumentID:       documentID,
 		ClassificationID: classificationID,
@@ -704,8 +707,23 @@ func (r *Repository) InsertACL(ctx context.Context, req CreateACLRequest) (Docum
 		Permission:       req.Permission,
 		Effect:           effect,
 		ExpiresAt:        expiresAt,
-	}); err != nil {
-		return DocumentACL{}, err
+	})
+	if err != nil {
+		return DocumentACL{}, nil, err
+	}
+	for _, entry := range before {
+		replaced = append(replaced, entry.Effect)
+	}
+	// The entry that restricts the document must not go by the way: nobody would expect
+	// that refusing one person opens it to all others.
+	if effect == "DENY" && slices.Contains(replaced, "ALLOW") {
+		var restricted bool
+		if err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM document_acls WHERE company_id=$1 AND document_id IS NOT DISTINCT FROM $2 AND classification_id IS NOT DISTINCT FROM $3 AND permission=$4 AND effect='ALLOW')`, req.CompanyID, documentID, classificationID, req.Permission).Scan(&restricted); err != nil {
+			return DocumentACL{}, nil, err
+		}
+		if !restricted {
+			return DocumentACL{}, nil, ErrLastEntry
+		}
 	}
 	id, err := r.queries.InsertDocumentACL(ctx, sqlc.InsertDocumentACLParams{
 		CompanyID:        req.CompanyID,
@@ -722,9 +740,9 @@ func (r *Repository) InsertACL(ctx context.Context, req CreateACLRequest) (Docum
 		// No row: the NOT EXISTS guard found the same grant. 23505: the
 		// table's own UNIQUE key (classification grants) did.
 		if errors.Is(err, pgx.ErrNoRows) || isUniqueViolation(err) {
-			return DocumentACL{}, ErrACLExists
+			return DocumentACL{}, nil, ErrACLExists
 		}
-		return DocumentACL{}, err
+		return DocumentACL{}, nil, err
 	}
 	// Return a constructed domain object (no GET query defined)
 	return DocumentACL{
@@ -738,7 +756,7 @@ func (r *Repository) InsertACL(ctx context.Context, req CreateACLRequest) (Docum
 		Permission:       req.Permission,
 		Effect:           effect,
 		GrantedBy:        req.GrantedBy,
-	}, nil
+	}, replaced, nil
 }
 
 func (r *Repository) ListACLs(ctx context.Context, companyID int64, documentID, classificationID *int64) ([]DocumentACL, error) {

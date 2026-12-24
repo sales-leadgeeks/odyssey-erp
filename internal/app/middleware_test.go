@@ -69,3 +69,28 @@ func TestBankFeedWebhookSkipsBrowserSessionAndCSRF(t *testing.T) {
 
 	require.Equal(t, http.StatusAccepted, res.Code)
 }
+
+// TestAFormThatIsTooLargeSaysSo, also when its size was not announced and the token
+// that would let it in was cut off.
+func TestAFormThatIsTooLargeSaysSo(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	handler := applyMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}), MiddlewareStack(MiddlewareConfig{
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Config: &Config{MaxUploadMB: 1},
+		SessionManager: shared.NewSessionManager(client, "session", "secret", time.Hour, false), CSRFManager: shared.NewCSRFManager("csrfsecret"),
+	}))
+	body := "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a\"\r\n\r\n" + strings.Repeat("a", 2<<20) + "\r\n--x--\r\n"
+	for _, announced := range []bool{true, false} {
+		req := httptest.NewRequest(http.MethodPost, "/documents/library/1/versions", strings.NewReader(body))
+		if !announced {
+			req.ContentLength = -1
+		}
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		require.Equal(t, http.StatusRequestEntityTooLarge, res.Code, "announced: %v", announced)
+	}
+}

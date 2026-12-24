@@ -16,6 +16,8 @@ import (
 var (
 	// ErrOwnTransfer refuses to approve a transfer that the approver created.
 	ErrOwnTransfer = fmt.Errorf("distribution: the creator of a transfer does not approve it: %w", shared.ErrForbidden)
+	// ErrNotYourTransfer refuses to add to a transfer that somebody else created.
+	ErrNotYourTransfer = fmt.Errorf("distribution: only the creator of a transfer adds to it: %w", shared.ErrForbidden)
 	// ErrStatusChanged reports that somebody else changed the record meanwhile.
 	ErrStatusChanged = fmt.Errorf("distribution: status has been changed by somebody else: %w", shared.ErrConflict)
 )
@@ -373,10 +375,7 @@ func (s *Service) DispatchLoad(ctx context.Context, loadID int64, vehicleID, dri
 	if len(shipmentIDs) == 0 {
 		return fmt.Errorf("load has no linked shipments")
 	}
-	if err := s.repo.UpdateLoadDispatch(ctx, loadID, vehicleID, driverID, carrierID, carrierService); err != nil {
-		return fmt.Errorf("failed to assign load transport: %w", err)
-	}
-	if err := s.repo.UpdateLoadStatus(ctx, loadID, LoadStatusReady, LoadStatusDispatched); err != nil {
+	if err := s.repo.DispatchLoad(ctx, loadID, vehicleID, driverID, carrierID, carrierService); err != nil {
 		return fmt.Errorf("failed to mark load dispatched: %w", err)
 	}
 	for _, shipmentID := range shipmentIDs {
@@ -607,13 +606,18 @@ func (s *Service) GetTransfer(ctx context.Context, transferID int64) (*TransferO
 	return transfer, lines, nil
 }
 
-func (s *Service) AddTransferItem(ctx context.Context, transferID, productID int64, quantity accountingmoney.Money, lotNumber string, serialNumbers []string) error {
+// AddTransferItem adds a line to a draft of the actor. Others only approve it: whoever
+// could do both would decide about their own lines.
+func (s *Service) AddTransferItem(ctx context.Context, transferID, actorID, productID int64, quantity accountingmoney.Money, lotNumber string, serialNumbers []string) error {
 	transfer, err := s.repo.GetTransferOrder(ctx, transferID)
 	if err != nil {
 		return fmt.Errorf("transfer order not found: %w", err)
 	}
 	if transfer.Status != TransferStatusDraft {
 		return fmt.Errorf("can only add items to DRAFT transfers, current status: %s", transfer.Status)
+	}
+	if actorID <= 0 || transfer.CreatedBy != actorID {
+		return ErrNotYourTransfer
 	}
 	if productID == 0 || moneyIsNonPositive(quantity) {
 		return fmt.Errorf("product and positive quantity are required")
@@ -679,10 +683,7 @@ func (s *Service) DispatchTransfer(ctx context.Context, transferID int64, vehicl
 	if hasOwnTransport && hasCarrier {
 		return fmt.Errorf("cannot assign both vehicle+driver and carrier")
 	}
-	if err := s.repo.UpdateTransferDispatch(ctx, transferID, vehicleID, driverID, carrierID); err != nil {
-		return fmt.Errorf("failed to dispatch transfer: %w", err)
-	}
-	if err := s.repo.UpdateTransferStatus(ctx, transferID, TransferStatusApproved, TransferStatusDispatched); err != nil {
+	if err := s.repo.DispatchTransfer(ctx, transferID, vehicleID, driverID, carrierID); err != nil {
 		return fmt.Errorf("failed to mark transfer dispatched: %w", err)
 	}
 	if err := s.repo.UpdateTransferStatus(ctx, transferID, TransferStatusDispatched, TransferStatusInTransit); err != nil {

@@ -33,6 +33,8 @@
 SET lock_timeout = '5s';
 
 -- The entries that touch the rights of a user in a company, and whether they are theirs.
+-- An entry that allows a role counts for whoever has it in the whole company; one that
+-- denies also for whoever has it in a single branch.
 CREATE FUNCTION document_entries(company BIGINT, usr BIGINT, in_company BOOLEAN)
 RETURNS TABLE (document_id BIGINT, classification_id BIGINT, permission TEXT, allows BOOLEAN, lasts BOOLEAN, mine BOOLEAN)
 LANGUAGE sql STABLE AS $$
@@ -42,7 +44,7 @@ LANGUAGE sql STABLE AS $$
             WHEN 'ROLE' THEN a.principal_id IN (
                 SELECT r.role_id FROM user_roles r WHERE NOT in_company AND r.user_id = usr
                 UNION ALL SELECT r.role_id FROM rbac_user_role_assignments r WHERE in_company AND r.user_id = usr AND r.company_id = company
-                    AND r.branch_id IS NULL AND r.valid_from <= NOW() AND (r.valid_to IS NULL OR r.valid_to > NOW()))
+                    AND (r.branch_id IS NULL OR a.effect = 'DENY') AND r.valid_from <= NOW() AND (r.valid_to IS NULL OR r.valid_to > NOW()))
             ELSE FALSE
         END
     FROM document_acls a WHERE a.company_id = company

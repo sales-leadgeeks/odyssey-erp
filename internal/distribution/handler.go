@@ -725,7 +725,8 @@ type AddTransferItemRequest struct {
 }
 
 func (h *Handler) AddTransferItemHandler(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := requestScope(r); err != nil {
+	_, actorID, err := requestScope(r)
+	if err != nil {
 		respondError(w, err)
 		return
 	}
@@ -744,7 +745,7 @@ func (h *Handler) AddTransferItemHandler(w http.ResponseWriter, r *http.Request)
 		respondClientError(w, err)
 		return
 	}
-	if err := h.service.AddTransferItem(r.Context(), transferID, request.ProductID, quantity, request.LotNumber, request.SerialNumbers); err != nil {
+	if err := h.service.AddTransferItem(r.Context(), transferID, actorID, request.ProductID, quantity, request.LotNumber, request.SerialNumbers); err != nil {
 		respondError(w, err)
 		return
 	}

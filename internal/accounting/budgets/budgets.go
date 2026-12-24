@@ -166,7 +166,11 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "")
 		return
 	}
-	year := yearOf(r.PostForm)
+	year, err := strconv.Atoi(r.PostForm.Get("year"))
+	if err != nil || year < 1900 || year > 9999 {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "Tahun tidak sah / The year is not valid")
+		return
+	}
 	sent := make([]month, 12)
 	var problem error
 	for i := range sent {
@@ -176,7 +180,8 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request) {
 			problem = err
 		}
 	}
-	if whole := strings.TrimSpace(r.PostForm.Get("whole_year")); whole != "" {
+	whole := strings.TrimSpace(r.PostForm.Get("whole_year"))
+	if whole != "" {
 		spread, err := spreadOver(whole, len(sent))
 		if err != nil {
 			problem = err
@@ -186,7 +191,7 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if problem == nil {
-		problem = h.store(r.Context(), company, user, id, year, sent)
+		problem = h.store(r.Context(), company, user, id, year, sent, whole != "")
 	}
 	switch {
 	case errors.Is(problem, errAccount):
@@ -203,7 +208,7 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) store(ctx context.Context, company, user, account int64, year int, sent []month) error {
+func (h *Handler) store(ctx context.Context, company, user, account int64, year int, sent []month, whole bool) error {
 	return pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
 		// One change of the budget of an account at a time, also of months without one.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, fmt.Sprintf("budget:%d:%d:%d", company, account, year)); err != nil {
@@ -222,11 +227,13 @@ func (h *Handler) store(ctx context.Context, company, user, account int64, year 
 		}
 		changes := map[string]any{}
 		for i, m := range sent {
-			if same(m.Amount, m.Opened) || same(m.Amount, stored[i].Amount) {
-				continue
-			}
-			if !same(m.Opened, stored[i].Amount) {
+			untouched := same(m.Amount, m.Opened) || same(m.Amount, stored[i].Amount)
+			// The parts of a year only add up to it if every month is as it was shown.
+			if (whole || !untouched) && !same(m.Opened, stored[i].Amount) {
 				return errChanged
+			}
+			if untouched {
+				continue
 			}
 			if m.Amount == "" {
 				_, err = tx.Exec(ctx, `DELETE FROM accounting_budgets WHERE company_id=$1 AND account_id=$2 AND period_year=$3 AND period_month=$4`, company, account, year, m.Number)

@@ -684,6 +684,7 @@ func (h *Handler) listClassifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.render(w, r, "pages/documents/classifications.html", "Document Classifications", map[string]any{
+		"Megabytes":       h.service.UploadMegabytes,
 		"Classifications": classifications,
 	})
 }

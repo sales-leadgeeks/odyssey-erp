@@ -15,8 +15,7 @@ func LimitUploads(limit int64) func(http.Handler) http.Handler {
 			mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 			if strings.HasPrefix(mediaType, "multipart/") && r.Body != nil {
 				if r.ContentLength > limit {
-					w.Header().Set("Connection", "close") // the rest is not read
-					WriteHTTPError(w, http.StatusRequestEntityTooLarge, "Berkas terlalu besar / The file is too large")
+					RefuseUpload(w)
 					return
 				}
 				r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -24,6 +23,12 @@ func LimitUploads(limit int64) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// RefuseUpload answers a form that is too large, whose rest is not read.
+func RefuseUpload(w http.ResponseWriter) {
+	w.Header().Set("Connection", "close")
+	WriteHTTPError(w, http.StatusRequestEntityTooLarge, "Berkas terlalu besar / The file is too large")
 }
 
 // RemoveUploads deletes the temporary files of a form with files. The server only does

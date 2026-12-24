@@ -120,6 +120,10 @@ func TestAccessEntriesOfADocumentCount(t *testing.T) {
 
 		allowed := entry("USER", friend, "READ", "ALLOW")
 		require.Equal(t, "admin friend owner", readers())
+		// Refusing the only person who was let in does not open it to the others.
+		_, refusal := admin.tell(page+"/acl", url.Values{"principal": {fmt.Sprintf("USER:%d", friend)}, "permission": {"READ"}, "effect": {"DENY"}})
+		require.Contains(t, refusal, "Only this entry restricts the document")
+		require.Equal(t, "admin friend owner", readers())
 		role := entry("ROLE", team, "WRITE", "ALLOW")
 		if inCompany {
 			require.Equal(t, "admin friend member owner", readers(), "a role counts where it is held")
@@ -397,4 +401,67 @@ func TestAPortalUploadIsADocumentOrNothing(t *testing.T) {
 	f.exec(`UPDATE document_numbering_rules SET sequence_current=1 WHERE company_id=$1`, company)
 	require.Equal(t, http.StatusOK, send("order.pdf"))
 	require.Equal(t, "3 3", stored())
+	// An import has taken a long row of numbers.
+	f.exec(`INSERT INTO documents(company_id,classification_id,document_number,title,owner_id,created_by,updated_by)
+		SELECT d.company_id,d.classification_id,REPLACE(d.document_number,'0001',LPAD(g::text,4,'0')),'imported',d.owner_id,d.created_by,d.updated_by FROM documents d,generate_series(4,2500) g
+		WHERE d.id=(SELECT MIN(id) FROM documents WHERE company_id=$1)`, company)
+	f.exec(`UPDATE document_numbering_rules SET sequence_current=1 WHERE company_id=$1`, company)
+	require.Equal(t, http.StatusOK, send("order.pdf"))
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM documents WHERE company_id=$1 AND document_number LIKE '%2501%'`, company))
+	require.EqualValues(t, 2502, f.id(`SELECT sequence_current FROM document_numbering_rules WHERE company_id=$1`, company))
+}
+
+// TestABranchIsRefusedButNotLetIn: an entry about a role lets in who has it in the
+// whole company, and keeps out also who has it in one branch.
+func TestABranchIsRefusedButNotLetIn(t *testing.T) {
+	f := newHTTPSuiteFor(t, "v0.11-finance")
+	company, _, _ := f.company("A")
+	branch := f.id(`INSERT INTO branches(company_id,code,name) VALUES($1,$2,'B') RETURNING id`, company, "B"+f.suffix)
+	owner := f.user("owner", company, writer...)
+	hired := f.user("hired", company, writer...)
+	contractors := f.role("contractors")
+	f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,branch_id) VALUES($1,$2,$3,$4)`, company, hired, contractors, branch)
+	l := library{f, company}
+	doc := l.document(f.signIn("owner"), "Prices", 0)
+	c := f.signIn("hired")
+	code := func(effect string) int {
+		f.exec(`DELETE FROM document_acls WHERE document_id=$1`, doc)
+		f.exec(`INSERT INTO document_acls(company_id,document_id,principal_type,principal_id,permission,effect,granted_by) VALUES($1,$2,'ROLE',$3,'READ',$4,$5)`, company, doc, contractors, effect, owner)
+		return c.do(http.MethodGet, fmt.Sprintf("/documents/library/%d", doc), nil, nil).Code
+	}
+	require.Equal(t, http.StatusNotFound, code("DENY"))
+	require.Equal(t, http.StatusNotFound, code("ALLOW"))
+}
+
+// TestPublishingTwoVersionsAtOnce: the newer one is in force, whoever comes first, and
+// a signature meanwhile neither fails nor stops it.
+func TestPublishingTwoVersionsAtOnce(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	f.user("author", company, append([]string{"documents.admin"}, writer...)...)
+	f.user("signer", company, writer...)
+	l := library{f, company}
+	a, signer := f.signIn("author"), f.signIn("signer")
+	doc := l.document(a, "Handbook", 0)
+	for i := range 15 {
+		first, second := l.version(a, doc), l.version(a, doc)
+		f.exec(`UPDATE document_versions SET status='APPROVED' WHERE id=ANY($1)`, []int64{first, second})
+		signer.do(http.MethodPost, fmt.Sprintf("/documents/library/%d/versions/%d/challenge", doc, first), nil, nil)
+		challenge := f.text(`SELECT challenge_id::text FROM document_signature_challenges WHERE document_version_id=$1`, first)
+		peer := 600000 + i
+		signer.peer = &peer
+		var wg sync.WaitGroup
+		for _, v := range []int64{first, second} {
+			wg.Go(func() {
+				a.do(http.MethodPost, fmt.Sprintf("/documents/control/%d/versions/%d/publish", doc, v), nil, nil)
+			})
+		}
+		wg.Go(func() {
+			signer.do(http.MethodPost, fmt.Sprintf("/documents/library/%d/versions/%d/sign", doc, first), url.Values{"challenge_id": {challenge}, "meaning": {"Read"}, "credential": {suitePassword}}, nil)
+		})
+		wg.Wait()
+		require.Equal(t, fmt.Sprint(second), f.text(`SELECT current_version_id::text FROM documents WHERE id=$1`, doc))
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM document_versions WHERE document_id=$1 AND status='PUBLISHED'`, doc))
+	}
+	require.EqualValues(t, 0, f.id(`SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()`))
 }

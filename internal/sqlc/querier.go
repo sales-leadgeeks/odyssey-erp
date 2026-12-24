@@ -853,7 +853,7 @@ type Querier interface {
 	// run one after the other (READ COMMITTED: lock first, then sum).
 	LockDeliveryOrderLines(ctx context.Context, deliveryOrderID int64) ([]int64, error)
 	// Serialises what changes the state of one version, and keeps its document from being
-	// archived meanwhile.
+	// archived meanwhile. The document is locked first, as when publishing.
 	LockDocumentVersionStatus(ctx context.Context, id int64) (LockDocumentVersionStatusRow, error)
 	LockDraftStockTake(ctx context.Context, id int64) (int64, error)
 	// Locks the return row before its credit-note check and status change.
@@ -954,7 +954,7 @@ type Querier interface {
 	// =============================================================================
 	// Somebody has one entry for each permission. Another effect or time, or one that has
 	// ended, gives way to the new entry; the same one again is left for the insert to refuse.
-	ReplaceDocumentACL(ctx context.Context, arg ReplaceDocumentACLParams) error
+	ReplaceDocumentACL(ctx context.Context, arg ReplaceDocumentACLParams) ([]ReplaceDocumentACLRow, error)
 	ResetCloseRunChecklist(ctx context.Context, runID int64) error
 	// Lock the current exception, apply one terminal transition, and append its
 	// resolution evidence in the same statement/transaction. A terminal row is

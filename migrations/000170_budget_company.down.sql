@@ -1,3 +1,7 @@
+-- The company of a budget is lost. Coming up again, a budget of an account that all
+-- companies share gets one only if there is a single company. To keep them, copy the
+-- table first.
+--
 -- Fails, and changes nothing, while two companies have a budget for the same account
 -- and month, because the earlier release has room for one:
 --   SELECT account_id, period_year, period_month FROM accounting_budgets GROUP BY 1, 2, 3 HAVING COUNT(*) > 1;

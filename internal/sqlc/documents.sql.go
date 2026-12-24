@@ -1937,7 +1937,7 @@ func (q *Queries) ListExpiredDocumentRetention(ctx context.Context) ([]ListExpir
 const lockDocumentVersionStatus = `-- name: LockDocumentVersionStatus :one
 SELECT v.status, d.status AS document_status
 FROM document_versions v JOIN documents d ON d.id = v.document_id
-WHERE v.id = $1 FOR UPDATE OF v FOR SHARE OF d
+WHERE v.id = $1 FOR SHARE OF d FOR UPDATE OF v
 `
 
 type LockDocumentVersionStatusRow struct {
@@ -1946,7 +1946,7 @@ type LockDocumentVersionStatusRow struct {
 }
 
 // Serialises what changes the state of one version, and keeps its document from being
-// archived meanwhile.
+// archived meanwhile. The document is locked first, as when publishing.
 func (q *Queries) LockDocumentVersionStatus(ctx context.Context, id int64) (LockDocumentVersionStatusRow, error) {
 	row := q.db.QueryRow(ctx, lockDocumentVersionStatus, id)
 	var i LockDocumentVersionStatusRow
@@ -1981,7 +1981,7 @@ func (q *Queries) ReleaseLegalHold(ctx context.Context, arg ReleaseLegalHoldPara
 	return err
 }
 
-const replaceDocumentACL = `-- name: ReplaceDocumentACL :exec
+const replaceDocumentACL = `-- name: ReplaceDocumentACL :many
 
 DELETE FROM document_acls a
 WHERE a.company_id = $1::bigint
@@ -1991,6 +1991,7 @@ WHERE a.company_id = $1::bigint
   AND a.principal_id = $5::bigint
   AND a.permission = $6::varchar
   AND (a.effect <> $7::varchar OR a.expires_at IS DISTINCT FROM $8::timestamptz OR a.expires_at <= NOW())
+RETURNING a.id, a.effect, a.expires_at
 `
 
 type ReplaceDocumentACLParams struct {
@@ -2004,13 +2005,19 @@ type ReplaceDocumentACLParams struct {
 	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
 }
 
+type ReplaceDocumentACLRow struct {
+	ID        int64              `json:"id"`
+	Effect    string             `json:"effect"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
 // =============================================================================
 // DOCUMENT ACLS
 // =============================================================================
 // Somebody has one entry for each permission. Another effect or time, or one that has
 // ended, gives way to the new entry; the same one again is left for the insert to refuse.
-func (q *Queries) ReplaceDocumentACL(ctx context.Context, arg ReplaceDocumentACLParams) error {
-	_, err := q.db.Exec(ctx, replaceDocumentACL,
+func (q *Queries) ReplaceDocumentACL(ctx context.Context, arg ReplaceDocumentACLParams) ([]ReplaceDocumentACLRow, error) {
+	rows, err := q.db.Query(ctx, replaceDocumentACL,
 		arg.CompanyID,
 		arg.DocumentID,
 		arg.ClassificationID,
@@ -2020,7 +2027,22 @@ func (q *Queries) ReplaceDocumentACL(ctx context.Context, arg ReplaceDocumentACL
 		arg.Effect,
 		arg.ExpiresAt,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReplaceDocumentACLRow
+	for rows.Next() {
+		var i ReplaceDocumentACLRow
+		if err := rows.Scan(&i.ID, &i.Effect, &i.ExpiresAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const searchDocumentsFullText = `-- name: SearchDocumentsFullText :many

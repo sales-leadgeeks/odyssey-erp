@@ -140,9 +140,12 @@ func (r *fakeDistributionRepository) UpdateLoadStatus(_ context.Context, id int6
 	return nil
 }
 
-func (r *fakeDistributionRepository) UpdateLoadDispatch(_ context.Context, id int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
+func (r *fakeDistributionRepository) DispatchLoad(_ context.Context, id int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
 	load := r.loads[id]
-	load.VehicleID, load.DriverID, load.CarrierID, load.CarrierServiceType = vehicleID, driverID, carrierID, carrierService
+	if load.Status != LoadStatusReady {
+		return ErrStatusChanged
+	}
+	load.VehicleID, load.DriverID, load.CarrierID, load.CarrierServiceType, load.Status = vehicleID, driverID, carrierID, carrierService, LoadStatusDispatched
 	return nil
 }
 
@@ -324,9 +327,12 @@ func (r *fakeDistributionRepository) ApproveTransfer(ctx context.Context, id, _ 
 	return r.UpdateTransferStatus(ctx, id, TransferStatusDraft, TransferStatusApproved)
 }
 
-func (r *fakeDistributionRepository) UpdateTransferDispatch(_ context.Context, id int64, vehicleID, driverID, carrierID *int64) error {
+func (r *fakeDistributionRepository) DispatchTransfer(_ context.Context, id int64, vehicleID, driverID, carrierID *int64) error {
 	transfer := r.transfers[id]
-	transfer.VehicleID, transfer.DriverID, transfer.CarrierID = vehicleID, driverID, carrierID
+	if transfer.Status != TransferStatusApproved {
+		return ErrStatusChanged
+	}
+	transfer.VehicleID, transfer.DriverID, transfer.CarrierID, transfer.Status = vehicleID, driverID, carrierID, TransferStatusDispatched
 	return nil
 }
 

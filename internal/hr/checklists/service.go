@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/odyssey-erp/odyssey-erp/internal/access"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/odyssey-erp/odyssey-erp/internal/access"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/hr/employees"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"

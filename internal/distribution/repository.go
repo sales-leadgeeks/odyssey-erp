@@ -36,7 +36,7 @@ type Repository interface {
 	// Each status changes from the one that was read: ErrStatusChanged means that
 	// somebody else was faster.
 	UpdateLoadStatus(ctx context.Context, id int64, from, to LoadStatus) error
-	UpdateLoadDispatch(context.Context, int64, *int64, *int64, *int64, *string) error
+	DispatchLoad(ctx context.Context, id int64, vehicleID, driverID, carrierID *int64, carrierService *string) error
 
 	AddLoadItem(context.Context, AddLoadItemInput) (int64, error)
 	GetLoadItems(context.Context, int64) ([]*LoadItem, error)
@@ -57,7 +57,7 @@ type Repository interface {
 	ListTransferOrders(context.Context, int64, *TransferStatus) ([]*TransferOrder, error)
 	UpdateTransferStatus(ctx context.Context, id int64, from, to TransferStatus) error
 	ApproveTransfer(ctx context.Context, id, actorID int64) error
-	UpdateTransferDispatch(context.Context, int64, *int64, *int64, *int64) error
+	DispatchTransfer(ctx context.Context, id int64, vehicleID, driverID, carrierID *int64) error
 
 	AddTransferLine(context.Context, AddTransferLineInput) (int64, error)
 	GetTransferLines(context.Context, int64) ([]*TransferOrderLine, error)
@@ -325,14 +325,14 @@ func (r *DistributionRepository) UpdateLoadStatus(ctx context.Context, id int64,
 	return changed(r.db.Exec(ctx, query, string(to), id, string(from)))
 }
 
-func (r *DistributionRepository) UpdateLoadDispatch(ctx context.Context, id int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
-	const query = `
+// DispatchLoad records the transport of a load together with its new status, so that a
+// second request changes neither.
+func (r *DistributionRepository) DispatchLoad(ctx context.Context, id int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
+	return changed(r.db.Exec(ctx, `
 		UPDATE loads
-		SET vehicle_id = $1, driver_id = $2, carrier_id = $3,
-		    carrier_service_type = $4, updated_at = NOW()
-		WHERE id = $5`
-	_, err := r.db.Exec(ctx, query, vehicleID, driverID, carrierID, carrierService, id)
-	return err
+		SET vehicle_id = $1, driver_id = $2, carrier_id = $3, carrier_service_type = $4, status = 'DISPATCHED',
+		    actual_dispatch_at = COALESCE(actual_dispatch_at, NOW()), updated_at = NOW()
+		WHERE id = $5 AND status = 'READY'`, vehicleID, driverID, carrierID, carrierService, id))
 }
 
 type AddLoadItemInput struct {
@@ -782,11 +782,13 @@ func (r *DistributionRepository) ApproveTransfer(ctx context.Context, id, actorI
 	})
 }
 
-func (r *DistributionRepository) UpdateTransferDispatch(ctx context.Context, id int64, vehicleID, driverID, carrierID *int64) error {
-	_, err := r.db.Exec(ctx,
-		`UPDATE transfer_orders SET vehicle_id = $1, driver_id = $2, carrier_id = $3, updated_at = NOW() WHERE id = $4 AND status = 'APPROVED'`,
-		vehicleID, driverID, carrierID, id)
-	return err
+// DispatchTransfer does the same for a transfer.
+func (r *DistributionRepository) DispatchTransfer(ctx context.Context, id int64, vehicleID, driverID, carrierID *int64) error {
+	return changed(r.db.Exec(ctx, `
+		UPDATE transfer_orders
+		SET vehicle_id = $1, driver_id = $2, carrier_id = $3, status = 'DISPATCHED',
+		    actual_dispatch_at = COALESCE(actual_dispatch_at, NOW()), updated_at = NOW()
+		WHERE id = $4 AND status = 'APPROVED'`, vehicleID, driverID, carrierID, id))
 }
 
 type AddTransferLineInput struct {

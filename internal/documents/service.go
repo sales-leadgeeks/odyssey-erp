@@ -29,6 +29,8 @@ type Service struct {
 
 	checker        *signin.Checker // set by Control
 	rolesInCompany bool
+
+	uploadMegabytes int64 // see LimitUploads
 }
 
 // NewService constructs a Service instance.
@@ -97,25 +99,41 @@ func (s *Service) Create(ctx context.Context, req CreateDocumentRequest) (Docume
 // takeNumber takes the next number of the rule for the category, or for the company,
 // and passes over numbers that documents of another rule or an import have.
 func (s *Service) takeNumber(ctx context.Context, tx *Repository, companyID, categoryID int64) (string, error) {
-	for range 1000 {
-		rule, err := tx.queries.TakeDocumentSequence(ctx, sqlc.TakeDocumentSequenceParams{CompanyID: companyID, CategoryID: categoryID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", ErrNumberingRuleNotFound
+	rule, err := tx.queries.TakeDocumentSequence(ctx, sqlc.TakeDocumentSequenceParams{CompanyID: companyID, CategoryID: categoryID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNumberingRuleNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	const batch = 1000
+	size, last := int64(1), rule.Number+100*batch
+	for first := rule.Number; first < last; first, size = first+size, batch {
+		numbers := make([]string, size)
+		for i := range numbers {
+			numbers[i] = s.numberFrom(rule.Pattern, rule.Prefix.String, rule.Suffix.String, first+int64(i))
 		}
+		rows, err := tx.db.Query(ctx, `SELECT document_number FROM documents WHERE company_id=$1 AND document_number=ANY($2)`, companyID, numbers)
 		if err != nil {
 			return "", err
 		}
-		number := s.numberFrom(rule.Pattern, rule.Prefix.String, rule.Suffix.String, rule.Number)
-		var taken bool
-		if err := tx.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM documents WHERE company_id=$1 AND document_number=$2)`, companyID, number).Scan(&taken); err != nil {
+		taken, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
 			return "", err
 		}
-		if !taken {
-			return number, nil
+		free := slices.IndexFunc(numbers, func(number string) bool { return !slices.Contains(taken, number) })
+		if free < 0 {
+			if sequencePlace.FindString(rule.Pattern) == "" {
+				break // the rule makes one number only
+			}
+			continue
 		}
-		if sequencePlace.FindString(rule.Pattern) == "" {
-			break // the rule makes one number only
+		if number := first + int64(free); number != rule.Number {
+			if _, err := tx.db.Exec(ctx, `UPDATE document_numbering_rules SET sequence_current=$2 WHERE id=$1`, rule.ID, number+1); err != nil {
+				return "", err
+			}
 		}
+		return numbers[free], nil
 	}
 	return "", ErrNumbersTaken
 }
@@ -458,10 +476,15 @@ func (s *Service) AddACL(ctx context.Context, req CreateACLRequest) (DocumentACL
 	}
 	var added DocumentACL
 	err = s.repo.InTx(ctx, func(tx *Repository) error {
-		if added, err = tx.InsertACL(ctx, req); err != nil {
+		// One change of the entries of a document at a time: see ErrLastEntry.
+		if _, err := tx.db.Exec(ctx, `SELECT 1 FROM documents WHERE id=$1 FOR UPDATE`, *req.DocumentID); err != nil {
 			return err
 		}
-		return s.recordTx(ctx, tx.db.(pgx.Tx), req.GrantedBy, "documents.access_added", req.CompanyID, *req.DocumentID, map[string]any{"principal_type": req.PrincipalType, "principal_id": *req.PrincipalID, "permission": req.Permission, "effect": req.Effect})
+		var replaced []string
+		if added, replaced, err = tx.InsertACL(ctx, req); err != nil {
+			return err
+		}
+		return s.recordTx(ctx, tx.db.(pgx.Tx), req.GrantedBy, "documents.access_added", req.CompanyID, *req.DocumentID, map[string]any{"principal_type": req.PrincipalType, "principal_id": *req.PrincipalID, "permission": req.Permission, "effect": req.Effect, "expires_at": req.ExpiresAt, "replaced": replaced})
 	})
 	return added, err
 }

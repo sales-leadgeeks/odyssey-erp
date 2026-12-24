@@ -6,6 +6,8 @@
 -- /accounting/budgets take the amounts for each company:
 --   SELECT a.code, a.name, b.period_year, b.period_month, b.amount FROM accounting_budgets b JOIN accounts a ON a.id = b.account_id
 --     WHERE b.company_id IS NULL ORDER BY 1, 3, 4;
+-- v0.10-core has no such page. There an operator writes the amount of each company:
+--   INSERT INTO accounting_budgets (company_id, account_id, period_year, period_month, amount) VALUES (<company>, <account>, 2026, 1, 1000);
 -- Before the upgrade the same rows are those WHERE a.company_id IS NULL AND (SELECT COUNT(*) FROM companies) > 1.
 --
 -- Locks: accounting_budgets while it runs, for a moment. After 5 seconds of waiting the

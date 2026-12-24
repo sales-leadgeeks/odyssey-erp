@@ -96,7 +96,7 @@ func expectEmployee(db pgxmock.PgxPoolIface, company int64) {
 		WillReturnRows(pgxmock.NewRows([]string{"id", "user_id"}).AddRow(employeeID, ptr(managerID)))
 }
 
-const documentSQL = "SELECT d.id FROM documents d WHERE d.id=$1 AND d.company_id=$2 AND (d.owner_id=$3 OR document_may(d.id,$3,'READ',FALSE)"
+const documentSQL = "SELECT d.id FROM documents d WHERE d.id=$1 AND d.company_id=$2 AND (d.owner_id=$3 OR (document_may(d.id,$3,'READ',FALSE)"
 
 func expectDocument(db pgxmock.PgxPoolIface) {
 	db.ExpectQuery(regexp.QuoteMeta(documentSQL)).WithArgs(documentID, companyA, userID).

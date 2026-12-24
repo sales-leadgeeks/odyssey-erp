@@ -36,6 +36,7 @@ var (
 	ErrNotSignable       = errors.New("documents: version cannot be signed in this state")
 	ErrNotPublishable    = errors.New("documents: version is not approved")
 	ErrSignatureMissing  = errors.New("documents: classification asks for a signature")
+	ErrLastEntry         = errors.New("documents: entry is the one that restricts the document")
 	ErrOlderVersion      = errors.New("documents: a newer version is in force")
 	ErrNumbersTaken      = errors.New("documents: numbering rule gives numbers that are taken")
 	ErrArchived          = errors.New("documents: document is archived")
@@ -51,6 +52,7 @@ func init() {
 		ErrNotSignable:       "Hanya versi yang sedang ditinjau, disetujui, atau terbit yang ditandatangani / Only a version under review, approved or published is signed",
 		ErrNotPublishable:    "Versi ini harus disetujui dahulu / This version has to be approved first",
 		ErrSignatureMissing:  "Klasifikasi ini mewajibkan tanda tangan sebelum terbit / This classification asks for a signature before publishing",
+		ErrLastEntry:         "Hanya entri ini yang membatasi dokumen; beri akses kepada orang lain dulu, atau hapus entri ini supaya terbuka bagi semua / Only this entry restricts the document; give somebody else access first, or remove the entry to open it to everybody",
 		ErrOlderVersion:      "Versi yang lebih baru sudah berlaku / A newer version is in force already",
 		ErrNumbersTaken:      "Aturan penomoran ini hanya menghasilkan nomor yang sudah dipakai / This numbering rule only gives numbers that are taken",
 		ErrArchived:          "Dokumen ini diarsipkan; aktifkan lagi dahulu / This document is archived; bring it back first",
@@ -123,6 +125,18 @@ func (s *Service) numberFrom(pattern, prefix, suffix string, sequence int64) str
 		width, _ := strconv.Atoi(sequencePlace.FindStringSubmatch(place)[1])
 		return fmt.Sprintf("%0*d", width, sequence)
 	})
+}
+
+// LimitUploads says how large the server lets a form with a file be.
+func (s *Service) LimitUploads(megabytes int64) { s.uploadMegabytes = megabytes }
+
+// UploadMegabytes is the largest file of a classification, which cannot be more than
+// the server accepts at all. limit is that of the classification, zero for none.
+func (s *Service) UploadMegabytes(limit int64) int64 {
+	if own := limit >> 20; limit > 0 && (own < s.uploadMegabytes || s.uploadMegabytes == 0) {
+		return own
+	}
+	return s.uploadMegabytes
 }
 
 // allowsFile checks a file against the rules of a classification.
@@ -211,10 +225,15 @@ func (s *Service) Publish(ctx context.Context, companyID, versionID, actorID int
 	err := pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
 		var documentStatus, status Status
 		var approval, signature, signed, older bool
+		// Locked in a statement of its own, so that the next sees what was published
+		// while this one waited.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM documents d JOIN document_versions v ON v.document_id=d.id WHERE v.id=$1 AND v.company_id=$2 FOR UPDATE OF d`, versionID, companyID); err != nil {
+			return err
+		}
 		err := tx.QueryRow(ctx, `SELECT d.id,d.status,v.status,c.requires_approval,c.requires_signature,EXISTS (SELECT 1 FROM document_signatures s WHERE s.document_version_id=v.id),
 				EXISTS (SELECT 1 FROM document_versions n WHERE n.document_id=v.document_id AND n.version_number>v.version_number AND n.status IN ('PUBLISHED','EFFECTIVE'))
 			FROM document_versions v JOIN documents d ON d.id=v.document_id JOIN document_classifications c ON c.id=d.classification_id
-			WHERE v.id=$1 AND v.company_id=$2 FOR UPDATE OF d,v`, versionID, companyID).Scan(&documentID, &documentStatus, &status, &approval, &signature, &signed, &older)
+			WHERE v.id=$1 AND v.company_id=$2 FOR UPDATE OF v`, versionID, companyID).Scan(&documentID, &documentStatus, &status, &approval, &signature, &signed, &older)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return ErrDocumentVersionNotFound
@@ -289,6 +308,9 @@ func (s *Service) AddClassification(ctx context.Context, companyID, actorID int6
 		}
 	}
 	var limit *int64
+	if in.MaxMegabytes < 0 || s.uploadMegabytes > 0 && int64(in.MaxMegabytes) > s.uploadMegabytes {
+		return ErrClassificationNew
+	}
 	if in.MaxMegabytes > 0 {
 		bytes := int64(in.MaxMegabytes) << 20
 		limit = &bytes

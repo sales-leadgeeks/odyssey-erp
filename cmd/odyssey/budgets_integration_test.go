@@ -62,6 +62,22 @@ func TestABudgetBelongsToACompany(t *testing.T) {
 		require.Contains(t, page, "plain number")
 		require.Contains(t, page, `value="1,5"`, "what was entered stays")
 
+		// A year is spread over months as they were shown, or its parts do not add up.
+		all := form("whole_year", "1200")
+		for i := 1; i <= 12; i++ {
+			all.Set(fmt.Sprint("opened_", i), "100.00")
+		}
+		f.exec(`UPDATE accounting_budgets SET amount=CASE WHEN period_month=5 THEN 500 ELSE 100 END WHERE company_id=$1 AND account_id=$2`, b, account)
+		before := budget(b, account)
+		code, _ = theirs.tell(path(account), all)
+		require.Equal(t, http.StatusConflict, code)
+		require.Equal(t, before, budget(b, account))
+		for _, year := range []string{"", "20311", "abc"} {
+			wrong := form("month_1", "9")
+			wrong.Set("year", year)
+			require.Equal(t, http.StatusBadRequest, ours.do(http.MethodPost, path(account), wrong, nil).Code, year)
+		}
+
 		require.Equal(t, http.StatusForbidden, f.signIn("reader").do(http.MethodPost, path(account), form("month_1", "1"), nil).Code)
 		require.Contains(t, []int{http.StatusNotFound, http.StatusForbidden}, theirs.do(http.MethodPost, path(own), form("month_1", "1"), nil).Code)
 		require.Equal(t, http.StatusNotFound, ours.do(http.MethodPost, path(bank), form("month_1", "1"), nil).Code, "only income and expenses are planned")

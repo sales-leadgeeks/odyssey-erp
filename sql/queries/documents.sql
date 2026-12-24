@@ -175,10 +175,10 @@ WHERE id = $1;
 
 -- name: LockDocumentVersionStatus :one
 -- Serialises what changes the state of one version, and keeps its document from being
--- archived meanwhile.
+-- archived meanwhile. The document is locked first, as when publishing.
 SELECT v.status, d.status AS document_status
 FROM document_versions v JOIN documents d ON d.id = v.document_id
-WHERE v.id = $1 FOR UPDATE OF v FOR SHARE OF d;
+WHERE v.id = $1 FOR SHARE OF d FOR UPDATE OF v;
 
 -- name: UpdateDocumentVersionStatus :exec
 UPDATE document_versions
@@ -210,7 +210,7 @@ SELECT EXISTS (
 -- DOCUMENT ACLS
 -- =============================================================================
 
--- name: ReplaceDocumentACL :exec
+-- name: ReplaceDocumentACL :many
 -- Somebody has one entry for each permission. Another effect or time, or one that has
 -- ended, gives way to the new entry; the same one again is left for the insert to refuse.
 DELETE FROM document_acls a
@@ -220,7 +220,8 @@ WHERE a.company_id = sqlc.arg(company_id)::bigint
   AND a.principal_type = sqlc.arg(principal_type)::varchar
   AND a.principal_id = sqlc.arg(principal_id)::bigint
   AND a.permission = sqlc.arg(permission)::varchar
-  AND (a.effect <> sqlc.arg(effect)::varchar OR a.expires_at IS DISTINCT FROM sqlc.narg(expires_at)::timestamptz OR a.expires_at <= NOW());
+  AND (a.effect <> sqlc.arg(effect)::varchar OR a.expires_at IS DISTINCT FROM sqlc.narg(expires_at)::timestamptz OR a.expires_at <= NOW())
+RETURNING a.id, a.effect, a.expires_at;
 
 -- name: InsertDocumentACL :one
 -- The table's UNIQUE key includes the nullable document_id/classification_id,

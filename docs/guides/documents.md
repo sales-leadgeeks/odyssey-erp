@@ -62,7 +62,11 @@ search alike:
   until the entry is removed. Otherwise it would open to everybody on that day.
 - A refusal wins while it lasts, also against the owner. To refuse `ADMIN` refuses
   everything.
-- Somebody has one entry for each access; another effect or time replaces it.
+- Somebody has one entry for each access; another effect or time replaces it. The only
+  entry that restricts a document cannot be turned into a refusal, which would open the
+  document to all others.
+- On `v0.11-finance` a role that is allowed counts for whoever holds it in the whole
+  company, one that is refused also for whoever holds it in a single branch.
 - Entries for a role count for whoever holds it, on `v0.11-finance` in that company.
 - `documents.admin` is not bound by entries, or a mistake could not be corrected.
 - Somebody who may not read a document is not told that it exists.

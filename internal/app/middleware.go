@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -121,8 +122,15 @@ func MiddlewareStack(cfg MiddlewareConfig) []func(http.Handler) http.Handler {
 				http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 				return
 			}
-			token := r.PostFormValue(shared.CSRFFormField)
 			defer shared.RemoveUploads(r)
+			// Parsed here for the token, before which nobody else could tell that a
+			// body of unannounced size was cut off.
+			var tooLarge *http.MaxBytesError
+			if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") && errors.As(r.ParseMultipartForm(32<<20), &tooLarge) {
+				shared.RefuseUpload(w)
+				return
+			}
+			token := r.PostFormValue(shared.CSRFFormField)
 			if token == "" {
 				token = r.Header.Get("X-CSRF-Token")
 			}

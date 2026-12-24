@@ -745,6 +745,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		logger.Warn("init documents storage", slog.String("dir", documentStorageDir), slog.Any("error", err))
 	}
 	documentsService := documents.NewService(documentsRepo, sharedStorage)
+	documentsService.LimitUploads(cfg.MaxUploadMB)
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		documentsService.Control(signInChecker, app.ScopesPermissions(cfg.ReleaseProfile))
 	}
