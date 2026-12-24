@@ -184,7 +184,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | X-12 | Development provider `mockpay` accepts any signature when `CONNECTORS_DEVELOPMENT_MODE=true`; refuse that mode in production | done: `TestLoadConfigRefusesProviderDoublesInService` |
 | X-08 | Portal: invitation by email with an accept page; the token is still returned to the inviting user (part of F-21) | todo |
 | X-13 | No page or seed creates document classifications (`internal/documents/http/handler.go:648`), so a fresh installation cannot classify a document | done: created with the first document, and on the classifications page |
-| X-14 | Request bodies have no limit of their own outside JSON; set one per route kind (part of Phase 5) | todo |
+| X-14 | Request bodies have no limit of their own outside JSON; set one per route kind (part of Phase 5) | done: `MAX_UPLOAD_MB` for forms with files, 4 MB for JSON, 10 MB for other forms; temporary files are removed |
 | X-15 | An elimination rule stores any `group_id` (`internal/elimination/service.go`); check that the group holds both companies | done: `TestGroupFiguresNeedEveryCompany` |
 | X-16 | Mail identity lasts 10 seconds (`jobs/`): a double click across the boundary sends two. Use an id from the form | todo |
 | X-17 | A record of another company answers 404 and one without permission 403, so a signed-in user can tell which numbers exist elsewhere (`internal/app/record_access.go`). Accepted: numbers are sequential, the answer shows nothing else | shelved: accepted risk, see decision 27 |

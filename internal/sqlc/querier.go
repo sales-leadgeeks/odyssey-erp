@@ -543,9 +543,6 @@ type Querier interface {
 	// DOCUMENTS
 	// =============================================================================
 	InsertDocument(ctx context.Context, arg InsertDocumentParams) (int64, error)
-	// =============================================================================
-	// DOCUMENT ACLS
-	// =============================================================================
 	// The table's UNIQUE key includes the nullable document_id/classification_id,
 	// so it never fires for document grants (classification_id IS NULL); the
 	// NOT EXISTS guard makes a repeated grant return no row instead.
@@ -856,8 +853,9 @@ type Querier interface {
 	// before ReturnedQuantities, so concurrent returns of the same delivery order
 	// run one after the other (READ COMMITTED: lock first, then sum).
 	LockDeliveryOrderLines(ctx context.Context, deliveryOrderID int64) ([]int64, error)
-	// Serialises review transitions on one version within a transaction.
-	LockDocumentVersionStatus(ctx context.Context, id int64) (string, error)
+	// Serialises what changes the state of one version, and keeps its document from being
+	// archived meanwhile.
+	LockDocumentVersionStatus(ctx context.Context, id int64) (LockDocumentVersionStatusRow, error)
 	LockDraftStockTake(ctx context.Context, id int64) (int64, error)
 	// Locks the return row before its credit-note check and status change.
 	LockReturnDeliveryOrder(ctx context.Context, id int64) (LockReturnDeliveryOrderRow, error)
@@ -952,6 +950,12 @@ type Querier interface {
 	ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) (int64, error)
 	RemoveRoleFromUser(ctx context.Context, arg RemoveRoleFromUserParams) error
 	RemoveTreasuryPaymentBatchItem(ctx context.Context, id int64) error
+	// =============================================================================
+	// DOCUMENT ACLS
+	// =============================================================================
+	// Somebody has one entry for each permission. Another effect or time, or one that has
+	// ended, gives way to the new entry; the same one again is left for the insert to refuse.
+	ReplaceDocumentACL(ctx context.Context, arg ReplaceDocumentACLParams) error
 	ResetCloseRunChecklist(ctx context.Context, runID int64) error
 	// Lock the current exception, apply one terminal transition, and append its
 	// resolution evidence in the same statement/transaction. A terminal row is

@@ -26,11 +26,8 @@ import (
 type Handler struct {
 	pool *pgxpool.Pool
 	rbac rbac.Middleware
-	docs interface {
-		Create(ctx context.Context, req documents.CreateDocumentRequest) (documents.Document, error)
-		Prepare(ctx context.Context, companyID, actorID int64) error
-		UploadAndCreateVersion(ctx context.Context, file io.Reader, size int64, mimeType string, req documents.CreateVersionRequest) (documents.DocumentVersion, error)
-	}
+	docs Documents
+
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	signIn    *signin.Checker
@@ -62,13 +59,14 @@ func NewHandler(pool *pgxpool.Pool, templates *view.Engine, csrf *shared.CSRFMan
 	return &Handler{pool: pool, templates: templates, csrf: csrf, rbac: m}
 }
 
-func (h *Handler) SetDocumentsService(docs interface {
-	Create(ctx context.Context, req documents.CreateDocumentRequest) (documents.Document, error)
+// Documents keeps what is uploaded in a portal. *documents.Service is one.
+type Documents interface {
 	Prepare(ctx context.Context, companyID, actorID int64) error
-	UploadAndCreateVersion(ctx context.Context, file io.Reader, size int64, mimeType string, req documents.CreateVersionRequest) (documents.DocumentVersion, error)
-}) {
-	h.docs = docs
+	CreateWithFile(ctx context.Context, req documents.CreateDocumentRequest, file io.Reader, size int64, mimeType, name, summary string) (documents.Document, error)
 }
+
+// SetDocumentsService connects the module for documents.
+func (h *Handler) SetDocumentsService(docs Documents) { h.docs = docs }
 
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Route("/portal", func(r chi.Router) {
@@ -698,6 +696,7 @@ func (h *Handler) uploadDocument(w http.ResponseWriter, r *http.Request, kind st
 		http.Error(w, "multipart form must be <= 10 MB", http.StatusBadRequest)
 		return
 	}
+	defer shared.RemoveUploads(r)
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		http.Error(w, "file is required", http.StatusBadRequest)
@@ -742,21 +741,11 @@ func (h *Handler) uploadDocument(w http.ResponseWriter, r *http.Request, kind st
 			OwnerID:          uid,
 			ActorID:          uid,
 		}
-		doc, err := h.docs.Create(r.Context(), docReq)
-		if err != nil {
-			shared.WriteErrorStatus(w, 500, err)
+		doc, err := h.docs.CreateWithFile(r.Context(), docReq, bytes.NewReader(content), int64(len(content)), contentType, header.Filename, "Initial upload")
+		if errors.Is(err, documents.ErrFileType) || errors.Is(err, documents.ErrFileSize) {
+			shared.WriteErrorStatus(w, http.StatusUnprocessableEntity, err)
 			return
 		}
-
-		verReq := documents.CreateVersionRequest{
-			CompanyID:        cid,
-			DocumentID:       doc.ID,
-			ClassificationID: classID,
-			Description:      "Initial upload",
-			ActorID:          uid,
-		}
-
-		_, err = h.docs.UploadAndCreateVersion(r.Context(), bytes.NewReader(content), int64(len(content)), contentType, verReq)
 		if err != nil {
 			shared.WriteErrorStatus(w, 500, err)
 			return

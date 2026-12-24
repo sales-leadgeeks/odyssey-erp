@@ -60,6 +60,10 @@ func (h *Handler) may(right string) func(http.Handler) http.Handler {
 					return
 				}
 			}
+			if right != documents.RightRead && doc.Status == documents.StatusArchived && h.service.Controlled() {
+				h.refuse(w, r, documents.ErrArchived)
+				return
+			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), documentKey{}, doc)))
 		})
 	}
@@ -83,7 +87,12 @@ func (h *Handler) refuse(w http.ResponseWriter, r *http.Request, err error) {
 	status, message := http.StatusInternalServerError, ""
 	switch {
 	case errors.Is(err, documents.ErrDocumentNotFound), errors.Is(err, documents.ErrDocumentVersionNotFound):
-		status, message = http.StatusNotFound, "Dokumen tidak ditemukan / Document not found"
+		// The same words as for a record of another company.
+		if status = http.StatusNotFound; r.Method != http.MethodGet {
+			message = "Dokumen tidak ditemukan / Document not found"
+		}
+	case errors.Is(err, documents.ErrArchived):
+		status, message = http.StatusConflict, shared.UserSafeMessage(err)
 	case errors.Is(err, documents.ErrAccessDenied):
 		status, message = http.StatusForbidden, "Akses dokumen ini tidak mengizinkannya / The access to this document does not allow it"
 	default:

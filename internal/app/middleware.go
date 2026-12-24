@@ -122,6 +122,7 @@ func MiddlewareStack(cfg MiddlewareConfig) []func(http.Handler) http.Handler {
 				return
 			}
 			token := r.PostFormValue(shared.CSRFFormField)
+			defer shared.RemoveUploads(r)
 			if token == "" {
 				token = r.Header.Get("X-CSRF-Token")
 			}
@@ -153,6 +154,10 @@ func MiddlewareStack(cfg MiddlewareConfig) []func(http.Handler) http.Handler {
 	if cfg.Config != nil && cfg.Config.SignedInRequests > 0 {
 		signedInRequests = cfg.Config.SignedInRequests
 	}
+	uploads := int64(50)
+	if cfg.Config != nil && cfg.Config.MaxUploadMB > 0 {
+		uploads = cfg.Config.MaxUploadMB
+	}
 	middlewares := []func(http.Handler) http.Handler{
 		clientAddress(trusted, cfg.Logger),
 		middleware.RequestID,
@@ -171,6 +176,7 @@ func MiddlewareStack(cfg MiddlewareConfig) []func(http.Handler) http.Handler {
 		},
 		middleware.Compress(5),
 		conditionalRateLimiter(anonymousRequests, signedInRequests, time.Minute),
+		shared.LimitUploads(uploads << 20),
 		csrfMiddleware,
 	}
 	if cfg.Metrics != nil {

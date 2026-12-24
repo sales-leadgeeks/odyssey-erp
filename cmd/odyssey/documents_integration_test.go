@@ -142,6 +142,19 @@ func TestAccessEntriesOfADocumentCount(t *testing.T) {
 		require.EqualValues(t, 0, uploads("member"))
 		f.exec(`UPDATE document_acls SET expires_at=NOW()-INTERVAL '1 minute' WHERE id=$1`, refused)
 		require.Contains(t, readers(), "member")
+		entry("USER", member, "ADMIN", "DENY")
+		require.NotContains(t, readers(), "member", "to refuse ADMIN refuses everything")
+		entry("USER", member, "ADMIN", "ALLOW")
+		require.Contains(t, readers(), "member", "another effect replaces the entry")
+		remove(f.id(`SELECT id FROM document_acls WHERE document_id=$1 AND permission='ADMIN'`, doc))
+
+		// An access that ends does not open the document to everybody.
+		f.exec(`UPDATE document_acls SET expires_at=NOW()-INTERVAL '1 minute' WHERE id=$1`, allowed)
+		require.NotContains(t, readers(), "friend")
+		require.NotContains(t, readers(), "stranger")
+		allowed = entry("USER", friend, "READ", "ALLOW")
+		require.Contains(t, readers(), "friend", "it can be given again")
+		require.NotContains(t, readers(), "stranger")
 		remove(role)
 		remove(allowed)
 		mine := entry("USER", owner, "READ", "DENY")
@@ -159,7 +172,7 @@ func TestAccessEntriesOfADocumentCount(t *testing.T) {
 		}
 		require.Equal(t, "DRAFT", f.text(`SELECT status FROM document_versions WHERE id=$1`, version))
 		require.Equal(t, http.StatusForbidden, people["friend"].do(http.MethodPost, page+"/acl", url.Values{"principal": {fmt.Sprintf("USER:%d", friend)}, "permission": {"ADMIN"}}, nil).Code)
-		require.EqualValues(t, 7, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='document' AND entity_id=$1::text AND action LIKE 'documents.access_%'`, fmt.Sprint(doc)), "each change of an entry is on record")
+		require.EqualValues(t, 11, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='document' AND entity_id=$1::text AND action LIKE 'documents.access_%'`, fmt.Sprint(doc)), "each change of an entry is on record")
 	})
 }
 
@@ -234,12 +247,24 @@ func TestADocumentFromDraftToArchive(t *testing.T) {
 	require.Contains(t, publish(b, next), "in force")
 	require.Equal(t, "ARCHIVED "+fmt.Sprint(next), f.text(`SELECT status||' '||superseded_by_version_id FROM document_versions WHERE id=$1 AND superseded_at IS NOT NULL`, version))
 
+	// The one before cannot come back by a wrong click.
+	f.exec(`UPDATE document_versions SET status='APPROVED' WHERE id=$1`, version)
+	require.NotContains(t, b.do(http.MethodGet, path+"/versions", nil, nil).Body.String(), "/publish")
+	require.Contains(t, publish(b, version), "newer version is in force")
+	f.exec(`UPDATE document_versions SET status='ARCHIVED' WHERE id=$1`, version)
+
 	archive := fmt.Sprintf("/documents/control/%d/archive", doc)
 	require.Equal(t, http.StatusForbidden, b.do(http.MethodPost, archive, url.Values{"action": {"archive"}}, nil).Code)
 	a.do(http.MethodPost, archive, url.Values{"action": {"archive"}}, nil)
 	require.Equal(t, "ARCHIVED", f.text(`SELECT status FROM documents WHERE id=$1`, doc))
 	a.upload(t, path+"/versions", "late.txt", "x", "late")
 	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM document_versions WHERE document_id=$1`, doc))
+	f.exec(`UPDATE document_versions SET status='DRAFT' WHERE id=$1`, next)
+	a.do(http.MethodPost, at(next, "submit-review"), nil, nil)
+	require.Equal(t, "DRAFT", status(next), "nothing happens to an archived document")
+	require.Equal(t, http.StatusConflict, a.sendJSON(http.MethodPost, path+"/sessions", fmt.Sprintf(`{"VersionID":%d}`, next)).Code)
+	f.exec(`UPDATE document_versions SET status='PUBLISHED' WHERE id=$1`, next)
+	require.NotRegexp(t, `<form [^>]*action="`+path+`/versions(/\d+/(submit-review|challenge|sign|review))?"`, a.do(http.MethodGet, path+"/versions", nil, nil).Body.String())
 	a.do(http.MethodPost, archive, url.Values{"action": {"restore"}}, nil)
 	require.Equal(t, "PUBLISHED", f.text(`SELECT status FROM documents WHERE id=$1`, doc))
 	require.Equal(t, "documents.archived,documents.published,documents.restored", f.text(`SELECT STRING_AGG(DISTINCT action,',' ORDER BY action) FROM audit_logs WHERE entity='document' AND entity_id=$1::text`, fmt.Sprint(doc)))
@@ -279,4 +304,97 @@ func TestTheCertifiedProfileKeepsItsDocuments(t *testing.T) {
 	require.Equal(t, http.StatusOK, reader.do(http.MethodGet, page, nil, nil).Code)
 	require.Contains(t, reader.do(http.MethodGet, "/documents/library", nil, nil).Body.String(), page)
 	require.Equal(t, http.StatusNotFound, c.do(http.MethodPost, fmt.Sprintf("/documents/control/%d/archive", doc), nil, nil).Code)
+}
+
+// TestTheListAgreesWithThePages: one function answers for a document, another for all
+// of a company, and both mean the same.
+func TestTheListAgreesWithThePages(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	users := []int64{f.user("u0", company), f.user("u1", company), f.user("u2", company)}
+	roles := []int64{f.role("r0"), f.role("r1")}
+	f.works(users[1], company, roles[0])
+	f.works(users[2], company, roles[0])
+	f.works(users[2], company, roles[1])
+	f.exec(`INSERT INTO document_classifications(company_id,code,name,created_by) SELECT $1,'K'||g,'K',$2 FROM generate_series(1,8) g`, company, users[0])
+	f.exec(`INSERT INTO documents(company_id,classification_id,document_number,title,owner_id,created_by,updated_by)
+		SELECT $1,k.id,k.code||'-'||g,'x',(ARRAY[$2::bigint,$3::bigint,$4::bigint])[g%3+1],$2,$2 FROM document_classifications k,generate_series(1,40) g WHERE k.company_id=$1`, company, users[0], users[1], users[2])
+	f.exec(`SELECT setseed(0.42)`)
+	entries := func(target, from string, share float64) {
+		f.exec(`INSERT INTO document_acls(company_id,`+target+`,principal_type,principal_id,permission,effect,granted_by,expires_at)
+			SELECT $1,x.id,CASE WHEN p.r<3 THEN 'USER' ELSE 'ROLE' END,(ARRAY[$2::bigint,$3::bigint,$4::bigint,$5::bigint,$6::bigint])[p.r+1],w,CASE WHEN random()<0.3 THEN 'DENY' ELSE 'ALLOW' END,$2,CASE WHEN random()<0.3 THEN NOW()-INTERVAL '1 day' END
+			FROM `+from+` x,(SELECT generate_series(0,4) r) p,UNNEST(ARRAY['READ','WRITE','SIGN','ADMIN','OLD']) w WHERE x.company_id=$1 AND random()<$7`,
+			company, users[0], users[1], users[2], roles[0], roles[1], share)
+	}
+	entries("document_id", "documents", 0.03)
+	entries("classification_id", "document_classifications", 0.02)
+	for _, inCompany := range []bool{false, true} {
+		for _, user := range users {
+			require.Equal(t, "320 0", f.text(`SELECT COUNT(*)||' '||COUNT(*) FILTER (WHERE document_may(d.id,$2,'READ',$3)=(d.id IN (SELECT documents_hidden($1,$2,$3)))) FROM documents d WHERE company_id=$1`, company, user, inCompany))
+			hidden := f.id(`SELECT COUNT(*) FROM documents_hidden($1,$2,$3)`, company, user, inCompany)
+			require.Greater(t, hidden, int64(20))
+			require.Less(t, hidden, int64(300))
+		}
+	}
+}
+
+// TestSigningAndRejectingAtOnce: a version that has been rejected is not signed.
+func TestSigningAndRejectingAtOnce(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	f.user("author", company, append([]string{"documents.admin"}, writer...)...)
+	l := library{f, company}
+	a := f.signIn("author")
+	doc := l.document(a, "Policy", 0)
+	for i := range 8 {
+		f.user(fmt.Sprint("signer", i), company, writer...)
+		f.user(fmt.Sprint("judge", i), company, writer...)
+		signer, judge := f.signIn(fmt.Sprint("signer", i)), f.signIn(fmt.Sprint("judge", i))
+		version := l.version(a, doc)
+		at := func(action string) string {
+			return fmt.Sprintf("/documents/library/%d/versions/%d/%s", doc, version, action)
+		}
+		a.do(http.MethodPost, at("submit-review"), nil, nil)
+		signer.do(http.MethodPost, at("challenge"), nil, nil)
+		challenge := f.text(`SELECT challenge_id::text FROM document_signature_challenges WHERE document_version_id=$1`, version)
+		step := f.text(`SELECT id::text FROM document_review_steps WHERE document_version_id=$1`, version)
+		peers := [2]int{200000 + 1000*i, 400000 + 1000*i}
+		signer.peer, judge.peer = &peers[0], &peers[1]
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			signer.do(http.MethodPost, at("sign"), url.Values{"challenge_id": {challenge}, "meaning": {"Read"}, "credential": {suitePassword}}, nil)
+		})
+		wg.Go(func() {
+			judge.do(http.MethodPost, at("review"), url.Values{"step_id": {step}, "decision": {"REJECTED"}}, nil)
+		})
+		wg.Wait()
+		require.Equal(t, "REJECTED", f.text(`SELECT status FROM document_versions WHERE id=$1`, version))
+	}
+	require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM document_signatures g JOIN document_review_steps s ON s.document_version_id=g.document_version_id JOIN document_review_decisions q ON q.review_step_id=s.id
+		WHERE g.company_id=$1 AND g.signed_at>q.decided_at AND g.xmin::text::bigint>q.xmin::text::bigint`, company))
+}
+
+// TestAPortalUploadIsADocumentOrNothing: a file that the classification refuses leaves
+// no empty document, and numbers that are taken are passed over.
+func TestAPortalUploadIsADocumentOrNothing(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, customer, _ := f.company("A")
+	user := f.user("buyer", company)
+	f.exec(`INSERT INTO portal_users(company_id,user_id,portal_type,customer_id) VALUES($1,$2,'CUSTOMER',$3)`, company, user, customer)
+	c := f.signIn("buyer")
+	send := func(name string) int {
+		return c.upload(t, "/portal/customer/documents", name, "content", "order").Code
+	}
+	stored := func() string {
+		return f.text(`SELECT COUNT(DISTINCT d.id)||' '||COUNT(v.id) FROM documents d LEFT JOIN document_versions v ON v.document_id=d.id WHERE d.company_id=$1`, company)
+	}
+	require.Equal(t, http.StatusOK, send("order.pdf"))
+	require.Equal(t, "1 1", stored())
+	f.exec(`UPDATE document_classifications SET allowed_extensions=ARRAY['pdf'] WHERE company_id=$1`, company)
+	require.Equal(t, http.StatusOK, send("order.pdf"))
+	require.Equal(t, http.StatusUnprocessableEntity, send("order.exe"))
+	require.Equal(t, "2 2", stored())
+	f.exec(`UPDATE document_numbering_rules SET sequence_current=1 WHERE company_id=$1`, company)
+	require.Equal(t, http.StatusOK, send("order.pdf"))
+	require.Equal(t, "3 3", stored())
 }

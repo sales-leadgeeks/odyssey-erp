@@ -94,16 +94,30 @@ func (s *Service) Create(ctx context.Context, req CreateDocumentRequest) (Docume
 	return doc, err
 }
 
-// takeNumber takes the next number of the rule for the category, or for the company.
+// takeNumber takes the next number of the rule for the category, or for the company,
+// and passes over numbers that documents of another rule or an import have.
 func (s *Service) takeNumber(ctx context.Context, tx *Repository, companyID, categoryID int64) (string, error) {
-	rule, err := tx.queries.TakeDocumentSequence(ctx, sqlc.TakeDocumentSequenceParams{CompanyID: companyID, CategoryID: categoryID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrNumberingRuleNotFound
+	for range 1000 {
+		rule, err := tx.queries.TakeDocumentSequence(ctx, sqlc.TakeDocumentSequenceParams{CompanyID: companyID, CategoryID: categoryID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrNumberingRuleNotFound
+		}
+		if err != nil {
+			return "", err
+		}
+		number := s.numberFrom(rule.Pattern, rule.Prefix.String, rule.Suffix.String, rule.Number)
+		var taken bool
+		if err := tx.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM documents WHERE company_id=$1 AND document_number=$2)`, companyID, number).Scan(&taken); err != nil {
+			return "", err
+		}
+		if !taken {
+			return number, nil
+		}
+		if sequencePlace.FindString(rule.Pattern) == "" {
+			break // the rule makes one number only
+		}
 	}
-	if err != nil {
-		return "", err
-	}
-	return s.numberFrom(rule.Pattern, rule.Prefix.String, rule.Suffix.String, rule.Number), nil
+	return "", ErrNumbersTaken
 }
 
 // Get loads a single document.
@@ -236,9 +250,6 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 		req.ClassificationID = doc.ClassificationID
 	}
 
-	if doc.Status == StatusArchived && s.Controlled() {
-		return DocumentVersion{}, ErrArchived
-	}
 	if req.BlobID != nil {
 		blob, err := s.repo.GetBlob(ctx, *req.BlobID)
 		if err != nil {
@@ -252,8 +263,12 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 	var version DocumentVersion
 	err = s.repo.InTx(ctx, func(tx *Repository) error {
 		// Two uploads at once get two numbers.
-		if _, err := tx.db.Exec(ctx, `SELECT 1 FROM documents WHERE id=$1 FOR UPDATE`, req.DocumentID); err != nil {
+		var status Status
+		if err := tx.db.QueryRow(ctx, `SELECT status FROM documents WHERE id=$1 FOR UPDATE`, req.DocumentID).Scan(&status); err != nil {
 			return err
+		}
+		if status == StatusArchived && s.Controlled() {
+			return ErrArchived
 		}
 		latest, err := tx.GetLatestVersion(ctx, req.DocumentID)
 		if err != nil && !errors.Is(err, ErrDocumentVersionNotFound) {
@@ -268,7 +283,7 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 		if version, err = tx.InsertDocumentVersion(ctx, req); err != nil {
 			return err
 		}
-		if doc.Status == StatusPublished {
+		if status == StatusPublished {
 			return nil // the published version stays in force
 		}
 		return tx.SetCurrentVersion(ctx, req.DocumentID, version.ID)
@@ -304,6 +319,7 @@ func (s *Service) UploadAndCreateVersion(ctx context.Context, file io.Reader, si
 	// 2. Stat object to get final checksum and metadata
 	info, err := s.storage.Stat(ctx, key)
 	if err != nil {
+		s.discardBlob(ctx, req.CompanyID, 0, key)
 		return DocumentVersion{}, fmt.Errorf("storage stat: %w", err)
 	}
 
@@ -339,6 +355,9 @@ func (s *Service) UploadAndCreateVersion(ctx context.Context, file io.Reader, si
 // basis; failures are logged because the caller already has an error to
 // report.
 func (s *Service) discardBlob(ctx context.Context, companyID, blobID int64, key string) {
+	// The user may have gone, which is why the upload failed.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
 	if blobID > 0 {
 		if err := s.repo.DeleteBlob(ctx, blobID, companyID); err != nil {
 			slog.WarnContext(ctx, "documents: discard blob row", slog.Int64("blob_id", blobID), slog.Any("error", err))
@@ -473,9 +492,12 @@ func (s *Service) SubmitForReview(ctx context.Context, companyID, versionID, act
 		return DocumentVersion{}, errors.New("documents: company, version and actor are required")
 	}
 	err := s.repo.InTx(ctx, func(tx *Repository) error {
-		status, err := tx.LockVersionStatus(ctx, versionID)
+		status, archived, err := tx.LockVersionStatus(ctx, versionID)
 		if err != nil {
 			return err
+		}
+		if archived && s.Controlled() {
+			return ErrArchived
 		}
 		version, err := tx.GetDocumentVersion(ctx, versionID)
 		if err != nil {
@@ -520,9 +542,12 @@ func (s *Service) RecordReviewDecision(ctx context.Context, req ReviewDecisionRe
 	}
 	var decision DocumentReviewDecision
 	err := s.repo.InTx(ctx, func(tx *Repository) error {
-		status, err := tx.LockVersionStatus(ctx, req.DocumentVersionID)
+		status, archived, err := tx.LockVersionStatus(ctx, req.DocumentVersionID)
 		if err != nil {
 			return err
+		}
+		if archived && s.Controlled() {
+			return ErrArchived
 		}
 		version, err := tx.GetDocumentVersion(ctx, req.DocumentVersionID)
 		if err != nil {
@@ -658,7 +683,7 @@ func (s *Service) SignDocument(ctx context.Context, req SignDocumentRequest) (Do
 	if req.authMethod == "" {
 		req.authMethod = SignatureAuthMethodSession
 	}
-	return s.repo.SignWithChallenge(ctx, req, strconv.Itoa(version.VersionNumber), recordHash, SignaturePolicyVersion, req.authMethod)
+	return s.repo.SignWithChallenge(ctx, req, strconv.Itoa(version.VersionNumber), recordHash, SignaturePolicyVersion, req.authMethod, s.signable)
 }
 
 // ApplyRetention applies retention policies to a document version.

@@ -695,6 +695,18 @@ func (r *Repository) InsertACL(ctx context.Context, req CreateACLRequest) (Docum
 	if req.ExpiresAt != nil {
 		expiresAt = pgtype.Timestamptz{Time: *req.ExpiresAt, Valid: true}
 	}
+	if err := r.queries.ReplaceDocumentACL(ctx, sqlc.ReplaceDocumentACLParams{
+		CompanyID:        req.CompanyID,
+		DocumentID:       documentID,
+		ClassificationID: classificationID,
+		PrincipalType:    req.PrincipalType,
+		PrincipalID:      principalID,
+		Permission:       req.Permission,
+		Effect:           effect,
+		ExpiresAt:        expiresAt,
+	}); err != nil {
+		return DocumentACL{}, err
+	}
 	id, err := r.queries.InsertDocumentACL(ctx, sqlc.InsertDocumentACLParams{
 		CompanyID:        req.CompanyID,
 		DocumentID:       documentID,
@@ -854,17 +866,14 @@ func (r *Repository) GetReviewStep(ctx context.Context, id int64) (DocumentRevie
 	}, nil
 }
 
-// LockVersionStatus locks a version row for the rest of the transaction
-// and returns its current status.
-func (r *Repository) LockVersionStatus(ctx context.Context, versionID int64) (Status, error) {
-	status, err := r.queries.LockDocumentVersionStatus(ctx, versionID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", ErrDocumentVersionNotFound
-		}
-		return "", err
+// LockVersionStatus locks a version for the rest of the transaction and returns its
+// status, and whether its document is archived.
+func (r *Repository) LockVersionStatus(ctx context.Context, versionID int64) (status Status, archived bool, err error) {
+	row, err := r.queries.LockDocumentVersionStatus(ctx, versionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, ErrDocumentVersionNotFound
 	}
-	return Status(status), nil
+	return Status(row.Status), Status(row.DocumentStatus) == StatusArchived, err
 }
 
 func (r *Repository) InsertReviewStep(ctx context.Context, step DocumentReviewStep) error {
@@ -1183,13 +1192,20 @@ func (r *Repository) InsertSignature(ctx context.Context, req SignDocumentReques
 // UPDATE (unused and unexpired), so of concurrent attempts with one
 // challenge exactly one can sign; a challenge of another company, version or
 // signer is refused without being consumed.
-func (r *Repository) SignWithChallenge(ctx context.Context, req SignDocumentRequest, recordVersion, recordHash string, policyVersion int, authMethod string) (DocumentSignature, error) {
+func (r *Repository) SignWithChallenge(ctx context.Context, req SignDocumentRequest, recordVersion, recordHash string, policyVersion int, authMethod string, allowed func(Status, bool) error) (DocumentSignature, error) {
 	pgUUID, err := parseChallengeID(req.ChallengeID)
 	if err != nil {
 		return DocumentSignature{}, err
 	}
 	var sig DocumentSignature
 	err = r.InTx(ctx, func(tx *Repository) error {
+		status, archived, err := tx.LockVersionStatus(ctx, req.DocumentVersionID)
+		if err != nil {
+			return err
+		}
+		if err := allowed(status, archived); err != nil {
+			return err
+		}
 		challenge, err := tx.queries.ConsumeDocumentSignatureChallenge(ctx, pgUUID)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {

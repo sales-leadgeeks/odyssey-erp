@@ -96,10 +96,10 @@ func expectEmployee(db pgxmock.PgxPoolIface, company int64) {
 		WillReturnRows(pgxmock.NewRows([]string{"id", "user_id"}).AddRow(employeeID, ptr(managerID)))
 }
 
-const documentSQL = "SELECT d.id FROM documents d WHERE d.id=$1 AND d.company_id=$2"
+const documentSQL = "SELECT d.id FROM documents d WHERE d.id=$1 AND d.company_id=$2 AND (d.owner_id=$3 OR document_may(d.id,$3,'READ',FALSE)"
 
 func expectDocument(db pgxmock.PgxPoolIface) {
-	db.ExpectQuery(regexp.QuoteMeta(documentSQL)).WithArgs(documentID, companyA).
+	db.ExpectQuery(regexp.QuoteMeta(documentSQL)).WithArgs(documentID, companyA, userID).
 		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(documentID))
 }
 
@@ -174,7 +174,7 @@ func TestSubmitCrossTenantDocumentRejected(t *testing.T) {
 	db, svc, audit := newService(t, &approvalsStore{onCreate: func(approvals.Submission) { called = true }})
 	expectEmployee(db, companyA)
 	// Document 300 belongs to company B; the company-scoped lookup finds nothing.
-	db.ExpectQuery(regexp.QuoteMeta(documentSQL)).WithArgs(documentID, companyA).WillReturnError(pgx.ErrNoRows)
+	db.ExpectQuery(regexp.QuoteMeta(documentSQL)).WithArgs(documentID, companyA, userID).WillReturnError(pgx.ErrNoRows)
 	db.ExpectRollback()
 
 	_, err := svc.Submit(context.Background(), submitInput())

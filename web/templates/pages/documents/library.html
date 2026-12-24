@@ -8,9 +8,9 @@
             <p class="page-subtitle">Dokumen terkendali dengan versi, tinjauan, dan akses. / Controlled documents with versions, reviews and access.</p>
         </div>
         <div class="page-header__actions">
-            <a href="/documents/categories" class="btn btn--secondary">Kategori / Categories</a>
-            <a href="/documents/classifications" class="btn btn--secondary">Klasifikasi / Classifications</a>
-            <a href="/documents/library/new" class="btn btn--primary">Dokumen baru / New document</a>
+            {{ if .Data.Admin }}<a href="/documents/categories" class="btn btn--secondary">Kategori / Categories</a>
+            <a href="/documents/classifications" class="btn btn--secondary">Klasifikasi / Classifications</a>{{ end }}
+            {{ if .Data.MayAdd }}<a href="/documents/library/new" class="btn btn--primary">Dokumen baru / New document</a>{{ end }}
         </div>
     </header>
     <div class="page-content">

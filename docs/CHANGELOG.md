@@ -73,7 +73,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   classification. Read the queries at the top of migration `000168`: they list
   documents that will no longer be open to everybody with the permission. `v0.10-core`
   keeps what its certification describes. The list of documents, which was always
-  empty, shows them.
+  empty, shows them. Migrate before replacing the programs, and when going back
+  replace the programs first: every list of documents uses a function of `000168`.
+- Forms with files are limited to `MAX_UPLOAD_MB` (50) megabytes, and their temporary
+  files are removed.
 - Budgets belong to a company and have pages under `/accounting/budgets`. Migration
   `000170` gives existing ones the company of their account, or the only one there is;
   the query at its top lists the rest, which nobody sees until they are entered for a

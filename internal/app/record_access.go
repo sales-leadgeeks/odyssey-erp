@@ -621,6 +621,7 @@ func recordAccess(db shared.RowQuerier, routes chi.Routes, logger *slog.Logger) 
 				return
 			}
 			fields, err := requestFields(w, r)
+			defer shared.RemoveUploads(r) // parsed here when the token came in a header
 			if err != nil {
 				var tooLarge *http.MaxBytesError
 				if errors.As(err, &tooLarge) || errors.Is(err, errTooManyRecords) {

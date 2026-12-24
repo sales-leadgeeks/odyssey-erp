@@ -53,6 +53,9 @@ type Config struct {
 	// SignedInRequests is how many requests a minute one signed-in user may make.
 	SignedInRequests int `envconfig:"REQUESTS_PER_USER_MINUTE" default:"300"`
 
+	// MaxUploadMB is the largest form with files that is read.
+	MaxUploadMB int64 `envconfig:"MAX_UPLOAD_MB" default:"50"`
+
 	// TrustedProxies are the networks of our own reverse proxies. Only their
 	// forwarding headers are believed, and entries of theirs are passed over.
 	// Empty means one proxy on this host or in a private network.
@@ -139,6 +142,9 @@ func LoadConfig() (*Config, error) {
 	// A list with a mistake in it must not fall back to the built-in one.
 	if _, err := parseTrustedProxies(cfg.TrustedProxies); err != nil {
 		return nil, err
+	}
+	if cfg.MaxUploadMB < 1 || cfg.MaxUploadMB > 10240 {
+		return nil, errors.New("MAX_UPLOAD_MB must be between 1 and 10240")
 	}
 	if cfg.PGMaxConns < 0 {
 		return nil, errors.New("PG_MAX_CONNS must not be negative")

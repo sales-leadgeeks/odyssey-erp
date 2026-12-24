@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -35,6 +36,8 @@ var (
 	ErrNotSignable       = errors.New("documents: version cannot be signed in this state")
 	ErrNotPublishable    = errors.New("documents: version is not approved")
 	ErrSignatureMissing  = errors.New("documents: classification asks for a signature")
+	ErrOlderVersion      = errors.New("documents: a newer version is in force")
+	ErrNumbersTaken      = errors.New("documents: numbering rule gives numbers that are taken")
 	ErrArchived          = errors.New("documents: document is archived")
 	ErrFileType          = errors.New("documents: file type is not allowed for the classification")
 	ErrFileSize          = errors.New("documents: file is larger than the classification allows")
@@ -48,6 +51,8 @@ func init() {
 		ErrNotSignable:       "Hanya versi yang sedang ditinjau, disetujui, atau terbit yang ditandatangani / Only a version under review, approved or published is signed",
 		ErrNotPublishable:    "Versi ini harus disetujui dahulu / This version has to be approved first",
 		ErrSignatureMissing:  "Klasifikasi ini mewajibkan tanda tangan sebelum terbit / This classification asks for a signature before publishing",
+		ErrOlderVersion:      "Versi yang lebih baru sudah berlaku / A newer version is in force already",
+		ErrNumbersTaken:      "Aturan penomoran ini hanya menghasilkan nomor yang sudah dipakai / This numbering rule only gives numbers that are taken",
 		ErrArchived:          "Dokumen ini diarsipkan; aktifkan lagi dahulu / This document is archived; bring it back first",
 		ErrFileType:          "Jenis berkas ini tidak diizinkan untuk klasifikasinya / This type of file is not allowed for the classification",
 		ErrFileSize:          "Berkas ini lebih besar dari yang diizinkan klasifikasinya / This file is larger than the classification allows",
@@ -149,17 +154,10 @@ func (s *Service) SignProven(ctx context.Context, req SignDocumentRequest, crede
 	if !s.Controlled() {
 		return s.SignDocument(ctx, req)
 	}
-	version, err := s.repo.GetDocumentVersion(ctx, req.DocumentVersionID)
-	if err != nil {
-		return DocumentSignature{}, err
-	}
-	if version.Status != StatusUnderReview && version.Status != StatusApproved && version.Status != StatusPublished {
-		return DocumentSignature{}, ErrNotSignable
-	}
 	if strings.TrimSpace(req.Meaning) == "" {
 		return DocumentSignature{}, ErrSignatureMeaningRequired
 	}
-	err = pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) (err error) {
 		req.authMethod, err = s.checker.Prove(ctx, tx, req.SignerID, credential)
 		return err
 	})
@@ -172,16 +170,51 @@ func (s *Service) SignProven(ctx context.Context, req SignDocumentRequest, crede
 	return s.SignDocument(ctx, req)
 }
 
+// signable refuses a signature that the state of the version or document does not
+// allow. It is asked while both are locked.
+func (s *Service) signable(status Status, archived bool) error {
+	switch {
+	case !s.Controlled():
+		return nil
+	case archived:
+		return ErrArchived
+	case status != StatusUnderReview && status != StatusApproved && status != StatusPublished:
+		return ErrNotSignable
+	}
+	return nil
+}
+
+// CreateWithFile creates a document together with its first version. When the file is
+// refused or cannot be stored, there is no document either.
+func (s *Service) CreateWithFile(ctx context.Context, req CreateDocumentRequest, file io.Reader, size int64, mimeType, name, summary string) (Document, error) {
+	if err := s.allowsFile(ctx, req.ClassificationID, name, size); err != nil {
+		return Document{}, err
+	}
+	doc, err := s.Create(ctx, req)
+	if err != nil {
+		return Document{}, err
+	}
+	_, err = s.UploadAndCreateVersion(ctx, file, size, mimeType, CreateVersionRequest{CompanyID: req.CompanyID, DocumentID: doc.ID, Description: summary, ActorID: req.ActorID, FileName: name})
+	if err != nil {
+		if _, cleanup := s.repo.pool.Exec(context.WithoutCancel(ctx), `DELETE FROM documents d WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM document_versions v WHERE v.document_id=d.id)`, doc.ID); cleanup != nil {
+			return Document{}, errors.Join(err, cleanup)
+		}
+		return Document{}, err
+	}
+	return doc, nil
+}
+
 // Publish makes an approved version the one that is in force. The version before it
 // is superseded.
 func (s *Service) Publish(ctx context.Context, companyID, versionID, actorID int64) (Document, error) {
 	var documentID int64
 	err := pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
 		var documentStatus, status Status
-		var approval, signature, signed bool
-		err := tx.QueryRow(ctx, `SELECT d.id,d.status,v.status,c.requires_approval,c.requires_signature,EXISTS (SELECT 1 FROM document_signatures s WHERE s.document_version_id=v.id)
+		var approval, signature, signed, older bool
+		err := tx.QueryRow(ctx, `SELECT d.id,d.status,v.status,c.requires_approval,c.requires_signature,EXISTS (SELECT 1 FROM document_signatures s WHERE s.document_version_id=v.id),
+				EXISTS (SELECT 1 FROM document_versions n WHERE n.document_id=v.document_id AND n.version_number>v.version_number AND n.status IN ('PUBLISHED','EFFECTIVE'))
 			FROM document_versions v JOIN documents d ON d.id=v.document_id JOIN document_classifications c ON c.id=d.classification_id
-			WHERE v.id=$1 AND v.company_id=$2 FOR UPDATE OF d,v`, versionID, companyID).Scan(&documentID, &documentStatus, &status, &approval, &signature, &signed)
+			WHERE v.id=$1 AND v.company_id=$2 FOR UPDATE OF d,v`, versionID, companyID).Scan(&documentID, &documentStatus, &status, &approval, &signature, &signed, &older)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return ErrDocumentVersionNotFound
@@ -189,12 +222,14 @@ func (s *Service) Publish(ctx context.Context, companyID, versionID, actorID int
 			return err
 		case documentStatus == StatusArchived:
 			return ErrArchived
+		case older:
+			return ErrOlderVersion
 		case status != StatusApproved && (approval || status != StatusDraft):
 			return ErrNotPublishable
 		case signature && !signed:
 			return ErrSignatureMissing
 		}
-		if _, err := tx.Exec(ctx, `UPDATE document_versions SET status='ARCHIVED',superseded_at=NOW(),superseded_by_version_id=$2 WHERE document_id=$1 AND status='PUBLISHED'`, documentID, versionID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE document_versions SET status='ARCHIVED',superseded_at=NOW(),superseded_by_version_id=$2 WHERE document_id=$1 AND status IN ('PUBLISHED','EFFECTIVE')`, documentID, versionID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE document_versions SET status='PUBLISHED',effective_at=NOW() WHERE id=$1`, versionID); err != nil {
@@ -214,7 +249,7 @@ func (s *Service) Publish(ctx context.Context, companyID, versionID, actorID int
 // SetArchived takes a document out of use, or brings it back as it was.
 func (s *Service) SetArchived(ctx context.Context, companyID, documentID, actorID int64, archived bool) error {
 	return pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
-		done, err := tx.Exec(ctx, `UPDATE documents d SET status=CASE WHEN $4 THEN 'ARCHIVED' WHEN EXISTS (SELECT 1 FROM document_versions v WHERE v.document_id=d.id AND v.status='PUBLISHED') THEN 'PUBLISHED' ELSE 'DRAFT' END,
+		done, err := tx.Exec(ctx, `UPDATE documents d SET status=CASE WHEN $4 THEN 'ARCHIVED' WHEN EXISTS (SELECT 1 FROM document_versions v WHERE v.document_id=d.id AND v.status IN ('PUBLISHED','EFFECTIVE')) THEN 'PUBLISHED' ELSE 'DRAFT' END,
 			effective_to=CASE WHEN $4 THEN NOW() END,updated_by=$3,updated_at=NOW() WHERE id=$1 AND company_id=$2 AND (status='ARCHIVED')<>$4`, documentID, companyID, actorID, archived)
 		if err != nil || done.RowsAffected() == 0 {
 			return err
@@ -341,6 +376,7 @@ type VersionPage struct {
 	Signatures string
 	Challenge  string // an open challenge of the viewer
 	Own        bool   // the viewer wrote it
+	Older      bool   // a newer version is in force
 }
 
 // Versions lists the versions of a document, newest first.
@@ -350,8 +386,10 @@ func (s *Service) Versions(ctx context.Context, companyID, documentID, viewerID 
 		return nil, err
 	}
 	pages := make([]VersionPage, len(versions))
+	newer := false // newest first
 	for i, version := range versions {
-		pages[i] = VersionPage{DocumentVersion: version, Own: version.CreatedBy == viewerID}
+		pages[i] = VersionPage{DocumentVersion: version, Own: version.CreatedBy == viewerID, Older: newer}
+		newer = newer || version.Status == StatusPublished || version.Status == "EFFECTIVE"
 		err := s.repo.pool.QueryRow(ctx, `SELECT
 			COALESCE((SELECT id FROM document_review_steps WHERE document_version_id=$1 AND status='PENDING' ORDER BY step_order LIMIT 1),0),
 			COALESCE((SELECT q.decision||' · '||u.email||COALESCE(' · '||NULLIF(q.comment,''),'') FROM document_review_decisions q JOIN document_review_steps t ON t.id=q.review_step_id JOIN users u ON u.id=q.reviewer_id WHERE t.document_version_id=$1 ORDER BY q.id DESC LIMIT 1),''),

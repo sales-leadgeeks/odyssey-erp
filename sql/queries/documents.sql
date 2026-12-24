@@ -99,7 +99,7 @@ WHERE d.company_id = sqlc.arg(company_id)
   AND (sqlc.arg(search)::text = '' OR d.title ILIKE '%' || sqlc.arg(search) || '%'
        OR d.description ILIKE '%' || sqlc.arg(search) || '%'
        OR d.document_number ILIKE '%' || sqlc.arg(search) || '%')
-  AND (sqlc.arg(every)::boolean OR document_may(d.id, sqlc.arg(viewer_id)::bigint, 'READ', sqlc.arg(roles_in_company)::boolean))
+  AND (sqlc.arg(every)::boolean OR d.id NOT IN (SELECT documents_hidden(sqlc.arg(company_id)::bigint, sqlc.arg(viewer_id)::bigint, sqlc.arg(roles_in_company)::boolean)))
 ORDER BY d.updated_at DESC, d.id DESC
 LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
@@ -174,8 +174,11 @@ SET current_version_id = $2, updated_at = NOW()
 WHERE id = $1;
 
 -- name: LockDocumentVersionStatus :one
--- Serialises review transitions on one version within a transaction.
-SELECT status FROM document_versions WHERE id = $1 FOR UPDATE;
+-- Serialises what changes the state of one version, and keeps its document from being
+-- archived meanwhile.
+SELECT v.status, d.status AS document_status
+FROM document_versions v JOIN documents d ON d.id = v.document_id
+WHERE v.id = $1 FOR UPDATE OF v FOR SHARE OF d;
 
 -- name: UpdateDocumentVersionStatus :exec
 UPDATE document_versions
@@ -206,6 +209,18 @@ SELECT EXISTS (
 -- =============================================================================
 -- DOCUMENT ACLS
 -- =============================================================================
+
+-- name: ReplaceDocumentACL :exec
+-- Somebody has one entry for each permission. Another effect or time, or one that has
+-- ended, gives way to the new entry; the same one again is left for the insert to refuse.
+DELETE FROM document_acls a
+WHERE a.company_id = sqlc.arg(company_id)::bigint
+  AND a.document_id IS NOT DISTINCT FROM sqlc.narg(document_id)::bigint
+  AND a.classification_id IS NOT DISTINCT FROM sqlc.narg(classification_id)::bigint
+  AND a.principal_type = sqlc.arg(principal_type)::varchar
+  AND a.principal_id = sqlc.arg(principal_id)::bigint
+  AND a.permission = sqlc.arg(permission)::varchar
+  AND (a.effect <> sqlc.arg(effect)::varchar OR a.expires_at IS DISTINCT FROM sqlc.narg(expires_at)::timestamptz OR a.expires_at <= NOW());
 
 -- name: InsertDocumentACL :one
 -- The table's UNIQUE key includes the nullable document_id/classification_id,
@@ -543,7 +558,7 @@ FROM doc_search_indices i
 JOIN documents d ON i.document_id = d.id
 JOIN document_versions v ON i.document_version_id = v.id
 WHERE d.company_id = sqlc.arg(company_id)
-AND (sqlc.arg(every)::boolean OR document_may(d.id, sqlc.arg(viewer_id)::bigint, 'READ', sqlc.arg(roles_in_company)::boolean))
+AND (sqlc.arg(every)::boolean OR d.id NOT IN (SELECT documents_hidden(sqlc.arg(company_id)::bigint, sqlc.arg(viewer_id)::bigint, sqlc.arg(roles_in_company)::boolean)))
 AND to_tsvector('english', coalesce(i.title, '') || ' ' || coalesce(i.content, '') || ' ' || coalesce(i.keywords, ''))
     @@ plainto_tsquery('english', sqlc.arg(query))
 ORDER BY ts_rank(

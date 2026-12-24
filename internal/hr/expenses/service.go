@@ -230,7 +230,9 @@ func (s *Service) Submit(ctx context.Context, in SubmitInput) (Claim, error) {
 
 	if in.DocumentID != nil {
 		var docID int64
-		err = tx.QueryRow(ctx, `SELECT d.id FROM documents d WHERE d.id=$1 AND d.company_id=$2`, *in.DocumentID, in.CompanyID).Scan(&docID)
+		// Their own, or one they may open: the answer does not tell of others.
+		err = tx.QueryRow(ctx, `SELECT d.id FROM documents d WHERE d.id=$1 AND d.company_id=$2 AND (d.owner_id=$3 OR document_may(d.id,$3,'READ',FALSE)
+			AND EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id=ur.role_id JOIN permissions p ON p.id=rp.permission_id WHERE ur.user_id=$3 AND p.name IN ('documents.view','documents.admin')))`, *in.DocumentID, in.CompanyID, in.UserID).Scan(&docID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Claim{}, ErrDocumentNotFound
 		}

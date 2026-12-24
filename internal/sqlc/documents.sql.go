@@ -1004,7 +1004,6 @@ func (q *Queries) InsertDocument(ctx context.Context, arg InsertDocumentParams) 
 }
 
 const insertDocumentACL = `-- name: InsertDocumentACL :one
-
 INSERT INTO document_acls (company_id, document_id, classification_id, principal_type, principal_id, permission, effect, granted_by, expires_at)
 SELECT $1::bigint, $2::bigint, $3::bigint,
        $4::varchar, $5::bigint, $6::varchar,
@@ -1033,9 +1032,6 @@ type InsertDocumentACLParams struct {
 	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
 }
 
-// =============================================================================
-// DOCUMENT ACLS
-// =============================================================================
 // The table's UNIQUE key includes the nullable document_id/classification_id,
 // so it never fires for document grants (classification_id IS NULL); the
 // NOT EXISTS guard makes a repeated grant return no row instead.
@@ -1797,7 +1793,7 @@ WHERE d.company_id = $1
   AND ($6::text = '' OR d.title ILIKE '%' || $6 || '%'
        OR d.description ILIKE '%' || $6 || '%'
        OR d.document_number ILIKE '%' || $6 || '%')
-  AND ($7::boolean OR document_may(d.id, $8::bigint, 'READ', $9::boolean))
+  AND ($7::boolean OR d.id NOT IN (SELECT documents_hidden($1::bigint, $8::bigint, $9::boolean)))
 ORDER BY d.updated_at DESC, d.id DESC
 LIMIT $11 OFFSET $10
 `
@@ -1939,15 +1935,23 @@ func (q *Queries) ListExpiredDocumentRetention(ctx context.Context) ([]ListExpir
 }
 
 const lockDocumentVersionStatus = `-- name: LockDocumentVersionStatus :one
-SELECT status FROM document_versions WHERE id = $1 FOR UPDATE
+SELECT v.status, d.status AS document_status
+FROM document_versions v JOIN documents d ON d.id = v.document_id
+WHERE v.id = $1 FOR UPDATE OF v FOR SHARE OF d
 `
 
-// Serialises review transitions on one version within a transaction.
-func (q *Queries) LockDocumentVersionStatus(ctx context.Context, id int64) (string, error) {
+type LockDocumentVersionStatusRow struct {
+	Status         string `json:"status"`
+	DocumentStatus string `json:"document_status"`
+}
+
+// Serialises what changes the state of one version, and keeps its document from being
+// archived meanwhile.
+func (q *Queries) LockDocumentVersionStatus(ctx context.Context, id int64) (LockDocumentVersionStatusRow, error) {
 	row := q.db.QueryRow(ctx, lockDocumentVersionStatus, id)
-	var status string
-	err := row.Scan(&status)
-	return status, err
+	var i LockDocumentVersionStatusRow
+	err := row.Scan(&i.Status, &i.DocumentStatus)
+	return i, err
 }
 
 const markDocumentRetentionExpired = `-- name: MarkDocumentRetentionExpired :exec
@@ -1977,13 +1981,55 @@ func (q *Queries) ReleaseLegalHold(ctx context.Context, arg ReleaseLegalHoldPara
 	return err
 }
 
+const replaceDocumentACL = `-- name: ReplaceDocumentACL :exec
+
+DELETE FROM document_acls a
+WHERE a.company_id = $1::bigint
+  AND a.document_id IS NOT DISTINCT FROM $2::bigint
+  AND a.classification_id IS NOT DISTINCT FROM $3::bigint
+  AND a.principal_type = $4::varchar
+  AND a.principal_id = $5::bigint
+  AND a.permission = $6::varchar
+  AND (a.effect <> $7::varchar OR a.expires_at IS DISTINCT FROM $8::timestamptz OR a.expires_at <= NOW())
+`
+
+type ReplaceDocumentACLParams struct {
+	CompanyID        int64              `json:"company_id"`
+	DocumentID       pgtype.Int8        `json:"document_id"`
+	ClassificationID pgtype.Int8        `json:"classification_id"`
+	PrincipalType    string             `json:"principal_type"`
+	PrincipalID      int64              `json:"principal_id"`
+	Permission       string             `json:"permission"`
+	Effect           string             `json:"effect"`
+	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
+}
+
+// =============================================================================
+// DOCUMENT ACLS
+// =============================================================================
+// Somebody has one entry for each permission. Another effect or time, or one that has
+// ended, gives way to the new entry; the same one again is left for the insert to refuse.
+func (q *Queries) ReplaceDocumentACL(ctx context.Context, arg ReplaceDocumentACLParams) error {
+	_, err := q.db.Exec(ctx, replaceDocumentACL,
+		arg.CompanyID,
+		arg.DocumentID,
+		arg.ClassificationID,
+		arg.PrincipalType,
+		arg.PrincipalID,
+		arg.Permission,
+		arg.Effect,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
 const searchDocumentsFullText = `-- name: SearchDocumentsFullText :many
 SELECT d.id, d.company_id, d.category_id, d.classification_id, d.numbering_rule_id, d.document_number, d.title, d.description, d.owner_id, d.status, d.effective_from, d.effective_to, d.current_version_id, d.migration_source, d.migration_source_id, d.created_at, d.created_by, d.updated_at, d.updated_by, v.version_number
 FROM doc_search_indices i
 JOIN documents d ON i.document_id = d.id
 JOIN document_versions v ON i.document_version_id = v.id
 WHERE d.company_id = $1
-AND ($2::boolean OR document_may(d.id, $3::bigint, 'READ', $4::boolean))
+AND ($2::boolean OR d.id NOT IN (SELECT documents_hidden($1::bigint, $3::bigint, $4::boolean)))
 AND to_tsvector('english', coalesce(i.title, '') || ' ' || coalesce(i.content, '') || ' ' || coalesce(i.keywords, ''))
     @@ plainto_tsquery('english', $5)
 ORDER BY ts_rank(

@@ -11,7 +11,7 @@
         <div class="page-header__actions"><a href="/documents/library/{{ $doc.ID }}" class="btn btn--secondary">Kembali ke dokumen / Back to the document</a></div>
     </header>
     <div class="page-content">
-        <p class="text-muted mb-6">{{ if .Data.Controlled }}Tanpa entri, semua yang memiliki izin modul dapat membukanya. Begitu seseorang diberi suatu akses, akses itu hanya untuk yang disebut dan pemilik. Larangan selalu menang. / Without entries, everybody with the permission of the module can open it. Once somebody is given an access, it is only for those who are named and the owner. A refusal always wins.{{ else }}Pada rilis ini entri disimpan, tetapi belum diberlakukan. / In this release entries are stored but not enforced.{{ end }}</p>
+        <p class="text-muted mb-6">{{ if .Data.Controlled }}Tanpa entri, semua yang memiliki izin modul dapat membukanya. Begitu seseorang diberi suatu akses, akses itu hanya untuk yang disebut dan pemilik, juga setelah entrinya berakhir, sampai entri itu dihapus. Larangan selalu menang; melarang ADMIN melarang semuanya. / Without entries, everybody with the permission of the module can open it. Once somebody is given an access, it is only for those who are named and the owner, also after the entry has ended, until it is removed. A refusal always wins; to refuse ADMIN refuses everything.{{ else }}Pada rilis ini entri disimpan, tetapi belum diberlakukan. / In this release entries are stored but not enforced.{{ end }}</p>
         <section class="card card-table mb-6">
             <div class="table-wrap">
                 <table class="table">

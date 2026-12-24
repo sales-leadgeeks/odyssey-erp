@@ -116,7 +116,7 @@ func (h *Handler) listDocuments(w http.ResponseWriter, r *http.Request) {
 	}
 	const pageSize = 50
 	query := r.URL.Query()
-	page := max(int(parseInt64(query.Get("page"))), 1)
+	page := int(min(max(parseInt64(query.Get("page")), 1), 100000))
 	filter := documents.ListFilter{Viewer: viewer, CompanyID: viewer.CompanyID, Search: query.Get("q"), Limit: pageSize + 1, Offset: (page - 1) * pageSize}
 	if text := query.Get("status"); text != "" {
 		status := documents.NormaliseStatus(text)
@@ -150,7 +150,13 @@ func (h *Handler) listDocuments(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, r, err)
 		return
 	}
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		h.refuse(w, r, err)
+		return
+	}
 	h.render(w, r, "pages/documents/library.html", "Dokumen / Documents", map[string]any{
+		"MayAdd": slices.Contains(granted, shared.PermDocumentsUpload), "Admin": viewer.Admin,
 		"Documents": docs, "Next": next, "Previous": previous, "Categories": categories, "Classifications": classifications,
 		"Search": filter.Search, "Status": query.Get("status"), "Category": parseInt64(query.Get("category_id")), "Classification": parseInt64(query.Get("classification_id")),
 		"Statuses": []documents.Status{documents.StatusDraft, documents.StatusPublished, documents.StatusArchived},
