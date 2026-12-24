@@ -158,6 +158,7 @@ INSERT INTO pos (number, supplier_id, status, currency, expected_date, expected_
 SELECT $1, $2, $3, $4, $5, warehouse.id, $7, $8, NOW()
 FROM warehouses warehouse
 JOIN branches branch ON branch.id=warehouse.branch_id AND branch.company_id=$8
+JOIN suppliers supplier ON supplier.id=$2 AND (supplier.company_id=$8 OR supplier.company_id IS NULL)
 WHERE warehouse.id=$6
 RETURNING id
 `
@@ -195,7 +196,9 @@ func (q *Queries) CreatePO(ctx context.Context, arg CreatePOParams) (int64, erro
 const createPR = `-- name: CreatePR :one
 
 INSERT INTO prs (number, supplier_id, request_by, status, note, company_id, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, NOW())
+SELECT $1, $2::bigint, $3, $4, $5, $6::bigint, NOW()
+WHERE $2::bigint IS NULL
+   OR EXISTS (SELECT 1 FROM suppliers s WHERE s.id = $2 AND (s.company_id = $6 OR s.company_id IS NULL))
 RETURNING id
 `
 
@@ -211,6 +214,7 @@ type CreatePRParams struct {
 // =============================================================================
 // PURCHASE REQUESTS (PR)
 // =============================================================================
+// No row when the supplier belongs to another company.
 func (q *Queries) CreatePR(ctx context.Context, arg CreatePRParams) (int64, error) {
 	row := q.db.QueryRow(ctx, createPR,
 		arg.Number,
@@ -567,26 +571,31 @@ func (q *Queries) InsertPOLine(ctx context.Context, arg InsertPOLineParams) erro
 	return err
 }
 
-const insertPRLine = `-- name: InsertPRLine :exec
+const insertPRLine = `-- name: InsertPRLine :execrows
 INSERT INTO pr_lines (pr_id, product_id, qty, note)
-VALUES ($1, $2, $3, $4)
+SELECT pr.id, p.id, $1, $2 FROM prs pr JOIN products p ON p.company_id = pr.company_id OR p.company_id IS NULL
+WHERE pr.id = $3 AND p.id = $4
 `
 
 type InsertPRLineParams struct {
-	PrID      int64          `json:"pr_id"`
-	ProductID int64          `json:"product_id"`
 	Qty       pgtype.Numeric `json:"qty"`
 	Note      string         `json:"note"`
+	PrID      int64          `json:"pr_id"`
+	ProductID int64          `json:"product_id"`
 }
 
-func (q *Queries) InsertPRLine(ctx context.Context, arg InsertPRLineParams) error {
-	_, err := q.db.Exec(ctx, insertPRLine,
-		arg.PrID,
-		arg.ProductID,
+// No row when the product belongs to another company.
+func (q *Queries) InsertPRLine(ctx context.Context, arg InsertPRLineParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertPRLine,
 		arg.Qty,
 		arg.Note,
+		arg.PrID,
+		arg.ProductID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const listGoodsReturnGRNLines = `-- name: ListGoodsReturnGRNLines :many

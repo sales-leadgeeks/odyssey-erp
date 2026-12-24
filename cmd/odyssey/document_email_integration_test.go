@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
@@ -36,7 +37,7 @@ func (m *mailbox) SendEmailWithPDF(_ context.Context, to, subject, body string, 
 func TestDocumentEmailReachesTheRightParty(t *testing.T) {
 	f := newHTTPSuite(t)
 	company, customer, supplier := f.company("A")
-	other, _, _ := f.company("B")
+	other, _, foreignSupplier := f.company("B")
 	f.user("clerk", company, "finance.ar.edit", "finance.ar.view", "procurement.edit", "procurement.view")
 	f.user("outsider", other, "finance.ar.edit", "finance.ar.view", "procurement.edit", "procurement.view")
 	f.user("reader", company, "finance.ar.view", "procurement.view")
@@ -80,8 +81,20 @@ func TestDocumentEmailReachesTheRightParty(t *testing.T) {
 	require.Contains(t, page, `action="`+invoicePath+`"`)
 	require.Equal(t, http.StatusSeeOther, send(clerk, invoicePath))
 	require.Equal(t, http.StatusSeeOther, send(clerk, orderPath))
+	send(clerk, orderPath)
 	tasks := queued()
-	require.Len(t, tasks, 2)
+	require.Len(t, tasks, 2, "a second click while the first mail waits adds none")
+
+	// An order that names another company's supplier goes to nobody, and neither
+	// does one whose supplier has no usable address.
+	f.exec(`UPDATE suppliers SET email='foreign@example.test' WHERE id=$1`, foreignSupplier)
+	stray := f.id(`INSERT INTO pos(number,supplier_id,status,company_id,note) VALUES($1,$2,'APPROVED',$3,'') RETURNING id`, "PO2/"+f.suffix, foreignSupplier, company)
+	broken := f.id(`INSERT INTO suppliers(code,name,company_id,email) VALUES($1,$1,$2,'not an address') RETURNING id`, "BR"+f.suffix, company)
+	unreachable := f.id(`INSERT INTO pos(number,supplier_id,status,company_id,note) VALUES($1,$2,'APPROVED',$3,'') RETURNING id`, "PO3/"+f.suffix, broken, company)
+	for _, id := range []int64{stray, unreachable} {
+		send(clerk, fmt.Sprintf("/procurement/pos/%d/email", id))
+	}
+	require.Len(t, queued(), 2)
 
 	pdf := &htmlPDF{}
 	renderer, err := docmail.NewRenderer(pdf)
@@ -126,4 +139,27 @@ func TestARInvoiceFormCreatesAnInvoice(t *testing.T) {
 		require.Contains(t, w.Body.String(), `action="`+action+`"`)
 		require.NotEqual(t, http.StatusMethodNotAllowed, c.do(http.MethodPost, action, nil, nil).Code)
 	}
+}
+
+func TestPurchaseRequestsUseTheCompanysSuppliersAndProducts(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, supplier := f.company("A")
+	other, _, foreignSupplier := f.company("B")
+	clerk := f.user("clerk", company, "procurement.edit", "procurement.view")
+	unit := f.id(`INSERT INTO units(code,name) VALUES($1,'Unit') RETURNING id`, "U"+f.suffix)
+	category := f.id(`INSERT INTO categories(code,name) VALUES($1,'x') RETURNING id`, "C"+f.suffix)
+	product := func(name string, owner any) int64 {
+		return f.id(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id) VALUES($1,$1,$2,$3,1,$4) RETURNING id`, name+f.suffix, category, unit, owner)
+	}
+	ours, shared, theirs := product("O", company), product("S", nil), product("T", other)
+	service := procurement.NewService(slog.New(slog.NewTextHandler(io.Discard, nil)), procurement.NewRepository(f.pool), nil, nil, nil, nil, nil)
+	create := func(supplier, product int64) error {
+		_, err := service.CreatePurchaseRequest(t.Context(), procurement.CreatePRInput{CompanyID: company, SupplierID: supplier, RequestBy: clerk, Lines: []procurement.PRLineInput{{ProductID: product, Qty: 1}}})
+		return err
+	}
+	require.NoError(t, create(supplier, ours))
+	require.NoError(t, create(supplier, shared))
+	require.ErrorIs(t, create(foreignSupplier, ours), procurement.ErrValidation)
+	require.ErrorIs(t, create(supplier, theirs), procurement.ErrValidation)
+	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM prs WHERE company_id=$1`, company))
 }

@@ -505,12 +505,21 @@ func sortOrderGRN(sortBy, sortDir string) string {
 	}
 }
 
+// notOurs turns "nothing was inserted" into an invalid input: the statement
+// found no supplier or warehouse the company may use.
+func notOurs(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrValidation
+	}
+	return err
+}
+
 func (tx *txRepo) CreatePR(ctx context.Context, pr PurchaseRequest) (int64, error) {
 	var supplierID pgtype.Int8
 	if pr.SupplierID != 0 {
 		supplierID = pgtype.Int8{Int64: pr.SupplierID, Valid: true}
 	}
-	return tx.queries.CreatePR(ctx, sqlc.CreatePRParams{
+	id, err := tx.queries.CreatePR(ctx, sqlc.CreatePRParams{
 		Number:     pr.Number,
 		SupplierID: supplierID,
 		RequestBy:  pr.RequestBy,
@@ -518,17 +527,22 @@ func (tx *txRepo) CreatePR(ctx context.Context, pr PurchaseRequest) (int64, erro
 		Note:       pr.Note,
 		CompanyID:  pgtype.Int8{Int64: pr.CompanyID, Valid: pr.CompanyID > 0},
 	})
+	return id, notOurs(err)
 }
 
 func (tx *txRepo) InsertPRLine(ctx context.Context, line PRLine) error {
 	qty := numericOf(line.Qty)
 
-	return tx.queries.InsertPRLine(ctx, sqlc.InsertPRLineParams{
+	n, err := tx.queries.InsertPRLine(ctx, sqlc.InsertPRLineParams{
 		PrID:      line.PRID,
 		ProductID: line.ProductID,
 		Qty:       qty,
 		Note:      line.Note,
 	})
+	if err == nil && n == 0 {
+		return ErrValidation
+	}
+	return err
 }
 
 func (tx *txRepo) UpdatePRStatus(ctx context.Context, id int64, status PRStatus) error {
@@ -543,7 +557,7 @@ func (tx *txRepo) CreatePO(ctx context.Context, po PurchaseOrder) (int64, error)
 	if !po.ExpectedDate.IsZero() {
 		expectedDate = pgtype.Date{Time: po.ExpectedDate, Valid: true}
 	}
-	return tx.queries.CreatePO(ctx, sqlc.CreatePOParams{
+	id, err := tx.queries.CreatePO(ctx, sqlc.CreatePOParams{
 		Number:       po.Number,
 		SupplierID:   po.SupplierID,
 		Status:       string(po.Status),
@@ -553,6 +567,7 @@ func (tx *txRepo) CreatePO(ctx context.Context, po PurchaseOrder) (int64, error)
 		Note:         po.Note,
 		CompanyID:    pgtype.Int8{Int64: po.CompanyID, Valid: po.CompanyID > 0},
 	})
+	return id, notOurs(err)
 }
 
 func (tx *txRepo) InsertPOLine(ctx context.Context, line POLine) error {

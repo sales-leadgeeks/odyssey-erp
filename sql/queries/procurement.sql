@@ -3,13 +3,18 @@
 -- =============================================================================
 
 -- name: CreatePR :one
+-- No row when the supplier belongs to another company.
 INSERT INTO prs (number, supplier_id, request_by, status, note, company_id, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, NOW())
+SELECT @number, sqlc.narg(supplier_id)::bigint, @request_by, @status, @note, sqlc.narg(company_id)::bigint, NOW()
+WHERE sqlc.narg(supplier_id)::bigint IS NULL
+   OR EXISTS (SELECT 1 FROM suppliers s WHERE s.id = sqlc.narg(supplier_id) AND (s.company_id = sqlc.narg(company_id) OR s.company_id IS NULL))
 RETURNING id;
 
--- name: InsertPRLine :exec
+-- name: InsertPRLine :execrows
+-- No row when the product belongs to another company.
 INSERT INTO pr_lines (pr_id, product_id, qty, note)
-VALUES ($1, $2, $3, $4);
+SELECT pr.id, p.id, @qty, @note FROM prs pr JOIN products p ON p.company_id = pr.company_id OR p.company_id IS NULL
+WHERE pr.id = @pr_id AND p.id = @product_id;
 
 -- name: GetPR :one
 SELECT id, number, supplier_id, request_by, status, note, company_id
@@ -31,6 +36,7 @@ INSERT INTO pos (number, supplier_id, status, currency, expected_date, expected_
 SELECT $1, $2, $3, $4, $5, warehouse.id, $7, $8, NOW()
 FROM warehouses warehouse
 JOIN branches branch ON branch.id=warehouse.branch_id AND branch.company_id=$8
+JOIN suppliers supplier ON supplier.id=$2 AND (supplier.company_id=$8 OR supplier.company_id IS NULL)
 WHERE warehouse.id=$6
 RETURNING id;
 

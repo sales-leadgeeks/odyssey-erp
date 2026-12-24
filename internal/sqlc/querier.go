@@ -175,6 +175,7 @@ type Querier interface {
 	// =============================================================================
 	// PURCHASE REQUESTS (PR)
 	// =============================================================================
+	// No row when the supplier belongs to another company.
 	CreatePR(ctx context.Context, arg CreatePRParams) (int64, error)
 	CreatePaymentAllocation(ctx context.Context, arg CreatePaymentAllocationParams) (int64, error)
 	CreatePaymentDispute(ctx context.Context, arg CreatePaymentDisputeParams) (PaymentDispute, error)
@@ -605,7 +606,8 @@ type Querier interface {
 	// =============================================================================
 	InsertPMSchedule(ctx context.Context, arg InsertPMScheduleParams) (int64, error)
 	InsertPOLine(ctx context.Context, arg InsertPOLineParams) error
-	InsertPRLine(ctx context.Context, arg InsertPRLineParams) error
+	// No row when the product belongs to another company.
+	InsertPRLine(ctx context.Context, arg InsertPRLineParams) (int64, error)
 	InsertPaymentIntentTransition(ctx context.Context, arg InsertPaymentIntentTransitionParams) (PaymentIntentTransition, error)
 	InsertPeriodLegacy(ctx context.Context, arg InsertPeriodLegacyParams) (InsertPeriodLegacyRow, error)
 	// =============================================================================
