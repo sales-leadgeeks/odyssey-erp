@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -547,6 +548,16 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		if err := tx.PostGRNHeader(ctx, grnID, grn.CompanyID); err != nil {
 			return err
+		}
+		booked, err := tx.ProductsBookedForGRN(ctx, grnID, grn.CompanyID)
+		if err != nil {
+			return err
+		}
+		for _, product := range booked {
+			// The first line of the product; the others still have to follow.
+			if i := slices.IndexFunc(receipts, func(r inventory.InboundInput) bool { return r.ProductID == product }); i >= 0 {
+				receipts = slices.Delete(receipts, i, i+1)
+			}
 		}
 		if _, err := s.inventory.PostInboundsTx(ctx, tx.PGXTx(), receipts); err != nil {
 			return err

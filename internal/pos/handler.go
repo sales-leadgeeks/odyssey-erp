@@ -233,9 +233,8 @@ func (h *Handler) payment(w http.ResponseWriter, r *http.Request) {
 	p.ID = u
 	p.TicketID = id
 	// The sale's stock lines are read and hold-checked before the payment:
-	// they are posted one transaction per line after AddPayment commits, so
-	// a held line must refuse the payment itself rather than leave earlier
-	// lines moved.
+	// they are posted after AddPayment commits, so a held line must refuse the
+	// payment itself.
 	var warehouse int64
 	var lines []saleLine
 	if h.stock != nil && h.pool != nil {
@@ -264,11 +263,13 @@ func (h *Handler) payment(w http.ResponseWriter, r *http.Request) {
 	if h.stock != nil && h.pool != nil && warehouse > 0 {
 		var status string
 		if err := h.pool.QueryRow(r.Context(), `SELECT status FROM pos_tickets WHERE id=$1 AND company_id=$2`, id, c).Scan(&status); err == nil && status == "COMPLETED" {
+			sold := make([]inventory.AdjustmentInput, 0, len(lines))
 			for _, l := range lines {
-				if _, err := h.stock.PostAdjustment(r.Context(), l.adjustment(id, warehouse, u)); err != nil {
-					writeStockError(w, err)
-					return
-				}
+				sold = append(sold, l.adjustment(id, warehouse, u))
+			}
+			if _, err := h.stock.PostAdjustments(r.Context(), sold); err != nil {
+				writeStockError(w, err)
+				return
 			}
 		}
 	}
@@ -366,25 +367,20 @@ func (h *Handler) refund(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.stock != nil && h.pool != nil {
-		var warehouse int64
-		_ = h.pool.QueryRow(r.Context(), `SELECT COALESCE(t.warehouse_id,0) FROM pos_sessions s JOIN pos_terminals t ON t.id=s.terminal_id WHERE s.id=(SELECT session_id FROM pos_tickets WHERE id=$1)`, id).Scan(&warehouse)
-		if warehouse > 0 {
-			rows, qerr := h.pool.Query(r.Context(), `SELECT id,product_id,quantity::float8 FROM pos_ticket_lines WHERE ticket_id=$1 ORDER BY id`, id)
-			if qerr == nil {
-				defer rows.Close()
-				for rows.Next() {
-					var lineID, productID int64
-					var qty float64
-					if rows.Scan(&lineID, &productID, &qty) == nil {
-						if qerr = func() error {
-							_, err := h.stock.PostAdjustment(r.Context(), inventory.AdjustmentInput{Code: fmt.Sprintf("POS-REFUND-%d-%d", id, lineID), WarehouseID: warehouse, ProductID: productID, Qty: qty, Note: "POS refund", ActorID: u, RefModule: "POS"})
-							return err
-						}(); qerr != nil {
-							shared.WriteErrorStatus(w, 400, qerr)
-							return
-						}
-					}
-				}
+		warehouse, lines, err := h.saleLines(r.Context(), c, id)
+		if err != nil {
+			shared.WriteErrorStatus(w, 400, err)
+			return
+		}
+		if warehouse > 0 && len(lines) > 0 {
+			returned := make([]inventory.AdjustmentInput, 0, len(lines))
+			for _, l := range lines {
+				sale := l.adjustment(id, warehouse, u)
+				returned = append(returned, inventory.AdjustmentInput{Code: fmt.Sprintf("POS-REFUND-%d-%d", id, l.id), CostOf: sale.Code, WarehouseID: warehouse, ProductID: l.productID, Qty: l.qty, Note: "POS refund", ActorID: u, RefModule: "POS"})
+			}
+			if _, err := h.stock.PostAdjustments(r.Context(), returned); err != nil {
+				shared.WriteErrorStatus(w, 400, err)
+				return
 			}
 		}
 	}

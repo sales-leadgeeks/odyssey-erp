@@ -39,6 +39,7 @@
                             <th scope="col" class="text-right">Sistem</th>
                             <th scope="col" class="text-right">Fisik</th>
                             <th scope="col" class="text-right">Selisih</th>
+                            <th scope="col" class="text-right">Biaya per Unit</th>
                             <th scope="col">Catatan</th>
                         </tr>
                     </thead>
@@ -51,11 +52,12 @@
                             <td class="text-right font-medium {{ if lt .VarianceQty 0.0 }}text-danger{{ else if gt .VarianceQty 0.0 }}text-success{{ end }}">
                                 {{ if gt .VarianceQty 0.0 }}+{{ end }}{{ .VarianceQty | formatDecimal }}
                             </td>
+                            <td class="text-right">{{ if .UnitCost }}{{ formatDecimal .UnitCost }}{{ else }}Rata-rata{{ end }}</td>
                             <td class="text-muted text-sm">{{ .Note }}</td>
                         </tr>
                         {{ else }}
                         <tr>
-                            <td colspan="5" class="text-center py-8 text-muted">Belum ada item yang ditambahkan.</td>
+                            <td colspan="6" class="text-center py-8 text-muted">Belum ada item yang ditambahkan.</td>
                         </tr>
                         {{ end }}
                     </tbody>
@@ -85,6 +87,12 @@
                     <div class="form-group">
                         <label for="physical_qty">Jumlah Fisik</label>
                         <input type="number" step="any" name="physical_qty" id="physical_qty" class="form-input" required>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="unit_cost">Biaya per Unit (Opsional)</label>
+                        <input type="number" step="any" min="0" name="unit_cost" id="unit_cost" class="form-input" aria-describedby="unit_cost_help">
+                        <p id="unit_cost_help" class="text-muted text-sm">Hanya untuk barang yang ditemukan lebih. Kosongkan untuk memakai biaya rata-rata stok.</p>
                     </div>
 
                     <div class="form-group">

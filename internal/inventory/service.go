@@ -200,17 +200,51 @@ func (s *Service) postInbound(ctx context.Context, tx TxRepository, input Inboun
 
 // PostAdjustment posts an adjustment which may be positive or negative.
 func (s *Service) PostAdjustment(ctx context.Context, input AdjustmentInput) (StockCardEntry, error) {
-	var entries []StockCardEntry
-	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		var err error
-		entries, err = s.postAdjustments(ctx, tx, []AdjustmentInput{input})
-		return err
-	})
+	entries, err := s.PostAdjustments(ctx, []AdjustmentInput{input})
 	if err != nil {
 		return StockCardEntry{}, err
 	}
-	s.RecordAdjustmentAudit(ctx, input)
 	return entries[0], nil
+}
+
+// PostAdjustments posts several adjustments, all or none. Entries are returned
+// in (warehouse, product) order.
+func (s *Service) PostAdjustments(ctx context.Context, inputs []AdjustmentInput) ([]StockCardEntry, error) {
+	var entries []StockCardEntry
+	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		var err error
+		entries, err = s.postAdjustments(ctx, tx, inputs)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, input := range inputs {
+		s.RecordAdjustmentAudit(ctx, input)
+	}
+	return entries, nil
+}
+
+// StockKey names the stock of a product in a warehouse.
+type StockKey struct{ WarehouseID, ProductID int64 }
+
+// LockStockTx locks balances in (warehouse, product) order for a caller that
+// then posts them in another order.
+func (s *Service) LockStockTx(ctx context.Context, dbtx pgx.Tx, keys []StockKey) error {
+	tx, err := s.onTx(dbtx)
+	if err != nil {
+		return err
+	}
+	sorted := slices.Clone(keys)
+	slices.SortFunc(sorted, func(a, b StockKey) int {
+		return cmp.Or(cmp.Compare(a.WarehouseID, b.WarehouseID), cmp.Compare(a.ProductID, b.ProductID))
+	})
+	for _, key := range sorted {
+		if _, err := tx.GetBalanceForUpdate(ctx, key.WarehouseID, key.ProductID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RecordAdjustmentAudit records a committed stock adjustment. The entry points
@@ -248,11 +282,19 @@ func (s *Service) PostAdjustmentsTx(ctx context.Context, dbtx pgx.Tx, inputs []A
 // takes all its balance locks before the lock on the period row
 // (PostJournalInTx locks the period FOR UPDATE; a balance lock taken after it
 // could wait for a writer that holds the balance and waits for the period).
-// Inputs with SkipIntegration do not reach the ledger.
+// Within a product, goods that take over the cost of the stock come first,
+// before the same document takes that stock away. Inputs with SkipIntegration
+// do not reach the ledger.
 func (s *Service) postAdjustments(ctx context.Context, tx TxRepository, inputs []AdjustmentInput) ([]StockCardEntry, error) {
+	takesCost := func(in AdjustmentInput) int {
+		if in.Qty > 0 && in.CostFromStock && in.UnitCost == 0 {
+			return 0
+		}
+		return 1
+	}
 	sorted := slices.Clone(inputs)
 	slices.SortStableFunc(sorted, func(a, b AdjustmentInput) int {
-		return cmp.Or(cmp.Compare(a.WarehouseID, b.WarehouseID), cmp.Compare(a.ProductID, b.ProductID))
+		return cmp.Or(cmp.Compare(a.WarehouseID, b.WarehouseID), cmp.Compare(a.ProductID, b.ProductID), cmp.Compare(takesCost(a), takesCost(b)))
 	})
 	entries := make([]StockCardEntry, 0, len(sorted))
 	for _, input := range sorted {
@@ -295,7 +337,19 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 	if err != nil {
 		return StockCardEntry{}, err
 	}
-	if input.Qty > 0 && input.UnitCost == 0 && input.CostFromStock {
+	if input.Qty > 0 && input.CostOf != "" {
+		cost, found, err := tx.MovementCost(ctx, input.CostOf, input.ProductID)
+		if err == nil && !found {
+			// Moved by a release that named its movements differently.
+			if cost, err = s.stockCost(ctx, tx, balance); errors.Is(err, ErrCostUnknown) {
+				cost, err = 0, nil
+			}
+		}
+		if err != nil {
+			return StockCardEntry{}, err
+		}
+		input.UnitCost = cost
+	} else if input.Qty > 0 && input.UnitCost == 0 && input.CostFromStock {
 		if input.UnitCost, err = s.stockCost(ctx, tx, balance); err != nil {
 			return StockCardEntry{}, err
 		}
@@ -308,16 +362,17 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 }
 
 // stockCost is the average cost of the stock itself, else that of the same
-// product in the other warehouses of the company.
+// product in the other warehouses of the company. An average of zero is no
+// cost to take over: earlier releases booked found goods at zero.
 func (s *Service) stockCost(ctx context.Context, tx TxRepository, balance Balance) (float64, error) {
-	if balance.Qty > 0 {
+	if balance.Qty > 0 && balance.AvgCost > 0 {
 		return balance.AvgCost, nil
 	}
 	cost, known, err := tx.AverageCostElsewhere(ctx, balance.WarehouseID, balance.ProductID)
 	if err != nil {
 		return 0, err
 	}
-	if !known {
+	if !known || cost <= 0 {
 		return 0, ErrCostUnknown
 	}
 	return cost, nil
@@ -579,6 +634,9 @@ func (s *Service) AddStockTakeLine(ctx context.Context, input AddStockTakeLineIn
 	if input.PhysicalQty < 0 {
 		return ErrInvalidQuantity
 	}
+	if input.UnitCost != nil && *input.UnitCost < 0 {
+		return ErrInvalidUnitCost
+	}
 	st, err := s.repo.GetStockTake(ctx, input.StockTakeID)
 	if err != nil {
 		return err
@@ -588,11 +646,17 @@ func (s *Service) AddStockTakeLine(ctx context.Context, input AddStockTakeLineIn
 		return err
 	}
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		if input.PhysicalQty > balance.Qty && input.UnitCost == nil {
+			if _, err := s.stockCost(ctx, tx, Balance{WarehouseID: st.WarehouseID, ProductID: input.ProductID, Qty: balance.Qty, AvgCost: balance.AvgCost}); err != nil {
+				return err
+			}
+		}
 		return tx.ReplaceStockTakeLine(ctx, StockTakeLineInsert{
 			StockTakeID: input.StockTakeID,
 			ProductID:   input.ProductID,
 			SystemQty:   balance.Qty,
 			PhysicalQty: input.PhysicalQty,
+			UnitCost:    input.UnitCost,
 			Note:        input.Note,
 		})
 	})
@@ -625,7 +689,8 @@ func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) e
 				WarehouseID:   st.WarehouseID,
 				ProductID:     line.ProductID,
 				Qty:           line.VarianceQty,
-				CostFromStock: true,
+				UnitCost:      valueOr(line.UnitCost, 0),
+				CostFromStock: line.UnitCost == nil,
 				Note:          fmt.Sprintf("Stock Take adjustment: %s", st.Number),
 				ActorID:       postedBy,
 				RefModule:     "STOCK_TAKE",
@@ -635,8 +700,7 @@ func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) e
 				SkipHoldCheck: true,
 			})
 		}
-		_, err = s.postAdjustments(ctx, tx, adjustments)
-		return err
+		return s.postDocument(ctx, tx, st.Number, adjustments, postedBy)
 	})
 	if err != nil {
 		return err
@@ -645,6 +709,27 @@ func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) e
 		s.RecordAdjustmentAudit(ctx, adjustment)
 	}
 	return nil
+}
+
+// postDocument posts the lines of a numbered stock document, and takes back
+// what a failed attempt of an earlier release left in the ledger.
+func (s *Service) postDocument(ctx context.Context, tx TxRepository, number string, lines []AdjustmentInput, actorID int64) error {
+	if _, err := s.postAdjustments(ctx, tx, lines); err != nil || s.integration == nil {
+		return err
+	}
+	products := make([]int64, 0, len(lines))
+	for _, line := range lines {
+		products = append(products, line.ProductID)
+	}
+	slices.Sort(products)
+	return s.integration.ReverseUnpostedDocument(ctx, tx.PGXTx(), number, slices.Compact(products), actorID)
+}
+
+func valueOr(value *float64, otherwise float64) float64 {
+	if value == nil {
+		return otherwise
+	}
+	return *value
 }
 
 func (s *Service) GetValuation(ctx context.Context, companyID, warehouseID int64) ([]ValuationEntry, error) {
@@ -755,12 +840,33 @@ func (s *Service) AddAdjustmentLine(ctx context.Context, adjustmentID int64, inp
 	if input.UnitCost != nil && *input.UnitCost < 0 {
 		return ErrInvalidUnitCost
 	}
+	if input.Qty > 0 && input.UnitCost == nil {
+		if err := s.costKnown(ctx, adjustmentID, input.ProductID); err != nil {
+			return err
+		}
+	}
 	return s.repo.InsertAdjustmentLine(ctx, AdjustmentLineInsert{
 		AdjustmentID: adjustmentID,
 		ProductID:    input.ProductID,
 		Qty:          input.Qty,
 		UnitCost:     input.UnitCost,
 		Note:         input.Note,
+	})
+}
+
+// costKnown refuses a line at once that could not be posted for want of a cost.
+func (s *Service) costKnown(ctx context.Context, adjustmentID, productID int64) error {
+	adj, err := s.repo.GetAdjustment(ctx, adjustmentID)
+	if err != nil {
+		return err
+	}
+	balance, err := s.repo.GetStockBalance(ctx, StockBalanceQuery{WarehouseID: adj.WarehouseID, ProductID: productID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		_, err := s.stockCost(ctx, tx, Balance{WarehouseID: adj.WarehouseID, ProductID: productID, Qty: balance.Qty, AvgCost: balance.AvgCost})
+		return err
 	})
 }
 
@@ -784,24 +890,20 @@ func (s *Service) PostAdjustmentDocument(ctx context.Context, id int64, userID i
 		}
 		adjustments = adjustments[:0]
 		for _, line := range lines {
-			adjustment := AdjustmentInput{
+			adjustments = append(adjustments, AdjustmentInput{
 				Code:          fmt.Sprintf("%s-%d", adj.Number, line.ID),
 				WarehouseID:   adj.WarehouseID,
 				ProductID:     line.ProductID,
 				Qty:           line.Qty,
+				UnitCost:      valueOr(line.UnitCost, 0),
 				CostFromStock: line.UnitCost == nil,
 				Note:          line.Note,
 				ActorID:       userID,
 				RefModule:     "STOCK_ADJUSTMENT",
 				RefID:         adj.UUID,
-			}
-			if line.UnitCost != nil {
-				adjustment.UnitCost = *line.UnitCost
-			}
-			adjustments = append(adjustments, adjustment)
+			})
 		}
-		_, err = s.postAdjustments(ctx, tx, adjustments)
-		return err
+		return s.postDocument(ctx, tx, adj.Number, adjustments, userID)
 	})
 	if err != nil {
 		return err

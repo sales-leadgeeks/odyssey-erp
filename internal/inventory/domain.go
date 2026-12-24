@@ -89,6 +89,9 @@ type AdjustmentInput struct {
 	// average cost of the stock it joins, and refuses it when there is none.
 	// Without it such a quantity is booked at zero.
 	CostFromStock bool
+	// CostOf is the code of the movement whose goods come back: they return at
+	// the cost at which they left.
+	CostOf string
 	// SkipHoldCheck is set only by PostStockTake; a stock take records what is
 	// physically there and must not be blocked by a hold.
 	SkipHoldCheck bool
@@ -224,6 +227,7 @@ type StockTakeLine struct {
 	SystemQty   float64
 	PhysicalQty float64
 	VarianceQty float64
+	UnitCost    *float64 // of goods found; nil takes the average cost
 	Note        string
 }
 
@@ -280,6 +284,7 @@ type AddStockTakeLineInput struct {
 	StockTakeID int64
 	ProductID   int64
 	PhysicalQty float64
+	UnitCost    *float64 // of goods found; nil takes the average cost
 	Note        string
 }
 
@@ -297,6 +302,7 @@ type StockTakeLineInsert struct {
 	ProductID   int64
 	SystemQty   float64
 	PhysicalQty float64
+	UnitCost    *float64
 	Note        string
 }
 
@@ -367,8 +373,8 @@ var ErrNotDraft = errors.New("inventory: document is not a draft")
 func init() {
 	shared.RegisterUserSafeMessage(ErrNegativeStock, "There is not enough stock.")
 	shared.RegisterUserSafeMessage(ErrInvalidQuantity, "The quantity cannot be zero.")
-	shared.RegisterUserSafeMessage(ErrInvalidUnitCost, "The unit cost cannot be negative.")
-	shared.RegisterUserSafeMessage(ErrCostUnknown, "This product has no stock to take a cost from. Add it with an adjustment that states its unit cost.")
+	shared.RegisterUserSafeMessage(ErrInvalidUnitCost, "The unit cost must be a number, and not a negative one.")
+	shared.RegisterUserSafeMessage(ErrCostUnknown, "The cost of this product is not known. Enter its unit cost, 0 if it has no value.")
 	shared.RegisterUserSafeMessage(ErrSameWarehouse, "Choose two different warehouses.")
 	shared.RegisterUserSafeMessage(ErrNoLines, "Add at least one product first.")
 	shared.RegisterUserSafeMessage(ErrNotDraft, "This document has been posted or cancelled already.")

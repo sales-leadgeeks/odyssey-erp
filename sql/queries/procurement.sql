@@ -81,6 +81,16 @@ FROM grns WHERE id = $1;
 SELECT id, grn_id, product_id, qty, unit_cost
 FROM grn_lines WHERE grn_id = $1 ORDER BY id;
 
+-- name: ProductsBookedForGRN :many
+-- What a release before 000161 booked for a receipt before posting it failed:
+-- it named its movements after number and product, and committed each of them.
+SELECT l.product_id FROM grns g
+JOIN grn_lines gl ON gl.grn_id = g.id
+JOIN inventory_tx t ON t.code = 'GRN-' || g.number || '-' || gl.product_id AND t.warehouse_id = g.warehouse_id
+JOIN inventory_tx_lines l ON l.tx_id = t.id
+WHERE g.id = @id AND g.company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0)
+GROUP BY l.product_id;
+
 -- name: PostGRNHeader :execrows
 UPDATE grns SET status = 'POSTED'
 WHERE id = @id AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0);

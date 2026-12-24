@@ -893,6 +893,8 @@ type Querier interface {
 	Members(ctx context.Context, groupID int64) ([]MembersRow, error)
 	MonthlyCashflow(ctx context.Context, arg MonthlyCashflowParams) ([]MonthlyCashflowRow, error)
 	MonthlyPL(ctx context.Context, arg MonthlyPLParams) ([]MonthlyPLRow, error)
+	// The unit cost at which a movement booked a product.
+	MovementCost(ctx context.Context, arg MovementCostParams) (pgtype.Numeric, error)
 	// NextQMSDocumentSequence takes the next number of a QMS series (doc_type
 	// NCR, CAPA, AUD or CMPL; period is the year): the first call of a period
 	// stores start, later calls increment under the row lock.
@@ -915,6 +917,9 @@ type Querier interface {
 	PostStockTakeHeader(ctx context.Context, arg PostStockTakeHeaderParams) (int64, error)
 	// A product with no company is shared by every company.
 	ProductVisibleToCompany(ctx context.Context, arg ProductVisibleToCompanyParams) (bool, error)
+	// What a release before 000161 booked for a receipt before posting it failed:
+	// it named its movements after number and product, and committed each of them.
+	ProductsBookedForGRN(ctx context.Context, arg ProductsBookedForGRNParams) ([]int64, error)
 	PublishSupplierScorecard(ctx context.Context, arg PublishSupplierScorecardParams) error
 	// QMSUpdateCAPAStatus is a compare-and-set on the status the caller read:
 	// 0 rows means the CAPA changed concurrently (or is not the company's).

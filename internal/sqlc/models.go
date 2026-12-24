@@ -3288,6 +3288,7 @@ type InventoryStockTakeLine struct {
 	PhysicalQty pgtype.Numeric `json:"physical_qty"`
 	VarianceQty pgtype.Numeric `json:"variance_qty"`
 	Note        string         `json:"note"`
+	UnitCost    pgtype.Numeric `json:"unit_cost"`
 }
 
 type InventoryTx struct {

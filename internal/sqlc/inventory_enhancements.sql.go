@@ -71,7 +71,7 @@ func (q *Queries) GetStockTake(ctx context.Context, id int64) (GetStockTakeRow, 
 }
 
 const getStockTakeLines = `-- name: GetStockTakeLines :many
-SELECT stl.id, stl.stock_take_id, stl.product_id, stl.system_qty, stl.physical_qty, stl.variance_qty, stl.note, p.name as product_name
+SELECT stl.id, stl.stock_take_id, stl.product_id, stl.system_qty, stl.physical_qty, stl.variance_qty, stl.note, stl.unit_cost, p.name as product_name
 FROM inventory_stock_take_lines stl
 JOIN products p ON stl.product_id = p.id
 WHERE stl.stock_take_id = $1
@@ -86,6 +86,7 @@ type GetStockTakeLinesRow struct {
 	PhysicalQty pgtype.Numeric `json:"physical_qty"`
 	VarianceQty pgtype.Numeric `json:"variance_qty"`
 	Note        string         `json:"note"`
+	UnitCost    pgtype.Numeric `json:"unit_cost"`
 	ProductName string         `json:"product_name"`
 }
 
@@ -106,6 +107,7 @@ func (q *Queries) GetStockTakeLines(ctx context.Context, stockTakeID int64) ([]G
 			&i.PhysicalQty,
 			&i.VarianceQty,
 			&i.Note,
+			&i.UnitCost,
 			&i.ProductName,
 		); err != nil {
 			return nil, err
@@ -206,9 +208,9 @@ func (q *Queries) InsertStockTake(ctx context.Context, arg InsertStockTakeParams
 
 const insertStockTakeLine = `-- name: InsertStockTakeLine :exec
 INSERT INTO inventory_stock_take_lines (
-    stock_take_id, product_id, system_qty, physical_qty, note
+    stock_take_id, product_id, system_qty, physical_qty, note, unit_cost
 ) VALUES (
-    $1, $2, $3, $4, $5
+    $1, $2, $3, $4, $5, $6
 )
 `
 
@@ -218,6 +220,7 @@ type InsertStockTakeLineParams struct {
 	SystemQty   pgtype.Numeric `json:"system_qty"`
 	PhysicalQty pgtype.Numeric `json:"physical_qty"`
 	Note        string         `json:"note"`
+	UnitCost    pgtype.Numeric `json:"unit_cost"`
 }
 
 func (q *Queries) InsertStockTakeLine(ctx context.Context, arg InsertStockTakeLineParams) error {
@@ -227,6 +230,7 @@ func (q *Queries) InsertStockTakeLine(ctx context.Context, arg InsertStockTakeLi
 		arg.SystemQty,
 		arg.PhysicalQty,
 		arg.Note,
+		arg.UnitCost,
 	)
 	return err
 }

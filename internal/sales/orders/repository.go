@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -531,20 +532,7 @@ func (r *repository) DeleteLines(ctx context.Context, orderID int64) error {
 }
 
 func (r *repository) GenerateNumber(ctx context.Context, companyID int64, date time.Time) (string, error) {
-	// SO-{YY}{MM}-{SEQ}
-	var seq int64
-	period := date.Format("200601")
-	err := r.db.QueryRow(ctx, `
-		INSERT INTO document_sequences (company_id, doc_type, period, seq)
-		VALUES ($1, $2, $3, 1)
-		ON CONFLICT (company_id, doc_type, period)
-		DO UPDATE SET seq = document_sequences.seq + 1
-		RETURNING seq
-	`, companyID, "SO", period).Scan(&seq)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("SO-%s-%04d", date.Format("0601"), seq), nil
+	return shared.NextDocumentNumber(ctx, r.db, shared.SalesOrderNumbers, companyID, date)
 }
 
 func (r *repository) CreateOrderMapping(ctx context.Context, companyID, orderID int64, m ExternalOrderMapping) error {

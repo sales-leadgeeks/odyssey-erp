@@ -306,14 +306,7 @@ func (h *Handler) handleAddAdjustmentLine(w http.ResponseWriter, r *http.Request
 	}
 	productID, _ := strconv.ParseInt(r.PostFormValue("product_id"), 10, 64)
 	qty, _ := shared.ParseOptionalAmount(r.PostFormValue("qty")) // the service refuses 0
-	var unitCost *float64
-	var costErr error
-	if value := strings.TrimSpace(r.PostFormValue("unit_cost")); value != "" {
-		cost, err := shared.ParseAmount(value)
-		if unitCost = &cost; err != nil {
-			costErr = ErrInvalidUnitCost
-		}
-	}
+	unitCost, costErr := submittedCost(r)
 
 	sess := shared.SessionFromContext(r.Context())
 	err := errors.Join(costErr, h.usable(r, productID))
@@ -337,6 +330,19 @@ func (h *Handler) handleAddAdjustmentLine(w http.ResponseWriter, r *http.Request
 		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Item ditambahkan"})
 	}
 	http.Redirect(w, r, "/inventory/adjustments/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
+}
+
+// submittedCost is the unit cost of a line, nil when it was left empty.
+func submittedCost(r *http.Request) (*float64, error) {
+	value := strings.TrimSpace(r.PostFormValue("unit_cost"))
+	if value == "" {
+		return nil, nil
+	}
+	cost, err := shared.ParseAmount(value)
+	if err != nil {
+		return nil, ErrInvalidUnitCost
+	}
+	return &cost, nil
 }
 
 func (h *Handler) handlePostAdjustment(w http.ResponseWriter, r *http.Request) {
@@ -391,7 +397,11 @@ func (h *Handler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		})
 		if err != nil {
 			h.logger.Error("post transfer failed", slog.Any("error", err))
-			errors["general"] = shared.UserSafeMessage(err)
+			message, held := QualityHoldMessage(err)
+			if !held {
+				message = shared.UserSafeMessage(err)
+			}
+			errors["general"] = message
 		} else {
 			if sess != nil {
 				sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Transfer stok berhasil"})
@@ -550,6 +560,10 @@ func (h *Handler) handleAddStockTakeLine(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		err = errQuantity
 	}
+	unitCost, costErr := submittedCost(r)
+	if err == nil {
+		err = costErr
+	}
 	if err == nil {
 		err = h.usable(r, productID)
 	}
@@ -558,6 +572,7 @@ func (h *Handler) handleAddStockTakeLine(w http.ResponseWriter, r *http.Request)
 			StockTakeID: id,
 			ProductID:   productID,
 			PhysicalQty: physicalQty,
+			UnitCost:    unitCost,
 			Note:        note,
 		})
 	}

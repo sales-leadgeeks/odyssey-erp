@@ -18,7 +18,7 @@ type InventoryItem struct {
 	WarehouseID int64
 	ProductID   int64
 	Quantity    float64
-	UnitCost    float64
+	CostOf      string // code of the movement whose goods come back
 	Code        string
 	Note        string
 	ActorID     int64
@@ -468,7 +468,8 @@ func (s *Service) Confirm(ctx context.Context, id, companyID, confirmedBy int64)
 // deliveryItems builds one inventory item per delivery order line, each with
 // its own adjustment code DO-<doc>-<kind>-<lineID> (inventory_tx.code is
 // unique, so a code shared by the lines of a document fails on line 2).
-// Quantities are positive; ReduceTx/RestockTx give them their sign.
+// Quantities are positive; ReduceTx/RestockTx give them their sign. Goods of a
+// cancelled delivery come back at the cost at which they left.
 func deliveryItems(do *DeliveryOrder, kind, verb string, actorID int64) []InventoryItem {
 	items := make([]InventoryItem, 0, len(do.Lines))
 	for _, line := range do.Lines {
@@ -476,8 +477,8 @@ func deliveryItems(do *DeliveryOrder, kind, verb string, actorID int64) []Invent
 			WarehouseID: do.WarehouseID,
 			ProductID:   line.ProductID,
 			Quantity:    line.QuantityToDeliver,
-			UnitCost:    line.UnitPrice,
-			Code:        fmt.Sprintf("DO-%s-%s-%d", do.DocNumber, kind, line.ID),
+			CostOf:      deliveryCode(do.DocNumber, "C", line.ID),
+			Code:        deliveryCode(do.DocNumber, kind, line.ID),
 			Note:        fmt.Sprintf("Delivery %s %s", do.DocNumber, verb),
 			ActorID:     actorID,
 			RefModule:   "DELIVERY",
@@ -485,6 +486,10 @@ func deliveryItems(do *DeliveryOrder, kind, verb string, actorID int64) []Invent
 		})
 	}
 	return items
+}
+
+func deliveryCode(number, kind string, lineID int64) string {
+	return fmt.Sprintf("DO-%s-%s-%d", number, kind, lineID)
 }
 
 // MarkInTransit marks a delivery order of the company as in transit.
@@ -931,7 +936,8 @@ func (s *Service) ConfirmReturnDeliveryOrder(ctx context.Context, id, companyID,
 
 // returnItems builds one inventory item per return line, restocking into the
 // line's restock warehouse (or the return's), each with its own adjustment
-// code RDO-<number>-<kind>-<returnLineID>. Quantities are positive.
+// code RDO-<number>-<kind>-<returnLineID>. Quantities are positive, and the
+// goods come back at the cost at which they were delivered.
 func returnItems(rdo *ReturnDeliveryOrder, kind, verb string, actorID int64) []InventoryItem {
 	items := make([]InventoryItem, 0, len(rdo.Lines))
 	for _, line := range rdo.Lines {
@@ -943,7 +949,7 @@ func returnItems(rdo *ReturnDeliveryOrder, kind, verb string, actorID int64) []I
 			WarehouseID: warehouseID,
 			ProductID:   line.ProductID,
 			Quantity:    line.QuantityReturned,
-			UnitCost:    line.UnitPrice,
+			CostOf:      deliveryCode(rdo.OriginalDeliveryOrderDoc, "C", line.DeliveryOrderLineID),
 			Code:        fmt.Sprintf("RDO-%s-%s-%d", rdo.Number, kind, line.ID),
 			Note:        fmt.Sprintf("Return delivery %s %s", rdo.Number, verb),
 			ActorID:     actorID,

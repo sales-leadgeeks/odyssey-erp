@@ -1,34 +1,3 @@
--- The earlier release needs a number to be unique across companies. Once two
--- companies have used the same one, this cannot go back; which document would
--- have to be renumbered is not for a migration to decide.
-DO $$
-DECLARE
-    doubled TEXT;
-BEGIN
-    SELECT STRING_AGG(what, ', ' ORDER BY what) INTO doubled FROM (
-        SELECT 'sales order ' || doc_number AS what FROM sales_orders GROUP BY doc_number HAVING COUNT(*) > 1
-        UNION ALL SELECT 'quotation ' || doc_number FROM quotations GROUP BY doc_number HAVING COUNT(*) > 1
-        UNION ALL SELECT 'delivery order ' || doc_number FROM delivery_orders GROUP BY doc_number HAVING COUNT(*) > 1
-        UNION ALL SELECT 'delivery return ' || number FROM return_delivery_orders GROUP BY number HAVING COUNT(*) > 1
-        UNION ALL SELECT 'goods return ' || number FROM goods_return_grns GROUP BY number HAVING COUNT(*) > 1
-        UNION ALL SELECT 'purchase request ' || number FROM prs GROUP BY number HAVING COUNT(*) > 1
-        UNION ALL SELECT 'purchase order ' || number FROM pos GROUP BY number HAVING COUNT(*) > 1
-        UNION ALL SELECT 'goods receipt ' || number FROM grns GROUP BY number HAVING COUNT(*) > 1
-    ) d;
-    IF doubled IS NOT NULL THEN
-        RAISE EXCEPTION 'numbers used by more than one company: %. Renumber all but one, run migrate force 152, then migrate down again', doubled;
-    END IF;
-END $$;
-
-ALTER TABLE sales_orders DROP CONSTRAINT sales_orders_company_number_key, ADD CONSTRAINT sales_orders_doc_number_key UNIQUE (doc_number);
-ALTER TABLE quotations DROP CONSTRAINT quotations_company_number_key, ADD CONSTRAINT quotations_doc_number_key UNIQUE (doc_number);
-ALTER TABLE delivery_orders DROP CONSTRAINT delivery_orders_company_number_key, ADD CONSTRAINT delivery_orders_doc_number_key UNIQUE (doc_number);
-ALTER TABLE return_delivery_orders DROP CONSTRAINT return_delivery_orders_company_number_key, ADD CONSTRAINT return_delivery_orders_number_key UNIQUE (number);
-ALTER TABLE goods_return_grns DROP CONSTRAINT goods_return_grns_company_number_key, ADD CONSTRAINT goods_return_grns_number_key UNIQUE (number);
-ALTER TABLE prs DROP CONSTRAINT prs_company_number_key, ADD CONSTRAINT prs_number_key UNIQUE (number);
-ALTER TABLE pos DROP CONSTRAINT pos_company_number_key, ADD CONSTRAINT pos_number_key UNIQUE (number);
-ALTER TABLE grns DROP CONSTRAINT grns_company_number_key, ADD CONSTRAINT grns_number_key UNIQUE (number);
-
 CREATE OR REPLACE FUNCTION generate_delivery_order_number(p_company_id bigint, p_date date)
  RETURNS text
  LANGUAGE plpgsql
@@ -154,7 +123,11 @@ BEGIN
 END;
 $$;
 
-DROP FUNCTION next_document_number(regclass, text, bigint, text, text, int);
+DROP FUNCTION next_document_number(regclass, text, bigint, text, text, int, text);
 
--- document_sequences keeps its rows: the earlier release does not read these
--- series, and a later upgrade continues from them.
+-- document_sequences keeps its rows, and a later upgrade continues from them.
+-- The earlier release reads only the series of sales orders and quotations, by
+-- the year in four digits.
+INSERT INTO document_sequences (company_id, doc_type, period, seq)
+SELECT company_id, doc_type, '20' || period, seq FROM document_sequences WHERE doc_type IN ('SO', 'QT') AND period ~ '^\d{4}$'
+ON CONFLICT (company_id, doc_type, period) DO UPDATE SET seq = GREATEST(document_sequences.seq, EXCLUDED.seq);

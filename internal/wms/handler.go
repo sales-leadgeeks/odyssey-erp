@@ -1,6 +1,7 @@
 package wms
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -280,6 +281,10 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, status stri
 
 func (h *Handler) pack(w http.ResponseWriter, r *http.Request) { h.transition(w, r, "PACKED") }
 func (h *Handler) ship(w http.ResponseWriter, r *http.Request) {
+	if h.stock == nil || h.pool == nil {
+		h.transition(w, r, "SHIPPED")
+		return
+	}
 	uid, cid, ok := sessionIDs(r)
 	if !ok {
 		shared.WriteHTTPError(w, http.StatusForbidden, "")
@@ -290,25 +295,58 @@ func (h *Handler) ship(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid task id", http.StatusBadRequest)
 		return
 	}
-	if h.stock != nil && h.pool != nil {
-		var warehouse, product int64
-		var qty float64
-		err = h.pool.QueryRow(r.Context(), `SELECT b.warehouse_id,t.product_id,t.picked_qty FROM wms_pick_tasks t JOIN wms_bins b ON b.id=t.source_bin_id WHERE t.company_id=$1 AND t.id=$2`, cid, id).Scan(&warehouse, &product, &qty)
-		if err == nil && qty > 0 {
-			if _, err = h.stock.PostAdjustment(r.Context(), inventory.AdjustmentInput{Code: fmt.Sprintf("WMS-SHIP-%d", id), WarehouseID: warehouse, ProductID: product, Qty: -qty, Note: "WMS shipment", ActorID: uid, RefModule: "WMS"}); err != nil {
-				var qh *inventory.QualityHoldError
-				if errors.As(err, &qh) {
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusConflict)
-					_ = json.NewEncoder(w).Encode(map[string]any{"error": "quality hold", "hold_id": qh.HoldID, "reason": qh.Reason})
-					return
-				}
-				shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-				return
-			}
-		}
+	task, err := h.shipTask(r.Context(), cid, id, uid)
+	var held *inventory.QualityHoldError
+	switch {
+	case errors.Is(err, ErrNotFound):
+		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
+	case errors.As(err, &held):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "quality hold", "hold_id": held.HoldID, "reason": held.Reason})
+	case err != nil:
+		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
+	default:
+		writeJSON(w, http.StatusOK, task)
 	}
-	h.transition(w, r, "SHIPPED")
+}
+
+// shipTask ships a packed task and takes its goods out of stock, both or
+// neither. The goods of a delivery order leave stock when that is confirmed.
+func (h *Handler) shipTask(ctx context.Context, companyID, id, actorID int64) (PickTask, error) {
+	var task PickTask
+	var stock inventory.AdjustmentInput
+	err := pgx.BeginTxFunc(ctx, h.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		var warehouse int64
+		var delivered bool
+		err := tx.QueryRow(ctx, `UPDATE wms_pick_tasks t SET status='SHIPPED', updated_at=NOW() FROM wms_pick_waves w
+			WHERE t.id=$2 AND t.company_id=$1 AND t.status='PACKED' AND w.id=t.wave_id
+			RETURNING t.id, t.company_id, t.wave_id, t.product_id, t.requested_qty, t.picked_qty, t.status, t.delivery_order_id IS NOT NULL,
+				COALESCE((SELECT b.warehouse_id FROM wms_bins b WHERE b.id=t.source_bin_id), w.warehouse_id)`, companyID, id).
+			Scan(&task.ID, &task.CompanyID, &task.WaveID, &task.ProductID, &task.RequestedQty, &task.PickedQty, &task.Status, &delivered, &warehouse)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var status string
+			err := tx.QueryRow(ctx, `SELECT status FROM wms_pick_tasks WHERE company_id=$1 AND id=$2`, companyID, id).Scan(&status)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: %s to SHIPPED", ErrInvalidState, status)
+		}
+		if err != nil || delivered || task.PickedQty <= 0 {
+			return err
+		}
+		stock = inventory.AdjustmentInput{Code: fmt.Sprintf("WMS-SHIP-%d", id), WarehouseID: warehouse, ProductID: task.ProductID, Qty: -task.PickedQty, Note: "WMS shipment", ActorID: actorID, RefModule: "WMS"}
+		_, err = h.stock.PostAdjustmentTx(ctx, tx, stock)
+		return err
+	})
+	if err != nil {
+		return PickTask{}, err
+	}
+	if stock.Code != "" {
+		h.stock.RecordAdjustmentAudit(ctx, stock)
+	}
+	return task, nil
 }
 
 // ============================================================================

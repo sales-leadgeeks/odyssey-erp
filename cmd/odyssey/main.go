@@ -515,7 +515,6 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsHandler := connectors.NewWebhookHandler(connectorsProcessor)
 
 	connectorsService := connectors.NewService(connectorsRepo, vault, connectorsRegistry)
-	integrationHooks.SetConnectorsService(connectorsService)
 	connectorsAdminHandler := connectors.NewAdminHandler(connectorsService, logger, templates, csrfManager, rbacMiddleware)
 
 	notificationRepo := notifications.NewRepository(dbpool)

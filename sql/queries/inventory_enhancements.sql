@@ -28,9 +28,9 @@ DELETE FROM inventory_stock_take_lines WHERE stock_take_id = $1 AND product_id =
 
 -- name: InsertStockTakeLine :exec
 INSERT INTO inventory_stock_take_lines (
-    stock_take_id, product_id, system_qty, physical_qty, note
+    stock_take_id, product_id, system_qty, physical_qty, note, unit_cost
 ) VALUES (
-    $1, $2, $3, $4, $5
+    $1, $2, $3, $4, $5, $6
 );
 
 -- name: GetStockTakeLines :many

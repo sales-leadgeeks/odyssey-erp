@@ -455,40 +455,6 @@ func idrMinorUnits(amount float64) (int64, error) {
 	return int64(rounded), nil
 }
 
-// EnqueueInventorySync asynchronously enqueues a command to sync inventory to all commerce connectors.
-func (s *Service) EnqueueInventorySync(ctx context.Context, companyID int64, warehouseID int64, productID int64, deltaQty float64) error {
-	conns, err := s.repo.ListConnections(ctx, companyID)
-	if err != nil {
-		return fmt.Errorf("connectors: failed to list connections: %w", err)
-	}
-
-	for _, conn := range conns {
-		if conn.Status != "active" || conn.Type != "commerce" {
-			continue
-		}
-
-		payload := map[string]any{
-			"warehouse_id": warehouseID,
-			"product_id":   productID,
-			"delta_qty":    deltaQty,
-		}
-
-		payloadBytes, _ := json.Marshal(payload)
-
-		_, err := s.repo.EnqueueOutboxCommand(ctx, OutboxEnqueueInput{
-			CompanyID:     companyID,
-			ConnectionID:  conn.ID,
-			CommandType:   "ecommerce.inventory.sync",
-			CorrelationID: fmt.Sprintf("inv_sync_%d_%d", productID, time.Now().Unix()),
-			Payload:       payloadBytes,
-		})
-		if err != nil {
-			return fmt.Errorf("connectors: failed to enqueue inventory sync: %w", err)
-		}
-	}
-	return nil
-}
-
 // EnqueueMessage asynchronously enqueues a message (SMS or WhatsApp) via the outbox.
 func (s *Service) EnqueueMessage(ctx context.Context, companyID int64, channel string, to string, content string, correlationID string) error {
 	conns, err := s.repo.ListConnections(ctx, companyID)

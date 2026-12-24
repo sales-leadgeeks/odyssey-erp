@@ -39,6 +39,9 @@ type TxRepository interface {
 	// AverageCostElsewhere returns the average cost in the other warehouses of
 	// the company, false when none of them has the product.
 	AverageCostElsewhere(ctx context.Context, warehouseID, productID int64) (float64, bool, error)
+	// MovementCost returns the unit cost at which a movement booked a product,
+	// false when there is no such movement.
+	MovementCost(ctx context.Context, code string, productID int64) (float64, bool, error)
 	UpsertBalance(ctx context.Context, balance Balance) error
 	InsertCardEntry(ctx context.Context, card StockCardEntry, warehouseID, productID int64, txID int64) error
 	InsertStockTake(ctx context.Context, input StockTakeInsert) (int64, error)
@@ -132,6 +135,7 @@ func (r *Repository) GetStockTake(ctx context.Context, id int64) (StockTake, err
 			SystemQty:   numericToFloat(l.SystemQty),
 			PhysicalQty: numericToFloat(l.PhysicalQty),
 			VarianceQty: numericToFloat(l.VarianceQty),
+			UnitCost:    optionalFloat(l.UnitCost),
 			Note:        l.Note,
 		})
 	}
@@ -346,6 +350,14 @@ func (r *txRepo) AverageCostElsewhere(ctx context.Context, warehouseID, productI
 	return numericToFloat(cost), cost.Valid, err
 }
 
+func (r *txRepo) MovementCost(ctx context.Context, code string, productID int64) (float64, bool, error) {
+	cost, err := r.queries.MovementCost(ctx, sqlc.MovementCostParams{Code: code, ProductID: productID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	return numericToFloat(cost), err == nil, err
+}
+
 func (r *txRepo) UpsertBalance(ctx context.Context, balance Balance) error {
 	return r.queries.UpsertBalance(ctx, sqlc.UpsertBalanceParams{
 		WarehouseID: balance.WarehouseID,
@@ -398,6 +410,7 @@ func (r *txRepo) ReplaceStockTakeLine(ctx context.Context, input StockTakeLineIn
 		ProductID:   int32(input.ProductID),
 		SystemQty:   floatToNumeric(input.SystemQty),
 		PhysicalQty: floatToNumeric(input.PhysicalQty),
+		UnitCost:    optionalNumeric(input.UnitCost),
 		Note:        input.Note,
 	})
 }
@@ -455,6 +468,7 @@ func (r *txRepo) GetStockTake(ctx context.Context, id int64) (StockTake, error) 
 			SystemQty:   numericToFloat(l.SystemQty),
 			PhysicalQty: numericToFloat(l.PhysicalQty),
 			VarianceQty: numericToFloat(l.VarianceQty),
+			UnitCost:    optionalFloat(l.UnitCost),
 			Note:        l.Note,
 		})
 	}
@@ -566,15 +580,11 @@ func (r *Repository) ListAdjustments(ctx context.Context, companyID int64) ([]St
 }
 
 func (r *Repository) InsertAdjustmentLine(ctx context.Context, input AdjustmentLineInsert) error {
-	var cost pgtype.Numeric
-	if input.UnitCost != nil {
-		cost = floatToNumeric(*input.UnitCost)
-	}
 	return postedOne(r.queries.InsertAdjustmentLine(ctx, sqlc.InsertAdjustmentLineParams{
 		AdjustmentID: input.AdjustmentID,
 		ProductID:    int32(input.ProductID),
 		Qty:          floatToNumeric(input.Qty),
-		UnitCost:     cost,
+		UnitCost:     optionalNumeric(input.UnitCost),
 		Note:         input.Note,
 	}))
 }
@@ -656,6 +666,13 @@ func optionalFloat(n pgtype.Numeric) *float64 {
 	}
 	f := numericToFloat(n)
 	return &f
+}
+
+func optionalNumeric(f *float64) pgtype.Numeric {
+	if f == nil {
+		return pgtype.Numeric{}
+	}
+	return floatToNumeric(*f)
 }
 
 func floatToNumeric(f float64) pgtype.Numeric {

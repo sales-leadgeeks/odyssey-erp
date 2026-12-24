@@ -12,8 +12,8 @@ import (
 // TestDocumentNumbersContinueAndMayRepeatAcrossCompanies starts from the
 // documents the earlier release numbered.
 func TestDocumentNumbersContinueAndMayRepeatAcrossCompanies(t *testing.T) {
-	const name = "000152_document_numbers"
-	tx, run := rewind(t, name)
+	const name, unique = "000152_document_numbers", "000155_delivery_orders_company_number"
+	tx, run := rewind(t, unique, name)
 	ctx := context.Background()
 	id := func(query string, args ...any) int64 {
 		t.Helper()
@@ -50,18 +50,29 @@ func TestDocumentNumbersContinueAndMayRepeatAcrossCompanies(t *testing.T) {
 	require.NoError(t, deliverA("DO-207103-00007"))
 	require.Equal(t, "DO-207103-00002", next(a), "it counted the rows")
 	require.Error(t, deliverB("DO-207103-00007"), "and refused the number to everybody else")
+	// Sales orders were counted by a longer period.
+	_, err := tx.Exec(ctx, `INSERT INTO document_sequences(company_id,doc_type,period,seq) VALUES($1,'SO','207103',41)`, a)
+	require.NoError(t, err)
+	counted := func(period string) int64 {
+		return id(`SELECT seq FROM document_sequences WHERE company_id=$1 AND doc_type='SO' AND period=$2`, a, period)
+	}
 
 	require.NoError(t, run(name+".up.sql"))
+	require.NoError(t, run(unique+".up.sql"))
+	require.EqualValues(t, 41, counted("7103"))
 	require.Equal(t, "DO-207103-00008", next(a))
 	require.Equal(t, "DO-207103-00001", next(b))
 	require.NoError(t, deliverB("DO-207103-00007"))
 
-	err := run(name + ".down.sql")
-	require.ErrorContains(t, err, "numbers used by more than one company: delivery order DO-207103-00007")
+	// The earlier release goes on counting where this one stopped.
+	id(`UPDATE document_sequences SET seq=43 WHERE company_id=$1 AND doc_type='SO' AND period='7103' RETURNING seq`, a)
+	require.NoError(t, run(name+".down.sql"))
+	require.EqualValues(t, 43, counted("207103"))
+	require.ErrorContains(t, run(unique+".down.sql"), "delivery order numbers used by more than one company: DO-207103-00007")
 }
 
 func TestStockTransactionsGetTheCompanyOfTheirWarehouse(t *testing.T) {
-	const name = "000153_stock_documents"
+	const name = "000161_stock_documents"
 	tx, run := rewind(t, name)
 	ctx := context.Background()
 	id := func(query string, args ...any) int64 {

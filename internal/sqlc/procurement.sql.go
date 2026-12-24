@@ -708,6 +708,42 @@ func (q *Queries) PostGRNHeader(ctx context.Context, arg PostGRNHeaderParams) (i
 	return result.RowsAffected(), nil
 }
 
+const productsBookedForGRN = `-- name: ProductsBookedForGRN :many
+SELECT l.product_id FROM grns g
+JOIN grn_lines gl ON gl.grn_id = g.id
+JOIN inventory_tx t ON t.code = 'GRN-' || g.number || '-' || gl.product_id AND t.warehouse_id = g.warehouse_id
+JOIN inventory_tx_lines l ON l.tx_id = t.id
+WHERE g.id = $1 AND g.company_id IS NOT DISTINCT FROM NULLIF($2::bigint, 0)
+GROUP BY l.product_id
+`
+
+type ProductsBookedForGRNParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// What a release before 000161 booked for a receipt before posting it failed:
+// it named its movements after number and product, and committed each of them.
+func (q *Queries) ProductsBookedForGRN(ctx context.Context, arg ProductsBookedForGRNParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, productsBookedForGRN, arg.ID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var product_id int64
+		if err := rows.Scan(&product_id); err != nil {
+			return nil, err
+		}
+		items = append(items, product_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setPOApproval = `-- name: SetPOApproval :exec
 UPDATE pos SET approved_by = $1, approved_at = $2 WHERE id = $3
 `

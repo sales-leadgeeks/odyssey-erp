@@ -27,13 +27,20 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Consolidated figures and elimination rules are open to users who work in every
   company concerned. Approval policies are created for the active company.
 - A monthly report schedule sends at the start of each calendar month.
-- Migration `000154` maps the accounts for customer payments from those of
+- Migration `000162` maps the accounts for customer payments from those of
   invoices and supplier payments. Its checks list what is still missing, without
   which a customer payment is refused, and the payments of earlier releases, which
   have no journal and need a manual correction.
-- Migration `000152` changes the numbers of new documents: `PO-2612-00001` instead
-  of a timestamp, `BILL-` and `APPAY-` for payables. It can only be reverted while
-  no two companies have used the same number; it names those that have.
+- Migrations `000152` to `000160` change the numbers of new documents:
+  `PO-2612-00001` instead of a timestamp, `BILL-` and `APPAY-` for payables. They
+  can only be reverted while no two companies have used the same number; each names
+  those that have.
+- Migration `000161` lists stock documents that an earlier release failed to post
+  after it had booked part of them. Posting such a draft now books what is missing
+  and takes back a journal that was left over; a draft nobody wants any more needs
+  a manual journal.
+- Material issued to production moves its value to work in progress, so issuing
+  needs the accounts for work in progress and stock that completion needed before.
 
 ### Fixed
 
@@ -65,7 +72,16 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   goods receipts, goods returns and production are booked together with their
   journal or not at all.
 - Goods added by an adjustment or a stock take were worth nothing. They take the
-  cost entered, else the average cost; without either the posting is refused.
+  cost entered, else the average cost; without either the line is refused. A
+  count has a field for the cost of goods the books do not know.
+- A cancelled or returned delivery put its goods back into stock at the selling
+  price, and a point-of-sale refund at zero. They come back at the cost at which
+  they left.
+- Work in progress was credited by completion and never debited, so its account
+  only fell.
+- Shipping a warehouse task that is not packed took its goods out of stock before
+  refusing. A task without a bin now ships from the warehouse of its wave; before,
+  it shipped without touching stock.
 - A transfer, and material issued to production, keeps its average cost. The FIFO
   report values the stock at its last receipts instead of its first.
 - Held goods cannot be transferred to a warehouse where nothing holds them.

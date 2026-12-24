@@ -2,41 +2,18 @@
 -- so the first order, delivery or return of a month failed in every company but
 -- one. Others were MAX+1 or COUNT+1 without a lock, cut off after 9999, or a
 -- timestamp. One function now counts in document_sequences, whose row stays
--- locked until the document is stored, and a number is unique in its company.
+-- locked until the document is stored. 000153 to 000160 then make a number unique
+-- in its company, one table each: a migration that waited for a second table
+-- could deadlock with the release that is still running.
 --
--- Read-only pre-check: the index builds need no number to occur twice within
--- one company, which the constraints they replace already guarantee. This lists
--- requests, orders and receipts without a company, which share one series:
---
---   SELECT 'prs', COUNT(*) FROM prs WHERE company_id IS NULL
---   UNION ALL SELECT 'pos', COUNT(*) FROM pos WHERE company_id IS NULL
---   UNION ALL SELECT 'grns', COUNT(*) FROM grns WHERE company_id IS NULL;
---
--- Locks: each ALTER TABLE takes an exclusive lock for one index build. The
--- previous release keeps working: the functions it calls stay, with their names.
-
-ALTER TABLE sales_orders DROP CONSTRAINT sales_orders_doc_number_key,
-    ADD CONSTRAINT sales_orders_company_number_key UNIQUE (company_id, doc_number);
-ALTER TABLE quotations DROP CONSTRAINT quotations_doc_number_key,
-    ADD CONSTRAINT quotations_company_number_key UNIQUE (company_id, doc_number);
-ALTER TABLE delivery_orders DROP CONSTRAINT delivery_orders_doc_number_key,
-    ADD CONSTRAINT delivery_orders_company_number_key UNIQUE (company_id, doc_number);
-ALTER TABLE return_delivery_orders DROP CONSTRAINT return_delivery_orders_number_key,
-    ADD CONSTRAINT return_delivery_orders_company_number_key UNIQUE (company_id, number);
-ALTER TABLE goods_return_grns DROP CONSTRAINT goods_return_grns_number_key,
-    ADD CONSTRAINT goods_return_grns_company_number_key UNIQUE (company_id, number);
-ALTER TABLE prs DROP CONSTRAINT prs_number_key,
-    ADD CONSTRAINT prs_company_number_key UNIQUE NULLS NOT DISTINCT (company_id, number);
-ALTER TABLE pos DROP CONSTRAINT pos_number_key,
-    ADD CONSTRAINT pos_company_number_key UNIQUE NULLS NOT DISTINCT (company_id, number);
-ALTER TABLE grns DROP CONSTRAINT grns_number_key,
-    ADD CONSTRAINT grns_company_number_key UNIQUE NULLS NOT DISTINCT (company_id, number);
+-- Locks: none that a reader or writer notices. The previous release keeps
+-- working: the functions it calls stay, with their names.
 
 -- next_document_number returns <series>-<period>-<number> for the next document
 -- of a series, and skips what somebody typed by hand. Without a company the
 -- series is the installation's, for tables that name no company. The number
--- grows past p_digits instead of being cut.
-CREATE FUNCTION next_document_number(p_table regclass, p_column text, p_company bigint, p_series text, p_period text, p_digits int)
+-- grows past p_digits instead of being cut. The column holds p_suffix after it.
+CREATE FUNCTION next_document_number(p_table regclass, p_column text, p_company bigint, p_series text, p_period text, p_digits int, p_suffix text DEFAULT '')
 RETURNS text LANGUAGE plpgsql AS $$
 DECLARE
     v_seq    bigint;
@@ -51,7 +28,7 @@ BEGIN
         v_number := p_series || '-' || p_period || '-' || LPAD(v_seq::text, GREATEST(p_digits, LENGTH(v_seq::text)), '0');
         EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s WHERE %I = $1%s)', p_table, p_column,
             CASE WHEN p_company IS NULL THEN '' ELSE ' AND company_id = $2' END)
-            INTO v_taken USING v_number, p_company;
+            INTO v_taken USING v_number || p_suffix, p_company;
         IF NOT v_taken THEN
             RETURN v_number;
         END IF;
@@ -97,4 +74,9 @@ FROM (
 ) AS existing
 WHERE rest IS NOT NULL
 GROUP BY company, series, SUBSTRING(rest FROM '^\d+')
+ON CONFLICT (company_id, doc_type, period) DO UPDATE SET seq = GREATEST(document_sequences.seq, EXCLUDED.seq);
+
+-- Sales orders and quotations have counted here before, by a longer period.
+INSERT INTO document_sequences (company_id, doc_type, period, seq)
+SELECT company_id, doc_type, SUBSTRING(period FROM 3), seq FROM document_sequences WHERE doc_type IN ('SO', 'QT') AND period ~ '^\d{6}$'
 ON CONFLICT (company_id, doc_type, period) DO UPDATE SET seq = GREATEST(document_sequences.seq, EXCLUDED.seq);

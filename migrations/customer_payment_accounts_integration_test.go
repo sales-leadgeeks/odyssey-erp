@@ -10,7 +10,7 @@ import (
 )
 
 func TestCustomerPaymentsGetTheAccountsAlreadyInUse(t *testing.T) {
-	const name = "000154_customer_payment_accounts"
+	const name = "000162_customer_payment_accounts"
 	tx, run := rewind(t, name)
 	ctx := context.Background()
 	account := func(code string) (id int64) {

@@ -50,6 +50,8 @@ type ProductionExecutor struct {
 // ManufacturingAccounting posts on the transaction of the production, so that
 // neither exists without the other.
 type ManufacturingAccounting interface {
+	// PostMaterialToWIP takes a negative amount for material that goes back.
+	PostMaterialToWIP(ctx context.Context, tx pgx.Tx, movementID, actorID int64, amount float64) error
 	PostWIPToFinishedGoods(ctx context.Context, tx pgx.Tx, eventID, actorID int64, amount float64) error
 }
 
@@ -191,6 +193,13 @@ func (e *ProductionExecutor) Complete(ctx context.Context, input CompletionInput
 		return WorkOrder{}, ErrInvalidState
 	}
 
+	stock := []inventory.StockKey{{WarehouseID: order.WarehouseID, ProductID: order.ProductID}}
+	for _, line := range lines {
+		stock = append(stock, inventory.StockKey{WarehouseID: wipWarehouseID, ProductID: line.componentID})
+	}
+	if err := e.stock.LockStockTx(ctx, tx, stock); err != nil {
+		return WorkOrder{}, err
+	}
 	materialCost := 0.0
 	for _, line := range lines {
 		quantity := materialQuantity(input.Quantity, line.perUnit, bomScrapPct, line.scrapPct)
@@ -336,12 +345,21 @@ func (e *ProductionExecutor) MoveMaterial(ctx context.Context, in MaterialMoveme
 	if err != nil {
 		return err
 	}
-	_, _, err = e.stock.PostTransferTx(ctx, tx, inventory.TransferInput{Code: fmt.Sprintf("MRP-%s-%d", typ, movementID), ProductID: in.ProductID, Qty: in.Quantity, SrcWarehouse: source, DstWarehouse: destination, Note: "MRP material " + strings.ToLower(typ), ActorID: in.ActorID, RefModule: "MRP", RefID: fmt.Sprintf("%d", in.WorkOrderID)})
+	out, _, err := e.stock.PostTransferTx(ctx, tx, inventory.TransferInput{Code: fmt.Sprintf("MRP-%s-%d", typ, movementID), ProductID: in.ProductID, Qty: in.Quantity, SrcWarehouse: source, DstWarehouse: destination, Note: "MRP material " + strings.ToLower(typ), ActorID: in.ActorID, RefModule: "MRP", RefID: fmt.Sprintf("%d", in.WorkOrderID)})
 	if err != nil {
 		return err
 	}
 	if !in.Return && (in.LotID > 0 || in.SerialID > 0) {
 		if _, err = tx.Exec(ctx, `INSERT INTO mrp_genealogy(company_id,work_order_id,operation_id,component_product_id,consumed_lot_id,consumed_serial_id,quantity) VALUES($1,$2,NULLIF($3,0),$4,NULLIF($5,0),NULLIF($6,0),$7)`, in.CompanyID, in.WorkOrderID, in.OperationID, in.ProductID, in.LotID, in.SerialID, in.Quantity); err != nil {
+			return err
+		}
+	}
+	if e.accounting != nil {
+		amount := out.UnitCost * in.Quantity
+		if in.Return {
+			amount = -amount
+		}
+		if err := e.accounting.PostMaterialToWIP(ctx, tx, movementID, in.ActorID, amount); err != nil {
 			return err
 		}
 	}

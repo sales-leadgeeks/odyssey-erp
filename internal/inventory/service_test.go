@@ -37,6 +37,10 @@ type memoryTx struct {
 
 type recordingIntegration struct{ calls int }
 
+func (*recordingIntegration) ReverseUnpostedDocument(context.Context, pgx.Tx, string, []int64, int64) error {
+	return nil
+}
+
 func (r *recordingIntegration) HandleInventoryAdjustmentPosted(context.Context, pgx.Tx, AdjustmentPostedEvent) error {
 	r.calls++
 	return nil
@@ -170,6 +174,10 @@ func (tx *memoryTx) InsertStockTake(ctx context.Context, arg StockTakeInsert) (i
 }
 
 func (tx *memoryTx) PGXTx() pgx.Tx { return tx.tx }
+
+func (tx *memoryTx) MovementCost(context.Context, string, int64) (float64, bool, error) {
+	return 0, false, nil
+}
 
 func (tx *memoryTx) AverageCostElsewhere(_ context.Context, warehouseID, productID int64) (float64, bool, error) {
 	for _, b := range tx.repo.balances {
@@ -312,6 +320,10 @@ type fakePgxTx struct{ pgx.Tx }
 type txIntegration struct {
 	repo   *memoryRepo
 	txSeen []pgx.Tx
+}
+
+func (*txIntegration) ReverseUnpostedDocument(context.Context, pgx.Tx, string, []int64, int64) error {
+	return nil
 }
 
 func (i *txIntegration) HandleInventoryAdjustmentPosted(_ context.Context, tx pgx.Tx, evt AdjustmentPostedEvent) error {

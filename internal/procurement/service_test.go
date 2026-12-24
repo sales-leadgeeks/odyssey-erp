@@ -242,6 +242,8 @@ func (tx *memoryProcTx) InsertGRNLine(ctx context.Context, line GRNLine) error {
 
 func (tx *memoryProcTx) PGXTx() pgx.Tx { return nil }
 
+func (*memoryProcTx) ProductsBookedForGRN(context.Context, int64, int64) ([]int64, error) { return nil, nil }
+
 func (tx *memoryProcTx) PostGRNHeader(ctx context.Context, id, companyID int64) error {
 	grn := tx.repo.grns[id]
 	if grn.Status != GRNStatusDraft {

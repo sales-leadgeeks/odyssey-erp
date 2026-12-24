@@ -71,7 +71,7 @@ func adjustmentInputs(items []InventoryItem, sign float64) []inventory.Adjustmen
 			WarehouseID: item.WarehouseID,
 			ProductID:   item.ProductID,
 			Qty:         sign * item.Quantity,
-			UnitCost:    item.UnitCost,
+			CostOf:      item.CostOf,
 			Code:        item.Code,
 			Note:        item.Note,
 			ActorID:     item.ActorID,

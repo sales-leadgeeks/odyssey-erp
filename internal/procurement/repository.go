@@ -47,6 +47,9 @@ type TxRepository interface {
 	// PostGRNHeader locks a draft receipt and marks it as posted,
 	// ErrInvalidState when it is no draft. A second posting waits for the first.
 	PostGRNHeader(ctx context.Context, id, companyID int64) error
+	// ProductsBookedForGRN returns the products of which an earlier release
+	// booked one line before it failed to post the receipt.
+	ProductsBookedForGRN(ctx context.Context, id, companyID int64) ([]int64, error)
 
 	// Goods return operations
 	CreateGoodsReturnGRN(ctx context.Context, ret GoodsReturnGRN) (int64, error)
@@ -780,6 +783,10 @@ func changedOne(rows int64, err error) error {
 
 func (tx *txRepo) PostGRNHeader(ctx context.Context, id, companyID int64) error {
 	return changedOne(tx.queries.PostGRNHeader(ctx, sqlc.PostGRNHeaderParams{ID: id, CompanyID: companyID}))
+}
+
+func (tx *txRepo) ProductsBookedForGRN(ctx context.Context, id, companyID int64) ([]int64, error) {
+	return tx.queries.ProductsBookedForGRN(ctx, sqlc.ProductsBookedForGRNParams{ID: id, CompanyID: companyID})
 }
 
 func (tx *txRepo) CreateGoodsReturnGRN(ctx context.Context, ret GoodsReturnGRN) (int64, error) {

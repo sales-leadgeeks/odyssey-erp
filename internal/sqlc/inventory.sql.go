@@ -277,6 +277,24 @@ func (q *Queries) InsertTransactionLine(ctx context.Context, arg InsertTransacti
 	return err
 }
 
+const movementCost = `-- name: MovementCost :one
+SELECT l.unit_cost FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id = t.id
+WHERE t.code = $1 AND l.product_id = $2 LIMIT 1
+`
+
+type MovementCostParams struct {
+	Code      string `json:"code"`
+	ProductID int64  `json:"product_id"`
+}
+
+// The unit cost at which a movement booked a product.
+func (q *Queries) MovementCost(ctx context.Context, arg MovementCostParams) (pgtype.Numeric, error) {
+	row := q.db.QueryRow(ctx, movementCost, arg.Code, arg.ProductID)
+	var unit_cost pgtype.Numeric
+	err := row.Scan(&unit_cost)
+	return unit_cost, err
+}
+
 const upsertBalance = `-- name: UpsertBalance :exec
 INSERT INTO inventory_balances (
     warehouse_id, product_id, qty, avg_cost, updated_at

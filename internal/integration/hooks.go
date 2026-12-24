@@ -42,17 +42,11 @@ type AccountMappingRepository interface {
 	Get(ctx context.Context, module, key string) (mappings.AccountMapping, error)
 }
 
-// ConnectorsService provides outbound connector methods.
-type ConnectorsService interface {
-	EnqueueInventorySync(ctx context.Context, companyID int64, warehouseID int64, productID int64, deltaQty float64) error
-}
-
 // Hooks wires domain events from operational modules into the general ledger.
 type Hooks struct {
-	ledger        Ledger
-	periodRepo    PeriodRepository
-	mappingRepo   AccountMappingRepository
-	connectorsSvc ConnectorsService
+	ledger      Ledger
+	periodRepo  PeriodRepository
+	mappingRepo AccountMappingRepository
 }
 
 // ErrLedgerNotConfigured is returned by a posting hook whose ledger, period
@@ -71,11 +65,6 @@ func (h *Hooks) ledgerReady() error {
 // NewHooks constructs integration hooks.
 func NewHooks(ledger Ledger, periodRepo PeriodRepository, mappingRepo AccountMappingRepository) *Hooks {
 	return &Hooks{ledger: ledger, periodRepo: periodRepo, mappingRepo: mappingRepo}
-}
-
-// SetConnectorsService optionally injects the connectors service.
-func (h *Hooks) SetConnectorsService(svc ConnectorsService) {
-	h.connectorsSvc = svc
 }
 
 // on reads periods and account mappings on the caller's transaction. Taking a
@@ -459,6 +448,45 @@ func (h *Hooks) HandleInventoryAdjustmentPosted(ctx context.Context, tx pgx.Tx, 
 	return nil
 }
 
+// ReverseUnpostedDocument takes back the journals that a release before 000161
+// booked for the first lines of a stock document and kept although posting the
+// document then failed.
+func (h *Hooks) ReverseUnpostedDocument(ctx context.Context, tx pgx.Tx, number string, products []int64, actorID int64) error {
+	if h == nil || h.ledger == nil || h.periodRepo == nil {
+		return nil
+	}
+	ledger, ok := h.ledger.(TransactionalLedger)
+	if !ok {
+		return errors.New("integration: ledger does not support caller transaction")
+	}
+	h = h.on(tx)
+	now := time.Now().UTC()
+	for _, product := range products {
+		id := adjustmentSource(number, product)
+		booked, err := ledger.HasSourceInTx(ctx, tx, adjustmentModule, id)
+		if err != nil {
+			return err
+		}
+		if !booked {
+			continue
+		}
+		period, err := h.periodRepo.FindOpenPeriodByDate(ctx, now)
+		if err != nil {
+			return err
+		}
+		if _, err := ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{SourceModule: adjustmentModule, SourceID: id, PeriodID: period.ID, Date: now, PostedBy: actorID}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const adjustmentModule = "INVENTORY.ADJUSTMENT"
+
+func adjustmentSource(code string, product int64) uuid.UUID {
+	return uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", code, product)))
+}
+
 // inventoryAdjustmentJournal builds the journal of an inventory adjustment,
 // or nil when there is nothing to post (hooks without a ledger, a zero
 // quantity or a zero amount).
@@ -473,12 +501,6 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, evt inventory.Ad
 		return nil, nil
 	}
 
-	// Optional integration: Notify external connectors of inventory change
-	if h.connectorsSvc != nil {
-		// In a real system, the company ID would be part of the adjustment event.
-		// For this implementation, we hardcode 1 since it's a single-tenant instance or test data.
-		_ = h.connectorsSvc.EnqueueInventorySync(ctx, 1, evt.WarehouseID, evt.ProductID, evt.Qty)
-	}
 	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, evt.PostedAt)
 	if err != nil {
 		return nil, err
@@ -558,11 +580,44 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, evt inventory.Ad
 	return &journals.PostingInput{
 		PeriodID:     period.ID,
 		Date:         evt.PostedAt,
-		SourceModule: "INVENTORY.ADJUSTMENT",
+		SourceModule: adjustmentModule,
 		SourceID:     sourceID,
 		Memo:         memo,
 		Lines:        lines,
 	}, nil
+}
+
+// PostMaterialToWIP moves the value of issued material from stock to work in
+// progress, and a negative amount back, so that the account holds what the
+// finished goods later take from it.
+func (h *Hooks) PostMaterialToWIP(ctx context.Context, tx pgx.Tx, movementID, actorID int64, amount float64) error {
+	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
+		return nil
+	}
+	amount = round2(amount)
+	if amount == 0 {
+		return nil
+	}
+	h = h.on(tx)
+	now := time.Now().UTC()
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, now)
+	if err != nil {
+		return err
+	}
+	debit, err := h.resolveAccount(ctx, "INVENTORY", "manufacturing.wip.inventory")
+	if err != nil {
+		return err
+	}
+	credit, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.inventory")
+	if err != nil {
+		return err
+	}
+	if amount < 0 {
+		debit, credit, amount = credit, debit, -amount
+	}
+	return h.postTx(ctx, tx, journals.PostingInput{PeriodID: period.ID, Date: now, PostedBy: actorID, SourceModule: "MRP.MATERIAL",
+		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("MRP-MATERIAL:%d", movementID))), Memo: fmt.Sprintf("Material and work in progress %d", movementID),
+		Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: credit, Credit: amount}}})
 }
 
 // PostWIPToFinishedGoods records the single manufacturing reclassification

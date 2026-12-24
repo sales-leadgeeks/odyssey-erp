@@ -1,26 +1,34 @@
 package shared
 
 import (
+	"cmp"
 	"context"
 	"time"
 )
 
 // DocumentSeries names a kind of numbered document: its table and column, and
-// the letters its numbers start with.
-type DocumentSeries struct{ Table, Column, Prefix string }
+// the letters its numbers start with. Digits is 5 when it is zero.
+type DocumentSeries struct {
+	Table, Column, Prefix string
+	Digits                int
+	// Suffix is what the stored code has after the number.
+	Suffix string
+}
 
-// The series numbered by NextDocumentNumber. Sales orders, quotations,
-// deliveries, returns and receivables have generators of their own in
-// the same document_sequences table.
+// The series numbered by NextDocumentNumber. Deliveries, returns, receivables
+// and payables call SQL functions that count with the same one, and QMS counts
+// in the same document_sequences table.
 var (
-	PurchaseRequestNumbers = DocumentSeries{"prs", "number", "PR"}
-	PurchaseOrderNumbers   = DocumentSeries{"pos", "number", "PO"}
-	GoodsReceiptNumbers    = DocumentSeries{"grns", "number", "GRN"}
-	RFQNumbers             = DocumentSeries{"rfqs", "number", "RFQ"}
-	GoodsReturnNumbers     = DocumentSeries{"goods_return_grns", "number", "GRN-RET"}
-	StockAdjustmentNumbers = DocumentSeries{"inventory_adjustments", "number", "ADJ"}
-	StockTakeNumbers       = DocumentSeries{"inventory_stock_takes", "number", "ST"}
-	StockTransferNumbers   = DocumentSeries{"inventory_tx", "code", "TRF"}
+	QuotationNumbers       = DocumentSeries{Table: "quotations", Column: "doc_number", Prefix: "QT", Digits: 4}
+	SalesOrderNumbers      = DocumentSeries{Table: "sales_orders", Column: "doc_number", Prefix: "SO", Digits: 4}
+	PurchaseRequestNumbers = DocumentSeries{Table: "prs", Column: "number", Prefix: "PR"}
+	PurchaseOrderNumbers   = DocumentSeries{Table: "pos", Column: "number", Prefix: "PO"}
+	GoodsReceiptNumbers    = DocumentSeries{Table: "grns", Column: "number", Prefix: "GRN"}
+	RFQNumbers             = DocumentSeries{Table: "rfqs", Column: "number", Prefix: "RFQ"}
+	GoodsReturnNumbers     = DocumentSeries{Table: "goods_return_grns", Column: "number", Prefix: "GRN-RET"}
+	StockAdjustmentNumbers = DocumentSeries{Table: "inventory_adjustments", Column: "number", Prefix: "ADJ"}
+	StockTakeNumbers       = DocumentSeries{Table: "inventory_stock_takes", Column: "number", Prefix: "ST"}
+	StockTransferNumbers   = DocumentSeries{Table: "inventory_tx", Column: "code", Prefix: "TRF", Suffix: "-OUT"}
 )
 
 // NextDocumentNumber returns the next number of a series for the month of the
@@ -31,7 +39,7 @@ var (
 // simultaneous caller fails instead of waiting, so take the number before.
 func NextDocumentNumber(ctx context.Context, db RowQuerier, series DocumentSeries, companyID int64, date time.Time) (string, error) {
 	var number string
-	err := db.QueryRow(ctx, `SELECT next_document_number($1::text::regclass, $2, NULLIF($3::bigint, 0), $4, $5, 5)`,
-		series.Table, series.Column, companyID, series.Prefix, date.Format("0601")).Scan(&number)
+	err := db.QueryRow(ctx, `SELECT next_document_number($1::text::regclass, $2, NULLIF($3::bigint, 0), $4, $5, $6, $7)`,
+		series.Table, series.Column, companyID, series.Prefix, date.Format("0601"), cmp.Or(series.Digits, 5), series.Suffix).Scan(&number)
 	return number, err
 }

@@ -1494,6 +1494,10 @@ func (h *Handler) moveMaterial(w http.ResponseWriter, r *http.Request, returning
 		return
 	}
 	err = h.executor.MoveMaterial(r.Context(), MaterialMovementInput{CompanyID: c, ActorID: u, WorkOrderID: workOrderID, OperationID: in.OperationID, ProductID: in.ProductID, Quantity: in.Quantity, LotID: in.LotID, SerialID: in.SerialID, Return: returning, IdempotencyKey: strings.TrimSpace(r.Header.Get("Idempotency-Key"))})
+	if message, held := inventory.QualityHoldMessage(err); held {
+		http.Error(w, message, http.StatusConflict)
+		return
+	}
 	if err != nil {
 		shared.WriteErrorStatus(w, 400, err)
 		return

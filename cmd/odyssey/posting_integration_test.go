@@ -111,34 +111,93 @@ func TestAPostingWithoutAUserIsStillPosted(t *testing.T) {
 // TestProductionReachesTheLedger issues material and completes a work order:
 // stock, cost and journal belong together, and the material keeps its value on
 // the way.
-func TestProductionReachesTheLedger(t *testing.T) {
-	f := newHTTPSuite(t)
+// production is a work order for three articles of which each takes two pieces
+// of every material, listed in the order given.
+type production struct {
+	*httpSuite
+	user, order, store, wip, article int64
+	materials                        []int64
+	c                                *sweepClient
+	path                             string
+}
+
+func newProduction(t *testing.T, listed ...string) *production {
+	f := &production{httpSuite: newHTTPSuite(t)}
 	company, _, _ := f.company("A")
-	user, c := f.everything("planner", company)
-	material, article := f.product(company, "MAT"), f.product(company, "ART")
-	store, wip := f.warehouse(company, "S"), f.warehouse(company, "Q")
+	f.user, f.c = f.everything("planner", company)
+	f.article = f.product(company, "ART")
+	f.store, f.wip = f.warehouse(company, "S"), f.warehouse(company, "Q")
 	account := func(code string) int64 {
 		return f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, code+f.suffix[8:])
 	}
 	f.mapping("INVENTORY", "manufacturing.finished_goods.inventory", account("F"))
 	f.mapping("INVENTORY", "manufacturing.wip.inventory", account("W"))
-	f.exec(`INSERT INTO inventory_balances(warehouse_id,product_id,qty,avg_cost) VALUES($1,$2,10,30)`, store, material)
-	f.exec(`INSERT INTO mrp_wip_locations(company_id,warehouse_id,wip_warehouse_id,name,created_by) VALUES($1,$2,$3,'WIP',$4)`, company, store, wip, user)
-	bom := f.id(`INSERT INTO mrp_boms(company_id,product_id,version,effective_from,revision_status,created_by) VALUES($1,$2,1,'2020-01-01','DRAFT',$3) RETURNING id`, company, article, user)
-	f.exec(`INSERT INTO mrp_bom_lines(bom_id,component_product_id,quantity) VALUES($1,$2,2)`, bom, material)
-	f.exec(`UPDATE mrp_boms SET revision_status='APPROVED', approved_by=$2, approved_at=NOW() WHERE id=$1`, bom, user)
-	order := f.id(`INSERT INTO mrp_work_orders(company_id,number,product_id,bom_id,warehouse_id,planned_qty,status,created_by) VALUES($1,$2,$3,$4,$5,3,'IN_PROGRESS',$6) RETURNING id`, company, "WO"+f.suffix, article, bom, store, user)
-	path := fmt.Sprintf("/mrp/work-orders/%d", order)
-	keyed := func(path, body string) int {
-		c.key = fmt.Sprint(time.Now().UnixNano())
-		return c.sendJSON(http.MethodPost, path, body).Code
+	f.exec(`INSERT INTO mrp_wip_locations(company_id,warehouse_id,wip_warehouse_id,name,created_by) VALUES($1,$2,$3,'WIP',$4)`, company, f.store, f.wip, f.user)
+	bom := f.id(`INSERT INTO mrp_boms(company_id,product_id,version,effective_from,revision_status,created_by) VALUES($1,$2,1,'2020-01-01','DRAFT',$3) RETURNING id`, company, f.article, f.user)
+	for _, name := range listed {
+		material := f.product(company, name)
+		f.exec(`INSERT INTO inventory_balances(warehouse_id,product_id,qty,avg_cost) VALUES($1,$2,10,30)`, f.store, material)
+		f.materials = append(f.materials, material)
 	}
+	for i := range f.materials { // the last one created is listed first
+		f.exec(`INSERT INTO mrp_bom_lines(bom_id,component_product_id,quantity) VALUES($1,$2,2)`, bom, f.materials[len(f.materials)-1-i])
+	}
+	f.exec(`UPDATE mrp_boms SET revision_status='APPROVED', approved_by=$2, approved_at=NOW() WHERE id=$1`, bom, f.user)
+	f.order = f.id(`INSERT INTO mrp_work_orders(company_id,number,product_id,bom_id,warehouse_id,planned_qty,status,created_by) VALUES($1,$2,$3,$4,$5,3,'IN_PROGRESS',$6) RETURNING id`, company, "WO"+f.suffix, f.article, bom, f.store, f.user)
+	f.path = fmt.Sprintf("/mrp/work-orders/%d", f.order)
+	return f
+}
+
+func (f *production) keyed(path, body string) int {
+	f.c.key = fmt.Sprint(time.Now().UnixNano())
+	return f.c.sendJSON(http.MethodPost, path, body).Code
+}
+
+// TestProductionLocksStockInTheOrderOfEveryPosting: whoever has the first
+// product and wants the second never meets production going the other way.
+func TestProductionLocksStockInTheOrderOfEveryPosting(t *testing.T) {
+	f := newProduction(t, "M1", "M2")
+	for _, material := range f.materials {
+		require.Less(t, f.keyed(f.path+"/materials/issue", fmt.Sprintf(`{"product_id":%d,"quantity":4}`, material)), 300)
+	}
+	other, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = other.Rollback(context.Background()) }()
+	lock := func(product int64) error {
+		_, err := other.Exec(t.Context(), `SELECT 1 FROM inventory_balances WHERE warehouse_id=$1 AND product_id=$2 FOR UPDATE`, f.wip, product)
+		return err
+	}
+	require.NoError(t, lock(f.materials[0]))
+	done := make(chan int)
+	go func() { done <- f.keyed(f.path+"/complete", `{"quantity":2}`) }()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := f.pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')`).Scan(&waiting)
+		return err == nil && waiting
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, lock(f.materials[1]), "production does not hold it while it waits for the first")
+	require.NoError(t, other.Commit(t.Context()))
+	require.Less(t, <-done, 300)
+}
+
+func TestProductionReachesTheLedger(t *testing.T) {
+	f := newProduction(t, "MAT")
+	user, order, store, wip, article, material, path, keyed := f.user, f.order, f.store, f.wip, f.article, f.materials[0], f.path, f.keyed
 	require.Less(t, keyed(path+"/materials/issue", fmt.Sprintf(`{"product_id":%d,"quantity":4}`, material)), 300)
+	moved := f.id(`SELECT MAX(id) FROM mrp_material_movements WHERE work_order_id=$1`, order)
+	require.Equal(t, "1 entry, 120/120, by user, 1 audited", f.posted("MRP.MATERIAL", fmt.Sprintf("MRP-MATERIAL:%d", moved), user))
+	require.Less(t, keyed(path+"/materials/issue", fmt.Sprintf(`{"product_id":%d,"quantity":1}`, material)), 300)
+	require.Less(t, keyed(path+"/materials/return", fmt.Sprintf(`{"product_id":%d,"quantity":1}`, material)), 300)
+	inProgress := func() int64 {
+		return f.id(`SELECT COALESCE(SUM(l.debit-l.credit),0)::bigint FROM journal_lines l JOIN account_mappings m ON m.account_id=l.account_id WHERE m.key='manufacturing.wip.inventory'`)
+	}
+	before := inProgress()
 	require.Equal(t, "4@30", f.text(`SELECT qty::float8||'@'||avg_cost::float8 FROM inventory_balances WHERE warehouse_id=$1 AND product_id=$2`, wip, material))
 	require.Less(t, keyed(path+"/complete", `{"quantity":2}`), 300)
 	require.Equal(t, "2@60", f.text(`SELECT qty::float8||'@'||avg_cost::float8 FROM inventory_balances WHERE warehouse_id=$1 AND product_id=$2`, store, article))
 	event := f.id(`SELECT id FROM mrp_production_events WHERE work_order_id=$1 AND event_type='COMPLETE'`, order)
 	require.Equal(t, "1 entry, 120/120, by user, 1 audited", f.posted("MRP.PRODUCTION_RECEIPT", fmt.Sprintf("MRP-RECEIPT:%d", event), user))
+	require.EqualValues(t, before-120, inProgress(), "what was issued has left work in progress")
 }
 
 // TestSimultaneousReversalsDoNotWaitForEachOther uses a pool smaller than the
