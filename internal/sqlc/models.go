@@ -4834,8 +4834,9 @@ type ProjectExpense struct {
 }
 
 type ProjectMember struct {
-	ProjectID int64 `json:"project_id"`
-	UserID    int64 `json:"user_id"`
+	ProjectID    int64          `json:"project_id"`
+	UserID       int64          `json:"user_id"`
+	BillableRate pgtype.Numeric `json:"billable_rate"`
 }
 
 type ProjectMilestone struct {
@@ -4859,11 +4860,15 @@ type ProjectResourceAllocation struct {
 }
 
 type ProjectTask struct {
-	ID        int64  `json:"id"`
-	ProjectID int64  `json:"project_id"`
-	Code      string `json:"code"`
-	Name      string `json:"name"`
-	Status    string `json:"status"`
+	ID             int64          `json:"id"`
+	ProjectID      int64          `json:"project_id"`
+	Code           string         `json:"code"`
+	Name           string         `json:"name"`
+	Status         string         `json:"status"`
+	AssigneeID     pgtype.Int8    `json:"assignee_id"`
+	StartsOn       pgtype.Date    `json:"starts_on"`
+	EndsOn         pgtype.Date    `json:"ends_on"`
+	EstimatedHours pgtype.Numeric `json:"estimated_hours"`
 }
 
 type QmsAteIntegration struct {
@@ -6018,6 +6023,9 @@ type Timesheet struct {
 	FxRate         pgtype.Numeric     `json:"fx_rate"`
 	FxRateSource   pgtype.Text        `json:"fx_rate_source"`
 	FxRateLockedAt pgtype.Timestamptz `json:"fx_rate_locked_at"`
+	DecidedBy      pgtype.Int8        `json:"decided_by"`
+	DecidedAt      pgtype.Timestamptz `json:"decided_at"`
+	DecisionNote   pgtype.Text        `json:"decision_note"`
 }
 
 type TransferOrder struct {

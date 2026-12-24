@@ -27,6 +27,7 @@ Detailed guides for various business domains and technical workflows.
 ### Finance & Accounting
 * [Accounting](./guides/accounting.md)
 * [Fixed Assets](./guides/fixed-assets.md)
+* [Bank accounts](./guides/banking.md)
 * [Payment Recovery](./guides/payment-recovery.md)
 * [Tax Compliance](./guides/tax-compliance.md)
 * [Tax Staff CoreTax Validation](./guides/tax-staff-coretax-validation.md)

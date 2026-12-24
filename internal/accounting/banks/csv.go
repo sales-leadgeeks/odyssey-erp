@@ -83,17 +83,37 @@ var (
 	eitherMeaning  = regexp.MustCompile(`^[1-9]\d{0,2}\.\d{3}$`)
 )
 
-// statementAmount reads an amount as banks write it: 1,000.50 and 1.000,50, with
-// or without a sign. What could be a thousand or one is refused, for a guess
-// would be wrong by a thousand.
+// marked matches an amount that says by a word whether money went out or came in.
+var marked = regexp.MustCompile(`(?i)^([^a-z]*[0-9][^a-z]*)(DB|DR|D|CR|K)$`)
+
 func statementAmount(raw string) (float64, error) {
+	text, err := StatementAmount(raw)
+	if err != nil {
+		return 0, err
+	}
+	return shared.ParseAmount(text)
+}
+
+// StatementAmount reads an amount as banks write it, as exact text: 1,000.50 and
+// 1.000,50, with or without a sign, or with DB for money that went out and CR for money
+// that came in. What could be a thousand or one is refused, for a guess would be wrong by
+// a thousand.
+func StatementAmount(raw string) (string, error) {
 	text := strings.ReplaceAll(strings.TrimSpace(raw), " ", "")
 	sign := ""
+	if word := marked.FindStringSubmatch(text); word != nil {
+		if text = word[1]; text[0] == '-' || text[0] == '+' {
+			return "", shared.ErrInvalidAmount // said twice, and perhaps not the same
+		}
+		if strings.HasPrefix(strings.ToUpper(word[2]), "D") {
+			text = "-" + text
+		}
+	}
 	if text != "" && (text[0] == '-' || text[0] == '+') {
 		sign, text = strings.TrimPrefix(text[:1], "+"), text[1:]
 	}
 	if strings.HasPrefix(text, "-") {
-		return 0, shared.ErrInvalidAmount
+		return "", shared.ErrInvalidAmount
 	}
 	switch {
 	case groupedByComma.MatchString(text):
@@ -103,13 +123,13 @@ func statementAmount(raw string) (float64, error) {
 	case commaDecimal.MatchString(text):
 		text = strings.ReplaceAll(text, ",", ".")
 	case eitherMeaning.MatchString(text):
-		return 0, errAmbiguousAmount
+		return "", errAmbiguousAmount
 	}
 	text = strings.TrimSuffix(text, ".")
 	if strings.HasPrefix(text, ".") {
 		text = "0" + text
 	}
-	return shared.ParseAmount(sign + text)
+	return shared.ParseAmountText(sign + text)
 }
 
 var (

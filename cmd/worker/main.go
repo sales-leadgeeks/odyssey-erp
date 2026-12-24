@@ -637,9 +637,9 @@ func main() {
 
 	bankfeedsRepo := bankfeeds.NewPGRepository(pool)
 	bankFeedScheduleStore := newBankFeedScheduleStore(pool)
-	bankingRepo := banking.NewRepository(pool)
-	// We don't have a poster in worker, but ImportStatement doesn't post to GL directly.
-	bankingService := banking.NewService(bankingRepo, logger, nil)
+	// Without a ledger and rates the service only imports statements. Their rows wait
+	// until somebody posts, matches or reconciles them on the page.
+	bankingService := banking.NewService(pool, logger, nil, nil)
 	bankfeedsService := bankfeeds.NewService(bankfeedsRepo, bankingService, nil)
 	bankFeedsProcessor := jobs.NewBankFeedsProcessor(bankfeedsService, logger)
 	financeAutomationOutbox := automation.NewOutboxRepository(pool)

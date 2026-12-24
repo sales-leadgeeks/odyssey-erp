@@ -2,7 +2,9 @@ package banking
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,10 +13,13 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
+// Handler serves the pages of bank accounts.
 type Handler struct {
 	logger    *slog.Logger
 	service   *Service
@@ -22,347 +27,278 @@ type Handler struct {
 	csrf      *shared.CSRFManager
 }
 
-// accountDetailData keeps the detail template's nested values concrete. A
-// map[string]any makes the account an interface value to html/template, which
-// prevents field access such as Account.GLAccountID.
-type accountDetailData struct {
-	Account      BankAccount
-	Transactions []BankTransactionSummary
-	Balance      float64
-}
-
+// NewHandler builds the handler.
 func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager) *Handler {
-	return &Handler{
-		logger:    logger,
-		service:   service,
-		templates: templates,
-		csrf:      csrf,
-	}
+	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf}
 }
 
+const accountsPath = "/finance/banking/accounts"
+
+func accountPath(id int64) string { return accountsPath + "/" + strconv.FormatInt(id, 10) }
+
+// MountRoutes registers the routes below /finance/banking.
 func (h *Handler) MountRoutes(r chi.Router) {
-	r.Get("/accounts", h.handleListAccounts)
-	r.Post("/accounts", h.handleCreateAccount)
-	r.Get("/accounts/{id}", h.handleShowAccount)
-	r.Post("/accounts/{id}/transactions", h.handleCreateTransaction)
-	r.Post("/accounts/{id}/import", h.handleImportStatement)
-	r.Post("/transactions/{id}/reconcile", h.handleReconcileTransaction)
-	r.Post("/transfer", h.handleTransferFunds)
+	r.Get("/accounts", h.list)
+	r.Post("/accounts", h.createAccount)
+	r.Get("/accounts/{id}", h.show)
+	r.Post("/accounts/{id}/transactions", h.recordEntry)
+	r.Post("/accounts/{id}/import", h.importStatement)
+	r.Post("/transactions/{id}/reconcile", h.reconcile)
+	r.Post("/pending/{id}", h.book)
+	r.Post("/transfer", h.transfer)
 }
 
-func (h *Handler) handleImportStatement(w http.ResponseWriter, r *http.Request) {
-	companyID, err := activeCompanyID(r)
-	if err != nil {
-		h.redirectWithFlash(w, r, "/", "error", "Pilih perusahaan aktif terlebih dahulu")
-		return
-	}
-	accountID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil || accountID <= 0 {
-		http.Error(w, "Account not found", http.StatusNotFound)
-		return
-	}
-	account, err := h.service.repo.GetBankAccount(r.Context(), accountID)
-	if err != nil || account.CompanyID != companyID {
-		http.Error(w, "Account not found", http.StatusNotFound)
-		return
-	}
-	if err := r.ParseMultipartForm(5 << 20); err != nil {
-		h.redirectWithFlash(w, r, "/finance/banking/accounts/"+strconv.FormatInt(accountID, 10), "error", "File statement maksimal 5 MB")
-		return
-	}
-	file, header, err := r.FormFile("statement")
-	if err != nil {
-		h.redirectWithFlash(w, r, "/finance/banking/accounts/"+strconv.FormatInt(accountID, 10), "error", "Pilih file CSV atau OFX")
-		return
-	}
-	defer func() { _ = file.Close() }()
-	content, err := io.ReadAll(io.LimitReader(file, 5<<20))
-	if err != nil {
-		h.redirectWithFlash(w, r, "/finance/banking/accounts/"+strconv.FormatInt(accountID, 10), "error", "File statement tidak dapat dibaca")
-		return
-	}
-	hash := sha256.Sum256(content)
-	contentHash := hex.EncodeToString(hash[:])
-	entries, err := parseStatement(header.Filename, content, account.Currency, account.ID)
-	if err != nil {
-		h.redirectWithFlash(w, r, "/finance/banking/accounts/"+strconv.FormatInt(accountID, 10), "error", shared.UserSafeMessage(err))
-		return
-	}
-	result, err := h.service.ImportStatement(r.Context(), account, entries, header.Filename, contentHash)
-	if err != nil {
-		h.logger.Error("import bank statement", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/finance/banking/accounts/"+strconv.FormatInt(accountID, 10), "error", "Statement tidak dapat diimpor")
-		return
-	}
-	h.redirectWithFlash(w, r, "/finance/banking/accounts/"+strconv.FormatInt(accountID, 10), "success", "Statement diimpor: "+strconv.Itoa(result.Imported)+", dilewati: "+strconv.Itoa(result.Skipped))
+func actorOf(r *http.Request) Actor {
+	identity, _ := shared.IdentityFromContext(r.Context())
+	return Actor{UserID: identity.UserID, CompanyID: identity.CompanyID}
 }
 
-func (h *Handler) handleListAccounts(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	companyID, err := activeCompanyID(r)
-	if err != nil {
-		h.redirectWithFlash(w, r, "/", "error", "Pilih perusahaan aktif terlebih dahulu")
-		return
-	}
-
-	accounts, err := h.service.ListBankAccountSummaries(ctx, companyID)
-	if err != nil {
-		h.logger.Error("list bank accounts", slog.Any("error", err))
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
-	h.render(w, r, "pages/finance/banking/list.html", map[string]any{
-		"Accounts": accounts,
-	})
+func pathID(r *http.Request) int64 {
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	return id
 }
 
-func (h *Handler) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
-	companyID, err := activeCompanyID(r)
-	if err != nil {
-		h.redirectWithFlash(w, r, "/", "error", "Pilih perusahaan aktif terlebih dahulu")
-		return
-	}
-
-	name := r.FormValue("name")
-	acctNum := r.FormValue("account_number")
-	currency := r.FormValue("currency")
-	glID, _ := strconv.ParseInt(r.FormValue("gl_account_id"), 10, 64)
-	initialBal, err := shared.ParseOptionalAmount(r.FormValue("initial_balance"))
-	if err != nil {
-		h.redirectWithFlash(w, r, "/finance/banking/accounts", "error", shared.UserSafeMessage(err))
-		return
-	}
-
-	input := CreateAccountInput{
-		CompanyID:      companyID,
-		Name:           name,
-		AccountNumber:  acctNum,
-		Currency:       currency,
-		GLAccountID:    glID,
-		InitialBalance: initialBal,
-	}
-
-	_, err = h.service.CreateBankAccount(r.Context(), input)
-	if err != nil {
-		h.logger.Error("create bank account", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/finance/banking/accounts", "error", shared.UserSafeMessage(err))
-		return
-	}
-
-	h.redirectWithFlash(w, r, "/finance/banking/accounts", "success", "Bank account created")
+func formID(r *http.Request, field string) int64 {
+	id, _ := strconv.ParseInt(r.FormValue(field), 10, 64)
+	return id
 }
 
-func (h *Handler) handleShowAccount(w http.ResponseWriter, r *http.Request) {
-	companyID, err := activeCompanyID(r)
-	if err != nil {
-		h.redirectWithFlash(w, r, "/", "error", "Pilih perusahaan aktif terlebih dahulu")
+func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, ErrNotFound) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
 		return
 	}
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil || id <= 0 {
-		http.Error(w, "Account not found", http.StatusNotFound)
-		return
-	}
-
-	acct, err := h.service.repo.GetBankAccount(r.Context(), id)
-	if err != nil {
-		http.Error(w, "Account not found", http.StatusNotFound)
-		return
-	}
-	if acct.CompanyID != companyID {
-		http.Error(w, "Account not found", http.StatusNotFound)
-		return
-	}
-
-	txns, balance, err := h.service.ListBankTransactionSummaries(r.Context(), acct)
-	if err != nil {
-		h.logger.Error("list transactions", slog.Any("error", err))
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
-	h.render(w, r, "pages/finance/banking/detail.html", accountDetailData{
-		Account:      acct,
-		Transactions: txns,
-		Balance:      balance,
-	})
+	h.logger.ErrorContext(r.Context(), "banking", slog.String("path", r.URL.Path), slog.Any("error", err))
+	shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 }
 
-func (h *Handler) handleCreateTransaction(w http.ResponseWriter, r *http.Request) {
-	companyID, err := activeCompanyID(r)
+// outcome goes to a page with what happened.
+func (h *Handler) outcome(w http.ResponseWriter, r *http.Request, path, success string, err error) {
+	message := shared.FlashMessage{Kind: "success", Message: success}
 	if err != nil {
-		h.redirectWithFlash(w, r, "/", "error", "Pilih perusahaan aktif terlebih dahulu")
-		return
+		h.logger.WarnContext(r.Context(), "banking: refused", slog.String("path", r.URL.Path), slog.Any("error", err))
+		message = shared.FlashMessage{Kind: "danger", Message: shared.UserSafeMessage(err)}
 	}
-	acctID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil || acctID <= 0 {
-		http.Error(w, "Account not found", http.StatusNotFound)
-		return
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		sess.AddFlash(message)
 	}
+	http.Redirect(w, r, path, http.StatusSeeOther)
+}
 
-	// Parse form
-	dateStr := r.FormValue("date")
-	date, err := time.Parse("2006-01-02", dateStr)
-	amount, amountErr := shared.ParseAmount(r.FormValue("amount"))
-	desc := r.FormValue("description")
-	ref := r.FormValue("reference")
-	contraID, _ := strconv.ParseInt(r.FormValue("contra_account_id"), 10, 64)
-
-	if err != nil || amountErr != nil || amount == 0 {
-		h.redirectWithFlash(w, r, "/finance/banking/accounts/"+strconv.FormatInt(acctID, 10), "error", "Tanggal dan jumlah transaksi tidak valid")
-		return
-	}
-	account, err := h.service.repo.GetBankAccount(r.Context(), acctID)
-	if err != nil || account.CompanyID != companyID {
-		http.Error(w, "Account not found", http.StatusNotFound)
-		return
-	}
-	periodID, err := h.service.ResolveOpenPeriod(r.Context(), companyID, date)
-	if err != nil {
-		h.redirectWithFlash(w, r, "/finance/banking/accounts/"+strconv.FormatInt(acctID, 10), "error", "Tidak ada periode akuntansi terbuka untuk tanggal transaksi")
-		return
-	}
-
+func (h *Handler) render(w http.ResponseWriter, r *http.Request, page, title string, status int, data map[string]any) {
 	sess := shared.SessionFromContext(r.Context())
-	userID := getUserID(sess)
-
-	input := CreateTransactionInput{
-		BankAccountID:   acctID,
-		Date:            date,
-		Amount:          amount,
-		Description:     desc,
-		Reference:       ref,
-		ContraAccountID: contraID,
-		PeriodID:        periodID,
-		CreatedBy:       userID,
-	}
-
-	_, err = h.service.CreateBankTransaction(r.Context(), input)
-	if err != nil {
-		h.logger.Error("create transaction", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/finance/banking/accounts/"+strconv.FormatInt(acctID, 10), "error", shared.UserSafeMessage(err))
-		return
-	}
-
-	h.redirectWithFlash(w, r, "/finance/banking/accounts/"+strconv.FormatInt(acctID, 10), "success", "Transaction recorded")
-}
-
-func (h *Handler) handleReconcileTransaction(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		http.Error(w, "Invalid transaction ID", http.StatusBadRequest)
-		return
-	}
-
-	if err := h.service.ReconcileTransaction(r.Context(), id); err != nil {
-		h.logger.Error("reconcile transaction", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/finance/banking/accounts", "error", "Failed to reconcile")
-		return
-	}
-
-	h.redirectWithFlash(w, r, "/finance/banking/accounts", "success", "Transaction reconciled")
-}
-
-func (h *Handler) handleTransferFunds(w http.ResponseWriter, r *http.Request) {
-	companyID, err := activeCompanyID(r)
-	if err != nil {
-		h.redirectWithFlash(w, r, "/", "error", "Pilih perusahaan aktif terlebih dahulu")
-		return
-	}
-	fromID, _ := strconv.ParseInt(r.FormValue("from_account_id"), 10, 64)
-	toID, _ := strconv.ParseInt(r.FormValue("to_account_id"), 10, 64)
-	amount, _ := shared.ParseAmount(r.FormValue("amount")) // 0 is refused below
-	dateStr := r.FormValue("date")
-	date, err := time.Parse("2006-01-02", dateStr)
-	desc := r.FormValue("description")
-	ref := r.FormValue("reference")
-
-	sess := shared.SessionFromContext(r.Context())
-	userID := getUserID(sess)
-	if err != nil || fromID <= 0 || toID <= 0 || amount <= 0 {
-		h.redirectWithFlash(w, r, "/finance/banking/accounts", "error", "Data transfer tidak valid")
-		return
-	}
-	fromAccount, err := h.service.repo.GetBankAccount(r.Context(), fromID)
-	if err != nil || fromAccount.CompanyID != companyID {
-		http.Error(w, "Account not found", http.StatusNotFound)
-		return
-	}
-	toAccount, err := h.service.repo.GetBankAccount(r.Context(), toID)
-	if err != nil || toAccount.CompanyID != companyID {
-		http.Error(w, "Account not found", http.StatusNotFound)
-		return
-	}
-	periodID, err := h.service.ResolveOpenPeriod(r.Context(), companyID, date)
-	if err != nil {
-		h.redirectWithFlash(w, r, "/finance/banking/accounts", "error", "Tidak ada periode akuntansi terbuka untuk tanggal transfer")
-		return
-	}
-
-	input := TransferInput{
-		FromAccountID: fromID,
-		ToAccountID:   toID,
-		Amount:        amount,
-		Date:          date,
-		Description:   desc,
-		Reference:     ref,
-		PeriodID:      periodID,
-		CreatedBy:     userID,
-	}
-
-	if err := h.service.TransferFunds(r.Context(), input); err != nil {
-		h.logger.Error("transfer funds", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/finance/banking/accounts", "error", shared.UserSafeMessage(err))
-		return
-	}
-
-	h.redirectWithFlash(w, r, "/finance/banking/accounts", "success", "Funds transferred successfully")
-}
-
-func (h *Handler) render(w http.ResponseWriter, r *http.Request, template string, data any) {
-	sess := shared.SessionFromContext(r.Context())
-	csrfToken, _ := h.csrf.EnsureToken(r.Context(), sess)
+	token, _ := h.csrf.EnsureToken(r.Context(), sess)
 	var flash *shared.FlashMessage
 	if sess != nil {
 		flash = sess.PopFlash()
 	}
-	viewData := view.TemplateData{
-		Title:       "Banking",
-		CSRFToken:   csrfToken,
-		Flash:       flash,
-		CurrentPath: r.URL.Path,
-		Data:        data,
-	}
-	if err := h.templates.Render(w, template, viewData); err != nil {
-		h.logger.Error("render template", slog.Any("error", err), slog.String("template", template))
+	data["Request"] = uuid.NewString() // so that a form counts once
+	if err := h.templates.RenderStatus(w, page, view.TemplateData{Title: title, CSRFToken: token, Flash: flash, CurrentPath: r.URL.Path, Data: data}, status); err != nil {
+		h.fail(w, r, err)
 	}
 }
 
-func (h *Handler) redirectWithFlash(w http.ResponseWriter, r *http.Request, location, kind, message string) {
-	if sess := shared.SessionFromContext(r.Context()); sess != nil {
-		sess.AddFlash(shared.FlashMessage{Kind: kind, Message: message})
+func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
+	company := actorOf(r).CompanyID
+	accounts, err := h.service.Accounts(r.Context(), company, 0)
+	if err != nil {
+		h.fail(w, r, err)
+		return
 	}
-	http.Redirect(w, r, location, http.StatusSeeOther)
+	ledger, err := h.service.LedgerAccounts(r.Context(), company)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.render(w, r, "pages/finance/banking/list.html", "Rekening bank / Bank accounts", http.StatusOK, map[string]any{"Accounts": accounts, "Ledger": ledger})
 }
 
-func getUserID(sess *shared.Session) int64 {
-	if sess == nil || sess.User() == "" {
-		return 0
+func (h *Handler) createAccount(w http.ResponseWriter, r *http.Request) {
+	id, err := h.service.CreateAccount(r.Context(), actorOf(r), NewAccount{Name: r.FormValue("name"), AccountNumber: r.FormValue("account_number"), Currency: r.FormValue("currency"), InitialBalance: r.FormValue("initial_balance"), GLAccountID: formID(r, "gl_account_id")})
+	path := accountsPath
+	if err == nil {
+		path = accountPath(id)
 	}
-	id, _ := strconv.ParseInt(sess.User(), 10, 64)
-	return id
+	h.outcome(w, r, path, "Rekening ditambahkan / Bank account added", err)
 }
 
-func activeCompanyID(r *http.Request) (int64, error) {
-	sess := shared.SessionFromContext(r.Context())
-	if sess == nil {
-		return 0, strconv.ErrSyntax
+func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
+	company := actorOf(r).CompanyID
+	found, err := h.service.Accounts(r.Context(), company, pathID(r))
+	if err == nil && len(found) == 0 {
+		err = ErrNotFound
 	}
-	companyID, err := strconv.ParseInt(sess.Get("company_id"), 10, 64)
-	if err != nil || companyID <= 0 {
-		return 0, strconv.ErrSyntax
+	if err != nil {
+		h.fail(w, r, err)
+		return
 	}
-	return companyID, nil
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = min(max(page, 1), 100000)
+	transactions, more, err := h.service.Transactions(r.Context(), found[0].Account, page)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	ledger, err := h.service.LedgerAccounts(r.Context(), company)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	data := map[string]any{"Account": found[0].Account, "Summary": found[0], "Transactions": transactions, "Ledger": ledger}
+	if page > 1 {
+		data["Before"] = page - 1
+	}
+	if more {
+		data["After"] = page + 1
+	}
+	h.render(w, r, "pages/finance/banking/detail.html", found[0].Account.Name, http.StatusOK, data)
+}
+
+// entryOf reads the fields that entries and transfers share.
+func entryOf(r *http.Request) Entry {
+	request, _ := uuid.Parse(r.FormValue("request"))
+	date, _ := time.Parse(time.DateOnly, r.FormValue("date")) // a zero date is refused
+	return Entry{Request: request, Date: date, Amount: r.FormValue("amount"), Received: r.FormValue("received"), Description: r.FormValue("description"), Reference: r.FormValue("reference"),
+		Contra: formID(r, "contra_account_id"), From: formID(r, "from_account_id"), To: formID(r, "to_account_id")}
+}
+
+func (h *Handler) recordEntry(w http.ResponseWriter, r *http.Request) {
+	err := h.service.Record(r.Context(), actorOf(r), pathID(r), entryOf(r))
+	if errors.Is(err, ErrNotFound) {
+		h.fail(w, r, err)
+		return
+	}
+	h.outcome(w, r, accountPath(pathID(r)), "Transaksi dicatat dan dijurnal / Transaction recorded and posted", err)
+}
+
+func (h *Handler) transfer(w http.ResponseWriter, r *http.Request) {
+	err := h.service.Transfer(r.Context(), actorOf(r), entryOf(r))
+	if errors.Is(err, ErrNotFound) {
+		h.fail(w, r, err)
+		return
+	}
+	h.outcome(w, r, accountsPath, "Transfer dicatat / Transfer recorded", err)
+}
+
+func (h *Handler) book(w http.ResponseWriter, r *http.Request) {
+	id, _ := uuid.Parse(chi.URLParam(r, "id"))
+	err := h.service.Book(r.Context(), actorOf(r), id, formID(r, "contra_account_id"))
+	if errors.Is(err, ErrNotFound) {
+		h.fail(w, r, err)
+		return
+	}
+	path := accountsPath
+	if account := formID(r, "bank_account_id"); account > 0 {
+		path = accountPath(account)
+	}
+	h.outcome(w, r, path, "Transaksi dijurnal / Transaction posted", err)
+}
+
+func (h *Handler) reconcile(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
+	sameAs := uuid.Nil
+	if text := r.FormValue("same_as"); text != "" {
+		if sameAs, err = uuid.Parse(text); err != nil {
+			shared.WriteHTTPError(w, http.StatusBadRequest, "")
+			return
+		}
+	}
+	account, err := h.service.Reconcile(r.Context(), actorOf(r), id, sameAs)
+	if account == 0 {
+		h.fail(w, r, err)
+		return
+	}
+	h.outcome(w, r, accountPath(account), "Transaksi dicocokkan / Transaction reconciled", err)
+}
+
+const largestStatement = 5 << 20
+
+// planned is a row of a statement before it is imported.
+type planned struct {
+	NormalizedStatementEntry
+	Known bool
+}
+
+// importStatement shows what a file would add, and adds it when the user sends it back
+// from there.
+func (h *Handler) importStatement(w http.ResponseWriter, r *http.Request) {
+	actor := actorOf(r)
+	account, err := h.service.Account(r.Context(), actor.CompanyID, pathID(r))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	refuse := func(problems ...string) {
+		h.render(w, r, "pages/finance/banking/import.html", account.Name, http.StatusUnprocessableEntity, map[string]any{"Account": account, "Problems": problems})
+	}
+	name, content, confirmed := r.FormValue("filename"), []byte(nil), r.FormValue("content") != ""
+	if confirmed {
+		if content, err = base64.StdEncoding.DecodeString(r.FormValue("content")); err != nil {
+			refuse("Pilih berkasnya lagi / Choose the file again")
+			return
+		}
+	} else {
+		file, header, err := r.FormFile("statement")
+		if err != nil {
+			refuse("Pilih berkas CSV atau OFX / Choose a CSV or OFX file")
+			return
+		}
+		defer func() { _ = file.Close() }()
+		name = header.Filename
+		if content, err = io.ReadAll(io.LimitReader(file, largestStatement+1)); err != nil {
+			h.fail(w, r, err)
+			return
+		}
+	}
+	if len(content) > largestStatement {
+		refuse("Berkas paling besar 5 MB / A file is at most 5 MB")
+		return
+	}
+	entries, err := ParseStatement(name, content, account.Currency, account.ID)
+	var wrong *StatementError
+	if errors.As(err, &wrong) {
+		refuse(wrong.Problems...)
+		return
+	}
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	if confirmed {
+		hash := sha256.Sum256(content)
+		result, err := h.service.importAs(r.Context(), &actor.UserID, account, entries, name, hex.EncodeToString(hash[:]))
+		h.outcome(w, r, accountPath(account.ID), "Mutasi diimpor: "+strconv.Itoa(result.Imported)+" baru, "+strconv.Itoa(result.Skipped)+" sudah ada / Statement imported: "+strconv.Itoa(result.Imported)+" new, "+strconv.Itoa(result.Skipped)+" known", err)
+		return
+	}
+	known, err := h.service.Known(r.Context(), account, entries)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	rows, fresh := make([]planned, len(entries)), 0
+	in, out := fx.Decimal{}, fx.Decimal{}
+	for i, entry := range entries {
+		rows[i] = planned{entry, known[i]}
+		if known[i] {
+			continue
+		}
+		fresh++
+		amount, err := fx.ParseDecimal(entry.Amount.Amount.Amount)
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		if amount.Cmp(fx.Decimal{}) < 0 {
+			out = out.Add(amount)
+		} else {
+			in = in.Add(amount)
+		}
+	}
+	const shown = 500
+	h.render(w, r, "pages/finance/banking/import.html", account.Name, http.StatusOK, map[string]any{"Account": account, "Filename": name, "Content": base64.StdEncoding.EncodeToString(content),
+		"Rows": rows[:min(len(rows), shown)], "Hidden": max(len(rows)-shown, 0), "New": fresh, "Known": len(rows) - fresh, "In": in.String(), "Out": out.String()})
 }

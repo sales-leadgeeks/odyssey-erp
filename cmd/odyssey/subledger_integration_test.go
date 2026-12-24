@@ -350,7 +350,7 @@ func TestEveryCompanyUsesTheSharedCalendar(t *testing.T) {
 	other, _, _ := f.company("B")
 	f.exec(`UPDATE accounting_periods SET company_id=$1 WHERE CURRENT_DATE BETWEEN start_date AND end_date`, owner)
 	today := time.Now().Truncate(24 * time.Hour)
-	period, err := banking.NewRepository(f.pool).FindOpenPeriod(t.Context(), other, today)
+	period, err := banking.OpenPeriod(t.Context(), f.pool, other, today)
 	require.NoError(t, err)
 	require.Equal(t, f.id(`SELECT id FROM periods WHERE CURRENT_DATE BETWEEN start_date AND end_date`), period)
 }

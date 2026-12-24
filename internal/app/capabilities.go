@@ -143,6 +143,7 @@ var coreOnlyBlockedPrefixes = []string{
 	"/accounting/account-mappings",
 	"/accounting/exchange-rates",
 	"/finance/ap/exceptions",
+	"/finance/banking/pending",
 	"/projects/hours",
 	"/projects/workspace",
 	"/permissions/scoped-assignments",

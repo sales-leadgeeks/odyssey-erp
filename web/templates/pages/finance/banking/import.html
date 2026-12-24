@@ -1,0 +1,48 @@
+{{ define "pages/finance/banking/import.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $a := .Data.Account }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Impor mutasi bank / Import a statement</h1>
+            <p class="page-subtitle">{{ $a.Name }} · {{ $a.AccountNumber }}{{ if .Data.Filename }} · {{ .Data.Filename }}{{ end }}</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/finance/banking/accounts/{{ $a.ID }}">Batal / Cancel</a></div>
+    </header>
+    <div class="page-content">
+        {{ if .Data.Problems }}
+        <div class="feedback feedback--error" role="alert">
+            <div class="feedback__content">
+                <p>Tidak ada yang diimpor. Perbaiki berkasnya, lalu coba lagi. / Nothing was imported. Correct the file and try again.</p>
+                <ul>{{ range .Data.Problems }}<li>{{ . }}</li>{{ end }}</ul>
+            </div>
+        </div>
+        {{ else }}
+        <section class="card mb-6">
+            <p><strong>{{ .Data.New }}</strong> <span>transaksi baru / new transactions</span>, {{ .Data.Known }} <span>sudah ada / known already</span>. <span>Masuk / In</span> {{ formatCurrency $a.Currency .Data.In }}, <span>keluar / out</span> {{ formatCurrency $a.Currency .Data.Out }}.</p>
+            <p class="text-muted text-sm">Periksa tanggal dan jumlahnya. Belum ada yang disimpan. / Check the dates and amounts. Nothing has been saved yet.</p>
+            {{ if .Data.New }}
+            <form class="button-group mt-6" method="post" action="/finance/banking/accounts/{{ $a.ID }}/import">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="filename" value="{{ .Data.Filename }}"><input type="hidden" name="content" value="{{ .Data.Content }}">
+                <button class="btn btn--primary" type="submit">Impor yang baru / Import the new ones</button>
+            </form>
+            {{ end }}
+        </section>
+        <section class="card card-table">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Tanggal / Date</th><th scope="col">Keterangan / Description</th><th scope="col">Referensi / Reference</th><th scope="col" class="numeric-right">Jumlah / Amount</th><th scope="col"></th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Rows }}
+                        <tr><td>{{ formatDate .Date }}</td><td>{{ .Description }}</td><td>{{ or .Reference "-" }}</td><td class="numeric-right">{{ formatCurrency $a.Currency .Amount.Amount.Amount }}</td><td>{{ if .Known }}<span class="badge">Sudah ada / Known</span>{{ else }}<span class="badge badge--success">Baru / New</span>{{ end }}</td></tr>
+                        {{ end }}
+                    </tbody>
+                </table>
+            </div>
+            {{ if .Data.Hidden }}<p class="text-muted text-sm mt-4"><span>Baris lain yang tidak ditampilkan / Other rows, not shown</span>: {{ .Data.Hidden }}</p>{{ end }}
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

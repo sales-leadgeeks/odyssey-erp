@@ -200,21 +200,14 @@ func (r *PGRepository) GetBankAccount(ctx context.Context, id int64) (banking.Ba
 	if err != nil {
 		return banking.BankAccount{}, err
 	}
-	amount, err := row.InitialBalance.Float64Value()
-	if err != nil || !amount.Valid {
-		return banking.BankAccount{}, fmt.Errorf("invalid bank account opening balance")
-	}
 	return banking.BankAccount{
-		ID:             row.ID,
-		CompanyID:      row.CompanyID,
-		Name:           row.Name,
-		AccountNumber:  row.AccountNumber,
-		Currency:       row.Currency,
-		GLAccountID:    row.GlAccountID,
-		InitialBalance: amount.Float64,
-		IsActive:       row.IsActive,
-		CreatedAt:      row.CreatedAt.Time,
-		UpdatedAt:      row.UpdatedAt.Time,
+		ID:            row.ID,
+		CompanyID:     row.CompanyID,
+		Name:          row.Name,
+		AccountNumber: row.AccountNumber,
+		Currency:      row.Currency,
+		GLAccountID:   row.GlAccountID,
+		IsActive:      row.IsActive,
 	}, nil
 }
 

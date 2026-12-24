@@ -136,6 +136,10 @@ func NewEngine(opts ...Option) (*Engine, error) {
 				val = float64(i)
 			} else if i, ok := v.(int); ok {
 				val = float64(i)
+			} else if s, ok := v.(string); ok {
+				if f, err := shared.ParseAmount(s); err == nil {
+					val = f
+				}
 			}
 			return printer.Sprintf("%s %.2f", currency, val)
 		},

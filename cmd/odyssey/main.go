@@ -352,8 +352,8 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	accountingHandler.SetAssetDisposer(fixedassets.NewService(dbpool, journalService).WithPeriodGuard(closeService))
 	integrationHooks := integration.NewHooks(journalService, periodRepo, mappingRepo)
 
-	bankingRepo := banking.NewRepository(dbpool)
-	bankingService := banking.NewService(bankingRepo, logger, journalService)
+	rates := fxservice.Resolver{Repo: fxservice.NewRepository(dbpool), MaxAge: cfg.FXMaxRateAge}
+	bankingService := banking.NewService(dbpool, logger, journalService, rates)
 	bankingHandler := banking.NewHandler(logger, bankingService, templates, csrfManager)
 
 	bankfeedsRepo := bankfeeds.NewPGRepository(dbpool)
@@ -366,7 +366,6 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 
 	forecastRepo := forecasting.NewPGRepository(dbpool)
 	forecastReaders := forecasting.NewDatabaseReaders(dbpool)
-	rates := fxservice.Resolver{Repo: fxservice.NewRepository(dbpool), MaxAge: cfg.FXMaxRateAge}
 	forecastService := forecasting.NewServiceWithFXResolver(
 		forecastRepo,
 		forecastReaders,

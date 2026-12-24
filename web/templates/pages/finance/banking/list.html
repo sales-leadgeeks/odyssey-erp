@@ -1,175 +1,61 @@
-{{ define "pages/finance/banking/list.html" }}
-{{ template "layouts/base.html" . }}
-{{ end }}
-
-{{ define "title" }}Bank Accounts{{ end }}
-
+{{ define "pages/finance/banking/list.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
-            <h1 class="page-title">Akun bank / Bank accounts</h1>
-            <p class="page-subtitle">Kelola akun bank perusahaan dan arus kas.</p>
-        </div>
-        <div class="page-header__actions flex gap-2">
-            <button class="btn btn--secondary" data-dialog-open="transfer-modal">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="17 1 21 5 17 9" />
-                    <path d="M3 11V9a4 4 0 0 1 4-4h14" />
-                    <polyline points="7 23 3 19 7 15" />
-                    <path d="M21 13v2a4 4 0 0 1-4 4H3" />
-                </svg>
-                Transfer Funds
-            </button>
-            <button class="btn btn--primary" data-dialog-open="new-account-modal">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <line x1="12" y1="5" x2="12" y2="19" />
-                    <line x1="5" y1="12" x2="19" y2="12" />
-                </svg>
-                New Account
-            </button>
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Rekening perusahaan ini, isinya, dan transfer di antaranya. / The accounts of this company, what is on them, and transfers between them.</p>
         </div>
     </header>
-
     <div class="page-content">
-        <div class="responsive-grid responsive-grid--wide gap-4">
-            {{ range .Data.Accounts }}
-            <a href="/finance/banking/accounts/{{ .Account.ID }}" class="card card--interactive">
-                <div class="card__header">
-                    <div class="flex items-center justify-between">
-                        <h3 class="card__title">{{ .Account.Name }}</h3>
-                        <span class="badge badge--info">{{ .Account.Currency }}</span>
-                    </div>
-                    <p class="text-sm text-muted mt-1">{{ .Account.AccountNumber }}</p>
-                </div>
-                <div class="card__body mt-4">
-                    <div class="text-sm text-muted">Current Balance</div>
-                    <div class="text-2xl font-bold tabular-nums">
-                        {{ formatCurrency .Account.Currency .Balance }}
-                    </div>
-                </div>
-            </a>
-            {{ else }}
-            <div class="responsive-grid__span-3">{{ template "partials/ui/empty_state.html" . }}</div>
-            {{ end }}
-        </div>
+        <section class="card card-table mb-6">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Rekening / Account</th><th scope="col">Nomor / Number</th><th scope="col">Buku besar / Ledger</th><th scope="col" class="numeric-right">Saldo / Balance</th><th scope="col">Menunggu jurnal / Waiting for a journal</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Accounts }}
+                        <tr>
+                            <td><a href="/finance/banking/accounts/{{ .Account.ID }}">{{ .Account.Name }}</a></td>
+                            <td>{{ .Account.AccountNumber }}</td>
+                            <td>{{ .Account.GLAccount }}</td>
+                            <td class="numeric-right">{{ formatCurrency .Account.Currency .Balance }}</td>
+                            <td>{{ if .Waiting }}<span class="badge badge--warning">{{ .Waiting }}</span> {{ formatCurrency .Account.Currency .Unbooked }}{{ else }}-{{ end }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="5" class="table-empty">Belum ada rekening bank. / No bank accounts yet.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        {{ if gt (len .Data.Accounts) 1 }}
+        <section class="card mb-6">
+            <div class="card__header"><h2 class="card__title">Transfer antar rekening / Transfer between accounts</h2></div>
+            <form class="form-grid" method="post" action="/finance/banking/transfer">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="request" value="{{ .Data.Request }}">
+                <label class="form-group"><span class="form-label">Dari / From</span><select class="form-select" name="from_account_id" required><option value="">-- pilih / choose --</option>{{ range .Data.Accounts }}<option value="{{ .Account.ID }}">{{ .Account.Name }} ({{ .Account.Currency }})</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Ke / To</span><select class="form-select" name="to_account_id" required><option value="">-- pilih / choose --</option>{{ range .Data.Accounts }}<option value="{{ .Account.ID }}">{{ .Account.Name }} ({{ .Account.Currency }})</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Tanggal / Date</span><input class="form-input" type="date" name="date" value="{{ now | formatDateInput }}" required></label>
+                <label class="form-group"><span class="form-label">Jumlah / Amount</span><input class="form-input" name="amount" inputmode="decimal" required></label>
+                <label class="form-group"><span class="form-label">Diterima, bila mata uangnya lain / Received, in another currency</span><input class="form-input" name="received" inputmode="decimal"></label>
+                <label class="form-group"><span class="form-label">Keterangan / Description</span><input class="form-input" name="description" maxlength="500" required></label>
+                <label class="form-group"><span class="form-label">Referensi / Reference</span><input class="form-input" name="reference" maxlength="200"></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Transfer</button></div>
+            </form>
+        </section>
+        {{ end }}
+        <section class="card">
+            <div class="card__header"><h2 class="card__title">Rekening baru / New account</h2></div>
+            <form class="form-grid" method="post" action="/finance/banking/accounts">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" maxlength="200" placeholder="BCA Operasional" required></label>
+                <label class="form-group"><span class="form-label">Nomor rekening / Account number</span><input class="form-input" name="account_number" maxlength="100" required></label>
+                <label class="form-group"><span class="form-label">Mata uang / Currency</span><input class="form-input" name="currency" value="IDR" maxlength="3" pattern="[A-Za-z]{3}" required></label>
+                <label class="form-group"><span class="form-label">Saldo awal / Opening balance</span><input class="form-input" name="initial_balance" inputmode="decimal" placeholder="0"></label>
+                <label class="form-group"><span class="form-label">Akun aset di buku besar / Asset account in the ledger</span><select class="form-select" name="gl_account_id" required><option value="">-- pilih / choose --</option>{{ range .Data.Ledger }}{{ if .Asset }}<option value="{{ .ID }}">{{ .Code }} {{ .Name }}</option>{{ end }}{{ end }}</select></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Tambah / Add</button></div>
+            </form>
+            <p class="text-muted text-sm">Saldo awal tidak dijurnal; catat di buku besar dengan jurnal pembukaan. / The opening balance is not posted; enter it in the ledger with the opening journal.</p>
+        </section>
     </div>
 </div>
-
-<!-- New Account Modal -->
-<dialog id="new-account-modal" class="native-dialog" data-dialog aria-labelledby="new-account-modal-title">
-    <div class="native-dialog__content native-dialog__content--padded">
-        <h3 id="new-account-modal-title" class="font-bold text-lg mb-4">Tambah akun bank / Add bank account</h3>
-        <form method="post" action="/finance/banking/accounts">
-            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-            
-            <div class="form-group mb-3">
-                <label class="form-label">Bank Name</label>
-                <input type="text" name="name" class="form-input" placeholder="e.g. BCA Main" required>
-            </div>
-            
-            <div class="form-group mb-3">
-                <label class="form-label">Account Number</label>
-                <input type="text" name="account_number" class="form-input" required>
-            </div>
-
-            <div class="responsive-grid responsive-grid--wide gap-4 mb-3">
-                <div class="form-group">
-                    <label class="form-label">Currency</label>
-                    <select name="currency" class="form-select">
-                        <option value="IDR">IDR</option>
-                        <option value="USD">USD</option>
-                        <option value="SGD">SGD</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label class="form-label">Initial Balance</label>
-                    <input type="number" name="initial_balance" class="form-input" value="0" step="0.01">
-                </div>
-            </div>
-
-            <div class="form-group mb-4">
-                <label class="form-label">GL Account (Asset)</label>
-                <div class="lookup-input" data-lookup="coa" data-target="gl_account_id">
-                    <input type="text" class="form-input" placeholder="Search account..." readonly>
-                    <input type="hidden" name="gl_account_id" id="gl_account_id" required>
-                    <button type="button" class="btn btn--secondary">Select</button>
-                </div>
-                <p class="text-xs text-muted mt-1">Select the Asset account representing this bank.</p>
-            </div>
-
-            <div class="native-dialog__actions flex justify-end gap-2">
-                <button type="button" class="btn btn--ghost" data-dialog-close>Batal / Cancel</button>
-                <button type="submit" class="btn btn--primary">Buat akun / Create account</button>
-            </div>
-        </form>
-    </div>
-</dialog>
-
-<!-- Transfer Modal -->
-<dialog id="transfer-modal" class="native-dialog native-dialog--lg" data-dialog aria-labelledby="transfer-modal-title">
-    <div class="native-dialog__content native-dialog__content--padded">
-        <h3 id="transfer-modal-title" class="font-bold text-lg mb-4">Transfer Funds</h3>
-        <form method="post" action="/finance/banking/transfer">
-            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-            
-            <div class="responsive-grid responsive-grid--wide gap-4 mb-3">
-                <div class="form-group">
-                    <label class="form-label">From Account</label>
-                    <select name="from_account_id" class="form-select" required>
-                        <option value="">Select source...</option>
-                        {{ range .Data.Accounts }}
-                        <option value="{{ .Account.ID }}">{{ .Account.Name }} ({{ .Account.Currency }})</option>
-                        {{ end }}
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label class="form-label">To Account</label>
-                    <select name="to_account_id" class="form-select" required>
-                        <option value="">Select destination...</option>
-                        {{ range .Data.Accounts }}
-                        <option value="{{ .Account.ID }}">{{ .Account.Name }} ({{ .Account.Currency }})</option>
-                        {{ end }}
-                    </select>
-                </div>
-            </div>
-            
-            <div class="responsive-grid responsive-grid--wide gap-4 mb-3">
-                <div class="form-group">
-                    <label class="form-label">Date</label>
-                    <input type="date" name="date" class="form-input" required value="{{ now | formatDateInput }}">
-                </div>
-                <div class="form-group">
-                    <label class="form-label">Amount</label>
-                    <input type="number" name="amount" class="form-input" step="0.01" required min="0.01">
-                </div>
-            </div>
-
-            <div class="form-group mb-3">
-                <label class="form-label">Description</label>
-                <input type="text" name="description" class="form-input" placeholder="e.g. Weekly top-up" required>
-            </div>
-            
-            <div class="form-group mb-4">
-                <label class="form-label">Reference</label>
-                <input type="text" name="reference" class="form-input" placeholder="e.g. TRF-123">
-            </div>
-
-            <div class="native-dialog__actions flex justify-end gap-2">
-                <button type="button" class="btn btn--ghost" data-dialog-close>Cancel</button>
-                <button type="submit" class="btn btn--primary">Transfer</button>
-            </div>
-        </form>
-    </div>
-</dialog>
 {{ end }}
-
-{{ define "ui-empty-state-icon" }}
-<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1">
-    <rect x="2" y="5" width="20" height="14" rx="2" />
-    <line x1="2" y1="10" x2="22" y2="10" />
-</svg>
-{{ end }}
-{{ define "ui-empty-state-title" }}No bank accounts found{{ end }}
-{{ define "ui-empty-state-description" }}Add your first bank account to start tracking cash flow.{{ end }}
-{{ define "ui-empty-state-action" }}<button type="button" class="btn btn--primary" data-dialog-open="new-account-modal">Add Bank Account</button>{{ end }}

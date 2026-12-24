@@ -290,6 +290,7 @@ func (s *Service) syncAccount(ctx context.Context, port FeedPort, runID int64, c
 					Amount:      t.Amount,
 					Description: t.Description,
 					Reference:   t.Reference.ObjectID,
+					External:    t.Reference.ObjectID,
 					Fingerprint: fingerprint,
 				})
 			}

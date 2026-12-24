@@ -24,8 +24,6 @@ form-textarea-sm
 hero-content
 hover-opacity
 hover:shadow-lg
-hover:text-primary
-input-addon
 insights-page
 insights-section
 integration-card__body
