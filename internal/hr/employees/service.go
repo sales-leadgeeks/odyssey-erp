@@ -677,10 +677,11 @@ func (s *Service) CreatePosition(ctx context.Context, companyID int64, code, nam
 }
 
 // accountsHere is the condition that account u can be linked to an employee of company
-// $1: its owner has a role there or the portal for employees, or is linked already.
+// $1: it is open, and its owner has a role there or the portal for employees, or is
+// linked already.
 const accountsHere = `(u.is_active AND (EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.company_id=$1 AND (a.valid_to IS NULL OR a.valid_to>NOW()))
-		OR EXISTS (SELECT 1 FROM portal_users m WHERE m.user_id=u.id AND m.company_id=$1 AND m.portal_type='EMPLOYEE'))
-	OR EXISTS (SELECT 1 FROM hr_employees e WHERE e.user_id=u.id AND e.company_id=$1))`
+	OR EXISTS (SELECT 1 FROM portal_users m WHERE m.user_id=u.id AND m.company_id=$1 AND m.portal_type='EMPLOYEE')
+	OR EXISTS (SELECT 1 FROM hr_employees e WHERE e.user_id=u.id AND e.company_id=$1)))`
 
 // ErrAccountElsewhere refuses to link an account that has nothing to do with the
 // company.
@@ -705,10 +706,11 @@ func linkable(ctx context.Context, q DBTX, companyID int64, userID *int64) error
 	return nil
 }
 
-// ListAvailableUsers lists the accounts an employee of the company can have. Those
-// that are linked already are among them, or a form that shows one would drop it.
-func (s *Service) ListAvailableUsers(ctx context.Context, companyID int64) ([]UserOption, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, COALESCE(name, ''), email FROM users u WHERE `+accountsHere+` ORDER BY email`, companyID)
+// ListAvailableUsers lists the accounts an employee of the company can have. linked is
+// the one an employee has already: it is among them even when it is closed, or a form
+// that shows the employee would drop it.
+func (s *Service) ListAvailableUsers(ctx context.Context, companyID int64, linked *int64) ([]UserOption, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, COALESCE(name, ''), email FROM users u WHERE `+accountsHere+` OR u.id=$2 ORDER BY email`, companyID, linked)
 	if err != nil {
 		return nil, err
 	}

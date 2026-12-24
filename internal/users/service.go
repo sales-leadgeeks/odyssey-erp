@@ -65,7 +65,8 @@ func (e *ValidationError) Unwrap() error { return ErrInvalidInput }
 
 // CreateUserInput is the data needed to provision a user from the web UI.
 // CompanyID is the creator's active company; the new user gets access to that
-// company only. ActorPermissions are the creator's granted permissions.
+// company only. ActorPermissions are what the form offered roles by; the transaction
+// reads them again.
 type CreateUserInput struct {
 	Name             string
 	Email            string
@@ -92,6 +93,9 @@ type NewUserRecord struct {
 
 // CreateUserTx is the set of writes performed inside the create transaction.
 type CreateUserTx interface {
+	// Rights waits for other changes of access and returns the permissions that the
+	// creator can pass on then.
+	Rights(ctx context.Context, in CreateUserInput) ([]string, error)
 	// GetRole returns the role with its permission names, or ErrRoleNotFound.
 	GetRole(ctx context.Context, roleID int64) (RoleInfo, error)
 	// InsertUser inserts an active user and returns its id, or ErrEmailTaken.
@@ -169,6 +173,10 @@ func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (User, err
 
 	var created User
 	err = s.repo.WithCreateTx(ctx, func(ctx context.Context, tx CreateUserTx) error {
+		rights, err := tx.Rights(ctx, in)
+		if err != nil {
+			return err
+		}
 		role, err := tx.GetRole(ctx, in.RoleID)
 		if err != nil {
 			if errors.Is(err, ErrRoleNotFound) {
@@ -176,7 +184,7 @@ func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (User, err
 			}
 			return fmt.Errorf("load role: %w", err)
 		}
-		if s.globalRoles.has(role.Name) || !canAssignRole(in.ActorPermissions, role.Permissions) {
+		if s.globalRoles.has(role.Name) || !canAssignRole(rights, role.Permissions) {
 			return ErrRoleNotAssignable
 		}
 

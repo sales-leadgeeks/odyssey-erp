@@ -86,7 +86,8 @@ func cancelPending(ctx context.Context, tx pgx.Tx, table string, employeeID int6
 // employee's PENDING leave/overtime/expense/profile-change requests with
 // their approval requests and assignments, cancels PENDING approval
 // assignments in this company whose approver is the employee's user,
-// deactivates the user (globally: users have no company), sets leave
+// ends the user's roles in this company and closes the account unless it
+// belongs to another company as well (access.Leave), sets leave
 // balances to entitled = used and pending = 0, ends benefits, closes job
 // history at the termination date with an INACTIVE record from the next
 // day, sets the employee INACTIVE, completes the checklist, and audits
@@ -189,10 +190,12 @@ func (s *Service) CompleteOffboarding(ctx context.Context, companyID, checklistI
 				return fmt.Errorf("cancel approver assignments: %w", err)
 			}
 			res.CancelledAssignments += int(tag.RowsAffected())
-			if _, err := tx.Exec(ctx, `UPDATE users SET is_active=false, updated_at=NOW() WHERE id=$1`, *c.userID); err != nil {
-				return fmt.Errorf("deactivate user: %w", err)
+			if s.access == nil {
+				return errAccessNotConfigured
 			}
-			res.UserDeactivated = true
+			if res.UserDeactivated, err = s.access.Leave(ctx, tx, companyID, *c.userID, actorID); err != nil {
+				return fmt.Errorf("end access: %w", err)
+			}
 		}
 
 		if _, err := tx.Exec(ctx, `UPDATE hr_leave_balances SET entitled=used, pending=0, updated_at=NOW() WHERE employee_id=$1`, c.employeeID); err != nil {

@@ -65,7 +65,7 @@ func Status(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, ErrOwn), errors.Is(err, ErrGlobalRole), errors.Is(err, ErrNoLonger), errors.Is(err, ErrMoreRights), errors.Is(err, ErrOtherCompany), errors.Is(err, ErrEveryCompany):
 		return http.StatusForbidden
-	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrReviewName), errors.Is(err, ErrChanged), errors.Is(err, ErrLastOfItsKind):
+	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrReviewName), errors.Is(err, ErrBusy), errors.Is(err, ErrChanged), errors.Is(err, ErrLastOfItsKind):
 		return http.StatusConflict
 	case errors.Is(err, ErrInvalid), errors.Is(err, ErrRole), errors.Is(err, ErrBranch):
 		return http.StatusBadRequest
@@ -238,6 +238,10 @@ func (h *Handler) account(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) giveRole(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r)
+	if r.PostFormValue("branch_id") != "" { // a page of the release before
+		h.done(w, r, personPath(id), "", ErrBranch)
+		return
+	}
 	var in NewRole
 	in.RoleID, _ = strconv.ParseInt(r.PostFormValue("role_id"), 10, 64)
 	if text := r.PostFormValue("until"); text != "" {

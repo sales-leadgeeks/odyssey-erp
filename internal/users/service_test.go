@@ -70,6 +70,10 @@ type fakeCreateTx struct {
 	staged txWrites
 }
 
+func (t *fakeCreateTx) Rights(_ context.Context, in CreateUserInput) ([]string, error) {
+	return in.ActorPermissions, nil
+}
+
 func (t *fakeCreateTx) GetRole(_ context.Context, id int64) (RoleInfo, error) {
 	if t.repo.getRoleErr != nil {
 		return RoleInfo{}, t.repo.getRoleErr

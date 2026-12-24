@@ -168,7 +168,7 @@ func (p handlerFakePeople) DirectReportsAsOf(context.Context, int64, int64, time
 	return p.reports, nil
 }
 
-func (p handlerFakePeople) ListAvailableUsers(context.Context, int64) ([]employees.UserOption, error) {
+func (p handlerFakePeople) ListAvailableUsers(context.Context, int64, *int64) ([]employees.UserOption, error) {
 	return []employees.UserOption{{ID: 300, Name: "IT Desk", Email: "it@example.com"}}, nil
 }
 

@@ -54,6 +54,9 @@ The JSON addresses under `/permissions/scoped-assignments` and
   That also holds for accounts created on `/users/new`. The second step stays; losing
   it is a matter for the operator (see [sign-in](sign-in.md)).
 - **Closing an account** ends its sessions with the next request.
+- **Offboarding** an employee ends their roles and portal in that company. It closes the
+  account only when its owner belongs to no other company, and does not depend on the
+  rights of whoever completes it, because the employment is over.
 - **A review** never decides about its own subject. Ending the roles takes the rights
   to end each of them, and leaves those in other companies alone.
 - **The page of a role** writes only what was changed on it, and refuses a permission
@@ -73,6 +76,10 @@ the worker (`access:sync_roles`) for roles whose time has begun or is over.
 is held in none any more, from what the operator gave, which stays and is named on the
 page of the person. A role that somebody took out of `user_roles` by hand does not come
 back. The queries at the top of migration `000167` list the exceptions in existing data.
+
+A role that begins later counts at once when it is decided who may change an account.
+The permissions `roles.*` and `system.*` are about the installation, so every profile
+reads them from `user_roles`.
 
 Roles for one branch are not given: no profile limits rights to a branch yet. Existing
 ones count as before, on `v0.10-core` and `full` for the whole company.

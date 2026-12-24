@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/access"
@@ -443,7 +444,11 @@ func TestRolesForATime(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, person.Operator, "both")
 
-	// Roles that work in every company are the operator's.
+	// Roles that work in every company are the operator's, also those that an earlier
+	// migration had given in companies.
+	f.exec(`UPDATE user_roles SET from_company=TRUE WHERE user_id=$1 AND role_id=$2`, worker, operator)
+	sync()
+	require.Contains(t, global(), "Operator")
 	_, err = service.GiveRole(ctx, actor, worker, access.NewRole{RoleID: operator})
 	require.ErrorIs(t, err, access.ErrGlobalRole)
 	require.ErrorIs(t, service.SetRole(ctx, actor, operator, nil, nil), access.ErrGlobalRole)
@@ -542,6 +547,119 @@ func TestWhoeverBelongsElsewhereIsNotTakenOver(t *testing.T) {
 	})
 }
 
+// TestARoleThatBeginsLaterCountsAtOnce, before somebody takes the account over.
+func TestARoleThatBeginsLaterCountsAtOnce(t *testing.T) {
+	onBothProfiles(t, func(t *testing.T, f *httpSuite, inCompany bool) {
+		ctx := t.Context()
+		ours, _, _ := f.company("A")
+		theirs, _, _ := f.company("B")
+		boss := f.user("boss", ours, administrator...)
+		service := access.NewService(f.pool, nil, inCompany)
+		actor := access.Actor{UserID: boss, CompanyID: ours, Companies: []int64{ours, theirs}, Organization: true}
+		soon := f.user("soon", ours)
+		ledger := f.role("ledger", "finance.gl.edit")
+		f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,valid_from,pending) VALUES($1,$2,$3,NOW()+INTERVAL '1 day',TRUE)`, ours, soon, ledger)
+		_, err := service.ResetPassword(ctx, actor, soon)
+		require.ErrorIs(t, err, access.ErrMoreRights)
+
+		// What every profile reads for the installation is compared there, too.
+		f.works(boss, ours, f.role("operations", "system.operations.view"))
+		f.exec(`DELETE FROM user_roles WHERE user_id=$1 AND role_id=(SELECT id FROM roles WHERE name=$2)`, boss, "operations-"+f.suffix)
+		_, err = service.GiveRole(ctx, actor, f.user("peer", ours), access.NewRole{RoleID: f.role("watch", "system.operations.view")})
+		require.ErrorIs(t, err, access.ErrMoreRights)
+		rights, err := service.Rights(ctx, actor)
+		require.NoError(t, err)
+		require.NotContains(t, rights, "system.operations.view")
+
+		// A role that somebody elsewhere has only from the operator.
+		far := f.user("far", theirs)
+		hidden := f.role("hidden")
+		f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, far, hidden)
+		sales := f.id(`SELECT id FROM permissions WHERE name='sales.customer.view'`)
+		actor.Companies = []int64{ours}
+		err = service.SetRole(ctx, actor, hidden, nil, []int64{sales})
+		if inCompany {
+			require.NoError(t, err, "it counts nowhere on this profile")
+		} else {
+			require.ErrorIs(t, err, access.ErrOtherCompany)
+		}
+
+		// The page does not tell of roles held in another company.
+		both := f.user("both", ours)
+		f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, theirs, both, hidden)
+		f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, both, hidden)
+		page, err := service.Person(ctx, actor, both)
+		require.NoError(t, err)
+		require.Empty(t, page.Operator)
+	})
+}
+
+// TestNewAccountsFollowTheRulesAtTheirMoment: whoever lost their role while the form
+// was on its way creates nobody.
+func TestNewAccountsFollowTheRulesAtTheirMoment(t *testing.T) {
+	onBothProfiles(t, func(t *testing.T, f *httpSuite, _ bool) {
+		company, _, _ := f.company("A")
+		boss := f.user("boss", company, administrator...)
+		spare := f.role("spare")
+		c := f.signIn("boss")
+		create := func(name string) int {
+			return c.do(http.MethodPost, "/users", url.Values{"name": {name}, "email": {f.email(name)}, "password": {"first-password-1"}, "password_confirm": {"first-password-1"}, "role_id": {fmt.Sprint(spare)}}, nil).Code
+		}
+		require.Equal(t, http.StatusSeeOther, create("before"))
+		tx, err := f.pool.Begin(t.Context())
+		require.NoError(t, err)
+		_, err = tx.Exec(t.Context(), `SELECT pg_advisory_xact_lock(hashtext('access'))`)
+		require.NoError(t, err)
+		answer := make(chan int, 1)
+		go func() { answer <- create("meanwhile") }()
+		require.Eventually(t, func() bool {
+			return f.id(`SELECT COUNT(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE l.locktype='advisory' AND NOT l.granted AND a.datname=current_database()`) > 0
+		}, 10*time.Second, 20*time.Millisecond, "the creation waits")
+		_, err = tx.Exec(t.Context(), `UPDATE rbac_user_role_assignments SET valid_from='2020-01-01',valid_to='2020-02-01' WHERE user_id=$1`, boss)
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit(t.Context()))
+		require.Equal(t, http.StatusForbidden, <-answer)
+		require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM users WHERE email=$1`, f.email("meanwhile")))
+	})
+}
+
+// TestLeavingACompany ends what is held there, and the account only with the last one.
+func TestLeavingACompany(t *testing.T) {
+	onBothProfiles(t, func(t *testing.T, f *httpSuite, inCompany bool) {
+		ctx := t.Context()
+		ours, _, _ := f.company("A")
+		theirs, _, _ := f.company("B")
+		hr := f.user("hr", ours)
+		service := access.NewService(f.pool, []string{"operator-" + f.suffix}, inCompany)
+		leave := func(user int64) (closed bool, err error) {
+			err = pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+				closed, err = service.Leave(ctx, tx, ours, user, hr)
+				return err
+			})
+			return closed, err
+		}
+		chief := f.user("chief", ours, administrator...)
+		both := f.user("both", ours)
+		f.works(both, theirs, f.role("elsewhere"))
+		closed, err := leave(both)
+		require.NoError(t, err)
+		require.False(t, closed)
+		require.Equal(t, fmt.Sprintf("elsewhere-%[1]s | B:elsewhere-%[1]s", f.suffix), f.rolesOf(both))
+		require.Equal(t, "true", f.text(`SELECT is_active::text FROM users WHERE id=$1`, both))
+		closed, err = leave(chief)
+		require.NoError(t, err)
+		require.True(t, closed)
+		require.Equal(t, " | ", f.rolesOf(chief))
+		require.Equal(t, "false 1", f.text(`SELECT is_active||' '||session_epoch FROM users WHERE id=$1`, chief))
+		_, err = leave(hr)
+		require.ErrorIs(t, err, access.ErrOwn)
+		operator := f.user("super", ours)
+		f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, operator, f.role("operator"))
+		_, err = leave(operator)
+		require.ErrorIs(t, err, access.ErrGlobalRole)
+	})
+}
+
 // TestChangesOfAccessWaitForEachOther: two administrators cannot leave a company
 // without one, and nothing that is given is lost.
 func TestChangesOfAccessWaitForEachOther(t *testing.T) {
@@ -613,8 +731,8 @@ func TestTheLinkedAccountStays(t *testing.T) {
 	linked := f.id(`SELECT user_id FROM hr_employees WHERE id=$1`, employee)
 	stranger := f.user("stranger", other)
 	service := employees.NewService(f.pool, shared.NewAuditLogger(f.pool))
-	offered := func() []int64 {
-		users, err := service.ListAvailableUsers(t.Context(), company)
+	offered := func(own *int64) []int64 {
+		users, err := service.ListAvailableUsers(t.Context(), company, own)
 		require.NoError(t, err)
 		ids := []int64{}
 		for _, u := range users {
@@ -622,9 +740,10 @@ func TestTheLinkedAccountStays(t *testing.T) {
 		}
 		return ids
 	}
-	require.Equal(t, []int64{linked}, offered())
+	require.Equal(t, []int64{linked}, offered(nil))
 	f.exec(`UPDATE users SET is_active=FALSE WHERE id=$1`, linked)
-	require.Equal(t, []int64{linked}, offered(), "also when it is closed")
+	require.Empty(t, offered(nil), "a closed account is not offered to others")
+	require.Equal(t, []int64{linked}, offered(&linked), "and stays with its employee")
 	change := employees.UpdateInput{UserID: &stranger, EmployeeNumber: "E" + f.suffix, Name: "Portal", Email: "p@example.com", HireDate: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), ActorID: linked}
 	_, err := service.Update(t.Context(), company, employee, change)
 	require.ErrorIs(t, err, employees.ErrAccountElsewhere)

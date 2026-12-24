@@ -94,7 +94,7 @@ func (f *fakeEmployees) ListPositions(context.Context, int64) ([]Position, error
 	return []Position{{ID: 4, Code: "CTRL", Name: "Controller"}}, nil
 }
 
-func (f *fakeEmployees) ListAvailableUsers(context.Context, int64) ([]UserOption, error) {
+func (f *fakeEmployees) ListAvailableUsers(context.Context, int64, *int64) ([]UserOption, error) {
 	return nil, nil
 }
 

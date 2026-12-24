@@ -44,7 +44,7 @@ type HandlerService interface {
 // *employees.Service satisfies it.
 type People interface {
 	DirectReportsAsOf(ctx context.Context, companyID, managerEmployeeID int64, asOf time.Time) ([]employees.JobHistory, error)
-	ListAvailableUsers(ctx context.Context, companyID int64) ([]employees.UserOption, error)
+	ListAvailableUsers(ctx context.Context, companyID int64, linked *int64) ([]employees.UserOption, error)
 }
 
 var (
@@ -349,7 +349,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		}
 		var users []employees.UserOption
 		if h.people != nil {
-			users, _ = h.people.ListAvailableUsers(r.Context(), ident.CompanyID)
+			users, _ = h.people.ListAvailableUsers(r.Context(), ident.CompanyID, nil)
 		}
 		data["Checklists"] = lists
 		data["Templates"] = templates

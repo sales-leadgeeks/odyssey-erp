@@ -87,6 +87,13 @@ func ptr(v int64) *int64 { return &v }
 
 func datePtr(t time.Time) *time.Time { return &t }
 
+// leaverFake stands for the rules about access, which have tests of their own.
+type leaverFake struct{}
+
+func (leaverFake) Leave(_ context.Context, _ pgx.Tx, company, user, _ int64) (bool, error) {
+	return company == companyA && user == employeeUser, nil
+}
+
 func newService(t *testing.T) (pgxmock.PgxPoolIface, *Service, *auditFake, *notifierFake, *employeesFake) {
 	t.Helper()
 	db, err := pgxmock.NewPool()
@@ -95,7 +102,7 @@ func newService(t *testing.T) (pgxmock.PgxPoolIface, *Service, *auditFake, *noti
 	audit := &auditFake{}
 	notifier := &notifierFake{}
 	emp := &employeesFake{}
-	svc := &Service{pool: db, audit: audit, employees: emp, notifier: notifier, now: func() time.Time { return today.Add(10 * time.Hour) }}
+	svc := &Service{pool: db, audit: audit, employees: emp, notifier: notifier, access: leaverFake{}, now: func() time.Time { return today.Add(10 * time.Hour) }}
 	return db, svc, audit, notifier, emp
 }
 
@@ -413,8 +420,6 @@ func TestCompleteOffboardingRunsEveryUpdateInOneTransaction(t *testing.T) {
 		WithArgs([]int64{901, 902, 903}).WillReturnResult(pgxmock.NewResult("UPDATE", 3))
 	db.ExpectExec(q(`UPDATE approval_assignments aa SET status='CANCELLED', updated_at=NOW() FROM approval_requests ar WHERE ar.id=aa.request_id AND ar.company_id=$2 AND aa.approver_id=$1 AND aa.status='PENDING'`)).
 		WithArgs(employeeUser, companyA).WillReturnResult(pgxmock.NewResult("UPDATE", 2))
-	db.ExpectExec(q(`UPDATE users SET is_active=false, updated_at=NOW() WHERE id=$1`)).
-		WithArgs(employeeUser).WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 	db.ExpectExec(q(`UPDATE hr_leave_balances SET entitled=used, pending=0, updated_at=NOW() WHERE employee_id=$1`)).
 		WithArgs(employeeID).WillReturnResult(pgxmock.NewResult("UPDATE", 2))
 	db.ExpectExec(q(`UPDATE hr_employee_benefits SET status='ENDED' WHERE employee_id=$1`)).
@@ -463,7 +468,6 @@ func TestCompleteOffboardingRejectsJobChangeAfterTermination(t *testing.T) {
 		db.ExpectQuery(q(`UPDATE ` + table)).WithArgs(employeeID).WillReturnRows(pgxmock.NewRows([]string{"approval_request_id"}))
 	}
 	db.ExpectExec(q(`UPDATE approval_assignments aa`)).WithArgs(employeeUser, companyA).WillReturnResult(pgxmock.NewResult("UPDATE", 0))
-	db.ExpectExec(q(`UPDATE users SET is_active=false`)).WithArgs(employeeUser).WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 	db.ExpectExec(q(`UPDATE hr_leave_balances`)).WithArgs(employeeID).WillReturnResult(pgxmock.NewResult("UPDATE", 0))
 	db.ExpectExec(q(`UPDATE hr_employee_benefits`)).WithArgs(employeeID).WillReturnResult(pgxmock.NewResult("UPDATE", 0))
 	db.ExpectQuery(q(`FROM hr_employee_job_history jh`)).WithArgs(employeeID, companyA).

@@ -410,6 +410,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	permissionsHandler := rbac.NewPermissionsHandler(logger, rbacService, templates, csrfManager, sessionManager, rbacMiddleware)
 	accessService := access.NewService(dbpool, cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile))
 	usersHandler.SetDirectory(accessService)
+	usersRepo.SetRights(accessService)
 	permissionsHandler.SetAdministration(access.JSON{Service: accessService, Read: rbacService})
 	accessHandler := access.NewHandler(logger, accessService, templates, csrfManager, rbacMiddleware)
 
@@ -557,6 +558,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	hrAttendanceService := hrattendance.NewService(dbpool)
 	hrAttendanceHandler := hrattendance.NewHandler(logger, hrAttendanceService, templates, csrfManager, rbacMiddleware)
 	hrChecklistService := hrchecklists.NewService(dbpool, auditLogger, hrEmployeeService, notificationDispatcher)
+	hrChecklistService.SetAccess(accessService)
 	hrChecklistsHandler := hrchecklists.NewHandler(logger, hrChecklistService, hrEmployeeService, templates, csrfManager, rbacMiddleware)
 	hrEmployeesHandler.SetChecklists(hrchecklists.NewEmployeeDetailSource(hrChecklistService))
 	hrPerformanceService := hrperformance.NewService(dbpool, hrEmployeeService, auditLogger)

@@ -257,6 +257,9 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrEmailTaken):
 			errs["email"] = "A user with this email already exists."
 			h.renderForm(w, r, perms, form, errs, http.StatusConflict)
+		case errors.Is(err, access.ErrNoLonger), errors.Is(err, access.ErrBusy):
+			errs["general"] = shared.UserSafeMessage(err)
+			h.renderForm(w, r, perms, form, errs, access.Status(err))
 		default:
 			h.logger.Error("users: create user", slog.Any("error", err))
 			errs["general"] = "The user could not be created. Try again later."

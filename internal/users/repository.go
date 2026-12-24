@@ -16,7 +16,17 @@ type Repository struct {
 	pool    *pgxpool.Pool
 	queries *sqlc.Queries
 	audit   txAuditor
+	rights  RightsReader
 }
+
+// RightsReader makes a creation wait for other changes of access and returns what its
+// creator can pass on then. *access.Service is one.
+type RightsReader interface {
+	RightsToCreate(ctx context.Context, tx pgx.Tx, actorID, companyID int64) ([]string, error)
+}
+
+// SetRights connects the rules about access, without which nobody is created.
+func (r *Repository) SetRights(rights RightsReader) { r.rights = rights }
 
 // NewRepository constructs a repository. Audit rows for user creation are
 // written through shared.AuditLogger.RecordTx on the same pool.
@@ -36,7 +46,7 @@ func (r *Repository) WithCreateTx(ctx context.Context, fn func(context.Context, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := fn(ctx, &createTx{q: r.queries.WithTx(tx), tx: tx, audit: r.audit}); err != nil {
+	if err := fn(ctx, &createTx{q: r.queries.WithTx(tx), tx: tx, audit: r.audit, rights: r.rights}); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -60,9 +70,17 @@ type txAuditor interface {
 }
 
 type createTx struct {
-	q     createQueries
-	tx    pgx.Tx
-	audit txAuditor
+	q      createQueries
+	tx     pgx.Tx
+	audit  txAuditor
+	rights RightsReader
+}
+
+func (c *createTx) Rights(ctx context.Context, in CreateUserInput) ([]string, error) {
+	if c.rights == nil {
+		return nil, errors.New("users: rules about access are not connected")
+	}
+	return c.rights.RightsToCreate(ctx, c.tx, in.ActorID, in.CompanyID)
 }
 
 func (c *createTx) GetRole(ctx context.Context, roleID int64) (RoleInfo, error) {

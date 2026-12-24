@@ -60,7 +60,7 @@ type Person struct {
 	Refusal     error // why the actor may not change the account, if so
 	GiveRefusal error // why the actor may not give a role, if so
 	Assignments []Assignment
-	Operator    string   // roles that the operator gave, which count besides these
+	Operator    string   // roles that the operator gave, which count besides these; none that would tell of another company
 	Roles       []Option // that the actor can give
 }
 
@@ -91,8 +91,9 @@ func (s *Service) Person(ctx context.Context, actor Actor, userID int64) (Person
 			return err
 		}
 		if err := tx.QueryRow(ctx, `SELECT mfa_enabled,(SELECT MAX(created_at) FROM sessions s WHERE s.user_id=u.id),
-				COALESCE((SELECT STRING_AGG(r.name,', ' ORDER BY r.name) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id AND NOT ur.from_company),'')
-			FROM users u WHERE id=$1`, userID).Scan(&page.SecondStep, &page.LastSignIn, &page.Operator); err != nil {
+				COALESCE((SELECT STRING_AGG(r.name,', ' ORDER BY r.name) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id AND (NOT ur.from_company OR LOWER(TRIM(r.name))=ANY($3))
+					AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.role_id=r.id AND a.company_id<>$2)),'')
+			FROM users u WHERE id=$1`, userID, actor.CompanyID, s.globalRoles).Scan(&page.SecondStep, &page.LastSignIn, &page.Operator); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT a.id,r.name,COALESCE(b.name,''),a.valid_from,a.valid_to,NOT `+lasting+`,a.role_id,'' FROM rbac_user_role_assignments a JOIN roles r ON r.id=a.role_id LEFT JOIN branches b ON b.id=a.branch_id

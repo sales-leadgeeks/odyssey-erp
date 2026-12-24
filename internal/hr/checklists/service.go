@@ -116,6 +116,7 @@ var (
 	ErrAlreadyOpen            = errors.New("hr: an open checklist of this kind already exists for the employee")
 	ErrNotOpen                = errors.New("hr: checklist is not open")
 	ErrTaskNotOpen            = errors.New("hr: task is not open")
+	errAccessNotConfigured    = errors.New("hr: rules about access are not connected")
 	ErrForbidden              = errors.New("hr: only the assignee or a checklist admin can update this task")
 	ErrWrongKind              = errors.New("hr: checklist kind does not match the action")
 	ErrFutureTermination      = errors.New("hr: termination date is in the future")
@@ -152,12 +153,23 @@ type db interface {
 
 // Service manages checklist templates, employee checklists, and asset
 // custody.
+// Leaver ends what somebody holds in a company, and closes their account when it
+// belongs to no other. *access.Service is one.
+type Leaver interface {
+	Leave(ctx context.Context, tx pgx.Tx, companyID, userID, actorID int64) (closed bool, err error)
+}
+
+// SetAccess connects the rules about access, without which nobody with an account
+// is offboarded.
+func (s *Service) SetAccess(access Leaver) { s.access = access }
+
 type Service struct {
 	pool      db
 	audit     Audit
 	employees Employees
 	notifier  Notifier
 	now       func() time.Time
+	access    Leaver
 }
 
 // NewService builds a Service. notifier may be nil (no assignment
