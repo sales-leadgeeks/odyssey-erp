@@ -62,8 +62,8 @@ func expectDecisionRecorded(mock pgxmock.PgxPoolIface, requestID, actorID int64,
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id,policy_step_id FROM approval_assignments`)).
 		WithArgs(requestID, currentStep, actorID).
 		WillReturnRows(pgxmock.NewRows([]string{"id", "policy_step_id"}).AddRow(int64(10), int64(20)))
-	mock.ExpectExec(regexp.QuoteMeta(`UPDATE approval_assignments SET status=$2,updated_at=NOW() WHERE id=$1`)).
-		WithArgs(int64(10), status).
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE approval_assignments SET status=$2,delegated_from=$3,updated_at=NOW() WHERE id=$1`)).
+		WithArgs(int64(10), status, (*int64)(nil)).
 		WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO approval_decisions`)).
 		WithArgs(requestID, int64(10), actorID, pgxmock.AnyArg(), pgxmock.AnyArg()).

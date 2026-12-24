@@ -24,7 +24,8 @@ rules decide who that is, when the document is submitted:
   its branches, in the profiles that check permissions there (`v0.11-finance`), and
   through `user_roles` in the others.
 - An active delegation replaces somebody by their delegate, who has to meet the
-  same rules. `delegated_from` keeps the original on the assignment.
+  same rules and not be away themselves: a delegate with a delegate of their own
+  leaves it to the original. `delegated_from` keeps the original on the assignment.
 - The requester does not count, and neither does a delegate the requester has
   chosen. A policy can allow it (`allow_requester`), for a company where one person
   does everything.

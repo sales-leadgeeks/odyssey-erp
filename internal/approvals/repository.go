@@ -54,7 +54,8 @@ const staffSQL = `SELECT u.id FROM users u WHERE u.is_active AND ($1::bigint IS 
 		OR rp.role_id IN (SELECT a.role_id FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND $3 AND ` + currentAssignment + `))`
 
 // approversSQL turns a step into people: the named user ($4) or the holders of
-// the role ($5), each replaced by a delegate, and each person once. The requester
+// the role ($5), each replaced by a delegate, and each person once. A delegate who
+// has a delegate too is away, and leaves it to the original. The requester
 // ($6) is left out before that unless $7, so that nobody chooses who approves for
 // them; so is who has had a say in the step ($9). A role held for one branch does
 // not count for the company.
@@ -64,7 +65,9 @@ SELECT DISTINCT ON (approver) approver, delegator FROM (
 	FROM staff s
 	LEFT JOIN LATERAL (SELECT d.delegate_id FROM approval_delegations d
 		WHERE d.delegator_id=s.id AND d.is_active AND d.starts_at<=NOW() AND d.ends_at>=NOW() AND (d.module IS NULL OR d.module=$8)
-		  AND d.delegate_id IN (SELECT id FROM staff) ORDER BY d.starts_at DESC,d.id DESC LIMIT 1) d ON TRUE
+		  AND d.delegate_id IN (SELECT id FROM staff)
+		  AND NOT EXISTS (SELECT 1 FROM approval_delegations e WHERE e.delegator_id=d.delegate_id AND e.is_active AND e.starts_at<=NOW() AND e.ends_at>=NOW() AND (e.module IS NULL OR e.module=$8))
+		ORDER BY d.starts_at DESC,d.id DESC LIMIT 1) d ON TRUE
 	WHERE s.id=$4::bigint
 	   OR ($3 AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=s.id AND a.role_id=$5::bigint AND a.branch_id IS NULL AND ($1::bigint IS NULL OR a.company_id=$1) AND ` + currentAssignment + `))
 	   OR (NOT $3 AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id=s.id AND ur.role_id=$5::bigint))
@@ -269,8 +272,8 @@ func (r *Repository) Decide(ctx context.Context, requestID, actorID int64, decis
 	if err != nil {
 		return DecisionResult{}, err
 	}
-	asked := slices.ContainsFunc(people, func(u resolvedUser) bool { return u.userID == actorID })
-	if own = own && actorID == req.RequesterID; !asked && (!own || decision == DecisionApprove) {
+	at := slices.IndexFunc(people, func(u resolvedUser) bool { return u.userID == actorID })
+	if own = own && actorID == req.RequesterID; at < 0 && (!own || decision == DecisionApprove) {
 		if own {
 			return DecisionResult{}, ErrOwnRequest
 		}
@@ -288,7 +291,13 @@ func (r *Repository) Decide(ctx context.Context, requestID, actorID int64, decis
 	if decision == DecisionReject {
 		status = StatusRejected
 	}
-	if _, err = tx.Exec(ctx, `UPDATE approval_assignments SET status=$2,updated_at=NOW() WHERE id=$1`, assignmentID, status); err != nil {
+	// For whom the actor decides may have changed since they were asked, and that
+	// person has had their say with this.
+	var delegator *int64
+	if at >= 0 {
+		delegator = people[at].delegatedFrom
+	}
+	if _, err = tx.Exec(ctx, `UPDATE approval_assignments SET status=$2,delegated_from=$3,updated_at=NOW() WHERE id=$1`, assignmentID, status, delegator); err != nil {
 		return DecisionResult{}, err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO approval_decisions(request_id,assignment_id,actor_id,decision,note) VALUES($1,$2,$3,$4,$5)`, requestID, assignmentID, actorID, decision, note); err != nil {

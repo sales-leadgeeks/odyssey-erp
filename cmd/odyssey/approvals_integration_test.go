@@ -397,6 +397,70 @@ func TestOverdueStepsAreRemembered(t *testing.T) {
 	require.Equal(t, "48", due(2))
 }
 
+// TestADelegateCountsForWhomTheyStandInToday: two approvals need two people's
+// authority, also when somebody returns or loses the role between them.
+func TestADelegateCountsForWhomTheyStandInToday(t *testing.T) {
+	for _, profile := range []string{"v0.10-core", "v0.11-finance"} {
+		t.Run(profile, func(t *testing.T) {
+			f := newApprovalSuite(t, profile)
+			role := f.role()
+			anna, bert, carl := f.approver("anna", f.company, *role), f.approver("bert", f.company, *role), f.approver("carl", f.company, *role)
+			friend := f.user("friend", f.company, "approvals.inbox")
+			f.policy(false, 2, nil, role)
+			delegate := func(from, to int64) {
+				f.exec(`INSERT INTO approval_delegations(delegator_id,delegate_id,starts_at,ends_at) VALUES($1,$2,NOW()-INTERVAL '1 day',NOW()+INTERVAL '1 day')`, from, to)
+			}
+			back := func(from int64) { f.exec(`DELETE FROM approval_delegations WHERE delegator_id=$1`, from) }
+			pending := func(order int64) string {
+				return f.text(`SELECT COALESCE(STRING_AGG(approver_id::text,',' ORDER BY approver_id),'') FROM approval_assignments WHERE request_id=$1 AND status='PENDING'`, f.request(order))
+			}
+			approve := func(name string, order int64) { f.decide(f.signIn(name), f.request(order), "approve") }
+
+			// The friend stands in for two, and one of them is back.
+			delegate(anna, friend)
+			delegate(carl, friend)
+			order := f.order()
+			f.submit(order)
+			back(anna)
+			approve("friend", order) // which is for Carl now
+			f.refresh(profile)
+			require.Equal(t, fmt.Sprintf("%d,%d", anna, bert), pending(order))
+			back(carl)
+			f.refresh(profile)
+			approve("carl", order)
+			require.Equal(t, "APPROVAL", f.status(order), "Carl and his own delegate are one")
+			approve("anna", order)
+			require.Equal(t, "APPROVED", f.status(order))
+
+			// Carl stands in for Anna and holds the role himself, until he does not.
+			delegate(anna, carl)
+			order = f.order()
+			f.submit(order)
+			f.exec(`DELETE FROM user_roles WHERE user_id=$1 AND role_id=$2`, carl, *role)
+			f.exec(`DELETE FROM rbac_user_role_assignments WHERE user_id=$1 AND role_id=$2`, carl, *role)
+			approve("carl", order) // which is for Anna now
+			back(anna)
+			f.refresh(profile)
+			approve("anna", order)
+			require.Equal(t, "APPROVAL", f.status(order), "Anna and her delegate are one")
+			approve("bert", order)
+			require.Equal(t, "APPROVED", f.status(order))
+			f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, carl, *role)
+			f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, f.company, carl, *role)
+
+			// Bert is away; so is his delegate Carl, who has one of his own.
+			delegate(bert, carl)
+			delegate(carl, friend)
+			order = f.order()
+			f.submit(order)
+			require.Equal(t, fmt.Sprintf("%d,%d,%d", anna, bert, friend), pending(order))
+			approve("friend", order)
+			approve("bert", order)
+			require.Equal(t, "APPROVED", f.status(order))
+		})
+	}
+}
+
 // TestAnOldPayrollDecisionDoesNotTouchNewFigures: a run that was rejected is
 // calculated and submitted again. Repeating the rejection, or an approval of the
 // figures before, must not move it.
