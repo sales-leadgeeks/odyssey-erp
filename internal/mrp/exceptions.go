@@ -48,17 +48,15 @@ func (s *ExceptionService) List(ctx context.Context, companyID int64, status, se
 	}
 	return out, rows.Err()
 }
+
+// exceptionActions says what an exception is after each action.
+var exceptionActions = map[string]string{
+	"assign": "ASSIGNED", "dismiss": "DISMISSED",
+	"firm": "RESOLVED", "reschedule": "RESOLVED", "split": "RESOLVED", "cancel": "RESOLVED",
+}
+
 func (s *ExceptionService) Act(ctx context.Context, companyID, actorID, id int64, action, comment string, ownerID *int64) error {
-	status := "RESOLVED"
-	if action == "assign" {
-		status = "ASSIGNED"
-	}
-	if action == "dismiss" {
-		status = "DISMISSED"
-	}
-	if action == "firm" || action == "reschedule" || action == "split" || action == "cancel" {
-		status = "RESOLVED"
-	}
+	status := exceptionActions[action]
 	if status == "" {
 		return ErrInvalidState
 	}
