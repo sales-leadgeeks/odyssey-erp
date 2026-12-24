@@ -17,6 +17,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/accounts"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/assets"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/banks"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/budgets"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/dimensions"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/reports"
@@ -143,6 +144,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Get("/balance-sheet", h.handleBalanceSheet)
 	r.Get("/cash-flow", h.handleCashFlow)
 	r.Get("/budget", h.handleBudget)
+	if h.db != nil {
+		r.Route("/budgets", budgets.NewHandler(h.logger, h.db, h.templates, h.csrf).MountRoutes)
+	}
 	r.Get("/dimensions", h.handleDimensions)
 	r.Post("/dimensions/departments", h.createDepartment)
 	r.Post("/dimensions/cost-centers", h.createCostCenter)
@@ -660,7 +664,7 @@ func (h *Handler) handleBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := h.budgets.ListBudgetsByPeriod(r.Context(), int32(year), int32(month))
+	rows, err := h.budgets.ListBudgetsByPeriod(r.Context(), scope.CompanyID, int32(year), int32(month))
 	if err != nil {
 		h.logger.Error("list budgets", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "Gagal memuat data laporan")
@@ -783,17 +787,17 @@ func (h *Handler) handleBudgetExcel(w http.ResponseWriter, r *http.Request) {
 		h.reportError(w, err)
 		return
 	}
-	rows, err := h.budgets.ListBudgetsByPeriod(r.Context(), int32(year), int32(month))
+	rows, err := h.budgets.ListBudgetsByPeriod(r.Context(), scope.CompanyID, int32(year), int32(month))
 	if err != nil {
 		h.reportError(w, err)
 		return
 	}
-	budgets := reports.BudgetData{}
+	planned := reports.BudgetData{}
 	for _, row := range rows {
-		budgets[row.AccountID] = row.Amount
+		planned[row.AccountID] = row.Amount
 	}
 	var buf bytes.Buffer
-	if err := reports.WriteBudgetVsActualXLSX(&buf, reports.BuildBudgetVsActual(balances, budgets), fmt.Sprintf("%04d-%02d", year, month)); err != nil {
+	if err := reports.WriteBudgetVsActualXLSX(&buf, reports.BuildBudgetVsActual(balances, planned), fmt.Sprintf("%04d-%02d", year, month)); err != nil {
 		h.logger.Error("write budget workbook", slog.Any("error", err))
 		h.reportError(w, err)
 		return

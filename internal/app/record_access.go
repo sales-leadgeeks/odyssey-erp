@@ -58,6 +58,7 @@ const (
 // is a record id.
 var pathRecords = map[string]string{
 	"/accounting/banks/statements/{id}":               ownedThrough("bank_statements", "bank_account_id", "bank_accounts"),
+	"/accounting/budgets/{id}":                        ownedBy("accounts"),
 	"/accounting/coa/{id}":                            ownedBy("accounts"),
 	"/accounting/fixed-assets/{id}":                   ownedBy("fixed_assets"),
 	"/accounting/periods/{id}":                        ownedBy("accounting_periods"),

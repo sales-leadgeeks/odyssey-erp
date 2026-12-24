@@ -1,0 +1,36 @@
+{{ define "pages/accounting/budgets.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }} {{ .Data.Year }}</h1>
+            <p class="page-subtitle">Anggaran perusahaan ini per akun pendapatan dan beban. / The budget of this company for each income and expense account.</p>
+        </div>
+        <div class="page-header__actions">
+            <a class="btn btn--secondary" href="?year={{ .Data.Before }}">{{ .Data.Before }}</a>
+            <a class="btn btn--secondary" href="?year={{ .Data.After }}">{{ .Data.After }}</a>
+            <a class="btn btn--primary" href="/accounting/budget">Bandingkan / Compare</a>
+        </div>
+    </header>
+    <div class="page-content">
+        <section class="card card-table">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Akun / Account</th><th scope="col">Jenis / Type</th><th scope="col">Bulan terisi / Months entered</th><th scope="col" class="numeric-right">Setahun / Whole year</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Lines }}
+                        <tr>
+                            <td><a href="/accounting/budgets/{{ .ID }}?year={{ $.Data.Year }}">{{ .Code }} — {{ .Name }}</a></td>
+                            <td>{{ if eq .Type "REVENUE" }}Pendapatan / Income{{ else }}Beban / Expense{{ end }}</td>
+                            <td>{{ .Months }}</td>
+                            <td class="numeric-right">{{ if .Months }}{{ .Total }}{{ else }}-{{ end }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="4" class="table-empty">Belum ada akun pendapatan atau beban. / No income or expense accounts yet.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+</div>
+{{ end }}

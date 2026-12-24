@@ -317,7 +317,6 @@ type Querier interface {
 	// BRANCHES (id, company_id, code, name, address, created_at, updated_at)
 	// =============================================================================
 	GetBranch(ctx context.Context, id int64) (Branch, error)
-	GetBudget(ctx context.Context, arg GetBudgetParams) (AccountingBudget, error)
 	GetByDocNumber(ctx context.Context, arg GetByDocNumberParams) (DeliveryOrder, error)
 	GetByID(ctx context.Context, id int64) (DeliveryOrder, error)
 	GetCAPA(ctx context.Context, arg GetCAPAParams) (Capa, error)
@@ -731,7 +730,6 @@ type Querier interface {
 	ListBankTransactions(ctx context.Context, bankAccountID int64) ([]BankTransaction, error)
 	ListBoardPacks(ctx context.Context, arg ListBoardPacksParams) ([]ListBoardPacksRow, error)
 	ListBudgetsByPeriod(ctx context.Context, arg ListBudgetsByPeriodParams) ([]AccountingBudget, error)
-	ListBudgetsByYear(ctx context.Context, periodYear int32) ([]AccountingBudget, error)
 	// Every filter is nullable: NULL means "any".
 	ListCAPAs(ctx context.Context, arg ListCAPAsParams) ([]Capa, error)
 	ListCAPAsForNCR(ctx context.Context, arg ListCAPAsForNCRParams) ([]Capa, error)
@@ -1080,7 +1078,6 @@ type Querier interface {
 	UpdateWorkOrderStatus(ctx context.Context, arg UpdateWorkOrderStatusParams) (int64, error)
 	UpsertAdminUser(ctx context.Context, arg UpsertAdminUserParams) (int64, error)
 	UpsertBalance(ctx context.Context, arg UpsertBalanceParams) error
-	UpsertBudget(ctx context.Context, arg UpsertBudgetParams) (AccountingBudget, error)
 	UpsertFxRate(ctx context.Context, arg UpsertFxRateParams) error
 	UpsertRole(ctx context.Context, arg UpsertRoleParams) (Role, error)
 	UserEffectivePermissions(ctx context.Context, userID int64) ([]string, error)

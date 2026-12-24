@@ -74,6 +74,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   documents that will no longer be open to everybody with the permission. `v0.10-core`
   keeps what its certification describes. The list of documents, which was always
   empty, shows them.
+- Budgets belong to a company and have pages under `/accounting/budgets`. Migration
+  `000170` gives existing ones the company of their account, or the only one there is;
+  the query at its top lists the rest, which nobody sees until they are entered for a
+  company.
 - A transfer between warehouses under `/distribution` is approved by somebody other
   than its creator, administrators included, and says by whom. The query at the top of
   migration `000169` lists those approved before.

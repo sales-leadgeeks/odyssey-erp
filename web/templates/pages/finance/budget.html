@@ -15,6 +15,7 @@
             <label class="sr-only" for="budget-period">Periode</label>
             <input class="form-input" id="budget-period" type="month" name="period" value="{{ .Data.PeriodValue }}">
             <button class="btn btn--secondary" type="submit">Terapkan</button>
+            {{ if pathAllowed "/accounting/budgets" }}<a class="btn btn--secondary" href="/accounting/budgets">Isi anggaran / Enter the budget</a>{{ end }}
             <a class="btn btn--secondary" href="/accounting/budget/export.xlsx?period={{ .Data.PeriodValue }}&department_id={{ .Data.Filter.DepartmentID }}&cost_center_id={{ .Data.Filter.CostCenterID }}">Export Excel</a>
         </form>
     </header>

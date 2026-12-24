@@ -839,6 +839,7 @@ type AccountingBudget struct {
 	Amount      pgtype.Numeric     `json:"amount"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	CompanyID   pgtype.Int8        `json:"company_id"`
 }
 
 type AccountingPeriod struct {
@@ -6045,6 +6046,8 @@ type TransferOrder struct {
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
 	CreatedBy            int64              `json:"created_by"`
+	ApprovedBy           pgtype.Int8        `json:"approved_by"`
+	ApprovedAt           pgtype.Timestamptz `json:"approved_at"`
 }
 
 type TransferOrderLine struct {

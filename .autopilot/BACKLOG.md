@@ -56,7 +56,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-26 | `[S]` AP company scope (`internal/ap`) | done d86a436 |
 | S-27 | `[S]` Close, board pack and variance scope (`internal/close`, `boardpack`, `variance`) | done 2800dab, 377a3cf |
 | S-28 | `[S]` Tax and bank statement by-id scope (`internal/tax`, `internal/accounting/banks`, `internal/finance/banking`) | done: central check `internal/app/record_access.go` |
-| S-29 | `[S]` Journal, account, budget, elimination and consolidation scope (`internal/accounting`, `elimination`, `consol`) | doing: journals, eliminations, consolidation, accounts done; budgets open |
+| S-29 | `[S]` Journal, account, budget, elimination and consolidation scope (`internal/accounting`, `elimination`, `consol`) | done: budgets belong to a company (000170) |
 | S-30 | An order whose approval was rejected cannot be freed: no reject route and the inbox entry is not reused; the repeater of an approval is recorded as its approver (`internal/approvals`) | done: decisions that did not arrive are repeated from the list, in the name of whoever took them (`TestADecisionReachesItsOrder`) |
 | S-31 | Cross-docking accepts a receipt without a company (`internal/wms`) | done: the receipt has to carry the company |
 | S-32 | Codes of branches, warehouses and other master data are unique in the installation, so a second company cannot have a branch `HQ` (000001 `branches_code_key`); belongs to Phase 2 | todo |
@@ -100,7 +100,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-32 | Elimination posting uses a random source id and three commits (`internal/elimination/service.go:133`) | todo |
 | F-33 | AP matching: quantity compared with the PO rather than the receipt, resolved exceptions never postable, `from-grn` and `from-po` drafts skip matching, tax always 0, no policy UI (`internal/ap/matching.go:89`) | todo |
 | F-34 | AR invoice and payment forms post to a GET-only path (`web/templates/pages/ar/ar_invoice_form.html:14`); detail page has no post, void or email action | doing: forms and actions done dc0add2; voiding a posted invoice waits for F-23 |
-| F-35 | Chart of accounts create/edit links 404 and no write service; no budget or account-mapping UI | doing: accounts and the account mapping have pages; the budget page is open |
+| F-35 | Chart of accounts create/edit links 404 and no write service; no budget or account-mapping UI | done: accounts, the account mapping and budgets have pages |
 | F-36 | Variance rule without thresholds breaks its pages (`internal/sqlc/variance.sql.go`); report schedules page errors once a schedule exists; schedule enable is a no-op | done 377a3cf |
 | F-37 | Period policy documents reopen, override and nightly GL integrity that do not exist (`jobs/gl_integrity.go:9`) | todo |
 | F-40 | Tax documents are recorded and cancelled after the invoice is saved (`internal/ar/service.go`, `internal/ap/service.go`), so a failure leaves an invoice without one | done: cancelled in the transaction of the void, recorded by an outbox that the tax page shows (`TestAVoidTakesTheTaxDocumentAlong`) |

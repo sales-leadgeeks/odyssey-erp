@@ -328,6 +328,7 @@ func tenantSweep(t *testing.T) {
 var sharedPages = map[string]string{
 	"/accounting/journals/{id}":                               "seeded entries carry no company; journals get one in backlog item F-25",
 	"/access/roles/{id}":                                      "companies share the roles; changing one takes org.edit",
+	"/accounting/budgets/{id}":                                "companies share accounts; the amounts are those of the active company (TestABudgetBelongsToACompany)",
 	"/accounting/coa/{id}/edit":                               "seeded accounts have no company; saving takes org.edit",
 	"/masterdata/units/{id}":                                  "units have no company",
 	"/masterdata/units/{id}/edit":                             "units have no company; saving takes org.edit",
@@ -343,7 +344,7 @@ var sharedPages = map[string]string{
 }
 
 // sharedLinks lead to records that every company or the installation uses.
-var sharedLinks = regexp.MustCompile(`^/(masterdata/(units|taxes|categories|products|suppliers)|accounting/(coa|journals)|(access/)?roles)/`)
+var sharedLinks = regexp.MustCompile(`^/(masterdata/(units|taxes|categories|products|suppliers)|accounting/(budgets|coa|journals)|(access/)?roles)/`)
 
 func matchesPattern(pattern, path string) bool {
 	want, got := strings.Split(strings.Trim(pattern, "/"), "/"), strings.Split(strings.Trim(path, "/"), "/")

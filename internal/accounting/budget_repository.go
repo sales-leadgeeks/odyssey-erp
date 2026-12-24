@@ -16,9 +16,9 @@ type BudgetEntry struct {
 	Amount    float64
 }
 
-// BudgetRepository provides the budget reads needed by the accounting HTTP boundary.
+// BudgetRepository provides the reads of the budget of a company needed by the accounting HTTP boundary.
 type BudgetRepository interface {
-	ListBudgetsByPeriod(ctx context.Context, year, month int32) ([]BudgetEntry, error)
+	ListBudgetsByPeriod(ctx context.Context, companyID int64, year, month int32) ([]BudgetEntry, error)
 }
 
 // PGBudgetRepository adapts generated SQLC budget rows to the accounting boundary.
@@ -30,8 +30,9 @@ func NewBudgetRepository(pool *pgxpool.Pool) *PGBudgetRepository {
 	return &PGBudgetRepository{queries: sqlc.New(pool)}
 }
 
-func (r *PGBudgetRepository) ListBudgetsByPeriod(ctx context.Context, year, month int32) ([]BudgetEntry, error) {
+func (r *PGBudgetRepository) ListBudgetsByPeriod(ctx context.Context, companyID int64, year, month int32) ([]BudgetEntry, error) {
 	rows, err := r.queries.ListBudgetsByPeriod(ctx, sqlc.ListBudgetsByPeriodParams{
+		CompanyID:   companyID,
 		PeriodYear:  year,
 		PeriodMonth: month,
 	})

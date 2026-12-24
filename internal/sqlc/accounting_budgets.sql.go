@@ -7,48 +7,21 @@ package sqlc
 
 import (
 	"context"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const getBudget = `-- name: GetBudget :one
-SELECT id, account_id, period_year, period_month, amount, created_at, updated_at FROM accounting_budgets
-WHERE account_id = $1 AND period_year = $2 AND period_month = $3
-`
-
-type GetBudgetParams struct {
-	AccountID   int64 `json:"account_id"`
-	PeriodYear  int32 `json:"period_year"`
-	PeriodMonth int32 `json:"period_month"`
-}
-
-func (q *Queries) GetBudget(ctx context.Context, arg GetBudgetParams) (AccountingBudget, error) {
-	row := q.db.QueryRow(ctx, getBudget, arg.AccountID, arg.PeriodYear, arg.PeriodMonth)
-	var i AccountingBudget
-	err := row.Scan(
-		&i.ID,
-		&i.AccountID,
-		&i.PeriodYear,
-		&i.PeriodMonth,
-		&i.Amount,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const listBudgetsByPeriod = `-- name: ListBudgetsByPeriod :many
-SELECT id, account_id, period_year, period_month, amount, created_at, updated_at FROM accounting_budgets
-WHERE period_year = $1 AND period_month = $2
+SELECT id, account_id, period_year, period_month, amount, created_at, updated_at, company_id FROM accounting_budgets
+WHERE company_id = $1::bigint AND period_year = $2 AND period_month = $3
 `
 
 type ListBudgetsByPeriodParams struct {
+	CompanyID   int64 `json:"company_id"`
 	PeriodYear  int32 `json:"period_year"`
 	PeriodMonth int32 `json:"period_month"`
 }
 
 func (q *Queries) ListBudgetsByPeriod(ctx context.Context, arg ListBudgetsByPeriodParams) ([]AccountingBudget, error) {
-	rows, err := q.db.Query(ctx, listBudgetsByPeriod, arg.PeriodYear, arg.PeriodMonth)
+	rows, err := q.db.Query(ctx, listBudgetsByPeriod, arg.CompanyID, arg.PeriodYear, arg.PeriodMonth)
 	if err != nil {
 		return nil, err
 	}
@@ -64,6 +37,7 @@ func (q *Queries) ListBudgetsByPeriod(ctx context.Context, arg ListBudgetsByPeri
 			&i.Amount,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CompanyID,
 		); err != nil {
 			return nil, err
 		}
@@ -73,72 +47,4 @@ func (q *Queries) ListBudgetsByPeriod(ctx context.Context, arg ListBudgetsByPeri
 		return nil, err
 	}
 	return items, nil
-}
-
-const listBudgetsByYear = `-- name: ListBudgetsByYear :many
-SELECT id, account_id, period_year, period_month, amount, created_at, updated_at FROM accounting_budgets
-WHERE period_year = $1
-`
-
-func (q *Queries) ListBudgetsByYear(ctx context.Context, periodYear int32) ([]AccountingBudget, error) {
-	rows, err := q.db.Query(ctx, listBudgetsByYear, periodYear)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []AccountingBudget
-	for rows.Next() {
-		var i AccountingBudget
-		if err := rows.Scan(
-			&i.ID,
-			&i.AccountID,
-			&i.PeriodYear,
-			&i.PeriodMonth,
-			&i.Amount,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const upsertBudget = `-- name: UpsertBudget :one
-INSERT INTO accounting_budgets (account_id, period_year, period_month, amount)
-VALUES ($1, $2, $3, $4)
-ON CONFLICT (account_id, period_year, period_month)
-DO UPDATE SET amount = EXCLUDED.amount, updated_at = NOW()
-RETURNING id, account_id, period_year, period_month, amount, created_at, updated_at
-`
-
-type UpsertBudgetParams struct {
-	AccountID   int64          `json:"account_id"`
-	PeriodYear  int32          `json:"period_year"`
-	PeriodMonth int32          `json:"period_month"`
-	Amount      pgtype.Numeric `json:"amount"`
-}
-
-func (q *Queries) UpsertBudget(ctx context.Context, arg UpsertBudgetParams) (AccountingBudget, error) {
-	row := q.db.QueryRow(ctx, upsertBudget,
-		arg.AccountID,
-		arg.PeriodYear,
-		arg.PeriodMonth,
-		arg.Amount,
-	)
-	var i AccountingBudget
-	err := row.Scan(
-		&i.ID,
-		&i.AccountID,
-		&i.PeriodYear,
-		&i.PeriodMonth,
-		&i.Amount,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
 }

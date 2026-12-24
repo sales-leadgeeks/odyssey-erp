@@ -138,6 +138,7 @@ var coreRouteBlockedPrefixes = []string{
 // otherwise admits (/accounting, /finance/ap, /permissions). They stay unavailable under
 // v0.10-core and are served by v0.11-finance and full.
 var coreOnlyBlockedPrefixes = []string{
+	"/accounting/budgets",
 	"/documents/control",
 	"/accounting/account-mappings",
 	"/accounting/exchange-rates",

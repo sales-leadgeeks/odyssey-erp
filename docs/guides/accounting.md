@@ -4,6 +4,18 @@ The accounting area is mounted at `/accounting`. It provides chart-of-accounts,
 general-ledger, trial-balance, profit-and-loss, balance-sheet, cash-flow, budget,
 dimension, report-schedule, and fixed-asset workflows.
 
+
+## Budgets
+
+A company plans an amount for each month and income or expense account, also for accounts
+that all companies share. `/accounting/budgets` lists the accounts with the sum of a
+year; the page of an account takes twelve months, or an amount for the year that it
+spreads evenly, the last month taking the remaining cents. A month without an amount
+has no budget. Changing takes `finance.gl.edit`, refuses a month that somebody else has
+changed since the page was opened, and is in the audit log (`budget.changed`).
+`/accounting/budget` compares the budget with the ledger. The pages for entering are not
+part of `v0.10-core`.
+
 ## Operating boundaries
 
 - Post only to an open accounting period; period and journal controls are enforced
