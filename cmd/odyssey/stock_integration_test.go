@@ -186,6 +186,18 @@ func TestAnEarlierReleasesHalfPostingIsFinishedNotRepeated(t *testing.T) {
 	require.Equal(t, "4@5", f.have(f.b))
 	require.Equal(t, "1:120", f.journals("GRN "+number), "the journal is for the whole receipt")
 
+	// In another currency it is finished unconverted, as it was begun: stock and
+	// ledger agree, and the check of 000163 finds it.
+	f.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',CURRENT_DATE,16000,'SUITE') ON CONFLICT DO NOTHING`)
+	dollars := f.receipt(f.b, 6, 5, time.Now())
+	f.exec(`UPDATE grns SET po_id=(SELECT id FROM pos WHERE number=$2) WHERE id=$1`, dollars, f.foreignOrder())
+	f.exec(`INSERT INTO inventory_tx_lines(tx_id,product_id,qty,unit_cost,dst_warehouse_id) SELECT id,$1,6,5,$2 FROM inventory_tx WHERE id=$3`, f.b, f.warehouse, f.id(`INSERT INTO inventory_tx(code,tx_type,warehouse_id,ref_id) SELECT 'GRN-'||number||'-'||$2::bigint,'IN',$3,$4 FROM grns WHERE id=$1 RETURNING id`, dollars, f.b, f.warehouse, uuid.NewSHA1(uuid.Nil, fmt.Appendf(nil, "GRN:%d:%d", dollars, f.b))))
+	f.exec(`INSERT INTO grn_lines(grn_id,product_id,qty,unit_cost) VALUES($1,$2,10,5)`, dollars, f.b)
+	f.stock(f.b, 10, 5)
+	require.Equal(t, http.StatusSeeOther, f.c.do(http.MethodPost, fmt.Sprintf("/procurement/grns/%d/post", dollars), nil, nil).Code)
+	require.Equal(t, "20@5", f.have(f.b))
+	require.Equal(t, "1:80 true", f.text(`SELECT $2||' '||(fx_rate IS NULL) FROM grns WHERE id=$1`, dollars, f.journals("GRN "+f.text(`SELECT number FROM grns WHERE id=$1`, dollars))))
+
 	// The movement of another receipt that had the same number is not this one's.
 	namesake := f.receipt(f.a, 3, 5, time.Now())
 	f.exec(`UPDATE inventory_tx SET code='GRN-'||(SELECT number FROM grns WHERE id=$1)||'-'||$2::bigint WHERE id=$3`, namesake, f.a, booked)
@@ -315,6 +327,11 @@ func (f *stockSuite) receipt(product int64, qty, cost float64, received time.Tim
 	id := f.id(`INSERT INTO grns(number,supplier_id,warehouse_id,status,received_at,note,company_id) VALUES('S-'||nextval('grns_id_seq')||$1,$2,$3,'DRAFT',$4,'',$5) RETURNING id`, f.suffix, f.supplier, f.warehouse, received, f.company)
 	f.exec(`INSERT INTO grn_lines(grn_id,product_id,qty,unit_cost) VALUES($1,$2,$3,$4)`, id, product, qty, cost)
 	return id
+}
+
+// foreignOrder returns the number of a new order in dollars.
+func (f *stockSuite) foreignOrder() string {
+	return f.text(`INSERT INTO pos(number,supplier_id,status,company_id,currency) VALUES('PO-USD-'||$1,$2,'APPROVED',$3,'USD') RETURNING number`, f.suffix, f.supplier, f.company)
 }
 
 func (f *stockSuite) ledgerForReceipts() {

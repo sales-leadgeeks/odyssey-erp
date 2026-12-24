@@ -544,39 +544,27 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 	if err != nil {
 		return err
 	}
-	actor := requestUser(ctx)
-	evt := GRNPostedEvent{ID: grn.ID, Number: grn.Number, SupplierID: grn.SupplierID, WarehouseID: grn.WarehouseID, ReceivedAt: grn.ReceivedAt, PostedBy: actor}
-	receipts := make([]inventory.InboundInput, 0, len(lines))
-	earlier := make([]uuid.UUID, 0, len(lines)) // what a release before 000161 called its movements
-	for _, line := range lines {
-		if !rate.Rate.IsZero() {
-			if line.UnitCost, err = baseCost(line.UnitCost, rate.Rate); err != nil {
-				return err
-			}
-		}
-		earlier = append(earlier, uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d:%d", grn.ID, line.ProductID))))
-		evt.Lines = append(evt.Lines, GRNLineEvent{ProductID: line.ProductID, Qty: line.Qty, UnitCost: line.UnitCost})
-		receipts = append(receipts, inventory.InboundInput{
-			Code:          fmt.Sprintf("GRN-%d-%d", grn.ID, line.ID),
-			WarehouseID:   grn.WarehouseID,
-			ProductID:     line.ProductID,
-			Qty:           line.Qty,
-			UnitCost:      line.UnitCost,
-			Note:          fmt.Sprintf("GRN %s", grn.Number),
-			ActorID:       actor,
-			RefModule:     "PROCUREMENT",
-			RefID:         uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d", grn.ID))).String(),
-			LotNumber:     line.LotNumber,
-			ExpiryDate:    line.ExpiryDate,
-			SerialNumbers: line.SerialNumbers,
-		})
-	}
+	var receipts []inventory.InboundInput
 	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.PostGRNHeader(ctx, grnID, grn.CompanyID, rate); err != nil {
-			return err
+		earlier := make([]uuid.UUID, 0, len(lines)) // what a release before 000161 called its movements
+		for _, line := range lines {
+			earlier = append(earlier, uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d:%d", grn.ID, line.ProductID))))
 		}
 		booked, err := tx.ProductsBookedForGRN(ctx, grnID, grn.CompanyID, earlier)
 		if err != nil {
+			return err
+		}
+		if len(booked) > 0 {
+			// That release did not convert. Half of a receipt in another
+			// currency helps nobody: it is finished as it was begun, and the
+			// check of 000163 lists it for a correction.
+			rate = fx.FXQuote{}
+		}
+		if err := tx.PostGRNHeader(ctx, grnID, grn.CompanyID, rate); err != nil {
+			return err
+		}
+		var evt GRNPostedEvent
+		if evt, receipts, err = receiptPostings(grn, lines, rate, requestUser(ctx)); err != nil {
 			return err
 		}
 		for _, product := range booked {
@@ -601,6 +589,37 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 	}
 	s.recordAudit(ctx, "GRN_POST", grnID, map[string]any{"number": grn.Number})
 	return nil
+}
+
+// receiptPostings is what a receipt posts to the ledger and to stock, at costs in
+// the currency of the company.
+func receiptPostings(grn GoodsReceipt, lines []GRNLine, rate fx.FXQuote, actor int64) (GRNPostedEvent, []inventory.InboundInput, error) {
+	evt := GRNPostedEvent{ID: grn.ID, Number: grn.Number, SupplierID: grn.SupplierID, WarehouseID: grn.WarehouseID, ReceivedAt: grn.ReceivedAt, PostedBy: actor}
+	receipts := make([]inventory.InboundInput, 0, len(lines))
+	for _, line := range lines {
+		if !rate.Rate.IsZero() {
+			var err error
+			if line.UnitCost, err = baseCost(line.UnitCost, rate.Rate); err != nil {
+				return GRNPostedEvent{}, nil, err
+			}
+		}
+		evt.Lines = append(evt.Lines, GRNLineEvent{ProductID: line.ProductID, Qty: line.Qty, UnitCost: line.UnitCost})
+		receipts = append(receipts, inventory.InboundInput{
+			Code:          fmt.Sprintf("GRN-%d-%d", grn.ID, line.ID),
+			WarehouseID:   grn.WarehouseID,
+			ProductID:     line.ProductID,
+			Qty:           line.Qty,
+			UnitCost:      line.UnitCost,
+			Note:          fmt.Sprintf("GRN %s", grn.Number),
+			ActorID:       actor,
+			RefModule:     "PROCUREMENT",
+			RefID:         uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d", grn.ID))).String(),
+			LotNumber:     line.LotNumber,
+			ExpiryDate:    line.ExpiryDate,
+			SerialNumbers: line.SerialNumbers,
+		})
+	}
+	return evt, receipts, nil
 }
 
 // receiptRate is the rate of the day of receipt, or the zero value when the
