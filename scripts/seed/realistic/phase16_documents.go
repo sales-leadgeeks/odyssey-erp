@@ -108,14 +108,14 @@ func seedPhase16Documents(ctx context.Context, sctx *SeedContext) error {
 		// 2. Document Classifications (PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED)
 		// -------------------------------------------------------------------------
 		type classDef struct {
-			code     string
-			name     string
-			desc     string
-			reqAppr  bool
-			reqSign  bool
-			exts     []string
-			maxSize  int64
-			sortOrd  int
+			code    string
+			name    string
+			desc    string
+			reqAppr bool
+			reqSign bool
+			exts    []string
+			maxSize int64
+			sortOrd int
 		}
 
 		classifications := []classDef{
@@ -212,20 +212,20 @@ func seedPhase16Documents(ctx context.Context, sctx *SeedContext) error {
 		// 4. Controlled Documents & Immutable Versions (5 Documents)
 		// -------------------------------------------------------------------------
 		type docDef struct {
-			number      string
-			title       string
-			desc        string
-			catCode     string
-			classCode   string
-			ownerID     int64
-			status      string
-			effFrom     time.Time
-			blobKey     string
-			verNum      int
-			verLabel    string
-			verStatus   string
-			changeSum   string
-			approverID  int64
+			number     string
+			title      string
+			desc       string
+			catCode    string
+			classCode  string
+			ownerID    int64
+			status     string
+			effFrom    time.Time
+			blobKey    string
+			verNum     int
+			verLabel   string
+			verStatus  string
+			changeSum  string
+			approverID int64
 		}
 
 		tEffMarch := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)

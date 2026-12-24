@@ -347,17 +347,17 @@ func seedPhase13Logistics(ctx context.Context, sctx *SeedContext) error {
 		// 5. Commercial Drivers (2 Drivers)
 		// -------------------------------------------------------------------------
 		type driverDef struct {
-			code         string
-			name         string
-			status       string
-			email        string
-			phone        string
-			licNum       string
-			licClass     string
-			licExpiry    time.Time
-			emgName      string
-			emgPhone     string
-			notes        string
+			code      string
+			name      string
+			status    string
+			email     string
+			phone     string
+			licNum    string
+			licClass  string
+			licExpiry time.Time
+			emgName   string
+			emgPhone  string
+			notes     string
 		}
 
 		drivers := []driverDef{
@@ -441,30 +441,30 @@ func seedPhase13Logistics(ctx context.Context, sctx *SeedContext) error {
 		}
 
 		type shipmentDef struct {
-			number          string
-			status          string
-			shipmentType    string
-			originWH        int64
-			destWH          *int64
-			destAddress     string
-			destCity        string
-			destCountry     string
-			destContactName string
+			number           string
+			status           string
+			shipmentType     string
+			originWH         int64
+			destWH           *int64
+			destAddress      string
+			destCity         string
+			destCountry      string
+			destContactName  string
 			destContactPhone string
-			vehicleCode     string
-			driverCode      string
-			carrierCode     string
-			carrierService  *string
-			plannedDispatch time.Time
-			plannedDelivery time.Time
-			actualDispatch  *time.Time
-			actualDelivery  *time.Time
-			totalWeightKg   float64
-			totalVolCbm     float64
-			freightCharge   float64
-			freightCurrency string
-			notes           string
-			lines           []shpLineDef
+			vehicleCode      string
+			driverCode       string
+			carrierCode      string
+			carrierService   *string
+			plannedDispatch  time.Time
+			plannedDelivery  time.Time
+			actualDispatch   *time.Time
+			actualDelivery   *time.Time
+			totalWeightKg    float64
+			totalVolCbm      float64
+			freightCharge    float64
+			freightCurrency  string
+			notes            string
+			lines            []shpLineDef
 		}
 
 		tDispatch1 := time.Date(2026, 3, 25, 9, 15, 0, 0, time.UTC)
@@ -480,29 +480,29 @@ func seedPhase13Logistics(ctx context.Context, sctx *SeedContext) error {
 		shipments := []shipmentDef{
 			{
 				// Assignment type 1: Own vehicle + driver
-				number:          "SHP-202603-0001",
-				status:          "DELIVERED",
-				shipmentType:    "DELIVERY",
-				originWH:        whJktFG,
-				destWH:          nil,
-				destAddress:     "Jl. Medan Merdeka Barat No. 21, Gambir",
-				destCity:        "Jakarta Pusat",
-				destCountry:     "Indonesia",
-				destContactName: "Ir. Bambang Setyono",
+				number:           "SHP-202603-0001",
+				status:           "DELIVERED",
+				shipmentType:     "DELIVERY",
+				originWH:         whJktFG,
+				destWH:           nil,
+				destAddress:      "Jl. Medan Merdeka Barat No. 21, Gambir",
+				destCity:         "Jakarta Pusat",
+				destCountry:      "Indonesia",
+				destContactName:  "Ir. Bambang Setyono",
 				destContactPhone: "+62213800001",
-				vehicleCode:     "VEH-TRK-001",
-				driverCode:      "DRV-001",
-				carrierCode:     "",
-				carrierService:  nil,
-				plannedDispatch: time.Date(2026, 3, 25, 9, 0, 0, 0, time.UTC),
-				plannedDelivery: time.Date(2026, 3, 25, 14, 0, 0, 0, time.UTC),
-				actualDispatch:  &tDispatch1,
-				actualDelivery:  &tDelivery1,
-				totalWeightKg:   125.00,
-				totalVolCbm:     0.85,
-				freightCharge:   0.00,
-				freightCurrency: "IDR",
-				notes:           "Direct fleet delivery of 50 IoT Gateway Pro units to PT Telkom Infrastruktur (Ref DO-202603-00001)",
+				vehicleCode:      "VEH-TRK-001",
+				driverCode:       "DRV-001",
+				carrierCode:      "",
+				carrierService:   nil,
+				plannedDispatch:  time.Date(2026, 3, 25, 9, 0, 0, 0, time.UTC),
+				plannedDelivery:  time.Date(2026, 3, 25, 14, 0, 0, 0, time.UTC),
+				actualDispatch:   &tDispatch1,
+				actualDelivery:   &tDelivery1,
+				totalWeightKg:    125.00,
+				totalVolCbm:      0.85,
+				freightCharge:    0.00,
+				freightCurrency:  "IDR",
+				notes:            "Direct fleet delivery of 50 IoT Gateway Pro units to PT Telkom Infrastruktur (Ref DO-202603-00001)",
 				lines: []shpLineDef{
 					{productSKU: "FG-IOT-GW01", qty: 50, weightKg: 100.00, volCbm: 0.70, lotNum: "LOT-202603-GW01", serials: []string{"GW-2026-0001", "GW-2026-0002"}},
 					{productSKU: "RM-ANT-LORA", qty: 50, weightKg: 25.00, volCbm: 0.15, lotNum: "LOT-202603-ANT01", serials: []string{}},
@@ -510,29 +510,29 @@ func seedPhase13Logistics(ctx context.Context, sctx *SeedContext) error {
 			},
 			{
 				// Assignment type 2: External carrier only
-				number:          "SHP-202604-0002",
-				status:          "DELIVERED",
-				shipmentType:    "DELIVERY",
-				originWH:        whJktFG,
-				destWH:          nil,
-				destAddress:     "Jl. Pemuda No. 88, Gubeng",
-				destCity:        "Surabaya",
-				destCountry:     "Indonesia",
-				destContactName: "Agus Purnomo",
+				number:           "SHP-202604-0002",
+				status:           "DELIVERED",
+				shipmentType:     "DELIVERY",
+				originWH:         whJktFG,
+				destWH:           nil,
+				destAddress:      "Jl. Pemuda No. 88, Gubeng",
+				destCity:         "Surabaya",
+				destCountry:      "Indonesia",
+				destContactName:  "Agus Purnomo",
 				destContactPhone: "+62315340001",
-				vehicleCode:     "",
-				driverCode:      "",
-				carrierCode:     "CARRIER-JNE",
-				carrierService:  &srvExpress,
-				plannedDispatch: time.Date(2026, 4, 10, 10, 0, 0, 0, time.UTC),
-				plannedDelivery: time.Date(2026, 4, 12, 16, 0, 0, 0, time.UTC),
-				actualDispatch:  &tDispatch2,
-				actualDelivery:  &tDelivery2,
-				totalWeightKg:   210.00,
-				totalVolCbm:     1.40,
-				freightCharge:   1850000.00,
-				freightCurrency: "IDR",
-				notes:           "JNE Express freight for Power Meters & Environmental Monitors to PT PLN Nusantara Power (Ref DO-202603-00002)",
+				vehicleCode:      "",
+				driverCode:       "",
+				carrierCode:      "CARRIER-JNE",
+				carrierService:   &srvExpress,
+				plannedDispatch:  time.Date(2026, 4, 10, 10, 0, 0, 0, time.UTC),
+				plannedDelivery:  time.Date(2026, 4, 12, 16, 0, 0, 0, time.UTC),
+				actualDispatch:   &tDispatch2,
+				actualDelivery:   &tDelivery2,
+				totalWeightKg:    210.00,
+				totalVolCbm:      1.40,
+				freightCharge:    1850000.00,
+				freightCurrency:  "IDR",
+				notes:            "JNE Express freight for Power Meters & Environmental Monitors to PT PLN Nusantara Power (Ref DO-202603-00002)",
 				lines: []shpLineDef{
 					{productSKU: "FG-IOT-PWR01", qty: 100, weightKg: 150.00, volCbm: 1.00, lotNum: "LOT-202604-PWR01", serials: []string{"PWR-2026-0101", "PWR-2026-0102"}},
 					{productSKU: "FG-IOT-ENV01", qty: 40, weightKg: 60.00, volCbm: 0.40, lotNum: "LOT-202604-ENV01", serials: []string{"ENV-2026-0041", "ENV-2026-0042"}},
@@ -540,29 +540,29 @@ func seedPhase13Logistics(ctx context.Context, sctx *SeedContext) error {
 			},
 			{
 				// Assignment type 1: Own vehicle + driver (In transit)
-				number:          "SHP-202608-0003",
-				status:          "IN_TRANSIT",
-				shipmentType:    "DELIVERY",
-				originWH:        whJktFG,
-				destWH:          nil,
-				destAddress:     "Kawasan Industri GIIC Blok AA No. 5, Kota Deltamas",
-				destCity:        "Cikarang",
-				destCountry:     "Indonesia",
-				destContactName: "Hadi Santoso",
+				number:           "SHP-202608-0003",
+				status:           "IN_TRANSIT",
+				shipmentType:     "DELIVERY",
+				originWH:         whJktFG,
+				destWH:           nil,
+				destAddress:      "Kawasan Industri GIIC Blok AA No. 5, Kota Deltamas",
+				destCity:         "Cikarang",
+				destCountry:      "Indonesia",
+				destContactName:  "Hadi Santoso",
 				destContactPhone: "+62218990001",
-				vehicleCode:     "VEH-TRK-002",
-				driverCode:      "DRV-002",
-				carrierCode:     "",
-				carrierService:  nil,
-				plannedDispatch: time.Date(2026, 8, 15, 8, 30, 0, 0, time.UTC),
-				plannedDelivery: time.Date(2026, 8, 15, 15, 0, 0, 0, time.UTC),
-				actualDispatch:  &tDispatch3,
-				actualDelivery:  nil,
-				totalWeightKg:   95.00,
-				totalVolCbm:     0.65,
-				freightCharge:   0.00,
-				freightCurrency: "IDR",
-				notes:           "Dedicated truck delivery for smart power meter devices to PT Astra Otoparts (Ref DO-202605-00005)",
+				vehicleCode:      "VEH-TRK-002",
+				driverCode:       "DRV-002",
+				carrierCode:      "",
+				carrierService:   nil,
+				plannedDispatch:  time.Date(2026, 8, 15, 8, 30, 0, 0, time.UTC),
+				plannedDelivery:  time.Date(2026, 8, 15, 15, 0, 0, 0, time.UTC),
+				actualDispatch:   &tDispatch3,
+				actualDelivery:   nil,
+				totalWeightKg:    95.00,
+				totalVolCbm:      0.65,
+				freightCharge:    0.00,
+				freightCurrency:  "IDR",
+				notes:            "Dedicated truck delivery for smart power meter devices to PT Astra Otoparts (Ref DO-202605-00005)",
 				lines: []shpLineDef{
 					{productSKU: "FG-IOT-PWR01", qty: 40, weightKg: 60.00, volCbm: 0.40, lotNum: "LOT-202608-PWR02", serials: []string{"PWR-2026-0201", "PWR-2026-0202"}},
 					{productSKU: "FG-IOT-FLT01", qty: 25, weightKg: 35.00, volCbm: 0.25, lotNum: "LOT-202608-FLT01", serials: []string{"FLT-2026-0301", "FLT-2026-0302"}},
@@ -570,29 +570,29 @@ func seedPhase13Logistics(ctx context.Context, sctx *SeedContext) error {
 			},
 			{
 				// Assignment type 3: Neither vehicle nor carrier (Draft planning)
-				number:          "SHP-202608-0004",
-				status:          "DRAFT",
-				shipmentType:    "DELIVERY",
-				originWH:        whJktFG,
-				destWH:          nil,
-				destAddress:     "Jl. Soekarno-Hatta No. 543",
-				destCity:        "Bandung",
-				destCountry:     "Indonesia",
-				destContactName: "Dra. Maya Indriati",
+				number:           "SHP-202608-0004",
+				status:           "DRAFT",
+				shipmentType:     "DELIVERY",
+				originWH:         whJktFG,
+				destWH:           nil,
+				destAddress:      "Jl. Soekarno-Hatta No. 543",
+				destCity:         "Bandung",
+				destCountry:      "Indonesia",
+				destContactName:  "Dra. Maya Indriati",
 				destContactPhone: "+62226010001",
-				vehicleCode:     "",
-				driverCode:      "",
-				carrierCode:     "",
-				carrierService:  nil,
-				plannedDispatch: time.Date(2026, 8, 28, 9, 0, 0, 0, time.UTC),
-				plannedDelivery: time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC),
-				actualDispatch:  nil,
-				actualDelivery:  nil,
-				totalWeightKg:   50.00,
-				totalVolCbm:     0.40,
-				freightCharge:   450000.00,
-				freightCurrency: "IDR",
-				notes:           "Draft planned shipment for precision agriculture sensor nodes to PT Petrokimia Gresik regional depot",
+				vehicleCode:      "",
+				driverCode:       "",
+				carrierCode:      "",
+				carrierService:   nil,
+				plannedDispatch:  time.Date(2026, 8, 28, 9, 0, 0, 0, time.UTC),
+				plannedDelivery:  time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC),
+				actualDispatch:   nil,
+				actualDelivery:   nil,
+				totalWeightKg:    50.00,
+				totalVolCbm:      0.40,
+				freightCharge:    450000.00,
+				freightCurrency:  "IDR",
+				notes:            "Draft planned shipment for precision agriculture sensor nodes to PT Petrokimia Gresik regional depot",
 				lines: []shpLineDef{
 					{productSKU: "FG-IOT-AGR01", qty: 20, weightKg: 50.00, volCbm: 0.40, lotNum: "LOT-202608-AGR01", serials: []string{}},
 				},

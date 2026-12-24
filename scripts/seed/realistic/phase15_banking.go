@@ -43,13 +43,13 @@ func seedPhase15Banking(ctx context.Context, sctx *SeedContext) error {
 		// 1. Bank Statements & Statement Lines (3 Statements)
 		// -------------------------------------------------------------------------
 		type stmtLineDef struct {
-			trxDate   string
-			desc      string
-			amount    float64
-			refNum    string
-			status    string // 'UNMATCHED', 'SUGGESTED', 'MATCHED'
-			matchDoc  string
-			matchID   *int64
+			trxDate  string
+			desc     string
+			amount   float64
+			refNum   string
+			status   string // 'UNMATCHED', 'SUGGESTED', 'MATCHED'
+			matchDoc string
+			matchID  *int64
 		}
 
 		type stmtDef struct {

@@ -6,25 +6,25 @@ import (
 )
 
 type Schedule struct {
-	ID              int64
-	Type            string
-	Recipients      []string
-	Frequency       string
-	Active          bool
-	LastSentAt      *time.Time
-	PeriodOffset    int
-	DepartmentID    int64
-	CostCenterID    int64
+	ID           int64
+	Type         string
+	Recipients   []string
+	Frequency    string
+	Active       bool
+	LastSentAt   *time.Time
+	PeriodOffset int
+	DepartmentID int64
+	CostCenterID int64
 }
 
 type CreateScheduleInput struct {
-	CompanyID     int64
-	Type          string
-	Recipients    []string
-	Frequency     string
-	DepartmentID  int64
-	CostCenterID  int64
-	PeriodOffset  int
+	CompanyID    int64
+	Type         string
+	Recipients   []string
+	Frequency    string
+	DepartmentID int64
+	CostCenterID int64
+	PeriodOffset int
 }
 
 type Repository interface {

@@ -131,11 +131,11 @@ func (s *S3Storage) Put(ctx context.Context, input PutInput) (string, error) {
 	}
 
 	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket:      aws.String(s.bucket),
-		Key:         aws.String(key),
-		Body:        multiReader,
-		ContentType: aws.String(contentType),
-		Metadata:    metadata,
+		Bucket:            aws.String(s.bucket),
+		Key:               aws.String(key),
+		Body:              multiReader,
+		ContentType:       aws.String(contentType),
+		Metadata:          metadata,
 		ChecksumAlgorithm: types.ChecksumAlgorithmSha256,
 	})
 	if err != nil {
@@ -190,11 +190,11 @@ func (s *S3Storage) Stat(ctx context.Context, key string) (ObjectInfo, error) {
 	}
 
 	info := ObjectInfo{
-		Key:           key,
-		Size:          aws.ToInt64(result.ContentLength),
-		ContentType:   aws.ToString(result.ContentType),
-		CreatedAt:     aws.ToTime(result.LastModified).Format(time.RFC3339),
-		Metadata:      result.Metadata,
+		Key:         key,
+		Size:        aws.ToInt64(result.ContentLength),
+		ContentType: aws.ToString(result.ContentType),
+		CreatedAt:   aws.ToTime(result.LastModified).Format(time.RFC3339),
+		Metadata:    result.Metadata,
 	}
 
 	// Extract checksum from metadata

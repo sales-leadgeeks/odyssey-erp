@@ -344,42 +344,47 @@ func TestSendEmailFailureBeforeDataAcceptedStillFails(t *testing.T) {
 // against an identical stub.
 func TestSendEmailCredentialsFollowNetSMTPForHeloOnlyServer(t *testing.T) {
 	const addrFmt = "127.0.0.1:%d"
-	run := func(t *testing.T, newStub func() *smtpStub) (gotErr, wantErr error, gotCommands, wantCommands []string, gotData, wantData string) {
+	type outcome struct {
+		err      error
+		commands []string
+		data     string
+	}
+	run := func(t *testing.T, newStub func() *smtpStub) (gotOut, wantOut outcome) {
 		t.Helper()
 		got := startSMTPStub(t, newStub())
 		ref := startSMTPStub(t, newStub())
 
 		client := NewMailClient(MailConfig{Host: "127.0.0.1", Port: got.port(), From: "payroll@example.com", Username: "user", Password: "secret"})
-		gotErr = client.SendEmail(context.Background(), "ayu@example.com", "s", "b", nil)
+		gotOut.err = client.SendEmail(context.Background(), "ayu@example.com", "s", "b", nil)
 		msg := "From: payroll@example.com\r\nTo: ayu@example.com\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=\"UTF-8\"\r\n\r\nb"
-		wantErr = smtp.SendMail(fmt.Sprintf(addrFmt, ref.port()), smtp.PlainAuth("", "user", "secret", "127.0.0.1"), "payroll@example.com", []string{"ayu@example.com"}, []byte(msg))
-		gotCommands, gotData = got.transcript()
-		wantCommands, wantData = ref.transcript()
-		return gotErr, wantErr, gotCommands, wantCommands, gotData, wantData
+		wantOut.err = smtp.SendMail(fmt.Sprintf(addrFmt, ref.port()), smtp.PlainAuth("", "user", "secret", "127.0.0.1"), "payroll@example.com", []string{"ayu@example.com"}, []byte(msg))
+		gotOut.commands, gotOut.data = got.transcript()
+		wantOut.commands, wantOut.data = ref.transcript()
+		return gotOut, wantOut
 	}
 
 	t.Run("HELO-only server is sent without AUTH", func(t *testing.T) {
-		gotErr, wantErr, gotCommands, wantCommands, gotData, wantData := run(t, func() *smtpStub { return &smtpStub{heloOnly: true} })
-		require.NoError(t, wantErr, "net/smtp.SendMail sends without AUTH to a HELO-only server")
-		require.NoError(t, gotErr)
-		require.Equal(t, []string{"EHLO", "HELO", "MAIL", "RCPT", "DATA", "QUIT"}, verbs(gotCommands))
-		require.Equal(t, wantCommands, gotCommands)
-		require.Equal(t, wantData, gotData)
+		got, want := run(t, func() *smtpStub { return &smtpStub{heloOnly: true} })
+		require.NoError(t, want.err, "net/smtp.SendMail sends without AUTH to a HELO-only server")
+		require.NoError(t, got.err)
+		require.Equal(t, []string{"EHLO", "HELO", "MAIL", "RCPT", "DATA", "QUIT"}, verbs(got.commands))
+		require.Equal(t, want.commands, got.commands)
+		require.Equal(t, want.data, got.data)
 	})
 
 	t.Run("EHLO server without AUTH is refused", func(t *testing.T) {
-		gotErr, wantErr, gotCommands, wantCommands, _, _ := run(t, func() *smtpStub { return &smtpStub{} })
-		require.ErrorContains(t, wantErr, "smtp: server doesn't support AUTH")
-		require.ErrorContains(t, gotErr, "smtp: server doesn't support AUTH")
-		require.Equal(t, []string{"EHLO"}, verbs(wantCommands), "SendMail closes without QUIT")
-		require.Equal(t, wantCommands, gotCommands)
+		got, want := run(t, func() *smtpStub { return &smtpStub{} })
+		require.ErrorContains(t, want.err, "smtp: server doesn't support AUTH")
+		require.ErrorContains(t, got.err, "smtp: server doesn't support AUTH")
+		require.Equal(t, []string{"EHLO"}, verbs(want.commands), "SendMail closes without QUIT")
+		require.Equal(t, want.commands, got.commands)
 	})
 
 	t.Run("EHLO server with AUTH authenticates", func(t *testing.T) {
-		gotErr, wantErr, gotCommands, wantCommands, _, _ := run(t, func() *smtpStub { return &smtpStub{auth: true} })
-		require.NoError(t, wantErr)
-		require.NoError(t, gotErr)
-		require.Equal(t, []string{"EHLO", "AUTH", "MAIL", "RCPT", "DATA", "QUIT"}, verbs(gotCommands))
-		require.Equal(t, verbs(wantCommands), verbs(gotCommands))
+		got, want := run(t, func() *smtpStub { return &smtpStub{auth: true} })
+		require.NoError(t, want.err)
+		require.NoError(t, got.err)
+		require.Equal(t, []string{"EHLO", "AUTH", "MAIL", "RCPT", "DATA", "QUIT"}, verbs(got.commands))
+		require.Equal(t, verbs(want.commands), verbs(got.commands))
 	})
 }

@@ -6,7 +6,7 @@ import (
 )
 
 // TestQMSConstraintsDataFixBeforePreCheck pins 000143: the logged data fix
-// (MRP-raised NCRs stored severity='' and category='') runs before the
+// (MRP-raised NCRs stored a blank severity and category) runs before the
 // pre-check DO block that raises on rows violating the new CHECKs, and the
 // down migration documents that the fix is not reverted.
 func TestQMSConstraintsDataFixBeforePreCheck(t *testing.T) {

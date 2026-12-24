@@ -515,7 +515,8 @@ func seedPhase06MRP(ctx context.Context, sctx *SeedContext) error {
 						completedAt = &ct
 
 					case "IN_PROGRESS":
-						if op.sequence == 10 {
+						switch op.sequence {
+						case 10:
 							opStatus = "COMPLETED"
 							goodQty = wo.completedQty
 							scrapQty = 1.0
@@ -525,7 +526,7 @@ func seedPhase06MRP(ctx context.Context, sctx *SeedContext) error {
 							ct := st.Add(12 * time.Hour)
 							startedAt = &st
 							completedAt = &ct
-						} else if op.sequence == 20 {
+						case 20:
 							opStatus = "IN_PROGRESS"
 							goodQty = 50.0
 							scrapQty = 0.0
@@ -533,7 +534,7 @@ func seedPhase06MRP(ctx context.Context, sctx *SeedContext) error {
 							actualRun = 60.0
 							st := startDate.Add(24 * time.Hour)
 							startedAt = &st
-						} else {
+						default:
 							opStatus = "PENDING"
 						}
 

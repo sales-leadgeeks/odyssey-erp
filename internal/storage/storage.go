@@ -57,14 +57,14 @@ type PutInput struct {
 
 // ObjectInfo contains metadata about a stored object.
 type ObjectInfo struct {
-	Key                 string
-	Size                int64
-	ContentType         string
-	ChecksumSHA256      string
-	EncryptionMetadata  map[string]string
-	MalwareScanStatus   MalwareScanStatus
-	CreatedAt           string // RFC3339
-	Metadata            map[string]string
+	Key                string
+	Size               int64
+	ContentType        string
+	ChecksumSHA256     string
+	EncryptionMetadata map[string]string
+	MalwareScanStatus  MalwareScanStatus
+	CreatedAt          string // RFC3339
+	Metadata           map[string]string
 }
 
 // MalwareScanStatus represents the result of malware scanning.

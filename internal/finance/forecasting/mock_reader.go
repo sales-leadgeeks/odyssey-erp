@@ -30,7 +30,7 @@ func (r *MockReader) Name() string {
 
 func (r *MockReader) ReadExpectedFlows(ctx context.Context, companyID int64, fromDate, toDate time.Time) ([]ExpectedCashFlow, error) {
 	var flows []ExpectedCashFlow
-	
+
 	// Generate some dummy data across the date range
 	current := fromDate
 	for current.Before(toDate) {

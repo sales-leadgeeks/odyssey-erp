@@ -35,8 +35,8 @@ func (s *PrivacyService) ExportUserData(ctx context.Context, userID int64) ([]by
 
 	// Dump everything to JSON
 	data := map[string]any{
-		"profile": user,
-		"audit_logs": []string{"Login at 2026-08-01", "Updated profile at 2026-08-05"}, // Mocked for brevity
+		"profile":         user,
+		"audit_logs":      []string{"Login at 2026-08-01", "Updated profile at 2026-08-05"}, // Mocked for brevity
 		"compliance_note": "Exported in compliance with GDPR Art. 20",
 	}
 
@@ -65,6 +65,6 @@ func (s *PrivacyService) RightToBeForgotten(ctx context.Context, userID int64) e
 
 	// Delete from audit logs that contain PII (or pseudonymize them)
 	// Example: DELETE FROM audit_logs WHERE user_id = $1
-	
+
 	return tx.Commit(ctx)
 }

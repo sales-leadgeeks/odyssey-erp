@@ -72,12 +72,12 @@ func seedPhase12Projects(ctx context.Context, sctx *SeedContext) error {
 		// 1. Projects (1 ACTIVE R&D, 1 PLANNING Expansion)
 		// -------------------------------------------------------------------------
 		type prjDef struct {
-			code        string
-			name        string
-			status      string
-			managerID   int64
-			createdAt   string
-			memberIDs   []int64
+			code      string
+			name      string
+			status    string
+			managerID int64
+			createdAt string
+			memberIDs []int64
 		}
 
 		projects := []prjDef{
@@ -179,15 +179,15 @@ func seedPhase12Projects(ctx context.Context, sctx *SeedContext) error {
 		// 3. Timesheets (20 Timesheet Records: Billable/Non-Billable, APPROVED/DRAFT)
 		// -------------------------------------------------------------------------
 		type tsDef struct {
-			prjCode   string
-			taskCode  string
-			empEmail  string
-			workDate  string
-			hours     float64
-			desc      string
-			billable  bool
-			rate      float64
-			status    string
+			prjCode  string
+			taskCode string
+			empEmail string
+			workDate string
+			hours    float64
+			desc     string
+			billable bool
+			rate     float64
+			status   string
 		}
 
 		timesheetRecords := []tsDef{

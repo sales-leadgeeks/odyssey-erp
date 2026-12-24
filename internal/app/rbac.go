@@ -15,36 +15,36 @@ type Permission string
 // Define all system permissions across phases
 const (
 	// Phase 1-2: Core Permissions
-	PermViewDashboard     Permission = "view:dashboard"
-	PermViewGL            Permission = "view:gl"
-	PermPostGL            Permission = "post:gl"
-	PermViewAR            Permission = "view:ar"
-	PermPostAR            Permission = "post:ar"
-	PermViewAP            Permission = "view:ap"
-	PermPostAP            Permission = "post:ap"
-	PermViewSales         Permission = "view:sales"
-	PermCreateSales       Permission = "create:sales"
-	PermViewInventory     Permission = "view:inventory"
-	PermPostInventory     Permission = "post:inventory"
+	PermViewDashboard Permission = "view:dashboard"
+	PermViewGL        Permission = "view:gl"
+	PermPostGL        Permission = "post:gl"
+	PermViewAR        Permission = "view:ar"
+	PermPostAR        Permission = "post:ar"
+	PermViewAP        Permission = "view:ap"
+	PermPostAP        Permission = "post:ap"
+	PermViewSales     Permission = "view:sales"
+	PermCreateSales   Permission = "create:sales"
+	PermViewInventory Permission = "view:inventory"
+	PermPostInventory Permission = "post:inventory"
 
 	// Phase 2: Sourcing Permissions
-	PermViewRFQ           Permission = "view:rfq"
-	PermCreateRFQ         Permission = "create:rfq"
-	PermApproveRFQ        Permission = "approve:rfq"
-	PermViewAwards        Permission = "view:awards"
-	PermCreateAwards      Permission = "create:awards"
-	PermApproveAwards     Permission = "approve:awards"
+	PermViewRFQ       Permission = "view:rfq"
+	PermCreateRFQ     Permission = "create:rfq"
+	PermApproveRFQ    Permission = "approve:rfq"
+	PermViewAwards    Permission = "view:awards"
+	PermCreateAwards  Permission = "create:awards"
+	PermApproveAwards Permission = "approve:awards"
 
 	// Phase 3: Vendor Intelligence Permissions
-	PermViewContracts     Permission = "view:contracts"
-	PermCreateContracts   Permission = "create:contracts"
-	PermEditContracts     Permission = "edit:contracts"
-	PermApproveContracts  Permission = "approve:contracts"
-	PermViewScorecards    Permission = "view:scorecards"
-	PermCreateScorecards  Permission = "create:scorecards"
-	PermViewVariances     Permission = "view:variances"
-	PermApproveVariances  Permission = "approve:variances"
-	PermViewPriceHistory  Permission = "view:price_history"
+	PermViewContracts    Permission = "view:contracts"
+	PermCreateContracts  Permission = "create:contracts"
+	PermEditContracts    Permission = "edit:contracts"
+	PermApproveContracts Permission = "approve:contracts"
+	PermViewScorecards   Permission = "view:scorecards"
+	PermCreateScorecards Permission = "create:scorecards"
+	PermViewVariances    Permission = "view:variances"
+	PermApproveVariances Permission = "approve:variances"
+	PermViewPriceHistory Permission = "view:price_history"
 
 	// Phase 4: Transport Execution Permissions
 	PermViewCarriers      Permission = "view:carriers"
@@ -63,19 +63,19 @@ const (
 	PermCreateRates       Permission = "create:rates"
 
 	// Phase 5: Distribution Planning Permissions
-	PermViewLoads         Permission = "view:loads"
-	PermCreateLoads       Permission = "create:loads"
-	PermEditLoads         Permission = "edit:loads"
-	PermDispatchLoads     Permission = "dispatch:loads"
-	PermViewRoutes        Permission = "view:routes"
-	PermCreateRoutes      Permission = "create:routes"
-	PermOptimizeRoutes    Permission = "optimize:routes"
-	PermApproveRoutes     Permission = "approve:routes"
-	PermViewTransfers     Permission = "view:transfers"
-	PermCreateTransfers   Permission = "create:transfers"
-	PermApproveTransfers  Permission = "approve:transfers"
-	PermDispatchTransfers Permission = "dispatch:transfers"
-	PermViewPlanningHorizon Permission = "view:planning_horizon"
+	PermViewLoads             Permission = "view:loads"
+	PermCreateLoads           Permission = "create:loads"
+	PermEditLoads             Permission = "edit:loads"
+	PermDispatchLoads         Permission = "dispatch:loads"
+	PermViewRoutes            Permission = "view:routes"
+	PermCreateRoutes          Permission = "create:routes"
+	PermOptimizeRoutes        Permission = "optimize:routes"
+	PermApproveRoutes         Permission = "approve:routes"
+	PermViewTransfers         Permission = "view:transfers"
+	PermCreateTransfers       Permission = "create:transfers"
+	PermApproveTransfers      Permission = "approve:transfers"
+	PermDispatchTransfers     Permission = "dispatch:transfers"
+	PermViewPlanningHorizon   Permission = "view:planning_horizon"
 	PermCreatePlanningHorizon Permission = "create:planning_horizon"
 )
 
@@ -267,6 +267,7 @@ func RequireAnyPermission(checker *PermissionChecker, permissions ...Permission)
 }
 
 type permissionContextKey string
+
 const permissionCheckerKey = permissionContextKey("permissionChecker")
 
 // ContextWithPermissionChecker adds permission checker to context

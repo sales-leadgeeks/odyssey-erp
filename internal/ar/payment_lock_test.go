@@ -79,7 +79,7 @@ func (l *lockLedger) InvoiceBalancesTx(ctx context.Context, ids []int64) (map[in
 	l.calls = append(l.calls, fmt.Sprintf("balances%v", ids))
 	out := make(map[int64]float64, len(ids))
 	for _, id := range ids {
-		_, _, balance, err := l.memoryARRepo.GetInvoiceBalance(ctx, id)
+		_, _, balance, err := l.GetInvoiceBalance(ctx, id)
 		if err != nil {
 			return nil, err
 		}

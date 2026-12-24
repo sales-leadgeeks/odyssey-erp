@@ -25,8 +25,8 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 
 		// Ensure accounting periods are cached in context or lookup directly
 		type periodInfo struct {
-			code       string
-			periodID   int64
+			code        string
+			periodID    int64
 			accPeriodID int64
 		}
 		periodsList := []string{"2026-03", "2026-04", "2026-05", "2026-06", "2026-07", "2026-08"}
@@ -273,12 +273,12 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 		// 5. Intercompany Elimination Rules (elimination_rules)
 		// -------------------------------------------------------------------------
 		type elimRuleDef struct {
-			name        string
-			srcCompID   int64
-			tgtCompID   int64
-			accSrc      string
-			accTgt      string
-			matchCrit   string
+			name      string
+			srcCompID int64
+			tgtCompID int64
+			accSrc    string
+			accTgt    string
+			matchCrit string
 		}
 
 		elimRules := []elimRuleDef{
@@ -390,12 +390,12 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 		pAugust := periodMap["2026-08"]
 
 		type varRuleDef struct {
-			name        string
-			compType    string
-			baseAPID    int64
-			compAPID    *int64
-			threshAmt   float64
-			threshPct   float64
+			name      string
+			compType  string
+			baseAPID  int64
+			compAPID  *int64
+			threshAmt float64
+			threshPct float64
 		}
 
 		varRules := []varRuleDef{
@@ -548,10 +548,10 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 		// 9. Period Close Runs & Checklist Items (March - August 2026)
 		// -------------------------------------------------------------------------
 		type checklistItemDef struct {
-			code     string
-			label    string
-			status   string
-			comment  string
+			code    string
+			label   string
+			status  string
+			comment string
 		}
 
 		defaultChecklist := []checklistItemDef{

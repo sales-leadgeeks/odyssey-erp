@@ -43,7 +43,7 @@ func (rl *rateLimiter) getLimiter(key string) *rate.Limiter {
 // RateLimitMiddleware applies a token bucket rate limit based on the X-API-Key or IP address.
 func RateLimitMiddleware(requestsPerSecond float64, burst int) func(http.Handler) http.Handler {
 	rl := newRateLimiter(rate.Limit(requestsPerSecond), burst)
-	
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			identifier := r.Header.Get("X-API-Key")

@@ -355,9 +355,10 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 			if err != nil {
 				return fmt.Errorf("upsert company %q: %w", c.code, err)
 			}
-			if c.code == "NTP-HQ" {
+			switch c.code {
+			case "NTP-HQ":
 				sctx.CompanyNTPID = compID
-			} else if c.code == "NDM-SUB" {
+			case "NDM-SUB":
 				sctx.CompanyNDMID = compID
 			}
 		}

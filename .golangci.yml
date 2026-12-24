@@ -1,10 +1,22 @@
+version: "2"
 run:
   timeout: 5m
-
 linters:
+  default: none
+  # v1 enabled these on top of its default set (errcheck, staticcheck and the
+  # five named here). v2 folds gosimple into staticcheck and always runs
+  # typecheck, so nothing is dropped by the migration.
   enable:
+    - errcheck
     - govet
     - ineffassign
-    - typecheck
+    - staticcheck
     - unused
-    - gosimple
+  exclusions:
+    # The equivalent of v1's built-in EXC0001: unchecked Close, Flush and
+    # fmt.Fprint*. The other v1 default exclusions are deliberately left off.
+    presets:
+      - std-error-handling
+formatters:
+  enable:
+    - gofmt

@@ -59,7 +59,7 @@ func (s *Service) CreateBenefit(ctx context.Context, b Benefit) (Benefit, error)
 	if b.CompanyID <= 0 || b.Name == "" || b.Provider == "" {
 		return Benefit{}, errors.New("hr: invalid benefit")
 	}
-	err := s.pool.QueryRow(ctx, `INSERT INTO hr_benefits (company_id, name, description, provider, cost) VALUES ($1, $2, $3, $4, $5) RETURNING id, company_id, name, description, provider, cost, created_at`, 
+	err := s.pool.QueryRow(ctx, `INSERT INTO hr_benefits (company_id, name, description, provider, cost) VALUES ($1, $2, $3, $4, $5) RETURNING id, company_id, name, description, provider, cost, created_at`,
 		b.CompanyID, b.Name, b.Description, b.Provider, b.Cost).Scan(&b.ID, &b.CompanyID, &b.Name, &b.Description, &b.Provider, &b.Cost, &b.CreatedAt)
 	return b, err
 }

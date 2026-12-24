@@ -35,7 +35,7 @@ func NewESignatureManager(pool *pgxpool.Pool, audit *AuditLogger) *ESignatureMan
 	}
 }
 
-// VerifyAndSign ensures a user has actively re-authenticated before signing, 
+// VerifyAndSign ensures a user has actively re-authenticated before signing,
 // recording the signature and emitting a tamper-proof audit log.
 func (m *ESignatureManager) VerifyAndSign(ctx context.Context, tx pgx.Tx, sig ElectronicSignature, authenticator func() bool) error {
 	if m == nil {
@@ -65,7 +65,7 @@ func (m *ESignatureManager) VerifyAndSign(ctx context.Context, tx pgx.Tx, sig El
 		Entity:   sig.Entity,
 		EntityID: sig.EntityID,
 		Meta: map[string]any{
-			"intent": sig.Intent,
+			"intent":     sig.Intent,
 			"compliance": "21_CFR_Part_11",
 		},
 		At: time.Now(),

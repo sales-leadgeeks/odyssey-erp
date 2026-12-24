@@ -2,8 +2,6 @@ package reports
 
 import (
 	"testing"
-
-
 )
 
 func TestBuildTrialBalance(t *testing.T) {

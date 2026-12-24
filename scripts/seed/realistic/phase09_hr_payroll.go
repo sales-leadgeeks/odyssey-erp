@@ -469,9 +469,10 @@ func seedPhase09HRPayroll(ctx context.Context, sctx *SeedContext) error {
 				pending := 0.0
 
 				if lt.code == "ANNUAL" {
-					if e.empNumber == "EMP-2026-002" || e.empNumber == "EMP-2026-008" {
+					switch e.empNumber {
+					case "EMP-2026-002", "EMP-2026-008":
 						used = 2.0
-					} else if e.empNumber == "EMP-2026-006" {
+					case "EMP-2026-006":
 						pending = 3.0
 					}
 				} else if lt.code == "SICK" && (e.empNumber == "EMP-2026-010" || e.empNumber == "EMP-2026-014") {
@@ -842,7 +843,8 @@ func seedPhase09HRPayroll(ctx context.Context, sctx *SeedContext) error {
 
 			// Helper for TER Rate lookup in bps
 			getTERRateBps := func(cat string, gross float64) int {
-				if cat == "A" {
+				switch cat {
+				case "A":
 					if gross <= 5400000 {
 						return 0
 					} else if gross <= 5650000 {
@@ -888,7 +890,7 @@ func seedPhase09HRPayroll(ctx context.Context, sctx *SeedContext) error {
 					} else {
 						return 1200
 					}
-				} else if cat == "B" {
+				case "B":
 					if gross <= 6200000 {
 						return 0
 					} else if gross <= 6500000 {
@@ -924,7 +926,7 @@ func seedPhase09HRPayroll(ctx context.Context, sctx *SeedContext) error {
 					} else {
 						return 1100
 					}
-				} else { // Category C
+				default: // Category C
 					if gross <= 6600000 {
 						return 0
 					} else if gross <= 6950000 {

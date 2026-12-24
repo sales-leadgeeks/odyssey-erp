@@ -806,7 +806,7 @@ func seedPhase07CMMS(ctx context.Context, sctx *SeedContext) error {
 			{
 				number:    "MWO-202603-001",
 				title:     "Uji Beban Penuh 500kVA Load Bank & Analisis Oli Genset Cummins",
-				desc:     "Perawatan tahunan genset darurat dan pengujian kapasitas daya beban penuh",
+				desc:      "Perawatan tahunan genset darurat dan pengujian kapasitas daya beban penuh",
 				assetCode: "AST-FAC-GEN01",
 				locCode:   "LOC-JKT-UTL",
 				priority:  "HIGH",
@@ -841,7 +841,7 @@ func seedPhase07CMMS(ctx context.Context, sctx *SeedContext) error {
 			{
 				number:    "MWO-202604-002",
 				title:     "Perbaikan Darurat: Macet Konveyor Feeder SMT & Ganti Timing Belt",
-				desc:     "Sabuk timing drive konveyor aus menyebabkan macet pada pengumpan komponen PCB",
+				desc:      "Sabuk timing drive konveyor aus menyebabkan macet pada pengumpan komponen PCB",
 				assetCode: "AST-SMT-PNP01",
 				locCode:   "LOC-JKT-SMT",
 				priority:  "CRITICAL",
@@ -876,7 +876,7 @@ func seedPhase07CMMS(ctx context.Context, sctx *SeedContext) error {
 			{
 				number:    "MWO-202605-003",
 				title:     "Perawatan Triwulanan: Overhaul Spindle & Penggantian Way-Lube CNC Haas",
-				desc:     "Pemeriksaan spindle runout, pelumasan rel pemandu, dan penggantian cairan coolant",
+				desc:      "Pemeriksaan spindle runout, pelumasan rel pemandu, dan penggantian cairan coolant",
 				assetCode: "AST-MCH-CNC01",
 				locCode:   "LOC-JKT-ASY",
 				priority:  "MEDIUM",
@@ -912,7 +912,7 @@ func seedPhase07CMMS(ctx context.Context, sctx *SeedContext) error {
 			{
 				number:    "MWO-202606-004",
 				title:     "Analisis Getaran Prediktif & Penggantian Seal Pompa Chiller Daikin",
-				desc:     "Sensor IoT mencatat anomali getaran bearing pompa pendingin sekunder",
+				desc:      "Sensor IoT mencatat anomali getaran bearing pompa pendingin sekunder",
 				assetCode: "AST-FAC-CHL01",
 				locCode:   "LOC-JKT-UTL",
 				priority:  "MEDIUM",
@@ -946,7 +946,7 @@ func seedPhase07CMMS(ctx context.Context, sctx *SeedContext) error {
 			{
 				number:    "MWO-202607-005",
 				title:     "Kalibrasi Berkala & Verifikasi Traceability Digital Oscilloscope Keysight",
-				desc:     "Kalibrasi standar acuan tegangan DC dan bandwidth frekuensi tinggi 2GHz",
+				desc:      "Kalibrasi standar acuan tegangan DC dan bandwidth frekuensi tinggi 2GHz",
 				assetCode: "AST-TST-OSC01",
 				locCode:   "LOC-JKT-LAB",
 				priority:  "HIGH",
@@ -973,7 +973,7 @@ func seedPhase07CMMS(ctx context.Context, sctx *SeedContext) error {
 			{
 				number:    "MWO-202608-006",
 				title:     "Perawatan Mingguan: Thermal Profiling Reflow Oven Heller 9-Zona",
-				desc:     "Jadwal rutin pengecekan kurva suhu profil solder bebas timbal SAC305",
+				desc:      "Jadwal rutin pengecekan kurva suhu profil solder bebas timbal SAC305",
 				assetCode: "AST-SMT-RFO01",
 				locCode:   "LOC-JKT-SMT",
 				priority:  "MEDIUM",
@@ -999,7 +999,7 @@ func seedPhase07CMMS(ctx context.Context, sctx *SeedContext) error {
 			{
 				number:    "MWO-202608-007",
 				title:     "Inspeksi Sistem Pengereman & Servis Berkala Truk Box Isuzu Giga",
-				desc:     "Pemeriksaan ketebalan kampas rem tromol dan penggantian fluida minyak rem",
+				desc:      "Pemeriksaan ketebalan kampas rem tromol dan penggantian fluida minyak rem",
 				assetCode: "AST-FLT-TRK01",
 				locCode:   "LOC-JKT-FLT",
 				priority:  "LOW",

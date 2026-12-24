@@ -846,9 +846,10 @@ func seedPhase03CRM(ctx context.Context, sctx *SeedContext) error {
 
 		for _, ev := range events {
 			var entityID int64
-			if ev.entityType == "lead" {
+			switch ev.entityType {
+			case "lead":
 				entityID = leadIDs[ev.entityName]
-			} else if ev.entityType == "opportunity" {
+			case "opportunity":
 				entityID = oppIDs[ev.entityName]
 			}
 			if entityID == 0 {

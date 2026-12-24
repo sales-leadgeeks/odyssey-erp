@@ -659,11 +659,11 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 		// 6. AP Debit Notes (Debit 2100 AP, Credit 1310 Inv, Credit 1410 PPN)
 		// -------------------------------------------------------------------------
 		type apDebitNoteRow struct {
-			id        int64
-			number    string
-			total     float64
-			txDate    time.Time
-			actorID   int64
+			id      int64
+			number  string
+			total   float64
+			txDate  time.Time
+			actorID int64
 		}
 
 		var apdnTableExists bool
@@ -1100,7 +1100,8 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 					brID := branchHQ
 					whID := whFG
 
-					if t.status == "COMPLETED" {
+					switch t.status {
+					case "COMPLETED":
 						sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("POSTKT:%d", t.id)))
 						lines := []journalLineDraft{
 							{AccountCode: "1110", Debit: t.total, Credit: 0, CompanyID: &compID, BranchID: &brID, WarehouseID: &whID},
@@ -1131,7 +1132,7 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 						if err := linkSource("POS.SALE", sourceID, jeID); err != nil {
 							return err
 						}
-					} else if t.status == "REFUNDED" {
+					case "REFUNDED":
 						sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("POSREFUND:%d", t.id)))
 						lines := []journalLineDraft{
 							{AccountCode: "4200", Debit: t.subtotal, Credit: 0, CompanyID: &compID, BranchID: &brID, WarehouseID: &whID},

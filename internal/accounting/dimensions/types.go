@@ -10,11 +10,11 @@ type Department struct {
 }
 
 type CostCenter struct {
-	ID        int64
-	Code      string
-	Name      string
+	ID         int64
+	Code       string
+	Name       string
 	Department string
-	Active    bool
+	Active     bool
 }
 
 type CreateDepartmentInput struct {

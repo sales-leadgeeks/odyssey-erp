@@ -216,7 +216,9 @@ func (r *SQLRepository) GenerateWorkOrderOperations(ctx context.Context, o WorkO
 	if result.RowsAffected() == 0 {
 		return fmt.Errorf("%w: routing has no operations", ErrInvalidState)
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO mrp_operation_dependencies(operation_id,predecessor_operation_id) SELECT current.id,previous.id FROM mrp_work_order_operations current JOIN mrp_work_order_operations previous ON previous.work_order_id=current.work_order_id AND previous.sequence=current.sequence-1 WHERE current.work_order_id=$1`, o.ID); err != nil { return err }
+	if _, err = tx.Exec(ctx, `INSERT INTO mrp_operation_dependencies(operation_id,predecessor_operation_id) SELECT current.id,previous.id FROM mrp_work_order_operations current JOIN mrp_work_order_operations previous ON previous.work_order_id=current.work_order_id AND previous.sequence=current.sequence-1 WHERE current.work_order_id=$1`, o.ID); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, `UPDATE mrp_work_orders SET routing_id=$1,updated_at=NOW() WHERE id=$2 AND company_id=$3`, routingID, o.ID, o.CompanyID); err != nil {
 		return err
 	}

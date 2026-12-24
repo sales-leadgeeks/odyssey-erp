@@ -596,12 +596,12 @@ func seedPhase05Sales(ctx context.Context, sctx *SeedContext) error {
 		// 3. Delivery Orders (7 Delivery Orders across full lifecycle)
 		// -------------------------------------------------------------------------
 		type doLineDef struct {
-			soKey       string // "SO_DOC:SKU"
-			productSKU  string
-			qtyToDeliv  float64
-			qtyDeliv    float64
-			uom         string
-			unitPrice   float64
+			soKey      string // "SO_DOC:SKU"
+			productSKU string
+			qtyToDeliv float64
+			qtyDeliv   float64
+			uom        string
+			unitPrice  float64
 		}
 
 		type doDef struct {
@@ -1093,12 +1093,12 @@ func seedPhase05Sales(ctx context.Context, sctx *SeedContext) error {
 		// 5. AR Payments & Allocations (5 Payments)
 		// -------------------------------------------------------------------------
 		type arPayDef struct {
-			number       string
-			invoiceNum   string
-			amount       float64
-			paidAt       string
-			method       string
-			note         string
+			number     string
+			invoiceNum string
+			amount     float64
+			paidAt     string
+			method     string
+			note       string
 		}
 
 		arPaymentsData := []arPayDef{

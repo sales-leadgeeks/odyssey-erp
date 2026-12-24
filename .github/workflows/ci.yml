@@ -60,7 +60,8 @@ jobs:
         run: |
           go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
           go install -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.18.3
-          go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+          # golangci-lint v2.14 needs a newer Go than the module; only this build uses it.
+          GOTOOLCHAIN=auto go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 
       - name: Go mod download
         run: go mod download

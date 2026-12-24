@@ -155,7 +155,7 @@ func TestShowCloseRunDisplaysProgress(t *testing.T) {
 		t.Fatalf("expected status 200, got %d", rr.Code)
 	}
 	body := rr.Body.String()
-	
+
 	if !strings.Contains(body, "2 dari 3 checklist selesai") {
 		t.Fatalf("expected checklist summary in page")
 	}

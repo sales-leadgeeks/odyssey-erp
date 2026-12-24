@@ -27,9 +27,9 @@ func CalculateBPJS(grossSalary float64) (employee float64, employer float64) {
 
 	// BPJS Ketenagakerjaan
 	// JHT (Jaminan Hari Tua)
-	jhtEmployee := grossSalary * 0.02 // 2%
+	jhtEmployee := grossSalary * 0.02  // 2%
 	jhtEmployer := grossSalary * 0.037 // 3.7%
-	
+
 	// JP (Jaminan Pensiun) - Capped at around ~Rp 10,042,300 (adjusting for inflation)
 	jpBase := grossSalary
 	if jpBase > 10042300 {

@@ -76,7 +76,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, msg Message) error {
 			return err
 		}
 	}
-	
+
 	if (channels.SMS || channels.WhatsApp) && d.messaging != nil {
 		phone, err := d.prefs.UserPhone(ctx, msg.RecipientID)
 		if err != nil {
@@ -87,13 +87,13 @@ func (d *Dispatcher) Dispatch(ctx context.Context, msg Message) error {
 			if channels.WhatsApp {
 				channel = "whatsapp"
 			}
-			
+
 			correlationID := fmt.Sprintf("notification-msg-%d", notificationID)
 			if notificationID == 0 {
 				sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s", msg.RecipientID, msg.Type, msg.DedupeKey)))
 				correlationID = fmt.Sprintf("notification-msg-%x", sum)
 			}
-			
+
 			if err := d.messaging.EnqueueMessage(ctx, OutboundMessage{
 				To:            phone,
 				Content:       fmt.Sprintf("%s\n\n%s", msg.Title, msg.Body),

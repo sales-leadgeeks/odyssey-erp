@@ -9,7 +9,7 @@ import (
 
 // StorageAdapter adapts the shared storage.Storage interface to the boardpack.Storage interface.
 type StorageAdapter struct {
-	storage storage.Storage
+	storage   storage.Storage
 	companyID int64
 }
 

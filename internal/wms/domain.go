@@ -46,7 +46,7 @@ type Repository interface {
 	HasScan(context.Context, int64, int64, string) (bool, error)
 	RecordScan(context.Context, int64, int64, string, float64, int64, string) (int64, bool, error)
 	UpdatePickTask(context.Context, PickTask) error
-	
+
 	CreatePutAwayTask(context.Context, PutAwayTask) (PutAwayTask, error)
 	CreateCrossDockingPlan(context.Context, CrossDockingPlan) (CrossDockingPlan, error)
 	CreateMHEEquipment(context.Context, MHEEquipment) (MHEEquipment, error)

@@ -195,8 +195,8 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			"ar.credit_note.revenue":         "4100", // Sales Revenue
 			"ar.credit_note.tax":             "2210", // PPN Keluaran
 			"ar.return.cogs":                 "5100", // COGS reversal
-			"pos.cash":                        "1110", // Cash/Bank
-			"pos.sales":                       "4200", // Trading Sales Revenue
+			"pos.cash":                       "1110", // Cash/Bank
+			"pos.sales":                      "4200", // Trading Sales Revenue
 		}
 
 		for key, accCode := range mappings {

@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	
+
 	"github.com/hibiken/asynq"
 )
 
@@ -15,7 +15,7 @@ type CMMSPMGeneratorService interface {
 	// GenerateAllPMWorkOrders generates PM work orders and returns the number generated
 	// Actually it returns a slice of WorkOrders, but we don't need them in the job, just executing it is enough.
 	// But we need the exact signature to mock or accept the real cmms.Service.
-	// We'll define a simpler interface if we don't want to import cmms models, 
+	// We'll define a simpler interface if we don't want to import cmms models,
 	// or we can just import cmms if we need to.
 }
 

@@ -211,8 +211,12 @@ func TestOutboxWorkerClaimBeforeExecute(t *testing.T) {
 			wantExecuted: 0, wantState: "dead_letter", wantAttempts: 5,
 		},
 		{
-			name:         "leased command is not claimed even from a stale selection",
-			cmd:          func() connectors.OutboxCommand { c := pendingCommand(7, 1, time.Now().Add(5*time.Minute)); c.State = "processing"; return c }(),
+			name: "leased command is not claimed even from a stale selection",
+			cmd: func() connectors.OutboxCommand {
+				c := pendingCommand(7, 1, time.Now().Add(5*time.Minute))
+				c.State = "processing"
+				return c
+			}(),
 			staleSelect:  true,
 			wantExecuted: 0, wantState: "processing", wantAttempts: 1,
 		},

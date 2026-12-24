@@ -13,14 +13,14 @@ import (
 
 func TestHandleCMMSPMGeneratorScanTask(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	
+
 	t.Run("success", func(t *testing.T) {
 		called := false
 		handler := jobs.HandleCMMSPMGeneratorScanTask(logger, func(ctx context.Context) error {
 			called = true
 			return nil
 		})
-		
+
 		err := handler(context.Background(), &asynq.Task{})
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
@@ -35,7 +35,7 @@ func TestHandleCMMSPMGeneratorScanTask(t *testing.T) {
 		handler := jobs.HandleCMMSPMGeneratorScanTask(logger, func(ctx context.Context) error {
 			return expectedErr
 		})
-		
+
 		err := handler(context.Background(), &asynq.Task{})
 		if err == nil {
 			t.Fatal("expected error but got none")

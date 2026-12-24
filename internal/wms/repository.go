@@ -122,4 +122,3 @@ func (r *SQLRepository) CreateMHEEquipment(ctx context.Context, equip MHEEquipme
 }
 
 var _ Repository = (*SQLRepository)(nil)
-

@@ -712,11 +712,6 @@ func settlementMappingForModule(ctx context.Context, tx pgx.Tx, companyID int64,
 	return accountID, nil
 }
 
-func treasuryItemID(objectID string) (int64, error) {
-	_, id, err := treasuryBatchItemIDs(objectID)
-	return id, err
-}
-
 // treasuryBatchItemIDs parses the canonical object ID produced for each
 // treasury batch item. Both identifiers are part of the settlement binding:
 // accepting only the trailing item ID would allow a result for one batch to

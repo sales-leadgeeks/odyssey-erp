@@ -8,9 +8,9 @@ import (
 
 // CacheEntry represents a cached value with expiration
 type CacheEntry struct {
-	value      interface{}
-	expiresAt  time.Time
-	createdAt  time.Time
+	value     interface{}
+	expiresAt time.Time
+	createdAt time.Time
 }
 
 // Cache implements a simple in-memory cache with TTL
@@ -33,7 +33,7 @@ func NewCache() *Cache {
 func (c *Cache) Set(key string, value interface{}, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	
+
 	c.items[key] = &CacheEntry{
 		value:     value,
 		expiresAt: time.Now().Add(ttl),
@@ -45,16 +45,16 @@ func (c *Cache) Set(key string, value interface{}, ttl time.Duration) {
 func (c *Cache) Get(key string) (interface{}, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	
+
 	entry, exists := c.items[key]
 	if !exists {
 		return nil, false
 	}
-	
+
 	if time.Now().After(entry.expiresAt) {
 		return nil, false
 	}
-	
+
 	return entry.value, true
 }
 
@@ -76,7 +76,7 @@ func (c *Cache) Clear() {
 func (c *Cache) cleanup() {
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
-	
+
 	for range ticker.C {
 		c.mu.Lock()
 		now := time.Now()
@@ -93,7 +93,7 @@ func (c *Cache) cleanup() {
 func (c *Cache) Stats() map[string]interface{} {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	
+
 	return map[string]interface{}{
 		"total_entries": len(c.items),
 		"timestamp":     time.Now(),
@@ -122,21 +122,21 @@ func ContextWithCache(ctx context.Context, cache *Cache) context.Context {
 type QueryOptimizations struct {
 	// Index recommendations
 	Indexes []string
-	
+
 	// Query patterns to optimize
 	Patterns map[string]string
-	
+
 	// Common queries to cache
 	CacheableQueries []string
 }
 
 // PerformanceMonitor tracks operation metrics
 type PerformanceMonitor struct {
-	mu              sync.RWMutex
-	operationTimes  map[string][]time.Duration
-	cacheHits       int64
-	cacheMisses     int64
-	slowQueryCount  int64
+	mu                 sync.RWMutex
+	operationTimes     map[string][]time.Duration
+	cacheHits          int64
+	cacheMisses        int64
+	slowQueryCount     int64
 	slowQueryThreshold time.Duration
 }
 
@@ -152,9 +152,9 @@ func NewPerformanceMonitor(slowQueryThreshold time.Duration) *PerformanceMonitor
 func (pm *PerformanceMonitor) RecordOperation(name string, duration time.Duration) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	
+
 	pm.operationTimes[name] = append(pm.operationTimes[name], duration)
-	
+
 	if duration > pm.slowQueryThreshold {
 		pm.slowQueryCount++
 	}
@@ -178,25 +178,25 @@ func (pm *PerformanceMonitor) RecordCacheMiss() {
 func (pm *PerformanceMonitor) GetStats() map[string]interface{} {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
-	
+
 	stats := map[string]interface{}{
-		"cache_hits":           pm.cacheHits,
-		"cache_misses":         pm.cacheMisses,
-		"slow_query_count":     pm.slowQueryCount,
-		"timestamp":            time.Now(),
+		"cache_hits":       pm.cacheHits,
+		"cache_misses":     pm.cacheMisses,
+		"slow_query_count": pm.slowQueryCount,
+		"timestamp":        time.Now(),
 	}
-	
+
 	// Calculate averages per operation
 	operationStats := make(map[string]interface{})
 	for op, durations := range pm.operationTimes {
 		if len(durations) == 0 {
 			continue
 		}
-		
+
 		var total time.Duration
 		var max time.Duration
 		min := time.Hour // Large initial value
-		
+
 		for _, d := range durations {
 			total += d
 			if d > max {
@@ -206,7 +206,7 @@ func (pm *PerformanceMonitor) GetStats() map[string]interface{} {
 				min = d
 			}
 		}
-		
+
 		avg := total / time.Duration(len(durations))
 		operationStats[op] = map[string]interface{}{
 			"average": avg,
@@ -215,7 +215,7 @@ func (pm *PerformanceMonitor) GetStats() map[string]interface{} {
 			"count":   len(durations),
 		}
 	}
-	
+
 	stats["operations"] = operationStats
 	return stats
 }
@@ -236,7 +236,7 @@ func (pm *PerformanceMonitor) GetStats() map[string]interface{} {
 // Query Optimization Patterns:
 // 1. Load all items with loads in single query (avoid N+1)
 //    SELECT l.*, li.* FROM loads l LEFT JOIN load_items li ON l.id = li.load_id WHERE l.company_id = $1
-// 
+//
 // 2. Cache planning rules by warehouse (rarely change)
 //    Cache key: "planning_rules:{warehouse_id}" TTL: 1 hour
 //

@@ -39,23 +39,23 @@ const (
 
 // CarrierRateCard defines pricing for a route, weight range, and volume
 type CarrierRateCard struct {
-	ID              int64
-	CompanyID       int64
-	CarrierID       int64
-	RouteFromCity   string
-	RouteTCity      string
-	WeightFrom      accountingmoney.Money // kg
-	WeightTo        accountingmoney.Money // kg
-	VolumeFrom      accountingmoney.Money // cubic meters
-	VolumeTo        accountingmoney.Money // cubic meters
-	RatePerUnit     accountingmoney.Money
-	RateUnit        RateUnit // KG, CBM, SHIPMENT
-	Currency        string
-	EffectiveFrom   time.Time
-	EffectiveTo     *time.Time
-	MinimumCharge   *accountingmoney.Money
+	ID               int64
+	CompanyID        int64
+	CarrierID        int64
+	RouteFromCity    string
+	RouteTCity       string
+	WeightFrom       accountingmoney.Money // kg
+	WeightTo         accountingmoney.Money // kg
+	VolumeFrom       accountingmoney.Money // cubic meters
+	VolumeTo         accountingmoney.Money // cubic meters
+	RatePerUnit      accountingmoney.Money
+	RateUnit         RateUnit // KG, CBM, SHIPMENT
+	Currency         string
+	EffectiveFrom    time.Time
+	EffectiveTo      *time.Time
+	MinimumCharge    *accountingmoney.Money
 	FuelSurchargePct *accountingmoney.Money // percentage
-	CreatedAt       time.Time
+	CreatedAt        time.Time
 }
 
 type RateUnit string
@@ -72,18 +72,18 @@ const (
 
 // Fleet groups vehicles for management and reporting
 type Fleet struct {
-	ID            int64
-	CompanyID     int64
-	FleetName     string
-	FleetCode     string
-	FleetType     FleetType
-	Status        FleetStatus
-	WarehouseID   *int64
-	HomeCity      string
-	Notes         string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	CreatedBy     int64
+	ID          int64
+	CompanyID   int64
+	FleetName   string
+	FleetCode   string
+	FleetType   FleetType
+	Status      FleetStatus
+	WarehouseID *int64
+	HomeCity    string
+	Notes       string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	CreatedBy   int64
 }
 
 type FleetType string
@@ -104,27 +104,27 @@ const (
 
 // Vehicle represents a single transport unit (van, truck, etc.)
 type Vehicle struct {
-	ID                 int64
-	CompanyID          int64
-	FleetID            int64
+	ID                  int64
+	CompanyID           int64
+	FleetID             int64
 	VehicleRegistration string
-	VehicleType        VehicleType
-	Status             VehicleStatus
-	MaxWeightKg        *float64
-	MaxVolumeCbm       *accountingmoney.Money
-	LicensePlate       string
-	VIN                string
-	Make               string
-	Model              string
-	YearManufactured   *int
-	LastMaintenanceAt  *time.Time
-	NextMaintenanceDue *time.Time
-	InsuranceExpiresAt *time.Time
-	GPSDeviceID        string
-	Notes              string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	CreatedBy          int64
+	VehicleType         VehicleType
+	Status              VehicleStatus
+	MaxWeightKg         *float64
+	MaxVolumeCbm        *accountingmoney.Money
+	LicensePlate        string
+	VIN                 string
+	Make                string
+	Model               string
+	YearManufactured    *int
+	LastMaintenanceAt   *time.Time
+	NextMaintenanceDue  *time.Time
+	InsuranceExpiresAt  *time.Time
+	GPSDeviceID         string
+	Notes               string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	CreatedBy           int64
 }
 
 type VehicleType string
@@ -173,10 +173,10 @@ type Driver struct {
 type DriverStatus string
 
 const (
-	DriverStatusActive      DriverStatus = "ACTIVE"
-	DriverStatusInactive    DriverStatus = "INACTIVE"
-	DriverStatusOnLeave     DriverStatus = "ON_LEAVE"
-	DriverStatusTerminated  DriverStatus = "TERMINATED"
+	DriverStatusActive     DriverStatus = "ACTIVE"
+	DriverStatusInactive   DriverStatus = "INACTIVE"
+	DriverStatusOnLeave    DriverStatus = "ON_LEAVE"
+	DriverStatusTerminated DriverStatus = "TERMINATED"
 )
 
 type LicenseClass string
@@ -208,24 +208,24 @@ type Shipment struct {
 	DestinationContactName  string
 	DestinationContactPhone string
 	// Transport assignment: either vehicle+driver OR carrier+service
-	VehicleID              *int64
-	DriverID               *int64
-	CarrierID              *int64
-	CarrierServiceType     *CarrierServiceType
+	VehicleID          *int64
+	DriverID           *int64
+	CarrierID          *int64
+	CarrierServiceType *CarrierServiceType
 	// Scheduling
-	PlannedDispatchAt       *time.Time
-	PlannedDeliveryAt       *time.Time
-	ActualDispatchAt        *time.Time
-	ActualDeliveryAt        *time.Time
+	PlannedDispatchAt *time.Time
+	PlannedDeliveryAt *time.Time
+	ActualDispatchAt  *time.Time
+	ActualDeliveryAt  *time.Time
 	// Tracking
-	TotalWeightKg           *accountingmoney.Money
-	TotalVolumeCbm          *accountingmoney.Money
-	FreightCharge           *accountingmoney.Money
-	FreightCurrency         string
-	Notes                   string
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
-	CreatedBy               int64
+	TotalWeightKg   *accountingmoney.Money
+	TotalVolumeCbm  *accountingmoney.Money
+	FreightCharge   *accountingmoney.Money
+	FreightCurrency string
+	Notes           string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	CreatedBy       int64
 }
 
 type ShipmentStatus string
@@ -308,32 +308,32 @@ const (
 
 // TripStop represents a single stop in a trip (pickup, delivery, or transfer)
 type TripStop struct {
-	ID              int64
-	CompanyID       int64
-	TripID          int64
-	ShipmentID      *int64
-	StopSequence    int
-	StopType        StopType
-	WarehouseID     *int64
-	LocationAddress string
-	LocationCity    string
-	LocationLat     *float64
-	LocationLon     *float64
-	ContactName     string
-	ContactPhone    string
-	PlannedArrivalAt *time.Time
-	ActualArrivalAt  *time.Time
+	ID                int64
+	CompanyID         int64
+	TripID            int64
+	ShipmentID        *int64
+	StopSequence      int
+	StopType          StopType
+	WarehouseID       *int64
+	LocationAddress   string
+	LocationCity      string
+	LocationLat       *float64
+	LocationLon       *float64
+	ContactName       string
+	ContactPhone      string
+	PlannedArrivalAt  *time.Time
+	ActualArrivalAt   *time.Time
 	ActualDepartureAt *time.Time
-	Notes           string
-	CreatedAt       time.Time
+	Notes             string
+	CreatedAt         time.Time
 }
 
 type StopType string
 
 const (
-	StopTypePickup    StopType = "PICKUP"
-	StopTypeDelivery  StopType = "DELIVERY"
-	StopTypeTransfer  StopType = "TRANSFER"
+	StopTypePickup   StopType = "PICKUP"
+	StopTypeDelivery StopType = "DELIVERY"
+	StopTypeTransfer StopType = "TRANSFER"
 )
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -342,23 +342,23 @@ const (
 
 // RouteOptimizationJob represents a request to optimize a delivery route
 type RouteOptimizationJob struct {
-	ID            int64
-	CompanyID     int64
-	TripID        int64
-	Status        string // PENDING, PROCESSING, COMPLETED, FAILED
-	Engine        string // OSRM, GOOGLE_MAPS, HEURISTIC
-	StartedAt     *time.Time
-	CompletedAt   *time.Time
-	ErrorMessage  string
-	CreatedAt     time.Time
+	ID           int64
+	CompanyID    int64
+	TripID       int64
+	Status       string // PENDING, PROCESSING, COMPLETED, FAILED
+	Engine       string // OSRM, GOOGLE_MAPS, HEURISTIC
+	StartedAt    *time.Time
+	CompletedAt  *time.Time
+	ErrorMessage string
+	CreatedAt    time.Time
 }
 
 // RouteSequence represents an optimized sequence for TripStops
 type RouteSequence struct {
-	ID                   int64
-	OptimizationJobID    int64
-	TripStopID           int64
-	OptimizedSequence    int
-	EstimatedArrivalAt   *time.Time
-	EstimatedDistanceKm  *float64
+	ID                  int64
+	OptimizationJobID   int64
+	TripStopID          int64
+	OptimizedSequence   int
+	EstimatedArrivalAt  *time.Time
+	EstimatedDistanceKm *float64
 }
