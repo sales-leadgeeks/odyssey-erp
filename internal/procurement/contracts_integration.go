@@ -34,14 +34,14 @@ func (s *ContractService) CheckAndCreatePOVariances(ctx context.Context, input C
 	// Create variance records for each detected deviation
 	for _, variance := range variances {
 		_, err := s.repo.CreatePOVariance(ctx, CreatePOVarianceInput{
-			CompanyID:           variance.CompanyID,
-			POID:                variance.POID,
-			POLineID:            variance.POLineID,
-			ContractID:          variance.ContractID,
-			VarianceType:        variance.VarianceType,
-			VariancePercentage:  variance.VariancePercentage,
-			VarianceReason:      variance.VarianceReason,
-			Note:                variance.Note,
+			CompanyID:          variance.CompanyID,
+			POID:               variance.POID,
+			POLineID:           variance.POLineID,
+			ContractID:         variance.ContractID,
+			VarianceType:       variance.VarianceType,
+			VariancePercentage: variance.VariancePercentage,
+			VarianceReason:     variance.VarianceReason,
+			Note:               variance.Note,
 		})
 		if err != nil {
 			return fmt.Errorf("failed to create variance: %w", err)
@@ -71,11 +71,11 @@ type CreatePOVarianceCheckInput struct {
 
 // ScorecardCalculationInput bundles data for scorecard calculation
 type ScorecardCalculationInput struct {
-	CompanyID  int64
-	SupplierID int64
+	CompanyID   int64
+	SupplierID  int64
 	PeriodStart string // "YYYY-MM-DD"
 	PeriodEnd   string // "YYYY-MM-DD"
-	CreatedBy  int64
+	CreatedBy   int64
 }
 
 // POApprovalHook checks if PO can be approved based on variance status
@@ -91,7 +91,7 @@ func (s *ContractService) CanApprovePO(ctx context.Context, poID int64, companyI
 			return false, nil
 		}
 	}
-	
+
 	return true, nil
 }
 
@@ -178,7 +178,7 @@ func (s *ContractService) CheckExpiringContracts(ctx context.Context, companyID 
 	//       - Suggested renewal action
 	//    b. Call SetContractExpiryNotificationSent to prevent duplicate notifications
 	// 3. Log all notifications for audit trail
-	
+
 	// Query template:
 	// SELECT id, contract_number, supplier_id, effective_to, renewal_notice_days
 	// FROM supplier_contracts
@@ -187,7 +187,7 @@ func (s *ContractService) CheckExpiringContracts(ctx context.Context, companyID 
 	//   AND effective_to <= CURRENT_DATE + (renewal_notice_days || ' days')::interval
 	//   AND expiry_notification_sent = FALSE
 	// ORDER BY effective_to ASC
-	
+
 	_ = ctx
 	_ = companyID
 	return nil // Placeholder

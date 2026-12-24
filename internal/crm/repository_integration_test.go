@@ -14,9 +14,9 @@ import (
 )
 
 func TestRepositoryCRMWorkflow(t *testing.T) {
-	dsn := os.Getenv("CRM_TEST_DSN")
+	dsn := os.Getenv("PG_DSN")
 	if dsn == "" {
-		t.Skip("CRM_TEST_DSN is not set")
+		t.Skip("PG_DSN is not set")
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)

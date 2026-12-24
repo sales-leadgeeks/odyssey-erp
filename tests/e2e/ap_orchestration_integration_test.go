@@ -123,7 +123,12 @@ func openAPPool(t *testing.T) *pgxpool.Pool {
 		t.Skip("PG_DSN is required for AP Orchestration suite")
 	}
 	applyAllMigrations(t, dsn)
-	p, err := pgxpool.New(context.Background(), dsn)
+	cfg, err := pgxpool.ParseConfig(dsn)
+	require.NoError(t, err)
+	// pgx sizes the pool from the CPU count, so without this the concurrency
+	// suites could not open their connections on machines with few cores.
+	cfg.MaxConns = 16
+	p, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	require.NoError(t, err)
 	t.Cleanup(p.Close)
 	return p

@@ -61,13 +61,12 @@ test:
 build:
 	$(GO_BIN) build ./...
 
-# Database-backed RC11 and QMA suites (build tag "integration"). They need a migrated
-# PostgreSQL given through PG_DSN and skip cleanly without it. The Makefile's
-# own default PG_DSN is ignored here so an unset variable really skips.
+# Every integration-tagged suite in the module, on private clones of a freshly
+# migrated and seeded database. PG_DSN names a local PostgreSQL whose user may
+# create databases; the database it points at is not touched. Skips fail.
+# Narrow with RUN=<regexp>.
 integration-test:
-	@if [ "$(origin PG_DSN)" = "file" ]; then unset PG_DSN; fi; \
-	ODYSSEY_TEST_MODE=1 GOTENBERG_URL=http://127.0.0.1:0 \
-	$(GO_BIN) test -tags integration ./tests/e2e/ -run 'TestRC11|TestQMA' -p 1 -count=1 -v
+	$(GO_BIN) run ./scripts/integration -run '$(RUN)'
 
 docs-check:
 	bash scripts/check-docs.sh

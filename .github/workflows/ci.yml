@@ -171,120 +171,21 @@ jobs:
         run: |
           if [ -f server.pid ]; then kill "$(cat server.pid)" 2>/dev/null || true; fi
 
-      # The database-backed duplicate-delivery suites carry the "integration"
-      # build tag, so `go test ./...` above never compiles or runs them. They
-      # run only for release-candidate refs (branches and tags matching the
-      # triggers above), after the application is stopped so their fixtures
-      # cannot touch the route sweep. They use only this job's Postgres service
-      # through the job-level PG_DSN (throwaway CI credentials, no secrets) and
-      # shell out to `migrate`, which "Install tools" installed at v4.18.3, the
-      # same pin as deploy-native.yml. Expected cost: about 2 minutes (test
-      # compile plus a few seconds of tests; migrations are already applied), far
-      # inside the 30-minute CI wait of deploy-native.yml.
-      #
-      # The run is filtered to the rc.9 suites: TestFXARAPDatabaseIntegration is
-      # stale (it posts an AP invoice without a matching run, which
-      # PostAPInvoice rejects; it fails identically at the rc.8 tag) and is not
-      # a gate.
-      - name: Integration tests (release candidates)
-        if: startsWith(github.ref, 'refs/heads/release/v0.10.0-rc.') || startsWith(github.ref, 'refs/tags/v0.10.0-rc.')
-        timeout-minutes: 10
+      # Every suite with the "integration" build tag, in every package. `go test
+      # ./...` above never compiles them. The runner discovers the packages, so
+      # a new suite is a gate without editing this file, and it fails on a skip
+      # or on a test that reports no result. Suites run on private clones of a
+      # freshly migrated and seeded database, so they cannot touch the route
+      # sweep's data. Expected cost: about 2 minutes.
+      - name: Integration tests
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
           MIGRATE_BIN="$(command -v migrate)"
-          export MIGRATE_BIN
-          go test -tags integration ./tests/e2e/ -p 1 -count=1 -v -timeout 8m \
-            -run 'TestAPOrchestration|TestPayslipDelivery|TestConnectorOutboxClaim|TestRC11' \
-            2>&1 | tee integration.log
-          # A suite that skips (for example for a missing PG_DSN) or a filter
-          # that matches nothing would otherwise be a silent green.
-          if grep -q -- '--- SKIP' integration.log; then
-            echo "integration suite was skipped" >&2
-            exit 1
-          fi
-          if ! grep -q -- '--- PASS' integration.log; then
-            echo "no integration test ran" >&2
-            exit 1
-          fi
-
-      # Sales / order-to-cash audit suites (tests/e2e/o2c_fixture_integration_test.go
-      # is their shared fixture). Runs for pushes to main and for pull requests
-      # targeting main or the v0.11 line (pushes to release/v0.11-finance-prep
-      # only run it if that branch is added to the push triggers above).
-      #
-      # Gating: the suites arrive in later steps of the audit plan. Until at
-      # least one test matches the filter below the step reports that and
-      # passes, because `go test -run` with no match would otherwise fail the
-      # PASS grep. As soon as one matching test exists the gate is closed and
-      # the SKIP/PASS greps apply in full.
-      - name: Integration tests (sales order-to-cash)
-        if: >-
-          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-          (github.event_name == 'pull_request' &&
-           (github.base_ref == 'main' || github.base_ref == 'release/v0.11-finance-prep'))
-        timeout-minutes: 12
-        shell: bash
-        run: |
-          set -euo pipefail
-          MIGRATE_BIN="$(command -v migrate)"
-          export MIGRATE_BIN
-          O2C_RUN='TestSalesScope|TestARScope|TestDeliveryOverDelivery|TestDeliveryStockTx|TestOutboxHold|TestReturnRace|TestARPaymentRace'
-          # Listing compiles the package, so a build error fails the step here
-          # instead of being read as "no suites".
-          O2C_LIST="$(go test -tags integration ./tests/e2e/ -list "$O2C_RUN")"
-          if ! grep -q '^Test' <<<"$O2C_LIST"; then
-            echo "no o2c audit suites exist yet; nothing to run"
-            exit 0
-          fi
-          go test -tags integration ./tests/e2e/ -p 1 -count=1 -v -timeout 10m \
-            -run 'TestSalesScope|TestARScope|TestDeliveryOverDelivery|TestDeliveryStockTx|TestOutboxHold|TestReturnRace|TestARPaymentRace' \
-            2>&1 | tee o2c-integration.log
-          # A suite that skips (for example for a missing PG_DSN) or a filter
-          # that matches nothing would otherwise be a silent green.
-          if grep -q -- '--- SKIP' o2c-integration.log; then
-            echo "o2c integration suite was skipped" >&2
-            exit 1
-          fi
-          if ! grep -q -- '--- PASS' o2c-integration.log; then
-            echo "no o2c integration test ran" >&2
-            exit 1
-          fi
-
-      # Quality / maintenance audit suites (tests/e2e/qma_*_integration_test.go):
-      # CMMS and QMS tenancy, state machines, audit trail, numbering, outbox and
-      # migration backfills. Same triggers and database as the O2C step above.
-      # Unlike that step there is no "no suites yet" gate: the suites exist, so
-      # a filter that matches nothing must fail the PASS grep.
-      - name: Integration tests (quality-maintenance audit)
-        if: >-
-          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-          (github.event_name == 'pull_request' &&
-           (github.base_ref == 'main' || github.base_ref == 'release/v0.11-finance-prep'))
-        timeout-minutes: 12
-        shell: bash
-        run: |
-          set -euo pipefail
-          MIGRATE_BIN="$(command -v migrate)"
-          export MIGRATE_BIN
-          go test -tags integration ./tests/e2e/ -p 1 -count=1 -v -timeout 10m \
-            -run 'TestQMA' \
-            2>&1 | tee qma-integration.log
-          # The MRP quality cutover script's DB rerun test lives in its own
-          # package (scripts/migrations/mrpquality); same log, same greps.
-          go test -tags integration ./scripts/migrations/mrpquality/ -p 1 -count=1 -v -timeout 5m \
-            2>&1 | tee -a qma-integration.log
-          # A suite that skips (for example for a missing PG_DSN) or a filter
-          # that matches nothing would otherwise be a silent green. Any SKIP
-          # line fails, top-level TestQMA* suites and their subtests alike.
-          if grep -q -- '--- SKIP' qma-integration.log; then
-            echo "qma integration suite was skipped" >&2
-            exit 1
-          fi
-          if ! grep -q -- '--- PASS' qma-integration.log; then
-            echo "no qma integration test ran" >&2
-            exit 1
-          fi
+          SQLC_BIN="$(command -v sqlc)"
+          export MIGRATE_BIN SQLC_BIN
+          make integration-test 2>&1 | tee integration.log
 
       - name: Application logs
         if: failure()

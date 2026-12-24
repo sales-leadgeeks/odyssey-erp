@@ -160,6 +160,10 @@ func (r *Repository) Qualify(ctx context.Context, scope Scope, in QualifyInput) 
 		if _, e := tx.Exec(ctx, `INSERT INTO crm_events(company_id,entity_type,entity_id,event_type,actor_id,details) VALUES($1,'LEAD',$2,'QUALIFIED',$3,jsonb_build_object('opportunity_id',$4::bigint))`, lead.CompanyID, lead.ID, in.ActorID, out.ID); e != nil {
 			return e
 		}
+		// The opportunity has its own timeline; start it with its origin.
+		if _, e := tx.Exec(ctx, `INSERT INTO crm_events(company_id,entity_type,entity_id,event_type,actor_id,details) VALUES($1,'OPPORTUNITY',$2,'CREATED',$3,jsonb_build_object('lead_id',$4::bigint))`, lead.CompanyID, out.ID, in.ActorID, lead.ID); e != nil {
+			return e
+		}
 		return scanOpportunity(tx.QueryRow(ctx, `SELECT o.id,o.company_id,o.lead_id,o.contact_id,o.customer_id,o.quotation_id,o.owner_id,o.stage_id,o.name,o.source,o.expected_value,o.close_date,o.status,o.win_loss_reason,s.name,o.created_by,o.created_at,o.updated_at FROM crm_opportunities o JOIN crm_pipeline_stages s ON s.id=o.stage_id WHERE o.id=$1`, out.ID), &out)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -234,7 +238,7 @@ func (r *Repository) Timeline(ctx context.Context, scope Scope, entity string, i
 	if entity == "LEAD" {
 		column = "lead_id"
 	}
-	rows, err := r.pool.Query(ctx, `SELECT id,company_id,lead_id,opportunity_id,contact_id,owner_id,activity_type,subject,body,due_at,completed_at,reminder_at,reminder_sent_at,escalated_at,created_by,created_at FROM crm_activities WHERE company_id=$1 AND `+column+`=$2 AND ($3 OR owner_id=$4) ORDER BY created_at DESC`, scope.CompanyID, id, scope.ViewAll, scope.UserID)
+	rows, err := r.pool.Query(ctx, `SELECT id,company_id,lead_id,opportunity_id,contact_id,owner_id,activity_type,subject,body,due_at,completed_at,reminder_at,reminder_sent_at,escalated_at,created_by,created_at FROM crm_activities WHERE company_id=$1 AND `+column+`=$2 AND ($3 OR owner_id=$4) ORDER BY created_at DESC, id DESC`, scope.CompanyID, id, scope.ViewAll, scope.UserID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -247,7 +251,7 @@ func (r *Repository) Timeline(ctx context.Context, scope Scope, entity string, i
 		}
 		activities = append(activities, x)
 	}
-	eRows, err := r.pool.Query(ctx, `SELECT id,entity_type,entity_id,event_type,actor_id,details::text,created_at FROM crm_events WHERE company_id=$1 AND entity_type=$2 AND entity_id=$3 ORDER BY created_at DESC`, scope.CompanyID, entity, id)
+	eRows, err := r.pool.Query(ctx, `SELECT id,entity_type,entity_id,event_type,actor_id,details::text,created_at FROM crm_events WHERE company_id=$1 AND entity_type=$2 AND entity_id=$3 ORDER BY created_at DESC, id DESC`, scope.CompanyID, entity, id)
 	if err != nil {
 		return nil, nil, err
 	}

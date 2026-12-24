@@ -31,14 +31,6 @@ func (s *ContractService) CreateContractDraft(ctx context.Context, input CreateC
 		return nil, err
 	}
 
-	// Insert price lines if provided
-	for i := range input.PriceLines {
-		input.PriceLines[i].ContractID = contractID
-		if err := s.repo.InsertContractPriceLine(ctx, input.PriceLines[i]); err != nil {
-			return nil, fmt.Errorf("failed to insert price line: %w", err)
-		}
-	}
-
 	// Fetch and return the created contract
 	return s.repo.GetContract(ctx, contractID)
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
@@ -23,20 +24,52 @@ func NewContractRepository(db *pgxpool.Pool) *ContractRepository {
 	return &ContractRepository{db: db}
 }
 
-// CreateContract creates a new supplier contract
+// ErrContractReference is returned when a contract names a supplier or product
+// that does not exist or belongs to another company.
+var ErrContractReference = errors.New("contract supplier or product is not available to this company")
+
+// CreateContract creates a draft supplier contract with its price lines in one
+// transaction. Versions count up per company and supplier; the supplier row
+// lock serializes concurrent drafts so each gets its own version.
 func (r *ContractRepository) CreateContract(ctx context.Context, input CreateContractInput) (int64, error) {
 	var id int64
-	err := r.db.QueryRow(ctx, `
-		INSERT INTO supplier_contracts (
-			company_id, supplier_id, version, status, currency,
-			effective_from, effective_to, payment_terms, incoterms,
-			renewal_notice_days, created_by, note, created_at, updated_at
-		) VALUES ($1, $2, 1, 'DRAFT', $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())
-		RETURNING id
-	`, input.CompanyID, input.SupplierID, input.Currency, input.EffectiveFrom,
-		input.EffectiveTo, input.PaymentTerms, input.Incoterms,
-		input.RenewalNoticeDays, input.CreatedBy, input.Note).Scan(&id)
-
+	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		var supplierID int64
+		err := tx.QueryRow(ctx, `
+			SELECT id FROM suppliers
+			WHERE id = $1 AND (company_id = $2 OR company_id IS NULL)
+			FOR NO KEY UPDATE
+		`, input.SupplierID, input.CompanyID).Scan(&supplierID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrContractReference
+		}
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO supplier_contracts (
+				company_id, supplier_id, version, status, currency,
+				effective_from, effective_to, payment_terms, incoterms,
+				renewal_notice_days, created_by, note, created_at, updated_at
+			) VALUES (
+				$1, $2,
+				(SELECT COALESCE(MAX(version), 0) + 1 FROM supplier_contracts WHERE company_id = $1 AND supplier_id = $2),
+				'DRAFT', $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW()
+			)
+			RETURNING id
+		`, input.CompanyID, input.SupplierID, input.Currency, input.EffectiveFrom,
+			input.EffectiveTo, input.PaymentTerms, input.Incoterms,
+			input.RenewalNoticeDays, input.CreatedBy, input.Note).Scan(&id); err != nil {
+			return err
+		}
+		for _, line := range input.PriceLines {
+			line.ContractID = id
+			if err := insertContractPriceLine(ctx, tx, line); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, fmt.Errorf("failed to create contract: %w", err)
 	}
@@ -256,16 +289,32 @@ func (r *ContractRepository) GetContractPriceLines(ctx context.Context, contract
 
 // InsertContractPriceLine adds a price tier to a contract
 func (r *ContractRepository) InsertContractPriceLine(ctx context.Context, line ContractPriceLineInput) error {
-	_, err := r.db.Exec(ctx, `
+	return insertContractPriceLine(ctx, r.db, line)
+}
+
+type contractExecer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// insertContractPriceLine only accepts products the contract's company can
+// use: its own or the shared ones.
+func insertContractPriceLine(ctx context.Context, db contractExecer, line ContractPriceLineInput) error {
+	tag, err := db.Exec(ctx, `
 		INSERT INTO contract_price_lines (
 			contract_id, product_id, min_quantity, unit_price, tax_rate,
 			lead_time_days, moq
-		) VALUES ($1, $2, $3, $4, $5, $6, $7)
+		)
+		SELECT c.id, p.id, $3, $4, $5, $6, $7
+		FROM supplier_contracts c
+		JOIN products p ON p.id = $2 AND (p.company_id = c.company_id OR p.company_id IS NULL)
+		WHERE c.id = $1
 	`, line.ContractID, line.ProductID, line.MinQuantity.String(), line.UnitPrice.String(),
 		line.TaxRate.String(), line.LeadTimeDays, line.MOQ.String())
-
 	if err != nil {
 		return fmt.Errorf("failed to insert price line: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrContractReference
 	}
 	return nil
 }
