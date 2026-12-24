@@ -106,13 +106,19 @@ func (p mrpStaticPerms) EffectivePermissions(context.Context, int64) ([]string, 
 	return p, nil
 }
 
-// The two MRP hold routes (outbox proxies to QMS) require mrp.manage. Without
-// it they answer 403; with it the gate opens (the nil pool then panics into a
+// Whoever runs production may stop a work order, but releasing the hold also takes
+// the permission of quality, and signing that of an approver. Without them the
+// routes answer 403; with them the gate opens (the nil pool then panics into a
 // recovered 500, or the body is refused with 400): anything but 403.
-func TestMRPHoldRoutesRequireManage(t *testing.T) {
-	routes := []struct{ path, body string }{
-		{"/mrp/quality-holds", `{"WorkOrderID":11,"Reason":"contaminated"}`},
-		{"/mrp/quality-holds/1/release", ``},
+func TestMRPQualityRoutesRequireTheirPermissions(t *testing.T) {
+	routes := []struct {
+		path, body string
+		enough     mrpStaticPerms
+		refused    []mrpStaticPerms
+	}{
+		{"/mrp/quality-holds", `{"WorkOrderID":11,"Reason":"contaminated"}`, mrpStaticPerms{"mrp.manage"}, []mrpStaticPerms{{"qms.hold.manage"}}},
+		{"/mrp/quality-holds/1/release", ``, mrpStaticPerms{"mrp.manage", "qms.hold.manage"}, []mrpStaticPerms{{"mrp.manage"}, {"qms.hold.manage"}}},
+		{"/mrp/compliance/signatures", `{}`, mrpStaticPerms{"mrp.quality.approve"}, []mrpStaticPerms{{"mrp.manage"}, {"mrp.view"}}},
 	}
 	serve := func(t *testing.T, perms mrpStaticPerms, path, body string) int {
 		t.Helper()
@@ -136,8 +142,10 @@ func TestMRPHoldRoutesRequireManage(t *testing.T) {
 	}
 	for _, rt := range routes {
 		t.Run(rt.path, func(t *testing.T) {
-			require.Equal(t, http.StatusForbidden, serve(t, mrpStaticPerms{"qms.hold.manage"}, rt.path, rt.body))
-			require.NotEqual(t, http.StatusForbidden, serve(t, mrpStaticPerms{"mrp.manage"}, rt.path, rt.body))
+			for _, perms := range rt.refused {
+				require.Equal(t, http.StatusForbidden, serve(t, perms, rt.path, rt.body), perms)
+			}
+			require.NotEqual(t, http.StatusForbidden, serve(t, rt.enough, rt.path, rt.body))
 		})
 	}
 }

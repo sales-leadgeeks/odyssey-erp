@@ -30,7 +30,7 @@ func TestCatalogFieldAndSourceMappingHelpers(t *testing.T) {
 	if got := mapSourceTable("finance_analytics"); got != "analytics_finance_cube" {
 		t.Fatalf("finance table=%q", got)
 	}
-	if got := mapSourceTable("unknown"); got != "unknown_table" {
-		t.Fatalf("unknown table=%q", got)
+	if got := mapSourceTable("unknown"); got != "" {
+		t.Fatalf("source of an unknown dataset=%q", got)
 	}
 }

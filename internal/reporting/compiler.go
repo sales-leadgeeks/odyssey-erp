@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // ReportQuery defines what the user wants to query from a dataset.
@@ -19,9 +20,19 @@ type ReportQuery struct {
 
 type Filter struct {
 	Field    string
-	Operator string // "=", ">", "<", "IN", etc.
+	Operator string // one of operators
 	Value    interface{}
 }
+
+// operators are the comparisons a filter may use, with the SQL of each. An IN takes
+// a list as its value.
+var operators = map[string]string{
+	"=": "%s = $%d", "<>": "%s <> $%d", "<": "%s < $%d", "<=": "%s <= $%d", ">": "%s > $%d", ">=": "%s >= $%d",
+	"IN": "%s = ANY($%d)",
+}
+
+// column quotes a name of the catalog, which is data, for use in a statement.
+func column(name string) string { return pgx.Identifier{name}.Sanitize() }
 
 // CompiledPlan represents the result of the safe compiler.
 type CompiledPlan struct {
@@ -46,6 +57,9 @@ func (c *SafeCompiler) Compile(ctx context.Context, companyID, actorID int64, da
 		return nil, fmt.Errorf("must specify at least one dimension or measure")
 	}
 
+	if dataset.SourceTable == "" {
+		return nil, fmt.Errorf("dataset %q has no source", dataset.Key)
+	}
 	var selectFields []string
 	var groupByFields []string
 
@@ -54,8 +68,8 @@ func (c *SafeCompiler) Compile(ctx context.Context, companyID, actorID int64, da
 		if !dataset.IsDimensionAllowed(dim) {
 			return nil, fmt.Errorf("dimension not allowed: %s", dim)
 		}
-		selectFields = append(selectFields, dim)
-		groupByFields = append(groupByFields, dim)
+		selectFields = append(selectFields, column(dim))
+		groupByFields = append(groupByFields, column(dim))
 	}
 
 	// Validate measures
@@ -64,7 +78,7 @@ func (c *SafeCompiler) Compile(ctx context.Context, companyID, actorID int64, da
 			return nil, fmt.Errorf("measure not allowed: %s", measure)
 		}
 		// A real implementation would apply the correct aggregation function defined in the catalog
-		selectFields = append(selectFields, fmt.Sprintf("SUM(%s) as %s", measure, measure))
+		selectFields = append(selectFields, fmt.Sprintf("SUM(%[1]s) AS %[1]s", column(measure)))
 	}
 
 	args := []interface{}{companyID}
@@ -75,15 +89,19 @@ func (c *SafeCompiler) Compile(ctx context.Context, companyID, actorID int64, da
 		if !dataset.IsFieldAllowed(f.Field) {
 			return nil, fmt.Errorf("filter field not allowed: %s", f.Field)
 		}
+		comparison, ok := operators[strings.ToUpper(strings.TrimSpace(f.Operator))]
+		if !ok {
+			return nil, fmt.Errorf("filter operator not allowed: %q", f.Operator)
+		}
 		args = append(args, f.Value)
-		whereClauses = append(whereClauses, fmt.Sprintf("%s %s $%d", f.Field, f.Operator, len(args)))
+		whereClauses = append(whereClauses, fmt.Sprintf(comparison, column(f.Field), len(args)))
 	}
 
 	sqlBuilder := strings.Builder{}
 	sqlBuilder.WriteString("SELECT ")
 	sqlBuilder.WriteString(strings.Join(selectFields, ", "))
 	sqlBuilder.WriteString(" FROM ")
-	sqlBuilder.WriteString(dataset.SourceTable)
+	sqlBuilder.WriteString(column(dataset.SourceTable))
 	sqlBuilder.WriteString(" WHERE ")
 	sqlBuilder.WriteString(strings.Join(whereClauses, " AND "))
 

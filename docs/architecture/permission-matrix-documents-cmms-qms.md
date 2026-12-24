@@ -104,7 +104,7 @@ See `docs/guides/qms.md` for the single-user impact of these rules.
 CMMS does not call any other module yet, so no cross-module permission applies to it. The following integrations are planned: document attachments (Documents), linked fixed assets and capitalization (Fixed Assets), spare-part issue and reservation (Inventory; Batch C added only catalogue links from a spare part to a product and warehouse of the company, with no stock movement), external service requests and vendors (Procurement), expense posting (Accounting) and downtime and work center references (MRP).
 
 ### QMS ↔ MRP
-- MRP raises and releases quality holds through the outbox events `mrp.quality_hold.requested` and `mrp.quality_hold.release_requested`, consumed by `internal/qms/outbox.go`. The MRP routes that publish them (`POST /mrp/quality-holds`, `POST /mrp/quality-holds/{id}/release`) are gated by `mrp.manage`; no QMS permission is checked on that path. The QMS release route `POST /qms/holds/{id}/release` is gated by `qms.hold.manage`.
+- MRP raises and releases quality holds through the outbox events `mrp.quality_hold.requested` and `mrp.quality_hold.release_requested`, consumed by `internal/qms/outbox.go`. The MRP routes that publish them (`POST /mrp/quality-holds`, `POST /mrp/quality-holds/{id}/release`) are gated by `mrp.manage`; releasing also takes `qms.hold.manage`, as the QMS release route `POST /qms/holds/{id}/release` does, and reaches holds of work orders only.
 - Under `RELEASE_PROFILE=full` an `ACTIVE` `WORK_ORDER` hold blocks MRP completion (`POST /mrp/work-orders/{id}/complete`) and operation reports (`POST /mrp/work-orders/{id}/operations/{operationID}/report`); no QMS permission is involved in the check.
 
 ### QMS → Procurement

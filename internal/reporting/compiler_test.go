@@ -27,10 +27,10 @@ func TestSafeCompilerBuildsTenantScopedParameterizedPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"SELECT period, SUM(revenue) as revenue",
-		"FROM analytics_finance_cube",
-		"company_id = $1 AND currency = $2",
-		"GROUP BY period",
+		`SELECT "period", SUM("revenue") AS "revenue"`,
+		`FROM "analytics_finance_cube"`,
+		`company_id = $1 AND "currency" = $2`,
+		`GROUP BY "period"`,
 		"LIMIT 10000",
 	} {
 		if !strings.Contains(plan.SQL, want) {
@@ -53,9 +53,28 @@ func TestSafeCompilerRejectsUnapprovedQueries(t *testing.T) {
 		{Dimensions: []string{"unknown"}},
 		{Measures: []string{"unknown"}},
 		{Dimensions: []string{"period"}, Filters: []Filter{{Field: "unknown", Operator: "=", Value: "x"}}},
+		{Dimensions: []string{"period"}, Filters: []Filter{{Field: "period", Operator: "= $1 OR 1=1 --", Value: "x"}}},
+		{Dimensions: []string{"period"}, Filters: []Filter{{Field: "period", Value: "x"}}},
+		{Dimensions: []string{"period"}, Filters: []Filter{{Field: "period", Operator: "LIKE", Value: "x"}}},
 	} {
 		if _, err := compiler.Compile(context.Background(), int64(1), int64(2), dataset, query); err == nil {
 			t.Fatalf("query %+v unexpectedly compiled", query)
 		}
+	}
+}
+
+func TestSafeCompilerQuotesNamesAndKnowsItsComparisons(t *testing.T) {
+	dataset := &DatasetDefinition{SourceTable: "safe_table", Fields: map[string]DatasetField{`period" --`: {IsDimension: true}}}
+	for operator, want := range map[string]string{"=": "= $2", "<>": "<> $2", "<": "< $2", "<=": "<= $2", ">": "> $2", ">=": ">= $2", " in ": "= ANY($2)"} {
+		plan, err := NewSafeCompiler().Compile(context.Background(), 1, 2, dataset, ReportQuery{Dimensions: []string{`period" --`}, Filters: []Filter{{Field: `period" --`, Operator: operator, Value: "x"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(plan.SQL, `AND "period"" --" `+want+" GROUP BY") {
+			t.Fatalf("%s: %s", operator, plan.SQL)
+		}
+	}
+	if _, err := NewSafeCompiler().Compile(context.Background(), 1, 2, &DatasetDefinition{Key: "other", Fields: dataset.Fields}, ReportQuery{Dimensions: []string{`period" --`}}); err == nil {
+		t.Fatal("a dataset without a source compiled")
 	}
 }

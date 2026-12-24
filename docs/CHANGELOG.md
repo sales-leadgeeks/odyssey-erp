@@ -66,6 +66,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   receive `approvals.inbox`. The queries at the top of
   migration `000165` list the policies, managers and requests that need a change; the
   page of the policies switches whether the requester may approve.
+- Releasing a quality hold through `/mrp/quality-holds/{id}/release` also takes
+  `qms.hold.manage`, and signing through `/mrp/compliance/signatures` takes
+  `mrp.quality.approve` instead of `mrp.manage`, like the pages for both.
 - The point of sale sells a product only once its tax is chosen in the product data
   (0% if it is not taxed); the first query at the top of migration `000164` lists the
   products that have none. Selling is the permission `pos.sell`, which every role

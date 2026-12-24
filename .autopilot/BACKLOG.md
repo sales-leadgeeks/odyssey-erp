@@ -47,9 +47,9 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-18 | `[S]` POS price, session and view/manage review (`internal/pos`) | done (price, tax and totals from the server; `pos.sell`; own session)  |
 | S-19 | `[S]` Projects write scope (`internal/projects`) | doing: records of other companies refused by the central check `internal/app/record_access.go`; view and manage still to be told apart |
 | S-20 | `[S]` Export cell escaping in audit and payroll CSV (`internal/audit`, `payroll`) | done: `TestCSVCellsAreNeutralised` |
-| S-21 | `[S]` MRP hold release and JSON signing parity (`internal/mrp`) | todo |
+| S-21 | `[S]` MRP hold release and JSON signing parity (`internal/mrp`) | done: the permissions of quality on both |
 | S-22 | `[S]` Approval engine: approver company, self-approval (`internal/approvals`) | done: policies by company 8935ce1; company, role scope, delegation and self-approval in `internal/approvals/repository.go` (000165, `TestNobodyApproves*`, `TestARoleApproves*`) |
-| S-23 | `[S]` Reporting compiler operator validation (`internal/reporting`) | todo |
+| S-23 | `[S]` Reporting compiler operator validation (`internal/reporting`) | done: a fixed list of comparisons, quoted names, no statement without a source |
 | S-24 | `[S]` MFA secret storage and recovery (`internal/auth`) | done: `internal/signin`, recovery codes, operator reset (`TestTheSecondStep`) |
 | S-25 | `[S]` User lists scope (`internal/users`, `hr`, `approvals`) | done: people of the active company; the lists of approvers were limited with S-18 |
 

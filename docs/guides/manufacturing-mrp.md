@@ -83,16 +83,6 @@ Server-rendered pages over the controlled-record tables (`mrp_controlled_record_
   ON CONFLICT (company_id, record_type) DO NOTHING;
   ```
 
-- There is also no page that grants a permission to a role (the Permissions and Roles pages list permissions and create roles only). On an existing database, including a migrations-only staging database where the seeder-created `admin` role holds no `mrp.*` permission, enable signers with SQL, adjusting the role name:
-
-  ```sql
-  INSERT INTO role_permissions (role_id, permission_id)
-  SELECT r.id, p.id
-  FROM roles r
-  JOIN permissions p ON p.name IN ('mrp.view', 'mrp.quality.approve')
-  WHERE LOWER(TRIM(r.name)) = 'admin'
-  ON CONFLICT DO NOTHING;
-  ```
-
-  Add `'mrp.manage'` to the list only if that role should also operate MRP and download the CSV export. The role must also appear in the policy's `approver_roles`.
-- The JSON endpoint `POST /mrp/compliance/signatures` still exists under `mrp.manage`, without the `mrp.quality.approve` check or the rate limit. Separation of duties between operating MRP and signing therefore rests on the policy's `approver_roles`.
+- Give signers `mrp.quality.approve` on the page of their role (`/access/roles/{id}`; see [People, roles and access reviews](access-administration.md)). Add `mrp.manage` only if that role should also operate MRP and download the CSV export. The role must also appear in the policy's `approver_roles`.
+- The JSON endpoint `POST /mrp/compliance/signatures` takes the same permission, limit and values as the form: one of its meanings, and a separate `reason`.
+- `POST /mrp/quality-holds/{id}/release` releases holds of work orders only and takes `qms.hold.manage` besides `mrp.manage`.

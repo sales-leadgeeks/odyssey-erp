@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
@@ -132,7 +133,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/inspections", h.createInspection)
 		r.Post("/inspection-plans", h.createInspectionPlan)
 		r.Post("/quality-holds", h.createQualityHold)
-		r.Post("/quality-holds/{id}/release", h.releaseQualityHold)
+		// Releasing goods is the decision of quality, here as under /qms.
+		r.With(h.rbac.RequireAny(shared.PermQMSHoldManage)).Post("/quality-holds/{id}/release", h.releaseQualityHold)
 		r.Get("/genealogy", h.genealogy)
 		r.Post("/nonconformances", h.createNCR)
 		r.Post("/capas", h.createCAPA)
@@ -141,7 +143,6 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/quality", h.qualityPage)
 		r.Get("/analytics", h.analyticsDashboard)
 		r.Get("/analytics/export.csv", h.analyticsExport)
-		r.Post("/compliance/signatures", h.signControlledRecord)
 		r.Get("/compliance/audit-export.csv", h.complianceAuditExport)
 		r.Post("/planning-recommendations/{id}/firm", h.firmPlanningRecommendation)
 		r.Post("/work-orders", h.createWorkOrder)
@@ -164,13 +165,15 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	})
 	// Governance signing: the decision form and its POST need
 	// mrp.quality.approve; which record types a signer may sign is still
-	// decided per policy (approver_roles) inside ComplianceService.Sign. The
-	// POST is rate limited per user after the RBAC check, because every
+	// decided per policy (approver_roles) inside ComplianceService.Sign. Both
+	// POSTs share one limit per user after the RBAC check, because every
 	// attempt verifies a password or TOTP code.
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny("mrp.quality.approve"))
 		r.Get("/decisions/form", h.decisionSubmissionForm)
-		r.With(decisionRateLimiter()).Post("/decisions", h.submitDecision)
+		limited := r.With(decisionRateLimiter())
+		limited.Post("/decisions", h.submitDecision)
+		limited.Post("/compliance/signatures", h.signControlledRecord)
 	})
 }
 func (h *Handler) listWorkOrderOperations(w http.ResponseWriter, r *http.Request) {
@@ -994,12 +997,23 @@ func (h *Handler) signControlledRecord(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	var in SignatureInput
+	var in struct {
+		SignatureInput
+		Reason string `json:"reason,omitempty"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	if err := h.compliance.Sign(r.Context(), c, u, in); err != nil {
+	if in.ReauthToken == "" {
+		in.ReauthToken = in.ReauthenticationEvidence
+	}
+	req := submitDecisionRequest{RecordType: strings.TrimSpace(in.RecordType), RecordID: in.RecordID, Meaning: strings.TrimSpace(in.Meaning), Reason: strings.TrimSpace(in.Reason), RecordVersion: strings.TrimSpace(in.RecordVersion), ReauthToken: in.ReauthToken}
+	if _, message := req.validate(); message != "" {
+		shared.JSONError(w, http.StatusBadRequest, message)
+		return
+	}
+	if err := h.compliance.Sign(r.Context(), c, u, req.signature(in.ChallengeID)); err != nil {
 		shared.WriteErrorStatus(w, 400, err)
 		return
 	}
@@ -1100,6 +1114,16 @@ func (h *Handler) releaseQualityHold(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
+	var workOrder int64
+	err = tx.QueryRow(r.Context(), `SELECT reference_id FROM qms_holds WHERE id=$1 AND company_id=$2 AND reference_module=$3 AND status='ACTIVE'`, id, c, qms.HoldModuleWorkOrder).Scan(&workOrder)
+	if errors.Is(err, pgx.ErrNoRows) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "No active hold of a work order has this number")
+		return
+	}
+	if err != nil {
+		shared.WriteErrorStatus(w, 500, err)
+		return
+	}
 
 	payload := struct {
 		HoldID  int64 `json:"hold_id"`
@@ -1113,8 +1137,8 @@ func (h *Handler) releaseQualityHold(w http.ResponseWriter, r *http.Request) {
 		CompanyID:     c,
 		CorrelationID: uuid.New(),
 		EventType:     "mrp.quality_hold.release_requested",
-		AggregateType: "WorkOrder", // Could be QualityHold but we don't have the WO ID here easily
-		AggregateID:   id,
+		AggregateType: "WorkOrder",
+		AggregateID:   workOrder,
 		Payload:       payload,
 	})
 	if err != nil {

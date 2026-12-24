@@ -109,6 +109,6 @@ func mapSourceTable(key string) string {
 	case "finance_analytics":
 		return "analytics_finance_cube"
 	default:
-		return "unknown_table"
+		return "" // nothing can be compiled for it
 	}
 }

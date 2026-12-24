@@ -28,7 +28,7 @@ const (
 	decisionRecordVersionMax = 200
 )
 
-// decisionRateLimiter limits POST /mrp/decisions to five attempts per minute
+// decisionRateLimiter limits signing to five attempts per minute
 // per user (falling back to the client IP), because each attempt verifies a
 // password or TOTP code. It is applied after the RBAC middleware, so a
 // forbidden request is rejected before it counts.
@@ -84,7 +84,8 @@ func (h *Handler) hasPermission(r *http.Request, perm string) bool {
 	return false
 }
 
-// submitDecisionRequest is the decoded POST /mrp/decisions form.
+// submitDecisionRequest is the decoded POST /mrp/decisions form, or the JSON of
+// POST /mrp/compliance/signatures.
 type submitDecisionRequest struct {
 	RecordType    string
 	RecordID      int64
@@ -120,6 +121,15 @@ func (req submitDecisionRequest) validate() (string, string) {
 		return "", "Enter your current password or authenticator code"
 	}
 	return canonical, ""
+}
+
+// signature is what is signed: the meaning, followed by the reason if there is one.
+func (req submitDecisionRequest) signature(challenge string) SignatureInput {
+	meaning := req.Meaning
+	if req.Reason != "" {
+		meaning += ": " + req.Reason
+	}
+	return SignatureInput{RecordType: req.RecordType, RecordID: req.RecordID, RecordVersion: req.RecordVersion, Meaning: meaning, ReauthToken: req.ReauthToken, ChallengeID: challenge}
 }
 
 func containsString(values []string, want string) bool {
@@ -166,11 +176,7 @@ func (h *Handler) submitDecision(w http.ResponseWriter, r *http.Request) {
 		h.renderDecisionForm(w, r, c, form, msg)
 		return
 	}
-	meaning := req.Meaning
-	if req.Reason != "" {
-		meaning = req.Meaning + ": " + req.Reason
-	}
-	err := h.compliance.Sign(r.Context(), c, u, SignatureInput{RecordType: req.RecordType, RecordID: req.RecordID, RecordVersion: req.RecordVersion, Meaning: meaning, ReauthToken: req.ReauthToken})
+	err := h.compliance.Sign(r.Context(), c, u, req.signature(""))
 	if err != nil {
 		var gateErr *ComplianceGateError
 		if errors.As(err, &gateErr) {
