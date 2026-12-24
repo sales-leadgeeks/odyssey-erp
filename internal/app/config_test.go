@@ -23,6 +23,21 @@ func TestLoadConfigRequiresExplicitProfileForStagingAndProduction(t *testing.T) 
 	}
 }
 
+// TestLoadConfigRefusesProviderDoublesInService: they accept webhooks that
+// nobody has signed.
+func TestLoadConfigRefusesProviderDoublesInService(t *testing.T) {
+	for environment, refused := range map[string]bool{"development": false, "staging": true, "production": true} {
+		t.Setenv("APP_ENV", environment)
+		t.Setenv("SESSION_SECRET", "test-session-secret")
+		t.Setenv("CSRF_SECRET", "test-csrf-secret")
+		t.Setenv("RELEASE_PROFILE", string(ReleaseProfileV010Core))
+		t.Setenv("CONNECTORS_DEVELOPMENT_MODE", "true")
+		if _, err := LoadConfig(); (err != nil) != refused {
+			t.Errorf("%s: LoadConfig() error = %v", environment, err)
+		}
+	}
+}
+
 func TestLoadConfigAcceptsCoreProfile(t *testing.T) {
 	t.Setenv("APP_ENV", "staging")
 	t.Setenv("SESSION_SECRET", "test-session-secret")

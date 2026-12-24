@@ -124,6 +124,10 @@ func LoadConfig() (*Config, error) {
 	if cfg.IsFinanceSandbox() && releaseProfile != ReleaseProfileV011Finance {
 		return nil, errors.New("finance-sandbox requires RELEASE_PROFILE=v0.11-finance")
 	}
+	// Its provider doubles accept webhooks that nobody signed.
+	if cfg.ConnectorDevelopmentMode && (cfg.AppEnv == "staging" || cfg.IsFinanceSandbox() || cfg.IsProduction()) {
+		return nil, errors.New("CONNECTORS_DEVELOPMENT_MODE must be false for staging, finance-sandbox, or production")
+	}
 	if cfg.PGMaxConns < 0 {
 		return nil, errors.New("PG_MAX_CONNS must not be negative")
 	}
