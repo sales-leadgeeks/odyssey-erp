@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -132,25 +131,28 @@ func (h *Handler) CreatePlanningHorizonHandler(w http.ResponseWriter, r *http.Re
 	shared.JSONResponse(w, http.StatusCreated, map[string]any{"horizon": horizon})
 }
 
-// ListPlanningRulesHandler lists the active rules of the warehouse in warehouse_id.
+// ListPlanningRulesHandler lists the active rules of the company, or of the warehouse in
+// warehouse_id.
 func (h *Handler) ListPlanningRulesHandler(w http.ResponseWriter, r *http.Request) {
-	warehouseID, err := strconv.ParseInt(r.URL.Query().Get("warehouse_id"), 10, 64)
-	if err != nil {
-		respondError(w, refusef("warehouse_id is required"))
-		return
+	var warehouseID int64
+	if text := r.URL.Query().Get("warehouse_id"); text != "" {
+		var err error
+		if warehouseID, err = strconv.ParseInt(text, 10, 64); err != nil || warehouseID <= 0 {
+			respondError(w, refusef("warehouse_id is not a valid id"))
+			return
+		}
 	}
 	companyID, _, err := requestScope(r)
 	if err != nil {
 		respondError(w, err)
 		return
 	}
-	rules, err := h.service.ListRules(r.Context(), warehouseID)
+	rules, err := h.service.ListRules(r.Context(), companyID, warehouseID)
 	if err != nil {
 		respondError(w, err)
 		return
 	}
-	own := slices.DeleteFunc(rules, func(rule *PlanningRule) bool { return rule.CompanyID != companyID })
-	shared.JSONResponse(w, http.StatusOK, map[string]any{"rules": own})
+	shared.JSONResponse(w, http.StatusOK, map[string]any{"rules": rules})
 }
 
 // SetPlanningRuleActiveHandler switches a rule on or off.

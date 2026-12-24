@@ -125,8 +125,8 @@ func (s *Service) AddPlanningRule(ctx context.Context, input CreatePlanningRuleI
 }
 
 // ListRules returns the active planning rules of a warehouse.
-func (s *Service) ListRules(ctx context.Context, warehouseID int64) ([]*PlanningRule, error) {
-	return s.repo.ListPlanningRules(ctx, warehouseID)
+func (s *Service) ListRules(ctx context.Context, companyID, warehouseID int64) ([]*PlanningRule, error) {
+	return s.repo.CompanyRules(ctx, companyID, warehouseID)
 }
 
 // SetRuleActive switches a planning rule on or off.

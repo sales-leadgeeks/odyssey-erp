@@ -29,6 +29,8 @@ type Repository interface {
 	CreatePlanningRule(context.Context, CreatePlanningRuleInput) (int64, error)
 	GetPlanningRule(context.Context, int64) (*PlanningRule, error)
 	ListPlanningRules(context.Context, int64) ([]*PlanningRule, error)
+	// CompanyRules lists the active rules of a company, of one warehouse unless it is 0.
+	CompanyRules(ctx context.Context, companyID, warehouseID int64) ([]*PlanningRule, error)
 	UpdateRuleActive(context.Context, int64, bool) error
 
 	CreateLoad(context.Context, CreateLoadInput) (int64, error)
@@ -210,21 +212,29 @@ func (r *DistributionRepository) GetPlanningRule(ctx context.Context, id int64) 
 }
 
 func (r *DistributionRepository) ListPlanningRules(ctx context.Context, warehouseID int64) ([]*PlanningRule, error) {
-	const query = `
+	return r.activeRules(ctx, `warehouse_id = $1`, warehouseID)
+}
+
+func (r *DistributionRepository) CompanyRules(ctx context.Context, companyID, warehouseID int64) ([]*PlanningRule, error) {
+	return r.activeRules(ctx, `company_id = $1 AND ($2 = 0 OR warehouse_id = $2)`, companyID, warehouseID)
+}
+
+func (r *DistributionRepository) activeRules(ctx context.Context, where string, args ...any) ([]*PlanningRule, error) {
+	query := `
 		SELECT id, company_id, warehouse_id, rule_name, rule_type,
 		       max_load_weight_kg, max_load_volume_cbm, max_items_per_load,
 		       time_window_start, time_window_end, vehicle_type_required,
 		       custom_rule_expression, priority, is_active, created_at, created_by
 		FROM planning_rules
-		WHERE warehouse_id = $1 AND is_active = TRUE
+		WHERE is_active = TRUE AND ` + where + `
 		ORDER BY priority ASC, id ASC`
-	rows, err := r.db.Query(ctx, query, warehouseID)
+	rows, err := r.db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var result []*PlanningRule
+	result := []*PlanningRule{}
 	for rows.Next() {
 		rule, err := scanPlanningRule(rows)
 		if err != nil {

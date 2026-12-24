@@ -193,8 +193,10 @@ func TestALoadMovesAsAWhole(t *testing.T) {
 	// One with an expression from before blocks loads until it is switched off.
 	old := f.id(`INSERT INTO planning_rules(company_id,warehouse_id,rule_name,rule_type,custom_rule_expression,is_active,created_by) VALUES($1,$2,'Old','CUSTOM','x',TRUE,$3) RETURNING id`, company, from, user)
 	require.Contains(t, c.do(http.MethodGet, fmt.Sprintf("/distribution/planning/rules?warehouse_id=%d", from), nil, nil).Body.String(), "Old")
+	require.Contains(t, c.do(http.MethodGet, "/distribution/planning/rules", nil, nil).Body.String(), "Old")
 	_, stranger := f.everything("stranger", f.id(`INSERT INTO companies(code,name) VALUES($1,'B') RETURNING id`, "B"+f.suffix))
 	require.Equal(t, http.StatusNotFound, stranger.sendJSON(http.MethodPost, fmt.Sprintf("/distribution/planning/rules/%d/active", old), `{"active":false}`).Code)
+	require.NotContains(t, stranger.do(http.MethodGet, "/distribution/planning/rules", nil, nil).Body.String(), "Old")
 	code, body = post(fmt.Sprintf("/distribution/planning/rules/%d/active", old), `{"active":false}`)
 	require.Equal(t, http.StatusOK, code, body)
 	code, _ = post("/distribution/planning/rules/987654321/active", `{"active":false}`)

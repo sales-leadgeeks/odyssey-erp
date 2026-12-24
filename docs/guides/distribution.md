@@ -28,7 +28,7 @@ All endpoints require an authenticated session with a `company_id` scope.
 | --- | --- | --- |
 | `GET` | `/distribution/planning/horizons` | List active horizons |
 | `POST` | `/distribution/planning/horizons` | Create a warehouse horizon |
-| `GET` | `/distribution/planning/rules` | List the active rules of `warehouse_id` |
+| `GET` | `/distribution/planning/rules` | List the active rules of the company, or of `warehouse_id` |
 | `POST` | `/distribution/planning/rules` | Add a capacity, weight, time-window or vehicle rule; the last is asked when own transport is dispatched |
 | `POST` | `/distribution/planning/rules/{id}/active` | Switch a rule on or off; a rule with an expression from an earlier release blocks its warehouse until it is off |
 | `GET` | `/distribution/loads` | List company loads; accepts `status` |

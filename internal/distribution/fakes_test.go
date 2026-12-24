@@ -91,6 +91,10 @@ func (r *fakeDistributionRepository) GetPlanningRule(_ context.Context, id int64
 	return value, nil
 }
 
+func (r *fakeDistributionRepository) CompanyRules(ctx context.Context, _, warehouseID int64) ([]*PlanningRule, error) {
+	return r.ListPlanningRules(ctx, warehouseID)
+}
+
 func (r *fakeDistributionRepository) ListPlanningRules(_ context.Context, warehouseID int64) ([]*PlanningRule, error) {
 	result := make([]*PlanningRule, 0)
 	for _, rule := range r.rules {
