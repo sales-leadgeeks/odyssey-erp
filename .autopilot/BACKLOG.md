@@ -181,7 +181,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | X-16 | Mail identity lasts 10 seconds (`jobs/`): a double click across the boundary sends two. Use an id from the form | todo |
 | X-17 | A record of another company answers 404 and one without permission 403, so a signed-in user can tell which numbers exist elsewhere (`internal/app/record_access.go`). Accepted: numbers are sequential, the answer shows nothing else | shelved: accepted risk, see decision 27 |
 | X-18 | `/portal/admin/invitations` stores a second party id of the other type unchecked (`internal/portal`) | done: `TestPortalInvitationNamesTheCompanysOwnParty` |
-| X-19 | Templates use classes that no stylesheet defines, among them `form-error` and `feedback--*` (`web/static/css`), so messages have no style; check classes like links | todo |
+| X-19 | Templates use classes that no stylesheet defines, among them `form-error` and `feedback--*` (`web/static/css`), so messages have no style; check classes like links | done: `web/static/css/core/compat.css`, `TestClassesHaveAStyle`; 46 names that only mark a place are listed beside the test |
 
 ## Phases 2 to 6
 Seeded from the prompt, section 6; split into items when the phase opens. Extra

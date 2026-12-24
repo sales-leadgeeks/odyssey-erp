@@ -44,3 +44,6 @@
 @import url('./pages/analytics.css');
 @import url('./pages/legal.css');
 @import url('./pages/hr.css');
+
+/* Class names of other toolkits, last so that they win over components */
+@import url('./core/compat.css');

@@ -110,6 +110,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Only the company that had opened a month could record bank transactions and tax
   documents in it.
 - Payables aging deducts debit notes.
+- Maintenance, quality and some other pages were written for a stylesheet that is
+  not loaded. Their columns, cards, buttons, badges and messages are styled now.
 - Amounts such as `NaN` or `Inf` were accepted by forms of purchasing, sales, CRM,
   leave, banking and maintenance. Every form takes plain numbers only and says so.
 - Text in the audit, payroll, treasury and consolidation files can no longer start

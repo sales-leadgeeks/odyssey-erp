@@ -11,6 +11,13 @@ The Odyssey ERP interface is built on the following principles:
 3. **WCAG 2.2 AA Accessibility**: Commitment to keyboard navigability, screen reader support, and adequate color contrast.
 4. **Strict Separation of Concerns**: Clean boundaries between HTML (structure), CSS (presentation), and JS (behavior). No inline styles or scripts in templates.
 
+## Class names
+
+Pages use the components and utilities under `web/static/css`. `core/compat.css`
+gives the Bootstrap names of the older maintenance and quality pages a meaning;
+new pages do not use them. A test (`TestClassesHaveAStyle`) refuses a class that no
+stylesheet defines and no script uses.
+
 ## Design Tokens
 
 Our design tokens are defined in `web/static/css/main.css` as CSS variables (`--var-name`).
