@@ -168,7 +168,7 @@ func TestTextThatCannotBeStoredIsRefused(t *testing.T) {
 		return err
 	}
 	const form, object = "application/x-www-form-urlencoded", "application/json"
-	for body, contentType := range map[string]string{"name=a%00b": form, "name=%ff": form, `{"a":["b\u0000"]}`: object} {
+	for body, contentType := range map[string]string{"name=a%00b": form, "name=%ff": form, "a%00=1": form, `{"a":["b\u0000"]}`: object} {
 		if err := send(http.MethodPost, "/projects", contentType, body); !errors.Is(err, errUnreadable) {
 			t.Errorf("%s: %v", body, err)
 		}
@@ -179,7 +179,7 @@ func TestTextThatCannotBeStoredIsRefused(t *testing.T) {
 		}
 	}
 	handler := refuseUnreadable(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
-	for target, want := range map[string]int{"/a?q=%00": 400, "/a?q=%ff": 400, "/a%00": 400, "/a?q=%C3%A9": 204, "/a?q=%": 204} {
+	for target, want := range map[string]int{"/a?q=%00": 400, "/a?q=%ff": 400, "/a?q=%C3&q=%A9": 400, "/a%00": 400, "/a?q=%C3%A9": 204, "/a?q=%": 204} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
 		if w.Code != want {

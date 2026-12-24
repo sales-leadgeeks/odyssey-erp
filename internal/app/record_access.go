@@ -506,12 +506,14 @@ var otherFields = map[string]string{
 
 // unscopedFormPrefixes are the paths whose forms may name records of another
 // company, because the module decides that by itself.
-var unscopedFormPrefixes = []string{
-	"/api/v1/", "/api/v2/", "/webhooks/", "/finance/bankfeeds/webhooks/", // no session
+var unscopedFormPrefixes = append([]string{
 	"/auth/", "/access/", "/users", "/roles", "/permissions", // administration of people; access checks whom
 	"/masterdata/", // administrators maintain other companies; masterdata/shared.Scope
 	"/portal/",     // partners and employees; portal checks who they are and what they name
-}
+}, sessionless...)
+
+// sessionless are the paths of programs that sign what they send; it is not read here.
+var sessionless = []string{"/api/v1/", "/api/v2/", "/webhooks/", "/finance/bankfeeds/webhooks/"}
 
 // maxRecordBody bounds a JSON body, maxRecordIDs the records one request may
 // name.
@@ -625,15 +627,25 @@ func recordAccess(db shared.RowQuerier, routes chi.Routes, logger *slog.Logger) 
 			}
 			// A page that filters by a foreign record shows nothing: its query is
 			// limited to the company.
-			if r.Method == http.MethodGet || r.Method == http.MethodHead ||
-				slices.ContainsFunc(unscopedFormPrefixes, func(p string) bool { return strings.HasPrefix(r.URL.Path, p) }) {
+			below := func(prefixes []string) bool {
+				return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(r.URL.Path, p) })
+			}
+			unscoped := below(unscopedFormPrefixes)
+			if r.Method == http.MethodGet || r.Method == http.MethodHead || below(sessionless) {
 				next.ServeHTTP(w, r)
 				return
 			}
 			fields, err := requestFields(w, r)
+			if unscoped {
+				fields = nil // the module decides about them
+			}
 			defer shared.RemoveUploads(r) // parsed here when the token came in a header
 			if err != nil {
 				var tooLarge *http.MaxBytesError
+				if errors.Is(err, errUnreadable) {
+					shared.WriteHTTPError(w, http.StatusBadRequest, unreadableText)
+					return
+				}
 				if errors.As(err, &tooLarge) || errors.Is(err, errTooManyRecords) {
 					refuse(http.StatusRequestEntityTooLarge, nil)
 					return
@@ -674,7 +686,7 @@ func requestFields(w http.ResponseWriter, r *http.Request) (map[string][]int64, 
 	found := map[string]map[int64]struct{}{}
 	total, legible := 0, true
 	add := func(name, value string) {
-		legible = legible && readable(value)
+		legible = legible && readable(name) && readable(value)
 		query := queries[plainName(name)]
 		if query == "" {
 			return
