@@ -120,7 +120,7 @@ func (h *Handler) createWave(w http.ResponseWriter, r *http.Request) {
 		ID, WarehouseID, CreatedBy int64
 		Number, Status             string
 	}
-	err := h.pool.QueryRow(r.Context(), `INSERT INTO wms_pick_waves(company_id,warehouse_id,number,created_by) SELECT $1,id,$3,$4 FROM warehouses WHERE id=$2 AND company_id=$1 RETURNING id,warehouse_id,number,status,created_by`, cid, in.WarehouseID, in.Number, uid).Scan(&response.ID, &response.WarehouseID, &response.Number, &response.Status, &response.CreatedBy)
+	err := h.pool.QueryRow(r.Context(), `INSERT INTO wms_pick_waves(company_id,warehouse_id,number,created_by) SELECT $1,w.id,$3,$4 FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE w.id=$2 AND b.company_id=$1 RETURNING id,warehouse_id,number,status,created_by`, cid, in.WarehouseID, in.Number, uid).Scan(&response.ID, &response.WarehouseID, &response.Number, &response.Status, &response.CreatedBy)
 	if err != nil {
 		shared.WriteErrorStatus(w, 400, err)
 		return

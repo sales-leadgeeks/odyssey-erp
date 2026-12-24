@@ -41,7 +41,10 @@ WHERE id = $1;
 DELETE FROM bank_statements WHERE id = $1;
 
 -- name: FindUnpaidARInvoicesForMatching :many
-SELECT id, number, total, (total - COALESCE((SELECT SUM(amount) FROM ar_payments WHERE invoice_id = ar_invoices.id), 0)) as amount_due
-FROM ar_invoices 
-WHERE status = 'POSTED'
-AND (total - COALESCE((SELECT SUM(amount) FROM ar_payments WHERE invoice_id = ar_invoices.id), 0)) = $1;
+-- The balance view also counts credit notes and allocations of one payment to
+-- several invoices.
+SELECT i.id, i.number, i.total, i.balance::numeric AS amount_due
+FROM v_ar_invoice_balance i
+JOIN customers c ON c.id = i.customer_id
+WHERE i.status = 'POSTED' AND c.company_id = sqlc.arg(company_id) AND i.balance = sqlc.arg(amount)::numeric
+ORDER BY i.id;

@@ -110,8 +110,8 @@ func main() {
 		// Insert Blob
 		var blobID int64
 		err = tx.QueryRow(ctx, `
-			INSERT INTO storage_blobs (company_id, storage_key, size_bytes, checksum_sha256, mime_type, malware_scan_status, created_by)
-			VALUES ($1, $2, $3, $4, $5, 'CLEAN', $6)
+			INSERT INTO storage_blobs (company_id, storage_key, storage_driver, size_bytes, checksum_sha256, declared_content_type, malware_scan_status, created_by)
+			VALUES ($1, $2, 'local', $3, $4, $5, 'PENDING', $6)
 			RETURNING id
 		`, doc.CompanyID, storageKey, size, checksum, doc.ContentType, doc.UserID).Scan(&blobID)
 		if err != nil {

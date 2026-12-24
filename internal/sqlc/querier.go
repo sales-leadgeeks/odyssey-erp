@@ -15,6 +15,8 @@ type Querier interface {
 	// invoice and matching run (NULL run matches NULL), regardless of status.
 	APExceptionExists(ctx context.Context, arg APExceptionExistsParams) (bool, error)
 	APInvoiceEligibleForTreasuryPayment(ctx context.Context, arg APInvoiceEligibleForTreasuryPaymentParams) (bool, error)
+	// The period marked for consolidation, or the latest one that has begun:
+	// nothing in the application sets the mark.
 	ActiveConsolidationPeriod(ctx context.Context) (string, error)
 	// The oldest ACTIVE hold blocking an outbound move of the product from the
 	// warehouse. The company is the warehouse's (warehouses.branch_id ->
@@ -54,11 +56,11 @@ type Querier interface {
 	AuthGetUserByEmail(ctx context.Context, email string) (AuthGetUserByEmailRow, error)
 	AuthGetUserByID(ctx context.Context, id int64) (AuthGetUserByIDRow, error)
 	Balances(ctx context.Context, arg BalancesParams) ([]BalancesRow, error)
-	CalculateConsolBalances(ctx context.Context, arg CalculateConsolBalancesParams) error
 	CalculateOTIFScore(ctx context.Context, arg CalculateOTIFScoreParams) (CalculateOTIFScoreRow, error)
 	CalculatePriceAdherenceScore(ctx context.Context, arg CalculatePriceAdherenceScoreParams) (CalculatePriceAdherenceScoreRow, error)
 	CalculateQualityScore(ctx context.Context, arg CalculateQualityScoreParams) (CalculateQualityScoreRow, error)
 	CalculateRFQResponsivenessScore(ctx context.Context, arg CalculateRFQResponsivenessScoreParams) (CalculateRFQResponsivenessScoreRow, error)
+	CancelCloseRun(ctx context.Context, arg CancelCloseRunParams) error
 	CancelGoodsReturnGRN(ctx context.Context, arg CancelGoodsReturnGRNParams) error
 	CheckDuplicateInvoice(ctx context.Context, arg CheckDuplicateInvoiceParams) (CheckDuplicateInvoiceRow, error)
 	CheckWarehouseExists(ctx context.Context, id int64) (bool, error)
@@ -228,7 +230,6 @@ type Querier interface {
 	DeleteBranch(ctx context.Context, id int64) error
 	DeleteCategory(ctx context.Context, id int64) error
 	DeleteCompany(ctx context.Context, id int64) error
-	DeleteConsolBalances(ctx context.Context, arg DeleteConsolBalancesParams) error
 	DeleteContractPriceLines(ctx context.Context, contractID int64) error
 	DeleteDocument(ctx context.Context, id int64) error
 	DeleteDocumentACL(ctx context.Context, id int64) error
@@ -255,7 +256,9 @@ type Querier interface {
 	ElimLoadAccountingPeriod(ctx context.Context, id int64) (ElimLoadAccountingPeriodRow, error)
 	EnqueueOutboxCommand(ctx context.Context, arg EnqueueOutboxCommandParams) (ConnectorOutboxCommand, error)
 	FindPeriodID(ctx context.Context, code string) (int64, error)
-	FindUnpaidARInvoicesForMatching(ctx context.Context, total pgtype.Numeric) ([]FindUnpaidARInvoicesForMatchingRow, error)
+	// The balance view also counts credit notes and allocations of one payment to
+	// several invoices.
+	FindUnpaidARInvoicesForMatching(ctx context.Context, arg FindUnpaidARInvoicesForMatchingParams) ([]FindUnpaidARInvoicesForMatchingRow, error)
 	ForecastScenarioBelongsToCompany(ctx context.Context, arg ForecastScenarioBelongsToCompanyParams) (bool, error)
 	FxRateForPeriod(ctx context.Context, arg FxRateForPeriodParams) (FxRateForPeriodRow, error)
 	GRNExistsByNumber(ctx context.Context, number string) (bool, error)
@@ -933,6 +936,8 @@ type Querier interface {
 	// PRICE HISTORY (Immutable)
 	// =============================================================================
 	RecordPriceHistory(ctx context.Context, arg RecordPriceHistoryParams) (int64, error)
+	// mv_consol_balances is a materialized view: it can only be rebuilt whole.
+	RefreshConsolBalances(ctx context.Context) error
 	RejectPOVariance(ctx context.Context, arg RejectPOVarianceParams) error
 	ReleaseLegalHold(ctx context.Context, arg ReleaseLegalHoldParams) error
 	// Zero rows: no ACTIVE hold with that id in the company (unknown, foreign or

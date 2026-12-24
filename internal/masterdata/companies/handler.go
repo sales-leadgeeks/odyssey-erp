@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -94,6 +95,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		Name:    r.PostFormValue("name"),
 		Address: r.PostFormValue("address"),
 		TaxID:   r.PostFormValue("tax_id"),
+
+		ARReminderDays: reminderDaysField(r),
 	}
 
 	created, err := h.service.Create(r.Context(), company)
@@ -107,6 +110,20 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.redirectWithFlash(w, r, "/masterdata/companies/"+strconv.FormatInt(created.ID, 10), "success", "Company created successfully")
+}
+
+// reminderDaysField reads the optional interval. Text that is not a number
+// becomes -1, which the service refuses.
+func reminderDaysField(r *http.Request) int {
+	raw := strings.TrimSpace(r.PostFormValue("ar_reminder_days"))
+	if raw == "" {
+		return 0
+	}
+	days, err := strconv.Atoi(raw)
+	if err != nil {
+		return -1
+	}
+	return days
 }
 
 func (h *Handler) EditForm(w http.ResponseWriter, r *http.Request) {
@@ -146,6 +163,8 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		Name:    r.PostFormValue("name"),
 		Address: r.PostFormValue("address"),
 		TaxID:   r.PostFormValue("tax_id"),
+
+		ARReminderDays: reminderDaysField(r),
 	}
 
 	err = h.service.Update(r.Context(), id, company)

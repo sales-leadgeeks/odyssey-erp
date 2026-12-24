@@ -20,11 +20,11 @@
             {{ template "partials/close/status_badge.html" $data.PeriodBadge }}
             {{ template "partials/close/status_badge.html" $data.RunBadge }}
         </div>
-        <p class="muted">Periode {{ $period.StartDate.Format "02 Jan 2006" }} – {{ $period.EndDate.Format "02 Jan 2006" }}, Company {{ if gt $period.CompanyID 0 }}#{{ $period.CompanyID }}{{ else }}N/A{{ end }}</p>
+        <p class="muted">Periode {{ $period.StartDate.Format "02 Jan 2006" }} – {{ $period.EndDate.Format "02 Jan 2006" }}</p>
         {{ if $run.Notes }}<p class="note">Catatan: {{ $run.Notes }}</p>{{ end }}
     </div>
     <div class="page-header__actions">
-        <a class="btn btn--secondary" href="/accounting/periods?company_id={{ $period.CompanyID }}">Kembali ke daftar</a>
+        <a class="btn btn--secondary" href="/accounting/periods">Kembali ke daftar</a>
     </div>
 </section>
 
@@ -73,6 +73,7 @@
                     </td>
                     <td>{{ template "partials/close/status_badge.html" $item.StatusBadge }}</td>
                     <td>
+                        {{ if $data.ChecklistLocked }}<span class="muted">{{ $item.Item.Comment }}</span>{{ else }}
                         <form method="post" action="/close-runs/{{ $run.ID }}/checklist/{{ $item.Item.ID }}" class="checklist-form">
                             <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
                             <select class="form-select" name="status">
@@ -83,6 +84,7 @@
                             <textarea class="form-textarea" name="comment" rows="2" placeholder="Catatan">{{ $item.Item.Comment }}</textarea>
                             <button type="submit" class="btn btn--primary">Update</button>
                         </form>
+                        {{ end }}
                     </td>
                 </tr>
             {{ end }}
@@ -105,6 +107,26 @@
             {{ if and (not $data.HardClose.Enabled) $data.HardClose.Message }}<small class="muted">{{ $data.HardClose.Message }}</small>{{ end }}
         </form>
     </div>
+    {{ if $data.CanReopen }}
+    <form method="post" action="/close-runs/{{ $run.ID }}/reopen" class="form-grid">
+        <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+        <label class="form-group">
+            <span class="form-label">Alasan membuka kembali</span>
+            <input class="form-input" type="text" name="reason" maxlength="500" required>
+        </label>
+        <button type="submit" class="btn btn--secondary">Buka kembali periode</button>
+    </form>
+    {{ end }}
+    {{ if $data.CanCancel }}
+    <form method="post" action="/close-runs/{{ $run.ID }}/cancel" class="form-grid">
+        <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+        <label class="form-group">
+            <span class="form-label">Alasan membatalkan close run</span>
+            <input class="form-input" type="text" name="reason" maxlength="500" required>
+        </label>
+        <button type="submit" class="btn btn--secondary">Batalkan close run</button>
+    </form>
+    {{ end }}
 </section>
 
 <p><a href="/accounting/periods">&larr; Kembali ke daftar periode</a></p>

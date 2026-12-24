@@ -62,7 +62,7 @@ func (s *ExceptionService) Act(ctx context.Context, companyID, actorID, id int64
 	if status == "" {
 		return ErrInvalidState
 	}
-	res, err := s.pool.Exec(ctx, `UPDATE mrp_exceptions SET status=$1,owner_id=COALESCE($2,owner_id),resolved_action=$3,comment=$4,resolved_by=CASE WHEN $1 IN ('RESOLVED','DISMISSED') THEN $5 ELSE NULL END,resolved_at=CASE WHEN $1 IN ('RESOLVED','DISMISSED') THEN NOW() ELSE NULL END,updated_at=NOW() WHERE id=$6 AND company_id=$7 AND status IN ('OPEN','ASSIGNED')`, status, ownerID, action, comment, actorID, id, companyID)
+	res, err := s.pool.Exec(ctx, `UPDATE mrp_exceptions SET status=$1,owner_id=COALESCE($2,owner_id),resolved_action=$3,comment=$4,resolved_by=CASE WHEN $1 IN ('RESOLVED','DISMISSED') THEN $5::bigint ELSE NULL END,resolved_at=CASE WHEN $1 IN ('RESOLVED','DISMISSED') THEN NOW() ELSE NULL END,updated_at=NOW() WHERE id=$6 AND company_id=$7 AND status IN ('OPEN','ASSIGNED')`, status, ownerID, action, comment, actorID, id, companyID)
 	if err != nil {
 		return err
 	}

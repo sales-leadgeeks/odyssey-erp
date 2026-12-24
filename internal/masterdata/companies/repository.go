@@ -112,6 +112,8 @@ func (r *repository) Get(ctx context.Context, id int64) (Company, error) {
 		Name:    row.Name,
 		Address: row.Address,
 		TaxID:   row.TaxID,
+
+		ARReminderDays: int(row.ArReminderIntervalDays.Int32),
 	}
 	if row.CreatedAt.Valid {
 		c.CreatedAt = row.CreatedAt.Time
@@ -132,18 +134,22 @@ func (r *repository) Create(ctx context.Context, company Company) (Company, erro
 		TaxID:     company.TaxID,
 		CreatedAt: pgtype.Timestamptz{Time: now, Valid: true},
 		UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
+
+		ArReminderIntervalDays: reminderDays(company),
 	})
 	if err != nil {
 		return Company{}, err
 	}
 	return Company{
-		ID:        row.ID,
-		Code:      row.Code,
-		Name:      row.Name,
-		Address:   row.Address,
-		TaxID:     row.TaxID,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:      row.ID,
+		Code:    row.Code,
+		Name:    row.Name,
+		Address: row.Address,
+		TaxID:   row.TaxID,
+
+		ARReminderDays: company.ARReminderDays,
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}, nil
 }
 
@@ -156,7 +162,13 @@ func (r *repository) Update(ctx context.Context, id int64, company Company) erro
 		TaxID:     company.TaxID,
 		UpdatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
 		ID:        id,
+
+		ArReminderIntervalDays: reminderDays(company),
 	})
+}
+
+func reminderDays(company Company) pgtype.Int4 {
+	return pgtype.Int4{Int32: int32(company.ARReminderDays), Valid: company.ARReminderDays > 0}
 }
 
 // Delete uses sqlc generated query

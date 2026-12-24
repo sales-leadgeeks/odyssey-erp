@@ -107,21 +107,29 @@ func (q *Queries) DeleteBankStatement(ctx context.Context, id int64) error {
 }
 
 const findUnpaidARInvoicesForMatching = `-- name: FindUnpaidARInvoicesForMatching :many
-SELECT id, number, total, (total - COALESCE((SELECT SUM(amount) FROM ar_payments WHERE invoice_id = ar_invoices.id), 0)) as amount_due
-FROM ar_invoices 
-WHERE status = 'POSTED'
-AND (total - COALESCE((SELECT SUM(amount) FROM ar_payments WHERE invoice_id = ar_invoices.id), 0)) = $1
+SELECT i.id, i.number, i.total, i.balance::numeric AS amount_due
+FROM v_ar_invoice_balance i
+JOIN customers c ON c.id = i.customer_id
+WHERE i.status = 'POSTED' AND c.company_id = $1 AND i.balance = $2::numeric
+ORDER BY i.id
 `
+
+type FindUnpaidARInvoicesForMatchingParams struct {
+	CompanyID int64          `json:"company_id"`
+	Amount    pgtype.Numeric `json:"amount"`
+}
 
 type FindUnpaidARInvoicesForMatchingRow struct {
 	ID        int64          `json:"id"`
 	Number    string         `json:"number"`
 	Total     pgtype.Numeric `json:"total"`
-	AmountDue int32          `json:"amount_due"`
+	AmountDue pgtype.Numeric `json:"amount_due"`
 }
 
-func (q *Queries) FindUnpaidARInvoicesForMatching(ctx context.Context, total pgtype.Numeric) ([]FindUnpaidARInvoicesForMatchingRow, error) {
-	rows, err := q.db.Query(ctx, findUnpaidARInvoicesForMatching, total)
+// The balance view also counts credit notes and allocations of one payment to
+// several invoices.
+func (q *Queries) FindUnpaidARInvoicesForMatching(ctx context.Context, arg FindUnpaidARInvoicesForMatchingParams) ([]FindUnpaidARInvoicesForMatchingRow, error) {
+	rows, err := q.db.Query(ctx, findUnpaidARInvoicesForMatching, arg.CompanyID, arg.Amount)
 	if err != nil {
 		return nil, err
 	}

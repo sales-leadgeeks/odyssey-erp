@@ -12,6 +12,11 @@
     <div class="form-group"><label class="form-label" for="code">Code</label><input class="form-input" id="code" name="code" required maxlength="50" value="{{ with .Data.Company }}{{ .Code }}{{ end }}"></div>
     <div class="form-group"><label class="form-label" for="name">Name</label><input class="form-input" id="name" name="name" required maxlength="200" value="{{ with .Data.Company }}{{ .Name }}{{ end }}"></div>
     <div class="form-group"><label class="form-label" for="tax_id">Tax ID</label><input class="form-input" id="tax_id" name="tax_id" maxlength="100" value="{{ with .Data.Company }}{{ .TaxID }}{{ end }}"></div>
+    <div class="form-group">
+        <label class="form-label" for="ar_reminder_days">Pengingat piutang setiap (hari) / Overdue reminder every (days)</label>
+        <input class="form-input" id="ar_reminder_days" name="ar_reminder_days" type="number" min="1" max="365" aria-describedby="ar_reminder_help" value="{{ with .Data.Company }}{{ if gt .ARReminderDays 0 }}{{ .ARReminderDays }}{{ end }}{{ end }}">
+        <small class="text-muted" id="ar_reminder_help">Kosongkan untuk tidak mengirim email pengingat ke pelanggan. / Leave empty to send customers no reminders.</small>
+    </div>
 </div>
 <div class="form-group mt-6"><label class="form-label" for="address">Address</label><textarea class="form-textarea" id="address" name="address" maxlength="500">{{ with .Data.Company }}{{ .Address }}{{ end }}</textarea></div>
 {{ end }}

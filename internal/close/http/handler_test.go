@@ -50,8 +50,9 @@ func TestListPeriodsRendersStatusAndActions(t *testing.T) {
 	}
 	handler, sessions := newTestHandler(t, svc)
 
-	req := httptest.NewRequest(http.MethodGet, "/accounting/periods?company_id=1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/accounting/periods?company_id=9", nil)
 	sess := loadSession(t, sessions, req)
+	sess.Set("company_id", "1")
 	req = req.WithContext(shared.ContextWithSession(req.Context(), sess))
 
 	rr := httptest.NewRecorder()
@@ -84,13 +85,14 @@ func TestStartCloseRunRedirectsOnSuccess(t *testing.T) {
 	handler, sessions := newTestHandler(t, svc)
 
 	form := url.Values{}
-	form.Set("company_id", "7")
+	form.Set("company_id", "9")
 	form.Set("notes", "closing remarks")
 	req := httptest.NewRequest(http.MethodPost, "/accounting/periods/11/close-run", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	sess := loadSession(t, sessions, req)
 	sess.SetUser("99")
+	sess.Set("company_id", "7")
 	req = req.WithContext(shared.ContextWithSession(req.Context(), sess))
 	routeCtx := chi.NewRouteContext()
 	routeCtx.URLParams.Add("id", "11")
@@ -116,7 +118,7 @@ func TestStartCloseRunRedirectsOnSuccess(t *testing.T) {
 
 func TestShowCloseRunDisplaysProgress(t *testing.T) {
 	svc := &stubCloseService{
-		getCloseRunFn: func(ctx context.Context, id int64) (close.CloseRun, error) {
+		getCloseRunFn: func(ctx context.Context, companyID, id int64) (close.CloseRun, error) {
 			return close.CloseRun{
 				ID:       50,
 				PeriodID: 70,
@@ -128,7 +130,7 @@ func TestShowCloseRunDisplaysProgress(t *testing.T) {
 				},
 			}, nil
 		},
-		getPeriodFn: func(ctx context.Context, id int64) (close.Period, error) {
+		getPeriodFn: func(ctx context.Context, companyID, id int64) (close.Period, error) {
 			return close.Period{
 				ID:        id,
 				CompanyID: 3,
@@ -168,11 +170,10 @@ type stubCloseService struct {
 	listPeriodsFn     func(context.Context, int64, int, int) ([]close.Period, error)
 	createPeriodFn    func(context.Context, close.CreatePeriodInput) (close.Period, error)
 	startCloseRunFn   func(context.Context, close.StartCloseRunInput) (close.CloseRun, error)
-	getCloseRunFn     func(context.Context, int64) (close.CloseRun, error)
-	getPeriodFn       func(context.Context, int64) (close.Period, error)
+	getCloseRunFn     func(context.Context, int64, int64) (close.CloseRun, error)
+	getPeriodFn       func(context.Context, int64, int64) (close.Period, error)
 	updateChecklistFn func(context.Context, close.ChecklistUpdateInput) (close.ChecklistItem, error)
-	softCloseFn       func(context.Context, int64, int64) (close.Period, error)
-	hardCloseFn       func(context.Context, int64, int64) (close.Period, error)
+	changeFn          func(string, close.TransitionInput) error
 }
 
 func (s *stubCloseService) ListPeriods(ctx context.Context, companyID int64, limit, offset int) ([]close.Period, error) {
@@ -196,16 +197,16 @@ func (s *stubCloseService) StartCloseRun(ctx context.Context, in close.StartClos
 	return close.CloseRun{}, nil
 }
 
-func (s *stubCloseService) GetCloseRun(ctx context.Context, id int64) (close.CloseRun, error) {
+func (s *stubCloseService) GetCloseRun(ctx context.Context, companyID, id int64) (close.CloseRun, error) {
 	if s.getCloseRunFn != nil {
-		return s.getCloseRunFn(ctx, id)
+		return s.getCloseRunFn(ctx, companyID, id)
 	}
 	return close.CloseRun{}, nil
 }
 
-func (s *stubCloseService) GetPeriod(ctx context.Context, id int64) (close.Period, error) {
+func (s *stubCloseService) GetPeriod(ctx context.Context, companyID, id int64) (close.Period, error) {
 	if s.getPeriodFn != nil {
-		return s.getPeriodFn(ctx, id)
+		return s.getPeriodFn(ctx, companyID, id)
 	}
 	return close.Period{}, nil
 }
@@ -217,18 +218,27 @@ func (s *stubCloseService) UpdateChecklist(ctx context.Context, in close.Checkli
 	return close.ChecklistItem{}, nil
 }
 
-func (s *stubCloseService) SoftClose(ctx context.Context, runID, actorID int64) (close.Period, error) {
-	if s.softCloseFn != nil {
-		return s.softCloseFn(ctx, runID, actorID)
+func (s *stubCloseService) change(name string, in close.TransitionInput) error {
+	if s.changeFn == nil {
+		return nil
 	}
-	return close.Period{}, nil
+	return s.changeFn(name, in)
 }
 
-func (s *stubCloseService) HardClose(ctx context.Context, runID, actorID int64) (close.Period, error) {
-	if s.hardCloseFn != nil {
-		return s.hardCloseFn(ctx, runID, actorID)
-	}
-	return close.Period{}, nil
+func (s *stubCloseService) SoftClose(_ context.Context, in close.TransitionInput) (close.Period, error) {
+	return close.Period{}, s.change("soft", in)
+}
+
+func (s *stubCloseService) HardClose(_ context.Context, in close.TransitionInput) (close.Period, error) {
+	return close.Period{}, s.change("hard", in)
+}
+
+func (s *stubCloseService) Reopen(_ context.Context, in close.TransitionInput) (close.Period, error) {
+	return close.Period{}, s.change("reopen", in)
+}
+
+func (s *stubCloseService) CancelRun(_ context.Context, in close.TransitionInput) error {
+	return s.change("cancel", in)
 }
 
 func newTestHandler(t *testing.T, svc *stubCloseService) (*Handler, *shared.SessionManager) {

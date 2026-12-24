@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	fxcli "github.com/odyssey-erp/odyssey-erp/cmd/odyssey/cli"
@@ -158,16 +157,21 @@ func (v analyticsPeriodValidator) ValidatePeriod(ctx context.Context, period str
 	if v.pool == nil || period == "" {
 		return nil
 	}
-	const query = "SELECT status FROM accounting_periods WHERE period = $1 AND status IN ('OPEN','CLOSED') LIMIT 1"
-	var status string
-	if err := v.pool.QueryRow(ctx, query, period).Scan(&status); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("analytics: period %s not accessible", period)
-		}
-		if v.logger != nil {
-			v.logger.Warn("validate period fallback", slog.Any("error", err))
-		}
-		return nil
+	companyID, ok := shared.CompanyIDFromContext(ctx)
+	if !ok {
+		return errors.New("analytics: no active company")
+	}
+	// A company that keeps no accounting periods yet may look at any month;
+	// one that does, only at months they cover.
+	const query = `SELECT NOT EXISTS (SELECT 1 FROM accounting_periods WHERE company_id = $1 OR company_id IS NULL)
+		OR EXISTS (SELECT 1 FROM accounting_periods WHERE (company_id = $1 OR company_id IS NULL)
+		  AND TO_CHAR(start_date, 'YYYY-MM') <= $2 AND TO_CHAR(end_date, 'YYYY-MM') >= $2)`
+	var accessible bool
+	if err := v.pool.QueryRow(ctx, query, companyID, period).Scan(&accessible); err != nil {
+		return fmt.Errorf("analytics: validate period: %w", err)
+	}
+	if !accessible {
+		return fmt.Errorf("analytics: period %s not accessible", period)
 	}
 	return nil
 }
@@ -325,6 +329,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	idempotencyStore := shared.NewIdempotencyStore(dbpool)
 	closeRepo := closepkg.NewRepository(dbpool)
 	closeService := closepkg.NewService(closeRepo)
+	closeService.SetAuditLogger(auditLogger)
 
 	journalRepo := journals.NewRepository(dbpool)
 	periodRepo := periods.NewRepository(dbpool)

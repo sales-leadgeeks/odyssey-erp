@@ -20,7 +20,7 @@ func (r *SQLRepository) CreateBin(ctx context.Context, bin Bin) (Bin, error) {
 	var out Bin
 	err := r.pool.QueryRow(ctx, `
 		INSERT INTO wms_bins(company_id, warehouse_id, code, name, capacity, active, created_by)
-		SELECT $1,id,$3,$4,$5,$6,$7 FROM warehouses WHERE id=$2 AND company_id=$1
+		SELECT $1,w.id,$3,$4,$5,$6,$7 FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE w.id=$2 AND b.company_id=$1
 		RETURNING id, company_id, warehouse_id, code, name, capacity, active`,
 		bin.CompanyID, bin.WarehouseID, bin.Code, bin.Name, bin.Capacity, bin.Active, nilIfZero(bin.ID)).Scan(
 		&out.ID, &out.CompanyID, &out.WarehouseID, &out.Code, &out.Name, &out.Capacity, &out.Active)

@@ -1255,6 +1255,7 @@ type ArInvoice struct {
 	FxRateDate                 pgtype.Date        `json:"fx_rate_date"`
 	FxRateSource               pgtype.Text        `json:"fx_rate_source"`
 	FxRateLockedAt             pgtype.Timestamptz `json:"fx_rate_locked_at"`
+	LastRemindedAt             pgtype.Timestamptz `json:"last_reminded_at"`
 }
 
 type ArInvoiceLine struct {
@@ -1674,6 +1675,8 @@ type Company struct {
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 	BaseCurrency string             `json:"base_currency"`
+	// Days between overdue reminders for one AR invoice; NULL sends none
+	ArReminderIntervalDays pgtype.Int4 `json:"ar_reminder_interval_days"`
 }
 
 type CompanyModuleFeature struct {
@@ -4610,18 +4613,19 @@ type PortalDocument struct {
 }
 
 type PortalInvitation struct {
-	ID          int64              `json:"id"`
-	CompanyID   int64              `json:"company_id"`
-	Email       string             `json:"email"`
-	DisplayName string             `json:"display_name"`
-	PortalType  string             `json:"portal_type"`
-	CustomerID  pgtype.Int8        `json:"customer_id"`
-	SupplierID  pgtype.Int8        `json:"supplier_id"`
-	TokenHash   string             `json:"token_hash"`
-	ExpiresAt   pgtype.Timestamptz `json:"expires_at"`
-	AcceptedAt  pgtype.Timestamptz `json:"accepted_at"`
-	CreatedBy   pgtype.Int8        `json:"created_by"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	ID             int64              `json:"id"`
+	CompanyID      int64              `json:"company_id"`
+	Email          string             `json:"email"`
+	DisplayName    string             `json:"display_name"`
+	PortalType     string             `json:"portal_type"`
+	CustomerID     pgtype.Int8        `json:"customer_id"`
+	SupplierID     pgtype.Int8        `json:"supplier_id"`
+	TokenHash      string             `json:"token_hash"`
+	ExpiresAt      pgtype.Timestamptz `json:"expires_at"`
+	AcceptedAt     pgtype.Timestamptz `json:"accepted_at"`
+	CreatedBy      pgtype.Int8        `json:"created_by"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	FailedAttempts int32              `json:"failed_attempts"`
 }
 
 type PortalRfqNegotiation struct {

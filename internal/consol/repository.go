@@ -137,33 +137,9 @@ func (r *Repository) MemberCurrencies(ctx context.Context, groupID int64) (map[i
 
 // RebuildConsolidation recomputes balances for the provided period and group.
 func (r *Repository) RebuildConsolidation(ctx context.Context, groupID, periodID int64) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback(ctx)
-		}
-	}()
-
-	qtx := r.queries.WithTx(tx)
-
-	if err = qtx.DeleteConsolBalances(ctx, sqlc.DeleteConsolBalancesParams{
-		PeriodID: periodID,
-		GroupID:  groupID,
-	}); err != nil {
-		return err
-	}
-
-	if err = qtx.CalculateConsolBalances(ctx, sqlc.CalculateConsolBalancesParams{
-		PeriodID: periodID,
-		GroupID:  groupID,
-	}); err != nil {
-		return err
-	}
-
-	return tx.Commit(ctx)
+	// Refreshing covers every group and period; the arguments only say which
+	// one the caller is about to read.
+	return r.queries.RefreshConsolBalances(ctx)
 }
 
 // ListGroupIDs returns the identifiers for all consolidation groups.
@@ -171,7 +147,8 @@ func (r *Repository) ListGroupIDs(ctx context.Context) ([]int64, error) {
 	return r.queries.ListGroupIDs(ctx)
 }
 
-// ActiveConsolidationPeriod returns the period code flagged as OPEN_CONSOL.
+// ActiveConsolidationPeriod returns the period marked OPEN_CONSOL, or the
+// latest one that has begun when none is.
 func (r *Repository) ActiveConsolidationPeriod(ctx context.Context) (string, error) {
 	code, err := r.queries.ActiveConsolidationPeriod(ctx)
 	if err != nil {

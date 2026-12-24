@@ -51,9 +51,9 @@ func (r *Repository) WithTx(ctx context.Context, fn func(context.Context, pgx.Tx
 // ListPeriods returns paginated periods for a company.
 func (r *Repository) ListPeriods(ctx context.Context, companyID int64, limit, offset int) ([]Period, error) {
 	rows, err := r.queries.ListPeriods(ctx, sqlc.ListPeriodsParams{
-		Column1: companyID,
-		Limit:   int32(limit),
-		Offset:  int32(offset),
+		CompanyID: int8FromInt64(companyID),
+		Limit:     int32(limit),
+		Offset:    int32(offset),
 	})
 	if err != nil {
 		return nil, err
@@ -90,7 +90,7 @@ func (r *Repository) LoadPeriod(ctx context.Context, id int64) (Period, error) {
 	row, err := r.queries.LoadPeriod(ctx, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return Period{}, fmt.Errorf("period not found")
+			return Period{}, ErrPeriodNotFound
 		}
 		return Period{}, err
 	}
@@ -111,6 +111,9 @@ func (r *Repository) LoadPeriodByLedgerID(ctx context.Context, periodID int64) (
 func (r *Repository) LoadPeriodForUpdate(ctx context.Context, tx pgx.Tx, id int64) (Period, error) {
 	q := sqlc.New(tx)
 	row, err := q.LoadPeriodForUpdate(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Period{}, ErrPeriodNotFound
+	}
 	if err != nil {
 		return Period{}, err
 	}
@@ -301,7 +304,7 @@ func (r *Repository) UpdateChecklistStatus(ctx context.Context, tx pgx.Tx, in Ch
 	row, err := q.UpdateChecklistStatus(ctx, sqlc.UpdateChecklistStatusParams{
 		ID:      in.ItemID,
 		Status:  sqlc.PeriodCloseChecklistStatus(in.Status),
-		Column3: in.Comment,
+		Comment: in.Comment,
 	})
 	if err != nil {
 		return ChecklistItem{}, err
@@ -323,6 +326,11 @@ func (r *Repository) ChecklistCompletionState(ctx context.Context, tx pgx.Tx, ru
 		return false, err
 	}
 	return pending == 0, nil
+}
+
+// CancelRun marks a run cancelled and keeps the reason with its notes.
+func (r *Repository) CancelRun(ctx context.Context, tx pgx.Tx, companyID, runID int64, reason string) error {
+	return sqlc.New(tx).CancelCloseRun(ctx, sqlc.CancelCloseRunParams{ID: runID, CompanyID: companyID, Reason: reason})
 }
 
 // UpdateRunStatus sets the run status and completion timestamp.

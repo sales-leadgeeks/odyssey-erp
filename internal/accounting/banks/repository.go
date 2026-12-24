@@ -34,6 +34,12 @@ func (r *PGRepository) ImportStatement(ctx context.Context, accountID int64, sta
 		endingBalance += line.Amount
 	}
 
+	// Suggestions come from the invoices of the company that owns the account.
+	var companyID int64
+	if err := tx.QueryRow(ctx, `SELECT company_id FROM bank_accounts WHERE id=$1`, accountID).Scan(&companyID); err != nil {
+		return 0, fmt.Errorf("find bank account: %w", err)
+	}
+
 	statement, err := qtx.CreateBankStatement(ctx, sqlc.CreateBankStatementParams{
 		BankAccountID:   accountID,
 		StatementDate:   pgtype.Date{Time: statementDate, Valid: true},
@@ -50,7 +56,7 @@ func (r *PGRepository) ImportStatement(ctx context.Context, accountID int64, sta
 		var matchedType pgtype.Text
 		var matchedID pgtype.Int8
 		if line.Amount > 0 {
-			invoices, matchErr := qtx.FindUnpaidARInvoicesForMatching(ctx, numericOf(line.Amount))
+			invoices, matchErr := qtx.FindUnpaidARInvoicesForMatching(ctx, sqlc.FindUnpaidARInvoicesForMatchingParams{CompanyID: companyID, Amount: numericOf(line.Amount)})
 			if matchErr != nil {
 				return 0, fmt.Errorf("find matching invoices failed: %w", matchErr)
 			}

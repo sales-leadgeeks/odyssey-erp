@@ -20,9 +20,9 @@ func HandleReportScheduleScanTask(logger *slog.Logger, db *pgxpool.Pool, client 
 		now := time.Now().UTC()
 		rows, err := db.Query(ctx, `SELECT id, report_type, recipients, department_id, cost_center_id, period_offset_months
 			FROM report_schedules WHERE is_active = true AND (
-				last_sent_at IS NULL OR (frequency = 'DAILY' AND last_sent_at < $1 - INTERVAL '1 day')
-				OR (frequency = 'WEEKLY' AND last_sent_at < $1 - INTERVAL '7 days')
-				OR (frequency = 'MONTHLY' AND last_sent_at < $1 - INTERVAL '1 month')) FOR UPDATE SKIP LOCKED`, now)
+				last_sent_at IS NULL OR (frequency = 'DAILY' AND last_sent_at < $1::timestamptz - INTERVAL '1 day')
+				OR (frequency = 'WEEKLY' AND last_sent_at < $1::timestamptz - INTERVAL '7 days')
+				OR (frequency = 'MONTHLY' AND last_sent_at < $1::timestamptz - INTERVAL '1 month')) FOR UPDATE SKIP LOCKED`, now)
 		if err != nil {
 			return err
 		}

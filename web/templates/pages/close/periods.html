@@ -22,10 +22,6 @@
 <form method="get" action="/accounting/periods" class="filters-card filters-form">
     <div class="filters-grid">
         <label class="form-group form-label">
-            Company ID
-            <input class="form-input" type="number" name="company_id" min="0" value="{{ $data.CompanyID }}">
-        </label>
-        <label class="form-group form-label">
             Tahun
             <input class="form-input" type="number" name="year" min="1900" placeholder="2024" value="{{ $data.YearFilter }}">
         </label>
@@ -39,7 +35,6 @@
     <header class="card-heading">
         <div>
             <h2>Daftar Periode</h2>
-            <p class="muted">{{ if gt $data.CompanyID 0 }}Perusahaan #{{ $data.CompanyID }}{{ else }}Semua Perusahaan{{ end }}</p>
         </div>
     </header>
     <div class="responsive-table table-responsive">
@@ -63,7 +58,6 @@
                 <tr>
                     <td>
                         <strong>{{ $row.Period.Name }}</strong>
-                        <div class="muted">Company {{ if gt $row.Period.CompanyID 0 }}#{{ $row.Period.CompanyID }}{{ else }}N/A{{ end }}</div>
                     </td>
                     <td>
                         <div>{{ $row.Period.StartDate.Format "02 Jan 2006" }}</div>
@@ -83,7 +77,6 @@
                         {{ if $row.ShowStartRun }}
                             <form method="post" action="/accounting/periods/{{ $row.Period.ID }}/close-run" class="inline-form">
                                 <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
-                                <input type="hidden" name="company_id" value="{{ if gt $row.Period.CompanyID 0 }}{{ $row.Period.CompanyID }}{{ else }}{{ $data.CompanyID }}{{ end }}">
                                 <button type="submit" class="btn btn--primary">Mulai close / Start close</button>
                             </form>
                         {{ else }}
@@ -106,10 +99,6 @@
     <p class="muted">Gunakan form ini saat periode ledger belum tersedia di sistem.</p>
     <form method="post" action="/accounting/periods" class="grid">
         <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-        <label class="form-label">
-            Company ID
-            <input class="form-input" type="number" name="company_id" min="1" required value="{{ if gt $data.CompanyID 0 }}{{ $data.CompanyID }}{{ else }}1{{ end }}">
-        </label>
         <label class="form-label">
             Nama Periode
             <input class="form-input" type="text" name="name" placeholder="2025-01" required>

@@ -76,17 +76,17 @@ DELETE FROM suppliers WHERE id = $1;
 -- =============================================================================
 
 -- name: MdGetCompany :one
-SELECT id, code, name, address, tax_id, created_at, updated_at 
+SELECT id, code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days
 FROM companies WHERE id = $1;
 
 -- name: CreateCompany :one
-INSERT INTO companies (code, name, address, tax_id, created_at, updated_at) 
-VALUES ($1, $2, $3, $4, $5, $6) 
+INSERT INTO companies (code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days)
+VALUES ($1, $2, $3, $4, $5, $6, sqlc.narg(ar_reminder_interval_days))
 RETURNING id, code, name, address, tax_id, created_at, updated_at;
 
 -- name: UpdateCompany :exec
 UPDATE companies 
-SET code = $1, name = $2, address = $3, tax_id = $4, updated_at = $5 
+SET code = $1, name = $2, address = $3, tax_id = $4, updated_at = $5, ar_reminder_interval_days = sqlc.narg(ar_reminder_interval_days)
 WHERE id = $6;
 
 -- name: DeleteCompany :exec

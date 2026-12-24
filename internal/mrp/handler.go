@@ -458,12 +458,19 @@ func (h *Handler) splitOperation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "operation cannot be split", http.StatusBadRequest)
 		return
 	}
-	if _, err = tx.Exec(r.Context(), `UPDATE mrp_work_order_operations SET sequence=sequence+1 WHERE work_order_id=$1 AND sequence>$2`, workOrderID, sequence); err != nil {
-		shared.WriteErrorStatus(w, 500, err)
-		return
+	// (work_order_id, sequence) is unique and checked row by row, so make room
+	// by moving the later operations far away first and then into place.
+	for _, move := range []string{
+		`UPDATE mrp_work_order_operations SET sequence=sequence+1000001 WHERE work_order_id=$1 AND sequence>$2`,
+		`UPDATE mrp_work_order_operations SET sequence=sequence-1000000 WHERE work_order_id=$1 AND sequence>$2+1000000`,
+	} {
+		if _, err = tx.Exec(r.Context(), move, workOrderID, sequence); err != nil {
+			shared.WriteErrorStatus(w, 500, err)
+			return
+		}
 	}
 	var newID int64
-	err = tx.QueryRow(r.Context(), `INSERT INTO mrp_work_order_operations(company_id,work_order_id,routing_operation_id,work_center_id,sequence,code,name,status,planned_setup_minutes,planned_run_minutes) SELECT company_id,work_order_id,routing_operation_id,work_center_id,sequence+1,code||'-SPLIT',name||' (split)','PENDING',0,$3 FROM mrp_work_order_operations WHERE id=$1 RETURNING id`, id, c, in.RunMinutes).Scan(&newID)
+	err = tx.QueryRow(r.Context(), `INSERT INTO mrp_work_order_operations(company_id,work_order_id,routing_operation_id,work_center_id,sequence,code,name,status,planned_setup_minutes,planned_run_minutes) SELECT company_id,work_order_id,routing_operation_id,work_center_id,sequence+1,code||'-SPLIT',name||' (split)','PENDING',0,$3 FROM mrp_work_order_operations WHERE id=$1 AND company_id=$2 RETURNING id`, id, c, in.RunMinutes).Scan(&newID)
 	if err != nil {
 		shared.WriteErrorStatus(w, 500, err)
 		return

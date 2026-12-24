@@ -123,12 +123,24 @@ type StartCloseRunInput struct {
 	Notes     string
 }
 
-// ChecklistUpdateInput controls checklist status changes.
+// TransitionInput moves a close run or its period. Reason is required where the
+// transition undoes something.
+type TransitionInput struct {
+	CompanyID int64
+	RunID     int64
+	ActorID   int64
+	Reason    string
+}
+
+// ChecklistUpdateInput controls checklist status changes. The item must
+// belong to run RunID of company CompanyID.
 type ChecklistUpdateInput struct {
-	ItemID  int64
-	Status  ChecklistStatus
-	ActorID int64
-	Comment string
+	CompanyID int64
+	RunID     int64
+	ItemID    int64
+	Status    ChecklistStatus
+	ActorID   int64
+	Comment   string
 }
 
 // ErrPeriodHardClosed is returned when writing to a hard closed period.
@@ -151,3 +163,17 @@ var ErrChecklistIncomplete = errors.New("close: checklist not complete")
 
 // ErrActiveRunExists indicates a run already exists for the period.
 var ErrActiveRunExists = errors.New("close: close run already active for this period")
+
+// ErrPeriodNotFound indicates a period that is missing or another company's.
+var ErrPeriodNotFound = errors.New("close: period not found")
+
+// ErrPeriodTransition indicates the period is not in the state the requested
+// change starts from.
+var ErrPeriodTransition = errors.New("close: period is not in the required state")
+
+// ErrRunNotCancellable indicates a run that is finished, or whose period it
+// already closed.
+var ErrRunNotCancellable = errors.New("close: only a running close of an open period can be cancelled")
+
+// ErrReasonRequired indicates a transition without its justification.
+var ErrReasonRequired = errors.New("close: reason required")

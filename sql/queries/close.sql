@@ -6,11 +6,11 @@ FROM accounting_periods ap
 LEFT JOIN LATERAL (
     SELECT id
     FROM period_close_runs r
-    WHERE r.period_id = ap.id
+    WHERE r.period_id = ap.id AND r.status <> 'CANCELLED'
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
-WHERE ($1 = 0 OR company_id = $1)
+WHERE ap.company_id = $1 OR ap.company_id IS NULL
 ORDER BY start_date DESC
 LIMIT $2 OFFSET $3;
 
@@ -22,7 +22,7 @@ FROM accounting_periods ap
 LEFT JOIN LATERAL (
     SELECT id
     FROM period_close_runs r
-    WHERE r.period_id = ap.id
+    WHERE r.period_id = ap.id AND r.status <> 'CANCELLED'
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
@@ -36,7 +36,7 @@ FROM accounting_periods ap
 LEFT JOIN LATERAL (
     SELECT id
     FROM period_close_runs r
-    WHERE r.period_id = ap.id
+    WHERE r.period_id = ap.id AND r.status <> 'CANCELLED'
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
@@ -50,12 +50,12 @@ FROM accounting_periods ap
 LEFT JOIN LATERAL (
     SELECT id
     FROM period_close_runs r
-    WHERE r.period_id = ap.id
+    WHERE r.period_id = ap.id AND r.status <> 'CANCELLED'
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
 WHERE ap.id = $1
-FOR UPDATE;
+FOR UPDATE OF ap;
 
 -- name: InsertPeriodLegacy :one
 INSERT INTO periods (code, start_date, end_date, status)
@@ -69,29 +69,29 @@ RETURNING id;
 
 -- name: UpdateAccountingPeriodStatus :exec
 UPDATE accounting_periods
-SET status = $2,
+SET status = sqlc.arg(status)::accounting_period_status,
     soft_closed_by = CASE
-        WHEN $2 = 'SOFT_CLOSED' THEN $3
-        WHEN $2 = 'OPEN' THEN NULL
+        WHEN sqlc.arg(status)::accounting_period_status = 'SOFT_CLOSED' THEN sqlc.narg(soft_closed_by)
+        WHEN sqlc.arg(status)::accounting_period_status = 'OPEN' THEN NULL
         ELSE soft_closed_by
     END,
     soft_closed_at = CASE
-        WHEN $2 = 'SOFT_CLOSED' THEN NOW()
-        WHEN $2 = 'OPEN' THEN NULL
+        WHEN sqlc.arg(status)::accounting_period_status = 'SOFT_CLOSED' THEN NOW()
+        WHEN sqlc.arg(status)::accounting_period_status = 'OPEN' THEN NULL
         ELSE soft_closed_at
     END,
     closed_by = CASE
-        WHEN $2 = 'HARD_CLOSED' THEN $3
-        WHEN $2 != 'HARD_CLOSED' THEN NULL
+        WHEN sqlc.arg(status)::accounting_period_status = 'HARD_CLOSED' THEN sqlc.narg(soft_closed_by)
+        WHEN sqlc.arg(status)::accounting_period_status != 'HARD_CLOSED' THEN NULL
         ELSE closed_by
     END,
     closed_at = CASE
-        WHEN $2 = 'HARD_CLOSED' THEN NOW()
-        WHEN $2 != 'HARD_CLOSED' THEN NULL
+        WHEN sqlc.arg(status)::accounting_period_status = 'HARD_CLOSED' THEN NOW()
+        WHEN sqlc.arg(status)::accounting_period_status != 'HARD_CLOSED' THEN NULL
         ELSE closed_at
     END,
     updated_at = NOW()
-WHERE id = $1;
+WHERE id = sqlc.arg(id);
 
 -- name: UpdateLegacyPeriodStatus :exec
 UPDATE periods 
@@ -136,11 +136,11 @@ ORDER BY id;
 
 -- name: UpdateChecklistStatus :one
 UPDATE period_close_checklist_items
-SET status = $2,
-    comment = COALESCE(NULLIF($3,''), comment),
-    completed_at = CASE WHEN $2 IN ('DONE','SKIPPED') THEN NOW() ELSE NULL END,
+SET status = sqlc.arg(status)::period_close_checklist_status,
+    comment = COALESCE(NULLIF(sqlc.arg(comment),''), comment),
+    completed_at = CASE WHEN sqlc.arg(status)::period_close_checklist_status IN ('DONE','SKIPPED') THEN NOW() ELSE NULL END,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = sqlc.arg(id)
 RETURNING id, period_close_run_id, code, label, status, assigned_to, completed_at, comment, created_at, updated_at;
 
 -- name: LockChecklistItemRun :one
@@ -151,9 +151,16 @@ SELECT COUNT(*)
 FROM period_close_checklist_items
 WHERE period_close_run_id = $1 AND status NOT IN ('DONE','SKIPPED');
 
+-- name: CancelCloseRun :exec
+UPDATE period_close_runs
+SET status = 'CANCELLED',
+    notes = CONCAT_WS(E'\n', NULLIF(notes, ''), 'Dibatalkan: ' || sqlc.arg(reason)::text),
+    updated_at = NOW()
+WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
+
 -- name: UpdateRunStatus :exec
 UPDATE period_close_runs
-SET status = $2,
-    completed_at = CASE WHEN $2 = 'COMPLETED' THEN NOW() ELSE completed_at END,
+SET status = sqlc.arg(status)::period_close_run_status,
+    completed_at = CASE WHEN sqlc.arg(status)::period_close_run_status = 'COMPLETED' THEN NOW() ELSE completed_at END,
     updated_at = NOW()
-WHERE id = $1;
+WHERE id = sqlc.arg(id);

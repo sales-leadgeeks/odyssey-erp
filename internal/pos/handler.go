@@ -91,7 +91,7 @@ func (h *Handler) createTerminal(w http.ResponseWriter, r *http.Request) {
 		Code, Name string
 		Active     bool
 	}
-	err := h.pool.QueryRow(r.Context(), `INSERT INTO pos_terminals(company_id,code,name,warehouse_id) SELECT $1,$2,$3,w.id FROM warehouses w WHERE ($4::bigint IS NULL OR w.id=$4) AND ($4::bigint IS NULL OR w.company_id=$1) RETURNING id,code,name,active`, companyID, in.Code, in.Name, in.WarehouseID).Scan(&response.ID, &response.Code, &response.Name, &response.Active)
+	err := h.pool.QueryRow(r.Context(), `INSERT INTO pos_terminals(company_id,code,name,warehouse_id) SELECT $1,$2,$3,$4::bigint WHERE $4::bigint IS NULL OR EXISTS (SELECT 1 FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE w.id=$4 AND b.company_id=$1) RETURNING id,code,name,active`, companyID, in.Code, in.Name, in.WarehouseID).Scan(&response.ID, &response.Code, &response.Name, &response.Active)
 	if err != nil {
 		shared.WriteErrorStatus(w, 400, err)
 		return
@@ -565,7 +565,7 @@ func (h *Handler) catalog(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		_ = h.pool.QueryRow(r.Context(), `
 			INSERT INTO pos_terminals(company_id, code, name, warehouse_id, active)
-			VALUES($1, 'POS-01', 'Kasir Utama', (SELECT id FROM warehouses WHERE company_id = $1 ORDER BY id ASC LIMIT 1), TRUE)
+			VALUES($1, 'POS-01', 'Kasir Utama', (SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = $1 ORDER BY w.id ASC LIMIT 1), TRUE)
 			RETURNING id, code, name
 		`, companyID).Scan(&terminalID, &terminalCode, &terminalName)
 	}
@@ -584,7 +584,7 @@ func (h *Handler) catalog(w http.ResponseWriter, r *http.Request) {
 		FROM products p
 		LEFT JOIN categories c ON c.id = p.category_id
 		LEFT JOIN units u ON u.id = p.unit_id
-		WHERE p.is_active = TRUE AND p.deleted_at IS NULL
+		WHERE p.is_active = TRUE AND p.deleted_at IS NULL AND (p.company_id = $1 OR p.company_id IS NULL)
 		ORDER BY p.name ASC
 	`, companyID)
 	if err != nil {

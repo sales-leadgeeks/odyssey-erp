@@ -457,10 +457,10 @@ LIMIT 1;
 
 -- name: UpdateDispositionRequest :one
 UPDATE disposition_requests
-SET status = $2,
-    approved_by = CASE WHEN $2 = 'APPROVED' THEN $3 ELSE approved_by END,
-    approved_at = CASE WHEN $2 = 'APPROVED' THEN NOW() ELSE approved_at END
-WHERE id = $1 AND status = 'PENDING'
+SET status = sqlc.arg(status)::text,
+    approved_by = CASE WHEN sqlc.arg(status)::text = 'APPROVED' THEN sqlc.narg(approved_by) ELSE approved_by END,
+    approved_at = CASE WHEN sqlc.arg(status)::text = 'APPROVED' THEN NOW() ELSE approved_at END
+WHERE id = sqlc.arg(id) AND status = 'PENDING'
 RETURNING id, company_id, document_version_id, requested_by, reason, status,
           approved_by, approved_at, executed_at, executed_by, execution_evidence,
           error_message, created_at;

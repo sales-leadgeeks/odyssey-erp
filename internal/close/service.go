@@ -3,20 +3,47 @@ package close
 import (
 	"context"
 	"errors"
-	"fmt"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
+
+// auditPort records a transition in the transaction that makes it.
+type auditPort interface {
+	RecordTx(ctx context.Context, tx pgx.Tx, log shared.AuditLog) error
+}
 
 // Service orchestrates accounting period lifecycle and close runs.
 type Service struct {
-	repo *Repository
-	now  func() time.Time
+	repo  *Repository
+	audit auditPort
+	now   func() time.Time
+}
+
+// SetAuditLogger makes every period and run transition leave an audit record.
+func (s *Service) SetAuditLogger(audit auditPort) { s.audit = audit }
+
+func (s *Service) recordPeriod(ctx context.Context, tx pgx.Tx, action string, period Period, to PeriodStatus, in TransitionInput) error {
+	return s.record(ctx, tx, action, in.ActorID, "period", period.ID, map[string]any{
+		"from": period.Status, "to": to, "period_id": period.ID, "company_id": in.CompanyID, "close_run_id": in.RunID, "reason": in.Reason,
+	})
+}
+
+func (s *Service) record(ctx context.Context, tx pgx.Tx, action string, actorID int64, entity string, id int64, meta map[string]any) error {
+	if s.audit == nil {
+		return nil
+	}
+	return s.audit.RecordTx(ctx, tx, shared.AuditLog{ActorID: actorID, Action: action, Entity: entity, EntityID: strconv.FormatInt(id, 10), Meta: meta, At: s.now()})
 }
 
 // NewService constructs a Service instance.
 func NewService(repo *Repository) *Service {
+	registerMessages()
 	return &Service{
 		repo: repo,
 		now:  time.Now,
@@ -50,8 +77,13 @@ func (s *Service) CreatePeriod(ctx context.Context, in CreatePeriodInput) (Perio
 	var period Period
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var e error
-		period, e = s.repo.InsertPeriod(ctx, tx, in, PeriodStatusOpen)
-		return e
+		if period, e = s.repo.InsertPeriod(ctx, tx, in, PeriodStatusOpen); e != nil {
+			return e
+		}
+		if in.ActorID == 0 {
+			return nil
+		}
+		return s.record(ctx, tx, "period.create", in.ActorID, "period", period.ID, map[string]any{"to": PeriodStatusOpen, "period_id": period.ID, "company_id": in.CompanyID, "name": in.Name})
 	})
 	if err != nil {
 		return Period{}, err
@@ -71,7 +103,7 @@ func (s *Service) StartCloseRun(ctx context.Context, in StartCloseRunInput) (Clo
 			return err
 		}
 		if period.CompanyID != 0 && period.CompanyID != in.CompanyID {
-			return fmt.Errorf("close: period does not belong to company")
+			return ErrPeriodNotFound
 		}
 		if period.Status == PeriodStatusHardClosed {
 			return ErrPeriodHardClosed
@@ -92,7 +124,7 @@ func (s *Service) StartCloseRun(ctx context.Context, in StartCloseRunInput) (Clo
 			return err
 		}
 		run.Checklist = items
-		return nil
+		return s.record(ctx, tx, "close_run.start", in.ActorID, "close_run", run.ID, map[string]any{"period_id": period.ID, "company_id": in.CompanyID, "notes": in.Notes})
 	})
 	if err != nil {
 		return CloseRun{}, err
@@ -100,14 +132,44 @@ func (s *Service) StartCloseRun(ctx context.Context, in StartCloseRunInput) (Clo
 	return run, nil
 }
 
-// GetCloseRun returns a run with checklist details.
-func (s *Service) GetCloseRun(ctx context.Context, id int64) (CloseRun, error) {
-	return s.repo.LoadCloseRunWithChecklist(ctx, id)
+// GetCloseRun returns a run of the company with checklist details.
+func (s *Service) GetCloseRun(ctx context.Context, companyID, id int64) (CloseRun, error) {
+	run, err := s.repo.LoadCloseRunWithChecklist(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CloseRun{}, ErrRunNotFound
+	}
+	if err != nil {
+		return CloseRun{}, err
+	}
+	if run.CompanyID != companyID {
+		return CloseRun{}, ErrRunNotFound
+	}
+	return run, nil
 }
 
-// GetPeriod returns a single accounting period by identifier.
-func (s *Service) GetPeriod(ctx context.Context, id int64) (Period, error) {
-	return s.repo.LoadPeriod(ctx, id)
+// GetPeriod returns a period of the company, or one no company owns.
+func (s *Service) GetPeriod(ctx context.Context, companyID, id int64) (Period, error) {
+	period, err := s.repo.LoadPeriod(ctx, id)
+	if err != nil {
+		return Period{}, err
+	}
+	if period.CompanyID != 0 && period.CompanyID != companyID {
+		return Period{}, ErrPeriodNotFound
+	}
+	return period, nil
+}
+
+// lockRun locks a run and then its period, the order every transition uses.
+func (s *Service) lockRun(ctx context.Context, tx pgx.Tx, companyID, runID int64) (CloseRun, Period, error) {
+	run, err := s.repo.LoadCloseRunForUpdate(ctx, tx, runID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && run.CompanyID != companyID) {
+		return CloseRun{}, Period{}, ErrRunNotFound
+	}
+	if err != nil {
+		return CloseRun{}, Period{}, err
+	}
+	period, err := s.repo.LoadPeriodForUpdate(ctx, tx, run.PeriodID)
+	return run, period, err
 }
 
 // UpdateChecklist updates a checklist item status, automatically completing the run if applicable.
@@ -120,33 +182,37 @@ func (s *Service) UpdateChecklist(ctx context.Context, in ChecklistUpdateInput) 
 	}
 	var item ChecklistItem
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		run, period, err := s.lockRun(ctx, tx, in.CompanyID, in.RunID)
+		if err != nil {
+			return err
+		}
 		runID, err := s.repo.LockChecklistItemRun(ctx, tx, in.ItemID)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && runID != run.ID) {
+			return ErrRunNotFound
+		}
 		if err != nil {
 			return err
 		}
-		run, err := s.repo.LoadCloseRunForUpdate(ctx, tx, runID)
-		if err != nil {
-			return err
-		}
-		if run.Status == RunStatusCancelled {
+		if run.Status == RunStatusCancelled || period.Status == PeriodStatusHardClosed {
 			return ErrChecklistLocked
 		}
-		item, err = s.repo.UpdateChecklistStatus(ctx, tx, in)
+		if item, err = s.repo.UpdateChecklistStatus(ctx, tx, in); err != nil {
+			return err
+		}
+		done, err := s.repo.ChecklistCompletionState(ctx, tx, run.ID)
 		if err != nil {
 			return err
 		}
-		if run.Status != RunStatusCompleted {
-			done, err := s.repo.ChecklistCompletionState(ctx, tx, run.ID)
-			if err != nil {
+		next := RunStatusInProgress
+		if done {
+			next = RunStatusCompleted
+		}
+		if next != run.Status {
+			if err := s.repo.UpdateRunStatus(ctx, tx, run.ID, next); err != nil {
 				return err
 			}
-			if done {
-				if err := s.repo.UpdateRunStatus(ctx, tx, run.ID, RunStatusCompleted); err != nil {
-					return err
-				}
-			}
 		}
-		return nil
+		return s.record(ctx, tx, "close_run.checklist", in.ActorID, "close_run", run.ID, map[string]any{"item": item.Code, "status": in.Status, "comment": in.Comment, "company_id": in.CompanyID})
 	})
 	if err != nil {
 		return ChecklistItem{}, err
@@ -154,25 +220,28 @@ func (s *Service) UpdateChecklist(ctx context.Context, in ChecklistUpdateInput) 
 	return item, nil
 }
 
-// SoftClose marks the period as soft-closed.
-func (s *Service) SoftClose(ctx context.Context, runID, actorID int64) (Period, error) {
-	if actorID == 0 {
+// transition runs one period status change of a close run.
+func (s *Service) transition(ctx context.Context, in TransitionInput, action string, to PeriodStatus, allowed func(context.Context, pgx.Tx, CloseRun, Period) error) (Period, error) {
+	if in.ActorID == 0 {
 		return Period{}, errors.New("close: actor required")
 	}
 	var periodID int64
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		run, err := s.repo.LoadCloseRunForUpdate(ctx, tx, runID)
+		run, period, err := s.lockRun(ctx, tx, in.CompanyID, in.RunID)
 		if err != nil {
 			return err
 		}
 		if run.Status == RunStatusCancelled {
 			return ErrChecklistLocked
 		}
-		periodID = run.PeriodID
-		if err := s.repo.UpdatePeriodStatus(ctx, tx, run.PeriodID, PeriodStatusSoftClosed, actorID); err != nil {
+		if err := allowed(ctx, tx, run, period); err != nil {
 			return err
 		}
-		return nil
+		if err := s.repo.UpdatePeriodStatus(ctx, tx, period.ID, to, in.ActorID); err != nil {
+			return err
+		}
+		periodID = period.ID
+		return s.recordPeriod(ctx, tx, action, period, to, in)
 	})
 	if err != nil {
 		return Period{}, err
@@ -180,19 +249,42 @@ func (s *Service) SoftClose(ctx context.Context, runID, actorID int64) (Period, 
 	return s.repo.LoadPeriod(ctx, periodID)
 }
 
-// HardClose locks the period and enforces checklist completion.
-func (s *Service) HardClose(ctx context.Context, runID, actorID int64) (Period, error) {
-	if actorID == 0 {
-		return Period{}, errors.New("close: actor required")
-	}
-	var periodID int64
-	err := s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		run, err := s.repo.LoadCloseRunForUpdate(ctx, tx, runID)
-		if err != nil {
-			return err
+// SoftClose moves an OPEN period to SOFT_CLOSED. It never touches a period in
+// any other state: on a hard-closed one it would reopen the ledger.
+func (s *Service) SoftClose(ctx context.Context, in TransitionInput) (Period, error) {
+	return s.transition(ctx, in, "period.soft_close", PeriodStatusSoftClosed, func(_ context.Context, _ pgx.Tx, _ CloseRun, period Period) error {
+		switch period.Status {
+		case PeriodStatusOpen:
+			return nil
+		case PeriodStatusHardClosed:
+			return ErrPeriodHardClosed
 		}
-		if run.Status == RunStatusCancelled {
-			return ErrChecklistLocked
+		return ErrPeriodTransition
+	})
+}
+
+// Reopen returns a SOFT_CLOSED period to OPEN and says why. A hard close is
+// final here.
+func (s *Service) Reopen(ctx context.Context, in TransitionInput) (Period, error) {
+	if in.Reason = strings.TrimSpace(in.Reason); in.Reason == "" {
+		return Period{}, ErrReasonRequired
+	}
+	return s.transition(ctx, in, "period.reopen", PeriodStatusOpen, func(_ context.Context, _ pgx.Tx, _ CloseRun, period Period) error {
+		switch period.Status {
+		case PeriodStatusSoftClosed:
+			return nil
+		case PeriodStatusHardClosed:
+			return ErrPeriodHardClosed
+		}
+		return ErrPeriodTransition
+	})
+}
+
+// HardClose locks the period and enforces checklist completion.
+func (s *Service) HardClose(ctx context.Context, in TransitionInput) (Period, error) {
+	return s.transition(ctx, in, "period.hard_close", PeriodStatusHardClosed, func(ctx context.Context, tx pgx.Tx, run CloseRun, period Period) error {
+		if period.Status == PeriodStatusHardClosed {
+			return ErrPeriodHardClosed
 		}
 		done, err := s.repo.ChecklistCompletionState(ctx, tx, run.ID)
 		if err != nil {
@@ -201,19 +293,32 @@ func (s *Service) HardClose(ctx context.Context, runID, actorID int64) (Period, 
 		if !done {
 			return ErrChecklistIncomplete
 		}
-		if err := s.repo.UpdatePeriodStatus(ctx, tx, run.PeriodID, PeriodStatusHardClosed, actorID); err != nil {
-			return err
-		}
-		if err := s.repo.UpdateRunStatus(ctx, tx, run.ID, RunStatusCompleted); err != nil {
-			return err
-		}
-		periodID = run.PeriodID
-		return nil
+		return s.repo.UpdateRunStatus(ctx, tx, run.ID, RunStatusCompleted)
 	})
-	if err != nil {
-		return Period{}, err
+}
+
+// CancelRun abandons a close that has not closed anything yet, so another can
+// be started. A soft-closed period has to be reopened first.
+func (s *Service) CancelRun(ctx context.Context, in TransitionInput) error {
+	if in.ActorID == 0 {
+		return errors.New("close: actor required")
 	}
-	return s.repo.LoadPeriod(ctx, periodID)
+	if in.Reason = strings.TrimSpace(in.Reason); in.Reason == "" {
+		return ErrReasonRequired
+	}
+	return s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		run, period, err := s.lockRun(ctx, tx, in.CompanyID, in.RunID)
+		if err != nil {
+			return err
+		}
+		if run.Status == RunStatusCancelled || period.Status != PeriodStatusOpen {
+			return ErrRunNotCancellable
+		}
+		if err := s.repo.CancelRun(ctx, tx, in.CompanyID, run.ID, in.Reason); err != nil {
+			return err
+		}
+		return s.record(ctx, tx, "close_run.cancel", in.ActorID, "close_run", run.ID, map[string]any{"from": run.Status, "to": RunStatusCancelled, "period_id": period.ID, "company_id": in.CompanyID, "reason": in.Reason})
+	})
 }
 
 // EnsurePeriodOpenForPosting validates that the ledger period is not hard closed.
@@ -242,3 +347,23 @@ var defaultChecklist = []ChecklistDefinition{
 	{Code: "AP_SUBLEDGER", Label: "AP subledger reconciled"},
 	{Code: "AR_SUBLEDGER", Label: "AR subledger reconciled"},
 }
+
+// registerMessages makes the refusals above readable: anything unregistered is
+// shown to the user as an unexpected error.
+var registerMessages = sync.OnceFunc(func() {
+	for err, message := range map[error]string{
+		ErrPeriodHardClosed:       "Periode sudah hard close dan tidak dapat diubah.",
+		ErrChecklistLocked:        "Checklist tidak dapat diubah pada status ini.",
+		ErrRunNotFound:            "Close run tidak ditemukan.",
+		ErrPeriodNotFound:         "Periode tidak ditemukan.",
+		ErrPeriodOverlap:          "Periode tumpang tindih dengan periode lain.",
+		ErrInvalidChecklistStatus: "Status checklist tidak valid.",
+		ErrChecklistIncomplete:    "Selesaikan semua checklist sebelum hard close.",
+		ErrActiveRunExists:        "Periode ini sudah memiliki close run yang berjalan.",
+		ErrPeriodTransition:       "Status periode sudah berubah. Muat ulang halaman.",
+		ErrRunNotCancellable:      "Hanya close run yang periodenya masih terbuka yang dapat dibatalkan.",
+		ErrReasonRequired:         "Alasan wajib diisi.",
+	} {
+		shared.RegisterUserSafeMessage(err, message)
+	}
+})

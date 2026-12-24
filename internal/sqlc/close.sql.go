@@ -11,6 +11,25 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const cancelCloseRun = `-- name: CancelCloseRun :exec
+UPDATE period_close_runs
+SET status = 'CANCELLED',
+    notes = CONCAT_WS(E'\n', NULLIF(notes, ''), 'Dibatalkan: ' || $1::text),
+    updated_at = NOW()
+WHERE id = $2 AND company_id = $3
+`
+
+type CancelCloseRunParams struct {
+	Reason    string `json:"reason"`
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) CancelCloseRun(ctx context.Context, arg CancelCloseRunParams) error {
+	_, err := q.db.Exec(ctx, cancelCloseRun, arg.Reason, arg.ID, arg.CompanyID)
+	return err
+}
+
 const countPendingChecklistItems = `-- name: CountPendingChecklistItems :one
 SELECT COUNT(*) 
 FROM period_close_checklist_items
@@ -211,19 +230,19 @@ FROM accounting_periods ap
 LEFT JOIN LATERAL (
     SELECT id
     FROM period_close_runs r
-    WHERE r.period_id = ap.id
+    WHERE r.period_id = ap.id AND r.status <> 'CANCELLED'
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
-WHERE ($1 = 0 OR company_id = $1)
+WHERE ap.company_id = $1 OR ap.company_id IS NULL
 ORDER BY start_date DESC
 LIMIT $2 OFFSET $3
 `
 
 type ListPeriodsParams struct {
-	Column1 interface{} `json:"column_1"`
-	Limit   int32       `json:"limit"`
-	Offset  int32       `json:"offset"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+	Limit     int32       `json:"limit"`
+	Offset    int32       `json:"offset"`
 }
 
 type ListPeriodsRow struct {
@@ -245,7 +264,7 @@ type ListPeriodsRow struct {
 }
 
 func (q *Queries) ListPeriods(ctx context.Context, arg ListPeriodsParams) ([]ListPeriodsRow, error) {
-	rows, err := q.db.Query(ctx, listPeriods, arg.Column1, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listPeriods, arg.CompanyID, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +371,7 @@ FROM accounting_periods ap
 LEFT JOIN LATERAL (
     SELECT id
     FROM period_close_runs r
-    WHERE r.period_id = ap.id
+    WHERE r.period_id = ap.id AND r.status <> 'CANCELLED'
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
@@ -408,7 +427,7 @@ FROM accounting_periods ap
 LEFT JOIN LATERAL (
     SELECT id
     FROM period_close_runs r
-    WHERE r.period_id = ap.id
+    WHERE r.period_id = ap.id AND r.status <> 'CANCELLED'
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
@@ -464,12 +483,12 @@ FROM accounting_periods ap
 LEFT JOIN LATERAL (
     SELECT id
     FROM period_close_runs r
-    WHERE r.period_id = ap.id
+    WHERE r.period_id = ap.id AND r.status <> 'CANCELLED'
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
 WHERE ap.id = $1
-FOR UPDATE
+FOR UPDATE OF ap
 `
 
 type LoadPeriodForUpdateRow struct {
@@ -560,60 +579,60 @@ func (q *Queries) PeriodRangeConflict(ctx context.Context, arg PeriodRangeConfli
 
 const updateAccountingPeriodStatus = `-- name: UpdateAccountingPeriodStatus :exec
 UPDATE accounting_periods
-SET status = $2,
+SET status = $1::accounting_period_status,
     soft_closed_by = CASE
-        WHEN $2 = 'SOFT_CLOSED' THEN $3
-        WHEN $2 = 'OPEN' THEN NULL
+        WHEN $1::accounting_period_status = 'SOFT_CLOSED' THEN $2
+        WHEN $1::accounting_period_status = 'OPEN' THEN NULL
         ELSE soft_closed_by
     END,
     soft_closed_at = CASE
-        WHEN $2 = 'SOFT_CLOSED' THEN NOW()
-        WHEN $2 = 'OPEN' THEN NULL
+        WHEN $1::accounting_period_status = 'SOFT_CLOSED' THEN NOW()
+        WHEN $1::accounting_period_status = 'OPEN' THEN NULL
         ELSE soft_closed_at
     END,
     closed_by = CASE
-        WHEN $2 = 'HARD_CLOSED' THEN $3
-        WHEN $2 != 'HARD_CLOSED' THEN NULL
+        WHEN $1::accounting_period_status = 'HARD_CLOSED' THEN $2
+        WHEN $1::accounting_period_status != 'HARD_CLOSED' THEN NULL
         ELSE closed_by
     END,
     closed_at = CASE
-        WHEN $2 = 'HARD_CLOSED' THEN NOW()
-        WHEN $2 != 'HARD_CLOSED' THEN NULL
+        WHEN $1::accounting_period_status = 'HARD_CLOSED' THEN NOW()
+        WHEN $1::accounting_period_status != 'HARD_CLOSED' THEN NULL
         ELSE closed_at
     END,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $3
 `
 
 type UpdateAccountingPeriodStatusParams struct {
-	ID           int64                  `json:"id"`
 	Status       AccountingPeriodStatus `json:"status"`
 	SoftClosedBy pgtype.Int8            `json:"soft_closed_by"`
+	ID           int64                  `json:"id"`
 }
 
 func (q *Queries) UpdateAccountingPeriodStatus(ctx context.Context, arg UpdateAccountingPeriodStatusParams) error {
-	_, err := q.db.Exec(ctx, updateAccountingPeriodStatus, arg.ID, arg.Status, arg.SoftClosedBy)
+	_, err := q.db.Exec(ctx, updateAccountingPeriodStatus, arg.Status, arg.SoftClosedBy, arg.ID)
 	return err
 }
 
 const updateChecklistStatus = `-- name: UpdateChecklistStatus :one
 UPDATE period_close_checklist_items
-SET status = $2,
-    comment = COALESCE(NULLIF($3,''), comment),
-    completed_at = CASE WHEN $2 IN ('DONE','SKIPPED') THEN NOW() ELSE NULL END,
+SET status = $1::period_close_checklist_status,
+    comment = COALESCE(NULLIF($2,''), comment),
+    completed_at = CASE WHEN $1::period_close_checklist_status IN ('DONE','SKIPPED') THEN NOW() ELSE NULL END,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $3
 RETURNING id, period_close_run_id, code, label, status, assigned_to, completed_at, comment, created_at, updated_at
 `
 
 type UpdateChecklistStatusParams struct {
-	ID      int64                      `json:"id"`
 	Status  PeriodCloseChecklistStatus `json:"status"`
-	Column3 interface{}                `json:"column_3"`
+	Comment interface{}                `json:"comment"`
+	ID      int64                      `json:"id"`
 }
 
 func (q *Queries) UpdateChecklistStatus(ctx context.Context, arg UpdateChecklistStatusParams) (PeriodCloseChecklistItem, error) {
-	row := q.db.QueryRow(ctx, updateChecklistStatus, arg.ID, arg.Status, arg.Column3)
+	row := q.db.QueryRow(ctx, updateChecklistStatus, arg.Status, arg.Comment, arg.ID)
 	var i PeriodCloseChecklistItem
 	err := row.Scan(
 		&i.ID,
@@ -648,18 +667,18 @@ func (q *Queries) UpdateLegacyPeriodStatus(ctx context.Context, arg UpdateLegacy
 
 const updateRunStatus = `-- name: UpdateRunStatus :exec
 UPDATE period_close_runs
-SET status = $2,
-    completed_at = CASE WHEN $2 = 'COMPLETED' THEN NOW() ELSE completed_at END,
+SET status = $1::period_close_run_status,
+    completed_at = CASE WHEN $1::period_close_run_status = 'COMPLETED' THEN NOW() ELSE completed_at END,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $2
 `
 
 type UpdateRunStatusParams struct {
-	ID     int64                `json:"id"`
 	Status PeriodCloseRunStatus `json:"status"`
+	ID     int64                `json:"id"`
 }
 
 func (q *Queries) UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams) error {
-	_, err := q.db.Exec(ctx, updateRunStatus, arg.ID, arg.Status)
+	_, err := q.db.Exec(ctx, updateRunStatus, arg.Status, arg.ID)
 	return err
 }

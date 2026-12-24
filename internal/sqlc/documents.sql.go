@@ -2206,23 +2206,23 @@ func (q *Queries) UpdateDispositionExecution(ctx context.Context, arg UpdateDisp
 
 const updateDispositionRequest = `-- name: UpdateDispositionRequest :one
 UPDATE disposition_requests
-SET status = $2,
-    approved_by = CASE WHEN $2 = 'APPROVED' THEN $3 ELSE approved_by END,
-    approved_at = CASE WHEN $2 = 'APPROVED' THEN NOW() ELSE approved_at END
-WHERE id = $1 AND status = 'PENDING'
+SET status = $1::text,
+    approved_by = CASE WHEN $1::text = 'APPROVED' THEN $2 ELSE approved_by END,
+    approved_at = CASE WHEN $1::text = 'APPROVED' THEN NOW() ELSE approved_at END
+WHERE id = $3 AND status = 'PENDING'
 RETURNING id, company_id, document_version_id, requested_by, reason, status,
           approved_by, approved_at, executed_at, executed_by, execution_evidence,
           error_message, created_at
 `
 
 type UpdateDispositionRequestParams struct {
-	ID         int64       `json:"id"`
 	Status     string      `json:"status"`
 	ApprovedBy pgtype.Int8 `json:"approved_by"`
+	ID         int64       `json:"id"`
 }
 
 func (q *Queries) UpdateDispositionRequest(ctx context.Context, arg UpdateDispositionRequestParams) (DispositionRequest, error) {
-	row := q.db.QueryRow(ctx, updateDispositionRequest, arg.ID, arg.Status, arg.ApprovedBy)
+	row := q.db.QueryRow(ctx, updateDispositionRequest, arg.Status, arg.ApprovedBy, arg.ID)
 	var i DispositionRequest
 	err := row.Scan(
 		&i.ID,

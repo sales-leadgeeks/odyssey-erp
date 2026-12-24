@@ -15,7 +15,8 @@ Transitions:
 * OPEN → SOFT_CLOSED (requires `finance.period.close`). Validation ensures all source modules have completed (procurement receipts approved, AP invoices posted, inventory adjustments reconciled). Integrity job must pass with zero imbalances before closing.
 * SOFT_CLOSED → OPEN (reopen) allowed with justification; requires `finance.period.close` and records audit entry with before/after status.
 * SOFT_CLOSED → HARD_CLOSED (requires `finance.period.close`). Optional manual approval step may be toggled via configuration.
-* HARD_CLOSED → SOFT_CLOSED (override) only with `finance.override.lock`, after multi-factor confirmation. Audit log stores reason and links to approval ticket.
+* HARD_CLOSED → SOFT_CLOSED (override) is planned, not implemented: a hard close is final. It is meant to need `finance.override.lock` and a second factor.
+* A close run whose period is still OPEN can be cancelled with a reason; another can then be started.
 
 ## Validation Rules
 * Period date ranges may not overlap and must progress sequentially (previous period end + 1 day == next period start).

@@ -17,45 +17,20 @@ FROM consol_members cm
 JOIN companies c ON c.id = cm.company_id
 WHERE cm.group_id = $1;
 
--- name: DeleteConsolBalances :exec
-DELETE FROM mv_consol_balances WHERE period_id = $1 AND group_id = $2;
-
--- name: CalculateConsolBalances :exec
-INSERT INTO mv_consol_balances (period_id, group_id, group_account_id, local_ccy_amt, group_ccy_amt, members)
-SELECT $1 AS period_id,
-       $2 AS group_id,
-       base.group_account_id,
-       SUM(base.local_amt) AS local_ccy_amt,
-       SUM(base.local_amt) AS group_ccy_amt,
-       jsonb_agg(
-           jsonb_build_object(
-               'company_id', base.company_id,
-               'company_name', base.company_name,
-               'local_ccy_amt', base.local_amt
-           ) ORDER BY base.company_id
-       ) AS members
-FROM (
-    SELECT
-        je.period_id,
-        cm.group_id,
-        am.group_account_id,
-        cm.company_id,
-        c.name AS company_name,
-        SUM(jl.debit - jl.credit) AS local_amt
-    FROM journal_lines jl
-    JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED' AND je.period_id = $1
-    JOIN consol_members cm ON cm.company_id = jl.dim_company_id AND cm.group_id = $2 AND cm.enabled
-    JOIN companies c ON c.id = cm.company_id
-    JOIN account_map am ON am.group_id = cm.group_id AND am.company_id = cm.company_id AND am.local_account_id = jl.account_id
-    GROUP BY je.period_id, cm.group_id, am.group_account_id, cm.company_id, c.name
-) AS base
-GROUP BY base.group_account_id;
+-- mv_consol_balances is a materialized view: it can only be rebuilt whole.
+-- name: RefreshConsolBalances :exec
+REFRESH MATERIALIZED VIEW mv_consol_balances;
 
 -- name: ListGroupIDs :many
 SELECT id FROM consol_groups ORDER BY id;
 
 -- name: ActiveConsolidationPeriod :one
-SELECT code FROM periods WHERE status = 'OPEN_CONSOL' ORDER BY start_date DESC LIMIT 1;
+-- The period marked for consolidation, or the latest one that has begun:
+-- nothing in the application sets the mark.
+SELECT code FROM periods
+WHERE status = 'OPEN_CONSOL' OR start_date <= CURRENT_DATE
+ORDER BY (status = 'OPEN_CONSOL') DESC, start_date DESC
+LIMIT 1;
 
 -- name: Balances :many
 SELECT mv.group_account_id,
