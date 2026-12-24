@@ -73,7 +73,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-10 | Dashboard KPIs use missing columns and hide the errors (`internal/dashboard/service.go:89-150`) | done 764728e |
 | F-11 | Overdue invoice scan selects missing columns (`jobs/scheduler.go:31`) | done 2800dab |
 | F-12 | AR/AP aging in analytics needs a month-end `as_of` the view never has (`sql/queries/analytics.sql:29`) | todo |
-| F-13 | AR payments post no cash journal (`internal/ar/service.go:726`); captured amount ignored for online payments (`ar/events.go:87`); worker AR service lacks ledger, tax, FX and audit wiring (`cmd/worker/main.go:625`) | todo |
+| F-13 | AR payments post no cash journal (`internal/ar/service.go:726`); captured amount ignored for online payments (`ar/events.go:87`); worker AR service lacks ledger, tax, FX and audit wiring (`cmd/worker/main.go:625`) | done: 000154, `TestReceivablesMatchTheirControlAccount`, `TestOnlinePaymentsRecordWhatWasCaptured`; Stripe events carry no order id and are still refused |
 | F-14 | Analytics PDF sends a unit-less `waitDelay` (`internal/analytics/export/pdf.go:56`) | done, checked with Gotenberg in `make live-check` |
 | F-15 | Period validation at start-up queries a missing column (`cmd/odyssey/main.go:161`) | done 2800dab |
 | F-16 | Delivery edit loads no lines and drops changes; creation needs an id the UI never shows; returns restock at sales price (`internal/delivery/orders/service.go:479,946`); failures flash as success (`handler.go:402`) | todo |
@@ -83,12 +83,12 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-20 | Projects: timesheet status never selected so the workflow always fails (`internal/projects/repository.go:43`); no read routes or member management; mock Gantt | todo |
 | F-21 | Portal: profile save uses missing columns (`internal/portal/handler.go:67`), invitees get no company, mock data on `/portal/app` | todo |
 | F-22 | Posting fails on the last day of a period: `time.Now()` compared with a midnight end date (`internal/accounting/journals/service.go:75,137`) | done 0d65782 |
-| F-23 | Voiding a posted AR/AP invoice posts no reversal, and a part-paid invoice can be voided (`internal/ar/service.go:558`, `internal/ap/service.go:503`) | todo |
+| F-23 | Voiding a posted AR/AP invoice posts no reversal, and a part-paid invoice can be voided (`internal/ar/service.go:558`, `internal/ap/service.go:503`) | done: `TestReceivablesMatchTheirControlAccount`, `TestPayablesMatchTheirControlAccount` |
 | F-24 | Soft close on a HARD_CLOSED period reopens it (`internal/close/service.go:172`) | done 2800dab |
 | F-25 | Most journals carry no company (see phase 2) | todo |
 | F-26 | FX: stored rate direction disagrees with `CalculateBaseAmount` (`internal/fx/exchangerateapi.go`); web AR/AP have no resolver (`cmd/odyssey/main.go`); realized FX journals use actor 0 (`internal/ar/fx_payments.go`); revaluation never built | todo |
-| F-27 | Credit note, debit note and AP payment journals post after commit without retry (`internal/ar/credit_note_service.go:197`, `internal/ap/debit_note_service.go:88`, `internal/ap/service.go:727`) | todo |
-| F-28 | GRN-backed AP invoice debits inventory again, GRIR never clears (`internal/integration/hooks.go`) | todo |
+| F-27 | Credit note, debit note and AP payment journals post after commit without retry (`internal/ar/credit_note_service.go:197`, `internal/ap/debit_note_service.go:88`, `internal/ap/service.go:727`) | done for credit notes, debit notes and payments; tax is still recorded after the commit (F-38) |
+| F-28 | GRN-backed AP invoice debits inventory again, GRIR never clears (`internal/integration/hooks.go`) | done: `TestPayablesMatchTheirControlAccount`; a page to clear price differences belongs to purchase-to-pay (Phase 3) |
 | F-29 | Bank transfer always fails without a source id (`internal/finance/banking/service.go:210`); account pickers inert; statement import fails on deposits (`sql/queries/accounting_banks.sql:44`) | todo |
 | F-30 | Balance sheet omits current earnings, no year-end close; trial balance opening fixed at 0 (`internal/accounting/accounts/repository.go:92`) | todo |
 | F-31 | Periods are unique by date across companies (000004) | todo |
@@ -98,6 +98,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-35 | Chart of accounts create/edit links 404 and no write service; no budget or account-mapping UI | doing: accounts can be created and edited; budget and account-mapping pages open |
 | F-36 | Variance rule without thresholds breaks its pages (`internal/sqlc/variance.sql.go`); report schedules page errors once a schedule exists; schedule enable is a no-op | done 377a3cf |
 | F-37 | Period policy documents reopen, override and nightly GL integrity that do not exist (`jobs/gl_integrity.go:9`) | todo |
+| F-38 | Tax documents are recorded and cancelled after the invoice is saved (`internal/ar/service.go`, `internal/ap/service.go`), so a failure leaves an invoice without one | todo |
+| F-39 | Payments cannot be reversed: no void for `ar_payments` or `ap_payments` | todo |
 | F-38 | Treasury settlement marks SETTLED without AP payment or ledger (`cmd/odyssey/main.go`); bank feeds have no connection route | todo |
 | F-39 | AP payment balance checked outside the transaction (`internal/ap/service.go:578`); aging ignores debit notes; customer statement has no filter | todo |
 
