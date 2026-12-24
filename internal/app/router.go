@@ -699,7 +699,7 @@ func NewRouter(params RouterParams) http.Handler {
 		return id
 	}
 	logisticsRoute := func(permissions ...string) chi.Router {
-		return r.With(requireActiveCompany, params.RBACMiddleware.RequireAny(permissions...))
+		return r.With(requireActiveCompany, params.scoped, params.RBACMiddleware.RequireAny(permissions...))
 	}
 
 	logisticsRoute(shared.PermLogisticsFleetView, shared.PermLogisticsFleetManage).Get("/logistics/fleet", func(w http.ResponseWriter, r *http.Request) {
@@ -995,6 +995,7 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.DistributionHandler != nil {
 		r.Route("/distribution", companyScoped(func(r chi.Router) {
+			r.Use(params.scoped)
 			params.DistributionHandler.MountRoutes(r, params.RBACMiddleware.RequireAny)
 		}))
 	}
@@ -1075,7 +1076,7 @@ func NewRouter(params RouterParams) http.Handler {
 		delivery.MountRoutes(r, params.Pool, params.Logger, params.Templates, params.CSRFManager, params.RBACMiddleware, params.InventoryService)
 	})
 	if params.ReportHandler != nil {
-		r.With(params.RBACMiddleware.RequireAny(shared.PermReportView)).Route("/report", params.ReportHandler.MountRoutes)
+		r.With(requireActiveCompany, params.scoped, params.RBACMiddleware.RequireAny(shared.PermReportView)).Route("/report", params.ReportHandler.MountRoutes)
 	}
 	if params.ConsolHandler != nil {
 		params.ConsolHandler.MountRoutes(r)

@@ -70,7 +70,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			r.Use(h.rbac.RequireAny("portal.manage"))
 			r.Post("/admin/invitations", h.createInvitation)
 		})
-		r.Post("/invitations/accept", h.acceptInvitation)
+		r.With(invitationRateLimiter()).Post("/invitations/accept", h.acceptInvitation)
 		r.Get("/customer", h.customer)
 		r.Get("/customer/orders", h.customerOrders)
 		r.Get("/customer/payments", h.customerPayments)
@@ -215,13 +215,23 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		Email, DisplayName, PortalType string
 		CustomerID, SupplierID         *int64
 	}
-	err = tx.QueryRow(r.Context(), `SELECT id,company_id,email,display_name,portal_type,customer_id,supplier_id FROM portal_invitations WHERE token_hash=$1 AND accepted_at IS NULL AND expires_at>NOW() FOR UPDATE`, hash).Scan(&inv.ID, &inv.CompanyID, &inv.Email, &inv.DisplayName, &inv.PortalType, &inv.CustomerID, &inv.SupplierID)
+	err = tx.QueryRow(r.Context(), `SELECT id,company_id,email,display_name,portal_type,customer_id,supplier_id FROM portal_invitations WHERE token_hash=$1 AND accepted_at IS NULL AND expires_at>NOW() AND failed_attempts<$2 FOR UPDATE`, hash, maxInvitationAttempts).Scan(&inv.ID, &inv.CompanyID, &inv.Email, &inv.DisplayName, &inv.PortalType, &inv.CustomerID, &inv.SupplierID)
 	if err != nil {
 		http.Error(w, "invalid or expired invitation", http.StatusBadRequest)
 		return
 	}
 	uid, err := h.invitedUser(r.Context(), tx, inv.Email, inv.DisplayName, in.Password)
 	if errors.Is(err, errInvitedAccount) {
+		// Kept although the acceptance fails: an invitation must not be a way to
+		// try passwords.
+		if _, err := tx.Exec(r.Context(), `UPDATE portal_invitations SET failed_attempts=failed_attempts+1 WHERE id=$1`, inv.ID); err != nil {
+			shared.WriteErrorStatus(w, 500, err)
+			return
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			shared.WriteErrorStatus(w, 500, err)
+			return
+		}
 		http.Error(w, "this email already has an account; accept with that account's password", http.StatusConflict)
 		return
 	}
@@ -229,9 +239,13 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		shared.WriteErrorStatus(w, 500, err)
 		return
 	}
-	_, err = tx.Exec(r.Context(), `INSERT INTO portal_users(company_id,user_id,portal_type,customer_id,supplier_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id,portal_type) DO UPDATE SET company_id=EXCLUDED.company_id,customer_id=EXCLUDED.customer_id,supplier_id=EXCLUDED.supplier_id,active=TRUE`, inv.CompanyID, uid, inv.PortalType, inv.CustomerID, inv.SupplierID)
+	_, err = tx.Exec(r.Context(), `INSERT INTO portal_users(company_id,user_id,portal_type,customer_id,supplier_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id,portal_type,company_id) DO UPDATE SET customer_id=EXCLUDED.customer_id,supplier_id=EXCLUDED.supplier_id,active=TRUE`, inv.CompanyID, uid, inv.PortalType, inv.CustomerID, inv.SupplierID)
 	if err != nil {
 		shared.WriteErrorStatus(w, 400, err)
+		return
+	}
+	if err = admitToCompany(r.Context(), tx, uid, inv.CompanyID); err != nil {
+		shared.WriteErrorStatus(w, 500, err)
 		return
 	}
 	if _, err = tx.Exec(r.Context(), `UPDATE portal_invitations SET accepted_at=NOW() WHERE id=$1`, inv.ID); err != nil {

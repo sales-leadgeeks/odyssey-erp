@@ -9,79 +9,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
+	"net/url"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/crypto/bcrypt"
 )
 
-// portalFixture is two companies with portal accounts of each kind.
-type portalFixture struct {
-	t      *testing.T
-	pool   *pgxpool.Pool
-	router http.Handler
-	peer   int
-	suffix string
-}
-
-const portalPassword = "portal-password-1"
-
-func newPortalFixture(t *testing.T) *portalFixture {
-	router := newSweepApp(t, "full")
-	pool, err := pgxpool.New(context.Background(), os.Getenv("PG_DSN"))
-	require.NoError(t, err)
-	t.Cleanup(pool.Close)
-	return &portalFixture{t: t, pool: pool, router: router, suffix: fmt.Sprint(time.Now().UnixNano())}
-}
-
-func (f *portalFixture) id(query string, args ...any) int64 {
-	f.t.Helper()
-	var v int64
-	require.NoError(f.t, f.pool.QueryRow(context.Background(), query, args...).Scan(&v), query)
-	return v
-}
-
-func (f *portalFixture) exec(query string, args ...any) {
-	f.t.Helper()
-	_, err := f.pool.Exec(context.Background(), query, args...)
-	require.NoError(f.t, err, query)
-}
-
-func (f *portalFixture) email(name string) string { return name + "-" + f.suffix + "@example.test" }
-
-// user creates an account that may work in company, with the permissions.
-func (f *portalFixture) user(name string, company int64, permissions ...string) int64 {
-	f.t.Helper()
-	hash, err := bcrypt.GenerateFromPassword([]byte(portalPassword), bcrypt.MinCost)
-	require.NoError(f.t, err)
-	user := f.id(`INSERT INTO users(email,password_hash,name) VALUES($1,$2,$3) RETURNING id`, f.email(name), string(hash), name)
-	role := f.id(`INSERT INTO roles(name,description) VALUES($1,'portal suite') RETURNING id`, name+"-"+f.suffix)
-	for _, p := range permissions {
-		f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE name=$2`, role, p)
-	}
-	f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, user, role)
-	f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, company, user, role)
-	return user
-}
-
-func (f *portalFixture) signIn(name string) *sweepClient {
-	c := &sweepClient{handler: f.router, peer: &f.peer}
-	c.login(f.t, f.email(name), portalPassword)
-	return c
-}
-
-func (f *portalFixture) company(name string) (company, customer, supplier int64) {
-	company = f.id(`INSERT INTO companies(code,name) VALUES($1,$2) RETURNING id`, name+f.suffix, name)
-	staff := f.id(`INSERT INTO users(email,password_hash) VALUES($1,'x') RETURNING id`, f.email("staff"+name))
-	customer = f.id(`INSERT INTO customers(code,name,company_id,created_by) VALUES($1,$1,$2,$3) RETURNING id`, "C"+name+f.suffix, company, staff)
-	supplier = f.id(`INSERT INTO suppliers(code,name,company_id) VALUES($1,$1,$2) RETURNING id`, "S"+name+f.suffix, company)
-	return company, customer, supplier
-}
-
-func (f *portalFixture) invite(company, customer int64, email string) string {
+func (f *httpSuite) invite(company, customer int64, email string) string {
 	token := "token-" + email
 	sum := sha256.Sum256([]byte(token))
 	f.exec(`INSERT INTO portal_invitations(company_id,email,display_name,portal_type,customer_id,token_hash,expires_at) VALUES($1,$2,'Invited','CUSTOMER',$3,$4,NOW()+INTERVAL '1 hour')`, company, email, customer, hex.EncodeToString(sum[:]))
@@ -89,7 +23,7 @@ func (f *portalFixture) invite(company, customer int64, email string) string {
 }
 
 func TestPortalInvitationNeverChangesAnExistingAccount(t *testing.T) {
-	f := newPortalFixture(t)
+	f := newHTTPSuite(t)
 	company, customer, _ := f.company("A")
 	victim := f.user("victim", company)
 	accept := func(token, password string) int {
@@ -108,23 +42,72 @@ func TestPortalInvitationNeverChangesAnExistingAccount(t *testing.T) {
 	require.Equal(t, before, hash(victim))
 	require.Zero(t, f.id(`SELECT COUNT(*) FROM portal_users WHERE user_id=$1`, victim))
 
-	require.Equal(t, http.StatusOK, accept(token, portalPassword), "the owner of the account can accept")
+	require.Equal(t, http.StatusOK, accept(token, suitePassword), "the owner of the account can accept")
 	require.Equal(t, before, hash(victim))
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM portal_users WHERE user_id=$1 AND customer_id=$2`, victim, customer))
-	require.Equal(t, http.StatusBadRequest, accept(token, portalPassword), "an invitation works once")
+	require.Equal(t, http.StatusBadRequest, accept(token, suitePassword), "an invitation works once")
 
 	// A deactivated account stays that way.
 	left := f.user("left", company)
 	f.exec(`UPDATE users SET is_active=FALSE WHERE id=$1`, left)
-	require.Equal(t, http.StatusConflict, accept(f.invite(company, customer, f.email("left")), portalPassword))
+	require.Equal(t, http.StatusConflict, accept(f.invite(company, customer, f.email("left")), suitePassword))
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM users WHERE id=$1 AND NOT is_active`, left))
 
 	require.Equal(t, http.StatusOK, accept(f.invite(company, customer, f.email("fresh")), "fresh-password-1"))
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM users WHERE email=$1 AND is_active`, f.email("fresh")))
 }
 
+// TestInvitedCustomerUsesThePortal follows one person from two invitations to
+// their data in both companies. Nothing but the invitation is prepared.
+func TestInvitedCustomerUsesThePortal(t *testing.T) {
+	f := newHTTPSuite(t)
+	a, customerA, _ := f.company("A")
+	b, customerB, _ := f.company("B")
+	for customer, number := range map[int64]string{customerA: "INV-A-", customerB: "INV-B-"} {
+		f.exec(`INSERT INTO ar_invoices(number,customer_id,total,status,due_at) VALUES($1,$2,10,'POSTED',NOW()),($3,$2,10,'DRAFT',NOW())`, number+f.suffix, customer, "DRAFT-"+number+f.suffix)
+	}
+	guest := &sweepClient{handler: f.router, peer: &f.peer}
+	guest.open(t)
+	for _, invitation := range []struct {
+		company, customer int64
+		email             string
+	}{{a, customerA, f.email("guest")}, {b, customerB, "Guest-" + f.suffix + "@example.test"}} {
+		token := f.invite(invitation.company, invitation.customer, invitation.email)
+		require.Equal(t, http.StatusOK, guest.sendJSON(http.MethodPost, "/portal/invitations/accept", fmt.Sprintf(`{"token":%q,"password":%q}`, token, suitePassword)).Code)
+	}
+	c := f.signIn("guest")
+	for company, want := range map[int64][2]string{a: {"INV-A-", "INV-B-"}, b: {"INV-B-", "INV-A-"}} {
+		c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(company)}}, nil)
+		w := c.do(http.MethodGet, "/portal/customer", nil, nil)
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Contains(t, w.Body.String(), `"`+want[0]+f.suffix)
+		require.NotContains(t, w.Body.String(), `"`+want[1]+f.suffix)
+		require.NotContains(t, w.Body.String(), "DRAFT-")
+		require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/portal/chat", nil, nil).Code)
+		require.Equal(t, http.StatusForbidden, c.do(http.MethodGet, "/finance/ar/invoices", nil, nil).Code, "a portal account sees nothing internal")
+	}
+}
+
+func TestPortalInvitationIsNoPasswordOracle(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, customer, _ := f.company("A")
+	f.user("victim", company)
+	token := f.invite(company, customer, f.email("victim"))
+	accept := func(c *sweepClient, password string) int {
+		return c.sendJSON(http.MethodPost, "/portal/invitations/accept", fmt.Sprintf(`{"token":%q,"password":%q}`, token, password)).Code
+	}
+	for range 5 { // each from an address of its own, so only the invitation counts them
+		c := &sweepClient{handler: f.router, peer: &f.peer}
+		c.open(t)
+		require.Equal(t, http.StatusConflict, accept(c, "not-the-password"))
+	}
+	c := &sweepClient{handler: f.router, peer: &f.peer}
+	c.open(t)
+	require.Equal(t, http.StatusBadRequest, accept(c, suitePassword), "the invitation is spent, even for the right password")
+}
+
 func TestPortalInvitationNamesTheCompanysOwnParty(t *testing.T) {
-	f := newPortalFixture(t)
+	f := newHTTPSuite(t)
 	company, own, _ := f.company("A")
 	_, foreign, _ := f.company("B")
 	f.user("manager", company, "portal.manage")
@@ -137,7 +120,7 @@ func TestPortalInvitationNamesTheCompanysOwnParty(t *testing.T) {
 }
 
 func TestPortalConversationsAreSeparate(t *testing.T) {
-	f := newPortalFixture(t)
+	f := newHTTPSuite(t)
 	company, one, _ := f.company("A")
 	_, foreign, _ := f.company("B")
 	staff := f.user("manager", company, "portal.manage")
@@ -183,7 +166,7 @@ func TestPortalConversationsAreSeparate(t *testing.T) {
 }
 
 func TestPortalOffersComeFromTheInvitedSupplier(t *testing.T) {
-	f := newPortalFixture(t)
+	f := newHTTPSuite(t)
 	company, _, supplier := f.company("A")
 	otherCompany, _, otherSupplier := f.company("B")
 	staff := f.user("buyer", company)

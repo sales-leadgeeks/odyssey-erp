@@ -55,8 +55,12 @@ func TestKPIsAreScopedToOneCompany(t *testing.T) {
 		}
 		exec(`INSERT INTO ar_invoices(number,customer_id,total,status,due_at) VALUES($1,$2,$3,'POSTED',NOW()-INTERVAL '2 days')`, "AR1"+tag, customer, 100*n)
 		exec(`INSERT INTO ar_invoices(number,customer_id,total,status,due_at) VALUES($1,$2,$3,'POSTED',NOW()+INTERVAL '9 days')`, "AR2"+tag, customer, 10*n)
-		exec(`INSERT INTO ap_invoices(number,supplier_id,total,status,due_at,company_id) VALUES($1,$2,$3,'POSTED',CURRENT_DATE+3,$4)`, "AP1"+tag, supplier, 1000*n, company)
-		exec(`INSERT INTO ap_invoices(number,supplier_id,total,status,due_at,company_id) VALUES($1,$2,$3,'POSTED',CURRENT_DATE+30,$4)`, "AP2"+tag, supplier, 5*n, company)
+		// As the application writes them: without a company, one in USD.
+		exec(`INSERT INTO ap_invoices(number,supplier_id,total,status,due_at) VALUES($1,$2,$3,'POSTED',CURRENT_DATE+3)`, "AP1"+tag, supplier, 1000*n)
+		exec(`INSERT INTO ap_invoices(number,supplier_id,total,status,due_at,currency,fx_rate) VALUES($1,$2,$3,'POSTED',CURRENT_DATE+30,'USD',5)`, "AP2"+tag, supplier, n)
+		// Never stocked, and discontinued: only the first is low.
+		exec(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id,min_stock) VALUES($1,'KPI',$2,$3,1,$4,5)`, "Q"+tag, category, unit, company)
+		exec(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id,min_stock,is_active) VALUES($1,'KPI',$2,$3,1,$4,5,FALSE)`, "R"+tag, category, unit, company)
 		return company
 	}
 
@@ -78,7 +82,7 @@ func TestKPIsAreScopedToOneCompany(t *testing.T) {
 		require.InDelta(t, 1005*n, *k.APOutstanding, 0.001)
 		require.InDelta(t, 1000*n, *k.APDueThisWeek, 0.001)
 		require.Equal(t, 2, *k.InvoicesPending)
-		require.Equal(t, 1, *k.LowStockItems)
+		require.Equal(t, 2, *k.LowStockItems)
 		require.InDelta(t, 10*n, *k.TotalInventoryValue, 0.001)
 		require.Equal(t, n, *k.POPendingApproval)
 		require.Zero(t, *k.RevenueThisMonth)

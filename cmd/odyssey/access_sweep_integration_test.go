@@ -209,6 +209,7 @@ var publicRoutes = map[string]string{
 	"POST /auth/login":                "sign-in",
 	"POST /auth/logout":               "ends a session that may already be gone",
 	"POST /portal/invitations/accept": "the invitation token is the credential",
+	"GET /metrics/prometheus":         "refuses with 403; TestMetricsToken covers its credential",
 	"GET /api/v1/openapi.json":        "API description",
 	"GET /api/v2/openapi.json":        "API description",
 }
@@ -246,8 +247,17 @@ var selfService = map[string]string{
 // still calls them to prove that a caller without a credential gets nothing.
 var machineEndpoints = regexp.MustCompile(`^(/api/v[12]/|/webhooks/connectors/|/finance/bankfeeds/webhooks/)`)
 
-func machineRefused(w *httptest.ResponseRecorder) bool {
-	return w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden || w.Code == http.StatusBadRequest || w.Code == http.StatusNotFound
+// machineRefused calls the endpoint the way a system does, with no session or
+// CSRF token and a credential that is not valid, and expects its own refusal.
+func machineRefused(c *sweepClient, e app.RouteEntry) (*httptest.ResponseRecorder, bool) {
+	stranger := &sweepClient{handler: c.handler, peer: c.peer}
+	w := stranger.do(e.Method, sweepPath(e.Pattern), nil, http.Header{"X-Api-Key": {"odk_unknown"}, "Accept": {"application/json"}})
+	if strings.HasPrefix(e.Pattern, "/api/") {
+		return w, w.Code == http.StatusUnauthorized
+	}
+	// An unknown provider or connection. 403 would be the CSRF check, which a
+	// provider cannot pass.
+	return w, w.Code == http.StatusBadRequest || w.Code == http.StatusNotFound || w.Code == http.StatusUnauthorized
 }
 
 func TestAccessSweepAnonymous(t *testing.T) {
@@ -263,9 +273,22 @@ func TestAccessSweepAnonymous(t *testing.T) {
 				}
 				c := &sweepClient{handler: router, peer: &peer}
 				c.open(t)
-				w := c.do(e.Method, sweepPath(e.Pattern), nil, nil)
-				if refused(w) || (machineEndpoints.MatchString(e.Pattern) && machineRefused(w)) {
+				if machineEndpoints.MatchString(e.Pattern) {
+					if w, ok := machineRefused(c, e); !ok {
+						open = append(open, fmt.Sprintf("%s -> %d (machine caller)", key, w.Code))
+					}
 					continue
+				}
+				w := c.do(e.Method, sweepPath(e.Pattern), nil, nil)
+				if refused(w) {
+					if e.Method != http.MethodGet {
+						continue
+					}
+					// The same address opened in a browser leads to sign-in.
+					w = c.do(e.Method, sweepPath(e.Pattern), nil, http.Header{"Accept": {"text/html"}})
+					if w.Code == http.StatusSeeOther && strings.HasPrefix(w.Header().Get("Location"), "/auth/login") {
+						continue
+					}
 				}
 				open = append(open, fmt.Sprintf("%s -> %d", key, w.Code))
 			}
@@ -297,4 +320,50 @@ func TestAccessSweepWithoutPermission(t *testing.T) {
 			require.Empty(t, open, "%d routes answer a user without permissions:\n%s", len(open), strings.Join(open, "\n"))
 		})
 	}
+}
+
+// TestScopedProfileReadsPermissionsInTheActiveCompany gives a user ledger
+// rights in one company only and lets them work in another. v0.11-finance is
+// the profile that promises to tell the two apart.
+func TestScopedProfileReadsPermissionsInTheActiveCompany(t *testing.T) {
+	f := newHTTPSuiteFor(t, "v0.11-finance")
+	home, _, _ := f.company("A")
+	away, _, _ := f.company("B")
+	user := f.user("member", home)
+	role := f.id(`INSERT INTO roles(name,description) VALUES($1,'suite') RETURNING id`, "ledger-"+f.suffix)
+	for _, p := range []string{"finance.gl.view", "finance.gl.edit", "logistics.fleet.view", "logistics.freight.view", "report.view", "pos.view"} {
+		f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE name=$2`, role, p)
+	}
+	f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, user, role)
+	f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, away, user, role)
+	c := f.signIn("member")
+	pages := []string{"/accounting/gl", "/finance/banking/accounts", "/logistics/fleet", "/logistics/freight", "/report/ping", "/pos/terminal"}
+	in := func(company int64, want int) {
+		t.Helper()
+		c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(company)}}, nil)
+		for _, page := range pages {
+			require.Equal(t, want, c.do(http.MethodGet, page, nil, nil).Code, "company %d, %s", company, page)
+		}
+	}
+	in(home, http.StatusForbidden)
+	require.Equal(t, http.StatusForbidden, c.do(http.MethodPost, "/finance/banking/accounts", url.Values{"name": {"x"}}, nil).Code)
+	in(away, http.StatusOK)
+}
+
+func TestMetricsToken(t *testing.T) {
+	t.Setenv("METRICS_TOKEN", "scrape-me")
+	f := newHTTPSuiteFor(t, "v0.10-core")
+	company, _, _ := f.company("A")
+	f.user("operator", company, "system.operations.view")
+	f.user("other", company)
+	scrape := func(authorization string) int {
+		c := &sweepClient{handler: f.router, peer: &f.peer}
+		return c.do(http.MethodGet, "/metrics/prometheus", nil, http.Header{"Authorization": {authorization}}).Code
+	}
+	require.Equal(t, http.StatusOK, scrape("Bearer scrape-me"))
+	for _, wrong := range []string{"", "Bearer ", "Bearer scrape-m", "Bearer scrape-me ", "scrape-me", "Basic scrape-me"} {
+		require.Equal(t, http.StatusForbidden, scrape(wrong), wrong)
+	}
+	require.Equal(t, http.StatusOK, f.signIn("operator").do(http.MethodGet, "/metrics/prometheus", nil, nil).Code)
+	require.Equal(t, http.StatusForbidden, f.signIn("other").do(http.MethodGet, "/metrics/prometheus", nil, nil).Code)
 }

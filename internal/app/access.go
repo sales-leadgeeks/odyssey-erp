@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -32,6 +33,19 @@ var publicPrefixes = []string{
 	"/api/v2/",                     // API key
 }
 
+// isMachineRequest reports a call that authenticates a system instead of a
+// browser session: a provider callback, or a public API call with a key. No
+// browser attaches those credentials on its own, so CSRF does not apply.
+func isMachineRequest(r *http.Request) bool {
+	if isBankFeedWebhookPath(r.URL.Path) {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/webhooks/connectors/"); ok && rest != "" {
+		return true
+	}
+	return r.Header.Get("X-API-Key") != "" && (strings.HasPrefix(r.URL.Path, "/api/v1/") || strings.HasPrefix(r.URL.Path, "/api/v2/"))
+}
+
 func isPublicPath(path string) bool {
 	if path == "/legal" {
 		return true
@@ -49,20 +63,31 @@ func isPublicPath(path string) bool {
 	return false
 }
 
-// requireSignIn refuses anonymous callers on every path that is not public:
-// a browser page view goes to the sign-in form, anything else gets 401.
+// requireSignIn refuses anonymous callers on every path that is not public. A
+// browser page view goes to the sign-in form; a script gets 401, because it
+// would follow the redirect and mistake the form for its answer.
 func requireSignIn(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if sess := shared.SessionFromContext(r.Context()); (sess != nil && sess.User() != "") || isPublicPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/") {
+		if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
 			http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
 			return
 		}
 		shared.WriteHTTPError(w, http.StatusUnauthorized, "")
 	})
+}
+
+// scoped marks a route so its permissions are read in the active company, on
+// the profiles that check them there. Every guard for company data below has
+// to use it: without it, a role held in one company would open another.
+func (p RouterParams) scoped(next http.Handler) http.Handler {
+	if p.Config != nil && releaseProfileScopesPermissions(p.Config.ReleaseProfile) {
+		return rbac.ScopedRoute(next)
+	}
+	return next
 }
 
 // readWrite requires one of the read permissions to view and one of the write
@@ -72,13 +97,13 @@ func (p RouterParams) readWrite(read, write []string) func(http.Handler) http.Ha
 	return func(next http.Handler) http.Handler {
 		reader := p.RBACMiddleware.RequireAny(append(append([]string{}, read...), write...)...)(next)
 		writer := p.RBACMiddleware.RequireAny(write...)(next)
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		return p.scoped(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodGet || r.Method == http.MethodHead {
 				reader.ServeHTTP(w, r)
 				return
 			}
 			writer.ServeHTTP(w, r)
-		})
+		}))
 	}
 }
 
@@ -104,5 +129,5 @@ func (p RouterParams) metricsAccess(next http.Handler) http.Handler {
 // modulePage serves a page that is only a template: the data comes from the
 // module's own API.
 func (p RouterParams) modulePage(r chi.Router, path, template, title string, permissions ...string) {
-	r.With(requireActiveCompany, p.RBACMiddleware.RequireAny(permissions...)).Get(path, moduleDashboardHandler(p, template, title, path))
+	r.With(requireActiveCompany, p.scoped, p.RBACMiddleware.RequireAny(permissions...)).Get(path, moduleDashboardHandler(p, template, title, path))
 }

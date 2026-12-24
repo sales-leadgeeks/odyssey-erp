@@ -110,39 +110,46 @@ func (s *Service) GetKPIs(ctx context.Context, companyID int64, access Access) (
 		}
 	}
 	if access.Receivables {
-		// An AR invoice belongs to the company of its customer.
+		// An AR invoice belongs to the company of its customer. Balances are in
+		// the invoice currency; the rate locked on it gives the company's own.
 		if err := read("receivables", `
-			SELECT COALESCE(SUM(b.balance), 0),
-			       COALESCE(SUM(b.balance) FILTER (WHERE b.due_at < CURRENT_DATE), 0),
-			       COALESCE(SUM(b.balance) FILTER (WHERE b.due_at >= CURRENT_DATE), 0)
-			FROM v_ar_invoice_balance b JOIN customers c ON c.id = b.customer_id
+			SELECT COALESCE(SUM(b.balance * COALESCE(i.fx_rate, 1)), 0),
+			       COALESCE(SUM(b.balance * COALESCE(i.fx_rate, 1)) FILTER (WHERE b.due_at < CURRENT_DATE), 0),
+			       COALESCE(SUM(b.balance * COALESCE(i.fx_rate, 1)) FILTER (WHERE b.due_at >= CURRENT_DATE), 0)
+			FROM v_ar_invoice_balance b JOIN ar_invoices i ON i.id = b.id JOIN customers c ON c.id = b.customer_id
 			WHERE c.company_id = $1 AND b.status = 'POSTED'`,
 			&kpi.AROutstanding, &kpi.AROverdue, &kpi.ARCurrent); err != nil {
 			return nil, err
 		}
 	}
 	if access.Payables {
+		// ap_invoices.company_id is only set on some paths, so the supplier
+		// decides where it is not.
 		if err := read("payables", `
-			SELECT COALESCE(SUM(b.balance), 0),
-			       COALESCE(SUM(b.balance) FILTER (WHERE b.due_at <= CURRENT_DATE + 7), 0),
+			SELECT COALESCE(SUM(b.balance * COALESCE(i.fx_rate, 1)), 0),
+			       COALESCE(SUM(b.balance * COALESCE(i.fx_rate, 1)) FILTER (WHERE b.due_at <= CURRENT_DATE + 7), 0),
 			       COUNT(*) FILTER (WHERE b.balance > 0)
-			FROM v_ap_invoice_balance b JOIN ap_invoices i ON i.id = b.id
-			WHERE i.company_id = $1 AND b.status = 'POSTED'`,
+			FROM v_ap_invoice_balance b JOIN ap_invoices i ON i.id = b.id JOIN suppliers s ON s.id = i.supplier_id
+			WHERE COALESCE(i.company_id, s.company_id) = $1 AND b.status = 'POSTED'`,
 			&kpi.APOutstanding, &kpi.APDueThisWeek, &kpi.InvoicesPending); err != nil {
 			return nil, err
 		}
 	}
 	if access.Inventory {
 		if err := read("low stock", `
-			SELECT COUNT(*) FROM (
-				SELECT p.id
-				FROM products p
-				JOIN inventory_balances ib ON ib.product_id = p.id
+			WITH stock AS (
+				SELECT ib.product_id, SUM(ib.qty) AS qty
+				FROM inventory_balances ib
 				JOIN warehouses w ON w.id = ib.warehouse_id
 				JOIN branches b ON b.id = w.branch_id
-				WHERE b.company_id = $1 AND p.min_stock > 0
-				GROUP BY p.id, p.min_stock
-				HAVING SUM(ib.qty) < p.min_stock) low`,
+				WHERE b.company_id = $1
+				GROUP BY ib.product_id)
+			SELECT COUNT(*)
+			FROM products p LEFT JOIN stock s ON s.product_id = p.id
+			WHERE p.is_active AND p.deleted_at IS NULL AND p.min_stock > 0
+			  AND COALESCE(s.qty, 0) < p.min_stock
+			  -- A shared product concerns a company once it stocks it.
+			  AND (p.company_id = $1 OR (p.company_id IS NULL AND s.product_id IS NOT NULL))`,
 			&kpi.LowStockItems); err != nil {
 			return nil, err
 		}

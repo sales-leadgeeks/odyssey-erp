@@ -105,10 +105,9 @@ func MiddlewareStack(cfg MiddlewareConfig) []func(http.Handler) http.Handler {
 
 	csrfMiddleware := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// The bank-feed handler performs provider-specific verification before
-			// persisting the raw event. Browser CSRF tokens are not applicable to
-			// these machine-to-machine callbacks.
-			if isBankFeedWebhookPath(r.URL.Path) {
+			// Machine callers prove who they are with a signature or a key, which
+			// their handlers verify.
+			if isMachineRequest(r) {
 				next.ServeHTTP(w, r)
 				return
 			}

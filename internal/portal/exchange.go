@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/httprate"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 
@@ -22,7 +23,36 @@ const (
 	permPortalManage  = "portal.manage"
 	maxPortalMessage  = 4000
 	maxPortalMetadata = 4096
+
+	maxInvitationAttempts = 5
+	// portalRole holds no permission. It exists so that a portal account has an
+	// assignment in the company, without which it could not select one.
+	portalRole = "portal user"
 )
+
+// invitationRateLimiter is as strict as the one on sign-in: accepting an
+// invitation can check a password too.
+func invitationRateLimiter() func(http.Handler) http.Handler {
+	return httprate.Limit(5, time.Minute, httprate.WithKeyFuncs(httprate.KeyByIP))
+}
+
+// admitToCompany lets the account work in the company as a portal user. It
+// gives no permission; portal routes check the membership themselves.
+func admitToCompany(ctx context.Context, tx pgx.Tx, userID, companyID int64) error {
+	var roleID int64
+	err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE LOWER(TRIM(name))=$1 ORDER BY id LIMIT 1`, portalRole).Scan(&roleID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `INSERT INTO roles(name,description) VALUES($1,'Customers, suppliers and employees who only use the portal') RETURNING id`, portalRole).Scan(&roleID)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id)
+		SELECT $1,$2,$3 WHERE NOT EXISTS (
+			SELECT 1 FROM rbac_user_role_assignments WHERE company_id=$1 AND user_id=$2 AND branch_id IS NULL
+			  AND COALESCE(valid_from,'-infinity')<=NOW() AND (valid_to IS NULL OR valid_to>NOW()))`, companyID, userID, roleID)
+	return err
+}
 
 var errInvitedAccount = errors.New("portal: invited email has an account with another password")
 
@@ -80,21 +110,29 @@ func (h *Handler) updateProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 // chatThread returns the conversation the caller takes part in. A customer or
-// supplier has exactly one, with the company, whatever the request asks for.
+// supplier has one with the company; an account that is both picks one, and
+// asking for anyone else's gets the caller's own.
 // Staff who manage the portal choose one by naming the customer or supplier.
 func (h *Handler) chatThread(r *http.Request, requested string) (string, error) {
 	_, cid, ok := portalUser(r)
 	if !ok {
 		return "", shared.ErrUnauthorized
 	}
+	var own []string
 	for _, kind := range []string{"CUSTOMER", "SUPPLIER"} {
 		_, _, id, err := h.access(r, kind)
 		if err == nil && id > 0 {
-			return fmt.Sprintf("%s:%d", strings.ToLower(kind), id), nil
+			own = append(own, fmt.Sprintf("%s:%d", strings.ToLower(kind), id))
 		}
 		if err != nil && !errors.Is(err, shared.ErrUnauthorized) {
 			return "", err
 		}
+	}
+	if slices.Contains(own, requested) {
+		return requested, nil
+	}
+	if len(own) > 0 {
+		return own[0], nil
 	}
 	granted, err := h.rbac.Granted(r)
 	if err != nil {
@@ -109,11 +147,11 @@ func (h *Handler) chatThread(r *http.Request, requested string) (string, error) 
 	if err != nil || table == "" {
 		return "", shared.ErrInvalidInput
 	}
-	var own bool
-	if err := h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM `+table+` WHERE id=$1 AND company_id=$2)`, id, cid).Scan(&own); err != nil {
+	var ours bool
+	if err := h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM `+table+` WHERE id=$1 AND company_id=$2)`, id, cid).Scan(&ours); err != nil {
 		return "", err
 	}
-	if !own {
+	if !ours {
 		return "", shared.ErrNotFound
 	}
 	return fmt.Sprintf("%s:%d", kind, id), nil

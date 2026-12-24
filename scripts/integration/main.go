@@ -25,8 +25,10 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,7 +37,8 @@ import (
 // liveServerTests need ODYSSEY_E2E_URL and are run by the E2E route sweep.
 var liveServerTests = regexp.MustCompile(`^(TestRegressionFlow|TestVisual\w*)$`)
 
-const dbPrefix = "odyssey_itest_"
+// dbPrefix names this run's databases, so two runs can share a server.
+var dbPrefix = fmt.Sprintf("odyssey_itest_%d_", os.Getpid())
 
 type shard struct {
 	name  string
@@ -109,6 +112,7 @@ func execute(ctx context.Context, run string, shardCount int, logDir string) err
 		return fmt.Errorf("connect: %w", err)
 	}
 	defer func() { _ = admin.Close(context.WithoutCancel(ctx)) }()
+	dropAbandoned(ctx, admin)
 	template := dbPrefix + "template"
 	if err := recreate(ctx, admin, template, ""); err != nil {
 		return err
@@ -217,15 +221,12 @@ func compile(ctx context.Context, pkg, bin string, filter *regexp.Regexp) ([]str
 	return tests, scanner.Err()
 }
 
-// split deals tests out round-robin. Small packages stay whole.
+// split deals tests out round-robin, at least three to a database.
 func split(pkg string, tests []string, shards int) []*shard {
 	if len(tests) == 0 {
 		return nil
 	}
-	n := 1
-	if len(tests) > 60 {
-		n = max(shards, 1)
-	}
+	n := max(1, min(shards, len(tests)/3))
 	out := make([]*shard, n)
 	for i := range out {
 		out[i] = &shard{pkg: pkg, name: fmt.Sprintf("%s#%d", pkg, i)}
@@ -270,6 +271,31 @@ func recreate(ctx context.Context, admin *pgx.Conn, name, template string) error
 	}
 	_, err := admin.Exec(ctx, statement)
 	return err
+}
+
+var ownDatabase = regexp.MustCompile(`^odyssey_itest_([0-9]+)_`)
+
+// dropAbandoned removes the databases of runs that were killed before they
+// could clean up: those named after a process that no longer exists.
+func dropAbandoned(ctx context.Context, admin *pgx.Conn) {
+	rows, err := admin.Query(ctx, `SELECT datname FROM pg_database WHERE datname LIKE 'odyssey\_itest\_%'`)
+	if err != nil {
+		return
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		m := ownDatabase.FindStringSubmatch(name)
+		if m == nil {
+			continue
+		}
+		pid, err := strconv.Atoi(m[1])
+		if err == nil && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			drop(ctx, admin, name)
+		}
+	}
 }
 
 func drop(ctx context.Context, admin *pgx.Conn, name string) {
