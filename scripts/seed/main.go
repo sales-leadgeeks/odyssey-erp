@@ -1083,9 +1083,10 @@ func seedProcurement(ctx context.Context, pool *pgxpool.Pool) error {
 		// AP Invoice
 		var invoiceID int64
 		err = tx.QueryRow(ctx, `
-			INSERT INTO ap_invoices (number, supplier_id, grn_id, currency, subtotal, tax_amount, total, status, issued_at, due_at, created_by)
-			VALUES ('INV-AP-202412-0001', $1, $2, 'IDR', 80000000, 8800000, 88800000, 'POSTED', CURRENT_DATE, CURRENT_DATE + 30, 1)
-			ON CONFLICT (number) DO UPDATE SET number = EXCLUDED.number
+			INSERT INTO ap_invoices (number, supplier_id, grn_id, currency, subtotal, tax_amount, total, status, issued_at, due_at, created_by, company_id)
+			SELECT 'INV-AP-202412-0001', $1, g.id, 'IDR', 80000000, 8800000, 88800000, 'POSTED', CURRENT_DATE, CURRENT_DATE + 30, 1, COALESCE(g.company_id, b.company_id)
+			FROM grns g JOIN warehouses w ON w.id = g.warehouse_id JOIN branches b ON b.id = w.branch_id WHERE g.id = $2
+			ON CONFLICT (number) DO UPDATE SET company_id = COALESCE(ap_invoices.company_id, EXCLUDED.company_id)
 			RETURNING id`, supplierID, grnID).Scan(&invoiceID)
 		if err != nil {
 			return err

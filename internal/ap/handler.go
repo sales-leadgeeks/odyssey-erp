@@ -114,6 +114,12 @@ func (h *Handler) MountRoutes(r chi.Router) {
 
 type formErrors map[string]string
 
+// sessionCompany returns the company the caller works in, 0 for none.
+func sessionCompany(r *http.Request) int64 {
+	id, _ := shared.CompanyIDFromContext(r.Context())
+	return id
+}
+
 // listInvoices shows the AP invoice list.
 func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 	status := APInvoiceStatus(r.URL.Query().Get("status"))
@@ -124,6 +130,7 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 	}
 
 	invoices, err := h.service.ListAPInvoices(r.Context(), ListAPInvoicesRequest{
+		CompanyID:  sessionCompany(r),
 		Status:     status,
 		SupplierID: supplierID,
 		Limit:      100,
@@ -152,7 +159,7 @@ func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	invoice, err := h.service.GetAPInvoiceWithDetails(r.Context(), id)
+	invoice, err := h.service.GetAPInvoiceWithDetails(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		h.logger.Error("get AP invoice", slog.Any("error", err), slog.Int64("id", id))
 		h.render(w, r, "pages/ap/ap_invoice_form.html", map[string]any{
@@ -218,6 +225,7 @@ func (h *Handler) createAPInvoice(w http.ResponseWriter, r *http.Request) {
 	switch sourceType {
 	case "grn":
 		invoice, err = h.service.CreateAPInvoiceFromGRN(r.Context(), CreateAPInvoiceFromGRNInput{
+			CompanyID: sessionCompany(r),
 			GRNID:     sourceID,
 			DueDate:   dueDate,
 			CreatedBy: userID,
@@ -225,6 +233,7 @@ func (h *Handler) createAPInvoice(w http.ResponseWriter, r *http.Request) {
 		})
 	case "po":
 		invoice, err = h.service.CreateAPInvoiceFromPO(r.Context(), CreateAPInvoiceFromPOInput{
+			CompanyID: sessionCompany(r),
 			POID:      sourceID,
 			DueDate:   dueDate,
 			CreatedBy: userID,
@@ -297,6 +306,7 @@ func (h *Handler) createInvoiceFromGRN(w http.ResponseWriter, r *http.Request) {
 	userID := getUserID(sess)
 
 	invoice, err := h.service.CreateAPInvoiceFromGRN(r.Context(), CreateAPInvoiceFromGRNInput{
+		CompanyID: sessionCompany(r),
 		GRNID:     grnID,
 		DueDate:   dueDate,
 		CreatedBy: userID,
@@ -335,6 +345,7 @@ func (h *Handler) createInvoiceFromPO(w http.ResponseWriter, r *http.Request) {
 	userID := getUserID(sess)
 
 	invoice, err := h.service.CreateAPInvoiceFromPO(r.Context(), CreateAPInvoiceFromPOInput{
+		CompanyID: sessionCompany(r),
 		POID:      poID,
 		DueDate:   dueDate,
 		CreatedBy: userID,
@@ -361,6 +372,7 @@ func (h *Handler) postInvoice(w http.ResponseWriter, r *http.Request) {
 	userID := getUserID(sess)
 
 	if err := h.service.PostAPInvoice(r.Context(), PostAPInvoiceInput{
+		CompanyID: sessionCompany(r),
 		InvoiceID: id,
 		PostedBy:  userID,
 	}); err != nil {
@@ -390,6 +402,7 @@ func (h *Handler) voidInvoice(w http.ResponseWriter, r *http.Request) {
 	reason := r.PostFormValue("reason")
 
 	if err := h.service.VoidAPInvoice(r.Context(), VoidAPInvoiceInput{
+		CompanyID:  sessionCompany(r),
 		InvoiceID:  id,
 		VoidedBy:   userID,
 		VoidReason: reason,
@@ -403,7 +416,7 @@ func (h *Handler) voidInvoice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listPayments(w http.ResponseWriter, r *http.Request) {
-	payments, err := h.service.ListAPPayments(r.Context())
+	payments, err := h.service.ListAPPayments(r.Context(), sessionCompany(r))
 	if err != nil {
 		h.logger.Error("list AP payments", slog.Any("error", err))
 		h.render(w, r, "pages/ap/ap_payment_list.html", map[string]any{
@@ -419,8 +432,9 @@ func (h *Handler) listPayments(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) showCreatePaymentForm(w http.ResponseWriter, r *http.Request) {
 	invoices, _ := h.service.ListAPInvoices(r.Context(), ListAPInvoicesRequest{
-		Status: APStatusPosted,
-		Limit:  100,
+		CompanyID: sessionCompany(r),
+		Status:    APStatusPosted,
+		Limit:     100,
 	})
 	selectedID, _ := strconv.ParseInt(r.URL.Query().Get("ap_invoice_id"), 10, 64)
 
@@ -439,7 +453,7 @@ func (h *Handler) showPaymentDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	payment, err := h.service.GetAPPaymentWithDetails(r.Context(), id)
+	payment, err := h.service.GetAPPaymentWithDetails(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		h.logger.Error("get AP payment", slog.Any("error", err), slog.Int64("id", id))
 		h.render(w, r, "pages/ap/ap_payment_list.html", map[string]any{
@@ -460,7 +474,7 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	supplierID, _ := strconv.ParseInt(r.PostFormValue("supplier_id"), 10, 64)
-	amount, _ := strconv.ParseFloat(r.PostFormValue("amount"), 64)
+	amount, _ := shared.ParseOptionalAmount(r.PostFormValue("amount")) // 0 is refused by the service
 	paidAt, _ := time.Parse("2006-01-02", r.PostFormValue("paid_at"))
 	if paidAt.IsZero() {
 		paidAt = time.Now()
@@ -477,7 +491,7 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 		if err != nil || invoiceID == 0 {
 			continue
 		}
-		allocAmount, err := strconv.ParseFloat(allocationAmounts[i], 64)
+		allocAmount, err := shared.ParseAmount(allocationAmounts[i])
 		if err != nil || allocAmount <= 0 {
 			continue
 		}
@@ -488,6 +502,7 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	payment, err := h.service.RegisterAPPayment(r.Context(), CreateAPPaymentInput{
+		CompanyID:   sessionCompany(r),
 		SupplierID:  supplierID,
 		Amount:      amount,
 		PaidAt:      paidAt,
@@ -508,8 +523,9 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 		}
 		h.logger.Error("create AP payment", slog.Any("error", err))
 		invoices, _ := h.service.ListAPInvoices(r.Context(), ListAPInvoicesRequest{
-			Status: APStatusPosted,
-			Limit:  100,
+			CompanyID: sessionCompany(r),
+			Status:    APStatusPosted,
+			Limit:     100,
 		})
 		h.render(w, r, "pages/ap/ap_payment_form.html", map[string]any{
 			"Errors":   formErrors{"general": shared.UserSafeMessage(err)},
@@ -522,7 +538,7 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) showAPAgingReport(w http.ResponseWriter, r *http.Request) {
-	aging, err := h.service.CalculateAPAging(r.Context(), time.Now())
+	aging, err := h.service.CalculateAPAging(r.Context(), sessionCompany(r), time.Now())
 	if err != nil {
 		h.logger.Error("calculate AP aging", slog.Any("error", err))
 		h.render(w, r, "pages/ap/ap_aging_report.html", map[string]any{
@@ -588,16 +604,16 @@ func (h *Handler) listExceptions(w http.ResponseWriter, r *http.Request) {
 
 	scoped := make([]APException, 0, len(exceptions))
 	for _, exception := range exceptions {
-		invoice, invoiceErr := h.service.GetAPInvoice(r.Context(), exception.APInvoiceID)
+		_, invoiceErr := h.service.GetAPInvoice(r.Context(), identity.CompanyID, exception.APInvoiceID)
+		if errors.Is(invoiceErr, ErrInvoiceNotFound) {
+			continue
+		}
 		if invoiceErr != nil {
 			h.logger.Error("scope AP exception invoice", slog.Any("error", invoiceErr), slog.Int64("exception_id", exception.ID), slog.Int64("invoice_id", exception.APInvoiceID))
 			h.render(w, r, "pages/ap/ap_exception_list.html", map[string]any{
 				"Errors": formErrors{"general": shared.UserSafeMessage(invoiceErr)},
 			}, http.StatusInternalServerError)
 			return
-		}
-		if invoice.CompanyID == nil || *invoice.CompanyID != identity.CompanyID {
-			continue
 		}
 		scoped = append(scoped, exception)
 	}
@@ -646,15 +662,15 @@ func (h *Handler) resolveException(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	invoice, err := h.service.GetAPInvoice(r.Context(), exception.APInvoiceID)
+	_, err = h.service.GetAPInvoice(r.Context(), identity.CompanyID, exception.APInvoiceID)
+	if errors.Is(err, ErrInvoiceNotFound) {
+		// Do not reveal whether another company's exception exists.
+		http.NotFound(w, r)
+		return
+	}
 	if err != nil {
 		h.logger.Error("scope AP exception resolution", slog.Any("error", err), slog.Int64("exception_id", id), slog.Int64("invoice_id", exception.APInvoiceID))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-	if invoice.CompanyID == nil || *invoice.CompanyID != identity.CompanyID {
-		// Do not reveal whether another company's exception exists.
-		http.NotFound(w, r)
 		return
 	}
 

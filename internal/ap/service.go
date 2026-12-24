@@ -19,6 +19,11 @@ var (
 	ErrPaymentNotFound = errors.New("payment not found")
 	ErrInvalidStatus   = errors.New("invalid status for operation")
 	ErrAlreadyInvoiced = errors.New("invoice already exists for GRN")
+	// ErrCompanyRequired refuses a document without a company.
+	ErrCompanyRequired = errors.New("ap: company is required")
+	// ErrSourceNotFound hides a goods receipt, order or return of another
+	// company behind the answer for a missing one.
+	ErrSourceNotFound = errors.New("ap: source document not found")
 	// ErrGRNHasNoPO refuses to invoice a GRN without a purchase order: its
 	// lines cannot be linked to PO lines, so matching can never pass.
 	ErrGRNHasNoPO = errors.New("ap: GRN has no purchase order")
@@ -137,8 +142,24 @@ func (s *Service) AuditLoggerConfigured() bool { return s.audit != nil }
 // without them a posted invoice has no journal. Used by wiring tests.
 func (s *Service) IntegrationHandlerConfigured() bool { return s.integration != nil }
 
+// ownInvoice loads an invoice of the company. Another company's does not exist
+// for the caller.
+func (s *Service) ownInvoice(ctx context.Context, companyID, id int64) (APInvoice, error) {
+	inv, err := s.repo.GetAPInvoice(ctx, id)
+	if err != nil {
+		return APInvoice{}, err
+	}
+	if companyID <= 0 || inv.CompanyID == nil || *inv.CompanyID != companyID {
+		return APInvoice{}, ErrInvoiceNotFound
+	}
+	return inv, nil
+}
+
 // CreateAPInvoice creates a new AP invoice manually.
 func (s *Service) CreateAPInvoice(ctx context.Context, input CreateAPInvoiceInput) (APInvoice, error) {
+	if input.CompanyID <= 0 {
+		return APInvoice{}, ErrCompanyRequired
+	}
 	if len(input.Lines) == 0 {
 		return APInvoice{}, errors.New("at least one line is required")
 	}
@@ -218,6 +239,14 @@ func (s *Service) CreateAPInvoice(ctx context.Context, input CreateAPInvoiceInpu
 
 // CreateAPInvoiceFromGRN creates an invoice from a Goods Receipt Note.
 func (s *Service) CreateAPInvoiceFromGRN(ctx context.Context, input CreateAPInvoiceFromGRNInput) (APInvoice, error) {
+	// 1. Get GRN details
+	grn, lines, err := s.procurementService.GetGRNWithLines(ctx, input.GRNID)
+	if err != nil {
+		return APInvoice{}, fmt.Errorf("failed to get GRN: %w", err)
+	}
+	if input.CompanyID <= 0 || grn.CompanyID != input.CompanyID {
+		return APInvoice{}, ErrSourceNotFound
+	}
 	count, err := s.repo.CountInvoicesByGRN(ctx, input.GRNID)
 	if err != nil {
 		return APInvoice{}, err
@@ -227,12 +256,6 @@ func (s *Service) CreateAPInvoiceFromGRN(ctx context.Context, input CreateAPInvo
 	}
 	if input.DueDate.IsZero() {
 		input.DueDate = time.Now().AddDate(0, 0, 30)
-	}
-
-	// 1. Get GRN details
-	grn, lines, err := s.procurementService.GetGRNWithLines(ctx, input.GRNID)
-	if err != nil {
-		return APInvoice{}, fmt.Errorf("failed to get GRN: %w", err)
 	}
 
 	if grn.Status != procurement.GRNStatusPosted {
@@ -245,6 +268,7 @@ func (s *Service) CreateAPInvoiceFromGRN(ctx context.Context, input CreateAPInvo
 	// 2. Prepare Invoice Input
 	currency := "IDR"
 	invInput := CreateAPInvoiceInput{
+		CompanyID:  input.CompanyID,
 		SupplierID: grn.SupplierID,
 		GRNID:      &grn.ID,
 		DueDate:    input.DueDate,
@@ -312,6 +336,9 @@ func (s *Service) CreateAPInvoiceFromPO(ctx context.Context, input CreateAPInvoi
 	if err != nil {
 		return APInvoice{}, fmt.Errorf("failed to get PO: %w", err)
 	}
+	if input.CompanyID <= 0 || po.CompanyID != input.CompanyID {
+		return APInvoice{}, ErrSourceNotFound
+	}
 	if input.DueDate.IsZero() {
 		input.DueDate = time.Now().AddDate(0, 0, 30)
 	}
@@ -329,6 +356,7 @@ func (s *Service) CreateAPInvoiceFromPO(ctx context.Context, input CreateAPInvoi
 	}
 
 	invInput := CreateAPInvoiceInput{
+		CompanyID:  input.CompanyID,
 		SupplierID: po.SupplierID,
 		Currency:   currency,
 		DueDate:    input.DueDate,
@@ -359,7 +387,7 @@ func (s *Service) CreateAPInvoiceFromPO(ctx context.Context, input CreateAPInvoi
 
 // PostAPInvoice posts a draft invoice.
 func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) error {
-	inv, err := s.repo.GetAPInvoice(ctx, input.InvoiceID)
+	inv, err := s.ownInvoice(ctx, input.CompanyID, input.InvoiceID)
 	if err != nil {
 		return err
 	}
@@ -501,7 +529,7 @@ func (s *Service) resolvePaymentRate(ctx context.Context, base, currency string,
 
 // VoidAPInvoice voids an invoice.
 func (s *Service) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) error {
-	inv, err := s.repo.GetAPInvoice(ctx, input.InvoiceID)
+	inv, err := s.ownInvoice(ctx, input.CompanyID, input.InvoiceID)
 	if err != nil {
 		return err
 	}
@@ -543,7 +571,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 	}
 	var supplierID int64
 	for invoiceID, allocTotal := range invoiceTotals {
-		inv, err := s.repo.GetAPInvoice(ctx, invoiceID)
+		inv, err := s.ownInvoice(ctx, input.CompanyID, invoiceID)
 		if err != nil {
 			return APPayment{}, err
 		}
@@ -745,8 +773,8 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 }
 
 // CalculateAPAging returns aging summary.
-func (s *Service) CalculateAPAging(ctx context.Context, asOf time.Time) (APAgingBucket, error) {
-	balances, err := s.repo.GetAPInvoiceBalancesBatch(ctx)
+func (s *Service) CalculateAPAging(ctx context.Context, companyID int64, asOf time.Time) (APAgingBucket, error) {
+	balances, err := s.repo.GetAPInvoiceBalancesBatch(ctx, companyID)
 	if err != nil {
 		return APAgingBucket{}, err
 	}
@@ -780,18 +808,28 @@ func (s *Service) ListAPInvoices(ctx context.Context, req ListAPInvoicesRequest)
 	return s.repo.ListAPInvoices(ctx, req)
 }
 
-func (s *Service) GetAPInvoice(ctx context.Context, id int64) (APInvoice, error) {
-	return s.repo.GetAPInvoice(ctx, id)
+func (s *Service) GetAPInvoice(ctx context.Context, companyID, id int64) (APInvoice, error) {
+	return s.ownInvoice(ctx, companyID, id)
 }
 
-func (s *Service) GetAPInvoiceWithDetails(ctx context.Context, id int64) (APInvoiceWithDetails, error) {
+func (s *Service) GetAPInvoiceWithDetails(ctx context.Context, companyID, id int64) (APInvoiceWithDetails, error) {
+	if _, err := s.ownInvoice(ctx, companyID, id); err != nil {
+		return APInvoiceWithDetails{}, err
+	}
 	return s.repo.GetAPInvoiceWithDetails(ctx, id)
 }
 
-func (s *Service) ListAPPayments(ctx context.Context) ([]APPayment, error) {
-	return s.repo.ListAPPayments(ctx)
+func (s *Service) ListAPPayments(ctx context.Context, companyID int64) ([]APPayment, error) {
+	return s.repo.ListAPPayments(ctx, companyID)
 }
 
-func (s *Service) GetAPPaymentWithDetails(ctx context.Context, id int64) (APPaymentWithDetails, error) {
+func (s *Service) GetAPPaymentWithDetails(ctx context.Context, companyID, id int64) (APPaymentWithDetails, error) {
+	ours, err := s.repo.PaymentInCompany(ctx, companyID, id)
+	if err != nil {
+		return APPaymentWithDetails{}, err
+	}
+	if !ours {
+		return APPaymentWithDetails{}, ErrPaymentNotFound
+	}
 	return s.repo.GetAPPaymentWithDetails(ctx, id)
 }

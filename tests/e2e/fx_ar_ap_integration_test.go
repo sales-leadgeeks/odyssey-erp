@@ -81,10 +81,10 @@ func TestFXARAPDatabaseIntegration(t *testing.T) {
 	if matchRun.Status != "MATCHED" {
 		t.Fatalf("AP matching status=%s reasons=%v, want MATCHED", matchRun.Status, matchRun.Reasons)
 	}
-	if err := apService.PostAPInvoice(ctx, ap.PostAPInvoiceInput{InvoiceID: mustID(t, apInvoice), PostedBy: ids.userID}); err != nil {
+	if err := apService.PostAPInvoice(ctx, ap.PostAPInvoiceInput{CompanyID: ids.companyID, InvoiceID: mustID(t, apInvoice), PostedBy: ids.userID}); err != nil {
 		t.Fatal(err)
 	}
-	apPaymentModel, err := apService.RegisterAPPayment(ctx, ap.CreateAPPaymentInput{Number: "AP-PAY-" + suffix, Currency: "USD", SupplierID: ids.supplierID, Amount: 40, PaidAt: time.Date(2026, 1, 20, 0, 0, 0, 0, time.UTC), Method: "BANK", CreatedBy: ids.userID, Allocations: []ap.PaymentAllocationInput{{APInvoiceID: mustID(t, apInvoice), Amount: 40}}})
+	apPaymentModel, err := apService.RegisterAPPayment(ctx, ap.CreateAPPaymentInput{CompanyID: ids.companyID, Number: "AP-PAY-" + suffix, Currency: "USD", SupplierID: ids.supplierID, Amount: 40, PaidAt: time.Date(2026, 1, 20, 0, 0, 0, 0, time.UTC), Method: "BANK", CreatedBy: ids.userID, Allocations: []ap.PaymentAllocationInput{{APInvoiceID: mustID(t, apInvoice), Amount: 40}}})
 	if err != nil {
 		t.Fatal(err)
 	}

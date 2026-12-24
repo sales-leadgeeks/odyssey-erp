@@ -28,6 +28,9 @@ type memoryAPRepo struct {
 	numberCursor int64
 }
 
+// testCompany owns the documents of these tests.
+var testCompany int64 = 1
+
 type memoryAPTx struct {
 	repo *memoryAPRepo
 }
@@ -97,6 +100,11 @@ func (r *memoryAPRepo) GetAPInvoiceWithDetails(ctx context.Context, id int64) (A
 	}, nil
 }
 
+func (r *memoryAPRepo) PaymentInCompany(_ context.Context, _, id int64) (bool, error) {
+	_, ok := r.payments[id]
+	return ok, nil
+}
+
 func (m *memoryAPRepo) CheckDuplicateInvoice(ctx context.Context, supplierID int64, docNumber string) (bool, error) {
 	for _, inv := range m.invoices {
 		if inv.SupplierID == supplierID && inv.SupplierDocumentNumber != nil && *inv.SupplierDocumentNumber == docNumber {
@@ -161,6 +169,9 @@ func (m *memoryAPRepo) ListAPExceptionResolutionEventsForCompany(ctx context.Con
 func (r *memoryAPRepo) ListAPInvoices(ctx context.Context, req ListAPInvoicesRequest) ([]APInvoice, error) {
 	var out []APInvoice
 	for _, inv := range r.invoices {
+		if inv.CompanyID == nil || *inv.CompanyID != req.CompanyID {
+			continue
+		}
 		if req.Status != "" && inv.Status != req.Status {
 			continue
 		}
@@ -182,7 +193,7 @@ func (r *memoryAPRepo) CountInvoicesByGRN(ctx context.Context, grnID int64) (int
 	return count, nil
 }
 
-func (r *memoryAPRepo) ListAPPayments(ctx context.Context) ([]APPayment, error) {
+func (r *memoryAPRepo) ListAPPayments(ctx context.Context, companyID int64) ([]APPayment, error) {
 	var out []APPayment
 	for _, pay := range r.payments {
 		out = append(out, pay)
@@ -233,7 +244,7 @@ func (r *memoryAPRepo) GetAPPaymentWithDetails(ctx context.Context, id int64) (A
 	}, nil
 }
 
-func (r *memoryAPRepo) GetAPInvoiceBalancesBatch(ctx context.Context) ([]APInvoiceBalance, error) {
+func (r *memoryAPRepo) GetAPInvoiceBalancesBatch(ctx context.Context, companyID int64) ([]APInvoiceBalance, error) {
 	var balances []APInvoiceBalance
 	for id, inv := range r.invoices {
 		if inv.Status != APStatusPosted {
@@ -342,6 +353,7 @@ func (tx *memoryAPTx) CreateAPInvoice(ctx context.Context, input CreateAPInvoice
 	inv := APInvoice{
 		ID:         id,
 		Number:     input.Number,
+		CompanyID:  &input.CompanyID,
 		SupplierID: input.SupplierID,
 		GRNID:      input.GRNID,
 		POID:       input.POID,
@@ -567,7 +579,7 @@ func TestCreateAPInvoiceFromGRN(t *testing.T) {
 	apRepo := newMemoryAPRepo()
 	procRepo := newStubProcRepo()
 	procRepo.grns[1] = procurement.GoodsReceipt{
-		ID:         1,
+		CompanyID: testCompany, ID: 1,
 		SupplierID: 10,
 		POID:       22,
 		Status:     procurement.GRNStatusPosted,
@@ -577,7 +589,7 @@ func TestCreateAPInvoiceFromGRN(t *testing.T) {
 		{ID: 2, ProductID: 101, Qty: 1, UnitCost: 25},
 	}
 	procRepo.pos[22] = procurement.PurchaseOrder{
-		ID:         22,
+		CompanyID: testCompany, ID: 22,
 		SupplierID: 10,
 		Status:     procurement.POStatusApproved,
 		Currency:   "USD",
@@ -591,6 +603,7 @@ func TestCreateAPInvoiceFromGRN(t *testing.T) {
 
 	dueDate := time.Date(2026, 1, 20, 0, 0, 0, 0, time.UTC)
 	inv, err := svc.CreateAPInvoiceFromGRN(ctx, CreateAPInvoiceFromGRNInput{
+		CompanyID: testCompany,
 		GRNID:     1,
 		DueDate:   dueDate,
 		CreatedBy: 5,
@@ -652,13 +665,13 @@ func TestCreateAPInvoiceFromGRNLinksPOLines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			apRepo := newMemoryAPRepo()
 			procRepo := newStubProcRepo()
-			procRepo.grns[1] = procurement.GoodsReceipt{ID: 1, SupplierID: 10, POID: tc.grnPOID, Status: procurement.GRNStatusPosted}
+			procRepo.grns[1] = procurement.GoodsReceipt{CompanyID: testCompany, ID: 1, SupplierID: 10, POID: tc.grnPOID, Status: procurement.GRNStatusPosted}
 			procRepo.grnLines[1] = tc.grnLines
-			procRepo.pos[22] = procurement.PurchaseOrder{ID: 22, SupplierID: 10, Status: procurement.POStatusApproved}
+			procRepo.pos[22] = procurement.PurchaseOrder{CompanyID: testCompany, ID: 22, SupplierID: 10, Status: procurement.POStatusApproved}
 			procRepo.poLines[22] = tc.poLines
 			svc := NewService(apRepo, procurement.NewService(nil, procRepo, nil, nil, nil, nil, nil))
 
-			inv, err := svc.CreateAPInvoiceFromGRN(context.Background(), CreateAPInvoiceFromGRNInput{GRNID: 1, CreatedBy: 5, Number: "INV-GRN-1"})
+			inv, err := svc.CreateAPInvoiceFromGRN(context.Background(), CreateAPInvoiceFromGRNInput{CompanyID: testCompany, GRNID: 1, CreatedBy: 5, Number: "INV-GRN-1"})
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 				require.Empty(t, apRepo.invoices, "no invoice may be written")
@@ -681,7 +694,7 @@ func TestCreateAPInvoiceFromPO(t *testing.T) {
 	apRepo := newMemoryAPRepo()
 	procRepo := newStubProcRepo()
 	procRepo.pos[10] = procurement.PurchaseOrder{
-		ID:         10,
+		CompanyID: testCompany, ID: 10,
 		SupplierID: 7,
 		Status:     procurement.POStatusApproved,
 		Currency:   "IDR",
@@ -693,6 +706,7 @@ func TestCreateAPInvoiceFromPO(t *testing.T) {
 	svc := NewService(apRepo, procSvc)
 
 	inv, err := svc.CreateAPInvoiceFromPO(ctx, CreateAPInvoiceFromPOInput{
+		CompanyID: testCompany,
 		POID:      10,
 		DueDate:   time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
 		CreatedBy: 1,
@@ -714,10 +728,11 @@ func TestRegisterAPPaymentMultiAllocation(t *testing.T) {
 	procSvc := procurement.NewService(nil, procRepo, nil, nil, nil, nil, nil)
 	svc := NewService(apRepo, procSvc)
 
-	apRepo.invoices[1] = APInvoice{ID: 1, SupplierID: 10, Total: 100, Status: APStatusPosted}
-	apRepo.invoices[2] = APInvoice{ID: 2, SupplierID: 10, Total: 200, Status: APStatusPosted}
+	apRepo.invoices[1] = APInvoice{ID: 1, CompanyID: &testCompany, SupplierID: 10, Total: 100, Status: APStatusPosted}
+	apRepo.invoices[2] = APInvoice{ID: 2, CompanyID: &testCompany, SupplierID: 10, Total: 200, Status: APStatusPosted}
 
 	_, err := svc.RegisterAPPayment(ctx, CreateAPPaymentInput{
+		CompanyID: testCompany,
 		Amount:    150,
 		PaidAt:    time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC),
 		Method:    "TRANSFER",
@@ -732,8 +747,9 @@ func TestRegisterAPPaymentMultiAllocation(t *testing.T) {
 	require.Equal(t, APStatusPosted, apRepo.invoices[2].Status)
 	require.NotEmpty(t, apRepo.payments)
 
-	apRepo.invoices[3] = APInvoice{ID: 3, SupplierID: 99, Total: 50, Status: APStatusPosted}
+	apRepo.invoices[3] = APInvoice{ID: 3, CompanyID: &testCompany, SupplierID: 99, Total: 50, Status: APStatusPosted}
 	_, err = svc.RegisterAPPayment(ctx, CreateAPPaymentInput{
+		CompanyID: testCompany,
 		Amount:    150,
 		PaidAt:    time.Date(2026, 1, 6, 0, 0, 0, 0, time.UTC),
 		Method:    "TRANSFER",
@@ -749,11 +765,11 @@ func TestRegisterAPPaymentMultiAllocation(t *testing.T) {
 func TestPostAPDebitNoteRejectsAmountAboveInvoiceBalance(t *testing.T) {
 	ctx := context.Background()
 	repo := newMemoryAPRepo()
-	repo.invoices[1] = APInvoice{ID: 1, SupplierID: 10, Total: 100, Status: APStatusPosted}
+	repo.invoices[1] = APInvoice{ID: 1, CompanyID: &testCompany, SupplierID: 10, Total: 100, Status: APStatusPosted}
 	repo.debitNotes[1] = &APDebitNote{ID: 1, APInvoiceID: 1, SupplierID: 10, Total: 120, Status: APDebitNoteStatusDraft}
 	svc := NewService(repo, nil)
 
-	err := svc.PostAPDebitNote(ctx, PostAPDebitNoteInput{DebitNoteID: 1, PostedBy: 7})
+	err := svc.PostAPDebitNote(ctx, PostAPDebitNoteInput{CompanyID: testCompany, DebitNoteID: 1, PostedBy: 7})
 
 	require.ErrorIs(t, err, ErrDebitExceedsBalance)
 	require.Equal(t, APDebitNoteStatusDraft, repo.debitNotes[1].Status)
@@ -761,12 +777,13 @@ func TestPostAPDebitNoteRejectsAmountAboveInvoiceBalance(t *testing.T) {
 
 func TestPostAPDebitNoteAlreadyPostedIsIdempotent(t *testing.T) {
 	repo := newMemoryAPRepo()
-	repo.debitNotes[1] = &APDebitNote{ID: 1, Status: APDebitNoteStatusPosted}
+	repo.invoices[1] = APInvoice{ID: 1, CompanyID: &testCompany, SupplierID: 10, Total: 100, Status: APStatusPosted}
+	repo.debitNotes[1] = &APDebitNote{ID: 1, APInvoiceID: 1, Status: APDebitNoteStatusPosted}
 	taxFake := &taxPortFake{}
 	svc := NewService(repo, nil)
 	svc.SetTaxService(taxFake)
 
-	err := svc.PostAPDebitNote(context.Background(), PostAPDebitNoteInput{DebitNoteID: 1, PostedBy: 7})
+	err := svc.PostAPDebitNote(context.Background(), PostAPDebitNoteInput{CompanyID: testCompany, DebitNoteID: 1, PostedBy: 7})
 
 	require.NoError(t, err)
 	require.Zero(t, taxFake.debitNoteCalls, "already-posted endpoint must not duplicate the tax ISSUED hook")
@@ -774,30 +791,31 @@ func TestPostAPDebitNoteAlreadyPostedIsIdempotent(t *testing.T) {
 
 func TestVoidAPDebitNoteRequiresReasonAndDraftStatus(t *testing.T) {
 	repo := newMemoryAPRepo()
-	repo.debitNotes[1] = &APDebitNote{ID: 1, Status: APDebitNoteStatusDraft}
+	repo.invoices[1] = APInvoice{ID: 1, CompanyID: &testCompany, SupplierID: 10, Total: 100, Status: APStatusPosted}
+	repo.debitNotes[1] = &APDebitNote{ID: 1, APInvoiceID: 1, Status: APDebitNoteStatusDraft}
 	svc := NewService(repo, nil)
 
-	err := svc.VoidAPDebitNote(context.Background(), VoidAPDebitNoteInput{DebitNoteID: 1, VoidedBy: 7})
+	err := svc.VoidAPDebitNote(context.Background(), VoidAPDebitNoteInput{CompanyID: testCompany, DebitNoteID: 1, VoidedBy: 7})
 	require.ErrorContains(t, err, "void reason required")
 
-	err = svc.VoidAPDebitNote(context.Background(), VoidAPDebitNoteInput{DebitNoteID: 1, VoidedBy: 7, VoidReason: "duplicate return"})
+	err = svc.VoidAPDebitNote(context.Background(), VoidAPDebitNoteInput{CompanyID: testCompany, DebitNoteID: 1, VoidedBy: 7, VoidReason: "duplicate return"})
 	require.NoError(t, err)
 	require.Equal(t, APDebitNoteStatusVoid, repo.debitNotes[1].Status)
 
-	err = svc.VoidAPDebitNote(context.Background(), VoidAPDebitNoteInput{DebitNoteID: 1, VoidedBy: 7, VoidReason: "duplicate return"})
+	err = svc.VoidAPDebitNote(context.Background(), VoidAPDebitNoteInput{CompanyID: testCompany, DebitNoteID: 1, VoidedBy: 7, VoidReason: "duplicate return"})
 	require.ErrorIs(t, err, ErrInvalidStatus)
 }
 
 func TestPostAPDebitNoteRecordsTaxOnce(t *testing.T) {
 	repo := newMemoryAPRepo()
-	repo.invoices[1] = APInvoice{ID: 1, SupplierID: 10, Total: 100, Status: APStatusPosted}
+	repo.invoices[1] = APInvoice{ID: 1, CompanyID: &testCompany, SupplierID: 10, Total: 100, Status: APStatusPosted}
 	repo.debitNotes[1] = &APDebitNote{ID: 1, APInvoiceID: 1, SupplierID: 10, Total: 50, Status: APDebitNoteStatusDraft}
 	taxFake := &taxPortFake{}
 	svc := NewService(repo, nil)
 	svc.SetTaxService(taxFake)
 
-	require.NoError(t, svc.PostAPDebitNote(context.Background(), PostAPDebitNoteInput{DebitNoteID: 1, PostedBy: 7}))
-	require.NoError(t, svc.PostAPDebitNote(context.Background(), PostAPDebitNoteInput{DebitNoteID: 1, PostedBy: 7}))
+	require.NoError(t, svc.PostAPDebitNote(context.Background(), PostAPDebitNoteInput{CompanyID: testCompany, DebitNoteID: 1, PostedBy: 7}))
+	require.NoError(t, svc.PostAPDebitNote(context.Background(), PostAPDebitNoteInput{CompanyID: testCompany, DebitNoteID: 1, PostedBy: 7}))
 	require.Equal(t, 1, taxFake.debitNoteCalls)
 	require.Equal(t, APDebitNoteStatusPosted, repo.debitNotes[1].Status)
 }

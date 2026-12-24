@@ -25,9 +25,12 @@ type Repository interface {
 	GetAPInvoiceWithDetails(ctx context.Context, id int64) (APInvoiceWithDetails, error)
 	ListAPInvoices(ctx context.Context, req ListAPInvoicesRequest) ([]APInvoice, error)
 	CountInvoicesByGRN(ctx context.Context, grnID int64) (int, error)
-	GetAPInvoiceBalancesBatch(ctx context.Context) ([]APInvoiceBalance, error)
+	GetAPInvoiceBalancesBatch(ctx context.Context, companyID int64) ([]APInvoiceBalance, error)
 
-	ListAPPayments(ctx context.Context) ([]APPayment, error)
+	ListAPPayments(ctx context.Context, companyID int64) ([]APPayment, error)
+	// PaymentInCompany reports whether a payment settles an invoice of the
+	// company, or is on account with one of its suppliers.
+	PaymentInCompany(ctx context.Context, companyID, id int64) (bool, error)
 	GetAPPaymentWithDetails(ctx context.Context, id int64) (APPaymentWithDetails, error)
 
 	CreateAPDebitNote(ctx context.Context, input CreateAPDebitNoteInput) (*APDebitNote, error)
@@ -382,6 +385,9 @@ func (r *pgRepository) GetLatestMatchingRun(ctx context.Context, invoiceID int64
 
 func (r *pgRepository) GetAPInvoice(ctx context.Context, id int64) (APInvoice, error) {
 	dbInv, err := r.q.GetAPInvoice(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return APInvoice{}, ErrInvoiceNotFound
+	}
 	if err != nil {
 		return APInvoice{}, err
 	}
@@ -460,8 +466,8 @@ func (r *pgRepository) CountInvoicesByGRN(ctx context.Context, grnID int64) (int
 	return count, nil
 }
 
-func (r *pgRepository) GetAPInvoiceBalancesBatch(ctx context.Context) ([]APInvoiceBalance, error) {
-	rows, err := r.q.GetAPInvoiceBalancesBatch(ctx)
+func (r *pgRepository) GetAPInvoiceBalancesBatch(ctx context.Context, companyID int64) ([]APInvoiceBalance, error) {
+	rows, err := r.q.GetAPInvoiceBalancesBatch(ctx, pgtype.Int8{Int64: companyID, Valid: true})
 	if err != nil {
 		return nil, err
 	}
@@ -559,59 +565,33 @@ func (r *pgRepository) GetAPInvoiceWithDetails(ctx context.Context, id int64) (A
 }
 
 func (r *pgRepository) ListAPInvoices(ctx context.Context, req ListAPInvoicesRequest) ([]APInvoice, error) {
-	var invoices []APInvoice
-
-	if req.Status != "" {
-		rows, err := r.q.ListAPInvoicesByStatus(ctx, string(req.Status))
-		if err != nil {
-			return nil, err
-		}
-		invoices = make([]APInvoice, len(rows))
-		for i, row := range rows {
-			invoices[i] = APInvoice{
-				ID: row.ID, Number: row.Number, SupplierID: row.SupplierID, GRNID: toInt64Ptr(row.GrnID),
-				SupplierName: row.SupplierName, POID: toInt64Ptr(row.PoID),
-				Currency: row.Currency, Subtotal: numericToFloat(row.Subtotal), TaxAmount: numericToFloat(row.TaxAmount), Total: numericToFloat(row.Total),
-				Status: APInvoiceStatus(row.Status), DueAt: dateToTime(row.DueAt), PostedAt: timestampToTime(row.PostedAt), PostedBy: toInt64Ptr(row.PostedBy),
-				VoidedAt: timestampToTime(row.VoidedAt), VoidedBy: toInt64Ptr(row.VoidedBy), VoidReason: toStrPtr(row.VoidReason), CreatedBy: row.CreatedBy.Int64, CreatedAt: safeTime(row.CreatedAt), UpdatedAt: safeTime(row.UpdatedAt),
-			}
-		}
-	} else if req.SupplierID != 0 {
-		rows, err := r.q.ListAPInvoicesBySupplier(ctx, req.SupplierID)
-		if err != nil {
-			return nil, err
-		}
-		invoices = make([]APInvoice, len(rows))
-		for i, row := range rows {
-			invoices[i] = APInvoice{
-				ID: row.ID, Number: row.Number, SupplierID: row.SupplierID, GRNID: toInt64Ptr(row.GrnID),
-				SupplierName: row.SupplierName, POID: toInt64Ptr(row.PoID),
-				Currency: row.Currency, Subtotal: numericToFloat(row.Subtotal), TaxAmount: numericToFloat(row.TaxAmount), Total: numericToFloat(row.Total),
-				Status: APInvoiceStatus(row.Status), DueAt: dateToTime(row.DueAt), PostedAt: timestampToTime(row.PostedAt), PostedBy: toInt64Ptr(row.PostedBy),
-				VoidedAt: timestampToTime(row.VoidedAt), VoidedBy: toInt64Ptr(row.VoidedBy), VoidReason: toStrPtr(row.VoidReason), CreatedBy: row.CreatedBy.Int64, CreatedAt: safeTime(row.CreatedAt), UpdatedAt: safeTime(row.UpdatedAt),
-			}
-		}
-	} else {
-		rows, err := r.q.ListAPInvoices(ctx)
-		if err != nil {
-			return nil, err
-		}
-		invoices = make([]APInvoice, len(rows))
-		for i, row := range rows {
-			invoices[i] = APInvoice{
-				ID: row.ID, Number: row.Number, SupplierID: row.SupplierID, GRNID: toInt64Ptr(row.GrnID),
-				SupplierName: row.SupplierName, POID: toInt64Ptr(row.PoID),
-				Currency: row.Currency, Subtotal: numericToFloat(row.Subtotal), TaxAmount: numericToFloat(row.TaxAmount), Total: numericToFloat(row.Total),
-				Status: APInvoiceStatus(row.Status), DueAt: dateToTime(row.DueAt), PostedAt: timestampToTime(row.PostedAt), PostedBy: toInt64Ptr(row.PostedBy),
-				VoidedAt: timestampToTime(row.VoidedAt), VoidedBy: toInt64Ptr(row.VoidedBy), VoidReason: toStrPtr(row.VoidReason), CreatedBy: row.CreatedBy.Int64, CreatedAt: safeTime(row.CreatedAt), UpdatedAt: safeTime(row.UpdatedAt),
-			}
+	rows, err := r.q.ListAPInvoices(ctx, sqlc.ListAPInvoicesParams{
+		CompanyID:  pgtype.Int8{Int64: req.CompanyID, Valid: true},
+		Status:     pgtype.Text{String: string(req.Status), Valid: req.Status != ""},
+		SupplierID: pgtype.Int8{Int64: req.SupplierID, Valid: req.SupplierID != 0},
+	})
+	if err != nil {
+		return nil, err
+	}
+	invoices := make([]APInvoice, len(rows))
+	for i, row := range rows {
+		invoices[i] = APInvoice{
+			ID: row.ID, Number: row.Number, SupplierID: row.SupplierID, GRNID: toInt64Ptr(row.GrnID), CompanyID: toInt64Ptr(row.CompanyID),
+			SupplierName: row.SupplierName, POID: toInt64Ptr(row.PoID),
+			Currency: row.Currency, Subtotal: numericToFloat(row.Subtotal), TaxAmount: numericToFloat(row.TaxAmount), Total: numericToFloat(row.Total),
+			Status: APInvoiceStatus(row.Status), DueAt: dateToTime(row.DueAt), PostedAt: timestampToTime(row.PostedAt), PostedBy: toInt64Ptr(row.PostedBy),
+			VoidedAt: timestampToTime(row.VoidedAt), VoidedBy: toInt64Ptr(row.VoidedBy), VoidReason: toStrPtr(row.VoidReason), CreatedBy: row.CreatedBy.Int64, CreatedAt: safeTime(row.CreatedAt), UpdatedAt: safeTime(row.UpdatedAt),
 		}
 	}
 	return invoices, nil
 }
 
-func (r *pgRepository) ListAPPayments(ctx context.Context) ([]APPayment, error) {
-	rows, err := r.q.ListAPPayments(ctx)
+func (r *pgRepository) PaymentInCompany(ctx context.Context, companyID, id int64) (bool, error) {
+	return r.q.APPaymentInCompany(ctx, sqlc.APPaymentInCompanyParams{ID: id, CompanyID: companyID})
+}
+
+func (r *pgRepository) ListAPPayments(ctx context.Context, companyID int64) ([]APPayment, error) {
+	rows, err := r.q.ListAPPayments(ctx, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -798,6 +778,7 @@ func (tx *pgTxRepository) CreateAPInvoice(ctx context.Context, input CreateAPInv
 		Status:                 string(APStatusDraft),
 		DueAt:                  timeToDate(input.DueDate),
 		CreatedBy:              toNullInt64(&input.CreatedBy),
+		CompanyID:              input.CompanyID,
 	})
 }
 

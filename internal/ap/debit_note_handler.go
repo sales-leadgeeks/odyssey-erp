@@ -9,7 +9,7 @@ import (
 )
 
 func (h *Handler) listDebitNotes(w http.ResponseWriter, r *http.Request) {
-	notes, err := h.service.ListAPDebitNotes(r.Context(), ListAPDebitNotesRequest{Limit: 100})
+	notes, err := h.service.ListAPDebitNotes(r.Context(), ListAPDebitNotesRequest{CompanyID: sessionCompany(r), Limit: 100})
 	if err != nil {
 		h.render(w, r, "pages/ap/ap_debit_note_list.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusInternalServerError)
 		return
@@ -23,7 +23,7 @@ func (h *Handler) showDebitNote(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid debit note ID", http.StatusBadRequest)
 		return
 	}
-	note, err := h.service.GetAPDebitNoteWithDetails(r.Context(), id)
+	note, err := h.service.GetAPDebitNoteWithDetails(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		shared.WriteErrorStatus(w, http.StatusNotFound, err)
 		return
@@ -37,7 +37,7 @@ func (h *Handler) createDebitNoteFromReturn(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Invalid goods return ID", http.StatusBadRequest)
 		return
 	}
-	note, err := h.service.CreateAPDebitNoteFromReturn(r.Context(), CreateAPDebitNoteFromReturnInput{GoodsReturnGRNID: returnID, Reason: r.FormValue("reason"), CreatedBy: getUserID(shared.SessionFromContext(r.Context()))})
+	note, err := h.service.CreateAPDebitNoteFromReturn(r.Context(), CreateAPDebitNoteFromReturnInput{CompanyID: sessionCompany(r), GoodsReturnGRNID: returnID, Reason: r.FormValue("reason"), CreatedBy: getUserID(shared.SessionFromContext(r.Context()))})
 	if err != nil {
 		h.redirectWithFlash(w, r, "/procurement/grns/returns/"+strconv.FormatInt(returnID, 10), "error", shared.UserSafeMessage(err))
 		return
@@ -51,7 +51,7 @@ func (h *Handler) postDebitNote(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid debit note ID", http.StatusBadRequest)
 		return
 	}
-	if err := h.service.PostAPDebitNote(r.Context(), PostAPDebitNoteInput{DebitNoteID: id, PostedBy: getUserID(shared.SessionFromContext(r.Context()))}); err != nil {
+	if err := h.service.PostAPDebitNote(r.Context(), PostAPDebitNoteInput{CompanyID: sessionCompany(r), DebitNoteID: id, PostedBy: getUserID(shared.SessionFromContext(r.Context()))}); err != nil {
 		h.redirectWithFlash(w, r, debitNoteURL(id), "error", shared.UserSafeMessage(err))
 		return
 	}
@@ -64,7 +64,7 @@ func (h *Handler) voidDebitNote(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid debit note ID", http.StatusBadRequest)
 		return
 	}
-	if err := h.service.VoidAPDebitNote(r.Context(), VoidAPDebitNoteInput{DebitNoteID: id, VoidedBy: getUserID(shared.SessionFromContext(r.Context())), VoidReason: r.FormValue("reason")}); err != nil {
+	if err := h.service.VoidAPDebitNote(r.Context(), VoidAPDebitNoteInput{CompanyID: sessionCompany(r), DebitNoteID: id, VoidedBy: getUserID(shared.SessionFromContext(r.Context())), VoidReason: r.FormValue("reason")}); err != nil {
 		h.redirectWithFlash(w, r, debitNoteURL(id), "error", shared.UserSafeMessage(err))
 		return
 	}

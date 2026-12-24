@@ -297,7 +297,7 @@ func TestOrchestrator_ProcessInvoice(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			f := newOrchestratorFakeRepo()
-			f.invoices[invoiceID] = APInvoice{ID: invoiceID, Status: APStatusDraft, CreatedBy: 123}
+			f.invoices[invoiceID] = APInvoice{ID: invoiceID, CompanyID: &testCompany, Status: APStatusDraft, CreatedBy: 123}
 			if tc.setup != nil {
 				tc.setup(f)
 			}
@@ -358,7 +358,7 @@ func TestOrchestrator_ProcessInvoiceRedeliveryIsIdempotent(t *testing.T) {
 			ctx := context.Background()
 			f := newOrchestratorFakeRepo()
 			f.noPolicy = tc.noPolicy
-			f.invoices[1] = APInvoice{ID: 1, Status: APStatusDraft, CreatedBy: 123, Total: tc.total}
+			f.invoices[1] = APInvoice{ID: 1, CompanyID: &testCompany, Status: APStatusDraft, CreatedBy: 123, Total: tc.total}
 			orchestrator := NewOrchestrator(NewMatchingService(f), NewExceptionService(f), NewService(f, nil), f)
 			for i := 0; i < 3; i++ {
 				require.NoError(t, orchestrator.ProcessInvoice(ctx, 1, 123))
@@ -376,7 +376,7 @@ func TestOrchestrator_ProcessInvoiceRedeliveryIsIdempotent(t *testing.T) {
 func TestOrchestrator_ProcessInvoiceBusyIsRetryable(t *testing.T) {
 	ctx := context.Background()
 	f := newOrchestratorFakeRepo()
-	f.invoices[1] = APInvoice{ID: 1, Status: APStatusDraft, CreatedBy: 123}
+	f.invoices[1] = APInvoice{ID: 1, CompanyID: &testCompany, Status: APStatusDraft, CreatedBy: 123}
 	orchestrator := NewOrchestrator(NewMatchingService(f), NewExceptionService(f), NewService(f, nil), f)
 
 	f.lockBusy = true

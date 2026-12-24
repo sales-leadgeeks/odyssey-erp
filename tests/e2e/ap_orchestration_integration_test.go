@@ -85,6 +85,7 @@ func (t *apBarrierTx) PostAPInvoiceWithValuation(ctx context.Context, input ap.P
 }
 
 type apFixture struct {
+	companyID                 int64
 	creatorID, forgerID       int64
 	supplierWithPolicy        int64
 	supplierWithoutPolicy     int64
@@ -95,22 +96,22 @@ func seedAPFixture(t *testing.T, p *pgxpool.Pool, suffix string) apFixture {
 	t.Helper()
 	ctx := context.Background()
 	var f apFixture
-	var companyID, categoryID, unitID, branchID, warehouseID, grnID int64
+	var categoryID, unitID, branchID, warehouseID, grnID int64
 	require.NoError(t, p.QueryRow(ctx, `INSERT INTO users(email,password_hash) VALUES($1,'integration') RETURNING id`, "ap-creator-"+suffix+"@example.test").Scan(&f.creatorID))
 	require.NoError(t, p.QueryRow(ctx, `INSERT INTO users(email,password_hash) VALUES($1,'integration') RETURNING id`, "ap-forger-"+suffix+"@example.test").Scan(&f.forgerID))
-	require.NoError(t, p.QueryRow(ctx, `INSERT INTO companies(code,name,base_currency) VALUES($1,'AP integration','IDR') RETURNING id`, "AP-"+suffix).Scan(&companyID))
-	require.NoError(t, p.QueryRow(ctx, `INSERT INTO suppliers(code,name,company_id) VALUES($1,'Policy supplier',$2) RETURNING id`, "SP-"+suffix, companyID).Scan(&f.supplierWithPolicy))
-	require.NoError(t, p.QueryRow(ctx, `INSERT INTO suppliers(code,name,company_id) VALUES($1,'Unmapped supplier',$2) RETURNING id`, "SN-"+suffix, companyID).Scan(&f.supplierWithoutPolicy))
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO companies(code,name,base_currency) VALUES($1,'AP integration','IDR') RETURNING id`, "AP-"+suffix).Scan(&f.companyID))
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO suppliers(code,name,company_id) VALUES($1,'Policy supplier',$2) RETURNING id`, "SP-"+suffix, f.companyID).Scan(&f.supplierWithPolicy))
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO suppliers(code,name,company_id) VALUES($1,'Unmapped supplier',$2) RETURNING id`, "SN-"+suffix, f.companyID).Scan(&f.supplierWithoutPolicy))
 	_, err := p.Exec(ctx, `INSERT INTO ap_matching_policies(name,supplier_id,effective_from) VALUES($1,$2,CURRENT_DATE - 1)`, "Exact "+suffix, f.supplierWithPolicy)
 	require.NoError(t, err)
-	require.NoError(t, p.QueryRow(ctx, `INSERT INTO categories(code,name,company_id) VALUES($1,'AP cat',$2) RETURNING id`, "CAT-"+suffix, companyID).Scan(&categoryID))
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO categories(code,name,company_id) VALUES($1,'AP cat',$2) RETURNING id`, "CAT-"+suffix, f.companyID).Scan(&categoryID))
 	require.NoError(t, p.QueryRow(ctx, `INSERT INTO units(code,name) VALUES($1,'Unit') RETURNING id`, "U-"+suffix).Scan(&unitID))
-	require.NoError(t, p.QueryRow(ctx, `INSERT INTO products(sku,name,category_id,unit_id,price,company_id) VALUES($1,'Widget',$2,$3,100,$4) RETURNING id`, "SKU-"+suffix, categoryID, unitID, companyID).Scan(&f.productID))
-	require.NoError(t, p.QueryRow(ctx, `INSERT INTO branches(company_id,code,name) VALUES($1,$2,'AP branch') RETURNING id`, companyID, "BR-"+suffix).Scan(&branchID))
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO products(sku,name,category_id,unit_id,price,company_id) VALUES($1,'Widget',$2,$3,100,$4) RETURNING id`, "SKU-"+suffix, categoryID, unitID, f.companyID).Scan(&f.productID))
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO branches(company_id,code,name) VALUES($1,$2,'AP branch') RETURNING id`, f.companyID, "BR-"+suffix).Scan(&branchID))
 	require.NoError(t, p.QueryRow(ctx, `INSERT INTO warehouses(branch_id,code,name) VALUES($1,$2,'AP wh') RETURNING id`, branchID, "WH-"+suffix).Scan(&warehouseID))
-	require.NoError(t, p.QueryRow(ctx, `INSERT INTO pos(number,supplier_id,status,company_id) VALUES($1,$2,'APPROVED',$3) RETURNING id`, "PO-"+suffix, f.supplierWithPolicy, companyID).Scan(&f.poID))
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO pos(number,supplier_id,status,company_id) VALUES($1,$2,'APPROVED',$3) RETURNING id`, "PO-"+suffix, f.supplierWithPolicy, f.companyID).Scan(&f.poID))
 	require.NoError(t, p.QueryRow(ctx, `INSERT INTO po_lines(po_id,product_id,qty,price) VALUES($1,$2,10,100) RETURNING id`, f.poID, f.productID).Scan(&f.poLineID))
-	require.NoError(t, p.QueryRow(ctx, `INSERT INTO grns(number,po_id,supplier_id,warehouse_id,status,company_id) VALUES($1,$2,$3,$4,'POSTED',$5) RETURNING id`, "GRN-"+suffix, f.poID, f.supplierWithPolicy, warehouseID, companyID).Scan(&grnID))
+	require.NoError(t, p.QueryRow(ctx, `INSERT INTO grns(number,po_id,supplier_id,warehouse_id,status,company_id) VALUES($1,$2,$3,$4,'POSTED',$5) RETURNING id`, "GRN-"+suffix, f.poID, f.supplierWithPolicy, warehouseID, f.companyID).Scan(&grnID))
 	_, err = p.Exec(ctx, `INSERT INTO grn_lines(grn_id,product_id,qty,unit_cost) VALUES($1,$2,10,100)`, grnID, f.productID)
 	require.NoError(t, err)
 	return f
@@ -191,6 +192,7 @@ func createAPCaseInvoice(t *testing.T, svc *ap.Service, fix apFixture, tc apCase
 	t.Helper()
 	line := ap.CreateAPInvoiceLineInput{ProductID: fix.productID, Description: "Widget", Quantity: tc.qty, UnitPrice: 100}
 	input := ap.CreateAPInvoiceInput{
+		CompanyID:  fix.companyID,
 		SupplierID: tc.supplierID,
 		Currency:   "IDR",
 		DueDate:    time.Now().AddDate(0, 1, 0),

@@ -106,7 +106,7 @@ func TestRC11APGRNInvoicePostsJournal(t *testing.T) {
 	svc, orchestrator := rc11APServer(p)
 
 	number := "RC11-AP-" + f.Suffix
-	inv, err := svc.CreateAPInvoiceFromGRN(ctx, ap.CreateAPInvoiceFromGRNInput{GRNID: f.GRNID, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: f.AdminID, Number: number})
+	inv, err := svc.CreateAPInvoiceFromGRN(ctx, ap.CreateAPInvoiceFromGRNInput{CompanyID: f.CompanyID, GRNID: f.GRNID, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: f.AdminID, Number: number})
 	require.NoError(t, err)
 
 	var linked, lines int
@@ -123,7 +123,7 @@ func TestRC11APGRNInvoicePostsJournal(t *testing.T) {
 	var status string
 	require.NoError(t, p.QueryRow(ctx, `SELECT status FROM ap_invoices WHERE id=$1`, inv.ID).Scan(&status))
 	if status == string(ap.APStatusDraft) {
-		require.NoError(t, svc.PostAPInvoice(ctx, ap.PostAPInvoiceInput{InvoiceID: inv.ID, PostedBy: f.AdminID}), "matching run=%q exceptions=%v", run, exceptions)
+		require.NoError(t, svc.PostAPInvoice(ctx, ap.PostAPInvoiceInput{CompanyID: f.CompanyID, InvoiceID: inv.ID, PostedBy: f.AdminID}), "matching run=%q exceptions=%v", run, exceptions)
 	}
 	require.NoError(t, p.QueryRow(ctx, `SELECT status FROM ap_invoices WHERE id=$1`, inv.ID).Scan(&status))
 	require.Equal(t, string(ap.APStatusPosted), status, "matching run=%q exceptions=%v", run, exceptions)
@@ -141,7 +141,7 @@ func TestRC11APGRNWithoutPOIsRefused(t *testing.T) {
 	_, err := p.Exec(ctx, `INSERT INTO grn_lines(grn_id,product_id,qty,unit_cost) VALUES($1,$2,10,100)`, grnID, f.ProductID)
 	require.NoError(t, err)
 
-	_, err = svc.CreateAPInvoiceFromGRN(ctx, ap.CreateAPInvoiceFromGRNInput{GRNID: grnID, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: f.AdminID, Number: "RC11-AP-NOPO-" + f.Suffix})
+	_, err = svc.CreateAPInvoiceFromGRN(ctx, ap.CreateAPInvoiceFromGRNInput{CompanyID: f.CompanyID, GRNID: grnID, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: f.AdminID, Number: "RC11-AP-NOPO-" + f.Suffix})
 	require.ErrorIs(t, err, ap.ErrGRNHasNoPO, "a GRN without a purchase order must not be invoiced")
 
 	var rows int
@@ -158,7 +158,7 @@ func TestRC11APWorkerOrchestratorPostsJournal(t *testing.T) {
 	server, _ := rc11APServer(p)
 
 	number := "RC11-AP-WRK-" + f.Suffix
-	inv, err := server.CreateAPInvoiceFromGRN(ctx, ap.CreateAPInvoiceFromGRNInput{GRNID: f.GRNID, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: f.AdminID, Number: number})
+	inv, err := server.CreateAPInvoiceFromGRN(ctx, ap.CreateAPInvoiceFromGRNInput{CompanyID: f.CompanyID, GRNID: f.GRNID, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: f.AdminID, Number: number})
 	require.NoError(t, err)
 
 	require.NoError(t, rc11APWorker(p).ProcessInvoice(ctx, inv.ID, f.AdminID))
@@ -199,6 +199,7 @@ func TestRC11APPostJournalAuditActor(t *testing.T) {
 
 	number := "RC11-AP-ACT-" + f.Suffix
 	inv, err := svc.CreateAPInvoice(ctx, ap.CreateAPInvoiceInput{
+		CompanyID:  f.CompanyID,
 		SupplierID: f.SupplierID, POID: &f.POID, Number: number, Currency: "IDR",
 		DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: f.AdminID,
 		Lines: []ap.CreateAPInvoiceLineInput{{POLineID: &f.POLineID, ProductID: f.ProductID, Description: "Widget", Quantity: 10, UnitPrice: 100}},

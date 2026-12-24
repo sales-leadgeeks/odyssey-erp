@@ -138,13 +138,13 @@ func TestRC11StagingSeedLetsARAndAPCaptureTax(t *testing.T) {
 	// AP, wired as cmd/odyssey wires it: the GRN invoice is matched by the
 	// orchestrator and posted.
 	apService, orchestrator := rc11APServer(p)
-	apInvoice, err := apService.CreateAPInvoiceFromGRN(ctx, ap.CreateAPInvoiceFromGRNInput{GRNID: grnID, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: adminID, Number: "RC11-TAX-AP-1"})
+	apInvoice, err := apService.CreateAPInvoiceFromGRN(ctx, ap.CreateAPInvoiceFromGRNInput{CompanyID: companyID, GRNID: grnID, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: adminID, Number: "RC11-TAX-AP-1"})
 	require.NoError(t, err)
 	require.NoError(t, orchestrator.ProcessInvoice(ctx, apInvoice.ID, adminID))
 	var status string
 	require.NoError(t, p.QueryRow(ctx, `SELECT status FROM ap_invoices WHERE id = $1`, apInvoice.ID).Scan(&status))
 	if status == string(ap.APStatusDraft) {
-		err = apService.PostAPInvoice(ctx, ap.PostAPInvoiceInput{InvoiceID: apInvoice.ID, PostedBy: adminID})
+		err = apService.PostAPInvoice(ctx, ap.PostAPInvoiceInput{CompanyID: companyID, InvoiceID: apInvoice.ID, PostedBy: adminID})
 		require.NoError(t, err, "AP posting must complete, including the tax capture")
 		require.NoError(t, p.QueryRow(ctx, `SELECT status FROM ap_invoices WHERE id = $1`, apInvoice.ID).Scan(&status))
 	}

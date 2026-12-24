@@ -33,6 +33,7 @@ func apRequest(t *testing.T, method, path string) *http.Request {
 		t.Fatal(err)
 	}
 	session.SetUser("9")
+	session.Set("company_id", "1")
 	return req.WithContext(shared.ContextWithSession(req.Context(), session))
 }
 
@@ -54,11 +55,12 @@ func TestShowDebitNoteRendersSSR(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := newMemoryAPRepo()
+	repo.invoices[99] = APInvoice{ID: 99, CompanyID: &testCompany, SupplierID: 10, Total: 100, Status: APStatusPosted}
 	repo.debitNotes[1] = &APDebitNote{ID: 1, Number: "DN-1", SupplierID: 10, APInvoiceID: 99, Currency: "IDR", Reason: "Damaged", Status: APDebitNoteStatusDraft}
 	repo.debitLines[1] = []APDebitNoteLine{{ID: 11, APDebitNoteID: 1, ProductID: 7, Description: "Returned part", Quantity: 2, UnitPrice: 15, Total: 30}}
-	handler := NewHandler(slog.Default(), NewService(repo, nil), templates, nil, nil, rbac.Middleware{Service: apPermissionReader{permissions: []string{"finance.ap.view"}}})
+	handler := NewHandler(slog.Default(), NewService(repo, nil), templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{Service: apPermissionReader{permissions: []string{"finance.ap.view"}}})
 
-	req := httptest.NewRequest(http.MethodGet, "/finance/ap/debit-notes/1", nil)
+	req := apRequest(t, http.MethodGet, "/finance/ap/debit-notes/1")
 	route := chi.NewRouteContext()
 	route.URLParams.Add("id", "1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, route))
@@ -82,6 +84,7 @@ func (f debitNotePDFFake) RenderHTML(context.Context, string) ([]byte, error) {
 
 func TestDebitNotePDFDownloadReturnsPDF(t *testing.T) {
 	repo := newMemoryAPRepo()
+	repo.invoices[99] = APInvoice{ID: 99, CompanyID: &testCompany, SupplierID: 10, Total: 100, Status: APStatusPosted}
 	repo.debitNotes[1] = &APDebitNote{ID: 1, Number: "DN-2", SupplierID: 10, APInvoiceID: 99, Currency: "IDR", Reason: "Damaged", Status: APDebitNoteStatusDraft}
 	repo.debitLines[1] = []APDebitNoteLine{{ID: 11, APDebitNoteID: 1, ProductID: 7, Description: "Returned part", Quantity: 2, UnitPrice: 15, Total: 30}}
 	handler := NewHandler(slog.Default(), NewService(repo, nil), nil, nil, nil, rbac.Middleware{})
@@ -91,7 +94,7 @@ func TestDebitNotePDFDownloadReturnsPDF(t *testing.T) {
 	}
 	handler.SetDebitNotePDFRenderer(renderer)
 
-	req := httptest.NewRequest(http.MethodGet, "/finance/ap/debit-notes/1/pdf", nil)
+	req := apRequest(t, http.MethodGet, "/finance/ap/debit-notes/1/pdf")
 	route := chi.NewRouteContext()
 	route.URLParams.Add("id", "1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, route))

@@ -58,7 +58,7 @@ func (h *Handler) debitNotePDFDownload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "PDF renderer unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	note, err := h.service.GetAPDebitNoteWithDetails(r.Context(), id)
+	note, err := h.service.GetAPDebitNoteWithDetails(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		shared.WriteErrorStatus(w, http.StatusNotFound, err)
 		return

@@ -3,12 +3,12 @@ INSERT INTO ap_invoices (
     number, supplier_id, grn_id, po_id, currency, 
     supplier_document_number, attachment_hash,
     subtotal, tax_amount, total, status, 
-    due_at, created_by, created_at, updated_at
+    due_at, created_by, company_id, created_at, updated_at
 ) VALUES (
     $1, $2, $3, $4, $5, 
     $6, $7,
     $8, $9, $10, $11, 
-    $12, $13, NOW(), NOW()
+    $12, $13, @company_id::bigint, NOW(), NOW()
 ) RETURNING id;
 
 -- name: UpdateAPStatus :exec
@@ -71,32 +71,13 @@ SELECT
     i.id, i.number, i.supplier_id, s.name AS supplier_name, i.grn_id, i.po_id, i.currency, 
     subtotal, tax_amount, total, status, due_at, 
     posted_at, posted_by, voided_at, voided_by, void_reason,
-    created_by, created_at, updated_at 
+    created_by, created_at, updated_at, i.company_id
 FROM ap_invoices i
 JOIN suppliers s ON s.id = i.supplier_id
-ORDER BY i.created_at DESC;
-
--- name: ListAPInvoicesByStatus :many
-SELECT 
-    i.id, i.number, i.supplier_id, s.name AS supplier_name, i.grn_id, i.po_id, i.currency, 
-    subtotal, tax_amount, total, status, due_at, 
-    posted_at, posted_by, voided_at, voided_by, void_reason,
-    created_by, created_at, updated_at 
-FROM ap_invoices i
-JOIN suppliers s ON s.id = i.supplier_id
-WHERE i.status = $1
-ORDER BY i.created_at DESC;
-
--- name: ListAPInvoicesBySupplier :many
-SELECT 
-    i.id, i.number, i.supplier_id, s.name AS supplier_name, i.grn_id, i.po_id, i.currency, 
-    subtotal, tax_amount, total, status, due_at, 
-    posted_at, posted_by, voided_at, voided_by, void_reason,
-    created_by, created_at, updated_at 
-FROM ap_invoices i
-JOIN suppliers s ON s.id = i.supplier_id
-WHERE i.supplier_id = $1
-ORDER BY i.created_at DESC;
+WHERE i.company_id = @company_id
+  AND (sqlc.narg(status)::text IS NULL OR i.status = sqlc.narg(status))
+  AND (sqlc.narg(supplier_id)::bigint IS NULL OR i.supplier_id = sqlc.narg(supplier_id))
+ORDER BY i.created_at DESC, i.id DESC;
 
 -- name: CreateAPPayment :one
 INSERT INTO ap_payments (
@@ -118,7 +99,19 @@ SELECT
     p.created_by, p.created_at, p.updated_at 
 FROM ap_payments p
 LEFT JOIN suppliers s ON s.id = p.supplier_id
-ORDER BY p.paid_at DESC;
+LEFT JOIN ap_invoices i ON i.id = p.ap_invoice_id
+WHERE COALESCE(i.company_id, s.company_id) = @company_id::bigint
+ORDER BY p.paid_at DESC, p.id DESC;
+
+-- A payment belongs to the company of the invoice it settles; one on account
+-- belongs to the company of its supplier.
+-- name: APPaymentInCompany :one
+SELECT EXISTS (
+    SELECT 1 FROM ap_payments p
+    LEFT JOIN suppliers s ON s.id = p.supplier_id
+    LEFT JOIN ap_invoices i ON i.id = p.ap_invoice_id
+    WHERE p.id = @id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint
+)::boolean;
 
 -- name: GetAPPayment :one
 SELECT 
@@ -178,7 +171,7 @@ SELECT
     (i.total - COALESCE(SUM(pa.amount), 0))::NUMERIC AS balance
 FROM ap_invoices i
 LEFT JOIN ap_payment_allocations pa ON pa.ap_invoice_id = i.id
-WHERE i.status = 'POSTED'
+WHERE i.status = 'POSTED' AND i.company_id = @company_id
 GROUP BY i.id, i.due_at, i.total
 HAVING (i.total - COALESCE(SUM(pa.amount), 0)) > 0;
 

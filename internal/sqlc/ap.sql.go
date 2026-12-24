@@ -11,6 +11,29 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const aPPaymentInCompany = `-- name: APPaymentInCompany :one
+SELECT EXISTS (
+    SELECT 1 FROM ap_payments p
+    LEFT JOIN suppliers s ON s.id = p.supplier_id
+    LEFT JOIN ap_invoices i ON i.id = p.ap_invoice_id
+    WHERE p.id = $1 AND COALESCE(i.company_id, s.company_id) = $2::bigint
+)::boolean
+`
+
+type APPaymentInCompanyParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// A payment belongs to the company of the invoice it settles; one on account
+// belongs to the company of its supplier.
+func (q *Queries) APPaymentInCompany(ctx context.Context, arg APPaymentInCompanyParams) (bool, error) {
+	row := q.db.QueryRow(ctx, aPPaymentInCompany, arg.ID, arg.CompanyID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createAPDebitNote = `-- name: CreateAPDebitNote :one
 
 INSERT INTO ap_debit_notes (
@@ -126,12 +149,12 @@ INSERT INTO ap_invoices (
     number, supplier_id, grn_id, po_id, currency, 
     supplier_document_number, attachment_hash,
     subtotal, tax_amount, total, status, 
-    due_at, created_by, created_at, updated_at
+    due_at, created_by, company_id, created_at, updated_at
 ) VALUES (
     $1, $2, $3, $4, $5, 
     $6, $7,
     $8, $9, $10, $11, 
-    $12, $13, NOW(), NOW()
+    $12, $13, $14::bigint, NOW(), NOW()
 ) RETURNING id
 `
 
@@ -149,6 +172,7 @@ type CreateAPInvoiceParams struct {
 	Status                 string         `json:"status"`
 	DueAt                  pgtype.Date    `json:"due_at"`
 	CreatedBy              pgtype.Int8    `json:"created_by"`
+	CompanyID              int64          `json:"company_id"`
 }
 
 func (q *Queries) CreateAPInvoice(ctx context.Context, arg CreateAPInvoiceParams) (int64, error) {
@@ -166,6 +190,7 @@ func (q *Queries) CreateAPInvoice(ctx context.Context, arg CreateAPInvoiceParams
 		arg.Status,
 		arg.DueAt,
 		arg.CreatedBy,
+		arg.CompanyID,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -507,7 +532,7 @@ SELECT
     (i.total - COALESCE(SUM(pa.amount), 0))::NUMERIC AS balance
 FROM ap_invoices i
 LEFT JOIN ap_payment_allocations pa ON pa.ap_invoice_id = i.id
-WHERE i.status = 'POSTED'
+WHERE i.status = 'POSTED' AND i.company_id = $1
 GROUP BY i.id, i.due_at, i.total
 HAVING (i.total - COALESCE(SUM(pa.amount), 0)) > 0
 `
@@ -520,8 +545,8 @@ type GetAPInvoiceBalancesBatchRow struct {
 	Balance    pgtype.Numeric `json:"balance"`
 }
 
-func (q *Queries) GetAPInvoiceBalancesBatch(ctx context.Context) ([]GetAPInvoiceBalancesBatchRow, error) {
-	rows, err := q.db.Query(ctx, getAPInvoiceBalancesBatch)
+func (q *Queries) GetAPInvoiceBalancesBatch(ctx context.Context, companyID pgtype.Int8) ([]GetAPInvoiceBalancesBatchRow, error) {
+	rows, err := q.db.Query(ctx, getAPInvoiceBalancesBatch, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1114,11 +1139,20 @@ SELECT
     i.id, i.number, i.supplier_id, s.name AS supplier_name, i.grn_id, i.po_id, i.currency, 
     subtotal, tax_amount, total, status, due_at, 
     posted_at, posted_by, voided_at, voided_by, void_reason,
-    created_by, created_at, updated_at 
+    created_by, created_at, updated_at, i.company_id
 FROM ap_invoices i
 JOIN suppliers s ON s.id = i.supplier_id
-ORDER BY i.created_at DESC
+WHERE i.company_id = $1
+  AND ($2::text IS NULL OR i.status = $2)
+  AND ($3::bigint IS NULL OR i.supplier_id = $3)
+ORDER BY i.created_at DESC, i.id DESC
 `
+
+type ListAPInvoicesParams struct {
+	CompanyID  pgtype.Int8 `json:"company_id"`
+	Status     pgtype.Text `json:"status"`
+	SupplierID pgtype.Int8 `json:"supplier_id"`
+}
 
 type ListAPInvoicesRow struct {
 	ID           int64              `json:"id"`
@@ -1141,10 +1175,11 @@ type ListAPInvoicesRow struct {
 	CreatedBy    pgtype.Int8        `json:"created_by"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	CompanyID    pgtype.Int8        `json:"company_id"`
 }
 
-func (q *Queries) ListAPInvoices(ctx context.Context) ([]ListAPInvoicesRow, error) {
-	rows, err := q.db.Query(ctx, listAPInvoices)
+func (q *Queries) ListAPInvoices(ctx context.Context, arg ListAPInvoicesParams) ([]ListAPInvoicesRow, error) {
+	rows, err := q.db.Query(ctx, listAPInvoices, arg.CompanyID, arg.Status, arg.SupplierID)
 	if err != nil {
 		return nil, err
 	}
@@ -1173,158 +1208,7 @@ func (q *Queries) ListAPInvoices(ctx context.Context) ([]ListAPInvoicesRow, erro
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listAPInvoicesByStatus = `-- name: ListAPInvoicesByStatus :many
-SELECT 
-    i.id, i.number, i.supplier_id, s.name AS supplier_name, i.grn_id, i.po_id, i.currency, 
-    subtotal, tax_amount, total, status, due_at, 
-    posted_at, posted_by, voided_at, voided_by, void_reason,
-    created_by, created_at, updated_at 
-FROM ap_invoices i
-JOIN suppliers s ON s.id = i.supplier_id
-WHERE i.status = $1
-ORDER BY i.created_at DESC
-`
-
-type ListAPInvoicesByStatusRow struct {
-	ID           int64              `json:"id"`
-	Number       string             `json:"number"`
-	SupplierID   int64              `json:"supplier_id"`
-	SupplierName string             `json:"supplier_name"`
-	GrnID        pgtype.Int8        `json:"grn_id"`
-	PoID         pgtype.Int8        `json:"po_id"`
-	Currency     string             `json:"currency"`
-	Subtotal     pgtype.Numeric     `json:"subtotal"`
-	TaxAmount    pgtype.Numeric     `json:"tax_amount"`
-	Total        pgtype.Numeric     `json:"total"`
-	Status       string             `json:"status"`
-	DueAt        pgtype.Date        `json:"due_at"`
-	PostedAt     pgtype.Timestamptz `json:"posted_at"`
-	PostedBy     pgtype.Int8        `json:"posted_by"`
-	VoidedAt     pgtype.Timestamptz `json:"voided_at"`
-	VoidedBy     pgtype.Int8        `json:"voided_by"`
-	VoidReason   pgtype.Text        `json:"void_reason"`
-	CreatedBy    pgtype.Int8        `json:"created_by"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
-}
-
-func (q *Queries) ListAPInvoicesByStatus(ctx context.Context, status string) ([]ListAPInvoicesByStatusRow, error) {
-	rows, err := q.db.Query(ctx, listAPInvoicesByStatus, status)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListAPInvoicesByStatusRow
-	for rows.Next() {
-		var i ListAPInvoicesByStatusRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Number,
-			&i.SupplierID,
-			&i.SupplierName,
-			&i.GrnID,
-			&i.PoID,
-			&i.Currency,
-			&i.Subtotal,
-			&i.TaxAmount,
-			&i.Total,
-			&i.Status,
-			&i.DueAt,
-			&i.PostedAt,
-			&i.PostedBy,
-			&i.VoidedAt,
-			&i.VoidedBy,
-			&i.VoidReason,
-			&i.CreatedBy,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listAPInvoicesBySupplier = `-- name: ListAPInvoicesBySupplier :many
-SELECT 
-    i.id, i.number, i.supplier_id, s.name AS supplier_name, i.grn_id, i.po_id, i.currency, 
-    subtotal, tax_amount, total, status, due_at, 
-    posted_at, posted_by, voided_at, voided_by, void_reason,
-    created_by, created_at, updated_at 
-FROM ap_invoices i
-JOIN suppliers s ON s.id = i.supplier_id
-WHERE i.supplier_id = $1
-ORDER BY i.created_at DESC
-`
-
-type ListAPInvoicesBySupplierRow struct {
-	ID           int64              `json:"id"`
-	Number       string             `json:"number"`
-	SupplierID   int64              `json:"supplier_id"`
-	SupplierName string             `json:"supplier_name"`
-	GrnID        pgtype.Int8        `json:"grn_id"`
-	PoID         pgtype.Int8        `json:"po_id"`
-	Currency     string             `json:"currency"`
-	Subtotal     pgtype.Numeric     `json:"subtotal"`
-	TaxAmount    pgtype.Numeric     `json:"tax_amount"`
-	Total        pgtype.Numeric     `json:"total"`
-	Status       string             `json:"status"`
-	DueAt        pgtype.Date        `json:"due_at"`
-	PostedAt     pgtype.Timestamptz `json:"posted_at"`
-	PostedBy     pgtype.Int8        `json:"posted_by"`
-	VoidedAt     pgtype.Timestamptz `json:"voided_at"`
-	VoidedBy     pgtype.Int8        `json:"voided_by"`
-	VoidReason   pgtype.Text        `json:"void_reason"`
-	CreatedBy    pgtype.Int8        `json:"created_by"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
-}
-
-func (q *Queries) ListAPInvoicesBySupplier(ctx context.Context, supplierID int64) ([]ListAPInvoicesBySupplierRow, error) {
-	rows, err := q.db.Query(ctx, listAPInvoicesBySupplier, supplierID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListAPInvoicesBySupplierRow
-	for rows.Next() {
-		var i ListAPInvoicesBySupplierRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Number,
-			&i.SupplierID,
-			&i.SupplierName,
-			&i.GrnID,
-			&i.PoID,
-			&i.Currency,
-			&i.Subtotal,
-			&i.TaxAmount,
-			&i.Total,
-			&i.Status,
-			&i.DueAt,
-			&i.PostedAt,
-			&i.PostedBy,
-			&i.VoidedAt,
-			&i.VoidedBy,
-			&i.VoidReason,
-			&i.CreatedBy,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.CompanyID,
 		); err != nil {
 			return nil, err
 		}
@@ -1394,7 +1278,9 @@ SELECT
     p.created_by, p.created_at, p.updated_at 
 FROM ap_payments p
 LEFT JOIN suppliers s ON s.id = p.supplier_id
-ORDER BY p.paid_at DESC
+LEFT JOIN ap_invoices i ON i.id = p.ap_invoice_id
+WHERE COALESCE(i.company_id, s.company_id) = $1::bigint
+ORDER BY p.paid_at DESC, p.id DESC
 `
 
 type ListAPPaymentsRow struct {
@@ -1412,8 +1298,8 @@ type ListAPPaymentsRow struct {
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) ListAPPayments(ctx context.Context) ([]ListAPPaymentsRow, error) {
-	rows, err := q.db.Query(ctx, listAPPayments)
+func (q *Queries) ListAPPayments(ctx context.Context, companyID int64) ([]ListAPPaymentsRow, error) {
+	rows, err := q.db.Query(ctx, listAPPayments, companyID)
 	if err != nil {
 		return nil, err
 	}

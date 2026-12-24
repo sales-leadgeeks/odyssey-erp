@@ -127,10 +127,11 @@ func (o *Orchestrator) ProcessInvoice(ctx context.Context, invoiceID, createdBy 
 		run = &matchRun
 	}
 
-	return o.evaluateRun(ctx, invoiceID, actor, run)
+	return o.evaluateRun(ctx, inv, actor, run)
 }
 
-func (o *Orchestrator) evaluateRun(ctx context.Context, invoiceID, actor int64, run *MatchingRun) error {
+func (o *Orchestrator) evaluateRun(ctx context.Context, inv APInvoice, actor int64, run *MatchingRun) error {
+	invoiceID := inv.ID
 	runID := run.ID
 	switch run.Status {
 	case "EXCEPTION", "DUPLICATE_REVIEW":
@@ -146,7 +147,12 @@ func (o *Orchestrator) evaluateRun(ctx context.Context, invoiceID, actor int64, 
 			Reason:          "Matching failed with variances or duplicate candidate",
 		})
 	case "MATCHED", "WITHIN_TOLERANCE":
+		var company int64 // an invoice without one cannot be posted, which the exception below reports
+		if inv.CompanyID != nil {
+			company = *inv.CompanyID
+		}
 		postErr := o.apService.PostAPInvoice(ctx, PostAPInvoiceInput{
+			CompanyID: company,
 			InvoiceID: invoiceID,
 			PostedBy:  actor,
 		})

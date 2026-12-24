@@ -15,6 +15,9 @@ type Querier interface {
 	// invoice and matching run (NULL run matches NULL), regardless of status.
 	APExceptionExists(ctx context.Context, arg APExceptionExistsParams) (bool, error)
 	APInvoiceEligibleForTreasuryPayment(ctx context.Context, arg APInvoiceEligibleForTreasuryPaymentParams) (bool, error)
+	// A payment belongs to the company of the invoice it settles; one on account
+	// belongs to the company of its supplier.
+	APPaymentInCompany(ctx context.Context, arg APPaymentInCompanyParams) (bool, error)
 	// The period marked for consolidation, or the latest one that has begun:
 	// nothing in the application sets the mark.
 	ActiveConsolidationPeriod(ctx context.Context) (string, error)
@@ -273,7 +276,7 @@ type Querier interface {
 	GetAPInvoice(ctx context.Context, id int64) (GetAPInvoiceRow, error)
 	GetAPInvoiceBalance(ctx context.Context, id int64) (GetAPInvoiceBalanceRow, error)
 	GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, id int64) (GetAPInvoiceBalanceWithDebitNotesRow, error)
-	GetAPInvoiceBalancesBatch(ctx context.Context) ([]GetAPInvoiceBalancesBatchRow, error)
+	GetAPInvoiceBalancesBatch(ctx context.Context, companyID pgtype.Int8) ([]GetAPInvoiceBalancesBatchRow, error)
 	GetAPInvoiceByNumber(ctx context.Context, number string) (GetAPInvoiceByNumberRow, error)
 	GetAPPayment(ctx context.Context, id int64) (GetAPPaymentRow, error)
 	GetARInvoice(ctx context.Context, id int64) (GetARInvoiceRow, error)
@@ -690,11 +693,9 @@ type Querier interface {
 	ListAPExceptionsForCompany(ctx context.Context, arg ListAPExceptionsForCompanyParams) ([]ApException, error)
 	ListAPInvoiceLines(ctx context.Context, apInvoiceID int64) ([]ListAPInvoiceLinesRow, error)
 	ListAPInvoicePayments(ctx context.Context, apInvoiceID int64) ([]ListAPInvoicePaymentsRow, error)
-	ListAPInvoices(ctx context.Context) ([]ListAPInvoicesRow, error)
-	ListAPInvoicesByStatus(ctx context.Context, status string) ([]ListAPInvoicesByStatusRow, error)
-	ListAPInvoicesBySupplier(ctx context.Context, supplierID int64) ([]ListAPInvoicesBySupplierRow, error)
+	ListAPInvoices(ctx context.Context, arg ListAPInvoicesParams) ([]ListAPInvoicesRow, error)
 	ListAPPaymentAllocations(ctx context.Context, apPaymentID int64) ([]ListAPPaymentAllocationsRow, error)
-	ListAPPayments(ctx context.Context) ([]ListAPPaymentsRow, error)
+	ListAPPayments(ctx context.Context, companyID int64) ([]ListAPPaymentsRow, error)
 	ListARInvoiceLines(ctx context.Context, arInvoiceID int64) ([]ArInvoiceLine, error)
 	ListARInvoices(ctx context.Context) ([]ListARInvoicesRow, error)
 	ListARInvoicesByCustomer(ctx context.Context, customerID int64) ([]ListARInvoicesByCustomerRow, error)

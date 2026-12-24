@@ -25,7 +25,7 @@ func (s *Service) CreateAPDebitNoteFromReturn(ctx context.Context, input CreateA
 	if returned.Status != procurement.GoodsReturnStatusConfirmed {
 		return nil, errors.New("ap: goods return must be confirmed")
 	}
-	invoices, err := s.repo.ListAPInvoices(ctx, ListAPInvoicesRequest{SupplierID: returned.SupplierID})
+	invoices, err := s.repo.ListAPInvoices(ctx, ListAPInvoicesRequest{CompanyID: input.CompanyID, SupplierID: returned.SupplierID})
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,23 @@ func (s *Service) CreateAPDebitNoteFromReturn(ctx context.Context, input CreateA
 	return s.repo.CreateAPDebitNote(ctx, CreateAPDebitNoteInput{SupplierID: invoice.SupplierID, APInvoiceID: invoice.ID, GoodsReturnGRNID: &returnID, Currency: invoice.Currency, Reason: input.Reason, CreatedBy: input.CreatedBy, Lines: lines})
 }
 
-func (s *Service) GetAPDebitNoteWithDetails(ctx context.Context, id int64) (*APDebitNoteWithDetails, error) {
+// ownDebitNote loads a debit note on an invoice of the company.
+func (s *Service) ownDebitNote(ctx context.Context, companyID, id int64) (*APDebitNote, APInvoice, error) {
+	note, err := s.repo.GetAPDebitNote(ctx, id)
+	if err != nil {
+		return nil, APInvoice{}, err
+	}
+	invoice, err := s.ownInvoice(ctx, companyID, note.APInvoiceID)
+	if errors.Is(err, ErrInvoiceNotFound) {
+		err = ErrDebitNoteNotFound
+	}
+	return note, invoice, err
+}
+
+func (s *Service) GetAPDebitNoteWithDetails(ctx context.Context, companyID, id int64) (*APDebitNoteWithDetails, error) {
+	if _, _, err := s.ownDebitNote(ctx, companyID, id); err != nil {
+		return nil, err
+	}
 	return s.repo.GetAPDebitNoteWithDetails(ctx, id)
 }
 
@@ -81,7 +97,7 @@ func (s *Service) ListAPDebitNotes(ctx context.Context, req ListAPDebitNotesRequ
 }
 
 func (s *Service) PostAPDebitNote(ctx context.Context, input PostAPDebitNoteInput) error {
-	note, err := s.repo.GetAPDebitNote(ctx, input.DebitNoteID)
+	note, invoice, err := s.ownDebitNote(ctx, input.CompanyID, input.DebitNoteID)
 	if err != nil {
 		return err
 	}
@@ -90,10 +106,6 @@ func (s *Service) PostAPDebitNote(ctx context.Context, input PostAPDebitNoteInpu
 	}
 	if note.Status != APDebitNoteStatusDraft {
 		return ErrInvalidStatus
-	}
-	invoice, err := s.repo.GetAPInvoice(ctx, note.APInvoiceID)
-	if err != nil {
-		return err
 	}
 	if invoice.Status != APStatusPosted && invoice.Status != APStatusPaid {
 		return ErrInvalidStatus
@@ -120,7 +132,7 @@ func (s *Service) VoidAPDebitNote(ctx context.Context, input VoidAPDebitNoteInpu
 	if input.VoidReason == "" {
 		return errors.New("ap: void reason required")
 	}
-	note, err := s.repo.GetAPDebitNote(ctx, input.DebitNoteID)
+	note, _, err := s.ownDebitNote(ctx, input.CompanyID, input.DebitNoteID)
 	if err != nil {
 		return err
 	}

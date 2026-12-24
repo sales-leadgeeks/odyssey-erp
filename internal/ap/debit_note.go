@@ -79,23 +79,27 @@ type CreateAPDebitNoteLineInput struct {
 }
 
 type CreateAPDebitNoteFromReturnInput struct {
+	CompanyID        int64 // the company the caller works in
 	GoodsReturnGRNID int64
 	Reason           string
 	CreatedBy        int64
 }
 
 type PostAPDebitNoteInput struct {
+	CompanyID   int64 // the company the caller works in
 	DebitNoteID int64
 	PostedBy    int64
 }
 
 type VoidAPDebitNoteInput struct {
+	CompanyID   int64 // the company the caller works in
 	DebitNoteID int64
 	VoidedBy    int64
 	VoidReason  string
 }
 
 type ListAPDebitNotesRequest struct {
+	CompanyID  int64 // the company the caller works in
 	Status     APDebitNoteStatus
 	SupplierID int64
 	InvoiceID  int64

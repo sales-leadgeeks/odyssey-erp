@@ -207,6 +207,7 @@ type APInvoiceBalance struct {
 
 // CreateAPInvoiceInput for creating AP invoices.
 type CreateAPInvoiceInput struct {
+	CompanyID              int64 // the company the caller works in
 	SupplierID             int64
 	GRNID                  *int64
 	POID                   *int64
@@ -236,6 +237,7 @@ type CreateAPInvoiceLineInput struct {
 
 // CreateAPInvoiceFromGRNInput creates invoice from goods receipt.
 type CreateAPInvoiceFromGRNInput struct {
+	CompanyID int64 // the company the caller works in
 	GRNID     int64
 	DueDate   time.Time
 	CreatedBy int64
@@ -244,6 +246,7 @@ type CreateAPInvoiceFromGRNInput struct {
 
 // CreateAPInvoiceFromPOInput creates invoice from purchase order.
 type CreateAPInvoiceFromPOInput struct {
+	CompanyID int64 // the company the caller works in
 	POID      int64
 	DueDate   time.Time
 	CreatedBy int64
@@ -252,12 +255,14 @@ type CreateAPInvoiceFromPOInput struct {
 
 // PostAPInvoiceInput for posting an invoice.
 type PostAPInvoiceInput struct {
+	CompanyID int64 // the company the caller works in
 	InvoiceID int64
 	PostedBy  int64
 }
 
 // VoidAPInvoiceInput for voiding an invoice.
 type VoidAPInvoiceInput struct {
+	CompanyID  int64 // the company the caller works in
 	InvoiceID  int64
 	VoidedBy   int64
 	VoidReason string
@@ -265,6 +270,7 @@ type VoidAPInvoiceInput struct {
 
 // CreateAPPaymentInput for creating AP payments.
 type CreateAPPaymentInput struct {
+	CompanyID   int64 // the company the caller works in
 	Number      string
 	Currency    string
 	SupplierID  int64
@@ -284,6 +290,7 @@ type PaymentAllocationInput struct {
 
 // ListAPInvoicesRequest for filtering invoices.
 type ListAPInvoicesRequest struct {
+	CompanyID  int64 // the company the caller works in
 	Status     APInvoiceStatus
 	SupplierID int64
 	FromDate   time.Time
