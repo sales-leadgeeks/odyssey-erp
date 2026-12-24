@@ -35,8 +35,7 @@
                     }}-{{ end }}</dd>
 
                 <dt>Accounts</dt>
-                <dd class="font-mono text-sm">{{ if $run.Rule }}{{ $run.Rule.AccountSource }} / {{
-                    $run.Rule.AccountTarget }}{{ else }}-{{ end }}</dd>
+                <dd class="font-mono text-sm">{{ if $run.Rule }}{{ $run.Rule.AccountSource }} → {{ $run.Rule.AccountTarget }}{{ else }}-{{ end }}</dd>
             </dl>
         </div>
     </section>

@@ -74,7 +74,7 @@
                             <td><strong>{{ .EmployeeName }}</strong></td>
                             <td>{{ if .ReviewerName }}{{ .ReviewerName }}{{ else }}<span class="text-muted">None</span>{{ end }}</td>
                             <td>{{ template "partials/ui/status_badge.html" .Status }}</td>
-                            <td class="numeric">{{ with .FinalRating }}{{ . }} / 5{{ else }}<span class="text-muted">–</span>{{ end }}</td>
+                            <td class="numeric">{{ with .FinalRating }}{{ . }}/5{{ else }}<span class="text-muted">–</span>{{ end }}</td>
                             <td class="table__actions"><a href="/hr/performance/reviews/{{ .ParticipantID }}" class="btn btn--secondary btn--sm">Open</a></td>
                         </tr>
                         {{ else }}

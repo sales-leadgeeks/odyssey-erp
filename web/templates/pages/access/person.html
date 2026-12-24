@@ -6,7 +6,7 @@
     <header class="page-header">
         <div class="page-header__content">
             <h1 class="page-title">{{ if $p.Name }}{{ $p.Name }}{{ else }}{{ $p.Email }}{{ end }}</h1>
-            <p class="page-subtitle">{{ $p.Email }} · {{ if $p.Active }}Akun aktif / Active account{{ else }}Akun ditutup / Closed account{{ end }} · {{ if $p.SecondStep }}Verifikasi dua langkah aktif / Second step on{{ else }}Tanpa verifikasi dua langkah / No second step{{ end }}{{ if $p.LastSignIn }} · Terakhir masuk / Last sign-in {{ formatDate $p.LastSignIn }}{{ end }}</p>
+            <p class="page-subtitle">{{ $p.Email }} · <span>{{ if $p.Active }}Akun aktif / Active account{{ else }}Akun ditutup / Closed account{{ end }}</span> · <span>{{ if $p.SecondStep }}Verifikasi dua langkah aktif / Second step on{{ else }}Tanpa verifikasi dua langkah / No second step{{ end }}</span>{{ if $p.LastSignIn }} · <span>Terakhir masuk / Last sign-in</span> {{ formatDate $p.LastSignIn }}{{ end }}</p>
         </div>
         <div class="page-header__actions"><a class="btn btn--secondary" href="/users">Semua pengguna / All users</a></div>
     </header>
@@ -29,7 +29,7 @@
                             <td>{{ .Role }}</td>
                             <td>{{ if .Branch }}{{ .Branch }}{{ else }}Semua / All{{ end }}</td>
                             <td>{{ formatDate .From }}</td>
-                            <td>{{ if .Until }}{{ formatDate .Until }}{{ if .Ended }} (berakhir / ended){{ end }}{{ else }}-{{ end }}</td>
+                            <td>{{ if .Until }}{{ formatDate .Until }}{{ if .Ended }} <span>(berakhir) / (ended)</span>{{ end }}{{ else }}-{{ end }}</td>
                             <td>{{ if and (not .Ended) (not $p.Own) $may.permissions_assign }}{{ if .Kept }}<small class="text-muted">{{ .Kept }}</small>{{ else }}
                                 <form method="post" action="/access/assignments/{{ .ID }}/end">
                                     <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="person" value="{{ $p.ID }}">
@@ -40,7 +40,7 @@
                     </tbody>
                 </table>
             </div>
-            {{ with $p.Operator }}<p class="text-sm mt-4">Diberikan oleh operator server, tidak diakhiri di sini / Given by the operator of the server, not ended here: {{ . }}</p>{{ end }}
+            {{ with $p.Operator }}<p class="text-sm mt-4"><span>Diberikan oleh operator server, tidak diakhiri di sini / Given by the operator of the server, not ended here</span>: {{ . }}</p>{{ end }}
             {{ if and $may.permissions_assign .Data.NotGiven }}<p class="text-muted text-sm mt-4">{{ .Data.NotGiven }}</p>{{ else if $may.permissions_assign }}
             <form class="form-grid mt-6" method="post" action="/access/users/{{ $p.ID }}/roles">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">

@@ -149,7 +149,7 @@
                                     <tr><th>Date of Birth</th><td>{{ default (formatDatePtr $emp.DateOfBirth) "–" }}</td></tr>
                                     <tr><th>Address</th><td>{{ $emp.AddressLine1 }} {{ $emp.AddressLine2 }} {{ $emp.City }} {{ $emp.Province }} {{ $emp.PostalCode }} {{ $emp.Country }}</td></tr>
                                     {{ else }}
-                                    <tr><th>National ID / Tax ID / Date of Birth / Address</th><td><span class="text-muted">Restricted</span></td></tr>
+                                    <tr><th>National ID, Tax ID, Date of Birth, Address</th><td><span class="text-muted">Restricted</span></td></tr>
                                     {{ end }}
                                 </tbody>
                             </table>

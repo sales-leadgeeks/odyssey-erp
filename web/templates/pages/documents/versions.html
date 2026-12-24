@@ -7,7 +7,7 @@
     <header class="page-header">
         <div class="page-header__content">
             <h1 class="page-title">{{ $doc.Number }}</h1>
-            <p class="page-subtitle">{{ $doc.Title }} · {{ $doc.ClassificationName }}{{ if .Data.Classification.RequiresSignature }} · tanda tangan wajib sebelum terbit / signature needed before publishing{{ end }}</p>
+            <p class="page-subtitle">{{ $doc.Title }} · {{ $doc.ClassificationName }}{{ if .Data.Classification.RequiresSignature }} · <span>tanda tangan wajib sebelum terbit / signature needed before publishing</span>{{ end }}</p>
         </div>
         <div class="page-header__actions"><a href="/documents/library/{{ $doc.ID }}" class="btn btn--secondary">Kembali ke dokumen / Back to the document</a></div>
     </header>
@@ -18,8 +18,8 @@
             <div class="card__header"><h2 class="card__title">v{{ .VersionNumber }} <span class="badge {{ if eq .Status "PUBLISHED" }}badge--success{{ else }}badge--muted{{ end }}">{{ .Status }}</span></h2></div>
             <p>{{ .ChangeSummary }}</p>
             <p class="text-muted text-sm">{{ .CreatedByName }} · {{ formatDate .CreatedAt }}</p>
-            {{ with .Decision }}<p class="text-sm">Keputusan / Decision: {{ . }}</p>{{ end }}
-            {{ with .Signatures }}<p class="text-sm">Ditandatangani / Signed: {{ . }}</p>{{ end }}
+            {{ with .Decision }}<p class="text-sm"><span>Keputusan / Decision</span>: {{ . }}</p>{{ end }}
+            {{ with .Signatures }}<p class="text-sm"><span>Ditandatangani / Signed</span>: {{ . }}</p>{{ end }}
             <div class="button-group mt-4">
                 <a class="btn btn--secondary btn--sm" href="{{ $version }}/download">Unduh / Download</a>
                 {{ if and (eq .Status "DRAFT") $may.Submit (not $archived) }}
@@ -60,7 +60,7 @@
             <div class="card__header"><h2 class="card__title">Unggah versi baru / Upload a new version</h2></div>
             <form class="form-grid" action="{{ $path }}" method="post" enctype="multipart/form-data">
                 <input type="hidden" name="csrf_token" value="{{ $csrf }}">
-                <label class="form-group"><span class="form-label">Berkas / File{{ if and $.Data.Controlled .Data.Classification.Extensions }} ({{ range $i, $e := .Data.Classification.Extensions }}{{ if $i }}, {{ end }}{{ $e }}{{ end }}){{ end }}</span><input class="form-input" type="file" name="file" required></label>
+                <label class="form-group"><span class="form-label"><span>Berkas / File</span>{{ if and $.Data.Controlled .Data.Classification.Extensions }} ({{ range $i, $e := .Data.Classification.Extensions }}{{ if $i }}, {{ end }}{{ $e }}{{ end }}){{ end }}</span><input class="form-input" type="file" name="file" required></label>
                 <label class="form-group"><span class="form-label">Apa yang berubah / What changed</span><input class="form-input" name="description" maxlength="1000" required></label>
                 <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Unggah / Upload</button></div>
             </form>

@@ -29,7 +29,7 @@
                         <th>ID</th>
                         <th>Reference</th>
                         <th>Route</th>
-                        <th>Weight / Volume</th>
+                        <th>Weight, Volume</th>
                         <th>Base Charge</th>
                         <th>Surcharges</th>
                         <th>Total Freight</th>
@@ -50,7 +50,7 @@
                             <small class="badge badge--primary">{{ .ServiceLevel }}</small>
                         </td>
                         <td>
-                            <small>{{ .WeightKg }} kg / {{ .VolumeCbm }} cbm</small>
+                            <small>{{ .WeightKg }} kg, {{ .VolumeCbm }} cbm</small>
                         </td>
                         <td>{{ .Currency }} {{ .BaseCharge }}</td>
                         <td>{{ if .SurchargeTotal }}{{ .Currency }} {{ .SurchargeTotal }}{{ else }}-{{ end }}</td>

@@ -80,7 +80,7 @@
                     <tr>
                         <td class="font-bold">{{ $rule.Name }}</td>
                         <td>{{ $rule.SourceCompanyID }} &rarr; {{ $rule.TargetCompanyID }}</td>
-                        <td class="text-sm font-mono">{{ $rule.AccountSource }} / {{ $rule.AccountTarget }}</td>
+                        <td class="text-sm font-mono">{{ $rule.AccountSource }} → {{ $rule.AccountTarget }}</td>
                         <td>
                             <span class="badge {{ if $rule.Active }}badge--success{{ else }}badge--neutral{{ end }}">
                                 {{ if $rule.Active }}Active{{ else }}Inactive{{ end }}

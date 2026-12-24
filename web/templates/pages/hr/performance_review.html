@@ -31,7 +31,7 @@
             </div>
             {{ if $v.ShowFinal }}
             <div class="hr-stat-card" data-final-rating>
-                <span class="hr-stat-card__value">{{ with $v.FinalRating }}{{ . }} / 5{{ else }}–{{ end }}</span>
+                <span class="hr-stat-card__value">{{ with $v.FinalRating }}{{ . }}/5{{ else }}–{{ end }}</span>
                 <span class="hr-stat-card__label">Final Rating</span>
             </div>
             {{ end }}
@@ -102,7 +102,7 @@
                 </div>
             </div>
             {{ if $v.SelfSubmittedAt }}
-            <p><strong>Rating:</strong> {{ with $v.SelfRating }}{{ . }} / 5{{ else }}–{{ end }}</p>
+            <p><strong>Rating:</strong> {{ with $v.SelfRating }}{{ . }}/5{{ else }}–{{ end }}</p>
             {{ if $v.SelfComments }}<p class="card__desc">{{ $v.SelfComments }}</p>{{ end }}
             {{ else if not .Data.CanSelf }}
             <p class="card__desc">The self review has not been submitted.</p>
@@ -126,7 +126,7 @@
                 </div>
             </div>
             {{ if $v.ManagerSubmittedAt }}
-            <p><strong>Rating:</strong> {{ with $v.ManagerRating }}{{ . }} / 5{{ else }}–{{ end }}</p>
+            <p><strong>Rating:</strong> {{ with $v.ManagerRating }}{{ . }}/5{{ else }}–{{ end }}</p>
             {{ if $v.ManagerComments }}<p class="card__desc">{{ $v.ManagerComments }}</p>{{ end }}
             {{ else if .Data.SelfPending }}
             <p class="card__desc">Waiting for the self review. The manager review opens once it is submitted or after {{ formatDatePtr $v.SelfReviewDue }}.</p>

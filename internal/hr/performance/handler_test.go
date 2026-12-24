@@ -555,7 +555,7 @@ func TestPerformancePageRenders(t *testing.T) {
 		}
 		body := rec.Body.String()
 		requireContains(t, body, `data-tab="my" class="btn tab active"`, `data-tab="team"`, "Ana Self", "Budi Team", "Dewi Pending",
-			`href="/hr/performance/reviews/41"`, `href="/hr/performance/reviews/45"`, "5 / 5")
+			`href="/hr/performance/reviews/41"`, `href="/hr/performance/reviews/45"`, "5/5")
 		requireAbsent(t, body, `data-tab="cycles"`, `id="create-cycle-dialog"`, "COMMENT")
 		if svc.cycleCalls != 0 {
 			t.Fatal("cycles loaded for a viewer")
@@ -565,8 +565,8 @@ func TestPerformancePageRenders(t *testing.T) {
 	t.Run("my reviews hide final rating until completed", func(t *testing.T) {
 		body := renderPerf(t, viewPerms, "/hr/performance")
 		// 44 is completed with final rating 5; team row 42 has none.
-		if strings.Count(body, " / 5") != 1 {
-			t.Fatalf("expected exactly one final rating, got %d", strings.Count(body, " / 5"))
+		if strings.Count(body, "/5") != 1 {
+			t.Fatalf("expected exactly one final rating, got %d", strings.Count(body, "/5"))
 		}
 	})
 	t.Run("admin sees cycles tab and dialog", func(t *testing.T) {
@@ -580,7 +580,7 @@ func TestPerformanceCyclePageRenders(t *testing.T) {
 	body := renderPerf(t, adminPerms, "/hr/performance/cycles/5")
 	requireContains(t, body, "FY2026 Annual", "Budi Team", "Ana Done", `href="/hr/performance/reviews/42"`,
 		`action="/hr/performance/cycles/5/activate"`, `action="/hr/performance/cycles/5/participants"`,
-		`<option value="160">Eko Newcomer (E-160)</option>`, "5 / 5")
+		`<option value="160">Eko Newcomer (E-160)</option>`, "5/5")
 	// Already-enrolled employees are not offered again; no sensitive fields
 	// and no review comments are rendered on the cycle page.
 	requireAbsent(t, body, `<option value="142">`, "NIK-SECRET", "COMMENT", `/close"`)
@@ -596,7 +596,7 @@ func TestPerformanceReviewPageRenders(t *testing.T) {
 	})
 	t.Run("participant sees final rating once completed but never manager comments", func(t *testing.T) {
 		body := renderPerf(t, viewPerms, "/hr/performance/reviews/44")
-		requireContains(t, body, "data-final-rating", "5 / 5", "SELF-44-COMMENT")
+		requireContains(t, body, "data-final-rating", "5/5", "SELF-44-COMMENT")
 		requireAbsent(t, body, "MGR-44-COMMENT", "data-manager-review", "Manager Score", `/goals"`)
 	})
 	t.Run("reviewer sees self and manager data", func(t *testing.T) {

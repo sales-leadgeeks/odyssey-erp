@@ -19,11 +19,11 @@
                     <tbody>
                         {{ range .Data.Entries }}
                         <tr>
-                            <td>{{ if eq .Principal "ROLE" }}Peran / Role: {{ end }}{{ .Name }}{{ with .Of }}<br><small class="text-muted">dari klasifikasi {{ . }}</small>{{ end }}</td>
+                            <td>{{ if eq .Principal "ROLE" }}<span>Peran / Role</span>: {{ end }}{{ .Name }}{{ with .Of }}<br><small class="text-muted">dari klasifikasi {{ . }}</small>{{ end }}</td>
                             <td>{{ .Permission }}</td>
                             <td>{{ if eq .Effect "DENY" }}<span class="badge badge--danger">DENY</span>{{ else }}<span class="badge badge--success">ALLOW</span>{{ end }}</td>
                             <td>{{ .GrantedBy }}</td>
-                            <td>{{ if .ExpiresAt }}{{ .ExpiresAt }}{{ if .Expired }} (berakhir / ended){{ end }}{{ else }}-{{ end }}</td>
+                            <td>{{ if .ExpiresAt }}{{ .ExpiresAt }}{{ if .Expired }} <span>(berakhir) / (ended)</span>{{ end }}{{ else }}-{{ end }}</td>
                             {{ if $change }}<td>{{ if not .Of }}<form method="post" action="/documents/control/{{ $doc.ID }}/access/{{ .ID }}/remove"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button class="btn btn--secondary btn--sm" type="submit">Hapus / Remove</button></form>{{ end }}</td>{{ end }}
                         </tr>
                         {{ else }}<tr><td colspan="6" class="table-empty">Tidak ada entri. / No entries.</td></tr>{{ end }}

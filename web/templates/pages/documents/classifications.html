@@ -20,7 +20,7 @@
                             <td>{{ .Code }}</td><td>{{ .Name }}</td><td>{{ .Description }}</td>
                             <td>{{ if .RequiresApproval }}Wajib / Required{{ else }}-{{ end }}</td>
                             <td>{{ if .RequiresSignature }}Wajib / Required{{ else }}-{{ end }}</td>
-                            <td>{{ if .Extensions }}{{ range $i, $e := .Extensions }}{{ if $i }}, {{ end }}{{ $e }}{{ end }}{{ else }}Semua / All{{ end }}{{ with call $.Data.Megabytes .MaxSizeBytes }}, ≤ {{ . }} MB{{ end }}</td>
+                            <td>{{ if .Extensions }}{{ range $i, $e := .Extensions }}{{ if $i }}, {{ end }}{{ $e }}{{ end }}{{ else }}<span>Semua / All</span>{{ end }}{{ with call $.Data.Megabytes .MaxSizeBytes }}, ≤ {{ . }} MB{{ end }}</td>
                         </tr>
                         {{ else }}<tr><td colspan="6" class="table-empty">Belum ada klasifikasi. Yang pertama dibuat bersama dokumen pertama. / No classifications yet. The first one comes with the first document.</td></tr>{{ end }}
                     </tbody>

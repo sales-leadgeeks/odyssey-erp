@@ -53,6 +53,43 @@ type engineOptions struct {
 	pathAllowed func(string) bool
 }
 
+// moment reads the kinds of dates and times that pages are given. Zero means none.
+func moment(v any) time.Time {
+	switch t := v.(type) {
+	case time.Time:
+		return t
+	case *time.Time:
+		if t != nil {
+			return *t
+		}
+	case pgtype.Timestamptz:
+		if t.Valid {
+			return t.Time
+		}
+	case pgtype.Date:
+		if t.Valid {
+			return t.Time
+		}
+	}
+	return time.Time{}
+}
+
+// formatDate leaves out the time of a value that is a day.
+func formatDate(v any) string {
+	if t := moment(v); t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 && t.Nanosecond() == 0 {
+		return formatMoment(v, "02 Jan 2006")
+	}
+	return formatMoment(v, "02 Jan 2006 15:04")
+}
+
+func formatMoment(v any, layout string) string {
+	t := moment(v)
+	if t.IsZero() {
+		return ""
+	}
+	return t.Format(layout)
+}
+
 // WithPathAllowed sets the predicate behind the pathAllowed template function,
 // which templates use to leave out links to routes the active release profile
 // answers with 404. Without it every path is allowed.
@@ -75,50 +112,9 @@ func NewEngine(opts ...Option) (*Engine, error) {
 			}
 			return values
 		},
-		"formatDate": func(v any) string {
-			var t time.Time
-			if tv, ok := v.(time.Time); ok {
-				t = tv
-			} else if tp, ok := v.(*time.Time); ok && tp != nil {
-				t = *tp
-			} else if ts, ok := v.(pgtype.Timestamptz); ok {
-				if ts.Valid {
-					t = ts.Time
-				}
-			}
-			if t.IsZero() {
-				return ""
-			}
-			return t.Format("02 Jan 2006 15:04")
-		},
-		"formatDateTime": func(v any) string {
-			var t time.Time
-			if tv, ok := v.(time.Time); ok {
-				t = tv
-			} else if tp, ok := v.(*time.Time); ok && tp != nil {
-				t = *tp
-			} else if ts, ok := v.(pgtype.Timestamptz); ok && ts.Valid {
-				t = ts.Time
-			}
-			if t.IsZero() {
-				return ""
-			}
-			return t.Format("02 Jan 2006 15:04")
-		},
-		"formatTime": func(v any) string {
-			var t time.Time
-			if tv, ok := v.(time.Time); ok {
-				t = tv
-			} else if tp, ok := v.(*time.Time); ok && tp != nil {
-				t = *tp
-			} else if ts, ok := v.(pgtype.Timestamptz); ok && ts.Valid {
-				t = ts.Time
-			}
-			if t.IsZero() {
-				return ""
-			}
-			return t.Format("15:04")
-		},
+		"formatDate":     formatDate,
+		"formatDateTime": func(v any) string { return formatMoment(v, "02 Jan 2006 15:04") },
+		"formatTime":     func(v any) string { return formatMoment(v, "15:04") },
 		"formatDecimal": func(v any) string {
 			if n, ok := v.(pgtype.Numeric); ok {
 				f, _ := n.Float64Value()
@@ -162,32 +158,8 @@ func NewEngine(opts ...Option) (*Engine, error) {
 			}
 			return fmt.Sprintf("%v", u)
 		},
-		"formatDateInput": func(v any) string {
-			var t time.Time
-			if tv, ok := v.(time.Time); ok {
-				t = tv
-			} else if ts, ok := v.(pgtype.Timestamptz); ok {
-				if ts.Valid {
-					t = ts.Time
-				}
-			}
-			if t.IsZero() {
-				return ""
-			}
-			return t.Format("2006-01-02")
-		},
-		"formatDatePtr": func(v any) string {
-			var t time.Time
-			if tv, ok := v.(*time.Time); ok && tv != nil {
-				t = *tv
-			} else if tv, ok := v.(time.Time); ok {
-				t = tv
-			}
-			if t.IsZero() {
-				return ""
-			}
-			return t.Format("02 Jan 2006")
-		},
+		"formatDateInput": func(v any) string { return formatMoment(v, time.DateOnly) },
+		"formatDatePtr":   func(v any) string { return formatMoment(v, "02 Jan 2006") },
 
 		"val": func(v any) any {
 			if v == nil {

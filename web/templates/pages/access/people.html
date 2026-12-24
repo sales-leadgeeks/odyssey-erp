@@ -22,7 +22,7 @@
                         <tr>
                             <td>{{ $name := .Name }}{{ if not $name }}{{ $name = .Email }}{{ end }}{{ if pathAllowed "/access/users" }}<a href="/access/users/{{ .ID }}">{{ $name }}</a>{{ else }}{{ $name }}{{ end }}</td>
                             <td>{{ .Email }}</td>
-                            <td>{{ if .Global }}Semua perusahaan / Every company{{ if .Roles }}, {{ end }}{{ end }}{{ if .Roles }}{{ .Roles }}{{ else if not .Global }}<span class="text-muted">Tidak bekerja di sini / Does not work here</span>{{ end }}</td>
+                            <td>{{ if .Global }}<span>Semua perusahaan / Every company</span>{{ if .Roles }}, {{ end }}{{ end }}{{ if .Roles }}{{ .Roles }}{{ else if not .Global }}<span class="text-muted">Tidak bekerja di sini / Does not work here</span>{{ end }}</td>
                             <td>{{ if .SecondStep }}Aktif / On{{ else }}Tidak / Off{{ end }}</td>
                             <td>{{ if .LastSignIn }}{{ formatDate .LastSignIn }}{{ else }}-{{ end }}</td>
                             <td>{{ if .Active }}<span class="badge badge--success">Aktif / Active</span>{{ else }}<span class="badge badge--muted">Ditutup / Closed</span>{{ end }}</td>

@@ -332,7 +332,7 @@ func TestDashboardRendersWithoutCompensation(t *testing.T) {
 		t.Fatalf("compensation reports computed without permission: %v", svc.calls)
 	}
 	// Hires and leavers this month come from the 2026-10 row only.
-	if !strings.Contains(body, "1 / 1") {
+	if !strings.Contains(body, "1/1") {
 		t.Fatal("dashboard hires/leavers KPI not computed from the current month")
 	}
 }
