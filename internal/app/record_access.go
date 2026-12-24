@@ -672,8 +672,9 @@ func ownRecords(r *http.Request, db shared.RowQuerier, query string, ids any, co
 func requestFields(w http.ResponseWriter, r *http.Request) (map[string][]int64, error) {
 	queries := recordFields(r.URL.Path)
 	found := map[string]map[int64]struct{}{}
-	total := 0
+	total, legible := 0, true
 	add := func(name, value string) {
+		legible = legible && readable(value)
 		query := queries[plainName(name)]
 		if query == "" {
 			return
@@ -716,6 +717,9 @@ func requestFields(w http.ResponseWriter, r *http.Request) (map[string][]int64, 
 			add(name, value)
 		}
 	}
+	if !legible {
+		return nil, errUnreadable
+	}
 	if total > maxRecordIDs {
 		return nil, errTooManyRecords
 	}
@@ -725,6 +729,8 @@ func requestFields(w http.ResponseWriter, r *http.Request) (map[string][]int64, 
 	}
 	return fields, nil
 }
+
+var errUnreadable = errors.New("the request has text that cannot be stored")
 
 var errTooManyRecords = errors.New("the request names too many records")
 

@@ -328,6 +328,7 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 
 	r.Use(chimw.Logger)
+	r.Use(refuseUnreadable)
 	r.Use(activeUserMiddleware(poolUserActiveLookup(params.Pool), params.SessionManager, params.Logger))
 	r.Use(requireSignIn)
 	r.Use(activeCompanyMiddleware(params.Pool, params.Logger, globalRoles))
