@@ -54,14 +54,17 @@ type SignatureInput struct {
 
 // ComplianceService keeps controlled records and their signatures.
 type ComplianceService struct {
-	pool    *pgxpool.Pool
-	checker *signin.Checker
+	pool           *pgxpool.Pool
+	checker        *signin.Checker
+	rolesInCompany bool
 }
 
 // NewComplianceService returns a service whose signers prove themselves to
-// checker. Without one, nobody can sign.
-func NewComplianceService(pool *pgxpool.Pool, checker *signin.Checker) *ComplianceService {
-	return &ComplianceService{pool: pool, checker: checker}
+// checker. Without one, nobody can sign. rolesInCompany says that a signer needs the
+// role of the policy in the company of the record, as on the profiles that read
+// permissions there.
+func NewComplianceService(pool *pgxpool.Pool, checker *signin.Checker, rolesInCompany bool) *ComplianceService {
+	return &ComplianceService{pool: pool, checker: checker, rolesInCompany: rolesInCompany}
 }
 
 // Sign records a signature over the current server-side record snapshot.
@@ -102,7 +105,7 @@ func (s *ComplianceService) Sign(ctx context.Context, companyID, actorID int64, 
 	if !active || !requiresSignature || !requiresReauth {
 		return ErrPolicyForbidsSignature
 	}
-	if err := validateSignatureActor(ctx, tx, actorID, roles); err != nil {
+	if err := s.validateSignatureActor(ctx, tx, companyID, actorID, roles); err != nil {
 		return err
 	}
 
@@ -157,7 +160,7 @@ func (s *ComplianceService) Sign(ctx context.Context, companyID, actorID int64, 
 	return tx.Commit(ctx)
 }
 
-func validateSignatureActor(ctx context.Context, tx pgx.Tx, actorID int64, requiredRoles []string) error {
+func (s *ComplianceService) validateSignatureActor(ctx context.Context, tx pgx.Tx, companyID, actorID int64, requiredRoles []string) error {
 	if actorID <= 0 || len(requiredRoles) == 0 {
 		return fmt.Errorf("%w: signature actor or policy roles are missing", ErrSignerNotApprover)
 	}
@@ -181,11 +184,12 @@ func validateSignatureActor(ctx context.Context, tx pgx.Tx, actorID int64, requi
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1
-			FROM user_roles ur
-			JOIN roles r ON r.id = ur.role_id
-			WHERE ur.user_id = $1
-			  AND LOWER(TRIM(r.name)) = ANY($2::text[])
-		)`, actorID, roles).Scan(&hasRole); err != nil {
+			FROM roles r
+			WHERE LOWER(TRIM(r.name)) = ANY($2::text[])
+			  AND (NOT $4::boolean AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = r.id)
+			    OR $4::boolean AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = $1 AND a.role_id = r.id AND a.company_id = $3
+			      AND a.branch_id IS NULL AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW())))
+		)`, actorID, roles, companyID, s.rolesInCompany).Scan(&hasRole); err != nil {
 		return err
 	}
 	if !hasRole {

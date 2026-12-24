@@ -494,6 +494,6 @@ func (r *Repository) CompleteCapture(ctx context.Context, id int64) error {
 	return err
 }
 func (r *Repository) FailCapture(ctx context.Context, id int64, cause error) error {
-	_, err := r.pool.Exec(ctx, `UPDATE tax_capture_outbox SET last_error=LEFT($2,2000),available_at=NOW()+(LEAST(attempts,60)||' minutes')::interval,updated_at=NOW() WHERE id=$1`, id, cause.Error())
+	_, err := r.pool.Exec(ctx, `UPDATE tax_capture_outbox SET last_error=LEFT($2,2000),available_at=NOW()+make_interval(mins => LEAST(attempts,60)::int),updated_at=NOW() WHERE id=$1`, id, cause.Error())
 	return err
 }

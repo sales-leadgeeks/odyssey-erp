@@ -866,11 +866,11 @@ func NewRouter(params RouterParams) http.Handler {
 
 	logisticsRoute(shared.PermLogisticsFreightManage, shared.PermLogisticsFreightManage).Post("/logistics/freight/{id}/invoice", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		companyID := identity(r).CompanyID
+		ident := identity(r)
 		chargeIDStr := chi.URLParam(r, "id")
 		chargeID, _ := strconv.ParseInt(chargeIDStr, 10, 64)
 
-		_, err := params.FreightService.MarkFreightChargeInvoiced(ctx, companyID, chargeID)
+		_, err := params.FreightService.MarkFreightChargeInvoiced(ctx, ident.CompanyID, ident.UserID, chargeID)
 		if err != nil {
 			params.Logger.Error("failed to mark freight charge invoiced", "error", err)
 			http.Redirect(w, r, "/logistics/freight?error=1", http.StatusSeeOther)

@@ -25,8 +25,7 @@ const (
 // TimelineService defines the business contract for timeline data.
 type TimelineService interface {
 	Timeline(ctx context.Context, filters audit.TimelineFilters) (audit.Result, error)
-	Export(ctx context.Context, filters audit.TimelineFilters) ([]audit.TimelineRow, error)
-	ExportLimited(ctx context.Context, filters audit.TimelineFilters, limit int) ([]audit.TimelineRow, error)
+	Export(ctx context.Context, filters audit.TimelineFilters, limit int) ([]audit.TimelineRow, error)
 }
 
 // Exporter writes audit timeline exports.
@@ -131,9 +130,14 @@ func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters.CompanyID = companyID
-	rows, err := h.service.Export(r.Context(), filters)
+	rows, err := h.service.Export(r.Context(), filters, audit.MaxCSVRows+1)
 	if err != nil {
 		h.handleQueryError(w, "export audit timeline", err)
+		return
+	}
+	if len(rows) > audit.MaxCSVRows {
+		// A file that silently lacks rows would pass for the whole trail.
+		http.Error(w, fmt.Sprintf("Lebih dari %[1]d baris: persempit tanggal atau saringan / More than %[1]d rows: choose fewer days or filter", audit.MaxCSVRows), http.StatusUnprocessableEntity)
 		return
 	}
 	csvBytes, err := h.exporter.WriteCSV(rows)
@@ -169,7 +173,7 @@ func (h *Handler) handlePDF(w http.ResponseWriter, r *http.Request) {
 	}
 	filters.CompanyID = companyID
 	// One row past the cap tells RenderPDF that the timeline was cut.
-	rows, err := h.service.ExportLimited(r.Context(), filters, audit.MaxPDFRows+1)
+	rows, err := h.service.Export(r.Context(), filters, audit.MaxPDFRows+1)
 	if err != nil {
 		h.handleQueryError(w, "export pdf data", err)
 		return

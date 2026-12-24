@@ -10,9 +10,7 @@ import (
 
 type stubTimelineRepo struct {
 	windowRows     []TimelineStorageRow
-	allRows        []TimelineStorageRow
 	lastWindowCall TimelineQuery
-	lastAllCall    TimelineQuery
 	limitedRows    []TimelineStorageRow
 	lastLimited    TimelineQuery
 	calls          int
@@ -22,12 +20,6 @@ func (s *stubTimelineRepo) AuditTimelineWindow(ctx context.Context, arg Timeline
 	s.calls++
 	s.lastWindowCall = arg
 	return s.windowRows, nil
-}
-
-func (s *stubTimelineRepo) AuditTimelineAll(ctx context.Context, arg TimelineQuery) ([]TimelineStorageRow, error) {
-	s.calls++
-	s.lastAllCall = arg
-	return s.allRows, nil
 }
 
 func (s *stubTimelineRepo) AuditTimelineLimited(ctx context.Context, arg TimelineQuery) ([]TimelineStorageRow, error) {
@@ -67,40 +59,20 @@ func TestServiceTimelinePaging(t *testing.T) {
 	if repo.lastWindowCall.CompanyID != 7 {
 		t.Fatalf("expected company 7 in window query, got %d", repo.lastWindowCall.CompanyID)
 	}
+	if want := time.Date(2024, 4, 1, 0, 0, 0, 0, time.UTC); !repo.lastWindowCall.Before.Equal(want) {
+		t.Fatalf("the last day is not included: before %s", repo.lastWindowCall.Before)
+	}
 	if repo.lastWindowCall.OffsetRows != 0 {
 		t.Fatalf("expected offset 0, got %d", repo.lastWindowCall.OffsetRows)
 	}
 }
 
-func TestServiceExportReturnsAllRows(t *testing.T) {
-	repo := &stubTimelineRepo{
-		allRows: []TimelineStorageRow{
-			mockAllRow("2024-03-10T10:00:00Z", "actor", "UPDATE", "journal_entries", "1", 2001, "2024-03"),
-			mockAllRow("2024-03-09T09:00:00Z", "actor", "CREATE", "periods", "2", 0, "2024-02"),
-		},
-	}
-	svc := NewService(repo)
-	rows, err := svc.Export(context.Background(), TimelineFilters{CompanyID: 9, From: time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)})
-	if err != nil {
-		t.Fatalf("export: %v", err)
-	}
-	if len(rows) != 2 {
-		t.Fatalf("expected 2 rows, got %d", len(rows))
-	}
-	if repo.lastAllCall.Actor != "" {
-		t.Fatalf("expected actor filter empty")
-	}
-	if repo.lastAllCall.CompanyID != 9 {
-		t.Fatalf("expected company 9 in export query, got %d", repo.lastAllCall.CompanyID)
-	}
-}
-
-func TestServiceExportLimitedPassesLimitAndCompany(t *testing.T) {
+func TestServiceExportPassesLimitAndCompany(t *testing.T) {
 	repo := &stubTimelineRepo{limitedRows: []TimelineStorageRow{
 		mockAllRow("2024-03-10T10:00:00Z", "actor", "UPDATE", "journal_entries", "1", 2001, "2024-03"),
 	}}
 	svc := NewService(repo)
-	rows, err := svc.ExportLimited(context.Background(), TimelineFilters{CompanyID: 4, Actor: "12"}, MaxPDFRows+1)
+	rows, err := svc.Export(context.Background(), TimelineFilters{CompanyID: 4, Actor: "12"}, MaxPDFRows+1)
 	if err != nil {
 		t.Fatalf("export limited: %v", err)
 	}
@@ -110,7 +82,7 @@ func TestServiceExportLimitedPassesLimitAndCompany(t *testing.T) {
 	if repo.lastLimited.LimitRows != MaxPDFRows+1 || repo.lastLimited.CompanyID != 4 || repo.lastLimited.Actor != "12" {
 		t.Fatalf("unexpected limited query %+v", repo.lastLimited)
 	}
-	if _, err := svc.ExportLimited(context.Background(), TimelineFilters{CompanyID: 4}, 0); err == nil {
+	if _, err := svc.Export(context.Background(), TimelineFilters{CompanyID: 4}, 0); err == nil {
 		t.Fatal("expected error for non-positive limit")
 	}
 }
@@ -122,11 +94,8 @@ func TestServiceRequiresCompany(t *testing.T) {
 	if _, err := svc.Timeline(ctx, TimelineFilters{}); !errors.Is(err, ErrCompanyRequired) {
 		t.Fatalf("timeline: expected ErrCompanyRequired, got %v", err)
 	}
-	if _, err := svc.Export(ctx, TimelineFilters{CompanyID: -1}); !errors.Is(err, ErrCompanyRequired) {
+	if _, err := svc.Export(ctx, TimelineFilters{}, 10); !errors.Is(err, ErrCompanyRequired) {
 		t.Fatalf("export: expected ErrCompanyRequired, got %v", err)
-	}
-	if _, err := svc.ExportLimited(ctx, TimelineFilters{}, 10); !errors.Is(err, ErrCompanyRequired) {
-		t.Fatalf("export limited: expected ErrCompanyRequired, got %v", err)
 	}
 	if repo.calls != 0 {
 		t.Fatalf("expected no repository call without a company, got %d", repo.calls)

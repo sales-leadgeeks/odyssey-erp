@@ -16,14 +16,13 @@ var ErrCompanyRequired = errors.New("audit: company required")
 // TimelineQuery.CompanyID (see sql/queries/audit.sql for the rule).
 type Repository interface {
 	AuditTimelineWindow(ctx context.Context, query TimelineQuery) ([]TimelineStorageRow, error)
-	AuditTimelineAll(ctx context.Context, query TimelineQuery) ([]TimelineStorageRow, error)
 	AuditTimelineLimited(ctx context.Context, query TimelineQuery) ([]TimelineStorageRow, error)
 }
 
 type TimelineQuery struct {
 	CompanyID  int64
 	From       time.Time
-	To         time.Time
+	Before     time.Time // the first moment that is not included
 	Actor      string
 	Entity     string
 	Action     string
@@ -80,7 +79,7 @@ func (s *Service) Timeline(ctx context.Context, filters TimelineFilters) (Result
 	params := TimelineQuery{
 		CompanyID:  filters.CompanyID,
 		From:       filters.From,
-		To:         filters.To,
+		Before:     filters.To.AddDate(0, 0, 1),
 		Actor:      filters.Actor,
 		Entity:     filters.Entity,
 		Action:     filters.Action,
@@ -109,25 +108,10 @@ func (s *Service) Timeline(ctx context.Context, filters TimelineFilters) (Result
 	return Result{Rows: resultRows, Paging: paging}, nil
 }
 
-// Export mengambil seluruh data timeline tanpa paging.
-func (s *Service) Export(ctx context.Context, filters TimelineFilters) ([]TimelineRow, error) {
-	if s.repo == nil {
-		return nil, fmt.Errorf("audit: repository not configured")
-	}
-	if filters.CompanyID <= 0 {
-		return nil, ErrCompanyRequired
-	}
-	rows, err := s.repo.AuditTimelineAll(ctx, exportQuery(filters))
-	if err != nil {
-		return nil, err
-	}
-	return toTimelineRows(rows), nil
-}
-
-// ExportLimited returns at most limit timeline rows, newest first, with the
-// limit applied in SQL. The PDF export passes MaxPDFRows+1 so that a result
-// longer than MaxPDFRows tells it the timeline was cut.
-func (s *Service) ExportLimited(ctx context.Context, filters TimelineFilters, limit int) ([]TimelineRow, error) {
+// Export returns at most limit timeline rows, newest first, with the limit applied
+// in SQL. Callers ask for one row more than they hold: when it comes, the timeline
+// was cut.
+func (s *Service) Export(ctx context.Context, filters TimelineFilters, limit int) ([]TimelineRow, error) {
 	if s.repo == nil {
 		return nil, fmt.Errorf("audit: repository not configured")
 	}
@@ -150,7 +134,7 @@ func exportQuery(filters TimelineFilters) TimelineQuery {
 	return TimelineQuery{
 		CompanyID: filters.CompanyID,
 		From:      filters.From,
-		To:        filters.To,
+		Before:    filters.To.AddDate(0, 0, 1),
 		Actor:     filters.Actor,
 		Entity:    filters.Entity,
 		Action:    filters.Action,

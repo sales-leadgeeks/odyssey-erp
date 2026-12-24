@@ -29,7 +29,7 @@ func TestGovernanceReadQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	svc := NewComplianceService(pool, signin.NewChecker(nil, nil, nil))
+	svc := NewComplianceService(pool, signin.NewChecker(nil, nil, nil), false)
 
 	suffix := time.Now().UnixNano()
 	var companyID, userID, holdID int64

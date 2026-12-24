@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -74,7 +75,9 @@ func (c *Client) RenderHTML(ctx context.Context, html string) ([]byte, error) {
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("render failed with status %d", resp.StatusCode)
+		// Gotenberg says in a line of text what was wrong with the page.
+		reason, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
+		return nil, fmt.Errorf("render failed with status %d: %q", resp.StatusCode, strings.TrimSpace(string(reason)))
 	}
 	return io.ReadAll(resp.Body)
 }

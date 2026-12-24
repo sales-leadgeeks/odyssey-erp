@@ -23,9 +23,9 @@ import (
 // GLPostingService handles posting freight charges to the general ledger
 type GLPostingService interface {
 	PostFreightToGL(ctx context.Context, input PostFreightToGLInput) (glPostingID int64, err error)
-	PostFreightExpense(ctx context.Context, companyID, freightChargeID int64, costCenterID int64) (int64, error)
-	PostFreightPayable(ctx context.Context, companyID, freightChargeID int64, vendorID int64) (int64, error)
-	ReconcileFreightPostings(ctx context.Context, companyID int64) (reconciled int, errors int, err error)
+	PostFreightExpense(ctx context.Context, companyID, actorID, freightChargeID int64, costCenterID int64) (int64, error)
+	PostFreightPayable(ctx context.Context, companyID, actorID, freightChargeID int64, vendorID int64) (int64, error)
+	ReconcileFreightPostings(ctx context.Context, companyID, actorID int64) (reconciled int, errors int, err error)
 }
 
 // AccountingJournalPoster is the small accounting boundary required by
@@ -234,7 +234,7 @@ func isSourceAlreadyLinked(err error) bool {
 
 // PostFreightExpense posts freight charge to freight expense account
 // This is called when freight is charged to a specific cost center
-func (gps *glPostingService) PostFreightExpense(ctx context.Context, companyID, freightChargeID int64, costCenterID int64) (int64, error) {
+func (gps *glPostingService) PostFreightExpense(ctx context.Context, companyID, actorID, freightChargeID int64, costCenterID int64) (int64, error) {
 	if companyID == 0 || freightChargeID == 0 {
 		return 0, fmt.Errorf("company_id and freight_charge_id are required")
 	}
@@ -261,7 +261,7 @@ func (gps *glPostingService) PostFreightExpense(ctx context.Context, companyID, 
 		GLAccount:       glAccount,
 		FreightAmount:   charge.FreightTotal,
 		Description:     fmt.Sprintf("Freight charge to %s -> %s", charge.OriginCity, charge.DestinationCity),
-		PostedBy:        companyID, // TODO: pass actual user ID
+		PostedBy:        actorID,
 	}
 
 	return gps.PostFreightToGL(ctx, input)
@@ -269,7 +269,7 @@ func (gps *glPostingService) PostFreightExpense(ctx context.Context, companyID, 
 
 // PostFreightPayable posts freight charge to accounts payable
 // This is called when freight is due to a carrier
-func (gps *glPostingService) PostFreightPayable(ctx context.Context, companyID, freightChargeID int64, vendorID int64) (int64, error) {
+func (gps *glPostingService) PostFreightPayable(ctx context.Context, companyID, actorID, freightChargeID int64, vendorID int64) (int64, error) {
 	if companyID == 0 || freightChargeID == 0 {
 		return 0, fmt.Errorf("company_id and freight_charge_id are required")
 	}
@@ -302,7 +302,7 @@ func (gps *glPostingService) PostFreightPayable(ctx context.Context, companyID, 
 		GLAccount:       glAccount,
 		FreightAmount:   charge.FreightTotal,
 		Description:     fmt.Sprintf("Freight payable to carrier %d", vendorID),
-		PostedBy:        companyID,
+		PostedBy:        actorID,
 	}
 
 	return gps.PostFreightToGL(ctx, input)
@@ -324,7 +324,7 @@ func (gps *glPostingService) resolveFreightExpenseAccount(ctx context.Context, c
 
 // ReconcileFreightPostings reconciles freight charges with GL postings
 // Returns number of reconciled records and any errors encountered
-func (gps *glPostingService) ReconcileFreightPostings(ctx context.Context, companyID int64) (reconciled int, errors int, err error) {
+func (gps *glPostingService) ReconcileFreightPostings(ctx context.Context, companyID, actorID int64) (reconciled int, errors int, err error) {
 	if companyID == 0 {
 		return 0, 0, fmt.Errorf("company_id is required")
 	}
@@ -351,7 +351,7 @@ func (gps *glPostingService) ReconcileFreightPostings(ctx context.Context, compa
 				FreightChargeID: charge.ID,
 				AuditType:       AuditTypeReconciled,
 				Reason:          stringPtr("Missing GL posting ID during reconciliation"),
-				UserID:          companyID,
+				UserID:          actorID,
 				CreatedAt:       time.Now(),
 			})
 			continue
@@ -367,7 +367,7 @@ func (gps *glPostingService) ReconcileFreightPostings(ctx context.Context, compa
 			AuditType:       AuditTypeReconciled,
 			NewValue:        &charge.FreightTotal,
 			Reason:          stringPtr("Freight posting reconciled successfully"),
-			UserID:          companyID,
+			UserID:          actorID,
 			CreatedAt:       time.Now(),
 		})
 	}

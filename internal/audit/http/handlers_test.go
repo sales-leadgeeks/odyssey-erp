@@ -32,13 +32,7 @@ func (s *stubTimelineService) Timeline(ctx context.Context, filters audit.Timeli
 	return s.result, s.err
 }
 
-func (s *stubTimelineService) Export(ctx context.Context, filters audit.TimelineFilters) ([]audit.TimelineRow, error) {
-	s.calls++
-	s.lastFilters = filters
-	return s.exportRows, s.err
-}
-
-func (s *stubTimelineService) ExportLimited(ctx context.Context, filters audit.TimelineFilters, limit int) ([]audit.TimelineRow, error) {
+func (s *stubTimelineService) Export(ctx context.Context, filters audit.TimelineFilters, limit int) ([]audit.TimelineRow, error) {
 	s.calls++
 	s.lastFilters = filters
 	s.lastLimit = limit
@@ -134,6 +128,18 @@ func TestExportCSV(t *testing.T) {
 	}
 	if ctype := rr.Header().Get("Content-Type"); !strings.Contains(ctype, "text/csv") {
 		t.Fatalf("unexpected content-type: %s", ctype)
+	}
+}
+
+func TestExportCSVIsWholeOrRefused(t *testing.T) {
+	service := &stubTimelineService{exportRows: make([]audit.TimelineRow, audit.MaxCSVRows+1)}
+	res := serveRoute(t, service, audit.NewExporter(nil), pdfPerms, "/audit/export.csv?from=2024-03-01&to=2024-03-05", "1")
+	if res.Code != http.StatusUnprocessableEntity || service.lastLimit != audit.MaxCSVRows+1 {
+		t.Fatalf("code %d, limit %d", res.Code, service.lastLimit)
+	}
+	service.exportRows = service.exportRows[1:]
+	if res = serveRoute(t, service, audit.NewExporter(nil), pdfPerms, "/audit/export.csv?from=2024-03-01&to=2024-03-05", "1"); res.Code != http.StatusOK {
+		t.Fatalf("code %d", res.Code)
 	}
 }
 

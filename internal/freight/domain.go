@@ -224,6 +224,7 @@ type CreateRateCardInput struct {
 
 type CalculateFreightInput struct {
 	CompanyID       int64
+	ActorID         int64
 	CarrierID       *int64
 	OriginCity      string
 	DestinationCity string

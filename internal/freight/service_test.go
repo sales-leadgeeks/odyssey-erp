@@ -51,6 +51,7 @@ func TestCalculateFreightCharge_BasicCalculation(t *testing.T) {
 
 	calcInput := CalculateFreightInput{
 		CompanyID:       1,
+		ActorID:         9,
 		OriginCity:      "New York",
 		DestinationCity: "Los Angeles",
 		ServiceLevel:    ServiceLevelStandard,
@@ -102,6 +103,7 @@ func TestStatusTransition_CalculatedToInvoiced(t *testing.T) {
 
 	calcInput := CalculateFreightInput{
 		CompanyID:       1,
+		ActorID:         9,
 		OriginCity:      "New York",
 		DestinationCity: "Los Angeles",
 		ServiceLevel:    ServiceLevelStandard,
@@ -110,7 +112,7 @@ func TestStatusTransition_CalculatedToInvoiced(t *testing.T) {
 	charge, _ := svc.CalculateAndCreateFreightCharge(ctx, calcInput)
 
 	// Mark as invoiced
-	updated, err := svc.UpdateFreightChargeInvoice(ctx, 1, charge.ID, "INV-001", time.Now())
+	updated, err := svc.UpdateFreightChargeInvoice(ctx, 1, 9, charge.ID, "INV-001", time.Now())
 	if err != nil {
 		t.Fatalf("Failed to mark as invoiced: %v", err)
 	}
@@ -148,22 +150,33 @@ func TestStatusTransition_InvoicedToPaid(t *testing.T) {
 
 	calcInput := CalculateFreightInput{
 		CompanyID:       1,
+		ActorID:         9,
 		OriginCity:      "New York",
 		DestinationCity: "Los Angeles",
 		ServiceLevel:    ServiceLevelStandard,
 	}
 
 	charge, _ := svc.CalculateAndCreateFreightCharge(ctx, calcInput)
-	_, _ = svc.UpdateFreightChargeInvoice(ctx, 1, charge.ID, "INV-001", time.Now())
+	_, _ = svc.UpdateFreightChargeInvoice(ctx, 1, 9, charge.ID, "INV-001", time.Now())
 
 	// Mark as paid
-	updated, err := svc.MarkFreightChargePaid(ctx, 1, charge.ID)
+	updated, err := svc.MarkFreightChargePaid(ctx, 1, 9, charge.ID)
 	if err != nil {
 		t.Fatalf("Failed to mark as paid: %v", err)
 	}
 
 	if updated.Status != FreightChargeStatusPaid {
 		t.Errorf("Expected status PAID, got %v", updated.Status)
+	}
+	// The trail names who did it, not the company.
+	logs, _ := repo.ListAuditLogs(ctx, 1, charge.ID)
+	if charge.CreatedBy != 9 || len(logs) != 3 {
+		t.Fatalf("created by %d, %d entries", charge.CreatedBy, len(logs))
+	}
+	for _, entry := range logs {
+		if entry.UserID != 9 || entry.CompanyID != 1 {
+			t.Errorf("%s by user %d of company %d", entry.AuditType, entry.UserID, entry.CompanyID)
+		}
 	}
 }
 
@@ -193,10 +206,10 @@ func TestStatusTransitionsDoNotMoveChargesBackwards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CalculateAndCreateFreightCharge failed: %v", err)
 	}
-	if _, err := svc.MarkFreightChargePaid(ctx, 1, charge.ID); err == nil {
+	if _, err := svc.MarkFreightChargePaid(ctx, 1, 9, charge.ID); err == nil {
 		t.Fatal("expected payment before invoicing to fail")
 	}
-	if _, err := svc.UpdateFreightChargeInvoice(ctx, 1, charge.ID, "", time.Time{}); err == nil {
+	if _, err := svc.UpdateFreightChargeInvoice(ctx, 1, 9, charge.ID, "", time.Time{}); err == nil {
 		t.Fatal("expected empty invoice number to fail")
 	}
 }

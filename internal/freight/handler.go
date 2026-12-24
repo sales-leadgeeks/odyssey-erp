@@ -280,6 +280,7 @@ func (h *Handler) CalculateFreightCharge(w http.ResponseWriter, r *http.Request)
 
 	input := CalculateFreightInput{
 		CompanyID:       companyID,
+		ActorID:         ident.UserID,
 		CarrierID:       req.CarrierID,
 		OriginCity:      req.OriginCity,
 		DestinationCity: req.DestinationCity,
@@ -378,7 +379,7 @@ func (h *Handler) MarkFreightChargeInvoiced(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	charge, err := h.svc.UpdateFreightChargeInvoice(r.Context(), companyID, chargeID, req.InvoiceNumber, invoiceDate)
+	charge, err := h.svc.UpdateFreightChargeInvoice(r.Context(), companyID, ident.UserID, chargeID, req.InvoiceNumber, invoiceDate)
 	if err != nil {
 		writeErrorFrom(w, http.StatusInternalServerError, "Failed to update freight charge", err)
 		return
@@ -396,7 +397,7 @@ func (h *Handler) MarkFreightChargePaid(w http.ResponseWriter, r *http.Request) 
 	companyID := ident.CompanyID
 	chargeID, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 
-	charge, err := h.svc.MarkFreightChargePaid(r.Context(), companyID, chargeID)
+	charge, err := h.svc.MarkFreightChargePaid(r.Context(), companyID, ident.UserID, chargeID)
 	if err != nil {
 		writeErrorFrom(w, http.StatusInternalServerError, "Failed to mark charge as paid", err)
 		return

@@ -117,7 +117,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Id | Item | Status |
 |---|---|---|
 | L-01 | Inventory sync always queued for company 1 and requires connector values that do not exist (`internal/integration/hooks.go:441`, `internal/connectors/service.go:466`) | doing: the queueing that could never succeed is gone; a sync of available quantities with a product and location mapping belongs to the connector work of Phase 3 |
-| L-02 | Freight records the company as actor (`internal/freight/service.go:208,219,272,324`, `gl_posting.go:264,345,367`) | todo |
+| L-02 | Freight records the company as actor (`internal/freight/service.go:208,219,272,324`, `gl_posting.go:264,345,367`) | done: the person who acts is recorded (`TestStatusTransition_InvoicedToPaid`) |
 | L-03 | Stock take and adjustment reuse one transaction code per line, so 2+ lines never post, and the ledger entry of line 1 survives (`internal/inventory/service.go:665,834`) | done: `TestAnAdjustmentPostsAllItsLines`, `TestAStockTakePostsTheLastCountOfEachProduct` |
 | L-04 | Numbering clashes: `ADJ/YYYYMM/nano%1000`, nano-based PR/PO/GRN/ST numbers, unlocked MAX+1 for returns (000041:185), CMMS work orders COUNT+1; use `document_sequences` per company | doing: one locked generator (000152 to 000160) for sales, purchasing, stock, payables, receivables and maintenance; shipments, trips and customer codes keep their own |
 | L-05 | PR-based purchase orders always have price 0 (`internal/procurement/service.go:237`) | todo |
@@ -150,8 +150,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Q-04 | Connector webhooks and API-key POSTs are refused by CSRF middleware (`internal/app/middleware.go:170`) | done 764728e, 625fa0a |
 | Q-05 | BI export never enqueued; `awss3` missing from the catalog (`jobs/bi_export.go:24`) | todo |
 | Q-06 | Connector secret column VARCHAR(255) and 160-byte UI cap (000087, `internal/connectors/http_handlers.go:32`) | todo |
-| Q-07 | PDF errors drop Gotenberg's message (`report/gotenberg.go:77`) | todo |
-| Q-08 | Audit: tie-breaker, CSV bound, "to" day excluded, actor filter by id only (`sql/queries/audit.sql`, `internal/audit/http/handlers.go:204`) | todo |
+| Q-07 | PDF errors drop Gotenberg's message (`report/gotenberg.go:77`) | done: the reason is part of the error (`TestRenderHTMLSaysWhatWasWrong`) |
+| Q-08 | Audit: tie-breaker, CSV bound, "to" day excluded, actor filter by id only (`sql/queries/audit.sql`, `internal/audit/http/handlers.go:204`) | done: whole last day, stable order, actor by a part of the address, export of at most 100,000 rows (`TestAuditTimelineFilters`) |
 | Q-09 | Payment events: intent committed before the outbox event (`internal/connectors/inbox_processor.go:112`), recovery publishes none (`reconciliation.go:252`), Stripe captures lack the order id, "Pay Online" form broken | todo |
 | Q-10 | Outbox claim takes no lease; unhandled events marked published (`internal/outbox/dispatcher.go:87,131`); webhook batch abort (`internal/api/webhooks.go:98`) | todo |
 | Q-11 | CMMS: spare-part detail route missing (create redirects to a 404), meter PM impossible from the UI, mock dashboard, uncalled location/task/alert services | todo |
@@ -176,11 +176,11 @@ title and module only. Rediscover the detail from the code; fix them early.
 | X-03 | Tenant sweep: an administrator of company B requests every by-id route with ids of company A; extends `cmd/odyssey/access_sweep_integration_test.go` | done 8935ce1; extend its examples as the seed grows (40 of 82 by-id pages have none yet) |
 | X-04 | POS catalog GET creates a terminal and a session (`internal/pos/handler.go`) | done (the catalog only reads)  |
 | X-05 | `make vet` does not see integration-tagged files; add `go vet -tags integration` | done |
-| X-06 | Tax retry query concatenates a number into an interval (`internal/tax/repository.go:451`); use `make_interval` | todo |
+| X-06 | Tax retry query concatenates a number into an interval (`internal/tax/repository.go:451`); use `make_interval` | done: `make_interval` |
 | X-07 | AR/AP invoice email and overdue reminders need a public base URL before they can link back | todo |
 | X-09 | Test the four stages the tenant sweep cannot reach: JSON APIs, by-id POST routes without a form (about 180), pages without a seeded example, downloads | done differently: every by-id route and every id field is checked against the schema (`TestRealisticRecordAccess`), and new ones fail the build |
 | X-10 | Exception actions accept any word and resolve the exception (`internal/mrp/exceptions.go:51`; part of Q-16) | done: `TestAnExceptionTakesOnlyKnownActions`; that an action changes the plan is Q-16 |
-| X-11 | MRP signature roles are looked up globally on v0.11-finance (`internal/mrp/compliance.go:180`) | todo |
+| X-11 | MRP signature roles are looked up globally on v0.11-finance (`internal/mrp/compliance.go:180`) | done: the role counts in the company of the record (`TestSignBOMEndToEnd`) |
 | X-12 | Development provider `mockpay` accepts any signature when `CONNECTORS_DEVELOPMENT_MODE=true`; refuse that mode in production | done: `TestLoadConfigRefusesProviderDoublesInService` |
 | X-08 | Portal: invitation by email with an accept page; the token is still returned to the inviting user (part of F-21) | todo |
 | X-13 | No page or seed creates document classifications (`internal/documents/http/handler.go:648`), so a fresh installation cannot classify a document | done: created with the first document, and on the classifications page |

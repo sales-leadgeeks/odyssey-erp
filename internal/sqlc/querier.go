@@ -43,9 +43,8 @@ type Querier interface {
 	AssignShipmentTransportCarrier(ctx context.Context, arg AssignShipmentTransportCarrierParams) error
 	AssignShipmentTransportFleet(ctx context.Context, arg AssignShipmentTransportFleetParams) error
 	AttachPermissionToRole(ctx context.Context, arg AttachPermissionToRoleParams) error
-	AuditTimelineAll(ctx context.Context, arg AuditTimelineAllParams) ([]AuditTimelineAllRow, error)
-	// Same rows and order as AuditTimelineAll, capped in SQL. The PDF export asks
-	// for one row more than it prints so it can tell that the result was cut.
+	// Same rows and order, capped in SQL. The exports ask for one row more than they
+	// hold, so that they can tell that the result was cut.
 	AuditTimelineLimited(ctx context.Context, arg AuditTimelineLimitedParams) ([]AuditTimelineLimitedRow, error)
 	// Company scope (all audit timeline queries): an audit row is hidden from
 	// company C when it is explicitly another company's, that is when

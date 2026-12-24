@@ -71,7 +71,7 @@ func TestComplianceSignSentinelsAreUserSafe(t *testing.T) {
 
 func TestComplianceServiceNilPoolReturnsErrors(t *testing.T) {
 	ctx := context.Background()
-	for name, svc := range map[string]*ComplianceService{"nil service": nil, "nil pool": NewComplianceService(nil, nil)} {
+	for name, svc := range map[string]*ComplianceService{"nil service": nil, "nil pool": NewComplianceService(nil, nil, false)} {
 		t.Run(name, func(t *testing.T) {
 			if err := svc.Sign(ctx, 1, 1, SignatureInput{RecordType: "BOM", RecordID: 1, Meaning: "Approve", ReauthToken: "x"}); err == nil {
 				t.Error("Sign: expected error")

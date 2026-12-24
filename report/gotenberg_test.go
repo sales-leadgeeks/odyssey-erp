@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -56,5 +57,16 @@ func TestRenderHTMLUploadsIndexHTML(t *testing.T) {
 	}
 	if string(out) != "%PDF-fake" {
 		t.Errorf("response = %q", out)
+	}
+}
+
+func TestRenderHTMLSaysWhatWasWrong(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Invalid form data: "+strings.Repeat("x", 5000), http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	_, err := NewClient(srv.URL).RenderHTML(context.Background(), "<html></html>")
+	if err == nil || !strings.Contains(err.Error(), "status 400") || !strings.Contains(err.Error(), "Invalid form data") || len(err.Error()) > 700 {
+		t.Fatalf("err = %v", err)
 	}
 }

@@ -29,9 +29,9 @@ type Service interface {
 	CalculateAndCreateFreightCharge(ctx context.Context, input CalculateFreightInput) (*FreightCharge, error)
 	GetFreightCharge(ctx context.Context, companyID, chargeID int64) (*FreightCharge, error)
 	ListFreightCharges(ctx context.Context, companyID int64, filter FreightChargeFilter) ([]*FreightCharge, error)
-	UpdateFreightChargeInvoice(ctx context.Context, companyID, chargeID int64, invoiceNumber string, invoiceDate time.Time) (*FreightCharge, error)
-	MarkFreightChargeInvoiced(ctx context.Context, companyID, chargeID int64) (*FreightCharge, error)
-	MarkFreightChargePaid(ctx context.Context, companyID, chargeID int64) (*FreightCharge, error)
+	UpdateFreightChargeInvoice(ctx context.Context, companyID, actorID, chargeID int64, invoiceNumber string, invoiceDate time.Time) (*FreightCharge, error)
+	MarkFreightChargeInvoiced(ctx context.Context, companyID, actorID, chargeID int64) (*FreightCharge, error)
+	MarkFreightChargePaid(ctx context.Context, companyID, actorID, chargeID int64) (*FreightCharge, error)
 
 	// Landed Cost operations
 	CalculateAndCreateLandedCost(ctx context.Context, input CalculateLandedCostInput) (*LandedCost, error)
@@ -85,7 +85,7 @@ func (fs *freightService) CreateRateCard(ctx context.Context, input CreateRateCa
 	}
 
 	// Log audit event
-	fs.logAudit(ctx, 0, AuditTypeCreated, nil, &input.BaseRate, "Rate card created", input.CreatedBy)
+	fs.logAudit(ctx, 0, AuditTypeCreated, nil, &input.BaseRate, "Rate card created", input.CompanyID, input.CreatedBy)
 
 	return rateCard, nil
 }
@@ -205,7 +205,7 @@ func (fs *freightService) CalculateAndCreateFreightCharge(ctx context.Context, i
 		Currency:        calcOutput.Currency,
 		Status:          FreightChargeStatusCalculated,
 		CostCenterID:    input.CostCenterID,
-		CreatedBy:       input.CompanyID, // TODO: pass user ID
+		CreatedBy:       input.ActorID,
 		CreatedAt:       time.Now(),
 		UpdatedAt:       time.Now(),
 	}
@@ -216,7 +216,7 @@ func (fs *freightService) CalculateAndCreateFreightCharge(ctx context.Context, i
 	}
 
 	// Log audit event
-	fs.logAudit(ctx, created.ID, AuditTypeCalculated, nil, &calcOutput.FreightTotal, "Freight charge calculated", input.CompanyID)
+	fs.logAudit(ctx, created.ID, AuditTypeCalculated, nil, &calcOutput.FreightTotal, "Freight charge calculated", input.CompanyID, input.ActorID)
 
 	return created, nil
 }
@@ -237,7 +237,7 @@ func (fs *freightService) ListFreightCharges(ctx context.Context, companyID int6
 	return fs.repo.ListFreightCharges(ctx, companyID, filter)
 }
 
-func (fs *freightService) UpdateFreightChargeInvoice(ctx context.Context, companyID, chargeID int64, invoiceNumber string, invoiceDate time.Time) (*FreightCharge, error) {
+func (fs *freightService) UpdateFreightChargeInvoice(ctx context.Context, companyID, actorID, chargeID int64, invoiceNumber string, invoiceDate time.Time) (*FreightCharge, error) {
 	if companyID == 0 || chargeID == 0 {
 		return nil, fmt.Errorf("company_id and charge_id are required")
 	}
@@ -269,12 +269,12 @@ func (fs *freightService) UpdateFreightChargeInvoice(ctx context.Context, compan
 		return nil, fmt.Errorf("failed to update freight charge: %w", err)
 	}
 
-	fs.logAudit(ctx, chargeID, AuditTypeInvoiced, nil, &charge.FreightTotal, fmt.Sprintf("Invoice %s", invoiceNumber), companyID)
+	fs.logAudit(ctx, chargeID, AuditTypeInvoiced, nil, &charge.FreightTotal, fmt.Sprintf("Invoice %s", invoiceNumber), companyID, actorID)
 
 	return charge, nil
 }
 
-func (fs *freightService) MarkFreightChargeInvoiced(ctx context.Context, companyID, chargeID int64) (*FreightCharge, error) {
+func (fs *freightService) MarkFreightChargeInvoiced(ctx context.Context, companyID, actorID, chargeID int64) (*FreightCharge, error) {
 	if companyID == 0 || chargeID == 0 {
 		return nil, fmt.Errorf("company_id and charge_id are required")
 	}
@@ -294,10 +294,11 @@ func (fs *freightService) MarkFreightChargeInvoiced(ctx context.Context, company
 		return nil, fmt.Errorf("failed to mark charge as invoiced: %w", err)
 	}
 
+	fs.logAudit(ctx, chargeID, AuditTypeInvoiced, nil, &charge.FreightTotal, "Marked as invoiced", companyID, actorID)
 	return fs.repo.GetFreightCharge(ctx, companyID, chargeID)
 }
 
-func (fs *freightService) MarkFreightChargePaid(ctx context.Context, companyID, chargeID int64) (*FreightCharge, error) {
+func (fs *freightService) MarkFreightChargePaid(ctx context.Context, companyID, actorID, chargeID int64) (*FreightCharge, error) {
 	if companyID == 0 || chargeID == 0 {
 		return nil, fmt.Errorf("company_id and charge_id are required")
 	}
@@ -321,7 +322,7 @@ func (fs *freightService) MarkFreightChargePaid(ctx context.Context, companyID, 
 	if err != nil {
 		return nil, fmt.Errorf("failed to reload paid freight charge: %w", err)
 	}
-	fs.logAudit(ctx, chargeID, AuditTypePosted, nil, &charge.FreightTotal, "Freight charge paid", companyID)
+	fs.logAudit(ctx, chargeID, AuditTypePosted, nil, &charge.FreightTotal, "Freight charge paid", companyID, actorID)
 
 	return charge, nil
 }
@@ -433,13 +434,13 @@ func (fs *freightService) GetFreightAuditLog(ctx context.Context, companyID, fre
 	return fs.repo.ListAuditLogs(ctx, companyID, freightChargeID)
 }
 
-func (fs *freightService) logAudit(ctx context.Context, chargeID int64, auditType AuditType, oldVal, newVal *accountingmoney.Money, reason string, userID int64) {
+func (fs *freightService) logAudit(ctx context.Context, chargeID int64, auditType AuditType, oldVal, newVal *accountingmoney.Money, reason string, companyID, userID int64) {
 	if chargeID == 0 || userID == 0 {
 		return
 	}
 
 	log := &FreightAuditLog{
-		CompanyID:       userID,
+		CompanyID:       companyID,
 		FreightChargeID: chargeID,
 		AuditType:       auditType,
 		OldValue:        oldVal,

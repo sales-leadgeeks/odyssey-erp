@@ -54,12 +54,13 @@ func NewHandler(s *Service, m rbac.Middleware, pools ...*pgxpool.Pool) *Handler 
 	if len(pools) > 0 {
 		p = pools[0]
 	}
-	return &Handler{service: s, rbac: m, pool: p, planner: NewPlanningRunService(p), scheduler: NewSchedulingService(p), exceptions: NewExceptionService(p), analytics: NewManufacturingAnalytics(p), compliance: NewComplianceService(p, nil)}
+	return &Handler{service: s, rbac: m, pool: p, planner: NewPlanningRunService(p), scheduler: NewSchedulingService(p), exceptions: NewExceptionService(p), analytics: NewManufacturingAnalytics(p), compliance: NewComplianceService(p, nil, false)}
 }
 
-// SetSignIn connects the check of the password or code with which users sign.
-func (h *Handler) SetSignIn(checker *signin.Checker) {
-	h.compliance = NewComplianceService(h.pool, checker)
+// SetSignIn connects the check of the password or code with which users sign, and says
+// whether they need the role to sign in the company of the record.
+func (h *Handler) SetSignIn(checker *signin.Checker, rolesInCompany bool) {
+	h.compliance = NewComplianceService(h.pool, checker, rolesInCompany)
 }
 
 func (h *Handler) SetInventoryService(stock *inventory.Service) {

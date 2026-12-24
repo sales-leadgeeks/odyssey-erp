@@ -242,14 +242,55 @@ func TestAuditTimelineScopeLimitedQuery(t *testing.T) {
 		From:      time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC),
 		To:        time.Date(2031, 1, 31, 0, 0, 0, 0, time.UTC),
 	}
-	all, err := svc.Export(context.Background(), filters)
+	all, err := svc.Export(context.Background(), filters, 100)
 	require.NoError(t, err)
 	// B sees META_B, JE_B, SL_B, SHARED, META_ZERO.
 	require.Len(t, all, 5)
-	limited, err := svc.ExportLimited(context.Background(), filters, 2)
+	limited, err := svc.Export(context.Background(), filters, 2)
 	require.NoError(t, err)
 	require.Len(t, limited, 2)
 	require.Equal(t, all[0].Action, limited[0].Action)
 	require.Equal(t, all[1].Action, limited[1].Action)
 	require.Equal(t, "SCOPE_META_ZERO", limited[0].Action)
+}
+
+// TestAuditTimelineFilters: the last day counts whole, an actor is found by a part of
+// the address, and rows of one moment keep their order over the pages.
+func TestAuditTimelineFilters(t *testing.T) {
+	s := newATSSuite(t)
+	noon := time.Date(2031, 2, 3, 12, 0, 0, 0, time.UTC)
+	other := int64(0)
+	s.scan(&other, `INSERT INTO users(email,password_hash) VALUES('Budi.Santoso@example.test','integration') RETURNING id`)
+	add := func(actor int64, action string, at time.Time) {
+		_, err := s.pool.Exec(context.Background(), `INSERT INTO audit_logs(actor_id,action,entity,entity_id,meta,occurred_at) VALUES($1,$2,'filter','1','{}',$3)`, actor, action, at)
+		require.NoError(t, err)
+	}
+	add(s.actor, "LAST_DAY", noon)
+	add(other, "LAST_SECOND", noon.Truncate(24*time.Hour).Add(24*time.Hour-time.Second))
+	add(other, "NEXT_DAY", noon.Truncate(24*time.Hour).Add(24*time.Hour))
+	for i := range 7 {
+		add(other, "SAME_"+strconv.Itoa(i), noon.AddDate(0, 0, -1))
+	}
+	const days = "from=2031-02-01&to=2031-02-03"
+	_, body := s.get("A", "/audit/export.csv?"+days)
+	require.Contains(t, body, "LAST_DAY")
+	require.Contains(t, body, "LAST_SECOND")
+	require.NotContains(t, body, "NEXT_DAY")
+	_, body = s.get("A", "/audit/export.csv?"+days+"&actor=budi")
+	require.Contains(t, body, "SAME_0")
+	require.NotContains(t, body, "LAST_DAY")
+	_, body = s.get("A", "/audit/export.csv?"+days+"&actor=%25")
+	require.NotContains(t, body, "SAME_0", "a percent sign is a character, not a pattern")
+	_, body = s.get("A", "/audit/export.csv?"+days+"&actor="+strconv.FormatInt(other, 10))
+	require.Contains(t, body, "SAME_0")
+	var seen []string
+	for page := 1; page <= 4; page++ {
+		_, body = s.get("A", "/audit?"+days+"&actor=budi&action=&page_size=2&page="+strconv.Itoa(page))
+		for i := 6; i >= 0; i-- {
+			if name := "SAME_" + strconv.Itoa(i); strings.Contains(body, name) {
+				seen = append(seen, name)
+			}
+		}
+	}
+	require.Equal(t, []string{"SAME_6", "SAME_5", "SAME_4", "SAME_3", "SAME_2", "SAME_1", "SAME_0"}, seen)
 }

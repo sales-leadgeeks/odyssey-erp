@@ -22,12 +22,15 @@ var ErrPDFUnavailable = errors.New("audit export: pdf unavailable")
 // only this error to 502; template and other render errors are internal.
 var ErrPDFConversion = errors.New("audit export: pdf conversion failed")
 
-// MaxPDFRows caps the rows printed in the audit timeline PDF. The CSV export
-// has no row limit (only the 90-day date range), so the PDF keeps its own cap
-// to stay printable. The cap is applied in SQL: the PDF handler fetches
+// MaxPDFRows caps the rows printed in the audit timeline PDF. It is
+// lower than that of the CSV, to stay printable. The cap is applied in SQL: the PDF handler fetches
 // MaxPDFRows+1 rows, and when that extra row comes back the PDF prints the
 // first MaxPDFRows and its footer says more rows exist and to use the CSV.
 const MaxPDFRows = 2000
+
+// MaxCSVRows is how many rows a CSV export holds at most. More are refused rather than
+// cut off: the file would pass for the whole trail.
+const MaxCSVRows = 100000
 
 const auditTimelinePDFTemplate = "reports/audit_timeline_pdf.html"
 

@@ -34,7 +34,7 @@ func TestSignBOMEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	svc := NewComplianceService(pool, signin.NewChecker(nil, nil, nil))
+	svc := NewComplianceService(pool, signin.NewChecker(nil, nil, nil), false)
 
 	const password = "bom-sign-pass"
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
@@ -87,7 +87,27 @@ func TestSignBOMEndToEnd(t *testing.T) {
 		t.Fatalf("Sign with a stale version: err = %v, want ErrRecordVersionMismatch", err)
 	}
 	in.ReauthToken = password
-	if err := svc.Sign(ctx, companyID, userID, in); err != nil {
+	// Where roles belong to a company, the one of the record counts and nothing else.
+	inCompany := NewComplianceService(pool, signin.NewChecker(nil, nil, nil), true)
+	refused := func(why string) {
+		t.Helper()
+		if err := inCompany.Sign(ctx, companyID, userID, in); !errors.Is(err, ErrSignerNotApprover) {
+			t.Fatalf("Sign with %s: err = %v, want ErrSignerNotApprover", why, err)
+		}
+	}
+	refused("the role in no company")
+	var otherID int64
+	mustScan(&otherID, `INSERT INTO companies(code,name) VALUES($1,'MRP other') RETURNING id`, fmt.Sprintf("MRPOTH-%d", suffix))
+	mustExec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, otherID, userID, roleID)
+	refused("the role in another company")
+	mustExec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,valid_from,valid_to) VALUES($1,$2,$3,NOW()-INTERVAL '2 days',NOW()-INTERVAL '1 day')`, companyID, userID, roleID)
+	refused("a role that has ended")
+	mustExec(`UPDATE rbac_user_role_assignments SET valid_to=NULL WHERE company_id=$1 AND user_id=$2`, companyID, userID)
+	mustExec(`DELETE FROM user_roles WHERE user_id=$1`, userID)
+	if err := svc.Sign(ctx, companyID, userID, in); !errors.Is(err, ErrSignerNotApprover) {
+		t.Fatalf("Sign without the role in the installation: err = %v", err)
+	}
+	if err := inCompany.Sign(ctx, companyID, userID, in); err != nil {
 		t.Fatalf("Sign(BOM): %v", err)
 	}
 

@@ -23,7 +23,7 @@ func NewRepository(pool *pgxpool.Pool) *PGRepository {
 func (r *PGRepository) AuditTimelineWindow(ctx context.Context, query TimelineQuery) ([]TimelineStorageRow, error) {
 	rows, err := r.queries.AuditTimelineWindow(ctx, sqlc.AuditTimelineWindowParams{
 		FromAt:     toPgTime(query.From),
-		ToAt:       toPgTime(query.To),
+		BeforeAt:   toPgTime(query.Before),
 		Actor:      optionalText(query.Actor),
 		Entity:     optionalText(query.Entity),
 		Action:     optionalText(query.Action),
@@ -37,25 +37,10 @@ func (r *PGRepository) AuditTimelineWindow(ctx context.Context, query TimelineQu
 	return mapTimelineRows(rows), nil
 }
 
-func (r *PGRepository) AuditTimelineAll(ctx context.Context, query TimelineQuery) ([]TimelineStorageRow, error) {
-	rows, err := r.queries.AuditTimelineAll(ctx, sqlc.AuditTimelineAllParams{
-		FromAt:    toPgTime(query.From),
-		ToAt:      toPgTime(query.To),
-		Actor:     optionalText(query.Actor),
-		Entity:    optionalText(query.Entity),
-		Action:    optionalText(query.Action),
-		CompanyID: query.CompanyID,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return mapAllTimelineRows(rows), nil
-}
-
 func (r *PGRepository) AuditTimelineLimited(ctx context.Context, query TimelineQuery) ([]TimelineStorageRow, error) {
 	rows, err := r.queries.AuditTimelineLimited(ctx, sqlc.AuditTimelineLimitedParams{
 		FromAt:    toPgTime(query.From),
-		ToAt:      toPgTime(query.To),
+		BeforeAt:  toPgTime(query.Before),
 		Actor:     optionalText(query.Actor),
 		Entity:    optionalText(query.Entity),
 		Action:    optionalText(query.Action),
@@ -81,22 +66,6 @@ func (r *PGRepository) AuditTimelineLimited(ctx context.Context, query TimelineQ
 }
 
 func mapTimelineRows(rows []sqlc.AuditTimelineWindowRow) []TimelineStorageRow {
-	result := make([]TimelineStorageRow, 0, len(rows))
-	for _, row := range rows {
-		result = append(result, TimelineStorageRow{
-			At:         validTime(row.At),
-			Actor:      row.Actor,
-			Action:     row.Action,
-			Entity:     row.Entity,
-			EntityID:   row.EntityID,
-			JournalNo:  validInt(row.JournalNo),
-			PeriodCode: validText(row.PeriodCode),
-		})
-	}
-	return result
-}
-
-func mapAllTimelineRows(rows []sqlc.AuditTimelineAllRow) []TimelineStorageRow {
 	result := make([]TimelineStorageRow, 0, len(rows))
 	for _, row := range rows {
 		result = append(result, TimelineStorageRow{
