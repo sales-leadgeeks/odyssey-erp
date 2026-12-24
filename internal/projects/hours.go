@@ -214,7 +214,7 @@ func (s *Service) RemoveHours(ctx context.Context, actor Actor, id int64) error 
 
 // steps are the changes of status of hours, by what is asked for. Rejecting also takes
 // back what was approved but is not locked yet, and drafts, which nobody else could
-// settle when their owner has left.
+// settle when their owner has left; both only for who saw them as such, see Move.
 var steps = map[string]struct {
 	from []string
 	to   string
@@ -227,11 +227,19 @@ var steps = map[string]struct {
 
 // Move takes hours one step further, all of them or none. Their owner submits them, and
 // see decides for who does the rest. Approving fixes what they are worth in the currency
-// of the company, at the rate of the day of work.
-func (s *Service) Move(ctx context.Context, actor Actor, action string, ids []int64, note string) ([]Timesheet, error) {
+// of the company, at the rate of the day of work. seen is the status in which the actor
+// saw the hours, blank for the first of the step: whoever rejects what was submitted does
+// not take back what somebody else has approved meanwhile.
+func (s *Service) Move(ctx context.Context, actor Actor, action, seen string, ids []int64, note string) ([]Timesheet, error) {
 	step, ok := steps[action]
 	if !ok {
 		return nil, ErrInvalid
+	}
+	if seen == "" {
+		seen = step.from[0]
+	}
+	if !slices.Contains(step.from, seen) {
+		return nil, ErrInvalidState
 	}
 	note = strings.TrimSpace(note)
 	ids = slices.Compact(slices.Sorted(slices.Values(ids))) // everybody locks in this order
@@ -267,11 +275,11 @@ func (s *Service) Move(ctx context.Context, actor Actor, action string, ids []in
 				return ErrOwnHours
 			case action != "submit" && !mine:
 				return ErrApprover
-			case !slices.Contains(step.from, status):
+			case status != seen:
 				return fmt.Errorf("%w: hours are %s", ErrInvalidState, status)
 			case action == "submit" && !member:
 				return ErrNotMember
-			case action == "submit" && !open:
+			case (action == "submit" || action == "reject" && status == "APPROVED") && !open:
 				return ErrClosed
 			}
 			if action == "submit" {

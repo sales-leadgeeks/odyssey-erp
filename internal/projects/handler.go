@@ -386,7 +386,7 @@ func chosen(r *http.Request) []int64 {
 }
 
 func (h *Handler) submitHours(w http.ResponseWriter, r *http.Request) {
-	_, err := h.service.Move(r.Context(), actorOf(r), "submit", chosen(r), "")
+	_, err := h.service.Move(r.Context(), actorOf(r), "submit", "", chosen(r), "")
 	h.outcome(w, r, "/projects/hours", "Jam kerja diajukan / Hours submitted", err)
 }
 
@@ -411,7 +411,7 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request) {
 	messages := map[string]string{"approve": "Jam kerja disetujui / Hours approved", "reject": "Jam kerja ditolak / Hours rejected", "lock": "Jam kerja dikunci / Hours locked"}
 	err := ErrInvalid
 	if messages[action] != "" {
-		_, err = h.service.Move(r.Context(), h.decider(r), action, ids, r.PostFormValue("note"))
+		_, err = h.service.Move(r.Context(), h.decider(r), action, status, ids, r.PostFormValue("note"))
 	}
 	path := "/projects/hours/decisions"
 	if status == "APPROVED" || status == "DRAFT" {
@@ -517,7 +517,7 @@ func (h *Handler) move(ctx context.Context, actor Actor, action string, id int64
 	if action == "reject" && note == "" {
 		note = "-" // the older address has no place for one
 	}
-	moved, err := h.service.Move(ctx, actor, action, []int64{id}, note)
+	moved, err := h.service.Move(ctx, actor, action, "", []int64{id}, note)
 	if err != nil {
 		return Timesheet{}, err
 	}

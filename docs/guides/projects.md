@@ -9,7 +9,7 @@ only. The code is in `internal/projects/`; the public API is described in
 
 | Permission | Allows |
 | --- | --- |
-| `projects.view` | See every project of the company and its schedule, without rates |
+| `projects.view` | See every project of the company and its schedule, without rates; as the manager of a project also the hours booked on it, with theirs |
 | `projects.manage` | Create and change projects, tasks, members, rates and milestones; decide about hours |
 | `projects.time` | Book own hours on open projects of which one is a member |
 
@@ -43,7 +43,8 @@ decides about its hours with any of the three.
    the company. Without a rate the hours stay submitted; see
    `/accounting/exchange-rates`. Hours that are not billable have no value.
 5. Approved hours can be locked once they have been invoiced or paid. Until then the
-   approval can be taken back by rejecting them.
+   approval can be taken back by rejecting them from the list of approved hours, while
+   the project is open.
 
 A draft keeps the rate at which it was booked; an entry that was rejected and is sent
 again takes the present one. Drafts keep a project from being completed, so whoever

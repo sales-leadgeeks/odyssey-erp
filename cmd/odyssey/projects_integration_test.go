@@ -230,10 +230,11 @@ func TestHoursOfSomebodyWhoHasLeft(t *testing.T) {
 			_, page := o.tell(fmt.Sprintf("/projects/workspace/%d/status", project), url.Values{"status": {"COMPLETED"}})
 			return page
 		}
-		decide := func(c *sweepClient, sheet, action string) string {
-			_, page := c.tell("/projects/hours/decisions", url.Values{"sheet": {sheet}, "action": {action}, "note": {"left"}})
+		decideAs := func(c *sweepClient, sheet, action, seen string) string {
+			_, page := c.tell("/projects/hours/decisions", url.Values{"sheet": {sheet}, "action": {action}, "note": {"left"}, "status": {seen}})
 			return page
 		}
+		decide := func(c *sweepClient, sheet, action string) string { return decideAs(c, sheet, action, "") }
 		require.Contains(t, complete(), "that are not finished")
 		page := l.do(http.MethodGet, "/projects/hours/decisions?all=1", nil, nil).Body.String()
 		require.Contains(t, page, `value="`+free+`"`)
@@ -243,13 +244,16 @@ func TestHoursOfSomebodyWhoHasLeft(t *testing.T) {
 		require.Contains(t, l.do(http.MethodGet, "/projects/hours", nil, nil).Body.String(), `href="/projects/hours/decisions"`)
 		require.Contains(t, decide(l, elsewhere, "approve"), "The manager of the project decides")
 		require.Contains(t, decide(l, draft, "approve"), "Its status has changed")
-		require.Contains(t, decide(l, draft, "reject"), "Hours rejected")
+		require.Contains(t, decideAs(l, draft, "reject", "DRAFT"), "Hours rejected")
 		require.Contains(t, decide(l, free, "approve"), "Hours approved")
-		require.Contains(t, decide(l, free, "reject"), "Hours rejected", "an approval can be taken back")
+		require.Contains(t, decideAs(l, free, "reject", "SUBMITTED"), "Its status has changed", "an old page takes nothing back")
+		require.Contains(t, decideAs(l, free, "reject", "APPROVED"), "Hours rejected", "the list of approved hours does")
 		require.Equal(t, "REJECTED", f.text(`SELECT status||COALESCE(base_amount::text,'') FROM timesheets WHERE id=$1::bigint`, free))
 		require.Contains(t, complete(), "Project status changed")
 		require.Contains(t, decide(o, elsewhere, "approve"), "Hours approved")
+		f.exec(`UPDATE projects SET status='COMPLETED' WHERE id=$1`, other)
+		require.Contains(t, decideAs(o, elsewhere, "reject", "APPROVED"), "does not take changes")
 		require.Contains(t, decide(o, elsewhere, "lock"), "Hours locked")
-		require.Contains(t, decide(o, elsewhere, "reject"), "Its status has changed")
+		require.Contains(t, decideAs(o, elsewhere, "reject", "APPROVED"), "Its status has changed")
 	})
 }
