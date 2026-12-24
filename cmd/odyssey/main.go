@@ -108,6 +108,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/sales"
 	"github.com/odyssey-erp/odyssey-erp/internal/search"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/internal/users"
 	variancepkg "github.com/odyssey-erp/odyssey-erp/internal/variance"
@@ -310,7 +311,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		return nil, nil, fmt.Errorf("parse redis configuration: %w", err)
 	}
 
-	sessionManager := shared.NewSessionManager(redisClient, "odyssey_session", cfg.SessionSecret, cfg.SessionTTL, cfg.IsProduction())
+	sessionManager := shared.NewSessionManager(redisClient, "odyssey_session", cfg.SessionSecret, cfg.SessionTTL, cfg.SecureCookies())
 	csrfManager := shared.NewCSRFManager(cfg.CSRFSecret)
 
 	releaseProfile, err := app.ParseReleaseProfile(cfg.ReleaseProfile)
@@ -322,9 +323,15 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		return nil, nil, fmt.Errorf("parse templates: %w", err)
 	}
 
-	authRepo := auth.NewRepository(dbpool)
-	authService := auth.NewService(authRepo)
-	authHandler := auth.NewHandler(logger, authService, templates, sessionManager, csrfManager, authRepo)
+	vault, err := shared.NewVault()
+	if err != nil {
+		if cfg.IsProduction() {
+			return nil, nil, fmt.Errorf("init vault: %w", err)
+		}
+		logger.Error("init vault", slog.Any("error", err))
+	}
+	signInChecker := signin.NewChecker(sessionManager.Attempts(), vault, logger)
+	authHandler := auth.NewHandler(logger, auth.NewService(auth.NewRepository(dbpool), signInChecker), templates, sessionManager, csrfManager)
 
 	auditLogger := shared.NewAuditLogger(dbpool)
 	approvalRecorder := shared.NewApprovalRecorder(dbpool, logger)
@@ -419,13 +426,6 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsRegistry := connectors.NewRegistry()
 	if cfg.ConnectorDevelopmentMode {
 		connectorsRegistry.Register("mockpay", mockpay.NewAdapter(logger))
-	}
-	vault, err := shared.NewVault()
-	if err != nil {
-		if cfg.IsProduction() {
-			return nil, nil, fmt.Errorf("init vault: %w", err)
-		}
-		logger.Error("init vault", slog.Any("error", err))
 	}
 	providerOptions := connectors.ProviderOptions{
 		Vault:           vault,
@@ -716,12 +716,14 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	wmsHandler.SetInventoryService(inventoryService)
 	apiHandler := apihttp.NewHandler(dbpool, []byte(cfg.SessionSecret))
 	portalHandler := portal.NewHandler(dbpool, templates, csrfManager, rbacMiddleware)
+	portalHandler.SetSignIn(signInChecker)
 	portalHandler.SetHRServices(hrLeaveService, hrOvertimeService, hrExpenseService, hrProfileChangeService, hrScheduleService)
 	portalHandler.SetEmployeeProfileService(hrEmployeeService)
 	posHandler := pos.NewHandler(pos.NewService(pos.NewRepository(dbpool)), rbacMiddleware, dbpool)
 	posHandler.SetTill(pos.NewTill(dbpool, inventoryService, integrationHooks))
 	projectsHandler := projects.NewHandler(projects.NewService(projects.NewRepository(dbpool)), rbacMiddleware, dbpool)
 	mrpHandler := mrp.NewHandler(mrp.NewService(mrp.NewRepository(dbpool)), rbacMiddleware, dbpool)
+	mrpHandler.SetSignIn(signInChecker)
 	mrpHandler.SetInventoryService(inventoryService)
 	mrpHandler.SetManufacturingAccounting(integrationHooks)
 	mrpHandler.SetUI(templates, csrfManager)
@@ -806,6 +808,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		NotificationHandler:    notificationHandler,
 		NotificationDispatcher: notificationDispatcher,
 		ApprovalsHandler:       approvalsHandler,
+		SignIn:                 signInChecker,
 		HREmployeesHandler:     hrEmployeesHandler,
 		HRLeaveHandler:         hrLeaveHandler,
 		HRAttendanceHandler:    hrAttendanceHandler,

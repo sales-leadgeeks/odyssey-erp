@@ -105,8 +105,8 @@ WORKER_METRICS_ADDR=:9091
 SESSION_SECRET=replace-with-a-long-random-secret
 SESSION_TTL=720h
 CSRF_SECRET=replace-with-a-different-long-random-secret
-SESSION_SECURE_COOKIE=true
-SESSION_SAME_SITE=Strict
+# Networks of your own reverse proxies; see docs/guides/sign-in.md. nginx on this host:
+TRUSTED_PROXIES=127.0.0.1,::1
 
 # Encryption at rest (required by the worker; derives the key for stored connector credentials)
 APP_MASTER_KEY=replace-with-a-long-random-secret

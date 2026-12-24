@@ -14,7 +14,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/rates"
@@ -69,6 +68,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/sales"
 	"github.com/odyssey-erp/odyssey-erp/internal/search"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/internal/users"
@@ -123,6 +123,7 @@ type RouterParams struct {
 	NotificationHandler    *notifications.Handler
 	NotificationDispatcher *notifications.Dispatcher
 	ApprovalsHandler       *approvals.Handler
+	SignIn                 *signin.Checker
 	HREmployeesHandler     *hremployees.Handler
 	HRLeaveHandler         *hrleave.Handler
 	HRAttendanceHandler    *hrattendance.Handler
@@ -593,42 +594,7 @@ func NewRouter(params RouterParams) http.Handler {
 		}
 		http.Redirect(w, r, "/settings", http.StatusSeeOther)
 	})
-	r.Post("/settings/security/password", func(w http.ResponseWriter, r *http.Request) {
-		sess := shared.SessionFromContext(r.Context())
-		if sess == nil || sess.User() == "" {
-			http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-			return
-		}
-		id, err := strconv.ParseInt(sess.User(), 10, 64)
-		currentPassword := r.PostFormValue("current_password")
-		newPassword := r.PostFormValue("new_password")
-		confirmation := r.PostFormValue("confirm_password")
-		if err != nil || params.Pool == nil || len(newPassword) < 8 || newPassword != confirmation {
-			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Password baru minimal 8 karakter dan konfirmasi harus sama"})
-			http.Redirect(w, r, "/settings", http.StatusSeeOther)
-			return
-		}
-		var currentHash string
-		if err = params.Pool.QueryRow(r.Context(), "SELECT password_hash FROM users WHERE id = $1", id).Scan(&currentHash); err != nil || bcrypt.CompareHashAndPassword([]byte(currentHash), []byte(currentPassword)) != nil {
-			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Password saat ini tidak tepat"})
-			http.Redirect(w, r, "/settings", http.StatusSeeOther)
-			return
-		}
-		newHash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
-		if err != nil {
-			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Password tidak dapat diperbarui"})
-		} else if _, err = params.Pool.Exec(r.Context(), "UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2", string(newHash), id); err != nil {
-			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Password tidak dapat diperbarui"})
-		} else {
-			sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Password berhasil diperbarui"})
-			if params.NotificationDispatcher != nil {
-				if notifyErr := params.NotificationDispatcher.Dispatch(r.Context(), notifications.PasswordReset(id, chimw.GetReqID(r.Context()))); notifyErr != nil && params.Logger != nil {
-					params.Logger.Warn("dispatch password notification", slog.Any("error", notifyErr))
-				}
-			}
-		}
-		http.Redirect(w, r, "/settings", http.StatusSeeOther)
-	})
+	r.Post("/settings/security/password", params.changePassword)
 	r.Post("/company/select", func(w http.ResponseWriter, r *http.Request) {
 		sess := shared.SessionFromContext(r.Context())
 		if sess == nil || sess.User() == "" {

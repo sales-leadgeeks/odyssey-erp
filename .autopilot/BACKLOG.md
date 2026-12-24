@@ -31,7 +31,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-02 | `[S]` Portal invitations review (`internal/portal`) | done 764728e, 625fa0a |
 | S-03 | `[S]` Payroll by-id scope review (`internal/payroll`) | done: central check `internal/app/record_access.go`, `TestRealisticRecordsStayInTheirCompany` |
 | S-04 | `[S]` Documents by-id scope and ACL enforcement (`internal/documents`) | doing: company scope done with the central check `internal/app/record_access.go`; the ACL of a document is still not read |
-| S-05 | `[S]` SSO binding review (`internal/auth`) | todo |
+| S-05 | `[S]` SSO binding review (`internal/auth`) | doing: the unsafe flow is removed and its addresses lead back to the form; single sign-on itself is to be built with a rule for people of several companies |
 | S-06 | `[S]` Banking and accounting route permissions (`internal/app`, `internal/finance/banking`) | done 764728e, 625fa0a |
 | S-07 | `[S]` Treasury per-duty permissions (`internal/app`) | done 764728e, 625fa0a |
 | S-08 | `[S]` Distribution access control review (`internal/distribution`) | doing: route permissions done 764728e; company, lock and self-approval open |
@@ -43,14 +43,14 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-14 | `[S]` Master data scope and destructive deletes (`internal/masterdata`) | done 1e34d0d |
 | S-15 | `[S]` Portal chat, offers and document status scope (`internal/portal`) | done 764728e, 625fa0a |
 | S-16 | `[S]` Scoped role assignment and access-review effects (`internal/rbac`) | todo |
-| S-17 | `[S]` Session lifecycle review (`internal/shared`) | todo |
+| S-17 | `[S]` Session lifecycle review (`internal/shared`) | done: `internal/shared/session.go`, 000166 (`TestSessionsEnd*`, `TestNobodyChooses*`) |
 | S-18 | `[S]` POS price, session and view/manage review (`internal/pos`) | done (price, tax and totals from the server; `pos.sell`; own session)  |
 | S-19 | `[S]` Projects write scope (`internal/projects`) | doing: records of other companies refused by the central check `internal/app/record_access.go`; view and manage still to be told apart |
 | S-20 | `[S]` Export cell escaping in audit and payroll CSV (`internal/audit`, `payroll`) | done: `TestCSVCellsAreNeutralised` |
 | S-21 | `[S]` MRP hold release and JSON signing parity (`internal/mrp`) | todo |
 | S-22 | `[S]` Approval engine: approver company, self-approval (`internal/approvals`) | done: policies by company 8935ce1; company, role scope, delegation and self-approval in `internal/approvals/repository.go` (000165, `TestNobodyApproves*`, `TestARoleApproves*`) |
 | S-23 | `[S]` Reporting compiler operator validation (`internal/reporting`) | todo |
-| S-24 | `[S]` MFA secret storage and recovery (`internal/auth`) | todo |
+| S-24 | `[S]` MFA secret storage and recovery (`internal/auth`) | done: `internal/signin`, recovery codes, operator reset (`TestTheSecondStep`) |
 | S-25 | `[S]` User lists scope (`internal/users`, `hr`, `approvals`) | todo |
 
 | S-26 | `[S]` AP company scope (`internal/ap`) | done d86a436 |

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"os"
 	"testing"
 	"time"
@@ -33,7 +34,7 @@ func TestSignBOMEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	svc := NewComplianceService(pool)
+	svc := NewComplianceService(pool, signin.NewChecker(nil, nil, nil))
 
 	const password = "bom-sign-pass"
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)

@@ -2,57 +2,35 @@ package mrp
 
 import (
 	"context"
+	"errors"
+	"regexp"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/pquerna/otp/totp"
-	"golang.org/x/crypto/bcrypt"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 )
 
-// verifyUserReauthentication checks a live credential against the account that
-// is about to sign. It deliberately returns the authentication method rather
-// than the credential or a client-provided evidence string.
-func verifyUserReauthentication(ctx context.Context, tx pgx.Tx, actorID int64, token string) (string, bool, error) {
-	if actorID <= 0 || strings.TrimSpace(token) == "" {
-		return "", false, nil
-	}
+// secondStepCode is what an authenticator shows; no password is that short.
+var secondStepCode = regexp.MustCompile(`^[0-9]{6}$`)
 
-	var (
-		passwordHash string
-		mfaEnabled   bool
-		totpSecret   *string
-	)
-	if err := tx.QueryRow(ctx, `
-		SELECT password_hash, mfa_enabled, NULLIF(totp_secret, '')
-		FROM users
-		WHERE id = $1 AND is_active`, actorID).Scan(&passwordHash, &mfaEnabled, &totpSecret); err != nil {
-		if err == pgx.ErrNoRows {
-			return "", false, nil
-		}
-		return "", false, err
-	}
-
-	method, valid := verifyReauthenticationCredential(passwordHash, mfaEnabled, stringValue(totpSecret), token)
-	return method, valid, nil
-}
-
-func stringValue(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
-}
-
-func verifyReauthenticationCredential(passwordHash string, mfaEnabled bool, totpSecret, token string) (string, bool) {
+// reauthenticate checks a live credential of the account that is about to sign,
+// and returns how it was checked: never the credential, or a claim of the client.
+// A recovery code replaces a lost phone and does not sign.
+func (s *ComplianceService) reauthenticate(ctx context.Context, tx pgx.Tx, actorID int64, token string) (string, error) {
 	token = strings.TrimSpace(token)
-	if token == "" {
-		return "", false
+	if s.checker == nil || actorID <= 0 || token == "" {
+		return "", ErrReauthFailed
 	}
-	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(token)) == nil {
-		return "PASSWORD", true
+	method := "PASSWORD"
+	var err error
+	if secondStepCode.MatchString(token) {
+		method, err = s.checker.Code(ctx, tx, actorID, token, false)
+	} else {
+		err = s.checker.Own(ctx, tx, actorID, token)
 	}
-	if mfaEnabled && totpSecret != "" && totp.Validate(token, totpSecret) {
-		return "TOTP", true
+	if errors.Is(err, signin.ErrWrongPassword) || errors.Is(err, signin.ErrWrongCode) || errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrReauthFailed
 	}
-	return "", false
+	return method, err // too many attempts and a used code explain themselves
 }

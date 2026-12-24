@@ -5,8 +5,6 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 func TestCanonicalizeJSONIsStableAndRejectsTrailingValues(t *testing.T) {
@@ -59,21 +57,5 @@ func TestQualityHoldSnapshotReadsQMSHolds(t *testing.T) {
 	}
 	if strings.Contains(q, "mrp_quality_holds") {
 		t.Error("quality hold snapshot SQL still reads mrp_quality_holds")
-	}
-}
-
-func TestReauthenticationRequiresARealCredential(t *testing.T) {
-	hash, err := bcrypt.GenerateFromPassword([]byte("correct-password"), bcrypt.MinCost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if method, valid := verifyReauthenticationCredential(string(hash), false, "", ""); valid || method != "" {
-		t.Fatal("empty reauthentication token must fail")
-	}
-	if method, valid := verifyReauthenticationCredential(string(hash), false, "", "wrong-password"); valid || method != "" {
-		t.Fatal("incorrect password must fail")
-	}
-	if method, valid := verifyReauthenticationCredential(string(hash), false, "", "correct-password"); !valid || method != "PASSWORD" {
-		t.Fatalf("password reauthentication = %q, %v; want PASSWORD, true", method, valid)
 	}
 }

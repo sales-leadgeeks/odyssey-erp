@@ -84,18 +84,8 @@
                         <p class="login-security-note">Akses Anda dilindungi dan seluruh aktivitas tercatat.</p>
                     </div>
 
-                    <!-- Error Message - Informative, not punishing -->
-                    {{ $errors := .Data.Errors }}
-                    {{ if $errors.general }}
-                    <div class="login-alert">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="12" cy="12" r="10" />
-                            <line x1="12" y1="8" x2="12" y2="12" />
-                            <line x1="12" y1="16" x2="12.01" y2="16" />
-                        </svg>
-                        <span>{{ $errors.general }}</span>
-                    </div>
-                    {{ end }}
+                    {{ with .Flash }}<div class="login-alert" role="status"><span>{{ .Message }}</span></div>{{ end }}
+                    {{ with .Data.Error }}<div class="login-alert" role="alert"><span>{{ . }}</span></div>{{ end }}
 
                     <!-- Login Form -->
                     <form method="post" action="/auth/login" class="login-form">
@@ -110,20 +100,10 @@
                                         d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
                                     <polyline points="22,6 12,13 2,6" />
                                 </svg>
-                                <input type="email" id="email" name="email" value="{{ .Data.Form.Email }}"
+                                <input type="email" id="email" name="email" value="{{ .Data.Email }}"
                                     placeholder="nama@perusahaan.com" required autofocus
-                                    class="form-input{{ if $errors.Email }} input-error{{ end }}">
+                                    autocomplete="username" class="form-input">
                             </div>
-                            {{ if $errors.Email }}
-                            <span class="field-error">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                    <circle cx="12" cy="12" r="10" />
-                                    <line x1="12" y1="8" x2="12" y2="12" />
-                                    <line x1="12" y1="16" x2="12.01" y2="16" />
-                                </svg>
-                                {{ $errors.Email }}
-                            </span>
-                            {{ end }}
                         </div>
 
                         <div class="form-group">
@@ -135,27 +115,11 @@
                                     <path d="M7 11V7a5 5 0 0 1 10 0v4" />
                                 </svg>
                                 <input type="password" id="password" name="password" placeholder="••••••••" required
-                                    class="form-input{{ if $errors.Password }} input-error{{ end }}">
+                                    autocomplete="current-password" class="form-input">
                             </div>
-                            {{ if $errors.Password }}
-                            <span class="field-error">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                    <circle cx="12" cy="12" r="10" />
-                                    <line x1="12" y1="8" x2="12" y2="12" />
-                                    <line x1="12" y1="16" x2="12.01" y2="16" />
-                                </svg>
-                                {{ $errors.Password }}
-                            </span>
-                            {{ end }}
                         </div>
 
-                        <div class="form-options">
-                            <label class="checkbox-label">
-                                <input type="checkbox" name="remember" class="checkbox-input">
-                                <span class="checkbox-text">Ingat saya</span>
-                            </label>
-                            <a href="#" class="forgot-link">Lupa password?</a>
-                        </div>
+                        <p class="checkbox-text">Lupa password? Hubungi administrator perusahaan Anda.</p>
 
                         <button type="submit" class="btn btn--primary btn-login">
                             Masuk
@@ -165,20 +129,6 @@
                             </svg>
                         </button>
                     </form>
-
-                    <!-- SSO Divider -->
-                    <div class="sso-divider">
-                        <div class="sso-divider-line"></div>
-                        <span class="sso-divider-text">Atau masuk dengan</span>
-                    </div>
-                    
-                    <!-- SSO Button -->
-                    <a href="/auth/sso/login?connection_id=1" class="btn btn--outline btn-sso">
-                        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
-                            <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/>
-                        </svg>
-                        Single Sign-On (SSO)
-                    </a>
                 </div>
 
                 <!-- Footer - Page closure -->

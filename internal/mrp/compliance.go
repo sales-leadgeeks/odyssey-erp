@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 )
 
 // Sign failure sentinels. Each wraps ErrInvalidState, so errors.Is(err,
@@ -51,10 +52,16 @@ type SignatureInput struct {
 	Record                   any    `json:"record,omitempty"` // Ignored; never trusted for signing.
 }
 
-type ComplianceService struct{ pool *pgxpool.Pool }
+// ComplianceService keeps controlled records and their signatures.
+type ComplianceService struct {
+	pool    *pgxpool.Pool
+	checker *signin.Checker
+}
 
-func NewComplianceService(pool *pgxpool.Pool) *ComplianceService {
-	return &ComplianceService{pool: pool}
+// NewComplianceService returns a service whose signers prove themselves to
+// checker. Without one, nobody can sign.
+func NewComplianceService(pool *pgxpool.Pool, checker *signin.Checker) *ComplianceService {
+	return &ComplianceService{pool: pool, checker: checker}
 }
 
 // Sign records a signature over the current server-side record snapshot.
@@ -107,12 +114,9 @@ func (s *ComplianceService) Sign(ctx context.Context, companyID, actorID int64, 
 		return ErrRecordVersionMismatch
 	}
 
-	authMethod, valid, err := verifyUserReauthentication(ctx, tx, actorID, token)
+	authMethod, err := s.reauthenticate(ctx, tx, actorID, token)
 	if err != nil {
 		return err
-	}
-	if !valid {
-		return ErrReauthFailed
 	}
 	snapshotID, err := persistCanonicalSnapshot(ctx, tx, snapshot, actorID, &retentionDays)
 	if err != nil {

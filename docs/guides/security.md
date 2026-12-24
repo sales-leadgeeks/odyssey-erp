@@ -43,8 +43,8 @@ Panduan keamanan untuk Odyssey ERP.
 
 | Endpoint | Limit | Code |
 |----------|-------|------|
-| `POST /auth/login` | 5 requests/minute per IP | `internal/auth/handler.go:50` |
-| General API | 60 requests/minute per IP | `internal/app/middleware.go:159` |
+| `POST /auth/login` | 5 failures/minute per network, and more; see [Sign-in](sign-in.md#attempts) | `internal/signin/signin.go` |
+| Everything else | 60 requests/minute per IP, 300 per signed-in user | `internal/app/middleware.go` `conditionalRateLimiter` |
 | Export (PDF/CSV) — Balance Sheet, P&L, Trial Balance | 10 requests/minute per IP | `internal/consol/http/handlers_bs.go:44`, `handlers_pl.go:44`, `handlers_tb.go:55` |
 | Audit log export | 10 requests/minute per IP | `internal/audit/http/routes.go:22` |
 | Analytics export (PDF/CSV) | 10 requests/minute per IP | `internal/analytics/http/routes.go:19` |
@@ -84,12 +84,12 @@ sessions.
 |---|---|---|
 | RBAC | Implemented | Permission middleware and module-scoped roles; see [`reference/rbac.md`](../reference/rbac.md) |
 | Audit logs | Implemented | Audit timeline and protected exports are available; retention and tamper-evidence policy remain to be formalized |
-| 2FA | Implemented | TOTP enrollment and enforcement flow implemented in `/auth/mfa/setup` and `/auth/mfa/verify` |
-| SSO | Implemented | OIDC federation implemented (`/auth/sso/login` and `/auth/sso/callback`) with identity linking via email claim |
+| 2FA | Implemented | TOTP with encrypted secrets, codes that work once and recovery codes; voluntary for each user. See [Sign-in](sign-in.md) |
+| SSO | Unsupported | An earlier implementation was removed; see [Sign-in](sign-in.md#single-sign-on) |
 | Encryption in transit | Partial | HTTPS is a production requirement; certificate, TLS policy, and reverse-proxy ownership are deployment concerns |
 | Encryption at rest | Implemented | Hybrid approach using database-level TDE and Application-Level Encryption (ALE) for sensitive fields (`shared.Encrypt/Decrypt`). See [`encryption_at_rest_policy.md`](../architecture/encryption_at_rest_policy.md) |
 | IP restrictions | Unsupported | Rate limiting is documented, but allowlists/denylists and trusted-network policy are not |
-| Device/session management | Partial | Redis-backed sessions and logout exist; device inventory, session listing, revocation UI, and anomaly detection are not documented |
+| Device/session management | Partial | Sessions end with a new password or second step, after `SESSION_TTL`, and with the account; there is no list of devices |
 | Secrets management | Partial | Secrets are environment-configured and should not be logged; a managed vault/KMS policy is not documented |
 | Backup and restore | Partial | Draft scripts exist (`scripts/disaster_recovery_backup.sh`, `scripts/dr/`), but they target Docker containers rather than the native PostgreSQL + systemd production host, nothing in the repo schedules them, and no restore has been drilled |
 | Disaster recovery | Partial | [`disaster_recovery.md`](../architecture/disaster_recovery.md) states RTO/RPO targets; its procedures assume managed cloud infrastructure that the VPS deployment does not use |

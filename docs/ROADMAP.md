@@ -347,7 +347,7 @@ These can be implemented in 1-2 days each:
 - [ ] Optimize aging report query
 
 ### Security
-- [x] ✅ Add rate limiting on login — `POST /auth/login` and the MFA endpoints are throttled to 5 attempts/IP/minute (`internal/auth/handler.go`, `loginRateLimiter`)
+- [x] ✅ Add rate limiting on login — see [Sign-in](guides/sign-in.md#attempts)
 - [ ] Implement password complexity rules
 - [x] ✅ Add 2FA support — TOTP setup and verification at `/auth/mfa/setup` and `/auth/mfa/verify`
 - [ ] Session timeout configuration — partial: `SESSION_TTL` is configurable but defaults to `720h` (30 days) and there is no idle timeout

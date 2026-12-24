@@ -418,12 +418,6 @@
    FORM OPTIONS
    ========================================================================== */
 
-.form-options {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-}
-
 .checkbox-label {
     display: flex;
     align-items: center;
@@ -442,18 +436,6 @@
 .checkbox-text {
     font-size: 13px;
     color: var(--text-secondary);
-}
-
-/* Forgot link */
-.forgot-link {
-    font-size: 13px;
-    color: var(--text-muted);
-    text-decoration: none;
-    transition: color var(--dur-2) var(--ease-standard);
-}
-
-.forgot-link:hover {
-    color: var(--primary-700);
 }
 
 /* ==========================================================================
@@ -506,66 +488,6 @@
    SSO DIVIDER & BUTTON (Midnight Ledger Standards)
    ========================================================================== */
 
-.sso-divider {
-    position: relative;
-    text-align: center;
-    margin: 24px 0 20px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-
-.sso-divider-line {
-    position: absolute;
-    top: 50%;
-    left: 0;
-    right: 0;
-    height: 1px;
-    background: var(--border-subtle);
-    z-index: 0;
-}
-
-.sso-divider-text {
-    position: relative;
-    z-index: 1;
-    background: var(--bg-surface);
-    padding: 0 12px;
-    color: var(--text-muted);
-    font-size: 12px;
-    font-weight: var(--weight-medium);
-}
-
-.btn-sso {
-    width: 100%;
-    height: 42px;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    gap: 8px;
-    font-size: var(--text-sm);
-    font-weight: var(--weight-medium);
-    font-family: var(--font-sans);
-    border-radius: var(--radius-2);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    text-decoration: none;
-    transition: background-color var(--dur-2) var(--ease-standard), border-color var(--dur-2) var(--ease-standard);
-}
-
-.btn-sso:hover {
-    background: var(--gray-50);
-    border-color: var(--gray-400);
-    color: var(--text-primary);
-}
-
-.btn-sso svg {
-    width: 18px;
-    height: 18px;
-    color: var(--text-secondary);
-    flex-shrink: 0;
-}
-
 /* ==========================================================================
    FOOTER
    ========================================================================== */
@@ -605,21 +527,12 @@
         max-width: none;
     }
 
-    .form-options {
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 12px;
-    }
-
     .login-page .form-input {
         height: 48px;
         font-size: 16px; /* Prevent iOS zoom */
     }
 
     .login-page .btn-login,
-    .btn-sso {
-        height: 48px;
-    }
 }
 
 /* ==========================================================================
@@ -633,16 +546,9 @@
         border-color: var(--border-subtle);
     }
 
-    :root:not([data-theme="light"]) .sso-divider-text {
-        background: var(--bg-surface);
-    }
+    :root:not([data-theme="light"])     :root:not([data-theme="light"])     :root:not([data-theme="light"]) }
 
-    :root:not([data-theme="light"]) .btn-sso {
-        background: var(--bg-surface);
-        border-color: var(--border-strong);
-    }
-
-    :root:not([data-theme="light"]) .btn-sso:hover {
-        background: var(--bg-surface-muted);
-    }
-}
+/* Second step */
+.second-step__qr { display: block; margin: 0 auto; background: #fff; padding: 0.5rem; }
+.second-step__secret, .second-step__codes { font-family: monospace; overflow-wrap: anywhere; }
+.second-step__codes { font-size: 1.1rem; line-height: 1.8; text-align: center; background: var(--surface-subtle, #f3f4f6); padding: 1rem; border-radius: 8px; }

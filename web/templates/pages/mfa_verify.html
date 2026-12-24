@@ -78,9 +78,9 @@
                         <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
                         
                         <div class="form-group">
-                            <label for="code" class="form-label">Kode OTP (6 digit)</label>
+                            <label for="code" class="form-label">Kode 6 angka, atau kode pemulihan</label>
                             <div class="input-wrapper">
-                                <input type="text" id="code" name="code" placeholder="000000" pattern="[0-9]{6}" required autofocus autocomplete="one-time-code" class="form-input" style="letter-spacing: 0.5em; text-align: center; font-size: 1.25rem;">
+                                <input type="text" id="code" name="code" placeholder="000000" maxlength="24" required autofocus autocomplete="one-time-code" class="form-input">
                             </div>
                         </div>
 
@@ -95,7 +95,7 @@
                 </div>
 
                 <p class="login-footer">
-                    &copy; 2024 Odyssey ERP. All rights reserved.
+                    &copy; Odyssey ERP. All rights reserved.
                 </p>
             </div>
         </div>

@@ -11,17 +11,20 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/auth"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
 type stubRepo struct {
-	user *auth.User
-	err  error
+	user     *auth.User
+	err      error
+	recorded []auth.SignIn
 }
 
 func (s *stubRepo) FindByEmail(ctx context.Context, email string) (*auth.User, error) {
@@ -31,24 +34,18 @@ func (s *stubRepo) FindByEmail(ctx context.Context, email string) (*auth.User, e
 	return s.user, nil
 }
 
-func (s *stubRepo) CreateSession(ctx context.Context, id string, userID int64, expiresAt time.Time, ip, ua string) error {
+func (s *stubRepo) FindByID(context.Context, pgx.Tx, int64) (*auth.User, error) {
+	return s.user, s.err
+}
+func (s *stubRepo) InTx(_ context.Context, do func(pgx.Tx) error) error { return do(nil) }
+func (s *stubRepo) RecordSignIn(_ context.Context, _ pgx.Tx, in auth.SignIn) error {
+	s.recorded = append(s.recorded, in)
 	return nil
 }
-
-func (s *stubRepo) DeleteSession(ctx context.Context, id string) error {
-	return nil
-}
-
-func (s *stubRepo) FindByID(ctx context.Context, id int64) (*auth.User, error) {
-	if s.err != nil {
-		return nil, s.err
-	}
-	return s.user, nil
-}
-
-func (s *stubRepo) UpdateMFA(ctx context.Context, userID int64, enabled bool, secret string) error {
-	return nil
-}
+func (s *stubRepo) DeleteSession(context.Context, string) error           { return nil }
+func (s *stubRepo) RenameSession(context.Context, string, string) error   { return nil }
+func (s *stubRepo) Audit(context.Context, pgx.Tx, int64, string) error    { return nil }
+func (s *stubRepo) RecoveryCodesLeft(context.Context, int64) (int, error) { return 0, nil }
 
 func newAuthHandler(t *testing.T, repo auth.Repository) (*auth.Handler, *shared.SessionManager, *shared.CSRFManager) {
 	t.Helper()
@@ -60,7 +57,7 @@ func newAuthHandler(t *testing.T, repo auth.Repository) (*auth.Handler, *shared.
 	if err != nil {
 		t.Fatalf("templates: %v", err)
 	}
-	handler := auth.NewHandler(nil, auth.NewService(repo), templates, sessionManager, csrfManager, nil)
+	handler := auth.NewHandler(nil, auth.NewService(repo, signin.NewChecker(sessionManager.Attempts(), nil, nil)), templates, sessionManager, csrfManager)
 	return handler, sessionManager, csrfManager
 }
 

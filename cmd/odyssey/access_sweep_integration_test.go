@@ -125,7 +125,8 @@ func newSweepApp(t *testing.T, profile string) http.Handler {
 	}
 	redis := miniredis.RunT(t)
 	for k, v := range map[string]string{
-		"APP_ENV": "development", "RELEASE_PROFILE": profile, "REDIS_ADDR": redis.Addr(),
+		"REQUESTS_PER_USER_MINUTE": "1000000", // a sweep is one user in a hurry
+		"APP_ENV":                  "development", "RELEASE_PROFILE": profile, "REDIS_ADDR": redis.Addr(),
 		"SESSION_SECRET": strings.Repeat("s", 32), "CSRF_SECRET": strings.Repeat("c", 32),
 		"APP_MASTER_KEY":          base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))),
 		"DOCUMENT_STORAGE_DRIVER": "local", "DOCUMENT_STORAGE_DIR": t.TempDir(), "BOARD_PACK_STORAGE": t.TempDir(),

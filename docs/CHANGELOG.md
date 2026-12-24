@@ -44,6 +44,12 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Read the query at the top of migration `000163` before migrating: it lists goods
   receipts in a foreign currency that were booked as if they were in the currency
   of the company, and need a manual correction.
+- Sign-in: run migration `000166` before the new release. Sessions stay open, and end
+  `SESSION_TTL` after signing in from then on. `TRUSTED_PROXIES` says whose
+  `X-Forwarded-For` is believed; behind a load balancer or CDN with public addresses
+  add its networks, or all visitors share one allowance. Second steps keep working;
+  encrypt their secrets with `bootstrap-admin --seal-second-steps` once the earlier
+  release will not be started again.
 - Approvals: whoever submits a document does not approve it any more, unless the
   policy allows it, and a step needs people who are active, work in the company and
   hold `approvals.inbox`. That includes the managers who approve leave, overtime,
@@ -95,6 +101,15 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A cancelled or returned delivery put its goods back into stock at the selling
   price, and a point-of-sale refund at zero. They come back at the cost at which
   they left.
+- Sign-in: a session gets a new id when its user signs in, a request that ends late
+  does not bring an ended session back, and a new password or a change of the second
+  step ends the other sessions. Codes of the second step work once, their secrets are
+  encrypted, and there are recovery codes. Wrong passwords and codes are limited by
+  account as well as by address, also for invitations and signatures.
+- The limit of 60 requests a minute was shared by everybody behind one address, such as
+  an office or a row of tills. Signed-in users have 300 each.
+- The button for single sign-on on the sign-in page never worked, and is gone, with
+  "remember me" and a link for lost passwords that did nothing.
 - Approvals: one person could approve twice for two delegates, a policy could name
   people of other companies, a role counted in every company, and a rejection that
   did not reach its document was lost. Reminders of overdue steps were never sent.

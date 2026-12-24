@@ -14,33 +14,31 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-// userActiveLookup reports whether a user exists and is active.
-type userActiveLookup func(ctx context.Context, userID int64) (bool, error)
+// userActiveLookup reports whether a user exists and is active, and the session
+// epoch of the account.
+type userActiveLookup func(ctx context.Context, userID int64) (active bool, epoch int32, err error)
 
-// poolUserActiveLookup checks users.is_active through loadWorkspaceUser. A
-// missing user counts as inactive.
+// poolUserActiveLookup reads the account of a user. A missing user counts as
+// inactive.
 func poolUserActiveLookup(pool *pgxpool.Pool) userActiveLookup {
 	if pool == nil {
 		return nil
 	}
-	return func(ctx context.Context, userID int64) (bool, error) {
-		user, err := loadWorkspaceUser(ctx, pool, userID)
+	return func(ctx context.Context, userID int64) (active bool, epoch int32, err error) {
+		err = pool.QueryRow(ctx, `SELECT is_active, session_epoch FROM users WHERE id = $1`, userID).Scan(&active, &epoch)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
+			return false, 0, nil
 		}
-		if err != nil {
-			return false, err
-		}
-		return user.IsActive, nil
+		return active, epoch, err
 	}
 }
 
-// activeUserMiddleware rejects every request whose session belongs to a
-// deactivated (users.is_active = false) or deleted user: the session is
-// destroyed and the response is 401. Login already refuses inactive users;
-// this closes sessions that were opened before the user was deactivated
-// (for example by offboarding). Requests without a logged-in session and
-// static assets pass through unchecked.
+// activeUserMiddleware ends every session of a deactivated (users.is_active =
+// false) or deleted user, for example after offboarding, and every session that
+// was opened before the session epoch of the account changed: after a new
+// password or a change of the second step. A page view goes to the sign-in form,
+// anything else gets 401. Requests without a logged-in session and static assets
+// pass through unchecked.
 func activeUserMiddleware(lookup userActiveLookup, sessions *shared.SessionManager, logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if lookup == nil {
@@ -58,7 +56,8 @@ func activeUserMiddleware(lookup userActiveLookup, sessions *shared.SessionManag
 			}
 			active := false
 			if id, err := strconv.ParseInt(strings.TrimSpace(sess.User()), 10, 64); err == nil && id > 0 {
-				active, err = lookup(r.Context(), id)
+				var epoch int32
+				active, epoch, err = lookup(r.Context(), id)
 				if err != nil {
 					if logger != nil {
 						logger.Error("check session user is active", slog.Any("error", err))
@@ -66,9 +65,14 @@ func activeUserMiddleware(lookup userActiveLookup, sessions *shared.SessionManag
 					shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 					return
 				}
+				active = active && epoch == sess.Epoch()
 			}
 			if !active {
 				sessions.Destroy(sess)
+				if isPageView(r) {
+					http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
+					return
+				}
 				shared.WriteHTTPError(w, http.StatusUnauthorized, shared.ErrUnauthorized.Error())
 				return
 			}

@@ -3,13 +3,12 @@ package shared
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -25,7 +24,6 @@ type SessionManager struct {
 	cookieName string
 	ttl        time.Duration
 	secure     bool
-	secret     []byte
 }
 
 // Session holds per-request session data.
@@ -38,26 +36,39 @@ type Session struct {
 	isNew     bool
 	dirty     bool
 	destroyed bool
+
+	replaces   string    // the id this session had before it was renewed
+	signedInAt time.Time // when userID signed in
+	epoch      int32     // users.session_epoch at that time
 }
 
 type sessionPayload struct {
-	Values  map[string]string `json:"values"`
-	UserID  string            `json:"user_id"`
-	Flashes []FlashMessage    `json:"flashes"`
+	Values     map[string]string `json:"values"`
+	UserID     string            `json:"user_id"`
+	Flashes    []FlashMessage    `json:"flashes"`
+	SignedInAt int64             `json:"signed_in_at,omitempty"`
+	Epoch      int32             `json:"epoch,omitempty"`
 }
 
-// NewSessionManager constructs a SessionManager.
-func NewSessionManager(client *redis.Client, cookieName string, secret string, ttl time.Duration, secure bool) *SessionManager {
+// anonymousTTL is how long a visitor who has not signed in is remembered.
+const anonymousTTL = 24 * time.Hour
+
+// NewSessionManager constructs a SessionManager. Session ids are random and mean
+// nothing outside Redis, so the secret is not used.
+func NewSessionManager(client *redis.Client, cookieName string, _ string, ttl time.Duration, secure bool) *SessionManager {
 	return &SessionManager{
 		client:     client,
 		cookieName: cookieName,
 		ttl:        ttl,
 		secure:     secure,
-		secret:     []byte(secret),
 	}
 }
 
-// Load loads or creates a new session for request.
+// Attempts counts attempts in the store of the sessions.
+func (sm *SessionManager) Attempts() *Attempts { return &Attempts{client: sm.client} }
+
+// Load loads or creates a new session for request. An id that is not known gets
+// a new one: nobody chooses the id of a session.
 func (sm *SessionManager) Load(ctx context.Context, r *http.Request) (*Session, error) {
 	cookie, err := r.Cookie(sm.cookieName)
 	if err != nil {
@@ -70,10 +81,7 @@ func (sm *SessionManager) Load(ctx context.Context, r *http.Request) (*Session, 
 	payload, err := sm.client.Get(ctx, sm.redisKey(cookie.Value)).Bytes()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
-			sess := sm.newSession()
-			sess.ID = cookie.Value
-			sess.isNew = true
-			return sess, nil
+			return sm.newSession(), nil
 		}
 		return nil, err
 	}
@@ -88,62 +96,91 @@ func (sm *SessionManager) Load(ctx context.Context, r *http.Request) (*Session, 
 	sess.values = stored.Values
 	sess.userID = stored.UserID
 	sess.flashes = stored.Flashes
-	sess.isNew = false
+	sess.epoch = stored.Epoch
+	sess.isNew, sess.dirty = false, false
+	if stored.SignedInAt > 0 {
+		sess.signedInAt = time.Unix(stored.SignedInAt, 0)
+	} else if sess.userID != "" {
+		// Opened by an earlier release: its time starts now.
+		sess.signedInAt, sess.dirty = time.Now(), true
+	}
+	if sess.userID != "" && time.Since(sess.signedInAt) >= sm.ttl {
+		return sm.newSession(), nil
+	}
 	return sess, nil
 }
 
-// Commit persists the session and writes cookie headers as needed.
+// lifetime is how long the session may still be used.
+func (sm *SessionManager) lifetime(sess *Session) time.Duration {
+	if sess.userID == "" {
+		return min(anonymousTTL, sm.ttl)
+	}
+	return max(time.Until(sess.signedInAt.Add(sm.ttl)), time.Second)
+}
+
+// Commit persists the session. The cookie is only sent with a new id: a request
+// that began before the id was renewed must not bring the old one back.
 func (sm *SessionManager) Commit(ctx context.Context, w http.ResponseWriter, r *http.Request, sess *Session) error {
 	if sess == nil {
 		return nil
 	}
 
 	if sess.destroyed {
-		if err := sm.client.Del(ctx, sm.redisKey(sess.ID)).Err(); err != nil && !errors.Is(err, redis.Nil) {
+		if err := sm.client.Del(ctx, sm.redisKey(sess.ID), sm.redisKey(sess.replaces)).Err(); err != nil {
 			return err
 		}
-		http.SetCookie(w, &http.Cookie{
-			Name:     sm.cookieName,
-			Value:    "",
-			Path:     "/",
-			MaxAge:   -1,
-			HttpOnly: true,
-			Secure:   sm.secure,
-			SameSite: http.SameSiteStrictMode,
-		})
+		sm.setCookie(w, "", time.Time{}, -1)
 		return nil
 	}
 
-	if sess.isNew && sess.ID == "" {
-		sess.ID = sm.generateSessionID()
+	if !sess.dirty && !sess.isNew {
+		return nil
 	}
-
-	if sess.dirty || sess.isNew {
-		payload := sessionPayload{Values: sess.values, UserID: sess.userID, Flashes: sess.flashes}
-		data, err := json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-		if err := sm.client.Set(ctx, sm.redisKey(sess.ID), data, sm.ttl).Err(); err != nil {
+	data, err := json.Marshal(sessionPayload{Values: sess.values, UserID: sess.userID, Flashes: sess.flashes, SignedInAt: signedInUnix(sess), Epoch: sess.epoch})
+	if err != nil {
+		return err
+	}
+	lifetime := sm.lifetime(sess)
+	if !sess.isNew {
+		// Only while it exists: a request that ends after the sign-out does not
+		// open the session again.
+		if err := sm.client.SetXX(ctx, sm.redisKey(sess.ID), data, lifetime).Err(); err != nil && !errors.Is(err, redis.Nil) {
 			return err
 		}
 		sess.dirty = false
+		return nil
 	}
-
-	if sess.ID != "" {
-		cookie := &http.Cookie{
-			Name:     sm.cookieName,
-			Value:    sess.ID,
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   sm.secure,
-			SameSite: http.SameSiteStrictMode,
-			Expires:  time.Now().Add(sm.ttl),
+	if err := sm.client.Set(ctx, sm.redisKey(sess.ID), data, lifetime).Err(); err != nil {
+		return err
+	}
+	if sess.replaces != "" {
+		if err := sm.client.Del(ctx, sm.redisKey(sess.replaces)).Err(); err != nil {
+			return err
 		}
-		http.SetCookie(w, cookie)
 	}
-
+	sess.isNew, sess.dirty, sess.replaces = false, false, ""
+	sm.setCookie(w, sess.ID, time.Now().Add(lifetime), 0)
 	return nil
+}
+
+func signedInUnix(sess *Session) int64 {
+	if sess.signedInAt.IsZero() {
+		return 0
+	}
+	return sess.signedInAt.Unix()
+}
+
+func (sm *SessionManager) setCookie(w http.ResponseWriter, value string, expires time.Time, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sm.cookieName,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		Expires:  expires,
+		HttpOnly: true,
+		Secure:   sm.secure,
+		SameSite: http.SameSiteStrictMode,
+	})
 }
 
 // Destroy marks the session for deletion.
@@ -192,9 +229,38 @@ func (s *Session) Delete(key string) {
 	s.dirty = true
 }
 
-// SetUser associates the session with a user ID.
+// SetUser associates the session with a user ID. Signing in is SignIn.
 func (s *Session) SetUser(id string) {
 	s.userID = id
+	if s.signedInAt.IsZero() {
+		s.signedInAt = time.Now()
+	}
+	s.dirty = true
+}
+
+// SignIn makes this the session of a user whose session epoch is epoch. It gets a
+// new id and keeps nothing of the visitor before but messages.
+func (s *Session) SignIn(userID int64, epoch int32) {
+	s.Renew()
+	s.values = make(map[string]string)
+	s.userID, s.epoch, s.signedInAt = strconv.FormatInt(userID, 10), epoch, time.Now()
+}
+
+// Renew gives the session a new id; the old one stops working.
+func (s *Session) Renew() {
+	if !s.isNew && s.replaces == "" {
+		s.replaces = s.ID
+	}
+	s.ID, s.isNew, s.dirty = s.manager.generateSessionID(), true, true
+}
+
+// Epoch is the session epoch of the user at the time of signing in. It ends when
+// the account has another one.
+func (s *Session) Epoch() int32 { return s.epoch }
+
+// SetEpoch keeps this session when the others of the user end.
+func (s *Session) SetEpoch(epoch int32) {
+	s.epoch = epoch
 	s.dirty = true
 }
 
@@ -237,18 +303,4 @@ func (sm *SessionManager) redisKey(id string) string {
 	return "session:" + id
 }
 
-func (sm *SessionManager) generateSessionID() string {
-	if id, err := uuid.NewRandom(); err == nil {
-		return id.String()
-	}
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return base64.RawURLEncoding.EncodeToString([]byte(time.Now().Format(time.RFC3339Nano)))
-	}
-	if len(sm.secret) > 0 {
-		for i := range b {
-			b[i] ^= sm.secret[i%len(sm.secret)]
-		}
-	}
-	return base64.RawURLEncoding.EncodeToString(b)
-}
+func (sm *SessionManager) generateSessionID() string { return rand.Text() }

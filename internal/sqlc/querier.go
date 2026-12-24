@@ -54,7 +54,9 @@ type Querier interface {
 	//       company_id <> C. This is the EntryForeignToCompany predicate
 	//       (internal/accounting/journals/repository.go).
 	// audit_logs has no company column, so rows with neither attribution stay
-	// visible to every company. sqlc.arg(company_id) always comes from the session.
+	// visible to every company, except those about the sign-ins and the protection of
+	// an account (entity 'account_security'): these are shown to the company of a user
+	// who works in no other. sqlc.arg(company_id) always comes from the session.
 	AuditTimelineWindow(ctx context.Context, arg AuditTimelineWindowParams) ([]AuditTimelineWindowRow, error)
 	AuthGetUserByEmail(ctx context.Context, email string) (AuthGetUserByEmailRow, error)
 	AuthGetUserByID(ctx context.Context, id int64) (AuthGetUserByIDRow, error)
@@ -1084,7 +1086,6 @@ type Querier interface {
 	UpdateTreasurySupplierBankAccountVerification(ctx context.Context, arg UpdateTreasurySupplierBankAccountVerificationParams) (TreasurySupplierBankAccount, error)
 	UpdateTripStatus(ctx context.Context, arg UpdateTripStatusParams) error
 	UpdateUnit(ctx context.Context, arg UpdateUnitParams) error
-	UpdateUserMFA(ctx context.Context, arg UpdateUserMFAParams) error
 	UpdateVehicleStatus(ctx context.Context, arg UpdateVehicleStatusParams) error
 	UpdateWarehouse(ctx context.Context, arg UpdateWarehouseParams) error
 	// Compare-and-set on the status the caller validated the transition from.

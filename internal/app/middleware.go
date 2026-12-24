@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -138,8 +139,19 @@ func MiddlewareStack(cfg MiddlewareConfig) []func(http.Handler) http.Handler {
 		timeout = cfg.Config.AppRequestTimeout
 	}
 
+	var trusted []netip.Prefix
+	if cfg.Config != nil {
+		var err error
+		if trusted, err = parseTrustedProxies(cfg.Config.TrustedProxies); err != nil {
+			cfg.Logger.Error("read trusted proxies; none is trusted", slog.Any("error", err))
+		}
+	}
+	signedInRequests := 300
+	if cfg.Config != nil && cfg.Config.SignedInRequests > 0 {
+		signedInRequests = cfg.Config.SignedInRequests
+	}
 	middlewares := []func(http.Handler) http.Handler{
-		middleware.RealIP,
+		clientAddress(trusted, cfg.Logger),
 		middleware.RequestID,
 		sessionMiddleware,
 		middleware.Recoverer,
@@ -155,7 +167,7 @@ func MiddlewareStack(cfg MiddlewareConfig) []func(http.Handler) http.Handler {
 			})
 		},
 		middleware.Compress(5),
-		conditionalRateLimiter(60, time.Minute),
+		conditionalRateLimiter(anonymousRequests, signedInRequests, time.Minute),
 		csrfMiddleware,
 	}
 	if cfg.Metrics != nil {
@@ -171,22 +183,29 @@ func isBankFeedWebhookPath(path string) bool {
 	return strings.HasPrefix(path, prefix) && strings.TrimPrefix(path, prefix) != ""
 }
 
-// conditionalRateLimiter returns a rate limiting middleware that skips static files.
-// Static assets (JS, CSS, images, fonts) don't need rate limiting and can be safely
-// loaded multiple times without counting against the request limit.
-func conditionalRateLimiter(requestLimit int, windowLength time.Duration) func(http.Handler) http.Handler {
-	limiter := httprate.Limit(requestLimit, windowLength, httprate.WithKeyFuncs(httprate.KeyByIP))
+// anonymousRequests is how many requests a minute one address may make without
+// signing in.
+const anonymousRequests = 60
 
+// conditionalRateLimiter limits all requests but those for static files. Visitors
+// are counted by address. Users who have signed in are counted by account, so that
+// an office or a row of tills behind one address does not share one allowance.
+func conditionalRateLimiter(anonymous, signedIn int, window time.Duration) func(http.Handler) http.Handler {
+	byAddress := httprate.Limit(anonymous, window, httprate.WithKeyFuncs(httprate.KeyByIP))
+	byUser := httprate.Limit(signedIn, window, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+		return shared.SessionFromContext(r.Context()).User(), nil
+	}))
 	return func(next http.Handler) http.Handler {
-		limited := limiter(next)
+		visitors, users := byAddress(next), byUser(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Skip rate limiting for static files
-			if strings.HasPrefix(r.URL.Path, "/static") {
+			switch sess := shared.SessionFromContext(r.Context()); {
+			case strings.HasPrefix(r.URL.Path, "/static"):
 				next.ServeHTTP(w, r)
-				return
+			case sess != nil && sess.User() != "":
+				users.ServeHTTP(w, r)
+			default:
+				visitors.ServeHTTP(w, r)
 			}
-			// Apply rate limiting to all other requests
-			limited.ServeHTTP(w, r)
 		})
 	}
 }

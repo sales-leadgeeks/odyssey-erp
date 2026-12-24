@@ -69,6 +69,11 @@ func isPublicPath(path string) bool {
 	return false
 }
 
+// isPageView reports a browser that opens a page, as opposed to a script.
+func isPageView(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
 // requireSignIn refuses anonymous callers on every path that is not public. A
 // browser page view goes to the sign-in form; a script gets 401, because it
 // would follow the redirect and mistake the form for its answer.
@@ -78,7 +83,7 @@ func requireSignIn(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
+		if isPageView(r) {
 			http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
 			return
 		}

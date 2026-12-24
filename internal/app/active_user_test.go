@@ -29,12 +29,12 @@ func TestActiveUserMiddlewareRejectsDeactivatedSession(t *testing.T) {
 
 	activeUsers := map[int64]bool{42: true, 43: false}
 	var lookups []int64
-	lookup := func(_ context.Context, id int64) (bool, error) {
+	lookup := func(_ context.Context, id int64) (bool, int32, error) {
 		lookups = append(lookups, id)
 		if id == 44 {
-			return false, errors.New("db down")
+			return false, 0, errors.New("db down")
 		}
-		return activeUsers[id], nil
+		return activeUsers[id], 0, nil
 	}
 	reached := 0
 	stack := append(MiddlewareStack(MiddlewareConfig{Logger: logger, SessionManager: sessions, CSRFManager: shared.NewCSRFManager("csrfsecret")}),

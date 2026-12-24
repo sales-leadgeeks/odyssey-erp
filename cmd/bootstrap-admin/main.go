@@ -14,14 +14,23 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 func main() {
 	force := flag.Bool("force", false, "force password reset for existing administrator")
+	reset := flag.String("reset-second-step", "", "switch off the second step of the account with this email, whose owner has lost phone and recovery codes")
+	seal := flag.Bool("seal-second-steps", false, "encrypt secrets of the second step that an earlier release stored as they are; that release cannot read them afterwards")
 	flag.Parse()
 
 	dsn := strings.TrimSpace(os.Getenv("PG_DSN"))
+	if *reset != "" || *seal {
+		if err := secondSteps(context.Background(), dsn, strings.TrimSpace(*reset), *seal); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	email := strings.TrimSpace(os.Getenv("BOOTSTRAP_ADMIN_EMAIL"))
 	password := strings.TrimSpace(os.Getenv("BOOTSTRAP_ADMIN_PASSWORD"))
 	if err := validateBootstrapInput(dsn, email, password); err != nil {
@@ -47,6 +56,40 @@ func main() {
 		log.Fatalf("bootstrap admin: %v", err)
 	}
 	log.Printf("administrator %s is ready", email)
+}
+
+// secondSteps does what only the operator of the server may: administrators of a
+// company must not be able to take away the second step of somebody who also works
+// in another.
+func secondSteps(ctx context.Context, dsn, reset string, seal bool) error {
+	if dsn == "" {
+		return errors.New("PG_DSN is required")
+	}
+	pool, err := db.New(ctx, dsn)
+	if err != nil {
+		return fmt.Errorf("connect database: %w", err)
+	}
+	defer pool.Close()
+	return db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		if reset != "" {
+			if err := signin.Reset(ctx, tx, reset); err != nil {
+				return fmt.Errorf("reset second step: %w", err)
+			}
+			log.Printf("second step of %s is off; its sessions have ended", reset)
+		}
+		if seal {
+			vault, err := shared.NewVault()
+			if err != nil {
+				return err
+			}
+			sealed, err := signin.Seal(ctx, tx, vault)
+			if err != nil {
+				return fmt.Errorf("encrypt second steps: %w", err)
+			}
+			log.Printf("encrypted %d secrets", sealed)
+		}
+		return nil
+	})
 }
 
 func validateBootstrapInput(dsn, email, password string) error {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"os"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func TestGovernanceReadQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	svc := NewComplianceService(pool)
+	svc := NewComplianceService(pool, signin.NewChecker(nil, nil, nil))
 
 	suffix := time.Now().UnixNano()
 	var companyID, userID, holdID int64

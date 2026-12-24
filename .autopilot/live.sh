@@ -57,7 +57,7 @@ run() { # profile index
   "$logs/worker" >"$dir/worker.log" 2>&1 & local worker=$!; own+=("$worker")
   for _ in $(seq 1 60); do curl -fsS --noproxy '*' "http://$APP_ADDR/healthz" >/dev/null 2>&1 && ok=1 && break; sleep 0.5; done
   [ "$ok" = 1 ] || { say "$profile" "FAILED: server not ready, see $dir/server.log"; return 1; }
-  (cd tests/e2e && NO_PROXY='*' GOTENBERG_URL='' ODYSSEY_E2E_URL="http://$APP_ADDR" ODYSSEY_E2E_ROUTES="$dir/routes.json" \
+  (cd tests/e2e && ODYSSEY_E2E_RATE_PER_MIN=240 NO_PROXY='*' GOTENBERG_URL='' ODYSSEY_E2E_URL="http://$APP_ADDR" ODYSSEY_E2E_ROUTES="$dir/routes.json" \
     "$logs/e2e.test" -test.run TestRegressionFlow -test.v -test.timeout 20m) >"$dir/e2e.log" 2>&1 || { say "$profile" "FAILED: route sweep, see $dir/e2e.log"; return 1; }
   kill -0 "$worker" 2>/dev/null || { say "$profile" "FAILED: worker exited, see $dir/worker.log"; return 1; }
   # v0.10-core has no bank feeds, so their webhook check does not apply there.

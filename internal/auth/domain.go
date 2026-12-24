@@ -9,7 +9,8 @@ type User struct {
 	PasswordHash string
 	IsActive     bool
 	MFAEnabled   bool
-	TOTPSecret   string
+	// SessionEpoch changes when every session of the user has to end.
+	SessionEpoch int32
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 }

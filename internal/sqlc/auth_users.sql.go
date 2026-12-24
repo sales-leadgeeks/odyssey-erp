@@ -12,7 +12,7 @@ import (
 )
 
 const authGetUserByEmail = `-- name: AuthGetUserByEmail :one
-SELECT id, email, password_hash, is_active, mfa_enabled, totp_secret, created_at, updated_at
+SELECT id, email, password_hash, is_active, mfa_enabled, totp_secret, session_epoch, created_at, updated_at
 FROM users
 WHERE email = $1
 `
@@ -24,6 +24,7 @@ type AuthGetUserByEmailRow struct {
 	IsActive     bool               `json:"is_active"`
 	MfaEnabled   bool               `json:"mfa_enabled"`
 	TotpSecret   pgtype.Text        `json:"totp_secret"`
+	SessionEpoch int32              `json:"session_epoch"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
@@ -38,6 +39,7 @@ func (q *Queries) AuthGetUserByEmail(ctx context.Context, email string) (AuthGet
 		&i.IsActive,
 		&i.MfaEnabled,
 		&i.TotpSecret,
+		&i.SessionEpoch,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -45,7 +47,7 @@ func (q *Queries) AuthGetUserByEmail(ctx context.Context, email string) (AuthGet
 }
 
 const authGetUserByID = `-- name: AuthGetUserByID :one
-SELECT id, email, password_hash, is_active, mfa_enabled, totp_secret, created_at, updated_at
+SELECT id, email, password_hash, is_active, mfa_enabled, totp_secret, session_epoch, created_at, updated_at
 FROM users
 WHERE id = $1
 `
@@ -57,6 +59,7 @@ type AuthGetUserByIDRow struct {
 	IsActive     bool               `json:"is_active"`
 	MfaEnabled   bool               `json:"mfa_enabled"`
 	TotpSecret   pgtype.Text        `json:"totp_secret"`
+	SessionEpoch int32              `json:"session_epoch"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
@@ -71,6 +74,7 @@ func (q *Queries) AuthGetUserByID(ctx context.Context, id int64) (AuthGetUserByI
 		&i.IsActive,
 		&i.MfaEnabled,
 		&i.TotpSecret,
+		&i.SessionEpoch,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -96,28 +100,11 @@ func (q *Queries) CreateAdminUser(ctx context.Context, arg CreateAdminUserParams
 	return id, err
 }
 
-const updateUserMFA = `-- name: UpdateUserMFA :exec
-UPDATE users
-SET mfa_enabled = $2, totp_secret = $3, updated_at = NOW()
-WHERE id = $1
-`
-
-type UpdateUserMFAParams struct {
-	ID         int64       `json:"id"`
-	MfaEnabled bool        `json:"mfa_enabled"`
-	TotpSecret pgtype.Text `json:"totp_secret"`
-}
-
-func (q *Queries) UpdateUserMFA(ctx context.Context, arg UpdateUserMFAParams) error {
-	_, err := q.db.Exec(ctx, updateUserMFA, arg.ID, arg.MfaEnabled, arg.TotpSecret)
-	return err
-}
-
 const upsertAdminUser = `-- name: UpsertAdminUser :one
 INSERT INTO users (email, password_hash, is_active, created_at, updated_at)
 VALUES ($1, $2, TRUE, NOW(), NOW())
 ON CONFLICT (email) DO UPDATE
-SET password_hash = EXCLUDED.password_hash, is_active = TRUE, updated_at = NOW()
+SET password_hash = EXCLUDED.password_hash, is_active = TRUE, session_epoch = users.session_epoch + 1, updated_at = NOW()
 RETURNING id
 `
 

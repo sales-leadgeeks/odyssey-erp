@@ -1,25 +1,30 @@
 package auth
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
+	"encoding/base64"
+	"errors"
+	"html/template"
+	"image/png"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
 
-	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/httprate"
-	"github.com/go-playground/validator/v10"
-	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
-	"golang.org/x/oauth2"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
+
+// secondStepTime is how long the second step may follow the password, and how
+// long a new secret waits to be confirmed.
+const secondStepTime = 5 * time.Minute
 
 // Handler wires HTTP endpoints for authentication flows.
 type Handler struct {
@@ -28,77 +33,51 @@ type Handler struct {
 	templates      *view.Engine
 	sessionManager *shared.SessionManager
 	csrfManager    *shared.CSRFManager
-	validator      *validator.Validate
-	connections    ConnectionReader
 }
 
 // NewHandler constructs a Handler instance.
-func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, sessions *shared.SessionManager, csrf *shared.CSRFManager, connections ConnectionReader) *Handler {
-	return &Handler{
-		logger:         logger,
-		service:        service,
-		templates:      templates,
-		sessionManager: sessions,
-		csrfManager:    csrf,
-		validator:      validator.New(),
-		connections:    connections,
+func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, sessions *shared.SessionManager, csrf *shared.CSRFManager) *Handler {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
+	return &Handler{logger: logger, service: service, templates: templates, sessionManager: sessions, csrfManager: csrf}
 }
 
-// MountRoutes registers auth routes on provided router.
+// MountRoutes registers auth routes on provided router. The checker limits the
+// attempts.
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Get("/login", h.showLogin)
-	r.Get("/sso/login", h.showSSOLogin)
-	r.Get("/sso/callback", h.handleSSOCallback)
+	r.Post("/login", h.handleLogin)
+	r.Get("/sso/login", h.ssoUnavailable)
+	r.Get("/sso/callback", h.ssoUnavailable)
 	r.Get("/mfa/verify", h.showMFAVerify)
+	r.Post("/mfa/verify", h.handleMFAVerify)
 	r.Get("/mfa/setup", h.showMFASetup)
-	r.Group(func(r chi.Router) {
-		r.Use(loginRateLimiter())
-		r.Post("/login", h.handleLogin)
-		r.Post("/mfa/verify", h.handleMFAVerify)
-		r.Post("/mfa/setup", h.handleMFASetup)
-	})
+	r.Post("/mfa/setup", h.handleMFASetup)
 	r.Post("/logout", h.handleLogout)
 }
 
-func loginRateLimiter() func(http.Handler) http.Handler {
-	return httprate.Limit(5, time.Minute,
-		httprate.WithKeyFuncs(httprate.KeyByIP),
-		httprate.WithLimitHandler(func(w http.ResponseWriter, _ *http.Request) {
-			shared.WriteHTTPError(w, http.StatusTooManyRequests, "Terlalu banyak percobaan masuk. Coba lagi dalam satu menit.")
-		}),
-	)
-}
-
-type loginForm struct {
-	Email    string `validate:"required,email"`
-	Password string `validate:"required,min=8"`
-}
-
 type loginPageData struct {
-	Form   loginForm
-	Errors map[string]string
+	Email string
+	Error string
 }
 
-func (h *Handler) showLogin(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) render(w http.ResponseWriter, r *http.Request, status int, page, title string, data any) {
 	sess := shared.SessionFromContext(r.Context())
-	csrfToken, _ := h.csrfManager.EnsureToken(r.Context(), sess)
-	data := loginPageData{Form: loginForm{}}
+	token, _ := h.csrfManager.EnsureToken(r.Context(), sess)
 	var flash *shared.FlashMessage
 	if sess != nil {
 		flash = sess.PopFlash()
 	}
-	viewData := view.TemplateData{
-		Title:       "Masuk",
-		CSRFToken:   csrfToken,
-		Flash:       flash,
-		CurrentPath: r.URL.Path,
-		Data:        data,
-	}
-	if err := h.templates.Render(w, "pages/login.html", viewData); err != nil {
-		h.logger.Error("render login", slog.Any("error", err))
+	w.Header().Set("Cache-Control", "no-store")
+	if err := h.templates.RenderStatus(w, page, view.TemplateData{Title: title, CSRFToken: token, Flash: flash, CurrentPath: r.URL.Path, Data: data}, status); err != nil {
+		h.logger.Error("render "+page, slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 	}
+}
+
+func (h *Handler) showLogin(w http.ResponseWriter, r *http.Request) {
+	h.render(w, r, http.StatusOK, "pages/login.html", "Masuk", loginPageData{})
 }
 
 func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -106,77 +85,59 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "")
 		return
 	}
+	email, password := r.PostFormValue("email"), r.PostFormValue("password")
+	refuse := func(status int, message string) {
+		h.render(w, r, status, "pages/login.html", "Masuk", loginPageData{Email: email, Error: message})
+	}
+	user, err := h.service.Authenticate(r.Context(), email, password, shared.ClientNetwork(r.RemoteAddr))
+	switch {
+	case errors.Is(err, shared.ErrInvalidCredentials):
+		refuse(http.StatusBadRequest, "Email atau password tidak valid")
+		return
+	case errors.Is(err, signin.ErrTooManyAttempts):
+		refuse(http.StatusTooManyRequests, shared.UserSafeMessage(err))
+		return
+	case err != nil:
+		h.logger.Error("sign in", slog.Any("error", err))
+		refuse(http.StatusInternalServerError, "Masuk gagal; coba lagi sebentar / Signing in failed; try again shortly")
+		return
+	}
 	sess := shared.SessionFromContext(r.Context())
-	csrfToken, _ := h.csrfManager.EnsureToken(r.Context(), sess)
+	if sess == nil {
+		h.logger.Error("session missing during login")
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return
+	}
+	if user.MFAEnabled {
+		sess.Set("mfa_pending_user_id", strconv.FormatInt(user.ID, 10))
+		sess.Set("mfa_pending_epoch", strconv.FormatInt(int64(user.SessionEpoch), 10))
+		sess.Set("mfa_pending_since", strconv.FormatInt(time.Now().Unix(), 10))
+		http.Redirect(w, r, "/auth/mfa/verify", http.StatusSeeOther)
+		return
+	}
+	if err := h.service.repo.InTx(r.Context(), func(tx pgx.Tx) error { return h.enter(r, tx, sess, user, "password") }); err != nil {
+		h.logger.Error("record sign-in", slog.Any("error", err))
+		h.sessionManager.Destroy(sess)
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return
+	}
+	sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Selamat datang kembali"})
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
 
-	form := loginForm{
-		Email:    r.PostFormValue("email"),
-		Password: r.PostFormValue("password"),
+// enter gives the user a session of their own, under a new id.
+func (h *Handler) enter(r *http.Request, tx pgx.Tx, sess *shared.Session, user *User, method string) error {
+	sess.SignIn(user.ID, user.SessionEpoch)
+	if _, err := h.csrfManager.EnsureToken(r.Context(), sess); err != nil {
+		return err
 	}
-	errors := make(map[string]string)
-	if err := h.validator.Struct(form); err != nil {
-		for _, fieldErr := range err.(validator.ValidationErrors) {
-			errors[fieldErr.Field()] = fieldErr.Error()
-		}
-	}
-
-	if len(errors) == 0 {
-		user, err := h.service.Authenticate(r.Context(), form.Email, form.Password)
-		if err != nil {
-			errors["general"] = "Email atau password tidak valid"
-		} else {
-			if user.MFAEnabled {
-				if sess != nil {
-					sess.Set("mfa_pending_user_id", strconv.FormatInt(user.ID, 10))
-				}
-				http.Redirect(w, r, "/auth/mfa/verify", http.StatusSeeOther)
-				return
-			}
-
-			if sess != nil {
-				sess.SetUser(strconv.FormatInt(user.ID, 10))
-				sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Selamat datang kembali"})
-			}
-			expiresAt := time.Now().Add(h.sessionManager.TTL())
-			sessionID := ""
-			if sess != nil {
-				sessionID = sess.ID
-			}
-			if sessionID != "" {
-				if err := h.service.RegisterSession(r.Context(), sessionID, user.ID, expiresAt, r.RemoteAddr, r.UserAgent()); err != nil {
-					h.logger.Warn("register session", slog.Any("error", err))
-				}
-			}
-			if sess == nil {
-				h.logger.Error("session missing during login")
-			}
-			http.Redirect(w, r, "/", http.StatusSeeOther)
-			return
-		}
-	}
-
-	data := loginPageData{Form: form, Errors: errors}
-	var flash *shared.FlashMessage
-	if sess != nil {
-		flash = sess.PopFlash()
-	}
-	viewData := view.TemplateData{
-		Title:       "Masuk",
-		CSRFToken:   csrfToken,
-		Flash:       flash,
-		CurrentPath: r.URL.Path,
-		Data:        data,
-	}
-	w.WriteHeader(http.StatusBadRequest)
-	if err := h.templates.Render(w, "pages/login.html", viewData); err != nil {
-		h.logger.Error("render login invalid", slog.Any("error", err))
-	}
+	return h.service.repo.RecordSignIn(r.Context(), tx, SignIn{SessionID: sess.ID, UserID: user.ID, Method: method, ExpiresAt: time.Now().Add(h.sessionManager.TTL()), IP: r.RemoteAddr, Agent: r.UserAgent()})
 }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	sess := shared.SessionFromContext(r.Context())
 	if sess != nil {
-		if err := h.service.RemoveSession(r.Context(), sess.ID); err != nil {
+		if err := h.service.repo.DeleteSession(r.Context(), sess.ID); err != nil {
 			h.logger.Warn("remove session", slog.Any("error", err))
 		}
 		h.sessionManager.Destroy(sess)
@@ -194,312 +155,243 @@ func (h *Handler) HandleLoginForTest(w http.ResponseWriter, r *http.Request) {
 	h.handleLogin(w, r)
 }
 
-func (h *Handler) getOIDCConfig(ctx context.Context, connectionID int64, companyID int64) (*oauth2.Config, *oidc.Provider, error) {
-	if h.connections == nil {
-		return nil, nil, fmt.Errorf("auth: connection reader not initialized")
-	}
-	conn, err := h.connections.GetConnection(ctx, connectionID, companyID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if conn.Provider != "oidc" {
-		return nil, nil, fmt.Errorf("connection is not oidc")
-	}
-
-	var config struct {
-		Issuer       string `json:"issuer"`
-		ClientID     string `json:"client_id"`
-		ClientSecret string `json:"client_secret"`
-	}
-	if err := json.Unmarshal([]byte(conn.SecretRef), &config); err != nil {
-		return nil, nil, err
-	}
-
-	provider, err := oidc.NewProvider(ctx, config.Issuer)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	oauth2Config := &oauth2.Config{
-		ClientID:     config.ClientID,
-		ClientSecret: config.ClientSecret,
-		Endpoint:     provider.Endpoint(),
-		// We'll dynamically set the scheme in the handler to handle ngrok/https correctly,
-		// but default to standard here for simplicity.
-		RedirectURL: "http://localhost:8080/auth/sso/callback",
-		Scopes:      []string{oidc.ScopeOpenID, "profile", "email"},
-	}
-	return oauth2Config, provider, nil
+// ssoUnavailable answers the addresses of single sign-on, which no company can
+// configure yet.
+func (h *Handler) ssoUnavailable(w http.ResponseWriter, r *http.Request) {
+	h.back(w, r, "/auth/login", "error", "Single sign-on belum tersedia; masuk dengan password / Single sign-on is not available yet; use your password")
 }
 
-func (h *Handler) showSSOLogin(w http.ResponseWriter, r *http.Request) {
-	companyID := int64(1)
-	connIDStr := r.URL.Query().Get("connection_id")
-	connID, _ := strconv.ParseInt(connIDStr, 10, 64)
-	if connID == 0 {
-		connID = 1 // Default to 1 for MVP
+func (h *Handler) back(w http.ResponseWriter, r *http.Request, path, kind, message string) {
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		sess.AddFlash(shared.FlashMessage{Kind: kind, Message: message})
 	}
-
-	oauth2Config, _, err := h.getOIDCConfig(r.Context(), connID, companyID)
-	if err != nil {
-		h.logger.Error("failed to get oidc config", slog.Any("error", err))
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
-	}
-
-	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-		scheme = "https"
-	}
-	oauth2Config.RedirectURL = fmt.Sprintf("%s://%s/auth/sso/callback", scheme, r.Host)
-
-	state := uuid.New().String()
-	sess := shared.SessionFromContext(r.Context())
-	if sess != nil {
-		sess.Set("oauth_state", state)
-		sess.Set("oauth_company_id", fmt.Sprintf("%d", companyID))
-		sess.Set("oauth_connection_id", fmt.Sprintf("%d", connID))
-	}
-
-	url := oauth2Config.AuthCodeURL(state)
-	http.Redirect(w, r, url, http.StatusFound)
+	http.Redirect(w, r, path, http.StatusSeeOther)
 }
 
-func (h *Handler) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	sess := shared.SessionFromContext(ctx)
+// pending returns whose password was right a moment ago, if somebody's was.
+func pending(sess *shared.Session) (userID int64, epoch int32, ok bool) {
 	if sess == nil {
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
+		return 0, 0, false
 	}
-
-	state := r.URL.Query().Get("state")
-	if sess.Get("oauth_state") != state || state == "" {
-		h.logger.Error("invalid oauth state")
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
+	userID, err := strconv.ParseInt(sess.Get("mfa_pending_user_id"), 10, 64)
+	since, sinceErr := strconv.ParseInt(sess.Get("mfa_pending_since"), 10, 64)
+	at, epochErr := strconv.ParseInt(sess.Get("mfa_pending_epoch"), 10, 32)
+	if err != nil || sinceErr != nil || epochErr != nil || time.Since(time.Unix(since, 0)) > secondStepTime {
+		return 0, 0, false
 	}
-
-	code := r.URL.Query().Get("code")
-
-	companyIDStr := sess.Get("oauth_company_id")
-	connIDStr := sess.Get("oauth_connection_id")
-	companyID, _ := strconv.ParseInt(companyIDStr, 10, 64)
-	connID, _ := strconv.ParseInt(connIDStr, 10, 64)
-
-	oauth2Config, provider, err := h.getOIDCConfig(ctx, connID, companyID)
-	if err != nil {
-		h.logger.Error("failed to get oidc config", slog.Any("error", err))
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
-	}
-
-	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-		scheme = "https"
-	}
-	oauth2Config.RedirectURL = fmt.Sprintf("%s://%s/auth/sso/callback", scheme, r.Host)
-
-	oauth2Token, err := oauth2Config.Exchange(ctx, code)
-	if err != nil {
-		h.logger.Error("failed to exchange token", slog.Any("error", err))
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
-	}
-
-	rawIDToken, ok := oauth2Token.Extra("id_token").(string)
-	if !ok {
-		h.logger.Error("missing id token")
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
-	}
-
-	var verifier = provider.Verifier(&oidc.Config{ClientID: oauth2Config.ClientID})
-	idToken, err := verifier.Verify(ctx, rawIDToken)
-	if err != nil {
-		h.logger.Error("failed to verify id token", slog.Any("error", err))
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
-	}
-
-	var claims struct {
-		Email string `json:"email"`
-	}
-	if err := idToken.Claims(&claims); err != nil {
-		h.logger.Error("failed to parse claims", slog.Any("error", err))
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
-	}
-
-	user, err := h.service.AuthenticateSSO(ctx, claims.Email)
-	if err != nil {
-		h.logger.Error("sso user not found", slog.Any("error", err), slog.String("email", claims.Email))
-		sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Pengguna tidak ditemukan untuk akun SSO ini."})
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
-	}
-
-	if user.MFAEnabled {
-		sess.Set("mfa_pending_user_id", strconv.FormatInt(user.ID, 10))
-		http.Redirect(w, r, "/auth/mfa/verify", http.StatusSeeOther)
-		return
-	}
-
-	sess.SetUser(fmt.Sprintf("%d", user.ID))
-	if err := h.service.RegisterSession(ctx, sess.ID, user.ID, time.Now().Add(24*time.Hour), r.RemoteAddr, r.UserAgent()); err != nil {
-		h.logger.Error("failed to register SSO session", slog.Any("error", err))
-		sess.SetUser("")
-		sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Sesi tidak dapat dibuat. Silakan coba lagi."})
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
-	}
-
-	http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
+	return userID, int32(at), true
 }
 
 func (h *Handler) showMFAVerify(w http.ResponseWriter, r *http.Request) {
-	sess := shared.SessionFromContext(r.Context())
-	if sess == nil || sess.Get("mfa_pending_user_id") == "" {
+	if _, _, ok := pending(shared.SessionFromContext(r.Context())); !ok {
 		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
 		return
 	}
-	csrfToken, _ := h.csrfManager.EnsureToken(r.Context(), sess)
-	viewData := view.TemplateData{
-		Title:     "Verifikasi MFA",
-		CSRFToken: csrfToken,
-		Flash:     sess.PopFlash(),
-	}
-	if err := h.templates.Render(w, "pages/mfa_verify.html", viewData); err != nil {
-		h.logger.Error("render mfa verify", slog.Any("error", err))
-		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
-	}
+	h.render(w, r, http.StatusOK, "pages/mfa_verify.html", "Verifikasi dua langkah", nil)
 }
+
+var errSignedOut = errors.New("auth: the account changed since the password was entered")
 
 func (h *Handler) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sess := shared.SessionFromContext(ctx)
-	if sess == nil || sess.Get("mfa_pending_user_id") == "" {
+	userID, epoch, ok := pending(sess)
+	if !ok {
+		h.back(w, r, "/auth/login", "error", "Masukkan password sekali lagi / Enter your password again")
+		return
+	}
+	method := ""
+	err := h.service.repo.InTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		if method, err = h.service.checker.Code(ctx, tx, userID, r.PostFormValue("code"), true); err != nil {
+			return err
+		}
+		user, err := h.service.repo.FindByID(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if !user.IsActive || !user.MFAEnabled || user.SessionEpoch != epoch {
+			return errSignedOut
+		}
+		return h.enter(r, tx, sess, user, method)
+	})
+	switch {
+	case errors.Is(err, errSignedOut):
+		h.sessionManager.Destroy(sess)
 		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
+	case errors.Is(err, signin.ErrWrongCode), errors.Is(err, signin.ErrCodeUsed), errors.Is(err, signin.ErrTooManyAttempts), errors.Is(err, signin.ErrUnavailable):
+		h.back(w, r, "/auth/mfa/verify", "error", shared.UserSafeMessage(err))
+	case err != nil:
+		h.logger.Error("second step", slog.Any("error", err))
+		h.sessionManager.Destroy(sess)
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+	case method == signin.MethodRecovery:
+		h.back(w, r, "/auth/mfa/setup", "success", "Anda masuk dengan kode pemulihan. Buat kode baru bila tinggal sedikit / You signed in with a recovery code. Create new ones when few are left")
+	default:
+		h.back(w, r, "/", "success", "Selamat datang kembali")
 	}
+}
 
-	userIDStr := sess.Get("mfa_pending_user_id")
-	userID, _ := strconv.ParseInt(userIDStr, 10, 64)
+type secondStepPage struct {
+	Enabled bool
+	Left    int          // recovery codes that have not been used
+	Secret  string       // of a second step that is being switched on
+	QR      template.URL // the same as a picture
+	Codes   []string     // new recovery codes, shown once
+	Error   string
+}
 
-	code := r.FormValue("code")
-
-	user, err := h.service.repo.FindByID(ctx, userID)
-	if err != nil || !user.MFAEnabled {
+// signedIn returns the user of the session, or sends the visitor to sign in.
+func (h *Handler) signedIn(w http.ResponseWriter, r *http.Request) (*shared.Session, *User) {
+	sess := shared.SessionFromContext(r.Context())
+	if sess == nil || sess.User() == "" {
 		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
+		return nil, nil
 	}
-
-	// Wait, we need to import "github.com/pquerna/otp/totp" in handler.go to validate
-	valid := totp.Validate(code, user.TOTPSecret)
-	if !valid {
-		sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Kode OTP tidak valid."})
-		http.Redirect(w, r, "/auth/mfa/verify", http.StatusSeeOther)
-		return
+	userID, _ := strconv.ParseInt(sess.User(), 10, 64)
+	user, err := h.service.repo.FindByID(r.Context(), nil, userID)
+	if err != nil {
+		h.logger.Error("read account", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return nil, nil
 	}
-
-	// Login successful
-	sess.Delete("mfa_pending_user_id")
-	sess.SetUser(fmt.Sprintf("%d", user.ID))
-	if err := h.service.RegisterSession(ctx, sess.ID, user.ID, time.Now().Add(24*time.Hour), r.RemoteAddr, r.UserAgent()); err != nil {
-		h.logger.Error("failed to register MFA session", slog.Any("error", err))
-		sess.SetUser("")
-		sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Sesi tidak dapat dibuat. Silakan coba lagi."})
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
-	}
-
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	return sess, user
 }
 
 func (h *Handler) showMFASetup(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	sess := shared.SessionFromContext(ctx)
-	if sess == nil || sess.User() == "" {
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-		return
-	}
-
-	userID, _ := strconv.ParseInt(sess.User(), 10, 64)
-	user, err := h.service.repo.FindByID(ctx, userID)
-	if err != nil {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
-	}
-
-	if user.MFAEnabled {
-		sess.AddFlash(shared.FlashMessage{Kind: "info", Message: "MFA sudah aktif."})
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
-	}
-
-	// Generate a new TOTP secret if not present in session
-	secret := sess.Get("mfa_setup_secret")
-	if secret == "" {
-		key, err := totp.Generate(totp.GenerateOpts{
-			Issuer:      "Odyssey ERP",
-			AccountName: user.Email,
-		})
-		if err != nil {
-			h.logger.Error("failed to generate totp", slog.Any("error", err))
-			http.Redirect(w, r, "/", http.StatusSeeOther)
-			return
-		}
-		secret = key.Secret()
-		sess.Set("mfa_setup_secret", secret)
-	}
-
-	csrfToken, _ := h.csrfManager.EnsureToken(r.Context(), sess)
-	viewData := view.TemplateData{
-		Title:     "Setup MFA",
-		CSRFToken: csrfToken,
-		Flash:     sess.PopFlash(),
-		Data: map[string]any{
-			"Secret": secret,
-		},
-	}
-	if err := h.templates.Render(w, "pages/mfa_setup.html", viewData); err != nil {
-		h.logger.Error("render mfa setup", slog.Any("error", err))
-		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+	if sess, user := h.signedIn(w, r); user != nil {
+		h.setupPage(w, r, sess, user, http.StatusOK, secondStepPage{})
 	}
 }
 
+func (h *Handler) setupPage(w http.ResponseWriter, r *http.Request, sess *shared.Session, user *User, status int, page secondStepPage) {
+	page.Enabled = user.MFAEnabled
+	if user.MFAEnabled {
+		left, err := h.service.repo.RecoveryCodesLeft(r.Context(), user.ID)
+		if err != nil {
+			h.logger.Error("count recovery codes", slog.Any("error", err))
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
+		}
+		page.Left = left
+	} else {
+		key, err := h.newKey(sess, user)
+		if err == nil {
+			page.Secret = key.Secret()
+			page.QR, err = picture(key)
+		}
+		if err != nil {
+			h.logger.Error("create second step", slog.Any("error", err))
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
+		}
+	}
+	h.render(w, r, status, "pages/mfa_setup.html", "Verifikasi dua langkah", page)
+}
+
+// newKey returns the secret this session is about to confirm, or a new one.
+func (h *Handler) newKey(sess *shared.Session, user *User) (*otp.Key, error) {
+	since, _ := strconv.ParseInt(sess.Get("mfa_setup_since"), 10, 64)
+	if stored := sess.Get("mfa_setup_key"); stored != "" && time.Since(time.Unix(since, 0)) < secondStepTime {
+		return otp.NewKeyFromURL(stored)
+	}
+	key, err := totp.Generate(totp.GenerateOpts{Issuer: "Odyssey ERP", AccountName: user.Email})
+	if err != nil {
+		return nil, err
+	}
+	sess.Set("mfa_setup_key", key.URL())
+	sess.Set("mfa_setup_since", strconv.FormatInt(time.Now().Unix(), 10))
+	return key, nil
+}
+
+func picture(key *otp.Key) (template.URL, error) {
+	image, err := key.Image(200, 200)
+	if err != nil {
+		return "", err
+	}
+	var data bytes.Buffer
+	if err := png.Encode(&data, image); err != nil {
+		return "", err
+	}
+	return template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(data.Bytes())), nil //nolint:gosec // our own picture
+}
+
+// handleMFASetup switches the second step on or off, or replaces the recovery
+// codes. All of it takes the password again, and the last two a code as well.
 func (h *Handler) handleMFASetup(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	sess := shared.SessionFromContext(ctx)
-	if sess == nil || sess.User() == "" {
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
+	sess, user := h.signedIn(w, r)
+	if user == nil {
 		return
 	}
-
-	secret := sess.Get("mfa_setup_secret")
-	if secret == "" {
+	password, code, action := r.PostFormValue("password"), r.PostFormValue("code"), r.PostFormValue("action")
+	var page secondStepPage
+	epoch := user.SessionEpoch
+	change := map[string]func(tx pgx.Tx) error{
+		"enable": func(tx pgx.Tx) error {
+			key, err := h.newKey(sess, user)
+			if err != nil {
+				return err
+			}
+			page.Codes, epoch, err = h.service.checker.Enable(ctx, tx, user.ID, key.Secret(), code)
+			return err
+		},
+		"codes": func(tx pgx.Tx) error {
+			if _, err := h.service.checker.Code(ctx, tx, user.ID, code, true); err != nil {
+				return err
+			}
+			var err error
+			page.Codes, err = h.service.checker.Recovery(ctx, tx, user.ID)
+			return err
+		},
+		"disable": func(tx pgx.Tx) error {
+			if _, err := h.service.checker.Code(ctx, tx, user.ID, code, true); err != nil {
+				return err
+			}
+			var err error
+			epoch, err = signin.Disable(ctx, tx, user.ID)
+			return err
+		},
+	}[action]
+	if change == nil || user.MFAEnabled == (action == "enable") {
 		http.Redirect(w, r, "/auth/mfa/setup", http.StatusSeeOther)
 		return
 	}
-
-	code := r.FormValue("code")
-	valid := totp.Validate(code, secret)
-	if !valid {
-		sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Kode OTP tidak valid. Silakan coba lagi."})
-		http.Redirect(w, r, "/auth/mfa/setup", http.StatusSeeOther)
+	err := h.service.repo.InTx(ctx, func(tx pgx.Tx) error {
+		if err := h.service.checker.Own(ctx, tx, user.ID, password); err != nil {
+			return err
+		}
+		if err := change(tx); err != nil {
+			return err
+		}
+		return h.service.repo.Audit(ctx, tx, user.ID, "second_step."+action)
+	})
+	if err != nil {
+		if shared.UserSafeMessage(err) == shared.UserSafeMessage(errors.New("unknown")) {
+			h.logger.Error("change second step", slog.Any("error", err))
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
+		}
+		page = secondStepPage{Error: shared.UserSafeMessage(err)}
+		h.setupPage(w, r, sess, user, http.StatusBadRequest, page)
 		return
 	}
-
-	// Save to DB
-	userID, _ := strconv.ParseInt(sess.User(), 10, 64)
-	if err := h.service.repo.UpdateMFA(ctx, userID, true, secret); err != nil {
-		h.logger.Error("failed to update mfa", slog.Any("error", err))
-		sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Gagal menyimpan MFA."})
-		http.Redirect(w, r, "/auth/mfa/setup", http.StatusSeeOther)
+	if err := h.keep(ctx, sess, epoch); err != nil {
+		h.logger.Warn("list renewed session", slog.Any("error", err))
+	}
+	sess.Delete("mfa_setup_key")
+	if action == "disable" {
+		h.back(w, r, "/auth/mfa/setup", "success", "Verifikasi dua langkah dimatikan / The second step is switched off")
 		return
 	}
+	user.MFAEnabled = true
+	h.setupPage(w, r, sess, user, http.StatusOK, page)
+}
 
-	sess.Delete("mfa_setup_secret")
-	sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "MFA berhasil diaktifkan!"})
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+// keep lets this session go on, under a new id, when the others of the user end.
+func (h *Handler) keep(ctx context.Context, sess *shared.Session, epoch int32) error {
+	old := sess.ID
+	sess.SetEpoch(epoch)
+	sess.Renew()
+	return h.service.repo.RenameSession(ctx, old, sess.ID)
 }

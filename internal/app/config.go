@@ -50,6 +50,13 @@ type Config struct {
 
 	CSRFSecret string `envconfig:"CSRF_SECRET" required:"true"`
 
+	// SignedInRequests is how many requests a minute one signed-in user may make.
+	SignedInRequests int `envconfig:"REQUESTS_PER_USER_MINUTE" default:"300"`
+
+	// TrustedProxies are the networks of our own reverse proxies. Only their
+	// X-Forwarded-For and X-Real-IP say where a request comes from.
+	TrustedProxies []string `envconfig:"TRUSTED_PROXIES" default:"127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"`
+
 	// ConnectorDevelopmentMode must be explicitly enabled before provider
 	// adapters may use local/test fakes. It defaults to false so production
 	// cannot silently accept simulated credentials or no-op success paths.
@@ -135,6 +142,12 @@ func LoadConfig() (*Config, error) {
 		cfg.GotenbergURL = "http://" + cfg.GotenbergURL
 	}
 	return &cfg, nil
+}
+
+// SecureCookies reports whether cookies are only sent over HTTPS: in production,
+// and wherever the public address is an HTTPS one.
+func (c *Config) SecureCookies() bool {
+	return c.IsProduction() || strings.HasPrefix(strings.ToLower(c.AppBaseURL), "https://")
 }
 
 // GlobalRoleNames returns RBAC_GLOBAL_ROLES trimmed, lower-cased and

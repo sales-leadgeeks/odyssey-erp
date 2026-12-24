@@ -7,7 +7,9 @@
 --       company_id <> C. This is the EntryForeignToCompany predicate
 --       (internal/accounting/journals/repository.go).
 -- audit_logs has no company column, so rows with neither attribution stay
--- visible to every company. sqlc.arg(company_id) always comes from the session.
+-- visible to every company, except those about the sign-ins and the protection of
+-- an account (entity 'account_security'): these are shown to the company of a user
+-- who works in no other. sqlc.arg(company_id) always comes from the session.
 
 -- name: AuditTimelineWindow :many
 SELECT a.occurred_at AS at,
@@ -33,6 +35,9 @@ WHERE a.occurred_at BETWEEN sqlc.arg(from_at) AND sqlc.arg(to_at)
   AND COALESCE(CASE WHEN a.meta->>'company_id' ~ '^[1-9][0-9]{0,17}$'
                     THEN (a.meta->>'company_id')::bigint END,
                sqlc.arg(company_id)::bigint) = sqlc.arg(company_id)::bigint
+  AND (a.entity <> 'account_security' OR (
+        EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id = sqlc.arg(company_id)::bigint)
+        AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id <> sqlc.arg(company_id)::bigint)))
   AND (je.id IS NULL OR NOT EXISTS (
         SELECT 1 FROM journal_lines jl
         LEFT JOIN accounts ac ON ac.id = jl.account_id
@@ -66,6 +71,9 @@ WHERE a.occurred_at BETWEEN sqlc.arg(from_at) AND sqlc.arg(to_at)
   AND COALESCE(CASE WHEN a.meta->>'company_id' ~ '^[1-9][0-9]{0,17}$'
                     THEN (a.meta->>'company_id')::bigint END,
                sqlc.arg(company_id)::bigint) = sqlc.arg(company_id)::bigint
+  AND (a.entity <> 'account_security' OR (
+        EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id = sqlc.arg(company_id)::bigint)
+        AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id <> sqlc.arg(company_id)::bigint)))
   AND (je.id IS NULL OR NOT EXISTS (
         SELECT 1 FROM journal_lines jl
         LEFT JOIN accounts ac ON ac.id = jl.account_id
@@ -100,6 +108,9 @@ WHERE a.occurred_at BETWEEN sqlc.arg(from_at) AND sqlc.arg(to_at)
   AND COALESCE(CASE WHEN a.meta->>'company_id' ~ '^[1-9][0-9]{0,17}$'
                     THEN (a.meta->>'company_id')::bigint END,
                sqlc.arg(company_id)::bigint) = sqlc.arg(company_id)::bigint
+  AND (a.entity <> 'account_security' OR (
+        EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id = sqlc.arg(company_id)::bigint)
+        AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id <> sqlc.arg(company_id)::bigint)))
   AND (je.id IS NULL OR NOT EXISTS (
         SELECT 1 FROM journal_lines jl
         LEFT JOIN accounts ac ON ac.id = jl.account_id

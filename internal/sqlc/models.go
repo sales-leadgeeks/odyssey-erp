@@ -6202,6 +6202,16 @@ type User struct {
 	MfaEnabled      bool               `json:"mfa_enabled"`
 	TotpSecret      pgtype.Text        `json:"totp_secret"`
 	Phone           pgtype.Text        `json:"phone"`
+	SessionEpoch    int32              `json:"session_epoch"`
+	TotpLastStep    int64              `json:"totp_last_step"`
+}
+
+type UserRecoveryCode struct {
+	ID        int64              `json:"id"`
+	UserID    int64              `json:"user_id"`
+	CodeHash  string             `json:"code_hash"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UsedAt    pgtype.Timestamptz `json:"used_at"`
 }
 
 type UserRole struct {

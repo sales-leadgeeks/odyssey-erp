@@ -17,6 +17,7 @@ import (
 
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 )
 
 const (
@@ -39,15 +40,24 @@ var errInvitedAccount = errors.New("portal: invited email has an account with an
 // email gets an account with the chosen password. An existing one is only
 // linked when the caller knows its password: the invitation proves that a
 // company invited the address, not that the caller owns the account.
-func (h *Handler) invitedUser(ctx context.Context, tx pgx.Tx, email, name, password string) (int64, error) {
+func (h *Handler) invitedUser(ctx context.Context, tx pgx.Tx, email, name, password, network string) (int64, error) {
 	var id int64
 	var hash string
 	var active bool
-	err := tx.QueryRow(ctx, `SELECT id,password_hash,is_active FROM users WHERE LOWER(email)=LOWER($1) ORDER BY id LIMIT 1 FOR UPDATE`, email).Scan(&id, &hash, &active)
+	err := tx.QueryRow(ctx, `SELECT id,password_hash,is_active FROM users WHERE LOWER(email)=LOWER($1) ORDER BY id LIMIT 1 FOR NO KEY UPDATE`, email).Scan(&id, &hash, &active)
 	switch {
 	case err == nil:
-		if !active || bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
+		if !active {
+			hash = ""
+		}
+		if h.signIn == nil {
+			return 0, errors.New("portal: sign-in check is not connected")
+		}
+		// Counted with the passwords tried at the sign-in form.
+		if err := h.signIn.SignIn(ctx, email, network, hash, password); errors.Is(err, signin.ErrWrongPassword) {
 			return 0, errInvitedAccount
+		} else if err != nil {
+			return 0, err
 		}
 		return id, nil
 	case !errors.Is(err, pgx.ErrNoRows):

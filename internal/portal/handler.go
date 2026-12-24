@@ -19,6 +19,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
@@ -31,6 +32,7 @@ type Handler struct {
 	}
 	templates *view.Engine
 	csrf      *shared.CSRFManager
+	signIn    *signin.Checker
 
 	// Employee self-service dependencies (see employee_selfservice.go).
 	leave           LeaveService
@@ -44,6 +46,10 @@ type Handler struct {
 	// access(r, "EMPLOYEE"); nil uses the database.
 	resolveEmployee func(ctx context.Context, userID, companyID int64) (int64, error)
 }
+
+// SetSignIn connects the check of passwords, without which an invitation cannot be
+// accepted by somebody who has an account.
+func (h *Handler) SetSignIn(checker *signin.Checker) { h.signIn = checker }
 
 // NewHandler builds the portal handler. csrf issues the token rendered into
 // /portal/app so its JSON writes can send X-CSRF-Token.
@@ -243,7 +249,7 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid or expired invitation", http.StatusBadRequest)
 		return
 	}
-	uid, err := h.invitedUser(r.Context(), tx, inv.Email, inv.DisplayName, in.Password)
+	uid, err := h.invitedUser(r.Context(), tx, inv.Email, inv.DisplayName, in.Password, shared.ClientNetwork(r.RemoteAddr))
 	if errors.Is(err, errInvitedAccount) {
 		// Kept although the acceptance fails: an invitation must not be a way to
 		// try passwords.
@@ -256,6 +262,10 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.Error(w, "this email already has an account; accept with that account's password", http.StatusConflict)
+		return
+	}
+	if errors.Is(err, signin.ErrTooManyAttempts) {
+		shared.WriteErrorStatus(w, http.StatusTooManyRequests, err)
 		return
 	}
 	if err != nil {

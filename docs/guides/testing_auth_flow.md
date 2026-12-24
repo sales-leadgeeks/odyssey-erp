@@ -1,6 +1,6 @@
 # Testing Authentication & Security Flows Locally
 
-This guide provides step-by-step instructions for testing the end-to-end authentication flows in Odyssey ERP, including standard login, Single Sign-On (SSO), and 2-Factor Authentication (MFA/TOTP).
+This guide provides step-by-step instructions for testing the end-to-end authentication flows in Odyssey ERP, including standard login and 2-Factor Authentication (MFA/TOTP). How it works is described in [Sign-in and sessions](sign-in.md).
 
 ## Prerequisites
 
@@ -41,8 +41,8 @@ Ensure your local development environment is running:
      ```bash
      oathtool -b --totp "YOUR_SETUP_KEY"
      ```
-5. Enter the generated 6-digit code into the confirmation box and click **Aktifkan MFA**.
-6. You should see a success message indicating MFA is now active.
+5. Enter the code and your password, and click **Aktifkan**.
+6. Ten recovery codes appear, once. Other sessions of the account have ended.
 
 ## 3. Testing 2FA / MFA Login Verification
 
@@ -53,18 +53,7 @@ Ensure your local development environment is running:
 5. Enter the current 6-digit TOTP code from your authenticator app (or `oathtool`).
 6. Upon successful verification, you will be securely logged into the dashboard.
 
-## 4. Testing Single Sign-On (SSO)
-
-1. Ensure you are logged out of the application.
-2. On the login page (`http://localhost:8080/auth/login`), click the **Single Sign-On (SSO)** button located below the primary login form.
-3. The system will initiate an OIDC flow using the mock `ConnectionID: 1` loaded from the connectors module.
-4. You will be redirected to the mock Identity Provider (IdP) for authentication.
-5. Upon successful callback (`/auth/sso/callback`), the system will extract the email claim.
-   - If the claim matches `admin@odyssey.test` and you enabled MFA earlier, you will be prompted for your TOTP code.
-   - Otherwise, you will be immediately logged into the application.
-
 ## Troubleshooting
 
 - **Database Connection Issues:** Ensure `PG_DSN` is correctly exported in your terminal session if you are running outside of Docker.
 - **Invalid OTP Code:** TOTP is time-sensitive. Ensure your system clock is accurate.
-- **SSO Mock Errors:** Verify that the mock OIDC connection is properly seeded in the `connector_connections` table.
