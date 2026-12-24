@@ -117,7 +117,7 @@ func (s *Service) SyncStatementTransport(ctx context.Context, connectionID int64
 				s.failRun(ctx, run.ID, err)
 				return err
 			}
-			entries, err := banking.ParseStatement(artifact.Filename, artifact.Content, bankAccount.Currency, bankAccount.ID)
+			entries, err := banking.ParseStatement(artifact.Filename, artifact.Content, bankAccount.Currency)
 			if err != nil {
 				err = fmt.Errorf("failed to parse statement artifact %s: %w", artifact.Filename, err)
 				s.failRun(ctx, run.ID, err)

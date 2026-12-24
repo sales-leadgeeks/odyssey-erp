@@ -44,7 +44,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Post("/accounts/{id}/transactions", h.recordEntry)
 	r.Post("/accounts/{id}/import", h.importStatement)
 	r.Post("/transactions/{id}/reconcile", h.reconcile)
-	r.Post("/pending/{id}", h.book)
+	r.Post("/pending", h.book)
+	r.Post("/imports/{id}/undo", h.undoImport)
 	r.Post("/transfer", h.transfer)
 }
 
@@ -144,7 +145,12 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	data := map[string]any{"Account": found[0].Account, "Summary": found[0], "Transactions": transactions, "Ledger": ledger}
+	imports, err := h.service.Imports(r.Context(), found[0].Account.ID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	data := map[string]any{"Imports": imports, "Account": found[0].Account, "Summary": found[0], "Transactions": transactions, "Ledger": ledger}
 	if page > 1 {
 		data["Before"] = page - 1
 	}
@@ -180,18 +186,33 @@ func (h *Handler) transfer(w http.ResponseWriter, r *http.Request) {
 	h.outcome(w, r, accountsPath, "Transfer dicatat / Transfer recorded", err)
 }
 
+// book posts the rows that were ticked.
 func (h *Handler) book(w http.ResponseWriter, r *http.Request) {
-	id, _ := uuid.Parse(chi.URLParam(r, "id"))
-	err := h.service.Book(r.Context(), actorOf(r), id, formID(r, "contra_account_id"))
+	account := formID(r, "bank_account_id")
+	var ids []uuid.UUID
+	for _, text := range r.PostForm["row"] {
+		id, err := uuid.Parse(text)
+		if err != nil {
+			shared.WriteHTTPError(w, http.StatusBadRequest, "")
+			return
+		}
+		ids = append(ids, id)
+	}
+	err := h.service.Book(r.Context(), actorOf(r), account, ids, formID(r, "contra_account_id"))
 	if errors.Is(err, ErrNotFound) {
 		h.fail(w, r, err)
 		return
 	}
-	path := accountsPath
-	if account := formID(r, "bank_account_id"); account > 0 {
-		path = accountPath(account)
+	h.outcome(w, r, accountPath(account), "Transaksi dijurnal / Transactions posted", err)
+}
+
+func (h *Handler) undoImport(w http.ResponseWriter, r *http.Request) {
+	account, err := h.service.UndoImport(r.Context(), actorOf(r), pathID(r))
+	if account == 0 {
+		h.fail(w, r, err)
+		return
 	}
-	h.outcome(w, r, path, "Transaksi dijurnal / Transaction posted", err)
+	h.outcome(w, r, accountPath(account), "Impor dibatalkan / Import undone", err)
 }
 
 func (h *Handler) reconcile(w http.ResponseWriter, r *http.Request) {
@@ -258,7 +279,7 @@ func (h *Handler) importStatement(w http.ResponseWriter, r *http.Request) {
 		refuse("Berkas paling besar 5 MB / A file is at most 5 MB")
 		return
 	}
-	entries, err := ParseStatement(name, content, account.Currency, account.ID)
+	entries, err := ParseStatement(name, content, account.Currency)
 	var wrong *StatementError
 	if errors.As(err, &wrong) {
 		refuse(wrong.Problems...)

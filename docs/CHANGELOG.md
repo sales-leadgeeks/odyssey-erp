@@ -35,8 +35,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   at all. A statement is shown before it is imported, and its rows can be posted, matched
   with what was recorded before, or reconciled ([guide](guides/banking.md)). Migration
   `000172` restores the journal numbers that reconciling erased; run its two statements
-  again after the programs have been replaced. Balances of accounts whose statements were
-  imported by an earlier release can count money twice: match the waiting rows.
+  again after the programs have been replaced. The CSV import of earlier releases read an
+  amount such as `1,000.50` as 1.00 and could take the month for the day; compare such rows
+  with the statement, using the second query at the top of `000172`. Money that was
+  recorded and then imported counted twice: match the waiting rows.
 - Projects have pages for tasks, members, milestones, schedule and hours. Migration
   `000171` adds `projects.time` for booking own hours; give it to the roles of those who
   only work on projects. Nobody approves their own hours.

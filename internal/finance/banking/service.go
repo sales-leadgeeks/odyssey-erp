@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,12 @@ var (
 	ErrBooked      = errors.New("banking: transaction is not waiting to be booked")
 	ErrReconciled  = errors.New("banking: transaction is reconciled")
 	ErrNotTheSame  = errors.New("banking: transactions are not the same money")
+	ErrInactive    = errors.New("banking: account is not active")
+	ErrWorthless   = errors.New("banking: amount is worth nothing in the ledger")
+	ErrOneCurrency = errors.New("banking: received amount differs in one currency")
+	ErrExists      = errors.New("banking: bank account exists")
+	ErrImportUsed  = errors.New("banking: rows of the import are in use")
+	ErrNoRows      = errors.New("banking: no rows were chosen")
 	ErrTwice       = errors.New("banking: already recorded")
 )
 
@@ -49,6 +56,12 @@ func init() {
 		ErrBooked:      "Transaksi ini tidak menunggu pembukuan; muat ulang halaman / This transaction is not waiting to be booked; reload the page",
 		ErrReconciled:  "Transaksi ini sudah dicocokkan / This transaction has been reconciled already",
 		ErrNotTheSame:  "Pilih transaksi yang sudah dicatat di rekening ini dengan jumlah yang sama; muat ulang halaman / Choose a transaction that was recorded in this account with the same amount; reload the page",
+		ErrInactive:    "Rekening ini atau akun buku besarnya tidak aktif / This bank account or its ledger account is not active",
+		ErrWorthless:   "Jumlah ini bernilai nol dalam mata uang perusahaan, jadi tidak dapat dijurnal / This amount is worth nothing in the currency of the company, so it cannot be posted",
+		ErrOneCurrency: "Mata uangnya sama; kosongkan jumlah yang diterima, dan catat biaya bank sebagai transaksi sendiri / The currency is the same; leave the received amount empty and record bank charges as a transaction of their own",
+		ErrExists:      "Rekening dengan nama dan nomor ini sudah ada / A bank account with this name and number exists already",
+		ErrImportUsed:  "Impor ini tidak dapat dibatalkan: sebagian barisnya sudah dijurnal atau dicocokkan / This import cannot be undone: some of its rows have been posted or matched",
+		ErrNoRows:      "Pilih setidaknya satu baris / Choose at least one row",
 		ErrTwice:       "Transaksi ini sudah dicatat / This transaction has been recorded already",
 	} {
 		shared.RegisterUserSafeMessage(err, text)
@@ -76,6 +89,15 @@ type BankAccount struct {
 	GLAccount      string // code and name
 	InitialBalance string
 	IsActive       bool
+	LedgerActive   bool
+}
+
+// usable reports whether money can be recorded in the account.
+func (a BankAccount) usable() error {
+	if a.IsActive && a.LedgerActive {
+		return nil
+	}
+	return ErrInactive
 }
 
 // Summary is an account with what is on it, and the part that no journal knows of yet.
@@ -141,7 +163,7 @@ type querier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-const accountColumns = `b.id,b.company_id,b.name,b.account_number,b.currency,b.gl_account_id,a.code||' '||a.name,b.initial_balance::text,b.is_active`
+const accountColumns = `b.id,b.company_id,b.name,b.account_number,b.currency,b.gl_account_id,a.code||' '||a.name,b.initial_balance::text,b.is_active,a.is_active`
 
 // Account returns a bank account of a company.
 func (s *Service) Account(ctx context.Context, company, id int64) (BankAccount, error) {
@@ -178,7 +200,7 @@ func (s *Service) Accounts(ctx context.Context, company, only int64) ([]Summary,
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Summary, error) {
 		var s Summary
 		a := &s.Account
-		err := row.Scan(&a.ID, &a.CompanyID, &a.Name, &a.AccountNumber, &a.Currency, &a.GLAccountID, &a.GLAccount, &a.InitialBalance, &a.IsActive, &s.Balance, &s.Unbooked, &s.Waiting)
+		err := row.Scan(&a.ID, &a.CompanyID, &a.Name, &a.AccountNumber, &a.Currency, &a.GLAccountID, &a.GLAccount, &a.InitialBalance, &a.IsActive, &a.LedgerActive, &s.Balance, &s.Unbooked, &s.Waiting)
 		return s, err
 	})
 }
@@ -207,11 +229,12 @@ func (s *Service) Transactions(ctx context.Context, account BankAccount, page in
 	return list, more, s.findSame(ctx, account.ID, list)
 }
 
-// sameMoney is the condition that r, which was recorded here, can be the row t of a
-// statement: a bank reports a payment some days before or after it was entered. A
-// transfer between accounts that share a ledger account has no journal.
-const sameMoney = `r.bank_account_id=t.bank_account_id AND r.id<>t.id AND r.amount=t.amount AND r.import_run_id IS NULL
-	AND (r.status='CLEARED' OR r.status='PENDING' AND r.gl_journal_id IS NOT NULL) AND r.date BETWEEN t.date-31 AND t.date+31`
+// sameMoney is the condition that r, which the account counts already, can be the waiting
+// row t of a statement: a bank reports a payment some days before or after it was entered.
+// r waits for nothing itself, and is the same as no other row.
+const sameMoney = `r.bank_account_id=t.bank_account_id AND r.id<>t.id AND r.amount=t.amount AND r.date BETWEEN t.date-31 AND t.date+31
+	AND r.status IN ('PENDING','CLEARED','RECONCILED') AND (r.status<>'PENDING' OR r.gl_journal_id IS NOT NULL)
+	AND NOT EXISTS (SELECT 1 FROM bank_transactions other WHERE other.same_as=r.id)`
 
 func (s *Service) findSame(ctx context.Context, account int64, list []Transaction) error {
 	places, ids := map[uuid.UUID]int{}, []uuid.UUID{}
@@ -311,6 +334,17 @@ func (s *Service) CreateAccount(ctx context.Context, actor Actor, in NewAccount)
 		if err := mayPost(ctx, tx, actor.CompanyID, in.GLAccountID, true); err != nil {
 			return err
 		}
+		// One at a time, or a double click would add the account twice.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM companies WHERE id=$1 FOR NO KEY UPDATE`, actor.CompanyID); err != nil {
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bank_accounts WHERE company_id=$1 AND LOWER(name)=LOWER($2) AND account_number=$3 AND currency=$4)`, actor.CompanyID, in.Name, in.AccountNumber, in.Currency).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return ErrExists
+		}
 		if err := tx.QueryRow(ctx, `INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id,initial_balance,is_active) VALUES($1,$2,$3,$4,$5,$6::numeric,TRUE) RETURNING id`,
 			actor.CompanyID, in.Name, in.AccountNumber, in.Currency, in.GLAccountID, opening.String()).Scan(&id); err != nil {
 			return err
@@ -342,29 +376,35 @@ func OpenPeriod(ctx context.Context, db querier, company int64, date time.Time) 
 	return period, err
 }
 
-// inBase returns what an amount is worth in the currency of the company on a day.
-func (s *Service) inBase(ctx context.Context, company int64, currency string, amount fx.Decimal, date time.Time) (fx.Decimal, error) {
+// rate returns what one unit of a currency is worth in that of the company on a day.
+func (s *Service) rate(ctx context.Context, company int64, currency string, date time.Time) (fx.Decimal, error) {
 	var base string
 	if err := s.pool.QueryRow(ctx, `SELECT base_currency FROM companies WHERE id=$1`, company).Scan(&base); err != nil {
-		return amount, err
+		return fx.Decimal{}, err
 	}
 	if base == currency {
-		return amount, nil
+		return fx.MustDecimal("1"), nil
 	}
 	if s.rates == nil {
-		return amount, fx.ErrRateNotFound
+		return fx.Decimal{}, fx.ErrRateNotFound
 	}
 	quote, err := s.rates.Resolve(ctx, base, currency, date)
-	if err != nil {
-		return amount, err
-	}
-	return amount.Mul(quote.Rate).Round(2), nil
+	return quote.Rate, err
+}
+
+// inBase returns what an amount is worth in the currency of the company on a day.
+func (s *Service) inBase(ctx context.Context, company int64, currency string, amount fx.Decimal, date time.Time) (fx.Decimal, error) {
+	rate, err := s.rate(ctx, company, currency, date)
+	return amount.Mul(rate).Round(2), err
 }
 
 // post moves base, which is positive, from one ledger account to another.
 func (s *Service) post(ctx context.Context, tx pgx.Tx, actor Actor, module string, source uuid.UUID, date time.Time, memo string, debit, credit int64, base fx.Decimal) (*int64, error) {
 	if s.ledger == nil {
 		return nil, errors.New("banking: no ledger")
+	}
+	if base.Cmp(fx.Decimal{}) <= 0 {
+		return nil, ErrWorthless
 	}
 	period, err := OpenPeriod(ctx, tx, actor.CompanyID, date)
 	if err != nil {
@@ -437,6 +477,9 @@ func (s *Service) Record(ctx context.Context, actor Actor, accountID int64, in E
 	if err != nil {
 		return err
 	}
+	if err := bank.usable(); err != nil {
+		return err
+	}
 	base, err := s.inBase(ctx, actor.CompanyID, bank.Currency, positive(amount), in.Date)
 	if err != nil {
 		return err
@@ -480,14 +523,19 @@ func (s *Service) Transfer(ctx context.Context, actor Actor, in Entry) error {
 	if err != nil {
 		return err
 	}
+	if err := errors.Join(from.usable(), to.usable()); err != nil {
+		return ErrInactive
+	}
 	received := sent
-	if from.Currency != to.Currency {
-		if strings.TrimSpace(in.Received) == "" {
-			return ErrReceived
-		}
+	if strings.TrimSpace(in.Received) != "" {
 		if received, err = amountOf(in.Received); err != nil || received.Cmp(fx.Decimal{}) <= 0 {
 			return ErrAmount
 		}
+		if from.Currency == to.Currency && received.Cmp(sent) != 0 {
+			return ErrOneCurrency
+		}
+	} else if from.Currency != to.Currency {
+		return ErrReceived
 	}
 	// The side in the currency of the company says what the transfer is worth. When
 	// both are foreign, what was sent does, at the rate of the day.
@@ -509,6 +557,8 @@ func (s *Service) Transfer(ctx context.Context, actor Actor, in Entry) error {
 			if journal, err = s.post(ctx, tx, actor, moduleTransfer, in.Request, in.Date, in.Description, to.GLAccountID, from.GLAccountID, worth); err != nil {
 				return err
 			}
+		} else if _, err := OpenPeriod(ctx, tx, actor.CompanyID, in.Date); err != nil {
+			return err
 		}
 		if err := insert(ctx, tx, in.Request, from.ID, in, negative(sent), fmt.Sprintf("Transfer to %s: %s", to.Name, in.Description), journal); err != nil {
 			return err
@@ -534,32 +584,47 @@ func lockTransaction(ctx context.Context, tx pgx.Tx, company int64, id uuid.UUID
 	return t, bank, err
 }
 
-// Book posts the journal of a transaction that came with a statement.
-func (s *Service) Book(ctx context.Context, actor Actor, id uuid.UUID, contra int64) error {
-	// The rate is read before anything is locked.
-	var currency, amount string
-	var date time.Time
-	err := s.pool.QueryRow(ctx, `SELECT b.currency,ABS(t.amount)::text,t.date::timestamptz FROM bank_transactions t JOIN bank_accounts b ON b.id=t.bank_account_id WHERE b.company_id=$1 AND t.id=$2`, actor.CompanyID, id).Scan(&currency, &amount, &date)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
+// Book posts a journal for each of some transactions that came with a statement, with the
+// same account on the other side: all of them or none.
+func (s *Service) Book(ctx context.Context, actor Actor, accountID int64, ids []uuid.UUID, contra int64) error {
+	bank, err := account(ctx, s.pool, actor.CompanyID, accountID)
 	if err != nil {
 		return err
 	}
-	value, err := amountOf(amount)
+	if err := bank.usable(); err != nil {
+		return err
+	}
+	if len(ids) == 0 || len(ids) > pageSize {
+		return ErrNoRows
+	}
+	// The rates are read before anything is locked.
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT date::timestamptz FROM bank_transactions WHERE bank_account_id=$1 AND id=ANY($2)`, bank.ID, ids)
 	if err != nil {
 		return err
 	}
-	base, err := s.inBase(ctx, actor.CompanyID, currency, value, date)
+	days, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
 	if err != nil {
 		return err
+	}
+	rates := map[string]fx.Decimal{}
+	for _, day := range days {
+		if rates[day.Format(time.DateOnly)], err = s.rate(ctx, actor.CompanyID, bank.Currency, day); err != nil {
+			return err
+		}
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		t, bank, err := lockTransaction(ctx, tx, actor.CompanyID, id)
+		rows, err := tx.Query(ctx, `SELECT id,date::timestamptz,amount::text,description,status,gl_journal_id FROM bank_transactions WHERE bank_account_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE`, bank.ID, ids)
 		if err != nil {
 			return err
 		}
-		if !t.Waiting() {
+		waiting, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (t Transaction, err error) {
+			err = row.Scan(&t.ID, &t.Date, &t.Amount, &t.Description, &t.Status, &t.JournalID)
+			return t, err
+		})
+		if err != nil {
+			return err
+		}
+		if len(waiting) != len(ids) || slices.ContainsFunc(waiting, func(t Transaction) bool { return !t.Waiting() }) {
 			return ErrBooked
 		}
 		if err := mayPost(ctx, tx, actor.CompanyID, contra, false); err != nil {
@@ -568,15 +633,28 @@ func (s *Service) Book(ctx context.Context, actor Actor, id uuid.UUID, contra in
 		if contra == bank.GLAccountID {
 			return ErrLedger
 		}
-		debit, credit := sides(bank.GLAccountID, contra, strings.HasPrefix(t.Amount, "-"))
-		journal, err := s.post(ctx, tx, actor, moduleEntry, t.ID, t.Date, t.Description, debit, credit, base)
-		if err != nil {
-			return err
+		for _, t := range waiting {
+			amount, err := amountOf(t.Amount)
+			if err != nil {
+				return err
+			}
+			rate, known := rates[t.Date.Format(time.DateOnly)]
+			if !known {
+				return ErrBooked // its date changed meanwhile
+			}
+			debit, credit := sides(bank.GLAccountID, contra, amount.Cmp(fx.Decimal{}) < 0)
+			journal, err := s.post(ctx, tx, actor, moduleEntry, t.ID, t.Date, t.Description, debit, credit, positive(amount).Mul(rate).Round(2))
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE bank_transactions SET status='CLEARED',gl_journal_id=$2,updated_at=NOW() WHERE id=$1`, t.ID, journal); err != nil {
+				return err
+			}
+			if err := s.record(ctx, tx, actor, "bank_transaction.booked", "bank_transaction", t.ID.String(), map[string]any{"contra_account_id": contra, "journal_id": journal}); err != nil {
+				return err
+			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE bank_transactions SET status='CLEARED',gl_journal_id=$2,updated_at=NOW() WHERE id=$1`, id, journal); err != nil {
-			return err
-		}
-		return s.record(ctx, tx, actor, "bank_transaction.booked", "bank_transaction", id.String(), map[string]any{"contra_account_id": contra, "journal_id": journal})
+		return nil
 	})
 }
 
@@ -613,31 +691,6 @@ func (s *Service) Reconcile(ctx context.Context, actor Actor, id, sameAs uuid.UU
 	return bankAccount, err
 }
 
-// isKnown is the condition that an account has a row of a statement: $1 is the account, $2
-// the date, $3 the amount, $5 the reference, $7 the number of the bank and $8 the
-// fingerprint. Rows that an earlier release imported from a CSV file have its reference as
-// the number of the bank, whether or not the bank keeps it unique, or, without a
-// reference, the fingerprint $9 of the amount as the file writes it.
-const isKnown = `EXISTS (SELECT 1 FROM bank_transactions t WHERE t.bank_account_id=$1 AND (t.external_reference=NULLIF($7::text,'') OR t.fingerprint IN (NULLIF($8::text,''),NULLIF($9::text,''))
-	OR $5::text<>'' AND t.external_reference=$5 AND t.date=$2 AND t.amount=$3::numeric))`
-
-// Known says for each row of a statement whether the account has it already.
-func (s *Service) Known(ctx context.Context, account BankAccount, entries []NormalizedStatementEntry) ([]bool, error) {
-	batch := &pgx.Batch{}
-	for _, entry := range entries {
-		batch.Queue(`SELECT `+isKnown+` AND $4::text IS NOT NULL AND $6::bigint IS NOT NULL`, account.ID, entry.Date, entry.Amount.Amount.Amount, entry.Description, entry.Reference, int64(0), entry.External, entry.Fingerprint, entry.earlier)
-	}
-	known := make([]bool, len(entries))
-	results := s.pool.SendBatch(ctx, batch)
-	for i := range known {
-		if err := results.QueryRow().Scan(&known[i]); err != nil {
-			_ = results.Close()
-			return nil, err
-		}
-	}
-	return known, results.Close()
-}
-
 // match counts the money of a row of a statement with the entry that recorded it before.
 func (s *Service) match(ctx context.Context, tx pgx.Tx, actor Actor, t Transaction, recorded uuid.UUID) error {
 	if !t.Waiting() {
@@ -650,70 +703,8 @@ func (s *Service) match(ctx context.Context, tx pgx.Tx, actor Actor, t Transacti
 	if done.RowsAffected() == 0 {
 		return ErrNotTheSame
 	}
-	if _, err := tx.Exec(ctx, `UPDATE bank_transactions SET status=$2,skip_reason=$3,updated_at=NOW() WHERE id=$1`, t.ID, statusMatched, "same as "+recorded.String()); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE bank_transactions SET status=$2,same_as=$3,updated_at=NOW() WHERE id=$1`, t.ID, statusMatched, recorded); err != nil {
 		return err
 	}
 	return s.record(ctx, tx, actor, "bank_transaction.matched", "bank_transaction", recorded.String(), map[string]any{"statement_row": t.ID.String(), "amount": t.Amount})
-}
-
-// ImportResult says how many rows of a statement were new.
-type ImportResult struct {
-	Imported int
-	Skipped  int
-}
-
-// ImportStatement records the rows of a statement that are not known yet, all or none.
-// They wait until somebody books or reconciles them. actor is nobody for a feed.
-func (s *Service) ImportStatement(ctx context.Context, account BankAccount, entries []NormalizedStatementEntry, filename string, contentHash string) (ImportResult, error) {
-	return s.importAs(ctx, nil, account, entries, filename, contentHash)
-}
-
-func (s *Service) importAs(ctx context.Context, user *int64, account BankAccount, entries []NormalizedStatementEntry, filename string, contentHash string) (ImportResult, error) {
-	var result ImportResult
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// One import of an account at a time, or two of the same file would meet.
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM bank_accounts WHERE id=$1 FOR NO KEY UPDATE`, account.ID); err != nil {
-			return err
-		}
-		var run, statement int64
-		if err := tx.QueryRow(ctx, `INSERT INTO statement_import_runs(company_id,bank_account_id,filename,content_hash,imported_by) VALUES($1,$2,$3,$4,$5) RETURNING id`, account.CompanyID, account.ID, filename, contentHash, user).Scan(&run); err != nil {
-			return err
-		}
-		last := time.Now()
-		for i, entry := range entries {
-			if i == 0 || entry.Date.After(last) {
-				last = entry.Date
-			}
-		}
-		for _, entry := range entries {
-			amount := entry.Amount.Amount.Amount
-			done, err := tx.Exec(ctx, `INSERT INTO bank_transactions(id,bank_account_id,date,amount,description,reference,status,import_run_id,external_reference,fingerprint)
-				SELECT gen_random_uuid(),$1,$2,$3::numeric,$4,NULLIF($5,''),'PENDING',$6,NULLIF($7,''),NULLIF($8,'') WHERE NOT `+isKnown+` ON CONFLICT DO NOTHING`,
-				account.ID, entry.Date, amount, entry.Description, entry.Reference, run, entry.External, entry.Fingerprint, entry.earlier)
-			if err != nil {
-				return err
-			}
-			if done.RowsAffected() == 0 {
-				result.Skipped++
-				continue
-			}
-			if statement == 0 {
-				if err := tx.QueryRow(ctx, `INSERT INTO bank_statements(bank_account_id,statement_date,status) VALUES($1,$2,'DRAFT') RETURNING id`, account.ID, last).Scan(&statement); err != nil {
-					return err
-				}
-			}
-			if _, err := tx.Exec(ctx, `INSERT INTO bank_statement_lines(statement_id,trx_date,description,amount,reference_number,status) VALUES($1,$2,$3,$4::numeric,NULLIF(LEFT($5,100),''),'UNMATCHED')`, statement, entry.Date, entry.Description, amount, entry.Reference); err != nil {
-				return err
-			}
-			result.Imported++
-		}
-		if user == nil {
-			return nil
-		}
-		return s.record(ctx, tx, Actor{UserID: *user, CompanyID: account.CompanyID}, "bank_statement.imported", "bank_account", strconv.FormatInt(account.ID, 10), map[string]any{"filename": filename, "imported": result.Imported, "skipped": result.Skipped})
-	})
-	if err != nil {
-		return ImportResult{}, fmt.Errorf("import statement: %w", err)
-	}
-	return result, nil
 }

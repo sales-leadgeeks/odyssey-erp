@@ -2,25 +2,26 @@ package banking
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/csv"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/charmap"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/banks"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
-	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-// NormalizedStatementEntry is a normalized statement row ready for persistence. Rows are
-// told apart by External, a number that the bank gives out once, or by Fingerprint.
+// NormalizedStatementEntry is a normalized statement row ready for persistence. A feed
+// tells its rows apart by External, a number that the provider gives out once, or by
+// Fingerprint. Those of a file are compared with what the account has, see known.
 type NormalizedStatementEntry struct {
 	Date        time.Time
 	Amount      automation.ExactAmount
@@ -28,7 +29,7 @@ type NormalizedStatementEntry struct {
 	Reference   string
 	External    string
 	Fingerprint string
-	earlier     string // the fingerprint that earlier releases gave it
+	numbered    bool // the bank gives out Reference once
 }
 
 // StatementError says what is wrong with a file, by line where there is one. A file with
@@ -55,12 +56,23 @@ func (e *StatementError) add(line int, indonesian, english string) {
 // ParseStatement normalizes a CSV, OFX, or QFX statement artifact without
 // persisting anything. Feed adapters use this same parser as manual imports so
 // automated transport cannot introduce a second amount/date interpretation.
-func ParseStatement(filename string, content []byte, currency string, accountID int64) ([]NormalizedStatementEntry, error) {
+func ParseStatement(filename string, content []byte, currency string) ([]NormalizedStatementEntry, error) {
+	if bytes.ContainsRune(content, 0) {
+		return nil, refuseFile("Berkas ini bukan teks biasa; simpan sebagai CSV UTF-8 / This file is not plain text; save it as CSV UTF-8")
+	}
+	if !utf8.Valid(content) {
+		// Older programs of Windows write Western text in one byte per character.
+		decoded, err := charmap.Windows1252.NewDecoder().Bytes(content)
+		if err != nil {
+			return nil, refuseFile("Berkas ini tidak dapat dibaca; simpan sebagai CSV UTF-8 / This file cannot be read; save it as CSV UTF-8")
+		}
+		content = decoded
+	}
 	name := strings.ToLower(filename)
 	if strings.HasSuffix(name, ".ofx") || strings.HasSuffix(name, ".qfx") {
-		return parseOFX(content, currency, accountID)
+		return parseOFX(content, currency)
 	}
-	return parseCSV(content, currency, accountID)
+	return parseCSV(content, currency)
 }
 
 // The columns of a statement, by the names that banks give them.
@@ -69,6 +81,7 @@ var columnNames = map[string][]string{
 	"amount":      {"amount", "jumlah", "nominal"},
 	"debit":       {"debit", "debet", "withdrawal"},
 	"credit":      {"credit", "kredit", "deposit"},
+	"sign":        {"d/k", "d/c", "db/cr", "dr/cr", "dk", "debit/kredit", "debit/credit", "debet/kredit"},
 	"description": {"description", "deskripsi", "memo", "narration", "keterangan"},
 	"reference":   {"reference", "referensi", "fitid", "id", "no. referensi"},
 }
@@ -92,23 +105,25 @@ func findColumns(header []string) (map[string]int, error) {
 	switch {
 	case places["date"] < 0:
 		return nil, refuseFile("Kolom tanggal (tanggal atau date) tidak ada / There is no column for the date (tanggal or date)")
+	case places["amount"] >= 0 && (places["debit"] >= 0 || places["credit"] >= 0):
+		return nil, refuseFile("Ada kolom jumlah dan juga kolom debit atau kredit; hapus salah satunya / There is a column for the amount and also one for debit or credit; remove one of them")
 	case places["amount"] < 0 && (places["debit"] < 0 || places["credit"] < 0):
 		return nil, refuseFile("Kolom jumlah tidak ada: jumlah atau amount, atau debit dan kredit / There is no column for the amount: jumlah or amount, or debit and credit")
 	}
 	return places, nil
 }
 
-func parseCSV(content []byte, currency string, accountID int64) ([]NormalizedStatementEntry, error) {
+func parseCSV(content []byte, currency string) ([]NormalizedStatementEntry, error) {
 	content = bytes.TrimPrefix(content, []byte("\xef\xbb\xbf"))
 	first, _, _ := bytes.Cut(content, []byte("\n"))
 	reader := csv.NewReader(bytes.NewReader(content))
 	reader.FieldsPerRecord = -1
-	reader.TrimLeadingSpace = true
 	for _, separator := range ";\t" { // spreadsheets write these where the comma is decimal
 		if bytes.Count(first, []byte(string(separator))) > bytes.Count(first, []byte(string(reader.Comma))) {
 			reader.Comma = separator
 		}
 	}
+	reader.TrimLeadingSpace = reader.Comma != '\t' // it would skip empty fields between tabs
 	header, err := reader.Read()
 	if err != nil {
 		return nil, refuseFile("Berkas CSV kosong atau tidak dapat dibaca / The CSV file is empty or cannot be read")
@@ -145,6 +160,13 @@ func parseCSV(content []byte, currency string, accountID int64) ([]NormalizedSta
 		}
 		return ""
 	}
+	all := make([][]string, len(rows))
+	for i, r := range rows {
+		all[i] = r.fields
+	}
+	if err := findSign(header, places, all); err != nil {
+		return nil, err
+	}
 	dates := make([]string, len(rows))
 	for i, r := range rows {
 		dates[i] = field(r, "date")
@@ -152,18 +174,33 @@ func parseCSV(content []byte, currency string, accountID int64) ([]NormalizedSta
 	layout := dateLayout(dates)
 	problems := &StatementError{}
 	entries := make([]NormalizedStatementEntry, 0, len(rows))
-	seen := map[string]int{}
 	for _, r := range rows {
 		entry := NormalizedStatementEntry{Description: field(r, "description"), Reference: field(r, "reference")}
 		if len(r.fields) < len(header) {
 			problems.add(r.line, "kolomnya kurang", "columns are missing")
 			continue
 		}
+		// An amount such as 1,500.00 without quotes is two fields.
+		if strings.TrimSpace(strings.Join(r.fields[len(header):], "")) != "" {
+			problems.add(r.line, "kolomnya lebih banyak dari judulnya; beri tanda kutip pada jumlah yang memakai koma", "it has more fields than the header; put quotes around amounts with a comma")
+			continue
+		}
 		if entry.Date, err = time.Parse(layout, field(r, "date")); err != nil {
 			problems.add(r.line, fmt.Sprintf("tanggal %q tidak dikenali", field(r, "date")), fmt.Sprintf("the date %q is not known", field(r, "date")))
 			continue
 		}
+		if entry.Date.After(tomorrow()) {
+			problems.add(r.line, fmt.Sprintf("tanggal %q belum terjadi; tulis 2026-12-31", field(r, "date")), fmt.Sprintf("the date %q is in the future; write 2026-12-31", field(r, "date")))
+			continue
+		}
 		amount := field(r, "amount")
+		if places["sign"] >= 0 {
+			amount += field(r, "sign")
+			if _, known := signs[strings.ToUpper(field(r, "sign"))]; !known {
+				problems.add(r.line, "tidak jelas apakah uangnya masuk atau keluar (DB atau CR)", "it does not say whether the money came in or went out (DB or CR)")
+				continue
+			}
+		}
 		if places["amount"] < 0 {
 			if amount, err = inOrOut(field(r, "debit"), field(r, "credit")); err != nil {
 				problems.add(r.line, "isi salah satu saja: debit atau kredit", "fill in one of debit and credit")
@@ -176,9 +213,8 @@ func parseCSV(content []byte, currency string, accountID int64) ([]NormalizedSta
 			continue
 		}
 		if entry.Description == "" {
-			entry.Description = "Imported bank statement"
+			entry.Description = noDescription
 		}
-		fingerprint(seen, accountID, &entry)
 		entries = append(entries, entry)
 	}
 	if len(problems.Problems) > 0 {
@@ -186,6 +222,50 @@ func parseCSV(content []byte, currency string, accountID int64) ([]NormalizedSta
 	}
 	return entries, nil
 }
+
+// signs are the words for money that went out or came in.
+var signs = map[string]bool{"DB": true, "DR": true, "D": true, "CR": true, "K": true, "C": true}
+
+// findSign finds the column that says whether money went out or came in. Banks often give
+// it no name. A column with a name that is not known is not taken for one: guessing would
+// turn payments around, and passing over it as well.
+func findSign(header []string, places map[string]int, rows [][]string) error {
+	if places["amount"] < 0 {
+		places["sign"] = -1 // the columns for debit and credit say it
+		return nil
+	}
+	taken := map[int]bool{}
+	for _, place := range places {
+		taken[place] = true
+	}
+	for place, name := range header {
+		if taken[place] {
+			continue
+		}
+		words := 0
+		for _, row := range rows {
+			if place >= len(row) || strings.TrimSpace(row[place]) == "" {
+				continue
+			}
+			if !signs[strings.ToUpper(strings.TrimSpace(row[place]))] {
+				words = 0
+				break
+			}
+			words++
+		}
+		if words == 0 {
+			continue
+		}
+		if strings.TrimSpace(name) != "" || places["sign"] >= 0 {
+			return refuseFile(fmt.Sprintf("Kolom %q berisi DB atau CR; beri judul D/K, atau hapus kolomnya / The column %q says DB or CR; give it the title D/K, or remove it", name, name))
+		}
+		places["sign"] = place
+	}
+	return nil
+}
+
+// tomorrow is the last day a statement can have, wherever its bank is.
+func tomorrow() time.Time { return time.Now().Add(24 * time.Hour) }
 
 // inOrOut makes one amount of two columns, of which the bank fills one: debit is money
 // that left the account.
@@ -201,14 +281,26 @@ func inOrOut(debit, credit string) (string, error) {
 }
 
 // dateLayout finds the one way in which all dates of a file are written. Days come before
-// months unless that is impossible. Reading every date on its own would take 03/04 and
-// 03/25 of one file differently.
+// months unless a date would then not exist or not have come yet. Reading every date on
+// its own would take 03/04 and 03/25 of one file differently.
 func dateLayout(dates []string) string {
 	layouts := []string{"2006-01-02", "20060102", "02/01/2006", "02-01-2006", "02.01.2006", "02/01/06", "2 Jan 2006", "01/02/2006"}
+	future := ""
 	for _, layout := range layouts {
-		if !slices.ContainsFunc(dates, func(text string) bool { _, err := time.Parse(layout, text); return err != nil }) {
+		all, past := true, true
+		for _, text := range dates {
+			date, err := time.Parse(layout, text)
+			all, past = all && err == nil, past && !date.After(tomorrow())
+		}
+		if all && past {
 			return layout
 		}
+		if all && future == "" {
+			future = layout
+		}
+	}
+	if future != "" {
+		return future
 	}
 	// Nothing fits all: the lines that do not fit the best one are named.
 	best, most := layouts[0], -1
@@ -226,23 +318,8 @@ func dateLayout(dates []string) string {
 	return best
 }
 
-// fingerprint tells rows apart for which the bank gives no number of its own. The second
-// of two equal rows of a statement is another transaction: two withdrawals of the same
-// amount on one day. 1000 and 1000.00 are the same amount.
-func fingerprint(seen map[string]int, accountID int64, entry *NormalizedStatementEntry) {
-	raw := entry.Amount.Amount.Amount
-	print := func(amount, reference string) string {
-		return generateFingerprint(accountID, entry.Date, amount, reference)
-	}
-	amount := fx.MustDecimal(raw).Round(2).String()
-	entry.Fingerprint = print(amount, entry.Reference)
-	seen[entry.Fingerprint]++
-	if n := seen[entry.Fingerprint]; n > 1 {
-		entry.Fingerprint = print(amount, fmt.Sprintf("%s#%d", entry.Reference, n))
-	} else if entry.Reference == "" {
-		entry.earlier = print(raw, "")
-	}
-}
+// ofxStatement is the start of the statement of one account.
+var ofxStatement = regexp.MustCompile(`(?i)<(CC)?STMTRS>`)
 
 var ofxField = regexp.MustCompile(`(?is)<([A-Z0-9]+)>([^<\r\n]+)`)
 
@@ -254,16 +331,20 @@ func ofxFields(part []byte) map[string]string {
 	return fields
 }
 
-func parseOFX(content []byte, currency string, accountID int64) ([]NormalizedStatementEntry, error) {
+func parseOFX(content []byte, currency string) ([]NormalizedStatementEntry, error) {
 	parts := bytes.Split(content, []byte("<STMTTRN>"))
 	if len(parts) < 2 {
 		return nil, refuseFile("Berkas OFX tidak memiliki transaksi / The OFX file has no transactions")
 	}
-	if own := ofxFields(parts[0])["CURDEF"]; own != "" && !strings.EqualFold(own, currency) {
-		return nil, refuseFile(fmt.Sprintf("Berkas ini dalam %s, rekening ini dalam %s / This file is in %s, the account in %s", own, currency, own, currency))
+	if len(ofxStatement.FindAll(content, -1)) > 1 {
+		return nil, refuseFile("Berkas ini berisi mutasi beberapa rekening; unduh satu berkas per rekening / This file has the statements of several accounts; download one file per account")
+	}
+	for _, field := range ofxField.FindAllSubmatch(content, -1) {
+		if own := strings.TrimSpace(string(field[2])); strings.EqualFold(string(field[1]), "CURDEF") && !strings.EqualFold(own, currency) {
+			return nil, refuseFile(fmt.Sprintf("Berkas ini dalam %s, rekening ini dalam %s / This file is in %s, the account in %s", own, currency, own, currency))
+		}
 	}
 	entries := make([]NormalizedStatementEntry, 0, len(parts)-1)
-	seen := map[string]int{}
 	problems := &StatementError{}
 	for i, body := range parts[1:] {
 		for _, end := range []string{"</STMTTRN>", "</BANKTRANLIST>"} {
@@ -274,6 +355,10 @@ func parseOFX(content []byte, currency string, accountID int64) ([]NormalizedSta
 		date, err := time.Parse("20060102", posted[:min(8, len(posted))])
 		if err != nil {
 			problems.add(i+1, fmt.Sprintf("tanggal %q tidak dikenali", posted), fmt.Sprintf("the date %q is not known", posted))
+			continue
+		}
+		if date.After(tomorrow()) {
+			problems.add(i+1, fmt.Sprintf("tanggal %q belum terjadi", posted), fmt.Sprintf("the date %q is in the future", posted))
 			continue
 		}
 		amount, err := parseStatementAmount(fields["TRNAMT"], currency)
@@ -287,13 +372,11 @@ func parseOFX(content []byte, currency string, accountID int64) ([]NormalizedSta
 			description = fields["MEMO"]
 		}
 		if description == "" {
-			description = "Imported bank statement"
+			description = noDescription
 		}
-		entry := NormalizedStatementEntry{Date: date, Amount: amount, Description: description, Reference: fields["FITID"], External: fields["FITID"]}
-		if entry.External == "" {
-			fingerprint(seen, accountID, &entry)
-		}
-		entries = append(entries, entry)
+		// Some banks start their numbers again with every file, so a number alone does
+		// not tell which row it is.
+		entries = append(entries, NormalizedStatementEntry{Date: date, Amount: amount, Description: description, Reference: fields["FITID"], numbered: fields["FITID"] != ""})
 	}
 	if len(problems.Problems) > 0 {
 		return nil, problems
@@ -317,9 +400,3 @@ func parseStatementAmount(value string, currency string) (automation.ExactAmount
 }
 
 func amountProblem(err error) string { return shared.UserSafeMessage(err) }
-
-func generateFingerprint(accountID int64, date time.Time, amount string, reference string) string {
-	data := fmt.Sprintf("%d|%s|%s|%s", accountID, date.Format("2006-01-02"), amount, reference)
-	hash := sha256.Sum256([]byte(data))
-	return hex.EncodeToString(hash[:])
-}

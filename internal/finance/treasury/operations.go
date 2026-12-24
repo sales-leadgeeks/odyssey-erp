@@ -485,7 +485,7 @@ SELECT EXISTS (
   FROM bank_transactions bt
   JOIN bank_accounts ba ON ba.id = bt.bank_account_id
   WHERE ba.company_id = $1
-    AND bt.status = 'RECONCILED'
+    AND bt.status IN ('RECONCILED', 'MATCHED') -- a row of a statement that was matched with the settlement
     AND (bt.external_reference = $2 OR bt.reference = $2)
 )`, op.CompanyID, op.reconciliationRef).Scan(&matched); err != nil {
 			return err

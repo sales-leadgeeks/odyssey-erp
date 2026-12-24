@@ -100,7 +100,7 @@ var pathRecords = map[string]string{
 	"/finance/ar/invoices/{id}":                         ownedThrough("ar_invoices", "customer_id", "customers"),
 	"/finance/banking/accounts/{id}":                    ownedBy("bank_accounts"),
 	"/finance/banking/transactions/{id}":                ownedThrough("bank_transactions", "bank_account_id", "bank_accounts"),
-	"/finance/banking/pending/{id}":                     ownedThrough("bank_transactions", "bank_account_id", "bank_accounts"),
+	"/finance/banking/imports/{id}":                     ownedThrough("statement_import_runs", "bank_account_id", "bank_accounts"),
 	"/finance/treasury/bank-accounts/{id}":              ownedBy("treasury_supplier_bank_accounts"),
 	"/finance/treasury/batches/{id}":                    ownedBy("treasury_payment_batches"),
 	"/finance/treasury/batches/{id}/items/{item_id}":    ownedThrough("treasury_payment_batch_items", "batch_id", "treasury_payment_batches"),
@@ -536,7 +536,7 @@ func recordKeys(pattern string) (keys, params []string) {
 }
 
 // uuidPaths are the entries of pathRecords whose ids are not numbers.
-var uuidPaths = map[string]bool{"/finance/banking/transactions/{id}": true, "/finance/banking/pending/{id}": true}
+var uuidPaths = map[string]bool{"/finance/banking/transactions/{id}": true}
 
 // pathIDs returns the id as the parameter of the owner query, nil when it
 // cannot be one and the handler will refuse it.

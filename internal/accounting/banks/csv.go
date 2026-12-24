@@ -77,14 +77,14 @@ func ParseCSV(r io.Reader) ([]ParsedStatementLine, error) {
 }
 
 var (
-	groupedByComma = regexp.MustCompile(`^\d{1,3}(,\d{3})+(\.\d*)?$`)
-	groupedByDot   = regexp.MustCompile(`^\d{1,3}(\.\d{3})+,\d*$|^\d{1,3}(\.\d{3}){2,}$`)
+	groupedByComma = regexp.MustCompile(`^[1-9]\d{0,2}(,\d{3})+(\.\d*)?$`)
+	groupedByDot   = regexp.MustCompile(`^[1-9]\d{0,2}(\.\d{3})+,\d*$|^[1-9]\d{0,2}(\.\d{3}){2,}$`)
 	commaDecimal   = regexp.MustCompile(`^\d+,\d{1,2}$`)
 	eitherMeaning  = regexp.MustCompile(`^[1-9]\d{0,2}\.\d{3}$`)
 )
 
 // marked matches an amount that says by a word whether money went out or came in.
-var marked = regexp.MustCompile(`(?i)^([^a-z]*[0-9][^a-z]*)(DB|DR|D|CR|K)$`)
+var marked = regexp.MustCompile(`(?i)^([^a-z]*[0-9][^a-z]*)(DB|DR|D|CR|C|K)$`)
 
 func statementAmount(raw string) (float64, error) {
 	text, err := StatementAmount(raw)

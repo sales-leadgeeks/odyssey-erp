@@ -11,20 +11,31 @@
         <div class="page-header__actions"><a class="btn btn--secondary" href="/finance/banking/accounts">Semua rekening / All accounts</a></div>
     </header>
     <div class="page-content">
+        {{ if not (and $a.IsActive $a.LedgerActive) }}
+        <div class="feedback feedback--info mb-6" role="status"><div class="feedback__content"><p>Rekening ini atau akun buku besarnya tidak aktif; tidak ada yang dapat dicatat. / This account or its ledger account is not active; nothing can be recorded.</p></div></div>
+        {{ end }}
         {{ if $s.Waiting }}
         <section class="card mb-6" role="status">
             <p><strong>{{ $s.Waiting }}</strong> <span>transaksi dari mutasi bank belum dijurnal, senilai / transactions of statements have no journal yet, worth</span> {{ formatCurrency $a.Currency $s.Unbooked }}.</p>
-            <p class="text-muted text-sm">Jurnal dengan memilih akun lawannya. Bila uangnya sudah dicatat di rekening ini, cocokkan dengan transaksi itu supaya tidak terhitung dua kali. Bila dokumen lain, seperti penerimaan pelanggan, sudah mencatatnya, tandai cocok. / Post one by choosing its other account. When the money has been recorded in this account before, match it with that transaction, so that it does not count twice. When another document, such as a customer receipt, has recorded it, mark it as reconciled.</p>
+            <p class="text-muted text-sm">Untuk menjurnal, centang barisnya dan pilih akun lawannya. Bila uangnya sudah dicatat di rekening ini, cocokkan dengan transaksi itu supaya tidak terhitung dua kali. Bila dokumen lain, seperti penerimaan pelanggan, sudah mencatatnya, tandai cocok. / To post some, tick them and choose their other account. When the money has been recorded in this account before, match it with that transaction, so that it does not count twice. When another document, such as a customer receipt, has recorded it, mark it as reconciled.</p>
         </section>
         {{ end }}
         <section class="card card-table mb-6">
+            {{ $post := and $s.Waiting (pathAllowed "/finance/banking/pending") }}
+            {{ if $post }}
+            <form class="form-grid mb-6" id="post-rows" method="post" action="/finance/banking/pending">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="bank_account_id" value="{{ $a.ID }}">
+                <label class="form-group"><span class="form-label">Akun lawan untuk baris yang dicentang / Other account for the ticked rows</span><select class="form-select" name="contra_account_id" required><option value="">-- pilih / choose --</option>{{ range .Data.Ledger }}{{ if ne .ID $a.GLAccountID }}<option value="{{ .ID }}">{{ .Code }} {{ .Name }}</option>{{ end }}{{ end }}</select></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Jurnal / Post</button></div>
+            </form>
+            {{ end }}
             <div class="table-wrap">
                 <table class="table">
                     <thead><tr><th scope="col">Tanggal / Date</th><th scope="col">Keterangan / Description</th><th scope="col">Status</th><th scope="col" class="numeric-right">Jumlah / Amount</th><th scope="col" class="numeric-right">Saldo / Balance</th><th scope="col"></th></tr></thead>
                     <tbody>
                         {{ range .Data.Transactions }}
                         <tr>
-                            <td>{{ formatDate .Date }}</td>
+                            <td>{{ if and $post .Waiting }}<label><input class="check__input" type="checkbox" name="row" value="{{ .ID }}" form="post-rows"> {{ formatDate .Date }}</label>{{ else }}{{ formatDate .Date }}{{ end }}</td>
                             <td>{{ .Description }}{{ if .Reference }}<br><small class="text-muted">{{ .Reference }}</small>{{ end }}</td>
                             <td>{{ if .Waiting }}<span class="badge badge--warning">Menunggu jurnal / Waiting</span>{{ else if eq .Status "RECONCILED" }}<span class="badge badge--info">Cocok / Reconciled</span>{{ else if .Matched }}<span class="badge">Terhitung di transaksi lain / Counted in another one</span>{{ else if .JournalID }}<span class="badge badge--success">Dijurnal / Posted</span>{{ else }}<span class="badge badge--success">Dicatat / Recorded</span>{{ end }}{{ if .JournalID }}<br><a href="/accounting/journals/{{ val .JournalID }}">Jurnal / Journal</a>{{ end }}</td>
                             <td class="numeric-right {{ if .Out }}text-danger{{ else }}text-success{{ end }}">{{ formatCurrency $a.Currency .Amount }}</td>
@@ -35,13 +46,6 @@
                                     <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
                                     <select class="form-select" name="same_as" required aria-label="Sudah dicatat sebagai / Recorded as">{{ range .Same }}<option value="{{ .ID }}">{{ formatDate .Date }} {{ .Description }}</option>{{ end }}</select>
                                     <button class="btn btn--primary btn--sm" type="submit">Cocokkan / Match</button>
-                                </form>
-                                {{ end }}
-                                {{ if and .Waiting (pathAllowed "/finance/banking/pending") }}
-                                <form class="button-group" method="post" action="/finance/banking/pending/{{ .ID }}">
-                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="bank_account_id" value="{{ $a.ID }}">
-                                    <select class="form-select" name="contra_account_id" required aria-label="Akun lawan / Other account"><option value="">-- akun lawan / other account --</option>{{ range $.Data.Ledger }}{{ if ne .ID $a.GLAccountID }}<option value="{{ .ID }}">{{ .Code }} {{ .Name }}</option>{{ end }}{{ end }}</select>
-                                    <button class="btn btn--primary btn--sm" type="submit">Jurnal / Post</button>
                                 </form>
                                 {{ end }}
                                 {{ if not (or .Matched (eq .Status "RECONCILED")) }}
@@ -70,6 +74,18 @@
                 <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Periksa / Check</button></div>
             </form>
             <p class="text-muted text-sm">Kolom CSV: tanggal, jumlah (atau debit dan kredit), keterangan, referensi. Anda melihat hasilnya dahulu; tidak ada yang disimpan sebelum itu. / CSV columns: date, amount (or debit and credit), description, reference. You see the result first; nothing is saved before that.</p>
+            {{ if .Data.Imports }}
+            <div class="table-wrap mt-6">
+                <table class="table">
+                    <thead><tr><th scope="col">Impor terakhir / Latest imports</th><th scope="col">Tanggal / Date</th><th scope="col">Oleh / By</th><th scope="col" class="numeric-right">Baris / Rows</th><th scope="col"></th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Imports }}
+                        <tr><td>{{ .Filename }}</td><td>{{ formatDate .At }}</td><td>{{ or .By "-" }}</td><td class="numeric-right">{{ .Rows }}</td><td>{{ if and .Unused (pathAllowed "/finance/banking/imports") }}<form method="post" action="/finance/banking/imports/{{ .ID }}/undo"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button class="btn btn--secondary btn--sm" type="submit">Batalkan impor / Undo import</button></form>{{ end }}</td></tr>
+                        {{ end }}
+                    </tbody>
+                </table>
+            </div>
+            {{ end }}
         </section>
         <section class="card">
             <div class="card__header"><h2 class="card__title">Catat transaksi / Record a transaction</h2></div>

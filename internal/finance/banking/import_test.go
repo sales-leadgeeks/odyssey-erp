@@ -12,7 +12,7 @@ import (
 // read returns the rows of a statement as text, or what is wrong with it.
 func read(t *testing.T, name, content string) string {
 	t.Helper()
-	entries, err := ParseStatement(name, []byte(content), "IDR", 1)
+	entries, err := ParseStatement(name, []byte(content), "IDR")
 	var wrong *StatementError
 	if errors.As(err, &wrong) {
 		return "refused: " + strings.Join(wrong.Problems, "; ")
@@ -51,6 +51,18 @@ func TestStatementsInCSV(t *testing.T) {
 		"both columns":     {"date,debit,credit\n2026-07-01,1,2\n", "refused: Baris 2"},
 		"mixed dates":      {"date,amount\n2026-07-01,1\n2026-07-02,1\n03/07/2026,1\n", "refused: Baris 4: tanggal \"03/07/2026\" tidak dikenali / Line 4: the date \"03/07/2026\" is not known"},
 		"every bad line":   {"date,amount\n2026-07-01,x\n2026-07-02,1\n2026-07-03,y\n", "Baris 4"},
+		"unquoted":         {"date,amount,description\n2026-07-01,1,500.00,Payment\n", "refused: Baris 2: kolomnya lebih banyak"},
+		"unquoted decimal": {"tanggal,keterangan,jumlah\n01/07/2026,Bayar,-1,500,000.00\n", "refused: Baris 2: kolomnya lebih banyak"},
+		"empty at the end": {"date,amount\n2026-07-01,1,,\n", "2026-07-01 1 Imported bank statement "},
+		"unnamed sign":     {"Tanggal Transaksi,Keterangan,Cabang,Jumlah,,Saldo\n01/07/2026,TRSF,0000,\"100,000.00\",DB,\"900,000.00\"\n02/07/2026,GAJI,0000,\"5,000.00\",CR,\"905,000.00\"\n", "2026-07-01 -100000.00 TRSF \n2026-07-02 5000.00 GAJI "},
+		"named sign":       {"Tanggal,Keterangan,Jumlah,D/K\n01/07/2026,x,5,D\n01/07/2026,y,6,K\n", "2026-07-01 -5 x \n2026-07-01 6 y "},
+		"sign left out":    {"Tanggal,Jumlah,D/K\n01/07/2026,5,D\n01/07/2026,6,\n", "refused: Baris 3"},
+		"sign with a name": {"Tanggal,Jumlah,Mutasi\n01/07/2026,5,DB\n", "refused: Kolom \"Mutasi\" berisi DB atau CR"},
+		"three amounts":    {"date,amount,debit,credit\n2026-07-01,2500,2500,0\n", "refused: Ada kolom jumlah dan juga"},
+		"tabs":             {"date\tdescription\tdebit\tcredit\n2026-07-01\tFee\t5\t\n2026-07-02\tIn\t\t7\n", "2026-07-01 -5 Fee \n2026-07-02 7 In "},
+		"older Windows":    {"date,amount,description\n2026-07-01,1,Caf\xe9\n", "2026-07-01 1 Café "},
+		"UTF-16":           {"d\x00a\x00t\x00e\x00", "refused: Berkas ini bukan teks biasa"},
+		"grouped zero":     {"date,amount\n2026-07-01,\"0,500\"\n", "refused: Baris 2"},
 		"too short a line": {"date,amount,description\n2026-07-01\n", "refused: Baris 2"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -66,6 +78,21 @@ func TestStatementsInCSV(t *testing.T) {
 	require.Less(t, len(long), 5000, "not every mistake of a file that is all wrong")
 }
 
+func TestADateIsNotInTheFuture(t *testing.T) {
+	now := time.Now()
+	month := func(day time.Time) string { return day.Format("01/02/2006") }
+	// A day of last month that also reads as one, and when its month is later than this
+	// one, only months can come first.
+	past := time.Date(now.Year()-1, time.December, 7, 0, 0, 0, 0, time.UTC)
+	require.Equal(t, past.Format(time.DateOnly)+" 1 Imported bank statement ", read(t, "s.csv", "date,amount\n"+past.Format("02/01/2006")+",1\n"))
+	coming := now.AddDate(0, 0, 40)
+	require.Contains(t, read(t, "s.csv", "date,amount\n"+coming.Format(time.DateOnly)+",1\n"), "is in the future")
+	if day := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, 11); now.Month() < 12 && !day.After(now) {
+		require.Equal(t, day.Format(time.DateOnly)+" 1 Imported bank statement ", read(t, "s.csv", "date,amount\n"+month(day)+",1\n"))
+	}
+	require.Contains(t, read(t, "s.ofx", "<OFX><STMTTRN><DTPOSTED>"+coming.Format("20060102")+"<TRNAMT>1</STMTTRN></OFX>"), "is in the future")
+}
+
 func TestStatementsInOFX(t *testing.T) {
 	file := func(head, rows string) string {
 		return "<OFX><CURDEF>" + head + "<BANKTRANLIST>" + rows + "</BANKTRANLIST></OFX>"
@@ -74,27 +101,7 @@ func TestStatementsInOFX(t *testing.T) {
 	require.Contains(t, read(t, "statement.qfx", file("USD", "<STMTTRN><DTPOSTED>20260703<TRNAMT>1<FITID>A</STMTTRN>")), "This file is in USD, the account in IDR")
 	require.Contains(t, read(t, "statement.ofx", file("IDR", "<STMTTRN><DTPOSTED>2026<TRNAMT>1<FITID>A</STMTTRN>")), "refused: Baris 1")
 	require.Contains(t, read(t, "statement.ofx", "<OFX></OFX>"), "refused: Berkas OFX")
-}
-
-// Rows are the same when they come again, and two equal rows of one statement are two.
-func TestRowsAreToldApart(t *testing.T) {
-	const file = "date,amount,description\n2026-07-01,-100000,ATM\n2026-07-01,-100000,ATM\n2026-07-01,-50000,ATM\n"
-	prints := func() (found []string) {
-		entries, err := ParseStatement("s.csv", []byte(file), "IDR", 1)
-		require.NoError(t, err)
-		for _, entry := range entries {
-			found = append(found, entry.Fingerprint)
-		}
-		return found
-	}
-	first := prints()
-	require.Equal(t, first, prints())
-	require.NotEqual(t, first[0], first[1])
-	require.NotEqual(t, first[0], first[2])
-	padded, err := ParseStatement("s.csv", []byte(strings.ReplaceAll(file, "0,ATM", "0.00,ATM")), "IDR", 1)
-	require.NoError(t, err)
-	require.Equal(t, first[1], padded[1].Fingerprint, "the same amount, written in another way")
-	other, err := ParseStatement("s.csv", []byte(file), "IDR", 2)
-	require.NoError(t, err)
-	require.NotEqual(t, first[0], other[0].Fingerprint, "another account")
+	one := "<STMTRS><CURDEF>IDR<BANKTRANLIST><STMTTRN><DTPOSTED>20260703<TRNAMT>1<FITID>A</STMTTRN></BANKTRANLIST></STMTRS>"
+	require.Contains(t, read(t, "statement.ofx", "<OFX>"+one+"</OFX>"), "2026-07-03 1")
+	require.Contains(t, read(t, "statement.ofx", "<OFX>"+one+strings.ReplaceAll(one, "IDR", "USD")+"</OFX>"), "several accounts")
 }
