@@ -22,11 +22,13 @@ var (
 	errCurrency = errors.New("rates: currency")
 	errDate     = errors.New("rates: date")
 	errReason   = errors.New("rates: reason")
+	errRate     = errors.New("rates: rate is too large")
 )
 
 func init() {
 	shared.RegisterUserSafeMessage(errCurrency, "Isi kode tiga huruf dari mata uang lain, misalnya USD / Enter the three-letter code of another currency, such as USD")
-	shared.RegisterUserSafeMessage(errDate, "Pilih tanggal sampai hari ini / Choose a date up to today")
+	shared.RegisterUserSafeMessage(errDate, "Pilih tanggal dari tahun 2000 sampai hari ini / Choose a date from 2000 up to today")
+	shared.RegisterUserSafeMessage(errRate, "Kurs terlalu besar; periksa arahnya / The rate is too large; check its direction")
 	shared.RegisterUserSafeMessage(errReason, "Tulis sumber atau alasan kurs ini / Enter the source of or the reason for this rate")
 	shared.RegisterUserSafeMessage(fx.ErrInvalidRate, "Kurs harus lebih dari nol / The rate must be more than zero")
 }
@@ -97,6 +99,12 @@ func (h *Handler) enter(w http.ResponseWriter, r *http.Request) {
 	}
 	in, err := entered(r)
 	if err == nil {
+		var used bool
+		if err = h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM companies WHERE base_currency=$1)`, in.Base).Scan(&used); err == nil && !used {
+			err = errCurrency
+		}
+	}
+	if err == nil {
 		in.ActorID = scope.UserID
 		err = fx.NewRepository(h.pool).EnterRate(r.Context(), in)
 	}
@@ -120,7 +128,7 @@ func entered(r *http.Request) (fx.EnteredRate, error) {
 	if in.Quote, err = fx.Currency(r.PostFormValue("quote")); err != nil || in.Quote == in.Base {
 		return in, errCurrency
 	}
-	if in.Day, err = time.Parse("2006-01-02", r.PostFormValue("date")); err != nil || in.Day.After(time.Now()) {
+	if in.Day, err = time.Parse("2006-01-02", r.PostFormValue("date")); err != nil || in.Day.After(time.Now()) || in.Day.Year() < 2000 {
 		return in, errDate
 	}
 	text, err := shared.ParseAmountText(r.PostFormValue("rate"))
@@ -129,6 +137,9 @@ func entered(r *http.Request) (fx.EnteredRate, error) {
 	}
 	if in.Rate, err = fx.ParseDecimal(text); err != nil {
 		return in, err
+	}
+	if in.Rate.Cmp(fx.MustDecimal("9999999999")) > 0 {
+		return in, errRate
 	}
 	if in.Reason == "" {
 		return in, errReason

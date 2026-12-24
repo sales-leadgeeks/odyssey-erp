@@ -2,8 +2,10 @@ package banks
 
 import (
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -56,12 +58,10 @@ func ParseCSV(r io.Reader) ([]ParsedStatementLine, error) {
 		}
 
 		desc := strings.TrimSpace(record[1])
-		amountStr := strings.TrimSpace(record[2])
-		amountStr = strings.ReplaceAll(amountStr, ",", "") // Remove commas
-
-		amount, err := shared.ParseAmount(amountStr)
+		amount, err := statementAmount(record[2])
 		if err != nil {
-			return nil, fmt.Errorf("invalid amount %q: %w", amountStr, err)
+			row, _ := reader.FieldPos(2)
+			return nil, fmt.Errorf("line %d: amount %q: %w", row, record[2], err)
 		}
 
 		ref := strings.TrimSpace(record[3])
@@ -75,4 +75,44 @@ func ParseCSV(r io.Reader) ([]ParsedStatementLine, error) {
 	}
 
 	return lines, nil
+}
+
+var (
+	groupedByComma = regexp.MustCompile(`^\d{1,3}(,\d{3})+(\.\d*)?$`)
+	groupedByDot   = regexp.MustCompile(`^\d{1,3}(\.\d{3})+,\d*$|^\d{1,3}(\.\d{3}){2,}$`)
+	commaDecimal   = regexp.MustCompile(`^\d+,\d{1,2}$`)
+	eitherMeaning  = regexp.MustCompile(`^[1-9]\d{0,2}\.\d{3}$`)
+)
+
+// statementAmount reads an amount as banks write it: 1,000.50 and 1.000,50, with
+// or without a sign. What could be a thousand or one is refused, for a guess
+// would be wrong by a thousand.
+func statementAmount(raw string) (float64, error) {
+	text := strings.ReplaceAll(strings.TrimSpace(raw), " ", "")
+	sign := ""
+	if strings.HasPrefix(text, "-") {
+		sign = "-"
+	}
+	text = strings.TrimLeft(text, "+-")
+	switch {
+	case groupedByComma.MatchString(text):
+		text = strings.ReplaceAll(text, ",", "")
+	case groupedByDot.MatchString(text):
+		text = strings.ReplaceAll(strings.ReplaceAll(text, ".", ""), ",", ".")
+	case commaDecimal.MatchString(text):
+		text = strings.ReplaceAll(text, ",", ".")
+	case eitherMeaning.MatchString(text):
+		return 0, errAmbiguousAmount
+	}
+	text = strings.TrimSuffix(text, ".")
+	if strings.HasPrefix(text, ".") {
+		text = "0" + text
+	}
+	return shared.ParseAmount(sign + text)
+}
+
+var errAmbiguousAmount = errors.New("banks: amount could be thousands or decimals")
+
+func init() {
+	shared.RegisterUserSafeMessage(errAmbiguousAmount, "Jumlah seperti 1.000 dapat berarti seribu atau satu; tulis 1000 atau 1000.00 di berkas / An amount such as 1.000 could be a thousand or one; write 1000 or 1000.00 in the file")
 }

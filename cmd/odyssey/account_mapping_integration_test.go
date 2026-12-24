@@ -51,6 +51,26 @@ func TestAccountsOfAutomaticPostingsCanBeChosen(t *testing.T) {
 	c.do(http.MethodPost, page, form(bank), nil)
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='account_mapping' AND entity_id='AR:ar.payment.cash' AND actor_id=$1 AND meta->>'to'=$2`, admin, bank), "saving the same again changes nothing")
 	require.NotContains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "AR:ar.payment.cash-missing")
+
+	// Two have the page open. The second changes something else, and does not
+	// take back what the first has saved; on the same account it is told.
+	till := account("TILL", "ASSET", nil)
+	opened := func(cash, revenue string) url.Values {
+		return url.Values{"opened:AR:ar.payment.cash": {bank}, "AR:ar.payment.cash": {cash}, "opened:AR:ar.invoice.revenue": {f.text(`SELECT account_id::text FROM account_mappings WHERE key='ar.invoice.revenue'`)}, "AR:ar.invoice.revenue": {revenue}}
+	}
+	second := opened(bank, sales)
+	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, page, opened(till, ""), nil).Code)
+	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, page, second, nil).Code)
+	require.Equal(t, till, mapped())
+	require.Equal(t, sales, f.text(`SELECT account_id::text FROM account_mappings WHERE key='ar.invoice.revenue'`))
+	w := c.do(http.MethodPost, page, opened(account("SAFE", "ASSET", nil), ""), nil)
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.Contains(t, w.Body.String(), "Somebody has changed this account")
+	require.Equal(t, till, mapped())
+
+	// An account that is not active any more takes no postings.
+	f.exec(`UPDATE accounts SET is_active=FALSE WHERE id=$1::bigint`, till)
+	require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "AR:ar.payment.cash-missing")
 }
 
 // TestARateCanBeEntered: a document in a foreign currency waits for one.
@@ -73,7 +93,10 @@ func TestARateCanBeEntered(t *testing.T) {
 	for name, wrong := range map[string]url.Values{
 		"three-letter code":    form("DOLLAR", today, "1", "x"),
 		"another currency":     form("IDR", today, "1", "x"),
-		"date up to today":     form("USD", time.Now().AddDate(0, 0, 2).Format("2006-01-02"), "1", "x"),
+		"rate is too large":    form("USD", today, "99999999999999", "x"),
+		"from 2000 up to":      form("USD", "1900-01-01", "1", "x"),
+		"another currency,":    {"base": {"XXX"}, "quote": {"USD"}, "date": {today}, "rate": {"1"}, "reason": {"x"}},
+		"date from 2000":       form("USD", time.Now().AddDate(0, 0, 2).Format("2006-01-02"), "1", "x"),
 		"more than zero":       form("USD", today, "0", "x"),
 		"plain number":         form("USD", today, "NaN", "x"),
 		"reason for this rate": form("USD", today, "1", " "),

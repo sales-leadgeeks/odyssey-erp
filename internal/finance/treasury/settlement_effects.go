@@ -546,7 +546,7 @@ func resolveSettlementFX(ctx context.Context, tx pgx.Tx, resolver SettlementFXRe
 		)
 		SELECT rate, rate_date, source, fetched_at, inverse
 		FROM candidates
-		ORDER BY priority, rate_date DESC, fetched_at DESC
+		ORDER BY priority, rate_date DESC, (source = 'MANUAL') DESC, fetched_at DESC
 		LIMIT 1`, base, quote, date).Scan(&raw, &rateDate, &source, &fetchedAt, &inverse)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fx.FXQuote{}, fmt.Errorf("%w: %s/%s on %s", ErrSettlementFXRateRequired, base, quote, date.Format("2006-01-02"))

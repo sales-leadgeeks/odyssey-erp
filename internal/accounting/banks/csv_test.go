@@ -32,3 +32,23 @@ func TestParseCSV(t *testing.T) {
 	require.Equal(t, "Payment to Vendor B", lines[1].Description)
 	require.Equal(t, "REF-002", lines[1].Reference)
 }
+
+func TestStatementAmountsAsBanksWriteThem(t *testing.T) {
+	for text, want := range map[string]float64{
+		"1000": 1000, "-1000.50": -1000.5, "+1000.00": 1000, ".50": 0.5, "100.": 100, "1,000,000.25": 1000000.25, "1,000": 1000,
+		"1.000.000": 1000000, "-1.250,75": -1250.75, "1.000.000,5": 1000000.5, "12,5": 12.5, "0.125": 0.125, "1 500 000": 1500000,
+	} {
+		if got, err := statementAmount(text); err != nil || got != want {
+			t.Errorf("statementAmount(%q) = %v, %v, want %v", text, got, err, want)
+		}
+	}
+	for _, text := range []string{"", "1.000", "-25.500", "NaN", "Inf", "abc", "1,00,000", "1.00.000", "1e9"} {
+		if got, err := statementAmount(text); err == nil {
+			t.Errorf("statementAmount(%q) = %v, want an error", text, got)
+		}
+	}
+	_, err := ParseCSV(strings.NewReader("Date,Description,Amount,Reference\n2026-01-02,a,100,r\n2026-01-03,b,1.000,r\n"))
+	if err == nil || !strings.Contains(err.Error(), "line 3") {
+		t.Errorf("ParseCSV error = %v, want the line", err)
+	}
+}

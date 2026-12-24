@@ -100,6 +100,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   and would have stored the inverse of what the documents expect. Rates are stored
   as the value of one foreign unit in the base currency, and invoices and payments
   in a foreign currency can be posted from the pages.
+- Bank statements with amounts such as `1.250.000,75` were refused or read wrongly.
+  The import takes both ways of writing, names the line it cannot read, and refuses
+  `1.000`, which could be a thousand or one.
 - Exchange rates can be entered under Finance, Exchange rates (not in
   `v0.10-core`), by whoever holds `finance.fx.override` and may change what all
   companies share. For its day an entered rate goes before a fetched one.
