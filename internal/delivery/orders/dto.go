@@ -26,6 +26,9 @@ type CreateLineReq struct {
 
 // UpdateRequest represents request to update delivery order (DRAFT only).
 type UpdateRequest struct {
+	// Seen is when the draft had last been changed for the page that sends this. A
+	// request without it changes the draft as it is.
+	Seen           *time.Time       `json:"seen,omitempty"`
 	DeliveryDate   *time.Time       `json:"delivery_date,omitempty"`
 	DriverName     *string          `json:"driver_name,omitempty"`
 	VehicleNumber  *string          `json:"vehicle_number,omitempty"`

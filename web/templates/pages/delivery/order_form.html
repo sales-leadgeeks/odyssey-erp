@@ -27,6 +27,7 @@
         <form method="post" action="/delivery/orders{{ if $d }}/{{ $d.ID }}/edit{{ end }}">
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
             {{ if $so }}<input type="hidden" name="sales_order_id" value="{{ $so.ID }}"><input type="hidden" name="warehouse_id" value="{{ .Data.WarehouseID }}">{{ end }}
+            {{ if $d }}<input type="hidden" name="seen" value="{{ $e.Seen }}">{{ end }}
             <section class="card card-table mb-6">
                 <div class="card__header"><h2 class="card__title">Barang / Items</h2></div>
                 <div class="table-wrap">
@@ -43,7 +44,7 @@
                                 <td><input class="form-input" type="number" name="quantity[]" min="0" max="{{ .Remaining }}" step="0.0001" value="{{ .Quantity }}" aria-label="Jumlah kirim / Quantity to deliver: {{ .Name }}"></td>
                                 <td><input class="form-input" name="line_notes[]" value="{{ .Notes }}" maxlength="500" aria-label="Catatan / Note: {{ .Name }}"></td>
                             </tr>
-                            {{ else }}<tr><td colspan="7" class="table-empty">Tidak ada yang tersisa untuk dikirim. / Nothing is left to deliver.</td></tr>{{ end }}
+                            {{ else }}<tr><td colspan="7" class="table-empty">{{ if .Data.Reason }}{{ .Data.Reason }}{{ else }}Tidak ada yang tersisa untuk dikirim. / Nothing is left to deliver.{{ end }}</td></tr>{{ end }}
                         </tbody>
                     </table>
                 </div>

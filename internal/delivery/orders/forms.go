@@ -25,6 +25,11 @@ type OrderToDeliver struct {
 	Lines            int // with something left
 }
 
+// Deliverable reports whether goods of the order may leave.
+func (o OrderToDeliver) Deliverable() bool {
+	return o.Status == "CONFIRMED" || o.Status == "PROCESSING"
+}
+
 // LineToDeliver is a line of a sales order. Quantities are exact text; Remaining is what
 // a delivery may still take: ordered, less delivered, less reserved by others.
 type LineToDeliver struct {
@@ -44,16 +49,20 @@ const lineLeft = ` CROSS JOIN LATERAL (SELECT COALESCE(SUM(dl.quantity_to_delive
 
 const orderColumns = `o.id,o.doc_number,c.name,o.order_date::timestamptz,o.status::text`
 
-// Orders lists confirmed sales orders with goods left to deliver, oldest first.
-func (f *Forms) Orders(ctx context.Context, companyID int64, search string) ([]OrderToDeliver, error) {
+const mostOrders = 100
+
+// Orders lists confirmed sales orders with goods left to deliver, oldest first, and
+// whether there are more.
+func (f *Forms) Orders(ctx context.Context, companyID int64, search string) ([]OrderToDeliver, bool, error) {
 	rows, err := f.pool.Query(ctx, `SELECT `+orderColumns+`,COUNT(*)::int FROM sales_orders o JOIN customers c ON c.id=o.customer_id JOIN sales_order_lines l ON l.sales_order_id=o.id`+lineLeft+`
 		WHERE o.company_id=$1 AND o.status::text IN ('CONFIRMED','PROCESSING') AND l.quantity-l.quantity_delivered-open.quantity>0
 		AND ($2='' OR POSITION(LOWER($2) IN LOWER(o.doc_number||' '||c.name))>0)
-		GROUP BY o.id,c.name ORDER BY o.order_date,o.id LIMIT 100`, companyID, strings.TrimSpace(search), int64(0))
+		GROUP BY o.id,c.name ORDER BY o.order_date,o.id LIMIT $4`, companyID, strings.TrimSpace(search), int64(0), mostOrders+1)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[OrderToDeliver])
+	orders, err := pgx.CollectRows(rows, pgx.RowToStructByPos[OrderToDeliver])
+	return orders[:min(len(orders), mostOrders)], len(orders) > mostOrders, err
 }
 
 // Lines returns a sales order of the company and its lines. except is a delivery order

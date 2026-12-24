@@ -117,8 +117,8 @@ func TestUpdateRejectsQuantityReservedByOtherOrders(t *testing.T) {
 }
 
 // TestUpdateLockOrder: Update locks the sales order lines, then the delivery
-// order row through the conditional DRAFT update, then reads deliverable and
-// open quantities through the transaction before replacing the lines.
+// order row through the conditional DRAFT update, then reads its lines and the
+// deliverable and open quantities through the transaction before replacing the lines.
 func TestUpdateLockOrder(t *testing.T) {
 	repo := reserveRepo()
 	svc, _ := newTransitionService(repo)
@@ -127,7 +127,7 @@ func TestUpdateLockOrder(t *testing.T) {
 	notes := "gate 2"
 	_, err := svc.Update(context.Background(), 10, 1, UpdateRequest{Notes: &notes, Lines: &lines})
 	require.NoError(t, err)
-	require.Equal(t, []string{"lock-so-lines:33", "status:[DRAFT]->DRAFT", "deliverable", "open:33/10", "delete-lines", "insert-line:70", "commit"}, repo.log)
+	require.Equal(t, []string{"lock-so-lines:33", "status:[DRAFT]->DRAFT", "do-lines", "deliverable", "open:33/10", "delete-lines", "insert-line:70", "commit"}, repo.log)
 	require.Equal(t, &notes, repo.updates[0]["notes"], "field updates ride on the conditional update")
 }
 

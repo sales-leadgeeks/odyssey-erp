@@ -3,6 +3,7 @@ package orders
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -25,6 +26,8 @@ var (
 	// ErrStatusChanged: the document's status changed between the check and
 	// the conditional status update (a concurrent action won); reload it.
 	ErrStatusChanged = errors.New("delivery document status changed; reload and try again")
+	// ErrEdited: somebody saved the draft after the page of this request was opened.
+	ErrEdited = errors.New("delivery order was edited after it was opened")
 
 	// Validation errors.
 	ErrEmptyLines          = errors.New("at least one line is required")
@@ -76,6 +79,32 @@ var (
 	ErrInventoryFailed = errors.New("inventory service operation failed")
 )
 
+// LineError is what is wrong with one line of a delivery.
+type LineError struct {
+	SalesOrderLineID int64
+	Err              error
+}
+
+func (e *LineError) Error() string {
+	return fmt.Sprintf("sales order line %d: %v", e.SalesOrderLineID, e.Err)
+}
+func (e *LineError) Unwrap() error { return e.Err }
+
+// explain tells the user what is wrong, and with which product. products holds the names
+// by sales order line.
+func explain(err error, products map[int64]string) string {
+	message := shared.UserSafeMessage(err)
+	var line *LineError
+	if !errors.As(err, &line) || products[line.SalesOrderLineID] == "" {
+		return message
+	}
+	product := products[line.SalesOrderLineID]
+	if indonesian, english, both := strings.Cut(message, " / "); both {
+		return fmt.Sprintf("%s: %s / %s: %s", product, indonesian, product, english)
+	}
+	return product + ": " + message
+}
+
 func init() {
 	const stale = "Statusnya sudah berubah; muat ulang halaman / Its status has changed; reload the page"
 	for err, text := range map[error]string{
@@ -85,6 +114,7 @@ func init() {
 		ErrCannotDeliver:          stale,
 		ErrCannotCancel:           stale,
 		ErrStatusChanged:          stale,
+		ErrEdited:                 "Surat jalan ini sudah diubah sejak halaman ini dibuka; buka lagi dan ulangi perubahan Anda / This delivery order was changed after you opened this page; open it again and repeat your change",
 		ErrEmptyLines:             "Masukkan jumlah untuk setidaknya satu baris / Enter a quantity for at least one line",
 		ErrNoLines:                "Surat jalan ini tidak memiliki baris / This delivery order has no lines",
 		ErrInvalidQuantity:        "Jumlah harus lebih besar dari nol / A quantity has to be more than zero",
@@ -96,7 +126,7 @@ func init() {
 		ErrProductMismatch:        "Barang tidak sesuai dengan pesanan; muat ulang halaman / The product is not that of the order; reload the page",
 		ErrReturnExceedsDelivered: "Jumlah retur melebihi yang dikirim / More is returned than was delivered",
 		ErrNoDeliverableLines:     "Pesanan ini sudah terkirim seluruhnya / This order has been delivered in full",
-		ErrSONotDeliverable:       "Pesanan penjualan harus dikonfirmasi dahulu / The sales order has to be confirmed first",
+		ErrSONotDeliverable:       "Hanya pesanan penjualan yang sudah dikonfirmasi dan belum selesai yang dapat dikirim / Only a sales order that is confirmed and not finished can be delivered",
 		ErrCompanyMismatch:        "Pesanan penjualan tidak ditemukan di perusahaan ini / The sales order was not found in this company",
 		ErrWarehouseNotFound:      "Gudang tidak ditemukan di perusahaan ini / The warehouse was not found in this company",
 		ErrRestockWarehouse:       "Gudang penerima tidak ditemukan di perusahaan ini / The receiving warehouse was not found in this company",

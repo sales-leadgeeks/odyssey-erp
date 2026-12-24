@@ -7,12 +7,15 @@ import (
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 )
 
+// smallestQuantity is what the column still stores as more than zero.
+const smallestQuantity = 0.00005
+
 // checkQuantity refuses a quantity that is not above zero (NaN included:
 // NaN fails every comparison, and Postgres orders 'NaN'::numeric above every
 // number, so a stored NaN would pass the column's > 0 check and then disable
 // the over-delivery guard) or that NUMERIC(14,4) cannot hold (+Inf included).
 func checkQuantity(q float64) error {
-	if !(q > 0) {
+	if !(q >= smallestQuantity) {
 		return ErrInvalidQuantity
 	}
 	if q > salesshared.MaxQuantity {

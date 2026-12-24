@@ -97,6 +97,7 @@ func (t *transitionTx) LockSalesOrderLines(_ context.Context, salesOrderID int64
 	return nil
 }
 
+func (t *transitionTx) UnchangedSince(context.Context, int64, time.Time) error { return nil }
 func (t *transitionTx) LockDeliveryOrder(context.Context, int64) (Status, error) {
 	t.r.log = append(t.r.log, "lock-do")
 	if t.r.lockedStatus != nil {

@@ -4,9 +4,12 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -116,5 +119,106 @@ func TestADeliveryFromTheFormToTheReturn(t *testing.T) {
 		require.NotContains(t, page, path+`"`)
 		_, page = get(c, "/delivery/orders?date_from=2031-01-07&date_to=2031-01-07")
 		require.Contains(t, page, path+`"`)
+	})
+}
+
+// TestSavingADraftLosesNothing: neither what a colleague saved meanwhile, nor lines from
+// before a warehouse was chosen per line.
+func TestSavingADraftLosesNothing(t *testing.T) {
+	onBothProfiles(t, func(t *testing.T, f *httpSuite, _ bool) {
+		company, customer, _ := f.company("A")
+		warehouse := f.warehouse(company, "W1")
+		f.warehouse(company, "W2")
+		apple, pear := f.product(company, "Apple"), f.product(company, "Pear")
+		user, c := f.everything("clerk", company)
+		f.exec(`INSERT INTO inventory_balances(warehouse_id,product_id,qty,avg_cost) VALUES($1,$2,100,5),($1,$3,1,5)`, warehouse, apple, pear)
+		order := func(status string) int64 {
+			return f.id(`INSERT INTO sales_orders(doc_number,company_id,customer_id,order_date,status,created_by) VALUES('SO-'||$5||$1,$2,$3,'2031-01-05',$1::sales_order_status,$4) RETURNING id`, status, company, customer, user, f.suffix)
+		}
+		line := func(order, product int64, warehouse any) int64 {
+			return f.id(`INSERT INTO sales_order_lines(sales_order_id,product_id,quantity,uom,unit_price,line_total,line_order,fulfillment_warehouse_id) VALUES($1,$2,10,'PCS',7,70,1,$3) RETURNING id`, order, product, warehouse)
+		}
+		confirmed := order("CONFIRMED")
+		apples, pears := line(confirmed, apple, warehouse), line(confirmed, pear, nil)
+		draft := f.id(`INSERT INTO delivery_orders(doc_number,company_id,sales_order_id,warehouse_id,customer_id,delivery_date,status,created_by) VALUES($1,$2,$3,$4,$5,'2031-01-06','DRAFT',$6) RETURNING id`, "DO-"+f.suffix, company, confirmed, warehouse, customer, user)
+		f.exec(`INSERT INTO delivery_order_lines(delivery_order_id,sales_order_line_id,product_id,quantity_to_deliver,uom,unit_price,line_order) VALUES($1,$2,$3,3.3333,'PCS',7,0),($1,$4,$5,2,'PCS',7,1)`, draft, apples, apple, pears, pear)
+		state := func() string {
+			return f.text(`SELECT COALESCE(d.driver_name,'-')||' '||(SELECT STRING_AGG(TRIM_SCALE(l.quantity_to_deliver)::text,',' ORDER BY l.product_id) FROM delivery_order_lines l WHERE l.delivery_order_id=d.id) FROM delivery_orders d WHERE d.id=$1`, draft)
+		}
+		path := fmt.Sprintf("/delivery/orders/%d", draft)
+		open := func() url.Values {
+			page := c.do(http.MethodGet, path+"/edit", nil, nil).Body.String()
+			form := url.Values{}
+			for _, input := range regexp.MustCompile(`<input[^>]* name="([^"]+)"[^>]* value="([^"]*)"`).FindAllStringSubmatch(page, -1) {
+				form.Add(input[1], strings.ReplaceAll(input[2], "&#43;", "+"))
+			}
+			require.Equal(t, []string{"3.3333", "2"}, form["quantity[]"], "every line of the draft")
+			return form
+		}
+		anna, bert := open(), open()
+		bert["quantity[]"][0] = "8"
+		_, page := c.tell(path+"/edit", bert)
+		require.Contains(t, page, "Delivery order saved")
+		require.Equal(t, "- 8,2", state(), "a line without a warehouse stays")
+		anna.Set("driver_name", "Budi")
+		for range 2 {
+			code, page := c.tell(path+"/edit", anna)
+			require.Equal(t, http.StatusUnprocessableEntity, code)
+			require.Contains(t, page, "was changed after you opened this page")
+			require.Contains(t, page, `value="Budi"`)
+			require.Equal(t, "- 8,2", state())
+		}
+		// Two that opened the same page and save at once: one of them.
+		f.exec(`UPDATE delivery_order_lines SET quantity_to_deliver=3.3333 WHERE delivery_order_id=$1 AND product_id=$2`, draft, apple)
+		form := open()
+		saved := make(chan int, 6)
+		var wg sync.WaitGroup
+		for range cap(saved) {
+			mine := maps.Clone(form) // the client writes its token into it
+			wg.Go(func() { saved <- c.do(http.MethodPost, path+"/edit", mine, nil).Code })
+		}
+		wg.Wait()
+		close(saved)
+		won := 0
+		for code := range saved {
+			if code == http.StatusSeeOther {
+				won++
+			}
+		}
+		require.Equal(t, 1, won)
+		for range 6 {
+			c.do(http.MethodGet, "/profile", nil, nil)
+		}
+		_, page = c.tell(path+"/confirm", nil)
+		require.Regexp(t, `Pear\d*: The warehouse does not have enough stock`, page)
+
+		// Why an order cannot be delivered, and with what.
+		get := func(path string) string { return c.do(http.MethodGet, path, nil, nil).Body.String() }
+		form = url.Values{"sales_order_id": {fmt.Sprint(confirmed)}, "warehouse_id": {fmt.Sprint(warehouse)}, "delivery_date": {"2031-01-06"}, "so_line_id[]": {fmt.Sprint(apples)}, "product_id[]": {fmt.Sprint(apple)}, "quantity[]": {"50"}}
+		_, page = c.tell("/delivery/orders", form)
+		require.Regexp(t, `Apple\d*: A quantity is more than what is left`, page)
+		form.Set("quantity[]", "0.00001")
+		_, page = c.tell("/delivery/orders", form)
+		require.Contains(t, page, "has to be more than zero")
+		form.Del("sales_order_id")
+		_, page = c.tell("/delivery/orders", form)
+		require.Contains(t, page, "The sales order was not found in this company")
+		old := order("PROCESSING")
+		line(old, apple, nil)
+		require.Contains(t, get(fmt.Sprintf("/delivery/orders/new?sales_order_id=%d", old)), "have no warehouse")
+		for _, status := range []string{"DRAFT", "COMPLETED", "CANCELLED"} {
+			other := order(status)
+			line(other, apple, warehouse)
+			page = get(fmt.Sprintf("/delivery/orders/new?sales_order_id=%d", other))
+			require.Contains(t, page, "Only a sales order that is confirmed", status)
+			require.NotContains(t, page, `name="quantity[]"`, status)
+		}
+		require.Equal(t, http.StatusBadRequest, c.do(http.MethodGet, "/delivery/orders/new?q=%00", nil, nil).Code)
+		require.NotContains(t, get("/delivery/orders/new"), "Only the 100 oldest")
+		f.exec(`WITH o AS (INSERT INTO sales_orders(doc_number,company_id,customer_id,order_date,status,created_by) SELECT 'MANY-'||$1||n,$2,$3,'2031-01-06','CONFIRMED',$4 FROM GENERATE_SERIES(1,100) n RETURNING id)
+			INSERT INTO sales_order_lines(sales_order_id,product_id,quantity,uom,unit_price,line_total,line_order,fulfillment_warehouse_id) SELECT id,$5,1,'PCS',1,1,1,$6 FROM o`, f.suffix, company, customer, user, apple, warehouse)
+		require.Contains(t, get("/delivery/orders/new"), "Only the 100 oldest")
+		f.exec(`INSERT INTO delivery_orders(doc_number,company_id,sales_order_id,warehouse_id,customer_id,delivery_date,status,created_by) SELECT 'MANY-'||$1||n,$2,$3,$4,$5,'2031-02-01','CANCELLED',$6 FROM GENERATE_SERIES(1,30) n`, f.suffix, company, confirmed, warehouse, customer, user)
+		require.Contains(t, get("/delivery/orders?date_from=2031-02-01&date_to=2031-02-01"), "?page=2&date_from=2031-02-01&date_to=2031-02-01")
 	})
 }

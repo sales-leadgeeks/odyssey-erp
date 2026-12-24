@@ -59,6 +59,9 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, createdBy int64
 	if err := validateUniqueLines(req.Lines); err != nil {
 		return nil, err
 	}
+	if req.SalesOrderID <= 0 {
+		return nil, ErrCompanyMismatch
+	}
 
 	// Validate SO exists and is in correct status (early feedback; the
 	// transaction re-checks it under the sales order line locks)
@@ -104,7 +107,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, createdBy int64
 
 	for _, reqLine := range req.Lines {
 		deliverable, exists := deliverableMap[reqLine.SalesOrderLineID]
-		if err := validateDeliveryLine(reqLine, deliverable, exists, req.WarehouseID); err != nil {
+		if err := validateDeliveryLine(reqLine, deliverable, exists, req.WarehouseID, false); err != nil {
 			return nil, err
 		}
 
@@ -115,7 +118,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, createdBy int64
 				return nil, fmt.Errorf("check stock availability: %w", err)
 			}
 			if !(avail >= reqLine.QuantityToDeliver) {
-				return nil, fmt.Errorf("%w: product %d requests %.2f, available %.2f", ErrStock, reqLine.ProductID, reqLine.QuantityToDeliver, avail)
+				return nil, &LineError{reqLine.SalesOrderLineID, fmt.Errorf("%w: product %d requests %.2f, available %.2f", ErrStock, reqLine.ProductID, reqLine.QuantityToDeliver, avail)}
 			}
 		}
 	}
@@ -232,11 +235,24 @@ func (s *Service) Update(ctx context.Context, id, companyID int64, req UpdateReq
 		if err := tx.LockSalesOrderLines(ctx, existing.SalesOrderID); err != nil {
 			return err
 		}
+		if req.Seen != nil {
+			if err := tx.UnchangedSince(ctx, id, *req.Seen); err != nil {
+				return err
+			}
+		}
 		if err := tx.UpdateStatus(ctx, id, []Status{StatusDraft}, StatusDraft, updates); err != nil {
 			return err
 		}
 
 		if req.Lines != nil {
+			before, err := tx.GetLines(ctx, id)
+			if err != nil {
+				return fmt.Errorf("get lines: %w", err)
+			}
+			kept := make(map[int64]bool, len(before))
+			for _, line := range before {
+				kept[line.SalesOrderLineID] = true
+			}
 			deliverableLines, err := tx.GetDeliverableSOLines(ctx, existing.SalesOrderID)
 			if err != nil {
 				return fmt.Errorf("get deliverable lines: %w", err)
@@ -250,7 +266,7 @@ func (s *Service) Update(ctx context.Context, id, companyID int64, req UpdateReq
 			requested := make(map[int64]float64, len(*req.Lines))
 			for _, reqLine := range *req.Lines {
 				deliverable, exists := deliverableMap[reqLine.SalesOrderLineID]
-				if err := validateDeliveryLine(reqLine, deliverable, exists, existing.WarehouseID); err != nil {
+				if err := validateDeliveryLine(reqLine, deliverable, exists, existing.WarehouseID, kept[reqLine.SalesOrderLineID]); err != nil {
 					return err
 				}
 				requested[reqLine.SalesOrderLineID] += reqLine.QuantityToDeliver
@@ -293,22 +309,26 @@ func (s *Service) Update(ctx context.Context, id, companyID int64, req UpdateReq
 	return s.repo.GetByID(ctx, id)
 }
 
-func validateDeliveryLine(reqLine CreateLineReq, deliverable *DeliverableSOLine, exists bool, warehouseID int64) error {
+// validateDeliveryLine checks one line against its sales order line. kept is a line that
+// the draft had already: it may stay, although orders from before warehouses were chosen
+// per line name none.
+func validateDeliveryLine(reqLine CreateLineReq, deliverable *DeliverableSOLine, exists bool, warehouseID int64, kept bool) error {
+	refuse := func(err error) error { return &LineError{reqLine.SalesOrderLineID, err} }
 	if !exists {
-		return fmt.Errorf("%w: SO line %d not found or fully delivered", ErrSOLineNotFound, reqLine.SalesOrderLineID)
+		return refuse(ErrSOLineNotFound)
 	}
-	if deliverable.FulfillmentWarehouseID == nil || *deliverable.FulfillmentWarehouseID != warehouseID {
-		return fmt.Errorf("%w: SO line %d is assigned to a different fulfillment warehouse", ErrOtherWarehouse, reqLine.SalesOrderLineID)
+	if !kept && (deliverable.FulfillmentWarehouseID == nil || *deliverable.FulfillmentWarehouseID != warehouseID) {
+		return refuse(fmt.Errorf("%w: it is assigned to a different fulfillment warehouse", ErrOtherWarehouse))
 	}
 	if err := checkQuantity(reqLine.QuantityToDeliver); err != nil {
-		return fmt.Errorf("SO line %d: %w", reqLine.SalesOrderLineID, err)
+		return refuse(err)
 	}
 	// Written as !(<=) so a NaN remaining quantity refuses too.
 	if !(reqLine.QuantityToDeliver <= deliverable.RemainingQuantity) {
-		return fmt.Errorf("%w: qty %.2f exceeds remaining %.2f for line %d", ErrOverDelivery, reqLine.QuantityToDeliver, deliverable.RemainingQuantity, reqLine.SalesOrderLineID)
+		return refuse(fmt.Errorf("%w: qty %.2f exceeds remaining %.2f", ErrOverDelivery, reqLine.QuantityToDeliver, deliverable.RemainingQuantity))
 	}
 	if reqLine.ProductID != deliverable.ProductID {
-		return fmt.Errorf("%w for line %d", ErrProductMismatch, reqLine.SalesOrderLineID)
+		return refuse(ErrProductMismatch)
 	}
 	return nil
 }
@@ -363,7 +383,7 @@ func checkOpenQuantities(ctx context.Context, tx TxRepository, salesOrderID, exc
 		// !(<=) rather than >: a NaN requested or remaining quantity must
 		// refuse, not pass every comparison.
 		if !(requested[lineID] <= remaining+overDeliveryTolerance) {
-			return fmt.Errorf("%w: line %d requests %.2f, remaining %.2f", ErrOverDelivery, lineID, requested[lineID], math.Max(remaining, 0))
+			return &LineError{lineID, fmt.Errorf("%w: requests %.2f, remaining %.2f", ErrOverDelivery, requested[lineID], math.Max(remaining, 0))}
 		}
 	}
 	return nil
@@ -395,7 +415,7 @@ func (s *Service) Confirm(ctx context.Context, id, companyID, confirmedBy int64)
 				return nil, fmt.Errorf("check stock availability: %w", err)
 			}
 			if !(avail >= line.QuantityToDeliver) {
-				return nil, fmt.Errorf("%w: product %d requests %.2f, available %.2f", ErrStock, line.ProductID, line.QuantityToDeliver, avail)
+				return nil, &LineError{line.SalesOrderLineID, fmt.Errorf("%w: product %d requests %.2f, available %.2f", ErrStock, line.ProductID, line.QuantityToDeliver, avail)}
 			}
 		}
 	}

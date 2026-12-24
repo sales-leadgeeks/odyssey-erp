@@ -162,7 +162,7 @@
             <div class="card__footer justify-center">
                 <nav class="pagination" aria-label="Pagination">
                     {{ if gt .Data.CurrentPage 1 }}
-                    <a href="?page={{ sub .Data.CurrentPage 1 }}{{ if .Data.Filters.Status }}&status={{ .Data.Filters.Status }}{{ end }}{{ if .Data.Filters.Search }}&search={{ .Data.Filters.Search }}{{ end }}{{ if .Data.Filters.SortBy }}&sort={{ .Data.Filters.SortBy }}{{ end }}{{ if .Data.Filters.SortDir }}&dir={{ .Data.Filters.SortDir }}{{ end }}" class="btn btn--secondary btn--sm">Sebelumnya / Previous</a>
+                    <a href="?page={{ sub .Data.CurrentPage 1 }}{{ if .Data.Filters.Status }}&status={{ .Data.Filters.Status }}{{ end }}{{ if .Data.Filters.Search }}&search={{ .Data.Filters.Search }}{{ end }}{{ if .Data.Filters.DateFrom }}&date_from={{ .Data.Filters.DateFrom }}{{ end }}{{ if .Data.Filters.DateTo }}&date_to={{ .Data.Filters.DateTo }}{{ end }}{{ if .Data.Filters.SortBy }}&sort={{ .Data.Filters.SortBy }}{{ end }}{{ if .Data.Filters.SortDir }}&dir={{ .Data.Filters.SortDir }}{{ end }}" class="btn btn--secondary btn--sm">Sebelumnya / Previous</a>
                     {{ else }}
                     <button class="btn btn--secondary btn--sm" disabled>Sebelumnya / Previous</button>
                     {{ end }}
@@ -170,7 +170,7 @@
                     <span class="pagination__info">Page {{ .Data.CurrentPage }} of {{ .Data.TotalPages }}</span>
 
                     {{ if lt .Data.CurrentPage .Data.TotalPages }}
-                    <a href="?page={{ add .Data.CurrentPage 1 }}{{ if .Data.Filters.Status }}&status={{ .Data.Filters.Status }}{{ end }}{{ if .Data.Filters.Search }}&search={{ .Data.Filters.Search }}{{ end }}{{ if .Data.Filters.SortBy }}&sort={{ .Data.Filters.SortBy }}{{ end }}{{ if .Data.Filters.SortDir }}&dir={{ .Data.Filters.SortDir }}{{ end }}" class="btn btn--secondary btn--sm">Berikutnya / Next</a>
+                    <a href="?page={{ add .Data.CurrentPage 1 }}{{ if .Data.Filters.Status }}&status={{ .Data.Filters.Status }}{{ end }}{{ if .Data.Filters.Search }}&search={{ .Data.Filters.Search }}{{ end }}{{ if .Data.Filters.DateFrom }}&date_from={{ .Data.Filters.DateFrom }}{{ end }}{{ if .Data.Filters.DateTo }}&date_to={{ .Data.Filters.DateTo }}{{ end }}{{ if .Data.Filters.SortBy }}&sort={{ .Data.Filters.SortBy }}{{ end }}{{ if .Data.Filters.SortDir }}&dir={{ .Data.Filters.SortDir }}{{ end }}" class="btn btn--secondary btn--sm">Berikutnya / Next</a>
                     {{ else }}
                     <button class="btn btn--secondary btn--sm" disabled>Berikutnya / Next</button>
                     {{ end }}

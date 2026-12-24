@@ -82,8 +82,9 @@ func (r *returnRepoFake) WithTxIsolation(ctx context.Context, _ pgx.TxIsoLevel, 
 
 type returnTxFake struct{ repo *returnRepoFake }
 
-func (*returnTxFake) PGXTx() pgx.Tx                                    { return nil }
-func (*returnTxFake) LockSalesOrderLines(context.Context, int64) error { return nil }
+func (*returnTxFake) PGXTx() pgx.Tx                                            { return nil }
+func (*returnTxFake) LockSalesOrderLines(context.Context, int64) error         { return nil }
+func (t *returnTxFake) UnchangedSince(context.Context, int64, time.Time) error { return nil }
 func (t *returnTxFake) LockDeliveryOrder(context.Context, int64) (Status, error) {
 	if t.repo.delivery == nil {
 		return "", ErrNotFound

@@ -61,6 +61,9 @@ type TxRepository interface {
 	// LockDeliveryOrder locks the delivery order row (the second lock of the
 	// global order) and returns its current status.
 	LockDeliveryOrder(ctx context.Context, id int64) (Status, error)
+	// UnchangedSince locks the delivery order row and reports ErrEdited unless it was
+	// last changed at seen.
+	UnchangedSince(ctx context.Context, id int64, seen time.Time) error
 
 	// Reads through the transaction, taken after the locks above so they see
 	// what every earlier lock holder committed (READ COMMITTED).
@@ -186,6 +189,17 @@ func (t *txRepository) LockSalesOrderLines(ctx context.Context, salesOrderID int
 }
 
 // LockDeliveryOrder locks the delivery order row and returns its status.
+func (t *txRepository) UnchangedSince(ctx context.Context, id int64, seen time.Time) error {
+	var same bool
+	if err := t.tx.QueryRow(ctx, `SELECT updated_at=$2 FROM delivery_orders WHERE id=$1 FOR UPDATE`, id, seen).Scan(&same); err != nil {
+		return fmt.Errorf("lock delivery order: %w", err)
+	}
+	if !same {
+		return ErrEdited
+	}
+	return nil
+}
+
 func (t *txRepository) LockDeliveryOrder(ctx context.Context, id int64) (Status, error) {
 	var status string
 	err := t.tx.QueryRow(ctx, `SELECT status::text FROM delivery_orders WHERE id = $1 FOR UPDATE`, id).Scan(&status)
