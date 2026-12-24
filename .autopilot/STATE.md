@@ -3,14 +3,15 @@ STATUS: RUNNING
 - **Iteration:** 1
 - **Branch:** `claude/gracious-wozniak-rbdyg5` (decision 1). CI does not run for it: `ci.yml` triggers on `main`, `staging`, release branches and pull requests. `main` is red at the lint step; this branch fixes that.
 - **Phase:** 1. Phase 0 is closed.
-- **In progress:** F-09, consolidated statements: the balance sheet adds up one month, drops signs, leaves out earnings, and takes every member for IDR. Plan: read the ledger directly instead of `mv_consol_balances`, one row per member and group account with its currency; balance sheet cumulative with earnings and translation difference, profit and loss for the month, trial balance with openings; say which accounts are not mapped.
-- **Next:** the ledger (F-25, F-32, F-33, F-41, F-42), stock (L-20, L-23), payroll (Q-17), then the rest of Phase 1 in the backlog. Rest of Q-13 (pages for retention, legal holds and disposal) and S-05 (single sign-on, decision 49) are open as well.
-- **Migrations:** the next free number is 000174. None from 000147 on has been released, so they may still change.
+- **In progress:** F-25, a company on every journal and audit record (Phase 2 has the backfill): without it the statements of a group and of a company miss or share entries, and the demo group shows zeros.
+- **Next:** the ledger (F-32, F-33, F-41, F-42), stock (L-20, L-23), payroll (Q-17), then the rest of Phase 1 in the backlog. Rest of Q-13 (pages for retention, legal holds and disposal) and S-05 (single sign-on, decision 49) are open as well.
+- **Migrations:** the next free number is 000175. None from 000147 on has been released, so they may still change.
 - **Last green gates:**
-  - At `79547bc`: unit tests, 655 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
-  - At `1668da5`: `.autopilot/live.sh`: migrations up, down to 000146 and up to 000171, seeds twice, `v0.10-core` 499, `v0.11-finance` 565, `full` 636 route checks.
-- **Reviews:** every change of ledger, tenancy or import has one. Open when this was written: the second round for banking (`775aa81`) and the first for the reports (`2e3fe66`).
-- **Not run on the latest commits:** the live profiles after `1668da5`, race tests, `pdf-release-check`, `production-build-check` as one command, PostgreSQL 17, an upgrade from 000124 with data, CI (it does not run for this branch).
+  - At `7e365d1`: unit tests, 657 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
+  - At `9242f44`: `.autopilot/live.sh`: migrations up, down to 000146 and up to 000173, seeds twice, `v0.10-core` 499, `v0.11-finance` 567 route checks. `full` failed on one new route, fixed in `6cecb4d`; not repeated since.
+- **Open reviews:** third round for banking and second for the reports (`7e365d1`, `76dcda8`), first for consolidation (`5695c4f`). Their findings come before new work.
+- **Not run on the latest commits:** the live profiles, race tests, `pdf-release-check`, `production-build-check` as one command, PostgreSQL 17, an upgrade from 000124 with data, CI (it does not run for this branch).
+- **Disk:** the Go build cache grew to 47 GB and filled the disk. `find ~/.cache/go-build -type f -mmin +120 -delete` is safe while tests run.
 - **Environment:** `bash .autopilot/setup.sh && source ~/.odyssey-auto/env.sh`. The host exports AWS credentials; `env.sh` unsets them, never use them.
 - **Not possible here:** building the production image. Its `apk` step needs `dl-cdn.alpinelinux.org`, which the network refuses. The Compose wiring was tried with the same binaries in another base image.
 
