@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"mime/multipart"
@@ -13,10 +14,12 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
@@ -223,6 +226,15 @@ func TestAStatementIsCheckedImportedAndPosted(t *testing.T) {
 	require.Contains(t, page, "has been reconciled already")
 }
 
+// statementCounter counts what is sent to the database.
+type statementCounter struct{ atomic.Int64 }
+
+func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	c.Add(1)
+	return ctx
+}
+func (*statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 // TestAnImportIsUndoneUntilItsRowsAreUsed, and nobody loses a payment to a file that
 // numbers its rows badly.
 func TestAnImportIsUndoneUntilItsRowsAreUsed(t *testing.T) {
@@ -236,7 +248,13 @@ func TestAnImportIsUndoneUntilItsRowsAreUsed(t *testing.T) {
 	ledger := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Bank','ASSET') RETURNING id`, "B"+f.suffix[6:])
 	fees := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Fees','EXPENSE') RETURNING id`, "F"+f.suffix[6:])
 	id := f.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'Main','1','IDR',$2) RETURNING id`, company, ledger)
-	service := banking.NewService(f.pool, slog.New(slog.DiscardHandler), nil, nil)
+	statements := &statementCounter{}
+	config := f.pool.Config()
+	config.ConnConfig.Tracer = statements
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	require.NoError(t, err)
+	defer pool.Close()
+	service := banking.NewService(pool, slog.New(slog.DiscardHandler), nil, nil)
 	account, err := service.Account(t.Context(), company, id)
 	require.NoError(t, err)
 	take := func(name, content string) string {
@@ -294,11 +312,11 @@ func TestAnImportIsUndoneUntilItsRowsAreUsed(t *testing.T) {
 		require.Zero(t, f.id(`SELECT COUNT(*) FROM bank_statements s JOIN statement_import_runs r ON r.bank_statement_id=s.id WHERE r.id=$1`, run))
 	}
 	next := f.id(`SELECT id FROM statement_import_runs WHERE bank_account_id=$1 AND filename='c.csv'`, id)
-	statements := func() int64 { return f.id(`SELECT COUNT(*) FROM bank_statements WHERE bank_account_id=$1`, id) }
-	before := statements()
+	worksheets := func() int64 { return f.id(`SELECT COUNT(*) FROM bank_statements WHERE bank_account_id=$1`, id) }
+	before := worksheets()
 	_, page := c.tell(fmt.Sprintf("/finance/banking/imports/%d/undo", next), nil)
 	require.Contains(t, page, "Import undone")
-	require.Equal(t, before-1, statements())
+	require.Equal(t, before-1, worksheets())
 	require.Equal(t, "2 0", take("c.csv", "date,amount,fitid\n"+day+",10,F1\n"+day+",20,F2\n"), "it can be taken in again")
 	last := f.id(`SELECT MAX(id) FROM statement_import_runs WHERE bank_account_id=$1`, id)
 	_, _ = c.tell("/finance/banking/transactions/"+f.text(`SELECT id::text FROM bank_transactions WHERE import_run_id=$1 LIMIT 1`, last)+"/reconcile", nil)
@@ -312,10 +330,10 @@ func TestAnImportIsUndoneUntilItsRowsAreUsed(t *testing.T) {
 	for i := range 60000 {
 		fmt.Fprintf(&large, "%s,%d.25,Payment of customer number %d\n", day, i+1, i%997)
 	}
-	started := time.Now()
+	ran := statements.Load()
 	require.Equal(t, "60000 0", take("large.csv", large.String()))
 	require.Equal(t, "0 60000", take("large.csv", large.String()))
-	require.Less(t, time.Since(started), 30*time.Second)
+	require.Less(t, statements.Load()-ran, int64(40), "not a statement for every row")
 }
 
 // TestMoneyThatWasRecordedBeforeCountsOnce: the bank reports an entry that is in the
