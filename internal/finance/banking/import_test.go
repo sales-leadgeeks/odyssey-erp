@@ -67,6 +67,10 @@ func TestStatementsInCSV(t *testing.T) {
 		"a kind, unsigned":   {"Tanggal,Jumlah,Jenis\n01/07/2026,5,Uang Keluar\n", "refused: Kolom \"Jenis\" mungkin menyatakan"},
 		"signs that agree":   {"Date,Description,Amount,Type\n2026-07-01,x,-100.00,Debit\n2026-07-01,y,+7,Credit\n2026-07-01,z,8,Cr.\n", "2026-07-01 -100.00 x \n2026-07-01 7 y \n2026-07-01 8 z "},
 		"signs that do not":  {"Date,Amount,Type\n2026-07-01,-100.00,Credit\n", "refused: Baris 2: tanda jumlah"},
+		"letters say out":    {"Date,Amount,Channel\n2026-07-01,100000,D\n2026-07-01,50000,K\n", "refused: Kolom \"Channel\" mungkin menyatakan"},
+		"a new title":        {"Date,Amount,Arah\n2026-07-01,100000,OUT\n2026-07-01,50000,IN\n", "2026-07-01 -100000 Imported bank statement \n2026-07-01 50000 Imported bank statement "},
+		"signs alone":        {"Date,Amount,Tanda\n2026-07-01,100000,-\n2026-07-01,50000,+\n", "2026-07-01 -100000 Imported bank statement \n2026-07-01 50000 Imported bank statement "},
+		"cut in three":       {"Date,Amount,Description,Reference\n2026-07-01,1,500,000.00\n", "refused: Baris 2: jumlahnya terpotong"},
 		"dashes elsewhere":   {"Date,Amount,No. Cek,Status\n2026-07-01,5,-,C\n", "2026-07-01 5 Imported bank statement "},
 		"small amounts":      {"Date,Amount,Balance\n2026-07-01,-100,900\n2026-07-01,-500,014\n", "2026-07-01 -100 Imported bank statement \n2026-07-01 -500 Imported bank statement "},
 		"cut credit":         {"date,debit,credit,reference\n2026-07-01,,1,500.00\n", "refused: Baris 2: jumlahnya terpotong"},
@@ -119,4 +123,16 @@ func TestStatementsInOFX(t *testing.T) {
 	one := "<STMTRS><CURDEF>IDR<BANKTRANLIST><STMTTRN><DTPOSTED>20260703<TRNAMT>1<FITID>A</STMTTRN></BANKTRANLIST></STMTRS>"
 	require.Contains(t, read(t, "statement.ofx", "<OFX>"+one+"</OFX>"), "2026-07-03 1")
 	require.Contains(t, read(t, "statement.ofx", "<OFX>"+one+strings.ReplaceAll(one, "IDR", "USD")+"</OFX>"), "several accounts")
+}
+
+// TestTheYearMayStandInFront: 26/07/01 is the first of July 2026 for some banks. Whole files
+// that read well both ways are refused.
+func TestTheYearMayStandInFront(t *testing.T) {
+	for _, day := range []time.Time{time.Now().AddDate(0, 0, -1), time.Now().AddDate(0, -5, 0)} {
+		if text := day.Format("06/01/02"); !strings.HasPrefix(read(t, "s.csv", "date,amount\n"+text+",1\n"), "refused") {
+			t.Errorf("%s is taken for another day", text)
+		}
+		other := day.AddDate(0, 0, 10-day.Day()) // no year begins with 10
+		require.Equal(t, other.Format(time.DateOnly)+" 1 Imported bank statement ", read(t, "s.csv", "date,amount\n"+other.Format("02/01/06")+",1\n"))
+	}
 }

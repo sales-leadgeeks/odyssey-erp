@@ -22,6 +22,9 @@
         <section class="card mb-6">
             <p><strong>{{ .Data.New }}</strong> <span>transaksi baru / new transactions</span>, {{ .Data.Known }} <span>sudah ada / known already</span>. <span>Masuk / In</span> {{ formatCurrency $a.Currency .Data.In }}, <span>keluar / out</span> {{ formatCurrency $a.Currency .Data.Out }}.</p>
             <p class="text-muted text-sm">Periksa tanggal dan jumlahnya. Belum ada yang disimpan. / Check the dates and amounts. Nothing has been saved yet.</p>
+            {{ if .Data.NothingOut }}
+            <div class="feedback feedback--error mb-6" role="alert"><div class="feedback__content"><p>Semua transaksi ini adalah uang masuk. Bila ada uang keluar, berkas ini menyatakannya dengan cara yang tidak dikenali: jangan diimpor. / All of these are money that came in. If some went out, the file says so in a way that is not known: do not import it.</p></div></div>
+            {{ end }}
             {{ if .Data.New }}
             <form class="button-group mt-6" method="post" action="/finance/banking/accounts/{{ $a.ID }}/import">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="filename" value="{{ .Data.Filename }}"><input type="hidden" name="content" value="{{ .Data.Content }}">

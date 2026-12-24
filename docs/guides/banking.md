@@ -66,7 +66,7 @@ A file with any mistake is not imported at all; the page names the lines. In par
 
 A row is known when the account has one from a statement with the same date, amount,
 reference and description. With another description, that date, amount and reference have to
-occur once in the file and in the account; without a reference, or with one such as `-` or `0`, the
+occur equally often in the file and in the account; without a reference, or with one that has no digit, such as `-` or `BIFAST`, the
 description decides. The number that a bank gives a row (`FITID`) is its reference, because
 some banks start again with every file. Two equal rows in one file are two transactions,
 unless the bank gave them one number. The same rows are recognised in another file format

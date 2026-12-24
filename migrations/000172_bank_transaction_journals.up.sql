@@ -20,10 +20,13 @@
 --     JOIN statement_import_runs r ON r.id = t.import_run_id WHERE ABS(t.amount) < 1000 ORDER BY 1, 2, 4;
 --
 -- Locks: writes to bank_transactions wait while its rows are repaired and its indexes are
--- built, about ten seconds for 400,000 rows; reading goes on. The changes of the tables come
+-- built, some twenty to forty seconds for 400,000 rows; reading goes on. The changes of the tables come
 -- last, because they shut out readers as well, for a moment. Apply it before the new
 -- programs start. An old program that still runs can erase a journal number again; the
 -- first two statements may be repeated afterwards.
+--
+-- Rows of files lose the fingerprint of the earlier release, which only told a file from
+-- itself. From now on a fingerprint on such a row is that of the feed that recognised it.
 UPDATE bank_transactions t SET gl_journal_id = l.je_id, updated_at = NOW()
 FROM source_links l
 WHERE t.gl_journal_id IS NULL AND l.module = 'FINANCE.BANKING' AND l.ref_id = t.id;
@@ -33,6 +36,10 @@ FROM payment_settlement_effect_links own
     JOIN payment_settlement_effect_links posted ON posted.company_id = own.company_id AND posted.effect_key = own.effect_key AND posted.link_type = 'settlement.gl_journal'
     JOIN journal_entries j ON j.id::text = posted.entity_id
 WHERE t.gl_journal_id IS NULL AND own.link_type = 'settlement.bank_transaction' AND own.entity_id = t.id::text;
+
+UPDATE bank_transactions t SET fingerprint = NULL
+FROM statement_import_runs r
+WHERE r.id = t.import_run_id AND t.fingerprint IS NOT NULL AND r.filename NOT LIKE 'feed\_sync\_run\_%';
 
 CREATE INDEX idx_bank_transactions_money ON bank_transactions(bank_account_id, amount, date);
 CREATE INDEX idx_bank_transactions_import_run ON bank_transactions(import_run_id) WHERE import_run_id IS NOT NULL;

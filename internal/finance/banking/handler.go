@@ -301,18 +301,19 @@ func (h *Handler) importStatement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, fresh := make([]planned, len(entries)), 0
-	in, out := fx.Decimal{}, fx.Decimal{}
+	in, out, nothingOut := fx.Decimal{}, fx.Decimal{}, true
 	for i, entry := range entries {
 		rows[i] = planned{entry, known[i]}
-		if known[i] {
-			continue
-		}
-		fresh++
 		amount, err := fx.ParseDecimal(entry.Amount.Amount.Amount)
 		if err != nil {
 			h.fail(w, r, err)
 			return
 		}
+		nothingOut = nothingOut && amount.Cmp(fx.Decimal{}) >= 0
+		if known[i] {
+			continue
+		}
+		fresh++
 		if amount.Cmp(fx.Decimal{}) < 0 {
 			out = out.Add(amount)
 		} else {
@@ -321,5 +322,5 @@ func (h *Handler) importStatement(w http.ResponseWriter, r *http.Request) {
 	}
 	const shown = 500
 	h.render(w, r, "pages/finance/banking/import.html", account.Name, http.StatusOK, map[string]any{"Account": account, "Filename": name, "Content": base64.StdEncoding.EncodeToString(content),
-		"Rows": rows[:min(len(rows), shown)], "Hidden": max(len(rows)-shown, 0), "New": fresh, "Known": len(rows) - fresh, "In": in.String(), "Out": out.String()})
+		"Rows": rows[:min(len(rows), shown)], "Hidden": max(len(rows)-shown, 0), "New": fresh, "Known": len(rows) - fresh, "In": in.String(), "Out": out.String(), "NothingOut": nothingOut})
 }

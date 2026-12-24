@@ -45,9 +45,9 @@ type match struct {
 type shelf map[string][]*stored
 
 // telling returns a reference, or nothing when it cannot tell one payment from another:
-// many files fill the column with a dash or a zero.
+// many files fill the column with a dash, a zero or a word such as BIFAST.
 func telling(reference string) string {
-	if strings.Trim(reference, " -.0/_*#") == "" {
+	if !strings.ContainsAny(reference, "123456789") {
 		return ""
 	}
 	return reference
@@ -113,7 +113,7 @@ func (a arrangement) look(way int, e NormalizedStatementEntry, date, amount stri
 	switch {
 	case way == 0 && e.Reference != "":
 		return a.exact.take(date, amount, e.Reference, e.Description)
-	case way == 1 && e.Reference != "" && here == 1 && a.times[strings.Join([]string{date, amount, e.Reference}, "\x00")] == 1:
+	case way == 1 && e.Reference != "" && here == a.times[strings.Join([]string{date, amount, e.Reference}, "\x00")]:
 		return a.referenced.take(date, amount, e.Reference)
 	case way == 2 && e.Reference == "":
 		return a.described.take(date, amount, e.Description)
@@ -130,9 +130,9 @@ func (a arrangement) look(way int, e NormalizedStatementEntry, date, amount stri
 // known says for each row of a statement whether the account has it already. A feed gives
 // a row the number of its provider, or a fingerprint. Rows of a file are the same when
 // date, amount, reference and description are; with another description, date, amount and
-// reference have to occur once in the file and in the account; and where one of the two has
-// no reference, the description decides. Each stored row stands for one row of the statement: two equal withdrawals
-// of a day are two.
+// reference have to occur equally often in the file and in the account; and where one of
+// the two has no reference, the description decides. Each stored row stands for one row of
+// the statement: two equal withdrawals of a day are two.
 //
 // Earlier releases knew fewer columns of a file, so what they stored can lack the
 // reference and the description that the same row has now.
@@ -181,8 +181,9 @@ func known(ctx context.Context, db querier, account int64, entries []NormalizedS
 		}
 	}
 	shelves := arrange(have)
-	// A feed tells its own rows apart; only those of files are compared with it.
-	ofFiles := arrange(slices.DeleteFunc(slices.Clone(have), func(s *stored) bool { return s.feed }))
+	// A feed tells its own rows apart, and those of a file that it has recognised; only the
+	// other ones are compared with it.
+	ofFiles := arrange(slices.DeleteFunc(slices.Clone(have), func(s *stored) bool { return s.feed || s.Fingerprint != "" }))
 	times := map[string]int{} // of date, amount and reference in the file
 	for _, entry := range entries {
 		times[strings.Join([]string{day(entry), sum(entry.Amount.Amount.Amount), telling(entry.Reference)}, "\x00")]++
@@ -266,14 +267,23 @@ func (s *Service) importAs(ctx context.Context, user *int64, account BankAccount
 			return err
 		}
 		var dates, amounts, descriptions, references, externals, prints []string
-		var ids []uuid.UUID // of known rows that have no reference yet
-		var late []string
+		var ids []uuid.UUID // of known rows that lack the reference or the mark of a feed
+		var late, marks []string
 		var last time.Time
 		for i, entry := range entries {
 			if found[i].known {
 				result.Skipped++
-				if row := found[i].row; row != nil && row.Reference == "" && row.External == "" && telling(entry.Reference) != "" {
-					ids, late = append(ids, row.ID), append(late, entry.Reference)
+				if row := found[i].row; row != nil {
+					reference, mark := telling(entry.Reference), entry.Fingerprint
+					if row.Reference != "" || row.External != "" {
+						reference = ""
+					}
+					if row.Fingerprint != "" {
+						mark = ""
+					}
+					if reference != "" || mark != "" {
+						ids, late, marks = append(ids, row.ID), append(late, reference), append(marks, mark)
+					}
 				}
 				continue
 			}
@@ -285,9 +295,10 @@ func (s *Service) importAs(ctx context.Context, user *int64, account BankAccount
 			descriptions, references = append(descriptions, entry.Description), append(references, entry.Reference)
 			externals, prints = append(externals, entry.External), append(prints, entry.Fingerprint)
 		}
-		// With the reference that this file has, the next one is told from other rows.
+		// With them, the next statement is told from other rows.
 		if len(ids) > 0 {
-			if _, err := tx.Exec(ctx, `UPDATE bank_transactions t SET reference=row.reference,updated_at=NOW() FROM UNNEST($1::uuid[],$2::text[]) AS row(id,reference) WHERE t.id=row.id AND t.external_reference IS NULL`, ids, late); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE bank_transactions t SET reference=CASE WHEN t.external_reference IS NULL THEN COALESCE(NULLIF(row.reference,''),t.reference) ELSE t.reference END,
+				fingerprint=COALESCE(t.fingerprint,NULLIF(row.mark,'')),updated_at=NOW() FROM UNNEST($1::uuid[],$2::text[],$3::text[]) AS row(id,reference,mark) WHERE t.id=row.id`, ids, late, marks); err != nil {
 				return err
 			}
 		}

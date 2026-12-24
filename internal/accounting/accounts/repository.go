@@ -51,7 +51,8 @@ func buildScopeSQL(scope reports.BalanceScope, args []any) scopeSQL {
 		entry += fmt.Sprintf(" AND je.date <= $%d", len(out))
 	}
 	if scope.CashOnly {
-		entry += " AND (SELECT NOT BOOL_OR(ca.type = 'EQUITY') OR BOOL_OR(ca.type IN ('ASSET','LIABILITY')) FROM journal_lines cl JOIN accounts ca ON ca.id = cl.account_id WHERE cl.je_id = je.id)"
+		entry += " AND NOT EXISTS (SELECT 1 FROM (SELECT cl.je_id FROM journal_entries ce JOIN journal_lines cl ON cl.je_id = ce.id JOIN accounts ca ON ca.id = cl.account_id WHERE ce.company_id = " + company +
+			" GROUP BY cl.je_id HAVING BOOL_OR(ca.type = 'EQUITY') AND NOT BOOL_OR(ca.type IN ('ASSET','LIABILITY'))) closing WHERE closing.je_id = je.id)"
 	}
 	return scopeSQL{
 		EntryFilter:  entry,

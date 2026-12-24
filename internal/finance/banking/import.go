@@ -206,9 +206,8 @@ func parseCSV(content []byte, currency string) ([]NormalizedStatementEntry, erro
 			continue
 		}
 		indonesian, english := oddDate(entry.Date)
-		if layout == shortYear && entry.Date.Before(time.Now().AddDate(-2, 0, 0)) {
-			// 26/07/01 is the first of July 2026 for some, and the 26th of July 2001.
-			indonesian, english = "sudah lama sekali", "is long ago"
+		if layout == shortYear && (entry.Date.Before(time.Now().AddDate(-2, 0, 0)) || yearFirst(dates)) {
+			indonesian, english = "dapat berarti dua hari yang berbeda", "can mean two different days"
 		}
 		if english != "" {
 			problems.add(r.line, fmt.Sprintf("tanggal %q %s; tulis 2026-12-31", field(r, "date"), indonesian), fmt.Sprintf("the date %q %s; write 2026-12-31", field(r, "date"), english))
@@ -255,14 +254,25 @@ func parseCSV(content []byte, currency string) ([]NormalizedStatementEntry, erro
 }
 
 // splitAmount reports whether a comma without quotes seems to have cut the amount at a
-// place, such as 1,500.00, into two fields. Without decimals nobody can tell.
+// place, such as 1,500.00, into several fields. Without decimals nobody can tell.
 func splitAmount(fields []string, place int) bool {
-	return place >= 0 && place+1 < len(fields) && cutBefore.MatchString(strings.TrimSpace(fields[place])) && cutAfter.MatchString(strings.TrimSpace(fields[place+1]))
+	if place < 0 || place >= len(fields) || !cutBefore.MatchString(strings.TrimSpace(fields[place])) {
+		return false
+	}
+	for _, next := range fields[place+1:] {
+		if next = strings.TrimSpace(next); cutAfter.MatchString(next) {
+			return true
+		} else if !cutBetween.MatchString(next) {
+			break
+		}
+	}
+	return false
 }
 
 var (
-	cutBefore = regexp.MustCompile(`^[-+]?\d{1,3}$`)
-	cutAfter  = regexp.MustCompile(`^\d{3}\.\d{1,2}$`)
+	cutBefore  = regexp.MustCompile(`^[-+]?\d{1,3}$`)
+	cutBetween = regexp.MustCompile(`^\d{3}$`)
+	cutAfter   = regexp.MustCompile(`^\d{3}\.\d{1,2}$`)
 )
 
 // signs are the words for money that went out (DB) or came in (CR).
@@ -281,13 +291,15 @@ func signOf(word string) (string, bool) {
 }
 
 // signTitles are other titles under which banks say it, or something else.
-var signTitles = []string{"", "type", "tipe", "jenis", "mutasi", "transaction type", "jenis transaksi", "tipe transaksi"}
+var signTitles = []string{"", "type", "tipe", "jenis", "mutasi", "transaction type", "jenis transaksi", "tipe transaksi", "jenis mutasi",
+	"posisi", "arah", "direction", "tanda", "sign", "k/d", "c/d", "d/c indicator", "debit/credit indicator"}
 
 // findSign finds the column that says whether money went out or came in. Passing over one
 // would turn payments into receipts, so a column that may be one is used or refused, never
 // ignored: used when it has a fitting title and nothing but words for it, refused when it
 // has another title, other words as well, or a fitting title above words that are not known
-// next to amounts without any sign.
+// next to amounts without any sign. Letters and dashes under another title mean anything;
+// they are refused only when they would say that money went out and nothing else does.
 func findSign(header []string, places map[string]int, rows [][]string) error {
 	if places["amount"] < 0 {
 		places["sign"] = -1 // the columns for debit and credit say it
@@ -321,10 +333,11 @@ func findSign(header []string, places map[string]int, rows [][]string) error {
 			words[word] = true
 			plain = plain || plainSigns[word]
 		}
+		out := words["D"] || words["OUT"] || words["-"] && len(words) > 1
 		fits := slices.Contains(signTitles, strings.ToLower(strings.TrimSpace(name)))
 		switch {
 		case len(words) == 0 && !others, // empty
-			!fits && !plain,                      // letters and dashes mean anything under another title
+			!fits && !plain && (signed || others || !out),
 			len(words) == 0 && (signed || !fits), // a kind of transaction
 			fits && others && !plain && signed:   // the same, with a letter among them
 			continue
@@ -389,6 +402,16 @@ func dateLayout(dates []string) string {
 		}
 	}
 	return best
+}
+
+// yearFirst reports whether dates such as 26/07/01 all read as recent days with the year in
+// front: the first of July 2026 for some, and the 26th of July 2001 for others.
+func yearFirst(dates []string) bool {
+	return !slices.ContainsFunc(dates, func(text string) bool {
+		date, err := time.Parse("06/01/02", text)
+		_, odd := oddDate(date)
+		return err != nil || odd != "" || date.Before(time.Now().AddDate(-2, 0, 0))
+	})
 }
 
 // ofxStatement is the start of the statement of one account.

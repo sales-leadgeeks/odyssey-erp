@@ -242,6 +242,38 @@ func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ p
 }
 func (*statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// TestReferencesThatRepeat: a payment and its fee have one reference, and some banks write
+// the same word for every payment.
+func TestReferencesThatRepeat(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	ledger := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Bank','ASSET') RETURNING id`, "R"+f.suffix[6:])
+	id := f.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'Main','1','IDR',$2) RETURNING id`, company, ledger)
+	service := banking.NewService(f.pool, slog.New(slog.DiscardHandler), nil, nil)
+	account, err := service.Account(t.Context(), company, id)
+	require.NoError(t, err)
+	take := func(name, content string) string {
+		entries, err := banking.ParseStatement(name, []byte(content), "IDR")
+		require.NoError(t, err)
+		got, err := service.ImportStatement(t.Context(), account, entries, name, "")
+		require.NoError(t, err)
+		return fmt.Sprint(got.Imported, " ", got.Skipped)
+	}
+	now := time.Now().UTC()
+	day := now.Format(time.DateOnly)
+	row := func(amount, number, name string) string {
+		return "<STMTTRN><DTPOSTED>" + now.Format("20060102") + "<TRNAMT>" + amount + "<FITID>" + number + "<NAME>" + name + "</STMTTRN>"
+	}
+	// The other format has other words.
+	require.Equal(t, "2 0", take("t.csv", "date,amount,description,reference\n"+day+",-1000,Transfer,T1\n"+day+",-6.5,Fee,T1\n"))
+	require.Equal(t, "0 2", take("t.ofx", "<OFX>"+row("-1000", "T1", "TRSF OUT")+row("-6.50", "T1", "ADM")+"</OFX>"))
+	require.Equal(t, "2 0", take("u.csv", "date,amount,description,reference\n"+day+",-2.5,Fee one,T2\n"+day+",-2.5,Fee two,T2\n"))
+	require.Equal(t, "0 2", take("u.ofx", "<OFX>"+row("-2.5", "T2", "ADM")+row("-2.50", "T2", "ADM")+"</OFX>"))
+	// A word that every payment has is no reference.
+	require.Equal(t, "1 0", take("v.csv", "date,amount,description,reference\n"+day+",51000,Toko A,BIFAST\n"))
+	require.Equal(t, "1 1", take("w.csv", "date,amount,description,reference\n"+day+",51000,Toko A,BIFAST\n"+day+",51000,Toko B,BIFAST\n"))
+}
+
 // TestAnImportIsUndoneUntilItsRowsAreUsed, and nobody loses a payment to a file that
 // numbers its rows badly.
 func TestAnImportIsUndoneUntilItsRowsAreUsed(t *testing.T) {
@@ -298,9 +330,6 @@ func TestAnImportIsUndoneUntilItsRowsAreUsed(t *testing.T) {
 	require.Equal(t, "1 0", take("d2.csv", "date,amount,description,reference\n"+day+",-32,ATM,N2\n"))
 	require.Equal(t, "2 0", take("e.csv", "date,amount,description,reference\n"+day+",-33,Admin fee,-\n"+day+",-33,ATM,-\n"))
 	require.Equal(t, "1 1", take("e1.csv", "date,amount,description,reference\n"+day+",-33,Parking,-\n"+day+",-33,Admin fee,-\n"), "with the description first")
-	// A payment and its fee have one reference, and the other format other words.
-	require.Equal(t, "2 0", take("t.csv", "date,amount,description,reference\n"+day+",-1000,Transfer,T1\n"+day+",-6.5,Fee,T1\n"))
-	require.Equal(t, "0 2", take("t.ofx", "<OFX>"+row("-1000", "T1", "TRSF OUT")+row("-6.50", "T1", "ADM")+"</OFX>"))
 	require.Equal(t, "ATM,Admin fee,Parking", f.text(`SELECT STRING_AGG(description,',' ORDER BY description) FROM bank_transactions WHERE bank_account_id=$1 AND amount=-33`, id))
 
 	path := fmt.Sprintf("/finance/banking/accounts/%d", id)
@@ -401,10 +430,16 @@ func TestAFeedBringsEveryPaymentOnce(t *testing.T) {
 	target, err := bare.Account(t.Context(), company, account)
 	require.NoError(t, err)
 	amount := automation.ExactAmount{Amount: money.Must("-50", 2), Currency: "IDR"}
-	for i, print := range []string{"F1", "F2", "F1"} {
-		got, err := bare.ImportStatement(t.Context(), target, []banking.NormalizedStatementEntry{{Date: at, Amount: amount, Description: "ATM", Fingerprint: print}}, fmt.Sprint("feed_sync_run_", i), "")
+	// The first one came with a file already.
+	_, err = bare.ImportStatement(t.Context(), target, []banking.NormalizedStatementEntry{{Date: at, Amount: amount, Description: "ATM"}}, "july.csv", "")
+	require.NoError(t, err)
+	for i, test := range []struct {
+		print string
+		known int
+	}{{"F1", 1}, {"F2", 0}, {"F1", 1}, {"F2", 1}} {
+		got, err := bare.ImportStatement(t.Context(), target, []banking.NormalizedStatementEntry{{Date: at, Amount: amount, Description: "ATM", Fingerprint: test.print}}, fmt.Sprint("feed_sync_run_", i), "")
 		require.NoError(t, err)
-		require.Equal(t, i == 2, got.Skipped == 1, print)
+		require.Equal(t, test.known, got.Skipped, "%d %s", i, test.print)
 	}
 }
 
