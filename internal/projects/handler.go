@@ -63,6 +63,10 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/workspace/{id}/members/{memberID}/remove", h.removeMember)
 		r.Post("/workspace/{id}/milestones", h.addMilestone)
 		r.Post("/workspace/{id}/milestones/{milestoneID}", h.setMilestone)
+	})
+	// Whoever is the manager of a project decides about its hours, see decides.
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermProjectsManage, shared.PermProjectsTime, shared.PermProjectsView))
 		r.Get("/hours/decisions", h.decisions)
 		r.Post("/hours/decisions", h.decide)
 	})
@@ -80,6 +84,13 @@ func (h *Handler) MountRoutes(r chi.Router) {
 func actorOf(r *http.Request) Actor {
 	identity, _ := shared.IdentityFromContext(r.Context())
 	return Actor{UserID: identity.UserID, CompanyID: identity.CompanyID}
+}
+
+// decider is the actor, with what they may do about hours.
+func (h *Handler) decider(r *http.Request) Actor {
+	actor := actorOf(r)
+	actor.Manages = h.manages(r)
+	return actor
 }
 
 func pathID(r *http.Request, name string) int64 {
@@ -334,7 +345,12 @@ func (h *Handler) hours(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	data := map[string]any{"Sheets": sheets, "Choices": choices, "Entry": entry, "Page": page, "Manage": h.manages(r)}
+	mayDecide, err := h.service.Decides(ctx, h.decider(r))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	data := map[string]any{"Sheets": sheets, "Choices": choices, "Entry": entry, "Page": page, "Decides": mayDecide}
 	if page > 1 {
 		data["Before"] = page - 1
 	}
@@ -376,28 +392,30 @@ func (h *Handler) submitHours(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) decisions(w http.ResponseWriter, r *http.Request) {
 	status := strings.ToUpper(r.URL.Query().Get("status"))
-	if status != "APPROVED" {
+	if status != "APPROVED" && status != "DRAFT" {
 		status = "SUBMITTED"
 	}
-	sheets, more, err := h.service.HoursIn(r.Context(), actorOf(r), status, 0, r.URL.Query().Get("all") == "")
+	actor, all := h.decider(r), r.URL.Query().Get("all") != ""
+	sheets, more, err := h.service.HoursIn(r.Context(), actor, status, all)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
 	mine := slices.ContainsFunc(sheets, func(sheet Timesheet) bool { return sheet.Mine })
-	h.render(w, r, "pages/projects/decisions.html", "Persetujuan jam kerja / Approve hours", map[string]any{"Sheets": sheets, "Mine": mine, "Status": status, "More": more, "All": r.URL.Query().Get("all") != ""})
+	h.render(w, r, "pages/projects/decisions.html", "Persetujuan jam kerja / Approve hours", map[string]any{"Sheets": sheets, "Mine": mine, "Status": status, "More": more, "All": all, "Manage": actor.Manages})
 }
 
 func (h *Handler) decide(w http.ResponseWriter, r *http.Request) {
 	ids := chosen(r)
-	action := r.PostFormValue("action")
-	path, messages := "/projects/hours/decisions", map[string]string{"approve": "Jam kerja disetujui / Hours approved", "reject": "Jam kerja ditolak / Hours rejected", "lock": "Jam kerja dikunci / Hours locked"}
-	if action == "lock" {
-		path += "?status=APPROVED"
-	}
+	action, status := r.PostFormValue("action"), r.PostFormValue("status")
+	messages := map[string]string{"approve": "Jam kerja disetujui / Hours approved", "reject": "Jam kerja ditolak / Hours rejected", "lock": "Jam kerja dikunci / Hours locked"}
 	err := ErrInvalid
 	if messages[action] != "" {
-		_, err = h.service.Move(r.Context(), actorOf(r), action, ids, r.PostFormValue("note"))
+		_, err = h.service.Move(r.Context(), h.decider(r), action, ids, r.PostFormValue("note"))
+	}
+	path := "/projects/hours/decisions"
+	if status == "APPROVED" || status == "DRAFT" {
+		path += "?status=" + status
 	}
 	h.outcome(w, r, path, messages[action], err)
 }
@@ -490,7 +508,7 @@ func (h *Handler) moveJSON(action string) http.HandlerFunc {
 		if r.ContentLength > 0 && !decode(w, r, &in) {
 			return
 		}
-		moved, err := h.move(r.Context(), actorOf(r), action, pathID(r, "id"), in.Note)
+		moved, err := h.move(r.Context(), h.decider(r), action, pathID(r, "id"), in.Note)
 		answer(w, http.StatusOK, moved, err)
 	}
 }

@@ -7,12 +7,20 @@
 -- Hours that were booked with a rate of zero were worth nothing when they were approved:
 --   SELECT id, project_id, employee_id, work_date, hours FROM timesheets WHERE billable AND billable_rate = 0 AND status IN ('APPROVED','LOCKED');
 --
+-- Managers who never worked in the company of the project. Nobody decides about hours
+-- there until another manager is chosen on its page:
+--   SELECT p.id, p.code, p.manager_id FROM projects p WHERE p.manager_id IS NOT NULL AND NOT EXISTS
+--     (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = p.manager_id AND a.company_id = p.company_id);
+--
 -- projects.time lets somebody book their own hours. Roles that could do it so far, with
 -- projects.manage, get it; give it to the roles of those who only work on projects.
 --
--- Locks: these four small tables, for a moment. After 5 seconds of waiting the migration
+-- Locks: timesheets while two indexes are built, then the project tables and users for a
+-- moment. After 5 seconds of waiting the migration
 -- gives up and has changed nothing; run "migrate force 170" and then the migration again.
 SET lock_timeout = '5s';
+CREATE INDEX idx_timesheets_person ON timesheets (employee_id, work_date DESC, id DESC);
+CREATE INDEX idx_timesheets_project ON timesheets (project_id, status);
 ALTER TABLE project_tasks
     ADD COLUMN assignee_id BIGINT REFERENCES users (id) ON DELETE SET NULL,
     ADD COLUMN starts_on DATE,
@@ -29,8 +37,10 @@ ALTER TABLE timesheets
     ADD COLUMN decided_by BIGINT REFERENCES users (id) ON DELETE SET NULL,
     ADD COLUMN decided_at TIMESTAMPTZ,
     ADD COLUMN decision_note TEXT;
-CREATE INDEX idx_timesheets_person ON timesheets (employee_id, work_date DESC, id DESC);
-CREATE INDEX idx_timesheets_project ON timesheets (project_id, status);
+-- The manager of a project is a member of it.
+INSERT INTO project_members (project_id, user_id)
+SELECT p.id, p.manager_id FROM projects p WHERE EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = p.manager_id AND a.company_id = p.company_id)
+ON CONFLICT DO NOTHING;
 
 INSERT INTO permissions (name, description) VALUES ('projects.time', 'Book own hours on projects') ON CONFLICT (name) DO NOTHING;
 INSERT INTO role_permissions (role_id, permission_id)

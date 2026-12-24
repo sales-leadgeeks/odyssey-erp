@@ -14,7 +14,8 @@ only. The code is in `internal/projects/`; the public API is described in
 | `projects.time` | Book own hours on open projects of which one is a member |
 
 Migration `000171` gives `projects.time` to the roles that hold `projects.manage`. Give it
-to the roles of everybody else who works on projects.
+to the roles of everybody else who works on projects. Whoever is the manager of a project
+decides about its hours with any of the three.
 
 ## Projects
 
@@ -32,7 +33,8 @@ to the roles of everybody else who works on projects.
 ## Hours
 
 1. A member books hours on a task as a draft. A day has at most 24 hours over all
-   projects and companies, and cannot be in the future.
+   projects and companies, and cannot be in the future; tomorrow is accepted for people
+   in time zones ahead of the server.
 2. They submit them. What has been submitted does not change any more.
 3. The manager of the project approves or rejects them, with a reason. Hours of the
    manager, and those in projects without one, are for anybody else with
@@ -40,7 +42,12 @@ to the roles of everybody else who works on projects.
 4. Approving fixes the exchange rate of the day of work and the value in the currency of
    the company. Without a rate the hours stay submitted; see
    `/accounting/exchange-rates`. Hours that are not billable have no value.
-5. Approved hours can be locked once they have been invoiced or paid.
+5. Approved hours can be locked once they have been invoiced or paid. Until then the
+   approval can be taken back by rejecting them.
+
+A draft keeps the rate at which it was booked; an entry that was rejected and is sent
+again takes the present one. Drafts keep a project from being completed, so whoever
+decides also sees them and can reject those of people who have left.
 
 Each step is in the audit trail.
 

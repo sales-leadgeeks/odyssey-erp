@@ -42,6 +42,10 @@ func TestAProjectFromPlanToApprovedHours(t *testing.T) {
 
 		_, page = b.tell(home+"/members", url.Values{"user_id": {fmt.Sprint(worker)}, "rate": {"12.50"}})
 		require.Contains(t, page, "Member saved")
+		_, _ = b.tell(home+"/members", url.Values{"user_id": {fmt.Sprint(worker)}})
+		require.Equal(t, "12.5", f.text(`SELECT TRIM_SCALE(billable_rate)::text FROM project_members WHERE project_id=$1 AND user_id=$2`, project, worker), "a blank rate changes nothing")
+		_, page = b.tell(fmt.Sprintf("%s/members/%d/remove", home, boss), nil)
+		require.Contains(t, page, "Choose another manager first")
 		_, page = b.tell(home+"/members", url.Values{"user_id": {fmt.Sprint(away)}, "rate": {"1"}})
 		require.Contains(t, page, "does not work in this company")
 		task := func(code string, more ...string) (string, int64) {
@@ -102,7 +106,8 @@ func TestAProjectFromPlanToApprovedHours(t *testing.T) {
 		}
 		_, page = b.tell("/projects/hours/submit", one)
 		require.Contains(t, page, "Not found", "only its owner submits an entry")
-		require.Equal(t, http.StatusForbidden, w.do(http.MethodPost, "/projects/hours/decisions", with("action", "approve"), nil).Code)
+		_, page = w.tell("/projects/hours/decisions", with("action", "approve"))
+		require.Contains(t, page, "Somebody else decides about your own hours")
 		_, page = w.tell("/projects/hours/submit", one)
 		require.Contains(t, page, "Hours submitted")
 		require.Contains(t, book(w, fmt.Sprintf("/projects/hours/%d", sheet), "hours", "8"), "")
@@ -202,4 +207,49 @@ func TestHoursAtTheSameTime(t *testing.T) {
 	wg.Wait()
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(DISTINCT status) FROM timesheets WHERE employee_id=$1 AND status IN ('APPROVED','REJECTED')`, worker))
 	require.EqualValues(t, 3, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='timesheet' AND action IN ('timesheet.approved','timesheet.rejected') AND meta->>'company_id'=$1`, fmt.Sprint(company)))
+}
+
+// TestHoursOfSomebodyWhoHasLeft do not hold up a project, and its manager decides
+// without managing other projects.
+func TestHoursOfSomebodyWhoHasLeft(t *testing.T) {
+	onBothProfiles(t, func(t *testing.T, f *httpSuite, _ bool) {
+		company, _, _ := f.company("A")
+		lead := f.user("lead", company, "projects.time")
+		f.user("office", company, "projects.manage")
+		left := f.user("left", company, "projects.time")
+		project := f.id(`INSERT INTO projects(company_id,code,name,manager_id,created_by) VALUES($1,'P','P',$2,$2) RETURNING id`, company, lead)
+		other := f.id(`INSERT INTO projects(company_id,code,name,created_by) VALUES($1,'Q','Q',$2) RETURNING id`, company, lead)
+		sheet := func(project int64, status, rate string) string {
+			task := f.id(`INSERT INTO project_tasks(project_id,code,name,status) VALUES($1,$2,'T','DONE') RETURNING id`, project, status+rate)
+			return f.text(`INSERT INTO timesheets(company_id,project_id,task_id,employee_id,work_date,hours,billable_rate,status) VALUES($1,$2,$3,$4,'2026-01-05',3,$5::numeric,$6) RETURNING id::text`, company, project, task, left, rate, status)
+		}
+		draft, free, elsewhere := sheet(project, "DRAFT", "10"), sheet(project, "SUBMITTED", "0"), sheet(other, "SUBMITTED", "10")
+		f.exec(`UPDATE users SET is_active=FALSE WHERE id=$1`, left)
+		l, o := f.signIn("lead"), f.signIn("office")
+		complete := func() string {
+			_, page := o.tell(fmt.Sprintf("/projects/workspace/%d/status", project), url.Values{"status": {"COMPLETED"}})
+			return page
+		}
+		decide := func(c *sweepClient, sheet, action string) string {
+			_, page := c.tell("/projects/hours/decisions", url.Values{"sheet": {sheet}, "action": {action}, "note": {"left"}})
+			return page
+		}
+		require.Contains(t, complete(), "that are not finished")
+		page := l.do(http.MethodGet, "/projects/hours/decisions?all=1", nil, nil).Body.String()
+		require.Contains(t, page, `value="`+free+`"`)
+		require.Contains(t, page, "No rate")
+		require.NotContains(t, page, "Q Q", "other projects are not the lead's")
+		require.Contains(t, l.do(http.MethodGet, "/projects/hours/decisions?status=DRAFT", nil, nil).Body.String(), `value="`+draft+`"`)
+		require.Contains(t, l.do(http.MethodGet, "/projects/hours", nil, nil).Body.String(), `href="/projects/hours/decisions"`)
+		require.Contains(t, decide(l, elsewhere, "approve"), "The manager of the project decides")
+		require.Contains(t, decide(l, draft, "approve"), "Its status has changed")
+		require.Contains(t, decide(l, draft, "reject"), "Hours rejected")
+		require.Contains(t, decide(l, free, "approve"), "Hours approved")
+		require.Contains(t, decide(l, free, "reject"), "Hours rejected", "an approval can be taken back")
+		require.Equal(t, "REJECTED", f.text(`SELECT status||COALESCE(base_amount::text,'') FROM timesheets WHERE id=$1::bigint`, free))
+		require.Contains(t, complete(), "Project status changed")
+		require.Contains(t, decide(o, elsewhere, "approve"), "Hours approved")
+		require.Contains(t, decide(o, elsewhere, "lock"), "Hours locked")
+		require.Contains(t, decide(o, elsewhere, "reject"), "Its status has changed")
+	})
 }

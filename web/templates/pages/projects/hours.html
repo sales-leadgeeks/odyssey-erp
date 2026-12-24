@@ -8,7 +8,7 @@
             <h1 class="page-title">{{ .Title }}</h1>
             <p class="page-subtitle">Simpan sebagai draf, lalu ajukan kepada manajer proyek. / Save as drafts, then submit them to the manager of the project.</p>
         </div>
-        <div class="page-header__actions">{{ if .Data.Manage }}<a class="btn btn--secondary" href="/projects/hours/decisions">Persetujuan / Approvals</a>{{ end }}{{ if $e.ID }}<a class="btn btn--secondary" href="/projects/hours">Batal / Cancel</a>{{ end }}</div>
+        <div class="page-header__actions">{{ if .Data.Decides }}<a class="btn btn--secondary" href="/projects/hours/decisions">Persetujuan / Approvals</a>{{ end }}{{ if $e.ID }}<a class="btn btn--secondary" href="/projects/hours">Batal / Cancel</a>{{ end }}</div>
     </header>
     <div class="page-content">
         <section class="card mb-6">

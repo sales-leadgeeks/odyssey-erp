@@ -35,6 +35,7 @@ var (
 	ErrFuture       = errors.New("projects: day has not come")
 	ErrOwnHours     = errors.New("projects: own hours")
 	ErrApprover     = errors.New("projects: another person decides about these hours")
+	ErrManager      = errors.New("projects: person is the manager")
 	ErrNothing      = errors.New("projects: nothing chosen")
 )
 
@@ -53,7 +54,8 @@ func init() {
 		ErrDay:          "Lebih dari 24 jam dalam sehari / More than 24 hours in one day",
 		ErrFuture:       "Hari itu belum tiba / That day has not come yet",
 		ErrOwnHours:     "Jam kerja sendiri diputuskan oleh orang lain / Somebody else decides about your own hours",
-		ErrApprover:     "Jam kerja ini diputuskan oleh manajer proyek / The manager of the project decides about these hours",
+		ErrApprover:     "Jam kerja ini diputuskan oleh manajer proyek; pilih manajer lain bila ia tidak bisa / The manager of the project decides about these hours; choose another manager if they cannot",
+		ErrManager:      "Pilih manajer lain dahulu / Choose another manager first",
 		ErrNothing:      "Pilih setidaknya satu baris / Choose at least one row",
 	} {
 		shared.RegisterUserSafeMessage(err, text)
@@ -170,8 +172,12 @@ type ProjectExpense struct {
 	Status      string
 }
 
-// Actor is who does something, in the company of their session.
-type Actor struct{ UserID, CompanyID int64 }
+// Actor is who does something, in the company of their session. Manages says that they
+// hold projects.manage there.
+type Actor struct {
+	UserID, CompanyID int64
+	Manages           bool
+}
 
 // Rates finds the exchange rate of a day.
 type Rates interface {
@@ -246,8 +252,8 @@ func day(text string) (*time.Time, error) {
 		return nil, nil
 	}
 	date, err := time.Parse(time.DateOnly, text)
-	if err != nil || date.Year() < 1900 || date.Year() > 9999 {
-		return nil, ErrInvalid
+	if err != nil || date.Year() < 1970 || date.Year() > time.Now().Year()+50 {
+		return nil, ErrInvalid // a slip of the pen, which would stretch the schedule
 	}
 	return &date, nil
 }

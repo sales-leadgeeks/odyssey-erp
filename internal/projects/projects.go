@@ -229,7 +229,8 @@ func (s *Service) Members(ctx context.Context, company, project int64) ([]Member
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Member])
 }
 
-// SetMember adds somebody to a project, or changes their rate for hours booked later.
+// SetMember adds somebody to a project, or changes their rate for hours booked later. A
+// blank rate leaves that of a member as it is.
 func (s *Service) SetMember(ctx context.Context, actor Actor, project, user int64, rate string) error {
 	value, err := amount(rate, 6)
 	if err != nil {
@@ -239,7 +240,7 @@ func (s *Service) SetMember(ctx context.Context, actor Actor, project, user int6
 		if err := s.works(ctx, tx, actor.CompanyID, user); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO project_members(project_id,user_id,billable_rate) VALUES($1,$2,COALESCE($3::numeric,0)) ON CONFLICT (project_id,user_id) DO UPDATE SET billable_rate=EXCLUDED.billable_rate`, project, user, value); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO project_members(project_id,user_id,billable_rate) VALUES($1,$2,COALESCE($3::numeric,0)) ON CONFLICT (project_id,user_id) DO UPDATE SET billable_rate=COALESCE($3::numeric,project_members.billable_rate)`, project, user, value); err != nil {
 			return err
 		}
 		return s.record(ctx, tx, actor, "project.member_set", "project", project, map[string]any{"user_id": user, "rate": value})
@@ -254,7 +255,10 @@ func (s *Service) RemoveMember(ctx context.Context, actor Actor, project, user i
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM timesheets WHERE project_id=$1 AND employee_id=$2 AND status IN ('DRAFT','SUBMITTED')),COALESCE((SELECT manager_id=$2 FROM projects WHERE id=$1),FALSE)`, project, user).Scan(&open, &manager); err != nil {
 			return err
 		}
-		if open || manager {
+		if manager {
+			return ErrManager
+		}
+		if open {
 			return ErrOpenWork
 		}
 		done, err := tx.Exec(ctx, `DELETE FROM project_members WHERE project_id=$1 AND user_id=$2`, project, user)
@@ -424,8 +428,18 @@ func Plan(tasks []Task, milestones []Milestone, today time.Time) Schedule {
 	if !today.Before(plan.From) && !today.After(plan.Until) {
 		plan.Today = place(today)
 	}
-	for month := time.Date(plan.From.Year(), plan.From.Month()+1, 1, 0, 0, 0, 0, time.UTC); !month.After(plan.Until); month = month.AddDate(0, 1, 0) {
-		plan.Months = append(plan.Months, Mark{Date: month.Format(time.DateOnly), Place: place(month)})
+	// Months, or for a long plan years and more: each is a line in every row.
+	months := (plan.Until.Year()-plan.From.Year())*12 + int(plan.Until.Month()-plan.From.Month())
+	step := 1
+	for months/step > 60 {
+		step = max(step*10, 12)
+	}
+	first := time.Date(plan.From.Year(), plan.From.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	if step > 1 {
+		first = time.Date(plan.From.Year()+1, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+	for mark := first; !mark.After(plan.Until); mark = mark.AddDate(0, step, 0) {
+		plan.Months = append(plan.Months, Mark{Date: mark.Format(time.DateOnly), Place: place(mark)})
 	}
 	return plan
 }

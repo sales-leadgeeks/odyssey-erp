@@ -81,7 +81,7 @@ func TestHorizonSchemaAndAdminPermissions(t *testing.T) {
 	if err := p.QueryRow(ctx, `INSERT INTO users(email,password_hash) VALUES('horizon-approver-'||gen_random_uuid()::text,'test') RETURNING id`).Scan(&approverID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := projects.NewService(p, fx.Resolver{Repo: fx.NewRepository(p)}).Move(ctx, projects.Actor{UserID: approverID, CompanyID: companyID}, "approve", []int64{sheetID}, ""); err != nil {
+	if _, err := projects.NewService(p, fx.Resolver{Repo: fx.NewRepository(p)}).Move(ctx, projects.Actor{UserID: approverID, CompanyID: companyID, Manages: true}, "approve", []int64{sheetID}, ""); err != nil {
 		t.Fatal(err)
 	}
 	var baseAmount, rate float64

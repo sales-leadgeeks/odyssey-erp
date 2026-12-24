@@ -30,6 +30,15 @@ func TestThePlanPlacesTasksInTime(t *testing.T) {
 	require.Equal(t, []Mark{{"2026-04-10", "Launch", 990}}, plan.Days)
 	require.Equal(t, 350, plan.Today)
 	require.Equal(t, -1, Plan(nil, nil, time.Now()).Today)
+
+	// A long plan has no more lines than a short one.
+	for _, end := range []time.Time{time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)} {
+		long := Plan([]Task{{Starts: on("2026-01-01"), Ends: &end}}, nil, time.Now())
+		require.NotEmpty(t, long.Months)
+		require.LessOrEqual(t, len(long.Months), 61)
+	}
+	_, err := day("9999-12-31")
+	require.ErrorIs(t, err, ErrInvalid)
 }
 
 func TestNumbersInFormsArePlain(t *testing.T) {

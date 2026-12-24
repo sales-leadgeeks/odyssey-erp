@@ -55,15 +55,28 @@ func (s *Service) OwnHours(ctx context.Context, actor Actor, page int) ([]Timesh
 }
 
 // decides is the condition that user $2 decides about hours h of project p: its manager,
-// or, for the hours of the manager and in projects without one, anybody who manages
-// projects. Nobody decides about their own.
-const decides = `(h.employee_id<>$2 AND (p.manager_id IS NULL OR p.manager_id=$2 OR p.manager_id=h.employee_id))`
+// or, for the hours of the manager and in projects without one, whoever manages projects,
+// which the parameter manages says. Nobody decides about their own.
+func decides(manages string) string {
+	return `(h.employee_id<>$2 AND COALESCE(p.manager_id=$2 OR ` + manages + ` AND p.manager_id=h.employee_id, ` + manages + `))`
+}
 
-// HoursIn lists hours of the company in a status, oldest first, for whoever manages
-// projects. project zero means all. The second result says whether there are more.
-func (s *Service) HoursIn(ctx context.Context, actor Actor, status string, project int64, onlyMine bool) ([]Timesheet, bool, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+sheetColumns+`,`+decides+sheetTables+`WHERE h.company_id=$1 AND h.status=$3 AND ($4::bigint=0 OR p.id=$4) AND (NOT $5 OR `+decides+`) ORDER BY h.work_date,h.id LIMIT 201`,
-		actor.CompanyID, actor.UserID, status, project, onlyMine)
+// Decides reports whether somebody decides about any hours of the company.
+func (s *Service) Decides(ctx context.Context, actor Actor) (bool, error) {
+	if actor.Manages {
+		return true, nil
+	}
+	var any bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE company_id=$1 AND manager_id=$2)`, actor.CompanyID, actor.UserID).Scan(&any)
+	return any, err
+}
+
+// HoursIn lists hours of the company in a status, oldest first: those the actor decides
+// about, or all of them for who manages projects. The second result says whether there
+// are more.
+func (s *Service) HoursIn(ctx context.Context, actor Actor, status string, all bool) ([]Timesheet, bool, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+sheetColumns+`,`+decides("$4::boolean")+sheetTables+`WHERE h.company_id=$1 AND h.status=$3 AND ($5 OR `+decides("$4::boolean")+`) ORDER BY h.work_date,h.id LIMIT 201`,
+		actor.CompanyID, actor.UserID, status, actor.Manages, all && actor.Manages)
 	if err != nil {
 		return nil, false, err
 	}
@@ -105,8 +118,9 @@ func (s *Service) Choices(ctx context.Context, actor Actor) ([]Choice, error) {
 }
 
 // SaveHours books hours of the actor as a draft, or changes a draft or rejected entry of
-// theirs when in.ID is not zero. The rate is that of the member; a caller who manages
-// projects may give another in in.BillableRate.
+// theirs when in.ID is not zero. The rate is that of the member when the hours were
+// booked first, or again after they were rejected; a caller who manages projects may
+// give another in in.BillableRate.
 func (s *Service) SaveHours(ctx context.Context, actor Actor, in Timesheet) (Timesheet, error) {
 	hours, err := amount(in.Hours.String(), 2)
 	if err != nil {
@@ -159,7 +173,7 @@ func (s *Service) SaveHours(ctx context.Context, actor Actor, in Timesheet) (Tim
 				SELECT $1,$2,$3,$4,$5,$6::numeric,NULLIF($7,''),$8,COALESCE(NULLIF($9::numeric,0),m.billable_rate),'DRAFT' FROM project_members m WHERE m.project_id=$2 AND m.user_id=$4 RETURNING id`,
 				actor.CompanyID, project, in.TaskID, actor.UserID, date, hours, strings.TrimSpace(in.Description), in.Billable, rate)
 		} else {
-			row = tx.QueryRow(ctx, `UPDATE timesheets h SET project_id=$2,task_id=$3,work_date=$5,hours=$6::numeric,description=NULLIF($7,''),billable=$8,billable_rate=COALESCE(NULLIF($9::numeric,0),m.billable_rate),status='DRAFT'
+			row = tx.QueryRow(ctx, `UPDATE timesheets h SET project_id=$2,task_id=$3,work_date=$5,hours=$6::numeric,description=NULLIF($7,''),billable=$8,billable_rate=COALESCE(NULLIF($9::numeric,0),CASE WHEN h.status='DRAFT' AND h.project_id=$2 THEN NULLIF(h.billable_rate,0) END,m.billable_rate),status='DRAFT'
 				FROM project_members m WHERE m.project_id=$2 AND m.user_id=$4 AND h.id=$10 AND h.company_id=$1 AND h.employee_id=$4 AND h.status IN ('DRAFT','REJECTED') RETURNING h.id`,
 				actor.CompanyID, project, in.TaskID, actor.UserID, date, hours, strings.TrimSpace(in.Description), in.Billable, rate, id)
 		}
@@ -198,12 +212,17 @@ func (s *Service) RemoveHours(ctx context.Context, actor Actor, id int64) error 
 	}))
 }
 
-// steps are the changes of status of hours, by what is asked for.
-var steps = map[string]struct{ from, to string }{
-	"submit":  {"DRAFT", "SUBMITTED"},
-	"approve": {"SUBMITTED", "APPROVED"},
-	"reject":  {"SUBMITTED", "REJECTED"},
-	"lock":    {"APPROVED", "LOCKED"},
+// steps are the changes of status of hours, by what is asked for. Rejecting also takes
+// back what was approved but is not locked yet, and drafts, which nobody else could
+// settle when their owner has left.
+var steps = map[string]struct {
+	from []string
+	to   string
+}{
+	"submit":  {[]string{"DRAFT"}, "SUBMITTED"},
+	"approve": {[]string{"SUBMITTED"}, "APPROVED"},
+	"reject":  {[]string{"SUBMITTED", "DRAFT", "APPROVED"}, "REJECTED"},
+	"lock":    {[]string{"APPROVED"}, "LOCKED"},
 }
 
 // Move takes hours one step further, all of them or none. Their owner submits them, and
@@ -227,7 +246,7 @@ func (s *Service) Move(ctx context.Context, actor Actor, action string, ids []in
 	quotes := map[string]fx.FXQuote{}
 	if action == "approve" {
 		var err error
-		if quotes, err = s.quotes(ctx, actor.CompanyID, ids); err != nil {
+		if quotes, err = s.quotes(ctx, actor, ids); err != nil {
 			return nil, err
 		}
 	}
@@ -236,8 +255,8 @@ func (s *Service) Move(ctx context.Context, actor Actor, action string, ids []in
 		for _, id := range ids {
 			var status string
 			var own, mine, member, open bool
-			err := tx.QueryRow(ctx, `SELECT h.status,h.employee_id=$2,`+decides+`,EXISTS (SELECT 1 FROM project_members m WHERE m.project_id=p.id AND m.user_id=h.employee_id),p.status='OPEN'
-				FROM timesheets h JOIN projects p ON p.id=h.project_id WHERE h.company_id=$1 AND h.id=$3 FOR UPDATE OF h FOR SHARE OF p`, actor.CompanyID, actor.UserID, id).Scan(&status, &own, &mine, &member, &open)
+			err := tx.QueryRow(ctx, `SELECT h.status,h.employee_id=$2,`+decides("$4::boolean")+`,EXISTS (SELECT 1 FROM project_members m WHERE m.project_id=p.id AND m.user_id=h.employee_id),p.status='OPEN'
+				FROM timesheets h JOIN projects p ON p.id=h.project_id WHERE h.company_id=$1 AND h.id=$3 FOR UPDATE OF h FOR SHARE OF p`, actor.CompanyID, actor.UserID, id, actor.Manages).Scan(&status, &own, &mine, &member, &open)
 			if err != nil {
 				return err
 			}
@@ -248,7 +267,7 @@ func (s *Service) Move(ctx context.Context, actor Actor, action string, ids []in
 				return ErrOwnHours
 			case action != "submit" && !mine:
 				return ErrApprover
-			case status != step.from:
+			case !slices.Contains(step.from, status):
 				return fmt.Errorf("%w: hours are %s", ErrInvalidState, status)
 			case action == "submit" && !member:
 				return ErrNotMember
@@ -262,6 +281,11 @@ func (s *Service) Move(ctx context.Context, actor Actor, action string, ids []in
 			} else if _, err := tx.Exec(ctx, `UPDATE timesheets SET status=$2,decided_by=$3,decided_at=NOW(),decision_note=COALESCE(NULLIF($4,''),decision_note) WHERE id=$1`, id, step.to, actor.UserID, note); err != nil {
 				return err
 			}
+			if action == "reject" {
+				if _, err := tx.Exec(ctx, `UPDATE timesheets SET base_currency=NULL,base_amount=NULL,fx_rate=NULL,fx_rate_source=NULL,fx_rate_locked_at=NULL WHERE id=$1`, id); err != nil {
+					return err
+				}
+			}
 			h, err := sheet(ctx, tx, actor.CompanyID, id)
 			if err != nil {
 				return err
@@ -274,7 +298,7 @@ func (s *Service) Move(ctx context.Context, actor Actor, action string, ids []in
 					return err
 				}
 			}
-			if err := s.record(ctx, tx, actor, "timesheet."+strings.ToLower(step.to), "timesheet", id, map[string]any{"project_id": h.ProjectID, "hours": h.Hours, "note": note}); err != nil {
+			if err := s.record(ctx, tx, actor, "timesheet."+strings.ToLower(step.to), "timesheet", id, map[string]any{"project_id": h.ProjectID, "hours": h.Hours, "from": status, "note": note}); err != nil {
 				return err
 			}
 			moved = append(moved, h)
@@ -289,9 +313,10 @@ func (s *Service) Move(ctx context.Context, actor Actor, action string, ids []in
 
 func quoteKey(currency, date string) string { return currency + " " + date }
 
-// quotes finds the rates for hours in a foreign currency, before anything is locked.
-func (s *Service) quotes(ctx context.Context, company int64, ids []int64) (map[string]fx.FXQuote, error) {
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT c.base_currency,p.currency,h.work_date::text FROM timesheets h JOIN projects p ON p.id=h.project_id JOIN companies c ON c.id=h.company_id WHERE h.company_id=$1 AND h.id=ANY($2) AND p.currency<>c.base_currency`, company, ids)
+// quotes finds the rates for hours in a foreign currency that the actor decides about,
+// before anything is locked.
+func (s *Service) quotes(ctx context.Context, actor Actor, ids []int64) (map[string]fx.FXQuote, error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT c.base_currency,p.currency,h.work_date::text FROM timesheets h JOIN projects p ON p.id=h.project_id JOIN companies c ON c.id=h.company_id WHERE h.company_id=$1 AND h.id=ANY($3) AND p.currency<>c.base_currency AND `+decides("$4::boolean"), actor.CompanyID, actor.UserID, ids, actor.Manages)
 	if err != nil {
 		return nil, err
 	}
