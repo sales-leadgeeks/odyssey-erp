@@ -112,7 +112,17 @@ func (m *memoryStore) CreateDelegation(_ context.Context, in DelegationInput) er
 	m.delegates[in.DelegatorID] = in.DelegateID
 	return nil
 }
-func (*memoryStore) FindDecidedRequest(context.Context, string, int64) (Request, error) {
+func (m *memoryStore) Submit(ctx context.Context, _ pgx.Tx, in Submission) (Request, []int64, error) {
+	policy, err := m.ResolvePolicy(ctx, in.Module, in.CompanyID, in.Amount)
+	if err != nil {
+		return Request{}, nil, err
+	}
+	return m.CreateRequest(ctx, policy, in)
+}
+func (*memoryStore) MarkApplied(context.Context, int64) error                        { return nil }
+func (*memoryStore) Staff(context.Context, int64) ([]Person, error)                  { return nil, nil }
+func (*memoryStore) SetPolicyActive(context.Context, int64, int64, bool, bool) error { return nil }
+func (*memoryStore) FindDecidedRequest(context.Context, int64, string, int64) (Request, error) {
 	return Request{}, pgx.ErrNoRows
 }
 
@@ -273,7 +283,19 @@ func (s *phase3ApprovalStore) CreateDelegation(_ context.Context, in DelegationI
 	s.delegates[in.DelegatorID] = in.DelegateID
 	return nil
 }
-func (*phase3ApprovalStore) FindDecidedRequest(context.Context, string, int64) (Request, error) {
+func (s *phase3ApprovalStore) Submit(ctx context.Context, _ pgx.Tx, in Submission) (Request, []int64, error) {
+	policy, err := s.ResolvePolicy(ctx, in.Module, in.CompanyID, in.Amount)
+	if err != nil {
+		return Request{}, nil, err
+	}
+	return s.CreateRequest(ctx, policy, in)
+}
+func (*phase3ApprovalStore) MarkApplied(context.Context, int64) error       { return nil }
+func (*phase3ApprovalStore) Staff(context.Context, int64) ([]Person, error) { return nil, nil }
+func (*phase3ApprovalStore) SetPolicyActive(context.Context, int64, int64, bool, bool) error {
+	return nil
+}
+func (*phase3ApprovalStore) FindDecidedRequest(context.Context, int64, string, int64) (Request, error) {
 	return Request{}, pgx.ErrNoRows
 }
 

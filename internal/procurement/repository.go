@@ -36,7 +36,9 @@ type TxRepository interface {
 	UpdatePRStatus(ctx context.Context, id int64, status PRStatus) error
 	CreatePO(ctx context.Context, po PurchaseOrder) (int64, error)
 	InsertPOLine(ctx context.Context, line POLine) error
-	UpdatePOStatus(ctx context.Context, id int64, status POStatus) error
+	// MovePOStatus locks the order and refuses one whose status is no longer that
+	// of po.
+	MovePOStatus(ctx context.Context, po PurchaseOrder, to POStatus) error
 	SetPOApproval(ctx context.Context, id int64, approvedBy int64, approvedAt time.Time) error
 	CreateGRN(ctx context.Context, grn GoodsReceipt) (int64, error)
 	// ValidateGRNQuantities locks the purchase order and verifies that the
@@ -634,11 +636,8 @@ func (tx *txRepo) InsertPOLine(ctx context.Context, line POLine) error {
 	return err
 }
 
-func (tx *txRepo) UpdatePOStatus(ctx context.Context, id int64, status POStatus) error {
-	return tx.queries.UpdatePOStatus(ctx, sqlc.UpdatePOStatusParams{
-		Status: string(status),
-		ID:     id,
-	})
+func (tx *txRepo) MovePOStatus(ctx context.Context, po PurchaseOrder, to POStatus) error {
+	return changedOne(tx.queries.MovePOStatus(ctx, sqlc.MovePOStatusParams{ID: po.ID, CompanyID: po.CompanyID, FromStatus: string(po.Status), ToStatus: string(to)}))
 }
 
 func (tx *txRepo) SetPOApproval(ctx context.Context, id int64, approvedBy int64, approvedAt time.Time) error {

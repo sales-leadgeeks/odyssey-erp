@@ -91,14 +91,10 @@ type approvalsStore struct {
 	onCreate   func(approvals.Submission)
 }
 
-func (f *approvalsStore) ResolvePolicy(context.Context, string, *int64, float64) (approvals.Policy, error) {
+func (f *approvalsStore) Submit(_ context.Context, _ pgx.Tx, in approvals.Submission) (approvals.Request, []int64, error) {
 	if f.resolveErr != nil {
-		return approvals.Policy{}, f.resolveErr
+		return approvals.Request{}, nil, f.resolveErr
 	}
-	return approvals.Policy{ID: 1, Module: Module}, nil
-}
-
-func (f *approvalsStore) CreateRequest(_ context.Context, _ approvals.Policy, in approvals.Submission) (approvals.Request, []int64, error) {
 	if f.onCreate != nil {
 		f.onCreate(in)
 	}

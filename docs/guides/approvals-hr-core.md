@@ -16,25 +16,45 @@ Policy resolution uses:
 3. matching minimum/maximum amount range, preferring the highest matching
    minimum threshold.
 
-Steps can resolve a named user, all active users in a role, or—after migration
-`000044`—the requesting employee's manager. Active delegations replace the
-original assignee while retaining `delegated_from` on the assignment.
+A step names a person, a role, or the manager of the requesting employee. These
+rules decide who that is, when the document is submitted:
 
-The `/approvals` inbox exposes only the authenticated user's actionable current
-step. `/approvals/policies` manages ranges and up to two ordered steps through
-the initial SSR interface. RBAC permissions are:
+- They are active and may work in the company of the document. A role counts where
+  it is held: in the company in the profiles that check permissions there, and
+  through `user_roles` in `v0.10-core`.
+- An active delegation replaces somebody by their delegate, who has to meet the
+  same rules. `delegated_from` keeps the original on the assignment.
+- The requester does not count, and neither does a delegate the requester has
+  chosen. A policy can allow it (`allow_requester`), for a company where one person
+  does everything.
+- Everybody counts once. A step that has fewer people than the approvals it needs
+  refuses the document, which stays a draft.
+
+Whoever has left the company, or is the requester, is refused at the decision as
+well, also for requests that were made before.
+
+`/approvals` lists what waits for the user, from every company they work in, and
+decisions of the user that did not reach their document. `/approvals/policies`
+creates policies with up to three steps, approvals needed from a role, and the hours
+after which the approvers are reminded, for every module that asks for approvals. A
+policy is not edited: create a new one and switch the old one off. RBAC permissions
+are:
 
 - `approvals.inbox`
 - `approvals.policy.admin`
 - `approvals.delegate`
 
-PO submission now calculates its approval amount from `qty × price`, resolves a
-policy, and creates assignments. Approval advances the current step; only the
-last required step sets the PO to `APPROVED`. Rejection cancels the PO.
+Submitting a purchase order or an award moves it on together with its request, or
+does neither. The amount of an order is `qty × price`. Only the last required step
+sets it to `APPROVED`; a rejection cancels it.
 
-Notifications are emitted for assignment, overdue escalation, final approval,
-and rejection. Escalation currently re-alerts overdue current-step assignees
-and advances their due timestamp by 24 hours.
+A decision is stored before it is applied to the document. When that fails, the
+person who decided finds it in the list with the reason, and repeats it there;
+`applied_at` on the request says that it has arrived. Pages of HR repeat their own.
+
+Notifications are sent for an assignment, an overdue step, and the final decision.
+The time of a step starts when it is reached. The worker looks for overdue steps
+every hour and reminds their approvers once a day (`approvals:remind_overdue`).
 
 ## Release B: HR Core
 

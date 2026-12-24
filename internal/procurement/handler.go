@@ -395,7 +395,7 @@ func (h *Handler) submitPO(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logger.Error("submit PO", slog.Any("error", err), slog.Int64("id", id))
-		h.render(w, r, "pages/procurement/po_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusBadRequest)
+		h.redirectWithFlash(w, r, "/procurement/pos", "error", shared.UserSafeMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/procurement/pos", "success", "PO diajukan")
@@ -411,7 +411,7 @@ func (h *Handler) approvePO(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logger.Error("approve PO", slog.Any("error", err), slog.Int64("id", id))
-		h.render(w, r, "pages/procurement/po_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusBadRequest)
+		h.redirectWithFlash(w, r, "/procurement/pos", "error", shared.UserSafeMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/procurement/pos", "success", "PO disetujui")

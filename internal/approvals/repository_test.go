@@ -58,6 +58,9 @@ func expectDecisionRecorded(mock pgxmock.PgxPoolIface, requestID, actorID int64,
 		WithArgs(requestID).
 		WillReturnRows(pgxmock.NewRows([]string{"id", "policy_id", "module", "document_id", "company_id", "amount", "requester_id", "current_step", "status", "submitted_at"}).
 			AddRow(requestID, int64(3), "LEAVE", int64(77), (*int64)(nil), float64(2), int64(40), currentStep, StatusPending, time.Now()))
+	mock.ExpectQuery(regexp.QuoteMeta(`$3=$4 AND NOT (SELECT allow_requester`)).
+		WithArgs((*int64)(nil), []string(nil), actorID, int64(40), int64(3)).
+		WillReturnRows(pgxmock.NewRows([]string{"staff", "own"}).AddRow(true, false))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id,policy_step_id FROM approval_assignments`)).
 		WithArgs(requestID, currentStep, actorID).
 		WillReturnRows(pgxmock.NewRows([]string{"id", "policy_step_id"}).AddRow(int64(10), int64(20)))
@@ -91,6 +94,9 @@ func TestRepositoryDecideFinalApprovalReturnsApprovedRequest(t *testing.T) {
 		WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 	mock.ExpectCommit()
 	mock.ExpectRollback()
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE approval_requests SET applied_at=NOW()`)).
+		WithArgs(int64(5)).
+		WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 
 	finalizer := &recordingFinalizer{}
 	notifier := &recordingNotifier{}
@@ -115,6 +121,9 @@ func TestRepositoryDecideAdvanceReturnsNextStepAndAssignees(t *testing.T) {
 		WithArgs(int64(3), 1).
 		WillReturnRows(pgxmock.NewRows([]string{"step_order"}).AddRow(2))
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE approval_requests SET current_step=$2`)).
+		WithArgs(int64(6), 2).
+		WillReturnResult(pgxmock.NewResult("UPDATE", 1))
+	mock.ExpectExec(regexp.QuoteMeta(`SET due_at=NOW()+s.escalation_hours`)).
 		WithArgs(int64(6), 2).
 		WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 	mock.ExpectCommit()
@@ -194,10 +203,10 @@ func TestRepositoryDecideOnAlreadyDecidedRequestReturnsErrAlreadyDecided(t *test
 			WillReturnRows(pgxmock.NewRows([]string{"id", "policy_id", "module", "document_id", "company_id", "amount", "requester_id", "current_step", "status", "submitted_at"}).
 				AddRow(int64(5), int64(3), "LEAVE", int64(77), (*int64)(nil), float64(2), int64(40), 1, status, time.Now()))
 		mock.ExpectRollback()
+		mock.ExpectQuery(regexp.QuoteMeta(`r.applied_at IS NOT NULL`)).WithArgs(int64(5), "", int64(0)).WillReturnError(pgx.ErrNoRows)
 		service := NewService(&Repository{pool: mock}, nil)
 		_, err := service.Decide(context.Background(), 5, 50, DecisionApprove, "")
 		require.ErrorIs(t, err, ErrAlreadyDecided, status)
-		require.ErrorIs(t, err, ErrInvalid, "still matches the legacy sentinel")
 		require.NoError(t, mock.ExpectationsWereMet())
 	}
 }

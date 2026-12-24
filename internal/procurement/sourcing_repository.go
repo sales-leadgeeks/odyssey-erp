@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -245,8 +246,25 @@ SELECT $1, $2, bl.id, b.supplier_id, $3, bl.unit_price, bl.tax_amount, bl.freigh
 	return award, err
 }
 
+// SubmitAward moves a draft award on together with what submit does on the same
+// transaction.
+func (r *SourcingRepository) SubmitAward(ctx context.Context, id int64, submit func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := moveAward(ctx, tx, id, AwardStatusDraft, AwardStatusApproval, 0); err != nil {
+			return err
+		}
+		return submit(tx)
+	})
+}
+
 func (r *SourcingRepository) UpdateAwardStatus(ctx context.Context, id int64, from, to AwardStatus, actorID int64) error {
-	command, err := r.pool.Exec(ctx, `UPDATE rfq_awards SET status=$3, approved_by=CASE WHEN $3='APPROVED' THEN $4 ELSE approved_by END, approved_at=CASE WHEN $3='APPROVED' THEN NOW() ELSE approved_at END, version=version+1, updated_at=NOW() WHERE id=$1 AND status=$2`, id, from, to, actorID)
+	return moveAward(ctx, r.pool, id, from, to, actorID)
+}
+
+func moveAward(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, id int64, from, to AwardStatus, actorID int64) error {
+	command, err := db.Exec(ctx, `UPDATE rfq_awards SET status=$3, approved_by=CASE WHEN $3='APPROVED' THEN $4 ELSE approved_by END, approved_at=CASE WHEN $3='APPROVED' THEN NOW() ELSE approved_at END, version=version+1, updated_at=NOW() WHERE id=$1 AND status=$2`, id, from, to, actorID)
 	if err != nil {
 		return err
 	}

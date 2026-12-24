@@ -1,10 +1,86 @@
 {{ define "pages/approvals/policies.html" }}{{ template "layouts/base.html" . }}{{ end }}
-{{ define "title" }}Approval Policies{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
 <div class="page-container">
-  <header class="page-header"><div class="page-header__content"><h1 class="page-title">Approval Policies</h1><p class="page-subtitle">Resolve ordered approval steps by module, company, and amount.</p></div><div class="page-header__actions"><a class="btn btn--secondary" href="/approvals">My Approvals</a></div></header>
-  <div class="page-content"><section class="card"><div class="card__header"><h2 class="card__title">Create policy</h2></div><form method="post" action="/approvals/policies" data-component="form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><div class="form-grid"><label class="form-group"><span class="form-label">Name</span><input class="form-input" name="name" required></label><label class="form-group"><span class="form-label">Module</span><select class="form-select" name="module"><option value="PO">PO</option><option value="LEAVE">LEAVE</option></select></label><label class="form-group"><span class="form-label">Min amount</span><input class="form-input" type="number" step="0.01" name="min_amount" value="0"></label><label class="form-group"><span class="form-label">Max amount</span><input class="form-input" type="number" step="0.01" name="max_amount"></label></div><h3 class="form-section__title mt-6">Ordered steps</h3>{{ range $index := (seq 1 2) }}<div class="form-grid mt-4"><label class="form-group"><span class="form-label">Step {{ $index }}</span><input class="form-input" name="step_name" {{ if eq $index 1 }}value="Approval" required{{ end }}></label><label class="form-group"><span class="form-label">Selector</span><select class="form-select" name="approver_kind"><option value="user">Named user</option><option value="role">Role</option><option value="manager">Employee manager</option></select></label><label class="form-group"><span class="form-label">Approver user</span><select class="form-select" name="approver_user_id"><option value="">Select user</option>{{ range $.Data.Users }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label><label class="form-group"><span class="form-label">Approver role</span><select class="form-select" name="approver_role_id"><option value="">Select role</option>{{ range $.Data.Roles }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label></div>{{ end }}<div class="card__footer"><button class="btn btn--primary">Create policy</button></div></form></section>
-  <section class="card card-table" data-component="datatable"><div class="card__header"><h2 class="card__title">Existing policies</h2></div><div class="table-responsive"><table class="table table--sticky" data-datatable="approval-policies"><thead><tr><th>Name</th><th>Module</th><th>Company</th><th>Range</th><th>Steps</th></tr></thead><tbody>{{ range .Data.Policies }}<tr><td>{{ .Name }}</td><td>{{ .Module }}</td><td>{{ if .CompanyID }}{{ .CompanyID }}{{ else }}All{{ end }}</td><td>{{ formatDecimal .MinAmount }} – {{ if .MaxAmount }}{{ formatDecimal .MaxAmount }}{{ else }}∞{{ end }}</td><td>{{ len .Steps }}</td></tr>{{ else }}<tr><td colspan="5" class="table-empty">No approval policies found.</td></tr>{{ end }}</tbody></table></div></section>
-  <section class="card"><div class="card__header"><h2 class="card__title">Delegate my approvals</h2></div><form method="post" action="/approvals/delegations" class="form-grid" data-component="form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><label class="form-group"><span class="form-label">Delegate</span><select class="form-select" name="delegate_id" required>{{ range .Data.Users }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label><label class="form-group"><span class="form-label">Module (optional)</span><input class="form-input" name="module"></label><label class="form-group"><span class="form-label">Through</span><input class="form-input" type="date" name="ends_at" required></label><div class="form-group form-group--actions"><button class="btn btn--secondary">Create delegation</button></div></form></section></div>
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Siapa yang menyetujui dokumen perusahaan ini, menurut modul dan jumlah. / Who approves the documents of this company, by module and amount.</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/approvals">Persetujuan saya / My approvals</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card card-table mb-6" data-component="datatable">
+            <div class="card__header"><h2 class="card__title">Kebijakan yang ada / Existing policies</h2></div>
+            <div class="table-responsive">
+                <table class="table table--sticky" data-datatable="approval-policies">
+                    <thead><tr><th scope="col">Nama / Name</th><th scope="col">Modul / Module</th><th scope="col">Berlaku untuk / Applies to</th><th scope="col">Jumlah / Amount</th><th scope="col">Langkah / Steps</th><th scope="col">Pemohon / Requester</th><th scope="col">Status</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Policies }}
+                        <tr>
+                            <td>{{ .Name }}</td>
+                            <td>{{ .Module }}</td>
+                            <td>{{ if .CompanyID }}Perusahaan ini / This company{{ else }}Semua perusahaan / Every company{{ end }}</td>
+                            <td>{{ formatDecimal .MinAmount }} – {{ if .MaxAmount }}{{ formatDecimal .MaxAmount }}{{ else }}∞{{ end }}</td>
+                            <td>{{ range $i, $step := .Steps }}{{ if $i }}, {{ end }}{{ $step.Name }}{{ if gt $step.RequiredApprovals 1 }} ({{ $step.RequiredApprovals }}×){{ end }}{{ end }}</td>
+                            <td>{{ if .AllowRequester }}Boleh menyetujui / May approve{{ else }}Tidak boleh / May not{{ end }}</td>
+                            <td>
+                                {{ if .Active }}Aktif / Active{{ else }}Nonaktif / Inactive{{ end }}
+                                {{ if or .CompanyID $.Data.Shared }}
+                                <form method="post" action="/approvals/policies">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                    <input type="hidden" name="policy_id" value="{{ .ID }}">
+                                    <input type="hidden" name="active" value="{{ if .Active }}false{{ else }}true{{ end }}">
+                                    <button class="btn btn--secondary btn--sm" type="submit">{{ if .Active }}Nonaktifkan / Switch off{{ else }}Aktifkan / Switch on{{ end }}</button>
+                                </form>
+                                {{ end }}
+                            </td>
+                        </tr>
+                        {{ else }}<tr><td colspan="7" class="table-empty">Belum ada kebijakan. / No approval policies yet.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="card mb-6">
+            <div class="card__header"><h2 class="card__title">Kebijakan baru / New policy</h2></div>
+            <form method="post" action="/approvals/policies" data-component="form">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <p class="text-muted">Kebijakan tidak diubah: buat yang baru, lalu nonaktifkan yang lama. / A policy is not changed: create a new one, then switch the old one off.</p>
+                <div class="form-grid">
+                    <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" required></label>
+                    <label class="form-group"><span class="form-label">Modul / Module</span><select class="form-select" name="module" required>{{ range .Data.Modules }}<option value="{{ . }}">{{ . }}</option>{{ end }}</select></label>
+                    <label class="form-group"><span class="form-label">Mulai jumlah / From amount</span><input class="form-input" type="number" step="0.01" min="0" name="min_amount" value="0"></label>
+                    <label class="form-group"><span class="form-label">Sampai jumlah / Up to amount</span><input class="form-input" type="number" step="0.01" min="0" name="max_amount"></label>
+                </div>
+                <label class="check"><input class="check__input" type="checkbox" name="allow_requester" value="true"> <span>Pemohon boleh menyetujui sendiri, bila ia salah satu penyetuju / The requester may approve, when they are one of the approvers</span></label>
+                {{ range $index := (seq 1 3) }}
+                <fieldset class="mt-4">
+                    <legend class="form-section__title">Langkah {{ $index }} / Step {{ $index }}{{ if gt $index 1 }} (opsional / optional){{ end }}</legend>
+                    <div class="form-grid">
+                        <label class="form-group"><span class="form-label">Nama langkah / Step name</span><input class="form-input" name="step_name" {{ if eq $index 1 }}value="Approval" required{{ end }}></label>
+                        <label class="form-group"><span class="form-label">Disetujui oleh / Approved by</span><select class="form-select" name="approver_kind"><option value="user">Orang / Person</option><option value="role">Peran / Role</option><option value="manager">Atasan karyawan / Employee manager</option></select></label>
+                        <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="approver_user_id"><option value="">-- pilih / choose --</option>{{ range $.Data.Users }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
+                        <label class="form-group"><span class="form-label">Peran / Role</span><select class="form-select" name="approver_role_id"><option value="">-- pilih / choose --</option>{{ range $.Data.Roles }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
+                        <label class="form-group"><span class="form-label">Jumlah persetujuan, untuk peran / Approvals needed, for a role</span><input class="form-input" type="number" min="1" step="1" name="required_approvals" value="1"></label>
+                        <label class="form-group"><span class="form-label">Ingatkan setelah (jam) / Remind after (hours)</span><input class="form-input" type="number" min="1" step="1" name="escalation_hours"></label>
+                    </div>
+                </fieldset>
+                {{ end }}
+                <div class="card__footer"><button class="btn btn--primary" type="submit">Simpan / Save</button></div>
+            </form>
+        </section>
+
+        <section class="card">
+            <div class="card__header"><h2 class="card__title">Delegasikan persetujuan saya / Delegate my approvals</h2></div>
+            <form method="post" action="/approvals/delegations" class="form-grid" data-component="form">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Kepada / To</span><select class="form-select" name="delegate_id" required><option value="">-- pilih / choose --</option>{{ range .Data.Users }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Modul / Module</span><select class="form-select" name="module"><option value="">Semua / All</option>{{ range .Data.Modules }}<option value="{{ . }}">{{ . }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Sampai / Through</span><input class="form-input" type="date" name="ends_at" required></label>
+                <div class="form-group form-group--actions"><button class="btn btn--secondary" type="submit">Delegasikan / Delegate</button></div>
+            </form>
+        </section>
+    </div>
 </div>
 {{ end }}

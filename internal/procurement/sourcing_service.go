@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	approvalengine "github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
@@ -21,15 +23,14 @@ type RFQEmailQueue interface {
 }
 
 type SourcingService struct {
-	repo        *SourcingRepository
-	approvals   *approvalengine.Service
-	audit       AuditPort
-	idempotency *shared.IdempotencyStore
-	emails      RFQEmailQueue
+	repo      *SourcingRepository
+	approvals *approvalengine.Service
+	audit     AuditPort
+	emails    RFQEmailQueue
 }
 
-func NewSourcingService(repo *SourcingRepository, approvals *approvalengine.Service, audit AuditPort, idempotency *shared.IdempotencyStore, emails RFQEmailQueue) *SourcingService {
-	return &SourcingService{repo: repo, approvals: approvals, audit: audit, idempotency: idempotency, emails: emails}
+func NewSourcingService(repo *SourcingRepository, approvals *approvalengine.Service, audit AuditPort, emails RFQEmailQueue) *SourcingService {
+	return &SourcingService{repo: repo, approvals: approvals, audit: audit, emails: emails}
 }
 
 func (s *SourcingService) CreateRFQ(ctx context.Context, input CreateRFQInput) (RFQ, error) {
@@ -243,18 +244,23 @@ func (s *SourcingService) SubmitAward(ctx context.Context, awardID, actorID int6
 	if award.Status != AwardStatusDraft || actorID <= 0 {
 		return ErrInvalidState
 	}
-	if s.approvals != nil {
+	notify := func(context.Context) {}
+	err = s.repo.SubmitAward(ctx, awardID, func(tx pgx.Tx) error {
+		if s.approvals == nil {
+			return nil
+		}
 		companyID := award.CompanyID
 		// Exact award amounts remain in sourcing records. The shared approval
 		// engine currently accepts float64 thresholds, so a zero amount routes
 		// through a module/company policy without creating a lossy money boundary.
-		if _, err := s.approvals.Submit(ctx, approvalengine.Submission{Module: "RFQ_AWARD", DocumentID: awardID, RequesterID: actorID, CompanyID: &companyID, Amount: 0}); err != nil {
-			return err
-		}
-	}
-	if err := s.repo.UpdateAwardStatus(ctx, awardID, AwardStatusDraft, AwardStatusApproval, 0); err != nil {
+		var err error
+		_, notify, err = s.approvals.SubmitTx(ctx, tx, approvalengine.Submission{Module: "RFQ_AWARD", DocumentID: awardID, RequesterID: actorID, CompanyID: &companyID, Amount: 0})
+		return err
+	})
+	if err != nil {
 		return err
 	}
+	notify(ctx)
 	s.record(ctx, "RFQ_AWARD_SUBMIT", awardID, map[string]any{"actor_id": actorID})
 	return nil
 }
@@ -263,25 +269,25 @@ func (s *SourcingService) FinalizeApproval(ctx context.Context, request approval
 	if request.Module != "RFQ_AWARD" {
 		return errors.New("unsupported approval module")
 	}
+	award, err := s.repo.GetAward(ctx, request.DocumentID)
+	if err != nil {
+		return err
+	}
 	if status == approvalengine.StatusApproved {
-		if err := s.repo.UpdateAwardStatus(ctx, request.DocumentID, AwardStatusApproval, AwardStatusApproved, actorID); err != nil {
-			return err
-		}
-		key := fmt.Sprintf("rfq-award-po:%d", request.DocumentID)
-		inserted := false
-		if s.idempotency != nil {
-			if err := s.idempotency.CheckAndInsert(ctx, key, "procurement.rfq_award"); err != nil {
+		// The orders may still be missing when the award has been approved before.
+		if award.Status != AwardStatusApproved {
+			if err := s.repo.UpdateAwardStatus(ctx, request.DocumentID, AwardStatusApproval, AwardStatusApproved, actorID); err != nil {
 				return err
 			}
-			inserted = true
 		}
+		// It orders the lines that have no order yet, under a lock on the award.
 		if err := s.repo.GenerateAwardPOs(ctx, request.DocumentID); err != nil {
-			if inserted {
-				_ = s.idempotency.Delete(ctx, key)
-			}
 			return err
 		}
 		s.record(ctx, "RFQ_AWARD_APPROVE", request.DocumentID, map[string]any{"actor_id": actorID, "note": note})
+		return nil
+	}
+	if award.Status == AwardStatusRejected {
 		return nil
 	}
 	if err := s.repo.UpdateAwardStatus(ctx, request.DocumentID, AwardStatusApproval, AwardStatusRejected, actorID); err != nil {

@@ -703,6 +703,31 @@ func (q *Queries) ListGoodsReturnGRNs(ctx context.Context) ([]GoodsReturnGrn, er
 	return items, nil
 }
 
+const movePOStatus = `-- name: MovePOStatus :execrows
+UPDATE pos SET status = $1
+WHERE id = $2 AND COALESCE(company_id, 0) = $3::bigint AND status = $4
+`
+
+type MovePOStatusParams struct {
+	ToStatus   string `json:"to_status"`
+	ID         int64  `json:"id"`
+	CompanyID  int64  `json:"company_id"`
+	FromStatus string `json:"from_status"`
+}
+
+func (q *Queries) MovePOStatus(ctx context.Context, arg MovePOStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, movePOStatus,
+		arg.ToStatus,
+		arg.ID,
+		arg.CompanyID,
+		arg.FromStatus,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const pOExistsByNumber = `-- name: POExistsByNumber :one
 SELECT EXISTS(SELECT 1 FROM pos WHERE number = $1 AND company_id IS NOT DISTINCT FROM NULLIF($2::bigint, 0)) AS exists
 `
@@ -812,20 +837,6 @@ type UpdateGoodsReturnGRNStatusParams struct {
 
 func (q *Queries) UpdateGoodsReturnGRNStatus(ctx context.Context, arg UpdateGoodsReturnGRNStatusParams) error {
 	_, err := q.db.Exec(ctx, updateGoodsReturnGRNStatus, arg.ID, arg.Status)
-	return err
-}
-
-const updatePOStatus = `-- name: UpdatePOStatus :exec
-UPDATE pos SET status = $1 WHERE id = $2
-`
-
-type UpdatePOStatusParams struct {
-	Status string `json:"status"`
-	ID     int64  `json:"id"`
-}
-
-func (q *Queries) UpdatePOStatus(ctx context.Context, arg UpdatePOStatusParams) error {
-	_, err := q.db.Exec(ctx, updatePOStatus, arg.Status, arg.ID)
 	return err
 }
 

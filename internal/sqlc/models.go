@@ -1131,16 +1131,17 @@ type ApprovalDelegation struct {
 }
 
 type ApprovalPolicy struct {
-	ID        int64              `json:"id"`
-	Name      string             `json:"name"`
-	Module    string             `json:"module"`
-	CompanyID pgtype.Int8        `json:"company_id"`
-	MinAmount pgtype.Numeric     `json:"min_amount"`
-	MaxAmount pgtype.Numeric     `json:"max_amount"`
-	IsActive  bool               `json:"is_active"`
-	CreatedBy int64              `json:"created_by"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	ID             int64              `json:"id"`
+	Name           string             `json:"name"`
+	Module         string             `json:"module"`
+	CompanyID      pgtype.Int8        `json:"company_id"`
+	MinAmount      pgtype.Numeric     `json:"min_amount"`
+	MaxAmount      pgtype.Numeric     `json:"max_amount"`
+	IsActive       bool               `json:"is_active"`
+	CreatedBy      int64              `json:"created_by"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	AllowRequester bool               `json:"allow_requester"`
 }
 
 type ApprovalPolicyStep struct {
@@ -1170,6 +1171,7 @@ type ApprovalRequest struct {
 	CompletedAt pgtype.Timestamptz `json:"completed_at"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	AppliedAt   pgtype.Timestamptz `json:"applied_at"`
 }
 
 type ArCreditNote struct {
@@ -4690,6 +4692,15 @@ type PosPayment struct {
 	Amount         pgtype.Numeric `json:"amount"`
 	Reference      pgtype.Text    `json:"reference"`
 	IdempotencyKey string         `json:"idempotency_key"`
+}
+
+type PosRefund struct {
+	TicketID   int64              `json:"ticket_id"`
+	SessionID  int64              `json:"session_id"`
+	CashAmount pgtype.Numeric     `json:"cash_amount"`
+	Reason     string             `json:"reason"`
+	CreatedBy  int64              `json:"created_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
 type PosSession struct {

@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
@@ -72,7 +73,10 @@ func flashRedirect(w http.ResponseWriter, r *http.Request, path, kind, msg strin
 }
 func (h *Handler) inbox(w http.ResponseWriter, r *http.Request) {
 	items, err := h.service.Inbox(r.Context(), userID(r))
-	h.render(w, r, "pages/approvals/inbox.html", "My Approvals", map[string]any{"Assignments": items, "Error": err})
+	if err != nil {
+		h.logger.Error("list approvals", slog.Any("error", err))
+	}
+	h.render(w, r, "pages/approvals/inbox.html", "Persetujuan saya / My approvals", map[string]any{"Assignments": items, "Failed": err != nil})
 }
 func (h *Handler) decide(w http.ResponseWriter, r *http.Request, decision string) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
@@ -95,25 +99,14 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, decision string
 	flashRedirect(w, r, "/approvals", "success", "Approval decision recorded")
 }
 
-// decisionErrorMessage maps decision failures that users can cause (double
-// click, a late second approver, a stale link) to specific safe messages; the
-// cause of anything else is logged and hidden behind the generic message.
+// decisionErrorMessage tells users what they can cause themselves, such as a
+// double click or a late second approver; the cause of anything else is logged.
 func (h *Handler) decisionErrorMessage(err error) string {
-	switch {
-	case errors.Is(err, ErrAlreadyDecided):
-		return "This request has already been decided."
-	case errors.Is(err, ErrNotAssigned):
-		return "This request is not assigned to you."
-	case errors.Is(err, pgx.ErrNoRows):
-		return "The requested item was not found."
-	case errors.Is(err, ErrInvalid):
-		return "The provided input is invalid."
-	}
-	if msg := shared.UserSafeMessage(err); msg != "An unexpected error occurred. Please try again." {
-		return msg
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "Permintaan tidak ditemukan / The request was not found"
 	}
 	if h.logger != nil {
-		h.logger.Error("approval decision failed", slog.Any("error", err))
+		h.logger.Warn("approval decision refused", slog.Any("error", err))
 	}
 	return shared.UserSafeMessage(err)
 }
@@ -122,14 +115,14 @@ const genericFinalizeReason = "an unexpected error occurred"
 
 // finalizeFailureMessage builds the flash shown when the decision committed
 // but the module finalizer failed. The finalizer's text is shown only when it
-// is a plain "hr: " user-safe error; wrapped errors (which may carry database
+// is a plain "hr: " or registered user-safe error; wrapped errors (which may carry database
 // or internal detail) and everything else get a generic reason.
 func finalizeFailureMessage(decision string, err error) string {
 	verb := "Approved"
 	if decision == DecisionReject {
 		verb = "Rejected"
 	}
-	return verb + ", but applying the result failed: " + safeFinalizeReason(err) + ". HR can retry from the request page."
+	return verb + ", but applying the result failed: " + safeFinalizeReason(err) + ". Repeat it from your approvals, or from the request page of HR."
 }
 
 // safeFinalizeReason walks the wrap chain and returns the first plain
@@ -141,8 +134,13 @@ func safeFinalizeReason(err error) string {
 			return reason
 		}
 	}
+	if known := shared.UserSafeMessage(err); known != shared.UserSafeMessage(errUnknown) {
+		return known
+	}
 	return genericFinalizeReason
 }
+
+var errUnknown = errors.New("approvals: unknown")
 
 func plainHRReason(err error) (string, bool) {
 	msg := strings.TrimSpace(err.Error())
@@ -159,43 +157,36 @@ func plainHRReason(err error) (string, bool) {
 func (h *Handler) approve(w http.ResponseWriter, r *http.Request) { h.decide(w, r, DecisionApprove) }
 func (h *Handler) reject(w http.ResponseWriter, r *http.Request)  { h.decide(w, r, DecisionReject) }
 
-type option struct {
-	ID   int64
-	Name string
+type option = Person
+
+// loadOptions lists the people and roles a policy of the company can name.
+func (h *Handler) loadOptions(r *http.Request) (users, roles []option, err error) {
+	if h.pool == nil {
+		return nil, nil, nil
+	}
+	if users, err = h.service.Staff(r.Context(), companyID(r)); err != nil {
+		return nil, nil, err
+	}
+	rows, err := h.pool.Query(r.Context(), `SELECT id,name FROM roles ORDER BY name,id`)
+	if err != nil {
+		return nil, nil, err
+	}
+	roles, err = pgx.CollectRows(rows, pgx.RowToStructByPos[option])
+	return users, roles, err
 }
 
-func (h *Handler) loadOptions(r *http.Request) ([]option, []option) {
-	users := []option{}
-	roles := []option{}
-	if h.pool == nil {
-		return users, roles
-	}
-	rows, err := h.pool.Query(r.Context(), `SELECT id,COALESCE(NULLIF(name,''),email) FROM users WHERE is_active ORDER BY 2`)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var o option
-			if rows.Scan(&o.ID, &o.Name) == nil {
-				users = append(users, o)
-			}
-		}
-	}
-	rr, err := h.pool.Query(r.Context(), `SELECT id,name FROM roles ORDER BY name`)
-	if err == nil {
-		defer rr.Close()
-		for rr.Next() {
-			var o option
-			if rr.Scan(&o.ID, &o.Name) == nil {
-				roles = append(roles, o)
-			}
-		}
-	}
-	return users, roles
-}
 func (h *Handler) policies(w http.ResponseWriter, r *http.Request) {
 	items, err := h.service.Policies(r.Context(), companyID(r))
-	users, roles := h.loadOptions(r)
-	h.render(w, r, "pages/approvals/policies.html", "Approval Policies", map[string]any{"Policies": items, "Users": users, "Roles": roles, "Error": err})
+	var users, roles []option
+	if err == nil {
+		users, roles, err = h.loadOptions(r)
+	}
+	if err != nil {
+		h.logger.Error("list approval policies", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	h.render(w, r, "pages/approvals/policies.html", "Kebijakan persetujuan / Approval policies", map[string]any{"Policies": items, "Users": users, "Roles": roles, "Modules": h.service.Modules(), "Shared": mdshared.ScopeFrom(r.Context()).Shared})
 }
 func companyID(r *http.Request) int64 {
 	id, _ := shared.CompanyIDFromContext(r.Context())
@@ -208,50 +199,87 @@ func parseOptionalInt(v string) *int64 {
 	}
 	return &id
 }
-func parseOptionalFloat(v string) *float64 {
-	f, err := shared.ParseAmount(v)
-	if err != nil {
-		return nil
-	}
-	return &f
-}
+
+// createPolicy stores a new policy, or switches the one named by policy_id. A
+// policy is not edited: requests refer to the steps they were made under.
 func (h *Handler) createPolicy(w http.ResponseWriter, r *http.Request) {
-	_ = r.ParseForm()
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
 	company := companyID(r)
-	min, amountErr := shared.ParseOptionalAmount(r.FormValue("min_amount"))
-	if amountErr != nil {
-		min = -1 // refused by the service
+	if policy := parseOptionalInt(r.PostFormValue("policy_id")); policy != nil {
+		active := r.PostFormValue("active") == "true"
+		if err := h.service.SetPolicyActive(r.Context(), *policy, company, mdshared.ScopeFrom(r.Context()).Shared, active); err != nil {
+			flashRedirect(w, r, "/approvals/policies", "error", shared.UserSafeMessage(err))
+			return
+		}
+		flashRedirect(w, r, "/approvals/policies", "success", "Kebijakan disimpan / Policy saved")
+		return
 	}
-	in := CreatePolicyInput{Name: r.FormValue("name"), Module: r.FormValue("module"), CompanyID: &company, MinAmount: min, MaxAmount: parseOptionalFloat(r.FormValue("max_amount")), CreatedBy: userID(r)}
-	names := r.Form["step_name"]
-	kinds := r.Form["approver_kind"]
-	for i, name := range names {
-		if strings.TrimSpace(name) == "" {
-			continue
-		}
-		step := PolicyStep{Order: i + 1, Name: name, RequiredApprovals: 1}
-		kind := "user"
-		if i < len(kinds) {
-			kind = kinds[i]
-		}
-		if kind == "manager" {
-			step.ApproverManager = true
-		}
-		if kind == "user" && i < len(r.Form["approver_user_id"]) {
-			step.ApproverUserID = parseOptionalInt(r.Form["approver_user_id"][i])
-		}
-		if kind == "role" && i < len(r.Form["approver_role_id"]) && step.ApproverUserID == nil {
-			step.ApproverRoleID = parseOptionalInt(r.Form["approver_role_id"][i])
-		}
-		in.Steps = append(in.Steps, step)
+	in, err := policyFromForm(r, company)
+	if err == nil {
+		_, err = h.service.CreatePolicy(r.Context(), in)
 	}
-	_, err := h.service.CreatePolicy(r.Context(), in)
 	if err != nil {
+		h.logger.Warn("create approval policy", slog.Any("error", err))
 		flashRedirect(w, r, "/approvals/policies", "error", shared.UserSafeMessage(err))
 		return
 	}
-	flashRedirect(w, r, "/approvals/policies", "success", "Approval policy created")
+	flashRedirect(w, r, "/approvals/policies", "success", "Kebijakan dibuat / Policy created")
 }
+
+func policyFromForm(r *http.Request, company int64) (CreatePolicyInput, error) {
+	in := CreatePolicyInput{Name: r.PostFormValue("name"), Module: r.PostFormValue("module"), CompanyID: &company, CreatedBy: userID(r), AllowRequester: r.PostFormValue("allow_requester") == "true"}
+	var err error
+	if in.MinAmount, err = shared.ParseOptionalAmount(r.PostFormValue("min_amount")); err != nil {
+		return in, err
+	}
+	if text := r.PostFormValue("max_amount"); strings.TrimSpace(text) != "" {
+		limit, err := shared.ParseAmount(text)
+		if err != nil {
+			return in, err
+		}
+		in.MaxAmount = &limit
+	}
+	field := func(name string, i int) string {
+		if values := r.PostForm[name]; i < len(values) {
+			return strings.TrimSpace(values[i])
+		}
+		return ""
+	}
+	for i, name := range r.PostForm["step_name"] {
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
+		step := PolicyStep{Order: len(in.Steps) + 1, Name: strings.TrimSpace(name), RequiredApprovals: 1}
+		switch field("approver_kind", i) {
+		case "manager":
+			step.ApproverManager = true
+		case "role":
+			step.ApproverRoleID = parseOptionalInt(field("approver_role_id", i))
+		default:
+			step.ApproverUserID = parseOptionalInt(field("approver_user_id", i))
+		}
+		for name, target := range map[string]func(int){
+			"required_approvals": func(n int) { step.RequiredApprovals = n },
+			"escalation_hours":   func(n int) { step.EscalationHours = &n },
+		} {
+			text := field(name, i)
+			if text == "" {
+				continue
+			}
+			n, err := strconv.Atoi(text)
+			if err != nil || n < 1 || n > 10000 {
+				return in, ErrInvalid
+			}
+			target(n)
+		}
+		in.Steps = append(in.Steps, step)
+	}
+	return in, nil
+}
+
 func (h *Handler) createDelegation(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	end, err := time.Parse("2006-01-02", r.FormValue("ends_at"))
@@ -262,8 +290,9 @@ func (h *Handler) createDelegation(w http.ResponseWriter, r *http.Request) {
 		err = ErrInvalid
 	}
 	if err != nil {
-		flashRedirect(w, r, "/approvals/policies", "error", "Invalid delegation")
+		h.logger.Warn("create delegation", slog.Any("error", err))
+		flashRedirect(w, r, "/approvals/policies", "error", "Pilih orang lain dan tanggal mulai hari ini / Choose another person and a date from today on")
 		return
 	}
-	flashRedirect(w, r, "/approvals/policies", "success", "Delegation created")
+	flashRedirect(w, r, "/approvals/policies", "success", "Delegasi dibuat / Delegation created")
 }

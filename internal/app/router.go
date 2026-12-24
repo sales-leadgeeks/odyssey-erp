@@ -339,7 +339,7 @@ func NewRouter(params RouterParams) http.Handler {
 	// session stack.
 	coreScoped := false
 	if params.Config != nil {
-		coreScoped = releaseProfileScopesPermissions(params.Config.ReleaseProfile)
+		coreScoped = ScopesPermissions(params.Config.ReleaseProfile)
 	}
 	useCoreScope := func(router chi.Router, permissions ...string) {
 		applyScopedPermissions(router, coreScoped, params.RBACMiddleware, permissions...)
@@ -950,7 +950,8 @@ func NewRouter(params RouterParams) http.Handler {
 		params.NotificationHandler.MountRoutes(r)
 	}
 	if params.ApprovalsHandler != nil {
-		r.With(params.scoped).Route("/approvals", params.ApprovalsHandler.MountRoutes)
+		// A policy may serve every company, like master data.
+		r.With(params.masterDataScope(globalRoles), params.scoped).Route("/approvals", params.ApprovalsHandler.MountRoutes)
 	}
 	if params.HREmployeesHandler != nil {
 		r.Route("/hr/employees", companyScoped(params.HREmployeesHandler.MountRoutes))
@@ -1225,9 +1226,9 @@ func NewRouter(params RouterParams) http.Handler {
 	return r
 }
 
-// releaseProfileScopesPermissions reports whether the named release profile
+// ScopesPermissions reports whether the named release profile
 // checks route permissions in the active company/branch scope.
-func releaseProfileScopesPermissions(profileName string) bool {
+func ScopesPermissions(profileName string) bool {
 	profile, err := ParseReleaseProfile(profileName)
 	return err == nil && profile.RequiresScopedAccess()
 }

@@ -1,10 +1,65 @@
 {{ define "pages/approvals/inbox.html" }}{{ template "layouts/base.html" . }}{{ end }}
-{{ define "title" }}My Approvals{{ end }}
-{{ define "ui-empty-state-icon" }}<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>{{ end }}
-{{ define "ui-empty-state-title" }}Inbox clear{{ end }}
-{{ define "ui-empty-state-description" }}No approval requests are assigned to you.{{ end }}
-{{ define "ui-empty-state-action" }}<a class="btn btn--secondary" href="/approvals/policies">View policies</a>{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "ui-empty-state-icon" }}<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>{{ end }}
+{{ define "ui-empty-state-title" }}Tidak ada yang menunggu / Inbox clear{{ end }}
+{{ define "ui-empty-state-description" }}Tidak ada permintaan yang menunggu keputusan Anda. / No approval requests are assigned to you.{{ end }}
+{{ define "ui-empty-state-action" }}<a class="btn btn--secondary" href="/approvals/policies">Lihat kebijakan / View policies</a>{{ end }}
 {{ define "content" }}
-<div class="page-container"><header class="page-header"><div class="page-header__content"><h1 class="page-title">My Approvals</h1><p class="page-subtitle">Policy-routed requests waiting for your decision.</p></div><div class="page-header__actions"><a class="btn btn--secondary" href="/approvals/policies">Manage policies</a></div></header>
-<div class="page-content">{{ if .Data.Assignments }}<section class="card card-table" data-component="datatable"><div class="table-responsive"><table class="table table--sticky" data-datatable="approval-inbox"><thead><tr><th>Module</th><th>Document</th><th>Policy / Step</th><th class="numeric-right">Amount</th><th>Delegated</th><th>Decision</th></tr></thead><tbody>{{ range .Data.Assignments }}<tr><td>{{ .Module }}</td><td>#{{ .DocumentID }}</td><td>{{ .PolicyName }} / {{ .StepName }}</td><td class="numeric-right">{{ formatDecimal .Amount }}</td><td>{{ if .DelegatedFrom }}Yes{{ else }}No{{ end }}</td><td><div class="button-group"><form method="post" action="/approvals/{{ .RequestID }}/approve"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button class="btn btn--primary btn--sm">Approve</button></form><form method="post" action="/approvals/{{ .RequestID }}/reject"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input class="form-input" name="note" placeholder="Reason" required><button class="btn btn--danger btn--sm">Reject</button></form></div></td></tr>{{ end }}</tbody></table></div></section>{{ else }}{{ template "partials/ui/empty_state.html" . }}{{ end }}</div></div>
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Permintaan yang menunggu keputusan Anda, dari semua perusahaan. / Requests waiting for your decision, from every company.</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/approvals/policies">Kebijakan / Policies</a></div>
+    </header>
+    <div class="page-content">
+        {{ if .Data.Failed }}<div class="alert alert-error" role="alert">Daftar tidak dapat dimuat; coba lagi. / The list cannot be loaded; try again.</div>
+        {{ else if .Data.Assignments }}
+        <section class="card card-table" data-component="datatable">
+            <div class="table-responsive">
+                <table class="table table--sticky" data-datatable="approval-inbox">
+                    <thead><tr>
+                        <th scope="col">Modul / Module</th><th scope="col">Dokumen / Document</th><th scope="col">Kebijakan, langkah / Policy, step</th>
+                        <th scope="col" class="numeric-right">Jumlah / Amount</th><th scope="col">Delegasi / Delegated</th><th scope="col">Batas / Due</th><th scope="col">Keputusan / Decision</th>
+                    </tr></thead>
+                    <tbody>
+                        {{ range .Data.Assignments }}
+                        <tr>
+                            <td>{{ .Module }}</td>
+                            <td>#{{ .DocumentID }}</td>
+                            <td>{{ .PolicyName }}, {{ .StepName }}</td>
+                            <td class="numeric-right">{{ formatDecimal .Amount }}</td>
+                            <td>{{ if .DelegatedFrom }}Ya / Yes{{ else }}Tidak / No{{ end }}</td>
+                            <td>{{ if .DueAt }}{{ formatDate .DueAt }}{{ else }}-{{ end }}</td>
+                            <td>
+                                {{ if .Unapplied }}
+                                <form method="post" action="/approvals/{{ .RequestID }}/{{ if eq .Unapplied "APPROVED" }}approve{{ else }}reject{{ end }}">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                    <p class="text-danger text-sm">{{ if eq .Unapplied "APPROVED" }}Disetujui, tetapi belum sampai ke dokumen / Approved, but the document does not know yet{{ else }}Ditolak, tetapi belum sampai ke dokumen / Rejected, but the document does not know yet{{ end }}</p>
+                                    <button class="btn btn--secondary btn--sm" type="submit">Coba lagi / Try again</button>
+                                </form>
+                                {{ else }}
+                                <div class="button-group">
+                                    <form method="post" action="/approvals/{{ .RequestID }}/approve">
+                                        <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                        <button class="btn btn--primary btn--sm" type="submit">Setujui / Approve</button>
+                                    </form>
+                                    <form method="post" action="/approvals/{{ .RequestID }}/reject">
+                                        <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                        <input class="form-input" name="note" placeholder="Alasan / Reason" aria-label="Alasan / Reason" required>
+                                        <button class="btn btn--danger btn--sm" type="submit">Tolak / Reject</button>
+                                    </form>
+                                </div>
+                                {{ end }}
+                            </td>
+                        </tr>
+                        {{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        {{ else }}{{ template "partials/ui/empty_state.html" . }}{{ end }}
+    </div>
+</div>
 {{ end }}

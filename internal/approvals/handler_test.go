@@ -25,7 +25,7 @@ func (f failingFinalizer) FinalizeApproval(context.Context, Request, string, int
 }
 
 func TestDecideFlashWhenFinalizerFailsAfterCommit(t *testing.T) {
-	const generic = "Approved, but applying the result failed: an unexpected error occurred. HR can retry from the request page."
+	const generic = "Approved, but applying the result failed: an unexpected error occurred. Repeat it from your approvals, or from the request page of HR."
 	tests := []struct {
 		name     string
 		action   string
@@ -33,16 +33,16 @@ func TestDecideFlashWhenFinalizerFailsAfterCommit(t *testing.T) {
 		want     string
 	}{
 		{"hr-prefixed error is shown", "approve", errors.New("hr: insufficient leave balance"),
-			"Approved, but applying the result failed: insufficient leave balance. HR can retry from the request page."},
+			"Approved, but applying the result failed: insufficient leave balance. Repeat it from your approvals, or from the request page of HR."},
 		{"trailing period is not doubled", "approve", errors.New("hr: leave balance not configured."),
-			"Approved, but applying the result failed: leave balance not configured. HR can retry from the request page."},
+			"Approved, but applying the result failed: leave balance not configured. Repeat it from your approvals, or from the request page of HR."},
 		{"reject says rejected", "reject", errors.New("hr: invalid leave request"),
-			"Rejected, but applying the result failed: invalid leave request. HR can retry from the request page."},
+			"Rejected, but applying the result failed: invalid leave request. Repeat it from your approvals, or from the request page of HR."},
 		{"non-hr error is hidden", "approve", errors.New(`pq: duplicate key value violates unique constraint "hr_leave_requests_pkey"`), generic},
 		{"wrapped hr error with detail is hidden", "approve", fmt.Errorf("hr: apply leave: %w", errors.New("connection reset by peer")), generic},
 		{"multi-line hr error is hidden", "approve", errors.New("hr: bad\nSELECT secret"), generic},
 		{"wrapped hr sentinel is shown", "approve", fmt.Errorf("%w: overtime request #5 stays pending", errors.New("hr: payroll run awaiting approval")),
-			"Approved, but applying the result failed: payroll run awaiting approval. HR can retry from the request page."},
+			"Approved, but applying the result failed: payroll run awaiting approval. Repeat it from your approvals, or from the request page of HR."},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -130,10 +130,10 @@ func TestDecideFlashForUserCausedErrors(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"double approve", ErrAlreadyDecided, "This request has already been decided."},
-		{"late second approver", ErrNotAssigned, "This request is not assigned to you."},
-		{"unknown request", pgx.ErrNoRows, "The requested item was not found."},
-		{"bad input", ErrInvalid, "The provided input is invalid."},
+		{"double approve", ErrAlreadyDecided, "Permintaan ini sudah diputuskan / This request has already been decided"},
+		{"late second approver", ErrNotAssigned, "Permintaan ini tidak ditugaskan kepada Anda / This request is not assigned to you"},
+		{"unknown request", pgx.ErrNoRows, "Permintaan tidak ditemukan / The request was not found"},
+		{"bad input", ErrInvalid, "Periksa kembali isian: ada nilai atau pilihan yang kurang atau tidak dapat dipakai / Check the form: a value or choice is missing or cannot be used"},
 		{"internal error stays generic", errors.New("pq: connection reset"), "An unexpected error occurred. Please try again."},
 	}
 	for _, tc := range tests {

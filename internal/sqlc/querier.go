@@ -898,6 +898,7 @@ type Querier interface {
 	Members(ctx context.Context, groupID int64) ([]MembersRow, error)
 	MonthlyCashflow(ctx context.Context, arg MonthlyCashflowParams) ([]MonthlyCashflowRow, error)
 	MonthlyPL(ctx context.Context, arg MonthlyPLParams) ([]MonthlyPLRow, error)
+	MovePOStatus(ctx context.Context, arg MovePOStatusParams) (int64, error)
 	// The unit cost at which a movement booked a product.
 	MovementCost(ctx context.Context, arg MovementCostParams) (pgtype.Numeric, error)
 	// NextQMSDocumentSequence takes the next number of a QMS series (doc_type
@@ -1050,7 +1051,6 @@ type Querier interface {
 	// Compare-and-set: advances the schedule only while it still has the due
 	// values the caller generated from, so overlapping scans advance it once.
 	UpdatePMScheduleNextDue(ctx context.Context, arg UpdatePMScheduleNextDueParams) (int64, error)
-	UpdatePOStatus(ctx context.Context, arg UpdatePOStatusParams) error
 	UpdatePRStatus(ctx context.Context, arg UpdatePRStatusParams) error
 	UpdatePaymentDisputeStatus(ctx context.Context, arg UpdatePaymentDisputeStatusParams) (PaymentDispute, error)
 	UpdatePaymentIntentStatus(ctx context.Context, arg UpdatePaymentIntentStatusParams) (PaymentIntent, error)

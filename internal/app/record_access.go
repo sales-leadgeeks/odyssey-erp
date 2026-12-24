@@ -208,6 +208,9 @@ type recordForm struct {
 
 // The first prefix that fits counts.
 var recordForms = []recordForm{
+	{"/approvals", []string{"approvals"}, map[string]string{
+		"policy_id": ownedBy("approval_policies"),
+	}},
 	{"/accounting", []string{"accounting", "accounting/accounts", "accounting/banks", "accounting/journals"}, map[string]string{
 		"account_id":     ownedBy("accounts"),
 		"category_id":    ownedBy("fixed_asset_categories"),

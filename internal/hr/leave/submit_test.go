@@ -23,14 +23,10 @@ type failingStore struct {
 	createErr  error
 }
 
-func (f failingStore) ResolvePolicy(context.Context, string, *int64, float64) (approvals.Policy, error) {
+func (f failingStore) Submit(context.Context, pgx.Tx, approvals.Submission) (approvals.Request, []int64, error) {
 	if f.resolveErr != nil {
-		return approvals.Policy{}, f.resolveErr
+		return approvals.Request{}, nil, f.resolveErr
 	}
-	return approvals.Policy{ID: 1, Module: "LEAVE"}, nil
-}
-
-func (f failingStore) CreateRequest(context.Context, approvals.Policy, approvals.Submission) (approvals.Request, []int64, error) {
 	return approvals.Request{}, nil, f.createErr
 }
 
@@ -148,11 +144,7 @@ func TestSubmitSuccessLinksApprovalRequest(t *testing.T) {
 
 type approvalsOKStore struct{ approvals.Store }
 
-func (approvalsOKStore) ResolvePolicy(context.Context, string, *int64, float64) (approvals.Policy, error) {
-	return approvals.Policy{ID: 1, Module: "LEAVE"}, nil
-}
-
-func (approvalsOKStore) CreateRequest(context.Context, approvals.Policy, approvals.Submission) (approvals.Request, []int64, error) {
+func (approvalsOKStore) Submit(context.Context, pgx.Tx, approvals.Submission) (approvals.Request, []int64, error) {
 	return approvals.Request{ID: 900, Module: "LEAVE", Status: approvals.StatusPending}, nil, nil
 }
 

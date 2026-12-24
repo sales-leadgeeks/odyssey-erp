@@ -90,7 +90,7 @@ func requireSignIn(next http.Handler) http.Handler {
 // the profiles that check them there. Every guard for company data below has
 // to use it: without it, a role held in one company would open another.
 func (p RouterParams) scoped(next http.Handler) http.Handler {
-	if p.Config != nil && releaseProfileScopesPermissions(p.Config.ReleaseProfile) {
+	if p.Config != nil && ScopesPermissions(p.Config.ReleaseProfile) {
 		return rbac.ScopedRoute(next)
 	}
 	return next

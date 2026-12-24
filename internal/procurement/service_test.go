@@ -159,10 +159,13 @@ func (tx *memoryProcTx) InsertPOLine(ctx context.Context, line POLine) error {
 	return nil
 }
 
-func (tx *memoryProcTx) UpdatePOStatus(ctx context.Context, id int64, status POStatus) error {
-	po := tx.repo.pos[id]
-	po.Status = status
-	tx.repo.pos[id] = po
+func (tx *memoryProcTx) MovePOStatus(ctx context.Context, was PurchaseOrder, to POStatus) error {
+	po := tx.repo.pos[was.ID]
+	if po.Status != was.Status {
+		return ErrInvalidState
+	}
+	po.Status = to
+	tx.repo.pos[was.ID] = po
 	return nil
 }
 

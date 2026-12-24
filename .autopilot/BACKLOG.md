@@ -48,7 +48,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-19 | `[S]` Projects write scope (`internal/projects`) | doing: records of other companies refused by the central check `internal/app/record_access.go`; view and manage still to be told apart |
 | S-20 | `[S]` Export cell escaping in audit and payroll CSV (`internal/audit`, `payroll`) | done: `TestCSVCellsAreNeutralised` |
 | S-21 | `[S]` MRP hold release and JSON signing parity (`internal/mrp`) | todo |
-| S-22 | `[S]` Approval engine: approver company, self-approval (`internal/approvals`) | doing: policies by company done 8935ce1; approver company, role lookup by scope (`internal/approvals/repository.go:121`) and self-approval open |
+| S-22 | `[S]` Approval engine: approver company, self-approval (`internal/approvals`) | done: policies by company 8935ce1; company, role scope, delegation and self-approval in `internal/approvals/repository.go` (000165, `TestNobodyApproves*`, `TestARoleApproves*`) |
 | S-23 | `[S]` Reporting compiler operator validation (`internal/reporting`) | todo |
 | S-24 | `[S]` MFA secret storage and recovery (`internal/auth`) | todo |
 | S-25 | `[S]` User lists scope (`internal/users`, `hr`, `approvals`) | todo |
@@ -57,7 +57,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-27 | `[S]` Close, board pack and variance scope (`internal/close`, `boardpack`, `variance`) | done 2800dab, 377a3cf |
 | S-28 | `[S]` Tax and bank statement by-id scope (`internal/tax`, `internal/accounting/banks`, `internal/finance/banking`) | done: central check `internal/app/record_access.go` |
 | S-29 | `[S]` Journal, account, budget, elimination and consolidation scope (`internal/accounting`, `elimination`, `consol`) | doing: journals, eliminations, consolidation, accounts done; budgets open |
-| S-30 | An order whose approval was rejected cannot be freed: no reject route and the inbox entry is not reused; the repeater of an approval is recorded as its approver (`internal/approvals`) | todo |
+| S-30 | An order whose approval was rejected cannot be freed: no reject route and the inbox entry is not reused; the repeater of an approval is recorded as its approver (`internal/approvals`) | done: decisions that did not arrive are repeated from the list, in the name of whoever took them (`TestADecisionReachesItsOrder`) |
 | S-31 | Cross-docking accepts a receipt without a company (`internal/wms`) | todo |
 
 ### Sales, finance and accounting
@@ -141,8 +141,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 ### Platform, quality and manufacturing
 | Id | Item | Status |
 |---|---|---|
-| Q-01 | Approval escalation unscheduled; `EscalationHours` never set; dedupe key ignores the step (`internal/approvals/service.go:134`, `handler.go:224`) | todo |
-| Q-02 | Approval policy form covers only PO and LEAVE and lacks company/escalation/quorum fields; no edit or deactivate | todo |
+| Q-01 | Approval escalation unscheduled; `EscalationHours` never set; dedupe key ignores the step (`internal/approvals/service.go:134`, `handler.go:224`) | done: `approvals:remind_overdue`, hourly (`TestOverdueStepsAreRemembered`) |
+| Q-02 | Approval policy form covers only PO and LEAVE and lacks company/escalation/quorum fields; no edit or deactivate | done: page for every module, quorum, reminder and switching off (`TestAPolicyIsWrittenOnThePage`) |
 | Q-03 | Connectors: disabled is not enforced (`internal/connectors/outbox_worker.go:112` and others) | todo |
 | Q-04 | Connector webhooks and API-key POSTs are refused by CSRF middleware (`internal/app/middleware.go:170`) | done 764728e, 625fa0a |
 | Q-05 | BI export never enqueued; `awss3` missing from the catalog (`jobs/bi_export.go:24`) | todo |

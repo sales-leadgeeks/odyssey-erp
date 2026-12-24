@@ -474,7 +474,7 @@ var scenarioRegistry = []Scenario{
 			N: 1, Phase: 1, Type: jobs.TaskProcessAPInvoice,
 			Payload: []Field{{"invoice_id", fxv(fxAPException)}, {"created_by", fxv(fxAdminUserA)}},
 			Expect: Expectation{States: []string{stateArchived}, Retried: RetriedZero, LastErrAnyOf: []string{"actor", "created_by"},
-				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:124-128, cmd/worker/main.go:718)"},
+				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:124-128, cmd/worker/main.go:720)"},
 		}},
 		Queries: apQueries("exception", fxAPException),
 		Assertions: []AssertionSpec{
@@ -658,6 +658,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TaskDocumentDisposition, nil, "jobs/document_disposition.go:11"},
 	{jobs.TaskConnectorOutboxSweep, nil, "jobs/tasks.go:37"},
 	{jobs.TaskHRChecklistReminders, nil, "jobs/hr_checklist.go:11"},
+	{jobs.TaskApprovalReminders, nil, "jobs/approval_reminders.go:11"},
 	{jobs.TaskHRApplyJobChanges, nil, "jobs/hr_job_changes.go:14"},
 	{jobs.TypeBankFeedsSyncScan, nil, "jobs/bank_feeds.go:17"},
 	{jobs.TypeCashForecastRefreshScan, nil, "jobs/cash_forecast.go:15"},

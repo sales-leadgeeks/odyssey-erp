@@ -17,7 +17,9 @@ type Policy struct {
 	MinAmount    float64
 	MaxAmount    *float64
 	Active       bool
-	Steps        []PolicyStep
+	// AllowRequester lets whoever asks for the approval also give it.
+	AllowRequester bool
+	Steps          []PolicyStep
 }
 
 type PolicyStep struct {
@@ -45,6 +47,11 @@ type Request struct {
 	Amount                                float64
 	CurrentStep                           int
 	SubmittedAt                           time.Time
+	// DecidedBy and Note are those of the last decision, for a request that has
+	// been decided; Applied says whether its document knows.
+	DecidedBy int64
+	Note      string
+	Applied   bool
 }
 
 type Assignment struct {
@@ -55,7 +62,9 @@ type Assignment struct {
 	DocumentID                           int64
 	Amount                               float64
 	DueAt                                *time.Time
-	CreatedAt                            time.Time
+	// Unapplied is the decision this user has taken that did not reach the document.
+	Unapplied string
+	CreatedAt time.Time
 }
 
 type DecisionResult struct {
@@ -65,12 +74,19 @@ type DecisionResult struct {
 }
 
 type CreatePolicyInput struct {
-	Name, Module string
-	CompanyID    *int64
-	MinAmount    float64
-	MaxAmount    *float64
-	CreatedBy    int64
-	Steps        []PolicyStep
+	Name, Module   string
+	CompanyID      *int64
+	MinAmount      float64
+	MaxAmount      *float64
+	CreatedBy      int64
+	AllowRequester bool
+	Steps          []PolicyStep
+}
+
+// Person is somebody a policy can name, or a role.
+type Person struct {
+	ID   int64
+	Name string
 }
 
 type DelegationInput struct {

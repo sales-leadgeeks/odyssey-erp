@@ -54,8 +54,9 @@ FROM pos WHERE id = $1;
 SELECT id, po_id, product_id, qty, price, tax_id, note
 FROM po_lines WHERE po_id = $1 ORDER BY id;
 
--- name: UpdatePOStatus :exec
-UPDATE pos SET status = $1 WHERE id = $2;
+-- name: MovePOStatus :execrows
+UPDATE pos SET status = sqlc.arg(to_status)
+WHERE id = sqlc.arg(id) AND COALESCE(company_id, 0) = sqlc.arg(company_id)::bigint AND status = sqlc.arg(from_status);
 
 -- name: SetPOApproval :exec
 UPDATE pos SET approved_by = $1, approved_at = $2 WHERE id = $3;

@@ -295,28 +295,35 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, poID int64, actorID i
 		return ErrInvalidState
 	}
 	refID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("PO:%d", poID)))
-	if s.approvalEngine != nil {
-		amount := 0.0
-		for _, line := range lines {
-			amount += line.Qty * line.Price
-		}
-		var companyID *int64
-		if po.CompanyID > 0 {
-			companyID = &po.CompanyID
-		}
-		if _, err := s.approvalEngine.Submit(ctx, approvalengine.Submission{Module: "PO", DocumentID: poID, RequesterID: actorID, CompanyID: companyID, Amount: amount}); err != nil {
-			return err
-		}
+	amount := 0.0
+	for _, line := range lines {
+		amount += line.Qty * line.Price
 	}
-	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.UpdatePOStatus(ctx, poID, POStatusApproval); err != nil {
+	notify := func(context.Context) {}
+	// The order moves on and its request is made together, or neither is.
+	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		if err := tx.MovePOStatus(ctx, po, POStatusApproval); err != nil {
 			return err
+		}
+		if s.approvalEngine != nil {
+			var companyID *int64
+			if po.CompanyID > 0 {
+				companyID = &po.CompanyID
+			}
+			if _, notify, err = s.approvalEngine.SubmitTx(ctx, tx.PGXTx(), approvalengine.Submission{Module: "PO", DocumentID: poID, RequesterID: actorID, CompanyID: companyID, Amount: amount}); err != nil {
+				return err
+			}
 		}
 		if s.approvals != nil {
 			_ = s.approvals.EnsureSubmit(ctx, "PO", refID, actorID, fmt.Sprintf("PO %s submitted", po.Number))
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	notify(ctx)
+	return nil
 }
 
 // ApprovePurchaseOrder marks PO as approved and logs approval.
@@ -338,7 +345,7 @@ func (s *Service) ApprovePurchaseOrder(ctx context.Context, poID int64, actorID 
 		return err
 	}
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.UpdatePOStatus(ctx, poID, POStatusApproved); err != nil {
+		if err := tx.MovePOStatus(ctx, po, POStatusApproved); err != nil {
 			return err
 		}
 		if err := tx.SetPOApproval(ctx, poID, actorID, now); err != nil {
@@ -380,13 +387,16 @@ func (s *Service) FinalizeApproval(ctx context.Context, request approvalengine.R
 	if request.CompanyID != nil && *request.CompanyID != po.CompanyID {
 		return ErrCompanyScopeMismatch
 	}
+	if want := map[string]POStatus{approvalengine.StatusApproved: POStatusApproved, approvalengine.StatusRejected: POStatusCancelled}[status]; po.Status == want {
+		return nil // it has arrived before
+	}
 	if po.Status != POStatusApproval {
 		return ErrInvalidState
 	}
 	refID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("PO:%d", po.ID)))
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		if status == approvalengine.StatusApproved {
-			if err := tx.UpdatePOStatus(ctx, po.ID, POStatusApproved); err != nil {
+			if err := tx.MovePOStatus(ctx, po, POStatusApproved); err != nil {
 				return err
 			}
 			if err := tx.SetPOApproval(ctx, po.ID, actorID, time.Now()); err != nil {
@@ -396,7 +406,7 @@ func (s *Service) FinalizeApproval(ctx context.Context, request approvalengine.R
 				_ = s.approvals.Record(ctx, shared.ApprovalLog{Module: "PO", RefID: refID, ActorID: actorID, Action: shared.ApprovalApprove, Note: note})
 			}
 		} else {
-			if err := tx.UpdatePOStatus(ctx, po.ID, POStatusCancelled); err != nil {
+			if err := tx.MovePOStatus(ctx, po, POStatusCancelled); err != nil {
 				return err
 			}
 			if s.approvals != nil {

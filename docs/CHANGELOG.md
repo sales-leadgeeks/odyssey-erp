@@ -44,6 +44,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Read the query at the top of migration `000163` before migrating: it lists goods
   receipts in a foreign currency that were booked as if they were in the currency
   of the company, and need a manual correction.
+- Approvals: whoever submits a document does not approve it any more, unless the
+  policy allows it, and a step needs people who are active and work in the company.
+  Documents under a policy that nobody else can fulfil stay drafts, with the reason.
+  The queries at the top of migration `000165` list steps and requests that need a
+  change.
 - The point of sale sells a product only once its tax is chosen in the product data
   (0% if it is not taxed); the first query at the top of migration `000164` lists the
   products that have none. Selling is the permission `pos.sell`, which every role
@@ -87,6 +92,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A cancelled or returned delivery put its goods back into stock at the selling
   price, and a point-of-sale refund at zero. They come back at the cost at which
   they left.
+- Approvals: one person could approve twice for two delegates, a policy could name
+  people of other companies, a role counted in every company, and a rejection that
+  did not reach its document was lost. Reminders of overdue steps were never sent.
+  Policies can be written for every module, with several approvals per step, and
+  switched off.
 - Point of sale: opening the page created a terminal and a session, prices, taxes
   and totals were those the browser sent, and output tax was booked as revenue.
   Cashiers open and close a till with a counted drawer, price and tax come from the

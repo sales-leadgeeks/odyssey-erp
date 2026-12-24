@@ -172,8 +172,8 @@ func TestScopedPermissionsApplyOnlyToFinanceProfile(t *testing.T) {
 		string(ReleaseProfileFull):        false,
 		"preview":                         false,
 	} {
-		if got := releaseProfileScopesPermissions(profile); got != want {
-			t.Errorf("releaseProfileScopesPermissions(%q) = %v, want %v", profile, got, want)
+		if got := ScopesPermissions(profile); got != want {
+			t.Errorf("ScopesPermissions(%q) = %v, want %v", profile, got, want)
 		}
 	}
 }
@@ -193,7 +193,7 @@ func TestCoreProfileIgnoresScopedAssignments(t *testing.T) {
 		t.Run(test.profile, func(t *testing.T) {
 			router := chi.NewRouter()
 			router.Route("/runs", func(r chi.Router) {
-				applyScopedPermissions(r, releaseProfileScopesPermissions(test.profile), middleware, shared.PermFinanceARView)
+				applyScopedPermissions(r, ScopesPermissions(test.profile), middleware, shared.PermFinanceARView)
 				// Module handlers authorize with RequireAny, which reads
 				// user_roles unless the group is marked as scoped.
 				r.With(middleware.RequireAny(shared.PermFinanceARView)).Get("/", func(w http.ResponseWriter, _ *http.Request) {
