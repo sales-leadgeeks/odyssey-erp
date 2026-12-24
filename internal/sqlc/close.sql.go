@@ -30,6 +30,24 @@ func (q *Queries) CancelCloseRun(ctx context.Context, arg CancelCloseRunParams) 
 	return err
 }
 
+const cancelOtherCloseRuns = `-- name: CancelOtherCloseRuns :execrows
+UPDATE period_close_runs SET status = 'CANCELLED', updated_at = NOW()
+WHERE period_id = $1 AND id <> $2 AND status <> 'CANCELLED'
+`
+
+type CancelOtherCloseRunsParams struct {
+	PeriodID int64 `json:"period_id"`
+	RunID    int64 `json:"run_id"`
+}
+
+func (q *Queries) CancelOtherCloseRuns(ctx context.Context, arg CancelOtherCloseRunsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelOtherCloseRuns, arg.PeriodID, arg.RunID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countCompanies = `-- name: CountCompanies :one
 SELECT COUNT(*) FROM companies
 `

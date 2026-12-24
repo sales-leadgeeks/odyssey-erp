@@ -22,7 +22,7 @@ func (r stubRepo) WithTx(ctx context.Context, fn func(context.Context, TxReposit
 	return fn(ctx, stubTx(r))
 }
 
-func (r stubRepo) List(ctx context.Context) ([]JournalEntry, error) {
+func (r stubRepo) List(ctx context.Context, companyID int64) ([]JournalEntry, error) {
 	return nil, nil
 }
 

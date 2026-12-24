@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,4 +80,41 @@ func TestScheduledReportsAreQueuedOncePerInterval(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT COUNT(*) FROM report_schedule_deliveries d JOIN report_schedules s ON s.id=d.schedule_id WHERE s.recipients[1] LIKE $1`, "%"+mark+"%").Scan(&deliveries))
 	require.Equal(t, 7, deliveries)
 	require.NotContains(t, scheduledReportBody("", "x", "2026-03", "/accounting/pnl"), "href", "no link without an address")
+}
+
+func TestAFailedReportMailDoesNotSilenceTheNextDays(t *testing.T) {
+	if os.Getenv("PG_DSN") == "" {
+		t.Skip("PG_DSN is required")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, os.Getenv("PG_DSN"))
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	mark := fmt.Sprint(time.Now().UnixNano())
+	for _, frequency := range []string{"DAILY", "MONTHLY"} {
+		_, err := pool.Exec(ctx, `INSERT INTO report_schedules(report_type,recipients,frequency) VALUES('PNL',$1,$2)`, []string{frequency + mark + "@example.test"}, frequency)
+		require.NoError(t, err)
+	}
+	redis := asynq.RedisClientOpt{Addr: miniredis.RunT(t).Addr()}
+	client, inspector := asynq.NewClient(redis), asynq.NewInspector(redis)
+	t.Cleanup(func() { _ = client.Close(); _ = inspector.Close() })
+	// scan returns the frequencies queued, and fails their mails for good.
+	scan := func(at time.Time) (sent []string) {
+		require.NoError(t, queueScheduledReports(ctx, pool, client, "", at))
+		tasks, err := inspector.ListPendingTasks(QueueDefault)
+		require.NoError(t, err)
+		for _, task := range tasks {
+			var mail EmailDeliveryPayload
+			require.NoError(t, json.Unmarshal(task.Payload, &mail))
+			if frequency, ours := strings.CutSuffix(mail.To[0], mark+"@example.test"); ours {
+				sent = append(sent, frequency)
+			}
+			require.NoError(t, inspector.ArchiveTask(QueueDefault, task.ID))
+		}
+		sort.Strings(sent)
+		return sent
+	}
+	require.Equal(t, []string{"DAILY", "MONTHLY"}, scan(time.Date(2026, 1, 31, 0, 5, 0, 0, time.UTC)))
+	require.Equal(t, []string{"DAILY", "MONTHLY"}, scan(time.Date(2026, 2, 1, 0, 5, 0, 0, time.UTC)), "February is not skipped")
+	require.Equal(t, []string{"DAILY"}, scan(time.Date(2026, 2, 2, 0, 5, 0, 0, time.UTC)))
 }

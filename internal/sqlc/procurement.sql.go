@@ -545,30 +545,35 @@ func (q *Queries) InsertGRNLine(ctx context.Context, arg InsertGRNLineParams) er
 	return err
 }
 
-const insertPOLine = `-- name: InsertPOLine :exec
+const insertPOLine = `-- name: InsertPOLine :execrows
 INSERT INTO po_lines (po_id, product_id, qty, price, tax_id, note)
-VALUES ($1, $2, $3, $4, $5, $6)
+SELECT o.id, p.id, $1, $2, $3, $4 FROM pos o JOIN products p ON p.company_id = o.company_id OR p.company_id IS NULL
+WHERE o.id = $5 AND p.id = $6
 `
 
 type InsertPOLineParams struct {
-	PoID      int64          `json:"po_id"`
-	ProductID int64          `json:"product_id"`
 	Qty       pgtype.Numeric `json:"qty"`
 	Price     pgtype.Numeric `json:"price"`
 	TaxID     pgtype.Int8    `json:"tax_id"`
 	Note      string         `json:"note"`
+	PoID      int64          `json:"po_id"`
+	ProductID int64          `json:"product_id"`
 }
 
-func (q *Queries) InsertPOLine(ctx context.Context, arg InsertPOLineParams) error {
-	_, err := q.db.Exec(ctx, insertPOLine,
-		arg.PoID,
-		arg.ProductID,
+// No row when the product belongs to another company.
+func (q *Queries) InsertPOLine(ctx context.Context, arg InsertPOLineParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertPOLine,
 		arg.Qty,
 		arg.Price,
 		arg.TaxID,
 		arg.Note,
+		arg.PoID,
+		arg.ProductID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertPRLine = `-- name: InsertPRLine :execrows

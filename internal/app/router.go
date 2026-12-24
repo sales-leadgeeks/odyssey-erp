@@ -991,7 +991,10 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Group(companyScoped(params.BoardPackHandler.MountRoutes))
 	}
 	if params.EliminationHandler != nil {
-		scopedGroup(params.EliminationHandler.MountRoutes)
+		r.Group(func(r chi.Router) {
+			r.Use(params.masterDataScope(globalRoles))
+			params.EliminationHandler.MountRoutes(r)
+		})
 	}
 	if params.VarianceHandler != nil {
 		r.Group(companyScoped(params.VarianceHandler.MountRoutes))
@@ -1092,7 +1095,10 @@ func NewRouter(params RouterParams) http.Handler {
 		r.With(requireActiveCompany, params.scoped, params.RBACMiddleware.RequireAny(shared.PermReportView)).Route("/report", params.ReportHandler.MountRoutes)
 	}
 	if params.ConsolHandler != nil {
-		scopedGroup(params.ConsolHandler.MountRoutes)
+		r.Group(func(r chi.Router) {
+			r.Use(params.masterDataScope(globalRoles), params.consolidationGroup)
+			params.ConsolHandler.MountRoutes(r)
+		})
 	}
 	if params.BankingHandler != nil {
 		r.Route("/finance/banking", guarded([]string{shared.PermFinanceGLView}, []string{shared.PermFinanceGLEdit}, params.BankingHandler.MountRoutes))

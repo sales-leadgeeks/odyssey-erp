@@ -181,3 +181,37 @@ func (p RouterParams) loadMasterDataScope(r *http.Request, globalRoles []string)
 	}
 	return scope, err
 }
+
+// consolidationGroup refuses the figures of a group unless the user may work
+// in all of its companies and works in one of them now. Every consolidation
+// page and export names the group in the query.
+func (p RouterParams) consolidationGroup(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		group := r.URL.Query().Get("group")
+		if group == "" || p.Pool == nil {
+			next.ServeHTTP(w, r) // the page asks for one
+			return
+		}
+		id, err := strconv.ParseInt(group, 10, 64)
+		if err != nil {
+			next.ServeHTTP(w, r) // the page explains
+			return
+		}
+		scope := mdshared.ScopeFrom(r.Context())
+		var open bool
+		err = p.Pool.QueryRow(r.Context(), `SELECT COALESCE(BOOL_AND(company_id = ANY($2::bigint[])) AND BOOL_OR(company_id = $3), FALSE)
+			FROM consol_members WHERE group_id = $1 AND enabled`, id, append([]int64{}, scope.Companies...), scope.CompanyID).Scan(&open)
+		if err != nil {
+			if p.Logger != nil {
+				p.Logger.Error("check consolidation group", slog.Any("error", err))
+			}
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
+		}
+		if !open {
+			shared.WriteHTTPError(w, http.StatusNotFound, "")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

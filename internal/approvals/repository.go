@@ -268,8 +268,10 @@ func (r *Repository) ListInbox(ctx context.Context, userID int64) ([]Assignment,
 	return items, rows.Err()
 }
 
-func (r *Repository) ListPolicies(ctx context.Context) ([]Policy, error) {
-	rows, err := r.pool.Query(ctx, `SELECT id,name,module,company_id,min_amount,max_amount,is_active FROM approval_policies ORDER BY module,min_amount,name`)
+// ListPolicies returns the policies that apply to the company: its own and the
+// ones without a company.
+func (r *Repository) ListPolicies(ctx context.Context, companyID int64) ([]Policy, error) {
+	rows, err := r.pool.Query(ctx, `SELECT id,name,module,company_id,min_amount,max_amount,is_active FROM approval_policies WHERE company_id=$1 OR company_id IS NULL ORDER BY module,min_amount,name`, companyID)
 	if err != nil {
 		return nil, err
 	}

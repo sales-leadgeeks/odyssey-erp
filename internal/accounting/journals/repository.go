@@ -19,7 +19,7 @@ import (
 // Repository encapsulates DB operations for journals.
 // It also needs access to periods for transaction-safe checks.
 type Repository interface {
-	List(ctx context.Context) ([]JournalEntry, error)
+	List(ctx context.Context, companyID int64) ([]JournalEntry, error)
 	// Tx Operations are internal or exposed via specific service methods
 	WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error
 }
@@ -58,8 +58,9 @@ func NewRepository(db *pgxpool.Pool) Repository {
 	return &repository{db: db}
 }
 
-func (r *repository) List(ctx context.Context) ([]JournalEntry, error) {
-	rows, err := r.db.Query(ctx, `SELECT id, number, period_id, date, source_module, source_id, memo, posted_by, posted_at, status, created_at, updated_at FROM journal_entries ORDER BY number DESC`)
+func (r *repository) List(ctx context.Context, companyID int64) ([]JournalEntry, error) {
+	rows, err := r.db.Query(ctx, `SELECT id, number, period_id, date, source_module, source_id, memo, posted_by, posted_at, status, created_at, updated_at FROM journal_entries je
+		WHERE NOT EXISTS (SELECT 1 FROM journal_lines l WHERE l.je_id = je.id AND l.dim_company_id <> $1) ORDER BY number DESC`, companyID)
 	if err != nil {
 		return nil, err
 	}

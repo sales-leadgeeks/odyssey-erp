@@ -142,6 +142,11 @@ func TestEmployeeWithPortalsKeepsTheirOwnCompany(t *testing.T) {
 		}
 		require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/portal/employee/leave", nil, nil).Code, "self-service stays with the employer")
 	}
+	// Employed where they hold no role at all: self-service still finds them.
+	elsewhere := f.user("elsewhere", first)
+	f.exec(`INSERT INTO hr_employees(company_id,user_id,employee_number,name,email,hire_date) VALUES($1,$2,$3,'Elsewhere',$3,'2020-01-01')`, employer, elsewhere, "X"+f.suffix)
+	require.Equal(t, http.StatusOK, f.signIn("elsewhere").do(http.MethodGet, "/portal/employee/leave", nil, nil).Code)
+
 	// As staff they answer their employer's customer, not the open portal's.
 	require.Equal(t, http.StatusCreated, c.sendJSON(http.MethodPost, "/portal/chat", fmt.Sprintf(`{"context":"customer:%d","message":"hello"}`, employersCustomer)).Code)
 	require.Equal(t, fmt.Sprintf("%d customer:%d", employer, employersCustomer), f.text(`SELECT company_id||' '||context FROM portal_chat_messages WHERE sender_id=$1`, user))

@@ -32,9 +32,12 @@ func HandleReportScheduleScanTask(logger *slog.Logger, db *pgxpool.Pool, client 
 
 // scheduleDue selects the schedules to send at $1. It compares whole UTC days,
 // so that a scan starting a moment earlier than the last one does not push a
-// report to the next hour.
-const scheduleDue = `is_active AND (last_sent_at IS NULL OR (last_sent_at AT TIME ZONE 'UTC')::date <=
-	(($1::timestamptz AT TIME ZONE 'UTC')::date - CASE frequency WHEN 'DAILY' THEN INTERVAL '1 day' WHEN 'WEEKLY' THEN INTERVAL '7 days' ELSE INTERVAL '1 month' END)::date)`
+// report to the next hour. A monthly report goes out once in each calendar
+// month, so that none is skipped after the 31st.
+const scheduleDue = `is_active AND (last_sent_at IS NULL OR CASE frequency
+	WHEN 'DAILY' THEN (last_sent_at AT TIME ZONE 'UTC')::date < ($1::timestamptz AT TIME ZONE 'UTC')::date
+	WHEN 'WEEKLY' THEN (last_sent_at AT TIME ZONE 'UTC')::date <= ($1::timestamptz AT TIME ZONE 'UTC')::date - 7
+	ELSE DATE_TRUNC('month', last_sent_at AT TIME ZONE 'UTC') < DATE_TRUNC('month', $1::timestamptz AT TIME ZONE 'UTC') END)`
 
 type reportSchedule struct {
 	ID                       int64
@@ -78,7 +81,7 @@ func queueScheduledReports(ctx context.Context, db *pgxpool.Pool, client *asynq.
 			if _, err := tx.Exec(ctx, `INSERT INTO report_schedule_deliveries (schedule_id, status, detail) VALUES ($1, 'QUEUED', 'Email queued')`, schedule.ID); err != nil {
 				return err
 			}
-			return enqueueScheduledReportEmail(ctx, client, task, schedule.ID, period)
+			return enqueueScheduledReportEmail(ctx, client, task, schedule.ID, now)
 		})
 		if err != nil {
 			return err
@@ -95,14 +98,14 @@ func scheduledReportBody(baseURL, title, period, path string) string {
 	return body + fmt.Sprintf(`<p><a href="%s">Buka laporan / Open report</a></p>`, html.EscapeString(baseURL+path))
 }
 
-// enqueueScheduledReportEmail gives one schedule/period one queue identity.
-// Concurrent scanner ticks must not send the same report more than once while
-// the first delivery is pending or being retried.
-func enqueueScheduledReportEmail(ctx context.Context, client *asynq.Client, task *asynq.Task, scheduleID int64, period string) error {
+// enqueueScheduledReportEmail gives one schedule one queue identity a day. A
+// scan whose commit failed must not send twice, while a mail that failed for
+// good, whose identity stays taken, must not silence the days after it.
+func enqueueScheduledReportEmail(ctx context.Context, client *asynq.Client, task *asynq.Task, scheduleID int64, now time.Time) error {
 	_, err := client.EnqueueContext(ctx, task,
 		asynq.Queue(QueueDefault),
 		asynq.MaxRetry(3),
-		asynq.TaskID(fmt.Sprintf("report-schedule:%d:%s", scheduleID, period)),
+		asynq.TaskID(fmt.Sprintf("report-schedule:%d:%s", scheduleID, now.Format("20060102"))),
 	)
 	if errors.Is(err, asynq.ErrTaskIDConflict) {
 		return nil

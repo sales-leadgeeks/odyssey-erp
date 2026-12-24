@@ -40,9 +40,11 @@ JOIN suppliers supplier ON supplier.id=$2 AND (supplier.company_id=$8 OR supplie
 WHERE warehouse.id=$6
 RETURNING id;
 
--- name: InsertPOLine :exec
+-- name: InsertPOLine :execrows
+-- No row when the product belongs to another company.
 INSERT INTO po_lines (po_id, product_id, qty, price, tax_id, note)
-VALUES ($1, $2, $3, $4, $5, $6);
+SELECT o.id, p.id, @qty, @price, @tax_id, @note FROM pos o JOIN products p ON p.company_id = o.company_id OR p.company_id IS NULL
+WHERE o.id = @po_id AND p.id = @product_id;
 
 -- name: GetPO :one
 SELECT id, number, supplier_id, status, currency, expected_date, expected_warehouse_id, note, company_id

@@ -38,17 +38,22 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, version`, rfq.CompanyID, r
 			return err
 		}
 		for _, line := range rfq.Lines {
-			if err := tx.QueryRow(ctx, `INSERT INTO rfq_lines (rfq_id, pr_line_id, product_id, quantity, note, line_order) VALUES ($1,NULLIF($2,0),$3,$4,$5,$6) RETURNING id`, rfq.ID, line.PRLineID, line.ProductID, line.Quantity, line.Note, line.LineOrder).Scan(&line.ID); err != nil {
+			err := tx.QueryRow(ctx, `INSERT INTO rfq_lines (rfq_id, pr_line_id, product_id, quantity, note, line_order)
+				SELECT $1,NULLIF($2::bigint,0),p.id,$4::numeric,$5,$6 FROM products p WHERE p.id=$3 AND (p.company_id=$7 OR p.company_id IS NULL) RETURNING id`, rfq.ID, line.PRLineID, line.ProductID, line.Quantity, line.Note, line.LineOrder, rfq.CompanyID).Scan(&line.ID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w: product %d is not available in this company", ErrValidation, line.ProductID)
+			}
+			if err != nil {
 				return err
 			}
 		}
 		for _, supplierID := range rfq.Suppliers {
 			var valid bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM suppliers WHERE id=$1 AND company_id=$2 AND is_active)`, supplierID, rfq.CompanyID).Scan(&valid); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM suppliers WHERE id=$1 AND (company_id=$2 OR company_id IS NULL) AND is_active)`, supplierID, rfq.CompanyID).Scan(&valid); err != nil {
 				return err
 			}
 			if !valid {
-				return fmt.Errorf("supplier %d is not active for this company", supplierID)
+				return fmt.Errorf("%w: supplier %d is not active for this company", ErrValidation, supplierID)
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO rfq_suppliers (rfq_id, supplier_id) VALUES ($1,$2)`, rfq.ID, supplierID); err != nil {
 				return err
@@ -290,7 +295,11 @@ WHERE al.award_id=$1 AND al.po_line_id IS NULL ORDER BY al.supplier_id, b.curren
 			}
 			for _, line := range lines {
 				var productID int64
-				if err := tx.QueryRow(ctx, `SELECT product_id FROM rfq_lines WHERE id=$1`, line.rfqLineID).Scan(&productID); err != nil {
+				err := tx.QueryRow(ctx, `SELECT l.product_id FROM rfq_lines l JOIN products p ON p.id=l.product_id WHERE l.id=$1 AND (p.company_id=$2 OR p.company_id IS NULL)`, line.rfqLineID, companyID).Scan(&productID)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return fmt.Errorf("%w: a product of this request belongs to another company", ErrValidation)
+				}
+				if err != nil {
 					return err
 				}
 				var poLineID int64

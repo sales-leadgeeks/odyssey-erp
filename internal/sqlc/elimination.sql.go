@@ -12,11 +12,18 @@ import (
 )
 
 const countRuns = `-- name: CountRuns :one
-SELECT COUNT(*) FROM elimination_runs
+SELECT COUNT(*) FROM elimination_runs er JOIN elimination_rules ru ON ru.id = er.rule_id
+WHERE ru.source_company_id = ANY($1::bigint[]) AND ru.target_company_id = ANY($1::bigint[])
+  AND $2::bigint IN (ru.source_company_id, ru.target_company_id)
 `
 
-func (q *Queries) CountRuns(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countRuns)
+type CountRunsParams struct {
+	Companies []int64 `json:"companies"`
+	Active    int64   `json:"active"`
+}
+
+func (q *Queries) CountRuns(ctx context.Context, arg CountRunsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countRuns, arg.Companies, arg.Active)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -140,12 +147,20 @@ const elimListRules = `-- name: ElimListRules :many
 SELECT id, group_id, name, source_company_id, target_company_id, account_src, account_tgt, match_criteria,
        is_active, created_by, created_at, updated_at
 FROM elimination_rules
+WHERE source_company_id = ANY($1::bigint[]) AND target_company_id = ANY($1::bigint[])
+  AND $2::bigint IN (source_company_id, target_company_id)
 ORDER BY created_at DESC
-LIMIT $1
+LIMIT $3
 `
 
-func (q *Queries) ElimListRules(ctx context.Context, limit int32) ([]EliminationRule, error) {
-	rows, err := q.db.Query(ctx, elimListRules, limit)
+type ElimListRulesParams struct {
+	Companies []int64 `json:"companies"`
+	Active    int64   `json:"active"`
+	PageLimit int32   `json:"page_limit"`
+}
+
+func (q *Queries) ElimListRules(ctx context.Context, arg ElimListRulesParams) ([]EliminationRule, error) {
+	rows, err := q.db.Query(ctx, elimListRules, arg.Companies, arg.Active, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -304,6 +319,8 @@ SELECT er.id, er.period_id, er.rule_id, er.status, er.created_by, er.created_at,
        ru.is_active, ru.created_by, ru.created_at, ru.updated_at
 FROM elimination_runs er
 JOIN elimination_rules ru ON ru.id = er.rule_id
+WHERE ru.source_company_id = ANY($1::bigint[]) AND ru.target_company_id = ANY($1::bigint[])
+  AND $2::bigint IN (ru.source_company_id, ru.target_company_id)
 ORDER BY
   CASE WHEN $3::text = 'created_at' AND $4::text = 'asc' THEN er.created_at END ASC,
   CASE WHEN $3::text = 'created_at' AND $4::text = 'desc' THEN er.created_at END DESC,
@@ -312,14 +329,16 @@ ORDER BY
   CASE WHEN $3::text = 'period_id' AND $4::text = 'asc' THEN er.period_id END ASC,
   CASE WHEN $3::text = 'period_id' AND $4::text = 'desc' THEN er.period_id END DESC,
   er.created_at DESC -- Default fallback
-LIMIT $1 OFFSET $2
+LIMIT $6 OFFSET $5
 `
 
 type ListRunsParams struct {
-	Limit   int32  `json:"limit"`
-	Offset  int32  `json:"offset"`
-	SortBy  string `json:"sort_by"`
-	SortDir string `json:"sort_dir"`
+	Companies  []int64 `json:"companies"`
+	Active     int64   `json:"active"`
+	SortBy     string  `json:"sort_by"`
+	SortDir    string  `json:"sort_dir"`
+	PageOffset int32   `json:"page_offset"`
+	PageLimit  int32   `json:"page_limit"`
 }
 
 type ListRunsRow struct {
@@ -349,10 +368,12 @@ type ListRunsRow struct {
 
 func (q *Queries) ListRuns(ctx context.Context, arg ListRunsParams) ([]ListRunsRow, error) {
 	rows, err := q.db.Query(ctx, listRuns,
-		arg.Limit,
-		arg.Offset,
+		arg.Companies,
+		arg.Active,
 		arg.SortBy,
 		arg.SortDir,
+		arg.PageOffset,
+		arg.PageLimit,
 	)
 	if err != nil {
 		return nil, err

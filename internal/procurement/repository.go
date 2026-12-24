@@ -578,7 +578,7 @@ func (tx *txRepo) InsertPOLine(ctx context.Context, line POLine) error {
 		taxID = pgtype.Int8{Int64: line.TaxID, Valid: true}
 	}
 
-	return tx.queries.InsertPOLine(ctx, sqlc.InsertPOLineParams{
+	n, err := tx.queries.InsertPOLine(ctx, sqlc.InsertPOLineParams{
 		PoID:      line.POID,
 		ProductID: line.ProductID,
 		Qty:       qty,
@@ -586,6 +586,10 @@ func (tx *txRepo) InsertPOLine(ctx context.Context, line POLine) error {
 		TaxID:     taxID,
 		Note:      line.Note,
 	})
+	if err == nil && n == 0 {
+		return ErrValidation
+	}
+	return err
 }
 
 func (tx *txRepo) UpdatePOStatus(ctx context.Context, id int64, status POStatus) error {

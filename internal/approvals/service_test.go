@@ -102,7 +102,7 @@ func (m *memoryStore) Decide(_ context.Context, id, actor int64, decision, note 
 	return DecisionResult{Request: r, Finalized: true}, nil
 }
 func (m *memoryStore) ListInbox(context.Context, int64) ([]Assignment, error) { return nil, nil }
-func (m *memoryStore) ListPolicies(context.Context) ([]Policy, error)         { return m.policies, nil }
+func (m *memoryStore) ListPolicies(context.Context, int64) ([]Policy, error)  { return m.policies, nil }
 func (m *memoryStore) CreatePolicy(_ context.Context, in CreatePolicyInput) (Policy, error) {
 	return Policy{Name: in.Name, Module: in.Module, Steps: in.Steps}, nil
 }
@@ -255,7 +255,9 @@ func (s *phase3ApprovalStore) Decide(_ context.Context, requestID, actorID int64
 func (s *phase3ApprovalStore) ListInbox(context.Context, int64) ([]Assignment, error) {
 	return nil, nil
 }
-func (s *phase3ApprovalStore) ListPolicies(context.Context) ([]Policy, error) { return s.policies, nil }
+func (s *phase3ApprovalStore) ListPolicies(context.Context, int64) ([]Policy, error) {
+	return s.policies, nil
+}
 func (s *phase3ApprovalStore) CreatePolicy(context.Context, CreatePolicyInput) (Policy, error) {
 	return Policy{}, nil
 }

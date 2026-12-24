@@ -193,6 +193,9 @@ func (s *Service) lockRun(ctx context.Context, tx pgx.Tx, companyID, runID int64
 		return CloseRun{}, Period{}, err
 	}
 	period, err := s.repo.LoadPeriodForUpdate(ctx, tx, run.PeriodID)
+	if err == nil && period.CompanyID != 0 && period.CompanyID != companyID {
+		err = ErrRunNotFound // the period was assigned to another company since
+	}
 	return run, period, err
 }
 
@@ -302,6 +305,17 @@ func (s *Service) Reopen(ctx context.Context, in TransitionInput) (Period, error
 	return s.transition(ctx, in, "period.reopen", PeriodStatusOpen, func(ctx context.Context, tx pgx.Tx, run CloseRun, period Period) error {
 		switch period.Status {
 		case PeriodStatusSoftClosed:
+			// Two runs of one period are left from before starts excluded each
+			// other. Withdrawing the sign-off withdraws it from all of them.
+			others, err := s.repo.CancelOtherRuns(ctx, tx, period.ID, run.ID)
+			if err != nil {
+				return err
+			}
+			if others > 0 {
+				if err := s.record(ctx, tx, "close_run.cancel", in.ActorID, "accounting_period", period.ID, map[string]any{"other_runs": others, "kept_run": run.ID, "reason": in.Reason, "company_id": in.CompanyID}); err != nil {
+					return err
+				}
+			}
 			if err := s.repo.ResetChecklist(ctx, tx, run.ID); err != nil {
 				return err
 			}

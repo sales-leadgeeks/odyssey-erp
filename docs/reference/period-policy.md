@@ -19,11 +19,14 @@ Transitions:
 * A close run whose period is still OPEN can be cancelled with a reason; another can then be started.
 
 * Reopening resets the close checklist; the sign-off has to be given again. A period has one close run at a time.
-* A period that belongs to no company (`accounting_periods.company_id IS NULL`, as migration 000008 created them for older ledgers) cannot be closed while the installation has more than one company, because that would lock the ledger for all of them. There is no screen for this yet; a database administrator assigns the period once the companies agree who closes it. Cancel an open close run of another company first:
+* A period that belongs to no company (`accounting_periods.company_id IS NULL`, as migration 000008 created them for older ledgers) cannot be closed while the installation has more than one company, because that would lock the ledger for all of them. There is no screen for this yet; a database administrator assigns the period once the companies agree who closes it. Close runs of the other companies are cancelled with it, whatever their state, so that the new owner can start one:
 
   ```sql
   SELECT id, name, start_date, end_date FROM accounting_periods WHERE company_id IS NULL ORDER BY start_date;
+  BEGIN;
+  UPDATE period_close_runs SET status = 'CANCELLED', updated_at = NOW() WHERE period_id = <period> AND company_id <> <company> AND status <> 'CANCELLED';
   UPDATE accounting_periods SET company_id = <company>, updated_at = NOW() WHERE id = <period> AND company_id IS NULL;
+  COMMIT;
   ```
 
 ## Validation Rules

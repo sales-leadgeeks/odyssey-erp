@@ -27,11 +27,11 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 }
 
 // ListRules returns the latest elimination rules.
-func (r *Repository) ListRules(ctx context.Context, limit int) ([]Rule, error) {
+func (r *Repository) ListRules(ctx context.Context, companies Reach, limit int) ([]Rule, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := r.queries.ElimListRules(ctx, int32(limit))
+	rows, err := r.queries.ElimListRules(ctx, sqlc.ElimListRulesParams{Companies: companies.list(), Active: companies.Active, PageLimit: int32(limit)})
 	if err != nil {
 		return nil, err
 	}
@@ -89,17 +89,19 @@ func (r *Repository) ListRuns(ctx context.Context, filters ListFilters) ([]Run, 
 	offset := (filters.Page - 1) * filters.Limit
 
 	// Count total
-	total, err := r.queries.CountRuns(ctx)
+	total, err := r.queries.CountRuns(ctx, sqlc.CountRunsParams{Companies: filters.Companies.list(), Active: filters.Companies.Active})
 	if err != nil {
 		return nil, 0, err
 	}
 
 	// Fetch runs
 	rows, err := r.queries.ListRuns(ctx, sqlc.ListRunsParams{
-		Limit:   int32(filters.Limit),
-		Offset:  int32(offset),
-		SortBy:  filters.SortBy,
-		SortDir: filters.SortDir,
+		Companies:  filters.Companies.list(),
+		Active:     filters.Companies.Active,
+		PageLimit:  int32(filters.Limit),
+		PageOffset: int32(offset),
+		SortBy:     filters.SortBy,
+		SortDir:    filters.SortDir,
 	})
 	if err != nil {
 		return nil, 0, err

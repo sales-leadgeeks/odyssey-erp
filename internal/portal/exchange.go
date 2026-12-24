@@ -101,6 +101,9 @@ type chat struct {
 // Staff who manage the portal choose one of the company they work in, by naming
 // the customer or supplier.
 func (h *Handler) chatThread(r *http.Request, requested string) (chat, error) {
+	if requested == "general" {
+		requested = "" // what the page script of earlier releases sends, and browsers keep
+	}
 	var own []chat
 	for _, kind := range []string{"CUSTOMER", "SUPPLIER"} {
 		_, cid, id, err := h.access(r, kind)

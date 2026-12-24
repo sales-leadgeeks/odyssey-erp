@@ -2,8 +2,10 @@
 SELECT id, group_id, name, source_company_id, target_company_id, account_src, account_tgt, match_criteria,
        is_active, created_by, created_at, updated_at
 FROM elimination_rules
+WHERE source_company_id = ANY(@companies::bigint[]) AND target_company_id = ANY(@companies::bigint[])
+  AND @active::bigint IN (source_company_id, target_company_id)
 ORDER BY created_at DESC
-LIMIT $1;
+LIMIT @page_limit;
 
 -- name: ElimInsertRule :one
 INSERT INTO elimination_rules (group_id, name, source_company_id, target_company_id, account_src, account_tgt, match_criteria, created_by)
@@ -17,7 +19,9 @@ SELECT id, group_id, name, source_company_id, target_company_id, account_src, ac
 FROM elimination_rules WHERE id = $1;
 
 -- name: CountRuns :one
-SELECT COUNT(*) FROM elimination_runs;
+SELECT COUNT(*) FROM elimination_runs er JOIN elimination_rules ru ON ru.id = er.rule_id
+WHERE ru.source_company_id = ANY(@companies::bigint[]) AND ru.target_company_id = ANY(@companies::bigint[])
+  AND @active::bigint IN (ru.source_company_id, ru.target_company_id);
 
 -- name: ListRuns :many
 SELECT er.id, er.period_id, er.rule_id, er.status, er.created_by, er.created_at, er.simulated_at, er.posted_at, er.journal_entry_id, er.summary,
@@ -25,6 +29,8 @@ SELECT er.id, er.period_id, er.rule_id, er.status, er.created_by, er.created_at,
        ru.is_active, ru.created_by, ru.created_at, ru.updated_at
 FROM elimination_runs er
 JOIN elimination_rules ru ON ru.id = er.rule_id
+WHERE ru.source_company_id = ANY(@companies::bigint[]) AND ru.target_company_id = ANY(@companies::bigint[])
+  AND @active::bigint IN (ru.source_company_id, ru.target_company_id)
 ORDER BY
   CASE WHEN @sort_by::text = 'created_at' AND @sort_dir::text = 'asc' THEN er.created_at END ASC,
   CASE WHEN @sort_by::text = 'created_at' AND @sort_dir::text = 'desc' THEN er.created_at END DESC,
@@ -33,7 +39,7 @@ ORDER BY
   CASE WHEN @sort_by::text = 'period_id' AND @sort_dir::text = 'asc' THEN er.period_id END ASC,
   CASE WHEN @sort_by::text = 'period_id' AND @sort_dir::text = 'desc' THEN er.period_id END DESC,
   er.created_at DESC -- Default fallback
-LIMIT $1 OFFSET $2;
+LIMIT @page_limit OFFSET @page_offset;
 
 -- name: InsertRun :one
 INSERT INTO elimination_runs (period_id, rule_id, status, created_by)

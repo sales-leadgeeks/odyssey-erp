@@ -151,6 +151,10 @@ SELECT COUNT(*)
 FROM period_close_checklist_items
 WHERE period_close_run_id = $1 AND status NOT IN ('DONE','SKIPPED');
 
+-- name: CancelOtherCloseRuns :execrows
+UPDATE period_close_runs SET status = 'CANCELLED', updated_at = NOW()
+WHERE period_id = sqlc.arg(period_id) AND id <> sqlc.arg(run_id) AND status <> 'CANCELLED';
+
 -- name: ResetCloseRunChecklist :exec
 UPDATE period_close_checklist_items
 SET status = 'PENDING', completed_at = NULL, updated_at = NOW()

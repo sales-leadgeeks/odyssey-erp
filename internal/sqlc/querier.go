@@ -65,6 +65,7 @@ type Querier interface {
 	CalculateRFQResponsivenessScore(ctx context.Context, arg CalculateRFQResponsivenessScoreParams) (CalculateRFQResponsivenessScoreRow, error)
 	CancelCloseRun(ctx context.Context, arg CancelCloseRunParams) error
 	CancelGoodsReturnGRN(ctx context.Context, arg CancelGoodsReturnGRNParams) error
+	CancelOtherCloseRuns(ctx context.Context, arg CancelOtherCloseRunsParams) (int64, error)
 	CheckDuplicateInvoice(ctx context.Context, arg CheckDuplicateInvoiceParams) (CheckDuplicateInvoiceRow, error)
 	CheckWarehouseExists(ctx context.Context, id int64) (bool, error)
 	ClaimBankFeedEvent(ctx context.Context, id int64) (int64, error)
@@ -91,7 +92,7 @@ type Querier interface {
 	CountOpenCAPAsForNCR(ctx context.Context, arg CountOpenCAPAsForNCRParams) (int64, error)
 	CountOpenDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error)
 	CountPendingChecklistItems(ctx context.Context, periodCloseRunID int64) (int64, error)
-	CountRuns(ctx context.Context) (int64, error)
+	CountRuns(ctx context.Context, arg CountRunsParams) (int64, error)
 	CountSnapshots(ctx context.Context, companyID int64) (int64, error)
 	CountWorkOrdersWithPrefix(ctx context.Context, arg CountWorkOrdersWithPrefixParams) (int64, error)
 	// =============================================================================
@@ -251,7 +252,7 @@ type Querier interface {
 	ElimGetRule(ctx context.Context, id int64) (EliminationRule, error)
 	ElimInsertRule(ctx context.Context, arg ElimInsertRuleParams) (EliminationRule, error)
 	ElimListRecentPeriods(ctx context.Context, limit int32) ([]ElimListRecentPeriodsRow, error)
-	ElimListRules(ctx context.Context, limit int32) ([]EliminationRule, error)
+	ElimListRules(ctx context.Context, arg ElimListRulesParams) ([]EliminationRule, error)
 	ElimLoadAccountingPeriod(ctx context.Context, id int64) (ElimLoadAccountingPeriodRow, error)
 	EnqueueOutboxCommand(ctx context.Context, arg EnqueueOutboxCommandParams) (ConnectorOutboxCommand, error)
 	FindPeriodID(ctx context.Context, code string) (int64, error)
@@ -600,7 +601,8 @@ type Querier interface {
 	// PREVENTIVE MAINTENANCE SCHEDULES
 	// =============================================================================
 	InsertPMSchedule(ctx context.Context, arg InsertPMScheduleParams) (int64, error)
-	InsertPOLine(ctx context.Context, arg InsertPOLineParams) error
+	// No row when the product belongs to another company.
+	InsertPOLine(ctx context.Context, arg InsertPOLineParams) (int64, error)
 	// No row when the product belongs to another company.
 	InsertPRLine(ctx context.Context, arg InsertPRLineParams) (int64, error)
 	InsertPaymentIntentTransition(ctx context.Context, arg InsertPaymentIntentTransitionParams) (PaymentIntentTransition, error)

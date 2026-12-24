@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
@@ -118,6 +119,12 @@ func TestDocumentEmailReachesTheRightParty(t *testing.T) {
 		require.Contains(t, po, want)
 	}
 
+	// A mail that failed for good does not stop the next attempt.
+	for _, task := range tasks {
+		require.NoError(t, inspector.ArchiveTask(jobs.QueueDefault, task.ID))
+	}
+	require.Eventually(t, func() bool { send(clerk, orderPath); return len(queued()) == 1 }, 15*time.Second, 2*time.Second)
+
 	// Voided between the click and the delivery.
 	f.exec(`UPDATE ar_invoices SET status='VOID' WHERE id=$1`, invoice)
 	*box = mailbox{}
@@ -162,4 +169,22 @@ func TestPurchaseRequestsUseTheCompanysSuppliersAndProducts(t *testing.T) {
 	require.ErrorIs(t, create(foreignSupplier, ours), procurement.ErrValidation)
 	require.ErrorIs(t, create(supplier, theirs), procurement.ErrValidation)
 	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM prs WHERE company_id=$1`, company))
+
+	// The same holds for requests for quotation and for a request made before.
+	sharedSupplier := f.id(`INSERT INTO suppliers(code,name) VALUES($1,'Shared') RETURNING id`, "SH"+f.suffix)
+	sourcing := procurement.NewSourcingRepository(f.pool)
+	quote := func(number string, supplier, product int64) error {
+		_, err := sourcing.CreateRFQ(t.Context(), procurement.RFQ{CompanyID: company, Number: number + f.suffix, Currency: "IDR", ResponseDueAt: time.Now().Add(time.Hour), CreatedBy: clerk,
+			Weights: procurement.DefaultRFQWeights(), Lines: []procurement.RFQLine{{ProductID: product, Quantity: "1", LineOrder: 1}}, Suppliers: []int64{supplier}})
+		return err
+	}
+	require.NoError(t, quote("Q1", sharedSupplier, ours))
+	require.ErrorIs(t, quote("Q2", supplier, theirs), procurement.ErrValidation)
+	require.ErrorIs(t, quote("Q3", foreignSupplier, ours), procurement.ErrValidation)
+	warehouse := f.warehouse(company, "W")
+	old := f.id(`INSERT INTO prs(number,supplier_id,request_by,status,company_id) VALUES($1,$2,$3,'SUBMITTED',$4) RETURNING id`, "OLD"+f.suffix, supplier, clerk, company)
+	f.exec(`INSERT INTO pr_lines(pr_id,product_id,qty,note) VALUES($1,$2,1,'')`, old, theirs)
+	_, err := service.CreatePOFromPR(t.Context(), procurement.CreatePOInput{PRID: old, ExpectedWarehouseID: warehouse})
+	require.ErrorIs(t, err, procurement.ErrValidation)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM pos WHERE company_id=$1`, company))
 }

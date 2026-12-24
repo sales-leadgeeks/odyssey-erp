@@ -44,7 +44,7 @@ type vrRepo struct {
 
 func linkKey(module string, ref uuid.UUID) string { return module + "|" + ref.String() }
 
-func (r *vrRepo) List(context.Context) ([]JournalEntry, error) { return nil, nil }
+func (r *vrRepo) List(context.Context, int64) ([]JournalEntry, error) { return nil, nil }
 
 func (r *vrRepo) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
 	tx := &vrTx{repo: r, status: r.entry.Status, links: map[string]bool{}}

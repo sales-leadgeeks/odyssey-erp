@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/elimination"
+	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
@@ -45,7 +46,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 }
 
 func (h *Handler) listRules(w http.ResponseWriter, r *http.Request) {
-	rules, err := h.service.ListRules(r.Context(), 100)
+	rules, err := h.service.ListRules(r.Context(), companies(r), 100)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -63,6 +64,7 @@ func (h *Handler) createRule(w http.ResponseWriter, r *http.Request) {
 	actor := currentUser(r)
 	groupID := parseOptionalInt(r.PostFormValue("group_id"))
 	input := elimination.CreateRuleInput{
+		Companies:       companies(r),
 		GroupID:         groupID,
 		Name:            strings.TrimSpace(r.PostFormValue("name")),
 		SourceCompanyID: parseInt64(r.PostFormValue("source_company_id")),
@@ -87,10 +89,11 @@ func (h *Handler) listRuns(w http.ResponseWriter, r *http.Request) {
 	dir := r.URL.Query().Get("dir")
 
 	filters := elimination.ListFilters{
-		Page:    page,
-		Limit:   limit,
-		SortBy:  sort,
-		SortDir: dir,
+		Companies: companies(r),
+		Page:      page,
+		Limit:     limit,
+		SortBy:    sort,
+		SortDir:   dir,
 	}
 
 	runs, total, err := h.service.ListRuns(r.Context(), filters)
@@ -101,7 +104,7 @@ func (h *Handler) listRuns(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Fetch dependencies for creating new runs
-	rules, err := h.service.ListRules(r.Context(), 100)
+	rules, err := h.service.ListRules(r.Context(), companies(r), 100)
 	if err != nil {
 		h.logger.Error("list rules", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
@@ -130,9 +133,10 @@ func (h *Handler) createRun(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := currentUser(r)
 	input := elimination.CreateRunInput{
-		PeriodID: parseInt64(r.PostFormValue("period_id")),
-		RuleID:   parseInt64(r.PostFormValue("rule_id")),
-		ActorID:  actor,
+		Companies: companies(r),
+		PeriodID:  parseInt64(r.PostFormValue("period_id")),
+		RuleID:    parseInt64(r.PostFormValue("rule_id")),
+		ActorID:   actor,
 	}
 	if _, err := h.service.CreateRun(r.Context(), input); err != nil {
 		h.logger.Warn("create elimination run", slog.Any("error", err))
@@ -144,7 +148,7 @@ func (h *Handler) createRun(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) showRun(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	run, err := h.service.GetRun(r.Context(), id)
+	run, err := h.service.GetRun(r.Context(), companies(r), id)
 	if err != nil {
 		if err == elimination.ErrRunNotFound {
 			http.NotFound(w, r)
@@ -164,7 +168,7 @@ func (h *Handler) simulateRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
-	if _, _, err := h.service.SimulateRun(r.Context(), id); err != nil {
+	if _, _, err := h.service.SimulateRun(r.Context(), companies(r), id); err != nil {
 		h.logger.Warn("simulate elimination run", slog.Any("error", err), slog.Int64("id", id))
 		h.redirectWithFlash(w, r, "/eliminations/runs/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
 		return
@@ -179,7 +183,7 @@ func (h *Handler) postRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		return
 	}
-	if _, err := h.service.PostRun(r.Context(), id, actor); err != nil {
+	if _, err := h.service.PostRun(r.Context(), companies(r), id, actor); err != nil {
 		h.logger.Warn("post elimination run", slog.Any("error", err), slog.Int64("id", id))
 		h.redirectWithFlash(w, r, "/eliminations/runs/"+strconv.FormatInt(id, 10), "danger", shared.UserSafeMessage(err))
 		return
@@ -212,6 +216,14 @@ func (h *Handler) redirectWithFlash(w http.ResponseWriter, r *http.Request, loca
 		sess.AddFlash(shared.FlashMessage{Kind: kind, Message: message})
 	}
 	http.Redirect(w, r, location, http.StatusSeeOther)
+}
+
+// companies returns the reach of the request: the companies the user may work
+// in, the active one first. A rule has to stay within them and to touch the
+// active one, which is where the permission was read.
+func companies(r *http.Request) elimination.Reach {
+	scope := mdshared.ScopeFrom(r.Context())
+	return elimination.Reach{Active: scope.CompanyID, All: scope.Companies}
 }
 
 func parseOptionalInt(value string) *int64 {

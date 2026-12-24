@@ -25,7 +25,7 @@ const reversalSuffix = ":REVERSAL"
 
 // journalService is the part of *Service the handler uses.
 type journalService interface {
-	List(ctx context.Context) ([]JournalEntry, error)
+	List(ctx context.Context, companyID int64) ([]JournalEntry, error)
 	PostJournal(ctx context.Context, input PostingInput) (JournalEntry, error)
 	Get(ctx context.Context, companyID, id int64) (JournalEntry, error)
 	VoidJournal(ctx context.Context, input VoidInput) (JournalEntry, error)
@@ -45,7 +45,7 @@ func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, d
 }
 
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
-	entries, err := h.service.List(r.Context())
+	entries, err := h.service.List(r.Context(), sessionCompanyID(r))
 	if err != nil {
 		h.logger.Error("list journals", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)

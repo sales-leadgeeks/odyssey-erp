@@ -3,16 +3,18 @@ package elimination
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
 
 // ListFilters captures pagination and sorting parameters.
 type ListFilters struct {
-	Page    int
-	Limit   int
-	SortBy  string
-	SortDir string
+	Companies Reach
+	Page      int
+	Limit     int
+	SortBy    string
+	SortDir   string
 }
 
 // RunStatus captures lifecycle of an elimination run.
@@ -78,6 +80,7 @@ type PeriodView struct {
 
 // CreateRuleInput validates new elimination configuration.
 type CreateRuleInput struct {
+	Companies       Reach
 	GroupID         *int64
 	Name            string
 	SourceCompanyID int64
@@ -129,9 +132,10 @@ func (in UpdateRuleInput) Validate() error {
 
 // CreateRunInput captures fields necessary to prepare a run.
 type CreateRunInput struct {
-	PeriodID int64
-	RuleID   int64
-	ActorID  int64
+	Companies Reach
+	PeriodID  int64
+	RuleID    int64
+	ActorID   int64
 }
 
 // Validate ensures identifiers are supplied.
@@ -171,4 +175,24 @@ func (s RunStatus) String() string {
 // FormatMemo renders a consistent memo for posted journals.
 func FormatMemo(rule Rule, period PeriodView) string {
 	return fmt.Sprintf("Elimination %s - %s", rule.Name, period.Name)
+}
+
+// Reach is the set of companies a request may move balances between.
+type Reach struct {
+	Active int64   // the company the user works in, one side of every rule
+	All    []int64 // the companies the user may work in
+}
+
+func (r Reach) list() []int64 {
+	if r.All == nil {
+		return []int64{}
+	}
+	return r.All
+}
+
+// Within reports whether both sides of the rule are within reach. Someone who
+// works in one side only must not see or post the other.
+func (r Rule) Within(reach Reach) bool {
+	return slices.Contains(reach.All, r.SourceCompanyID) && slices.Contains(reach.All, r.TargetCompanyID) &&
+		(r.SourceCompanyID == reach.Active || r.TargetCompanyID == reach.Active)
 }

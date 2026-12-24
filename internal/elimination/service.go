@@ -29,14 +29,17 @@ func NewService(repo *Repository, ledger LedgerPoster) *Service {
 }
 
 // ListRules returns configured rules.
-func (s *Service) ListRules(ctx context.Context, limit int) ([]Rule, error) {
-	return s.repo.ListRules(ctx, limit)
+func (s *Service) ListRules(ctx context.Context, companies Reach, limit int) ([]Rule, error) {
+	return s.repo.ListRules(ctx, companies, limit)
 }
 
 // CreateRule validates and persists a new rule.
 func (s *Service) CreateRule(ctx context.Context, input CreateRuleInput) (Rule, error) {
 	if err := input.Validate(); err != nil {
 		return Rule{}, err
+	}
+	if !(Rule{SourceCompanyID: input.SourceCompanyID, TargetCompanyID: input.TargetCompanyID}).Within(input.Companies) {
+		return Rule{}, ErrRuleNotFound
 	}
 	return s.repo.InsertRule(ctx, input)
 }
@@ -51,8 +54,12 @@ func (s *Service) CreateRun(ctx context.Context, input CreateRunInput) (Run, err
 	if err := input.Validate(); err != nil {
 		return Run{}, err
 	}
-	if _, err := s.repo.GetRule(ctx, input.RuleID); err != nil {
+	rule, err := s.repo.GetRule(ctx, input.RuleID)
+	if err != nil {
 		return Run{}, err
+	}
+	if !rule.Within(input.Companies) {
+		return Run{}, ErrRuleNotFound
 	}
 	if _, err := s.repo.LoadAccountingPeriod(ctx, input.PeriodID); err != nil {
 		return Run{}, err
@@ -61,13 +68,21 @@ func (s *Service) CreateRun(ctx context.Context, input CreateRunInput) (Run, err
 }
 
 // GetRun returns a run with rule context.
-func (s *Service) GetRun(ctx context.Context, id int64) (Run, error) {
-	return s.repo.GetRun(ctx, id)
+// Runs of a rule that reaches beyond the companies given are not found.
+func (s *Service) GetRun(ctx context.Context, companies Reach, id int64) (Run, error) {
+	run, err := s.repo.GetRun(ctx, id)
+	if err != nil {
+		return Run{}, err
+	}
+	if run.Rule == nil || !run.Rule.Within(companies) {
+		return Run{}, ErrRunNotFound
+	}
+	return run, nil
 }
 
 // SimulateRun aggregates balances and stores them on the run summary.
-func (s *Service) SimulateRun(ctx context.Context, id int64) (Run, SimulationSummary, error) {
-	run, err := s.repo.GetRun(ctx, id)
+func (s *Service) SimulateRun(ctx context.Context, companies Reach, id int64) (Run, SimulationSummary, error) {
+	run, err := s.GetRun(ctx, companies, id)
 	if err != nil {
 		return Run{}, SimulationSummary{}, err
 	}
@@ -90,8 +105,8 @@ func (s *Service) SimulateRun(ctx context.Context, id int64) (Run, SimulationSum
 }
 
 // PostRun converts the simulation into a journal entry.
-func (s *Service) PostRun(ctx context.Context, id int64, actorID int64) (Run, error) {
-	run, err := s.repo.GetRun(ctx, id)
+func (s *Service) PostRun(ctx context.Context, companies Reach, id int64, actorID int64) (Run, error) {
+	run, err := s.GetRun(ctx, companies, id)
 	if err != nil {
 		return Run{}, err
 	}

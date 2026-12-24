@@ -338,6 +338,11 @@ func (r *Repository) ResetChecklist(ctx context.Context, tx pgx.Tx, runID int64)
 	return sqlc.New(tx).ResetCloseRunChecklist(ctx, runID)
 }
 
+// CancelOtherRuns cancels every run of the period but the one given.
+func (r *Repository) CancelOtherRuns(ctx context.Context, tx pgx.Tx, periodID, runID int64) (int64, error) {
+	return sqlc.New(tx).CancelOtherCloseRuns(ctx, sqlc.CancelOtherCloseRunsParams{PeriodID: periodID, RunID: runID})
+}
+
 // SoleCompany reports whether the installation has no more than one company.
 func (r *Repository) SoleCompany(ctx context.Context, db sqlc.DBTX) (bool, error) {
 	n, err := sqlc.New(db).CountCompanies(ctx)

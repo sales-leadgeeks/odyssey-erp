@@ -23,7 +23,7 @@ type Store interface {
 	CreateRequest(context.Context, Policy, Submission) (Request, []int64, error)
 	Decide(context.Context, int64, int64, string, string) (DecisionResult, error)
 	ListInbox(context.Context, int64) ([]Assignment, error)
-	ListPolicies(context.Context) ([]Policy, error)
+	ListPolicies(ctx context.Context, companyID int64) ([]Policy, error)
 	CreatePolicy(context.Context, CreatePolicyInput) (Policy, error)
 	EscalateOverdue(context.Context) ([]Assignment, error)
 	CreateDelegation(context.Context, DelegationInput) error
@@ -123,11 +123,16 @@ func (s *Service) Inbox(ctx context.Context, userID int64) ([]Assignment, error)
 	}
 	return s.store.ListInbox(ctx, userID)
 }
-func (s *Service) Policies(ctx context.Context) ([]Policy, error) { return s.store.ListPolicies(ctx) }
+func (s *Service) Policies(ctx context.Context, companyID int64) ([]Policy, error) {
+	return s.store.ListPolicies(ctx, companyID)
+}
 func (s *Service) CreatePolicy(ctx context.Context, in CreatePolicyInput) (Policy, error) {
 	in.Name, in.Module = strings.TrimSpace(in.Name), strings.ToUpper(strings.TrimSpace(in.Module))
 	if in.Name == "" || in.Module == "" || in.CreatedBy <= 0 || len(in.Steps) == 0 || in.MinAmount < 0 {
 		return Policy{}, ErrInvalid
+	}
+	if in.CompanyID == nil || *in.CompanyID <= 0 {
+		return Policy{}, ErrInvalid // one without a company would govern all of them
 	}
 	return s.store.CreatePolicy(ctx, in)
 }

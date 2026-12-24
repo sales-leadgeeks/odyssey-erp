@@ -49,8 +49,9 @@ func portalUserID(r *http.Request) (int64, error) {
 // portalCompanies returns the companies in which to look for the user as a
 // customer, supplier or employee, in this order. The company they picked is
 // the only one where they are a customer or supplier; without a pick it is the
-// one they work in, then the ones that invited them. An employee's own company
-// always comes first, whichever portal they picked.
+// one they work in, then the ones that invited them. Employees are found where
+// they are employed, first in the company they work in, whichever portal they
+// picked.
 func (h *Handler) portalCompanies(r *http.Request, userID int64, kind string) ([]int64, error) {
 	member, err := h.memberships(r, userID)
 	if err != nil {
@@ -61,6 +62,13 @@ func (h *Handler) portalCompanies(r *http.Request, userID int64, kind string) ([
 	working, _ := strconv.ParseInt(sess.Get("company_id"), 10, 64)
 	if kind != "EMPLOYEE" && slices.ContainsFunc(member, func(m membership) bool { return m.CompanyID == picked }) {
 		return []int64{picked}, nil
+	}
+	if kind == "EMPLOYEE" && h.pool != nil {
+		rows, err := h.pool.Query(r.Context(), `SELECT company_id FROM hr_employees WHERE user_id=$1 AND status='ACTIVE' ORDER BY company_id<>$2, company_id`, userID, working)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[int64])
 	}
 	var companies []int64
 	if working > 0 {

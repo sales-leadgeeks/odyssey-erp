@@ -156,6 +156,35 @@ func TestSharedPeriodIsNotOneCompanysToClose(t *testing.T) {
 	}
 }
 
+// TestReopeningWithdrawsEverySignOff starts from what two simultaneous starts
+// used to leave behind: a finished run beside an open one.
+func TestReopeningWithdrawsEverySignOff(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	other, _, _ := f.company("B")
+	controller := f.user("controller", company, "finance.period.close")
+	service := closing.NewService(closing.NewRepository(f.pool))
+	period, _ := f.period(company, 2086, 1)
+	run, err := service.StartCloseRun(t.Context(), closing.StartCloseRunInput{CompanyID: company, PeriodID: period, ActorID: controller})
+	require.NoError(t, err)
+	f.exec(`UPDATE period_close_checklist_items SET status='DONE' WHERE period_close_run_id=$1`, run.ID)
+	f.exec(`UPDATE period_close_runs SET status='COMPLETED' WHERE id=$1`, run.ID)
+	leftover := f.id(`INSERT INTO period_close_runs(company_id,period_id,status,created_by) VALUES($1,$2,'IN_PROGRESS',$3) RETURNING id`, company, period, controller)
+	in := closing.TransitionInput{CompanyID: company, RunID: run.ID, ActorID: controller, Reason: "late invoice"}
+	_, err = service.SoftClose(t.Context(), in)
+	require.NoError(t, err)
+	_, err = service.Reopen(t.Context(), in)
+	require.NoError(t, err)
+	require.Equal(t, "CANCELLED", f.text(`SELECT status FROM period_close_runs WHERE id=$1`, leftover))
+	_, err = service.HardClose(t.Context(), in)
+	require.ErrorIs(t, err, closing.ErrChecklistIncomplete)
+
+	// Once the period belongs to another company, this run decides nothing.
+	f.exec(`UPDATE accounting_periods SET company_id=$1 WHERE id=$2`, other, period)
+	_, err = service.SoftClose(t.Context(), in)
+	require.ErrorIs(t, err, closing.ErrRunNotFound)
+}
+
 func TestSimultaneousStartsMakeOneCloseRun(t *testing.T) {
 	f := newHTTPSuite(t)
 	company, _, _ := f.company("A")

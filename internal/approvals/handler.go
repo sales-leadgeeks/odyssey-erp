@@ -193,9 +193,13 @@ func (h *Handler) loadOptions(r *http.Request) ([]option, []option) {
 	return users, roles
 }
 func (h *Handler) policies(w http.ResponseWriter, r *http.Request) {
-	items, err := h.service.Policies(r.Context())
+	items, err := h.service.Policies(r.Context(), companyID(r))
 	users, roles := h.loadOptions(r)
 	h.render(w, r, "pages/approvals/policies.html", "Approval Policies", map[string]any{"Policies": items, "Users": users, "Roles": roles, "Error": err})
+}
+func companyID(r *http.Request) int64 {
+	id, _ := shared.CompanyIDFromContext(r.Context())
+	return id
 }
 func parseOptionalInt(v string) *int64 {
 	id, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
@@ -205,7 +209,7 @@ func parseOptionalInt(v string) *int64 {
 	return &id
 }
 func parseOptionalFloat(v string) *float64 {
-	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	f, err := shared.ParseAmount(v)
 	if err != nil {
 		return nil
 	}
@@ -213,8 +217,12 @@ func parseOptionalFloat(v string) *float64 {
 }
 func (h *Handler) createPolicy(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
-	min, _ := strconv.ParseFloat(r.FormValue("min_amount"), 64)
-	in := CreatePolicyInput{Name: r.FormValue("name"), Module: r.FormValue("module"), CompanyID: parseOptionalInt(r.FormValue("company_id")), MinAmount: min, MaxAmount: parseOptionalFloat(r.FormValue("max_amount")), CreatedBy: userID(r)}
+	company := companyID(r)
+	min, amountErr := shared.ParseOptionalAmount(r.FormValue("min_amount"))
+	if amountErr != nil {
+		min = -1 // refused by the service
+	}
+	in := CreatePolicyInput{Name: r.FormValue("name"), Module: r.FormValue("module"), CompanyID: &company, MinAmount: min, MaxAmount: parseOptionalFloat(r.FormValue("max_amount")), CreatedBy: userID(r)}
 	names := r.Form["step_name"]
 	kinds := r.Form["approver_kind"]
 	for i, name := range names {

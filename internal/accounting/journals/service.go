@@ -44,24 +44,44 @@ func (s *Service) WithNow(now func() time.Time) {
 	}
 }
 
-func (s *Service) List(ctx context.Context) ([]JournalEntry, error) {
-	return s.repo.List(ctx)
+// List returns the entries Get would open: those without a line of another
+// company.
+func (s *Service) List(ctx context.Context, companyID int64) ([]JournalEntry, error) {
+	return s.repo.List(ctx, companyID)
 }
 
 func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalEntry, error) {
 	if err := input.Validate(); err != nil {
 		return JournalEntry{}, err
 	}
-	var entry JournalEntry
-	post := func(ctx context.Context, tx TxRepository) error {
-		if s.guard != nil {
-			if err := s.guard.EnsurePeriodOpenForPosting(ctx, input.PeriodID); err != nil {
-				if errors.Is(err, closepkg.ErrPeriodHardClosed) {
-					return shared.ErrPeriodLocked
-				}
-				return err
+	// The guard reads through the connection pool. Inside the transaction it
+	// would need a second connection while holding the first, and posts at the
+	// same moment would wait for each other. The locked row below decides again.
+	if s.guard != nil {
+		if err := s.guard.EnsurePeriodOpenForPosting(ctx, input.PeriodID); err != nil {
+			if errors.Is(err, closepkg.ErrPeriodHardClosed) {
+				return JournalEntry{}, shared.ErrPeriodLocked
 			}
+			return JournalEntry{}, err
 		}
+	}
+	var entry JournalEntry
+	audited := false
+	auditOf := func(entry JournalEntry) internalShared.AuditLog {
+		return internalShared.AuditLog{
+			ActorID:  input.PostedBy,
+			Action:   "journal.post",
+			Entity:   "journal_entry",
+			EntityID: fmt.Sprintf("%d", entry.ID),
+			Meta: map[string]any{
+				"number":        entry.Number,
+				"source_module": input.SourceModule,
+				"source_id":     input.SourceID.String(),
+			},
+			At: s.now(),
+		}
+	}
+	post := func(ctx context.Context, tx TxRepository) error {
 		period, err := tx.GetPeriodForUpdate(ctx, input.PeriodID)
 		if err != nil {
 			return err
@@ -83,6 +103,9 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 			return err
 		}
 		inserted.Lines = toJournalLines(inserted.ID, input.Lines, s.now())
+		if audited, err = s.recordAuditInTx(ctx, tx, auditOf(inserted)); err != nil {
+			return err
+		}
 		entry = inserted
 		return nil
 	}
@@ -95,19 +118,8 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 	if err != nil {
 		return JournalEntry{}, err
 	}
-	if s.audit != nil {
-		_ = s.audit.Record(ctx, internalShared.AuditLog{
-			ActorID:  input.PostedBy,
-			Action:   "journal.post",
-			Entity:   "journal_entry",
-			EntityID: fmt.Sprintf("%d", entry.ID),
-			Meta: map[string]any{
-				"number":        entry.Number,
-				"source_module": input.SourceModule,
-				"source_id":     input.SourceID.String(),
-			},
-			At: s.now(),
-		})
+	if s.audit != nil && !audited {
+		_ = s.audit.Record(ctx, auditOf(entry))
 	}
 	return entry, nil
 }
@@ -213,8 +225,6 @@ func reversalSourceID(originalID int64) uuid.UUID {
 	return uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("journal-reversal:%d", originalID)))
 }
 
-// mapVoidReverseError translates the pgx v5 SQLSTATEs that a void/reverse race
-// produces into domain errors. Used only by VoidJournal and ReverseJournal.
 // isSerializationFailure reports whether PostgreSQL refused a transaction
 // because another one got in its way; the same work may pass when repeated.
 func isSerializationFailure(err error) bool {
@@ -222,6 +232,8 @@ func isSerializationFailure(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == "40001" || pgErr.Code == "40P01")
 }
 
+// mapVoidReverseError translates the pgx v5 SQLSTATEs that a void/reverse race
+// produces into domain errors. Used only by VoidJournal and ReverseJournal.
 func mapVoidReverseError(err error) error {
 	if err == nil {
 		return nil

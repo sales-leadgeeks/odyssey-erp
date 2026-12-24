@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/variance"
 )
 
@@ -116,4 +117,59 @@ func TestReportSchedulesCanBeSwitchedOffAndOnAgain(t *testing.T) {
 	require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "Enable")
 	c.do(http.MethodPost, toggle, nil, nil)
 	require.Equal(t, "true", active())
+}
+
+// TestGroupFiguresNeedEveryCompany: consolidation and eliminations span
+// companies, so the user has to work in all of them.
+func TestGroupFiguresNeedEveryCompany(t *testing.T) {
+	for month, profile := range []string{"v0.11-finance", "full"} {
+		t.Run(profile, func(t *testing.T) {
+			f := newHTTPSuiteFor(t, profile)
+			company, _, _ := f.company("A")
+			sister, _, _ := f.company("B")
+			stranger, _, _ := f.company("C")
+			permissions := []string{shared.PermFinanceConsolView, shared.PermFinanceConsolManage}
+			manager := f.user("manager", company, permissions...)
+			f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT $1,user_id,role_id FROM rbac_user_role_assignments WHERE user_id=$2`, sister, manager)
+			_, ledger := f.period(company, 2085, month+1)
+			code := f.text(`SELECT code FROM periods WHERE id=$1`, ledger)
+			c := f.signIn("manager")
+			require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(company)}}, nil).Code)
+			group := func(name string, members ...int64) int {
+				id := f.id(`INSERT INTO consol_groups(name,reporting_currency) VALUES($1,'IDR') RETURNING id`, name+f.suffix)
+				for _, m := range members {
+					f.exec(`INSERT INTO consol_members(group_id,company_id) VALUES($1,$2)`, id, m)
+				}
+				return c.do(http.MethodGet, fmt.Sprintf("/finance/consol/tb?group=%d&period=%s", id, code), nil, nil).Code
+			}
+			require.Equal(t, http.StatusOK, group("ours", company, sister))
+			require.Equal(t, http.StatusNotFound, group("wider", company, stranger))
+			require.Equal(t, http.StatusNotFound, group("theirs", stranger))
+			require.Equal(t, http.StatusNotFound, group("empty"))
+
+			rule := func(source, target int64) int64 {
+				c.do(http.MethodPost, "/eliminations/rules", url.Values{"name": {"R" + f.suffix}, "source_company_id": {fmt.Sprint(source)}, "target_company_id": {fmt.Sprint(target)}, "account_src": {"1"}, "account_tgt": {"2"}}, nil)
+				return f.id(`SELECT COUNT(*) FROM elimination_rules WHERE source_company_id=$1 AND target_company_id=$2`, source, target)
+			}
+			require.EqualValues(t, 1, rule(company, sister))
+			require.Zero(t, rule(company, stranger))
+			require.Zero(t, rule(sister, stranger))
+			require.Contains(t, c.do(http.MethodGet, "/eliminations/rules", nil, nil).Body.String(), "R"+f.suffix)
+		})
+	}
+}
+
+func TestApprovalPoliciesBelongToTheirCompany(t *testing.T) {
+	f := newHTTPSuiteFor(t, "v0.11-finance")
+	company, _, _ := f.company("A")
+	other, _, _ := f.company("B")
+	manager := f.user("manager", company, "approvals.inbox", "approvals.policy.admin")
+	c := f.signIn("manager")
+	f.exec(`INSERT INTO approval_policies(name,module,company_id,min_amount,created_by) VALUES($1,'PO',$2,0,$3)`, "THEIRS"+f.suffix, other, manager)
+	w := c.do(http.MethodPost, "/approvals/policies", url.Values{"name": {"OURS" + f.suffix}, "module": {"PO"}, "company_id": {fmt.Sprint(other)}, "min_amount": {"0"}, "step_name": {"One"}, "approver_kind": {"user"}, "approver_user_id": {fmt.Sprint(manager)}}, nil)
+	require.Equal(t, http.StatusSeeOther, w.Code)
+	require.EqualValues(t, company, f.id(`SELECT company_id FROM approval_policies WHERE name=$1`, "OURS"+f.suffix), "the company in the form is ignored")
+	page := c.do(http.MethodGet, "/approvals/policies", nil, nil).Body.String()
+	require.Contains(t, page, "OURS"+f.suffix)
+	require.NotContains(t, page, "THEIRS"+f.suffix)
 }
