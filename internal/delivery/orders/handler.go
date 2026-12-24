@@ -258,7 +258,7 @@ func (h *Handler) form(w http.ResponseWriter, r *http.Request, status int, order
 		if order == nil && !source.Deliverable() {
 			data["Reason"], lines, warehouses = shared.UserSafeMessage(ErrSONotDeliverable), nil, nil
 		}
-		unassigned, started := false, false
+		unassigned, started := false, order != nil
 		for _, line := range lines {
 			products[line.SalesOrderLineID] = line.Name
 			started = started || line.Delivered != "0" || line.Reserved != "0"
@@ -467,6 +467,10 @@ func (h *Handler) confirm(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := h.service.ConfirmSeen(ctx, id, getCompanyID(r), userID, seen); err != nil {
 		h.logger.Error("confirm failed", "error", err, "id", id)
+		if errors.Is(err, ErrEdited) {
+			h.refused(w, r, "/delivery/orders/"+strconv.FormatInt(id, 10), "Surat jalan ini diubah setelah Anda membukanya. Periksa lagi, lalu konfirmasi. / This delivery order was changed after you opened it. Check it and confirm again.")
+			return
+		}
 		var line *LineError
 		if errors.As(err, &line) {
 			products := map[int64]string{}

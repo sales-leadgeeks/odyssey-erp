@@ -192,7 +192,7 @@ func TestSavingADraftLosesNothing(t *testing.T) {
 		// What leaves is what the page showed.
 		confirm := url.Values{"seen": {form.Get("seen")}}
 		_, page = c.tell(path+"/confirm", confirm)
-		require.Contains(t, page, "was changed after you opened this page")
+		require.Contains(t, page, "Check it and confirm again")
 		shown := regexp.MustCompile(`name="seen" value="([^"]+)"`).FindStringSubmatch(c.do(http.MethodGet, path, nil, nil).Body.String())
 		require.NotNil(t, shown)
 		confirm.Set("seen", strings.ReplaceAll(shown[1], "&#43;", "+"))
