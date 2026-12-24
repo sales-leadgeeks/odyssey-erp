@@ -57,6 +57,7 @@ func (h *Hooks) CreateARPostingJournal(ctx context.Context, invoice *ar.ARInvoic
 // invoice posting. It deliberately shares the same source key as the normal
 // path so retries remain idempotent.
 func (h *Hooks) CreateARPostingJournalTx(ctx context.Context, tx pgx.Tx, invoice *ar.ARInvoice) error {
+	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
 		return err
 	}

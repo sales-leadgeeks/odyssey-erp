@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // SourcingRepository keeps sourcing persistence independent from sqlc while the
@@ -31,7 +33,16 @@ func (r *SourcingRepository) withTx(ctx context.Context, fn func(pgx.Tx) error) 
 	return tx.Commit(ctx)
 }
 
+// CreateRFQ stores the request, with the next number of the company unless it
+// has one.
 func (r *SourcingRepository) CreateRFQ(ctx context.Context, rfq RFQ) (RFQ, error) {
+	if rfq.Number == "" {
+		number, err := shared.NextDocumentNumber(ctx, r.pool, shared.RFQNumbers, rfq.CompanyID, time.Now())
+		if err != nil {
+			return RFQ{}, err
+		}
+		rfq.Number = number
+	}
 	err := r.withTx(ctx, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO rfqs (company_id, number, currency, response_due_at, commercial_terms, price_weight, lead_time_weight, terms_weight, supplier_rating_weight, created_by)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, version`, rfq.CompanyID, rfq.Number, rfq.Currency, rfq.ResponseDueAt, rfq.CommercialTerms, rfq.Weights.Price, rfq.Weights.LeadTime, rfq.Weights.Terms, rfq.Weights.SupplierRating, rfq.CreatedBy).Scan(&rfq.ID, &rfq.Version); err != nil {
@@ -255,7 +266,9 @@ func (r *SourcingRepository) GetAward(ctx context.Context, id int64) (Award, err
 }
 
 func (r *SourcingRepository) GenerateAwardPOs(ctx context.Context, awardID int64) error {
-	return r.withTx(ctx, func(tx pgx.Tx) error {
+	// READ COMMITTED: the award is locked first, and the document numbers wait
+	// for other orders under way.
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		var companyID, warehouseID, rfqID int64
 		var status AwardStatus
 		if err := tx.QueryRow(ctx, `SELECT company_id, expected_warehouse_id, rfq_id, status FROM rfq_awards WHERE id=$1 FOR UPDATE`, awardID).Scan(&companyID, &warehouseID, &rfqID, &status); err != nil {
@@ -288,7 +301,10 @@ WHERE al.award_id=$1 AND al.po_line_id IS NULL ORDER BY al.supplier_id, b.curren
 		}
 		for _, lines := range groups {
 			first := lines[0]
-			number := fmt.Sprintf("PO-RFQ-%d-%d-%d", rfqID, first.supplierID, time.Now().UnixNano())
+			number, err := shared.NextDocumentNumber(ctx, tx, shared.PurchaseOrderNumbers, companyID, time.Now())
+			if err != nil {
+				return err
+			}
 			var poID int64
 			if err := tx.QueryRow(ctx, `INSERT INTO pos (number, supplier_id, status, currency, expected_date, expected_warehouse_id, note, company_id, created_at, rfq_award_id) VALUES ($1,$2,'DRAFT',$3,CURRENT_DATE,$4,$5,$6,NOW(),$7) RETURNING id`, number, first.supplierID, first.currency, warehouseID, fmt.Sprintf("RFQ award %d", awardID), companyID, awardID).Scan(&poID); err != nil {
 				return err

@@ -1042,7 +1042,7 @@ func seedProcurement(ctx context.Context, pool *pgxpool.Pool) error {
 		err := tx.QueryRow(ctx, `
 			INSERT INTO pos (number, supplier_id, status, currency, note)
 			VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (number) DO UPDATE SET number = EXCLUDED.number
+			ON CONFLICT (company_id, number) DO UPDATE SET number = EXCLUDED.number
 			RETURNING id`, po.number, supplierID, po.status, po.currency, po.note).Scan(&poID)
 		if err != nil {
 			return err
@@ -1066,7 +1066,7 @@ func seedProcurement(ctx context.Context, pool *pgxpool.Pool) error {
 		err = tx.QueryRow(ctx, `
 			INSERT INTO grns (number, po_id, supplier_id, warehouse_id, status, note)
 			VALUES ('GRN-202412-0001', $1, $2, $3, 'POSTED', 'Barang diterima lengkap')
-			ON CONFLICT (number) DO UPDATE SET number = EXCLUDED.number
+			ON CONFLICT (company_id, number) DO UPDATE SET number = EXCLUDED.number
 			RETURNING id`, approvedPOID, supplierID, warehouseID).Scan(&grnID)
 		if err != nil {
 			return err
@@ -1209,7 +1209,7 @@ func seedSales(ctx context.Context, pool *pgxpool.Pool) error {
 		err := tx.QueryRow(ctx, `
 			INSERT INTO quotations (doc_number, company_id, customer_id, quote_date, valid_until, status, currency, notes, created_by)
 			VALUES ($1, $2, $3, CURRENT_DATE, CURRENT_DATE + 30, $4::quotation_status, 'IDR', $5, $6)
-			ON CONFLICT (doc_number) DO UPDATE SET company_id = EXCLUDED.company_id, customer_id = EXCLUDED.customer_id
+			ON CONFLICT (company_id, doc_number) DO UPDATE SET company_id = EXCLUDED.company_id, customer_id = EXCLUDED.customer_id
 			RETURNING id`, q.docNumber, companyID, customerID, q.status, q.notes, adminID).Scan(&quoID)
 		if err != nil {
 			return err
@@ -1240,7 +1240,7 @@ func seedSales(ctx context.Context, pool *pgxpool.Pool) error {
 		err := tx.QueryRow(ctx, `
 			INSERT INTO sales_orders (doc_number, company_id, customer_id, order_date, expected_delivery_date, status, currency, notes, created_by)
 			VALUES ($1, $2, $3, CURRENT_DATE, CURRENT_DATE + 7, $4::sales_order_status, 'IDR', $5, $6)
-			ON CONFLICT (doc_number) DO UPDATE SET company_id = EXCLUDED.company_id, customer_id = EXCLUDED.customer_id
+			ON CONFLICT (company_id, doc_number) DO UPDATE SET company_id = EXCLUDED.company_id, customer_id = EXCLUDED.customer_id
 			RETURNING id`, so.docNumber, companyID, customerID, so.status, so.notes, adminID).Scan(&soID)
 		if err != nil {
 			return err
@@ -1270,7 +1270,7 @@ func seedSales(ctx context.Context, pool *pgxpool.Pool) error {
 			err = tx.QueryRow(ctx, `
 				INSERT INTO delivery_orders (doc_number, company_id, sales_order_id, warehouse_id, customer_id, delivery_date, status, driver_name, vehicle_number, notes, created_by)
 				VALUES ('DO-202412-00001', $1, $2, $3, $4, CURRENT_DATE, 'DRAFT'::delivery_order_status, 'Budi Santoso', 'B 1234 ABC', 'Pengiriman ke Jakarta', $5)
-				ON CONFLICT (doc_number) DO UPDATE SET company_id = EXCLUDED.company_id, sales_order_id = EXCLUDED.sales_order_id, warehouse_id = EXCLUDED.warehouse_id, customer_id = EXCLUDED.customer_id
+				ON CONFLICT (company_id, doc_number) DO UPDATE SET company_id = EXCLUDED.company_id, sales_order_id = EXCLUDED.sales_order_id, warehouse_id = EXCLUDED.warehouse_id, customer_id = EXCLUDED.customer_id
 				RETURNING id`, companyID, confirmedSOID, warehouseID, customerID, adminID).Scan(&doID)
 			if err != nil {
 				return err

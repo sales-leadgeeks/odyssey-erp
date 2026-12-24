@@ -13,6 +13,7 @@ import (
 )
 
 func (h *Hooks) CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, payment *ar.ARPayment, invoice *ar.ARInvoice, allocation ar.ARAllocationValuation) error {
+	h = h.on(tx)
 	if h == nil || invoice == nil {
 		return nil
 	}
@@ -64,6 +65,7 @@ func (h *Hooks) CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 }
 
 func (h *Hooks) CreateAPRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, payment *ap.APPayment, invoice *ap.APInvoice, allocation ap.APAllocationValuation) error {
+	h = h.on(tx)
 	if h == nil || invoice == nil {
 		return nil
 	}

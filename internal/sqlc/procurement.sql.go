@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const cancelGoodsReturnGRN = `-- name: CancelGoodsReturnGRN :exec
+const cancelGoodsReturnGRN = `-- name: CancelGoodsReturnGRN :execrows
 UPDATE goods_return_grns
 SET status = 'CANCELLED', voided_by = $2, voided_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND status IN ('DRAFT', 'CONFIRMED')
@@ -22,12 +22,15 @@ type CancelGoodsReturnGRNParams struct {
 	VoidedBy pgtype.Int8 `json:"voided_by"`
 }
 
-func (q *Queries) CancelGoodsReturnGRN(ctx context.Context, arg CancelGoodsReturnGRNParams) error {
-	_, err := q.db.Exec(ctx, cancelGoodsReturnGRN, arg.ID, arg.VoidedBy)
-	return err
+func (q *Queries) CancelGoodsReturnGRN(ctx context.Context, arg CancelGoodsReturnGRNParams) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelGoodsReturnGRN, arg.ID, arg.VoidedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const confirmGoodsReturnGRN = `-- name: ConfirmGoodsReturnGRN :exec
+const confirmGoodsReturnGRN = `-- name: ConfirmGoodsReturnGRN :execrows
 UPDATE goods_return_grns
 SET status = 'CONFIRMED', confirmed_by = $2, confirmed_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND status = 'DRAFT'
@@ -38,9 +41,12 @@ type ConfirmGoodsReturnGRNParams struct {
 	ConfirmedBy pgtype.Int8 `json:"confirmed_by"`
 }
 
-func (q *Queries) ConfirmGoodsReturnGRN(ctx context.Context, arg ConfirmGoodsReturnGRNParams) error {
-	_, err := q.db.Exec(ctx, confirmGoodsReturnGRN, arg.ID, arg.ConfirmedBy)
-	return err
+func (q *Queries) ConfirmGoodsReturnGRN(ctx context.Context, arg ConfirmGoodsReturnGRNParams) (int64, error) {
+	result, err := q.db.Exec(ctx, confirmGoodsReturnGRN, arg.ID, arg.ConfirmedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const createGRN = `-- name: CreateGRN :one
@@ -227,28 +233,6 @@ func (q *Queries) CreatePR(ctx context.Context, arg CreatePRParams) (int64, erro
 	var id int64
 	err := row.Scan(&id)
 	return id, err
-}
-
-const gRNExistsByNumber = `-- name: GRNExistsByNumber :one
-SELECT EXISTS(SELECT 1 FROM grns WHERE number = $1) AS exists
-`
-
-func (q *Queries) GRNExistsByNumber(ctx context.Context, number string) (bool, error) {
-	row := q.db.QueryRow(ctx, gRNExistsByNumber, number)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const generateGoodsReturnGRNNumber = `-- name: GenerateGoodsReturnGRNNumber :one
-SELECT generate_goods_return_grn_number()
-`
-
-func (q *Queries) GenerateGoodsReturnGRNNumber(ctx context.Context) (string, error) {
-	row := q.db.QueryRow(ctx, generateGoodsReturnGRNNumber)
-	var generate_goods_return_grn_number string
-	err := row.Scan(&generate_goods_return_grn_number)
-	return generate_goods_return_grn_number, err
 }
 
 const getGRN = `-- name: GetGRN :one
@@ -691,25 +675,37 @@ func (q *Queries) ListGoodsReturnGRNs(ctx context.Context) ([]GoodsReturnGrn, er
 }
 
 const pOExistsByNumber = `-- name: POExistsByNumber :one
-SELECT EXISTS(SELECT 1 FROM pos WHERE number = $1) AS exists
+SELECT EXISTS(SELECT 1 FROM pos WHERE number = $1 AND company_id IS NOT DISTINCT FROM NULLIF($2::bigint, 0)) AS exists
 `
 
-func (q *Queries) POExistsByNumber(ctx context.Context, number string) (bool, error) {
-	row := q.db.QueryRow(ctx, pOExistsByNumber, number)
+type POExistsByNumberParams struct {
+	Number    string `json:"number"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error) {
+	row := q.db.QueryRow(ctx, pOExistsByNumber, arg.Number, arg.CompanyID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
 }
 
-const pRExistsByNumber = `-- name: PRExistsByNumber :one
-SELECT EXISTS(SELECT 1 FROM prs WHERE number = $1) AS exists
+const postGRNHeader = `-- name: PostGRNHeader :execrows
+UPDATE grns SET status = 'POSTED'
+WHERE id = $1 AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF($2::bigint, 0)
 `
 
-func (q *Queries) PRExistsByNumber(ctx context.Context, number string) (bool, error) {
-	row := q.db.QueryRow(ctx, pRExistsByNumber, number)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+type PostGRNHeaderParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) PostGRNHeader(ctx context.Context, arg PostGRNHeaderParams) (int64, error) {
+	result, err := q.db.Exec(ctx, postGRNHeader, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setPOApproval = `-- name: SetPOApproval :exec
@@ -724,20 +720,6 @@ type SetPOApprovalParams struct {
 
 func (q *Queries) SetPOApproval(ctx context.Context, arg SetPOApprovalParams) error {
 	_, err := q.db.Exec(ctx, setPOApproval, arg.ApprovedBy, arg.ApprovedAt, arg.ID)
-	return err
-}
-
-const updateGRNStatus = `-- name: UpdateGRNStatus :exec
-UPDATE grns SET status = $1 WHERE id = $2
-`
-
-type UpdateGRNStatusParams struct {
-	Status string `json:"status"`
-	ID     int64  `json:"id"`
-}
-
-func (q *Queries) UpdateGRNStatus(ctx context.Context, arg UpdateGRNStatusParams) error {
-	_, err := q.db.Exec(ctx, updateGRNStatus, arg.Status, arg.ID)
 	return err
 }
 

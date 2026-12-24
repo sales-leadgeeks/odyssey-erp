@@ -20,20 +20,21 @@ JOIN branches b ON b.id = w.branch_id
 WHERE b.company_id = @company_id
 ORDER BY adj.created_at DESC;
 
--- name: InsertAdjustmentLine :exec
-INSERT INTO inventory_adjustment_lines (
-    adjustment_id, product_id, qty, note
-) VALUES (
-    $1, $2, $3, $4
-);
+-- name: InsertAdjustmentLine :execrows
+-- Waits for a posting under way, and adds nothing once it has gone through.
+INSERT INTO inventory_adjustment_lines (adjustment_id, product_id, qty, note, unit_cost)
+SELECT a.id, @product_id, @qty, @note, sqlc.narg(unit_cost)
+FROM inventory_adjustments a WHERE a.id = @adjustment_id AND a.status = 'DRAFT'
+FOR SHARE;
 
 -- name: GetAdjustmentLines :many
 SELECT adjl.*, p.name as product_name
 FROM inventory_adjustment_lines adjl
 JOIN products p ON adjl.product_id = p.id
-WHERE adjl.adjustment_id = $1;
+WHERE adjl.adjustment_id = $1
+ORDER BY adjl.id;
 
--- name: UpdateAdjustmentStatus :exec
+-- name: PostAdjustmentHeader :execrows
 UPDATE inventory_adjustments
-SET status = $2, posted_by = $3, posted_at = $4
-WHERE id = $1;
+SET status = 'POSTED', posted_by = $2, posted_at = $3
+WHERE id = $1 AND status = 'DRAFT';

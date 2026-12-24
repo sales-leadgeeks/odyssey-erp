@@ -91,7 +91,7 @@ func seedPhase04Procurement(ctx context.Context, sctx *SeedContext) error {
 			err := tx.QueryRow(ctx, `
 				INSERT INTO prs (number, supplier_id, request_by, status, note, company_id, created_at)
 				VALUES ($1, $2, $3, $4, $5, $6, $7)
-				ON CONFLICT (number) DO UPDATE SET
+				ON CONFLICT (company_id, number) DO UPDATE SET
 					supplier_id = EXCLUDED.supplier_id,
 					status = EXCLUDED.status,
 					note = EXCLUDED.note
@@ -367,7 +367,7 @@ func seedPhase04Procurement(ctx context.Context, sctx *SeedContext) error {
 					$1, $2, $3, $4, $5,
 					$6, $7, $8, $9, $10, FALSE
 				)
-				ON CONFLICT (number) DO UPDATE SET
+				ON CONFLICT (company_id, number) DO UPDATE SET
 					supplier_id = EXCLUDED.supplier_id,
 					company_id = EXCLUDED.company_id,
 					status = EXCLUDED.status,
@@ -522,7 +522,7 @@ func seedPhase04Procurement(ctx context.Context, sctx *SeedContext) error {
 					$1, $2, $3, $4, $5,
 					$6, $7, $8, $7
 				)
-				ON CONFLICT (number) DO UPDATE SET
+				ON CONFLICT (company_id, number) DO UPDATE SET
 					po_id = EXCLUDED.po_id,
 					supplier_id = EXCLUDED.supplier_id,
 					warehouse_id = EXCLUDED.warehouse_id,
@@ -1009,7 +1009,7 @@ func seedPhase04Procurement(ctx context.Context, sctx *SeedContext) error {
 				$5::date, 'CONFIRMED', 'Defective surface finish on batch', '25 enclosures returned due to anodizing scratch defects',
 				$6, $6, $7::timestamptz, $8::timestamptz, $7::timestamptz
 			)
-			ON CONFLICT (number) DO UPDATE SET
+			ON CONFLICT (company_id, number) DO UPDATE SET
 				status = EXCLUDED.status,
 				reason = EXCLUDED.reason,
 				notes = EXCLUDED.notes,

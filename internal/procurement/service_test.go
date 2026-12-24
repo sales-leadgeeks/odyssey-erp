@@ -7,13 +7,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type memoryProcRepo struct {
+	numbers     int
 	prs         map[int64]PurchaseRequest
 	prLines     map[int64][]PRLine
 	pos         map[int64]PurchaseOrder
@@ -99,7 +102,12 @@ func (r *memoryProcRepo) ListAPOutstanding(ctx context.Context) ([]APInvoice, er
 	return invoices, nil
 }
 
-func (r *memoryProcRepo) POExistsByNumber(ctx context.Context, number string) (bool, error) {
+func (r *memoryProcRepo) NextNumber(_ context.Context, series shared.DocumentSeries, _ int64) (string, error) {
+	r.numbers++
+	return fmt.Sprintf("%s-TEST-%d", series.Prefix, r.numbers), nil
+}
+
+func (r *memoryProcRepo) POExistsByNumber(ctx context.Context, companyID int64, number string) (bool, error) {
 	for _, po := range r.pos {
 		if po.Number == number {
 			return true, nil
@@ -232,9 +240,14 @@ func (tx *memoryProcTx) InsertGRNLine(ctx context.Context, line GRNLine) error {
 	return nil
 }
 
-func (tx *memoryProcTx) UpdateGRNStatus(ctx context.Context, id int64, status GRNStatus) error {
+func (tx *memoryProcTx) PGXTx() pgx.Tx { return nil }
+
+func (tx *memoryProcTx) PostGRNHeader(ctx context.Context, id, companyID int64) error {
 	grn := tx.repo.grns[id]
-	grn.Status = status
+	if grn.Status != GRNStatusDraft {
+		return ErrInvalidState
+	}
+	grn.Status = GRNStatusPosted
 	tx.repo.grns[id] = grn
 	return nil
 }
@@ -264,10 +277,6 @@ func (tx *memoryProcTx) CancelGoodsReturnGRN(ctx context.Context, id int64, acto
 	ret.Status = GoodsReturnStatusCancelled
 	tx.repo.returns[id] = ret
 	return nil
-}
-
-func (tx *memoryProcTx) GenerateGoodsReturnGRNNumber(ctx context.Context) (string, error) {
-	return "GRN-RET-TEST", nil
 }
 
 func (r *memoryProcRepo) GetGoodsReturnGRN(ctx context.Context, id int64) (GoodsReturnGRN, []GoodsReturnGRNLine, error) {
@@ -312,15 +321,18 @@ type stubInventory struct {
 	adjustments []inventory.AdjustmentInput
 }
 
-func (s *stubInventory) PostInbound(ctx context.Context, input inventory.InboundInput) (inventory.StockCardEntry, error) {
-	s.records = append(s.records, input)
-	return inventory.StockCardEntry{TxCode: input.Code, QtyIn: input.Qty}, nil
+func (s *stubInventory) PostInboundsTx(_ context.Context, _ pgx.Tx, inputs []inventory.InboundInput) ([]inventory.StockCardEntry, error) {
+	s.records = append(s.records, inputs...)
+	return make([]inventory.StockCardEntry, len(inputs)), nil
 }
 
-func (s *stubInventory) PostAdjustment(ctx context.Context, input inventory.AdjustmentInput) (inventory.StockCardEntry, error) {
-	s.adjustments = append(s.adjustments, input)
-	return inventory.StockCardEntry{TxCode: input.Code, QtyOut: -input.Qty}, nil
+func (s *stubInventory) PostAdjustmentsTx(_ context.Context, _ pgx.Tx, inputs []inventory.AdjustmentInput) ([]inventory.StockCardEntry, error) {
+	s.adjustments = append(s.adjustments, inputs...)
+	return make([]inventory.StockCardEntry, len(inputs)), nil
 }
+
+func (s *stubInventory) RecordInboundAudit(context.Context, inventory.InboundInput)       {}
+func (s *stubInventory) RecordAdjustmentAudit(context.Context, inventory.AdjustmentInput) {}
 
 func TestProcurementFlow(t *testing.T) {
 	repo := newMemoryProcRepo()

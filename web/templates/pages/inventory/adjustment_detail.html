@@ -37,6 +37,7 @@
                         <tr>
                             <th scope="col">Produk</th>
                             <th scope="col" class="text-right">Kuantitas</th>
+                            <th scope="col" class="text-right">Biaya per Unit</th>
                             <th scope="col">Catatan</th>
                         </tr>
                     </thead>
@@ -47,11 +48,12 @@
                             <td class="text-right font-bold {{ if lt .Qty 0.0 }}text-danger{{ else }}text-success{{ end }}">
                                 {{ if gt .Qty 0.0 }}+{{ end }}{{ .Qty | formatDecimal }}
                             </td>
+                            <td class="text-right">{{ if .UnitCost }}{{ formatDecimal .UnitCost }}{{ else }}Rata-rata{{ end }}</td>
                             <td class="text-muted text-sm">{{ .Note }}</td>
                         </tr>
                         {{ else }}
                         <tr>
-                            <td colspan="3" class="text-center py-8 text-muted">Belum ada item yang ditambahkan.</td>
+                            <td colspan="4" class="text-center py-8 text-muted">Belum ada item yang ditambahkan.</td>
                         </tr>
                         {{ end }}
                     </tbody>
@@ -81,6 +83,12 @@
                     <div class="form-group">
                         <label for="qty">Kuantitas (Gunakan negatif untuk pengurangan)</label>
                         <input type="number" step="any" name="qty" id="qty" class="form-input" placeholder="Misal: -5 untuk rusak" required>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="unit_cost">Biaya per Unit (Opsional)</label>
+                        <input type="number" step="any" min="0" name="unit_cost" id="unit_cost" class="form-input" aria-describedby="unit_cost_help">
+                        <p id="unit_cost_help" class="text-muted text-sm">Hanya untuk penambahan. Kosongkan untuk memakai biaya rata-rata stok.</p>
                     </div>
 
                     <div class="form-group">

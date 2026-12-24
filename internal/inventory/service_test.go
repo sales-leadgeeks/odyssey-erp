@@ -19,22 +19,25 @@ type memoryRepo struct {
 	takes    map[int64]StockTake
 	// events records, in order, every inventory_tx insert ("tx:<code>") and
 	// every journal posting a test integration makes ("gl:<code>").
-	events []string
+	events    []string
+	valuation []ValuationEntry
+	inbound   map[string][]InboundHistoryRow
 }
 
 // TransactionRepository lets PostAdjustmentTx/PostAdjustmentsTx run on the
-// memory repository; the pgx.Tx is not used.
-func (r *memoryRepo) TransactionRepository(pgx.Tx) TxRepository {
-	return &memoryTx{repo: r}
+// memory repository, which only passes the pgx.Tx on.
+func (r *memoryRepo) TransactionRepository(tx pgx.Tx) TxRepository {
+	return &memoryTx{repo: r, tx: tx}
 }
 
 type memoryTx struct {
 	repo *memoryRepo
+	tx   pgx.Tx
 }
 
 type recordingIntegration struct{ calls int }
 
-func (r *recordingIntegration) HandleInventoryAdjustmentPosted(context.Context, AdjustmentPostedEvent) error {
+func (r *recordingIntegration) HandleInventoryAdjustmentPosted(context.Context, pgx.Tx, AdjustmentPostedEvent) error {
 	r.calls++
 	return nil
 }
@@ -77,15 +80,8 @@ func (r *memoryRepo) ListStockTakes(ctx context.Context, companyID int64) ([]Sto
 	return res, nil
 }
 
-func (r *memoryRepo) UpdateStockTakeStatus(ctx context.Context, update StockTakeStatusUpdate) error {
-	take := r.takes[update.ID]
-	take.Status = update.Status
-	r.takes[update.ID] = take
-	return nil
-}
-
 func (r *memoryRepo) GetValuation(ctx context.Context, companyID, warehouseID int64) ([]ValuationEntry, error) {
-	return nil, nil
+	return r.valuation, nil
 }
 
 func (r *memoryRepo) GetReorderAlerts(ctx context.Context, companyID int64) ([]ReorderAlert, error) {
@@ -112,12 +108,13 @@ func (r *memoryRepo) GetAdjustmentLines(ctx context.Context, adjustmentID int64)
 	return nil, nil
 }
 
-func (r *memoryRepo) UpdateAdjustmentStatus(ctx context.Context, arg AdjustmentStatusUpdate) error {
-	return nil
+func (r *memoryRepo) NextNumber(_ context.Context, series shared.DocumentSeries) (string, error) {
+	r.nextID++
+	return fmt.Sprintf("%s-%d", series.Prefix, r.nextID), nil
 }
 
 func (r *memoryRepo) GetInboundHistory(ctx context.Context, productID int64, warehouseID int64) ([]InboundHistoryRow, error) {
-	return nil, nil
+	return r.inbound[key(warehouseID, productID)], nil
 }
 func (r *memoryRepo) GetStockBalance(ctx context.Context, arg StockBalanceQuery) (StockBalanceResult, error) {
 	b, ok := r.balances[key(arg.WarehouseID, arg.ProductID)]
@@ -147,7 +144,7 @@ func (tx *memoryTx) GetBalanceForUpdate(ctx context.Context, warehouseID, produc
 	if bal, ok := tx.repo.balances[key]; ok {
 		return bal, nil
 	}
-	return Balance{WarehouseID: warehouseID, ProductID: productID}, ErrBalanceNotFound
+	return Balance{WarehouseID: warehouseID, ProductID: productID}, nil
 }
 
 func (tx *memoryTx) UpsertBalance(ctx context.Context, balance Balance) error {
@@ -172,7 +169,18 @@ func (tx *memoryTx) InsertStockTake(ctx context.Context, arg StockTakeInsert) (i
 	return tx.repo.nextID, nil
 }
 
-func (tx *memoryTx) InsertStockTakeLine(ctx context.Context, arg StockTakeLineInsert) error {
+func (tx *memoryTx) PGXTx() pgx.Tx { return tx.tx }
+
+func (tx *memoryTx) AverageCostElsewhere(_ context.Context, warehouseID, productID int64) (float64, bool, error) {
+	for _, b := range tx.repo.balances {
+		if b.ProductID == productID && b.WarehouseID != warehouseID && b.Qty > 0 {
+			return b.AvgCost, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
+func (tx *memoryTx) ReplaceStockTakeLine(ctx context.Context, arg StockTakeLineInsert) error {
 	take := tx.repo.takes[arg.StockTakeID]
 	take.Lines = append(take.Lines, StockTakeLine{
 		ProductID:   int64(arg.ProductID),
@@ -187,10 +195,13 @@ func (tx *memoryTx) GetStockTake(ctx context.Context, id int64) (StockTake, erro
 	return tx.repo.takes[id], nil
 }
 
-func (tx *memoryTx) UpdateStockTakeStatus(ctx context.Context, update StockTakeStatusUpdate) error {
-	take := tx.repo.takes[update.ID]
-	take.Status = update.Status
-	tx.repo.takes[update.ID] = take
+func (tx *memoryTx) PostStockTakeHeader(ctx context.Context, posting DocumentPosting) error {
+	take := tx.repo.takes[posting.ID]
+	if take.Status != StockTakeStatusDraft {
+		return ErrNotDraft
+	}
+	take.Status = StockTakeStatusPosted
+	tx.repo.takes[posting.ID] = take
 	return nil
 }
 
@@ -215,15 +226,11 @@ func (tx *memoryTx) GetAdjustment(ctx context.Context, id int64) (StockAdjustmen
 	return StockAdjustment{}, nil
 }
 
-func (tx *memoryTx) InsertAdjustmentLine(ctx context.Context, arg AdjustmentLineInsert) error {
-	return nil
-}
-
 func (tx *memoryTx) GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]StockAdjustmentLine, error) {
 	return nil, nil
 }
 
-func (tx *memoryTx) UpdateAdjustmentStatus(ctx context.Context, arg AdjustmentStatusUpdate) error {
+func (tx *memoryTx) PostAdjustmentHeader(ctx context.Context, posting DocumentPosting) error {
 	return nil
 }
 
@@ -261,12 +268,13 @@ func TestTransfer(t *testing.T) {
 	_, err := svc.PostInbound(ctx, InboundInput{WarehouseID: 1, ProductID: 1, Qty: 20, UnitCost: 50000, Note: "GRN"})
 	require.NoError(t, err)
 
-	out, in, err := svc.PostTransfer(ctx, TransferInput{SrcWarehouse: 1, DstWarehouse: 2, ProductID: 1, Qty: 5, UnitCost: 50000, Note: "Move"})
+	out, in, err := svc.PostTransfer(ctx, TransferInput{SrcWarehouse: 1, DstWarehouse: 2, ProductID: 1, Qty: 5, Note: "Move"})
 	require.NoError(t, err)
+	require.InDelta(t, 50000, in.UnitCost, 0.0001, "goods keep their cost")
 	require.InDelta(t, 15, out.BalanceQty, 0.0001)
 	require.InDelta(t, 5, in.BalanceQty, 0.0001)
 
-	_, _, err = svc.PostTransfer(ctx, TransferInput{SrcWarehouse: 1, DstWarehouse: 2, ProductID: 1, Qty: 50, UnitCost: 50000, Note: "Too much"})
+	_, _, err = svc.PostTransfer(ctx, TransferInput{SrcWarehouse: 1, DstWarehouse: 2, ProductID: 1, Qty: 50, Note: "Too much"})
 	require.Error(t, err)
 }
 
@@ -300,27 +308,13 @@ func TestAdjustmentCanDeferAccountingIntegrationToOperationalFlow(t *testing.T) 
 // calls it.
 type fakePgxTx struct{ pgx.Tx }
 
-// txIntegration implements both integration variants and records which one
-// each adjustment reached, with the transaction it was given.
+// txIntegration records the transaction each adjustment is posted on.
 type txIntegration struct {
-	repo       *memoryRepo
-	plain      int
-	txCalls    int
-	txSeen     []pgx.Tx
-	plainCodes []string
+	repo   *memoryRepo
+	txSeen []pgx.Tx
 }
 
-func (i *txIntegration) HandleInventoryAdjustmentPosted(_ context.Context, evt AdjustmentPostedEvent) error {
-	i.plain++
-	i.plainCodes = append(i.plainCodes, evt.Code)
-	if i.repo != nil {
-		i.repo.events = append(i.repo.events, "gl:"+evt.Code)
-	}
-	return nil
-}
-
-func (i *txIntegration) HandleInventoryAdjustmentPostedTx(_ context.Context, tx pgx.Tx, evt AdjustmentPostedEvent) error {
-	i.txCalls++
+func (i *txIntegration) HandleInventoryAdjustmentPosted(_ context.Context, tx pgx.Tx, evt AdjustmentPostedEvent) error {
 	i.txSeen = append(i.txSeen, tx)
 	if i.repo != nil {
 		i.repo.events = append(i.repo.events, "gl:"+evt.Code)
@@ -339,10 +333,9 @@ func seedBalance(repo *memoryRepo, warehouseID, productID int64, qty float64) {
 	repo.balances[key(warehouseID, productID)] = Balance{WarehouseID: warehouseID, ProductID: productID, Qty: qty, AvgCost: 10}
 }
 
-// TestPostAdjustmentTxPrefersTransactionalHandler: through the caller
-// transaction entry point the GL hook runs on the caller's transaction (the
-// Tx variant), never on its own connection.
-func TestPostAdjustmentTxPrefersTransactionalHandler(t *testing.T) {
+// TestPostAdjustmentTxPostsOnTheCallersTransaction: the ledger gets the
+// caller's transaction, never a connection of its own.
+func TestPostAdjustmentTxPostsOnTheCallersTransaction(t *testing.T) {
 	repo := newMemoryRepo()
 	seedBalance(repo, 1, 1, 5)
 	integ := &txIntegration{}
@@ -351,14 +344,11 @@ func TestPostAdjustmentTxPrefersTransactionalHandler(t *testing.T) {
 
 	_, err := svc.PostAdjustmentTx(context.Background(), callerTx, AdjustmentInput{Code: "A-1", WarehouseID: 1, ProductID: 1, Qty: -1})
 	require.NoError(t, err)
-	require.Equal(t, 1, integ.txCalls, "the Tx variant must be called")
-	require.Same(t, callerTx, integ.txSeen[0], "with the caller's transaction")
-	require.Zero(t, integ.plain, "the plain variant must not be called")
-
 	_, err = svc.PostAdjustmentsTx(context.Background(), callerTx, []AdjustmentInput{{Code: "A-2", WarehouseID: 1, ProductID: 1, Qty: -1}})
 	require.NoError(t, err)
-	require.Equal(t, 2, integ.txCalls)
-	require.Zero(t, integ.plain)
+	require.Len(t, integ.txSeen, 2)
+	require.Same(t, callerTx, integ.txSeen[0])
+	require.Same(t, callerTx, integ.txSeen[1])
 }
 
 // TestPostAdjustmentsTxPostsEveryMovementBeforeGL (momus round 3 C1): the
@@ -383,29 +373,9 @@ func TestPostAdjustmentsTxPostsEveryMovementBeforeGL(t *testing.T) {
 	require.Equal(t, []string{"tx:W1-P2", "tx:W1-P5", "tx:W2-P1", "gl:W1-P2", "gl:W1-P5", "gl:W2-P1"}, repo.events)
 }
 
-// TestPlainAdjustmentPathsKeepPlainHandler (momus round 3 C2): PostAdjustment
-// and PostStockTake open their own transaction and keep the plain hook even
-// when the integration also implements the Tx variant.
-func TestPlainAdjustmentPathsKeepPlainHandler(t *testing.T) {
-	repo := newMemoryRepo()
-	seedBalance(repo, 1, 1, 5)
-	integ := &txIntegration{}
-	svc := NewService(repo, nil, nil, ServiceConfig{}, integ)
-	ctx := context.Background()
-
-	_, err := svc.PostAdjustment(ctx, AdjustmentInput{Code: "P-1", WarehouseID: 1, ProductID: 1, Qty: -1})
-	require.NoError(t, err)
-	require.Equal(t, 1, integ.plain)
-
-	repo.takes[7] = StockTake{ID: 7, Number: "ST-7", WarehouseID: 1, Status: StockTakeStatusDraft, Lines: []StockTakeLine{{ProductID: 1, VarianceQty: 2}}}
-	require.NoError(t, svc.PostStockTake(ctx, 7, 3))
-	require.Equal(t, 2, integ.plain)
-	require.Zero(t, integ.txCalls, "plain entry points must never use the Tx variant")
-}
-
-// TestSkipIntegrationCallsNeitherHandler (momus round 3 C3): SkipIntegration
-// (MRP) reaches neither hook variant through any entry point.
-func TestSkipIntegrationCallsNeitherHandler(t *testing.T) {
+// TestSkipIntegrationNeverReachesTheLedger (momus round 3 C3): SkipIntegration
+// (MRP) stays out of the ledger through every entry point.
+func TestSkipIntegrationNeverReachesTheLedger(t *testing.T) {
 	repo := newMemoryRepo()
 	seedBalance(repo, 1, 1, 5)
 	integ := &txIntegration{}
@@ -418,8 +388,7 @@ func TestSkipIntegrationCallsNeitherHandler(t *testing.T) {
 	require.NoError(t, err)
 	_, err = svc.PostAdjustment(ctx, AdjustmentInput{Code: "S-3", WarehouseID: 1, ProductID: 1, Qty: -1, SkipIntegration: true})
 	require.NoError(t, err)
-	require.Zero(t, integ.plain)
-	require.Zero(t, integ.txCalls)
+	require.Empty(t, integ.txSeen)
 }
 
 // TestCallerTxAdjustmentsLeaveAuditToCaller: PostAdjustmentsTx cannot know
@@ -446,8 +415,9 @@ func TestCallerTxAdjustmentsLeaveAuditToCaller(t *testing.T) {
 // fakeHoldChecker reports a hold for every product in held and records each
 // ActiveHold call.
 type fakeHoldChecker struct {
-	held  map[int64]int64 // product id -> hold id
-	calls []holdCall
+	held       map[int64]int64 // product id -> hold id
+	warehouses map[int64]int64 // warehouse id -> hold id
+	calls      []holdCall
 }
 
 type holdCall struct {
@@ -458,6 +428,9 @@ type holdCall struct {
 func (f *fakeHoldChecker) ActiveHold(_ context.Context, tx pgx.Tx, productID, warehouseID, _ int64) (int64, string, error) {
 	f.calls = append(f.calls, holdCall{tx: tx, productID: productID, warehouseID: warehouseID})
 	if id, ok := f.held[productID]; ok {
+		return id, "contaminated batch", nil
+	}
+	if id, ok := f.warehouses[warehouseID]; ok {
 		return id, "contaminated batch", nil
 	}
 	return 0, "", nil
@@ -503,16 +476,22 @@ func TestPositiveAdjustmentNeverCallsHoldChecker(t *testing.T) {
 	require.Empty(t, checker.calls)
 }
 
-func TestTransferOutLegNeverCallsHoldChecker(t *testing.T) {
+// TestTransferRespectsHolds: moving held goods to where nothing holds them
+// would release them, moving them into quarantine does not.
+func TestTransferRespectsHolds(t *testing.T) {
 	repo := newMemoryRepo()
 	seedBalance(repo, 1, 1, 5)
-	checker := &fakeHoldChecker{held: map[int64]int64{1: 42}}
+	checker := &fakeHoldChecker{warehouses: map[int64]int64{1: 42, 3: 43}}
 	svc := NewService(repo, nil, nil, ServiceConfig{}, nil)
 	svc.SetHoldChecker(checker)
-
-	_, _, err := svc.PostTransferTx(context.Background(), &fakePgxTx{}, TransferInput{Code: "T-1", SrcWarehouse: 1, DstWarehouse: 2, ProductID: 1, Qty: 2, UnitCost: 10})
-	require.NoError(t, err)
-	require.Empty(t, checker.calls)
+	move := func(code string, from, to int64) error {
+		_, _, err := svc.PostTransferTx(context.Background(), &fakePgxTx{}, TransferInput{Code: code, SrcWarehouse: from, DstWarehouse: to, ProductID: 1, Qty: 1})
+		return err
+	}
+	require.ErrorIs(t, move("T-1", 1, 2), ErrQualityHold)
+	require.InDelta(t, 5, repo.balances[key(1, 1)].Qty, 1e-9)
+	require.NoError(t, move("T-2", 1, 3))
+	require.InDelta(t, 1, repo.balances[key(3, 1)].Qty, 1e-9)
 }
 
 func TestStockTakeSkipsHoldCheck(t *testing.T) {
@@ -608,4 +587,34 @@ func TestNilHoldCheckerKeepsBehaviour(t *testing.T) {
 	require.Equal(t, []string{"tx:N-1"}, events)
 	require.InDelta(t, baseQty, qty, 1e-9)
 	require.InDelta(t, 4, qty, 1e-9)
+}
+
+func TestAdjustmentTakesItsCostFromStock(t *testing.T) {
+	repo := newMemoryRepo()
+	seedBalance(repo, 1, 1, 5) // average cost 10
+	svc := NewService(repo, nil, nil, ServiceConfig{}, nil)
+	ctx := context.Background()
+	post := func(product int64, warehouse int64, cost float64) (StockCardEntry, error) {
+		return svc.PostAdjustment(ctx, AdjustmentInput{Code: "x", WarehouseID: warehouse, ProductID: product, Qty: 1, UnitCost: cost, CostFromStock: cost == 0})
+	}
+	entry, err := post(1, 1, 0)
+	require.NoError(t, err)
+	require.InDelta(t, 10, entry.UnitCost, 1e-9, "the stock it joins")
+	entry, err = post(1, 2, 0)
+	require.NoError(t, err)
+	require.InDelta(t, 10, entry.UnitCost, 1e-9, "another warehouse")
+	_, err = post(2, 1, 0)
+	require.ErrorIs(t, err, ErrCostUnknown)
+	entry, err = post(2, 1, 7)
+	require.NoError(t, err)
+	require.InDelta(t, 7, entry.UnitCost, 1e-9)
+}
+
+func TestFIFOValuesTheStockAtItsLastReceipts(t *testing.T) {
+	repo := newMemoryRepo()
+	repo.valuation = []ValuationEntry{{WarehouseID: 4, ProductID: 1, Qty: 5, AvgCost: 10}}
+	repo.inbound = map[string][]InboundHistoryRow{key(4, 1): {{Qty: 3, UnitCost: 30}, {Qty: 10, UnitCost: 20}}} // newest first
+	entries, err := NewService(repo, nil, nil, ServiceConfig{}, nil).GetFIFOValuation(context.Background(), 1, 0)
+	require.NoError(t, err)
+	require.InDelta(t, 3*30+2*20, entries[0].TotalValue, 1e-9)
 }

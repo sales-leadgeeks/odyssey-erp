@@ -15,6 +15,7 @@ import (
 // revaluation service. It uses exact decimal journal lines and the caller's
 // transaction; the detail row is committed by the same transaction.
 func (h *Hooks) CreateRevaluationJournalTx(ctx context.Context, tx pgx.Tx, in fx.RevaluationJournal) (int64, error) {
+	h = h.on(tx)
 	module, accountKey := "AR", "ar.invoice.ar"
 	if in.DocumentType == fx.APInvoice {
 		module, accountKey = "AP", "ap.invoice.ap"

@@ -21,7 +21,7 @@ JOIN inventory_tx t ON tl.tx_id = t.id
 WHERE tl.product_id = $1 
   AND tl.dst_warehouse_id = $2
   AND tl.qty > 0
-ORDER BY t.posted_at ASC, tl.id ASC
+ORDER BY t.posted_at DESC, tl.id DESC
 `
 
 type GetInboundHistoryParams struct {
@@ -35,6 +35,7 @@ type GetInboundHistoryRow struct {
 	PostedAt pgtype.Timestamptz `json:"posted_at"`
 }
 
+// What is still there came in last.
 func (q *Queries) GetInboundHistory(ctx context.Context, arg GetInboundHistoryParams) ([]GetInboundHistoryRow, error) {
 	rows, err := q.db.Query(ctx, getInboundHistory, arg.ProductID, arg.DstWarehouseID)
 	if err != nil {

@@ -27,6 +27,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Consolidated figures and elimination rules are open to users who work in every
   company concerned. Approval policies are created for the active company.
 - A monthly report schedule sends at the start of each calendar month.
+- Migration `000152` changes the numbers of new documents: `PO-2612-00001` instead
+  of a timestamp, `BILL-` and `APPAY-` for payables. It can only be reverted while
+  no two companies have used the same number; it names those that have.
 
 ### Fixed
 
@@ -45,8 +48,23 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A request that names a record of another company, in its address, a form or a
   JSON body, is refused before a module sees it: `404` for the address, `400`
   with an explanation for a form. This closes payroll bank files, documents,
-  contracts, bank transactions, projects, tax and the remaining modules at once.
-  A form sent after the company was changed in another tab gets the same answer.
+  contracts, bank transactions, projects, warehouse tasks and tax. A form sent
+  after the company was changed in another tab gets the same answer, and changing
+  the company leads from a record to its list.
+- Sales orders, quotations, deliveries and returns were counted per company but
+  had to be unique in the installation, so the first one of a month failed in
+  every company but one. Requests, purchase orders, receipts, RFQs, adjustments
+  and stock takes had a timestamp for a number, and payables one cut off after
+  9999. All are now counted by one function, per company where the document names
+  one. A number may be skipped when a document is not saved after all.
+- Stock adjustments and stock takes with more than one line can be posted, and
+  goods receipts, goods returns and production are booked together with their
+  journal or not at all.
+- Goods added by an adjustment or a stock take were worth nothing. They take the
+  cost entered, else the average cost; without either the posting is refused.
+- A transfer, and material issued to production, keeps its average cost. The FIFO
+  report values the stock at its last receipts instead of its first.
+- Held goods cannot be transferred to a warehouse where nothing holds them.
 - Records of one company could be opened, changed or listed from another in
   payables, inventory, bank statements, master data, journals, eliminations,
   consolidation, variance, board packs, documents and work orders. A sweep now

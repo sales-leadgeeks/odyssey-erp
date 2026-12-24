@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -145,7 +146,6 @@ type transferForm struct {
 	DstWarehouse int64
 	ProductID    int64
 	Qty          float64
-	UnitCost     float64
 	Note         string
 	Code         string
 }
@@ -306,13 +306,22 @@ func (h *Handler) handleAddAdjustmentLine(w http.ResponseWriter, r *http.Request
 	}
 	productID, _ := strconv.ParseInt(r.PostFormValue("product_id"), 10, 64)
 	qty, _ := shared.ParseOptionalAmount(r.PostFormValue("qty")) // the service refuses 0
+	var unitCost *float64
+	var costErr error
+	if value := strings.TrimSpace(r.PostFormValue("unit_cost")); value != "" {
+		cost, err := shared.ParseAmount(value)
+		if unitCost = &cost; err != nil {
+			costErr = ErrInvalidUnitCost
+		}
+	}
 
 	sess := shared.SessionFromContext(r.Context())
-	err := h.usable(r, productID)
+	err := errors.Join(costErr, h.usable(r, productID))
 	if err == nil {
 		err = h.service.AddAdjustmentLine(r.Context(), id, AddAdjustmentLineInput{
 			ProductID: productID,
 			Qty:       qty,
+			UnitCost:  unitCost,
 			Note:      r.PostFormValue("note"),
 		})
 	}
@@ -376,7 +385,6 @@ func (h *Handler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 			Qty:          form.Qty,
 			SrcWarehouse: form.SrcWarehouse,
 			DstWarehouse: form.DstWarehouse,
-			UnitCost:     form.UnitCost,
 			Note:         form.Note,
 			ActorID:      currentUserID(sess),
 			RefModule:    "INVENTORY",
@@ -446,11 +454,6 @@ func parseTransferForm(r *http.Request) (transferForm, map[string]string) {
 		form.Qty = qty
 	} else {
 		errors["qty"] = "Qty tidak valid"
-	}
-	if cost, err := shared.ParseAmount(r.PostFormValue("unit_cost")); err == nil {
-		form.UnitCost = cost
-	} else {
-		errors["unit_cost"] = "Biaya tidak valid"
 	}
 	return form, errors
 }

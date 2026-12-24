@@ -1,14 +1,14 @@
 package inventory
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -20,7 +20,6 @@ type RepositoryPort interface {
 	GetStockCard(ctx context.Context, filter StockCardFilter) ([]StockCardEntry, error)
 	GetStockTake(ctx context.Context, id int64) (StockTake, error)
 	ListStockTakes(ctx context.Context, companyID int64) ([]StockTake, error)
-	UpdateStockTakeStatus(ctx context.Context, update StockTakeStatusUpdate) error
 	GetValuation(ctx context.Context, companyID, warehouseID int64) ([]ValuationEntry, error)
 	GetReorderAlerts(ctx context.Context, companyID int64) ([]ReorderAlert, error)
 	GetStockBalance(ctx context.Context, query StockBalanceQuery) (StockBalanceResult, error)
@@ -31,9 +30,11 @@ type RepositoryPort interface {
 	ListAdjustments(ctx context.Context, companyID int64) ([]StockAdjustment, error)
 	InsertAdjustmentLine(ctx context.Context, input AdjustmentLineInsert) error
 	GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]StockAdjustmentLine, error)
-	UpdateAdjustmentStatus(ctx context.Context, update AdjustmentStatusUpdate) error
 
 	GetInboundHistory(ctx context.Context, productID int64, warehouseID int64) ([]InboundHistoryRow, error)
+
+	// NextNumber returns the next number of a document series.
+	NextNumber(ctx context.Context, series shared.DocumentSeries) (string, error)
 }
 
 // AuditPort abstracts audit logging functionality.
@@ -69,6 +70,74 @@ func NewService(repo RepositoryPort, audit AuditPort, idem *shared.IdempotencySt
 
 // PostInbound posts an inbound movement (e.g. GRN).
 func (s *Service) PostInbound(ctx context.Context, input InboundInput) (StockCardEntry, error) {
+	var entries []StockCardEntry
+	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		var err error
+		entries, err = s.postInbounds(ctx, tx, []InboundInput{input})
+		return err
+	})
+	if err != nil {
+		return StockCardEntry{}, err
+	}
+	s.RecordInboundAudit(ctx, input)
+	return entries[0], nil
+}
+
+// PostInboundsTx posts the lines of one receipt on the caller's transaction,
+// in (warehouse, product) order so that receipts never wait for each other in
+// a circle. The caller records the audit with RecordInboundAudit once it has
+// committed.
+func (s *Service) PostInboundsTx(ctx context.Context, dbtx pgx.Tx, inputs []InboundInput) ([]StockCardEntry, error) {
+	tx, err := s.onTx(dbtx)
+	if err != nil {
+		return nil, err
+	}
+	return s.postInbounds(ctx, tx, inputs)
+}
+
+// RecordInboundAudit records a committed receipt line.
+func (s *Service) RecordInboundAudit(ctx context.Context, input InboundInput) {
+	s.recordMovement(ctx, TransactionTypeIn, input.ActorID, input.WarehouseID, input.ProductID, input.Qty, input.Note)
+}
+
+func (s *Service) recordMovement(ctx context.Context, kind TransactionType, actorID, warehouseID, productID int64, qty float64, note string) {
+	if s.audit == nil {
+		return
+	}
+	_ = s.audit.Record(ctx, shared.AuditLog{
+		ActorID:  actorID,
+		Action:   fmt.Sprintf("inventory:%s", kind),
+		Entity:   "inventory_tx",
+		EntityID: fmt.Sprintf("%s:%d", kind, productID),
+		Meta:     map[string]any{"warehouse_id": warehouseID, "product_id": productID, "qty": qty, "note": note},
+	})
+}
+
+func (s *Service) onTx(dbtx pgx.Tx) (TxRepository, error) {
+	r, ok := s.repo.(interface{ TransactionRepository(pgx.Tx) TxRepository })
+	if !ok {
+		return nil, errors.New("inventory: transactional repository is required")
+	}
+	return r.TransactionRepository(dbtx), nil
+}
+
+func (s *Service) postInbounds(ctx context.Context, tx TxRepository, inputs []InboundInput) ([]StockCardEntry, error) {
+	sorted := slices.Clone(inputs)
+	slices.SortStableFunc(sorted, func(a, b InboundInput) int {
+		return cmp.Or(cmp.Compare(a.WarehouseID, b.WarehouseID), cmp.Compare(a.ProductID, b.ProductID))
+	})
+	entries := make([]StockCardEntry, 0, len(sorted))
+	for _, input := range sorted {
+		entry, err := s.postInbound(ctx, tx, input)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func (s *Service) postInbound(ctx context.Context, tx TxRepository, input InboundInput) (StockCardEntry, error) {
 	if input.WarehouseID == 0 || input.ProductID == 0 {
 		return StockCardEntry{}, errors.New("inventory: warehouse and product required")
 	}
@@ -78,119 +147,78 @@ func (s *Service) PostInbound(ctx context.Context, input InboundInput) (StockCar
 	if input.UnitCost < 0 {
 		return StockCardEntry{}, ErrInvalidUnitCost
 	}
-	if input.RefID != "" {
-		if _, err := uuid.Parse(input.RefID); err != nil {
-			return StockCardEntry{}, fmt.Errorf("inventory: invalid ref id: %w", err)
+	if input.Code == "" {
+		input.Code = fmt.Sprintf("INV-%d", time.Now().UTC().UnixNano())
+	}
+	// Part of the transaction, so a failure gives the key back.
+	if s.idempotency != nil {
+		if err := tx.InsertIdempotencyKey(ctx, fmt.Sprintf("%s:%s:%d:%d", TransactionTypeIn, input.Code, input.WarehouseID, input.ProductID), "inventory"); err != nil {
+			return StockCardEntry{}, err
 		}
 	}
-	code := input.Code
-	if code == "" {
-		code = fmt.Sprintf("INV-%d", time.Now().UTC().UnixNano())
-		input.Code = code
-	}
-	key := fmt.Sprintf("%s:%s:%d:%d", TransactionTypeIn, code, input.WarehouseID, input.ProductID)
-	var entry StockCardEntry
-	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		// Idempotency key inside transaction — rolled back on failure
-		if s.idempotency != nil {
-			if err := tx.InsertIdempotencyKey(ctx, key, "inventory"); err != nil {
-				return err
-			}
-		}
-		trace, err := tx.GetProductTraceability(ctx, input.ProductID)
-		if err != nil {
-			return err
-		}
-		if trace.TrackBatch && input.LotNumber == "" {
-			return errors.New("inventory: lot number is required for this product")
-		}
-		if trace.TrackSerial {
-			expectedQty := math.Round(input.Qty)
-			if len(input.SerialNumbers) == 0 || float64(len(input.SerialNumbers)) != expectedQty {
-				return errors.New("inventory: one serial number is required for each received unit")
-			}
-		}
-		if !trace.TrackBatch && input.LotNumber != "" {
-			return errors.New("inventory: product does not use lot tracking")
-		}
-		if !trace.TrackSerial && len(input.SerialNumbers) > 0 {
-			return errors.New("inventory: product does not use serial tracking")
-		}
-
-		lotID := int64(0)
-		if trace.TrackBatch {
-			lot, err := tx.UpsertLot(ctx, InventoryLot{ProductID: input.ProductID, WarehouseID: input.WarehouseID, LotNumber: input.LotNumber, ExpiryDate: input.ExpiryDate, QtyOnHand: input.Qty, UnitCost: input.UnitCost})
-			if err != nil {
-				return err
-			}
-			lotID = lot.ID
-		}
-		for _, serial := range input.SerialNumbers {
-			if err := tx.CreateSerial(ctx, input.ProductID, input.WarehouseID, lotID, serial); err != nil {
-				return err
-			}
-		}
-		params := movementParams{
-			Code:        input.Code,
-			WarehouseID: input.WarehouseID,
-			ProductID:   input.ProductID,
-			QtyChange:   input.Qty,
-			UnitCost:    input.UnitCost,
-			TxType:      TransactionTypeIn,
-			Note:        input.Note,
-			ActorID:     input.ActorID,
-			RefModule:   input.RefModule,
-			RefID:       input.RefID,
-			LotID:       lotID,
-		}
-		entry, err = s.postMovementInternal(ctx, tx, params)
-		return err
-	})
+	trace, err := tx.GetProductTraceability(ctx, input.ProductID)
 	if err != nil {
 		return StockCardEntry{}, err
 	}
-	if s.audit != nil {
-		_ = s.audit.Record(ctx, shared.AuditLog{ActorID: input.ActorID, Action: "inventory:IN", Entity: "inventory_tx", EntityID: fmt.Sprintf("IN:%d", input.ProductID), Meta: map[string]any{"warehouse_id": input.WarehouseID, "product_id": input.ProductID, "qty": input.Qty, "note": input.Note}})
+	if trace.TrackBatch && input.LotNumber == "" {
+		return StockCardEntry{}, errors.New("inventory: lot number is required for this product")
 	}
-	return entry, err
+	if trace.TrackSerial && (len(input.SerialNumbers) == 0 || float64(len(input.SerialNumbers)) != math.Round(input.Qty)) {
+		return StockCardEntry{}, errors.New("inventory: one serial number is required for each received unit")
+	}
+	if !trace.TrackBatch && input.LotNumber != "" {
+		return StockCardEntry{}, errors.New("inventory: product does not use lot tracking")
+	}
+	if !trace.TrackSerial && len(input.SerialNumbers) > 0 {
+		return StockCardEntry{}, errors.New("inventory: product does not use serial tracking")
+	}
+
+	// The balance is locked before the lot, as in every other movement.
+	balance, err := tx.GetBalanceForUpdate(ctx, input.WarehouseID, input.ProductID)
+	if err != nil {
+		return StockCardEntry{}, err
+	}
+	lotID := int64(0)
+	if trace.TrackBatch {
+		lot, err := tx.UpsertLot(ctx, InventoryLot{ProductID: input.ProductID, WarehouseID: input.WarehouseID, LotNumber: input.LotNumber, ExpiryDate: input.ExpiryDate, QtyOnHand: input.Qty, UnitCost: input.UnitCost})
+		if err != nil {
+			return StockCardEntry{}, err
+		}
+		lotID = lot.ID
+	}
+	for _, serial := range input.SerialNumbers {
+		if err := tx.CreateSerial(ctx, input.ProductID, input.WarehouseID, lotID, serial); err != nil {
+			return StockCardEntry{}, err
+		}
+	}
+	return s.postMovement(ctx, tx, balance, movementParams{
+		Code: input.Code, WarehouseID: input.WarehouseID, ProductID: input.ProductID,
+		QtyChange: input.Qty, UnitCost: input.UnitCost, TxType: TransactionTypeIn, Note: input.Note,
+		ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID, LotID: lotID,
+	})
 }
 
 // PostAdjustment posts an adjustment which may be positive or negative.
 func (s *Service) PostAdjustment(ctx context.Context, input AdjustmentInput) (StockCardEntry, error) {
-	var entry StockCardEntry
+	var entries []StockCardEntry
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		var err error
-		entry, err = s.postAdjustmentInternal(ctx, tx, input)
+		entries, err = s.postAdjustments(ctx, tx, []AdjustmentInput{input})
 		return err
 	})
 	if err != nil {
 		return StockCardEntry{}, err
 	}
 	s.RecordAdjustmentAudit(ctx, input)
-	return entry, nil
+	return entries[0], nil
 }
 
-// RecordAdjustmentAudit records a committed stock adjustment in the same shape
-// as the other inventory_tx movement audits. PostAdjustment and PostStockTake
-// call it after their own commit; a caller of PostAdjustmentTx or
-// PostAdjustmentsTx owns the transaction and calls it for every input once
-// that transaction has committed.
+// RecordAdjustmentAudit records a committed stock adjustment. The entry points
+// that own their transaction call it themselves; a caller of PostAdjustmentTx
+// or PostAdjustmentsTx calls it for every input once its transaction has
+// committed.
 func (s *Service) RecordAdjustmentAudit(ctx context.Context, input AdjustmentInput) {
-	if s.audit == nil {
-		return
-	}
-	_ = s.audit.Record(ctx, shared.AuditLog{
-		ActorID:  input.ActorID,
-		Action:   fmt.Sprintf("inventory:%s", TransactionTypeAdjust),
-		Entity:   "inventory_tx",
-		EntityID: fmt.Sprintf("%s:%d", TransactionTypeAdjust, input.ProductID),
-		Meta: map[string]any{
-			"warehouse_id": input.WarehouseID,
-			"product_id":   input.ProductID,
-			"qty":          input.Qty,
-			"note":         input.Note,
-		},
-	})
+	s.recordMovement(ctx, TransactionTypeAdjust, input.ActorID, input.WarehouseID, input.ProductID, input.Qty, input.Note)
 }
 
 // PostAdjustmentTx applies an adjustment using a caller-owned transaction.
@@ -205,31 +233,27 @@ func (s *Service) PostAdjustmentTx(ctx context.Context, dbtx pgx.Tx, input Adjus
 }
 
 // PostAdjustmentsTx applies several adjustments using a caller-owned
-// transaction. It sorts the inputs by (warehouse_id, product_id), posts every
-// stock movement first and only then hands each movement to the GL hook, so
-// the transaction takes all its balance-row locks before the journal period
-// row lock (PostJournalInTx locks the period FOR UPDATE; a balance lock taken
-// after it could wait on a writer that holds the balance and waits for the
-// period). The GL hook is the integration's HandleInventoryAdjustmentPostedTx
-// on dbtx when it implements TransactionalIntegrationHandler, so stock and GL
-// commit or roll back with the caller; otherwise the plain hook. Inputs with
-// SkipIntegration reach neither hook. Entries are returned in sorted order.
-// No audit is recorded: the caller calls RecordAdjustmentAudit after commit.
+// transaction. Entries are returned in (warehouse, product) order. No audit is
+// recorded: the caller calls RecordAdjustmentAudit after commit.
 func (s *Service) PostAdjustmentsTx(ctx context.Context, dbtx pgx.Tx, inputs []AdjustmentInput) ([]StockCardEntry, error) {
-	r, ok := s.repo.(interface{ TransactionRepository(pgx.Tx) TxRepository })
-	if !ok {
-		return nil, errors.New("inventory: transactional repository is required")
+	tx, err := s.onTx(dbtx)
+	if err != nil {
+		return nil, err
 	}
-	tx := r.TransactionRepository(dbtx)
-	sorted := make([]AdjustmentInput, len(inputs))
-	copy(sorted, inputs)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		if sorted[i].WarehouseID != sorted[j].WarehouseID {
-			return sorted[i].WarehouseID < sorted[j].WarehouseID
-		}
-		return sorted[i].ProductID < sorted[j].ProductID
-	})
+	return s.postAdjustments(ctx, tx, inputs)
+}
 
+// postAdjustments sorts the inputs by (warehouse, product), posts every stock
+// movement first and only then hands each to the ledger, so the transaction
+// takes all its balance locks before the lock on the period row
+// (PostJournalInTx locks the period FOR UPDATE; a balance lock taken after it
+// could wait for a writer that holds the balance and waits for the period).
+// Inputs with SkipIntegration do not reach the ledger.
+func (s *Service) postAdjustments(ctx context.Context, tx TxRepository, inputs []AdjustmentInput) ([]StockCardEntry, error) {
+	sorted := slices.Clone(inputs)
+	slices.SortStableFunc(sorted, func(a, b AdjustmentInput) int {
+		return cmp.Or(cmp.Compare(a.WarehouseID, b.WarehouseID), cmp.Compare(a.ProductID, b.ProductID))
+	})
 	entries := make([]StockCardEntry, 0, len(sorted))
 	for _, input := range sorted {
 		entry, err := s.postAdjustmentMovement(ctx, tx, input)
@@ -239,38 +263,18 @@ func (s *Service) PostAdjustmentsTx(ctx context.Context, dbtx pgx.Tx, inputs []A
 		entries = append(entries, entry)
 	}
 	for i, input := range sorted {
-		if s.integration != nil && !input.SkipIntegration {
-			evt := adjustmentPostedEvent(input, entries[i])
-			if txHandler, ok := s.integration.(TransactionalIntegrationHandler); ok {
-				if err := txHandler.HandleInventoryAdjustmentPostedTx(ctx, dbtx, evt); err != nil {
-					return nil, err
-				}
-			} else if err := s.integration.HandleInventoryAdjustmentPosted(ctx, evt); err != nil {
-				return nil, err
-			}
+		if s.integration == nil || input.SkipIntegration {
+			continue
+		}
+		if err := s.integration.HandleInventoryAdjustmentPosted(ctx, tx.PGXTx(), adjustmentPostedEvent(input, entries[i])); err != nil {
+			return nil, err
 		}
 	}
 	return entries, nil
 }
 
-// postAdjustmentInternal posts one movement and its GL hook through the plain
-// IntegrationHandler, for the entry points that own their transaction
-// (PostAdjustment, PostStockTake, PostAdjustmentDocument).
-func (s *Service) postAdjustmentInternal(ctx context.Context, tx TxRepository, input AdjustmentInput) (StockCardEntry, error) {
-	entry, err := s.postAdjustmentMovement(ctx, tx, input)
-	if err != nil {
-		return StockCardEntry{}, err
-	}
-	if s.integration != nil && !input.SkipIntegration {
-		if err := s.integration.HandleInventoryAdjustmentPosted(ctx, adjustmentPostedEvent(input, entry)); err != nil {
-			return StockCardEntry{}, err
-		}
-	}
-	return entry, nil
-}
-
 // postAdjustmentMovement validates and posts the stock movement of one
-// adjustment, without any GL hook. A negative input consults the hold checker
+// adjustment, without the ledger. A negative input consults the hold checker
 // (see holds.go) unless SkipHoldCheck is set; the check runs inside tx.
 func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, input AdjustmentInput) (StockCardEntry, error) {
 	if input.WarehouseID == 0 || input.ProductID == 0 {
@@ -283,27 +287,40 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 		return StockCardEntry{}, ErrInvalidUnitCost
 	}
 	if input.Qty < 0 && s.holds != nil && !input.SkipHoldCheck {
-		var pgxTx pgx.Tx
-		if p, ok := tx.(interface{ PGXTx() pgx.Tx }); ok {
-			pgxTx = p.PGXTx()
-		}
-		if err := s.checkHold(ctx, pgxTx, input); err != nil {
+		if err := s.checkHold(ctx, tx.PGXTx(), input.ProductID, input.WarehouseID); err != nil {
 			return StockCardEntry{}, err
 		}
 	}
-	params := movementParams{
-		Code:        input.Code,
-		WarehouseID: input.WarehouseID,
-		ProductID:   input.ProductID,
-		QtyChange:   input.Qty,
-		UnitCost:    input.UnitCost,
-		TxType:      TransactionTypeAdjust,
-		Note:        input.Note,
-		ActorID:     input.ActorID,
-		RefModule:   input.RefModule,
-		RefID:       input.RefID,
+	balance, err := tx.GetBalanceForUpdate(ctx, input.WarehouseID, input.ProductID)
+	if err != nil {
+		return StockCardEntry{}, err
 	}
-	return s.postMovementInternal(ctx, tx, params)
+	if input.Qty > 0 && input.UnitCost == 0 && input.CostFromStock {
+		if input.UnitCost, err = s.stockCost(ctx, tx, balance); err != nil {
+			return StockCardEntry{}, err
+		}
+	}
+	return s.postMovement(ctx, tx, balance, movementParams{
+		Code: input.Code, WarehouseID: input.WarehouseID, ProductID: input.ProductID,
+		QtyChange: input.Qty, UnitCost: input.UnitCost, TxType: TransactionTypeAdjust, Note: input.Note,
+		ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID,
+	})
+}
+
+// stockCost is the average cost of the stock itself, else that of the same
+// product in the other warehouses of the company.
+func (s *Service) stockCost(ctx context.Context, tx TxRepository, balance Balance) (float64, error) {
+	if balance.Qty > 0 {
+		return balance.AvgCost, nil
+	}
+	cost, known, err := tx.AverageCostElsewhere(ctx, balance.WarehouseID, balance.ProductID)
+	if err != nil {
+		return 0, err
+	}
+	if !known {
+		return 0, ErrCostUnknown
+	}
+	return cost, nil
 }
 
 func adjustmentPostedEvent(input AdjustmentInput, entry StockCardEntry) AdjustmentPostedEvent {
@@ -322,75 +339,80 @@ func adjustmentPostedEvent(input AdjustmentInput, entry StockCardEntry) Adjustme
 
 // PostTransfer moves stock between warehouses using OUT + IN.
 func (s *Service) PostTransfer(ctx context.Context, input TransferInput) (StockCardEntry, StockCardEntry, error) {
-	return s.postTransfer(ctx, nil, input)
+	if input.Code == "" {
+		number, err := s.repo.NextNumber(ctx, shared.StockTransferNumbers)
+		if err != nil {
+			return StockCardEntry{}, StockCardEntry{}, err
+		}
+		input.Code = number
+	}
+	var out, in StockCardEntry
+	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		var err error
+		out, in, err = s.postTransfer(ctx, tx, input)
+		return err
+	})
+	if err != nil {
+		return StockCardEntry{}, StockCardEntry{}, err
+	}
+	s.recordMovement(ctx, TransactionTypeTransfer, input.ActorID, input.SrcWarehouse, input.ProductID, -input.Qty, input.Note)
+	s.recordMovement(ctx, TransactionTypeTransfer, input.ActorID, input.DstWarehouse, input.ProductID, input.Qty, input.Note)
+	return out, in, nil
 }
 
 // PostTransferTx posts both legs using a caller-owned transaction.
 func (s *Service) PostTransferTx(ctx context.Context, dbtx pgx.Tx, input TransferInput) (StockCardEntry, StockCardEntry, error) {
-	r, ok := s.repo.(interface{ TransactionRepository(pgx.Tx) TxRepository })
-	if !ok {
-		return StockCardEntry{}, StockCardEntry{}, errors.New("inventory: transactional repository is required")
+	tx, err := s.onTx(dbtx)
+	if err != nil {
+		return StockCardEntry{}, StockCardEntry{}, err
 	}
-	return s.postTransfer(ctx, r.TransactionRepository(dbtx), input)
+	return s.postTransfer(ctx, tx, input)
 }
 
+// postTransfer moves the goods at the average cost they have where they come
+// from, so a transfer changes no value.
 func (s *Service) postTransfer(ctx context.Context, tx TxRepository, input TransferInput) (StockCardEntry, StockCardEntry, error) {
+	fail := func(err error) (StockCardEntry, StockCardEntry, error) {
+		return StockCardEntry{}, StockCardEntry{}, err
+	}
 	if input.SrcWarehouse == 0 || input.DstWarehouse == 0 || input.ProductID == 0 {
-		return StockCardEntry{}, StockCardEntry{}, errors.New("inventory: warehouse and product required")
+		return fail(errors.New("inventory: warehouse and product required"))
 	}
 	if input.SrcWarehouse == input.DstWarehouse {
-		return StockCardEntry{}, StockCardEntry{}, errors.New("inventory: source and destination warehouse must differ")
+		return fail(ErrSameWarehouse)
 	}
 	if input.Qty <= 0 {
-		return StockCardEntry{}, StockCardEntry{}, ErrInvalidQuantity
+		return fail(ErrInvalidQuantity)
 	}
-	if input.UnitCost < 0 {
-		return StockCardEntry{}, StockCardEntry{}, ErrInvalidUnitCost
+	if input.Code == "" {
+		return fail(errors.New("inventory: transfer code required"))
 	}
-	outParams := movementParams{
-		Code:        fmt.Sprintf("%s-OUT", baseCode(input.Code)),
-		WarehouseID: input.SrcWarehouse,
-		ProductID:   input.ProductID,
-		QtyChange:   -input.Qty,
-		UnitCost:    input.UnitCost,
-		TxType:      TransactionTypeTransfer,
-		Note:        fmt.Sprintf("Transfer to %d: %s", input.DstWarehouse, input.Note),
-		ActorID:     input.ActorID,
-		RefModule:   input.RefModule,
-		RefID:       input.RefID,
+	if err := s.checkTransferHold(ctx, tx.PGXTx(), input); err != nil {
+		return fail(err)
 	}
-	inParams := movementParams{
-		Code:        fmt.Sprintf("%s-IN", baseCode(input.Code)),
-		WarehouseID: input.DstWarehouse,
-		ProductID:   input.ProductID,
-		QtyChange:   input.Qty,
-		UnitCost:    input.UnitCost,
-		TxType:      TransactionTypeTransfer,
-		Note:        fmt.Sprintf("Transfer from %d: %s", input.SrcWarehouse, input.Note),
-		ActorID:     input.ActorID,
-		RefModule:   input.RefModule,
-		RefID:       input.RefID,
+	// Both rows in the order every other posting takes them.
+	balances := map[int64]Balance{}
+	for _, warehouse := range []int64{min(input.SrcWarehouse, input.DstWarehouse), max(input.SrcWarehouse, input.DstWarehouse)} {
+		balance, err := tx.GetBalanceForUpdate(ctx, warehouse, input.ProductID)
+		if err != nil {
+			return fail(err)
+		}
+		balances[warehouse] = balance
 	}
-	var outCard StockCardEntry
-	var err error
-	if tx != nil {
-		outCard, err = s.postMovementInternal(ctx, tx, outParams)
-	} else {
-		outCard, err = s.postMovement(ctx, outParams)
-	}
+	leg := movementParams{ProductID: input.ProductID, TxType: TransactionTypeTransfer, ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID}
+	leg.Code, leg.WarehouseID, leg.QtyChange = input.Code+"-OUT", input.SrcWarehouse, -input.Qty
+	leg.Note = fmt.Sprintf("Transfer to %d: %s", input.DstWarehouse, input.Note)
+	out, err := s.postMovement(ctx, tx, balances[input.SrcWarehouse], leg)
 	if err != nil {
-		return StockCardEntry{}, StockCardEntry{}, err
+		return fail(err)
 	}
-	var inCard StockCardEntry
-	if tx != nil {
-		inCard, err = s.postMovementInternal(ctx, tx, inParams)
-	} else {
-		inCard, err = s.postMovement(ctx, inParams)
-	}
+	leg.Code, leg.WarehouseID, leg.QtyChange, leg.UnitCost = input.Code+"-IN", input.DstWarehouse, input.Qty, out.UnitCost
+	leg.Note = fmt.Sprintf("Transfer from %d: %s", input.SrcWarehouse, input.Note)
+	in, err := s.postMovement(ctx, tx, balances[input.DstWarehouse], leg)
 	if err != nil {
-		return StockCardEntry{}, StockCardEntry{}, err
+		return fail(err)
 	}
-	return outCard, inCard, nil
+	return out, in, nil
 }
 
 // CheckAvailability returns the available quantity of a product in a warehouse.
@@ -434,15 +456,8 @@ type movementParams struct {
 	LotID       int64
 }
 
-func (s *Service) postMovementInternal(ctx context.Context, tx TxRepository, params movementParams) (StockCardEntry, error) {
-	balance, err := tx.GetBalanceForUpdate(ctx, params.WarehouseID, params.ProductID)
-	if err != nil && !errors.Is(err, ErrBalanceNotFound) {
-		return StockCardEntry{}, err
-	}
-	if errors.Is(err, ErrBalanceNotFound) {
-		balance = Balance{WarehouseID: params.WarehouseID, ProductID: params.ProductID}
-	}
-
+// postMovement books one movement against a balance the caller has locked.
+func (s *Service) postMovement(ctx context.Context, tx TxRepository, balance Balance, params movementParams) (StockCardEntry, error) {
 	qtyChange := params.QtyChange
 	newQty := balance.Qty + qtyChange
 
@@ -533,71 +548,17 @@ func (s *Service) postMovementInternal(ctx context.Context, tx TxRepository, par
 	return card, nil
 }
 
-func (s *Service) postMovement(ctx context.Context, params movementParams) (StockCardEntry, error) {
-	if params.QtyChange == 0 {
-		return StockCardEntry{}, ErrInvalidQuantity
-	}
-	if params.WarehouseID == 0 || params.ProductID == 0 {
-		return StockCardEntry{}, errors.New("inventory: warehouse and product required")
-	}
-	now := time.Now().UTC()
-	code := params.Code
-	if code == "" {
-		code = fmt.Sprintf("INV-%d", now.UnixNano())
-	}
-	if params.RefID != "" {
-		if _, err := uuid.Parse(params.RefID); err != nil {
-			return StockCardEntry{}, fmt.Errorf("inventory: invalid ref id: %w", err)
-		}
-	}
-	var card StockCardEntry
-	key := fmt.Sprintf("%s:%s:%d:%d", params.TxType, code, params.WarehouseID, params.ProductID)
-	insertedKey := false
-	if s.idempotency != nil {
-		if err := s.idempotency.CheckAndInsert(ctx, key, "inventory"); err != nil {
-			return StockCardEntry{}, err
-		}
-		insertedKey = true
-	}
-
-	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		var err error
-		card, err = s.postMovementInternal(ctx, tx, params)
-		return err
-	})
-	if err != nil {
-		if insertedKey {
-			_ = s.idempotency.Delete(ctx, key)
-		}
-		return StockCardEntry{}, err
-	}
-	if s.audit != nil {
-		_ = s.audit.Record(ctx, shared.AuditLog{
-			ActorID:  params.ActorID,
-			Action:   fmt.Sprintf("inventory:%s", params.TxType),
-			Entity:   "inventory_tx",
-			EntityID: fmt.Sprintf("%s:%d", params.TxType, params.ProductID),
-			Meta: map[string]any{
-				"warehouse_id": params.WarehouseID,
-				"product_id":   params.ProductID,
-				"qty":          params.QtyChange,
-				"note":         params.Note,
-			},
-		})
-	}
-	return card, nil
-}
-
 // CreateStockTake starts a new stock take session.
 func (s *Service) CreateStockTake(ctx context.Context, input CreateStockTakeInput) (int64, error) {
 	if input.WarehouseID == 0 {
 		return 0, errors.New("inventory: warehouse required for stock take")
 	}
-	now := time.Now().UTC()
-	number := fmt.Sprintf("ST-%d", now.UnixNano())
-
+	number, err := s.repo.NextNumber(ctx, shared.StockTakeNumbers)
+	if err != nil {
+		return 0, err
+	}
 	var id int64
-	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		var err error
 		id, err = tx.InsertStockTake(ctx, StockTakeInsert{
 			Number:      number,
@@ -612,89 +573,76 @@ func (s *Service) CreateStockTake(ctx context.Context, input CreateStockTakeInpu
 	return id, err
 }
 
-// AddStockTakeLine adds a count entry to a session.
+// AddStockTakeLine records a count, with the quantity the books show at that
+// moment. Counting a product again replaces its earlier count.
 func (s *Service) AddStockTakeLine(ctx context.Context, input AddStockTakeLineInput) error {
+	if input.PhysicalQty < 0 {
+		return ErrInvalidQuantity
+	}
 	st, err := s.repo.GetStockTake(ctx, input.StockTakeID)
 	if err != nil {
 		return err
 	}
-	if st.Status != StockTakeStatusDraft {
-		return errors.New("inventory: cannot add lines to non-draft stock take")
+	balance, err := s.repo.GetStockBalance(ctx, StockBalanceQuery{WarehouseID: st.WarehouseID, ProductID: input.ProductID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
-
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		// Get current system balance
-		bal, err := tx.GetBalanceForUpdate(ctx, st.WarehouseID, input.ProductID)
-		if err != nil && !errors.Is(err, ErrBalanceNotFound) {
-			return err
-		}
-		systemQty := 0.0
-		if err == nil {
-			systemQty = bal.Qty
-		}
-
-		return tx.InsertStockTakeLine(ctx, StockTakeLineInsert{
+		return tx.ReplaceStockTakeLine(ctx, StockTakeLineInsert{
 			StockTakeID: input.StockTakeID,
 			ProductID:   input.ProductID,
-			SystemQty:   systemQty,
+			SystemQty:   balance.Qty,
 			PhysicalQty: input.PhysicalQty,
 			Note:        input.Note,
 		})
 	})
 }
 
-// PostStockTake finalizes session and posts adjustments.
+// PostStockTake posts the differences of a stock take, all or none. A draft
+// written before counts replaced each other may hold a product twice: the last
+// count is the one that applies.
 func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) error {
-	var posted []AdjustmentInput
+	var adjustments []AdjustmentInput
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		posted = posted[:0]
+		if err := tx.PostStockTakeHeader(ctx, DocumentPosting{ID: id, PostedBy: postedBy, PostedAt: time.Now().UTC()}); err != nil {
+			return err
+		}
 		st, err := tx.GetStockTake(ctx, id)
 		if err != nil {
 			return err
 		}
-		if st.Status != StockTakeStatusDraft {
-			return errors.New("inventory: only draft stock takes can be posted")
-		}
-
-		// 1. Post adjustments for each variance
+		last := map[int64]StockTakeLine{}
 		for _, line := range st.Lines {
+			last[line.ProductID] = line
+		}
+		adjustments = adjustments[:0]
+		for _, line := range last {
 			if math.Abs(line.VarianceQty) < 1e-9 {
 				continue
 			}
-			adjInput := AdjustmentInput{
-				Code:        st.Number,
-				WarehouseID: st.WarehouseID,
-				ProductID:   line.ProductID,
-				Qty:         line.VarianceQty,
-				Note:        fmt.Sprintf("Stock Take adjustment: %s", st.Number),
-				ActorID:     postedBy,
-				RefModule:   "STOCK_TAKE",
-				RefID:       st.UUID,
+			adjustments = append(adjustments, AdjustmentInput{
+				Code:          fmt.Sprintf("%s-%d", st.Number, line.ID),
+				WarehouseID:   st.WarehouseID,
+				ProductID:     line.ProductID,
+				Qty:           line.VarianceQty,
+				CostFromStock: true,
+				Note:          fmt.Sprintf("Stock Take adjustment: %s", st.Number),
+				ActorID:       postedBy,
+				RefModule:     "STOCK_TAKE",
+				RefID:         st.UUID,
 				// A stock take records what is physically there; a hold
 				// must not block it.
 				SkipHoldCheck: true,
-			}
-
-			if _, err := s.postAdjustmentInternal(ctx, tx, adjInput); err != nil {
-				return fmt.Errorf("failed to post adjustment for product %d: %w", line.ProductID, err)
-			}
-			posted = append(posted, adjInput)
+			})
 		}
-
-		// 2. Update status
-		return tx.UpdateStockTakeStatus(ctx, StockTakeStatusUpdate{
-			ID:       id,
-			Status:   StockTakeStatusPosted,
-			PostedBy: postedBy,
-			PostedAt: time.Now().UTC(),
-		})
+		_, err = s.postAdjustments(ctx, tx, adjustments)
+		return err
 	})
 	if err != nil {
 		return err
 	}
-	// 3. Audit the committed adjustments.
-	for _, adj := range posted {
-		s.RecordAdjustmentAudit(ctx, adj)
+	for _, adjustment := range adjustments {
+		s.RecordAdjustmentAudit(ctx, adjustment)
 	}
 	return nil
 }
@@ -768,7 +716,10 @@ type CreateAdjustmentInput struct {
 }
 
 func (s *Service) CreateAdjustment(ctx context.Context, input CreateAdjustmentInput, userID int64) (int64, error) {
-	number := fmt.Sprintf("ADJ/%s/%d", input.AdjustmentAt.Format("200601"), time.Now().UnixNano()%1000)
+	number, err := s.repo.NextNumber(ctx, shared.StockAdjustmentNumbers)
+	if err != nil {
+		return 0, err
+	}
 
 	arg := AdjustmentInsert{
 		Number:       number,
@@ -791,75 +742,74 @@ func (s *Service) GetAdjustment(ctx context.Context, id int64) (StockAdjustment,
 }
 
 type AddAdjustmentLineInput struct {
-	ProductID int64   `json:"product_id"`
-	Qty       float64 `json:"qty"`
-	Note      string  `json:"note"`
+	ProductID int64    `json:"product_id"`
+	Qty       float64  `json:"qty"`
+	UnitCost  *float64 `json:"unit_cost"` // of goods added; nil takes the average cost
+	Note      string   `json:"note"`
 }
 
 func (s *Service) AddAdjustmentLine(ctx context.Context, adjustmentID int64, input AddAdjustmentLineInput) error {
-	adj, err := s.repo.GetAdjustment(ctx, adjustmentID)
-	if err != nil {
-		return err
+	if math.Abs(input.Qty) < 1e-9 {
+		return ErrInvalidQuantity
 	}
-	if adj.Status != StockAdjustmentStatusDraft {
-		return errors.New("cannot add lines to non-draft adjustment")
+	if input.UnitCost != nil && *input.UnitCost < 0 {
+		return ErrInvalidUnitCost
 	}
-
-	arg := AdjustmentLineInsert{
+	return s.repo.InsertAdjustmentLine(ctx, AdjustmentLineInsert{
 		AdjustmentID: adjustmentID,
 		ProductID:    input.ProductID,
 		Qty:          input.Qty,
+		UnitCost:     input.UnitCost,
 		Note:         input.Note,
-	}
-
-	return s.repo.InsertAdjustmentLine(ctx, arg)
+	})
 }
 
+// PostAdjustmentDocument posts every line of an adjustment, or none.
 func (s *Service) PostAdjustmentDocument(ctx context.Context, id int64, userID int64) error {
-	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	var adjustments []AdjustmentInput
+	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		if err := tx.PostAdjustmentHeader(ctx, DocumentPosting{ID: id, PostedBy: userID, PostedAt: time.Now().UTC()}); err != nil {
+			return err
+		}
 		adj, err := tx.GetAdjustment(ctx, id)
 		if err != nil {
 			return err
 		}
-		if adj.Status != StockAdjustmentStatusDraft {
-			return errors.New("only draft adjustments can be posted")
-		}
-
 		lines, err := tx.GetAdjustmentLines(ctx, id)
 		if err != nil {
 			return err
 		}
-
-		// Execute movement via internal postAdjustmentInternal for each line
-		for _, l := range lines {
-			_, err = s.postAdjustmentInternal(ctx, tx, AdjustmentInput{
-				Code:        adj.Number,
-				WarehouseID: adj.WarehouseID,
-				ProductID:   l.ProductID,
-				Qty:         l.Qty,
-				Note:        l.Note,
-				ActorID:     userID,
-			})
-			if err != nil {
-				return err
-			}
+		if len(lines) == 0 {
+			return ErrNoLines
 		}
-
-		// Update status
-		return tx.UpdateAdjustmentStatus(ctx, AdjustmentStatusUpdate{
-			ID:       id,
-			Status:   StockAdjustmentStatusPosted,
-			PostedBy: userID,
-			PostedAt: time.Now(),
-		})
+		adjustments = adjustments[:0]
+		for _, line := range lines {
+			adjustment := AdjustmentInput{
+				Code:          fmt.Sprintf("%s-%d", adj.Number, line.ID),
+				WarehouseID:   adj.WarehouseID,
+				ProductID:     line.ProductID,
+				Qty:           line.Qty,
+				CostFromStock: line.UnitCost == nil,
+				Note:          line.Note,
+				ActorID:       userID,
+				RefModule:     "STOCK_ADJUSTMENT",
+				RefID:         adj.UUID,
+			}
+			if line.UnitCost != nil {
+				adjustment.UnitCost = *line.UnitCost
+			}
+			adjustments = append(adjustments, adjustment)
+		}
+		_, err = s.postAdjustments(ctx, tx, adjustments)
+		return err
 	})
-}
-
-func baseCode(code string) string {
-	if code != "" {
-		return code
+	if err != nil {
+		return err
 	}
-	return fmt.Sprintf("TRF-%d", time.Now().UnixNano())
+	for _, adjustment := range adjustments {
+		s.RecordAdjustmentAudit(ctx, adjustment)
+	}
+	return nil
 }
 
 func (s *Service) GetFIFOValuation(ctx context.Context, companyID, warehouseID int64) ([]ValuationEntry, error) {
@@ -877,7 +827,7 @@ func (s *Service) GetFIFOValuation(ctx context.Context, companyID, warehouseID i
 		}
 
 		// 2. Fetch inbound history for this product
-		history, err := s.repo.GetInboundHistory(ctx, entry.ProductID, warehouseID)
+		history, err := s.repo.GetInboundHistory(ctx, entry.ProductID, entry.WarehouseID)
 		if err != nil {
 			results = append(results, entry) // Fallback to avg
 			continue

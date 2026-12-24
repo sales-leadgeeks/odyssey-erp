@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -30,26 +33,38 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 type TxRepository interface {
 	InsertTransaction(ctx context.Context, tx Transaction) (int64, error)
 	InsertTransactionLines(ctx context.Context, txID int64, lines []TransactionLine) error
+	// GetBalanceForUpdate locks the balance until the transaction ends. A
+	// product new to the warehouse gets an empty one.
 	GetBalanceForUpdate(ctx context.Context, warehouseID, productID int64) (Balance, error)
+	// AverageCostElsewhere returns the average cost in the other warehouses of
+	// the company, false when none of them has the product.
+	AverageCostElsewhere(ctx context.Context, warehouseID, productID int64) (float64, bool, error)
 	UpsertBalance(ctx context.Context, balance Balance) error
 	InsertCardEntry(ctx context.Context, card StockCardEntry, warehouseID, productID int64, txID int64) error
 	InsertStockTake(ctx context.Context, input StockTakeInsert) (int64, error)
-	InsertStockTakeLine(ctx context.Context, input StockTakeLineInsert) error
+	// ReplaceStockTakeLine stores the count of a product instead of an earlier
+	// one, ErrNotDraft once the stock take is posted.
+	ReplaceStockTakeLine(ctx context.Context, input StockTakeLineInsert) error
 	GetStockTake(ctx context.Context, id int64) (StockTake, error)
-	UpdateStockTakeStatus(ctx context.Context, update StockTakeStatusUpdate) error
+	// PostStockTakeHeader locks the document and marks it as posted,
+	// ErrNotDraft when it is no draft. A second posting waits for the first.
+	PostStockTakeHeader(ctx context.Context, posting DocumentPosting) error
 
 	// Stock Adjustments
 	InsertAdjustment(ctx context.Context, input AdjustmentInsert) (int64, error)
 	GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error)
-	InsertAdjustmentLine(ctx context.Context, input AdjustmentLineInsert) error
 	GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]StockAdjustmentLine, error)
-	UpdateAdjustmentStatus(ctx context.Context, update AdjustmentStatusUpdate) error
+	// PostAdjustmentHeader is PostStockTakeHeader for an adjustment.
+	PostAdjustmentHeader(ctx context.Context, posting DocumentPosting) error
 	GetProductTraceability(ctx context.Context, productID int64) (ProductTraceability, error)
 	UpsertLot(ctx context.Context, lot InventoryLot) (InventoryLot, error)
 	CreateSerial(ctx context.Context, productID, warehouseID, lotID int64, serialNumber string) error
 
 	// Idempotency
 	InsertIdempotencyKey(ctx context.Context, key, module string) error
+
+	// PGXTx is the transaction, for the ledger and the hold checker.
+	PGXTx() pgx.Tx
 }
 
 type txRepo struct {
@@ -57,12 +72,11 @@ type txRepo struct {
 	tx      pgx.Tx
 }
 
-// ErrBalanceNotFound indicates missing balance row.
-var ErrBalanceNotFound = errors.New("inventory balance not found")
-
-// WithTx executes the callback inside repeatable-read transaction.
+// WithTx runs the callback in a READ COMMITTED transaction: what a posting
+// changes it locks first and reads afterwards, so simultaneous postings of a
+// product wait for each other instead of failing.
 func (r *Repository) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
@@ -145,15 +159,6 @@ func (r *Repository) ListStockTakes(ctx context.Context, companyID int64) ([]Sto
 		})
 	}
 	return res, nil
-}
-
-func (r *Repository) UpdateStockTakeStatus(ctx context.Context, update StockTakeStatusUpdate) error {
-	return r.queries.UpdateStockTakeStatus(ctx, sqlc.UpdateStockTakeStatusParams{
-		ID:       update.ID,
-		Status:   string(update.Status),
-		PostedBy: pgtype.Int8{Int64: update.PostedBy, Valid: update.PostedBy != 0},
-		PostedAt: pgtype.Timestamptz{Time: update.PostedAt, Valid: !update.PostedAt.IsZero()},
-	})
 }
 
 func (r *Repository) GetValuation(ctx context.Context, companyID, warehouseID int64) ([]ValuationEntry, error) {
@@ -268,7 +273,7 @@ func (r *txRepo) InsertTransaction(ctx context.Context, tx Transaction) (int64, 
 		TxType:      string(tx.Type),
 		WarehouseID: pgtype.Int8{Int64: tx.WarehouseID, Valid: tx.WarehouseID != 0},
 		RefModule:   tx.RefModule,
-		RefID:       pgtype.UUID{Bytes: parseUUID(tx.RefID), Valid: tx.RefID != ""},
+		RefID:       refUUID(tx.RefID),
 		Note:        tx.Note,
 		PostedAt:    pgtype.Timestamptz{Time: tx.PostedAt, Valid: true},
 		CreatedBy:   pgtype.Int8{Int64: tx.CreatedBy, Valid: tx.CreatedBy != 0},
@@ -317,14 +322,14 @@ func (r *txRepo) CreateSerial(ctx context.Context, productID, warehouseID, lotID
 }
 
 func (r *txRepo) GetBalanceForUpdate(ctx context.Context, warehouseID, productID int64) (Balance, error) {
+	if err := r.queries.EnsureBalance(ctx, sqlc.EnsureBalanceParams{WarehouseID: warehouseID, ProductID: productID}); err != nil {
+		return Balance{}, err
+	}
 	row, err := r.queries.GetBalanceForUpdate(ctx, sqlc.GetBalanceForUpdateParams{
 		WarehouseID: warehouseID,
 		ProductID:   productID,
 	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Balance{WarehouseID: warehouseID, ProductID: productID}, ErrBalanceNotFound
-		}
 		return Balance{}, err
 	}
 	return Balance{
@@ -334,6 +339,11 @@ func (r *txRepo) GetBalanceForUpdate(ctx context.Context, warehouseID, productID
 		AvgCost:     float64(numericToFloat(row.AvgCost)),
 		UpdatedAt:   row.UpdatedAt.Time,
 	}, nil
+}
+
+func (r *txRepo) AverageCostElsewhere(ctx context.Context, warehouseID, productID int64) (float64, bool, error) {
+	cost, err := r.queries.AverageCostElsewhere(ctx, sqlc.AverageCostElsewhereParams{ProductID: productID, WarehouseID: warehouseID})
+	return numericToFloat(cost), cost.Valid, err
 }
 
 func (r *txRepo) UpsertBalance(ctx context.Context, balance Balance) error {
@@ -373,7 +383,16 @@ func (r *txRepo) InsertStockTake(ctx context.Context, input StockTakeInsert) (in
 	})
 }
 
-func (r *txRepo) InsertStockTakeLine(ctx context.Context, input StockTakeLineInsert) error {
+func (r *txRepo) ReplaceStockTakeLine(ctx context.Context, input StockTakeLineInsert) error {
+	if _, err := r.queries.LockDraftStockTake(ctx, input.StockTakeID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotDraft
+		}
+		return err
+	}
+	if err := r.queries.DeleteStockTakeLine(ctx, sqlc.DeleteStockTakeLineParams{StockTakeID: input.StockTakeID, ProductID: int32(input.ProductID)}); err != nil {
+		return err
+	}
 	return r.queries.InsertStockTakeLine(ctx, sqlc.InsertStockTakeLineParams{
 		StockTakeID: input.StockTakeID,
 		ProductID:   int32(input.ProductID),
@@ -381,6 +400,26 @@ func (r *txRepo) InsertStockTakeLine(ctx context.Context, input StockTakeLineIns
 		PhysicalQty: floatToNumeric(input.PhysicalQty),
 		Note:        input.Note,
 	})
+}
+
+func (r *txRepo) PostStockTakeHeader(ctx context.Context, posting DocumentPosting) error {
+	return postedOne(r.queries.PostStockTakeHeader(ctx, sqlc.PostStockTakeHeaderParams{
+		ID: posting.ID, PostedBy: pgtype.Int8{Int64: posting.PostedBy, Valid: posting.PostedBy != 0}, PostedAt: pgtype.Timestamptz{Time: posting.PostedAt, Valid: true},
+	}))
+}
+
+func (r *txRepo) PostAdjustmentHeader(ctx context.Context, posting DocumentPosting) error {
+	return postedOne(r.queries.PostAdjustmentHeader(ctx, sqlc.PostAdjustmentHeaderParams{
+		ID: posting.ID, PostedBy: pgtype.Int8{Int64: posting.PostedBy, Valid: posting.PostedBy != 0}, PostedAt: pgtype.Timestamptz{Time: posting.PostedAt, Valid: true},
+	}))
+}
+
+// postedOne turns "no draft was changed" into ErrNotDraft.
+func postedOne(rows int64, err error) error {
+	if err == nil && rows == 0 {
+		return ErrNotDraft
+	}
+	return err
 }
 
 func (r *txRepo) GetStockTake(ctx context.Context, id int64) (StockTake, error) {
@@ -422,15 +461,6 @@ func (r *txRepo) GetStockTake(ctx context.Context, id int64) (StockTake, error) 
 	return st, nil
 }
 
-func (r *txRepo) UpdateStockTakeStatus(ctx context.Context, update StockTakeStatusUpdate) error {
-	return r.queries.UpdateStockTakeStatus(ctx, sqlc.UpdateStockTakeStatusParams{
-		ID:       update.ID,
-		Status:   string(update.Status),
-		PostedBy: pgtype.Int8{Int64: update.PostedBy, Valid: update.PostedBy != 0},
-		PostedAt: pgtype.Timestamptz{Time: update.PostedAt, Valid: !update.PostedAt.IsZero()},
-	})
-}
-
 // --- Stock Adjustments (Transactional) ---
 
 func (r *txRepo) InsertAdjustment(ctx context.Context, input AdjustmentInsert) (int64, error) {
@@ -452,15 +482,6 @@ func (r *txRepo) GetAdjustment(ctx context.Context, id int64) (StockAdjustment, 
 	return mapRowToAdjustment(row), nil
 }
 
-func (r *txRepo) InsertAdjustmentLine(ctx context.Context, input AdjustmentLineInsert) error {
-	return r.queries.InsertAdjustmentLine(ctx, sqlc.InsertAdjustmentLineParams{
-		AdjustmentID: input.AdjustmentID,
-		ProductID:    int32(input.ProductID),
-		Qty:          floatToNumeric(input.Qty),
-		Note:         input.Note,
-	})
-}
-
 func (r *txRepo) GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]StockAdjustmentLine, error) {
 	rows, err := r.queries.GetAdjustmentLines(ctx, adjustmentID)
 	if err != nil {
@@ -473,19 +494,11 @@ func (r *txRepo) GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]
 			AdjustmentID: row.AdjustmentID,
 			ProductID:    int64(row.ProductID),
 			Qty:          numericToFloat(row.Qty),
+			UnitCost:     optionalFloat(row.UnitCost),
 			Note:         row.Note,
 		})
 	}
 	return lines, nil
-}
-
-func (r *txRepo) UpdateAdjustmentStatus(ctx context.Context, update AdjustmentStatusUpdate) error {
-	return r.queries.UpdateAdjustmentStatus(ctx, sqlc.UpdateAdjustmentStatusParams{
-		ID:       update.ID,
-		Status:   string(update.Status),
-		PostedBy: pgtype.Int8{Int64: update.PostedBy, Valid: update.PostedBy != 0},
-		PostedAt: pgtype.Timestamptz{Time: update.PostedAt, Valid: !update.PostedAt.IsZero()},
-	})
 }
 
 func (r *txRepo) InsertIdempotencyKey(ctx context.Context, key, module string) error {
@@ -521,6 +534,7 @@ func (r *Repository) GetAdjustment(ctx context.Context, id int64) (StockAdjustme
 				ProductID:    int64(l.ProductID),
 				ProductName:  l.ProductName,
 				Qty:          numericToFloat(l.Qty),
+				UnitCost:     optionalFloat(l.UnitCost),
 				Note:         l.Note,
 			})
 		}
@@ -552,12 +566,23 @@ func (r *Repository) ListAdjustments(ctx context.Context, companyID int64) ([]St
 }
 
 func (r *Repository) InsertAdjustmentLine(ctx context.Context, input AdjustmentLineInsert) error {
-	return r.queries.InsertAdjustmentLine(ctx, sqlc.InsertAdjustmentLineParams{
+	var cost pgtype.Numeric
+	if input.UnitCost != nil {
+		cost = floatToNumeric(*input.UnitCost)
+	}
+	return postedOne(r.queries.InsertAdjustmentLine(ctx, sqlc.InsertAdjustmentLineParams{
 		AdjustmentID: input.AdjustmentID,
 		ProductID:    int32(input.ProductID),
 		Qty:          floatToNumeric(input.Qty),
+		UnitCost:     cost,
 		Note:         input.Note,
-	})
+	}))
+}
+
+// NextNumber implements RepositoryPort. Stock documents name no company, so
+// each series counts for the installation.
+func (r *Repository) NextNumber(ctx context.Context, series shared.DocumentSeries) (string, error) {
+	return shared.NextDocumentNumber(ctx, r.pool, series, 0, time.Now())
 }
 
 func (r *Repository) GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]StockAdjustmentLine, error) {
@@ -573,19 +598,11 @@ func (r *Repository) GetAdjustmentLines(ctx context.Context, adjustmentID int64)
 			ProductID:    int64(l.ProductID),
 			ProductName:  l.ProductName,
 			Qty:          numericToFloat(l.Qty),
+			UnitCost:     optionalFloat(l.UnitCost),
 			Note:         l.Note,
 		})
 	}
 	return res, nil
-}
-
-func (r *Repository) UpdateAdjustmentStatus(ctx context.Context, update AdjustmentStatusUpdate) error {
-	return r.queries.UpdateAdjustmentStatus(ctx, sqlc.UpdateAdjustmentStatusParams{
-		ID:       update.ID,
-		Status:   string(update.Status),
-		PostedBy: pgtype.Int8{Int64: update.PostedBy, Valid: update.PostedBy != 0},
-		PostedAt: pgtype.Timestamptz{Time: update.PostedAt, Valid: !update.PostedAt.IsZero()},
-	})
 }
 
 func (r *Repository) GetInboundHistory(ctx context.Context, productID int64, warehouseID int64) ([]InboundHistoryRow, error) {
@@ -621,20 +638,24 @@ func mapRowToAdjustment(row sqlc.GetAdjustmentRow) StockAdjustment {
 	}
 }
 
-func parseUUID(s string) [16]byte {
-	if s == "" {
-		return [16]byte{}
-	}
+// refUUID is null for a reference that is no UUID, such as the number of a
+// delivery: the module and the code of the transaction identify those.
+func refUUID(s string) pgtype.UUID {
 	id, err := uuid.Parse(s)
-	if err != nil {
-		return [16]byte{}
-	}
-	return id
+	return pgtype.UUID{Bytes: id, Valid: err == nil && id != uuid.Nil}
 }
 
 func numericToFloat(n pgtype.Numeric) float64 {
 	f, _ := n.Float64Value()
 	return f.Float64
+}
+
+func optionalFloat(n pgtype.Numeric) *float64 {
+	if !n.Valid {
+		return nil
+	}
+	f := numericToFloat(n)
+	return &f
 }
 
 func floatToNumeric(f float64) pgtype.Numeric {

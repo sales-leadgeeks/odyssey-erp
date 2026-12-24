@@ -51,9 +51,6 @@ func (s *SourcingService) CreateRFQ(ctx context.Context, input CreateRFQInput) (
 	}
 	seenSuppliers := map[int64]struct{}{}
 	rfq := RFQ{CompanyID: input.CompanyID, Number: strings.TrimSpace(input.Number), Currency: currency, Status: RFQStatusDraft, ResponseDueAt: input.ResponseDueAt, CommercialTerms: strings.TrimSpace(input.CommercialTerms), Weights: input.Weights, CreatedBy: input.CreatedBy}
-	if rfq.Number == "" {
-		rfq.Number = generateNumber("RFQ")
-	}
 	for index, line := range input.Lines {
 		if line.ProductID <= 0 || !positiveDecimal(line.Quantity) {
 			return RFQ{}, ErrValidation

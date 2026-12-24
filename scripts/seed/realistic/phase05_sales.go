@@ -234,7 +234,7 @@ func seedPhase05Sales(ctx context.Context, sctx *SeedContext) error {
 					$12, $13, $14, $15, $16, $17,
 					$4::timestamptz, $4::timestamptz
 				)
-				ON CONFLICT (doc_number) DO UPDATE SET
+				ON CONFLICT (company_id, doc_number) DO UPDATE SET
 					customer_id = EXCLUDED.customer_id,
 					quote_date = EXCLUDED.quote_date,
 					valid_until = EXCLUDED.valid_until,
@@ -526,7 +526,7 @@ func seedPhase05Sales(ctx context.Context, sctx *SeedContext) error {
 					$13, $14, $15, $16, $17, $18,
 					$5::timestamptz, $5::timestamptz
 				)
-				ON CONFLICT (doc_number) DO UPDATE SET
+				ON CONFLICT (company_id, doc_number) DO UPDATE SET
 					customer_id = EXCLUDED.customer_id,
 					quotation_id = EXCLUDED.quotation_id,
 					order_date = EXCLUDED.order_date,
@@ -761,7 +761,7 @@ func seedPhase05Sales(ctx context.Context, sctx *SeedContext) error {
 					$11, $12, $13, $14,
 					$6::timestamptz, $6::timestamptz
 				)
-				ON CONFLICT (doc_number) DO UPDATE SET
+				ON CONFLICT (company_id, doc_number) DO UPDATE SET
 					sales_order_id = EXCLUDED.sales_order_id,
 					warehouse_id = EXCLUDED.warehouse_id,
 					customer_id = EXCLUDED.customer_id,
@@ -1214,7 +1214,7 @@ func seedPhase05Sales(ctx context.Context, sctx *SeedContext) error {
 				$5::date, 'CONFIRMED', 'Sensor calibration recalibration adjustment', '2 water level sensors returned from Pejompongan pumping station for sensitivity adjustment',
 				$6, $6, $7::timestamptz, $5::timestamptz, $7::timestamptz
 			)
-			ON CONFLICT (number) DO UPDATE SET
+			ON CONFLICT (company_id, number) DO UPDATE SET
 				status = EXCLUDED.status,
 				reason = EXCLUDED.reason,
 				notes = EXCLUDED.notes,

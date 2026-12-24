@@ -134,11 +134,9 @@ func (r *Repository) CloseWorkOrder(ctx context.Context, id, companyID int64) (b
 	return n == 1, nil
 }
 
-func (r *Repository) CountWorkOrdersWithPrefix(ctx context.Context, companyID int64, prefix string) (int64, error) {
-	return r.queries.CountWorkOrdersWithPrefix(ctx, sqlc.CountWorkOrdersWithPrefixParams{
-		CompanyID: companyID,
-		Column2:   pgtype.Text{String: prefix, Valid: prefix != ""},
-	})
+// NextWorkOrderNumber returns the next number of the company, WO-<year>-<number>.
+func (r *Repository) NextWorkOrderNumber(ctx context.Context, companyID int64) (string, error) {
+	return r.queries.NextWorkOrderNumber(ctx, companyID)
 }
 
 // =============================================================================

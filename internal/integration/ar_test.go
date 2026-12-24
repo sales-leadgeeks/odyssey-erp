@@ -50,12 +50,12 @@ func TestARInvoiceAndCreditNotePostOppositeJournals(t *testing.T) {
 
 func TestReturnInventoryReversesCOGS(t *testing.T) {
 	postedAt := time.Date(2026, 7, 30, 9, 0, 0, 0, time.UTC)
-	ledger := &ledgerCapture{}
+	ledger := &txLedgerCapture{t: t}
 	hooks := NewHooks(ledger, periodFake{period: periods.Period{ID: 1, StartDate: postedAt, EndDate: postedAt, Status: periods.PeriodStatusOpen}}, mappingFake{
 		"inventory.adjustment.inventory": 40, "ar.return.cogs": 50,
 	})
 
-	require.NoError(t, hooks.HandleInventoryAdjustmentPosted(context.Background(), inventory.AdjustmentPostedEvent{Code: "RDO-1", ProductID: 7, Qty: 3, UnitCost: 25, PostedAt: postedAt, RefModule: "RETURN_DELIVERY", RefID: "4"}))
+	require.NoError(t, hooks.HandleInventoryAdjustmentPosted(context.Background(), &hooksFakeTx{}, inventory.AdjustmentPostedEvent{Code: "RDO-1", ProductID: 7, Qty: 3, UnitCost: 25, PostedAt: postedAt, RefModule: "RETURN_DELIVERY", RefID: "4"}))
 	require.Len(t, ledger.postings, 1)
 	require.Equal(t, []journals.PostingLineInput{{AccountID: 40, Debit: 75}, {AccountID: 50, Credit: 75}}, ledger.postings[0].Lines)
 }

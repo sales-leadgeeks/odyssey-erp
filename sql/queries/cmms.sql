@@ -55,8 +55,9 @@ UPDATE work_orders
 SET status = 'CLOSED', updated_at = NOW()
 WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id) AND status = 'COMPLETED';
 
--- name: CountWorkOrdersWithPrefix :one
-SELECT COUNT(*) FROM work_orders WHERE company_id = $1 AND number LIKE $2 || '%';
+-- name: NextWorkOrderNumber :one
+-- WO-<year>-<number>
+SELECT next_document_number('work_orders', 'number', @company_id::bigint, 'WO', TO_CHAR(NOW(), 'YYYY'), 5)::text;
 
 -- =============================================================================
 -- WORK ORDER TASKS

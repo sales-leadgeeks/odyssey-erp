@@ -73,6 +73,27 @@ func (h *Hooks) SetConnectorsService(svc ConnectorsService) {
 	h.connectorsSvc = svc
 }
 
+// on reads periods and account mappings on the caller's transaction. Taking a
+// second connection from the pool while holding one lets simultaneous postings
+// wait for each other.
+func (h *Hooks) on(tx pgx.Tx) *Hooks {
+	if h == nil || tx == nil {
+		return h
+	}
+	bound := *h
+	if repo, ok := h.periodRepo.(interface {
+		OnTx(tx pgx.Tx) periods.Repository
+	}); ok {
+		bound.periodRepo = repo.OnTx(tx)
+	}
+	if repo, ok := h.mappingRepo.(interface {
+		OnTx(tx pgx.Tx) mappings.Repository
+	}); ok {
+		bound.mappingRepo = repo.OnTx(tx)
+	}
+	return &bound
+}
+
 func (h *Hooks) resolveAccount(ctx context.Context, module, key string) (int64, error) {
 	mapping, err := h.mappingRepo.Get(ctx, module, key)
 	if err != nil {
@@ -131,11 +152,13 @@ func (h *Hooks) postFXTx(ctx context.Context, tx pgx.Tx, sourceKey string, input
 	return err
 }
 
-// HandleGRNPosted posts the accounting entry for a goods receipt.
-func (h *Hooks) HandleGRNPosted(ctx context.Context, evt procurement.GRNPostedEvent) error {
+// HandleGRNPosted posts the accounting entry for a goods receipt on the
+// transaction that posts the receipt and its stock.
+func (h *Hooks) HandleGRNPosted(ctx context.Context, tx pgx.Tx, evt procurement.GRNPostedEvent) error {
 	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
 		return nil
 	}
+	h = h.on(tx)
 	if evt.ReceivedAt.IsZero() {
 		return errors.New("integration: GRN received date required")
 	}
@@ -165,13 +188,14 @@ func (h *Hooks) HandleGRNPosted(ctx context.Context, evt procurement.GRNPostedEv
 		Date:         evt.ReceivedAt,
 		SourceModule: "PROCUREMENT.GRN",
 		SourceID:     sourceID,
+		PostedBy:     evt.PostedBy,
 		Memo:         fmt.Sprintf("GRN %s", evt.Number),
 		Lines: []journals.PostingLineInput{
 			{AccountID: inventoryAccount, Debit: total},
 			{AccountID: grirAccount, Credit: total},
 		},
 	}
-	return h.post(ctx, input)
+	return h.postTx(ctx, tx, input)
 }
 
 // HandlePOSSalePosted posts the cash/tender side of a completed POS sale.
@@ -277,6 +301,7 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, evt procurement.APInv
 }
 
 func (h *Hooks) HandleAPInvoicePostedTx(ctx context.Context, tx pgx.Tx, evt procurement.APInvoicePostedEvent) error {
+	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
 		return err
 	}
@@ -383,24 +408,13 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, evt procurement.Debit
 	})
 }
 
-// HandleInventoryAdjustmentPosted posts the accounting entry for inventory adjustments.
-func (h *Hooks) HandleInventoryAdjustmentPosted(ctx context.Context, evt inventory.AdjustmentPostedEvent) error {
-	input, err := h.inventoryAdjustmentJournal(ctx, evt)
-	if err != nil || input == nil {
-		return err
-	}
-	return h.post(ctx, *input)
-}
-
-// HandleInventoryAdjustmentPostedTx posts the same journal as
-// HandleInventoryAdjustmentPosted on the caller's transaction
-// (TransactionalLedger.PostJournalInTx), so the stock movement, the caller's
-// status change and the GL entry commit or roll back together. Unlike
-// postTx it returns a source-link conflict instead of treating it as
-// success: the caller is recording a stock movement along with it, and a
-// movement whose journal belongs to an earlier one must not be committed.
-func (h *Hooks) HandleInventoryAdjustmentPostedTx(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPostedEvent) error {
-	input, err := h.inventoryAdjustmentJournal(ctx, evt)
+// HandleInventoryAdjustmentPosted posts the accounting entry of a stock
+// adjustment on the transaction of the movement, so the movement, the document
+// behind it and the journal are committed or rolled back together. Unlike
+// postTx it returns a source-link conflict instead of treating it as success:
+// a movement whose journal belongs to an earlier one must not be committed.
+func (h *Hooks) HandleInventoryAdjustmentPosted(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPostedEvent) error {
+	input, err := h.on(tx).inventoryAdjustmentJournal(ctx, evt)
 	if err != nil || input == nil {
 		return err
 	}
@@ -408,8 +422,6 @@ func (h *Hooks) HandleInventoryAdjustmentPostedTx(ctx context.Context, tx pgx.Tx
 	if !ok {
 		return errors.New("integration: ledger does not support caller transaction")
 	}
-	// PostJournalInTx writes its audit row on tx with PostedBy as the actor
-	// (audit_logs.actor_id references users), so the movement's actor posts.
 	input.PostedBy = evt.ActorID
 	if _, err := ledger.PostJournalInTx(ctx, tx, *input); err != nil {
 		return fmt.Errorf("integration: post inventory adjustment %s: %w", evt.Code, err)
@@ -512,10 +524,11 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, evt inventory.Ad
 
 // PostWIPToFinishedGoods records the single manufacturing reclassification
 // entry after a WIP-backed finished-goods receipt.
-func (h *Hooks) PostWIPToFinishedGoods(ctx context.Context, eventID int64, amount float64) error {
+func (h *Hooks) PostWIPToFinishedGoods(ctx context.Context, tx pgx.Tx, eventID, actorID int64, amount float64) error {
 	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil || amount <= 0 {
 		return nil
 	}
+	h = h.on(tx)
 	now := time.Now().UTC()
 	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, now)
 	if err != nil {
@@ -530,9 +543,8 @@ func (h *Hooks) PostWIPToFinishedGoods(ctx context.Context, eventID int64, amoun
 		return err
 	}
 	amount = round2(amount)
-	return h.post(ctx, journals.PostingInput{PeriodID: period.ID, Date: now, SourceModule: "MRP.PRODUCTION_RECEIPT", SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("MRP-RECEIPT:%d", eventID))), Memo: fmt.Sprintf("WIP to finished goods receipt %d", eventID), Lines: []journals.PostingLineInput{{AccountID: fg, Debit: amount}, {AccountID: wip, Credit: amount}}})
+	return h.postTx(ctx, tx, journals.PostingInput{PeriodID: period.ID, Date: now, PostedBy: actorID, SourceModule: "MRP.PRODUCTION_RECEIPT", SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("MRP-RECEIPT:%d", eventID))), Memo: fmt.Sprintf("WIP to finished goods receipt %d", eventID), Lines: []journals.PostingLineInput{{AccountID: fg, Debit: amount}, {AccountID: wip, Credit: amount}}})
 }
 
 var _ procurement.IntegrationHandler = (*Hooks)(nil)
 var _ inventory.IntegrationHandler = (*Hooks)(nil)
-var _ inventory.TransactionalIntegrationHandler = (*Hooks)(nil)

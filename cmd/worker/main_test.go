@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
@@ -258,7 +259,7 @@ func (f *apWorkerServiceFake) SetFXResolver(resolver ap.FXRateResolver) {
 
 type apWorkerAccountingFake struct{}
 
-func (apWorkerAccountingFake) HandleGRNPosted(context.Context, procurement.GRNPostedEvent) error {
+func (apWorkerAccountingFake) HandleGRNPosted(context.Context, pgx.Tx, procurement.GRNPostedEvent) error {
 	return nil
 }
 

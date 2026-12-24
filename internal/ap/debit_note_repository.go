@@ -28,7 +28,8 @@ func (r *pgRepository) CreateAPDebitNote(ctx context.Context, input CreateAPDebi
 	if total <= 0 {
 		return nil, errors.New("ap: debit note total must be positive")
 	}
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	// READ COMMITTED: a simultaneous debit note waits for its number.
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +95,7 @@ func (r *pgRepository) GetAPDebitNoteWithDetails(ctx context.Context, id int64) 
 }
 
 func (r *pgRepository) ListAPDebitNotes(ctx context.Context, req ListAPDebitNotesRequest) ([]APDebitNote, error) {
-	query := `SELECT d.id, d.number, d.supplier_id, COALESCE(s.name, ''), d.ap_invoice_id, d.goods_return_grn_id, d.currency, d.reason, d.subtotal, d.tax_amount, d.total, d.status, d.posted_at, d.posted_by, d.voided_at, d.voided_by, d.void_reason, d.created_by, d.created_at, d.updated_at, COALESCE(i.number, '') FROM ap_debit_notes d LEFT JOIN suppliers s ON s.id=d.supplier_id LEFT JOIN ap_invoices i ON i.id=d.ap_invoice_id WHERE COALESCE(i.company_id, s.company_id)=$1`
+	query := `SELECT d.id, d.number, d.supplier_id, COALESCE(s.name, ''), d.ap_invoice_id, d.goods_return_grn_id, d.currency, d.reason, d.subtotal, d.tax_amount, d.total, d.status, d.posted_at, d.posted_by, d.voided_at, d.voided_by, d.void_reason, d.created_by, d.created_at, d.updated_at, COALESCE(i.number, '') FROM ap_debit_notes d LEFT JOIN suppliers s ON s.id=d.supplier_id LEFT JOIN ap_invoices i ON i.id=d.ap_invoice_id WHERE (i.company_id=$1 OR (i.company_id IS NULL AND s.company_id=$1))`
 	args := []any{req.CompanyID}
 	if req.Status != "" {
 		args = append(args, string(req.Status))

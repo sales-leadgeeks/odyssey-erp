@@ -27,6 +27,10 @@ import (
 //   - procurement goods return (pre-checked before the return transaction)
 //   - distribution load delivery (pre-checked before the item loop)
 //
+// A transfer is refused when a hold covers the product where it leaves and none
+// covers it where it arrives: moving it there would release it. Moving held
+// goods into a warehouse that is itself on hold (quarantine) stays possible.
+//
 // Also gated, outside this package: MRP work-order completion and operation
 // reports (internal/mrp ProductionExecutor.checkWorkOrderHold) ask the same
 // checker's ActiveHoldForReference for an ACTIVE WORK_ORDER hold on the work
@@ -35,8 +39,6 @@ import (
 // Not gated:
 //   - stock takes (PostStockTake sets SkipHoldCheck: a count records what is
 //     physically there)
-//   - transfers (PostTransfer / PostTransferTx never reach
-//     postAdjustmentMovement)
 //   - inbound movements and refunds (Qty > 0)
 //   - GRN putaway and lot-level enforcement (deferred)
 //
@@ -92,15 +94,26 @@ func (s *Service) CheckOutboundHolds(ctx context.Context, inputs []AdjustmentInp
 		if input.Qty >= 0 || input.SkipHoldCheck {
 			continue
 		}
-		if err := s.checkHold(ctx, nil, input); err != nil {
+		if err := s.checkHold(ctx, nil, input.ProductID, input.WarehouseID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Service) checkHold(ctx context.Context, tx pgx.Tx, input AdjustmentInput) error {
-	holdID, reason, err := s.holds.ActiveHold(ctx, tx, input.ProductID, input.WarehouseID, 0)
+func (s *Service) checkTransferHold(ctx context.Context, tx pgx.Tx, input TransferInput) error {
+	if s.holds == nil {
+		return nil
+	}
+	err := s.checkHold(ctx, tx, input.ProductID, input.SrcWarehouse)
+	if errors.Is(err, ErrQualityHold) && errors.Is(s.checkHold(ctx, tx, input.ProductID, input.DstWarehouse), ErrQualityHold) {
+		return nil
+	}
+	return err
+}
+
+func (s *Service) checkHold(ctx context.Context, tx pgx.Tx, productID, warehouseID int64) error {
+	holdID, reason, err := s.holds.ActiveHold(ctx, tx, productID, warehouseID, 0)
 	if err != nil {
 		return fmt.Errorf("inventory: check quality hold: %w", err)
 	}

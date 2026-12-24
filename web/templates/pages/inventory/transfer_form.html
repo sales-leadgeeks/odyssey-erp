@@ -56,12 +56,6 @@
                     <input type="number" step="any" name="qty" id="qty" class="form-input" value="{{ .Data.Form.Qty }}" placeholder="0.00" required>
                     {{ if .Data.Errors.qty }}<p class="form-error">{{ .Data.Errors.qty }}</p>{{ end }}
                 </div>
-
-                <div class="form-group">
-                    <label for="unit_cost">Biaya per Unit (Opsional)</label>
-                    <input type="number" step="any" name="unit_cost" id="unit_cost" class="form-input" value="{{ .Data.Form.UnitCost }}" placeholder="0.00">
-                    {{ if .Data.Errors.unit_cost }}<p class="form-error">{{ .Data.Errors.unit_cost }}</p>{{ end }}
-                </div>
             </div>
 
             <div class="form-group">

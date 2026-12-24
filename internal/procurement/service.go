@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	approvalengine "github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
@@ -24,7 +24,9 @@ type RepositoryPort interface {
 	GetGRN(ctx context.Context, id int64) (GoodsReceipt, []GRNLine, error)
 	ListPOs(ctx context.Context, limit, offset int, filters ListFilters) ([]POListItem, int, error)
 	ListGRNs(ctx context.Context, limit, offset int, filters ListFilters) ([]GRNListItem, int, error)
-	POExistsByNumber(ctx context.Context, number string) (bool, error)
+	POExistsByNumber(ctx context.Context, companyID int64, number string) (bool, error)
+	// NextNumber returns the next number of a document series of the company.
+	NextNumber(ctx context.Context, series shared.DocumentSeries, companyID int64) (string, error)
 }
 
 type GoodsReturnRepositoryPort interface {
@@ -32,20 +34,16 @@ type GoodsReturnRepositoryPort interface {
 	ListGoodsReturnGRNs(ctx context.Context) ([]GoodsReturnGRN, error)
 }
 
-// InventoryPort exposes required inventory integration.
+// InventoryPort posts stock on the transaction of the document. The movements
+// are audited once that has committed.
 type InventoryPort interface {
-	PostInbound(ctx context.Context, input inventory.InboundInput) (inventory.StockCardEntry, error)
-	PostAdjustment(ctx context.Context, input inventory.AdjustmentInput) (inventory.StockCardEntry, error)
+	PostInboundsTx(ctx context.Context, tx pgx.Tx, inputs []inventory.InboundInput) ([]inventory.StockCardEntry, error)
+	RecordInboundAudit(ctx context.Context, input inventory.InboundInput)
+	PostAdjustmentsTx(ctx context.Context, tx pgx.Tx, inputs []inventory.AdjustmentInput) ([]inventory.StockCardEntry, error)
+	RecordAdjustmentAudit(ctx context.Context, input inventory.AdjustmentInput)
 }
 
-// OutboundHoldChecker is implemented by *inventory.Service. It is asserted
-// optionally on the InventoryPort so test fakes need not implement it; a port
-// without it skips the all-lines quality-hold pre-check.
-type OutboundHoldChecker interface {
-	CheckOutboundHolds(ctx context.Context, inputs []inventory.AdjustmentInput) error
-}
-
-var _ OutboundHoldChecker = (*inventory.Service)(nil)
+var _ InventoryPort = (*inventory.Service)(nil)
 
 // AuditPort reused from shared.
 type AuditPort interface {
@@ -90,6 +88,13 @@ func enforceRequestCompany(ctx context.Context, companyID int64) error {
 		return ErrCompanyScopeMismatch
 	}
 	return nil
+}
+
+func (s *Service) withReadCommittedTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
+	if repo, ok := s.repo.(ReadCommittedRepositoryPort); ok {
+		return repo.WithReadCommittedTx(ctx, fn)
+	}
+	return s.repo.WithTx(ctx, fn)
 }
 
 // CreatePRInput describes creation payload.
@@ -149,7 +154,11 @@ func (s *Service) CreatePurchaseRequest(ctx context.Context, input CreatePRInput
 		return PurchaseRequest{}, fmt.Errorf("procurement: minimal 1 line")
 	}
 	if input.Number == "" {
-		input.Number = generateNumber("PR")
+		number, err := s.repo.NextNumber(ctx, shared.PurchaseRequestNumbers, input.CompanyID)
+		if err != nil {
+			return PurchaseRequest{}, err
+		}
+		input.Number = number
 	}
 	pr := PurchaseRequest{Number: input.Number, CompanyID: input.CompanyID, SupplierID: input.SupplierID, RequestBy: input.RequestBy, Status: PRStatusDraft, Note: input.Note}
 	var created PurchaseRequest
@@ -216,10 +225,12 @@ func (s *Service) CreatePOFromPR(ctx context.Context, input CreatePOInput) (Purc
 		return PurchaseOrder{}, ErrInvalidState
 	}
 	if input.Number == "" {
-		input.Number = generateNumber("PO")
+		if input.Number, err = s.repo.NextNumber(ctx, shared.PurchaseOrderNumbers, pr.CompanyID); err != nil {
+			return PurchaseOrder{}, err
+		}
 	}
 
-	exists, err := s.repo.POExistsByNumber(ctx, input.Number)
+	exists, err := s.repo.POExistsByNumber(ctx, pr.CompanyID, input.Number)
 	if err != nil {
 		return PurchaseOrder{}, err
 	}
@@ -376,9 +387,6 @@ func (s *Service) FinalizeApproval(ctx context.Context, request approvalengine.R
 
 // CreateGoodsReceipt inserts GRN and lines.
 func (s *Service) CreateGoodsReceipt(ctx context.Context, input CreateGRNInput) (GoodsReceipt, error) {
-	if input.Number == "" {
-		input.Number = generateNumber("GRN")
-	}
 	po, poLines, err := s.repo.GetPO(ctx, input.POID)
 	if err != nil {
 		return GoodsReceipt{}, err
@@ -395,16 +403,17 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input CreateGRNInput) 
 	if err := validateGoodsReceiptInput(input, po, poLines); err != nil {
 		return GoodsReceipt{}, err
 	}
+	if input.Number == "" {
+		if input.Number, err = s.repo.NextNumber(ctx, shared.GoodsReceiptNumbers, po.CompanyID); err != nil {
+			return GoodsReceipt{}, err
+		}
+	}
 	// The receipt inherits its tenant from the approved PO. Keeping the
 	// company identity on the GRN makes later workbench reads and downstream
 	// matching independent of nullable legacy rows and prevents a caller from
 	// choosing a different tenant on the receipt form.
 	grn := GoodsReceipt{CompanyID: po.CompanyID, Number: input.Number, POID: input.POID, SupplierID: input.SupplierID, WarehouseID: input.WarehouseID, Status: GRNStatusDraft, ReceivedAt: defaultTime(input.ReceivedAt), Note: input.Note}
-	withTx := s.repo.WithTx
-	if repo, ok := s.repo.(GRNCreateRepositoryPort); ok {
-		withTx = repo.WithGRNCreateTx
-	}
-	err = withTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		if err := tx.ValidateGRNQuantities(ctx, input.POID, input.SupplierID, input.Lines); err != nil {
 			return err
 		}
@@ -503,66 +512,51 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 	if grn.Status != GRNStatusDraft {
 		return ErrInvalidState
 	}
-	key := fmt.Sprintf("GRN:%s", grn.Number)
-	inserted := false
-	if s.idempotency != nil {
-		if err := s.idempotency.CheckAndInsert(ctx, key, "procurement.grn"); err != nil {
-			return err
-		}
-		inserted = true
+	if len(lines) == 0 {
+		return ErrValidation
 	}
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.UpdateGRNStatus(ctx, grnID, GRNStatusPosted); err != nil {
+	if s.inventory == nil {
+		return errors.New("inventory integration not configured")
+	}
+	actor := requestUser(ctx)
+	evt := GRNPostedEvent{ID: grn.ID, Number: grn.Number, SupplierID: grn.SupplierID, WarehouseID: grn.WarehouseID, ReceivedAt: grn.ReceivedAt, PostedBy: actor}
+	receipts := make([]inventory.InboundInput, 0, len(lines))
+	for _, line := range lines {
+		evt.Lines = append(evt.Lines, GRNLineEvent{ProductID: line.ProductID, Qty: line.Qty, UnitCost: line.UnitCost})
+		receipts = append(receipts, inventory.InboundInput{
+			Code:          fmt.Sprintf("GRN-%d-%d", grn.ID, line.ID),
+			WarehouseID:   grn.WarehouseID,
+			ProductID:     line.ProductID,
+			Qty:           line.Qty,
+			UnitCost:      line.UnitCost,
+			Note:          fmt.Sprintf("GRN %s", grn.Number),
+			ActorID:       actor,
+			RefModule:     "PROCUREMENT",
+			RefID:         uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d", grn.ID))).String(),
+			LotNumber:     line.LotNumber,
+			ExpiryDate:    line.ExpiryDate,
+			SerialNumbers: line.SerialNumbers,
+		})
+	}
+	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		if err := tx.PostGRNHeader(ctx, grnID, grn.CompanyID); err != nil {
 			return err
 		}
-		for _, line := range lines {
-			if s.inventory == nil {
-				return errors.New("inventory integration not configured")
-			}
-			refID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d:%d", grn.ID, line.ProductID)))
-			_, err := s.inventory.PostInbound(ctx, inventory.InboundInput{
-				Code:          fmt.Sprintf("GRN-%s-%d", grn.Number, line.ProductID),
-				WarehouseID:   grn.WarehouseID,
-				ProductID:     line.ProductID,
-				Qty:           line.Qty,
-				UnitCost:      line.UnitCost,
-				Note:          fmt.Sprintf("GRN %s", grn.Number),
-				ActorID:       requestUser(ctx),
-				RefModule:     "PROCUREMENT",
-				RefID:         refID.String(),
-				LotNumber:     line.LotNumber,
-				ExpiryDate:    line.ExpiryDate,
-				SerialNumbers: line.SerialNumbers,
-			})
-			if err != nil {
-				return err
-			}
+		if _, err := s.inventory.PostInboundsTx(ctx, tx.PGXTx(), receipts); err != nil {
+			return err
 		}
-		return nil
+		if s.integration == nil {
+			return nil
+		}
+		return s.integration.HandleGRNPosted(ctx, tx.PGXTx(), evt)
 	})
 	if err != nil {
-		if inserted {
-			_ = s.idempotency.Delete(ctx, key)
-		}
 		return err
 	}
-	s.recordAudit(ctx, "GRN_POST", grnID, map[string]any{"number": grn.Number})
-	if s.integration != nil {
-		evt := GRNPostedEvent{
-			ID:          grn.ID,
-			Number:      grn.Number,
-			SupplierID:  grn.SupplierID,
-			WarehouseID: grn.WarehouseID,
-			ReceivedAt:  grn.ReceivedAt,
-		}
-		evt.Lines = make([]GRNLineEvent, 0, len(lines))
-		for _, line := range lines {
-			evt.Lines = append(evt.Lines, GRNLineEvent{ProductID: line.ProductID, Qty: line.Qty, UnitCost: line.UnitCost})
-		}
-		if err := s.integration.HandleGRNPosted(ctx, evt); err != nil {
-			return err
-		}
+	for _, receipt := range receipts {
+		s.inventory.RecordInboundAudit(ctx, receipt)
 	}
+	s.recordAudit(ctx, "GRN_POST", grnID, map[string]any{"number": grn.Number})
 	return nil
 }
 
@@ -651,14 +645,15 @@ func (s *Service) CreateGoodsReturnGRN(ctx context.Context, input CreateGoodsRet
 	// exact decimal domain so values such as 0.1 + 0.2 do not exceed 0.3 due to
 	// binary floating-point representation before they reach PostgreSQL.
 	requestedQty := make(map[int64]fx.Decimal)
+	number, err := s.repo.NextNumber(ctx, shared.GoodsReturnNumbers, input.CompanyID)
+	if err != nil {
+		return GoodsReturnGRN{}, err
+	}
 	var id int64
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		num, err := tx.GenerateGoodsReturnGRNNumber(ctx)
-		if err != nil {
-			return err
-		}
+		var err error
 		id, err = tx.CreateGoodsReturnGRN(ctx, GoodsReturnGRN{
-			Number:      num,
+			Number:      number,
 			CompanyID:   input.CompanyID,
 			SupplierID:  input.SupplierID,
 			GRNID:       input.GRNID,
@@ -768,7 +763,7 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID i
 	for _, line := range lines {
 		refID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN-RET:%d:%d", ret.ID, line.ProductID)))
 		adjustments = append(adjustments, inventory.AdjustmentInput{
-			Code:        fmt.Sprintf("GRN-RET-%s-%d", ret.Number, line.ProductID),
+			Code:        fmt.Sprintf("GRN-RET-%d-%d", ret.ID, line.ID),
 			WarehouseID: ret.WarehouseID,
 			ProductID:   line.ProductID,
 			Qty:         -line.QuantityReturned,
@@ -779,29 +774,21 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID i
 			RefID:       refID.String(),
 		})
 	}
-	// Each line posts in its own inventory transaction, so every line is
-	// hold-checked before the first one moves.
-	if checker, ok := s.inventory.(OutboundHoldChecker); ok {
-		if err := checker.CheckOutboundHolds(ctx, adjustments); err != nil {
-			return GoodsReturnGRN{}, err
-		}
+	if s.inventory == nil {
+		return GoodsReturnGRN{}, errors.New("inventory integration not configured")
 	}
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		if err := tx.ConfirmGoodsReturnGRN(ctx, id, actorID); err != nil {
 			return err
 		}
-		for _, adj := range adjustments {
-			if s.inventory == nil {
-				return errors.New("inventory integration not configured")
-			}
-			if _, err := s.inventory.PostAdjustment(ctx, adj); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err := s.inventory.PostAdjustmentsTx(ctx, tx.PGXTx(), adjustments)
+		return err
 	})
 	if err != nil {
 		return GoodsReturnGRN{}, err
+	}
+	for _, adjustment := range adjustments {
+		s.inventory.RecordAdjustmentAudit(ctx, adjustment)
 	}
 	s.recordAudit(ctx, "GOODS_RETURN_CONFIRM", id, map[string]any{"number": ret.Number})
 	if s.integration != nil {
@@ -918,10 +905,6 @@ func (s *Service) recordAudit(ctx context.Context, action string, entityID int64
 		return
 	}
 	_ = s.audit.Record(ctx, shared.AuditLog{ActorID: requestUser(ctx), Action: action, Entity: "procurement", EntityID: fmt.Sprintf("%d", entityID), Meta: meta})
-}
-
-func generateNumber(prefix string) string {
-	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
 }
 
 func defaultString(value string, fallback string) string {

@@ -11,6 +11,20 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteStockTakeLine = `-- name: DeleteStockTakeLine :exec
+DELETE FROM inventory_stock_take_lines WHERE stock_take_id = $1 AND product_id = $2
+`
+
+type DeleteStockTakeLineParams struct {
+	StockTakeID int64 `json:"stock_take_id"`
+	ProductID   int32 `json:"product_id"`
+}
+
+func (q *Queries) DeleteStockTakeLine(ctx context.Context, arg DeleteStockTakeLineParams) error {
+	_, err := q.db.Exec(ctx, deleteStockTakeLine, arg.StockTakeID, arg.ProductID)
+	return err
+}
+
 const getStockTake = `-- name: GetStockTake :one
 SELECT st.id, st.uuid, st.number, st.warehouse_id, st.status, st.note, st.taken_at, st.created_by, st.posted_by, st.posted_at, st.created_at, w.name as warehouse_name, u.email as creator_email
 FROM inventory_stock_takes st
@@ -61,6 +75,7 @@ SELECT stl.id, stl.stock_take_id, stl.product_id, stl.system_qty, stl.physical_q
 FROM inventory_stock_take_lines stl
 JOIN products p ON stl.product_id = p.id
 WHERE stl.stock_take_id = $1
+ORDER BY stl.id
 `
 
 type GetStockTakeLinesRow struct {
@@ -273,25 +288,33 @@ func (q *Queries) ListStockTakes(ctx context.Context, companyID int64) ([]ListSt
 	return items, nil
 }
 
-const updateStockTakeStatus = `-- name: UpdateStockTakeStatus :exec
-UPDATE inventory_stock_takes
-SET status = $2, posted_by = $3, posted_at = $4
-WHERE id = $1
+const lockDraftStockTake = `-- name: LockDraftStockTake :one
+SELECT id FROM inventory_stock_takes WHERE id = $1 AND status = 'DRAFT' FOR UPDATE
 `
 
-type UpdateStockTakeStatusParams struct {
+func (q *Queries) LockDraftStockTake(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockDraftStockTake, id)
+	var id_2 int64
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
+const postStockTakeHeader = `-- name: PostStockTakeHeader :execrows
+UPDATE inventory_stock_takes
+SET status = 'POSTED', posted_by = $2, posted_at = $3
+WHERE id = $1 AND status = 'DRAFT'
+`
+
+type PostStockTakeHeaderParams struct {
 	ID       int64              `json:"id"`
-	Status   string             `json:"status"`
 	PostedBy pgtype.Int8        `json:"posted_by"`
 	PostedAt pgtype.Timestamptz `json:"posted_at"`
 }
 
-func (q *Queries) UpdateStockTakeStatus(ctx context.Context, arg UpdateStockTakeStatusParams) error {
-	_, err := q.db.Exec(ctx, updateStockTakeStatus,
-		arg.ID,
-		arg.Status,
-		arg.PostedBy,
-		arg.PostedAt,
-	)
-	return err
+func (q *Queries) PostStockTakeHeader(ctx context.Context, arg PostStockTakeHeaderParams) (int64, error) {
+	result, err := q.db.Exec(ctx, postStockTakeHeader, arg.ID, arg.PostedBy, arg.PostedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

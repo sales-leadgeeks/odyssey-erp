@@ -16,7 +16,7 @@ SELECT EXISTS (
     SELECT 1 FROM ap_payments p
     LEFT JOIN suppliers s ON s.id = p.supplier_id
     LEFT JOIN ap_invoices i ON i.id = p.ap_invoice_id
-    WHERE p.id = $1 AND COALESCE(i.company_id, s.company_id) = $2::bigint
+    WHERE p.id = $1 AND (i.company_id = $2::bigint OR (i.company_id IS NULL AND s.company_id = $2::bigint))
 )::boolean
 `
 
@@ -310,23 +310,23 @@ func (q *Queries) GenerateAPDebitNoteNumber(ctx context.Context) (string, error)
 }
 
 const generateAPInvoiceNumber = `-- name: GenerateAPInvoiceNumber :one
-SELECT 'INV-' || TO_CHAR(NOW(), 'YYYYMMDD') || '-' || LPAD(NEXTVAL('ap_invoices_id_seq')::TEXT, 4, '0')
+SELECT next_document_number('ap_invoices', 'number', NULL, 'BILL', TO_CHAR(NOW(), 'YYMM'), 5)::text
 `
 
-func (q *Queries) GenerateAPInvoiceNumber(ctx context.Context) (interface{}, error) {
+func (q *Queries) GenerateAPInvoiceNumber(ctx context.Context) (string, error) {
 	row := q.db.QueryRow(ctx, generateAPInvoiceNumber)
-	var column_1 interface{}
+	var column_1 string
 	err := row.Scan(&column_1)
 	return column_1, err
 }
 
 const generateAPPaymentNumber = `-- name: GenerateAPPaymentNumber :one
-SELECT 'PAY-' || TO_CHAR(NOW(), 'YYYYMMDD') || '-' || LPAD(NEXTVAL('ap_payments_id_seq')::TEXT, 4, '0')
+SELECT next_document_number('ap_payments', 'number', NULL, 'APPAY', TO_CHAR(NOW(), 'YYMM'), 5)::text
 `
 
-func (q *Queries) GenerateAPPaymentNumber(ctx context.Context) (interface{}, error) {
+func (q *Queries) GenerateAPPaymentNumber(ctx context.Context) (string, error) {
 	row := q.db.QueryRow(ctx, generateAPPaymentNumber)
-	var column_1 interface{}
+	var column_1 string
 	err := row.Scan(&column_1)
 	return column_1, err
 }
@@ -533,7 +533,7 @@ SELECT
 FROM ap_invoices i
 JOIN suppliers s ON s.id = i.supplier_id
 LEFT JOIN ap_payment_allocations pa ON pa.ap_invoice_id = i.id
-WHERE i.status = 'POSTED' AND COALESCE(i.company_id, s.company_id) = $1::bigint
+WHERE i.status = 'POSTED' AND (i.company_id = $1::bigint OR (i.company_id IS NULL AND s.company_id = $1::bigint))
 GROUP BY i.id, i.due_at, i.total
 HAVING (i.total - COALESCE(SUM(pa.amount), 0)) > 0
 `
@@ -1143,7 +1143,7 @@ SELECT
     created_by, created_at, updated_at, i.company_id
 FROM ap_invoices i
 JOIN suppliers s ON s.id = i.supplier_id
-WHERE COALESCE(i.company_id, s.company_id) = $1::bigint
+WHERE (i.company_id = $1::bigint OR (i.company_id IS NULL AND s.company_id = $1::bigint))
   AND ($2::text IS NULL OR i.status = $2)
   AND ($3::bigint IS NULL OR i.supplier_id = $3)
 ORDER BY i.created_at DESC, i.id DESC
@@ -1282,7 +1282,7 @@ SELECT
 FROM ap_payments p
 LEFT JOIN suppliers s ON s.id = p.supplier_id
 LEFT JOIN ap_invoices i ON i.id = p.ap_invoice_id
-WHERE COALESCE(i.company_id, s.company_id) = $1::bigint
+WHERE (i.company_id = $1::bigint OR (i.company_id IS NULL AND s.company_id = $1::bigint))
 ORDER BY p.paid_at DESC, p.id DESC
 `
 

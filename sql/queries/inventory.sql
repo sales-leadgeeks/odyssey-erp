@@ -10,9 +10,10 @@ LIMIT $3;
 
 -- name: InsertTransaction :one
 INSERT INTO inventory_tx (
-    code, tx_type, warehouse_id, ref_module, ref_id, note, posted_at, created_by, created_at
+    code, tx_type, warehouse_id, ref_module, ref_id, note, posted_at, created_by, created_at, company_id
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, NOW()
+    $1, $2, $3, $4, $5, $6, $7, $8, NOW(),
+    (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $3)
 ) RETURNING id;
 
 -- name: InsertTransactionLine :exec
@@ -21,6 +22,22 @@ INSERT INTO inventory_tx_lines (
 ) VALUES (
     $1, $2, $3, $4, $5, $6
 );
+
+-- name: EnsureBalance :exec
+-- A row to lock, so that two first movements of a product wait for each other.
+INSERT INTO inventory_balances (warehouse_id, product_id, qty, avg_cost, updated_at)
+VALUES ($1, $2, 0, 0, NOW())
+ON CONFLICT (warehouse_id, product_id) DO NOTHING;
+
+-- name: AverageCostElsewhere :one
+-- The average cost of a product in the other warehouses of the company, null
+-- when none of them has it.
+SELECT (SUM(b.qty * b.avg_cost) / NULLIF(SUM(b.qty), 0))::numeric(14,4) AS avg_cost
+FROM inventory_balances b
+JOIN warehouses w ON w.id = b.warehouse_id
+JOIN branches br ON br.id = w.branch_id
+WHERE b.product_id = @product_id AND b.qty > 0 AND b.warehouse_id <> @warehouse_id
+  AND br.company_id = (SELECT own.company_id FROM warehouses hw JOIN branches own ON own.id = hw.branch_id WHERE hw.id = @warehouse_id);
 
 -- name: GetBalanceForUpdate :one
 SELECT warehouse_id, product_id, qty, avg_cost, updated_at 

@@ -76,7 +76,7 @@ FROM ap_invoices i
 JOIN suppliers s ON s.id = i.supplier_id
 -- The release before 000151 leaves the company out, also while the new one is
 -- being rolled out; its supplier then says whose invoice it is.
-WHERE COALESCE(i.company_id, s.company_id) = @company_id::bigint
+WHERE (i.company_id = @company_id::bigint OR (i.company_id IS NULL AND s.company_id = @company_id::bigint))
   AND (sqlc.narg(status)::text IS NULL OR i.status = sqlc.narg(status))
   AND (sqlc.narg(supplier_id)::bigint IS NULL OR i.supplier_id = sqlc.narg(supplier_id))
 ORDER BY i.created_at DESC, i.id DESC;
@@ -102,7 +102,7 @@ SELECT
 FROM ap_payments p
 LEFT JOIN suppliers s ON s.id = p.supplier_id
 LEFT JOIN ap_invoices i ON i.id = p.ap_invoice_id
-WHERE COALESCE(i.company_id, s.company_id) = @company_id::bigint
+WHERE (i.company_id = @company_id::bigint OR (i.company_id IS NULL AND s.company_id = @company_id::bigint))
 ORDER BY p.paid_at DESC, p.id DESC;
 
 -- A payment belongs to the company of the invoice it settles; one on account
@@ -112,7 +112,7 @@ SELECT EXISTS (
     SELECT 1 FROM ap_payments p
     LEFT JOIN suppliers s ON s.id = p.supplier_id
     LEFT JOIN ap_invoices i ON i.id = p.ap_invoice_id
-    WHERE p.id = @id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint
+    WHERE p.id = @id AND (i.company_id = @company_id::bigint OR (i.company_id IS NULL AND s.company_id = @company_id::bigint))
 )::boolean;
 
 -- name: GetAPPayment :one
@@ -159,10 +159,10 @@ WHERE i.id = $1
 GROUP BY i.id;
 
 -- name: GenerateAPInvoiceNumber :one
-SELECT 'INV-' || TO_CHAR(NOW(), 'YYYYMMDD') || '-' || LPAD(NEXTVAL('ap_invoices_id_seq')::TEXT, 4, '0');
+SELECT next_document_number('ap_invoices', 'number', NULL, 'BILL', TO_CHAR(NOW(), 'YYMM'), 5)::text;
 
 -- name: GenerateAPPaymentNumber :one
-SELECT 'PAY-' || TO_CHAR(NOW(), 'YYYYMMDD') || '-' || LPAD(NEXTVAL('ap_payments_id_seq')::TEXT, 4, '0');
+SELECT next_document_number('ap_payments', 'number', NULL, 'APPAY', TO_CHAR(NOW(), 'YYMM'), 5)::text;
 
 -- name: GetAPInvoiceBalancesBatch :many
 SELECT 
@@ -174,7 +174,7 @@ SELECT
 FROM ap_invoices i
 JOIN suppliers s ON s.id = i.supplier_id
 LEFT JOIN ap_payment_allocations pa ON pa.ap_invoice_id = i.id
-WHERE i.status = 'POSTED' AND COALESCE(i.company_id, s.company_id) = @company_id::bigint
+WHERE i.status = 'POSTED' AND (i.company_id = @company_id::bigint OR (i.company_id IS NULL AND s.company_id = @company_id::bigint))
 GROUP BY i.id, i.due_at, i.total
 HAVING (i.total - COALESCE(SUM(pa.amount), 0)) > 0;
 

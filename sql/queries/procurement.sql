@@ -81,17 +81,12 @@ FROM grns WHERE id = $1;
 SELECT id, grn_id, product_id, qty, unit_cost
 FROM grn_lines WHERE grn_id = $1 ORDER BY id;
 
--- name: UpdateGRNStatus :exec
-UPDATE grns SET status = $1 WHERE id = $2;
+-- name: PostGRNHeader :execrows
+UPDATE grns SET status = 'POSTED'
+WHERE id = @id AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0);
 
 -- name: POExistsByNumber :one
-SELECT EXISTS(SELECT 1 FROM pos WHERE number = $1) AS exists;
-
--- name: PRExistsByNumber :one
-SELECT EXISTS(SELECT 1 FROM prs WHERE number = $1) AS exists;
-
--- name: GRNExistsByNumber :one
-SELECT EXISTS(SELECT 1 FROM grns WHERE number = $1) AS exists;
+SELECT EXISTS(SELECT 1 FROM pos WHERE number = @number AND company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0)) AS exists;
 
 -- =============================================================================
 -- GOODS RETURNS (from GRN)
@@ -121,12 +116,12 @@ UPDATE goods_return_grns
 SET status = $2, updated_at = NOW()
 WHERE id = $1;
 
--- name: ConfirmGoodsReturnGRN :exec
+-- name: ConfirmGoodsReturnGRN :execrows
 UPDATE goods_return_grns
 SET status = 'CONFIRMED', confirmed_by = $2, confirmed_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND status = 'DRAFT';
 
--- name: CancelGoodsReturnGRN :exec
+-- name: CancelGoodsReturnGRN :execrows
 UPDATE goods_return_grns
 SET status = 'CANCELLED', voided_by = $2, voided_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND status IN ('DRAFT', 'CONFIRMED');
@@ -156,5 +151,3 @@ SELECT
 FROM goods_return_grns r
 ORDER BY r.created_at DESC;
 
--- name: GenerateGoodsReturnGRNNumber :one
-SELECT generate_goods_return_grn_number();

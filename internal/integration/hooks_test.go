@@ -42,33 +42,28 @@ func newTxHooks(ledger Ledger, postedAt time.Time) *Hooks {
 	})
 }
 
-// TestInventoryAdjustmentTxPostsInCallerTx: the Tx variant posts the same
-// journal as HandleInventoryAdjustmentPosted, through PostJournalInTx on the
-// given transaction.
-func TestInventoryAdjustmentTxPostsInCallerTx(t *testing.T) {
+// TestInventoryAdjustmentPostsInCallerTx: the journal is posted on the given
+// transaction, for the user of the movement.
+func TestInventoryAdjustmentPostsInCallerTx(t *testing.T) {
 	postedAt := time.Date(2026, 7, 30, 9, 0, 0, 0, time.UTC)
-	plain := &ledgerCapture{}
-	txLedger := &txLedgerCapture{t: t}
+	ledger := &txLedgerCapture{t: t}
 	callerTx := &hooksFakeTx{}
-
-	for _, evt := range []inventory.AdjustmentPostedEvent{
-		{Code: "DO-1-C-7", ProductID: 7, Qty: -2, UnitCost: 25, PostedAt: postedAt, RefModule: "DELIVERY", RefID: "1", ActorID: 3},
-		{Code: "DO-1-X-7", ProductID: 7, Qty: 2, UnitCost: 25, PostedAt: postedAt, RefModule: "DELIVERY", RefID: "1", ActorID: 3},
-		{Code: "RDO-R1-C-3", ProductID: 7, Qty: 3, UnitCost: 25, PostedAt: postedAt, RefModule: "RETURN_DELIVERY", RefID: "4", ActorID: 3},
+	for _, tc := range []struct {
+		evt           inventory.AdjustmentPostedEvent
+		debit, credit int64
+		amount        float64
+	}{
+		{inventory.AdjustmentPostedEvent{Code: "DO-1-C-7", Qty: -2}, 42, 40, 50},
+		{inventory.AdjustmentPostedEvent{Code: "DO-1-X-7", Qty: 2}, 40, 41, 50},
+		{inventory.AdjustmentPostedEvent{Code: "RDO-R1-C-3", Qty: 3, RefModule: "RETURN_DELIVERY", RefID: "4"}, 40, 50, 75},
 	} {
-		require.NoError(t, newTxHooks(plain, postedAt).HandleInventoryAdjustmentPosted(context.Background(), evt))
-		require.NoError(t, newTxHooks(txLedger, postedAt).HandleInventoryAdjustmentPostedTx(context.Background(), callerTx, evt))
-	}
-	require.Len(t, txLedger.postings, 3)
-	for i := range txLedger.postings {
-		// The in-transaction audit row needs a real actor: the movement's.
-		require.Equal(t, int64(3), txLedger.postings[i].PostedBy)
-		require.Zero(t, plain.postings[i].PostedBy, "the plain variant is unchanged")
-		txLedger.postings[i].PostedBy = 0
-	}
-	require.Equal(t, plain.postings, txLedger.postings, "otherwise the Tx variant posts the same journals")
-	for _, tx := range txLedger.txs {
-		require.Same(t, callerTx, tx, "on the caller's transaction")
+		tc.evt.ProductID, tc.evt.UnitCost, tc.evt.PostedAt, tc.evt.ActorID = 7, 25, postedAt, 3
+		ledger.postings, ledger.txs = nil, nil
+		require.NoError(t, newTxHooks(ledger, postedAt).HandleInventoryAdjustmentPosted(context.Background(), callerTx, tc.evt))
+		require.Len(t, ledger.postings, 1)
+		require.Same(t, callerTx, ledger.txs[0])
+		require.EqualValues(t, 3, ledger.postings[0].PostedBy)
+		require.Equal(t, []journals.PostingLineInput{{AccountID: tc.debit, Debit: tc.amount}, {AccountID: tc.credit, Credit: tc.amount}}, ledger.postings[0].Lines)
 	}
 }
 
@@ -78,7 +73,7 @@ func TestInventoryAdjustmentTxPostsInCallerTx(t *testing.T) {
 func TestInventoryAdjustmentTxSourceConflictFails(t *testing.T) {
 	postedAt := time.Date(2026, 7, 30, 9, 0, 0, 0, time.UTC)
 	txLedger := &txLedgerCapture{t: t, err: accountingshared.ErrSourceAlreadyLinked}
-	err := newTxHooks(txLedger, postedAt).HandleInventoryAdjustmentPostedTx(context.Background(), &hooksFakeTx{},
+	err := newTxHooks(txLedger, postedAt).HandleInventoryAdjustmentPosted(context.Background(), &hooksFakeTx{},
 		inventory.AdjustmentPostedEvent{Code: "DO-1-C-7", ProductID: 7, Qty: -2, UnitCost: 25, PostedAt: postedAt, RefModule: "DELIVERY", RefID: "1"})
 	require.ErrorIs(t, err, accountingshared.ErrSourceAlreadyLinked)
 }
@@ -87,7 +82,7 @@ func TestInventoryAdjustmentTxSourceConflictFails(t *testing.T) {
 // post on the caller's transaction is an error, not a silent skip.
 func TestInventoryAdjustmentTxNeedsTransactionalLedger(t *testing.T) {
 	postedAt := time.Date(2026, 7, 30, 9, 0, 0, 0, time.UTC)
-	err := newTxHooks(&ledgerCapture{}, postedAt).HandleInventoryAdjustmentPostedTx(context.Background(), &hooksFakeTx{},
+	err := newTxHooks(&ledgerCapture{}, postedAt).HandleInventoryAdjustmentPosted(context.Background(), &hooksFakeTx{},
 		inventory.AdjustmentPostedEvent{Code: "DO-1-C-7", ProductID: 7, Qty: -2, UnitCost: 25, PostedAt: postedAt, RefModule: "DELIVERY", RefID: "1"})
 	require.ErrorContains(t, err, "caller transaction")
 }

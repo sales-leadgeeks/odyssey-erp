@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -43,22 +44,27 @@ type TxRepository interface {
 	// the same remaining quantity.
 	ValidateGRNQuantities(ctx context.Context, poID, supplierID int64, lines []GRNLineInput) error
 	InsertGRNLine(ctx context.Context, line GRNLine) error
-	UpdateGRNStatus(ctx context.Context, id int64, status GRNStatus) error
+	// PostGRNHeader locks a draft receipt and marks it as posted,
+	// ErrInvalidState when it is no draft. A second posting waits for the first.
+	PostGRNHeader(ctx context.Context, id, companyID int64) error
 
 	// Goods return operations
 	CreateGoodsReturnGRN(ctx context.Context, ret GoodsReturnGRN) (int64, error)
 	InsertGoodsReturnGRNLine(ctx context.Context, line GoodsReturnGRNLine) error
 	ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID int64) error
 	CancelGoodsReturnGRN(ctx context.Context, id int64, actorID int64) error
-	GenerateGoodsReturnGRNNumber(ctx context.Context) (string, error)
+
+	// PGXTx is the transaction, for stock and ledger.
+	PGXTx() pgx.Tx
 }
 
-// GRNCreateRepositoryPort exposes the receipt-specific transaction policy.
-// Receipt creation uses READ COMMITTED so the aggregate query observes rows
-// committed by a concurrent receipt after its locked PO row is released. The
-// normal procurement transaction path intentionally remains REPEATABLE READ.
-type GRNCreateRepositoryPort interface {
-	WithGRNCreateTx(ctx context.Context, fn func(context.Context, TxRepository) error) error
+// ReadCommittedRepositoryPort is for transactions that lock what they change
+// before they read it: a receipt locks its purchase order and then counts what
+// has been received, a posting locks its document and then the stock. Waiting
+// for the lock has to show them what the other one did. The usual transaction
+// is REPEATABLE READ and fails there instead.
+type ReadCommittedRepositoryPort interface {
+	WithReadCommittedTx(ctx context.Context, fn func(context.Context, TxRepository) error) error
 }
 
 type txRepo struct {
@@ -83,10 +89,8 @@ func (r *Repository) WithTx(ctx context.Context, fn func(context.Context, TxRepo
 	return tx.Commit(ctx)
 }
 
-// WithGRNCreateTx runs receipt allocation in a READ COMMITTED transaction.
-// ValidateGRNQuantities locks the parent PO row before reading cumulative
-// receipt quantities, so each receipt sees the prior committed allocation.
-func (r *Repository) WithGRNCreateTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
+// WithReadCommittedTx implements ReadCommittedRepositoryPort.
+func (r *Repository) WithReadCommittedTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
@@ -285,8 +289,13 @@ func (r *Repository) GetGRN(ctx context.Context, id int64) (GoodsReceipt, []GRNL
 }
 
 // POExistsByNumber checks if a PO with the given number already exists.
-func (r *Repository) POExistsByNumber(ctx context.Context, number string) (bool, error) {
-	return r.queries.POExistsByNumber(ctx, number)
+func (r *Repository) POExistsByNumber(ctx context.Context, companyID int64, number string) (bool, error) {
+	return r.queries.POExistsByNumber(ctx, sqlc.POExistsByNumberParams{Number: number, CompanyID: companyID})
+}
+
+// NextNumber implements RepositoryPort.
+func (r *Repository) NextNumber(ctx context.Context, series shared.DocumentSeries, companyID int64) (string, error) {
+	return shared.NextDocumentNumber(ctx, r.pool, series, companyID, time.Now())
 }
 
 // ListPOs returns purchase orders with supplier name and total.
@@ -758,11 +767,19 @@ func (tx *txRepo) InsertGRNLine(ctx context.Context, line GRNLine) error {
 	return err
 }
 
-func (tx *txRepo) UpdateGRNStatus(ctx context.Context, id int64, status GRNStatus) error {
-	return tx.queries.UpdateGRNStatus(ctx, sqlc.UpdateGRNStatusParams{
-		Status: string(status),
-		ID:     id,
-	})
+// PGXTx implements TxRepository.
+func (tx *txRepo) PGXTx() pgx.Tx { return tx.tx }
+
+// changedOne turns "no row was in that state" into ErrInvalidState.
+func changedOne(rows int64, err error) error {
+	if err == nil && rows == 0 {
+		return ErrInvalidState
+	}
+	return err
+}
+
+func (tx *txRepo) PostGRNHeader(ctx context.Context, id, companyID int64) error {
+	return changedOne(tx.queries.PostGRNHeader(ctx, sqlc.PostGRNHeaderParams{ID: id, CompanyID: companyID}))
 }
 
 func (tx *txRepo) CreateGoodsReturnGRN(ctx context.Context, ret GoodsReturnGRN) (int64, error) {
@@ -794,21 +811,17 @@ func (tx *txRepo) InsertGoodsReturnGRNLine(ctx context.Context, line GoodsReturn
 }
 
 func (tx *txRepo) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID int64) error {
-	return tx.queries.ConfirmGoodsReturnGRN(ctx, sqlc.ConfirmGoodsReturnGRNParams{
+	return changedOne(tx.queries.ConfirmGoodsReturnGRN(ctx, sqlc.ConfirmGoodsReturnGRNParams{
 		ID:          id,
 		ConfirmedBy: pgtype.Int8{Int64: actorID, Valid: true},
-	})
+	}))
 }
 
 func (tx *txRepo) CancelGoodsReturnGRN(ctx context.Context, id int64, actorID int64) error {
-	return tx.queries.CancelGoodsReturnGRN(ctx, sqlc.CancelGoodsReturnGRNParams{
+	return changedOne(tx.queries.CancelGoodsReturnGRN(ctx, sqlc.CancelGoodsReturnGRNParams{
 		ID:       id,
 		VoidedBy: pgtype.Int8{Int64: actorID, Valid: true},
-	})
-}
-
-func (tx *txRepo) GenerateGoodsReturnGRNNumber(ctx context.Context) (string, error) {
-	return tx.queries.GenerateGoodsReturnGRNNumber(ctx)
+	}))
 }
 
 func (r *Repository) GetGoodsReturnGRN(ctx context.Context, id int64) (GoodsReturnGRN, []GoodsReturnGRNLine, error) {

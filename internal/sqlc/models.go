@@ -3213,6 +3213,7 @@ type InventoryAdjustmentLine struct {
 	ProductID    int32          `json:"product_id"`
 	Qty          pgtype.Numeric `json:"qty"`
 	Note         string         `json:"note"`
+	UnitCost     pgtype.Numeric `json:"unit_cost"`
 }
 
 type InventoryBalance struct {

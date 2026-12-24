@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type memoryAPRepo struct {
@@ -570,7 +571,11 @@ func (s *stubProcRepo) ListGRNs(ctx context.Context, limit, offset int, filters 
 	return nil, 0, nil
 }
 
-func (s *stubProcRepo) POExistsByNumber(ctx context.Context, number string) (bool, error) {
+func (s *stubProcRepo) NextNumber(context.Context, shared.DocumentSeries, int64) (string, error) {
+	return "TEST-1", nil
+}
+
+func (s *stubProcRepo) POExistsByNumber(ctx context.Context, companyID int64, number string) (bool, error) {
 	return false, nil
 }
 

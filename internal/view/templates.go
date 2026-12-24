@@ -124,6 +124,9 @@ func NewEngine(opts ...Option) (*Engine, error) {
 				f, _ := n.Float64Value()
 				return printer.Sprintf("%.2f", f.Float64)
 			}
+			if f, ok := v.(*float64); ok && f != nil {
+				return printer.Sprintf("%.2f", *f)
+			}
 			return printer.Sprintf("%.2f", v)
 		},
 		"formatCurrency": func(currency string, v any) string {

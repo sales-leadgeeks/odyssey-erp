@@ -26,6 +26,9 @@ func NewRepository(db db) Repository {
 	return &repository{db: db}
 }
 
+// OnTx returns the repository reading on the transaction.
+func (r *repository) OnTx(tx pgx.Tx) Repository { return &repository{db: tx} }
+
 // FindOpenPeriodByDate returns the open period covering the supplied date.
 func (r *repository) FindOpenPeriodByDate(ctx context.Context, date time.Time) (Period, error) {
 	var period Period

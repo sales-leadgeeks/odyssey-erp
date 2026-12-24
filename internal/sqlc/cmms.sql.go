@@ -50,22 +50,6 @@ func (q *Queries) CompleteWorkOrder(ctx context.Context, arg CompleteWorkOrderPa
 	return result.RowsAffected(), nil
 }
 
-const countWorkOrdersWithPrefix = `-- name: CountWorkOrdersWithPrefix :one
-SELECT COUNT(*) FROM work_orders WHERE company_id = $1 AND number LIKE $2 || '%'
-`
-
-type CountWorkOrdersWithPrefixParams struct {
-	CompanyID int64       `json:"company_id"`
-	Column2   pgtype.Text `json:"column_2"`
-}
-
-func (q *Queries) CountWorkOrdersWithPrefix(ctx context.Context, arg CountWorkOrdersWithPrefixParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countWorkOrdersWithPrefix, arg.CompanyID, arg.Column2)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createIoTSensor = `-- name: CreateIoTSensor :one
 INSERT INTO cmms_iot_sensors (
     company_id, asset_id, sensor_code, sensor_type, status
@@ -1947,6 +1931,18 @@ func (q *Queries) ListWorkOrders(ctx context.Context, arg ListWorkOrdersParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const nextWorkOrderNumber = `-- name: NextWorkOrderNumber :one
+SELECT next_document_number('work_orders', 'number', $1::bigint, 'WO', TO_CHAR(NOW(), 'YYYY'), 5)::text
+`
+
+// WO-<year>-<number>
+func (q *Queries) NextWorkOrderNumber(ctx context.Context, companyID int64) (string, error) {
+	row := q.db.QueryRow(ctx, nextWorkOrderNumber, companyID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const resolvePredictiveAlert = `-- name: ResolvePredictiveAlert :exec

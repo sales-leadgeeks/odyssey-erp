@@ -46,8 +46,11 @@ type ProductionExecutor struct {
 	accounting ManufacturingAccounting
 	holds      inventory.HoldChecker
 }
+
+// ManufacturingAccounting posts on the transaction of the production, so that
+// neither exists without the other.
 type ManufacturingAccounting interface {
-	PostWIPToFinishedGoods(context.Context, int64, float64) error
+	PostWIPToFinishedGoods(ctx context.Context, tx pgx.Tx, eventID, actorID int64, amount float64) error
 }
 
 func NewProductionExecutor(pool *pgxpool.Pool, stock *inventory.Service) *ProductionExecutor {
@@ -258,7 +261,7 @@ func (e *ProductionExecutor) Complete(ctx context.Context, input CompletionInput
 		return WorkOrder{}, err
 	}
 	if e.accounting != nil {
-		if err := e.accounting.PostWIPToFinishedGoods(ctx, eventID, materialCost); err != nil {
+		if err := e.accounting.PostWIPToFinishedGoods(ctx, tx, eventID, input.ActorID, materialCost); err != nil {
 			return WorkOrder{}, err
 		}
 	}

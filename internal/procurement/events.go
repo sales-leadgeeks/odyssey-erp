@@ -3,6 +3,8 @@ package procurement
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // GRNLineEvent describes individual line values for integration mapping.
@@ -19,7 +21,9 @@ type GRNPostedEvent struct {
 	SupplierID  int64
 	WarehouseID int64
 	ReceivedAt  time.Time
-	Lines       []GRNLineEvent
+	// PostedBy is the posting user; the journal and its audit row record it.
+	PostedBy int64
+	Lines    []GRNLineEvent
 }
 
 // APInvoicePostedEvent contains metadata for AP invoice postings.
@@ -79,7 +83,8 @@ type DebitNotePostedEvent struct {
 
 // IntegrationHandler receives procurement domain events for ledger integration.
 type IntegrationHandler interface {
-	HandleGRNPosted(ctx context.Context, evt GRNPostedEvent) error
+	// HandleGRNPosted posts on the transaction of the receipt.
+	HandleGRNPosted(ctx context.Context, tx pgx.Tx, evt GRNPostedEvent) error
 	HandleAPInvoicePosted(ctx context.Context, evt APInvoicePostedEvent) error
 	HandleAPPaymentPosted(ctx context.Context, evt APPaymentPostedEvent) error
 	HandleGoodsReturnConfirmed(ctx context.Context, evt GoodsReturnConfirmedEvent) error

@@ -25,6 +25,9 @@ func NewRepository(db db) Repository {
 	return &repository{db: db}
 }
 
+// OnTx returns the repository reading on the transaction.
+func (r *repository) OnTx(tx pgx.Tx) Repository { return &repository{db: tx} }
+
 // Get resolves an account mapping for the specified key.
 func (r *repository) Get(ctx context.Context, module, key string) (AccountMapping, error) {
 	if module == "" || key == "" {

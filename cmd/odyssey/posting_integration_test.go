@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
@@ -44,7 +45,7 @@ func (f *httpSuite) posted(module, source string, user int64) string {
 func TestDocumentsReachTheLedger(t *testing.T) {
 	f := newHTTPSuite(t)
 	company, _, supplier := f.company("A")
-	user := f.user("bookkeeper", company, "procurement.view", "procurement.edit", "finance.ap.view", "finance.ap.create", "finance.ap.post", "finance.ap.payment", "finance.ap.debit_note.create", "finance.ap.debit_note.post", "mrp.manage")
+	user := f.user("bookkeeper", company, "procurement.view", "procurement.edit", "finance.ap.view", "finance.ap.create", "finance.ap.post", "finance.ap.payment", "finance.ap.debit_note.create", "finance.ap.debit_note.post")
 	c := f.signIn("bookkeeper")
 	unit := f.id(`INSERT INTO units(code,name) VALUES($1,'Unit') RETURNING id`, "U"+f.suffix)
 	category := f.id(`INSERT INTO categories(code,name) VALUES($1,'x') RETURNING id`, "C"+f.suffix)
@@ -54,10 +55,10 @@ func TestDocumentsReachTheLedger(t *testing.T) {
 	warehouse := f.warehouse(company, "W")
 	account := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, "L"+f.suffix[8:])
 	contra := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','LIABILITY') RETURNING id`, "M"+f.suffix[8:])
-	for _, m := range [][2]string{{"GRN", "grn.inventory"}, {"AP", "ap.payment.cash"}, {"AP", "ap.debit_note.ap"}, {"INVENTORY", "manufacturing.finished_goods.inventory"}} {
+	for _, m := range [][2]string{{"GRN", "grn.inventory"}, {"AP", "ap.payment.cash"}, {"AP", "ap.debit_note.ap"}} {
 		f.mapping(m[0], m[1], account)
 	}
-	for _, m := range [][2]string{{"GRN", "grn.grir"}, {"AP", "ap.payment.ap"}, {"AP", "ap.debit_note.expense"}, {"AP", "ap.debit_note.inventory"}, {"INVENTORY", "manufacturing.wip.inventory"}} {
+	for _, m := range [][2]string{{"GRN", "grn.grir"}, {"AP", "ap.payment.ap"}, {"AP", "ap.debit_note.expense"}, {"AP", "ap.debit_note.inventory"}} {
 		f.mapping(m[0], m[1], contra)
 	}
 
@@ -100,6 +101,44 @@ func TestAPostingWithoutAUserIsStillPosted(t *testing.T) {
 		Lines: []journals.PostingLineInput{{AccountID: account, Debit: 5, CompanyID: &company}, {AccountID: account, Credit: 5, CompanyID: &company}}})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM journal_entries WHERE id=$1 AND status='POSTED' AND posted_by IS NULL`, entry.ID))
+	require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+		_, err := service.PostJournalInTx(t.Context(), tx, journals.PostingInput{PeriodID: ledger, Date: time.Date(2082, 1, 5, 0, 0, 0, 0, time.UTC), SourceModule: "SUITE", SourceID: uuid.New(), Memo: "nightly",
+			Lines: []journals.PostingLineInput{{AccountID: account, Debit: 5, CompanyID: &company}, {AccountID: account, Credit: 5, CompanyID: &company}}})
+		return err
+	}))
+}
+
+// TestProductionReachesTheLedger issues material and completes a work order:
+// stock, cost and journal belong together, and the material keeps its value on
+// the way.
+func TestProductionReachesTheLedger(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	user, c := f.everything("planner", company)
+	material, article := f.product(company, "MAT"), f.product(company, "ART")
+	store, wip := f.warehouse(company, "S"), f.warehouse(company, "Q")
+	account := func(code string) int64 {
+		return f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, code+f.suffix[8:])
+	}
+	f.mapping("INVENTORY", "manufacturing.finished_goods.inventory", account("F"))
+	f.mapping("INVENTORY", "manufacturing.wip.inventory", account("W"))
+	f.exec(`INSERT INTO inventory_balances(warehouse_id,product_id,qty,avg_cost) VALUES($1,$2,10,30)`, store, material)
+	f.exec(`INSERT INTO mrp_wip_locations(company_id,warehouse_id,wip_warehouse_id,name,created_by) VALUES($1,$2,$3,'WIP',$4)`, company, store, wip, user)
+	bom := f.id(`INSERT INTO mrp_boms(company_id,product_id,version,effective_from,revision_status,created_by) VALUES($1,$2,1,'2020-01-01','DRAFT',$3) RETURNING id`, company, article, user)
+	f.exec(`INSERT INTO mrp_bom_lines(bom_id,component_product_id,quantity) VALUES($1,$2,2)`, bom, material)
+	f.exec(`UPDATE mrp_boms SET revision_status='APPROVED', approved_by=$2, approved_at=NOW() WHERE id=$1`, bom, user)
+	order := f.id(`INSERT INTO mrp_work_orders(company_id,number,product_id,bom_id,warehouse_id,planned_qty,status,created_by) VALUES($1,$2,$3,$4,$5,3,'IN_PROGRESS',$6) RETURNING id`, company, "WO"+f.suffix, article, bom, store, user)
+	path := fmt.Sprintf("/mrp/work-orders/%d", order)
+	keyed := func(path, body string) int {
+		c.key = fmt.Sprint(time.Now().UnixNano())
+		return c.sendJSON(http.MethodPost, path, body).Code
+	}
+	require.Less(t, keyed(path+"/materials/issue", fmt.Sprintf(`{"product_id":%d,"quantity":4}`, material)), 300)
+	require.Equal(t, "4@30", f.text(`SELECT qty::float8||'@'||avg_cost::float8 FROM inventory_balances WHERE warehouse_id=$1 AND product_id=$2`, wip, material))
+	require.Less(t, keyed(path+"/complete", `{"quantity":2}`), 300)
+	require.Equal(t, "2@60", f.text(`SELECT qty::float8||'@'||avg_cost::float8 FROM inventory_balances WHERE warehouse_id=$1 AND product_id=$2`, store, article))
+	event := f.id(`SELECT id FROM mrp_production_events WHERE work_order_id=$1 AND event_type='COMPLETE'`, order)
+	require.Equal(t, "1 entry, 120/120, by user, 1 audited", f.posted("MRP.PRODUCTION_RECEIPT", fmt.Sprintf("MRP-RECEIPT:%d", event), user))
 }
 
 // TestSimultaneousReversalsDoNotWaitForEachOther uses a pool smaller than the

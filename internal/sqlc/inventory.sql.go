@@ -11,6 +11,46 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const averageCostElsewhere = `-- name: AverageCostElsewhere :one
+SELECT (SUM(b.qty * b.avg_cost) / NULLIF(SUM(b.qty), 0))::numeric(14,4) AS avg_cost
+FROM inventory_balances b
+JOIN warehouses w ON w.id = b.warehouse_id
+JOIN branches br ON br.id = w.branch_id
+WHERE b.product_id = $1 AND b.qty > 0 AND b.warehouse_id <> $2
+  AND br.company_id = (SELECT own.company_id FROM warehouses hw JOIN branches own ON own.id = hw.branch_id WHERE hw.id = $2)
+`
+
+type AverageCostElsewhereParams struct {
+	ProductID   int64 `json:"product_id"`
+	WarehouseID int64 `json:"warehouse_id"`
+}
+
+// The average cost of a product in the other warehouses of the company, null
+// when none of them has it.
+func (q *Queries) AverageCostElsewhere(ctx context.Context, arg AverageCostElsewhereParams) (pgtype.Numeric, error) {
+	row := q.db.QueryRow(ctx, averageCostElsewhere, arg.ProductID, arg.WarehouseID)
+	var avg_cost pgtype.Numeric
+	err := row.Scan(&avg_cost)
+	return avg_cost, err
+}
+
+const ensureBalance = `-- name: EnsureBalance :exec
+INSERT INTO inventory_balances (warehouse_id, product_id, qty, avg_cost, updated_at)
+VALUES ($1, $2, 0, 0, NOW())
+ON CONFLICT (warehouse_id, product_id) DO NOTHING
+`
+
+type EnsureBalanceParams struct {
+	WarehouseID int64 `json:"warehouse_id"`
+	ProductID   int64 `json:"product_id"`
+}
+
+// A row to lock, so that two first movements of a product wait for each other.
+func (q *Queries) EnsureBalance(ctx context.Context, arg EnsureBalanceParams) error {
+	_, err := q.db.Exec(ctx, ensureBalance, arg.WarehouseID, arg.ProductID)
+	return err
+}
+
 const getBalanceForUpdate = `-- name: GetBalanceForUpdate :one
 SELECT warehouse_id, product_id, qty, avg_cost, updated_at 
 FROM inventory_balances 
@@ -174,9 +214,10 @@ func (q *Queries) InsertCardEntry(ctx context.Context, arg InsertCardEntryParams
 
 const insertTransaction = `-- name: InsertTransaction :one
 INSERT INTO inventory_tx (
-    code, tx_type, warehouse_id, ref_module, ref_id, note, posted_at, created_by, created_at
+    code, tx_type, warehouse_id, ref_module, ref_id, note, posted_at, created_by, created_at, company_id
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, NOW()
+    $1, $2, $3, $4, $5, $6, $7, $8, NOW(),
+    (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $3)
 ) RETURNING id
 `
 

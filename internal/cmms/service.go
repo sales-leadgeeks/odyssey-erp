@@ -41,7 +41,7 @@ type ServiceRepository interface {
 	GetWorkOrder(ctx context.Context, id, companyID int64) (WorkOrder, error)
 	ListWorkOrders(ctx context.Context, filter ListWorkOrdersFilter) ([]WorkOrder, error)
 	UpdateWorkOrderStatus(ctx context.Context, id, companyID int64, from, to Status) (bool, error)
-	CountWorkOrdersWithPrefix(ctx context.Context, companyID int64, prefix string) (int64, error)
+	NextWorkOrderNumber(ctx context.Context, companyID int64) (string, error)
 	InsertTask(ctx context.Context, req CreateTaskRequest) (WorkOrderTask, error)
 	ListWorkOrderTasks(ctx context.Context, companyID, workOrderID int64) ([]WorkOrderTask, error)
 	InsertAsset(ctx context.Context, req CreateAssetRequest) (Asset, error)
@@ -182,7 +182,7 @@ func (s *Service) CreateWorkOrder(ctx context.Context, req CreateWorkOrderReques
 	}
 
 	// Generate work order number
-	number, err := s.generateWorkOrderNumber(ctx, req.CompanyID)
+	number, err := s.repo.NextWorkOrderNumber(ctx, req.CompanyID)
 	if err != nil {
 		return WorkOrder{}, err
 	}
@@ -193,17 +193,6 @@ func (s *Service) CreateWorkOrder(ctx context.Context, req CreateWorkOrderReques
 	}
 	s.record(ctx, req.ActorID, AuditEntityWorkOrder, "create", wo.ID, map[string]any{"number": wo.Number, "company_id": wo.CompanyID, "category": wo.Category})
 	return wo, nil
-}
-
-func (s *Service) generateWorkOrderNumber(ctx context.Context, companyID int64) (string, error) {
-	// Simple numbering: WO-YYYY-XXXXX
-	year := time.Now().Year()
-	prefix := fmt.Sprintf("WO-%d-", year)
-	count, err := s.repo.CountWorkOrdersWithPrefix(ctx, companyID, prefix)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%s%05d", prefix, count+1), nil
 }
 
 // GetWorkOrder loads a work order of the company; ErrWorkOrderNotFound for
@@ -542,7 +531,7 @@ func (s *Service) generateWorkOrderForSchedule(ctx context.Context, sched Preven
 		RequesterID: actorID,
 		ActorID:     actorID,
 	}
-	number, err := s.generateWorkOrderNumber(ctx, sched.CompanyID)
+	number, err := s.repo.NextWorkOrderNumber(ctx, sched.CompanyID)
 	if err != nil {
 		return WorkOrder{}, fmt.Errorf("number work order: %w", err)
 	}

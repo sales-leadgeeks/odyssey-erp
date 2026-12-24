@@ -985,19 +985,11 @@ func (tx *pgTxRepository) CreatePaymentAllocation(ctx context.Context, input Pay
 }
 
 func (tx *pgTxRepository) GenerateAPInvoiceNumber(ctx context.Context) (string, error) {
-	res, err := tx.q.GenerateAPInvoiceNumber(ctx)
-	if err != nil {
-		return "", err
-	}
-	return res.(string), nil
+	return tx.q.GenerateAPInvoiceNumber(ctx)
 }
 
 func (tx *pgTxRepository) GenerateAPPaymentNumber(ctx context.Context) (string, error) {
-	res, err := tx.q.GenerateAPPaymentNumber(ctx)
-	if err != nil {
-		return "", err
-	}
-	return res.(string), nil
+	return tx.q.GenerateAPPaymentNumber(ctx)
 }
 
 // Helpers

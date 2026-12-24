@@ -20,6 +20,12 @@ JOIN branches b ON b.id = w.branch_id
 WHERE b.company_id = @company_id
 ORDER BY st.created_at DESC;
 
+-- name: LockDraftStockTake :one
+SELECT id FROM inventory_stock_takes WHERE id = $1 AND status = 'DRAFT' FOR UPDATE;
+
+-- name: DeleteStockTakeLine :exec
+DELETE FROM inventory_stock_take_lines WHERE stock_take_id = $1 AND product_id = $2;
+
 -- name: InsertStockTakeLine :exec
 INSERT INTO inventory_stock_take_lines (
     stock_take_id, product_id, system_qty, physical_qty, note
@@ -31,12 +37,13 @@ INSERT INTO inventory_stock_take_lines (
 SELECT stl.*, p.name as product_name
 FROM inventory_stock_take_lines stl
 JOIN products p ON stl.product_id = p.id
-WHERE stl.stock_take_id = $1;
+WHERE stl.stock_take_id = $1
+ORDER BY stl.id;
 
--- name: UpdateStockTakeStatus :exec
+-- name: PostStockTakeHeader :execrows
 UPDATE inventory_stock_takes
-SET status = $2, posted_by = $3, posted_at = $4
-WHERE id = $1;
+SET status = 'POSTED', posted_by = $2, posted_at = $3
+WHERE id = $1 AND status = 'DRAFT';
 
 -- name: GetStockValuation :many
 SELECT b.warehouse_id, w.name as warehouse_name, b.product_id, p.name as product_name, p.sku, b.qty, b.avg_cost, (b.qty * b.avg_cost)::numeric(14,2) as total_value

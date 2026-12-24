@@ -3,6 +3,8 @@ package inventory
 import (
 	"errors"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // TransactionType enumerates supported inventory movements.
@@ -83,6 +85,10 @@ type AdjustmentInput struct {
 	// a physical sub-ledger and post their own accounting entry in the caller's
 	// transaction (for example, manufacturing WIP).
 	SkipIntegration bool
+	// CostFromStock values a positive quantity without a UnitCost at the
+	// average cost of the stock it joins, and refuses it when there is none.
+	// Without it such a quantity is booked at zero.
+	CostFromStock bool
 	// SkipHoldCheck is set only by PostStockTake; a stock take records what is
 	// physically there and must not be blocked by a hold.
 	SkipHoldCheck bool
@@ -95,7 +101,6 @@ type TransferInput struct {
 	Qty          float64
 	SrcWarehouse int64
 	DstWarehouse int64
-	UnitCost     float64
 	Note         string
 	ActorID      int64
 	RefModule    string
@@ -179,6 +184,7 @@ type StockAdjustmentLine struct {
 	ProductID    int64
 	ProductName  string
 	Qty          float64
+	UnitCost     *float64 // nil: the average cost
 	Note         string
 }
 
@@ -294,9 +300,9 @@ type StockTakeLineInsert struct {
 	Note        string
 }
 
-type StockTakeStatusUpdate struct {
+// DocumentPosting turns a draft stock document into a posted one.
+type DocumentPosting struct {
 	ID       int64
-	Status   StockTakeStatus
 	PostedBy int64
 	PostedAt time.Time
 }
@@ -314,14 +320,8 @@ type AdjustmentLineInsert struct {
 	AdjustmentID int64
 	ProductID    int64
 	Qty          float64
+	UnitCost     *float64
 	Note         string
-}
-
-type AdjustmentStatusUpdate struct {
-	ID       int64
-	Status   StockAdjustmentStatus
-	PostedBy int64
-	PostedAt time.Time
 }
 
 type StockBalanceQuery struct {
@@ -351,3 +351,25 @@ var ErrInvalidQuantity = errors.New("inventory: quantity must be non zero")
 
 // ErrInvalidUnitCost indicates invalid cost value.
 var ErrInvalidUnitCost = errors.New("inventory: unit cost must be >= 0")
+
+// ErrCostUnknown refuses goods that would enter stock without a value.
+var ErrCostUnknown = errors.New("inventory: unit cost unknown")
+
+// ErrSameWarehouse refuses a transfer that goes nowhere.
+var ErrSameWarehouse = errors.New("inventory: source and destination warehouse must differ")
+
+// ErrNoLines refuses to post an empty document.
+var ErrNoLines = errors.New("inventory: document has no lines")
+
+// ErrNotDraft refuses a change to a stock document that is no longer a draft.
+var ErrNotDraft = errors.New("inventory: document is not a draft")
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrNegativeStock, "There is not enough stock.")
+	shared.RegisterUserSafeMessage(ErrInvalidQuantity, "The quantity cannot be zero.")
+	shared.RegisterUserSafeMessage(ErrInvalidUnitCost, "The unit cost cannot be negative.")
+	shared.RegisterUserSafeMessage(ErrCostUnknown, "This product has no stock to take a cost from. Add it with an adjustment that states its unit cost.")
+	shared.RegisterUserSafeMessage(ErrSameWarehouse, "Choose two different warehouses.")
+	shared.RegisterUserSafeMessage(ErrNoLines, "Add at least one product first.")
+	shared.RegisterUserSafeMessage(ErrNotDraft, "This document has been posted or cancelled already.")
+}
