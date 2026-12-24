@@ -26,6 +26,7 @@ type plPDFExporter interface {
 
 // ProfitLossHandler wires HTTP interactions for the consolidated P&L feature.
 type ProfitLossHandler struct {
+	groups      GroupLister
 	logger      *slog.Logger
 	service     *consol.ProfitLossService
 	templates   *view.Engine
@@ -121,7 +122,7 @@ func (h *ProfitLossHandler) HandleGet(w http.ResponseWriter, r *http.Request) {
 				return vm, nil
 			})
 			if err != nil {
-				errors["general"] = shared.UserSafeMessage(err)
+				errors["general"] = message(err)
 			} else if result != nil {
 				if builtVM, ok := result.(ConsolPLViewModel); ok {
 					vm = builtVM
@@ -130,6 +131,7 @@ func (h *ProfitLossHandler) HandleGet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	vm.Groups = groupsOf(r, h.groups)
 	data := view.TemplateData{
 		Title:       "Consolidated Profit & Loss",
 		CSRFToken:   csrfToken,
@@ -153,7 +155,7 @@ func (h *ProfitLossHandler) HandleExportCSV(w http.ResponseWriter, r *http.Reque
 	report, warnings, err := h.service.Build(r.Context(), filters)
 	if err != nil {
 		h.logger.Error("build consol pl csv", slog.Any("error", err))
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
+		shared.WriteHTTPError(w, http.StatusBadRequest, message(err))
 		return
 	}
 	vm := NewConsolPLViewModel(report, warnings)

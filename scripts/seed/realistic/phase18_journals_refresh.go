@@ -1258,7 +1258,6 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 				"mv_cashflow_monthly",
 				"mv_ar_aging",
 				"mv_ap_aging",
-				"mv_consol_balances",
 			}
 
 			for _, v := range views {

@@ -12,7 +12,7 @@ import (
 )
 
 const activeConsolidationPeriod = `-- name: ActiveConsolidationPeriod :one
-SELECT code FROM periods
+SELECT TO_CHAR(start_date, 'YYYY-MM')::text AS month FROM periods
 WHERE status = 'OPEN_CONSOL' OR start_date <= CURRENT_DATE
 ORDER BY (status = 'OPEN_CONSOL') DESC, start_date DESC
 LIMIT 1
@@ -22,111 +22,63 @@ LIMIT 1
 // nothing in the application sets the mark.
 func (q *Queries) ActiveConsolidationPeriod(ctx context.Context) (string, error) {
 	row := q.db.QueryRow(ctx, activeConsolidationPeriod)
-	var code string
-	err := row.Scan(&code)
-	return code, err
+	var month string
+	err := row.Scan(&month)
+	return month, err
 }
 
-const balances = `-- name: Balances :many
-SELECT mv.group_account_id,
-       ga.code,
-       ga.name,
-       mv.local_ccy_amt::float8 AS local_ccy_amt,
-       mv.group_ccy_amt::float8 AS group_ccy_amt,
-       mv.members
-FROM mv_consol_balances mv
-JOIN consol_group_accounts ga ON ga.id = mv.group_account_id
-WHERE mv.group_id = $1 AND mv.period_id = $2
+const consolAmounts = `-- name: ConsolAmounts :many
+WITH amounts AS (
+    SELECT am.group_account_id, cm.company_id, SUM(jl.debit - jl.credit) AS amount
+    FROM consol_members cm
+    JOIN journal_lines jl ON jl.dim_company_id = cm.company_id
+    JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED' AND je.date <= $1::date
+        AND ($2::date IS NULL OR je.date >= $2::date)
+    JOIN account_map am ON am.group_id = cm.group_id AND am.company_id = cm.company_id AND am.local_account_id = jl.account_id
+    WHERE cm.group_id = $3 AND cm.enabled
+    GROUP BY am.group_account_id, cm.company_id
+)
+SELECT ga.id, ga.code, ga.name, ga.type, SUM(x.amount)::float8 AS amount,
+    JSONB_AGG(JSONB_BUILD_OBJECT('company_id', c.id, 'company_name', c.name, 'local_ccy_amt', x.amount) ORDER BY c.name, c.id) AS members
+FROM amounts x
+JOIN consol_group_accounts ga ON ga.id = x.group_account_id
+JOIN companies c ON c.id = x.company_id
+GROUP BY ga.id
 ORDER BY ga.code
 `
 
-type BalancesParams struct {
-	GroupID  int64 `json:"group_id"`
-	PeriodID int64 `json:"period_id"`
+type ConsolAmountsParams struct {
+	ToDate   pgtype.Date `json:"to_date"`
+	FromDate pgtype.Date `json:"from_date"`
+	GroupID  int64       `json:"group_id"`
 }
 
-type BalancesRow struct {
-	GroupAccountID int64   `json:"group_account_id"`
-	Code           string  `json:"code"`
-	Name           string  `json:"name"`
-	LocalCcyAmt    float64 `json:"local_ccy_amt"`
-	GroupCcyAmt    float64 `json:"group_ccy_amt"`
-	Members        []byte  `json:"members"`
+type ConsolAmountsRow struct {
+	ID      int64       `json:"id"`
+	Code    string      `json:"code"`
+	Name    string      `json:"name"`
+	Type    AccountType `json:"type"`
+	Amount  float64     `json:"amount"`
+	Members []byte      `json:"members"`
 }
 
-func (q *Queries) Balances(ctx context.Context, arg BalancesParams) ([]BalancesRow, error) {
-	rows, err := q.db.Query(ctx, balances, arg.GroupID, arg.PeriodID)
+// What the members have in each group account, debit less credit, in their own currency.
+// Without from_date it is the balance on to_date.
+func (q *Queries) ConsolAmounts(ctx context.Context, arg ConsolAmountsParams) ([]ConsolAmountsRow, error) {
+	rows, err := q.db.Query(ctx, consolAmounts, arg.ToDate, arg.FromDate, arg.GroupID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BalancesRow
+	var items []ConsolAmountsRow
 	for rows.Next() {
-		var i BalancesRow
+		var i ConsolAmountsRow
 		if err := rows.Scan(
-			&i.GroupAccountID,
-			&i.Code,
-			&i.Name,
-			&i.LocalCcyAmt,
-			&i.GroupCcyAmt,
-			&i.Members,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const consolBalancesByType = `-- name: ConsolBalancesByType :many
-SELECT
-    mv.group_account_id,
-    ga.code,
-    ga.name,
-    ga.type,
-    mv.local_ccy_amt::float8 AS local_ccy_amt,
-    mv.group_ccy_amt::float8 AS group_ccy_amt,
-    mv.members
-FROM mv_consol_balances mv
-JOIN consol_group_accounts ga ON ga.id = mv.group_account_id
-WHERE mv.group_id = $1 AND mv.period_id = $2
-ORDER BY ga.code
-`
-
-type ConsolBalancesByTypeParams struct {
-	GroupID  int64 `json:"group_id"`
-	PeriodID int64 `json:"period_id"`
-}
-
-type ConsolBalancesByTypeRow struct {
-	GroupAccountID int64       `json:"group_account_id"`
-	Code           string      `json:"code"`
-	Name           string      `json:"name"`
-	Type           AccountType `json:"type"`
-	LocalCcyAmt    float64     `json:"local_ccy_amt"`
-	GroupCcyAmt    float64     `json:"group_ccy_amt"`
-	Members        []byte      `json:"members"`
-}
-
-func (q *Queries) ConsolBalancesByType(ctx context.Context, arg ConsolBalancesByTypeParams) ([]ConsolBalancesByTypeRow, error) {
-	rows, err := q.db.Query(ctx, consolBalancesByType, arg.GroupID, arg.PeriodID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ConsolBalancesByTypeRow
-	for rows.Next() {
-		var i ConsolBalancesByTypeRow
-		if err := rows.Scan(
-			&i.GroupAccountID,
+			&i.ID,
 			&i.Code,
 			&i.Name,
 			&i.Type,
-			&i.LocalCcyAmt,
-			&i.GroupCcyAmt,
+			&i.Amount,
 			&i.Members,
 		); err != nil {
 			return nil, err
@@ -139,15 +91,109 @@ func (q *Queries) ConsolBalancesByType(ctx context.Context, arg ConsolBalancesBy
 	return items, nil
 }
 
-const findPeriodID = `-- name: FindPeriodID :one
-SELECT id FROM periods WHERE code = $1
+const consolGroupsOf = `-- name: ConsolGroupsOf :many
+SELECT g.id, g.name
+FROM consol_groups g
+JOIN consol_members cm ON cm.group_id = g.id AND cm.enabled
+GROUP BY g.id
+HAVING BOOL_AND(cm.company_id = ANY($1::bigint[])) AND BOOL_OR(cm.company_id = $2::bigint)
+ORDER BY g.name, g.id
 `
 
-func (q *Queries) FindPeriodID(ctx context.Context, code string) (int64, error) {
-	row := q.db.QueryRow(ctx, findPeriodID, code)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
+type ConsolGroupsOfParams struct {
+	Companies []int64 `json:"companies"`
+	Current   int64   `json:"current"`
+}
+
+type ConsolGroupsOfRow struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// The groups whose members are all among the companies, one of them being current.
+func (q *Queries) ConsolGroupsOf(ctx context.Context, arg ConsolGroupsOfParams) ([]ConsolGroupsOfRow, error) {
+	rows, err := q.db.Query(ctx, consolGroupsOf, arg.Companies, arg.Current)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ConsolGroupsOfRow
+	for rows.Next() {
+		var i ConsolGroupsOfRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const consolUnmapped = `-- name: ConsolUnmapped :many
+SELECT c.name AS company, a.code, a.name, SUM(jl.debit - jl.credit)::float8 AS amount, COUNT(*) OVER () AS total
+FROM consol_members cm
+JOIN companies c ON c.id = cm.company_id
+JOIN journal_lines jl ON jl.dim_company_id = cm.company_id
+JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED' AND je.date <= $1::date
+    AND ($2::date IS NULL OR je.date >= $2::date)
+JOIN accounts a ON a.id = jl.account_id
+LEFT JOIN account_map am ON am.group_id = cm.group_id AND am.company_id = cm.company_id AND am.local_account_id = jl.account_id
+WHERE cm.group_id = $3 AND cm.enabled AND am.id IS NULL
+    AND (NOT $4::boolean OR a.type IN ('REVENUE', 'EXPENSE'))
+GROUP BY c.id, a.id
+HAVING SUM(jl.debit - jl.credit) <> 0
+ORDER BY c.name, a.code
+LIMIT 10
+`
+
+type ConsolUnmappedParams struct {
+	ToDate     pgtype.Date `json:"to_date"`
+	FromDate   pgtype.Date `json:"from_date"`
+	GroupID    int64       `json:"group_id"`
+	ResultOnly bool        `json:"result_only"`
+}
+
+type ConsolUnmappedRow struct {
+	Company string  `json:"company"`
+	Code    string  `json:"code"`
+	Name    string  `json:"name"`
+	Amount  float64 `json:"amount"`
+	Total   int64   `json:"total"`
+}
+
+// Accounts with a balance on to_date, or movements since from_date, that no group account
+// takes in: the statements lack them.
+func (q *Queries) ConsolUnmapped(ctx context.Context, arg ConsolUnmappedParams) ([]ConsolUnmappedRow, error) {
+	rows, err := q.db.Query(ctx, consolUnmapped,
+		arg.ToDate,
+		arg.FromDate,
+		arg.GroupID,
+		arg.ResultOnly,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ConsolUnmappedRow
+	for rows.Next() {
+		var i ConsolUnmappedRow
+		if err := rows.Scan(
+			&i.Company,
+			&i.Code,
+			&i.Name,
+			&i.Amount,
+			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const fxRateForPeriod = `-- name: FxRateForPeriod :one
@@ -212,10 +258,10 @@ func (q *Queries) ListGroupIDs(ctx context.Context) ([]int64, error) {
 }
 
 const memberCurrencies = `-- name: MemberCurrencies :many
-SELECT cm.company_id, 'IDR'::text as currency
+SELECT cm.company_id, c.base_currency::text AS currency
 FROM consol_members cm
 JOIN companies c ON c.id = cm.company_id
-WHERE cm.group_id = $1
+WHERE cm.group_id = $1 AND cm.enabled
 `
 
 type MemberCurrenciesRow struct {
@@ -275,16 +321,6 @@ func (q *Queries) Members(ctx context.Context, groupID int64) ([]MembersRow, err
 		return nil, err
 	}
 	return items, nil
-}
-
-const refreshConsolBalances = `-- name: RefreshConsolBalances :exec
-REFRESH MATERIALIZED VIEW mv_consol_balances
-`
-
-// mv_consol_balances is a materialized view: it can only be rebuilt whole.
-func (q *Queries) RefreshConsolBalances(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, refreshConsolBalances)
-	return err
 }
 
 const upsertFxRate = `-- name: UpsertFxRate :exec

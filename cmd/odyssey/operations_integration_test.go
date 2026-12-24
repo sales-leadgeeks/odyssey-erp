@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/banks"
-	"github.com/odyssey-erp/odyssey-erp/internal/consol"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
 
@@ -101,35 +100,6 @@ func TestBankImportSuggestsTheCompanysOwnInvoice(t *testing.T) {
 	require.NoError(t, repo.ConfirmStatement(t.Context(), company, statement))
 	require.Equal(t, fmt.Sprintf("ours:MATCHED:%d,theirs:UNMATCHED:0,fee:UNMATCHED:0", mine),
 		f.text(`SELECT string_agg(description||':'||status||':'||COALESCE(matched_doc_id,0), ',' ORDER BY id) FROM bank_statement_lines WHERE statement_id=$1`, statement))
-}
-
-func TestConsolidationAddsTheMembersUpToTheCent(t *testing.T) {
-	f := newHTTPSuite(t)
-	first, _, _ := f.company("A")
-	second, _, _ := f.company("B")
-	_, ledger := f.period(first, 2090, 4)
-	group := f.id(`INSERT INTO consol_groups(name,reporting_currency) VALUES($1,'IDR') RETURNING id`, "G"+f.suffix)
-	target := f.id(`INSERT INTO consol_group_accounts(group_id,code,name,type) VALUES($1,'1000','Cash','ASSET') RETURNING id`, group)
-	entry := f.id(`INSERT INTO journal_entries(period_id,date,source_module,memo,status) SELECT id,start_date,'SUITE','x','POSTED' FROM periods WHERE id=$1 RETURNING id`, ledger)
-	for company, amount := range map[int64]string{first: "10.25", second: "20.50"} {
-		account := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Cash','ASSET',$2) RETURNING id`, fmt.Sprintf("C%d%s", company, f.suffix[10:]), company)
-		f.exec(`INSERT INTO consol_members(group_id,company_id) VALUES($1,$2)`, group, company)
-		f.exec(`INSERT INTO account_map(group_id,company_id,local_account_id,group_account_id) VALUES($1,$2,$3,$4)`, group, company, account, target)
-		f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id) VALUES($1,$2,$3::numeric,0,$4)`, entry, account, amount, company)
-	}
-	repo := consol.NewRepository(f.pool)
-	require.NoError(t, repo.RebuildConsolidation(t.Context(), group, ledger))
-	rows, err := repo.Balances(t.Context(), group, ledger)
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.InDelta(t, 30.75, rows[0].GroupAmount, 0.0001)
-	members, err := consol.ParseMembers(rows[0].MembersJSON)
-	require.NoError(t, err)
-	require.Len(t, members, 2)
-	byType, err := repo.ConsolBalancesByType(t.Context(), group, f.text(`SELECT code FROM periods WHERE id=$1`, ledger), nil)
-	require.NoError(t, err)
-	require.Len(t, byType, 1)
-	require.InDelta(t, 30.75, byType[0].LocalAmount, 0.0001)
 }
 
 func TestRevaluationSeesWhatIsStillOwedInForeignCurrency(t *testing.T) {

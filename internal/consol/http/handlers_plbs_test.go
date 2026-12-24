@@ -75,9 +75,10 @@ type stubPLRepo struct {
 	groupCurrency    string
 	memberCurrencies map[int64]string
 	quotes           map[string]fx.Quote
+	unmapped         []string
 }
 
-func (r *stubPLRepo) ConsolBalancesByType(ctx context.Context, groupID int64, period string, entities []int64) ([]consol.ConsolBalanceByTypeQueryRow, error) {
+func (r *stubPLRepo) ConsolBalancesByType(ctx context.Context, groupID int64, period string) ([]consol.ConsolBalanceByTypeQueryRow, error) {
 	r.mu.Lock()
 	r.calls++
 	r.mu.Unlock()
@@ -94,6 +95,9 @@ func (r *stubPLRepo) GroupReportingCurrency(ctx context.Context, groupID int64) 
 }
 
 func (r *stubPLRepo) MemberCurrencies(ctx context.Context, groupID int64) (map[int64]string, error) {
+	if r.memberCurrencies == nil {
+		return map[int64]string{1: "USD", 2: "USD"}, nil
+	}
 	out := make(map[int64]string, len(r.memberCurrencies))
 	for id, cur := range r.memberCurrencies {
 		out[id] = cur
@@ -117,7 +121,7 @@ type stubBSRepo struct {
 	quotes           map[string]fx.Quote
 }
 
-func (r *stubBSRepo) ConsolBalancesByType(ctx context.Context, groupID int64, period string, entities []int64) ([]consol.ConsolBalanceByTypeQueryRow, error) {
+func (r *stubBSRepo) ClosingBalances(ctx context.Context, groupID int64, period string) ([]consol.ConsolBalanceByTypeQueryRow, error) {
 	r.mu.Lock()
 	r.calls++
 	r.mu.Unlock()
@@ -134,6 +138,9 @@ func (r *stubBSRepo) GroupReportingCurrency(ctx context.Context, groupID int64) 
 }
 
 func (r *stubBSRepo) MemberCurrencies(ctx context.Context, groupID int64) (map[int64]string, error) {
+	if r.memberCurrencies == nil {
+		return map[int64]string{1: "USD", 2: "USD"}, nil
+	}
 	out := make(map[int64]string, len(r.memberCurrencies))
 	for id, cur := range r.memberCurrencies {
 		out[id] = cur
@@ -153,9 +160,18 @@ type slowPLRepo struct {
 	delay time.Duration
 }
 
-func (r *slowPLRepo) ConsolBalancesByType(ctx context.Context, groupID int64, period string, entities []int64) ([]consol.ConsolBalanceByTypeQueryRow, error) {
+func (r *slowPLRepo) ConsolBalancesByType(ctx context.Context, groupID int64, period string) ([]consol.ConsolBalanceByTypeQueryRow, error) {
 	time.Sleep(r.delay)
-	return r.stubPLRepo.ConsolBalancesByType(ctx, groupID, period, entities)
+	return r.stubPLRepo.ConsolBalancesByType(ctx, groupID, period)
+}
+
+func (r *stubPLRepo) Unmapped(context.Context, int64, string, bool) ([]string, error) {
+	return r.unmapped, nil
+}
+
+// The balance sheet of the stub lacks an account.
+func (r *stubBSRepo) Unmapped(context.Context, int64, string, bool) ([]string, error) {
+	return []string{"Alpha: account 1999 is not mapped"}, nil
 }
 
 func resetCacheMetrics(t *testing.T) {
@@ -237,7 +253,6 @@ func TestProfitLossHandleGetCachesViewModel(t *testing.T) {
 				GroupAccountName: "Revenue",
 				AccountType:      "REVENUE",
 				LocalAmount:      -1000,
-				GroupAmount:      -1000,
 				MembersJSON: makeMembersJSON(t,
 					member{id: 1, name: "Alpha", amount: -1000},
 				),
@@ -248,7 +263,6 @@ func TestProfitLossHandleGetCachesViewModel(t *testing.T) {
 				GroupAccountName: "COGS",
 				AccountType:      "EXPENSE",
 				LocalAmount:      600,
-				GroupAmount:      600,
 				MembersJSON: makeMembersJSON(t,
 					member{id: 1, name: "Alpha", amount: 600},
 				),
@@ -290,7 +304,6 @@ func TestBalanceSheetHandleGetCachesViewModel(t *testing.T) {
 				GroupAccountName: "Cash",
 				AccountType:      "ASSET",
 				LocalAmount:      1000,
-				GroupAmount:      1000,
 				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: 1000}),
 			},
 			{
@@ -299,7 +312,6 @@ func TestBalanceSheetHandleGetCachesViewModel(t *testing.T) {
 				GroupAccountName: "Accounts Payable",
 				AccountType:      "LIABILITY",
 				LocalAmount:      -1000,
-				GroupAmount:      -1000,
 				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: -1000}),
 			},
 		},
@@ -340,7 +352,6 @@ func TestConsolHandlersRecordCacheMetrics(t *testing.T) {
 				GroupAccountName: "Revenue",
 				AccountType:      "REVENUE",
 				LocalAmount:      -1000,
-				GroupAmount:      -1000,
 				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: -1000}),
 			},
 			{
@@ -349,7 +360,6 @@ func TestConsolHandlersRecordCacheMetrics(t *testing.T) {
 				GroupAccountName: "COGS",
 				AccountType:      "EXPENSE",
 				LocalAmount:      600,
-				GroupAmount:      600,
 				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: 600}),
 			},
 		},
@@ -393,7 +403,6 @@ func TestProfitLossHandleGetSingleflightPreventsStampede(t *testing.T) {
 				GroupAccountName: "Revenue",
 				AccountType:      "REVENUE",
 				LocalAmount:      -1000,
-				GroupAmount:      -1000,
 				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: -1000}),
 			},
 		},
@@ -433,7 +442,9 @@ func TestProfitLossHandleGetSingleflightPreventsStampede(t *testing.T) {
 	}
 }
 
-func TestProfitLossHandleGetFXFallbackWarning(t *testing.T) {
+// Without a rate the amounts would be of several currencies: the page asks for it and
+// shows none. The figures without translation that it fell back to were wrong.
+func TestProfitLossAsksForAMissingRate(t *testing.T) {
 	BustConsolViewCache()
 	repo := &stubPLRepo{
 		rows: []consol.ConsolBalanceByTypeQueryRow{
@@ -443,7 +454,6 @@ func TestProfitLossHandleGetFXFallbackWarning(t *testing.T) {
 				GroupAccountName: "Revenue",
 				AccountType:      "REVENUE",
 				LocalAmount:      -500,
-				GroupAmount:      -500,
 				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: -500}),
 			},
 		},
@@ -465,30 +475,17 @@ func TestProfitLossHandleGetFXFallbackWarning(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("unexpected status %d", rr.Code)
 	}
-	key := buildCacheKey("pl", 1, "2024-01", nil, true)
-	cached, ok := viewModelCache.Get(key)
-	if !ok {
-		t.Fatalf("expected cached view model")
+	page := rr.Body.String()
+	if !strings.Contains(page, "The rates IDRUSD for 2024-01 are missing") || strings.Contains(page, "500.00") {
+		t.Fatalf("page = %s", page)
 	}
-	vm, ok := cached.(ConsolPLViewModel)
-	if !ok {
-		t.Fatalf("unexpected cached type %T", cached)
+	if _, ok := viewModelCache.Get(buildCacheKey("pl", 1, "2024-01", nil, true)); ok {
+		t.Fatal("a failure is not kept")
 	}
-	if vm.Filters.FxOn {
-		t.Fatalf("expected FX to be disabled after fallback")
-	}
-	if len(vm.Warnings) == 0 {
-		t.Fatalf("expected warnings when rate missing")
-	}
-	found := false
-	for _, msg := range vm.Warnings {
-		if strings.Contains(msg, "FX rate missing") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("expected FX warning in view model, got %v", vm.Warnings)
+	rr = httptest.NewRecorder()
+	handler.HandleExportCSV(rr, req)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "IDRUSD") {
+		t.Fatalf("export: %d %s", rr.Code, rr.Body.String())
 	}
 }
 
@@ -502,13 +499,10 @@ func TestProfitLossCSVExportWarningHeaderAndMime(t *testing.T) {
 				GroupAccountName: "Revenue",
 				AccountType:      "REVENUE",
 				LocalAmount:      -500,
-				GroupAmount:      -500,
 				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: -500}),
 			},
 		},
-		groupCurrency:    "USD",
-		memberCurrencies: map[int64]string{1: "IDR"},
-		quotes:           map[string]fx.Quote{},
+		unmapped: []string{"Alpha: account 5999 is not mapped"},
 	}
 	service := consol.NewProfitLossService(repo)
 	templates := newTestTemplates(t)
@@ -516,7 +510,7 @@ func TestProfitLossCSVExportWarningHeaderAndMime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to init handler: %v", err)
 	}
-	req := httptest.NewRequest(http.MethodGet, "/finance/consol/pl/export.csv?group=1&period=2024-01&fx=on", nil)
+	req := httptest.NewRequest(http.MethodGet, "/finance/consol/pl/export.csv?group=1&period=2024-01", nil)
 	rr := httptest.NewRecorder()
 	handler.HandleExportCSV(rr, req)
 	if rr.Code != http.StatusOK {
@@ -528,7 +522,7 @@ func TestProfitLossCSVExportWarningHeaderAndMime(t *testing.T) {
 	if rr.Body.Len() == 0 {
 		t.Fatalf("expected CSV body")
 	}
-	if warn := rr.Header().Get("X-Consol-Warning"); !strings.Contains(warn, "FX rate missing") {
+	if warn := rr.Header().Get("X-Consol-Warning"); !strings.Contains(warn, "5999 is not mapped") {
 		t.Fatalf("expected warning header, got %q", warn)
 	}
 }
@@ -543,7 +537,6 @@ func TestProfitLossExportRequiresPermission(t *testing.T) {
 				GroupAccountName: "Revenue",
 				AccountType:      "REVENUE",
 				LocalAmount:      -500,
-				GroupAmount:      -500,
 				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: -500}),
 			},
 		},
@@ -608,7 +601,6 @@ func TestProfitLossExportRateLimit(t *testing.T) {
 				GroupAccountName: "Revenue",
 				AccountType:      "REVENUE",
 				LocalAmount:      -500,
-				GroupAmount:      -500,
 				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: -500}),
 			},
 		},
@@ -654,7 +646,6 @@ func TestProfitLossExportPDFUnavailable(t *testing.T) {
 				GroupAccountName: "Revenue",
 				AccountType:      "REVENUE",
 				LocalAmount:      -500,
-				GroupAmount:      -500,
 				MembersJSON:      makeMembersJSON(t, member{id: 1, name: "Alpha", amount: -500}),
 			},
 		},

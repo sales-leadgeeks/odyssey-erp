@@ -36,6 +36,7 @@ type TrialBalance struct {
 	Lines         []GroupAccountBalance
 	Contributions []Contribution
 	Members       []Member
+	Warnings      []string // what the statement lacks
 }
 
 // Totals summarises consolidated debit/credit totals.
@@ -43,10 +44,11 @@ type Totals struct {
 	Local     float64
 	Group     float64
 	Balanced  bool
+	Mixed     bool // see BalanceSheetTotals
 	Refreshed time.Time
 }
 
-// Contribution represents proportional amount for a member entity.
+// Contribution is the part of a member in a figure of the group.
 type Contribution struct {
 	Entity  string
 	Amount  float64

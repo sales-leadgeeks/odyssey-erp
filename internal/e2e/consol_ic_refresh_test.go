@@ -19,12 +19,12 @@ type stubConsolService struct {
 	err error
 }
 
-func (s *stubConsolService) RebuildConsolidation(_ context.Context, groupID int64, period string) error {
+func (s *stubConsolService) Check(_ context.Context, groupID int64, period string) ([]string, error) {
 	s.calls = append(s.calls, struct {
 		group  int64
 		period string
 	}{group: groupID, period: period})
-	return s.err
+	return []string{"an account is not mapped"}, s.err
 }
 
 type stubConsolRepo struct {

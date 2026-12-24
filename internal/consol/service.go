@@ -2,19 +2,19 @@ package consol
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"math"
-	"sort"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/consol/fx"
 )
 
 // DBRepository defines the required persistence behaviour for the service.
 type DBRepository interface {
-	FindPeriodID(ctx context.Context, code string) (int64, error)
+	fxRepository
 	GetGroup(ctx context.Context, groupID int64) (string, string, error)
 	Members(ctx context.Context, groupID int64) ([]MemberRow, error)
-	RebuildConsolidation(ctx context.Context, groupID, periodID int64) error
-	Balances(ctx context.Context, groupID, periodID int64) ([]BalanceRow, error)
+	ClosingBalances(ctx context.Context, groupID int64, periodCode string) ([]ConsolBalanceByTypeQueryRow, error)
 }
 
 // Service orchestrates consolidation operations.
@@ -35,141 +35,72 @@ func (s *Service) WithClock(clock func() time.Time) {
 	}
 }
 
-// RebuildConsolidation refreshes the materialised view for the given period code.
-func (s *Service) RebuildConsolidation(ctx context.Context, groupID int64, periodCode string) error {
-	if s == nil || s.repo == nil {
-		return fmt.Errorf("consol service not initialised")
+// Check says what keeps the statements of a group from being complete: missing rates and
+// accounts without a group account.
+func (s *Service) Check(ctx context.Context, groupID int64, period string) ([]string, error) {
+	_, err := chosen(ctx, s.repo, groupID, period, nil, func(q fx.Quote) float64 { return min(q.Closing, q.Average) })
+	var rates *MissingRatesError
+	if err != nil && !errors.As(err, &rates) {
+		return nil, err
 	}
-	if groupID <= 0 {
-		return fmt.Errorf("invalid group id")
+	problems, err := s.repo.Unmapped(ctx, groupID, period, false)
+	if rates != nil {
+		problems = append([]string{rates.UserMessage()}, problems...)
 	}
-	if periodCode == "" {
-		return fmt.Errorf("period code is required")
-	}
-	periodID, err := s.repo.FindPeriodID(ctx, periodCode)
-	if err != nil {
-		return err
-	}
-	return s.repo.RebuildConsolidation(ctx, groupID, periodID)
+	return problems, err
 }
 
-// GetConsolidatedTB composes the consolidated trial balance for filters.
+// GetConsolidatedTB makes the trial balance on the last day of a period, at its closing
+// rates.
 func (s *Service) GetConsolidatedTB(ctx context.Context, filter Filters) (TrialBalance, error) {
 	if s == nil || s.repo == nil {
-		return TrialBalance{}, fmt.Errorf("consol service not initialised")
+		return TrialBalance{}, errors.New("consol: service not initialised")
 	}
-	if filter.GroupID <= 0 {
-		return TrialBalance{}, fmt.Errorf("group id wajib diisi")
+	if err := checkFilters(filter.GroupID, filter.Period); err != nil {
+		return TrialBalance{}, err
 	}
-	if filter.Period == "" {
-		return TrialBalance{}, fmt.Errorf("periode wajib diisi")
-	}
-	if _, err := time.Parse("2006-01", filter.Period); err != nil {
-		return TrialBalance{}, fmt.Errorf("format periode tidak valid")
-	}
-	periodID, err := s.repo.FindPeriodID(ctx, filter.Period)
+	name, _, err := s.repo.GetGroup(ctx, filter.GroupID)
 	if err != nil {
 		return TrialBalance{}, err
 	}
-	groupName, ccy, err := s.repo.GetGroup(ctx, filter.GroupID)
+	m, err := chosen(ctx, s.repo, filter.GroupID, filter.Period, filter.Entities, func(q fx.Quote) float64 { return q.Closing })
 	if err != nil {
 		return TrialBalance{}, err
 	}
-	members, err := s.repo.Members(ctx, filter.GroupID)
+	all, err := s.repo.Members(ctx, filter.GroupID)
 	if err != nil {
 		return TrialBalance{}, err
 	}
-	memberSet := make(map[int64]MemberRow, len(members))
-	for _, m := range members {
-		memberSet[m.CompanyID] = m
-	}
-	if len(filter.Entities) > 0 {
-		for _, id := range filter.Entities {
-			if _, ok := memberSet[id]; !ok {
-				return TrialBalance{}, fmt.Errorf("entitas %d tidak terdaftar", id)
-			}
-		}
-	}
-	rows, err := s.repo.Balances(ctx, filter.GroupID, periodID)
+	rows, err := s.repo.ClosingBalances(ctx, filter.GroupID, filter.Period)
 	if err != nil {
 		return TrialBalance{}, err
 	}
-	includeAll := len(filter.Entities) == 0
-	include := make(map[int64]struct{})
-	for _, id := range filter.Entities {
-		include[id] = struct{}{}
+	tb := TrialBalance{Filters: filter, GroupName: name, ReportingCCY: m.currency, PeriodDisplay: filter.Period}
+	if tb.Warnings, err = s.repo.Unmapped(ctx, filter.GroupID, filter.Period, false); err != nil {
+		return TrialBalance{}, err
 	}
-	var totalLocal float64
-	var totalGroup float64
-	contributions := make(map[int64]Contribution)
-	balances := make([]GroupAccountBalance, 0, len(rows))
+	tb.Totals = Totals{Mixed: m.mixed, Refreshed: s.now().UTC()}
+	var debits parts // the balances of a member add up to zero, so its debits are its size
 	for _, row := range rows {
-		membersShare, err := ParseMembers(row.MembersJSON)
+		a, ok, err := m.of(row)
 		if err != nil {
 			return TrialBalance{}, err
 		}
-		filtered := make([]MemberShare, 0, len(membersShare))
-		var lineTotal float64
-		for _, member := range membersShare {
-			if !includeAll {
-				if _, ok := include[member.CompanyID]; !ok {
-					continue
-				}
-			}
-			filtered = append(filtered, member)
-			lineTotal += member.LocalAmount
-			c := contributions[member.CompanyID]
-			c.Entity = member.CompanyName
-			c.Amount += member.LocalAmount
-			contributions[member.CompanyID] = c
-		}
-		if len(filtered) == 0 {
+		if !ok {
 			continue
 		}
-		totalLocal += lineTotal
-		totalGroup += lineTotal
-		balances = append(balances, GroupAccountBalance{
-			GroupAccountID:   row.GroupAccountID,
-			GroupAccountCode: row.GroupAccountCode,
-			GroupAccountName: row.GroupAccountName,
-			LocalAmount:      lineTotal,
-			GroupAmount:      lineTotal,
-			Members:          filtered,
-		})
-	}
-	contribList := make([]Contribution, 0, len(contributions))
-	for _, c := range contributions {
-		contribList = append(contribList, c)
-	}
-	sort.SliceStable(contribList, func(i, j int) bool {
-		return math.Abs(contribList[i].Amount) > math.Abs(contribList[j].Amount)
-	})
-	if totalGroup != 0 {
-		for i := range contribList {
-			contribList[i].Percent = (contribList[i].Amount / totalGroup) * 100
+		tb.Totals.Local += a.local
+		tb.Totals.Group += a.group
+		for _, share := range a.members {
+			share.LocalAmount = max(share.LocalAmount, 0)
+			debits.add([]MemberShare{share}, 1)
 		}
+		tb.Lines = append(tb.Lines, GroupAccountBalance{GroupAccountID: row.GroupAccountID, GroupAccountCode: row.GroupAccountCode, GroupAccountName: row.GroupAccountName, LocalAmount: a.local, GroupAmount: a.group, Members: a.members})
 	}
-	tbMembers := make([]Member, 0, len(members))
-	for _, m := range members {
-		tbMembers = append(tbMembers, Member(m))
+	tb.Totals.Balanced = math.Abs(tb.Totals.Group) <= 0.01
+	tb.Contributions = debits.list()
+	for _, member := range all {
+		tb.Members = append(tb.Members, Member(member))
 	}
-	return TrialBalance{
-		Filters: Filters{
-			GroupID:  filter.GroupID,
-			Period:   filter.Period,
-			Entities: filter.Entities,
-		},
-		GroupName:     groupName,
-		ReportingCCY:  ccy,
-		PeriodDisplay: filter.Period,
-		Totals: Totals{
-			Local:     totalLocal,
-			Group:     totalGroup,
-			Balanced:  math.Abs(totalGroup) <= 0.01,
-			Refreshed: s.now().UTC(),
-		},
-		Lines:         balances,
-		Contributions: contribList,
-		Members:       tbMembers,
-	}, nil
+	return tb, nil
 }

@@ -64,7 +64,6 @@ type Querier interface {
 	// The average cost of a product in the other warehouses of the company, null
 	// when none of them has it.
 	AverageCostElsewhere(ctx context.Context, arg AverageCostElsewhereParams) (pgtype.Numeric, error)
-	Balances(ctx context.Context, arg BalancesParams) ([]BalancesRow, error)
 	CalculateOTIFScore(ctx context.Context, arg CalculateOTIFScoreParams) (CalculateOTIFScoreRow, error)
 	CalculatePriceAdherenceScore(ctx context.Context, arg CalculatePriceAdherenceScoreParams) (CalculatePriceAdherenceScoreRow, error)
 	CalculateQualityScore(ctx context.Context, arg CalculateQualityScoreParams) (CalculateQualityScoreRow, error)
@@ -86,7 +85,14 @@ type Querier interface {
 	CompleteQMSInspection(ctx context.Context, arg CompleteQMSInspectionParams) (int64, error)
 	CompleteWorkOrder(ctx context.Context, arg CompleteWorkOrderParams) (int64, error)
 	ConfirmGoodsReturnGRN(ctx context.Context, arg ConfirmGoodsReturnGRNParams) (int64, error)
-	ConsolBalancesByType(ctx context.Context, arg ConsolBalancesByTypeParams) ([]ConsolBalancesByTypeRow, error)
+	// What the members have in each group account, debit less credit, in their own currency.
+	// Without from_date it is the balance on to_date.
+	ConsolAmounts(ctx context.Context, arg ConsolAmountsParams) ([]ConsolAmountsRow, error)
+	// The groups whose members are all among the companies, one of them being current.
+	ConsolGroupsOf(ctx context.Context, arg ConsolGroupsOfParams) ([]ConsolGroupsOfRow, error)
+	// Accounts with a balance on to_date, or movements since from_date, that no group account
+	// takes in: the statements lack them.
+	ConsolUnmapped(ctx context.Context, arg ConsolUnmappedParams) ([]ConsolUnmappedRow, error)
 	// Atomically marks an unused, unexpired challenge as used. No row means the
 	// challenge is unknown, already used or expired.
 	ConsumeDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (ConsumeDocumentSignatureChallengeRow, error)
@@ -261,7 +267,6 @@ type Querier interface {
 	EnqueueOutboxCommand(ctx context.Context, arg EnqueueOutboxCommandParams) (ConnectorOutboxCommand, error)
 	// A row to lock, so that two first movements of a product wait for each other.
 	EnsureBalance(ctx context.Context, arg EnsureBalanceParams) error
-	FindPeriodID(ctx context.Context, code string) (int64, error)
 	// The balance view also counts credit notes and allocations of one payment to
 	// several invoices.
 	FindUnpaidARInvoicesForMatching(ctx context.Context, arg FindUnpaidARInvoicesForMatchingParams) ([]FindUnpaidARInvoicesForMatchingRow, error)
@@ -935,8 +940,6 @@ type Querier interface {
 	// PRICE HISTORY (Immutable)
 	// =============================================================================
 	RecordPriceHistory(ctx context.Context, arg RecordPriceHistoryParams) (int64, error)
-	// mv_consol_balances is a materialized view: it can only be rebuilt whole.
-	RefreshConsolBalances(ctx context.Context) error
 	RejectPOVariance(ctx context.Context, arg RejectPOVarianceParams) error
 	ReleaseLegalHold(ctx context.Context, arg ReleaseLegalHoldParams) error
 	// Zero rows: no ACTIVE hold with that id in the company (unknown, foreign or

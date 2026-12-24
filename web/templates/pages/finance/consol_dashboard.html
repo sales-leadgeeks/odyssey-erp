@@ -54,10 +54,12 @@
 
 <section class="card">
     <header class="card__header">
-        <h2 class="card__title">Recent Activity</h2>
+        <h2 class="card__title">Grup Anda / Your groups</h2>
     </header>
     <div class="card__body">
-        <p class="text-secondary text-sm">No recent consolidation runs found.</p>
+        <ul>
+            {{ range .Data.Groups }}<li>{{ .Name }}</li>{{ else }}<li class="text-secondary text-sm">Tidak ada grup yang semua anggotanya perusahaan Anda. / There is no group whose members are all companies of yours.</li>{{ end }}
+        </ul>
     </div>
 </section>
 </div>

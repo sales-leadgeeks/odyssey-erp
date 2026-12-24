@@ -371,14 +371,12 @@ psql "$TARGET_DSN" -c "REFRESH MATERIALIZED VIEW mv_pl_monthly;" > /dev/null 2>&
 psql "$TARGET_DSN" -c "REFRESH MATERIALIZED VIEW mv_cashflow_monthly;" > /dev/null 2>&1 || true
 psql "$TARGET_DSN" -c "REFRESH MATERIALIZED VIEW mv_ar_aging;" > /dev/null 2>&1 || true
 psql "$TARGET_DSN" -c "REFRESH MATERIALIZED VIEW mv_ap_aging;" > /dev/null 2>&1 || true
-psql "$TARGET_DSN" -c "REFRESH MATERIALIZED VIEW mv_consol_balances;" > /dev/null 2>&1 || true
 
 assert_ge "MV Populated: gl_balances" "SELECT COUNT(*) FROM gl_balances;" 1
 assert_ge "MV Populated: mv_pl_monthly" "SELECT COUNT(*) FROM mv_pl_monthly;" 1
 assert_ge "MV Populated: mv_cashflow_monthly" "SELECT COUNT(*) FROM mv_cashflow_monthly;" 1
 assert_ge "MV Populated: mv_ar_aging" "SELECT COUNT(*) FROM mv_ar_aging;" 1
 assert_ge "MV Populated: mv_ap_aging" "SELECT COUNT(*) FROM mv_ap_aging;" 1
-assert_ge "MV Populated: mv_consol_balances" "SELECT COUNT(*) FROM mv_consol_balances;" 1
 
 # ------------------------------------------------------------------------------
 # Summary Banner & Exit Status

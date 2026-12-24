@@ -21,6 +21,7 @@ import (
 
 // Handler wires consolidation TB endpoints.
 type Handler struct {
+	groups      GroupLister
 	logger      *slog.Logger
 	service     *consol.Service
 	bs          *BalanceSheetHandler
@@ -116,12 +117,13 @@ func (h *Handler) handleGetTB(w http.ResponseWriter, r *http.Request) {
 	if len(errors) == 0 {
 		tb, err := h.service.GetConsolidatedTB(r.Context(), filter)
 		if err != nil {
-			errors["general"] = shared.UserSafeMessage(err)
+			errors["general"] = message(err)
 		} else {
 			vm = FromDomain(tb)
 			vm.Errors = errors
 		}
 	}
+	vm.Groups = groupsOf(r, h.groups)
 	data := view.TemplateData{
 		Title:       "Consolidated Trial Balance",
 		CSRFToken:   csrfToken,
@@ -144,12 +146,12 @@ func (h *Handler) handleExportCSV(w http.ResponseWriter, r *http.Request) {
 	tb, err := h.service.GetConsolidatedTB(r.Context(), filter)
 	if err != nil {
 		h.logger.Error("get consol tb csv", slog.Any("error", err))
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
+		shared.WriteHTTPError(w, http.StatusBadRequest, message(err))
 		return
 	}
 	w.Header().Set("Content-Type", "text/csv")
 	w.Header().Set("Content-Disposition", "attachment; filename=consolidated_tb.csv")
-	if err := writeTBCsv(w, tb, nil); err != nil {
+	if err := writeTBCsv(w, tb, tb.Warnings); err != nil {
 		h.logger.Error("stream consol tb csv", slog.Any("error", err))
 	}
 }
@@ -175,6 +177,7 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		CSRFToken:   csrfToken,
 		Flash:       flash,
 		CurrentPath: r.URL.Path,
+		Data:        map[string]any{"Groups": groupsOf(r, h.groups)},
 	}
 	if err := h.templates.Render(w, "pages/finance/consol_dashboard.html", data); err != nil {
 		h.logger.Error("render consol dashboard", slog.Any("error", err))

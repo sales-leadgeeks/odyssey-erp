@@ -4,6 +4,7 @@ import "github.com/odyssey-erp/odyssey-erp/internal/consol"
 
 // ConsolPLViewModel represents the data required to render the consolidated profit and loss page.
 type ConsolPLViewModel struct {
+	Groups        []consol.Group
 	Filters       ConsolPLFilters
 	Lines         []ConsolPLLine
 	Totals        ConsolPLTotals
@@ -36,7 +37,8 @@ type ConsolPLTotals struct {
 	GrossProfit float64
 	Opex        float64
 	NetIncome   float64
-	DeltaFX     float64
+	Currency    string
+	Mixed       bool
 }
 
 // ConsolPLEntityContribution represents member contribution to the consolidated P&L.
@@ -48,6 +50,7 @@ type ConsolPLEntityContribution struct {
 
 // ConsolBSViewModel encapsulates the balance sheet data for rendering purposes.
 type ConsolBSViewModel struct {
+	Groups        []consol.Group
 	Filters       ConsolBSFilters
 	Assets        []ConsolBSLine
 	LiabilitiesEq []ConsolBSLine
@@ -79,7 +82,8 @@ type ConsolBSTotals struct {
 	Assets     float64
 	LiabEquity float64
 	Balanced   bool
-	DeltaFX    float64
+	Currency   string
+	Mixed      bool
 }
 
 // ConsolBSEntityContribution holds entity contribution data for the balance sheet.
@@ -117,7 +121,8 @@ func NewConsolPLViewModel(report consol.ProfitLossReport, warnings []string) Con
 		GrossProfit: report.Totals.GrossProfit,
 		Opex:        report.Totals.Opex,
 		NetIncome:   report.Totals.NetIncome,
-		DeltaFX:     report.Totals.DeltaFX,
+		Currency:    report.Totals.Currency,
+		Mixed:       report.Totals.Mixed,
 	}
 	vm.Contributions = make([]ConsolPLEntityContribution, len(report.Contributions))
 	for i, contrib := range report.Contributions {
@@ -166,7 +171,8 @@ func NewConsolBSViewModel(report consol.BalanceSheetReport, warnings []string) C
 		Assets:     report.Totals.Assets,
 		LiabEquity: report.Totals.LiabEquity,
 		Balanced:   report.Totals.Balanced,
-		DeltaFX:    report.Totals.DeltaFX,
+		Currency:   report.Totals.Currency,
+		Mixed:      report.Totals.Mixed,
 	}
 	vm.Contributions = make([]ConsolBSEntityContribution, len(report.Contributions))
 	for i, contrib := range report.Contributions {

@@ -10,17 +10,16 @@
     <div class="page-header__content">
         <h1>Consolidated Balance Sheet</h1>
         <div class="text-sm text-secondary">
-            Group ID {{ .Data.Filters.GroupID }} &mdash; Period {{ .Data.Filters.Period }} &mdash; FX {{ if
-            .Data.Filters.FxOn }}On{{ else }}Off{{ end }}
+            Group ID {{ .Data.Filters.GroupID }} &mdash; Period {{ .Data.Filters.Period }} &mdash; {{ .Data.Totals.Currency }}{{ if .Data.Filters.FxOn }}, <span>dengan kurs penutup / at closing rates</span>{{ end }}
         </div>
     </div>
     <div class="page-header__actions">
         {{ if and (gt .Data.Filters.GroupID 0) .Data.Filters.Period }}
-        <a href="/finance/consol/bs/export.csv?group={{ .Data.Filters.GroupID }}&period={{ .Data.Filters.Period }}&fx={{ if .Data.Filters.FxOn }}on{{ else }}off{{ end }}"
+        <a href="/finance/consol/bs/export.csv?group={{ .Data.Filters.GroupID }}&period={{ .Data.Filters.Period }}"
             class="btn btn--secondary">
             Export CSV
         </a>
-        <a href="/finance/consol/bs/pdf?group={{ .Data.Filters.GroupID }}&period={{ .Data.Filters.Period }}&fx={{ if .Data.Filters.FxOn }}on{{ else }}off{{ end }}"
+        <a href="/finance/consol/bs/pdf?group={{ .Data.Filters.GroupID }}&period={{ .Data.Filters.Period }}"
             class="btn btn--secondary">
             Export PDF
         </a>
@@ -31,21 +30,18 @@
 <section class="filters-card mb-6">
     <form method="get" action="/finance/consol/bs" class="filters-form filters-grid">
         <div class="form-group col">
-            <label for="group" class="form-label">Group ID</label>
-            <input type="number" id="group" name="group" class="form-input" value="{{ .Data.Filters.GroupID }}" min="1"
-                required>
+            <label for="group" class="form-label">Grup / Group</label>
+            {{ if .Data.Groups }}
+            <select id="group" name="group" class="form-select" required>{{ range .Data.Groups }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Filters.GroupID }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select>
+            {{ else }}
+            <input type="number" id="group" name="group" class="form-input" value="{{ .Data.Filters.GroupID }}" min="1" required aria-describedby="group-none">
+            <small class="text-muted" id="group-none">Tidak ada grup yang semua anggotanya perusahaan Anda. / There is no group whose members are all companies of yours.</small>
+            {{ end }}
         </div>
         <div class="form-group col">
             <label for="period" class="form-label">Period (YYYY-MM)</label>
             <input type="text" id="period" name="period" class="form-input" value="{{ .Data.Filters.Period }}"
                 placeholder="2024-01" required>
-        </div>
-        <div class="form-group col">
-            <label for="fx" class="form-label">FX Policy</label>
-            <select id="fx" name="fx" class="form-select">
-                <option value="off" {{ if not .Data.Filters.FxOn }}selected{{ end }}>Off</option>
-                <option value="on" {{ if .Data.Filters.FxOn }}selected{{ end }}>On</option>
-            </select>
         </div>
         <div class="form-group col-auto">
             <button type="submit" class="btn btn--primary">Apply Filters</button>
@@ -87,10 +83,6 @@
                     {{ if .Data.Totals.Balanced }}Yes{{ else }}No{{ end }}
                 </dd>
             </div>
-            <div>
-                <dt class="text-sm text-secondary">Delta FX</dt>
-                <dd class="text-xl font-bold">{{ formatDecimal .Data.Totals.DeltaFX }}</dd>
-            </div>
         </dl>
     </div>
 </section>
@@ -117,7 +109,7 @@
                     <tr>
                         <td>{{ .AccountCode }}</td>
                         <td>{{ .AccountName }}</td>
-                        <td class="text-right">{{ formatDecimal .LocalAmount }}</td>
+                        <td class="text-right">{{ if $.Data.Totals.Mixed }}-{{ else }}{{ formatDecimal .LocalAmount }}{{ end }}</td>
                         <td class="text-right">{{ formatDecimal .GroupAmount }}</td>
                     </tr>
                     {{ end }}
@@ -152,7 +144,7 @@
                     <tr>
                         <td>{{ .AccountCode }}</td>
                         <td>{{ .AccountName }}</td>
-                        <td class="text-right">{{ formatDecimal .LocalAmount }}</td>
+                        <td class="text-right">{{ if $.Data.Totals.Mixed }}-{{ else }}{{ formatDecimal .LocalAmount }}{{ end }}</td>
                         <td class="text-right">{{ formatDecimal .GroupAmount }}</td>
                     </tr>
                     {{ end }}
@@ -169,7 +161,7 @@
 
 <section class="card">
     <header class="card__header">
-        <h2 class="card__title">Entity Contribution</h2>
+        <h2 class="card__title">Bagian per perusahaan / By company</h2>
     </header>
     <div class="table-wrap">
         <table class="table">
@@ -177,7 +169,7 @@
             <thead>
                 <tr>
                     <th>Entity</th>
-                    <th class="text-right">Group Amount</th>
+                    <th class="text-right">Aset / Assets</th>
                     <th class="text-right">Contribution %</th>
                 </tr>
             </thead>

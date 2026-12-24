@@ -18,7 +18,7 @@
 <body>
     <h1 id="consol-pl-report-title">Consolidated Profit &amp; Loss</h1>
     <div class="meta">
-        <p>Group ID {{ .Filters.GroupID }} &mdash; Period {{ .Filters.Period }} &mdash; FX {{ if .Filters.FxOn }}On{{ else }}Off{{ end }}</p>
+        <p>Group ID {{ .Filters.GroupID }} &mdash; Period {{ .Filters.Period }} &mdash; {{ .Totals.Currency }}{{ if .Filters.FxOn }}, translated at average rates{{ end }}</p>
     </div>
     {{ if .Warnings }}
     <div class="warnings">
@@ -36,7 +36,6 @@
             <tr><td>Gross Profit</td><td class="num">{{ formatDecimal .Totals.GrossProfit }}</td></tr>
             <tr><td>Operating Expenses</td><td class="num">{{ formatDecimal .Totals.Opex }}</td></tr>
             <tr><td>Net Income</td><td class="num">{{ formatDecimal .Totals.NetIncome }}</td></tr>
-            <tr><td>Delta FX</td><td class="num">{{ formatDecimal .Totals.DeltaFX }}</td></tr>
         </tbody>
     </table>
     <h2>Statement</h2>
@@ -56,7 +55,7 @@
                 <td>{{ .Section }}</td>
                 <td>{{ .AccountCode }}</td>
                 <td>{{ .AccountName }}</td>
-                <td class="num">{{ formatDecimal .LocalAmount }}</td>
+                <td class="num">{{ if $.Totals.Mixed }}-{{ else }}{{ formatDecimal .LocalAmount }}{{ end }}</td>
                 <td class="num">{{ formatDecimal .GroupAmount }}</td>
             </tr>
             {{ end }}

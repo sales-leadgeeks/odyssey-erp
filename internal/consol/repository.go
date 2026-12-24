@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/consol/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -30,11 +31,16 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 	}
 }
 
-// ErrPeriodNotFound indicates the requested period code is missing.
-var ErrPeriodNotFound = errors.New("consol: period not found")
-
 // ErrGroupNotFound indicates the consolidation group is missing.
 var ErrGroupNotFound = errors.New("consol: group not found")
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrNotMember, "Salah satu perusahaan bukan anggota grup ini / One of the companies is not a member of this group")
+	shared.RegisterUserSafeMessage(ErrGroupNotFound, "Grup ini tidak ditemukan / This group was not found")
+}
+
+// ErrNotMember indicates a company outside the group.
+var ErrNotMember = errors.New("consol: company is not a member of the group")
 
 // ErrFxRateNotFound indicates the FX rate for the requested pair/date is missing.
 var ErrFxRateNotFound = errors.New("consol: fx rate not found")
@@ -54,37 +60,45 @@ type MemberRow struct {
 	Enabled   bool
 }
 
-// BalanceRow maps to consolidated balance output from the materialised view.
-type BalanceRow struct {
-	GroupAccountID   int64
-	GroupAccountCode string
-	GroupAccountName string
-	LocalAmount      float64
-	GroupAmount      float64
-	MembersJSON      []byte
-}
-
-// ConsolBalanceByTypeQueryRow mirrors the SQL response when aggregating balances by account type.
+// ConsolBalanceByTypeQueryRow is what the members have in one group account, debit less
+// credit. LocalAmount adds up their own currencies.
 type ConsolBalanceByTypeQueryRow struct {
 	GroupAccountID   int64
 	GroupAccountCode string
 	GroupAccountName string
 	AccountType      string
 	LocalAmount      float64
-	GroupAmount      float64
 	MembersJSON      []byte
 }
 
-// FindPeriodID resolves a period code to its identifier.
-func (r *Repository) FindPeriodID(ctx context.Context, code string) (int64, error) {
-	id, err := r.queries.FindPeriodID(ctx, code)
+// month returns the first and last day of a month written as 2026-01. The names that
+// companies give their accounting periods do not matter.
+func month(text string) (first, last pgtype.Date, err error) {
+	day, err := time.Parse("2006-01", text)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, ErrPeriodNotFound
-		}
-		return 0, err
+		return first, last, fmt.Errorf("consol: period %q: %w", text, err)
 	}
-	return id, nil
+	return pgtype.Date{Time: day, Valid: true}, pgtype.Date{Time: day.AddDate(0, 1, -1), Valid: true}, nil
+}
+
+// Group is a consolidation group to choose from.
+type Group struct {
+	ID   int64
+	Name string
+}
+
+// Groups lists the groups that a user may see: those whose members are all among their
+// companies, the current one being a member.
+func (r *Repository) Groups(ctx context.Context, companies []int64, current int64) ([]Group, error) {
+	rows, err := r.queries.ConsolGroupsOf(ctx, sqlc.ConsolGroupsOfParams{Companies: append([]int64{}, companies...), Current: current})
+	if err != nil {
+		return nil, err
+	}
+	groups := make([]Group, len(rows))
+	for i, row := range rows {
+		groups[i] = Group(row)
+	}
+	return groups, nil
 }
 
 // GetGroup fetches minimal metadata for a consolidation group.
@@ -135,20 +149,13 @@ func (r *Repository) MemberCurrencies(ctx context.Context, groupID int64) (map[i
 	return currencies, nil
 }
 
-// RebuildConsolidation recomputes balances for the provided period and group.
-func (r *Repository) RebuildConsolidation(ctx context.Context, groupID, periodID int64) error {
-	// Refreshing covers every group and period; the arguments only say which
-	// one the caller is about to read.
-	return r.queries.RefreshConsolBalances(ctx)
-}
-
 // ListGroupIDs returns the identifiers for all consolidation groups.
 func (r *Repository) ListGroupIDs(ctx context.Context) ([]int64, error) {
 	return r.queries.ListGroupIDs(ctx)
 }
 
-// ActiveConsolidationPeriod returns the period marked OPEN_CONSOL, or the
-// latest one that has begun when none is.
+// ActiveConsolidationPeriod returns the month of the period marked OPEN_CONSOL, or of
+// the latest one that has begun when none is.
 func (r *Repository) ActiveConsolidationPeriod(ctx context.Context) (string, error) {
 	code, err := r.queries.ActiveConsolidationPeriod(ctx)
 	if err != nil {
@@ -160,64 +167,68 @@ func (r *Repository) ActiveConsolidationPeriod(ctx context.Context) (string, err
 	return code, nil
 }
 
-// Balances retrieves consolidated balances for the given scope.
-func (r *Repository) Balances(ctx context.Context, groupID, periodID int64) ([]BalanceRow, error) {
-	rows, err := r.queries.Balances(ctx, sqlc.BalancesParams{
-		GroupID:  groupID,
-		PeriodID: periodID,
-	})
+// ConsolBalancesByType returns the movements of a month.
+func (r *Repository) ConsolBalancesByType(ctx context.Context, groupID int64, periodCode string) ([]ConsolBalanceByTypeQueryRow, error) {
+	first, last, err := month(periodCode)
 	if err != nil {
 		return nil, err
 	}
-	balances := make([]BalanceRow, len(rows))
-	for i, row := range rows {
-		balances[i] = BalanceRow{
-			GroupAccountID:   row.GroupAccountID,
-			GroupAccountCode: row.Code,
-			GroupAccountName: row.Name,
-			LocalAmount:      row.LocalCcyAmt,
-			GroupAmount:      row.GroupCcyAmt,
-			MembersJSON:      row.Members,
-		}
-	}
-	return balances, nil
+	return r.amounts(ctx, sqlc.ConsolAmountsParams{GroupID: groupID, FromDate: first, ToDate: last})
 }
 
-// ConsolBalancesByType fetches balances grouped by their account type classification.
-func (r *Repository) ConsolBalancesByType(ctx context.Context, groupID int64, periodCode string, entities []int64) ([]ConsolBalanceByTypeQueryRow, error) {
-	if groupID <= 0 {
-		return nil, errors.New("consol: invalid group id")
-	}
-	if periodCode == "" {
-		return nil, errors.New("consol: period code required")
-	}
-
-	periodID, err := r.FindPeriodID(ctx, periodCode)
+// ClosingBalances returns the balances on the last day of a month.
+func (r *Repository) ClosingBalances(ctx context.Context, groupID int64, periodCode string) ([]ConsolBalanceByTypeQueryRow, error) {
+	_, last, err := month(periodCode)
 	if err != nil {
 		return nil, err
 	}
+	return r.amounts(ctx, sqlc.ConsolAmountsParams{GroupID: groupID, ToDate: last})
+}
 
-	rows, err := r.queries.ConsolBalancesByType(ctx, sqlc.ConsolBalancesByTypeParams{
-		GroupID:  groupID,
-		PeriodID: periodID,
-	})
+func (r *Repository) amounts(ctx context.Context, params sqlc.ConsolAmountsParams) ([]ConsolBalanceByTypeQueryRow, error) {
+	rows, err := r.queries.ConsolAmounts(ctx, params)
 	if err != nil {
 		return nil, err
 	}
-
 	result := make([]ConsolBalanceByTypeQueryRow, len(rows))
 	for i, row := range rows {
 		result[i] = ConsolBalanceByTypeQueryRow{
-			GroupAccountID:   row.GroupAccountID,
+			GroupAccountID:   row.ID,
 			GroupAccountCode: row.Code,
 			GroupAccountName: row.Name,
 			AccountType:      string(row.Type),
-			LocalAmount:      row.LocalCcyAmt,
-			GroupAmount:      row.GroupCcyAmt,
+			LocalAmount:      row.Amount,
 			MembersJSON:      row.Members,
 		}
 	}
 	return result, nil
+}
+
+// Unmapped names the accounts that a statement lacks because no group account takes them
+// in: those with a balance on the last day of the period, or, for the result, revenue and
+// expenses of the period.
+func (r *Repository) Unmapped(ctx context.Context, groupID int64, periodCode string, result bool) ([]string, error) {
+	first, last, err := month(periodCode)
+	if err != nil {
+		return nil, err
+	}
+	params := sqlc.ConsolUnmappedParams{GroupID: groupID, ToDate: last, ResultOnly: result}
+	if result {
+		params.FromDate = first
+	}
+	rows, err := r.queries.ConsolUnmapped(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, row := range rows {
+		missing = append(missing, fmt.Sprintf("%s: akun %s %s belum dipetakan ke akun grup (%.2f) / account %s %s is not mapped to a group account (%.2f)", row.Company, row.Code, row.Name, row.Amount, row.Code, row.Name, row.Amount))
+	}
+	if len(rows) > 0 && rows[0].Total > int64(len(rows)) {
+		more := rows[0].Total - int64(len(rows))
+		missing = append(missing, fmt.Sprintf("Dan %d akun lain / And %d other accounts", more, more))
+	}
+	return missing, nil
 }
 
 // ParseMembers decodes the JSON members payload from the materialised view.

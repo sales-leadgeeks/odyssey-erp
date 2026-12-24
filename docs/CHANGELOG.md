@@ -31,6 +31,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   asked for other days. Amounts are in the base currency of the company. Migration `000173`
   adds the month in which the fiscal year of a company starts; it is January unless changed
   ([policy](reference/period-policy.md#year-end)).
+- Consolidated statements read the ledger. The balance sheet shows balances instead of the
+  movements of one month, with their signs and with the earnings; members with another
+  currency are translated, and there is no statement without their rates. Accounts without
+  a group account are named ([guide](guides/consolidation.md)). Migration `000174` drops
+  the view that they used.
 - Bank transfers work, also between currencies, and are posted with their entries or not
   at all. A statement is shown before it is imported, and its rows can be posted, matched
   with what was recorded before, or reconciled ([guide](guides/banking.md)). Migration

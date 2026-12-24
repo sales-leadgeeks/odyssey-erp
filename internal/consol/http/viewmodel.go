@@ -13,8 +13,11 @@ type ConsolTBVM struct {
 		Local    float64
 		Group    float64
 		Balanced bool
+		Mixed    bool
 	}
-	Lines []struct {
+	Groups   []consol.Group
+	Warnings []string
+	Lines    []struct {
 		GroupAccount string
 		Name         string
 		Local        float64
@@ -45,6 +48,8 @@ func FromDomain(tb consol.TrialBalance) ConsolTBVM {
 	vm.Totals.Local = tb.Totals.Local
 	vm.Totals.Group = tb.Totals.Group
 	vm.Totals.Balanced = tb.Totals.Balanced
+	vm.Totals.Mixed = tb.Totals.Mixed
+	vm.Warnings = tb.Warnings
 	vm.Members = append(vm.Members, tb.Members...)
 	vm.Lines = make([]struct {
 		GroupAccount string

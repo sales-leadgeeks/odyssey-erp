@@ -3,193 +3,172 @@ package consol
 import (
 	"context"
 	"fmt"
-	"math"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/consol/fx"
 )
 
-type fxSetupResult struct {
-	converter         *fx.Converter
-	reportingCurrency string
-	memberCurrencies  map[int64]string
-	warnings          []string
-	applied           bool
+// MissingRatesError says which rates a statement needs. Without them its amounts would be
+// of several currencies, so there is no statement.
+type MissingRatesError struct {
+	Pairs  []string
+	Period string
+}
+
+func (e *MissingRatesError) Error() string {
+	return fmt.Sprintf("consol: no rates for %s in %s", strings.Join(e.Pairs, ", "), e.Period)
+}
+
+// UserMessage tells the user what to enter.
+func (e *MissingRatesError) UserMessage() string {
+	pairs := strings.Join(e.Pairs, ", ")
+	return fmt.Sprintf("Kurs %s untuk %s belum diisi, jadi laporan ini tidak dapat dibuat / The rates %s for %s are missing, so this report cannot be made", pairs, e.Period, pairs, e.Period)
 }
 
 type fxRepository interface {
 	GroupReportingCurrency(ctx context.Context, groupID int64) (string, error)
 	MemberCurrencies(ctx context.Context, groupID int64) (map[int64]string, error)
 	FxRateForPeriod(ctx context.Context, asOf time.Time, pair string) (fx.Quote, error)
+	Unmapped(ctx context.Context, groupID int64, period string, result bool) ([]string, error)
 }
 
-func setupFXConverter(
-	ctx context.Context,
-	repo fxRepository,
-	groupID int64,
-	period string,
-	included map[int64]struct{},
-	includeAll bool,
-	rateValidator func(quote fx.Quote) bool,
-) (fxSetupResult, error) {
-	result := fxSetupResult{warnings: make([]string, 0)}
+// members are the companies of one statement, with the rate of each to the currency of
+// the group.
+type members struct {
+	currency string            // of the group
+	rates    map[int64]float64 // by company
+	mixed    bool              // they keep their books in several currencies
+	foreign  bool              // one of them in another than the group
+}
 
-	reportingCurrency, err := repo.GroupReportingCurrency(ctx, groupID)
+// chosen reads the members of a statement. entities picks some of them; none means all.
+// rate picks the rate of a quote that the statement uses.
+func chosen(ctx context.Context, repo fxRepository, groupID int64, period string, entities []int64, rate func(fx.Quote) float64) (members, error) {
+	var m members
+	currency, err := repo.GroupReportingCurrency(ctx, groupID)
 	if err != nil {
-		return result, err
+		return m, err
 	}
-	result.reportingCurrency = strings.ToUpper(strings.TrimSpace(reportingCurrency))
-
-	memberCurrencies, err := repo.MemberCurrencies(ctx, groupID)
+	m.currency = strings.ToUpper(strings.TrimSpace(currency))
+	currencies, err := repo.MemberCurrencies(ctx, groupID)
 	if err != nil {
-		return result, err
+		return m, err
 	}
-	result.memberCurrencies = memberCurrencies
-
-	asOf, _ := time.Parse("2006-01", period)
-	asOf = time.Date(asOf.Year(), asOf.Month(), 1, 0, 0, 0, 0, time.UTC)
-
-	requiredCurrencies := collectRequiredCurrencies(memberCurrencies, included, includeAll, result.reportingCurrency)
-	quotes, missing := fetchFXQuotes(ctx, repo, asOf, requiredCurrencies, result.reportingCurrency, rateValidator)
-
-	if len(missing) > 0 {
-		for _, pair := range missing {
-			result.warnings = append(result.warnings, fmt.Sprintf("FX rate missing for %s at %s", pair, period))
-		}
-		return result, nil
-	}
-
-	policy := fx.Policy{
-		ReportingCurrency:  result.reportingCurrency,
-		ProfitLossMethod:   fx.MethodAverage,
-		BalanceSheetMethod: fx.MethodClosing,
-	}
-	result.converter = fx.NewConverter(policy, quotes)
-	result.applied = true
-
-	return result, nil
-}
-
-func collectRequiredCurrencies(
-	memberCurrencies map[int64]string,
-	included map[int64]struct{},
-	includeAll bool,
-	reportingCurrency string,
-) map[string]struct{} {
-	required := make(map[string]struct{})
-
-	if includeAll {
-		for _, cur := range memberCurrencies {
-			cur = strings.ToUpper(strings.TrimSpace(cur))
-			if cur != "" && cur != reportingCurrency {
-				required[cur] = struct{}{}
-			}
-		}
-	} else {
-		for id := range included {
-			cur := strings.ToUpper(strings.TrimSpace(memberCurrencies[id]))
-			if cur != "" && cur != reportingCurrency {
-				required[cur] = struct{}{}
-			}
+	if len(entities) == 0 {
+		for id := range currencies {
+			entities = append(entities, id)
 		}
 	}
-	return required
-}
-
-func fetchFXQuotes(
-	ctx context.Context,
-	repo fxRepository,
-	asOf time.Time,
-	currencies map[string]struct{},
-	reportingCurrency string,
-	validator func(quote fx.Quote) bool,
-) (map[string]fx.Quote, []string) {
-	quotes := make(map[string]fx.Quote, len(currencies))
-	missing := make([]string, 0)
-
-	for cur := range currencies {
-		pair := cur + reportingCurrency
-		quote, err := repo.FxRateForPeriod(ctx, asOf, pair)
-		if err != nil || !validator(quote) {
-			missing = append(missing, pair)
-			continue
-		}
-		quotes[pair] = quote
+	month, err := time.Parse("2006-01", period)
+	if err != nil {
+		return m, fmt.Errorf("consol: period %q: %w", period, err)
 	}
-	return quotes, missing
-}
-
-type memberBalance struct {
-	members    []MemberShare
-	localTotal float64
-	absTotal   float64
-}
-
-func filterMembers(members []MemberShare, included map[int64]struct{}, includeAll bool) memberBalance {
-	result := memberBalance{members: members[:0]}
-
-	for _, m := range members {
-		if !includeAll {
-			if _, ok := included[m.CompanyID]; !ok {
-				continue
-			}
+	m.rates = make(map[int64]float64, len(entities))
+	used, missing := map[string]float64{}, []string{}
+	for _, id := range entities {
+		own, member := currencies[id]
+		if !member {
+			return m, fmt.Errorf("%w: company %d, group %d", ErrNotMember, id, groupID)
 		}
-		result.members = append(result.members, m)
-		result.localTotal += m.LocalAmount
-		result.absTotal += math.Abs(m.LocalAmount)
-	}
-	return result
-}
-
-func buildCurrencyTotals(
-	filtered []MemberShare,
-	memberCurrencies map[int64]string,
-	reportingCurrency string,
-) map[string]float64 {
-	totals := make(map[string]float64)
-	for _, member := range filtered {
-		currency := reportingCurrency
-		if memberCurrencies != nil {
-			if cur, ok := memberCurrencies[member.CompanyID]; ok {
-				if trimmed := strings.ToUpper(strings.TrimSpace(cur)); trimmed != "" {
-					currency = trimmed
+		if own = strings.ToUpper(strings.TrimSpace(own)); own == "" {
+			own = m.currency
+		}
+		value, known := used[own]
+		if !known {
+			value = 1
+			if own != m.currency {
+				m.foreign = true
+				quote, err := repo.FxRateForPeriod(ctx, month, own+m.currency)
+				if value = rate(quote); err != nil || value <= 0 {
+					missing = append(missing, own+m.currency)
 				}
 			}
+			used[own] = value
 		}
-		totals[currency] += member.LocalAmount
+		m.rates[id] = value
 	}
-	return totals
+	m.mixed = len(used) > 1
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return m, &MissingRatesError{Pairs: missing, Period: period}
+	}
+	return m, nil
 }
 
-func buildFXLines(
-	accountCode string,
-	currencyTotals map[string]float64,
-	convertedGroup float64,
-	localTotal float64,
-) []fx.Line {
-	lines := make([]fx.Line, 0, len(currencyTotals))
-	for currency, amount := range currencyTotals {
-		var share float64
-		if localTotal != 0 {
-			share = convertedGroup * (amount / localTotal)
-		}
-		lines = append(lines, fx.Line{
-			AccountCode:   accountCode,
-			LocalCurrency: currency,
-			LocalAmount:   amount,
-			GroupAmount:   share,
-		})
-	}
-	return lines
+// amount is what the members have in one group account.
+type amount struct {
+	local, group float64
+	members      []MemberShare // in the currency of the group
 }
 
-func calculateContributionWeight(absTotal float64, memberAmount float64, memberCount int) float64 {
-	if absTotal == 0 {
-		if memberCount == 0 {
-			return 0
-		}
-		return 1 / float64(memberCount)
+// of adds up a row for the chosen members. ok is false when none of them has the account.
+func (m members) of(row ConsolBalanceByTypeQueryRow) (a amount, ok bool, err error) {
+	shares, err := ParseMembers(row.MembersJSON)
+	if err != nil {
+		return a, false, fmt.Errorf("consol: members of account %s: %w", row.GroupAccountCode, err)
 	}
-	return math.Abs(memberAmount) / absTotal
+	for _, share := range shares {
+		rate, included := m.rates[share.CompanyID]
+		if !included {
+			continue
+		}
+		a.local += share.LocalAmount
+		share.LocalAmount *= rate
+		a.group += share.LocalAmount
+		a.members = append(a.members, share)
+	}
+	return a, len(a.members) > 0, nil
+}
+
+// parts adds up a figure by member.
+type parts struct {
+	names   map[int64]string
+	amounts map[int64]float64
+}
+
+func (p *parts) add(shares []MemberShare, sign float64) {
+	if p.names == nil {
+		p.names, p.amounts = map[int64]string{}, map[int64]float64{}
+	}
+	for _, share := range shares {
+		p.names[share.CompanyID] = share.CompanyName
+		p.amounts[share.CompanyID] += sign * share.LocalAmount
+	}
+}
+
+// list returns the parts, the largest first, with their percentage of the whole.
+func (p *parts) list() []Contribution {
+	var whole float64
+	for _, amount := range p.amounts {
+		whole += amount
+	}
+	list := make([]Contribution, 0, len(p.amounts))
+	for id, amount := range p.amounts {
+		c := Contribution{Entity: p.names[id], Amount: amount}
+		if whole != 0 {
+			c.Percent = amount / whole * 100
+		}
+		list = append(list, c)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Amount != list[j].Amount {
+			return list[i].Amount > list[j].Amount
+		}
+		return list[i].Entity < list[j].Entity
+	})
+	return list
+}
+
+// Undistributed is the line of the equity for what the members earned: no closing journal
+// is posted, so it is in their revenue and expense accounts.
+const Undistributed = "Laba yang belum dibagikan / Undistributed earnings"
+
+func isResult(accountType string) bool {
+	switch strings.ToUpper(accountType) {
+	case "REVENUE", "INCOME", "EXPENSE", "COGS":
+		return true
+	}
+	return false
 }

@@ -47,7 +47,6 @@ func TestWritePLCSVIncludesMetadataAndTotals(t *testing.T) {
 			GrossProfit: 1000,
 			Opex:        200,
 			NetIncome:   800,
-			DeltaFX:     10,
 		},
 	}
 	var buf bytes.Buffer
@@ -75,8 +74,16 @@ func TestWritePLCSVIncludesMetadataAndTotals(t *testing.T) {
 	if want := "Section,Account Code,Account Name,Local Amount,Group Amount"; lines[3] != want {
 		t.Fatalf("unexpected header: %q", lines[3])
 	}
-	if want := "Totals,,Delta FX,,10.00"; !strings.Contains(content, want) {
+	if want := "Totals,,Net Income,,"; !strings.Contains(content, want) {
 		t.Fatalf("expected totals row containing %q", want)
+	}
+	report.Totals.Mixed = true
+	buf.Reset()
+	if err := writePLCSV(&buf, report, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Revenue,4000,Sales,,1400.00"; !strings.Contains(buf.String(), want) {
+		t.Fatalf("amounts of several currencies are added up: %s", buf.String())
 	}
 }
 
@@ -85,7 +92,7 @@ func TestWriteBSCsvAddsBalanceWarning(t *testing.T) {
 		Filters:       consol.BalanceSheetFilters{GroupID: 7, Period: "2024-06"},
 		Assets:        []consol.BalanceSheetLine{{AccountCode: "1000", AccountName: "Cash", LocalAmount: 500, GroupAmount: 500}},
 		LiabilitiesEq: []consol.BalanceSheetLine{{Section: "LIAB", AccountCode: "2000", AccountName: "Payable", LocalAmount: 400, GroupAmount: 400}},
-		Totals:        consol.BalanceSheetTotals{Assets: 500, LiabEquity: 400, Balanced: false, DeltaFX: -5},
+		Totals:        consol.BalanceSheetTotals{Assets: 500, LiabEquity: 400, Balanced: false},
 	}
 	var buf bytes.Buffer
 	warnings := []string{"Consolidated BS not balanced"}

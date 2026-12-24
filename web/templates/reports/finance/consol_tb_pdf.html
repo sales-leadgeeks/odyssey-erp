@@ -17,7 +17,7 @@
     <h1 id="consol-tb-report-title">Consolidated Trial Balance</h1>
     <p>Group: {{ .GroupName }} | Reporting CCY: {{ .ReportingCCY }} | Period: {{ .Filters.Period }}</p>
     <section class="totals">
-        <p><strong>Local Amount:</strong> {{ formatDecimal .Totals.Local }}</p>
+        <p><strong>Local Amount:</strong> {{ if .Totals.Mixed }}-{{ else }}{{ formatDecimal .Totals.Local }}{{ end }}</p>
         <p><strong>Group Amount:</strong> {{ formatDecimal .Totals.Group }}</p>
         <p><strong>Status:</strong> {{ if .Totals.Balanced }}Balanced{{ else }}Unbalanced{{ end }}</p>
     </section>
@@ -36,7 +36,7 @@
                 <tr>
                     <td>{{ .GroupAccount }}</td>
                     <td>{{ .Name }}</td>
-                    <td class="num">{{ formatDecimal .Local }}</td>
+                    <td class="num">{{ if $.Totals.Mixed }}-{{ else }}{{ formatDecimal .Local }}{{ end }}</td>
                     <td class="num">{{ formatDecimal .Group }}</td>
                 </tr>
                 {{ end }}

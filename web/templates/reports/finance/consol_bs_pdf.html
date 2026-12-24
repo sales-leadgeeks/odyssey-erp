@@ -18,7 +18,7 @@
 <body>
     <h1 id="consol-bs-report-title">Consolidated Balance Sheet</h1>
     <div class="meta">
-        <p>Group ID {{ .Filters.GroupID }} &mdash; Period {{ .Filters.Period }} &mdash; FX {{ if .Filters.FxOn }}On{{ else }}Off{{ end }}</p>
+        <p>Group ID {{ .Filters.GroupID }} &mdash; Period {{ .Filters.Period }} &mdash; {{ .Totals.Currency }}{{ if .Filters.FxOn }}, translated at closing rates{{ end }}</p>
     </div>
     {{ if .Warnings }}
     <div class="warnings">
@@ -34,7 +34,6 @@
             <tr><td>Assets</td><td class="num">{{ formatDecimal .Totals.Assets }}</td></tr>
             <tr><td>Liabilities + Equity</td><td class="num">{{ formatDecimal .Totals.LiabEquity }}</td></tr>
             <tr><td>Balanced</td><td class="num">{{ if .Totals.Balanced }}Ya{{ else }}Tidak{{ end }}</td></tr>
-            <tr><td>Delta FX</td><td class="num">{{ formatDecimal .Totals.DeltaFX }}</td></tr>
         </tbody>
     </table>
     <h2>Assets</h2>
@@ -52,7 +51,7 @@
             <tr>
                 <td>{{ .AccountCode }}</td>
                 <td>{{ .AccountName }}</td>
-                <td class="num">{{ formatDecimal .LocalAmount }}</td>
+                <td class="num">{{ if $.Totals.Mixed }}-{{ else }}{{ formatDecimal .LocalAmount }}{{ end }}</td>
                 <td class="num">{{ formatDecimal .GroupAmount }}</td>
             </tr>
             {{ end }}
@@ -73,7 +72,7 @@
             <tr>
                 <td>{{ .AccountCode }}</td>
                 <td>{{ .AccountName }}</td>
-                <td class="num">{{ formatDecimal .LocalAmount }}</td>
+                <td class="num">{{ if $.Totals.Mixed }}-{{ else }}{{ formatDecimal .LocalAmount }}{{ end }}</td>
                 <td class="num">{{ formatDecimal .GroupAmount }}</td>
             </tr>
             {{ end }}

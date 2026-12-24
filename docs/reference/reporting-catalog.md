@@ -13,8 +13,8 @@ and HR coverage, and their certification sequence are planned in the
 | Report / KPI | Status | Route | Data source | Filters | Export |
 |---|---|---|---|---|---|
 | Trial balance | Implemented | `/accounting/trial-balance` | Posted GL journals | Active company (whole-entry rule); optional `as_of` date | PDF at `/accounting/finance/reports/trial-balance/pdf` (Gotenberg; same company scope and `as_of` rule as the page); 502 when Gotenberg fails or is unreachable; 503 only when no Gotenberg client is configured (production always configures one); no CSV |
-| Balance sheet (consolidated) | Implemented route; PDF tag required | `/finance/consol/bs` | Consolidated/posting snapshots | Group, period, FX | HTML, CSV; PDF requires `production pdf` build tags |
-| Profit & loss (consolidated) | Implemented route; PDF tag required | `/finance/consol/pl` | Consolidated/posting snapshots | Group, period, FX, dimensions | HTML, CSV; PDF requires `production pdf` build tags |
+| Balance sheet (consolidated) | Implemented route; PDF tag required | `/finance/consol/bs` | Posted journals of the members ([guide](../guides/consolidation.md)) | Group, month | HTML, CSV; PDF requires `production pdf` build tags |
+| Profit & loss (consolidated) | Implemented route; PDF tag required | `/finance/consol/pl` | Posted journals of the members | Group, month | HTML, CSV; PDF requires `production pdf` build tags |
 | Cash flow (treasury) | Implemented | `/finance/cashflow` | Bank transactions and accounting cash movements | Company, period | HTML; export contract needs explicit documentation |
 | Balance sheet (accounting) | Implemented | `/accounting/balance-sheet` | Posted GL journals | Active company (whole-entry rule); optional `as_of` date | HTML; PDF at `/accounting/finance/reports/bs/pdf` (same scope and `as_of` rule; 502 when Gotenberg fails or is unreachable, 503 only when no Gotenberg client is configured) |
 | Profit & loss (accounting) | Implemented | `/accounting/pnl` | Posted GL journals | Active company (whole-entry rule), month, department/cost centre | HTML, Excel; PDF at `/accounting/finance/reports/pl/pdf` (same scope, month and dimension rules; 502 when Gotenberg fails or is unreachable, 503 only when no Gotenberg client is configured) |
@@ -23,7 +23,7 @@ and HR coverage, and their certification sequence are planned in the
 | Budget vs actual | Implemented | `/accounting/budget` | `accounting_budgets` plus posted journal actuals | Active company (whole-entry rule), month, department/cost center | Scheduled email and Excel are documented |
 | AR aging / customer balances | Implemented | `/finance/ar/aging` | AR invoices, payments, allocations | Company, customer, as-of date | HTML/PDF behavior should be documented per handler |
 | AP aging / vendor balances | Implemented | `/finance/ap/aging` | AP invoices, payments, allocations | Company, vendor, as-of date | HTML/PDF behavior should be documented per handler |
-| Consolidated P&L / BS | Implemented route; PDF tag required | `/finance/consol/pl`, `/finance/consol/bs` | Company-group consolidation, FX and eliminations | Group, period, FX | CSV; PDF requires `production pdf` build tags |
+| Consolidated P&L / BS | Implemented route; PDF tag required | `/finance/consol/pl`, `/finance/consol/bs` | Posted journals of the members, translated to the currency of the group | Group, month | CSV; PDF requires `production pdf` build tags |
 | Finance insights | Implemented | `/finance/insights` | Cached finance metrics | Company, date range | Dashboard/export behavior documented in insights guide |
 | Board pack | Implemented | `/board-packs` | Selected finance reports and KPIs | Template, period, group | PDF |
 | Sales by customer/product | Not mapped | — | Sales orders/deliveries/invoices | — | — |

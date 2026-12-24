@@ -1506,6 +1506,7 @@ type BankTransaction struct {
 	ExternalReference pgtype.Text        `json:"external_reference"`
 	Fingerprint       pgtype.Text        `json:"fingerprint"`
 	SkipReason        pgtype.Text        `json:"skip_reason"`
+	SameAs            pgtype.UUID        `json:"same_as"`
 }
 
 type BoardPack struct {
@@ -3957,15 +3958,6 @@ type MvCashflowMonthly struct {
 	CashOut   int64  `json:"cash_out"`
 }
 
-type MvConsolBalance struct {
-	PeriodID       int64  `json:"period_id"`
-	GroupID        int64  `json:"group_id"`
-	GroupAccountID int64  `json:"group_account_id"`
-	LocalCcyAmt    int64  `json:"local_ccy_amt"`
-	GroupCcyAmt    int64  `json:"group_ccy_amt"`
-	Members        []byte `json:"members"`
-}
-
 type MvPlMonthly struct {
 	Period    string `json:"period"`
 	CompanyID int64  `json:"company_id"`
@@ -5629,13 +5621,14 @@ type SparePart struct {
 }
 
 type StatementImportRun struct {
-	ID            int64              `json:"id"`
-	CompanyID     int64              `json:"company_id"`
-	BankAccountID int64              `json:"bank_account_id"`
-	Filename      string             `json:"filename"`
-	ContentHash   string             `json:"content_hash"`
-	ImportedBy    pgtype.Int8        `json:"imported_by"`
-	ImportedAt    pgtype.Timestamptz `json:"imported_at"`
+	ID              int64              `json:"id"`
+	CompanyID       int64              `json:"company_id"`
+	BankAccountID   int64              `json:"bank_account_id"`
+	Filename        string             `json:"filename"`
+	ContentHash     string             `json:"content_hash"`
+	ImportedBy      pgtype.Int8        `json:"imported_by"`
+	ImportedAt      pgtype.Timestamptz `json:"imported_at"`
+	BankStatementID pgtype.Int8        `json:"bank_statement_id"`
 }
 
 type StorageBlob struct {

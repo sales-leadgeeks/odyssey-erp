@@ -26,6 +26,7 @@ type bsPDFExporter interface {
 
 // BalanceSheetHandler wires the HTTP layer for consolidated balance sheet endpoints.
 type BalanceSheetHandler struct {
+	groups      GroupLister
 	logger      *slog.Logger
 	service     *consol.BalanceSheetService
 	templates   *view.Engine
@@ -125,7 +126,7 @@ func (h *BalanceSheetHandler) HandleGet(w http.ResponseWriter, r *http.Request) 
 				return vm, nil
 			})
 			if err != nil {
-				errors["general"] = shared.UserSafeMessage(err)
+				errors["general"] = message(err)
 			} else if result != nil {
 				if builtVM, ok := result.(ConsolBSViewModel); ok {
 					vm = builtVM
@@ -134,6 +135,7 @@ func (h *BalanceSheetHandler) HandleGet(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
+	vm.Groups = groupsOf(r, h.groups)
 	data := view.TemplateData{
 		Title:       "Consolidated Balance Sheet",
 		CSRFToken:   csrfToken,
@@ -157,7 +159,7 @@ func (h *BalanceSheetHandler) HandleExportCSV(w http.ResponseWriter, r *http.Req
 	report, warnings, err := h.service.Build(r.Context(), filters)
 	if err != nil {
 		h.logger.Error("build consol bs csv", slog.Any("error", err))
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
+		shared.WriteHTTPError(w, http.StatusBadRequest, message(err))
 		return
 	}
 	exportWarnings := append([]string(nil), warnings...)

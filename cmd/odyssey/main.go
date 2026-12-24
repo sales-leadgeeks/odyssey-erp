@@ -687,6 +687,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	if err != nil {
 		return nil, nil, fmt.Errorf("init consolidation handler: %w", err)
 	}
+	consolHandler.SetGroups(consolRepo)
 	varianceRepo := variancepkg.NewRepository(dbpool)
 	varianceService := variancepkg.NewService(varianceRepo)
 	boardpackRepo := boardpacksvc.NewRepository(dbpool)

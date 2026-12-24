@@ -95,7 +95,7 @@ func writePLCSV(w io.Writer, report consol.ProfitLossReport, warnings []string) 
 			line.Section,
 			line.AccountCode,
 			line.AccountName,
-			formatDecimal(line.LocalAmount),
+			formatLocal(line.LocalAmount, report.Totals.Mixed),
 			formatDecimal(line.GroupAmount),
 		}); err != nil {
 			return err
@@ -110,7 +110,6 @@ func writePLCSV(w io.Writer, report consol.ProfitLossReport, warnings []string) 
 		{"Totals", "", "Gross Profit", "", formatDecimal(report.Totals.GrossProfit)},
 		{"Totals", "", "Opex", "", formatDecimal(report.Totals.Opex)},
 		{"Totals", "", "Net Income", "", formatDecimal(report.Totals.NetIncome)},
-		{"Totals", "", "Delta FX", "", formatDecimal(report.Totals.DeltaFX)},
 	}
 	for _, row := range totalsRows {
 		if err := streamer.writeRow(row); err != nil {
@@ -133,7 +132,7 @@ func writeBSCsv(w io.Writer, report consol.BalanceSheetReport, warnings []string
 			"ASSET",
 			line.AccountCode,
 			line.AccountName,
-			formatDecimal(line.LocalAmount),
+			formatLocal(line.LocalAmount, report.Totals.Mixed),
 			formatDecimal(line.GroupAmount),
 		}); err != nil {
 			return err
@@ -147,7 +146,7 @@ func writeBSCsv(w io.Writer, report consol.BalanceSheetReport, warnings []string
 			line.Section,
 			line.AccountCode,
 			line.AccountName,
-			formatDecimal(line.LocalAmount),
+			formatLocal(line.LocalAmount, report.Totals.Mixed),
 			formatDecimal(line.GroupAmount),
 		}); err != nil {
 			return err
@@ -160,7 +159,6 @@ func writeBSCsv(w io.Writer, report consol.BalanceSheetReport, warnings []string
 		{"Totals", "", "Assets", "", formatDecimal(report.Totals.Assets)},
 		{"Totals", "", "Liabilities + Equity", "", formatDecimal(report.Totals.LiabEquity)},
 		{"Totals", "", "Balanced", "", strconv.FormatBool(report.Totals.Balanced)},
-		{"Totals", "", "Delta FX", "", formatDecimal(report.Totals.DeltaFX)},
 	}
 	for _, row := range totalsRows {
 		if err := streamer.writeRow(row); err != nil {
@@ -182,7 +180,7 @@ func writeTBCsv(w io.Writer, tb consol.TrialBalance, warnings []string) error {
 		if err := streamer.writeRow([]string{
 			line.GroupAccountCode,
 			line.GroupAccountName,
-			formatDecimal(line.LocalAmount),
+			formatLocal(line.LocalAmount, tb.Totals.Mixed),
 			formatDecimal(line.GroupAmount),
 		}); err != nil {
 			return err
@@ -220,6 +218,14 @@ func writeMetadata(streamer *csvStreamer, reportName string, groupID int64, peri
 		joined[i] = strings.TrimSpace(w)
 	}
 	return streamer.writeComment("# Warnings: " + strings.Join(joined, "; "))
+}
+
+// formatLocal leaves amounts blank that add up several currencies.
+func formatLocal(v float64, mixed bool) string {
+	if mixed {
+		return ""
+	}
+	return formatDecimal(v)
 }
 
 func formatDecimal(v float64) string {

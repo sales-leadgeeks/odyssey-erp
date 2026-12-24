@@ -11,24 +11,24 @@ import (
 
 	"github.com/hibiken/asynq"
 
-	consolhttp "github.com/odyssey-erp/odyssey-erp/internal/consol/http"
 	jobmetrics "github.com/odyssey-erp/odyssey-erp/internal/jobs"
 )
 
 const (
-	// TaskConsolidateRefresh schedules the consolidation refresh routine.
+	// TaskConsolidateRefresh checks the consolidation groups every night. The statements
+	// read the ledger, so nothing has to be refreshed; the name of the task stays.
 	TaskConsolidateRefresh = "consol:refresh"
 )
 
-// ConsolidateRefreshPayload configures the scope of the consolidation refresh job.
+// ConsolidateRefreshPayload says which groups and period to check.
 type ConsolidateRefreshPayload struct {
 	GroupID string `json:"group_id"`
 	Period  string `json:"period"`
 }
 
-// ConsolidationService describes the behaviour required to rebuild materialised balances.
+// ConsolidationService says what keeps the statements of a group from being complete.
 type ConsolidationService interface {
-	RebuildConsolidation(ctx context.Context, groupID int64, period string) error
+	Check(ctx context.Context, groupID int64, period string) ([]string, error)
 }
 
 // ConsolidationRepository provides helper lookups for the job runtime.
@@ -37,7 +37,7 @@ type ConsolidationRepository interface {
 	ActiveConsolidationPeriod(ctx context.Context) (string, error)
 }
 
-// ConsolidateRefreshJob coordinates the refresh workflow.
+// ConsolidateRefreshJob checks the consolidation groups.
 type ConsolidateRefreshJob struct {
 	Service ConsolidationService
 	Repo    ConsolidationRepository
@@ -59,7 +59,7 @@ func NewConsolidateRefreshJob(service ConsolidationService, repo ConsolidationRe
 	}
 }
 
-// NewConsolidateRefreshTask creates an Asynq task for refreshing consolidated balances.
+// NewConsolidateRefreshTask creates an Asynq task that checks the consolidation groups.
 func NewConsolidateRefreshTask(groupID, period string) (*asynq.Task, error) {
 	if groupID == "" {
 		groupID = "all"
@@ -75,7 +75,7 @@ func NewConsolidateRefreshTask(groupID, period string) (*asynq.Task, error) {
 	return asynq.NewTask(TaskConsolidateRefresh, body, asynq.Queue(QueueDefault)), nil
 }
 
-// Handle executes the consolidate refresh job.
+// Handle logs what the statements of the groups lack.
 func (j *ConsolidateRefreshJob) Handle(ctx context.Context, task *asynq.Task) error {
 	if j == nil || j.Service == nil || j.Repo == nil {
 		return errors.New("consolidate refresh: dependencies not configured")
@@ -116,19 +116,19 @@ func (j *ConsolidateRefreshJob) Handle(ctx context.Context, task *asynq.Task) er
 	}
 
 	start := j.now()
-	refreshed := 0
 	for _, groupID := range groupIDs {
-		if err := j.Service.RebuildConsolidation(ctx, groupID, period); err != nil {
+		problems, err := j.Service.Check(ctx, groupID, period)
+		if err != nil {
 			resultErr = err
-			j.log().Error("rebuild consolidation", slog.Int64("group_id", groupID), slog.String("period", period), slog.Any("error", err))
+			j.log().Error("check consolidation", slog.Int64("group_id", groupID), slog.String("period", period), slog.Any("error", err))
 			return resultErr
 		}
-		refreshed++
+		for _, problem := range problems {
+			j.log().Warn("consolidated statements are incomplete", slog.Int64("group_id", groupID), slog.String("period", period), slog.String("problem", problem))
+		}
 	}
 
-	consolhttp.BustConsolViewCache()
-
-	j.log().Info("refreshed consolidation balances", slog.String("period", period), slog.Int("groups", refreshed), slog.Duration("duration", time.Since(start)))
+	j.log().Info("checked consolidation groups", slog.String("period", period), slog.Int("groups", len(groupIDs)), slog.Duration("duration", time.Since(start)))
 	return resultErr
 }
 
