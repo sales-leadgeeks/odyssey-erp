@@ -140,7 +140,8 @@ func (s *Service) enter(ctx context.Context, tx pgx.Tx, actor Actor, permission 
 	}
 	var still bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id=$1 AND is_active)
-			AND (`+global("$1", "$5")+` OR EXISTS (SELECT 1 FROM rbac_user_role_assignments m WHERE m.user_id=$1 AND m.company_id=$2 AND `+holding+`))
+			AND (`+global("$1", "$5")+` OR EXISTS (SELECT 1 FROM rbac_user_role_assignments m WHERE m.user_id=$1 AND m.company_id=$2
+				AND (NOT $3 OR m.branch_id IS NULL) AND m.valid_from<=clock_timestamp() AND (m.valid_to IS NULL OR m.valid_to>clock_timestamp())))
 			AND COALESCE(BOOL_OR(`+may("q.id", "$2")+`),FALSE)
 		FROM permissions q WHERE q.name=$4`, actor.UserID, actor.CompanyID, s.rolesInCompany, permission, s.globalRoles).Scan(&still)
 	if err == nil && !still {
@@ -615,9 +616,10 @@ func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64,
 // Departure is what became of an account when its owner left a company.
 type Departure struct {
 	Closed bool
-	// Remaining are the roles that the operator of the server gave without a company.
-	// They still count for an account that stays open.
-	Remaining []string
+	// Ended are the roles held in the company that the operator of the server had also
+	// given for the installation, and Remaining those that they gave without the
+	// company, which still count for an account that stays open.
+	Ended, Remaining []string
 }
 
 // Leave ends what somebody holds in a company because their employment there has
@@ -657,8 +659,14 @@ func (s *Service) Leave(ctx context.Context, tx pgx.Tx, companyID, userID, actor
 	if err != nil {
 		return left, err
 	}
-	// A role held here that the operator wrote in both tables ends in both.
-	if _, err := tx.Exec(ctx, `UPDATE user_roles ur SET from_company=TRUE WHERE user_id=$1 AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.id=ANY($2) AND a.role_id=ur.role_id)`, userID, held); err != nil {
+	// What the operator wrote in both tables ends in both, unless it is held elsewhere.
+	rows, err = tx.Query(ctx, `UPDATE user_roles ur SET from_company=TRUE FROM roles r WHERE r.id=ur.role_id AND ur.user_id=$1 AND NOT ur.from_company
+		AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.id=ANY($2) AND a.role_id=ur.role_id)
+		AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=ur.user_id AND a.role_id=ur.role_id AND a.company_id<>$3 AND `+lasting+`) RETURNING r.name`, userID, held, companyID)
+	if err != nil {
+		return left, err
+	}
+	if left.Ended, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 		return left, err
 	}
 	if err := s.end(ctx, tx, userID, held); err != nil {
@@ -672,8 +680,9 @@ func (s *Service) Leave(ctx context.Context, tx pgx.Tx, companyID, userID, actor
 			return left, err
 		}
 	} else {
+		// Without those that were ever given in another company, of which HR knows nothing.
 		rows, err := tx.Query(ctx, `SELECT r.name FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=$1
-			AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=ur.user_id AND a.role_id=ur.role_id AND `+lasting+`) ORDER BY 1`, userID)
+			AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=ur.user_id AND a.role_id=ur.role_id AND a.company_id<>$2) ORDER BY 1`, userID, companyID)
 		if err != nil {
 			return left, err
 		}
@@ -681,7 +690,7 @@ func (s *Service) Leave(ctx context.Context, tx pgx.Tx, companyID, userID, actor
 			return left, err
 		}
 	}
-	return left, s.record(ctx, tx, actor, "users.left", "user", userID, map[string]any{"roles_ended": len(held), "account_closed": left.Closed, "roles_of_the_operator": left.Remaining})
+	return left, s.record(ctx, tx, actor, "users.left", "user", userID, map[string]any{"roles_ended": len(held), "account_closed": left.Closed, "roles_of_the_operator_ended": left.Ended, "roles_of_the_operator": left.Remaining})
 }
 
 // RolePermission is one permission on the page of a role.
@@ -712,12 +721,12 @@ func (s *Service) Role(ctx context.Context, actor Actor, roleID int64) (RolePage
 // readRole reads a role. Because it is the same in every company, a permission of it
 // is the actor's to give or take only if the actor holds it wherever somebody has the
 // role, and the role is only changed by who gives roles in all of these companies. A role
-// in user_roles counts wherever its holder works: every profile reads some or all
-// permissions there.
+// in user_roles counts wherever its holder works, except that a profile which reads
+// roles in a company reads only there what an administrator gave.
 func (s *Service) readRole(ctx context.Context, db querier, actor Actor, roleID int64) (page RolePage, err error) {
 	var held []int64
 	err = db.QueryRow(ctx, `SELECT name,ARRAY(SELECT a.company_id FROM rbac_user_role_assignments a WHERE a.role_id=r.id AND `+lasting+`
-			UNION SELECT a.company_id FROM user_roles ur JOIN rbac_user_role_assignments a ON a.user_id=ur.user_id WHERE ur.role_id=r.id AND `+lasting+`) FROM roles r WHERE id=$1`, roleID).Scan(&page.Name, &held)
+			UNION SELECT a.company_id FROM user_roles ur JOIN rbac_user_role_assignments a ON a.user_id=ur.user_id WHERE ur.role_id=r.id AND NOT ($2 AND ur.from_company) AND `+lasting+`) FROM roles r WHERE id=$1`, roleID, s.rolesInCompany).Scan(&page.Name, &held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return page, ErrNotFound
 	}

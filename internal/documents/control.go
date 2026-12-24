@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -36,6 +37,7 @@ var (
 	ErrNotSignable       = errors.New("documents: version cannot be signed in this state")
 	ErrNotPublishable    = errors.New("documents: version is not approved")
 	ErrSignatureMissing  = errors.New("documents: classification asks for a signature")
+	ErrSizeLimit         = errors.New("documents: size is more than the server accepts")
 	ErrLastEntry         = errors.New("documents: entry is the one that restricts the document")
 	ErrOlderVersion      = errors.New("documents: a newer version is in force")
 	ErrNumbersTaken      = errors.New("documents: numbering rule gives numbers that are taken")
@@ -52,6 +54,7 @@ func init() {
 		ErrNotSignable:       "Hanya versi yang sedang ditinjau, disetujui, atau terbit yang ditandatangani / Only a version under review, approved or published is signed",
 		ErrNotPublishable:    "Versi ini harus disetujui dahulu / This version has to be approved first",
 		ErrSignatureMissing:  "Klasifikasi ini mewajibkan tanda tangan sebelum terbit / This classification asks for a signature before publishing",
+		ErrSizeLimit:         "Ukuran maksimum melebihi batas server / The largest size is more than the server accepts",
 		ErrLastEntry:         "Hanya entri ini yang membatasi dokumen; beri akses kepada orang lain dulu, atau hapus entri ini supaya terbuka bagi semua / Only this entry restricts the document; give somebody else access first, or remove the entry to open it to everybody",
 		ErrOlderVersion:      "Versi yang lebih baru sudah berlaku / A newer version is in force already",
 		ErrNumbersTaken:      "Aturan penomoran ini hanya menghasilkan nomor yang sudah dipakai / This numbering rule only gives numbers that are taken",
@@ -131,12 +134,14 @@ func (s *Service) numberFrom(pattern, prefix, suffix string, sequence int64) str
 func (s *Service) LimitUploads(megabytes int64) { s.uploadMegabytes = megabytes }
 
 // UploadMegabytes is the largest file of a classification, which cannot be more than
-// the server accepts at all. limit is that of the classification, zero for none.
-func (s *Service) UploadMegabytes(limit int64) int64 {
-	if own := limit >> 20; limit > 0 && (own < s.uploadMegabytes || s.uploadMegabytes == 0) {
-		return own
+// the server accepts at all. limit is that of the classification in bytes, zero for
+// none.
+func (s *Service) UploadMegabytes(limit int64) float64 {
+	server := float64(s.uploadMegabytes)
+	if own := math.Round(float64(limit)/(1<<20)*100) / 100; limit > 0 && (own < server || server == 0) {
+		return max(own, 0.01)
 	}
-	return s.uploadMegabytes
+	return server
 }
 
 // allowsFile checks a file against the rules of a classification.
@@ -309,7 +314,7 @@ func (s *Service) AddClassification(ctx context.Context, companyID, actorID int6
 	}
 	var limit *int64
 	if in.MaxMegabytes < 0 || s.uploadMegabytes > 0 && int64(in.MaxMegabytes) > s.uploadMegabytes {
-		return ErrClassificationNew
+		return ErrSizeLimit
 	}
 	if in.MaxMegabytes > 0 {
 		bytes := int64(in.MaxMegabytes) << 20

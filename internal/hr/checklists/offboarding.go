@@ -55,6 +55,7 @@ type OffboardingResult struct {
 	CancelledAssignments      int
 	UserDeactivated           bool
 	LoginStaysOpen            bool     // the user has something in another company
+	EndedRoles                []string // that the operator of the server had given as well
 	RemainingRoles            []string // given by the operator of the server, without a company
 }
 
@@ -199,7 +200,7 @@ func (s *Service) CompleteOffboarding(ctx context.Context, companyID, checklistI
 			if err != nil {
 				return fmt.Errorf("end access: %w", err)
 			}
-			res.UserDeactivated, res.LoginStaysOpen, res.RemainingRoles = left.Closed, !left.Closed, left.Remaining
+			res.UserDeactivated, res.LoginStaysOpen, res.EndedRoles, res.RemainingRoles = left.Closed, !left.Closed, left.Ended, left.Remaining
 		}
 
 		if _, err := tx.Exec(ctx, `UPDATE hr_leave_balances SET entitled=used, pending=0, updated_at=NOW() WHERE employee_id=$1`, c.employeeID); err != nil {

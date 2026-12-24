@@ -718,7 +718,8 @@ func (r *Repository) InsertACL(ctx context.Context, req CreateACLRequest) (added
 	// that refusing one person opens it to all others.
 	if effect == "DENY" && slices.Contains(replaced, "ALLOW") {
 		var restricted bool
-		if err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM document_acls WHERE company_id=$1 AND document_id IS NOT DISTINCT FROM $2 AND classification_id IS NOT DISTINCT FROM $3 AND permission=$4 AND effect='ALLOW')`, req.CompanyID, documentID, classificationID, req.Permission).Scan(&restricted); err != nil {
+		if err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM document_acls WHERE company_id=$1 AND permission=$4 AND effect='ALLOW'
+			AND (document_id IS NOT DISTINCT FROM $2 AND classification_id IS NOT DISTINCT FROM $3 OR document_id IS NULL AND classification_id=(SELECT classification_id FROM documents WHERE id=$2)))`, req.CompanyID, documentID, classificationID, req.Permission).Scan(&restricted); err != nil {
 			return DocumentACL{}, nil, err
 		}
 		if !restricted {

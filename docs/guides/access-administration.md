@@ -57,9 +57,9 @@ The JSON addresses under `/permissions/scoped-assignments` and
 - **Offboarding** an employee ends their roles and portal in that company. It closes the
   account unless its owner has a role, an active portal or an active employment in
   another, now or later. Whoever completes it needs `hr.checklist.admin` in the company,
-  but not the rights that the leaver has, because the employment is over. Roles that the
-  operator of the server gave without a company remain with an account that stays open;
-  the page names them.
+  but not the rights that the leaver has, because the employment is over. A role held
+  there ends even if the operator of the server had given it as well. Roles that they
+  gave without the company remain with an account that stays open. The page names both.
 - **A review** never decides about its own subject. Ending the roles takes the rights
   to end each of them, and leaves those in other companies alone.
 - **The page of a role** writes only what was changed on it, and refuses a permission

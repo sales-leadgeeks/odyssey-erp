@@ -562,8 +562,9 @@ decides which companies the user may work in. From `v0.10.0-rc.11`:
   every existing company. Roles are given and ended on the pages described in
   [People, roles and access reviews](../guides/access-administration.md), which
   keep both tables together. Where only SQL is at hand, a role that is revoked has
-  to end in `rbac_user_role_assignments` (`valid_to = NOW()`), and the worker takes
-  it out of `user_roles`.
+  to end in `rbac_user_role_assignments` (`valid_to = NOW()`) and be deleted from
+  `user_roles`. The worker only deletes the rows there that the pages wrote
+  (`from_company`); those of `bootstrap-admin`, the seeds and the operator stay.
 
 Upgrade steps for existing users (backfill, revoked legacy roles, evidence) are
 in the [tenancy scope rollout runbook](../releases/v0.10-tenancy-scope-rollout.md).

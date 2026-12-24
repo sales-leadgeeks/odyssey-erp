@@ -44,7 +44,10 @@ LANGUAGE sql STABLE AS $$
             WHEN 'ROLE' THEN a.principal_id IN (
                 SELECT r.role_id FROM user_roles r WHERE NOT in_company AND r.user_id = usr
                 UNION ALL SELECT r.role_id FROM rbac_user_role_assignments r WHERE in_company AND r.user_id = usr AND r.company_id = company
-                    AND (r.branch_id IS NULL OR a.effect = 'DENY') AND r.valid_from <= NOW() AND (r.valid_to IS NULL OR r.valid_to > NOW()))
+                    AND r.branch_id IS NULL AND r.valid_from <= NOW() AND (r.valid_to IS NULL OR r.valid_to > NOW()))
+                OR a.effect = 'DENY' AND in_company AND a.principal_id IN (
+                    SELECT r.role_id FROM rbac_user_role_assignments r WHERE r.user_id = usr AND r.company_id = company
+                        AND r.valid_from <= NOW() AND (r.valid_to IS NULL OR r.valid_to > NOW()))
             ELSE FALSE
         END
     FROM document_acls a WHERE a.company_id = company

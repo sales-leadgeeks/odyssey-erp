@@ -579,6 +579,18 @@ func TestARoleThatBeginsLaterCountsAtOnce(t *testing.T) {
 		actor.Companies = []int64{ours}
 		err = service.SetRole(ctx, actor, hidden, nil, []int64{sales})
 		require.ErrorIs(t, err, access.ErrOtherCompany)
+		// Somebody who has it from an administrator here, and works there as something
+		// else, only keeps it from being changed where roles are read together.
+		shared1 := f.role("shared1")
+		between := f.user("between", ours)
+		f.works(between, ours, shared1)
+		f.works(between, theirs, f.role("other1"))
+		err = service.SetRole(ctx, actor, shared1, nil, []int64{sales})
+		if inCompany {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, access.ErrOtherCompany)
+		}
 
 		// The page does not tell of roles held in another company.
 		both := f.user("both", ours)
@@ -643,7 +655,7 @@ func TestLeavingACompany(t *testing.T) {
 		f.works(both, theirs, elsewhere)
 		left, err := leave(both, hr)
 		require.NoError(t, err)
-		require.Equal(t, access.Departure{Remaining: []string{}}, left)
+		require.Equal(t, access.Departure{Ended: []string{}, Remaining: []string{}}, left)
 		require.Equal(t, fmt.Sprintf("elsewhere-%[1]s | B:elsewhere-%[1]s", f.suffix), f.rolesOf(both))
 		require.True(t, active(both))
 		left, err = leave(chief, hr)
@@ -675,8 +687,31 @@ func TestLeavingACompany(t *testing.T) {
 		f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2),($1,$3)`, technician, here, apart)
 		left, err = leave(technician, hr)
 		require.NoError(t, err)
-		require.Equal(t, access.Departure{Remaining: []string{"apart-" + f.suffix}}, left)
+		require.Equal(t, access.Departure{Ended: []string{"servers-" + f.suffix}, Remaining: []string{"apart-" + f.suffix}}, left)
 		require.NotContains(t, f.rolesOf(technician), "servers-")
+		// One that is held or planned elsewhere stays, and one that was held there once is
+		// not named: HR here knows nothing of it.
+		engineer := f.user("engineer", ours)
+		f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,valid_from) VALUES($1,$2,$3,NOW()+INTERVAL '1 day'),($4,$2,$3,NOW())`, theirs, engineer, here, ours)
+		f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,valid_from,valid_to) VALUES($1,$2,$3,'1970-01-01',NOW()-INTERVAL '1 day')`, theirs, engineer, apart)
+		f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2),($1,$3)`, engineer, here, apart)
+		left, err = leave(engineer, hr)
+		require.NoError(t, err)
+		require.Equal(t, access.Departure{Ended: []string{}, Remaining: []string{}}, left)
+		require.Contains(t, f.rolesOf(engineer), "servers-")
+
+		// A role for one branch counts for the company where profiles know no branches.
+		branchHR := f.user("branchhr", ours)
+		f.exec(`DELETE FROM rbac_user_role_assignments WHERE user_id=$1`, branchHR)
+		people := f.role("people", shared.PermHRChecklistAdmin)
+		f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,branch_id) VALUES($1,$2,$3,$4)`, ours, branchHR, people, f.id(`INSERT INTO branches(company_id,code,name) VALUES($1,$2,'B') RETURNING id`, ours, "BR"+f.suffix))
+		f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, branchHR, people)
+		_, err = leave(f.user("next", ours), branchHR)
+		if inCompany {
+			require.ErrorIs(t, err, access.ErrNoLonger)
+		} else {
+			require.NoError(t, err)
+		}
 
 		_, err = leave(hr, hr)
 		require.ErrorIs(t, err, access.ErrOwn)
@@ -741,7 +776,7 @@ func TestOffboardingSaysWhatBecameOfTheLogin(t *testing.T) {
 	require.Contains(t, offboard("ops", func(user int64) {
 		f.works(user, other, there)
 		f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, user, f.role("servers"))
-	}), "only the operator of the server ends: servers-")
+	}), "Only the operator of the server ends: servers-")
 
 	tx, err := f.pool.Begin(t.Context())
 	require.NoError(t, err)

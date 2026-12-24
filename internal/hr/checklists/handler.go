@@ -630,10 +630,14 @@ func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case res.UserDeactivated:
 				success += "; the linked login has been deactivated"
-			case len(res.RemainingRoles) > 0:
-				success += "; the linked login stays open for another company, with roles that only the operator of the server ends: " + strings.Join(res.RemainingRoles, ", ")
 			case res.LoginStaysOpen:
 				success += "; the linked login stays open for another company"
+				if len(res.EndedRoles) > 0 {
+					success += ". Ended here although the operator of the server had given them: " + strings.Join(res.EndedRoles, ", ")
+				}
+				if len(res.RemainingRoles) > 0 {
+					success += ". Only the operator of the server ends: " + strings.Join(res.RemainingRoles, ", ")
+				}
 			}
 		} else {
 			err = h.service.CompleteOnboarding(r.Context(), ident.CompanyID, id, ident.UserID)
