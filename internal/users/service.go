@@ -106,7 +106,6 @@ type CreateUserTx interface {
 
 // RepositoryPort defines data access methods for users.
 type RepositoryPort interface {
-	ListUsers(ctx context.Context) ([]User, error)
 	// WithCreateTx runs fn in one database transaction; it commits when fn
 	// returns nil and rolls back otherwise.
 	WithCreateTx(ctx context.Context, fn func(ctx context.Context, tx CreateUserTx) error) error
@@ -151,11 +150,6 @@ func NewService(repo RepositoryPort, globalRoles ...string) *Service {
 		now:         time.Now,
 		hash:        func(p []byte) ([]byte, error) { return bcrypt.GenerateFromPassword(p, bcrypt.DefaultCost) },
 	}
-}
-
-// ListUsers returns all users.
-func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
-	return s.repo.ListUsers(ctx)
 }
 
 // CreateUser validates the input, refuses roles that would escalate the

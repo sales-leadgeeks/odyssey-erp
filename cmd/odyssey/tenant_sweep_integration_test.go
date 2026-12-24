@@ -163,8 +163,10 @@ func tenantSweep(t *testing.T) {
 	f := newHTTPSuiteFor(t, "full")
 	seeded := f.id(`SELECT MIN(id) FROM companies`)
 	other, otherCustomer, _ := f.company("B")
+	users := map[string]int64{}
 	admin := func(name string, company int64) *sweepClient {
 		user := f.user(name, company)
+		users[name] = user
 		f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT ur.role_id,p.id FROM user_roles ur, permissions p WHERE ur.user_id=$1 ON CONFLICT DO NOTHING`, user)
 		c := f.signIn(name)
 		require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(company)}}, nil).Code)
@@ -271,7 +273,8 @@ func tenantSweep(t *testing.T) {
 			if !addressable.MatchString(link) || sharedLinks.MatchString(link) {
 				continue
 			}
-			if strings.HasPrefix(link+"/", fmt.Sprintf("/masterdata/companies/%d/", other)) || strings.HasPrefix(link+"/", fmt.Sprintf("/sales/customers/%d/", otherCustomer)) {
+			if strings.HasPrefix(link+"/", fmt.Sprintf("/masterdata/companies/%d/", other)) || strings.HasPrefix(link+"/", fmt.Sprintf("/sales/customers/%d/", otherCustomer)) ||
+				link == fmt.Sprintf("/access/users/%d", users["outsider"]) {
 				continue
 			}
 			leaks = append(leaks, fmt.Sprintf("LIST %s links to %s", e.Pattern, link))
@@ -324,6 +327,7 @@ func tenantSweep(t *testing.T) {
 // sharedPages show records that belong to no company, or to the installation.
 var sharedPages = map[string]string{
 	"/accounting/journals/{id}":                               "seeded entries carry no company; journals get one in backlog item F-25",
+	"/access/roles/{id}":                                     "companies share the roles; changing one takes org.edit",
 	"/accounting/coa/{id}/edit":                               "seeded accounts have no company; saving takes org.edit",
 	"/masterdata/units/{id}":                                  "units have no company",
 	"/masterdata/units/{id}/edit":                             "units have no company; saving takes org.edit",
@@ -339,7 +343,7 @@ var sharedPages = map[string]string{
 }
 
 // sharedLinks lead to records that every company or the installation uses.
-var sharedLinks = regexp.MustCompile(`^/(masterdata/(units|taxes|categories|products|suppliers)|accounting/(coa|journals)|users|roles|permissions)/`)
+var sharedLinks = regexp.MustCompile(`^/(masterdata/(units|taxes|categories|products|suppliers)|accounting/(coa|journals)|(access/)?roles)/`)
 
 func matchesPattern(pattern, path string) bool {
 	want, got := strings.Split(strings.Trim(pattern, "/"), "/"), strings.Split(strings.Trim(path, "/"), "/")

@@ -1,0 +1,88 @@
+{{ define "pages/access/person.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $p := .Data.Person }}{{ $may := .Data.May }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ if $p.Name }}{{ $p.Name }}{{ else }}{{ $p.Email }}{{ end }}</h1>
+            <p class="page-subtitle">{{ $p.Email }} · {{ if $p.Active }}Akun aktif / Active account{{ else }}Akun ditutup / Closed account{{ end }} · {{ if $p.SecondStep }}Verifikasi dua langkah aktif / Second step on{{ else }}Tanpa verifikasi dua langkah / No second step{{ end }}{{ if $p.LastSignIn }} · Terakhir masuk / Last sign-in {{ formatDate $p.LastSignIn }}{{ end }}</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/users">Semua pengguna / All users</a></div>
+    </header>
+    <div class="page-content">
+        {{ if .Data.Password }}
+        <section class="card mb-6" role="status" data-new-password>
+            <p><strong>Password baru / New password</strong></p>
+            <p><code>{{ .Data.Password }}</code></p>
+            <p>Hanya ditampilkan sekali. Sampaikan langsung kepada pemiliknya; ia harus memilih password sendiri setelah masuk. / Shown once. Hand it to the owner directly; they choose their own after signing in.</p>
+        </section>
+        {{ end }}
+        <section class="card card-table mb-6">
+            <div class="card__header"><h2 class="card__title">Peran di perusahaan ini / Roles in this company</h2></div>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Peran / Role</th><th scope="col">Cabang / Branch</th><th scope="col">Mulai / From</th><th scope="col">Sampai / Until</th><th scope="col"></th></tr></thead>
+                    <tbody>
+                        {{ range $p.Assignments }}
+                        <tr>
+                            <td>{{ .Role }}</td>
+                            <td>{{ if .Branch }}{{ .Branch }}{{ else }}Semua / All{{ end }}</td>
+                            <td>{{ formatDate .From }}</td>
+                            <td>{{ if .Until }}{{ formatDate .Until }}{{ if .Ended }} (berakhir / ended){{ end }}{{ else }}-{{ end }}</td>
+                            <td>{{ if and (not .Ended) (not $p.Own) $may.permissions_assign }}
+                                <form method="post" action="/access/assignments/{{ .ID }}/end">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="person" value="{{ $p.ID }}">
+                                    <button class="btn btn--secondary btn--sm" type="submit">Akhiri / End</button>
+                                </form>{{ end }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="5" class="table-empty">Tidak ada peran di perusahaan ini. / No role in this company.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+            {{ if and (not $p.Own) $may.permissions_assign }}
+            <form class="form-grid mt-6" method="post" action="/access/users/{{ $p.ID }}/roles">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Peran / Role</span><select class="form-select" name="role_id" required><option value="">-- pilih / choose --</option>{{ range $p.Roles }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Cabang / Branch</span><select class="form-select" name="branch_id"><option value="">Semua / All</option>{{ range $p.Branches }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Sampai dengan / Until and including</span><input class="form-input" type="date" name="until"></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Beri peran / Give role</button></div>
+            </form>
+            <p class="text-muted text-sm">Hanya peran dengan hak yang Anda pegang sendiri. / Only roles whose rights you hold yourself.</p>
+            {{ end }}
+        </section>
+
+        {{ if $may.users_edit }}
+        <section class="card mb-6">
+            <div class="card__header"><h2 class="card__title">Akun / Account</h2></div>
+            {{ if .Data.Refused }}<p class="text-muted">{{ .Data.Refused }}</p>{{ else }}
+            <form class="form-grid" method="post" action="/access/users/{{ $p.ID }}">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" value="{{ $p.Name }}" maxlength="200" required></label>
+                <label class="form-group"><span class="form-label">Email</span><input class="form-input" type="email" name="email" value="{{ $p.Email }}" maxlength="254" required></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" name="action" value="rename" type="submit">Simpan / Save</button></div>
+            </form>
+            <form class="button-group mt-6" method="post" action="/access/users/{{ $p.ID }}">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                {{ if $p.Active }}
+                <button class="btn btn--secondary" name="action" value="password" type="submit">Beri password baru / Give a new password</button>
+                <button class="btn btn--danger" name="action" value="close" type="submit">Tutup akun / Close account</button>
+                {{ else }}<button class="btn btn--secondary" name="action" value="reopen" type="submit">Buka lagi / Open again</button>{{ end }}
+            </form>
+            {{ end }}
+        </section>
+        {{ end }}
+
+        {{ if and (not $p.Own) $may.permissions_review }}
+        <section class="card">
+            <div class="card__header"><h2 class="card__title">Tinjauan akses / Access review</h2></div>
+            <form class="form-grid" method="post" action="/access/reviews">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="person" value="{{ $p.ID }}">
+                <label class="form-group"><span class="form-label">Nama tinjauan / Name of the review</span><input class="form-input" name="review_key" value="{{ .Data.ReviewKey }}" maxlength="100" required></label>
+                <div class="form-group form-group--actions"><button class="btn btn--secondary" type="submit">Buka tinjauan / Open review</button></div>
+            </form>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

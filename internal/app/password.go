@@ -34,6 +34,10 @@ func (p RouterParams) changePassword(w http.ResponseWriter, r *http.Request) {
 		done("error", "Password baru 8 sampai 72 karakter, dan konfirmasi harus sama / The new password has 8 to 72 characters, and the confirmation has to be the same")
 		return
 	}
+	if password == r.PostFormValue("current_password") {
+		done("error", "Password baru harus berbeda dari password saat ini / The new password has to differ from the current one")
+		return
+	}
 	id, err := strconv.ParseInt(sess.User(), 10, 64)
 	if err != nil || p.Pool == nil || p.SignIn == nil {
 		done("error", "Password tidak dapat diperbarui / The password cannot be changed")
@@ -49,7 +53,7 @@ func (p RouterParams) changePassword(w http.ResponseWriter, r *http.Request) {
 		if err := p.SignIn.Own(ctx, tx, id, r.PostFormValue("current_password")); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `UPDATE users SET password_hash=$2, session_epoch=session_epoch+1, updated_at=NOW() WHERE id=$1 RETURNING session_epoch`, id, string(hash)).Scan(&epoch); err != nil {
+		if err := tx.QueryRow(ctx, `UPDATE users SET password_hash=$2, session_epoch=session_epoch+1, password_change_required=FALSE, updated_at=NOW() WHERE id=$1 RETURNING session_epoch`, id, string(hash)).Scan(&epoch); err != nil {
 			return err
 		}
 		return shared.NewAuditLogger(p.Pool).RecordTx(ctx, tx, shared.AuditLog{ActorID: id, Action: "password.change", Entity: signin.AuditEntity, EntityID: sess.User()})

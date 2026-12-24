@@ -66,6 +66,7 @@ Detailed guides for various business domains and technical workflows.
 * [Product Workflow Depth Plan](./guides/product-workflow-depth-plan.md)
 * [Reporting Administration Depth Plan](./guides/reporting-administration-depth-plan.md)
 * [Sign-in and sessions](./guides/sign-in.md)
+* [People, roles and access reviews](./guides/access-administration.md)
 * [Security](./guides/security.md)
 * [Notifications](./guides/notifications.md)
 * [Handlers](./guides/handlers.md)

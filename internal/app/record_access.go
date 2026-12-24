@@ -187,8 +187,12 @@ var otherPaths = map[string]string{
 	"/masterdata/units/{id}":                           "see branches",
 	"/masterdata/warehouses/{id}":                      "see branches",
 	"/mrp/gates/{gateType}":                            "a word",
-	"/permissions/access-reviews/{id}":                 "administrators work across companies",
-	"/permissions/scoped-assignments/{id}":             "administrators work across companies",
+	"/access/assignments/{id}":                         "access looks it up in the active company",
+	"/access/reviews/{id}":                             "access looks it up in the active company",
+	"/access/roles/{id}":                               "a role, which companies share",
+	"/access/users/{id}":                               "people may work in several companies; access decides what may be seen and changed",
+	"/permissions/access-reviews/{id}":                 "see /access/reviews/{id}",
+	"/permissions/scoped-assignments/{id}":             "see /access/assignments/{id}",
 	"/portal/employee/expenses/{id}":                   "belongs to the signed-in employee",
 	"/portal/employee/leave/{id}":                      "belongs to the signed-in employee",
 	"/portal/employee/overtime/{id}":                   "belongs to the signed-in employee",
@@ -481,6 +485,7 @@ var otherFields = map[string]string{
 	"masterdata/products preferred_supplier_id": "see unscopedFormPrefixes",
 	"masterdata/products unit_id":               "see unscopedFormPrefixes",
 	"masterdata/warehouses branch_id":           "see unscopedFormPrefixes",
+	"access branch_id":                          "a foreign key ties the branch to the company of the role",
 	"rbac branch_id":                            "see unscopedFormPrefixes",
 	"rbac subject_user_id":                      "a user",
 }
@@ -489,7 +494,7 @@ var otherFields = map[string]string{
 // company, because the module decides that by itself.
 var unscopedFormPrefixes = []string{
 	"/api/v1/", "/api/v2/", "/webhooks/", "/finance/bankfeeds/webhooks/", // no session
-	"/auth/", "/users", "/roles", "/permissions", // administration of users
+	"/auth/", "/access/", "/users", "/roles", "/permissions", // administration of people; access checks whom
 	"/masterdata/", // administrators maintain other companies; masterdata/shared.Scope
 	"/portal/",     // partners and employees; portal checks who they are and what they name
 }

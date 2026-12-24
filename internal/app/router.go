@@ -15,6 +15,7 @@ import (
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/access"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/rates"
 	analytichttp "github.com/odyssey-erp/odyssey-erp/internal/analytics/http"
@@ -91,6 +92,7 @@ type RouterParams struct {
 	AccountingHandler  *accounting.Handler
 	ARHandler          *ar.Handler
 	RolesHandler       *roles.Handler
+	AccessHandler      *access.Handler
 	UsersHandler       *users.Handler
 	CloseHandler       *closehttp.Handler
 	RatesHandler       *rates.Handler
@@ -531,7 +533,7 @@ func NewRouter(params RouterParams) http.Handler {
 			return
 		}
 		csrfToken, _ := params.CSRFManager.EnsureToken(r.Context(), sess)
-		_ = params.Templates.Render(w, "pages/settings.html", view.TemplateData{Title: "Pengaturan", CSRFToken: csrfToken, Flash: sess.PopFlash(), Data: map[string]any{"User": user}})
+		_ = params.Templates.Render(w, "pages/settings.html", view.TemplateData{Title: "Pengaturan", CSRFToken: csrfToken, Flash: sess.PopFlash(), Data: map[string]any{"User": user, "ChoosePassword": r.Context().Value(choosePasswordKey{}) != nil}})
 	})
 
 	if params.ConnectorsAdminHandler != nil {
@@ -985,9 +987,16 @@ func NewRouter(params RouterParams) http.Handler {
 		})
 	}
 	if params.UsersHandler != nil {
-		r.Route("/users", func(r chi.Router) {
-			params.UsersHandler.MountRoutes(r)
+		scopedGroup(func(r chi.Router) {
+			r.Use(params.masterDataScope(globalRoles))
+			r.Route("/users", params.UsersHandler.MountRoutes)
 		})
+	}
+	if params.AccessHandler != nil {
+		r.Route("/access", companyScoped(func(r chi.Router) {
+			r.Use(params.masterDataScope(globalRoles))
+			params.AccessHandler.MountRoutes(r)
+		}))
 	}
 	if params.RatesHandler != nil {
 		r.Route("/accounting/exchange-rates", companyScoped(func(r chi.Router) {
@@ -1152,7 +1161,7 @@ func NewRouter(params RouterParams) http.Handler {
 		scopedGroup(params.AuditHandler.MountRoutes)
 	}
 	if params.PermissionsHandler != nil {
-		r.Route("/permissions", params.PermissionsHandler.MountRoutes)
+		r.With(params.masterDataScope(globalRoles)).Route("/permissions", params.PermissionsHandler.MountRoutes)
 	}
 	if params.Metrics != nil {
 		r.With(params.RBACMiddleware.RequireAny(shared.PermSystemOperationsView)).Get("/metrics", params.Metrics.HTMLHandler().ServeHTTP)

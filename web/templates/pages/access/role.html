@@ -1,0 +1,37 @@
+{{ define "pages/access/role.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $change := and .Data.Organization .Data.May.permissions_assign }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Data.Name }}</h1>
+            <p class="page-subtitle">Yang boleh dilakukan pemegang peran ini, di semua perusahaan. / What holders of this role may do, in every company.</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/roles">Semua peran / All roles</a></div>
+    </header>
+    <div class="page-content">
+        {{ if not $change }}<p class="text-muted">Hanya administrator organisasi yang dapat mengubah peran. / Only an administrator of the organization can change roles.</p>{{ end }}
+        <form method="post" action="/access/roles/{{ .Data.ID }}">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            {{ range .Data.Groups }}
+            <fieldset class="card mb-6">
+                <legend class="card__title">{{ .Name }}</legend>
+                <div class="form-grid">
+                    {{ range .Permissions }}
+                    <label class="check">
+                        {{ if .Granted }}<input type="hidden" name="opened" value="{{ .ID }}">{{ end }}
+                        {{ if and $change .Mine }}<input class="check__input" type="checkbox" name="granted" value="{{ .ID }}" {{ if .Granted }}checked{{ end }}>
+                        {{ else }}{{ if .Granted }}<input type="hidden" name="granted" value="{{ .ID }}">{{ end }}<input class="check__input" type="checkbox" disabled {{ if .Granted }}checked{{ end }}>{{ end }}
+                        <span><code>{{ .Name }}</code><br><small class="text-muted">{{ .Description }}</small></span>
+                    </label>
+                    {{ end }}
+                </div>
+            </fieldset>
+            {{ end }}
+            {{ if $change }}<p class="text-muted text-sm">Hak yang tidak Anda pegang sendiri tidak dapat diberikan atau dicabut. / Rights you do not hold yourself can be neither given nor taken.</p>
+            <button class="btn btn--primary" type="submit">Simpan / Save</button>{{ end }}
+        </form>
+    </div>
+</div>
+{{ end }}

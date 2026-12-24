@@ -42,7 +42,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-13 | `[S]` Inventory company scope (`internal/inventory`) | done 594217b |
 | S-14 | `[S]` Master data scope and destructive deletes (`internal/masterdata`) | done 1e34d0d |
 | S-15 | `[S]` Portal chat, offers and document status scope (`internal/portal`) | done 764728e, 625fa0a |
-| S-16 | `[S]` Scoped role assignment and access-review effects (`internal/rbac`) | todo |
+| S-16 | `[S]` Scoped role assignment and access-review effects (`internal/rbac`) | done: one set of rules in `internal/access`, for the pages and the older addresses |
 | S-17 | `[S]` Session lifecycle review (`internal/shared`) | done: `internal/shared/session.go`, 000166 (`TestSessionsEnd*`, `TestNobodyChooses*`) |
 | S-18 | `[S]` POS price, session and view/manage review (`internal/pos`) | done (price, tax and totals from the server; `pos.sell`; own session)  |
 | S-19 | `[S]` Projects write scope (`internal/projects`) | doing: records of other companies refused by the central check `internal/app/record_access.go`; view and manage still to be told apart |
@@ -51,7 +51,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-22 | `[S]` Approval engine: approver company, self-approval (`internal/approvals`) | done: policies by company 8935ce1; company, role scope, delegation and self-approval in `internal/approvals/repository.go` (000165, `TestNobodyApproves*`, `TestARoleApproves*`) |
 | S-23 | `[S]` Reporting compiler operator validation (`internal/reporting`) | todo |
 | S-24 | `[S]` MFA secret storage and recovery (`internal/auth`) | done: `internal/signin`, recovery codes, operator reset (`TestTheSecondStep`) |
-| S-25 | `[S]` User lists scope (`internal/users`, `hr`, `approvals`) | todo |
+| S-25 | `[S]` User lists scope (`internal/users`, `hr`, `approvals`) | done: people of the active company; the lists of approvers were limited with S-18 |
 
 | S-26 | `[S]` AP company scope (`internal/ap`) | done d86a436 |
 | S-27 | `[S]` Close, board pack and variance scope (`internal/close`, `boardpack`, `variance`) | done 2800dab, 377a3cf |
@@ -60,6 +60,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-30 | An order whose approval was rejected cannot be freed: no reject route and the inbox entry is not reused; the repeater of an approval is recorded as its approver (`internal/approvals`) | done: decisions that did not arrive are repeated from the list, in the name of whoever took them (`TestADecisionReachesItsOrder`) |
 | S-31 | Cross-docking accepts a receipt without a company (`internal/wms`) | todo |
 | S-32 | Codes of branches, warehouses and other master data are unique in the installation, so a second company cannot have a branch `HQ` (000001 `branches_code_key`); belongs to Phase 2 | todo |
+| S-33 | Styles of single pages apply everywhere: `analytics.css` aligns every cell of `.table-responsive` to the right, `close.css` and `login.css` restyle headers, cards and form labels. Mark numeric columns, then scope the rules; belongs to Phase 5, interface | todo |
 
 ### Sales, finance and accounting
 | Id | Item | Status |
@@ -159,7 +160,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Q-15 | MRP pages: scripts blocked by CSP and missing CSRF header, JSON tags missing, split query fails (`internal/mrp/handler.go:466`), scheduler breaks after a completed operation (`scheduling.go:62`), quality inputs discarded behind 202, gates read tables nothing writes | todo |
 | Q-16 | MRP planning: one uncovered demand aborts the run, open orders ignored, future-dated BOM supersedes at once, dependencies need consecutive sequences, exception actions only mark RESOLVED | todo |
 | Q-17 | Payroll: run stuck in APPROVAL, no UI or service for periods, policies, mappings; annual PPh 21 reconciliation unwired | todo |
-| Q-18 | Users: no edit, deactivate, reset or role change; no role-permission page | todo |
+| Q-18 | Users: no edit, deactivate, reset or role change; no role-permission page | done: `/access/users`, `/access/roles` |
 | Q-19 | Mock pages: home, `/documents/workspace`, `/wms/operations`, `/projects/gantt`, `/cmms/dashboard`, `/qms/dashboard`, `/mrp/quality` | todo |
 | Q-20 | Stock-card and GRN PDFs always empty (`report/sample.go:225,261`) | todo |
 | Q-21 | HR: leave has no retry, offboarding orphans approvals, delegation form behind the wrong permission, approved expenses reach no ledger, payslip mail can stall | todo |

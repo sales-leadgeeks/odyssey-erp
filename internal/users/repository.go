@@ -28,27 +28,6 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 	}
 }
 
-// ListUsers returns all users.
-func (r *Repository) ListUsers(ctx context.Context) ([]User, error) {
-	rows, err := r.queries.ListUsers(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	users := make([]User, len(rows))
-	for i, row := range rows {
-		users[i] = User{
-			ID:        row.ID,
-			Email:     row.Email,
-			Name:      row.Name,
-			IsActive:  row.IsActive,
-			CreatedAt: row.CreatedAt.Time,
-			UpdatedAt: row.UpdatedAt.Time,
-		}
-	}
-	return users, nil
-}
-
 // WithCreateTx runs fn in one transaction over sqlc queries bound to it.
 func (r *Repository) WithCreateTx(ctx context.Context, fn func(context.Context, CreateUserTx) error) error {
 	tx, err := r.pool.Begin(ctx)

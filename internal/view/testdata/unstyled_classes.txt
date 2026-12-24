@@ -36,7 +36,6 @@ kpi-icon
 list-item
 login-glow
 page-roles
-page-users
 permissions-page
 progress-bar-custom
 ps-sm-5

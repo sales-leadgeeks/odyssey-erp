@@ -24,6 +24,32 @@ type PermissionsHandler struct {
 	csrf      *shared.CSRFManager
 	sessions  *shared.SessionManager
 	rbac      Middleware
+	admin     Administration
+}
+
+// Administration gives and ends roles and decides reviews under the rules of the
+// access module.
+type Administration interface {
+	AssignRole(r *http.Request, in ScopedRoleAssignmentInput) (ScopedRoleAssignment, error)
+	RemoveAssignment(r *http.Request, assignmentID int64) error
+	OpenReview(r *http.Request, in OpenAccessReviewInput) (AccessReview, error)
+	DecideReview(r *http.Request, reviewID int64, decision AccessReviewDecision) (AccessReview, error)
+	// Status is the answer to one of its refusals, or zero for another error.
+	Status(err error) int
+}
+
+// SetAdministration connects the rules, without which nothing is changed.
+func (h *PermissionsHandler) SetAdministration(admin Administration) { h.admin = admin }
+
+// changes refuses to change anything while the rules are not connected.
+func (h *PermissionsHandler) changes(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.admin == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "access administration is not available")
+			return
+		}
+		next(w, r)
+	}
 }
 
 // NewPermissionsHandler builds PermissionsHandler instance.
@@ -43,14 +69,14 @@ func (h *PermissionsHandler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAnyInScope(shared.PermPermissionsAssign))
 		r.Get("/scoped-assignments", h.listScopedAssignments)
-		r.Post("/scoped-assignments", h.createScopedAssignment)
-		r.Delete("/scoped-assignments/{id}", h.deleteScopedAssignment)
+		r.Post("/scoped-assignments", h.changes(h.createScopedAssignment))
+		r.Delete("/scoped-assignments/{id}", h.changes(h.deleteScopedAssignment))
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAnyInScope(shared.PermPermissionsReview))
 		r.Get("/access-reviews", h.listAccessReviews)
-		r.Post("/access-reviews", h.openAccessReview)
-		r.Post("/access-reviews/{id}/decision", h.decideAccessReview)
+		r.Post("/access-reviews", h.changes(h.openAccessReview))
+		r.Post("/access-reviews/{id}/decision", h.changes(h.decideAccessReview))
 	})
 }
 
@@ -107,7 +133,7 @@ func (h *PermissionsHandler) listScopedAssignments(w http.ResponseWriter, r *htt
 	assignments, err := h.service.ListRoleAssignmentsInCompany(r.Context(), identity.CompanyID, userID)
 	if err != nil {
 		h.logScopedError("list scoped assignments failed", err)
-		writeScopedError(w, err)
+		h.writeScopedError(w, err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusOK, map[string]any{
@@ -139,7 +165,7 @@ func (h *PermissionsHandler) createScopedAssignment(w http.ResponseWriter, r *ht
 		return
 	}
 
-	assignment, err := h.service.AssignRoleInScope(r.Context(), ScopedRoleAssignmentInput{
+	assignment, err := h.admin.AssignRole(r, ScopedRoleAssignmentInput{
 		CompanyID: identity.CompanyID,
 		UserID:    request.UserID,
 		RoleID:    request.RoleID,
@@ -149,15 +175,14 @@ func (h *PermissionsHandler) createScopedAssignment(w http.ResponseWriter, r *ht
 	})
 	if err != nil {
 		h.logScopedError("create scoped assignment failed", err)
-		writeScopedError(w, err)
+		h.writeScopedError(w, err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, map[string]any{"assignment": assignment})
 }
 
 func (h *PermissionsHandler) deleteScopedAssignment(w http.ResponseWriter, r *http.Request) {
-	identity, ok := scopedRequestIdentity(w, r)
-	if !ok {
+	if _, ok := scopedRequestIdentity(w, r); !ok {
 		return
 	}
 	assignmentID, err := positivePathID(r, "id")
@@ -166,9 +191,9 @@ func (h *PermissionsHandler) deleteScopedAssignment(w http.ResponseWriter, r *ht
 		return
 	}
 
-	if err := h.service.RemoveRoleAssignmentInCompany(r.Context(), identity.CompanyID, assignmentID); err != nil {
+	if err := h.admin.RemoveAssignment(r, assignmentID); err != nil {
 		h.logScopedError("delete scoped assignment failed", err)
-		writeScopedError(w, err)
+		h.writeScopedError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -182,7 +207,7 @@ func (h *PermissionsHandler) listAccessReviews(w http.ResponseWriter, r *http.Re
 	reviews, err := h.service.ListOpenAccessReviews(r.Context(), identity.CompanyID)
 	if err != nil {
 		h.logScopedError("list access reviews failed", err)
-		writeScopedError(w, err)
+		h.writeScopedError(w, err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusOK, map[string]any{
@@ -201,7 +226,7 @@ func (h *PermissionsHandler) openAccessReview(w http.ResponseWriter, r *http.Req
 		writeJSONError(w, http.StatusBadRequest, "invalid access review request")
 		return
 	}
-	review, err := h.service.OpenAccessReview(r.Context(), OpenAccessReviewInput{
+	review, err := h.admin.OpenReview(r, OpenAccessReviewInput{
 		CompanyID:      identity.CompanyID,
 		SubjectUserID:  request.SubjectUserID,
 		ReviewKey:      request.ReviewKey,
@@ -209,15 +234,14 @@ func (h *PermissionsHandler) openAccessReview(w http.ResponseWriter, r *http.Req
 	})
 	if err != nil {
 		h.logScopedError("open access review failed", err)
-		writeScopedError(w, err)
+		h.writeScopedError(w, err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, map[string]any{"review": review})
 }
 
 func (h *PermissionsHandler) decideAccessReview(w http.ResponseWriter, r *http.Request) {
-	identity, ok := scopedRequestIdentity(w, r)
-	if !ok {
+	if _, ok := scopedRequestIdentity(w, r); !ok {
 		return
 	}
 	reviewID, err := positivePathID(r, "id")
@@ -230,10 +254,10 @@ func (h *PermissionsHandler) decideAccessReview(w http.ResponseWriter, r *http.R
 		writeJSONError(w, http.StatusBadRequest, "invalid access review decision request")
 		return
 	}
-	review, err := h.service.DecideAccessReview(r.Context(), identity.CompanyID, reviewID, identity.UserID, AccessReviewDecision(request.Decision))
+	review, err := h.admin.DecideReview(r, reviewID, AccessReviewDecision(request.Decision))
 	if err != nil {
 		h.logScopedError("decide access review failed", err)
-		writeScopedError(w, err)
+		h.writeScopedError(w, err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusOK, map[string]any{"review": review})
@@ -384,8 +408,14 @@ func (h *PermissionsHandler) logScopedError(message string, err error) {
 	}
 }
 
-func writeScopedError(w http.ResponseWriter, err error) {
+func (h *PermissionsHandler) writeScopedError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
+	if h.admin != nil {
+		if refused := h.admin.Status(err); refused != 0 {
+			shared.JSONError(w, refused, shared.UserSafeMessage(err))
+			return
+		}
+	}
 	switch {
 	case errors.Is(err, ErrNotFound):
 		status = http.StatusNotFound

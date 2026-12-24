@@ -1,0 +1,37 @@
+{{ define "pages/access/people.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Siapa yang bekerja di perusahaan ini, dan dengan peran apa. / Who works in this company, and in which role.</p>
+        </div>
+        <div class="page-header__actions">
+            {{ if pathAllowed "/access/reviews" }}<a class="btn btn--secondary" href="/access/reviews">Tinjauan akses / Access reviews</a>{{ end }}
+            <a class="btn btn--primary" href="/users/new">Tambah pengguna / Add user</a>
+        </div>
+    </header>
+    <div class="page-content">
+        <section class="card card-table" data-component="datatable">
+            <div class="table-wrap">
+                <table class="table table--sticky" data-datatable="people">
+                    <thead><tr><th scope="col">Nama / Name</th><th scope="col">Email</th><th scope="col">Peran di sini / Roles here</th><th scope="col">Verifikasi dua langkah / Second step</th><th scope="col">Terakhir masuk / Last sign-in</th><th scope="col">Status</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.People }}
+                        <tr>
+                            <td>{{ $name := .Name }}{{ if not $name }}{{ $name = .Email }}{{ end }}{{ if pathAllowed "/access/users" }}<a href="/access/users/{{ .ID }}">{{ $name }}</a>{{ else }}{{ $name }}{{ end }}</td>
+                            <td>{{ .Email }}</td>
+                            <td>{{ if .Global }}Semua perusahaan / Every company{{ if .Roles }}, {{ end }}{{ end }}{{ if .Roles }}{{ .Roles }}{{ else if not .Global }}<span class="text-muted">Tidak bekerja di sini / Does not work here</span>{{ end }}</td>
+                            <td>{{ if .SecondStep }}Aktif / On{{ else }}Tidak / Off{{ end }}</td>
+                            <td>{{ if .LastSignIn }}{{ formatDate .LastSignIn }}{{ else }}-{{ end }}</td>
+                            <td>{{ if .Active }}<span class="badge badge--success">Aktif / Active</span>{{ else }}<span class="badge badge--muted">Ditutup / Closed</span>{{ end }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="6" class="table-empty">Belum ada pengguna. / No users yet.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+</div>
+{{ end }}

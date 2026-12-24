@@ -14,24 +14,35 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-// userActiveLookup reports whether a user exists and is active, and the session
-// epoch of the account.
-type userActiveLookup func(ctx context.Context, userID int64) (active bool, epoch int32, err error)
+// account is what each request asks about its user.
+type account struct {
+	Active         bool
+	Epoch          int32 // of the sessions that are still good
+	ChoosePassword bool  // somebody else knows the current one
+}
 
-// poolUserActiveLookup reads the account of a user. A missing user counts as
-// inactive.
+// userActiveLookup reads the account of a user; one that does not exist is not
+// active.
+type userActiveLookup func(ctx context.Context, userID int64) (account, error)
+
 func poolUserActiveLookup(pool *pgxpool.Pool) userActiveLookup {
 	if pool == nil {
 		return nil
 	}
-	return func(ctx context.Context, userID int64) (active bool, epoch int32, err error) {
-		err = pool.QueryRow(ctx, `SELECT is_active, session_epoch FROM users WHERE id = $1`, userID).Scan(&active, &epoch)
+	return func(ctx context.Context, userID int64) (a account, err error) {
+		err = pool.QueryRow(ctx, `SELECT is_active, session_epoch, password_change_required FROM users WHERE id = $1`, userID).Scan(&a.Active, &a.Epoch, &a.ChoosePassword)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, 0, nil
+			return account{}, nil
 		}
-		return active, epoch, err
+		return a, err
 	}
 }
+
+// choosePasswordKey marks the requests of somebody who has to choose a password.
+type choosePasswordKey struct{}
+
+// passwordPaths stay open to somebody who has to choose a password first.
+var passwordPaths = map[string]bool{"/settings": true, "/settings/security/password": true, "/auth/logout": true}
 
 // activeUserMiddleware ends every session of a deactivated (users.is_active =
 // false) or deleted user, for example after offboarding, and every session that
@@ -54,10 +65,9 @@ func activeUserMiddleware(lookup userActiveLookup, sessions *shared.SessionManag
 				next.ServeHTTP(w, r)
 				return
 			}
-			active := false
+			var user account
 			if id, err := strconv.ParseInt(strings.TrimSpace(sess.User()), 10, 64); err == nil && id > 0 {
-				var epoch int32
-				active, epoch, err = lookup(r.Context(), id)
+				user, err = lookup(r.Context(), id)
 				if err != nil {
 					if logger != nil {
 						logger.Error("check session user is active", slog.Any("error", err))
@@ -65,15 +75,25 @@ func activeUserMiddleware(lookup userActiveLookup, sessions *shared.SessionManag
 					shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 					return
 				}
-				active = active && epoch == sess.Epoch()
 			}
-			if !active {
+			if !user.Active || user.Epoch != sess.Epoch() {
 				sessions.Destroy(sess)
 				if isPageView(r) {
 					http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
 					return
 				}
 				shared.WriteHTTPError(w, http.StatusUnauthorized, shared.ErrUnauthorized.Error())
+				return
+			}
+			if user.ChoosePassword {
+				r = r.WithContext(context.WithValue(r.Context(), choosePasswordKey{}, true))
+			}
+			if user.ChoosePassword && !passwordPaths[r.URL.Path] {
+				if isPageView(r) {
+					http.Redirect(w, r, "/settings", http.StatusSeeOther)
+					return
+				}
+				shared.WriteHTTPError(w, http.StatusForbidden, "Pilih password Anda sendiri dahulu / Choose your own password first")
 				return
 			}
 			next.ServeHTTP(w, r)

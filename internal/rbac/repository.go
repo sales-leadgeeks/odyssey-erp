@@ -122,21 +122,6 @@ func (r *PGRepository) EffectivePermissions(ctx context.Context, userID int64) (
 	return r.queries.UserEffectivePermissions(ctx, userID)
 }
 
-func (r *PGRepository) CreateScopedRoleAssignment(ctx context.Context, input ScopedRoleAssignmentInput) (ScopedRoleAssignment, error) {
-	row, err := r.queries.RbacCreateScopedRoleAssignment(ctx, sqlc.RbacCreateScopedRoleAssignmentParams{
-		CompanyID: input.CompanyID,
-		UserID:    input.UserID,
-		RoleID:    input.RoleID,
-		BranchID:  nullableInt8(input.BranchID),
-		ValidFrom: timestamptz(input.ValidFrom),
-		ValidTo:   nullableTimestamptz(input.ValidTo),
-	})
-	if err != nil {
-		return ScopedRoleAssignment{}, err
-	}
-	return mapScopedRoleAssignment(row), nil
-}
-
 func (r *PGRepository) ListScopedRoleAssignments(ctx context.Context, companyID, userID int64) ([]ScopedRoleAssignment, error) {
 	rows, err := r.queries.RbacListScopedRoleAssignments(ctx, sqlc.RbacListScopedRoleAssignmentsParams{
 		CompanyID: companyID,
@@ -152,14 +137,6 @@ func (r *PGRepository) ListScopedRoleAssignments(ctx context.Context, companyID,
 	return assignments, nil
 }
 
-func (r *PGRepository) DeleteScopedRoleAssignment(ctx context.Context, companyID, assignmentID int64) (bool, error) {
-	rows, err := r.queries.RbacDeleteScopedRoleAssignment(ctx, sqlc.RbacDeleteScopedRoleAssignmentParams{
-		CompanyID: companyID,
-		ID:        assignmentID,
-	})
-	return rows > 0, err
-}
-
 func (r *PGRepository) EffectivePermissionsInScope(ctx context.Context, userID int64, scope AccessScope, at time.Time) ([]string, error) {
 	return r.queries.RbacEffectivePermissionsInScope(ctx, sqlc.RbacEffectivePermissionsInScopeParams{
 		UserID:    userID,
@@ -167,19 +144,6 @@ func (r *PGRepository) EffectivePermissionsInScope(ctx context.Context, userID i
 		At:        timestamptz(at),
 		BranchID:  nullableInt8(scope.BranchID),
 	})
-}
-
-func (r *PGRepository) OpenAccessReview(ctx context.Context, input OpenAccessReviewInput) (AccessReview, error) {
-	row, err := r.queries.RbacOpenAccessReview(ctx, sqlc.RbacOpenAccessReviewParams{
-		CompanyID:      input.CompanyID,
-		SubjectUserID:  input.SubjectUserID,
-		ReviewKey:      input.ReviewKey,
-		OpenedByUserID: input.OpenedByUserID,
-	})
-	if err != nil {
-		return AccessReview{}, err
-	}
-	return mapAccessReview(row), nil
 }
 
 func (r *PGRepository) GetAccessReview(ctx context.Context, companyID, reviewID int64) (AccessReview, error) {
@@ -206,36 +170,6 @@ func (r *PGRepository) ListOpenAccessReviews(ctx context.Context, companyID int6
 		reviews[i] = mapAccessReview(row)
 	}
 	return reviews, nil
-}
-
-func (r *PGRepository) CompleteAccessReview(ctx context.Context, companyID, reviewID, decidedByUserID int64, decision AccessReviewDecision) (AccessReview, error) {
-	row, err := r.queries.RbacCompleteAccessReview(ctx, sqlc.RbacCompleteAccessReviewParams{
-		Decision:        pgtype.Text{String: string(decision), Valid: true},
-		DecidedByUserID: pgtype.Int8{Int64: decidedByUserID, Valid: true},
-		CompanyID:       companyID,
-		ID:              reviewID,
-	})
-	if err == nil {
-		return mapAccessReview(row), nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return AccessReview{}, err
-	}
-
-	// A retry after a successful concurrent completion is idempotent only when
-	// it repeats the same decision and reviewer. A different decision fails
-	// closed instead of reopening or overwriting the review.
-	existing, getErr := r.GetAccessReview(ctx, companyID, reviewID)
-	if getErr != nil {
-		return AccessReview{}, getErr
-	}
-	if existing.Status == AccessReviewCompleted {
-		if existing.Decision == decision && existing.DecidedByUserID != nil && *existing.DecidedByUserID == decidedByUserID {
-			return existing, nil
-		}
-		return AccessReview{}, ErrAccessReviewClosed
-	}
-	return AccessReview{}, ErrNotFound
 }
 
 func mapRole(row sqlc.Role) Role {
@@ -305,13 +239,6 @@ func nullableInt64(value pgtype.Int8) *int64 {
 
 func timestamptz(value time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: value.UTC(), Valid: true}
-}
-
-func nullableTimestamptz(value *time.Time) pgtype.Timestamptz {
-	if value == nil {
-		return pgtype.Timestamptz{}
-	}
-	return timestamptz(*value)
 }
 
 func nullableTime(value pgtype.Timestamptz) *time.Time {

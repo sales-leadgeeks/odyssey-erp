@@ -13,33 +13,6 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
-type stubRepository struct {
-	users []User
-	err   error
-}
-
-func (s stubRepository) ListUsers(context.Context) ([]User, error) { return s.users, s.err }
-
-func (s stubRepository) WithCreateTx(context.Context, func(context.Context, CreateUserTx) error) error {
-	return errors.New("not implemented")
-}
-
-func TestServiceListUsers(t *testing.T) {
-	expected := []User{{ID: 1, Email: "user@example.com"}}
-	result, err := NewService(stubRepository{users: expected}).ListUsers(context.Background())
-	if err != nil || len(result) != 1 || result[0].Email != expected[0].Email {
-		t.Fatalf("ListUsers() = %#v, %v", result, err)
-	}
-}
-
-func TestServiceListUsersReturnsRepositoryError(t *testing.T) {
-	expected := errors.New("database unavailable")
-	_, err := NewService(stubRepository{err: expected}).ListUsers(context.Background())
-	if !errors.Is(err, expected) {
-		t.Fatalf("ListUsers() error = %v, want %v", err, expected)
-	}
-}
-
 // --- CreateUser fakes ---
 
 type roleAssignment struct{ userID, roleID int64 }
@@ -77,8 +50,6 @@ func newFakeCreateRepo() *fakeCreateRepo {
 		takenEmail: map[string]bool{"taken@example.com": true},
 	}
 }
-
-func (r *fakeCreateRepo) ListUsers(context.Context) ([]User, error) { return nil, nil }
 
 func (r *fakeCreateRepo) WithCreateTx(ctx context.Context, fn func(context.Context, CreateUserTx) error) error {
 	r.txCount++

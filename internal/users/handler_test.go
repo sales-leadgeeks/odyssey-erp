@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/access"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
@@ -26,8 +27,6 @@ type fakeUserService struct {
 	err   error
 	calls []CreateUserInput
 }
-
-func (f *fakeUserService) ListUsers(context.Context) ([]User, error) { return nil, nil }
 
 func (f *fakeUserService) CreateUser(_ context.Context, in CreateUserInput) (User, error) {
 	f.calls = append(f.calls, in)
@@ -58,6 +57,11 @@ func (f *fakeRBAC) ListRolePermissions(_ context.Context, roleID int64) ([]rbac.
 	return out, nil
 }
 
+// People and Rights make it the directory as well.
+func (f *fakeRBAC) People(context.Context, access.Actor) ([]access.Entry, error) { return nil, nil }
+
+func (f *fakeRBAC) Rights(context.Context, access.Actor) ([]string, error) { return f.perms, nil }
+
 func newFakeRBAC(perms ...string) *fakeRBAC {
 	return &fakeRBAC{
 		perms: perms,
@@ -75,6 +79,7 @@ func newTestHandler(t *testing.T, svc userService, rb *fakeRBAC, globalRoles ...
 	require.NoError(t, err)
 	h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{Service: rb}, globalRoles...)
 	h.service = svc
+	h.SetDirectory(rb)
 	return h
 }
 

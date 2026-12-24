@@ -1,0 +1,47 @@
+{{ define "pages/access/reviews.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Apakah seseorang tetap memegang perannya di perusahaan ini? / Does somebody keep their roles in this company?</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/users">Pengguna / Users</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card card-table mb-6">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Orang / Person</th><th scope="col">Peran / Roles</th><th scope="col">Tinjauan / Review</th><th scope="col">Dibuka oleh / Opened by</th><th scope="col">Keputusan / Decision</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Reviews }}
+                        <tr>
+                            <td><a href="/access/users/{{ .UserID }}">{{ .Person }}</a></td>
+                            <td>{{ if .Roles }}{{ .Roles }}{{ else }}-{{ end }}</td>
+                            <td>{{ .Key }}</td>
+                            <td>{{ .OpenedBy }}, {{ formatDate .OpenedAt }}</td>
+                            <td>{{ if eq .UserID $.Data.Me }}Diputuskan orang lain / Decided by somebody else{{ else }}
+                                <form class="button-group" method="post" action="/access/reviews/{{ .ID }}">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                    <button class="btn btn--primary btn--sm" name="decision" value="keep" type="submit">Pertahankan / Keep</button>
+                                    <button class="btn btn--danger btn--sm" name="decision" value="end" type="submit">Akhiri semua peran / End all roles</button>
+                                </form>{{ end }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="5" class="table-empty">Tidak ada tinjauan yang terbuka. / No open reviews.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        <section class="card">
+            <div class="card__header"><h2 class="card__title">Buka tinjauan / Open a review</h2></div>
+            <form class="form-grid" method="post" action="/access/reviews">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="person" required><option value="">-- pilih / choose --</option>{{ range .Data.People }}{{ if ne .ID $.Data.Me }}<option value="{{ .ID }}">{{ .Email }}</option>{{ end }}{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Nama tinjauan / Name of the review</span><input class="form-input" name="review_key" value="{{ .Data.ReviewKey }}" maxlength="100" required></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Buka / Open</button></div>
+            </form>
+        </section>
+    </div>
+</div>
+{{ end }}

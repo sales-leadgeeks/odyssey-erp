@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/access"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
@@ -18,7 +19,6 @@ import (
 
 // userService is the part of *Service the handler uses.
 type userService interface {
-	ListUsers(ctx context.Context) ([]User, error)
 	CreateUser(ctx context.Context, in CreateUserInput) (User, error)
 }
 
@@ -29,8 +29,16 @@ type RoleCatalog interface {
 	ListRolePermissions(ctx context.Context, roleID int64) ([]rbac.Permission, error)
 }
 
+// Directory lists the people an administrator may see. *access.Service is one.
+type Directory interface {
+	People(ctx context.Context, actor access.Actor) ([]access.Entry, error)
+	// Rights lists the permissions the actor can pass on.
+	Rights(ctx context.Context, actor access.Actor) ([]string, error)
+}
+
 // Handler manages user management endpoints.
 type Handler struct {
+	people    Directory
 	logger    *slog.Logger
 	service   userService
 	roles     RoleCatalog
@@ -77,14 +85,21 @@ type roleOption struct {
 	Name string
 }
 
+// SetDirectory connects the list of people and the rules about roles.
+func (h *Handler) SetDirectory(people Directory) { h.people = people }
+
 func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := h.service.ListUsers(r.Context())
-	if err != nil {
-		h.logger.Error("list users failed", slog.Any("error", err))
-		h.render(w, r, "pages/users/list.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusInternalServerError)
+	if h.people == nil {
+		shared.WriteHTTPError(w, http.StatusServiceUnavailable, "")
 		return
 	}
-	h.render(w, r, "pages/users/list.html", map[string]any{"Users": users}, http.StatusOK)
+	people, err := h.people.People(r.Context(), access.ActorOf(r))
+	if err != nil {
+		h.logger.Error("list users failed", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return
+	}
+	h.render(w, r, "pages/access/people.html", map[string]any{"People": people}, http.StatusOK)
 }
 
 // actor resolves the acting user and active company from the session and
@@ -106,13 +121,13 @@ func (h *Handler) actor(w http.ResponseWriter, r *http.Request) (userID, company
 		shared.WriteHTTPError(w, http.StatusForbidden, "An active company is required to create users.")
 		return 0, 0, nil, false
 	}
-	perms, err = h.rbac.Granted(r)
-	if err != nil {
-		if errors.Is(err, rbac.ErrNoRequestUser) || errors.Is(err, rbac.ErrScopedRepositoryUnavailable) ||
-			errors.Is(err, rbac.ErrInvalidScope) || errors.Is(err, rbac.ErrInvalidEffectiveTime) {
-			shared.WriteHTTPError(w, http.StatusForbidden, "")
-			return 0, 0, nil, false
-		}
+	if h.people == nil {
+		shared.WriteHTTPError(w, http.StatusServiceUnavailable, "")
+		return 0, 0, nil, false
+	}
+	asked := access.ActorOf(r)
+	asked.UserID, asked.CompanyID = identity.UserID, identity.CompanyID
+	if perms, err = h.people.Rights(r.Context(), asked); err != nil {
 		h.logger.Error("users: resolve actor permissions", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 		return 0, 0, nil, false
@@ -256,7 +271,7 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, template string
 	if sess != nil {
 		flash = sess.PopFlash()
 	}
-	viewData := view.TemplateData{Title: "Users", CSRFToken: csrfToken, Flash: flash, CurrentPath: r.URL.Path, Data: data}
+	viewData := view.TemplateData{Title: "Pengguna / Users", CSRFToken: csrfToken, Flash: flash, CurrentPath: r.URL.Path, Data: data}
 	if err := h.templates.RenderStatus(w, template, viewData, status); err != nil {
 		h.logger.Error("render template", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)

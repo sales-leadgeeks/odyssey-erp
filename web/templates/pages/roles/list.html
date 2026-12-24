@@ -49,7 +49,7 @@
                 {{ range .Data.Roles }}
                 <tr data-id="{{ .ID }}">
                     <td>{{ .ID }}</td>
-                    <td><code>{{ .Name }}</code></td>
+                    <td>{{ if pathAllowed "/access/roles" }}<a href="/access/roles/{{ .ID }}"><code>{{ .Name }}</code></a>{{ else }}<code>{{ .Name }}</code>{{ end }}</td>
                     <td>{{ .Description }}</td>
                     <td>{{ .CreatedAt.Format "2006-01-02" }}</td>
                 </tr>

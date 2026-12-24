@@ -232,6 +232,7 @@ type Querier interface {
 	// ═══════════════════════════════════════════════════════════════════════════
 	CreateTrip(ctx context.Context, arg CreateTripParams) (int64, error)
 	CreateUnit(ctx context.Context, arg CreateUnitParams) (Unit, error)
+	// The administrator knows this password, so its owner chooses another one.
 	CreateUser(ctx context.Context, arg CreateUserParams) (int64, error)
 	CreateVehicle(ctx context.Context, arg CreateVehicleParams) (int64, error)
 	CreateWarehouse(ctx context.Context, arg CreateWarehouseParams) (Warehouse, error)
@@ -842,7 +843,6 @@ type Querier interface {
 	// rbac_user_role_assignments rows, company-wide or branch-scoped; permission
 	// evaluation stays on user_roles (UserEffectivePermissions).
 	ListUserCompanies(ctx context.Context, userID int64) ([]ListUserCompaniesRow, error)
-	ListUsers(ctx context.Context) ([]ListUsersRow, error)
 	ListVarianceSnapshots(ctx context.Context, arg ListVarianceSnapshotsParams) ([]ListVarianceSnapshotsRow, error)
 	ListVehiclesByFleet(ctx context.Context, fleetID int64) ([]Vehicle, error)
 	// Scoped through the work order's company.
@@ -938,24 +938,12 @@ type Querier interface {
 	// QMSVerifyCAPA moves a VERIFYING CAPA to EFFECTIVE and records the
 	// verification result (compare-and-set like QMSUpdateCAPAStatus).
 	QMSVerifyCAPA(ctx context.Context, arg QMSVerifyCAPAParams) (int64, error)
-	RbacCompleteAccessReview(ctx context.Context, arg RbacCompleteAccessReviewParams) (RbacAccessReview, error)
 	RbacCreateRole(ctx context.Context, arg RbacCreateRoleParams) (Role, error)
-	RbacCreateScopedRoleAssignment(ctx context.Context, arg RbacCreateScopedRoleAssignmentParams) (RbacUserRoleAssignment, error)
-	RbacDeleteScopedRoleAssignment(ctx context.Context, arg RbacDeleteScopedRoleAssignmentParams) (int64, error)
-	// Active-scope semantics:
-	//   * valid_from is inclusive;
-	//   * valid_to is exclusive;
-	//   * a NULL branch assignment is company-wide;
-	//   * a branch-scoped assignment is usable only for that branch;
-	//   * a company-level lookup never widens to a branch-scoped assignment.
-	// Legacy user_roles are intentionally not included here. They remain available
-	// through UserEffectivePermissions for compatibility with global callers.
 	RbacEffectivePermissionsInScope(ctx context.Context, arg RbacEffectivePermissionsInScopeParams) ([]string, error)
 	RbacGetAccessReview(ctx context.Context, arg RbacGetAccessReviewParams) (RbacAccessReview, error)
 	RbacListOpenAccessReviews(ctx context.Context, companyID int64) ([]RbacAccessReview, error)
 	RbacListRoles(ctx context.Context) ([]Role, error)
 	RbacListScopedRoleAssignments(ctx context.Context, arg RbacListScopedRoleAssignmentsParams) ([]RbacUserRoleAssignment, error)
-	RbacOpenAccessReview(ctx context.Context, arg RbacOpenAccessReviewParams) (RbacAccessReview, error)
 	// =============================================================================
 	// PRICE HISTORY (Immutable)
 	// =============================================================================

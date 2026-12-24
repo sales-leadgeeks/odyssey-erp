@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/access"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/analytics"
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
@@ -718,6 +719,7 @@ func main() {
 		{Type: jobs.TaskPaymentReconciliation, Handler: jobs.HandlePaymentReconciliation(paymentReconciliation)},
 		{Type: jobs.TaskConnectorDeadLetterAudit, Handler: jobs.HandleConnectorDeadLetterAudit(paymentReconciliation)},
 		{Type: jobs.TaskHRChecklistReminders, Handler: jobs.HandleHRChecklistReminders(checklistService)},
+		{Type: jobs.TaskRoleSync, Handler: jobs.HandleRoleSync(access.NewService(pool, cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile)).SyncRoles)},
 		{Type: jobs.TaskApprovalReminders, Handler: jobs.HandleApprovalReminders(logger, approvals.NewService(approvalRepo, approvals.NewNotificationAdapter(notificationDispatcher)))},
 		{Type: jobs.TaskProcessAPInvoice, Handler: jobs.HandleProcessAPInvoice(apOrchestrator.ProcessInvoice, ap.ErrInvoiceNotFound, ap.ErrActorMismatch)},
 		{Type: jobs.TaskHRApplyJobChanges, Handler: jobs.HandleHRApplyJobChanges(newHRJobChangeApplier(pool), mustLocation("Asia/Jakarta"))},
@@ -761,6 +763,8 @@ func main() {
 		{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskConnectorOutboxSweep, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskPaymentReconciliation, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskConnectorDeadLetterAudit, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		// Before the approvals, which ask who holds a role.
+		{Spec: "*/15 * * * *", Task: asynq.NewTask(jobs.TaskRoleSync, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "20 * * * *", Task: asynq.NewTask(jobs.TaskApprovalReminders, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "0 8 * * *", Task: asynq.NewTask(jobs.TaskHRChecklistReminders, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		// Mirror job changes that have become effective since the last run

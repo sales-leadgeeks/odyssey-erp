@@ -6189,21 +6189,22 @@ type Unit struct {
 }
 
 type User struct {
-	ID              int64              `json:"id"`
-	Email           string             `json:"email"`
-	PasswordHash    string             `json:"password_hash"`
-	IsActive        bool               `json:"is_active"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	Name            string             `json:"name"`
-	UiTheme         string             `json:"ui_theme"`
-	UiLanguage      string             `json:"ui_language"`
-	UiNotifications bool               `json:"ui_notifications"`
-	MfaEnabled      bool               `json:"mfa_enabled"`
-	TotpSecret      pgtype.Text        `json:"totp_secret"`
-	Phone           pgtype.Text        `json:"phone"`
-	SessionEpoch    int32              `json:"session_epoch"`
-	TotpLastStep    int64              `json:"totp_last_step"`
+	ID                     int64              `json:"id"`
+	Email                  string             `json:"email"`
+	PasswordHash           string             `json:"password_hash"`
+	IsActive               bool               `json:"is_active"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	Name                   string             `json:"name"`
+	UiTheme                string             `json:"ui_theme"`
+	UiLanguage             string             `json:"ui_language"`
+	UiNotifications        bool               `json:"ui_notifications"`
+	MfaEnabled             bool               `json:"mfa_enabled"`
+	TotpSecret             pgtype.Text        `json:"totp_secret"`
+	Phone                  pgtype.Text        `json:"phone"`
+	SessionEpoch           int32              `json:"session_epoch"`
+	TotpLastStep           int64              `json:"totp_last_step"`
+	PasswordChangeRequired bool               `json:"password_change_required"`
 }
 
 type UserRecoveryCode struct {

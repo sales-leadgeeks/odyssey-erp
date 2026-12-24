@@ -43,7 +43,7 @@ Panduan keamanan untuk Odyssey ERP.
 
 | Endpoint | Limit | Code |
 |----------|-------|------|
-| `POST /auth/login` | 5 failures/minute per network, and more; see [Sign-in](sign-in.md#attempts) | `internal/signin/signin.go` |
+| `POST /auth/login` | 20 failures/minute per network, and more; see [Sign-in](sign-in.md#attempts) | `internal/signin/signin.go` |
 | Everything else | 60 requests/minute per IP, 300 per signed-in user | `internal/app/middleware.go` `conditionalRateLimiter` |
 | Export (PDF/CSV) — Balance Sheet, P&L, Trial Balance | 10 requests/minute per IP | `internal/consol/http/handlers_bs.go:44`, `handlers_pl.go:44`, `handlers_tb.go:55` |
 | Audit log export | 10 requests/minute per IP | `internal/audit/http/routes.go:22` |

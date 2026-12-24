@@ -51,6 +51,13 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   list a network in which users sit. Second steps keep working;
   encrypt their secrets with `bootstrap-admin --seal-second-steps` once the earlier
   release will not be started again.
+- People and roles: administrators give and end roles, change, close and reset
+  accounts, and decide access reviews on pages of their own, within the rights and
+  companies they hold themselves ([guide](guides/access-administration.md)). The
+  addresses under `/permissions` follow the same rules, `/users` lists only the people
+  of the active company, and on `v0.11-finance` the permissions for both are read in
+  that company. Read the queries at the top of migration `000167`: they list roles held in
+  no company, and people who lose a role because every assignment of it is over.
 - Approvals: whoever submits a document does not approve it any more, unless the
   policy allows it, and a step needs people who are active, work in the company and
   hold `approvals.inbox`. That includes the managers who approve leave, overtime,

@@ -90,6 +90,44 @@ func (f *permissionsHandlerRepository) CompleteAccessReview(_ context.Context, c
 	return review, nil
 }
 
+// administrationFake records what the endpoints ask for; the rules are tested with
+// the access module.
+type administrationFake struct{ repo *permissionsHandlerRepository }
+
+func (f administrationFake) AssignRole(r *http.Request, in ScopedRoleAssignmentInput) (ScopedRoleAssignment, error) {
+	return f.repo.CreateScopedRoleAssignment(r.Context(), in)
+}
+
+func (f administrationFake) RemoveAssignment(r *http.Request, id int64) error {
+	identity, _ := shared.IdentityFromContext(r.Context())
+	_, err := f.repo.DeleteScopedRoleAssignment(r.Context(), identity.CompanyID, id)
+	return err
+}
+
+func (f administrationFake) OpenReview(r *http.Request, in OpenAccessReviewInput) (AccessReview, error) {
+	return f.repo.OpenAccessReview(r.Context(), in)
+}
+
+func (f administrationFake) DecideReview(r *http.Request, id int64, decision AccessReviewDecision) (AccessReview, error) {
+	identity, _ := shared.IdentityFromContext(r.Context())
+	return f.repo.CompleteAccessReview(r.Context(), identity.CompanyID, id, identity.UserID, AccessReviewDecision(strings.ToUpper(string(decision))))
+}
+
+func (administrationFake) Status(error) int { return 0 }
+
+func TestNothingChangesWithoutTheRules(t *testing.T) {
+	reader := &stubScopedPermissionReader{scopedPermissions: []string{shared.PermPermissionsAssign, shared.PermPermissionsReview}}
+	router := chi.NewRouter()
+	NewPermissionsHandler(nil, NewService(&permissionsHandlerRepository{}), nil, nil, nil, Middleware{Service: reader}).MountRoutes(router)
+	for path, method := range map[string]string{"/scoped-assignments": http.MethodPost, "/scoped-assignments/5": http.MethodDelete, "/access-reviews": http.MethodPost, "/access-reviews/5/decision": http.MethodPost} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, permissionsHandlerRequest(t, method, path, "42", "7", strings.NewReader("")))
+		if w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s %s = %d, want %d", method, path, w.Code, http.StatusServiceUnavailable)
+		}
+	}
+}
+
 func permissionsHandlerRouter(repo *permissionsHandlerRepository) *chi.Mux {
 	service := NewService(repo)
 	reader := &stubScopedPermissionReader{scopedPermissions: []string{
@@ -97,6 +135,7 @@ func permissionsHandlerRouter(repo *permissionsHandlerRepository) *chi.Mux {
 		shared.PermPermissionsReview,
 	}}
 	handler := NewPermissionsHandler(nil, service, nil, nil, nil, Middleware{Service: reader})
+	handler.SetAdministration(administrationFake{repo})
 	router := chi.NewRouter()
 	handler.MountRoutes(router)
 	return router

@@ -287,7 +287,7 @@ func (h *Handler) detailData(r *http.Request, companyID int64, perms accessFlags
 		depts, _ := h.service.ListDepartments(r.Context(), companyID)
 		positions, _ := h.service.ListPositions(r.Context(), companyID)
 		staff, _ := h.service.List(r.Context(), companyID)
-		users, _ := h.service.ListAvailableUsers(r.Context())
+		users, _ := h.service.ListAvailableUsers(r.Context(), companyID)
 		managers := make([]Employee, 0, len(staff))
 		for _, e := range staff {
 			if e.ID == emp.ID {

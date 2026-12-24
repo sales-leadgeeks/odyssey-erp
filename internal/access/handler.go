@@ -1,0 +1,335 @@
+package access
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/view"
+)
+
+// Handler serves the pages.
+type Handler struct {
+	logger    *slog.Logger
+	service   *Service
+	templates *view.Engine
+	csrf      *shared.CSRFManager
+	rbac      rbac.Middleware
+}
+
+// NewHandler returns a handler.
+func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager, middleware rbac.Middleware) *Handler {
+	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, rbac: middleware}
+}
+
+// MountRoutes registers the pages. They need the scope that says in which companies
+// the user may work.
+func (h *Handler) MountRoutes(r chi.Router) {
+	allow := func(permissions ...string) chi.Router { return r.With(h.rbac.RequireAny(permissions...)) }
+	allow(shared.PermUsersView, shared.PermUsersEdit, shared.PermPermissionsAssign).Get("/users", h.people)
+	allow(shared.PermUsersView, shared.PermUsersEdit, shared.PermPermissionsAssign).Get("/users/{id}", h.person)
+	allow(shared.PermUsersEdit).Post("/users/{id}", h.account)
+	allow(shared.PermPermissionsAssign).Post("/users/{id}/roles", h.giveRole)
+	allow(shared.PermPermissionsAssign).Post("/assignments/{id}/end", h.endRole)
+	allow(shared.PermPermissionsReview).Get("/reviews", h.reviews)
+	allow(shared.PermPermissionsReview).Post("/reviews", h.openReview)
+	allow(shared.PermPermissionsReview).Post("/reviews/{id}", h.decideReview)
+	allow(shared.PermRolesView, shared.PermRolesEdit, shared.PermPermissionsAssign).Get("/roles/{id}", h.role)
+	allow(shared.PermPermissionsAssign).Post("/roles/{id}", h.setRole)
+}
+
+// ActorOf returns who asks, from the scope of the request.
+func ActorOf(r *http.Request) Actor {
+	scope := mdshared.ScopeFrom(r.Context())
+	return Actor{UserID: scope.UserID, CompanyID: scope.CompanyID, Companies: scope.Companies, Organization: scope.Shared}
+}
+
+func pathID(r *http.Request) int64 {
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	return id
+}
+
+// Status is the answer to a refusal.
+func Status(err error) int {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, ErrOwn), errors.Is(err, ErrGlobalRole), errors.Is(err, ErrMoreRights), errors.Is(err, ErrOtherCompany), errors.Is(err, ErrEveryCompany):
+		return http.StatusForbidden
+	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrChanged), errors.Is(err, ErrLastOfItsKind):
+		return http.StatusConflict
+	case errors.Is(err, ErrInvalid), errors.Is(err, ErrRole):
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
+}
+
+// JSON serves the older JSON addresses under /permissions with the same rules.
+type JSON struct {
+	Service *Service
+	Read    *rbac.Service
+}
+
+// AssignRole implements rbac.Administration.
+func (j JSON) AssignRole(r *http.Request, in rbac.ScopedRoleAssignmentInput) (rbac.ScopedRoleAssignment, error) {
+	var from *time.Time
+	if !in.ValidFrom.IsZero() {
+		from = &in.ValidFrom
+	}
+	id, err := j.Service.GiveRole(r.Context(), ActorOf(r), in.UserID, NewRole{RoleID: in.RoleID, BranchID: in.BranchID, From: from, Until: in.ValidTo})
+	if err != nil {
+		return rbac.ScopedRoleAssignment{}, err
+	}
+	held, err := j.Read.ListRoleAssignmentsInCompany(r.Context(), in.CompanyID, in.UserID)
+	if err != nil {
+		return rbac.ScopedRoleAssignment{}, err
+	}
+	for _, a := range held {
+		if a.ID == id {
+			return a, nil
+		}
+	}
+	return rbac.ScopedRoleAssignment{}, ErrNotFound
+}
+
+// RemoveAssignment implements rbac.Administration.
+func (j JSON) RemoveAssignment(r *http.Request, assignmentID int64) error {
+	return j.Service.EndRole(r.Context(), ActorOf(r), assignmentID)
+}
+
+// OpenReview implements rbac.Administration.
+func (j JSON) OpenReview(r *http.Request, in rbac.OpenAccessReviewInput) (rbac.AccessReview, error) {
+	id, err := j.Service.OpenReview(r.Context(), ActorOf(r), in.SubjectUserID, in.ReviewKey)
+	if err != nil {
+		return rbac.AccessReview{}, err
+	}
+	return j.Read.GetAccessReview(r.Context(), in.CompanyID, id)
+}
+
+// DecideReview implements rbac.Administration.
+func (j JSON) DecideReview(r *http.Request, reviewID int64, decision rbac.AccessReviewDecision) (rbac.AccessReview, error) {
+	decision = rbac.AccessReviewDecision(strings.ToUpper(strings.TrimSpace(string(decision))))
+	if decision != rbac.AccessReviewApprove && decision != rbac.AccessReviewRevoke {
+		return rbac.AccessReview{}, ErrInvalid
+	}
+	actor := ActorOf(r)
+	if err := j.Service.DecideReview(r.Context(), actor, reviewID, decision == rbac.AccessReviewApprove); err != nil {
+		return rbac.AccessReview{}, err
+	}
+	return j.Read.GetAccessReview(r.Context(), actor.CompanyID, reviewID)
+}
+
+// Status implements rbac.Administration.
+func (JSON) Status(err error) int {
+	if status := Status(err); status != http.StatusInternalServerError {
+		return status
+	}
+	return 0
+}
+
+func (h *Handler) render(w http.ResponseWriter, r *http.Request, page, title string, data map[string]any) {
+	sess := shared.SessionFromContext(r.Context())
+	token, _ := h.csrf.EnsureToken(r.Context(), sess)
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	data["May"] = map[string]bool{}
+	for _, permission := range granted {
+		data["May"].(map[string]bool)[strings.ReplaceAll(permission, ".", "_")] = true
+	}
+	var flash *shared.FlashMessage
+	if sess != nil {
+		flash = sess.PopFlash()
+	}
+	if err := h.templates.Render(w, page, view.TemplateData{Title: title, CSRFToken: token, Flash: flash, CurrentPath: r.URL.Path, Data: data}); err != nil {
+		h.fail(w, r, err)
+	}
+}
+
+func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
+	status := Status(err)
+	if status == http.StatusInternalServerError {
+		h.logger.ErrorContext(r.Context(), "access administration", slog.String("path", r.URL.Path), slog.Any("error", err))
+		shared.WriteHTTPError(w, status, "")
+		return
+	}
+	shared.WriteHTTPError(w, status, shared.UserSafeMessage(err))
+}
+
+// done goes back to a page with the outcome.
+func (h *Handler) done(w http.ResponseWriter, r *http.Request, path, success string, err error) {
+	message := shared.FlashMessage{Kind: "success", Message: success}
+	if err != nil {
+		if Status(err) == http.StatusInternalServerError || errors.Is(err, ErrNotFound) {
+			h.fail(w, r, err)
+			return
+		}
+		message = shared.FlashMessage{Kind: "error", Message: shared.UserSafeMessage(err)}
+	}
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		sess.AddFlash(message)
+	}
+	http.Redirect(w, r, path, http.StatusSeeOther)
+}
+
+func personPath(id int64) string { return "/access/users/" + strconv.FormatInt(id, 10) }
+
+func (h *Handler) people(w http.ResponseWriter, r *http.Request) {
+	people, err := h.service.People(r.Context(), ActorOf(r))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.render(w, r, "pages/access/people.html", "Pengguna / People", map[string]any{"People": people})
+}
+
+func (h *Handler) person(w http.ResponseWriter, r *http.Request) {
+	h.personPage(w, r, "")
+}
+
+func (h *Handler) personPage(w http.ResponseWriter, r *http.Request, password string) {
+	person, err := h.service.Person(r.Context(), ActorOf(r), pathID(r))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	refused := ""
+	if person.Refusal != nil {
+		refused = shared.UserSafeMessage(person.Refusal)
+	}
+	if password != "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	h.render(w, r, "pages/access/person.html", person.Email, map[string]any{"Person": person, "Refused": refused, "Password": password, "ReviewKey": time.Now().Format("2006-01")})
+}
+
+// account changes what is the same in every company: name, email, password, and
+// whether the account is open.
+func (h *Handler) account(w http.ResponseWriter, r *http.Request) {
+	ctx, actor, id := r.Context(), ActorOf(r), pathID(r)
+	switch r.PostFormValue("action") {
+	case "rename":
+		h.done(w, r, personPath(id), "Data disimpan / Saved", h.service.Rename(ctx, actor, id, r.PostFormValue("name"), r.PostFormValue("email")))
+	case "close":
+		h.done(w, r, personPath(id), "Akun ditutup dan sesinya berakhir / The account is closed and its sessions have ended", h.service.SetActive(ctx, actor, id, false))
+	case "reopen":
+		h.done(w, r, personPath(id), "Akun dibuka lagi / The account is open again", h.service.SetActive(ctx, actor, id, true))
+	case "password":
+		password, err := h.service.ResetPassword(ctx, actor, id)
+		if err != nil {
+			h.done(w, r, personPath(id), "", err)
+			return
+		}
+		h.personPage(w, r, password) // shown once, and in no session or log
+	default:
+		h.done(w, r, personPath(id), "", ErrInvalid)
+	}
+}
+
+func (h *Handler) giveRole(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r)
+	var in NewRole
+	in.RoleID, _ = strconv.ParseInt(r.PostFormValue("role_id"), 10, 64)
+	if branch, err := strconv.ParseInt(r.PostFormValue("branch_id"), 10, 64); err == nil {
+		in.BranchID = &branch
+	}
+	if text := r.PostFormValue("until"); text != "" {
+		day, err := time.ParseInLocation("2006-01-02", text, time.Local)
+		if err != nil {
+			h.done(w, r, personPath(id), "", ErrInvalid)
+			return
+		}
+		end := day.AddDate(0, 0, 1) // the last day counts
+		in.Until = &end
+	}
+	_, err := h.service.GiveRole(r.Context(), ActorOf(r), id, in)
+	h.done(w, r, personPath(id), "Peran diberikan / Role given", err)
+}
+
+func (h *Handler) endRole(w http.ResponseWriter, r *http.Request) {
+	person, _ := strconv.ParseInt(r.PostFormValue("person"), 10, 64)
+	h.done(w, r, personPath(person), "Peran diakhiri / Role ended", h.service.EndRole(r.Context(), ActorOf(r), pathID(r)))
+}
+
+func (h *Handler) reviews(w http.ResponseWriter, r *http.Request) {
+	actor := ActorOf(r)
+	reviews, err := h.service.Reviews(r.Context(), actor)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	people, err := h.service.People(r.Context(), Actor{UserID: actor.UserID, CompanyID: actor.CompanyID})
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.render(w, r, "pages/access/reviews.html", "Tinjauan akses / Access reviews", map[string]any{"Reviews": reviews, "People": people, "Me": actor.UserID, "ReviewKey": time.Now().Format("2006-01")})
+}
+
+func (h *Handler) openReview(w http.ResponseWriter, r *http.Request) {
+	person, _ := strconv.ParseInt(r.PostFormValue("person"), 10, 64)
+	_, err := h.service.OpenReview(r.Context(), ActorOf(r), person, r.PostFormValue("review_key"))
+	h.done(w, r, "/access/reviews", "Tinjauan dibuka / Review opened", err)
+}
+
+func (h *Handler) decideReview(w http.ResponseWriter, r *http.Request) {
+	decision := r.PostFormValue("decision")
+	if decision != "keep" && decision != "end" {
+		h.done(w, r, "/access/reviews", "", ErrInvalid)
+		return
+	}
+	h.done(w, r, "/access/reviews", "Keputusan disimpan / Decision saved", h.service.DecideReview(r.Context(), ActorOf(r), pathID(r), decision == "keep"))
+}
+
+type permissionGroup struct {
+	Name        string
+	Permissions []RolePermission
+}
+
+func (h *Handler) role(w http.ResponseWriter, r *http.Request) {
+	actor := ActorOf(r)
+	name, permissions, err := h.service.Role(r.Context(), actor, pathID(r))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	var groups []permissionGroup
+	for _, p := range permissions {
+		area, _, _ := strings.Cut(p.Name, ".")
+		if len(groups) == 0 || groups[len(groups)-1].Name != area {
+			groups = append(groups, permissionGroup{Name: area})
+		}
+		last := &groups[len(groups)-1]
+		last.Permissions = append(last.Permissions, p)
+	}
+	h.render(w, r, "pages/access/role.html", name, map[string]any{"ID": pathID(r), "Name": name, "Groups": groups, "Organization": actor.Organization})
+}
+
+func (h *Handler) setRole(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		h.done(w, r, "/roles", "", ErrInvalid)
+		return
+	}
+	ids := func(form url.Values, name string) (list []int64) {
+		for _, text := range form[name] {
+			if id, err := strconv.ParseInt(text, 10, 64); err == nil {
+				list = append(list, id)
+			}
+		}
+		return list
+	}
+	id := pathID(r)
+	err := h.service.SetRole(r.Context(), ActorOf(r), id, ids(r.PostForm, "opened"), ids(r.PostForm, "granted"))
+	h.done(w, r, "/access/roles/"+strconv.FormatInt(id, 10), "Hak peran disimpan / Permissions of the role saved", err)
+}

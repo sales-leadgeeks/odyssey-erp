@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	fxcli "github.com/odyssey-erp/odyssey-erp/cmd/odyssey/cli"
+	"github.com/odyssey-erp/odyssey-erp/internal/access"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
@@ -407,6 +408,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	rolesHandler := roles.NewHandler(logger, rolesService, templates, csrfManager, sessionManager, rbacMiddleware)
 
 	permissionsHandler := rbac.NewPermissionsHandler(logger, rbacService, templates, csrfManager, sessionManager, rbacMiddleware)
+	accessService := access.NewService(dbpool, cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile))
+	usersHandler.SetDirectory(accessService)
+	permissionsHandler.SetAdministration(access.JSON{Service: accessService, Read: rbacService})
+	accessHandler := access.NewHandler(logger, accessService, templates, csrfManager, rbacMiddleware)
 
 	jobClient, err := jobs.NewClient(redisOpts)
 	if err != nil {
@@ -776,6 +781,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		APHandler:              apHandler,
 		RolesHandler:           rolesHandler,
 		UsersHandler:           usersHandler,
+		AccessHandler:          accessHandler,
 		CloseHandler:           closeHandler,
 		RatesHandler:           rateshttp.NewHandler(logger, dbpool, templates),
 		EliminationHandler:     eliminationHandler,

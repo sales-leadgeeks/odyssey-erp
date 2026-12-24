@@ -12,6 +12,10 @@
     margin-bottom: var(--space-8);
 }
 
+@media (max-width: 640px) {
+    .page-header { align-items: stretch; }
+}
+
 .page-header .filters {
     display: flex;
     flex-wrap: wrap;

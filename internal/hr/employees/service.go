@@ -668,8 +668,11 @@ func (s *Service) CreatePosition(ctx context.Context, companyID int64, code, nam
 	return p, err
 }
 
-func (s *Service) ListAvailableUsers(ctx context.Context) ([]UserOption, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, COALESCE(name, ''), email FROM users WHERE is_active=TRUE ORDER BY email`)
+// ListAvailableUsers lists the accounts an employee of the company can have: those
+// that work there.
+func (s *Service) ListAvailableUsers(ctx context.Context, companyID int64) ([]UserOption, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, COALESCE(name, ''), email FROM users u WHERE is_active=TRUE
+		AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.company_id=$1 AND (a.valid_to IS NULL OR a.valid_to>NOW())) ORDER BY email`, companyID)
 	if err != nil {
 		return nil, err
 	}

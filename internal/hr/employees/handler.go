@@ -26,7 +26,7 @@ type EmployeeService interface {
 	UpdateWithJobChange(ctx context.Context, companyID, id int64, in UpdateInput, job *JobChangeInput) (Employee, error)
 	ListDepartments(ctx context.Context, companyID int64) ([]Department, error)
 	ListPositions(ctx context.Context, companyID int64) ([]Position, error)
-	ListAvailableUsers(ctx context.Context) ([]UserOption, error)
+	ListAvailableUsers(ctx context.Context, companyID int64) ([]UserOption, error)
 	CreateDepartment(ctx context.Context, companyID int64, code, name string) (Department, error)
 	CreatePosition(ctx context.Context, companyID int64, code, name string) (Position, error)
 	ListContacts(ctx context.Context, companyID, employeeID int64) ([]EmergencyContact, error)
@@ -127,7 +127,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	allEmployees, _ := h.service.List(r.Context(), company)
 	depts, _ := h.service.ListDepartments(r.Context(), company)
 	positions, _ := h.service.ListPositions(r.Context(), company)
-	users, _ := h.service.ListAvailableUsers(r.Context())
+	users, _ := h.service.ListAvailableUsers(r.Context(), company)
 
 	// The directory never shows sensitive fields; mask them for every caller.
 	for i := range items {

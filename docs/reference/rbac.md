@@ -6,10 +6,10 @@ This document describes the Role-Based Access Control (RBAC) system in Odyssey E
 
 **Permissions are catalogued module-by-module:**
 
-Effective-dated company/branch assignments and company-scoped access-review foundations
-now live in `internal/rbac` and migration `000122`. Tenant-aware middleware wiring,
-newer-module role templates, complete separation-of-duties coverage, and the target role
-matrix remain planned in the [`Reporting and Administration Depth Execution Plan`](../guides/reporting-administration-depth-plan.md).
+Who gives roles, changes accounts and reviews access is described in
+[People, roles and access reviews](../guides/access-administration.md). Newer-module role
+templates, complete separation-of-duties coverage, and the target role matrix remain
+planned in the [`Reporting and Administration Depth Execution Plan`](../guides/reporting-administration-depth-plan.md).
 
 | Module | Catalog |
 |--------|---------|
@@ -559,8 +559,11 @@ decides which companies the user may work in. From `v0.10.0-rc.11`:
 - Company-scoped route groups answer `403` to a signed-in user without an
   active company.
 - `cmd/bootstrap-admin` and the dev seed grant company-wide assignments in
-  every existing company. Revoking a role must also expire the matching
-  assignments (`valid_to = NOW()`).
+  every existing company. Roles are given and ended on the pages described in
+  [People, roles and access reviews](../guides/access-administration.md), which
+  keep both tables together. Where only SQL is at hand, a role that is revoked has
+  to end in `rbac_user_role_assignments` (`valid_to = NOW()`), and the worker takes
+  it out of `user_roles`.
 
 Upgrade steps for existing users (backfill, revoked legacy roles, evidence) are
 in the [tenancy scope rollout runbook](../releases/v0.10-tenancy-scope-rollout.md).

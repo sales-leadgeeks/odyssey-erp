@@ -7,13 +7,12 @@ package sqlc
 
 import (
 	"context"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (email, name, password_hash, is_active, created_at, updated_at)
-VALUES ($1, $2, $3, TRUE, NOW(), NOW())
+INSERT INTO users (email, name, password_hash, is_active, password_change_required, created_at, updated_at)
+SELECT $1, $2, $3, TRUE, TRUE, NOW(), NOW()
+WHERE NOT EXISTS (SELECT 1 FROM users u WHERE LOWER(u.email) = LOWER($1))
 ON CONFLICT (email) DO NOTHING
 RETURNING id
 `
@@ -24,51 +23,10 @@ type CreateUserParams struct {
 	PasswordHash string `json:"password_hash"`
 }
 
+// The administrator knows this password, so its owner chooses another one.
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (int64, error) {
 	row := q.db.QueryRow(ctx, createUser, arg.Email, arg.Name, arg.PasswordHash)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
-}
-
-const listUsers = `-- name: ListUsers :many
-SELECT id, email, name, is_active, created_at, updated_at 
-FROM users 
-ORDER BY id
-`
-
-type ListUsersRow struct {
-	ID        int64              `json:"id"`
-	Email     string             `json:"email"`
-	Name      string             `json:"name"`
-	IsActive  bool               `json:"is_active"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-}
-
-func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
-	rows, err := q.db.Query(ctx, listUsers)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListUsersRow
-	for rows.Next() {
-		var i ListUsersRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Email,
-			&i.Name,
-			&i.IsActive,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }

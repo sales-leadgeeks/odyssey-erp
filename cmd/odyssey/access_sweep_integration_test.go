@@ -373,7 +373,7 @@ func TestScopedProfileReadsPermissionsInTheActiveCompany(t *testing.T) {
 
 // installationWide lists what administers the installation and not a company:
 // its permission comes from a role held globally, in every profile.
-var installationWide = regexp.MustCompile(`^/(users|roles|permissions|jobs|metrics)(/|$)`)
+var installationWide = regexp.MustCompile(`^/(roles|jobs|metrics)(/|$)`)
 
 // TestScopedProfileSweep gives a user every permission, but in one company,
 // and sweeps every route while they work in another where they hold none.

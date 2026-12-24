@@ -110,6 +110,7 @@ var coreRoutePrefixes = []string{
 // treasury/P2P automation surfaces below, so a v0.11 release cannot drop a
 // v0.10 feature.
 var financeAutomationRoutePrefixes = []string{
+	"/access",
 	"/close-runs",
 	"/finance/bankfeeds",
 	"/finance/forecasting",
