@@ -849,3 +849,41 @@ body.pos-body {
         background: #ffffff !important;
     }
 }
+
+/* A terminal or a ticket in a list, with what can be done with it */
+.pos-terminal-row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.75rem 0; border-bottom: 1px solid var(--pos-border); }
+.pos-terminal-row .pos-action-btn { flex: none; min-height: 40px; padding: 0 0.75rem; }
+#posNewTerminal { display: grid; gap: 0.5rem; padding-top: 1rem; }
+#posNewTerminal[hidden] { display: none; }
+
+/* A product is a button, so that it can be reached with the keyboard */
+button.pos-card { font: inherit; text-align: start; width: 100%; }
+button.pos-card > span:first-child, .pos-card__category, .pos-card__title, .pos-card__sku { display: block; }
+.pos-card__title { font-weight: 600; margin: 0.25rem 0; }
+button.pos-card:focus-visible { outline: 2px solid var(--pos-primary, #1d4ed8); outline-offset: 2px; }
+
+.pos-modal .pos-field { width: 100%; padding: 0.6rem 0.75rem; background: var(--pos-surface); color: var(--pos-text); border: 1px solid var(--pos-border); border-radius: 8px; font: inherit; }
+.pos-header__logo, .pos-header__badge, .pos-header__item, .pos-header__actions .pos-action-btn { white-space: nowrap; }
+.pos-header__actions .pos-action-btn { flex: none; min-height: 36px; padding: 0 0.75rem; }
+
+/* The receipt is on the page for the printer only */
+@media screen {
+    #posReceiptPrint { display: none; }
+}
+
+@media (max-width: 1400px) {
+    .pos-header__clock, .pos-header__item svg { display: none; }
+}
+
+@media (max-width: 1100px) {
+    .pos-header__info { display: none; }
+}
+
+/* On a phone the cart comes below the products and the page scrolls */
+@media screen and (max-width: 800px) {
+    body.pos-body { height: auto; min-height: 100vh; overflow: auto; }
+    .pos-header { height: auto; flex-wrap: wrap; gap: 0.5rem; padding: 0.5rem 0.75rem; }
+    .pos-main { flex-direction: column; height: auto; overflow: visible; }
+    .pos-catalog-pane { overflow: visible; padding: 0.75rem; }
+    .pos-cart-pane { width: 100%; border-left: 0; border-top: 1px solid var(--pos-border); }
+}

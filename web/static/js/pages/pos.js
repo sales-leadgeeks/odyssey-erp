@@ -13,12 +13,13 @@
         activeCategory: null,
         searchQuery: '',
         cart: [],
-        terminal: { id: 1, code: 'POS-01', name: 'Main Cashier' },
-        session: { id: 1, status: 'OPEN' },
-        cashier: { id: 1, name: 'Cashier', email: '' },
-        company: { id: 1, name: 'Odyssey ERP' },
+        terminals: [],
+        warehouses: [],
+        terminal: null, // the one this cashier has open
+        cashier: { id: 0, name: '', manages: false },
+        company: { id: 0, name: '' },
         currency: 'IDR',
-        taxRate: 0.11, // PPN 11%
+        pending: null, // a ticket whose payment has no known outcome yet
         heldOrders: [],
         payment: {
             method: 'CASH',
@@ -30,6 +31,7 @@
 
     const CART_STORAGE_KEY = 'odyssey.pos.draft_cart';
     const HELD_STORAGE_KEY = 'odyssey.pos.held_orders';
+    const PENDING_STORAGE_KEY = 'odyssey.pos.pending_sale';
 
     // Audio effects via Web Audio API (no external asset dependencies)
     const audio = {
@@ -74,6 +76,30 @@
         return new Intl.NumberFormat('en-US', { style: 'currency', currency: currency || 'USD' }).format(amount);
     }
 
+    // Names come from product data; they are text, never markup.
+    function esc(value) {
+        const span = document.createElement('span');
+        span.textContent = value == null ? '' : String(value);
+        return span.innerHTML.replace(/"/g, '&quot;');
+    }
+
+    // Sends JSON and returns the answer, or throws what the server says. An error
+    // without a status means that the outcome is not known.
+    async function send(path, payload) {
+        const res = await fetch(path, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken() },
+            body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+            const text = (await res.text()).trim();
+            const error = new Error(text || `Permintaan ditolak (${res.status})`);
+            error.status = res.status;
+            throw error;
+        }
+        return res.json();
+    }
+
     function csrfToken() {
         return document.querySelector('meta[name="csrf-token"]')?.content || '';
     }
@@ -97,37 +123,131 @@
                 const parsedHeld = JSON.parse(rawHeld);
                 if (Array.isArray(parsedHeld)) state.heldOrders = parsedHeld;
             }
+            state.pending = JSON.parse(localStorage.getItem(PENDING_STORAGE_KEY) || 'null');
         } catch (_) {}
+    }
+
+    // Prices and taxes are those of the catalog, also for what was put into a cart
+    // before it was loaded. What is no longer sold is taken out.
+    function reprice(cart) {
+        return cart
+            .map(item => ({ ...item, product: state.catalog.find(p => p.id === item.product.id) }))
+            .filter(item => item.product);
     }
 
     // Catalog & Session Loader
     async function loadCatalog() {
-        try {
-            const res = await fetch('/pos/catalog', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-            if (res.ok) {
-                const data = await res.json();
-                state.catalog = data.products || [];
-                state.categories = data.categories || [];
-                state.terminal = data.terminal || state.terminal;
-                state.session = data.session || state.session;
-                state.cashier = data.cashier || state.cashier;
-                state.company = data.company || state.company;
-                state.currency = data.currency || 'IDR';
-            }
-        } catch (e) {
-            console.warn('Using offline / cached catalog fallback', e);
+        const res = await fetch('/pos/catalog', { credentials: 'same-origin', headers: { Accept: 'application/json' } }).catch(() => null);
+        if (!res || !res.ok) {
+            alert('Katalog tidak dapat dimuat. Muat ulang halaman ini.');
+            return;
         }
+        const data = await res.json();
+        state.catalog = data.products || [];
+        state.categories = data.categories || [];
+        state.terminals = data.terminals || [];
+        state.warehouses = data.warehouses || [];
+        state.cashier = data.cashier;
+        state.company = data.company;
+        state.currency = data.currency;
+        state.terminal = state.terminals.find(t => t.session_id && t.cashier_id === state.cashier.id) || null;
+        state.cart = reprice(state.cart);
+        state.heldOrders.forEach(order => { order.cart = reprice(order.cart); });
 
         renderHeader();
         renderCategories();
         renderProducts();
         renderCart();
+        if (!state.terminal) openSessionModal();
+    }
+
+    // Opening and closing the till
+    function openSessionModal() {
+        const list = document.getElementById('posTerminalList');
+        list.innerHTML = state.terminals.length === 0
+            ? '<p class="pos-form-label">Belum ada terminal. Pengelola dapat membuatnya di bawah.</p>'
+            : state.terminals.map(t => `
+                <div class="pos-terminal-row">
+                    <div><strong>${esc(t.code)}</strong> ${esc(t.name)}${t.session_id ? `<br><small>Dipakai ${esc(t.cashier)}</small>` : ''}</div>
+                    ${t.session_id
+                        ? (state.cashier.manages ? `<button class="btn pos-action-btn" data-close-session="${t.session_id}" data-cashier="${esc(t.cashier)}">Tutup sesi</button>` : '')
+                        : `<button class="btn pos-action-btn" data-open-terminal="${t.id}">Buka</button>`}
+                </div>`).join('');
+        document.getElementById('posNewTerminal').hidden = !state.cashier.manages;
+        document.getElementById('posNewTerminalWarehouse').innerHTML = '<option value="">Tanpa gudang (stok tidak berkurang)</option>'
+            + state.warehouses.map(w => `<option value="${w.id}">${esc(w.name)}</option>`).join('');
+        document.getElementById('posSessionModal').classList.add('is-open');
+    }
+
+    async function openTerminal(id) {
+        const float = Number(document.getElementById('posOpeningFloat').value || 0);
+        try {
+            await send(`/pos/terminals/${id}/open`, { opening_float: float });
+            closeModals();
+        } catch (err) {
+            alert(err.message);
+        }
+        await loadCatalog();
+    }
+
+    async function createTerminal() {
+        const warehouse = document.getElementById('posNewTerminalWarehouse').value;
+        try {
+            await send('/pos/terminals', {
+                code: document.getElementById('posNewTerminalCode').value.trim(),
+                name: document.getElementById('posNewTerminalName').value.trim(),
+                warehouse_id: warehouse ? Number(warehouse) : null
+            });
+        } catch (err) {
+            alert(err.message);
+        }
+        await loadCatalog();
+    }
+
+    async function closeSession(sessionID, cashier) {
+        const counted = prompt(`Uang tunai di laci ${cashier || ''} (hasil hitung):`);
+        if (counted === null || counted.trim() === '' || Number.isNaN(Number(counted))) return;
+        try {
+            const closed = await send(`/pos/sessions/${sessionID}/close`, { closing_amount: Number(counted) });
+            const variance = closed.variance_cents || 0;
+            alert(`Seharusnya ${formatMoney(closed.expected_cents)}, dihitung ${formatMoney(closed.closing_cents)}. Selisih ${variance < 0 ? '-' : ''}${formatMoney(Math.abs(variance))}.`);
+        } catch (err) {
+            alert(err.message);
+        }
+        await loadCatalog();
+    }
+
+    // Recent tickets, which a manager can refund
+    async function openTicketsModal() {
+        const res = await fetch('/pos/tickets/recent', { credentials: 'same-origin', headers: { Accept: 'application/json' } }).catch(() => null);
+        const tickets = res && res.ok ? await res.json() : [];
+        const refundable = t => state.cashier.manages && (t.status === 'COMPLETED' || (t.status === 'DRAFT' && t.paid_cents > 0));
+        document.getElementById('posTicketList').innerHTML = tickets.length === 0
+            ? '<p class="pos-form-label">Belum ada tiket.</p>'
+            : tickets.map(t => `
+                <div class="pos-terminal-row">
+                    <div><strong>${esc(t.number)}</strong><br><small>${esc(new Date(t.created_at).toLocaleString('id-ID'))} · ${esc(t.status)}</small></div>
+                    <div>${formatMoney(t.total_cents)} ${refundable(t) ? `<button class="btn pos-action-btn" data-refund="${t.id}">Refund</button>` : ''}</div>
+                </div>`).join('');
+        document.getElementById('posTicketsModal').classList.add('is-open');
+    }
+
+    async function refundTicket(id) {
+        const reason = prompt('Alasan pengembalian uang:');
+        if (!reason || !reason.trim()) return;
+        try {
+            await send(`/pos/tickets/${id}/refund`, { reason: reason.trim() });
+        } catch (err) {
+            alert(err.message);
+        }
+        await openTicketsModal();
     }
 
     // Render Header Info & Digital Clock
     function renderHeader() {
         const elTerminal = document.getElementById('posTerminalBadge');
-        if (elTerminal) elTerminal.textContent = `${state.terminal.code} - ${state.terminal.name}`;
+        if (elTerminal) elTerminal.textContent = state.terminal ? `${state.terminal.code} - ${state.terminal.name}` : 'Kasir belum dibuka';
+        document.getElementById('posSessionBtn').textContent = state.terminal ? 'Tutup kasir' : 'Buka kasir';
 
         const elCashier = document.getElementById('posCashierName');
         if (elCashier) elCashier.textContent = state.cashier.name;
@@ -153,7 +273,7 @@
 
         state.categories.forEach(cat => {
             const active = state.activeCategory === cat.id ? 'is-active' : '';
-            html += `<button class="pos-chip ${active}" data-cat-id="${cat.id}">${cat.name}</button>`;
+            html += `<button class="pos-chip ${active}" data-cat-id="${cat.id}">${esc(cat.name)}</button>`;
         });
 
         container.innerHTML = html;
@@ -191,36 +311,30 @@
         }
 
         grid.innerHTML = filtered.map(p => `
-            <div class="pos-card" data-product-id="${p.id}">
-                <div>
-                    <div class="pos-card__category">${p.category_name || 'General'}</div>
-                    <h4 class="pos-card__title">${p.name}</h4>
-                    <div class="pos-card__sku">${p.sku}</div>
-                </div>
-                <div class="pos-card__footer">
+            <button type="button" class="pos-card" data-product-id="${p.id}">
+                <span>
+                    <span class="pos-card__category">${esc(p.category_name || 'Umum')}</span>
+                    <span class="pos-card__title">${esc(p.name)}</span>
+                    <span class="pos-card__sku">${esc(p.sku)}</span>
+                </span>
+                <span class="pos-card__footer">
                     <span class="pos-card__price">${formatMoney(p.price_cents)}</span>
-                    <span class="pos-card__badge">${p.unit || 'pcs'}</span>
-                </div>
-            </div>
+                    <span class="pos-card__badge">${p.tax_basis_points === null ? 'tanpa pajak' : esc(p.unit || 'pcs')}</span>
+                </span>
+            </button>
         `).join('');
     }
 
-    // Cart Calculation
+    // Cart Calculation. The server decides; this is the same sum for the screen.
     function calculateTotals() {
         let subtotalCents = 0;
-        let discountCents = 0;
-
+        let taxCents = 0;
         state.cart.forEach(item => {
-            const itemSubtotal = Math.round(item.quantity * item.product.price_cents);
-            subtotalCents += itemSubtotal;
-            discountCents += Math.round(item.discountCents || 0);
+            const net = item.quantity * item.product.price_cents;
+            subtotalCents += net;
+            taxCents += Math.floor((net * (item.product.tax_basis_points || 0) + 5000) / 10000);
         });
-
-        const taxableCents = Math.max(0, subtotalCents - discountCents);
-        const taxCents = Math.round(taxableCents * state.taxRate);
-        const totalCents = taxableCents + taxCents;
-
-        return { subtotalCents, discountCents, taxCents, totalCents };
+        return { subtotalCents, taxCents, totalCents: subtotalCents + taxCents };
     }
 
     // Render Cart
@@ -229,18 +343,17 @@
         const countBadge = document.getElementById('posCartCount');
         const payBtn = document.getElementById('posPayBtn');
 
-        const { subtotalCents, discountCents, taxCents, totalCents } = calculateTotals();
+        const { subtotalCents, taxCents, totalCents } = calculateTotals();
 
         const totalItems = state.cart.reduce((sum, item) => sum + item.quantity, 0);
         if (countBadge) countBadge.textContent = String(totalItems);
 
         document.getElementById('posSubtotal').textContent = formatMoney(subtotalCents);
         document.getElementById('posTax').textContent = formatMoney(taxCents);
-        document.getElementById('posDiscount').textContent = formatMoney(discountCents);
         document.getElementById('posTotal').textContent = formatMoney(totalCents);
 
         if (payBtn) {
-            payBtn.disabled = state.cart.length === 0;
+            payBtn.disabled = state.cart.length === 0 || !state.terminal;
             payBtn.innerHTML = `
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
                 <span>Bayar ${formatMoney(totalCents)} [F9]</span>
@@ -260,13 +373,13 @@
         }
 
         container.innerHTML = state.cart.map((item, index) => {
-            const lineTotal = item.quantity * item.product.price_cents - (item.discountCents || 0);
+            const lineTotal = item.quantity * item.product.price_cents;
             return `
                 <div class="pos-cart-item" data-index="${index}">
                     <div class="pos-cart-item__top">
                         <div>
-                            <div class="pos-cart-item__name">${item.product.name}</div>
-                            <div class="pos-cart-item__price">${formatMoney(item.product.price_cents)} / ${item.product.unit || 'pcs'}</div>
+                            <div class="pos-cart-item__name">${esc(item.product.name)}</div>
+                            <div class="pos-cart-item__price">${formatMoney(item.product.price_cents)} / ${esc(item.product.unit || 'pcs')}</div>
                         </div>
                         <div class="pos-cart-item__total">${formatMoney(lineTotal)}</div>
                     </div>
@@ -290,15 +403,18 @@
     // Cart Operations
     function addToCart(product) {
         if (!product) return;
+        if (product.tax_basis_points === null) {
+            audio.error();
+            alert(`${product.name} belum memiliki pajak. Pilih pajaknya di data produk, 0% bila tidak kena pajak.`);
+            return;
+        }
         const existing = state.cart.find(item => item.product.id === product.id);
         if (existing) {
             existing.quantity += 1;
         } else {
             state.cart.push({
                 product,
-                quantity: 1,
-                discountCents: 0,
-                taxCents: 0
+                quantity: 1
             });
         }
         audio.beep(900, 0.06);
@@ -460,105 +576,74 @@
         }
     }
 
-    // Process Transaction & Submit to Backend
+    // One ticket and one payment key until the outcome is known: pressing again
+    // after a lost answer asks for the same payment and does not sell twice.
+    function rememberPending(pending) {
+        state.pending = pending;
+        try {
+            if (pending) localStorage.setItem(PENDING_STORAGE_KEY, JSON.stringify(pending));
+            else localStorage.removeItem(PENDING_STORAGE_KEY);
+        } catch (_) {}
+    }
+
     async function processTransaction() {
-        const { subtotalCents, discountCents, taxCents, totalCents } = calculateTotals();
-        if (totalCents <= 0 || state.cart.length === 0) return;
+        const { totalCents } = calculateTotals();
+        if (totalCents <= 0 || state.cart.length === 0 || !state.terminal) return;
+        if (state.payment.method === 'CASH' && state.payment.tenderedCents < totalCents) return;
 
         const confirmBtn = document.getElementById('posConfirmPayBtn');
-        if (confirmBtn) {
-            confirmBtn.disabled = true;
-            confirmBtn.textContent = 'Memproses...';
-        }
+        if (confirmBtn.disabled) return;
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'Memproses...';
 
+        const lines = state.cart.map(item => ({
+            product_id: item.product.id,
+            quantity: item.quantity,
+            unit_price_cents: item.product.price_cents
+        }));
+        const contents = JSON.stringify([state.terminal.session_id, lines]);
         try {
-            const ticketPayload = {
-                session_id: state.session.id,
-                currency: state.currency,
-                subtotal_cents: subtotalCents,
-                tax_cents: taxCents,
-                total_cents: totalCents,
-                lines: state.cart.map(item => ({
-                    ProductID: item.product.id,
-                    Quantity: Math.max(1, Math.round(item.quantity)),
-                    UnitPriceCents: item.product.price_cents,
-                    DiscountCents: Math.round(item.discountCents || 0),
-                    TaxCents: Math.round(item.quantity * item.product.price_cents * state.taxRate)
-                }))
-            };
-
-            const ticketRes = await fetch('/pos/tickets', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-CSRF-Token': csrfToken()
-                },
-                body: JSON.stringify(ticketPayload)
-            });
-
-            if (!ticketRes.ok) {
-                const errText = await ticketRes.text();
-                throw new Error(errText || 'Gagal membuat tiket POS');
+            if (!state.pending || state.pending.contents !== contents) {
+                const ticket = await send('/pos/tickets', { session_id: state.terminal.session_id, lines });
+                rememberPending({ contents, ticket, key: `pay-${ticket.id}-${Date.now()}` });
             }
-
-            const createdTicket = await ticketRes.json();
-            const ticketID = createdTicket.ID || createdTicket.id;
-
-            // Submit Payment
-            const paymentPayload = {
-                Method: state.payment.method,
-                AmountCents: totalCents,
-                Reference: `POS-${Date.now()}`,
-                IdempotencyKey: `pay-${ticketID}-${Date.now()}`
-            };
-
-            const payRes = await fetch(`/pos/tickets/${ticketID}/payments`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-CSRF-Token': csrfToken()
-                },
-                body: JSON.stringify(paymentPayload)
+            const { ticket, key } = state.pending;
+            await send(`/pos/tickets/${ticket.id}/payments`, {
+                method: state.payment.method,
+                amount_cents: ticket.total_cents,
+                reference: ticket.number,
+                idempotency_key: key
             });
-
-            if (!payRes.ok) {
-                const errText = await payRes.text();
-                throw new Error(errText || 'Gagal memproses pembayaran POS');
-            }
-
-            // Success: Build Receipt
-            const receiptData = {
-                ticketNumber: `POS-${new Date().getFullYear()}${String(new Date().getMonth()+1).padStart(2,'0')}-${ticketID}`,
+            const tendered = state.payment.method === 'CASH' ? state.payment.tenderedCents : ticket.total_cents;
+            audio.success();
+            showReceiptModal({
+                ticketNumber: ticket.number,
                 date: new Date().toLocaleString('id-ID'),
                 cashier: state.cashier.name,
                 terminal: state.terminal.name,
                 company: state.company.name,
                 items: [...state.cart],
-                subtotal: subtotalCents,
-                tax: taxCents,
-                discount: discountCents,
-                total: totalCents,
-                tendered: state.payment.tenderedCents,
-                change: Math.max(0, state.payment.tenderedCents - totalCents),
+                subtotal: ticket.subtotal_cents,
+                tax: ticket.tax_cents,
+                total: ticket.total_cents,
+                tendered,
+                change: Math.max(0, tendered - ticket.total_cents),
                 method: state.payment.method
-            };
-
-            audio.success();
-            showReceiptModal(receiptData);
-
-            // Reset Cart
+            });
+            rememberPending(null);
             state.cart = [];
             saveCartLocal();
             renderCart();
-
         } catch (err) {
             audio.error();
-            alert('Kesalahan Transaksi: ' + err.message);
-        } finally {
-            if (confirmBtn) {
-                confirmBtn.disabled = false;
-                confirmBtn.textContent = 'Konfirmasi & Cetak Struk [Enter]';
+            alert(err.status ? err.message : 'Sambungan terputus. Tekan Konfirmasi sekali lagi; pembayaran yang sama tidak dicatat dua kali.');
+            if (err.status === 409) {
+                closeModals();
+                await loadCatalog();
             }
+        } finally {
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = 'Konfirmasi & Cetak Struk [Enter]';
         }
     }
 
@@ -590,16 +675,13 @@ ITEM                QTY    TOTAL (IDR)
 ${lineItemsText}
 ----------------------------------------
 Subtotal          : ${formatMoney(data.subtotal)}
-PPN (11%)         : ${formatMoney(data.tax)}
-Diskon            : ${formatMoney(data.discount)}
+Pajak             : ${formatMoney(data.tax)}
 TOTAL             : ${formatMoney(data.total)}
 ----------------------------------------
 Pembayaran (${data.method}): ${formatMoney(data.tendered)}
 Kembalian         : ${formatMoney(data.change)}
 ========================================
    Terima Kasih Atas Kunjungan Anda!
-      Barang yang dibeli tidak dapat
-          dikembalikan lagi.
 ========================================
         `.trim();
 
@@ -678,6 +760,24 @@ Kembalian         : ${formatMoney(data.change)}
         document.getElementById('posHeldList')?.addEventListener('click', e => {
             const btn = e.target.closest('[data-resume-index]');
             if (btn) resumeHeldOrder(Number(btn.dataset.resumeIndex));
+        });
+
+        // Opening and closing the till, terminals and refunds
+        document.getElementById('posTerminalList')?.addEventListener('click', e => {
+            const open = e.target.closest('[data-open-terminal]');
+            if (open) openTerminal(Number(open.dataset.openTerminal));
+            const close = e.target.closest('[data-close-session]');
+            if (close) closeSession(Number(close.dataset.closeSession), close.dataset.cashier);
+        });
+        document.getElementById('posNewTerminalBtn')?.addEventListener('click', createTerminal);
+        document.getElementById('posSessionBtn')?.addEventListener('click', () => {
+            if (state.terminal) closeSession(state.terminal.session_id, state.cashier.name);
+            else openSessionModal();
+        });
+        document.getElementById('posTicketsBtn')?.addEventListener('click', openTicketsModal);
+        document.getElementById('posTicketList')?.addEventListener('click', e => {
+            const btn = e.target.closest('[data-refund]');
+            if (btn) refundTicket(Number(btn.dataset.refund));
         });
 
         // Modal Close buttons

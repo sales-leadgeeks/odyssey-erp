@@ -44,6 +44,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Read the query at the top of migration `000163` before migrating: it lists goods
   receipts in a foreign currency that were booked as if they were in the currency
   of the company, and need a manual correction.
+- The point of sale sells a product only once its tax is chosen in the product data
+  (0% if it is not taxed); the first query at the top of migration `000164` lists the
+  products that have none. Selling is the permission `pos.sell`, which every role
+  receives that could look at the point of sale before. Take it from those that
+  should only look, and leave refunds to `pos.manage`.
 - Material issued to production moves its value to work in progress, so issuing
   needs the accounts for work in progress and stock that completion needed before.
 
@@ -82,6 +87,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A cancelled or returned delivery put its goods back into stock at the selling
   price, and a point-of-sale refund at zero. They come back at the cost at which
   they left.
+- Point of sale: opening the page created a terminal and a session, prices, taxes
+  and totals were those the browser sent, and output tax was booked as revenue.
+  Cashiers open and close a till with a counted drawer, price and tax come from the
+  product data, a payment is saved with its goods and its journal or not at all,
+  and a refund reverses both and counts in the drawer that pays it.
 - Work in progress was credited by completion and never debited, so its account
   only fell.
 - Shipping a warehouse task that is not packed took its goods out of stock before

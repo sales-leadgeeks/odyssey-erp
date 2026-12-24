@@ -20,6 +20,7 @@ const (
 	PermWMSView        = "wms.view"
 	PermWMSManage      = "wms.manage"
 	PermPOSView        = "pos.view"
+	PermPOSSell        = "pos.sell"
 	PermPOSManage      = "pos.manage"
 	PermProjectsView   = "projects.view"
 	PermProjectsManage = "projects.manage"
@@ -47,6 +48,7 @@ func OperationsScopes() []string {
 		PermWMSView,
 		PermWMSManage,
 		PermPOSView,
+		PermPOSSell,
 		PermPOSManage,
 		PermProjectsView,
 		PermProjectsManage,

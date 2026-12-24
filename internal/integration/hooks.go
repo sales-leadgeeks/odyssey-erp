@@ -96,17 +96,6 @@ func (h *Hooks) resolveAccount(ctx context.Context, module, key string) (int64, 
 	return mapping.AccountID, nil
 }
 
-func (h *Hooks) post(ctx context.Context, input journals.PostingInput) error {
-	if input.SourceID == uuid.Nil {
-		return errors.New("integration: source id required")
-	}
-	_, err := h.ledger.PostJournal(ctx, input)
-	if errors.Is(err, shared.ErrSourceAlreadyLinked) {
-		return nil
-	}
-	return err
-}
-
 func (h *Hooks) postTx(ctx context.Context, tx pgx.Tx, input journals.PostingInput) error {
 	if input.SourceID == uuid.Nil {
 		return errors.New("integration: source id required")
@@ -234,17 +223,19 @@ func (h *Hooks) HandleGRNPosted(ctx context.Context, tx pgx.Tx, evt procurement.
 	return h.postTx(ctx, tx, input)
 }
 
-// HandlePOSSalePosted posts the cash/tender side of a completed POS sale.
-// Inventory cost movements are posted separately by the inventory integration
-// hook; this journal is keyed by the ticket so retries cannot duplicate it.
-func (h *Hooks) HandlePOSSalePosted(ctx context.Context, evt pos.SalePostedEvent) error {
-	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
-		return nil
+// HandlePOSSalePosted posts what a completed ticket took: the money, the revenue
+// and the output tax. Its goods are posted by their stock movements.
+func (h *Hooks) HandlePOSSalePosted(ctx context.Context, tx pgx.Tx, evt pos.SalePostedEvent) error {
+	h = h.on(tx)
+	if err := h.ledgerReady(); err != nil {
+		return err
 	}
-	if evt.TicketID == 0 || evt.BaseAmount <= 0 {
+	gross, tax := round2(evt.Gross), round2(evt.Tax)
+	if evt.TicketID == 0 || gross <= 0 {
 		return errors.New("integration: POS sale amount required")
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, time.Now().UTC())
+	now := time.Now().UTC()
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, now)
 	if err != nil {
 		return err
 	}
@@ -256,35 +247,26 @@ func (h *Hooks) HandlePOSSalePosted(ctx context.Context, evt pos.SalePostedEvent
 	if err != nil {
 		return err
 	}
-	sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("POS:%d", evt.TicketID)))
-	return h.post(ctx, journals.PostingInput{
-		PeriodID: period.ID, Date: time.Now().UTC(), SourceModule: "POS.SALE", SourceID: sourceID,
-		Memo: fmt.Sprintf("POS sale %d", evt.TicketID), PostedBy: evt.ActorID,
-		Lines: []journals.PostingLineInput{{AccountID: cash, Debit: evt.BaseAmount}, {AccountID: revenue, Credit: evt.BaseAmount}},
-	})
+	lines := []journals.PostingLineInput{{AccountID: cash, Debit: gross}, {AccountID: revenue, Credit: round2(gross - tax)}}
+	if tax > 0 {
+		output, err := h.resolveAccount(ctx, "AR", "ar.invoice.tax")
+		if err != nil {
+			return err
+		}
+		lines = append(lines, journals.PostingLineInput{AccountID: output, Credit: tax})
+	}
+	d := posSale(evt.TicketID)
+	return h.postTx(ctx, tx, journals.PostingInput{PeriodID: period.ID, Date: now, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: evt.ActorID, Lines: lines})
 }
 
-func (h *Hooks) HandlePOSRefunded(ctx context.Context, evt pos.SalePostedEvent) error {
-	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
-		return nil
-	}
-	if evt.TicketID == 0 || evt.BaseAmount <= 0 {
-		return errors.New("integration: POS refund amount required")
-	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, time.Now().UTC())
-	if err != nil {
-		return err
-	}
-	cash, err := h.resolveAccount(ctx, "POS", "pos.cash")
-	if err != nil {
-		return err
-	}
-	revenue, err := h.resolveAccount(ctx, "POS", "pos.sales")
-	if err != nil {
-		return err
-	}
-	sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("POS:REFUND:%d", evt.TicketID)))
-	return h.post(ctx, journals.PostingInput{PeriodID: period.ID, Date: time.Now().UTC(), SourceModule: "POS.REFUND", SourceID: sourceID, Memo: fmt.Sprintf("POS refund %d", evt.TicketID), PostedBy: evt.ActorID, Lines: []journals.PostingLineInput{{AccountID: revenue, Debit: evt.BaseAmount}, {AccountID: cash, Credit: evt.BaseAmount}}})
+func posSale(ticketID int64) document {
+	return document{"POS.SALE", fmt.Sprintf("POS:%d", ticketID), fmt.Sprintf("POS sale %d", ticketID)}
+}
+
+// HandlePOSRefunded takes back the journal of a refunded ticket, whatever the
+// release that posted it put there.
+func (h *Hooks) HandlePOSRefunded(ctx context.Context, tx pgx.Tx, ticketID, actorID int64) error {
+	return h.reverseTx(ctx, tx, posSale(ticketID), actorID)
 }
 
 // HandleAPInvoicePosted posts the accounting entry of an AP invoice on the

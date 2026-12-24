@@ -19,6 +19,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
@@ -181,6 +182,15 @@ func (p qmaHoldPerms) EffectivePermissions(_ context.Context, userID int64) ([]s
 	}, nil
 }
 
+// qmaNoLedger stands in for the ledger of the till: this suite is about what
+// moves in stock.
+type qmaNoLedger struct{}
+
+func (qmaNoLedger) HandlePOSSalePosted(context.Context, pgx.Tx, pos.SalePostedEvent) error {
+	return nil
+}
+func (qmaNoLedger) HandlePOSRefunded(context.Context, pgx.Tx, int64, int64) error { return nil }
+
 // qmaHoldHarness wires the real inventory service with the real QMS service
 // as its hold checker (what wireQualityHolds does under RELEASE_PROFILE=full)
 // and mounts every outbound-move route that has an HTTP entry point
@@ -223,7 +233,7 @@ func newQMAHoldHarness(t *testing.T, p *pgxpool.Pool, f rc11Fixture) *qmaHoldHar
 	wmsHandler := wms.NewHandler(wms.NewService(wms.NewRepository(p)), rbacMW, p)
 	wmsHandler.SetInventoryService(h.inv)
 	posHandler := pos.NewHandler(pos.NewService(pos.NewRepository(p)), rbacMW, p)
-	posHandler.SetInventoryService(h.inv)
+	posHandler.SetTill(pos.NewTill(p, h.inv, qmaNoLedger{}))
 
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
@@ -315,8 +325,10 @@ func (h *qmaHoldHarness) uniq(prefix string) string {
 // product inserts a product of the fixture company.
 func (h *qmaHoldHarness) product(name string) int64 {
 	h.t.Helper()
-	return h.id(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id) VALUES($1,$2,$3,$4,100,$5) RETURNING id`,
-		h.uniq("QMAHSKU"), name, h.cat, h.unit, h.f.CompanyID)
+	// The till does not sell a product whose tax nobody has chosen.
+	tax := h.id(`INSERT INTO taxes(code,name,rate) VALUES($1,'QMA untaxed',0) RETURNING id`, h.uniq("QMAHTAX"))
+	return h.id(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id,tax_id) VALUES($1,$2,$3,$4,100,$5,$6) RETURNING id`,
+		h.uniq("QMAHSKU"), name, h.cat, h.unit, h.f.CompanyID, tax)
 }
 
 // warehouse inserts another warehouse in the fixture branch.
@@ -426,6 +438,7 @@ func TestQMAHoldBlocksOutbound(t *testing.T) {
 
 	held := f.ProductID
 	free := h.product("QMA free widget")
+	h.exec(`UPDATE products SET price=100, tax_id=(SELECT tax_id FROM products WHERE id=$2) WHERE id=$1`, held, free)
 	h.stock(f.WarehouseID, held, 100)
 	h.stock(f.WarehouseID, free, 100)
 

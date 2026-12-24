@@ -394,6 +394,7 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 		{"mrp.manage", "Manage BOMs and work orders"},
 		{"mrp.quality.approve", "Release quality holds and dispositions"},
 		{"pos.view", "View point of sale"},
+		{"pos.sell", "Open a till, sell and take payments"},
 		{"pos.manage", "Manage terminals and POS sessions"},
 		{"projects.view", "View projects and timesheets"},
 		{"projects.manage", "Manage projects and approvals"},

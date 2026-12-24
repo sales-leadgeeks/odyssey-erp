@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
@@ -130,11 +131,12 @@ func TestHorizonSchemaAndAdminPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	hooks := integration.NewHooks(journals.NewService(journals.NewRepository(p), nil, nil), periods.NewRepository(p), mappings.NewRepository(p))
-	if err := hooks.HandlePOSSalePosted(ctx, pos.SalePostedEvent{TicketID: sheetID, CompanyID: companyID, ActorID: userID, Amount: 100, BaseAmount: 100, Currency: "IDR", BaseCurrency: "IDR"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := hooks.HandlePOSSalePosted(ctx, pos.SalePostedEvent{TicketID: sheetID, CompanyID: companyID, ActorID: userID, Amount: 100, BaseAmount: 100, Currency: "IDR", BaseCurrency: "IDR"}); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := pgx.BeginFunc(ctx, p, func(tx pgx.Tx) error {
+			return hooks.HandlePOSSalePosted(ctx, tx, pos.SalePostedEvent{TicketID: sheetID, ActorID: userID, Gross: 100})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var journalCount, lineCount int
 	sourceID := uuid.NewSHA1(uuid.Nil, []byte("POS:"+fmt.Sprint(sheetID)))
@@ -147,18 +149,21 @@ func TestHorizonSchemaAndAdminPermissions(t *testing.T) {
 	if journalCount != 1 || lineCount != 2 {
 		t.Fatalf("POS journal idempotency/lines mismatch: journals=%d lines=%d period=%d", journalCount, lineCount, periodID)
 	}
-	if err := hooks.HandlePOSRefunded(ctx, pos.SalePostedEvent{TicketID: sheetID, CompanyID: companyID, ActorID: userID, Amount: 100, BaseAmount: 100, Currency: "IDR", BaseCurrency: "IDR"}); err != nil {
+	// A refund takes the journal back, once.
+	refund := func() error {
+		return pgx.BeginFunc(ctx, p, func(tx pgx.Tx) error { return hooks.HandlePOSRefunded(ctx, tx, sheetID, userID) })
+	}
+	if err := refund(); err != nil {
 		t.Fatal(err)
 	}
-	if err := hooks.HandlePOSRefunded(ctx, pos.SalePostedEvent{TicketID: sheetID, CompanyID: companyID, ActorID: userID, Amount: 100, BaseAmount: 100, Currency: "IDR", BaseCurrency: "IDR"}); err != nil {
+	if err := refund(); err == nil {
+		t.Fatal("the journal of the sale was taken back twice")
+	}
+	var cash, sales float64
+	if err := p.QueryRow(ctx, `SELECT COALESCE(SUM(debit-credit) FILTER (WHERE account_id=$1),0)::float8, COALESCE(SUM(debit-credit) FILTER (WHERE account_id=$2),0)::float8 FROM journal_lines WHERE account_id IN ($1,$2)`, cashAccount, salesAccount).Scan(&cash, &sales); err != nil {
 		t.Fatal(err)
 	}
-	var refundCount int
-	refundSourceID := uuid.NewSHA1(uuid.Nil, []byte("POS:REFUND:"+fmt.Sprint(sheetID)))
-	if err := p.QueryRow(ctx, `SELECT COUNT(*) FROM journal_entries WHERE source_module='POS.REFUND' AND source_id=$1`, refundSourceID).Scan(&refundCount); err != nil {
-		t.Fatal(err)
-	}
-	if refundCount != 1 {
-		t.Fatalf("POS refund journal idempotency mismatch: %d", refundCount)
+	if cash != 0 || sales != 0 {
+		t.Fatalf("after the refund cash is %v and sales %v, want none", cash, sales)
 	}
 }

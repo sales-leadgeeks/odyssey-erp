@@ -538,7 +538,7 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 
 	// Module pages that are only a template.
-	params.modulePage(r, "/pos/terminal", "pages/pos/terminal.html", "POS Terminal", shared.PermPOSView, shared.PermPOSManage)
+	params.modulePage(r, "/pos/terminal", "pages/pos/terminal.html", "POS Terminal", shared.PermPOSView, shared.PermPOSSell, shared.PermPOSManage)
 	params.modulePage(r, "/documents/workspace", "pages/documents/workspace.html", "Document Workspace", shared.PermDocumentsView)
 	params.modulePage(r, "/wms/operations", "pages/wms/operations.html", "WMS Operations", shared.PermWMSView, shared.PermWMSManage)
 	params.modulePage(r, "/projects/gantt", "pages/projects/gantt.html", "Project Management", shared.PermProjectsView, shared.PermProjectsManage)

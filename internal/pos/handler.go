@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
+	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
@@ -20,23 +23,11 @@ type Handler struct {
 	service *Service
 	rbac    rbac.Middleware
 	pool    *pgxpool.Pool
-	stock   *inventory.Service
-	ledger  AccountingPort
+	till    *Till
 }
 
-type SalePostedEvent struct {
-	TicketID, CompanyID, ActorID int64
-	Amount, BaseAmount           float64
-	Currency, BaseCurrency       string
-}
-
-type AccountingPort interface {
-	HandlePOSSalePosted(context.Context, SalePostedEvent) error
-	HandlePOSRefunded(context.Context, SalePostedEvent) error
-}
-
-func (h *Handler) SetInventoryService(stock *inventory.Service) { h.stock = stock }
-func (h *Handler) SetAccountingService(ledger AccountingPort)   { h.ledger = ledger }
+// SetTill connects the handler to stock and ledger; without it nothing is sold.
+func (h *Handler) SetTill(till *Till) { h.till = till }
 
 func NewHandler(service *Service, middleware rbac.Middleware, pools ...*pgxpool.Pool) *Handler {
 	var pool *pgxpool.Pool
@@ -47,28 +38,78 @@ func NewHandler(service *Service, middleware rbac.Middleware, pools ...*pgxpool.
 }
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("pos.manage", "pos.view"))
+		r.Use(h.rbac.RequireAny(shared.PermPOSView, shared.PermPOSSell, shared.PermPOSManage))
 		r.Get("/catalog", h.catalog)
 		r.Get("/tickets/recent", h.recentTickets)
-
-		r.Post("/terminals", h.createTerminal)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermPOSSell, shared.PermPOSManage))
 		r.Post("/terminals/{id}/open", h.openSession)
 		r.Post("/sessions/{id}/close", h.closeSession)
-
-		// Advanced POS
+		r.Post("/tickets", h.createTicket)
+		r.Post("/tickets/{id}/payments", h.payment)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermPOSManage))
+		r.Post("/tickets/{id}/refund", h.refund)
+		r.Post("/terminals", h.createTerminal)
 		r.Post("/hardware", h.createHardware)
 		r.Post("/loyalty", h.createLoyaltyMember)
 		r.Post("/giftcards", h.createGiftCard)
-
-		r.Post("/tickets", h.createTicket)
-		r.Post("/tickets/{id}/payments", h.payment)
-		r.Post("/tickets/{id}/refund", h.refund)
 	})
+}
+
+// cashier is who asks. It answers the request itself when nobody is signed in or
+// the till is not connected.
+func (h *Handler) cashier(w http.ResponseWriter, r *http.Request) (Cashier, bool) {
+	user, company, ok := ids(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return Cashier{}, false
+	}
+	if h.till == nil {
+		http.Error(w, "POS database unavailable", http.StatusServiceUnavailable)
+		return Cashier{}, false
+	}
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "read till permissions", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return Cashier{}, false
+	}
+	return Cashier{UserID: user, CompanyID: company, Manages: slices.Contains(granted, shared.PermPOSManage)}, true
+}
+
+// answer writes the result of a step at the till, or why it was refused.
+func answer(w http.ResponseWriter, r *http.Request, status int, result any, err error) {
+	var held *inventory.QualityHoldError
+	switch {
+	case err == nil:
+		out(w, status, result)
+	case errors.As(err, &held):
+		out(w, http.StatusConflict, map[string]any{"error": "quality hold", "hold_id": held.HoldID, "reason": held.Reason})
+	case errors.Is(err, ErrNotFound):
+		http.Error(w, "not found", http.StatusNotFound)
+	case errors.Is(err, ErrPriceChanged), errors.Is(err, ErrTerminalBusy):
+		shared.WriteErrorStatus(w, http.StatusConflict, err)
+	default:
+		slog.WarnContext(r.Context(), "till refused", slog.String("path", r.URL.Path), slog.Any("error", err))
+		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
+	}
+}
+
+func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "invalid id", http.StatusBadRequest)
+		return 0, false
+	}
+	return id, true
 }
 
 func (h *Handler) createTerminal(w http.ResponseWriter, r *http.Request) {
 	if h.pool == nil {
-		http.Error(w, "POS database is unavailable", http.StatusServiceUnavailable)
+		http.Error(w, "POS database unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	_, companyID, ok := ids(r)
@@ -80,10 +121,11 @@ func (h *Handler) createTerminal(w http.ResponseWriter, r *http.Request) {
 		Code, Name  string
 		WarehouseID *int64 `json:"warehouse_id"`
 	}
-	if !body(w, r, &in) || in.Code == "" || in.Name == "" {
-		if in.Code == "" {
-			http.Error(w, "code and name are required", http.StatusBadRequest)
-		}
+	if !body(w, r, &in) {
+		return
+	}
+	if in.Code == "" || in.Name == "" {
+		http.Error(w, "code and name are required", http.StatusBadRequest)
 		return
 	}
 	var response struct {
@@ -100,18 +142,12 @@ func (h *Handler) createTerminal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) openSession(w http.ResponseWriter, r *http.Request) {
-	if h.pool == nil {
-		http.Error(w, "POS database is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	uid, companyID, ok := ids(r)
+	c, ok := h.cashier(w, r)
 	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	terminalID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid terminal id", http.StatusBadRequest)
+	id, ok := pathID(w, r)
+	if !ok {
 		return
 	}
 	var in struct {
@@ -120,52 +156,35 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &in) {
 		return
 	}
-	var response struct {
-		ID, TerminalID, CashierID int64
-		OpeningFloat              float64
-		Status                    string
-	}
-	err = h.pool.QueryRow(r.Context(), `INSERT INTO pos_sessions(company_id,terminal_id,cashier_id,opening_float) SELECT $1,id,$2,$3 FROM pos_terminals WHERE id=$4 AND company_id=$1 AND active RETURNING id,terminal_id,cashier_id,opening_float,status`, companyID, uid, in.OpeningFloat, terminalID).Scan(&response.ID, &response.TerminalID, &response.CashierID, &response.OpeningFloat, &response.Status)
-	if err != nil {
-		shared.WriteErrorStatus(w, 400, err)
-		return
-	}
-	out(w, 201, response)
+	session, err := h.till.Open(r.Context(), c, id, cents(in.OpeningFloat))
+	answer(w, r, http.StatusCreated, session, err)
 }
 
 func (h *Handler) closeSession(w http.ResponseWriter, r *http.Request) {
-	if h.pool == nil {
-		http.Error(w, "POS database is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	uid, companyID, ok := ids(r)
+	c, ok := h.cashier(w, r)
 	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	sessionID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid session id", http.StatusBadRequest)
+	id, ok := pathID(w, r)
+	if !ok {
 		return
 	}
 	var in struct {
-		ClosingAmount float64 `json:"closing_amount"`
+		ClosingAmount *float64 `json:"closing_amount"`
 	}
 	if !body(w, r, &in) {
 		return
 	}
-	var response struct {
-		ID                      int64 `json:"id"`
-		ClosingAmount, Variance float64
-		Status                  string
-	}
-	err = h.pool.QueryRow(r.Context(), `WITH expected AS (SELECT s.id,s.opening_float+COALESCE(SUM(CASE WHEN p.method='CASH' THEN p.amount ELSE 0 END),0) expected_amount FROM pos_sessions s LEFT JOIN pos_tickets t ON t.session_id=s.id AND t.company_id=$1 LEFT JOIN pos_payments p ON p.ticket_id=t.id WHERE s.id=$2 AND s.company_id=$1 AND s.cashier_id=$3 AND s.status='OPEN' GROUP BY s.id) UPDATE pos_sessions s SET closing_amount=$4,variance=$4-e.expected_amount,status='CLOSED',closed_at=NOW() FROM expected e WHERE s.id=e.id RETURNING s.id,s.closing_amount,s.variance,s.status`, companyID, sessionID, uid, in.ClosingAmount).Scan(&response.ID, &response.ClosingAmount, &response.Variance, &response.Status)
-	if err != nil {
-		shared.WriteErrorStatus(w, 400, err)
+	if in.ClosingAmount == nil {
+		http.Error(w, "closing_amount is required", http.StatusBadRequest)
 		return
 	}
-	out(w, 200, response)
+	session, err := h.till.Close(r.Context(), c, id, cents(*in.ClosingAmount))
+	answer(w, r, http.StatusOK, session, err)
 }
+
+func cents(amount float64) int64 { return int64(math.Round(amount * 100)) }
+
 func ids(r *http.Request) (int64, int64, bool) {
 	s := shared.SessionFromContext(r.Context())
 	if s == nil {
@@ -194,213 +213,55 @@ func out(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 func (h *Handler) createTicket(w http.ResponseWriter, r *http.Request) {
-	u, c, ok := ids(r)
+	c, ok := h.cashier(w, r)
 	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	var in Ticket
 	if !body(w, r, &in) {
 		return
 	}
-	in.CompanyID = c
-	in.ID = u
-	t, e := h.service.CreateTicket(r.Context(), in)
-	if e != nil {
-		shared.WriteErrorStatus(w, 400, e)
-		return
-	}
-	out(w, 201, t)
+	sold, err := h.till.Sell(r.Context(), c, in)
+	answer(w, r, http.StatusCreated, sold, err)
 }
+
 func (h *Handler) payment(w http.ResponseWriter, r *http.Request) {
-	u, c, ok := ids(r)
+	c, ok := h.cashier(w, r)
 	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	id, e := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if e != nil {
-		http.Error(w, "invalid ticket id", http.StatusBadRequest)
+	id, ok := pathID(w, r)
+	if !ok {
 		return
 	}
-	var p Payment
-	if !body(w, r, &p) {
+	var in Payment
+	if !body(w, r, &in) {
 		return
 	}
-	if p.IdempotencyKey == "" {
-		p.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	if in.IdempotencyKey == "" {
+		in.IdempotencyKey = r.Header.Get("Idempotency-Key")
 	}
-	p.ID = u
-	p.TicketID = id
-	// The sale's stock lines are read and hold-checked before the payment:
-	// they are posted after AddPayment commits, so a held line must refuse the
-	// payment itself.
-	var warehouse int64
-	var lines []saleLine
-	if h.stock != nil && h.pool != nil {
-		var err error
-		warehouse, lines, err = h.saleLines(r.Context(), c, id)
-		if err != nil {
-			shared.WriteErrorStatus(w, 400, err)
-			return
-		}
-		if warehouse > 0 {
-			inputs := make([]inventory.AdjustmentInput, 0, len(lines))
-			for _, l := range lines {
-				inputs = append(inputs, l.adjustment(id, warehouse, u))
-			}
-			if err := h.stock.CheckOutboundHolds(r.Context(), inputs); err != nil {
-				writeStockError(w, err)
-				return
-			}
-		}
-	}
-	p2, e := h.service.AddPayment(r.Context(), c, id, p)
-	if e != nil {
-		shared.WriteErrorStatus(w, 400, e)
-		return
-	}
-	if h.stock != nil && h.pool != nil && warehouse > 0 {
-		var status string
-		if err := h.pool.QueryRow(r.Context(), `SELECT status FROM pos_tickets WHERE id=$1 AND company_id=$2`, id, c).Scan(&status); err == nil && status == "COMPLETED" {
-			sold := make([]inventory.AdjustmentInput, 0, len(lines))
-			for _, l := range lines {
-				sold = append(sold, l.adjustment(id, warehouse, u))
-			}
-			if _, err := h.stock.PostAdjustments(r.Context(), sold); err != nil {
-				writeStockError(w, err)
-				return
-			}
-		}
-	}
-	if h.ledger != nil && h.pool != nil {
-		var amount, baseAmount, rate float64
-		var currency, baseCurrency, status string
-		err := h.pool.QueryRow(r.Context(), `SELECT t.total::float8,t.currency,c.base_currency,COALESCE(CASE WHEN t.currency=c.base_currency OR t.currency='' THEN 1.0 ELSE fx.rate END, 1.0),t.status FROM pos_tickets t JOIN companies c ON c.id=t.company_id LEFT JOIN LATERAL (SELECT rate FROM fx_daily_rates WHERE base_currency=c.base_currency AND quote_currency=t.currency AND rate_date<=CURRENT_DATE ORDER BY rate_date DESC LIMIT 1) fx ON TRUE WHERE t.id=$1 AND t.company_id=$2`, id, c).Scan(&amount, &currency, &baseCurrency, &rate, &status)
-		if err != nil {
-			shared.WriteErrorStatus(w, 400, err)
-			return
-		}
-		if status != "COMPLETED" {
-			out(w, 200, p2)
-			return
-		}
-		if rate <= 0 {
-			http.Error(w, "POS currency has no approved FX rate", http.StatusBadRequest)
-			return
-		}
-		baseAmount = amount * rate
-		if err := h.ledger.HandlePOSSalePosted(r.Context(), SalePostedEvent{TicketID: id, CompanyID: c, ActorID: u, Amount: amount, BaseAmount: baseAmount, Currency: currency, BaseCurrency: baseCurrency}); err != nil {
-			shared.WriteErrorStatus(w, 400, err)
-			return
-		}
-	}
-	out(w, 200, p2)
-}
-
-// saleLine is one ticket line as the sale's stock movement sees it.
-type saleLine struct {
-	id, productID int64
-	qty           float64
-}
-
-func (l saleLine) adjustment(ticketID, warehouse, actorID int64) inventory.AdjustmentInput {
-	return inventory.AdjustmentInput{Code: fmt.Sprintf("POS-SALE-%d-%d", ticketID, l.id), WarehouseID: warehouse, ProductID: l.productID, Qty: -l.qty, Note: "POS sale", ActorID: actorID, RefModule: "POS"}
-}
-
-// saleLines returns the terminal warehouse (0 = none, no stock movement) and
-// the lines of the company's ticket.
-func (h *Handler) saleLines(ctx context.Context, companyID, ticketID int64) (int64, []saleLine, error) {
-	var warehouse int64
-	_ = h.pool.QueryRow(ctx, `SELECT COALESCE(t.warehouse_id,0) FROM pos_sessions s JOIN pos_terminals t ON t.id=s.terminal_id WHERE s.id=(SELECT session_id FROM pos_tickets WHERE id=$1 AND company_id=$2)`, ticketID, companyID).Scan(&warehouse)
-	if warehouse == 0 {
-		return 0, nil, nil
-	}
-	rows, err := h.pool.Query(ctx, `SELECT l.id,l.product_id,l.quantity::float8 FROM pos_ticket_lines l JOIN pos_tickets t ON t.id=l.ticket_id WHERE l.ticket_id=$1 AND t.company_id=$2 ORDER BY l.id`, ticketID, companyID)
-	if err != nil {
-		return 0, nil, fmt.Errorf("pos: load ticket lines: %w", err)
-	}
-	defer rows.Close()
-	var lines []saleLine
-	for rows.Next() {
-		var l saleLine
-		if err := rows.Scan(&l.id, &l.productID, &l.qty); err != nil {
-			return 0, nil, fmt.Errorf("pos: scan ticket line: %w", err)
-		}
-		lines = append(lines, l)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, nil, fmt.Errorf("pos: load ticket lines: %w", err)
-	}
-	return warehouse, lines, nil
-}
-
-// writeStockError answers 409 with the hold for a quality hold and 400
-// otherwise.
-func writeStockError(w http.ResponseWriter, err error) {
-	var qh *inventory.QualityHoldError
-	if errors.As(err, &qh) {
-		out(w, http.StatusConflict, map[string]any{"error": "quality hold", "hold_id": qh.HoldID, "reason": qh.Reason})
-		return
-	}
-	shared.WriteErrorStatus(w, 400, err)
+	paid, err := h.till.Pay(r.Context(), c, id, in)
+	answer(w, r, http.StatusOK, paid, err)
 }
 
 func (h *Handler) refund(w http.ResponseWriter, r *http.Request) {
-	u, c, ok := ids(r)
+	c, ok := h.cashier(w, r)
 	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	id, e := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if e != nil {
-		http.Error(w, "invalid ticket id", http.StatusBadRequest)
+	id, ok := pathID(w, r)
+	if !ok {
 		return
 	}
-	t, e := h.service.Refund(r.Context(), c, id)
-	if errors.Is(e, ErrNotFound) {
-		http.Error(w, "not found", http.StatusNotFound)
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if !body(w, r, &in) {
 		return
 	}
-	if e != nil {
-		shared.WriteErrorStatus(w, 400, e)
-		return
-	}
-	if h.stock != nil && h.pool != nil {
-		warehouse, lines, err := h.saleLines(r.Context(), c, id)
-		if err != nil {
-			shared.WriteErrorStatus(w, 400, err)
-			return
-		}
-		if warehouse > 0 && len(lines) > 0 {
-			returned := make([]inventory.AdjustmentInput, 0, len(lines))
-			for _, l := range lines {
-				sale := l.adjustment(id, warehouse, u)
-				returned = append(returned, inventory.AdjustmentInput{Code: fmt.Sprintf("POS-REFUND-%d-%d", id, l.id), CostOf: sale.Code, WarehouseID: warehouse, ProductID: l.productID, Qty: l.qty, Note: "POS refund", ActorID: u, RefModule: "POS"})
-			}
-			if _, err := h.stock.PostAdjustments(r.Context(), returned); err != nil {
-				shared.WriteErrorStatus(w, 400, err)
-				return
-			}
-		}
-	}
-	if h.ledger != nil && h.pool != nil {
-		var amount, rate float64
-		var currency, baseCurrency string
-		if err := h.pool.QueryRow(r.Context(), `SELECT t.total::float8,t.currency,c.base_currency,CASE WHEN t.currency=c.base_currency THEN 1 ELSE fx.rate END FROM pos_tickets t JOIN companies c ON c.id=t.company_id LEFT JOIN LATERAL (SELECT rate FROM fx_daily_rates WHERE base_currency=c.base_currency AND quote_currency=t.currency AND rate_date<=CURRENT_DATE ORDER BY rate_date DESC LIMIT 1) fx ON TRUE WHERE t.id=$1 AND t.company_id=$2`, id, c).Scan(&amount, &currency, &baseCurrency, &rate); err != nil {
-			shared.WriteErrorStatus(w, 400, err)
-			return
-		}
-		if rate <= 0 {
-			http.Error(w, "POS currency has no approved FX rate", http.StatusBadRequest)
-			return
-		}
-		if err := h.ledger.HandlePOSRefunded(r.Context(), SalePostedEvent{TicketID: id, CompanyID: c, ActorID: u, Amount: amount, BaseAmount: amount * rate, Currency: currency, BaseCurrency: baseCurrency}); err != nil {
-			shared.WriteErrorStatus(w, 400, err)
-			return
-		}
-	}
-	out(w, 200, t)
+	returned, err := h.till.Refund(r.Context(), c, id, in.Reason)
+	answer(w, r, http.StatusOK, returned, err)
 }
 
 // ============================================================================
@@ -470,16 +331,18 @@ func (h *Handler) createGiftCard(w http.ResponseWriter, r *http.Request) {
 	shared.JSONResponse(w, 201, created)
 }
 
+// CatalogProduct is a product with its price, and its tax in hundredths of a
+// percent. TaxBasisPoints is null for one that cannot be sold yet.
 type CatalogProduct struct {
-	ID           int64   `json:"id"`
-	SKU          string  `json:"sku"`
-	Name         string  `json:"name"`
-	CategoryID   int64   `json:"category_id"`
-	CategoryName string  `json:"category_name"`
-	PriceCents   int64   `json:"price_cents"`
-	Price        float64 `json:"price"`
-	Unit         string  `json:"unit"`
-	Barcode      string  `json:"barcode"`
+	ID             int64  `json:"id"`
+	SKU            string `json:"sku"`
+	Name           string `json:"name"`
+	CategoryID     int64  `json:"category_id"`
+	CategoryName   string `json:"category_name"`
+	PriceCents     int64  `json:"price_cents"`
+	TaxBasisPoints *int64 `json:"tax_basis_points"`
+	Unit           string `json:"unit"`
+	Barcode        string `json:"barcode"`
 }
 
 type CatalogCategory struct {
@@ -487,21 +350,20 @@ type CatalogCategory struct {
 	Name string `json:"name"`
 }
 
+// TerminalInfo is a terminal, and who has it open.
 type TerminalInfo struct {
-	ID   int64  `json:"id"`
-	Code string `json:"code"`
-	Name string `json:"name"`
-}
-
-type SessionInfo struct {
-	ID     int64  `json:"id"`
-	Status string `json:"status"`
+	ID        int64  `json:"id"`
+	Code      string `json:"code"`
+	Name      string `json:"name"`
+	SessionID int64  `json:"session_id"`
+	CashierID int64  `json:"cashier_id"`
+	Cashier   string `json:"cashier"`
 }
 
 type CashierInfo struct {
-	ID    int64  `json:"id"`
-	Name  string `json:"name"`
-	Email string `json:"email"`
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Manages bool   `json:"manages"`
 }
 
 type CompanyInfo struct {
@@ -510,8 +372,8 @@ type CompanyInfo struct {
 }
 
 type CatalogResponse struct {
-	Terminal   TerminalInfo      `json:"terminal"`
-	Session    SessionInfo       `json:"session"`
+	Terminals  []TerminalInfo    `json:"terminals"`
+	Warehouses []CompanyInfo     `json:"warehouses"` // for a manager who adds a terminal
 	Cashier    CashierInfo       `json:"cashier"`
 	Company    CompanyInfo       `json:"company"`
 	Currency   string            `json:"currency"`
@@ -532,91 +394,61 @@ type RecentTicket struct {
 }
 
 func (h *Handler) catalog(w http.ResponseWriter, r *http.Request) {
-	if h.pool == nil {
-		http.Error(w, "POS database unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	uid, companyID, ok := ids(r)
+	c, ok := h.cashier(w, r)
 	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-
-	var companyName, currency string
-	err := h.pool.QueryRow(r.Context(), `SELECT name, COALESCE(base_currency, 'IDR') FROM companies WHERE id = $1`, companyID).Scan(&companyName, &currency)
+	answerWith, err := h.loadCatalog(r.Context(), c)
 	if err != nil {
-		companyName = "Odyssey ERP"
-		currency = "IDR"
-	}
-
-	var cashierName, cashierEmail string
-	_ = h.pool.QueryRow(r.Context(), `SELECT COALESCE(NULLIF(name, ''), email), email FROM users WHERE id = $1`, uid).Scan(&cashierName, &cashierEmail)
-	if cashierName == "" {
-		cashierName = "Cashier"
-	}
-
-	var terminalID int64
-	var terminalCode, terminalName string
-	err = h.pool.QueryRow(r.Context(), `SELECT id, code, name FROM pos_terminals WHERE company_id = $1 AND active = TRUE ORDER BY id ASC LIMIT 1`, companyID).Scan(&terminalID, &terminalCode, &terminalName)
-	if err != nil {
-		_ = h.pool.QueryRow(r.Context(), `
-			INSERT INTO pos_terminals(company_id, code, name, warehouse_id, active)
-			VALUES($1, 'POS-01', 'Kasir Utama', (SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = $1 ORDER BY w.id ASC LIMIT 1), TRUE)
-			RETURNING id, code, name
-		`, companyID).Scan(&terminalID, &terminalCode, &terminalName)
-	}
-
-	var sessionID int64
-	var sessionStatus string
-	err = h.pool.QueryRow(r.Context(), `SELECT id, status FROM pos_sessions WHERE company_id = $1 AND terminal_id = $2 AND status = 'OPEN' ORDER BY id DESC LIMIT 1`, companyID, terminalID).Scan(&sessionID, &sessionStatus)
-	if err != nil && terminalID > 0 {
-		_ = h.pool.QueryRow(r.Context(), `INSERT INTO pos_sessions(company_id, terminal_id, cashier_id, opening_float, status) VALUES($1, $2, $3, 0, 'OPEN') RETURNING id, status`, companyID, terminalID, uid).Scan(&sessionID, &sessionStatus)
-	}
-
-	rows, err := h.pool.Query(r.Context(), `
-		SELECT p.id, p.sku, p.name, COALESCE(p.category_id, 0), COALESCE(c.name, 'General'),
-		       (p.price * 100)::bigint, p.price::float8, COALESCE(u.name, 'pcs'),
-		       COALESCE((SELECT barcode FROM wms_barcode_aliases WHERE product_id = p.id AND company_id = $1 LIMIT 1), p.sku)
-		FROM products p
-		LEFT JOIN categories c ON c.id = p.category_id
-		LEFT JOIN units u ON u.id = p.unit_id
-		WHERE p.is_active = TRUE AND p.deleted_at IS NULL AND (p.company_id = $1 OR p.company_id IS NULL)
-		ORDER BY p.name ASC
-	`, companyID)
-	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		slog.ErrorContext(r.Context(), "load till catalog", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 		return
 	}
-	defer rows.Close()
+	out(w, http.StatusOK, answerWith)
+}
 
-	products := make([]CatalogProduct, 0)
-	catMap := make(map[int64]string)
-
-	for rows.Next() {
-		var prod CatalogProduct
-		if err := rows.Scan(&prod.ID, &prod.SKU, &prod.Name, &prod.CategoryID, &prod.CategoryName, &prod.PriceCents, &prod.Price, &prod.Unit, &prod.Barcode); err == nil {
-			products = append(products, prod)
-			if prod.CategoryID > 0 {
-				catMap[prod.CategoryID] = prod.CategoryName
-			}
+func (h *Handler) loadCatalog(ctx context.Context, c Cashier) (CatalogResponse, error) {
+	data := CatalogResponse{Cashier: CashierInfo{ID: c.UserID, Manages: c.Manages}, Company: CompanyInfo{ID: c.CompanyID}, Categories: []CatalogCategory{}}
+	if err := h.pool.QueryRow(ctx, `SELECT c.name,c.base_currency,COALESCE(NULLIF(u.name,''),u.email) FROM companies c, users u WHERE c.id=$1 AND u.id=$2`, c.CompanyID, c.UserID).Scan(&data.Company.Name, &data.Currency, &data.Cashier.Name); err != nil {
+		return data, err
+	}
+	rows, err := h.pool.Query(ctx, `SELECT t.id,t.code,t.name,COALESCE(s.id,0),COALESCE(s.cashier_id,0),COALESCE(NULLIF(u.name,''),u.email,'')
+		FROM pos_terminals t
+		LEFT JOIN LATERAL (SELECT id,cashier_id FROM pos_sessions WHERE terminal_id=t.id AND status='OPEN' ORDER BY (cashier_id=$2) DESC,id DESC LIMIT 1) s ON TRUE
+		LEFT JOIN users u ON u.id=s.cashier_id
+		WHERE t.company_id=$1 AND t.active ORDER BY t.code,t.id`, c.CompanyID, c.UserID)
+	if err != nil {
+		return data, err
+	}
+	if data.Terminals, err = pgx.CollectRows(rows, pgx.RowToStructByPos[TerminalInfo]); err != nil {
+		return data, err
+	}
+	if c.Manages {
+		if rows, err = h.pool.Query(ctx, `SELECT w.id,w.name FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1 ORDER BY w.name,w.id`, c.CompanyID); err != nil {
+			return data, err
+		}
+		if data.Warehouses, err = pgx.CollectRows(rows, pgx.RowToStructByPos[CompanyInfo]); err != nil {
+			return data, err
 		}
 	}
-
-	categories := make([]CatalogCategory, 0, len(catMap))
-	for id, name := range catMap {
-		categories = append(categories, CatalogCategory{ID: id, Name: name})
+	rows, err = h.pool.Query(ctx, `SELECT p.id,p.sku,p.name,COALESCE(p.category_id,0),COALESCE(g.name,''),(p.price*100)::bigint,(x.rate*100)::bigint,COALESCE(n.name,'pcs'),
+			COALESCE((SELECT barcode FROM wms_barcode_aliases WHERE product_id=p.id AND company_id=$1 LIMIT 1),p.sku)
+		FROM products p LEFT JOIN categories g ON g.id=p.category_id LEFT JOIN units n ON n.id=p.unit_id LEFT JOIN taxes x ON x.id=p.tax_id
+		WHERE p.is_active AND p.deleted_at IS NULL AND (p.company_id=$1 OR p.company_id IS NULL) ORDER BY p.name,p.id`, c.CompanyID)
+	if err != nil {
+		return data, err
 	}
-
-	resp := CatalogResponse{
-		Terminal:   TerminalInfo{ID: terminalID, Code: terminalCode, Name: terminalName},
-		Session:    SessionInfo{ID: sessionID, Status: sessionStatus},
-		Cashier:    CashierInfo{ID: uid, Name: cashierName, Email: cashierEmail},
-		Company:    CompanyInfo{ID: companyID, Name: companyName},
-		Currency:   currency,
-		Categories: categories,
-		Products:   products,
+	if data.Products, err = pgx.CollectRows(rows, pgx.RowToStructByPos[CatalogProduct]); err != nil {
+		return data, err
 	}
-	out(w, http.StatusOK, resp)
+	seen := map[int64]bool{0: true}
+	for _, p := range data.Products {
+		if !seen[p.CategoryID] {
+			seen[p.CategoryID] = true
+			data.Categories = append(data.Categories, CatalogCategory{ID: p.CategoryID, Name: p.CategoryName})
+		}
+	}
+	return data, nil
 }
 
 func (h *Handler) recentTickets(w http.ResponseWriter, r *http.Request) {
@@ -643,14 +475,10 @@ func (h *Handler) recentTickets(w http.ResponseWriter, r *http.Request) {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return
 	}
-	defer rows.Close()
-
-	tickets := make([]RecentTicket, 0)
-	for rows.Next() {
-		var t RecentTicket
-		if err := rows.Scan(&t.ID, &t.Number, &t.Currency, &t.SubtotalCents, &t.TaxCents, &t.TotalCents, &t.PaidCents, &t.Status, &t.CreatedAt); err == nil {
-			tickets = append(tickets, t)
-		}
+	tickets, err := pgx.CollectRows(rows, pgx.RowToStructByPos[RecentTicket])
+	if err != nil {
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
 	}
 	out(w, http.StatusOK, tickets)
 }

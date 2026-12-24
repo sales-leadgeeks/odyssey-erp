@@ -9,39 +9,8 @@ import (
 )
 
 type memoryRepo struct {
-	ticket   Ticket
-	payments map[string]Payment
-	updated  []Ticket
-
 	hardwareCompany int64
 	hardwareErr     error
-}
-
-func (r *memoryRepo) CreateTicket(_ context.Context, t Ticket) (Ticket, error) {
-	r.ticket = t
-	r.ticket.ID = 1
-	return r.ticket, nil
-}
-func (r *memoryRepo) GetTicket(_ context.Context, _ int64, _ int64) (Ticket, error) {
-	return r.ticket, nil
-}
-func (r *memoryRepo) HasPayment(_ context.Context, _ int64, key string) (bool, error) {
-	_, ok := r.payments[key]
-	return ok, nil
-}
-func (r *memoryRepo) RecordPayment(_ context.Context, p Payment) (Payment, bool, error) {
-	if old, ok := r.payments[p.IdempotencyKey]; ok {
-		return old, true, nil
-	}
-	p.ID = int64(len(r.payments) + 1)
-	r.payments[p.IdempotencyKey] = p
-	r.ticket.PaidCents += p.AmountCents
-	return p, false, nil
-}
-func (r *memoryRepo) UpdateTicket(_ context.Context, t Ticket) error {
-	r.ticket = t
-	r.updated = append(r.updated, t)
-	return nil
 }
 
 func (r *memoryRepo) CreatePOSHardware(_ context.Context, companyID int64, h POSHardware) (POSHardware, error) {
@@ -52,19 +21,11 @@ func (r *memoryRepo) CreateLoyaltyMember(_ context.Context, m LoyaltyMember) (Lo
 	return m, nil
 }
 func (r *memoryRepo) CreateGiftCard(_ context.Context, g GiftCard) (GiftCard, error) { return g, nil }
-func TestTicketPaymentAndRefund(t *testing.T) {
-	r := &memoryRepo{payments: map[string]Payment{}}
-	s := NewService(r)
-	ticket, e := s.CreateTicket(context.Background(), Ticket{CompanyID: 1, SessionID: 2, Lines: []Line{{ProductID: 4, Quantity: 1, UnitPriceCents: 1000}}})
-	require.NoError(t, e)
-	_, e = s.AddPayment(context.Background(), 1, ticket.ID, Payment{Method: "CASH", AmountCents: 1000, IdempotencyKey: "p1"})
-	require.NoError(t, e)
-	require.Equal(t, "COMPLETED", r.ticket.Status)
-	_, e = s.AddPayment(context.Background(), 1, ticket.ID, Payment{Method: "CASH", AmountCents: 1000, IdempotencyKey: "p1"})
-	require.NoError(t, e)
-	tkt, e := s.Refund(context.Background(), 1, ticket.ID)
-	require.NoError(t, e)
-	require.Equal(t, "REFUNDED", tkt.Status)
+
+func TestLineTaxRoundsHalfUp(t *testing.T) {
+	for _, tc := range []struct{ net, rate, want int64 }{{10000, 1100, 1100}, {5, 1000, 1}, {4, 1000, 0}, {333, 1150, 38}, {100, 0, 0}} {
+		require.Equal(t, tc.want, lineTax(tc.net, tc.rate), "%d at %d", tc.net, tc.rate)
+	}
 }
 
 func TestTicketJSONSerialization(t *testing.T) {
@@ -94,7 +55,7 @@ func TestTicketJSONSerialization(t *testing.T) {
 }
 
 func TestCreatePOSHardwarePassesCompany(t *testing.T) {
-	r := &memoryRepo{payments: map[string]Payment{}}
+	r := &memoryRepo{}
 	s := NewService(r)
 	_, err := s.CreatePOSHardware(context.Background(), 42, POSHardware{TerminalID: 5, DeviceType: "PRINTER"})
 	require.NoError(t, err)

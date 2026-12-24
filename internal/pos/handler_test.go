@@ -80,6 +80,9 @@ func TestHandlersRejectMissingCompany(t *testing.T) {
 		handler http.HandlerFunc
 	}{
 		{"catalog", http.MethodGet, "/pos/catalog", "", h.catalog},
+		{"openSession", http.MethodPost, "/pos/terminals/1/open", `{}`, h.openSession},
+		{"createTicket", http.MethodPost, "/pos/tickets", `{}`, h.createTicket},
+		{"refund", http.MethodPost, "/pos/tickets/1/refund", `{}`, h.refund},
 		{"createTerminal", http.MethodPost, "/pos/terminals", `{"code":"T1","name":"Till"}`, h.createTerminal},
 		{"createHardware", http.MethodPost, "/pos/hardware", `{"terminal_id":1,"device_type":"PRINTER"}`, h.createHardware},
 	}

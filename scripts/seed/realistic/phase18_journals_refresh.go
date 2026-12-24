@@ -1109,7 +1109,7 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 
 					switch t.status {
 					case "COMPLETED":
-						sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("POSTKT:%d", t.id)))
+						sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("POS:%d", t.id)))
 						lines := []journalLineDraft{
 							{AccountCode: "1110", Debit: t.total, Credit: 0, CompanyID: &compID, BranchID: &brID, WarehouseID: &whID},
 							{AccountCode: "4200", Debit: 0, Credit: t.subtotal, CompanyID: &compID, BranchID: &brID, WarehouseID: &whID},

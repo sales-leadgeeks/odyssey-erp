@@ -267,6 +267,7 @@ func TestGoodsComeBackAtTheCostAtWhichTheyLeft(t *testing.T) {
 	f.mapping("POS", "pos.cash", f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, "T"+f.suffix[8:]))
 	f.mapping("POS", "pos.sales", f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','REVENUE') RETURNING id`, "S"+f.suffix[8:]))
 	f.stock(f.a, 10, 100)
+	f.exec(`UPDATE products SET price=500, tax_id=$2 WHERE id=$1`, f.a, f.id(`INSERT INTO taxes(code,name,rate) VALUES($1,'none',0) RETURNING id`, "T0"+f.suffix))
 	terminal := f.id(`INSERT INTO pos_terminals(company_id,code,name,warehouse_id) VALUES($1,$2,'x',$3) RETURNING id`, f.company, "T"+f.suffix, f.warehouse)
 	session := f.id(`INSERT INTO pos_sessions(company_id,terminal_id,cashier_id,status) VALUES($1,$2,$3,'OPEN') RETURNING id`, f.company, terminal, user)
 	w := c.sendJSON(http.MethodPost, "/pos/tickets", fmt.Sprintf(`{"session_id":%d,"currency":"IDR","lines":[{"product_id":%d,"quantity":1,"unit_price_cents":50000},{"product_id":%d,"quantity":1,"unit_price_cents":50000}]}`, session, f.a, f.a))
@@ -277,7 +278,7 @@ func TestGoodsComeBackAtTheCostAtWhichTheyLeft(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, "8@100", f.have(f.a))
 	c.key = "refund" + f.suffix
-	w = c.sendJSON(http.MethodPost, fmt.Sprintf("/pos/tickets/%d/refund", ticket), `{}`)
+	w = c.sendJSON(http.MethodPost, fmt.Sprintf("/pos/tickets/%d/refund", ticket), `{"reason":"x"}`)
 	require.Less(t, w.Code, 300, w.Body.String())
 	require.Equal(t, "10@100", f.have(f.a))
 }

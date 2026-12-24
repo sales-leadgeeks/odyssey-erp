@@ -232,7 +232,8 @@ stream; this plan does not process card PAN or PIN data.
 
 Introduce:
 
-- `pos.view`, `pos.manage`, `pos.session.open`, and `pos.session.close`
+- `pos.view`, `pos.sell` and `pos.manage` exist (see [`pos.md`](pos.md)); `pos.sell`
+  covers opening and closing the own session
 - `pos.loyalty.view`, `pos.loyalty.manage`, `pos.loyalty.redeem`, and
   `pos.loyalty.adjust`
 - `pos.gift_card.view`, `pos.gift_card.issue`, `pos.gift_card.redeem`, and

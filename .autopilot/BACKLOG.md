@@ -44,7 +44,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-15 | `[S]` Portal chat, offers and document status scope (`internal/portal`) | done 764728e, 625fa0a |
 | S-16 | `[S]` Scoped role assignment and access-review effects (`internal/rbac`) | todo |
 | S-17 | `[S]` Session lifecycle review (`internal/shared`) | todo |
-| S-18 | `[S]` POS price, session and view/manage review (`internal/pos`) | todo |
+| S-18 | `[S]` POS price, session and view/manage review (`internal/pos`) | done (price, tax and totals from the server; `pos.sell`; own session)  |
 | S-19 | `[S]` Projects write scope (`internal/projects`) | doing: records of other companies refused by the central check `internal/app/record_access.go`; view and manage still to be told apart |
 | S-20 | `[S]` Export cell escaping in audit and payroll CSV (`internal/audit`, `payroll`) | done: `TestCSVCellsAreNeutralised` |
 | S-21 | `[S]` MRP hold release and JSON signing parity (`internal/mrp`) | todo |
@@ -57,6 +57,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-27 | `[S]` Close, board pack and variance scope (`internal/close`, `boardpack`, `variance`) | done 2800dab, 377a3cf |
 | S-28 | `[S]` Tax and bank statement by-id scope (`internal/tax`, `internal/accounting/banks`, `internal/finance/banking`) | done: central check `internal/app/record_access.go` |
 | S-29 | `[S]` Journal, account, budget, elimination and consolidation scope (`internal/accounting`, `elimination`, `consol`) | doing: journals, eliminations, consolidation, accounts done; budgets open |
+| S-30 | An order whose approval was rejected cannot be freed: no reject route and the inbox entry is not reused; the repeater of an approval is recorded as its approver (`internal/approvals`) | todo |
+| S-31 | Cross-docking accepts a receipt without a company (`internal/wms`) | todo |
 
 ### Sales, finance and accounting
 | Id | Item | Status |
@@ -79,7 +81,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-16 | Delivery edit loads no lines and drops changes; creation needs an id the UI never shows; returns restock at sales price (`internal/delivery/orders/service.go:479,946`); failures flash as success (`handler.go:402`) | todo |
 | F-17 | Sales: line-item scripts collide, no order email button, credit limit / quotation validity / inactive customer unenforced | todo |
 | F-18 | CRM: reminder queue can jam (`internal/crm/service.go:306`), errors not user-safe, no contacts UI or lead edit, DISQUALIFIED unreachable, times parsed as UTC | todo |
-| F-19 | POS: warehouse query uses a missing column (`internal/pos/handler.go:94,568`), empty device config 500 (`repository.go:80`), payment/refund not atomic with stock and ledger (`handler.go:259-402`), tax booked as revenue (`internal/integration/hooks.go:183`), variance ignores refunds, no UI for sessions/refund | todo |
+| F-19 | POS: warehouse query uses a missing column (`internal/pos/handler.go:94,568`), empty device config 500 (`repository.go:80`), payment/refund not atomic with stock and ledger (`handler.go:259-402`), tax booked as revenue (`internal/integration/hooks.go:183`), variance ignores refunds, no UI for sessions/refund | done (`internal/pos/till.go`, 000164, `TestTheTill*`)  |
 | F-20 | Projects: timesheet status never selected so the workflow always fails (`internal/projects/repository.go:43`); no read routes or member management; mock Gantt | todo |
 | F-21 | Portal: profile save uses missing columns (`internal/portal/handler.go:67`), invitees get no company, mock data on `/portal/app` | todo |
 | F-22 | Posting fails on the last day of a period: `time.Now()` compared with a midnight end date (`internal/accounting/journals/service.go:75,137`) | done 0d65782 |
@@ -104,6 +106,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-43 | Stripe and the mock provider send payment events without an order id, so they are never booked (`internal/connectors/providers`) | todo |
 | F-44 | An order with one receipt that has a journal and one that has none puts its whole invoice on stock (`internal/integration/hooks.go` `goodsAccount`); only orders that span the upgrade to 000161 | todo |
 | F-45 | Exchange rates cannot be entered on a page, although messages ask for it | done: `/accounting/exchange-rates`, `TestARateCanBeEntered` |
+| F-46 | POS: card and bank payments stay on the till account until a settlement exists; drawer differences post no journal; no return of single lines; no list of sessions and tickets (`internal/pos/till.go`) | todo |
 | F-38 | Treasury settlement marks SETTLED without AP payment or ledger (`cmd/odyssey/main.go`); bank feeds have no connection route | todo |
 | F-39 | AP payment balance checked outside the transaction (`internal/ap/service.go:578`); aging ignores debit notes; customer statement has no filter | doing: balance checked under a lock, aging deducts debit notes; customer statement open |
 
@@ -168,7 +171,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | X-01 | `/close-runs` is not served by the bounded profiles although `/accounting/periods` links to it (`internal/app/capabilities.go`): serve it in v0.11-finance, hide the action in v0.10-core | done |
 | X-02 | Template link sweep: every static `href`, `action` and script URL must match a registered route in each profile that serves the page | done: `TestLinksLeadSomewhere` follows every link, form and asset in the three profiles |
 | X-03 | Tenant sweep: an administrator of company B requests every by-id route with ids of company A; extends `cmd/odyssey/access_sweep_integration_test.go` | done 8935ce1; extend its examples as the seed grows (40 of 82 by-id pages have none yet) |
-| X-04 | POS catalog GET creates a terminal and a session (`internal/pos/handler.go`) | todo |
+| X-04 | POS catalog GET creates a terminal and a session (`internal/pos/handler.go`) | done (the catalog only reads)  |
 | X-05 | `make vet` does not see integration-tagged files; add `go vet -tags integration` | done |
 | X-06 | Tax retry query concatenates a number into an interval (`internal/tax/repository.go:451`); use `make_interval` | todo |
 | X-07 | AR/AP invoice email and overdue reminders need a public base URL before they can link back | todo |
