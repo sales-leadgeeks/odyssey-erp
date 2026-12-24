@@ -52,6 +52,10 @@ services:
         condition: service_started
       gotenberg:
         condition: service_started
+      # Part of the "full" profile; without it, run the migrations yourself.
+      setup:
+        condition: service_completed_successfully
+        required: false
     volumes:
       - documents:/data/storage
     ports:
@@ -65,13 +69,27 @@ services:
     environment:
       PG_DSN: postgres://odyssey:odyssey@postgres:5432/odyssey?sslmode=disable
       REDIS_ADDR: redis:6379
+      GOTENBERG_URL: http://gotenberg:3000
       ODYSSEY_TEST_MODE: "0"
       DOCUMENT_STORAGE_DIR: /data/storage
       WORKER_METRICS_ADDR: ":9091"
+      # The seeded administrator of a new database. Development only.
+      WORKER_SYSTEM_USER_ID: ${WORKER_SYSTEM_USER_ID:-1}
     volumes:
       - documents:/data/storage
+    # The worker exits while that user does not exist, which without the "full"
+    # profile lasts until the database is migrated and seeded.
+    restart: on-failure
     depends_on:
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      gotenberg:
+        condition: service_started
+      setup:
+        condition: service_completed_successfully
+        required: false
     ports:
       - "9091:9091"
 

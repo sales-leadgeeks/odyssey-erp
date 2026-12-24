@@ -65,7 +65,7 @@ GRANT ALL PRIVILEGES ON DATABASE odyssey TO odyssey;
 #### 2. Run Migrations
 
 ```bash
-export PG_DSN='postgres://odyssey:odyssey@localhost:5432/odyssey?sslmode=disable'
+export PG_DSN='postgres://odyssey:odyssey@localhost:5434/odyssey?sslmode=disable'
 make migrate-up
 ```
 
@@ -88,7 +88,7 @@ make seed
 Atau langsung:
 
 ```bash
-PG_DSN='postgres://odyssey:odyssey@localhost:5432/odyssey?sslmode=disable' \
+PG_DSN='postgres://odyssey:odyssey@localhost:5434/odyssey?sslmode=disable' \
   go run ./scripts/seed/main.go
 ```
 

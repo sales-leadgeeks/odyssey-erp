@@ -16,8 +16,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 | P0-1 | `setup.sh`, state files, baseline gates | done f7cca74 |
 | P0-2 | golangci-lint v2 config, pinned in CI and `setup.sh`, findings fixed | done 65a7bde |
 | P0-3 | Integration suites: root causes, run all in make and CI, fail on skip. The four older failures (`TestARScope*`, `TestDeliveryStockTxReturn*`, `TestHorizonSchema*`, `TestFXARAPDatabaseIntegration`) pass at `bc3d6be`, sharded and serially in one database | done a0d318c |
-| P0-4 | `make seed` then `make seed-realistic` conflicts on `INV-SEED-0001` (`scripts/seed/main.go:1661`: header without lines breaks the GL balance check in phase 18) | todo |
-| P0-5 | Compose worker exits without `WORKER_SYSTEM_USER_ID`; documented commands alone must give a working stack | todo |
+| P0-4 | `make seed` then `make seed-realistic` conflicts on `INV-SEED-0001` (`scripts/seed/main.go:1661`: header without lines breaks the GL balance check in phase 18) | done: phase 18 posts only its own companies; both seeds in any order, twice |
+| P0-5 | Compose worker exits without `WORKER_SYSTEM_USER_ID`; documented commands alone must give a working stack | done: both documented starts tried. The image build itself is not verified here (the Alpine package host is not reachable) |
 | P0-6 | Dev-seed admin lacks permissions served by the app (HRIS scopes, finance payment/forecast/bank feed, p2p exception, rfq) `scripts/seed/main.go:524`; same for `cmd/bootstrap-admin/main.go:147` | done 764728e, 625fa0a |
 | P0-7 | Seed roles used by code: procurement_officer, logistics_manager, finance, finance manager, finance user, Purchasing Manager | done 764728e, 625fa0a |
 | P0-8 | Module inventory, six read-only passes, recorded below | done |
@@ -39,8 +39,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-10 | `[S]` Dashboard, analytics and insights scope (`internal/dashboard`, `analytics`, `insights`) | done 764728e, 625fa0a |
 | S-11 | `[S]` Operational endpoints and static pages (`internal/app`) | done 764728e, 625fa0a |
 | S-12 | `[S]` Contract, scorecard and variance by-id scope (`internal/procurement`) | todo |
-| S-13 | `[S]` Inventory company scope (`internal/inventory`) | todo |
-| S-14 | `[S]` Master data scope and destructive deletes (`internal/masterdata`) | todo |
+| S-13 | `[S]` Inventory company scope (`internal/inventory`) | done 594217b |
+| S-14 | `[S]` Master data scope and destructive deletes (`internal/masterdata`) | done 1e34d0d |
 | S-15 | `[S]` Portal chat, offers and document status scope (`internal/portal`) | done 764728e, 625fa0a |
 | S-16 | `[S]` Scoped role assignment and access-review effects (`internal/rbac`) | todo |
 | S-17 | `[S]` Session lifecycle review (`internal/shared`) | todo |
@@ -48,20 +48,20 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-19 | `[S]` Projects write scope (`internal/projects`) | todo |
 | S-20 | `[S]` Export cell escaping in audit and payroll CSV (`internal/audit`, `payroll`) | todo |
 | S-21 | `[S]` MRP hold release and JSON signing parity (`internal/mrp`) | todo |
-| S-22 | `[S]` Approval engine: approver company, self-approval (`internal/approvals`) | todo |
+| S-22 | `[S]` Approval engine: approver company, self-approval (`internal/approvals`) | doing: policies by company done 8935ce1; approver company, role lookup by scope (`internal/approvals/repository.go:121`) and self-approval open |
 | S-23 | `[S]` Reporting compiler operator validation (`internal/reporting`) | todo |
 | S-24 | `[S]` MFA secret storage and recovery (`internal/auth`) | todo |
 | S-25 | `[S]` User lists scope (`internal/users`, `hr`, `approvals`) | todo |
 
-| S-26 | `[S]` AP company scope (`internal/ap`) | todo |
-| S-27 | `[S]` Close, board pack and variance scope (`internal/close`, `boardpack`, `variance`) | doing: close done 2800dab; board packs and variance open |
-| S-28 | `[S]` Tax and bank statement by-id scope (`internal/tax`, `internal/accounting/banks`, `internal/finance/banking`) | todo |
-| S-29 | `[S]` Journal, account, budget, elimination and consolidation scope (`internal/accounting`, `elimination`, `consol`) | doing: manual journals and dimensions done 0d65782; lists, budgets, eliminations, consolidation open |
+| S-26 | `[S]` AP company scope (`internal/ap`) | done d86a436 |
+| S-27 | `[S]` Close, board pack and variance scope (`internal/close`, `boardpack`, `variance`) | done 2800dab, 377a3cf |
+| S-28 | `[S]` Tax and bank statement by-id scope (`internal/tax`, `internal/accounting/banks`, `internal/finance/banking`) | doing: bank statements done 594217b; tax and `internal/finance/banking` open |
+| S-29 | `[S]` Journal, account, budget, elimination and consolidation scope (`internal/accounting`, `elimination`, `consol`) | doing: journals 0d65782, 594217b, eliminations and consolidation 8935ce1 done; accounts, budgets and ledger reports open |
 
 ### Sales, finance and accounting
 | Id | Item | Status |
 |---|---|---|
-| F-01 | AR invoice email goes to a fixed address and claims an attachment (`internal/ar/handler.go:344`); same defect in PO email (`internal/procurement/handler.go:422`) and overdue scan (`jobs/scheduler.go:58`) | doing |
+| F-01 | AR invoice email goes to a fixed address and claims an attachment (`internal/ar/handler.go:344`); same defect in PO email (`internal/procurement/handler.go:422`) and overdue scan (`jobs/scheduler.go:58`) | done dc0add2, 7378ff1, 8935ce1 |
 | F-02 | `internal/accounting/journals/repository.go:139` checks pgconn v1 errors; review callers, especially `postTx` | done 0d65782 |
 | F-03 | AR and CRM amounts accept NaN/Inf (`internal/crm/handler.go:157,220`, `crm/service.go:69`) | todo |
 | F-04 | Close run can never reach CANCELLED | done 2800dab |
@@ -94,9 +94,9 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-31 | Periods are unique by date across companies (000004) | todo |
 | F-32 | Elimination posting uses a random source id and three commits (`internal/elimination/service.go:133`) | todo |
 | F-33 | AP matching: quantity compared with the PO rather than the receipt, resolved exceptions never postable, `from-grn` and `from-po` drafts skip matching, tax always 0, no policy UI (`internal/ap/matching.go:89`) | todo |
-| F-34 | AR invoice and payment forms post to a GET-only path (`web/templates/pages/ar/ar_invoice_form.html:14`); detail page has no post, void or email action | todo |
+| F-34 | AR invoice and payment forms post to a GET-only path (`web/templates/pages/ar/ar_invoice_form.html:14`); detail page has no post, void or email action | doing: forms and actions done dc0add2; voiding a posted invoice waits for F-23 |
 | F-35 | Chart of accounts create/edit links 404 and no write service; no budget or account-mapping UI | todo |
-| F-36 | Variance rule without thresholds breaks its pages (`internal/sqlc/variance.sql.go`); report schedules page errors once a schedule exists; schedule enable is a no-op | todo |
+| F-36 | Variance rule without thresholds breaks its pages (`internal/sqlc/variance.sql.go`); report schedules page errors once a schedule exists; schedule enable is a no-op | done 377a3cf |
 | F-37 | Period policy documents reopen, override and nightly GL integrity that do not exist (`jobs/gl_integrity.go:9`) | todo |
 | F-38 | Treasury settlement marks SETTLED without AP payment or ledger (`cmd/odyssey/main.go`); bank feeds have no connection route | todo |
 | F-39 | AP payment balance checked outside the transaction (`internal/ap/service.go:578`); aging ignores debit notes; customer statement has no filter | todo |
@@ -112,7 +112,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | L-06 | GRN posting commits per line and posts to the ledger after commit (`internal/procurement/service.go:514-566`) | todo |
 | L-07 | Positive adjustments and stock-take gains are valued at zero (`internal/inventory/service.go:664,835`); FIFO valuation inverted (`service.go:890`) | todo |
 | L-08 | Transfers are two transactions, use a typed unit cost and skip holds (`internal/inventory/service.go:376`) | todo |
-| L-09 | Reorder requests always fail over HTTP (`cmd/odyssey/main.go:319`) | todo |
+| L-09 | Reorder requests always fail over HTTP (`cmd/odyssey/main.go:319`) | done 594217b |
 | L-10 | Procurement audit never stored: actor 0 (`internal/procurement/service.go:902,530`) | todo |
 | L-11 | Contracts: create fixed in a0d318c; still no submit route, JSON-only, templates never rendered, scorecard and expiry jobs are TODO, variances never checked on PO approval (`internal/procurement/contracts_integration.go`) | doing |
 | L-12 | Purchase returns have no routes (`internal/procurement/service.go:616`) | todo |
@@ -122,7 +122,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | L-16 | Freight ledger posting never wired; account codes used as ids (`internal/freight/gl_posting.go:49`) | todo |
 | L-17 | Procurement UI: no PR submit or list, no GRN post button, no PO reject, one-line forms, dead detail links, no navigation | todo |
 | L-18 | `inventory:revaluation` and `procurement:reindex` only print and are never enqueued (`jobs/`) | todo |
-| L-19 | UI and seed create suppliers/products without company, which RFQ and WMS then reject | todo |
+| L-19 | UI and seed create suppliers/products without company, which RFQ and WMS then reject | doing: UI stamps the company 1e34d0d; seed still creates shared products and suppliers |
 
 ### Platform, quality and manufacturing
 | Id | Item | Status |
@@ -148,7 +148,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Q-19 | Mock pages: home, `/documents/workspace`, `/wms/operations`, `/projects/gantt`, `/cmms/dashboard`, `/qms/dashboard`, `/mrp/quality` | todo |
 | Q-20 | Stock-card and GRN PDFs always empty (`report/sample.go:225,261`) | todo |
 | Q-21 | HR: leave has no retry, offboarding orphans approvals, delegation form behind the wrong permission, approved expenses reach no ledger, payslip mail can stall | todo |
-| Q-22 | Scheduled report emails contain relative links and no report (`jobs/report_schedule.go:46`) | todo |
+| Q-22 | Scheduled report emails contain relative links and no report (`jobs/report_schedule.go:46`) | doing: links use APP_BASE_URL 7378ff1; the mail still carries no report |
 | Q-23 | Navigation lacks ledger pages, reports, contracts, scorecards; `partials/nav.html` unused | todo |
 
 ### Added while working
@@ -156,11 +156,15 @@ title and module only. Rediscover the detail from the code; fix them early.
 |---|---|---|
 | X-01 | `/close-runs` is not served by the bounded profiles although `/accounting/periods` links to it (`internal/app/capabilities.go`): serve it in v0.11-finance, hide the action in v0.10-core | todo |
 | X-02 | Template link sweep: every static `href`, `action` and script URL must match a registered route in each profile that serves the page | todo |
-| X-03 | Tenant sweep: an administrator of company B requests every by-id route with ids of company A; extends `cmd/odyssey/access_sweep_integration_test.go` | todo |
+| X-03 | Tenant sweep: an administrator of company B requests every by-id route with ids of company A; extends `cmd/odyssey/access_sweep_integration_test.go` | done 8935ce1; extend its examples as the seed grows (40 of 82 by-id pages have none yet) |
 | X-04 | POS catalog GET creates a terminal and a session (`internal/pos/handler.go`) | todo |
-| X-05 | `make vet` does not see integration-tagged files; add `go vet -tags integration` | todo |
+| X-05 | `make vet` does not see integration-tagged files; add `go vet -tags integration` | done |
 | X-06 | Tax retry query concatenates a number into an interval (`internal/tax/repository.go:451`); use `make_interval` | todo |
 | X-07 | AR/AP invoice email and overdue reminders need a public base URL before they can link back | todo |
+| X-09 | Test the four stages the tenant sweep cannot reach: JSON APIs, by-id POST routes without a form (about 180), pages without a seeded example, downloads | todo |
+| X-10 | Exception actions accept any word and resolve the exception (`internal/mrp/exceptions.go:51`; part of Q-16) | todo |
+| X-11 | MRP signature roles are looked up globally on v0.11-finance (`internal/mrp/compliance.go:180`) | todo |
+| X-12 | Development provider `mockpay` accepts any signature when `CONNECTORS_DEVELOPMENT_MODE=true`; refuse that mode in production | todo |
 | X-08 | Portal: invitation by email with an accept page; the token is still returned to the inviting user (part of F-21) | todo |
 
 ## Phases 2 to 6

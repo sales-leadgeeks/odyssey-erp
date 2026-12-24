@@ -55,9 +55,9 @@ go test -cover ./...              # With coverage
 ## 📊 Environment
 
 ```bash
-export PG_DSN='postgres://odyssey:odyssey@localhost:5432/odyssey?sslmode=disable'
-export REDIS_ADDR=localhost:6380
-export GOTENBERG_URL=http://localhost:3000
+export PG_DSN='postgres://odyssey:odyssey@localhost:5434/odyssey?sslmode=disable'
+export REDIS_ADDR=localhost:6382
+export GOTENBERG_URL=http://localhost:3001
 export SESSION_SECRET='local-development-session-secret'
 export CSRF_SECRET='local-development-csrf-secret'
 export APP_MASTER_KEY='local-development-master-key'

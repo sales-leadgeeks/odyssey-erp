@@ -179,10 +179,10 @@ See [`QUICK_REFERENCE.md`](QUICK_REFERENCE.md) for the full command cheatsheet.
 | Service | Port | Description |
 |---------|------|-------------|
 | App | 8080 | Odyssey ERP |
-| PostgreSQL | 5432 | Database |
-| Redis | 6380 | Cache (host 6380 → container 6379) |
+| PostgreSQL | 5434 | Database (host 5434 → container 5432) |
+| Redis | 6382 | Cache (host 6382 → container 6379) |
 | Mailpit | 8025 | Email testing |
-| Gotenberg | 3000 | PDF generator |
+| Gotenberg | 3001 | PDF generator (host 3001 → container 3000) |
 
 ## Tech Stack
 

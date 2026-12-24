@@ -30,7 +30,7 @@ GRANT ALL PRIVILEGES ON DATABASE odyssey TO odyssey;
 EOF
 
 # Lanjut migrations & seed
-export PG_DSN='postgres://odyssey:odyssey@localhost:5432/odyssey?sslmode=disable'
+export PG_DSN='postgres://odyssey:odyssey@localhost:5434/odyssey?sslmode=disable'
 make migrate-up
 make seed
 ```
@@ -52,7 +52,7 @@ GRANT ALL PRIVILEGES ON DATABASE odyssey TO odyssey;
 EOF
 
 # Migrations & seed
-export PG_DSN='postgres://odyssey:odyssey@localhost:5432/odyssey?sslmode=disable'
+export PG_DSN='postgres://odyssey:odyssey@localhost:5434/odyssey?sslmode=disable'
 make migrate-up
 make seed
 ```
@@ -79,7 +79,7 @@ GRANT ALL PRIVILEGES ON DATABASE odyssey TO odyssey;
 PGPASSWORD=odyssey psql -h localhost -U odyssey -d odyssey -c "SELECT version();"
 
 # 5. Migrations & seed
-export PG_DSN='postgres://odyssey:odyssey@localhost:5432/odyssey?sslmode=disable'
+export PG_DSN='postgres://odyssey:odyssey@localhost:5434/odyssey?sslmode=disable'
 make migrate-up
 make seed
 ```
@@ -131,7 +131,7 @@ sudo systemctl reload postgresql
 PGPASSWORD=odyssey psql -h localhost -U odyssey -d odyssey -c "\dt"
 
 # Jika berhasil, lanjut:
-export PG_DSN='postgres://odyssey:odyssey@localhost:5432/odyssey?sslmode=disable'
+export PG_DSN='postgres://odyssey:odyssey@localhost:5434/odyssey?sslmode=disable'
 make migrate-up
 make seed
 

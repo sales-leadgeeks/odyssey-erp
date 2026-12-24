@@ -19,8 +19,8 @@ Open <http://localhost:8080> once the services are ready. Sign in with
 
 The full profile runs the one-off `setup` service, which applies migrations and
 loads seed data. The default Compose service addresses are internal to Docker;
-when running the Go application on the host, use PostgreSQL at `localhost:5432`
-and Redis at `localhost:6380`.
+when running the Go application on the host, use PostgreSQL at `localhost:5434`
+and Redis at `localhost:6382`.
 
 ## Verify and stop
 
