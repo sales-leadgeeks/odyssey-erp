@@ -154,7 +154,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 ### Added while working
 | Id | Item | Status |
 |---|---|---|
-| X-01 | `/close-runs` is not served by the bounded profiles although `/accounting/periods` links to it (`internal/app/capabilities.go`): serve it in v0.11-finance, hide the action in v0.10-core | todo |
+| X-01 | `/close-runs` is not served by the bounded profiles although `/accounting/periods` links to it (`internal/app/capabilities.go`): serve it in v0.11-finance, hide the action in v0.10-core | done |
 | X-02 | Template link sweep: every static `href`, `action` and script URL must match a registered route in each profile that serves the page | todo |
 | X-03 | Tenant sweep: an administrator of company B requests every by-id route with ids of company A; extends `cmd/odyssey/access_sweep_integration_test.go` | done 8935ce1; extend its examples as the seed grows (40 of 82 by-id pages have none yet) |
 | X-04 | POS catalog GET creates a terminal and a session (`internal/pos/handler.go`) | todo |

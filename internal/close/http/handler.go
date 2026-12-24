@@ -36,11 +36,12 @@ type closeService interface {
 
 // Handler wires HTTP endpoints for managing accounting periods and close runs.
 type Handler struct {
-	logger    *slog.Logger
-	service   closeService
-	templates *view.Engine
-	csrf      *shared.CSRFManager
-	rbac      rbac.Middleware
+	logger      *slog.Logger
+	service     closeService
+	templates   *view.Engine
+	csrf        *shared.CSRFManager
+	rbac        rbac.Middleware
+	withoutRuns bool
 }
 
 type periodListPageData struct {
@@ -115,6 +116,10 @@ func NewHandler(logger *slog.Logger, service closeService, templates *view.Engin
 }
 
 // MountRoutes registers HTTP routes.
+// WithoutRuns leaves out close runs, for a release profile that does not serve
+// their pages: starting one there would lead nowhere.
+func (h *Handler) WithoutRuns() { h.withoutRuns = true }
+
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Route("/accounting/periods", func(r chi.Router) {
 		r.Use(h.rbac.RequireAny("finance.period.close"))
@@ -122,7 +127,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(h.rbac.RequireAll("finance.period.close"))
 			r.Post("/", h.createPeriod)
-			r.Post("/{id}/close-run", h.startCloseRun)
+			if !h.withoutRuns {
+				r.Post("/{id}/close-run", h.startCloseRun)
+			}
 		})
 	})
 	r.Route("/close-runs", func(r chi.Router) {
@@ -175,7 +182,7 @@ func (h *Handler) listPeriods(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]periodListRow, 0, len(filtered))
 	for _, period := range filtered {
-		rows = append(rows, newPeriodListRow(period, closesShared))
+		rows = append(rows, h.periodRow(period, closesShared))
 	}
 	h.render(w, r, "pages/close/periods.html", "Accounting Periods", periodListPageData{
 		CompanyID:  companyID,
@@ -403,6 +410,14 @@ func currentUser(r *http.Request) int64 {
 	}
 	id, _ := strconv.ParseInt(sess.User(), 10, 64)
 	return id
+}
+
+func (h *Handler) periodRow(period close.Period, closesShared bool) periodListRow {
+	row := newPeriodListRow(period, closesShared)
+	if h.withoutRuns {
+		row.HasRun, row.RunURL, row.ShowStartRun, row.Shared = false, "", false, false
+	}
+	return row
 }
 
 func newPeriodListRow(period close.Period, closesShared bool) periodListRow {

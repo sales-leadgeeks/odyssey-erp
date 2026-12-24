@@ -590,6 +590,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	})
 
 	closeHandler := closehttp.NewHandler(logger, closeService, templates, csrfManager, rbacMiddleware)
+	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && !profile.AllowsPath("/close-runs") {
+		closeHandler.WithoutRuns()
+	}
 	eliminationRepo := eliminationpkg.NewRepository(dbpool)
 	eliminationService := eliminationpkg.NewService(eliminationRepo, journalService)
 	eliminationHandler := eliminationhttp.NewHandler(logger, eliminationService, templates, csrfManager, rbacMiddleware)

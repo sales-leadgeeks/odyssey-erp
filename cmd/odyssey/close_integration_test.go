@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
@@ -265,4 +266,33 @@ func TestManualJournalStaysInsideTheCompany(t *testing.T) {
 	require.NotContains(t, body, page+"/void")
 	require.NotContains(t, body, page+"/reverse")
 	require.Contains(t, body, "has been reversed")
+}
+
+// TestCloseRunsAreOfferedWhereTheyAreServed: the period list links only to
+// pages the release profile has.
+func TestCloseRunsAreOfferedWhereTheyAreServed(t *testing.T) {
+	for month, tc := range []struct {
+		profile string
+		served  bool
+	}{{"v0.10-core", false}, {"v0.11-finance", true}, {"full", true}} {
+		t.Run(tc.profile, func(t *testing.T) {
+			f := newHTTPSuiteFor(t, tc.profile)
+			company, _, _ := f.company("A")
+			f.user("controller", company, "finance.period.close")
+			period, _ := f.period(company, 2084, month+1)
+			c := f.signIn("controller")
+			start := fmt.Sprintf("/accounting/periods/%d/close-run", period)
+			page := c.do(http.MethodGet, "/accounting/periods?year=2084", nil, nil)
+			require.Equal(t, http.StatusOK, page.Code)
+			require.Equal(t, tc.served, strings.Contains(page.Body.String(), start))
+			w := c.do(http.MethodPost, start, nil, nil)
+			if !tc.served {
+				require.Equal(t, http.StatusNotFound, w.Code)
+				require.Zero(t, f.id(`SELECT COUNT(*) FROM period_close_runs WHERE period_id=$1`, period))
+				return
+			}
+			require.Equal(t, http.StatusSeeOther, w.Code)
+			require.Equal(t, http.StatusOK, c.do(http.MethodGet, w.Header().Get("Location"), nil, nil).Code)
+		})
+	}
 }
