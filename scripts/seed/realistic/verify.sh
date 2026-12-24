@@ -141,6 +141,10 @@ assert_eq \
     "SELECT COUNT(*) FROM (SELECT je_id FROM journal_lines GROUP BY je_id HAVING ROUND(SUM(debit), 2) <> ROUND(SUM(credit), 2)) u;" \
     "0"
 
+# 3.1b Every journal entry belongs to one company, except eliminations between two
+assert_eq "Every journal entry and line names its company" \
+    "SELECT COUNT(*) FROM journal_entries je JOIN journal_lines jl ON jl.je_id = je.id WHERE jl.dim_company_id IS NULL OR jl.dim_company_id <> je.company_id OR (je.company_id IS NULL AND je.source_module <> 'CONSOL.ELIMINATION');" "0"
+
 # 3.2 No empty journal entries without lines
 assert_eq \
     "Zero empty journal entries without journal lines" \

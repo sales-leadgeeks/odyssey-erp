@@ -27,102 +27,45 @@ func main() {
 	}
 	defer pool.Close()
 
-	// Phase 1: Core Auth & RBAC
-	fmt.Println("→ Seeding users...")
-	if err := seedUsers(ctx, pool); err != nil {
-		log.Fatalf("seed users: %v", err)
+	if err := seedAll(ctx, pool); err != nil {
+		log.Fatal(err)
 	}
-	fmt.Println("→ Seeding RBAC...")
-	if err := seedRBAC(ctx, pool); err != nil {
-		log.Fatalf("seed rbac: %v", err)
-	}
-
-	// Phase 2: Master Data
-	fmt.Println("→ Seeding master data...")
-	if err := seedMasterData(ctx, pool); err != nil {
-		log.Fatalf("seed master data: %v", err)
-	}
-	if err := syncGlobalRoleAssignments(ctx, pool); err != nil {
-		log.Fatalf("sync global role assignments: %v", err)
-	}
-
-	// Phase 3: Accounting
-	fmt.Println("→ Seeding accounting...")
-	if err := seedAccounting(ctx, pool); err != nil {
-		log.Fatalf("seed accounting: %v", err)
-	}
-
-	// Phase 4: Consolidation
-	fmt.Println("→ Seeding consolidation...")
-	if err := seedConsolidation(ctx, pool); err != nil {
-		log.Fatalf("seed consolidation: %v", err)
-	}
-
-	// Phase 5: Operations - Procurement
-	fmt.Println("→ Seeding procurement...")
-	if err := seedProcurement(ctx, pool); err != nil {
-		log.Fatalf("seed procurement: %v", err)
-	}
-
-	// Phase 6: Operations - Sales
-	fmt.Println("→ Seeding sales...")
-	if err := seedSales(ctx, pool); err != nil {
-		log.Fatalf("seed sales: %v", err)
-	}
-
-	// Phase 8: Eliminations & Variance
-	fmt.Println("→ Seeding eliminations & variance...")
-	if err := seedEliminations(ctx, pool); err != nil {
-		log.Fatalf("seed eliminations: %v", err)
-	}
-	if err := seedVariance(ctx, pool); err != nil {
-		log.Fatalf("seed variance: %v", err)
-	}
-
-	// Journals (Post-Operations)
-	fmt.Println("→ Seeding journals...")
-	if err := seedJournals(ctx, pool); err != nil {
-		log.Fatalf("seed journals: %v", err)
-	}
-
-	// Phase 7: Inventory
-	fmt.Println("→ Seeding inventory...")
-	if err := seedInventory(ctx, pool); err != nil {
-		log.Fatalf("seed inventory: %v", err)
-	}
-
-	// Phase 8: Advanced Features
-	fmt.Println("→ Seeding board pack templates...")
-	if err := seedBoardPackTemplates(ctx, pool); err != nil {
-		log.Fatalf("seed board pack templates: %v", err)
-	}
-
-	// Runs last: depends on the rules, templates and periods seeded above.
-	fmt.Println("→ Seeding listing fixtures...")
-	if err := seedListingFixtures(ctx, pool); err != nil {
-		log.Fatalf("seed listing fixtures: %v", err)
-	}
-
-	// Runs after master data and accounting: the policy needs the supplier,
-	// the mappings need the chart of accounts.
-	fmt.Println("→ Seeding AP matching policy and inventory mappings...")
-	if err := seedMatchingPolicyAndInventoryMappings(ctx, pool); err != nil {
-		log.Fatalf("seed matching policy and inventory mappings: %v", err)
-	}
-
-	// Runs after master data: assignments need the companies to exist.
-	fmt.Println("→ Seeding company assignments...")
-	if err := seedAssignments(ctx, pool); err != nil {
-		log.Fatalf("seed company assignments: %v", err)
-	}
-
-	// Runs after master data: the policies need the companies to exist.
-	fmt.Println("→ Seeding MRP governance policies...")
-	if err := seedMRPGovernancePolicies(ctx, pool); err != nil {
-		log.Fatalf("seed mrp governance policies: %v", err)
-	}
-
 	fmt.Println("Seed complete at", time.Now().Format(time.RFC3339))
+}
+
+// seedAll fills an empty database. Run again, it leaves what is there alone.
+func seedAll(ctx context.Context, pool *pgxpool.Pool) error {
+	for _, step := range []struct {
+		name string
+		run  func(context.Context, *pgxpool.Pool) error
+	}{
+		{"users", seedUsers},
+		{"RBAC", seedRBAC},
+		{"master data", seedMasterData},
+		{"global role assignments", func(ctx context.Context, pool *pgxpool.Pool) error { return syncGlobalRoleAssignments(ctx, pool) }},
+		{"accounting", seedAccounting},
+		{"consolidation", seedConsolidation},
+		{"procurement", seedProcurement},
+		{"sales", seedSales},
+		{"eliminations", seedEliminations},
+		{"variance", seedVariance},
+		{"journals", seedJournals},
+		{"inventory", seedInventory},
+		{"board pack templates", seedBoardPackTemplates},
+		// Needs the rules, templates and periods from above.
+		{"listing fixtures", seedListingFixtures},
+		// The policy needs the supplier, the mappings need the chart of accounts.
+		{"AP matching policy and inventory mappings", seedMatchingPolicyAndInventoryMappings},
+		// Both need the companies.
+		{"company assignments", seedAssignments},
+		{"MRP governance policies", func(ctx context.Context, pool *pgxpool.Pool) error { return seedMRPGovernancePolicies(ctx, pool) }},
+	} {
+		fmt.Printf("→ Seeding %s...\n", step.name)
+		if err := step.run(ctx, pool); err != nil {
+			return fmt.Errorf("seed %s: %w", step.name, err)
+		}
+	}
+	return nil
 }
 
 // mrpGovernanceRecordTypes are the canonical controlled-record type names
@@ -1052,8 +995,8 @@ func seedProcurement(ctx context.Context, pool *pgxpool.Pool) error {
 		// PO Lines
 		_, err = tx.Exec(ctx, `
 			INSERT INTO po_lines (po_id, product_id, qty, price, tax_id, note)
-			VALUES ($1, $2, 10, 8000000, $3, 'Item 1')
-			ON CONFLICT DO NOTHING`, poID, productID, taxID)
+			SELECT $1, $2, 10, 8000000, $3, 'Item 1'
+			WHERE NOT EXISTS (SELECT 1 FROM po_lines WHERE po_id = $1)`, poID, productID, taxID)
 		if err != nil {
 			return err
 		}
@@ -1075,8 +1018,8 @@ func seedProcurement(ctx context.Context, pool *pgxpool.Pool) error {
 
 		_, err = tx.Exec(ctx, `
 			INSERT INTO grn_lines (grn_id, product_id, qty, unit_cost)
-			VALUES ($1, $2, 10, 8000000)
-			ON CONFLICT DO NOTHING`, grnID, productID)
+			SELECT $1, $2, 10, 8000000
+			WHERE NOT EXISTS (SELECT 1 FROM grn_lines WHERE grn_id = $1)`, grnID, productID)
 		if err != nil {
 			return err
 		}
@@ -1098,7 +1041,7 @@ func seedProcurement(ctx context.Context, pool *pgxpool.Pool) error {
 			INSERT INTO ap_invoice_lines (ap_invoice_id, grn_line_id, product_id, description, quantity, unit_price, discount_pct, tax_pct, subtotal, tax_amount, total)
 			SELECT $1, gl.id, gl.product_id, 'Item Seeded', gl.qty, gl.unit_cost, 0, 11, (gl.qty * gl.unit_cost), ((gl.qty * gl.unit_cost) * 0.11), ((gl.qty * gl.unit_cost) * 1.11)
 			FROM grn_lines gl WHERE gl.grn_id = $2
-			ON CONFLICT DO NOTHING`, invoiceID, grnID)
+			AND NOT EXISTS (SELECT 1 FROM ap_invoice_lines WHERE ap_invoice_id = $1)`, invoiceID, grnID)
 		if err != nil {
 			return err
 		}
@@ -1117,8 +1060,8 @@ func seedProcurement(ctx context.Context, pool *pgxpool.Pool) error {
 		// Allocation
 		_, err = tx.Exec(ctx, `
 			INSERT INTO ap_payment_allocations (ap_payment_id, ap_invoice_id, amount)
-			VALUES ($1, $2, 40000000)
-			ON CONFLICT DO NOTHING`, paymentID, invoiceID)
+			SELECT $1, $2, 40000000
+			WHERE NOT EXISTS (SELECT 1 FROM ap_payment_allocations WHERE ap_payment_id = $1)`, paymentID, invoiceID)
 		if err != nil {
 			return err
 		}
@@ -1219,8 +1162,8 @@ func seedSales(ctx context.Context, pool *pgxpool.Pool) error {
 		// Quotation line
 		_, err = tx.Exec(ctx, `
 			INSERT INTO quotation_lines (quotation_id, product_id, description, quantity, uom, unit_price, discount_percent, tax_percent, tax_amount, line_total, line_order)
-			VALUES ($1, $2, 'Laptop ASUS VivoBook 14', 5, 'PCS', 8500000, 0, 11, 4675000, 47175000, 1)
-			ON CONFLICT DO NOTHING`, quoID, productID)
+			SELECT $1, $2, 'Laptop ASUS VivoBook 14', 5, 'PCS', 8500000, 0, 11, 4675000, 47175000, 1
+			WHERE NOT EXISTS (SELECT 1 FROM quotation_lines WHERE quotation_id = $1)`, quoID, productID)
 		if err != nil {
 			return err
 		}
@@ -1250,8 +1193,8 @@ func seedSales(ctx context.Context, pool *pgxpool.Pool) error {
 		// SO line
 		_, err = tx.Exec(ctx, `
 			INSERT INTO sales_order_lines (sales_order_id, product_id, description, quantity, uom, unit_price, discount_percent, tax_percent, tax_amount, line_total, line_order)
-			VALUES ($1, $2, 'Laptop ASUS VivoBook 14', 5, 'PCS', 8500000, 0, 11, 4675000, 47175000, 1)
-			ON CONFLICT DO NOTHING`, soID, productID)
+			SELECT $1, $2, 'Laptop ASUS VivoBook 14', 5, 'PCS', 8500000, 0, 11, 4675000, 47175000, 1
+			WHERE NOT EXISTS (SELECT 1 FROM sales_order_lines WHERE sales_order_id = $1)`, soID, productID)
 		if err != nil {
 			return err
 		}
@@ -1283,8 +1226,8 @@ func seedSales(ctx context.Context, pool *pgxpool.Pool) error {
 			if err == nil {
 				_, err = tx.Exec(ctx, `
 					INSERT INTO delivery_order_lines (delivery_order_id, sales_order_line_id, product_id, quantity_to_deliver, uom, unit_price, line_order)
-					VALUES ($1, $2, $3, 5, 'PCS', 8500000, 1)
-					ON CONFLICT DO NOTHING`, doID, soLineID, productID)
+					SELECT $1, $2, $3, 5, 'PCS', 8500000, 1
+					WHERE NOT EXISTS (SELECT 1 FROM delivery_order_lines WHERE delivery_order_id = $1)`, doID, soLineID, productID)
 				if err != nil {
 					return err
 				}
@@ -1332,65 +1275,34 @@ func seedJournals(ctx context.Context, pool *pgxpool.Pool) error {
 		return tx.Commit(ctx)
 	}
 
-	// 1. Regular Sales (Company 1)
-	jeID := createJournal(ctx, tx, company1ID, periodID, "JE-001", "Sales Revenue", adminID)
-	createJournalLine(ctx, tx, jeID, accRec, 11000000, 0, "Receivable Customer", nil)
-	createJournalLine(ctx, tx, jeID, accRev, 0, 11000000, "Sales Revenue", nil)
-	// Add Company tagging to lines since header doesn't have it
-	createJournalLine(ctx, tx, jeID, accRec, 0, 0, "Company Tag", nil) // Hack/Refinement needed if dim_company_id is mandatory.
-	// Wait, createJournalLine in helper doesn't accept companyID?
-	// I need to update createJournalLine signature to take companyID. Or update the helper usage.
-	// For now, let's just make sure seed runs. dim_company_id invalid if not set?
-	// The schema says dim_company_id BIGINT. It is nullable.
-
-	// 2. Regular Expense (Company 1)
-	jeID2 := createJournal(ctx, tx, company1ID, periodID, "JE-002", "Office Expense", adminID)
-	createJournalLine(ctx, tx, jeID2, accExp, 5000000, 0, "Office Supplies", nil)
-	createJournalLine(ctx, tx, jeID2, accBank, 0, 5000000, "Cash Payment", nil)
-
-	// 3. Intercompany Sales (Company 1 sells to Company 2)
-	// ODY-01: Dr AR Interco (using normal AR for now but tagged with ic_party) / Cr Revenue
-	jeID3 := createJournal(ctx, tx, company1ID, periodID, "JE-IC-001", "IC Sales to ODY-02", adminID)
-	createJournalLine(ctx, tx, jeID3, accRec, 20000000, 0, "AR Interco", &company2ID)
-	createJournalLine(ctx, tx, jeID3, accRev, 0, 20000000, "Revenue Interco", &company2ID)
-
-	// ODY-02: Dr Expense / Cr AP Interco
-	jeID4 := createJournal(ctx, tx, company2ID, periodID, "JE-IC-002", "IC Purchase from ODY-01", adminID)
-	createJournalLine(ctx, tx, jeID4, accExp, 20000000, 0, "Expense Interco", &company1ID)
-	createJournalLine(ctx, tx, jeID4, accPay, 0, 20000000, "AP Interco", &company1ID)
-
+	for _, j := range []struct {
+		company       int64
+		memo          string
+		debit, credit int64
+		amount        float64
+		partner       *int64 // the other company of an intercompany sale
+	}{
+		{company1ID, "Sales Revenue", accRec, accRev, 11000000, nil},
+		{company1ID, "Office Expense", accExp, accBank, 5000000, nil},
+		{company1ID, "IC Sales to ODY-02", accRec, accRev, 20000000, &company2ID},
+		{company2ID, "IC Purchase from ODY-01", accExp, accPay, 20000000, &company1ID},
+	} {
+		// Once: seeding again changes nothing.
+		if _, err := tx.Exec(ctx, `
+			WITH entry AS (
+				INSERT INTO journal_entries (period_id, date, source_module, memo, status, posted_at, posted_by, company_id)
+				SELECT $1, CURRENT_DATE, 'SEED', $2, 'POSTED', NOW(), $3, $4
+				WHERE NOT EXISTS (SELECT 1 FROM journal_entries WHERE source_module = 'SEED' AND memo = $2 AND period_id = $1)
+				RETURNING id
+			)
+			INSERT INTO journal_lines (je_id, account_id, debit, credit, ic_party_id, dim_company_id)
+			SELECT entry.id, l.account, l.debit, l.credit, $8, $4
+			FROM entry, (VALUES ($5::bigint, $7::numeric, 0::numeric), ($6::bigint, 0, $7::numeric)) l(account, debit, credit)`,
+			periodID, j.memo, adminID, j.company, j.debit, j.credit, j.amount, j.partner); err != nil {
+			return fmt.Errorf("journal %q: %w", j.memo, err)
+		}
+	}
 	return tx.Commit(ctx)
-}
-
-func createJournal(ctx context.Context, tx pgx.Tx, companyID, periodID int64, ref, desc string, userID int64) int64 {
-	var id int64
-	// Check if exists by memo (using desc as memo)
-	err := tx.QueryRow(ctx, "SELECT id FROM journal_entries WHERE period_id = $1 AND memo = $2 AND source_module = 'SEED'", periodID, desc).Scan(&id)
-	if err == nil {
-		return id
-	}
-
-	err = tx.QueryRow(ctx, `
-		INSERT INTO journal_entries (period_id, date, source_module, memo, status, posted_at, posted_by)
-		VALUES ($1, CURRENT_DATE, 'SEED', $2, 'POSTED', NOW(), $3)
-		RETURNING id`, periodID, desc, userID).Scan(&id)
-
-	if err != nil {
-		log.Fatalf("failed to create journal: %v", err)
-	}
-	return id
-}
-
-func createJournalLine(ctx context.Context, tx pgx.Tx, jeID, accID int64, dr, cr float64, desc string, icParty *int64) {
-	if jeID == 0 {
-		return // Skip if header creation failed/skipped
-	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO journal_lines (je_id, account_id, debit, credit, ic_party_id)
-		VALUES ($1, $2, $3, $4, $5)`, jeID, accID, dr, cr, icParty)
-	if err != nil {
-		log.Fatalf("failed to create journal line: %v", err)
-	}
 }
 
 // =============================================================================
@@ -1419,11 +1331,9 @@ func seedEliminations(ctx context.Context, pool *pgxpool.Pool) error {
 		INSERT INTO elimination_rules (
 			group_id, name, source_company_id, target_company_id, 
 			account_src, account_tgt, is_active, created_by
-		) VALUES (
-			$1, 'Eliminate IC Sales ODY-01 to ODY-02', $2, $3,
+		) SELECT $1, 'Eliminate IC Sales ODY-01 to ODY-02', $2, $3,
 			'4100', '5200', TRUE, $4
-		)
-		ON CONFLICT DO NOTHING`, groupID, c1, c2, adminID)
+		WHERE NOT EXISTS (SELECT 1 FROM elimination_rules WHERE group_id = $1)`, groupID, c1, c2, adminID)
 	if err != nil {
 		return err
 	}
@@ -1477,11 +1387,9 @@ func seedVariance(ctx context.Context, pool *pgxpool.Pool) error {
 		INSERT INTO variance_rules (
 			company_id, name, comparison_type, base_period_id, compare_period_id,
 			threshold_amount, threshold_percent, is_active, created_by
-		) VALUES (
-			$1, 'Revenue Month-over-Month', 'PERIOD', $2, $3,
+		) SELECT $1, 'Revenue Month-over-Month', 'PERIOD', $2, $3,
 			1000000, 10.0, TRUE, $4
-		)
-		ON CONFLICT DO NOTHING`, c1, acctPeriodID, acctPrevPeriodID, adminID)
+		WHERE NOT EXISTS (SELECT 1 FROM variance_rules WHERE company_id = $1)`, c1, acctPeriodID, acctPrevPeriodID, adminID)
 
 	if err != nil {
 		return err
@@ -1578,12 +1486,10 @@ func seedInventory(ctx context.Context, pool *pgxpool.Pool) error {
 			warehouse_id, product_id, tx_id, tx_code, tx_type, 
 			qty_in, qty_out, balance_qty, unit_cost, balance_cost, 
 			posted_at, note
-		) VALUES (
-			$1, $2, $3, 'INV-SEED-001', 'IN', 
+		) SELECT $1, $2, $3, 'INV-SEED-001', 'IN', 
 			100, 0, 100, 8500000, 8500000, 
 			$4, 'Initial Seed Stock'
-		)
-		ON CONFLICT DO NOTHING`,
+		WHERE NOT EXISTS (SELECT 1 FROM inventory_cards WHERE tx_id = $3)`,
 		warehouseID, productID, txID, now)
 	if err != nil {
 		return err
@@ -1594,7 +1500,7 @@ func seedInventory(ctx context.Context, pool *pgxpool.Pool) error {
 		INSERT INTO inventory_balances (warehouse_id, product_id, qty, avg_cost, updated_at)
 		VALUES ($1, $2, 100, 8500000, $3)
 		ON CONFLICT (warehouse_id, product_id) 
-		DO UPDATE SET qty = EXCLUDED.qty, avg_cost = EXCLUDED.avg_cost`,
+		DO NOTHING`,
 		warehouseID, productID, now)
 	if err != nil {
 		return err

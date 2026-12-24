@@ -193,6 +193,23 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 				postedBy = *draft.PostedBy
 			}
 
+			owner := func(l journalLineDraft) int64 {
+				if l.CompanyID != nil && *l.CompanyID > 0 {
+					return *l.CompanyID
+				}
+				return companyNTP
+			}
+			company := owner(validLines[0])
+			entryCompany := &company
+			for _, l := range validLines {
+				if owner(l) != company { // an elimination is between companies
+					entryCompany = nil
+				}
+			}
+			if (entryCompany == nil) != (draft.SourceModule == "CONSOL.ELIMINATION") {
+				return 0, fmt.Errorf("journal of the wrong companies: %s (%s)", draft.SourceModule, draft.Memo)
+			}
+
 			journalDate := time.Date(draft.Date.Year(), draft.Date.Month(), draft.Date.Day(), 0, 0, 0, 0, time.UTC)
 
 			// Idempotent upsert of journal_entries header
@@ -205,20 +222,20 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 			if err != nil {
 				err = tx.QueryRow(ctx, `
 					INSERT INTO journal_entries (
-						period_id, date, source_module, source_id, memo, posted_by, posted_at, status, created_at, updated_at
+						period_id, date, source_module, source_id, memo, posted_by, posted_at, status, created_at, updated_at, company_id
 					) VALUES (
-						$1, $2, $3, $4, $5, $6, $7, 'POSTED', NOW(), NOW()
+						$1, $2, $3, $4, $5, $6, $7, 'POSTED', NOW(), NOW(), $8
 					) RETURNING id`,
-					periodID, journalDate, draft.SourceModule, draft.SourceID, draft.Memo, postedBy, draft.Date).Scan(&jeID)
+					periodID, journalDate, draft.SourceModule, draft.SourceID, draft.Memo, postedBy, draft.Date, entryCompany).Scan(&jeID)
 				if err != nil {
 					return 0, fmt.Errorf("insert journal_entry (%s %s): %w", draft.SourceModule, draft.Memo, err)
 				}
 			} else {
 				_, err = tx.Exec(ctx, `
 					UPDATE journal_entries SET
-						period_id = $1, date = $2, memo = $3, posted_by = $4, posted_at = $5, status = 'POSTED', updated_at = NOW()
+						period_id = $1, date = $2, memo = $3, posted_by = $4, posted_at = $5, status = 'POSTED', updated_at = NOW(), company_id = $7
 					WHERE id = $6`,
-					periodID, journalDate, draft.Memo, postedBy, draft.Date, jeID)
+					periodID, journalDate, draft.Memo, postedBy, draft.Date, jeID, entryCompany)
 				if err != nil {
 					return 0, fmt.Errorf("update journal_entry %d: %w", jeID, err)
 				}
@@ -229,10 +246,6 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 			// Insert journal_lines
 			for _, l := range validLines {
 				accID := accountMap[l.AccountCode]
-				compID := companyNTP
-				if l.CompanyID != nil && *l.CompanyID > 0 {
-					compID = *l.CompanyID
-				}
 				var brID *int64
 				if l.BranchID != nil && *l.BranchID > 0 {
 					brID = l.BranchID
@@ -246,7 +259,7 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 					) VALUES (
 						$1, $2, $3, $4, $5, $6, $7, NOW(), NOW()
 					)`,
-					jeID, accID, l.Debit, l.Credit, compID, brID, l.WarehouseID)
+					jeID, accID, l.Debit, l.Credit, owner(l), brID, l.WarehouseID)
 				if err != nil {
 					return 0, fmt.Errorf("insert journal_line for acc %s (je %d): %w", l.AccountCode, jeID, err)
 				}
