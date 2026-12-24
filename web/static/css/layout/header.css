@@ -343,6 +343,48 @@
         display: none;
     }
 }
+
+/* Phones: icons keep their room, words give theirs up. Without this the bar is
+   wider than the screen and stretches every page with it. */
+@media (max-width: 640px) {
+    .app-header {
+        gap: var(--space-2);
+        padding-inline: var(--space-3);
+    }
+
+    .header-left,
+    .header-right {
+        gap: var(--space-1);
+        min-width: 0;
+    }
+
+    .header-right {
+        flex: 1;
+        justify-content: flex-end;
+    }
+
+    .header-company-select {
+        flex: 0 1 8rem;
+        min-width: 0;
+    }
+
+    .header-company-select .form-select {
+        width: 100%;
+        min-width: 0;
+    }
+
+    .header-brand__name,
+    .user-name,
+    .user-menu__chevron,
+    .header-btn > span {
+        display: none;
+    }
+
+    .header-btn {
+        padding-inline: var(--space-3);
+    }
+}
+
 .notification-menu { position: relative; }
 .notification-dropdown { right: 0; left: auto; width: min(24rem, calc(100vw - 2rem)); padding: .5rem; }
 .notification-dropdown__header { display: flex; align-items: center; justify-content: space-between; padding: .5rem; border-bottom: 1px solid var(--color-border, #d7dce2); }
