@@ -442,6 +442,15 @@ func (s *Service) dispatchLoad(ctx context.Context, loadID int64, vehicleID, dri
 		}
 	}
 
+	// Shipments can join a load after it was made ready.
+	valid, violations, err := s.ValidateLoadAgainstRules(ctx, loadID, load.OriginWarehouseID)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return refusef("load violates planning rules: %s", strings.Join(violations, "; "))
+	}
+
 	items, err := s.repo.GetLoadItems(ctx, loadID)
 	if err != nil {
 		return fmt.Errorf("failed to load shipment lines: %w", err)
