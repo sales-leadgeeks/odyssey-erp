@@ -273,9 +273,29 @@ func redirectBackToWorkspace(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
+// listBehind returns the page to show after the company was changed: the one
+// the user came from without its filters, or the list in front of the record it
+// showed, because the other company does not have that.
+func listBehind(routes chi.Routes, referer, host string) string {
+	from, err := url.Parse(referer)
+	if err != nil || from.Path == "" || (from.Host != "" && from.Host != host) {
+		return "/"
+	}
+	path := from.Path
+	for path != "/" && path != "" {
+		match := chi.NewRouteContext()
+		if routes.Match(match, http.MethodGet, path) && !strings.Contains(match.RoutePattern(), "{") {
+			return path
+		}
+		path = path[:strings.LastIndex(path, "/")]
+	}
+	return "/"
+}
+
 // NewRouter constructs the chi.Router with Odyssey defaults.
 func NewRouter(params RouterParams) http.Handler {
 	r := chi.NewRouter()
+	routes := chi.Routes(r) // groups below have an r of their own
 
 	var globalRoles []string
 	releaseProfile := ""
@@ -636,7 +656,7 @@ func NewRouter(params RouterParams) http.Handler {
 		// a company switch cannot retain a stale cross-tenant scope.
 		sess.Set("branch_id", "")
 		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Perusahaan aktif diperbarui"})
-		redirectBackToWorkspace(w, r)
+		http.Redirect(w, r, listBehind(routes, r.Referer(), r.Host), http.StatusSeeOther)
 	})
 	r.Post("/branch/select", func(w http.ResponseWriter, r *http.Request) {
 		sess := shared.SessionFromContext(r.Context())

@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/go-chi/chi/v5"
@@ -29,7 +31,8 @@ import (
 // Each query selects the ids it finds among $1 with their company. An id that
 // is not found, and a record without a company, are the module's to judge.
 // TestEveryRecordInAPathHasAnOwner and TestEveryRecordInAFormHasAnOwner fail
-// when a route or a field is in none of the tables.
+// when a route or a field is in none of the tables, and
+// TestRealisticRecordTablesFitTheirModules when the table is not the module's.
 
 func ownedBy(table string) string {
 	return "SELECT id, company_id FROM " + table + " WHERE id = ANY($1)"
@@ -61,7 +64,6 @@ var pathRecords = map[string]string{
 	"/accounting/report-schedules/{id}":               ownedBy("report_schedules"),
 	"/api/freight/charges/{id}":                       ownedBy("freight_charges"),
 	"/api/freight/rate-cards/{id}":                    ownedBy("carrier_rate_cards"),
-	"/approvals/{id}":                                 ownedBy("approval_requests"),
 	"/board-packs/{id}":                               ownedBy("board_packs"),
 	"/close-runs/{id}":                                ownedBy("period_close_runs"),
 	"/close-runs/{id}/checklist/{itemID}":             ownedThrough("period_close_checklist_items", "period_close_run_id", "period_close_runs"),
@@ -119,7 +121,7 @@ var pathRecords = map[string]string{
 	"/mrp/exceptions/{id}":                            ownedBy("mrp_exceptions"),
 	"/mrp/operations/{id}":                            ownedBy("mrp_work_order_operations"),
 	"/mrp/planning-recommendations/{id}":              ownedThrough("mrp_planning_recommendations", "run_id", "mrp_planning_runs"),
-	"/mrp/quality-holds/{id}":                         ownedBy("mrp_quality_holds"),
+	"/mrp/quality-holds/{id}":                         ownedBy("qms_holds"),
 	"/mrp/subcontract-operations/{id}":                ownedBy("mrp_subcontract_operations"),
 	"/mrp/wip-locations/{id}":                         ownedBy("mrp_wip_locations"),
 	"/mrp/work-centers/{id}":                          ownedBy("mrp_work_centers"),
@@ -164,6 +166,7 @@ var pathRecords = map[string]string{
 // each with the reason.
 var otherPaths = map[string]string{
 	"/accounting/journals/{id}":                        "an entry carries its company on its lines and accounts; journals.Service checks them",
+	"/approvals/{id}":                                  "belongs to its approver, who may decide for several companies from one list; approvals checks the assignment",
 	"/api/notifications/{id}":                          "belongs to its recipient",
 	"/api/v1/keys/{id}":                                "the API key names the company",
 	"/api/v1/webhooks/{id}":                            "the API key names the company",
@@ -194,134 +197,292 @@ var otherPaths = map[string]string{
 	"/webhooks/connectors/{companyID}/{connectionID}":  "the provider signs for the connection",
 }
 
-// recordField says which table a form or JSON field refers to. The first match
-// counts, so a field that means something else under a prefix comes first.
-type recordField struct {
-	prefix string // of the path, empty for every path
-	names  string
-	query  string
+// recordForm says which records the forms and JSON bodies of a module name.
+// Names are explicit for each module: the same one means another table
+// elsewhere, department_id for example.
+type recordForm struct {
+	prefix  string   // of the path
+	modules []string // directories below internal/ whose handlers serve it
+	fields  map[string]string
 }
 
-var recordFields = []recordField{
-	{"/accounting", "category_id", ownedBy("fixed_asset_categories")},
-	{"/accounting", "parent_id", ownedBy("accounts")},
-	{"/cmms", "parent_id asset_id", ownedBy("assets")},
-	{"/cmms", "location_id", ownedBy("locations")},
-	{"/documents", "category_id parent_id", ownedBy("document_categories")},
-	{"/finance/bankfeeds", "connection_id", ownedBy("bank_connections")},
-	{"/finance/banking", "from_account_id to_account_id", ownedBy("bank_accounts")},
-	{"/finance/treasury", "bank_account_id", ownedBy("treasury_supplier_bank_accounts")},
-	{"/hr", "asset_id", ownedBy("fixed_assets")},
-	{"/hr", "template_id", ownedBy("hr_checklist_templates")},
-	{"/hr", "manager_id", ownedBy("hr_employees")},
-	{"/mrp", "ncr_id", ownedBy("mrp_nonconformances")},
-	{"/payroll", "period_id", ownedBy("payroll_periods")},
-	{"/pos", "session_id", ownedBy("pos_sessions")},
-	{"/pos", "ticket_id", ownedBy("pos_tickets")},
-	{"/qms", "asset_id", ownedBy("assets")},
-	{"/qms", "ncr_id", ownedBy("ncrs")},
-	{"/tax", "period_id", ownedBy("tax_periods")},
-	{"/variance", "rule_id", ownedBy("variance_rules")},
-
-	{"", "account_id gl_account_id contra_account_id", ownedBy("accounts")},
-	{"", "ap_invoice_id", ownerOfAPInvoice},
-	{"", "ar_invoice_id invoice_id", ownedThrough("ar_invoices", "customer_id", "customers")},
-	{"", "batch_id", ownedBy("treasury_payment_batches")},
-	{"", "bid_line_id", ownerOfBidLine},
-	{"", "branch_id", ownedBy("branches")},
-	{"", "calendar_id", ownedBy("treasury_payment_calendars")},
-	{"", "carrier_id", ownedBy("carriers")},
-	{"", "category_id", ownedBy("categories")},
-	{"", "checklist_id", ownedBy("hr_employee_checklists")},
-	{"", "classification_id", ownedBy("document_classifications")},
-	{"", "connection_id payment_connection_id", ownedBy("connector_connections")},
-	{"", "contact_id", ownedBy("crm_contacts")},
-	{"", "contract_id", ownedBy("supplier_contracts")},
-	{"", "cost_center_id", ownedBy("cost_centers")},
-	{"", "customer_id", ownedBy("customers")},
-	{"", "department_id", ownedBy("departments")},
-	{"", "document_id", ownedBy("documents")},
-	{"", "driver_id", ownedBy("drivers")},
-	{"", "employee_id employee_ids", ownedBy("hr_employees")},
-	{"", "finding_id", ownedThrough("audit_findings", "audit_id", "audits")},
-	{"", "fleet_id", ownedBy("fleets")},
-	{"", "grn_id", ownedBy("grns")},
-	{"", "hold_id", ownedBy("mrp_quality_holds")},
-	{"", "inspection_id", ownedBy("mrp_inspections")},
-	{"", "lead_id", ownedBy("crm_leads")},
-	{"", "leave_type_id", ownedBy("hr_leave_types")},
-	{"", "load_id", ownedBy("loads")},
-	{"", "lot_id produced_lot_id", fmt.Sprintf(ownerThroughStore, "inventory_lots")},
-	{"", "operation_id", ownedBy("mrp_work_order_operations")},
-	{"", "opportunity_id", ownedBy("crm_opportunities")},
-	{"", "plan_id", ownedBy("mrp_inspection_plans")},
-	{"", "po_id", ownedBy("pos")},
-	{"", "po_line_id", ownedThrough("po_lines", "po_id", "pos")},
-	{"", "position_id", ownedBy("hr_positions")},
-	{"", "pr_id purchase_request_id", ownedBy("prs")},
-	{"", "pr_line_id", ownedThrough("pr_lines", "pr_id", "prs")},
-	{"", "product_id", ownedBy("products")},
-	{"", "quotation_id", ownedBy("quotations")},
-	{"", "recommendation_id", ownedThrough("mrp_planning_recommendations", "run_id", "mrp_planning_runs")},
-	{"", "replacement_id", ownedBy("tax_documents")},
-	{"", "rfq_id", ownedBy("rfqs")},
-	{"", "rfq_line_id", ownedThrough("rfq_lines", "rfq_id", "rfqs")},
-	{"", "sales_order_id so_id", ownedBy("sales_orders")},
-	{"", "scenario_id", ownedBy("forecast_scenarios")},
-	{"", "serial_id produced_serial_id", fmt.Sprintf(ownerThroughStore, "inventory_serials")},
-	{"", "shift_id", ownedBy("hr_shifts")},
-	{"", "shipment_id", ownedBy("shipments")},
-	{"", "source_bank_account_id", ownedBy("bank_accounts")},
-	{"", "spare_part_id", ownedBy("spare_parts")},
-	{"", "stage_id", ownedBy("crm_pipeline_stages")},
-	{"", "step_id", ownedBy("document_review_steps")},
-	{"", "supplier_id preferred_supplier_id", ownedBy("suppliers")},
-	{"", "variance_snapshot_id", ownedThrough("variance_snapshots", "rule_id", "variance_rules")},
-	{"", "vehicle_id", ownedBy("vehicles")},
-	{"", "warehouse_id expected_warehouse_id fulfillment_warehouse_id from_warehouse_id to_warehouse_id origin_warehouse_id destination_warehouse_id", ownerOfWarehouse},
-	{"", "work_center_id", ownedBy("mrp_work_centers")},
-	{"", "work_order_id", ownedBy("mrp_work_orders")},
+// The first prefix that fits counts.
+var recordForms = []recordForm{
+	{"/accounting", []string{"accounting", "accounting/accounts", "accounting/banks", "accounting/journals"}, map[string]string{
+		"account_id":     ownedBy("accounts"),
+		"category_id":    ownedBy("fixed_asset_categories"),
+		"cost_center_id": ownedBy("cost_centers"),
+		"department_id":  ownedBy("departments"),
+		"parent_id":      ownedBy("accounts"),
+	}},
+	{"/api/freight", []string{"freight"}, map[string]string{
+		"carrier_id":     ownedBy("carriers"),
+		"cost_center_id": ownedBy("cost_centers"),
+		"load_id":        ownedBy("loads"),
+		"shipment_id":    ownedBy("shipments"),
+		"warehouse_id":   ownerOfWarehouse,
+	}},
+	{"/board-packs", []string{"boardpack/http"}, map[string]string{
+		"variance_snapshot_id": ownedThrough("variance_snapshots", "rule_id", "variance_rules"),
+	}},
+	{"/cmms", []string{"cmms/http"}, map[string]string{
+		"asset_id":      ownedBy("assets"),
+		"location_id":   ownedBy("locations"),
+		"parent_id":     ownedBy("assets"),
+		"product_id":    ownedBy("products"),
+		"sensor_id":     ownedBy("cmms_iot_sensors"),
+		"spare_part_id": ownedBy("spare_parts"),
+		"warehouse_id":  ownerOfWarehouse,
+	}},
+	{"/crm", []string{"crm"}, map[string]string{
+		"contact_id":     ownedBy("crm_contacts"),
+		"customer_id":    ownedBy("customers"),
+		"lead_id":        ownedBy("crm_leads"),
+		"opportunity_id": ownedBy("crm_opportunities"),
+		"product_id":     ownedBy("products"),
+		"stage_id":       ownedBy("crm_pipeline_stages"),
+	}},
+	{"/delivery", []string{"delivery/orders"}, map[string]string{
+		"delivery_order_line_id": ownedThrough("delivery_order_lines", "delivery_order_id", "delivery_orders"),
+		"product_id":             ownedBy("products"),
+		"restock_warehouse_id":   ownerOfWarehouse,
+		"sales_order_id":         ownedBy("sales_orders"),
+		"so_line_id":             ownedThrough("sales_order_lines", "sales_order_id", "sales_orders"),
+		"warehouse_id":           ownerOfWarehouse,
+	}},
+	{"/distribution", []string{"distribution"}, map[string]string{
+		"carrier_id":               ownedBy("carriers"),
+		"customer_id":              ownedBy("customers"),
+		"destination_warehouse_id": ownerOfWarehouse,
+		"driver_id":                ownedBy("drivers"),
+		"from_warehouse_id":        ownerOfWarehouse,
+		"load_id":                  ownedBy("loads"),
+		"origin_warehouse_id":      ownerOfWarehouse,
+		"product_id":               ownedBy("products"),
+		"to_warehouse_id":          ownerOfWarehouse,
+		"vehicle_id":               ownedBy("vehicles"),
+		"warehouse_id":             ownerOfWarehouse,
+	}},
+	{"/documents", []string{"documents/http"}, map[string]string{
+		"category_id":       ownedBy("document_categories"),
+		"classification_id": ownedBy("document_classifications"),
+		"parent_id":         ownedBy("document_categories"),
+		"session_id":        ownedBy("doc_collaboration_sessions"),
+		"step_id":           ownedBy("document_review_steps"),
+		"version_id":        ownedBy("document_versions"),
+	}},
+	{"/finance/ap", []string{"ap"}, map[string]string{
+		"ap_invoice_id": ownerOfAPInvoice,
+		"grn_id":        ownedBy("grns"),
+		"po_id":         ownedBy("pos"),
+		"supplier_id":   ownedBy("suppliers"),
+	}},
+	{"/finance/ar", []string{"ar"}, map[string]string{
+		"ar_invoice_id": ownedThrough("ar_invoices", "customer_id", "customers"),
+		"connection_id": ownedBy("connector_connections"),
+		"customer_id":   ownedBy("customers"),
+		"so_id":         ownedBy("sales_orders"),
+	}},
+	{"/finance/banking", []string{"finance/banking"}, map[string]string{
+		"contra_account_id": ownedBy("accounts"),
+		"from_account_id":   ownedBy("bank_accounts"),
+		"gl_account_id":     ownedBy("accounts"),
+		"to_account_id":     ownedBy("bank_accounts"),
+	}},
+	{"/finance/treasury", []string{"finance/treasury"}, map[string]string{
+		"ap_invoice_id":          ownerOfAPInvoice,
+		"bank_account_id":        ownedBy("treasury_supplier_bank_accounts"),
+		"payment_connection_id":  ownedBy("connector_connections"),
+		"source_bank_account_id": ownedBy("bank_accounts"),
+		"supplier_id":            ownedBy("suppliers"),
+	}},
+	{"/hr/attendance", []string{"hr/attendance"}, map[string]string{
+		"employee_id": ownedBy("hr_employees"),
+	}},
+	{"/hr/checklists", []string{"hr/checklists"}, map[string]string{
+		"asset_id":     ownedBy("fixed_assets"),
+		"checklist_id": ownedBy("hr_employee_checklists"),
+		"employee_id":  ownedBy("hr_employees"),
+		"template_id":  ownedBy("hr_checklist_templates"),
+	}},
+	{"/hr/employees", []string{"hr/employees"}, map[string]string{
+		"contact_id":    ownedBy("hr_employee_emergency_contacts"),
+		"department_id": ownedBy("hr_departments"),
+		"manager_id":    ownedBy("hr_employees"),
+		"position_id":   ownedBy("hr_positions"),
+	}},
+	{"/hr/leave", []string{"hr/leave"}, map[string]string{
+		"employee_id":   ownedBy("hr_employees"),
+		"leave_type_id": ownedBy("hr_leave_types"),
+	}},
+	{"/hr/performance", []string{"hr/performance"}, map[string]string{
+		"employee_ids": ownedBy("hr_employees"),
+	}},
+	{"/hr/shifts", []string{"hr/schedule"}, map[string]string{
+		"employee_id": ownedBy("hr_employees"),
+		"shift_id":    ownedBy("hr_shifts"),
+	}},
+	{"/inventory", []string{"inventory"}, map[string]string{
+		"dst_warehouse": ownerOfWarehouse,
+		"product_id":    ownedBy("products"),
+		"src_warehouse": ownerOfWarehouse,
+		"warehouse_id":  ownerOfWarehouse,
+	}},
+	{"/logistics", []string{"app", "logistics"}, map[string]string{
+		"carrier_id":               ownedBy("carriers"),
+		"destination_warehouse_id": ownerOfWarehouse,
+		"driver_id":                ownedBy("drivers"),
+		"fleet_id":                 ownedBy("fleets"),
+		"origin_warehouse_id":      ownerOfWarehouse,
+		"shipment_id":              ownedBy("shipments"),
+		"vehicle_id":               ownedBy("vehicles"),
+		"warehouse_id":             ownerOfWarehouse,
+	}},
+	{"/mrp", []string{"mrp"}, map[string]string{
+		"bom_id":               ownedBy("mrp_boms"),
+		"lot_id":               fmt.Sprintf(ownerThroughStore, "inventory_lots"),
+		"operation_id":         ownedBy("mrp_work_order_operations"),
+		"plan_id":              ownedBy("mrp_inspection_plans"),
+		"produced_lot_id":      fmt.Sprintf(ownerThroughStore, "inventory_lots"),
+		"produced_serial_id":   fmt.Sprintf(ownerThroughStore, "inventory_serials"),
+		"product_id":           ownedBy("products"),
+		"routing_id":           ownedBy("mrp_routings"),
+		"routing_operation_id": ownedThrough("mrp_routing_operations", "routing_id", "mrp_routings"),
+		"serial_id":            fmt.Sprintf(ownerThroughStore, "inventory_serials"),
+		"supplier_id":          ownedBy("suppliers"),
+		"warehouse_id":         ownerOfWarehouse,
+		"wip_warehouse_id":     ownerOfWarehouse,
+		"work_center_id":       ownedBy("mrp_work_centers"),
+		"work_order_id":        ownedBy("mrp_work_orders"),
+	}},
+	{"/payroll", []string{"payroll"}, map[string]string{
+		"period_id": ownedBy("payroll_periods"),
+	}},
+	{"/pos", []string{"pos"}, map[string]string{
+		"product_id":   ownedBy("products"),
+		"session_id":   ownedBy("pos_sessions"),
+		"terminal_id":  ownedBy("pos_terminals"),
+		"ticket_id":    ownedBy("pos_tickets"),
+		"warehouse_id": ownerOfWarehouse,
+	}},
+	{"/procurement", []string{"procurement"}, map[string]string{
+		"bid_line_id":           ownerOfBidLine,
+		"contract_id":           ownedBy("supplier_contracts"),
+		"expected_warehouse_id": ownerOfWarehouse,
+		"po_id":                 ownedBy("pos"),
+		"po_line_id":            ownedThrough("po_lines", "po_id", "pos"),
+		"pr_id":                 ownedBy("prs"),
+		"pr_line_id":            ownedThrough("pr_lines", "pr_id", "prs"),
+		"product_id":            ownedBy("products"),
+		"rfq_id":                ownedBy("rfqs"),
+		"rfq_line_id":           ownedThrough("rfq_lines", "rfq_id", "rfqs"),
+		"supplier_id":           ownedBy("suppliers"),
+		"warehouse_id":          ownerOfWarehouse,
+	}},
+	// Hours are booked by a user, for whom the module puts its own id in.
+	{"/projects/timesheets", []string{"projects"}, map[string]string{
+		"project_id": ownedBy("projects"),
+		"task_id":    ownedThrough("project_tasks", "project_id", "projects"),
+	}},
+	{"/projects", []string{"projects"}, map[string]string{
+		"employee_id": ownedBy("hr_employees"),
+		"project_id":  ownedBy("projects"),
+		"task_id":     ownedThrough("project_tasks", "project_id", "projects"),
+	}},
+	{"/qms", []string{"qms/http"}, map[string]string{
+		"asset_id":     ownedBy("assets"),
+		"chart_id":     ownedBy("qms_spc_charts"),
+		"equipment_id": ownedBy("qms_ate_integrations"),
+		"ncr_id":       ownedBy("ncrs"),
+		"sample_id":    ownedBy("qms_lab_samples"),
+		"supplier_id":  ownedBy("suppliers"),
+	}},
+	{"/sales", []string{"sales/customers", "sales/orders", "sales/quotations"}, map[string]string{
+		"customer_id":              ownedBy("customers"),
+		"fulfillment_warehouse_id": ownerOfWarehouse,
+		"product_id":               ownedBy("products"),
+		"quotation_id":             ownedBy("quotations"),
+	}},
+	{"/tax", []string{"tax"}, map[string]string{
+		"replacement_id": ownedBy("tax_documents"),
+	}},
+	{"/variance", []string{"variance"}, map[string]string{
+		"rule_id": ownedBy("variance_rules"),
+	}},
+	{"/wms", []string{"wms"}, map[string]string{
+		"bin_id":            ownedBy("wms_bins"),
+		"delivery_order_id": ownedBy("delivery_orders"),
+		"product_id":        ownedBy("products"),
+		"source_receipt_id": ownedBy("grns"),
+		"target_order_id":   ownedBy("sales_orders"),
+		"warehouse_id":      ownerOfWarehouse,
+		"wave_id":           ownedBy("wms_pick_waves"),
+	}},
 }
 
-// otherFields holds the fields that end like a record id and are none of a
-// company, or none that a table here could tell.
+// otherFields holds the ids that recordAccess leaves alone, by module and
+// name, or by name for all modules, each with the reason.
 var otherFields = map[string]string{
-	"actor_id":                 "a user",
-	"approval_request_id":      "read from the database, not from the request",
-	"approver_role_id":         "a role",
-	"approver_user_id":         "a user",
-	"assignee_id":              "a user",
-	"challenge_id":             "the module's own text",
-	"command_ids":              "read from the database, not from the request",
-	"company_id":               "the workspace; whoever reads it checks the user's assignment",
-	"default_assignee_user_id": "a user",
-	"delegate_id":              "a user",
-	"gps_device_id":            "the maker's text",
-	"group_id":                 "belongs to several companies; consol checks each member, an elimination rule only carries it",
-	"id":                       "the record that the body describes, new ones have none",
-	"inspector_id":             "a user",
-	"manager_id":               "a user, except in hr",
-	"national_id":              "a person's number",
-	"owner_id":                 "a user",
-	"base_period_id":           "the calendar, which companies share: a period exists once by its dates",
-	"compare_period_id":        "see base_period_id",
-	"period_id":                "see base_period_id, except in payroll and tax",
-	"principal_id":             "a user or role, by principal_type",
-	"provider_event_id":        "the provider's text",
-	"record_id":                "by record_type; mrp filters by company",
-	"reference_id":             "by reference_module; a hold or an inspection acts in its own company only",
-	"result_id":                "the provider's text; treasury filters by company",
-	"role_id":                  "a role",
-	"rule_id":                  "an elimination rule belongs to two companies",
-	"sender_id":                "a user",
-	"source_company_id":        "elimination checks both companies",
-	"source_id":                "by source_type; ap checks the document",
-	"subject_user_id":          "a user",
-	"target_company_id":        "elimination checks both companies",
-	"tax_id":                   "a tax rate, shared, or a taxpayer number",
-	"template_id":              "elsewhere a board pack template, shared",
-	"unit_id":                  "shared",
-	"user_id":                  "a user",
+	"company_id":        "the workspace; whoever reads it checks the user's assignment",
+	"id":                "the record that the body describes, new ones have none",
+	"actor_id":          "a user",
+	"owner_id":          "a user",
+	"user_id":           "a user",
+	"role_id":           "a role",
+	"tax_id":            "a tax rate, which companies share, or a taxpayer number",
+	"gl_account":        "an account code; freight resolves it in the company",
+	"base_period_id":    "the calendar, which companies share: a period exists once by its dates",
+	"compare_period_id": "see base_period_id",
+
+	"accounting/journals period_id":             "see base_period_id",
+	"ap source_id":                              "by source_type; ap checks the document",
+	"app branch_id":                             "checked with the company it is selected with",
+	"approvals approver_role_id":                "a role",
+	"approvals approver_user_id":                "a user",
+	"approvals delegate_id":                     "a user",
+	"auth connection_id":                        "sign-in happens before there is a company",
+	"auth mfa_pending_user_id":                  "read from the session",
+	"auth oauth_company_id":                     "read from the session",
+	"auth oauth_connection_id":                  "read from the session",
+	"boardpack/http period_id":                  "see base_period_id",
+	"boardpack/http template_id":                "a template, which companies share",
+	"cmms/http assignee_id":                     "a user",
+	"documents/http challenge_id":               "the module's own text",
+	"documents/http host_user_id":               "a user",
+	"documents/http principal_id":               "a user or role, by principal_type",
+	"elimination/http group_id":                 "belongs to several companies; the rule only carries it",
+	"elimination/http period_id":                "see base_period_id",
+	"elimination/http rule_id":                  "belongs to two companies; elimination checks both",
+	"elimination/http source_company_id":        "elimination checks both companies",
+	"elimination/http target_company_id":        "elimination checks both companies",
+	"freight manager_id":                        "a user",
+	"hr/checklists default_assignee_user_id":    "a user",
+	"hr/employees national_id":                  "a person's number",
+	"hr/profilechanges approval_request_id":     "read from the database, not from the request",
+	"hr/profilechanges employee_id":             "read from the database, not from the request",
+	"logistics gps_device_id":                   "the maker's text",
+	"mrp challenge_id":                          "the module's own text",
+	"mrp inspection_id":                         "handed to qms, which filters by company",
+	"mrp ncr_id":                                "handed to qms, which filters by company",
+	"mrp record_id":                             "by record_type; mrp filters by company",
+	"portal customer_id":                        "see unscopedFormPrefixes",
+	"portal document_id":                        "see unscopedFormPrefixes",
+	"portal leave_type_id":                      "see unscopedFormPrefixes",
+	"portal rfq_id":                             "see unscopedFormPrefixes",
+	"portal supplier_id":                        "see unscopedFormPrefixes",
+	"projects manager_id":                       "a user",
+	"qms/http inspector_id":                     "a user",
+	"qms/http operator_id":                      "a user",
+	"qms/http reference_id":                     "by reference_module; a hold or an inspection acts in its own company only",
+	"qms/http source_id":                        "by source_type; a sample acts in its own company only",
+	"tax period_id":                             "only a filter of a list",
+	"variance period_id":                        "see base_period_id",
+	"masterdata/products category_id":           "see unscopedFormPrefixes",
+	"masterdata/products preferred_supplier_id": "see unscopedFormPrefixes",
+	"masterdata/products unit_id":               "see unscopedFormPrefixes",
+	"masterdata/warehouses branch_id":           "see unscopedFormPrefixes",
+	"rbac branch_id":                            "see unscopedFormPrefixes",
+	"rbac subject_user_id":                      "a user",
 }
 
 // unscopedFormPrefixes are the paths whose forms may name records of another
@@ -329,12 +490,16 @@ var otherFields = map[string]string{
 var unscopedFormPrefixes = []string{
 	"/api/v1/", "/api/v2/", "/webhooks/", "/finance/bankfeeds/webhooks/", // no session
 	"/auth/", "/users", "/roles", "/permissions", // administration of users
-	"/masterdata/", // masterdata/shared.Scope
-	"/portal/",     // a partner's or employee's own records
+	"/masterdata/", // administrators maintain other companies; masterdata/shared.Scope
+	"/portal/",     // partners and employees; portal checks who they are and what they name
 }
 
-// maxRecordBody bounds a body that recordAccess has to read to find ids.
-const maxRecordBody = 4 << 20
+// maxRecordBody bounds a JSON body, maxRecordIDs the records one request may
+// name.
+const (
+	maxRecordBody = 4 << 20
+	maxRecordIDs  = 5000
+)
 
 // recordKeys returns the pattern cut after each parameter, with its name.
 func recordKeys(pattern string) (keys, params []string) {
@@ -369,16 +534,34 @@ func pathIDs(key, value string) any {
 	return nil
 }
 
-// fieldQuery finds the table of a field. Point of sale clients also write
-// productId and ProductID, so neither case nor underscores count.
-func fieldQuery(path, name string) string {
-	name = strings.ReplaceAll(foldName(name), "_", "")
-	for _, field := range recordFields {
-		if strings.HasPrefix(path, field.prefix) && slices.Contains(strings.Fields(strings.ReplaceAll(field.names, "_", "")), name) {
-			return field.query
+// plainName brings a field name to one form. Handlers read JSON names in any
+// case, point of sale clients also write productId, and a repeated form field
+// may end in [].
+func plainName(name string) string {
+	return strings.ReplaceAll(foldName(strings.TrimSuffix(name, "[]")), "_", "")
+}
+
+// plainForms is recordForms with plain names.
+var plainForms = sync.OnceValue(func() []recordForm {
+	forms := slices.Clone(recordForms)
+	for i, form := range forms {
+		forms[i].fields = make(map[string]string, len(form.fields))
+		for name, query := range form.fields {
+			forms[i].fields[plainName(name)] = query
 		}
 	}
-	return ""
+	return forms
+})
+
+// recordFields returns the owner queries of the forms below a path, by plain
+// name.
+func recordFields(path string) map[string]string {
+	for _, form := range plainForms() {
+		if path == form.prefix || strings.HasPrefix(path, form.prefix+"/") {
+			return form.fields
+		}
+	}
+	return nil
 }
 
 // recordAccess answers 404 when the path names a record of another company and
@@ -421,14 +604,17 @@ func recordAccess(db shared.RowQuerier, routes chi.Routes, logger *slog.Logger) 
 					}
 				}
 			}
-			if slices.ContainsFunc(unscopedFormPrefixes, func(p string) bool { return strings.HasPrefix(r.URL.Path, p) }) {
+			// A page that filters by a foreign record shows nothing: its query is
+			// limited to the company.
+			if r.Method == http.MethodGet || r.Method == http.MethodHead ||
+				slices.ContainsFunc(unscopedFormPrefixes, func(p string) bool { return strings.HasPrefix(r.URL.Path, p) }) {
 				next.ServeHTTP(w, r)
 				return
 			}
 			fields, err := requestFields(w, r)
 			if err != nil {
 				var tooLarge *http.MaxBytesError
-				if errors.As(err, &tooLarge) {
+				if errors.As(err, &tooLarge) || errors.Is(err, errTooManyRecords) {
 					refuse(http.StatusRequestEntityTooLarge, nil)
 					return
 				}
@@ -460,28 +646,37 @@ func ownRecords(r *http.Request, db shared.RowQuerier, query string, ids any, co
 	return own, err
 }
 
-// requestFields collects the record ids of the query string and the body by
-// the query that finds their company, and leaves the body readable.
+// requestFields collects the records that the query string and the body name,
+// by the query that finds their company. What it could not read, a handler
+// cannot read either: a form leaves no body behind, JSON leaves the same bytes.
 func requestFields(w http.ResponseWriter, r *http.Request) (map[string][]int64, error) {
-	fields := map[string][]int64{}
+	queries := recordFields(r.URL.Path)
+	found := map[string]map[int64]struct{}{}
+	total := 0
 	add := func(name, value string) {
+		query := queries[plainName(name)]
+		if query == "" {
+			return
+		}
 		id, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
 		if err != nil || id <= 0 {
 			return
 		}
-		if query := fieldQuery(r.URL.Path, name); query != "" && !slices.Contains(fields[query], id) {
-			fields[query] = append(fields[query], id)
+		if found[query] == nil {
+			found[query] = map[int64]struct{}{}
+		}
+		if _, known := found[query][id]; !known {
+			found[query][id] = struct{}{}
+			total++
 		}
 	}
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	switch {
-	case r.Method == http.MethodGet || r.Method == http.MethodHead || r.Body == nil:
-	case mediaType == "application/x-www-form-urlencoded", mediaType == "multipart/form-data":
-		// The CSRF check has read the form already, unless a header carried the
-		// token.
-		if r.PostFormValue("") == "" && r.PostForm == nil {
-			return nil, errors.New("unreadable form")
-		}
+	case r.Body == nil || r.Body == http.NoBody:
+	case mediaType == "application/x-www-form-urlencoded", strings.HasPrefix(mediaType, "multipart/"):
+		_ = r.PostFormValue("") // parses the form unless the CSRF check has
+		_ = r.Body.Close()
+		r.Body = http.NoBody
 		for name, values := range r.PostForm {
 			for _, value := range values {
 				add(name, value)
@@ -501,8 +696,17 @@ func requestFields(w http.ResponseWriter, r *http.Request) (map[string][]int64, 
 			add(name, value)
 		}
 	}
+	if total > maxRecordIDs {
+		return nil, errTooManyRecords
+	}
+	fields := make(map[string][]int64, len(found))
+	for query, ids := range found {
+		fields[query] = slices.Collect(maps.Keys(ids))
+	}
 	return fields, nil
 }
+
+var errTooManyRecords = errors.New("the request names too many records")
 
 // jsonFields calls add for every number or string of the first JSON value,
 // with the name it has there. It reads what json.Decoder would: names in any
@@ -557,8 +761,8 @@ func foldName(name string) string {
 }
 
 // UncheckedRecordPaths returns the parameters of the routes that are neither
-// checked by recordAccess nor listed with a reason, so that a test can demand
-// a decision for each new route.
+// checked by recordAccess nor listed with a reason, and the forms that no route
+// belongs to, so that a test can demand a decision for each new route.
 func UncheckedRecordPaths(handler http.Handler) ([]string, error) {
 	entries, err := WalkRoutes(handler)
 	if err != nil {
@@ -571,6 +775,13 @@ func UncheckedRecordPaths(handler http.Handler) ([]string, error) {
 			if pathRecords[key] == "" && otherPaths[key] == "" && !slices.Contains(missing, key) {
 				missing = append(missing, key)
 			}
+		}
+	}
+	for _, form := range recordForms {
+		if !slices.ContainsFunc(entries, func(e RouteEntry) bool {
+			return e.Method != http.MethodGet && strings.HasPrefix(e.Pattern+"/", form.prefix+"/")
+		}) {
+			missing = append(missing, "no route for the forms below "+form.prefix)
 		}
 	}
 	return missing, nil

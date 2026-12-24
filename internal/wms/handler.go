@@ -315,6 +315,16 @@ func (h *Handler) ship(w http.ResponseWriter, r *http.Request) {
 // Advanced WMS
 // ============================================================================
 
+func advancedStatus(err error) int {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, ErrInvalidQuantity):
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
+}
+
 func (h *Handler) createPutAwayTask(w http.ResponseWriter, r *http.Request) {
 	_, cid, ok := sessionIDs(r)
 	if !ok {
@@ -329,7 +339,7 @@ func (h *Handler) createPutAwayTask(w http.ResponseWriter, r *http.Request) {
 	in.CompanyID = cid
 	created, err := h.service.CreatePutAwayTask(r.Context(), in)
 	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		shared.WriteErrorStatus(w, advancedStatus(err), err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)
@@ -349,7 +359,7 @@ func (h *Handler) createCrossDockingPlan(w http.ResponseWriter, r *http.Request)
 	in.CompanyID = cid
 	created, err := h.service.CreateCrossDockingPlan(r.Context(), in)
 	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		shared.WriteErrorStatus(w, advancedStatus(err), err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)

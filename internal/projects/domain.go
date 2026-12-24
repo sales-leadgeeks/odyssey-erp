@@ -145,7 +145,7 @@ type ProjectExpense struct {
 	Status      string
 }
 
-func (s *Service) CreateMilestone(ctx context.Context, milestone ProjectMilestone) (ProjectMilestone, error) {
+func (s *Service) CreateMilestone(ctx context.Context, companyID int64, milestone ProjectMilestone) (ProjectMilestone, error) {
 	if s == nil || s.repo == nil {
 		return ProjectMilestone{}, errors.New("projects: repository is required")
 	}
@@ -153,20 +153,20 @@ func (s *Service) CreateMilestone(ctx context.Context, milestone ProjectMileston
 		return ProjectMilestone{}, errors.New("projects: invalid milestone data")
 	}
 	milestone.Status = "PENDING"
-	return s.repo.(AdvancedRepository).CreateMilestone(ctx, milestone)
+	return s.repo.(AdvancedRepository).CreateMilestone(ctx, companyID, milestone)
 }
 
-func (s *Service) AllocateResource(ctx context.Context, allocation ResourceAllocation) (ResourceAllocation, error) {
+func (s *Service) AllocateResource(ctx context.Context, companyID int64, allocation ResourceAllocation) (ResourceAllocation, error) {
 	if s == nil || s.repo == nil {
 		return ResourceAllocation{}, errors.New("projects: repository is required")
 	}
 	if allocation.ProjectID == 0 || allocation.EmployeeID == 0 || allocation.AllocatedHours <= 0 {
 		return ResourceAllocation{}, errors.New("projects: invalid allocation data")
 	}
-	return s.repo.(AdvancedRepository).AllocateResource(ctx, allocation)
+	return s.repo.(AdvancedRepository).AllocateResource(ctx, companyID, allocation)
 }
 
-func (s *Service) SubmitExpense(ctx context.Context, expense ProjectExpense) (ProjectExpense, error) {
+func (s *Service) SubmitExpense(ctx context.Context, companyID int64, expense ProjectExpense) (ProjectExpense, error) {
 	if s == nil || s.repo == nil {
 		return ProjectExpense{}, errors.New("projects: repository is required")
 	}
@@ -177,12 +177,12 @@ func (s *Service) SubmitExpense(ctx context.Context, expense ProjectExpense) (Pr
 	if expense.Currency == "" {
 		expense.Currency = "IDR"
 	}
-	return s.repo.(AdvancedRepository).SubmitExpense(ctx, expense)
+	return s.repo.(AdvancedRepository).SubmitExpense(ctx, companyID, expense)
 }
 
 type AdvancedRepository interface {
 	Repository
-	CreateMilestone(context.Context, ProjectMilestone) (ProjectMilestone, error)
-	AllocateResource(context.Context, ResourceAllocation) (ResourceAllocation, error)
-	SubmitExpense(context.Context, ProjectExpense) (ProjectExpense, error)
+	CreateMilestone(context.Context, int64, ProjectMilestone) (ProjectMilestone, error)
+	AllocateResource(context.Context, int64, ResourceAllocation) (ResourceAllocation, error)
+	SubmitExpense(context.Context, int64, ProjectExpense) (ProjectExpense, error)
 }

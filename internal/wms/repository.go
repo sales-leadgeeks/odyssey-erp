@@ -103,16 +103,32 @@ func (r *SQLRepository) UpdatePickTask(ctx context.Context, task PickTask) error
 // Advanced WMS Features (Put-away, Cross-docking, MHE)
 // =============================================================================
 
+// CreatePutAwayTask returns ErrNotFound for a bin or product that the company
+// does not have.
 func (r *SQLRepository) CreatePutAwayTask(ctx context.Context, task PutAwayTask) (PutAwayTask, error) {
-	err := r.pool.QueryRow(ctx, `INSERT INTO wms_putaway_tasks (company_id, product_id, bin_id, quantity, status) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+	err := r.pool.QueryRow(ctx, `INSERT INTO wms_putaway_tasks (company_id, product_id, bin_id, quantity, status)
+		SELECT b.company_id, p.id, b.id, $4, $5 FROM wms_bins b JOIN products p ON p.id = $2 AND COALESCE(p.company_id, b.company_id) = b.company_id
+		WHERE b.id = $3 AND b.company_id = $1 RETURNING id`,
 		task.CompanyID, task.ProductID, task.BinID, task.Quantity, task.Status).Scan(&task.ID)
-	return task, err
+	return task, missing(err)
 }
 
+// CreateCrossDockingPlan returns ErrNotFound for a receipt, sales order or
+// product that the company does not have.
 func (r *SQLRepository) CreateCrossDockingPlan(ctx context.Context, plan CrossDockingPlan) (CrossDockingPlan, error) {
-	err := r.pool.QueryRow(ctx, `INSERT INTO wms_cross_docking_plans (company_id, product_id, source_receipt_id, target_order_id, quantity, status) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+	err := r.pool.QueryRow(ctx, `INSERT INTO wms_cross_docking_plans (company_id, product_id, source_receipt_id, target_order_id, quantity, status)
+		SELECT o.company_id, p.id, g.id, o.id, $5, $6 FROM sales_orders o JOIN grns g ON g.id = $3 AND g.company_id = o.company_id
+		JOIN products p ON p.id = $2 AND COALESCE(p.company_id, o.company_id) = o.company_id
+		WHERE o.id = $4 AND o.company_id = $1 RETURNING id`,
 		plan.CompanyID, plan.ProductID, plan.SourceReceiptID, plan.TargetOrderID, plan.Quantity, plan.Status).Scan(&plan.ID)
-	return plan, err
+	return plan, missing(err)
+}
+
+func missing(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
 }
 
 func (r *SQLRepository) CreateMHEEquipment(ctx context.Context, equip MHEEquipment) (MHEEquipment, error) {

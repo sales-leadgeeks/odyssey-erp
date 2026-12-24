@@ -191,54 +191,84 @@ func (h *Handler) lock(w http.ResponseWriter, r *http.Request) { h.transition(w,
 // ============================================================================
 
 func (h *Handler) createMilestone(w http.ResponseWriter, r *http.Request) {
-	_, _, ok := ids(r)
+	_, company, ok := ids(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	project, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		http.Error(w, "invalid project id", http.StatusBadRequest)
 		return
 	}
 	var in ProjectMilestone
 	if !decode(w, r, &in) {
 		return
 	}
-	created, err := h.service.CreateMilestone(r.Context(), in)
+	in.ProjectID = project // the address names the project, not the body
+	created, err := h.service.CreateMilestone(r.Context(), company, in)
+	if errors.Is(err, ErrNotFound) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
 	if err != nil {
-		shared.WriteErrorStatus(w, 500, err)
+		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)
 }
 
 func (h *Handler) allocateResource(w http.ResponseWriter, r *http.Request) {
-	_, _, ok := ids(r)
+	_, company, ok := ids(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	project, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		http.Error(w, "invalid project id", http.StatusBadRequest)
 		return
 	}
 	var in ResourceAllocation
 	if !decode(w, r, &in) {
 		return
 	}
-	created, err := h.service.AllocateResource(r.Context(), in)
+	in.ProjectID = project // the address names the project, not the body
+	created, err := h.service.AllocateResource(r.Context(), company, in)
+	if errors.Is(err, ErrNotFound) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
 	if err != nil {
-		shared.WriteErrorStatus(w, 500, err)
+		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)
 }
 
 func (h *Handler) submitExpense(w http.ResponseWriter, r *http.Request) {
-	_, _, ok := ids(r)
+	_, company, ok := ids(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	project, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		http.Error(w, "invalid project id", http.StatusBadRequest)
 		return
 	}
 	var in ProjectExpense
 	if !decode(w, r, &in) {
 		return
 	}
-	created, err := h.service.SubmitExpense(r.Context(), in)
+	in.ProjectID = project // the address names the project, not the body
+	created, err := h.service.SubmitExpense(r.Context(), company, in)
+	if errors.Is(err, ErrNotFound) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
 	if err != nil {
-		shared.WriteErrorStatus(w, 500, err)
+		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)

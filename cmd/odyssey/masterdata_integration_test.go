@@ -190,3 +190,31 @@ func TestRateCardForm(t *testing.T) {
 	require.EqualValues(t, 1, cards())
 	require.Contains(t, c.do(http.MethodGet, "/logistics/rate-cards", nil, nil).Body.String(), "Surabaya")
 }
+
+// TestDeletingLooksForRealReferences: a column that names the record without a
+// foreign key counts, one that only shares its name with another table does not.
+func TestDeletingLooksForRealReferences(t *testing.T) {
+	f := newHTTPSuite(t)
+	home, _, _ := f.company("A")
+	admin := f.user("admin", home, "org.view", "org.edit", "masterdata.view", "masterdata.edit", "master.view", "master.edit")
+	c := f.signIn("admin")
+
+	// A company whose only trace is a line in the ledger.
+	company, _, _ := f.company("B")
+	f.exec(`DELETE FROM customers WHERE company_id=$1`, company)
+	f.exec(`DELETE FROM suppliers WHERE company_id=$1`, company)
+	_, ledger := f.period(home, 2083, 1)
+	account := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, "D"+f.suffix[8:])
+	entry := f.id(`INSERT INTO journal_entries(period_id,date,source_module,memo,posted_by,status) VALUES($1,'2083-01-05','SUITE','x',$2,'POSTED') RETURNING id`, ledger, admin)
+	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id) VALUES($1,$2,5,0,$3),($1,$2,0,5,$3)`, entry, account, company)
+	c.do(http.MethodPost, fmt.Sprintf("/masterdata/companies/%d/delete", company), nil, nil)
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM companies WHERE id=$1`, company))
+
+	// A product category with the number of a used fixed asset category.
+	number := f.id(`SELECT 1000000 + MOD($1::bigint, 1000000000)`, f.suffix)
+	f.exec(`INSERT INTO categories(id,code,name,company_id) VALUES($1,$2,'unused',$3)`, number, "K"+f.suffix, home)
+	f.exec(`INSERT INTO fixed_asset_categories(id,company_id,code,name,asset_account_id,accumulated_depreciation_account_id,depreciation_expense_account_id,useful_life_months) VALUES($1,$2,'X','x',$3,$3,$3,12)`, number, home, account)
+	f.exec(`INSERT INTO fixed_assets(company_id,category_id,number,name,acquisition_date,in_service_date,acquisition_cost,residual_value,useful_life_months) VALUES($1,$2,$3,'x','2026-01-01','2026-01-01',1,0,12)`, home, number, "FA"+f.suffix)
+	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, fmt.Sprintf("/masterdata/categories/%d/delete", number), nil, nil).Code)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM categories WHERE id=$1`, number))
+}

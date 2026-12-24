@@ -208,6 +208,10 @@ func (s *Service) PostJournalInTx(ctx context.Context, dbtx pgx.Tx, input Postin
 			}
 			return err
 		}
+		if input.PostedBy <= 0 {
+			slog.WarnContext(ctx, "journal posted without an audit row", slog.Int64("entry_id", entry.ID), slog.String("source_module", input.SourceModule))
+			return nil // see PostJournal: an audit row needs a user
+		}
 		if audit, ok := s.audit.(TransactionalAuditPort); ok {
 			return audit.RecordTx(ctx, savepoint, internalShared.AuditLog{ActorID: input.PostedBy, Action: "journal.post", Entity: "journal_entry", EntityID: fmt.Sprint(entry.ID), Meta: map[string]any{"source_module": input.SourceModule}})
 		}

@@ -32,6 +32,7 @@ var releaseProfiles = []string{"v0.10-core", "v0.11-finance", "full"}
 // sweepClient drives the composed application in process. Every request comes
 // from its own address, so the per-address rate limits stay out of the way.
 type sweepClient struct {
+	key     string // Idempotency-Key of what sendJSON sends
 	handler http.Handler
 	cookie  *http.Cookie
 	csrf    string
@@ -84,9 +85,14 @@ func (c *sweepClient) open(t *testing.T) {
 
 // sendJSON makes the kind of request a page script makes.
 func (c *sweepClient) sendJSON(method, path, body string) *httptest.ResponseRecorder {
+	return c.sendAs("application/json", method, path, body)
+}
+
+func (c *sweepClient) sendAs(contentType, method, path, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
-	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Content-Type", contentType)
 	r.Header.Set("X-CSRF-Token", c.csrf)
+	r.Header.Set("Idempotency-Key", c.key)
 	*c.peer++
 	r.RemoteAddr = fmt.Sprintf("10.%d.%d.%d:4000", *c.peer>>16&255, *c.peer>>8&255, *c.peer&255)
 	if c.cookie != nil {

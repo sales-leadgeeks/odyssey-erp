@@ -92,15 +92,22 @@ company before any handler runs. It knows the company of a record from two table
 - `pathRecords`: the route pattern up to the parameter, for example
   `/payroll/{id}`, and the query that finds the owner. `ownedBy("payroll_runs")`
   is enough for a table with a `company_id`.
-- `recordFields`: the name of a form or JSON field, for example `supplier_id`,
-  with a path prefix where the same name means something else.
+- `recordForms`: the ids that the forms and JSON bodies of a module name. The
+  table is given for each module, because `department_id` in HR is not the one in
+  accounting. Filters in the address of a page are not checked: a list is limited
+  to the company and shows nothing for a foreign record.
 
 Add an entry with each new route or field. What has no company, or is judged by
-the module, goes into `otherPaths` or `otherFields` with the reason. Three tests
-hold this together: `TestEveryRecordInAPathHasAnOwner` and
-`TestEveryRecordInAFormHasAnOwner` fail on a missing entry, and
-`TestRealisticRecordAccess` runs every query against the schema and tries the
-demo data as its own company, as another one and without any.
+the module, goes into `otherPaths` or `otherFields` with the reason; read the code
+before you write one. The tests that hold this together:
+
+- `TestEveryRecordInAPathHasAnOwner` and `TestEveryRecordInAFormHasAnOwner` fail
+  on a missing entry. The second reads the syntax tree of the handlers, so an
+  untagged JSON field counts too.
+- `TestRealisticRecordTablesFitTheirModules` fails when the table of a field
+  belongs to another module.
+- `TestRealisticRecordAccess` runs every query against the schema and tries the
+  demo data as its own company, as another one and without any.
 
 The check does not replace the filter in the query. Lists, record numbers,
 workers and API keys do not pass through it, and it leaves records without a

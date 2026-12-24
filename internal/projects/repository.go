@@ -69,22 +69,37 @@ func (r *SQLRepository) UpdateTimesheet(ctx context.Context, s Timesheet) error 
 // Advanced Project Features (Milestones, Resource Allocation, Expenses)
 // =============================================================================
 
-func (r *SQLRepository) CreateMilestone(ctx context.Context, milestone ProjectMilestone) (ProjectMilestone, error) {
-	err := r.pool.QueryRow(ctx, `INSERT INTO project_milestones (project_id, name, description, due_date, status) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		milestone.ProjectID, milestone.Name, milestone.Description, milestone.DueDate, milestone.Status).Scan(&milestone.ID)
-	return milestone, err
+// The project has to be the company's, and so has the employee: neither the
+// tables nor a foreign key says so.
+
+func (r *SQLRepository) CreateMilestone(ctx context.Context, companyID int64, milestone ProjectMilestone) (ProjectMilestone, error) {
+	err := r.pool.QueryRow(ctx, `INSERT INTO project_milestones (project_id, name, description, due_date, status)
+		SELECT p.id, $2, $3, $4, $5 FROM projects p WHERE p.id = $1 AND p.company_id = $6 RETURNING id`,
+		milestone.ProjectID, milestone.Name, milestone.Description, milestone.DueDate, milestone.Status, companyID).Scan(&milestone.ID)
+	return milestone, missing(err)
 }
 
-func (r *SQLRepository) AllocateResource(ctx context.Context, allocation ResourceAllocation) (ResourceAllocation, error) {
-	err := r.pool.QueryRow(ctx, `INSERT INTO project_resource_allocations (project_id, employee_id, allocated_hours, start_date, end_date) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		allocation.ProjectID, allocation.EmployeeID, allocation.AllocatedHours, allocation.StartDate, allocation.EndDate).Scan(&allocation.ID)
-	return allocation, err
+func (r *SQLRepository) AllocateResource(ctx context.Context, companyID int64, allocation ResourceAllocation) (ResourceAllocation, error) {
+	err := r.pool.QueryRow(ctx, `INSERT INTO project_resource_allocations (project_id, employee_id, allocated_hours, start_date, end_date)
+		SELECT p.id, e.id, $3, $4, $5 FROM projects p JOIN hr_employees e ON e.id = $2 AND e.company_id = p.company_id
+		WHERE p.id = $1 AND p.company_id = $6 RETURNING id`,
+		allocation.ProjectID, allocation.EmployeeID, allocation.AllocatedHours, allocation.StartDate, allocation.EndDate, companyID).Scan(&allocation.ID)
+	return allocation, missing(err)
 }
 
-func (r *SQLRepository) SubmitExpense(ctx context.Context, expense ProjectExpense) (ProjectExpense, error) {
-	err := r.pool.QueryRow(ctx, `INSERT INTO project_expenses (project_id, employee_id, amount, currency, description, receipt_url, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-		expense.ProjectID, expense.EmployeeID, expense.Amount, expense.Currency, expense.Description, expense.ReceiptURL, expense.Status).Scan(&expense.ID)
-	return expense, err
+func (r *SQLRepository) SubmitExpense(ctx context.Context, companyID int64, expense ProjectExpense) (ProjectExpense, error) {
+	err := r.pool.QueryRow(ctx, `INSERT INTO project_expenses (project_id, employee_id, amount, currency, description, receipt_url, status)
+		SELECT p.id, e.id, $3, $4, $5, $6, $7 FROM projects p JOIN hr_employees e ON e.id = $2 AND e.company_id = p.company_id
+		WHERE p.id = $1 AND p.company_id = $8 RETURNING id`,
+		expense.ProjectID, expense.EmployeeID, expense.Amount, expense.Currency, expense.Description, expense.ReceiptURL, expense.Status, companyID).Scan(&expense.ID)
+	return expense, missing(err)
+}
+
+func missing(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
 }
 
 var _ AdvancedRepository = (*SQLRepository)(nil)
