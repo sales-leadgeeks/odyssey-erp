@@ -172,8 +172,8 @@ func (r *Repository) LoadPayload(ctx context.Context, id int64) ([]VarianceRow, 
 // AggregateBalances summarises account balances for company/period.
 func (r *Repository) AggregateBalances(ctx context.Context, accountingPeriodID, companyID int64) (map[string]AccountBalance, error) {
 	rows, err := r.queries.AggregateBalances(ctx, sqlc.AggregateBalancesParams{
-		ID:           accountingPeriodID,
-		DimCompanyID: int8FromInt64(companyID),
+		ID:        accountingPeriodID,
+		CompanyID: int8FromInt64(companyID),
 	})
 	if err != nil {
 		return nil, err

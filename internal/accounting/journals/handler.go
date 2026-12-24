@@ -26,6 +26,7 @@ const reversalSuffix = ":REVERSAL"
 // journalService is the part of *Service the handler uses.
 type journalService interface {
 	List(ctx context.Context, companyID int64) ([]JournalEntry, error)
+	Unassigned(ctx context.Context) (int64, error)
 	PostJournal(ctx context.Context, input PostingInput) (JournalEntry, error)
 	Get(ctx context.Context, companyID, id int64) (JournalEntry, error)
 	VoidJournal(ctx context.Context, input VoidInput) (JournalEntry, error)
@@ -51,7 +52,11 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	data := map[string]any{"JournalEntries": entries}
+	unassigned, err := h.service.Unassigned(r.Context())
+	if err != nil {
+		h.logger.Error("count journals without a company", slog.Any("error", err)) // the page works without
+	}
+	data := map[string]any{"JournalEntries": entries, "Unassigned": unassigned}
 	viewData := view.TemplateData{Title: "Journal Entries", CSRFToken: shared.CSRFTokenFromContext(r.Context()), Data: data}
 	if err := h.templates.Render(w, "pages/accounting/journals_list.html", viewData); err != nil {
 		h.logger.Error("render journals", slog.Any("error", err))

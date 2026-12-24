@@ -25,12 +25,9 @@ type Querier interface {
 // scopeSQL holds the SQL fragments that apply a reports.BalanceScope to a
 // balance query.
 type scopeSQL struct {
-	// CTE is prefixed to the query and lists the ids of the journal entries
-	// that are foreign to the scope's company.
-	CTE string
 	// EntryFilter is appended to the conditions on journal_entries je (it
-	// starts with " AND "): it drops foreign entries in full and, when AsOf is
-	// set, entries dated after it.
+	// starts with " AND "): the entries of the company and, when AsOf is set,
+	// none after it.
 	EntryFilter string
 	// AccountWhere is the outer predicate on accounts a: shared accounts and
 	// the company's own accounts stay listed, other companies' do not.
@@ -41,20 +38,14 @@ type scopeSQL struct {
 }
 
 // buildScopeSQL returns the fragments for scope, numbering its placeholders
-// after the len(args) arguments the caller already uses.
-//
-// An entry is foreign to company C when any of its lines has dim_company_id
-// set to another company, or posts to an account whose company_id is another
-// company; NULL on either column is shared. This predicate MUST stay identical
-// to journals txRepository.EntryForeignToCompany
-// (internal/accounting/journals/repository.go), which void/reverse uses to
-// decide which entries a company owns.
+// after the len(args) arguments the caller already uses. An entry without a
+// company, such as an elimination, is in the balances of none.
 func buildScopeSQL(scope reports.BalanceScope, args []any) scopeSQL {
 	out := make([]any, len(args), len(args)+2)
 	copy(out, args)
 	out = append(out, scope.CompanyID)
 	company := fmt.Sprintf("$%d", len(out))
-	entry := " AND NOT EXISTS (SELECT 1 FROM foreign_entries fe WHERE fe.je_id = je.id)"
+	entry := " AND je.company_id = " + company
 	if !scope.AsOf.IsZero() {
 		out = append(out, scope.AsOf)
 		entry += fmt.Sprintf(" AND je.date <= $%d", len(out))
@@ -63,8 +54,6 @@ func buildScopeSQL(scope reports.BalanceScope, args []any) scopeSQL {
 		entry += " AND (SELECT NOT BOOL_OR(ca.type = 'EQUITY') OR BOOL_OR(ca.type IN ('ASSET','LIABILITY')) FROM journal_lines cl JOIN accounts ca ON ca.id = cl.account_id WHERE cl.je_id = je.id)"
 	}
 	return scopeSQL{
-		CTE: "WITH foreign_entries AS (SELECT DISTINCT fl.je_id FROM journal_lines fl LEFT JOIN accounts fa ON fa.id = fl.account_id WHERE (fl.dim_company_id IS NOT NULL AND fl.dim_company_id <> " +
-			company + ") OR (fa.company_id IS NOT NULL AND fa.company_id <> " + company + "))",
 		EntryFilter:  entry,
 		AccountWhere: "(a.company_id IS NULL OR a.company_id = " + company + ")",
 		Args:         out,
@@ -90,7 +79,7 @@ func (r *repository) ListBalancesForPeriodAndDimensions(ctx context.Context, sco
 	}
 	sc := buildScopeSQL(scope, args)
 	where += sc.EntryFilter
-	rows, err := r.db.Query(ctx, sc.CTE+`
+	rows, err := r.db.Query(ctx, `
 		SELECT a.id, a.code, a.name, a.type,
 		       0.0 AS opening,
 		       COALESCE(SUM(jl.debit), 0)::double precision AS debit,
@@ -164,7 +153,7 @@ func (r *repository) ListBalances(ctx context.Context, scope reports.BalanceScop
 		credit += " FILTER (WHERE je.date >= " + from + ")"
 		earlier = "SUM(jl.debit - jl.credit) FILTER (WHERE " + result + " AND je.date < " + year + ")"
 	}
-	rows, err := r.db.Query(ctx, sc.CTE+`
+	rows, err := r.db.Query(ctx, `
 		SELECT a.id, a.code, a.name, a.type,
 		       COALESCE(`+opening+`, 0)::double precision AS opening,
 		       COALESCE(`+debit+`, 0)::double precision AS debit,

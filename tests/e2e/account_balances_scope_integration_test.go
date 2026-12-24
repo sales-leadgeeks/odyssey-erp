@@ -4,9 +4,11 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -19,12 +21,15 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/accounts"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/reports"
+	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 )
 
 // Company scope of the account balances (Trial Balance, Balance Sheet, Cash
-// Flow, P&L) against a real PostgreSQL: the whole-entry rule, the shared
-// NULL-company accounts and entries, the optional as_of upper bound and the
-// agreement with journals EntryForeignToCompany.
+// Flow, P&L) against a real PostgreSQL: whole entries of the company alone, the
+// shared NULL-company accounts, the optional as_of upper bound and the
+// agreement with the list and the detail of journals. An entry that says
+// nothing of its company (E3) was in the balances of every company until
+// 000175; now it is in none.
 //
 // Dates are fixed in 2031 like the journal void/reverse suite (never "this
 // month"): D1 = 2031-01-05, D2 = 2031-02-05, as_of = 2031-01-31.
@@ -171,11 +176,11 @@ func (s *absSuite) scan(dst any, sql string, args ...any) {
 }
 
 // oldEntry writes an entry whose lines do not all say whose they are, as releases before
-// 000175 did.
-func (s *absSuite) oldEntry(period int64, date time.Time, actor int64, lines ...journals.PostingLineInput) int64 {
+// 000175 did. company is what the upgrade found for it, if anything.
+func (s *absSuite) oldEntry(period int64, date time.Time, actor int64, company *int64, lines ...journals.PostingLineInput) int64 {
 	s.t.Helper()
 	var id int64
-	s.scan(&id, `INSERT INTO journal_entries(period_id,date,source_module,source_id,memo,posted_by,status) VALUES($1,$2,'MANUAL',$3,'balance scope',$4,'POSTED') RETURNING id`, period, date, uuid.New(), actor)
+	s.scan(&id, `INSERT INTO journal_entries(period_id,date,source_module,source_id,memo,posted_by,status,company_id) VALUES($1,$2,'MANUAL',$3,'balance scope',$4,'POSTED',$5) RETURNING id`, period, date, uuid.New(), actor, company)
 	for _, l := range lines {
 		_, err := s.pool.Exec(context.Background(), `INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id,department_id) VALUES($1,$2,$3,$4,$5,$6)`, id, l.AccountID, l.Debit, l.Credit, l.CompanyID, l.DepartmentID)
 		require.NoError(s.t, err)
@@ -245,7 +250,11 @@ func (s *absSuite) build() {
 			debitLine.DepartmentID = &dept
 		}
 		if e.debitCo == "" || e.creditCo == "" { // as an earlier release left it
-			s.entryIDs[e.name] = s.oldEntry(periodFor(e.date), date, actor, debitLine, line(e.credit, 0, e.amount, e.creditCo))
+			var found *int64 // the owner of its account
+			if id, owned := s.companies[e.debit[:1]]; owned {
+				found = &id
+			}
+			s.entryIDs[e.name] = s.oldEntry(periodFor(e.date), date, actor, found, debitLine, line(e.credit, 0, e.amount, e.creditCo))
 			if e.void {
 				_, err := s.pool.Exec(ctx, `UPDATE journal_entries SET status='VOID' WHERE id=$1`, s.entryIDs[e.name])
 				require.NoError(s.t, err)
@@ -347,16 +356,16 @@ func TestAccountBalancesScopeListBalances(t *testing.T) {
 		want    map[string]absBal
 	}{
 		{"A no as_of", "A", time.Time{}, map[string]absBal{
-			"SH1": bal(130, 0), "SH2": bal(0, 240), "SH3": bal(0, 0), "SH4": bal(70, 0), "A1": bal(40, 0),
+			"SH1": bal(100, 0), "SH2": bal(0, 210), "SH3": bal(0, 0), "SH4": bal(70, 0), "A1": bal(40, 0),
 		}},
 		{"A as_of 2031-01-31", "A", absAsOf, map[string]absBal{
-			"SH1": bal(130, 0), "SH2": bal(0, 170), "SH3": bal(0, 0), "SH4": bal(0, 0), "A1": bal(40, 0),
+			"SH1": bal(100, 0), "SH2": bal(0, 140), "SH3": bal(0, 0), "SH4": bal(0, 0), "A1": bal(40, 0),
 		}},
 		{"B no as_of", "B", time.Time{}, map[string]absBal{
-			"SH1": bal(230, 0), "SH2": bal(0, 80), "SH3": bal(0, 200), "SH4": bal(0, 0), "B1": bal(50, 0),
+			"SH1": bal(200, 0), "SH2": bal(0, 50), "SH3": bal(0, 200), "SH4": bal(0, 0), "B1": bal(50, 0),
 		}},
 		{"B as_of 2031-01-31", "B", absAsOf, map[string]absBal{
-			"SH1": bal(230, 0), "SH2": bal(0, 80), "SH3": bal(0, 200), "SH4": bal(0, 0), "B1": bal(50, 0),
+			"SH1": bal(200, 0), "SH2": bal(0, 50), "SH3": bal(0, 200), "SH4": bal(0, 0), "B1": bal(50, 0),
 		}},
 	}
 	for _, tc := range cases {
@@ -368,40 +377,38 @@ func TestAccountBalancesScopeListBalances(t *testing.T) {
 	}
 
 	// E6 (debit A / credit B, SH1 60 and SH2 60) and E8 (VOID, 80) are in
-	// neither company: the SH1 figures above (130 for A, 230 for B) contain
-	// neither 60 nor 80. Pin it explicitly too.
+	// neither company, and so is E3 (30), which names none. Pin it explicitly too.
 	a := absBalances(s.listBalances("A", time.Time{}))
 	b := absBalances(s.listBalances("B", time.Time{}))
-	require.Equal(t, int64(13000), a["SH1"].debit, "A SH1 = E1 + E3 only: E6 (60) and E8 (80) excluded")
-	require.Equal(t, int64(23000), b["SH1"].debit, "B SH1 = E2 + E3 only: E6 (60) and E8 (80) excluded")
+	require.Equal(t, int64(10000), a["SH1"].debit, "A SH1 = E1 only")
+	require.Equal(t, int64(20000), b["SH1"].debit, "B SH1 = E2 only")
 }
 
-// TestAccountBalancesScopeSamePredicateAsPhase4: journals EntryForeignToCompany
-// (what void/reverse uses) is true for an entry exactly when that entry is
-// absent from the company's ListBalances. For each company the one subset of
-// E1..E7 whose lines reproduce ListBalances exactly must be the set of entries
-// the predicate calls not foreign. E8 is VOID and never counts.
+// TestAccountBalancesScopeSamePredicateAsPhase4: the list and the detail of
+// journals show an entry to a company exactly when it is in the company's
+// ListBalances. For each company the one subset of E1..E7 whose lines reproduce
+// ListBalances exactly must be the set of entries shown. E8 is VOID and never
+// counts.
 func TestAccountBalancesScopeSamePredicateAsPhase4(t *testing.T) {
 	s := newABSuite(t)
 	ctx := context.Background()
-	repo := journals.NewRepository(s.pool)
+	svc := journals.NewService(journals.NewRepository(s.pool), nil, nil)
 
 	wantForeign := map[string][]string{
-		"A": {"E2", "E5", "E6"},
-		"B": {"E1", "E4", "E6", "E7"},
+		"A": {"E2", "E3", "E5", "E6"},
+		"B": {"E1", "E3", "E4", "E6", "E7"},
 	}
 	live := absEntries[:7] // E1..E7
 
 	for _, company := range []string{"A", "B"} {
+		listed, err := svc.List(ctx, s.companies[company])
+		require.NoError(t, err)
 		foreign := map[string]bool{}
 		for _, e := range live {
-			var f bool
-			require.NoError(t, repo.WithTx(ctx, func(ctx context.Context, tx journals.TxRepository) error {
-				var err error
-				f, err = tx.EntryForeignToCompany(ctx, s.entryIDs[e.name], s.companies[company])
-				return err
-			}), "%s for company %s", e.name, company)
-			foreign[e.name] = f
+			id := s.entryIDs[e.name]
+			foreign[e.name] = !slices.ContainsFunc(listed, func(j journals.JournalEntry) bool { return j.ID == id })
+			_, err := svc.Get(ctx, s.companies[company], id)
+			require.Equal(t, foreign[e.name], errors.Is(err, accountingshared.ErrJournalNotFound), "%s: the detail for company %s: %v", e.name, company, err)
 		}
 		var gotForeign []string
 		for _, e := range live {
@@ -409,7 +416,7 @@ func TestAccountBalancesScopeSamePredicateAsPhase4(t *testing.T) {
 				gotForeign = append(gotForeign, e.name)
 			}
 		}
-		require.Equal(t, wantForeign[company], gotForeign, "EntryForeignToCompany set for company %s", company)
+		require.Equal(t, wantForeign[company], gotForeign, "entries hidden from company %s", company)
 
 		actual := absBalances(s.listBalances(company, time.Time{}))
 		visible := map[string]bool{}
@@ -456,7 +463,7 @@ func TestAccountBalancesScopeSamePredicateAsPhase4(t *testing.T) {
 			}
 		}
 		require.Equal(t, [][]string{included}, matches,
-			"company %s: ListBalances must equal exactly the entries EntryForeignToCompany keeps (visible accounts %v)", company, absSortedKeys(actual))
+			"company %s: ListBalances must equal exactly the entries listed (visible accounts %v)", company, absSortedKeys(actual))
 	}
 }
 
@@ -476,14 +483,14 @@ func TestAccountBalancesScopePeriodQuery(t *testing.T) {
 	t.Run("A January", func(t *testing.T) {
 		rows := period("A", reports.DimensionFilter{})
 		s.requireListed(absBalances(rows), map[string]absBal{
-			"SH1": bal(130, 0), "SH2": bal(0, 170), "SH3": bal(0, 0), "SH4": bal(0, 0), "A1": bal(40, 0),
+			"SH1": bal(100, 0), "SH2": bal(0, 140), "SH3": bal(0, 0), "SH4": bal(0, 0), "A1": bal(40, 0),
 		}, "A January")
 		requireBalanced(t, rows, "A January")
 	})
 	t.Run("B January", func(t *testing.T) {
 		rows := period("B", reports.DimensionFilter{})
 		s.requireListed(absBalances(rows), map[string]absBal{
-			"SH1": bal(230, 0), "SH2": bal(0, 80), "SH3": bal(0, 200), "SH4": bal(0, 0), "B1": bal(50, 0),
+			"SH1": bal(200, 0), "SH2": bal(0, 50), "SH3": bal(0, 200), "SH4": bal(0, 0), "B1": bal(50, 0),
 		}, "B January")
 		requireBalanced(t, rows, "B January")
 	})
@@ -499,7 +506,7 @@ func TestAccountBalancesScopePeriodQuery(t *testing.T) {
 		rows, err := s.repo.ListBalancesForPeriod(ctx, reports.BalanceScope{CompanyID: s.companies["B"]}, 2031, time.January)
 		require.NoError(t, err)
 		s.requireListed(absBalances(rows), map[string]absBal{
-			"SH1": bal(230, 0), "SH2": bal(0, 80), "SH3": bal(0, 200), "SH4": bal(0, 0), "B1": bal(50, 0),
+			"SH1": bal(200, 0), "SH2": bal(0, 50), "SH3": bal(0, 200), "SH4": bal(0, 0), "B1": bal(50, 0),
 		}, "B January via ListBalancesForPeriod")
 	})
 }

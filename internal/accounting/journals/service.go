@@ -51,6 +51,9 @@ func (s *Service) List(ctx context.Context, companyID int64) ([]JournalEntry, er
 	return s.repo.List(ctx, companyID)
 }
 
+// Unassigned counts the entries that no company sees, see Repository.
+func (s *Service) Unassigned(ctx context.Context) (int64, error) { return s.repo.Unassigned(ctx) }
+
 func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalEntry, error) {
 	if err := input.Validate(); err != nil {
 		return JournalEntry{}, err
@@ -327,28 +330,17 @@ func mapVoidReverseError(err error) error {
 	return err
 }
 
-// loadForCompany loads an entry with its lines and hides entries whose lines
-// belong to another company behind the same not-found error as a missing one.
+// loadForCompany loads an entry with its lines and hides entries of others
+// behind the same not-found error as a missing one.
 func loadForCompany(ctx context.Context, tx TxRepository, entryID, companyID int64) (JournalEntry, []JournalLine, error) {
 	entry, lines, err := tx.GetJournalWithLines(ctx, entryID)
 	if err != nil {
 		return JournalEntry{}, nil, err
 	}
-	if err := ensureEntryInCompany(ctx, tx, entryID, companyID); err != nil {
-		return JournalEntry{}, nil, err
+	if entry.CompanyID != companyID {
+		return JournalEntry{}, nil, shared.ErrJournalNotFound
 	}
 	return entry, lines, nil
-}
-
-func ensureEntryInCompany(ctx context.Context, tx TxRepository, entryID, companyID int64) error {
-	foreign, err := tx.EntryForeignToCompany(ctx, entryID, companyID)
-	if err != nil {
-		return err
-	}
-	if foreign {
-		return shared.ErrJournalNotFound
-	}
-	return nil
 }
 
 // ensureOpenInTx asks the period guard on the connection of the transaction
@@ -437,8 +429,8 @@ func (s *Service) VoidJournal(ctx context.Context, input VoidInput) (JournalEntr
 		if err != nil {
 			return err
 		}
-		if err := ensureEntryInCompany(ctx, tx, current.ID, input.CompanyID); err != nil {
-			return err
+		if current.CompanyID != input.CompanyID {
+			return shared.ErrJournalNotFound
 		}
 		if current.Status != JournalStatusPosted {
 			return shared.ErrInvalidStatus
@@ -573,7 +565,7 @@ func (s *Service) ReverseJournal(ctx context.Context, input ReverseInput) (Journ
 			}
 		}
 		posting := PostingInput{
-			CompanyID:    input.CompanyID, // the entry is its, see ensureEntryInCompany
+			CompanyID:    input.CompanyID,
 			PeriodID:     targetPeriod.ID,
 			Date:         targetDate,
 			SourceModule: sourceModule,

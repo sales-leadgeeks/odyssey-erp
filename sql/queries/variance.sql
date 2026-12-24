@@ -72,7 +72,7 @@ FROM journal_lines jl
 JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED'
 JOIN accounts acc ON acc.id = jl.account_id
 JOIN accounting_periods ap ON ap.id = $1
-WHERE je.period_id = ap.period_id AND COALESCE(jl.dim_company_id, 0) = $2
+WHERE je.period_id = ap.period_id AND je.company_id = $2
 GROUP BY acc.code, acc.name;
 
 -- name: VarLoadAccountingPeriod :one

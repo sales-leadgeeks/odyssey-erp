@@ -523,6 +523,7 @@ type SumAccountBalanceParams struct {
 	DimCompanyID pgtype.Int8 `json:"dim_company_id"`
 }
 
+// By the company of the lines, so that what was eliminated before is taken off.
 func (q *Queries) SumAccountBalance(ctx context.Context, arg SumAccountBalanceParams) (float64, error) {
 	row := q.db.QueryRow(ctx, sumAccountBalance, arg.ID, arg.Code, arg.DimCompanyID)
 	var column_1 float64

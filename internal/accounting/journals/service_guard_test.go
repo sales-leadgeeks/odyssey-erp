@@ -22,6 +22,7 @@ func (r stubRepo) WithTx(ctx context.Context, fn func(context.Context, TxReposit
 	return fn(ctx, stubTx(r))
 }
 
+func (r stubRepo) Unassigned(context.Context) (int64, error) { return 0, nil }
 func (r stubRepo) List(ctx context.Context, companyID int64) ([]JournalEntry, error) {
 	return nil, nil
 }
@@ -73,10 +74,6 @@ func (tx stubTx) TouchJournal(ctx context.Context, entryID int64) error {
 }
 
 func (tx stubTx) SourceLinked(ctx context.Context, module string, ref uuid.UUID) (bool, error) {
-	return false, nil
-}
-
-func (tx stubTx) EntryForeignToCompany(ctx context.Context, entryID, companyID int64) (bool, error) {
 	return false, nil
 }
 

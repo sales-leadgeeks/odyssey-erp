@@ -27,7 +27,7 @@ func TestVarianceAndBoardPacksStayInTheirCompany(t *testing.T) {
 	current, currentLedger := f.period(company, 2094, 2)
 	account := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'=Sales','REVENUE',$2) RETURNING id`, "V"+f.suffix[4:], company)
 	for ledger, amount := range map[int64]int{previousLedger: 100, currentLedger: 150} {
-		entry := f.id(`INSERT INTO journal_entries(period_id,date,source_module,memo,status) SELECT id,start_date,'SUITE','x','POSTED' FROM periods WHERE id=$1 RETURNING id`, ledger)
+		entry := f.id(`INSERT INTO journal_entries(period_id,date,source_module,memo,status,company_id) SELECT id,start_date,'SUITE','x','POSTED',$2 FROM periods WHERE id=$1 RETURNING id`, ledger, company)
 		f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id) VALUES($1,$2,$3,0,$4)`, entry, account, amount, company)
 	}
 	c, outsider := f.signIn("analyst"), f.signIn("outsider")

@@ -29,10 +29,9 @@ func TestReportsOverTwoFiscalYears(t *testing.T) {
 		cash, capital, sales, rent := account("11", "Cash", "ASSET"), account("31", "Capital", "EQUITY"), account("41", "Sales", "REVENUE"), account("51", "Rent", "EXPENSE")
 		period := f.id(`SELECT id FROM periods ORDER BY id LIMIT 1`)
 		post := func(day string, debit, credit int64, amount string, company int64) {
-			entry := f.id(`INSERT INTO journal_entries(period_id,date,source_module,source_id,memo,posted_by) VALUES($1,$2::date,'SUITE',$3::uuid,'x',$4) RETURNING id`, period, day, uuid.NewString(), user)
+			entry := f.id(`INSERT INTO journal_entries(period_id,date,source_module,source_id,memo,posted_by,company_id) VALUES($1,$2::date,'SUITE',$3::uuid,'x',$4,$5) RETURNING id`, period, day, uuid.NewString(), user, company)
 			f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id) VALUES($1,$2,$4::numeric,0,$5),($1,$3,0,$4::numeric,$5)`, entry, debit, credit, amount, company)
 		}
-		// The seed has entries without a company, which every company sees, from 2026 on.
 		post("2010-03-01", cash, capital, "1000", company)
 		post("2010-04-01", cash, sales, "300", company)
 		post("2010-05-01", rent, cash, "100.25", company)

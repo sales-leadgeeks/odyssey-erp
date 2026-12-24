@@ -27,7 +27,6 @@ type vrRepo struct {
 	periods  map[int64]periods.Period
 	next     periods.Period
 	nextErr  error
-	foreign  bool
 	links    map[string]bool
 	errs     map[string]error
 	lockedAs map[int64]periods.PeriodStatus // status seen by GetPeriodForUpdate, overriding periods
@@ -45,6 +44,8 @@ type vrRepo struct {
 func linkKey(module string, ref uuid.UUID) string { return module + "|" + ref.String() }
 
 func (r *vrRepo) List(context.Context, int64) ([]JournalEntry, error) { return nil, nil }
+
+func (r *vrRepo) Unassigned(context.Context) (int64, error) { return 0, nil }
 
 func (r *vrRepo) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
 	tx := &vrTx{repo: r, status: r.entry.Status, links: map[string]bool{}}
@@ -129,13 +130,6 @@ func (tx *vrTx) GetNextOpenPeriodAfter(_ context.Context, date time.Time) (perio
 		return periods.Period{}, tx.repo.nextErr
 	}
 	return tx.repo.next, nil
-}
-
-func (tx *vrTx) EntryForeignToCompany(_ context.Context, _, _ int64) (bool, error) {
-	if err := tx.record("EntryForeignToCompany"); err != nil {
-		return false, err
-	}
-	return tx.repo.foreign, nil
 }
 
 func (tx *vrTx) SourceLinked(_ context.Context, module string, ref uuid.UUID) (bool, error) {
@@ -236,7 +230,7 @@ const (
 
 func newVRRepo(originalStatus periods.PeriodStatus) *vrRepo {
 	return &vrRepo{
-		entry: JournalEntry{ID: testEntryID, Number: 420, PeriodID: 10, Date: entryDay, SourceModule: "MANUAL", SourceID: uuid.New(), Status: JournalStatusPosted},
+		entry: JournalEntry{CompanyID: testCompanyID, ID: testEntryID, Number: 420, PeriodID: 10, Date: entryDay, SourceModule: "MANUAL", SourceID: uuid.New(), Status: JournalStatusPosted},
 		lines: []JournalLine{
 			{ID: 1, JournalID: testEntryID, AccountID: 100, Debit: 250, DimCompanyID: i64(testCompanyID), DimBranchID: i64(2), DimWarehouseID: i64(3), DepartmentID: i64(4), CostCenterID: i64(5)},
 			{ID: 2, JournalID: testEntryID, AccountID: 200, Credit: 250, DimCompanyID: i64(testCompanyID), DimBranchID: i64(6), DimWarehouseID: i64(8), DepartmentID: i64(9), CostCenterID: i64(11)},
@@ -282,7 +276,7 @@ func TestVoidJournal(t *testing.T) {
 		{name: "non-manual source", setup: func(r *vrRepo) { r.entry.SourceModule = "AR" }, company: testCompanyID, wantErr: shared.ErrInvalidSource},
 		{name: "reversal entry", setup: func(r *vrRepo) { r.entry.SourceModule = "MANUAL:REVERSAL" }, company: testCompanyID, wantErr: shared.ErrInvalidSource},
 		{name: "already reversed", setup: func(r *vrRepo) { r.links = map[string]bool{reversalKey(): true} }, company: testCompanyID, wantErr: shared.ErrAlreadyReversed},
-		{name: "foreign company", setup: func(r *vrRepo) { r.foreign = true }, company: testCompanyID, wantErr: shared.ErrJournalNotFound},
+		{name: "foreign company", setup: func(r *vrRepo) { r.entry.CompanyID = testCompanyID + 1 }, company: testCompanyID, wantErr: shared.ErrJournalNotFound},
 		{name: "missing entry", setup: func(r *vrRepo) { r.entry.ID = 1 }, company: testCompanyID, wantErr: shared.ErrJournalNotFound},
 		{name: "company zero", company: 0, wantErr: errCompanyRequired},
 		{name: "serialization failure on update", setup: func(r *vrRepo) { r.errs["UpdateJournalStatus"] = pgErr("40001", "") }, company: testCompanyID, wantErr: shared.ErrConcurrentUpdate},
@@ -323,7 +317,6 @@ func TestVoidJournal(t *testing.T) {
 			wantCalls := []string{
 				"GetJournalWithLines",
 				"GetPeriodForUpdate:10",
-				"EntryForeignToCompany",
 				"SourceLinked:" + reversalKey(),
 				fmt.Sprintf("UpdateJournalStatus:%d:VOID", testEntryID),
 			}
@@ -396,7 +389,7 @@ func TestReverseJournal(t *testing.T) {
 			name: "open period uses original date", original: periods.PeriodStatusOpen, company: testCompanyID,
 			wantPeriod: 10, wantDate: entryDay, wantGuard: []int64{10},
 			wantCalls: []string{
-				"GetJournalWithLines", "EntryForeignToCompany", "GetPeriodForUpdate:10", fmt.Sprintf("TouchJournal:%d", testEntryID),
+				"GetJournalWithLines", "GetPeriodForUpdate:10", fmt.Sprintf("TouchJournal:%d", testEntryID),
 				"SourceLinked:" + reversalKey(), "InsertJournalEntry", "InsertJournalLines", "LinkSource:" + reversalKey(),
 			},
 		},
@@ -404,7 +397,7 @@ func TestReverseJournal(t *testing.T) {
 			name: "closed period lands on next open period start", original: periods.PeriodStatusClosed, company: testCompanyID,
 			wantPeriod: 11, wantDate: febStart, wantGuard: []int64{11},
 			wantCalls: []string{
-				"GetJournalWithLines", "EntryForeignToCompany", "GetPeriodForUpdate:10", fmt.Sprintf("TouchJournal:%d", testEntryID),
+				"GetJournalWithLines", "GetPeriodForUpdate:10", fmt.Sprintf("TouchJournal:%d", testEntryID),
 				"SourceLinked:" + reversalKey(), "GetNextOpenPeriodAfter", "GetPeriodForUpdate:11",
 				"InsertJournalEntry", "InsertJournalLines", "LinkSource:" + reversalKey(),
 			},
@@ -420,7 +413,7 @@ func TestReverseJournal(t *testing.T) {
 			r.lockedAs = map[int64]periods.PeriodStatus{11: periods.PeriodStatusClosed}
 		}, wantErr: shared.ErrInvalidPeriod},
 		{name: "no next open period", original: periods.PeriodStatusClosed, company: testCompanyID, setup: func(r *vrRepo, _ *recGuard) { r.nextErr = shared.ErrInvalidPeriod }, wantErr: shared.ErrInvalidPeriod},
-		{name: "foreign company", original: periods.PeriodStatusOpen, company: testCompanyID, setup: func(r *vrRepo, _ *recGuard) { r.foreign = true }, wantErr: shared.ErrJournalNotFound},
+		{name: "foreign company", original: periods.PeriodStatusOpen, company: testCompanyID, setup: func(r *vrRepo, _ *recGuard) { r.entry.CompanyID = testCompanyID + 1 }, wantErr: shared.ErrJournalNotFound},
 		{name: "company zero", original: periods.PeriodStatusOpen, company: 0, wantErr: errCompanyRequired},
 		{name: "serialization failure on touch", original: periods.PeriodStatusOpen, company: testCompanyID, setup: func(r *vrRepo, _ *recGuard) { r.errs["TouchJournal"] = pgErr("40001", "") }, wantErr: shared.ErrConcurrentUpdate},
 		{name: "deadlock on touch", original: periods.PeriodStatusOpen, company: testCompanyID, setup: func(r *vrRepo, _ *recGuard) { r.errs["TouchJournal"] = pgErr("40P01", "") }, wantErr: shared.ErrConcurrentUpdate},
@@ -548,7 +541,7 @@ func TestServiceGet(t *testing.T) {
 	})
 	t.Run("foreign company is not found", func(t *testing.T) {
 		repo := newVRRepo(periods.PeriodStatusOpen)
-		repo.foreign = true
+		repo.entry.CompanyID = testCompanyID + 1
 		if _, err := NewService(repo, nil, nil).Get(context.Background(), testCompanyID, testEntryID); !errors.Is(err, shared.ErrJournalNotFound) {
 			t.Fatalf("want ErrJournalNotFound, got %v", err)
 		}

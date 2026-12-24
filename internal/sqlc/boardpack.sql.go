@@ -23,7 +23,7 @@ FROM accounts acc
 JOIN journal_lines jl ON jl.account_id = acc.id
 JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED'
 JOIN target_period tp ON TRUE
-WHERE COALESCE(jl.dim_company_id, 0) = $1 AND je.date <= tp.end_date
+WHERE je.company_id = $1 AND je.date <= tp.end_date
 GROUP BY acc.code, acc.name, acc.type
 HAVING COALESCE(SUM(CASE WHEN je.date < tp.start_date THEN (jl.debit - jl.credit) ELSE 0 END),0) <> 0
     OR COALESCE(SUM(CASE WHEN je.date BETWEEN tp.start_date AND tp.end_date THEN (jl.debit - jl.credit) ELSE 0 END),0) <> 0
@@ -31,8 +31,8 @@ ORDER BY acc.code
 `
 
 type AggregateAccountBalancesParams struct {
-	DimCompanyID pgtype.Int8 `json:"dim_company_id"`
-	ID           int64       `json:"id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+	ID        int64       `json:"id"`
 }
 
 type AggregateAccountBalancesRow struct {
@@ -45,7 +45,7 @@ type AggregateAccountBalancesRow struct {
 }
 
 func (q *Queries) AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error) {
-	rows, err := q.db.Query(ctx, aggregateAccountBalances, arg.DimCompanyID, arg.ID)
+	rows, err := q.db.Query(ctx, aggregateAccountBalances, arg.CompanyID, arg.ID)
 	if err != nil {
 		return nil, err
 	}

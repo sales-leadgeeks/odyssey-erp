@@ -23,6 +23,9 @@
     </header>
 
     <div class="page-content">
+        {{ with .Data.Unassigned }}
+        <div class="alert alert--warning mb-6"><span>{{ . }} jurnal lama tidak menyebut perusahaannya, jadi tidak ada dalam daftar dan laporan mana pun. Administrator dapat melengkapinya. / {{ . }} old journals do not say whose they are, so no list and no report has them. An administrator can complete them.</span></div>
+        {{ end }}
         <div class="card p-0 overflow-hidden">
             <div class="table-wrap">
                 <table class="table">

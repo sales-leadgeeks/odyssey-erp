@@ -72,6 +72,7 @@ SET status = 'POSTED',
     journal_entry_id = $3
 WHERE id = $1;
 
+-- By the company of the lines, so that what was eliminated before is taken off.
 -- name: SumAccountBalance :one
 SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::float8
 FROM journal_lines jl

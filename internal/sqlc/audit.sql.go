@@ -38,12 +38,7 @@ WHERE a.occurred_at >= $1 AND a.occurred_at < $2
   AND (a.entity <> 'account_security' OR (
         EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id = $6::bigint)
         AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id <> $6::bigint)))
-  AND (je.id IS NULL OR NOT EXISTS (
-        SELECT 1 FROM journal_lines jl
-        LEFT JOIN accounts ac ON ac.id = jl.account_id
-        WHERE jl.je_id = je.id
-          AND ((jl.dim_company_id IS NOT NULL AND jl.dim_company_id <> $6::bigint)
-            OR (ac.company_id IS NOT NULL AND ac.company_id <> $6::bigint))))
+  AND (je.id IS NULL OR je.company_id = $6::bigint)
 ORDER BY a.occurred_at DESC, a.id DESC
 LIMIT $7
 `
@@ -134,12 +129,7 @@ WHERE a.occurred_at >= $1 AND a.occurred_at < $2
   AND (a.entity <> 'account_security' OR (
         EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id = $6::bigint)
         AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id <> $6::bigint)))
-  AND (je.id IS NULL OR NOT EXISTS (
-        SELECT 1 FROM journal_lines jl
-        LEFT JOIN accounts ac ON ac.id = jl.account_id
-        WHERE jl.je_id = je.id
-          AND ((jl.dim_company_id IS NOT NULL AND jl.dim_company_id <> $6::bigint)
-            OR (ac.company_id IS NOT NULL AND ac.company_id <> $6::bigint))))
+  AND (je.id IS NULL OR je.company_id = $6::bigint)
 ORDER BY a.occurred_at DESC, a.id DESC
 LIMIT $8 OFFSET $7
 `
@@ -170,10 +160,7 @@ type AuditTimelineWindowRow struct {
 //
 //	(a) meta->>'company_id' is a positive integer other than C, or
 //	(b) the journal entry it resolves to (directly for entity
-//	    'journal_entries', or through source_links) is foreign to C: any line
-//	    tagged with dim_company_id <> C or posting to an account whose
-//	    company_id <> C. This is the EntryForeignToCompany predicate
-//	    (internal/accounting/journals/repository.go).
+//	    'journal_entries', or through source_links) is not C's.
 //
 // audit_logs has no company column, so rows with neither attribution stay
 // visible to every company, except those about the sign-ins and the protection of

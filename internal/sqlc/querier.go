@@ -50,10 +50,7 @@ type Querier interface {
 	// company C when it is explicitly another company's, that is when
 	//   (a) meta->>'company_id' is a positive integer other than C, or
 	//   (b) the journal entry it resolves to (directly for entity
-	//       'journal_entries', or through source_links) is foreign to C: any line
-	//       tagged with dim_company_id <> C or posting to an account whose
-	//       company_id <> C. This is the EntryForeignToCompany predicate
-	//       (internal/accounting/journals/repository.go).
+	//       'journal_entries', or through source_links) is not C's.
 	// audit_logs has no company column, so rows with neither attribution stay
 	// visible to every company, except those about the sign-ins and the protection of
 	// an account (entity 'account_security'): these are shown to the company of a user
@@ -984,6 +981,7 @@ type Querier interface {
 	SparePartProductVisible(ctx context.Context, arg SparePartProductVisibleParams) (bool, error)
 	// A warehouse links to a spare part when its branch belongs to the company.
 	SparePartWarehouseVisible(ctx context.Context, arg SparePartWarehouseVisibleParams) (bool, error)
+	// By the company of the lines, so that what was eliminated before is taken off.
 	SumAccountBalance(ctx context.Context, arg SumAccountBalanceParams) (float64, error)
 	SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error)
 	SupplierBelongsToCompany(ctx context.Context, arg SupplierBelongsToCompanyParams) (bool, error)

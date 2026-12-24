@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
@@ -20,6 +23,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
+	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
@@ -202,4 +206,55 @@ func modulesOfHooks(t *testing.T) []string {
 	}
 	sort.Strings(modules)
 	return modules
+}
+
+// TestAnEntryOfNobodyIsShownToNobody: entries of earlier releases that lead to no company
+// were in the reports of every company. The list of journals says that there are some.
+func TestAnEntryOfNobodyIsShownToNobody(t *testing.T) {
+	f := newHTTPSuiteFor(t, "v0.11-finance")
+	company, _, _ := f.company("A")
+	other, _, _ := f.company("B")
+	user := f.user("accountant", company, "finance.gl.view", "finance.gl.edit")
+	_, period := f.period(company, 2013, 5)
+	shared := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Shared','ASSET') RETURNING id`, "Z1"+f.suffix[8:])
+	theirs := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Theirs','ASSET',$2) RETURNING id`, "Z2"+f.suffix[8:], other)
+	service := journals.NewService(journals.NewRepository(f.pool), nil, nil)
+	day := time.Date(2013, 5, 5, 0, 0, 0, 0, time.UTC)
+	post := func(debit, credit int64, memo string) (journals.JournalEntry, error) {
+		return service.PostJournal(t.Context(), journals.PostingInput{CompanyID: company, PeriodID: period, Date: day, SourceModule: "SUITE", SourceID: uuid.New(), Memo: memo, PostedBy: user,
+			Lines: []journals.PostingLineInput{{AccountID: debit, Debit: 7}, {AccountID: credit, Credit: 7}}})
+	}
+	entry, err := post(shared, shared, "Ours "+f.suffix)
+	require.NoError(t, err)
+	_, err = post(shared, theirs, "Mixed "+f.suffix)
+	require.ErrorIs(t, err, accountingshared.ErrForeignAccount)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM journal_entries WHERE memo=$1`, "Mixed "+f.suffix))
+
+	c := f.signIn("accountant")
+	page := func(path string) (int, string) {
+		w := c.do(http.MethodGet, path, nil, nil)
+		return w.Code, w.Body.String()
+	}
+	_, list := page("/accounting/journals")
+	require.Contains(t, list, "Ours "+f.suffix)
+	// Another suite may have left some.
+	without := f.id(`SELECT COUNT(*) FROM journal_entries e WHERE company_id IS NULL AND EXISTS (SELECT 1 FROM journal_lines l WHERE l.je_id=e.id AND l.dim_company_id IS NULL)`)
+	require.Equal(t, without > 0, strings.Contains(list, "old journals"))
+	const balance = "/accounting/trial-balance?as_of=2013-05-31"
+	_, trial := page(balance)
+	require.Contains(t, trial, "7,00")
+
+	f.exec(`UPDATE journal_entries SET company_id=NULL WHERE id=$1`, entry.ID)
+	f.exec(`UPDATE journal_lines SET dim_company_id=NULL WHERE je_id=$1`, entry.ID)
+	_, list = page("/accounting/journals")
+	require.NotContains(t, list, "Ours "+f.suffix)
+	require.Contains(t, list, fmt.Sprintf("%d old journals do not say whose they are", without+1))
+	_, trial = page(balance)
+	require.NotContains(t, trial, "7,00")
+	code, _ := page(fmt.Sprintf("/accounting/journals/%d", entry.ID))
+	require.Equal(t, http.StatusNotFound, code)
+	for _, action := range []string{"void", "reverse"} {
+		w := c.do(http.MethodPost, fmt.Sprintf("/accounting/journals/%d/%s", entry.ID, action), url.Values{"reason": {"x"}, "override_date": {"2013-05-06"}}, nil)
+		require.Equal(t, http.StatusNotFound, w.Code, action)
+	}
 }

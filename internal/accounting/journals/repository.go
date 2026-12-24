@@ -20,6 +20,9 @@ import (
 // It also needs access to periods for transaction-safe checks.
 type Repository interface {
 	List(ctx context.Context, companyID int64) ([]JournalEntry, error)
+	// Unassigned counts the entries of earlier releases that do not say whose
+	// they are; no company sees them.
+	Unassigned(ctx context.Context) (int64, error)
 	// Tx Operations are internal or exposed via specific service methods
 	WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error
 }
@@ -43,10 +46,6 @@ type TxRepository interface {
 	// SourceEntry returns the entry posted for (module, ref),
 	// ErrJournalNotFound when there is none.
 	SourceEntry(ctx context.Context, module string, ref uuid.UUID) (int64, error)
-	// EntryForeignToCompany reports whether any line of the entry names another
-	// company through journal_lines.dim_company_id or accounts.company_id.
-	// NULL on either column is treated as shared.
-	EntryForeignToCompany(ctx context.Context, entryID, companyID int64) (bool, error)
 
 	// Period operations needed within journal transactions
 	GetPeriodForUpdate(ctx context.Context, periodID int64) (periods.Period, error)
@@ -62,9 +61,8 @@ func NewRepository(db *pgxpool.Pool) Repository {
 }
 
 func (r *repository) List(ctx context.Context, companyID int64) ([]JournalEntry, error) {
-	rows, err := r.db.Query(ctx, `SELECT id, number, period_id, date, source_module, source_id, memo, posted_by, posted_at, status, created_at, updated_at FROM journal_entries je
-		WHERE NOT EXISTS (SELECT 1 FROM journal_lines l JOIN accounts a ON a.id = l.account_id
-			WHERE l.je_id = je.id AND (l.dim_company_id <> $1 OR a.company_id <> $1)) ORDER BY number DESC`, companyID)
+	rows, err := r.db.Query(ctx, `SELECT id, number, period_id, date, source_module, source_id, memo, posted_by, posted_at, status, created_at, updated_at, company_id FROM journal_entries
+		WHERE company_id = $1 ORDER BY number DESC`, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +73,7 @@ func (r *repository) List(ctx context.Context, companyID int64) ([]JournalEntry,
 		var sourceID pgtype.UUID
 		var memo pgtype.Text
 		var postedBy pgtype.Int8
-		err := rows.Scan(&e.ID, &e.Number, &e.PeriodID, &e.Date, &e.SourceModule, &sourceID, &memo, &postedBy, &e.PostedAt, &e.Status, &e.CreatedAt, &e.UpdatedAt)
+		err := rows.Scan(&e.ID, &e.Number, &e.PeriodID, &e.Date, &e.SourceModule, &sourceID, &memo, &postedBy, &e.PostedAt, &e.Status, &e.CreatedAt, &e.UpdatedAt, &e.CompanyID)
 		if err != nil {
 			return nil, err
 		}
@@ -91,6 +89,14 @@ func (r *repository) List(ctx context.Context, companyID int64) ([]JournalEntry,
 		entries = append(entries, e)
 	}
 	return entries, rows.Err()
+}
+
+// Unassigned implements Repository.
+func (r *repository) Unassigned(ctx context.Context) (int64, error) {
+	var count int64
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM journal_entries je WHERE company_id IS NULL
+		AND EXISTS (SELECT 1 FROM journal_lines l WHERE l.je_id = je.id AND l.dim_company_id IS NULL)`).Scan(&count)
+	return count, err
 }
 
 func (r *repository) WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error {
@@ -137,9 +143,14 @@ VALUES ($1,$2,$3,$4,$5,$6,'POSTED',$7) RETURNING id, number, posted_at, created_
 func (r *txRepository) InsertJournalLines(ctx context.Context, entryID int64, lines []PostingLineInput) error {
 	for _, line := range lines {
 		debit, credit := decimalOrFloat(line.DebitDecimal, line.Debit), decimalOrFloat(line.CreditDecimal, line.Credit)
-		if _, err := r.tx.Exec(ctx, `INSERT INTO journal_lines (je_id, account_id, debit, credit, dim_company_id, dim_branch_id, dim_warehouse_id, department_id, cost_center_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, entryID, line.AccountID, debit, credit, nullIntPtr(line.CompanyID), nullIntPtr(line.BranchID), nullIntPtr(line.Warehouse), nullIntPtr(line.DepartmentID), nullIntPtr(line.CostCenterID)); err != nil {
+		// An account of another company would keep the line out of every report.
+		cmd, err := r.tx.Exec(ctx, `INSERT INTO journal_lines (je_id, account_id, debit, credit, dim_company_id, dim_branch_id, dim_warehouse_id, department_id, cost_center_id)
+SELECT $1,a.id,$3::numeric,$4::numeric,$5,$6,$7,$8,$9 FROM accounts a WHERE a.id=$2 AND (a.company_id IS NULL OR a.company_id=$5)`, entryID, line.AccountID, debit, credit, nullIntPtr(line.CompanyID), nullIntPtr(line.BranchID), nullIntPtr(line.Warehouse), nullIntPtr(line.DepartmentID), nullIntPtr(line.CostCenterID))
+		if err != nil {
 			return err
+		}
+		if cmd.RowsAffected() == 0 {
+			return fmt.Errorf("account %d: %w", line.AccountID, shared.ErrForeignAccount)
 		}
 	}
 	return nil
@@ -240,22 +251,6 @@ func (r *txRepository) SourceEntry(ctx context.Context, module string, ref uuid.
 		return 0, shared.ErrJournalNotFound
 	}
 	return id, err
-}
-
-// EntryForeignToCompany reports whether any line of the entry is tagged to
-// another company or posts to another company's account (NULL is shared).
-// This predicate MUST stay identical to the foreign_entries CTE built by
-// buildScopeSQL in internal/accounting/accounts/repository.go, which keeps
-// foreign entries out of Trial Balance, Balance Sheet, Cash Flow and P&L.
-func (r *txRepository) EntryForeignToCompany(ctx context.Context, entryID, companyID int64) (bool, error) {
-	var foreign bool
-	err := r.tx.QueryRow(ctx, `SELECT EXISTS(
-SELECT 1 FROM journal_lines jl
-LEFT JOIN accounts a ON a.id = jl.account_id
-WHERE jl.je_id=$1
-  AND ((jl.dim_company_id IS NOT NULL AND jl.dim_company_id <> $2)
-    OR (a.company_id IS NOT NULL AND a.company_id <> $2)))`, entryID, companyID).Scan(&foreign)
-	return foreign, err
 }
 
 // GetPeriodForUpdate locks a ledger period and returns its status. A period

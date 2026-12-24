@@ -257,8 +257,8 @@ func (r *Repository) GetVarianceSnapshot(ctx context.Context, id int64) (Varianc
 // AggregateAccountBalances returns per-account balances scoped to company and period.
 func (r *Repository) AggregateAccountBalances(ctx context.Context, companyID, periodID int64) ([]reports.AccountBalance, error) {
 	rows, err := r.queries.AggregateAccountBalances(ctx, sqlc.AggregateAccountBalancesParams{
-		DimCompanyID: int8FromInt64(companyID),
-		ID:           periodID, // Target period ID
+		CompanyID: int8FromInt64(companyID),
+		ID:        periodID, // Target period ID
 	})
 	if err != nil {
 		return nil, err

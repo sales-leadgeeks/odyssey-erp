@@ -17,13 +17,13 @@ FROM journal_lines jl
 JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED'
 JOIN accounts acc ON acc.id = jl.account_id
 JOIN accounting_periods ap ON ap.id = $1
-WHERE je.period_id = ap.period_id AND COALESCE(jl.dim_company_id, 0) = $2
+WHERE je.period_id = ap.period_id AND je.company_id = $2
 GROUP BY acc.code, acc.name
 `
 
 type AggregateBalancesParams struct {
-	ID           int64       `json:"id"`
-	DimCompanyID pgtype.Int8 `json:"dim_company_id"`
+	ID        int64       `json:"id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
 }
 
 type AggregateBalancesRow struct {
@@ -33,7 +33,7 @@ type AggregateBalancesRow struct {
 }
 
 func (q *Queries) AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error) {
-	rows, err := q.db.Query(ctx, aggregateBalances, arg.ID, arg.DimCompanyID)
+	rows, err := q.db.Query(ctx, aggregateBalances, arg.ID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
