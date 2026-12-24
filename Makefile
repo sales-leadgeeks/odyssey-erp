@@ -25,7 +25,7 @@ CERT_GO_CACHE?=/tmp/odyssey-cert-go-cache
 export APP_ENV?=development
 export PG_DSN?=postgres://odyssey:odyssey@localhost:5434/odyssey?sslmode=disable
 
-.PHONY: dev air lint vet vet-consol test build docs-check tenancy-check integration-test release-check pdf-release-check production-build-check production-release-check finance-sandbox-check midtrans-sandbox-certify migrate-guard migrate-up migrate-down migrate-up-remote migrate-down-remote migrate-status test-migrate sqlc-gen seed seed-production seed-phase3 seed-phase4 seed-realistic refresh-mv reports-demo pdf-sample export-demo fx-tools analytics-dashboard analytics-dashboard-pdf analytics-dashboard-csv prom-up grafana-load alert-test monitor-demo release-phase6
+.PHONY: dev air lint vet vet-consol test build docs-check tenancy-check integration-test live-check release-check pdf-release-check production-build-check production-release-check finance-sandbox-check midtrans-sandbox-certify migrate-guard migrate-up migrate-down migrate-up-remote migrate-down-remote migrate-status test-migrate sqlc-gen seed seed-production seed-phase3 seed-phase4 seed-realistic refresh-mv reports-demo pdf-sample export-demo fx-tools analytics-dashboard analytics-dashboard-pdf analytics-dashboard-csv prom-up grafana-load alert-test monitor-demo release-phase6
 
 dev:
 	docker compose up --build
@@ -67,6 +67,11 @@ build:
 # Narrow with RUN=<regexp>.
 integration-test:
 	$(GO_BIN) run ./scripts/integration -run '$(RUN)'
+
+# Renders a PDF with a real Gotenberg and delivers it through a real SMTP server.
+# Needs GOTENBERG_URL, SMTP_HOST, SMTP_PORT and MAILPIT_URL on this machine.
+live-check:
+	$(GO_BIN) test -tags live -count=1 ./internal/docmail
 
 docs-check:
 	bash scripts/check-docs.sh

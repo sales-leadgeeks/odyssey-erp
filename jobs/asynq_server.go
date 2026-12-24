@@ -58,6 +58,15 @@ type WorkerConfig struct {
 	// SalesOrderEmail enables the sales:order_email handler when its reader
 	// and renderer are set.
 	SalesOrderEmail SalesOrderEmailConfig
+	// DocumentEmail enables the documents:email handler the same way.
+	DocumentEmail DocumentEmailConfig
+}
+
+// DocumentEmailConfig wires the documents:email handler.
+type DocumentEmailConfig struct {
+	Reader   DocumentEmailReader
+	Renderer DocumentEmailRenderer
+	Mailer   PDFMailer
 }
 
 // SalesOrderEmailConfig wires the sales:order_email handler.
@@ -90,6 +99,9 @@ func NewWorker(cfg WorkerConfig) (*Worker, error) {
 	if cfg.RegisterBIExport && cfg.Analytics != nil && cfg.Connectors != nil {
 		biExportJob := NewBIExportJob(cfg.Analytics, cfg.Connectors)
 		mux.HandleFunc(TaskBIExport, biExportJob.Handle)
+	}
+	if cfg.DocumentEmail.Reader != nil && cfg.DocumentEmail.Renderer != nil {
+		mux.HandleFunc(TypeDocumentEmail, HandleDocumentEmailTask(cfg.Logger, cfg.DocumentEmail.Reader, cfg.DocumentEmail.Renderer, cfg.DocumentEmail.Mailer))
 	}
 	if cfg.SalesOrderEmail.Reader != nil && cfg.SalesOrderEmail.Renderer != nil {
 		mux.HandleFunc(TypeSalesOrderEmail, HandleSalesOrderEmailTask(cfg.Logger, cfg.SalesOrderEmail.Reader, cfg.SalesOrderEmail.Renderer, cfg.SalesOrderEmail.Mailer))

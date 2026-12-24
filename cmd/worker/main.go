@@ -39,6 +39,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/whatsapp"
 	"github.com/odyssey-erp/odyssey-erp/internal/consol"
 	"github.com/odyssey-erp/odyssey-erp/internal/crm"
+	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
@@ -440,6 +441,11 @@ func main() {
 	pdfClient := report.NewClient(cfg.GotenbergURL)
 	payrollRepo := payroll.NewRepository(pool)
 	payslipProcessor := payroll.NewPayslipProcessor(payrollRepo, pdfClient, mailClient)
+	documentRenderer, err := docmail.NewRenderer(pdfClient)
+	if err != nil {
+		logger.Error("init document email", slog.Any("error", err))
+		os.Exit(1)
+	}
 	salesOrderEmail, err := newSalesOrderEmailConfig(pool, pdfClient, mailClient)
 	if err != nil {
 		logger.Error("init sales order PDF renderer", slog.Any("error", err))
@@ -800,6 +806,7 @@ func main() {
 		Connectors:       connectorsService,
 		Cron:             workerCronForProfile(profile, cron),
 		SalesOrderEmail:  salesOrderEmail,
+		DocumentEmail:    jobs.DocumentEmailConfig{Reader: docmail.NewReader(pool), Renderer: documentRenderer, Mailer: mailClient},
 	})
 	if err != nil {
 		logger.Error("init worker", slog.Any("error", err))

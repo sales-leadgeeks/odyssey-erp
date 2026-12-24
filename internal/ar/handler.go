@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/hibiken/asynq"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
+	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
 // Handler manages AR endpoints.
@@ -26,7 +26,7 @@ type Handler struct {
 	csrf          *shared.CSRFManager
 	sessions      *shared.SessionManager
 	rbac          rbac.Middleware
-	asynqClient   *asynq.Client
+	documents     DocumentSender
 	creditNotePDF CreditNotePDFRenderer
 	notifications *notifications.Dispatcher
 	checkouts     CheckoutService
@@ -40,9 +40,15 @@ func (h *Handler) SetNotificationDispatcher(dispatcher *notifications.Dispatcher
 	h.notifications = dispatcher
 }
 
+// DocumentSender queues a document email and returns its recipient
+// (docmail.Sender).
+type DocumentSender interface {
+	Send(ctx context.Context, kind jobs.DocumentKind, companyID, documentID, userID int64) (string, error)
+}
+
 // NewHandler builds Handler instance.
-func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager, sessions *shared.SessionManager, rbac rbac.Middleware, asynqClient *asynq.Client, checkouts CheckoutService) *Handler {
-	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac, asynqClient: asynqClient, checkouts: checkouts}
+func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager, sessions *shared.SessionManager, rbac rbac.Middleware, documents DocumentSender, checkouts CheckoutService) *Handler {
+	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac, documents: documents, checkouts: checkouts}
 }
 
 // MountRoutes registers AR routes.
@@ -333,37 +339,17 @@ func (h *Handler) emailInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	invoice, err := h.service.GetARInvoiceWithDetails(r.Context(), ident.CompanyID, id)
-	if err != nil {
-		h.logger.Error("get AR invoice for email", slog.Any("error", err), slog.Int64("id", id))
-		h.redirectWithFlash(w, r, "/finance/ar/invoices/"+idStr, "error", "Failed to retrieve invoice")
+	if h.documents == nil {
+		h.redirectWithFlash(w, r, "/finance/ar/invoices/"+idStr, "error", "Email delivery is not configured")
 		return
 	}
-
-	// Ideally, fetch customer email from DB. Hardcoding for MVP fallback or using dummy.
-	customerEmail := "customer@example.com"
-
-	// Create email task payload
-	// Since we import 'github.com/odyssey-erp/odyssey-erp/internal/jobs' we can use jobs.NewEmailDeliveryTask
-	// But wait, importing jobs here creates a circular dependency if jobs imports ar.
-	// So we'll use a direct asynq task construction or put the payload in shared.
-	// For simplicity, we just use asynq directly.
-
-	payload := fmt.Sprintf(`{"to": ["%s"], "subject": "Invoice %s", "body_html": "<p>Please find attached your invoice.</p>"}`, customerEmail, invoice.Number)
-
-	if h.asynqClient != nil {
-		task := asynq.NewTask("email:deliver", []byte(payload))
-		_, err = h.asynqClient.EnqueueContext(r.Context(), task)
-		if err != nil {
-			h.logger.Error("enqueue email task", slog.Any("error", err))
-			h.redirectWithFlash(w, r, "/finance/ar/invoices/"+idStr, "error", "Failed to queue email")
-			return
-		}
-	} else {
-		h.logger.Warn("asynqClient is nil, email not sent")
+	email, err := h.documents.Send(r.Context(), jobs.DocumentARInvoice, ident.CompanyID, id, ident.UserID)
+	if err != nil {
+		h.logger.Warn("email AR invoice", slog.Any("error", err), slog.Int64("id", id))
+		h.redirectWithFlash(w, r, "/finance/ar/invoices/"+idStr, "error", shared.UserSafeMessage(err))
+		return
 	}
-
-	h.redirectWithFlash(w, r, "/finance/ar/invoices/"+idStr, "success", "Email successfully queued for delivery")
+	h.redirectWithFlash(w, r, "/finance/ar/invoices/"+idStr, "success", "Invoice akan dikirim ke "+email)
 }
 
 // listPayments shows payment list.

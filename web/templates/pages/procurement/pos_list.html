@@ -115,6 +115,11 @@
                                         <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
                                         <button type="submit" class="btn btn--sm btn--primary">Setujui / Approve</button>
                                     </form>
+                                    {{ else if eq .Status "APPROVED" }}
+                                    <form method="post" action="/procurement/pos/{{ .ID }}/email" class="inline-form">
+                                        <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                        <button type="submit" class="btn btn--sm btn--secondary">Kirim / Email</button>
+                                    </form>
                                     {{ else }}
                                     <span class="text-xs text-muted">—</span>
                                     {{ end }}

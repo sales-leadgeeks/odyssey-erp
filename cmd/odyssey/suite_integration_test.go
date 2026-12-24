@@ -22,6 +22,7 @@ type httpSuite struct {
 	router http.Handler
 	peer   int
 	suffix string
+	redis  string // address of the suite's queue
 }
 
 const suitePassword = "suite-password-1"
@@ -33,7 +34,7 @@ func newHTTPSuiteFor(t *testing.T, profile string) *httpSuite {
 	pool, err := pgxpool.New(context.Background(), os.Getenv("PG_DSN"))
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	return &httpSuite{t: t, pool: pool, router: router, suffix: fmt.Sprint(time.Now().UnixNano())}
+	return &httpSuite{t: t, pool: pool, router: router, suffix: fmt.Sprint(time.Now().UnixNano()), redis: os.Getenv("REDIS_ADDR")}
 }
 
 func (f *httpSuite) id(query string, args ...any) int64 {

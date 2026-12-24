@@ -24,6 +24,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   period close, the tax recapitulation, scheduled reports, bank statement
   import, the consolidation refresh, POS terminals and WMS bins. A test now
   plans every static statement in the module against the schema.
+- Emailing an AR invoice or a purchase order sent a note without attachment to a
+  fixed address. The worker now mails the customer or supplier the document as a
+  PDF; drafts and recipients without an address are refused on the spot.
+- The new-invoice and new-payment forms of AR posted to an address that only
+  answers GET.
 - Closing a period: a soft close can no longer reopen a hard-closed ledger, a
   close run can be cancelled and a soft-closed period reopened with a reason,
   and each step is audited.

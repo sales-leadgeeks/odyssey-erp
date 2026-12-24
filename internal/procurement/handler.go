@@ -1,8 +1,8 @@
 package procurement
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -10,30 +10,36 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/hibiken/asynq"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
+	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
 // Handler manages procurement endpoints.
 type Handler struct {
-	logger      *slog.Logger
-	service     *Service
-	templates   *view.Engine
-	csrf        *shared.CSRFManager
-	sessions    *shared.SessionManager
-	rbac        rbac.Middleware
-	asynqClient *asynq.Client
-	sourcing    *SourcingService
-	contracts   *ContractService
-	scorecards  *ScorecardService
+	logger     *slog.Logger
+	service    *Service
+	templates  *view.Engine
+	csrf       *shared.CSRFManager
+	sessions   *shared.SessionManager
+	rbac       rbac.Middleware
+	documents  DocumentSender
+	sourcing   *SourcingService
+	contracts  *ContractService
+	scorecards *ScorecardService
+}
+
+// DocumentSender queues a document email and returns its recipient
+// (docmail.Sender).
+type DocumentSender interface {
+	Send(ctx context.Context, kind jobs.DocumentKind, companyID, documentID, userID int64) (string, error)
 }
 
 // NewHandler builds Handler instance.
-func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager, sessions *shared.SessionManager, rbac rbac.Middleware, asynqClient *asynq.Client) *Handler {
-	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac, asynqClient: asynqClient}
+func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager, sessions *shared.SessionManager, rbac rbac.Middleware, documents DocumentSender) *Handler {
+	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac, documents: documents}
 }
 
 // SetSourcingService enables RFQ-to-award routes without changing the
@@ -419,23 +425,17 @@ func (h *Handler) emailPO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	supplierEmail := "supplier@example.com"
-
-	payload := fmt.Sprintf(`{"to": ["%s"], "subject": "Purchase Order %s", "body_html": "<p>Please find attached our purchase order.</p>"}`, supplierEmail, po.Number)
-
-	if h.asynqClient != nil {
-		task := asynq.NewTask("email:deliver", []byte(payload))
-		_, err = h.asynqClient.EnqueueContext(r.Context(), task)
-		if err != nil {
-			h.logger.Error("enqueue email task", slog.Any("error", err))
-			h.redirectWithFlash(w, r, "/procurement/pos", "error", "Failed to queue email")
-			return
-		}
-	} else {
-		h.logger.Warn("asynqClient is nil, email not sent")
+	if h.documents == nil {
+		h.redirectWithFlash(w, r, "/procurement/pos", "error", "Email delivery is not configured")
+		return
 	}
-
-	h.redirectWithFlash(w, r, "/procurement/pos", "success", "Email successfully queued for delivery")
+	email, err := h.documents.Send(r.Context(), jobs.DocumentPurchaseOrder, po.CompanyID, id, currentUser(r))
+	if err != nil {
+		h.logger.Warn("email PO", slog.Any("error", err), slog.Int64("id", id))
+		h.redirectWithFlash(w, r, "/procurement/pos", "error", shared.UserSafeMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, "/procurement/pos", "success", "PO "+po.Number+" akan dikirim ke "+email)
 }
 
 func (h *Handler) createGRN(w http.ResponseWriter, r *http.Request) {

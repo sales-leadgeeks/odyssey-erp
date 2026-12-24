@@ -11,7 +11,7 @@
     <div class="page-header__actions"><a href="/finance/ar/invoices" class="btn btn--secondary">Cancel</a></div>
 </header>
 
-<div class="page-content"><form method="post" class="card form-section" data-component="form" data-validate="true">
+<div class="page-content"><form method="post" action="/finance/ar/invoices" class="card form-section" data-component="form" data-validate="true">
     <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
 
     <div class="form-group">

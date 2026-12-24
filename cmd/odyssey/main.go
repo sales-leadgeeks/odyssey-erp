@@ -59,6 +59,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/crm"
 	"github.com/odyssey-erp/odyssey-erp/internal/dashboard"
 	deliveryorders "github.com/odyssey-erp/odyssey-erp/internal/delivery/orders"
+	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	documentshttp "github.com/odyssey-erp/odyssey-erp/internal/documents/http"
 	eliminationpkg "github.com/odyssey-erp/odyssey-erp/internal/elimination"
@@ -571,7 +572,8 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	arService.SetTaxService(taxService)
 	arService.SetTaxService(taxService)
 
-	arHandler := ar.NewHandler(logger, arService, templates, csrfManager, sessionManager, rbacMiddleware, jobClient.AsynqClient(), checkoutAdapter{svc: connectorsService})
+	documentSender := docmail.NewSender(dbpool, jobClient.AsynqClient())
+	arHandler := ar.NewHandler(logger, arService, templates, csrfManager, sessionManager, rbacMiddleware, documentSender, checkoutAdapter{svc: connectorsService})
 	arHandler.SetNotificationDispatcher(notificationDispatcher)
 
 	apRepo := ap.NewRepository(dbpool)
@@ -623,7 +625,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	}
 
 	inventoryHandler := inventory.NewHandler(logger, inventoryService, templates, csrfManager, sessionManager, rbacMiddleware, dbpool)
-	procurementHandler := procurement.NewHandler(logger, procurementService, templates, csrfManager, sessionManager, rbacMiddleware, jobClient.AsynqClient())
+	procurementHandler := procurement.NewHandler(logger, procurementService, templates, csrfManager, sessionManager, rbacMiddleware, documentSender)
 	procurementHandler.SetSourcingService(sourcingService)
 	procurementHandler.SetContractService(procurement.NewContractService(dbpool))
 	procurementHandler.SetScorecardService(procurement.NewScorecardService(dbpool))

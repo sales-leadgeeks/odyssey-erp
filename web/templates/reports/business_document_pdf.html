@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><title>{{ .Title }} {{ .Number }}</title><style>body{font-family:Arial,sans-serif;color:#0e0f11;margin:32px}header{display:flex;justify-content:space-between;border-bottom:2px solid #3b82f6;padding-bottom:16px}h1{font-size:24px;margin:0}h2{font-size:13px;text-transform:uppercase;color:#33404a;margin:24px 0 4px}p{margin:4px 0;color:#33404a}table{width:100%;border-collapse:collapse;margin-top:24px}caption{text-align:left;font-size:11px;color:#33404a;padding-bottom:6px}th,td{padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:left}th{font-size:11px;text-transform:uppercase;background:#f4f6f8}tr{break-inside:avoid}.num{text-align:right}.notes{white-space:pre-wrap}</style></head>
+<body><header><div><p>{{ .Issuer }}</p>{{ with .IssuerAddress }}<p>{{ . }}</p>{{ end }}<h1>{{ .Title }} {{ .Number }}</h1></div><div>{{ range .Fields }}<p>{{ .Label }}: {{ .Value }}</p>{{ end }}</div></header>
+<h2>{{ .PartyLabel }}</h2><p>{{ .Party }}</p>{{ range .PartyAddress }}<p>{{ . }}</p>{{ end }}
+<table><caption>{{ .Title }} {{ .Number }}</caption><thead><tr><th>Deskripsi / Description</th><th class="num">Jumlah / Qty</th><th class="num">Harga / Price</th><th class="num">Pajak / Tax</th><th class="num">Total</th></tr></thead><tbody>
+{{ range .Lines }}<tr><td>{{ .Description }}</td><td class="num">{{ .Quantity }}</td><td class="num">{{ .UnitPrice }}</td><td class="num">{{ .Tax }}</td><td class="num">{{ .Total }}</td></tr>{{ end }}
+{{ $currency := .Currency }}{{ range .Totals }}<tr><td colspan="4" class="num">{{ .Label }}</td><td class="num">{{ $currency }} {{ .Value }}</td></tr>{{ end }}
+</tbody></table>{{ with .Notes }}<h2>Catatan / Notes</h2><p class="notes">{{ . }}</p>{{ end }}</body></html>
