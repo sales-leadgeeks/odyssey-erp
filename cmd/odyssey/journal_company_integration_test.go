@@ -171,15 +171,89 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 	// Nobody can tell whose this one is.
 	lost := f.id(`INSERT INTO journal_entries(period_id,date,source_module,source_id,memo) VALUES($1,CURRENT_DATE,'AR.INVOICE',gen_random_uuid(),'x') RETURNING id`, period)
 	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit) VALUES($1,$2,1,0),($1,$3,0,1)`, lost, debit, credit)
-	migration, err := os.ReadFile("../../migrations/000176_journal_company_backfill.up.sql")
-	require.NoError(t, err)
-	backfill, _, found := strings.Cut(string(migration), "CREATE INDEX")
-	require.True(t, found)
 	for range 2 {
-		_, err = f.pool.Exec(t.Context(), backfill)
-		require.NoError(t, err)
+		f.findCompanies()
 		require.Equal(t, fmt.Sprintf("%s %d=-/-", want, lost), posted())
 	}
+}
+
+// findCompanies runs the statements of migration 000176 again, without the indexes.
+func (f *httpSuite) findCompanies() {
+	f.t.Helper()
+	migration, err := os.ReadFile("../../migrations/000176_journal_company_backfill.up.sql")
+	require.NoError(f.t, err)
+	backfill, _, found := strings.Cut(string(migration), "CREATE INDEX")
+	require.True(f.t, found)
+	_, err = f.pool.Exec(f.t.Context(), backfill)
+	require.NoError(f.t, err)
+}
+
+// TestOldJournalsGetTheirCompany: what earlier releases wrote and the hooks no longer do,
+// and what must not be guessed.
+func TestOldJournalsGetTheirCompany(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	first, _, _ := f.company("A")
+	second, _, _ := f.company("B")
+	user := f.user("poster", second)
+	account := func(name string, company any) int64 {
+		return f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Suite','ASSET',$2) RETURNING id`, name+f.suffix[8:], company)
+	}
+	shared, ofFirst, ofSecond := account("O1", nil), account("O2", first), account("O3", second)
+	department := f.id(`INSERT INTO departments(company_id,code,name) VALUES($1,$2,'Suite') RETURNING id`, second, "O"+f.suffix)
+	period := f.id(`SELECT id FROM periods WHERE CURRENT_DATE BETWEEN start_date AND end_date ORDER BY id LIMIT 1`)
+	entry := func(module, source string, account int64, company, department any) int64 {
+		id := f.id(`INSERT INTO journal_entries(period_id,date,source_module,source_id,memo) VALUES($1,CURRENT_DATE,$2,$3::uuid,'old') RETURNING id`, period, module, source)
+		f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id,department_id) VALUES($1,$2,5,0,$3,$4),($1,$2,0,5,NULL,NULL)`, id, account, company, department)
+		return id
+	}
+	any := func() string { return uuid.NewString() }
+
+	terminal := f.id(`INSERT INTO pos_terminals(company_id,code,name) VALUES($1,'T','T') RETURNING id`, second)
+	session := f.id(`INSERT INTO pos_sessions(company_id,terminal_id,cashier_id) VALUES($1,$2,$3) RETURNING id`, second, terminal, user)
+	ticket := f.id(`INSERT INTO pos_tickets(company_id,session_id,number,created_by) VALUES($1,$2,$3,$4) RETURNING id`, second, session, "OT"+f.suffix, user)
+	bank := f.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'Main','1','IDR',$2) RETURNING id`, second, shared)
+	booked, moved := any(), any()
+	transfer := entry("FINANCE.BANKING.TRANSFER", any(), shared, nil, nil)
+	f.exec(`INSERT INTO bank_transactions(id,bank_account_id,date,amount,description,status,gl_journal_id) VALUES($1::uuid,$3,CURRENT_DATE,5,'x','CLEARED',NULL),($2::uuid,$3,CURRENT_DATE,5,'x','CLEARED',$4)`, booked, moved, bank, transfer)
+	supplier := f.id(`INSERT INTO suppliers(code,name) VALUES($1,$1) RETURNING id`, "OS"+f.suffix)
+	mixed := f.id(`INSERT INTO ap_payments(number,supplier_id,amount) VALUES($1,$2,10) RETURNING id`, "OP"+f.suffix, supplier)
+	for _, company := range []int64{first, second} {
+		invoice := f.id(`INSERT INTO ap_invoices(number,supplier_id,company_id,total,status) VALUES($1,$2,$3,5,'POSTED') RETURNING id`, fmt.Sprint("OI", company, f.suffix), supplier, company)
+		f.exec(`INSERT INTO ap_payment_allocations(ap_payment_id,ap_invoice_id,amount) VALUES($1,$2,5)`, mixed, invoice)
+	}
+	key := func(text string) string { return uuid.NewSHA1(uuid.Nil, []byte(text)).String() }
+
+	manual := entry("MANUAL", any(), ofSecond, nil, nil)
+	cases := map[string]struct{ entry, company int64 }{
+		"a refund, whatever its account":          {entry("POS.REFUND", key(fmt.Sprint("POS:REFUND:", ticket)), ofFirst, nil, nil), second},
+		"a bank transaction":                      {entry("FINANCE.BANKING", booked, shared, nil, nil), second},
+		"a transfer":                              {transfer, second},
+		"a company on one line":                   {entry("MANUAL", any(), shared, second, nil), second},
+		"a department":                            {entry("MANUAL", any(), shared, nil, department), second},
+		"an account of a manual entry":            {manual, second},
+		"its reversal":                            {entry("MANUAL:REVERSAL", key(fmt.Sprint("journal-reversal:", manual)), ofSecond, nil, nil), second},
+		"a manual entry that says nothing":        {entry("MANUAL", any(), shared, nil, nil), 0},
+		"accounts of an automatic entry":          {entry("INVENTORY.ADJUSTMENT", any(), ofFirst, nil, nil), 0},
+		"a payment of invoices of two companies":  {entry("PROCUREMENT.AP_PAYMENT", key(fmt.Sprint("APPAY:", mixed)), shared, nil, nil), 0},
+		"a department of a line of another owner": {entry("MANUAL", any(), shared, first, department), 0},
+	}
+	f.findCompanies()
+	for name, want := range cases {
+		require.Equal(t, want.company, f.id(`SELECT COALESCE(company_id,0) FROM journal_entries WHERE id=$1`, want.entry), name)
+		if want.company > 0 {
+			require.Zero(t, f.id(`SELECT COUNT(*) FROM journal_lines WHERE je_id=$1 AND dim_company_id IS DISTINCT FROM $2`, want.entry, want.company), name)
+		}
+	}
+
+	// Voiding a document of an earlier release corrects the books in which its journal is.
+	open := cases["a payment of invoices of two companies"].entry
+	f.exec(`INSERT INTO source_links(module,ref_id,je_id) SELECT source_module,source_id,id FROM journal_entries WHERE id=$1`, open)
+	service := journals.NewService(journals.NewRepository(f.pool), nil, nil)
+	require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+		_, err := service.ReverseSourceInTx(t.Context(), tx, journals.SourceReversal{CompanyID: second, SourceModule: "PROCUREMENT.AP_PAYMENT", SourceID: uuid.MustParse(key(fmt.Sprint("APPAY:", mixed))), PeriodID: period, Date: time.Now(), PostedBy: user})
+		return err
+	}))
+	require.EqualValues(t, 2, f.id(`SELECT COUNT(DISTINCT e.id) FROM journal_entries e JOIN journal_lines l ON l.je_id=e.id AND l.dim_company_id=$2 WHERE e.company_id=$2 AND (e.id=$1 OR e.source_id=$3::uuid)`, open, second, key(fmt.Sprint("journal-reversal:", open))))
 }
 
 // modulesOfHooks reads from the source which journals the hooks post, so that a new one

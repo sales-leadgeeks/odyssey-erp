@@ -38,6 +38,9 @@ type TxRepository interface {
 	LinkSource(ctx context.Context, module string, ref uuid.UUID, entryID int64) error
 	GetJournalWithLines(ctx context.Context, entryID int64) (JournalEntry, []JournalLine, error)
 	UpdateJournalStatus(ctx context.Context, entryID int64, status JournalStatus) error
+	// AssignCompany says whose an entry of an earlier release is, on the entry and
+	// its lines.
+	AssignCompany(ctx context.Context, entryID, companyID int64) error
 	// TouchJournal writes the journal_entries row (updated_at only) so that a
 	// concurrent void/reverse of the same entry conflicts under REPEATABLE READ.
 	TouchJournal(ctx context.Context, entryID int64) error
@@ -224,6 +227,14 @@ func (r *txRepository) UpdateJournalStatus(ctx context.Context, entryID int64, s
 		return shared.ErrJournalNotFound
 	}
 	return nil
+}
+
+func (r *txRepository) AssignCompany(ctx context.Context, entryID, companyID int64) error {
+	if _, err := r.tx.Exec(ctx, `UPDATE journal_entries SET company_id=$2, updated_at=NOW() WHERE id=$1 AND company_id IS NULL`, entryID, companyID); err != nil {
+		return err
+	}
+	_, err := r.tx.Exec(ctx, `UPDATE journal_lines SET dim_company_id=$2 WHERE je_id=$1 AND dim_company_id IS NULL`, entryID, companyID)
+	return err
 }
 
 func (r *txRepository) TouchJournal(ctx context.Context, entryID int64) error {

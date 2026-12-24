@@ -230,7 +230,8 @@ func (s *Service) PostJournalInTx(ctx context.Context, dbtx pgx.Tx, input Postin
 
 // SourceReversal takes back the journal of a document that has been voided.
 type SourceReversal struct {
-	// CompanyID is used when the journal does not say whose it is.
+	// CompanyID is that of the document. A journal of an earlier release that does not
+	// say whose it is gets it, so that both entries are in the same books.
 	CompanyID    int64
 	SourceModule string
 	SourceID     uuid.UUID
@@ -258,8 +259,11 @@ func (s *Service) ReverseSourceInTx(ctx context.Context, dbtx pgx.Tx, in SourceR
 		return JournalEntry{}, err
 	}
 	company := original.CompanyID
-	if company == 0 { // of an earlier release
+	if company == 0 && in.CompanyID > 0 {
 		company = in.CompanyID
+		if err := tx.AssignCompany(ctx, original.ID, company); err != nil {
+			return JournalEntry{}, err
+		}
 	}
 	return s.PostJournalInTx(ctx, dbtx, PostingInput{
 		CompanyID: company, PeriodID: in.PeriodID, Date: in.Date, Memo: defaultReversalMemo(in.Memo, original.Number), PostedBy: in.PostedBy,

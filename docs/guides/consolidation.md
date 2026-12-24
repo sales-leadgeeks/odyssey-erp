@@ -32,7 +32,8 @@ user who works in all of its enabled members, while working in one of them.
 Intercompany balances are not eliminated by these pages: post them with an elimination run
 (`/eliminations/runs`). Its journal belongs to neither company; it is part of a statement
 that has both, and of no other. A run compares two balances as they are in the books, so
-both companies have to keep them in one currency; eliminate others with a journal by hand.
+both companies have to keep them in one currency. For others, enter a manual journal in each
+company, against a clearing account that is mapped to the same group account in both.
 
 ## Known limits
 

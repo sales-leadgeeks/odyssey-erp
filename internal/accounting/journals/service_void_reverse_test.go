@@ -597,3 +597,5 @@ func TestMapVoidReverseError(t *testing.T) {
 func (*vrTx) SourceEntry(context.Context, string, uuid.UUID) (int64, error) {
 	return 0, shared.ErrJournalNotFound
 }
+
+func (*vrTx) AssignCompany(context.Context, int64, int64) error { return nil }

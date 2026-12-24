@@ -140,3 +140,5 @@ func TestPostJournalAllowsSoftClosedPeriod(t *testing.T) {
 func (stubTx) SourceEntry(context.Context, string, uuid.UUID) (int64, error) {
 	return 0, shared.ErrJournalNotFound
 }
+
+func (stubTx) AssignCompany(context.Context, int64, int64) error { return nil }

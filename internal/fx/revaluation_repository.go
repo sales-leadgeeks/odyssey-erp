@@ -45,7 +45,7 @@ UNION ALL
 SELECT 'AP_INVOICE', i.id, i.currency, COALESCE(i.base_currency,co.base_currency,'IDR'),
        (i.total-COALESCE(SUM(pa.amount),0))::text,
        ((i.total-COALESCE(SUM(pa.amount),0))*COALESCE(i.fx_rate,1))::text
-FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN companies co ON co.id=s.company_id LEFT JOIN ap_payment_allocations pa ON pa.ap_invoice_id=i.id AND pa.created_at <= $1
+FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN companies co ON co.id=COALESCE(i.company_id,s.company_id) LEFT JOIN ap_payment_allocations pa ON pa.ap_invoice_id=i.id AND pa.created_at <= $1
 WHERE i.status='POSTED' AND i.posted_at <= $1 AND i.currency<>COALESCE(i.base_currency,co.base_currency,'IDR')
 GROUP BY i.id, co.id HAVING (i.total-COALESCE(SUM(pa.amount),0)) > 0`, asOf)
 	if err != nil {
