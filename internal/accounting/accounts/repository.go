@@ -146,16 +146,27 @@ func (r *repository) List(ctx context.Context, companyID int64) ([]Account, erro
 }
 
 func (r *repository) ListBalances(ctx context.Context, scope reports.BalanceScope) ([]reports.AccountBalance, error) {
-	// Simple aggregation of POSTED journal lines (VOID entries are excluded; accounts without lines are kept). In a production app, we'd use a summary table or MV.
+	// VOID entries are excluded; accounts without lines are kept.
 	// The scope's entry conditions sit in the inner join's ON clause, inside
 	// the parentheses: an outer WHERE on jl/je would turn the LEFT JOIN into an
 	// inner join and drop visible accounts that have no qualifying lines.
 	sc := buildScopeSQL(scope, nil)
+	opening, debit, credit, earlier := "0", "SUM(jl.debit)", "SUM(jl.credit)", "0"
+	if !scope.From.IsZero() {
+		sc.Args = append(sc.Args, scope.From, scope.YearStart)
+		from, year := fmt.Sprintf("$%d::date", len(sc.Args)-1), fmt.Sprintf("$%d::date", len(sc.Args))
+		const result = "a.type IN ('REVENUE','EXPENSE')"
+		opening = "SUM(jl.debit - jl.credit) FILTER (WHERE je.date < " + from + " AND NOT (" + result + " AND je.date < " + year + "))"
+		debit += " FILTER (WHERE je.date >= " + from + ")"
+		credit += " FILTER (WHERE je.date >= " + from + ")"
+		earlier = "SUM(jl.debit - jl.credit) FILTER (WHERE " + result + " AND je.date < " + year + ")"
+	}
 	rows, err := r.db.Query(ctx, sc.CTE+`
 		SELECT a.id, a.code, a.name, a.type,
-		       0.0 AS opening,
-		       COALESCE(SUM(jl.debit), 0)::double precision AS debit,
-		       COALESCE(SUM(jl.credit), 0)::double precision AS credit
+		       COALESCE(`+opening+`, 0)::double precision AS opening,
+		       COALESCE(`+debit+`, 0)::double precision AS debit,
+		       COALESCE(`+credit+`, 0)::double precision AS credit,
+		       COALESCE(SUM(`+earlier+`) OVER (), 0)::double precision AS earlier
 		FROM accounts a
 		LEFT JOIN (
 			journal_lines jl
@@ -171,13 +182,17 @@ func (r *repository) ListBalances(ctx context.Context, scope reports.BalanceScop
 	defer rows.Close()
 
 	var balances []reports.AccountBalance
+	var carried float64 // the same in every row
 	for rows.Next() {
 		var b reports.AccountBalance
-		err := rows.Scan(&b.ID, &b.Code, &b.Name, &b.Type, &b.Opening, &b.Debit, &b.Credit)
+		err := rows.Scan(&b.ID, &b.Code, &b.Name, &b.Type, &b.Opening, &b.Debit, &b.Credit, &carried)
 		if err != nil {
 			return nil, err
 		}
 		balances = append(balances, b)
+	}
+	if carried != 0 {
+		balances = append(balances, reports.EarlierEarnings(carried))
 	}
 	return balances, rows.Err()
 }

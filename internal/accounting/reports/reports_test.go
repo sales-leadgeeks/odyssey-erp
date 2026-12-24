@@ -1,7 +1,9 @@
 package reports
 
 import (
+	"slices"
 	"testing"
+	"time"
 )
 
 func TestBuildTrialBalance(t *testing.T) {
@@ -48,24 +50,48 @@ func TestBuildProfitAndLoss(t *testing.T) {
 	}
 }
 
+// Every section is positive in its usual direction, and the sides are equal because the
+// earnings, of this year and earlier ones, belong to the owners.
 func TestBuildBalanceSheet(t *testing.T) {
 	accounts := []AccountBalance{
-		{Code: "1000", Name: "Cash", Type: "ASSET", Opening: 0, Debit: 100, Credit: 20},
-		{Code: "2000", Name: "AP", Type: "LIABILITY", Opening: 0, Debit: 10, Credit: 40},
-		{Code: "3000", Name: "Equity", Type: "EQUITY", Opening: 500, Debit: 0, Credit: 0},
+		{Code: "1000", Name: "Cash", Type: "ASSET", Opening: 600, Debit: 100, Credit: 20},
+		{Code: "2000", Name: "AP", Type: "LIABILITY", Opening: 5, Debit: 10, Credit: 40},
+		{Code: "3000", Name: "Equity", Type: "EQUITY", Opening: -500},
+		{Code: "4000", Name: "Sales", Type: "REVENUE", Credit: 70},
+		{Code: "5000", Name: "Rent", Type: "EXPENSE", Debit: 20},
+		EarlierEarnings(-105),
 	}
-
 	bs := BuildBalanceSheet(accounts)
-	if bs.Assets.Total != 80 {
-		t.Fatalf("expected assets 80 got %v", bs.Assets.Total)
+	if bs.Assets.Total != 680 || bs.Liabilities.Total != 25 || bs.Equity.Total != 655 || bs.TotalLiabilitiesAndEquity != 680 || bs.Difference != 0 {
+		t.Fatalf("balance sheet = %#v", bs)
 	}
-	if bs.Liabilities.Total != -30 {
-		t.Fatalf("expected liabilities -30 got %v", bs.Liabilities.Total)
+	var equity []float64
+	for _, row := range bs.Equity.Accounts {
+		equity = append(equity, row.Balance)
 	}
-	if bs.Equity.Total != 500 {
-		t.Fatalf("expected equity 500 got %v", bs.Equity.Total)
+	if !slices.Equal(equity, []float64{500, 105, 50}) {
+		t.Fatalf("equity = %#v", bs.Equity.Accounts)
 	}
-	if bs.TotalLiabilitiesAndEquity != 470 {
-		t.Fatalf("expected total L+E 470 got %v", bs.TotalLiabilitiesAndEquity)
+	accounts[0].Debit++
+	if got := BuildBalanceSheet(accounts).Difference; got != 1 {
+		t.Fatalf("difference = %v", got)
+	}
+}
+
+func TestYearStart(t *testing.T) {
+	for _, tc := range []struct {
+		day   string
+		month int
+		want  string
+	}{
+		{"2026-06-30", 1, "2026-01-01"}, {"2026-06-30", 7, "2025-07-01"}, {"2026-07-01", 7, "2026-07-01"}, {"2026-01-01", 1, "2026-01-01"}, {"2024-02-29", 12, "2023-12-01"},
+	} {
+		day, err := time.Parse(time.DateOnly, tc.day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := YearStart(day, tc.month).Format(time.DateOnly); got != tc.want {
+			t.Errorf("YearStart(%s, %d) = %s", tc.day, tc.month, got)
+		}
 	}
 }

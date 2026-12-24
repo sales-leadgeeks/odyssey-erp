@@ -94,8 +94,8 @@ func (q *Queries) CreateCategory(ctx context.Context, arg CreateCategoryParams) 
 }
 
 const createCompany = `-- name: CreateCompany :one
-INSERT INTO companies (code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO companies (code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month)
+VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::smallint, 1))
 RETURNING id, code, name, address, tax_id, created_at, updated_at
 `
 
@@ -107,6 +107,7 @@ type CreateCompanyParams struct {
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	ArReminderIntervalDays pgtype.Int4        `json:"ar_reminder_interval_days"`
+	FiscalYearStartMonth   pgtype.Int2        `json:"fiscal_year_start_month"`
 }
 
 type CreateCompanyRow struct {
@@ -128,6 +129,7 @@ func (q *Queries) CreateCompany(ctx context.Context, arg CreateCompanyParams) (C
 		arg.CreatedAt,
 		arg.UpdatedAt,
 		arg.ArReminderIntervalDays,
+		arg.FiscalYearStartMonth,
 	)
 	var i CreateCompanyRow
 	err := row.Scan(
@@ -548,7 +550,7 @@ func (q *Queries) GetWarehouse(ctx context.Context, id int64) (Warehouse, error)
 
 const mdGetCompany = `-- name: MdGetCompany :one
 
-SELECT id, code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days
+SELECT id, code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month
 FROM companies WHERE id = $1
 `
 
@@ -561,6 +563,7 @@ type MdGetCompanyRow struct {
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	ArReminderIntervalDays pgtype.Int4        `json:"ar_reminder_interval_days"`
+	FiscalYearStartMonth   int16              `json:"fiscal_year_start_month"`
 }
 
 // =============================================================================
@@ -578,6 +581,7 @@ func (q *Queries) MdGetCompany(ctx context.Context, id int64) (MdGetCompanyRow, 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ArReminderIntervalDays,
+		&i.FiscalYearStartMonth,
 	)
 	return i, err
 }
@@ -646,7 +650,8 @@ func (q *Queries) UpdateCategory(ctx context.Context, arg UpdateCategoryParams) 
 
 const updateCompany = `-- name: UpdateCompany :exec
 UPDATE companies 
-SET code = $1, name = $2, address = $3, tax_id = $4, updated_at = $5, ar_reminder_interval_days = $7
+SET code = $1, name = $2, address = $3, tax_id = $4, updated_at = $5, ar_reminder_interval_days = $7,
+    fiscal_year_start_month = COALESCE($8::smallint, fiscal_year_start_month)
 WHERE id = $6
 `
 
@@ -658,6 +663,7 @@ type UpdateCompanyParams struct {
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	ID                     int64              `json:"id"`
 	ArReminderIntervalDays pgtype.Int4        `json:"ar_reminder_interval_days"`
+	FiscalYearStartMonth   pgtype.Int2        `json:"fiscal_year_start_month"`
 }
 
 func (q *Queries) UpdateCompany(ctx context.Context, arg UpdateCompanyParams) error {
@@ -669,6 +675,7 @@ func (q *Queries) UpdateCompany(ctx context.Context, arg UpdateCompanyParams) er
 		arg.UpdatedAt,
 		arg.ID,
 		arg.ArReminderIntervalDays,
+		arg.FiscalYearStartMonth,
 	)
 	return err
 }

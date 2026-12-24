@@ -25,6 +25,12 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   `DISPATCHED` with shipments that never started are found with
   `SELECT l.id, l.load_number FROM loads l WHERE l.status = 'DISPATCHED'`; set them back to
   `READY` and dispatch them again.
+- The balance sheet includes the earnings of this and earlier years, shows liabilities and
+  equity as positive amounts, and warns when the two sides differ. The trial balance and the
+  cash flow statement start with the fiscal year and have an opening balance; both can be
+  asked for other days. Amounts are in the base currency of the company. Migration `000173`
+  adds the month in which the fiscal year of a company starts; it is January unless changed
+  ([policy](reference/period-policy.md#year-end)).
 - Bank transfers work, also between currencies, and are posted with their entries or not
   at all. A statement is shown before it is imported, and its rows can be posted, matched
   with what was recorded before, or reconciled ([guide](guides/banking.md)). Migration

@@ -95,7 +95,11 @@ func (h *Handler) handleTrialBalancePDF(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	scope, ok := h.reportScope(w, r)
-	if !ok || !reportAsOf(w, r, &scope) {
+	if !ok {
+		return
+	}
+	books, ok := h.reportYear(w, r, &scope)
+	if !ok {
 		return
 	}
 	balances, err := h.accountService.ListBalances(r.Context(), scope)
@@ -109,6 +113,8 @@ func (h *Handler) handleTrialBalancePDF(w http.ResponseWriter, r *http.Request) 
 	vm := reports.TrialBalanceViewModel{
 		CompanyName: h.reportCompanyName(r.Context(), scope.CompanyID),
 		PeriodLabel: h.asOfPeriodLabel(scope),
+		From:        scope.From.Format("02 Jan 2006"),
+		Currency:    books.Currency,
 		BranchName:  "All",
 		Report:      reports.BuildTrialBalance(balances),
 	}
@@ -120,7 +126,11 @@ func (h *Handler) handleBalanceSheetPDF(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	scope, ok := h.reportScope(w, r)
-	if !ok || !reportAsOf(w, r, &scope) {
+	if !ok {
+		return
+	}
+	books, ok := h.reportYear(w, r, &scope)
+	if !ok {
 		return
 	}
 	balances, err := h.accountService.ListBalances(r.Context(), scope)
@@ -134,6 +144,7 @@ func (h *Handler) handleBalanceSheetPDF(w http.ResponseWriter, r *http.Request) 
 	vm := reports.BalanceSheetViewModel{
 		CompanyName: h.reportCompanyName(r.Context(), scope.CompanyID),
 		PeriodLabel: h.asOfPeriodLabel(scope),
+		Currency:    books.Currency,
 		BranchName:  "All",
 		Report:      reports.BuildBalanceSheet(balances),
 	}

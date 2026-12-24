@@ -96,7 +96,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		Address: r.PostFormValue("address"),
 		TaxID:   r.PostFormValue("tax_id"),
 
-		ARReminderDays: reminderDaysField(r),
+		ARReminderDays:  reminderDaysField(r),
+		FiscalYearStart: fiscalYearStartField(r),
 	}
 
 	created, err := h.service.Create(r.Context(), company)
@@ -110,6 +111,20 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.redirectWithFlash(w, r, "/masterdata/companies/"+strconv.FormatInt(created.ID, 10), "success", "Company created successfully")
+}
+
+// fiscalYearStartField reads the month in which the fiscal year starts. A form without it
+// leaves it as it is; what is not a month is refused by the validation.
+func fiscalYearStartField(r *http.Request) int {
+	raw := strings.TrimSpace(r.PostFormValue("fiscal_year_start"))
+	if raw == "" {
+		return 0
+	}
+	month, err := strconv.Atoi(raw)
+	if err != nil || month == 0 {
+		return -1
+	}
+	return month
 }
 
 // reminderDaysField reads the optional interval. Text that is not a number
@@ -164,7 +179,8 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		Address: r.PostFormValue("address"),
 		TaxID:   r.PostFormValue("tax_id"),
 
-		ARReminderDays: reminderDaysField(r),
+		ARReminderDays:  reminderDaysField(r),
+		FiscalYearStart: fiscalYearStartField(r),
 	}
 
 	err = h.service.Update(r.Context(), id, company)

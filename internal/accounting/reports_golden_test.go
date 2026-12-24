@@ -31,8 +31,8 @@ func (goldenRepo) ListBalances(context.Context, reports.BalanceScope) ([]reports
 	return []reports.AccountBalance{
 		{ID: 1, Code: "1100", Name: "Kas", Type: "ASSET", Opening: 1000, Debit: 5000, Credit: 1500},
 		{ID: 2, Code: "1200", Name: "Piutang Usaha", Type: "ASSET", Debit: 2500, Credit: 500},
-		{ID: 3, Code: "2100", Name: "Utang Usaha", Type: "LIABILITY", Opening: 500, Debit: 300, Credit: 1800},
-		{ID: 4, Code: "3100", Name: "Modal", Type: "EQUITY", Opening: 500, Credit: 2000},
+		{ID: 3, Code: "2100", Name: "Utang Usaha", Type: "LIABILITY", Opening: -500, Debit: 300, Credit: 1800},
+		{ID: 4, Code: "3100", Name: "Modal", Type: "EQUITY", Opening: -500, Credit: 2000},
 		{ID: 5, Code: "4100", Name: "Pendapatan", Type: "REVENUE", Credit: 3000},
 		{ID: 6, Code: "5100", Name: "Beban Operasional", Type: "EXPENSE", Debit: 1000},
 	}, nil

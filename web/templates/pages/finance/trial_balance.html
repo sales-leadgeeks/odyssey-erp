@@ -8,11 +8,17 @@
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
-            <h1 class="page-title">Trial balance</h1>
-            <p class="page-subtitle">Account balances for the selected period.</p>
+            <h1 class="page-title">Neraca saldo / Trial balance</h1>
+            <p class="page-subtitle"><span>Dari / From</span> {{ formatDate .Data.From }} <span>sampai / up to</span> {{ formatDate .Data.AsOf }}</p>
         </div>
-        <a class="btn btn--secondary" href="/accounting/finance/reports/trial-balance/pdf{{ if .Data.AsOfValue }}?as_of={{ .Data.AsOfValue }}{{ end }}">Download PDF</a>
+        <a class="btn btn--secondary" href="/accounting/finance/reports/trial-balance/pdf?from={{ .Data.FromValue }}{{ if .Data.AsOfValue }}&amp;as_of={{ .Data.AsOfValue }}{{ end }}">Download PDF</a>
     </header>
+
+    <form class="card form-grid mb-6" method="get" action="/accounting/trial-balance">
+        <label class="form-group"><span class="form-label">Dari / From</span><input class="form-input" type="date" name="from" value="{{ .Data.FromValue }}"></label>
+        <label class="form-group"><span class="form-label">Sampai / Up to</span><input class="form-input" type="date" name="as_of" value="{{ formatDateInput .Data.AsOf }}"></label>
+        <div class="form-group form-group--actions"><button class="btn btn--secondary" type="submit">Tampilkan / Show</button></div>
+    </form>
 
     {{ if .Data.Report.Groups }}
     <div class="card card-table table-responsive">
@@ -34,29 +40,29 @@
                 </tr>
                 {{ range .Accounts }}
                 <tr>
-                    <td class="table-cell--indented">{{ .Code }} — {{ .Name }}</td>
-                    <td class="numeric-right">{{ .Opening | formatCurrency "IDR" }}</td>
-                    <td class="numeric-right">{{ .Debit | formatCurrency "IDR" }}</td>
-                    <td class="numeric-right">{{ .Credit | formatCurrency "IDR" }}</td>
-                    <td class="numeric-right">{{ .Closing | formatCurrency "IDR" }}</td>
+                    <td class="table-cell--indented">{{ with .Code }}{{ . }} — {{ end }}{{ .Name }}</td>
+                    <td class="numeric-right">{{ .Opening | formatCurrency $.Data.Currency }}</td>
+                    <td class="numeric-right">{{ .Debit | formatCurrency $.Data.Currency }}</td>
+                    <td class="numeric-right">{{ .Credit | formatCurrency $.Data.Currency }}</td>
+                    <td class="numeric-right">{{ .Closing | formatCurrency $.Data.Currency }}</td>
                 </tr>
                 {{ end }}
                 <tr class="font-bold">
                     <td>Subtotal {{ .Key }}</td>
-                    <td class="numeric-right">{{ .Opening | formatCurrency "IDR" }}</td>
-                    <td class="numeric-right">{{ .Debit | formatCurrency "IDR" }}</td>
-                    <td class="numeric-right">{{ .Credit | formatCurrency "IDR" }}</td>
-                    <td class="numeric-right">{{ .Closing | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .Opening | formatCurrency $.Data.Currency }}</td>
+                    <td class="numeric-right">{{ .Debit | formatCurrency $.Data.Currency }}</td>
+                    <td class="numeric-right">{{ .Credit | formatCurrency $.Data.Currency }}</td>
+                    <td class="numeric-right">{{ .Closing | formatCurrency $.Data.Currency }}</td>
                 </tr>
                 {{ end }}
             </tbody>
             <tfoot>
                 <tr class="font-bold">
                     <td>Total</td>
-                    <td class="numeric-right">{{ .Data.Report.TotalOpening | formatCurrency "IDR" }}</td>
-                    <td class="numeric-right">{{ .Data.Report.TotalDebit | formatCurrency "IDR" }}</td>
-                    <td class="numeric-right">{{ .Data.Report.TotalCredit | formatCurrency "IDR" }}</td>
-                    <td class="numeric-right">{{ .Data.Report.TotalClosing | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .Data.Report.TotalOpening | formatCurrency $.Data.Currency }}</td>
+                    <td class="numeric-right">{{ .Data.Report.TotalDebit | formatCurrency $.Data.Currency }}</td>
+                    <td class="numeric-right">{{ .Data.Report.TotalCredit | formatCurrency $.Data.Currency }}</td>
+                    <td class="numeric-right">{{ .Data.Report.TotalClosing | formatCurrency $.Data.Currency }}</td>
                 </tr>
             </tfoot>
         </table>

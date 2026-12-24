@@ -19,7 +19,7 @@
     {{ $data := .Data }}
     <header>
         <h1 id="balance-sheet-report-title">{{ $data.CompanyName }}</h1>
-        <p>Balance Sheet · Period {{ $data.PeriodLabel }} · Branch {{ $data.BranchName }}</p>
+        <p>Balance Sheet · Period {{ $data.PeriodLabel }} · Branch {{ $data.BranchName }} · {{ $data.Currency }}</p>
     </header>
     <section>
         <h2>Assets</h2>
@@ -27,7 +27,7 @@
             <tbody>
             {{ range $row := $data.Report.Assets.Accounts }}
                 <tr>
-                    <td>{{ $row.Code }} – {{ $row.Name }}</td>
+                    <td>{{ with $row.Code }}{{ . }} – {{ end }}{{ $row.Name }}</td>
                     <td class="numeric">{{ printf "%.2f" $row.Balance }}</td>
                 </tr>
             {{ end }}
@@ -46,7 +46,7 @@
             <tbody>
             {{ range $row := $data.Report.Liabilities.Accounts }}
                 <tr>
-                    <td>{{ $row.Code }} – {{ $row.Name }}</td>
+                    <td>{{ with $row.Code }}{{ . }} – {{ end }}{{ $row.Name }}</td>
                     <td class="numeric">{{ printf "%.2f" $row.Balance }}</td>
                 </tr>
             {{ end }}
@@ -65,7 +65,7 @@
             <tbody>
             {{ range $row := $data.Report.Equity.Accounts }}
                 <tr>
-                    <td>{{ $row.Code }} – {{ $row.Name }}</td>
+                    <td>{{ with $row.Code }}{{ . }} – {{ end }}{{ $row.Name }}</td>
                     <td class="numeric">{{ printf "%.2f" $row.Balance }}</td>
                 </tr>
             {{ end }}

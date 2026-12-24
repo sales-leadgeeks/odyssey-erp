@@ -47,10 +47,10 @@
                 {{ range .Data.Report.Revenue }}
                 <tr>
                     <td class="table-cell--indented">{{ .AccountCode }} - {{ .AccountName }}</td>
-                    <td class="numeric-right">{{ .Budget | formatCurrency "IDR" }}</td>
-                    <td class="numeric-right">{{ .Actual | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .Budget | formatCurrency $.Data.Currency }}</td>
+                    <td class="numeric-right">{{ .Actual | formatCurrency $.Data.Currency }}</td>
                     <td class="numeric-right {{ if gt .Variance 0.0 }}text-success{{ else }}text-danger{{ end }}">
-                        {{ .Variance | formatCurrency "IDR" }}
+                        {{ .Variance | formatCurrency $.Data.Currency }}
                     </td>
                     <td class="numeric-right">{{ .VariancePct | formatDecimal }}%</td>
                 </tr>
@@ -67,10 +67,10 @@
                 {{ range .Data.Report.Expense }}
                 <tr>
                     <td class="table-cell--indented">{{ .AccountCode }} - {{ .AccountName }}</td>
-                    <td class="numeric-right">{{ .Budget | formatCurrency "IDR" }}</td>
-                    <td class="numeric-right">{{ .Actual | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .Budget | formatCurrency $.Data.Currency }}</td>
+                    <td class="numeric-right">{{ .Actual | formatCurrency $.Data.Currency }}</td>
                     <td class="numeric-right {{ if lt .Variance 0.0 }}text-success{{ else }}text-danger{{ end }}">
-                        {{ .Variance | formatCurrency "IDR" }}
+                        {{ .Variance | formatCurrency $.Data.Currency }}
                     </td>
                     <td class="numeric-right">{{ .VariancePct | formatDecimal }}%</td>
                 </tr>

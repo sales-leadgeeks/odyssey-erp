@@ -16,6 +16,13 @@ type AccountBalance struct {
 	Credit  float64
 }
 
+// EarlierEarnings is the balance of what revenue and expenses came to in earlier
+// fiscal years. It has no account: no closing journal is posted, and a correction
+// in an earlier year is in it at once.
+func EarlierEarnings(opening float64) AccountBalance {
+	return AccountBalance{Name: "Laba tahun-tahun lalu / Earnings of earlier years", Type: "EQUITY", Opening: opening}
+}
+
 // Closing computes the closing balance for the account.
 func (a AccountBalance) Closing() float64 {
 	return a.Opening + a.Debit - a.Credit
@@ -23,6 +30,9 @@ func (a AccountBalance) Closing() float64 {
 
 // GroupKey returns a key used for grouping trial balance rows.
 func (a AccountBalance) GroupKey() string {
+	if a.Code == "" {
+		return "Saldo laba / Retained earnings"
+	}
 	if idx := strings.Index(a.Code, "."); idx > 0 {
 		return a.Code[:idx]
 	}

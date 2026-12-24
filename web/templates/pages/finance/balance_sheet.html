@@ -4,64 +4,68 @@
 
 {{ define "title" }}Balance Sheet · Odyssey ERP{{ end }}
 
-{{/* Renders one BalanceSheetSection (Assets, Liabilities, or Equity). */}}
-{{ define "finance/bs-section" }}
-<div class="card card-table table-responsive mb-6">
-    <table class="table">
-        <caption class="sr-only">{{ .Label }}</caption>
-        <thead>
-            <tr>
-                <th>{{ .Label }}</th>
-                <th class="numeric-right">Amount</th>
-            </tr>
-        </thead>
-        <tbody>
-            {{ range .Accounts }}
-            <tr>
-                <td class="table-cell--indented">{{ .Code }} — {{ .Name }}</td>
-                <td class="numeric-right">{{ .Balance | formatCurrency "IDR" }}</td>
-            </tr>
-            {{ else }}
-            <tr>
-                <td colspan="2" class="text-muted">No {{ .Label }} accounts.</td>
-            </tr>
-            {{ end }}
-        </tbody>
-        <tfoot>
-            <tr class="font-bold">
-                <td>Total {{ .Label }}</td>
-                <td class="numeric-right">{{ .Total | formatCurrency "IDR" }}</td>
-            </tr>
-        </tfoot>
-    </table>
-</div>
-{{ end }}
-
 {{ define "content" }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
-            <h1 class="page-title">Balance sheet</h1>
-            <p class="page-subtitle">Financial position as of {{ if .Data.AsOfLabel }}{{ .Data.AsOfLabel }}{{ else }}{{ .Data.AsOfDate | formatDate }}{{ end }}.</p>
+            <h1 class="page-title">Neraca / Balance sheet</h1>
+            <p class="page-subtitle"><span>Posisi keuangan per / Financial position as of</span> {{ formatDate .Data.AsOf }}. <span>Tahun buku mulai / The fiscal year started on</span> {{ formatDate .Data.From }}.</p>
         </div>
         <a class="btn btn--secondary" href="/accounting/finance/reports/bs/pdf{{ if .Data.AsOfValue }}?as_of={{ .Data.AsOfValue }}{{ end }}">Download PDF</a>
     </header>
 
-    {{ template "finance/bs-section" .Data.Report.Assets }}
-    {{ template "finance/bs-section" .Data.Report.Liabilities }}
-    {{ template "finance/bs-section" .Data.Report.Equity }}
+    <form class="card form-grid mb-6" method="get" action="/accounting/balance-sheet">
+        <label class="form-group"><span class="form-label">Sampai / Up to</span><input class="form-input" type="date" name="as_of" value="{{ formatDateInput .Data.AsOf }}"></label>
+        <div class="form-group form-group--actions"><button class="btn btn--secondary" type="submit">Tampilkan / Show</button></div>
+    </form>
+
+    {{ if .Data.Report.Difference }}
+    <div class="feedback feedback--error mb-6" role="alert"><div class="feedback__content"><p>Kedua sisi tidak sama; periksa buku besar. / The two sides are not equal; check the ledger.</p><p><span>Selisih / Difference</span>: {{ .Data.Report.Difference | formatCurrency $.Data.Currency }}</p></div></div>
+    {{ end }}
+
+    {{ range $section := .Data.Report.Sections }}
+    <div class="card card-table table-responsive mb-6">
+        <table class="table">
+            <caption class="sr-only">{{ $section.Label }}</caption>
+            <thead>
+                <tr>
+                    <th scope="col">{{ $section.Label }}</th>
+                    <th scope="col" class="numeric-right">Jumlah / Amount</th>
+                </tr>
+            </thead>
+            <tbody>
+                {{ range $section.Accounts }}
+                <tr>
+                    <td class="table-cell--indented">{{ with .Code }}{{ . }} — {{ end }}{{ .Name }}</td>
+                    <td class="numeric-right">{{ .Balance | formatCurrency $.Data.Currency }}</td>
+                </tr>
+                {{ else }}
+                <tr>
+                    <td colspan="2" class="text-muted">Tidak ada akun. / No accounts.</td>
+                </tr>
+                {{ end }}
+            </tbody>
+            <tfoot>
+                <tr class="font-bold">
+                    <td>Total</td>
+                    <td class="numeric-right">{{ $section.Total | formatCurrency $.Data.Currency }}</td>
+                </tr>
+            </tfoot>
+        </table>
+    </div>
+    {{ end }}
 
     <div class="card card-table table-responsive">
         <table class="table">
             <caption class="sr-only">Balance check</caption>
             <tbody>
                 <tr class="font-bold">
-                    <td>Total assets</td>
-                    <td class="numeric-right">{{ .Data.Report.Assets.Total | formatCurrency "IDR" }}</td>
+                    <td>Total aset / Total assets</td>
+                    <td class="numeric-right">{{ .Data.Report.Assets.Total | formatCurrency $.Data.Currency }}</td>
                 </tr>
                 <tr class="font-bold">
-                    <td>Total liabilities and equity</td>
-                    <td class="numeric-right">{{ .Data.Report.TotalLiabilitiesAndEquity | formatCurrency "IDR" }}</td>
+                    <td>Total liabilitas dan ekuitas / Total liabilities and equity</td>
+                    <td class="numeric-right">{{ .Data.Report.TotalLiabilitiesAndEquity | formatCurrency $.Data.Currency }}</td>
                 </tr>
             </tbody>
         </table>

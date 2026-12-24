@@ -175,18 +175,62 @@ func TestReportAsOfParameter(t *testing.T) {
 				}
 				if hc.name == "balance sheet" {
 					body := rec.Body.String()
-					if tc.wantAsOf.IsZero() {
-						if !strings.Contains(body, "as of 30 Jun 2026 12:00.") {
-							t.Fatalf("balance sheet without as_of lost the clock label: %s", body)
-						}
-					} else {
-						if !strings.Contains(body, "as of "+tc.wantAsOf.Format("02 Jan 2006")+".") || strings.Contains(body, "00:00") {
-							t.Fatalf("balance sheet as_of label wrong: %s", body)
-						}
+					day := tc.wantAsOf
+					if day.IsZero() {
+						day = h.now()
+					}
+					if !strings.Contains(body, "as of</span> "+day.Format("02 Jan 2006")+".") || strings.Contains(body, "00:00") {
+						t.Fatalf("balance sheet as_of label wrong: %s", body)
 					}
 				}
 			})
 		}
+	}
+}
+
+// TestReportsStartWithTheFiscalYear: what was posted before it is the opening balance. A
+// from parameter starts later in the same year, and nothing else.
+func TestReportsStartWithTheFiscalYear(t *testing.T) {
+	engine, err := view.NewEngine()
+	if err != nil {
+		t.Fatalf("new engine: %v", err)
+	}
+	for _, tc := range []struct {
+		name, query   string
+		month, status int
+		year, from    string
+	}{
+		{"January", "", 1, 200, "2026-01-01", "2026-01-01"},
+		{"July, before it", "", 7, 200, "2025-07-01", "2025-07-01"},
+		{"June, in it", "", 6, 200, "2026-06-01", "2026-06-01"},
+		{"as of", "?as_of=2026-07-01", 7, 200, "2026-07-01", "2026-07-01"},
+		{"from", "?from=2026-04-01", 1, 200, "2026-01-01", "2026-04-01"},
+		{"the first day", "?from=2025-07-01", 7, 200, "2025-07-01", "2025-07-01"},
+		{"another year", "?from=2025-12-31", 1, 400, "", ""},
+		{"after the end", "?from=2026-03-02&as_of=2026-03-01", 1, 400, "", ""},
+		{"not a date", "?from=x", 1, 400, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &scopeRepo{}
+			h := scopeTestHandler(t, repo, engine)
+			h.books = func(context.Context, int64) (Books, error) {
+				return Books{Currency: "USD", FiscalYearStart: tc.month}, nil
+			}
+			rec := httptest.NewRecorder()
+			h.handleTrialBalance(rec, httptest.NewRequest(http.MethodGet, "/accounting/trial-balance"+tc.query, nil).WithContext(sessionContext(t, "7", "5")))
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+			}
+			if tc.status != 200 {
+				if repo.calls != 0 {
+					t.Fatal("the ledger was read")
+				}
+				return
+			}
+			if got := repo.scopes[0].YearStart.Format(time.DateOnly) + " " + repo.scopes[0].From.Format(time.DateOnly); got != tc.year+" "+tc.from {
+				t.Fatalf("year and from = %s", got)
+			}
+		})
 	}
 }
 

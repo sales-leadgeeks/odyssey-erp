@@ -20,7 +20,7 @@
     {{ $data := .Data }}
     <header>
         <h1 id="trial-balance-report-title">{{ $data.CompanyName }}</h1>
-        <p>Trial Balance · Period {{ $data.PeriodLabel }} · Branch {{ $data.BranchName }}</p>
+        <p>Trial Balance · Period {{ $data.PeriodLabel }} · Branch {{ $data.BranchName }} · Movements from {{ $data.From }} · {{ $data.Currency }}</p>
     </header>
     <table class="table" aria-labelledby="trial-balance-report-title">
         <thead>
@@ -39,7 +39,7 @@
             </tr>
             {{ range $row := $group.Accounts }}
             <tr>
-                <td>{{ $row.Code }} – {{ $row.Name }}</td>
+                <td>{{ with $row.Code }}{{ . }} – {{ end }}{{ $row.Name }}</td>
                 <td class="numeric">{{ printf "%.2f" $row.Opening }}</td>
                 <td class="numeric">{{ printf "%.2f" $row.Debit }}</td>
                 <td class="numeric">{{ printf "%.2f" $row.Credit }}</td>

@@ -438,9 +438,15 @@
     <header class="page-header">
         <div class="page-header__content">
             <h1>Laporan arus kas / Cash flow statement</h1>
-            <p class="text-muted">Summary of cash movements by activity.</p>
+            <p class="text-muted"><span>Dari / From</span> 01 Jan 2026 <span>sampai / up to</span> 30 Jun 2026</p>
         </div>
     </header>
+
+    <form class="card form-grid mb-6" method="get" action="/accounting/cash-flow">
+        <label class="form-group"><span class="form-label">Dari / From</span><input class="form-input" type="date" name="from" value="2026-01-01"></label>
+        <label class="form-group"><span class="form-label">Sampai / Up to</span><input class="form-input" type="date" name="as_of" value="2026-06-30"></label>
+        <div class="form-group form-group--actions"><button class="btn btn--secondary" type="submit">Tampilkan / Show</button></div>
+    </form>
 
     <div class="card card-table table-responsive">
         <table class="table">

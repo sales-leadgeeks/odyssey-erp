@@ -9,9 +9,15 @@
     <header class="page-header">
         <div class="page-header__content">
             <h1>Laporan arus kas / Cash flow statement</h1>
-            <p class="text-muted">Summary of cash movements by activity.</p>
+            <p class="text-muted"><span>Dari / From</span> {{ formatDate .Data.From }} <span>sampai / up to</span> {{ formatDate .Data.AsOf }}</p>
         </div>
     </header>
+
+    <form class="card form-grid mb-6" method="get" action="/accounting/cash-flow">
+        <label class="form-group"><span class="form-label">Dari / From</span><input class="form-input" type="date" name="from" value="{{ .Data.FromValue }}"></label>
+        <label class="form-group"><span class="form-label">Sampai / Up to</span><input class="form-input" type="date" name="as_of" value="{{ formatDateInput .Data.AsOf }}"></label>
+        <div class="form-group form-group--actions"><button class="btn btn--secondary" type="submit">Tampilkan / Show</button></div>
+    </form>
 
     <div class="card card-table table-responsive">
         <table class="table">
@@ -26,36 +32,36 @@
                 <!-- Operating Activities -->
                 <tr class="bg-muted font-bold">
                     <td>{{ .Data.Report.Operating.Label }}</td>
-                    <td class="numeric-right">{{ .Data.Report.Operating.Total | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .Data.Report.Operating.Total | formatCurrency $.Data.Currency }}</td>
                 </tr>
                 {{ range .Data.Report.Operating.Lines }}
                 <tr>
                     <td class="table-cell--indented">{{ .AccountCode }} - {{ .AccountName }}</td>
-                    <td class="numeric-right">{{ .Amount | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .Amount | formatCurrency $.Data.Currency }}</td>
                 </tr>
                 {{ end }}
 
                 <!-- Investing Activities -->
                 <tr class="bg-muted font-bold">
                     <td>{{ .Data.Report.Investing.Label }}</td>
-                    <td class="numeric-right">{{ .Data.Report.Investing.Total | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .Data.Report.Investing.Total | formatCurrency $.Data.Currency }}</td>
                 </tr>
                 {{ range .Data.Report.Investing.Lines }}
                 <tr>
                     <td class="table-cell--indented">{{ .AccountCode }} - {{ .AccountName }}</td>
-                    <td class="numeric-right">{{ .Amount | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .Amount | formatCurrency $.Data.Currency }}</td>
                 </tr>
                 {{ end }}
 
                 <!-- Financing Activities -->
                 <tr class="bg-muted font-bold">
                     <td>{{ .Data.Report.Financing.Label }}</td>
-                    <td class="numeric-right">{{ .Data.Report.Financing.Total | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .Data.Report.Financing.Total | formatCurrency $.Data.Currency }}</td>
                 </tr>
                 {{ range .Data.Report.Financing.Lines }}
                 <tr>
                     <td class="table-cell--indented">{{ .AccountCode }} - {{ .AccountName }}</td>
-                    <td class="numeric-right">{{ .Amount | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .Amount | formatCurrency $.Data.Currency }}</td>
                 </tr>
                 {{ end }}
             </tbody>
@@ -63,18 +69,18 @@
                 <tr class="font-bold text-lg">
                     <td>Net Change in Cash</td>
                     <td class="numeric-right {{ if gt .Data.Report.NetChange 0.0 }}text-success{{ else }}text-danger{{ end }}">
-                        {{ .Data.Report.NetChange | formatCurrency "IDR" }}
+                        {{ .Data.Report.NetChange | formatCurrency $.Data.Currency }}
                     </td>
                 </tr>
                 {{/* The sections must reconcile to the cash accounts themselves;
                      showing both makes a mismatch obvious. */}}
                 <tr>
                     <td>Cash at beginning of period</td>
-                    <td class="numeric-right">{{ .Data.Report.OpeningCash | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .Data.Report.OpeningCash | formatCurrency $.Data.Currency }}</td>
                 </tr>
                 <tr class="font-bold">
                     <td>Cash at end of period</td>
-                    <td class="numeric-right">{{ .Data.Report.ClosingCash | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .Data.Report.ClosingCash | formatCurrency $.Data.Currency }}</td>
                 </tr>
             </tfoot>
         </table>

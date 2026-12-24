@@ -31,6 +31,10 @@ func TestFinanceReportTemplatesExecute(t *testing.T) {
 	require.NoError(t, err)
 
 	balances := sampleBalances()
+	page := func(report any) map[string]any {
+		day := time.Date(2026, time.June, 30, 0, 0, 0, 0, time.UTC)
+		return map[string]any{"Report": report, "Currency": "IDR", "From": day, "FromValue": "2026-06-30", "AsOf": day}
+	}
 
 	cases := []struct {
 		name     string
@@ -41,27 +45,26 @@ func TestFinanceReportTemplatesExecute(t *testing.T) {
 		{
 			name:     "trial balance",
 			template: "pages/finance/trial_balance.html",
-			data:     map[string]any{"Report": reports.BuildTrialBalance(balances)},
+			data:     page(reports.BuildTrialBalance(balances)),
 			contains: []string{"Kas", "Piutang Usaha", "Hutang Usaha", "Modal Disetor"},
 		},
 		{
 			name:     "balance sheet",
 			template: "pages/finance/balance_sheet.html",
-			data:     map[string]any{"Report": reports.BuildBalanceSheet(balances), "AsOfDate": time.Now()},
-			contains: []string{"Kas", "Hutang Usaha", "Modal Disetor", "Total Assets", "Total Liabilities"},
+			data:     page(reports.BuildBalanceSheet(balances)),
+			contains: []string{"Kas", "Hutang Usaha", "Modal Disetor", "Aset / Assets", "Liabilitas / Liabilities", "Earnings of this year"},
 		},
 		{
-			// A fresh install has no postings at all; the empty-section branch
-			// resolves its label from the enclosing section, not the range.
+			// A fresh install has no postings at all.
 			name:     "balance sheet with no accounts",
 			template: "pages/finance/balance_sheet.html",
-			data:     map[string]any{"Report": reports.BuildBalanceSheet(nil), "AsOfDate": time.Now()},
-			contains: []string{"No Assets accounts.", "No Liabilities accounts.", "No Equity accounts."},
+			data:     page(reports.BuildBalanceSheet(nil)),
+			contains: []string{"Aset / Assets", "Liabilitas / Liabilities", "Ekuitas / Equity", "No accounts."},
 		},
 		{
 			name:     "trial balance with no accounts",
 			template: "pages/finance/trial_balance.html",
-			data:     map[string]any{"Report": reports.BuildTrialBalance(nil)},
+			data:     page(reports.BuildTrialBalance(nil)),
 			contains: []string{"No data available for the selected period."},
 		},
 	}
@@ -114,7 +117,7 @@ func TestRenderStatusAppliesStatusOnSuccess(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	err = engine.RenderStatus(recorder, "pages/finance/trial_balance.html", TemplateData{
 		Title: "Trial Balance",
-		Data:  map[string]any{"Report": reports.BuildTrialBalance(sampleBalances())},
+		Data:  map[string]any{"Report": reports.BuildTrialBalance(sampleBalances()), "Currency": "IDR"},
 	}, http.StatusNotFound)
 
 	require.NoError(t, err)

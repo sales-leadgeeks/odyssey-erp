@@ -1680,6 +1680,7 @@ type Company struct {
 	BaseCurrency string             `json:"base_currency"`
 	// Days between overdue reminders for one AR invoice; NULL sends none
 	ArReminderIntervalDays pgtype.Int4 `json:"ar_reminder_interval_days"`
+	FiscalYearStartMonth   int16       `json:"fiscal_year_start_month"`
 }
 
 type CompanyModuleFeature struct {

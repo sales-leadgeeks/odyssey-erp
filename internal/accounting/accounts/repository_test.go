@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,7 @@ func sprintfPos(format string, pos int) string {
 	return fmt.Sprintf(format, vals...)
 }
 
+// ListBalances has one more column: the earnings of earlier years.
 var balanceColumns = []string{"id", "code", "name", "type", "opening", "debit", "credit"}
 
 // scopedQueryMatcher checks that the SQL starts with the foreign_entries CTE,
@@ -120,7 +122,7 @@ func TestListBalancesScopedSQL(t *testing.T) {
 			}
 			defer func() { _ = db.Close(context.Background()) }()
 			db.ExpectQuery("").WithArgs(tc.args...).
-				WillReturnRows(pgxmock.NewRows(balanceColumns).AddRow(int64(1), "1100", "Kas", "ASSET", 0.0, 10.0, 0.0))
+				WillReturnRows(pgxmock.NewRows(append(slices.Clone(balanceColumns), "earlier")).AddRow(int64(1), "1100", "Kas", "ASSET", 0.0, 10.0, 0.0, 0.0))
 			got, err := NewRepository(db).ListBalances(context.Background(), tc.scope)
 			if err != nil {
 				t.Fatalf("ListBalances() err = %v", err)

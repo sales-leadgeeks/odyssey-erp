@@ -52,3 +52,20 @@ Transitions:
   including month-based, 4-4-5, 4-5-4, 5-4-4, 52/53-week, and custom periods.
 * Introduce segregation-of-duties automation: separate permissions for preparer vs approver.
 * Add webhook notifications on period status changes to alert BI systems.
+
+## Year end
+
+No closing journal is posted. Every company sets the month in which its fiscal year starts
+on its master-data page (January unless changed), and the reports carry the result over:
+
+* The balance sheet shows the earnings of this year and of earlier years as lines of the
+  equity. A correction in an earlier year is in them at once.
+* In the trial balance, revenue and expenses start at zero with the fiscal year; what they
+  came to before is a line of its own. The opening balance is everything before the first
+  day of the report, which has to be in the fiscal year of its last day.
+* To close a year, hard-close its periods.
+
+An accountant may still move the result to an account of the equity by journal, for
+example when the owners decide about it. Date it on the last day of the year: the line for
+earlier years then falls by that amount, and the profit and loss report of that month
+shows the journal as well.

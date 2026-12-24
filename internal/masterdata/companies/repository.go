@@ -116,7 +116,8 @@ func (r *repository) Get(ctx context.Context, id int64) (Company, error) {
 		Address: row.Address,
 		TaxID:   row.TaxID,
 
-		ARReminderDays: int(row.ArReminderIntervalDays.Int32),
+		ARReminderDays:  int(row.ArReminderIntervalDays.Int32),
+		FiscalYearStart: int(row.FiscalYearStartMonth),
 	}
 	if row.CreatedAt.Valid {
 		c.CreatedAt = row.CreatedAt.Time
@@ -147,6 +148,7 @@ func (r *repository) Create(ctx context.Context, company Company) (Company, erro
 		UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
 
 		ArReminderIntervalDays: reminderDays(company),
+		FiscalYearStartMonth:   pgtype.Int2{Int16: int16(company.FiscalYearStart), Valid: company.FiscalYearStart > 0},
 	})
 	if err != nil {
 		return Company{}, err
@@ -171,9 +173,10 @@ func (r *repository) Create(ctx context.Context, company Company) (Company, erro
 		Address: row.Address,
 		TaxID:   row.TaxID,
 
-		ARReminderDays: company.ARReminderDays,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ARReminderDays:  company.ARReminderDays,
+		FiscalYearStart: max(company.FiscalYearStart, 1),
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}, nil
 }
 
@@ -191,6 +194,7 @@ func (r *repository) Update(ctx context.Context, id int64, company Company) erro
 		ID:        id,
 
 		ArReminderIntervalDays: reminderDays(company),
+		FiscalYearStartMonth:   pgtype.Int2{Int16: int16(company.FiscalYearStart), Valid: company.FiscalYearStart > 0},
 	})
 }
 

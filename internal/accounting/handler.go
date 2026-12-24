@@ -50,6 +50,37 @@ type Handler struct {
 	now             func() time.Time
 	pdf             PDFClient
 	companyName     CompanyNameFunc
+	books           func(ctx context.Context, companyID int64) (Books, error)
+}
+
+// Books is how a company keeps its ledger.
+type Books struct {
+	Currency        string
+	FiscalYearStart int // month
+}
+
+// booksFromDB reads the ledger settings of a company.
+func booksFromDB(db *pgxpool.Pool) func(context.Context, int64) (Books, error) {
+	if db == nil {
+		return nil
+	}
+	return func(ctx context.Context, companyID int64) (b Books, err error) {
+		err = db.QueryRow(ctx, `SELECT base_currency, fiscal_year_start_month FROM companies WHERE id = $1`, companyID).Scan(&b.Currency, &b.FiscalYearStart)
+		return b, err
+	}
+}
+
+// reportBooks returns the ledger settings of the scope's company, or writes a 500.
+func (h *Handler) reportBooks(w http.ResponseWriter, r *http.Request, scope reports.BalanceScope) (Books, bool) {
+	if h.books == nil {
+		return Books{Currency: "IDR", FiscalYearStart: 1}, true
+	}
+	books, err := h.books(r.Context(), scope.CompanyID)
+	if err != nil {
+		h.reportError(w, err)
+		return Books{}, false
+	}
+	return books, true
 }
 
 // AssetDisposer disposes a fixed asset atomically (journal, disposal row, status).
@@ -103,6 +134,7 @@ func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, c
 		schedules:      schedService,
 		now:            time.Now,
 		companyName:    companyNameFromDB(db),
+		books:          booksFromDB(db),
 	}
 }
 
@@ -534,6 +566,48 @@ func reportAsOf(w http.ResponseWriter, r *http.Request, scope *reports.BalanceSc
 	return true
 }
 
+// reportYear reads the as_of and from parameters of a cumulative report. Without a from
+// it starts with the fiscal year. A report spans one fiscal year at most, for revenue
+// and expenses start at zero in the next. It writes the answer and returns false for
+// anything else.
+func (h *Handler) reportYear(w http.ResponseWriter, r *http.Request, scope *reports.BalanceScope) (Books, bool) {
+	if !reportAsOf(w, r, scope) {
+		return Books{}, false
+	}
+	books, ok := h.reportBooks(w, r, *scope)
+	if !ok {
+		return books, false
+	}
+	last := scope.AsOf
+	if last.IsZero() {
+		last = h.now()
+	}
+	scope.YearStart = reports.YearStart(last, books.FiscalYearStart)
+	scope.From = scope.YearStart
+	if raw := r.URL.Query().Get("from"); raw != "" {
+		from, err := time.Parse(time.DateOnly, raw)
+		if err != nil || from.Before(scope.YearStart) || from.After(last) {
+			shared.WriteHTTPError(w, http.StatusBadRequest, fmt.Sprintf("Tanggal awal harus dari %[1]s sampai %[2]s, dalam satu tahun buku / The first day has to be from %[1]s to %[2]s, in one fiscal year", scope.YearStart.Format(time.DateOnly), last.Format(time.DateOnly)))
+			return books, false
+		}
+		scope.From = from
+	}
+	return books, true
+}
+
+// reportFields are what the pages of cumulative reports show besides the report.
+func (h *Handler) reportFields(report any, scope reports.BalanceScope, books Books) map[string]any {
+	last := scope.AsOf
+	data := map[string]any{"Report": report, "Currency": books.Currency, "From": scope.From, "FromValue": scope.From.Format(time.DateOnly)}
+	if last.IsZero() {
+		last = h.now()
+	} else {
+		data["AsOfValue"] = last.Format(time.DateOnly)
+	}
+	data["AsOf"] = time.Date(last.Year(), last.Month(), last.Day(), 0, 0, 0, 0, time.UTC)
+	return data
+}
+
 // writeScopeError writes 403 for accounts.ErrCompanyRequired (a second line
 // of defence behind reportScope) and reports whether it handled err.
 func writeScopeError(w http.ResponseWriter, err error) bool {
@@ -546,7 +620,11 @@ func writeScopeError(w http.ResponseWriter, err error) bool {
 
 func (h *Handler) handleTrialBalance(w http.ResponseWriter, r *http.Request) {
 	scope, ok := h.reportScope(w, r)
-	if !ok || !reportAsOf(w, r, &scope) {
+	if !ok {
+		return
+	}
+	books, ok := h.reportYear(w, r, &scope)
+	if !ok {
 		return
 	}
 	balances, err := h.accountService.ListBalances(r.Context(), scope)
@@ -558,18 +636,18 @@ func (h *Handler) handleTrialBalance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tb := reports.BuildTrialBalance(balances)
-	data := map[string]any{"Report": tb}
-	if !scope.AsOf.IsZero() {
-		data["AsOfValue"] = scope.AsOf.Format("2006-01-02")
-	}
-	if err := h.templates.Render(w, "pages/finance/trial_balance.html", view.TemplateData{Title: "Trial Balance", CSRFToken: h.csrfToken(r), Data: data}); err != nil {
+	if err := h.templates.Render(w, "pages/finance/trial_balance.html", view.TemplateData{Title: "Trial Balance", CSRFToken: h.csrfToken(r), Data: h.reportFields(tb, scope, books)}); err != nil {
 		h.reportError(w, err)
 	}
 }
 
 func (h *Handler) handleBalanceSheet(w http.ResponseWriter, r *http.Request) {
 	scope, ok := h.reportScope(w, r)
-	if !ok || !reportAsOf(w, r, &scope) {
+	if !ok {
+		return
+	}
+	books, ok := h.reportYear(w, r, &scope)
+	if !ok {
 		return
 	}
 	balances, err := h.accountService.ListBalances(r.Context(), scope)
@@ -581,13 +659,7 @@ func (h *Handler) handleBalanceSheet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bs := reports.BuildBalanceSheet(balances)
-	data := map[string]any{"Report": bs, "AsOfDate": h.now()}
-	if !scope.AsOf.IsZero() {
-		// Date only: formatDate would print a time of day ("00:00").
-		data["AsOfLabel"] = scope.AsOf.Format("02 Jan 2006")
-		data["AsOfValue"] = scope.AsOf.Format("2006-01-02")
-	}
-	if err := h.templates.Render(w, "pages/finance/balance_sheet.html", view.TemplateData{Title: "Balance Sheet", CSRFToken: h.csrfToken(r), Data: data}); err != nil {
+	if err := h.templates.Render(w, "pages/finance/balance_sheet.html", view.TemplateData{Title: "Balance Sheet", CSRFToken: h.csrfToken(r), Data: h.reportFields(bs, scope, books)}); err != nil {
 		h.reportError(w, err)
 	}
 }
@@ -611,12 +683,20 @@ func (h *Handler) handleProfitLoss(w http.ResponseWriter, r *http.Request) {
 		h.reportError(w, err)
 		return
 	}
-	h.renderProfitLoss(w, r, reports.BuildProfitAndLoss(balances), year, month, filter)
+	books, ok := h.reportBooks(w, r, scope)
+	if !ok {
+		return
+	}
+	h.renderProfitLoss(w, r, reports.BuildProfitAndLoss(balances), books, year, month, filter)
 }
 
 func (h *Handler) handleCashFlow(w http.ResponseWriter, r *http.Request) {
 	scope, ok := h.reportScope(w, r)
-	if !ok || !reportAsOf(w, r, &scope) {
+	if !ok {
+		return
+	}
+	books, ok := h.reportYear(w, r, &scope)
+	if !ok {
 		return
 	}
 	balances, err := h.accountService.ListBalances(r.Context(), scope)
@@ -633,9 +713,7 @@ func (h *Handler) handleCashFlow(w http.ResponseWriter, r *http.Request) {
 	viewData := view.TemplateData{
 		Title:     "Cash Flow",
 		CSRFToken: h.csrfToken(r),
-		Data: map[string]any{
-			"Report": cf,
-		},
+		Data:      h.reportFields(cf, scope, books),
 	}
 	if err := h.templates.Render(w, "pages/finance/cashflow.html", viewData); err != nil {
 		h.logger.Error("render cash flow", slog.Any("error", err))
@@ -675,12 +753,17 @@ func (h *Handler) handleBudget(w http.ResponseWriter, r *http.Request) {
 		budgetData[row.AccountID] = row.Amount
 	}
 	bva := reports.BuildBudgetVsActual(balances, budgetData)
+	books, ok := h.reportBooks(w, r, scope)
+	if !ok {
+		return
+	}
 
 	viewData := view.TemplateData{
 		Title:     "Budget vs Actual",
 		CSRFToken: h.csrfToken(r),
 		Data: map[string]any{
 			"Report":      bva,
+			"Currency":    books.Currency,
 			"Period":      time.Date(year, month, 1, 0, 0, 0, 0, time.UTC).Format("January 2006"),
 			"PeriodValue": time.Date(year, month, 1, 0, 0, 0, 0, time.UTC).Format("2006-01"),
 			"Filter":      filter,
@@ -730,9 +813,9 @@ func (h *Handler) listDimensions(r *http.Request, table string) []reportDimensio
 	return result
 }
 
-func (h *Handler) renderProfitLoss(w http.ResponseWriter, r *http.Request, report reports.ProfitAndLoss, year int, month time.Month, filter reports.DimensionFilter) {
+func (h *Handler) renderProfitLoss(w http.ResponseWriter, r *http.Request, report reports.ProfitAndLoss, books Books, year int, month time.Month, filter reports.DimensionFilter) {
 	period := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
-	data := map[string]any{"Report": report, "Period": period.Format("January 2006"), "PeriodValue": period.Format("2006-01"), "Filter": filter, "Departments": h.listDimensions(r, "departments"), "CostCenters": h.listDimensions(r, "cost_centers")}
+	data := map[string]any{"Report": report, "Currency": books.Currency, "Period": period.Format("January 2006"), "PeriodValue": period.Format("2006-01"), "Filter": filter, "Departments": h.listDimensions(r, "departments"), "CostCenters": h.listDimensions(r, "cost_centers")}
 	if err := h.templates.Render(w, "pages/finance/pnl.html", view.TemplateData{Title: "Profit and Loss", CSRFToken: h.csrfToken(r), Data: data}); err != nil {
 		h.reportError(w, err)
 	}

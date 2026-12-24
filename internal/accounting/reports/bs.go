@@ -1,11 +1,13 @@
 package reports
 
 import (
+	"math"
 	"sort"
 	"strings"
 )
 
 // BalanceSheetAccount summarises an account for assets, liabilities, or equity.
+// Code is empty for what the report works out itself.
 type BalanceSheetAccount struct {
 	Code    string
 	Name    string
@@ -19,44 +21,72 @@ type BalanceSheetSection struct {
 	Total    float64
 }
 
-// BalanceSheet is the structured response for the balance sheet report.
+// BalanceSheet is the structured response for the balance sheet report. Every section
+// is positive in its usual direction, so assets equal liabilities and equity.
 type BalanceSheet struct {
 	Assets                    BalanceSheetSection
 	Liabilities               BalanceSheetSection
 	Equity                    BalanceSheetSection
 	TotalLiabilitiesAndEquity float64
+	Difference                float64 // of the two sides, zero unless the ledger is out of balance
+}
+
+// Sections lists the sections in the order of the report.
+func (b BalanceSheet) Sections() []BalanceSheetSection {
+	return []BalanceSheetSection{b.Assets, b.Liabilities, b.Equity}
 }
 
 // BuildBalanceSheet aggregates balances into assets, liabilities, and equity sections.
+// Revenue less expenses belongs to the owners before any closing journal is posted, so
+// it is part of the equity.
 func BuildBalanceSheet(accounts []AccountBalance) BalanceSheet {
-	assets := BalanceSheetSection{Label: "Assets"}
-	liabilities := BalanceSheetSection{Label: "Liabilities"}
-	equity := BalanceSheetSection{Label: "Equity"}
+	assets := BalanceSheetSection{Label: "Aset / Assets"}
+	liabilities := BalanceSheetSection{Label: "Liabilitas / Liabilities"}
+	equity := BalanceSheetSection{Label: "Ekuitas / Equity"}
+	var earned float64
+	var worked []BalanceSheetAccount // without an account
 
-	for _, acc := range accounts {
-		balance := acc.Closing()
+	add := func(section *BalanceSheetSection, acc AccountBalance, balance float64) {
 		row := BalanceSheetAccount{Code: acc.Code, Name: acc.Name, Balance: balance}
+		section.Total += balance
+		if acc.Code == "" {
+			worked = append(worked, row)
+			return
+		}
+		section.Accounts = append(section.Accounts, row)
+	}
+	for _, acc := range accounts {
 		switch strings.ToUpper(acc.Type) {
 		case "ASSET":
-			assets.Accounts = append(assets.Accounts, row)
-			assets.Total += row.Balance
+			add(&assets, acc, acc.Closing())
 		case "LIABILITY":
-			liabilities.Accounts = append(liabilities.Accounts, row)
-			liabilities.Total += row.Balance
+			add(&liabilities, acc, credit(acc))
 		case "EQUITY":
-			equity.Accounts = append(equity.Accounts, row)
-			equity.Total += row.Balance
+			add(&equity, acc, credit(acc))
+		default:
+			earned += credit(acc)
 		}
 	}
-
-	sort.Slice(assets.Accounts, func(i, j int) bool { return assets.Accounts[i].Code < assets.Accounts[j].Code })
-	sort.Slice(liabilities.Accounts, func(i, j int) bool { return liabilities.Accounts[i].Code < liabilities.Accounts[j].Code })
-	sort.Slice(equity.Accounts, func(i, j int) bool { return equity.Accounts[i].Code < equity.Accounts[j].Code })
-
-	return BalanceSheet{
-		Assets:                    assets,
-		Liabilities:               liabilities,
-		Equity:                    equity,
-		TotalLiabilitiesAndEquity: liabilities.Total + equity.Total,
+	for _, section := range []*BalanceSheetSection{&assets, &liabilities, &equity} {
+		sort.Slice(section.Accounts, func(i, j int) bool { return section.Accounts[i].Code < section.Accounts[j].Code })
 	}
+	equity.Accounts = append(equity.Accounts, worked...)
+	equity.Accounts = append(equity.Accounts, BalanceSheetAccount{Name: "Laba tahun berjalan / Earnings of this year", Balance: earned})
+	equity.Total += earned
+
+	total := liabilities.Total + equity.Total
+	difference := assets.Total - total
+	if math.Abs(difference) < 0.005 {
+		difference = 0
+	}
+	return BalanceSheet{Assets: assets, Liabilities: liabilities, Equity: equity, TotalLiabilitiesAndEquity: total, Difference: difference}
+}
+
+// credit is the closing balance of an account that usually has a credit. A zero has no
+// sign.
+func credit(acc AccountBalance) float64 {
+	if closing := acc.Closing(); closing != 0 {
+		return -closing
+	}
+	return 0
 }

@@ -325,7 +325,7 @@ func TestReportPagesLinkToPDF(t *testing.T) {
 		handler func(*Handler) http.HandlerFunc
 		want    string
 	}{
-		{"trial balance", "/accounting/trial-balance?as_of=2026-03-31", func(h *Handler) http.HandlerFunc { return h.handleTrialBalance }, `href="/accounting/finance/reports/trial-balance/pdf?as_of=2026-03-31"`},
+		{"trial balance", "/accounting/trial-balance?as_of=2026-03-31", func(h *Handler) http.HandlerFunc { return h.handleTrialBalance }, `href="/accounting/finance/reports/trial-balance/pdf?from=2026-01-01&amp;as_of=2026-03-31"`},
 		{"balance sheet", "/accounting/balance-sheet?as_of=2026-03-31", func(h *Handler) http.HandlerFunc { return h.handleBalanceSheet }, `href="/accounting/finance/reports/bs/pdf?as_of=2026-03-31"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -343,7 +343,7 @@ func TestReportPagesLinkToPDF(t *testing.T) {
 		// The P&L handler lists dimensions from the database, so render the
 		// page template directly with the data renderProfitLoss builds.
 		rec := httptest.NewRecorder()
-		data := map[string]any{"Report": reports.BuildProfitAndLoss(goldenBalances(t)), "Period": "April 2026", "PeriodValue": "2026-04",
+		data := map[string]any{"Report": reports.BuildProfitAndLoss(goldenBalances(t)), "Currency": "IDR", "Period": "April 2026", "PeriodValue": "2026-04",
 			"Filter": reports.DimensionFilter{DepartmentID: 3, CostCenterID: 9}, "Departments": []reportDimension{}, "CostCenters": []reportDimension{}}
 		if err := engine.Render(rec, "pages/finance/pnl.html", view.TemplateData{Title: "Profit and Loss", Data: data}); err != nil {
 			t.Fatal(err)
