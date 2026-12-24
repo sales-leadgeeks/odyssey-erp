@@ -266,6 +266,9 @@ type Querier interface {
 	FindUnpaidARInvoicesForMatching(ctx context.Context, arg FindUnpaidARInvoicesForMatchingParams) ([]FindUnpaidARInvoicesForMatchingRow, error)
 	ForecastScenarioBelongsToCompany(ctx context.Context, arg ForecastScenarioBelongsToCompanyParams) (bool, error)
 	FxRateForPeriod(ctx context.Context, arg FxRateForPeriodParams) (FxRateForPeriodRow, error)
+	// The currency of the costs of a receipt, that of its order, and the currency
+	// of the company.
+	GRNCurrencies(ctx context.Context, arg GRNCurrenciesParams) (GRNCurrenciesRow, error)
 	GenerateAPDebitNoteNumber(ctx context.Context) (string, error)
 	GenerateAPInvoiceNumber(ctx context.Context) (string, error)
 	GenerateAPPaymentNumber(ctx context.Context) (string, error)
@@ -280,6 +283,7 @@ type Querier interface {
 	GetAPInvoice(ctx context.Context, id int64) (GetAPInvoiceRow, error)
 	GetAPInvoiceBalance(ctx context.Context, id int64) (GetAPInvoiceBalanceRow, error)
 	GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, id int64) (GetAPInvoiceBalanceWithDebitNotesRow, error)
+	// What is open on each posted invoice after payments and debit notes.
 	GetAPInvoiceBalancesBatch(ctx context.Context, companyID int64) ([]GetAPInvoiceBalancesBatchRow, error)
 	GetAPInvoiceByNumber(ctx context.Context, number string) (GetAPInvoiceByNumberRow, error)
 	GetAPPayment(ctx context.Context, id int64) (GetAPPaymentRow, error)

@@ -50,7 +50,13 @@ func (r *SQLRepository) DailyRate(ctx context.Context, base, quote string, date 
 	if err != nil {
 		return FXQuote{}, fmt.Errorf("%w: %v", ErrRateNotFound, err)
 	}
-	if maxAge > 0 && time.Since(fetched) > maxAge {
+	// A rate for today is as old as the last time it was fetched, one for an
+	// earlier day as the days that lie between them.
+	age := time.Since(fetched)
+	if time.Since(date) > 24*time.Hour {
+		age = date.Sub(q.RateDate)
+	}
+	if maxAge > 0 && age > maxAge {
 		return FXQuote{}, fmt.Errorf("%w: %s", ErrRateStale, q.Source)
 	}
 	q.Rate, err = ParseDecimal(raw)

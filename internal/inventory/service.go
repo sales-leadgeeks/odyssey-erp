@@ -676,8 +676,10 @@ func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) e
 			return err
 		}
 		last := map[int64]StockTakeLine{}
+		counted := make([]int64, 0, len(st.Lines))
 		for _, line := range st.Lines {
 			last[line.ProductID] = line
+			counted = append(counted, line.ProductID)
 		}
 		adjustments = adjustments[:0]
 		for _, line := range last {
@@ -700,7 +702,7 @@ func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) e
 				SkipHoldCheck: true,
 			})
 		}
-		return s.postDocument(ctx, tx, st.Number, adjustments, postedBy)
+		return s.postDocument(ctx, tx, st.Number, counted, adjustments, postedBy)
 	})
 	if err != nil {
 		return err
@@ -712,14 +714,12 @@ func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) e
 }
 
 // postDocument posts the lines of a numbered stock document, and takes back
-// what a failed attempt of an earlier release left in the ledger.
-func (s *Service) postDocument(ctx context.Context, tx TxRepository, number string, lines []AdjustmentInput, actorID int64) error {
+// what a failed attempt of an earlier release left in the ledger. The products
+// are all that the document names: one that was counted again may have nothing
+// left to adjust, and still have a journal.
+func (s *Service) postDocument(ctx context.Context, tx TxRepository, number string, products []int64, lines []AdjustmentInput, actorID int64) error {
 	if _, err := s.postAdjustments(ctx, tx, lines); err != nil || s.integration == nil {
 		return err
-	}
-	products := make([]int64, 0, len(lines))
-	for _, line := range lines {
-		products = append(products, line.ProductID)
 	}
 	slices.Sort(products)
 	return s.integration.ReverseUnpostedDocument(ctx, tx.PGXTx(), number, slices.Compact(products), actorID)
@@ -889,7 +889,9 @@ func (s *Service) PostAdjustmentDocument(ctx context.Context, id int64, userID i
 			return ErrNoLines
 		}
 		adjustments = adjustments[:0]
+		products := make([]int64, 0, len(lines))
 		for _, line := range lines {
+			products = append(products, line.ProductID)
 			adjustments = append(adjustments, AdjustmentInput{
 				Code:          fmt.Sprintf("%s-%d", adj.Number, line.ID),
 				WarehouseID:   adj.WarehouseID,
@@ -903,8 +905,11 @@ func (s *Service) PostAdjustmentDocument(ctx context.Context, id int64, userID i
 				RefID:         adj.UUID,
 			})
 		}
-		return s.postDocument(ctx, tx, adj.Number, adjustments, userID)
+		return s.postDocument(ctx, tx, adj.Number, products, adjustments, userID)
 	})
+	if errors.Is(err, ErrCostUnknown) {
+		return ErrDraftWithoutCost
+	}
 	if err != nil {
 		return err
 	}

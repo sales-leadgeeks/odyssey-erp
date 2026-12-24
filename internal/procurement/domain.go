@@ -106,6 +106,7 @@ type GoodsReceipt struct {
 type GRNDocument struct {
 	GRN                           GoodsReceipt
 	Supplier, Warehouse, PONumber string
+	Currency, Rate                string // of the order; the rate only when it was converted
 	Lines                         []GRNDocumentLine
 }
 

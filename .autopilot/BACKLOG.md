@@ -86,7 +86,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-23 | Voiding a posted AR/AP invoice posts no reversal, and a part-paid invoice can be voided (`internal/ar/service.go:558`, `internal/ap/service.go:503`) | done: `TestReceivablesMatchTheirControlAccount`, `TestPayablesMatchTheirControlAccount` |
 | F-24 | Soft close on a HARD_CLOSED period reopens it (`internal/close/service.go:172`) | done 2800dab |
 | F-25 | Most journals carry no company (see phase 2) | todo |
-| F-26 | FX: stored rate direction disagrees with `CalculateBaseAmount` (`internal/fx/exchangerateapi.go`); web AR/AP have no resolver (`cmd/odyssey/main.go`); realized FX journals use actor 0 (`internal/ar/fx_payments.go`); revaluation never built | todo |
+| F-26 | FX: stored rate direction disagrees with `CalculateBaseAmount` (`internal/fx/exchangerateapi.go`); web AR/AP have no resolver (`cmd/odyssey/main.go`); realized FX journals use actor 0 (`internal/ar/fx_payments.go`); revaluation never built | doing: direction, provider, receipts and the resolver of the pages done (`TestProviderRatesAreWorthInTheBaseCurrency`, `TestFetchedRatesCanBeStoredAndUsed`, `TestAnInvoiceSettlesWhereItsGoodsAre`); the user of realized FX journals and period revaluation open |
 | F-27 | Credit note, debit note and AP payment journals post after commit without retry (`internal/ar/credit_note_service.go:197`, `internal/ap/debit_note_service.go:88`, `internal/ap/service.go:727`) | done for credit notes, debit notes and payments; tax is still recorded after the commit (F-40) |
 | F-28 | GRN-backed AP invoice debits inventory again, GRIR never clears (`internal/integration/hooks.go`) | done: `TestPayablesMatchTheirControlAccount`; a page to clear price differences belongs to purchase-to-pay (Phase 3) |
 | F-29 | Bank transfer always fails without a source id (`internal/finance/banking/service.go:210`); account pickers inert; statement import fails on deposits (`sql/queries/accounting_banks.sql:44`) | todo |
@@ -98,10 +98,12 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-35 | Chart of accounts create/edit links 404 and no write service; no budget or account-mapping UI | doing: accounts and the account mapping have pages; the budget page is open |
 | F-36 | Variance rule without thresholds breaks its pages (`internal/sqlc/variance.sql.go`); report schedules page errors once a schedule exists; schedule enable is a no-op | done 377a3cf |
 | F-37 | Period policy documents reopen, override and nightly GL integrity that do not exist (`jobs/gl_integrity.go:9`) | todo |
-| F-40 | Tax documents are recorded and cancelled after the invoice is saved (`internal/ar/service.go`, `internal/ap/service.go`), so a failure leaves an invoice without one | todo |
+| F-40 | Tax documents are recorded and cancelled after the invoice is saved (`internal/ar/service.go`, `internal/ap/service.go`), so a failure leaves an invoice without one | done: cancelled in the transaction of the void, recorded by an outbox that the tax page shows (`TestAVoidTakesTheTaxDocumentAlong`) |
 | F-41 | Payments cannot be reversed: no void for `ar_payments` or `ap_payments` | todo |
+| F-42 | Partial payments of a foreign invoice at fractional rates can leave a cent on the control account; the last one should take the rest (`internal/integration/fx_payments.go`) | todo |
+| F-43 | Stripe and the mock provider send payment events without an order id, so they are never booked (`internal/connectors/providers`) | todo |
 | F-38 | Treasury settlement marks SETTLED without AP payment or ledger (`cmd/odyssey/main.go`); bank feeds have no connection route | todo |
-| F-39 | AP payment balance checked outside the transaction (`internal/ap/service.go:578`); aging ignores debit notes; customer statement has no filter | doing: balance checked under a lock a300f64; aging and customer statement open |
+| F-39 | AP payment balance checked outside the transaction (`internal/ap/service.go:578`); aging ignores debit notes; customer statement has no filter | doing: balance checked under a lock, aging deducts debit notes; customer statement open |
 
 ### Inventory, procurement and logistics
 | Id | Item | Status |

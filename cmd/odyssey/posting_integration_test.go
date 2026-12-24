@@ -170,14 +170,28 @@ func TestProductionLocksStockInTheOrderOfEveryPosting(t *testing.T) {
 	require.NoError(t, lock(f.materials[0]))
 	done := make(chan int)
 	go func() { done <- f.keyed(f.path+"/complete", `{"quantity":2}`) }()
-	require.Eventually(t, func() bool {
-		var waiting bool
-		err := f.pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')`).Scan(&waiting)
-		return err == nil && waiting
-	}, 5*time.Second, 10*time.Millisecond)
+	f.waitForLock()
 	require.NoError(t, lock(f.materials[1]), "production does not hold it while it waits for the first")
 	require.NoError(t, other.Commit(t.Context()))
 	require.Less(t, <-done, 300)
+}
+
+// TestOneOrderIsCompletedByTwoAtOnce: both pieces count.
+func TestOneOrderIsCompletedByTwoAtOnce(t *testing.T) {
+	f := newProduction(t, "MAT")
+	require.Less(t, f.keyed(f.path+"/materials/issue", fmt.Sprintf(`{"product_id":%d,"quantity":6}`, f.materials[0])), 300)
+	codes := make([]int, 3)
+	var wg sync.WaitGroup
+	for i := range codes {
+		client := f.signIn("planner")
+		client.key = fmt.Sprintf("piece-%d-%s", i, f.suffix)
+		wg.Go(func() { codes[i] = client.sendJSON(http.MethodPost, f.path+"/complete", `{"quantity":1}`).Code })
+	}
+	wg.Wait()
+	for _, code := range codes {
+		require.Less(t, code, 300)
+	}
+	require.Equal(t, "3 COMPLETED", f.text(`SELECT completed_qty::int||' '||status FROM mrp_work_orders WHERE id=$1`, f.order))
 }
 
 func TestProductionReachesTheLedger(t *testing.T) {

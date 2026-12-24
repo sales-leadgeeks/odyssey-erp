@@ -6,7 +6,11 @@ Daily transaction FX supports AR/AP. It is separate from the monthly
 ## Accounting policy
 
 - Company base currency is configurable and defaults to `IDR`.
-- Quotes use `1 transaction currency = N base currency`.
+- Quotes use `1 transaction currency = N base currency`. The provider quotes the
+  other way round; its rates are asked for in US dollars and converted before they
+  are stored, which keeps six digits.
+- A goods receipt is converted at the rate of the day of receipt and remembers it.
+  Without a rate it stays a draft.
 - Invoice rates are locked when invoices are posted.
 - Payment rates are locked when payments are recorded.
 - Revaluation uses the period closing rate and never changes the original invoice journal.
@@ -55,8 +59,8 @@ Payment allocations calculate realized FX only for the allocated amount. Journal
 source keys are deterministic and protected by `fx_journal_idempotency`:
 
 ```text
-AR_PAYMENT_FX:<payment-id>:<allocation-id>
-AP_PAYMENT_FX:<payment-id>:<allocation-id>
+AR_PAYMENT_FX:<payment-id>:<invoice-id>
+AP_PAYMENT_FX:<payment-id>:<invoice-id>
 ```
 
 Period revaluation stores details in `fx_revaluations`, claims each document

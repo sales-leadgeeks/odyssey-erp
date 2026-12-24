@@ -175,6 +175,10 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			"ap.invoice.inventory":           "1300", // Inventory stock
 			"ap.invoice.expense":             "5300", // Operating expense
 			"ap.invoice.tax_input":           "1410", // PPN Masukan 11%
+			"ap.debit_note.ap":               "2100", // Accounts Payable IDR
+			"ap.debit_note.inventory":        "1300", // Inventory stock
+			"ap.debit_note.expense":          "5300", // Operating expense
+			"ap.payment.fee":                 "5300", // Bank charges
 			"ap.payment.cash":                "1110", // Bank Operasional BCA
 			"ap.payment.ap":                  "2100", // AP IDR
 			"ap.payment.fx_gain":             "4400", // FX Gain
@@ -199,11 +203,17 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			"ar.return.cogs":                 "5100", // COGS reversal
 			"pos.cash":                       "1110", // Cash/Bank
 			"pos.sales":                      "4200", // Trading Sales Revenue
+			// Finished goods leave stock through the account for all of it.
+			"manufacturing.wip.inventory":            "1320",
+			"manufacturing.finished_goods.inventory": "1300",
 		}
 
 		for key, accCode := range mappings {
 			parts := strings.SplitN(key, ".", 2)
 			module := strings.ToUpper(parts[0])
+			if module == "MANUFACTURING" {
+				module = "INVENTORY"
+			}
 			accID := sctx.AccountIDs[accCode]
 			if accID == 0 {
 				return fmt.Errorf("account %q for mapping key %q not found", accCode, key)

@@ -39,9 +39,10 @@ func newWorkerLedger(pool *pgxpool.Pool) (*shared.AuditLogger, *integration.Hook
 	return auditLogger, integration.NewHooks(journalService, periods.NewRepository(pool), mappings.NewRepository(pool))
 }
 
-// newWorkerARService builds the service that registers online payments. It has
-// the same ledger, tax, FX and audit as the one behind the pages, so a payment
-// is booked alike whoever records it.
+// newWorkerARService builds the service that registers online payments, with
+// ledger, tax, rates and audit like the one behind the pages, so that a payment
+// is booked alike whoever records it. TestTheWorkerBooksThePaymentsItRegisters
+// holds it to that.
 func newWorkerARService(pool *pgxpool.Pool, taxService ar.TaxServicePort, fxResolver ar.FXRateResolver) *ar.Service {
 	auditLogger, hooks := newWorkerLedger(pool)
 	service := ar.NewService(ar.NewRepository(pool))

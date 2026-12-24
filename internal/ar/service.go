@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,6 +48,7 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrDuplicateInvoiceNumber, "Invoice number already exists.")
 	shared.RegisterUserSafeMessage(ErrInvoiceTotalsMismatch, "Subtotal plus tax must equal the total.")
 	shared.RegisterUserSafeMessage(ErrInvoicePartlySettled, "This invoice has payments or credit notes and cannot be voided. Correct it with a credit note.")
+	shared.RegisterUserSafeMessage(ErrInvalidStatus, "This is not possible in the current status of the document. Reload the page to see it.")
 	shared.RegisterUserSafeMessage(ErrVoidReasonRequired, "Give the reason for voiding.")
 	shared.RegisterUserSafeMessage(ErrInsufficientAmount, "The payment is more than what is still open on the invoice.")
 	shared.RegisterUserSafeMessage(ErrInvoiceNotFound, "Invoice not found.")
@@ -178,7 +181,8 @@ type ARAllocationValuation struct {
 type TaxServicePort interface {
 	RecordARInvoice(context.Context, int64, int64) error
 	RecordARCreditNote(context.Context, int64, int64) error
-	CancelARInvoice(context.Context, int64, int64, string) error
+	// CancelARInvoice runs on the transaction that voids the invoice.
+	CancelARInvoice(ctx context.Context, tx pgx.Tx, invoiceID, actorID int64, reason string) error
 }
 
 // Service handles AR business logic.
@@ -472,13 +476,18 @@ func (s *Service) PostARInvoice(ctx context.Context, companyID int64, input Post
 	}
 
 	if s.tax != nil {
-		err = s.tax.RecordARInvoice(ctx, invoice.ID, input.PostedBy)
-		if err != nil {
-			return err
-		}
+		taxLater(ctx, "invoice", invoice.ID, s.tax.RecordARInvoice(ctx, invoice.ID, input.PostedBy))
 	}
-
 	return nil
+}
+
+// taxLater notes that a posted document has no tax record yet. That is no
+// reason to call the posting a failure: the document is saved, the database has
+// queued the record, and the worker repeats it. The tax page lists what is open.
+func taxLater(ctx context.Context, kind string, id int64, err error) {
+	if err != nil {
+		slog.WarnContext(ctx, "tax record of a posted document is outstanding", slog.String("document", "ar "+kind), slog.Int64("id", id), slog.Any("error", err))
+	}
 }
 
 // auditTx records the change on its transaction when the audit log can.
@@ -543,8 +552,7 @@ func (s *Service) VoidARInvoice(ctx context.Context, companyID int64, input Void
 	if invoice == nil {
 		return ErrInvoiceNotFound
 	}
-	posted := false
-	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
+	return s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
 		ids := []int64{invoice.ID}
 		locked, err := tx.LockInvoicesForUpdate(ctx, ids)
 		if err != nil {
@@ -563,7 +571,7 @@ func (s *Service) VoidARInvoice(ctx context.Context, companyID int64, input Void
 		if locked[0].Status != ARStatusDraft && locked[0].Status != ARStatusPosted {
 			return ErrInvalidStatus
 		}
-		posted = locked[0].Status == ARStatusPosted
+		posted := locked[0].Status == ARStatusPosted
 		if err := tx.VoidARInvoice(ctx, invoice.ID, input.VoidedBy, input.VoidReason); err != nil {
 			return err
 		}
@@ -572,15 +580,13 @@ func (s *Service) VoidARInvoice(ctx context.Context, companyID int64, input Void
 				return err
 			}
 		}
+		if posted && s.tax != nil {
+			if err := s.tax.CancelARInvoice(ctx, tx.PGXTx(), invoice.ID, input.VoidedBy, input.VoidReason); err != nil {
+				return err
+			}
+		}
 		return s.auditTx(ctx, tx, shared.AuditLog{ActorID: input.VoidedBy, Action: "void", Entity: "ar_invoice", EntityID: strconv.FormatInt(invoice.ID, 10), Meta: map[string]any{"reason": input.VoidReason}})
 	})
-	if err != nil {
-		return err
-	}
-	if posted && s.tax != nil {
-		return s.tax.CancelARInvoice(ctx, input.InvoiceID, input.VoidedBy, input.VoidReason)
-	}
-	return nil
 }
 
 // RegisterARPayment records a payment and allocates it to invoice(s) of
@@ -598,6 +604,8 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 	// Validate allocations don't exceed payment amount and resolve one locked
 	// payment quote for all allocations.
 	totalAllocated := fx.MustDecimal("0")
+	input.Amount = cents(input.Amount)
+	input.Allocations = perInvoice(input.Allocations)
 	allocatedPerInvoice := make(map[int64]fx.Decimal, len(input.Allocations))
 	invoiceIDs := make([]int64, 0, len(input.Allocations))
 	var firstInvoice *ARInvoice
@@ -633,15 +641,8 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 			return nil, errors.New("payment allocations must use one currency")
 		}
 
-		// One payment may allocate to the same invoice twice: the balance
-		// check (inside the transaction, under the invoice lock) is on the
-		// sum per invoice.
-		if prev, ok := allocatedPerInvoice[alloc.ARInvoiceID]; ok {
-			allocatedPerInvoice[alloc.ARInvoiceID] = prev.Add(allocated)
-		} else {
-			allocatedPerInvoice[alloc.ARInvoiceID] = allocated
-			invoiceIDs = append(invoiceIDs, alloc.ARInvoiceID)
-		}
+		allocatedPerInvoice[alloc.ARInvoiceID] = allocated
+		invoiceIDs = append(invoiceIDs, alloc.ARInvoiceID)
 	}
 	sort.Slice(invoiceIDs, func(i, j int) bool { return invoiceIDs[i] < invoiceIDs[j] })
 
@@ -739,6 +740,26 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 		return nil, err
 	}
 	return payment, nil
+}
+
+// cents rounds an amount to what is stored and booked, so that an invoice is not
+// left open by a fraction nobody can pay.
+func cents(amount float64) float64 { return math.Round(amount*100) / 100 }
+
+// perInvoice adds up what one payment allocates to the same invoice: it is
+// valued, and its exchange difference booked, once for each invoice.
+func perInvoice(allocations []PaymentAllocationInput) []PaymentAllocationInput {
+	merged := make([]PaymentAllocationInput, 0, len(allocations))
+	for _, allocation := range allocations {
+		allocation.Amount = cents(allocation.Amount)
+		same := func(m PaymentAllocationInput) bool { return m.ARInvoiceID == allocation.ARInvoiceID }
+		if i := slices.IndexFunc(merged, same); i >= 0 && allocation.Amount > 0 {
+			merged[i].Amount = cents(merged[i].Amount + allocation.Amount)
+			continue
+		}
+		merged = append(merged, allocation)
+	}
+	return merged
 }
 
 // checkPaymentAllocations is the first step of the payment transaction: it

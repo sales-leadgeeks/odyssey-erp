@@ -233,8 +233,7 @@ func (s *Service) PostARCreditNote(ctx context.Context, companyID int64, input P
 		return err
 	}
 	if s.tax != nil {
-		err = s.tax.RecordARCreditNote(ctx, creditNote.ID, input.PostedBy)
-		return err
+		taxLater(ctx, "credit note", creditNote.ID, s.tax.RecordARCreditNote(ctx, creditNote.ID, input.PostedBy))
 	}
 	return nil
 }

@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 var (
@@ -11,7 +15,16 @@ var (
 	ErrConfiguration  = errors.New("tax: reviewed configuration is incomplete")
 	ErrPeriodLocked   = errors.New("tax: period is locked")
 	ErrReconciliation = errors.New("tax: ledger does not reconcile to the general ledger")
+	// ErrNotPosted says that a document needs no tax record any more, because it
+	// has been voided since.
+	ErrNotPosted = errors.New("tax: source document is not posted")
 )
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrPeriodLocked, "The tax period of this document is locked, so it cannot be voided or changed. Correct it with a credit or debit note in an open period.")
+	shared.RegisterUserSafeMessage(ErrConfiguration, "The tax settings are not complete: tax numbers of both parties, tax code, account and, for sales, a number range.")
+	shared.RegisterUserSafeMessage(ErrReconciliation, "The tax ledger does not agree with the general ledger.")
+}
 
 type Money int64
 
@@ -92,7 +105,12 @@ type Store interface {
 	CaptureAPDebitNote(context.Context, int64, int64) (Document, error)
 	CaptureAPPayment(context.Context, int64, int64) ([]Withholding, error)
 	CancelDocument(context.Context, int64, int64, string) error
-	CancelSource(context.Context, string, int64, int64, string) error
+	// CancelSource cancels what was recorded for a document, on the transaction
+	// that voids it. Nothing recorded is nothing to do.
+	CancelSource(ctx context.Context, tx pgx.Tx, sourceType string, sourceID, actorID int64, reason string) error
+	// OutstandingCaptures lists the posted documents of a company that still
+	// have no tax document.
+	OutstandingCaptures(ctx context.Context, companyID int64) ([]OutstandingCapture, error)
 	ReplaceDocument(context.Context, int64, int64, int64, string) error
 	ListDocuments(context.Context, int64, int64) ([]Document, error)
 	ListPeriods(context.Context, int64) ([]Period, error)
@@ -104,6 +122,14 @@ type Store interface {
 	PendingCaptures(context.Context, int) ([]PendingCapture, error)
 	CompleteCapture(context.Context, int64) error
 	FailCapture(context.Context, int64, error) error
+}
+
+// OutstandingCapture is a posted document without a tax document. Problem is
+// empty until somebody has tried to make one.
+type OutstandingCapture struct {
+	SourceType, Number string
+	Since              time.Time
+	Problem            string
 }
 
 type SchemaValidator interface {

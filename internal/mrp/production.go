@@ -104,6 +104,11 @@ func (e *ProductionExecutor) Complete(ctx context.Context, input CompletionInput
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// The order first: the event below refers to it, and of two completions that
+	// had both stored one, neither could then lock the order.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM mrp_work_orders WHERE id=$1 AND company_id=$2 FOR UPDATE`, input.WorkOrderID, input.CompanyID); err != nil {
+		return WorkOrder{}, err
+	}
 	key := strings.TrimSpace(input.IdempotencyKey)
 	var eventID int64
 	err = tx.QueryRow(ctx, `

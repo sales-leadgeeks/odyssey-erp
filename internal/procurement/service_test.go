@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
@@ -68,6 +69,10 @@ func (r *memoryProcRepo) GetPO(ctx context.Context, id int64) (PurchaseOrder, []
 		return PurchaseOrder{}, nil, ErrNotFound
 	}
 	return po, append([]POLine(nil), r.poLines[id]...), nil
+}
+
+func (*memoryProcRepo) GRNCurrencies(context.Context, int64, int64) (string, string, error) {
+	return "IDR", "IDR", nil
 }
 
 func (r *memoryProcRepo) GetGRN(ctx context.Context, id int64) (GoodsReceipt, []GRNLine, error) {
@@ -242,9 +247,11 @@ func (tx *memoryProcTx) InsertGRNLine(ctx context.Context, line GRNLine) error {
 
 func (tx *memoryProcTx) PGXTx() pgx.Tx { return nil }
 
-func (*memoryProcTx) ProductsBookedForGRN(context.Context, int64, int64) ([]int64, error) { return nil, nil }
+func (*memoryProcTx) ProductsBookedForGRN(context.Context, int64, int64, []uuid.UUID) ([]int64, error) {
+	return nil, nil
+}
 
-func (tx *memoryProcTx) PostGRNHeader(ctx context.Context, id, companyID int64) error {
+func (tx *memoryProcTx) PostGRNHeader(ctx context.Context, id, companyID int64, _ fx.FXQuote) error {
 	grn := tx.repo.grns[id]
 	if grn.Status != GRNStatusDraft {
 		return ErrInvalidState

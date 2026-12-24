@@ -93,6 +93,16 @@ func processPaymentCaptured(ctx context.Context, service *Service, systemUserID 
 		return nil
 	}
 	if invoice.Balance <= 0 {
+		// An earlier release booked the capture under the number of the invoice,
+		// and for its whole balance. This is the settlement of the same money.
+		earlier, err := service.repo.PaymentExists(ctx, fmt.Sprintf("PAY-ONL-%d", invoiceID))
+		if err != nil {
+			return fmt.Errorf("ar: look for an earlier payment of invoice %d: %w", invoiceID, err)
+		}
+		if earlier {
+			logger.Info("payment already registered by an earlier release", slog.Int64("invoice_id", invoiceID))
+			return nil
+		}
 		// Money has come in that no invoice waits for. Somebody has to decide
 		// about it, so the event is kept with its error.
 		return fmt.Errorf("ar: payment %s of %v for invoice %d, which has nothing open: %w", orderID, captured, invoiceID, outbox.ErrPermanent)

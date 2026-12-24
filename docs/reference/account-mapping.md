@@ -1,71 +1,75 @@
-# Default Account Mapping
+# Accounts of automatic journals
 
-This document defines the mandatory Chart of Accounts (CoA) mappings for automated postings originating from Procurement, Invent
-ory, and Accounts Payable modules. The mapping keys align with `account_mappings.module` and `account_mappings.key` fields. All m
-appings must reference active leaf accounts.
+Documents post their journals by themselves, to the accounts chosen here. An
+account that is not chosen refuses the documents that need it; nothing falls back
+to another one.
 
-## Modules & Keys
+- Choose them under Finance, Account mapping (`/accounting/account-mappings`, not
+  in `v0.10-core`). A mapping holds for every company, so changing it takes
+  `org.edit` and an account that all companies use. Each change is audited.
+- `make seed-phase4` fills them for the chart in `samples/coa.csv`, and
+  `make seed-realistic` for its own.
+- They are stored in `account_mappings`. The list is
+  `internal/accounting/mappings/postings.go`; a test compares it with the code
+  that posts and with this page.
 
-### Goods Receipt Note (GRN)
-| Key | Description | Typical Account Type |
-| --- | ----------- | -------------------- |
-| `grn.inventory` | Inventory asset receiving the goods. Used when GRN immediately recognises stock. | ASSET |
-| `grn.grir` | Goods Receipt / Invoice Receipt (GRIR) clearing to bridge GRN and AP invoice. | LIABILITY |
-| `grn.accrual` | Accrued AP when inventory should not hit GRIR (direct accrual). Optional fallback. | LIABILITY |
+### Sales
 
-### Accounts Payable Invoice
-| Key | Description | Typical Account Type |
-| --- | ----------- | -------------------- |
-| `ap.invoice.ap` | Trade accounts payable liability. | LIABILITY |
-| `ap.invoice.inventory` | Inventory or cost-of-goods-recognised for stock purchases. | ASSET / EXPENSE |
-| `ap.invoice.expense` | Operating expense (services, non-stock). Used when GRN not linked. | EXPENSE |
-| `ap.invoice.tax_input` | Input VAT / purchase tax receivable. Optional based on tax config. | ASSET |
+| Module | Key | Account | Type |
+| --- | --- | --- | --- |
+| `AR` | `ar.invoice.ar` | Receivables | ASSET |
+| `AR` | `ar.invoice.revenue` | Revenue | REVENUE |
+| `AR` | `ar.invoice.tax` | Output tax | LIABILITY or ASSET |
+| `AR` | `ar.payment.cash` | Cash or bank received | ASSET |
+| `AR` | `ar.payment.ar` | Receivables settled | ASSET |
+| `AR` | `ar.return.cogs` | Cost of returned goods | EXPENSE |
+| `POS` | `pos.cash` | Till | ASSET |
+| `POS` | `pos.sales` | Point of sale revenue | REVENUE |
 
-### Accounts Payable Payment
-| Key | Description | Typical Account Type |
-| --- | ----------- | -------------------- |
-| `ap.payment.cash` | Cash or bank account from which payment is issued. | ASSET |
-| `ap.payment.ap` | Accounts payable to clear vendor liability. | LIABILITY |
-| `ap.payment.discount` | Early payment discount or gain on payment. Optional. | REVENUE |
+### Purchasing
 
-### Inventory Adjustment
-| Key | Description | Typical Account Type |
-| --- | ----------- | -------------------- |
-| `inventory.adjustment.gain` | Inventory gain (quantity positive) offset. | REVENUE |
-| `inventory.adjustment.loss` | Inventory shrinkage / loss. | EXPENSE |
-| `inventory.adjustment.inventory` | Inventory asset account impacted by adjustment. | ASSET |
+| Module | Key | Account | Type |
+| --- | --- | --- | --- |
+| `GRN` | `grn.inventory` | Stock received | ASSET |
+| `GRN` | `grn.grir` | Goods received not invoiced | LIABILITY |
+| `AP` | `ap.invoice.ap` | Payables | LIABILITY |
+| `AP` | `ap.invoice.expense` | Expense without a receipt | EXPENSE |
+| `AP` | `ap.invoice.inventory` | Stock, receipt without a journal | ASSET |
+| `AP` | `ap.payment.ap` | Payables settled | LIABILITY |
+| `AP` | `ap.payment.cash` | Cash or bank paid | ASSET |
+| `AP` | `ap.payment.fee` | Bank charges | EXPENSE |
+| `AP` | `ap.payment.fx_loss` | Payment exchange difference | REVENUE or EXPENSE |
+| `AP` | `ap.debit_note.ap` | Payables on a debit note | LIABILITY |
+| `AP` | `ap.debit_note.expense` | Expense on a debit note | EXPENSE |
+| `AP` | `ap.debit_note.inventory` | Stock on a debit note | ASSET |
 
-## Configuration Rules
-* Finance administrators seed mappings via `samples/coa.csv` and `make seed-phase4`.
-* Each key is mandatory unless marked optional. Posting service validates presence before accepting payloads.
-* Integrations must pass explicit mapping keys when constructing journal requests; fallback logic is disallowed to avoid silent m
-  iscodings.
-* Mapping updates trigger audit logging and require `finance.gl.edit` permission.
-* Introduce environment defaults via configuration (`config/accounting.yml`) to simplify initial setup; operators can override via
-  UI.
+### Stock
 
-## Future Extensions
-* Accounts Receivable (AR) module will add `ar.invoice.*` and `ar.receipt.*` keys following the same pattern.
-* Multi-entity deployments may extend mapping keys with dimension suffixes (e.g., `ap.invoice.inventory.branch_<code>`); the repo
-  sitory structure supports this through composite keys.
+| Module | Key | Account | Type |
+| --- | --- | --- | --- |
+| `INVENTORY` | `inventory.adjustment.inventory` | Stock | ASSET |
+| `INVENTORY` | `inventory.adjustment.gain` | Gain | REVENUE or EXPENSE |
+| `INVENTORY` | `inventory.adjustment.loss` | Loss | EXPENSE |
+| `INVENTORY` | `manufacturing.wip.inventory` | Work in progress | ASSET |
+| `INVENTORY` | `manufacturing.finished_goods.inventory` | Finished goods | ASSET |
 
+### Exchange rates
 
-## Seed Alignment
+| Module | Key | Account | Type |
+| --- | --- | --- | --- |
+| `FX` | `fx.realized.gain` | Realized gain | REVENUE or EXPENSE |
+| `FX` | `fx.realized.loss` | Realized loss | REVENUE or EXPENSE |
+| `FX` | `fx.revaluation.gain` | Revaluation gain | REVENUE or EXPENSE |
+| `FX` | `fx.revaluation.loss` | Revaluation loss | REVENUE or EXPENSE |
 
-The default `samples/coa.csv` file assigns the following demo mappings:
+## Where goods are booked
 
-| Module.Key | Account Code | Notes |
-| --- | --- | --- |
-| `grn.inventory` | 1300 | Inventory asset for GRN receipts. |
-| `grn.grir` | 5500 | GRIR clearing. |
-| `ap.invoice.ap` | 2100 | Trade AP. |
-| `ap.invoice.inventory` | 1300 | Stock purchase. |
-| `ap.invoice.expense` | 5200 | Operational expense fallback. |
-| `ap.invoice.tax_input` | 5400 | VAT receivable. |
-| `ap.payment.cash` | 1110 | Operating bank account. |
-| `ap.payment.ap` | 2100 | Liability clearing. |
-| `inventory.adjustment.gain` | 5300 | Inventory gain. |
-| `inventory.adjustment.loss` | 5300 | For demo both gain/loss share account; adjust in production. |
-| `inventory.adjustment.inventory` | 1300 | Inventory asset adjustment. |
+A receipt debits stock and credits goods received and not invoiced. The invoice
+for the receipt or its order settles that account, whichever comes first, and a
+difference in price stays there until somebody clears it. A receipt of an order in
+a foreign currency is converted at the rate of the day it arrived, so a difference
+between that rate and the one of the invoice stays there as well.
 
-Mappings are idempotent—rerunning `make seed-phase4` keeps finance overrides intact while ensuring mandatory keys exist.
+An invoice debits stock itself only when a receipt of its goods has no journal,
+from an earlier release, or was booked without converting it. An order for a
+service, and an invoice without an order, is an expense.

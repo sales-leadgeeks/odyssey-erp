@@ -45,8 +45,8 @@ func (f *taxPortFake) RecordAPDebitNote(context.Context, int64, int64) error {
 	f.debitNoteCalls++
 	return nil
 }
-func (*taxPortFake) RecordAPPayment(context.Context, int64, int64) error         { return nil }
-func (*taxPortFake) CancelAPInvoice(context.Context, int64, int64, string) error { return nil }
+func (*taxPortFake) RecordAPPayment(context.Context, int64, int64) error                 { return nil }
+func (*taxPortFake) CancelAPInvoice(context.Context, pgx.Tx, int64, int64, string) error { return nil }
 
 func newMemoryAPRepo() *memoryAPRepo {
 	return &memoryAPRepo{
@@ -571,6 +571,10 @@ func (s *stubProcRepo) GetPO(ctx context.Context, id int64) (procurement.Purchas
 		return procurement.PurchaseOrder{}, nil, procurement.ErrNotFound
 	}
 	return po, append([]procurement.POLine(nil), s.poLines[id]...), nil
+}
+
+func (*stubProcRepo) GRNCurrencies(context.Context, int64, int64) (string, string, error) {
+	return "IDR", "IDR", nil
 }
 
 func (s *stubProcRepo) GetGRN(ctx context.Context, id int64) (procurement.GoodsReceipt, []procurement.GRNLine, error) {

@@ -13,7 +13,14 @@ import (
 // that no posting needs an account nobody can choose.
 func TestEveryPostingIsListed(t *testing.T) {
 	listed := map[string]bool{}
+	page, err := os.ReadFile("../../../docs/reference/account-mapping.md")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, posting := range Postings {
+		if !strings.Contains(string(page), "| `"+posting.Module+"` | `"+posting.Key+"` |") {
+			t.Errorf("%s is not in docs/reference/account-mapping.md", posting.Key)
+		}
 		if listed[posting.Key] {
 			t.Errorf("%s is listed twice", posting.Key)
 		}

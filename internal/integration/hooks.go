@@ -307,7 +307,7 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, tx pgx.Tx, evt procur
 	if err != nil {
 		return err
 	}
-	debit, err := h.goodsAccount(ctx, tx, evt.GRNID, "ap.invoice")
+	debit, err := h.goodsAccount(ctx, tx, evt.GRNID, evt.POID, "ap.invoice")
 	if err != nil {
 		return err
 	}
@@ -324,26 +324,63 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, tx pgx.Tx, evt procur
 		Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: payable, Credit: amount}}})
 }
 
-// goodsAccount is what an invoice or debit note is posted against. A receipt
-// that posted a journal has the goods in stock against goods received and not
-// invoiced. One that did not, from a release or an installation without that
-// journal, leaves the stock to the invoice.
-func (h *Hooks) goodsAccount(ctx context.Context, tx pgx.Tx, grnID int64, document string) (int64, error) {
-	if grnID == 0 {
+// goodsAccount is what an invoice is posted against. Goods are in stock against
+// goods received and not invoiced, or will be once they arrive, and the invoice
+// settles that. It takes the stock itself when a receipt of them left it out:
+// posted by a release or an installation without that journal, or without
+// converting a foreign currency. A service, and an invoice that names neither a
+// receipt nor an order, is an expense.
+func (h *Hooks) goodsAccount(ctx context.Context, tx pgx.Tx, grnID, poID int64, document string) (int64, error) {
+	if grnID == 0 && poID == 0 {
 		return h.resolveAccount(ctx, "AP", document+".expense")
 	}
 	ledger, ok := h.ledger.(TransactionalLedger)
 	if !ok {
 		return 0, errors.New("integration: ledger does not support caller transaction")
 	}
-	received, err := ledger.HasSourceInTx(ctx, tx, "PROCUREMENT.GRN", uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d", grnID))))
+	service, receipts, err := h.receipts(ctx, tx, grnID, poID)
 	if err != nil {
 		return 0, err
 	}
-	if received {
-		return h.resolveAccount(ctx, "GRN", "grn.grir")
+	if service {
+		return h.resolveAccount(ctx, "AP", document+".expense")
 	}
-	return h.resolveAccount(ctx, "AP", document+".inventory")
+	for _, receipt := range receipts {
+		booked := receipt.Converted
+		if booked {
+			if booked, err = ledger.HasSourceInTx(ctx, tx, "PROCUREMENT.GRN", uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d", receipt.ID)))); err != nil {
+				return 0, err
+			}
+		}
+		if !booked {
+			return h.resolveAccount(ctx, "AP", document+".inventory")
+		}
+	}
+	return h.resolveAccount(ctx, "GRN", "grn.grir")
+}
+
+type postedReceipt struct {
+	ID        int64
+	Converted bool // into the currency of the company, or in it already
+}
+
+// receipts returns the posted receipts an invoice is for, and whether its order
+// is for a service.
+func (h *Hooks) receipts(ctx context.Context, tx pgx.Tx, grnID, poID int64) (bool, []postedReceipt, error) {
+	var service bool
+	if grnID == 0 {
+		if err := tx.QueryRow(ctx, `SELECT is_service FROM pos WHERE id=$1`, poID).Scan(&service); err != nil || service {
+			return service, nil, err
+		}
+	}
+	rows, err := tx.Query(ctx, `SELECT g.id, o.id IS NULL OR c.id IS NULL OR UPPER(o.currency)=UPPER(c.base_currency) OR g.fx_rate IS NOT NULL
+		FROM grns g LEFT JOIN pos o ON o.id=g.po_id LEFT JOIN companies c ON c.id=COALESCE(g.company_id,o.company_id)
+		WHERE CASE WHEN $1::bigint > 0 THEN g.id=$1 ELSE g.po_id=$2 END AND g.status='POSTED' ORDER BY g.id`, grnID, poID)
+	if err != nil {
+		return false, nil, err
+	}
+	receipts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[postedReceipt])
+	return false, receipts, err
 }
 
 // HandleAPInvoiceVoided takes back the journal of a voided invoice.
@@ -396,8 +433,9 @@ func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.T
 }
 
 // HandleDebitNotePosted posts a debit note on the transaction that posts it.
-// The return of the goods has credited stock against goods received and not
-// invoiced, which the debit note settles.
+// The return of goods has credited stock against goods received and not
+// invoiced, which the debit note settles. A note without a return corrects the
+// amount of its invoice, where the invoice put it.
 func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procurement.DebitNotePostedEvent) error {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
@@ -418,7 +456,12 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procur
 	if err != nil {
 		return err
 	}
-	credit, err := h.goodsAccount(ctx, tx, evt.GRNID, "ap.debit_note")
+	var credit int64
+	if evt.GoodsReturnID != 0 {
+		credit, err = h.resolveAccount(ctx, "GRN", "grn.grir")
+	} else {
+		credit, err = h.goodsAccount(ctx, tx, evt.GRNID, evt.POID, "ap.debit_note")
+	}
 	if err != nil {
 		return err
 	}

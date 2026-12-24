@@ -92,7 +92,7 @@ func TestAnAdjustmentPostsAllItsLines(t *testing.T) {
 	// may lack one, and then nothing at all is posted.
 	require.Contains(t, line(f.b, "4"), "cost of this product is not known")
 	f.exec(`INSERT INTO inventory_adjustment_lines(adjustment_id,product_id,qty) VALUES($1::bigint,$2,4)`, id, f.b)
-	require.Contains(t, f.press(page, "/post", nil), "cost of this product is not known")
+	require.Contains(t, f.press(page, "/post", nil), "Make a new adjustment")
 	require.Equal(t, "DRAFT", f.text(`SELECT status FROM inventory_adjustments WHERE id=$1::bigint`, id))
 	require.Equal(t, "10@100", f.have(f.a))
 	require.Equal(t, "none", f.have(f.b))
@@ -175,7 +175,10 @@ func TestAnEarlierReleasesHalfPostingIsFinishedNotRepeated(t *testing.T) {
 	receipt := f.receipt(f.a, 10, 5, time.Now())
 	f.exec(`INSERT INTO grn_lines(grn_id,product_id,qty,unit_cost) VALUES($1,$2,10,5),($1,$3,4,5)`, receipt, f.a, f.b)
 	number := f.text(`SELECT number FROM grns WHERE id=$1`, receipt)
-	booked := f.id(`INSERT INTO inventory_tx(code,tx_type,warehouse_id) VALUES($1,'IN',$2) RETURNING id`, fmt.Sprintf("GRN-%s-%d", number, f.a), f.warehouse)
+	ref := func(receipt int64) uuid.UUID {
+		return uuid.NewSHA1(uuid.Nil, fmt.Appendf(nil, "GRN:%d:%d", receipt, f.a))
+	}
+	booked := f.id(`INSERT INTO inventory_tx(code,tx_type,warehouse_id,ref_id) VALUES($1,'IN',$2,$3) RETURNING id`, fmt.Sprintf("GRN-%s-%d", number, f.a), f.warehouse, ref(receipt))
 	f.exec(`INSERT INTO inventory_tx_lines(tx_id,product_id,qty,unit_cost,dst_warehouse_id) VALUES($1,$2,10,5,$3)`, booked, f.a, f.warehouse)
 	f.stock(f.a, 10, 5)
 	require.Equal(t, http.StatusSeeOther, f.c.do(http.MethodPost, fmt.Sprintf("/procurement/grns/%d/post", receipt), nil, nil).Code)
@@ -183,19 +186,38 @@ func TestAnEarlierReleasesHalfPostingIsFinishedNotRepeated(t *testing.T) {
 	require.Equal(t, "4@5", f.have(f.b))
 	require.Equal(t, "1:120", f.journals("GRN "+number), "the journal is for the whole receipt")
 
+	// The movement of another receipt that had the same number is not this one's.
+	namesake := f.receipt(f.a, 3, 5, time.Now())
+	f.exec(`UPDATE inventory_tx SET code='GRN-'||(SELECT number FROM grns WHERE id=$1)||'-'||$2::bigint WHERE id=$3`, namesake, f.a, booked)
+	require.Equal(t, http.StatusSeeOther, f.c.do(http.MethodPost, fmt.Sprintf("/procurement/grns/%d/post", namesake), nil, nil).Code)
+	require.Equal(t, "23@5", f.have(f.a))
+	f.stock(f.a, 20, 5)
+
 	page := f.create("/inventory/adjustments", url.Values{"warehouse_id": {fmt.Sprint(f.warehouse)}, "note": {"x"}, "adjustment_at": {time.Now().Format("2006-01-02")}})
 	f.c.do(http.MethodGet, page, nil, nil)
 	f.press(page, "/lines", url.Values{"product_id": {fmt.Sprint(f.a)}, "qty": {"1"}, "unit_cost": {""}})
 	document := f.text(`SELECT number FROM inventory_adjustments WHERE id=$1::bigint`, createdDocument.FindStringSubmatch(page)[1])
 	account := f.id(`SELECT account_id FROM account_mappings WHERE key='inventory.adjustment.inventory'`)
 	gain := f.id(`SELECT account_id FROM account_mappings WHERE key='inventory.adjustment.gain'`)
-	left := f.id(`INSERT INTO journal_entries(number,period_id,date,source_module,memo,status) SELECT nextval('journal_entries_number_seq'),p.id,CURRENT_DATE,'INVENTORY.ADJUSTMENT',$1,'POSTED' FROM periods p WHERE CURRENT_DATE BETWEEN p.start_date AND p.end_date ORDER BY p.id LIMIT 1 RETURNING id`, "Inventory Adjustment "+document)
-	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit) VALUES($1,$2,5,0),($1,$3,0,5)`, left, account, gain)
-	f.exec(`INSERT INTO source_links(module,ref_id,je_id) VALUES('INVENTORY.ADJUSTMENT',$1,$2)`, uuid.NewSHA1(uuid.Nil, fmt.Appendf(nil, "ADJ:%s:%d", document, f.a)), left)
+	leftover := func(document string) int64 {
+		left := f.id(`INSERT INTO journal_entries(number,period_id,date,source_module,memo,status) SELECT nextval('journal_entries_number_seq'),p.id,CURRENT_DATE,'INVENTORY.ADJUSTMENT',$1,'POSTED' FROM periods p WHERE CURRENT_DATE BETWEEN p.start_date AND p.end_date ORDER BY p.id LIMIT 1 RETURNING id`, "Inventory Adjustment "+document)
+		f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit) VALUES($1,$2,5,0),($1,$3,0,5)`, left, account, gain)
+		f.exec(`INSERT INTO source_links(module,ref_id,je_id) VALUES('INVENTORY.ADJUSTMENT',$1,$2)`, uuid.NewSHA1(uuid.Nil, fmt.Appendf(nil, "ADJ:%s:%d", document, f.a)), left)
+		return f.id(`SELECT number FROM journal_entries WHERE id=$1`, left)
+	}
+	left := leftover(document)
 	f.press(page, "/post", nil)
 	require.Equal(t, "21@5", f.have(f.a))
 	require.Equal(t, "2:10", f.journals("Inventory Adjustment "+document+"%"))
-	require.Equal(t, "1:5", f.journals(fmt.Sprintf("%%%d%%", f.id(`SELECT number FROM journal_entries WHERE id=$1`, left))), "the one that was left is taken back")
+	require.Equal(t, "1:5", f.journals(fmt.Sprintf("Reversal%% %d", left)), "the one that was left is taken back")
+
+	// Also when the product was counted again and has nothing left to adjust.
+	page = f.create("/inventory/stock-takes", url.Values{"warehouse_id": {fmt.Sprint(f.warehouse)}, "taken_at": {time.Now().Format("2006-01-02")}})
+	left = leftover(f.text(`SELECT number FROM inventory_stock_takes WHERE id=$1::bigint`, createdDocument.FindStringSubmatch(page)[1]))
+	f.press(page, "/lines", url.Values{"product_id": {fmt.Sprint(f.a)}, "physical_qty": {"21"}})
+	f.press(page, "/post", nil)
+	require.Equal(t, "21@5", f.have(f.a))
+	require.Equal(t, "1:5", f.journals(fmt.Sprintf("Reversal%% %d", left)))
 }
 
 // TestGoodsComeBackAtTheCostAtWhichTheyLeft: a delivery line and a till only

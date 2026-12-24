@@ -39,6 +39,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   after it had booked part of them. Posting such a draft now books what is missing
   and takes back a journal that was left over; a draft nobody wants any more needs
   a manual journal.
+- Read the query at the top of migration `000163` before migrating: it lists goods
+  receipts in a foreign currency that were booked as if they were in the currency
+  of the company, and need a manual correction.
 - Material issued to production moves its value to work in progress, so issuing
   needs the accounts for work in progress and stock that completion needed before.
 
@@ -91,6 +94,20 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   at all. An invoice with a payment or credit on it can no longer be voided.
 - The invoice for received goods debited stock a second time. It settles goods
   received and not invoiced, where a difference in price stays visible.
+- Daily exchange rates were never stored: every fetch broke a rule of its table,
+  and would have stored the inverse of what the documents expect. Rates are stored
+  as the value of one foreign unit in the base currency, and invoices and payments
+  in a foreign currency can be posted from the pages.
+- A receipt of an order in a foreign currency is converted at the rate of the day.
+- An invoice made from an order settles the goods received for it instead of
+  booking them a second time as an expense.
+- Voiding an invoice cancels its tax document in the same step, or refuses both
+  when the tax period is locked. Posting or voiding without tax settings no longer
+  reports an error (`FIND-037`); the tax page lists the documents that still have no
+  record.
+- Only the company that had opened a month could record bank transactions and tax
+  documents in it.
+- Payables aging deducts debit notes.
 - The accounts that automatic journals use can be chosen under Finance, Account
   mapping (not in `v0.10-core`). The page counts what is still missing.
 - An online payment is booked with the amount the provider captured instead of the

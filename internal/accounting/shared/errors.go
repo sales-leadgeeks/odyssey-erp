@@ -37,10 +37,10 @@ var (
 
 func init() {
 	for err, message := range map[error]string{
-		ErrInvalidPeriod:   "No accounting period is open for this date. Nothing was saved.",
-		ErrPeriodLocked:    "The accounting period of this date is closed. Nothing was saved.",
-		ErrDateOutOfRange:  "The date is outside its accounting period. Nothing was saved.",
-		ErrMappingNotFound: "An account for this posting is not set up yet. Nothing was saved; ask your accountant to complete the account mapping.",
+		ErrInvalidPeriod:   "No accounting period is open for this date.",
+		ErrPeriodLocked:    "The accounting period of this date is closed.",
+		ErrDateOutOfRange:  "The date is outside its accounting period.",
+		ErrMappingNotFound: "An account for this posting is not set up yet. Ask your accountant to complete the account mapping, then try again.",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
 	}

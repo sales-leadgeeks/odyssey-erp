@@ -41,23 +41,25 @@ func calculateWithholding(base Money, rateBPS int64) Money {
 }
 
 func (r *Repository) CaptureARInvoice(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT c.company_id,i.id,'AR_INVOICE',i.number,'INVOICE','OUTPUT',COALESCE(i.posted_at,i.created_at),c.name,COALESCE(c.tax_id,''),ROUND(i.subtotal)::bigint,ROUND(i.tax_amount)::bigint,ROUND(i.total)::bigint,1 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=$1 AND i.status IN ('POSTED','PAID')`)
+	return r.capture(ctx, id, actorID, `SELECT c.company_id,i.id,'AR_INVOICE',i.number,'INVOICE','OUTPUT',COALESCE(i.posted_at,i.created_at),c.name,COALESCE(c.tax_id,''),ROUND(i.subtotal)::bigint,ROUND(i.tax_amount)::bigint,ROUND(i.total)::bigint,1 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=$1 AND i.status IN ('POSTED','PAID') FOR SHARE OF i`)
 }
 func (r *Repository) CaptureARCreditNote(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT c.company_id,n.id,'AR_CREDIT_NOTE',n.number,'CREDIT_NOTE','OUTPUT',COALESCE(n.posted_at,n.created_at),c.name,COALESCE(c.tax_id,''),ROUND(n.subtotal)::bigint,ROUND(n.tax_amount)::bigint,ROUND(n.total)::bigint,-1 FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE n.id=$1 AND n.status='POSTED'`)
+	return r.capture(ctx, id, actorID, `SELECT c.company_id,n.id,'AR_CREDIT_NOTE',n.number,'CREDIT_NOTE','OUTPUT',COALESCE(n.posted_at,n.created_at),c.name,COALESCE(c.tax_id,''),ROUND(n.subtotal)::bigint,ROUND(n.tax_amount)::bigint,ROUND(n.total)::bigint,-1 FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE n.id=$1 AND n.status='POSTED' FOR SHARE OF n`)
 }
 func (r *Repository) CaptureAPInvoice(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),i.id,'AP_INVOICE',i.number,'INVOICE','INPUT',COALESCE(i.posted_at,i.created_at),s.name,COALESCE(s.tax_id,''),ROUND(i.subtotal)::bigint,ROUND(i.tax_amount)::bigint,ROUND(i.total)::bigint,1 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1 AND i.status IN ('POSTED','PAID')`)
+	return r.capture(ctx, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),i.id,'AP_INVOICE',i.number,'INVOICE','INPUT',COALESCE(i.posted_at,i.created_at),s.name,COALESCE(s.tax_id,''),ROUND(i.subtotal)::bigint,ROUND(i.tax_amount)::bigint,ROUND(i.total)::bigint,1 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1 AND i.status IN ('POSTED','PAID') FOR SHARE OF i`)
 }
 func (r *Repository) CaptureAPDebitNote(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),n.id,'AP_DEBIT_NOTE',n.number,'DEBIT_NOTE','INPUT',COALESCE(n.posted_at,n.created_at),s.name,COALESCE(s.tax_id,''),ROUND(n.subtotal)::bigint,ROUND(n.tax_amount)::bigint,ROUND(n.total)::bigint,-1 FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE n.id=$1 AND n.status='POSTED'`)
+	return r.capture(ctx, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),n.id,'AP_DEBIT_NOTE',n.number,'DEBIT_NOTE','INPUT',COALESCE(n.posted_at,n.created_at),s.name,COALESCE(s.tax_id,''),ROUND(n.subtotal)::bigint,ROUND(n.tax_amount)::bigint,ROUND(n.total)::bigint,-1 FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE n.id=$1 AND n.status='POSTED' FOR SHARE OF n`)
 }
 
 func (r *Repository) capture(ctx context.Context, sourceID, actorID int64, query string) (Document, error) {
 	var result Document
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
 		var s sourceSnapshot
-		if err := tx.QueryRow(ctx, query, sourceID).Scan(&s.companyID, &s.sourceID, &s.sourceType, &s.number, &s.kind, &s.direction, &s.postedAt, &s.counterpartyName, &s.counterpartyTaxID, &s.base, &s.vat, &s.gross, &s.sign); err != nil {
+		if err := tx.QueryRow(ctx, query, sourceID).Scan(&s.companyID, &s.sourceID, &s.sourceType, &s.number, &s.kind, &s.direction, &s.postedAt, &s.counterpartyName, &s.counterpartyTaxID, &s.base, &s.vat, &s.gross, &s.sign); errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotPosted
+		} else if err != nil {
 			return err
 		}
 		if err := scanDocument(tx.QueryRow(ctx, `SELECT id,company_id,tax_period_id,source_id,rule_version_id,source_type,source_number,document_kind,direction,COALESCE(tax_number,''),counterparty_name,counterparty_tax_id,issue_date,ROUND(taxable_base)::bigint,ROUND(vat_amount)::bigint,ROUND(gross_amount)::bigint,sign,CASE WHEN EXISTS(SELECT 1 FROM tax_document_events e WHERE e.tax_document_id=d.id AND event_type='CANCELLED') THEN 'CANCELLED' ELSE 'ISSUED' END FROM tax_documents d WHERE source_type=$1 AND source_id=$2`, s.sourceType, sourceID), &result); err == nil {
@@ -156,9 +158,11 @@ func captureInvoiceWithholding(ctx context.Context, tx pgx.Tx, s sourceSnapshot,
 	return err
 }
 
+// ensurePeriod returns the tax period of a company, which it locks by itself,
+// over the calendar that all companies share: only one of them can own the row.
 func ensurePeriod(ctx context.Context, tx pgx.Tx, companyID int64, date time.Time) (int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, `INSERT INTO tax_periods(company_id,accounting_period_id) SELECT $1,id FROM accounting_periods WHERE (company_id=$1 OR company_id IS NULL) AND start_date<=$2::date AND end_date>=$2::date ORDER BY (company_id IS NOT NULL) DESC LIMIT 1 ON CONFLICT(company_id,accounting_period_id) DO UPDATE SET company_id=EXCLUDED.company_id RETURNING id`, companyID, date).Scan(&id)
+	err := tx.QueryRow(ctx, `INSERT INTO tax_periods(company_id,accounting_period_id) SELECT $1,id FROM accounting_periods WHERE start_date<=$2::date AND end_date>=$2::date ORDER BY (company_id IS NOT DISTINCT FROM $1) DESC, id LIMIT 1 ON CONFLICT(company_id,accounting_period_id) DO UPDATE SET company_id=EXCLUDED.company_id RETURNING id`, companyID, date).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrConfiguration
 	}
@@ -222,44 +226,86 @@ func (r *Repository) CaptureAPPayment(ctx context.Context, paymentID, actorID in
 
 func (r *Repository) CancelDocument(ctx context.Context, documentID, actorID int64, reason string) error {
 	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		var companyID, periodID, sourceID, accountID int64
-		var sourceType string
-		var category string
-		var base, amount Money
-		var sign int
-		if err := tx.QueryRow(ctx, `SELECT d.company_id,d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM tax_documents d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1`, documentID).Scan(&companyID, &periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign); err != nil {
-			return err
-		}
-		var locked bool
-		if err := tx.QueryRow(ctx, `SELECT status='LOCKED' FROM tax_periods WHERE id=$1`, periodID).Scan(&locked); err != nil {
-			return err
-		}
-		if locked {
-			return ErrPeriodLocked
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO tax_document_events(tax_document_id,event_type,reason,actor_id) VALUES($1,'CANCELLED',$2,$3)`, documentID, reason, actorID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO tax_audit_events(company_id,entity_type,entity_id,action,actor_id,details) VALUES($1,'TAX_DOCUMENT',$2,'CANCELLED',$3,jsonb_build_object('reason',$4::text))`, companyID, documentID, actorID, reason); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,tax_document_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign) VALUES($1,$2,$3,$4,$5,$6,$4,CURRENT_DATE,$7,$8,$9)`, companyID, periodID, category, documentID, accountID, sourceType+"_CANCEL", base, amount, -sign); err != nil {
-			return err
-		}
-		if sourceType == "AR_INVOICE" {
-			_, err := tx.Exec(ctx, `UPDATE ar_invoices SET faktur_status='CANCELLED' WHERE id=$1`, sourceID)
-			return err
-		}
-		return nil
+		return cancelDocument(ctx, tx, documentID, actorID, reason)
 	})
 }
 
-func (r *Repository) CancelSource(ctx context.Context, sourceType string, sourceID, actorID int64, reason string) error {
-	var id int64
-	if err := r.pool.QueryRow(ctx, `SELECT id FROM tax_documents WHERE source_type=$1 AND source_id=$2`, sourceType, sourceID).Scan(&id); err != nil {
+func cancelDocument(ctx context.Context, tx pgx.Tx, documentID, actorID int64, reason string) error {
+	var companyID, periodID, sourceID, accountID int64
+	var sourceType string
+	var category string
+	var base, amount Money
+	var sign int
+	if err := tx.QueryRow(ctx, `SELECT d.company_id,d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM tax_documents d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1`, documentID).Scan(&companyID, &periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign); err != nil {
 		return err
 	}
-	return r.CancelDocument(ctx, id, actorID, reason)
+	var locked bool
+	if err := tx.QueryRow(ctx, `SELECT status='LOCKED' FROM tax_periods WHERE id=$1`, periodID).Scan(&locked); err != nil {
+		return err
+	}
+	if locked {
+		return ErrPeriodLocked
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO tax_document_events(tax_document_id,event_type,reason,actor_id) VALUES($1,'CANCELLED',$2,$3)`, documentID, reason, actorID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO tax_audit_events(company_id,entity_type,entity_id,action,actor_id,details) VALUES($1,'TAX_DOCUMENT',$2,'CANCELLED',$3,jsonb_build_object('reason',$4::text))`, companyID, documentID, actorID, reason); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,tax_document_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign) VALUES($1,$2,$3,$4,$5,$6,$4,CURRENT_DATE,$7,$8,$9)`, companyID, periodID, category, documentID, accountID, sourceType+"_CANCEL", base, amount, -sign); err != nil {
+		return err
+	}
+	if sourceType == "AR_INVOICE" {
+		_, err := tx.Exec(ctx, `UPDATE ar_invoices SET faktur_status='CANCELLED' WHERE id=$1`, sourceID)
+		return err
+	}
+	return nil
+}
+
+// CancelSource implements Store. The caller holds the lock on the document, for
+// which capture waits.
+func (r *Repository) CancelSource(ctx context.Context, tx pgx.Tx, sourceType string, sourceID, actorID int64, reason string) error {
+	if _, err := tx.Exec(ctx, `UPDATE tax_capture_outbox SET completed_at=NOW(),updated_at=NOW() WHERE source_type=$1 AND source_id=$2 AND completed_at IS NULL`, sourceType, sourceID); err != nil {
+		return err
+	}
+	var id int64
+	err := tx.QueryRow(ctx, `SELECT id FROM v_tax_document_status WHERE source_type=$1 AND source_id=$2 AND status='ISSUED'`, sourceType, sourceID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // never recorded, or corrected by hand already
+	}
+	if err != nil {
+		return err
+	}
+	if err := cancelDocument(ctx, tx, id, actorID, reason); err != nil || sourceType != "AP_INVOICE" {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign)
+		SELECT l.company_id,l.tax_period_id,l.category,l.withholding_record_id,l.account_id,'AP_INVOICE_WITHHOLDING_CANCEL',l.source_id,CURRENT_DATE,l.taxable_base,l.tax_amount,-l.sign
+		FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id
+		WHERE w.ap_invoice_id=$1 AND l.source_type='AP_INVOICE_WITHHOLDING'`, sourceID)
+	return err
+}
+
+// OutstandingCaptures implements Store. A company without a tax identity records
+// nothing, and a payment is listed only when recording it has failed.
+func (r *Repository) OutstandingCaptures(ctx context.Context, companyID int64) ([]OutstandingCapture, error) {
+	rows, err := r.pool.Query(ctx, `SELECT o.source_type, s.number, o.created_at, COALESCE(o.last_error,'')
+		FROM tax_capture_outbox o
+		JOIN LATERAL (
+			SELECT i.number, c.company_id FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE o.source_type='AR_INVOICE' AND i.id=o.source_id
+			UNION ALL SELECT n.number, c.company_id FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE o.source_type='AR_CREDIT_NOTE' AND n.id=o.source_id
+			UNION ALL SELECT i.number, COALESCE(i.company_id,v.company_id) FROM ap_invoices i JOIN suppliers v ON v.id=i.supplier_id WHERE o.source_type='AP_INVOICE' AND i.id=o.source_id
+			UNION ALL SELECT n.number, v.company_id FROM ap_debit_notes n JOIN suppliers v ON v.id=n.supplier_id WHERE o.source_type='AP_DEBIT_NOTE' AND n.id=o.source_id
+			UNION ALL SELECT p.number, v.company_id FROM ap_payments p JOIN suppliers v ON v.id=p.supplier_id WHERE o.source_type='AP_PAYMENT' AND p.id=o.source_id AND o.last_error IS NOT NULL
+		) s ON s.company_id=$1
+		WHERE o.completed_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM tax_documents d WHERE d.source_type=o.source_type AND d.source_id=o.source_id)
+		  AND EXISTS (SELECT 1 FROM company_tax_identities t WHERE t.company_id=$1)
+		ORDER BY o.created_at, o.id LIMIT 200`, companyID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[OutstandingCapture])
 }
 
 func (r *Repository) ReplaceDocument(ctx context.Context, originalID, replacementID, actorID int64, reason string) error {

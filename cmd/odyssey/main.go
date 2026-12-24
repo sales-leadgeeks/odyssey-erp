@@ -357,11 +357,11 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 
 	forecastRepo := forecasting.NewPGRepository(dbpool)
 	forecastReaders := forecasting.NewDatabaseReaders(dbpool)
-	forecastFXRepo := fxservice.NewRepository(dbpool)
+	rates := fxservice.Resolver{Repo: fxservice.NewRepository(dbpool), MaxAge: cfg.FXMaxRateAge}
 	forecastService := forecasting.NewServiceWithFXResolver(
 		forecastRepo,
 		forecastReaders,
-		fxservice.Resolver{Repo: forecastFXRepo, MaxAge: cfg.FXMaxRateAge},
+		rates,
 		logger,
 	)
 	financeAutomationSettings := automation.NewRepository(dbpool)
@@ -376,6 +376,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 
 	procurementRepo := procurement.NewRepository(dbpool)
 	procurementService := procurement.NewService(logger, procurementRepo, inventoryService, approvalRecorder, auditLogger, idempotencyStore, integrationHooks)
+	procurementService.SetRateResolver(rates)
 	inventoryService.SetReorderRequestCreator(func(ctx context.Context, request inventory.ReorderRequest) error {
 		lines := make([]procurement.PRLineInput, 0, len(request.Lines))
 		for _, line := range request.Lines {
@@ -569,6 +570,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	arService.SetReturnDeliveryService(arInvoicing)
 	arService.SetAccountingService(integrationHooks)
 	arService.SetTaxService(taxService)
+	arService.SetFXResolver(rates)
 
 	documentSender := docmail.NewSender(dbpool, jobClient.AsynqClient())
 	arHandler := ar.NewHandler(logger, arService, templates, csrfManager, sessionManager, rbacMiddleware, documentSender, checkoutAdapter{svc: connectorsService})
@@ -578,6 +580,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	apService := ap.NewService(apRepo, procurementService)
 	apService.SetIntegrationHandler(integrationHooks)
 	apService.SetTaxService(taxService)
+	apService.SetFXResolver(rates)
 	apHandler := ap.NewHandler(logger, apService, templates, csrfManager, sessionManager, rbacMiddleware)
 	// Match (and, on a match, post) new invoices inside the create request;
 	// the queued ap:invoice_process task is the retry path.

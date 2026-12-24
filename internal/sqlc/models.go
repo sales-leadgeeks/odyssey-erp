@@ -2768,16 +2768,19 @@ type GoodsReturnGrnLine struct {
 }
 
 type Grn struct {
-	ID          int64              `json:"id"`
-	Number      string             `json:"number"`
-	PoID        pgtype.Int8        `json:"po_id"`
-	SupplierID  int64              `json:"supplier_id"`
-	WarehouseID int64              `json:"warehouse_id"`
-	Status      string             `json:"status"`
-	ReceivedAt  pgtype.Timestamptz `json:"received_at"`
-	Note        string             `json:"note"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	CompanyID   pgtype.Int8        `json:"company_id"`
+	ID           int64              `json:"id"`
+	Number       string             `json:"number"`
+	PoID         pgtype.Int8        `json:"po_id"`
+	SupplierID   int64              `json:"supplier_id"`
+	WarehouseID  int64              `json:"warehouse_id"`
+	Status       string             `json:"status"`
+	ReceivedAt   pgtype.Timestamptz `json:"received_at"`
+	Note         string             `json:"note"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	CompanyID    pgtype.Int8        `json:"company_id"`
+	FxRate       pgtype.Numeric     `json:"fx_rate"`
+	FxRateDate   pgtype.Date        `json:"fx_rate_date"`
+	FxRateSource pgtype.Text        `json:"fx_rate_source"`
 }
 
 type GrnLine struct {

@@ -87,12 +87,24 @@ FROM grn_lines WHERE grn_id = $1 ORDER BY id;
 SELECT l.product_id FROM grns g
 JOIN grn_lines gl ON gl.grn_id = g.id
 JOIN inventory_tx t ON t.code = 'GRN-' || g.number || '-' || gl.product_id AND t.warehouse_id = g.warehouse_id
-JOIN inventory_tx_lines l ON l.tx_id = t.id
+    AND t.ref_id = ANY(@refs::uuid[]) -- a number may repeat, the reference does not
+JOIN inventory_tx_lines l ON l.tx_id = t.id AND l.product_id = gl.product_id
 WHERE g.id = @id AND g.company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0)
 GROUP BY l.product_id;
 
+-- name: GRNCurrencies :one
+-- The currency of the costs of a receipt, that of its order, and the currency
+-- of the company.
+SELECT UPPER(COALESCE(NULLIF(o.currency, ''), c.base_currency))::text AS currency, UPPER(c.base_currency)::text AS base_currency
+FROM grns g
+JOIN warehouses w ON w.id = g.warehouse_id
+JOIN branches b ON b.id = w.branch_id
+JOIN companies c ON c.id = COALESCE(g.company_id, b.company_id)
+LEFT JOIN pos o ON o.id = g.po_id
+WHERE g.id = @id AND g.company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0);
+
 -- name: PostGRNHeader :execrows
-UPDATE grns SET status = 'POSTED'
+UPDATE grns SET status = 'POSTED', fx_rate = sqlc.narg('fx_rate'), fx_rate_date = sqlc.narg('fx_rate_date'), fx_rate_source = sqlc.narg('fx_rate_source')
 WHERE id = @id AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0);
 
 -- name: POExistsByNumber :one

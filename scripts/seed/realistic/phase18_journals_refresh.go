@@ -325,7 +325,7 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 			}
 
 			jeID, err := postJournal(journalEntryDraft{
-				SourceModule: "SALES.AR_INVOICE",
+				SourceModule: "AR.INVOICE",
 				SourceID:     sourceID,
 				Memo:         fmt.Sprintf("AR Invoice %s", inv.number),
 				Date:         inv.txDate,
@@ -336,7 +336,7 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 				return err
 			}
 
-			if err := linkSource("SALES.AR_INVOICE", sourceID, jeID); err != nil {
+			if err := linkSource("AR.INVOICE", sourceID, jeID); err != nil {
 				return err
 			}
 		}
@@ -385,7 +385,7 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 			}
 
 			jeID, err := postJournal(journalEntryDraft{
-				SourceModule: "SALES.AR_PAYMENT",
+				SourceModule: "AR.PAYMENT",
 				SourceID:     sourceID,
 				Memo:         fmt.Sprintf("AR Payment %s for %s", p.number, p.invNumber),
 				Date:         p.paidAt,
@@ -396,7 +396,7 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 				return err
 			}
 
-			if err := linkSource("SALES.AR_PAYMENT", sourceID, jeID); err != nil {
+			if err := linkSource("AR.PAYMENT", sourceID, jeID); err != nil {
 				return err
 			}
 		}
@@ -436,7 +436,7 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 				crnRows.Close()
 
 				for _, r := range crNotes {
-					sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ARCRN:%d", r.id)))
+					sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ARCN:%d", r.id)))
 					compID := companyNTP
 					brID := branchHQ
 
@@ -461,7 +461,7 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 					})
 
 					jeID, err := postJournal(journalEntryDraft{
-						SourceModule: "SALES.AR_CREDIT_NOTE",
+						SourceModule: "AR.CREDIT_NOTE",
 						SourceID:     sourceID,
 						Memo:         fmt.Sprintf("AR Credit Note %s", r.number),
 						Date:         r.txDate,
@@ -469,7 +469,7 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 						Lines:        lines,
 					})
 					if err == nil {
-						_ = linkSource("SALES.AR_CREDIT_NOTE", sourceID, jeID)
+						_ = linkSource("AR.CREDIT_NOTE", sourceID, jeID)
 					}
 				}
 			}

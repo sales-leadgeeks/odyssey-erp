@@ -79,8 +79,10 @@ The AR online-payment handler (`internal/ar/events.go`, registered for
 `payment.captured` and `payment.settled`) never acknowledges a failure. When
 an event can never succeed it returns an error wrapping `outbox.ErrPermanent`:
 the invoice it names does not exist, the invoice belongs to another company
-than the event, or the worker system user (`WORKER_SYSTEM_USER_ID`) is not
-configured. The dispatcher then records the error in `last_error` and sets
+than the event, the event has no captured amount or another currency than the
+invoice, nothing is open on the invoice any more, or the worker system user
+(`WORKER_SYSTEM_USER_ID`) is not configured. Money for an invoice with nothing
+open has been received: refund it or book it to the customer by hand. The dispatcher then records the error in `last_error` and sets
 `publish_attempts = 10`, so the event is never claimed again. Transient errors
 (database unavailable) are returned plain and retried up to 10 attempts.
 

@@ -286,7 +286,7 @@ func (apWorkerTaxFake) RecordAPDebitNote(context.Context, int64, int64) error {
 	return nil
 }
 func (apWorkerTaxFake) RecordAPPayment(context.Context, int64, int64) error { return nil }
-func (apWorkerTaxFake) CancelAPInvoice(context.Context, int64, int64, string) error {
+func (apWorkerTaxFake) CancelAPInvoice(context.Context, pgx.Tx, int64, int64, string) error {
 	return nil
 }
 

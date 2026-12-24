@@ -2,9 +2,11 @@ package tax
 
 import (
 	"context"
+
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/jackc/pgx/v5"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +57,12 @@ func (f *fakeStore) CancelDocument(_ context.Context, id, _ int64, _ string) err
 	f.cancelled = append(f.cancelled, id)
 	return nil
 }
-func (*fakeStore) CancelSource(context.Context, string, int64, int64, string) error { return nil }
+func (*fakeStore) CancelSource(context.Context, pgx.Tx, string, int64, int64, string) error {
+	return nil
+}
+func (*fakeStore) OutstandingCaptures(context.Context, int64) ([]OutstandingCapture, error) {
+	return nil, nil
+}
 func (f *fakeStore) ReplaceDocument(_ context.Context, id, replacementID, _ int64, _ string) error {
 	f.replaced = append(f.replaced, [2]int64{id, replacementID})
 	return nil

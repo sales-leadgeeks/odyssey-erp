@@ -93,6 +93,10 @@ func seedMappings(ctx context.Context, pool *pgxpool.Pool) error {
 		"ap.invoice.inventory":           "1300",
 		"ap.invoice.expense":             "5200",
 		"ap.invoice.tax_input":           "5400",
+		"ap.debit_note.ap":               "2100",
+		"ap.debit_note.inventory":        "1300",
+		"ap.debit_note.expense":          "5200",
+		"ap.payment.fee":                 "5200",
 		"ap.payment.cash":                "1110",
 		"ap.payment.ap":                  "2100",
 		"ap.payment.fx_gain":             "4200",
@@ -117,6 +121,9 @@ func seedMappings(ctx context.Context, pool *pgxpool.Pool) error {
 		"ar.return.cogs":                 "5100",
 		"pos.cash":                       "1110",
 		"pos.sales":                      "4000",
+		// Finished goods leave stock through the account for all of it.
+		"manufacturing.wip.inventory":            "1320",
+		"manufacturing.finished_goods.inventory": "1300",
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -127,6 +134,9 @@ func seedMappings(ctx context.Context, pool *pgxpool.Pool) error {
 	for key, code := range mappings {
 		parts := strings.SplitN(key, ".", 2)
 		module := strings.ToUpper(parts[0])
+		if module == "MANUFACTURING" {
+			module = "INVENTORY"
+		}
 		mappingKey := key
 		var accountID int64
 		if err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE code=$1`, code).Scan(&accountID); err != nil {

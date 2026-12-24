@@ -36,8 +36,17 @@ type exchangeResponse struct {
 	ErrorType          string                 `json:"error-type"`
 	TimeLastUpdateUnix int64                  `json:"time_last_update_unix"`
 	Rates              map[string]json.Number `json:"rates"`
+	// ConversionRates is what the API calls them for a request with a key.
+	ConversionRates map[string]json.Number `json:"conversion_rates"`
 }
 
+// pivotCurrency is what rates are asked for. The provider answers with units of
+// the other currencies for one of it, in six digits, so that asking for the
+// rupiah directly would give the dollar with three.
+const pivotCurrency = "USD"
+
+// DailyRates returns what one unit of each currency is worth in the base
+// currency.
 func (p *ExchangeRateAPI) DailyRates(ctx context.Context, baseCurrency string, date time.Time) (FXQuoteSet, error) {
 	base, err := Currency(baseCurrency)
 	if err != nil {
@@ -48,9 +57,9 @@ func (p *ExchangeRateAPI) DailyRates(ctx context.Context, baseCurrency string, d
 	if requestedDate != today && p.cfg.APIKey == "" {
 		return FXQuoteSet{}, fmt.Errorf("exchange rate api: historical rates require an API key")
 	}
-	path := "latest/" + url.PathEscape(base)
+	path := "latest/" + pivotCurrency
 	if requestedDate != today {
-		path = fmt.Sprintf("history/%s/%s/%s/%s", url.PathEscape(base), date.Format("2006"), date.Format("1"), date.Format("2"))
+		path = fmt.Sprintf("history/%s/%s/%s/%s", pivotCurrency, date.Format("2006"), date.Format("1"), date.Format("2"))
 	}
 	endpoint := strings.TrimRight(p.cfg.BaseURL, "/") + "/" + path
 	if p.cfg.APIKey != "" {
@@ -84,7 +93,11 @@ func (p *ExchangeRateAPI) DailyRates(ctx context.Context, baseCurrency string, d
 		return FXQuoteSet{}, &ProviderError{Kind: ErrorMalformed, StatusCode: resp.StatusCode, Err: fmt.Errorf("unexpected HTTP status")}
 	}
 	var payload exchangeResponse
-	if err := json.Unmarshal(body, &payload); err != nil || payload.Result != "success" || len(payload.Rates) == 0 {
+	err = json.Unmarshal(body, &payload)
+	if len(payload.Rates) == 0 {
+		payload.Rates = payload.ConversionRates
+	}
+	if err != nil || payload.Result != "success" || len(payload.Rates) == 0 {
 		if err == nil {
 			err = fmt.Errorf("result=%q or rates missing", payload.Result)
 		}
@@ -112,6 +125,17 @@ func (p *ExchangeRateAPI) DailyRates(ctx context.Context, baseCurrency string, d
 		}
 		rates[c] = d
 	}
+	perPivot, ok := rates[base]
+	if !ok {
+		return FXQuoteSet{}, &ProviderError{Kind: ErrorMalformed, Err: fmt.Errorf("%w: %s", ErrRateNotFound, base)}
+	}
+	for code, rate := range rates {
+		// What is worth less than the ten decimals that are stored has no rate.
+		if rates[code] = perPivot.Div(rate).Round(10); rates[code].IsZero() {
+			delete(rates, code)
+		}
+	}
+	delete(rates, base)
 	return FXQuoteSet{BaseCurrency: base, RateDate: date, Source: p.cfg.Source, ProviderUpdatedAt: time.Unix(payload.TimeLastUpdateUnix, 0).UTC(), RawPayloadHash: hash(body), Rates: rates}, nil
 }
 func hash(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }

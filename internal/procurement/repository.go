@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -46,10 +47,11 @@ type TxRepository interface {
 	InsertGRNLine(ctx context.Context, line GRNLine) error
 	// PostGRNHeader locks a draft receipt and marks it as posted,
 	// ErrInvalidState when it is no draft. A second posting waits for the first.
-	PostGRNHeader(ctx context.Context, id, companyID int64) error
+	// The rate is the zero value for a receipt in the currency of the company.
+	PostGRNHeader(ctx context.Context, id, companyID int64, rate fx.FXQuote) error
 	// ProductsBookedForGRN returns the products of which an earlier release
 	// booked one line before it failed to post the receipt.
-	ProductsBookedForGRN(ctx context.Context, id, companyID int64) ([]int64, error)
+	ProductsBookedForGRN(ctx context.Context, id, companyID int64, refs []uuid.UUID) ([]int64, error)
 
 	// Goods return operations
 	CreateGoodsReturnGRN(ctx context.Context, ret GoodsReturnGRN) (int64, error)
@@ -211,13 +213,19 @@ func (r *Repository) GetPO(ctx context.Context, id int64) (PurchaseOrder, []POLi
 }
 
 // GetGRN returns GRN and lines.
+// GRNCurrencies implements RepositoryPort.
+func (r *Repository) GRNCurrencies(ctx context.Context, id, companyID int64) (currency, base string, err error) {
+	row, err := r.queries.GRNCurrencies(ctx, sqlc.GRNCurrenciesParams{ID: id, CompanyID: companyID})
+	return row.Currency, row.BaseCurrency, err
+}
+
 // GRNDocument reads a goods receipt of the company, or ErrNotFound.
 func (r *Repository) GRNDocument(ctx context.Context, companyID, id int64) (GRNDocument, error) {
 	var d GRNDocument
-	err := r.pool.QueryRow(ctx, `SELECT g.id, g.number, g.status, g.received_at, g.note, s.name, w.name, COALESCE(o.number, '')
+	err := r.pool.QueryRow(ctx, `SELECT g.id, g.number, g.status, g.received_at, g.note, s.name, w.name, COALESCE(o.number, ''), COALESCE(o.currency, ''), COALESCE(TRIM_SCALE(g.fx_rate)::text || ' (' || g.fx_rate_source || ', ' || g.fx_rate_date || ')', '')
 		FROM grns g JOIN suppliers s ON s.id=g.supplier_id JOIN warehouses w ON w.id=g.warehouse_id JOIN branches b ON b.id=w.branch_id LEFT JOIN pos o ON o.id=g.po_id
 		WHERE g.id=$1 AND COALESCE(g.company_id, b.company_id)=$2`, id, companyID).
-		Scan(&d.GRN.ID, &d.GRN.Number, &d.GRN.Status, &d.GRN.ReceivedAt, &d.GRN.Note, &d.Supplier, &d.Warehouse, &d.PONumber)
+		Scan(&d.GRN.ID, &d.GRN.Number, &d.GRN.Status, &d.GRN.ReceivedAt, &d.GRN.Note, &d.Supplier, &d.Warehouse, &d.PONumber, &d.Currency, &d.Rate)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return GRNDocument{}, ErrNotFound
 	}
@@ -781,12 +789,24 @@ func changedOne(rows int64, err error) error {
 	return err
 }
 
-func (tx *txRepo) PostGRNHeader(ctx context.Context, id, companyID int64) error {
-	return changedOne(tx.queries.PostGRNHeader(ctx, sqlc.PostGRNHeaderParams{ID: id, CompanyID: companyID}))
+func (tx *txRepo) PostGRNHeader(ctx context.Context, id, companyID int64, rate fx.FXQuote) error {
+	params := sqlc.PostGRNHeaderParams{ID: id, CompanyID: companyID}
+	if !rate.Rate.IsZero() {
+		if err := params.FxRate.Scan(rate.Rate.String()); err != nil {
+			return err
+		}
+		params.FxRateDate = pgtype.Date{Time: rate.RateDate, Valid: true}
+		params.FxRateSource = pgtype.Text{String: rate.Source, Valid: true}
+	}
+	return changedOne(tx.queries.PostGRNHeader(ctx, params))
 }
 
-func (tx *txRepo) ProductsBookedForGRN(ctx context.Context, id, companyID int64) ([]int64, error) {
-	return tx.queries.ProductsBookedForGRN(ctx, sqlc.ProductsBookedForGRNParams{ID: id, CompanyID: companyID})
+func (tx *txRepo) ProductsBookedForGRN(ctx context.Context, id, companyID int64, refs []uuid.UUID) ([]int64, error) {
+	params := sqlc.ProductsBookedForGRNParams{ID: id, CompanyID: companyID}
+	for _, ref := range refs {
+		params.Refs = append(params.Refs, pgtype.UUID{Bytes: ref, Valid: true})
+	}
+	return tx.queries.ProductsBookedForGRN(ctx, params)
 }
 
 func (tx *txRepo) CreateGoodsReturnGRN(ctx context.Context, ret GoodsReturnGRN) (int64, error) {

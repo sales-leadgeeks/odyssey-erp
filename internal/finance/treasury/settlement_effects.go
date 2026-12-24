@@ -302,14 +302,19 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 		var invoiceStatus string
 		var invoiceBalance string
 		var invoiceSupplier, invoiceCompany int64
+		// Locked first and read afterwards, or a payment that was waited for
+		// would be missing from the balance.
+		if _, err = tx.Exec(ctx, `SELECT 1 FROM ap_invoices WHERE id = $1 FOR UPDATE`, invoiceID.Int64); err != nil {
+			return nil, fmt.Errorf("treasury: lock AP invoice %d: %w", invoiceID.Int64, err)
+		}
 		err = tx.QueryRow(ctx, `
 			SELECT i.supplier_id, s.company_id, i.currency, i.status,
-			       (i.total - COALESCE((SELECT SUM(pa.amount) FROM ap_payment_allocations pa WHERE pa.ap_invoice_id = i.id), 0))::text,
+			       (i.total - COALESCE((SELECT SUM(pa.amount) FROM ap_payment_allocations pa WHERE pa.ap_invoice_id = i.id), 0)
+			           - COALESCE((SELECT SUM(da.amount) FROM ap_debit_note_allocations da WHERE da.ap_invoice_id = i.id), 0))::text,
 			       COALESCE(i.base_currency,''), COALESCE(i.base_amount::text,''), COALESCE(i.fx_rate::text,'')
 			FROM ap_invoices i
 			JOIN suppliers s ON s.id = i.supplier_id
-			WHERE i.id = $1
-			FOR UPDATE`, invoiceID.Int64).Scan(&invoiceSupplier, &invoiceCompany, &invoiceCurrency, &invoiceStatus, &invoiceBalance, &invoiceBaseCurrency, &invoiceBaseAmountText, &invoiceRateText)
+			WHERE i.id = $1`, invoiceID.Int64).Scan(&invoiceSupplier, &invoiceCompany, &invoiceCurrency, &invoiceStatus, &invoiceBalance, &invoiceBaseCurrency, &invoiceBaseAmountText, &invoiceRateText)
 		if err != nil {
 			return nil, fmt.Errorf("treasury: load AP invoice %d: %w", invoiceID.Int64, err)
 		}

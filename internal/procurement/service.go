@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,6 +27,9 @@ type RepositoryPort interface {
 	ListPOs(ctx context.Context, limit, offset int, filters ListFilters) ([]POListItem, int, error)
 	ListGRNs(ctx context.Context, limit, offset int, filters ListFilters) ([]GRNListItem, int, error)
 	POExistsByNumber(ctx context.Context, companyID int64, number string) (bool, error)
+	// GRNCurrencies returns the currency of the costs of a receipt and that of
+	// the company.
+	GRNCurrencies(ctx context.Context, id, companyID int64) (currency, base string, err error)
 	// NextNumber returns the next number of a document series of the company.
 	NextNumber(ctx context.Context, series shared.DocumentSeries, companyID int64) (string, error)
 }
@@ -61,7 +65,18 @@ type Service struct {
 	audit          AuditPort
 	idempotency    *shared.IdempotencyStore
 	integration    IntegrationHandler
+	rates          RateResolver
 }
+
+// RateResolver returns what one unit of a currency is worth in the base
+// currency on a day.
+type RateResolver interface {
+	Resolve(ctx context.Context, base, quote string, date time.Time) (fx.FXQuote, error)
+}
+
+// SetRateResolver is needed for receipts of orders in a foreign currency, which
+// are refused without a rate.
+func (s *Service) SetRateResolver(rates RateResolver) { s.rates = rates }
 
 func (s *Service) SetApprovalEngine(engine *approvalengine.Service) { s.approvalEngine = engine }
 
@@ -525,10 +540,21 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 	if s.inventory == nil {
 		return errors.New("inventory integration not configured")
 	}
+	rate, err := s.receiptRate(ctx, grn)
+	if err != nil {
+		return err
+	}
 	actor := requestUser(ctx)
 	evt := GRNPostedEvent{ID: grn.ID, Number: grn.Number, SupplierID: grn.SupplierID, WarehouseID: grn.WarehouseID, ReceivedAt: grn.ReceivedAt, PostedBy: actor}
 	receipts := make([]inventory.InboundInput, 0, len(lines))
+	earlier := make([]uuid.UUID, 0, len(lines)) // what a release before 000161 called its movements
 	for _, line := range lines {
+		if !rate.Rate.IsZero() {
+			if line.UnitCost, err = baseCost(line.UnitCost, rate.Rate); err != nil {
+				return err
+			}
+		}
+		earlier = append(earlier, uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d:%d", grn.ID, line.ProductID))))
 		evt.Lines = append(evt.Lines, GRNLineEvent{ProductID: line.ProductID, Qty: line.Qty, UnitCost: line.UnitCost})
 		receipts = append(receipts, inventory.InboundInput{
 			Code:          fmt.Sprintf("GRN-%d-%d", grn.ID, line.ID),
@@ -546,10 +572,10 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 		})
 	}
 	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.PostGRNHeader(ctx, grnID, grn.CompanyID); err != nil {
+		if err := tx.PostGRNHeader(ctx, grnID, grn.CompanyID, rate); err != nil {
 			return err
 		}
-		booked, err := tx.ProductsBookedForGRN(ctx, grnID, grn.CompanyID)
+		booked, err := tx.ProductsBookedForGRN(ctx, grnID, grn.CompanyID, earlier)
 		if err != nil {
 			return err
 		}
@@ -575,6 +601,27 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 	}
 	s.recordAudit(ctx, "GRN_POST", grnID, map[string]any{"number": grn.Number})
 	return nil
+}
+
+// receiptRate is the rate of the day of receipt, or the zero value when the
+// order is in the currency of the company.
+func (s *Service) receiptRate(ctx context.Context, grn GoodsReceipt) (fx.FXQuote, error) {
+	currency, base, err := s.repo.GRNCurrencies(ctx, grn.ID, grn.CompanyID)
+	if err != nil || currency == base {
+		return fx.FXQuote{}, err
+	}
+	if s.rates == nil {
+		return fx.FXQuote{}, fmt.Errorf("procurement: receipt in %s: %w", currency, fx.ErrRateNotFound)
+	}
+	return s.rates.Resolve(ctx, base, currency, grn.ReceivedAt)
+}
+
+func baseCost(cost float64, rate fx.Decimal) (float64, error) {
+	original, err := fx.ParseDecimal(strconv.FormatFloat(cost, 'f', 4, 64))
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseFloat(original.Mul(rate).Round(4).String(), 64)
 }
 
 // GetGRNWithLines exposes GRN details for other modules (e.g. AP)

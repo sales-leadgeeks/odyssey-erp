@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"time"
@@ -41,6 +43,7 @@ var (
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrGRNHasNoPO, "GRN has no purchase order; create a PO-backed GRN or a PO invoice.")
+	shared.RegisterUserSafeMessage(ErrInvalidStatus, "This is not possible in the current status of the document. Reload the page to see it.")
 	shared.RegisterUserSafeMessage(ErrInvoicePartlySettled, "This invoice has payments or debit notes and cannot be voided. Correct it with a debit note.")
 	shared.RegisterUserSafeMessage(ErrAllocationExceedsBalance, "The payment is more than what is still open on the invoice.")
 	shared.RegisterUserSafeMessage(ErrGRNLineHasNoPOLine, "A GRN line's product is not on the purchase order.")
@@ -120,7 +123,8 @@ type TaxServicePort interface {
 	RecordAPInvoice(context.Context, int64, int64) error
 	RecordAPDebitNote(context.Context, int64, int64) error
 	RecordAPPayment(context.Context, int64, int64) error
-	CancelAPInvoice(context.Context, int64, int64, string) error
+	// CancelAPInvoice runs on the transaction that voids the invoice.
+	CancelAPInvoice(ctx context.Context, tx pgx.Tx, invoiceID, actorID int64, reason string) error
 }
 
 func NewService(repo Repository, procService *procurement.Service) *Service {
@@ -398,7 +402,8 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 		return err
 	}
 	if inv.Status == APStatusPosted && s.tax != nil {
-		return s.tax.RecordAPInvoice(ctx, input.InvoiceID, input.PostedBy)
+		taxLater(ctx, "invoice", input.InvoiceID, s.tax.RecordAPInvoice(ctx, input.InvoiceID, input.PostedBy))
+		return nil
 	}
 	if inv.Status != APStatusDraft {
 		return ErrInvalidStatus
@@ -433,6 +438,9 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 			if inv.GRNID != nil {
 				evt.GRNID = *inv.GRNID
 			}
+			if inv.POID != nil {
+				evt.POID = *inv.POID
+			}
 			if err := s.integration.HandleAPInvoicePosted(txctx, tx.PGXTx(), evt); err != nil {
 				return err
 			}
@@ -442,7 +450,7 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 		return err
 	}
 	if s.tax != nil {
-		return s.tax.RecordAPInvoice(ctx, input.InvoiceID, input.PostedBy)
+		taxLater(ctx, "invoice", input.InvoiceID, s.tax.RecordAPInvoice(ctx, input.InvoiceID, input.PostedBy))
 	}
 	return nil
 }
@@ -514,8 +522,7 @@ func (s *Service) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) e
 	if err != nil {
 		return err
 	}
-	posted := false
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		locked, err := tx.LockInvoices(ctx, []int64{inv.ID})
 		if err != nil {
 			return err
@@ -530,7 +537,7 @@ func (s *Service) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) e
 		if current.Status != APStatusDraft && current.Status != APStatusPosted {
 			return ErrInvalidStatus
 		}
-		posted = current.Status == APStatusPosted
+		posted := current.Status == APStatusPosted
 		if err := tx.VoidAPInvoice(ctx, input); err != nil {
 			return err
 		}
@@ -539,15 +546,42 @@ func (s *Service) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) e
 				return err
 			}
 		}
+		if posted && s.tax != nil {
+			if err := s.tax.CancelAPInvoice(ctx, tx.PGXTx(), inv.ID, input.VoidedBy, input.VoidReason); err != nil {
+				return err
+			}
+		}
 		return s.auditTx(ctx, tx, shared.AuditLog{ActorID: input.VoidedBy, Action: "void", Entity: "ap_invoice", EntityID: strconv.FormatInt(inv.ID, 10), Meta: map[string]any{"reason": input.VoidReason}})
 	})
+}
+
+// taxLater notes that a posted document has no tax record yet. That is no
+// reason to call the posting a failure: the document is saved, the database has
+// queued the record, and the worker repeats it. The tax page lists what is open.
+func taxLater(ctx context.Context, kind string, id int64, err error) {
 	if err != nil {
-		return err
+		slog.WarnContext(ctx, "tax record of a posted document is outstanding", slog.String("document", "ap "+kind), slog.Int64("id", id), slog.Any("error", err))
 	}
-	if posted && s.tax != nil {
-		return s.tax.CancelAPInvoice(ctx, input.InvoiceID, input.VoidedBy, input.VoidReason)
+}
+
+// cents rounds an amount to what is stored and booked, so that an invoice is not
+// left open by a fraction nobody can pay.
+func cents(amount float64) float64 { return math.Round(amount*100) / 100 }
+
+// perInvoice adds up what one payment allocates to the same invoice: it is
+// valued, and its exchange difference booked, once for each invoice.
+func perInvoice(allocations []PaymentAllocationInput) []PaymentAllocationInput {
+	merged := make([]PaymentAllocationInput, 0, len(allocations))
+	for _, allocation := range allocations {
+		allocation.Amount = cents(allocation.Amount)
+		same := func(m PaymentAllocationInput) bool { return m.APInvoiceID == allocation.APInvoiceID }
+		if i := slices.IndexFunc(merged, same); i >= 0 && allocation.Amount > 0 {
+			merged[i].Amount = cents(merged[i].Amount + allocation.Amount)
+			continue
+		}
+		merged = append(merged, allocation)
 	}
-	return nil
+	return merged
 }
 
 // RegisterAPPayment records a payment.
@@ -559,6 +593,8 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 	if len(input.Allocations) == 0 {
 		return APPayment{}, errors.New("at least one allocation required")
 	}
+	input.Amount = cents(input.Amount)
+	input.Allocations = perInvoice(input.Allocations)
 
 	totalAllocated := fx.MustDecimal("0")
 	invoiceTotals := make(map[int64]fx.Decimal)
@@ -758,9 +794,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 	}
 
 	if s.tax != nil {
-		if err := s.tax.RecordAPPayment(ctx, paymentID, input.CreatedBy); err != nil {
-			return payment, err
-		}
+		taxLater(ctx, "payment", paymentID, s.tax.RecordAPPayment(ctx, paymentID, input.CreatedBy))
 	}
 
 	// Return the payment (simple struct, no query for ID yet in repo, assumes success)

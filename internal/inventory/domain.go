@@ -361,6 +361,10 @@ var ErrInvalidUnitCost = errors.New("inventory: unit cost must be >= 0")
 // ErrCostUnknown refuses goods that would enter stock without a value.
 var ErrCostUnknown = errors.New("inventory: unit cost unknown")
 
+// ErrDraftWithoutCost refuses a draft of an earlier release. A new line has to
+// state its cost when none is known.
+var ErrDraftWithoutCost = errors.New("inventory: draft line without a cost")
+
 // ErrSameWarehouse refuses a transfer that goes nowhere.
 var ErrSameWarehouse = errors.New("inventory: source and destination warehouse must differ")
 
@@ -375,6 +379,7 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrInvalidQuantity, "The quantity cannot be zero.")
 	shared.RegisterUserSafeMessage(ErrInvalidUnitCost, "The unit cost must be a number, and not a negative one.")
 	shared.RegisterUserSafeMessage(ErrCostUnknown, "The cost of this product is not known. Enter its unit cost, 0 if it has no value.")
+	shared.RegisterUserSafeMessage(ErrDraftWithoutCost, "The cost of a product on this document is not known, and its lines cannot be changed. Make a new adjustment and enter the unit cost there.")
 	shared.RegisterUserSafeMessage(ErrSameWarehouse, "Choose two different warehouses.")
 	shared.RegisterUserSafeMessage(ErrNoLines, "Add at least one product first.")
 	shared.RegisterUserSafeMessage(ErrNotDraft, "This document has been posted or cancelled already.")

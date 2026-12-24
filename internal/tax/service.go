@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type Service struct {
@@ -57,17 +59,23 @@ func (s *Service) Cancel(ctx context.Context, documentID, actorID int64, reason 
 	}
 	return s.store.CancelDocument(ctx, documentID, actorID, reason)
 }
-func (s *Service) CancelARInvoice(ctx context.Context, invoiceID, actorID int64, reason string) error {
+
+// CancelARInvoice cancels the tax document of an invoice on the transaction that
+// voids it. ErrPeriodLocked refuses both.
+func (s *Service) CancelARInvoice(ctx context.Context, tx pgx.Tx, invoiceID, actorID int64, reason string) error {
 	if invoiceID <= 0 || actorID <= 0 || reason == "" {
 		return ErrInvalidInput
 	}
-	return s.store.CancelSource(ctx, "AR_INVOICE", invoiceID, actorID, reason)
+	return s.store.CancelSource(ctx, tx, "AR_INVOICE", invoiceID, actorID, reason)
 }
-func (s *Service) CancelAPInvoice(ctx context.Context, invoiceID, actorID int64, reason string) error {
+
+// CancelAPInvoice is CancelARInvoice for a supplier invoice and what was
+// withheld on it.
+func (s *Service) CancelAPInvoice(ctx context.Context, tx pgx.Tx, invoiceID, actorID int64, reason string) error {
 	if invoiceID <= 0 || actorID <= 0 || reason == "" {
 		return ErrInvalidInput
 	}
-	return s.store.CancelSource(ctx, "AP_INVOICE", invoiceID, actorID, reason)
+	return s.store.CancelSource(ctx, tx, "AP_INVOICE", invoiceID, actorID, reason)
 }
 func (s *Service) Replace(ctx context.Context, originalID, replacementID, actorID int64, reason string) error {
 	if originalID <= 0 || replacementID <= 0 || originalID == replacementID || actorID <= 0 || reason == "" {
@@ -118,6 +126,16 @@ func (s *Service) BuildPeriod(ctx context.Context, companyID, periodID, actorID 
 	return errors.Join(failures...)
 }
 
+// Outstanding lists the posted documents that still have no tax document.
+func (s *Service) Outstanding(ctx context.Context, companyID int64) ([]OutstandingCapture, error) {
+	if companyID <= 0 {
+		return nil, ErrInvalidInput
+	}
+	return s.store.OutstandingCaptures(ctx, companyID)
+}
+
+// ProcessPending records the tax documents that are still missing. The database
+// queues one for every document that is posted.
 func (s *Service) ProcessPending(ctx context.Context, limit int) error {
 	if limit <= 0 {
 		limit = 100
@@ -142,7 +160,7 @@ func (s *Service) ProcessPending(ctx context.Context, limit int) error {
 		default:
 			err = ErrInvalidInput
 		}
-		if err == nil {
+		if err == nil || errors.Is(err, ErrNotPosted) {
 			err = s.store.CompleteCapture(ctx, item.ID)
 		} else {
 			_ = s.store.FailCapture(ctx, item.ID, err)

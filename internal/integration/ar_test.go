@@ -85,31 +85,26 @@ func TestReturnInventoryReversesCOGS(t *testing.T) {
 	require.Equal(t, []journals.PostingLineInput{{AccountID: 40, Debit: 75}, {AccountID: 50, Credit: 75}}, ledger.postings[0].Lines)
 }
 
-// TestPayablesSettleWhatTheReceiptPosted: a receipt with a journal has the goods
-// against goods received and not invoiced, one without leaves them to the
-// invoice.
-func TestPayablesSettleWhatTheReceiptPosted(t *testing.T) {
+// TestPayablesPostWhatTheyAreFor: an invoice for nothing received or ordered is
+// an expense, and a note for returned goods settles what the return booked.
+// TestAnInvoiceSettlesWhereItsGoodsAre covers receipts and orders.
+func TestPayablesPostWhatTheyAreFor(t *testing.T) {
 	postedAt := time.Date(2026, 7, 30, 9, 0, 0, 0, time.UTC)
-	mapping := mappingFake{"ap.invoice.inventory": 10, "ap.invoice.expense": 11, "ap.invoice.ap": 20, "ap.debit_note.ap": 20, "ap.debit_note.inventory": 10, "ap.debit_note.expense": 11, "grn.grir": 30, "ap.payment.ap": 20, "ap.payment.cash": 40}
-	for _, tc := range []struct {
-		name     string
-		grn      int64
-		received bool
-		account  int64
-	}{{"received with a journal", 4, true, 30}, {"received without one", 4, false, 10}, {"no receipt", 0, true, 11}} {
-		t.Run(tc.name, func(t *testing.T) {
-			ledger := &txLedgerCapture{t: t, has: map[string]bool{"PROCUREMENT.GRN": tc.received}}
-			hooks, ctx, tx := NewHooks(ledger, openPeriod(postedAt), mapping), context.Background(), &hooksFakeTx{}
-			require.NoError(t, hooks.HandleAPInvoicePosted(ctx, tx, procurement.APInvoicePostedEvent{ID: 3, Number: "BILL-3", GRNID: tc.grn, Total: 100, PostedAt: postedAt, PostedBy: 7}))
-			require.NoError(t, hooks.HandleDebitNotePosted(ctx, tx, procurement.DebitNotePostedEvent{ID: 9, Number: "DN-9", GRNID: tc.grn, BaseAmount: 30, PostedAt: postedAt, PostedBy: 7}))
-			require.NoError(t, hooks.HandleAPPaymentPosted(ctx, tx, procurement.APPaymentPostedEvent{ID: 5, Number: "APPAY-5", BaseAmount: 70, PaidAt: postedAt, PostedBy: 7}))
-			require.Equal(t, []journals.PostingLineInput{{AccountID: tc.account, Debit: 100}, {AccountID: 20, Credit: 100}}, ledger.postings[0].Lines)
-			require.Equal(t, []journals.PostingLineInput{{AccountID: 20, Debit: 30}, {AccountID: tc.account, Credit: 30}}, ledger.postings[1].Lines)
-			require.Equal(t, []journals.PostingLineInput{{AccountID: 20, Debit: 70}, {AccountID: 40, Credit: 70}}, ledger.postings[2].Lines)
-			for _, posting := range ledger.postings {
-				require.EqualValues(t, 7, posting.PostedBy)
-			}
-		})
+	mapping := mappingFake{"ap.invoice.expense": 11, "ap.invoice.ap": 20, "ap.debit_note.ap": 20, "ap.debit_note.expense": 11, "grn.grir": 30, "ap.payment.ap": 20, "ap.payment.cash": 40}
+	ledger := &txLedgerCapture{t: t}
+	hooks, ctx, tx := NewHooks(ledger, openPeriod(postedAt), mapping), context.Background(), &hooksFakeTx{}
+	require.NoError(t, hooks.HandleAPInvoicePosted(ctx, tx, procurement.APInvoicePostedEvent{ID: 3, Number: "BILL-3", Total: 100, PostedAt: postedAt, PostedBy: 7}))
+	require.NoError(t, hooks.HandleDebitNotePosted(ctx, tx, procurement.DebitNotePostedEvent{ID: 9, Number: "DN-9", BaseAmount: 30, PostedAt: postedAt, PostedBy: 7}))
+	require.NoError(t, hooks.HandleDebitNotePosted(ctx, tx, procurement.DebitNotePostedEvent{ID: 10, Number: "DN-10", GRNID: 4, GoodsReturnID: 2, BaseAmount: 30, PostedAt: postedAt, PostedBy: 7}))
+	require.NoError(t, hooks.HandleAPPaymentPosted(ctx, tx, procurement.APPaymentPostedEvent{ID: 5, Number: "APPAY-5", BaseAmount: 70, PaidAt: postedAt, PostedBy: 7}))
+	for i, want := range [][]journals.PostingLineInput{
+		{{AccountID: 11, Debit: 100}, {AccountID: 20, Credit: 100}},
+		{{AccountID: 20, Debit: 30}, {AccountID: 11, Credit: 30}},
+		{{AccountID: 20, Debit: 30}, {AccountID: 30, Credit: 30}},
+		{{AccountID: 20, Debit: 70}, {AccountID: 40, Credit: 70}},
+	} {
+		require.Equal(t, want, ledger.postings[i].Lines)
+		require.EqualValues(t, 7, ledger.postings[i].PostedBy)
 	}
 }
 

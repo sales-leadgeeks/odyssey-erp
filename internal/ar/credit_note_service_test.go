@@ -109,9 +109,9 @@ type taxFake struct {
 	creditNotes int
 }
 
-func (f *taxFake) RecordARInvoice(context.Context, int64, int64) error         { return nil }
-func (f *taxFake) RecordARPayment(context.Context, int64, int64) error         { return nil }
-func (f *taxFake) CancelARInvoice(context.Context, int64, int64, string) error { return nil }
+func (f *taxFake) RecordARInvoice(context.Context, int64, int64) error                 { return nil }
+func (f *taxFake) RecordARPayment(context.Context, int64, int64) error                 { return nil }
+func (f *taxFake) CancelARInvoice(context.Context, pgx.Tx, int64, int64, string) error { return nil }
 func (f *taxFake) RecordARCreditNote(context.Context, int64, int64) error {
 	f.creditNotes++
 	return nil

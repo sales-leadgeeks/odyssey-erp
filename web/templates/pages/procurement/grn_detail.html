@@ -19,9 +19,11 @@
         </div>
     </header>
     <div class="page-content">
+        {{ if .Data.Problem }}<div class="alert alert-error" role="alert">{{ .Data.Problem }}</div>{{ end }}
         <div class="card p-4">
             <p><strong>Pemasok / Supplier</strong>: {{ .Data.Supplier }}</p>
-            <p><strong>PO</strong>: {{ or .Data.PONumber "-" }}</p>
+            <p><strong>PO</strong>: {{ or .Data.PONumber "-" }}{{ if .Data.Currency }} ({{ .Data.Currency }}){{ end }}</p>
+            {{ if .Data.Rate }}<p><strong>Kurs / Exchange rate</strong>: {{ .Data.Rate }}</p>{{ end }}
             {{ if $grn.Note }}<p><strong>Catatan / Note</strong>: {{ $grn.Note }}</p>{{ end }}
         </div>
         <div class="card p-0 overflow-hidden mt-6">

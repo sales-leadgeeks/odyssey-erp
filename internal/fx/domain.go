@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 var isoCurrency = regexp.MustCompile(`^[A-Z]{3}$`)
@@ -19,6 +21,11 @@ var (
 	ErrInvalidRate          = errors.New("fx: invalid rate")
 	ErrManualOverrideDenied = errors.New("fx: manual rate override requires authorization")
 )
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrRateNotFound, "There is no exchange rate for this currency yet. Add one or wait for the daily rates, then try again.")
+	shared.RegisterUserSafeMessage(ErrRateStale, "The last exchange rate for this currency is too old. Update the rates, then try again.")
+}
 
 // Decimal is an exact decimal value. It is intentionally backed by a string
 // at API boundaries so NUMERIC values never pass through float64.
@@ -83,6 +90,9 @@ func Currency(code string) (string, error) {
 	return code, nil
 }
 
+// FXQuote says that one unit of QuoteCurrency is worth Rate units of
+// BaseCurrency: 16,300 for the dollar in rupiah. Stored rates and
+// CalculateBaseAmount follow it.
 type FXQuote struct {
 	BaseCurrency, QuoteCurrency string
 	Rate                        Decimal

@@ -506,6 +506,10 @@ func (h *Handler) createGRN(w http.ResponseWriter, r *http.Request) {
 
 // showGRN shows a goods receipt and lets it be posted while it is a draft.
 func (h *Handler) showGRN(w http.ResponseWriter, r *http.Request) {
+	h.grnPage(w, r, "", http.StatusOK)
+}
+
+func (h *Handler) grnPage(w http.ResponseWriter, r *http.Request, problem string, status int) {
 	companyID, ok := requireCompany(w, r)
 	if !ok {
 		return
@@ -527,8 +531,9 @@ func (h *Handler) showGRN(w http.ResponseWriter, r *http.Request) {
 	}
 	h.render(w, r, "pages/procurement/grn_detail.html", map[string]any{
 		"GRN": doc.GRN, "Lines": doc.Lines, "Supplier": doc.Supplier, "Warehouse": doc.Warehouse, "PONumber": doc.PONumber,
+		"Currency": doc.Currency, "Rate": doc.Rate, "Problem": problem,
 		"CanPost": doc.GRN.Status == GRNStatusDraft && slices.Contains(granted, "procurement.edit"),
-	}, http.StatusOK)
+	}, status)
 }
 
 func (h *Handler) postGRN(w http.ResponseWriter, r *http.Request) {
@@ -541,7 +546,7 @@ func (h *Handler) postGRN(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logger.Error("post GRN", slog.Any("error", err), slog.Int64("id", id))
-		h.render(w, r, "pages/procurement/grn_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusBadRequest)
+		h.grnPage(w, r, shared.UserSafeMessage(err), http.StatusBadRequest)
 		return
 	}
 	h.redirectWithFlash(w, r, "/procurement/grns/"+strconv.FormatInt(id, 10), "success", "GRN diposting")

@@ -71,6 +71,7 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	documents, docErr := h.service.Documents(r.Context(), companyID, periodID)
 	recap, recapErr := h.service.Recap(r.Context(), companyID, periodID)
+	outstanding, outstandingErr := h.service.Outstanding(r.Context(), companyID)
 	s := shared.SessionFromContext(r.Context())
 	var token string
 	var flash *shared.FlashMessage
@@ -80,7 +81,7 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 			token, _ = h.csrf.EnsureToken(r.Context(), s)
 		}
 	}
-	data := map[string]any{"Periods": periods, "PeriodID": periodID, "Documents": documents, "Recap": recap, "Error": errors.Join(periodErr, docErr, recapErr)}
+	data := map[string]any{"Periods": periods, "PeriodID": periodID, "Documents": documents, "Recap": recap, "Outstanding": outstanding, "Error": errors.Join(periodErr, docErr, recapErr, outstandingErr)}
 	if err := h.templates.Render(w, "pages/tax/dashboard.html", view.TemplateData{Title: "Tax Compliance", CurrentPath: r.URL.Path, CSRFToken: token, Flash: flash, Data: data}); err != nil {
 		if h.logger != nil {
 			h.logger.Error("render tax dashboard", slog.Any("error", err))

@@ -235,6 +235,35 @@ func (q *Queries) CreatePR(ctx context.Context, arg CreatePRParams) (int64, erro
 	return id, err
 }
 
+const gRNCurrencies = `-- name: GRNCurrencies :one
+SELECT UPPER(COALESCE(NULLIF(o.currency, ''), c.base_currency))::text AS currency, UPPER(c.base_currency)::text AS base_currency
+FROM grns g
+JOIN warehouses w ON w.id = g.warehouse_id
+JOIN branches b ON b.id = w.branch_id
+JOIN companies c ON c.id = COALESCE(g.company_id, b.company_id)
+LEFT JOIN pos o ON o.id = g.po_id
+WHERE g.id = $1 AND g.company_id IS NOT DISTINCT FROM NULLIF($2::bigint, 0)
+`
+
+type GRNCurrenciesParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type GRNCurrenciesRow struct {
+	Currency     string `json:"currency"`
+	BaseCurrency string `json:"base_currency"`
+}
+
+// The currency of the costs of a receipt, that of its order, and the currency
+// of the company.
+func (q *Queries) GRNCurrencies(ctx context.Context, arg GRNCurrenciesParams) (GRNCurrenciesRow, error) {
+	row := q.db.QueryRow(ctx, gRNCurrencies, arg.ID, arg.CompanyID)
+	var i GRNCurrenciesRow
+	err := row.Scan(&i.Currency, &i.BaseCurrency)
+	return i, err
+}
+
 const getGRN = `-- name: GetGRN :one
 SELECT id, number, po_id, supplier_id, warehouse_id, status, received_at, note, company_id
 FROM grns WHERE id = $1
@@ -691,17 +720,26 @@ func (q *Queries) POExistsByNumber(ctx context.Context, arg POExistsByNumberPara
 }
 
 const postGRNHeader = `-- name: PostGRNHeader :execrows
-UPDATE grns SET status = 'POSTED'
-WHERE id = $1 AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF($2::bigint, 0)
+UPDATE grns SET status = 'POSTED', fx_rate = $1, fx_rate_date = $2, fx_rate_source = $3
+WHERE id = $4 AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF($5::bigint, 0)
 `
 
 type PostGRNHeaderParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
+	FxRate       pgtype.Numeric `json:"fx_rate"`
+	FxRateDate   pgtype.Date    `json:"fx_rate_date"`
+	FxRateSource pgtype.Text    `json:"fx_rate_source"`
+	ID           int64          `json:"id"`
+	CompanyID    int64          `json:"company_id"`
 }
 
 func (q *Queries) PostGRNHeader(ctx context.Context, arg PostGRNHeaderParams) (int64, error) {
-	result, err := q.db.Exec(ctx, postGRNHeader, arg.ID, arg.CompanyID)
+	result, err := q.db.Exec(ctx, postGRNHeader,
+		arg.FxRate,
+		arg.FxRateDate,
+		arg.FxRateSource,
+		arg.ID,
+		arg.CompanyID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -712,20 +750,22 @@ const productsBookedForGRN = `-- name: ProductsBookedForGRN :many
 SELECT l.product_id FROM grns g
 JOIN grn_lines gl ON gl.grn_id = g.id
 JOIN inventory_tx t ON t.code = 'GRN-' || g.number || '-' || gl.product_id AND t.warehouse_id = g.warehouse_id
-JOIN inventory_tx_lines l ON l.tx_id = t.id
-WHERE g.id = $1 AND g.company_id IS NOT DISTINCT FROM NULLIF($2::bigint, 0)
+    AND t.ref_id = ANY($1::uuid[]) -- a number may repeat, the reference does not
+JOIN inventory_tx_lines l ON l.tx_id = t.id AND l.product_id = gl.product_id
+WHERE g.id = $2 AND g.company_id IS NOT DISTINCT FROM NULLIF($3::bigint, 0)
 GROUP BY l.product_id
 `
 
 type ProductsBookedForGRNParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
+	Refs      []pgtype.UUID `json:"refs"`
+	ID        int64         `json:"id"`
+	CompanyID int64         `json:"company_id"`
 }
 
 // What a release before 000161 booked for a receipt before posting it failed:
 // it named its movements after number and product, and committed each of them.
 func (q *Queries) ProductsBookedForGRN(ctx context.Context, arg ProductsBookedForGRNParams) ([]int64, error) {
-	rows, err := q.db.Query(ctx, productsBookedForGRN, arg.ID, arg.CompanyID)
+	rows, err := q.db.Query(ctx, productsBookedForGRN, arg.Refs, arg.ID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}

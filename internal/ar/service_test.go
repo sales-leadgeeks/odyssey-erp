@@ -675,7 +675,9 @@ func (h *arHookCounter) CreateARPostingJournalTx(context.Context, pgx.Tx, *ARInv
 
 func (h *arHookCounter) RecordARPayment(context.Context, int64, int64) error { return nil }
 
-func (h *arHookCounter) CancelARInvoice(context.Context, int64, int64, string) error { return nil }
+func (h *arHookCounter) CancelARInvoice(context.Context, pgx.Tx, int64, int64, string) error {
+	return nil
+}
 
 func (h *arHookCounter) RecordARCreditNote(context.Context, int64, int64) error { return nil }
 

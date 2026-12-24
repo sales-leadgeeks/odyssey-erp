@@ -5,6 +5,7 @@ code,name,type,parent_code
 1120,Petty Cash,ASSET,1100
 1200,Accounts Receivable,ASSET,1000
 1300,Inventory,ASSET,1000
+1320,Work in Progress,ASSET,1300
 2000,Liabilities,LIABILITY,
 2100,Accounts Payable,LIABILITY,2000
 3000,Equity,EQUITY,

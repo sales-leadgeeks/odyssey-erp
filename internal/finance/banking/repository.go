@@ -155,14 +155,15 @@ func (r *PGRepository) CreateBankStatementLine(ctx context.Context, input BankSt
 	return err
 }
 
+// FindOpenPeriod returns the open ledger period of a date. All companies share
+// one calendar, whose rows only one of them can own.
 func (r *PGRepository) FindOpenPeriod(ctx context.Context, companyID int64, date time.Time) (int64, error) {
 	var periodID int64
 	err := r.pool.QueryRow(ctx, `
 		SELECT period_id
 		FROM accounting_periods
-		WHERE (company_id = $1 OR company_id IS NULL)
-		  AND start_date <= $2 AND end_date >= $2 AND status = 'OPEN'
-		ORDER BY (company_id = $1) DESC, id DESC
+		WHERE start_date <= $2 AND end_date >= $2 AND status = 'OPEN'
+		ORDER BY (company_id IS NOT DISTINCT FROM $1) DESC, id DESC
 		LIMIT 1`, companyID, date).Scan(&periodID)
 	return periodID, err
 }
