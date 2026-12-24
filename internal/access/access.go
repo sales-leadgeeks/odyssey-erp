@@ -154,7 +154,7 @@ func (s *Service) enter(ctx context.Context, tx pgx.Tx, actor Actor, permission 
 func (s *Service) RightsToCreate(ctx context.Context, tx pgx.Tx, actorID, companyID int64) ([]string, error) {
 	actor := Actor{UserID: actorID, CompanyID: companyID}
 	if err := s.enter(ctx, tx, actor, shared.PermUsersEdit); err != nil {
-		return nil, err
+		return nil, busy(err)
 	}
 	return s.rights(ctx, tx, actor)
 }
@@ -612,47 +612,76 @@ func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64,
 	})
 }
 
+// Departure is what became of an account when its owner left a company.
+type Departure struct {
+	Closed bool
+	// Remaining are the roles that the operator of the server gave without a company.
+	// They still count for an account that stays open.
+	Remaining []string
+}
+
 // Leave ends what somebody holds in a company because their employment there has
-// ended, in the transaction of the offboarding. The account is closed only if its
-// owner belongs to no other company; it then still opens nothing here, and stays with
-// those who administer the others. Unlike a role that an administrator ends, this does
-// not depend on the rights of the actor: whoever may complete an offboarding may
-// complete that of an administrator.
-func (s *Service) Leave(ctx context.Context, tx pgx.Tx, companyID, userID, actorID int64) (closed bool, err error) {
+// ended, in the transaction of the offboarding. The account is closed unless its owner
+// has a role, a portal or an employment in another company now or later; it then stays
+// with those who administer that company. Unlike a role that an administrator ends,
+// this does not depend on the rights that the leaver has: whoever may complete an
+// offboarding may complete that of an administrator.
+func (s *Service) Leave(ctx context.Context, tx pgx.Tx, companyID, userID, actorID int64) (left Departure, err error) {
 	if userID == actorID {
-		return false, ErrOwn
+		return left, ErrOwn
 	}
-	if err := lock(ctx, tx); err != nil {
-		return false, busy(err)
+	actor := Actor{UserID: actorID, CompanyID: companyID}
+	if err := s.enter(ctx, tx, actor, shared.PermHRChecklistAdmin); err != nil {
+		return left, busy(err)
 	}
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id=$1 FOR UPDATE`, userID); err != nil {
+		return left, busy(err)
+	}
+	// A statement of its own, which sees what whoever held the lock has written.
 	var elsewhere, operator bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+belongs+` b WHERE b.company_id<>$2),`+global("u.id", "$3")+` FROM users u WHERE id=$1 FOR UPDATE`, userID, companyID, s.globalRoles).Scan(&elsewhere, &operator)
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.company_id<>$2 AND `+lasting+`)
+			OR EXISTS (SELECT 1 FROM portal_users m WHERE m.user_id=u.id AND m.company_id<>$2 AND m.active)
+			OR EXISTS (SELECT 1 FROM hr_employees e WHERE e.user_id=u.id AND e.company_id<>$2 AND e.status='ACTIVE'),
+		`+global("u.id", "$3")+` FROM users u WHERE id=$1`, userID, companyID, s.globalRoles).Scan(&elsewhere, &operator)
 	if err != nil {
-		return false, busy(err)
+		return left, err
 	}
 	if operator {
-		return false, ErrGlobalRole
+		return left, ErrGlobalRole
 	}
 	rows, err := tx.Query(ctx, `SELECT a.id FROM rbac_user_role_assignments a WHERE a.user_id=$1 AND a.company_id=$2 AND `+lasting, userID, companyID)
 	if err != nil {
-		return false, err
+		return left, err
 	}
 	held, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return false, err
+		return left, err
+	}
+	// A role held here that the operator wrote in both tables ends in both.
+	if _, err := tx.Exec(ctx, `UPDATE user_roles ur SET from_company=TRUE WHERE user_id=$1 AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.id=ANY($2) AND a.role_id=ur.role_id)`, userID, held); err != nil {
+		return left, err
 	}
 	if err := s.end(ctx, tx, userID, held); err != nil {
-		return false, err
+		return left, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE portal_users SET active=FALSE WHERE user_id=$1 AND company_id=$2 AND portal_type='EMPLOYEE'`, userID, companyID); err != nil {
-		return false, err
+		return left, err
 	}
-	if !elsewhere {
+	if left.Closed = !elsewhere; left.Closed {
 		if _, err := tx.Exec(ctx, `UPDATE users SET is_active=FALSE,session_epoch=session_epoch+1,updated_at=NOW() WHERE id=$1`, userID); err != nil {
-			return false, err
+			return left, err
+		}
+	} else {
+		rows, err := tx.Query(ctx, `SELECT r.name FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=$1
+			AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=ur.user_id AND a.role_id=ur.role_id AND `+lasting+`) ORDER BY 1`, userID)
+		if err != nil {
+			return left, err
+		}
+		if left.Remaining, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return left, err
 		}
 	}
-	return !elsewhere, s.record(ctx, tx, Actor{UserID: actorID, CompanyID: companyID}, "users.left", "user", userID, map[string]any{"roles_ended": len(held), "account_closed": !elsewhere})
+	return left, s.record(ctx, tx, actor, "users.left", "user", userID, map[string]any{"roles_ended": len(held), "account_closed": left.Closed, "roles_of_the_operator": left.Remaining})
 }
 
 // RolePermission is one permission on the page of a role.
@@ -682,12 +711,13 @@ func (s *Service) Role(ctx context.Context, actor Actor, roleID int64) (RolePage
 
 // readRole reads a role. Because it is the same in every company, a permission of it
 // is the actor's to give or take only if the actor holds it wherever somebody has the
-// role, and the role is only changed by who gives roles in all of these companies. On a
-// profile that reads the roles of a person together, that is wherever they work.
+// role, and the role is only changed by who gives roles in all of these companies. A role
+// in user_roles counts wherever its holder works: every profile reads some or all
+// permissions there.
 func (s *Service) readRole(ctx context.Context, db querier, actor Actor, roleID int64) (page RolePage, err error) {
 	var held []int64
 	err = db.QueryRow(ctx, `SELECT name,ARRAY(SELECT a.company_id FROM rbac_user_role_assignments a WHERE a.role_id=r.id AND `+lasting+`
-			UNION SELECT a.company_id FROM user_roles ur JOIN rbac_user_role_assignments a ON a.user_id=ur.user_id WHERE ur.role_id=r.id AND NOT $2 AND `+lasting+`) FROM roles r WHERE id=$1`, roleID, s.rolesInCompany).Scan(&page.Name, &held)
+			UNION SELECT a.company_id FROM user_roles ur JOIN rbac_user_role_assignments a ON a.user_id=ur.user_id WHERE ur.role_id=r.id AND `+lasting+`) FROM roles r WHERE id=$1`, roleID).Scan(&page.Name, &held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return page, ErrNotFound
 	}

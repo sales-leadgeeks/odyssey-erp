@@ -153,7 +153,7 @@
             </div>
             {{ if .Data.IsOffboarding }}
             <div class="alert alert-warning" role="alert" data-global-deactivation-warning>
-                Completing offboarding deactivates the employee's linked login for the whole Odyssey instance. A person employed by several companies here loses access to all of them, and any approvals waiting on them must be reassigned through delegation.
+                Completing offboarding ends the employee's roles and portal in this company. The linked login is closed, unless the person has a role, a portal or an employment in another company of this Odyssey instance. Approvals waiting on them in this company are cancelled; reassign them first.
             </div>
             {{ if .Data.FutureTermination }}<p class="card__desc">The termination date is in the future; offboarding can be completed on or after that date.</p>{{ end }}
             {{ end }}

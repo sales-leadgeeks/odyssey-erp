@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/odyssey-erp/odyssey-erp/internal/access"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -151,18 +152,18 @@ type db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-// Service manages checklist templates, employee checklists, and asset
-// custody.
-// Leaver ends what somebody holds in a company, and closes their account when it
-// belongs to no other. *access.Service is one.
+// Leaver ends what somebody holds in a company, and closes their account when they
+// have nothing in another. *access.Service is one.
 type Leaver interface {
-	Leave(ctx context.Context, tx pgx.Tx, companyID, userID, actorID int64) (closed bool, err error)
+	Leave(ctx context.Context, tx pgx.Tx, companyID, userID, actorID int64) (access.Departure, error)
 }
 
 // SetAccess connects the rules about access, without which nobody with an account
 // is offboarded.
-func (s *Service) SetAccess(access Leaver) { s.access = access }
+func (s *Service) SetAccess(rules Leaver) { s.access = rules }
 
+// Service manages checklist templates, employee checklists, and asset
+// custody.
 type Service struct {
 	pool      db
 	audit     Audit

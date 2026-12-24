@@ -627,8 +627,13 @@ func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
 			var res OffboardingResult
 			res, err = h.service.CompleteOffboarding(r.Context(), ident.CompanyID, id, ident.UserID)
 			success = "Employee offboarded"
-			if err == nil && res.UserDeactivated {
+			switch {
+			case res.UserDeactivated:
 				success += "; the linked login has been deactivated"
+			case len(res.RemainingRoles) > 0:
+				success += "; the linked login stays open for another company, with roles that only the operator of the server ends: " + strings.Join(res.RemainingRoles, ", ")
+			case res.LoginStaysOpen:
+				success += "; the linked login stays open for another company"
 			}
 		} else {
 			err = h.service.CompleteOnboarding(r.Context(), ident.CompanyID, id, ident.UserID)

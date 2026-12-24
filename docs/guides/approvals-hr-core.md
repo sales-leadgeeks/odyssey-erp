@@ -335,11 +335,22 @@ When the preconditions hold, one transaction does all of the following. If any s
 
 `CompleteOnboarding` only closes an onboarding checklist once no task is OPEN.
 
-### User deactivation is global
+### What happens to the login
 
-`users` has no company column. Setting `is_active = false` disables the login for **every company in the instance**. A person employed by several companies in one Odyssey instance loses access to all of them when any one company completes their offboarding. Check for other employments first. Re-enable the user manually if needed; offboarding does not do this on its own.
+Completing an offboarding ends the roles and the employee portal of the person in the
+company. The login (`users.is_active`) belongs to no company, so it is closed only if the
+person has no role, active portal or active employment in another company of the
+instance. The page says which of the two happened, and names roles that remain because
+the operator of the server gave them without a company; only the operator ends those.
+Whoever completes an offboarding needs `hr.checklist.admin` in the company at that
+moment, cannot offboard themselves, and cannot offboard holders of a role listed in
+`RBAC_GLOBAL_ROLES`. See [access administration](access-administration.md).
 
-Offboarding only cancels the leaver's pending approval assignments **in the company being offboarded**. Assignments they hold as an approver in any other company stay PENDING but can no longer be actioned (the login is disabled). Before completing, check `/approvals` for the leaver in each company, or list them with `SELECT ar.company_id, ar.module, aa.request_id FROM approval_assignments aa JOIN approval_requests ar ON ar.id = aa.request_id WHERE aa.approver_id = <user id> AND aa.status = 'PENDING'`. Reassign them manually: create a delegation from the leaver to a replacement at `/approvals/policies` (needs `approvals.delegate`; the replacement is then assigned for the delegation window), and change any policy step that names the leaver as a user step.
+Offboarding cancels the leaver's pending approval assignments in the company being
+offboarded. Before completing, reassign them: create a delegation from the leaver to a
+replacement at `/approvals/policies` (needs `approvals.delegate`), and change any policy
+step that names the leaver. A policy of another company that still names a closed login
+needs the same there.
 
 Existing sessions end on the next request. `activeUserMiddleware` (`internal/app/active_user.go`) looks up `users.is_active` for every request with a logged-in session (static assets and anonymous requests are skipped). For an inactive or deleted user it destroys the session and returns 401. This costs one extra `users` query per authenticated request. Login already refuses inactive users.
 

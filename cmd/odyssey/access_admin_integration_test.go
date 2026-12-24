@@ -578,11 +578,7 @@ func TestARoleThatBeginsLaterCountsAtOnce(t *testing.T) {
 		sales := f.id(`SELECT id FROM permissions WHERE name='sales.customer.view'`)
 		actor.Companies = []int64{ours}
 		err = service.SetRole(ctx, actor, hidden, nil, []int64{sales})
-		if inCompany {
-			require.NoError(t, err, "it counts nowhere on this profile")
-		} else {
-			require.ErrorIs(t, err, access.ErrOtherCompany)
-		}
+		require.ErrorIs(t, err, access.ErrOtherCompany)
 
 		// The page does not tell of roles held in another company.
 		both := f.user("both", ours)
@@ -629,35 +625,132 @@ func TestLeavingACompany(t *testing.T) {
 		ctx := t.Context()
 		ours, _, _ := f.company("A")
 		theirs, _, _ := f.company("B")
-		hr := f.user("hr", ours)
+		hr := f.user("hr", ours, shared.PermHRChecklistAdmin)
+		elsewhere := f.role("elsewhere")
 		service := access.NewService(f.pool, []string{"operator-" + f.suffix}, inCompany)
-		leave := func(user int64) (closed bool, err error) {
+		leave := func(user, actor int64) (left access.Departure, err error) {
 			err = pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
-				closed, err = service.Leave(ctx, tx, ours, user, hr)
+				left, err = service.Leave(ctx, tx, ours, user, actor)
 				return err
 			})
-			return closed, err
+			return left, err
+		}
+		active := func(user int64) bool {
+			return f.text(`SELECT is_active::text FROM users WHERE id=$1`, user) == "true"
 		}
 		chief := f.user("chief", ours, administrator...)
 		both := f.user("both", ours)
-		f.works(both, theirs, f.role("elsewhere"))
-		closed, err := leave(both)
+		f.works(both, theirs, elsewhere)
+		left, err := leave(both, hr)
 		require.NoError(t, err)
-		require.False(t, closed)
+		require.Equal(t, access.Departure{Remaining: []string{}}, left)
 		require.Equal(t, fmt.Sprintf("elsewhere-%[1]s | B:elsewhere-%[1]s", f.suffix), f.rolesOf(both))
-		require.Equal(t, "true", f.text(`SELECT is_active::text FROM users WHERE id=$1`, both))
-		closed, err = leave(chief)
+		require.True(t, active(both))
+		left, err = leave(chief, hr)
 		require.NoError(t, err)
-		require.True(t, closed)
+		require.True(t, left.Closed)
 		require.Equal(t, " | ", f.rolesOf(chief))
 		require.Equal(t, "false 1", f.text(`SELECT is_active||' '||session_epoch FROM users WHERE id=$1`, chief))
-		_, err = leave(hr)
+
+		// What is over elsewhere does not keep an account open.
+		former := f.user("former", ours)
+		f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,valid_from,valid_to) VALUES($1,$2,$3,'1970-01-01',NOW()-INTERVAL '1 day')`, theirs, former, elsewhere)
+		f.exec(`INSERT INTO portal_users(company_id,user_id,portal_type,customer_id,active) SELECT company_id,$1,'CUSTOMER',id,FALSE FROM customers WHERE company_id=$2 LIMIT 1`, former, theirs)
+		f.exec(`INSERT INTO hr_employees(company_id,user_id,employee_number,name,email,hire_date,status) VALUES($1,$2,'E1','E','e@example.test','2024-01-01','INACTIVE')`, theirs, former)
+		left, err = leave(former, hr)
+		require.NoError(t, err)
+		require.True(t, left.Closed)
+		// What begins there later does.
+		soon := f.user("soon", ours)
+		f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,valid_from,pending) VALUES($1,$2,$3,NOW()+INTERVAL '1 day',TRUE)`, theirs, soon, elsewhere)
+		left, err = leave(soon, hr)
+		require.NoError(t, err)
+		require.False(t, left.Closed)
+
+		// The operator writes roles without the mark. One held here ends, another is named.
+		technician := f.user("technician", ours)
+		f.works(technician, theirs, elsewhere)
+		here, apart := f.role("servers", "system.operations.view"), f.role("apart", "roles.view")
+		f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, ours, technician, here)
+		f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2),($1,$3)`, technician, here, apart)
+		left, err = leave(technician, hr)
+		require.NoError(t, err)
+		require.Equal(t, access.Departure{Remaining: []string{"apart-" + f.suffix}}, left)
+		require.NotContains(t, f.rolesOf(technician), "servers-")
+
+		_, err = leave(hr, hr)
 		require.ErrorIs(t, err, access.ErrOwn)
+		_, err = leave(both, f.user("clerk", ours))
+		require.ErrorIs(t, err, access.ErrNoLonger)
 		operator := f.user("super", ours)
 		f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, operator, f.role("operator"))
-		_, err = leave(operator)
+		_, err = leave(operator, hr)
 		require.ErrorIs(t, err, access.ErrGlobalRole)
+
+		// Two at once: one of them stays.
+		for i := range 8 {
+			pair := [2]int64{f.user(fmt.Sprint("one", i), ours, shared.PermHRChecklistAdmin), f.user(fmt.Sprint("two", i), ours, shared.PermHRChecklistAdmin)}
+			var wg sync.WaitGroup
+			for k := range pair {
+				wg.Go(func() { _, err := leave(pair[1-k], pair[k]); assertRefusal(t, err) })
+			}
+			wg.Wait()
+			require.NotEqual(t, active(pair[0]), active(pair[1]))
+		}
+
+		// Somebody accepts the invitation of another company meanwhile.
+		guest := f.user("guest", ours)
+		tx, err := f.pool.Begin(ctx)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `SELECT 1 FROM users WHERE id=$1 FOR NO KEY UPDATE`, guest)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO portal_users(company_id,user_id,portal_type,customer_id) SELECT company_id,$1,'CUSTOMER',id FROM customers WHERE company_id=$2 LIMIT 1`, guest, theirs)
+		require.NoError(t, err)
+		done := make(chan access.Departure)
+		go func() {
+			left, err := leave(guest, hr)
+			assertRefusal(t, err)
+			done <- left
+		}()
+		f.waitForLock()
+		require.NoError(t, tx.Commit(ctx))
+		require.False(t, (<-done).Closed)
 	})
+}
+
+// TestOffboardingSaysWhatBecameOfTheLogin: HR learns whether somebody who has left can
+// still sign in, and a waiting change is told as such.
+func TestOffboardingSaysWhatBecameOfTheLogin(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	other, _, _ := f.company("B")
+	f.user("hr", company, append([]string{shared.PermHRChecklistAdmin, "hr.employee.view"}, administrator...)...)
+	there := f.role("there")
+	c := f.signIn("hr")
+	offboard := func(name string, more func(user int64)) string {
+		user := f.user(name, company)
+		more(user)
+		employee := f.id(`INSERT INTO hr_employees(company_id,user_id,employee_number,name,email,hire_date,status) VALUES($1,$2,$3,'E','e@example.test','2024-01-01','ACTIVE') RETURNING id`, company, user, name)
+		template := f.id(`INSERT INTO hr_checklist_templates(company_id,code,name,kind) VALUES($1,$2,'Off','OFFBOARDING') RETURNING id`, company, name)
+		list := f.id(`INSERT INTO hr_employee_checklists(company_id,employee_id,template_id,kind,termination_date,termination_reason) VALUES($1,$2,$3,'OFFBOARDING',CURRENT_DATE,'x') RETURNING id`, company, employee, template)
+		_, page := c.tell(fmt.Sprintf("/hr/checklists/%d/complete", list), nil)
+		return page
+	}
+	require.Contains(t, offboard("only", func(int64) {}), "the linked login has been deactivated")
+	require.Contains(t, offboard("both", func(user int64) { f.works(user, other, there) }), "stays open for another company")
+	require.Contains(t, offboard("ops", func(user int64) {
+		f.works(user, other, there)
+		f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, user, f.role("servers"))
+	}), "only the operator of the server ends: servers-")
+
+	tx, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = tx.Exec(t.Context(), `SELECT pg_advisory_xact_lock(hashtext('access'))`)
+	require.NoError(t, err)
+	res := c.do(http.MethodPost, "/users", url.Values{"name": {"Fresh"}, "email": {f.email("fresh")}, "password": {"first-password-1"}, "password_confirm": {"first-password-1"}, "role_id": {fmt.Sprint(there)}}, nil)
+	require.Equal(t, http.StatusConflict, res.Code)
+	require.Contains(t, res.Body.String(), "try again shortly")
 }
 
 // TestChangesOfAccessWaitForEachOther: two administrators cannot leave a company

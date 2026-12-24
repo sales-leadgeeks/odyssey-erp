@@ -54,6 +54,8 @@ type OffboardingResult struct {
 	CancelledApprovalRequests int
 	CancelledAssignments      int
 	UserDeactivated           bool
+	LoginStaysOpen            bool     // the user has something in another company
+	RemainingRoles            []string // given by the operator of the server, without a company
 }
 
 // cancelPending cancels the employee's PENDING rows in an HR request table
@@ -86,8 +88,8 @@ func cancelPending(ctx context.Context, tx pgx.Tx, table string, employeeID int6
 // employee's PENDING leave/overtime/expense/profile-change requests with
 // their approval requests and assignments, cancels PENDING approval
 // assignments in this company whose approver is the employee's user,
-// ends the user's roles in this company and closes the account unless it
-// belongs to another company as well (access.Leave), sets leave
+// ends the user's roles in this company and closes the account unless they
+// have something in another company as well (access.Leave), sets leave
 // balances to entitled = used and pending = 0, ends benefits, closes job
 // history at the termination date with an INACTIVE record from the next
 // day, sets the employee INACTIVE, completes the checklist, and audits
@@ -193,9 +195,11 @@ func (s *Service) CompleteOffboarding(ctx context.Context, companyID, checklistI
 			if s.access == nil {
 				return errAccessNotConfigured
 			}
-			if res.UserDeactivated, err = s.access.Leave(ctx, tx, companyID, *c.userID, actorID); err != nil {
+			left, err := s.access.Leave(ctx, tx, companyID, *c.userID, actorID)
+			if err != nil {
 				return fmt.Errorf("end access: %w", err)
 			}
+			res.UserDeactivated, res.LoginStaysOpen, res.RemainingRoles = left.Closed, !left.Closed, left.Remaining
 		}
 
 		if _, err := tx.Exec(ctx, `UPDATE hr_leave_balances SET entitled=used, pending=0, updated_at=NOW() WHERE employee_id=$1`, c.employeeID); err != nil {

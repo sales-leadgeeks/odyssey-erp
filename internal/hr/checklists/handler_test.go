@@ -564,7 +564,7 @@ func TestChecklistDetailPageRenders(t *testing.T) {
 			"FA-0061", `action="/hr/checklists/assets/61/return"`,
 			"data-direct-report-warning", "Budi Santoso",
 			`action="/hr/checklists/31/complete"`, "Complete Offboarding",
-			"data-global-deactivation-warning", "whole Odyssey instance",
+			"data-global-deactivation-warning", "unless the person has a role, a portal or an employment in another company",
 			`id="cancel-offboarding-dialog"`, `action="/hr/checklists/31/cancel"`,
 		} {
 			if !strings.Contains(body, want) {

@@ -68,7 +68,7 @@ func TestEmployeeDetailAssetsTabRequiresChecklistAdmin(t *testing.T) {
 		`data-tab="assets"`, "FA-0061", "FA-0062",
 		`action="/hr/checklists/assets/assign"`, `action="/hr/checklists/assets/61/return"`,
 		`id="start-onboarding-dialog"`, `id="start-offboarding-dialog"`, `action="/hr/checklists/start"`,
-		`name="termination_date"`, `name="termination_reason"`, "for every company in this Odyssey instance",
+		`name="termination_date"`, `name="termination_reason"`, "unless they have something in another",
 	}
 	cases := []struct {
 		name      string

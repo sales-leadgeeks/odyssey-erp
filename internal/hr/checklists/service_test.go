@@ -12,6 +12,7 @@ import (
 	pgxmock "github.com/pashagolub/pgxmock/v4"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/access"
 	"github.com/odyssey-erp/odyssey-erp/internal/hr/employees"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -90,8 +91,8 @@ func datePtr(t time.Time) *time.Time { return &t }
 // leaverFake stands for the rules about access, which have tests of their own.
 type leaverFake struct{}
 
-func (leaverFake) Leave(_ context.Context, _ pgx.Tx, company, user, _ int64) (bool, error) {
-	return company == companyA && user == employeeUser, nil
+func (leaverFake) Leave(_ context.Context, _ pgx.Tx, company, user, _ int64) (access.Departure, error) {
+	return access.Departure{Closed: company == companyA && user == employeeUser}, nil
 }
 
 func newService(t *testing.T) (pgxmock.PgxPoolIface, *Service, *auditFake, *notifierFake, *employeesFake) {
