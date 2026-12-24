@@ -51,6 +51,10 @@ All endpoints require an authenticated session with a `company_id` scope.
 | `POST` | `/distribution/transfers/{id}/dispatch` | Assign transport and start transit |
 | `POST` | `/distribution/transfers/{id}/receive` | Receive all requested quantities |
 
+The planning rules are asked when a load is made ready, when a shipment joins a ready load,
+and again when it is dispatched. A rule that became stricter meanwhile stops the load until
+the rule is switched off; a load without a pickup date does not pass a time window.
+
 JSON error responses use the shared HTTP error boundary and never expose raw
 database errors.
 

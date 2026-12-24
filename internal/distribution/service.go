@@ -302,7 +302,21 @@ func (s *Service) createShipmentForLoad(ctx context.Context, loadID int64, input
 			return 0, fmt.Errorf("failed to link shipment line to load: %w", err)
 		}
 	}
+	// Nothing takes a shipment out of a load again, so one that breaks a rule must not
+	// join a load that passed them.
+	if load.Status == LoadStatusReady {
+		return shipmentID, s.loadFits(ctx, load)
+	}
 	return shipmentID, nil
+}
+
+// loadFits refuses a load that breaks a planning rule.
+func (s *Service) loadFits(ctx context.Context, load *Load) error {
+	valid, violations, err := s.ValidateLoadAgainstRules(ctx, load.ID, load.OriginWarehouseID)
+	if err == nil && !valid {
+		return refusef("load violates planning rules: %s", strings.Join(violations, "; "))
+	}
+	return err
 }
 
 func (s *Service) MarkLoadReady(ctx context.Context, loadID int64) ([]string, error) {
@@ -442,13 +456,9 @@ func (s *Service) dispatchLoad(ctx context.Context, loadID int64, vehicleID, dri
 		}
 	}
 
-	// Shipments can join a load after it was made ready.
-	valid, violations, err := s.ValidateLoadAgainstRules(ctx, loadID, load.OriginWarehouseID)
-	if err != nil {
+	// The rules can have changed since the load was made ready.
+	if err := s.loadFits(ctx, load); err != nil {
 		return err
-	}
-	if !valid {
-		return refusef("load violates planning rules: %s", strings.Join(violations, "; "))
 	}
 
 	items, err := s.repo.GetLoadItems(ctx, loadID)
