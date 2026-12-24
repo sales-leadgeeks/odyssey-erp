@@ -52,6 +52,8 @@ type Request struct {
 	DecidedBy int64
 	Note      string
 	Applied   bool
+	// AskedAgain is when somebody was asked who had been asked before.
+	AskedAgain time.Time
 }
 
 type Assignment struct {

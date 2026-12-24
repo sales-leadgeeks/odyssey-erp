@@ -28,8 +28,9 @@ rules decide who that is, when the document is submitted:
 - The requester does not count, and neither does a delegate the requester has
   chosen. A policy can allow it (`allow_requester`), for a company where one person
   does everything.
-- Everybody counts once. A step that has fewer people than the approvals it needs
-  refuses the document, which stays a draft.
+- Everybody counts once, whether they approve themselves or a delegate does it for
+  them. A step that has fewer people than the approvals it needs refuses the
+  document, which stays a draft.
 
 The same question is asked again at the decision: only who would be asked today
 decides. Every hour the worker asks it for all pending requests, so that somebody

@@ -48,7 +48,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   policy allows it, and a step needs people who are active, work in the company and
   hold `approvals.inbox`. That includes the managers who approve leave, overtime,
   expenses and profile changes. Documents that nobody can approve stay drafts, with
-  the reason; pending ones wait until somebody can. The queries at the top of
+  the reason; pending ones wait until somebody can. Roles that a policy names
+  receive `approvals.inbox`. The queries at the top of
   migration `000165` list the policies, managers and requests that need a change; the
   page of the policies switches whether the requester may approve.
 - The point of sale sells a product only once its tax is chosen in the product data

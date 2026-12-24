@@ -192,6 +192,34 @@ func TestARoleApprovesInItsCompany(t *testing.T) {
 			f.submit(order)
 			require.NotContains(t, assigned(order), fmt.Sprint(local))
 
+			// One approval each, also when the worker asks again: neither a delegate
+			// named after approving, nor whoever let a delegate approve, adds another.
+			friend := f.user("friend", f.company, "approvals.inbox")
+			delegate := func(from, to int64) {
+				f.exec(`INSERT INTO approval_delegations(delegator_id,delegate_id,starts_at,ends_at) VALUES($1,$2,NOW()-INTERVAL '1 day',NOW()+INTERVAL '1 day')`, from, to)
+			}
+			f.exec(`DELETE FROM rbac_user_role_assignments WHERE user_id=$1`, local)
+			f.exec(`DELETE FROM user_roles WHERE user_id=$1`, local)
+			f.policy(false, 2, nil, role)
+			order = f.order()
+			f.submit(order)
+			f.decide(first, f.request(order), "approve")
+			delegate(one, friend)
+			f.refresh(profile)
+			f.decide(f.signIn("friend"), f.request(order), "approve")
+			require.Equal(t, "APPROVAL", f.status(order), "approved, then delegated")
+			require.Equal(t, fmt.Sprint(two), f.text(`SELECT STRING_AGG(approver_id::text,',') FROM approval_assignments WHERE request_id=$1 AND status='PENDING'`, f.request(order)))
+			order = f.order()
+			f.submit(order)
+			f.decide(f.signIn("friend"), f.request(order), "approve")
+			f.exec(`DELETE FROM approval_delegations WHERE delegator_id=$1`, one)
+			f.refresh(profile)
+			f.decide(first, f.request(order), "approve")
+			require.Equal(t, "APPROVAL", f.status(order), "a delegate approved, then the delegation ended")
+			f.decide(second, f.request(order), "approve")
+			require.Equal(t, "APPROVED", f.status(order))
+			f.policy(false, 1, nil, role)
+
 			// Somebody who cannot open the approvals does not hold a document up.
 			f.exec(`DELETE FROM role_permissions WHERE role_id=(SELECT role_id FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=$1 AND r.name=$2)`, one, "one-"+f.suffix)
 			order = f.order()
@@ -292,6 +320,7 @@ func TestAPolicyIsWrittenOnThePage(t *testing.T) {
 	c := f.buyerClient
 	role := f.role()
 	f.approver("one", f.company, *role)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM role_permissions WHERE role_id=$1`, *role))
 	outsider := f.user("outsider", f.other)
 	form := func(change url.Values) url.Values {
 		v := url.Values{"name": {"P" + f.suffix}, "module": {"PO"}, "min_amount": {"0"}, "step_name": {"First", "", "Second"}, "approver_kind": {"role", "user", "user"},
@@ -313,6 +342,9 @@ func TestAPolicyIsWrittenOnThePage(t *testing.T) {
 		require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), reason)
 		require.Empty(t, stored())
 	}
+	c.do(http.MethodPost, page, form(nil), nil)
+	require.Empty(t, stored(), "a role that cannot open approvals approves nothing")
+	f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE name='approvals.inbox'`, *role)
 	c.do(http.MethodPost, page, form(nil), nil)
 	require.Equal(t, "true false 1 First 2 24, true false 2 Second 1 0", stored())
 	body := c.do(http.MethodGet, page, nil, nil).Body.String()

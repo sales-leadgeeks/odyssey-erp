@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -270,7 +271,7 @@ func (s *Service) Escalate(ctx context.Context) (int, error) {
 	}
 	for _, a := range added {
 		if s.notifier != nil {
-			_ = s.notifier.Assigned(ctx, a.ApproverID, Request{ID: a.RequestID, Module: a.Module, DocumentID: a.DocumentID, CurrentStep: a.StepOrder, Status: StatusPending})
+			_ = s.notifier.Assigned(ctx, a.ApproverID, Request{ID: a.RequestID, Module: a.Module, DocumentID: a.DocumentID, CurrentStep: a.StepOrder, Status: StatusPending, AskedAgain: time.Now()})
 		}
 	}
 	items, err := s.store.EscalateOverdue(ctx)

@@ -14,7 +14,11 @@ func NewNotificationAdapter(dispatcher *notifications.Dispatcher) *NotificationA
 	return &NotificationAdapter{dispatcher: dispatcher}
 }
 func (n *NotificationAdapter) Assigned(ctx context.Context, userID int64, r Request) error {
-	return n.dispatcher.Dispatch(ctx, notifications.Message{RecipientID: userID, DedupeKey: fmt.Sprintf("request:%d:step:%d:user:%d", r.ID, r.CurrentStep, userID), Type: notifications.TypeApprovalAssigned, Title: "Approval assigned", Body: fmt.Sprintf("%s #%d is waiting for your decision.", r.Module, r.DocumentID), URL: "/approvals"})
+	key := fmt.Sprintf("request:%d:step:%d:user:%d", r.ID, r.CurrentStep, userID)
+	if !r.AskedAgain.IsZero() {
+		key += ":" + r.AskedAgain.UTC().Format(time.RFC3339)
+	}
+	return n.dispatcher.Dispatch(ctx, notifications.Message{RecipientID: userID, DedupeKey: key, Type: notifications.TypeApprovalAssigned, Title: "Approval assigned", Body: fmt.Sprintf("%s #%d is waiting for your decision.", r.Module, r.DocumentID), URL: "/approvals"})
 }
 
 // Escalated reminds once a day.

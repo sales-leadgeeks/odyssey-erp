@@ -56,8 +56,9 @@ const staffSQL = `SELECT u.id FROM users u WHERE u.is_active AND ($1::bigint IS 
 // approversSQL turns a step into people: the named user ($4) or the holders of
 // the role ($5), each replaced by a delegate, and each person once. The requester
 // ($6) is left out before that unless $7, so that nobody chooses who approves for
-// them. A role held for one branch does not count for the company.
-const approversSQL = `WITH staff AS (SELECT id FROM (` + staffSQL + `) s WHERE id<>$6 OR $7)
+// them; so is who has had a say in the step ($9). A role held for one branch does
+// not count for the company.
+const approversSQL = `WITH staff AS (SELECT id FROM (` + staffSQL + `) s WHERE (id<>$6 OR $7) AND id<>ALL(COALESCE($9::bigint[],'{}')))
 SELECT DISTINCT ON (approver) approver, delegator FROM (
 	SELECT COALESCE(d.delegate_id,s.id) AS approver, CASE WHEN d.delegate_id IS NOT NULL THEN s.id END AS delegator
 	FROM staff s
@@ -154,7 +155,7 @@ func (r *Repository) submit(ctx context.Context, tx pgx.Tx, in Submission) (Requ
 	}
 	var first []int64
 	for i, step := range policy.Steps {
-		people, err := r.approvers(ctx, tx, policy, step, in)
+		people, err := r.approvers(ctx, tx, policy, step, in, nil)
 		if err != nil {
 			return Request{}, nil, err
 		}
@@ -182,12 +183,12 @@ type resolvedUser struct {
 	delegatedFrom *int64
 }
 
-func (r *Repository) approvers(ctx context.Context, tx pgx.Tx, policy Policy, step PolicyStep, in Submission) ([]resolvedUser, error) {
+func (r *Repository) approvers(ctx context.Context, tx pgx.Tx, policy Policy, step PolicyStep, in Submission, spoken []int64) ([]resolvedUser, error) {
 	user := step.ApproverUserID
 	if step.ApproverManager {
 		user = &in.ManagerID
 	}
-	rows, err := tx.Query(ctx, approversSQL, in.CompanyID, r.globalRoles, r.rolesInCompany, user, step.ApproverRoleID, in.RequesterID, policy.AllowRequester, in.Module)
+	rows, err := tx.Query(ctx, approversSQL, in.CompanyID, r.globalRoles, r.rolesInCompany, user, step.ApproverRoleID, in.RequesterID, policy.AllowRequester, in.Module, spoken)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +222,17 @@ func (r *Repository) approversNow(ctx context.Context, tx pgx.Tx, req Request) (
 			return nil, false, err
 		}
 	}
-	people, err = r.approvers(ctx, tx, policy, step, in)
+	// Whoever approved this step already, for themselves or for somebody else, and
+	// whoever let somebody approve for them, has used up their one approval.
+	rows, err := tx.Query(ctx, `SELECT DISTINCT UNNEST(ARRAY_REMOVE(ARRAY[approver_id,delegated_from],NULL)) FROM approval_assignments WHERE request_id=$1 AND step_order=$2 AND status='APPROVED'`, req.ID, req.CurrentStep)
+	if err != nil {
+		return nil, false, err
+	}
+	spoken, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, false, err
+	}
+	people, err = r.approvers(ctx, tx, policy, step, in, spoken)
 	return people, !policy.AllowRequester, err
 }
 
@@ -387,9 +398,18 @@ func (r *Repository) CreatePolicy(ctx context.Context, in CreatePolicyInput) (Po
 			slog.Error("tx rollback failed", "err", err)
 		}
 	}()
-	// A named approver has to work in the company, or no document gets past the step.
+	// A named approver has to work in the company, and a role has to open the
+	// approvals, or no document gets past the step.
 	for _, s := range in.Steps {
 		var works bool
+		if s.ApproverRoleID != nil {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id WHERE rp.role_id=$1 AND p.name=$2)`, *s.ApproverRoleID, shared.PermApprovalsInbox).Scan(&works); err != nil {
+				return Policy{}, err
+			}
+			if !works {
+				return Policy{}, ErrNoApprovers
+			}
+		}
 		if s.ApproverUserID == nil {
 			continue
 		}
@@ -472,8 +492,8 @@ func (r *Repository) refresh(ctx context.Context, tx pgx.Tx, id int64) ([]Assign
 	for i, p := range people {
 		asked[i] = p.userID
 		tag, err := tx.Exec(ctx, `INSERT INTO approval_assignments(request_id,policy_step_id,step_order,approver_id,delegated_from,status,due_at)
-			SELECT $1,s.id,s.step_order,$3,$4,'PENDING',(SELECT MIN(due_at) FROM approval_assignments WHERE request_id=$1 AND policy_step_id=s.id) FROM approval_policy_steps s WHERE s.policy_id=$2 AND s.step_order=$5
-			ON CONFLICT (request_id,policy_step_id,approver_id) DO UPDATE SET status='PENDING',delegated_from=EXCLUDED.delegated_from,updated_at=NOW() WHERE approval_assignments.status='CANCELLED'`, id, req.PolicyID, p.userID, p.delegatedFrom, req.CurrentStep)
+			SELECT $1,s.id,s.step_order,$3,$4,'PENDING',NOW()+s.escalation_hours*INTERVAL '1 hour' FROM approval_policy_steps s WHERE s.policy_id=$2 AND s.step_order=$5
+			ON CONFLICT (request_id,policy_step_id,approver_id) DO UPDATE SET status='PENDING',delegated_from=EXCLUDED.delegated_from,due_at=EXCLUDED.due_at,updated_at=NOW() WHERE approval_assignments.status='CANCELLED'`, id, req.PolicyID, p.userID, p.delegatedFrom, req.CurrentStep)
 		if err != nil {
 			return nil, err
 		}

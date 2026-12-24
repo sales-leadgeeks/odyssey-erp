@@ -78,8 +78,10 @@ func expectApproversNow(mock pgxmock.PgxPoolIface, step int, approver int64) {
 	mock.ExpectQuery(regexp.QuoteMeta(`FROM approval_policy_steps WHERE policy_id=$1`)).WithArgs(int64(3)).
 		WillReturnRows(pgxmock.NewRows([]string{"id", "policy_id", "step_order", "name", "approver_user_id", "approver_role_id", "approver_manager", "required_approvals", "escalation_hours"}).
 			AddRow(int64(20), int64(3), step, "s", &approver, (*int64)(nil), false, 1, (*int)(nil)))
+	mock.ExpectQuery(regexp.QuoteMeta(`status='APPROVED'`)).WithArgs(pgxmock.AnyArg(), step).
+		WillReturnRows(pgxmock.NewRows([]string{"id"}))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT DISTINCT ON (approver)`)).
-		WithArgs((*int64)(nil), []string(nil), false, &approver, (*int64)(nil), int64(40), false, "LEAVE").
+		WithArgs((*int64)(nil), []string(nil), false, &approver, (*int64)(nil), int64(40), false, "LEAVE", []int64{}).
 		WillReturnRows(pgxmock.NewRows([]string{"approver", "delegator"}).AddRow(approver, (*int64)(nil)))
 }
 
