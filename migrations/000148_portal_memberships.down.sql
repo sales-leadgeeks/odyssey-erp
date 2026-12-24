@@ -3,7 +3,7 @@
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM portal_users GROUP BY user_id, portal_type HAVING COUNT(*) > 1) THEN
-        RAISE EXCEPTION 'portal_users holds accounts with memberships in several companies; remove the extra rows before reverting 000148';
+        RAISE EXCEPTION 'portal_users holds accounts with memberships in several companies; remove the extra rows, run migrate force 148, then revert again';
     END IF;
 END $$;
 ALTER TABLE portal_invitations DROP COLUMN failed_attempts;

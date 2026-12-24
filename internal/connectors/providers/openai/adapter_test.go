@@ -28,8 +28,9 @@ func TestAdapterValidatesAndExecutesGenerationCommands(t *testing.T) {
 	if err := adapter.RefreshToken(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
-	if err := adapter.VerifyCallbackSignature(ctx, conn, nil, nil); err != nil {
-		t.Fatal(err)
+	// Nothing calls back, so a callback is always forged.
+	if err := adapter.VerifyCallbackSignature(ctx, conn, nil, nil); err == nil {
+		t.Fatal("VerifyCallbackSignature() accepted an unsigned callback")
 	}
 
 	payload, _ := json.Marshal(openai.PromptPayload{Prompt: "Summarize", Model: "gpt-test"})

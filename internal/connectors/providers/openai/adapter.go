@@ -3,6 +3,7 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -35,11 +36,9 @@ func (a *Adapter) RefreshToken(ctx context.Context, conn *connectors.Connection)
 	return nil
 }
 
-func (a *Adapter) VerifyCallbackSignature(ctx context.Context, conn *connectors.Connection, headers map[string]string, payload []byte) error {
-	_ = headers["X-Provider-Signature"]
-	signature := headers["X-Provider-Signature"]
-	_ = signature
-	return nil // OpenAI doesn't typically send webhooks
+func (a *Adapter) VerifyCallbackSignature(context.Context, *connectors.Connection, map[string]string, []byte) error {
+	// This connection asks for completions; nothing calls back.
+	return errors.New("openai: callbacks are not supported")
 }
 
 type PromptPayload struct {

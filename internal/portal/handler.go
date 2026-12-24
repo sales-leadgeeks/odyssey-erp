@@ -65,6 +65,7 @@ func (h *Handler) SetDocumentsService(docs interface {
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Route("/portal", func(r chi.Router) {
 		r.Get("/app", h.app)
+		r.Post("/company", h.selectCompany)
 
 		r.Group(func(r chi.Router) {
 			r.Use(h.rbac.RequireAny("portal.manage"))
@@ -119,7 +120,16 @@ func (h *Handler) app(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	_ = h.templates.Render(w, "pages/portal_app.html", view.TemplateData{Title: "Portal", CSRFToken: token})
+	data := map[string]any{}
+	if userID, companyID, err := h.partyUser(r); err == nil {
+		member, err := h.memberships(r, userID)
+		if err != nil {
+			shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+			return
+		}
+		data["Memberships"], data["CompanyID"] = member, companyID
+	}
+	_ = h.templates.Render(w, "pages/portal_app.html", view.TemplateData{Title: "Portal", CSRFToken: token, Data: data})
 }
 
 func invitationToken() (string, string, error) {
@@ -244,10 +254,6 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		shared.WriteErrorStatus(w, 400, err)
 		return
 	}
-	if err = admitToCompany(r.Context(), tx, uid, inv.CompanyID); err != nil {
-		shared.WriteErrorStatus(w, 500, err)
-		return
-	}
 	if _, err = tx.Exec(r.Context(), `UPDATE portal_invitations SET accepted_at=NOW() WHERE id=$1`, inv.ID); err != nil {
 		shared.WriteErrorStatus(w, 500, err)
 		return
@@ -259,6 +265,8 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 	portalJSON(w, map[string]any{"user_id": uid, "email": inv.Email, "portal_type": inv.PortalType})
 }
 
+// portalUser returns the user and the company they work in, for what staff do
+// in the portal. Customers, suppliers and employees go through access.
 func portalUser(r *http.Request) (int64, int64, bool) {
 	sess := shared.SessionFromContext(r.Context())
 	if sess == nil {
@@ -276,9 +284,9 @@ func portalUser(r *http.Request) (int64, int64, bool) {
 }
 
 func (h *Handler) access(r *http.Request, kind string) (int64, int64, int64, error) {
-	uid, cid, ok := portalUser(r)
-	if !ok {
-		return 0, 0, 0, shared.ErrUnauthorized
+	uid, cid, err := h.partyUser(r)
+	if err != nil {
+		return 0, 0, 0, err
 	}
 	var id int64
 	query := `SELECT COALESCE(pu.customer_id,0) FROM portal_users pu JOIN customers c ON c.id=pu.customer_id AND c.company_id=pu.company_id WHERE pu.user_id=$1 AND pu.company_id=$2 AND pu.portal_type=$3 AND pu.active`

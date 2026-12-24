@@ -1,12 +1,16 @@
 package connectors
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
 )
+
+// maxWebhookBody bounds what an unauthenticated caller can make us read.
+const maxWebhookBody = 2 << 20
 
 // WebhookHandler exposes the HTTP endpoint for incoming webhooks.
 type WebhookHandler struct {
@@ -45,7 +49,12 @@ func (h *WebhookHandler) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Read the raw payload for signature verification
-	payload, err := io.ReadAll(r.Body)
+	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	if err != nil {
 		http.Error(w, "failed to read request body", http.StatusBadRequest)
 		return

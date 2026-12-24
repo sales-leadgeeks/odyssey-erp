@@ -509,7 +509,7 @@ func NewRouter(params RouterParams) http.Handler {
 	})
 
 	if params.ConnectorsAdminHandler != nil {
-		r.Route("/settings/integrations", params.ConnectorsAdminHandler.MountSettingsRoutes)
+		r.With(requireActiveCompany, params.scoped).Route("/settings/integrations", params.ConnectorsAdminHandler.MountSettingsRoutes)
 	}
 
 	// Module pages that are only a template.
@@ -663,11 +663,12 @@ func NewRouter(params RouterParams) http.Handler {
 		redirectBackToWorkspace(w, r)
 	})
 	// Company-scoped route groups refuse a signed-in user without an active
-	// company (requireActiveCompany). "/", "/auth/*", "/api/me",
+	// company (requireActiveCompany) and, on v0.11-finance, read permissions in
+	// that company. "/", "/auth/*", "/api/me",
 	// "/company/select", "/settings" and "/healthz" stay reachable.
 	companyScoped := func(mount func(chi.Router)) func(chi.Router) {
 		return func(r chi.Router) {
-			r.Use(requireActiveCompany)
+			r.Use(requireActiveCompany, params.scoped)
 			mount(r)
 		}
 	}
@@ -1021,7 +1022,10 @@ func NewRouter(params RouterParams) http.Handler {
 		params.APIHandler.MountRoutes(r)
 	}
 	if params.PortalHandler != nil {
-		params.PortalHandler.MountRoutes(r)
+		r.Group(func(r chi.Router) {
+			r.Use(params.scoped)
+			params.PortalHandler.MountRoutes(r)
+		})
 	}
 	if params.POSHandler != nil {
 		r.Route("/pos", companyScoped(params.POSHandler.MountRoutes))

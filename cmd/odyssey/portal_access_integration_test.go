@@ -77,7 +77,7 @@ func TestInvitedCustomerUsesThePortal(t *testing.T) {
 	}
 	c := f.signIn("guest")
 	for company, want := range map[int64][2]string{a: {"INV-A-", "INV-B-"}, b: {"INV-B-", "INV-A-"}} {
-		c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(company)}}, nil)
+		require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, "/portal/company", url.Values{"company_id": {fmt.Sprint(company)}}, nil).Code)
 		w := c.do(http.MethodGet, "/portal/customer", nil, nil)
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Contains(t, w.Body.String(), `"`+want[0]+f.suffix)
@@ -85,6 +85,35 @@ func TestInvitedCustomerUsesThePortal(t *testing.T) {
 		require.NotContains(t, w.Body.String(), "DRAFT-")
 		require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/portal/chat", nil, nil).Code)
 		require.Equal(t, http.StatusForbidden, c.do(http.MethodGet, "/finance/ar/invoices", nil, nil).Code, "a portal account sees nothing internal")
+	}
+}
+
+// TestBeingACustomerOpensNoInternalPage is about someone who works in one
+// company and buys from another. In the profiles that read roles globally, the
+// companies a user may select are all that separates tenants.
+func TestBeingACustomerOpensNoInternalPage(t *testing.T) {
+	for _, profile := range []string{"v0.10-core", "full"} {
+		t.Run(profile, func(t *testing.T) {
+			f := newHTTPSuiteFor(t, profile)
+			employer, _, _ := f.company("A")
+			seller, customer, _ := f.company("B")
+			clerk := f.user("clerk", employer, "finance.ar.view", "finance.ar.edit", "finance.gl.view", "finance.gl.edit", "portal.manage")
+			f.exec(`INSERT INTO ar_invoices(number,customer_id,total,status,due_at) VALUES($1,$2,10,'POSTED',NOW())`, "SELLER-"+f.suffix, customer)
+			guest := &sweepClient{handler: f.router, peer: &f.peer}
+			guest.open(t)
+			require.Equal(t, http.StatusOK, guest.sendJSON(http.MethodPost, "/portal/invitations/accept", fmt.Sprintf(`{"token":%q,"password":%q}`, f.invite(seller, customer, f.email("clerk")), suitePassword)).Code)
+
+			c := f.signIn("clerk")
+			c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(seller)}}, nil)
+			c.do(http.MethodPost, "/portal/company", url.Values{"company_id": {fmt.Sprint(seller)}}, nil)
+			require.Contains(t, c.do(http.MethodGet, "/portal/customer", nil, nil).Body.String(), "SELLER-"+f.suffix)
+			require.NotContains(t, c.do(http.MethodGet, "/finance/ar/invoices", nil, nil).Body.String(), "SELLER-"+f.suffix)
+			require.Contains(t, c.do(http.MethodGet, "/api/dashboard/kpis", nil, nil).Body.String(), `"ar_outstanding":0`)
+			require.Zero(t, f.id(`SELECT COUNT(*) FROM rbac_user_role_assignments WHERE user_id=$1 AND company_id=$2`, clerk, seller))
+			// Their portal.manage is for their own company, whichever portal is open.
+			require.Equal(t, http.StatusBadRequest, c.sendJSON(http.MethodPost, "/portal/admin/invitations", fmt.Sprintf(`{"email":"x@example.test","portal_type":"CUSTOMER","customer_id":%d}`, customer)).Code)
+			require.Equal(t, http.StatusNotFound, c.do(http.MethodPost, "/portal/company", url.Values{"company_id": {"1"}}, nil).Code, "not a member there")
+		})
 	}
 }
 

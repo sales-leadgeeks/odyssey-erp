@@ -192,6 +192,17 @@
     <main class="main-content">
         <div class="header">
             <h1 id="pageTitle">Welcome back, Partner!</h1>
+            {{ if gt (len .Data.Memberships) 1 }}
+            <form method="post" action="/portal/company">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label>Perusahaan / Company
+                    <select name="company_id" class="form-select">
+                        {{ range .Data.Memberships }}<option value="{{ .CompanyID }}"{{ if eq .CompanyID $.Data.CompanyID }} selected{{ end }}>{{ .Company }}</option>{{ end }}
+                    </select>
+                </label>
+                <button type="submit" class="btn btn-sm">Pilih / Select</button>
+            </form>
+            {{ end }}
             <div class="user-profile">
                 <span>Jane Doe</span>
                 <div class="avatar">JD</div>

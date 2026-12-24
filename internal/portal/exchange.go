@@ -25,33 +25,12 @@ const (
 	maxPortalMetadata = 4096
 
 	maxInvitationAttempts = 5
-	// portalRole holds no permission. It exists so that a portal account has an
-	// assignment in the company, without which it could not select one.
-	portalRole = "portal user"
 )
 
 // invitationRateLimiter is as strict as the one on sign-in: accepting an
 // invitation can check a password too.
 func invitationRateLimiter() func(http.Handler) http.Handler {
 	return httprate.Limit(5, time.Minute, httprate.WithKeyFuncs(httprate.KeyByIP))
-}
-
-// admitToCompany lets the account work in the company as a portal user. It
-// gives no permission; portal routes check the membership themselves.
-func admitToCompany(ctx context.Context, tx pgx.Tx, userID, companyID int64) error {
-	var roleID int64
-	err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE LOWER(TRIM(name))=$1 ORDER BY id LIMIT 1`, portalRole).Scan(&roleID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `INSERT INTO roles(name,description) VALUES($1,'Customers, suppliers and employees who only use the portal') RETURNING id`, portalRole).Scan(&roleID)
-	}
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id)
-		SELECT $1,$2,$3 WHERE NOT EXISTS (
-			SELECT 1 FROM rbac_user_role_assignments WHERE company_id=$1 AND user_id=$2 AND branch_id IS NULL
-			  AND COALESCE(valid_from,'-infinity')<=NOW() AND (valid_to IS NULL OR valid_to>NOW()))`, companyID, userID, roleID)
-	return err
 }
 
 var errInvitedAccount = errors.New("portal: invited email has an account with another password")
@@ -84,9 +63,9 @@ func (h *Handler) invitedUser(ctx context.Context, tx pgx.Tx, email, name, passw
 }
 
 func (h *Handler) updateProfile(w http.ResponseWriter, r *http.Request) {
-	uid, _, ok := portalUser(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	uid, _, err := h.partyUser(r)
+	if err != nil {
+		shared.WriteError(w, err)
 		return
 	}
 	var in struct {
@@ -109,52 +88,63 @@ func (h *Handler) updateProfile(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// chat is one conversation between a company and a customer or supplier.
+type chat struct {
+	company int64
+	thread  string
+}
+
 // chatThread returns the conversation the caller takes part in. A customer or
 // supplier has one with the company; an account that is both picks one, and
 // asking for anyone else's gets the caller's own.
-// Staff who manage the portal choose one by naming the customer or supplier.
-func (h *Handler) chatThread(r *http.Request, requested string) (string, error) {
-	_, cid, ok := portalUser(r)
-	if !ok {
-		return "", shared.ErrUnauthorized
-	}
+// Staff who manage the portal choose one of the company they work in, by naming
+// the customer or supplier.
+func (h *Handler) chatThread(r *http.Request, requested string) (chat, error) {
 	var own []string
+	var company int64
 	for _, kind := range []string{"CUSTOMER", "SUPPLIER"} {
-		_, _, id, err := h.access(r, kind)
+		_, cid, id, err := h.access(r, kind)
 		if err == nil && id > 0 {
-			own = append(own, fmt.Sprintf("%s:%d", strings.ToLower(kind), id))
+			own, company = append(own, fmt.Sprintf("%s:%d", strings.ToLower(kind), id)), cid
 		}
 		if err != nil && !errors.Is(err, shared.ErrUnauthorized) {
-			return "", err
+			return chat{}, err
 		}
 	}
 	if slices.Contains(own, requested) {
-		return requested, nil
+		return chat{company, requested}, nil
 	}
 	if len(own) > 0 {
-		return own[0], nil
+		return chat{company, own[0]}, nil
+	}
+	_, company, ok := portalUser(r)
+	if !ok {
+		if sess := shared.SessionFromContext(r.Context()); sess == nil || sess.User() == "" {
+			return chat{}, shared.ErrUnauthorized
+		}
+		return chat{}, shared.ErrForbidden
 	}
 	granted, err := h.rbac.Granted(r)
 	if err != nil {
-		return "", err
+		return chat{}, err
 	}
 	if !slices.Contains(granted, permPortalManage) {
-		return "", shared.ErrForbidden
+		return chat{}, shared.ErrForbidden
 	}
 	kind, raw, _ := strings.Cut(requested, ":")
 	id, err := strconv.ParseInt(raw, 10, 64)
 	table := map[string]string{"customer": "customers", "supplier": "suppliers"}[kind]
 	if err != nil || table == "" {
-		return "", shared.ErrInvalidInput
+		return chat{}, shared.ErrInvalidInput
 	}
 	var ours bool
-	if err := h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM `+table+` WHERE id=$1 AND company_id=$2)`, id, cid).Scan(&ours); err != nil {
-		return "", err
+	if err := h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM `+table+` WHERE id=$1 AND company_id=$2)`, id, company).Scan(&ours); err != nil {
+		return chat{}, err
 	}
 	if !ours {
-		return "", shared.ErrNotFound
+		return chat{}, shared.ErrNotFound
 	}
-	return fmt.Sprintf("%s:%d", kind, id), nil
+	return chat{company, fmt.Sprintf("%s:%d", kind, id)}, nil
 }
 
 func (h *Handler) sendChatMessage(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +155,7 @@ func (h *Handler) sendChatMessage(w http.ResponseWriter, r *http.Request) {
 	// Access is decided before the body is judged: a body that does not parse
 	// leaves the context empty, which names no thread.
 	decodeErr := json.NewDecoder(r.Body).Decode(&in)
-	thread, err := h.chatThread(r, in.Context)
+	conversation, err := h.chatThread(r, in.Context)
 	if err != nil {
 		shared.WriteError(w, err)
 		return
@@ -179,8 +169,8 @@ func (h *Handler) sendChatMessage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "message must have 1 to 4000 characters", http.StatusBadRequest)
 		return
 	}
-	uid, cid, _ := portalUser(r)
-	if _, err := h.pool.Exec(r.Context(), `INSERT INTO portal_chat_messages(company_id, sender_id, context, message) VALUES($1,$2,$3,$4)`, cid, uid, thread, in.Message); err != nil {
+	uid, _ := strconv.ParseInt(shared.SessionFromContext(r.Context()).User(), 10, 64)
+	if _, err := h.pool.Exec(r.Context(), `INSERT INTO portal_chat_messages(company_id, sender_id, context, message) VALUES($1,$2,$3,$4)`, conversation.company, uid, conversation.thread, in.Message); err != nil {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -188,12 +178,12 @@ func (h *Handler) sendChatMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getChatMessages(w http.ResponseWriter, r *http.Request) {
-	thread, err := h.chatThread(r, r.URL.Query().Get("context"))
+	conversation, err := h.chatThread(r, r.URL.Query().Get("context"))
 	if err != nil {
 		shared.WriteError(w, err)
 		return
 	}
-	uid, cid, _ := portalUser(r)
+	uid, _ := strconv.ParseInt(shared.SessionFromContext(r.Context()).User(), 10, 64)
 	type message struct {
 		SenderID  int64     `json:"sender_id"`
 		Mine      bool      `json:"mine"`
@@ -201,7 +191,7 @@ func (h *Handler) getChatMessages(w http.ResponseWriter, r *http.Request) {
 		CreatedAt time.Time `json:"created_at"`
 	}
 	rows, err := h.pool.Query(r.Context(), `SELECT sender_id, sender_id=$3, message, created_at FROM (
-		SELECT id, sender_id, message, created_at FROM portal_chat_messages WHERE company_id=$1 AND context=$2 ORDER BY id DESC LIMIT 200) recent ORDER BY id`, cid, thread, uid)
+		SELECT id, sender_id, message, created_at FROM portal_chat_messages WHERE company_id=$1 AND context=$2 ORDER BY id DESC LIMIT 200) recent ORDER BY id`, conversation.company, conversation.thread, uid)
 	if err != nil {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return
@@ -255,9 +245,9 @@ func (h *Handler) negotiateRFQ(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) recordAnalyticsEvent(w http.ResponseWriter, r *http.Request) {
-	uid, cid, ok := portalUser(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	uid, cid, err := h.partyUser(r)
+	if err != nil {
+		shared.WriteError(w, err)
 		return
 	}
 	var in struct {

@@ -239,6 +239,7 @@ var selfService = map[string]string{
 	"GET /api/dashboard/activity":         "own actions",
 	"GET /consol":                         "redirects to a guarded page",
 	"GET /portal/app":                     "portal shell; data endpoints check the portal account",
+	"POST /portal/company":                "limited to the user's memberships",
 	"PUT /portal/profile":                 "own account",
 	"POST /portal/analytics/event":        "own usage events",
 }
@@ -246,6 +247,12 @@ var selfService = map[string]string{
 // machineEndpoints authenticate the calling system themselves. The sweep
 // still calls them to prove that a caller without a credential gets nothing.
 var machineEndpoints = regexp.MustCompile(`^(/api/v[12]/|/webhooks/connectors/|/finance/bankfeeds/webhooks/)`)
+
+// isMachineEndpoint leaves out the one API route that acts for a signed-in
+// user: creating the first key.
+func isMachineEndpoint(pattern string) bool {
+	return machineEndpoints.MatchString(pattern) && !strings.HasSuffix(pattern, "/keys/bootstrap")
+}
 
 // machineRefused calls the endpoint the way a system does, with no session or
 // CSRF token and a credential that is not valid, and expects its own refusal.
@@ -273,7 +280,7 @@ func TestAccessSweepAnonymous(t *testing.T) {
 				}
 				c := &sweepClient{handler: router, peer: &peer}
 				c.open(t)
-				if machineEndpoints.MatchString(e.Pattern) {
+				if isMachineEndpoint(e.Pattern) {
 					if w, ok := machineRefused(c, e); !ok {
 						open = append(open, fmt.Sprintf("%s -> %d (machine caller)", key, w.Code))
 					}
@@ -309,7 +316,7 @@ func TestAccessSweepWithoutPermission(t *testing.T) {
 			var open []string
 			for _, e := range sweepRoutes(t, router, profile) {
 				key := e.Method + " " + e.Pattern
-				if publicRoutes[key] != "" || selfService[key] != "" || machineEndpoints.MatchString(e.Pattern) {
+				if publicRoutes[key] != "" || selfService[key] != "" || isMachineEndpoint(e.Pattern) {
 					continue
 				}
 				if w := c.do(e.Method, sweepPath(e.Pattern), nil, nil); !refused(w) {
@@ -327,27 +334,30 @@ func TestAccessSweepWithoutPermission(t *testing.T) {
 // the profile that promises to tell the two apart.
 func TestScopedProfileReadsPermissionsInTheActiveCompany(t *testing.T) {
 	f := newHTTPSuiteFor(t, "v0.11-finance")
-	home, _, _ := f.company("A")
-	away, _, _ := f.company("B")
+	home, homeCustomer, _ := f.company("A")
+	away, awayCustomer, _ := f.company("B")
 	user := f.user("member", home)
 	role := f.id(`INSERT INTO roles(name,description) VALUES($1,'suite') RETURNING id`, "ledger-"+f.suffix)
-	for _, p := range []string{"finance.gl.view", "finance.gl.edit", "logistics.fleet.view", "logistics.freight.view", "report.view", "pos.view"} {
+	for _, p := range []string{"finance.gl.view", "finance.gl.edit", "logistics.fleet.view", "logistics.freight.view", "report.view", "pos.view", "portal.manage", "org.view"} {
 		f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE name=$2`, role, p)
 	}
 	f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, user, role)
 	f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, away, user, role)
 	c := f.signIn("member")
-	pages := []string{"/accounting/gl", "/finance/banking/accounts", "/logistics/fleet", "/logistics/freight", "/report/ping", "/pos/terminal"}
-	in := func(company int64, want int) {
+	pages := []string{"/accounting/gl", "/finance/banking/accounts", "/logistics/fleet", "/logistics/freight", "/report/ping", "/pos/terminal", "/pos/catalog", "/settings/integrations", "/portal/chat?context=customer:%d"}
+	in := func(company, customer int64, want int) {
 		t.Helper()
 		c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(company)}}, nil)
 		for _, page := range pages {
+			if strings.Contains(page, "%d") {
+				page = fmt.Sprintf(page, customer)
+			}
 			require.Equal(t, want, c.do(http.MethodGet, page, nil, nil).Code, "company %d, %s", company, page)
 		}
 	}
-	in(home, http.StatusForbidden)
+	in(home, homeCustomer, http.StatusForbidden)
 	require.Equal(t, http.StatusForbidden, c.do(http.MethodPost, "/finance/banking/accounts", url.Values{"name": {"x"}}, nil).Code)
-	in(away, http.StatusOK)
+	in(away, awayCustomer, http.StatusOK)
 }
 
 func TestMetricsToken(t *testing.T) {
@@ -366,4 +376,29 @@ func TestMetricsToken(t *testing.T) {
 	}
 	require.Equal(t, http.StatusOK, f.signIn("operator").do(http.MethodGet, "/metrics/prometheus", nil, nil).Code)
 	require.Equal(t, http.StatusForbidden, f.signIn("other").do(http.MethodGet, "/metrics/prometheus", nil, nil).Code)
+}
+
+func TestAPIKeyHeaderSkipsCSRFOnlyForCallsItAuthenticates(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	f.user("integrator", company, "api.manage")
+	c := f.signIn("integrator")
+	c.csrf = "forged"
+	r := func(path string) int {
+		return c.do(http.MethodPost, path, nil, http.Header{"X-Api-Key": {"junk"}}).Code
+	}
+	require.Equal(t, http.StatusForbidden, r("/api/v1/keys/bootstrap"), "acts on the session, so CSRF applies")
+	require.Equal(t, http.StatusUnauthorized, r("/api/v1/projects"), "judged by the key")
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM api_keys WHERE company_id=$1`, company))
+}
+
+func TestAnonymousWebhookStoresNothing(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	connection := f.id(`INSERT INTO connector_connections(company_id,type,provider,name,secret_ref,status) VALUES($1,'ai','openai','suite','x','healthy') RETURNING id`, company)
+	path := fmt.Sprintf("/webhooks/connectors/%d/%d", company, connection)
+	c := &sweepClient{handler: f.router, peer: &f.peer}
+	require.GreaterOrEqual(t, c.sendJSON(http.MethodPost, path, `{"event":"x"}`).Code, 400)
+	require.Equal(t, http.StatusRequestEntityTooLarge, c.sendJSON(http.MethodPost, path, strings.Repeat("x", 3<<20)).Code)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM connector_inbox_events WHERE connection_id=$1`, connection))
 }

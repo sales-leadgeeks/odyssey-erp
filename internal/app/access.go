@@ -43,7 +43,8 @@ func isMachineRequest(r *http.Request) bool {
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/webhooks/connectors/"); ok && rest != "" {
 		return true
 	}
-	return r.Header.Get("X-API-Key") != "" && (strings.HasPrefix(r.URL.Path, "/api/v1/") || strings.HasPrefix(r.URL.Path, "/api/v2/"))
+	// Creating the first key acts on the session, so it keeps the CSRF check.
+	return r.Header.Get("X-API-Key") != "" && !strings.HasSuffix(r.URL.Path, "/keys/bootstrap") && (strings.HasPrefix(r.URL.Path, "/api/v1/") || strings.HasPrefix(r.URL.Path, "/api/v2/"))
 }
 
 func isPublicPath(path string) bool {
