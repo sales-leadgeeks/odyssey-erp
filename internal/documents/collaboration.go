@@ -100,14 +100,14 @@ func (s *Service) RecordCollaborationChange(ctx context.Context, req Collaborati
 // SearchContent is the public content-search entry point. It keeps input
 // validation here and delegates to the tenant-scoped PostgreSQL full-text
 // query used by the library and OCR worker.
-func (s *Service) SearchContent(ctx context.Context, companyID int64, query string) ([]Document, error) {
-	if companyID <= 0 {
+func (s *Service) SearchContent(ctx context.Context, viewer Viewer, query string) ([]Document, error) {
+	if viewer.CompanyID <= 0 {
 		return nil, errors.New("documents: company id required")
 	}
 	if strings.TrimSpace(query) == "" {
 		return nil, errors.New("documents: search query required")
 	}
-	return s.SearchDocumentsFullText(ctx, companyID, strings.TrimSpace(query), 20)
+	return s.SearchDocumentsFullText(ctx, viewer, strings.TrimSpace(query), 20)
 }
 
 func newCollaborationToken() (string, error) {

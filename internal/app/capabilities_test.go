@@ -77,6 +77,7 @@ func TestFinanceProfileAddsFinanceAutomationToCorePaths(t *testing.T) {
 		{path: "/finance/treasury", wantCore: false, wantFinance: true},
 		{path: "/finance/ap/exceptions", wantCore: false, wantFinance: true},
 		{path: "/finance/ap/exceptions/9/resolve", wantCore: false, wantFinance: true},
+		{path: "/documents/control/4/archive", wantCore: false, wantFinance: true},
 		{path: "/permissions/scoped-assignments", wantCore: false, wantFinance: true},
 		{path: "/permissions/scoped-assignments/4", wantCore: false, wantFinance: true},
 		{path: "/permissions/access-reviews", wantCore: false, wantFinance: true},
@@ -147,6 +148,7 @@ func TestBlockedPathPrefixesOnlyForCore(t *testing.T) {
 	want := []string{
 		"/accounting/account-mappings",
 		"/accounting/exchange-rates",
+		"/documents/control",
 		"/finance/ap/exceptions",
 		"/permissions/access-reviews",
 		"/permissions/scoped-assignments",
@@ -189,7 +191,7 @@ func TestWorkspaceFieldsExposeBlockedPrefixesForCoreOnly(t *testing.T) {
 
 	core := encode("v0.10-core", ReleaseProfileV010Core)
 	blocked, ok := core["blockedPathPrefixes"].([]any)
-	if !ok || len(blocked) != 5 || blocked[2] != "/finance/ap/exceptions" {
+	if !ok || len(blocked) != 6 || blocked[3] != "/finance/ap/exceptions" {
 		t.Fatalf("v0.10-core blockedPathPrefixes = %v", core["blockedPathPrefixes"])
 	}
 	if core["releaseProfile"] != "v0.10-core" {

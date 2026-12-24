@@ -1,44 +1,48 @@
-{{ define "pages/documents/classifications.html" }}
-{{ template "layouts/base.html" . }}
-{{ end }}
-
-{{ define "title" }}Classifications{{ end }}
-
+{{ define "pages/documents/classifications.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
-<div class="container-fluid mt-4">
-  <div class="d-flex justify-content-between align-items-center mb-4">
-    <h1 class="h3 text-primary"><i class="bi bi-shield-lock"></i> Classifications</h1>
-  </div>
-
-  <div class="card shadow-sm">
-    <div class="table-responsive">
-      <table class="table table-hover table-striped mb-0 align-middle">
-        <thead class="table-light">
-          <tr>
-            <th>Code</th>
-            <th>Name</th>
-            <th>Description</th>
-            <th>Requires Approval</th>
-            <th>Requires Signature</th>
-          </tr>
-        </thead>
-        <tbody>
-          {{ if .Data.Classifications }}
-            {{ range .Data.Classifications }}
-            <tr>
-              <td><strong>{{ .Code }}</strong></td>
-              <td>{{ .Name }}</td>
-              <td>{{ .Description }}</td>
-              <td>{{ if .RequiresApproval }}<span class="badge bg-danger">Yes</span>{{ else }}No{{ end }}</td>
-              <td>{{ if .RequiresSignature }}<span class="badge bg-danger">Yes</span>{{ else }}No{{ end }}</td>
-            </tr>
-            {{ end }}
-          {{ else }}
-            <tr><td colspan="5" class="text-center text-muted py-4">No classifications defined.</td></tr>
-          {{ end }}
-        </tbody>
-      </table>
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Klasifikasi / Classifications</h1>
+            <p class="page-subtitle">Aturan untuk dokumen menurut kepekaannya. / Rules for documents by how sensitive they are.</p>
+        </div>
+        <div class="page-header__actions"><a href="/documents/library" class="btn btn--secondary">Semua dokumen / All documents</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card card-table mb-6">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Kode / Code</th><th scope="col">Nama / Name</th><th scope="col">Keterangan / Description</th><th scope="col">Persetujuan / Approval</th><th scope="col">Tanda tangan / Signature</th><th scope="col">Berkas / Files</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Classifications }}
+                        <tr>
+                            <td>{{ .Code }}</td><td>{{ .Name }}</td><td>{{ .Description }}</td>
+                            <td>{{ if .RequiresApproval }}Wajib / Required{{ else }}-{{ end }}</td>
+                            <td>{{ if .RequiresSignature }}Wajib / Required{{ else }}-{{ end }}</td>
+                            <td>{{ if .Extensions }}{{ range $i, $e := .Extensions }}{{ if $i }}, {{ end }}{{ $e }}{{ end }}{{ else }}Semua / All{{ end }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="6" class="table-empty">Belum ada klasifikasi. Yang pertama dibuat bersama dokumen pertama. / No classifications yet. The first one comes with the first document.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        {{ if pathAllowed "/documents/control" }}
+        <section class="card">
+            <div class="card__header"><h2 class="card__title">Tambah klasifikasi / Add a classification</h2></div>
+            <form class="form-grid" action="/documents/control/classifications" method="post">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Kode / Code</span><input class="form-input" name="code" maxlength="50" placeholder="CONFIDENTIAL" required></label>
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" maxlength="100" required></label>
+                <label class="form-group"><span class="form-label">Keterangan / Description</span><input class="form-input" name="description" maxlength="500"></label>
+                <label class="form-group"><span class="form-label">Jenis berkas / File types</span><input class="form-input" name="extensions" placeholder="pdf, docx"></label>
+                <label class="form-group"><span class="form-label">Ukuran maksimum (MB) / Largest size (MB)</span><input class="form-input" type="number" min="1" max="1000" name="max_megabytes"></label>
+                <label class="check"><input class="check__input" type="checkbox" name="requires_approval" value="1"><span>Terbit hanya setelah disetujui / Published only after approval</span></label>
+                <label class="check"><input class="check__input" type="checkbox" name="requires_signature" value="1"><span>Terbit hanya setelah ditandatangani / Published only after a signature</span></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Tambah / Add</button></div>
+            </form>
+        </section>
+        {{ end }}
     </div>
-  </div>
 </div>
 {{ end }}

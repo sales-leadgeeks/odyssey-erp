@@ -41,6 +41,8 @@ type DocumentClassification struct {
 	Description       string
 	RequiresApproval  bool
 	RequiresSignature bool
+	Extensions        []string
+	MaxSizeBytes      int64 // zero for no limit
 	Active            bool
 	CreatedAt         time.Time
 }
@@ -257,6 +259,7 @@ type SignDocumentRequest struct {
 	Meaning           string
 	IPAddress         string
 	UserAgent         string
+	authMethod        string // how the signer proved who they are
 }
 
 // RetentionPolicy represents a document retention policy.
@@ -416,11 +419,12 @@ func (r CreateDocumentRequest) Validate() error {
 type CreateVersionRequest struct {
 	DocumentID       int64
 	CompanyID        int64
-	VersionNumber    int
+	VersionNumber    int    // zero for the next one
 	Description      string // stored as change_summary
 	BlobID           *int64
 	ClassificationID int64
 	ActorID          int64
+	FileName         string
 }
 
 // Validate ensures the version creation request can be processed.
@@ -428,8 +432,8 @@ func (r CreateVersionRequest) Validate() error {
 	if r.DocumentID <= 0 {
 		return errors.New("documents: document id required")
 	}
-	if r.VersionNumber <= 0 {
-		return errors.New("documents: version number required")
+	if r.VersionNumber < 0 {
+		return errors.New("documents: version number must not be negative")
 	}
 	if r.ActorID <= 0 {
 		return errors.New("documents: actor id required")
@@ -439,6 +443,7 @@ func (r CreateVersionRequest) Validate() error {
 
 // ListFilter configures ListDocuments queries.
 type ListFilter struct {
+	Viewer           Viewer // who asks; without controls everybody sees everything
 	CompanyID        int64
 	CategoryID       *int64
 	ClassificationID *int64

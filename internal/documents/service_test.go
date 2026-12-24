@@ -21,7 +21,7 @@ func TestServiceRejectsInvalidRequestsWithoutRepository(t *testing.T) {
 		{"OCR", func() error { return svc.ProcessOCR(ctx, 0) }},
 		{"collaboration session", func() error { _, err := svc.CreateCollaborationSession(ctx, CollaborationSession{}); return err }},
 		{"collaboration change", func() error { _, err := svc.RecordCollaborationChange(ctx, CollaborationChange{}); return err }},
-		{"content search", func() error { _, err := svc.SearchContent(ctx, 0, ""); return err }},
+		{"content search", func() error { _, err := svc.SearchContent(ctx, Viewer{}, ""); return err }},
 	}
 
 	for _, tt := range tests {

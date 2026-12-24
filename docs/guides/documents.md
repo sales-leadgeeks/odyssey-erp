@@ -3,8 +3,9 @@
 ## Current status
 
 **Implemented foundation; advanced processing is partial.** Odyssey ERP offers the
-document control, managed-storage, versioning, approval, signature, retention, and
-permission foundations in `internal/documents/`. OCR and collaboration now have
+document control, managed storage, versioning, approval, signature and access in
+`internal/documents/`. Retention is applied to versions; the pages for policies, legal
+holds and disposal are missing. OCR and collaboration now have
 durable worker/repository paths, but binary OCR and a realtime transport still need
 deployment-specific providers.
 
@@ -28,6 +29,46 @@ deployment-specific providers.
 - **Retention Worker:** Expired schedules become pending disposition requests. The
   scheduled disposition worker checks version-specific legal holds before deleting
   managed storage and archiving the version; approval remains explicit.
+
+## The life of a document
+
+1. **Create** (`documents.upload`): title, category, classification. The number follows
+   the numbering rule of the category or company; a company without a classification or
+   rule gets `INTERNAL` and `DOC-<year>-<5 digits>`.
+2. **Upload** a version (`documents.version`). The classification limits file types and
+   size.
+3. **Submit for review**, and somebody with `documents.review` or `documents.approve`
+   approves or rejects it. The author of a version does not approve it. Who approved it
+   and when is kept with the version.
+4. **Sign** (`documents.sign`): the page opens a one-time challenge that lasts five
+   minutes, and the signer enters their password or a code of the second step.
+5. **Publish** (`documents.approve`): an approved version comes into force and the one
+   before it is superseded. A classification that does not ask for approval lets a draft
+   be published; one that asks for a signature needs one first.
+6. **Archive** and bring back (`documents.admin`). Nothing is added to an archived
+   document.
+
+## Who may open and change a document
+
+The permissions above say what somebody may do in the module. The entries on the page
+**Access** of a document, and those of its classification, narrow it down. The rule is
+the function `document_may` of migration `000168`, used by the pages, the lists and the
+search alike:
+
+- Without entries, the permission of the module is enough.
+- Once an access is given to somebody in particular, only those who are named and the
+  owner have it. `WRITE`, `APPROVE` and `SIGN` include `READ`, and `ADMIN` includes all.
+- A refusal always wins, also against the owner.
+- Entries for a role count for whoever holds it, on `v0.11-finance` in that company.
+- `documents.admin` is not bound by entries, or a mistake could not be corrected.
+- Somebody who may not read a document is not told that it exists.
+
+## Differences of the profile `v0.10-core`
+
+Its certification describes the module without these controls, so there they are off:
+access entries are stored but not enforced, an author can approve their own version, a
+signature needs no password, and nothing is published, archived or removed from the
+access page. The addresses under `/documents/control` do not exist there.
 
 ## Gaps
 

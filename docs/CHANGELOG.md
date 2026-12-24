@@ -66,6 +66,12 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   receive `approvals.inbox`. The queries at the top of
   migration `000165` list the policies, managers and requests that need a change; the
   page of the policies switches whether the requester may approve.
+- Documents: the access entries of a document count from `v0.11-finance` on, as do
+  separate authors and approvers, a password for signatures, and the file rules of a
+  classification. Read the queries at the top of migration `000168`: they list
+  documents that will no longer be open to everybody with the permission. `v0.10-core`
+  keeps what its certification describes. The list of documents, which was always
+  empty, shows them.
 - Releasing a quality hold through `/mrp/quality-holds/{id}/release` also takes
   `qms.hold.manage`, and signing through `/mrp/compliance/signatures` takes
   `mrp.quality.approve` instead of `mrp.manage`, like the pages for both.

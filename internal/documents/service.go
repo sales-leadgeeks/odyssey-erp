@@ -8,10 +8,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"github.com/odyssey-erp/odyssey-erp/internal/storage"
 )
 
@@ -21,6 +26,9 @@ type Service struct {
 	storage      storage.Storage
 	now          func() time.Time
 	ocrExtractor OCRExtractor
+
+	checker        *signin.Checker // set by Control
+	rolesInCompany bool
 }
 
 // NewService constructs a Service instance.
@@ -68,50 +76,34 @@ func (s *Service) Create(ctx context.Context, req CreateDocumentRequest) (Docume
 		return Document{}, fmt.Errorf("documents: classification not active")
 	}
 
-	// Generate document number using numbering rule
-	number, err := s.generateDocumentNumber(ctx, req.CompanyID, req.CategoryID)
-	if err != nil {
+	if classification.CompanyID != req.CompanyID {
+		return Document{}, ErrClassificationNotFound
+	}
+	if err := s.Prepare(ctx, req.CompanyID, req.ActorID); err != nil {
 		return Document{}, err
 	}
-
-	doc, err := s.repo.InsertDocument(ctx, req, number)
-	if err != nil {
-		return Document{}, err
-	}
-	return doc, nil
+	var doc Document
+	err = s.repo.InTx(ctx, func(tx *Repository) error {
+		number, err := s.takeNumber(ctx, tx, req.CompanyID, req.CategoryID)
+		if err != nil {
+			return err
+		}
+		doc, err = tx.InsertDocument(ctx, req, number)
+		return err
+	})
+	return doc, err
 }
 
-// generateDocumentNumber generates a document number using the appropriate numbering rule.
-func (s *Service) generateDocumentNumber(ctx context.Context, companyID, categoryID int64) (string, error) {
-	rule, err := s.repo.GetNumberingRuleForCategory(ctx, companyID, categoryID)
+// takeNumber takes the next number of the rule for the category, or for the company.
+func (s *Service) takeNumber(ctx context.Context, tx *Repository, companyID, categoryID int64) (string, error) {
+	rule, err := tx.queries.TakeDocumentSequence(ctx, sqlc.TakeDocumentSequenceParams{CompanyID: companyID, CategoryID: categoryID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNumberingRuleNotFound
+	}
 	if err != nil {
-		// Try to find a default rule
-		rule, err = s.repo.GetDefaultNumberingRule(ctx, companyID)
-		if err != nil {
-			return "", fmt.Errorf("documents: no numbering rule found")
-		}
-	}
-
-	if !rule.Active {
-		return "", fmt.Errorf("documents: numbering rule not active")
-	}
-
-	number := rule.Pattern
-	number = strings.ReplaceAll(number, "{PREFIX}", rule.Prefix)
-	number = strings.ReplaceAll(number, "{SUFFIX}", rule.Suffix)
-	number = strings.ReplaceAll(number, "{YEAR}", fmt.Sprintf("%d", time.Now().Year()))
-	number = strings.ReplaceAll(number, "{MONTH}", fmt.Sprintf("%02d", time.Now().Month()))
-	number = strings.ReplaceAll(number, "{SEQ:05d}", fmt.Sprintf("%05d", rule.SequenceCurrent))
-	number = strings.ReplaceAll(number, "{SEQ:04d}", fmt.Sprintf("%04d", rule.SequenceCurrent))
-	number = strings.ReplaceAll(number, "{SEQ:03d}", fmt.Sprintf("%03d", rule.SequenceCurrent))
-	number = strings.ReplaceAll(number, "{SEQ}", fmt.Sprintf("%d", rule.SequenceCurrent))
-
-	// Increment sequence
-	if err := s.repo.IncrementNumberingSequence(ctx, rule.ID); err != nil {
 		return "", err
 	}
-
-	return number, nil
+	return s.numberFrom(rule.Pattern, rule.Prefix.String, rule.Suffix.String, rule.Number), nil
 }
 
 // Get loads a single document.
@@ -121,7 +113,7 @@ func (s *Service) Get(ctx context.Context, id int64) (Document, error) {
 
 // List returns documents filtered by company/category/classification/owner/status.
 func (s *Service) List(ctx context.Context, filter ListFilter) ([]Document, error) {
-	return s.repo.ListDocuments(ctx, filter)
+	return s.repo.ListDocuments(ctx, filter, s.everything(filter.Viewer), s.rolesInCompany)
 }
 
 // Update updates a document's metadata.
@@ -216,12 +208,12 @@ func (s *Service) UpdateSearchIndex(ctx context.Context, docID, docVersionID int
 	return nil
 }
 
-// SearchDocumentsFullText allows searching documents via Postgres Full-Text Search.
-func (s *Service) SearchDocumentsFullText(ctx context.Context, companyID int64, query string, limit int) ([]Document, error) {
+// SearchDocumentsFullText searches the text of the documents that the viewer may read.
+func (s *Service) SearchDocumentsFullText(ctx context.Context, viewer Viewer, query string, limit int) ([]Document, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	return s.repo.SearchDocumentsFullText(ctx, companyID, query, int32(limit))
+	return s.repo.SearchDocumentsFullText(ctx, viewer, s.everything(viewer), s.rolesInCompany, query, int32(limit))
 }
 
 // CreateVersion creates a new version of a document.
@@ -244,16 +236,9 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 		req.ClassificationID = doc.ClassificationID
 	}
 
-	// Check optimistic lock - ensure no concurrent version creation
-	latestVersion, err := s.repo.GetLatestVersion(ctx, req.DocumentID)
-	if err != nil && !errors.Is(err, ErrDocumentVersionNotFound) {
-		return DocumentVersion{}, err
+	if doc.Status == StatusArchived && s.Controlled() {
+		return DocumentVersion{}, ErrArchived
 	}
-	if latestVersion.VersionNumber >= req.VersionNumber {
-		return DocumentVersion{}, ErrVersionConflict
-	}
-
-	// Verify blob if provided
 	if req.BlobID != nil {
 		blob, err := s.repo.GetBlob(ctx, *req.BlobID)
 		if err != nil {
@@ -262,27 +247,47 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 		if blob.CompanyID != doc.CompanyID {
 			return DocumentVersion{}, fmt.Errorf("documents: blob not owned by document company")
 		}
-		// Verify blob is valid
-		if blob.ID == 0 {
-			return DocumentVersion{}, fmt.Errorf("documents: blob not found")
+	}
+
+	var version DocumentVersion
+	err = s.repo.InTx(ctx, func(tx *Repository) error {
+		// Two uploads at once get two numbers.
+		if _, err := tx.db.Exec(ctx, `SELECT 1 FROM documents WHERE id=$1 FOR UPDATE`, req.DocumentID); err != nil {
+			return err
 		}
-	}
-
-	version, err := s.repo.InsertDocumentVersion(ctx, req)
-	if err != nil {
-		return DocumentVersion{}, err
-	}
-
-	// Update document's current version pointer
-	if err := s.repo.SetCurrentVersion(ctx, req.DocumentID, version.ID); err != nil {
-		return DocumentVersion{}, err
-	}
-
-	return version, nil
+		latest, err := tx.GetLatestVersion(ctx, req.DocumentID)
+		if err != nil && !errors.Is(err, ErrDocumentVersionNotFound) {
+			return err
+		}
+		if req.VersionNumber == 0 {
+			req.VersionNumber = latest.VersionNumber + 1
+		}
+		if latest.VersionNumber >= req.VersionNumber {
+			return ErrVersionConflict
+		}
+		if version, err = tx.InsertDocumentVersion(ctx, req); err != nil {
+			return err
+		}
+		if doc.Status == StatusPublished {
+			return nil // the published version stays in force
+		}
+		return tx.SetCurrentVersion(ctx, req.DocumentID, version.ID)
+	})
+	return version, err
 }
 
 // UploadAndCreateVersion uploads a file to object storage and creates a new document version.
 func (s *Service) UploadAndCreateVersion(ctx context.Context, file io.Reader, size int64, mimeType string, req CreateVersionRequest) (DocumentVersion, error) {
+	doc, err := s.repo.GetDocument(ctx, req.DocumentID)
+	if err != nil {
+		return DocumentVersion{}, err
+	}
+	if doc.CompanyID != req.CompanyID {
+		return DocumentVersion{}, ErrDocumentNotFound
+	}
+	if err := s.allowsFile(ctx, doc.ClassificationID, req.FileName, size); err != nil {
+		return DocumentVersion{}, err
+	}
 
 	// 1. Put object to storage
 	key, err := s.storage.Put(ctx, storage.PutInput{
@@ -403,7 +408,7 @@ func (s *Service) DownloadVersion(ctx context.Context, versionID, actorID int64,
 
 // AddACL adds an access control entry for a document of the request's
 // company. Principal type is USER or ROLE, effect ALLOW (default) or DENY;
-// the permission is trimmed and upper-cased and otherwise stored as sent.
+// the permission is one of Rights.
 func (s *Service) AddACL(ctx context.Context, req CreateACLRequest) (DocumentACL, error) {
 	req.PrincipalType = strings.ToUpper(strings.TrimSpace(req.PrincipalType))
 	req.Permission = strings.ToUpper(strings.TrimSpace(req.Permission))
@@ -420,7 +425,7 @@ func (s *Service) AddACL(ctx context.Context, req CreateACLRequest) (DocumentACL
 		return DocumentACL{}, ErrInvalidACL
 	case req.PrincipalID == nil || *req.PrincipalID <= 0:
 		return DocumentACL{}, ErrInvalidACL
-	case req.Permission == "":
+	case !slices.Contains(Rights, req.Permission):
 		return DocumentACL{}, ErrInvalidACL
 	case req.Effect != "ALLOW" && req.Effect != "DENY":
 		return DocumentACL{}, ErrInvalidACL
@@ -432,81 +437,14 @@ func (s *Service) AddACL(ctx context.Context, req CreateACLRequest) (DocumentACL
 	if doc.CompanyID != req.CompanyID {
 		return DocumentACL{}, ErrDocumentNotFound
 	}
-	return s.repo.InsertACL(ctx, req)
-}
-
-// RemoveACL removes an access control entry.
-func (s *Service) RemoveACL(ctx context.Context, id int64) error {
-	return s.repo.DeleteACL(ctx, id)
-}
-
-// ListACLs returns ACLs for a document or classification.
-func (s *Service) ListACLs(ctx context.Context, companyID int64, documentID, classificationID *int64) ([]DocumentACL, error) {
-	return s.repo.ListACLs(ctx, companyID, documentID, classificationID)
-}
-
-// CheckAccess verifies if a user has a specific permission on a document.
-func (s *Service) CheckAccess(ctx context.Context, companyID, userID int64, documentID int64, permission string) (bool, error) {
-	// Get user roles
-	roles, err := s.repo.GetUserRoles(ctx, userID)
-	if err != nil {
-		return false, err
-	}
-
-	// Check document-specific ACLs
-	acls, err := s.repo.ListACLs(ctx, companyID, &documentID, nil)
-	if err != nil {
-		return false, err
-	}
-
-	for _, acl := range acls {
-		if acl.Permission == permission {
-			if acl.PrincipalType == "USER" && acl.PrincipalID != nil && *acl.PrincipalID == userID {
-				return true, nil
-			}
-			if acl.PrincipalType == "ROLE" && acl.PrincipalID != nil {
-				for _, role := range roles {
-					if role == *acl.PrincipalID {
-						return true, nil
-					}
-				}
-			}
-			if acl.PrincipalType == "PUBLIC" {
-				return true, nil
-			}
+	var added DocumentACL
+	err = s.repo.InTx(ctx, func(tx *Repository) error {
+		if added, err = tx.InsertACL(ctx, req); err != nil {
+			return err
 		}
-	}
-
-	// Check classification-level ACLs
-	doc, err := s.repo.GetDocument(ctx, documentID)
-	if err != nil {
-		return false, err
-	}
-
-	classACLs, err := s.repo.ListACLs(ctx, companyID, nil, &doc.ClassificationID)
-	if err != nil {
-		return false, err
-	}
-
-	for _, acl := range classACLs {
-		if acl.Permission == permission {
-			if acl.PrincipalType == "USER" && acl.PrincipalID != nil && *acl.PrincipalID == userID {
-				return true, nil
-			}
-			if acl.PrincipalType == "ROLE" && acl.PrincipalID != nil {
-				for _, role := range roles {
-					if role == *acl.PrincipalID {
-						return true, nil
-					}
-				}
-			}
-			if acl.PrincipalType == "PUBLIC" {
-				return true, nil
-			}
-		}
-	}
-
-	return false, nil
+		return s.recordTx(ctx, tx.db.(pgx.Tx), req.GrantedBy, "documents.access_added", req.CompanyID, *req.DocumentID, map[string]any{"principal_type": req.PrincipalType, "principal_id": *req.PrincipalID, "permission": req.Permission, "effect": req.Effect})
+	})
+	return added, err
 }
 
 // AddLink adds a cross-module reference.
@@ -603,6 +541,9 @@ func (s *Service) RecordReviewDecision(ctx context.Context, req ReviewDecisionRe
 		if step.ReviewerUserID != nil && *step.ReviewerUserID != req.ReviewerID {
 			return ErrInvalidReviewDecision
 		}
+		if s.Controlled() && version.CreatedBy == req.ReviewerID && req.Decision == "APPROVED" {
+			return ErrOwnVersion
+		}
 		// Insert before the state check so a repeat by the same reviewer
 		// reports ErrReviewAlreadyDecided (UNIQUE(review_step_id,
 		// reviewer_id)); any refusal below rolls the insert back.
@@ -624,9 +565,13 @@ func (s *Service) RecordReviewDecision(ctx context.Context, req ReviewDecisionRe
 		if err != nil {
 			return err
 		}
-		if allApproved {
-			_, err = tx.SetVersionStatus(ctx, req.DocumentVersionID, StatusApproved, req.ReviewerID)
+		if !allApproved {
+			return nil
 		}
+		if _, err = tx.SetVersionStatus(ctx, req.DocumentVersionID, StatusApproved, req.ReviewerID); err != nil {
+			return err
+		}
+		_, err = tx.db.Exec(ctx, `UPDATE document_versions SET approved_by=$2,approved_at=NOW() WHERE id=$1`, req.DocumentVersionID, req.ReviewerID)
 		return err
 	})
 	if err != nil {
@@ -644,8 +589,8 @@ const (
 	// SignaturePolicyVersion is the signature policy recorded on challenges
 	// and signatures.
 	SignaturePolicyVersion = 1
-	// SignatureAuthMethodSession is the auth_method recorded on signatures:
-	// the signer is authenticated by the session, no password is re-entered.
+	// SignatureAuthMethodSession is the auth_method of signatures for which no
+	// credential was entered again.
 	SignatureAuthMethodSession = "session"
 )
 
@@ -708,9 +653,12 @@ func (s *Service) SignDocument(ctx context.Context, req SignDocumentRequest) (Do
 		}
 	}
 
-	// The signer re-enters no credential: the logged-in session and the
-	// one-time challenge are the only authentication, so record "session".
-	return s.repo.SignWithChallenge(ctx, req, strconv.Itoa(version.VersionNumber), recordHash, SignaturePolicyVersion, SignatureAuthMethodSession)
+	// Without SignProven the signer has entered nothing again: the session and the
+	// one-time challenge are all there is, and that is what is recorded.
+	if req.authMethod == "" {
+		req.authMethod = SignatureAuthMethodSession
+	}
+	return s.repo.SignWithChallenge(ctx, req, strconv.Itoa(version.VersionNumber), recordHash, SignaturePolicyVersion, req.authMethod)
 }
 
 // ApplyRetention applies retention policies to a document version.

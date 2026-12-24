@@ -20,6 +20,7 @@ import (
 // Repository persists documents, versions, ACLs, and metadata.
 type Repository struct {
 	pool    *pgxpool.Pool
+	db      sqlc.DBTX // the pool, or the transaction of InTx
 	queries *sqlc.Queries
 }
 
@@ -27,6 +28,7 @@ type Repository struct {
 func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{
 		pool:    pool,
+		db:      pool,
 		queries: sqlc.New(pool),
 	}
 }
@@ -48,6 +50,8 @@ func (r *Repository) ListClassifications(ctx context.Context, companyID int64) (
 			Description:       row.Description.String,
 			RequiresApproval:  row.RequiresApproval,
 			RequiresSignature: row.RequiresSignature,
+			Extensions:        row.AllowedExtensions,
+			MaxSizeBytes:      row.MaxSizeBytes.Int64,
 			Active:            row.Active,
 			CreatedAt:         row.CreatedAt.Time,
 		}
@@ -202,58 +206,7 @@ func (r *Repository) ListNumberingRules(ctx context.Context, companyID int64) ([
 	return items, nil
 }
 
-func (r *Repository) GetNumberingRuleForCategory(ctx context.Context, companyID, categoryID int64) (DocumentNumberingRule, error) {
-	row, err := r.queries.GetNumberingRuleForCategory(ctx, sqlc.GetNumberingRuleForCategoryParams{
-		CompanyID: companyID,
-		ScopeID:   pgtype.Int8{Int64: categoryID, Valid: true},
-	})
-	if err != nil {
-		return DocumentNumberingRule{}, err
-	}
-	var scopeID *int64
-	if row.ScopeID.Valid {
-		scopeID = &row.ScopeID.Int64
-	}
-	return DocumentNumberingRule{
-		ID:              row.ID,
-		CompanyID:       row.CompanyID,
-		Code:            row.Code,
-		Name:            row.Name,
-		Prefix:          row.Prefix.String,
-		Suffix:          row.Suffix.String,
-		Pattern:         row.Pattern,
-		SequenceCurrent: int64(row.SequenceCurrent),
-		Scope:           row.Scope,
-		ScopeID:         scopeID,
-		Active:          row.Active,
-		CreatedAt:       row.CreatedAt.Time,
-	}, nil
-}
-
-func (r *Repository) GetDefaultNumberingRule(ctx context.Context, companyID int64) (DocumentNumberingRule, error) {
-	row, err := r.queries.GetDefaultNumberingRule(ctx, companyID)
-	if err != nil {
-		return DocumentNumberingRule{}, err
-	}
-	return DocumentNumberingRule{
-		ID:              row.ID,
-		CompanyID:       row.CompanyID,
-		Code:            row.Code,
-		Name:            row.Name,
-		Prefix:          row.Prefix.String,
-		Suffix:          row.Suffix.String,
-		Pattern:         row.Pattern,
-		SequenceCurrent: int64(row.SequenceCurrent),
-		Scope:           row.Scope,
-		ScopeID:         nil,
-		Active:          row.Active,
-		CreatedAt:       row.CreatedAt.Time,
-	}, nil
-}
-
-func (r *Repository) IncrementNumberingSequence(ctx context.Context, ruleID int64) error {
-	return r.queries.IncrementNumberingSequence(ctx, ruleID)
-} // Documents
+// Documents
 
 func (r *Repository) InsertDocument(ctx context.Context, req CreateDocumentRequest, number string) (Document, error) {
 	id, err := r.queries.InsertDocument(ctx, sqlc.InsertDocumentParams{
@@ -316,7 +269,7 @@ func (r *Repository) GetDocument(ctx context.Context, id int64) (Document, error
 	}, nil
 }
 
-func (r *Repository) ListDocuments(ctx context.Context, filter ListFilter) ([]Document, error) {
+func (r *Repository) ListDocuments(ctx context.Context, filter ListFilter, every, rolesInCompany bool) ([]Document, error) {
 	limit := filter.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -326,14 +279,17 @@ func (r *Repository) ListDocuments(ctx context.Context, filter ListFilter) ([]Do
 		offset = 0
 	}
 	rows, err := r.queries.ListDocuments(ctx, sqlc.ListDocumentsParams{
-		CompanyID: filter.CompanyID,
-		Column2:   derefInt64(filter.CategoryID),
-		Column3:   derefInt64(filter.ClassificationID),
-		Column4:   derefInt64(filter.OwnerID),
-		Column5:   statusStringOrEmpty(filter.Status),
-		Column6:   filter.Search,
-		Limit:     int32(limit),
-		Offset:    int32(offset),
+		CompanyID:        filter.CompanyID,
+		CategoryID:       int8Ptr(filter.CategoryID),
+		ClassificationID: int8Ptr(filter.ClassificationID),
+		OwnerID:          int8Ptr(filter.OwnerID),
+		Status:           statusStringOrEmpty(filter.Status),
+		Search:           strings.TrimSpace(filter.Search),
+		Every:            every,
+		ViewerID:         filter.Viewer.UserID,
+		RolesInCompany:   rolesInCompany,
+		RowLimit:         int32(limit),
+		RowOffset:        int32(offset),
 	})
 	if err != nil {
 		return nil, err
@@ -773,15 +729,11 @@ func (r *Repository) InsertACL(ctx context.Context, req CreateACLRequest) (Docum
 	}, nil
 }
 
-func (r *Repository) DeleteACL(ctx context.Context, id int64) error {
-	return r.queries.DeleteDocumentACL(ctx, id)
-}
-
 func (r *Repository) ListACLs(ctx context.Context, companyID int64, documentID, classificationID *int64) ([]DocumentACL, error) {
 	rows, err := r.queries.ListDocumentACLs(ctx, sqlc.ListDocumentACLsParams{
-		CompanyID: companyID,
-		Column2:   derefInt64(documentID),
-		Column3:   derefInt64(classificationID),
+		CompanyID:        companyID,
+		DocumentID:       int8Ptr(documentID),
+		ClassificationID: int8Ptr(classificationID),
 	})
 	if err != nil {
 		return nil, err
@@ -814,10 +766,6 @@ func (r *Repository) ListACLs(ctx context.Context, companyID int64, documentID, 
 		}
 	}
 	return items, nil
-}
-
-func (r *Repository) GetUserRoles(ctx context.Context, userID int64) ([]int64, error) {
-	return r.queries.GetUserRoles(ctx, userID)
 }
 
 // Links
@@ -1052,7 +1000,7 @@ func (r *Repository) InTx(ctx context.Context, fn func(tx *Repository) error) er
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := fn(&Repository{pool: r.pool, queries: r.queries.WithTx(tx)}); err != nil {
+	if err := fn(&Repository{pool: r.pool, db: tx, queries: r.queries.WithTx(tx)}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -1472,11 +1420,14 @@ func (r *Repository) IndexDocumentSearch(ctx context.Context, docID, docVersionI
 	})
 }
 
-func (r *Repository) SearchDocumentsFullText(ctx context.Context, companyID int64, query string, limit int32) ([]Document, error) {
+func (r *Repository) SearchDocumentsFullText(ctx context.Context, viewer Viewer, every, rolesInCompany bool, query string, limit int32) ([]Document, error) {
 	rows, err := r.queries.SearchDocumentsFullText(ctx, sqlc.SearchDocumentsFullTextParams{
-		CompanyID:      companyID,
-		PlaintoTsquery: query,
-		Limit:          limit,
+		CompanyID:      viewer.CompanyID,
+		Every:          every,
+		ViewerID:       viewer.UserID,
+		RolesInCompany: rolesInCompany,
+		Query:          query,
+		RowLimit:       limit,
 	})
 	if err != nil {
 		return nil, err

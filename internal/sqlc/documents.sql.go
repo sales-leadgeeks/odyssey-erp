@@ -218,15 +218,6 @@ func (q *Queries) DeleteDocument(ctx context.Context, id int64) error {
 	return err
 }
 
-const deleteDocumentACL = `-- name: DeleteDocumentACL :exec
-DELETE FROM document_acls WHERE id = $1
-`
-
-func (q *Queries) DeleteDocumentACL(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteDocumentACL, id)
-	return err
-}
-
 const deleteDocumentLink = `-- name: DeleteDocumentLink :exec
 DELETE FROM document_links WHERE id = $1
 `
@@ -343,35 +334,6 @@ func (q *Queries) GetCollaborationSessionByID(ctx context.Context, id int64) (Do
 		&i.Active,
 		&i.CreatedAt,
 		&i.ExpiresAt,
-	)
-	return i, err
-}
-
-const getDefaultNumberingRule = `-- name: GetDefaultNumberingRule :one
-SELECT id, company_id, code, name, prefix, suffix, pattern, sequence_start, sequence_current, scope, scope_id, active, created_at, created_by
-FROM document_numbering_rules
-WHERE company_id = $1 AND scope = 'COMPANY' AND active = true
-LIMIT 1
-`
-
-func (q *Queries) GetDefaultNumberingRule(ctx context.Context, companyID int64) (DocumentNumberingRule, error) {
-	row := q.db.QueryRow(ctx, getDefaultNumberingRule, companyID)
-	var i DocumentNumberingRule
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.Code,
-		&i.Name,
-		&i.Prefix,
-		&i.Suffix,
-		&i.Pattern,
-		&i.SequenceStart,
-		&i.SequenceCurrent,
-		&i.Scope,
-		&i.ScopeID,
-		&i.Active,
-		&i.CreatedAt,
-		&i.CreatedBy,
 	)
 	return i, err
 }
@@ -753,40 +715,6 @@ func (q *Queries) GetLatestDocumentVersion(ctx context.Context, documentID int64
 	return i, err
 }
 
-const getNumberingRuleForCategory = `-- name: GetNumberingRuleForCategory :one
-SELECT id, company_id, code, name, prefix, suffix, pattern, sequence_start, sequence_current, scope, scope_id, active, created_at, created_by
-FROM document_numbering_rules
-WHERE company_id = $1 AND scope = 'CATEGORY' AND scope_id = $2 AND active = true
-LIMIT 1
-`
-
-type GetNumberingRuleForCategoryParams struct {
-	CompanyID int64       `json:"company_id"`
-	ScopeID   pgtype.Int8 `json:"scope_id"`
-}
-
-func (q *Queries) GetNumberingRuleForCategory(ctx context.Context, arg GetNumberingRuleForCategoryParams) (DocumentNumberingRule, error) {
-	row := q.db.QueryRow(ctx, getNumberingRuleForCategory, arg.CompanyID, arg.ScopeID)
-	var i DocumentNumberingRule
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.Code,
-		&i.Name,
-		&i.Prefix,
-		&i.Suffix,
-		&i.Pattern,
-		&i.SequenceStart,
-		&i.SequenceCurrent,
-		&i.Scope,
-		&i.ScopeID,
-		&i.Active,
-		&i.CreatedAt,
-		&i.CreatedBy,
-	)
-	return i, err
-}
-
 const getOpenDispositionRequestForVersion = `-- name: GetOpenDispositionRequestForVersion :one
 SELECT id, company_id, document_version_id, requested_by, reason, status,
        approved_by, approved_at, executed_at, executed_by, execution_evidence,
@@ -925,34 +853,6 @@ func (q *Queries) GetStorageBlob(ctx context.Context, id int64) (StorageBlob, er
 	return i, err
 }
 
-const getUserRoles = `-- name: GetUserRoles :many
-
-SELECT role_id FROM user_roles WHERE user_id = $1
-`
-
-// =============================================================================
-// USER ROLES (for ACL checking)
-// =============================================================================
-func (q *Queries) GetUserRoles(ctx context.Context, userID int64) ([]int64, error) {
-	rows, err := q.db.Query(ctx, getUserRoles, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []int64
-	for rows.Next() {
-		var role_id int64
-		if err := rows.Scan(&role_id); err != nil {
-			return nil, err
-		}
-		items = append(items, role_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const hasActiveLegalHold = `-- name: HasActiveLegalHold :one
 SELECT EXISTS (
     SELECT 1 FROM legal_holds lh
@@ -1026,17 +926,6 @@ func (q *Queries) HasOtherDocumentBlobReferences(ctx context.Context, arg HasOth
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
-}
-
-const incrementNumberingSequence = `-- name: IncrementNumberingSequence :exec
-UPDATE document_numbering_rules
-SET sequence_current = sequence_current + 1
-WHERE id = $1
-`
-
-func (q *Queries) IncrementNumberingSequence(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, incrementNumberingSequence, id)
-	return err
 }
 
 const indexDocumentSearch = `-- name: IndexDocumentSearch :one
@@ -1463,6 +1352,7 @@ func (q *Queries) InsertDocumentVersion(ctx context.Context, arg InsertDocumentV
 
 const insertLegalHold = `-- name: InsertLegalHold :one
 
+
 INSERT INTO legal_holds (company_id, name, description, issued_by, scope_type, scope_id)
 VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING id
@@ -1477,6 +1367,9 @@ type InsertLegalHoldParams struct {
 	ScopeID     int64       `json:"scope_id"`
 }
 
+// =============================================================================
+// USER ROLES (for ACL checking)
+// =============================================================================
 // =============================================================================
 // LEGAL HOLDS
 // =============================================================================
@@ -1569,19 +1462,19 @@ const listDocumentACLs = `-- name: ListDocumentACLs :many
 SELECT id, company_id, document_id, classification_id, principal_type, principal_id, permission, effect, granted_by, granted_at, expires_at
 FROM document_acls
 WHERE company_id = $1
-  AND ($2::int8 IS NULL OR document_id = $2)
-  AND ($3::int8 IS NULL OR classification_id = $3)
-ORDER BY granted_at DESC
+  AND ($2::bigint IS NULL OR document_id = $2)
+  AND ($3::bigint IS NULL OR classification_id = $3)
+ORDER BY granted_at DESC, id DESC
 `
 
 type ListDocumentACLsParams struct {
-	CompanyID int64 `json:"company_id"`
-	Column2   int64 `json:"column_2"`
-	Column3   int64 `json:"column_3"`
+	CompanyID        int64       `json:"company_id"`
+	DocumentID       pgtype.Int8 `json:"document_id"`
+	ClassificationID pgtype.Int8 `json:"classification_id"`
 }
 
 func (q *Queries) ListDocumentACLs(ctx context.Context, arg ListDocumentACLsParams) ([]DocumentAcl, error) {
-	rows, err := q.db.Query(ctx, listDocumentACLs, arg.CompanyID, arg.Column2, arg.Column3)
+	rows, err := q.db.Query(ctx, listDocumentACLs, arg.CompanyID, arg.DocumentID, arg.ClassificationID)
 	if err != nil {
 		return nil, err
 	}
@@ -1897,26 +1790,30 @@ LEFT JOIN document_classifications cl ON d.classification_id = cl.id
 LEFT JOIN users u ON d.owner_id = u.id
 LEFT JOIN companies co ON d.company_id = co.id
 WHERE d.company_id = $1
-  AND ($2::int8 IS NULL OR d.category_id = $2)
-  AND ($3::int8 IS NULL OR d.classification_id = $3)
-  AND ($4::int8 IS NULL OR d.owner_id = $4)
-  AND ($5::text IS NULL OR d.status = $5)
-  AND ($6::text IS NULL OR d.title ILIKE '%' || $6 || '%'
+  AND ($2::bigint IS NULL OR d.category_id = $2)
+  AND ($3::bigint IS NULL OR d.classification_id = $3)
+  AND ($4::bigint IS NULL OR d.owner_id = $4)
+  AND ($5::text = '' OR d.status = $5)
+  AND ($6::text = '' OR d.title ILIKE '%' || $6 || '%'
        OR d.description ILIKE '%' || $6 || '%'
        OR d.document_number ILIKE '%' || $6 || '%')
-ORDER BY d.updated_at DESC
-LIMIT $7 OFFSET $8
+  AND ($7::boolean OR document_may(d.id, $8::bigint, 'READ', $9::boolean))
+ORDER BY d.updated_at DESC, d.id DESC
+LIMIT $11 OFFSET $10
 `
 
 type ListDocumentsParams struct {
-	CompanyID int64  `json:"company_id"`
-	Column2   int64  `json:"column_2"`
-	Column3   int64  `json:"column_3"`
-	Column4   int64  `json:"column_4"`
-	Column5   string `json:"column_5"`
-	Column6   string `json:"column_6"`
-	Limit     int32  `json:"limit"`
-	Offset    int32  `json:"offset"`
+	CompanyID        int64       `json:"company_id"`
+	CategoryID       pgtype.Int8 `json:"category_id"`
+	ClassificationID pgtype.Int8 `json:"classification_id"`
+	OwnerID          pgtype.Int8 `json:"owner_id"`
+	Status           string      `json:"status"`
+	Search           string      `json:"search"`
+	Every            bool        `json:"every"`
+	ViewerID         int64       `json:"viewer_id"`
+	RolesInCompany   bool        `json:"roles_in_company"`
+	RowOffset        int32       `json:"row_offset"`
+	RowLimit         int32       `json:"row_limit"`
 }
 
 type ListDocumentsRow struct {
@@ -1948,13 +1845,16 @@ type ListDocumentsRow struct {
 func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([]ListDocumentsRow, error) {
 	rows, err := q.db.Query(ctx, listDocuments,
 		arg.CompanyID,
-		arg.Column2,
-		arg.Column3,
-		arg.Column4,
-		arg.Column5,
-		arg.Column6,
-		arg.Limit,
-		arg.Offset,
+		arg.CategoryID,
+		arg.ClassificationID,
+		arg.OwnerID,
+		arg.Status,
+		arg.Search,
+		arg.Every,
+		arg.ViewerID,
+		arg.RolesInCompany,
+		arg.RowOffset,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -2083,19 +1983,23 @@ FROM doc_search_indices i
 JOIN documents d ON i.document_id = d.id
 JOIN document_versions v ON i.document_version_id = v.id
 WHERE d.company_id = $1
+AND ($2::boolean OR document_may(d.id, $3::bigint, 'READ', $4::boolean))
 AND to_tsvector('english', coalesce(i.title, '') || ' ' || coalesce(i.content, '') || ' ' || coalesce(i.keywords, ''))
-    @@ plainto_tsquery('english', $2)
+    @@ plainto_tsquery('english', $5)
 ORDER BY ts_rank(
     to_tsvector('english', coalesce(i.title, '') || ' ' || coalesce(i.content, '') || ' ' || coalesce(i.keywords, '')),
-    plainto_tsquery('english', $2)
+    plainto_tsquery('english', $5)
 ) DESC
-LIMIT $3
+LIMIT $6
 `
 
 type SearchDocumentsFullTextParams struct {
 	CompanyID      int64  `json:"company_id"`
-	PlaintoTsquery string `json:"plainto_tsquery"`
-	Limit          int32  `json:"limit"`
+	Every          bool   `json:"every"`
+	ViewerID       int64  `json:"viewer_id"`
+	RolesInCompany bool   `json:"roles_in_company"`
+	Query          string `json:"query"`
+	RowLimit       int32  `json:"row_limit"`
 }
 
 type SearchDocumentsFullTextRow struct {
@@ -2122,7 +2026,14 @@ type SearchDocumentsFullTextRow struct {
 }
 
 func (q *Queries) SearchDocumentsFullText(ctx context.Context, arg SearchDocumentsFullTextParams) ([]SearchDocumentsFullTextRow, error) {
-	rows, err := q.db.Query(ctx, searchDocumentsFullText, arg.CompanyID, arg.PlaintoTsquery, arg.Limit)
+	rows, err := q.db.Query(ctx, searchDocumentsFullText,
+		arg.CompanyID,
+		arg.Every,
+		arg.ViewerID,
+		arg.RolesInCompany,
+		arg.Query,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -2176,6 +2087,44 @@ type SetCurrentDocumentVersionParams struct {
 func (q *Queries) SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) error {
 	_, err := q.db.Exec(ctx, setCurrentDocumentVersion, arg.ID, arg.CurrentVersionID)
 	return err
+}
+
+const takeDocumentSequence = `-- name: TakeDocumentSequence :one
+UPDATE document_numbering_rules r
+SET sequence_current = r.sequence_current + 1
+WHERE r.id = (SELECT n.id FROM document_numbering_rules n
+              WHERE n.company_id = $1 AND n.active
+                AND (n.scope = 'CATEGORY' AND n.scope_id = $2::bigint OR n.scope = 'COMPANY')
+              ORDER BY n.scope = 'CATEGORY' DESC, n.id LIMIT 1)
+RETURNING r.id, r.prefix, r.suffix, r.pattern, (r.sequence_current - 1)::bigint AS number
+`
+
+type TakeDocumentSequenceParams struct {
+	CompanyID  int64 `json:"company_id"`
+	CategoryID int64 `json:"category_id"`
+}
+
+type TakeDocumentSequenceRow struct {
+	ID      int64       `json:"id"`
+	Prefix  pgtype.Text `json:"prefix"`
+	Suffix  pgtype.Text `json:"suffix"`
+	Pattern string      `json:"pattern"`
+	Number  int64       `json:"number"`
+}
+
+// The number a document gets: that of the rule of its category, or of the company.
+// Two documents at once wait for each other here.
+func (q *Queries) TakeDocumentSequence(ctx context.Context, arg TakeDocumentSequenceParams) (TakeDocumentSequenceRow, error) {
+	row := q.db.QueryRow(ctx, takeDocumentSequence, arg.CompanyID, arg.CategoryID)
+	var i TakeDocumentSequenceRow
+	err := row.Scan(
+		&i.ID,
+		&i.Prefix,
+		&i.Suffix,
+		&i.Pattern,
+		&i.Number,
+	)
+	return i, err
 }
 
 const updateDispositionExecution = `-- name: UpdateDispositionExecution :exec

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -143,14 +144,37 @@ func (c *Checker) Own(ctx context.Context, tx pgx.Tx, userID int64, password str
 	return c.Password(ctx, fmt.Sprintf("user:%d", userID), hash, password)
 }
 
+// secondStepCode is what an authenticator shows; no password is that short.
+var secondStepCode = regexp.MustCompile(`^[0-9]{6}$`)
+
+// Prove checks that a signed-in user is present, by their password or a code of the
+// second step, and returns which it was. A recovery code replaces a lost phone and
+// proves nothing.
+func (c *Checker) Prove(ctx context.Context, tx pgx.Tx, userID int64, credential string) (method string, err error) {
+	credential = strings.TrimSpace(credential)
+	if userID <= 0 || credential == "" {
+		return "", ErrWrongPassword
+	}
+	if secondStepCode.MatchString(credential) {
+		return c.Code(ctx, tx, userID, credential, false)
+	}
+	if err := c.Own(ctx, tx, userID, credential); errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrWrongPassword
+	} else if err != nil {
+		return "", err
+	}
+	return MethodPassword, nil
+}
+
 // AuditEntity marks the audit rows about signing in and the protection of an
 // account.
 const AuditEntity = "account_security"
 
-// Methods of a second step.
+// Methods of proving who somebody is.
 const (
 	MethodTOTP     = "TOTP"
 	MethodRecovery = "RECOVERY_CODE"
+	MethodPassword = "PASSWORD"
 )
 
 // Code checks a code of the second step and uses it up. Each works once, however

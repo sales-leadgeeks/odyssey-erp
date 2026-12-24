@@ -43,22 +43,16 @@ FROM document_numbering_rules
 WHERE company_id = $1
 ORDER BY created_at;
 
--- name: GetNumberingRuleForCategory :one
-SELECT id, company_id, code, name, prefix, suffix, pattern, sequence_start, sequence_current, scope, scope_id, active, created_at, created_by
-FROM document_numbering_rules
-WHERE company_id = $1 AND scope = 'CATEGORY' AND scope_id = $2 AND active = true
-LIMIT 1;
-
--- name: GetDefaultNumberingRule :one
-SELECT id, company_id, code, name, prefix, suffix, pattern, sequence_start, sequence_current, scope, scope_id, active, created_at, created_by
-FROM document_numbering_rules
-WHERE company_id = $1 AND scope = 'COMPANY' AND active = true
-LIMIT 1;
-
--- name: IncrementNumberingSequence :exec
-UPDATE document_numbering_rules
-SET sequence_current = sequence_current + 1
-WHERE id = $1;
+-- name: TakeDocumentSequence :one
+-- The number a document gets: that of the rule of its category, or of the company.
+-- Two documents at once wait for each other here.
+UPDATE document_numbering_rules r
+SET sequence_current = r.sequence_current + 1
+WHERE r.id = (SELECT n.id FROM document_numbering_rules n
+              WHERE n.company_id = sqlc.arg(company_id) AND n.active
+                AND (n.scope = 'CATEGORY' AND n.scope_id = sqlc.arg(category_id)::bigint OR n.scope = 'COMPANY')
+              ORDER BY n.scope = 'CATEGORY' DESC, n.id LIMIT 1)
+RETURNING r.id, r.prefix, r.suffix, r.pattern, (r.sequence_current - 1)::bigint AS number;
 
 -- =============================================================================
 -- DOCUMENTS
@@ -97,16 +91,17 @@ LEFT JOIN document_categories c ON d.category_id = c.id
 LEFT JOIN document_classifications cl ON d.classification_id = cl.id
 LEFT JOIN users u ON d.owner_id = u.id
 LEFT JOIN companies co ON d.company_id = co.id
-WHERE d.company_id = $1
-  AND ($2::int8 IS NULL OR d.category_id = $2)
-  AND ($3::int8 IS NULL OR d.classification_id = $3)
-  AND ($4::int8 IS NULL OR d.owner_id = $4)
-  AND ($5::text IS NULL OR d.status = $5)
-  AND ($6::text IS NULL OR d.title ILIKE '%' || $6 || '%'
-       OR d.description ILIKE '%' || $6 || '%'
-       OR d.document_number ILIKE '%' || $6 || '%')
-ORDER BY d.updated_at DESC
-LIMIT $7 OFFSET $8;
+WHERE d.company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(category_id)::bigint IS NULL OR d.category_id = sqlc.narg(category_id))
+  AND (sqlc.narg(classification_id)::bigint IS NULL OR d.classification_id = sqlc.narg(classification_id))
+  AND (sqlc.narg(owner_id)::bigint IS NULL OR d.owner_id = sqlc.narg(owner_id))
+  AND (sqlc.arg(status)::text = '' OR d.status = sqlc.arg(status))
+  AND (sqlc.arg(search)::text = '' OR d.title ILIKE '%' || sqlc.arg(search) || '%'
+       OR d.description ILIKE '%' || sqlc.arg(search) || '%'
+       OR d.document_number ILIKE '%' || sqlc.arg(search) || '%')
+  AND (sqlc.arg(every)::boolean OR document_may(d.id, sqlc.arg(viewer_id)::bigint, 'READ', sqlc.arg(roles_in_company)::boolean))
+ORDER BY d.updated_at DESC, d.id DESC
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- name: UpdateDocument :exec
 UPDATE documents
@@ -231,16 +226,13 @@ WHERE NOT EXISTS (
 )
 RETURNING id;
 
--- name: DeleteDocumentACL :exec
-DELETE FROM document_acls WHERE id = $1;
-
 -- name: ListDocumentACLs :many
 SELECT id, company_id, document_id, classification_id, principal_type, principal_id, permission, effect, granted_by, granted_at, expires_at
 FROM document_acls
 WHERE company_id = $1
-  AND ($2::int8 IS NULL OR document_id = $2)
-  AND ($3::int8 IS NULL OR classification_id = $3)
-ORDER BY granted_at DESC;
+  AND (sqlc.narg(document_id)::bigint IS NULL OR document_id = sqlc.narg(document_id))
+  AND (sqlc.narg(classification_id)::bigint IS NULL OR classification_id = sqlc.narg(classification_id))
+ORDER BY granted_at DESC, id DESC;
 
 -- =============================================================================
 -- DOCUMENT LINKS
@@ -306,9 +298,6 @@ VALUES ($1, $2, $3, $4, $5::inet, $6);
 -- =============================================================================
 -- USER ROLES (for ACL checking)
 -- =============================================================================
-
--- name: GetUserRoles :many
-SELECT role_id FROM user_roles WHERE user_id = $1;
 
 -- =============================================================================
 -- LEGAL HOLDS
@@ -553,11 +542,12 @@ SELECT d.*, v.version_number
 FROM doc_search_indices i
 JOIN documents d ON i.document_id = d.id
 JOIN document_versions v ON i.document_version_id = v.id
-WHERE d.company_id = $1
+WHERE d.company_id = sqlc.arg(company_id)
+AND (sqlc.arg(every)::boolean OR document_may(d.id, sqlc.arg(viewer_id)::bigint, 'READ', sqlc.arg(roles_in_company)::boolean))
 AND to_tsvector('english', coalesce(i.title, '') || ' ' || coalesce(i.content, '') || ' ' || coalesce(i.keywords, ''))
-    @@ plainto_tsquery('english', $2)
+    @@ plainto_tsquery('english', sqlc.arg(query))
 ORDER BY ts_rank(
     to_tsvector('english', coalesce(i.title, '') || ' ' || coalesce(i.content, '') || ' ' || coalesce(i.keywords, '')),
-    plainto_tsquery('english', $2)
+    plainto_tsquery('english', sqlc.arg(query))
 ) DESC
-LIMIT $3;
+LIMIT sqlc.arg(row_limit);

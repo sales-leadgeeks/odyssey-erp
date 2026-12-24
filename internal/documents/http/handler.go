@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -51,25 +52,36 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	// Document library
 	r.Route("/library", func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermDocumentsView))
+		// may checks the access entries of a document, a permission who does what.
+		read := r.With(h.may(documents.RightRead))
 		r.Get("/", h.listDocuments)
-		r.Get("/new", h.newDocumentForm)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsUpload)).Get("/new", h.newDocumentForm)
 		r.With(h.rbac.RequireAny(shared.PermDocumentsUpload)).Post("/", h.createDocument)
-		r.Get("/{id}", h.getDocument)
-		r.Get("/{id}/versions", h.listVersions)
-		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion)).Post("/{id}/versions", h.createVersion)
-		r.Get("/{id}/versions/{versionID}/download", h.downloadVersion)
-		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion, shared.PermDocumentsReview)).Post("/{id}/versions/{versionID}/submit-review", h.submitReview)
-		r.With(h.rbac.RequireAny(shared.PermDocumentsReview, shared.PermDocumentsApprove)).Post("/{id}/versions/{versionID}/review", h.recordReview)
-		r.Get("/{id}/acl", h.listACL)
-		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin)).Post("/{id}/acl", h.createACL)
-		r.With(h.rbac.RequireAny(shared.PermDocumentsSign)).Post("/{id}/versions/{versionID}/challenge", h.createChallenge)
-		r.With(h.rbac.RequireAny(shared.PermDocumentsSign)).Post("/{id}/versions/{versionID}/sign", h.signVersion)
-		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin)).Post("/{id}/versions/{versionID}/retention", h.applyRetention)
+		read.Get("/{id}", h.getDocument)
+		read.Get("/{id}/versions", h.listVersions)
+		read.Get("/{id}/versions/{versionID}/download", h.downloadVersion)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion), h.may(documents.RightWrite)).Post("/{id}/versions", h.createVersion)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion, shared.PermDocumentsReview), h.may(documents.RightWrite)).Post("/{id}/versions/{versionID}/submit-review", h.submitReview)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsReview, shared.PermDocumentsApprove), h.may(documents.RightApprove)).Post("/{id}/versions/{versionID}/review", h.recordReview)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsSign), h.may(documents.RightSign)).Post("/{id}/versions/{versionID}/challenge", h.createChallenge)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsSign), h.may(documents.RightSign)).Post("/{id}/versions/{versionID}/sign", h.signVersion)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin), h.may(documents.RightRead)).Post("/{id}/versions/{versionID}/retention", h.applyRetention)
+		read.Get("/{id}/acl", h.listACL)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin), h.may(documents.RightRead)).Post("/{id}/acl", h.createACL)
 
 		// Advanced Documents
-		r.Post("/{id}/versions/{versionID}/ocr", h.processOCR)
-		r.Post("/{id}/sessions", h.createCollaborationSession)
-		r.Post("/{id}/sessions/{sessionID}/changes", h.recordCollaborationChange)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion), h.may(documents.RightWrite)).Post("/{id}/versions/{versionID}/ocr", h.processOCR)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion), h.may(documents.RightWrite)).Post("/{id}/sessions", h.createCollaborationSession)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion), h.may(documents.RightWrite)).Post("/{id}/sessions/{sessionID}/changes", h.recordCollaborationChange)
+	})
+
+	// The profile v0.10-core serves none of the addresses under /control.
+	r.Route("/control", func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(shared.PermDocumentsView))
+		r.With(h.rbac.RequireAny(shared.PermDocumentsApprove), h.may(documents.RightApprove)).Post("/{id}/versions/{versionID}/publish", h.publish)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin), h.may(documents.RightRead)).Post("/{id}/archive", h.archive)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin), h.may(documents.RightRead)).Post("/{id}/access/{entryID}/remove", h.removeACL)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin)).Post("/classifications", h.createClassification)
 	})
 
 	r.Route("/search", func(r chi.Router) {
@@ -97,45 +109,67 @@ func (h *Handler) MountRoutes(r chi.Router) {
 // ============================================================================
 
 func (h *Handler) listDocuments(w http.ResponseWriter, r *http.Request) {
-	companyID := currentCompany(r)
-	filter := documents.ListFilter{
-		CompanyID: companyID,
-		Search:    r.URL.Query().Get("q"),
-		Limit:     50,
-		Offset:    0,
-	}
-	if s := r.URL.Query().Get("status"); s != "" {
-		status := documents.NormaliseStatus(s)
-		filter.Status = &status
-	}
-
-	docs, err := h.service.List(r.Context(), filter)
+	viewer, err := h.viewer(r)
 	if err != nil {
-		h.logger.Error("list documents", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		h.refuse(w, r, err)
 		return
 	}
-
-	categories, _ := h.service.ListCategories(r.Context(), companyID)
-	classifications, _ := h.service.ListClassifications(r.Context(), currentCompany(r))
-
-	h.render(w, r, "pages/documents/library.html", "Document Library", map[string]any{
-		"Documents":       docs,
-		"Filter":          filter,
-		"Categories":      categories,
-		"Classifications": classifications,
-		"Statuses": []documents.Status{
-			documents.StatusDraft, documents.StatusSubmitted, documents.StatusUnderReview,
-			documents.StatusApproved, documents.StatusPublished, documents.StatusArchived,
-		},
+	const pageSize = 50
+	query := r.URL.Query()
+	page := max(int(parseInt64(query.Get("page"))), 1)
+	filter := documents.ListFilter{Viewer: viewer, CompanyID: viewer.CompanyID, Search: query.Get("q"), Limit: pageSize + 1, Offset: (page - 1) * pageSize}
+	if text := query.Get("status"); text != "" {
+		status := documents.NormaliseStatus(text)
+		filter.Status = &status
+	}
+	if id := parseInt64(query.Get("category_id")); id > 0 {
+		filter.CategoryID = &id
+	}
+	if id := parseInt64(query.Get("classification_id")); id > 0 {
+		filter.ClassificationID = &id
+	}
+	docs, err := h.service.List(r.Context(), filter)
+	if err != nil {
+		h.refuse(w, r, err)
+		return
+	}
+	link := func(to int) string {
+		query.Set("page", strconv.Itoa(to))
+		return "?" + query.Encode()
+	}
+	next, previous := "", ""
+	if len(docs) > pageSize {
+		docs, next = docs[:pageSize], link(page+1)
+	}
+	if page > 1 {
+		previous = link(page - 1)
+	}
+	categories, categoriesErr := h.service.ListCategories(r.Context(), viewer.CompanyID)
+	classifications, classificationsErr := h.service.ListClassifications(r.Context(), viewer.CompanyID)
+	if err := errors.Join(categoriesErr, classificationsErr); err != nil {
+		h.refuse(w, r, err)
+		return
+	}
+	h.render(w, r, "pages/documents/library.html", "Dokumen / Documents", map[string]any{
+		"Documents": docs, "Next": next, "Previous": previous, "Categories": categories, "Classifications": classifications,
+		"Search": filter.Search, "Status": query.Get("status"), "Category": parseInt64(query.Get("category_id")), "Classification": parseInt64(query.Get("classification_id")),
+		"Statuses": []documents.Status{documents.StatusDraft, documents.StatusPublished, documents.StatusArchived},
 	})
 }
 
 func (h *Handler) newDocumentForm(w http.ResponseWriter, r *http.Request) {
 	companyID := currentCompany(r)
-	categories, _ := h.service.ListCategories(r.Context(), companyID)
-	classifications, _ := h.service.ListClassifications(r.Context(), currentCompany(r))
-	h.render(w, r, "pages/documents/document_new.html", "New Document", map[string]any{
+	if err := h.service.Prepare(r.Context(), companyID, currentUser(r)); err != nil {
+		h.refuse(w, r, err)
+		return
+	}
+	categories, categoriesErr := h.service.ListCategories(r.Context(), companyID)
+	classifications, classificationsErr := h.service.ListClassifications(r.Context(), companyID)
+	if err := errors.Join(categoriesErr, classificationsErr); err != nil {
+		h.refuse(w, r, err)
+		return
+	}
+	h.render(w, r, "pages/documents/document_new.html", "Dokumen baru / New document", map[string]any{
 		"Categories":      categories,
 		"Classifications": classifications,
 	})
@@ -169,59 +203,71 @@ func (h *Handler) createDocument(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getDocument(w http.ResponseWriter, r *http.Request) {
-	id := parseInt64(chi.URLParam(r, "id"))
-	doc, err := h.service.Get(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, documents.ErrDocumentNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		h.logger.Error("get document", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-	versions, _ := h.service.ListVersions(r.Context(), documents.ListVersionsFilter{
-		CompanyID:  doc.CompanyID,
-		DocumentID: doc.ID,
-		Limit:      20,
-	})
-	h.render(w, r, "pages/documents/document_detail.html", doc.Number+" – "+doc.Title, map[string]any{
-		"Document": doc,
-		"Versions": versions,
-		"Statuses": []documents.Status{
-			documents.StatusDraft, documents.StatusSubmitted, documents.StatusApproved,
-			documents.StatusPublished, documents.StatusArchived,
-		},
-	})
+	doc := opened(r)
+	h.versionsPage(w, r, "pages/documents/document_detail.html", doc.Number+" – "+doc.Title)
 }
 
 func (h *Handler) listVersions(w http.ResponseWriter, r *http.Request) {
-	id := parseInt64(chi.URLParam(r, "id"))
-	companyID := currentCompany(r)
-	doc, err := h.service.Get(r.Context(), id)
-	if errors.Is(err, documents.ErrDocumentNotFound) || (err == nil && doc.CompanyID != companyID) {
-		http.NotFound(w, r)
-		return
-	}
+	h.versionsPage(w, r, "pages/documents/versions.html", "Versi / Versions")
+}
+
+// versionsPage shows a document with its versions, and what the user may do with
+// them.
+func (h *Handler) versionsPage(w http.ResponseWriter, r *http.Request, page, title string) {
+	doc := opened(r)
+	versions, err := h.service.Versions(r.Context(), doc.CompanyID, doc.ID, currentUser(r))
 	if err != nil {
-		h.logger.Error("get document", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		h.refuse(w, r, err)
 		return
 	}
-	versions, err := h.service.ListVersions(r.Context(), documents.ListVersionsFilter{
-		CompanyID:  companyID,
-		DocumentID: id,
-		Limit:      50,
-	})
+	classification, err := h.service.GetClassification(r.Context(), doc.ClassificationID)
 	if err != nil {
-		h.logger.Error("list versions", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		h.refuse(w, r, err)
 		return
 	}
-	h.render(w, r, "pages/documents/versions.html", "Document Versions", map[string]any{
-		"Document": doc,
-		"Versions": versions,
+	may, err := h.actions(r, doc)
+	if err != nil {
+		h.refuse(w, r, err)
+		return
+	}
+	h.render(w, r, page, title, map[string]any{
+		"Document": doc, "Versions": versions, "Classification": classification, "May": may, "Controlled": h.service.Controlled(),
 	})
+}
+
+// actions says which buttons a page of the document shows.
+func (h *Handler) actions(r *http.Request, doc documents.Document) (map[string]bool, error) {
+	viewer, err := h.viewer(r)
+	if err != nil {
+		return nil, err
+	}
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		return nil, err
+	}
+	holds := func(permissions ...string) bool {
+		return slices.ContainsFunc(granted, func(p string) bool {
+			return slices.ContainsFunc(permissions, func(want string) bool { return strings.EqualFold(p, want) })
+		})
+	}
+	may := map[string]bool{"Admin": viewer.Admin}
+	for name, rule := range map[string]struct {
+		right       string
+		permissions []string
+	}{
+		"Write":   {documents.RightWrite, []string{shared.PermDocumentsVersion}},
+		"Submit":  {documents.RightWrite, []string{shared.PermDocumentsVersion, shared.PermDocumentsReview}},
+		"Review":  {documents.RightApprove, []string{shared.PermDocumentsReview, shared.PermDocumentsApprove}},
+		"Publish": {documents.RightApprove, []string{shared.PermDocumentsApprove}},
+		"Sign":    {documents.RightSign, []string{shared.PermDocumentsSign}},
+	} {
+		if holds(rule.permissions...) {
+			if may[name], err = h.service.May(r.Context(), viewer, doc.ID, rule.right); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return may, nil
 }
 
 func (h *Handler) createVersion(w http.ResponseWriter, r *http.Request) {
@@ -229,27 +275,12 @@ func (h *Handler) createVersion(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
-	id := parseInt64(chi.URLParam(r, "id"))
-	actorID := currentUser(r)
-
-	// Get existing versions to determine next version number
-	companyID := currentCompany(r)
-	versions, _ := h.service.ListVersions(r.Context(), documents.ListVersionsFilter{
-		CompanyID:  companyID,
-		DocumentID: id,
-		Limit:      1,
-	})
-	nextVersion := 1
-	if len(versions) > 0 {
-		nextVersion = versions[0].VersionNumber + 1
-	}
-
+	id := opened(r).ID
 	req := documents.CreateVersionRequest{
-		CompanyID:     companyID,
-		DocumentID:    id,
-		VersionNumber: nextVersion,
-		Description:   strings.TrimSpace(r.PostFormValue("description")), // used as change summary
-		ActorID:       actorID,
+		CompanyID:   currentCompany(r),
+		DocumentID:  id,
+		Description: strings.TrimSpace(r.PostFormValue("description")), // used as change summary
+		ActorID:     currentUser(r),
 	}
 
 	// Extract the file
@@ -261,6 +292,7 @@ func (h *Handler) createVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = file.Close() }()
 
+	req.FileName = header.Filename
 	mimeType := header.Header.Get("Content-Type")
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
@@ -402,34 +434,23 @@ func reviewErrorMessage(err error) string {
 // ============================================================================
 
 func (h *Handler) listACL(w http.ResponseWriter, r *http.Request) {
-	documentID := parseInt64(chi.URLParam(r, "id"))
-	companyID := currentCompany(r)
-	doc, err := h.service.Get(r.Context(), documentID)
+	doc := opened(r)
+	entries, err := h.service.Entries(r.Context(), doc.CompanyID, doc.ID)
 	if err != nil {
-		if errors.Is(err, documents.ErrDocumentNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		h.logger.Error("get document for acl", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		h.refuse(w, r, err)
 		return
 	}
-	if companyID <= 0 || doc.CompanyID != companyID {
-		http.NotFound(w, r)
-		return
+	data := map[string]any{"Document": doc, "Entries": entries, "Controlled": h.service.Controlled(), "Rights": documents.Rights, "Effects": []string{"ALLOW", "DENY"}}
+	viewer, err := h.viewer(r)
+	if err == nil && viewer.Admin {
+		data["Admin"] = true
+		data["Principals"], err = h.service.Principals(r.Context(), doc.CompanyID)
 	}
-	acls, err := h.service.ListACLs(r.Context(), companyID, &doc.ID, nil)
 	if err != nil {
-		h.logger.Error("list acls", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		h.refuse(w, r, err)
 		return
 	}
-	h.render(w, r, "pages/documents/acl.html", "Document Access", map[string]any{
-		"Document":       doc,
-		"ACLs":           acls,
-		"PrincipalTypes": []string{"USER", "ROLE"},
-		"Effects":        []string{"ALLOW", "DENY"},
-	})
+	h.render(w, r, "pages/documents/acl.html", "Akses dokumen / Document access", data)
 }
 
 func (h *Handler) createACL(w http.ResponseWriter, r *http.Request) {
@@ -445,11 +466,15 @@ func (h *Handler) createACL(w http.ResponseWriter, r *http.Request) {
 		h.redirectWithFlash(w, r, aclPath, "danger", "Expiry must be a date and time (RFC 3339 or YYYY-MM-DDTHH:MM).")
 		return
 	}
-	principalID := parseInt64(r.PostFormValue("principal_id"))
+	principalType, principal := r.PostFormValue("principal_type"), r.PostFormValue("principal_id")
+	if named, id, ok := strings.Cut(r.PostFormValue("principal"), ":"); ok { // the choice on the page
+		principalType, principal = named, id
+	}
+	principalID := parseInt64(principal)
 	req := documents.CreateACLRequest{
 		CompanyID:     currentCompany(r),
 		DocumentID:    &documentID,
-		PrincipalType: r.PostFormValue("principal_type"),
+		PrincipalType: principalType,
 		PrincipalID:   &principalID,
 		Permission:    r.PostFormValue("permission"),
 		Effect:        r.PostFormValue("effect"),
@@ -578,7 +603,7 @@ func (h *Handler) signVersion(w http.ResponseWriter, r *http.Request) {
 		UserAgent:         r.UserAgent(),
 	}
 
-	_, err := h.service.SignDocument(r.Context(), req)
+	_, err := h.service.SignProven(r.Context(), req, r.PostFormValue("credential"))
 	if err != nil {
 		h.logger.Warn("sign version", slog.Int64("version_id", versionID), slog.Any("error", err))
 		msg := shared.UserSafeMessage(err)
@@ -757,6 +782,10 @@ func (h *Handler) createCollaborationSession(w http.ResponseWriter, r *http.Requ
 	}
 	in.CompanyID = currentCompany(r)
 	in.HostUserID = currentUser(r)
+	if version, err := h.service.GetVersion(r.Context(), in.VersionID); err != nil || version.DocumentID != opened(r).ID {
+		shared.JSONErrorFrom(w, http.StatusNotFound, documents.ErrDocumentVersionNotFound)
+		return
+	}
 	created, err := h.service.CreateCollaborationSession(r.Context(), in)
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
@@ -774,6 +803,10 @@ func (h *Handler) recordCollaborationChange(w http.ResponseWriter, r *http.Reque
 	in.CompanyID = currentCompany(r)
 	in.ActorID = currentUser(r)
 	in.SessionID = parseInt64(chi.URLParam(r, "sessionID"))
+	if of, err := h.service.SessionDocument(r.Context(), in.CompanyID, in.SessionID); err != nil || of != opened(r).ID {
+		shared.JSONErrorFrom(w, http.StatusNotFound, documents.ErrDocumentNotFound)
+		return
+	}
 	created, err := h.service.RecordCollaborationChange(r.Context(), in)
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
@@ -800,7 +833,12 @@ func (h *Handler) searchContent(w http.ResponseWriter, r *http.Request) {
 		h.listDocuments(w, r)
 		return
 	}
-	results, err := h.service.SearchContent(r.Context(), companyID, query)
+	viewer, err := h.viewer(r)
+	if err != nil {
+		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+		return
+	}
+	results, err := h.service.SearchContent(r.Context(), viewer, query)
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return

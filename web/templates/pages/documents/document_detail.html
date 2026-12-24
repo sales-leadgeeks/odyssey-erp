@@ -1,94 +1,57 @@
-{{ define "pages/documents/document_detail.html" }}
-{{ template "layouts/base.html" . }}
-{{ end }}
-
-{{ define "title" }}Document Detail{{ end }}
-
+{{ define "pages/documents/document_detail.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
-<div class="container-fluid mt-4">
-  <div class="d-flex justify-content-between align-items-center mb-4">
-    <div>
-      <h1 class="h3 text-primary mb-1">{{ .Data.Document.Number }}</h1>
-      <p class="text-muted h5">{{ .Data.Document.Title }}</p>
-    </div>
-    <div>
-      <a href="/documents/library" class="btn btn-outline-secondary me-2">Back to Library</a>
-      <a href="/documents/library/{{ .Data.Document.ID }}/acl" class="btn btn-outline-secondary shadow-sm"><i class="bi bi-shield-lock"></i> Access</a>
-      <a href="/documents/library/{{ .Data.Document.ID }}/versions" class="btn btn-primary shadow-sm"><i class="bi bi-clock-history"></i> Manage Versions</a>
-    </div>
-  </div>
-
-  <div class="row">
-    <div class="col-lg-8">
-      <div class="card shadow-sm mb-4">
-        <div class="card-header bg-light fw-bold">Document Metadata</div>
-        <div class="card-body">
-          <p>{{ .Data.Document.Description }}</p>
-          <hr>
-          <div class="row">
-            <div class="col-sm-6">
-              <p><strong>Category:</strong> {{ .Data.Document.CategoryName }}</p>
-              <p><strong>Classification:</strong> <span class="badge bg-secondary">{{ .Data.Document.ClassificationName }}</span></p>
-            </div>
-            <div class="col-sm-6">
-              <p><strong>Owner:</strong> {{ .Data.Document.OwnerName }}</p>
-              <p><strong>Created:</strong> {{ .Data.Document.CreatedAt.Format "Jan 02, 2006" }}</p>
-            </div>
-          </div>
+{{ $doc := .Data.Document }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ $doc.Number }}</h1>
+            <p class="page-subtitle">{{ $doc.Title }}</p>
         </div>
-      </div>
-      
-      <div class="card shadow-sm mb-4">
-        <div class="card-header bg-light fw-bold">Version History (Preview)</div>
-        <div class="table-responsive">
-          <table class="table table-hover mb-0">
-            <thead>
-              <tr>
-                <th>V#</th>
-                <th>Status</th>
-                <th>Change Summary</th>
-                <th>Created By</th>
-                <th>Date</th>
-              </tr>
-            </thead>
-            <tbody>
-              {{ if .Data.Versions }}
-                {{ range .Data.Versions }}
-                <tr>
-                  <td>v{{ .VersionNumber }}</td>
-                  <td><span class="badge bg-secondary">{{ .Status }}</span></td>
-                  <td class="text-truncate" style="max-width: 200px;">{{ .ChangeSummary }}</td>
-                  <td>{{ .CreatedByName }}</td>
-                  <td>{{ .CreatedAt.Format "Jan 02, 2006" }}</td>
-                </tr>
-                {{ end }}
-              {{ else }}
-                <tr><td colspan="5" class="text-center text-muted">No versions uploaded yet.</td></tr>
-              {{ end }}
-            </tbody>
-          </table>
+        <div class="page-header__actions">
+            <a href="/documents/library" class="btn btn--secondary">Semua dokumen / All documents</a>
+            <a href="/documents/library/{{ $doc.ID }}/acl" class="btn btn--secondary">Akses / Access</a>
+            <a href="/documents/library/{{ $doc.ID }}/versions" class="btn btn--primary">Versi dan tinjauan / Versions and reviews</a>
         </div>
-      </div>
-    </div>
-    
-    <div class="col-lg-4">
-      <div class="card shadow-sm mb-4 border-info">
-        <div class="card-header bg-info text-white fw-bold">Lifecycle Status</div>
-        <div class="card-body">
-          <p class="mb-3">Current Status: <span class="badge bg-dark fs-6">{{ .Data.Document.Status }}</span></p>
-          
-          <form action="/documents/library/{{ .Data.Document.ID }}/status" method="POST">
-            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-            <div class="input-group">
-              <select name="status" class="form-select">
-                {{ range .Data.Statuses }}<option value="{{ . }}">{{ . }}</option>{{ end }}
-              </select>
-              <button class="btn btn-primary" type="submit">Update</button>
+    </header>
+    <div class="page-content">
+        <section class="card mb-6">
+            <div class="card__header"><h2 class="card__title">Tentang dokumen / About the document</h2></div>
+            {{ with $doc.Description }}<p>{{ . }}</p>{{ end }}
+            <dl class="form-grid mt-4">
+                <div><dt class="form-label">Status</dt><dd><span class="badge {{ if eq $doc.Status "PUBLISHED" }}badge--success{{ else }}badge--muted{{ end }}">{{ $doc.Status }}</span></dd></div>
+                <div><dt class="form-label">Kategori / Category</dt><dd>{{ $doc.CategoryName }}</dd></div>
+                <div><dt class="form-label">Klasifikasi / Classification</dt><dd>{{ $doc.ClassificationName }}</dd></div>
+                <div><dt class="form-label">Pemilik / Owner</dt><dd>{{ $doc.OwnerName }}</dd></div>
+                <div><dt class="form-label">Dibuat / Created</dt><dd>{{ formatDate $doc.CreatedAt }}</dd></div>
+            </dl>
+            {{ if and .Data.May.Admin (pathAllowed "/documents/control") }}
+            <form class="mt-6" action="/documents/control/{{ $doc.ID }}/archive" method="post">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                {{ if eq $doc.Status "ARCHIVED" }}<button class="btn btn--secondary" name="action" value="restore" type="submit">Aktifkan lagi / Bring back</button>
+                {{ else }}<button class="btn btn--secondary" name="action" value="archive" type="submit">Arsipkan / Archive</button>{{ end }}
+            </form>
+            {{ end }}
+        </section>
+        <section class="card card-table">
+            <div class="card__header"><h2 class="card__title">Versi / Versions</h2></div>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Versi / Version</th><th scope="col">Status</th><th scope="col">Perubahan / Change</th><th scope="col">Oleh / By</th><th scope="col">Tanggal / Date</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Versions }}
+                        <tr>
+                            <td>v{{ .VersionNumber }}</td>
+                            <td><span class="badge {{ if eq .Status "PUBLISHED" }}badge--success{{ else }}badge--muted{{ end }}">{{ .Status }}</span></td>
+                            <td>{{ .ChangeSummary }}</td>
+                            <td>{{ .CreatedByName }}</td>
+                            <td>{{ formatDate .CreatedAt }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="5" class="table-empty">Belum ada versi. / No versions yet.</td></tr>{{ end }}
+                    </tbody>
+                </table>
             </div>
-          </form>
-        </div>
-      </div>
+        </section>
     </div>
-  </div>
 </div>
 {{ end }}

@@ -1,83 +1,46 @@
-{{ define "pages/documents/library.html" }}
-{{ template "layouts/base.html" . }}
-{{ end }}
-
-{{ define "title" }}Library{{ end }}
-
+{{ define "pages/documents/library.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
-<div class="container-fluid mt-4">
-  <div class="d-flex justify-content-between align-items-center mb-4">
-    <h1 class="h3 text-primary"><i class="bi bi-file-earmark-text"></i> Document Library</h1>
-    <div>
-      <a href="/documents/categories" class="btn btn-outline-secondary me-2">Categories</a>
-      <a href="/documents/classifications" class="btn btn-outline-secondary me-2">Classifications</a>
-      <a href="/documents/library/new" class="btn btn-primary shadow-sm"><i class="bi bi-plus-lg"></i> New Document</a>
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Dokumen terkendali dengan versi, tinjauan, dan akses. / Controlled documents with versions, reviews and access.</p>
+        </div>
+        <div class="page-header__actions">
+            <a href="/documents/categories" class="btn btn--secondary">Kategori / Categories</a>
+            <a href="/documents/classifications" class="btn btn--secondary">Klasifikasi / Classifications</a>
+            <a href="/documents/library/new" class="btn btn--primary">Dokumen baru / New document</a>
+        </div>
+    </header>
+    <div class="page-content">
+        <form method="get" class="card form-grid mb-6" action="/documents/library">
+            <label class="form-group"><span class="form-label">Cari / Search</span><input class="form-input" type="search" name="q" value="{{ .Data.Search }}" placeholder="Nomor, judul, deskripsi"></label>
+            <label class="form-group"><span class="form-label">Status</span><select name="status" class="form-select"><option value="">Semua / All</option>{{ range .Data.Statuses }}<option value="{{ . }}"{{ if eq (print .) $.Data.Status }} selected{{ end }}>{{ . }}</option>{{ end }}</select></label>
+            <label class="form-group"><span class="form-label">Kategori / Category</span><select name="category_id" class="form-select"><option value="">Semua / All</option>{{ range .Data.Categories }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Category }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+            <label class="form-group"><span class="form-label">Klasifikasi / Classification</span><select name="classification_id" class="form-select"><option value="">Semua / All</option>{{ range .Data.Classifications }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Classification }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+            <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Terapkan / Apply</button></div>
+        </form>
+        <section class="card card-table">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Nomor / Number</th><th scope="col">Judul / Title</th><th scope="col">Kategori / Category</th><th scope="col">Klasifikasi / Classification</th><th scope="col">Status</th><th scope="col">Diubah / Updated</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Documents }}
+                        <tr>
+                            <td><a href="/documents/library/{{ .ID }}">{{ .Number }}</a></td>
+                            <td>{{ .Title }}</td>
+                            <td>{{ .CategoryName }}</td>
+                            <td>{{ .ClassificationName }}</td>
+                            <td><span class="badge {{ if eq .Status "PUBLISHED" }}badge--success{{ else }}badge--muted{{ end }}">{{ .Status }}</span></td>
+                            <td>{{ formatDate .UpdatedAt }}</td>
+                        </tr>
+                        {{ else }}<tr><td colspan="6" class="table-empty">Tidak ada dokumen yang cocok, atau Anda tidak memiliki akses. / No document matches, or you have no access.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+            {{ if or .Data.Previous .Data.Next }}<nav class="button-group mt-4" aria-label="Halaman">{{ if .Data.Previous }}<a class="btn btn--secondary" href="{{ .Data.Previous }}">Sebelumnya / Previous</a>{{ end }}{{ if .Data.Next }}<a class="btn btn--secondary" href="{{ .Data.Next }}">Berikutnya / Next</a>{{ end }}</nav>{{ end }}
+        </section>
     </div>
-  </div>
-
-  <div class="card shadow-sm mb-4">
-    <div class="card-body">
-      <form method="get" class="row g-3">
-        <div class="col-md-3">
-          <select name="status" class="form-select">
-            <option value="">All Statuses</option>
-            {{ range .Data.Statuses }}<option value="{{ . }}">{{ . }}</option>{{ end }}
-          </select>
-        </div>
-        <div class="col-md-3">
-          <select name="category_id" class="form-select">
-            <option value="">All Categories</option>
-            {{ range .Data.Categories }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}
-          </select>
-        </div>
-        <div class="col-md-3">
-          <select name="classification_id" class="form-select">
-            <option value="">All Classifications</option>
-            {{ range .Data.Classifications }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}
-          </select>
-        </div>
-        <div class="col-md-2">
-          <button type="submit" class="btn btn-outline-secondary w-100">Search</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <div class="card shadow-sm">
-    <div class="table-responsive">
-      <table class="table table-hover table-striped mb-0 align-middle">
-        <thead class="table-light">
-          <tr>
-            <th>Number</th>
-            <th>Title</th>
-            <th>Category</th>
-            <th>Classification</th>
-            <th>Status</th>
-            <th>Last Updated</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {{ if .Data.Documents }}
-            {{ range .Data.Documents }}
-            <tr>
-              <td><strong>{{ .Number }}</strong></td>
-              <td>{{ .Title }}</td>
-              <td>{{ .CategoryName }}</td>
-              <td><span class="badge bg-secondary">{{ .ClassificationName }}</span></td>
-              <td><span class="badge bg-info text-dark">{{ .Status }}</span></td>
-              <td>{{ .UpdatedAt.Format "2006-01-02 15:04" }}</td>
-              <td>
-                <a href="/documents/library/{{ .ID }}" class="btn btn-sm btn-outline-primary">Open</a>
-              </td>
-            </tr>
-            {{ end }}
-          {{ else }}
-            <tr><td colspan="7" class="text-center text-muted py-4">No documents found in the library.</td></tr>
-          {{ end }}
-        </tbody>
-      </table>
-    </div>
-  </div>
 </div>
 {{ end }}

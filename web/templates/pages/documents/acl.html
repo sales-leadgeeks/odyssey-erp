@@ -1,95 +1,49 @@
-{{ define "pages/documents/acl.html" }}
-{{ template "layouts/base.html" . }}
-{{ end }}
-
-{{ define "title" }}Access{{ end }}
-
+{{ define "pages/documents/acl.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
-<div class="container-fluid mt-4">
-  <div class="d-flex justify-content-between align-items-center mb-4">
-    <div>
-      <h1 class="h3 text-primary mb-1">Access Control: {{ .Data.Document.Number }}</h1>
-      <p class="text-muted">{{ .Data.Document.Title }}</p>
-    </div>
-    <a href="/documents/library/{{ .Data.Document.ID }}" class="btn btn-outline-secondary">Back to Document</a>
-  </div>
-
-  <div class="row">
-    <div class="col-lg-8">
-      <div class="card shadow-sm mb-4">
-        <div class="card-header bg-light fw-bold">Access Entries</div>
-        <div class="table-responsive">
-          <table class="table table-hover table-striped mb-0 align-middle">
-            <thead class="table-light">
-              <tr>
-                <th>Principal</th>
-                <th>Permission</th>
-                <th>Effect</th>
-                <th>Granted By</th>
-                <th>Expires</th>
-              </tr>
-            </thead>
-            <tbody>
-              {{ if .Data.ACLs }}
-                {{ range .Data.ACLs }}
-                <tr>
-                  <td>{{ .PrincipalType }} #{{ if .PrincipalID }}{{ .PrincipalID }}{{ end }}</td>
-                  <td><span class="badge bg-secondary">{{ .Permission }}</span></td>
-                  <td>{{ .Effect }}</td>
-                  <td>#{{ .GrantedBy }}</td>
-                  <td>{{ if .ExpiresAt }}{{ .ExpiresAt.Format "Jan 02, 2006 15:04 MST" }}{{ else }}<span class="text-muted">Never</span>{{ end }}</td>
-                </tr>
-                {{ end }}
-              {{ else }}
-                <tr><td colspan="5" class="text-center text-muted py-4">No access entries for this document.</td></tr>
-              {{ end }}
-            </tbody>
-          </table>
+{{ $doc := .Data.Document }}{{ $change := and .Data.Admin (pathAllowed "/documents/control") }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ $doc.Number }}</h1>
+            <p class="page-subtitle">{{ .Title }} · {{ $doc.Title }}</p>
         </div>
-      </div>
+        <div class="page-header__actions"><a href="/documents/library/{{ $doc.ID }}" class="btn btn--secondary">Kembali ke dokumen / Back to the document</a></div>
+    </header>
+    <div class="page-content">
+        <p class="text-muted mb-6">{{ if .Data.Controlled }}Tanpa entri, semua yang memiliki izin modul dapat membukanya. Begitu seseorang diberi suatu akses, akses itu hanya untuk yang disebut dan pemilik. Larangan selalu menang. / Without entries, everybody with the permission of the module can open it. Once somebody is given an access, it is only for those who are named and the owner. A refusal always wins.{{ else }}Pada rilis ini entri disimpan, tetapi belum diberlakukan. / In this release entries are stored but not enforced.{{ end }}</p>
+        <section class="card card-table mb-6">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Untuk / For</th><th scope="col">Akses / Access</th><th scope="col">Dampak / Effect</th><th scope="col">Oleh / By</th><th scope="col">Sampai / Until</th>{{ if $change }}<th scope="col"></th>{{ end }}</tr></thead>
+                    <tbody>
+                        {{ range .Data.Entries }}
+                        <tr>
+                            <td>{{ if eq .Principal "ROLE" }}Peran / Role: {{ end }}{{ .Name }}{{ with .Of }}<br><small class="text-muted">dari klasifikasi {{ . }}</small>{{ end }}</td>
+                            <td>{{ .Permission }}</td>
+                            <td>{{ if eq .Effect "DENY" }}<span class="badge badge--danger">DENY</span>{{ else }}<span class="badge badge--success">ALLOW</span>{{ end }}</td>
+                            <td>{{ .GrantedBy }}</td>
+                            <td>{{ if .ExpiresAt }}{{ .ExpiresAt }}{{ if .Expired }} (berakhir / ended){{ end }}{{ else }}-{{ end }}</td>
+                            {{ if $change }}<td>{{ if not .Of }}<form method="post" action="/documents/control/{{ $doc.ID }}/access/{{ .ID }}/remove"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button class="btn btn--secondary btn--sm" type="submit">Hapus / Remove</button></form>{{ end }}</td>{{ end }}
+                        </tr>
+                        {{ else }}<tr><td colspan="6" class="table-empty">Tidak ada entri. / No entries.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        {{ if .Data.Admin }}
+        <section class="card">
+            <div class="card__header"><h2 class="card__title">Tambah entri / Add an entry</h2></div>
+            <form class="form-grid" action="/documents/library/{{ $doc.ID }}/acl" method="post">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Untuk / For</span><select class="form-select" name="principal" required><option value="">-- pilih / choose --</option>{{ range .Data.Principals }}<option value="{{ .Type }}:{{ .ID }}">{{ if eq .Type "ROLE" }}[role] {{ end }}{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Akses / Access</span><select class="form-select" name="permission" required>{{ range .Data.Rights }}<option value="{{ . }}">{{ . }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Dampak / Effect</span><select class="form-select" name="effect">{{ range .Data.Effects }}<option value="{{ . }}">{{ . }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Sampai (UTC) / Until (UTC)</span><input class="form-input" type="datetime-local" name="expires_at"></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Tambah / Add</button></div>
+            </form>
+        </section>
+        {{ end }}
     </div>
-
-    <div class="col-lg-4">
-      <div class="card shadow-sm border-primary">
-        <div class="card-header bg-primary text-white fw-bold">Grant Access</div>
-        <div class="card-body">
-          <form action="/documents/library/{{ .Data.Document.ID }}/acl" method="POST">
-            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-
-            <div class="mb-3">
-              <label class="form-label fw-bold small" for="acl-principal-type">Principal Type</label>
-              <select id="acl-principal-type" name="principal_type" class="form-select form-select-sm" required>
-                {{ range .Data.PrincipalTypes }}<option value="{{ . }}">{{ . }}</option>{{ end }}
-              </select>
-            </div>
-
-            <div class="mb-3">
-              <label class="form-label fw-bold small" for="acl-principal-id">Principal ID</label>
-              <input id="acl-principal-id" type="number" min="1" name="principal_id" class="form-input form-input-sm" required>
-            </div>
-
-            <div class="mb-3">
-              <label class="form-label fw-bold small" for="acl-permission">Permission</label>
-              <input id="acl-permission" type="text" name="permission" class="form-input form-input-sm" placeholder="READ" required>
-            </div>
-
-            <div class="mb-3">
-              <label class="form-label fw-bold small" for="acl-effect">Effect</label>
-              <select id="acl-effect" name="effect" class="form-select form-select-sm">
-                {{ range .Data.Effects }}<option value="{{ . }}">{{ . }}</option>{{ end }}
-              </select>
-            </div>
-
-            <div class="mb-3">
-              <label class="form-label fw-bold small" for="acl-expires-at">Expires At (UTC, optional)</label>
-              <input id="acl-expires-at" type="datetime-local" name="expires_at" class="form-input form-input-sm">
-            </div>
-
-            <button class="btn btn-primary w-100" type="submit"><i class="bi bi-shield-check"></i> Grant</button>
-          </form>
-        </div>
-      </div>
-    </div>
-  </div>
 </div>
 {{ end }}

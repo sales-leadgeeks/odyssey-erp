@@ -30,7 +30,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-01 | `[S]` Logistics pages: access control review (`internal/app`) | done 764728e, 625fa0a |
 | S-02 | `[S]` Portal invitations review (`internal/portal`) | done 764728e, 625fa0a |
 | S-03 | `[S]` Payroll by-id scope review (`internal/payroll`) | done: central check `internal/app/record_access.go`, `TestRealisticRecordsStayInTheirCompany` |
-| S-04 | `[S]` Documents by-id scope and ACL enforcement (`internal/documents`) | doing: company scope done with the central check `internal/app/record_access.go`; the ACL of a document is still not read |
+| S-04 | `[S]` Documents by-id scope and ACL enforcement (`internal/documents`) | done: access entries count in lists, pages and changes, except in `v0.10-core` (decision 54) |
 | S-05 | `[S]` SSO binding review (`internal/auth`) | doing: the unsafe flow is removed and its addresses lead back to the form; single sign-on itself is to be built with a rule for people of several companies |
 | S-06 | `[S]` Banking and accounting route permissions (`internal/app`, `internal/finance/banking`) | done 764728e, 625fa0a |
 | S-07 | `[S]` Treasury per-duty permissions (`internal/app`) | done 764728e, 625fa0a |
@@ -155,7 +155,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Q-10 | Outbox claim takes no lease; unhandled events marked published (`internal/outbox/dispatcher.go:87,131`); webhook batch abort (`internal/api/webhooks.go:98`) | todo |
 | Q-11 | CMMS: spare-part detail route missing (create redirects to a 404), meter PM impossible from the UI, mock dashboard, uncalled location/task/alert services | todo |
 | Q-12 | QMS: audit page template errors (`audit_detail.html:64,107`), list filters treat zero as a value (`sql/queries/qms.sql:321,346`), dropped dates, mock dashboard, complaints read-only, ATE registration unreachable | todo |
-| Q-13 | Documents: library and ACL lists always empty (`sql/queries/documents.sql:99,236`), status button without route, no review UI, disposition unreachable, no numbering rule for new companies, approval metadata not stored | todo |
+| Q-13 | Documents: library and ACL lists always empty (`sql/queries/documents.sql:99,236`), status button without route, no review UI, disposition unreachable, no numbering rule for new companies, approval metadata not stored | doing: lists, numbering, review, signing, publishing, archiving and approval data done; open: pages for retention policies, legal holds and disposal, which still run as user 1 |
 | Q-14 | MRP: draft signature not stale after approval (`internal/mrp/canonical_snapshot.go:204`), inactive policies unmarked, `approver_roles` default (000118) | todo |
 | Q-15 | MRP pages: scripts blocked by CSP and missing CSRF header, JSON tags missing, split query fails (`internal/mrp/handler.go:466`), scheduler breaks after a completed operation (`scheduling.go:62`), quality inputs discarded behind 202, gates read tables nothing writes | todo |
 | Q-16 | MRP planning: one uncovered demand aborts the run, open orders ignored, future-dated BOM supersedes at once, dependencies need consecutive sequences, exception actions only mark RESOLVED | todo |
@@ -182,7 +182,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | X-11 | MRP signature roles are looked up globally on v0.11-finance (`internal/mrp/compliance.go:180`) | todo |
 | X-12 | Development provider `mockpay` accepts any signature when `CONNECTORS_DEVELOPMENT_MODE=true`; refuse that mode in production | done: `TestLoadConfigRefusesProviderDoublesInService` |
 | X-08 | Portal: invitation by email with an accept page; the token is still returned to the inviting user (part of F-21) | todo |
-| X-13 | No page or seed creates document classifications (`internal/documents/http/handler.go:648`), so a fresh installation cannot classify a document | todo |
+| X-13 | No page or seed creates document classifications (`internal/documents/http/handler.go:648`), so a fresh installation cannot classify a document | done: created with the first document, and on the classifications page |
 | X-14 | Request bodies have no limit of their own outside JSON; set one per route kind (part of Phase 5) | todo |
 | X-15 | An elimination rule stores any `group_id` (`internal/elimination/service.go`); check that the group holds both companies | done: `TestGroupFiguresNeedEveryCompany` |
 | X-16 | Mail identity lasts 10 seconds (`jobs/`): a double click across the boundary sends two. Use an id from the form | todo |

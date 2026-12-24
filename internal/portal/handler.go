@@ -28,6 +28,7 @@ type Handler struct {
 	rbac rbac.Middleware
 	docs interface {
 		Create(ctx context.Context, req documents.CreateDocumentRequest) (documents.Document, error)
+		Prepare(ctx context.Context, companyID, actorID int64) error
 		UploadAndCreateVersion(ctx context.Context, file io.Reader, size int64, mimeType string, req documents.CreateVersionRequest) (documents.DocumentVersion, error)
 	}
 	templates *view.Engine
@@ -63,6 +64,7 @@ func NewHandler(pool *pgxpool.Pool, templates *view.Engine, csrf *shared.CSRFMan
 
 func (h *Handler) SetDocumentsService(docs interface {
 	Create(ctx context.Context, req documents.CreateDocumentRequest) (documents.Document, error)
+	Prepare(ctx context.Context, companyID, actorID int64) error
 	UploadAndCreateVersion(ctx context.Context, file io.Reader, size int64, mimeType string, req documents.CreateVersionRequest) (documents.DocumentVersion, error)
 }) {
 	h.docs = docs
@@ -709,7 +711,14 @@ func (h *Handler) uploadDocument(w http.ResponseWriter, r *http.Request, kind st
 	}
 	if h.docs != nil {
 		var classID int64
-		_ = h.pool.QueryRow(r.Context(), `SELECT id FROM document_classifications WHERE company_id = $1 AND code = 'INTERNAL'`, cid).Scan(&classID)
+		if err := h.docs.Prepare(r.Context(), cid, uid); err != nil {
+			shared.WriteErrorStatus(w, 500, err)
+			return
+		}
+		if err := h.pool.QueryRow(r.Context(), `SELECT id FROM document_classifications WHERE company_id=$1 AND active ORDER BY code='INTERNAL' DESC,sort_order,id LIMIT 1`, cid).Scan(&classID); err != nil {
+			shared.WriteErrorStatus(w, 500, err)
+			return
+		}
 
 		var catID int64
 		err := h.pool.QueryRow(r.Context(), `SELECT id FROM document_categories WHERE company_id = $1 AND code = 'PORTAL'`, cid).Scan(&catID)

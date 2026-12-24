@@ -241,7 +241,6 @@ type Querier interface {
 	DeleteBankStatement(ctx context.Context, id int64) error
 	DeleteContractPriceLines(ctx context.Context, contractID int64) error
 	DeleteDocument(ctx context.Context, id int64) error
-	DeleteDocumentACL(ctx context.Context, id int64) error
 	DeleteDocumentLink(ctx context.Context, id int64) error
 	DeleteDocumentRetention(ctx context.Context, arg DeleteDocumentRetentionParams) error
 	DeleteLines(ctx context.Context, deliveryOrderID int64) error
@@ -338,7 +337,6 @@ type Querier interface {
 	GetCustomer(ctx context.Context, arg GetCustomerParams) (Customer, error)
 	GetCustomerByCode(ctx context.Context, arg GetCustomerByCodeParams) (Customer, error)
 	GetCustomerComplaint(ctx context.Context, arg GetCustomerComplaintParams) (GetCustomerComplaintRow, error)
-	GetDefaultNumberingRule(ctx context.Context, companyID int64) (DocumentNumberingRule, error)
 	GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]GetDeliverableSOLinesRow, error)
 	GetDispositionRequest(ctx context.Context, id int64) (DispositionRequest, error)
 	GetDocument(ctx context.Context, id int64) (GetDocumentRow, error)
@@ -393,7 +391,6 @@ type Querier interface {
 	// CAPA is linked to it (UpdateNCRStatus takes FOR UPDATE).
 	GetNCRForShare(ctx context.Context, arg GetNCRForShareParams) (Ncr, error)
 	GetNCRForUpdate(ctx context.Context, arg GetNCRForUpdateParams) (Ncr, error)
-	GetNumberingRuleForCategory(ctx context.Context, arg GetNumberingRuleForCategoryParams) (DocumentNumberingRule, error)
 	GetObjectMappingByLocal(ctx context.Context, arg GetObjectMappingByLocalParams) (ConnectorObjectMapping, error)
 	GetObjectMappingByRemote(ctx context.Context, arg GetObjectMappingByRemoteParams) (ConnectorObjectMapping, error)
 	GetOpenDispositionRequestForVersion(ctx context.Context, documentVersionID int64) (DispositionRequest, error)
@@ -487,10 +484,6 @@ type Querier interface {
 	GetUnit(ctx context.Context, id int64) (Unit, error)
 	GetUnprocessedInboxEvents(ctx context.Context, arg GetUnprocessedInboxEventsParams) ([]ConnectorInboxEvent, error)
 	GetUnpublishedOutboxEvents(ctx context.Context, arg GetUnpublishedOutboxEventsParams) ([]OutboxEvent, error)
-	// =============================================================================
-	// USER ROLES (for ACL checking)
-	// =============================================================================
-	GetUserRoles(ctx context.Context, userID int64) ([]int64, error)
 	GetVarianceSnapshot(ctx context.Context, id int64) (GetVarianceSnapshotRow, error)
 	GetVehicle(ctx context.Context, id int64) (Vehicle, error)
 	// =============================================================================
@@ -514,7 +507,6 @@ type Querier interface {
 	HasActiveLegalHold(ctx context.Context, companyID int64) (bool, error)
 	HasActiveLegalHoldForVersion(ctx context.Context, id int64) (bool, error)
 	HasOtherDocumentBlobReferences(ctx context.Context, arg HasOtherDocumentBlobReferencesParams) (bool, error)
-	IncrementNumberingSequence(ctx context.Context, id int64) error
 	IndexDocumentSearch(ctx context.Context, arg IndexDocumentSearchParams) (int64, error)
 	InsertAccountingPeriod(ctx context.Context, arg InsertAccountingPeriodParams) (int64, error)
 	InsertAdjustment(ctx context.Context, arg InsertAdjustmentParams) (int64, error)
@@ -585,6 +577,9 @@ type Querier interface {
 	InsertIoTReading(ctx context.Context, arg InsertIoTReadingParams) (int64, error)
 	// Inserts only for a sensor of the company; no row otherwise.
 	InsertIoTReadingAt(ctx context.Context, arg InsertIoTReadingAtParams) (int64, error)
+	// =============================================================================
+	// USER ROLES (for ACL checking)
+	// =============================================================================
 	// =============================================================================
 	// LEGAL HOLDS
 	// =============================================================================
@@ -991,6 +986,9 @@ type Querier interface {
 	// =============================================================================
 	// A supplier with no company is shared by every company.
 	SupplierVisibleToCompany(ctx context.Context, arg SupplierVisibleToCompanyParams) (bool, error)
+	// The number a document gets: that of the rule of its category, or of the company.
+	// Two documents at once wait for each other here.
+	TakeDocumentSequence(ctx context.Context, arg TakeDocumentSequenceParams) (TakeDocumentSequenceRow, error)
 	TerminateSupplierContract(ctx context.Context, id int64) error
 	// Legacy non-terminal state update. Terminal transitions must use
 	// ResolveAPException so immutable resolution evidence cannot be bypassed.
