@@ -278,7 +278,7 @@ func redirectBackToWorkspace(w http.ResponseWriter, r *http.Request) {
 // showed, because the other company does not have that.
 func listBehind(routes chi.Routes, referer, host string) string {
 	from, err := url.Parse(referer)
-	if err != nil || from.Path == "" || (from.Host != "" && from.Host != host) {
+	if err != nil || !strings.HasPrefix(from.Path, "/") || (from.Host != "" && from.Host != host) {
 		return "/"
 	}
 	path := from.Path

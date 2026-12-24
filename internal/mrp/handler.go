@@ -907,7 +907,7 @@ func (h *Handler) receiveSubcontractOperation(w http.ResponseWriter, r *http.Req
 		http.Error(w, "invalid received quantity", http.StatusBadRequest)
 		return
 	}
-	res, err := h.pool.Exec(r.Context(), `UPDATE mrp_subcontract_operations SET received_quantity=received_quantity+$1,received_at=NOW(),inspection_id=NULLIF($2,0),status='INSPECTING' WHERE id=$3 AND company_id=$4 AND status='SENT'`, in.Quantity, in.InspectionID, id, c)
+	res, err := h.pool.Exec(r.Context(), `UPDATE mrp_subcontract_operations SET received_quantity=received_quantity+$1,received_at=NOW(),inspection_id=NULLIF($2,0),status='INSPECTING' WHERE id=$3 AND company_id=$4 AND status='SENT' AND ($2=0 OR EXISTS (SELECT 1 FROM mrp_inspections i WHERE i.id=$2 AND i.company_id=$4))`, in.Quantity, in.InspectionID, id, c)
 	if err != nil {
 		shared.WriteErrorStatus(w, 400, err)
 		return

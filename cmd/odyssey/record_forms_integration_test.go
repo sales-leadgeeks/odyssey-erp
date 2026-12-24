@@ -119,6 +119,7 @@ func TestAfterChangingTheCompany(t *testing.T) {
 		fmt.Sprintf("/sales/customers/%d/edit", customer):            "/sales/customers",
 		"/sales/orders":               "/sales/orders",
 		"https://elsewhere.example/x": "/",
+		"foo":                         "/",
 	} {
 		c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(a)}}, nil)
 		w := c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(b)}}, http.Header{"Referer": {from}})
@@ -147,4 +148,33 @@ func TestAnApproverDecidesForSeveralCompanies(t *testing.T) {
 	require.Equal(t, "PENDING", f.text(`SELECT status FROM approval_requests WHERE id=$1`, request))
 	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, action, nil, nil).Code)
 	require.Equal(t, "APPROVED", f.text(`SELECT status FROM approval_requests WHERE id=$1`, request))
+}
+
+// TestAPurchaseOrderIsDecidedFromAnotherCompany: the decision has to arrive at
+// the order, and one that was taken but not applied can be repeated.
+func TestAPurchaseOrderIsDecidedFromAnotherCompany(t *testing.T) {
+	f := newHTTPSuite(t)
+	a, _, _ := f.company("A")
+	b, _, supplier := f.company("B")
+	user, c := f.everything("approver", a, b)
+	requester := f.user("requester", b)
+	policy := f.id(`INSERT INTO approval_policies(module,name,company_id,created_by) VALUES('PO',$1,$2,$3) RETURNING id`, "p"+f.suffix, b, user)
+	step := f.id(`INSERT INTO approval_policy_steps(policy_id,step_order,name,approver_user_id) VALUES($1,1,'x',$2) RETURNING id`, policy, user)
+	order := func(requested string) (order, request int64) {
+		order = f.id(`INSERT INTO pos(number,supplier_id,status,company_id) VALUES('PO-'||nextval('pos_id_seq')||$1,$2,'APPROVAL',$3) RETURNING id`, f.suffix, supplier, b)
+		request = f.id(`INSERT INTO approval_requests(policy_id,module,document_id,company_id,amount,requester_id,current_step,status) VALUES($1,'PO',$2,$3,1,$4,1,$5) RETURNING id`, policy, order, b, requester, requested)
+		f.exec(`INSERT INTO approval_assignments(request_id,policy_step_id,approver_id,step_order,status,due_at) VALUES($1,$2,$3,1,'PENDING',NOW())`, request, step, user)
+		return order, request
+	}
+	status := func(order int64) string { return f.text(`SELECT status::text FROM pos WHERE id=$1`, order) }
+	c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(a)}}, nil)
+	for decision, want := range map[string]string{"approve": "APPROVED", "reject": "CANCELLED"} {
+		id, request := order("PENDING")
+		require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, fmt.Sprintf("/approvals/%d/%s", request, decision), url.Values{"note": {"x"}}, nil).Code)
+		require.Equal(t, want, status(id))
+	}
+	stuck, _ := order("APPROVED") // decided in an earlier release, and not applied
+	c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(b)}}, nil)
+	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, fmt.Sprintf("/procurement/pos/%d/approve", stuck), nil, nil).Code)
+	require.Equal(t, "APPROVED", status(stuck))
 }

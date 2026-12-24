@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
@@ -111,6 +112,10 @@ func (m *memoryStore) CreateDelegation(_ context.Context, in DelegationInput) er
 	m.delegates[in.DelegatorID] = in.DelegateID
 	return nil
 }
+func (*memoryStore) FindDecidedRequest(context.Context, string, int64) (Request, error) {
+	return Request{}, pgx.ErrNoRows
+}
+
 func (m *memoryStore) FindPendingRequest(_ context.Context, module string, doc int64) (Request, error) {
 	for _, r := range m.requests {
 		if r.Module == module && r.DocumentID == doc && r.Status == StatusPending {
@@ -268,6 +273,10 @@ func (s *phase3ApprovalStore) CreateDelegation(_ context.Context, in DelegationI
 	s.delegates[in.DelegatorID] = in.DelegateID
 	return nil
 }
+func (*phase3ApprovalStore) FindDecidedRequest(context.Context, string, int64) (Request, error) {
+	return Request{}, pgx.ErrNoRows
+}
+
 func (s *phase3ApprovalStore) FindPendingRequest(_ context.Context, module string, documentID int64) (Request, error) {
 	for _, r := range s.requests {
 		if r.Module == module && r.DocumentID == documentID && r.Status == StatusPending {

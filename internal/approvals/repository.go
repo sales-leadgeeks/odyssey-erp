@@ -342,6 +342,14 @@ func (r *Repository) EscalateOverdue(ctx context.Context) ([]Assignment, error) 
 	return out, rows.Err()
 }
 
+// FindDecidedRequest returns the last request of a document that has been
+// decided.
+func (r *Repository) FindDecidedRequest(ctx context.Context, module string, documentID int64) (Request, error) {
+	var q Request
+	err := r.pool.QueryRow(ctx, `SELECT id,policy_id,module,document_id,company_id,amount,requester_id,current_step,status,submitted_at FROM approval_requests WHERE module=$1 AND document_id=$2 AND status IN ('APPROVED','REJECTED') ORDER BY id DESC LIMIT 1`, module, documentID).Scan(&q.ID, &q.PolicyID, &q.Module, &q.DocumentID, &q.CompanyID, &q.Amount, &q.RequesterID, &q.CurrentStep, &q.Status, &q.SubmittedAt)
+	return q, err
+}
+
 func (r *Repository) CreateDelegation(ctx context.Context, in DelegationInput) error {
 	_, err := r.pool.Exec(ctx, `INSERT INTO approval_delegations(delegator_id,delegate_id,module,starts_at,ends_at) VALUES($1,$2,NULLIF($3,''),$4,$5)`, in.DelegatorID, in.DelegateID, in.Module, in.StartsAt, in.EndsAt)
 	return err

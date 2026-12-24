@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -28,6 +30,7 @@ type Store interface {
 	EscalateOverdue(context.Context) ([]Assignment, error)
 	CreateDelegation(context.Context, DelegationInput) error
 	FindPendingRequest(context.Context, string, int64) (Request, error)
+	FindDecidedRequest(context.Context, string, int64) (Request, error)
 }
 
 type Notifier interface {
@@ -110,11 +113,34 @@ func (s *Service) Decide(ctx context.Context, requestID, actorID int64, decision
 	return result, nil
 }
 func (s *Service) DecideDocument(ctx context.Context, module string, documentID, actorID int64, decision, note string) (DecisionResult, error) {
-	req, err := s.store.FindPendingRequest(ctx, strings.ToUpper(strings.TrimSpace(module)), documentID)
+	module = strings.ToUpper(strings.TrimSpace(module))
+	req, err := s.store.FindPendingRequest(ctx, module, documentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s.applyAgain(ctx, module, documentID, actorID, decision, note)
+	}
 	if err != nil {
 		return DecisionResult{}, err
 	}
 	return s.Decide(ctx, req.ID, actorID, decision, note)
+}
+
+// applyAgain finishes a decision that was taken but not applied to its document
+// (see FinalizeError): repeating the same decision applies it. The finalizer
+// refuses a document that has moved on.
+func (s *Service) applyAgain(ctx context.Context, module string, documentID, actorID int64, decision, note string) (DecisionResult, error) {
+	status := map[string]string{DecisionApprove: StatusApproved, DecisionReject: StatusRejected}[strings.ToUpper(strings.TrimSpace(decision))]
+	req, err := s.store.FindDecidedRequest(ctx, module, documentID)
+	if err != nil {
+		return DecisionResult{}, err
+	}
+	finalizer := s.finalizers[module]
+	if finalizer == nil || req.Status != status {
+		return DecisionResult{}, ErrInvalid
+	}
+	if err := finalizer.FinalizeApproval(ctx, req, req.Status, actorID, note); err != nil {
+		return DecisionResult{}, &FinalizeError{Err: err}
+	}
+	return DecisionResult{Request: req, Finalized: true}, nil
 }
 
 func (s *Service) Inbox(ctx context.Context, userID int64) ([]Assignment, error) {

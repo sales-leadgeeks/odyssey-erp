@@ -353,13 +353,19 @@ func (s *Service) RejectPurchaseOrder(ctx context.Context, poID, actorID int64, 
 	return err
 }
 
+// FinalizeApproval applies the decision on an order. The approver may be
+// working in another company at the moment, so the order is compared with the
+// request that was decided and not with the active company.
 func (s *Service) FinalizeApproval(ctx context.Context, request approvalengine.Request, status string, actorID int64, note string) error {
 	po, _, err := s.repo.GetPO(ctx, request.DocumentID)
 	if err != nil {
 		return err
 	}
-	if err := enforceRequestCompany(ctx, po.CompanyID); err != nil {
-		return err
+	if request.CompanyID != nil && *request.CompanyID != po.CompanyID {
+		return ErrCompanyScopeMismatch
+	}
+	if po.Status != POStatusApproval {
+		return ErrInvalidState
 	}
 	refID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("PO:%d", po.ID)))
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
