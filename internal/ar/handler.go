@@ -199,7 +199,7 @@ func (h *Handler) createARInvoice(w http.ResponseWriter, r *http.Request) {
 	if totalErr != nil || subtotalErr != nil || taxErr != nil {
 		invalid["general"] = "Nilai harus berupa angka biasa, misalnya 1250000.50 / Amounts must be plain numbers"
 	}
-	if dueErr != nil {
+	if dueErr != nil || dueDate.Year() < 2000 {
 		invalid["general"] = "Tanggal jatuh tempo wajib diisi / A due date is required"
 	}
 	if strings.ContainsFunc(number, unicode.IsControl) {

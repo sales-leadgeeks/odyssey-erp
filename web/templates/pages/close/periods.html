@@ -80,7 +80,9 @@
                                 <button type="submit" class="btn btn--primary">Mulai close / Start close</button>
                             </form>
                         {{ else }}
-                            {{ if $row.HasRun }}
+                            {{ if $row.Shared }}
+                                <small class="muted">Periode bersama: administrator harus menetapkannya ke satu perusahaan / Shared period: an administrator has to assign it to a company</small>
+                            {{ else if $row.HasRun }}
                                 <small class="muted">Lanjutkan dari halaman run</small>
                             {{ else }}
                                 <small class="muted">Tidak tersedia</small>

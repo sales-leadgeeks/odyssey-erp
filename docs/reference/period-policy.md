@@ -18,6 +18,14 @@ Transitions:
 * HARD_CLOSED → SOFT_CLOSED (override) is planned, not implemented: a hard close is final. It is meant to need `finance.override.lock` and a second factor.
 * A close run whose period is still OPEN can be cancelled with a reason; another can then be started.
 
+* Reopening resets the close checklist; the sign-off has to be given again. A period has one close run at a time.
+* A period that belongs to no company (`accounting_periods.company_id IS NULL`, as migration 000008 created them for older ledgers) cannot be closed while the installation has more than one company, because that would lock the ledger for all of them. There is no screen for this yet; a database administrator assigns the period once the companies agree who closes it. Cancel an open close run of another company first:
+
+  ```sql
+  SELECT id, name, start_date, end_date FROM accounting_periods WHERE company_id IS NULL ORDER BY start_date;
+  UPDATE accounting_periods SET company_id = <company>, updated_at = NOW() WHERE id = <period> AND company_id IS NULL;
+  ```
+
 ## Validation Rules
 * Period date ranges may not overlap and must progress sequentially (previous period end + 1 day == next period start).
 * Journal posting service validates period status atomically within transaction; race conditions mitigated via `SELECT ... FOR UPDATE` on period row.

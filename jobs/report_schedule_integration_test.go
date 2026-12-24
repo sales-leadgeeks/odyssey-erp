@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +24,10 @@ func TestScheduledReportsAreQueuedOncePerInterval(t *testing.T) {
 		t.Skip("PG_DSN is required")
 	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, os.Getenv("PG_DSN"))
+	config, err := pgxpool.ParseConfig(os.Getenv("PG_DSN"))
+	require.NoError(t, err)
+	config.ConnConfig.RuntimeParams["timezone"] = "America/New_York" // must not matter
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	mark := fmt.Sprint(time.Now().UnixNano())
@@ -61,8 +66,17 @@ func TestScheduledReportsAreQueuedOncePerInterval(t *testing.T) {
 	require.Len(t, daily, 1)
 	require.Contains(t, daily[0].BodyHTML, `href="https://erp.example.test/accounting/pnl?period=2026-03`)
 	require.Len(t, scan(day.AddDate(0, 0, 7)), 2)
+	// Two scans at once, with queues that do not know of each other.
+	later := day.AddDate(0, 0, 14)
+	var wg sync.WaitGroup
+	var overlapping atomic.Int64
+	for range 2 {
+		wg.Go(func() { overlapping.Add(int64(len(scan(later)))) })
+	}
+	wg.Wait()
+	require.EqualValues(t, 2, overlapping.Load())
 	var deliveries int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT COUNT(*) FROM report_schedule_deliveries d JOIN report_schedules s ON s.id=d.schedule_id WHERE s.recipients[1] LIKE $1`, "%"+mark+"%").Scan(&deliveries))
-	require.Equal(t, 5, deliveries)
+	require.Equal(t, 7, deliveries)
 	require.NotContains(t, scheduledReportBody("", "x", "2026-03", "/accounting/pnl"), "href", "no link without an address")
 }

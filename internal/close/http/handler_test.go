@@ -176,6 +176,8 @@ type stubCloseService struct {
 	changeFn          func(string, close.TransitionInput) error
 }
 
+func (s *stubCloseService) ClosesSharedPeriods(context.Context) (bool, error) { return true, nil }
+
 func (s *stubCloseService) ListPeriods(ctx context.Context, companyID int64, limit, offset int) ([]close.Period, error) {
 	if s.listPeriodsFn != nil {
 		return s.listPeriodsFn(ctx, companyID, limit, offset)

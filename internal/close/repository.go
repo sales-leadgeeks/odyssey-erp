@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
@@ -223,8 +224,12 @@ func (r *Repository) InsertCloseRun(ctx context.Context, tx pgx.Tx, in StartClos
 		CompanyID: in.CompanyID,
 		PeriodID:  in.PeriodID,
 		CreatedBy: in.ActorID,
-		Notes:     pgtype.Text{String: in.Notes, Valid: true}, // Fix: Notes is pgtype.Text in generated code
+		Notes:     pgtype.Text{String: in.Notes, Valid: true},
 	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.ConstraintName == "uq_period_close_runs_open" {
+		return CloseRun{}, ErrActiveRunExists // another start got there first
+	}
 	if err != nil {
 		return CloseRun{}, err
 	}
@@ -334,8 +339,8 @@ func (r *Repository) ResetChecklist(ctx context.Context, tx pgx.Tx, runID int64)
 }
 
 // SoleCompany reports whether the installation has no more than one company.
-func (r *Repository) SoleCompany(ctx context.Context, tx pgx.Tx) (bool, error) {
-	n, err := sqlc.New(tx).CountCompanies(ctx)
+func (r *Repository) SoleCompany(ctx context.Context, db sqlc.DBTX) (bool, error) {
+	n, err := sqlc.New(db).CountCompanies(ctx)
 	return n <= 1, err
 }
 

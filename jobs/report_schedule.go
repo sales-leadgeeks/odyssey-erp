@@ -30,6 +30,12 @@ func HandleReportScheduleScanTask(logger *slog.Logger, db *pgxpool.Pool, client 
 	}
 }
 
+// scheduleDue selects the schedules to send at $1. It compares whole UTC days,
+// so that a scan starting a moment earlier than the last one does not push a
+// report to the next hour.
+const scheduleDue = `is_active AND (last_sent_at IS NULL OR (last_sent_at AT TIME ZONE 'UTC')::date <=
+	(($1::timestamptz AT TIME ZONE 'UTC')::date - CASE frequency WHEN 'DAILY' THEN INTERVAL '1 day' WHEN 'WEEKLY' THEN INTERVAL '7 days' ELSE INTERVAL '1 month' END)::date)`
+
 type reportSchedule struct {
 	ID                       int64
 	Type                     string
@@ -39,12 +45,8 @@ type reportSchedule struct {
 }
 
 func queueScheduledReports(ctx context.Context, db *pgxpool.Pool, client *asynq.Client, baseURL string, now time.Time) error {
-	// Whole days, so that a scan starting a moment earlier than the last one
-	// does not push a report to the next hour.
 	rows, err := db.Query(ctx, `SELECT id, report_type, recipients, department_id, cost_center_id, period_offset_months
-		FROM report_schedules WHERE is_active AND (last_sent_at IS NULL
-			OR last_sent_at::date <= ($1::date - CASE frequency WHEN 'DAILY' THEN INTERVAL '1 day' WHEN 'WEEKLY' THEN INTERVAL '7 days' ELSE INTERVAL '1 month' END)::date)
-		ORDER BY id`, now)
+		FROM report_schedules WHERE `+scheduleDue+` ORDER BY id`, now)
 	if err != nil {
 		return err
 	}
@@ -63,17 +65,20 @@ func queueScheduledReports(ctx context.Context, db *pgxpool.Pool, client *asynq.
 		if err != nil {
 			return err
 		}
-		// Queued before it is marked sent: a crash in between repeats the
-		// mail, which the queue identity catches, instead of losing it.
-		if err := enqueueScheduledReportEmail(ctx, client, task, schedule.ID, period); err != nil {
-			return err
-		}
+		// Marked and queued together: a failure to queue leaves the schedule due,
+		// and of two scans running at once the second waits and finds it done.
 		err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `UPDATE report_schedules SET last_sent_at = $1, updated_at = $1 WHERE id = $2`, now, schedule.ID); err != nil {
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM report_schedules WHERE id = $1 FOR UPDATE`, schedule.ID); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `INSERT INTO report_schedule_deliveries (schedule_id, status, detail) VALUES ($1, 'QUEUED', 'Email queued')`, schedule.ID)
-			return err
+			tag, err := tx.Exec(ctx, `UPDATE report_schedules SET last_sent_at = $1, updated_at = $1 WHERE id = $2 AND `+scheduleDue, now, schedule.ID)
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO report_schedule_deliveries (schedule_id, status, detail) VALUES ($1, 'QUEUED', 'Email queued')`, schedule.ID); err != nil {
+				return err
+			}
+			return enqueueScheduledReportEmail(ctx, client, task, schedule.ID, period)
 		})
 		if err != nil {
 			return err

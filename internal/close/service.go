@@ -105,15 +105,8 @@ func (s *Service) StartCloseRun(ctx context.Context, in StartCloseRunInput) (Clo
 		if period.CompanyID != 0 && period.CompanyID != in.CompanyID {
 			return ErrPeriodNotFound
 		}
-		if period.CompanyID == 0 {
-			// Closing it would lock everyone's ledger on one company's word.
-			sole, err := s.repo.SoleCompany(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if !sole {
-				return ErrPeriodShared
-			}
+		if err := s.refuseShared(ctx, tx, period); err != nil {
+			return err
 		}
 		if period.Status == PeriodStatusHardClosed {
 			return ErrPeriodHardClosed
@@ -140,6 +133,27 @@ func (s *Service) StartCloseRun(ctx context.Context, in StartCloseRunInput) (Clo
 		return CloseRun{}, err
 	}
 	return run, nil
+}
+
+// refuseShared keeps one company from closing a period that belongs to none:
+// that would lock everyone's ledger on its word.
+func (s *Service) refuseShared(ctx context.Context, tx pgx.Tx, period Period) error {
+	if period.CompanyID != 0 {
+		return nil
+	}
+	sole, err := s.repo.SoleCompany(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !sole {
+		return ErrPeriodShared
+	}
+	return nil
+}
+
+// ClosesSharedPeriods reports whether periods without a company can be closed.
+func (s *Service) ClosesSharedPeriods(ctx context.Context) (bool, error) {
+	return s.repo.SoleCompany(ctx, s.repo.pool)
 }
 
 // GetCloseRun returns a run of the company with checklist details.
@@ -243,6 +257,11 @@ func (s *Service) transition(ctx context.Context, in TransitionInput, action str
 		}
 		if run.Status == RunStatusCancelled {
 			return ErrChecklistLocked
+		}
+		if to != PeriodStatusOpen {
+			if err := s.refuseShared(ctx, tx, period); err != nil {
+				return err
+			}
 		}
 		if err := allowed(ctx, tx, run, period); err != nil {
 			return err

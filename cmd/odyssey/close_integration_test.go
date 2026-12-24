@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	closing "github.com/odyssey-erp/odyssey-erp/internal/close"
 )
 
 // period creates an accounting period of company covering month of year, which
@@ -133,11 +136,52 @@ func TestClosePeriodLifecycle(t *testing.T) {
 func TestSharedPeriodIsNotOneCompanysToClose(t *testing.T) {
 	f := newHTTPSuite(t)
 	company, _, _ := f.company("A")
-	f.user("controller", company, "finance.period.close")
+	f.company("B")
+	controller := f.user("controller", company, "finance.period.close")
 	period, _ := f.period(company, 2091, 7)
 	f.exec(`UPDATE accounting_periods SET company_id=NULL WHERE id=$1`, period)
-	f.signIn("controller").do(http.MethodPost, fmt.Sprintf("/accounting/periods/%d/close-run", period), nil, nil)
+	c := f.signIn("controller")
+	start := fmt.Sprintf("/accounting/periods/%d/close-run", period)
+	page := c.do(http.MethodGet, "/accounting/periods?year=2091", nil, nil).Body.String()
+	require.Contains(t, page, "Shared period")
+	require.NotContains(t, page, start)
+	c.do(http.MethodPost, start, nil, nil)
 	require.Zero(t, f.id(`SELECT COUNT(*) FROM period_close_runs WHERE period_id=$1`, period))
+
+	// A run left by an earlier release closes nothing either.
+	run := f.id(`INSERT INTO period_close_runs(company_id,period_id,status,created_by) VALUES($1,$2,'COMPLETED',$3) RETURNING id`, company, period, controller)
+	for _, step := range []string{"soft-close", "hard-close"} {
+		c.do(http.MethodPost, fmt.Sprintf("/close-runs/%d/%s", run, step), nil, nil)
+		require.Equal(t, "OPEN", f.text(`SELECT status FROM accounting_periods WHERE id=$1`, period), step)
+	}
+}
+
+func TestSimultaneousStartsMakeOneCloseRun(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	controller := f.user("controller", company, "finance.period.close")
+	service := closing.NewService(closing.NewRepository(f.pool))
+	for month := 1; month <= 6; month++ {
+		period, _ := f.period(company, 2088, month)
+		var wg sync.WaitGroup
+		errs := make([]error, 4)
+		for i := range errs {
+			wg.Go(func() {
+				_, errs[i] = service.StartCloseRun(t.Context(), closing.StartCloseRunInput{CompanyID: company, PeriodID: period, ActorID: controller})
+			})
+		}
+		wg.Wait()
+		started := 0
+		for _, err := range errs {
+			if err == nil {
+				started++
+				continue
+			}
+			require.ErrorIs(t, err, closing.ErrActiveRunExists)
+		}
+		require.Equal(t, 1, started)
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM period_close_runs WHERE period_id=$1`, period))
+	}
 }
 
 func TestManualJournalStaysInsideTheCompany(t *testing.T) {

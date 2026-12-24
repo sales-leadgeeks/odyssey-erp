@@ -21,6 +21,7 @@ import (
 const periodsPageLimit = 100
 
 type closeService interface {
+	ClosesSharedPeriods(ctx context.Context) (bool, error)
 	ListPeriods(ctx context.Context, companyID int64, limit, offset int) ([]close.Period, error)
 	CreatePeriod(ctx context.Context, in close.CreatePeriodInput) (close.Period, error)
 	StartCloseRun(ctx context.Context, in close.StartCloseRunInput) (close.CloseRun, error)
@@ -55,6 +56,7 @@ type periodListRow struct {
 	HasRun       bool
 	RunURL       string
 	ShowStartRun bool
+	Shared       bool // belongs to no company, so none may close it
 }
 
 type closeRunPageData struct {
@@ -145,6 +147,12 @@ func (h *Handler) listPeriods(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
+	closesShared, err := h.service.ClosesSharedPeriods(r.Context())
+	if err != nil {
+		h.logger.Error("count companies", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 	yearFilter := strings.TrimSpace(r.URL.Query().Get("year"))
 	var yearValue int
 	var yearErr string
@@ -167,7 +175,7 @@ func (h *Handler) listPeriods(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]periodListRow, 0, len(filtered))
 	for _, period := range filtered {
-		rows = append(rows, newPeriodListRow(period))
+		rows = append(rows, newPeriodListRow(period, closesShared))
 	}
 	h.render(w, r, "pages/close/periods.html", "Accounting Periods", periodListPageData{
 		CompanyID:  companyID,
@@ -397,8 +405,9 @@ func currentUser(r *http.Request) int64 {
 	return id
 }
 
-func newPeriodListRow(period close.Period) periodListRow {
+func newPeriodListRow(period close.Period, closesShared bool) periodListRow {
 	hasRun := period.LatestRunID > 0
+	shared := period.CompanyID == 0 && !closesShared
 	var runURL string
 	if hasRun {
 		runURL = "/close-runs/" + strconv.FormatInt(period.LatestRunID, 10)
@@ -408,7 +417,8 @@ func newPeriodListRow(period close.Period) periodListRow {
 		StatusBadge:  badgeForPeriodStatus(period.Status),
 		HasRun:       hasRun,
 		RunURL:       runURL,
-		ShowStartRun: !hasRun && period.Status == close.PeriodStatusOpen,
+		ShowStartRun: !hasRun && period.Status == close.PeriodStatusOpen && !shared,
+		Shared:       shared,
 	}
 }
 

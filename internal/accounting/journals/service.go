@@ -53,7 +53,7 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 		return JournalEntry{}, err
 	}
 	var entry JournalEntry
-	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	post := func(ctx context.Context, tx TxRepository) error {
 		if s.guard != nil {
 			if err := s.guard.EnsurePeriodOpenForPosting(ctx, input.PeriodID); err != nil {
 				if errors.Is(err, closepkg.ErrPeriodHardClosed) {
@@ -85,7 +85,13 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 		inserted.Lines = toJournalLines(inserted.ID, input.Lines, s.now())
 		entry = inserted
 		return nil
-	})
+	}
+	// Closing the period at the same moment makes PostgreSQL refuse one of the
+	// two. Trying again finds the period as the close left it.
+	err := s.repo.WithTx(ctx, post)
+	for attempt := 1; attempt < 3 && isSerializationFailure(err); attempt++ {
+		err = s.repo.WithTx(ctx, post)
+	}
 	if err != nil {
 		return JournalEntry{}, err
 	}
@@ -209,6 +215,13 @@ func reversalSourceID(originalID int64) uuid.UUID {
 
 // mapVoidReverseError translates the pgx v5 SQLSTATEs that a void/reverse race
 // produces into domain errors. Used only by VoidJournal and ReverseJournal.
+// isSerializationFailure reports whether PostgreSQL refused a transaction
+// because another one got in its way; the same work may pass when repeated.
+func isSerializationFailure(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "40001" || pgErr.Code == "40P01")
+}
+
 func mapVoidReverseError(err error) error {
 	if err == nil {
 		return nil

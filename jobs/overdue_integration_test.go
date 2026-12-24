@@ -24,7 +24,10 @@ func TestOverdueRemindersFollowTheCompanyInterval(t *testing.T) {
 		t.Skip("PG_DSN is required")
 	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, os.Getenv("PG_DSN"))
+	config, err := pgxpool.ParseConfig(os.Getenv("PG_DSN"))
+	require.NoError(t, err)
+	config.ConnConfig.RuntimeParams["timezone"] = "America/New_York" // must not matter
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	redis := asynq.RedisClientOpt{Addr: miniredis.RunT(t).Addr()}
@@ -53,6 +56,9 @@ func TestOverdueRemindersFollowTheCompanyInterval(t *testing.T) {
 	invoice("OFF", nil, "off@example.test", -3, 100, 0)
 	invoice("LATER", 7, "later@example.test", 60, 100, 0)
 	invoice("TODAY", 7, "today@example.test", 0, 100, 0)
+	blank := invoice("BLANK", 7, "blank@example.test", -3, 100, 0)
+	_, err = pool.Exec(ctx, `UPDATE ar_invoices SET due_at='0001-01-01' WHERE id=$1`, blank)
+	require.NoError(t, err)
 	invoice("PAID", 7, "paid@example.test", -3, 100, 100)
 	invoice("NOADDRESS", 7, "", -3, 100, 0)
 
