@@ -27,13 +27,14 @@ CREATE TABLE payroll_annual_tax_brackets (
     UNIQUE NULLS NOT DISTINCT (rule_id, upper_bound)
 );
 
--- Somebody whose tax of the year was settled without Odyssey, and what they were given back. They get
--- nothing back here, unless they return and are settled again.
+-- Somebody whose tax of the year was settled without Odyssey, and what they were given back in it. That
+-- holds for payrolls until the last one that they had then: later ones are settled again.
 CREATE TABLE payroll_tax_settled (
     employee_id BIGINT NOT NULL REFERENCES hr_employees (id) ON DELETE CASCADE,
     tax_year INTEGER NOT NULL CHECK (tax_year BETWEEN 2000 AND 2200),
     reason TEXT NOT NULL CHECK (reason <> ''),
     returned BIGINT NOT NULL CHECK (returned >= 0),
+    until DATE,
     created_by BIGINT NOT NULL REFERENCES users (id) ON DELETE RESTRICT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (employee_id, tax_year)

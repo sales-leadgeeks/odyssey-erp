@@ -77,8 +77,9 @@ withheld too much goes back to the employee with that pay.
 - **Figures of the year** are those of the posted runs: gross with the taxable contributions of the
   employer, JHT and JP that the employee paid, PPh 21. A run is refused while there are months in which
   somebody was employed and was not paid here; it says how many. Enter opening figures for all of them
-  on `/payroll/tax`, zero for months without pay. The number of months is exactly that of the months
-  that were not paid here; it is 0 if only part of a month was paid elsewhere.
+  on `/payroll/tax`, zero for months without pay. The number of months is that of the months
+  that were not paid here; it is 0 if only part of a month was paid elsewhere. They can be entered as long
+  as a later period of the year will settle the employee once more.
 - **Order**: every payroll of the year has to be posted before the one that settles it. Two payments in
   December are posted one after the other. A period that will not be paid with Odyssey, such as one
   of a trial, is marked **Not paid here** on `/payroll/settings`, with a reason; its month then needs
@@ -90,7 +91,8 @@ withheld too much goes back to the employee with that pay.
   of the year, if tax comes back; the page of the run names them. If that was settled by hand, say so on
   `/payroll/tax`, with what was given back, and calculate again. If too little was withheld, they settle it in
   their own return. A year that is over and was not settled is shown there, and on the payrolls of the
-  year after it, until somebody says how it was settled.
+  year after it, until somebody says how it was settled. That holds for what was paid until then: somebody who
+  returns is settled again, and what they were given back by hand counts.
 - The tax year and month are those of the pay day. PTKP is deducted for the whole year, with the status
   on the pay day: change it from 1 January only.
 - `/payroll/tax` shows the year by employee and exports it as CSV, for the certificates (BPA1), which

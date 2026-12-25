@@ -333,7 +333,7 @@ func (e PeopleError) Error() string {
 		case errors.Is(p.Err, ErrMonthsTwice):
 			reason = [2]string{"angka awal pajaknya untuk lebih banyak bulan daripada yang tidak dibayar di sini", "the opening figures of the tax are for more months than were not paid here"}
 		case errors.Is(p.Err, ErrNothingLeft):
-			reason = [2]string{"potongan melebihi upah", "the deductions exceed the pay"}
+			reason = [2]string{"potongannya melebihi upah setelah pajak", "the deductions exceed the pay after tax"}
 		case errors.Is(p.Err, ErrMissingRule):
 			reason = [2]string{"status PTKP atau tarif tidak dikenal", "unknown PTKP status or rate"}
 		case errors.Is(p.Err, ErrNotPaid):

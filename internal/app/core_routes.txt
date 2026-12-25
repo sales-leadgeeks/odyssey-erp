@@ -32,7 +32,6 @@ POST /accounting/journals/{id}/reverse
 POST /accounting/journals/{id}/void
 GET /accounting/periods
 POST /accounting/periods
-POST /accounting/periods/{id}/close-run
 GET /accounting/pnl
 GET /accounting/pnl/export.xlsx
 GET /accounting/report-schedules

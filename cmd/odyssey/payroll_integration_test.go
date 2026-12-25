@@ -184,7 +184,7 @@ func TestPayrollFromNothing(t *testing.T) {
 	one.Set("amount", "9000000")
 	f.press(path+"/adjustments", one)
 	f.refused(path+"/adjustments", one, "exactly like it already")
-	f.refused(path+"/calculate", nil, "Cannot be calculated: Budi (the deductions exceed the pay)")
+	f.refused(path+"/calculate", nil, "Cannot be calculated: Budi (the deductions exceed the pay after tax)")
 	f.press(fmt.Sprintf("%s/adjustments/%d/remove", path, f.id(`SELECT MAX(id) FROM payroll_adjustments WHERE period_id=$1`, period)), nil)
 	f.press(path+"/thr/propose", url.Values{"holiday": {f.pay.Format(time.DateOnly)}})
 	require.Equal(t, "Ayu 8000000, Budi 2000000, Eko 5000000", f.text(`SELECT STRING_AGG(e.name||' '||t.amount::bigint,', ' ORDER BY e.name) FROM payroll_thr t JOIN hr_employees e ON e.id=t.employee_id WHERE t.period_id=$1`, period), "four months are four twelfths")
@@ -412,7 +412,7 @@ func TestTheTaxOfTheYearIsSettled(t *testing.T) {
 	f.refused(fmt.Sprintf("/payroll/settings/annual-rules/%d/delete", rule), nil, "These rules were approved")
 
 	october := fmt.Sprintf("/payroll/%d", f.id(`SELECT MIN(id) FROM payroll_runs WHERE company_id=$1`, f.company))
-	f.refused(october+"/reverse", url.Values{"reverse_reason": {"x"}}, "A later payroll calculated the annual PPh 21 with this one")
+	f.refused(october+"/reverse", url.Values{"reverse_reason": {"x"}}, "A later payroll calculated PPh 21 with this one")
 
 	page := f.c.do(http.MethodGet, "/payroll/tax?year=2026", nil, nil).Body.String()
 	require.Contains(t, page, "3.331.200")

@@ -99,8 +99,10 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
   payroll of the year does the same for people it does not pay, such as those on leave (decision 96).
   Payrolls name how many people were not settled in the year before; say on `/payroll/tax` how that was done.
 - `v0.10-core` has the list of payrolls only, as it was released. Setting payroll up, one-offs, paying,
-  reversing and the tax of the year need `v0.11-finance` or `full`; under `v0.10-core` a payroll of
-  December is refused until rules were entered there (decision 95).
+  reversing and the tax of the year need `v0.11-finance` or `full`. Under `v0.10-core` a payroll of
+  December, or of a period in which somebody leaves, is refused until the rules for the annual PPh 21,
+  and opening figures where they are needed, were entered under one of those (decision 95). The page
+  says so. If payroll is used, run `v0.11-finance`, which has everything of `v0.10-core`.
 - Sales at the till are reported in total only for a company that says so in its tax identity; the
   tax adviser has to agree that it may (decision 89).
 - Tax is withheld from suppliers with the payment, on the amount without VAT, and at the exchange

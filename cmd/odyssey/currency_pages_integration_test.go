@@ -20,7 +20,7 @@ func TestPagesNameTheCurrencyOfTheirMoney(t *testing.T) {
 	number := f.suffix[len(f.suffix)-9:]
 	cash := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Cash','ASSET',$2) RETURNING id`, "Q"+number, company)
 	sales := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Sales','REVENUE',$2) RETURNING id`, "R"+number, company)
-	journal := f.id(`INSERT INTO journal_entries(number,period_id,date,source_module,memo,posted_by,company_id) SELECT (SELECT COALESCE(MAX(number),0)+1 FROM journal_entries),(SELECT id FROM periods ORDER BY id LIMIT 1),CURRENT_DATE,'MANUAL','x',$1,$2 RETURNING id`, user, company)
+	journal := f.id(`INSERT INTO journal_entries(period_id,date,source_module,memo,posted_by,company_id) SELECT id,start_date,'MANUAL','x',$1,$2 FROM periods ORDER BY id LIMIT 1 RETURNING id`, user, company)
 	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit) VALUES($1,$2,1234.5,0),($1,$3,0,1234.5)`, journal, cash, sales)
 	bank := f.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'Main','1','USD',$2) RETURNING id`, company, cash)
 	statement := f.id(`INSERT INTO bank_statements(bank_account_id,statement_date,starting_balance,ending_balance,status) VALUES($1,CURRENT_DATE,1,1234.5,'DRAFT') RETURNING id`, bank)

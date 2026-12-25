@@ -317,8 +317,12 @@ func servesRequest(p ReleaseProfile, r *http.Request) bool {
 	if current == nil || current.Routes == nil {
 		return true
 	}
+	path := r.URL.RawPath // as chi does it
+	if path == "" {
+		path = r.URL.Path
+	}
 	match := chi.NewRouteContext()
-	if !current.Routes.Match(match, r.Method, r.URL.Path) {
+	if !current.Routes.Match(match, r.Method, path) {
 		return true
 	}
 	return p.Serves(r.Method, routePattern(match.RoutePattern()))

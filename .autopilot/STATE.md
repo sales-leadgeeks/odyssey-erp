@@ -7,10 +7,11 @@ STATUS: RUNNING
 - **Next:** the rest of Phase 1 in the backlog (Q-11, Q-12, Q-14 to Q-16, Q-19 and Q-21 are the largest). Rest of Q-13 (pages for retention, legal holds and disposal) and S-05 (single sign-on, decision 49) are open as well.
 - **Migrations:** the next free number is 000197. None from 000147 on has been released, so they may still change.
 - **Last green gates:**
-  - At the commit of this file: unit tests, 729 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
-  - `.autopilot/live.sh`: at `acfd8e2` migrations up, down to 000146 and up to 000196, seeds twice, `v0.10-core` 530, `v0.11-finance` 641 and `full` 713 route checks. Decision 95 has lowered the number for `v0.10-core` since.
-- **Open reviews:** the tax of the year was rejected three times (last `acfd8e2`); all six findings and most of the smaller ones are fixed with the commit of this file, which the same reviewer has not confirmed yet. Other findings that are not fixed are in the backlog (L-27, L-28, F-76, F-77, Q-29, Q-33, Q-35).
-- **Not run on the latest commits:** race tests, `pdf-release-check`, `production-build-check` as one command, PostgreSQL 17, an upgrade from 000124 with data, CI (it does not run for this branch).
+  - At the commit of this file: unit tests, race tests of the packages with concurrency, `pdf-release-check`, `production-build-check` (these three at `29ed45e`), 734 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
+  - `.autopilot/live.sh`: at `29ed45e` migrations up, down to 000146 and up to 000196, seeds twice, `v0.10-core` 491, `v0.11-finance` 642 and `full` 714 route checks.
+  - PostgreSQL 17.12 at `29ed45e`: every integration suite (one test sorted by locale, fixed in 1082b3f), migrations down to 000146 and up, seeds twice.
+- **Open reviews:** none waits. The tax of the year was reviewed four times: the last one (`29ed45e`, `7f4b925`) confirmed that the six findings before it were closed and had four narrower ones, which are fixed with tests in the commit of this file. Nobody has confirmed those four fixes. Findings that are not fixed are in the backlog (L-27, L-28, F-76, F-77, Q-29, Q-33, Q-35).
+- **Not run on the latest commits:** an upgrade from 000124 with data, CI (it does not run for this branch).
 - **Disk:** the Go build cache grew to 47 GB and filled the disk. `find ~/.cache/go-build -type f -mmin +120 -delete` is safe while tests run.
 - **Environment:** `bash .autopilot/setup.sh && source ~/.odyssey-auto/env.sh`. The host exports AWS credentials; `env.sh` unsets them, never use them.
 - **Not possible here:** building the production image. Its `apk` step needs `dl-cdn.alpinelinux.org`, which the network refuses. The Compose wiring was tried with the same binaries in another base image.

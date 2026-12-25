@@ -27,7 +27,7 @@ var (
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrPaid, "Penggajian ini tercatat sudah dibayar; batalkan dahulu pembayarannya bila keliru / This payroll is recorded as paid; undo the payment first if that is a mistake")
-	shared.RegisterUserSafeMessage(ErrYearSettled, "Penggajian sesudahnya sudah menghitung PPh 21 setahun dengan penggajian ini; batalkan yang itu dahulu / A later payroll calculated the annual PPh 21 with this one; reverse that one first")
+	shared.RegisterUserSafeMessage(ErrYearSettled, "Penggajian sesudahnya menghitung PPh 21 dengan penggajian ini; batalkan yang itu dahulu / A later payroll calculated PPh 21 with this one; reverse that one first")
 }
 
 // BankAccount is an account that a run can be paid from.
@@ -234,7 +234,7 @@ func (r *Repository) Reverse(ctx context.Context, companyID, actorID, runID int6
 		}
 		var settled bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.company_id=$1 AND r.id<>$2 AND r.status IN ('APPROVAL','POSTED') JOIN payroll_periods p ON p.id=r.period_id AND EXTRACT(YEAR FROM p.pay_date)=EXTRACT(YEAR FROM $3::date) AND p.pay_date>=$3::date
-			WHERE l.breakdown->'Annual'->>'RuleID' IS NOT NULL AND l.employee_id IN (SELECT employee_id FROM payroll_run_lines WHERE run_id=$2))`, companyID, runID, run.PayDate).Scan(&settled); err != nil {
+			WHERE (l.breakdown->'Annual'->>'RuleID' IS NOT NULL OR DATE_TRUNC('month',p.pay_date::timestamp)=DATE_TRUNC('month',$3::timestamp) AND p.pay_date>$3::date) AND l.employee_id IN (SELECT employee_id FROM payroll_run_lines WHERE run_id=$2))`, companyID, runID, run.PayDate).Scan(&settled); err != nil {
 			return err
 		}
 		if settled {

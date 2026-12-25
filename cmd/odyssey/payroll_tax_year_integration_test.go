@@ -169,7 +169,7 @@ func TestPartOfAMonth(t *testing.T) {
 	form.Set("component_id", fmt.Sprint(f.id(`SELECT id FROM payroll_components WHERE company_id=$1 AND code='BONUS'`, f.company)))
 	form.Set("amount", "-10000001")
 	f.press(path+"/adjustments", form)
-	f.refused(path+"/calculate", nil, "Ayu (the deductions exceed the pay)")
+	f.refused(path+"/calculate", nil, "Ayu (the deductions exceed the pay after tax)")
 	f.press(fmt.Sprintf("%s/adjustments/%d/remove", path, f.id(`SELECT MAX(id) FROM payroll_adjustments`)), nil)
 	f.press(path+"/calculate", nil)
 	f.post()
@@ -280,4 +280,104 @@ func TestAMonthWithoutAPayday(t *testing.T) {
 	f.exec(`UPDATE payroll_periods SET starts_on='2026-09-15' WHERE company_id=$1 AND code='09'`, f.company)
 	_, path := f.run()
 	f.refused(path+"/calculate", nil, "Ayu (tax figures of 1 months")
+}
+
+// TestTheLastPaydayOfAYearIsNeverStuck: with two paydays a month, the second can ask for a month that the
+// first did not. It can still be entered then, and somebody who returned until a day that is known already
+// is no different.
+func TestTheLastPaydayOfAYearIsNeverStuck(t *testing.T) {
+	f := newTaxYear(t, time.October)
+	f.press(fmt.Sprintf("/payroll/settings/periods/%d/remove", f.id(`SELECT id FROM payroll_periods WHERE company_id=$1`, f.company)), nil)
+	f.employee("E1", "Budi", time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), 4_000_000)
+	parts := []string{f.period("11a", "2026-11-01", "2026-11-15", "2026-11-15"), f.period("11b", "2026-11-16", "2026-11-30", "2026-11-30"), f.period("12a", "2026-12-01", "2026-12-15", "2026-12-15"), f.period("12b", "2026-12-16", "2026-12-31", "2026-12-31")}
+	for _, part := range parts[:3] {
+		f.draftOf(part)
+		f.post()
+	}
+	run, path := f.draftOf(parts[3])
+	f.refused(path+"/calculate", nil, "Budi (tax figures of 1 months of this year are missing")
+	f.press("/payroll/tax/openings", opening("E1", "1", "1500000", "0", "0"))
+	f.press(path+"/calculate", nil)
+	f.post()
+	f.refused("/payroll/tax/openings", opening("E1", "1", "0", "0", "0"), "was settled in a payroll that was submitted")
+
+	// The first part goes only after the second, and takes the same figures.
+	first := fmt.Sprintf("/payroll/%d", run-1)
+	f.refused(first+"/reverse", url.Values{"reverse_reason": {"x"}}, "A later payroll calculated PPh 21 with this one")
+	f.press(path+"/reverse", url.Values{"reverse_reason": {"x"}})
+	f.press(first+"/reverse", url.Values{"reverse_reason": {"x"}})
+	for _, part := range parts[2:] {
+		f.draftOf(part)
+		f.post()
+	}
+	// In November nothing was settled, but the second part has the tax of the first.
+	f.refused(fmt.Sprintf("/payroll/%d/reverse", run-3), url.Values{"reverse_reason": {"x"}}, "A later payroll calculated PPh 21 with this one")
+}
+
+// TestALastDayThatIsKnownAlready: somebody who was settled comes back until the end of the year.
+func TestALastDayThatIsKnownAlready(t *testing.T) {
+	f := newTaxYear(t, time.October)
+	october := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	f.employee("E1", "Ayu", october, 8_000_000)
+	budi := f.employee("E2", "Budi", october, 8_000_000)
+	f.exec(`UPDATE hr_employees SET termination_date=DATE '2026-10-15' WHERE id=$1`, budi)
+	f.draft(time.October)
+	f.post()
+	f.draft(time.November)
+	f.post()
+	f.exec(`UPDATE hr_employees SET termination_date=DATE '2026-12-31' WHERE id=$1`, budi)
+	f.exec(`INSERT INTO hr_employee_job_history(company_id,employee_id,status,employment_type,valid_from,valid_to) VALUES($1,$2,'ACTIVE','PERMANENT','2026-10-01','2026-10-15'),($1,$2,'INACTIVE','PERMANENT','2026-10-16','2026-11-25'),($1,$2,'ACTIVE','CONTRACT','2026-11-26',NULL)`, f.company, budi)
+	_, path := f.draft(time.December)
+	f.refused(path+"/calculate", nil, "Budi (tax figures of 1 months of this year are missing")
+	f.press("/payroll/tax/openings", opening("E2", "1", "0", "0", "0"))
+	f.press(path+"/calculate", nil)
+	f.post()
+}
+
+// TestSettledByHandAndBack: what was settled by hand holds until somebody is paid again. Whoever leaves once
+// more, or is on leave at the end of the year, is settled for what came after it.
+func TestSettledByHandAndBack(t *testing.T) {
+	f := newTaxYear(t, time.July)
+	july := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+	f.employee("E1", "Ayu", july, 8_000_000)
+	cici := f.employee("E3", "Cici", july, 8_000_000)
+	dewi := f.employee("E4", "Dewi", july, 8_000_000)
+	f.draft(time.July)
+	f.post()
+	for _, id := range []int64{cici, dewi} {
+		f.exec(`UPDATE hr_employees SET termination_date=DATE '2026-07-31' WHERE id=$1`, id)
+		f.press(fmt.Sprintf("/payroll/tax/settled/%d", id), url.Values{"year": {"2026"}, "settled_reason": {"tunai"}, "returned": {"125808"}})
+	}
+	run, _ := f.draft(time.August)
+	require.Zero(t, f.lines(run, "E3"), "settled by hand")
+	f.exec(`UPDATE hr_employees SET termination_date=NULL WHERE id=ANY($1)`, []int64{cici, dewi})
+	f.press(fmt.Sprintf("/payroll/%d/calculate", run), nil)
+	f.post()
+	f.draft(time.September)
+	f.post()
+	require.NotContains(t, f.see("/payroll/tax?year=2026"), "Settled elsewhere")
+
+	// Cici has left once more, which is recorded late. Dewi goes on leave.
+	f.exec(`UPDATE hr_employees SET termination_date=DATE '2026-09-20' WHERE id=$1`, cici)
+	run, _ = f.draft(time.October)
+	require.Equal(t, "0 0 0 0 0 0 -251616 0 251616", f.pays(run, "E3"), "of August and September only")
+	f.post()
+	f.exec(`UPDATE hr_employees SET status='INACTIVE' WHERE id=$1`, dewi)
+	f.exec(`INSERT INTO hr_employee_job_history(company_id,employee_id,status,employment_type,valid_from,valid_to) VALUES($1,$2,'ACTIVE','PERMANENT','2026-07-01','2026-10-31'),($1,$2,'INACTIVE','PERMANENT','2026-11-01',NULL)`, f.company, dewi)
+	f.draft(time.November)
+	f.post()
+	run, _ = f.draft(time.December)
+	require.Equal(t, "0 0 0 0 0 0 -377424 0 377424", f.pays(run, "E4"), "of August to October")
+}
+
+// TestPayrollOfTheCoreProfile has only its list, which says where the rest is.
+func TestPayrollOfTheCoreProfile(t *testing.T) {
+	f := newHTTPSuiteFor(t, "v0.10-core")
+	company, _, _ := f.company("A")
+	_, c := f.everything("paymaster", company)
+	page := c.do(http.MethodGet, "/payroll", nil, nil)
+	require.Equal(t, http.StatusOK, page.Code)
+	require.Contains(t, page.Body.String(), "are part of the profiles v0.11-finance and full")
+	require.NotContains(t, page.Body.String(), "/payroll/settings")
+	require.Equal(t, http.StatusNotFound, c.do(http.MethodGet, "/payroll/settings", nil, nil).Code)
 }

@@ -99,7 +99,7 @@ func TestWhatPaysAndWhatIsTaxed(t *testing.T) {
 	in.OtherDeductions = 20000000
 	_, err = Calculate(in, testRules(), testPolicy())
 	require.ErrorIs(t, err, ErrNothingLeft)
-	require.Contains(t, PeopleError{{"Ayu", err}}.Error(), "Cannot be calculated: Ayu (the deductions exceed the pay)")
+	require.Contains(t, PeopleError{{"Ayu", err}}.Error(), "Cannot be calculated: Ayu (the deductions exceed the pay after tax)")
 }
 
 // TestARoundedNetPayBalances: the journal costs what is paid out and withheld.

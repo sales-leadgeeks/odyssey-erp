@@ -16,6 +16,7 @@
     </header>
     <div class="page-content">
         {{ if not .Data.Ready }}<div class="alert alert--warning" role="status">Aturan perusahaan, lima akun, atau periode belum lengkap. / The rules of the company, the five accounts, or a period are still missing.{{ if and $pages .Data.Admin }} <a href="/payroll/settings">Lengkapi / Complete them</a>{{ end }}</div>{{ end }}
+        {{ if not $pages }}<div class="alert alert--info" role="note">Profil rilis ini hanya mempunyai daftar ini. Pengaturan, tambahan dan potongan, pembayaran, serta PPh 21 setahun (untuk Desember dan bila ada yang berhenti) ada di profil v0.11-finance dan full. / This release profile has this list only. Settings, one-offs, payments, and the annual PPh 21 (for December, and when somebody leaves) are part of the profiles v0.11-finance and full.</div>{{ end }}
         {{ if .Data.Processes }}
         <section class="card" aria-labelledby="new-run">
             <h2 class="card__title" id="new-run">Penggajian baru / New payroll</h2>
