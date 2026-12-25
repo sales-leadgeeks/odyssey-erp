@@ -28,12 +28,7 @@ func WalkRoutes(handler http.Handler) ([]RouteEntry, error) {
 
 	seen := make(map[RouteEntry]struct{})
 	walk := func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		// Subrouters yield patterns with duplicated or trailing slashes.
-		route = strings.ReplaceAll(route, "//", "/")
-		if len(route) > 1 {
-			route = strings.TrimSuffix(route, "/")
-		}
-		seen[RouteEntry{Method: strings.ToUpper(method), Pattern: route}] = struct{}{}
+		seen[RouteEntry{Method: strings.ToUpper(method), Pattern: routePattern(route)}] = struct{}{}
 		return nil
 	}
 	if err := chi.Walk(routes, walk); err != nil {
@@ -51,6 +46,16 @@ func WalkRoutes(handler http.Handler) ([]RouteEntry, error) {
 		return entries[i].Method < entries[j].Method
 	})
 	return entries, nil
+}
+
+// routePattern is a pattern as chi gives it without duplicated or trailing slashes, which subrouters
+// yield.
+func routePattern(route string) string {
+	route = strings.ReplaceAll(route, "//", "/")
+	if len(route) > 1 {
+		route = strings.TrimSuffix(route, "/")
+	}
+	return route
 }
 
 // WriteRoutes emits the router's routes as JSON.
@@ -78,7 +83,7 @@ func WriteRoutesForProfile(handler http.Handler, profile string, w io.Writer) er
 	if parsed != ReleaseProfileFull {
 		filtered := entries[:0]
 		for _, entry := range entries {
-			if parsed.AllowsPath(entry.Pattern) {
+			if parsed.Serves(entry.Method, entry.Pattern) {
 				filtered = append(filtered, entry)
 			}
 		}

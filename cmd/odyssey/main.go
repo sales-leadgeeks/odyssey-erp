@@ -314,7 +314,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse release profile: %w", err)
 	}
-	templates, err := view.NewEngine(view.WithPathAllowed(releaseProfile.AllowsPath))
+	templates, err := view.NewEngine(view.WithPathAllowed(releaseProfile.Offers))
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse templates: %w", err)
 	}
@@ -659,6 +659,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 
 	payrollProcessor := payroll.NewPayslipProcessor(payrollRepo, reportClient, nil)
 	payrollHandler := payroll.NewHandler(logger, payrollService, payrollRepo, payrollProcessor, templates, csrfManager, rbacMiddleware)
+	if releaseProfile != app.ReleaseProfileV010Core {
+		payrollHandler.OfferPages()
+	}
 	reportHandler := report.NewHandler(reportClient, logger)
 	reportHandler.SetDocuments(reportDocuments{pool: dbpool, stock: inventoryService, receipts: procurementService})
 	creditNotePDF, err := ar.NewCreditNotePDFRenderer(reportClient)

@@ -176,7 +176,7 @@ func sweepRoutes(t *testing.T, router http.Handler, profile string) []app.RouteE
 	for _, e := range all {
 		switch e.Method {
 		case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-			if parsed.AllowsPath(pathParam.ReplaceAllString(e.Pattern, "1")) {
+			if parsed.Serves(e.Method, e.Pattern) {
 				routes = append(routes, e)
 			}
 		}

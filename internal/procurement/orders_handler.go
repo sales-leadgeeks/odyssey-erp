@@ -610,5 +610,5 @@ func (h *Handler) createReceipt(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	h.redirectWithFlash(w, r, "/procurement/grns/"+strconv.FormatInt(grn.ID, 10), "success", "Penerimaan "+grn.Number+" dibuat; posting untuk menambah stok / Receipt "+grn.Number+" was made; post it to add the stock")
+	h.redirectWithFlash(w, r, h.receiptPage(grn.ID), "success", "Penerimaan "+grn.Number+" dibuat; posting untuk menambah stok / Receipt "+grn.Number+" was made; post it to add the stock")
 }

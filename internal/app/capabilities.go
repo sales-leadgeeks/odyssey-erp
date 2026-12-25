@@ -1,11 +1,15 @@
 package app
 
 import (
+	_ "embed"
 	"errors"
 	"net/http"
 	pathpkg "path"
+	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // ReleaseProfile identifies the bounded route surface enabled by a deployment.
@@ -251,6 +255,39 @@ func (p ReleaseProfile) AllowsPath(path string) bool {
 	return false
 }
 
+//go:embed core_routes.txt
+var coreRoutesFile string
+
+// coreRoutes are the routes of v0.10-core by method and pattern.
+var coreRoutes = func() map[string]bool {
+	routes := map[string]bool{}
+	for line := range strings.Lines(coreRoutesFile) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			routes[line] = true
+		}
+	}
+	return routes
+}()
+
+var patternParam = regexp.MustCompile(`\{[^}]+\}`)
+
+// Serves reports whether the profile serves a route, by method and pattern. v0.10-core ends where it was
+// released: later work under its prefixes belongs to the other profiles.
+func (p ReleaseProfile) Serves(method, pattern string) bool {
+	if !p.AllowsPath(patternParam.ReplaceAllString(pattern, "1")) {
+		return false
+	}
+	return p != ReleaseProfileV010Core || coreRoutes[strings.ToUpper(method)+" "+pattern]
+}
+
+// Offers answers templates: about a route, such as "GET /payroll/{id}", or about a path.
+func (p ReleaseProfile) Offers(route string) bool {
+	if method, pattern, found := strings.Cut(route, " "); found {
+		return p.Serves(method, pattern)
+	}
+	return p.AllowsPath(route)
+}
+
 // RequiresScopedAccess reports whether route permissions are checked in the
 // active company/branch scope (rbac_user_role_assignments). Only v0.11-finance
 // does; v0.10-core reads permissions from user_roles alone, and full keeps the
@@ -264,11 +301,25 @@ func ReleaseProfileMiddleware(profile string) func(http.Handler) http.Handler {
 	parsed, err := ParseReleaseProfile(profile)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if err == nil && parsed.AllowsPath(r.URL.Path) {
+			if err == nil && parsed.AllowsPath(r.URL.Path) && (parsed != ReleaseProfileV010Core || servesRequest(parsed, r)) {
 				next.ServeHTTP(w, r)
 				return
 			}
 			http.NotFound(w, r)
 		})
 	}
+}
+
+// servesRequest asks for the route that a request will take. One that has none is answered by the
+// router.
+func servesRequest(p ReleaseProfile, r *http.Request) bool {
+	current := chi.RouteContext(r.Context())
+	if current == nil || current.Routes == nil {
+		return true
+	}
+	match := chi.NewRouteContext()
+	if !current.Routes.Match(match, r.Method, r.URL.Path) {
+		return true
+	}
+	return p.Serves(r.Method, routePattern(match.RoutePattern()))
 }

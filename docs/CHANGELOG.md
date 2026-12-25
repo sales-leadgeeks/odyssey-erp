@@ -70,6 +70,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A payroll run can be recorded as paid, which settles payroll payable, and one that is wrong can be
   reversed before that ([guide](guides/payroll.md#paying-and-correcting)). The cash forecast leaves out
   runs that were paid. Migration `000196`.
+- The profile `v0.10-core` serves the routes that it was released with and no others. Work for later
+  releases under the same addresses had become part of it.
 - The menu has the general ledger, journals, chart of accounts, trial balance, profit and loss, balance
   sheet, fixed assets, debit notes, bills of materials and the search in documents. Some of them could
   only be opened by their address.

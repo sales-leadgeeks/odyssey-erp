@@ -20,7 +20,12 @@ type Handler struct {
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
+	pages     bool
 }
+
+// OfferPages adds everything but the list of runs with its buttons, the payslips and the file for the
+// bank, which is what v0.10-core has.
+func (h *Handler) OfferPages() { h.pages = true }
 
 // NewHandler serves payroll. The pages read and change what a run is made from through repo.
 func NewHandler(logger *slog.Logger, service *Service, repo *Repository, processor *PayslipProcessor, templates *view.Engine, csrf *shared.CSRFManager, middleware rbac.Middleware) *Handler {
@@ -32,7 +37,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermPayrollView, shared.PermPayrollProcess))
 		r.Get("/", h.list)
-		r.Get("/{id}", func(w http.ResponseWriter, r *http.Request) { h.run(w, r, nil) })
+		if h.pages {
+			r.Get("/{id}", func(w http.ResponseWriter, r *http.Request) { h.run(w, r, nil) })
+		}
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermPayrollProcess))
@@ -45,12 +52,17 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			_, err := h.service.Submit(r.Context(), id, user, r.PostFormValue("figures"))
 			return err
 		}))
-		r.Post("/{id}/discard", h.discard)
-		h.mountInputs(r)
+		if h.pages {
+			r.Post("/{id}/discard", h.discard)
+			h.mountInputs(r)
+		}
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermPayrollPost))
 		r.Get("/{id}/bank.csv", h.bankCSV)
+		if !h.pages {
+			return
+		}
 		r.Post("/{id}/post", h.act("Penggajian dibukukan / The payroll was posted", func(r *http.Request, _, user, id int64) error {
 			return h.service.Finish(r.Context(), id, user)
 		}))
@@ -73,8 +85,10 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermPayrollPayslipOwn, shared.PermPayrollPayslipManager, shared.PermPayrollView))
 		r.Get("/payslips/{id}.pdf", h.payslip)
 	})
-	h.mountSettings(r)
-	h.mountAnnual(r)
+	if h.pages {
+		h.mountSettings(r)
+		h.mountAnnual(r)
+	}
 }
 
 func payrollUserID(r *http.Request) int64 {

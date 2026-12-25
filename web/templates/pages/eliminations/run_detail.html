@@ -67,11 +67,11 @@
             {{ end }}
 
             <div class="flex gap-4 border-t border-border pt-6">
-                {{ if eq $run.Status "POSTED" }}
+                {{ if eq $run.Status "POSTED" }}{{ if pathAllowed "POST /eliminations/runs/{id}/reverse" }}
                 <form method="post" action="/eliminations/runs/{{ $run.ID }}/reverse">
                     <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
                     <button type="submit" class="btn btn--danger">Balik jurnal / Reverse the journal</button>
-                </form>
+                </form>{{ end }}
                 {{ else if ne $run.Status "REVERSED" }}
                 <form method="post" action="/eliminations/runs/{{ $run.ID }}/simulate">
                     <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">

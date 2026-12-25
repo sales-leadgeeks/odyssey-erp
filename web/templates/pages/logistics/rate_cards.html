@@ -12,10 +12,10 @@
             <p class="page-subtitle">Configure freight pricing by route, carrier, and service level.</p>
         </div>
         <div class="page-header__actions">
-            <a href="/logistics/rate-cards/new" class="btn btn--primary">
+            {{ if pathAllowed "GET /logistics/rate-cards/new" }}<a href="/logistics/rate-cards/new" class="btn btn--primary">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                 New Rate Card
-            </a>
+            </a>{{ end }}
         </div>
     </header>
 

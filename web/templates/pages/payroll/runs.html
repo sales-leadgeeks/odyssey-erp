@@ -1,6 +1,7 @@
 {{ define "pages/payroll/runs.html" }}{{ template "layouts/base.html" . }}{{ end }}
 {{ define "title" }}Penggajian / Payroll{{ end }}
 {{ define "content" }}
+{{ $pages := pathAllowed "GET /payroll/{id}" }}{{ $csrf := .CSRFToken }}{{ $processes := .Data.Processes }}{{ $posts := .Data.Posts }}{{ $figures := .Data.Figures }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
@@ -8,13 +9,13 @@
             <p class="page-subtitle">Upah, PPh 21 dan BPJS untuk setiap periode. / Pay, PPh 21 and BPJS for each period.</p>
         </div>
         <div class="page-header__actions">
-            <a href="/payroll/tax" class="btn btn--secondary">PPh 21 setahun / PPh 21 of a year</a>
+            {{ if $pages }}<a href="/payroll/tax" class="btn btn--secondary">PPh 21 setahun / PPh 21 of a year</a>
             {{ if .Data.Processes }}<a href="/payroll/recurring" class="btn btn--secondary">Komponen bulanan / Monthly components</a>{{ end }}
-            {{ if .Data.Admin }}<a href="/payroll/settings" class="btn btn--secondary">Pengaturan / Settings</a>{{ end }}
+            {{ if .Data.Admin }}<a href="/payroll/settings" class="btn btn--secondary">Pengaturan / Settings</a>{{ end }}{{ end }}
         </div>
     </header>
     <div class="page-content">
-        {{ if not .Data.Ready }}<div class="alert alert--warning" role="status">Aturan perusahaan, lima akun, atau periode belum lengkap. / The rules of the company, the five accounts, or a period are still missing.{{ if .Data.Admin }} <a href="/payroll/settings">Lengkapi / Complete them</a>{{ end }}</div>{{ end }}
+        {{ if not .Data.Ready }}<div class="alert alert--warning" role="status">Aturan perusahaan, lima akun, atau periode belum lengkap. / The rules of the company, the five accounts, or a period are still missing.{{ if and $pages .Data.Admin }} <a href="/payroll/settings">Lengkapi / Complete them</a>{{ end }}</div>{{ end }}
         {{ if .Data.Processes }}
         <section class="card" aria-labelledby="new-run">
             <h2 class="card__title" id="new-run">Penggajian baru / New payroll</h2>
@@ -26,17 +27,18 @@
                 </div>
                 <button type="submit" class="btn btn--primary mt-4">Buat dan hitung / Create and calculate</button>
             </form>
-            {{ else }}<p class="text-muted">Tidak ada periode terbuka tanpa penggajian; buka periode berikutnya di pengaturan. / No open period is without a payroll; open the next one in the settings.</p>{{ end }}
+            {{ else }}<p class="text-muted">Tidak ada periode terbuka tanpa penggajian; buka periode berikutnya. / No open period is without a payroll; open the next one.</p>{{ end }}
         </section>
         {{ end }}
         <section class="card" aria-labelledby="payroll-runs">
             <h2 class="card__title" id="payroll-runs">Penggajian / Payroll runs</h2>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="payroll-runs">
-                <thead><tr><th>Periode / Period</th><th>Hari pembayaran / Pay day</th><th>Status</th><th class="text-right">Bruto (Rp) / Gross (Rp)</th><th class="text-right">Dibayar (Rp) / Net (Rp)</th></tr></thead>
+                <thead><tr><th>Periode / Period</th><th>Hari pembayaran / Pay day</th><th>Status</th><th class="text-right">Bruto (Rp) / Gross (Rp)</th><th class="text-right">Dibayar (Rp) / Net (Rp)</th>{{ if not $pages }}<th><span class="sr-only">Tindakan / Action</span></th>{{ end }}</tr></thead>
                 <tbody>{{ range .Data.Runs }}<tr>
-                    <td><a href="/payroll/{{ .ID }}">{{ .PeriodCode }}</a></td><td>{{ .PayDate.Format "02 Jan 2006" }}</td><td>{{ template "partials/ui/status_badge.html" .Status }}</td>
+                    <td>{{ if $pages }}<a href="/payroll/{{ .ID }}">{{ .PeriodCode }}</a>{{ else }}{{ .PeriodCode }}{{ end }}</td><td>{{ .PayDate.Format "02 Jan 2006" }}</td><td>{{ template "partials/ui/status_badge.html" .Status }}</td>
                     <td class="text-right">{{ formatQuantity .Gross }}</td><td class="text-right">{{ formatQuantity .NetPay }}</td>
-                </tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum ada penggajian / No payroll yet</td></tr>{{ end }}</tbody>
+                    {{ if not $pages }}<td>{{ if and $processes (eq .Status "DRAFT") }}<div class="button-group"><form method="post" action="/payroll/{{ .ID }}/calculate"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hitung / Calculate</button></form><form method="post" action="/payroll/{{ .ID }}/submit"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="figures" value="{{ index $figures .ID }}"><button type="submit" class="btn btn--primary btn--sm">Ajukan / Submit</button></form></div>{{ else if and $posts (eq .Status "POSTED") }}<a class="btn btn--secondary btn--sm" href="/payroll/{{ .ID }}/bank.csv">Berkas bank / Bank file</a>{{ end }}</td>{{ end }}
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada penggajian / No payroll yet</td></tr>{{ end }}</tbody>
             </table></div>
         </section>
     </div>

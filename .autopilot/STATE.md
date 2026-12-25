@@ -9,7 +9,7 @@ STATUS: RUNNING
 - **Last green gates:**
   - At the commit of this file: unit tests, 720 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
   - `.autopilot/live.sh`: at `a84f5e0` migrations up, down to 000146 and up to 000196, seeds twice, `v0.10-core` 527, `v0.11-finance` 638 and `full` 710 route checks.
-- **Open reviews:** the tax of the year after two rejected reviews (`4a3b3a8`, `db676db`, and the commit of this file; migration 000195). Other findings that are not fixed are in the backlog (L-27, L-28, F-76, F-77, F-80, Q-33, Q-35).
+- **Open reviews:** the tax of the year was rejected a third time (`acfd8e2`, by a fresh reviewer); one more try with those findings is due, then it is shelved. Other findings that are not fixed are in the backlog (L-27, L-28, F-76, F-77, Q-33, Q-35).
 - **Not run on the latest commits:** race tests, `pdf-release-check`, `production-build-check` as one command, PostgreSQL 17, an upgrade from 000124 with data, CI (it does not run for this branch).
 - **Disk:** the Go build cache grew to 47 GB and filled the disk. `find ~/.cache/go-build -type f -mmin +120 -delete` is safe while tests run.
 - **Environment:** `bash .autopilot/setup.sh && source ~/.odyssey-auto/env.sh`. The host exports AWS credentials; `env.sh` unsets them, never use them.
@@ -20,6 +20,7 @@ STATUS: RUNNING
 | Tool | Use |
 |---|---|
 | `go run ./scripts/integration -run '<regexp>'` | Every tagged suite on private database clones; fails on a skip. About 90 seconds for all |
+| `ODYSSEY_DUMP_ROUTES=1 RELEASE_PROFILE=... odyssey` | Prints the routes of a profile. `v0.10-core` serves only those in `internal/app/core_routes.txt`: in templates ask `pathAllowed "GET /x/{id}"` before linking to anything newer |
 | `.autopilot/live.sh [profile...]` | Migrations up, down to 000146 and up; seeds twice; server, worker and `TestRegressionFlow` per profile. About 8 minutes, paced by the rate limiter. Run it in the background |
 | `TestTenantSweep` | An administrator of an empty company tries every seeded record, form and list of another |
 | `TestScopedProfileSweep`, `TestAccessSweep*` | Every route per profile: anonymous, without permission, with permissions held in another company |

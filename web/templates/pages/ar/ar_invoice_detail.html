@@ -150,7 +150,7 @@
                             <td class="numeric-right">{{ formatCurrency .Currency .Amount }}{{ if .Refunded }}<br><small class="text-muted"><span>Dikembalikan / Refunded</span> <span>{{ formatCurrency .Currency .Refunded }}</span></small>{{ end }}</td>
                             <td>
                                 {{ if .URL }}<a class="btn btn--secondary btn--sm" href="{{ .URL }}" rel="noopener noreferrer" target="_blank">Buka halaman pembayaran / Open payment page</a>{{ end }}
-                                {{ if .Refundable }}
+                                {{ if and .Refundable (pathAllowed "POST /finance/ar/invoices/{id}/online-payments/{paymentID}/refund") }}
                                 <form method="post" action="/finance/ar/invoices/{{ $inv.ID }}/online-payments/{{ .ID }}/refund" class="inline-form" data-confirm="Kembalikan dana ke pelanggan? / Give the money back to the customer?">
                                     <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
                                     <input class="form-input" name="amount" inputmode="decimal" aria-label="Jumlah, kosongkan untuk semuanya / Amount, leave empty for all of it" placeholder="Semua / All">

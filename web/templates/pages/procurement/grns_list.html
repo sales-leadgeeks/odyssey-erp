@@ -76,7 +76,7 @@
                         {{ range .Data.GRNs }}
                         <tr>
                             <td>
-                                <a href="/procurement/grns/{{ .ID }}" class="link font-medium">{{ .Number }}</a>
+                                {{ if pathAllowed "GET /procurement/grns/{id}" }}<a href="/procurement/grns/{{ .ID }}" class="link font-medium">{{ .Number }}</a>{{ else }}<span class="font-medium">{{ .Number }}</span>{{ end }}
                             </td>
                             <td>{{ if .PONumber }}{{ .PONumber }}{{ else }}-{{ end }}</td>
                             <td>
@@ -84,7 +84,7 @@
                             </td>
                             <td>{{ if .WarehouseName }}{{ .WarehouseName }}{{ else }}-{{ end }}</td>
                             <td>
-                                {{ if eq .Status "DRAFT" }}<span class="badge badge--secondary">Draft</span>{{ end }}
+                                {{ if eq .Status "DRAFT" }}<span class="badge badge--secondary">Draft</span>{{ if not (pathAllowed "GET /procurement/grns/{id}") }}<form method="post" action="/procurement/grns/{{ .ID }}/post" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button type="submit" class="btn btn--primary btn--sm">Posting / Post</button></form>{{ end }}{{ end }}
                                 {{ if eq .Status "POSTED" }}<span class="badge badge--success">Posted</span>{{ end }}
                                 {{ if eq .Status "CANCELLED" }}<span class="badge badge--danger">Cancelled</span>{{ end }}
                             </td>

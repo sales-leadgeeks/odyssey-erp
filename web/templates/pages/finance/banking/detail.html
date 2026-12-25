@@ -6,7 +6,7 @@
     <header class="page-header">
         <div class="page-header__content">
             <h1 class="page-title">{{ $a.Name }}</h1>
-            <p class="page-subtitle">{{ $a.AccountNumber }} · <a href="/accounting/coa/{{ $a.GLAccountID }}/edit">{{ $a.GLAccount }}</a> · <span>Saldo / Balance</span> {{ formatCurrency $a.Currency $s.Balance }}</p>
+            <p class="page-subtitle">{{ $a.AccountNumber }} · {{ if pathAllowed "GET /accounting/coa/{id}/edit" }}<a href="/accounting/coa/{{ $a.GLAccountID }}/edit">{{ $a.GLAccount }}</a>{{ else }}{{ $a.GLAccount }}{{ end }} · <span>Saldo / Balance</span> {{ formatCurrency $a.Currency $s.Balance }}</p>
         </div>
         <div class="page-header__actions"><a class="btn btn--secondary" href="/finance/banking/accounts">Semua rekening / All accounts</a></div>
     </header>

@@ -23,9 +23,9 @@ func TestAPExceptionLinksFollowReleaseProfile(t *testing.T) {
 		options []view.Option
 		want    bool
 	}{
-		{name: "v0.10-core", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileV010Core.AllowsPath)}, want: false},
-		{name: "v0.11-finance", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileV011Finance.AllowsPath)}, want: true},
-		{name: "full", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileFull.AllowsPath)}, want: true},
+		{name: "v0.10-core", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileV010Core.Offers)}, want: false},
+		{name: "v0.11-finance", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileV011Finance.Offers)}, want: true},
+		{name: "full", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileFull.Offers)}, want: true},
 		{name: "no profile", want: true},
 	}
 
@@ -66,9 +66,9 @@ func TestQMSLinksFollowReleaseProfile(t *testing.T) {
 		options []view.Option
 		want    bool
 	}{
-		{name: "v0.10-core", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileV010Core.AllowsPath)}, want: false},
-		{name: "v0.11-finance", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileV011Finance.AllowsPath)}, want: false},
-		{name: "full", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileFull.AllowsPath)}, want: true},
+		{name: "v0.10-core", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileV010Core.Offers)}, want: false},
+		{name: "v0.11-finance", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileV011Finance.Offers)}, want: false},
+		{name: "full", options: []view.Option{view.WithPathAllowed(app.ReleaseProfileFull.Offers)}, want: true},
 		{name: "no profile", want: true},
 	}
 

@@ -193,7 +193,7 @@
         <div class="header">
             <h1 id="pageTitle">Welcome back, Partner!</h1>
             {{ if gt (len .Data.Memberships) 1 }}
-            <form method="post" action="/portal/company">
+            {{ if pathAllowed "POST /portal/company" }}<form method="post" action="/portal/company">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
                 <label>Perusahaan / Company
                     <select name="company_id" class="form-select">
@@ -201,7 +201,7 @@
                     </select>
                 </label>
                 <button type="submit" class="btn btn-sm">Pilih / Select</button>
-            </form>
+            </form>{{ end }}
             {{ end }}
             <div class="user-profile">
                 <span>Jane Doe</span>

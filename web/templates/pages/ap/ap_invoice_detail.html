@@ -32,7 +32,7 @@
             <div>
                 <p><strong>Supplier:</strong> {{if $inv.SupplierName}}{{$inv.SupplierName}}{{else}}Supplier #{{$inv.SupplierID}}{{end}}</p>
                 {{if $inv.GRNID}}
-                <p><strong>GRN:</strong> <a href="/procurement/grns/{{$inv.GRNID}}">{{$inv.GRNID}}</a></p>
+                <p><strong>GRN:</strong> {{ if pathAllowed "GET /procurement/grns/{id}" }}<a href="/procurement/grns/{{$inv.GRNID}}">{{$inv.GRNID}}</a>{{ else }}{{$inv.GRNID}}{{ end }}</p>
                 {{end}}
                 {{if $inv.POID}}
                 <p><strong>PO:</strong> {{$inv.POID}}</p>

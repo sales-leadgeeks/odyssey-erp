@@ -205,15 +205,29 @@ func (h *Handler) onPeriod(do change) change {
 	}
 }
 
+// address is where a run is shown.
+func (h *Handler) address(run int64) string {
+	if !h.pages {
+		return "/payroll"
+	}
+	return fmt.Sprintf("/payroll/%d", run)
+}
+
 // act serves a button or form on the page of a run.
 func (h *Handler) act(done string, do change) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if err := do(r, payrollCompanyID(r), payrollUserID(r), h.id(r)); err != nil {
+		err := do(r, payrollCompanyID(r), payrollUserID(r), h.id(r))
+		if err != nil && h.pages {
 			h.run(w, r, err)
 			return
 		}
-		say(r, "success", done)
-		http.Redirect(w, r, fmt.Sprintf("/payroll/%d", h.id(r)), http.StatusSeeOther)
+		if err != nil {
+			h.logger.Warn("payroll action refused", slog.String("path", r.URL.Path), slog.Any("error", err))
+			say(r, "error", explain(err))
+		} else {
+			say(r, "success", done)
+		}
+		http.Redirect(w, r, h.address(h.id(r)), http.StatusSeeOther)
 	}
 }
 
@@ -254,7 +268,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	} else {
 		say(r, "success", "Penggajian dibuat dan dihitung / The payroll was created and calculated")
 	}
-	http.Redirect(w, r, fmt.Sprintf("/payroll/%d", run.ID), http.StatusSeeOther)
+	http.Redirect(w, r, h.address(run.ID), http.StatusSeeOther)
 }
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
@@ -271,7 +285,16 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 			open = append(open, period)
 		}
 	}
-	h.render(w, r, "runs", "Penggajian / Payroll", map[string]any{"Runs": runs, "Open": open, "Ready": settings.Ready()}, nil)
+	figures := map[int64]string{} // where the list is the only page
+	for _, run := range runs {
+		if h.pages || run.Status != StatusDraft {
+			continue
+		}
+		if figures[run.ID], err = h.repo.Figures(r.Context(), run.ID); err != nil {
+			h.logger.Error("figures of a payroll", slog.Int64("run_id", run.ID), slog.Any("error", err))
+		}
+	}
+	h.render(w, r, "runs", "Penggajian / Payroll", map[string]any{"Runs": runs, "Open": open, "Ready": settings.Ready(), "Figures": figures}, nil)
 }
 
 // run shows a run, and after a mistake what was typed.

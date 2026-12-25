@@ -43,6 +43,14 @@ func (h *Handler) SetForms(offered *choices.Service, repository *Repository) {
 // OfferOrderPages lets each order have a page of its own.
 func (h *Handler) OfferOrderPages() { h.details = true }
 
+// receiptPage is where a goods receipt is shown: v0.10-core has only the list.
+func (h *Handler) receiptPage(id int64) string {
+	if !h.details {
+		return "/procurement/grns"
+	}
+	return "/procurement/grns/" + strconv.FormatInt(id, 10)
+}
+
 // DocumentSender queues a document email and returns its recipient
 // (docmail.Sender).
 type DocumentSender interface {
@@ -376,7 +384,7 @@ func (h *Handler) postGRN(w http.ResponseWriter, r *http.Request) {
 		h.grnPage(w, r, shared.UserSafeMessage(err), http.StatusBadRequest)
 		return
 	}
-	h.redirectWithFlash(w, r, "/procurement/grns/"+strconv.FormatInt(id, 10), "success", "GRN diposting")
+	h.redirectWithFlash(w, r, h.receiptPage(id), "success", "GRN diposting")
 }
 
 func (h *Handler) cancelReceipt(w http.ResponseWriter, r *http.Request) {

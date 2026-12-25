@@ -95,7 +95,8 @@ func formatMoment(v any, layout string) string {
 
 // WithPathAllowed sets the predicate behind the pathAllowed template function,
 // which templates use to leave out links to routes the active release profile
-// answers with 404. Without it every path is allowed.
+// answers with 404. It gets a path, or a method and a pattern: "GET /payroll/{id}". Without it every
+// path is allowed.
 func WithPathAllowed(allowed func(path string) bool) Option {
 	return func(o *engineOptions) { o.pathAllowed = allowed }
 }

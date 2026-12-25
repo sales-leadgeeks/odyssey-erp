@@ -5,7 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 )
 
 func TestParseReleaseProfile(t *testing.T) {
@@ -219,6 +222,51 @@ func TestWorkspaceFieldsExposeBlockedPrefixesForCoreOnly(t *testing.T) {
 	} {
 		if _, present := encode(name, profile)["blockedPathPrefixes"]; present {
 			t.Errorf("%s must not expose blockedPathPrefixes", name)
+		}
+	}
+}
+
+// TestCoreServesWhatItWasReleasedWith: a route that a later module adds under a prefix of v0.10-core belongs to
+// the other profiles.
+func TestCoreServesWhatItWasReleasedWith(t *testing.T) {
+	for route, core := range map[string]bool{
+		"GET /payroll":               true,
+		"POST /payroll/{id}/submit":  true,
+		"GET /payroll/{id}":          false,
+		"GET /payroll/settings":      false,
+		"GET /accounting/coa":        true,
+		"POST /accounting/coa":       false,
+		"/payroll":                   true,
+		"/finance/treasury/x":        false,
+		"GET /procurement/grns/{id}": false,
+	} {
+		if got := ReleaseProfileV010Core.Offers(route); got != core {
+			t.Errorf("core offers %q: %v, want %v", route, got, core)
+		}
+		if strings.HasPrefix(route, "/finance/treasury") {
+			continue
+		}
+		if !ReleaseProfileV011Finance.Offers(route) || !ReleaseProfileFull.Offers(route) {
+			t.Errorf("a later profile does not offer %q", route)
+		}
+	}
+
+	// The middleware asks for the route that the request takes, not only for its path.
+	router := chi.NewRouter()
+	router.Use(ReleaseProfileMiddleware("v0.10-core"))
+	router.Route("/payroll", func(r chi.Router) {
+		ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+		r.Get("/", ok)
+		r.Get("/{id}", ok)
+		r.Get("/settings", ok)
+		r.Post("/{id}/submit", ok)
+	})
+	for request, want := range map[string]int{"GET /payroll": 200, "GET /payroll/": 200, "GET /payroll/7": 404, "GET /payroll/settings": 404, "POST /payroll/7/submit": 200, "GET /payroll/7/submit": 405} {
+		method, path, _ := strings.Cut(request, " ")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+		if w.Code != want {
+			t.Errorf("%s: %d, want %d", request, w.Code, want)
 		}
 	}
 }

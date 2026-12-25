@@ -78,6 +78,11 @@ func lockDraft(ctx context.Context, tx pgx.Tx, runID int64) error {
 	return err
 }
 
+// Figures identifies what the lines of a run say, for whoever submits it.
+func (r *Repository) Figures(ctx context.Context, runID int64) (string, error) {
+	return figures(ctx, r.pool, runID)
+}
+
 // figures identifies what a run says; it is empty while there is nothing.
 func figures(ctx context.Context, q rowQuerier, runID int64) (sum string, err error) {
 	err = q.QueryRow(ctx, `SELECT COALESCE(MD5(STRING_AGG(employee_id||':'||COALESCE(department_id,0)||breakdown::text,',' ORDER BY employee_id)),'') FROM payroll_run_lines WHERE run_id=$1`, runID).Scan(&sum)
