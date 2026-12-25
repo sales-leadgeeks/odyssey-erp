@@ -931,7 +931,7 @@ func (h *Handler) receiveSubcontractOperation(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNoContent)
 }
 func (h *Handler) qualityPage(w http.ResponseWriter, r *http.Request) {
-	overview.Handler(productionQuality, h.pool, h.templates, h.csrf, slog.Default())(w, r)
+	overview.Handler(productionQuality, h.pool, h.templates, h.csrf, h.rbac, slog.Default())(w, r)
 }
 
 func (h *Handler) analyticsDashboard(w http.ResponseWriter, r *http.Request) {

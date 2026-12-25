@@ -199,7 +199,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   warehouse page picks, packs and ships waves (see [Warehouse operations](guides/wms.md)); the others
   show what is open, late or out of limits in the company. `/documents/workspace` leads to the library.
 - Picking: several scanners lost counts of each other, a delivery order named for a task was ignored, and
-  goods could be marked as shipped before their delivery order took them out of stock.
+  goods could be marked as shipped before their delivery order took them out of stock. Scans count only once
+  the wave is released, which programs that send JSON have to do first.
 - Approved expense claims are posted and paid (`/hr/expenses/payments`, permission `hr.expense.pay`, see
   [expense claims](guides/expense-claims.md)). They stopped at the approval, reached no ledger, and nobody
   could see which were paid. Nothing is posted before a company names the account for it.

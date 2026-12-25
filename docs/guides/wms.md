@@ -7,14 +7,16 @@ Looking takes `wms.view`, doing takes `wms.manage`. Scanners and other programs 
 
 1. **Make a wave** for a warehouse. Its number is automatic if none is given.
 2. **Add delivery orders** of that warehouse, drafts or confirmed ones; each product becomes a task. A delivery
-   order is in one wave at a time. A product can be added alone, by its SKU.
+   order is in one wave at a time. A product can be added alone, by its SKU. If the delivery order changes, the
+   page says so and renews its tasks.
 3. **Release** the wave. Scans count only from then on.
 4. **Scan** the SKU or a registered barcode with the quantity. One submission counts once, however often it
    is sent, and several people can pick the same task.
 5. **Pack**, or end the task as **short** if less was found; a task of which nothing was found is cancelled.
 6. **Ship**. The goods of a delivery order leave the stock when that is confirmed, so it has to be confirmed
    first. The goods of a single product leave the stock here.
-7. **Complete** the wave once every task is packed, shipped or cancelled.
+7. **Complete** the wave once every task is shipped or cancelled, or packed for a delivery order. A wave of
+   which nothing was picked can be cancelled.
 
 What was picked short does not change the delivery order; correct its quantity before it is confirmed.
 

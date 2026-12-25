@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -48,9 +49,11 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermWMSManage), asForm)
 		r.Post("/waves", h.act(http.StatusCreated, "wms.wave.create", "Gelombang dibuat / The wave was created", h.createWave))
 		r.Post("/waves/{id}/release", h.act(http.StatusOK, "wms.wave.release", "Gelombang dilepas / The wave was released", h.moveWave(`UPDATE wms_pick_waves SET status='RELEASED',released_by=$3,released_at=NOW(),updated_at=NOW() WHERE company_id=$1 AND id=$2 AND status='DRAFT' RETURNING id,warehouse_id,number,status`)))
+		// Goods without a delivery order leave the stock when they are shipped, so they have to be.
 		r.Post("/waves/{id}/complete", h.act(http.StatusOK, "wms.wave.complete", "Gelombang selesai / The wave is complete", h.moveWave(`UPDATE wms_pick_waves SET status='COMPLETED',updated_at=NOW() WHERE company_id=$1 AND id=$2 AND $3::bigint>0 AND status='RELEASED'
-			AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks WHERE wave_id=$2 AND company_id=$1 AND status NOT IN ('PACKED','SHIPPED','CANCELLED')) RETURNING id,warehouse_id,number,status`)))
-		r.Post("/waves/{id}/cancel", h.act(http.StatusOK, "wms.wave.cancel", "Gelombang dibatalkan / The wave was cancelled", h.moveWave(`WITH wave AS (UPDATE wms_pick_waves SET status='CANCELLED',updated_at=NOW() WHERE company_id=$1 AND id=$2 AND $3::bigint>0 AND status='DRAFT' RETURNING id,warehouse_id,number,status),
+			AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks WHERE wave_id=$2 AND company_id=$1 AND status NOT IN ('SHIPPED','CANCELLED') AND (status<>'PACKED' OR delivery_order_id IS NULL)) RETURNING id,warehouse_id,number,status`)))
+		r.Post("/waves/{id}/cancel", h.act(http.StatusOK, "wms.wave.cancel", "Gelombang dibatalkan / The wave was cancelled", h.moveWave(`WITH wave AS (UPDATE wms_pick_waves SET status='CANCELLED',updated_at=NOW() WHERE company_id=$1 AND id=$2 AND $3::bigint>0
+				AND (status='DRAFT' OR status='RELEASED' AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks WHERE wave_id=$2 AND company_id=$1 AND status NOT IN ('OPEN','CANCELLED'))) RETURNING id,warehouse_id,number,status),
 			tasks AS (UPDATE wms_pick_tasks SET status='CANCELLED',updated_at=NOW() WHERE company_id=$1 AND wave_id IN (SELECT id FROM wave) AND status IN ('OPEN','PICKING','SHORT','PICKED')) SELECT id,warehouse_id,number,status FROM wave`)))
 		r.Post("/bins", h.act(http.StatusCreated, "wms.bin.create", "Rak dibuat / The bin was created", h.createBin))
 		r.Post("/barcodes", h.act(http.StatusNoContent, "wms.barcode.set", "Barcode disimpan / The barcode was saved", h.createBarcode))
@@ -90,7 +93,7 @@ func quantity(raw string) float64 {
 }
 
 // jsonNames are the names of asForm.
-var jsonNames = []string{"warehouse_id", "product_id", "bin_id", "wave_id", "delivery_order_id", "source_receipt_id", "target_order_id", "sku",
+var jsonNames = []string{"warehouse_id", "product_id", "bin_id", "wave_id", "delivery_order_id", "source_receipt_id", "target_order_id", "sku", "delivery",
 	"number", "code", "name", "type", "status", "barcode", "idempotency_key", "capacity", "quantity", "requested_qty", "short"}
 
 func sentAsForm(r *http.Request) bool {
@@ -106,20 +109,18 @@ func asForm(next http.Handler) http.Handler {
 			return
 		}
 		body := map[string]any{}
-		if r.ContentLength != 0 {
-			decoder := json.NewDecoder(r.Body)
-			decoder.UseNumber()
-			if err := decoder.Decode(&body); err != nil {
-				http.Error(w, "invalid JSON", http.StatusBadRequest)
-				return
-			}
+		decoder := json.NewDecoder(r.Body)
+		decoder.UseNumber()
+		if err := decoder.Decode(&body); err != nil && !errors.Is(err, io.EOF) { // a step needs no body
+			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
 		}
 		plain := func(name string) string { return strings.ToLower(strings.ReplaceAll(name, "_", "")) }
 		values := url.Values{}
 		for name, value := range body {
 			for _, known := range jsonNames {
 				if value != nil && plain(name) == plain(known) {
-					values.Set(known, fmt.Sprint(value))
+					values.Set(known, written(value))
 				}
 			}
 		}
@@ -129,6 +130,23 @@ func asForm(next http.Handler) http.Handler {
 		r.PostForm, r.Form = values, values
 		next.ServeHTTP(w, r)
 	})
+}
+
+// written is a value of JSON as somebody would type it: 1e0 is 1, and 0.30000000000000004 is 0.3.
+func written(value any) string {
+	n, ok := value.(json.Number)
+	if !ok {
+		return fmt.Sprint(value)
+	}
+	if _, err := n.Int64(); err == nil {
+		return n.String()
+	}
+	f, err := n.Float64()
+	if err != nil {
+		return n.String()
+	}
+	text := strings.TrimRight(strconv.FormatFloat(f, 'f', 10, 64), "0")
+	return strings.TrimSuffix(text, ".")
 }
 
 // act does what somebody asks for. A form goes back to the page with a message; a program gets the result, or
@@ -151,7 +169,7 @@ func (h *Handler) act(status int, action, done string, do func(context.Context, 
 			err = shared.NewValidationError("", "Sudah ada yang bernama demikian / There is one of that name already")
 		}
 		if err == nil && action != "" {
-			if err := shared.RecordAudit(ctx, h.pool, shared.AuditLog{CompanyID: company, ActorID: user, Action: action, Entity: "wms", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"fields": withoutToken(r.PostForm)}}); err != nil {
+			if err := shared.RecordAudit(ctx, h.pool, shared.AuditLog{CompanyID: company, ActorID: user, Action: action, Entity: "wms_" + strings.Split(action, ".")[1], EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"fields": withoutToken(r.PostForm)}}); err != nil {
 				h.logger.Error("audit "+action, slog.Any("error", err))
 			}
 		}
@@ -162,6 +180,9 @@ func (h *Handler) act(status int, action, done string, do func(context.Context, 
 			flash := shared.FlashMessage{Kind: "success", Message: done}
 			if err != nil {
 				flash = shared.FlashMessage{Kind: "error", Message: shared.UserMessage(err)}
+				if hold, held := inventory.QualityHoldMessage(err); held {
+					flash.Message = hold
+				}
 			}
 			shared.SessionFromContext(ctx).AddFlash(flash)
 			http.Redirect(w, r, "/wms/operations", http.StatusSeeOther)
@@ -222,7 +243,13 @@ func (h *Handler) createWave(ctx context.Context, q request) (int64, any, error)
 func (h *Handler) moveWave(query string) func(context.Context, request) (int64, any, error) {
 	return func(ctx context.Context, q request) (int64, any, error) {
 		var wave waveResult
-		err := h.pool.QueryRow(ctx, query, q.company, q.id, q.user).Scan(&wave.ID, &wave.WarehouseID, &wave.Number, &wave.Status)
+		err := pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
+			// Tasks that somebody is adding have to be there when the query looks.
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM wms_pick_waves WHERE id=$1 AND company_id=$2 FOR UPDATE`, q.id, q.company); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, query, q.company, q.id, q.user).Scan(&wave.ID, &wave.WarehouseID, &wave.Number, &wave.Status)
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = errWaveStep
 		}
@@ -280,15 +307,29 @@ func (h *Handler) createPickTask(ctx context.Context, q request) (int64, any, er
 		return 0, nil, err
 	}
 	wave, delivery := number(q.PostFormValue("wave_id")), number(q.PostFormValue("delivery_order_id"))
-	if delivery != 0 && product != 0 {
-		return 0, nil, shared.NewValidationError("", "Pilih surat jalan atau produk, bukan keduanya / Choose a delivery order or a product, not both")
+	if typed := strings.TrimSpace(q.PostFormValue("delivery")); typed != "" && delivery == 0 {
+		typed, _, _ = strings.Cut(typed, " · ") // the number, without the customer that the list shows
+		err := h.pool.QueryRow(ctx, `SELECT id FROM delivery_orders WHERE company_id=$1 AND UPPER(doc_number)=UPPER($2)`, q.company, typed).Scan(&delivery)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil, shared.NewValidationError("", "Surat jalan ini tidak ditemukan / This delivery order was not found")
+		}
+		if err != nil {
+			return 0, nil, err
+		}
 	}
-	if delivery != 0 {
+	if delivery != 0 && product == 0 {
 		added, err := h.repo.PickDelivery(ctx, q.company, wave, delivery)
 		return wave, map[string]int64{"tasks": added}, err
 	}
-	task, err := h.service.CreatePickTask(ctx, PickTask{CompanyID: q.company, WaveID: wave, ProductID: product, RequestedQty: quantity(q.PostFormValue("requested_qty"))})
+	task, err := h.service.CreatePickTask(ctx, PickTask{CompanyID: q.company, WaveID: wave, ProductID: product, DeliveryOrderID: idOrNil(delivery), RequestedQty: rounded(quantity(q.PostFormValue("requested_qty")))})
 	return task.ID, task, err
+}
+
+func idOrNil(id int64) *int64 {
+	if id == 0 {
+		return nil
+	}
+	return &id
 }
 
 func (h *Handler) scan(ctx context.Context, q request) (int64, any, error) {
@@ -324,18 +365,30 @@ func (h *Handler) shipTask(ctx context.Context, companyID, id, actorID int64) (P
 		if task.Status != "PACKED" {
 			return fmt.Errorf("%w: %s to SHIPPED", ErrInvalidState, task.Status)
 		}
+		if task.DeliveryOrderID != nil {
+			// Nobody changes or cancels it meanwhile.
+			var status string
+			var same bool
+			if err := tx.QueryRow(ctx, `SELECT o.status::text,COALESCE((SELECT SUM(l.quantity_to_deliver) IN (t.requested_qty,t.picked_qty) FROM delivery_order_lines l WHERE l.delivery_order_id=o.id AND l.product_id=t.product_id),FALSE)
+				FROM delivery_orders o JOIN wms_pick_tasks t ON t.delivery_order_id=o.id WHERE t.id=$2 AND t.company_id=$1 FOR SHARE OF o`, companyID, id).Scan(&status, &same); err != nil {
+				return err
+			}
+			switch {
+			case status == "CANCELLED":
+				return ErrDeliveryCancelled
+			case status == "DRAFT":
+				return ErrDeliveryOpen
+			case !same:
+				return ErrDeliveryChanged
+			}
+		}
 		var warehouse int64
-		var delivery *string
 		if err := tx.QueryRow(ctx, `UPDATE wms_pick_tasks t SET status='SHIPPED', updated_at=NOW() FROM wms_pick_waves w WHERE t.id=$2 AND t.company_id=$1 AND w.id=t.wave_id
-			RETURNING COALESCE((SELECT b.warehouse_id FROM wms_bins b WHERE b.id=t.source_bin_id), w.warehouse_id), (SELECT o.status::text FROM delivery_orders o WHERE o.id=t.delivery_order_id)`, companyID, id).
-			Scan(&warehouse, &delivery); err != nil {
+			RETURNING COALESCE((SELECT b.warehouse_id FROM wms_bins b WHERE b.id=t.source_bin_id), w.warehouse_id)`, companyID, id).Scan(&warehouse); err != nil {
 			return err
 		}
 		task.Status = "SHIPPED"
-		if delivery != nil {
-			if *delivery == "DRAFT" || *delivery == "CANCELLED" {
-				return ErrDeliveryOpen
-			}
+		if task.DeliveryOrderID != nil {
 			return nil
 		}
 		if task.PickedQty <= 0 {

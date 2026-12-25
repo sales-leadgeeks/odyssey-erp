@@ -15,7 +15,10 @@
                     <td data-verbatim>{{ or .Bin "—" }}</td><td data-verbatim>{{ .SKU }} · {{ .Product }}</td><td data-verbatim>{{ if .Delivery }}{{ .Delivery }}{{ else }}—{{ end }}</td>
                     <td class="text-right">{{ formatQuantity .Picked }} dari {{ formatQuantity .Requested }} / {{ formatQuantity .Picked }} of {{ formatQuantity .Requested }}</td>
                     <td>{{ if eq .Status "OPEN" }}Belum diambil / To pick{{ else if eq .Status "PICKED" }}Sudah diambil / Picked{{ else if eq .Status "PACKED" }}Dikemas / Packed{{ else if eq .Status "SHIPPED" }}Terkirim / Shipped{{ else if eq .Status "CANCELLED" }}Dibatalkan / Cancelled{{ else }}Sedang diambil / Being picked{{ end }}</td>
-                    <td>{{ if and $manages (eq $wave.Status "RELEASED") }}
+                    <td>{{ if and $manages .DeliveryStatus (eq (deref .DeliveryStatus) "CANCELLED") }}
+                        Surat jalannya dibatalkan. / The delivery order was cancelled.
+                        <form method="post" action="/wms/pick-tasks/{{ .ID }}/pack" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="short" value="true"><button type="submit" class="btn btn--secondary btn--sm">Sudah dikembalikan ke rak / Goods are back</button></form>
+                    {{ else if and $manages (eq $wave.Status "RELEASED") }}
                         {{ if or (eq .Status "OPEN") (eq .Status "PICKING") (eq .Status "SHORT") }}
                         <form method="post" action="/wms/pick-tasks/{{ .ID }}/scan" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="idempotency_key" value="{{ .Key }}">
                             <input class="form-input" name="barcode" required autocomplete="off" placeholder="Barcode / SKU" aria-label="Barcode atau SKU / Barcode or SKU"><input class="form-input" type="number" name="quantity" min="0.0001" max="{{ .Left }}" step="any" value="{{ .Left }}" required aria-label="Jumlah / Quantity"><button type="submit" class="btn btn--primary btn--sm">Hitung / Count</button></form>
@@ -23,24 +26,27 @@
                         {{ else if eq .Status "PICKED" }}
                         <form method="post" action="/wms/pick-tasks/{{ .ID }}/pack" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary btn--sm">Kemas / Pack</button></form>
                         {{ else if eq .Status "PACKED" }}
-                        {{ if .DeliveryOpen }}Konfirmasikan surat jalannya dahulu / Confirm the delivery order first{{ else }}
+                        {{ if and .DeliveryStatus (eq (deref .DeliveryStatus) "DRAFT") }}Konfirmasikan surat jalannya dahulu / Confirm the delivery order first{{ else }}
                         <form method="post" action="/wms/pick-tasks/{{ .ID }}/ship" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary btn--sm">Kirim / Ship</button></form>{{ end }}
                         {{ end }}
                     {{ end }}</td></tr>
                 {{ else }}<tr><td colspan="6" class="table-empty">Belum ada tugas / No tasks yet</td></tr>{{ end }}</tbody>
             </table></div>
+            {{ if .Done }}<p class="mt-4">{{ .Done }} tugas selesai / {{ .Done }} tasks finished</p>{{ end }}
+            {{ if .More }}<p class="mt-4">{{ .More }} tugas lagi tampil setelah yang ini selesai / {{ .More }} more tasks follow when these are done</p>{{ end }}
+            {{ range .Changed }}<div class="alert alert-warning mt-4" role="status"><span data-verbatim>{{ .Code }}</span>: <span>isinya sudah berubah / its contents have changed</span>
+                {{ if $manages }}<form method="post" action="/wms/pick-tasks" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="wave_id" value="{{ $wave.ID }}"><input type="hidden" name="delivery_order_id" value="{{ .ID }}"><button type="submit" class="btn btn--secondary btn--sm">Perbarui tugasnya / Renew its tasks</button></form>{{ end }}</div>{{ end }}
             {{ if $manages }}
             <div class="form-grid mt-4">
-                {{ if .Deliveries }}<form method="post" action="/wms/pick-tasks" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="wave_id" value="{{ .ID }}">
-                    <select class="form-select" name="delivery_order_id" required aria-label="Surat jalan / Delivery order"><option value="">Surat jalan / Delivery order</option>{{ range .Deliveries }}<option value="{{ .ID }}">{{ .Code }} · {{ .Name }}</option>{{ end }}</select><button type="submit" class="btn btn--secondary btn--sm">Tambah / Add</button></form>{{ end }}
+                <form method="post" action="/wms/pick-tasks" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="wave_id" value="{{ .ID }}">
+                    <input class="form-input" name="delivery" list="deliveries-{{ .ID }}" required autocomplete="off" placeholder="Nomor surat jalan / Number of a delivery order" aria-label="Surat jalan / Delivery order"><datalist id="deliveries-{{ .ID }}">{{ range .Deliveries }}<option value="{{ .Code }} · {{ .Name }}"></option>{{ end }}</datalist><button type="submit" class="btn btn--secondary btn--sm">Tambah / Add</button></form>
                 <form method="post" action="/wms/pick-tasks" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="wave_id" value="{{ .ID }}">
                     <input class="form-input" name="sku" required placeholder="SKU" aria-label="SKU"><input class="form-input" type="number" name="requested_qty" min="0.0001" step="any" required placeholder="Jumlah / Quantity" aria-label="Jumlah / Quantity"><button type="submit" class="btn btn--secondary btn--sm">Tambah / Add</button></form>
             </div>
             <div class="mt-4">
-                {{ if eq .Status "DRAFT" }}
-                {{ if .Tasks }}<form method="post" action="/wms/waves/{{ .ID }}/release" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Lepas untuk diambil / Release for picking</button></form>{{ end }}
-                <form method="post" action="/wms/waves/{{ .ID }}/cancel" class="inline-form" data-confirm="Batalkan gelombang ini? / Cancel this wave?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Batalkan / Cancel</button></form>
-                {{ else if .Ready }}<form method="post" action="/wms/waves/{{ .ID }}/complete" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Selesaikan / Complete</button></form>{{ end }}
+                {{ if .Ready }}<form method="post" action="/wms/waves/{{ .ID }}/complete" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Selesaikan / Complete</button></form>{{ end }}
+                {{ if and (eq .Status "DRAFT") .Tasks }}<form method="post" action="/wms/waves/{{ .ID }}/release" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Lepas untuk diambil / Release for picking</button></form>{{ end }}
+                {{ if or (eq .Status "DRAFT") .Untouched }}<form method="post" action="/wms/waves/{{ .ID }}/cancel" class="inline-form" data-confirm="Batalkan gelombang ini? / Cancel this wave?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Batalkan / Cancel</button></form>{{ end }}
             </div>
             {{ end }}
         </section>
@@ -92,7 +98,7 @@
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="machines">
                 <thead><tr><th>Nama / Name</th><th>Jenis / Kind</th><th>Status</th></tr></thead>
                 <tbody>{{ range $board.Machines }}<tr><td data-verbatim>{{ .Name }}</td><td data-verbatim>{{ .Kind }}</td>
-                    <td><form method="post" action="/wms/mhe/{{ .ID }}/status" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><select class="form-select" name="status" data-bilingual aria-label="Status"{{ if not $manages }} disabled{{ end }}><option value="ACTIVE"{{ if eq .Status "ACTIVE" }} selected{{ end }}>Siap / Ready</option><option value="MAINTENANCE"{{ if eq .Status "MAINTENANCE" }} selected{{ end }}>Dirawat / In maintenance</option><option value="OFFLINE"{{ if eq .Status "OFFLINE" }} selected{{ end }}>Tidak dipakai / Out of use</option></select>{{ if $manages }}<button type="submit" class="btn btn--secondary btn--sm">Simpan / Save</button>{{ end }}</form></td></tr>
+                    <td><form method="post" action="/wms/mhe/{{ .ID }}/status" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><select class="form-select" name="status" aria-label="Status"{{ if not $manages }} disabled{{ end }}><option data-bilingual value="ACTIVE"{{ if eq .Status "ACTIVE" }} selected{{ end }}>Siap / Ready</option><option data-bilingual value="MAINTENANCE"{{ if eq .Status "MAINTENANCE" }} selected{{ end }}>Dirawat / In maintenance</option><option data-bilingual value="OFFLINE"{{ if eq .Status "OFFLINE" }} selected{{ end }}>Tidak dipakai / Out of use</option></select>{{ if $manages }}<button type="submit" class="btn btn--secondary btn--sm">Simpan / Save</button>{{ end }}</form></td></tr>
                 {{ else }}<tr><td colspan="3" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
             </table></div>
             {{ if $manages }}<form method="post" action="/wms/mhe" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="name" maxlength="255" required placeholder="Nama / Name" aria-label="Nama / Name"><input class="form-input" name="type" maxlength="100" required placeholder="Jenis, mis. forklift / Kind, e.g. forklift" aria-label="Jenis / Kind"><button type="submit" class="btn btn--secondary btn--sm">Tambah / Add</button></form>{{ end }}

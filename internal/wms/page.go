@@ -19,15 +19,21 @@ import (
 type WaveRow struct {
 	ID, WarehouseID           int64
 	Number, Status, Warehouse string
+	Done, More                int64 // tasks that are finished, and open ones that are not shown
 	Tasks                     []TaskRow
-	Deliveries                []choices.Option
+	Changed                   []choices.Option // delivery orders that no longer ask for what the tasks do
+	Deliveries                []choices.Option // some that it can still take, the newest first
+	Unshipped                 bool             // goods without a delivery order that are packed, so still in stock
 }
 
 // Ready says that every task of the wave is dealt with.
 func (w WaveRow) Ready() bool {
-	return len(w.Tasks) > 0 && !slices.ContainsFunc(w.Tasks, func(t TaskRow) bool {
-		return t.Status != "PACKED" && t.Status != "SHIPPED" && t.Status != "CANCELLED"
-	})
+	return w.Done+int64(len(w.Tasks)) > 0 && w.More == 0 && !w.Unshipped && !slices.ContainsFunc(w.Tasks, func(t TaskRow) bool { return t.Status != "PACKED" })
+}
+
+// Untouched says that nothing was picked for the wave, so it can still be cancelled.
+func (w WaveRow) Untouched() bool {
+	return w.More == 0 && w.Done == 0 && !slices.ContainsFunc(w.Tasks, func(t TaskRow) bool { return t.Status != "OPEN" })
 }
 
 // TaskRow is what to pick for a wave.
@@ -37,7 +43,7 @@ type TaskRow struct {
 	Delivery          *string
 	Requested, Picked string
 	Left, Status      string
-	DeliveryOpen      bool // the delivery order is not confirmed, so nothing is shipped yet
+	DeliveryStatus    *string
 }
 
 // Key makes a scan count once, however often the form is sent.
@@ -83,43 +89,74 @@ func rowsOf[T any](ctx context.Context, h *Handler, query string, args ...any) (
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[T])
 }
 
+// How much the page shows at once: waves, and open tasks of each.
+const (
+	shownWaves = 30
+	shownTasks = 300
+)
+
 func (h *Handler) board(ctx context.Context, companyID int64) (b Board, err error) {
 	var errs [7]error
 	type wave struct {
 		ID, WarehouseID           int64
 		Number, Status, Warehouse string
+		Done, Open                int64
+		Unshipped                 bool
 	}
-	waves, err := rowsOf[wave](ctx, h, `SELECT v.id,v.warehouse_id,v.number,v.status,w.name FROM wms_pick_waves v JOIN warehouses w ON w.id=v.warehouse_id WHERE v.company_id=$1 AND v.status IN ('DRAFT','RELEASED') ORDER BY v.status DESC,v.id LIMIT 50`, companyID)
+	waves, err := rowsOf[wave](ctx, h, `SELECT v.id,v.warehouse_id,v.number,v.status,w.name,COALESCE(t.done,0),COALESCE(t.open,0),COALESCE(t.unshipped,FALSE) FROM wms_pick_waves v JOIN warehouses w ON w.id=v.warehouse_id
+			LEFT JOIN LATERAL (SELECT COUNT(*) FILTER (WHERE x.status IN ('SHIPPED','CANCELLED')) AS done,COUNT(*) FILTER (WHERE x.status NOT IN ('SHIPPED','CANCELLED')) AS open,BOOL_OR(x.status='PACKED' AND x.delivery_order_id IS NULL) AS unshipped FROM wms_pick_tasks x WHERE x.wave_id=v.id) t ON TRUE
+		WHERE v.company_id=$1 AND v.status IN ('DRAFT','RELEASED') ORDER BY v.status DESC,v.id LIMIT $2`, companyID, shownWaves)
 	if err != nil {
 		return b, err
 	}
-	tasks, err := rowsOf[TaskRow](ctx, h, `SELECT t.id,t.wave_id,p.sku,p.name,COALESCE(n.code,''),o.doc_number,TRIM_SCALE(t.requested_qty)::text,TRIM_SCALE(t.picked_qty)::text,TRIM_SCALE(t.requested_qty-t.picked_qty)::text,t.status,COALESCE(o.status IN ('DRAFT','CANCELLED'),FALSE)
-		FROM wms_pick_tasks t JOIN wms_pick_waves v ON v.id=t.wave_id AND v.status IN ('DRAFT','RELEASED') JOIN products p ON p.id=t.product_id
-			LEFT JOIN wms_bins n ON n.id=COALESCE(t.source_bin_id,(SELECT MIN(a.bin_id) FROM wms_putaway_tasks a JOIN wms_bins x ON x.id=a.bin_id AND x.warehouse_id=v.warehouse_id AND x.active WHERE a.company_id=t.company_id AND a.product_id=t.product_id AND a.status='COMPLETED'))
-			LEFT JOIN delivery_orders o ON o.id=t.delivery_order_id
-		WHERE t.company_id=$1 ORDER BY n.code NULLS LAST,p.sku,t.id LIMIT 1000`, companyID)
+	ids := make([]int64, len(waves))
+	for i, v := range waves {
+		ids[i] = v.ID
+	}
+	// What is finished needs nobody; it is only counted.
+	tasks, err := rowsOf[TaskRow](ctx, h, `SELECT id,wave_id,sku,name,bin,delivery,requested,picked,rest,status,delivery_status FROM (
+			SELECT t.id,t.wave_id,p.sku,p.name,COALESCE(n.code,'') AS bin,o.doc_number AS delivery,TRIM_SCALE(t.requested_qty)::text AS requested,TRIM_SCALE(t.picked_qty)::text AS picked,TRIM_SCALE(t.requested_qty-t.picked_qty)::text AS rest,t.status,o.status::text AS delivery_status,
+				ROW_NUMBER() OVER (PARTITION BY t.wave_id ORDER BY n.code NULLS LAST,p.sku,t.id) AS place
+			FROM wms_pick_tasks t JOIN wms_pick_waves v ON v.id=t.wave_id JOIN products p ON p.id=t.product_id LEFT JOIN delivery_orders o ON o.id=t.delivery_order_id
+				LEFT JOIN LATERAL (SELECT x.code FROM wms_bins x WHERE x.id=COALESCE(t.source_bin_id,(SELECT MIN(a.bin_id) FROM wms_putaway_tasks a JOIN wms_bins y ON y.id=a.bin_id AND y.warehouse_id=v.warehouse_id AND y.active WHERE a.company_id=t.company_id AND a.product_id=t.product_id AND a.status='COMPLETED'))) n ON TRUE
+			WHERE t.wave_id=ANY($1) AND t.company_id=$2 AND t.status NOT IN ('SHIPPED','CANCELLED')) found WHERE place<=$3 ORDER BY wave_id,place`, ids, companyID, shownTasks)
 	if err != nil {
 		return b, err
 	}
 	type delivery struct {
-		ID, WarehouseID int64
-		Number, Name    string
+		Wave         int64
+		ID           int64
+		Number, Name string
 	}
-	deliveries, err := rowsOf[delivery](ctx, h, `SELECT o.id,o.warehouse_id,o.doc_number,c.name FROM delivery_orders o JOIN customers c ON c.id=o.customer_id
-		WHERE o.company_id=$1 AND o.status IN ('DRAFT','CONFIRMED') AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks t WHERE t.delivery_order_id=o.id AND t.status<>'CANCELLED') ORDER BY o.delivery_date,o.id LIMIT 200`, companyID)
+	deliveries, err := rowsOf[delivery](ctx, h, `SELECT v.id,d.id,d.doc_number,d.name FROM wms_pick_waves v CROSS JOIN LATERAL (SELECT o.id,o.doc_number,c.name FROM delivery_orders o JOIN customers c ON c.id=o.customer_id
+			WHERE o.company_id=v.company_id AND o.warehouse_id=v.warehouse_id AND o.status IN ('DRAFT','CONFIRMED') AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks t WHERE t.delivery_order_id=o.id AND t.status<>'CANCELLED') ORDER BY o.id DESC LIMIT 100) d
+		WHERE v.id=ANY($1) AND v.company_id=$2`, ids, companyID)
+	if err != nil {
+		return b, err
+	}
+	changed, err := rowsOf[delivery](ctx, h, `SELECT w.wave_id,o.id,o.doc_number,'' FROM (SELECT DISTINCT wave_id,delivery_order_id FROM wms_pick_tasks WHERE wave_id=ANY($1) AND company_id=$2 AND delivery_order_id IS NOT NULL AND status NOT IN ('SHIPPED','CANCELLED')) w
+			JOIN delivery_orders o ON o.id=w.delivery_order_id AND o.status IN ('DRAFT','CONFIRMED')
+		WHERE EXISTS (SELECT 1 FROM (SELECT product_id,SUM(quantity_to_deliver) AS quantity FROM delivery_order_lines WHERE delivery_order_id=o.id GROUP BY 1) l
+			FULL JOIN (SELECT product_id,SUM(requested_qty) AS quantity,SUM(picked_qty) AS picked FROM wms_pick_tasks WHERE wave_id=w.wave_id AND delivery_order_id=o.id AND status<>'CANCELLED' GROUP BY 1) t USING (product_id)
+			WHERE l.quantity IS NULL OR t.quantity IS NULL OR l.quantity NOT IN (t.quantity,t.picked)) ORDER BY o.id`, ids, companyID)
 	if err != nil {
 		return b, err
 	}
 	for _, v := range waves {
-		row := WaveRow{ID: v.ID, WarehouseID: v.WarehouseID, Number: v.Number, Status: v.Status, Warehouse: v.Warehouse}
+		row := WaveRow{ID: v.ID, WarehouseID: v.WarehouseID, Number: v.Number, Status: v.Status, Warehouse: v.Warehouse, Done: v.Done, More: max(v.Open-shownTasks, 0), Unshipped: v.Unshipped}
 		for _, task := range tasks {
 			if task.WaveID == v.ID {
 				row.Tasks = append(row.Tasks, task)
 			}
 		}
 		for _, d := range deliveries {
-			if d.WarehouseID == v.WarehouseID {
+			if d.Wave == v.ID {
 				row.Deliveries = append(row.Deliveries, choices.Option{ID: d.ID, Code: d.Number, Name: d.Name})
+			}
+		}
+		for _, d := range changed {
+			if d.Wave == v.ID {
+				row.Changed = append(row.Changed, choices.Option{ID: d.ID, Code: d.Number})
 			}
 		}
 		b.Waves = append(b.Waves, row)

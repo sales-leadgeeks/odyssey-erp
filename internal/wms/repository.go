@@ -72,33 +72,77 @@ func (r *SQLRepository) CreateBarcode(ctx context.Context, companyID int64, barc
 
 func (r *SQLRepository) CreatePickTask(ctx context.Context, task PickTask) (PickTask, error) {
 	var out PickTask
-	err := r.db.QueryRow(ctx, `INSERT INTO wms_pick_tasks(company_id,wave_id,product_id,requested_qty,status) SELECT $1,w.id,p.id,$4,'OPEN' FROM wms_pick_waves w JOIN products p ON p.id=$3 AND COALESCE(p.company_id,$1)=$1 WHERE w.id=$2 AND w.company_id=$1 AND w.status IN ('DRAFT','RELEASED') RETURNING id,company_id,wave_id,product_id,requested_qty,picked_qty,status`, task.CompanyID, task.WaveID, task.ProductID, task.RequestedQty).Scan(&out.ID, &out.CompanyID, &out.WaveID, &out.ProductID, &out.RequestedQty, &out.PickedQty, &out.Status)
+	err := r.withWave(ctx, task.CompanyID, task.WaveID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `INSERT INTO wms_pick_tasks(company_id,wave_id,delivery_order_id,product_id,requested_qty,status) SELECT $1,$2,o.id,p.id,$4,'OPEN' FROM products p LEFT JOIN delivery_orders o ON o.id=$5 AND o.company_id=$1
+			WHERE p.id=$3 AND COALESCE(p.company_id,$1)=$1 AND (o.id IS NOT NULL)=($5::bigint IS NOT NULL) RETURNING id,company_id,wave_id,delivery_order_id,product_id,requested_qty,picked_qty,status`, task.CompanyID, task.WaveID, task.ProductID, task.RequestedQty, task.DeliveryOrderID).
+			Scan(&out.ID, &out.CompanyID, &out.WaveID, &out.DeliveryOrderID, &out.ProductID, &out.RequestedQty, &out.PickedQty, &out.Status)
+	})
 	return out, missing(err)
 }
 
-// PickDelivery adds a task for each product of a delivery order to a wave of the same warehouse.
+// withWave locks a wave that is not over, so that nobody cancels or completes it meanwhile.
+func (r *SQLRepository) withWave(ctx context.Context, companyID, waveID int64, do func(tx pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT status FROM wms_pick_waves WHERE id=$1 AND company_id=$2 FOR UPDATE`, waveID, companyID).Scan(&status); err != nil {
+			return missing(err)
+		}
+		if status != "DRAFT" && status != "RELEASED" {
+			return ErrWaveClosed
+		}
+		return do(tx)
+	})
+}
+
+// PickDelivery makes the tasks of a wave those of a delivery order of the same warehouse: one for each
+// product. Done again it follows what has changed in the order, as long as that is less than what was
+// picked nowhere. It returns how many tasks have changed.
 func (r *SQLRepository) PickDelivery(ctx context.Context, companyID, waveID, deliveryID int64) (int64, error) {
-	var added int64
-	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+	var changed int64
+	err := r.withWave(ctx, companyID, waveID, func(tx pgx.Tx) error {
 		// Two waves must not both take it.
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM delivery_orders WHERE id=$1 AND company_id=$2 FOR NO KEY UPDATE`, deliveryID, companyID); err != nil {
+		var fits bool
+		err := tx.QueryRow(ctx, `SELECT o.status IN ('DRAFT','CONFIRMED') AND o.warehouse_id=(SELECT w.warehouse_id FROM wms_pick_waves w WHERE w.id=$3)
+				AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks t WHERE t.delivery_order_id=o.id AND t.status<>'CANCELLED' AND t.wave_id<>$3)
+			FROM delivery_orders o WHERE o.id=$1 AND o.company_id=$2 FOR NO KEY UPDATE OF o`, deliveryID, companyID, waveID).Scan(&fits)
+		if err != nil {
+			return missing(err)
+		}
+		if !fits {
+			return ErrNothingToPick
+		}
+		var less bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM wms_pick_tasks t LEFT JOIN (`+wanted+`) l ON l.product_id=t.product_id
+			WHERE t.wave_id=$2 AND t.delivery_order_id=$1 AND t.status<>'CANCELLED' AND t.picked_qty>COALESCE(l.quantity,0))`, deliveryID, waveID).Scan(&less); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO wms_pick_tasks(company_id,wave_id,delivery_order_id,product_id,requested_qty,status)
-			SELECT w.company_id,w.id,o.id,l.product_id,SUM(l.quantity_to_deliver),'OPEN'
-			FROM wms_pick_waves w JOIN delivery_orders o ON o.id=$3 AND o.company_id=w.company_id AND o.warehouse_id=w.warehouse_id AND o.status IN ('DRAFT','CONFIRMED')
-				JOIN delivery_order_lines l ON l.delivery_order_id=o.id
-			WHERE w.id=$2 AND w.company_id=$1 AND w.status IN ('DRAFT','RELEASED')
-				AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks t WHERE t.delivery_order_id=o.id AND t.status<>'CANCELLED')
-			GROUP BY w.id,o.id,l.product_id ORDER BY MIN(l.line_order)`, companyID, waveID, deliveryID)
-		added = tag.RowsAffected()
-		if err == nil && added == 0 {
-			err = ErrNothingToPick
+		if less {
+			return ErrPickedMore
 		}
-		return err
+		for _, query := range []string{
+			`UPDATE wms_pick_tasks t SET requested_qty=l.quantity,status=CASE WHEN t.picked_qty=l.quantity THEN 'PICKED' WHEN t.picked_qty>0 THEN 'PICKING' ELSE 'OPEN' END,updated_at=NOW()
+				FROM (` + wanted + `) l WHERE t.wave_id=$2 AND t.delivery_order_id=$1 AND t.product_id=l.product_id AND t.status IN ('OPEN','PICKING','SHORT','PICKED','PACKED') AND t.requested_qty<>l.quantity`,
+			`UPDATE wms_pick_tasks t SET status='CANCELLED',updated_at=NOW() WHERE t.wave_id=$2 AND t.delivery_order_id=$1 AND t.status IN ('OPEN','PICKING','SHORT') AND t.picked_qty=0
+				AND NOT EXISTS (SELECT 1 FROM delivery_order_lines l WHERE l.delivery_order_id=$1 AND l.product_id=t.product_id)`,
+			`INSERT INTO wms_pick_tasks(company_id,wave_id,delivery_order_id,product_id,requested_qty,status) SELECT w.company_id,w.id,$1,l.product_id,l.quantity,'OPEN' FROM wms_pick_waves w CROSS JOIN (` + wanted + `) l
+				WHERE w.id=$2 AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks t WHERE t.wave_id=w.id AND t.delivery_order_id=$1 AND t.product_id=l.product_id AND t.status<>'CANCELLED') ORDER BY l.line`,
+		} {
+			tag, err := tx.Exec(ctx, query, deliveryID, waveID)
+			if err != nil {
+				return err
+			}
+			changed += tag.RowsAffected()
+		}
+		if changed == 0 {
+			return ErrNothingToPick
+		}
+		return nil
 	})
-	return added, err
+	return changed, err
 }
+
+// wanted is what delivery order $1 asks for, by product.
+const wanted = `SELECT product_id,SUM(quantity_to_deliver) AS quantity,MIN(line_order) AS line FROM delivery_order_lines WHERE delivery_order_id=$1 GROUP BY product_id`
 
 func (r *SQLRepository) ResolveBarcode(ctx context.Context, companyID int64, barcode string) (BarcodeTarget, error) {
 	var target BarcodeTarget
@@ -113,7 +157,7 @@ func (r *SQLRepository) ResolveBarcode(ctx context.Context, companyID int64, bar
 
 func (r *SQLRepository) GetPickTask(ctx context.Context, companyID, taskID int64) (PickTask, error) {
 	var task PickTask
-	err := r.db.QueryRow(ctx, `SELECT t.id, t.company_id, t.wave_id, t.product_id, t.requested_qty, t.picked_qty, t.status, w.status FROM wms_pick_tasks t JOIN wms_pick_waves w ON w.id=t.wave_id WHERE t.company_id=$1 AND t.id=$2`, companyID, taskID).Scan(&task.ID, &task.CompanyID, &task.WaveID, &task.ProductID, &task.RequestedQty, &task.PickedQty, &task.Status, &task.WaveStatus)
+	err := r.db.QueryRow(ctx, `SELECT t.id, t.company_id, t.wave_id, t.product_id, t.requested_qty, t.picked_qty, t.status, w.status, t.delivery_order_id, o.status::text FROM wms_pick_tasks t JOIN wms_pick_waves w ON w.id=t.wave_id LEFT JOIN delivery_orders o ON o.id=t.delivery_order_id WHERE t.company_id=$1 AND t.id=$2`, companyID, taskID).Scan(&task.ID, &task.CompanyID, &task.WaveID, &task.ProductID, &task.RequestedQty, &task.PickedQty, &task.Status, &task.WaveStatus, &task.DeliveryOrderID, &task.DeliveryStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PickTask{}, ErrNotFound
 	}

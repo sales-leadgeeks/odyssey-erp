@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -18,13 +20,20 @@ import (
 // Page is what a module shows. Every query takes the company as $1 and returns the columns of Item.
 type Page struct {
 	Title, Subtitle string
-	Figures         string // the query for the figures: Detail is the number
+	Figures         []Figure
 	Lists           []List
+}
+
+// Figure is a number of the page: the Detail of the one row of its query.
+type Figure struct {
+	Query string
+	Needs []string // any of these permissions, those of the page that it leads to
 }
 
 // List is a table of the page.
 type List struct {
 	Title, Query string
+	Needs        []string // any of these permissions, as for a Figure
 	Items        []Item
 }
 
@@ -45,8 +54,8 @@ func items(ctx context.Context, db *pgxpool.Pool, query string, companyID int64)
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Item])
 }
 
-// Handler shows a page to whoever may open it, for the company they work in.
-func Handler(page Page, db *pgxpool.Pool, templates *view.Engine, csrf *shared.CSRFManager, logger *slog.Logger) http.HandlerFunc {
+// Handler shows a page to whoever may open it, for the company they work in, and on it what they may see.
+func Handler(page Page, db *pgxpool.Pool, templates *view.Engine, csrf *shared.CSRFManager, access rbac.Middleware, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		company, _ := shared.CompanyIDFromContext(r.Context())
 		fail := func(err error) {
@@ -61,18 +70,36 @@ func Handler(page Page, db *pgxpool.Pool, templates *view.Engine, csrf *shared.C
 			shared.WriteHTTPError(w, http.StatusServiceUnavailable, "")
 			return
 		}
-		figures, err := items(r.Context(), db, page.Figures, company)
+		granted, err := access.Granted(r)
 		if err != nil {
 			fail(err)
 			return
 		}
-		lists := make([]List, len(page.Lists))
-		for i, list := range page.Lists {
+		sees := func(needs []string) bool {
+			return slices.ContainsFunc(needs, func(p string) bool { return slices.Contains(granted, p) })
+		}
+		var figures []Item
+		for _, figure := range page.Figures {
+			if !sees(figure.Needs) {
+				continue
+			}
+			found, err := items(r.Context(), db, figure.Query, company)
+			if err != nil {
+				fail(err)
+				return
+			}
+			figures = append(figures, found...)
+		}
+		var lists []List
+		for _, list := range page.Lists {
+			if !sees(list.Needs) {
+				continue
+			}
 			if list.Items, err = items(r.Context(), db, list.Query, company); err != nil {
 				fail(fmt.Errorf("%s: %w", list.Title, err))
 				return
 			}
-			lists[i] = list
+			lists = append(lists, list)
 		}
 		data := view.TemplateData{Title: page.Title, CurrentPath: r.URL.Path, Data: map[string]any{"Page": page, "Figures": figures, "Lists": lists}}
 		if s := shared.SessionFromContext(r.Context()); s != nil {

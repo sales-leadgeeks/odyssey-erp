@@ -9,8 +9,11 @@ import (
 	"regexp"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/wms"
 )
 
 // TestAWaveIsPickedOnThePage follows delivery orders and a single product through the page of the warehouse.
@@ -57,8 +60,9 @@ func TestAWaveIsPickedOnThePage(t *testing.T) {
 
 	add := url.Values{"wave_id": {id(wave)}, "delivery_order_id": {id(mine)}}
 	tell("/wms/pick-tasks", add, "The tasks were added")
-	tell("/wms/pick-tasks", add, "another wave has it")
+	tell("/wms/pick-tasks", add, "it is complete here")
 	tell("/wms/pick-tasks", url.Values{"wave_id": {id(wave)}, "delivery_order_id": {id(elsewhere)}}, "of another warehouse")
+	tell("/wms/pick-tasks", url.Values{"wave_id": {id(wave)}, "delivery": {"nothing"}}, "This delivery order was not found")
 	tell("/wms/pick-tasks", url.Values{"wave_id": {id(wave)}, "sku": {"nothing"}, "requested_qty": {"1"}}, "is not known")
 	tell("/wms/pick-tasks", url.Values{"wave_id": {id(wave)}, "sku": {f.text(`SELECT LOWER(sku) FROM products WHERE id=$1`, f.a)}, "requested_qty": {"2"}}, "The tasks were added")
 	ordered, loose := f.id(`SELECT id FROM wms_pick_tasks WHERE delivery_order_id=$1`, mine), f.id(`SELECT id FROM wms_pick_tasks WHERE wave_id=$1 AND delivery_order_id IS NULL`, wave)
@@ -97,6 +101,11 @@ func TestAWaveIsPickedOnThePage(t *testing.T) {
 	require.Equal(t, "PICKED 4", status(ordered))
 
 	tell(at+"/complete", nil, "all tasks have to be packed")
+	tell(at+"/cancel", nil, "cannot take that step now")
+	tell("/wms/barcodes", url.Values{"barcode": {"RAK-9"}, "bin_id": {fmt.Sprint(f.id(`INSERT INTO wms_bins(company_id,warehouse_id,code,name) VALUES($1,$2,'R9','R9') RETURNING id`, f.company, f.warehouse))}}, "The barcode was saved")
+	shelf := scan("1")
+	shelf.Set("barcode", "RAK-9")
+	tell(task(loose, "scan"), shelf, "the barcode of a bin")
 	tell(task(ordered, "ship"), nil, "does not fit the present state")
 	tell(task(ordered, "pack"), nil, "Saved")
 	require.Contains(t, look(c), "Confirm the delivery order first")
@@ -109,6 +118,8 @@ func TestAWaveIsPickedOnThePage(t *testing.T) {
 	// Of the loose product only one is found.
 	tell(task(loose, "scan"), scan("1"), "Counted")
 	tell(task(loose, "pack"), url.Values{"short": {"true"}}, "Saved")
+	tell(at+"/complete", nil, "all tasks have to be packed") // it is still in stock
+	require.NotContains(t, look(c), at+"/complete")
 	tell(task(loose, "ship"), nil, "Shipped")
 	require.Equal(t, "9@100", f.have(f.a))
 	tell(at+"/complete", nil, "The wave is complete")
@@ -118,7 +129,7 @@ func TestAWaveIsPickedOnThePage(t *testing.T) {
 	// Bins, put-away and machines.
 	tell("/wms/bins", url.Values{"warehouse_id": {id(f.warehouse)}, "code": {"R1"}, "name": {"Rak 1"}, "capacity": {"12.5"}}, "The bin was created")
 	tell("/wms/bins", url.Values{"warehouse_id": {id(f.warehouse)}, "code": {"R1"}, "name": {"Rak 1"}}, "There is one of that name already")
-	bin := f.id(`SELECT id FROM wms_bins WHERE company_id=$1`, f.company)
+	bin := f.id(`SELECT id FROM wms_bins WHERE company_id=$1 AND code='R1'`, f.company)
 	tell("/wms/putaway", url.Values{"bin_id": {id(bin)}, "sku": {"899"}, "quantity": {"3"}}, "The put-away was created")
 	away := f.id(`SELECT id FROM wms_putaway_tasks WHERE company_id=$1`, f.company)
 	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, fmt.Sprintf("/wms/putaway/%d/complete", away), nil, nil).Code)
@@ -133,9 +144,75 @@ func TestAWaveIsPickedOnThePage(t *testing.T) {
 	// A wave that is cancelled lets its delivery orders go.
 	tell("/wms/waves", url.Values{"warehouse_id": {id(f.warehouse)}, "number": {"Sore"}}, "The wave was created")
 	second, late := f.id(`SELECT id FROM wms_pick_waves WHERE company_id=$1 AND number='Sore'`, f.company), delivery("DO3-", f.warehouse, 1)
-	tell("/wms/pick-tasks", url.Values{"wave_id": {id(second)}, "delivery_order_id": {id(late)}}, "The tasks were added")
-	tell(fmt.Sprintf("/wms/waves/%d/cancel", second), nil, "The wave was cancelled")
-	require.Equal(t, "CANCELLED", f.text(`SELECT status FROM wms_pick_tasks WHERE delivery_order_id=$1`, late))
+	tell("/wms/pick-tasks", url.Values{"wave_id": {id(second)}, "delivery": {"DO3-" + f.suffix + " · Toko Maju"}}, "The tasks were added")
+
+	// The delivery order changes: its tasks are renewed, and not below what was picked.
+	tell(fmt.Sprintf("/wms/waves/%d/release", second), nil, "The wave was released")
+	require.NotContains(t, look(c), "its contents have changed")
+	f.exec(`UPDATE delivery_order_lines SET quantity_to_deliver=2.1 WHERE delivery_order_id=$1`, late)
+	require.Contains(t, look(c), "its contents have changed")
+	renew := url.Values{"wave_id": {id(second)}, "delivery_order_id": {id(late)}}
+	tell("/wms/pick-tasks", renew, "The tasks were added")
+	threefold := f.id(`SELECT id FROM wms_pick_tasks WHERE delivery_order_id=$1`, late)
+	for range 3 { // three times 0.7 is 2.1 here, whatever it is as a float
+		tell(task(threefold, "scan"), scan("0.7"), "Counted")
+	}
+	require.Equal(t, "PICKED 2.1", status(threefold))
+	f.exec(`UPDATE delivery_order_lines SET quantity_to_deliver=1 WHERE delivery_order_id=$1`, late)
+	tell("/wms/pick-tasks", renew, "More was picked than the delivery order asks for")
+	tell(task(threefold, "pack"), nil, "Saved")
+	f.exec(`UPDATE delivery_orders SET status='CONFIRMED',confirmed_at=NOW() WHERE id=$1`, late)
+	tell(task(threefold, "ship"), nil, "The delivery order has changed")
+	f.exec(`UPDATE delivery_orders SET status='CANCELLED' WHERE id=$1`, late)
+	require.Contains(t, look(c), "The delivery order was cancelled")
+	tell(task(threefold, "ship"), nil, "put the goods back")
+	tell(task(threefold, "pack"), url.Values{"short": {"true"}}, "Saved")
+	require.Equal(t, "CANCELLED 2.1", status(threefold))
+	tell(fmt.Sprintf("/wms/waves/%d/complete", second), nil, "The wave is complete")
+	third, freed := f.id(`INSERT INTO wms_pick_waves(company_id,warehouse_id,number,created_by) VALUES($1,$2,'Malam',$3) RETURNING id`, f.company, f.warehouse, keeper), delivery("DO4-", f.warehouse, 1)
+	tell("/wms/pick-tasks", url.Values{"wave_id": {id(third)}, "delivery_order_id": {id(freed)}}, "The tasks were added")
+	tell(fmt.Sprintf("/wms/waves/%d/release", third), nil, "The wave was released")
+	tell(fmt.Sprintf("/wms/waves/%d/cancel", third), nil, "The wave was cancelled")
+	require.Equal(t, "CANCELLED", f.text(`SELECT status FROM wms_pick_tasks WHERE delivery_order_id=$1`, freed))
+	require.NotContains(t, look(c), "Malam")
+
+	// What programs sent before is still understood.
+	fourth := f.id(`INSERT INTO wms_pick_waves(company_id,warehouse_id,number,created_by,status) VALUES($1,$2,'JSON',$3,'DRAFT') RETURNING id`, f.company, f.warehouse, keeper)
+	w := c.sendJSON(http.MethodPost, "/wms/pick-tasks", fmt.Sprintf(`{"WaveID":%d,"ProductID":%d,"DeliveryOrderID":%d,"requested_qty":3e0}`, fourth, f.a, freed))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	sent := f.id(`SELECT id FROM wms_pick_tasks WHERE wave_id=$1 AND delivery_order_id=$2 AND requested_qty=3`, fourth, freed)
+	require.Equal(t, http.StatusOK, c.sendJSON(http.MethodPost, fmt.Sprintf("/wms/waves/%d/release", fourth), "").Code, "without a body")
+	require.Equal(t, http.StatusOK, c.sendJSON(http.MethodPost, task(sent, "scan"), `{"barcode":"899","quantity":0.30000000000000004,"idempotency_key":"a"}`).Code)
+	require.Equal(t, http.StatusNotFound, c.sendJSON(http.MethodPost, task(sent, "scan"), `{"barcode":"nothing","quantity":1,"idempotency_key":"b"}`).Code)
+	require.Equal(t, "PICKING 0.3", status(sent))
+}
+
+// TestNoTaskIsLeftInACancelledWave: a delivery order that is added while the wave is cancelled ends in no wave.
+func TestNoTaskIsLeftInACancelledWave(t *testing.T) {
+	f := newStockSuite(t)
+	user := f.user("wave", f.company, "wms.manage")
+	repo := wms.NewRepository(f.pool)
+	customer := f.id(`INSERT INTO customers(company_id,code,name,created_by) VALUES($1,$2,'x',$3) RETURNING id`, f.company, "C"+f.suffix, user)
+	order := f.id(`INSERT INTO sales_orders(doc_number,company_id,customer_id,order_date,status,created_by) VALUES($1,$2,$3,CURRENT_DATE,'CONFIRMED',$4) RETURNING id`, "SO"+f.suffix, f.company, customer, user)
+	line := f.id(`INSERT INTO sales_order_lines(sales_order_id,product_id,quantity,uom,unit_price,line_total,line_order) VALUES($1,$2,1,'PCS',1,1,1) RETURNING id`, order, f.a)
+	delivery := f.id(`INSERT INTO delivery_orders(doc_number,company_id,sales_order_id,warehouse_id,customer_id,delivery_date,created_by) VALUES($1,$2,$3,$4,$5,CURRENT_DATE,$6) RETURNING id`, "DO"+f.suffix, f.company, order, f.warehouse, customer, user)
+	f.exec(`INSERT INTO delivery_order_lines(delivery_order_id,sales_order_line_id,product_id,quantity_to_deliver,uom,unit_price) VALUES($1,$2,$3,1,'PCS',1)`, delivery, line, f.a)
+	c := f.signIn("wave")
+	wave := f.id(`INSERT INTO wms_pick_waves(company_id,warehouse_id,number,created_by) VALUES($1,$2,'x',$3) RETURNING id`, f.company, f.warehouse, user)
+	held, err := f.pool.Begin(t.Context()) // holds the delivery order, so that adding it waits with the wave locked
+	require.NoError(t, err)
+	_, err = held.Exec(t.Context(), `SELECT 1 FROM delivery_orders WHERE id=$1 FOR UPDATE`, delivery)
+	require.NoError(t, err)
+	added := make(chan error, 1)
+	go func() { _, err := repo.PickDelivery(t.Context(), f.company, wave, delivery); added <- err }()
+	f.waitForLock()
+	cancelled := make(chan int, 1)
+	go func() { cancelled <- c.sendJSON(http.MethodPost, fmt.Sprintf("/wms/waves/%d/cancel", wave), "").Code }()
+	time.Sleep(200 * time.Millisecond)
+	require.NoError(t, held.Commit(t.Context()))
+	require.NoError(t, <-added)
+	require.Equal(t, http.StatusOK, <-cancelled)
+	require.Equal(t, "CANCELLED CANCELLED", f.text(`SELECT w.status||' '||t.status FROM wms_pick_waves w JOIN wms_pick_tasks t ON t.wave_id=w.id WHERE w.id=$1`, wave))
 }
 
 // TestStartPagesShowTheirCompany: the start pages of maintenance, quality and production count what is there, and
@@ -155,9 +232,10 @@ func startPages(t *testing.T, profile string, pages map[string]string) {
 	other, _, _ := f.company("B")
 	user := f.user("lead", company, "cmms.work_order.view", "qms.ncr.view", "mrp.manage")
 	f.user("stranger", other, "cmms.work_order.view", "qms.ncr.view", "mrp.manage")
+	f.user("other", company, "cmms.asset.view", "qms.hold.view", "mrp.manage")
 	f.exec(`INSERT INTO work_orders(company_id,number,title,status,priority,planned_end,requester_id,created_by) VALUES($1,'WO-77','Ganti oli / filter','PLANNED','HIGH',NOW()-INTERVAL '2 days',$2,$2)`, company, user)
 	f.exec(`INSERT INTO ncrs(company_id,number,title,description,source_type,category,severity,status,detected_by,created_by) VALUES($1,'NCR-88','Retak','x','PRODUCTION','PRODUCT','CRITICAL','OPEN',$2,$2)`, company, user)
-	lead, stranger := f.signIn("lead"), f.signIn("stranger")
+	lead, stranger, narrow := f.signIn("lead"), f.signIn("stranger"), f.signIn("other")
 	for path, want := range pages {
 		w := lead.do(http.MethodGet, path, nil, nil)
 		require.Equal(t, http.StatusOK, w.Code, path)
@@ -166,5 +244,8 @@ func startPages(t *testing.T, profile string, pages map[string]string) {
 		w = stranger.do(http.MethodGet, path, nil, nil)
 		require.Equal(t, http.StatusOK, w.Code, path)
 		require.NotContains(t, w.Body.String(), want, path)
+		w = narrow.do(http.MethodGet, path, nil, nil)
+		require.Equal(t, http.StatusOK, w.Code, path)
+		require.NotContains(t, w.Body.String(), want, path+": without the permission for that page")
 	}
 }
