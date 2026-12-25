@@ -26,6 +26,7 @@ const (
 	maxPortalMetadata = 4096
 
 	maxInvitationAttempts = 5
+	maxPassword           = 72 // bytes, what bcrypt reads
 )
 
 // invitationRateLimiter is as strict as the one on sign-in: accepting an
@@ -74,7 +75,7 @@ func (h *Handler) invitedUser(ctx context.Context, tx pgx.Tx, email, name, passw
 		return 0, err
 	}
 	// A concurrent insert of the same address fails here on the unique key.
-	err = tx.QueryRow(ctx, `INSERT INTO users(email,password_hash,name,is_active) VALUES($1,$2,$3,TRUE) RETURNING id`, email, string(created), name).Scan(&id)
+	err = tx.QueryRow(ctx, `INSERT INTO users(email,password_hash,name,is_active) VALUES(LOWER($1),$2,$3,TRUE) RETURNING id`, email, string(created), name).Scan(&id)
 	return id, err
 }
 
@@ -94,7 +95,7 @@ func (h *Handler) updateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	in.DisplayName, in.Phone = strings.TrimSpace(in.DisplayName), strings.TrimSpace(in.Phone)
 	if in.DisplayName == "" || len(in.DisplayName) > 200 || len(in.Phone) > 40 {
-		http.Error(w, "display_name is required and phone must be at most 40 characters", http.StatusBadRequest)
+		http.Error(w, "Isi nama; telepon paling banyak 40 karakter / Enter a name; the phone has 40 characters at most (display_name, phone)", http.StatusBadRequest)
 		return
 	}
 	if _, err := h.pool.Exec(r.Context(), `UPDATE users SET name=$1, phone=NULLIF($2,''), updated_at=NOW() WHERE id=$3`, in.DisplayName, in.Phone, uid); err != nil {

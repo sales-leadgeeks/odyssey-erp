@@ -209,6 +209,7 @@ var otherPaths = map[string]string{
 	"/api/v2/keys/{id}":                                "the API key names the company",
 	"/api/v2/webhooks/{id}":                            "the API key names the company",
 	"/portal/admin/conversations/{kind}":               "customer or supplier",
+	"/portal/employee/payslips/{id}":                   "the user has to be the employee; payroll.Service.Payslip checks it",
 	"/portal/admin/conversations/{kind}/{party}":       "the table depends on the word before; portal.Handler.chatThread checks the company",
 	"/crm/{entity}":                                    "a word",
 	"/crm/{entity}/{id}":                               "the table depends on the word before; crm.Service.Reassign filters by company",

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,35 +45,36 @@ var (
 	columnAmount = column{"Jumlah / Amount", "money"}
 )
 
-// lists are in the order of the menu. Nothing that is still a draft here is shown to anybody outside.
+// lists are in the order of the menu. Nobody outside sees a draft, nor one that was dropped: cancelled or
+// voided papers are shown only if they had been sent.
 var lists = []list{
 	{Kind: "CUSTOMER", Name: "invoices", Title: "Faktur / Invoices", Columns: []column{columnNumber, columnDate, columnDue, columnState, columnAmount, {"Belum dibayar / Unpaid", "money"}},
 		query: `SELECT i.number,(COALESCE(i.posted_at,i.created_at) AT TIME ZONE 'Asia/Jakarta')::date,(i.due_at AT TIME ZONE 'Asia/Jakarta')::date,CASE i.status WHEN 'POSTED' THEN 'UNPAID' ELSE i.status END,i.total::float8,
 				CASE WHEN i.status='POSTED' THEN GREATEST(i.total-COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_invoice_id=i.id),0)-COALESCE((SELECT SUM(n.amount) FROM ar_credit_note_allocations n WHERE n.ar_invoice_id=i.id),0),0) ELSE 0 END::float8,i.currency::text
-			FROM ar_invoices i JOIN customers c ON c.id=i.customer_id AND c.company_id=$1 WHERE i.customer_id=$2 AND i.status<>'DRAFT' ORDER BY i.id DESC LIMIT 200`},
+			FROM ar_invoices i JOIN customers c ON c.id=i.customer_id AND c.company_id=$1 WHERE i.customer_id=$2 AND (i.status::text IN ('POSTED','PAID') OR i.status::text='VOID' AND i.posted_at IS NOT NULL) ORDER BY i.id DESC LIMIT 200`},
 	{Kind: "CUSTOMER", Name: "orders", Title: "Pesanan / Orders", Columns: []column{columnNumber, columnDate, columnState, {"Pengiriman / Delivery", "state"}, columnAmount},
 		query: `SELECT o.doc_number,o.order_date,o.status::text,COALESCE((SELECT d.status::text FROM delivery_orders d WHERE d.sales_order_id=o.id AND d.status<>'CANCELLED' ORDER BY d.id DESC LIMIT 1),''),o.total_amount::float8,o.currency::text
-			FROM sales_orders o WHERE o.company_id=$1 AND o.customer_id=$2 AND o.status<>'DRAFT' ORDER BY o.id DESC LIMIT 200`},
+			FROM sales_orders o WHERE o.company_id=$1 AND o.customer_id=$2 AND o.status<>'DRAFT' AND (o.status<>'CANCELLED' OR o.confirmed_at IS NOT NULL) ORDER BY o.id DESC LIMIT 200`},
 	{Kind: "CUSTOMER", Name: "payments", Title: "Pembayaran / Payments", Columns: []column{columnNumber, columnDate, {"Cara / Method", "text"}, columnAmount},
 		query: `SELECT p.number,(p.paid_at AT TIME ZONE 'Asia/Jakarta')::date,COALESCE(p.method,''),p.amount::float8,p.currency::text
 			FROM ar_payments p JOIN ar_invoices i ON i.id=p.ar_invoice_id JOIN customers c ON c.id=i.customer_id AND c.company_id=$1 WHERE i.customer_id=$2 ORDER BY p.id DESC LIMIT 200`},
 	{Kind: "CUSTOMER", Name: "credit-notes", Title: "Nota kredit / Credit notes", Columns: []column{columnNumber, columnDate, columnState, columnAmount},
 		query: `SELECT n.number,(COALESCE(n.posted_at,n.created_at) AT TIME ZONE 'Asia/Jakarta')::date,n.status::text,n.total::float8,n.currency::text
-			FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id AND c.company_id=$1 WHERE n.customer_id=$2 AND n.status<>'DRAFT' ORDER BY n.id DESC LIMIT 200`},
+			FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id AND c.company_id=$1 WHERE n.customer_id=$2 AND (n.status::text IN ('POSTED','PAID') OR n.status::text='VOID' AND n.posted_at IS NOT NULL) ORDER BY n.id DESC LIMIT 200`},
 	{Kind: "SUPPLIER", Name: "purchase-orders", Title: "Pesanan kami / Our orders", Columns: []column{columnNumber, {"Diharapkan tiba / Expected on", "day"}, columnState, columnAmount},
 		query: `SELECT p.number,p.expected_date,CASE p.status WHEN 'APPROVED' THEN 'OPEN' ELSE p.status END,COALESCE((SELECT SUM(l.qty*l.price) FROM po_lines l WHERE l.po_id=p.id),0)::float8,p.currency::text
-			FROM pos p JOIN suppliers s ON s.id=p.supplier_id AND s.company_id=$1 WHERE p.supplier_id=$2 AND p.status NOT IN ('DRAFT','APPROVAL') ORDER BY p.id DESC LIMIT 200`},
+			FROM pos p JOIN suppliers s ON s.id=p.supplier_id AND s.company_id=$1 WHERE p.supplier_id=$2 AND p.status IN ('APPROVED','CLOSED') ORDER BY p.id DESC LIMIT 200`},
 	{Kind: "SUPPLIER", Name: "receipts", Title: "Barang yang kami terima / Goods we received", Columns: []column{columnNumber, {"Diterima / Received", "day"}, {"Gudang / Warehouse", "text"}, columnState},
 		query: `SELECT g.number,(g.received_at AT TIME ZONE 'Asia/Jakarta')::date,COALESCE(w.name,''),g.status,''
-			FROM grns g JOIN suppliers s ON s.id=g.supplier_id AND s.company_id=$1 LEFT JOIN warehouses w ON w.id=g.warehouse_id WHERE g.supplier_id=$2 AND g.status<>'DRAFT' ORDER BY g.id DESC LIMIT 200`},
+			FROM grns g JOIN suppliers s ON s.id=g.supplier_id AND s.company_id=$1 LEFT JOIN warehouses w ON w.id=g.warehouse_id WHERE g.supplier_id=$2 AND g.status='POSTED' ORDER BY g.id DESC LIMIT 200`},
 	{Kind: "SUPPLIER", Name: "supplier-invoices", Title: "Tagihan Anda / Your invoices", Columns: []column{{"Nomor kami / Our number", "text"}, {"Nomor Anda / Your number", "text"}, columnDue, columnState, columnAmount},
 		query: `SELECT i.number,COALESCE(i.supplier_document_number,''),(i.due_at AT TIME ZONE 'Asia/Jakarta')::date,i.status,i.total::float8,i.currency::text
-			FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id AND s.company_id=$1 WHERE i.supplier_id=$2 AND i.status<>'DRAFT' ORDER BY i.id DESC LIMIT 200`},
+			FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id AND s.company_id=$1 WHERE i.supplier_id=$2 AND (i.status::text IN ('POSTED','PAID') OR i.status::text='VOID' AND i.posted_at IS NOT NULL) ORDER BY i.id DESC LIMIT 200`},
 	{Kind: "SUPPLIER", Name: "debit-notes", Title: "Nota debit / Debit notes", Columns: []column{columnNumber, columnDate, columnState, columnAmount},
 		query: `SELECT n.number,(COALESCE(n.posted_at,n.created_at) AT TIME ZONE 'Asia/Jakarta')::date,n.status::text,n.total::float8,n.currency::text
-			FROM ap_debit_notes n JOIN suppliers s ON s.id=n.supplier_id AND s.company_id=$1 WHERE n.supplier_id=$2 AND n.status<>'DRAFT' ORDER BY n.id DESC LIMIT 200`},
+			FROM ap_debit_notes n JOIN suppliers s ON s.id=n.supplier_id AND s.company_id=$1 WHERE n.supplier_id=$2 AND (n.status::text IN ('POSTED','PAID') OR n.status::text='VOID' AND n.posted_at IS NOT NULL) ORDER BY n.id DESC LIMIT 200`},
 	{Kind: "EMPLOYEE", Name: "payslips", Title: "Slip gaji / Payslips", Columns: []column{{"Masa / Period", "text"}, {"Dibayar / Paid on", "day"}, {"Diterima / Received", "money"}, {"Slip / Payslip", "file"}},
-		query: `SELECT p.code,p.pay_date,l.net_pay::float8,'/payroll/payslips/'||s.id||'.pdf',(SELECT c.base_currency::text FROM companies c WHERE c.id=r.company_id)
+		query: `SELECT p.code,p.pay_date,l.net_pay::float8,'/portal/employee/payslips/'||s.id||'.pdf',(SELECT c.base_currency::text FROM companies c WHERE c.id=r.company_id)
 			FROM payroll_payslips s JOIN payroll_run_lines l ON l.id=s.run_line_id JOIN payroll_runs r ON r.id=l.run_id AND r.status='POSTED' AND r.company_id=$1 JOIN payroll_periods p ON p.id=r.period_id WHERE l.employee_id=$2 ORDER BY p.pay_date DESC,s.id DESC LIMIT 120`},
 	{Kind: "EMPLOYEE", Name: "attendance", Title: "Kehadiran / Attendance", Columns: []column{columnDate, {"Masuk / In", "moment"}, {"Keluar / Out", "moment"}, columnState},
 		query: `SELECT a.attendance_date,a.check_in,a.check_out,a.status,'' FROM hr_attendance a JOIN hr_employees e ON e.id=a.employee_id AND e.company_id=$1 WHERE a.employee_id=$2 ORDER BY a.attendance_date DESC LIMIT 200`},
@@ -120,8 +122,8 @@ func (h *Handler) read(ctx context.Context, l list, company, party, user int64) 
 	return l, err
 }
 
-// section is an entry of the menu of the portal.
-type section struct{ Name, Title string }
+// section is an entry of the menu of the portal. Company is set if it is another one than the rest.
+type section struct{ Name, Title, Company string }
 
 // request is a request for quotation that a supplier can answer.
 type request struct {
@@ -146,17 +148,18 @@ type portalPage struct {
 	CompanyID            int64
 	Company, Name, Phone string
 	Sections             []section
-	View, UploadTo       string
+	Current              string // the section that is open
+	View, UploadTo       string // how it is shown
+	Thread               string // of the messages that are shown
 	List                 *list
 	Messages             []chatMessage
 	Requests             []request
 	Uploads              []upload
-	Employee, Partner    bool
 }
 
 const (
 	viewHR       = "hr"
-	viewMessages = "messages"
+	viewMessages = "messages" // or "messages:customer" and "messages:supplier" for whoever is both
 	viewUploads  = "documents"
 	viewRequests = "requests"
 	viewProfile  = "profile"
@@ -191,80 +194,114 @@ func (h *Handler) page(r *http.Request) (page portalPage, err error) {
 	if page.Memberships, err = h.memberships(r, user); err != nil {
 		return page, err
 	}
-	if page.CompanyID, err = h.openPortal(r); err != nil {
+	if page.CompanyID, err = h.openPortal(r); err != nil || page.CompanyID == 0 {
 		return page, err
 	}
-	// Who somebody is here, and in which company they are an employee.
+	// Customer and supplier in the company that the page is about, employee where they are employed.
 	type role struct{ company, party int64 }
 	roles := map[string]role{}
-	for _, kind := range []string{"CUSTOMER", "SUPPLIER", "EMPLOYEE"} {
-		_, company, party, err := h.access(r, kind)
-		if errors.Is(err, shared.ErrUnauthorized) {
-			continue
-		}
+	for _, kind := range []string{"CUSTOMER", "SUPPLIER"} {
+		party, err := h.partyIn(r.Context(), user, page.CompanyID, kind)
 		if err != nil {
 			return page, err
 		}
-		roles[kind] = role{company, party}
+		if party > 0 {
+			roles[kind] = role{page.CompanyID, party}
+		}
 	}
-	_, customer := roles["CUSTOMER"]
-	_, supplier := roles["SUPPLIER"]
-	_, page.Employee = roles["EMPLOYEE"]
-	page.Partner = customer || supplier
-	if page.Employee {
-		page.Sections = append(page.Sections, section{viewHR, "Cuti dan klaim / Leave and claims"})
+	if _, company, party, err := h.access(r, "EMPLOYEE"); err == nil {
+		roles["EMPLOYEE"] = role{company, party}
+	} else if !errors.Is(err, shared.ErrUnauthorized) {
+		return page, err
+	}
+	customer, buys := roles["CUSTOMER"]
+	supplier, sells := roles["SUPPLIER"]
+	employee, works := roles["EMPLOYEE"]
+	names := map[int64]string{}
+	if h.pool != nil {
+		if err := h.pool.QueryRow(r.Context(), `SELECT COALESCE(name,''),COALESCE(phone,'') FROM users WHERE id=$1`, user).Scan(&page.Name, &page.Phone); err != nil {
+			return page, err
+		}
+		companies, err := collect[membership](r.Context(), h, `SELECT id,name FROM companies WHERE id=ANY($1)`, []int64{page.CompanyID, employee.company})
+		if err != nil {
+			return page, err
+		}
+		for _, c := range companies {
+			names[c.CompanyID] = c.Company
+		}
+	}
+	page.Company = names[page.CompanyID]
+	add := func(name, title string) { page.Sections = append(page.Sections, section{Name: name, Title: title}) }
+	if works {
+		add(viewHR, "Cuti dan klaim / Leave and claims")
 	}
 	if h.pool != nil {
 		for _, l := range lists {
 			if _, ok := roles[l.Kind]; ok {
-				page.Sections = append(page.Sections, section{l.Name, l.Title})
+				add(l.Name, l.Title)
 			}
 		}
-		if supplier {
-			page.Sections = append(page.Sections, section{viewRequests, "Permintaan penawaran / Requests for quotation"})
+		if sells && h.staffed {
+			add(viewRequests, "Permintaan penawaran / Requests for quotation")
 		}
-		if page.Partner {
-			page.Sections = append(page.Sections, section{viewUploads, "Dokumen / Documents"}, section{viewMessages, "Pesan / Messages"})
+		if buys || sells {
+			add(viewUploads, "Dokumen / Documents")
 		}
-		if len(page.Sections) > 0 {
-			page.Sections = append(page.Sections, section{viewProfile, "Data Anda / Your details"})
+		switch {
+		case !h.staffed:
+		case buys && sells:
+			add(viewMessages+":customer", "Pesan sebagai pelanggan / Messages as a customer")
+			add(viewMessages+":supplier", "Pesan sebagai pemasok / Messages as a supplier")
+		case buys:
+			add(viewMessages+":customer", "Pesan / Messages")
+		case sells:
+			add(viewMessages+":supplier", "Pesan / Messages")
 		}
-		if err := h.pool.QueryRow(r.Context(), `SELECT COALESCE(u.name,''),COALESCE(u.phone,''),COALESCE((SELECT c.name FROM companies c WHERE c.id=$2),'') FROM users u WHERE u.id=$1`, user, page.CompanyID).Scan(&page.Name, &page.Phone, &page.Company); err != nil {
-			return page, err
+		add(viewProfile, "Data Anda / Your details")
+	}
+	employed := func(name string) bool {
+		return name == viewHR || slices.ContainsFunc(lists, func(l list) bool { return l.Name == name && l.Kind == "EMPLOYEE" })
+	}
+	if (buys || sells) && works && employee.company != page.CompanyID {
+		for i := range page.Sections {
+			if employed(page.Sections[i].Name) {
+				page.Sections[i].Company = names[employee.company]
+			}
 		}
 	}
-	if len(page.Sections) == 0 {
-		return page, nil
+	page.Current = page.Sections[0].Name
+	for _, s := range page.Sections {
+		if wanted := r.URL.Query().Get("view"); s.Name == wanted || wanted == viewMessages && strings.HasPrefix(s.Name, wanted) {
+			page.Current = s.Name
+			break
+		}
 	}
-	page.View = r.URL.Query().Get("view")
-	if !slices.ContainsFunc(page.Sections, func(s section) bool { return s.Name == page.View }) {
-		page.View = page.Sections[0].Name
+	page.View = page.Current
+	if employed(page.View) {
+		page.Company = names[employee.company]
 	}
 	switch page.View {
 	case viewHR, viewProfile:
-	case viewMessages:
-		conversation, err := h.chatThread(r, "")
-		if err != nil {
-			return page, err
+	case viewMessages + ":customer", viewMessages + ":supplier":
+		conversation := chat{page.CompanyID, fmt.Sprintf("customer:%d", customer.party)}
+		if page.View == viewMessages+":supplier" {
+			conversation.thread = fmt.Sprintf("supplier:%d", supplier.party)
 		}
+		page.View, page.Thread = viewMessages, conversation.thread
 		page.Messages, err = h.messages(r.Context(), conversation, user)
-		return page, err
 	case viewUploads:
-		if page.UploadTo = "/portal/customer/documents"; !customer {
+		if page.UploadTo = "/portal/customer/documents"; !buys {
 			page.UploadTo = "/portal/supplier/documents"
 		}
 		page.Uploads, err = h.uploads(r.Context(), page.CompanyID, user)
-		return page, err
 	case viewRequests:
-		page.Requests, err = h.requests(r.Context(), roles["SUPPLIER"].company, roles["SUPPLIER"].party)
-		return page, err
+		page.Requests, err = h.requests(r.Context(), supplier.company, supplier.party)
 	default:
 		i := slices.IndexFunc(lists, func(l list) bool { return l.Name == page.View })
-		filled, err := h.read(r.Context(), lists[i], roles[lists[i].Kind].company, roles[lists[i].Kind].party, user)
-		page.List = &filled
-		return page, err
+		filled, failed := h.read(r.Context(), lists[i], roles[lists[i].Kind].company, roles[lists[i].Kind].party, user)
+		page.List, err = &filled, failed
 	}
-	return page, nil
+	return page, err
 }
 
 // uploads lists what somebody has sent to a company.

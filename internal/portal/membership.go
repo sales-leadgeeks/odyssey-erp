@@ -49,7 +49,8 @@ func portalUserID(r *http.Request) (int64, error) {
 // portalCompanies returns the companies in which to look for the user as a
 // customer, supplier or employee, in this order. The company they picked is
 // the only one where they are a customer or supplier; without a pick it is the
-// one they work in, then the ones that invited them. Employees are found where
+// one they work in, then the ones that invited them, and of these first one
+// where they are either: page and actions then speak of the same company. Employees are found where
 // they are employed, first in the company they work in, whichever portal they
 // picked.
 func (h *Handler) portalCompanies(r *http.Request, userID int64, kind string) ([]int64, error) {
@@ -79,17 +80,28 @@ func (h *Handler) portalCompanies(r *http.Request, userID int64, kind string) ([
 			companies = append(companies, m.CompanyID)
 		}
 	}
+	for i, company := range companies {
+		for _, kind := range []string{"CUSTOMER", "SUPPLIER"} {
+			party, err := h.partyIn(r.Context(), userID, company, kind)
+			if err != nil {
+				return nil, err
+			}
+			if party > 0 {
+				return append([]int64{company}, slices.Delete(slices.Clone(companies), i, i+1)...), nil
+			}
+		}
+	}
 	return companies, nil
 }
 
-// OnlyHere reports whether somebody belongs to a portal and has no role in the application itself. The
-// start page would show them a menu of things they cannot open.
+// OnlyHere reports whether somebody has a portal, as a customer, supplier or employee, and no role in the
+// application itself. The start page would show them a menu of things they cannot open.
 func (h *Handler) OnlyHere(r *http.Request) (only bool, err error) {
 	user, err := portalUserID(r)
 	if err != nil || h.pool == nil {
 		return false, nil
 	}
-	err = h.pool.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM portal_users WHERE user_id=$1 AND active)
+	err = h.pool.QueryRow(r.Context(), `SELECT (EXISTS (SELECT 1 FROM portal_users WHERE user_id=$1 AND active) OR EXISTS (SELECT 1 FROM hr_employees WHERE user_id=$1 AND status='ACTIVE'))
 		AND NOT EXISTS (SELECT 1 FROM user_roles WHERE user_id=$1) AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments WHERE user_id=$1)`, user).Scan(&only)
 	return only, err
 }

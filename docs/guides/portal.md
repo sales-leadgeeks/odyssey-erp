@@ -11,9 +11,14 @@ look at or do, in the company they belong to. The code is in `internal/portal`.
 | Supplier | our orders, goods we received, their invoices, debit notes, requests for quotation | offer a price until a request closes, send documents, write to the company |
 | Employee | payslips, attendance, project hours | ask for leave and overtime, claim expenses, ask to change personal details |
 
-- Drafts are never shown, nor the papers of another customer, supplier or company.
-- Somebody who belongs to several companies chooses one at the top of the page.
+- Drafts are never shown, nor the papers of another customer, supplier or company. A cancelled or voided
+  paper is shown only if it had been sent; an order that was dropped as a draft, or refused in the
+  approval, is not.
+- The page speaks of one company as customer and supplier. Somebody who belongs to several chooses one
+  at the top. What they see as an employee is that of the company where they work, and names it.
+- Whoever is customer and supplier of a company has a conversation as each.
 - Somebody who has a portal and no role goes from the start page straight to the portal.
+- Payslips are printed from the page and need no permission.
 - Documents arrive in document management, in the category "Portal Uploads".
 - A price that a supplier offers is input for the negotiation. It is not a bid: bids are entered by
   the buyer and compared in procurement.
@@ -28,15 +33,23 @@ Paying an invoice from the portal is not possible yet; staff send the payment li
   email to the invited person and to nobody else. Without it the page shows the link once; whoever has
   the link can become that person, so give it to them alone.
 - **Take back** an invitation that nobody has accepted.
-- **Close or open the access** of somebody who is in already.
+- **Close or open the access** of somebody who is in already. Closing also withdraws their open
+  invitations; accepting one uses up the others for the same address.
+- **Give a new password** to somebody who has forgotten theirs. It is shown once, ends their sessions, and
+  has to be changed after signing in. This works for accounts that open nothing but the portal of this
+  company; for others the administrator of the company where they work can help. There is no reset by
+  email yet, so somebody with portals of several companies and no employer needs the operator.
 - **Read and answer messages.** A conversation belongs to a customer or supplier; everybody who
   represents them reads it. "Not answered" marks those where they wrote last.
 - **See the prices** that suppliers have offered.
 
-Invitations, invitations taken back and changes of access are in the audit log. `v0.10-core` does not
-have this page; there `POST /portal/admin/invitations` makes invitations.
+Invitations, invitations taken back, new passwords and changes of access are in the audit log.
+`v0.10-core` does not have this page, so its portal has no messages and takes no offers;
+`POST /portal/admin/invitations` makes invitations there. It has no choice of company either: whoever
+belongs to several sees the first one.
 
-The link opens the sign-in page, which asks for a password. A new address gets an account. An address
+The link opens the sign-in page, which asks for a password of 12 to 72 characters. A new address gets an
+account, in lower case. An address
 that has an account keeps it, and its own password is needed to connect the portal. The token stands
 behind the `#` of the link, so it reaches no server log.
 

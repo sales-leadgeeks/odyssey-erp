@@ -8,7 +8,9 @@
     </header>
     <div class="page-content">
         {{ with .Data.Problem }}<div class="alert alert-error" role="alert">{{ . }}</div>{{ end }}
-        {{ with .Data.Link }}<div class="alert alert-warning" role="status"><div><p>{{ if $.Data.Mails }}Email undangan tidak dapat dikirim. / The invitation could not be mailed.{{ else }}Sistem ini tidak mengirim email undangan. / This system does not mail invitations.{{ end }}</p><p>Salin alamat tautan ini dan berikan hanya kepada orang yang diundang; ini tidak ditampilkan lagi. / Copy the address of this link and give it only to the invited person; it is not shown again.</p><p><a href="{{ . }}" rel="noreferrer" id="invitation-link">Tautan undangan / Invitation link</a></p></div></div>{{ end }}
+        {{ $once := .Data.Once }}
+        {{ if $once.Link }}<div class="alert alert-warning" role="status"><div><p>{{ if .Data.Mails }}Email undangan tidak dapat dikirim. / The invitation could not be mailed.{{ else }}Sistem ini tidak mengirim email undangan. / This system does not mail invitations.{{ end }}</p><p>Salin alamat tautan ini dan berikan hanya kepada orang yang diundang; ini tidak ditampilkan lagi. / Copy the address of this link and give it only to the invited person; it is not shown again.</p><p><a href="{{ $once.Link }}" rel="noreferrer" id="invitation-link">Tautan undangan / Invitation link</a> <span data-verbatim>{{ $once.For }}</span></p></div></div>{{ end }}
+        {{ if $once.Password }}<div class="alert alert-warning" role="status"><div><p>Kata sandi baru untuk / New password for</p><p data-verbatim>{{ $once.For }}</p><p><code id="new-password">{{ $once.Password }}</code></p><p>Hanya ditampilkan sekali. Sampaikan langsung kepada pemiliknya; ia harus memilih kata sandi sendiri setelah masuk. / Shown once. Hand it to the owner directly; they choose their own after signing in.</p></div></div>{{ end }}
         <section class="card" aria-labelledby="invite">
             <h2 class="card__title" id="invite">Undang / Invite</h2>
             <form method="post" action="/portal/admin/invite" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
@@ -25,7 +27,7 @@
             <h3 class="card__title mt-6" id="waiting">Undangan yang belum diterima / Invitations not accepted yet</h3>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="waiting">
                 <thead><tr><th>Email</th><th>Nama / Name</th><th>Untuk / On behalf of</th><th>Berlaku sampai / Valid until</th><th></th></tr></thead>
-                <tbody>{{ range .Data.Invitations }}<tr><td>{{ .Email }}</td><td>{{ or .Name "—" }}</td><td>{{ or .Party "—" }}</td><td>{{ if .Waiting }}{{ formatDateTime .Expires }}{{ else }}<span class="badge badge--neutral">Tidak berlaku lagi / No longer valid</span>{{ end }}</td>
+                <tbody>{{ range .Data.Invitations }}<tr><td>{{ .Email }}</td><td data-verbatim>{{ or .Name "—" }}</td><td data-verbatim>{{ or .Party "—" }}</td><td>{{ if .Waiting }}{{ formatDateTime .Expires }}{{ else }}<span class="badge badge--neutral">Tidak berlaku lagi / No longer valid</span>{{ end }}</td>
                     <td class="table__actions"><form method="post" action="/portal/admin/invitations/{{ .ID }}/revoke"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Tarik kembali / Take back</button></form></td></tr>{{ end }}</tbody>
             </table></div>
             {{ end }}
@@ -34,7 +36,7 @@
             <h2 class="card__title" id="talks">Pesan / Messages</h2>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="talks">
                 <thead><tr><th>Dari / From</th><th>Pesan terakhir / Last message</th><th>Waktu / Time</th><th></th></tr></thead>
-                <tbody>{{ range .Data.Talks }}<tr><td><a href="/portal/admin/conversations/{{ .Kind }}/{{ .ID }}">{{ .Party }}</a></td><td>{{ .Last }}</td><td>{{ formatDateTime .At }}</td><td>{{ if .Unanswered }}<span class="badge badge--warning">Belum dibalas / Not answered</span>{{ end }}</td></tr>{{ else }}<tr><td colspan="4" class="table-empty">Belum ada pesan / No messages yet</td></tr>{{ end }}</tbody>
+                <tbody>{{ range .Data.Talks }}<tr><td data-verbatim><a href="/portal/admin/conversations/{{ .Kind }}/{{ .ID }}">{{ .Party }}</a></td><td data-verbatim>{{ .Last }}</td><td>{{ formatDateTime .At }}</td><td>{{ if .Unanswered }}<span class="badge badge--warning">Belum dibalas / Not answered</span>{{ end }}</td></tr>{{ else }}<tr><td colspan="4" class="table-empty">Belum ada pesan / No messages yet</td></tr>{{ end }}</tbody>
             </table></div>
         </section>
         {{ if .Data.Offers }}
@@ -43,7 +45,7 @@
             <p class="mt-4">Harga dari portal adalah masukan untuk negosiasi, bukan penawaran resmi dalam perbandingan. / Prices from the portal are input for the negotiation, not formal bids in the comparison.</p>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="offers">
                 <thead><tr><th>Permintaan / Request</th><th>Pemasok / Supplier</th><th class="text-right">Harga / Price</th><th>Waktu / Time</th></tr></thead>
-                <tbody>{{ range .Data.Offers }}<tr><td>{{ .Number }}</td><td>{{ .Supplier }}</td><td class="text-right">{{ formatCurrency .Currency .Price }}</td><td>{{ formatDateTime .At }}</td></tr>{{ end }}</tbody>
+                <tbody>{{ range .Data.Offers }}<tr><td data-verbatim>{{ .Number }}</td><td data-verbatim>{{ .Supplier }}</td><td class="text-right">{{ formatCurrency .Currency .Price }}</td><td>{{ formatDateTime .At }}</td></tr>{{ end }}</tbody>
             </table></div>
         </section>
         {{ end }}
@@ -51,9 +53,9 @@
             <h2 class="card__title" id="members">Yang memakai portal / Who uses the portal</h2>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="members">
                 <thead><tr><th>Email</th><th>Nama / Name</th><th>Untuk / On behalf of</th><th>Akses / Access</th><th></th></tr></thead>
-                <tbody>{{ range .Data.Members }}<tr><td>{{ .Email }}</td><td>{{ or .Name "—" }}</td><td>{{ if .Party }}{{ if or (eq .Kind "CUSTOMER") (eq .Kind "SUPPLIER") }}<a href="/portal/admin/conversations/{{ lower .Kind }}/{{ .PartyID }}">{{ .Party }}</a>{{ end }}{{ else }}Karyawan / Employee{{ end }}</td>
+                <tbody>{{ range .Data.Members }}<tr><td>{{ .Email }}</td><td data-verbatim>{{ or .Name "—" }}</td><td>{{ if .Party }}{{ if or (eq .Kind "CUSTOMER") (eq .Kind "SUPPLIER") }}<a href="/portal/admin/conversations/{{ lower .Kind }}/{{ .PartyID }}" data-verbatim>{{ .Party }}</a>{{ end }}{{ else }}Karyawan / Employee{{ end }}</td>
                     <td>{{ if .Active }}<span class="badge badge--success">Terbuka / Open</span>{{ else }}<span class="badge badge--neutral">Tertutup / Closed</span>{{ end }}</td>
-                    <td class="table__actions"><form method="post" action="/portal/admin/members/{{ .ID }}/access"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="active" value="{{ if .Active }}false{{ else }}true{{ end }}"><button type="submit" class="btn btn--secondary btn--sm">{{ if .Active }}Tutup akses / Close access{{ else }}Buka akses / Open access{{ end }}</button></form></td></tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum ada / Nobody yet</td></tr>{{ end }}</tbody>
+                    <td class="table__actions"><form method="post" action="/portal/admin/members/{{ .ID }}/access"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="active" value="{{ if .Active }}false{{ else }}true{{ end }}"><button type="submit" class="btn btn--secondary btn--sm">{{ if .Active }}Tutup akses / Close access{{ else }}Buka akses / Open access{{ end }}</button></form>{{ if .Ours }}<form method="post" action="/portal/admin/members/{{ .ID }}/password" data-confirm="Kata sandi lamanya tidak berlaku lagi. Lanjutkan? / Their old password will stop working. Go on?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Kata sandi baru / New password</button></form>{{ end }}</td></tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum ada / Nobody yet</td></tr>{{ end }}</tbody>
             </table></div>
         </section>
     </div>

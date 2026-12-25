@@ -83,6 +83,8 @@ function localizeBilingualContent(language, root = document.body) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
             const parent = node.parentElement;
+            // What people wrote is not a text in two languages, whatever stands in it.
+            if (parent?.closest('[data-verbatim]')) return NodeFilter.FILTER_REJECT;
             if (!parent || ['SCRIPT', 'STYLE', 'TEXTAREA'].includes(parent.tagName)) return NodeFilter.FILTER_REJECT;
             if (parent.tagName === 'OPTION' && !parent.hasAttribute('data-bilingual')) return NodeFilter.FILTER_REJECT;
             return node.nodeValue.includes(' / ') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;

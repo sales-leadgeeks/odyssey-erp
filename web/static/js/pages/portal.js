@@ -74,7 +74,7 @@ onSubmit(document.getElementById('profileForm'), async () => {
 onSubmit(document.getElementById('chatForm'), async (form) => {
     const input = document.getElementById('chatMsg');
     const chat = document.getElementById('chat');
-    await postJSON('/portal/chat', { message: input.value });
+    await postJSON('/portal/chat', { context: form.dataset.context, message: input.value });
     if (!chat.querySelector('.portal-chat__message')) chat.replaceChildren();
     const item = mk('li', null, 'portal-chat__message portal-chat__message--mine');
     item.append(mk('p', input.value.trim()), mk('time', inLanguage('Baru saja / Just now')));

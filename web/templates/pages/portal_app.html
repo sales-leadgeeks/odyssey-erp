@@ -9,7 +9,7 @@
 {{ $page := .Data }}
 <div class="portal">
     <header class="portal-header">
-        <div class="portal-header__names"><span class="portal-header__company">{{ or $page.Company "Portal" }}</span><span class="portal-header__user">{{ $page.Name }}</span></div>
+        <div class="portal-header__names"><span class="portal-header__company" data-verbatim>{{ or $page.Company "Portal" }}</span><span class="portal-header__user" data-verbatim>{{ $page.Name }}</span></div>
         {{ if and (gt (len $page.Memberships) 1) (pathAllowed "POST /portal/company") }}
         <form method="post" action="/portal/company" class="portal-header__form">
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
@@ -21,7 +21,7 @@
         <form method="post" action="/auth/logout" class="portal-header__form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--secondary">Keluar / Sign out</button></form>
     </header>
     {{ if $page.Sections }}
-    <nav class="portal-nav" aria-label="Portal">{{ range $page.Sections }}<a href="/portal/app?view={{ .Name }}" class="portal-nav__link{{ if eq .Name $page.View }} portal-nav__link--current{{ end }}"{{ if eq .Name $page.View }} aria-current="page"{{ end }}>{{ .Title }}</a>{{ end }}</nav>
+    <nav class="portal-nav" aria-label="Portal">{{ range $page.Sections }}<a href="/portal/app?view={{ .Name }}" class="portal-nav__link{{ if eq .Name $page.Current }} portal-nav__link--current{{ end }}"{{ if eq .Name $page.Current }} aria-current="page"{{ end }}><span>{{ .Title }}</span>{{ with .Company }} <span data-verbatim>({{ . }})</span>{{ end }}</a>{{ end }}</nav>
     {{ end }}
     <main class="portal-main">
     {{ with $page.List }}
@@ -34,8 +34,9 @@
                     {{- else if eq .Kind "number" }}<td class="text-right">{{ formatQuantity .Value }}</td>
                     {{- else if eq .Kind "day" }}<td>{{ if .Value }}{{ formatDatePtr .Value }}{{ else }}—{{ end }}</td>
                     {{- else if eq .Kind "moment" }}<td>{{ if .Value }}{{ formatDateTime .Value }}{{ else }}—{{ end }}</td>
-                    {{- else if eq .Kind "file" }}<td>{{ if pathAllowed "GET /payroll/payslips/{id}.pdf" }}<a href="{{ .Value }}">PDF</a>{{ else }}—{{ end }}</td>
-                    {{- else }}<td>{{ or .Value "—" }}</td>{{ end }}{{ end }}</tr>
+                    {{- else if eq .Kind "file" }}<td>{{ if pathAllowed "GET /portal/employee/payslips/{id}.pdf" }}<a href="{{ .Value }}">PDF</a>{{ else }}—{{ end }}</td>
+                    {{- else if eq .Kind "state" }}<td>{{ or .Value "—" }}</td>
+                    {{- else }}<td data-verbatim>{{ or .Value "—" }}</td>{{ end }}{{ end }}</tr>
                 {{ else }}<tr><td colspan="{{ len .Columns }}" class="table-empty">Belum ada / Nothing yet</td></tr>{{ end }}
                 </tbody>
             </table></div>
@@ -47,12 +48,12 @@
             <ul class="portal-list">
             {{ range $page.Requests }}
                 <li class="portal-request">
-                    <div><strong>{{ .Number }}</strong><div>{{ .Goods }}</div>{{ with .Terms }}<div>{{ . }}</div>{{ end }}
+                    <div><strong data-verbatim>{{ .Number }}</strong><div data-verbatim>{{ .Goods }}</div>{{ with .Terms }}<div data-verbatim>{{ . }}</div>{{ end }}
                         <div><span>Ditutup / Closes</span> <span>{{ formatDateTime .Due }}</span></div>
                         <div><span>Penawaran terakhir Anda / Your last offer</span> <span>{{ if .Offer }}{{ formatCurrency .Currency .Offer }}{{ else }}—{{ end }}</span></div></div>
                     {{ if .Open }}<form class="portal-offer" data-offer="{{ .ID }}">
                         <label class="form-label" for="offer-{{ .ID }}"><span>Harga dalam / Price in</span> <span>{{ .Currency }}</span></label>
-                        <input class="form-input" id="offer-{{ .ID }}" name="price" inputmode="decimal" required>
+                        <input class="form-input" id="offer-{{ .ID }}" name="price" inputmode="decimal" placeholder="1500000.50" required>
                         <button type="submit" class="btn btn--primary">Kirim penawaran / Send offer</button>
                         <p class="portal-message" role="status"></p>
                     </form>{{ else }}<span class="badge badge--neutral">Ditutup / Closed</span>{{ end }}
@@ -68,13 +69,13 @@
                 <button type="submit" class="btn btn--primary">Kirim / Send</button>
                 <p class="portal-message" role="status"></p>
             </form>
-            <ul class="portal-list">{{ range $page.Uploads }}<li><span>{{ .Title }}</span><span>{{ formatDateTime .At }}</span></li>{{ else }}<li>Anda belum mengirim apa pun / You have not sent anything yet</li>{{ end }}</ul>
+            <ul class="portal-list">{{ range $page.Uploads }}<li><span data-verbatim>{{ .Title }}</span><span>{{ formatDateTime .At }}</span></li>{{ else }}<li>Anda belum mengirim apa pun / You have not sent anything yet</li>{{ end }}</ul>
         </section>
     {{ else if eq $page.View "messages" }}
         <section class="card" aria-labelledby="messages-title">
             <h1 class="card__title" id="messages-title">Pesan / Messages</h1>
-            <ol class="portal-chat" id="chat">{{ range $page.Messages }}<li class="portal-chat__message{{ if .Mine }} portal-chat__message--mine{{ end }}">{{ if not .Mine }}<strong>{{ or .Sender $page.Company }}</strong>{{ end }}<p>{{ .Message }}</p><time>{{ formatDateTime .CreatedAt }}</time></li>{{ else }}<li>Belum ada pesan / No messages yet</li>{{ end }}</ol>
-            <form id="chatForm" class="mt-4">
+            <ol class="portal-chat" id="chat">{{ range $page.Messages }}<li class="portal-chat__message{{ if .Mine }} portal-chat__message--mine{{ end }}">{{ if not .Mine }}<strong data-verbatim>{{ or .Sender $page.Company }}</strong>{{ end }}<p data-verbatim>{{ .Message }}</p><time>{{ formatDateTime .CreatedAt }}</time></li>{{ else }}<li>Belum ada pesan / No messages yet</li>{{ end }}</ol>
+            <form id="chatForm" class="mt-4" data-context="{{ $page.Thread }}">
                 <div class="form-group"><label class="form-label" for="chatMsg">Pesan Anda / Your message</label><textarea class="form-textarea" id="chatMsg" rows="3" maxlength="4000" required></textarea></div>
                 <button type="submit" class="btn btn--primary">Kirim / Send</button>
                 <p class="portal-message" role="status"></p>

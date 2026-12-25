@@ -9,9 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -38,6 +38,8 @@ type Handler struct {
 	mailer    Mailer
 	publicURL string
 	choices   *choices.Service
+	staffed   bool // the release profile serves the pages of staff, so somebody reads what is written
+	payslip   func(ctx context.Context, payslipID, userID int64) ([]byte, error)
 
 	// Employee self-service dependencies (see employee_selfservice.go).
 	leave           LeaveService
@@ -98,6 +100,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/supplier/debit-notes", h.supplierDebitNotes)
 		r.Get("/employee", h.employee)
 		r.Get("/employee/payslips", h.employeePayslips)
+		r.Get("/employee/payslips/{id}.pdf", h.employeePayslip)
 		r.Get("/employee/leave", h.employeeLeave)
 		r.Get("/employee/attendance", h.employeeAttendance)
 		r.Post("/employee/leave", h.employeeLeaveSubmit)
@@ -147,7 +150,6 @@ func (h *Handler) createInvitation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	in.Email = strings.TrimSpace(in.Email)
 	id, token, err := h.asked(r.Context(), cid, uid, in)
 	if invalid := (*shared.ValidationError)(nil); errors.As(err, &invalid) {
 		http.Error(w, invalid.Error(), http.StatusBadRequest)
@@ -157,7 +159,7 @@ func (h *Handler) createInvitation(w http.ResponseWriter, r *http.Request) {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return
 	}
-	answer := map[string]any{"id": id, "email": in.Email, "portal_type": in.PortalType, "expires_in_hours": in.hours()}
+	answer := map[string]any{"id": id, "email": in.address(), "portal_type": in.PortalType, "expires_in_hours": in.hours()}
 	// Whoever holds the token becomes the invited person, so it goes to them alone if that is possible.
 	if h.mails() {
 		if err := h.send(r.Context(), cid, id, in, token); err != nil {
@@ -177,8 +179,8 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct{ Token, Password string }
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in.Password) < 12 {
-		http.Error(w, "Kata sandi paling sedikit 12 karakter / token and password of at least 12 characters are required", http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in.Password) < 12 || len(in.Password) > maxPassword {
+		http.Error(w, "Kata sandi 12 sampai 72 karakter / token and password of at least 12 characters are required, 72 at most", http.StatusBadRequest)
 		return
 	}
 	sum := sha256.Sum256([]byte(in.Token))
@@ -231,7 +233,15 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		shared.WriteErrorStatus(w, 400, err)
 		return
 	}
-	if _, err = tx.Exec(r.Context(), `UPDATE portal_invitations SET accepted_at=NOW() WHERE id=$1`, inv.ID); err != nil {
+	if _, err = tx.Exec(r.Context(), `UPDATE portal_invitations SET accepted_at=NOW() WHERE id=$1`, inv.ID); err == nil {
+		// An earlier mail that arrives late must not open again what staff have closed since.
+		err = dropInvitations(r.Context(), tx, inv.CompanyID, inv.PortalType, inv.Email)
+	}
+	var address string
+	if err == nil {
+		err = tx.QueryRow(r.Context(), `SELECT email FROM users WHERE id=$1`, uid).Scan(&address)
+	}
+	if err != nil {
 		shared.WriteErrorStatus(w, 500, err)
 		return
 	}
@@ -239,7 +249,7 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		shared.WriteErrorStatus(w, 500, err)
 		return
 	}
-	portalJSON(w, map[string]any{"user_id": uid, "email": inv.Email, "portal_type": inv.PortalType})
+	portalJSON(w, map[string]any{"user_id": uid, "email": address, "portal_type": inv.PortalType})
 }
 
 // portalUser returns the user and the company they work in, for what staff do
@@ -317,7 +327,7 @@ func (h *Handler) customer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT i.number,i.total::float8,i.status FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.customer_id=$1 AND c.company_id=$2 AND i.status<>'DRAFT' ORDER BY i.id DESC LIMIT 100`, id, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT i.number,i.total::float8,i.status FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.customer_id=$1 AND c.company_id=$2 AND (i.status::text IN ('POSTED','PAID') OR i.status::text='VOID' AND i.posted_at IS NOT NULL) ORDER BY i.id DESC LIMIT 100`, id, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -345,7 +355,7 @@ func (h *Handler) supplier(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT i.number,i.total::float8,i.status FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.supplier_id=$1 AND s.company_id=$2 AND i.status<>'DRAFT' ORDER BY i.id DESC LIMIT 100`, id, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT i.number,i.total::float8,i.status FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.supplier_id=$1 AND s.company_id=$2 AND (i.status::text IN ('POSTED','PAID') OR i.status::text='VOID' AND i.posted_at IS NOT NULL) ORDER BY i.id DESC LIMIT 100`, id, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -406,7 +416,7 @@ func (h *Handler) customerOrders(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT o.id,o.doc_number,o.order_date::text,o.status::text,o.currency,o.total_amount,COALESCE(string_agg(d.status::text,',' ORDER BY d.id),'') FROM sales_orders o LEFT JOIN delivery_orders d ON d.sales_order_id=o.id WHERE o.company_id=$1 AND o.customer_id=$2 AND o.status<>'DRAFT' GROUP BY o.id ORDER BY o.id DESC LIMIT 100`, cid, customerID)
+	rows, err := h.pool.Query(r.Context(), `SELECT o.id,o.doc_number,o.order_date::text,o.status::text,o.currency,o.total_amount,COALESCE(string_agg(d.status::text,',' ORDER BY d.id),'') FROM sales_orders o LEFT JOIN delivery_orders d ON d.sales_order_id=o.id WHERE o.company_id=$1 AND o.customer_id=$2 AND o.status<>'DRAFT' AND (o.status<>'CANCELLED' OR o.confirmed_at IS NOT NULL) GROUP BY o.id ORDER BY o.id DESC LIMIT 100`, cid, customerID)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -487,6 +497,32 @@ func (h *Handler) employeePayslips(w http.ResponseWriter, r *http.Request) {
 	portalJSON(w, map[string]any{"portal": "employee", "payslips": items, "internal_routes": "unavailable"})
 }
 
+// employeePayslip prints a payslip for the person whose it is. It needs no permission of its own.
+func (h *Handler) employeePayslip(w http.ResponseWriter, r *http.Request) {
+	uid, _, _, err := h.access(r, "EMPLOYEE")
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+		return
+	}
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if h.payslip == nil || id <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	pdf, err := h.payslip(r.Context(), id, uid)
+	switch {
+	case errors.Is(err, shared.ErrNotFound):
+		http.NotFound(w, r)
+	case err != nil:
+		slog.Error("print a payslip for the portal", slog.Int64("payslip_id", id), slog.Any("error", err))
+		http.Error(w, "Slip gaji tidak dapat dicetak sekarang / The payslip cannot be printed now", http.StatusBadGateway)
+	default:
+		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Content-Disposition", "inline; filename=payslip.pdf")
+		_, _ = w.Write(pdf)
+	}
+}
+
 func (h *Handler) employeeLeave(w http.ResponseWriter, r *http.Request) {
 	if h.leave != nil {
 		h.employeeLeaveList(w, r)
@@ -554,7 +590,7 @@ func (h *Handler) customerCreditNotes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT n.number,n.total::float8,n.status FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE n.customer_id=$1 AND c.company_id=$2 AND n.status<>'DRAFT' ORDER BY n.id DESC LIMIT 100`, customerID, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT n.number,n.total::float8,n.status FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE n.customer_id=$1 AND c.company_id=$2 AND (n.status::text IN ('POSTED','PAID') OR n.status::text='VOID' AND n.posted_at IS NOT NULL) ORDER BY n.id DESC LIMIT 100`, customerID, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -583,7 +619,7 @@ func (h *Handler) supplierOrders(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT p.number,p.status,p.currency FROM pos p JOIN suppliers s ON s.id=p.supplier_id WHERE p.supplier_id=$1 AND s.company_id=$2 AND p.status NOT IN ('DRAFT','APPROVAL') ORDER BY p.id DESC LIMIT 100`, supplierID, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT p.number,p.status,p.currency FROM pos p JOIN suppliers s ON s.id=p.supplier_id WHERE p.supplier_id=$1 AND s.company_id=$2 AND p.status IN ('APPROVED','CLOSED') ORDER BY p.id DESC LIMIT 100`, supplierID, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -608,7 +644,7 @@ func (h *Handler) supplierDeliveries(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT g.number,g.status,g.received_at::text,g.warehouse_id FROM grns g JOIN suppliers s ON s.id=g.supplier_id WHERE g.supplier_id=$1 AND s.company_id=$2 AND g.status<>'DRAFT' ORDER BY g.id DESC LIMIT 100`, supplierID, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT g.number,g.status,g.received_at::text,g.warehouse_id FROM grns g JOIN suppliers s ON s.id=g.supplier_id WHERE g.supplier_id=$1 AND s.company_id=$2 AND g.status='POSTED' ORDER BY g.id DESC LIMIT 100`, supplierID, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -643,19 +679,19 @@ func (h *Handler) uploadDocument(w http.ResponseWriter, r *http.Request, kind st
 		return
 	}
 	if err := r.ParseMultipartForm(10 << 20); err != nil {
-		http.Error(w, "multipart form must be <= 10 MB", http.StatusBadRequest)
+		http.Error(w, "Dokumen paling besar 10 MB / multipart form must be <= 10 MB", http.StatusBadRequest)
 		return
 	}
 	defer shared.RemoveUploads(r)
 	file, header, err := r.FormFile("file")
 	if err != nil {
-		http.Error(w, "file is required", http.StatusBadRequest)
+		http.Error(w, "Pilih dokumennya / file is required", http.StatusBadRequest)
 		return
 	}
 	defer func() { _ = file.Close() }()
 	content, err := io.ReadAll(io.LimitReader(file, 10<<20+1))
 	if err != nil || len(content) > 10<<20 {
-		http.Error(w, "file must be <= 10 MB", http.StatusBadRequest)
+		http.Error(w, "Dokumen paling besar 10 MB / file must be <= 10 MB", http.StatusBadRequest)
 		return
 	}
 	contentType := header.Header.Get("Content-Type")
@@ -719,7 +755,7 @@ func (h *Handler) supplierDebitNotes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}
-	rows, err := h.pool.Query(r.Context(), `SELECT n.number,n.total::float8,n.status FROM ap_debit_notes n JOIN suppliers s ON s.id=n.supplier_id WHERE n.supplier_id=$1 AND s.company_id=$2 AND n.status<>'DRAFT' ORDER BY n.id DESC LIMIT 100`, supplierID, cid)
+	rows, err := h.pool.Query(r.Context(), `SELECT n.number,n.total::float8,n.status FROM ap_debit_notes n JOIN suppliers s ON s.id=n.supplier_id WHERE n.supplier_id=$1 AND s.company_id=$2 AND (n.status::text IN ('POSTED','PAID') OR n.status::text='VOID' AND n.posted_at IS NOT NULL) ORDER BY n.id DESC LIMIT 100`, supplierID, cid)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return

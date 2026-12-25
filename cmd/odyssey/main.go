@@ -764,7 +764,14 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		documentsService.Control(signInChecker, app.ScopesPermissions(cfg.ReleaseProfile))
 	}
 	portalHandler.SetDocumentsService(documentsService)
-	portalHandler.SetStaff(notificationEmailQueue{client: jobClient}, cfg.AppBaseURL, choices.NewService(dbpool))
+	portalHandler.SetStaff(notificationEmailQueue{client: jobClient}, cfg.AppBaseURL, choices.NewService(dbpool), releaseProfile.Offers("GET /portal/admin"))
+	portalHandler.SetPayslips(func(ctx context.Context, payslipID, userID int64) ([]byte, error) {
+		line, err := payrollService.Payslip(ctx, payslipID, userID, false)
+		if err != nil {
+			return nil, errors.Join(shared.ErrNotFound, err) // missing or somebody else's
+		}
+		return payrollProcessor.Render(ctx, payroll.PayslipRecord{ID: payslipID, Line: line, PeriodCode: line.PeriodCode})
+	})
 	documentsHandler := documentshttp.NewHandler(logger, documentsService, templates, csrfManager, rbacMiddleware, jobClient, nil)
 
 	cmmsRepo := cmms.NewRepository(dbpool)
