@@ -479,13 +479,18 @@ func toRateCardResponse(rc *RateCard) RateCardResponse {
 }
 
 func toFreightChargeResponse(fc *FreightCharge) FreightChargeResponse {
+	var level *string
+	if fc.ServiceLevel != nil {
+		text := string(*fc.ServiceLevel)
+		level = &text
+	}
 	return FreightChargeResponse{
 		ID:              fc.ID,
 		ShipmentID:      fc.ShipmentID,
 		LoadID:          fc.LoadID,
 		OriginCity:      fc.OriginCity,
 		DestinationCity: fc.DestinationCity,
-		ServiceLevel:    stringPtr(string(*fc.ServiceLevel)),
+		ServiceLevel:    level,
 		WeightKg:        moneyPtr(fc.WeightKg),
 		VolumeCbm:       moneyPtr(fc.VolumeCbm),
 		BaseCharge:      fc.BaseCharge.String(),

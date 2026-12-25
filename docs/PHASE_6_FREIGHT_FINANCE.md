@@ -36,7 +36,6 @@ internal/freight/
 ├── repository.go      # Repository interface + Mock
 ├── rate_calculator.go # Calculation engine (CalculateFreight, CalculateLandedCost)
 ├── service.go         # Business logic service (rate cards, surcharges, charges)
-├── gl_posting.go      # GL integration seam and reconciliation checks
 ├── handler.go         # HTTP endpoints (CRUD, filtering)
 
 sql/queries/
@@ -110,25 +109,11 @@ Comprehensive cost calculation for inventory valuation.
 - `ITEM_COUNT` - Allocate by item count
 - `MANUAL` - Manual allocation
 
-### 4. GL Posting
+### 4. Posting
 
-The package exposes the GL posting boundary, but the current adapter does not create a
-journal in the accounting module yet. Its generated posting ID is a temporary reference
-and reconciliation currently verifies only that a reference is present. Do not enable
-this path as production accounting until it creates an idempotent debit/credit journal,
-stores the real journal ID, and verifies company, amount, currency, and account mapping.
-
-**Entry Pair**:
-1. **Debit**: Freight Expense (6100) or cost center GL account
-2. **Credit**: Accounts Payable - Carriers (2100)
-
-**Features**:
-- Cost center allocation
-- GL posting ID linking (integration seam; real journal ID pending)
-- Reconciliation audit trail
-- Reference tracking (invoice numbers)
-
-## API Endpoints
+Freight charges are not posted. What a carrier is owed belongs on a supplier invoice, which posts itself; the
+flow from the order over freight, receipt and landed cost to that invoice and its payment is still to be built.
+The earlier code for it used account codes as row numbers, was never connected and has been removed.
 
 ### Rate Cards
 
@@ -405,7 +390,6 @@ CREATE INDEX idx_freight_charges_load ON freight_charges(load_id);
 
 ### Remaining implementation
 1. **Accounting and AP integration**
-   - Replace the simulated GL posting reference with an accounting-service journal
    - Create/link the carrier AP invoice idempotently
    - Verify journal company, amount, currency, debit, and credit during reconciliation
 

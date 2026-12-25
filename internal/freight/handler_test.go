@@ -110,3 +110,9 @@ func TestHandlerSessionIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestAChargeWithoutAServiceLevelIsShown(t *testing.T) {
+	if got := toFreightChargeResponse(&FreightCharge{ID: 7}); got.ID != 7 || got.ServiceLevel != nil {
+		t.Fatalf("response = %+v", got)
+	}
+}
