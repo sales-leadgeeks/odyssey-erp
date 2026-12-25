@@ -341,6 +341,21 @@ func (r *memoryARRepo) InvoiceBalancesTx(ctx context.Context, ids []int64) (map[
 	return out, nil
 }
 
+func (r *memoryARRepo) StatementCustomers(_ context.Context, companyID int64) ([]StatementCustomer, error) {
+	r.listCompanies = append(r.listCompanies, companyID)
+	return nil, nil
+}
+
+func (r *memoryARRepo) Statements(_ context.Context, customerID int64, _, _ time.Time) ([]Statement, error) {
+	statement := Statement{Currency: "IDR"}
+	for _, inv := range r.invoices {
+		if inv.CustomerID == customerID {
+			statement.Entries = append(statement.Entries, StatementEntry{Kind: StatementInvoice, Number: inv.Number, InvoiceID: inv.ID, Amount: inv.Total})
+		}
+	}
+	return []Statement{statement}, nil
+}
+
 func (r *memoryARRepo) Aging(_ context.Context, companyID int64, _ time.Time) (aging.Buckets, error) {
 	r.listCompanies = append(r.listCompanies, companyID)
 	var open aging.Buckets

@@ -2,6 +2,7 @@ package ar
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -469,24 +470,40 @@ func (h *Handler) showARAgingReport(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/ar/ar_aging_report.html", map[string]any{"Open": open, "Day": day}, http.StatusOK)
 }
 
-// showCustomerStatement shows customer statement.
+// showCustomerStatement shows what happened between the company and a customer.
 func (h *Handler) showCustomerStatement(w http.ResponseWriter, r *http.Request) {
 	ident, ok := identity(r)
 	if !ok {
 		unauthorized(w)
 		return
 	}
-	invoices, err := h.service.ListARInvoices(r.Context(), ident.CompanyID, ListARInvoicesRequest{Limit: 1000})
-	if err != nil {
-		h.logger.Error("get customer statement", slog.Any("error", err))
-		h.render(w, r, "pages/ar/customer_statement.html", map[string]any{
-			"Errors": formErrors{"general": shared.UserSafeMessage(err)},
-		}, http.StatusInternalServerError)
-		return
+	q, today := r.URL.Query(), time.Now()
+	from, fromErr := shared.DayOr(q.Get("from"), time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, time.UTC))
+	to, toErr := shared.DayOr(q.Get("to"), today)
+	customer, _ := strconv.ParseInt(q.Get("customer"), 10, 64)
+	data, status := map[string]any{"From": from, "To": to, "Customer": customer}, http.StatusOK
+	fail := func(err error, code int) {
+		data["Errors"], status = formErrors{"general": shared.UserSafeMessage(err)}, code
 	}
-	h.render(w, r, "pages/ar/customer_statement.html", map[string]any{
-		"Invoices": invoices,
-	}, http.StatusOK)
+	customers, err := h.service.StatementCustomers(r.Context(), ident.CompanyID)
+	switch {
+	case err != nil:
+		h.logger.Error("list customers for a statement", slog.Any("error", err))
+		fail(err, http.StatusInternalServerError)
+	case fromErr != nil || toErr != nil:
+		fail(shared.ErrInvalidDay, http.StatusBadRequest)
+	case customer > 0:
+		statements, err := h.service.Statements(r.Context(), ident.CompanyID, customer, from, to)
+		if errors.Is(err, ErrCustomerNotFound) {
+			fail(err, http.StatusNotFound)
+		} else if err != nil {
+			h.logger.Error("get customer statement", slog.Any("error", err))
+			fail(err, http.StatusInternalServerError)
+		}
+		data["Statements"], data["Shown"] = statements, err == nil
+	}
+	data["Customers"] = customers
+	h.render(w, r, "pages/ar/customer_statement.html", data, status)
 }
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, template string, data map[string]any, status int) {

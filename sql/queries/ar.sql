@@ -167,3 +167,29 @@ SELECT generate_ar_payment_number();
 
 -- name: CountARInvoicesByDelivery :one
 SELECT COUNT(*) FROM ar_invoices WHERE delivery_order_id = $1;
+
+-- name: ARStatementCustomers :many
+-- Whom a statement can be about, with or without anything on it.
+SELECT id, code, name FROM customers WHERE company_id = $1 ORDER BY name, code;
+
+-- name: ARStatement :many
+-- What happened between a company and a customer, by currency: first what was open before
+-- from_date, then each invoice, payment and credit note with the balance after it.
+WITH events AS (
+    SELECT i.currency::text AS currency, COALESCE(i.posted_at, i.created_at)::date AS day, 1 AS kind, i.id, i.number, i.id AS invoice_id, i.total AS amount
+    FROM ar_invoices i WHERE i.customer_id = @customer_id AND i.status IN ('POSTED', 'PAID')
+    UNION ALL
+    SELECT i.currency::text, n.posted_at::date, 2, n.id, n.number, i.id, -n.total
+    FROM ar_credit_notes n JOIN ar_invoices i ON i.id = n.ar_invoice_id WHERE n.customer_id = @customer_id AND n.status = 'POSTED'
+    UNION ALL
+    SELECT COALESCE(p.currency, i.currency)::text, p.paid_at::date, 3, p.id, p.number, i.id, -p.amount
+    FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id WHERE i.customer_id = @customer_id
+), balanced AS (
+    SELECT e.*, SUM(e.amount) OVER (PARTITION BY e.currency ORDER BY e.day, e.kind, e.id) AS balance FROM events e WHERE e.day <= @to_date::date
+)
+SELECT b.currency, NULL::date AS day, 0::int AS kind, ''::text AS number, 0::bigint AS invoice_id, 0::float8 AS amount, COALESCE(SUM(b.amount) FILTER (WHERE b.day < @from_date::date), 0)::float8 AS balance, 0::bigint AS id
+FROM balanced b GROUP BY b.currency
+UNION ALL
+SELECT b.currency, b.day, b.kind::int, b.number, b.invoice_id, b.amount::float8, b.balance::float8, b.id
+FROM balanced b WHERE b.day >= @from_date::date
+ORDER BY 1, 2 NULLS FIRST, 3, 8;

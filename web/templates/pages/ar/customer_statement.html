@@ -2,70 +2,47 @@
 {{ template "layouts/base.html" . }}
 {{ end }}
 
-{{ define "title" }}Customer Statement{{ end }}
+{{ define "title" }}Rekening pelanggan / Customer statement{{ end }}
 
 {{ define "content" }}
 <div class="page-container">
-<header class="page-header">
-    <div class="page-header__content"><h1 class="page-title">Customer Statement</h1><p class="page-subtitle">Transaction history and outstanding balances for customers.</p></div>
-    <div class="page-header__actions"><a href="/finance/ar/invoices" class="btn btn--secondary">Back to Invoices</a></div>
-</header>
-
-<div class="page-content">
-
-<section class="card">
-    <div class="card__header">
-        <h2>Statement Details</h2>
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Rekening pelanggan / Customer statement</h1><p class="page-subtitle">Faktur, nota kredit dan pembayaran seorang pelanggan, dengan saldo setelahnya. / Invoices, credit notes and payments of a customer, with the balance after each.</p></div>
+        <div class="page-header__actions"><a href="/finance/ar/invoices" class="btn btn--secondary">Kembali ke faktur / Back to invoices</a></div>
+    </header>
+    <div class="page-content">
+        <form method="get" action="/finance/ar/customer-statement" class="filters-card filters-form filters-grid mb-6">
+            <div class="form-group col">
+                <label class="form-label" for="customer">Pelanggan / Customer</label>
+                <select class="form-select" id="customer" name="customer" required>
+                    <option value="">Pilih / Choose</option>
+                    {{ range .Data.Customers }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Customer }} selected{{ end }}>{{ .Name }} ({{ .Code }})</option>{{ end }}
+                </select>
+            </div>
+            <div class="form-group col"><label class="form-label" for="from">Dari / From</label><input class="form-input" type="date" id="from" name="from" value="{{ .Data.From.Format "2006-01-02" }}" required></div>
+            <div class="form-group col"><label class="form-label" for="to">Sampai / To</label><input class="form-input" type="date" id="to" name="to" value="{{ .Data.To.Format "2006-01-02" }}" required></div>
+            <div class="form-group col-auto"><button type="submit" class="btn btn--primary">Tampilkan / Show</button></div>
+        </form>
+        {{ with .Data.Errors }}
+        <div class="alert alert--danger mb-6" role="alert">{{ index . "general" }}</div>
+        {{ end }}
+        {{ range .Data.Statements }}
+        <section class="card table-wrap mb-6">
+            <table class="table">
+                <caption>{{ .Currency }}</caption>
+                <thead><tr><th scope="col">Tanggal / Date</th><th scope="col">Dokumen / Document</th><th scope="col">Nomor / Number</th><th scope="col" class="numeric-right">Jumlah / Amount</th><th scope="col" class="numeric-right">Saldo / Balance</th></tr></thead>
+                <tbody>
+                    <tr><td>{{ $.Data.From.Format "2006-01-02" }}</td><td colspan="3">Saldo awal / Opening balance</td><td class="numeric-right">{{ formatDecimal .Opening }}</td></tr>
+                    {{ range .Entries }}
+                    <tr><td>{{ .Day.Format "2006-01-02" }}</td><td>{{ .Kind.Label }}</td><td><a href="/finance/ar/invoices/{{ .InvoiceID }}">{{ .Number }}</a></td><td class="numeric-right">{{ formatDecimal .Amount }}</td><td class="numeric-right">{{ formatDecimal .Balance }}</td></tr>
+                    {{ end }}
+                </tbody>
+                <tfoot><tr class="table-summary"><td>{{ $.Data.To.Format "2006-01-02" }}</td><th scope="row" colspan="3">Saldo akhir / Closing balance</th><td class="numeric-right font-bold">{{ formatDecimal .Closing }}</td></tr></tfoot>
+            </table>
+        </section>
+        {{ else }}
+        {{ if .Data.Shown }}<p class="card p-4">Tidak ada transaksi dengan pelanggan ini sampai tanggal itu. / There is nothing with this customer up to that day.</p>{{ end }}
+        {{ end }}
     </div>
-    <div class="card__body">
-        <!-- Placeholder for customer selection/details if needed in future -->
-        <p>Showing all open invoices.</p>
-    </div>
-</section>
-
-{{ if .Data.Invoices }}
-<div class="table-wrap" data-component="datatable">
-    <table class="table">
-        <caption>Account Transactions</caption>
-        <thead>
-            {{/* ARInvoice carries no paid or outstanding figure, so this
-                 listing reports the invoice total only. */}}
-            <tr>
-                <th scope="col">Due Date</th>
-                <th scope="col">Invoice Number</th>
-                <th scope="col">Sales Order</th>
-                <th scope="col" class="text-right">Amount</th>
-                <th scope="col">Status</th>
-            </tr>
-        </thead>
-        <tbody>
-            {{ range .Data.Invoices }}
-            <tr>
-                <td>{{ .DueAt.Format "2006-01-02" }}</td>
-                <td><a href="/finance/ar/invoices/{{ .ID }}">{{ .Number }}</a></td>
-                <td>{{ if .SOID }}<a href="/sales/orders/{{ .SOID }}">#{{ .SOID }}</a>{{ else }}—{{ end }}</td>
-                <td class="numeric text-right">{{ printf "%.2f" .Total }}</td>
-                <td>
-                    {{ template "partials/ui/status_badge.html" .Status }}
-                </td>
-            </tr>
-            {{ end }}
-        </tbody>
-    </table>
-</div>
-{{ else }}
-{{ template "partials/ui/empty_state.html" . }}
-{{ end }}
-
-{{ if .Data.Errors }}
-<div class="alert alert--danger" role="alert">
-    {{ index .Data.Errors "general" }}
 </div>
 {{ end }}
-</div></div>
-{{ end }}
-
-{{ define "ui-empty-state-icon" }}<span aria-hidden="true">—</span>{{ end }}
-{{ define "ui-empty-state-title" }}No transactions found{{ end }}
-{{ define "ui-empty-state-description" }}There are no customer transactions for this period.{{ end }}
-{{ define "ui-empty-state-action" }}<a href="/finance/ar/invoices/new" class="btn btn--primary">Create Invoice</a>{{ end }}

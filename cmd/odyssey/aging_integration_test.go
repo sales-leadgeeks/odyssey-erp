@@ -5,6 +5,8 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,4 +154,54 @@ func TestAnalyticsReadTheLedger(t *testing.T) {
 	post(nil, cash, sales, 9000) // an elimination, or nobody knows whose
 	require.Equal(t, "100 30 20 50 | 100 50", figures(company))
 	require.Equal(t, "7 0 0 7 | 7 0", figures(other))
+}
+
+// TestAStatementOfACustomer lists what happened, by currency, with the balance after each.
+func TestAStatementOfACustomer(t *testing.T) {
+	f := newHTTPSuiteFor(t, "v0.10-core")
+	company, customer, _ := f.company("A")
+	_, stranger, _ := f.company("B")
+	f.exec(`UPDATE customers SET name='PT Pelanggan' WHERE id=$1`, customer)
+	user := f.user("accountant", company, "finance.ar.view")
+	invoice := func(name, day, status, currency string, total int) int64 {
+		return f.id(`INSERT INTO ar_invoices(number,customer_id,total,status,due_at,posted_at,currency) VALUES($1,$2,$3,$4,$5::date+30,$5::date,$6) RETURNING id`, name+f.suffix, customer, total, status, day, currency)
+	}
+	first := invoice("OLD", "2014-01-10", "PAID", "IDR", 500)
+	second := invoice("NEW", "2014-03-05", "POSTED", "IDR", 1000)
+	dollars := invoice("USD", "2014-03-06", "POSTED", "USD", 7)
+	invoice("VOID", "2014-03-07", "VOID", "IDR", 90000)
+	invoice("DRAFT", "2014-03-07", "DRAFT", "IDR", 90000)
+	invoice("LATER", "2014-04-01", "POSTED", "IDR", 90000)
+	pay := func(name string, invoice int64, day string, amount int) {
+		f.exec(`INSERT INTO ar_payments(number,ar_invoice_id,amount,paid_at) VALUES($1,$2,$3,$4::date)`, name+f.suffix, invoice, amount, day)
+	}
+	pay("P1", first, "2014-02-10", 200)
+	pay("P2", first, "2014-03-05", 300)
+	pay("P3", dollars, "2014-03-31", 7)
+	f.exec(`INSERT INTO ar_credit_notes(number,customer_id,ar_invoice_id,total,status,posted_at,created_by) VALUES($1,$2,$3,100,'POSTED','2014-03-20',$4),($5,$2,$3,90000,'DRAFT',NULL,$4)`, "CN"+f.suffix, customer, second, user, "CD"+f.suffix)
+
+	c := f.signIn("accountant")
+	page := func(customer int64, days string) (int, string) {
+		w := c.do(http.MethodGet, fmt.Sprintf("/finance/ar/customer-statement?customer=%d&%s", customer, days), nil, nil)
+		text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(strings.ReplaceAll(w.Body.String(), f.suffix, ""), " ")
+		return w.Code, strings.Join(strings.Fields(text), " ")
+	}
+	code, text := page(customer, "from=2014-03-01&to=2014-03-31")
+	require.Equal(t, http.StatusOK, code)
+	for _, want := range []string{
+		"Saldo awal / Opening balance 300,00 2014-03-05 Faktur / Invoice NEW 1.000,00 1.300,00 2014-03-05 Pembayaran / Payment P2 -300,00 1.000,00 2014-03-20 Nota kredit / Credit note CN -100,00 900,00 2014-03-31 Saldo akhir / Closing balance 900,00",
+		"Saldo awal / Opening balance 0,00 2014-03-06 Faktur / Invoice USD 7,00 7,00 2014-03-31 Pembayaran / Payment P3 -7,00 0,00 2014-03-31 Saldo akhir / Closing balance 0,00",
+	} {
+		require.Contains(t, text, want)
+	}
+	require.NotContains(t, text, "90.000")
+	_, text = page(customer, "from=2014-05-01&to=2014-05-31")
+	require.Contains(t, text, "Opening balance 90.900,00 2014-05-31 Saldo akhir / Closing balance 90.900,00", "nothing happened, and it is still owed")
+	_, text = page(customer, "from=2013-01-01&to=2013-12-31")
+	require.Contains(t, text, "There is nothing with this customer")
+	code, text = page(stranger, "from=2014-03-01&to=2014-03-31")
+	require.Equal(t, http.StatusNotFound, code)
+	require.Contains(t, text, "PT Pelanggan", "the own customers can still be chosen")
+	code, _ = page(customer, "from=March")
+	require.Equal(t, http.StatusBadRequest, code)
 }

@@ -11,6 +11,106 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const aRStatement = `-- name: ARStatement :many
+WITH events AS (
+    SELECT i.currency::text AS currency, COALESCE(i.posted_at, i.created_at)::date AS day, 1 AS kind, i.id, i.number, i.id AS invoice_id, i.total AS amount
+    FROM ar_invoices i WHERE i.customer_id = $1 AND i.status IN ('POSTED', 'PAID')
+    UNION ALL
+    SELECT i.currency::text, n.posted_at::date, 2, n.id, n.number, i.id, -n.total
+    FROM ar_credit_notes n JOIN ar_invoices i ON i.id = n.ar_invoice_id WHERE n.customer_id = $1 AND n.status = 'POSTED'
+    UNION ALL
+    SELECT COALESCE(p.currency, i.currency)::text, p.paid_at::date, 3, p.id, p.number, i.id, -p.amount
+    FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id WHERE i.customer_id = $1
+), balanced AS (
+    SELECT e.currency, e.day, e.kind, e.id, e.number, e.invoice_id, e.amount, SUM(e.amount) OVER (PARTITION BY e.currency ORDER BY e.day, e.kind, e.id) AS balance FROM events e WHERE e.day <= $2::date
+)
+SELECT b.currency, NULL::date AS day, 0::int AS kind, ''::text AS number, 0::bigint AS invoice_id, 0::float8 AS amount, COALESCE(SUM(b.amount) FILTER (WHERE b.day < $3::date), 0)::float8 AS balance, 0::bigint AS id
+FROM balanced b GROUP BY b.currency
+UNION ALL
+SELECT b.currency, b.day, b.kind::int, b.number, b.invoice_id, b.amount::float8, b.balance::float8, b.id
+FROM balanced b WHERE b.day >= $3::date
+ORDER BY 1, 2 NULLS FIRST, 3, 8
+`
+
+type ARStatementParams struct {
+	CustomerID int64       `json:"customer_id"`
+	ToDate     pgtype.Date `json:"to_date"`
+	FromDate   pgtype.Date `json:"from_date"`
+}
+
+type ARStatementRow struct {
+	Currency  string      `json:"currency"`
+	Day       pgtype.Date `json:"day"`
+	Kind      int32       `json:"kind"`
+	Number    string      `json:"number"`
+	InvoiceID int64       `json:"invoice_id"`
+	Amount    float64     `json:"amount"`
+	Balance   float64     `json:"balance"`
+	ID        int64       `json:"id"`
+}
+
+// What happened between a company and a customer, by currency: first what was open before
+// from_date, then each invoice, payment and credit note with the balance after it.
+func (q *Queries) ARStatement(ctx context.Context, arg ARStatementParams) ([]ARStatementRow, error) {
+	rows, err := q.db.Query(ctx, aRStatement, arg.CustomerID, arg.ToDate, arg.FromDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ARStatementRow
+	for rows.Next() {
+		var i ARStatementRow
+		if err := rows.Scan(
+			&i.Currency,
+			&i.Day,
+			&i.Kind,
+			&i.Number,
+			&i.InvoiceID,
+			&i.Amount,
+			&i.Balance,
+			&i.ID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const aRStatementCustomers = `-- name: ARStatementCustomers :many
+SELECT id, code, name FROM customers WHERE company_id = $1 ORDER BY name, code
+`
+
+type ARStatementCustomersRow struct {
+	ID   int64  `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+// Whom a statement can be about, with or without anything on it.
+func (q *Queries) ARStatementCustomers(ctx context.Context, companyID int64) ([]ARStatementCustomersRow, error) {
+	rows, err := q.db.Query(ctx, aRStatementCustomers, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ARStatementCustomersRow
+	for rows.Next() {
+		var i ARStatementCustomersRow
+		if err := rows.Scan(&i.ID, &i.Code, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countARInvoicesByDelivery = `-- name: CountARInvoicesByDelivery :one
 SELECT COUNT(*) FROM ar_invoices WHERE delivery_order_id = $1
 `

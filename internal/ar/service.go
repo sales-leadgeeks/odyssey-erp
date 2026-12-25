@@ -92,6 +92,8 @@ type RepositoryPort interface {
 	EnqueueConnectorCommand(ctx context.Context, companyID int64, connectionID int64, commandType string, correlationID string, payload []byte) error
 
 	// Aging operations
+	StatementCustomers(ctx context.Context, companyID int64) ([]StatementCustomer, error)
+	Statements(ctx context.Context, customerID int64, from, to time.Time) ([]Statement, error)
 	// Aging is what the customers of a company owe at the end of a day.
 	Aging(ctx context.Context, companyID int64, day time.Time) (aging.Buckets, error)
 

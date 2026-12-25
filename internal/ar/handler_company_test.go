@@ -241,11 +241,13 @@ func TestARListHandlersShowOnlySessionCompany(t *testing.T) {
 	})
 	t.Run("customer statement", func(t *testing.T) {
 		e := newARCompanyEnv(t)
-		rec, _ := e.do(t, http.MethodGet, "/finance/ar/customer-statement", nil, "7", "2")
+		rec, _ := e.do(t, http.MethodGet, "/finance/ar/customer-statement?customer=6", nil, "7", "2")
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Contains(t, rec.Body.String(), "INV-B2")
-		require.NotContains(t, rec.Body.String(), "INV-A3")
 		require.Equal(t, []int64{2}, e.repo.listCompanies)
+		rec, _ = e.do(t, http.MethodGet, "/finance/ar/customer-statement?customer=5", nil, "7", "2")
+		require.Equal(t, http.StatusNotFound, rec.Code)
+		require.NotContains(t, rec.Body.String(), "INV-A3")
 	})
 }
 

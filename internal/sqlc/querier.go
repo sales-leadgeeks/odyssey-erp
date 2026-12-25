@@ -18,6 +18,11 @@ type Querier interface {
 	// A payment belongs to the company of the invoice it settles; one on account
 	// belongs to the company of its supplier.
 	APPaymentInCompany(ctx context.Context, arg APPaymentInCompanyParams) (bool, error)
+	// What happened between a company and a customer, by currency: first what was open before
+	// from_date, then each invoice, payment and credit note with the balance after it.
+	ARStatement(ctx context.Context, arg ARStatementParams) ([]ARStatementRow, error)
+	// Whom a statement can be about, with or without anything on it.
+	ARStatementCustomers(ctx context.Context, companyID int64) ([]ARStatementCustomersRow, error)
 	// The period marked for consolidation, or the latest one that has begun:
 	// nothing in the application sets the mark.
 	ActiveConsolidationPeriod(ctx context.Context) (string, error)

@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -444,10 +445,12 @@ func TestARScopeCreditNoteReportsAgainstPostgres(t *testing.T) {
 	require.Equal(t, 8765.0, outB.Total(), "B's aging has B's invoice alone")
 
 	doB, _ := arScopeClient(t, f, f.B)
-	rec := doB(http.MethodGet, "/finance/ar/customer-statement", nil)
+	rec := doB(http.MethodGet, fmt.Sprintf("/finance/ar/customer-statement?customer=%d", f.B.CustomerID), nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), numberB)
-	require.NotContains(t, rec.Body.String(), numberA, "B's statement must not include A's invoice")
+	rec = doB(http.MethodGet, fmt.Sprintf("/finance/ar/customer-statement?customer=%d", f.A.CustomerID), nil)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	require.NotContains(t, rec.Body.String(), numberA, "A's customer has no statement in B")
 	rec = doB(http.MethodGet, "/finance/ar/aging", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 }
