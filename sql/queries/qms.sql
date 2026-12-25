@@ -250,14 +250,6 @@ JOIN audits a ON a.id = f.audit_id
 WHERE f.audit_id = $1 AND a.company_id = $2
 ORDER BY f.created_at, f.id;
 
--- name: UpdateAuditFinding :execrows
-UPDATE audit_findings f
-SET category = $2, description = $3, evidence = $4, requirement = $5, risk_level = $6,
-    status = $7, response = $8, response_due_date = $9, assigned_to = $10,
-    verified_by = $11, verified_at = $12, updated_at = NOW()
-FROM audits a
-WHERE f.id = $1 AND a.id = f.audit_id AND a.company_id = $13;
-
 -- =============================================================================
 -- SUPPLIER QUALITY
 -- =============================================================================
@@ -482,17 +474,6 @@ WHERE company_id = sqlc.arg(company_id)
   AND (sqlc.narg(customer_id)::int8 IS NULL OR customer_id = sqlc.narg(customer_id)::int8)
 ORDER BY received_at DESC
 LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
-
--- name: UpdateCustomerComplaint :execrows
-UPDATE customer_complaints
-SET title = $2, description = $3, severity = $4, assigned_to = $5,
-    response_evidence = $6, updated_at = NOW()
-WHERE id = $1 AND company_id = $7;
-
--- name: UpdateCustomerComplaintStatus :execrows
-UPDATE customer_complaints
-SET status = $2, closed_at = $3, updated_at = NOW()
-WHERE id = $1 AND company_id = $4;
 
 -- =============================================================================
 -- QMS HOLDS

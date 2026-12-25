@@ -23,13 +23,16 @@
       
       <div class="row mb-4 g-4">
         <div class="col-md-4">
-          <label class="form-label">Supplier ID <span class="text-danger">*</span></label>
-          <input type="number" name="supplier_id" class="form-input" required placeholder="e.g. 1001">
-          <div class="form-text mt-1 text-muted small">The database ID from Procurement</div>
+          <label class="form-label" for="supplier_id">Pemasok / Supplier</label>
+          <select id="supplier_id" name="supplier_id" class="form-select" required><option value="">—</option>{{ range .Data.Suppliers }}<option value="{{ .ID }}">{{ .Code }} · {{ .Name }}</option>{{ end }}</select>
         </div>
-        <div class="col-md-8">
-          <label class="form-label">Supplier Name <span class="text-danger">*</span></label>
-          <input type="text" name="supplier_name" class="form-input" required placeholder="e.g. Acme Materials Inc.">
+        <div class="col-md-4">
+          <label class="form-label" for="approved_date">Disetujui / Approved on</label>
+          <input type="date" id="approved_date" name="approved_date" class="form-input">
+        </div>
+        <div class="col-md-4">
+          <label class="form-label" for="expiry_date">Berlaku sampai / Valid until</label>
+          <input type="date" id="expiry_date" name="expiry_date" class="form-input">
         </div>
       </div>
       
@@ -53,6 +56,11 @@
             <span class="input-group-text bg-white text-muted border-start-0">%</span>
           </div>
         </div>
+      </div>
+
+      <div class="mb-4">
+        <label class="form-label" for="notes">Catatan / Notes</label>
+        <textarea id="notes" name="notes" class="form-textarea" rows="3"></textarea>
       </div>
 
       <div class="d-flex justify-content-end gap-3 pt-4 border-top">

@@ -1,127 +1,48 @@
-{{ define "pages/qms/audit_detail.html" }}
-{{ template "layouts/base.html" . }}
-{{ end }}
-
-{{ define "title" }}Audit Detail{{ end }}
-
+{{ define "pages/qms/audit_detail.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Data.Audit.Number }}{{ end }}
 {{ define "content" }}
-
-
-<div class="container-fluid mt-4 mb-5">
-  <div class="mb-4">
-    <a href="/qms/audits" class="text-decoration-none text-muted fw-500 hover-opacity">
-      <i class="bi bi-arrow-left me-1"></i> Back to Audits
-    </a>
-  </div>
-
-  <div class="qms-header-audit d-flex justify-content-between align-items-start mb-4">
-    <div>
-      <div class="d-flex align-items-center mb-2">
-        <h1 class="h3 mb-0 fw-bold text-dark me-3">
-          {{ .Data.Audit.Number }}
-        </h1>
-        <span class="qms-badge me-2">{{ .Data.Audit.AuditType }}</span>
-        
-        <span class="badge bg-dark px-2 py-1 fs-6 rounded-pill shadow-sm">{{ .Data.Audit.Status }}</span>
-      </div>
-      <p class="text-dark mb-0 fs-5">{{ .Data.Audit.Title }}</p>
-    </div>
-  </div>
-
-  <div class="row g-4">
-    <div class="col-lg-8">
-      <div class="qms-card p-4 mb-4">
-        <h5 class="fw-bold mb-4 text-dark border-bottom pb-3"><i class="bi bi-card-text me-2 text-success"></i> Audit Scope</h5>
-        <div class="p-3 bg-white border rounded shadow-sm mb-4">
-          {{ .Data.Audit.Description }}
-        </div>
-        
-        <div class="row g-4 mt-2">
-          <div class="col-sm-6">
-            <div class="p-3 rounded bg-light border border-opacity-50 h-100">
-              <div class="small text-muted fw-bold mb-1 text-uppercase">Standard</div>
-              <div class="fw-bold text-dark fs-5">{{ .Data.Audit.Standard }}</div>
-            </div>
-          </div>
-          <div class="col-sm-6">
-            <div class="p-3 rounded bg-light border border-opacity-50 h-100">
-              <div class="small text-muted fw-bold mb-1 text-uppercase">Type</div>
-              <div class="fw-bold text-dark fs-5">{{ .Data.Audit.AuditType }}</div>
-            </div>
-          </div>
-        </div>
-      </div>
-      
-      <div class="qms-card p-4 border-start border-4">
-        <h5 class="fw-bold mb-4 text-dark border-bottom pb-3"><i class="bi bi-list-check me-2 text-warning"></i> Audit Findings</h5>
-        
-        {{ if .Data.Findings }}
-          <div class="d-flex flex-column gap-3">
-            {{ range .Data.Findings }}
-            <div class="p-3 bg-white border rounded shadow-sm">
-              <div class="d-flex justify-content-between align-items-start mb-2">
-                <div>
-                  <h6 class="fw-bold text-dark mb-1">{{ .FindingNumber }} <span class="text-muted fw-normal ms-1">({{ .Data.Category }})</span></h6>
-                  <div class="small text-muted"><i class="bi bi-bookmark me-1"></i> Clause: {{ .Clause }}</div>
+{{ $csrf := .CSRFToken }}{{ $a := .Data.Audit }}{{ $manages := .Data.Manages }}{{ $assets := .Data.Assets }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $a.Number }} · {{ $a.Title }}</h1><p class="page-subtitle">{{ $a.AuditType }}{{ with $a.Standard }} · {{ . }}{{ end }}</p></div><div class="page-header__actions"><a class="btn btn--secondary" href="/qms/audits">Semua audit / All audits</a></div></header>
+    <div class="page-content">
+        <section class="card" aria-labelledby="audit">
+            <h2 class="card__title" id="audit">Audit</h2>
+            <p class="mt-4">{{ template "partials/ui/status_badge.html" $a.Status }}</p>
+            <dl class="mt-4">
+                {{ if $a.Scope }}<dt>Lingkup / Scope</dt><dd data-verbatim>{{ $a.Scope }}</dd>{{ end }}
+                {{ if $a.Description }}<dt>Keterangan / Description</dt><dd data-verbatim>{{ $a.Description }}</dd>{{ end }}
+                <dt>Rencana / Planned</dt><dd>{{ if $a.PlannedStart }}{{ formatDatePtr $a.PlannedStart }}{{ else }}—{{ end }} – {{ if $a.PlannedEnd }}{{ formatDatePtr $a.PlannedEnd }}{{ else }}—{{ end }}</dd>
+                <dt>Dilaksanakan / Carried out</dt><dd>{{ if $a.ActualStart }}{{ formatDatePtr $a.ActualStart }}{{ else }}—{{ end }} – {{ if $a.ActualEnd }}{{ formatDatePtr $a.ActualEnd }}{{ else }}—{{ end }}</dd>
+            </dl>
+            {{ if and $manages .Data.Next }}<form method="post" action="/qms/audits/{{ $a.ID }}/status" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" name="status" value="{{ .Data.Next }}" class="btn btn--primary">{{ if eq .Data.Next "IN_PROGRESS" }}Mulai / Start{{ else if eq .Data.Next "COMPLETED" }}Selesai dilaksanakan / Carried out{{ else if eq .Data.Next "REPORTED" }}Sudah dilaporkan / Reported{{ else }}Tutup / Close{{ end }}</button></form>{{ end }}
+        </section>
+        <section class="card" aria-labelledby="findings">
+            <h2 class="card__title" id="findings">Temuan / Findings</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="findings">
+                <thead><tr><th>Nomor / Number</th><th>Kategori / Category</th><th>Temuan / Finding</th><th>Risiko / Risk</th><th>Status</th><th></th></tr></thead>
+                <tbody>{{ range $i, $finding := .Data.Findings }}<tr><td>{{ add $i 1 }}</td><td>{{ .Category }}{{ with .Clause }}<div data-verbatim>{{ . }}</div>{{ end }}</td><td data-verbatim>{{ .Description }}{{ with .Response }}<div class="text-muted">{{ . }}</div>{{ end }}</td><td>{{ .RiskLevel }}</td><td>{{ template "partials/ui/status_badge.html" .Status }}</td>
+                    <td>{{ if and $manages (ne .Status "CLOSED") }}
+                        <form method="post" action="/qms/audits/{{ $a.ID }}/findings/{{ .ID }}/close" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="response" maxlength="2000" required placeholder="Yang dilakukan / What was done" aria-label="Yang dilakukan / What was done"><button type="submit" class="btn btn--primary btn--sm">Tutup / Close</button></form>
+                        {{ if $assets }}<form method="post" action="/qms/audits/{{ $a.ID }}/findings/{{ .ID }}/calibration" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><select class="form-select" name="asset_id" required aria-label="Alat / Asset"><option value="">Alat / Asset</option>{{ range $assets }}<option value="{{ .ID }}">{{ .Code }} · {{ .Name }}</option>{{ end }}</select><button type="submit" class="btn btn--secondary btn--sm">Minta kalibrasi / Request calibration</button></form>{{ end }}
+                    {{ end }}</td></tr>
+                {{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ if and $manages (ne $a.Status "CLOSED") }}
+        <section class="card" aria-labelledby="new-finding">
+            <h2 class="card__title" id="new-finding">Temuan baru / New finding</h2>
+            <form method="post" action="/qms/audits/{{ $a.ID }}/findings" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="category">Kategori / Category</label><select class="form-select" id="category" name="category" required>{{ range .Data.FindingCategories }}<option value="{{ . }}">{{ . }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="risk_level">Risiko / Risk</label><select class="form-select" id="risk_level" name="risk_level" required>{{ range .Data.RiskLevels }}<option value="{{ . }}">{{ . }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="clause">Klausul / Clause</label><input class="form-input" id="clause" name="clause" maxlength="50" placeholder="ISO 9001 8.2"></div>
                 </div>
-                <span class="badge {{ if eq .RiskLevel "HIGH" }}bg-danger{{ else if eq .RiskLevel "MEDIUM" }}bg-warning text-dark{{ else }}bg-info text-dark{{ end }} rounded-pill px-2">
-                  {{ .RiskLevel }} Risk
-                </span>
-              </div>
-              <p class="mb-0 text-muted small mt-2">{{ .Description }}</p>
-              <div class="mt-3 pt-2 border-top">
-                <form action="/qms/audits/{{ $.Data.Audit.ID }}/findings/{{ .ID }}/calibration" method="POST" class="d-inline flex items-center gap-2">
-                  <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
-                  <input type="number" name="asset_id" class="form-input form-input-sm" placeholder="Asset ID" required>
-                  <button type="submit" class="btn btn-warning btn--sm"><i class="bi bi-tools"></i> Request Calibration</button>
-                </form>
-              </div>
-            </div>
-            {{ end }}
-          </div>
-        {{ else }}
-          <div class="text-center py-4 bg-light rounded border border-dashed">
-            <i class="bi bi-clipboard-check fs-2 text-black-50 mb-2"></i>
-            <p class="text-muted mb-0">No findings logged yet.</p>
-          </div>
+                <div class="form-group"><label class="form-label" for="description">Temuan / Finding</label><textarea class="form-textarea" id="description" name="description" rows="3" required></textarea></div>
+                <div class="form-group"><label class="form-label" for="evidence">Bukti / Evidence</label><textarea class="form-textarea" id="evidence" name="evidence" rows="2"></textarea></div>
+                <button type="submit" class="btn btn--primary">Simpan / Save</button>
+            </form>
+        </section>
         {{ end }}
-      </div>
     </div>
-    
-    <div class="col-lg-4">
-      <div class="qms-card p-4 h-100">
-        <h5 class="fw-bold mb-4 text-dark border-bottom pb-3"><i class="bi bi-plus-circle-dotted me-2 text-danger"></i> Log Finding</h5>
-        
-        <form action="/qms/audits/{{ .Data.Audit.ID }}/findings" method="POST" class="bg-white p-3 rounded shadow-sm border border-opacity-50">
-          <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-          
-          <div class="mb-3">
-            <label class="form-label fw-bold text-muted small">CATEGORY</label>
-            <select name="category" class="form-select form-select-sm" required>
-              {{ range .Data.FindingCategories }}<option value="{{ . }}">{{ . }}</option>{{ end }}
-            </select>
-          </div>
-          <div class="mb-3">
-            <label class="form-label fw-bold text-muted small">RISK LEVEL</label>
-            <select name="risk_level" class="form-select form-select-sm" required>
-              {{ range .RiskLevels }}<option value="{{ . }}">{{ . }}</option>{{ end }}
-            </select>
-          </div>
-          <div class="mb-3">
-            <label class="form-label fw-bold text-muted small">STANDARD CLAUSE</label>
-            <input type="text" name="clause" class="form-input form-input-sm" placeholder="e.g. ISO9001 8.2">
-          </div>
-          <div class="mb-4">
-            <label class="form-label fw-bold text-muted small">DESCRIPTION</label>
-            <textarea name="description" class="form-textarea form-textarea-sm" rows="3" required></textarea>
-          </div>
-          <button class="btn btn-danger w-100 fw-bold" type="submit">
-            <i class="bi bi-save me-1"></i> Save Finding
-          </button>
-        </form>
-      </div>
-    </div>
-  </div>
 </div>
-
 {{ end }}

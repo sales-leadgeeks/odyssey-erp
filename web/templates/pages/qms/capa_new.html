@@ -52,6 +52,10 @@
                 {{ range .Data.RootCauseMethods }}<option value="{{ . }}">{{ . }}</option>{{ end }}
               </select>
             </div>
+            <div class="col-md-6">
+              <label class="form-label" for="target_date">Selesai paling lambat / To be done by</label>
+              <input type="date" id="target_date" name="target_date" class="form-input">
+            </div>
           </div>
 
           <div class="mb-4">

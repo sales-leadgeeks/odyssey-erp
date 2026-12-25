@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
@@ -80,6 +81,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/{id}", h.getAudit)
 		r.With(h.rbac.RequireAny(shared.PermQMSAuditManage)).Post("/{id}/findings", h.addFinding)
 		r.With(h.rbac.RequireAny(shared.PermQMSAuditManage)).Post("/{id}/findings/{findingID}/calibration", h.requestCalibration)
+		r.With(h.rbac.RequireAny(shared.PermQMSAuditManage)).Post("/{id}/findings/{findingID}/close", h.closeFinding())
+		r.With(h.rbac.RequireAny(shared.PermQMSAuditManage)).Post("/{id}/status", h.moveAudit())
 	})
 
 	// Supplier Quality
@@ -106,7 +109,15 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermQMSComplaintView, shared.PermQMSAdmin))
 		r.Get("/", h.listComplaints)
 		r.Get("/{id}", h.getComplaint)
+		r.Group(func(r chi.Router) {
+			r.Use(h.rbac.RequireAny(shared.PermQMSComplaintManage, shared.PermQMSAdmin))
+			r.Get("/new", h.newComplaint)
+			r.Post("/", h.createComplaint)
+			r.Post("/{id}/status", h.moveComplaint())
+			r.Post("/{id}/escalate", h.escalate())
+		})
 	})
+	h.mountMeasurements(r)
 
 	// Quality holds
 	r.Route("/holds", func(r chi.Router) {
@@ -200,10 +211,10 @@ func (h *Handler) createNCR(w http.ResponseWriter, r *http.Request) {
 	if assigned := parseInt64(r.PostFormValue("assigned_to")); assigned > 0 {
 		req.AssignedTo = &assigned
 	}
-	if tcd := strings.TrimSpace(r.PostFormValue("target_closure_date")); tcd != "" {
-		if t, err := time.Parse("2006-01-02", tcd); err == nil {
-			req.TargetClosureDate = &t
-		}
+	var err error
+	if req.TargetClosureDate, err = optionalDate(r.PostFormValue("target_closure_date")); err != nil {
+		h.redirectWithFlash(w, r, "/qms/ncrs/new", "danger", qms.UserMessage(err))
+		return
 	}
 
 	ncr, err := h.service.CreateNCR(r.Context(), req)
@@ -358,10 +369,10 @@ func (h *Handler) createCAPA(w http.ResponseWriter, r *http.Request) {
 		RootCauseMethod: strings.ToUpper(strings.TrimSpace(r.PostFormValue("root_cause_method"))),
 		ActorID:         actorID,
 	}
-	if td := strings.TrimSpace(r.PostFormValue("target_date")); td != "" {
-		if t, err := time.Parse("2006-01-02", td); err == nil {
-			req.TargetDate = &t
-		}
+	var err error
+	if req.TargetDate, err = optionalDate(r.PostFormValue("target_date")); err != nil {
+		h.redirectWithFlash(w, r, "/qms/capas/new", "danger", qms.UserMessage(err))
+		return
 	}
 	// A non-numeric ncr_id parses to 0, which Validate refuses.
 	if raw := strings.TrimSpace(r.PostFormValue("ncr_id")); raw != "" {
@@ -495,15 +506,12 @@ func (h *Handler) createAudit(w http.ResponseWriter, r *http.Request) {
 		LeadAuditorID: actorID,
 		ActorID:       actorID,
 	}
-	if ps := strings.TrimSpace(r.PostFormValue("planned_start")); ps != "" {
-		if t, err := time.Parse("2006-01-02", ps); err == nil {
-			req.PlannedStart = &t
-		}
-	}
-	if pe := strings.TrimSpace(r.PostFormValue("planned_end")); pe != "" {
-		if t, err := time.Parse("2006-01-02", pe); err == nil {
-			req.PlannedEnd = &t
-		}
+	var starts, ends error
+	req.PlannedStart, starts = optionalDate(r.PostFormValue("planned_start"))
+	req.PlannedEnd, ends = optionalDate(r.PostFormValue("planned_end"))
+	if err := errors.Join(starts, ends); err != nil {
+		h.redirectWithFlash(w, r, "/qms/audits/new", "danger", qms.UserMessage(err))
+		return
 	}
 
 	audit, err := h.service.CreateAudit(r.Context(), req)
@@ -528,10 +536,22 @@ func (h *Handler) getAudit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	findings, _ := h.service.GetFindings(r.Context(), audit.ID, companyID)
+	findings, err := h.service.GetFindings(r.Context(), audit.ID, companyID)
+	if err != nil {
+		h.failed(w, r, err, nil)
+		return
+	}
+	assets, err := h.assets(r.Context(), companyID)
+	if err != nil {
+		h.failed(w, r, err, nil)
+		return
+	}
 	h.render(w, r, "pages/qms/audit_detail.html", "Audit "+audit.Number, map[string]any{
 		"Audit":             audit,
 		"Findings":          findings,
+		"Next":              qms.AuditStep(audit.Status),
+		"Assets":            assets,
+		"Manages":           h.may(r, shared.PermQMSAuditManage),
 		"FindingCategories": []string{"MAJOR", "MINOR", "OBSERVATION", "OPPORTUNITY"},
 		"RiskLevels":        []string{"HIGH", "MEDIUM", "LOW"},
 	})
@@ -596,7 +616,13 @@ func (h *Handler) listSupplierQuality(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) newSupplierQualityForm(w http.ResponseWriter, r *http.Request) {
+	suppliers, err := choices.NewService(h.pool).Suppliers(r.Context(), currentCompany(r))
+	if err != nil {
+		h.failed(w, r, err, nil)
+		return
+	}
 	h.render(w, r, "pages/qms/supplier_quality_new.html", "New Supplier Quality Record", map[string]any{
+		"Suppliers":  suppliers,
 		"Statuses":   []string{"APPROVED", "CONDITIONAL", "REJECTED", "ON_HOLD"},
 		"RiskLevels": []string{"LOW", "MEDIUM", "HIGH", "CRITICAL"},
 	})
@@ -619,6 +645,14 @@ func (h *Handler) createSupplierQuality(w http.ResponseWriter, r *http.Request) 
 		RiskLevel:     strings.ToUpper(strings.TrimSpace(r.PostFormValue("risk_level"))),
 		Notes:         strings.TrimSpace(r.PostFormValue("notes")),
 		ActorID:       actorID,
+	}
+
+	var approved, expires error
+	req.ApprovedDate, approved = optionalDate(r.PostFormValue("approved_date"))
+	req.ExpiryDate, expires = optionalDate(r.PostFormValue("expiry_date"))
+	if err := errors.Join(approved, expires); err != nil {
+		h.redirectWithFlash(w, r, "/qms/supplier-quality/new", "danger", qms.UserMessage(err))
+		return
 	}
 
 	record, err := h.service.CreateSupplierQuality(r.Context(), req)
@@ -872,9 +906,12 @@ func (h *Handler) createInspection(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if scheduledAt := r.FormValue("scheduled_at"); scheduledAt != "" {
-		if t, err := time.Parse("2006-01-02T15:04", scheduledAt); err == nil {
-			req.ScheduledAt = &t
+		t, err := time.ParseInLocation("2006-01-02T15:04", scheduledAt, shared.BusinessLocation)
+		if err != nil {
+			h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", errDate.Message)
+			return
 		}
+		req.ScheduledAt = &t
 	}
 
 	_, err := h.service.CreateInspection(r.Context(), req)
@@ -904,23 +941,7 @@ func (h *Handler) listComplaints(w http.ResponseWriter, r *http.Request) {
 	}
 	h.render(w, r, "pages/qms/complaints.html", "Customer Complaints", map[string]any{
 		"Complaints": complaints,
-	})
-}
-
-func (h *Handler) getComplaint(w http.ResponseWriter, r *http.Request) {
-	id := parseInt64(chi.URLParam(r, "id"))
-	complaint, err := h.service.GetComplaint(r.Context(), id, currentCompany(r))
-	if err != nil {
-		if errors.Is(err, qms.ErrComplaintNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		h.logger.Error("get complaint", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-	h.render(w, r, "pages/qms/complaint_detail.html", "Complaint "+complaint.ComplaintNumber, map[string]any{
-		"Complaint": complaint,
+		"Manages":    h.may(r, shared.PermQMSComplaintManage, shared.PermQMSAdmin),
 	})
 }
 

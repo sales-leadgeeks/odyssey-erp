@@ -1,0 +1,19 @@
+{{ define "pages/qms/complaint_new.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Keluhan baru / New complaint{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">Keluhan baru / New complaint</h1></div><div class="page-header__actions"><a class="btn btn--secondary" href="/qms/complaints">Kembali / Back</a></div></header>
+    <div class="page-content"><section class="card">
+        <form method="post" action="/qms/complaints"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="customer_id">Pelanggan / Customer</label><select class="form-select" id="customer_id" name="customer_id" required><option value="">—</option>{{ range .Data.Customers }}<option value="{{ .ID }}">{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="severity">Tingkat / Severity</label><select class="form-select" id="severity" name="severity" data-bilingual><option value="LOW">Rendah / Low</option><option value="MEDIUM" selected>Sedang / Medium</option><option value="HIGH">Tinggi / High</option><option value="CRITICAL">Kritis / Critical</option></select></div>
+                <div class="form-group"><label class="form-label" for="assigned_to">Ditangani oleh / Handled by</label><select class="form-select" id="assigned_to" name="assigned_to"><option value="">—</option>{{ range .Data.Colleagues }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></div>
+            </div>
+            <div class="form-group"><label class="form-label" for="title">Judul / Title</label><input class="form-input" id="title" name="title" maxlength="200" required></div>
+            <div class="form-group"><label class="form-label" for="description">Apa yang terjadi / What happened</label><textarea class="form-textarea" id="description" name="description" rows="5" maxlength="5000" required></textarea></div>
+            <button type="submit" class="btn btn--primary">Catat / Record</button>
+        </form>
+    </section></div>
+</div>
+{{ end }}

@@ -184,6 +184,8 @@ var pathRecords = map[string]string{
 	"/qms/holds/{id}":                                       ownedBy("qms_holds"),
 	"/qms/inspections/{id}":                                 ownedBy("qms_inspections"),
 	"/qms/ncrs/{id}":                                        ownedBy("ncrs"),
+	"/qms/measurements/charts/{id}":                         ownedBy("qms_spc_charts"),
+	"/qms/measurements/samples/{id}":                        ownedBy("qms_lab_samples"),
 	"/qms/supplier-quality/{id}":                            ownedBy("supplier_quality"),
 	"/sales/customers/{id}":                                 ownedBy("customers"),
 	"/sales/orders/{id}":                                    ownedBy("sales_orders"),
@@ -462,6 +464,7 @@ var recordForms = []recordForm{
 	}},
 	{"/qms", []string{"qms/http"}, map[string]string{
 		"asset_id":     ownedBy("assets"),
+		"customer_id":  ownedBy("customers"),
 		"chart_id":     ownedBy("qms_spc_charts"),
 		"equipment_id": ownedBy("qms_ate_integrations"),
 		"ncr_id":       ownedBy("ncrs"),

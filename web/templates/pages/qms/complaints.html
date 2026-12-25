@@ -15,9 +15,7 @@
       </h1>
       <p class="text-muted mb-0 small">Track, investigate, and resolve feedback and complaints from customers.</p>
     </div>
-    <button class="btn qms-btn-danger text-decoration-none" disabled>
-      <i class="bi bi-plus-circle me-1"></i> Log Complaint
-    </button>
+    {{ if .Data.Manages }}<a class="btn qms-btn-danger text-decoration-none" href="/qms/complaints/new"><i class="bi bi-plus-circle me-1"></i> Catat keluhan / Log a complaint</a>{{ end }}
   </div>
 
   <div class="qms-card mb-4 p-4">
@@ -27,8 +25,9 @@
         <select name="status" class="form-select border-0 bg-light shadow-sm">
           <option value="">All Statuses</option>
           <option value="RECEIVED">Received</option>
+          <option value="TRIAGED">Triaged</option>
           <option value="INVESTIGATING">Investigating</option>
-          <option value="RESOLVED">Resolved</option>
+          <option value="RESPONDED">Responded</option>
           <option value="CLOSED">Closed</option>
         </select>
       </div>
@@ -85,7 +84,7 @@
               </td>
               <td class="py-3">
                 {{ if eq .Status "CLOSED" }}<span class="qms-badge status-badge-closed"><i class="bi bi-check-circle me-1"></i>Closed</span>
-                {{ else if eq .Status "RESOLVED" }}<span class="qms-badge status-badge-resolved"><i class="bi bi-check me-1"></i>Resolved</span>
+                {{ else if eq .Status "RESPONDED" }}<span class="qms-badge status-badge-resolved"><i class="bi bi-check me-1"></i>Responded</span>
                 {{ else if eq .Status "INVESTIGATING" }}<span class="qms-badge status-badge-investigating"><i class="bi bi-search me-1"></i>Investigating</span>
                 {{ else }}<span class="qms-badge status-badge-received">{{ .Status }}</span>{{ end }}
               </td>

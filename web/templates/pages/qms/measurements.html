@@ -1,0 +1,67 @@
+{{ define "pages/qms/measurements.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Pengukuran / Measurements{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $specifies := .Data.Specifies }}{{ $measures := .Data.Measures }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">Pengukuran / Measurements</h1><p class="page-subtitle">Bagan kendali, alat uji, dan laboratorium. / Control charts, test equipment and the laboratory.</p></div></header>
+    <div class="page-content">
+        {{ range $chart := .Data.Charts }}
+        <section class="card" aria-labelledby="chart-{{ .ID }}">
+            <h2 class="card__title" id="chart-{{ .ID }}" data-verbatim>{{ .Name }} · {{ .Characteristic }}</h2>
+            {{ if .Samples }}
+            <svg class="control-chart mt-4" viewBox="0 0 600 160" role="img" aria-labelledby="chart-{{ .ID }}">
+                <line class="control-chart__limit" x1="0" x2="600" y1="{{ index .Heights "UCL" }}" y2="{{ index .Heights "UCL" }}"/><line class="control-chart__limit" x1="0" x2="600" y1="{{ index .Heights "LCL" }}" y2="{{ index .Heights "LCL" }}"/>
+                <line class="control-chart__warning" x1="0" x2="600" y1="{{ index .Heights "UWL" }}" y2="{{ index .Heights "UWL" }}"/><line class="control-chart__warning" x1="0" x2="600" y1="{{ index .Heights "LWL" }}" y2="{{ index .Heights "LWL" }}"/>
+                <line class="control-chart__target" x1="0" x2="600" y1="{{ index .Heights "Target" }}" y2="{{ index .Heights "Target" }}"/>
+                <polyline class="control-chart__values" points="{{ .Points }}"/>
+                {{ range .Dots }}<circle class="{{ if .Outlier }}control-chart__outlier{{ else }}control-chart__value{{ end }}" cx="{{ .X }}" cy="{{ .Y }}" r="4"><title>{{ .Value }}</title></circle>{{ end }}
+            </svg>
+            {{ else }}<p class="table-empty">Belum ada nilai / No values yet</p>{{ end }}
+            <p class="mt-4"><span>Batas / Limits</span>: <span>{{ formatQuantity .LCL }} – {{ formatQuantity .UCL }} · Target {{ formatQuantity .TargetValue }}</span></p>
+            {{ if $measures }}<form method="post" action="/qms/measurements/charts/{{ .ID }}/values" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="value" inputmode="decimal" required placeholder="Nilai / Value" aria-label="Nilai / Value"><input class="form-input" name="notes" maxlength="500" placeholder="Catatan / Note" aria-label="Catatan / Note"><button type="submit" class="btn btn--primary btn--sm">Catat / Record</button></form>{{ end }}
+        </section>
+        {{ else }}<section class="card"><p class="table-empty">Belum ada bagan kendali. / No control charts yet.</p></section>{{ end }}
+        {{ if $specifies }}
+        <section class="card" aria-labelledby="new-chart">
+            <h2 class="card__title" id="new-chart">Bagan kendali baru / New control chart</h2>
+            <form method="post" action="/qms/measurements/charts" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="chart-name">Nama / Name</label><input class="form-input" id="chart-name" name="name" maxlength="150" required></div>
+                    <div class="form-group"><label class="form-label" for="characteristic">Yang diukur / What is measured</label><input class="form-input" id="characteristic" name="characteristic" maxlength="100" required placeholder="Diameter (mm)"></div>
+                    <div class="form-group"><label class="form-label" for="ucl">Batas atas / Upper limit</label><input class="form-input" id="ucl" name="ucl" inputmode="decimal" required></div>
+                    <div class="form-group"><label class="form-label" for="uwl">Peringatan atas / Upper warning</label><input class="form-input" id="uwl" name="uwl" inputmode="decimal" required></div>
+                    <div class="form-group"><label class="form-label" for="target">Target</label><input class="form-input" id="target" name="target" inputmode="decimal" required></div>
+                    <div class="form-group"><label class="form-label" for="lwl">Peringatan bawah / Lower warning</label><input class="form-input" id="lwl" name="lwl" inputmode="decimal" required></div>
+                    <div class="form-group"><label class="form-label" for="lcl">Batas bawah / Lower limit</label><input class="form-input" id="lcl" name="lcl" inputmode="decimal" required></div>
+                </div>
+                <button type="submit" class="btn btn--secondary mt-4">Buat / Create</button>
+            </form>
+        </section>
+        {{ end }}
+        <section class="card" aria-labelledby="equipment">
+            <h2 class="card__title" id="equipment">Alat uji otomatis / Automated test equipment</h2>
+            <p class="mt-4">Alat mengirim hasilnya sebagai JSON ke <code>/qms/ate/results</code> dengan nomor alat ini. / Equipment sends its results as JSON to <code>/qms/ate/results</code> with this number.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="equipment">
+                <thead><tr><th>No.</th><th>Nama / Name</th><th>Alamat / Address</th><th class="text-right">Uji dalam 30 hari / Tests in 30 days</th><th class="text-right">Gagal / Failed</th><th>Terakhir / Latest</th></tr></thead>
+                <tbody>{{ range .Data.Equipment }}<tr><td>{{ .ID }}</td><td data-verbatim>{{ .Name }}</td><td data-verbatim>{{ or .Address "—" }}{{ with .Protocol }} · {{ . }}{{ end }}</td><td class="text-right">{{ .Tests }}</td><td class="text-right">{{ .Failed }}</td><td data-verbatim>{{ if .LastSerial }}{{ .LastSerial }} · {{ .LastResult }} · {{ formatDateTime .LastTest }}{{ else }}—{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if $specifies }}<form method="post" action="/qms/measurements/equipment" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="name" maxlength="150" required placeholder="Nama / Name" aria-label="Nama / Name"><input class="form-input" name="address" maxlength="50" placeholder="Alamat / Address" aria-label="Alamat / Address"><input class="form-input" name="protocol" maxlength="50" placeholder="Protokol / Protocol" aria-label="Protokol / Protocol"><button type="submit" class="btn btn--secondary btn--sm">Daftarkan / Register</button></form>{{ end }}
+        </section>
+        <section class="card" aria-labelledby="laboratory">
+            <h2 class="card__title" id="laboratory">Sampel laboratorium / Laboratory samples</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="laboratory">
+                <thead><tr><th>Nomor / Number</th><th>Asal / Source</th><th>Hasil / Results</th><th>Status</th><th></th></tr></thead>
+                <tbody>{{ range .Data.Samples }}<tr><td data-verbatim>{{ .Number }}{{ if eq .Priority "URGENT" }} <span class="badge badge--warning">Mendesak / Urgent</span>{{ end }}</td><td>{{ if eq .Source "WIP" }}Barang dalam proses / Work in process{{ else if eq .Source "FINISHED_GOODS" }}Barang jadi / Finished goods{{ else }}Bahan masuk / Incoming material{{ end }}</td>
+                    <td data-verbatim>{{ or .Tests "—" }}{{ if .Failed }} <span class="badge badge--danger">Gagal / Failed</span>{{ end }}</td><td>{{ template "partials/ui/status_badge.html" .Status }}</td>
+                    <td>{{ if and $measures (ne .Status "COMPLETED") (ne .Status "DISCARDED") }}<form method="post" action="/qms/measurements/samples/{{ .ID }}/tests" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="name" maxlength="150" required placeholder="Uji / Test" aria-label="Uji / Test"><input class="form-input" name="result" maxlength="150" required placeholder="Hasil / Result" aria-label="Hasil / Result"><select class="form-select" name="passed" data-bilingual aria-label="Penilaian / Verdict"><option value="true">Lulus / Passed</option><option value="false">Gagal / Failed</option></select><button type="submit" class="btn btn--primary btn--sm">Catat / Record</button></form>
+                        {{ if eq .Status "IN_TESTING" }}<form method="post" action="/qms/measurements/samples/{{ .ID }}/finish" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Selesai / Complete</button></form>{{ end }}{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="5" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if $measures }}<form method="post" action="/qms/measurements/samples" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="number" maxlength="50" required placeholder="Nomor sampel / Sample number" aria-label="Nomor sampel / Sample number">
+                <select class="form-select" name="source" data-bilingual aria-label="Asal / Source"><option value="INCOMING_MATERIAL">Bahan masuk / Incoming material</option><option value="WIP">Barang dalam proses / Work in process</option><option value="FINISHED_GOODS">Barang jadi / Finished goods</option></select>
+                <select class="form-select" name="priority" data-bilingual aria-label="Prioritas / Priority"><option value="ROUTINE">Biasa / Routine</option><option value="URGENT">Mendesak / Urgent</option></select><input class="form-input" name="lab" maxlength="150" placeholder="Laboratorium / Laboratory" aria-label="Laboratorium / Laboratory"><button type="submit" class="btn btn--secondary btn--sm">Catat sampel / Log the sample</button></form>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

@@ -1,103 +1,36 @@
-{{ define "pages/qms/complaint_detail.html" }}
-{{ template "layouts/base.html" . }}
-{{ end }}
-
-{{ define "title" }}Complaint Detail{{ end }}
-
+{{ define "pages/qms/complaint_detail.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Data.Complaint.ComplaintNumber }}{{ end }}
 {{ define "content" }}
-
-
-<div class="container-fluid mt-4 mb-5">
-  <div class="mb-4">
-    <a href="/qms/complaints" class="text-decoration-none text-muted fw-500 hover-opacity">
-      <i class="bi bi-arrow-left me-1"></i> Back to Complaints
-    </a>
-  </div>
-
-  <div class="qms-header-danger d-flex justify-content-between align-items-start mb-4">
-    <div>
-      <div class="d-flex align-items-center mb-2">
-        <h1 class="h3 mb-0 fw-bold text-dark me-3">
-          {{ .Data.Complaint.ComplaintNumber }}
-        </h1>
-        {{ if eq .Data.Complaint.Severity "CRITICAL" }}<span class="qms-badge qms-badge-critical me-2"><i class="bi bi-exclamation-triangle-fill me-1"></i>Critical</span>
-        {{ else if eq .Data.Complaint.Severity "HIGH" }}<span class="qms-badge qms-badge-high me-2"><i class="bi bi-exclamation-circle me-1"></i>High</span>
-        {{ else if eq .Data.Complaint.Severity "MEDIUM" }}<span class="qms-badge qms-badge-medium me-2">Medium</span>
-        {{ else }}<span class="qms-badge qms-badge-low me-2">Low</span>{{ end }}
-        
-        {{ if eq .Data.Complaint.Status "CLOSED" }}<span class="qms-badge status-badge-closed"><i class="bi bi-check-circle me-1"></i>Closed</span>
-        {{ else if eq .Data.Complaint.Status "RESOLVED" }}<span class="qms-badge status-badge-resolved"><i class="bi bi-check me-1"></i>Resolved</span>
-        {{ else if eq .Data.Complaint.Status "INVESTIGATING" }}<span class="qms-badge status-badge-investigating"><i class="bi bi-search me-1"></i>Investigating</span>
-        {{ else }}<span class="qms-badge status-badge-received">{{ .Data.Complaint.Status }}</span>{{ end }}
-      </div>
-      <p class="text-dark mb-0 fs-5">{{ .Data.Complaint.Title }}</p>
-    </div>
-  </div>
-
-  <div class="row g-4">
-    <div class="col-lg-8">
-      <div class="qms-card p-4 mb-4">
-        <h5 class="fw-bold mb-4 text-dark border-bottom pb-3"><i class="bi bi-card-text me-2 text-danger"></i> Complaint Description</h5>
-        <div class="p-3 bg-white border rounded">
-          {{ .Data.Complaint.Description }}
-        </div>
-      </div>
-      
-      <div class="qms-card p-4 h-100">
-        <h5 class="fw-bold mb-4 text-dark border-bottom pb-3"><i class="bi bi-clock-history me-2 text-primary"></i> Timeline & Details</h5>
-        
-        <div class="detail-row">
-          <div class="detail-label"><i class="bi bi-person me-1"></i> Customer ID</div>
-          <div class="detail-value">
-            <span class="fw-bold text-dark">{{ .Data.Complaint.CustomerID }}</span>
-          </div>
-        </div>
-        
-        <div class="detail-row">
-          <div class="detail-label"><i class="bi bi-calendar3 me-1"></i> Received At</div>
-          <div class="detail-value text-muted">
-            {{ .Data.Complaint.ReceivedAt.Format "Jan 02, 2006 at 15:04" }}
-          </div>
-        </div>
-        
-        <div class="detail-row">
-          <div class="detail-label"><i class="bi bi-check2-all me-1"></i> Closed At</div>
-          <div class="detail-value text-muted">
-            {{ if .Data.Complaint.ClosedAt }}{{ .Data.Complaint.ClosedAt.Format "Jan 02, 2006 at 15:04" }}{{ else }}<span class="fst-italic">Not closed</span>{{ end }}
-          </div>
-        </div>
-        
-        {{ if .Data.Complaint.ResponseEvidence }}
-        <div class="detail-row flex-column">
-          <div class="detail-label mb-2"><i class="bi bi-file-earmark-text me-1"></i> Response / Evidence</div>
-          <div class="detail-value bg-light p-3 rounded border">
-            {{ .Data.Complaint.ResponseEvidence }}
-          </div>
-        </div>
+{{ $csrf := .CSRFToken }}{{ $c := .Data.Complaint }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $c.ComplaintNumber }} · {{ $c.Title }}</h1><p class="page-subtitle" data-verbatim>{{ .Data.Customer }}</p></div><div class="page-header__actions"><a class="btn btn--secondary" href="/qms/complaints">Semua keluhan / All complaints</a></div></header>
+    <div class="page-content">
+        <section class="card" aria-labelledby="complaint">
+            <h2 class="card__title" id="complaint">Keluhan / Complaint</h2>
+            <p class="mt-4">{{ template "partials/ui/status_badge.html" $c.Status }} {{ template "partials/ui/status_badge.html" $c.Severity }}</p>
+            <p class="mt-4" data-verbatim>{{ $c.Description }}</p>
+            <dl class="mt-4">
+                <dt>Diterima / Received</dt><dd>{{ formatDateTime $c.ReceivedAt }}</dd>
+                <dt>Ditangani oleh / Handled by</dt><dd data-verbatim>{{ or .Data.Assignee "—" }}</dd>
+                {{ if $c.ResponseEvidence }}<dt>Jawaban kepada pelanggan / Response to the customer</dt><dd data-verbatim>{{ $c.ResponseEvidence }}</dd>{{ end }}
+                {{ if $c.ClosedAt }}<dt>Ditutup / Closed</dt><dd>{{ formatDateTime $c.ClosedAt }}</dd>{{ end }}
+            </dl>
+        </section>
+        {{ if and .Data.Manages .Data.Steps }}
+        <section class="card" aria-labelledby="next">
+            <h2 class="card__title" id="next">Langkah berikutnya / Next step</h2>
+            <form method="post" action="/qms/complaints/{{ $c.ID }}/status" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-group"><label class="form-label" for="assigned_to">Ditangani oleh / Handled by</label><select class="form-select" id="assigned_to" name="assigned_to"><option value="">{{ or .Data.Assignee "—" }}</option>{{ range .Data.Colleagues }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></div>
+                {{ if eq $c.Status "INVESTIGATING" }}<div class="form-group"><label class="form-label" for="response">Apa yang disampaikan kepada pelanggan / What the customer was told</label><textarea class="form-textarea" id="response" name="response" rows="4" maxlength="5000" required>{{ $c.ResponseEvidence }}</textarea></div>{{ end }}
+                {{ range .Data.Steps }}<button type="submit" name="status" value="{{ . }}" class="btn {{ if and (eq . "INVESTIGATING") (eq $c.Status "RESPONDED") }}btn--secondary{{ else }}btn--primary{{ end }}">{{ if eq . "TRIAGED" }}Sudah ditinjau / Triaged{{ else if eq . "INVESTIGATING" }}Selidiki / Investigate{{ else if eq . "RESPONDED" }}Sudah dijawab / Responded{{ else }}Tutup / Close{{ end }}</button> {{ end }}
+            </form>
+        </section>
         {{ end }}
-      </div>
+        <section class="card" aria-labelledby="made">
+            <h2 class="card__title" id="made">Tindak lanjut / Follow-up</h2>
+            {{ range .Data.Made }}<p class="mt-4"><a href="{{ if eq .Kind "NCR" }}/qms/ncrs/{{ else }}/qms/capas/{{ end }}{{ .ID }}">{{ .Number }}</a> {{ template "partials/ui/status_badge.html" .Status }}</p>{{ else }}<p class="mt-4">Belum ada / None yet</p>{{ end }}
+            {{ if .Data.Manages }}{{ range .Data.Escalates }}<form method="post" action="/qms/complaints/{{ $c.ID }}/escalate" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="kind" value="{{ . }}"><button type="submit" class="btn btn--secondary">{{ if eq . "NCR" }}Buat laporan ketidaksesuaian / Make a nonconformity report{{ else }}Buat tindakan perbaikan / Make a corrective action{{ end }}</button></form>{{ end }}{{ end }}
+        </section>
     </div>
-    
-    <div class="col-lg-4">
-      <div class="qms-card p-4 h-100">
-        <h5 class="fw-bold mb-3 text-dark"><i class="bi bi-lightning-charge me-2 text-warning"></i> Resolution Actions</h5>
-        <p class="small text-muted mb-4">In a full workflow, you can escalate this complaint into a Corrective Action (CAPA) or an NCR.</p>
-        
-        <div class="d-flex flex-column gap-3">
-          <button class="btn action-btn action-btn-warning w-100 hover-lift" disabled>
-            <i class="bi bi-arrow-up-right-square me-2"></i> Escalate to CAPA
-          </button>
-          <button class="btn action-btn action-btn-danger w-100 hover-lift" disabled>
-            <i class="bi bi-exclamation-octagon me-2"></i> Escalate to NCR
-          </button>
-          <hr class="my-2 border-secondary border-opacity-25">
-          <button class="btn action-btn action-btn-success w-100 hover-lift" disabled>
-            <i class="bi bi-check-circle me-2"></i> Mark as Resolved
-          </button>
-        </div>
-      </div>
-    </div>
-  </div>
 </div>
-
 {{ end }}

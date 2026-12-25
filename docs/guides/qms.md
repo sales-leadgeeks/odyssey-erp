@@ -29,11 +29,13 @@ only by the `full` release profile; the bounded profiles (`v0.10-core`,
 
 - **Non-Conformance Reports (NCR):** Tracking and disposition of non-conformances with severity, category, and source tracking.
 - **Corrective and Preventive Actions (CAPA):** Lifecycle management for CAPAs including root cause analysis methods (5 Whys, Fishbone, etc.), team assignments, and effectiveness verification.
-- **Audits & Findings:** Planning and execution of internal, supplier, and regulatory audits against specific standards (ISO9001, AS9100, etc.). Includes finding tracking and risk assessments.
+- **Audits & Findings:** An audit goes from `PLANNED` through `IN_PROGRESS`, `COMPLETED` and `REPORTED` to `CLOSED`, which takes that all its findings are closed. Planning and execution of internal, supplier, and regulatory audits against specific standards (ISO9001, AS9100, etc.). Includes finding tracking and risk assessments.
 - **Supplier Quality:** Supplier approval status, quality ratings, risk levels, and specific supplier audit tracking.
 - **Quality Objectives:** Definition and tracking of KPIs (e.g., DPPM, First Pass Yield, On-Time Delivery) with measurement logging.
 - **Inspections:** Execution of inspection plans recording expected vs. actual values for product characteristics. Results are posted at `POST /qms/inspections/{id}/results` (`qms.inspection.execute` or `qms.admin`); see [Inspection results](#inspection-results).
-- **Customer Complaints:** Logging, triage, and response tracking for customer issues.
+- **Customer Complaints:** `/qms/complaints` records a complaint and moves it from `RECEIVED` through
+  `TRIAGED`, `INVESTIGATING` and `RESPONDED` to `CLOSED` (`qms.complaint.manage`). Responding takes what the
+  customer was told. An open complaint can lead to one nonconformity report and one corrective action.
 - **Quality Holds:** raised by failed inspections and by MRP events
   (`mrp.quality_hold.requested`, `mrp.quality_hold.release_requested`),
   enforced on outbound stock movements and MRP completion/operation reports
@@ -41,6 +43,8 @@ only by the `full` release profile; the bounded profiles (`v0.10-core`,
   `module` and `reference_id`) and released at
   `POST /qms/holds/{id}/release` (`qms.hold.manage`); see
   [Quality hold enforcement](#quality-hold-enforcement).
+- **Measurements:** `/qms/measurements` draws the control charts with their last 30 values, and keeps test
+  equipment and laboratory samples. Programs use the endpoints below.
 - **Statistical Process Control (SPC):** JSON endpoints `POST /qms/spc/charts`
   (control chart with limits; `qms.specification.manage` or `qms.admin`) and
   `POST /qms/spc/data` (a sample on a chart of the session company, flagged

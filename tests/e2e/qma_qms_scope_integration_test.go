@@ -156,25 +156,24 @@ func TestQMAQMSScopeByIdRoutes(t *testing.T) {
 	}).status, "own lab sample")
 	require.Equal(t, "IN_TESTING", h.str(`SELECT status FROM qms_lab_samples WHERE id=$1`, ownSample))
 
-	// Service-level by-id methods without a route yet refuse rows of another
-	// company and leave them unchanged.
+	// The service refuses rows of another company by itself and leaves them
+	// unchanged.
 	ctx := context.Background()
 	co := f.CompanyID
 	_, err := h.svc.UpdateNCR(ctx, foreignNCR, co, qms.UpdateNCRRequest{Title: "QMA stray", Category: "MATERIAL", Severity: "MINOR", ActorID: f.AdminID})
 	require.ErrorIs(t, err, qms.ErrNCRNotFound)
 	require.Equal(t, "QMA foreign NCR", h.str(`SELECT title FROM ncrs WHERE id=$1`, foreignNCR))
-	_, err = h.svc.UpdateFinding(ctx, foreignFinding, co, qms.UpdateFindingRequest{Category: "MINOR", Description: "QMA stray", RiskLevel: "LOW", Status: "CLOSED", ActorID: f.AdminID})
-	require.ErrorIs(t, err, qms.ErrFindingNotFound)
+	require.ErrorIs(t, h.svc.CloseFinding(ctx, co, foreignAudit, foreignFinding, f.AdminID, "QMA stray"), qms.ErrStatusChanged)
 	require.Equal(t, "OPEN", h.str(`SELECT status FROM audit_findings WHERE id=$1`, foreignFinding))
 	findings, err := h.svc.GetFindings(ctx, foreignAudit, co)
 	require.NoError(t, err)
 	require.Empty(t, findings)
 	require.ErrorIs(t, h.svc.UpdateInspectionStatus(ctx, foreignInspection, co, "IN_PROGRESS", f.AdminID), qms.ErrInspectionNotFound)
 	require.Equal(t, "PLANNED", h.str(`SELECT status FROM qms_inspections WHERE id=$1`, foreignInspection))
-	require.ErrorIs(t, h.svc.UpdateComplaintStatus(ctx, foreignComplaint, co, "CLOSED", f.AdminID), qms.ErrComplaintNotFound)
+	require.ErrorIs(t, h.svc.MoveComplaint(ctx, co, foreignComplaint, f.AdminID, "TRIAGED", "", nil), qms.ErrComplaintNotFound)
 	require.Equal(t, "RECEIVED", h.str(`SELECT status FROM customer_complaints WHERE id=$1`, foreignComplaint))
 	require.NoError(t, h.svc.UpdateInspectionStatus(ctx, ownInspection, co, "IN_PROGRESS", f.AdminID))
-	require.NoError(t, h.svc.UpdateComplaintStatus(ctx, ownComplaint, co, "TRIAGED", f.AdminID))
+	require.NoError(t, h.svc.MoveComplaint(ctx, co, ownComplaint, f.AdminID, "TRIAGED", "", nil))
 	foreignCo, _ := h.foreignCompany()
 	foreignObjective := h.id(`INSERT INTO quality_objectives(company_id,name,metric_type,target_value,frequency,owner_id,start_date)
 		VALUES($1,'QMA foreign objective','PERCENTAGE',95,'MONTHLY',$2,CURRENT_DATE) RETURNING id`, foreignCo, h.foreign.UserID)

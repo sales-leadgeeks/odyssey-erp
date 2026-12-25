@@ -163,9 +163,9 @@ func (r *Repository) insertNCRWithRetry(ctx context.Context, tx pgx.Tx, req Crea
 				DetectedBy:         req.DetectedBy,
 				DetectedAt:         pgtype.Timestamptz{Time: time.Now(), Valid: true},
 				DetectedLocation:   pgtype.Text{String: req.DetectedLocation, Valid: req.DetectedLocation != ""},
-				ResponsiblePartyID: pgtype.Int8{Valid: false},
+				ResponsiblePartyID: int8Ptr(req.ResponsiblePartyID),
 				AssignedTo:         pgtype.Int8{Int64: valueOrZero(req.AssignedTo), Valid: req.AssignedTo != nil},
-				TargetClosureDate:  pgtype.Date{Valid: false},
+				TargetClosureDate:  optDate(req.TargetClosureDate),
 				CreatedBy:          req.ActorID,
 			})
 		})
@@ -244,7 +244,7 @@ func (r *Repository) UpdateNCR(ctx context.Context, id, companyID int64, req Upd
 		Severity:           req.Severity,
 		ResponsiblePartyID: pgtype.Int8{Int64: valueOrZero(req.ResponsiblePartyID), Valid: req.ResponsiblePartyID != nil},
 		AssignedTo:         pgtype.Int8{Int64: valueOrZero(req.AssignedTo), Valid: req.AssignedTo != nil},
-		TargetClosureDate:  pgtype.Date{Valid: false},
+		TargetClosureDate:  optDate(req.TargetClosureDate),
 		RootCause:          pgtype.Text{String: req.RootCause, Valid: req.RootCause != ""},
 		ContainmentAction:  pgtype.Text{String: req.ContainmentAction, Valid: req.ContainmentAction != ""},
 	})
@@ -357,9 +357,9 @@ func (r *Repository) InsertCAPA(ctx context.Context, req CreateCAPARequest, year
 				Status:          string(CAPAStatusOpen),
 				Priority:        req.Priority,
 				OwnerID:         req.OwnerID,
-				TeamMembers:     nil,
+				TeamMembers:     req.TeamMembers,
 				RootCauseMethod: pgtype.Text{String: req.RootCauseMethod, Valid: req.RootCauseMethod != ""},
-				TargetDate:      pgtype.Date{Valid: false},
+				TargetDate:      optDate(req.TargetDate),
 				CreatedBy:       req.ActorID,
 				NcrID:           int8Ptr(req.NCRID),
 			})
@@ -485,8 +485,8 @@ func (r *Repository) InsertAudit(ctx context.Context, req CreateAuditRequest, ye
 				LeadAuditorID: req.LeadAuditorID,
 				AuditTeamIds:  nil,
 				AuditeeID:     pgtype.Int8{Valid: false},
-				PlannedStart:  pgtype.Date{Valid: false},
-				PlannedEnd:    pgtype.Date{Valid: false},
+				PlannedStart:  optDate(req.PlannedStart),
+				PlannedEnd:    optDate(req.PlannedEnd),
 				CreatedBy:     req.ActorID,
 			})
 		})
@@ -579,31 +579,6 @@ func (r *Repository) GetFindings(ctx context.Context, auditID, companyID int64) 
 	return items, nil
 }
 
-func (r *Repository) UpdateFinding(ctx context.Context, id, companyID int64, req UpdateFindingRequest) (AuditFinding, error) {
-	n, err := r.queries.UpdateAuditFinding(ctx, sqlc.UpdateAuditFindingParams{
-		ID:              id,
-		CompanyID:       companyID,
-		Category:        req.Category,
-		Description:     req.Description,
-		Evidence:        pgtype.Text{String: req.Evidence, Valid: req.Evidence != ""},
-		Requirement:     pgtype.Text{String: req.Requirement, Valid: req.Requirement != ""},
-		RiskLevel:       req.RiskLevel,
-		Status:          req.Status,
-		Response:        pgtype.Text{String: req.Response, Valid: req.Response != ""},
-		ResponseDueDate: pgtype.Date{Valid: false},
-		AssignedTo:      pgtype.Int8{Valid: false},
-		VerifiedBy:      pgtype.Int8{Valid: false},
-		VerifiedAt:      pgtype.Timestamptz{Valid: false},
-	})
-	if err != nil {
-		return AuditFinding{}, err
-	}
-	if n == 0 {
-		return AuditFinding{}, ErrFindingNotFound
-	}
-	return r.GetFinding(ctx, id, companyID)
-}
-
 // =============================================================================
 // Supplier Quality
 // =============================================================================
@@ -615,8 +590,8 @@ func (r *Repository) InsertSupplierQuality(ctx context.Context, req CreateSuppli
 		Status:        string(req.Status),
 		QualityRating: req.QualityRating,
 		RiskLevel:     req.RiskLevel,
-		ApprovedDate:  pgtype.Date{Valid: false},
-		ExpiryDate:    pgtype.Date{Valid: false},
+		ApprovedDate:  optDate(req.ApprovedDate),
+		ExpiryDate:    optDate(req.ExpiryDate),
 		LastAuditDate: pgtype.Date{Valid: false},
 		NextAuditDate: pgtype.Date{Valid: false},
 		Notes:         pgtype.Text{String: req.Notes, Valid: req.Notes != ""},
@@ -669,7 +644,7 @@ func (r *Repository) InsertSupplierAudit(ctx context.Context, req CreateSupplier
 		AuditType:     req.AuditType,
 		Status:        string(AuditStatusPlanned),
 		Standard:      pgtype.Text{String: req.Standard, Valid: req.Standard != ""},
-		PlannedDate:   pgtype.Date{Valid: false},
+		PlannedDate:   optDate(req.PlannedDate),
 		ActualDate:    pgtype.Date{Valid: false},
 		Score:         0,
 		LeadAuditorID: req.LeadAuditorID,
@@ -763,7 +738,7 @@ func (r *Repository) InsertQualityObjective(ctx context.Context, req CreateQuali
 		OwnerID:     req.OwnerID,
 		Status:      "ACTIVE",
 		StartDate:   pgtype.Date{Time: req.StartDate, Valid: true},
-		EndDate:     pgtype.Date{Valid: false},
+		EndDate:     optDate(req.EndDate),
 	})
 	if err != nil {
 		return QualityObjective{}, err
@@ -1015,6 +990,13 @@ func optTime(v *time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: *v, Valid: true}
 }
 
+func optDate(v *time.Time) pgtype.Date {
+	if v == nil {
+		return pgtype.Date{}
+	}
+	return pgtype.Date{Time: *v, Valid: true}
+}
+
 // defaultListLimit is the page size of a list call that passes no limit.
 const defaultListLimit = 50
 
@@ -1255,26 +1237,6 @@ func (r *Repository) ListComplaints(ctx context.Context, companyID int64, status
 		items[i] = toComplaintFromList(row)
 	}
 	return items, nil
-}
-
-func (r *Repository) UpdateComplaintStatus(ctx context.Context, id, companyID int64, status string, closedAt *time.Time) error {
-	var closed pgtype.Timestamptz
-	if closedAt != nil {
-		closed = pgtype.Timestamptz{Time: *closedAt, Valid: true}
-	}
-	n, err := r.queries.UpdateCustomerComplaintStatus(ctx, sqlc.UpdateCustomerComplaintStatusParams{
-		ID:        id,
-		Status:    status,
-		ClosedAt:  closed,
-		CompanyID: companyID,
-	})
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrComplaintNotFound
-	}
-	return nil
 }
 
 // =============================================================================

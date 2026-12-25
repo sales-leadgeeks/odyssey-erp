@@ -39,3 +39,24 @@
     stroke: var(--text-primary);
     stroke-dasharray: 3 3;
 }
+
+/* A control chart: limits, warnings, target and the values. */
+.control-chart {
+    display: block;
+    width: 100%;
+    max-width: 960px;
+}
+
+.control-chart line,
+.control-chart polyline {
+    fill: none;
+    stroke-width: 1.5;
+    vector-effect: non-scaling-stroke;
+}
+
+.control-chart__limit { stroke: var(--error-600); }
+.control-chart__warning { stroke: var(--warning-600); stroke-dasharray: 6 4; }
+.control-chart__target { stroke: var(--text-secondary); }
+.control-chart__values { stroke: var(--text-primary); }
+.control-chart__value { fill: var(--text-primary); }
+.control-chart__outlier { fill: var(--error-600); }

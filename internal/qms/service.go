@@ -55,6 +55,7 @@ const (
 	AuditEntityInspection       = "qms_inspection"
 	AuditEntityInspectionPlan   = "qms_inspection_plan"
 	AuditEntityComplaint        = "qms_complaint"
+	AuditEntityATE              = "qms_ate_equipment"
 	AuditEntityHold             = "qms_hold"
 	AuditEntitySPCChart         = "qms_spc_chart"
 	AuditEntitySPCSample        = "qms_spc_sample"
@@ -472,17 +473,6 @@ func (s *Service) GetFindings(ctx context.Context, auditID, companyID int64) ([]
 	return s.repo.GetFindings(ctx, auditID, companyID)
 }
 
-// UpdateFinding updates a finding whose audit belongs to companyID.
-// No HTTP route yet; see Batch C plan.
-func (s *Service) UpdateFinding(ctx context.Context, id, companyID int64, req UpdateFindingRequest) (AuditFinding, error) {
-	finding, err := s.repo.UpdateFinding(ctx, id, companyID, req)
-	if err != nil {
-		return AuditFinding{}, err
-	}
-	s.record(ctx, req.ActorID, AuditEntityAuditFinding, "update", finding.ID, map[string]any{"status": req.Status})
-	return finding, nil
-}
-
 // supplierVisible returns ErrSupplierNotFound unless the supplier is shared
 // (no company) or belongs to companyID.
 func (s *Service) supplierVisible(ctx context.Context, supplierID, companyID int64) error {
@@ -658,21 +648,6 @@ func (r CreateFindingRequest) Validate() error {
 		return errors.New("qms: actor id required")
 	}
 	return nil
-}
-
-// UpdateFindingRequest defines the payload for updating a finding.
-type UpdateFindingRequest struct {
-	Category        string
-	Description     string
-	Evidence        string
-	Requirement     string
-	RiskLevel       string
-	Status          string
-	Response        string
-	ResponseDueDate *time.Time
-	AssignedTo      *int64
-	VerifiedBy      *int64
-	ActorID         int64
 }
 
 // CreateSupplierQualityRequest defines the payload for creating supplier quality.
@@ -1023,30 +998,6 @@ func (s *Service) ListComplaints(ctx context.Context, companyID int64, status, s
 	return s.repo.ListComplaints(ctx, companyID, status, severity, customerID, limit, offset)
 }
 
-// UpdateComplaintStatus transitions the state of a complaint of companyID on
-// behalf of actorID.
-// No HTTP route yet; see Batch C plan.
-func (s *Service) UpdateComplaintStatus(ctx context.Context, id, companyID int64, status string, actorID int64) error {
-	if actorID <= 0 {
-		return errors.New("qms: actor id required")
-	}
-	current, err := s.repo.GetComplaint(ctx, id, companyID)
-	if err != nil {
-		return err
-	}
-	var closedAt *time.Time
-	if status == "CLOSED" {
-		now := s.now()
-		closedAt = &now
-	}
-
-	if err := s.repo.UpdateComplaintStatus(ctx, id, companyID, status, closedAt); err != nil {
-		return err
-	}
-	s.record(ctx, actorID, AuditEntityComplaint, "status", id, map[string]any{"from": current.Status, "to": status})
-	return nil
-}
-
 // =============================================================================
 // Holds & Plans
 // =============================================================================
@@ -1251,14 +1202,19 @@ func (s *Service) RecordSPCSample(ctx context.Context, companyID int64, sample S
 }
 
 // RegisterATEIntegration registers a new automated test equipment
-func (s *Service) RegisterATEIntegration(ctx context.Context, ate ATEIntegration) (ATEIntegration, error) {
+func (s *Service) RegisterATEIntegration(ctx context.Context, ate ATEIntegration, actorID int64) (ATEIntegration, error) {
 	if ate.EquipmentName == "" {
 		return ATEIntegration{}, invalidf("Equipment name is required.")
 	}
 	if ate.Status == "" {
 		ate.Status = "ONLINE"
 	}
-	return s.repo.InsertATEIntegration(ctx, ate)
+	saved, err := s.repo.InsertATEIntegration(ctx, ate)
+	if err != nil {
+		return ATEIntegration{}, err
+	}
+	s.record(ctx, actorID, AuditEntityATE, "create", saved.ID, map[string]any{"company_id": ate.CompanyID, "name": ate.EquipmentName})
+	return saved, nil
 }
 
 // RecordATETestResult records a result for ATE equipment of

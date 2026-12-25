@@ -362,12 +362,12 @@ func (h *qmaQMSHarness) createSPCChart() int64 {
 	}))
 }
 
-// createATE goes through the service: QMS mounts no ATE registration route.
+// createATE goes through the service.
 func (h *qmaQMSHarness) createATE() int64 {
 	h.t.Helper()
 	ate, err := h.svc.RegisterATEIntegration(context.Background(), qms.ATEIntegration{
 		CompanyID: h.f.CompanyID, EquipmentName: h.uniq("QMA ATE"), IPAddress: "127.0.0.1", Protocol: "REST",
-	})
+	}, h.f.AdminID)
 	require.NoError(h.t, err)
 	return ate.ID
 }

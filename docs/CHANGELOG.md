@@ -187,6 +187,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- Quality: complaints can be recorded, handled step by step and turned into a nonconformity or an action;
+  they could only be read. Audits move from plan to close with their findings, whose page failed as soon as
+  there was one. `/qms/measurements` draws control charts and keeps test equipment and laboratory samples.
+- Quality: target, planned, approval and expiry dates were left out when a record was saved, and a wrong date
+  was left out without a word.
 - `/wms/operations`, `/cmms/dashboard`, `/qms/dashboard` and `/mrp/quality` showed invented data or none. The
   warehouse page picks, packs and ships waves (see [Warehouse operations](guides/wms.md)); the others
   show what is open, late or out of limits in the company. `/documents/workspace` leads to the library.

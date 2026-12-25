@@ -19,7 +19,6 @@ dropdown-toggle
 export-links
 feedback__icon
 form-check-label
-form-textarea-sm
 hero-content
 hover-opacity
 hover:shadow-lg
