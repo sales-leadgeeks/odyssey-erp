@@ -76,6 +76,7 @@ type CreateAPDebitNoteLineInput struct {
 	UnitPrice            float64
 	DiscountPct          float64
 	TaxPct               float64
+	value                amounts
 }
 
 type CreateAPDebitNoteFromReturnInput struct {

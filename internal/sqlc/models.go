@@ -1040,6 +1040,7 @@ type ApMatchingRunLine struct {
 	PriorQty        pgtype.Numeric `json:"prior_qty"`
 	InvoiceTaxPct   pgtype.Numeric `json:"invoice_tax_pct"`
 	PoTaxPct        pgtype.Numeric `json:"po_tax_pct"`
+	LinePriorQty    pgtype.Numeric `json:"line_prior_qty"`
 }
 
 type ApPayment struct {

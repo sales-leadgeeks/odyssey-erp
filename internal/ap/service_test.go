@@ -273,20 +273,8 @@ func (r *memoryAPRepo) Aging(context.Context, int64, time.Time) (aging.Buckets, 
 	return aging.Buckets{}, nil
 }
 
-func (r *memoryAPRepo) CreateAPDebitNote(ctx context.Context, input CreateAPDebitNoteInput) (*APDebitNote, error) {
-	r.nextID++
-	note := &APDebitNote{ID: r.nextID, Number: input.Number, SupplierID: input.SupplierID, APInvoiceID: input.APInvoiceID, GoodsReturnGRNID: input.GoodsReturnGRNID, Currency: input.Currency, Reason: input.Reason, Status: APDebitNoteStatusDraft, CreatedBy: input.CreatedBy, CreatedAt: time.Now()}
-	for _, inputLine := range input.Lines {
-		subtotal := inputLine.Quantity * inputLine.UnitPrice * (1 - inputLine.DiscountPct/100)
-		tax := subtotal * inputLine.TaxPct / 100
-		line := APDebitNoteLine{ID: int64(len(r.debitLines[note.ID]) + 1), APDebitNoteID: note.ID, APInvoiceLineID: inputLine.APInvoiceLineID, GoodsReturnGRNLineID: inputLine.GoodsReturnGRNLineID, ProductID: inputLine.ProductID, Description: inputLine.Description, Quantity: inputLine.Quantity, UnitPrice: inputLine.UnitPrice, DiscountPct: inputLine.DiscountPct, TaxPct: inputLine.TaxPct, Subtotal: subtotal, TaxAmount: tax, Total: subtotal + tax}
-		r.debitLines[note.ID] = append(r.debitLines[note.ID], line)
-		note.Subtotal += subtotal
-		note.TaxAmount += tax
-		note.Total += line.Total
-	}
-	r.debitNotes[note.ID] = note
-	return note, nil
+func (r *memoryAPRepo) CreateAPDebitNoteFromReturn(context.Context, CreateAPDebitNoteFromReturnInput) (*APDebitNote, error) {
+	return nil, errors.New("not implemented")
 }
 
 func (r *memoryAPRepo) GetAPDebitNote(ctx context.Context, id int64) (*APDebitNote, error) {
@@ -536,7 +524,7 @@ func (t *memoryAPTx) GetActiveMatchingPolicy(ctx context.Context) (MatchingPolic
 	return MatchingPolicy{}, nil
 }
 
-func (t *memoryAPTx) CloseSupersededExceptions(context.Context, int64, int64) error { return nil }
+func (t *memoryAPTx) CloseSupersededExceptions(context.Context, int64, *int64) error { return nil }
 func (t *memoryAPTx) HoldForPosting(ctx context.Context, invoiceID int64) (APInvoiceStatus, *Standing, error) {
 	standing, err := t.repo.Standing(ctx, invoiceID)
 	return t.repo.invoices[invoiceID].Status, standing, err

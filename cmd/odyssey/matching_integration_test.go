@@ -100,15 +100,18 @@ func TestAnInvoiceAgreesWithWhatArrived(t *testing.T) {
 	second := receive(po, "2.5")
 	invoice, _ = create("po", po)
 	require.Equal(t, "2.5000", f.text(`SELECT quantity::text FROM ap_invoice_lines WHERE ap_invoice_id=$1`, invoice))
-	for name, wrong := range map[string][3]string{"nothing": {"0", "1000", "11"}, "too much": {"99999999999", "1", "11"}, "a negative price": {"1", "-1", "11"}, "no number": {"1", "x", "11"}, "a tax of 101%": {"1", "1", "101"}} {
+	for name, wrong := range map[string][3]string{"nothing": {"0", "1000", "11"}, "a negative price": {"1", "-1", "11"}, "no number": {"1", "x", "11"}, "a tax of 101%": {"1", "1", "101"}} {
 		code, page := bill(c, invoice, "SUP-2", wrong[0], wrong[1], wrong[2])
 		require.Equal(t, http.StatusBadRequest, code, name)
 		require.Contains(t, page, "at least one line has to be billed")
 		require.Contains(t, page, fmt.Sprintf("value=%q", wrong[1]), "it is still on the page")
 	}
+	code, page := bill(c, invoice, "SUP-2", "99999999999", "1", "11")
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Contains(t, page, "is too large")
 	_, page = bill(c, invoice, "SUP-1", "4", "1000", "11")
 	require.Contains(t, page, "was entered before")
-	code, _ := bill(stranger, invoice, "SUP-9", "4", "1000", "11")
+	code, _ = bill(stranger, invoice, "SUP-9", "4", "1000", "11")
 	require.Equal(t, http.StatusNotFound, code)
 	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodGet, fmt.Sprintf("/finance/ap/matching/%d", invoice), nil, nil).Code)
 	_, page = bill(c, invoice, "SUP-2", "4", "1005", "11")
@@ -232,7 +235,7 @@ func (m *matchingSuite) draft(kind string, source int64) int64 {
 func (m *matchingSuite) bill(c *sweepClient, invoice int64, lines ...string) (int, string) {
 	form := url.Values{"document_number": {fmt.Sprintf("S%d%s", invoice, m.suffix)}, "due_date": {"2027-01-31"}}
 	for i, line := range lines {
-		id := m.text(`SELECT id::text FROM ap_invoice_lines WHERE ap_invoice_id=$1 ORDER BY id OFFSET $2 LIMIT 1`, invoice, i)
+		id := m.text(`SELECT l.id::text FROM ap_invoice_lines l WHERE l.ap_invoice_id=$1 ORDER BY l.id OFFSET $2 LIMIT 1`, invoice, i)
 		quantity, price, _ := strings.Cut(line, "x")
 		form.Add("line_id", id)
 		form.Set("quantity:"+id, quantity)
@@ -380,4 +383,115 @@ func TestEachLineOfAnOrderHasItsPrice(t *testing.T) {
 	m.clerk.tell(fmt.Sprintf("/finance/ap/invoices/%d/void", invoice), url.Values{"reason": {"wrong"}, "void_reason": {"wrong"}})
 	require.Equal(t, "VOID 10000.00", m.status(invoice))
 	require.NotEqual(t, invoice, m.draft("grn", receipt))
+}
+
+// goBack records that goods of a receipt went back to the supplier, and asks for the note.
+func (m *matchingSuite) goBack(receipt int64, quantity string) (note int64, page string) {
+	back := m.id(`INSERT INTO goods_return_grns(number,company_id,supplier_id,grn_id,warehouse_id,return_date,status,reason,created_by) SELECT 'R'||nextval('goods_return_grns_id_seq')||$2,g.company_id,g.supplier_id,g.id,g.warehouse_id,CURRENT_DATE,'CONFIRMED','x',(SELECT MIN(id) FROM users) FROM grns g WHERE g.id=$1 RETURNING id`, receipt, m.suffix)
+	m.exec(`INSERT INTO goods_return_grn_lines(goods_return_grn_id,grn_line_id,product_id,quantity_returned) SELECT $1,l.id,l.product_id,$3::numeric FROM grn_lines l WHERE l.grn_id=$2`, back, receipt, quantity)
+	_, page = m.clerk.tell(fmt.Sprintf("/finance/ap/debit-notes/from-return/%d", back), url.Values{"reason": {"broken"}})
+	return m.id(`SELECT COALESCE(MAX(id),0) FROM ap_debit_notes WHERE goods_return_grn_id=$1`, back), page
+}
+
+func (m *matchingSuite) postNote(note int64) string {
+	m.clerk.do(http.MethodPost, fmt.Sprintf("/finance/ap/debit-notes/%d/post", note), nil, nil)
+	m.clerk.do(http.MethodGet, "/finance/ap/invoices", nil, nil)
+	return m.text(`SELECT status||' '||total::numeric(18,2) FROM ap_debit_notes WHERE id=$1`, note)
+}
+
+// TestReturnedGoodsAreCreditedOnce: for each line of a receipt, what was billed beyond what was
+// kept.
+func TestReturnedGoodsAreCreditedOnce(t *testing.T) {
+	m := newMatchingSuite(t)
+	product := m.product(m.company, "P")
+
+	// Two deliveries, of which only the first is billed yet.
+	order := m.order(product, "", "20x1000")
+	first, second := m.receive(order, product, "10"), m.receive(order, product, "10")
+	invoice := m.draft("grn", first)
+	m.post(m.clerk, invoice)
+	note, _ := m.goBack(first, "4")
+	require.Equal(t, "POSTED 4000.00", m.postNote(note))
+	next := m.draft("grn", second)
+	m.post(m.clerk, next)
+	require.Equal(t, "POSTED 10000.00", m.status(next), "the other delivery agrees")
+
+	// Two of ten go back before the bill, which is about eight; then two more.
+	order = m.order(product, "", "10x1000")
+	receipt := m.receive(order, product, "10")
+	early := m.id(`INSERT INTO goods_return_grns(number,company_id,supplier_id,grn_id,warehouse_id,return_date,status,reason,created_by) SELECT 'E'||$2,g.company_id,g.supplier_id,g.id,g.warehouse_id,CURRENT_DATE,'CONFIRMED','x',(SELECT MIN(id) FROM users) FROM grns g WHERE g.id=$1 RETURNING id`, receipt, m.suffix)
+	m.exec(`INSERT INTO goods_return_grn_lines(goods_return_grn_id,grn_line_id,product_id,quantity_returned) SELECT $1,l.id,l.product_id,2 FROM grn_lines l WHERE l.grn_id=$2`, early, receipt)
+	invoice = m.draft("grn", receipt)
+	m.bill(m.clerk, invoice, "8x1000")
+	m.post(m.clerk, invoice)
+	require.Equal(t, "POSTED 8000.00", m.status(invoice))
+	_, page := m.clerk.tell(fmt.Sprintf("/finance/ap/debit-notes/from-return/%d", early), url.Values{"reason": {"x"}})
+	require.NotContains(t, page, "Debit note created")
+	note, _ = m.goBack(receipt, "2")
+	require.Equal(t, "POSTED 2000.00", m.postNote(note))
+	m.clerk.do(http.MethodPost, fmt.Sprintf("/finance/ap/debit-notes/from-return/%d", early), nil, nil)
+	require.Zero(t, m.id(`SELECT COUNT(*) FROM ap_debit_notes WHERE goods_return_grn_id=$1`, early), "six are kept, and six are billed")
+
+	// One receipt at two prices goes back, one part after the other, and one note is voided.
+	order = m.order(product, "", "5x2000", "5x1000")
+	receipt = m.receive(order, product, "10")
+	invoice = m.draft("grn", receipt)
+	m.post(m.clerk, invoice)
+	require.Equal(t, "POSTED 15000.00", m.status(invoice))
+	note, _ = m.goBack(receipt, "6")
+	m.clerk.do(http.MethodPost, fmt.Sprintf("/finance/ap/debit-notes/%d/void", note), url.Values{"void_reason": {"typo"}, "reason": {"typo"}}, nil)
+	require.Equal(t, "VOID", m.text(`SELECT status::text FROM ap_debit_notes WHERE id=$1`, note))
+	back := m.id(`SELECT goods_return_grn_id FROM ap_debit_notes WHERE id=$1`, note)
+	m.clerk.do(http.MethodPost, fmt.Sprintf("/finance/ap/debit-notes/from-return/%d", back), nil, nil)
+	require.Equal(t, "POSTED 7000.00", m.postNote(m.id(`SELECT MAX(id) FROM ap_debit_notes WHERE goods_return_grn_id=$1`, back)), "five at 1000 and one at 2000")
+	note, _ = m.goBack(receipt, "4")
+	require.Equal(t, "POSTED 8000.00", m.postNote(note))
+	require.EqualValues(t, 0, m.id(`SELECT (i.total-COALESCE((SELECT SUM(amount) FROM ap_debit_note_allocations WHERE ap_invoice_id=i.id),0))::bigint FROM ap_invoices i WHERE i.id=$1`, invoice))
+	require.EqualValues(t, -(6000 + 10000 + 6000), m.balance(m.ledger["AP"]))
+}
+
+// TestWhatElseCannotSlipThrough: prices within an order, tolerances of a line, and policies.
+func TestWhatElseCannotSlipThrough(t *testing.T) {
+	m := newMatchingSuite(t)
+	product := m.product(m.company, "P")
+
+	// The cheap line is billed and the invoice voided, the dear one is billed twice.
+	order := m.order(product, "10", "5x1000", "5x9000")
+	cheap, dear := m.draft("po", order), m.draft("po", order)
+	m.bill(m.clerk, cheap, "5x1000", "0x9000")
+	m.post(m.clerk, cheap)
+	require.Equal(t, "POSTED 5000.00", m.status(cheap))
+	m.bill(m.clerk, dear, "0x1000", "5x9000")
+	m.clerk.tell(fmt.Sprintf("/finance/ap/invoices/%d/void", cheap), url.Values{"reason": {"x"}, "void_reason": {"x"}})
+	again := m.draft("po", order)
+	m.bill(m.clerk, again, "0x1000", "5x9000")
+	m.post(m.clerk, again)
+	require.Equal(t, "POSTED 45000.00", m.status(again))
+	m.post(m.clerk, dear)
+	require.Equal(t, "DRAFT 45000.00", m.status(dear))
+
+	// 5% of a hundred pieces are not five dear ones more.
+	m.exec(`UPDATE ap_matching_policies SET qty_tolerance_pct=5 WHERE company_id=$1`, m.company)
+	order = m.order(product, "100", "1x1000000", "99x10")
+	invoice := m.draft("po", order)
+	_, page := m.bill(m.clerk, invoice, "6x1000000", "94x10")
+	require.Contains(t, page, "More than was ordered")
+
+	// What a policy allowed does not count when it has been withdrawn.
+	loose := m.policy("100", "")
+	invoice = m.draft("po", m.order(product, "10", "10x1000"))
+	_, page = m.bill(m.clerk, invoice, "10x1900")
+	require.Contains(t, page, "within the tolerance")
+	m.clerk.tell(fmt.Sprintf("/finance/ap/matching-policies/%d/end", loose), nil)
+	require.Contains(t, m.clerk.do(http.MethodGet, fmt.Sprintf("/finance/ap/matching/%d", invoice), nil, nil).Body.String(), "does not count any more")
+	m.post(m.clerk, invoice)
+	require.Equal(t, "DRAFT 19000.00", m.status(invoice))
+
+	// Twelve billion rupiah are a large purchase, and no mistake.
+	invoice = m.draft("po", m.order(product, "4", "4x3000000000"))
+	_, page = m.bill(m.clerk, invoice, "4x3000000000")
+	require.Contains(t, page, "It agrees with the order and the receipts")
+	m.post(m.clerk, invoice)
+	require.Equal(t, "POSTED 12000000000.00", m.status(invoice))
+	require.EqualValues(t, 0, m.id(`SELECT COUNT(*) FROM ap_exceptions e WHERE e.status='REJECTED' AND NOT EXISTS (SELECT 1 FROM ap_exception_resolution_events v WHERE v.ap_exception_id=e.id AND v.to_status='REJECTED')`), "every closing leaves a trace")
 }

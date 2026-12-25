@@ -301,6 +301,7 @@ type MatchingRunLine struct {
 	POQty           *float64
 	POPrice         *float64
 	GRNQty          *float64
+	LinePriorQty    *float64 // billed before on this line of the order
 	PriorQty        *float64 // billed before, for the same product of the order
 	InvoiceTaxPct   float64
 	POTaxPct        *float64

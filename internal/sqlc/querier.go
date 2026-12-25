@@ -58,6 +58,9 @@ type Querier interface {
 	// The average cost of a product in the other warehouses of the company, null
 	// when none of them has it.
 	AverageCostElsewhere(ctx context.Context, arg AverageCostElsewhereParams) (pgtype.Numeric, error)
+	// The lines of posted invoices for receipts or orders, with what debit notes took off them,
+	// those included that are not posted yet.
+	BilledGoods(ctx context.Context, arg BilledGoodsParams) ([]BilledGoodsRow, error)
 	CalculateOTIFScore(ctx context.Context, arg CalculateOTIFScoreParams) (CalculateOTIFScoreRow, error)
 	CalculatePriceAdherenceScore(ctx context.Context, arg CalculatePriceAdherenceScoreParams) (CalculatePriceAdherenceScoreRow, error)
 	CalculateQualityScore(ctx context.Context, arg CalculateQualityScoreParams) (CalculateQualityScoreRow, error)
@@ -71,7 +74,8 @@ type Querier interface {
 	// Claims one command for execution: CAS on state/next_attempt/attempts, bumps
 	// attempts and leases the row for 10 minutes so an overlapping sweep skips it.
 	ClaimOutboxCommand(ctx context.Context, id int64) (ConnectorOutboxCommand, error)
-	// A new comparison replaces what the earlier ones asked somebody to decide.
+	// A new comparison replaces what the earlier ones asked somebody to decide. It comes before the
+	// comparison is stored: whoever decides locks the exception first and then the invoice, too.
 	CloseSupersededExceptions(ctx context.Context, arg CloseSupersededExceptionsParams) error
 	CloseWorkOrder(ctx context.Context, arg CloseWorkOrderParams) (int64, error)
 	CompanyCurrency(ctx context.Context, id int64) (string, error)
@@ -879,6 +883,7 @@ type Querier interface {
 	// One posting at a time between two companies, and for either of them: several rules may
 	// take off the same account, and the balances have to include what another one took.
 	LockEliminationRule(ctx context.Context, id int64) error
+	LockInvoicesOfReceipts(ctx context.Context, arg LockInvoicesOfReceiptsParams) error
 	// One invoice of an order is posted at a time.
 	LockOrderForPosting(ctx context.Context, invoiceID int64) error
 	// Locks the return row before its credit-note check and status change.
@@ -1005,6 +1010,8 @@ type Querier interface {
 	// cross-company ID therefore cannot be updated or generate an event.
 	ResolveAPExceptionForCompany(ctx context.Context, arg ResolveAPExceptionForCompanyParams) (int64, error)
 	ResolvePredictiveAlert(ctx context.Context, arg ResolvePredictiveAlertParams) error
+	// What went back to a supplier, by line of the receipt, and what was kept of that line.
+	ReturnedGoods(ctx context.Context, arg ReturnedGoodsParams) ([]ReturnedGoodsRow, error)
 	// Per line of the delivery order: the delivered quantity and what returns
 	// that are not CANCELLED already take back. Run after LockDeliveryOrderLines.
 	ReturnedQuantities(ctx context.Context, deliveryOrderID int64) ([]ReturnedQuantitiesRow, error)

@@ -35,7 +35,7 @@ type Repository interface {
 	PaymentInCompany(ctx context.Context, companyID, id int64) (bool, error)
 	GetAPPaymentWithDetails(ctx context.Context, id int64) (APPaymentWithDetails, error)
 
-	CreateAPDebitNote(ctx context.Context, input CreateAPDebitNoteInput) (*APDebitNote, error)
+	CreateAPDebitNoteFromReturn(ctx context.Context, input CreateAPDebitNoteFromReturnInput) (*APDebitNote, error)
 	GetAPDebitNote(ctx context.Context, id int64) (*APDebitNote, error)
 	GetAPDebitNoteWithDetails(ctx context.Context, id int64) (*APDebitNoteWithDetails, error)
 	ListAPDebitNotes(ctx context.Context, req ListAPDebitNotesRequest) ([]APDebitNote, error)
@@ -101,7 +101,7 @@ type TxRepository interface {
 	// Q2 Additions
 	CreateMatchingRun(ctx context.Context, run MatchingRun) (int64, error)
 	CreateMatchingRunLine(ctx context.Context, line MatchingRunLine) error
-	CloseSupersededExceptions(ctx context.Context, invoiceID, runID int64) error
+	CloseSupersededExceptions(ctx context.Context, invoiceID int64, actorID *int64) error
 	// HoldForPosting locks an invoice and its order until the transaction ends, and returns
 	// what its last comparison is worth under these locks.
 	HoldForPosting(ctx context.Context, invoiceID int64) (APInvoiceStatus, *Standing, error)
@@ -275,7 +275,7 @@ func standing(row sqlc.MatchingStandingRow, err error) (*Standing, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Standing{RunID: row.RunID, Status: row.Status, Automatic: row.ActionRecommended == "AUTO_POST", Describes: row.Describes, Moved: row.Moved, MoreArrived: row.MoreArrived, Accepted: row.Accepted}
+	s := &Standing{RunID: row.RunID, Status: row.Status, Automatic: row.ActionRecommended == "AUTO_POST", Describes: row.Describes, Moved: row.Moved || !row.PolicyCounts, MoreArrived: row.MoreArrived, Accepted: row.Accepted}
 	if s.Total, err = fx.ParseDecimal(row.Total); err != nil {
 		return nil, err
 	}
@@ -946,6 +946,7 @@ func (tx *pgTxRepository) CreateMatchingRunLine(ctx context.Context, line Matchi
 		PoTaxPct:        floatPtrToNumeric(line.POTaxPct),
 		GrnQty:          floatPtrToNumeric(line.GRNQty),
 		PriorQty:        floatPtrToNumeric(line.PriorQty),
+		LinePriorQty:    floatPtrToNumeric(line.LinePriorQty),
 		Status:          line.Status,
 		Reasons:         line.Reasons,
 	})
@@ -969,8 +970,8 @@ func (tx *pgTxRepository) HoldForPosting(ctx context.Context, invoiceID int64) (
 	return invoice.Status, s, err
 }
 
-func (tx *pgTxRepository) CloseSupersededExceptions(ctx context.Context, invoiceID, runID int64) error {
-	return tx.q.CloseSupersededExceptions(ctx, sqlc.CloseSupersededExceptionsParams{InvoiceID: invoiceID, RunID: runID})
+func (tx *pgTxRepository) CloseSupersededExceptions(ctx context.Context, invoiceID int64, actorID *int64) error {
+	return tx.q.CloseSupersededExceptions(ctx, sqlc.CloseSupersededExceptionsParams{InvoiceID: invoiceID, ActorID: toNullInt64(actorID)})
 }
 
 func (tx *pgTxRepository) SaveBill(ctx context.Context, in BilledInvoice, supplierID int64, lines map[int64]amounts, sum amounts) error {

@@ -11,19 +11,99 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const billedGoods = `-- name: BilledGoods :many
+SELECT l.id, l.ap_invoice_id, COALESCE(l.grn_line_id, 0)::bigint AS grn_line_id, COALESCE(i.po_id, 0)::bigint AS po_id, l.product_id, l.description, l.quantity::text AS quantity, l.unit_price::text AS unit_price, l.discount_pct::text AS discount_pct, l.tax_pct::text AS tax_pct,
+       (l.quantity - COALESCE(n.quantity, 0))::text AS quantity_left, (l.subtotal - COALESCE(n.subtotal, 0))::text AS net_left, (l.tax_amount - COALESCE(n.tax_amount, 0))::text AS tax_left
+FROM ap_invoice_lines l JOIN ap_invoices i ON i.id = l.ap_invoice_id
+LEFT JOIN LATERAL (SELECT SUM(x.quantity) AS quantity, SUM(x.subtotal) AS subtotal, SUM(x.tax_amount) AS tax_amount
+    FROM ap_debit_note_lines x JOIN ap_debit_notes d ON d.id = x.ap_debit_note_id WHERE x.ap_invoice_line_id = l.id AND d.status <> 'VOID') n ON TRUE
+WHERE i.company_id = $1::bigint AND i.status IN ('POSTED', 'PAID') AND l.quantity > 0
+  AND (l.grn_line_id = ANY($2::bigint[]) OR i.po_id = ANY($3::bigint[]))
+ORDER BY l.id
+`
+
+type BilledGoodsParams struct {
+	CompanyID    int64   `json:"company_id"`
+	ReceiptLines []int64 `json:"receipt_lines"`
+	Orders       []int64 `json:"orders"`
+}
+
+type BilledGoodsRow struct {
+	ID           int64  `json:"id"`
+	ApInvoiceID  int64  `json:"ap_invoice_id"`
+	GrnLineID    int64  `json:"grn_line_id"`
+	PoID         int64  `json:"po_id"`
+	ProductID    int64  `json:"product_id"`
+	Description  string `json:"description"`
+	Quantity     string `json:"quantity"`
+	UnitPrice    string `json:"unit_price"`
+	DiscountPct  string `json:"discount_pct"`
+	TaxPct       string `json:"tax_pct"`
+	QuantityLeft string `json:"quantity_left"`
+	NetLeft      string `json:"net_left"`
+	TaxLeft      string `json:"tax_left"`
+}
+
+// The lines of posted invoices for receipts or orders, with what debit notes took off them,
+// those included that are not posted yet.
+func (q *Queries) BilledGoods(ctx context.Context, arg BilledGoodsParams) ([]BilledGoodsRow, error) {
+	rows, err := q.db.Query(ctx, billedGoods, arg.CompanyID, arg.ReceiptLines, arg.Orders)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BilledGoodsRow
+	for rows.Next() {
+		var i BilledGoodsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ApInvoiceID,
+			&i.GrnLineID,
+			&i.PoID,
+			&i.ProductID,
+			&i.Description,
+			&i.Quantity,
+			&i.UnitPrice,
+			&i.DiscountPct,
+			&i.TaxPct,
+			&i.QuantityLeft,
+			&i.NetLeft,
+			&i.TaxLeft,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const closeSupersededExceptions = `-- name: CloseSupersededExceptions :exec
-UPDATE ap_exceptions SET status = 'REJECTED', comments = COALESCE(comments, '{}') || ARRAY['Digantikan oleh pencocokan baru / Replaced by a new comparison'], resolved_at = NOW(), updated_at = NOW()
-WHERE ap_invoice_id = $1 AND ap_matching_run_id IS DISTINCT FROM $2::bigint AND exception_type IN ('MISMATCH', 'MISSING_MAPPING') AND status IN ('OPEN', 'IN_REVIEW')
+WITH asked AS (
+    SELECT e.id, e.status, COALESCE(i.company_id, s.company_id) AS company_id
+    FROM ap_exceptions e JOIN ap_invoices i ON i.id = e.ap_invoice_id JOIN suppliers s ON s.id = i.supplier_id
+    WHERE e.ap_invoice_id = $2 AND e.exception_type IN ('MISMATCH', 'MISSING_MAPPING') AND e.status IN ('OPEN', 'IN_REVIEW')
+    ORDER BY e.id FOR UPDATE OF e
+), closed AS (
+    UPDATE ap_exceptions e SET status = 'REJECTED', comments = COALESCE(e.comments, '{}') || ARRAY['Digantikan oleh pencocokan baru / Replaced by a new comparison'], resolved_at = NOW(), resolved_by = $1, updated_at = NOW()
+    FROM asked a WHERE e.id = a.id
+)
+INSERT INTO ap_exception_resolution_events (ap_exception_id, company_id, from_status, to_status, comment, actor_id)
+SELECT a.id, a.company_id, a.status, 'REJECTED', 'Digantikan oleh pencocokan baru / Replaced by a new comparison', $1::bigint
+FROM asked a WHERE $1::bigint IS NOT NULL AND a.company_id IS NOT NULL
 `
 
 type CloseSupersededExceptionsParams struct {
-	InvoiceID int64 `json:"invoice_id"`
-	RunID     int64 `json:"run_id"`
+	ActorID   pgtype.Int8 `json:"actor_id"`
+	InvoiceID int64       `json:"invoice_id"`
 }
 
-// A new comparison replaces what the earlier ones asked somebody to decide.
+// A new comparison replaces what the earlier ones asked somebody to decide. It comes before the
+// comparison is stored: whoever decides locks the exception first and then the invoice, too.
 func (q *Queries) CloseSupersededExceptions(ctx context.Context, arg CloseSupersededExceptionsParams) error {
-	_, err := q.db.Exec(ctx, closeSupersededExceptions, arg.InvoiceID, arg.RunID)
+	_, err := q.db.Exec(ctx, closeSupersededExceptions, arg.ActorID, arg.InvoiceID)
 	return err
 }
 
@@ -115,11 +195,11 @@ const createMatchingRunLine = `-- name: CreateMatchingRunLine :one
 INSERT INTO ap_matching_run_lines (
     ap_matching_run_id, ap_invoice_line_id, po_line_id, grn_line_id,
     invoice_qty, invoice_price, po_qty, po_price, grn_qty,
-    status, reasons, prior_qty, invoice_tax_pct, po_tax_pct
+    status, reasons, prior_qty, invoice_tax_pct, po_tax_pct, line_prior_qty
 ) VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8, $9,
-    $10, $11, $12, $13, $14
+    $10, $11, $12, $13, $14, $15
 ) RETURNING id
 `
 
@@ -138,6 +218,7 @@ type CreateMatchingRunLineParams struct {
 	PriorQty        pgtype.Numeric `json:"prior_qty"`
 	InvoiceTaxPct   pgtype.Numeric `json:"invoice_tax_pct"`
 	PoTaxPct        pgtype.Numeric `json:"po_tax_pct"`
+	LinePriorQty    pgtype.Numeric `json:"line_prior_qty"`
 }
 
 func (q *Queries) CreateMatchingRunLine(ctx context.Context, arg CreateMatchingRunLineParams) (int64, error) {
@@ -156,6 +237,7 @@ func (q *Queries) CreateMatchingRunLine(ctx context.Context, arg CreateMatchingR
 		arg.PriorQty,
 		arg.InvoiceTaxPct,
 		arg.PoTaxPct,
+		arg.LinePriorQty,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -352,7 +434,7 @@ const listMatchingRunLines = `-- name: ListMatchingRunLines :many
 SELECT 
     id, ap_matching_run_id, ap_invoice_line_id, po_line_id, grn_line_id,
     invoice_qty, invoice_price, po_qty, po_price, grn_qty,
-    status, reasons, prior_qty, invoice_tax_pct, po_tax_pct
+    status, reasons, prior_qty, invoice_tax_pct, po_tax_pct, line_prior_qty
 FROM ap_matching_run_lines
 WHERE ap_matching_run_id = $1
 ORDER BY id
@@ -383,6 +465,7 @@ func (q *Queries) ListMatchingRunLines(ctx context.Context, apMatchingRunID int6
 			&i.PriorQty,
 			&i.InvoiceTaxPct,
 			&i.PoTaxPct,
+			&i.LinePriorQty,
 		); err != nil {
 			return nil, err
 		}
@@ -392,6 +475,24 @@ func (q *Queries) ListMatchingRunLines(ctx context.Context, apMatchingRunID int6
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockInvoicesOfReceipts = `-- name: LockInvoicesOfReceipts :exec
+SELECT 1 FROM ap_invoices i WHERE i.id IN (
+    SELECT l.ap_invoice_id FROM ap_invoice_lines l WHERE l.grn_line_id = ANY($1::bigint[])
+    UNION SELECT v.id FROM ap_invoices v WHERE v.po_id = ANY($2::bigint[])) AND i.company_id = $3::bigint
+ORDER BY i.id FOR UPDATE
+`
+
+type LockInvoicesOfReceiptsParams struct {
+	ReceiptLines []int64 `json:"receipt_lines"`
+	Orders       []int64 `json:"orders"`
+	CompanyID    int64   `json:"company_id"`
+}
+
+func (q *Queries) LockInvoicesOfReceipts(ctx context.Context, arg LockInvoicesOfReceiptsParams) error {
+	_, err := q.db.Exec(ctx, lockInvoicesOfReceipts, arg.ReceiptLines, arg.Orders, arg.CompanyID)
+	return err
 }
 
 const lockOrderForPosting = `-- name: LockOrderForPosting :exec
@@ -411,7 +512,8 @@ SELECT r.id AS run_id, r.status, r.action_recommended, i.total::text AS total, i
             SELECT 1 FROM ap_matching_run_lines l WHERE l.ap_matching_run_id = r.id AND l.ap_invoice_line_id = a.id
                 AND l.invoice_qty = a.quantity AND l.invoice_price = a.unit_price AND COALESCE(l.invoice_tax_pct, a.tax_pct) = a.tax_pct)))::bool AS describes,
     EXISTS (SELECT 1 FROM ap_matching_run_lines l JOIN po_matching_facts f ON f.po_id = i.po_id AND f.po_line_id = l.po_line_id
-        WHERE l.ap_matching_run_id = r.id AND l.prior_qty IS NOT NULL AND (l.prior_qty <> f.billed_qty OR f.received_qty < l.grn_qty))::bool AS moved,
+        WHERE l.ap_matching_run_id = r.id AND l.prior_qty IS NOT NULL AND (l.prior_qty <> f.billed_qty OR l.line_prior_qty IS DISTINCT FROM f.line_billed_qty OR f.received_qty < l.grn_qty))::bool AS moved,
+    (r.policy_id IS NULL OR EXISTS (SELECT 1 FROM ap_matching_policies p WHERE p.id = r.policy_id AND (p.effective_to IS NULL OR p.effective_to >= CURRENT_DATE)))::bool AS policy_counts,
     EXISTS (SELECT 1 FROM ap_matching_run_lines l JOIN po_matching_facts f ON f.po_id = i.po_id AND f.po_line_id = l.po_line_id
         WHERE l.ap_matching_run_id = r.id AND f.received_qty > COALESCE(l.grn_qty, 0))::bool AS more_arrived,
     (COALESCE((SELECT BOOL_AND(e.status = 'RESOLVED') FROM ap_exceptions e WHERE e.ap_matching_run_id = r.id), FALSE)
@@ -429,6 +531,7 @@ type MatchingStandingRow struct {
 	TaxAmount         string `json:"tax_amount"`
 	Describes         bool   `json:"describes"`
 	Moved             bool   `json:"moved"`
+	PolicyCounts      bool   `json:"policy_counts"`
 	MoreArrived       bool   `json:"more_arrived"`
 	Accepted          bool   `json:"accepted"`
 }
@@ -448,10 +551,63 @@ func (q *Queries) MatchingStanding(ctx context.Context, id int64) (MatchingStand
 		&i.TaxAmount,
 		&i.Describes,
 		&i.Moved,
+		&i.PolicyCounts,
 		&i.MoreArrived,
 		&i.Accepted,
 	)
 	return i, err
+}
+
+const returnedGoods = `-- name: ReturnedGoods :many
+SELECT x.id, x.grn_line_id, x.product_id, COALESCE(g.po_id, 0)::bigint AS po_id, x.quantity_returned::text AS returned,
+       (l.qty - COALESCE((SELECT SUM(y.quantity_returned) FROM goods_return_grn_lines y JOIN goods_return_grns o ON o.id = y.goods_return_grn_id WHERE y.grn_line_id = l.id AND o.status = 'CONFIRMED'), 0))::text AS kept,
+       COALESCE((SELECT MAX(f.received_qty) FROM po_matching_facts f WHERE f.po_id = g.po_id AND f.product_id = x.product_id), 0)::text AS kept_of_order
+FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id JOIN grn_lines l ON l.id = x.grn_line_id JOIN grns g ON g.id = l.grn_id
+WHERE h.id = $1 AND h.company_id = $2::bigint AND h.status = 'CONFIRMED' ORDER BY x.id
+`
+
+type ReturnedGoodsParams struct {
+	ReturnID  int64 `json:"return_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type ReturnedGoodsRow struct {
+	ID          int64  `json:"id"`
+	GrnLineID   int64  `json:"grn_line_id"`
+	ProductID   int64  `json:"product_id"`
+	PoID        int64  `json:"po_id"`
+	Returned    string `json:"returned"`
+	Kept        string `json:"kept"`
+	KeptOfOrder string `json:"kept_of_order"`
+}
+
+// What went back to a supplier, by line of the receipt, and what was kept of that line.
+func (q *Queries) ReturnedGoods(ctx context.Context, arg ReturnedGoodsParams) ([]ReturnedGoodsRow, error) {
+	rows, err := q.db.Query(ctx, returnedGoods, arg.ReturnID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReturnedGoodsRow
+	for rows.Next() {
+		var i ReturnedGoodsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.GrnLineID,
+			&i.ProductID,
+			&i.PoID,
+			&i.Returned,
+			&i.Kept,
+			&i.KeptOfOrder,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const supplierDocumentTaken = `-- name: SupplierDocumentTaken :one

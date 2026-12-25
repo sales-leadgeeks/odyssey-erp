@@ -109,7 +109,8 @@ menuntut kecocokan tepat, menuntut penerimaan barang, dan tidak memposting sendi
 faktur tidak dapat diposting. Kebijakan yang sudah ada sebelum halaman ini tetap memposting faktur
 yang cocok secara otomatis; akhiri kebijakan itu dan buat yang baru jika tidak dikehendaki.
 
-Kebijakan yang diakhiri tidak berlaku lagi sejak saat itu juga.
+Kebijakan yang diakhiri tidak berlaku lagi sejak saat itu juga; faktur yang dicocokkan dengannya
+dicocokkan lagi saat diposting.
 
 **Selisih** diputuskan oleh orang lain daripada yang membuat atau pernah mengisi faktur (izin
 `procurement.p2p_exception.resolve`), dengan alasan. Setelah diterima, faktur dapat diposting oleh
@@ -120,4 +121,5 @@ sama dengan yang dicocokkan.
 
 **Pajak masukan** dibukukan ke akun `ap.invoice.tax_input`, sisanya ke persediaan, GR/IR, atau beban.
 Tanpa akun itu faktur yang berpajak tidak dapat diposting. Nota debit mengurangi pajak yang sama;
-untuk barang yang dikembalikan sebelum ditagih, nota debit tidak diperlukan dan ditolak.
+nilainya adalah yang ditagih lebih dari yang disimpan, per baris penerimaan. Untuk barang yang
+dikembalikan sebelum ditagih, nota debit tidak diperlukan dan ditolak.

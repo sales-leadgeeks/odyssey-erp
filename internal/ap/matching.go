@@ -108,10 +108,10 @@ func (s *MatchingService) RunMatch(ctx context.Context, invoiceID int64, runBy i
 		run.RunBy = &runBy
 	}
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if run.ID, err = tx.CreateMatchingRun(ctx, run); err != nil {
+		if err := tx.CloseSupersededExceptions(ctx, invoiceID, run.RunBy); err != nil {
 			return err
 		}
-		if err := tx.CloseSupersededExceptions(ctx, invoiceID, run.ID); err != nil {
+		if run.ID, err = tx.CreateMatchingRun(ctx, run); err != nil {
 			return err
 		}
 		for i := range run.Lines {
@@ -206,29 +206,28 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]
 		case now.quantity.Cmp(zero) < 0 || fact.Ordered.Cmp(zero) <= 0 || fact.Billed.Cmp(zero) < 0:
 			differ(MatchException, reasonBadQuantities)
 		default:
-			poQty, poPrice, grnQty, prior, poTax := fact.Ordered.Float64(), fact.Price.Float64(), fact.Received.Float64(), fact.Billed.Float64(), fact.TaxPct.Float64()
-			result.POQty, result.POPrice, result.GRNQty, result.PriorQty, result.POTaxPct = &poQty, &poPrice, &grnQty, &prior, &poTax
+			poQty, poPrice, grnQty, prior, linePrior, poTax := fact.Ordered.Float64(), fact.Price.Float64(), fact.Received.Float64(), fact.Billed.Float64(), fact.LineBilled.Float64(), fact.TaxPct.Float64()
+			result.POQty, result.POPrice, result.GRNQty, result.PriorQty, result.LinePriorQty, result.POTaxPct = &poQty, &poPrice, &grnQty, &prior, &linePrior, &poTax
 
 			if now.quantity.IsZero() {
 				break
 			}
-			// over compares with a limit that may be exceeded by the tolerance, which is a
-			// share of the product in the whole order or receipt.
-			over := func(all, limit, whole fx.Decimal, reason string) {
+			// over compares with a limit that may be exceeded by the tolerance.
+			over := func(all, limit fx.Decimal, reason string) {
 				if all.Cmp(limit) <= 0 {
 					return
 				}
-				if limit.Cmp(zero) > 0 && all.Sub(limit).Mul(hundred).Cmp(whole.Mul(tolerance["quantity"])) <= 0 {
+				if limit.Cmp(zero) > 0 && all.Sub(limit).Mul(hundred).Cmp(limit.Mul(tolerance["quantity"])) <= 0 {
 					differ(MatchTolerated)
 					return
 				}
 				differ(MatchException, reason)
 			}
 			all := fact.Billed.Add(billed[line.ProductID])
-			over(all, fact.Ordered, fact.Ordered, reasonOverOrdered)
-			over(fact.LineBilled.Add(onLine[fact.POLineID]), fact.LineOrdered, fact.Ordered, reasonOverOrdered)
+			over(all, fact.Ordered, reasonOverOrdered)
+			over(fact.LineBilled.Add(onLine[fact.POLineID]), fact.LineOrdered, reasonOverOrdered)
 			if policy.RequireReceipt && !fact.Service {
-				over(all, fact.Received, fact.Received, reasonNotReceived)
+				over(all, fact.Received, reasonNotReceived)
 			}
 			if fact.Price.Cmp(zero) <= 0 {
 				differ(MatchException, reasonNoPrice)

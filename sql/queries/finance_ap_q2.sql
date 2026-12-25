@@ -54,11 +54,11 @@ INSERT INTO ap_matching_runs (
 INSERT INTO ap_matching_run_lines (
     ap_matching_run_id, ap_invoice_line_id, po_line_id, grn_line_id,
     invoice_qty, invoice_price, po_qty, po_price, grn_qty,
-    status, reasons, prior_qty, invoice_tax_pct, po_tax_pct
+    status, reasons, prior_qty, invoice_tax_pct, po_tax_pct, line_prior_qty
 ) VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8, $9,
-    $10, $11, $12, $13, $14
+    $10, $11, $12, $13, $14, $15
 ) RETURNING id;
 
 -- name: GetMatchingRun :one
@@ -73,7 +73,7 @@ WHERE id = $1;
 SELECT 
     id, ap_matching_run_id, ap_invoice_line_id, po_line_id, grn_line_id,
     invoice_qty, invoice_price, po_qty, po_price, grn_qty,
-    status, reasons, prior_qty, invoice_tax_pct, po_tax_pct
+    status, reasons, prior_qty, invoice_tax_pct, po_tax_pct, line_prior_qty
 FROM ap_matching_run_lines
 WHERE ap_matching_run_id = $1
 ORDER BY id;
@@ -93,7 +93,8 @@ SELECT r.id AS run_id, r.status, r.action_recommended, i.total::text AS total, i
             SELECT 1 FROM ap_matching_run_lines l WHERE l.ap_matching_run_id = r.id AND l.ap_invoice_line_id = a.id
                 AND l.invoice_qty = a.quantity AND l.invoice_price = a.unit_price AND COALESCE(l.invoice_tax_pct, a.tax_pct) = a.tax_pct)))::bool AS describes,
     EXISTS (SELECT 1 FROM ap_matching_run_lines l JOIN po_matching_facts f ON f.po_id = i.po_id AND f.po_line_id = l.po_line_id
-        WHERE l.ap_matching_run_id = r.id AND l.prior_qty IS NOT NULL AND (l.prior_qty <> f.billed_qty OR f.received_qty < l.grn_qty))::bool AS moved,
+        WHERE l.ap_matching_run_id = r.id AND l.prior_qty IS NOT NULL AND (l.prior_qty <> f.billed_qty OR l.line_prior_qty IS DISTINCT FROM f.line_billed_qty OR f.received_qty < l.grn_qty))::bool AS moved,
+    (r.policy_id IS NULL OR EXISTS (SELECT 1 FROM ap_matching_policies p WHERE p.id = r.policy_id AND (p.effective_to IS NULL OR p.effective_to >= CURRENT_DATE)))::bool AS policy_counts,
     EXISTS (SELECT 1 FROM ap_matching_run_lines l JOIN po_matching_facts f ON f.po_id = i.po_id AND f.po_line_id = l.po_line_id
         WHERE l.ap_matching_run_id = r.id AND f.received_qty > COALESCE(l.grn_qty, 0))::bool AS more_arrived,
     (COALESCE((SELECT BOOL_AND(e.status = 'RESOLVED') FROM ap_exceptions e WHERE e.ap_matching_run_id = r.id), FALSE)
@@ -103,9 +104,20 @@ JOIN LATERAL (SELECT * FROM ap_matching_runs x WHERE x.ap_invoice_id = i.id ORDE
 WHERE i.id = $1;
 
 -- name: CloseSupersededExceptions :exec
--- A new comparison replaces what the earlier ones asked somebody to decide.
-UPDATE ap_exceptions SET status = 'REJECTED', comments = COALESCE(comments, '{}') || ARRAY['Digantikan oleh pencocokan baru / Replaced by a new comparison'], resolved_at = NOW(), updated_at = NOW()
-WHERE ap_invoice_id = @invoice_id AND ap_matching_run_id IS DISTINCT FROM @run_id::bigint AND exception_type IN ('MISMATCH', 'MISSING_MAPPING') AND status IN ('OPEN', 'IN_REVIEW');
+-- A new comparison replaces what the earlier ones asked somebody to decide. It comes before the
+-- comparison is stored: whoever decides locks the exception first and then the invoice, too.
+WITH asked AS (
+    SELECT e.id, e.status, COALESCE(i.company_id, s.company_id) AS company_id
+    FROM ap_exceptions e JOIN ap_invoices i ON i.id = e.ap_invoice_id JOIN suppliers s ON s.id = i.supplier_id
+    WHERE e.ap_invoice_id = @invoice_id AND e.exception_type IN ('MISMATCH', 'MISSING_MAPPING') AND e.status IN ('OPEN', 'IN_REVIEW')
+    ORDER BY e.id FOR UPDATE OF e
+), closed AS (
+    UPDATE ap_exceptions e SET status = 'REJECTED', comments = COALESCE(e.comments, '{}') || ARRAY['Digantikan oleh pencocokan baru / Replaced by a new comparison'], resolved_at = NOW(), resolved_by = sqlc.narg(actor_id), updated_at = NOW()
+    FROM asked a WHERE e.id = a.id
+)
+INSERT INTO ap_exception_resolution_events (ap_exception_id, company_id, from_status, to_status, comment, actor_id)
+SELECT a.id, a.company_id, a.status, 'REJECTED', 'Digantikan oleh pencocokan baru / Replaced by a new comparison', sqlc.narg(actor_id)::bigint
+FROM asked a WHERE sqlc.narg(actor_id)::bigint IS NOT NULL AND a.company_id IS NOT NULL;
 
 -- name: FilledInBy :one
 SELECT filled_in_by FROM ap_invoices WHERE id = @id AND company_id IS NOT DISTINCT FROM sqlc.narg(company_id)::bigint;
@@ -127,3 +139,29 @@ SELECT EXISTS (SELECT 1 FROM ap_invoices WHERE supplier_id = $1 AND supplier_doc
 
 -- name: SuppliersOfCompany :many
 SELECT id, name FROM suppliers WHERE company_id = @company_id::bigint OR company_id IS NULL ORDER BY name, id LIMIT 2000;
+
+-- name: ReturnedGoods :many
+-- What went back to a supplier, by line of the receipt, and what was kept of that line.
+SELECT x.id, x.grn_line_id, x.product_id, COALESCE(g.po_id, 0)::bigint AS po_id, x.quantity_returned::text AS returned,
+       (l.qty - COALESCE((SELECT SUM(y.quantity_returned) FROM goods_return_grn_lines y JOIN goods_return_grns o ON o.id = y.goods_return_grn_id WHERE y.grn_line_id = l.id AND o.status = 'CONFIRMED'), 0))::text AS kept,
+       COALESCE((SELECT MAX(f.received_qty) FROM po_matching_facts f WHERE f.po_id = g.po_id AND f.product_id = x.product_id), 0)::text AS kept_of_order
+FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id JOIN grn_lines l ON l.id = x.grn_line_id JOIN grns g ON g.id = l.grn_id
+WHERE h.id = @return_id AND h.company_id = @company_id::bigint AND h.status = 'CONFIRMED' ORDER BY x.id;
+
+-- name: LockInvoicesOfReceipts :exec
+SELECT 1 FROM ap_invoices i WHERE i.id IN (
+    SELECT l.ap_invoice_id FROM ap_invoice_lines l WHERE l.grn_line_id = ANY(@receipt_lines::bigint[])
+    UNION SELECT v.id FROM ap_invoices v WHERE v.po_id = ANY(@orders::bigint[])) AND i.company_id = @company_id::bigint
+ORDER BY i.id FOR UPDATE;
+
+-- name: BilledGoods :many
+-- The lines of posted invoices for receipts or orders, with what debit notes took off them,
+-- those included that are not posted yet.
+SELECT l.id, l.ap_invoice_id, COALESCE(l.grn_line_id, 0)::bigint AS grn_line_id, COALESCE(i.po_id, 0)::bigint AS po_id, l.product_id, l.description, l.quantity::text AS quantity, l.unit_price::text AS unit_price, l.discount_pct::text AS discount_pct, l.tax_pct::text AS tax_pct,
+       (l.quantity - COALESCE(n.quantity, 0))::text AS quantity_left, (l.subtotal - COALESCE(n.subtotal, 0))::text AS net_left, (l.tax_amount - COALESCE(n.tax_amount, 0))::text AS tax_left
+FROM ap_invoice_lines l JOIN ap_invoices i ON i.id = l.ap_invoice_id
+LEFT JOIN LATERAL (SELECT SUM(x.quantity) AS quantity, SUM(x.subtotal) AS subtotal, SUM(x.tax_amount) AS tax_amount
+    FROM ap_debit_note_lines x JOIN ap_debit_notes d ON d.id = x.ap_debit_note_id WHERE x.ap_invoice_line_id = l.id AND d.status <> 'VOID') n ON TRUE
+WHERE i.company_id = @company_id::bigint AND i.status IN ('POSTED', 'PAID') AND l.quantity > 0
+  AND (l.grn_line_id = ANY(@receipt_lines::bigint[]) OR i.po_id = ANY(@orders::bigint[]))
+ORDER BY l.id;

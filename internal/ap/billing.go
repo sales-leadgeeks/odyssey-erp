@@ -17,19 +17,22 @@ import (
 
 // What entering and matching an invoice refuses.
 var (
-	ErrNothingToInvoice  = errors.New("ap: nothing is left to invoice on the order")
-	ErrDocumentTaken     = errors.New("ap: supplier document number is taken")
-	ErrBilledAmounts     = errors.New("ap: billed quantities, prices and taxes make no sense")
-	ErrOwnException      = errors.New("ap: exception of an own invoice")
-	ErrExceptionReason   = errors.New("ap: exception resolution needs a reason")
-	ErrNotMatched        = errors.New("ap: invoice is not matched")
-	ErrNotAutomatic      = errors.New("ap: the policy leaves the posting to a person")
-	ErrDifferencesOpen   = errors.New("ap: differences are not accepted")
-	ErrMatchingOutdated  = errors.New("ap: order has moved since the invoice was matched")
-	ErrPolicyInput       = errors.New("ap: matching policy is incomplete")
-	ErrWorthless         = errors.New("ap: invoice is worth nothing")
-	ErrNotBilled         = errors.New("ap: returned goods were not billed")
-	ErrPolicyNotEditable = errors.New("ap: matching policy cannot be ended")
+	ErrNothingToInvoice   = errors.New("ap: nothing is left to invoice on the order")
+	ErrDocumentTaken      = errors.New("ap: supplier document number is taken")
+	ErrBilledAmounts      = errors.New("ap: billed quantities, prices and taxes make no sense")
+	ErrOwnException       = errors.New("ap: exception of an own invoice")
+	ErrExceptionReason    = errors.New("ap: exception resolution needs a reason")
+	ErrNotMatched         = errors.New("ap: invoice is not matched")
+	ErrNotAutomatic       = errors.New("ap: the policy leaves the posting to a person")
+	ErrDifferencesOpen    = errors.New("ap: differences are not accepted")
+	ErrMatchingOutdated   = errors.New("ap: order has moved since the invoice was matched")
+	ErrPolicyInput        = errors.New("ap: matching policy is incomplete")
+	ErrWorthless          = errors.New("ap: invoice is worth nothing")
+	ErrNotBilled          = errors.New("ap: returned goods were not billed")
+	ErrReturnNotConfirmed = errors.New("ap: goods return is not confirmed")
+	ErrTooMuch            = errors.New("ap: amount is too large")
+	ErrSeveralInvoices    = errors.New("ap: returned goods are on several invoices")
+	ErrPolicyNotEditable  = errors.New("ap: matching policy cannot be ended")
 )
 
 func init() {
@@ -43,6 +46,9 @@ func init() {
 		ErrDifferencesOpen:        "Selisih faktur ini belum diterima; lihat pencocokannya / The differences of this invoice have not been accepted; see its matching",
 		ErrMatchingOutdated:       "Pesanan atau faktur berubah sejak dicocokkan; cocokkan lagi / The order or the invoice has changed since it was matched; match it again",
 		ErrWorthless:              "Faktur bernilai nol tidak dapat diposting / An invoice worth nothing cannot be posted",
+		ErrReturnNotConfirmed:     "Pengembalian ini belum dikonfirmasi / This return has not been confirmed",
+		ErrTooMuch:                "Jumlah atau nilai ini terlalu besar / This quantity or amount is too large",
+		ErrSeveralInvoices:        "Barang ini ditagih pada beberapa faktur; catat pengembalian per faktur / These goods were billed on several invoices; record a return for each of them",
 		ErrNotBilled:              "Barang yang dikembalikan ini tidak pernah ditagih; nota debit tidak diperlukan / These returned goods were never billed; no debit note is needed",
 		ErrPolicyInput:            "Isi nama, toleransi 0 sampai 100 persen, dan tanggal mulai / Fill in a name, tolerances from 0 to 100 percent and the first day",
 		ErrPolicyNotEditable:      "Kebijakan ini tidak dapat diakhiri di sini / This policy cannot be ended here",
@@ -160,8 +166,11 @@ type BilledInvoice struct {
 	Lines                        []BilledLine
 }
 
-// largestBill is far below what the columns hold.
-const largestBill = 1e10
+// What the columns hold: quantities and prices as in orders, totals in NUMERIC(15,2).
+const (
+	largestOnLine = 1e10
+	largestTotal  = 1e13
+)
 
 func deref(text *string) string {
 	if text == nil {
@@ -184,7 +193,10 @@ func (s *Service) EnterBill(ctx context.Context, in BilledInvoice) (MatchingRun,
 	values := make(map[int64]amounts, len(in.Lines))
 	changed := false
 	for _, line := range in.Lines {
-		if line.Quantity < 0 || line.Quantity > largestBill || line.UnitPrice < 0 || line.UnitPrice > largestBill || line.TaxPct < 0 || line.TaxPct > 100 {
+		if line.Quantity < 0 || line.Quantity >= largestOnLine || line.UnitPrice < 0 || line.UnitPrice >= largestOnLine || line.TaxPct < 0 || line.TaxPct > 100 {
+			if line.Quantity >= largestOnLine || line.UnitPrice >= largestOnLine {
+				return MatchingRun{}, ErrTooMuch
+			}
 			return MatchingRun{}, ErrBilledAmounts
 		}
 		i := slices.IndexFunc(invoice.Lines, func(l APInvoiceLine) bool { return l.ID == line.ID })
@@ -200,8 +212,11 @@ func (s *Service) EnterBill(ctx context.Context, in BilledInvoice) (MatchingRun,
 		changed = changed || was.Quantity != line.Quantity || was.UnitPrice != line.UnitPrice || was.TaxPct != line.TaxPct
 		sum = amounts{sum.net.Add(a.net), sum.tax.Add(a.tax), sum.total.Add(a.total)}
 	}
-	if len(values) != len(invoice.Lines) || !slices.ContainsFunc(in.Lines, func(l BilledLine) bool { return l.Quantity > 0 }) || sum.total.Float64() > largestBill {
+	if len(values) != len(invoice.Lines) || !slices.ContainsFunc(in.Lines, func(l BilledLine) bool { return l.Quantity > 0 }) {
 		return MatchingRun{}, ErrBilledAmounts
+	}
+	if sum.total.Float64() >= largestTotal {
+		return MatchingRun{}, ErrTooMuch
 	}
 	in.DocumentNumber = strings.TrimSpace(in.DocumentNumber)
 	if !changed && in.DocumentNumber == deref(invoice.SupplierDocumentNumber) && in.DueDate.Format(time.DateOnly) == invoice.DueAt.Format(time.DateOnly) {
