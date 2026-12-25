@@ -24,7 +24,7 @@
                         <td><a href="/documents/library/{{ .DocumentID }}/versions">{{ .Number }} v{{ .Version }}</a><br><span data-verbatim>{{ .Title }}</span></td>
                         <td>{{ .Reason }}</td>
                         <td>{{ formatDate .At }}<br>{{ if .By }}<span data-verbatim>{{ .By }}</span>{{ else }}<span>Program, menurut kebijakan / The program, by a policy</span>{{ end }}</td>
-                        <td>{{ if .Held }}<p><span class="badge badge--warning">Ditahan / On hold</span></p>{{ end }}{{ with .Until }}<p><span class="badge badge--warning">Masih disimpan sampai / Still kept until</span> {{ formatDate . }}</p>{{ end }}{{ with .Uses }}<p><span>Dipakai di / Used by</span>: {{ . }}</p>{{ end }}{{ with .Problem }}<p>{{ . }}</p>{{ end }}{{ if .Own }}<p>Orang lain yang memutuskan / Somebody else decides</p>{{ end }}</td>
+                        <td>{{ if .Held }}<p><span class="badge badge--warning">Ditahan / On hold</span></p>{{ end }}{{ with .Until }}<p><span class="badge badge--warning">Masih disimpan sampai / Still kept until</span> {{ formatDate . }}</p>{{ end }}{{ with .Waits }}<p><span class="badge badge--warning">Disimpan tanpa batas dahulu / Kept without an end for now</span> <span data-verbatim>{{ . }}</span></p>{{ end }}{{ with .Uses }}<p><span>Dipakai di / Used by</span>: {{ . }}</p>{{ end }}{{ with .Problem }}<p>{{ . }}</p>{{ end }}{{ if .Own }}<p>Orang lain yang memutuskan / Somebody else decides</p>{{ end }}</td>
                     </tr>{{ else }}<tr><td colspan="5" class="table-empty">Tidak ada usulan / No proposals</td></tr>{{ end }}</tbody>
                 </table></div>
                 {{ if $g.Open }}<div class="form-grid mt-6">
@@ -40,9 +40,9 @@
             <div class="card__header"><h2 class="card__title">Disetujui, menunggu malam / Approved, waiting for the night</h2><span class="badge badge--info">{{ $g.WaitingForNight }}</span></div>
             <p class="mb-6">Berkasnya dihapus sekitar pukul 01.00 WIB. Sampai saat itu persetujuannya dapat ditarik. / The files are deleted at about 1 a.m. in Jakarta. Until then the approval can be taken back.</p>
             <div class="table-wrap"><table class="table">
-                <thead><tr><th scope="col">Dokumen / Document</th><th scope="col">Alasan / Reason</th><th scope="col">Disetujui / Approved</th><th scope="col">Masalah / Problem</th><th scope="col"></th></tr></thead>
+                <thead><tr><th scope="col">Dokumen / Document</th><th scope="col">Alasan / Reason</th><th scope="col">Disetujui / Approved</th><th scope="col">Perhatikan / Mind</th><th scope="col"></th></tr></thead>
                 <tbody>{{ range $g.Approved }}<tr>
-                    <td><a href="/documents/library/{{ .DocumentID }}/versions">{{ .Number }} v{{ .Version }}</a><br><span data-verbatim>{{ .Title }}</span></td><td>{{ .Reason }}</td><td>{{ formatDate .DecidedAt }}<br><span data-verbatim>{{ .DecidedBy }}</span></td><td>{{ with .Problem }}<span class="text-danger">{{ . }}</span>{{ end }}</td>
+                    <td><a href="/documents/library/{{ .DocumentID }}/versions">{{ .Number }} v{{ .Version }}</a><br><span data-verbatim>{{ .Title }}</span></td><td>{{ .Reason }}</td><td>{{ formatDate .DecidedAt }}<br><span data-verbatim>{{ .DecidedBy }}</span></td><td>{{ with .Problem }}<span class="text-danger">{{ . }}</span>{{ end }}{{ with .Until }}<p><span class="badge badge--warning">Masih disimpan sampai / Still kept until</span> {{ formatDate . }}</p>{{ end }}{{ with .Waits }}<p><span class="badge badge--warning">Disimpan tanpa batas dahulu / Kept without an end for now</span> <span data-verbatim>{{ . }}</span></p>{{ end }}</td>
                     <td><form method="post" action="/documents/control/retention/requests/{{ .ID }}/reopen"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button class="btn btn--secondary btn--sm" type="submit">Tarik persetujuan / Take it back</button></form></td>
                 </tr>{{ end }}</tbody>
             </table></div>

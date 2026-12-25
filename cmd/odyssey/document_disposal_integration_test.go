@@ -333,6 +333,11 @@ func TestWhatDisposalMustNotTake(t *testing.T) {
 	page := second.do(http.MethodGet, retentionPage, nil, nil).Body.String()
 	require.Contains(t, page, "Still kept until")
 	require.Contains(t, page, fmt.Sprintf("Expense claim %d", claim))
+	_, body = b.tell(dispose(two), url.Values{"reason": {"asked to"}})
+	require.Contains(t, body, "still to be kept", "without an end")
+	_, body = b.tell(dispose(two), url.Values{"reason": {"asked to"}, "early": {"1"}})
+	require.Contains(t, body, "Disposal proposed")
+	require.Contains(t, second.do(http.MethodGet, retentionPage, nil, nil).Body.String(), "Kept without an end for now")
 
 	// Somebody brings the document back while its file is being deleted: they wait, and see that it is gone.
 	contract := f.id(`SELECT document_id FROM document_versions WHERE id=$1`, one)
@@ -353,4 +358,57 @@ func TestWhatDisposalMustNotTake(t *testing.T) {
 	<-back
 	require.Equal(t, "DRAFT ARCHIVED true", f.text(`SELECT d.status||' '||v.status||' '||(v.disposed_at IS NOT NULL) FROM documents d JOIN document_versions v ON v.document_id=d.id WHERE v.id=$1`, one))
 	require.Contains(t, b.do(http.MethodGet, retentionPage, nil, nil).Body.String(), "Its file was not there")
+}
+
+// TestWhichPolicyKeepsAVersion: one on the classification and one on the category name as much as each other, so the
+// longer one counts; of categories the nearest. One that is added after an approval is heard as well.
+func TestWhichPolicyKeepsAVersion(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	f.user("writer", company, writer...)
+	f.user("boss", company, append([]string{"documents.admin"}, writer...)...)
+	system := f.user("system", company)
+	w, b := f.signIn("writer"), f.signIn("boss")
+	l := library{f, company}
+	store := &watchedStore{}
+	worker := documents.NewService(documents.NewRepository(f.pool), store).KeepRetention(system, true)
+	document := l.document(w, "Letter", 0)
+	version := l.version(w, document)
+	f.exec(`UPDATE document_versions SET created_at=NOW()-INTERVAL '400 days' WHERE id=$1`, version)
+	category, classification := f.id(`SELECT category_id FROM documents WHERE id=$1`, document), f.id(`SELECT classification_id FROM document_versions WHERE id=$1`, version)
+	above := f.id(`INSERT INTO document_categories(company_id,code,name,created_by) VALUES($1,'ABOVE','Above',$2) RETURNING id`, company, system)
+	f.exec(`UPDATE document_categories SET parent_id=$2 WHERE id=$1`, category, above)
+	policy := func(code string, days, category, classification int64) {
+		t.Helper()
+		_, body := b.tell(retentionPage+"/policies", url.Values{"code": {code}, "name": {code}, "trigger": {"CREATION"}, "days": {fmt.Sprint(days)}, "category_id": {fmt.Sprint(category)}, "classification_id": {fmt.Sprint(classification)}})
+		require.Contains(t, body, "The policy was added")
+	}
+	keeps := func() string {
+		return f.text(`SELECT STRING_AGG(p.code,',') FROM document_retention r JOIN retention_policies p ON p.id=r.policy_id WHERE r.document_version_id=$1`, version)
+	}
+	stop := func(code string) {
+		b.tell(fmt.Sprintf("%s/policies/%d/stop", retentionPage, f.id(`SELECT id FROM retention_policies WHERE company_id=$1 AND code=$2`, company, code)), nil)
+	}
+	policy("LETTERS", 365, category, 0)
+	require.Equal(t, "LETTERS", keeps())
+	policy("SECRET", 3650, 0, classification)
+	require.Equal(t, "SECRET", keeps())
+	policy("ROOT", 9999, above, 0)
+	require.Equal(t, "SECRET", keeps(), "the nearest category says 365 days, so the one above it does not count")
+	stop("LETTERS")
+	require.Equal(t, "ROOT", keeps())
+	policy("BOTH", 10, category, classification)
+	require.Equal(t, "BOTH", keeps(), "names both")
+
+	// Due by that, and approved; the same day somebody finds that it has to stay.
+	require.NoError(t, worker.ProcessRetentionAndDispositions(t.Context()))
+	request := f.text(`SELECT id::text FROM disposition_requests WHERE document_version_id=$1`, version)
+	_, body := b.tell(retentionPage+"/decide", url.Values{"decision": {"approve"}, "request_id": {request}})
+	require.Contains(t, body, "Disposal approved")
+	stop("BOTH")
+	require.Contains(t, b.do(http.MethodGet, retentionPage, nil, nil).Body.String(), "Still kept until")
+	require.NoError(t, worker.ProcessRetentionAndDispositions(t.Context()))
+	require.Empty(t, store.deleted)
+	require.Equal(t, "PENDING", f.text(`SELECT status FROM disposition_requests WHERE id=$1::bigint`, request))
+	require.Contains(t, b.do(http.MethodGet, retentionPage, nil, nil).Body.String(), "keeps it since the approval; decide again")
 }

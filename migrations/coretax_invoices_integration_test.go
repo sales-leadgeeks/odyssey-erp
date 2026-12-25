@@ -30,5 +30,23 @@ func TestNumbersBeforeAndAfter000212(t *testing.T) {
 	require.EqualValues(t, 1, id(`SELECT COUNT(*) FROM tax_export_schemas WHERE id=$1`, schema))
 	require.NoError(t, run(name+".up.sql"))
 	id(`UPDATE company_tax_identities SET coretax_numbers=TRUE WHERE id=$1 RETURNING id`, identity)
-	require.ErrorContains(t, run(name+".down.sql"), "Coretax gives the numbers")
+	refuses := func() {
+		t.Helper()
+		_, err := tx.Exec(t.Context(), `SAVEPOINT before_down`)
+		require.NoError(t, err)
+		require.ErrorContains(t, run(name+".down.sql"), "Coretax gives the numbers")
+		_, err = tx.Exec(t.Context(), `ROLLBACK TO SAVEPOINT before_down`)
+		require.NoError(t, err)
+	}
+	refuses()
+	// Also when the company has stopped, but an invoice still has no number.
+	id(`UPDATE company_tax_identities SET coretax_numbers=FALSE WHERE id=$1 RETURNING id`, identity)
+	ledger := id(`INSERT INTO periods(code,start_date,end_date) VALUES('2004-01','2004-01-01','2004-01-31') RETURNING id`)
+	period := id(`INSERT INTO accounting_periods(period_id,company_id,name,start_date,end_date,status) VALUES($1,$2,'2004-01','2004-01-01','2004-01-31','OPEN') RETURNING id`, ledger, company)
+	month := id(`INSERT INTO tax_periods(company_id,accounting_period_id) VALUES($1,$2) RETURNING id`, company, period)
+	version := id(`INSERT INTO tax_rule_versions(rule_kind,version_code,effective_from,source_url,source_checksum,created_by) VALUES('VAT','CX212','2004-01-01','x','x',$1) RETURNING id`, user)
+	code := id(`INSERT INTO tax_codes(rule_version_id,code,name,tax_kind) VALUES($1,'CX212','x','VAT_OUTPUT') RETURNING id`, version)
+	id(`INSERT INTO tax_documents(company_id,tax_period_id,source_type,source_id,source_number,source_posted_at,document_kind,direction,issue_date,counterparty_name,counterparty_tax_id,taxable_base,vat_amount,gross_amount,sign,tax_code_id,rule_version_id,source_hash,created_by)
+		VALUES($1,$2,'AR_INVOICE',-1,'x',NOW(),'INVOICE','OUTPUT','2004-01-05','x','x',1,1,2,1,$3,$4,'x',$5) RETURNING id`, company, month, code, version, user)
+	refuses()
 }

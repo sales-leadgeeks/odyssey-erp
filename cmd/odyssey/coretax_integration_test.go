@@ -42,6 +42,8 @@ func TestInvoicesGoToCoretaxAndComeBackWithNumbers(t *testing.T) {
 		f.exec(`UPDATE customers SET address_line1='Jl. Satu 1',city='Jakarta',name='PT <Beli>' WHERE id=$1`, customer)
 		did := func(c *sweepClient, path string, form url.Values, says string) {
 			t.Helper()
+			for strings.Contains(c.do(http.MethodGet, page, nil, nil).Body.String(), "data-flash-message") { // of what was done before
+			}
 			w := c.do(http.MethodPost, page+path, form, nil)
 			body := w.Body.String()
 			if w.Code == http.StatusSeeOther {
@@ -66,9 +68,12 @@ func TestInvoicesGoToCoretaxAndComeBackWithNumbers(t *testing.T) {
 		unit := f.id(`INSERT INTO units(code,name) VALUES($1,'Buah') RETURNING id`, "U"+f.suffix)
 		category := f.id(`INSERT INTO categories(code,name,company_id) VALUES($1,'x',$2) RETURNING id`, "K"+f.suffix, company)
 		product := f.id(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id) VALUES($1,'Baut',$2,$3,1,$4) RETURNING id`, "P"+f.suffix, category, unit, company)
-		invoice := func(name string, line bool) int64 {
+		invoice := func(name string, line bool, amounts ...string) int64 {
 			number := name + f.suffix
-			c.do(http.MethodPost, "/finance/ar/invoices", url.Values{"customer_id": {fmt.Sprint(customer)}, "number": {number}, "subtotal": {"300000"}, "tax_amount": {"33000"}, "total": {"333000"}, "due_date": {"2027-01-31"}, "currency": {"IDR"}}, nil)
+			if amounts == nil {
+				amounts = []string{"300000", "33000", "333000"}
+			}
+			c.do(http.MethodPost, "/finance/ar/invoices", url.Values{"customer_id": {fmt.Sprint(customer)}, "number": {number}, "subtotal": {amounts[0]}, "tax_amount": {amounts[1]}, "total": {amounts[2]}, "due_date": {"2027-01-31"}, "currency": {"IDR"}}, nil)
 			id := f.id(`SELECT id FROM ar_invoices WHERE number=$1`, number)
 			if line {
 				f.exec(`INSERT INTO ar_invoice_lines(ar_invoice_id,product_id,quantity,unit_price,tax_pct,subtotal,tax_amount,total) VALUES($1,$2,3,100000,11,300000,33000,333000)`, id, product)
@@ -98,11 +103,15 @@ func TestInvoicesGoToCoretaxAndComeBackWithNumbers(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, upload(chief, "V1", strings.Replace(string(sample), "<BuyerEmail>", "<BuyerFax/><BuyerEmail>", 1)).Body.String(), "does not know yet: BuyerFax")
 		require.Contains(t, upload(local, "V1", string(sample)).Body.String(), "only an organization administrator")
+		require.Contains(t, upload(chief, "V1", `<schema><element name="r" type="T"/></schema>`).Body.String(), "does not know yet: r")
 		require.Equal(t, http.StatusSeeOther, upload(chief, "V1", string(sample)).Code)
 		require.Contains(t, chief.do(http.MethodGet, page, nil, nil).Body.String(), "somebody else has to review it")
 		template := f.id(`SELECT id FROM tax_export_schemas WHERE version_code=$1`, "V1"+f.suffix)
 		did(c, "/files", in(url.Values{}), "Upload the official template of Coretax first")
 		did(chief, fmt.Sprintf("/templates/%d/review", template), nil, "Somebody else has to review the rule")
+		looked := reviewer.do(http.MethodGet, fmt.Sprintf("%s/templates/%d", page, template), nil, nil)
+		require.Equal(t, string(sample), looked.Body.String(), "whoever reviews it can look at it")
+		require.Equal(t, http.StatusForbidden, reader.do(http.MethodGet, fmt.Sprintf("%s/templates/%d", page, template), nil, nil).Code)
 		did(reviewer, fmt.Sprintf("/templates/%d/review", template), nil, "The template holds now")
 
 		// What is missing.
@@ -170,6 +179,30 @@ func TestInvoicesGoToCoretaxAndComeBackWithNumbers(t *testing.T) {
 		did(c, fmt.Sprintf("/files/%d/withdraw", second), in(url.Values{"reason": {"x"}}), "have their number already")
 		require.NotContains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "L"+f.suffix+"</a>")
 
+		// Two that were swapped, and one that was voided after its file was written.
+		free := invoice("N", false, "1000", "0", "1000")
+		body = c.do(http.MethodGet, page, nil, nil).Body.String()
+		require.NotContains(t, body, "N"+f.suffix+"</a>", "without VAT there is nothing to number")
+		require.Regexp(t, `which are not listed here</span>: 1\.`, body)
+		did(c, "/invoices", in(url.Values{"invoice_id": {fmt.Sprint(invoice("V", false))}, "transaction_code": {""}, "description": {"Sewa"}}), "The invoice was saved")
+		did(c, "/files", in(url.Values{}), "The file was written")
+		c.do(http.MethodPost, fmt.Sprintf("/finance/ar/invoices/%d/void", f.id(`SELECT id FROM ar_invoices WHERE number=$1`, "V"+f.suffix)), url.Values{"reason": {"mistake"}}, nil)
+		require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "Voided after the file was written</span> V"+f.suffix+"<br>")
+		three := "04002600" + f.suffix[len(f.suffix)-8:] + "3"
+		did(c, "/numbers", numbers("", "V"+f.suffix+";"+three, "B"+f.suffix+";"+one), "2 numbers were stored")
+		require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "V"+f.suffix+" ("+three+")")
+		did(c, "/numbers", numbers("1", "L"+f.suffix+";"+one, "B"+f.suffix+";"+two), "2 numbers were stored")
+		require.Equal(t, one+" "+two, f.text(`SELECT (SELECT faktur_number FROM ar_invoices WHERE id=$1)||' '||(SELECT faktur_number FROM ar_invoices WHERE id=$2)`, lined, bare))
+		did(c, "/numbers", numbers("1", "L"+f.suffix+";"+two, "B"+f.suffix+";x"), "Nothing was stored")
+		require.Equal(t, one, f.text(`SELECT number FROM tax_document_numbers n JOIN tax_documents d ON d.id=n.tax_document_id WHERE d.source_id=$1 AND d.source_type='AR_INVOICE'`, lined), "all or none")
+		require.NotZero(t, free)
+		late := invoice("T", false)
+		require.NotZero(t, late)
+
+		// A company that stops using it still sees what waits.
+		f.exec(`UPDATE company_tax_identities SET coretax_numbers=FALSE WHERE company_id=$1`, company)
+		require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "T"+f.suffix+"</a>")
+
 		// A month is not locked while a number is missing. This one is over for a moment; other suites use it too.
 		calendar, ends := f.id(`SELECT accounting_period_id FROM tax_periods WHERE id=$1`, period), f.text(`SELECT end_date::text FROM accounting_periods WHERE id=(SELECT accounting_period_id FROM tax_periods WHERE id=$1)`, period)
 		f.exec(`UPDATE accounting_periods SET end_date=start_date WHERE id=$1`, calendar)
@@ -177,7 +210,7 @@ func TestInvoicesGoToCoretaxAndComeBackWithNumbers(t *testing.T) {
 		repository := tax.NewRepository(f.pool)
 		if f.id(`SELECT EXTRACT(DAY FROM CURRENT_DATE)::bigint`) > 1 {
 			require.ErrorIs(t, repository.LockPeriod(t.Context(), company, period, clerk), tax.ErrNoNumber)
-			did(c, "/numbers", numbers("", "B"+f.suffix+";"+one), "1 numbers were stored")
+			did(c, "/numbers", numbers("", "T"+f.suffix+";"+strings.TrimSuffix(three, "3")+"4"), "1 numbers were stored")
 			require.NoError(t, repository.LockPeriod(t.Context(), company, period, clerk))
 			did(c, "/numbers", numbers("1", "B"+f.suffix+";"+two), "locked")
 		}

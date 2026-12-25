@@ -45,6 +45,7 @@ type InvoiceFile struct {
 	Base, VAT string
 	Withdrawn bool
 	Why       string
+	Voided    string // invoices that were voided after the file was written, with their numbers
 }
 
 // UnitCode is a unit of ours, and what Coretax calls it.
@@ -65,22 +66,26 @@ type rowsOrRow interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+// waitsForNumber are the documents of invoices that need a tax invoice. One without VAT has none, unless its code is 07
+// or 08; those are entered in Coretax, and their numbers can be entered here.
+const waitsForNumber = `d.source_type='AR_INVOICE' AND d.status='ISSUED' AND d.tax_number IS NULL AND ROUND(d.vat_amount)<>0`
+
 // openInvoices reads output invoices of a tax period that wait for a number, with what a file says about them. Those
 // in a file already are left out if unwritten is set.
 func openInvoices(ctx context.Context, db rowsOrRow, companyID, periodID int64, rate fx.Decimal, unwritten bool, limit int) ([]CoretaxInvoice, []cxInvoice, error) {
 	rows, err := db.Query(ctx, `SELECT d.id,i.id,c.id,d.source_number,d.counterparty_name,d.issue_date::timestamptz,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,COALESCE(t.transaction_code,e.transaction_code),t.transaction_code IS NULL,COALESCE(t.description,''),COALESCE(t.service,FALSE),
 			COALESCE(b.identity_kind,''),COALESCE(b.identity_number,''),COALESCE(b.nitku,''),COALESCE(b.country,''),d.counterparty_tax_id,CONCAT_WS(' ',c.address_line1,c.address_line2,c.city,c.state,c.postal_code),COALESCE(c.email,''),
-			COALESCE(CASE WHEN i.currency='IDR' THEN 1 ELSE i.base_amount/NULLIF(i.total,0) END,0)::text,e.npwp,e.nitku,COALESCE(f.file_id,0)
+			COALESCE(CASE WHEN i.currency='IDR' THEN 1 ELSE i.base_amount/NULLIF(i.total,0) END,0)::text,e.npwp,e.nitku,COALESCE(f.file_id,0),COALESCE((SELECT (v.rate_bps::numeric/100)::text FROM tax_codes k JOIN tax_vat_rates v ON v.id=k.vat_rate_id WHERE k.id=d.tax_code_id),'')
 		FROM v_tax_document_status d JOIN ar_invoices i ON i.id=d.source_id JOIN customers c ON c.id=i.customer_id
-			JOIN LATERAL (SELECT npwp,nitku,transaction_code FROM company_tax_identities WHERE company_id=$1 AND coretax_numbers AND effective_from<=d.issue_date AND (effective_to IS NULL OR effective_to>=d.issue_date) LIMIT 1) e ON TRUE
+			JOIN LATERAL (SELECT npwp,nitku,transaction_code FROM company_tax_identities WHERE company_id=$1 AND effective_from<=d.issue_date AND (effective_to IS NULL OR effective_to>=d.issue_date) LIMIT 1) e ON TRUE
 			LEFT JOIN tax_invoice_details t ON t.ar_invoice_id=i.id LEFT JOIN tax_buyer_details b ON b.customer_id=c.id
 			LEFT JOIN LATERAL (SELECT x.file_id FROM tax_invoice_file_documents x JOIN tax_invoice_files y ON y.id=x.file_id AND y.withdrawn_at IS NULL WHERE x.tax_document_id=d.id LIMIT 1) f ON TRUE
-		WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND d.status='ISSUED' AND d.tax_number IS NULL AND (NOT $3 OR f.file_id IS NULL) ORDER BY d.issue_date,d.id LIMIT $4`, companyID, periodID, unwritten, limit)
+		WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND `+waitsForNumber+` AND (NOT $3 OR f.file_id IS NULL) ORDER BY d.issue_date,d.id LIMIT $4`, companyID, periodID, unwritten, limit)
 	if err != nil {
 		return nil, nil, err
 	}
 	invoices, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (i CoretaxInvoice, err error) {
-		err = row.Scan(&i.DocumentID, &i.InvoiceID, &i.CustomerID, &i.Number, &i.Customer, &i.Day, &i.Base, &i.VAT, &i.Code, &i.Usual, &i.Description, &i.Service, &i.BuyerKind, &i.BuyerNumber, &i.BuyerNITKU, &i.Country, &i.TaxID, &i.Address, &i.Email, &i.Factor, &i.SellerNPWP, &i.SellerNITKU, &i.FileID)
+		err = row.Scan(&i.DocumentID, &i.InvoiceID, &i.CustomerID, &i.Number, &i.Customer, &i.Day, &i.Base, &i.VAT, &i.Code, &i.Usual, &i.Description, &i.Service, &i.BuyerKind, &i.BuyerNumber, &i.BuyerNITKU, &i.Country, &i.TaxID, &i.Address, &i.Email, &i.Factor, &i.SellerNPWP, &i.SellerNITKU, &i.FileID, &i.Rate)
 		return i, err
 	})
 	if err != nil {
@@ -130,19 +135,21 @@ func template(ctx context.Context, db rowsOrRow) (id int64, content string, rate
 
 // CoretaxPage is what the page shows.
 type CoretaxPage struct {
-	Uses      bool // the company lets Coretax give its numbers
-	Ready     bool // there is a template
-	Invoices  []CoretaxInvoice
-	More      bool
-	Files     []InvoiceFile
-	Units     []UnitCode
-	Products  []ProductCode
-	Templates []Template
+	Uses       bool // the company lets Coretax give its numbers
+	WithoutVAT int  // invoices that need no number, unless their code is 07 or 08
+	Ready      bool // there is a template
+	Invoices   []CoretaxInvoice
+	More       bool
+	Files      []InvoiceFile
+	Units      []UnitCode
+	Products   []ProductCode
+	Templates  []Template
 }
 
 // Coretax reads the page for a period.
 func (r *Repository) Coretax(ctx context.Context, companyID, periodID int64) (page CoretaxPage, err error) {
-	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM company_tax_identities WHERE company_id=$1 AND coretax_numbers)`, companyID).Scan(&page.Uses); err != nil {
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM company_tax_identities WHERE company_id=$1 AND coretax_numbers),
+		(SELECT COUNT(*)::int FROM v_tax_document_status d WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND d.status='ISSUED' AND d.tax_number IS NULL AND ROUND(d.vat_amount)=0)`, companyID, periodID).Scan(&page.Uses, &page.WithoutVAT); err != nil {
 		return page, err
 	}
 	_, _, rate, err := template(ctx, r.pool)
@@ -164,7 +171,8 @@ func (r *Repository) Coretax(ctx context.Context, companyID, periodID int64) (pa
 			units, products = append(units, l.UnitID), append(products, l.ProductID)
 		}
 	}
-	rows, err := r.pool.Query(ctx, `SELECT f.id,f.created_at,COALESCE(NULLIF(u.name,''),u.email),f.invoices,(SELECT COUNT(*)::int FROM tax_invoice_file_documents x JOIN tax_document_numbers n ON n.tax_document_id=x.tax_document_id WHERE x.file_id=f.id),f.taxable_base::text,f.vat_amount::text,f.withdrawn_at IS NOT NULL,COALESCE(f.withdrawn_reason,'')
+	rows, err := r.pool.Query(ctx, `SELECT f.id,f.created_at,COALESCE(NULLIF(u.name,''),u.email),f.invoices,(SELECT COUNT(*)::int FROM tax_invoice_file_documents x JOIN tax_document_numbers n ON n.tax_document_id=x.tax_document_id WHERE x.file_id=f.id),f.taxable_base::text,f.vat_amount::text,f.withdrawn_at IS NOT NULL,COALESCE(f.withdrawn_reason,''),
+			COALESCE((SELECT STRING_AGG(d.source_number||COALESCE(' ('||d.tax_number||')',''),', ' ORDER BY d.id) FROM tax_invoice_file_documents x JOIN v_tax_document_status d ON d.id=x.tax_document_id WHERE x.file_id=f.id AND f.withdrawn_at IS NULL AND d.status<>'ISSUED'),'')
 		FROM tax_invoice_files f JOIN users u ON u.id=f.created_by WHERE f.company_id=$1 AND f.tax_period_id=$2 ORDER BY f.id DESC LIMIT 50`, companyID, periodID)
 	if err != nil {
 		return page, err
@@ -190,6 +198,12 @@ func (r *Repository) Coretax(ctx context.Context, companyID, periodID int64) (pa
 	}
 	page.Templates, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Template])
 	return page, err
+}
+
+// TemplateContent returns an official file as it was uploaded.
+func (r *Repository) TemplateContent(ctx context.Context, id int64) (content string, err error) {
+	err = r.pool.QueryRow(ctx, `SELECT schema_body FROM tax_export_schemas WHERE id=$1 AND export_kind=$2`, id, coretaxKind).Scan(&content)
+	return content, err
 }
 
 // Buyer is who a customer is for Coretax.
@@ -326,15 +340,19 @@ func (r *Repository) WriteInvoiceFile(ctx context.Context, companyID, periodID, 
 		}
 		var chosen []cxInvoice
 		var documents []int64
-		var base, vat Money
+		var base, vat fx.Decimal
 		npwp := ""
+		add := func(sum *fx.Decimal, text string) { *sum = sum.Add(fx.MustDecimal(text)) }
 		for at, i := range invoices {
 			if len(i.Problems) > 0 || len(chosen) == perFile || npwp != "" && i.SellerNPWP != npwp {
 				continue
 			}
 			npwp = i.SellerNPWP
 			chosen, documents = append(chosen, written[at]), append(documents, i.DocumentID)
-			base, vat = base+i.Base, vat+i.VAT
+			for _, good := range written[at].Goods { // what Coretax will show
+				add(&base, good.TaxBase)
+				add(&vat, good.VAT)
+			}
 		}
 		if len(chosen) == 0 {
 			return ErrNoneReady
@@ -344,7 +362,7 @@ func (r *Repository) WriteInvoiceFile(ctx context.Context, companyID, periodID, 
 			return err
 		}
 		digest := sha256.Sum256(content)
-		if err := tx.QueryRow(ctx, `INSERT INTO tax_invoice_files(company_id,tax_period_id,schema_id,content,sha256,invoices,taxable_base,vat_amount,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, companyID, periodID, schema, string(content), hex.EncodeToString(digest[:]), len(chosen), int64(base), int64(vat), actorID).Scan(&id); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO tax_invoice_files(company_id,tax_period_id,schema_id,content,sha256,invoices,taxable_base,vat_amount,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, companyID, periodID, schema, string(content), hex.EncodeToString(digest[:]), len(chosen), base.String(), vat.String(), actorID).Scan(&id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO tax_invoice_file_documents(file_id,tax_document_id) SELECT $1,UNNEST($2::bigint[])`, id, documents); err != nil {
@@ -367,6 +385,17 @@ func (r *Repository) WithdrawInvoiceFile(ctx context.Context, companyID, actorID
 		return invalid("Tulis alasannya", "Enter the reason")
 	}
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		// The period first, as for writing a file and for entering numbers.
+		var period int64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT tax_period_id FROM tax_invoice_files WHERE id=$1 AND company_id=$2),0)`, id, companyID).Scan(&period); err != nil {
+			return err
+		}
+		if period == 0 {
+			return ErrInvalidInput
+		}
+		if err := openPeriod(ctx, tx, companyID, period); err != nil {
+			return err
+		}
 		var gone, numbered bool
 		err := tx.QueryRow(ctx, `SELECT withdrawn_at IS NOT NULL,EXISTS (SELECT 1 FROM tax_invoice_file_documents x JOIN tax_document_numbers n ON n.tax_document_id=x.tax_document_id WHERE x.file_id=f.id) FROM tax_invoice_files f WHERE id=$1 AND company_id=$2 FOR UPDATE`, id, companyID).Scan(&gone, &numbered)
 		switch {
@@ -387,7 +416,8 @@ func (r *Repository) WithdrawInvoiceFile(ctx context.Context, companyID, actorID
 }
 
 // EnterNumbers stores the numbers that Coretax gave: a line for each invoice, with our number and that of Coretax. It
-// takes all lines or none, and says what is wrong with which.
+// takes all lines or none, and says what is wrong with which. An invoice that was voided after its file was written gets
+// its number too: somebody has to cancel it in Coretax.
 func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, actorID int64, text string, replace bool) (int, error) {
 	type entry struct {
 		line         int
@@ -428,14 +458,18 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 	}
 	stored := 0
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if err := openPeriod(ctx, tx, companyID, periodID); err != nil {
-			return err
-		}
 		ours := make([]string, len(entries))
 		for i, e := range entries {
 			ours[i] = strings.ToUpper(e.ours)
 		}
-		rows, err := tx.Query(ctx, `SELECT UPPER(d.source_number),d.id,COALESCE(d.tax_number,''),EXISTS (SELECT 1 FROM tax_documents x WHERE x.id=d.id AND x.tax_number IS NOT NULL) FROM v_tax_document_status d WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND d.status='ISSUED' AND UPPER(d.source_number)=ANY($3)`, companyID, periodID, ours)
+		// The invoices before the period, as when one is posted or voided.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM ar_invoices WHERE id=ANY(ARRAY(SELECT source_id FROM tax_documents WHERE company_id=$1 AND tax_period_id=$2 AND source_type='AR_INVOICE' AND UPPER(source_number)=ANY($3))) ORDER BY id FOR NO KEY UPDATE`, companyID, periodID, ours); err != nil {
+			return err
+		}
+		if err := openPeriod(ctx, tx, companyID, periodID); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT UPPER(d.source_number),d.id,COALESCE(d.tax_number,''),EXISTS (SELECT 1 FROM tax_documents x WHERE x.id=d.id AND x.tax_number IS NOT NULL) FROM v_tax_document_status d WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND d.status<>'REPLACED' AND UPPER(d.source_number)=ANY($3) ORDER BY d.status='ISSUED',d.id`, companyID, periodID, ours)
 		if err != nil {
 			return err
 		}
@@ -454,6 +488,16 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 			byNumber[k.Number] = k
 		}
 		seen := map[int64]int{}
+		// Those that change let go of their numbers first, so that two can swap theirs.
+		var changing []int64
+		for i, e := range entries {
+			if k, ok := byNumber[ours[i]]; ok && replace && !k.Fixed && k.Has != "" && k.Has != e.theirs {
+				changing = append(changing, k.ID)
+			}
+		}
+		if _, err := tx.Exec(ctx, `WITH gone AS (DELETE FROM tax_document_numbers WHERE tax_document_id=ANY($1)) UPDATE ar_invoices i SET faktur_number=NULL FROM tax_documents d WHERE d.id=ANY($1) AND i.id=d.source_id`, changing); err != nil {
+			return err
+		}
 		for i, e := range entries {
 			k, ok := byNumber[ours[i]]
 			switch {

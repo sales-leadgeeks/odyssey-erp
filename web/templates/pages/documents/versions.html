@@ -22,7 +22,7 @@
             {{ with .Signatures }}<p class="text-sm"><span>Ditandatangani / Signed</span>: {{ . }}</p>{{ end }}
             {{ if $fate.Disposed }}<p class="text-sm"><span>Dimusnahkan / Disposed of</span>: {{ formatDate $fate.Disposed }}</p>
             {{ else if $fate.Until }}<p class="text-sm"><span>Disimpan sampai / Kept until</span>: {{ formatDate $fate.Until }}</p>
-            {{ else if $fate.Waits }}<p class="text-sm"><span>Disimpan tanpa batas dahulu; kejadian yang dihitung kebijakan ini belum ada / Kept without an end for now; what this policy counts from has not happened</span>: <span data-verbatim>{{ $fate.Waits }}</span></p>{{ end }}
+            {{ end }}{{ if and $fate.Waits (not $fate.Disposed) }}<p class="text-sm"><span>Disimpan tanpa batas dahulu; kejadian yang dihitung kebijakan ini belum ada / Kept without an end for now; what this policy counts from has not happened</span>: <span data-verbatim>{{ $fate.Waits }}</span></p>{{ end }}
             {{ if $fate.Held }}<p class="text-sm"><span class="badge badge--warning">Ditahan untuk kepentingan hukum / Legal hold</span></p>{{ end }}
             <div class="button-group mt-4">
                 {{ if not $fate.Disposed }}<a class="btn btn--secondary btn--sm" href="{{ $version }}/download">Unduh / Download</a>{{ end }}

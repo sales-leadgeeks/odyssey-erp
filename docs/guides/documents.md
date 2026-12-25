@@ -52,8 +52,8 @@ legal holds, and what waits for a decision. Without a policy everything is kept 
 - A **policy** covers the documents of a category, of a classification, of both together, or all of
   the company. It counts days from the upload, the approval or the publication of a version, or from
   the day on which it was replaced or its document archived. If several cover a version, the one that
-  names more wins, then the nearest category, and then the one that keeps the version longest. One
-  whose event has not happened yet keeps it without an end. A category covers all below it. The page
+  names more wins; of policies on categories only the nearest counts, and then the one that keeps
+  the version longest. One whose event has not happened yet keeps it without an end. A category covers all below it. The page
   of the versions shows until when each is kept, and which policy still waits for its event.
 - Every night (`documents:disposition`, 18:00 UTC, which is 01:00 in Jakarta) the worker proposes to dispose of versions whose
   time is over. It never proposes a version that is in force, under review, or approved and waiting to
@@ -62,7 +62,8 @@ legal holds, and what waits for a decision. Without a policy everything is kept 
   the decision counts for all of them or for none. The list says what else uses the document, such
   as an expense claim. A person can propose a version as well, on the page of its versions, and then
   somebody else decides. If the version is still to be kept, they have to say that it goes earlier,
-  and whoever decides sees until when. An approval can be taken back until the night.
+  and whoever decides sees until when. An approval can be taken back until the night. If a policy that is added after it
+  keeps the version, it has to be decided again.
 - The next night an approved version loses its file and the text that was read from it. Its row
   stays with the size and checksum of the file, who decided, and why, and there is a row in the audit
   trail. A file that several versions share goes with the last of them. If the storage fails, the

@@ -331,6 +331,7 @@ func tenantSweep(t *testing.T) {
 
 // sharedPages show records that belong to no company, or to the installation.
 var sharedPages = map[string]string{
+	"/tax/coretax/templates/{id}":                             "an official file of the tax office, which every company writes its invoices like",
 	"/accounting/journals/{id}":                               "seeded entries carry no company; journals get one in backlog item F-25",
 	"/access/roles/{id}":                                      "companies share the roles; changing one takes org.edit",
 	"/accounting/budgets/{id}":                                "companies share accounts; the amounts are those of the active company (TestABudgetBelongsToACompany)",

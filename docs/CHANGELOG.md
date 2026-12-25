@@ -202,7 +202,7 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   see [Tax invoices for Coretax](guides/tax-compliance.md#tax-invoices-for-coretax). Not part of `v0.10-core`.
 - Purchase orders keep the tax rate that they were made with (migration `000211`); until now a new rate of a tax changed
   what old orders were compared with. A line without a price beside a priced line of the same product, such as one free
-  for ten, no longer needs a second person.
+  for ten, no longer needs a second person. Existing orders got the rate of the day of the migration.
 - Documents: `/documents/control/retention` has policies for how long versions are kept, legal holds, and proposals to
   dispose of versions, which somebody decides. Disposal takes the text of a file out of the search as well, never
   touches a version in force, and is tried again when the storage fails; before, one that failed or met a hold was

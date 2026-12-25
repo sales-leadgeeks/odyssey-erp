@@ -43,6 +43,9 @@ func TestDisposalBeforeAndAfter000210(t *testing.T) {
 	require.EqualValues(t, 1, id(`SELECT COUNT(*) FROM document_retention WHERE id=$1 AND status='ACTIVE'`, given), "one that the release before gave up is proposed again")
 	require.Equal(t, user, id(`SELECT decided_by FROM disposition_requests WHERE id=$1 AND decided_at=approved_at AND policy_id IS NULL`, request))
 	require.EqualValues(t, 1, id(`SELECT COUNT(*) FROM document_retention WHERE id=$1 AND NOT automatic`, retention))
+	id(`UPDATE document_retention SET trigger_date=NULL,expiry_date=NULL WHERE id=$1 RETURNING id`, given)
+	require.EqualValues(t, 1, id(`SELECT document_version_kept($1)::int`, second), "without an end")
+	require.Zero(t, id(`SELECT document_version_kept($1)::int`, first))
 	held := func() []int64 {
 		return []int64{id(`SELECT document_version_held($1)::int`, first), id(`SELECT document_version_held($1)::int`, second)}
 	}

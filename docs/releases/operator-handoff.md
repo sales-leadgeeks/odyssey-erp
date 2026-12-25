@@ -107,7 +107,8 @@ The site of the tax office could not be reached while this was built. Somebody w
 sample XML for *faktur pajak keluaran* from
 <https://www.pajak.go.id/id/reformdjp/coretax/template-xml-dan-converter-excel-ke-xml> and uploads it on
 `/tax/coretax`. If the program refuses it, it names the elements that differ: that needs a change of the
-program, and no way around it. Then import a file with one invoice, and look at it in Coretax before
+program, and no way around it. Look at how the sample fills in what we leave empty, such as
+the document number of a buyer with a tax number. Then import a file with one invoice, and look at it in Coretax before
 sending more. Follow [Coretax schema validation](../guides/tax-staff-coretax-validation.md). For returns
 and withholding slips the official templates are needed first (backlog F-82).
 

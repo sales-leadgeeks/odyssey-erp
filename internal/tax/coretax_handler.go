@@ -1,6 +1,7 @@
 package tax
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +23,8 @@ const coretaxPath = "/tax/coretax"
 func (s *SettingsHandler) mountCoretax(r chi.Router) {
 	allow := s.h.rbac.RequireAny
 	r.With(allow(shared.PermTaxView, shared.PermTaxReportExport)).Get("/coretax", s.coretax)
-	r.With(allow(shared.PermTaxReportExport)).Get("/coretax/files/{id}", s.coretaxFile)
+	r.With(allow(shared.PermTaxReportExport)).Get("/coretax/files/{id}", s.coretaxFile("faktur-keluaran-%d.xml", s.repo.InvoiceFileContent))
+	r.With(allow(shared.PermTaxConfigManage)).Get("/coretax/templates/{id}", s.coretaxFile("templat-coretax-%d.xml", func(ctx context.Context, _, id int64) (string, error) { return s.repo.TemplateContent(ctx, id) }))
 	r.Group(func(r chi.Router) {
 		r.Use(allow(shared.PermTaxReportExport))
 		r.Post("/coretax/files", s.coretaxChange(func(r *http.Request, company, actor int64) (string, error) {
@@ -186,9 +188,16 @@ func (s *SettingsHandler) coretaxPage(w http.ResponseWriter, r *http.Request, wr
 	}
 }
 
-func (s *SettingsHandler) coretaxFile(w http.ResponseWriter, r *http.Request) {
-	id := pathID(r)
-	content, err := s.repo.InvoiceFileContent(r.Context(), taxCompanyID(r), id)
+// coretaxFile sends a file that is stored here, under a name with its id.
+func (s *SettingsHandler) coretaxFile(name string, content func(ctx context.Context, companyID, id int64) (string, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := pathID(r)
+		text, err := content(r.Context(), taxCompanyID(r), id)
+		s.sendCoretaxFile(w, fmt.Sprintf(name, id), text, err)
+	}
+}
+
+func (s *SettingsHandler) sendCoretaxFile(w http.ResponseWriter, name, content string, err error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		shared.WriteHTTPError(w, http.StatusNotFound, "")
 		return
@@ -199,7 +208,7 @@ func (s *SettingsHandler) coretaxFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="faktur-keluaran-%d.xml"`, id))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = io.WriteString(w, content)
 }

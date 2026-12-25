@@ -160,15 +160,23 @@ format is our own and cannot be imported; that button is left under `v0.10-core`
 3. **Complete.** The page lists the invoices of a tax period that wait for a number, with
    what is missing: identity, NITKU and country of the buyer; codes of units; a description
    for an invoice without lines. Goods have the general code 000000 unless another one is
-   entered, and are goods unless they are said to be a service.
+   entered, and are goods unless they are said to be a service. Invoices without VAT are not
+   listed and need no number. If you made a tax invoice with code 07 or 08 for one in Coretax,
+   enter its number in the same way as the others.
 4. **File.** It takes the complete invoices that are in no file yet, up to 1,000. If
-   Coretax refuses it, withdraw it with the reason, and its invoices go into the next one.
+   Coretax refuses it, withdraw it with the reason, and its invoices go into the next one. The
+   page says so when an invoice is voided after its file was written: withdraw the file if it was
+   not imported yet, and otherwise enter the number and cancel the tax invoice in Coretax.
 5. **Numbers back.** Paste a line for each invoice: our number, a tab or semicolon, that of
-   Coretax. All lines are stored or none, and each wrong one is named. A tax period cannot be
+   Coretax. All lines are stored or none, and each wrong one is named. With "Replace", two
+   invoices can swap their numbers. A tax period cannot be
    locked while an output invoice has no number.
 
 A line at 11% is written with a base of 11/12 of its price at 12%, as the template asks for;
-the rate comes from the template and that of the line from the invoice. Codes 07 and 08, lines
+the rate comes from the template and that of the line from the invoice. An invoice in a foreign
+currency has its VAT rounded in cents of that currency, and Coretax works it out in rupiah: the two
+can differ by about a hundred rupiah a line. The page shows what the file says; write the difference
+off with the other cents. Codes 07 and 08, lines
 without VAT, replacements and returns are entered in Coretax itself; the numbers of invoices
 that were made there are entered here in the same way. Withholding slips have no file yet.
 

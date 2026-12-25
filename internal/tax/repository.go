@@ -621,7 +621,7 @@ func (r *Repository) LockPeriod(ctx context.Context, companyID, periodID, actorI
 		if missing {
 			return ErrUnrecorded
 		}
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM v_tax_document_status d WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND d.status='ISSUED' AND d.tax_number IS NULL)`, companyID, periodID).Scan(&missing); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM v_tax_document_status d WHERE d.company_id=$1 AND d.tax_period_id=$2 AND `+waitsForNumber+`)`, companyID, periodID).Scan(&missing); err != nil {
 			return err
 		}
 		if missing {

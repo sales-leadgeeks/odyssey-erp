@@ -5,7 +5,9 @@
 
 -- automatic says that the program worked out the dates from the policy, and does so again when it changes. Rows that
 -- somebody started by hand keep their dates.
-ALTER TABLE document_retention ADD COLUMN automatic BOOLEAN NOT NULL DEFAULT FALSE;
+-- One without dates belongs to a policy whose event has not happened: it keeps the version without an end.
+ALTER TABLE document_retention ADD COLUMN automatic BOOLEAN NOT NULL DEFAULT FALSE,
+    ALTER COLUMN trigger_date DROP NOT NULL, ALTER COLUMN expiry_date DROP NOT NULL;
 -- The day until which somebody decided to keep a version, whatever a policy says.
 ALTER TABLE document_versions ADD COLUMN kept_until DATE;
 
@@ -26,6 +28,12 @@ CREATE FUNCTION document_category_path(category BIGINT) RETURNS BIGINT[] LANGUAG
         SELECT id, parent_id, 1 FROM document_categories WHERE id = category
         UNION ALL SELECT c.id, c.parent_id, up.depth + 1 FROM document_categories c JOIN up ON c.id = up.parent_id WHERE up.depth < 50)
     SELECT COALESCE(ARRAY_AGG(id ORDER BY depth), '{}') FROM up
+$$;
+
+-- Whether a policy or a decision still keeps a version.
+CREATE FUNCTION document_version_kept(version BIGINT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
+    SELECT EXISTS (SELECT 1 FROM document_retention r WHERE r.document_version_id = version AND (r.expiry_date IS NULL OR r.expiry_date > NOW()))
+        OR EXISTS (SELECT 1 FROM document_versions v WHERE v.id = version AND v.kept_until > CURRENT_DATE)
 $$;
 
 -- Whether a hold keeps a version from being disposed of. One on a category covers those below it.

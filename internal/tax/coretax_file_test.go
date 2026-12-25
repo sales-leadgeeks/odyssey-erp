@@ -1,6 +1,7 @@
 package tax
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 
 func completeInvoice() CoretaxInvoice {
 	return CoretaxInvoice{Number: "INV-1", Customer: "PT <Beli> & Co", Day: time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC), Base: 300000, VAT: 33000, Code: "04", BuyerKind: "TIN", BuyerNumber: "0123456789012345", BuyerNITKU: "0123456789012345000000", Country: "IDN",
-		Address: "Jl. Satu\n 2", Factor: "1", SellerNPWP: "9876543210987654", SellerNITKU: "9876543210987654000000",
+		Address: "Jl. Satu\n 2", Factor: "1", Rate: "11", SellerNPWP: "9876543210987654", SellerNITKU: "9876543210987654000000",
 		Lines: []CoretaxLine{{Name: "Baut", UnitCode: "UM.0021", Code: "000000", Quantity: "3", Price: "100000", Subtotal: "300000", TaxPct: "11"}}}
 }
 
@@ -94,4 +95,84 @@ func TestTheOfficialFileHasTheSameElements(t *testing.T) {
 		<xs:complexType name="T"><xs:sequence><xs:element name="C" type="xs:string"/><xs:element name="D" type="T"/></xs:sequence></xs:complexType></xs:schema>`))
 	require.NoError(t, err)
 	require.Equal(t, []string{"A", "A/B", "A/B/C", "A/B/D"}, paths[:4], "also if a type contains itself")
+}
+
+// TestAnInvoiceInAnotherCurrency: its tax was rounded in cents of that currency, which is up to a hundred rupiah.
+func TestAnInvoiceInAnotherCurrency(t *testing.T) {
+	const factor = 16300
+	for cents := int64(1); cents <= 300000; cents += 37 {
+		vat := (cents*11 + 50) / 100
+		i := completeInvoice()
+		i.Factor, i.Rate, i.Base, i.VAT = "16300", "11", Money(cents*factor/100), Money(vat*factor/100)
+		amount := fmt.Sprintf("%d.%02d", cents/100, cents%100)
+		i.Lines = []CoretaxLine{{Name: "Baut", UnitCode: "UM.0021", Code: "000000", Quantity: "1", Price: amount, Subtotal: amount, TaxPct: "11"}}
+		out := i.written(fx.MustDecimal("12"))
+		require.Empty(t, i.Problems, amount)
+		require.Equal(t, "0.00", out.Goods[0].TotalDiscount)
+		if vat > 0 {
+			i.Lines, i.Description = nil, "Jasa"
+			i.written(fx.MustDecimal("12"))
+			require.Empty(t, i.Problems, "without lines, %s", amount)
+		}
+	}
+	// Rounded up in its currency: no discount below zero.
+	i := completeInvoice()
+	i.Factor, i.Base, i.VAT = "16300", 1630000, 179300
+	i.Lines = []CoretaxLine{{Name: "Baut", UnitCode: "UM.0021", Code: "000000", Quantity: "3", Price: "33.3332", Subtotal: "100.00", TaxPct: "11"}}
+	out := i.written(fx.MustDecimal("12"))
+	require.Empty(t, i.Problems)
+	require.Equal(t, []string{"543333.34", "0.02", "1630000.00"}, []string{out.Goods[0].Price, out.Goods[0].TotalDiscount, out.Goods[0].TaxBase})
+}
+
+func TestALineThatIsFree(t *testing.T) {
+	i := completeInvoice()
+	i.Lines = append(i.Lines, CoretaxLine{Name: "Bonus", UnitCode: "UM.0021", Code: "000000", Quantity: "1", Price: "5000", Subtotal: "0", TaxPct: "11"}, CoretaxLine{Name: "Contoh", UnitCode: "UM.0021", Code: "000000", Quantity: "1", Price: "0", Subtotal: "0", TaxPct: "0"})
+	out := i.written(fx.MustDecimal("12"))
+	require.Empty(t, i.Problems)
+	require.Equal(t, []string{"5000.00", "5000.00", "0.00", "0.00"}, []string{out.Goods[1].Price, out.Goods[1].TotalDiscount, out.Goods[1].TaxBase, out.Goods[1].VAT})
+}
+
+// TestTheRateOfASmallAmount is not guessed from what rounding has left of it.
+func TestTheRateOfASmallAmount(t *testing.T) {
+	for base := int64(20); base < 12000; base += 7 {
+		for code, rate := range map[string]int64{"04": 11, "01": 12} {
+			i := completeInvoice()
+			i.Code, i.Rate, i.Base, i.VAT, i.Lines, i.Description = code, "11", Money(base), Money((base*rate+50)/100), nil, "Jasa"
+			out := i.written(fx.MustDecimal("12"))
+			require.Empty(t, i.Problems, "%d at %s", base, code)
+			want := fx.MustDecimal(fmt.Sprint(base * rate)).Div(fx.MustDecimal("12")).Round(2)
+			require.Equal(t, amount2(want), out.Goods[0].OtherTaxBase, "%d at %s", base, code)
+		}
+	}
+}
+
+func TestTheBuyerOfTheRecord(t *testing.T) {
+	i := completeInvoice()
+	i.TaxID = "12.345.678.9-012.345"
+	i.written(fx.MustDecimal("12"))
+	require.Empty(t, i.Notes, "15 digits are the same number without the zero in front")
+	i.TaxID = "99.345.678.9-012.345"
+	i.written(fx.MustDecimal("12"))
+	require.Empty(t, i.Problems)
+	require.Len(t, i.Notes, 1)
+}
+
+// TestAFileMeantToKeepTheServerBusy is refused at once.
+func TestAFileMeantToKeepTheServerBusy(t *testing.T) {
+	began := time.Now()
+	paths, err := elementsOf([]byte(`<schema><element name="r" type="T"/><complexType name="T"><element name="a" type="T"/><element name="b" type="T"/></complexType></schema>`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"r", "r/a", "r/b"}, paths)
+	var types, many strings.Builder
+	for i := range 40 { // each type has the next one twice
+		fmt.Fprintf(&types, `<complexType name="T%d"><element name="a" type="T%d"/><element name="b" type="T%d"/></complexType>`, i, i+1, i+1)
+	}
+	_, err = elementsOf([]byte(`<schema><element name="r" type="T0"/>` + types.String() + `</schema>`))
+	require.ErrorContains(t, err, "too many")
+	for i := range 150000 {
+		fmt.Fprintf(&many, "<e%d/>", i)
+	}
+	_, err = elementsOf([]byte("<r>" + many.String() + "</r>"))
+	require.ErrorContains(t, err, "too many")
+	require.Less(t, time.Since(began), 5*time.Second)
 }

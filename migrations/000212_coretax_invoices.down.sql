@@ -1,7 +1,8 @@
 -- The release before gives every output document a number from a range. This stops while a company lets Coretax give
--- them, or has documents that got theirs from there.
+-- them, or has documents that got theirs from there or wait for it.
 DO $$ BEGIN
-    IF EXISTS (SELECT 1 FROM company_tax_identities WHERE coretax_numbers) OR EXISTS (SELECT 1 FROM tax_document_numbers) THEN
+    IF EXISTS (SELECT 1 FROM company_tax_identities WHERE coretax_numbers) OR EXISTS (SELECT 1 FROM tax_document_numbers) OR EXISTS (SELECT 1 FROM tax_invoice_files)
+        OR EXISTS (SELECT 1 FROM tax_documents WHERE source_type = 'AR_INVOICE' AND direction = 'OUTPUT' AND tax_number IS NULL) THEN
         RAISE EXCEPTION 'Coretax gives the numbers of tax invoices, which the earlier release does not know';
     END IF;
 END $$;
