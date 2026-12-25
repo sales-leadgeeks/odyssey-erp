@@ -38,6 +38,11 @@ func poolUserActiveLookup(pool *pgxpool.Pool) userActiveLookup {
 	}
 }
 
+// SingleSignOn knows whether a session that began at an identity provider still holds, and where to begin again.
+type SingleSignOn interface {
+	Holds(ctx context.Context, userID int64, sess *shared.Session) (holds bool, again string, err error)
+}
+
 // choosePasswordKey marks the requests of somebody who has to choose a password.
 type choosePasswordKey struct{}
 
@@ -47,10 +52,11 @@ var passwordPaths = map[string]bool{"/settings": true, "/settings/security/passw
 // activeUserMiddleware ends every session of a deactivated (users.is_active =
 // false) or deleted user, for example after offboarding, and every session that
 // was opened before the session epoch of the account changed: after a new
-// password or a change of the second step. A page view goes to the sign-in form,
+// password or a change of the second step. A session that began at an identity
+// provider is asked about there as well. A page view goes to the sign-in form,
 // anything else gets 401. Requests without a logged-in session and static assets
 // pass through unchecked.
-func activeUserMiddleware(lookup userActiveLookup, sessions *shared.SessionManager, logger *slog.Logger) func(http.Handler) http.Handler {
+func activeUserMiddleware(lookup userActiveLookup, singleSignOn SingleSignOn, sessions *shared.SessionManager, logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if lookup == nil {
 			return next
@@ -66,8 +72,17 @@ func activeUserMiddleware(lookup userActiveLookup, sessions *shared.SessionManag
 				return
 			}
 			var user account
+			again := "/auth/login"
 			if id, err := strconv.ParseInt(strings.TrimSpace(sess.User()), 10, 64); err == nil && id > 0 {
 				user, err = lookup(r.Context(), id)
+				if err == nil && user.Active && singleSignOn != nil {
+					var holds bool
+					if holds, again, err = singleSignOn.Holds(r.Context(), id, sess); !holds {
+						user.Active = false
+					} else {
+						again = "/auth/login"
+					}
+				}
 				if err != nil {
 					if logger != nil {
 						logger.Error("check session user is active", slog.Any("error", err))
@@ -79,7 +94,7 @@ func activeUserMiddleware(lookup userActiveLookup, sessions *shared.SessionManag
 			if !user.Active || user.Epoch != sess.Epoch() {
 				sessions.Destroy(sess)
 				if isPageView(r) {
-					http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
+					http.Redirect(w, r, again, http.StatusSeeOther)
 					return
 				}
 				shared.WriteHTTPError(w, http.StatusUnauthorized, shared.ErrUnauthorized.Error())

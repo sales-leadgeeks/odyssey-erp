@@ -14,9 +14,7 @@ type CatalogEntry struct {
 	Description string
 	Secret      string // what the secret looks like
 	Callbacks   bool   // the provider sends notices to an address of ours
-	// Disabled keeps the entry visible but not selectable and rejects creation
-	// in Service.CreateConnection, even when the adapter is registered.
-	Disabled bool
+	SignIn      bool   // people sign in with it, for which it needs our address
 }
 
 // Catalog is the fixed list of integrations the settings page offers.
@@ -35,15 +33,8 @@ var Catalog = []CatalogEntry{
 	{Key: "openai", Provider: "OpenAI", Type: "ai", Icon: "cpu", Description: "AI generation and automation features."},
 	{Key: "dhl", Provider: "DHL", Type: "shipping", Icon: "truck", Description: "Book shipments and track deliveries.", Callbacks: true,
 		Secret: `{"api_key": "…", "api_secret": "…", "account_number": "…", "webhook_secret": "…"}`},
-	{Key: "oidc", Provider: "OIDC/SSO", Type: "identity", Icon: "shield-check", Description: "Single Sign-On and directory sync.", Disabled: true},
-}
-
-// ProviderDisabled reports whether key names a catalog entry that is
-// intentionally not creatable. OIDC stays disabled until the SSO flow enforces
-// connection status and company binding.
-func ProviderDisabled(key string) bool {
-	entry, ok := LookupCatalog(key)
-	return ok && entry.Disabled
+	{Key: "oidc", Provider: "OIDC/SSO", Type: "identity", Icon: "shield-check", Description: "People sign in with the identity provider of the company.", SignIn: true,
+		Secret: `{"issuer": "https://…", "client_id": "…", "client_secret": "…"}`},
 }
 
 // LookupCatalog returns the catalog entry for key (case-insensitive, trimmed).

@@ -85,7 +85,7 @@ sessions.
 | RBAC | Implemented | Permission middleware and module-scoped roles; see [`reference/rbac.md`](../reference/rbac.md) |
 | Audit logs | Implemented | Audit timeline and protected exports are available; retention and tamper-evidence policy remain to be formalized |
 | 2FA | Implemented | TOTP with encrypted secrets, codes that work once and recovery codes; voluntary for each user. See [Sign-in](sign-in.md) |
-| SSO | Unsupported | An earlier implementation was removed; see [Sign-in](sign-in.md#single-sign-on) |
+| SSO | Supported, optional | OpenID Connect with PKCE, for people of one company alone; not under `v0.10-core`; see [Sign-in](sign-in.md#single-sign-on) |
 | Encryption in transit | Partial | HTTPS is a production requirement; certificate, TLS policy, and reverse-proxy ownership are deployment concerns |
 | Encryption at rest | Implemented | Hybrid approach using database-level TDE and Application-Level Encryption (ALE) for sensitive fields (`shared.Encrypt/Decrypt`). See [`encryption_at_rest_policy.md`](../architecture/encryption_at_rest_policy.md) |
 | IP restrictions | Unsupported | Rate limiting is documented, but allowlists/denylists and trusted-network policy are not |

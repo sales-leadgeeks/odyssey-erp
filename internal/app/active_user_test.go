@@ -38,7 +38,7 @@ func TestActiveUserMiddlewareRejectsDeactivatedSession(t *testing.T) {
 	}
 	reached := 0
 	stack := append(MiddlewareStack(MiddlewareConfig{Logger: logger, SessionManager: sessions, CSRFManager: shared.NewCSRFManager("csrfsecret")}),
-		activeUserMiddleware(lookup, sessions, logger))
+		activeUserMiddleware(lookup, nil, sessions, logger))
 	handler := applyMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reached++
 		w.WriteHeader(http.StatusOK)
@@ -111,7 +111,7 @@ func TestActiveUserMiddlewareRejectsDeactivatedSession(t *testing.T) {
 	})
 
 	t.Run("nil lookup is a no-op", func(t *testing.T) {
-		h := activeUserMiddleware(nil, sessions, logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }))
+		h := activeUserMiddleware(nil, nil, sessions, logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }))
 		res := httptest.NewRecorder()
 		h.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/", nil))
 		require.Equal(t, http.StatusTeapot, res.Code)

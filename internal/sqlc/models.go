@@ -6543,6 +6543,17 @@ type User struct {
 	PasswordChangeRequired bool               `json:"password_change_required"`
 }
 
+type UserIdentity struct {
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
+	UserID    int64              `json:"user_id"`
+	Issuer    string             `json:"issuer"`
+	Subject   string             `json:"subject"`
+	Email     string             `json:"email"`
+	LinkedAt  pgtype.Timestamptz `json:"linked_at"`
+	UsedAt    pgtype.Timestamptz `json:"used_at"`
+}
+
 type UserRecoveryCode struct {
 	ID        int64              `json:"id"`
 	UserID    int64              `json:"user_id"`

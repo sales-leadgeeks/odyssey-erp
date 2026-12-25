@@ -106,6 +106,18 @@
                         <button type="submit" class="btn btn--primary btn-login">Aktifkan</button>
                     </form>
                     {{ end }}
+                    {{ if and .Data.Links (not .Data.Codes) }}
+                    <section class="mt-6" aria-label="Single sign-on">
+                        <h2 class="card__title">Masuk lewat penyedia identitas / Signing in with an identity provider</h2>
+                        {{ range .Data.Links }}
+                        <form method="post" action="/auth/sso/link/{{ .ID }}/remove" class="login-form" data-confirm="Hapus hubungan ini? Anda masuk dengan password lagi. / Remove this link? You sign in with your password again.">
+                            <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                            <p><strong data-verbatim>{{ or .Email .Company }}</strong>, <span data-verbatim>{{ .Company }}</span><br><span>Terakhir dipakai / Last used</span>: {{ if .Used }}{{ formatDate .Used }}{{ else }}-{{ end }}</p>
+                            <button type="submit" class="btn btn--outline">Hapus hubungan / Remove the link</button>
+                        </form>
+                        {{ end }}
+                    </section>
+                    {{ end }}
                 </div>
 
                 <p class="login-footer">

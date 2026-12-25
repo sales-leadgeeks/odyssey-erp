@@ -170,8 +170,10 @@ func TestInvoicesGoToCoretaxAndComeBackWithNumbers(t *testing.T) {
 		did(c, fmt.Sprintf("/files/%d/withdraw", second), in(url.Values{"reason": {"x"}}), "have their number already")
 		require.NotContains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "L"+f.suffix+"</a>")
 
-		// A month is not locked while a number is missing.
-		f.exec(`UPDATE accounting_periods SET end_date=start_date WHERE id=(SELECT accounting_period_id FROM tax_periods WHERE id=$1)`, period)
+		// A month is not locked while a number is missing. This one is over for a moment; other suites use it too.
+		calendar, ends := f.id(`SELECT accounting_period_id FROM tax_periods WHERE id=$1`, period), f.text(`SELECT end_date::text FROM accounting_periods WHERE id=(SELECT accounting_period_id FROM tax_periods WHERE id=$1)`, period)
+		f.exec(`UPDATE accounting_periods SET end_date=start_date WHERE id=$1`, calendar)
+		defer f.exec(`UPDATE accounting_periods SET end_date=$2::date WHERE id=$1`, calendar, ends)
 		repository := tax.NewRepository(f.pool)
 		if f.id(`SELECT EXTRACT(DAY FROM CURRENT_DATE)::bigint`) > 1 {
 			require.ErrorIs(t, repository.LockPeriod(t.Context(), company, period, clerk), tax.ErrNoNumber)

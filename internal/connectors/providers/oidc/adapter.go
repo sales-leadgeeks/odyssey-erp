@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
@@ -16,8 +17,9 @@ import (
 
 // Adapter implements connectors.ProviderAdapter for OpenID Connect (OIDC).
 type Adapter struct {
-	logger  *slog.Logger
-	options connectors.ProviderOptions
+	logger    *slog.Logger
+	options   connectors.ProviderOptions
+	providers sync.Map // what discovery found, by issuer
 }
 
 func NewAdapter(logger *slog.Logger, options ...connectors.ProviderOptions) *Adapter {

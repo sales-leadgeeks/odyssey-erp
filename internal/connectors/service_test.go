@@ -194,29 +194,6 @@ func TestCreateConnectionRejectsUnregisteredProvider(t *testing.T) {
 	}
 }
 
-func TestCreateConnectionRejectsCatalogDisabledProvider(t *testing.T) {
-	t.Setenv("APP_MASTER_KEY", "test-master-key")
-	vault, err := shared.NewVault()
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := connectors.NewRegistry()
-	registry.Register("oidc", &checkoutAdapter{}) // adapter registry stays untouched; the catalog blocks creation
-	repo := &countingCreateRepo{}
-	service := connectors.NewService(repo, vault, registry)
-	for _, provider := range []string{"oidc", "OIDC", " oidc "} {
-		_, err := service.CreateConnection(context.Background(), connectors.CreateConnectionParams{
-			CompanyID: 42, Provider: provider, Type: "identity", Name: "SSO", SecretPlaintext: "s",
-		})
-		if !errors.Is(err, connectors.ErrProviderDisabled) {
-			t.Fatalf("%q: err=%v, want ErrProviderDisabled", provider, err)
-		}
-	}
-	if repo.creates != 0 {
-		t.Fatalf("repository called %d times", repo.creates)
-	}
-}
-
 func TestCreateConnectionEncryptsTheSecret(t *testing.T) {
 	t.Setenv("APP_MASTER_KEY", "test-master-key")
 	vault, err := shared.NewVault()

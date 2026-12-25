@@ -85,14 +85,20 @@ type CatalogView struct {
 type ConnectionView struct {
 	Connection
 	Callback string // where the provider sends its notices, if it does
+	SignIn   string // the link with which people sign in, and
+	Return   string // where the provider sends them back to
 }
 
 func (h *AdminHandler) connectionViews(connections []Connection) []ConnectionView {
 	views := make([]ConnectionView, len(connections))
 	for i, c := range connections {
 		views[i].Connection = c
-		if entry, ok := LookupCatalog(c.Provider); ok && entry.Callbacks {
+		entry, _ := LookupCatalog(c.Provider)
+		if entry.Callbacks {
 			views[i].Callback = fmt.Sprintf("%s/webhooks/connectors/%d/%d", h.publicURL, c.CompanyID, c.ID)
+		}
+		if entry.SignIn {
+			views[i].SignIn, views[i].Return = fmt.Sprintf("%s/auth/sso/login?connection_id=%d", h.publicURL, c.ID), h.publicURL+"/auth/sso/callback"
 		}
 	}
 	return views
@@ -101,12 +107,17 @@ func (h *AdminHandler) connectionViews(connections []Connection) []ConnectionVie
 // SetPublicURL is the address of the application on the internet.
 func (h *AdminHandler) SetPublicURL(url string) { h.publicURL = strings.TrimRight(url, "/") }
 
+// available reports whether the company can connect a provider.
+func (h *AdminHandler) available(entry CatalogEntry) bool {
+	return h.service.ProviderRegistered(entry.Key) && (!entry.SignIn || h.publicURL != "")
+}
+
 func (h *AdminHandler) catalogViews(connections []Connection) []CatalogView {
 	views := make([]CatalogView, 0, len(Catalog))
 	for _, entry := range Catalog {
 		v := CatalogView{
 			CatalogEntry: entry,
-			Available:    !entry.Disabled && h.service.ProviderRegistered(entry.Key),
+			Available:    h.available(entry),
 		}
 		for _, conn := range connections {
 			if !strings.EqualFold(strings.TrimSpace(conn.Provider), entry.Key) {
@@ -175,7 +186,7 @@ func (h *AdminHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	canManage := h.canManage(r)
 	// ?provider=<key> (from a card link) preselects an available provider.
 	var selected string
-	if entry, ok := LookupCatalog(r.URL.Query().Get("provider")); ok && !entry.Disabled && h.service.ProviderRegistered(entry.Key) {
+	if entry, ok := LookupCatalog(r.URL.Query().Get("provider")); ok && h.available(entry) {
 		selected = entry.Key
 	}
 
@@ -220,7 +231,7 @@ func (h *AdminHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		h.createFailed(w, r, sess, "Unknown integration provider")
 		return
 	}
-	if entry.Disabled || !h.service.ProviderRegistered(entry.Key) {
+	if !h.available(entry) {
 		h.createFailed(w, r, sess, "This integration is not available")
 		return
 	}
@@ -242,7 +253,7 @@ func (h *AdminHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	})
 
 	switch {
-	case errors.Is(err, ErrUnknownProvider), errors.Is(err, ErrProviderDisabled):
+	case errors.Is(err, ErrUnknownProvider):
 		h.createFailed(w, r, sess, "This integration is not available")
 		return
 	case err != nil:

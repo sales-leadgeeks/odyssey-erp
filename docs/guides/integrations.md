@@ -41,7 +41,7 @@ Connections are created at `/settings/integrations`, with `org.edit`, for the ac
 
 A new connection is disabled. Enabling it asks the provider: it becomes `healthy`, or `action_required` with the reason on the page. While it is disabled, no payment page is made with it, its commands wait, and notices are answered with 503 so that the provider sends them again.
 
-A provider can only be chosen when its adapter is part of the running program. MockPay is there only with `CONNECTORS_DEVELOPMENT_MODE=true`. OIDC stays unavailable until single sign-on is bound to a company. The secret is encrypted with `APP_MASTER_KEY` and has at most 8,000 bytes.
+A provider can only be chosen when its adapter is part of the running program. MockPay is there only with `CONNECTORS_DEVELOPMENT_MODE=true`. OIDC, for [single sign-on](sign-in.md#single-sign-on), needs `APP_BASE_URL`. The secret is encrypted with `APP_MASTER_KEY` and has at most 8,000 bytes.
 
 The integration administration flow encrypts the provider credential JSON before storing it in `Connection.SecretRef`. The following fields are the provider contract; they are a schema reference for the administration/API layer, not a reason to insert plaintext secrets directly into the database:
 

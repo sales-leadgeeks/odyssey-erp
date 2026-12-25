@@ -145,12 +145,7 @@ func TestHandleCreate(t *testing.T) {
 			wantStatus: http.StatusSeeOther, wantFlash: "success",
 			wantCreate: &CreateConnectionParams{CompanyID: 42, Provider: "stripe", Type: "payment", Name: "Stripe live", SecretPlaintext: testSecret},
 		},
-		{name: "oidc is registered but disabled in the catalog", user: "1", company: "42", form: url.Values{"provider": {"oidc"}, "name": {"SSO"}, "secret": {testSecret}}, wantStatus: http.StatusSeeOther, wantFlash: "error"},
-		{
-			name: "service reports provider disabled", user: "1", company: "42", form: valid, createErr: ErrProviderDisabled,
-			wantStatus: http.StatusSeeOther, wantFlash: "error",
-			wantCreate: &CreateConnectionParams{CompanyID: 42, Provider: "stripe", Type: "payment", Name: "Stripe live", SecretPlaintext: testSecret},
-		},
+		{name: "nobody can come back from a sign-in without the address of the application", user: "1", company: "42", form: url.Values{"provider": {"oidc"}, "name": {"SSO"}, "secret": {testSecret}}, wantStatus: http.StatusSeeOther, wantFlash: "error"},
 		{
 			name: "service reports unknown provider", user: "1", company: "42", form: valid, createErr: ErrUnknownProvider,
 			wantStatus: http.StatusSeeOther, wantFlash: "error",
@@ -275,7 +270,7 @@ func TestCatalogViewsMarkOnlyRegisteredProvidersAvailable(t *testing.T) {
 		t.Fatalf("views=%d, catalog=%d", len(views), len(Catalog))
 	}
 	for _, v := range views {
-		want := v.Key == "stripe" // oidc is registered but catalog-disabled
+		want := v.Key == "stripe" // oidc is registered, but the address of the application is not known
 		if v.Available != want {
 			t.Errorf("%s available=%v, want %v", v.Key, v.Available, want)
 		}
@@ -395,7 +390,7 @@ func TestHandleListRendersFormAndConnections(t *testing.T) {
 			wantOut: []string{" selected>", `<option value="mockpay"`},
 		},
 		{
-			name: "provider query ignores a catalog-disabled provider", user: "1", query: "?provider=oidc",
+			name: "provider query ignores a sign-in without the address of the application", user: "1", query: "?provider=oidc",
 			wantOut: []string{" selected>", `<option value="oidc"`},
 		},
 	}

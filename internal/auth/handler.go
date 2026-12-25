@@ -43,6 +43,7 @@ type Handler struct {
 	templates      *view.Engine
 	sessionManager *shared.SessionManager
 	csrfManager    *shared.CSRFManager
+	sso            *SingleSignOn
 }
 
 // NewHandler constructs a Handler instance.
@@ -58,8 +59,7 @@ func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, s
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Get("/login", h.showLogin)
 	r.Post("/login", h.handleLogin)
-	r.Get("/sso/login", h.ssoUnavailable)
-	r.Get("/sso/callback", h.ssoUnavailable)
+	h.mountSSO(r)
 	r.Get("/mfa/verify", h.showMFAVerify)
 	r.Post("/mfa/verify", h.handleMFAVerify)
 	r.Get("/mfa/setup", h.showMFASetup)
@@ -119,9 +119,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user.MFAEnabled {
-		sess.Set("mfa_pending_user_id", strconv.FormatInt(user.ID, 10))
-		sess.Set("mfa_pending_epoch", strconv.FormatInt(int64(user.SessionEpoch), 10))
-		sess.Set("mfa_pending_since", strconv.FormatInt(time.Now().Unix(), 10))
+		askSecondStep(sess, user)
 		http.Redirect(w, r, "/auth/mfa/verify", http.StatusSeeOther)
 		return
 	}
@@ -131,13 +129,34 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 		return
 	}
-	sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Selamat datang kembali"})
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	h.land(w, r, sess)
+}
+
+// land opens the page on which somebody goes on after signing in.
+func (h *Handler) land(w http.ResponseWriter, r *http.Request, sess *shared.Session) {
+	var n newcomer
+	if kept(sess, ssoNewcomer, &n, &n.Since) {
+		http.Redirect(w, r, linkPath, http.StatusSeeOther)
+		return
+	}
+	h.back(w, r, "/", "success", "Selamat datang kembali")
+}
+
+// askSecondStep notes whose password was right, or whom a provider let in.
+func askSecondStep(sess *shared.Session, user *User) {
+	sess.Set("mfa_pending_user_id", strconv.FormatInt(user.ID, 10))
+	sess.Set("mfa_pending_epoch", strconv.FormatInt(int64(user.SessionEpoch), 10))
+	sess.Set("mfa_pending_since", strconv.FormatInt(time.Now().Unix(), 10))
+	sess.Delete(mfaPendingSSO)
 }
 
 // enter gives the user a session of their own, under a new id.
 func (h *Handler) enter(r *http.Request, tx pgx.Tx, sess *shared.Session, user *User, method string) error {
+	waiting := sess.Get(ssoNewcomer)
 	sess.SignIn(user.ID, user.SessionEpoch)
+	if waiting != "" {
+		sess.Set(ssoNewcomer, waiting)
+	}
 	if _, err := h.csrfManager.EnsureToken(r.Context(), sess); err != nil {
 		return err
 	}
@@ -165,8 +184,7 @@ func (h *Handler) HandleLoginForTest(w http.ResponseWriter, r *http.Request) {
 	h.handleLogin(w, r)
 }
 
-// ssoUnavailable answers the addresses of single sign-on, which no company can
-// configure yet.
+// ssoUnavailable answers the addresses of single sign-on where it is not served.
 func (h *Handler) ssoUnavailable(w http.ResponseWriter, r *http.Request) {
 	h.back(w, r, "/auth/login", "error", "Single sign-on belum tersedia; masuk dengan password / Single sign-on is not available yet; use your password")
 }
@@ -210,7 +228,7 @@ func (h *Handler) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 		h.back(w, r, "/auth/login", "error", "Masukkan password sekali lagi / Enter your password again")
 		return
 	}
-	method := ""
+	method, provider := "", sess.Get(mfaPendingSSO)
 	err := h.service.repo.InTx(ctx, func(tx pgx.Tx) error {
 		var err error
 		if method, err = h.service.checker.Code(ctx, tx, userID, r.PostFormValue("code"), true); err != nil {
@@ -223,7 +241,13 @@ func (h *Handler) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 		if !user.IsActive || !user.MFAEnabled || user.SessionEpoch != epoch {
 			return errSignedOut
 		}
-		return h.enter(r, tx, sess, user, method)
+		if err := h.enter(r, tx, sess, user, method); err != nil {
+			return err
+		}
+		if provider != "" {
+			sess.Set(ssoSession, provider)
+		}
+		return nil
 	})
 	switch {
 	case errors.Is(err, errSignedOut):
@@ -238,7 +262,7 @@ func (h *Handler) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 	case method == signin.MethodRecovery:
 		h.back(w, r, "/auth/mfa/setup", "success", "Anda masuk dengan kode pemulihan. Buat kode baru bila tinggal sedikit / You signed in with a recovery code. Create new ones when few are left")
 	default:
-		h.back(w, r, "/", "success", "Selamat datang kembali")
+		h.land(w, r, sess)
 	}
 }
 
@@ -248,6 +272,7 @@ type secondStepPage struct {
 	Secret  string       // of a second step that is being switched on
 	QR      template.URL // the same as a picture
 	Codes   []string     // new recovery codes, shown once
+	Links   []Link       // identities of providers that may sign in
 	Error   string
 }
 
@@ -276,6 +301,12 @@ func (h *Handler) showMFASetup(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) setupPage(w http.ResponseWriter, r *http.Request, sess *shared.Session, user *User, status int, page secondStepPage) {
 	page.Enabled = user.MFAEnabled
+	var err error
+	if page.Links, err = h.links(r.Context(), user.ID); err != nil {
+		h.logger.Error("list linked identities", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return
+	}
 	if user.MFAEnabled {
 		left, err := h.service.repo.RecoveryCodesLeft(r.Context(), user.ID)
 		if err != nil {

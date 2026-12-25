@@ -94,9 +94,44 @@ Signing in, new passwords and changes of the second step are written to the audi
 with the entity `account_security`. The log has no company of its own: these rows are
 shown to the company of a user who works in no other.
 
+## Coming from another site
+
+A browser leaves the session cookie out when somebody follows a link on another site, such as
+one in a web mail, because it is `SameSite=Strict`. The server answers such a page view with a
+small page that opens the same address again (`internal/app/arrive.go`), and then the cookie is
+there. It goes by the `Sec-Fetch-*` headers; a browser from before 2023 that does not send them
+shows the form, and its user has to sign in again.
+
 ## Single sign-on
 
-Not available. The addresses `/auth/sso/*` lead back to the form, and an OIDC
-connection cannot be created. It needs a rule for people who work in more than one
-company: whoever runs the identity provider of one company must not be able to sign in
-as somebody who also works in another.
+Not under `v0.10-core`. A company can let its people sign in with its OpenID Connect provider,
+such as Microsoft Entra ID, Google Workspace or Keycloak (`internal/auth/sso.go`). It needs
+`APP_BASE_URL`, and `APP_MASTER_KEY` for the secret.
+
+1. Register Odyssey with the provider as a web application with a client secret, with the
+   address `<APP_BASE_URL>/auth/sso/callback` to come back to.
+2. Under **Settings → Integrations** (`org.edit`) connect "OIDC/SSO" with
+   `{"issuer": "https://…", "client_id": "…", "client_secret": "…"}`, and enable it. That asks
+   the provider for its addresses, and says so if it does not answer.
+3. Give the link of the connection to the people of the company. There is no button on the
+   form, because the form does not know from which company somebody is.
+4. Whoever uses the link for the first time signs in with their password once more, and
+   confirms that this identity may sign in as them. Accounts are not made by the provider: an
+   administrator adds the user first.
+
+Who runs the identity provider can sign in as everybody who has linked their account. So:
+
+- **Only people of that company alone.** Whoever has a role in another company, now or from a
+  day on, or a role of `RBAC_GLOBAL_ROLES`, or the portal of another company, signs in with
+  their password. This is asked again with every request: a second company ends the session.
+- The subject of the token decides, never the email: that may change hands.
+- Whoever uses a second step takes it here as well.
+- Such a session ends after 12 hours, because the provider does not tell us when somebody
+  leaves. Deactivate the account too; that counts at once.
+- Disabling the connection ends its sessions at once. A new connection of the same provider,
+  for a new secret, goes on with the same people.
+- A new password takes the links away. People see theirs, and can remove them, under
+  **Setup MFA**.
+
+A company cannot demand single sign-on: the password goes on working. Notices with which a
+provider signs people out, and accounts that a provider adds or closes, are not used.

@@ -429,7 +429,16 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 			connectorsRegistry.Register("mockpay", mockpay.NewAdapter(logger))
 		}
 	}
-	connectorsRegistry.Register("oidc", oidc.NewAdapter(logger, providerOptions))
+	identityProvider := oidc.NewAdapter(logger, providerOptions)
+	connectorsRegistry.Register("oidc", identityProvider)
+	// v0.10-core has no page to connect a provider, nor the table of those who use one. A provider needs the address
+	// to send people back to.
+	var singleSignOn app.SingleSignOn
+	if releaseProfile != app.ReleaseProfileV010Core && cfg.AppBaseURL != "" {
+		sso := auth.NewSingleSignOn(dbpool, identityProvider, cfg.GlobalRoleNames(), cfg.AppBaseURL)
+		authHandler.SetSingleSignOn(sso)
+		singleSignOn = sso
+	}
 	connectorsRegistry.Register("shopify", shopify.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("whatsapp", whatsapp.NewAdapter(logger, vault, providerOptions))
 	connectorsRegistry.Register("openai", openai.NewAdapter(logger))
@@ -810,6 +819,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		SessionManager:         sessionManager,
 		CSRFManager:            csrfManager,
 		AuthHandler:            authHandler,
+		SingleSignOn:           singleSignOn,
 		AccountingHandler:      accountingHandler,
 		ARHandler:              arHandler,
 		APHandler:              apHandler,

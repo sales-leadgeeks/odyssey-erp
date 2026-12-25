@@ -31,7 +31,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-02 | `[S]` Portal invitations review (`internal/portal`) | done 764728e, 625fa0a |
 | S-03 | `[S]` Payroll by-id scope review (`internal/payroll`) | done: central check `internal/app/record_access.go`, `TestRealisticRecordsStayInTheirCompany` |
 | S-04 | `[S]` Documents by-id scope and ACL enforcement (`internal/documents`) | done: access entries count in lists, pages and changes, except in `v0.10-core` (decision 54) |
-| S-05 | `[S]` SSO binding review (`internal/auth`) | doing: the unsafe flow is removed and its addresses lead back to the form; single sign-on itself is to be built with a rule for people of several companies |
+| S-05 | `[S]` SSO binding review (`internal/auth`) | done with the commit of this row: `internal/auth/sso.go`, 000213, `TestPeopleSignInWithTheProviderOfTheirCompany`, seen in Chromium with a provider on another site; also `TestSomebodyWhoFollowsALinkKeepsTheirSession` |
+| S-48 | Low: notices of an identity provider that somebody signed out or left (`auth.user.logged_out`, SCIM) are verified by the adapter and used by nobody; a company cannot demand single sign-on. With the connectors of Phase 3 | todo |
 | S-06 | `[S]` Banking and accounting route permissions (`internal/app`, `internal/finance/banking`) | done 764728e, 625fa0a |
 | S-07 | `[S]` Treasury per-duty permissions (`internal/app`) | done 764728e, 625fa0a |
 | S-08 | `[S]` Distribution access control review (`internal/distribution`) | done: company by the central check, own permission and another person for the approval, each status changes once |

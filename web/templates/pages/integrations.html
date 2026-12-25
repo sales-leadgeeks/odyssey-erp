@@ -89,7 +89,7 @@
                     {{ end }}
                     {{ range .Data.Connections }}
                     <tr>
-                        <td><strong>{{ .Name }}</strong>{{ with .Callback }}<br><small class="text-muted"><span>Alamat notifikasi / Notification address</span>: <code>{{ . }}</code></small>{{ end }}</td>
+                        <td><strong>{{ .Name }}</strong>{{ with .Callback }}<br><small class="text-muted"><span>Alamat notifikasi / Notification address</span>: <code>{{ . }}</code></small>{{ end }}{{ with .SignIn }}<br><small class="text-muted"><span>Tautan masuk untuk karyawan / Link with which people sign in</span>: <code>{{ . }}</code></small>{{ end }}{{ with .Return }}<br><small class="text-muted"><span>Alamat kembali untuk penyedia / Address to send people back to, for the provider</span>: <code>{{ . }}</code></small>{{ end }}</td>
                         <td>{{ .Provider }}</td>
                         <td>{{ .Type }}</td>
                         <td>

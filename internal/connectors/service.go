@@ -205,10 +205,6 @@ func (s *Service) ListConnections(ctx context.Context, companyID int64) ([]Conne
 // connector development mode).
 var ErrUnknownProvider = errors.New("connectors: unknown provider")
 
-// ErrProviderDisabled is returned when a connection names a catalog provider
-// that is deliberately not creatable yet (for example oidc).
-var ErrProviderDisabled = errors.New("connectors: provider not available")
-
 // ErrProviderFailed is returned when a provider refuses what it was asked for, or does not
 // answer.
 var ErrProviderFailed = errors.New("connectors: the provider did not do it")
@@ -236,12 +232,8 @@ func (s *Service) ProviderRegistered(key string) bool {
 
 // CreateConnection creates a new connection, encrypting the secret before storage.
 // The provider must have an adapter registered; otherwise ErrUnknownProvider
-// is returned and nothing is stored. Catalog-disabled providers return
-// ErrProviderDisabled.
+// is returned and nothing is stored.
 func (s *Service) CreateConnection(ctx context.Context, params CreateConnectionParams) (Connection, error) {
-	if ProviderDisabled(params.Provider) {
-		return Connection{}, fmt.Errorf("%w: %q", ErrProviderDisabled, params.Provider)
-	}
 	if !s.ProviderRegistered(params.Provider) {
 		return Connection{}, fmt.Errorf("%w: %q", ErrUnknownProvider, params.Provider)
 	}
@@ -274,9 +266,6 @@ func (s *Service) UpdateConnectionStatus(ctx context.Context, companyID int64, c
 	conn, err := s.repo.GetConnection(ctx, companyID, connectionID)
 	if err != nil {
 		return Connection{}, err
-	}
-	if ProviderDisabled(conn.Provider) {
-		return Connection{}, fmt.Errorf("%w: %q", ErrProviderDisabled, conn.Provider)
 	}
 	adapter, err := s.registry.GetAdapter(conn.Provider)
 	if err != nil {

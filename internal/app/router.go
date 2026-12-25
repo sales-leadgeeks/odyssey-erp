@@ -89,6 +89,7 @@ type RouterParams struct {
 	Config             *Config
 	Templates          *view.Engine
 	SessionManager     *shared.SessionManager
+	SingleSignOn       SingleSignOn // nil where nobody signs in with a provider
 	CSRFManager        *shared.CSRFManager
 	AuthHandler        *auth.Handler
 	AccountingHandler  *accounting.Handler
@@ -333,7 +334,8 @@ func NewRouter(params RouterParams) http.Handler {
 
 	r.Use(chimw.Logger)
 	r.Use(refuseUnreadable)
-	r.Use(activeUserMiddleware(poolUserActiveLookup(params.Pool), params.SessionManager, params.Logger))
+	r.Use(arrive(params.SessionManager))
+	r.Use(activeUserMiddleware(poolUserActiveLookup(params.Pool), params.SingleSignOn, params.SessionManager, params.Logger))
 	r.Use(requireSignIn)
 	r.Use(activeCompanyMiddleware(params.Pool, params.Logger, globalRoles))
 	if params.Pool != nil {
