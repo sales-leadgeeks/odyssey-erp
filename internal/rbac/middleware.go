@@ -40,9 +40,13 @@ type scopedRouteContextKey struct{}
 // scoped checks without duplicating every permission string at the router.
 func ScopedRoute(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := context.WithValue(r.Context(), scopedRouteContextKey{}, true)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r.WithContext(InCompany(r.Context())))
 	})
+}
+
+// InCompany makes the checks of a context read permissions in the active company, as ScopedRoute does for a route.
+func InCompany(ctx context.Context) context.Context {
+	return context.WithValue(ctx, scopedRouteContextKey{}, true)
 }
 
 func isScopedRoute(ctx context.Context) bool {

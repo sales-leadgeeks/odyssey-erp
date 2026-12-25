@@ -60,44 +60,21 @@
             </select>
         </form>
         
-        <button class="btn btn--primary header-btn" data-dropdown-trigger="create" aria-label="Buat Baru" aria-expanded="false" aria-haspopup="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        
+        <button class="btn btn--primary header-btn" data-dropdown-trigger="create" aria-label="Buat baru / New" aria-expanded="false" aria-haspopup="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M12 5v14M5 12h14" />
             </svg>
-            <span data-i18n="create">Buat Baru</span>
+            <span>Buat baru / New</span>
         </button>
         <div class="dropdown-menu" data-dropdown="create" hidden aria-hidden="true">
-            <a href="/sales/quotations/new" class="dropdown-item">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                    <polyline points="14 2 14 8 20 8" />
-                </svg>
-                Penawaran Baru
-            </a>
-            <a href="/sales/orders/new" class="dropdown-item">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
-                    <line x1="3" y1="6" x2="21" y2="6" />
-                </svg>
-                Sales Order Baru
-            </a>
-            <a href="/procurement/pos/new" class="dropdown-item">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path
-                        d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-                </svg>
-                Purchase Order Baru
-            </a>
-            <a href="/sales/customers/new" class="dropdown-item">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                    <circle cx="9" cy="7" r="4" />
-                    <line x1="19" y1="8" x2="19" y2="14" />
-                    <line x1="22" y1="11" x2="16" y2="11" />
-                </svg>
-                Pelanggan Baru
-            </a>
+            <a href="/sales/quotations/new" class="dropdown-item">Penawaran baru / New quotation</a>
+            <a href="/sales/orders/new" class="dropdown-item">Pesanan penjualan baru / New sales order</a>
+            <a href="/procurement/pos/new" class="dropdown-item">Pesanan pembelian baru / New purchase order</a>
+            <a href="/sales/customers/new" class="dropdown-item">Pelanggan baru / New customer</a>
+            
         </div>
+        
 
         
         <button id="themeToggle" class="btn btn--icon btn--ghost theme-toggle" data-theme-toggle aria-label="Toggle theme"
@@ -202,244 +179,315 @@
 </header>
 
     
-<aside class="app-sidebar" id="sidebar" aria-label="Navigasi utama">
+<aside class="app-sidebar" id="sidebar" aria-label="Menu utama / Main menu">
     <div class="sidebar-content">
         <div class="sidebar-workspace">
             <span class="sidebar-workspace__label">Workspace</span>
             <strong>Odyssey ERP</strong>
-            <span>Operasional perusahaan</span>
+            <span>Operasional perusahaan / Company operations</span>
         </div>
 
-        <nav class="sidebar-nav" aria-label="Menu aplikasi">
-            <div class="sidebar-section">
-                <span class="sidebar-section-title">Overview</span>
-                <a href="/" class="nav-item" data-tooltip="Dashboard">
-                    <span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg></span><span class="nav-item-text">Dashboard</span>
-                </a>
-            </div>
-
-            <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="HR"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span class="nav-item-text">HR Core</span><span class="sidebar-menu__arrow">⌄</span></summary>
-                <div class="sidebar-menu__items"><a href="/hr/dashboard" class="nav-item"><span class="nav-item-text">HR Dashboard</span></a><a href="/hr/employees" class="nav-item"><span class="nav-item-text">Employees</span></a><a href="/hr/leave" class="nav-item"><span class="nav-item-text">Leave</span></a><a href="/hr/overtime" class="nav-item"><span class="nav-item-text">Overtime</span></a><a href="/hr/expenses" class="nav-item"><span class="nav-item-text">Expense Claims</span></a><a href="/hr/expenses/payments" class="nav-item"><span class="nav-item-text">Bayar klaim biaya / Pay expense claims</span></a><a href="/hr/profile-changes" class="nav-item"><span class="nav-item-text">Profile Changes</span></a><a href="/hr/checklists" class="nav-item"><span class="nav-item-text">Checklists</span></a><a href="/hr/performance" class="nav-item"><span class="nav-item-text">Performance</span></a><a href="/hr/shifts" class="nav-item"><span class="nav-item-text">Shifts</span></a><a href="/hr/holidays" class="nav-item"><span class="nav-item-text">Holidays</span></a><a href="/hr/attendance" class="nav-item"><span class="nav-item-text">Attendance Import</span></a><a href="/payroll" class="nav-item"><span class="nav-item-text">Payroll</span></a></div>
-            </details>
-
-            <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Master Data"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg></span><span class="nav-item-text">Master Data</span><span class="sidebar-menu__arrow">⌄</span></summary>
-                <div class="sidebar-menu__items">
-                    <a href="/masterdata/companies" class="nav-item" data-tooltip="Perusahaan"><span class="nav-item-text">Perusahaan</span></a>
-                    <a href="/masterdata/branches" class="nav-item" data-tooltip="Cabang"><span class="nav-item-text">Cabang</span></a>
-                    <a href="/masterdata/warehouses" class="nav-item" data-tooltip="Gudang"><span class="nav-item-text">Gudang</span></a>
-                    <a href="/masterdata/products" class="nav-item" data-tooltip="Produk"><span class="nav-item-text">Produk</span></a>
-                    <a href="/masterdata/suppliers" class="nav-item" data-tooltip="Pemasok"><span class="nav-item-text">Pemasok</span></a>
-                    <a href="/masterdata/categories" class="nav-item" data-tooltip="Kategori"><span class="nav-item-text">Kategori</span></a>
-                    <a href="/masterdata/units" class="nav-item" data-tooltip="Satuan"><span class="nav-item-text">Satuan</span></a>
-                    <a href="/masterdata/taxes" class="nav-item" data-tooltip="Pajak"><span class="nav-item-text">Pajak</span></a>
-                </div>
-            </details>
-
-            <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Penjualan"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg></span><span class="nav-item-text">Penjualan</span><span class="sidebar-menu__arrow">⌄</span></summary>
-                <div class="sidebar-menu__items">
-					<a href="/crm" class="nav-item" data-tooltip="CRM"><span class="nav-item-text">CRM Pipeline</span></a>
-                    <a href="/sales/customers" class="nav-item" data-tooltip="Pelanggan"><span class="nav-item-text">Pelanggan</span></a>
-                    <a href="/sales/quotations" class="nav-item" data-tooltip="Penawaran"><span class="nav-item-text">Penawaran</span></a>
-                    <a href="/sales/orders" class="nav-item" data-tooltip="Sales Order"><span class="nav-item-text">Sales Order</span></a>
-                    <a href="/delivery/orders" class="nav-item" data-tooltip="Delivery Order"><span class="nav-item-text">Delivery Order</span></a>
-                    <a href="/pos/terminal" class="nav-item" data-tooltip="POS Terminal"><span class="nav-item-text">POS Terminal</span></a>
-                </div>
-            </details>
-
-            <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Pengadaan"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg></span><span class="nav-item-text">Pengadaan</span><span class="sidebar-menu__arrow">⌄</span></summary>
-                <div class="sidebar-menu__items">
-                    <a href="/procurement/prs" class="nav-item" data-tooltip="Permintaan Pembelian"><span class="nav-item-text">Permintaan Pembelian</span></a>
-                    <a href="/procurement/pos" class="nav-item" data-tooltip="Purchase Order"><span class="nav-item-text">Purchase Order</span></a>
-                    <a href="/procurement/grns" class="nav-item" data-tooltip="Penerimaan Barang"><span class="nav-item-text">Penerimaan Barang</span></a>
-                </div>
-            </details>
-
-            <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Inventori"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></span><span class="nav-item-text">Inventori</span><span class="sidebar-menu__arrow">⌄</span></summary>
-                <div class="sidebar-menu__items">
-                    <a href="/inventory/dashboard" class="nav-item" data-tooltip="Dashboard Inventori"><span class="nav-item-text">Dashboard Inventori</span></a>
-                    <a href="/inventory/stock-card" class="nav-item" data-tooltip="Kartu Stok"><span class="nav-item-text">Kartu Stok</span></a>
-                    <a href="/inventory/adjustments" class="nav-item" data-tooltip="Penyesuaian Stok"><span class="nav-item-text">Penyesuaian Stok</span></a>
-                    <a href="/inventory/transfers" class="nav-item" data-tooltip="Transfer Stok"><span class="nav-item-text">Transfer Stok</span></a>
-                    <a href="/inventory/stock-takes" class="nav-item" data-tooltip="Stock Opname"><span class="nav-item-text">Stock Opname</span></a>
-                    <a href="/inventory/valuation" class="nav-item" data-tooltip="Valuasi Stok"><span class="nav-item-text">Valuasi Stok</span></a>
-                    <a href="/wms/operations" class="nav-item" data-tooltip="Warehouse operations"><span class="nav-item-text">Operasi gudang / Warehouse operations</span></a>
-                </div>
-            </details>
-
-            <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Logistics"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg></span><span class="nav-item-text">Logistics</span><span class="sidebar-menu__arrow">⌄</span></summary>
-                <div class="sidebar-menu__items">
-                    <a href="/logistics/fleet" class="nav-item" data-tooltip="Fleet Management"><span class="nav-item-text">Fleet Management</span></a>
-                    <a href="/logistics/trips" class="nav-item" data-tooltip="Trip Management"><span class="nav-item-text">Trip Management</span></a>
-                    <a href="/logistics/rate-cards" class="nav-item" data-tooltip="Rate Cards"><span class="nav-item-text">Rate Cards</span></a>
-                    <a href="/logistics/freight" class="nav-item" data-tooltip="Freight Charges"><span class="nav-item-text">Freight Charges</span></a>
-                </div>
-            </details>
-
-            <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Manufaktur"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8l-7 5V8l-7 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/></svg></span><span class="nav-item-text">Manufaktur (MRP)</span><span class="sidebar-menu__arrow">⌄</span></summary>
-                <div class="sidebar-menu__items">
-                    <a href="/mrp/dispatch" class="nav-item" data-tooltip="Produksi"><span class="nav-item-text">Produksi / Production</span></a>
-                    <a href="/mrp/boms" class="nav-item" data-tooltip="Resep"><span class="nav-item-text">Resep dan langkah kerja / Recipes and steps</span></a>
-                    <a href="/mrp/scheduling" class="nav-item" data-tooltip="Jadwal"><span class="nav-item-text">Jadwal / Schedule</span></a>
-                    <a href="/mrp/exceptions" class="nav-item" data-tooltip="Perencanaan"><span class="nav-item-text">Perencanaan / Planning</span></a>
-                    <a href="/mrp/quality" class="nav-item" data-tooltip="Mutu"><span class="nav-item-text">Mutu produksi / Production quality</span></a>
-                    <a href="/mrp/wip-locations/manage" class="nav-item" data-tooltip="Tempat kerja"><span class="nav-item-text">Tempat kerja / Workplaces</span></a>
-                    <a href="/mrp/genealogy" class="nav-item" data-tooltip="Lot"><span class="nav-item-text">Telusuri lot / Trace lots</span></a>
-                    <a href="/mrp/analytics" class="nav-item" data-tooltip="Hasil"><span class="nav-item-text">Hasil produksi / Production results</span></a>
-                    <a href="/mrp/decisions/audit" class="nav-item" data-tooltip="Governance"><span class="nav-item-text">Governance</span></a>
-                </div>
-            </details>
-
+        <nav class="sidebar-nav" aria-label="Menu aplikasi / Menu of the application">
+            
+            <a href="/" class="nav-item" data-tooltip="Beranda / Dashboard"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg></span><span class="nav-item-text">Beranda / Dashboard</span></a>
+            
+            
             
             <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Quality (QMS)"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></span><span class="nav-item-text">Quality (QMS)</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <summary data-tooltip="Kepegawaian / People"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span class="nav-item-text">Kepegawaian / People</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
-                    <a href="/qms/inspections" class="nav-item" data-tooltip="Inspeksi"><span class="nav-item-text">Inspections</span></a>
-                    <a href="/qms/complaints" class="nav-item" data-tooltip="Komplain Pelanggan"><span class="nav-item-text">Customer Complaints</span></a>
-                    <a href="/qms/ncrs" class="nav-item" data-tooltip="NCRs"><span class="nav-item-text">NCRs</span></a>
-                    <a href="/qms/capas" class="nav-item" data-tooltip="CAPAs"><span class="nav-item-text">CAPAs</span></a>
-                    <a href="/qms/audits" class="nav-item" data-tooltip="Audits"><span class="nav-item-text">Audits</span></a>
-                    <a href="/qms/supplier-quality" class="nav-item" data-tooltip="Supplier Quality"><span class="nav-item-text">Supplier Quality</span></a>
-                    <a href="/qms/measurements" class="nav-item" data-tooltip="Measurements"><span class="nav-item-text">Pengukuran / Measurements</span></a>
-                    <a href="/qms/holds" class="nav-item" data-tooltip="Quality Holds"><span class="nav-item-text">Quality Holds</span></a>
-                    <a href="/qms/dashboard" class="nav-item" data-tooltip="Overview"><span class="nav-item-text">Ringkasan / Overview</span></a>
+                    <a href="/hr/dashboard" class="nav-item" data-tooltip="Ringkasan / Overview"><span class="nav-item-text">Ringkasan / Overview</span></a>
+                    <a href="/hr/employees" class="nav-item" data-tooltip="Karyawan / Employees"><span class="nav-item-text">Karyawan / Employees</span></a>
+                    <a href="/hr/leave" class="nav-item" data-tooltip="Cuti / Leave"><span class="nav-item-text">Cuti / Leave</span></a>
+                    <a href="/hr/overtime" class="nav-item" data-tooltip="Lembur / Overtime"><span class="nav-item-text">Lembur / Overtime</span></a>
+                    <a href="/hr/expenses" class="nav-item" data-tooltip="Klaim biaya / Expense claims"><span class="nav-item-text">Klaim biaya / Expense claims</span></a>
+                    <a href="/hr/expenses/payments" class="nav-item" data-tooltip="Bayar klaim biaya / Pay expense claims"><span class="nav-item-text">Bayar klaim biaya / Pay expense claims</span></a>
+                    <a href="/hr/profile-changes" class="nav-item" data-tooltip="Perubahan data / Profile changes"><span class="nav-item-text">Perubahan data / Profile changes</span></a>
+                    <a href="/hr/checklists" class="nav-item" data-tooltip="Daftar tugas / Checklists"><span class="nav-item-text">Daftar tugas / Checklists</span></a>
+                    <a href="/hr/performance" class="nav-item" data-tooltip="Penilaian kinerja / Performance"><span class="nav-item-text">Penilaian kinerja / Performance</span></a>
+                    <a href="/hr/shifts" class="nav-item" data-tooltip="Giliran kerja / Shifts"><span class="nav-item-text">Giliran kerja / Shifts</span></a>
+                    <a href="/hr/holidays" class="nav-item" data-tooltip="Hari libur / Holidays"><span class="nav-item-text">Hari libur / Holidays</span></a>
+                    <a href="/hr/attendance" class="nav-item" data-tooltip="Impor kehadiran / Attendance import"><span class="nav-item-text">Impor kehadiran / Attendance import</span></a>
+                    <a href="/payroll" class="nav-item" data-tooltip="Penggajian / Payroll"><span class="nav-item-text">Penggajian / Payroll</span></a>
+                    
                 </div>
             </details>
             
-
+            
+            
             <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Maintenance (CMMS)"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg></span><span class="nav-item-text">Maintenance</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <summary data-tooltip="Data master / Master data"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg></span><span class="nav-item-text">Data master / Master data</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
-                    <a href="/cmms/assets" class="nav-item" data-tooltip="Assets"><span class="nav-item-text">Assets</span></a>
-                    <a href="/cmms/work-orders" class="nav-item" data-tooltip="Work Orders"><span class="nav-item-text">Work Orders</span></a>
-                    <a href="/cmms/pm-schedules" class="nav-item" data-tooltip="PM Schedules"><span class="nav-item-text">PM Schedules</span></a>
-                    <a href="/cmms/spare-parts" class="nav-item" data-tooltip="Spare Parts"><span class="nav-item-text">Spare Parts</span></a>
-                    <a href="/cmms/locations" class="nav-item" data-tooltip="Locations"><span class="nav-item-text">Lokasi / Locations</span></a>
-                    <a href="/cmms/sensors" class="nav-item" data-tooltip="Sensors"><span class="nav-item-text">Sensor / Sensors</span></a>
-                    <a href="/cmms/dashboard" class="nav-item" data-tooltip="Overview"><span class="nav-item-text">Ringkasan / Overview</span></a>
+                    <a href="/masterdata/companies" class="nav-item" data-tooltip="Perusahaan / Companies"><span class="nav-item-text">Perusahaan / Companies</span></a>
+                    <a href="/masterdata/branches" class="nav-item" data-tooltip="Cabang / Branches"><span class="nav-item-text">Cabang / Branches</span></a>
+                    <a href="/masterdata/warehouses" class="nav-item" data-tooltip="Gudang / Warehouses"><span class="nav-item-text">Gudang / Warehouses</span></a>
+                    <a href="/masterdata/products" class="nav-item" data-tooltip="Produk / Products"><span class="nav-item-text">Produk / Products</span></a>
+                    <a href="/masterdata/suppliers" class="nav-item" data-tooltip="Pemasok / Suppliers"><span class="nav-item-text">Pemasok / Suppliers</span></a>
+                    <a href="/masterdata/categories" class="nav-item" data-tooltip="Kategori / Categories"><span class="nav-item-text">Kategori / Categories</span></a>
+                    <a href="/masterdata/units" class="nav-item" data-tooltip="Satuan / Units"><span class="nav-item-text">Satuan / Units</span></a>
+                    <a href="/masterdata/taxes" class="nav-item" data-tooltip="Pajak / Taxes"><span class="nav-item-text">Pajak / Taxes</span></a>
+                    
                 </div>
             </details>
-
+            
+            
+            
             <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Projects"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></span><span class="nav-item-text">Projects</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <summary data-tooltip="Penjualan / Sales"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg></span><span class="nav-item-text">Penjualan / Sales</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
-                    <a href="/projects/workspace" class="nav-item" data-tooltip="Projects"><span class="nav-item-text">Projects</span></a>
-                    <a href="/projects/hours" class="nav-item" data-tooltip="My Hours"><span class="nav-item-text">My Hours</span></a>
-                    <a href="/projects/gantt" class="nav-item" data-tooltip="Gantt Chart"><span class="nav-item-text">Gantt Chart</span></a>
+                    <a href="/crm" class="nav-item" data-tooltip="Peluang / Pipeline"><span class="nav-item-text">Peluang / Pipeline</span></a>
+                    <a href="/sales/customers" class="nav-item" data-tooltip="Pelanggan / Customers"><span class="nav-item-text">Pelanggan / Customers</span></a>
+                    <a href="/sales/quotations" class="nav-item" data-tooltip="Penawaran / Quotations"><span class="nav-item-text">Penawaran / Quotations</span></a>
+                    <a href="/sales/orders" class="nav-item" data-tooltip="Pesanan penjualan / Sales orders"><span class="nav-item-text">Pesanan penjualan / Sales orders</span></a>
+                    <a href="/delivery/orders" class="nav-item" data-tooltip="Surat jalan / Delivery orders"><span class="nav-item-text">Surat jalan / Delivery orders</span></a>
+                    <a href="/pos/terminal" class="nav-item" data-tooltip="Kasir / Till"><span class="nav-item-text">Kasir / Till</span></a>
+                    
                 </div>
             </details>
-
+            
+            
+            
             <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Dokumen"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><span class="nav-item-text">Dokumen</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <summary data-tooltip="Pengadaan / Purchasing"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg></span><span class="nav-item-text">Pengadaan / Purchasing</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
-                    <a href="/documents/library" class="nav-item" data-tooltip="Library"><span class="nav-item-text">Library</span></a>
-                    <a href="/documents/search" class="nav-item" data-tooltip="Cari dokumen"><span class="nav-item-text">Cari dokumen</span></a>
-                    <a href="/documents/categories" class="nav-item" data-tooltip="Kategori"><span class="nav-item-text">Kategori</span></a>
-                    <a href="/documents/classifications" class="nav-item" data-tooltip="Klasifikasi"><span class="nav-item-text">Klasifikasi</span></a>
+                    <a href="/procurement/prs" class="nav-item" data-tooltip="Permintaan pembelian / Purchase requests"><span class="nav-item-text">Permintaan pembelian / Purchase requests</span></a>
+                    <a href="/procurement/pos" class="nav-item" data-tooltip="Pesanan pembelian / Purchase orders"><span class="nav-item-text">Pesanan pembelian / Purchase orders</span></a>
+                    <a href="/procurement/grns" class="nav-item" data-tooltip="Penerimaan barang / Goods receipts"><span class="nav-item-text">Penerimaan barang / Goods receipts</span></a>
+                    
                 </div>
             </details>
-
-            <span class="sidebar-section-title">External Channels</span>
-            <a href="/portal/admin" class="nav-item" data-tooltip="Kelola portal"><span class="nav-item-text">Kelola portal / Manage the portal</span></a>
-            <a href="/portal/app" target="_blank" class="nav-item" data-tooltip="B2B Portal"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></span><span class="nav-item-text">B2B Portal App</span></a>
-
-            <span class="sidebar-section-title">Finance</span>
-            <a href="/tax" class="nav-item" data-tooltip="Tax Compliance"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/></svg></span><span class="nav-item-text">Tax Compliance</span></a>
+            
+            
+            
             <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Pembukuan"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><span class="nav-item-text">Pembukuan</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <summary data-tooltip="Persediaan / Stock"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></span><span class="nav-item-text">Persediaan / Stock</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
-                    <a href="/accounting/gl" class="nav-item" data-tooltip="Buku besar"><span class="nav-item-text">Buku besar</span></a>
-                    <a href="/accounting/journals" class="nav-item" data-tooltip="Jurnal"><span class="nav-item-text">Jurnal</span></a>
-                    <a href="/accounting/coa" class="nav-item" data-tooltip="Bagan akun"><span class="nav-item-text">Bagan akun</span></a>
-                    <a href="/accounting/trial-balance" class="nav-item" data-tooltip="Neraca saldo"><span class="nav-item-text">Neraca saldo</span></a>
-                    <a href="/accounting/pnl" class="nav-item" data-tooltip="Laba rugi"><span class="nav-item-text">Laba rugi</span></a>
-                    <a href="/accounting/balance-sheet" class="nav-item" data-tooltip="Neraca"><span class="nav-item-text">Neraca</span></a>
-                    <a href="/accounting/fixed-assets" class="nav-item" data-tooltip="Aset tetap"><span class="nav-item-text">Aset tetap</span></a>
-                    <a href="/accounting/fixed-assets/categories" class="nav-item" data-tooltip="Kategori aset tetap"><span class="nav-item-text">Kategori aset tetap</span></a>
-                    <a href="/accounting/dimensions" class="nav-item" data-tooltip="Dimensi laporan"><span class="nav-item-text">Dimensi laporan</span></a>
+                    <a href="/inventory/dashboard" class="nav-item" data-tooltip="Ringkasan / Overview"><span class="nav-item-text">Ringkasan / Overview</span></a>
+                    <a href="/inventory/stock-card" class="nav-item" data-tooltip="Kartu stok / Stock card"><span class="nav-item-text">Kartu stok / Stock card</span></a>
+                    <a href="/inventory/adjustments" class="nav-item" data-tooltip="Penyesuaian stok / Stock adjustments"><span class="nav-item-text">Penyesuaian stok / Stock adjustments</span></a>
+                    <a href="/inventory/transfers" class="nav-item" data-tooltip="Transfer stok / Stock transfers"><span class="nav-item-text">Transfer stok / Stock transfers</span></a>
+                    <a href="/inventory/stock-takes" class="nav-item" data-tooltip="Stok opname / Stock takes"><span class="nav-item-text">Stok opname / Stock takes</span></a>
+                    <a href="/inventory/valuation" class="nav-item" data-tooltip="Nilai stok / Stock value"><span class="nav-item-text">Nilai stok / Stock value</span></a>
+                    <a href="/wms/operations" class="nav-item" data-tooltip="Operasi gudang / Warehouse operations"><span class="nav-item-text">Operasi gudang / Warehouse operations</span></a>
+                    
                 </div>
             </details>
+            
+            
+            
             <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Keuangan"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><span class="nav-item-text">Keuangan</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <summary data-tooltip="Pengiriman / Logistics"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg></span><span class="nav-item-text">Pengiriman / Logistics</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
-                    <a href="/accounting/periods" class="nav-item" data-tooltip="Period Close"><span class="nav-item-text">Period Close</span></a>
-                    <a href="/finance/banking/accounts" class="nav-item" data-tooltip="Akun Bank"><span class="nav-item-text">Akun Bank</span></a>
-                    <a href="/accounting/banks/statements" class="nav-item" data-tooltip="Bank Statement"><span class="nav-item-text">Bank Statement</span></a>
-                    <a href="/accounting/cash-flow" class="nav-item" data-tooltip="Cash Flow"><span class="nav-item-text">Cash Flow</span></a>
-                    <a href="/accounting/account-mappings" class="nav-item" data-tooltip="Pemetaan Akun"><span class="nav-item-text">Pemetaan Akun</span></a>
-                    <a href="/accounting/exchange-rates" class="nav-item" data-tooltip="Kurs"><span class="nav-item-text">Kurs</span></a>
-                    <a href="/accounting/budget" class="nav-item" data-tooltip="Budget vs Actual"><span class="nav-item-text">Budget vs Actual</span></a>
+                    <a href="/logistics/fleet" class="nav-item" data-tooltip="Armada / Fleet"><span class="nav-item-text">Armada / Fleet</span></a>
+                    <a href="/logistics/trips" class="nav-item" data-tooltip="Perjalanan / Trips"><span class="nav-item-text">Perjalanan / Trips</span></a>
+                    <a href="/logistics/rate-cards" class="nav-item" data-tooltip="Tarif pengiriman / Rate cards"><span class="nav-item-text">Tarif pengiriman / Rate cards</span></a>
+                    <a href="/logistics/freight" class="nav-item" data-tooltip="Biaya pengiriman / Freight charges"><span class="nav-item-text">Biaya pengiriman / Freight charges</span></a>
+                    
                 </div>
             </details>
+            
+            
+            
             <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Accounts Payable"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/><polyline points="15 15 18 15 18 12"/></svg></span><span class="nav-item-text">Accounts Payable</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <summary data-tooltip="Produksi / Manufacturing"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8l-7 5V8l-7 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/></svg></span><span class="nav-item-text">Produksi / Manufacturing</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
-                    <a href="/finance/ap/invoices" class="nav-item" data-tooltip="AP Invoices"><span class="nav-item-text">AP Invoices</span></a>
-                    <a href="/finance/ap/payments" class="nav-item" data-tooltip="AP Payments"><span class="nav-item-text">AP Payments</span></a>
-                    <a href="/finance/ap/debit-notes" class="nav-item" data-tooltip="AP Debit Notes"><span class="nav-item-text">AP Debit Notes</span></a>
-                    <a href="/finance/treasury/operations" class="nav-item" data-tooltip="Payment Operations"><span class="nav-item-text">Payment Operations</span></a>
-                    <a href="/finance/ap/aging" class="nav-item" data-tooltip="AP Aging"><span class="nav-item-text">AP Aging Report</span></a>
-                    <a href="/finance/ap/exceptions" class="nav-item" data-tooltip="AP Exceptions"><span class="nav-item-text">AP Exceptions</span></a>
+                    <a href="/mrp/dispatch" class="nav-item" data-tooltip="Perintah produksi / Production orders"><span class="nav-item-text">Perintah produksi / Production orders</span></a>
+                    <a href="/mrp/boms" class="nav-item" data-tooltip="Resep dan langkah kerja / Recipes and steps"><span class="nav-item-text">Resep dan langkah kerja / Recipes and steps</span></a>
+                    <a href="/mrp/scheduling" class="nav-item" data-tooltip="Jadwal / Schedule"><span class="nav-item-text">Jadwal / Schedule</span></a>
+                    <a href="/mrp/exceptions" class="nav-item" data-tooltip="Perencanaan / Planning"><span class="nav-item-text">Perencanaan / Planning</span></a>
+                    <a href="/mrp/quality" class="nav-item" data-tooltip="Mutu produksi / Production quality"><span class="nav-item-text">Mutu produksi / Production quality</span></a>
+                    <a href="/mrp/wip-locations/manage" class="nav-item" data-tooltip="Tempat kerja / Workplaces"><span class="nav-item-text">Tempat kerja / Workplaces</span></a>
+                    <a href="/mrp/genealogy" class="nav-item" data-tooltip="Telusuri lot / Trace lots"><span class="nav-item-text">Telusuri lot / Trace lots</span></a>
+                    <a href="/mrp/analytics" class="nav-item" data-tooltip="Hasil produksi / Production results"><span class="nav-item-text">Hasil produksi / Production results</span></a>
+                    <a href="/mrp/decisions/audit" class="nav-item" data-tooltip="Tanda tangan elektronik / Electronic signatures"><span class="nav-item-text">Tanda tangan elektronik / Electronic signatures</span></a>
+                    
                 </div>
             </details>
+            
+            
+            
             <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Accounts Receivable"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/><polyline points="6 15 9 15 9 12"/></svg></span><span class="nav-item-text">Accounts Receivable</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <summary data-tooltip="Mutu / Quality"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></span><span class="nav-item-text">Mutu / Quality</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
-                    <a href="/finance/ar/invoices" class="nav-item" data-tooltip="AR Invoices"><span class="nav-item-text">AR Invoices</span></a>
-                    <a href="/finance/ar/payments" class="nav-item" data-tooltip="AR Payments"><span class="nav-item-text">AR Payments</span></a>
-                    <a href="/finance/ar/aging" class="nav-item" data-tooltip="AR Aging"><span class="nav-item-text">AR Aging Report</span></a>
-                    <a href="/finance/ar/customer-statement" class="nav-item" data-tooltip="Customer Statement"><span class="nav-item-text">Customer Statement</span></a>
+                    <a href="/qms/inspections" class="nav-item" data-tooltip="Pemeriksaan / Inspections"><span class="nav-item-text">Pemeriksaan / Inspections</span></a>
+                    <a href="/qms/complaints" class="nav-item" data-tooltip="Keluhan pelanggan / Customer complaints"><span class="nav-item-text">Keluhan pelanggan / Customer complaints</span></a>
+                    <a href="/qms/ncrs" class="nav-item" data-tooltip="Ketidaksesuaian / Nonconformities"><span class="nav-item-text">Ketidaksesuaian / Nonconformities</span></a>
+                    <a href="/qms/capas" class="nav-item" data-tooltip="Tindakan perbaikan / Corrective actions"><span class="nav-item-text">Tindakan perbaikan / Corrective actions</span></a>
+                    <a href="/qms/audits" class="nav-item" data-tooltip="Audit / Audits"><span class="nav-item-text">Audit / Audits</span></a>
+                    <a href="/qms/supplier-quality" class="nav-item" data-tooltip="Mutu pemasok / Supplier quality"><span class="nav-item-text">Mutu pemasok / Supplier quality</span></a>
+                    <a href="/qms/measurements" class="nav-item" data-tooltip="Pengukuran / Measurements"><span class="nav-item-text">Pengukuran / Measurements</span></a>
+                    <a href="/qms/holds" class="nav-item" data-tooltip="Penahanan / Holds"><span class="nav-item-text">Penahanan / Holds</span></a>
+                    <a href="/qms/dashboard" class="nav-item" data-tooltip="Ringkasan / Overview"><span class="nav-item-text">Ringkasan / Overview</span></a>
+                    
                 </div>
             </details>
-
+            
+            
+            
             <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Konsolidasi"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span><span class="nav-item-text">Konsolidasi</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <summary data-tooltip="Perawatan / Maintenance"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg></span><span class="nav-item-text">Perawatan / Maintenance</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
-                    <a href="/consol" class="nav-item" data-tooltip="Dashboard Konsolidasi"><span class="nav-item-text">Dashboard</span></a>
-                    <a href="/finance/consol/pl" class="nav-item" data-tooltip="Consolidated P&L"><span class="nav-item-text">Consolidated P&amp;L</span></a>
-                    <a href="/finance/consol/tb" class="nav-item" data-tooltip="Consolidated Trial Balance"><span class="nav-item-text">Consolidated Trial Balance</span></a>
-                    <a href="/finance/consol/bs" class="nav-item" data-tooltip="Consolidated Balance Sheet"><span class="nav-item-text">Consolidated Balance Sheet</span></a>
-                    <a href="/eliminations/rules" class="nav-item" data-tooltip="Eliminations"><span class="nav-item-text">Eliminations</span></a>
-                    <a href="/variance/snapshots" class="nav-item" data-tooltip="Variance"><span class="nav-item-text">Variance</span></a>
+                    <a href="/cmms/assets" class="nav-item" data-tooltip="Aset / Assets"><span class="nav-item-text">Aset / Assets</span></a>
+                    <a href="/cmms/work-orders" class="nav-item" data-tooltip="Perintah kerja / Work orders"><span class="nav-item-text">Perintah kerja / Work orders</span></a>
+                    <a href="/cmms/pm-schedules" class="nav-item" data-tooltip="Jadwal perawatan / Maintenance schedules"><span class="nav-item-text">Jadwal perawatan / Maintenance schedules</span></a>
+                    <a href="/cmms/spare-parts" class="nav-item" data-tooltip="Suku cadang / Spare parts"><span class="nav-item-text">Suku cadang / Spare parts</span></a>
+                    <a href="/cmms/locations" class="nav-item" data-tooltip="Lokasi / Locations"><span class="nav-item-text">Lokasi / Locations</span></a>
+                    <a href="/cmms/sensors" class="nav-item" data-tooltip="Sensor / Sensors"><span class="nav-item-text">Sensor / Sensors</span></a>
+                    <a href="/cmms/dashboard" class="nav-item" data-tooltip="Ringkasan / Overview"><span class="nav-item-text">Ringkasan / Overview</span></a>
+                    
                 </div>
             </details>
-
+            
+            
+            
             <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Insights"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></span><span class="nav-item-text">Insights</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <summary data-tooltip="Proyek / Projects"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></span><span class="nav-item-text">Proyek / Projects</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
-                    <a href="/analytics" class="nav-item" data-tooltip="Analytics"><span class="nav-item-text">Analytics</span></a>
-                    <a href="/insights" class="nav-item" data-tooltip="Insights"><span class="nav-item-text">Insights</span></a>
-                    <a href="/board-packs" class="nav-item" data-tooltip="Board Pack"><span class="nav-item-text">Board Pack</span></a>
+                    <a href="/projects/workspace" class="nav-item" data-tooltip="Proyek / Projects"><span class="nav-item-text">Proyek / Projects</span></a>
+                    <a href="/projects/hours" class="nav-item" data-tooltip="Jam kerja saya / My hours"><span class="nav-item-text">Jam kerja saya / My hours</span></a>
+                    <a href="/projects/gantt" class="nav-item" data-tooltip="Bagan Gantt / Gantt chart"><span class="nav-item-text">Bagan Gantt / Gantt chart</span></a>
+                    
                 </div>
             </details>
-
+            
+            
+            
             <details class="sidebar-menu" data-sidebar-menu>
-                <summary data-tooltip="Administrasi"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="nav-item-text">Administrasi</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <summary data-tooltip="Dokumen / Documents"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><span class="nav-item-text">Dokumen / Documents</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
-                    <a href="/approvals" class="nav-item" data-tooltip="My Approvals"><span class="nav-item-text">My Approvals</span></a>
-                    <a href="/audit" class="nav-item" data-tooltip="Audit Logs"><span class="nav-item-text">Audit Logs</span></a>
-                    <a href="/users" class="nav-item" data-tooltip="Pengguna"><span class="nav-item-text">Pengguna</span></a>
-                    <a href="/access/reviews" class="nav-item" data-tooltip="Tinjauan akses"><span class="nav-item-text">Tinjauan akses</span></a>
-                    <a href="/roles" class="nav-item" data-tooltip="Roles"><span class="nav-item-text">Roles</span></a>
-                    <a href="/permissions" class="nav-item" data-tooltip="Permissions"><span class="nav-item-text">Permissions</span></a>
-                    <a href="/jobs" class="nav-item" data-tooltip="Jobs"><span class="nav-item-text">Jobs</span></a>
-                    <a href="/metrics" class="nav-item" data-tooltip="Metrics"><span class="nav-item-text">Metrics</span></a>
-                    <a href="/settings/integrations" class="nav-item" data-tooltip="Integrations"><span class="nav-item-text">Integrations</span></a>
-                    <a href="/report/ping" class="nav-item" data-tooltip="Report Ping"><span class="nav-item-text">Report Ping</span></a>
+                    <a href="/documents/library" class="nav-item" data-tooltip="Perpustakaan / Library"><span class="nav-item-text">Perpustakaan / Library</span></a>
+                    <a href="/documents/search" class="nav-item" data-tooltip="Cari dokumen / Search documents"><span class="nav-item-text">Cari dokumen / Search documents</span></a>
+                    <a href="/documents/categories" class="nav-item" data-tooltip="Kategori / Categories"><span class="nav-item-text">Kategori / Categories</span></a>
+                    <a href="/documents/classifications" class="nav-item" data-tooltip="Klasifikasi / Classifications"><span class="nav-item-text">Klasifikasi / Classifications</span></a>
+                    
                 </div>
             </details>
+            
+            
+            <span class="sidebar-section-title">Portal / Portal</span>
+            
+            
+            <a href="/portal/admin" class="nav-item" data-tooltip="Kelola portal / Manage the portal"><span class="nav-item-text">Kelola portal / Manage the portal</span></a>
+            
+            
+            <a href="/portal/app" class="nav-item" target="_blank" rel="noopener" data-tooltip="Buka portal / Open the portal"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></span><span class="nav-item-text">Buka portal / Open the portal</span></a>
+            
+            
+            <span class="sidebar-section-title">Keuangan / Finance</span>
+            
+            
+            <a href="/tax" class="nav-item" data-tooltip="Pajak / Tax"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/></svg></span><span class="nav-item-text">Pajak / Tax</span></a>
+            
+            
+            
+            <details class="sidebar-menu" data-sidebar-menu>
+                <summary data-tooltip="Pembukuan / Bookkeeping"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><span class="nav-item-text">Pembukuan / Bookkeeping</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <div class="sidebar-menu__items">
+                    <a href="/accounting/gl" class="nav-item" data-tooltip="Buku besar / General ledger"><span class="nav-item-text">Buku besar / General ledger</span></a>
+                    <a href="/accounting/journals" class="nav-item" data-tooltip="Jurnal / Journals"><span class="nav-item-text">Jurnal / Journals</span></a>
+                    <a href="/accounting/coa" class="nav-item" data-tooltip="Bagan akun / Chart of accounts"><span class="nav-item-text">Bagan akun / Chart of accounts</span></a>
+                    <a href="/accounting/trial-balance" class="nav-item" data-tooltip="Neraca saldo / Trial balance"><span class="nav-item-text">Neraca saldo / Trial balance</span></a>
+                    <a href="/accounting/pnl" class="nav-item" data-tooltip="Laba rugi / Profit and loss"><span class="nav-item-text">Laba rugi / Profit and loss</span></a>
+                    <a href="/accounting/balance-sheet" class="nav-item" data-tooltip="Neraca / Balance sheet"><span class="nav-item-text">Neraca / Balance sheet</span></a>
+                    <a href="/accounting/fixed-assets" class="nav-item" data-tooltip="Aset tetap / Fixed assets"><span class="nav-item-text">Aset tetap / Fixed assets</span></a>
+                    <a href="/accounting/fixed-assets/categories" class="nav-item" data-tooltip="Kategori aset tetap / Asset categories"><span class="nav-item-text">Kategori aset tetap / Asset categories</span></a>
+                    <a href="/accounting/dimensions" class="nav-item" data-tooltip="Dimensi laporan / Report dimensions"><span class="nav-item-text">Dimensi laporan / Report dimensions</span></a>
+                    
+                </div>
+            </details>
+            
+            
+            
+            <details class="sidebar-menu" data-sidebar-menu>
+                <summary data-tooltip="Kas dan periode / Cash and periods"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><span class="nav-item-text">Kas dan periode / Cash and periods</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <div class="sidebar-menu__items">
+                    <a href="/accounting/periods" class="nav-item" data-tooltip="Periode dan tutup buku / Periods and closing"><span class="nav-item-text">Periode dan tutup buku / Periods and closing</span></a>
+                    <a href="/finance/banking/accounts" class="nav-item" data-tooltip="Rekening bank / Bank accounts"><span class="nav-item-text">Rekening bank / Bank accounts</span></a>
+                    <a href="/accounting/banks/statements" class="nav-item" data-tooltip="Mutasi bank / Bank statements"><span class="nav-item-text">Mutasi bank / Bank statements</span></a>
+                    <a href="/accounting/cash-flow" class="nav-item" data-tooltip="Arus kas / Cash flow"><span class="nav-item-text">Arus kas / Cash flow</span></a>
+                    <a href="/accounting/account-mappings" class="nav-item" data-tooltip="Pemetaan akun / Account mappings"><span class="nav-item-text">Pemetaan akun / Account mappings</span></a>
+                    <a href="/accounting/exchange-rates" class="nav-item" data-tooltip="Kurs / Exchange rates"><span class="nav-item-text">Kurs / Exchange rates</span></a>
+                    <a href="/accounting/budget" class="nav-item" data-tooltip="Anggaran dan realisasi / Budget and actual"><span class="nav-item-text">Anggaran dan realisasi / Budget and actual</span></a>
+                    
+                </div>
+            </details>
+            
+            
+            
+            <details class="sidebar-menu" data-sidebar-menu>
+                <summary data-tooltip="Utang / Payables"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/><polyline points="15 15 18 15 18 12"/></svg></span><span class="nav-item-text">Utang / Payables</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <div class="sidebar-menu__items">
+                    <a href="/finance/ap/invoices" class="nav-item" data-tooltip="Tagihan pemasok / Supplier invoices"><span class="nav-item-text">Tagihan pemasok / Supplier invoices</span></a>
+                    <a href="/finance/ap/payments" class="nav-item" data-tooltip="Pembayaran ke pemasok / Payments to suppliers"><span class="nav-item-text">Pembayaran ke pemasok / Payments to suppliers</span></a>
+                    <a href="/finance/ap/debit-notes" class="nav-item" data-tooltip="Nota debit / Debit notes"><span class="nav-item-text">Nota debit / Debit notes</span></a>
+                    <a href="/finance/treasury/operations" class="nav-item" data-tooltip="Pembayaran bank / Bank payments"><span class="nav-item-text">Pembayaran bank / Bank payments</span></a>
+                    <a href="/finance/ap/aging" class="nav-item" data-tooltip="Umur utang / Payables ageing"><span class="nav-item-text">Umur utang / Payables ageing</span></a>
+                    <a href="/finance/ap/exceptions" class="nav-item" data-tooltip="Selisih tagihan / Invoice differences"><span class="nav-item-text">Selisih tagihan / Invoice differences</span></a>
+                    
+                </div>
+            </details>
+            
+            
+            
+            <details class="sidebar-menu" data-sidebar-menu>
+                <summary data-tooltip="Piutang / Receivables"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/><polyline points="6 15 9 15 9 12"/></svg></span><span class="nav-item-text">Piutang / Receivables</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <div class="sidebar-menu__items">
+                    <a href="/finance/ar/invoices" class="nav-item" data-tooltip="Faktur pelanggan / Customer invoices"><span class="nav-item-text">Faktur pelanggan / Customer invoices</span></a>
+                    <a href="/finance/ar/payments" class="nav-item" data-tooltip="Pembayaran pelanggan / Customer payments"><span class="nav-item-text">Pembayaran pelanggan / Customer payments</span></a>
+                    <a href="/finance/ar/aging" class="nav-item" data-tooltip="Umur piutang / Receivables ageing"><span class="nav-item-text">Umur piutang / Receivables ageing</span></a>
+                    <a href="/finance/ar/customer-statement" class="nav-item" data-tooltip="Laporan pelanggan / Customer statement"><span class="nav-item-text">Laporan pelanggan / Customer statement</span></a>
+                    
+                </div>
+            </details>
+            
+            
+            
+            <details class="sidebar-menu" data-sidebar-menu>
+                <summary data-tooltip="Konsolidasi / Consolidation"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span><span class="nav-item-text">Konsolidasi / Consolidation</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <div class="sidebar-menu__items">
+                    <a href="/consol" class="nav-item" data-tooltip="Ringkasan / Overview"><span class="nav-item-text">Ringkasan / Overview</span></a>
+                    <a href="/finance/consol/pl" class="nav-item" data-tooltip="Laba rugi konsolidasi / Consolidated profit and loss"><span class="nav-item-text">Laba rugi konsolidasi / Consolidated profit and loss</span></a>
+                    <a href="/finance/consol/tb" class="nav-item" data-tooltip="Neraca saldo konsolidasi / Consolidated trial balance"><span class="nav-item-text">Neraca saldo konsolidasi / Consolidated trial balance</span></a>
+                    <a href="/finance/consol/bs" class="nav-item" data-tooltip="Neraca konsolidasi / Consolidated balance sheet"><span class="nav-item-text">Neraca konsolidasi / Consolidated balance sheet</span></a>
+                    <a href="/eliminations/rules" class="nav-item" data-tooltip="Eliminasi / Eliminations"><span class="nav-item-text">Eliminasi / Eliminations</span></a>
+                    <a href="/variance/snapshots" class="nav-item" data-tooltip="Selisih / Variance"><span class="nav-item-text">Selisih / Variance</span></a>
+                    
+                </div>
+            </details>
+            
+            
+            
+            <details class="sidebar-menu" data-sidebar-menu>
+                <summary data-tooltip="Analisis / Insights"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></span><span class="nav-item-text">Analisis / Insights</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <div class="sidebar-menu__items">
+                    <a href="/analytics" class="nav-item" data-tooltip="Indikator / Key figures"><span class="nav-item-text">Indikator / Key figures</span></a>
+                    <a href="/insights" class="nav-item" data-tooltip="Tren / Trends"><span class="nav-item-text">Tren / Trends</span></a>
+                    <a href="/board-packs" class="nav-item" data-tooltip="Laporan direksi / Board packs"><span class="nav-item-text">Laporan direksi / Board packs</span></a>
+                    
+                </div>
+            </details>
+            
+            
+            
+            <details class="sidebar-menu" data-sidebar-menu>
+                <summary data-tooltip="Administrasi / Administration"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="nav-item-text">Administrasi / Administration</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <div class="sidebar-menu__items">
+                    <a href="/approvals" class="nav-item" data-tooltip="Persetujuan saya / My approvals"><span class="nav-item-text">Persetujuan saya / My approvals</span></a>
+                    <a href="/audit" class="nav-item" data-tooltip="Jejak audit / Audit trail"><span class="nav-item-text">Jejak audit / Audit trail</span></a>
+                    <a href="/users" class="nav-item" data-tooltip="Pengguna / Users"><span class="nav-item-text">Pengguna / Users</span></a>
+                    <a href="/access/reviews" class="nav-item" data-tooltip="Tinjauan akses / Access reviews"><span class="nav-item-text">Tinjauan akses / Access reviews</span></a>
+                    <a href="/roles" class="nav-item" data-tooltip="Peran / Roles"><span class="nav-item-text">Peran / Roles</span></a>
+                    <a href="/permissions" class="nav-item" data-tooltip="Izin / Permissions"><span class="nav-item-text">Izin / Permissions</span></a>
+                    <a href="/jobs" class="nav-item" data-tooltip="Pekerjaan latar / Background jobs"><span class="nav-item-text">Pekerjaan latar / Background jobs</span></a>
+                    <a href="/metrics" class="nav-item" data-tooltip="Metrik / Metrics"><span class="nav-item-text">Metrik / Metrics</span></a>
+                    <a href="/settings/integrations" class="nav-item" data-tooltip="Integrasi / Integrations"><span class="nav-item-text">Integrasi / Integrations</span></a>
+                    <a href="/report/ping" class="nav-item" data-tooltip="Layanan PDF / PDF service"><span class="nav-item-text">Layanan PDF / PDF service</span></a>
+                    
+                </div>
+            </details>
+            
+            
         </nav>
-
-        <div class="sidebar-footer">
-            <span class="env-badge">development</span>
-            <div class="version-text">Odyssey ERP v1.0</div>
-        </div>
     </div>
 </aside>
 <div class="sidebar-overlay" id="sidebarOverlay" data-sidebar-overlay></div>

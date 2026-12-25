@@ -192,6 +192,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- The menu shows what a person may open, in both languages, and marks the page that they are on. The button for something
+  new does the same. It no longer says "development" at the bottom.
 - Manufacturing: products shared by companies can be made. An approved recipe that begins later no longer leaves the days
   before it without one, and a new revision can change its materials. Orders of parts such as 0.3 get finished; an order uses
   and returns only the material and the lots that were issued to it; what is left when an order ends goes back or is written

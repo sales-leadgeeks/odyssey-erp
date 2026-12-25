@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,7 @@ func stringify(v any) string {
 // Engine renders HTML templates.
 type Engine struct {
 	templates map[string]*template.Template
+	served    func(string) bool
 }
 
 // TemplateData contains values shared across templates.
@@ -47,6 +49,19 @@ type TemplateData struct {
 	CurrentPath string
 	Lang        string
 	Data        any
+
+	served func(string) bool
+	viewer Viewer
+}
+
+// Menu is what the viewer of the page may open.
+func (d TemplateData) Menu() []MenuGroup { return menuFor(d.CurrentPath, d.served, d.viewer) }
+
+// Shortcuts are the pages for something new that the viewer may open.
+func (d TemplateData) Shortcuts() []MenuItem {
+	return slices.DeleteFunc(slices.Clone(shortcuts), func(item MenuItem) bool {
+		return d.served != nil && !d.served("GET "+item.Path) || d.viewer != nil && !d.viewer.May(item.Opens, item.Needs)
+	})
 }
 
 // Option configures an Engine.
@@ -378,7 +393,7 @@ func NewEngine(opts ...Option) (*Engine, error) {
 		return nil, fmt.Errorf("no page templates found")
 	}
 
-	return &Engine{templates: templates}, nil
+	return &Engine{templates: templates, served: options.pathAllowed}, nil
 }
 
 // Render executes a named template with TemplateData, responding with 200.
@@ -403,6 +418,7 @@ func (e *Engine) RenderStatus(w http.ResponseWriter, name string, data TemplateD
 	if !ok {
 		return fmt.Errorf("template %s not found", name)
 	}
+	data.served, data.viewer = e.served, viewerOf(w)
 	var buf bytes.Buffer
 	if err := tpl.ExecuteTemplate(&buf, name, data); err != nil {
 		return err

@@ -32,6 +32,9 @@ works in both companies, or the operator.
 An email address can have one account in the installation. Whoever creates or renames
 an account learns when an address is taken, but not where.
 
+The menu shows the pages that somebody may open, and nothing else. Which permission opens which page stands in
+`internal/view/menu.go`; a page that is new in the menu gets its permission there.
+
 ## Pages
 
 | Page | Permission | What it does |

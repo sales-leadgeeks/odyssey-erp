@@ -96,8 +96,8 @@ function localizeBilingualContent(language, root = document.body) {
     nodes.forEach((node) => {
         node.nodeValue = inLanguage(node.nodeValue, language);
     });
-    root.querySelectorAll('[placeholder*=" / "], [aria-label*=" / "]').forEach((element) => {
-        ['placeholder', 'aria-label'].forEach((name) => {
+    root.querySelectorAll('[placeholder*=" / "], [aria-label*=" / "], [data-tooltip*=" / "]').forEach((element) => {
+        ['placeholder', 'aria-label', 'data-tooltip'].forEach((name) => {
             const text = element.getAttribute(name);
             if (text?.includes(' / ')) element.setAttribute(name, inLanguage(text, language));
         });

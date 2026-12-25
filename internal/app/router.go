@@ -349,6 +349,7 @@ func NewRouter(params RouterParams) http.Handler {
 	if params.Config != nil {
 		coreScoped = ScopesPermissions(params.Config.ReleaseProfile)
 	}
+	r.Use(menuViewer(params.RBACMiddleware, coreScoped, params.Logger))
 	useCoreScope := func(router chi.Router, permissions ...string) {
 		applyScopedPermissions(router, coreScoped, params.RBACMiddleware, permissions...)
 	}
