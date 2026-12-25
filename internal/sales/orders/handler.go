@@ -72,7 +72,7 @@ func NewHandler(
 func init() {
 	shared.RegisterUserSafeMessage(ErrProductNotAvailable, "A product on this order is not available to the active company.")
 	shared.RegisterUserSafeMessage(ErrWarehouseNotAvailable, "The fulfillment warehouse does not belong to the active company.")
-	shared.RegisterUserSafeMessage(ErrHasDeliveries, "Pesanan ini memiliki surat jalan; batalkan dahulu yang belum dikirim. Pesanan yang sebagian sudah dikirim tidak dapat dibatalkan. / This order has delivery orders; cancel those that have not left first. An order that was delivered in part cannot be cancelled.")
+	shared.RegisterUserSafeMessage(ErrHasDeliveries, "Pesanan ini memiliki surat jalan yang belum selesai; selesaikan atau batalkan itu dahulu / This order has delivery orders under way; finish or cancel those first")
 	shared.RegisterUserSafeMessage(ErrQuotationCustomerMismatch, "The quotation belongs to a different customer.")
 	shared.RegisterUserSafeMessage(ErrQuotationNotApproved, "Hanya penawaran yang disetujui dapat menjadi pesanan, dan sekali saja / Only an approved quotation can become an order, and only once")
 }
@@ -171,7 +171,7 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		"Order":     order,
 		"Customer":  customer,
 		"Quotation": quotation,
-		"Emails":    customer != nil && customer.Email != nil && h.may(r, shared.PermSalesOrderEdit),
+		"Emails":    customer != nil && customer.Email != nil && order.Status != SalesOrderStatusCancelled && h.may(r, shared.PermSalesOrderEdit),
 		"Confirms":  h.may(r, shared.PermSalesOrderConfirm),
 	}
 	approved, err := h.forms.Choices.Who(r.Context(), order.ConfirmedBy)
@@ -187,7 +187,7 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 			data["CreditProblem"] = explain(err)
 		}
 		data["Credit"] = credit
-		data["LetsOver"] = order.CreatedBy != ident.UserID && h.may(r, shared.PermSalesOrderCredit)
+		data["LetsOver"] = !order.filledInBy(ident.UserID) && h.may(r, shared.PermSalesOrderCredit)
 	}
 	h.render(w, r, "pages/sales/order_detail.html", data, http.StatusOK)
 }
@@ -350,7 +350,8 @@ func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
 	lines := make([]salesshared.FormLine, len(order.Lines))
 	for i, l := range order.Lines {
 		lines[i] = salesshared.FormLine{Product: choices.Product{SKU: l.ProductSKU, Name: l.ProductName}.Label(), Quantity: salesshared.Number(l.Quantity), Price: salesshared.Number(l.UnitPrice),
-			Discount: salesshared.Number(l.DiscountPercent), Tax: salesshared.Number(l.TaxPercent), Note: deref(l.Notes), Description: deref(l.Description)}
+			Discount: salesshared.Number(l.DiscountPercent), Tax: salesshared.Number(l.TaxPercent), Note: deref(l.Notes), Description: deref(l.Description), Unit: l.UOM}
+		lines[i].UnitOf = lines[i].Product
 		if l.FulfillmentWarehouseID != nil {
 			lines[i].Warehouse = strconv.FormatInt(*l.FulfillmentWarehouseID, 10)
 		}
@@ -376,7 +377,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req := UpdateSalesOrderRequest{}
+	req := UpdateSalesOrderRequest{ActorID: ident.UserID}
 
 	if req.OrderDate, err = salesshared.ParseOptionalDate("order_date", r.PostFormValue("order_date")); err != nil {
 		h.renderUpdateError(w, r, ident.CompanyID, id, err)
@@ -521,7 +522,14 @@ func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := ident.UserID
 
-	_, err = h.service.ConfirmWith(r.Context(), ident.CompanyID, id, userID, CreditApproval{Allowed: h.may(r, shared.PermSalesOrderCredit), Reason: r.PostFormValue("credit_reason")})
+	var seen time.Time
+	if text := r.PostFormValue("seen"); text != "" {
+		if seen, err = time.Parse(time.RFC3339Nano, text); err != nil {
+			h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", explain(ErrOrderChanged))
+			return
+		}
+	}
+	_, err = h.service.ConfirmWith(r.Context(), ident.CompanyID, id, userID, CreditApproval{Allowed: h.may(r, shared.PermSalesOrderCredit), Reason: r.PostFormValue("credit_reason"), Seen: seen})
 	if err != nil {
 		h.logger.Error("confirm order failed", "error", err, "id", id)
 		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", explain(err))
@@ -551,7 +559,7 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", explain(err))
 		return
 	}
-	h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "success", "Sales order cancelled")
+	h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "success", "Pesanan dibatalkan; yang sudah dikirim tetap / The order was cancelled; what was delivered stays")
 }
 
 // EmailOrder enqueues a background job to send an order via email.

@@ -22,6 +22,17 @@ func (q *Queries) CountOpenDeliveriesForOrder(ctx context.Context, salesOrderID 
 	return count, err
 }
 
+const countPendingDeliveriesForOrder = `-- name: CountPendingDeliveriesForOrder :one
+SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = $1 AND status IN ('DRAFT', 'CONFIRMED', 'IN_TRANSIT')
+`
+
+func (q *Queries) CountPendingDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countPendingDeliveriesForOrder, salesOrderID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createCustomer = `-- name: CreateCustomer :one
 INSERT INTO customers (
     code, name, company_id, email, phone, tax_id,
@@ -523,7 +534,8 @@ const getSalesOrder = `-- name: GetSalesOrder :one
 SELECT id, doc_number, company_id, customer_id, quotation_id, order_date,
        expected_delivery_date, status, currency, subtotal, tax_amount, total_amount,
        notes, created_by, confirmed_by, confirmed_at, cancelled_by, cancelled_at,
-       cancellation_reason, created_at, updated_at
+       cancellation_reason, created_at, updated_at,
+       filled_in_by
 FROM sales_orders
 WHERE id = $1 AND company_id = $2
 `
@@ -561,6 +573,7 @@ func (q *Queries) GetSalesOrder(ctx context.Context, arg GetSalesOrderParams) (S
 		&i.CancellationReason,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.FilledInBy,
 	)
 	return i, err
 }
@@ -569,7 +582,8 @@ const getSalesOrderByDocNumber = `-- name: GetSalesOrderByDocNumber :one
 SELECT id, doc_number, company_id, customer_id, quotation_id, order_date,
        expected_delivery_date, status, currency, subtotal, tax_amount, total_amount,
        notes, created_by, confirmed_by, confirmed_at, cancelled_by, cancelled_at,
-       cancellation_reason, created_at, updated_at
+       cancellation_reason, created_at, updated_at,
+       filled_in_by
 FROM sales_orders
 WHERE doc_number = $1 AND company_id = $2
 `
@@ -604,6 +618,7 @@ func (q *Queries) GetSalesOrderByDocNumber(ctx context.Context, arg GetSalesOrde
 		&i.CancellationReason,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.FilledInBy,
 	)
 	return i, err
 }
@@ -801,6 +816,21 @@ func (q *Queries) LockCustomerCredit(ctx context.Context, arg LockCustomerCredit
 	return err
 }
 
+const lockSalesOrder = `-- name: LockSalesOrder :exec
+SELECT 1 FROM sales_orders WHERE id = $1 AND company_id = $2 FOR UPDATE
+`
+
+type LockSalesOrderParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// Nobody edits, confirms or cancels an order while its credit is checked.
+func (q *Queries) LockSalesOrder(ctx context.Context, arg LockSalesOrderParams) error {
+	_, err := q.db.Exec(ctx, lockSalesOrder, arg.ID, arg.CompanyID)
+	return err
+}
+
 const lockSalesOrderLines = `-- name: LockSalesOrderLines :many
 SELECT id FROM sales_order_lines WHERE sales_order_id = $1 ORDER BY id FOR UPDATE
 `
@@ -829,9 +859,13 @@ func (q *Queries) LockSalesOrderLines(ctx context.Context, salesOrderID int64) (
 }
 
 const ordersNotInvoiced = `-- name: OrdersNotInvoiced :many
-SELECT o.currency::text AS currency, SUM(GREATEST(o.total_amount - COALESCE((SELECT SUM(i.total) FROM ar_invoices i LEFT JOIN delivery_orders d ON d.id = i.delivery_order_id
-    WHERE i.status IN ('POSTED', 'PAID') AND (i.so_id = o.id OR i.so_id IS NULL AND d.sales_order_id = o.id)), 0), 0))::numeric(18,2)::text AS amount
+SELECT o.currency::text AS currency, SUM(GREATEST(CASE WHEN o.status = 'COMPLETED' THEN delivered.amount ELSE o.total_amount END - by_order.amount - by_delivery.amount, 0))::numeric(18,2)::text AS amount
 FROM sales_orders o
+CROSS JOIN LATERAL (SELECT COALESCE(SUM(ROUND(l.line_total * l.quantity_delivered / l.quantity, 2)), 0) AS amount FROM sales_order_lines l WHERE l.sales_order_id = o.id) delivered
+CROSS JOIN LATERAL (SELECT COALESCE(SUM(i.total), 0) AS amount FROM ar_invoices i
+    WHERE i.so_id = o.id AND i.customer_id = o.customer_id AND i.currency = o.currency AND i.status IN ('POSTED', 'PAID')) by_order
+CROSS JOIN LATERAL (SELECT COALESCE(SUM(i.total), 0) AS amount FROM delivery_orders d JOIN ar_invoices i ON i.delivery_order_id = d.id AND i.so_id IS NULL
+    WHERE d.sales_order_id = o.id AND i.customer_id = o.customer_id AND i.currency = o.currency AND i.status IN ('POSTED', 'PAID')) by_delivery
 WHERE o.company_id = $1 AND o.customer_id = $2 AND o.id <> $3 AND o.status NOT IN ('DRAFT', 'CANCELLED')
 GROUP BY o.currency ORDER BY o.currency
 `
@@ -847,8 +881,8 @@ type OrdersNotInvoicedRow struct {
 	Amount   string `json:"amount"`
 }
 
-// What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or the
-// delivery that belongs to it.
+// What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or a
+// delivery of it. Of an order that is done only what was delivered counts: its rest was cancelled.
 func (q *Queries) OrdersNotInvoiced(ctx context.Context, arg OrdersNotInvoicedParams) ([]OrdersNotInvoicedRow, error) {
 	rows, err := q.db.Query(ctx, ordersNotInvoiced, arg.CompanyID, arg.CustomerID, arg.ExceptOrder)
 	if err != nil {
@@ -992,8 +1026,8 @@ func (q *Queries) UpdateSalesOrderLineDelivered(ctx context.Context, arg UpdateS
 const updateSalesOrderStatus = `-- name: UpdateSalesOrderStatus :execrows
 UPDATE sales_orders SET 
     status = $1, 
-    confirmed_by = $2,
-    confirmed_at = $3,
+    confirmed_by = COALESCE($2, confirmed_by),
+    confirmed_at = COALESCE($3, confirmed_at),
     cancelled_by = $4,
     cancelled_at = $5,
     cancellation_reason = $6,

@@ -33,7 +33,7 @@
             </a>
             {{ if and .Data.Confirms (not (and .Data.Credit .Data.Credit.Over)) (not .Data.CreditProblem) }}
             <form method="post" action="/sales/orders/{{ .Data.Order.ID }}/confirm" class="inline-flex">
-                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Data.Order.UpdatedAt.Format "2006-01-02T15:04:05.999999999Z07:00" }}">
                 <button type="submit" class="btn btn--primary">Konfirmasi / Confirm</button>
             </form>
             {{ end }}
@@ -72,11 +72,11 @@
                 {{ if .Over }}
                 {{ if and $.Data.Confirms $.Data.LetsOver }}
                 <form method="post" action="/sales/orders/{{ $.Data.Order.ID }}/confirm" class="mt-4">
-                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="seen" value="{{ $.Data.Order.UpdatedAt.Format "2006-01-02T15:04:05.999999999Z07:00" }}">
                     <div class="form-grid"><div class="form-group"><label class="form-label" for="credit_reason">Pesanan ini melebihi batas. Tetap dikonfirmasi, karena / This order exceeds the limit. Confirm it all the same, because</label><input class="form-input" id="credit_reason" name="credit_reason" maxlength="500" required></div></div>
                     <button type="submit" class="btn btn--primary mt-4">Konfirmasi di atas batas / Confirm over the limit</button>
                 </form>
-                {{ else }}<p class="alert alert--warning mt-4" role="status">Pesanan ini melebihi batas. Orang lain yang berwenang dapat mengonfirmasinya dengan alasan. / This order exceeds the limit. Somebody else with the permission for it can confirm it with a reason.</p>{{ end }}
+                {{ else }}<p class="alert alert--warning mt-4" role="status">Pesanan ini melebihi batas. Orang yang berwenang dan tidak ikut mengisinya dapat mengonfirmasinya dengan alasan. / This order exceeds the limit. Somebody with the permission for it who has not filled it in can confirm it with a reason.</p>{{ end }}
                 {{ end }}
             </div>
         </section>
@@ -132,6 +132,7 @@
                         </div>
                         {{ end }}
 
+                        {{ if and .Data.Order.CancellationReason (eq .Data.Order.Status "COMPLETED") }}<p class="mt-6">Sebagian dikirim; sisanya dibatalkan. / Delivered in part; the rest was cancelled.</p>{{ end }}
                         {{ if .Data.Order.CancellationReason }}
                         <div class="mt-6 feedback feedback--error">
                             <div class="feedback__content">

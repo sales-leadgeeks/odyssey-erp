@@ -116,6 +116,7 @@ type Querier interface {
 	CountOpenCAPAsForNCR(ctx context.Context, arg CountOpenCAPAsForNCRParams) (int64, error)
 	CountOpenDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error)
 	CountPendingChecklistItems(ctx context.Context, periodCloseRunID int64) (int64, error)
+	CountPendingDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error)
 	CountRuns(ctx context.Context, arg CountRunsParams) (int64, error)
 	CountSnapshots(ctx context.Context, companyID int64) (int64, error)
 	// =============================================================================
@@ -922,6 +923,8 @@ type Querier interface {
 	LockOrderForPosting(ctx context.Context, invoiceID int64) error
 	// Locks the return row before its credit-note check and status change.
 	LockReturnDeliveryOrder(ctx context.Context, id int64) (LockReturnDeliveryOrderRow, error)
+	// Nobody edits, confirms or cancels an order while its credit is checked.
+	LockSalesOrder(ctx context.Context, arg LockSalesOrderParams) error
 	// The shared first lock of every writer that guards a sales order's delivered
 	// quantity (sales order Cancel here, the delivery writers in S8): lines are
 	// locked in id order so no two writers can take them in opposite orders.
@@ -1000,8 +1003,8 @@ type Querier interface {
 	// went back to the supplier can come again.
 	OrderIsStillToCome(ctx context.Context, poID int64) ([]OrderIsStillToComeRow, error)
 	OrderLines(ctx context.Context, poID int64) ([]OrderLinesRow, error)
-	// What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or the
-	// delivery that belongs to it.
+	// What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or a
+	// delivery of it. Of an order that is done only what was delivered counts: its rest was cancelled.
 	OrdersNotInvoiced(ctx context.Context, arg OrdersNotInvoicedParams) ([]OrdersNotInvoicedRow, error)
 	POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error)
 	PeriodHasActiveRun(ctx context.Context, periodID int64) (int32, error)

@@ -24,6 +24,8 @@ type Forms struct{ Choices *choices.Service }
 // back as it was.
 type FormLine struct {
 	Product, Warehouse, Quantity, Price, Discount, Tax, Note, Description string
+	// Unit is what the document has for UnitOf, a product that may be sold in another unit since.
+	Unit, UnitOf string
 }
 
 // Line is a line that has been understood.
@@ -62,7 +64,7 @@ func FormLines(form url.Values) []FormLine {
 	var lines []FormLine
 	for i := range form["product"] {
 		line := FormLine{Product: at("product", i), Warehouse: at("fulfillment_warehouse_id", i), Quantity: at("quantity", i), Price: at("unit_price", i),
-			Discount: at("discount_percent", i), Tax: at("tax_percent", i), Note: at("line_note", i), Description: at("line_description", i)}
+			Discount: at("discount_percent", i), Tax: at("tax_percent", i), Note: at("line_note", i), Description: at("line_description", i), Unit: at("unit", i), UnitOf: at("unit_of", i)}
 		if line.Product != "" || line.Quantity != "" || line.Price != "" {
 			lines = append(lines, line)
 		}
@@ -153,6 +155,9 @@ func (f Forms) Understand(ctx context.Context, companyID int64, currency string,
 			return nil, choices.Problem(i, fmt.Sprintf("produk %s tidak dijual lagi", product.SKU), fmt.Sprintf("product %s is not sold any more", product.SKU))
 		}
 		l := Line{ProductID: product.ID, Unit: product.Unit, Number: i + 1, Note: text(line.Note), Description: text(line.Description)}
+		if line.Unit != "" && line.UnitOf == line.Product {
+			l.Unit = line.Unit
+		}
 		if l.WarehouseID, err = strconv.ParseInt(line.Warehouse, 10, 64); warehouses && (err != nil || l.WarehouseID <= 0) {
 			return nil, choices.Problem(i, "pilih gudangnya", "choose the warehouse")
 		}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -78,7 +77,7 @@ func emailDocument(order SalesOrder, customer customers.Customer) jobs.SalesOrde
 	for _, line := range order.Lines {
 		description := strings.TrimSpace(deref(line.Description))
 		if description == "" {
-			description = "Product #" + strconv.FormatInt(line.ProductID, 10)
+			description = strings.TrimSpace(line.ProductName + " (" + line.ProductSKU + ")")
 		}
 		doc.Lines = append(doc.Lines, jobs.SalesOrderEmailLine{
 			Description:     description,

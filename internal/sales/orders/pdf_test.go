@@ -70,7 +70,7 @@ func TestEmailOrderReaderScopesToCompany(t *testing.T) {
 	desc := "Widget"
 	repo := newMemoryRepo()
 	repo.orders[1] = &SalesOrder{ID: 1, CompanyID: 1, CustomerID: 5, DocNumber: "SO-1", Currency: "IDR", TotalAmount: 10,
-		Lines: []SalesOrderLine{{ProductID: 3, Description: &desc, Quantity: 1, UnitPrice: 10, LineTotal: 10}, {ProductID: 4, Quantity: 2}}}
+		Lines: []SalesOrderLine{{ProductID: 3, Description: &desc, Quantity: 1, UnitPrice: 10, LineTotal: 10}, {ProductID: 4, ProductSKU: "NUT-1", ProductName: "Nut", Quantity: 2}}}
 	repo.orders[2] = &SalesOrder{ID: 2, CompanyID: 2, CustomerID: 5, DocNumber: "SO-2"}
 	repo.orders[3] = &SalesOrder{ID: 3, CompanyID: 1, CustomerID: 6, DocNumber: "SO-3"}
 	custRepo := &scopedEmailCustomerRepo{items: map[int64]customers.Customer{
@@ -86,7 +86,7 @@ func TestEmailOrderReaderScopesToCompany(t *testing.T) {
 	require.Equal(t, "Acme", doc.CustomerName)
 	require.Len(t, doc.Lines, 2)
 	require.Equal(t, "Widget", doc.Lines[0].Description)
-	require.Equal(t, "Product #4", doc.Lines[1].Description)
+	require.Equal(t, "Nut (NUT-1)", doc.Lines[1].Description)
 
 	for name, ids := range map[string][2]int64{"order of another company": {1, 2}, "unknown order": {1, 99}, "customer of another company": {1, 3}, "no company": {0, 1}} {
 		_, err := reader.LoadSalesOrderEmail(context.Background(), ids[0], ids[1])

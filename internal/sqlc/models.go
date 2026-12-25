@@ -5630,6 +5630,7 @@ type SalesOrder struct {
 	CancellationReason   pgtype.Text        `json:"cancellation_reason"`
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
+	FilledInBy           []int64            `json:"filled_in_by"`
 }
 
 type SalesOrderLine struct {

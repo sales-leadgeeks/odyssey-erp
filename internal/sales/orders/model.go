@@ -43,6 +43,7 @@ type SalesOrder struct {
 	CancellationReason   *string          `json:"cancellation_reason,omitempty" db:"cancellation_reason"`
 	CreatedAt            time.Time        `json:"created_at" db:"created_at"`
 	UpdatedAt            time.Time        `json:"updated_at" db:"updated_at"`
+	FilledInBy           []int64          `json:"-" db:"-"` // who has changed it as a draft
 	Lines                []SalesOrderLine `json:"lines,omitempty" db:"-"`
 }
 

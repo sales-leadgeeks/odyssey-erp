@@ -292,7 +292,7 @@ func TestSalesScopeCancelRefusedWithDeliveries(t *testing.T) {
 	doID := f.createDeliveryOrder(t, p, f.A, soID, map[int64]float64{lineIDs[0]: 2})
 	_, err := f.sales.Cancel(ctx, f.A.ID, soID, f.A.UserID, "changed mind")
 	require.ErrorIs(t, err, orders.ErrInvalidStatus)
-	require.ErrorContains(t, err, "open or completed deliveries")
+	require.ErrorContains(t, err, "deliveries under way")
 	require.Equal(t, "CONFIRMED", salesScopeOrderStatus(t, p, soID))
 
 	_, err = f.delivery.Cancel(ctx, doID, f.A.ID, deliveryorders.CancelRequest{Reason: "no longer needed", CancelledBy: f.A.UserID})

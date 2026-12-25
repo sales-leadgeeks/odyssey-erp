@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,13 @@ import (
 
 // ErrCreditLimit refuses to confirm an order with which a customer would owe more than they may.
 var ErrCreditLimit = errors.New("the order exceeds the credit limit of the customer")
+
+// ErrOrderChanged refuses to confirm another order than the one that was seen.
+var ErrOrderChanged = errors.New("the order was changed meanwhile")
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrOrderChanged, "Pesanan ini diubah sementara itu. Periksa lagi, lalu konfirmasi / This order was changed meanwhile. Check it again, then confirm")
+}
 
 // CreditTerms is what a customer may owe and owes, as it is stored.
 type CreditTerms struct {
@@ -43,6 +51,7 @@ func (c Credit) Over() bool { return c.Total.Cmp(c.Limit) > 0 }
 type CreditApproval struct {
 	Allowed bool // the user has the permission for it
 	Reason  string
+	Seen    time.Time // when the order that they saw was last changed; without it only the limit counts
 }
 
 // Rates converts what is ordered in other currencies.
@@ -130,7 +139,7 @@ func (s *Service) ConfirmWith(ctx context.Context, companyID, id, userID int64, 
 		return nil, err
 	}
 	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, repo Repository) error {
-		if err := repo.LockCredit(ctx, companyID, order.CustomerID); err != nil {
+		if err := repo.LockCredit(ctx, companyID, order.CustomerID, id); err != nil {
 			return err
 		}
 		terms, err := repo.CreditTerms(ctx, companyID, order.CustomerID, id, today)
@@ -140,10 +149,13 @@ func (s *Service) ConfirmWith(ctx context.Context, companyID, id, userID int64, 
 		if !terms.Active {
 			return customers.ErrInactive
 		}
-		// Somebody may have edited the draft meanwhile.
+		// Somebody may have edited the draft meanwhile. Now nobody can.
 		order, err := repo.Get(ctx, companyID, id)
 		if err != nil {
 			return err
+		}
+		if !approval.Seen.IsZero() && !approval.Seen.Equal(order.UpdatedAt) {
+			return ErrOrderChanged
 		}
 		credit, err := s.credit(ctx, terms, order, rates)
 		if err != nil {
@@ -175,18 +187,30 @@ func (a CreditApproval) lets(order *SalesOrder, userID int64, c *Credit) error {
 	switch {
 	case !a.Allowed:
 		return refuse("Orang yang berwenang harus mengonfirmasinya", "Somebody with the permission for it has to confirm")
-	case order.CreatedBy == userID:
-		return refuse("Orang lain harus mengonfirmasi pesanan yang Anda buat", "Somebody else has to confirm an order that you made")
-	case strings.TrimSpace(a.Reason) == "" || len(a.Reason) > 500:
+	case order.filledInBy(userID):
+		return refuse("Orang lain harus mengonfirmasi pesanan yang Anda isi", "Somebody else has to confirm an order that you filled in")
+	case strings.TrimSpace(a.Reason) == "":
 		return refuse("Isi alasannya", "Enter the reason")
+	case len(a.Reason) > 500:
+		return refuse("Alasannya terlalu panjang", "The reason is too long")
+	case a.Seen.IsZero():
+		return ErrOrderChanged // nobody knows which order they agreed to
 	}
 	return nil
 }
 
+// filledInBy says whether somebody has made or changed the order.
+func (o *SalesOrder) filledInBy(userID int64) bool {
+	return o.CreatedBy == userID || slices.Contains(o.FilledInBy, userID)
+}
+
 // ---- repository
 
-func (r *repository) LockCredit(ctx context.Context, companyID, customerID int64) error {
-	return r.queries.LockCustomerCredit(ctx, sqlc.LockCustomerCreditParams{CustomerID: customerID, CompanyID: companyID})
+func (r *repository) LockCredit(ctx context.Context, companyID, customerID, orderID int64) error {
+	if err := r.queries.LockCustomerCredit(ctx, sqlc.LockCustomerCreditParams{CustomerID: customerID, CompanyID: companyID}); err != nil {
+		return err
+	}
+	return r.queries.LockSalesOrder(ctx, sqlc.LockSalesOrderParams{ID: orderID, CompanyID: companyID})
 }
 
 func (r *repository) CreditTerms(ctx context.Context, companyID, customerID, exceptOrder int64, day time.Time) (CreditTerms, error) {
@@ -201,21 +225,34 @@ func (r *repository) CreditTerms(ctx context.Context, companyID, customerID, exc
 	if terms.Limit, err = fx.ParseDecimal(row.CreditLimit); err != nil || terms.Limit.IsZero() {
 		return terms, err
 	}
-	open, err := aging.OfCustomer(ctx, r.db, companyID, customerID, day)
-	if err != nil {
-		return terms, fmt.Errorf("open invoices of the customer: %w", err)
-	}
-	if terms.Invoiced, err = fx.FromLegacyFloat(open.Total(), 2); err != nil {
-		return terms, err
-	}
-	ordered, err := r.queries.OrdersNotInvoiced(ctx, sqlc.OrdersNotInvoicedParams{CompanyID: companyID, CustomerID: customerID, ExceptOrder: exceptOrder})
-	if err != nil {
-		return terms, fmt.Errorf("open orders of the customer: %w", err)
-	}
-	for _, o := range ordered {
-		if terms.Ordered[o.Currency], err = fx.ParseDecimal(o.Amount); err != nil {
+	// An invoice that is posted or voided meanwhile moves an amount from one sum to the other. Orders are
+	// read before and after invoices, so that it is in one of them at least.
+	invoicesRead := false
+	for {
+		ordered, err := r.queries.OrdersNotInvoiced(ctx, sqlc.OrdersNotInvoicedParams{CompanyID: companyID, CustomerID: customerID, ExceptOrder: exceptOrder})
+		if err != nil {
+			return terms, fmt.Errorf("open orders of the customer: %w", err)
+		}
+		for _, o := range ordered {
+			amount, err := fx.ParseDecimal(o.Amount)
+			if err != nil {
+				return terms, err
+			}
+			if amount.Cmp(terms.Ordered[o.Currency]) > 0 {
+				terms.Ordered[o.Currency] = amount
+			}
+		}
+		if invoicesRead {
+			break
+		}
+		open, err := aging.OfCustomer(ctx, r.db, companyID, customerID, day)
+		if err != nil {
+			return terms, fmt.Errorf("open invoices of the customer: %w", err)
+		}
+		if terms.Invoiced, err = fx.FromLegacyFloat(open.Total(), 2); err != nil {
 			return terms, err
 		}
+		invoicesRead = true
 	}
 	return terms, nil
 }

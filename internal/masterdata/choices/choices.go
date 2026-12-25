@@ -4,6 +4,7 @@ package choices
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -59,9 +60,12 @@ func (s *Service) Products(ctx context.Context, companyID int64) ([]Product, err
 // Find returns the products that texts name: by label, by code, or by id as "#12". Texts that
 // name none are missing in the result.
 func (s *Service) Find(ctx context.Context, companyID int64, texts []string) (map[string]Product, error) {
-	skus, ids := make([]string, 0, len(texts)), []int64{}
+	var skus []string
+	var ids []int64
 	for _, text := range texts {
-		skus = append(skus, strings.ToUpper(code(text)))
+		for _, sku := range codes(text) {
+			skus = append(skus, strings.ToUpper(sku))
+		}
 		if id, err := strconv.ParseInt(strings.TrimPrefix(text, "#"), 10, 64); err == nil && strings.HasPrefix(text, "#") {
 			ids = append(ids, id)
 		}
@@ -72,18 +76,41 @@ func (s *Service) Find(ctx context.Context, companyID int64, texts []string) (ma
 	}
 	found := map[string]Product{}
 	for _, text := range texts {
+		best := 0
 		for _, row := range rows {
-			if strings.EqualFold(row.Sku, code(text)) || text == "#"+strconv.FormatInt(row.ID, 10) {
-				found[text] = Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial, Inactive: !row.IsActive, Price: row.Price}
+			product := Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial, Inactive: !row.IsActive, Price: row.Price}
+			if fits := product.fits(text); fits > best {
+				best, found[text] = fits, product
 			}
 		}
 	}
 	return found, nil
 }
 
-func code(label string) string {
-	before, _, _ := strings.Cut(label, separator)
-	return strings.TrimSpace(before)
+// fits says how well a text names a product: its label best, then its code as it is written, then in
+// any case. Codes of two products can differ in that alone.
+func (p Product) fits(text string) int {
+	candidates := codes(text)
+	switch {
+	case text == p.Label() || text == "#"+strconv.FormatInt(p.ID, 10):
+		return 3
+	case slices.Contains(candidates, p.SKU):
+		return 2
+	case slices.ContainsFunc(candidates, func(code string) bool { return strings.EqualFold(code, p.SKU) }):
+		return 1
+	}
+	return 0
+}
+
+// codes are what the code of a product can be in a text: all of it, or what stands before a separator,
+// which a code can have, too.
+func codes(text string) []string {
+	parts := strings.Split(text, separator)
+	list := make([]string, len(parts))
+	for i := range parts {
+		list[i] = strings.TrimSpace(strings.Join(parts[:i+1], separator))
+	}
+	return list
 }
 
 // Suppliers lists the suppliers of a company by name.

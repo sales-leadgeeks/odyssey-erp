@@ -15,6 +15,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/shopify"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -294,7 +295,7 @@ func (p *MarketplaceProcessor) handleOrderCreated(ctx context.Context, evt *conn
 			slog.String("remote_order_id", remoteOrderID))
 		return nil
 	}
-	if errors.Is(err, appshared.ErrValidation) {
+	if errors.Is(err, appshared.ErrValidation) || errors.Is(err, customers.ErrInactive) {
 		// The order fails validation (for example its amounts do not fit the
 		// columns); a retry cannot fix it.
 		return permanent(ErrInvalidPayload, "order %s: %v", remoteOrderID, err)

@@ -4,17 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
+	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 var (
 	ErrInvalidStatus = errors.New("invalid status transition")
-	// ErrHasDeliveries: goods of the order have left, or a delivery order reserves them.
-	ErrHasDeliveries = fmt.Errorf("%w: order has open or completed deliveries", ErrInvalidStatus)
+	// ErrHasDeliveries: a delivery order reserves goods of the order, or they are on their way.
+	ErrHasDeliveries = fmt.Errorf("%w: order has deliveries under way", ErrInvalidStatus)
 	// ErrQuotationCustomerMismatch reports a sales order whose customer is not
 	// the customer of the quotation it converts.
 	ErrQuotationCustomerMismatch = errors.New("quotation belongs to a different customer")
@@ -86,6 +88,9 @@ func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, creat
 		}
 		if q.Expired(req.OrderDate) {
 			return nil, quotations.ErrExpired
+		}
+		if req.OrderDate.Format(time.DateOnly) < q.QuoteDate.Format(time.DateOnly) {
+			return nil, appshared.NewValidationError("", "Tanggal pesanan tidak dapat sebelum tanggal penawaran / The order cannot be dated before the quotation")
 		}
 		if q.Status != quotations.QuotationStatusApproved {
 			return nil, ErrQuotationNotApproved
@@ -287,6 +292,9 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 	}
 
 	updates := make(map[string]interface{})
+	if req.ActorID != 0 {
+		updates["filled_in_by"] = req.ActorID
+	}
 	if req.OrderDate != nil {
 		updates["order_date"] = *req.OrderDate
 	}
@@ -338,6 +346,7 @@ func validateFulfillmentLine(line CreateSalesOrderLineReq) error {
 	return nil
 }
 
+// Cancel cancels an order, or the rest of one of which a part was delivered: that order is done then.
 func (s *Service) Cancel(ctx context.Context, companyID, id int64, cancelledBy int64, reason string) (*SalesOrder, error) {
 	existing, err := s.orderForCompany(ctx, companyID, id)
 	if err != nil {
@@ -355,6 +364,13 @@ func (s *Service) Cancel(ctx context.Context, companyID, id int64, cancelledBy i
 		if err := repo.LockLines(ctx, id); err != nil {
 			return err
 		}
+		pending, err := repo.CountPendingDeliveries(ctx, id)
+		if err != nil {
+			return fmt.Errorf("count pending deliveries: %w", err)
+		}
+		if pending > 0 {
+			return ErrHasDeliveries
+		}
 		open, err := repo.CountOpenDeliveries(ctx, id)
 		if err != nil {
 			return fmt.Errorf("count open deliveries: %w", err)
@@ -363,10 +379,11 @@ func (s *Service) Cancel(ctx context.Context, companyID, id int64, cancelledBy i
 		if err != nil {
 			return fmt.Errorf("sum delivered quantity: %w", err)
 		}
-		if open > 0 || delivered > 0 {
-			return ErrHasDeliveries
+		status := SalesOrderStatusCancelled
+		if open > 0 || delivered > 0 { // what was delivered stays, and the rest is not
+			status = SalesOrderStatusCompleted
 		}
-		return repo.UpdateStatus(ctx, companyID, id, cancellableStatuses, SalesOrderStatusCancelled, cancelledBy, &reason)
+		return repo.UpdateStatus(ctx, companyID, id, cancellableStatuses, status, cancelledBy, &reason)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("cancel order: %w", err)

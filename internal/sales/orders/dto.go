@@ -31,6 +31,7 @@ type UpdateSalesOrderRequest struct {
 	ExpectedDeliveryDate *time.Time                 `json:"expected_delivery_date,omitempty"`
 	Notes                *string                    `json:"notes,omitempty"`
 	Lines                *[]CreateSalesOrderLineReq `json:"lines,omitempty" validate:"omitempty,min=1,dive"`
+	ActorID              int64                      `json:"-"` // who changes it
 	Whole                bool                       `json:"-"` // what is missing was cleared, not left as it is
 }
 

@@ -114,7 +114,8 @@ DELETE FROM quotation_lines WHERE quotation_id = $1;
 SELECT id, doc_number, company_id, customer_id, quotation_id, order_date,
        expected_delivery_date, status, currency, subtotal, tax_amount, total_amount,
        notes, created_by, confirmed_by, confirmed_at, cancelled_by, cancelled_at,
-       cancellation_reason, created_at, updated_at
+       cancellation_reason, created_at, updated_at,
+       filled_in_by
 FROM sales_orders
 WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id');
 
@@ -122,7 +123,8 @@ WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id');
 SELECT id, doc_number, company_id, customer_id, quotation_id, order_date,
        expected_delivery_date, status, currency, subtotal, tax_amount, total_amount,
        notes, created_by, confirmed_by, confirmed_at, cancelled_by, cancelled_at,
-       cancellation_reason, created_at, updated_at
+       cancellation_reason, created_at, updated_at,
+       filled_in_by
 FROM sales_orders
 WHERE doc_number = sqlc.arg('doc_number') AND company_id = sqlc.arg('company_id');
 
@@ -164,19 +166,30 @@ WHERE c.id = @customer_id AND c.company_id = @company_id;
 SELECT 1 FROM customers WHERE id = @customer_id AND company_id = @company_id FOR NO KEY UPDATE;
 
 -- name: OrdersNotInvoiced :many
--- What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or the
--- delivery that belongs to it.
-SELECT o.currency::text AS currency, SUM(GREATEST(o.total_amount - COALESCE((SELECT SUM(i.total) FROM ar_invoices i LEFT JOIN delivery_orders d ON d.id = i.delivery_order_id
-    WHERE i.status IN ('POSTED', 'PAID') AND (i.so_id = o.id OR i.so_id IS NULL AND d.sales_order_id = o.id)), 0), 0))::numeric(18,2)::text AS amount
+-- What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or a
+-- delivery of it. Of an order that is done only what was delivered counts: its rest was cancelled.
+SELECT o.currency::text AS currency, SUM(GREATEST(CASE WHEN o.status = 'COMPLETED' THEN delivered.amount ELSE o.total_amount END - by_order.amount - by_delivery.amount, 0))::numeric(18,2)::text AS amount
 FROM sales_orders o
+CROSS JOIN LATERAL (SELECT COALESCE(SUM(ROUND(l.line_total * l.quantity_delivered / l.quantity, 2)), 0) AS amount FROM sales_order_lines l WHERE l.sales_order_id = o.id) delivered
+CROSS JOIN LATERAL (SELECT COALESCE(SUM(i.total), 0) AS amount FROM ar_invoices i
+    WHERE i.so_id = o.id AND i.customer_id = o.customer_id AND i.currency = o.currency AND i.status IN ('POSTED', 'PAID')) by_order
+CROSS JOIN LATERAL (SELECT COALESCE(SUM(i.total), 0) AS amount FROM delivery_orders d JOIN ar_invoices i ON i.delivery_order_id = d.id AND i.so_id IS NULL
+    WHERE d.sales_order_id = o.id AND i.customer_id = o.customer_id AND i.currency = o.currency AND i.status IN ('POSTED', 'PAID')) by_delivery
 WHERE o.company_id = @company_id AND o.customer_id = @customer_id AND o.id <> @except_order AND o.status NOT IN ('DRAFT', 'CANCELLED')
 GROUP BY o.currency ORDER BY o.currency;
+
+-- name: LockSalesOrder :exec
+-- Nobody edits, confirms or cancels an order while its credit is checked.
+SELECT 1 FROM sales_orders WHERE id = @id AND company_id = @company_id FOR UPDATE;
+
+-- name: CountPendingDeliveriesForOrder :one
+SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = $1 AND status IN ('DRAFT', 'CONFIRMED', 'IN_TRANSIT');
 
 -- name: UpdateSalesOrderStatus :execrows
 UPDATE sales_orders SET 
     status = sqlc.arg('status'), 
-    confirmed_by = sqlc.narg('confirmed_by'),
-    confirmed_at = sqlc.narg('confirmed_at'),
+    confirmed_by = COALESCE(sqlc.narg('confirmed_by'), confirmed_by),
+    confirmed_at = COALESCE(sqlc.narg('confirmed_at'), confirmed_at),
     cancelled_by = sqlc.narg('cancelled_by'),
     cancelled_at = sqlc.narg('cancelled_at'),
     cancellation_reason = sqlc.narg('cancellation_reason'),

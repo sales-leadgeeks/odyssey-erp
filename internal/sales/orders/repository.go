@@ -44,6 +44,8 @@ type Repository interface {
 	LockLines(ctx context.Context, orderID int64) error
 	// CountOpenDeliveries counts the order's delivery orders that are not CANCELLED.
 	CountOpenDeliveries(ctx context.Context, orderID int64) (int64, error)
+	// CountPendingDeliveries counts those that have not arrived yet.
+	CountPendingDeliveries(ctx context.Context, orderID int64) (int64, error)
 	// DeliveredQuantity sums quantity_delivered over the order's lines.
 	DeliveredQuantity(ctx context.Context, orderID int64) (float64, error)
 	UpdateQuotationStatus(ctx context.Context, companyID, quotationID int64, status quotations.QuotationStatus) error
@@ -57,8 +59,9 @@ type Repository interface {
 	CreateOrderMapping(ctx context.Context, companyID, orderID int64, m ExternalOrderMapping) error
 	// CreditTerms returns what a customer may owe and owes, without one of their orders.
 	CreditTerms(ctx context.Context, companyID, customerID, exceptOrder int64, day time.Time) (CreditTerms, error)
-	// LockCredit makes other orders of the customer wait until the transaction ends.
-	LockCredit(ctx context.Context, companyID, customerID int64) error
+	// LockCredit makes other orders of the customer, and changes of this one, wait until the
+	// transaction ends.
+	LockCredit(ctx context.Context, companyID, customerID, orderID int64) error
 	Audit(ctx context.Context, log shared.AuditLog) error
 }
 
@@ -111,6 +114,10 @@ func (r *repository) LockLines(ctx context.Context, orderID int64) error {
 
 func (r *repository) CountOpenDeliveries(ctx context.Context, orderID int64) (int64, error) {
 	return r.queries.CountOpenDeliveriesForOrder(ctx, orderID)
+}
+
+func (r *repository) CountPendingDeliveries(ctx context.Context, orderID int64) (int64, error) {
+	return r.queries.CountPendingDeliveriesForOrder(ctx, orderID)
 }
 
 func (r *repository) DeliveredQuantity(ctx context.Context, orderID int64) (float64, error) {
@@ -378,6 +385,11 @@ func (r *repository) Update(ctx context.Context, companyID, id int64, updates ma
 		args = append(args, v)
 		argPos++
 	}
+	if v, ok := updates["filled_in_by"]; ok {
+		query += fmt.Sprintf(", filled_in_by = CASE WHEN $%[1]d::bigint = ANY(filled_in_by) THEN filled_in_by ELSE filled_in_by || $%[1]d::bigint END", argPos)
+		args = append(args, v)
+		argPos++
+	}
 	if v, ok := updates["subtotal"]; ok {
 		query += fmt.Sprintf(", subtotal = $%d", argPos)
 		args = append(args, v)
@@ -479,7 +491,7 @@ func (r *repository) UpdateStatus(ctx context.Context, companyID, id int64, from
 	case SalesOrderStatusConfirmed:
 		confirmedBy = pgtype.Int8{Int64: userID, Valid: true}
 		confirmedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
-	case SalesOrderStatusCancelled:
+	case SalesOrderStatusCancelled, SalesOrderStatusCompleted: // completed by hand: the rest was cancelled
 		cancelledBy = pgtype.Int8{Int64: userID, Valid: true}
 		cancelledAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
 		if reason != nil {
@@ -559,6 +571,7 @@ func mapOrderFromSqlc(row sqlc.SalesOrder) SalesOrder {
 	o := SalesOrder{
 		ID:         row.ID,
 		DocNumber:  row.DocNumber,
+		FilledInBy: row.FilledInBy,
 		CompanyID:  row.CompanyID,
 		CustomerID: row.CustomerID,
 		Status:     SalesOrderStatus(row.Status),

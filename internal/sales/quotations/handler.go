@@ -180,7 +180,8 @@ func formLines(q *Quotation) []salesshared.FormLine {
 	lines := make([]salesshared.FormLine, len(q.Lines))
 	for i, l := range q.Lines {
 		lines[i] = salesshared.FormLine{Product: choices.Product{SKU: l.ProductSKU, Name: l.ProductName}.Label(), Quantity: salesshared.Number(l.Quantity), Price: salesshared.Number(l.UnitPrice),
-			Discount: salesshared.Number(l.DiscountPercent), Tax: salesshared.Number(l.TaxPercent), Note: getString(l.Notes), Description: getString(l.Description)}
+			Discount: salesshared.Number(l.DiscountPercent), Tax: salesshared.Number(l.TaxPercent), Note: getString(l.Notes), Description: getString(l.Description), Unit: l.UOM}
+		lines[i].UnitOf = lines[i].Product
 	}
 	return lines
 }

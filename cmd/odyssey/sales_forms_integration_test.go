@@ -3,16 +3,20 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -131,10 +135,12 @@ func TestSalesFormsKnowTheirProducts(t *testing.T) {
 		}
 		require.Len(t, again[name], 2, name)
 	}
+	again["unit"], again["unit_of"] = []string{"CARTON", "CARTON"}, []string{again["product"][0], "another product"}
 	again["fulfillment_warehouse_id"], again["tax_percent"] = f.order()["fulfillment_warehouse_id"], []string{"11", "0"}
 	f.press(path+"/edit", again)
 	require.Equal(t, stored, f.lines("sales_order_lines", "sales_order_id", id))
 	require.Empty(t, f.text(`SELECT COALESCE(notes,'') FROM sales_orders WHERE id=$1`, id), "notes can be cleared")
+	require.Regexp(t, `^CARTON,B`, f.text(`SELECT STRING_AGG(uom,',' ORDER BY line_order) FROM sales_order_lines WHERE sales_order_id=$1`, id), "the unit that a product had stays with it")
 	f.refused(path+"/edit", url.Values{"lines": {"1"}, "order_date": {f.today}}, "Fill in at least one line")
 
 	// A product that is not sold any more stays in the draft, and enters no other.
@@ -177,10 +183,57 @@ func TestAQuotationBecomesAnOrder(t *testing.T) {
 	require.Contains(t, offer, `value="`+f.today+`"`)
 	_, stranger := f.everything("stranger", f.id(`INSERT INTO companies(code,name) VALUES($1,'B') RETURNING id`, "B"+f.suffix))
 	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodGet, fmt.Sprintf("/sales/quotations/new?from=%d", id), nil, nil).Code)
+	convert.Set("order_date", shared.BusinessToday().AddDate(0, 0, -30).Format("2006-01-02"))
+	require.Contains(t, f.press(path+"/convert", convert), "cannot be dated before the quotation")
 	convert.Set("order_date", shared.BusinessToday().AddDate(0, 0, -4).Format("2006-01-02"))
 	require.Contains(t, f.press(path+"/convert", convert), "Sales order created from quotation")
 	require.Equal(t, stored, f.lines("sales_order_lines", "sales_order_id", f.id(`SELECT id FROM sales_orders WHERE quotation_id=$1`, id)))
 	require.Contains(t, f.press(path+"/convert", convert), "Only an approved quotation can become an order")
+}
+
+// TestAnEditDoesNotSlipPastTheLimit: an order that is being edited is confirmed as it becomes, or not at all.
+func TestAnEditDoesNotSlipPastTheLimit(t *testing.T) {
+	f := newSalesSuite(t, "full")
+	f.exec(`UPDATE customers SET credit_limit=20000 WHERE id=$1`, f.customer)
+	f.press("/sales/orders", f.order())
+	id := f.id(`SELECT id FROM sales_orders WHERE company_id=$1`, f.company)
+	path := fmt.Sprintf("/sales/orders/%d", id)
+	edit, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = edit.Rollback(context.WithoutCancel(t.Context())) }()
+	_, err = edit.Exec(t.Context(), `UPDATE sales_orders SET total_amount=100000000,updated_at=NOW() WHERE id=$1`, id)
+	require.NoError(t, err)
+	done := make(chan struct{})
+	client := f.signIn("seller")
+	go func() { defer close(done); client.do(http.MethodPost, path+"/confirm", nil, nil) }()
+	require.Eventually(t, func() bool {
+		return f.id(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=CURRENT_DATABASE() AND wait_event_type='Lock'`) > 0
+	}, 5*time.Second, 20*time.Millisecond, "it waits for the edit")
+	require.NoError(t, edit.Commit(t.Context()))
+	<-done
+	require.Equal(t, "DRAFT", f.text(`SELECT status::text FROM sales_orders WHERE id=$1`, id))
+}
+
+// TestTheRestOfAnOrderIsCancelled: a customer who takes only a part does not use up their credit for ever.
+func TestTheRestOfAnOrderIsCancelled(t *testing.T) {
+	f := newSalesSuite(t, "v0.10-core")
+	f.exec(`UPDATE customers SET credit_limit=20000 WHERE id=$1`, f.customer)
+	f.press("/sales/orders", f.order()) // 13,880.55 and 900.00
+	id := f.id(`SELECT id FROM sales_orders WHERE company_id=$1`, f.company)
+	path := fmt.Sprintf("/sales/orders/%d", id)
+	f.press(path+"/confirm", nil)
+	delivery := f.id(`INSERT INTO delivery_orders(doc_number,company_id,sales_order_id,warehouse_id,customer_id,delivery_date,status,created_by) VALUES($1,$2,$3,$4,$5,CURRENT_DATE,'IN_TRANSIT',$6) RETURNING id`, "D"+f.suffix, f.company, id, f.warehouse, f.customer, f.seller)
+	f.exec(`UPDATE sales_order_lines SET quantity_delivered=2 WHERE sales_order_id=$1 AND product_id=$2`, id, f.bolt)
+	require.Contains(t, f.press(path+"/cancel", url.Values{"reason": {"enough"}}), "delivery orders under way")
+	f.exec(`UPDATE delivery_orders SET status='DELIVERED' WHERE id=$1`, delivery)
+	page := f.press(path+"/cancel", url.Values{"reason": {"enough"}})
+	require.Contains(t, page, "Delivered in part; the rest was cancelled")
+	require.Contains(t, page, "enough")
+	require.Equal(t, "COMPLETED true", f.text(`SELECT status::text||' '||(confirmed_at IS NOT NULL) FROM sales_orders WHERE id=$1`, id))
+
+	f.press("/sales/orders", f.order())
+	page = f.see(fmt.Sprintf("/sales/orders/%d", f.id(`SELECT MAX(id) FROM sales_orders WHERE company_id=$1`, f.company)))
+	require.Regexp(t, `(?s)Other orders not invoiced.*2\.776,11.*This order.*14\.780,55.*17\.556,66`, page, "two of ten bolts")
 }
 
 // TestTheCreditLimitOfACustomer counts unpaid invoices and what was ordered, also when two orders are
@@ -216,8 +269,8 @@ func TestTheCreditLimitOfACustomer(t *testing.T) {
 	at = fmt.Sprintf("/sales/orders/%d", left)
 	page := f.see(at)
 	require.Regexp(t, `(?s)30\.000,00.*Unpaid invoices.*0,00.*29\.561,10.*14\.780,55.*44\.341,65`, page)
-	require.Contains(t, page, "Somebody else with the permission for it")
-	require.Contains(t, f.press(at+"/confirm", url.Values{"credit_reason": {"x"}}), "Somebody else has to confirm an order that you made")
+	require.Contains(t, page, "Somebody with the permission for it who has not filled it in")
+	require.Contains(t, f.press(at+"/confirm", url.Values{"credit_reason": {"x"}}), "Somebody else has to confirm an order that you filled in")
 
 	// An invoice of the first order takes its place, and money that was paid makes room.
 	number := f.suffix[len(f.suffix)-9:]
@@ -229,10 +282,31 @@ func TestTheCreditLimitOfACustomer(t *testing.T) {
 	_, page = chief.tell(at+"/confirm", nil)
 	require.Contains(t, page, "Enter the reason")
 	require.Equal(t, "DRAFT", status(left))
-	chief.tell(at+"/confirm", url.Values{"credit_reason": {"bank guarantee"}})
+	seen := func() string {
+		found := regexp.MustCompile(`name="seen" value="([^"]+)"`).FindStringSubmatch(chief.do(http.MethodGet, at, nil, nil).Body.String())
+		require.Len(t, found, 2)
+		return html.UnescapeString(found[1])
+	}
+	// The order that they agree to is the one that they saw.
+	before := seen()
+	small := f.order()
+	small["quantity"][0] = "11"
+	f.press(at+"/edit", small)
+	_, page = chief.tell(at+"/confirm", url.Values{"credit_reason": {"bank guarantee"}, "seen": {before}})
+	require.Contains(t, page, "This order was changed meanwhile")
+	small["quantity"][0] = "10"
+	f.press(at+"/edit", small)
+	chief.tell(at+"/confirm", url.Values{"credit_reason": {"bank guarantee"}, "seen": {seen()}})
 	require.Equal(t, "CONFIRMED", status(left))
 	require.Contains(t, f.see(at), f.text(`SELECT COALESCE(NULLIF(name,''),email) FROM users WHERE id=$1`, boss), "who confirmed it")
 	require.Equal(t, fmt.Sprintf("%d bank guarantee 30000.00 44341.65", boss), f.text(`SELECT actor_id||' '||(meta->>'reason')||' '||(meta->>'limit')||' '||(meta->>'total') FROM audit_logs WHERE action='sales_order.credit_limit_exceeded' AND entity_id=$1 AND company_id=$2`, fmt.Sprint(left), f.company))
+
+	// Whoever has changed an order has filled it in, too.
+	changed, at := order()
+	require.Equal(t, http.StatusSeeOther, chief.do(http.MethodPost, at+"/edit", f.order(), nil).Code)
+	require.NotContains(t, chief.do(http.MethodGet, at, nil, nil).Body.String(), "Confirm over the limit")
+	_, page = chief.tell(at+"/confirm", url.Values{"credit_reason": {"x"}, "seen": {f.text(`SELECT TO_CHAR(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM sales_orders WHERE id=$1`, changed)}})
+	require.Contains(t, page, "Somebody else has to confirm an order that you filled in")
 
 	// Without the permission nobody goes over it.
 	next, at := order()
@@ -252,4 +326,23 @@ func TestTheCreditLimitOfACustomer(t *testing.T) {
 	require.Contains(t, f.see(at), "The credit limit of the customer cannot be checked")
 	f.press(at+"/confirm", nil)
 	require.Equal(t, "DRAFT", f.text(`SELECT status::text FROM sales_orders WHERE company_id=$1 AND currency='XTS'`, f.company))
+}
+
+// TestProductsWhoseCodesLookAlike: codes can differ in case only, and hold the separator of the list.
+func TestProductsWhoseCodesLookAlike(t *testing.T) {
+	f := newSalesSuite(t, "full")
+	dash := "A — " + f.suffix
+	f.exec(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id) SELECT x.sku,x.name,category_id,unit_id,7,company_id FROM products p,(VALUES($2,'Other thing'),($3,'Dash')) x(sku,name) WHERE p.id=$1`, f.bolt, strings.ToLower(f.skuBolt), dash)
+	service := choices.NewService(f.pool)
+	upper, lower, dashed := f.skuBolt+" — Bolt", strings.ToLower(f.skuBolt)+" — Other thing", dash+" — Dash"
+	mixed := f.skuBolt[:1] + strings.ToLower(f.skuBolt[1:])
+	found, err := service.Find(t.Context(), f.company, []string{upper, lower, dashed, dash, f.skuBolt, mixed, "nothing"})
+	require.NoError(t, err)
+	require.Equal(t, "Bolt", found[upper].Name)
+	require.Equal(t, "Other thing", found[lower].Name)
+	require.Equal(t, "Dash", found[dashed].Name)
+	require.Equal(t, "Dash", found[dash].Name)
+	require.Equal(t, "Bolt", found[f.skuBolt].Name)
+	require.NotZero(t, found[mixed].ID)
+	require.NotContains(t, found, "nothing")
 }

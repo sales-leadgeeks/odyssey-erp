@@ -38,9 +38,9 @@ type memoryRepo struct {
 	// that changes the order between the service's read and its write).
 	afterGet func()
 	// openDeliveries / delivered answer the Cancel guard queries.
-	openDeliveries int64
-	delivered      float64
-	deleteLines    int
+	openDeliveries, pendingDeliveries int64
+	delivered                         float64
+	deleteLines                       int
 
 	// inTx is true while WithTx runs fn; mappings records every
 	// CreateOrderMapping call (with inTx at the time) and mappingErr is
@@ -66,7 +66,12 @@ func (m *memoryRepo) CreditTerms(context.Context, int64, int64, int64, time.Time
 	return CreditTerms{Active: !m.inactive, Limit: m.creditLimit, Currency: "IDR", Invoiced: m.invoiced, Ordered: m.ordered}, nil
 }
 
-func (m *memoryRepo) LockCredit(context.Context, int64, int64) error {
+func (m *memoryRepo) CountPendingDeliveries(context.Context, int64) (int64, error) {
+	m.calls = append(m.calls, "pending")
+	return m.pendingDeliveries, nil
+}
+
+func (m *memoryRepo) LockCredit(context.Context, int64, int64, int64) error {
 	m.calls = append(m.calls, "lock:credit")
 	return nil
 }
@@ -357,32 +362,31 @@ func TestCancelLocksLinesBeforeCountingDeliveries(t *testing.T) {
 			guard = append(guard, c)
 		}
 	}
-	require.Equal(t, []string{"lock", "count", "delivered", "status"}, guard)
+	require.Equal(t, []string{"lock", "pending", "count", "delivered", "status"}, guard)
 	require.Contains(t, repo.calls, "tx:isolated", "the guard runs in the isolated transaction")
 }
 
-func TestCancelRefusedWithOpenDeliveryOrders(t *testing.T) {
+func TestCancelRefusedWithDeliveriesUnderWay(t *testing.T) {
 	repo := newMemoryRepo()
 	draftOrder(repo, SalesOrderStatusConfirmed)
-	repo.openDeliveries = 1
+	repo.openDeliveries, repo.pendingDeliveries = 1, 1
 	svc := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{})
 
 	_, err := svc.Cancel(context.Background(), 1, 1, 1, "r")
-	require.ErrorIs(t, err, ErrInvalidStatus)
-	require.ErrorContains(t, err, "open or completed deliveries")
+	require.ErrorIs(t, err, ErrHasDeliveries)
 	require.Equal(t, SalesOrderStatusConfirmed, repo.orders[1].Status)
-	require.Empty(t, repo.fromCalls, "no status update after the refusal")
 }
 
-func TestCancelRefusedWithDeliveredQuantity(t *testing.T) {
+// TestCancelTheRest: an order of which a part was delivered is done, and not cancelled.
+func TestCancelTheRest(t *testing.T) {
 	repo := newMemoryRepo()
 	draftOrder(repo, SalesOrderStatusProcessing)
-	repo.delivered = 2
+	repo.openDeliveries, repo.delivered = 1, 3
 	svc := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{})
 
-	_, err := svc.Cancel(context.Background(), 1, 1, 1, "r")
-	require.ErrorIs(t, err, ErrInvalidStatus)
-	require.Equal(t, SalesOrderStatusProcessing, repo.orders[1].Status)
+	order, err := svc.Cancel(context.Background(), 1, 1, 1, "no more needed")
+	require.NoError(t, err)
+	require.Equal(t, SalesOrderStatusCompleted, order.Status)
 }
 
 func TestUpdateHeaderIsConditionalAndAbortsBeforeLines(t *testing.T) {
