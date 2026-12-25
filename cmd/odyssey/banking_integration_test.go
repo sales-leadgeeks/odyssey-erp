@@ -330,7 +330,7 @@ func TestAnImportIsUndoneUntilItsRowsAreUsed(t *testing.T) {
 	require.Equal(t, "1 0", take("d2.csv", "date,amount,description,reference\n"+day+",-32,ATM,N2\n"))
 	require.Equal(t, "2 0", take("e.csv", "date,amount,description,reference\n"+day+",-33,Admin fee,-\n"+day+",-33,ATM,-\n"))
 	require.Equal(t, "1 1", take("e1.csv", "date,amount,description,reference\n"+day+",-33,Parking,-\n"+day+",-33,Admin fee,-\n"), "with the description first")
-	require.Equal(t, "ATM,Admin fee,Parking", f.text(`SELECT STRING_AGG(description,',' ORDER BY description) FROM bank_transactions WHERE bank_account_id=$1 AND amount=-33`, id))
+	require.Equal(t, "ATM,Admin fee,Parking", f.text(`SELECT STRING_AGG(description,',' ORDER BY description COLLATE "C") FROM bank_transactions WHERE bank_account_id=$1 AND amount=-33`, id))
 
 	path := fmt.Sprintf("/finance/banking/accounts/%d", id)
 	run := f.id(`SELECT id FROM statement_import_runs WHERE bank_account_id=$1 AND filename='a.ofx'`, id)
