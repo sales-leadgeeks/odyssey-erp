@@ -53,6 +53,13 @@ func TestEveryCompanyGetsItsMonths(t *testing.T) {
 	rule := id(`INSERT INTO variance_rules(company_id,name,comparison_type,base_period_id,compare_period_id,created_by) VALUES($1,'x','MONTH_OVER_MONTH',$2,$2,$3) RETURNING id`, b, sharedRow, user)
 	snapshot := id(`INSERT INTO variance_snapshots(rule_id,period_id) VALUES($1,$2) RETURNING id`, rule, sharedRow)
 
+	// What the release before left behind: a run of B on the row of A, and names that would repeat.
+	may, mayRow := month("PER200-5", "2071-05-01", "2071-05-31", "OPEN", a, "OPEN")
+	stray := id(`INSERT INTO period_close_runs(company_id,period_id,status,created_by) VALUES($1,$2,'IN_PROGRESS',$3) RETURNING id`, b, mayRow, user)
+	june, juneRow := month("PER200-6", "2071-06-01", "2071-06-30", "OPEN", nil, "OPEN")
+	july, julyRow := month("PER200-7", "2071-07-01", "2071-07-31", "OPEN", nil, "OPEN")
+	exec(`UPDATE accounting_periods SET name='same' WHERE id IN ($1,$2)`, juneRow, julyRow)
+
 	state := func(period int64) string {
 		return text(`SELECT ledger_period_status($1,ARRAY[$2::bigint])||' '||ledger_period_status($1,ARRAY[$3::bigint])||' '||ledger_period_status($1,ARRAY[$2,$3]::bigint[])||' '||ledger_period_status($1,NULL)`, period, a, b)
 	}
@@ -71,6 +78,8 @@ func TestEveryCompanyGetsItsMonths(t *testing.T) {
 	require.EqualValues(t, 1, id(belongs, id(`SELECT base_period_id FROM variance_rules WHERE id=$1 AND base_period_id=compare_period_id`, rule), shared, b))
 	require.EqualValues(t, 1, id(belongs, id(`SELECT period_id FROM variance_snapshots WHERE id=$1`, snapshot), shared, b))
 	require.Equal(t, softRow, id(`SELECT id FROM accounting_periods WHERE period_id=$1`, soft))
+	require.EqualValues(t, 1, id(belongs, id(`SELECT period_id FROM period_close_runs WHERE id=$1`, stray), may, b), "a run stands on the row of its company")
+	require.EqualValues(t, 2, id(`SELECT COUNT(DISTINCT name) FROM accounting_periods WHERE company_id=$1 AND period_id IN ($2,$3)`, a, june, july))
 	later := id(`INSERT INTO companies(code,name) VALUES('PER200C','x') RETURNING id`)
 	require.Equal(t, "OPEN", text(`SELECT ledger_period_status($1,ARRAY[$2::bigint])`, hard, later), "a company that is founded later")
 

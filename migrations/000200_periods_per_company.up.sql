@@ -10,18 +10,35 @@
 -- * To see both before migrating:
 --     SELECT p.code, a.company_id, a.status FROM accounting_periods a JOIN periods p ON p.id = a.period_id
 --      WHERE a.company_id IS NULL OR a.status <> 'OPEN' ORDER BY p.start_date;
+-- * Companies could keep months with different dates, and still can if they do already. A company that
+--   keeps none for a day posts into the month of another. Months that overlap:
+--     SELECT p.id, p.code, p.start_date, p.end_date, o.id, o.code, o.start_date, o.end_date FROM periods p
+--       JOIN periods o ON o.id > p.id AND o.start_date <= p.end_date AND o.end_date >= p.start_date;
 --
 -- Migrate while the release before is stopped: it closes a month for everybody.
 CREATE FUNCTION ledger_period_status(p_period bigint, p_companies bigint[]) RETURNS text LANGUAGE sql STABLE AS $$
-    -- OPEN, CLOSED (provisionally) or LOCKED for the companies together; for all without a company.
+    -- OPEN, CLOSED (provisionally) or LOCKED for the companies together; for all without a company. The
+    -- strictest wins, be it in the ledger or in a closing row. A month with other dates than a company
+    -- keeps is as closed for it as its own months on those days.
     SELECT CASE
-        WHEN p.status <> 'OPEN' THEN p.status::text
-        WHEN EXISTS (SELECT 1 FROM accounting_periods a WHERE a.period_id = p.id AND a.status = 'HARD_CLOSED'
-            AND (COALESCE(CARDINALITY(p_companies), 0) = 0 OR a.company_id = ANY (p_companies))) THEN 'LOCKED'
-        WHEN EXISTS (SELECT 1 FROM accounting_periods a WHERE a.period_id = p.id AND a.status = 'SOFT_CLOSED'
-            AND (COALESCE(CARDINALITY(p_companies), 0) = 0 OR a.company_id = ANY (p_companies))) THEN 'CLOSED'
-        ELSE 'OPEN' END
-    FROM periods p WHERE p.id = p_period
+        WHEN p.status = 'LOCKED' OR 'HARD_CLOSED' = ANY (r.states) THEN 'LOCKED'
+        WHEN p.status = 'CLOSED' OR 'SOFT_CLOSED' = ANY (r.states) THEN 'CLOSED'
+        ELSE p.status::text END
+    FROM periods p CROSS JOIN LATERAL (
+        SELECT ARRAY(
+            SELECT a.status::text FROM accounting_periods a WHERE a.period_id = p.id
+                AND (COALESCE(CARDINALITY(p_companies), 0) = 0 OR a.company_id = ANY (p_companies))
+            UNION
+            SELECT a.status::text FROM accounting_periods a WHERE a.company_id = ANY (p_companies)
+                AND a.start_date <= p.end_date AND a.end_date >= p.start_date
+                AND NOT EXISTS (SELECT 1 FROM accounting_periods own WHERE own.period_id = p.id AND own.company_id = a.company_id)) AS states) r
+    WHERE p.id = p_period
+$$;
+
+CREATE FUNCTION ledger_period_of(p_company bigint, p_day date) RETURNS bigint LANGUAGE sql STABLE AS $$
+    -- The month of a day for a company: the one that it keeps, or else that of the others.
+    SELECT p.id FROM periods p LEFT JOIN accounting_periods a ON a.period_id = p.id AND a.company_id = p_company
+    WHERE p_day BETWEEN p.start_date AND p.end_date ORDER BY a.id IS NULL, p.start_date, p.id LIMIT 1
 $$;
 
 CREATE FUNCTION ledger_period_kept(p_period bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
@@ -33,15 +50,24 @@ ALTER TABLE accounting_periods DROP CONSTRAINT accounting_periods_period_id_key;
 
 INSERT INTO accounting_periods (period_id, company_id, name, start_date, end_date, status, soft_closed_by, soft_closed_at, closed_by, closed_at, metadata, created_at)
 SELECT a.period_id, c.id,
-    a.name || CASE WHEN EXISTS (SELECT 1 FROM accounting_periods o WHERE o.company_id = c.id AND o.name = a.name) THEN ' #' || a.id ELSE '' END,
+    a.name || CASE WHEN EXISTS (SELECT 1 FROM accounting_periods o WHERE o.id <> a.id AND o.name = a.name
+        AND (o.company_id IS NULL OR o.company_id = c.id OR o.status = 'HARD_CLOSED')) THEN ' #' || a.id ELSE '' END,
     a.start_date, a.end_date, a.status, a.soft_closed_by, a.soft_closed_at, a.closed_by, a.closed_at, a.metadata || jsonb_build_object('copied_from', a.id), a.created_at
 FROM accounting_periods a CROSS JOIN companies c
 WHERE (a.company_id IS NULL OR (a.status = 'HARD_CLOSED' AND a.company_id <> c.id))
 ORDER BY a.start_date, c.id;
 
+-- A run also moves off the row of another company, which it decides nothing about any more.
+INSERT INTO accounting_periods (period_id, company_id, name, start_date, end_date, metadata)
+SELECT DISTINCT ON (a.period_id, r.company_id) a.period_id, r.company_id,
+    a.name || CASE WHEN EXISTS (SELECT 1 FROM accounting_periods o WHERE o.company_id = r.company_id AND o.name = a.name) THEN ' #' || a.id ELSE '' END,
+    a.start_date, a.end_date, jsonb_build_object('run_of', a.id)
+FROM period_close_runs r JOIN accounting_periods a ON a.id = r.period_id
+WHERE a.company_id <> r.company_id AND NOT EXISTS (SELECT 1 FROM accounting_periods own WHERE own.period_id = a.period_id AND own.company_id = r.company_id)
+ORDER BY a.period_id, r.company_id, a.id;
 UPDATE period_close_runs r SET period_id = own.id
-FROM accounting_periods shared JOIN accounting_periods own ON own.period_id = shared.period_id AND own.company_id IS NOT NULL
-WHERE shared.company_id IS NULL AND r.period_id = shared.id AND own.company_id = r.company_id;
+FROM accounting_periods other JOIN accounting_periods own ON own.period_id = other.period_id
+WHERE r.period_id = other.id AND own.company_id = r.company_id AND own.id <> other.id;
 UPDATE tax_periods r SET accounting_period_id = own.id
 FROM accounting_periods shared JOIN accounting_periods own ON own.period_id = shared.period_id AND own.company_id IS NOT NULL
 WHERE shared.company_id IS NULL AND r.accounting_period_id = shared.id AND own.company_id = r.company_id;

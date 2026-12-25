@@ -597,7 +597,7 @@ func validateSettlementQuote(quote fx.FXQuote, base, currency string, settlement
 // late, and cannot be refused.
 func bookingDay(ctx context.Context, tx pgx.Tx, companyID, invoiceID int64, leftAt, today time.Time) (time.Time, error) {
 	var closed bool
-	err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM periods p WHERE $3::date BETWEEN p.start_date AND p.end_date AND ledger_period_status(p.id, ARRAY[$1::bigint]) = 'OPEN')
+	err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM periods p WHERE p.id = ledger_period_of($1, $3::date) AND ledger_period_status(p.id, ARRAY[$1::bigint]) = 'OPEN')
 		OR EXISTS (SELECT 1 FROM tax_periods t JOIN accounting_periods ap ON ap.id = t.accounting_period_id AND $3::date BETWEEN ap.start_date AND ap.end_date
 			WHERE t.company_id = $1 AND t.status = 'LOCKED' AND EXISTS (SELECT 1 FROM ap_invoice_withholding w WHERE w.ap_invoice_id = $2 AND w.due > 0))`, companyID, invoiceID, leftAt).Scan(&closed)
 	if err != nil {
@@ -611,7 +611,7 @@ func bookingDay(ctx context.Context, tx pgx.Tx, companyID, invoiceID int64, left
 
 func lockOpenPeriod(ctx context.Context, tx pgx.Tx, companyID int64, day time.Time) (int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, `SELECT id FROM periods WHERE $1::date BETWEEN start_date AND end_date ORDER BY start_date DESC LIMIT 1 FOR UPDATE`, day).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT id FROM periods WHERE id = ledger_period_of($2, $1::date) FOR UPDATE`, day, companyID).Scan(&id)
 	if err != nil {
 		return 0, err
 	}

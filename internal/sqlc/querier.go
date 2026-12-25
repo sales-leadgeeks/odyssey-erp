@@ -257,11 +257,14 @@ type Querier interface {
 	CustomerCreditTerms(ctx context.Context, arg CustomerCreditTermsParams) (CustomerCreditTermsRow, error)
 	DeactivateRateCard(ctx context.Context, arg DeactivateRateCardParams) error
 	DeadLetterExhaustedOutboxCommands(ctx context.Context) (int64, error)
+	DeleteAccountingPeriod(ctx context.Context, arg DeleteAccountingPeriodParams) error
 	DeleteBankStatement(ctx context.Context, id int64) error
 	DeleteContractPriceLines(ctx context.Context, contractID int64) error
 	DeleteDocument(ctx context.Context, id int64) error
 	DeleteDocumentLink(ctx context.Context, id int64) error
 	DeleteDocumentRetention(ctx context.Context, arg DeleteDocumentRetentionParams) error
+	// The month of the ledger goes with the last company that kept it, if nothing was booked in it.
+	DeleteLedgerMonth(ctx context.Context, id int64) error
 	DeleteLines(ctx context.Context, deliveryOrderID int64) error
 	DeletePOLines(ctx context.Context, arg DeletePOLinesParams) error
 	DeleteProduct(ctx context.Context, id int64) error
@@ -1007,10 +1010,13 @@ type Querier interface {
 	// What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or a
 	// delivery of it. Of an order that is done only what was delivered counts: its rest was cancelled.
 	OrdersNotInvoiced(ctx context.Context, arg OrdersNotInvoicedParams) ([]OrdersNotInvoicedRow, error)
-	// Whether the ledger has a month that overlaps these days and is not the same.
+	// Whether these dates overlap a month of the ledger with others. The same dates are fine, and so is a company
+	// whose months differ from those of others already.
 	OtherCalendar(ctx context.Context, arg OtherCalendarParams) (bool, error)
 	POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error)
 	PeriodHasActiveRun(ctx context.Context, periodID int64) (int32, error)
+	// Whether anything refers to the month of a company.
+	PeriodInUse(ctx context.Context, arg PeriodInUseParams) (bool, error)
 	PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error)
 	PostAPDebitNote(ctx context.Context, arg PostAPDebitNoteParams) error
 	PostAPInvoice(ctx context.Context, arg PostAPInvoiceParams) error
@@ -1228,6 +1234,8 @@ type Querier interface {
 	VarListPeriods(ctx context.Context, companyID int64) ([]VarListPeriodsRow, error)
 	VarListRules(ctx context.Context, companyID int64) ([]VarianceRule, error)
 	VarLoadAccountingPeriod(ctx context.Context, id int64) (VarLoadAccountingPeriodRow, error)
+	// The months that the rules of a company name, whoever keeps them.
+	VarPeriodNames(ctx context.Context, companyID int64) ([]VarPeriodNamesRow, error)
 	VarUpdateStatus(ctx context.Context, arg VarUpdateStatusParams) error
 	VoidAPDebitNote(ctx context.Context, arg VoidAPDebitNoteParams) error
 	VoidAPInvoice(ctx context.Context, arg VoidAPInvoiceParams) error

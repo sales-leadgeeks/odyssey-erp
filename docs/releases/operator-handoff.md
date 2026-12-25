@@ -29,6 +29,11 @@ To go back, stop both again, run the `down` migrations, and only then start the 
   are still locked for all companies that existed. If another company has to post to one, that is for
   the owner to decide: `UPDATE accounting_periods SET status = 'OPEN', closed_by = NULL, closed_at =
   NULL WHERE period_id = … AND company_id = …`, for a row whose `metadata` says `copied_from`.
+- **Months with different dates.** The header of migration `000200` has a query for months that overlap.
+  Companies that keep different dates go on with their own; a company that keeps none posts into the
+  month of another. If one of them was a slip, delete it on `/accounting/periods` while it is empty.
+- **Entries that do not balance** or belong to two companies are reported from the first night on, and
+  stop a hard close. Correct them, or accept them with a reason on the page of the close run.
 - **Activities of the CRM** that were entered before show seven hours later than they were typed,
   which is when their reminders went out.
 

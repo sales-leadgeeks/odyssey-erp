@@ -28,11 +28,25 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 	}
 }
 
-// WithTx executes fn inside a repeatable-read transaction.
+// attempts is how often something is tried when others write the same month of the ledger, which all
+// companies share.
+const attempts = 6
+
+// WithTx executes fn inside a repeatable-read transaction, again if another one was in the way.
 func (r *Repository) WithTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
 	if r == nil || r.pool == nil {
 		return fmt.Errorf("close: repository not initialised")
 	}
+	for attempt := 1; ; attempt++ {
+		err := r.once(ctx, fn)
+		var pgErr *pgconn.PgError
+		if attempt == attempts || !errors.As(err, &pgErr) || pgErr.Code != "40001" && pgErr.Code != "40P01" {
+			return err
+		}
+	}
+}
+
+func (r *Repository) once(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return err
@@ -117,7 +131,7 @@ func (r *Repository) LoadPeriodForUpdate(ctx context.Context, tx pgx.Tx, id int6
 func (r *Repository) InsertPeriod(ctx context.Context, tx pgx.Tx, in CreatePeriodInput) (Period, error) {
 	q := sqlc.New(tx)
 	start, end := pgtype.Date{Time: in.StartDate, Valid: true}, pgtype.Date{Time: in.EndDate, Valid: true}
-	if other, err := q.OtherCalendar(ctx, sqlc.OtherCalendarParams{StartDate: start, EndDate: end}); err != nil {
+	if other, err := q.OtherCalendar(ctx, sqlc.OtherCalendarParams{CompanyID: in.CompanyID, StartDate: start, EndDate: end}); err != nil {
 		return Period{}, err
 	} else if other {
 		return Period{}, ErrOtherCalendar
@@ -150,6 +164,25 @@ func (r *Repository) InsertPeriod(ctx context.Context, tx pgx.Tx, in CreatePerio
 		return Period{}, err
 	}
 	return Period{ID: id, PeriodID: month.ID, CompanyID: in.CompanyID, Name: in.Name, StartDate: in.StartDate, EndDate: in.EndDate, Status: status, Metadata: in.Metadata, CreatedAt: now, UpdatedAt: now}, nil
+}
+
+// DeletePeriod removes a month of a company that nothing refers to.
+func (r *Repository) DeletePeriod(ctx context.Context, tx pgx.Tx, period Period) error {
+	q := sqlc.New(tx)
+	if err := q.TouchLedgerMonth(ctx, period.ID); err != nil { // a posting may be under way
+		return err
+	}
+	used, err := q.PeriodInUse(ctx, sqlc.PeriodInUseParams{ID: period.ID, CompanyID: period.CompanyID})
+	if err != nil {
+		return err
+	}
+	if used {
+		return ErrPeriodInUse
+	}
+	if err := q.DeleteAccountingPeriod(ctx, sqlc.DeleteAccountingPeriodParams{ID: period.ID, CompanyID: period.CompanyID}); err != nil {
+		return err
+	}
+	return q.DeleteLedgerMonth(ctx, period.PeriodID)
 }
 
 // UpdatePeriodStatus changes the state of a month for its company. Postings that are under way hold the

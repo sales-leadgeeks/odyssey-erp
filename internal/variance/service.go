@@ -38,6 +38,11 @@ func (s *Service) ListRules(ctx context.Context, companyID int64) ([]Rule, error
 	return s.repo.ListRules(ctx, companyID)
 }
 
+// PeriodNames names the periods of the rules of a company, whoever keeps them.
+func (s *Service) PeriodNames(ctx context.Context, companyID int64) (map[int64]string, error) {
+	return s.repo.PeriodNames(ctx, companyID)
+}
+
 // ListPeriods returns the periods that can be compared, newest first.
 func (s *Service) ListPeriods(ctx context.Context, companyID int64) ([]PeriodView, error) {
 	return s.repo.ListPeriods(ctx, companyID)

@@ -59,10 +59,35 @@ ON CONFLICT (start_date, end_date) DO UPDATE SET updated_at = periods.updated_at
 RETURNING id, status::text AS status;
 
 -- name: OtherCalendar :one
--- Whether the ledger has a month that overlaps these days and is not the same.
-SELECT EXISTS (SELECT 1 FROM periods
-    WHERE daterange(start_date, end_date, '[]') && daterange(@start_date::date, @end_date::date, '[]')
-      AND (start_date, end_date) <> (@start_date::date, @end_date::date));
+-- Whether these dates overlap a month of the ledger with others. The same dates are fine, and so is a company
+-- whose months differ from those of others already.
+SELECT (NOT EXISTS (SELECT 1 FROM periods p WHERE p.start_date = @start_date::date AND p.end_date = @end_date::date)
+   AND EXISTS (SELECT 1 FROM periods p WHERE p.start_date <= @end_date::date AND p.end_date >= @start_date::date)
+   AND NOT EXISTS (SELECT 1 FROM accounting_periods mine JOIN periods p ON p.id <> mine.period_id AND p.start_date <= mine.end_date AND p.end_date >= mine.start_date
+       WHERE mine.company_id = @company_id))::boolean AS other;
+
+-- name: PeriodInUse :one
+-- Whether anything refers to the month of a company.
+SELECT (EXISTS (SELECT 1 FROM period_close_runs r WHERE r.period_id = a.id)
+    OR EXISTS (SELECT 1 FROM tax_periods t WHERE t.accounting_period_id = a.id)
+    OR EXISTS (SELECT 1 FROM board_packs b WHERE b.period_id = a.id)
+    OR EXISTS (SELECT 1 FROM variance_rules v WHERE a.id IN (v.base_period_id, v.compare_period_id))
+    OR EXISTS (SELECT 1 FROM variance_snapshots v WHERE v.period_id = a.id)
+    OR EXISTS (SELECT 1 FROM elimination_runs e WHERE e.period_id = a.id)
+    OR EXISTS (SELECT 1 FROM journal_entries e WHERE e.period_id = a.period_id AND (e.company_id = a.company_id OR e.company_id IS NULL)))::boolean AS used
+FROM accounting_periods a WHERE a.id = @id AND a.company_id = @company_id;
+
+-- name: DeleteAccountingPeriod :exec
+DELETE FROM accounting_periods WHERE id = @id AND company_id = @company_id;
+
+-- name: DeleteLedgerMonth :exec
+-- The month of the ledger goes with the last company that kept it, if nothing was booked in it.
+DELETE FROM periods p WHERE p.id = @id AND NOT ledger_period_kept(p.id)
+    AND NOT EXISTS (SELECT 1 FROM journal_entries e WHERE e.period_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM elimination_journal_headers e WHERE e.period_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM fx_revaluations f WHERE f.period_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM fx_revaluation_idempotency f WHERE f.period_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM fx_revaluation_reversals f WHERE f.next_period_id = p.id);
 
 -- name: InsertAccountingPeriod :one
 INSERT INTO accounting_periods (period_id, company_id, name, start_date, end_date, status, metadata, created_at, updated_at)

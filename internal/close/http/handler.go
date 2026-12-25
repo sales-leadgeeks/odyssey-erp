@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/integrity"
 	"github.com/odyssey-erp/odyssey-erp/internal/close"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -31,6 +32,9 @@ type closeService interface {
 	Reopen(ctx context.Context, in close.TransitionInput) (close.Period, error)
 	HardClose(ctx context.Context, in close.TransitionInput) (close.Period, error)
 	CancelRun(ctx context.Context, in close.TransitionInput) error
+	Problems(ctx context.Context, companyID int64, period close.Period) ([]integrity.Problem, error)
+	AcceptEntries(ctx context.Context, in close.TransitionInput) error
+	DeletePeriod(ctx context.Context, companyID, id, actorID int64) error
 }
 
 // Handler wires HTTP endpoints for managing accounting periods and close runs.
@@ -68,6 +72,7 @@ type closeRunPageData struct {
 	Summary           checklistSummary
 	SoftClose         actionState
 	HardClose         actionState
+	Problems          string // entries of the month that need attention
 	CanReopen         bool
 	CanCancel         bool
 	ChecklistLocked   bool
@@ -125,6 +130,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(h.rbac.RequireAll("finance.period.close"))
 			r.Post("/", h.createPeriod)
+			r.Post("/{id}/delete", h.deletePeriod)
 			if !h.withoutRuns {
 				r.Post("/{id}/close-run", h.startCloseRun)
 			}
@@ -138,6 +144,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			r.Post("/{id}/checklist/{itemID}", h.updateChecklist)
 			r.Post("/{id}/soft-close", h.softClose)
 			r.Post("/{id}/hard-close", h.hardClose)
+			r.Post("/{id}/accept-entries", h.acceptEntries)
 			r.Post("/{id}/reopen", h.reopen)
 			r.Post("/{id}/cancel", h.cancelRun)
 		})
@@ -274,6 +281,12 @@ func (h *Handler) showCloseRun(w http.ResponseWriter, r *http.Request) {
 		CanCancel:         run.Status != close.RunStatusCancelled && period.Status == close.PeriodStatusOpen,
 		ChecklistLocked:   run.Status == close.RunStatusCancelled || period.Status == close.PeriodStatusHardClosed,
 	}
+	if problems, err := h.service.Problems(r.Context(), sessionCompany(r), period); err != nil {
+		h.logger.Error("check entries of a period", slog.Any("error", err))
+	} else if len(problems) > 0 {
+		indonesian, english := integrity.Describe(problems)
+		data.Problems = indonesian + " / " + english
+	}
 	if run.Status == close.RunStatusCancelled {
 		cancelled := actionState{Message: "Close run ini dibatalkan"}
 		data.SoftClose, data.HardClose = cancelled, cancelled
@@ -321,6 +334,20 @@ func (h *Handler) hardClose(w http.ResponseWriter, r *http.Request) {
 		_, err := h.service.HardClose(ctx, in)
 		return err
 	})
+}
+
+func (h *Handler) acceptEntries(w http.ResponseWriter, r *http.Request) {
+	h.change(w, r, "accept entries", "Jurnal diterima apa adanya / The entries were accepted as they are", h.service.AcceptEntries)
+}
+
+func (h *Handler) deletePeriod(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err := h.service.DeletePeriod(r.Context(), sessionCompany(r), id, currentUser(r)); err != nil {
+		h.logger.Warn("delete period", slog.Any("error", err))
+		h.redirectWithFlash(w, r, "/accounting/periods", "danger", shared.UserMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, "/accounting/periods", "success", "Periode dihapus / The period was deleted")
 }
 
 func (h *Handler) reopen(w http.ResponseWriter, r *http.Request) {
@@ -423,7 +450,7 @@ func newPeriodListRow(period close.Period) periodListRow {
 		StatusBadge:  badgeForPeriodStatus(period.Status),
 		HasRun:       hasRun,
 		RunURL:       runURL,
-		ShowStartRun: !hasRun && period.Status == close.PeriodStatusOpen,
+		ShowStartRun: !hasRun && period.Status != close.PeriodStatusHardClosed,
 	}
 }
 

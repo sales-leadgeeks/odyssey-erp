@@ -174,7 +174,7 @@ func formAmount(raw string) (fx.Decimal, error) {
 // shared; departments and cost centers always have one. Every company posts
 // into the same months of the ledger and closes them by itself.
 const (
-	journalPeriodsSQL     = `SELECT p.id,p.code,p.code FROM periods p WHERE ledger_period_status(p.id,ARRAY[$1::bigint])='OPEN'`
+	journalPeriodsSQL     = `SELECT p.id,p.code,p.code FROM periods p WHERE p.id IN (ledger_period_of($1,p.start_date),ledger_period_of($1,p.end_date)) AND ledger_period_status(p.id,ARRAY[$1::bigint])='OPEN'`
 	journalAccountsSQL    = `SELECT a.id,a.code,a.name FROM accounts a WHERE a.is_active AND (a.company_id=$1 OR a.company_id IS NULL)`
 	journalDepartmentsSQL = `SELECT d.id,d.code,d.name FROM departments d WHERE d.is_active AND d.company_id=$1`
 	journalCentersSQL     = `SELECT c.id,c.code,c.name FROM cost_centers c WHERE c.is_active AND c.company_id=$1`

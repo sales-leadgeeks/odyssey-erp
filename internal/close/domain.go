@@ -112,6 +112,9 @@ func (in CreatePeriodInput) Validate() error {
 	if in.StartDate.After(in.EndDate) {
 		return errors.New("close: start date cannot be after end date")
 	}
+	if in.EndDate.Sub(in.StartDate) > 366*24*time.Hour {
+		return ErrPeriodTooLong
+	}
 	return nil
 }
 
@@ -180,3 +183,9 @@ var ErrReasonRequired = errors.New("close: reason required")
 
 // ErrOtherCalendar indicates days that belong to another month of the ledger, which all companies share.
 var ErrOtherCalendar = errors.New("close: the ledger has a period with other dates for these days")
+
+// ErrPeriodInUse indicates a month that something refers to, or that is not open.
+var ErrPeriodInUse = errors.New("close: period is in use")
+
+// ErrPeriodTooLong indicates dates that were probably mistyped.
+var ErrPeriodTooLong = errors.New("close: period is longer than a year")

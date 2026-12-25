@@ -130,7 +130,7 @@ func (r *Repository) Submit(ctx context.Context, runID int64, seen string, submi
 // accounting returns where a run is posted, or what is missing for it.
 func accounting(ctx context.Context, q rowQuerier, run Run) (m AccountMappings, period int64, err error) {
 	if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(account_id) FILTER(WHERE mapping_type='SALARY_EXPENSE'),0),COALESCE(MAX(account_id) FILTER(WHERE mapping_type='EMPLOYER_BPJS_EXPENSE'),0),COALESCE(MAX(account_id) FILTER(WHERE mapping_type='PAYROLL_PAYABLE'),0),COALESCE(MAX(account_id) FILTER(WHERE mapping_type='PPH21_PAYABLE'),0),COALESCE(MAX(account_id) FILTER(WHERE mapping_type='BPJS_PAYABLE'),0),
-		COALESCE((SELECT p.id FROM periods p WHERE p.start_date<=$2::date AND p.end_date>=$2::date AND ledger_period_status(p.id,ARRAY[$1::bigint])<>'LOCKED' ORDER BY p.id DESC LIMIT 1),0) FROM payroll_account_mappings WHERE company_id=$1`, run.CompanyID, run.PayDate).
+		COALESCE((SELECT p.id FROM periods p WHERE p.id=ledger_period_of($1,$2::date) AND ledger_period_status(p.id,ARRAY[$1::bigint])<>'LOCKED'),0) FROM payroll_account_mappings WHERE company_id=$1`, run.CompanyID, run.PayDate).
 		Scan(&m.SalaryExpense, &m.EmployerBPJSExpense, &m.PayrollPayable, &m.PPh21Payable, &m.BPJSPayable, &period); err != nil {
 		return m, 0, err
 	}

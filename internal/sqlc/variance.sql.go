@@ -474,6 +474,38 @@ func (q *Queries) VarLoadAccountingPeriod(ctx context.Context, id int64) (VarLoa
 	return i, err
 }
 
+const varPeriodNames = `-- name: VarPeriodNames :many
+SELECT DISTINCT ap.id, p.code::text AS name
+FROM variance_rules r JOIN accounting_periods ap ON ap.id IN (r.base_period_id, r.compare_period_id) JOIN periods p ON p.id = ap.period_id
+WHERE r.company_id = $1
+`
+
+type VarPeriodNamesRow struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// The months that the rules of a company name, whoever keeps them.
+func (q *Queries) VarPeriodNames(ctx context.Context, companyID int64) ([]VarPeriodNamesRow, error) {
+	rows, err := q.db.Query(ctx, varPeriodNames, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []VarPeriodNamesRow
+	for rows.Next() {
+		var i VarPeriodNamesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const varUpdateStatus = `-- name: VarUpdateStatus :exec
 UPDATE variance_snapshots SET status = $2, updated_at = NOW() WHERE id = $1
 `

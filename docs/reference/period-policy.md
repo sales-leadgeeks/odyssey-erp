@@ -10,8 +10,12 @@ eliminations compare the same month of several of them. Whether it is open is a 
 company (`accounting_periods`, one row for a company and a month):
 
 * A company adds a month on `/accounting/periods`. If another one keeps it already, both use the same
-  month of the ledger. Dates that overlap a month with other dates are refused, until companies can
-  have calendars of their own.
+  month of the ledger. Dates that overlap a month with other dates are refused; a company whose months
+  differ from those of others already goes on with its own. Every company posts into the months that it
+  keeps, and a month that it has closed does not open again under the dates of another. New calendars of
+  their own come with Phase 4.
+* An open month that nothing refers to can be deleted, for example after a slip in its dates. A period has
+  366 days at most.
 * Closing a month locks it for that company alone. A company that keeps no row for a month can post to
   it as long as the ledger has it.
 * An entry between companies needs the month to be open for each company on its lines.
@@ -45,10 +49,14 @@ differ, entries without lines, lines of another company, dates outside the month
 after the hard close. Those who may close the periods of the company are told, once a day until it is
 dealt with. The same check runs before a hard close and stops it, with the numbers of the entries.
 
+Such an entry can often not be voided or reversed, because the ledger refuses the correction for the same
+reason. The page of the close run lists what was found and lets the closer accept it with a reason, which
+goes into the audit log. An accepted entry is not reported again, and no longer stops the close.
+
 ## Audit trail
 
-Creating, soft-closing, reopening and hard-closing a month, and starting and cancelling a run, are in
-the audit log with the state before and after, the person and the reason.
+Creating, deleting, soft-closing, reopening and hard-closing a month, starting and cancelling a run, and
+accepting entries are in the audit log with the state before and after, the person and the reason.
 
 ## Future Enhancements
 * Implement the company-scoped fiscal calendar/version and legacy-period migration in

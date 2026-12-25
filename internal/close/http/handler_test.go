@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/integrity"
 	"github.com/odyssey-erp/odyssey-erp/internal/close"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -175,6 +176,12 @@ type stubCloseService struct {
 	updateChecklistFn func(context.Context, close.ChecklistUpdateInput) (close.ChecklistItem, error)
 	changeFn          func(string, close.TransitionInput) error
 }
+
+func (s *stubCloseService) Problems(context.Context, int64, close.Period) ([]integrity.Problem, error) {
+	return nil, nil
+}
+func (s *stubCloseService) AcceptEntries(context.Context, close.TransitionInput) error { return nil }
+func (s *stubCloseService) DeletePeriod(context.Context, int64, int64, int64) error    { return nil }
 
 func (s *stubCloseService) ListPeriods(ctx context.Context, companyID int64, limit, offset int) ([]close.Period, error) {
 	if s.listPeriodsFn != nil {

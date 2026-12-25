@@ -56,7 +56,7 @@ func (h *Handler) listRules(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	names, compareWith := periodNames(periods), map[int64]string{}
+	names, compareWith := h.periodNames(r, periods), map[int64]string{}
 	for _, rule := range rules {
 		if rule.ComparePeriodID != nil {
 			compareWith[rule.ID] = names[*rule.ComparePeriodID]
@@ -137,7 +137,7 @@ func (h *Handler) listSnapshots(w http.ResponseWriter, r *http.Request) {
 		"Snapshots":   snapshots,
 		"Rules":       rules,
 		"Periods":     periods,
-		"PeriodNames": periodNames(periods),
+		"PeriodNames": h.periodNames(r, periods),
 		"Total":       total,
 		"Filters":     filters,
 	}, http.StatusOK)
@@ -289,8 +289,13 @@ func parseThreshold(raw string) (*float64, error) {
 	return &value, nil
 }
 
-func periodNames(periods []PeriodView) map[int64]string {
-	names := make(map[int64]string, len(periods))
+// periodNames names the periods that can be chosen, and those that rules have chosen before.
+func (h *Handler) periodNames(r *http.Request, periods []PeriodView) map[int64]string {
+	names, err := h.service.PeriodNames(r.Context(), sessionCompany(r))
+	if err != nil {
+		h.logger.Error("names of the periods of variance rules", slog.Any("error", err))
+		names = map[int64]string{}
+	}
 	for _, p := range periods {
 		names[p.ID] = p.Name
 	}

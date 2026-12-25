@@ -231,6 +231,108 @@ func TestEachCompanyClosesItsOwnMonths(t *testing.T) {
 	require.Contains(t, b.do(http.MethodGet, "/accounting/journals/new", nil, nil).Body.String(), offered)
 }
 
+// TestAHardCloseHoldsWhateverTheLedgerSays: the month of the ledger may have a state of its own, from the time
+// before each company had one or set by hand for a consolidation.
+func TestAHardCloseHoldsWhateverTheLedgerSays(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	service := closing.NewService(closing.NewRepository(f.pool))
+	for month, state := range []string{"OPEN", "CLOSED", "OPEN_CONSOL"} {
+		_, ledger := f.period(company, 2094, month+1)
+		f.exec(`UPDATE periods SET status=$2::period_status WHERE id=$1`, ledger, state)
+		f.exec(`UPDATE accounting_periods SET status='HARD_CLOSED' WHERE period_id=$1`, ledger)
+		require.Equal(t, "LOCKED", f.text(`SELECT ledger_period_status($1,ARRAY[$2::bigint])`, ledger, company), state)
+		require.ErrorIs(t, service.EnsurePeriodOpenForPosting(t.Context(), ledger, []int64{company}), closing.ErrPeriodHardClosed, state)
+	}
+}
+
+// TestCompaniesWithDifferentMonths: two companies whose months had different dates before go on like that. Each
+// posts into its own, and a month that it has closed is not open again under the dates of the other. A
+// month that was mistyped can be taken back.
+func TestCompaniesWithDifferentMonths(t *testing.T) {
+	f := newHTTPSuite(t)
+	first, _, _ := f.company("A")
+	second, _, _ := f.company("B")
+	third, _, _ := f.company("C")
+	controller := f.user("controller", first, "finance.period.close")
+	f.user("other", second, "finance.period.close")
+	service := closing.NewService(closing.NewRepository(f.pool))
+	date := func(day string) time.Time { d, err := time.Parse("2006-01-02", day); require.NoError(t, err); return d }
+	create := func(company int64, from, to string) error {
+		_, err := service.CreatePeriod(t.Context(), closing.CreatePeriodInput{CompanyID: company, ActorID: controller, Name: from + f.suffix[14:], StartDate: date(from), EndDate: date(to)})
+		return err
+	}
+	legacy := func(company int64, from, to string) int64 {
+		ledger := f.id(`INSERT INTO periods(code,start_date,end_date) VALUES($1||RIGHT($2,6),$1::date,$3::date) RETURNING id`, from, f.suffix, to)
+		f.exec(`INSERT INTO accounting_periods(period_id,company_id,name,start_date,end_date) SELECT id,$2,code,start_date,end_date FROM periods WHERE id=$1`, ledger, company)
+		return ledger
+	}
+	july, fiscal := legacy(first, "2095-07-01", "2095-07-31"), legacy(second, "2095-06-26", "2095-07-25")
+	require.NoError(t, create(second, "2095-07-26", "2095-08-25"))
+	require.NoError(t, create(first, "2095-08-01", "2095-08-31"), "its own calendar goes on")
+	require.NoError(t, create(third, "2095-08-01", "2095-08-31"), "the same dates as somebody")
+	require.ErrorIs(t, create(third, "2095-09-10", "2095-10-09"), nil)
+	require.ErrorIs(t, create(first, "2095-07-01", "2096-08-01"), closing.ErrPeriodTooLong)
+
+	of := func(company int64, day string) int64 {
+		return f.id(`SELECT ledger_period_of($1,$2::date)`, company, day)
+	}
+	require.Equal(t, july, of(first, "2095-07-10"))
+	require.Equal(t, fiscal, of(second, "2095-07-10"))
+	f.exec(`UPDATE accounting_periods SET status='HARD_CLOSED' WHERE period_id=$1`, july)
+	open := periods.NewRepository(f.pool)
+	_, err := open.FindOpenPeriodByDate(t.Context(), first, date("2095-07-10"))
+	require.ErrorIs(t, err, accountingshared.ErrInvalidPeriod)
+	_, err = open.FindOpenPeriodByDate(t.Context(), second, date("2095-07-10"))
+	require.NoError(t, err)
+	require.ErrorIs(t, service.EnsurePeriodOpenForPosting(t.Context(), fiscal, []int64{first}), closing.ErrPeriodHardClosed, "the dates of the other are no way around it")
+	require.NoError(t, service.EnsurePeriodOpenForPosting(t.Context(), fiscal, []int64{second}))
+
+	// Taking a month back.
+	row := func(company int64, from string) int64 {
+		return f.id(`SELECT id FROM accounting_periods WHERE company_id=$1 AND start_date=$2::date`, company, from)
+	}
+	typo := row(second, "2095-07-26")
+	a, b := f.signIn("controller"), f.signIn("other")
+	require.Equal(t, http.StatusNotFound, a.do(http.MethodPost, fmt.Sprintf("/accounting/periods/%d/delete", typo), nil, nil).Code)
+	_, page := b.tell(fmt.Sprintf("/accounting/periods/%d/delete", typo), nil)
+	require.Contains(t, page, "The period was deleted")
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM periods WHERE start_date='2095-07-26'`))
+	august := f.id(`SELECT id FROM periods WHERE start_date='2095-08-01'`)
+	f.exec(`INSERT INTO journal_entries(period_id,date,source_module,source_id,company_id) VALUES($1,'2095-08-02','X',gen_random_uuid(),$2)`, august, first)
+	require.ErrorIs(t, service.DeletePeriod(t.Context(), first, row(first, "2095-08-01"), controller), closing.ErrPeriodInUse)
+	require.NoError(t, service.DeletePeriod(t.Context(), third, row(third, "2095-08-01"), controller))
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM periods WHERE id=$1`, august), "another company keeps it")
+	require.ErrorIs(t, service.DeletePeriod(t.Context(), first, row(first, "2095-07-01"), controller), closing.ErrPeriodInUse, "a closed one")
+}
+
+// TestCompaniesKeepTheSameMonthsAtOnce: requests for the same months of the ledger take turns.
+func TestCompaniesKeepTheSameMonthsAtOnce(t *testing.T) {
+	f := newHTTPSuite(t)
+	service := closing.NewService(closing.NewRepository(f.pool))
+	actor := int64(0)
+	companies := make([]int64, 4)
+	for i := range companies {
+		companies[i], _, _ = f.company(fmt.Sprint("N", i))
+		actor = f.user(fmt.Sprint("closer", i), companies[i])
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, 4*6)
+	for i, company := range companies {
+		for month := range 6 {
+			wg.Go(func() {
+				start := time.Date(2096, time.Month(month+1), 1, 0, 0, 0, 0, time.UTC)
+				_, errs[i*6+month] = service.CreatePeriod(t.Context(), closing.CreatePeriodInput{CompanyID: company, ActorID: actor, Name: start.Format("2006-01"), StartDate: start, EndDate: start.AddDate(0, 1, -1)})
+			})
+		}
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	require.EqualValues(t, 6, f.id(`SELECT COUNT(*) FROM periods WHERE start_date BETWEEN '2096-01-01' AND '2096-06-30'`))
+}
+
 // TestReopeningWithdrawsEverySignOff starts from what two simultaneous starts
 // used to leave behind: a finished run beside an open one.
 func TestReopeningWithdrawsEverySignOff(t *testing.T) {

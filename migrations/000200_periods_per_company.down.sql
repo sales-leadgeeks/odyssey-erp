@@ -34,3 +34,4 @@ DROP TABLE kept_periods;
 ALTER TABLE accounting_periods ADD CONSTRAINT accounting_periods_period_id_key UNIQUE (period_id);
 DROP FUNCTION ledger_period_status(bigint, bigint[]);
 DROP FUNCTION ledger_period_kept(bigint);
+DROP FUNCTION ledger_period_of(bigint, date);

@@ -61,6 +61,35 @@ func (q *Queries) CountPendingChecklistItems(ctx context.Context, periodCloseRun
 	return count, err
 }
 
+const deleteAccountingPeriod = `-- name: DeleteAccountingPeriod :exec
+DELETE FROM accounting_periods WHERE id = $1 AND company_id = $2
+`
+
+type DeleteAccountingPeriodParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) DeleteAccountingPeriod(ctx context.Context, arg DeleteAccountingPeriodParams) error {
+	_, err := q.db.Exec(ctx, deleteAccountingPeriod, arg.ID, arg.CompanyID)
+	return err
+}
+
+const deleteLedgerMonth = `-- name: DeleteLedgerMonth :exec
+DELETE FROM periods p WHERE p.id = $1 AND NOT ledger_period_kept(p.id)
+    AND NOT EXISTS (SELECT 1 FROM journal_entries e WHERE e.period_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM elimination_journal_headers e WHERE e.period_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM fx_revaluations f WHERE f.period_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM fx_revaluation_idempotency f WHERE f.period_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM fx_revaluation_reversals f WHERE f.next_period_id = p.id)
+`
+
+// The month of the ledger goes with the last company that kept it, if nothing was booked in it.
+func (q *Queries) DeleteLedgerMonth(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, deleteLedgerMonth, id)
+	return err
+}
+
 const insertAccountingPeriod = `-- name: InsertAccountingPeriod :one
 INSERT INTO accounting_periods (period_id, company_id, name, start_date, end_date, status, metadata, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -527,22 +556,25 @@ func (q *Queries) LockChecklistItemRun(ctx context.Context, id int64) (int64, er
 }
 
 const otherCalendar = `-- name: OtherCalendar :one
-SELECT EXISTS (SELECT 1 FROM periods
-    WHERE daterange(start_date, end_date, '[]') && daterange($1::date, $2::date, '[]')
-      AND (start_date, end_date) <> ($1::date, $2::date))
+SELECT (NOT EXISTS (SELECT 1 FROM periods p WHERE p.start_date = $1::date AND p.end_date = $2::date)
+   AND EXISTS (SELECT 1 FROM periods p WHERE p.start_date <= $2::date AND p.end_date >= $1::date)
+   AND NOT EXISTS (SELECT 1 FROM accounting_periods mine JOIN periods p ON p.id <> mine.period_id AND p.start_date <= mine.end_date AND p.end_date >= mine.start_date
+       WHERE mine.company_id = $3))::boolean AS other
 `
 
 type OtherCalendarParams struct {
 	StartDate pgtype.Date `json:"start_date"`
 	EndDate   pgtype.Date `json:"end_date"`
+	CompanyID int64       `json:"company_id"`
 }
 
-// Whether the ledger has a month that overlaps these days and is not the same.
+// Whether these dates overlap a month of the ledger with others. The same dates are fine, and so is a company
+// whose months differ from those of others already.
 func (q *Queries) OtherCalendar(ctx context.Context, arg OtherCalendarParams) (bool, error) {
-	row := q.db.QueryRow(ctx, otherCalendar, arg.StartDate, arg.EndDate)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+	row := q.db.QueryRow(ctx, otherCalendar, arg.StartDate, arg.EndDate, arg.CompanyID)
+	var other bool
+	err := row.Scan(&other)
+	return other, err
 }
 
 const periodHasActiveRun = `-- name: PeriodHasActiveRun :one
@@ -556,6 +588,30 @@ func (q *Queries) PeriodHasActiveRun(ctx context.Context, periodID int64) (int32
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const periodInUse = `-- name: PeriodInUse :one
+SELECT (EXISTS (SELECT 1 FROM period_close_runs r WHERE r.period_id = a.id)
+    OR EXISTS (SELECT 1 FROM tax_periods t WHERE t.accounting_period_id = a.id)
+    OR EXISTS (SELECT 1 FROM board_packs b WHERE b.period_id = a.id)
+    OR EXISTS (SELECT 1 FROM variance_rules v WHERE a.id IN (v.base_period_id, v.compare_period_id))
+    OR EXISTS (SELECT 1 FROM variance_snapshots v WHERE v.period_id = a.id)
+    OR EXISTS (SELECT 1 FROM elimination_runs e WHERE e.period_id = a.id)
+    OR EXISTS (SELECT 1 FROM journal_entries e WHERE e.period_id = a.period_id AND (e.company_id = a.company_id OR e.company_id IS NULL)))::boolean AS used
+FROM accounting_periods a WHERE a.id = $1 AND a.company_id = $2
+`
+
+type PeriodInUseParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// Whether anything refers to the month of a company.
+func (q *Queries) PeriodInUse(ctx context.Context, arg PeriodInUseParams) (bool, error) {
+	row := q.db.QueryRow(ctx, periodInUse, arg.ID, arg.CompanyID)
+	var used bool
+	err := row.Scan(&used)
+	return used, err
 }
 
 const periodRangeConflict = `-- name: PeriodRangeConflict :one

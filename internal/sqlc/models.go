@@ -3439,6 +3439,14 @@ type LandedCost struct {
 	UpdatedAt        pgtype.Timestamp `json:"updated_at"`
 }
 
+type LedgerException struct {
+	JeID       int64              `json:"je_id"`
+	Kind       string             `json:"kind"`
+	Reason     string             `json:"reason"`
+	AcceptedBy int64              `json:"accepted_by"`
+	AcceptedAt pgtype.Timestamptz `json:"accepted_at"`
+}
+
 type LegalHold struct {
 	ID          int64              `json:"id"`
 	CompanyID   int64              `json:"company_id"`

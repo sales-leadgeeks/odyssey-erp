@@ -79,6 +79,12 @@ GROUP BY acc.code, acc.name;
 SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
 FROM accounting_periods ap WHERE ap.id = $1;
 
+-- name: VarPeriodNames :many
+-- The months that the rules of a company name, whoever keeps them.
+SELECT DISTINCT ap.id, p.code::text AS name
+FROM variance_rules r JOIN accounting_periods ap ON ap.id IN (r.base_period_id, r.compare_period_id) JOIN periods p ON p.id = ap.period_id
+WHERE r.company_id = @company_id;
+
 -- name: VarListPeriods :many
 -- The months of a company, and those of the ledger that it does not keep, from whoever does. Amounts are
 -- filtered by company when aggregated.

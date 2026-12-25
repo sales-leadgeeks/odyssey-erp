@@ -319,7 +319,7 @@ FROM periods WHERE id=$1 FOR UPDATE`, periodID).
 func (r *txRepository) GetNextOpenPeriodAfter(ctx context.Context, companyID int64, date time.Time) (periods.Period, error) {
 	var p periods.Period
 	err := r.tx.QueryRow(ctx, `SELECT id, code, start_date, end_date, status, closed_at, locked_by, created_at, updated_at
-FROM periods WHERE start_date >= $1 AND ledger_period_status(id,ARRAY[$2::bigint])='OPEN' ORDER BY start_date ASC LIMIT 1`, date, companyID).
+FROM periods WHERE start_date >= $1 AND id=ledger_period_of($2,start_date) AND ledger_period_status(id,ARRAY[$2::bigint])='OPEN' ORDER BY start_date ASC LIMIT 1`, date, companyID).
 		Scan(&p.ID, &p.Code, &p.StartDate, &p.EndDate, &p.Status, &p.ClosedAt, &p.LockedBy, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

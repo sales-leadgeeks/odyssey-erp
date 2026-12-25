@@ -368,7 +368,7 @@ type Entry struct {
 // OpenPeriod returns the ledger period of a date, unless the company has closed it or nobody keeps it.
 func OpenPeriod(ctx context.Context, db querier, company int64, date time.Time) (int64, error) {
 	var period int64
-	err := db.QueryRow(ctx, `SELECT p.id FROM periods p WHERE p.start_date<=$2 AND p.end_date>=$2 AND ledger_period_status(p.id,ARRAY[$1::bigint])='OPEN' AND ledger_period_kept(p.id) ORDER BY p.id DESC LIMIT 1`, company, date).Scan(&period)
+	err := db.QueryRow(ctx, `SELECT p.id FROM periods p WHERE p.id=ledger_period_of($1,$2::date) AND ledger_period_status(p.id,ARRAY[$1::bigint])='OPEN' AND ledger_period_kept(p.id)`, company, date).Scan(&period)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, accountingshared.ErrInvalidPeriod
 	}

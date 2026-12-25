@@ -55,7 +55,7 @@ func (r *Repository) BankAccounts(ctx context.Context, companyID int64) ([]BankA
 
 // openPeriod returns the accounting period that a company can post a day to.
 func openPeriod(ctx context.Context, q rowQuerier, companyID int64, day time.Time) (id int64, err error) {
-	err = q.QueryRow(ctx, `SELECT p.id FROM periods p WHERE p.start_date<=$1::date AND p.end_date>=$1::date AND ledger_period_status(p.id,ARRAY[$2::bigint])='OPEN' ORDER BY p.id DESC LIMIT 1`, day, companyID).Scan(&id)
+	err = q.QueryRow(ctx, `SELECT p.id FROM periods p WHERE p.id=ledger_period_of($2,$1::date) AND ledger_period_status(p.id,ARRAY[$2::bigint])='OPEN'`, day, companyID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = invalid("Tidak ada periode akuntansi yang terbuka untuk "+day.Format(time.DateOnly), "No accounting period is open for "+day.Format(time.DateOnly))
 	}

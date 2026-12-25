@@ -86,6 +86,12 @@
                                 <small class="muted">Tidak tersedia</small>
                             {{ end }}
                         {{ end }}
+                        {{ if and (not $row.HasRun) (eq $row.Period.Status "OPEN") (pathAllowed "POST /accounting/periods/{id}/delete") }}
+                            <form method="post" action="/accounting/periods/{{ $row.Period.ID }}/delete" class="inline-form" data-confirm="Hapus periode ini? / Delete this period?">
+                                <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                <button type="submit" class="btn btn--secondary btn--sm">Hapus / Delete</button>
+                            </form>
+                        {{ end }}
                     </td>
                 </tr>
             {{ end }}

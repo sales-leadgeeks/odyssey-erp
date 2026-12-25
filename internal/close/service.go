@@ -93,6 +93,53 @@ func (s *Service) CreatePeriod(ctx context.Context, in CreatePeriodInput) (Perio
 	return period, nil
 }
 
+// DeletePeriod takes back a month that was added by mistake: an open one that nothing refers to.
+func (s *Service) DeletePeriod(ctx context.Context, companyID, id, actorID int64) error {
+	return s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		period, err := s.repo.LoadPeriodForUpdate(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if period.CompanyID != companyID {
+			return ErrPeriodNotFound
+		}
+		if period.Status != PeriodStatusOpen {
+			return ErrPeriodInUse
+		}
+		if err := s.repo.DeletePeriod(ctx, tx, period); err != nil {
+			return err
+		}
+		return s.record(ctx, tx, "period.delete", actorID, "period", id, map[string]any{"company_id": companyID, "name": period.Name, "start_date": period.StartDate.Format(time.DateOnly), "end_date": period.EndDate.Format(time.DateOnly)})
+	})
+}
+
+// Problems lists the entries of a month that need attention before it can be closed for good.
+func (s *Service) Problems(ctx context.Context, companyID int64, period Period) ([]integrity.Problem, error) {
+	return integrity.Check(ctx, s.repo.pool, companyID, period.PeriodID)
+}
+
+// AcceptEntries leaves the entries of a month as they are that need attention now, and says why. Some
+// cannot be corrected: what is wrong with them is also what keeps them from being voided or reversed.
+func (s *Service) AcceptEntries(ctx context.Context, in TransitionInput) error {
+	if in.ActorID == 0 {
+		return errors.New("close: actor required")
+	}
+	if in.Reason = strings.TrimSpace(in.Reason); in.Reason == "" {
+		return ErrReasonRequired
+	}
+	return s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		run, period, err := s.lockRun(ctx, tx, in.CompanyID, in.RunID)
+		if err != nil {
+			return err
+		}
+		accepted, err := integrity.Accept(ctx, tx, in.CompanyID, period.PeriodID, in.ActorID, in.Reason)
+		if err != nil || len(accepted) == 0 {
+			return err
+		}
+		return s.record(ctx, tx, "period.accept_entries", in.ActorID, "close_run", run.ID, map[string]any{"period_id": period.ID, "company_id": in.CompanyID, "reason": in.Reason, "entries": accepted})
+	})
+}
+
 // StartCloseRun creates a new close run for a period and seeds default checklist items.
 func (s *Service) StartCloseRun(ctx context.Context, in StartCloseRunInput) (CloseRun, error) {
 	if in.CompanyID == 0 || in.PeriodID == 0 || in.ActorID == 0 {
@@ -319,7 +366,7 @@ func (s *Service) HardClose(ctx context.Context, in TransitionInput) (Period, er
 		}
 		if len(problems) > 0 {
 			indonesian, english := integrity.Describe(problems)
-			return shared.NewValidationError("", "Perbaiki dahulu jurnal bulan ini. "+indonesian+" / Correct the entries of this month first. "+english)
+			return shared.NewValidationError("", "Perbaiki dahulu jurnal bulan ini, atau terima dengan alasan. "+indonesian+" / Correct the entries of this month first, or accept them with a reason. "+english)
 		}
 		return s.repo.UpdateRunStatus(ctx, tx, run.ID, RunStatusCompleted)
 	})
@@ -402,6 +449,8 @@ var registerMessages = sync.OnceFunc(func() {
 		ErrChecklistIncomplete:    "Selesaikan semua checklist sebelum hard close.",
 		ErrActiveRunExists:        "Periode ini sudah memiliki close run. Lanjutkan atau batalkan dahulu.",
 		ErrOtherCalendar:          "Perusahaan lain memakai tanggal periode yang berbeda untuk hari-hari ini. Pakai tanggal yang sama. / Another company uses other period dates for these days. Use the same dates.",
+		ErrPeriodInUse:            "Periode ini sudah dipakai dan tidak dapat dihapus. / This period is in use and cannot be deleted.",
+		ErrPeriodTooLong:          "Satu periode paling lama 366 hari. / A period has 366 days at most.",
 		ErrPeriodTransition:       "Status periode sudah berubah. Muat ulang halaman.",
 		ErrRunNotCancellable:      "Hanya close run yang periodenya masih terbuka yang dapat dibatalkan.",
 		ErrReasonRequired:         "Alasan wajib diisi.",

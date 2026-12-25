@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -29,6 +31,7 @@ func TestLedgerIntegrity(t *testing.T) {
 	other, _, _ := f.company("B")
 	controller := f.user("controller", company, "finance.period.close")
 	f.user("clerk", company, "finance.gl.view")
+	f.exec(`UPDATE rbac_user_role_assignments SET valid_from=NOW()-INTERVAL '90 days',valid_to=NOW()-INTERVAL '60 days' WHERE user_id=$1`, f.user("former", company, "finance.period.close"))
 	f.user("stranger", other, "finance.period.close")
 	period, ledger := f.period(company, 2093, 1)
 	account := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'x','ASSET') RETURNING id`, "7"+f.suffix[8:])
@@ -58,6 +61,7 @@ func TestLedgerIntegrity(t *testing.T) {
 	for _, m := range notices {
 		require.NotEqual(t, f.id(`SELECT id FROM users WHERE email=$1`, f.email("clerk")), m.RecipientID)
 		require.NotEqual(t, f.id(`SELECT id FROM users WHERE email=$1`, f.email("stranger")), m.RecipientID)
+		require.NotEqual(t, f.id(`SELECT id FROM users WHERE email=$1`, f.email("former")), m.RecipientID, "their role has ended")
 		if m.RecipientID == controller {
 			mine = append(mine, m)
 		}
@@ -73,9 +77,20 @@ func TestLedgerIntegrity(t *testing.T) {
 	_, err = service.HardClose(t.Context(), in)
 	require.ErrorContains(t, err, "without lines: "+empty)
 	require.Equal(t, "OPEN", f.text(`SELECT status::text FROM accounting_periods WHERE id=$1`, period))
-	_, page := f.signIn("controller").tell("/close-runs/"+f.text(`SELECT id::text FROM period_close_runs WHERE period_id=$1`, period)+"/hard-close", nil)
+	c, at := f.signIn("controller"), "/close-runs/"+f.text(`SELECT id::text FROM period_close_runs WHERE period_id=$1`, period)
+	_, page := c.tell(at+"/hard-close", nil)
 	require.Contains(t, page, "Correct the entries of this month first")
-	f.exec(`UPDATE journal_entries SET status='VOID' WHERE period_id=$1 AND number::text=ANY($2)`, ledger, []string{unbalanced, empty, foreign, outside})
+	require.Contains(t, page, "Entries that need attention")
+
+	// They cannot be voided or reversed, so somebody accepts them, and says why.
+	_, page = c.tell(at+"/accept-entries", url.Values{"reason": {" "}})
+	require.Contains(t, page, "Alasan wajib diisi")
+	f.signIn("stranger").do(http.MethodPost, at+"/accept-entries", url.Values{"reason": {"x"}}, nil)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM ledger_exceptions x JOIN journal_entries e ON e.id=x.je_id WHERE e.period_id=$1`, ledger))
+	_, page = c.tell(at+"/accept-entries", url.Values{"reason": {"from the old system"}})
+	require.NotContains(t, page, "Entries that need attention")
+	require.Contains(t, f.text(`SELECT meta::text FROM audit_logs WHERE action='period.accept_entries' AND actor_id=$1`, controller), unbalanced+" UNBALANCED")
+	require.Equal(t, "from the old system", f.text(`SELECT DISTINCT x.reason FROM ledger_exceptions x JOIN journal_entries e ON e.id=x.je_id WHERE e.period_id=$1`, ledger))
 	_, err = service.HardClose(t.Context(), in)
 	require.NoError(t, err)
 
@@ -84,6 +99,7 @@ func TestLedgerIntegrity(t *testing.T) {
 	f.exec(`UPDATE journal_entries SET posted_at='2093-02-04' WHERE period_id=$1`, ledger)
 	found, err = integrity.Check(t.Context(), f.pool, company, 0)
 	require.NoError(t, err)
-	require.Len(t, found, 1)
+	require.Len(t, found, 1, "what was accepted stays accepted, what is new does not")
 	require.Equal(t, "LATE", found[0].Kind)
+	require.EqualValues(t, 5, found[0].Entries)
 }

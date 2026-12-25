@@ -80,7 +80,7 @@ func (s *Service) RunMonthlyDepreciation(ctx context.Context, month time.Time) (
 	}
 	month = time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
 	rows, err := s.db.Query(ctx, `SELECT a.id,a.company_id,p.id
- FROM fixed_assets a JOIN fixed_asset_categories c ON c.id=a.category_id JOIN periods p ON $1 BETWEEN p.start_date AND p.end_date
+ FROM fixed_assets a JOIN fixed_asset_categories c ON c.id=a.category_id JOIN periods p ON p.id=ledger_period_of(a.company_id,$1::date)
  WHERE a.status='ACTIVE' AND a.in_service_date <= $1 AND (a.last_depreciated_on IS NULL OR a.last_depreciated_on < $1) AND ledger_period_status(p.id,ARRAY[a.company_id])='OPEN'`, month)
 	if err != nil {
 		return 0, err
@@ -221,7 +221,7 @@ func (s *Service) Dispose(ctx context.Context, in DisposeInput) error {
 	// re-check it under the period lock, which a concurrent close also takes.
 	var periodID int64
 	var state string
-	periodErr := s.db.QueryRow(ctx, `SELECT id,ledger_period_status(id,ARRAY[$2::bigint]) FROM periods WHERE $1 BETWEEN start_date AND end_date ORDER BY start_date, id LIMIT 1`, date, in.CompanyID).Scan(&periodID, &state)
+	periodErr := s.db.QueryRow(ctx, `SELECT id,ledger_period_status(id,ARRAY[$2::bigint]) FROM periods WHERE id=ledger_period_of($2,$1::date)`, date, in.CompanyID).Scan(&periodID, &state)
 	switch {
 	case errors.Is(periodErr, pgx.ErrNoRows):
 		periodErr = ErrNoOpenPeriod

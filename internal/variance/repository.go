@@ -198,6 +198,16 @@ func (r *Repository) ListPeriods(ctx context.Context, companyID int64) ([]Period
 	return periods, nil
 }
 
+// PeriodNames names the periods of the rules of a company, whoever keeps them.
+func (r *Repository) PeriodNames(ctx context.Context, companyID int64) (map[int64]string, error) {
+	rows, err := r.queries.VarPeriodNames(ctx, companyID)
+	names := make(map[int64]string, len(rows))
+	for _, row := range rows {
+		names[row.ID] = row.Name
+	}
+	return names, err
+}
+
 // LoadAccountingPeriod resolves ledger period id.
 func (r *Repository) LoadAccountingPeriod(ctx context.Context, id int64) (PeriodView, error) {
 	row, err := r.queries.VarLoadAccountingPeriod(ctx, id)

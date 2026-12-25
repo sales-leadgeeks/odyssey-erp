@@ -93,6 +93,24 @@
     </div>
 </section>
 
+{{ if $data.Problems }}
+<section class="card" aria-labelledby="problems">
+    <h2 id="problems">Jurnal yang perlu diperiksa / Entries that need attention</h2>
+    <p>{{ $data.Problems }}</p>
+    {{ if ne $run.Status "CANCELLED" }}
+    <p class="muted">Perbaiki jurnal itu, atau terima apa adanya bila tidak dapat diperbaiki. Selama belum, bulan ini tidak dapat ditutup permanen. / Correct them, or accept them as they are if they cannot be corrected. Until then the month cannot be closed for good.</p>
+    <form method="post" action="/close-runs/{{ $run.ID }}/accept-entries" class="form-grid">
+        <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+        <label class="form-group">
+            <span class="form-label">Alasan menerima apa adanya / Reason for accepting them</span>
+            <input class="form-input" type="text" name="reason" maxlength="500" required>
+        </label>
+        <button type="submit" class="btn btn--secondary">Terima jurnal ini / Accept these entries</button>
+    </form>
+    {{ end }}
+</section>
+{{ end }}
+
 <section class="card">
     <h2>Aksi Periode</h2>
     <div class="close-actions">
