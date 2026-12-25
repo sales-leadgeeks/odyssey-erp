@@ -27,6 +27,13 @@ func TestAccountsOfAutomaticPostingsCanBeChosen(t *testing.T) {
 		return fmt.Sprint(f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,$1,$2::account_type,$3) RETURNING id`, code+f.suffix[8:], kind, owner))
 	}
 	bank, private, sales := account("BANK", "ASSET", nil), account("OWN", "ASSET", company), account("SALES", "REVENUE", nil)
+	// Other tests of this database post through them.
+	kept := "kept" + f.suffix[8:]
+	f.exec(`CREATE TABLE ` + kept + ` AS SELECT module,key,account_id FROM account_mappings`)
+	t.Cleanup(func() {
+		_, err := f.pool.Exec(context.Background(), `DELETE FROM account_mappings; INSERT INTO account_mappings(module,key,account_id) SELECT * FROM `+kept+`; DROP TABLE `+kept)
+		require.NoError(t, err)
+	})
 	f.exec(`DELETE FROM account_mappings WHERE key='ar.payment.cash'`)
 	mapped := func() string {
 		return f.text(`SELECT COALESCE((SELECT account_id::text FROM account_mappings WHERE module='AR' AND key='ar.payment.cash'),'')`)

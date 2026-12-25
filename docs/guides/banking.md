@@ -73,6 +73,10 @@ unless the bank gave them one number. The same rows are recognised in another fi
 when the reference is the same there, and so are those that an earlier release imported.
 Look at the preview: a payment that is wrongly shown as known can be recorded by hand.
 
+`/accounting/banks/statements` lists the statements of all accounts of the company. "Mark as checked" there says that
+somebody has compared a statement with the bank; it changes no transaction, and its import cannot be undone any more. Its
+import leads to the page of the account: there is one way to import a statement.
+
 Bank feeds use the same import, with the number of their provider. They never post and
 never reconcile.
 
@@ -82,5 +86,3 @@ or undo an import.
 ## Known limits
 
 - A reconciliation cannot be taken back on the page.
-- `/accounting/banks/statements` is an older, separate worksheet: it takes the first bank
-  account of the company, and does not know what was imported before.

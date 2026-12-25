@@ -267,11 +267,12 @@ var recordForms = []recordForm{
 		"policy_id": ownedBy("approval_policies"),
 	}},
 	{"/accounting", []string{"accounting", "accounting/accounts", "accounting/banks", "accounting/journals"}, map[string]string{
-		"account_id":     ownedBy("accounts"),
-		"category_id":    ownedBy("fixed_asset_categories"),
-		"cost_center_id": ownedBy("cost_centers"),
-		"department_id":  ownedBy("departments"),
-		"parent_id":      ownedBy("accounts"),
+		"account_id":      ownedBy("accounts"),
+		"bank_account_id": ownedBy("bank_accounts"),
+		"category_id":     ownedBy("fixed_asset_categories"),
+		"cost_center_id":  ownedBy("cost_centers"),
+		"department_id":   ownedBy("departments"),
+		"parent_id":       ownedBy("accounts"),
 	}},
 	{"/api/freight", []string{"freight"}, map[string]string{
 		"carrier_id":     ownedBy("carriers"),

@@ -102,7 +102,7 @@ func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, c
 	// Services
 	accountService := accounts.NewService(accountRepo)
 	journalService := journals.NewService(journalRepo, audit, guard)
-	bankService := banks.NewService(banks.NewRepository(db))
+	bankService := banks.NewService(db)
 	assetRepo := assets.NewRepository(db)
 	assetService := assets.NewService(assetRepo)
 	dimRepo := dimensions.NewRepository(db)

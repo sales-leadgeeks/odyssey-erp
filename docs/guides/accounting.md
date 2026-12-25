@@ -38,7 +38,7 @@ part of `v0.10-core`.
   is that of the control account. Not possible yet: invoices in a foreign currency, invoices
   whose payment had tax withheld, and paying back by hand what a payment provider settled. Not
   part of `v0.10-core`.
-- Reconciliation and statement import are managed under `/accounting/banks`.
+- Statements are imported and matched at their account, under `/finance/banking/accounts`; `/accounting/banks/statements` lists them.
 - Use the reports at `/accounting/trial-balance`, `/accounting/pnl`,
   `/accounting/balance-sheet`, `/accounting/cash-flow`, and `/accounting/budget`.
   These reports are for the active company; see

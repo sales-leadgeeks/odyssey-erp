@@ -1,76 +1,34 @@
-{{ define "pages/accounting/bank_reconciliation.html" }}
-{{ template "layouts/base.html" . }}
-{{ end }}
-
-{{ define "title" }}Bank Reconciliation{{ end }}
-
+{{ define "pages/accounting/bank_reconciliation.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
+{{ $s := .Data.Statement }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
-            <h1 class="page-title">Bank Reconciliation</h1>
-            <p class="page-subtitle">
-                Statement Date: {{ .Data.Statement.StatementDate.Format "02 Jan 2006" }} |
-                Closing Balance: {{ .Data.Statement.EndingBalance | formatCurrency $.Data.Statement.Currency }}
-            </p>
+            <h1 class="page-title">Mutasi bank / Bank statement</h1>
+            <p class="page-subtitle"><span data-verbatim>{{ $s.Account }}</span> · <span>{{ formatDate $s.Day }}</span> · <span>Masuk / In</span> <span>{{ formatCurrency $s.Currency $s.In }}</span> · <span>Keluar / Out</span> <span>{{ formatCurrency $s.Currency $s.Out }}</span></p>
         </div>
         <div class="page-header__actions">
-            {{ if ne .Data.Statement.Status "RECONCILED" }}
-            <form action="/accounting/banks/statements/{{ .Data.Statement.ID }}/confirm" method="post">
+            <a class="btn btn--secondary" href="/finance/banking/accounts/{{ $s.AccountID }}">Buka rekening / Open the account</a>
+            {{ if $s.Checked }}<span class="badge badge--success">Sudah diperiksa / Checked</span>
+            {{ else }}<form action="/accounting/banks/statements/{{ $s.ID }}/confirm" method="post">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-                <button type="submit" class="btn btn--primary">Confirm Statement</button>
-            </form>
-            {{ else }}
-            {{ template "partials/ui/status_badge.html" "RECONCILED" }}
-            {{ end }}
+                <button type="submit" class="btn btn--primary">Tandai sudah diperiksa / Mark as checked</button>
+            </form>{{ end }}
         </div>
     </header>
-
-    <div class="card card-table table-responsive mt-6">
-        <table class="table" aria-label="Bank reconciliation entries">
-            <thead>
-                <tr>
-                    <th>Date</th>
-                    <th>Description</th>
-                    <th class="numeric-right">Amount</th>
-                    <th>Reference</th>
-                    <th>Match Status</th>
-                    <th>Matched Doc</th>
-                </tr>
-            </thead>
-            <tbody>
-                {{ range .Data.Lines }}
-                <tr>
-                    <td>{{ .TrxDate.Format "02 Jan 2006" }}</td>
-                    <td>{{ .Description }}</td>
-                    <td class="numeric-right {{ if gt (.Amount | toFloat) 0.0 }}text-success{{ else }}text-danger{{ end }}">
-                        {{ .Amount | formatCurrency $.Data.Statement.Currency }}
-                    </td>
-                    <td>{{ .ReferenceNumber }}</td>
-                    <td>
-                        {{ if eq .Status "MATCHED" }}
-                        {{ template "partials/ui/status_badge.html" "MATCHED" }}
-                        {{ else if eq .Status "SUGGESTED" }}
-                        {{ template "partials/ui/status_badge.html" "SUGGESTED" }}
-                        {{ else }}
-                        <span class="badge badge-muted">Unmatched</span>
-                        {{ end }}
-                    </td>
-                    <td>
-                        {{ if .MatchedDocType }}
-                        <span class="text-primary font-medium">{{ .MatchedDocType }} {{ if .MatchedDocID }}#{{ .MatchedDocID }}{{ end }}</span>
-                        {{ else }}
-                        <span class="text-muted">-</span>
-                        {{ end }}
-                    </td>
-                </tr>
-                {{ else }}
-                <tr>
-                    <td colspan="6" class="table-empty">No transactions in this statement.</td>
-                </tr>
-                {{ end }}
-            </tbody>
-        </table>
+    <div class="page-content">
+        <p class="mb-6">Transaksi dijurnal dan dicocokkan di halaman rekeningnya. Tanda di sini hanya mencatat bahwa mutasi ini sudah dibandingkan dengan bank; impornya tidak dapat dibatalkan lagi. / Transactions are posted and matched on the page of the account. The mark here only says that this statement was compared with the bank; its import cannot be undone any more.</p>
+        <section class="card">
+            <div class="table-wrap"><table class="table" aria-label="Baris mutasi / Rows of the statement">
+                <thead><tr><th>Tanggal / Date</th><th>Keterangan / Description</th><th>Referensi / Reference</th><th class="numeric-right">Jumlah / Amount</th><th>Faktur yang diusulkan / Proposed invoice</th></tr></thead>
+                <tbody>{{ range .Data.Lines }}<tr>
+                    <td>{{ formatDate .Day }}</td><td data-verbatim>{{ .Description }}</td><td data-verbatim>{{ .Reference }}</td>
+                    <td class="numeric-right {{ if .Out }}text-danger{{ else }}text-success{{ end }}">{{ formatCurrency $s.Currency .Amount }}</td>
+                    <td>{{ if .Invoice }}<a href="/finance/ar/invoices/{{ .Invoice }}">{{ .InvoiceNo }}</a>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="5" class="table-empty">Tidak ada baris / No rows</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
     </div>
 </div>
 {{ end }}

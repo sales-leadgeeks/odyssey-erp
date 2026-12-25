@@ -1,212 +1,117 @@
 package banks
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
+
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
-type Renderer interface {
-	Render(w http.ResponseWriter, name string, data view.TemplateData) error
-}
-
-type SessionManager interface {
-	Put(ctx context.Context, key string, val any)
-}
-
+// Handler serves the pages of statements.
 type Handler struct {
-	logger   *slog.Logger
-	service  *Service
-	renderer Renderer
-	csrf     *shared.CSRFManager
+	logger    *slog.Logger
+	service   *Service
+	templates *view.Engine
+	csrf      *shared.CSRFManager
 }
 
-func NewHandler(logger *slog.Logger, service *Service, renderer Renderer, csrf *shared.CSRFManager) *Handler {
-	return &Handler{
-		logger:   logger,
-		service:  service,
-		renderer: renderer,
-		csrf:     csrf,
-	}
+// NewHandler returns a handler.
+func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager) *Handler {
+	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf}
 }
 
-// csrfToken issues the token the statement import and reconciliation forms
-// post back. Without it those forms render an empty field and every submit is
-// rejected by the CSRF middleware.
-func (h *Handler) csrfToken(r *http.Request) string {
-	if h.csrf == nil {
-		return ""
-	}
-	token, _ := h.csrf.EnsureToken(r.Context(), shared.SessionFromContext(r.Context()))
-	return token
-}
-
+// MountRoutes registers the routes below /accounting/banks.
 func (h *Handler) MountRoutes(r chi.Router) {
-	r.Get("/statements", h.listStatements)
-	r.Post("/statements/import", h.importStatement)
-	r.Get("/statements/{id}", h.viewStatement)
-	r.Post("/statements/{id}/confirm", h.confirmStatement)
+	r.Get("/statements", h.list)
+	r.Post("/statements/import", h.importElsewhere)
+	r.Get("/statements/{id}", h.show)
+	r.Post("/statements/{id}/confirm", h.check)
 }
 
-func companyID(r *http.Request) int64 {
-	id, _ := shared.CompanyIDFromContext(r.Context())
-	return id
-}
+const statementsPath = "/accounting/banks/statements"
 
-func (h *Handler) confirmStatement(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil {
-		http.Error(w, "Invalid statement ID", http.StatusBadRequest)
-		return
-	}
-
-	err = h.service.ConfirmStatement(r.Context(), companyID(r), id)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, ErrNotFound) {
 		shared.WriteHTTPError(w, http.StatusNotFound, "")
 		return
 	}
-	if err != nil {
-		h.logger.Error("confirm statement", slog.Any("error", err))
-		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
-		return
-	}
-
-	http.Redirect(w, r, "/accounting/banks/statements/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
+	h.logger.ErrorContext(r.Context(), "bank statements", slog.String("path", r.URL.Path), slog.Any("error", err))
+	shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 }
 
-func (h *Handler) listStatements(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) render(w http.ResponseWriter, r *http.Request, page, title string, data map[string]any) {
 	sess := shared.SessionFromContext(r.Context())
-	if sess == nil {
-		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
-		return
+	token, _ := h.csrf.EnsureToken(r.Context(), sess)
+	var flash *shared.FlashMessage
+	if sess != nil {
+		flash = sess.PopFlash()
 	}
-	companyID, err := strconv.ParseInt(sess.Get("company_id"), 10, 64)
-	if err != nil || companyID <= 0 {
-		http.Error(w, "Active company is required", http.StatusBadRequest)
-		return
-	}
-	accountID, err := h.service.BankAccountIDForCompany(r.Context(), companyID)
-	if errors.Is(err, ErrNoBankAccount) {
-		h.renderStatements(w, r, nil)
-		return
-	}
-	if err != nil {
-		h.logger.Error("find bank account for statements", slog.Any("error", err), slog.Int64("company_id", companyID))
-		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
-		return
-	}
-
-	statements, err := h.service.ListStatements(r.Context(), accountID, 50, 0)
-	if err != nil {
-		h.logger.Error("list statements", slog.Any("error", err))
-		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
-		return
-	}
-
-	h.renderStatements(w, r, statements)
-}
-
-func (h *Handler) renderStatements(w http.ResponseWriter, r *http.Request, statements []BankStatement) {
-	data := view.TemplateData{
-		Title:       "Bank Statements",
-		CurrentPath: "/accounting/banks/statements",
-		CSRFToken:   h.csrfToken(r),
-		Data: map[string]any{
-			"Statements": statements,
-		},
-	}
-	if err := h.renderer.Render(w, "pages/accounting/bank_statements.html", data); err != nil {
-		h.logger.Error("render bank statements", slog.Any("error", err))
+	if err := h.templates.Render(w, page, view.TemplateData{Title: title, CurrentPath: statementsPath, CSRFToken: token, Flash: flash, Data: data}); err != nil {
+		h.fail(w, r, err)
 	}
 }
 
-func (h *Handler) importStatement(w http.ResponseWriter, r *http.Request) {
-	err := r.ParseMultipartForm(10 << 20) // 10MB
+func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
+	company, _ := shared.CompanyIDFromContext(r.Context())
+	statements, err := h.service.Statements(r.Context(), company, 0)
 	if err != nil {
-		http.Error(w, "Invalid form data", http.StatusBadRequest)
+		h.fail(w, r, err)
 		return
 	}
-
-	file, _, err := r.FormFile("statement_csv")
+	accounts, err := h.service.Accounts(r.Context(), company)
 	if err != nil {
-		http.Error(w, "CSV file is required", http.StatusBadRequest)
+		h.fail(w, r, err)
 		return
 	}
-	defer file.Close()
-
-	sess := shared.SessionFromContext(r.Context())
-	companyID, _ := strconv.ParseInt(sess.Get("company_id"), 10, 64)
-	accountID, err := h.service.BankAccountIDForCompany(r.Context(), companyID)
-	if err != nil {
-		h.logger.Error("find bank account", slog.Any("error", err), slog.Int64("company_id", companyID))
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
-	}
-
-	dateStr := r.FormValue("statement_date")
-	statementDate, err := time.Parse("2006-01-02", dateStr)
-	if err != nil {
-		statementDate = time.Now()
-	}
-
-	lines, err := ParseCSV(file)
-	if err != nil {
-		h.logger.Warn("parse csv", slog.Any("error", err))
-		shared.WriteHTTPError(w, http.StatusBadRequest, importMessage(err))
-		return
-	}
-
-	stmtID, err := h.service.ImportStatement(r.Context(), accountID, statementDate, lines)
-	if err != nil {
-		h.logger.Error("import statement", slog.Any("error", err))
-		http.Error(w, "Failed to import statement", http.StatusInternalServerError)
-		return
-	}
-
-	http.Redirect(w, r, "/accounting/banks/statements/"+strconv.FormatInt(stmtID, 10), http.StatusSeeOther)
+	h.render(w, r, "pages/accounting/bank_statements.html", "Mutasi bank / Bank statements", map[string]any{"Statements": statements, "Accounts": accounts})
 }
 
-func (h *Handler) viewStatement(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := strconv.ParseInt(idStr, 10, 64)
+// importElsewhere leads to the page of the account, where the file is compared with what is there already.
+func (h *Handler) importElsewhere(w http.ResponseWriter, r *http.Request) {
+	path := "/finance/banking/accounts"
+	if id, err := strconv.ParseInt(r.FormValue("bank_account_id"), 10, 64); err == nil && id > 0 {
+		path += "/" + strconv.FormatInt(id, 10)
+	}
+	h.leave(w, r, path, "Pilih berkasnya di sini, pada rekeningnya. / Choose the file here, at its account.")
+}
+
+func (h *Handler) leave(w http.ResponseWriter, r *http.Request, path, message string) {
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: message})
+	}
+	http.Redirect(w, r, path, http.StatusSeeOther)
+}
+
+func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
+	company, _ := shared.CompanyIDFromContext(r.Context())
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	found, err := h.service.Statements(r.Context(), company, max(id, 1))
+	if err == nil && len(found) == 0 {
+		err = ErrNotFound
+	}
 	if err != nil {
-		http.Error(w, "Invalid statement ID", http.StatusBadRequest)
+		h.fail(w, r, err)
 		return
 	}
-
-	stmt, err := h.service.GetStatement(r.Context(), companyID(r), id)
+	lines, err := h.service.Lines(r.Context(), company, id)
 	if err != nil {
-		h.logger.Error("get statement", slog.Any("error", err))
-		shared.WriteErrorStatus(w, http.StatusNotFound, err)
+		h.fail(w, r, err)
 		return
 	}
+	h.render(w, r, "pages/accounting/bank_reconciliation.html", "Mutasi bank / Bank statement", map[string]any{"Statement": found[0], "Lines": lines})
+}
 
-	lines, err := h.service.ListStatementLines(r.Context(), id)
-	if err != nil {
-		h.logger.Error("list lines", slog.Any("error", err))
-		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+func (h *Handler) check(w http.ResponseWriter, r *http.Request) {
+	identity, _ := shared.IdentityFromContext(r.Context())
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err := h.service.Check(r.Context(), identity.CompanyID, identity.UserID, id); err != nil {
+		h.fail(w, r, err)
 		return
 	}
-
-	data := view.TemplateData{
-		Title:       "Bank Reconciliation",
-		CurrentPath: "/accounting/banks/statements",
-		CSRFToken:   h.csrfToken(r),
-		Data: map[string]any{
-			"Statement": stmt,
-			"Lines":     lines,
-		},
-	}
-	if err := h.renderer.Render(w, "pages/accounting/bank_reconciliation.html", data); err != nil {
-		h.logger.Error("render bank reconciliation", slog.Any("error", err))
-	}
+	h.leave(w, r, statementsPath+"/"+strconv.FormatInt(id, 10), "Mutasi ditandai sudah diperiksa / The statement is marked as checked")
 }

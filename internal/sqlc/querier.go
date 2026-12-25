@@ -140,8 +140,6 @@ type Querier interface {
 	CreateBankConnectionAccount(ctx context.Context, arg CreateBankConnectionAccountParams) (BankConnectionAccount, error)
 	CreateBankFeedEvent(ctx context.Context, arg CreateBankFeedEventParams) (BankFeedEvent, error)
 	CreateBankFeedSyncRun(ctx context.Context, arg CreateBankFeedSyncRunParams) (BankFeedSyncRun, error)
-	CreateBankStatement(ctx context.Context, arg CreateBankStatementParams) (BankStatement, error)
-	CreateBankStatementLine(ctx context.Context, arg CreateBankStatementLineParams) (BankStatementLine, error)
 	CreateBranch(ctx context.Context, arg CreateBranchParams) (Branch, error)
 	// ═══════════════════════════════════════════════════════════════════════════
 	// CARRIERS & RATE CARDS
@@ -258,7 +256,6 @@ type Querier interface {
 	DeactivateRateCard(ctx context.Context, arg DeactivateRateCardParams) error
 	DeadLetterExhaustedOutboxCommands(ctx context.Context) (int64, error)
 	DeleteAccountingPeriod(ctx context.Context, arg DeleteAccountingPeriodParams) error
-	DeleteBankStatement(ctx context.Context, id int64) error
 	DeleteContractPriceLines(ctx context.Context, contractID int64) error
 	DeleteDocument(ctx context.Context, id int64) error
 	DeleteDocumentLink(ctx context.Context, id int64) error
@@ -302,9 +299,6 @@ type Querier interface {
 	EstimateLots(ctx context.Context, arg EstimateLotsParams) error
 	FilledInBy(ctx context.Context, arg FilledInByParams) ([]int64, error)
 	FindProductChoices(ctx context.Context, arg FindProductChoicesParams) ([]FindProductChoicesRow, error)
-	// The balance view also counts credit notes and allocations of one payment to
-	// several invoices.
-	FindUnpaidARInvoicesForMatching(ctx context.Context, arg FindUnpaidARInvoicesForMatchingParams) ([]FindUnpaidARInvoicesForMatchingRow, error)
 	ForecastScenarioBelongsToCompany(ctx context.Context, arg ForecastScenarioBelongsToCompanyParams) (bool, error)
 	FxRateForPeriod(ctx context.Context, arg FxRateForPeriodParams) (FxRateForPeriodRow, error)
 	// The currency of the costs of a receipt, that of its order, and the currency
@@ -342,8 +336,6 @@ type Querier interface {
 	GetBankConnection(ctx context.Context, id int64) (BankConnection, error)
 	GetBankConnectionAccount(ctx context.Context, arg GetBankConnectionAccountParams) (BankConnectionAccount, error)
 	GetBankFeedEvent(ctx context.Context, id int64) (BankFeedEvent, error)
-	GetBankStatement(ctx context.Context, arg GetBankStatementParams) (GetBankStatementRow, error)
-	GetBankStatementLine(ctx context.Context, id int64) (BankStatementLine, error)
 	GetBoardPack(ctx context.Context, id int64) (GetBoardPackRow, error)
 	// =============================================================================
 	// BRANCHES (id, company_id, code, name, address, created_at, updated_at)
@@ -769,8 +761,6 @@ type Querier interface {
 	ListBankAccounts(ctx context.Context, companyID int64) ([]BankAccount, error)
 	ListBankConnectionAccounts(ctx context.Context, connectionID int64) ([]BankConnectionAccount, error)
 	ListBankConnections(ctx context.Context, companyID int64) ([]BankConnection, error)
-	ListBankStatementLines(ctx context.Context, statementID int64) ([]BankStatementLine, error)
-	ListBankStatements(ctx context.Context, arg ListBankStatementsParams) ([]ListBankStatementsRow, error)
 	ListBoardPacks(ctx context.Context, arg ListBoardPacksParams) ([]ListBoardPacksRow, error)
 	ListBudgetsByPeriod(ctx context.Context, arg ListBudgetsByPeriodParams) ([]AccountingBudget, error)
 	// Every filter is nullable: NULL means "any".
@@ -1148,8 +1138,6 @@ type Querier interface {
 	UpdateBankConnectionStatus(ctx context.Context, arg UpdateBankConnectionStatusParams) error
 	UpdateBankFeedEventStatus(ctx context.Context, arg UpdateBankFeedEventStatusParams) error
 	UpdateBankFeedSyncRun(ctx context.Context, arg UpdateBankFeedSyncRunParams) error
-	UpdateBankStatementLineStatus(ctx context.Context, arg UpdateBankStatementLineStatusParams) error
-	UpdateBankStatementStatus(ctx context.Context, arg UpdateBankStatementStatusParams) error
 	UpdateBranch(ctx context.Context, arg UpdateBranchParams) error
 	UpdateCarrierStatus(ctx context.Context, arg UpdateCarrierStatusParams) error
 	UpdateCategory(ctx context.Context, arg UpdateCategoryParams) error

@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/odyssey-erp/odyssey-erp/internal/accounting/banks"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
 
@@ -77,29 +76,6 @@ func TestSplittingAnOperationMakesRoomBehindIt(t *testing.T) {
 	require.Equal(t, "OPEN", f.text(`SELECT status FROM mrp_exceptions WHERE id=$1`, exception))
 	require.Equal(t, http.StatusNoContent, c.sendJSON(http.MethodPost, action, `{"action":"dismiss","comment":"ordered by phone"}`).Code)
 	require.Equal(t, fmt.Sprintf("DISMISSED/%d", planner), f.text(`SELECT status||'/'||resolved_by FROM mrp_exceptions WHERE id=$1`, exception))
-}
-
-func TestBankImportSuggestsTheCompanysOwnInvoice(t *testing.T) {
-	f := newHTTPSuite(t)
-	company, customer, _ := f.company("A")
-	_, stranger, _ := f.company("B")
-	ledger := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Bank','ASSET',$2) RETURNING id`, "B"+f.suffix[4:], company)
-	account := f.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'Main',$2,'IDR',$3) RETURNING id`, company, f.suffix, ledger)
-	invoice := func(customer int64, total float64) int64 {
-		return f.id(`INSERT INTO ar_invoices(number,customer_id,total,status,due_at) VALUES($1,$2,$3,'POSTED',NOW()) RETURNING id`, fmt.Sprintf("BK-%d-%v-%s", customer, total, f.suffix), customer, total)
-	}
-	mine := invoice(customer, 1250.75)
-	invoice(stranger, 1250.75)
-	invoice(stranger, 99.10)
-	repo := banks.NewRepository(f.pool)
-	day := time.Date(2026, 5, 4, 0, 0, 0, 0, time.UTC)
-	statement, err := repo.ImportStatement(t.Context(), account, day, []banks.ParsedStatementLine{
-		{Date: day, Description: "ours", Amount: 1250.75}, {Date: day, Description: "theirs", Amount: 99.10}, {Date: day, Description: "fee", Amount: -5},
-	})
-	require.NoError(t, err)
-	require.NoError(t, repo.ConfirmStatement(t.Context(), company, statement))
-	require.Equal(t, fmt.Sprintf("ours:MATCHED:%d,theirs:UNMATCHED:0,fee:UNMATCHED:0", mine),
-		f.text(`SELECT string_agg(description||':'||status||':'||COALESCE(matched_doc_id,0), ',' ORDER BY id) FROM bank_statement_lines WHERE statement_id=$1`, statement))
 }
 
 func TestRevaluationSeesWhatIsStillOwedInForeignCurrency(t *testing.T) {
