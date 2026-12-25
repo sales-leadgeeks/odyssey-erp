@@ -85,10 +85,10 @@ func (s *Service) PostAPDebitNote(ctx context.Context, input PostAPDebitNoteInpu
 	if note.GoodsReturnGRNID != nil {
 		evt.GoodsReturnID = *note.GoodsReturnGRNID
 	}
-	untax := func(ctx context.Context, tx pgx.Tx, amount fx.Decimal) error {
-		return s.untax(ctx, tx, invoice.ID, &amount, input.PostedBy)
+	untax := func(ctx context.Context, tx pgx.Tx, net fx.Decimal) error {
+		return s.untax(ctx, tx, invoice.ID, &net, input.PostedBy)
 	}
-	if err := s.repo.PostAPDebitNote(ctx, note.ID, invoice.ID, input.PostedBy, note.Total, untax, s.free, func(ctx context.Context, tx pgx.Tx) error {
+	if err := s.repo.PostAPDebitNote(ctx, note.ID, invoice.ID, input.PostedBy, note.Total, note.Subtotal, untax, s.free, func(ctx context.Context, tx pgx.Tx) error {
 		if s.integration == nil {
 			return nil
 		}

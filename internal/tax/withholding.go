@@ -53,6 +53,7 @@ type Deduction struct {
 	Rupiah    fx.Decimal // whole
 	AccountID int64
 	Short     fx.Decimal // of what was due, because the money had left already
+	Day       time.Time  // of the invoice, for what is withheld with it
 
 	event                                             string // PAYMENT, or INVOICE for what is withheld with it
 	base                                              Money
@@ -122,50 +123,50 @@ func holdSupplier(ctx context.Context, tx pgx.Tx, invoiceID int64) error {
 }
 
 // DeductWithInvoice says what is withheld from a posted invoice with a type that is withheld with it: on the day of the
-// invoice, at its rate, and for what is left of it after notes. The caller holds the lock on the invoice.
-func (s *Service) DeductWithInvoice(ctx context.Context, tx pgx.Tx, invoiceID int64) (Deduction, time.Time, error) {
+// invoice (Day), at its rate, and for what is left of it after notes. The caller holds the lock on the invoice.
+func (s *Service) DeductWithInvoice(ctx context.Context, tx pgx.Tx, invoiceID int64) (Deduction, error) {
 	d := Deduction{invoiceID: invoiceID, Amount: fx.MustDecimal("0"), Rupiah: fx.MustDecimal("0"), event: "INVOICE"}
-	var day time.Time
 	if err := holdSupplier(ctx, tx, invoiceID); err != nil {
-		return d, day, err
+		return d, err
 	}
 	var amount, rupiah, base, books string
 	var holds, all bool
 	err := tx.QueryRow(ctx, `SELECT b.company_id,w.id,w.article,i.posted_at::date,c.base_currency::text,i.posted_at::date>=v.effective_from AND (v.effective_to IS NULL OR i.posted_at::date<=v.effective_to),
-			t.amount::text,ROUND(t.amount*e.rate)::text,ROUND(b.balance*i.subtotal/i.total*e.rate)::text,t.amount>=b.balance
+			t.amount::text,ROUND(t.amount*e.rate)::text,ROUND(n.net*e.rate)::text,t.amount>=b.balance
 		FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN invoice_balances b ON b.side='ap' AND b.id=i.id JOIN companies c ON c.id=b.company_id
 		JOIN tax_withholding_types w ON w.id=i.withholding_type_id AND w.recognition_event='INVOICE' JOIN tax_rule_versions v ON v.id=w.rule_version_id AND v.reviewed_at IS NOT NULL
-		CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(i.fx_rate,0),1) AS rate,CASE WHEN COALESCE(s.tax_id,'')='' THEN COALESCE(w.no_tax_id_rate_bps,w.rate_bps) ELSE w.rate_bps END AS bps) e
-		CROSS JOIN LATERAL (SELECT ROUND(b.balance*e.bps*i.subtotal/(10000::numeric*i.total),CASE WHEN i.currency='IDR' THEN 0 ELSE 2 END) AS amount) t
-		WHERE i.id=$1 AND i.status='POSTED' AND i.total>0`, invoiceID).
-		Scan(&d.companyID, &d.typeID, &d.article, &day, &books, &holds, &amount, &rupiah, &base, &all)
+		CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(i.fx_rate,0),1) AS rate) e
+		CROSS JOIN LATERAL (SELECT GREATEST(i.subtotal-COALESCE((SELECT SUM(x.subtotal) FROM ap_debit_notes x WHERE x.ap_invoice_id=i.id AND x.status='POSTED'),0),0) AS net) n
+		CROSS JOIN LATERAL (SELECT ROUND(n.net*withholding_rate_bps(s.tax_id,w.rate_bps,w.no_tax_id_rate_bps)/10000::numeric,CASE WHEN i.currency='IDR' THEN 0 ELSE 2 END) AS amount) t
+		WHERE i.id=$1 AND i.status='POSTED'`, invoiceID).
+		Scan(&d.companyID, &d.typeID, &d.article, &d.Day, &books, &holds, &amount, &rupiah, &base, &all)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return d, day, nil
+		return d, nil
 	}
 	if err != nil {
-		return d, day, err
+		return d, err
 	}
 	if books != "IDR" || all { // nothing would be left to pay
-		return d, day, ErrWithholdingSetup
+		return d, ErrWithholdingSetup
 	}
 	if !holds {
-		return d, day, ErrWithholdingRule
+		return d, ErrWithholdingRule
 	}
 	var exact fx.Decimal
 	if exact, err = fx.ParseDecimal(base); err != nil {
-		return d, day, err
+		return d, err
 	}
 	if d.Rupiah, err = fx.ParseDecimal(rupiah); err != nil || d.Rupiah.IsZero() {
-		return d, day, err // less than a rupiah is nothing
+		return d, err // less than a rupiah is nothing
 	}
 	if d.Amount, err = fx.ParseDecimal(amount); err != nil {
-		return d, day, err
+		return d, err
 	}
 	d.base = whole(exact)
-	if err = d.setUp(ctx, tx, day); errors.Is(err, ErrWithholdingLocked) {
+	if err = d.setUp(ctx, tx, d.Day); errors.Is(err, ErrWithholdingLocked) {
 		err = ErrInvoiceLocked
 	}
-	return d, day, err
+	return d, err
 }
 
 // GiveBack takes back what was withheld with a payment from an invoice, for num/den of it, on a day and in its tax
@@ -232,14 +233,14 @@ func CheckWithholding(ctx context.Context, tx pgx.Tx, invoiceID int64, day time.
 
 // setUp finds what recording a deduction needs.
 func (d *Deduction) setUp(ctx context.Context, tx pgx.Tx, day time.Time) error {
-	var without bool // there is a rate for suppliers without a tax number
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(s.tax_id,''),w.no_tax_id_rate_bps IS NOT NULL FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN tax_withholding_types w ON w.id=$2 WHERE i.id=$1`, d.invoiceID, d.typeID).Scan(&d.taxID, &without); err != nil {
+	var rated bool // suppliers without a tax number need a rate of their own
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(s.tax_id,''),COALESCE(s.tax_id,'') ~ '[1-9]' OR w.no_tax_id_rate_bps IS NOT NULL FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN tax_withholding_types w ON w.id=$2 WHERE i.id=$1`, d.invoiceID, d.typeID).Scan(&d.taxID, &rated); err != nil {
 		return err
 	}
 	err := tx.QueryRow(ctx, `SELECT m.account_id,(SELECT t.id FROM tax_codes t WHERE t.withholding_type_id=$4 ORDER BY t.id LIMIT 1) FROM tax_account_mappings m
 		WHERE m.company_id=$1 AND m.category=$2 AND m.effective_from<=$3::date AND (m.effective_to IS NULL OR m.effective_to>=$3::date)
 		  AND EXISTS (SELECT 1 FROM tax_codes t WHERE t.withholding_type_id=$4)`, d.companyID, d.article, day, d.typeID).Scan(&d.AccountID, &d.taxCodeID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && d.taxID == "" && !without {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !rated {
 		return ErrWithholdingSetup
 	}
 	if err != nil {

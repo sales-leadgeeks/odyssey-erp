@@ -46,17 +46,17 @@ UPDATE categories SET code = $1, name = $2, updated_at = $3 WHERE id = $4;
 -- =============================================================================
 
 -- name: GetSupplier :one
-SELECT id, code, name, phone, email, address, is_active, company_id 
+SELECT id, code, name, phone, email, address, is_active, company_id, tax_id
 FROM suppliers WHERE id = $1;
 
 -- name: CreateSupplier :one
-INSERT INTO suppliers (code, name, phone, email, address, is_active, company_id)
-VALUES ($1, $2, $3, $4, $5, $6, sqlc.narg(company_id))
+INSERT INTO suppliers (code, name, phone, email, address, is_active, company_id, tax_id)
+VALUES ($1, $2, $3, $4, $5, $6, sqlc.narg(company_id), @tax_id)
 RETURNING id, code, name, phone, email, address, is_active, company_id;
 
 -- name: UpdateSupplier :exec
 UPDATE suppliers 
-SET code = $1, name = $2, phone = $3, email = $4, address = $5, is_active = $6 
+SET code = $1, name = $2, phone = $3, email = $4, address = $5, is_active = $6, tax_id = @tax_id
 WHERE id = $7;
 
 -- =============================================================================

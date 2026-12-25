@@ -72,7 +72,7 @@ func (s Side) sql(query string) string {
 // Ledger takes back the journal of a payment and of its exchange differences.
 type Ledger interface {
 	ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, paymentID int64, invoices []int64, day time.Time, actorID int64) error
-	PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, number string, amount float64, day time.Time, actorID int64) error
+	PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, number string, paid, carried fx.Decimal, day time.Time, actorID int64) error
 	// ReturnRealizedFXTx takes back the exchange difference that money of a customer had brought on an invoice.
 	ReturnRealizedFXTx(ctx context.Context, tx pgx.Tx, refundID, invoiceID int64, realized fx.Decimal, day time.Time, actorID int64) error
 }

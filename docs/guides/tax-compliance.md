@@ -87,18 +87,20 @@ Choose the type on the supplier invoice (**Pajak yang dipotong dari pemasok**). 
 reviewed rule that hold today are offered. The rule says for each type when it is withheld: with
 the payment, or with the invoice. The choice can change until the invoice is settled or a payment
 batch has it. It needs books in rupiah, the tax number of the supplier, a tax code of the type and
-an account for its article. A rule can have a second rate for suppliers without a tax number, which
-is not lower; without one, nothing can be paid to them or posted.
+an account for its article. The tax number is on the page of the supplier; one who has none gets the
+sixteen zeros that the tax office prescribes. A rule can have a second rate for such suppliers, which
+is not lower; without it, nothing of a type can be paid to them or posted with it. When a rule has
+been replaced, an invoice keeps its type.
 
 **With the invoice**, the tax is withheld for the whole invoice on the day on which it is posted, or
 when the type is chosen later, for the day of the invoice. That month must not be locked, and nothing
 of the invoice may be paid yet. It settles its part of the invoice like a payment without money, and
 is in the list of payments as such: one journal debits payables and credits the account of the tax.
 It is not reversed by itself. Another type, or none, on the invoice gives it back, as voiding the
-invoice does.
+invoice does. On a posted invoice that takes the right to post invoices (`finance.ap.post`).
 
-**Notes** give tax back. A debit note for a half of an invoice gives back the half of what was withheld
-with it. One for a paid invoice takes money off its last payment first, and with it the tax that was
+**Notes** give tax back, for their amount without VAT. A debit note for a half of an invoice gives back
+the half of what was withheld with it. One for a paid invoice takes money off its last payment first, and with it the tax that was
 withheld for that part: the supplier owes the money, and the tax office is owed less. That goes into the
 tax period of the note. If the month of the payment was reported already, the slip has to be corrected
 with the tax office as well.

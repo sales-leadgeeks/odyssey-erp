@@ -105,6 +105,7 @@ func (r *repository) Get(ctx context.Context, id int64) (Supplier, error) {
 		Phone:    row.Phone,
 		Email:    row.Email,
 		Address:  row.Address,
+		TaxID:    row.TaxID,
 		IsActive: row.IsActive,
 	}, nil
 }
@@ -121,6 +122,7 @@ func (r *repository) Create(ctx context.Context, supplier Supplier) (Supplier, e
 		Phone:     supplier.Phone,
 		Email:     supplier.Email,
 		Address:   supplier.Address,
+		TaxID:     supplier.TaxID,
 		IsActive:  supplier.IsActive,
 		CompanyID: shared.Int8(owner),
 	})
@@ -143,6 +145,7 @@ func (r *repository) Update(ctx context.Context, id int64, supplier Supplier) er
 		Phone:    supplier.Phone,
 		Email:    supplier.Email,
 		Address:  supplier.Address,
+		TaxID:    supplier.TaxID,
 		IsActive: supplier.IsActive,
 		ID:       id,
 	})

@@ -207,14 +207,18 @@ func (r *pgRepository) ListAPDebitNotes(ctx context.Context, req ListAPDebitNote
 }
 
 // Freer takes money of payments off an invoice, which it does not need any more. It becomes a
-// credit with the supplier.
-type Freer func(ctx context.Context, tx pgx.Tx, invoiceID int64, amount fx.Decimal, actorID int64) error
+// credit with the supplier. net/gross is how much of a note is without VAT, on which tax is withheld.
+type Freer func(ctx context.Context, tx pgx.Tx, invoiceID int64, amount, net, gross fx.Decimal, actorID int64) error
 
 // PostAPDebitNote posts the note against what is open on the invoice, and then runs journal on the
-// same transaction. Before it calls untax for the share of the tax that was withheld with the invoice.
+// same transaction. net is the amount without VAT. Before it calls untax for the tax that was withheld with the invoice.
 // With free it may be more than is open; without it is refused then.
-func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, untax func(ctx context.Context, tx pgx.Tx, note fx.Decimal) error, free Freer, journal func(context.Context, pgx.Tx) error) error {
+func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount, net float64, untax func(ctx context.Context, tx pgx.Tx, net fx.Decimal) error, free Freer, journal func(context.Context, pgx.Tx) error) error {
 	requested, err := fx.FromLegacyFloat(amount, 2)
+	if err != nil {
+		return err
+	}
+	taxed, err := fx.FromLegacyFloat(net, 2)
 	if err != nil {
 		return err
 	}
@@ -233,7 +237,7 @@ func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, poste
 		if invoice.InBatch {
 			return ErrInPaymentBatch
 		}
-		if err := untax(ctx, tx, requested); err != nil {
+		if err := untax(ctx, tx, taxed); err != nil {
 			return err
 		}
 		if locked, err = (&pgTxRepository{tx: tx}).LockInvoices(ctx, []int64{invoiceID}); err != nil {
@@ -243,7 +247,7 @@ func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, poste
 			if free == nil {
 				return ErrDebitExceedsBalance
 			}
-			if err := free(ctx, tx, invoiceID, requested.Sub(balance), postedBy); err != nil {
+			if err := free(ctx, tx, invoiceID, requested.Sub(balance), taxed, requested, postedBy); err != nil {
 				return err
 			}
 		}

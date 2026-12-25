@@ -1001,7 +1001,7 @@ type ApInvoiceWithholding struct {
 	Code              string         `json:"code"`
 	Name              string         `json:"name"`
 	Article           string         `json:"article"`
-	RateBps           interface{}    `json:"rate_bps"`
+	RateBps           int32          `json:"rate_bps"`
 	EffectiveFrom     pgtype.Date    `json:"effective_from"`
 	EffectiveTo       pgtype.Date    `json:"effective_to"`
 	Due               interface{}    `json:"due"`

@@ -202,6 +202,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Tax can be withheld from suppliers together with their invoice, and at a higher rate from those without
   a tax number, if the rule says so. Debit notes give back the tax that was withheld for their part, also
   on paid invoices ([guide](guides/tax-compliance.md#tax-withheld-from-suppliers)).
+- Suppliers have a tax number on their page. Until now it could only be set in the database.
+- Money that settles no invoice can be used and paid back in foreign currencies, too, and notes are possible
+  for paid invoices in them. Exchange differences are booked with each step.
 - Whoever works in several companies and opens a record of another one of them is offered to go there; before, the page
   did not exist.
 - Emails of notifications lead to what they are about when `APP_BASE_URL` is set, and show names as text.

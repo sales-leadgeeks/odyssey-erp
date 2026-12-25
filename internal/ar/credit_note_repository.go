@@ -319,7 +319,7 @@ func (r *Repository) ListARCreditNotes(ctx context.Context, req ListARCreditNote
 
 // Freer takes money of payments off an invoice, which it does not need any more. It becomes a
 // credit of the customer.
-type Freer func(ctx context.Context, tx pgx.Tx, invoiceID int64, amount fx.Decimal) error
+type Freer func(ctx context.Context, tx pgx.Tx, invoiceID int64, amount fx.Decimal, actorID int64) error
 
 // PostARCreditNote posts a DRAFT credit note and allocates amount to its
 // invoice, in a READ COMMITTED transaction running postCreditNoteTx. With free
@@ -332,7 +332,7 @@ func (r *Repository) PostARCreditNote(ctx context.Context, id, invoiceID, posted
 	defer func() { _ = tx.Rollback(ctx) }()
 	var more func(fx.Decimal) error
 	if free != nil {
-		more = func(amount fx.Decimal) error { return free(ctx, tx, invoiceID, amount) }
+		more = func(amount fx.Decimal) error { return free(ctx, tx, invoiceID, amount, postedBy) }
 	}
 	if err := postCreditNoteTx(ctx, &txRepo{tx: tx}, id, invoiceID, postedBy, amount, more); err != nil {
 		return err

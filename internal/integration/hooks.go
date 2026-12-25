@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +19,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/pos"
@@ -206,19 +208,19 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 	if err := reverse(module, fmt.Sprintf(key, paymentID)); err != nil {
 		return err
 	}
-	if side == "ap" { // what notes gave back of the tax is a part of it
-		rows, err := tx.Query(ctx, `SELECT id FROM ap_payment_allocations WHERE ap_payment_id=$1 AND withheld<0 ORDER BY id`, paymentID)
-		if err != nil {
+	// Its money may have been moved since then.
+	rows, err := tx.Query(ctx, `SELECT id FROM ar_payment_allocations WHERE $2='ar' AND ar_payment_id=$1 AND applied_on IS NOT NULL
+		UNION ALL SELECT id FROM ap_payment_allocations WHERE $2='ap' AND ap_payment_id=$1 AND applied_on IS NOT NULL ORDER BY id`, paymentID, side)
+	if err != nil {
+		return err
+	}
+	moves, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	for _, id := range moves {
+		if err := reverse(module, moveKey(side, paymentID, id)); err != nil {
 			return err
-		}
-		corrections, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-		if err != nil {
-			return err
-		}
-		for _, id := range corrections {
-			if err := reverse(module, taxBackKey(paymentID, id)); err != nil {
-				return err
-			}
 		}
 	}
 	// Refunds that were taken back again had moved a part of those differences.
@@ -244,18 +246,40 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 	return nil
 }
 
-func taxBackKey(paymentID, correctionID int64) string {
-	return fmt.Sprintf("APPAY:%d:TAX:%d", paymentID, correctionID)
+func moveKey(side string, paymentID, allocationID int64) string {
+	return fmt.Sprintf("%sPAY:%d:MOVE:%d", strings.ToUpper(side), paymentID, allocationID)
 }
 
-// PostTaxBackTx posts tax that is not withheld from a supplier after all: owed to the supplier again, and no longer to
-// the tax office. Tax is in whole rupiah; what that makes of an invoice in a foreign currency is an exchange difference.
-func (h *Hooks) PostTaxBackTx(ctx context.Context, tx pgx.Tx, paymentID, correctionID, accountID int64, owed, rupiah fx.Decimal, day time.Time, actorID int64) error {
+// PostMoveTx posts what changes when money of a payment settles an invoice no more, or unused money does.
+func (h *Hooks) PostMoveTx(ctx context.Context, tx pgx.Tx, side string, move credits.Move) error {
+	d := document{"AR.PAYMENT", moveKey(side, move.PaymentID, move.AllocationID), "Money moved between a receivable and what is unused", ownerOfARPayment, move.PaymentID}
+	module, key := "AR", "ar.payment.ar"
+	if side == "ap" {
+		d.module, d.memo, d.owner = "PROCUREMENT.AP_PAYMENT", "Money moved between a payable and what is unused", ownerOfAPPayment
+		module, key = "AP", "ap.payment.ap"
+	}
+	return h.postWithDifference(ctx, tx, d, move.Day, move.ActorID, func(h *Hooks) ([]journals.PostingLineInput, error) {
+		control, err := h.resolveAccount(ctx, module, key)
+		return []journals.PostingLineInput{debitOf(control, move.Control), debitOf(move.TaxAccountID, move.Tax)}, err
+	})
+}
+
+// debitOf is a line that debits an account, or credits it with an amount below zero.
+func debitOf(account int64, amount fx.Decimal) journals.PostingLineInput {
+	if amount.Cmp(fx.Decimal{}) < 0 {
+		return journals.PostingLineInput{AccountID: account, CreditDecimal: fx.Decimal{}.Sub(amount)}
+	}
+	return journals.PostingLineInput{AccountID: account, DebitDecimal: amount}
+}
+
+// postWithDifference posts the lines of a document that are not zero. What they lack to balance is an exchange
+// difference: a gain that is realised, or a loss.
+func (h *Hooks) postWithDifference(ctx context.Context, tx pgx.Tx, d document, day time.Time, actorID int64, linesOf func(h *Hooks) ([]journals.PostingLineInput, error)) error {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
 		return err
 	}
-	whose, err := h.booksOf(ctx, tx, ownerOfAPPayment, paymentID)
+	whose, err := h.booksOf(ctx, tx, d.owner, d.id)
 	if err != nil {
 		return err
 	}
@@ -263,25 +287,31 @@ func (h *Hooks) PostTaxBackTx(ctx context.Context, tx pgx.Tx, paymentID, correct
 	if err != nil {
 		return err
 	}
-	payable, err := h.resolveAccount(ctx, "AP", "ap.payment.ap")
+	all, err := linesOf(h)
 	if err != nil {
 		return err
 	}
-	lines := []journals.PostingLineInput{{AccountID: accountID, DebitDecimal: rupiah}, {AccountID: payable, CreditDecimal: owed}}
-	if difference, zero := owed.Sub(rupiah), fx.MustDecimal("0"); difference.Cmp(zero) > 0 {
-		loss, err := h.resolveAccount(ctx, "FX", "fx.realized.loss")
-		if err != nil {
-			return err
+	lines, missing := make([]journals.PostingLineInput, 0, len(all)+1), fx.Decimal{}
+	for _, line := range all {
+		if !line.DebitDecimal.IsZero() || !line.CreditDecimal.IsZero() {
+			lines, missing = append(lines, line), missing.Add(line.CreditDecimal).Sub(line.DebitDecimal)
 		}
-		lines = append(lines, journals.PostingLineInput{AccountID: loss, DebitDecimal: difference})
-	} else if difference.Cmp(zero) < 0 {
-		gain, err := h.resolveAccount(ctx, "FX", "fx.realized.gain")
-		if err != nil {
-			return err
-		}
-		lines = append(lines, journals.PostingLineInput{AccountID: gain, CreditDecimal: zero.Sub(difference)})
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: day, SourceModule: "PROCUREMENT.AP_PAYMENT", SourceID: uuid.NewSHA1(uuid.Nil, []byte(taxBackKey(paymentID, correctionID))), Memo: "Tax no longer withheld from a supplier", PostedBy: actorID, Lines: lines})
+	if !missing.IsZero() {
+		key := "fx.realized.loss"
+		if missing.Cmp(fx.Decimal{}) < 0 {
+			key = "fx.realized.gain"
+		}
+		account, err := h.resolveAccount(ctx, "FX", key)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, debitOf(account, missing))
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: day, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: actorID, Lines: lines})
 }
 
 // refundDocument is the document of money that was paid back.
@@ -292,13 +322,21 @@ func refundDocument(side string, id int64, number string) document {
 	return document{"AR.REFUND", fmt.Sprintf("ARREF:%d", id), "Refund to a customer " + number, ownerOfARPayment, id}
 }
 
-// PostRefundTx posts money of a payment that was paid back: by a supplier, or to a customer.
-func (h *Hooks) PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, number string, amount float64, day time.Time, actorID int64) error {
-	module, debit, credit := "AR", "ar.payment.ar", "ar.payment.cash"
+// PostRefundTx posts money of a payment that was paid back: by a supplier, or to a customer. paid is what it was worth
+// on that day, and carried what the ledger has for it.
+func (h *Hooks) PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, number string, paid, carried fx.Decimal, day time.Time, actorID int64) error {
+	module, control, cash, sign := "AR", "ar.payment.ar", "ar.payment.cash", fx.MustDecimal("1")
 	if side == "ap" {
-		module, debit, credit = "AP", "ap.payment.cash", "ap.payment.ap"
+		module, control, cash, sign = "AP", "ap.payment.ap", "ap.payment.cash", fx.MustDecimal("-1")
 	}
-	return h.postPair(ctx, tx, refundDocument(side, refundID, number), day, actorID, amount, module, debit, credit, 0)
+	return h.postWithDifference(ctx, tx, refundDocument(side, refundID, number), day, actorID, func(h *Hooks) ([]journals.PostingLineInput, error) {
+		party, err := h.resolveAccount(ctx, module, control)
+		if err != nil {
+			return nil, err
+		}
+		money, err := h.resolveAccount(ctx, module, cash)
+		return []journals.PostingLineInput{debitOf(party, carried.Mul(sign)), debitOf(money, fx.Decimal{}.Sub(paid.Mul(sign)))}, err
+	})
 }
 
 // ReverseRefundTx takes back the journal of a refund that did not happen.

@@ -51,8 +51,8 @@ func (f *taxPortFake) RecordAPDebitNote(context.Context, int64, int64) error {
 func (*taxPortFake) Deduct(context.Context, pgx.Tx, tax.SupplierPayment) (tax.Deduction, error) {
 	return tax.Deduction{}, nil
 }
-func (*taxPortFake) DeductWithInvoice(context.Context, pgx.Tx, int64) (tax.Deduction, time.Time, error) {
-	return tax.Deduction{}, time.Time{}, nil
+func (*taxPortFake) DeductWithInvoice(context.Context, pgx.Tx, int64) (tax.Deduction, error) {
+	return tax.Deduction{}, nil
 }
 
 func (*taxPortFake) GiveBack(context.Context, pgx.Tx, int64, int64, int64, fx.Decimal, fx.Decimal, time.Time) (int64, fx.Decimal, error) {
@@ -324,7 +324,7 @@ func (r *memoryAPRepo) ListAPDebitNotes(ctx context.Context, req ListAPDebitNote
 	return notes, nil
 }
 
-func (r *memoryAPRepo) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, _ func(context.Context, pgx.Tx, fx.Decimal) error, _ Freer, journal func(context.Context, pgx.Tx) error) error {
+func (r *memoryAPRepo) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount, _ float64, _ func(context.Context, pgx.Tx, fx.Decimal) error, _ Freer, journal func(context.Context, pgx.Tx) error) error {
 	note, err := r.GetAPDebitNote(ctx, id)
 	if err != nil {
 		return err

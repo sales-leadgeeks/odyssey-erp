@@ -373,7 +373,7 @@ func (q *Queries) GetMatchingRun(ctx context.Context, id int64) (ApMatchingRun, 
 }
 
 const invoiceWithholding = `-- name: InvoiceWithholding :one
-SELECT w.id AS withholding_type_id, w.code, w.name, (CASE WHEN COALESCE(s.tax_id, '') = '' THEN COALESCE(w.no_tax_id_rate_bps, w.rate_bps) ELSE w.rate_bps END)::int AS rate_bps,
+SELECT w.id AS withholding_type_id, w.code, w.name, withholding_rate_bps(s.tax_id, w.rate_bps, w.no_tax_id_rate_bps)::int AS rate_bps,
     (w.recognition_event = 'INVOICE')::bool AS with_invoice, COALESCE(v.due, h.held, 0)::text AS due, (b.balance - COALESCE(v.due, 0))::text AS to_pay
 FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id JOIN tax_withholding_types w ON w.id = i.withholding_type_id
 JOIN invoice_balances b ON b.side = 'ap' AND b.id = i.id AND b.company_id = $1::bigint
@@ -852,10 +852,17 @@ func (q *Queries) UpdateDraftInvoiceLine(ctx context.Context, arg UpdateDraftInv
 }
 
 const withholdingTypes = `-- name: WithholdingTypes :many
-SELECT w.id, w.code, w.name, w.rate_bps, (w.recognition_event = 'INVOICE')::bool AS with_invoice FROM tax_withholding_types w JOIN tax_rule_versions v ON v.id = w.rule_version_id
-WHERE v.reviewed_at IS NOT NULL AND v.effective_from <= CURRENT_DATE AND (v.effective_to IS NULL OR v.effective_to >= CURRENT_DATE)
+SELECT w.id, w.code, w.name, withholding_rate_bps(s.tax_id, w.rate_bps, w.no_tax_id_rate_bps)::int AS rate_bps, (w.recognition_event = 'INVOICE')::bool AS with_invoice
+FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id CROSS JOIN tax_withholding_types w JOIN tax_rule_versions v ON v.id = w.rule_version_id
+CROSS JOIN LATERAL (SELECT CASE WHEN w.recognition_event = 'INVOICE' THEN COALESCE(i.posted_at::date, CURRENT_DATE) ELSE CURRENT_DATE END AS day) d
+WHERE i.id = $1 AND COALESCE(i.company_id, s.company_id) = $2::bigint AND (w.id = i.withholding_type_id OR v.reviewed_at IS NOT NULL AND v.effective_from <= d.day AND (v.effective_to IS NULL OR v.effective_to >= d.day))
 ORDER BY w.code, w.id
 `
+
+type WithholdingTypesParams struct {
+	InvoiceID int64 `json:"invoice_id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type WithholdingTypesRow struct {
 	ID          int64  `json:"id"`
@@ -865,9 +872,10 @@ type WithholdingTypesRow struct {
 	WithInvoice bool   `json:"with_invoice"`
 }
 
-// What can be withheld from a supplier today, with an invoice or a payment.
-func (q *Queries) WithholdingTypes(ctx context.Context) ([]WithholdingTypesRow, error) {
-	rows, err := q.db.Query(ctx, withholdingTypes)
+// What can be withheld from the supplier of an invoice: with its payments what holds today, and with the invoice what
+// held on its day. What it has is there too, even when a later rule has taken its place.
+func (q *Queries) WithholdingTypes(ctx context.Context, arg WithholdingTypesParams) ([]WithholdingTypesRow, error) {
+	rows, err := q.db.Query(ctx, withholdingTypes, arg.InvoiceID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}

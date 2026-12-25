@@ -39,7 +39,7 @@ type Repository interface {
 	GetAPDebitNote(ctx context.Context, id int64) (*APDebitNote, error)
 	GetAPDebitNoteWithDetails(ctx context.Context, id int64) (*APDebitNoteWithDetails, error)
 	ListAPDebitNotes(ctx context.Context, req ListAPDebitNotesRequest) ([]APDebitNote, error)
-	PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, untax func(ctx context.Context, tx pgx.Tx, note fx.Decimal) error, free Freer, journal func(context.Context, pgx.Tx) error) error
+	PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount, net float64, untax func(ctx context.Context, tx pgx.Tx, net fx.Decimal) error, free Freer, journal func(context.Context, pgx.Tx) error) error
 	VoidAPDebitNote(ctx context.Context, id, voidedBy int64, reason string) error
 
 	// Q1 Additions

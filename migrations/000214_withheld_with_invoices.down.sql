@@ -11,6 +11,8 @@ CROSS JOIN LATERAL (SELECT i.total - COALESCE((SELECT SUM(a.amount) FROM ap_paym
     - COALESCE((SELECT SUM(d.amount) FROM ap_debit_note_allocations d WHERE d.ap_invoice_id = i.id), 0) AS balance) b
 WHERE i.total > 0;
 
+DROP FUNCTION withholding_rate_bps(TEXT, INTEGER, INTEGER);
+
 ALTER TABLE ap_payment_allocations DROP CONSTRAINT ap_payment_allocations_withheld_check;
 ALTER TABLE ap_payment_allocations ADD CONSTRAINT ap_payment_allocations_withheld_check
     CHECK (withheld = 0 OR SIGN(withheld) = SIGN(amount) AND ABS(withheld) < ABS(amount)) NOT VALID;

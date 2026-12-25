@@ -36,7 +36,10 @@ part of `v0.10-core`.
   `ar.payment.cash`, or `ap.payment.cash` against `ap.payment.ap`). A refund that was recorded
   by mistake can be taken back. The ageing shows unused money with a minus, so that its total
   is that of the control account. Tax that was withheld with the money is given back with
-  it ([guide](tax-compliance.md#tax-withheld-from-suppliers)). Not possible yet: invoices in a foreign currency, and paying back by hand what a payment provider settled. Not
+  it ([guide](tax-compliance.md#tax-withheld-from-suppliers)). In a foreign currency the ledger keeps unused money at the rate of its payment: a
+  note takes back the exchange difference of the part that it frees, using it for an invoice with
+  another rate brings a new one, and money that is paid back is booked at the rate of its day. Not
+  possible: paying back by hand what a payment provider settled. Not
   part of `v0.10-core`.
 - Statements are imported and matched at their account, under `/finance/banking/accounts`; `/accounting/banks/statements` lists them.
 - Use the reports at `/accounting/trial-balance`, `/accounting/pnl`,

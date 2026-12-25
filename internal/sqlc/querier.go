@@ -479,7 +479,7 @@ type Querier interface {
 	// =============================================================================
 	// SUPPLIERS (id, code, name, phone, email, address, is_active) - no timestamps
 	// =============================================================================
-	GetSupplier(ctx context.Context, id int64) (GetSupplierRow, error)
+	GetSupplier(ctx context.Context, id int64) (Supplier, error)
 	GetSupplierAudit(ctx context.Context, arg GetSupplierAuditParams) (SupplierAudit, error)
 	GetSupplierContract(ctx context.Context, id int64) (SupplierContract, error)
 	GetSupplierContractByVersion(ctx context.Context, arg GetSupplierContractByVersionParams) (SupplierContract, error)
@@ -1212,8 +1212,9 @@ type Querier interface {
 	VoidARInvoice(ctx context.Context, arg VoidARInvoiceParams) error
 	// warehouses has no company_id; the company is the branch's.
 	WarehouseInCompany(ctx context.Context, arg WarehouseInCompanyParams) (bool, error)
-	// What can be withheld from a supplier today, with an invoice or a payment.
-	WithholdingTypes(ctx context.Context) ([]WithholdingTypesRow, error)
+	// What can be withheld from the supplier of an invoice: with its payments what holds today, and with the invoice what
+	// held on its day. What it has is there too, even when a later rule has taken its place.
+	WithholdingTypes(ctx context.Context, arg WithholdingTypesParams) ([]WithholdingTypesRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

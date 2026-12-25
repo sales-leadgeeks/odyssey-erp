@@ -200,8 +200,8 @@ func (q *Queries) CreateProduct(ctx context.Context, arg CreateProductParams) (C
 }
 
 const createSupplier = `-- name: CreateSupplier :one
-INSERT INTO suppliers (code, name, phone, email, address, is_active, company_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO suppliers (code, name, phone, email, address, is_active, company_id, tax_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 RETURNING id, code, name, phone, email, address, is_active, company_id
 `
 
@@ -213,6 +213,7 @@ type CreateSupplierParams struct {
 	Address   string      `json:"address"`
 	IsActive  bool        `json:"is_active"`
 	CompanyID pgtype.Int8 `json:"company_id"`
+	TaxID     string      `json:"tax_id"`
 }
 
 type CreateSupplierRow struct {
@@ -235,6 +236,7 @@ func (q *Queries) CreateSupplier(ctx context.Context, arg CreateSupplierParams) 
 		arg.Address,
 		arg.IsActive,
 		arg.CompanyID,
+		arg.TaxID,
 	)
 	var i CreateSupplierRow
 	err := row.Scan(
@@ -449,27 +451,16 @@ func (q *Queries) GetProduct(ctx context.Context, id int64) (GetProductRow, erro
 
 const getSupplier = `-- name: GetSupplier :one
 
-SELECT id, code, name, phone, email, address, is_active, company_id 
+SELECT id, code, name, phone, email, address, is_active, company_id, tax_id
 FROM suppliers WHERE id = $1
 `
-
-type GetSupplierRow struct {
-	ID        int64       `json:"id"`
-	Code      string      `json:"code"`
-	Name      string      `json:"name"`
-	Phone     string      `json:"phone"`
-	Email     string      `json:"email"`
-	Address   string      `json:"address"`
-	IsActive  bool        `json:"is_active"`
-	CompanyID pgtype.Int8 `json:"company_id"`
-}
 
 // =============================================================================
 // SUPPLIERS (id, code, name, phone, email, address, is_active) - no timestamps
 // =============================================================================
-func (q *Queries) GetSupplier(ctx context.Context, id int64) (GetSupplierRow, error) {
+func (q *Queries) GetSupplier(ctx context.Context, id int64) (Supplier, error) {
 	row := q.db.QueryRow(ctx, getSupplier, id)
-	var i GetSupplierRow
+	var i Supplier
 	err := row.Scan(
 		&i.ID,
 		&i.Code,
@@ -479,6 +470,7 @@ func (q *Queries) GetSupplier(ctx context.Context, id int64) (GetSupplierRow, er
 		&i.Address,
 		&i.IsActive,
 		&i.CompanyID,
+		&i.TaxID,
 	)
 	return i, err
 }
@@ -713,7 +705,7 @@ func (q *Queries) UpdateProduct(ctx context.Context, arg UpdateProductParams) er
 
 const updateSupplier = `-- name: UpdateSupplier :exec
 UPDATE suppliers 
-SET code = $1, name = $2, phone = $3, email = $4, address = $5, is_active = $6 
+SET code = $1, name = $2, phone = $3, email = $4, address = $5, is_active = $6, tax_id = $8
 WHERE id = $7
 `
 
@@ -725,6 +717,7 @@ type UpdateSupplierParams struct {
 	Address  string `json:"address"`
 	IsActive bool   `json:"is_active"`
 	ID       int64  `json:"id"`
+	TaxID    string `json:"tax_id"`
 }
 
 func (q *Queries) UpdateSupplier(ctx context.Context, arg UpdateSupplierParams) error {
@@ -736,6 +729,7 @@ func (q *Queries) UpdateSupplier(ctx context.Context, arg UpdateSupplierParams) 
 		arg.Address,
 		arg.IsActive,
 		arg.ID,
+		arg.TaxID,
 	)
 	return err
 }

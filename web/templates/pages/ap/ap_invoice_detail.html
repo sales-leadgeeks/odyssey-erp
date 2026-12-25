@@ -22,7 +22,7 @@
                     <p><strong>Total:</strong> {{$inv.Currency}} {{printf "%.2f" $inv.Total}}</p>
                     <p><strong>Balance:</strong> {{$inv.Currency}} {{printf "%.2f" $inv.Balance}}</p>
                     {{with .Data.Withholding}}
-                    <p><strong>{{if not .WithInvoice}}Dipotong saat dibayar / Withheld with the payment:{{else if eq $inv.Status "DRAFT"}}Dipotong saat diposting / Withheld when it is posted:{{else}}Dipotong bersama faktur / Withheld with the invoice:{{end}}</strong> <span>{{if not (and .WithInvoice (eq $inv.Status "DRAFT"))}}{{$inv.Currency}} {{formatDecimal .Due}} {{end}}({{.Name}}, {{.Percent}}%)</span></p>
+                    <p><strong>{{if not .WithInvoice}}Dipotong saat dibayar / Withheld with the payment:{{else if eq $inv.Status "DRAFT"}}Dipotong saat diposting / Withheld when it is posted:{{else}}Dipotong bersama faktur / Withheld with the invoice:{{end}}</strong> <span>{{if not (and .WithInvoice (eq $inv.Status "DRAFT"))}}{{$inv.Currency}} {{formatDecimal .Due}} {{end}}({{.Name}}{{if not (and .WithInvoice (ne $inv.Status "DRAFT"))}}, {{.Percent}}%{{end}})</span></p>
                     <p><strong>Dibayarkan / To pay:</strong> <span>{{$inv.Currency}} {{formatDecimal .ToPay}}</span></p>
                     {{end}}
                 </div>

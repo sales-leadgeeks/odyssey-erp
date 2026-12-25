@@ -440,7 +440,10 @@ func (r *Repository) AddRule(ctx context.Context, companyID int64, in NewRule) e
 		if in.Kind == RuleWithholding && line.Article != "PPh23" && line.Article != "PPh4(2)" {
 			return invalid(fmt.Sprintf("Baris %d: pilih pasal", i+1), fmt.Sprintf("Line %d: choose the article", i+1))
 		}
-		if in.Kind == RuleWithholding && line.WithoutID != "" {
+		if in.Kind != RuleWithholding && (line.WithoutID != "" || line.WithInvoice) {
+			return invalid(fmt.Sprintf("Baris %d: tarif tanpa NPWP dan pemotongan bersama faktur hanya untuk pemotongan", i+1), fmt.Sprintf("Line %d: a rate without a tax number, and with the invoice, are for tax that is withheld", i+1))
+		}
+		if line.WithoutID != "" {
 			higher, ok := basisPoints(line.WithoutID)
 			if !ok || higher < bps {
 				return invalid(fmt.Sprintf("Baris %d: tarif tanpa NPWP tidak lebih rendah daripada tarifnya", i+1), fmt.Sprintf("Line %d: the rate without a tax number is not lower than the rate", i+1))

@@ -17,8 +17,13 @@ import (
 func (h *Hooks) CreateRevaluationJournalTx(ctx context.Context, tx pgx.Tx, in fx.RevaluationJournal) (int64, error) {
 	h = h.on(tx)
 	module, accountKey, document := "AR", "ar.invoice.ar", ownerOfARInvoice
-	if in.DocumentType == fx.APInvoice {
+	switch in.DocumentType {
+	case fx.APInvoice:
 		module, accountKey, document = "AP", "ap.invoice.ap", ownerOfAPInvoice
+	case fx.ARCredit:
+		accountKey, document = "ar.payment.ar", ownerOfARPayment
+	case fx.APCredit:
+		module, accountKey, document = "AP", "ap.payment.ap", ownerOfAPPayment
 	}
 	whose, err := h.booksOf(ctx, tx, document, in.DocumentID)
 	if err != nil {
@@ -43,7 +48,7 @@ func (h *Hooks) CreateRevaluationJournalTx(ctx context.Context, tx pgx.Tx, in fx
 	}
 	lines := []journals.PostingLineInput{}
 	positive := in.Amount.Cmp(zero) >= 0
-	if in.DocumentType == fx.APInvoice {
+	if in.DocumentType.Owed() {
 		positive = !positive
 	}
 	if positive {

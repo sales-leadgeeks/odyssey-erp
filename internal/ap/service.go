@@ -134,7 +134,7 @@ type TaxServicePort interface {
 	Deduct(ctx context.Context, tx pgx.Tx, payment tax.SupplierPayment) (tax.Deduction, error)
 	RecordDeduction(ctx context.Context, tx pgx.Tx, d tax.Deduction, paymentID, actorID int64, paidAt time.Time) (int64, error)
 	// DeductWithInvoice says what is withheld from a posted invoice at once, and on which day.
-	DeductWithInvoice(ctx context.Context, tx pgx.Tx, invoiceID int64) (tax.Deduction, time.Time, error)
+	DeductWithInvoice(ctx context.Context, tx pgx.Tx, invoiceID int64) (tax.Deduction, error)
 	credits.Tax
 	// CancelAPInvoice runs on the transaction that voids the invoice.
 	CancelAPInvoice(ctx context.Context, tx pgx.Tx, invoiceID, actorID int64, reason string) error
@@ -408,6 +408,11 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 		} else if err := tx.PostAPInvoice(txctx, input); err != nil {
 			return err
 		}
+		// Before the journal, which locks the ledger: a payment takes its locks in this order, too.
+		withheld, err := s.deductWithInvoice(txctx, tx, inv.ID)
+		if err != nil {
+			return err
+		}
 		if s.integration != nil {
 			evt := procurement.APInvoicePostedEvent{ID: inv.ID, Number: inv.Number, SupplierID: inv.SupplierID, Total: inv.Total, BaseAmount: moneyFloat(valuation.BaseAmount), PostedAt: time.Now(), PostedBy: input.PostedBy}
 			if evt.BaseTax, err = baseShare(inv.TaxAmount, inv.Total, evt.BaseAmount); err != nil {
@@ -423,7 +428,7 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 				return err
 			}
 		}
-		if err := s.withholdWithInvoice(txctx, tx, inv.ID, input.PostedBy); err != nil {
+		if err := s.withholdWithInvoice(txctx, tx, inv.ID, withheld, input.PostedBy); err != nil {
 			return err
 		}
 		return s.auditTx(txctx, tx, shared.AuditLog{ActorID: input.PostedBy, Action: "post", Entity: "ap_invoice", EntityID: strconv.FormatInt(inv.ID, 10), Meta: map[string]any{"fx_rate": valuation.Rate.String()}})

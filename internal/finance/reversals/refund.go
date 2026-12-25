@@ -96,7 +96,7 @@ func (s *Service) refund(ctx context.Context, tx pgx.Tx, in Refund) error {
 	if err := s.takeOff(ctx, tx, in, refund, missing, payRate); err != nil {
 		return err
 	}
-	if err := s.ledger.PostRefundTx(ctx, tx, string(Receivable), refund, refundNumber, base.Round(2).Float64(), in.Day, in.UserID); err != nil {
+	if err := s.ledger.PostRefundTx(ctx, tx, string(Receivable), refund, refundNumber, base.Round(2), base.Round(2), in.Day, in.UserID); err != nil {
 		return err
 	}
 	return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: in.CompanyID, ActorID: in.UserID, Action: "refund", Entity: "ar_payment", EntityID: strconv.FormatInt(in.PaymentID, 10),

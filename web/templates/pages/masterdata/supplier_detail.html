@@ -13,6 +13,7 @@
 <div><dt class="form-label">Name</dt><dd>{{ .Data.Supplier.Name }}</dd></div>
 <div><dt class="form-label">Email</dt><dd>{{ if .Data.Supplier.Email }}{{ .Data.Supplier.Email }}{{ else }}<span class="text-muted">Not provided</span>{{ end }}</dd></div>
 <div><dt class="form-label">Phone</dt><dd>{{ if .Data.Supplier.Phone }}{{ .Data.Supplier.Phone }}{{ else }}<span class="text-muted">Not provided</span>{{ end }}</dd></div>
+<div><dt class="form-label">NPWP / Tax number</dt><dd>{{ if .Data.Supplier.TaxID }}{{ .Data.Supplier.TaxID }}{{ else }}<span class="text-muted">Belum diisi / Not entered yet</span>{{ end }}</dd></div>
 <div><dt class="form-label">Address</dt><dd>{{ if .Data.Supplier.Address }}{{ .Data.Supplier.Address }}{{ else }}<span class="text-muted">Not provided</span>{{ end }}</dd></div>
 <div><dt class="form-label">Status</dt><dd>{{ if .Data.Supplier.IsActive }}<span class="badge badge--success">Active</span>{{ else }}<span class="badge badge--neutral">Inactive</span>{{ end }}</dd></div>
 {{ end }}

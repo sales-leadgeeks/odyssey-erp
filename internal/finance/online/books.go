@@ -17,7 +17,7 @@ import (
 
 // Books books what providers do with payments that they have reported before.
 func Books(pool *pgxpool.Pool, hooks *integration.Hooks, taxService reversals.Tax, issues *connectors.PGRepository, systemUserID int64) ar.OnlineBooks {
-	service, unused := reversals.NewService(pool, hooks, taxService), credits.NewService(pool, hooks)
+	service, unused := reversals.NewService(pool, hooks, taxService), credits.NewService(pool, hooks, nil)
 	return ar.OnlineBooks{
 		Reverse: func(ctx context.Context, companyID, paymentID int64, day time.Time, reason string) error {
 			_, err := service.Reverse(ctx, reversals.Receivable, reversals.Input{CompanyID: companyID, UserID: systemUserID, PaymentID: paymentID, Day: day, Reason: reason, Refunded: true})

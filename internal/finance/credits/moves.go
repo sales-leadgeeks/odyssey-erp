@@ -1,0 +1,250 @@
+package credits
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+)
+
+// Tax takes back what was withheld with a payment from an invoice, for num/den of it.
+type Tax interface {
+	GiveBack(ctx context.Context, tx pgx.Tx, paymentID, invoiceID, correctionID int64, num, den fx.Decimal, day time.Time) (accountID int64, rupiah fx.Decimal, err error)
+}
+
+// Move is money of a payment that goes from an invoice to what is unused, or back. An invoice is carried at its own
+// rate and money at that of its payment, so the control account has to change by the difference, in the currency of the
+// company; and by the tax that is withheld no more, which the tax office is not owed any longer.
+type Move struct {
+	PaymentID, AllocationID int64
+	Control                 fx.Decimal // to debit receivables or payables with; below zero to credit
+	Tax                     fx.Decimal // to debit TaxAccountID with
+	TaxAccountID            int64
+	Day                     time.Time
+	ActorID                 int64
+}
+
+// MoveLedger posts moves. What a move lacks to balance is an exchange difference.
+type MoveLedger interface {
+	PostMoveTx(ctx context.Context, tx pgx.Tx, side string, move Move) error
+}
+
+// Mover moves money of payments between invoices and what is unused. Tax is only needed for payables.
+type Mover struct {
+	Side   Side
+	Tax    Tax
+	Ledger MoveLedger
+}
+
+// sql fills in the tables of the side. {ar} is the only placeholder, so that the statements are tested for both.
+func (m Mover) sql(query string) string { return strings.ReplaceAll(query, "{ar}", string(m.Side)) }
+
+var zero = fx.Decimal{}
+
+// numbers reads what the database wrote as text.
+func numbers(texts ...string) ([]fx.Decimal, error) {
+	values := make([]fx.Decimal, len(texts))
+	for i, text := range texts {
+		value, err := fx.ParseDecimal(text)
+		if err != nil {
+			return nil, err
+		}
+		values[i] = value
+	}
+	return values, nil
+}
+
+// Free takes amount off an invoice of a customer, that of the latest payment first, so that a note can settle that part
+// of it. The invoice has to be locked.
+func (m Mover) Free(ctx context.Context, tx pgx.Tx, invoiceID int64, amount fx.Decimal, actorID int64) error {
+	return m.FreeTaxed(ctx, tx, invoiceID, amount, zero, fx.MustDecimal("1"), actorID)
+}
+
+// FreeTaxed is Free for an invoice of a supplier. net/gross is how much of the note is without VAT: what was withheld
+// for that much of it goes back.
+func (m Mover) FreeTaxed(ctx context.Context, tx pgx.Tx, invoiceID int64, amount, net, gross fx.Decimal, actorID int64) error {
+	if err := m.lockPayments(ctx, tx, invoiceID); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, m.sql(`SELECT p.id,SUM(a.amount)::text FROM {ar}_payments p JOIN {ar}_payment_allocations a ON a.{ar}_payment_id=p.id
+		WHERE a.{ar}_invoice_id=$1 AND p.amount>0 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id)
+		GROUP BY p.id HAVING SUM(a.amount)>0 ORDER BY p.paid_at DESC,p.id DESC`), invoiceID)
+	if err != nil {
+		return err
+	}
+	type paid struct {
+		ID     int64
+		Amount string
+	}
+	payments, err := pgx.CollectRows(rows, pgx.RowToStructByPos[paid])
+	if err != nil {
+		return err
+	}
+	for _, p := range payments {
+		if amount.Cmp(zero) <= 0 {
+			return nil
+		}
+		settled, err := fx.ParseDecimal(p.Amount)
+		if err != nil {
+			return err
+		}
+		part := settled
+		if part.Cmp(amount) > 0 {
+			part = amount
+		}
+		if err := m.off(ctx, tx, p.ID, invoiceID, part, part.Mul(net).Div(gross), actorID); err != nil {
+			return err
+		}
+		amount = amount.Sub(part)
+	}
+	if amount.Cmp(zero) > 0 {
+		return ErrTooMuch
+	}
+	return nil
+}
+
+// lockPayments locks everything that settles an invoice, in order and before the first journal, which locks the ledger
+// for everybody else.
+func (m Mover) lockPayments(ctx context.Context, tx pgx.Tx, invoiceID int64) error {
+	_, err := tx.Exec(ctx, m.sql(`SELECT 1 FROM {ar}_payments WHERE id IN (SELECT {ar}_payment_id FROM {ar}_payment_allocations WHERE {ar}_invoice_id=$1) ORDER BY id FOR UPDATE`), invoiceID)
+	return err
+}
+
+// Untax gives back what was withheld together with an invoice of a supplier: for net, which a note takes off it without
+// VAT, or without that all. The invoice has to be locked.
+func (m Mover) Untax(ctx context.Context, tx pgx.Tx, invoiceID int64, net *fx.Decimal, actorID int64) error {
+	if err := m.lockPayments(ctx, tx, invoiceID); err != nil {
+		return err
+	}
+	var paymentID int64
+	var held string
+	err := tx.QueryRow(ctx, `SELECT p.id,SUM(a.amount)::text FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id WHERE a.ap_invoice_id=$1 AND p.amount=0 GROUP BY p.id HAVING SUM(a.amount)>0`, invoiceID).Scan(&paymentID, &held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	all, err := fx.ParseDecimal(held)
+	if err != nil {
+		return err
+	}
+	if net != nil {
+		return m.off(ctx, tx, paymentID, invoiceID, zero, *net, actorID)
+	}
+	return m.off(ctx, tx, paymentID, invoiceID, all, zero, actorID)
+}
+
+// off takes amount of what a payment settles off an invoice, together with the tax that was withheld for net of its
+// value without VAT, or if it is all of it with all of the tax. A payment that is nothing but tax only has that.
+func (m Mover) off(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, amount, net fx.Decimal, actorID int64) error {
+	if err := lock(ctx, tx, m.Side, paymentID); err != nil {
+		return err
+	}
+	var texts [6]string
+	var rupiah, taxOnly bool
+	err := tx.QueryRow(ctx, m.sql(`SELECT s.amount::text,s.rate::text,COALESCE(NULLIF(p.fx_rate,0),1)::text,COALESCE((SELECT k.open FROM payment_credits k WHERE k.side='{ar}' AND k.id=p.id),0)::text,s.currency='IDR',p.amount=0
+		FROM {ar}_payments p CROSS JOIN LATERAL (SELECT SUM(a.amount) AS amount,COALESCE(NULLIF(i.fx_rate,0),1) AS rate,i.currency
+			FROM {ar}_payment_allocations a JOIN {ar}_invoices i ON i.id=a.{ar}_invoice_id WHERE a.{ar}_payment_id=p.id AND i.id=$2 GROUP BY i.id) s WHERE p.id=$1`), paymentID, invoiceID).
+		Scan(&texts[0], &texts[1], &texts[2], &texts[3], &rupiah, &taxOnly)
+	if err != nil {
+		return err
+	}
+	texts[4], texts[5] = "0", "0"
+	if m.Side == Payable {
+		if err := tx.QueryRow(ctx, `SELECT (SELECT COALESCE(SUM(a.withheld),0) FROM ap_payment_allocations a WHERE a.ap_payment_id=$1 AND a.ap_invoice_id=$2)::text,
+			(SELECT COALESCE(SUM(l.taxable_base*l.sign),0) FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id WHERE w.ap_payment_id=$1 AND w.ap_invoice_id=$2)::text`, paymentID, invoiceID).Scan(&texts[4], &texts[5]); err != nil {
+			return err
+		}
+	}
+	v, err := numbers(texts[:]...)
+	if err != nil {
+		return err
+	}
+	settled, rate, payRate, open, withheld, taxed := v[0], v[1], v[2], v[3], v[4], v[5] // taxed in rupiah
+	if withheld.IsZero() && !taxed.IsZero() {
+		return ErrWithheld // by an earlier release, without a journal
+	}
+	num, den := net.Mul(payRate), taxed
+	if amount.Cmp(settled) >= 0 || num.Cmp(den) >= 0 { // all of the tax, or there is none
+		num, den = fx.MustDecimal("1"), fx.MustDecimal("1")
+	}
+	places := 2
+	if rupiah { // tax is whole
+		places = 0
+	}
+	if withheld = withheld.Mul(num).Div(den).Round(places); taxOnly || withheld.Cmp(amount) > 0 {
+		amount = withheld
+	}
+	if amount.IsZero() {
+		return nil // less than a rupiah
+	}
+	money := open.Add(amount).Sub(withheld).Mul(payRate).Round(2).Sub(open.Mul(payRate).Round(2))
+	move := Move{PaymentID: paymentID, ActorID: actorID}
+	if move.AllocationID, move.Day, err = m.allocate(ctx, tx, paymentID, invoiceID, zero.Sub(amount), zero.Sub(money)); err != nil {
+		return err
+	}
+	if !withheld.IsZero() {
+		if move.TaxAccountID, move.Tax, err = m.Tax.GiveBack(ctx, tx, paymentID, invoiceID, move.AllocationID, num, den, move.Day); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE ap_payment_allocations SET withheld=-$2::numeric,base_amount=base_amount-$3::numeric WHERE id=$1`, move.AllocationID, withheld.String(), move.Tax.String()); err != nil {
+			return err
+		}
+	}
+	move.Control = amount.Mul(rate).Round(2).Sub(money)
+	if m.Side == Payable {
+		move.Control = zero.Sub(move.Control)
+	}
+	return m.post(ctx, tx, move)
+}
+
+// on settles amount of an invoice with unused money. Both have to be locked.
+func (m Mover) on(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, amount, open fx.Decimal, actorID int64) error {
+	var texts [2]string
+	if err := tx.QueryRow(ctx, m.sql(`SELECT COALESCE(NULLIF(i.fx_rate,0),1)::text,COALESCE(NULLIF(p.fx_rate,0),1)::text FROM {ar}_invoices i,{ar}_payments p WHERE p.id=$1 AND i.id=$2`), paymentID, invoiceID).Scan(&texts[0], &texts[1]); err != nil {
+		return err
+	}
+	rates, err := numbers(texts[:]...)
+	if err != nil {
+		return err
+	}
+	money := open.Mul(rates[1]).Round(2).Sub(open.Sub(amount).Mul(rates[1]).Round(2))
+	move := Move{PaymentID: paymentID, ActorID: actorID}
+	if move.AllocationID, move.Day, err = m.allocate(ctx, tx, paymentID, invoiceID, amount, money); err != nil {
+		return err
+	}
+	by := fx.ARPayment
+	if m.Side == Payable {
+		by = fx.APPayment
+	}
+	rounding, err := fx.TakeLeftoverRow(ctx, tx, by, move.AllocationID, invoiceID)
+	if err != nil {
+		return err
+	}
+	move.Control = money.Sub(amount.Mul(rates[0]).Round(2)).Sub(rounding)
+	if m.Side == Payable {
+		move.Control = zero.Sub(move.Control)
+	}
+	return m.post(ctx, tx, move)
+}
+
+func (m Mover) post(ctx context.Context, tx pgx.Tx, move Move) error {
+	if move.Control.IsZero() && move.Tax.IsZero() {
+		return nil // both are worth the same
+	}
+	return m.Ledger.PostMoveTx(ctx, tx, string(m.Side), move)
+}
+
+// allocate stores what a payment settles of an invoice from today on, or no longer does. The day is that of the
+// database, as for the note that takes its place, but not before the payment.
+func (m Mover) allocate(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, amount, base fx.Decimal) (id int64, day time.Time, err error) {
+	err = tx.QueryRow(ctx, m.sql(`INSERT INTO {ar}_payment_allocations({ar}_payment_id,{ar}_invoice_id,amount,original_currency_amount,base_amount,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,applied_on)
+		SELECT p.id,$2,$3::numeric,$3::numeric,$4::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,GREATEST(CURRENT_DATE,p.paid_at::date) FROM {ar}_payments p WHERE p.id=$1 RETURNING id,applied_on::date`),
+		paymentID, invoiceID, amount.String(), base.String()).Scan(&id, &day)
+	return id, day, err
+}

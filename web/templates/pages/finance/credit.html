@@ -14,9 +14,8 @@
         {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
         <section class="card">
             <p><strong>Belum dipakai / Unused</strong> <span>{{ formatCurrency $c.Currency $c.Open }}</span></p>
-            {{ if $c.Foreign }}<p class="text-muted">Dana dalam valuta asing belum dapat dipakai di sini; balik pembayarannya dan catat lagi. / Money in a foreign currency cannot be used here yet; reverse the payment and record it again.</p>{{ end }}
         </section>
-        {{ if and $uses (not $c.Foreign) $c.Left }}
+        {{ if and $uses $c.Left }}
         <section class="card" aria-labelledby="settle">
             <h2 class="card__title" id="settle">Pakai untuk faktur / Use for an invoice</h2>
             {{ if $c.Invoices }}
@@ -33,6 +32,7 @@
         <section class="card" aria-labelledby="refund">
             <h2 class="card__title" id="refund">{{ if eq $side "ar" }}Sudah dikembalikan ke pelanggan / Paid back to the customer{{ else }}Sudah dikembalikan oleh pemasok / Paid back by the supplier{{ end }}</h2>
             <p class="text-muted">Halaman ini mencatat uang yang sudah ditransfer; ia tidak mengirim uang. / This records money that has been transferred; it does not send any.</p>
+            {{ if $c.Foreign }}<p class="text-muted">Dibukukan dengan kurs pada tanggalnya; selisihnya dengan kurs pembayaran adalah selisih kurs. / It is booked at the rate of its day; the difference to the rate of the payment is an exchange difference.</p>{{ end }}
             <form method="post" action="/finance/{{ $side }}/credits/{{ $c.ID }}/refund" class="mt-4">
                 <input type="hidden" name="csrf_token" value="{{ $csrf }}">
                 <div class="form-grid">

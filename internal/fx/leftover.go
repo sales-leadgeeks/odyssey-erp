@@ -32,6 +32,15 @@ const (
 // It is zero while something is still owed. The caller holds the lock on the invoice, and has
 // stored the allocation.
 func TakeLeftover(ctx context.Context, tx Queryer, by Settler, documentID, invoiceID int64) (Decimal, error) {
+	return takeLeftover(ctx, tx, by, "{by}_id", documentID, invoiceID)
+}
+
+// TakeLeftoverRow is TakeLeftover for one allocation of a document that has others on the same invoice.
+func TakeLeftoverRow(ctx context.Context, tx Queryer, by Settler, allocationID, invoiceID int64) (Decimal, error) {
+	return takeLeftover(ctx, tx, by, "id", allocationID, invoiceID)
+}
+
+func takeLeftover(ctx context.Context, tx Queryer, by Settler, column string, id, invoiceID int64) (Decimal, error) {
 	side, note := "ar", ARCreditNote
 	if by == APPayment || by == APDebitNote {
 		side, note = "ap", APDebitNote
@@ -42,7 +51,7 @@ func TakeLeftover(ctx context.Context, tx Queryer, by Settler, documentID, invoi
 		FROM {side}_invoices i
 		CROSS JOIN LATERAL (SELECT COALESCE(SUM(a.amount),0) amount,COALESCE(SUM(ROUND(a.amount*COALESCE(NULLIF(i.fx_rate,0),1),2)+a.rounding),0) base FROM {side}_payment_allocations a WHERE a.{side}_invoice_id=i.id) p
 		CROSS JOIN LATERAL (SELECT COALESCE(SUM(a.amount),0) amount,COALESCE(SUM(ROUND(a.amount*i.base_amount/NULLIF(i.total,0),2)+a.rounding),0) base FROM {note}_allocations a WHERE a.{side}_invoice_id=i.id) n
-		WHERE i.id=$1 AND t.{side}_invoice_id=i.id AND t.{by}_id=$2 RETURNING t.rounding::text`), invoiceID, documentID).Scan(&text)
+		WHERE i.id=$1 AND t.{side}_invoice_id=i.id AND t.`+column+`=$2 RETURNING t.rounding::text`), invoiceID, id).Scan(&text)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Decimal{}, nil // nothing was allocated
 	}

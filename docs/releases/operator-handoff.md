@@ -175,6 +175,11 @@ to know one redirect address only, the one that the page shows.
 - Days begin at midnight in Jakarta everywhere, whatever the timezone of the server (decision 109).
 - Sales at the till are reported in total only for a company that says so in its tax identity; the
   tax adviser has to agree that it may (decision 89).
+- Going back to the release before migration 000214: first choose "None" on drafts whose type is withheld
+  with the invoice, and wait until the tax page lists no document as outstanding. The earlier release
+  would record their tax without a journal, or twice.
+- Enter the tax numbers of suppliers (`/masterdata/suppliers`), which no page asked for until now. Without
+  them no tax document of a purchase is recorded, and nothing can be withheld.
 - The rule of a tax to withhold says whether it goes with the payment or with the invoice, and how much
   is withheld from suppliers without a tax number (decision 122). Without that rate they cannot be paid.
   Confirm both for each type with the tax adviser, and how withholding slips of earlier months are

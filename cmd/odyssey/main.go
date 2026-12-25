@@ -605,9 +605,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		arHandler.OfferReversals()
 		apHandler.OfferReversals()
-		creditsHandler = credits.NewHandler(logger, credits.NewService(dbpool, integrationHooks), templates, rbacMiddleware)
-		arService.KeepCredits(credits.Free)
-		apService.KeepCredits(credits.Payables{Tax: taxService, Ledger: integrationHooks}.Free)
+		creditsHandler = credits.NewHandler(logger, credits.NewService(dbpool, integrationHooks, rates), templates, rbacMiddleware)
+		arService.KeepCredits(credits.Mover{Side: credits.Receivable, Ledger: integrationHooks}.Free)
+		apService.KeepCredits(credits.Mover{Side: credits.Payable, Tax: taxService, Ledger: integrationHooks}.FreeTaxed)
 		apHandler.OfferMatching()
 		apHandler.OfferWithholding()
 		taxHandler.OfferSettings(taxRepo)

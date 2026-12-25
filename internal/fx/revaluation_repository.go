@@ -50,7 +50,10 @@ FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN companies co ON c
 CROSS JOIN LATERAL (SELECT CASE WHEN i.status='PAID' THEN 0 ELSE i.total-COALESCE(SUM(x.amount),0) END+COALESCE(SUM(x.amount) FILTER (WHERE x.day>$1::date),0) AS open FROM (
 	SELECT a.amount,COALESCE(a.applied_on,p.paid_at) AS day FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE a.ap_invoice_id=i.id
 	UNION ALL SELECT a.amount,COALESCE(n.posted_at,a.created_at)::date FROM ap_debit_note_allocations a JOIN ap_debit_notes n ON n.id=a.ap_debit_note_id WHERE a.ap_invoice_id=i.id) x) o
-WHERE (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$1::date)) AND i.posted_at::date<=$1::date AND i.currency<>COALESCE(i.base_currency,co.base_currency,'IDR') AND o.open>0`, asOf)
+WHERE (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$1::date)) AND i.posted_at::date<=$1::date AND i.currency<>COALESCE(i.base_currency,co.base_currency,'IDR') AND o.open>0
+UNION ALL
+SELECT CASE u.side WHEN 'ar' THEN 'AR_CREDIT' ELSE 'AP_CREDIT' END,u.payment_id,u.currency,COALESCE(co.base_currency,'IDR'),u.amount::text,(u.amount*u.rate)::text
+FROM unused_money($1::date) u JOIN companies co ON co.id=u.company_id WHERE u.currency<>COALESCE(co.base_currency,'IDR') AND u.amount>0`, asOf)
 	if err != nil {
 		return nil, err
 	}

@@ -126,7 +126,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 			"ap": f.id(`INSERT INTO ap_payments(number,ap_invoice_id,amount,refunds_id) VALUES($1,$2,-5,$3) RETURNING id`, "K"+number, bill, paid),
 		} {
 			tx(func(ctx context.Context, tx pgx.Tx) error {
-				return hooks.PostRefundTx(ctx, tx, side, refund, number, 5, now, user)
+				return hooks.PostRefundTx(ctx, tx, side, refund, number, fx.MustDecimal("5"), fx.MustDecimal("5"), now, user)
 			})
 		}
 		tx(func(ctx context.Context, tx pgx.Tx) error {

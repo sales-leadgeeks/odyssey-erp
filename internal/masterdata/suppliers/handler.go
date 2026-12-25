@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -94,6 +95,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		Code:    r.PostFormValue("code"),
 		Name:    r.PostFormValue("name"),
 		Address: r.PostFormValue("address"),
+		TaxID:   taxID(r.PostFormValue("tax_id")),
 		Email:   r.PostFormValue("email"),
 		Phone:   r.PostFormValue("phone"),
 
@@ -104,8 +106,9 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.Error("create supplier failed", "error", err)
 		h.render(w, r, "pages/masterdata/supplier_form.html", map[string]any{
-			"Errors":   map[string]string{"general": internalShared.UserSafeMessage(err)},
+			"Errors":   map[string]string{"general": internalShared.UserMessage(err)},
 			"Supplier": nil,
+			"Typed":    supplier,
 		}, http.StatusBadRequest)
 		return
 	}
@@ -149,6 +152,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		Code:    r.PostFormValue("code"),
 		Name:    r.PostFormValue("name"),
 		Address: r.PostFormValue("address"),
+		TaxID:   taxID(r.PostFormValue("tax_id")),
 		Email:   r.PostFormValue("email"),
 		Phone:   r.PostFormValue("phone"),
 
@@ -158,8 +162,9 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	err = h.service.Update(r.Context(), id, supplier)
 	if err != nil {
 		h.logger.Error("update supplier failed", "error", err, "id", id)
+		supplier.ID = id
 		h.render(w, r, "pages/masterdata/supplier_form.html", map[string]any{
-			"Errors":   map[string]string{"general": internalShared.UserSafeMessage(err)},
+			"Errors":   map[string]string{"general": internalShared.UserMessage(err)},
 			"Supplier": supplier,
 		}, http.StatusBadRequest)
 		return
@@ -212,3 +217,6 @@ func (h *Handler) redirectWithFlash(w http.ResponseWriter, r *http.Request, loca
 	}
 	http.Redirect(w, r, location, http.StatusSeeOther)
 }
+
+// taxID drops the dots and hyphens that people write in a tax number.
+func taxID(text string) string { return strings.NewReplacer(".", "", "-", "", " ", "").Replace(text) }

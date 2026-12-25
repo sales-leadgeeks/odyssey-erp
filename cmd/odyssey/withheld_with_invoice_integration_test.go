@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -180,6 +182,7 @@ func TestNotesGiveBackTaxOfPayments(t *testing.T) {
 	old := w.bill("IDR", "100000", "0", 0)
 	w.pay(old, "100000")
 	w.exec(`INSERT INTO tax_withholding_records(company_id,tax_period_id,ap_invoice_id,ap_payment_id,source_event,withholding_type_id,recognition_date,taxable_base,withheld_amount,supplier_tax_id,source_hash,created_by) SELECT $1,(SELECT MAX(id) FROM tax_periods WHERE company_id=$1),$2,MAX(ap_payment_id),'PAYMENT',$3,CURRENT_DATE,100000,2000,'1','x',$4 FROM ap_payment_allocations WHERE ap_invoice_id=$2`, w.company, old, w.kind, w.user)
+	w.exec(`INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign) SELECT company_id,tax_period_id,'PPh23',id,$2,'AP_PAYMENT_WITHHOLDING',id,recognition_date,taxable_base,withheld_amount,1 FROM tax_withholding_records WHERE ap_invoice_id=$1`, old, w.tax)
 	require.Contains(t, w.note(old, "50000", "0"), "An earlier release recorded tax")
 }
 
@@ -201,9 +204,30 @@ func TestSuppliersWithoutATaxNumber(t *testing.T) {
 	kind := w.withInvoice()
 	w.exec(`UPDATE tax_withholding_types SET no_tax_id_rate_bps=400 WHERE id=$1`, kind)
 	require.Equal(t, "POSTED 40000.00 40000.00", w.state(w.bill("IDR", "1000000", "0", kind)))
+	// The zeros that the tax office prescribes for them are no number, either.
+	w.exec(`UPDATE suppliers SET tax_id='0000000000000000' WHERE id=$1`, w.supplier)
+	zeros := w.bill("IDR", "1000000", "0", kind)
+	require.Equal(t, "POSTED 40000.00 40000.00", w.state(zeros))
 	w.exec(`UPDATE suppliers SET tax_id='0123456789012345' WHERE id=$1`, w.supplier)
+	require.Contains(t, w.clerk.do(http.MethodGet, fmt.Sprintf("/finance/ap/invoices/%d", zeros), nil, nil).Body.String(), "40.000,00 (Jasa / Services)", "the rate of today is not the one that was used")
 	require.Equal(t, "POSTED 20000.00 20000.00", w.state(w.bill("IDR", "1000000", "0", kind)))
 	w.balanced("0.00")
+
+	// People enter it with the supplier.
+	form := url.Values{"code": {"TX" + w.suffix}, "name": {"PT Pajak"}, "email": {"x@example.test"}, "tax_id": {"12.345"}, "is_active": {"on"}}
+	answer := w.clerk.do(http.MethodPost, "/masterdata/suppliers", form, nil)
+	require.Equal(t, http.StatusBadRequest, answer.Code)
+	require.Contains(t, answer.Body.String(), "A tax number has 15 or 16 digits")
+	require.Contains(t, answer.Body.String(), `value="PT Pajak"`, "what was typed is kept")
+	form.Set("tax_id", "01.234.567.8-901.000")
+	w.clerk.do(http.MethodPost, "/masterdata/suppliers", form, nil)
+	made := w.id(`SELECT id FROM suppliers WHERE code=$1`, "TX"+w.suffix)
+	page = fmt.Sprintf("/masterdata/suppliers/%d", made)
+	require.Contains(t, w.clerk.do(http.MethodGet, page, nil, nil).Body.String(), "012345678901000")
+	require.Contains(t, w.clerk.do(http.MethodGet, page+"/edit", nil, nil).Body.String(), `value="012345678901000"`)
+	form.Set("tax_id", "0000000000000000")
+	require.Equal(t, http.StatusSeeOther, w.clerk.do(http.MethodPost, page+"/edit", form, nil).Code)
+	require.Equal(t, "0000000000000000", w.text(`SELECT tax_id FROM suppliers WHERE id=$1`, made))
 }
 
 // TestTaxWithheldWithAForeignInvoice: whole rupiah, at the rate of the invoice.
@@ -226,5 +250,129 @@ func TestTaxWithheldWithAForeignInvoice(t *testing.T) {
 	w.pay(bill, "228.65")
 	require.Equal(t, "PAID 233.32 4.67", w.state(bill))
 	w.balanced("0.00")
-	require.Contains(t, w.note(bill, "10", "0"), "The invoice in a foreign currency has been paid")
+	w.note(bill, "10", "0")
+	require.Equal(t, "PAID 223.32 4.47", w.state(bill))
+}
+
+// TestWithholdingWaitsForNobody: posting with tax, payments and notes take their locks in the same order, and the ledger
+// last.
+func TestWithholdingWaitsForNobody(t *testing.T) {
+	w := newWithheld(t)
+	kind := w.withInvoice()
+	const n = 20
+	var pays, posts, changes, notes []int64
+	for range n {
+		pays, posts = append(pays, w.bill("IDR", "100000", "0", 0)), append(posts, w.draft("IDR", "100000", "0", kind))
+		changes = append(changes, w.bill("IDR", "100000", "0", kind))
+		with, without := w.bill("IDR", "100000", "0", w.kind), w.bill("IDR", "100000", "0", kind)
+		w.pay(with, "98000", without, "98000") // one payment for both
+		for _, bill := range []int64{with, without} {
+			notes = append(notes, w.id(`INSERT INTO ap_debit_notes(number,supplier_id,ap_invoice_id,currency,reason,subtotal,total,created_by) SELECT 'N'||nextval('ap_debit_notes_id_seq')||$1,supplier_id,id,currency,'x',50000,50000,$3 FROM ap_invoices WHERE id=$2 RETURNING id`, w.suffix, bill, w.user))
+		}
+	}
+	other := w.id(`INSERT INTO tax_withholding_types(rule_version_id,code,article,recognition_event,rate_bps,name) SELECT rule_version_id,'J'||code,article,'INVOICE',300,name FROM tax_withholding_types WHERE id=$1 RETURNING id`, w.kind)
+	w.exec(`INSERT INTO tax_codes(rule_version_id,code,name,tax_kind,withholding_type_id) SELECT rule_version_id,code,name,article,id FROM tax_withholding_types WHERE id=$1`, other)
+	var wg sync.WaitGroup
+	run := func(ids []int64, do func(c *sweepClient, id int64) int) {
+		c := w.signIn("clerk")
+		wg.Go(func() {
+			for _, id := range ids {
+				assert.Equal(t, http.StatusSeeOther, do(c, id))
+			}
+		})
+	}
+	run(pays, func(c *sweepClient, id int64) int {
+		return c.do(http.MethodPost, "/finance/ap/payments", url.Values{"amount": {"100000"}, "method": {"TRANSFER"}, "ap_invoice_id": {fmt.Sprint(id)}, "allocation_amount": {"100000"}, "paid_at": {time.Now().Format(time.DateOnly)}}, nil).Code
+	})
+	run(posts, func(c *sweepClient, id int64) int {
+		return c.do(http.MethodPost, fmt.Sprintf("/finance/ap/invoices/%d/post", id), nil, nil).Code
+	})
+	run(changes, func(c *sweepClient, id int64) int {
+		return c.do(http.MethodPost, fmt.Sprintf("/finance/ap/invoices/%d/withholding", id), url.Values{"withholding_type_id": {fmt.Sprint(other)}}, nil).Code
+	})
+	for first := range 2 { // the notes of the two invoices of a payment at once
+		var half []int64
+		for i := first; i < len(notes); i += 2 {
+			half = append(half, notes[i])
+		}
+		run(half, func(c *sweepClient, id int64) int {
+			return c.do(http.MethodPost, fmt.Sprintf("/finance/ap/debit-notes/%d/post", id), nil, nil).Code
+		})
+	}
+	wg.Wait()
+	of := func(ids []int64, want string) {
+		t.Helper()
+		require.Equal(t, fmt.Sprintf("%d %s", n, want), w.text(`SELECT COUNT(*)||' '||string_agg(DISTINCT CONCAT_WS(' ',i.status,(SELECT SUM(a.withheld)::bigint FROM ap_payment_allocations a WHERE a.ap_invoice_id=i.id)),', ') FROM ap_invoices i WHERE id=ANY($1)`, ids))
+	}
+	of(pays, "PAID 0")
+	of(posts, "POSTED 2000")
+	of(changes, "POSTED 3000")
+	require.Equal(t, fmt.Sprintf("%d", 2*n), w.text(`SELECT COUNT(*)::text FROM ap_debit_notes WHERE id=ANY($1) AND status='POSTED'`, notes))
+	w.balanced(fmt.Sprintf("%d.00", 2*n*49000))
+}
+
+// TestWhoMayWithholdWithAnInvoice: on a posted one it posts, which not everybody may who writes invoices.
+func TestWhoMayWithholdWithAnInvoice(t *testing.T) {
+	w := newWithheld(t)
+	kind := w.withInvoice()
+	bill, draft := w.bill("IDR", "1000000", "0", 0), w.draft("IDR", "1000", "0", 0)
+	id := w.httpSuite.user("writer", w.company, "finance.ap.view", "finance.ap.create")
+	c := w.signIn("writer")
+	choose := func(invoice, kind int64) string {
+		_, body := c.tell(fmt.Sprintf("/finance/ap/invoices/%d/withholding", invoice), url.Values{"withholding_type_id": {fmt.Sprint(kind)}})
+		return body
+	}
+	require.Contains(t, choose(bill, kind), "ask somebody who may post invoices")
+	require.Equal(t, "POSTED -", w.state(bill))
+	require.Contains(t, choose(bill, w.kind), "The withholding was saved", "with the payment nothing is posted")
+	require.Contains(t, choose(draft, kind), "The withholding was saved")
+	w.choose(bill, kind)
+	require.Equal(t, "POSTED 20000.00 20000.00", w.state(bill))
+	require.Contains(t, choose(bill, 0), "ask somebody who may post invoices")
+	require.Equal(t, "POSTED 20000.00 20000.00", w.state(bill))
+	require.Equal(t, "0", w.text(`SELECT COUNT(*)::text FROM journal_entries WHERE posted_by=$1`, id))
+}
+
+// TestATypeThatHasEnded stays what the page of its invoices proposes, and what held on their day can be chosen.
+func TestATypeThatHasEnded(t *testing.T) {
+	w := newWithheld(t)
+	kind := w.withInvoice()
+	version := w.id(`SELECT rule_version_id FROM tax_withholding_types WHERE id=$1`, kind) // that of other tests, too
+	defer w.exec(`UPDATE tax_rule_versions SET effective_to=NULL WHERE id=$1`, version)
+	bill, plain := w.bill("IDR", "1000000", "0", kind), w.bill("IDR", "1000000", "0", 0)
+	w.exec(`UPDATE ap_invoices SET posted_at=posted_at-INTERVAL '1 day' WHERE id=ANY($1)`, []int64{bill, plain})
+	w.exec(`UPDATE tax_rule_versions SET effective_to=CURRENT_DATE-1 WHERE id=$1`, version)
+	page := func(id int64) string {
+		return w.clerk.do(http.MethodGet, fmt.Sprintf("/finance/ap/invoices/%d", id), nil, nil).Body.String()
+	}
+	require.Contains(t, page(bill), fmt.Sprintf(`value="%d" selected`, kind))
+	require.Contains(t, page(plain), fmt.Sprintf(`value="%d">`, kind))
+	require.NotContains(t, page(w.draft("IDR", "1", "0", 0)), fmt.Sprintf(`value="%d"`, kind), "today it is over")
+	w.choose(bill, kind)
+	require.Equal(t, "POSTED 20000.00 20000.00", w.state(bill), "saving the page as it is changes nothing")
+	require.Equal(t, http.StatusSeeOther, w.choose(plain, kind))
+	require.Equal(t, "POSTED 20000.00 20000.00", w.state(plain))
+
+	// Set by an earlier release, which did not record its tax: choosing it again does.
+	old := w.bill("IDR", "1000000", "0", 0)
+	w.exec(`UPDATE ap_invoices SET withholding_type_id=$2,posted_at=posted_at-INTERVAL '1 day' WHERE id=$1`, old, kind)
+	w.choose(old, kind)
+	require.Equal(t, "POSTED 20000.00 20000.00", w.state(old))
+	w.balanced("0.00")
+}
+
+// TestNotesWithoutVAT: tax is withheld on the amount without VAT, and goes back for that.
+func TestNotesWithoutVAT(t *testing.T) {
+	w := newWithheld(t)
+	for name, kind := range map[string]int64{"with the payment": w.kind, "with the invoice": w.withInvoice()} {
+		t.Run(name, func(t *testing.T) {
+			bill := w.bill("IDR", "1000000", "110000", kind)
+			w.pay(bill, "1090000")
+			for _, step := range [][3]string{{"0", "11000", "PAID 1099000.00 20000.00"}, {"500000", "0", "PAID 599000.00 10000.00"}, {"20", "0", "PAID 598980.00 10000.00"}, {"499980", "99000", "PAID 0.00 0.00"}} {
+				w.note(bill, step[0], step[1])
+				require.Equal(t, step[2], w.state(bill), "%v", step)
+			}
+		})
+	}
+	w.balanced(fmt.Sprintf("%d.00", 2*1090000))
 }

@@ -116,6 +116,11 @@ func collect(t *testing.T, root string) (out []found, dynamic []string) {
 						}
 						switch where := fset.Position(e.Pos()).String(); {
 						case !statement.MatchString(s):
+						case ok && strings.Contains(s, "{ar}") && !strings.ContainsAny(strings.ReplaceAll(s, "{ar}", ""), "{}%"):
+							// Receivables and payables have tables of the same form: both have to work.
+							for _, side := range []string{"ar", "ap"} {
+								out = append(out, found{where, strings.ReplaceAll(s, "{ar}", side)})
+							}
 						case !ok, strings.Contains(s, "%s"), strings.Contains(s, "%d"), strings.Contains(s, "%v"), placeholder.MatchString(s):
 							dynamic = append(dynamic, strings.TrimPrefix(where, "../../"))
 						default:
@@ -148,7 +153,7 @@ func leftmost(e ast.Expr) ast.Expr {
 // maxDynamic is how many statements are assembled at run time and therefore
 // not checked here. Lower it when one becomes static; raising it needs a test
 // that runs the new statement.
-const maxDynamic = 100
+const maxDynamic = 98
 
 func TestStaticSQLPlansAgainstTheSchema(t *testing.T) {
 	if os.Getenv("PG_DSN") == "" {

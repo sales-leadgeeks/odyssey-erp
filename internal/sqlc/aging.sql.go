@@ -130,9 +130,8 @@ func (q *Queries) OpenReceivables(ctx context.Context, arg OpenReceivablesParams
 }
 
 const unusedCustomerMoney = `-- name: UnusedCustomerMoney :one
-SELECT COALESCE(SUM(ROUND((p.amount - COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id AND COALESCE(a.applied_on, p.paid_at::date) <= $1::date), 0)) * COALESCE(p.fx_rate, 1), 2)), 0)::float8 AS amount
-FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id JOIN customers c ON c.id = i.customer_id
-WHERE c.company_id = $2 AND ($3::bigint IS NULL OR c.id = $3::bigint) AND p.paid_at::date <= $1::date AND (p.refunds_id IS NOT NULL OR p.on_account OR EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id))
+SELECT COALESCE(SUM(ROUND(u.amount * u.rate, 2)), 0)::float8 AS amount FROM unused_money($1::date) u
+WHERE u.side = 'ar' AND u.company_id = $2::bigint AND ($3::bigint IS NULL OR u.party_id = $3::bigint)
 `
 
 type UnusedCustomerMoneyParams struct {
@@ -150,9 +149,8 @@ func (q *Queries) UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMon
 }
 
 const unusedSupplierMoney = `-- name: UnusedSupplierMoney :one
-SELECT COALESCE(SUM(ROUND((p.amount - COALESCE((SELECT SUM(a.amount - a.withheld) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id AND COALESCE(a.applied_on, p.paid_at) <= $1::date), 0)) * COALESCE(p.fx_rate, 1), 2)), 0)::float8 AS amount
-FROM ap_payments p JOIN ap_invoices i ON i.id = COALESCE(p.ap_invoice_id, (SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id)) JOIN suppliers s ON s.id = i.supplier_id
-WHERE COALESCE(i.company_id, s.company_id) = $2::bigint AND p.paid_at <= $1::date AND (p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))
+SELECT COALESCE(SUM(ROUND(u.amount * u.rate, 2)), 0)::float8 AS amount FROM unused_money($1::date) u
+WHERE u.side = 'ap' AND u.company_id = $2::bigint
 `
 
 type UnusedSupplierMoneyParams struct {

@@ -25,8 +25,6 @@ var (
 	ErrInvoice    = errors.New("credits: invoice cannot be settled with the credit")
 	ErrWithhold   = errors.New("credits: tax has to be withheld from the invoice")
 	ErrWithheld   = errors.New("credits: tax was withheld with the payment")
-	ErrCurrency   = errors.New("credits: invoice in a foreign currency")
-	ErrForeign    = errors.New("credits: money in a foreign currency")
 	ErrByProvider = errors.New("credits: payment was settled by a provider")
 	ErrDay        = errors.New("credits: day of the refund")
 	ErrReason     = errors.New("credits: reason required")
@@ -40,8 +38,6 @@ func init() {
 		ErrInvoice:    "Pilih faktur terbuka dari pihak dan mata uang yang sama, yang tidak ada dalam batch pembayaran / Choose an open invoice of the same party and currency that is in no payment batch",
 		ErrWithhold:   "Dari faktur ini pajak harus dipotong; bayarlah dengan uang / Tax has to be withheld from this invoice; pay it with money",
 		ErrWithheld:   "Dengan pembayaran faktur ini pajak dicatat oleh versi terdahulu tanpa jurnal, sehingga dananya tidak dapat dilepas; balik pembayaran itu dahulu / An earlier release recorded tax with the payment of this invoice without a journal, so its money cannot be freed; reverse that payment first",
-		ErrCurrency:   "Faktur valuta asing sudah dibayar; balik pembayarannya dahulu, lalu posting nota ini / The invoice in a foreign currency has been paid; reverse its payment first, then post this note",
-		ErrForeign:    "Dana dalam valuta asing belum dapat dipakai atau dikembalikan di sini; balik pembayarannya dan catat lagi / Money in a foreign currency cannot be used or paid back here yet; reverse the payment and record it again",
 		ErrByProvider: "Pembayaran ini diselesaikan oleh penyedia pembayaran; dananya harus kembali melalui penyedia itu / This payment was settled by a payment provider; the money has to go back through it",
 		ErrDay:        "Tanggal pengembalian ada di antara pembayaran dan hari ini / The money went back between the payment and today",
 		ErrReason:     "Tulis alasannya / Give a reason",
@@ -59,9 +55,11 @@ const (
 	Payable    Side = "ap"
 )
 
-// Ledger posts money that is paid back.
+// Ledger posts money that is paid back, and moves of money.
 type Ledger interface {
-	PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, number string, amount float64, day time.Time, actorID int64) error
+	MoveLedger
+	// PostRefundTx posts what was paid in the currency of the company, for money that the ledger carries at carried.
+	PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, number string, paid, carried fx.Decimal, day time.Time, actorID int64) error
 	ReverseRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, day time.Time, actorID int64) error
 }
 
@@ -69,11 +67,12 @@ type Ledger interface {
 type Service struct {
 	pool   *pgxpool.Pool
 	ledger Ledger
+	rates  fx.FXRateResolver
 }
 
-// NewService returns a service.
-func NewService(pool *pgxpool.Pool, ledger Ledger) *Service {
-	return &Service{pool: pool, ledger: ledger}
+// NewService returns a service. Without rates, money in a foreign currency cannot be paid back by hand.
+func NewService(pool *pgxpool.Pool, ledger Ledger, rates fx.FXRateResolver) *Service {
+	return &Service{pool: pool, ledger: ledger, rates: rates}
 }
 
 // Credit is a payment with free money.
@@ -85,21 +84,22 @@ type Credit struct {
 	Currency string
 	PaidAt   time.Time
 	Open     string
-	Foreign  bool // not in the currency of the company
-	Provider bool // settled by a payment provider
+	Foreign  bool   // not in the currency of the company
+	Provider bool   // settled by a payment provider
+	Base     string // the currency of the company
 }
 
 // Left reports whether any of the money is unused.
 func (c Credit) Left() bool { return strings.Trim(c.Open, "0.-") != "" }
 
 func scan(row pgx.CollectableRow) (c Credit, err error) {
-	err = row.Scan(&c.ID, &c.Number, &c.Party, &c.PartyID, &c.Currency, &c.PaidAt, &c.Open, &c.Foreign, &c.Provider)
+	err = row.Scan(&c.ID, &c.Number, &c.Party, &c.PartyID, &c.Currency, &c.PaidAt, &c.Open, &c.Foreign, &c.Provider, &c.Base)
 	return c, err
 }
 
 // List returns the payments of a company with free money, at most 500.
 func (s *Service) List(ctx context.Context, side Side, companyID int64) ([]Credit, error) {
-	rows, err := s.pool.Query(ctx, `SELECT k.id,k.number,k.party,k.party_id,k.currency,k.paid_at,k.open::numeric(18,2)::text,k.currency<>COALESCE(UPPER(co.base_currency),'IDR'),k.by_provider
+	rows, err := s.pool.Query(ctx, `SELECT k.id,k.number,k.party,k.party_id,k.currency,k.paid_at,k.open::numeric(18,2)::text,k.currency<>COALESCE(UPPER(co.base_currency),'IDR'),k.by_provider,COALESCE(UPPER(co.base_currency),'IDR')
 		FROM payment_credits k JOIN companies co ON co.id=k.company_id WHERE k.side=$1 AND k.company_id=$2 AND k.open>0 ORDER BY k.party,k.paid_at,k.id LIMIT 500`, side, companyID)
 	if err != nil {
 		return nil, err
@@ -113,7 +113,7 @@ type querier interface {
 
 // find returns a payment of a company that may have free money.
 func find(ctx context.Context, db querier, side Side, companyID, id int64) (Credit, error) {
-	rows, err := db.Query(ctx, `SELECT k.id,k.number,k.party,k.party_id,k.currency,k.paid_at,k.open::numeric(18,2)::text,k.currency<>COALESCE(UPPER(co.base_currency),'IDR'),k.by_provider
+	rows, err := db.Query(ctx, `SELECT k.id,k.number,k.party,k.party_id,k.currency,k.paid_at,k.open::numeric(18,2)::text,k.currency<>COALESCE(UPPER(co.base_currency),'IDR'),k.by_provider,COALESCE(UPPER(co.base_currency),'IDR')
 		FROM payment_credits k JOIN companies co ON co.id=k.company_id WHERE k.side=$1 AND k.company_id=$2 AND k.id=$3`, side, companyID, id)
 	if err != nil {
 		return Credit{}, err
@@ -222,8 +222,8 @@ func money(text string) (fx.Decimal, error) {
 	return value, nil
 }
 
-// Settle uses free money for an open invoice of the same party. No journal is needed: both are in
-// the same control account.
+// Settle uses free money for an open invoice of the same party. A journal is only needed in a foreign currency, if the
+// rates of the two differ: both are in the same control account.
 func (s *Service) Settle(ctx context.Context, side Side, companyID, actorID, id, invoiceID int64, text string) error {
 	amount, err := money(text)
 	if err != nil {
@@ -242,12 +242,9 @@ func (s *Service) Settle(ctx context.Context, side Side, companyID, actorID, id,
 		if err != nil {
 			return err
 		}
-		if credit.Foreign {
-			return ErrForeign
-		}
 		var usable, taxed bool
 		var number, left string
-		err = tx.QueryRow(ctx, `SELECT i.status='POSTED' AND i.party_id=$4 AND i.currency=$5 AND NOT i.is_foreign AND NOT i.in_batch,i.tax_due,i.number,i.balance::text FROM invoice_balances i WHERE i.side=$1 AND i.company_id=$2 AND i.id=$3`, side, companyID, invoiceID, credit.PartyID, credit.Currency).Scan(&usable, &taxed, &number, &left)
+		err = tx.QueryRow(ctx, `SELECT i.status='POSTED' AND i.party_id=$4 AND i.currency=$5 AND NOT i.in_batch,i.tax_due,i.number,i.balance::text FROM invoice_balances i WHERE i.side=$1 AND i.company_id=$2 AND i.id=$3`, side, companyID, invoiceID, credit.PartyID, credit.Currency).Scan(&usable, &taxed, &number, &left)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !usable {
 			return ErrInvoice
 		}
@@ -264,7 +261,7 @@ func (s *Service) Settle(ctx context.Context, side Side, companyID, actorID, id,
 		if amount.Cmp(open) > 0 || amount.Cmp(due) > 0 {
 			return ErrTooMuch
 		}
-		if err := move(ctx, tx, side, id, invoiceID, amount); err != nil {
+		if err := (Mover{Side: side, Ledger: s.ledger}).on(ctx, tx, id, invoiceID, amount, open, actorID); err != nil {
 			return err
 		}
 		if side == Payable { // receivables have a trigger for it
@@ -274,82 +271,6 @@ func (s *Service) Settle(ctx context.Context, side Side, companyID, actorID, id,
 		}
 		return audit(ctx, tx, side, companyID, actorID, "settle", id, map[string]any{"payment": credit.Number, "invoice": number, "amount": amount.Round(2).String()})
 	})
-}
-
-// move puts money of a payment on an invoice today, or with a negative amount takes it off. The day
-// is that of the database, as for the note that takes its place, but not before the payment.
-func move(ctx context.Context, tx pgx.Tx, side Side, id, invoiceID int64, amount fx.Decimal) error {
-	query := `INSERT INTO ar_payment_allocations(ar_payment_id,ar_invoice_id,amount,original_currency_amount,base_amount,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,applied_on)
-		SELECT p.id,$2,$3::numeric,$3::numeric,$3::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,GREATEST(CURRENT_DATE,p.paid_at::date) FROM ar_payments p WHERE p.id=$1`
-	if side == Payable {
-		query = `INSERT INTO ap_payment_allocations(ap_payment_id,ap_invoice_id,amount,original_currency_amount,base_amount,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,applied_on)
-		SELECT p.id,$2,$3::numeric,$3::numeric,$3::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,GREATEST(CURRENT_DATE,p.paid_at::date) FROM ap_payments p WHERE p.id=$1`
-	}
-	_, err := tx.Exec(ctx, query, id, invoiceID, amount.String())
-	return err
-}
-
-// Free takes money of customers off an invoice, that of the latest payment first, so that a note can
-// settle that part of it. The invoice has to be locked.
-func Free(ctx context.Context, tx pgx.Tx, invoiceID int64, amount fx.Decimal) error {
-	return takeOff(ctx, tx, Receivable, invoiceID, amount, func(paymentID int64, part, _ fx.Decimal) error {
-		if err := lock(ctx, tx, Receivable, paymentID); err != nil {
-			return err
-		}
-		return move(ctx, tx, Receivable, paymentID, invoiceID, fx.MustDecimal("0").Sub(part))
-	})
-}
-
-// takeOff calls off for as many payments as it needs, each with its part and all that it settles.
-func takeOff(ctx context.Context, tx pgx.Tx, side Side, invoiceID int64, amount fx.Decimal, off func(paymentID int64, part, settled fx.Decimal) error) error {
-	var foreign bool
-	if err := tx.QueryRow(ctx, `SELECT is_foreign FROM invoice_balances WHERE side=$1 AND id=$2`, side, invoiceID).Scan(&foreign); err != nil {
-		return err
-	}
-	if foreign {
-		return ErrCurrency
-	}
-	query := `SELECT p.id,SUM(a.amount)::text FROM ar_payments p JOIN ar_payment_allocations a ON a.ar_payment_id=p.id
-		WHERE a.ar_invoice_id=$1 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id=p.id)
-		GROUP BY p.id HAVING SUM(a.amount)>0 ORDER BY p.paid_at DESC,p.id DESC`
-	if side == Payable {
-		query = `SELECT p.id,SUM(a.amount)::text FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id
-		WHERE a.ap_invoice_id=$1 AND p.amount>0 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
-		GROUP BY p.id HAVING SUM(a.amount)>0 ORDER BY p.paid_at DESC,p.id DESC`
-	}
-	rows, err := tx.Query(ctx, query, invoiceID)
-	if err != nil {
-		return err
-	}
-	type paid struct {
-		ID     int64
-		Amount string
-	}
-	payments, err := pgx.CollectRows(rows, pgx.RowToStructByPos[paid])
-	if err != nil {
-		return err
-	}
-	for _, p := range payments {
-		if amount.Cmp(fx.MustDecimal("0")) <= 0 {
-			return nil
-		}
-		settled, err := fx.ParseDecimal(p.Amount)
-		if err != nil {
-			return err
-		}
-		part := settled
-		if part.Cmp(amount) > 0 {
-			part = amount
-		}
-		if err := off(p.ID, part, settled); err != nil {
-			return err
-		}
-		amount = amount.Sub(part)
-	}
-	if amount.Cmp(fx.MustDecimal("0")) > 0 {
-		return ErrTooMuch
-	}
-	return nil
 }
 
 // Refund records that free money was paid back on a day.
@@ -369,9 +290,6 @@ func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id 
 		if err != nil {
 			return err
 		}
-		if credit.Foreign {
-			return ErrForeign
-		}
 		if amount.Cmp(open) > 0 {
 			return ErrTooMuch
 		}
@@ -381,24 +299,55 @@ func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id 
 		if credit.Provider {
 			return ErrByProvider
 		}
+		paid, carried, rate, err := s.worth(ctx, tx, side, credit, amount, open, day)
+		if err != nil {
+			return err
+		}
 		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
-			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ar_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$2::numeric,$3::date,'TRANSFER',$4,$5,p.id,COALESCE(p.ar_invoice_id,(SELECT MIN(a.ar_invoice_id) FROM ar_payment_allocations a WHERE a.ar_payment_id=p.id)),p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at
+			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ar_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$6::numeric,$3::date,'TRANSFER',$4,$5,p.id,COALESCE(p.ar_invoice_id,(SELECT MIN(a.ar_invoice_id) FROM ar_payment_allocations a WHERE a.ar_payment_id=p.id)),p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at
 			FROM ar_payments p WHERE p.id=$1 RETURNING id,number`
 		if side == Payable {
 			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
-			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ap_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$2::numeric,$3::date,'TRANSFER',$4,$5,p.id,COALESCE(p.ap_invoice_id,(SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)),p.supplier_id,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at
+			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ap_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$6::numeric,$3::date,'TRANSFER',$4,$5,p.id,COALESCE(p.ap_invoice_id,(SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)),p.supplier_id,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at
 			FROM ap_payments p WHERE p.id=$1 RETURNING id,number`
 		}
 		var refund int64
 		var number string
-		if err := tx.QueryRow(ctx, query, id, amount.String(), day.Format(time.DateOnly), note, actorID).Scan(&refund, &number); err != nil {
+		if err := tx.QueryRow(ctx, query, id, amount.String(), day.Format(time.DateOnly), note, actorID, carried.String()).Scan(&refund, &number); err != nil {
 			return err
 		}
-		if err := s.ledger.PostRefundTx(ctx, tx, string(side), refund, number, amount.Float64(), day, actorID); err != nil {
+		if err := s.ledger.PostRefundTx(ctx, tx, string(side), refund, number, paid, carried, day, actorID); err != nil {
 			return err
 		}
-		return audit(ctx, tx, side, companyID, actorID, "refund", id, map[string]any{"payment": credit.Number, "refund": number, "amount": amount.Round(2).String(), "day": day.Format(time.DateOnly), "note": note})
+		return audit(ctx, tx, side, companyID, actorID, "refund", id, map[string]any{"payment": credit.Number, "refund": number, "amount": amount.Round(2).String(), "day": day.Format(time.DateOnly), "rate": rate.String(), "note": note})
 	})
+}
+
+// worth returns what a refund is in the currency of the company: at the rate of its day, which is what the bank books,
+// and at that of the payment, which is what the ledger has.
+func (s *Service) worth(ctx context.Context, tx pgx.Tx, side Side, credit Credit, amount, open fx.Decimal, day time.Time) (paid, carried, rate fx.Decimal, err error) {
+	rate = fx.MustDecimal("1")
+	if !credit.Foreign {
+		return amount, amount, rate, nil
+	}
+	var text string
+	if err = tx.QueryRow(ctx, Mover{Side: side}.sql(`SELECT COALESCE(NULLIF(fx_rate,0),1)::text FROM {ar}_payments WHERE id=$1`), credit.ID).Scan(&text); err != nil {
+		return
+	}
+	was, err := fx.ParseDecimal(text)
+	if err != nil {
+		return
+	}
+	if s.rates == nil {
+		err = errors.New("credits: nobody says the exchange rate")
+		return
+	}
+	quote, err := s.rates.Resolve(ctx, credit.Base, credit.Currency, day)
+	if err != nil {
+		return
+	}
+	carried = open.Mul(was).Round(2).Sub(open.Sub(amount).Mul(was).Round(2))
+	return amount.Mul(quote.Rate).Round(2), carried, quote.Rate, nil
 }
 
 // TakeBack corrects a refund that did not happen, today: its own month may be closed. That of a provider is

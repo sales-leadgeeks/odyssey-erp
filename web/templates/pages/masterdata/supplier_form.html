@@ -7,14 +7,15 @@
 {{ define "ui-page-header-actions" }}<a class="btn btn--secondary" href="{{ template "masterdata-form-cancel-url" . }}">Cancel</a>{{ end }}
 {{ define "masterdata-form-action" }}{{ if .Data.Supplier }}/masterdata/suppliers/{{ .Data.Supplier.ID }}/edit{{ else }}/masterdata/suppliers{{ end }}{{ end }}
 {{ define "masterdata-form-cancel-url" }}{{ if .Data.Supplier }}/masterdata/suppliers/{{ .Data.Supplier.ID }}{{ else }}/masterdata/suppliers{{ end }}{{ end }}
-{{ define "masterdata-form-fields" }}
+{{ define "masterdata-form-fields" }}{{ $s := .Data.Supplier }}{{ if not $s }}{{ $s = .Data.Typed }}{{ end }}
 <div class="form-grid">
-    <div class="form-group"><label class="form-label" for="code">Code</label><input class="form-input" id="code" name="code" required maxlength="50" value="{{ with .Data.Supplier }}{{ .Code }}{{ end }}"></div>
-    <div class="form-group"><label class="form-label" for="name">Name</label><input class="form-input" id="name" name="name" required maxlength="200" value="{{ with .Data.Supplier }}{{ .Name }}{{ end }}"></div>
-    <div class="form-group"><label class="form-label" for="email">Email</label><input class="form-input" type="email" id="email" name="email" maxlength="200" value="{{ with .Data.Supplier }}{{ .Email }}{{ end }}"></div>
-    <div class="form-group"><label class="form-label" for="phone">Phone</label><input class="form-input" type="tel" id="phone" name="phone" maxlength="50" value="{{ with .Data.Supplier }}{{ .Phone }}{{ end }}"></div>
+    <div class="form-group"><label class="form-label" for="code">Code</label><input class="form-input" id="code" name="code" required maxlength="50" value="{{ with $s }}{{ .Code }}{{ end }}"></div>
+    <div class="form-group"><label class="form-label" for="name">Name</label><input class="form-input" id="name" name="name" required maxlength="200" value="{{ with $s }}{{ .Name }}{{ end }}"></div>
+    <div class="form-group"><label class="form-label" for="email">Email</label><input class="form-input" type="email" id="email" name="email" maxlength="200" value="{{ with $s }}{{ .Email }}{{ end }}"></div>
+    <div class="form-group"><label class="form-label" for="phone">Phone</label><input class="form-input" type="tel" id="phone" name="phone" maxlength="50" value="{{ with $s }}{{ .Phone }}{{ end }}"></div>
+    <div class="form-group"><label class="form-label" for="tax_id">NPWP / Tax number</label><input class="form-input" id="tax_id" name="tax_id" maxlength="30" inputmode="numeric" placeholder="0123456789012345" aria-describedby="tax_id_help" value="{{ with $s }}{{ .TaxID }}{{ end }}"><p class="form-text text-muted small" id="tax_id_help">Enam belas nol bila pemasok tidak memilikinya. / Sixteen zeros if the supplier has none.</p></div>
 </div>
-<div class="form-group mt-6"><label class="form-label" for="address">Address</label><textarea class="form-textarea" id="address" name="address" maxlength="500">{{ with .Data.Supplier }}{{ .Address }}{{ end }}</textarea></div>
-<label class="check mt-6"><input class="check__input" type="checkbox" name="is_active" {{ if .Data.Supplier }}{{ if .Data.Supplier.IsActive }}checked{{ end }}{{ else }}checked{{ end }}> Active</label>
+<div class="form-group mt-6"><label class="form-label" for="address">Address</label><textarea class="form-textarea" id="address" name="address" maxlength="500">{{ with $s }}{{ .Address }}{{ end }}</textarea></div>
+<label class="check mt-6"><input class="check__input" type="checkbox" name="is_active" {{ if $s }}{{ if $s.IsActive }}checked{{ end }}{{ else }}checked{{ end }}> Active</label>
 {{ if and (not .Data.Supplier) .Data.MayShare }}<label class="check mt-6"><input class="check__input" type="checkbox" name="for_everyone"> Dipakai semua perusahaan / Used by every company</label>{{ end }}
 {{ end }}
