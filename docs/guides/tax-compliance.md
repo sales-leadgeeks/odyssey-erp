@@ -66,10 +66,18 @@ keys and never read editable browser totals.
 The monthly recap groups each tax category by its effective mapped GL account.
 It compares the tax ledger with the journals of the same kind of documents, each
 rounded to the rupiah, because the general ledger has cents. What else moved the
-account, such as a payment to the tax office, a sale at the till or a manual
-journal, is shown as "Other movements" and does not count. The tax period cannot
-lock while any category differs by even one rupiah, or while a posted document has
-no tax record. Once locked, database triggers reject new documents,
+account, such as a payment to the tax office or a manual journal, is shown as
+"Other movements" and does not count. Output tax of sales at the till counts, and
+has no tax document yet, so a period with such sales cannot be locked. The ledger
+keeps cents that are not paid to the tax office; write them off now and then.
+
+A tax period can be locked once it is over, when no category differs by even one
+rupiah and every posted document of it has a tax record, also those without tax. It
+cannot be opened again. A customer without a tax number, such as one abroad, needs
+the number that the tax office prescribes for that (sixteen zeros at the time of
+writing) before the document can be recorded. Void an invoice in the month in which
+its tax document was replaced: the tax goes back with the replacement and the
+journal with the void. Once locked, database triggers reject new documents,
 withholding, or ledger rows for that period.
 
 Coretax XML generation is a POST action and requires `tax.report.export`. The output stores schema

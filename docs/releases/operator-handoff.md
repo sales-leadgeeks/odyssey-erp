@@ -17,6 +17,25 @@ branch and is complete only when `.autopilot/STATE.md` says `COMPLETE`.
    nobody works, or set `lock_timeout` for the user that migrates and try again.
 6. Start the web application, then the worker of the same release.
 
+## Before the tax module is used on existing data
+
+Migration 000187 corrects tax documents of foreign invoices in open tax periods. Two things stay as
+they are and need a decision with the tax adviser:
+
+- documents of foreign invoices in locked periods; the header of the migration has the query;
+- invoices that an earlier release voided in a later month: their tax went back in the original month,
+  the journal in the later one, so neither month can be locked.
+
+```sql
+SELECT l.company_id, d.source_type, d.source_number, a.end_date AS tax_until, i.voided_at::date
+FROM tax_ledger_entries l JOIN tax_documents d ON d.id = l.tax_document_id
+JOIN tax_periods t ON t.id = l.tax_period_id JOIN accounting_periods a ON a.id = t.accounting_period_id
+JOIN (SELECT 'AR_INVOICE' AS source_type, id, voided_at FROM ar_invoices
+      UNION ALL SELECT 'AP_INVOICE', id, voided_at FROM ap_invoices) i
+  ON i.source_type = d.source_type AND i.id = d.source_id
+WHERE l.source_type LIKE '%_CANCEL' AND i.voided_at::date > a.end_date;
+```
+
 ## Accounts that automatic postings need
 
 `/accounting/account-mappings` lists all of them with those that are missing. New since `v0.10`:

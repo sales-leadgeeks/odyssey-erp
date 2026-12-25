@@ -22,6 +22,7 @@ func TestTaxOfForeignInvoicesIsInRupiah(t *testing.T) {
 	ledger := f.controlAccounts()
 	f.taxed(company, user)
 	f.exec(`UPDATE tax_account_mappings SET account_id=CASE category WHEN 'VAT_OUTPUT' THEN $2::bigint ELSE $3::bigint END WHERE company_id=$1`, company, ledger["TAX"], ledger["VATIN"])
+	f.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD'`)
 	f.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',CURRENT_DATE,15123.45,'MANUAL')`)
 	service := tax.NewService(tax.NewRepository(f.pool), nil)
 	sell := func(number, currency, net, vat, total string) int64 {
@@ -72,21 +73,33 @@ func TestTaxOfForeignInvoicesIsInRupiah(t *testing.T) {
 	c.do(http.MethodPost, fmt.Sprintf("/finance/ar/invoices/%d/void", old), url.Values{"reason": {"x"}}, nil)
 	require.Equal(t, "AR_INVOICE true,AR_INVOICE_CANCEL false", f.text(`SELECT STRING_AGG(l.source_type||' '||(p.end_date<CURRENT_DATE),',' ORDER BY l.id) FROM tax_ledger_entries l JOIN tax_documents d ON d.id=l.tax_document_id JOIN tax_periods t ON t.id=l.tax_period_id JOIN accounting_periods p ON p.id=t.accounting_period_id WHERE d.source_type='AR_INVOICE' AND d.source_id=$1`, old))
 
-	// A period is locked when both agree, and not while a document has no tax record.
+	// A period is locked once it is over, both agree, and every document has a tax record; that
+	// cannot be undone.
 	require.Contains(t, c.do(http.MethodGet, "/tax", nil, nil).Body.String(), "Other movements")
-	f.exec(`UPDATE customers SET tax_id='' WHERE id=$1`, customer)
-	missing := sell("NONE", "IDR", "1000", "110", "1110")
-	require.Contains(t, recap(), " -220 ", "this one, and the void of the old one, which has no journal here")
-	period := f.id(`SELECT MIN(id) FROM tax_periods WHERE company_id=$1`, company)
-	for range 30 { // earlier messages
-		c.do(http.MethodGet, "/tax", nil, nil)
+	lock := func(period int64) string {
+		for range 30 { // earlier messages
+			c.do(http.MethodGet, "/tax", nil, nil)
+		}
+		_, page := c.tell(fmt.Sprintf("/tax/periods/%d/lock", period), nil)
+		return page
 	}
-	_, page := c.tell(fmt.Sprintf("/tax/periods/%d/lock", period), nil)
-	require.Contains(t, page, "does not agree")
-	c.do(http.MethodPost, fmt.Sprintf("/finance/ar/invoices/%d/void", missing), url.Values{"reason": {"x"}}, nil)
-	c.do(http.MethodGet, fmt.Sprintf("/finance/ar/invoices/%d", missing), nil, nil)
-	require.Contains(t, recap(), " -110 ")
-	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit) SELECT MIN(id),$2::bigint,110,0 FROM journal_entries WHERE company_id=$1 AND source_module='AR.INVOICE'`, company, ledger["TAX"])
-	_, page = c.tell(fmt.Sprintf("/tax/periods/%d/lock", period), nil)
-	require.Contains(t, page, "Tax period locked")
+	last := f.id(`SELECT t.id FROM tax_periods t JOIN accounting_periods p ON p.id=t.accounting_period_id WHERE t.company_id=$1 AND p.end_date<CURRENT_DATE`, company)
+	require.Contains(t, lock(last), "does not agree", "the old invoice has no journal")
+	f.exec(`WITH j AS (INSERT INTO journal_entries(period_id,date,source_module,memo,company_id) SELECT period_id,CURRENT_DATE-INTERVAL '1 month','AR.INVOICE','x',company_id FROM journal_entries WHERE company_id=$1 LIMIT 1 RETURNING id)
+		INSERT INTO journal_lines(je_id,account_id,debit,credit) SELECT id,$2::bigint,0,110 FROM j UNION ALL SELECT id,$3::bigint,110,0 FROM j`, company, ledger["TAX"], ledger["AR"])
+	abroad := f.id(`INSERT INTO ar_invoices(number,customer_id,currency,subtotal,total,status,due_at,posted_at) VALUES('EXPORT'||$1,$2,'IDR',5000,5000,'POSTED',NOW(),NOW()-INTERVAL '1 month') RETURNING id`, f.suffix, customer)
+	require.Contains(t, lock(last), "has documents without a tax record")
+	require.NoError(t, service.RecordARInvoice(t.Context(), abroad, user))
+	till := f.id(`INSERT INTO journal_entries(period_id,date,source_module,memo,company_id) SELECT period_id,CURRENT_DATE-INTERVAL '1 month','POS.SALE','x',company_id FROM journal_entries WHERE company_id=$1 LIMIT 1 RETURNING id`, company)
+	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit) VALUES($1,$2,0,11),($1,$3,11,0)`, till, ledger["TAX"], ledger["CASH"])
+	require.Contains(t, lock(last), "does not agree", "sales at the till have no tax document yet")
+	f.exec(`DELETE FROM journal_entries WHERE id=$1`, till)
+	require.Contains(t, lock(last), "Tax period locked")
+	current := f.id(`SELECT t.id FROM tax_periods t JOIN accounting_periods p ON p.id=t.accounting_period_id WHERE t.company_id=$1 AND p.end_date>=CURRENT_DATE`, company)
+	require.ErrorIs(t, tax.NewRepository(f.pool).LockPeriod(t.Context(), company, current, user), tax.ErrPeriodNotOver)
+
+	// What is cancelled cannot be replaced, or the tax would go back twice.
+	cancelled := f.id(`SELECT id FROM tax_documents WHERE source_type='AR_INVOICE' AND source_id=$1`, old)
+	require.ErrorIs(t, service.Replace(t.Context(), cancelled, cancelled-1, user, "x"), tax.ErrNotIssued)
+	require.ErrorIs(t, service.Cancel(t.Context(), cancelled, user, "x"), tax.ErrNotIssued)
 }

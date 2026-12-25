@@ -280,7 +280,9 @@ func cancelDocument(ctx context.Context, tx pgx.Tx, documentID, actorID int64, r
 	var category string
 	var base, amount Money
 	var sign int
-	if err := tx.QueryRow(ctx, `SELECT d.company_id,d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1`, documentID).Scan(&companyID, &periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT d.company_id,d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.status='ISSUED'`, documentID).Scan(&companyID, &periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign); errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotIssued
+	} else if err != nil {
 		return err
 	}
 	periodID, day, err := today(ctx, tx, companyID, periodID)
@@ -386,7 +388,10 @@ func (r *Repository) ReplaceDocument(ctx context.Context, originalID, replacemen
 		var category, sourceType string
 		var base, amount Money
 		var sign int
-		err := tx.QueryRow(ctx, `SELECT d.company_id,d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1`, originalID).Scan(&companyID, &periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign)
+		err := tx.QueryRow(ctx, `SELECT d.company_id,d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.status='ISSUED'`, originalID).Scan(&companyID, &periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotIssued
+		}
 		if err != nil {
 			return err
 		}
@@ -456,15 +461,20 @@ func (r *Repository) ListPeriods(ctx context.Context, companyID int64) ([]Period
 	return out, rows.Err()
 }
 
-func (r *Repository) ListPostedSources(ctx context.Context, companyID, periodID int64) ([]PostedSource, error) {
-	rows, err := r.pool.Query(ctx, `WITH bounds AS (SELECT ap.start_date,ap.end_date FROM tax_periods tp JOIN accounting_periods ap ON ap.id=tp.accounting_period_id WHERE tp.id=$2 AND tp.company_id=$1)
-		SELECT source_type,source_id FROM (
+// postedSources lists the documents of company $1 that were posted in its tax period $2, but not
+// payments: what was withheld with them is recorded for itself.
+const postedSources = `SELECT source_type,source_id,source_date FROM (
 		 SELECT 'AR_INVOICE' source_type,i.id source_id,COALESCE(i.posted_at,i.created_at)::date source_date FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE c.company_id=$1 AND i.status IN ('POSTED','PAID')
 		 UNION ALL SELECT 'AR_CREDIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE c.company_id=$1 AND n.status='POSTED'
 		 UNION ALL SELECT 'AP_INVOICE',i.id,COALESCE(i.posted_at,i.created_at)::date FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND i.status IN ('POSTED','PAID')
 		 UNION ALL SELECT 'AP_DEBIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND n.status='POSTED'
-		 UNION SELECT 'AP_PAYMENT',p.id,p.paid_at::date FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id JOIN ap_invoices i ON i.id=a.ap_invoice_id JOIN suppliers s ON s.id=i.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
-		) sources CROSS JOIN bounds WHERE source_date BETWEEN bounds.start_date AND bounds.end_date ORDER BY source_date,source_type,source_id`, companyID, periodID)
+		) sources JOIN (SELECT ap.start_date,ap.end_date FROM tax_periods tp JOIN accounting_periods ap ON ap.id=tp.accounting_period_id WHERE tp.id=$2 AND tp.company_id=$1) bounds ON source_date BETWEEN bounds.start_date AND bounds.end_date`
+
+func (r *Repository) ListPostedSources(ctx context.Context, companyID, periodID int64) ([]PostedSource, error) {
+	rows, err := r.pool.Query(ctx, `SELECT source_type,source_id FROM (`+postedSources+`
+		 UNION SELECT 'AP_PAYMENT',p.id,p.paid_at::date FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id JOIN ap_invoices i ON i.id=a.ap_invoice_id JOIN suppliers s ON s.id=i.supplier_id JOIN tax_periods tp ON tp.id=$2 AND tp.company_id=$1 JOIN accounting_periods ap ON ap.id=tp.accounting_period_id AND p.paid_at::date BETWEEN ap.start_date AND ap.end_date
+		  WHERE COALESCE(i.company_id,s.company_id)=$1 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
+		) all_sources ORDER BY source_date,source_type,source_id`, companyID, periodID)
 	if err != nil {
 		return nil, err
 	}
@@ -481,8 +491,9 @@ func (r *Repository) ListPostedSources(ctx context.Context, companyID, periodID 
 }
 
 // documentJournals says where the ledger posts the tax of a category. What else moves its
-// account, such as paying the tax office, is no tax of a document.
-const documentJournals = `(VALUES ('VAT_OUTPUT','AR.INVOICE'),('VAT_OUTPUT','AR.CREDIT_NOTE'),('VAT_INPUT','PROCUREMENT.AP_INVOICE'),('VAT_INPUT','PROCUREMENT.AP_DEBIT_NOTE'))`
+// account, such as paying the tax office, is no tax of a document. Sales at the till have no tax
+// document yet, and are a difference for that reason: a period must not be locked without them.
+const documentJournals = `(VALUES ('VAT_OUTPUT','AR.INVOICE'),('VAT_OUTPUT','AR.CREDIT_NOTE'),('VAT_OUTPUT','POS.SALE'),('VAT_INPUT','PROCUREMENT.AP_INVOICE'),('VAT_INPUT','PROCUREMENT.AP_DEBIT_NOTE'))`
 
 func (r *Repository) Recap(ctx context.Context, companyID, periodID int64) ([]RecapLine, error) {
 	// Liability categories reconcile on their natural credit balance. VAT input
@@ -514,12 +525,32 @@ func (r *Repository) Recap(ctx context.Context, companyID, periodID int64) ([]Re
 	return out, rows.Err()
 }
 
+// LockPeriod implements Store. Nothing can be recorded for a period that is locked, and it cannot
+// be opened again: it has to be over, and every document of it recorded.
 func (r *Repository) LockPeriod(ctx context.Context, companyID, periodID, actorID int64) error {
-	cmd, err := r.pool.Exec(ctx, `UPDATE tax_periods SET status='LOCKED',locked_by=$3,locked_at=NOW() WHERE id=$2 AND company_id=$1 AND status='OPEN'`, companyID, periodID, actorID)
-	if err == nil && cmd.RowsAffected() != 1 {
-		return ErrPeriodLocked
-	}
-	return err
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		var over bool
+		// Whoever records a document of the period waits for this, or is waited for.
+		err := tx.QueryRow(ctx, `SELECT ap.end_date<CURRENT_DATE FROM tax_periods tp JOIN accounting_periods ap ON ap.id=tp.accounting_period_id WHERE tp.id=$2 AND tp.company_id=$1 AND tp.status='OPEN' FOR UPDATE OF tp`, companyID, periodID).Scan(&over)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrPeriodLocked
+		}
+		if err != nil {
+			return err
+		}
+		if !over {
+			return ErrPeriodNotOver
+		}
+		var missing bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM (`+postedSources+`) p WHERE NOT EXISTS (SELECT 1 FROM tax_documents d WHERE d.source_type=p.source_type AND d.source_id=p.source_id))`, companyID, periodID).Scan(&missing); err != nil {
+			return err
+		}
+		if missing {
+			return ErrUnrecorded
+		}
+		_, err = tx.Exec(ctx, `UPDATE tax_periods SET status='LOCKED',locked_by=$2,locked_at=NOW() WHERE id=$1`, periodID, actorID)
+		return err
+	})
 }
 
 func (r *Repository) LoadExport(ctx context.Context, companyID, periodID int64, kind string) (ExportSchema, []ExportRecord, error) {
