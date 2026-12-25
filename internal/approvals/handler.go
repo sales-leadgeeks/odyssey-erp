@@ -320,7 +320,7 @@ func (h *Handler) createDelegation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := time.Now()
-	end, err := time.Parse("2006-01-02", r.FormValue("ends_at"))
+	end, err := time.ParseInLocation("2006-01-02", r.FormValue("ends_at"), shared.BusinessLocation)
 	delegate := parseOptionalInt(r.FormValue("delegate_id"))
 	if err == nil && delegate != nil {
 		err = h.service.Delegate(r.Context(), DelegationInput{DelegatorID: userID(r), DelegateID: *delegate, Module: r.FormValue("module"), StartsAt: start, EndsAt: end.Add(24*time.Hour - time.Nanosecond), CompanyID: companyID(r)})

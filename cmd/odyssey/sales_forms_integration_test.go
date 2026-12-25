@@ -301,11 +301,23 @@ func TestTheCreditLimitOfACustomer(t *testing.T) {
 	require.Contains(t, f.see(at), f.text(`SELECT COALESCE(NULLIF(name,''),email) FROM users WHERE id=$1`, boss), "who confirmed it")
 	require.Equal(t, fmt.Sprintf("%d bank guarantee 30000.00 44341.65", boss), f.text(`SELECT actor_id||' '||(meta->>'reason')||' '||(meta->>'limit')||' '||(meta->>'total') FROM audit_logs WHERE action='sales_order.credit_limit_exceeded' AND entity_id=$1 AND company_id=$2`, fmt.Sprint(left), f.company))
 
+	state := func(order int64) string {
+		return f.text(`SELECT TO_CHAR(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM sales_orders WHERE id=$1`, order)
+	}
 	// Whoever has changed an order has filled it in, too.
 	changed, at := order()
 	require.Equal(t, http.StatusSeeOther, chief.do(http.MethodPost, at+"/edit", f.order(), nil).Code)
 	require.NotContains(t, chief.do(http.MethodGet, at, nil, nil).Body.String(), "Confirm over the limit")
-	_, page = chief.tell(at+"/confirm", url.Values{"credit_reason": {"x"}, "seen": {f.text(`SELECT TO_CHAR(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM sales_orders WHERE id=$1`, changed)}})
+	_, page = chief.tell(at+"/confirm", url.Values{"credit_reason": {"x"}, "seen": {state(changed)}})
+	require.Contains(t, page, "Somebody else has to confirm an order that you filled in")
+
+	// Who made the quotation has set the terms, also when somebody else makes the order of it.
+	chief.tell("/sales/quotations", f.quotation())
+	offer := f.id(`SELECT MAX(id) FROM quotations WHERE company_id=$1 AND created_by=$2`, f.company, boss)
+	f.exec(`UPDATE quotations SET status='APPROVED' WHERE id=$1`, offer)
+	f.press(fmt.Sprintf("/sales/quotations/%d/convert", offer), url.Values{"order_date": {f.today}, "fulfillment_warehouse_id": {fmt.Sprint(f.warehouse)}})
+	made := f.id(`SELECT id FROM sales_orders WHERE quotation_id=$1`, offer)
+	_, page = chief.tell(fmt.Sprintf("/sales/orders/%d/confirm", made), url.Values{"credit_reason": {"x"}, "seen": {state(made)}})
 	require.Contains(t, page, "Somebody else has to confirm an order that you filled in")
 
 	// Without the permission nobody goes over it.

@@ -583,6 +583,10 @@ func (h *Handler) EmailOrder(w http.ResponseWriter, r *http.Request) {
 		h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Failed to retrieve order")
 		return
 	}
+	if order.Status == SalesOrderStatusCancelled {
+		h.redirectWithFlash(w, r, "/sales/orders/"+idStr, "error", "Pesanan ini sudah dibatalkan / This order was cancelled")
+		return
+	}
 
 	customer, err := h.customerService.Get(r.Context(), ident.CompanyID, order.CustomerID)
 	if err != nil {

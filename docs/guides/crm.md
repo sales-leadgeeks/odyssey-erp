@@ -36,6 +36,8 @@ scoped to the active company.
    rejected; won/lost states are terminal, and loss requires a reason. Name, value and
    expected closing date can be corrected while it is open.
 5. For a won opportunity, explicitly link/create a customer and optionally
+   (a contact who belongs to a customer, or the email of one, brings the deal to that
+   customer; choosing another does not move the contact)
    create a draft quotation, with products by code as in [Sales](sales.md). Quotation lines are passed to the existing
    quotation service, so its calculations and later approval/order lifecycle
    remain authoritative.
@@ -43,7 +45,8 @@ scoped to the active company.
 Repeated qualification and completed conversion return their existing links.
 CRM-created quotations carry a unique opportunity reference. Customer and
 quotation links are finalized in one CRM transaction, so a retry reuses the
-same quotation and cannot leave a customer-only partial CRM conversion.
+same quotation. A customer that was made for a quotation which is then refused is
+used again by the next try.
 Expected opportunity values preserve the database's two-decimal precision.
 The win/loss dashboard summarizes visible opportunity counts, values, and loss
 reasons.

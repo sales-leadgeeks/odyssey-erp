@@ -248,17 +248,27 @@ func (s *Service) Convert(ctx context.Context, scope Scope, in ConvertInput) (Co
 	if opp.CustomerID != nil && len(in.Lines) == 0 {
 		return Conversion{CustomerID: *opp.CustomerID, Existing: true}, nil
 	}
+	quoteDate := in.QuoteDate
+	if quoteDate.IsZero() {
+		quoteDate = s.now()
+	}
+	validUntil := in.ValidUntil
+	if validUntil.IsZero() {
+		validUntil = quoteDate.AddDate(0, 0, 30)
+	}
+	// What the quotation would refuse is refused before a customer is made for it.
+	if len(in.Lines) > 0 {
+		if err := quotations.CheckDates(quoteDate, validUntil); err != nil {
+			return Conversion{}, err
+		}
+	}
 	customerID := in.ExistingCustomerID
 	if opp.CustomerID != nil {
 		customerID = *opp.CustomerID
 	}
-	if customerID == 0 && opp.ContactID != nil && opp.LeadID != nil {
-		lead, leadErr := s.store.Lead(ctx, scope, *opp.LeadID)
-		if leadErr == nil && lead.Email != "" {
-			customerID, err = s.store.CustomerByEmail(ctx, scope.CompanyID, lead.Email)
-			if err != nil && !errors.Is(err, ErrNotFound) {
-				return Conversion{}, err
-			}
+	if customerID == 0 {
+		if customerID, err = s.KnownCustomer(ctx, scope, opp); err != nil {
+			return Conversion{}, err
 		}
 	}
 	if customerID != 0 && opp.CustomerID == nil {
@@ -324,14 +334,6 @@ func (s *Service) Convert(ctx context.Context, scope Scope, in ConvertInput) (Co
 	if s.quotations == nil {
 		return Conversion{}, ErrInvalidInput
 	}
-	quoteDate := in.QuoteDate
-	if quoteDate.IsZero() {
-		quoteDate = s.now()
-	}
-	validUntil := in.ValidUntil
-	if validUntil.IsZero() {
-		validUntil = quoteDate.AddDate(0, 0, 30)
-	}
 	currency := in.Currency
 	if currency == "" {
 		currency = "IDR"
@@ -346,6 +348,33 @@ func (s *Service) Convert(ctx context.Context, scope Scope, in ConvertInput) (Co
 	}
 	return Conversion{CustomerID: customerID, QuotationID: quote.ID}, nil
 }
+
+// KnownCustomer returns the customer that an opportunity comes from already: the one its contact belongs
+// to, or the one with the email of its lead. It is 0 if there is none.
+func (s *Service) KnownCustomer(ctx context.Context, scope Scope, opp Opportunity) (int64, error) {
+	if opp.ContactID != nil {
+		customer, err := s.store.CustomerOfContact(ctx, scope.CompanyID, *opp.ContactID)
+		if err != nil || customer != 0 {
+			return customer, err
+		}
+	}
+	if opp.LeadID == nil {
+		return 0, nil
+	}
+	lead, err := s.store.Lead(ctx, scope, *opp.LeadID)
+	if errors.Is(err, ErrNotFound) || err == nil && lead.Email == "" {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	customer, err := s.store.CustomerByEmail(ctx, scope.CompanyID, lead.Email)
+	if errors.Is(err, ErrNotFound) {
+		return 0, nil
+	}
+	return customer, err
+}
+
 func stringPtr(v string) *string {
 	if strings.TrimSpace(v) == "" {
 		return nil

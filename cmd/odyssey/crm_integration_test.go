@@ -68,14 +68,49 @@ func TestALeadBecomesACustomer(t *testing.T) {
 	quote["product"][1] = "NAIL"
 	page = f.refused(at+"/convert", quote, "there is no product &#34;NAIL&#34;")
 	require.Contains(t, page, `value="NAIL"`)
-	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM customers WHERE company_id=$1`, f.company))
 	quote["product"][1] = f.skuNut
+	until := quote["valid_until"]
+	quote.Set("valid_until", "2001-01-01")
+	f.refused(at+"/convert", quote, "valid_until must not be before quote_date")
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM customers WHERE company_id=$1`, f.company))
+	quote["valid_until"] = until
 	page = f.press(at+"/convert", quote)
 	require.Contains(t, page, f.skuBolt)
 	made := f.id(`SELECT quotation_id FROM crm_opportunities WHERE id=$1`, opportunity)
 	require.Equal(t, "Bolt 10 1250.50 -0% +11% = 13880.55, Nut 2.5 400.00 -10% +0% = 900.00 zinc", f.lines("quotation_lines", "quotation_id", made))
 	require.Equal(t, "Toko Ayu ayu@example.test 0811", f.text(`SELECT CONCAT_WS(' ',c.name,c.email,c.phone) FROM customers c JOIN quotations q ON q.customer_id=c.id WHERE q.id=$1`, made))
 	require.Contains(t, f.see(fmt.Sprintf("/crm/contacts/%d", contact)), "Toko Ayu")
+}
+
+// TestAContactKeepsTheirCustomer: somebody who works for a customer already brings the next deal to that
+// customer. It made a second one, without the credit limit of the first, and took the contact there.
+func TestAContactKeepsTheirCustomer(t *testing.T) {
+	f := newSalesSuite(t, "full")
+	contact := f.id(`INSERT INTO crm_contacts(company_id,name,email,customer_id,created_by) VALUES($1,'Ani','ani@example.test',$2,$3) RETURNING id`, f.company, f.customer, f.seller)
+	f.press("/crm/leads", url.Values{"name": {"Ani"}, "organization": {"Maju"}, "email": {"ani@example.test"}})
+	lead := f.id(`SELECT id FROM crm_leads WHERE company_id=$1`, f.company)
+	f.press(fmt.Sprintf("/crm/leads/%d/qualify", lead), url.Values{"use_contact": {"1"}, "expected_value": {"5"}})
+	opportunity := f.id(`SELECT id FROM crm_opportunities WHERE company_id=$1 AND contact_id=$2`, f.company, contact)
+	at := fmt.Sprintf("/crm/opportunities/%d", opportunity)
+	f.press(at+"/stage", url.Values{"stage_id": {fmt.Sprint(f.id(`SELECT id FROM crm_pipeline_stages WHERE company_id=$1 AND name='Won'`, f.company))}, "reason": {"x"}})
+	page := f.see(at + "/convert")
+	require.Contains(t, page, fmt.Sprintf(`<option value="%d" selected>`, f.customer))
+	require.NotContains(t, page, "From this lead")
+	other := f.id(`INSERT INTO customers(code,name,company_id,created_by,is_active) VALUES($1,'Other',$2,$3,TRUE) RETURNING id`, "OTHER"+f.suffix, f.company, f.seller)
+	before := f.id(`SELECT COUNT(*) FROM customers WHERE company_id=$1`, f.company)
+
+	quote := f.quotation()
+	quote.Del("customer_id") // a program or an old page does not say which
+	f.press(at+"/convert", quote)
+	require.EqualValues(t, f.customer, f.id(`SELECT customer_id FROM crm_opportunities WHERE id=$1`, opportunity))
+	require.Equal(t, before, f.id(`SELECT COUNT(*) FROM customers WHERE company_id=$1`, f.company))
+
+	// Who chooses another customer for a deal does not move the contact.
+	second := f.id(`INSERT INTO crm_opportunities(company_id,lead_id,contact_id,stage_id,name,expected_value,owner_id,status,created_by) SELECT company_id,NULL,contact_id,stage_id,'Next',1,owner_id,'WON',created_by FROM crm_opportunities WHERE id=$1 RETURNING id`, opportunity)
+	quote.Set("customer_id", fmt.Sprint(other))
+	f.press(fmt.Sprintf("/crm/opportunities/%d/convert", second), quote)
+	require.EqualValues(t, other, f.id(`SELECT customer_id FROM crm_opportunities WHERE id=$1`, second))
+	require.EqualValues(t, f.customer, f.id(`SELECT customer_id FROM crm_contacts WHERE id=$1`, contact))
 }
 
 // TestWhoSeesWhatInTheCRM: people see their own records, a manager those of the company in which they have

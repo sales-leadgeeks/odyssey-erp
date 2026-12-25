@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
@@ -34,6 +35,14 @@ func NewService(repo Repository, customerRepo customers.Repository) *Service {
 // zero-line DRAFT that gets its lines before Submit. The customer must belong
 // to that company (customers.ErrNotFound otherwise) and every line product
 // must be shared or the company's (ErrProductNotAvailable).
+// CheckDates refuses a quotation that ends before it begins.
+func CheckDates(quoteDate, validUntil time.Time) error {
+	if validUntil.Before(quoteDate) {
+		return appshared.NewValidationError("", "Hari terakhir berlaku sebelum tanggal penawaran / valid_until must not be before quote_date")
+	}
+	return nil
+}
+
 func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, createdBy int64) (*Quotation, error) {
 	if err := shared.Struct(req); err != nil {
 		return nil, err
@@ -50,8 +59,8 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 			return nil, fmt.Errorf("find CRM quotation: %w", err)
 		}
 	}
-	if req.ValidUntil.Before(req.QuoteDate) {
-		return nil, appshared.NewValidationError("", "valid_until must be after quote_date")
+	if err := CheckDates(req.QuoteDate, req.ValidUntil); err != nil {
+		return nil, err
 	}
 
 	_, err := customers.Buying(ctx, s.customerRepo, req.CompanyID, req.CustomerID)

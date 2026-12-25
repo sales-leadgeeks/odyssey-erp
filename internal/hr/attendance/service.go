@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type Row struct {
@@ -138,12 +140,10 @@ func ParseCSV(reader io.Reader) ([]Row, []string, error) {
 			if v == "" {
 				return nil, nil
 			}
-			for _, layout := range []string{time.RFC3339, "2006-01-02 15:04"} {
-				if t, e := time.Parse(layout, v); e == nil {
-					return &t, nil
-				}
+			if t, e := time.Parse(time.RFC3339, v); e == nil {
+				return &t, nil
 			}
-			return nil, errors.New("invalid time")
+			return parseClock(v)
 		}
 		row.CheckIn, err = parseTime(get("check_in"))
 		if err == nil {
@@ -364,3 +364,12 @@ func (s *Service) ListDepartments(ctx context.Context, companyID int64) ([]Depar
 var errCompanyRequired = errors.New("hr: company required")
 
 func ParseCompany(raw string) int64 { id, _ := strconv.ParseInt(raw, 10, 64); return id }
+
+// parseClock reads "2006-01-02 15:04" as the clocks of the business show it.
+func parseClock(text string) (*time.Time, error) {
+	t, err := time.ParseInLocation("2006-01-02 15:04", text, shared.BusinessLocation)
+	if err != nil {
+		return nil, errors.New("hr: invalid time")
+	}
+	return &t, nil
+}

@@ -170,6 +170,8 @@ type Store interface {
 	DueActivities(context.Context, time.Time, int) ([]Activity, error)
 	MarkReminder(context.Context, int64, bool, time.Time) error
 	CustomerByEmail(context.Context, int64, string) (int64, error)
+	// CustomerOfContact returns 0 for a contact without a customer.
+	CustomerOfContact(ctx context.Context, companyID, contactID int64) (int64, error)
 	LinkConversion(context.Context, Scope, int64, int64, int64, int64) error
 	WinLoss(context.Context, Scope) (WinLoss, error)
 	RetryReminder(ctx context.Context, id int64, at time.Time) error

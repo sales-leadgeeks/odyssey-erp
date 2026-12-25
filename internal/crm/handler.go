@@ -360,12 +360,16 @@ func (h *Handler) conversion(w http.ResponseWriter, r *http.Request, values map[
 		http.NotFound(w, r)
 		return
 	}
+	known, err2 := h.service.KnownCustomer(r.Context(), h.scope(r), opp)
+	if known != 0 && values["customer_id"] == "" {
+		values["customer_id"] = strconv.FormatInt(known, 10)
+	}
 	data, err := h.forms.Data(r.Context(), company(r), values, lines)
-	if err != nil && h.logger != nil {
+	if err = errors.Join(err, err2); err != nil && h.logger != nil {
 		h.logger.Error("choices of a conversion", slog.Any("error", err))
 	}
 	status := http.StatusOK
-	data["Opportunity"], data["Lines"] = opp, lines // none is a customer without a quotation
+	data["Opportunity"], data["Lines"], data["Known"] = opp, lines, known != 0 // no lines: a customer without a quotation
 	if problem != nil {
 		status, data["Problem"] = http.StatusBadRequest, salesshared.UserMessage(problem)
 	}

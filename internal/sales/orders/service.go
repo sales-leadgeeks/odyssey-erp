@@ -78,6 +78,7 @@ func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, creat
 		return nil, fmt.Errorf("verify customer: %w", err)
 	}
 
+	var quotedBy int64
 	if req.QuotationID != nil {
 		q, err := quotations.ForCompany(ctx, s.quoteRepo, req.CompanyID, *req.QuotationID)
 		if err != nil {
@@ -95,6 +96,7 @@ func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, creat
 		if q.Status != quotations.QuotationStatusApproved {
 			return nil, ErrQuotationNotApproved
 		}
+		quotedBy = q.CreatedBy
 	}
 
 	checkedWarehouses := make(map[int64]bool)
@@ -166,6 +168,12 @@ func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, creat
 			return fmt.Errorf("create order: %w", err)
 		}
 		orderID = id
+		// Who made the quotation has set the terms of the order, and does not let it over the credit limit.
+		if quotedBy != 0 && quotedBy != createdBy {
+			if err := repo.Update(ctx, req.CompanyID, id, map[string]any{"filled_in_by": quotedBy}); err != nil {
+				return fmt.Errorf("record who made the quotation: %w", err)
+			}
+		}
 
 		for i, lineReq := range req.Lines {
 			discount, tax, lineTotal, _ := shared.CalculateLineTotals(

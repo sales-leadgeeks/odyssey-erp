@@ -173,6 +173,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   needs the accounts for work in progress and stock that completion needed before.
 - With `APP_BASE_URL` set, `POST /portal/admin/invitations` mails the invitation and no longer
   returns its token.
+- Migration `000199` corrects clock times of attendance that were entered by hand, and the last day
+  of delegations: they were stored seven hours late. Times from CSV files without a time zone were
+  too, but cannot be told from right ones; the file has a query to find the imports and a statement
+  to correct one. Due times of CRM activities were typed the same way and are not changed: they
+  show seven hours later than they were typed, which is when their reminders went out.
 
 ### Fixed
 

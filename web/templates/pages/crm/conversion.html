@@ -12,7 +12,7 @@
             {{ if not $o.CustomerID }}
             <h2 class="card__title">Pelanggan / Customer</h2>
             <div class="form-grid mt-4 mb-6">
-                <div class="form-group"><label class="form-label" for="customer_id">Pelanggan / Customer</label><select class="form-select" id="customer_id" name="customer_id"><option data-bilingual value="">Dari prospek ini / From this lead</option>{{ range .Data.Customers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $customer }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="customer_id">Pelanggan / Customer</label><select class="form-select" id="customer_id" name="customer_id">{{ if .Data.Known }}<option value="">—</option>{{ else }}<option data-bilingual value="">Dari prospek ini / From this lead</option>{{ end }}{{ range .Data.Customers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $customer }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
                 <div class="form-group"><label class="form-label" for="customer_name">Nama pelanggan baru / Name of a new customer</label><input class="form-input" id="customer_name" name="customer_name" maxlength="200" value="{{ index $form "customer_name" }}"></div>
                 <div class="form-group"><label class="form-label" for="country">Negara, dua huruf / Country, two letters</label><input class="form-input" id="country" name="country" maxlength="2" value="{{ index $form "country" }}"></div>
             </div>

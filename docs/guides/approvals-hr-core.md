@@ -294,7 +294,7 @@ on `/hr/overtime` (All requests tab; `hr.overtime.admin`), `/hr/expenses`
 
 Required headers are `employee_number,date`. Optional headers are
 `check_in,check_out,status`. Dates use `YYYY-MM-DD`; timestamps accept RFC3339
-or `YYYY-MM-DD HH:MM`. Status is `PRESENT`, `ABSENT`, or `LEAVE`.
+or `YYYY-MM-DD HH:MM`, which is Jakarta time. Status is `PRESENT`, `ABSENT`, or `LEAVE`.
 
 Invalid rows are recorded on the import batch. Valid rows are upserted by
 employee and attendance date. Direct time-clock integrations remain out of

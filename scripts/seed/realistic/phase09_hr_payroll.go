@@ -573,8 +573,9 @@ func seedPhase09HRPayroll(ctx context.Context, sctx *SeedContext) error {
 			attDate := ParseDate(dateStr)
 			for _, e := range employees {
 				empID := empIDMap[e.empNumber]
-				checkIn := attDate.Add(7*time.Hour + 55*time.Minute)   // 07:55 AM
-				checkOut := attDate.Add(17*time.Hour + 05*time.Minute) // 17:05 PM
+				// 07:55 and 17:05 in Jakarta.
+				checkIn := attDate.Add(55 * time.Minute)
+				checkOut := attDate.Add(10*time.Hour + 5*time.Minute)
 
 				if _, err := tx.Exec(ctx, `
 					INSERT INTO hr_attendance (employee_id, attendance_date, check_in, check_out, status, source, created_at, updated_at)

@@ -102,6 +102,7 @@ func (f *storeFake) MarkReminder(_ context.Context, _ int64, escalated bool, _ t
 	f.reminders = append(f.reminders, escalated)
 	return nil
 }
+func (f *storeFake) CustomerOfContact(context.Context, int64, int64) (int64, error) { return 0, nil }
 func (f *storeFake) CustomerByEmail(context.Context, int64, string) (int64, error) {
 	return 0, ErrNotFound
 }

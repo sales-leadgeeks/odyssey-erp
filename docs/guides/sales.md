@@ -34,7 +34,7 @@ these are added up and may not exceed it:
 
 Orders in other currencies count at the rate of the day; without a rate the order cannot be confirmed.
 The page of a draft shows the sum. Over the limit an order is confirmed by somebody with
-`sales.order.credit` who has neither made nor changed it, with a reason that goes into the audit trail. What
+`sales.order.credit` who has made neither the order nor its quotation, nor changed it, with a reason that goes into the audit trail. What
 they confirm is the order that their page showed; after another change they have to look again.
 Orders of one customer are confirmed one after the other, so two of them cannot use the same room.
 

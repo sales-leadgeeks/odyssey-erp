@@ -1,6 +1,7 @@
 package attendance
 
 import (
+	"cmp"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -82,7 +83,7 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request) {
 		targetDate, err = time.Parse("2006-01-02", dateStr)
 	}
 	if err != nil || targetDate.IsZero() {
-		targetDate = time.Now()
+		targetDate = shared.BusinessToday()
 		dateStr = targetDate.Format("2006-01-02")
 	}
 
@@ -146,7 +147,7 @@ func (h *Handler) recordManual(w http.ResponseWriter, r *http.Request) {
 	dateStr := strings.TrimSpace(r.FormValue("date"))
 	date, _ := time.Parse("2006-01-02", dateStr)
 	if date.IsZero() {
-		date = time.Now()
+		date = shared.BusinessToday()
 		dateStr = date.Format("2006-01-02")
 	}
 
@@ -155,25 +156,24 @@ func (h *Handler) recordManual(w http.ResponseWriter, r *http.Request) {
 		status = "PRESENT"
 	}
 
-	var checkIn, checkOut *time.Time
-	if inTime := strings.TrimSpace(r.FormValue("check_in")); inTime != "" {
-		if t, err := time.Parse("2006-01-02 15:04", dateStr+" "+inTime); err == nil {
-			checkIn = &t
+	clock := func(field string) (*time.Time, error) {
+		typed := strings.TrimSpace(r.FormValue(field))
+		if typed == "" {
+			return nil, nil
 		}
+		return parseClock(dateStr + " " + typed)
 	}
-	if outTime := strings.TrimSpace(r.FormValue("check_out")); outTime != "" {
-		if t, err := time.Parse("2006-01-02 15:04", dateStr+" "+outTime); err == nil {
-			checkOut = &t
-		}
+	checkIn, err := clock("check_in")
+	checkOut, err2 := clock("check_out")
+	if err = cmp.Or(err, err2); err == nil {
+		err = h.service.RecordManual(r.Context(), company, ManualRecordInput{
+			EmployeeID: empID,
+			Date:       date,
+			CheckIn:    checkIn,
+			CheckOut:   checkOut,
+			Status:     status,
+		})
 	}
-
-	err := h.service.RecordManual(r.Context(), company, ManualRecordInput{
-		EmployeeID: empID,
-		Date:       date,
-		CheckIn:    checkIn,
-		CheckOut:   checkOut,
-		Status:     status,
-	})
 
 	s := shared.SessionFromContext(r.Context())
 	if err != nil {

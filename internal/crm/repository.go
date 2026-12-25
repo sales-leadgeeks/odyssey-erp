@@ -357,6 +357,12 @@ func (r *Repository) RetryReminder(ctx context.Context, id int64, at time.Time) 
 	return err
 }
 
+func (r *Repository) CustomerOfContact(ctx context.Context, companyID, contactID int64) (int64, error) {
+	var customer int64
+	err := r.pool.QueryRow(ctx, `SELECT COALESCE(customer_id,0) FROM crm_contacts WHERE company_id=$1 AND id=$2`, companyID, contactID).Scan(&customer)
+	return customer, err
+}
+
 func (r *Repository) CustomerByEmail(ctx context.Context, companyID int64, email string) (int64, error) {
 	var id int64
 	err := r.pool.QueryRow(ctx, `SELECT id FROM customers WHERE company_id=$1 AND LOWER(email)=LOWER($2) ORDER BY id LIMIT 1`, companyID, email).Scan(&id)
@@ -377,7 +383,7 @@ func (r *Repository) LinkConversion(ctx context.Context, scope Scope, opportunit
 		if _, err = tx.Exec(ctx, `UPDATE crm_leads l SET converted_customer_id=$2,status='CONVERTED',updated_at=NOW() FROM crm_opportunities o WHERE o.id=$1 AND l.id=o.lead_id`, opportunityID, customerID); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `UPDATE crm_contacts c SET customer_id=$2,updated_at=NOW() FROM crm_opportunities o WHERE o.id=$1 AND c.id=o.contact_id`, opportunityID, customerID); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE crm_contacts c SET customer_id=$2,updated_at=NOW() FROM crm_opportunities o WHERE o.id=$1 AND c.id=o.contact_id AND c.customer_id IS NULL`, opportunityID, customerID); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO crm_events(company_id,entity_type,entity_id,event_type,actor_id,details) SELECT $1,'OPPORTUNITY',$2,'CONVERTED',$3,jsonb_build_object('quotation_id',NULLIF($4,0)::bigint) WHERE NOT EXISTS (SELECT 1 FROM crm_events WHERE company_id=$1 AND entity_type='OPPORTUNITY' AND entity_id=$2 AND event_type='CONVERTED')`, scope.CompanyID, opportunityID, actor, quotationID)
