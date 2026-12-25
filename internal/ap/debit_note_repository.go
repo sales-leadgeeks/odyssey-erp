@@ -225,6 +225,9 @@ func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, poste
 		if invoice.Status != APStatusPosted && invoice.Status != APStatusPaid {
 			return ErrInvalidStatus
 		}
+		if invoice.InBatch {
+			return ErrInPaymentBatch
+		}
 		if requested.Cmp(invoice.Balance) > 0 {
 			return ErrDebitExceedsBalance
 		}

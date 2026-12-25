@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 )
@@ -390,11 +389,7 @@ func (r *PGRepository) CreatePaymentBatchItemAtomically(ctx context.Context, inp
 		}
 		// Once the money has left it is too late to find out that the tax withheld from it
 		// cannot be recorded.
-		cash, err := fx.ParseDecimal(input.Amount.String())
-		if err != nil {
-			return PaymentBatchItem{}, err
-		}
-		if _, err := tax.Deduct(ctx, tx, tax.SupplierPayment{InvoiceID: *input.APInvoiceID, PaidAt: time.Now(), Cash: cash, Rate: fx.MustDecimal("1")}); err != nil {
+		if err := tax.CheckWithholding(ctx, tx, *input.APInvoiceID, time.Now()); err != nil {
 			return PaymentBatchItem{}, fmt.Errorf("treasury: withhold from AP invoice %d: %w", *input.APInvoiceID, err)
 		}
 	}

@@ -830,6 +830,7 @@ func (tx *pgTxRepository) PGXTx() pgx.Tx { return tx.tx }
 type LockedInvoice struct {
 	Status         APInvoiceStatus
 	Total, Balance fx.Decimal
+	InBatch        bool // a payment batch is going to pay it
 }
 
 func (tx *pgTxRepository) LockInvoices(ctx context.Context, ids []int64) (map[int64]LockedInvoice, error) {
@@ -840,7 +841,8 @@ func (tx *pgTxRepository) LockInvoices(ctx context.Context, ids []int64) (map[in
 	// before this one has allocated.
 	rows, err := tx.tx.Query(ctx, `SELECT i.id, i.status::text, i.total::text, (i.total
 			- COALESCE((SELECT SUM(a.amount) FROM ap_payment_allocations a WHERE a.ap_invoice_id=i.id),0)
-			- COALESCE((SELECT SUM(a.amount) FROM ap_debit_note_allocations a WHERE a.ap_invoice_id=i.id),0))::text
+			- COALESCE((SELECT SUM(a.amount) FROM ap_debit_note_allocations a WHERE a.ap_invoice_id=i.id),0))::text,
+			EXISTS (SELECT 1 FROM treasury_payment_batch_items t JOIN treasury_payment_batches b ON b.id=t.batch_id WHERE t.ap_invoice_id=i.id AND t.status='ACTIVE' AND b.status IN ('DRAFT','PENDING_APPROVAL','APPROVED','EXPORTED','PROCESSING'))
 		FROM ap_invoices i WHERE i.id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
@@ -850,10 +852,11 @@ func (tx *pgTxRepository) LockInvoices(ctx context.Context, ids []int64) (map[in
 	for rows.Next() {
 		var id int64
 		var status, total, balance string
-		if err := rows.Scan(&id, &status, &total, &balance); err != nil {
+		var batch bool
+		if err := rows.Scan(&id, &status, &total, &balance, &batch); err != nil {
 			return nil, err
 		}
-		invoice := LockedInvoice{Status: APInvoiceStatus(status)}
+		invoice := LockedInvoice{Status: APInvoiceStatus(status), InBatch: batch}
 		if invoice.Total, err = fx.ParseDecimal(total); err != nil {
 			return nil, err
 		}

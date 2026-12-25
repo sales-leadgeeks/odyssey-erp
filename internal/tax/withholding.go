@@ -50,6 +50,7 @@ type Deduction struct {
 	Amount    fx.Decimal // in the currency of the invoice
 	Rupiah    fx.Decimal // whole
 	AccountID int64
+	Short     fx.Decimal // of what was due, because the money had left already
 
 	base                                              Money
 	companyID, invoiceID, typeID, taxCodeID, periodID int64
@@ -104,32 +105,51 @@ func Deduct(ctx context.Context, tx pgx.Tx, p SupplierPayment) (Deduction, error
 		return d, err
 	}
 	d.base = whole(gross.Mul(amounts[0]).Div(amounts[1]).Mul(p.Rate).Round(0))
+	err = d.setUp(ctx, tx, p.PaidAt)
+	return d, err
+}
 
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(s.tax_id,'') FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1`, p.InvoiceID).Scan(&d.taxID); err != nil {
-		return d, err
-	}
-	err = tx.QueryRow(ctx, `SELECT m.account_id,(SELECT t.id FROM tax_codes t WHERE t.withholding_type_id=$4 ORDER BY t.id LIMIT 1) FROM tax_account_mappings m
-		WHERE m.company_id=$1 AND m.category=$2 AND m.effective_from<=$3::date AND (m.effective_to IS NULL OR m.effective_to>=$3::date)
-		  AND EXISTS (SELECT 1 FROM tax_codes t WHERE t.withholding_type_id=$4)`, d.companyID, d.article, p.PaidAt, d.typeID).Scan(&d.AccountID, &d.taxCodeID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && d.taxID == "" {
-		return d, ErrWithholdingSetup
+// CheckWithholding reports why what has to be withheld from an invoice could not be recorded on
+// a day, before anything is paid.
+func CheckWithholding(ctx context.Context, tx pgx.Tx, invoiceID int64, day time.Time) error {
+	d := Deduction{invoiceID: invoiceID}
+	err := tx.QueryRow(ctx, `SELECT company_id,withholding_type_id,article FROM ap_invoice_withholding WHERE ap_invoice_id=$1 AND due>0`, invoiceID).Scan(&d.companyID, &d.typeID, &d.article)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
 	if err != nil {
-		return d, err
+		return err
 	}
-	if d.periodID, err = ensurePeriod(ctx, tx, d.companyID, p.PaidAt); errors.Is(err, ErrConfiguration) {
-		return d, ErrWithholdingSetup
+	return d.setUp(ctx, tx, day)
+}
+
+// setUp finds what recording a deduction needs.
+func (d *Deduction) setUp(ctx context.Context, tx pgx.Tx, day time.Time) error {
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(s.tax_id,'') FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1`, d.invoiceID).Scan(&d.taxID); err != nil {
+		return err
+	}
+	err := tx.QueryRow(ctx, `SELECT m.account_id,(SELECT t.id FROM tax_codes t WHERE t.withholding_type_id=$4 ORDER BY t.id LIMIT 1) FROM tax_account_mappings m
+		WHERE m.company_id=$1 AND m.category=$2 AND m.effective_from<=$3::date AND (m.effective_to IS NULL OR m.effective_to>=$3::date)
+		  AND EXISTS (SELECT 1 FROM tax_codes t WHERE t.withholding_type_id=$4)`, d.companyID, d.article, day, d.typeID).Scan(&d.AccountID, &d.taxCodeID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && d.taxID == "" {
+		return ErrWithholdingSetup
+	}
+	if err != nil {
+		return err
+	}
+	if d.periodID, err = ensurePeriod(ctx, tx, d.companyID, day); errors.Is(err, ErrConfiguration) {
+		return ErrWithholdingSetup
 	} else if err != nil {
-		return d, err
+		return err
 	}
 	var locked bool
 	if err := tx.QueryRow(ctx, `SELECT status='LOCKED' FROM tax_periods WHERE id=$1 FOR SHARE`, d.periodID).Scan(&locked); err != nil {
-		return d, err
+		return err
 	}
 	if locked {
-		return d, ErrWithholdingLocked
+		return ErrWithholdingLocked
 	}
-	return d, nil
+	return nil
 }
 
 // share works out what is withheld from the cash of p, and returns what of the invoice both
@@ -160,6 +180,9 @@ func (d *Deduction) share(p SupplierPayment, rate int64, rupiah bool, subtotal, 
 			d.Amount = fx.MustDecimal("0")
 		}
 		gross, exact = p.Cash.Add(d.Amount), d.Amount
+		if excess.Cmp(unit) > 0 {
+			d.Short = due.Sub(d.Amount)
+		}
 	} else {
 		gross = p.Cash.Div(one.Sub(k))
 		exact = gross.Mul(k)

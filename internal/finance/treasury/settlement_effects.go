@@ -236,6 +236,13 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 	if err != nil {
 		return nil, err
 	}
+	leftAt, note := paidAt, "settlement:"+result.ResultID
+	if paidAt, err = bookingDay(ctx, tx, result.CompanyID, invoiceID.Int64, leftAt, validationAt); err != nil {
+		return nil, err
+	}
+	if paidAt != leftAt {
+		note += "; dibayar / paid " + leftAt.Format(time.DateOnly)
+	}
 	settledDecimal, err := fx.ParseDecimal(result.SettledAmount.Amount.String())
 	if err != nil {
 		return nil, fmt.Errorf("treasury: settlement amount: %w", err)
@@ -270,7 +277,7 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 		          $9::date, $10, $11::timestamptz, $12::date, 'MIDTRANS_IRIS', $13, $14, NOW(), NOW())
 		RETURNING id`, number, nullableInt8(invoiceID), supplierID, amount, settledCurrency,
 		baseCurrency, settlementBaseAmount.String(), quote.Rate.String(), quote.RateDate, quote.Source,
-		paidAt, paidAt, "settlement:"+result.ResultID, request.ActorID).Scan(&paymentID)
+		leftAt, paidAt, note, request.ActorID).Scan(&paymentID)
 	if err != nil {
 		return nil, fmt.Errorf("treasury: create AP payment: %w", err)
 	}
@@ -377,7 +384,7 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 		}
 		if withheldID > 0 {
 			links = append(links, payments.SettlementEffectLink{LinkType: "settlement.withholding", EntityType: "tax_withholding_record", EntityID: strconv.FormatInt(withheldID, 10),
-				Metadata: map[string]any{"payment_id": paymentID, "amount": deduction.Rupiah.String(), "provider_result": result.ResultID}})
+				Metadata: map[string]any{"payment_id": paymentID, "amount": deduction.Rupiah.String(), "less_than_due_by": deduction.Short.String(), "provider_result": result.ResultID}})
 		}
 		invoiceCarryingBaseAmount, err = fx.CalculateBaseAmount(allocated, invoiceRate)
 		if err != nil {
@@ -453,7 +460,7 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 		) VALUES ($1, $2::date, -$3::numeric, $4, $5, 'PENDING', $6, $5, $5, NOW(), NOW())
 		ON CONFLICT (bank_account_id, external_reference) WHERE external_reference IS NOT NULL
 		DO UPDATE SET external_reference = EXCLUDED.external_reference
-		RETURNING id::text`, sourceBankID, paidAt, bankAmount.String(), "Midtrans Iris settlement "+result.ResultID, bankReference, journalID).Scan(&bankTransactionID)
+		RETURNING id::text`, sourceBankID, leftAt, bankAmount.String(), "Midtrans Iris settlement "+result.ResultID, bankReference, journalID).Scan(&bankTransactionID)
 	if err != nil {
 		return nil, fmt.Errorf("treasury: create source bank transaction: %w", err)
 	}
@@ -575,6 +582,24 @@ func validateSettlementQuote(quote fx.FXQuote, base, currency string, settlement
 // lockOpenPeriod returns the ledger period a settlement posts into and holds
 // it until the transaction ends. Closing a period takes the same row, so a
 // close either waits for the posting or is seen by it.
+// bookingDay is the day on which money that left is booked: the day that it left or, when the
+// books or the tax period of that day are closed already, today. News from a provider may be
+// late, and cannot be refused.
+func bookingDay(ctx context.Context, tx pgx.Tx, companyID, invoiceID int64, leftAt, today time.Time) (time.Time, error) {
+	var closed bool
+	err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM periods p WHERE p.status = 'OPEN' AND $3::date BETWEEN p.start_date AND p.end_date
+			AND NOT EXISTS (SELECT 1 FROM accounting_periods ap WHERE ap.period_id = p.id AND ap.status = 'HARD_CLOSED'))
+		OR EXISTS (SELECT 1 FROM tax_periods t JOIN accounting_periods ap ON ap.id = t.accounting_period_id AND $3::date BETWEEN ap.start_date AND ap.end_date
+			WHERE t.company_id = $1 AND t.status = 'LOCKED' AND EXISTS (SELECT 1 FROM ap_invoice_withholding w WHERE w.ap_invoice_id = $2 AND w.due > 0))`, companyID, invoiceID, leftAt).Scan(&closed)
+	if err != nil {
+		return leftAt, fmt.Errorf("treasury: day to book a settlement: %w", err)
+	}
+	if closed && today.After(leftAt) {
+		return today, nil
+	}
+	return leftAt, nil
+}
+
 func lockOpenPeriod(ctx context.Context, tx pgx.Tx, day time.Time) (int64, error) {
 	var id int64
 	err := tx.QueryRow(ctx, `

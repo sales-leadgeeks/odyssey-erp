@@ -704,7 +704,7 @@ UPDATE ap_invoices i SET withholding_type_id = NULLIF($1::bigint, 0), updated_at
 WHERE i.id = $2 AND i.status IN ('DRAFT', 'POSTED') AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = $3::bigint)
   AND NOT EXISTS (SELECT 1 FROM treasury_payment_batch_items t JOIN treasury_payment_batches b ON b.id = t.batch_id
       WHERE t.ap_invoice_id = i.id AND t.status = 'ACTIVE' AND b.status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'EXPORTED', 'PROCESSING'))
-  AND ($1::bigint = 0 OR EXISTS (SELECT 1 FROM tax_withholding_types w JOIN tax_rule_versions v ON v.id = w.rule_version_id JOIN companies c ON c.id = $3::bigint AND c.base_currency = 'IDR'
+  AND ($1::bigint = 0 OR i.subtotal > 0 AND EXISTS (SELECT 1 FROM tax_withholding_types w JOIN tax_rule_versions v ON v.id = w.rule_version_id JOIN companies c ON c.id = $3::bigint AND c.base_currency = 'IDR'
       WHERE w.id = $1::bigint AND w.recognition_event = 'PAYMENT' AND v.reviewed_at IS NOT NULL AND v.effective_from <= CURRENT_DATE AND (v.effective_to IS NULL OR v.effective_to >= CURRENT_DATE)))
 `
 

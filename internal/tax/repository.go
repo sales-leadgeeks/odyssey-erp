@@ -194,14 +194,20 @@ func today(ctx context.Context, tx pgx.Tx, companyID, original int64) (period in
 	return period, day, nil
 }
 
-// ensurePeriod returns the tax period of a company, which it locks by itself,
-// over the calendar that all companies share: only one of them can own the row.
+// ensurePeriod returns the tax period of a company, which it locks by itself, over the calendar
+// that all companies share: only one of them can own the row. One that exists is only read:
+// writing it each time would make payments wait for each other, and for reversals in turn.
 func ensurePeriod(ctx context.Context, tx pgx.Tx, companyID int64, date time.Time) (int64, error) {
-	var id int64
-	err := tx.QueryRow(ctx, `INSERT INTO tax_periods(company_id,accounting_period_id) SELECT $1,id FROM accounting_periods WHERE start_date<=$2::date AND end_date>=$2::date ORDER BY (company_id IS NOT DISTINCT FROM $1) DESC, id LIMIT 1 ON CONFLICT(company_id,accounting_period_id) DO UPDATE SET company_id=EXCLUDED.company_id RETURNING id`, companyID, date).Scan(&id)
+	var calendar, id int64
+	err := tx.QueryRow(ctx, `SELECT p.id,COALESCE((SELECT t.id FROM tax_periods t WHERE t.company_id=$1 AND t.accounting_period_id=p.id),0) FROM accounting_periods p
+		WHERE p.start_date<=$2::date AND p.end_date>=$2::date ORDER BY (p.company_id IS NOT DISTINCT FROM $1) DESC,p.id LIMIT 1`, companyID, date).Scan(&calendar, &id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrConfiguration
 	}
+	if err != nil || id != 0 {
+		return id, err
+	}
+	err = tx.QueryRow(ctx, `INSERT INTO tax_periods(company_id,accounting_period_id) VALUES($1,$2) ON CONFLICT(company_id,accounting_period_id) DO UPDATE SET company_id=EXCLUDED.company_id RETURNING id`, companyID, calendar).Scan(&id)
 	return id, err
 }
 
@@ -252,7 +258,10 @@ func (r *Repository) CaptureAPPayment(ctx context.Context, paymentID, actorID in
 			}
 			digest := sha256.Sum256([]byte(fmt.Sprintf("AP_PAYMENT|%d|%d|%d|%d", payID, invoiceID, base, amount)))
 			var id int64
-			err = tx.QueryRow(ctx, `INSERT INTO tax_withholding_records(company_id,tax_period_id,ap_invoice_id,ap_payment_id,source_event,withholding_type_id,tax_code_id,recognition_date,taxable_base,withheld_amount,supplier_tax_id,source_hash,created_by) VALUES($1,$2,$3,$4,'PAYMENT',$5,NULLIF($6,0),$7,$8,$9,$10,$11,$12) ON CONFLICT(withholding_type_id,ap_invoice_id,ap_payment_id,source_event) WHERE ap_payment_id IS NOT NULL DO UPDATE SET source_hash=tax_withholding_records.source_hash RETURNING id`, companyID, periodID, invoiceID, payID, typeID, taxCodeID, paidAt, base, amount, taxID, hex.EncodeToString(digest[:]), actorID).Scan(&id)
+			err = tx.QueryRow(ctx, `INSERT INTO tax_withholding_records(company_id,tax_period_id,ap_invoice_id,ap_payment_id,source_event,withholding_type_id,tax_code_id,recognition_date,taxable_base,withheld_amount,supplier_tax_id,source_hash,created_by) VALUES($1,$2,$3,$4,'PAYMENT',$5,NULLIF($6,0),$7,$8,$9,$10,$11,$12) ON CONFLICT(withholding_type_id,ap_invoice_id,ap_payment_id,source_event) WHERE ap_payment_id IS NOT NULL DO NOTHING RETURNING id`, companyID, periodID, invoiceID, payID, typeID, taxCodeID, paidAt, base, amount, taxID, hex.EncodeToString(digest[:]), actorID).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue // recorded before, and records do not change
+			}
 			if err != nil {
 				return err
 			}
@@ -504,10 +513,15 @@ func (r *Repository) Recap(ctx context.Context, companyID, periodID int64) ([]Re
 				SUM(CASE WHEN t.category='VAT_INPUT' THEN jl.debit-jl.credit ELSE jl.credit-jl.debit END) AS amount
 			FROM places t JOIN period p ON TRUE JOIN journal_entries je ON je.company_id=$1 AND je.date BETWEEN p.start_date AND p.end_date AND je.status='POSTED' JOIN journal_lines jl ON jl.je_id=je.id AND jl.account_id=t.account_id
 			GROUP BY t.category,t.account_id,je.id),
-		gl AS (SELECT category,account_id,SUM(ROUND(amount)) FILTER (WHERE document) AS documents,SUM(amount) FILTER (WHERE NOT document) AS other FROM moved GROUP BY 1,2)
-		SELECT t.category,a.code,a.name,COALESCE(x.documents,0),ROUND(COALESCE(x.base,0))::bigint,ROUND(COALESCE(x.amount,0))::bigint,COALESCE(gl.documents,0)::bigint,ROUND(COALESCE(x.amount,0))::bigint-COALESCE(gl.documents,0)::bigint,ROUND(COALESCE(gl.other,0))::bigint
-		FROM places t JOIN accounts a ON a.id=t.account_id LEFT JOIN tax x USING (category,account_id) LEFT JOIN gl USING (category,account_id)
-		WHERE x.category IS NOT NULL OR gl.category IS NOT NULL ORDER BY t.category,a.code`, companyID, periodID)
+		gl AS (SELECT category,account_id,SUM(ROUND(amount)) FILTER (WHERE document) AS documents,SUM(amount) FILTER (WHERE NOT document) AS other FROM moved GROUP BY 1,2),
+		-- Kinds of withheld tax may share an account, and payments post them alike: the ledger can
+		-- only be compared with their sum, and what is off is off for each of them.
+		joined AS (SELECT t.category,t.account_id,COALESCE(x.documents,0) AS documents,ROUND(COALESCE(x.base,0)) AS base,ROUND(COALESCE(x.amount,0)) AS amount,
+				SUM(ROUND(COALESCE(x.amount,0))) OVER shared-COALESCE(gl.documents,0) AS difference,COALESCE(gl.other,0) AS other
+			FROM places t LEFT JOIN tax x USING (category,account_id) LEFT JOIN gl USING (category,account_id) WHERE x.category IS NOT NULL OR gl.category IS NOT NULL
+			WINDOW shared AS (PARTITION BY t.account_id,CASE WHEN t.category LIKE 'PPh%' THEN 'PPh' ELSE t.category END))
+		SELECT j.category,a.code,a.name,j.documents,j.base::bigint,j.amount::bigint,(j.amount-j.difference)::bigint,j.difference::bigint,ROUND(j.other)::bigint
+		FROM joined j JOIN accounts a ON a.id=j.account_id ORDER BY j.category,a.code`, companyID, periodID)
 	if err != nil {
 		return nil, err
 	}
@@ -545,6 +559,15 @@ func (r *Repository) LockPeriod(ctx context.Context, companyID, periodID, actorI
 		}
 		if missing {
 			return ErrUnrecorded
+		}
+		// Money that a provider has paid out is booked on the day that it left, with the tax
+		// withheld from it.
+		var waiting bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_settlement_results WHERE company_id=$1 AND state IN ('SETTLED','PARTIALLY_SETTLED') AND NOT effect_applied)`, companyID).Scan(&waiting); err != nil {
+			return err
+		}
+		if waiting {
+			return ErrUnsettled
 		}
 		_, err = tx.Exec(ctx, `UPDATE tax_periods SET status='LOCKED',locked_by=$2,locked_at=NOW() WHERE id=$1`, periodID, actorID)
 		return err

@@ -20,6 +20,7 @@ var (
 	ErrNotPosted = errors.New("tax: source document is not posted")
 	// ErrUnrecorded refuses to lock a period with documents that have no tax record.
 	ErrUnrecorded    = errors.New("tax: posted documents have no tax record")
+	ErrUnsettled     = errors.New("tax: paid settlements are not booked")
 	ErrPeriodNotOver = errors.New("tax: period is not over")
 	ErrNotIssued     = errors.New("tax: document is cancelled or replaced")
 )
@@ -28,6 +29,7 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrPeriodLocked, "The tax period of this document is locked, so it cannot be voided or changed. Correct it with a credit or debit note in an open period.")
 	shared.RegisterUserSafeMessage(ErrConfiguration, "The tax settings are not complete: tax numbers of both parties, tax code, account and, for sales, a number range.")
 	shared.RegisterUserSafeMessage(ErrUnrecorded, "Ada dokumen tanpa catatan pajak pada periode ini; lihat daftarnya di atas dan lengkapi pengaturannya / This period has documents without a tax record; see the list above and complete the settings they need")
+	shared.RegisterUserSafeMessage(ErrUnsettled, "Ada pembayaran yang sudah keluar melalui penyedia tetapi belum dibukukan; selesaikan dahulu di operasi pembayaran / Money that left through a provider has not been booked yet; deal with it under payment operations first")
 	shared.RegisterUserSafeMessage(ErrPeriodNotOver, "Periode ini belum berakhir / This period is not over yet")
 	shared.RegisterUserSafeMessage(ErrNotIssued, "Dokumen pajak ini sudah dibatalkan atau diganti / This tax document has been cancelled or replaced already")
 	shared.RegisterUserSafeMessage(ErrReconciliation, "The tax ledger does not agree with the general ledger.")

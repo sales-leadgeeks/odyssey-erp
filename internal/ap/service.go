@@ -517,6 +517,9 @@ func (s *Service) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) e
 		if current.Status != APStatusDraft && current.Status != APStatusPosted {
 			return ErrInvalidStatus
 		}
+		if current.InBatch {
+			return ErrInPaymentBatch
+		}
 		posted := current.Status == APStatusPosted
 		if err := tx.VoidAPInvoice(ctx, input); err != nil {
 			return err
@@ -718,6 +721,9 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 			}
 			if current.Status != APStatusPosted {
 				return ErrInvalidStatus
+			}
+			if current.InBatch {
+				return ErrInPaymentBatch
 			}
 		}
 		// What is withheld for tax settles the invoice together with the money.

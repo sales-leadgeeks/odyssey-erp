@@ -81,7 +81,9 @@ record and the tax ledger are written in the same transaction, or the payment is
 invoice in a foreign currency is withheld from at the rate of the payment date.
 
 Settlements of payment batches do the same. A batch refuses an invoice whose tax could not be
-recorded, because the money cannot be called back. Reversing a payment takes the tax back on the
+recorded, because the money cannot be called back; while an invoice is in a batch nothing else
+pays, credits, voids or changes it. News of a payment in a month that is closed or locked is
+booked today, with the real day in its note. Reversing a payment takes the tax back on the
 day of the reversal. Payments of earlier releases with a type left the full amount to the supplier
 and recorded the tax without a journal: their period shows a difference that a manual journal does
 not remove; ask the tax adviser.
@@ -98,7 +100,8 @@ keeps cents that are not paid to the tax office; write them off now and then.
 
 A tax period can be locked once it is over, when no category differs by even one
 rupiah and every posted document of it has a tax record, also those without tax. It
-cannot be opened again. A customer without a tax number, such as one abroad, needs
+cannot be opened again. It is refused while money that a provider paid out waits to be
+booked (`/finance/treasury/operations`). A customer or a supplier without a tax number, such as one abroad, needs
 the number that the tax office prescribes for that (sixteen zeros at the time of
 writing) before the document can be recorded. Void an invoice in the month in which
 its tax document was replaced: the tax goes back with the replacement and the

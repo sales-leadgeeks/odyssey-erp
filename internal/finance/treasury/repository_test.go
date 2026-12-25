@@ -25,7 +25,7 @@ func TestCreatePaymentBatchItemAtomicallyLocksAndRechecksInvoiceBalance(t *testi
 	db.ExpectQuery(`SELECT \(i\.total - COALESCE\(\(SELECT w\.due`).
 		WithArgs(int64(101), int64(20), int64(55)).
 		WillReturnRows(pgxmock.NewRows([]string{"total", "paid", "reserved"}).AddRow("100.00", "10.00", "25.00"))
-	db.ExpectQuery(`FROM ap_invoice_withholding`).WithArgs(int64(101), pgxmock.AnyArg()).WillReturnError(pgx.ErrNoRows) // nothing is withheld
+	db.ExpectQuery(`FROM ap_invoice_withholding`).WithArgs(int64(101)).WillReturnError(pgx.ErrNoRows) // nothing is withheld
 	db.ExpectQuery(`INSERT INTO treasury_payment_batch_items`).
 		WithArgs(int64(20), int64(55), int64(77), pgxmock.AnyArg(), pgxmock.AnyArg()).
 		WillReturnRows(pgxmock.NewRows([]string{

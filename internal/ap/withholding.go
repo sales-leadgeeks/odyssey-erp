@@ -19,8 +19,13 @@ import (
 // ErrWithholdingChoice refuses to change what is withheld from an invoice.
 var ErrWithholdingChoice = errors.New("ap: withholding cannot be changed")
 
+// ErrInPaymentBatch keeps an invoice as it was approved for a payment batch: whatever else
+// settled or voided it meanwhile would be paid twice, or for nothing.
+var ErrInPaymentBatch = errors.New("ap: invoice is in a payment batch")
+
 func init() {
-	shared.RegisterUserSafeMessage(ErrWithholdingChoice, "Pemotongan tidak dapat diubah: faktur sudah lunas atau batal, ada dalam batch pembayaran, atau jenisnya tidak berlaku hari ini / The withholding cannot be changed: the invoice is settled or void, a payment batch has it, or the type does not hold today")
+	shared.RegisterUserSafeMessage(ErrInPaymentBatch, "Faktur ini ada dalam batch pembayaran; keluarkan dahulu dari batch itu / This invoice is in a payment batch; take it out of the batch first")
+	shared.RegisterUserSafeMessage(ErrWithholdingChoice, "Pemotongan tidak dapat diubah: faktur sudah lunas atau batal, ada dalam batch pembayaran, jenisnya tidak berlaku hari ini, atau faktur tidak memiliki nilai tanpa pajak / The withholding cannot be changed: the invoice is settled or void, a payment batch has it, the type does not hold today, or the invoice has no amount without tax")
 }
 
 // OpenPayable is an invoice that can be paid.
@@ -72,6 +77,15 @@ func (r *pgRepository) InvoiceWithholding(ctx context.Context, companyID, invoic
 
 func (r *pgRepository) SetInvoiceWithholding(ctx context.Context, companyID, invoiceID, typeID, actorID int64) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		// First the lock, and in the next statement what was committed while waiting for it.
+		var before int64
+		err := tx.QueryRow(ctx, `SELECT COALESCE(withholding_type_id,0) FROM ap_invoices WHERE id=$1 AND COALESCE(company_id,(SELECT s.company_id FROM suppliers s WHERE s.id=supplier_id))=$2 FOR UPDATE`, invoiceID, companyID).Scan(&before)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrInvoiceNotFound
+		}
+		if err != nil {
+			return err
+		}
 		n, err := r.q.WithTx(tx).SetInvoiceWithholding(ctx, sqlc.SetInvoiceWithholdingParams{InvoiceID: invoiceID, CompanyID: companyID, TypeID: typeID})
 		if err != nil {
 			return err
@@ -79,7 +93,7 @@ func (r *pgRepository) SetInvoiceWithholding(ctx context.Context, companyID, inv
 		if n == 0 {
 			return ErrWithholdingChoice
 		}
-		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "set_withholding", Entity: "ap_invoice", EntityID: strconv.FormatInt(invoiceID, 10), Meta: map[string]any{"withholding_type_id": typeID}})
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "set_withholding", Entity: "ap_invoice", EntityID: strconv.FormatInt(invoiceID, 10), Meta: map[string]any{"withholding_type_id": typeID, "before": before}})
 	})
 }
 
