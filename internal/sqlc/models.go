@@ -2730,15 +2730,6 @@ type FxRevaluationReversal struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
-type GlBalance struct {
-	AccountID int64       `json:"account_id"`
-	PeriodID  int64       `json:"period_id"`
-	Opening   interface{} `json:"opening"`
-	Debit     interface{} `json:"debit"`
-	Credit    interface{} `json:"credit"`
-	Closing   interface{} `json:"closing"`
-}
-
 type GoodsReturnGrn struct {
 	ID          int64                `json:"id"`
 	Number      string               `json:"number"`
@@ -3489,6 +3480,24 @@ type MeterReading struct {
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
+type MonthlyCashFlow struct {
+	Period    string      `json:"period"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+	BranchID  int64       `json:"branch_id"`
+	CashIn    int64       `json:"cash_in"`
+	CashOut   int64       `json:"cash_out"`
+}
+
+type MonthlyResult struct {
+	Period    string      `json:"period"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+	BranchID  int64       `json:"branch_id"`
+	Revenue   int64       `json:"revenue"`
+	Cogs      int64       `json:"cogs"`
+	Opex      int64       `json:"opex"`
+	Net       int64       `json:"net"`
+}
+
 type MrpAnalyticsOperationDaily struct {
 	CompanyID           int64       `json:"company_id"`
 	Day                 pgtype.Date `json:"day"`
@@ -3933,40 +3942,6 @@ type MrpWorkOrderOperation struct {
 	ScheduleManual      bool               `json:"schedule_manual"`
 	ScheduleSequence    pgtype.Int4        `json:"schedule_sequence"`
 	ScheduledBy         pgtype.Int8        `json:"scheduled_by"`
-}
-
-type MvApAging struct {
-	Bucket    string      `json:"bucket"`
-	CompanyID int64       `json:"company_id"`
-	BranchID  int64       `json:"branch_id"`
-	AsOf      interface{} `json:"as_of"`
-	Amount    int64       `json:"amount"`
-}
-
-type MvArAging struct {
-	Bucket    string      `json:"bucket"`
-	CompanyID int64       `json:"company_id"`
-	BranchID  int64       `json:"branch_id"`
-	AsOf      interface{} `json:"as_of"`
-	Amount    int64       `json:"amount"`
-}
-
-type MvCashflowMonthly struct {
-	Period    string `json:"period"`
-	CompanyID int64  `json:"company_id"`
-	BranchID  int64  `json:"branch_id"`
-	CashIn    int64  `json:"cash_in"`
-	CashOut   int64  `json:"cash_out"`
-}
-
-type MvPlMonthly struct {
-	Period    string `json:"period"`
-	CompanyID int64  `json:"company_id"`
-	BranchID  int64  `json:"branch_id"`
-	Revenue   int64  `json:"revenue"`
-	Cogs      int64  `json:"cogs"`
-	Opex      int64  `json:"opex"`
-	Net       int32  `json:"net"`
 }
 
 type Ncr struct {

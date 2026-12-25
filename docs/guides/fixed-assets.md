@@ -91,16 +91,14 @@ change. Void requires a reason, which is stored in the audit meta.
   concurrently; reload the journal and check its status before retrying.
 
 Trial Balance, Balance Sheet, Cash Flow and Profit & Loss read live POSTED
-journal lines, so a void or reversal shows there immediately. Only reports built
-on the `gl_balances` materialized view wait for its next refresh.
+journal lines, so a void or reversal shows there immediately. The finance dashboards
+read them too, and keep a figure for up to ten minutes.
 
 Reversing an entry whose period is LOCKED is refused; void and reverse never
 override a locked period. The reversal memo is stored on the reversal entry, not
 in the audit log: the `journal.void` audit meta carries the reason, while
-`journal.reverse` audit meta records the reversal entry id, not the memo. The company check
-applies only to lines and accounts tagged with a company. Manual journals
-created from the UI carry no company dimension, so `finance.gl.edit` is the
-real boundary.
+`journal.reverse` audit meta records the reversal entry id, not the memo. Every journal belongs to one
+company, and only users of that company see it, void it or reverse it.
 
 ## Report schedules
 

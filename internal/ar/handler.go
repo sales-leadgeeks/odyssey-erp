@@ -455,21 +455,18 @@ func (h *Handler) showARAgingReport(w http.ResponseWriter, r *http.Request) {
 		unauthorized(w)
 		return
 	}
-	aging, err := h.service.CalculateARAging(r.Context(), ident.CompanyID, time.Now())
+	day, err := shared.DayOr(r.URL.Query().Get("as_of"), time.Now())
 	if err != nil {
-		h.logger.Error("calculate AR aging", slog.Any("error", err))
-		h.render(w, r, "pages/ar/ar_aging_report.html", map[string]any{
-			"Errors": formErrors{"general": shared.UserSafeMessage(err)},
-		}, http.StatusInternalServerError)
+		h.render(w, r, "pages/ar/ar_aging_report.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}, "Day": time.Now()}, http.StatusBadRequest)
 		return
 	}
-
-	total := aging.Current + aging.Bucket30 + aging.Bucket60 + aging.Bucket90 + aging.Bucket120
-
-	h.render(w, r, "pages/ar/ar_aging_report.html", map[string]any{
-		"Aging": aging,
-		"Total": total,
-	}, http.StatusOK)
+	open, err := h.service.Aging(r.Context(), ident.CompanyID, day)
+	if err != nil {
+		h.logger.Error("calculate AR aging", slog.Any("error", err))
+		h.render(w, r, "pages/ar/ar_aging_report.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}, "Day": day}, http.StatusInternalServerError)
+		return
+	}
+	h.render(w, r, "pages/ar/ar_aging_report.html", map[string]any{"Open": open, "Day": day}, http.StatusOK)
 }
 
 // showCustomerStatement shows customer statement.

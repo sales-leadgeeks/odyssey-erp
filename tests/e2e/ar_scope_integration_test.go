@@ -213,9 +213,9 @@ func TestARScopeRepositoryAndServiceAgainstPostgres(t *testing.T) {
 	listB, err := repo.ListARInvoices(ctx, ar.ListARInvoicesRequest{CompanyID: f.B.ID, Limit: 10000})
 	require.NoError(t, err)
 	require.False(t, hasInvoice(listB), "B's invoice list must not contain A's invoice")
-	outstandingB, err := repo.ListAROutstanding(ctx, f.B.ID)
+	outstandingB, err := repo.Aging(ctx, f.B.ID, time.Now())
 	require.NoError(t, err)
-	require.False(t, hasInvoice(outstandingB))
+	require.Zero(t, outstandingB.Total())
 	paymentsA, err := repo.ListARPayments(ctx, f.A.ID)
 	require.NoError(t, err)
 	require.True(t, hasPayment(paymentsA))
@@ -436,22 +436,12 @@ func TestARScopeCreditNoteReportsAgainstPostgres(t *testing.T) {
 	require.NoError(t, p.QueryRow(ctx, `SELECT number FROM ar_invoices WHERE id=$1`, invoiceB).Scan(&numberB))
 
 	repo := ar.NewRepository(p)
-	contains := func(list []ar.ARInvoice, id int64) bool {
-		for _, inv := range list {
-			if inv.ID == id {
-				return true
-			}
-		}
-		return false
-	}
-	outA, err := repo.ListAROutstanding(ctx, f.A.ID)
+	outA, err := repo.Aging(ctx, f.A.ID, time.Now())
 	require.NoError(t, err)
-	outB, err := repo.ListAROutstanding(ctx, f.B.ID)
+	outB, err := repo.Aging(ctx, f.B.ID, time.Now())
 	require.NoError(t, err)
-	require.True(t, contains(outA, invoiceA))
-	require.False(t, contains(outA, invoiceB), "A's aging must not include B's invoice")
-	require.True(t, contains(outB, invoiceB))
-	require.False(t, contains(outB, invoiceA), "B's aging must not include A's invoice")
+	require.Equal(t, 4321.0, outA.Total(), "A's aging has A's invoice alone")
+	require.Equal(t, 8765.0, outB.Total(), "B's aging has B's invoice alone")
 
 	doB, _ := arScopeClient(t, f, f.B)
 	rec := doB(http.MethodGet, "/finance/ar/customer-statement", nil)

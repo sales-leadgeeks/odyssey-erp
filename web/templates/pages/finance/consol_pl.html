@@ -28,15 +28,11 @@
 </header>
 
 <section class="filters-card mb-6">
+    {{ if .Data.Groups }}
     <form method="get" action="/finance/consol/pl" class="filters-form filters-grid">
         <div class="form-group col">
             <label for="group" class="form-label">Grup / Group</label>
-            {{ if .Data.Groups }}
             <select id="group" name="group" class="form-select" required>{{ range .Data.Groups }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Filters.GroupID }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select>
-            {{ else }}
-            <input type="number" id="group" name="group" class="form-input" value="{{ with .Data.Filters.GroupID }}{{ . }}{{ end }}" min="1" required aria-describedby="group-none">
-            <small class="text-muted" id="group-none">Tidak ada grup yang semua anggotanya perusahaan Anda. / There is no group whose members are all companies of yours.</small>
-            {{ end }}
         </div>
         <div class="form-group col">
             <label for="period" class="form-label">Period (YYYY-MM)</label>
@@ -53,6 +49,9 @@
             <button type="submit" class="btn btn--primary">Apply Filters</button>
         </div>
     </form>
+    {{ else }}
+    <p>Tidak ada grup yang semua anggotanya perusahaan Anda. / There is no group whose members are all companies of yours.</p>
+    {{ end }}
     {{ with index .Data.Errors "group" }}<p class="text-error mt-2">{{ . }}</p>{{ end }}
     {{ with index .Data.Errors "period" }}<p class="text-error mt-2">{{ . }}</p>{{ end }}
     {{ with index .Data.Errors "entities" }}<p class="text-error mt-2">{{ . }}</p>{{ end }}

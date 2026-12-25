@@ -15,9 +15,9 @@ const compareMonthlyNetRevenue = `-- name: CompareMonthlyNetRevenue :many
 SELECT period,
        COALESCE(SUM(net), 0)::double precision AS net,
        COALESCE(SUM(revenue), 0)::double precision AS revenue
-FROM mv_pl_monthly
+FROM monthly_results
 WHERE period BETWEEN $1 AND $2
-  AND company_id = $3
+  AND company_id = $3::bigint
   AND ($4::bigint IS NULL OR branch_id = $4::bigint)
 GROUP BY period
 ORDER BY period
@@ -65,9 +65,9 @@ const contributionByBranch = `-- name: ContributionByBranch :many
 SELECT branch_id,
        COALESCE(SUM(net), 0)::double precision AS net,
        COALESCE(SUM(revenue), 0)::double precision AS revenue
-FROM mv_pl_monthly
+FROM monthly_results
 WHERE period = $1
-  AND company_id = $2
+  AND company_id = $2::bigint
 GROUP BY branch_id
 ORDER BY branch_id
 `

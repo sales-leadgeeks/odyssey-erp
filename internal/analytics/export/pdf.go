@@ -7,7 +7,6 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
-	"sort"
 	"strings"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/analytics"
@@ -163,32 +162,22 @@ type mergedBucket struct {
 	ap   float64
 }
 
+// mergeBuckets puts both side by side, in the order they have.
 func mergeBuckets(ar, ap []analytics.AgingBucket) []mergedBucket {
-	buckets := make(map[string]*mergedBucket)
-	for _, bucket := range ar {
-		entry := buckets[bucket.Bucket]
-		if entry == nil {
-			entry = &mergedBucket{name: bucket.Bucket}
-			buckets[bucket.Bucket] = entry
+	var merged []mergedBucket
+	at := map[string]int{}
+	place := func(name string) *mergedBucket {
+		if _, known := at[name]; !known {
+			at[name] = len(merged)
+			merged = append(merged, mergedBucket{name: name})
 		}
-		entry.ar = bucket.Amount
+		return &merged[at[name]]
+	}
+	for _, bucket := range ar {
+		place(bucket.Bucket).ar = bucket.Amount
 	}
 	for _, bucket := range ap {
-		entry := buckets[bucket.Bucket]
-		if entry == nil {
-			entry = &mergedBucket{name: bucket.Bucket}
-			buckets[bucket.Bucket] = entry
-		}
-		entry.ap = bucket.Amount
-	}
-	keys := make([]string, 0, len(buckets))
-	for key := range buckets {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	merged := make([]mergedBucket, 0, len(keys))
-	for _, key := range keys {
-		merged = append(merged, *buckets[key])
+		place(bucket.Bucket).ap = bucket.Amount
 	}
 	return merged
 }

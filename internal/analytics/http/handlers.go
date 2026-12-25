@@ -551,7 +551,11 @@ func computePeriodRange(period string, months int) (string, string, time.Time, e
 	}
 	base = time.Date(base.Year(), base.Month(), 1, 0, 0, 0, 0, time.UTC)
 	from := base.AddDate(0, -months+1, 0)
+	// The end of the period, or today while it lasts.
 	asOf := time.Date(base.Year(), base.Month()+1, 0, 0, 0, 0, 0, time.UTC)
+	if today := time.Now().UTC().Truncate(24 * time.Hour); asOf.After(today) {
+		asOf = today
+	}
 	return from.Format("2006-01"), base.Format("2006-01"), asOf, nil
 }
 

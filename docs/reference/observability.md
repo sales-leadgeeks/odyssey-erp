@@ -35,7 +35,7 @@ The finance alert suite lives in `deploy/prometheus/alerts/finance.yml`. All rul
 
 ## Labeling Conventions
 
-* `route` – HTTP route template (e.g., `/finance/analytics`).
+* `route` – HTTP route template (e.g., `/analytics`).
 * `code` – HTTP status code family (`2xx`, `5xx`, etc.).
 * `job` – Background job identifier (e.g., `analytics.insights_warmup`).
 * `severity` – Alerting severity (`critical`, `warning`).

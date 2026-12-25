@@ -27,6 +27,13 @@ type member struct {
 	amount float64
 }
 
+// oneGroup is what a user can choose from.
+type oneGroup struct{}
+
+func (oneGroup) Groups(context.Context, []int64, int64) ([]consol.Group, error) {
+	return []consol.Group{{ID: 1, Name: "Suite group"}}, nil
+}
+
 func newTestLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
@@ -181,6 +188,7 @@ func TestProfitLossAsksForAMissingRate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to init handler: %v", err)
 	}
+	handler.groups = oneGroup{}
 	req := httptest.NewRequest(http.MethodGet, "/finance/consol/pl?group=1&period=2024-01&fx=on", nil)
 	rr := httptest.NewRecorder()
 	handler.HandleGet(rr, req)
@@ -191,7 +199,7 @@ func TestProfitLossAsksForAMissingRate(t *testing.T) {
 	if !strings.Contains(page, "The rates IDRUSD for 2024-01 are missing") || strings.Contains(page, "500.00") {
 		t.Fatalf("page = %s", page)
 	}
-	if strings.Contains(page, "Net Income") || !strings.Contains(page, `value="2024-01"`) || !strings.Contains(page, `value="1"`) {
+	if strings.Contains(page, "Net Income") || !strings.Contains(page, `value="2024-01"`) || !strings.Contains(page, `value="1" selected`) {
 		t.Fatalf("the page shows figures, or lost what was asked for: %s", page)
 	}
 	rr = httptest.NewRecorder()
@@ -396,6 +404,7 @@ func TestBalanceSheetPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	handler.groups = oneGroup{}
 	page := func(query string) string {
 		rr := httptest.NewRecorder()
 		handler.HandleGet(rr, httptest.NewRequest(http.MethodGet, "/finance/consol/bs?"+query, nil))

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
@@ -25,7 +26,8 @@ type Repository interface {
 	GetAPInvoiceWithDetails(ctx context.Context, id int64) (APInvoiceWithDetails, error)
 	ListAPInvoices(ctx context.Context, req ListAPInvoicesRequest) ([]APInvoice, error)
 	CountInvoicesByGRN(ctx context.Context, grnID int64) (int, error)
-	GetAPInvoiceBalancesBatch(ctx context.Context, companyID int64) ([]APInvoiceBalance, error)
+	// Aging is what a company owes its suppliers at the end of a day.
+	Aging(ctx context.Context, companyID int64, day time.Time) (aging.Buckets, error)
 
 	ListAPPayments(ctx context.Context, companyID int64) ([]APPayment, error)
 	// PaymentInCompany reports whether a payment settles an invoice of the
@@ -473,22 +475,8 @@ func (r *pgRepository) CountInvoicesByGRN(ctx context.Context, grnID int64) (int
 	return count, nil
 }
 
-func (r *pgRepository) GetAPInvoiceBalancesBatch(ctx context.Context, companyID int64) ([]APInvoiceBalance, error) {
-	rows, err := r.q.GetAPInvoiceBalancesBatch(ctx, companyID)
-	if err != nil {
-		return nil, err
-	}
-	balances := make([]APInvoiceBalance, len(rows))
-	for i, row := range rows {
-		balances[i] = APInvoiceBalance{
-			ID:         row.ID,
-			DueAt:      dateToTime(row.DueAt),
-			Total:      numericToFloat(row.Total),
-			PaidAmount: numericToFloat(row.PaidAmount),
-			Balance:    numericToFloat(row.Balance),
-		}
-	}
-	return balances, nil
+func (r *pgRepository) Aging(ctx context.Context, companyID int64, day time.Time) (aging.Buckets, error) {
+	return aging.Payables(ctx, r.pool, companyID, nil, day)
 }
 
 func (r *pgRepository) GetAPInvoiceWithDetails(ctx context.Context, id int64) (APInvoiceWithDetails, error) {

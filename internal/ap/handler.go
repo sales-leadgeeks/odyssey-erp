@@ -529,21 +529,18 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) showAPAgingReport(w http.ResponseWriter, r *http.Request) {
-	aging, err := h.service.CalculateAPAging(r.Context(), sessionCompany(r), time.Now())
+	day, err := shared.DayOr(r.URL.Query().Get("as_of"), time.Now())
 	if err != nil {
-		h.logger.Error("calculate AP aging", slog.Any("error", err))
-		h.render(w, r, "pages/ap/ap_aging_report.html", map[string]any{
-			"Errors": formErrors{"general": shared.UserSafeMessage(err)},
-		}, http.StatusInternalServerError)
+		h.render(w, r, "pages/ap/ap_aging_report.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}, "Day": time.Now()}, http.StatusBadRequest)
 		return
 	}
-
-	total := aging.Current + aging.Bucket30 + aging.Bucket60 + aging.Bucket90 + aging.Bucket120
-
-	h.render(w, r, "pages/ap/ap_aging_report.html", map[string]any{
-		"Aging": aging,
-		"Total": total,
-	}, http.StatusOK)
+	open, err := h.service.Aging(r.Context(), sessionCompany(r), day)
+	if err != nil {
+		h.logger.Error("calculate AP aging", slog.Any("error", err))
+		h.render(w, r, "pages/ap/ap_aging_report.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}, "Day": day}, http.StatusInternalServerError)
+		return
+	}
+	h.render(w, r, "pages/ap/ap_aging_report.html", map[string]any{"Open": open, "Day": day}, http.StatusOK)
 }
 
 // listExceptions renders the company-scoped AP exception queue. The repository

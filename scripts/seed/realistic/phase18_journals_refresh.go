@@ -10,9 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// SkipMaterializedViews controls whether Phase 18 refreshes analytical materialized views.
-var SkipMaterializedViews bool
-
 // journalLineDraft represents an individual debit or credit line for journal entry posting.
 type journalLineDraft struct {
 	AccountCode string
@@ -44,7 +41,7 @@ type periodRange struct {
 // seedPhase18JournalsRefresh posts balanced double-entry General Ledger journal entries for all
 // posted business documents across all domains and refreshes financial materialized views.
 func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
-	return ExecInTx(ctx, sctx.Pool, "Phase 18: General Ledger Posting & Materialized Views Refresh", func(tx pgx.Tx) error {
+	return ExecInTx(ctx, sctx.Pool, "Phase 18: General Ledger Posting", func(tx pgx.Tx) error {
 		adminID := sctx.UserIDs["budi.santoso@nusantarateknik.co.id"]
 		if adminID == 0 {
 			var err error
@@ -1256,29 +1253,6 @@ func seedPhase18JournalsRefresh(ctx context.Context, sctx *SeedContext) error {
 					_, _ = tx.Exec(ctx, `UPDATE elimination_runs SET journal_entry_id = $1 WHERE id = $2`, jeID, erun.id)
 					if err := linkSource("CONSOL.ELIMINATION", sourceID, jeID); err != nil {
 						return err
-					}
-				}
-			}
-		}
-
-		// -------------------------------------------------------------------------
-		// 12. Refresh Materialized Views
-		// -------------------------------------------------------------------------
-		if !SkipMaterializedViews {
-			views := []string{
-				"gl_balances",
-				"mv_pl_monthly",
-				"mv_cashflow_monthly",
-				"mv_ar_aging",
-				"mv_ap_aging",
-			}
-
-			for _, v := range views {
-				var viewExists bool
-				_ = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_matviews WHERE schemaname = 'public' AND matviewname = $1)`, v).Scan(&viewExists)
-				if viewExists {
-					if _, err := tx.Exec(ctx, fmt.Sprintf("REFRESH MATERIALIZED VIEW %s", v)); err != nil {
-						return fmt.Errorf("refresh materialized view %s: %w", v, err)
 					}
 				}
 			}

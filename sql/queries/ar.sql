@@ -159,16 +159,6 @@ SELECT
 FROM ar_payments 
 ORDER BY paid_at DESC;
 
--- name: ListAROutstanding :many
-SELECT 
-    id, number, customer_id, so_id, delivery_order_id, currency, 
-    subtotal, tax_amount, total, status, due_at, 
-    posted_at, posted_by, voided_at, voided_by, void_reason,
-    created_by, created_at, updated_at 
-FROM ar_invoices 
-WHERE status = 'POSTED'
-ORDER BY due_at;
-
 -- name: GenerateARInvoiceNumber :one
 SELECT generate_ar_invoice_number();
 

@@ -365,22 +365,12 @@ assert_eq "FK Integrity: No orphaned document versions (document_id -> documents
     "SELECT COUNT(*) FROM document_versions dv WHERE NOT EXISTS (SELECT 1 FROM documents d WHERE d.id = dv.document_id);" "0"
 
 # ------------------------------------------------------------------------------
-# 7. Materialized View Refresh & Data Availability Assertions
+# 7. Figures of the dashboards
 # ------------------------------------------------------------------------------
-echo -e "\n${BOLD}${BLUE}==> 7. Refreshing & Validating Materialized Views...${NC}"
+echo -e "\n${BOLD}${BLUE}==> 7. Validating the figures of the dashboards...${NC}"
 
-# Execute MV Refreshes
-psql "$TARGET_DSN" -c "REFRESH MATERIALIZED VIEW gl_balances;" > /dev/null 2>&1 || true
-psql "$TARGET_DSN" -c "REFRESH MATERIALIZED VIEW mv_pl_monthly;" > /dev/null 2>&1 || true
-psql "$TARGET_DSN" -c "REFRESH MATERIALIZED VIEW mv_cashflow_monthly;" > /dev/null 2>&1 || true
-psql "$TARGET_DSN" -c "REFRESH MATERIALIZED VIEW mv_ar_aging;" > /dev/null 2>&1 || true
-psql "$TARGET_DSN" -c "REFRESH MATERIALIZED VIEW mv_ap_aging;" > /dev/null 2>&1 || true
-
-assert_ge "MV Populated: gl_balances" "SELECT COUNT(*) FROM gl_balances;" 1
-assert_ge "MV Populated: mv_pl_monthly" "SELECT COUNT(*) FROM mv_pl_monthly;" 1
-assert_ge "MV Populated: mv_cashflow_monthly" "SELECT COUNT(*) FROM mv_cashflow_monthly;" 1
-assert_ge "MV Populated: mv_ar_aging" "SELECT COUNT(*) FROM mv_ar_aging;" 1
-assert_ge "MV Populated: mv_ap_aging" "SELECT COUNT(*) FROM mv_ap_aging;" 1
+assert_ge "Monthly results" "SELECT COUNT(*) FROM monthly_results;" 1
+assert_ge "Monthly cash flow" "SELECT COUNT(*) FROM monthly_cash_flow;" 1
 
 # ------------------------------------------------------------------------------
 # Summary Banner & Exit Status

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -801,36 +802,9 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 	return payment, nil
 }
 
-// CalculateAPAging returns aging summary.
-func (s *Service) CalculateAPAging(ctx context.Context, companyID int64, asOf time.Time) (APAgingBucket, error) {
-	balances, err := s.repo.GetAPInvoiceBalancesBatch(ctx, companyID)
-	if err != nil {
-		return APAgingBucket{}, err
-	}
-
-	current, bucket30, bucket60, bucket90, bucket120 := fx.MustDecimal("0"), fx.MustDecimal("0"), fx.MustDecimal("0"), fx.MustDecimal("0"), fx.MustDecimal("0")
-
-	for _, inv := range balances {
-		balance, err := fx.FromLegacyFloat(inv.Balance, 2)
-		if err != nil || balance.Cmp(fx.MustDecimal("0")) <= 0 {
-			continue
-		}
-
-		daysOverdue := int(asOf.Sub(inv.DueAt).Hours() / 24)
-
-		if daysOverdue <= 0 {
-			current = current.Add(balance)
-		} else if daysOverdue <= 30 {
-			bucket30 = bucket30.Add(balance)
-		} else if daysOverdue <= 60 {
-			bucket60 = bucket60.Add(balance)
-		} else if daysOverdue <= 90 {
-			bucket90 = bucket90.Add(balance)
-		} else {
-			bucket120 = bucket120.Add(balance)
-		}
-	}
-	return APAgingBucket{Current: legacyFloat(current), Bucket30: legacyFloat(bucket30), Bucket60: legacyFloat(bucket60), Bucket90: legacyFloat(bucket90), Bucket120: legacyFloat(bucket120)}, nil
+// Aging is what a company owes its suppliers at the end of a day, by how long it is overdue.
+func (s *Service) Aging(ctx context.Context, companyID int64, day time.Time) (aging.Buckets, error) {
+	return s.repo.Aging(ctx, companyID, day)
 }
 
 func (s *Service) ListAPInvoices(ctx context.Context, req ListAPInvoicesRequest) ([]APInvoice, error) {

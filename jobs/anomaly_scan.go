@@ -96,7 +96,7 @@ func (j *AnomalyScanJob) scan(ctx context.Context, payload AnomalyScanPayload, n
 		return 0, nil, errors.New("anomaly scan: pool not configured")
 	}
 	from := now.AddDate(0, -payload.WindowMonths+1, 0).Format("2006-01")
-	rows, err := j.Pool.Query(ctx, `SELECT company_id, branch_id, period, net::double precision FROM mv_pl_monthly WHERE company_id > 0 AND period >= $1 ORDER BY company_id, branch_id, period`, from)
+	rows, err := j.Pool.Query(ctx, `SELECT company_id, branch_id, period, net::double precision FROM monthly_results WHERE period >= $1 ORDER BY company_id, branch_id, period`, from)
 	if err != nil {
 		return 0, nil, err
 	}

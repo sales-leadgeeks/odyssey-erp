@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
@@ -655,13 +656,9 @@ func (r *Repository) GeneratePaymentNumber(ctx context.Context) (string, error) 
 
 // --- Aging Operations ---
 
-// ListAROutstanding returns the posted invoices of a company.
-func (r *Repository) ListAROutstanding(ctx context.Context, companyID int64) ([]ARInvoice, error) {
-	return r.ListARInvoices(ctx, ListARInvoicesRequest{
-		CompanyID: companyID,
-		Status:    ARStatusPosted,
-		Limit:     1000,
-	})
+// Aging implements RepositoryPort.
+func (r *Repository) Aging(ctx context.Context, companyID int64, day time.Time) (aging.Buckets, error) {
+	return aging.Receivables(ctx, r.pool, companyID, nil, day)
 }
 
 // --- Helpers ---

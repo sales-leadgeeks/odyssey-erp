@@ -25,7 +25,7 @@ CERT_GO_CACHE?=/tmp/odyssey-cert-go-cache
 export APP_ENV?=development
 export PG_DSN?=postgres://odyssey:odyssey@localhost:5434/odyssey?sslmode=disable
 
-.PHONY: dev air lint vet vet-consol test build docs-check tenancy-check integration-test live-check release-check pdf-release-check production-build-check production-release-check finance-sandbox-check midtrans-sandbox-certify migrate-guard migrate-up migrate-down migrate-up-remote migrate-down-remote migrate-status test-migrate sqlc-gen seed seed-production seed-phase3 seed-phase4 seed-realistic refresh-mv reports-demo pdf-sample export-demo fx-tools analytics-dashboard analytics-dashboard-pdf analytics-dashboard-csv prom-up grafana-load alert-test monitor-demo release-phase6
+.PHONY: dev air lint vet vet-consol test build docs-check tenancy-check integration-test live-check release-check pdf-release-check production-build-check production-release-check finance-sandbox-check midtrans-sandbox-certify migrate-guard migrate-up migrate-down migrate-up-remote migrate-down-remote migrate-status test-migrate sqlc-gen seed seed-production seed-phase3 seed-phase4 seed-realistic reports-demo pdf-sample export-demo fx-tools analytics-dashboard analytics-dashboard-pdf analytics-dashboard-csv prom-up grafana-load alert-test monitor-demo release-phase6
 
 dev:
 	docker compose up --build
@@ -160,9 +160,6 @@ seed-phase4:
 seed-realistic:
 	$(GO_BIN) run ./scripts/seed/realistic/...
 
-refresh-mv:
-	$(GO_BIN) run ./scripts/finance/refreshmv/main.go
-
 reports-demo:
 	$(GO_BIN) run ./scripts/finance/reportsdemo/main.go
 
@@ -191,14 +188,14 @@ fx-status:
 	$(GO_BIN) run ./cmd/odyssey fx status --date "$(FX_DATE)"
 
 analytics-dashboard:
-	curl -fsS "http://localhost:8080/finance/analytics?period=$(PERIOD)&company_id=$(COMPANY_ID)$(BRANCH_QUERY)"
+	curl -fsS "http://localhost:8080/analytics?period=$(PERIOD)&company_id=$(COMPANY_ID)$(BRANCH_QUERY)"
 
 analytics-dashboard-pdf:
-	curl -fsS -o /tmp/analytics-dashboard.pdf "http://localhost:8080/finance/analytics/pdf?period=$(PERIOD)&company_id=$(COMPANY_ID)$(BRANCH_QUERY)"
+	curl -fsS -o /tmp/analytics-dashboard.pdf "http://localhost:8080/analytics/pdf?period=$(PERIOD)&company_id=$(COMPANY_ID)$(BRANCH_QUERY)"
 	test -s /tmp/analytics-dashboard.pdf
 
 analytics-dashboard-csv:
-	curl -fsS -o /tmp/analytics-dashboard.csv "http://localhost:8080/finance/analytics/export.csv?period=$(PERIOD)&company_id=$(COMPANY_ID)$(BRANCH_QUERY)"
+	curl -fsS -o /tmp/analytics-dashboard.csv "http://localhost:8080/analytics/export.csv?period=$(PERIOD)&company_id=$(COMPANY_ID)$(BRANCH_QUERY)"
 	test -s /tmp/analytics-dashboard.csv
 
 prom-up:

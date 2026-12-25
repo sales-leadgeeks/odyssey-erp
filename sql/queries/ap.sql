@@ -164,18 +164,6 @@ SELECT next_document_number('ap_invoices', 'number', NULL, 'BILL', TO_CHAR(NOW()
 -- name: GenerateAPPaymentNumber :one
 SELECT next_document_number('ap_payments', 'number', NULL, 'APPAY', TO_CHAR(NOW(), 'YYMM'), 5)::text;
 
--- name: GetAPInvoiceBalancesBatch :many
--- What is open on each posted invoice after payments and debit notes.
-SELECT i.id, i.due_at, i.total, settled.amount::NUMERIC AS paid_amount, (i.total - settled.amount)::NUMERIC AS balance
-FROM ap_invoices i
-JOIN suppliers s ON s.id = i.supplier_id
-CROSS JOIN LATERAL (
-    SELECT COALESCE((SELECT SUM(pa.amount) FROM ap_payment_allocations pa WHERE pa.ap_invoice_id = i.id), 0)
-         + COALESCE((SELECT SUM(da.amount) FROM ap_debit_note_allocations da WHERE da.ap_invoice_id = i.id), 0) AS amount
-) settled
-WHERE i.status = 'POSTED' AND (i.company_id = @company_id::bigint OR (i.company_id IS NULL AND s.company_id = @company_id::bigint))
-  AND i.total > settled.amount;
-
 -- =============================================================================
 -- AP DEBIT NOTES
 -- =============================================================================

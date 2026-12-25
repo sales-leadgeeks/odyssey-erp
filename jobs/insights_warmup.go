@@ -126,7 +126,7 @@ func (j *InsightsWarmupJob) fetchScopes(ctx context.Context) ([]warmupScope, err
 	if j.Pool == nil {
 		return nil, errors.New("insights warmup: pool not configured")
 	}
-	rows, err := j.Pool.Query(ctx, `SELECT DISTINCT company_id, branch_id FROM mv_pl_monthly WHERE company_id > 0 ORDER BY company_id, branch_id`)
+	rows, err := j.Pool.Query(ctx, `SELECT DISTINCT company_id, branch_id FROM monthly_results ORDER BY company_id, branch_id`)
 	if err != nil {
 		return nil, err
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -91,7 +92,8 @@ type RepositoryPort interface {
 	EnqueueConnectorCommand(ctx context.Context, companyID int64, connectionID int64, commandType string, correlationID string, payload []byte) error
 
 	// Aging operations
-	ListAROutstanding(ctx context.Context, companyID int64) ([]ARInvoice, error)
+	// Aging is what the customers of a company owe at the end of a day.
+	Aging(ctx context.Context, companyID int64, day time.Time) (aging.Buckets, error)
 
 	// WithTxIsolation runs fn in one transaction at isolation level iso.
 	WithTxIsolation(ctx context.Context, iso pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error
@@ -814,47 +816,12 @@ func (s *Service) GetARPayments(ctx context.Context, companyID int64) ([]ARPayme
 	return s.repo.ListARPayments(ctx, companyID)
 }
 
-// CalculateARAging groups the outstanding invoices of companyID by due date
-// buckets.
-func (s *Service) CalculateARAging(ctx context.Context, companyID int64, asOf time.Time) (ARAgingBucket, error) {
+// Aging is what the customers of companyID owe at the end of a day, by how long it is overdue.
+func (s *Service) Aging(ctx context.Context, companyID int64, day time.Time) (aging.Buckets, error) {
 	if companyID <= 0 {
-		return ARAgingBucket{}, nil
+		return aging.Buckets{}, nil
 	}
-	invoices, err := s.repo.ListAROutstanding(ctx, companyID)
-	if err != nil {
-		return ARAgingBucket{}, err
-	}
-	if asOf.IsZero() {
-		asOf = time.Now()
-	}
-
-	current, bucket30, bucket60, bucket90, bucket120 := fx.MustDecimal("0"), fx.MustDecimal("0"), fx.MustDecimal("0"), fx.MustDecimal("0"), fx.MustDecimal("0")
-	for _, inv := range invoices {
-		// Get balance for this invoice
-		_, _, balance, err := s.repo.GetInvoiceBalance(ctx, inv.ID)
-		if err != nil {
-			continue
-		}
-		balanceDecimal, err := fx.FromLegacyFloat(balance, 2)
-		if err != nil || balanceDecimal.Cmp(fx.MustDecimal("0")) <= 0 {
-			continue
-		}
-
-		days := int(asOf.Sub(inv.DueAt).Hours() / 24)
-		switch {
-		case days <= 0:
-			current = current.Add(balanceDecimal)
-		case days <= 30:
-			bucket30 = bucket30.Add(balanceDecimal)
-		case days <= 60:
-			bucket60 = bucket60.Add(balanceDecimal)
-		case days <= 90:
-			bucket90 = bucket90.Add(balanceDecimal)
-		default:
-			bucket120 = bucket120.Add(balanceDecimal)
-		}
-	}
-	return ARAgingBucket{Current: legacyFloat(current), Bucket30: legacyFloat(bucket30), Bucket60: legacyFloat(bucket60), Bucket90: legacyFloat(bucket90), Bucket120: legacyFloat(bucket120)}, nil
+	return s.repo.Aging(ctx, companyID, day)
 }
 
 // InitiateOnlinePayment triggers an async payment via an external connector

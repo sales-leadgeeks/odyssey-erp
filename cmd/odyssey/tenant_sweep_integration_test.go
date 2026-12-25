@@ -29,7 +29,8 @@ type sweepForm struct {
 // addressable is a path that names a record: at least one numeric segment.
 var addressable = regexp.MustCompile(`/\d+(/|$)`)
 
-// harvest returns the links and the filled-in POST forms of a page.
+// harvest returns the links, filled-in filters included, and the filled-in POST forms of a
+// page.
 func harvest(body string) (links []string, forms []sweepForm) {
 	doc, err := html.Parse(strings.NewReader(body))
 	if err != nil {
@@ -105,12 +106,16 @@ func harvest(body string) (links []string, forms []sweepForm) {
 			case "form":
 				method, _ := attr(n, "method")
 				action, _ := attr(n, "action")
-				if strings.EqualFold(method, "post") && strings.HasPrefix(action, "/") {
+				if strings.HasPrefix(action, "/") {
 					f := &sweepForm{action: action, values: url.Values{}}
 					for c := n.FirstChild; c != nil; c = c.NextSibling {
 						walk(c, f)
 					}
-					forms = append(forms, *f)
+					if strings.EqualFold(method, "post") {
+						forms = append(forms, *f)
+					} else { // a filter opens a page, as a link does
+						links = append(links, action+"?"+f.values.Encode())
+					}
 					return
 				}
 			case "input", "select", "textarea", "button":

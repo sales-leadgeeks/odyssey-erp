@@ -173,36 +173,6 @@ type APPaymentWithDetails struct {
 	LedgerPosted   bool
 }
 
-// APAgingBucket summarises totals by aging periods.
-type APAgingBucket struct {
-	Current   float64
-	Bucket30  float64
-	Bucket60  float64
-	Bucket90  float64
-	Bucket120 float64
-}
-
-// APAgingDetail provides supplier-level aging breakdown.
-type APAgingDetail struct {
-	SupplierID   int64
-	SupplierName string
-	Current      float64
-	Bucket30     float64
-	Bucket60     float64
-	Bucket90     float64
-	Bucket120    float64
-	Total        float64
-}
-
-// APInvoiceBalance represents an invoice balance for batch aging calculations.
-type APInvoiceBalance struct {
-	ID         int64
-	DueAt      time.Time
-	Total      float64
-	PaidAmount float64
-	Balance    float64
-}
-
 // --- Input DTOs ---
 
 // CreateAPInvoiceInput for creating AP invoices.

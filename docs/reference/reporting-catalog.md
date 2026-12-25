@@ -24,7 +24,7 @@ and HR coverage, and their certification sequence are planned in the
 | AR aging / customer balances | Implemented | `/finance/ar/aging` | AR invoices, payments, allocations | Company, customer, as-of date | HTML/PDF behavior should be documented per handler |
 | AP aging / vendor balances | Implemented | `/finance/ap/aging` | AP invoices, payments, allocations | Company, vendor, as-of date | HTML/PDF behavior should be documented per handler |
 | Consolidated P&L / BS | Implemented route; PDF tag required | `/finance/consol/pl`, `/finance/consol/bs` | Posted journals of the members, translated to the currency of the group | Group, month | CSV; PDF requires `production pdf` build tags |
-| Finance insights | Implemented | `/finance/insights` | Cached finance metrics | Company, date range | Dashboard/export behavior documented in insights guide |
+| Finance insights | Implemented | `/insights` | Cached finance metrics | Company, date range | Dashboard/export behavior documented in insights guide |
 | Board pack | Implemented | `/board-packs` | Selected finance reports and KPIs | Template, period, group | PDF |
 | Sales by customer/product | Not mapped | — | Sales orders/deliveries/invoices | — | — |
 | Monthly revenue | Partial | Analytics/dashboard surfaces | AR and sales sources | Company, period | Analytics CSV/PDF |

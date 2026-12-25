@@ -171,7 +171,7 @@ func (s *Service) GetKPIs(ctx context.Context, companyID int64, access Access) (
 	if access.Results {
 		if err := read("results", `
 			SELECT COALESCE(SUM(revenue), 0), COALESCE(SUM(net), 0)
-			FROM mv_pl_monthly WHERE period = TO_CHAR(CURRENT_DATE, 'YYYY-MM') AND company_id = $1`,
+			FROM monthly_results WHERE period = TO_CHAR(CURRENT_DATE, 'YYYY-MM') AND company_id = $1`,
 			&kpi.RevenueThisMonth, &kpi.NetProfitMTD); err != nil {
 			return nil, err
 		}

@@ -31,11 +31,11 @@ Constraints include:
   allow traceability from journals to originating document and vice versa.
 * **Account Mapping** – `account_mappings` table provides configurable mapping keys (e.g., `grn.inventory`, `ap.invoice.tax`). Map
   ping is required for automated postings. Integrations resolve mappings before creating journal payloads.
-* **Reporting Structures** – Materialized view `gl_balances` holds aggregated opening/debit/credit/closing per account/period to speed up TB. P&L and Balance Sheet derive from structure tables backed by CSV seed (Phase 4.2 introduces baseline templates that can be extended per company policy).
+* **Reporting Structures** – Superseded: the reports read the journal lines, and `gl_balances` is gone since migration 000177, for nothing read or refreshed it. P&L and Balance Sheet derive from structure tables backed by CSV seed (Phase 4.2 introduces baseline templates that can be extended per company policy).
 * **Audit Trail** – Reuse central `audit_logs` table, capturing posting, void, reversal, period close/lock, and override events with metadata (source IDs, actor IDs, diffs). Services emit logs within the same transaction to guarantee alignment. Phase 4.2 finalises the required fields (`action`, `entity`, `entity_id`, `meta`, `occurred_at`) and standardises JSON payload keys.
 * **Service Boundaries** – Accounting domain package exposes posting, void, reverse, and query operations. Integrations adapt sour
   ce modules to ledger-specific DTOs. Shared period/lock helpers centralize RBAC checks.
-* **Performance & Jobs** – Nightly Asynq jobs refresh materialized views and run integrity checks (balance equality, orphan links). Reporting endpoints always read the latest MV snapshot but allow manual refresh for finance operators via `make refresh-mv` and the finance UI trigger.
+* **Performance & Jobs** – Nightly Asynq jobs run integrity checks (balance equality, orphan links). Reports and dashboards read the ledger itself; there is no snapshot to refresh.
 
 ## Consequences
 * Introducing hierarchical CoA increases complexity of CRUD UI but enables regulatory reporting, consolidations, and alignment wi
@@ -43,8 +43,6 @@ th industry practice.
 * Period management requires RBAC changes and more rigorous operator workflows but prevents back-dated edits without approval.
 * Source linkage prevents duplicate postings and simplifies debugging; however, all integrations must handle 409 conflicts and pr
 ovide clear remediation steps.
-* Materialized views speed up financial reports but introduce refresh mechanics; jobs and manual refresh endpoints must be relia
-ble.
 * Audit logging expands storage requirements, but consistent metadata ensures forensic capabilities and compliance with SOX-like
  controls.
 * Future modules (AR, GL adjustments) can reuse the same posting pipeline, preserving architectural consistency.

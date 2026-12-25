@@ -142,27 +142,6 @@ type ARPaymentAllocation struct {
 	CreatedAt      time.Time
 }
 
-// ARAgingBucket summarises totals by aging periods.
-type ARAgingBucket struct {
-	Current   float64
-	Bucket30  float64
-	Bucket60  float64
-	Bucket90  float64
-	Bucket120 float64
-}
-
-// ARAgingDetail provides customer-level aging breakdown.
-type ARAgingDetail struct {
-	CustomerID   int64
-	CustomerName string
-	Current      float64
-	Bucket30     float64
-	Bucket60     float64
-	Bucket90     float64
-	Bucket120    float64
-	Total        float64
-}
-
 // --- Input DTOs ---
 
 // CreateARInvoiceInput for creating AR invoices.

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"log"
 	"time"
@@ -11,13 +10,6 @@ import (
 )
 
 func main() {
-	skipMV := flag.Bool("skip-mv", false, "Skip refreshing analytical materialized views in Phase 18")
-	flag.Parse()
-
-	if *skipMV {
-		SkipMaterializedViews = true
-	}
-
 	startTime := time.Now()
 	dsn := Getenv("PG_DSN", "postgres://odyssey:odyssey@localhost:5432/odyssey?sslmode=disable")
 	ctx := context.Background()
@@ -58,7 +50,7 @@ func main() {
 		{"15", "Banking & Treasury", seedPhase15Banking},
 		{"16", "Document Management System", seedPhase16Documents},
 		{"17", "Consolidation & Financial Close", seedPhase17Consolidation},
-		{"18", "General Ledger Posting & Materialized Views Refresh", seedPhase18JournalsRefresh},
+		{"18", "General Ledger Posting", seedPhase18JournalsRefresh},
 	}
 
 	for _, p := range phases {

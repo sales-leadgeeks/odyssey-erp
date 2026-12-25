@@ -2,21 +2,23 @@ package analytics
 
 import (
 	"context"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 // PGRepository adapts generated PostgreSQL queries to analytics' domain
 // repository contract. SQLC and pgtype remain private to this file.
 type PGRepository struct {
+	pool    *pgxpool.Pool
 	queries *sqlc.Queries
 }
 
 func NewRepository(pool *pgxpool.Pool) *PGRepository {
-	return &PGRepository{queries: sqlc.New(pool)}
+	return &PGRepository{pool: pool, queries: sqlc.New(pool)}
 }
 
 func (r *PGRepository) KpiSummary(ctx context.Context, filter KPIFilter) (KPISummary, error) {
@@ -24,8 +26,15 @@ func (r *PGRepository) KpiSummary(ctx context.Context, filter KPIFilter) (KPISum
 		Period:    filter.Period,
 		CompanyID: filter.CompanyID,
 		BranchID:  optionalBranch(filter.BranchID),
-		AsOf:      dateParam(filter.AsOf),
 	})
+	if err != nil {
+		return KPISummary{}, err
+	}
+	receivable, err := aging.Receivables(ctx, r.pool, filter.CompanyID, filter.BranchID, filter.AsOf)
+	if err != nil {
+		return KPISummary{}, err
+	}
+	payable, err := aging.Payables(ctx, r.pool, filter.CompanyID, filter.BranchID, filter.AsOf)
 	if err != nil {
 		return KPISummary{}, err
 	}
@@ -36,8 +45,8 @@ func (r *PGRepository) KpiSummary(ctx context.Context, filter KPIFilter) (KPISum
 		COGS:          toFloat64(row.Cogs),
 		CashIn:        toFloat64(row.CashIn),
 		CashOut:       toFloat64(row.CashOut),
-		AROutstanding: toFloat64(row.ArOutstanding),
-		APOutstanding: toFloat64(row.ApOutstanding),
+		AROutstanding: receivable.Total(),
+		APOutstanding: payable.Total(),
 	}, nil
 }
 
@@ -82,35 +91,22 @@ func (r *PGRepository) MonthlyCashflow(ctx context.Context, filter TrendFilter) 
 }
 
 func (r *PGRepository) AgingAR(ctx context.Context, filter AgingFilter) ([]AgingRow, error) {
-	rows, err := r.queries.AgingAR(ctx, sqlc.AgingARParams{
-		AsOf:      dateParam(filter.AsOf),
-		CompanyID: filter.CompanyID,
-		BranchID:  optionalBranch(filter.BranchID),
-	})
-	if err != nil {
-		return nil, err
-	}
-	result := make([]AgingRow, 0, len(rows))
-	for _, row := range rows {
-		result = append(result, AgingRow{Bucket: row.Bucket, Amount: row.Amount})
-	}
-	return result, nil
+	return agingRows(aging.Receivables(ctx, r.pool, filter.CompanyID, filter.BranchID, filter.AsOf))
 }
 
 func (r *PGRepository) AgingAP(ctx context.Context, filter AgingFilter) ([]AgingRow, error) {
-	rows, err := r.queries.AgingAP(ctx, sqlc.AgingAPParams{
-		AsOf:      dateParam(filter.AsOf),
-		CompanyID: filter.CompanyID,
-		BranchID:  optionalBranch(filter.BranchID),
-	})
-	if err != nil {
+	return agingRows(aging.Payables(ctx, r.pool, filter.CompanyID, filter.BranchID, filter.AsOf))
+}
+
+func agingRows(open aging.Buckets, err error) ([]AgingRow, error) {
+	if err != nil || open.Total() == 0 {
 		return nil, err
 	}
-	result := make([]AgingRow, 0, len(rows))
-	for _, row := range rows {
-		result = append(result, AgingRow{Bucket: row.Bucket, Amount: row.Amount})
+	var rows []AgingRow
+	for _, bucket := range open.List() {
+		rows = append(rows, AgingRow{Bucket: bucket.Label, Amount: bucket.Amount})
 	}
-	return result, nil
+	return rows, nil
 }
 
 func optionalBranch(branchID *int64) pgtype.Int8 {
@@ -118,13 +114,6 @@ func optionalBranch(branchID *int64) pgtype.Int8 {
 		return pgtype.Int8{}
 	}
 	return pgtype.Int8{Int64: *branchID, Valid: true}
-}
-
-func dateParam(t time.Time) pgtype.Date {
-	if t.IsZero() {
-		return pgtype.Date{}
-	}
-	return pgtype.Date{Time: t, Valid: true}
 }
 
 func toFloat64(v interface{}) float64 {

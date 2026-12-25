@@ -523,53 +523,6 @@ func (q *Queries) GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, id int6
 	return i, err
 }
 
-const getAPInvoiceBalancesBatch = `-- name: GetAPInvoiceBalancesBatch :many
-SELECT i.id, i.due_at, i.total, settled.amount::NUMERIC AS paid_amount, (i.total - settled.amount)::NUMERIC AS balance
-FROM ap_invoices i
-JOIN suppliers s ON s.id = i.supplier_id
-CROSS JOIN LATERAL (
-    SELECT COALESCE((SELECT SUM(pa.amount) FROM ap_payment_allocations pa WHERE pa.ap_invoice_id = i.id), 0)
-         + COALESCE((SELECT SUM(da.amount) FROM ap_debit_note_allocations da WHERE da.ap_invoice_id = i.id), 0) AS amount
-) settled
-WHERE i.status = 'POSTED' AND (i.company_id = $1::bigint OR (i.company_id IS NULL AND s.company_id = $1::bigint))
-  AND i.total > settled.amount
-`
-
-type GetAPInvoiceBalancesBatchRow struct {
-	ID         int64          `json:"id"`
-	DueAt      pgtype.Date    `json:"due_at"`
-	Total      pgtype.Numeric `json:"total"`
-	PaidAmount pgtype.Numeric `json:"paid_amount"`
-	Balance    pgtype.Numeric `json:"balance"`
-}
-
-// What is open on each posted invoice after payments and debit notes.
-func (q *Queries) GetAPInvoiceBalancesBatch(ctx context.Context, companyID int64) ([]GetAPInvoiceBalancesBatchRow, error) {
-	rows, err := q.db.Query(ctx, getAPInvoiceBalancesBatch, companyID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []GetAPInvoiceBalancesBatchRow
-	for rows.Next() {
-		var i GetAPInvoiceBalancesBatchRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.DueAt,
-			&i.Total,
-			&i.PaidAmount,
-			&i.Balance,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getAPInvoiceByNumber = `-- name: GetAPInvoiceByNumber :one
 SELECT 
     i.id, i.number, i.supplier_id, s.name AS supplier_name, i.grn_id, i.po_id, i.currency, 

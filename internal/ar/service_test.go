@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -31,7 +32,7 @@ type memoryARRepo struct {
 	// database error).
 	failWith error
 	// listCompanies records the company filter of every list query
-	// (ListARInvoices, ListARPayments, ListAROutstanding) so tests can assert
+	// (ListARInvoices, ListARPayments, Aging) so tests can assert
 	// the session company reached the repository.
 	listCompanies []int64
 }
@@ -340,15 +341,15 @@ func (r *memoryARRepo) InvoiceBalancesTx(ctx context.Context, ids []int64) (map[
 	return out, nil
 }
 
-func (r *memoryARRepo) ListAROutstanding(ctx context.Context, companyID int64) ([]ARInvoice, error) {
+func (r *memoryARRepo) Aging(_ context.Context, companyID int64, _ time.Time) (aging.Buckets, error) {
 	r.listCompanies = append(r.listCompanies, companyID)
-	var out []ARInvoice
+	var open aging.Buckets
 	for _, inv := range r.invoices {
 		if inv.Status == ARStatusPosted && r.companyOf(inv.CustomerID) == companyID {
-			out = append(out, *inv)
+			open.NotDue += inv.Total
 		}
 	}
-	return out, nil
+	return open, nil
 }
 
 func TestCreateARInvoice(t *testing.T) {
@@ -590,31 +591,6 @@ func TestListARInvoices(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, posted, 1)
 	require.Equal(t, "INV-B", posted[0].Number)
-}
-
-func TestCalculateARAging(t *testing.T) {
-	ctx := context.Background()
-	repo := newMemoryARRepo()
-	svc := NewService(repo)
-
-	now := time.Now()
-	current := now.AddDate(0, 0, 5)
-	overdue30 := now.AddDate(0, 0, -20)
-	overdue60 := now.AddDate(0, 0, -50)
-
-	inv1, _ := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 100, Number: "INV-C1", Total: 100, DueDate: current, CreatedBy: 1})
-	inv2, _ := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 100, Number: "INV-C2", Total: 200, DueDate: overdue30, CreatedBy: 1})
-	inv3, _ := svc.CreateARInvoice(ctx, testCompanyID, CreateARInvoiceInput{CustomerID: 100, Number: "INV-C3", Total: 300, DueDate: overdue60, CreatedBy: 1})
-
-	_ = svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv1.ID, PostedBy: 1})
-	_ = svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv2.ID, PostedBy: 1})
-	_ = svc.PostARInvoice(ctx, testCompanyID, PostARInvoiceInput{InvoiceID: inv3.ID, PostedBy: 1})
-
-	bucket, err := svc.CalculateARAging(ctx, testCompanyID, now)
-	require.NoError(t, err)
-	require.Equal(t, 100.0, bucket.Current)
-	require.Equal(t, 200.0, bucket.Bucket30)
-	require.Equal(t, 300.0, bucket.Bucket60)
 }
 
 // quietLedger accepts every posting. Fakes embed it and record what they are

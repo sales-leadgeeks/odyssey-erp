@@ -32,8 +32,6 @@ type Querier interface {
 	AddTripStop(ctx context.Context, arg AddTripStopParams) (int64, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
 	AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error)
-	AgingAP(ctx context.Context, arg AgingAPParams) ([]AgingAPRow, error)
-	AgingAR(ctx context.Context, arg AgingARParams) ([]AgingARRow, error)
 	ApprovePOVariance(ctx context.Context, arg ApprovePOVarianceParams) error
 	ApproveSupplierContract(ctx context.Context, arg ApproveSupplierContractParams) error
 	AreAllReviewStepsApproved(ctx context.Context, documentVersionID int64) (bool, error)
@@ -291,8 +289,6 @@ type Querier interface {
 	GetAPInvoice(ctx context.Context, id int64) (GetAPInvoiceRow, error)
 	GetAPInvoiceBalance(ctx context.Context, id int64) (GetAPInvoiceBalanceRow, error)
 	GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, id int64) (GetAPInvoiceBalanceWithDebitNotesRow, error)
-	// What is open on each posted invoice after payments and debit notes.
-	GetAPInvoiceBalancesBatch(ctx context.Context, companyID int64) ([]GetAPInvoiceBalancesBatchRow, error)
 	GetAPInvoiceByNumber(ctx context.Context, number string) (GetAPInvoiceByNumberRow, error)
 	GetAPPayment(ctx context.Context, id int64) (GetAPPaymentRow, error)
 	GetARInvoice(ctx context.Context, id int64) (GetARInvoiceRow, error)
@@ -711,7 +707,6 @@ type Querier interface {
 	ListARInvoices(ctx context.Context) ([]ListARInvoicesRow, error)
 	ListARInvoicesByCustomer(ctx context.Context, customerID int64) ([]ListARInvoicesByCustomerRow, error)
 	ListARInvoicesByStatus(ctx context.Context, status string) ([]ListARInvoicesByStatusRow, error)
-	ListAROutstanding(ctx context.Context) ([]ListAROutstandingRow, error)
 	ListARPayments(ctx context.Context) ([]ListARPaymentsRow, error)
 	ListActiveContractsBySupplier(ctx context.Context, arg ListActiveContractsBySupplierParams) ([]SupplierContract, error)
 	ListAdjustments(ctx context.Context, companyID int64) ([]ListAdjustmentsRow, error)
@@ -908,6 +903,10 @@ type Querier interface {
 	// LockSalesOrderLines in the same READ COMMITTED transaction: lock first,
 	// then sum, so the sum sees every writer that held the lock before.
 	OpenDeliveryQuantities(ctx context.Context, arg OpenDeliveryQuantitiesParams) ([]OpenDeliveryQuantitiesRow, error)
+	OpenPayables(ctx context.Context, arg OpenPayablesParams) (OpenPayablesRow, error)
+	// What is open at the end of a day, by how long it is overdue, in the currency of the
+	// company at the rates of the invoices. What was settled after the day was open on it.
+	OpenReceivables(ctx context.Context, arg OpenReceivablesParams) (OpenReceivablesRow, error)
 	POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error)
 	PeriodHasActiveRun(ctx context.Context, periodID int64) (int32, error)
 	PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error)

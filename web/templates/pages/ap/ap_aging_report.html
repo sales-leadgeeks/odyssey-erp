@@ -2,59 +2,39 @@
 {{ template "layouts/base.html" . }}
 {{ end }}
 
-{{ define "title" }}AP Aging Report{{ end }}
+{{ define "title" }}Umur utang / Payables ageing{{ end }}
 
 {{ define "content" }}
 <div class="page-container">
-<header class="page-header">
-    <div class="page-header__content"><h1 class="page-title">AP Aging Report</h1><p class="page-subtitle">Outstanding payables aged by due date as of {{ now.Format "2006-01-02" }}</p></div>
-    <div class="page-header__actions"><a href="/finance/ap/invoices" class="btn btn--secondary">Back to Invoices</a></div>
-</header>
-
-<div class="page-content"><div class="card table-wrap" data-component="datatable">
-    <table class="table">
-        <caption>Accounts Payable Aging Summary</caption>
-        <thead>
-            <tr>
-                <th scope="col">Aging Period</th>
-                <th scope="col" class="text-right">Amount</th>
-            </tr>
-        </thead>
-        <tbody>
-            <tr>
-                <td>Current (0-30 days)</td>
-                <td class="numeric text-right">{{ printf "%.2f" .Data.Aging.Current }}</td>
-            </tr>
-            <tr>
-                <td>31-60 days</td>
-                <td class="numeric text-right">{{ printf "%.2f" .Data.Aging.Bucket30 }}</td>
-            </tr>
-            <tr>
-                <td>61-90 days</td>
-                <td class="numeric text-right">{{ printf "%.2f" .Data.Aging.Bucket60 }}</td>
-            </tr>
-            <tr>
-                <td>91-120 days</td>
-                <td class="numeric text-right">{{ printf "%.2f" .Data.Aging.Bucket90 }}</td>
-            </tr>
-            <tr>
-                <td>Over 120 days</td>
-                <td class="numeric text-right">{{ printf "%.2f" .Data.Aging.Bucket120 }}</td>
-            </tr>
-        </tbody>
-        <tfoot>
-            <tr class="table-summary">
-                <th scope="row">Total Outstanding</th>
-                <td class="text-right font-bold">{{ printf "%.2f" .Data.Total }}</td>
-            </tr>
-        </tfoot>
-    </table>
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Umur utang / Payables ageing</h1><p class="page-subtitle">Yang belum dibayar kepada pemasok pada akhir hari itu, menurut jatuh tempo, dalam mata uang perusahaan. / What is owed to suppliers at the end of that day, by due date, in the currency of the company.</p></div>
+        <div class="page-header__actions"><a href="/finance/ap/invoices" class="btn btn--secondary">Kembali ke faktur / Back to invoices</a></div>
+    </header>
+    <div class="page-content">
+        <form method="get" action="/finance/ap/aging" class="filters-card filters-form filters-grid mb-6">
+            <div class="form-group col">
+                <label class="form-label" for="as_of">Per tanggal / As of</label>
+                <input class="form-input" type="date" id="as_of" name="as_of" value="{{ .Data.Day.Format "2006-01-02" }}" required>
+            </div>
+            <div class="form-group col-auto"><button type="submit" class="btn btn--primary">Tampilkan / Show</button></div>
+        </form>
+        {{ with .Data.Errors }}
+        <div class="alert alert--danger mb-6" role="alert">{{ index . "general" }}</div>
+        {{ end }}
+        {{ with .Data.Open }}
+        <div class="card table-wrap">
+            <table class="table">
+                <caption class="sr-only">Umur utang / Payables ageing</caption>
+                <thead><tr><th scope="col">Keterlambatan / Overdue</th><th scope="col" class="numeric-right">Jumlah / Amount</th></tr></thead>
+                <tbody>
+                    {{ range .List }}
+                    <tr><td>{{ .Label }}</td><td class="numeric-right">{{ formatDecimal .Amount }}</td></tr>
+                    {{ end }}
+                </tbody>
+                <tfoot><tr class="table-summary"><th scope="row">Total</th><td class="numeric-right font-bold">{{ formatDecimal .Total }}</td></tr></tfoot>
+            </table>
+        </div>
+        {{ end }}
+    </div>
 </div>
-
-{{ if .Data.Errors }}
-<div class="alert alert--danger" role="alert">
-    {{ index .Data.Errors "general" }}
-</div>
-{{ end }}
-</div></div>
 {{ end }}

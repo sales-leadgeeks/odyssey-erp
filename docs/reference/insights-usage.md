@@ -1,6 +1,6 @@
 # Panduan Finance Insights
 
-Halaman `/finance/insights` menyediakan perbandingan Net dan Revenue dalam rentang waktu bulanan.
+Halaman `/insights` menyediakan perbandingan Net dan Revenue dalam rentang waktu bulanan.
 
 ## Filter Awal
 - **from** dan **to** (`YYYY-MM`): default 12 bulan terakhir jika tidak diisi.
@@ -8,7 +8,7 @@ Halaman `/finance/insights` menyediakan perbandingan Net dan Revenue dalam renta
 
 ## Catatan Implementasi
 - Grafik menggunakan renderer SVG multi-seri tanpa dependensi JS.
-- Data bersumber dari materialized view `mv_pl_monthly`.
+- Data dibaca langsung dari jurnal melalui view `monthly_results`, dan disimpan hingga sepuluh menit.
 - Respons fallback "no data" apabila tidak ada catatan pada rentang yang diminta.
 
 The current route and export surface is maintained in the
