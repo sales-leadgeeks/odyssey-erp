@@ -272,6 +272,7 @@ type Querier interface {
 	DeleteStorageBlob(ctx context.Context, arg DeleteStorageBlobParams) error
 	DetachPermissionFromRole(ctx context.Context, arg DetachPermissionFromRoleParams) error
 	DisableCollaborationSession(ctx context.Context, id int64) error
+	DropLines(ctx context.Context, ids []int64) error
 	ElimGetRule(ctx context.Context, id int64) (EliminationRule, error)
 	ElimGroupHoldsCompanies(ctx context.Context, arg ElimGroupHoldsCompaniesParams) (bool, error)
 	ElimInsertRule(ctx context.Context, arg ElimInsertRuleParams) (EliminationRule, error)
@@ -710,6 +711,7 @@ type Querier interface {
 	// OPEN, CLOSED (provisionally) or LOCKED for the companies together, and whether anybody keeps the month.
 	LedgerPeriodStatus(ctx context.Context, arg LedgerPeriodStatusParams) (LedgerPeriodStatusRow, error)
 	LinesOfReturn(ctx context.Context, goodsReturnGrnID int64) ([]LinesOfReturnRow, error)
+	LinesThatLeft(ctx context.Context, arg LinesThatLeftParams) ([]LinesThatLeftRow, error)
 	// The lines of a posted receipt with what can still go back, less what other returns have, those
 	// included that are not confirmed yet.
 	LinesToReturn(ctx context.Context, arg LinesToReturnParams) ([]LinesToReturnRow, error)
@@ -898,6 +900,7 @@ type Querier interface {
 	// take off the same account, and the balances have to include what another one took.
 	LockEliminationRule(ctx context.Context, id int64) error
 	LockInvoicesOfReceipts(ctx context.Context, arg LockInvoicesOfReceiptsParams) error
+	LockMovement(ctx context.Context, arg LockMovementParams) (bool, error)
 	// A movement that pieces left with. Locked, so that two people cannot name more pieces than left.
 	LockMovementOfSerials(ctx context.Context, arg LockMovementOfSerialsParams) (LockMovementOfSerialsRow, error)
 	// One invoice of an order is posted at a time.
@@ -916,6 +919,10 @@ type Querier interface {
 	LotMovements(ctx context.Context, arg LotMovementsParams) ([]LotMovementsRow, error)
 	// Read once to know which balance to lock, and again under that lock.
 	LotToCount(ctx context.Context, arg LotToCountParams) (LotToCountRow, error)
+	// Every lot of a product in a warehouse, also those that are empty now.
+	LotsInWarehouse(ctx context.Context, arg LotsInWarehouseParams) ([]LotsInWarehouseRow, error)
+	// What movements took from which lots, and from none.
+	LotsOfMovements(ctx context.Context, arg LotsOfMovementsParams) ([]LotsOfMovementsRow, error)
 	// The lots that a movement took goods from, less what has come back to them, wherever it arrived.
 	LotsThatLeft(ctx context.Context, arg LotsThatLeftParams) ([]LotsThatLeftRow, error)
 	// The lots of a product in a warehouse in the order in which goods leave: unexpired ones first,
@@ -954,10 +961,15 @@ type Querier interface {
 	Members(ctx context.Context, groupID int64) ([]MembersRow, error)
 	MonthlyCashflow(ctx context.Context, arg MonthlyCashflowParams) ([]MonthlyCashflowRow, error)
 	MonthlyPL(ctx context.Context, arg MonthlyPLParams) ([]MonthlyPLRow, error)
+	// One more line of a movement, from a lot or from none, like the others that it has.
+	MoveLineToLot(ctx context.Context, arg MoveLineToLotParams) error
 	MovePOStatus(ctx context.Context, arg MovePOStatusParams) (int64, error)
 	MovePRStatus(ctx context.Context, arg MovePRStatusParams) (int64, error)
 	// The unit cost at which a movement booked a product.
 	MovementCost(ctx context.Context, arg MovementCostParams) (pgtype.Numeric, error)
+	// Movements that took goods of a product with lots or serial numbers away, by their codes or an id. Transfers take their
+	// lots along, and material of production belongs to its order.
+	MovementsToTrace(ctx context.Context, arg MovementsToTraceParams) ([]MovementsToTraceRow, error)
 	// What left of a product with fewer serial numbers named than pieces.
 	MovementsWithoutSerials(ctx context.Context, arg MovementsWithoutSerialsParams) ([]MovementsWithoutSerialsRow, error)
 	NamesOfUsers(ctx context.Context, ids []int64) ([]NamesOfUsersRow, error)
@@ -995,6 +1007,7 @@ type Querier interface {
 	PeriodInUse(ctx context.Context, arg PeriodInUseParams) (bool, error)
 	// A month that the company only has from migration 000200 may have other dates than its calendar.
 	PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error)
+	PiecesOfMovements(ctx context.Context, arg PiecesOfMovementsParams) ([]PiecesOfMovementsRow, error)
 	PostAPDebitNote(ctx context.Context, arg PostAPDebitNoteParams) error
 	PostAPInvoice(ctx context.Context, arg PostAPInvoiceParams) error
 	PostARInvoice(ctx context.Context, arg PostARInvoiceParams) error
@@ -1067,6 +1080,7 @@ type Querier interface {
 	SavePayload(ctx context.Context, arg SavePayloadParams) error
 	SaveRunSimulation(ctx context.Context, arg SaveRunSimulationParams) error
 	SearchDocumentsFullText(ctx context.Context, arg SearchDocumentsFullTextParams) ([]SearchDocumentsFullTextRow, error)
+	SerialsByNumber(ctx context.Context, arg SerialsByNumberParams) ([]SerialsByNumberRow, error)
 	SerialsFound(ctx context.Context, arg SerialsFoundParams) error
 	SerialsLeft(ctx context.Context, arg SerialsLeftParams) error
 	SerialsNamedFor(ctx context.Context, txID pgtype.Int8) (int64, error)

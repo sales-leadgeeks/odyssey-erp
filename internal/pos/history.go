@@ -2,6 +2,7 @@ package pos
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -259,6 +260,21 @@ func (h *Handler) ticket(w http.ResponseWriter, r *http.Request) {
 	if data["Refunds"], err = pgx.CollectRows(rows, pgx.RowToStructByPos[RefundRow]); err != nil {
 		h.fail(w, r, err)
 		return
+	}
+	if h.lots != nil {
+		lines := data["Lines"].([]LineRow)
+		sold := make([]inventory.TakenLine, len(lines))
+		for i, line := range lines {
+			sold[i].Code = saleCode(id, line.ID)
+		}
+		taken, err := h.lots.Taken(r.Context(), c.CompanyID, 0, sold)
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		granted, _ := h.rbac.Granted(r)
+		taken.Back, taken.Names = fmt.Sprintf("/pos/history/tickets/%d", id), slices.Contains(granted, shared.PermInventoryEdit)
+		data["Taken"] = taken
 	}
 	h.page(w, r, c, "pages/pos/ticket.html", "Tiket / Ticket "+found[0].Number, data)
 }

@@ -145,6 +145,7 @@ var pathRecords = map[string]string{
 	"/hr/profile-changes/{id}":                              ownedBy("hr_profile_change_requests"),
 	"/inventory/adjustments/{id}":                           fmt.Sprintf(ownerThroughStore, "inventory_adjustments"),
 	"/inventory/lots/{id}":                                  fmt.Sprintf(ownerThroughStore, "inventory_lots"),
+	"/inventory/lots/movements/{id}":                        fmt.Sprintf(ownerThroughStore, "inventory_tx"),
 	"/inventory/stock-takes/{id}":                           fmt.Sprintf(ownerThroughStore, "inventory_stock_takes"),
 	"/logistics/freight/{id}":                               ownedBy("freight_charges"),
 	"/mrp/boms/{id}":                                        ownedBy("mrp_boms"),
@@ -405,6 +406,7 @@ var recordForms = []recordForm{
 		"shift_id":    ownedBy("hr_shifts"),
 	}},
 	{"/inventory", []string{"inventory"}, map[string]string{
+		"lot_id":        fmt.Sprintf(ownerThroughStore, "inventory_lots"),
 		"dst_warehouse": ownerOfWarehouse,
 		"movement_id":   ownedBy("inventory_tx"),
 		"product_id":    ownedBy("products"),

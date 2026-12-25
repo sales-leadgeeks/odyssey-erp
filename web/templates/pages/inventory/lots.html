@@ -102,7 +102,7 @@
             <p class="text-muted">200 terakhir. "Dianggap" berarti sistem memilih lotnya. / The last 200. "Assumed" means that the system chose the lot.</p>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="movements">
                 <thead><tr><th>Waktu / Time</th><th>Transaksi / Movement</th><th>Gudang / Warehouse</th><th>Lot</th><th class="text-right">Jumlah / Quantity</th><th>Catatan / Note</th></tr></thead>
-                <tbody>{{ range $t.Movements }}<tr><td>{{ formatDateTime .PostedAt }}</td><td>{{ .Code }}</td><td>{{ .WarehouseName }}</td><td><span>{{ or .LotNumber "—" }}</span>{{ if .LotAssumed }} <span class="badge badge--neutral">Dianggap / Assumed</span>{{ end }}</td><td class="text-right">{{ formatQuantity .Qty }}</td><td>{{ .Note }}</td></tr>
+                <tbody>{{ range $t.Movements }}<tr><td>{{ formatDateTime .PostedAt }}</td><td>{{ if .Nameable }}<a href="/inventory/lots/movements/{{ .ID }}">{{ .Code }}</a>{{ else }}{{ .Code }}{{ end }}</td><td>{{ .WarehouseName }}</td><td><span>{{ or .LotNumber "—" }}</span>{{ if .LotAssumed }} <span class="badge badge--neutral">Dianggap / Assumed</span>{{ end }}</td><td class="text-right">{{ formatQuantity .Qty }}</td><td>{{ .Note }}</td></tr>
                 {{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
             </table></div>
         </section>

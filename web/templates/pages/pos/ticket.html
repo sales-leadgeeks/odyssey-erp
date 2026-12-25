@@ -29,6 +29,7 @@
             </div>
             <p class="text-muted text-sm">Uang kembali dengan cara yang sama seperti saat dibayar. Uang kartu dan QRIS dikembalikan di mesinnya; di sini hanya dicatat. / Money goes back the way it was paid. Card and QRIS money is given back at their machine; here it is only recorded.</p>{{ end }}
         </form>
+        {{ with .Data.Taken }}{{ template "partials/inventory/taken.html" . }}{{ end }}
         {{ if .Data.Refunds }}<section class="card">
             <div class="card__header"><h2 class="card__title">Pengembalian / Returns</h2></div>
             <div class="table-wrap"><table class="table">

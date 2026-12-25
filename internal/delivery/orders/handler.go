@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ type Handler struct {
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
 	forms     *Forms
+	lots      *inventory.Repository
 }
 
 // NewHandler creates a new handler.
@@ -183,6 +185,7 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
 
 	h.render(w, r, "pages/delivery/order_detail.html", map[string]interface{}{
 		"DeliveryOrder": order,
+		"Taken":         h.taken(r, order, lines),
 		"Lines":         lines,
 		"Seen":          order.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	})
@@ -190,6 +193,31 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
 
 // SetForms connects the choices that the pages offer.
 func (h *Handler) SetForms(forms *Forms) { h.forms = forms }
+
+// ShowLots adds the lots and serial numbers of the goods to the page of a delivery.
+func (h *Handler) ShowLots(lots *inventory.Repository) { h.lots = lots }
+
+// taken is what a delivery took of which lots, or would take while it is a draft.
+func (h *Handler) taken(r *http.Request, order *WithDetails, details []LineWithDetails) inventory.Taken {
+	if h.lots == nil || order.Status == StatusCancelled {
+		return inventory.Taken{}
+	}
+	lines := make([]inventory.TakenLine, 0, len(details))
+	for _, line := range details {
+		lines = append(lines, inventory.TakenLine{Code: deliveryCode(order.DocNumber, "C", line.ID), Product: line.ProductName, ProductID: line.ProductID, Qty: line.QuantityToDeliver})
+	}
+	var from int64
+	if order.Status == StatusDraft {
+		from = order.WarehouseID
+	}
+	taken, err := h.lots.Taken(r.Context(), getCompanyID(r), from, lines)
+	if err != nil {
+		h.logger.Error("lots of a delivery", "error", err, "id", order.ID)
+	}
+	granted, _ := h.rbac.Granted(r)
+	taken.Back, taken.Names = fmt.Sprintf("/delivery/orders/%d", order.ID), slices.Contains(granted, shared.PermInventoryEdit)
+	return taken
+}
 
 // entry is what a form says about a delivery besides its lines.
 type entry struct {

@@ -35,6 +35,13 @@ Every movement of a product that has lots takes from them or adds to them:
   without a lot first, then the unexpired lot that expires first, then expired
   lots, and lots on quality hold last. Such lines are marked as assumed, and the
   lots as estimated.
+- **Deliveries and sales at the till** do not ask for lots. The page of a draft delivery proposes
+  which ones to take, in the order in which they expire. Afterwards the page of the delivery or the
+  ticket shows what was assumed, warns about lots that were past their expiry date, and leads to a
+  page where the warehouse says what really left (`/inventory/lots/movements/{id}`, with
+  `inventory.edit`). It corrects the lots of that movement, not its quantity or cost. Every
+  movement that took goods can be opened from the page of lots, except transfers and material of
+  production. Once goods have come back to their lots, count the lots instead.
 - **Goods that come back** return to the lots that they left from, at the cost
   at which they left.
 - **Transfers** take the lots along, with their expiry dates.
@@ -50,7 +57,8 @@ goods, name their lot on a stock adjustment.
 
 ## Serial numbers
 
-The system does not guess which piece left. The same page shows where there are
+The system does not guess which piece left. The page of the delivery or the ticket says how many
+serial numbers are still missing, and leads to a field to scan them into. The page of lots shows where there are
 more serial numbers than pieces. Choose the pieces and say what happened: they
 left with a movement (never more than it took), were used, broken or lost, with
 a note, or are in a warehouse.

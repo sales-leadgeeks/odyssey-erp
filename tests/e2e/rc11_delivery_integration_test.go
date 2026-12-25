@@ -83,7 +83,7 @@ func newRC11DeliveryHarness(t *testing.T, p *pgxpool.Pool, f rc11Fixture, inv *i
 	})
 	r.Route("/delivery", func(r chi.Router) {
 		delivery.MountRoutes(r, p, logger, templates, csrf,
-			rbac.Middleware{Service: rc11DeliveryPerms{userID: f.AdminID}, Logger: logger}, inv)
+			rbac.Middleware{Service: rc11DeliveryPerms{userID: f.AdminID}, Logger: logger}, inv, nil)
 	})
 
 	do := func(method, path string, values url.Values) *httptest.ResponseRecorder {

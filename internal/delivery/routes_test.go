@@ -10,7 +10,7 @@ import (
 
 func TestMountRoutesBuildsDeliveryOrderRoutes(t *testing.T) {
 	router := chi.NewRouter()
-	MountRoutes(router, nil, slog.Default(), nil, nil, rbac.Middleware{}, nil)
+	MountRoutes(router, nil, slog.Default(), nil, nil, rbac.Middleware{}, nil, nil)
 	if router == nil {
 		t.Fatal("MountRoutes() did not initialize a router")
 	}

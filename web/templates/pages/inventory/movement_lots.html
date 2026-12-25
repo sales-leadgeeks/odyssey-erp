@@ -1,0 +1,48 @@
+{{ define "pages/inventory/movement_lots.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Lot dan nomor seri / Lots and serial numbers{{ end }}
+{{ define "content" }}
+{{ $m := .Data.Movement }}{{ $edits := and .Data.Edits (not $m.Returned) }}{{ $csrf := .CSRFToken }}{{ $back := .Data.Back }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title" data-verbatim>{{ $m.Product }}</h1>
+            <p class="page-subtitle"><span>{{ $m.Code }}</span> · <span>{{ formatDateTime $m.At }}</span> · <span data-verbatim>{{ $m.Warehouse }}</span> · <strong>{{ formatQuantity $m.Qty }}</strong> <span>keluar / left</span></p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="{{ if $back }}{{ $back }}{{ else }}/inventory/lots?product_id={{ $m.ProductID }}{{ end }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        {{ if $m.Returned }}<div class="alert alert--info mb-6">Sebagian barang ini sudah kembali; hitung isi lotnya untuk mengoreksi. / Goods of this movement have come back; count the lots to correct them.</div>{{ end }}
+        {{ if $m.Serial }}
+        <section class="card" aria-labelledby="pieces">
+            <h2 class="card__title" id="pieces">Nomor seri / Serial numbers</h2>
+            <p class="text-muted"><span>{{ len $m.Pieces }}/{{ formatQuantity $m.Qty }}</span> disebut / named</p>
+            {{ if $m.Pieces }}<ul class="mt-4">{{ range $m.Pieces }}<li data-verbatim>{{ . }}</li>{{ end }}</ul>{{ end }}
+            {{ if and $edits $m.Unnamed }}
+            <form method="post" action="/inventory/lots/movements/{{ $m.ID }}" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="back" value="{{ $back }}">
+                <div class="form-group"><label class="form-label" for="numbers">Pindai atau ketik, satu per baris / Scan or type them, one on each line</label><textarea class="form-textarea" id="numbers" name="numbers" rows="6" required>{{ .Data.Form.Get "numbers" }}</textarea></div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+            {{ end }}
+        </section>
+        {{ else }}
+        <form class="card" method="post" action="/inventory/lots/movements/{{ $m.ID }}">
+            <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="back" value="{{ $back }}">
+            <h2 class="card__title" id="from">Dari lot mana? / From which lots?</h2>
+            <p class="text-muted">Tulis berapa yang keluar dari setiap lot. Sisanya dianggap tanpa lot. Stok dan harga pokok tidak berubah. / Write how much left from each lot. The rest was without a lot. Stock and cost do not change.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="from">
+                <thead><tr><th scope="col">Lot</th><th scope="col">Kedaluwarsa / Expiry</th><th scope="col" class="numeric-right">Masih ada / Still there</th><th scope="col">Keluar / Left</th></tr></thead>
+                <tbody>{{ range $i, $lot := $m.Lots }}<tr>
+                    <td>{{ if .Number }}<span data-verbatim>{{ .Number }}</span>{{ else }}Tanpa lot / Without a lot{{ end }}{{ if .Assumed }} <span class="badge badge--neutral">Dianggap / Assumed</span>{{ end }}{{ if .Held }} <span class="badge badge--error">Ditahan / On hold</span>{{ end }}</td>
+                    <td>{{ with .Expiry }}{{ .Format "02 Jan 2006" }}{{ else }}—{{ end }}{{ if .Expired }} <span class="badge badge--error">Lewat / Expired</span>{{ end }}</td>
+                    <td class="numeric-right">{{ if .Number }}{{ formatQuantity .Left }}{{ else }}—{{ end }}</td>
+                    <td>{{ if and $edits .Number }}<input type="hidden" name="lot_id" value="{{ .ID }}"><input class="form-input" name="lot_qty" inputmode="decimal" size="8" aria-label="Keluar dari lot {{ .Number }} / Left from lot {{ .Number }}" value="{{ $typed := index $.Data.Form "lot_qty" }}{{ if lt $i (len $typed) }}{{ index $typed $i }}{{ else if .Qty }}{{ plainNumber .Qty }}{{ end }}">{{ else }}{{ formatQuantity .Qty }}{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="4" class="table-empty">Tidak ada lot / No lots</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if and $edits $m.Lots }}<button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>{{ end }}
+        </form>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

@@ -67,6 +67,15 @@ func (q *Queries) CountLot(ctx context.Context, arg CountLotParams) error {
 	return err
 }
 
+const dropLines = `-- name: DropLines :exec
+DELETE FROM inventory_tx_lines WHERE id = ANY($1::bigint[])
+`
+
+func (q *Queries) DropLines(ctx context.Context, ids []int64) error {
+	_, err := q.db.Exec(ctx, dropLines, ids)
+	return err
+}
+
 const estimateLots = `-- name: EstimateLots :exec
 UPDATE inventory_lots SET estimated = TRUE, updated_at = NOW()
 WHERE product_id = $1 AND warehouse_id = $2 AND qty_on_hand > 0 AND NOT estimated
@@ -81,6 +90,41 @@ type EstimateLotsParams struct {
 func (q *Queries) EstimateLots(ctx context.Context, arg EstimateLotsParams) error {
 	_, err := q.db.Exec(ctx, estimateLots, arg.ProductID, arg.WarehouseID)
 	return err
+}
+
+const linesThatLeft = `-- name: LinesThatLeft :many
+SELECT l.id, COALESCE(l.lot_id, 0)::bigint AS lot_id, l.qty FROM inventory_tx_lines l WHERE l.tx_id = $1 AND l.product_id = $2 AND l.qty < 0 ORDER BY l.id
+`
+
+type LinesThatLeftParams struct {
+	TxID      int64 `json:"tx_id"`
+	ProductID int64 `json:"product_id"`
+}
+
+type LinesThatLeftRow struct {
+	ID    int64          `json:"id"`
+	LotID int64          `json:"lot_id"`
+	Qty   pgtype.Numeric `json:"qty"`
+}
+
+func (q *Queries) LinesThatLeft(ctx context.Context, arg LinesThatLeftParams) ([]LinesThatLeftRow, error) {
+	rows, err := q.db.Query(ctx, linesThatLeft, arg.TxID, arg.ProductID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LinesThatLeftRow
+	for rows.Next() {
+		var i LinesThatLeftRow
+		if err := rows.Scan(&i.ID, &i.LotID, &i.Qty); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listLots = `-- name: ListLots :many
@@ -217,6 +261,25 @@ func (q *Queries) ListSerials(ctx context.Context, arg ListSerialsParams) ([]Lis
 	return items, nil
 }
 
+const lockMovement = `-- name: LockMovement :one
+SELECT EXISTS (SELECT 1 FROM inventory_tx b WHERE b.returns_tx_id = t.id)::boolean AS returned
+FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE t.id = $1 AND b.company_id = $2
+FOR UPDATE OF t
+`
+
+type LockMovementParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) LockMovement(ctx context.Context, arg LockMovementParams) (bool, error) {
+	row := q.db.QueryRow(ctx, lockMovement, arg.ID, arg.CompanyID)
+	var returned bool
+	err := row.Scan(&returned)
+	return returned, err
+}
+
 const lockMovementOfSerials = `-- name: LockMovementOfSerials :one
 SELECT t.warehouse_id, t.ref_module, COALESCE((SELECT -SUM(l.qty) FROM inventory_tx_lines l WHERE l.tx_id = t.id AND l.product_id = $1), 0)::numeric(14,4) AS qty
 FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
@@ -283,7 +346,8 @@ func (q *Queries) LockSerials(ctx context.Context, arg LockSerialsParams) ([]Loc
 }
 
 const lotMovements = `-- name: LotMovements :many
-SELECT t.id, t.code, t.tx_type, t.ref_module, t.note, t.posted_at, w.name AS warehouse_name, l.qty, COALESCE(o.lot_number, '')::text AS lot_number, l.lot_assumed
+SELECT t.id, t.code, t.tx_type, t.ref_module, t.note, t.posted_at, w.name AS warehouse_name, l.qty, COALESCE(o.lot_number, '')::text AS lot_number, l.lot_assumed,
+    (l.qty < 0 AND t.tx_type <> 'TRANSFER' AND t.ref_module NOT LIKE 'MRP%')::boolean AS nameable
 FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
 LEFT JOIN inventory_lots o ON o.id = l.lot_id
 WHERE b.company_id = $1 AND l.product_id = $2 AND ($3::text = '' OR o.lot_number = $3::text)
@@ -308,6 +372,7 @@ type LotMovementsRow struct {
 	Qty           pgtype.Numeric     `json:"qty"`
 	LotNumber     string             `json:"lot_number"`
 	LotAssumed    bool               `json:"lot_assumed"`
+	Nameable      bool               `json:"nameable"`
 }
 
 // Where the goods of a lot came from and went, in all warehouses of the company.
@@ -331,6 +396,7 @@ func (q *Queries) LotMovements(ctx context.Context, arg LotMovementsParams) ([]L
 			&i.Qty,
 			&i.LotNumber,
 			&i.LotAssumed,
+			&i.Nameable,
 		); err != nil {
 			return nil, err
 		}
@@ -376,6 +442,107 @@ func (q *Queries) LotToCount(ctx context.Context, arg LotToCountParams) (LotToCo
 		&i.Others,
 	)
 	return i, err
+}
+
+const lotsInWarehouse = `-- name: LotsInWarehouse :many
+SELECT l.id, l.lot_number, l.expiry_date, l.qty_on_hand, EXISTS (SELECT 1 FROM qms_holds h WHERE h.lot_id = l.id AND h.status = 'ACTIVE')::boolean AS held
+FROM inventory_lots l JOIN warehouses w ON w.id = l.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = $1 AND l.warehouse_id = $2 AND l.product_id = $3
+ORDER BY l.expiry_date NULLS LAST, l.received_at, l.id
+`
+
+type LotsInWarehouseParams struct {
+	CompanyID   int64 `json:"company_id"`
+	WarehouseID int64 `json:"warehouse_id"`
+	ProductID   int64 `json:"product_id"`
+}
+
+type LotsInWarehouseRow struct {
+	ID         int64          `json:"id"`
+	LotNumber  string         `json:"lot_number"`
+	ExpiryDate pgtype.Date    `json:"expiry_date"`
+	QtyOnHand  pgtype.Numeric `json:"qty_on_hand"`
+	Held       bool           `json:"held"`
+}
+
+// Every lot of a product in a warehouse, also those that are empty now.
+func (q *Queries) LotsInWarehouse(ctx context.Context, arg LotsInWarehouseParams) ([]LotsInWarehouseRow, error) {
+	rows, err := q.db.Query(ctx, lotsInWarehouse, arg.CompanyID, arg.WarehouseID, arg.ProductID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LotsInWarehouseRow
+	for rows.Next() {
+		var i LotsInWarehouseRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.LotNumber,
+			&i.ExpiryDate,
+			&i.QtyOnHand,
+			&i.Held,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lotsOfMovements = `-- name: LotsOfMovements :many
+SELECT l.tx_id, COALESCE(o.id, 0)::bigint AS lot_id, COALESCE(o.lot_number, '')::text AS lot_number, o.expiry_date, (-SUM(l.qty))::numeric(14,4) AS qty, BOOL_OR(l.lot_assumed)::boolean AS assumed,
+    COALESCE(o.expiry_date < t.posted_at::date, FALSE)::boolean AS expired
+FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id LEFT JOIN inventory_lots o ON o.id = l.lot_id
+WHERE b.company_id = $1 AND l.tx_id = ANY($2::bigint[]) AND l.qty < 0
+GROUP BY l.tx_id, o.id, t.id
+ORDER BY l.tx_id, MIN(l.id)
+`
+
+type LotsOfMovementsParams struct {
+	CompanyID int64   `json:"company_id"`
+	Ids       []int64 `json:"ids"`
+}
+
+type LotsOfMovementsRow struct {
+	TxID       int64          `json:"tx_id"`
+	LotID      int64          `json:"lot_id"`
+	LotNumber  string         `json:"lot_number"`
+	ExpiryDate pgtype.Date    `json:"expiry_date"`
+	Qty        pgtype.Numeric `json:"qty"`
+	Assumed    bool           `json:"assumed"`
+	Expired    bool           `json:"expired"`
+}
+
+// What movements took from which lots, and from none.
+func (q *Queries) LotsOfMovements(ctx context.Context, arg LotsOfMovementsParams) ([]LotsOfMovementsRow, error) {
+	rows, err := q.db.Query(ctx, lotsOfMovements, arg.CompanyID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LotsOfMovementsRow
+	for rows.Next() {
+		var i LotsOfMovementsRow
+		if err := rows.Scan(
+			&i.TxID,
+			&i.LotID,
+			&i.LotNumber,
+			&i.ExpiryDate,
+			&i.Qty,
+			&i.Assumed,
+			&i.Expired,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lotsThatLeft = `-- name: LotsThatLeft :many
@@ -484,6 +651,99 @@ func (q *Queries) LotsToTakeFrom(ctx context.Context, arg LotsToTakeFromParams) 
 	return items, nil
 }
 
+const moveLineToLot = `-- name: MoveLineToLot :exec
+INSERT INTO inventory_tx_lines (tx_id, product_id, qty, unit_cost, src_warehouse_id, dst_warehouse_id, lot_id, lot_assumed)
+SELECT l.tx_id, l.product_id, $1, l.unit_cost, l.src_warehouse_id, l.dst_warehouse_id, NULLIF($2::bigint, 0), FALSE
+FROM inventory_tx_lines l WHERE l.tx_id = $3 AND l.product_id = $4 AND l.qty < 0 ORDER BY l.id LIMIT 1
+`
+
+type MoveLineToLotParams struct {
+	Qty       pgtype.Numeric `json:"qty"`
+	LotID     int64          `json:"lot_id"`
+	TxID      int64          `json:"tx_id"`
+	ProductID int64          `json:"product_id"`
+}
+
+// One more line of a movement, from a lot or from none, like the others that it has.
+func (q *Queries) MoveLineToLot(ctx context.Context, arg MoveLineToLotParams) error {
+	_, err := q.db.Exec(ctx, moveLineToLot,
+		arg.Qty,
+		arg.LotID,
+		arg.TxID,
+		arg.ProductID,
+	)
+	return err
+}
+
+const movementsToTrace = `-- name: MovementsToTrace :many
+SELECT t.id, t.code, t.ref_module, t.note, t.posted_at, t.warehouse_id::bigint AS warehouse_id, w.name AS warehouse_name, p.id AS product_id, p.sku, p.name AS product_name, p.track_batch, p.track_serial,
+    (-SUM(l.qty))::numeric(14,4) AS qty, EXISTS (SELECT 1 FROM inventory_tx b WHERE b.returns_tx_id = t.id)::boolean AS returned
+FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id = t.id JOIN products p ON p.id = l.product_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = $1 AND (t.id = $2::bigint OR t.code = ANY($3::text[])) AND t.tx_type <> 'TRANSFER' AND t.ref_module NOT LIKE 'MRP%' AND l.qty < 0 AND (p.track_batch OR p.track_serial OR l.lot_id IS NOT NULL)
+GROUP BY t.id, w.id, p.id
+ORDER BY t.id
+`
+
+type MovementsToTraceParams struct {
+	CompanyID int64    `json:"company_id"`
+	ID        int64    `json:"id"`
+	Codes     []string `json:"codes"`
+}
+
+type MovementsToTraceRow struct {
+	ID            int64              `json:"id"`
+	Code          string             `json:"code"`
+	RefModule     string             `json:"ref_module"`
+	Note          string             `json:"note"`
+	PostedAt      pgtype.Timestamptz `json:"posted_at"`
+	WarehouseID   int64              `json:"warehouse_id"`
+	WarehouseName string             `json:"warehouse_name"`
+	ProductID     int64              `json:"product_id"`
+	Sku           string             `json:"sku"`
+	ProductName   string             `json:"product_name"`
+	TrackBatch    bool               `json:"track_batch"`
+	TrackSerial   bool               `json:"track_serial"`
+	Qty           pgtype.Numeric     `json:"qty"`
+	Returned      bool               `json:"returned"`
+}
+
+// Movements that took goods of a product with lots or serial numbers away, by their codes or an id. Transfers take their
+// lots along, and material of production belongs to its order.
+func (q *Queries) MovementsToTrace(ctx context.Context, arg MovementsToTraceParams) ([]MovementsToTraceRow, error) {
+	rows, err := q.db.Query(ctx, movementsToTrace, arg.CompanyID, arg.ID, arg.Codes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MovementsToTraceRow
+	for rows.Next() {
+		var i MovementsToTraceRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.RefModule,
+			&i.Note,
+			&i.PostedAt,
+			&i.WarehouseID,
+			&i.WarehouseName,
+			&i.ProductID,
+			&i.Sku,
+			&i.ProductName,
+			&i.TrackBatch,
+			&i.TrackSerial,
+			&i.Qty,
+			&i.Returned,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const movementsWithoutSerials = `-- name: MovementsWithoutSerials :many
 SELECT id, code, posted_at, note, qty, named FROM (SELECT t.id, t.code, t.posted_at, t.note, (-SUM(l.qty))::numeric(14,4) AS qty, (SELECT COUNT(*) FROM inventory_serials s WHERE s.left_tx_id = t.id) AS named
     FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
@@ -536,6 +796,43 @@ func (q *Queries) MovementsWithoutSerials(ctx context.Context, arg MovementsWith
 	return items, nil
 }
 
+const piecesOfMovements = `-- name: PiecesOfMovements :many
+SELECT s.left_tx_id::bigint AS tx_id, s.serial_number
+FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = $1 AND s.left_tx_id = ANY($2::bigint[])
+ORDER BY s.left_tx_id, s.serial_number
+`
+
+type PiecesOfMovementsParams struct {
+	CompanyID int64   `json:"company_id"`
+	Ids       []int64 `json:"ids"`
+}
+
+type PiecesOfMovementsRow struct {
+	TxID         int64  `json:"tx_id"`
+	SerialNumber string `json:"serial_number"`
+}
+
+func (q *Queries) PiecesOfMovements(ctx context.Context, arg PiecesOfMovementsParams) ([]PiecesOfMovementsRow, error) {
+	rows, err := q.db.Query(ctx, piecesOfMovements, arg.CompanyID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PiecesOfMovementsRow
+	for rows.Next() {
+		var i PiecesOfMovementsRow
+		if err := rows.Scan(&i.TxID, &i.SerialNumber); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const receiveSerial = `-- name: ReceiveSerial :execrows
 INSERT INTO inventory_serials AS s (product_id, warehouse_id, lot_id, serial_number)
 VALUES ($1, $2, (SELECT id FROM inventory_lots WHERE product_id = $1 AND warehouse_id = $2 AND lot_number = $3::text), $4)
@@ -564,6 +861,42 @@ func (q *Queries) ReceiveSerial(ctx context.Context, arg ReceiveSerialParams) (i
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const serialsByNumber = `-- name: SerialsByNumber :many
+SELECT s.id, s.serial_number FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = $1 AND s.product_id = $2 AND s.serial_number = ANY($3::text[]) AND s.status IN ('IN_STOCK', 'RESERVED')
+`
+
+type SerialsByNumberParams struct {
+	CompanyID int64    `json:"company_id"`
+	ProductID int64    `json:"product_id"`
+	Numbers   []string `json:"numbers"`
+}
+
+type SerialsByNumberRow struct {
+	ID           int64  `json:"id"`
+	SerialNumber string `json:"serial_number"`
+}
+
+func (q *Queries) SerialsByNumber(ctx context.Context, arg SerialsByNumberParams) ([]SerialsByNumberRow, error) {
+	rows, err := q.db.Query(ctx, serialsByNumber, arg.CompanyID, arg.ProductID, arg.Numbers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SerialsByNumberRow
+	for rows.Next() {
+		var i SerialsByNumberRow
+		if err := rows.Scan(&i.ID, &i.SerialNumber); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const serialsFound = `-- name: SerialsFound :exec

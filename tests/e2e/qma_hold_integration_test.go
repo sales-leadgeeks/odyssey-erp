@@ -248,7 +248,7 @@ func newQMAHoldHarness(t *testing.T, p *pgxpool.Pool, f rc11Fixture) *qmaHoldHar
 	})
 	r.Route("/inventory", inventory.NewHandler(logger, h.inv, templates, csrf, sessions, rbacMW, p).MountRoutes)
 	r.Route("/delivery", func(r chi.Router) {
-		delivery.MountRoutes(r, p, logger, templates, csrf, rbacMW, h.inv)
+		delivery.MountRoutes(r, p, logger, templates, csrf, rbacMW, h.inv, nil)
 	})
 	r.Route("/wms", wmsHandler.MountRoutes)
 	r.Route("/pos", posHandler.MountRoutes)

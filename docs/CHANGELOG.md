@@ -202,6 +202,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Tax can be withheld from suppliers together with their invoice, and at a higher rate from those without
   a tax number, if the rule says so. Debit notes give back the tax that was withheld for their part, also
   on paid invoices ([guide](guides/tax-compliance.md#tax-withheld-from-suppliers)).
+- The page of a delivery and of a ticket shows lots and serial numbers, warns about expired lots, and leads to
+  a page where the warehouse says which ones left ([guide](guides/inventory-replenishment.md#lots)). The list
+  of goods on the page of a delivery was always empty; it is there now.
 - Suppliers have a tax number on their page. Until now it could only be set in the database.
 - Money that settles no invoice can be used and paid back in foreign currencies, too, and notes are possible
   for paid invoices in them. Exchange differences are booked with each step.

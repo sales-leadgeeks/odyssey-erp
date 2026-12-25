@@ -761,6 +761,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	posHandler := pos.NewHandler(pos.NewService(pos.NewRepository(dbpool)), rbacMiddleware, dbpool)
 	posHandler.SetTill(pos.NewTill(dbpool, inventoryService, integrationHooks))
 	posHandler.SetPages(templates, csrfManager)
+	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
+		posHandler.ShowLots(inventoryRepo)
+	}
 	projectsHandler := projects.NewHandler(logger, projects.NewService(dbpool, rates), rbacMiddleware, templates, csrfManager)
 	mrpHandler := mrp.NewHandler(mrp.NewService(mrp.NewRepository(dbpool)), rbacMiddleware, dbpool)
 	mrpHandler.SetSignIn(signInChecker, app.ScopesPermissions(cfg.ReleaseProfile))

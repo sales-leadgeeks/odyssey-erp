@@ -26,6 +26,7 @@ type Handler struct {
 	rbac    rbac.Middleware
 	pool    *pgxpool.Pool
 	till    *Till
+	lots    *inventory.Repository
 
 	templates *view.Engine
 	csrf      *shared.CSRFManager
@@ -33,6 +34,9 @@ type Handler struct {
 
 // SetTill connects the handler to stock and ledger; without it nothing is sold.
 func (h *Handler) SetTill(till *Till) { h.till = till }
+
+// ShowLots adds the lots and serial numbers of the goods to the page of a ticket.
+func (h *Handler) ShowLots(lots *inventory.Repository) { h.lots = lots }
 
 func NewHandler(service *Service, middleware rbac.Middleware, pools ...*pgxpool.Pool) *Handler {
 	var pool *pgxpool.Pool

@@ -1146,7 +1146,11 @@ func NewRouter(params RouterParams) http.Handler {
 				})
 			return
 		}
-		delivery.MountRoutes(r, params.Pool, params.Logger, params.Templates, params.CSRFManager, params.RBACMiddleware, params.InventoryService)
+		var lots *inventory.Repository
+		if releaseProfile != "" && releaseProfile != string(ReleaseProfileV010Core) {
+			lots = inventory.NewRepository(params.Pool)
+		}
+		delivery.MountRoutes(r, params.Pool, params.Logger, params.Templates, params.CSRFManager, params.RBACMiddleware, params.InventoryService, lots)
 	})
 	if params.ReportHandler != nil {
 		r.With(requireActiveCompany, params.scoped, params.RBACMiddleware.RequireAny(shared.PermReportView)).Route("/report", func(r chi.Router) {

@@ -111,38 +111,39 @@
                 <!-- Items Table -->
                 <div class="card overflow-hidden">
                     <div class="card__header">
-                        <h2 class="text-lg font-semibold">Items to Deliver</h2>
+                        <h2 class="text-lg font-semibold">Barang yang dikirim / Goods to deliver</h2>
                     </div>
                     <div class="table-wrap">
                         <table class="table table--sticky">
                             <thead>
                                 <tr>
                                     <th width="50">#</th>
-                                    <th>Product</th>
-                                    <th>SO Line</th>
-                                    <th class="text-right">Quantity</th>
-                                    <th>UOM</th>
-                                    <th>Notes</th>
+                                    <th>Produk / Product</th>
+                                    <th class="text-right">Dipesan / Ordered</th>
+                                    <th class="text-right">Dikirim / Delivered</th>
+                                    <th>Satuan / Unit</th>
+                                    <th>Catatan / Notes</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {{ range .Data.DeliveryOrder.Lines }}
+                                {{ range .Data.Lines }}
                                 <tr>
                                     <td class="text-muted">{{ .LineOrder }}</td>
                                     <td>
-                                        <div class="font-medium text-primary">ID: {{ .ProductID }}</div>
-                                        <div class="text-xs text-muted">{{ .ProductName }}</div>
+                                        <div class="font-medium" data-verbatim>{{ .ProductName }}</div>
+                                        <div class="text-xs text-muted" data-verbatim>{{ .ProductCode }}</div>
                                     </td>
-                                    <td class="text-muted">#{{ .SalesOrderLineID }}</td>
-                                    <td class="text-right numeric font-bold text-primary">{{ formatDecimal .Quantity }}</td>
-                                    <td>{{ if .UOM }}{{ .UOM }}{{ else }}-{{ end }}</td>
-                                    <td class="text-sm text-secondary">{{ if .Notes }}{{ .Notes }}{{ else }}-{{ end }}</td>
+                                    <td class="text-right numeric text-muted">{{ formatQuantity .SOLineQuantity }}</td>
+                                    <td class="text-right numeric font-bold text-primary">{{ formatQuantity .QuantityToDeliver }}</td>
+                                    <td>{{ or .UOM "-" }}</td>
+                                    <td class="text-sm text-secondary" data-verbatim>{{ if .Notes }}{{ .Notes }}{{ else }}-{{ end }}</td>
                                 </tr>
                                 {{ end }}
                             </tbody>
                         </table>
                     </div>
                 </div>
+                {{ template "partials/inventory/taken.html" .Data.Taken }}
             </div>
 
             <div class="flex flex-col gap-6">

@@ -345,7 +345,7 @@ func movements(ctx context.Context, tx pgx.Tx, ticketID, actorID int64) ([]inven
 	var line, product, warehouse int64
 	var quantity float64
 	_, err = pgx.ForEachRow(rows, []any{&line, &product, &quantity, &warehouse}, func() error {
-		moves = append(moves, inventory.AdjustmentInput{Code: fmt.Sprintf("POS-SALE-%d-%d", ticketID, line), WarehouseID: warehouse, ProductID: product, Qty: -quantity, Note: "POS sale", ActorID: actorID, RefModule: "POS"})
+		moves = append(moves, inventory.AdjustmentInput{Code: saleCode(ticketID, line), WarehouseID: warehouse, ProductID: product, Qty: -quantity, Note: "POS sale", ActorID: actorID, RefModule: "POS"})
 		return nil
 	})
 	return moves, err
@@ -427,3 +427,6 @@ func (t *Till) Pay(ctx context.Context, c Cashier, ticketID int64, p Payment) (P
 	}
 	return p, nil
 }
+
+// saleCode names the movement that took the goods of a line out of stock.
+func saleCode(ticketID, lineID int64) string { return fmt.Sprintf("POS-SALE-%d-%d", ticketID, lineID) }

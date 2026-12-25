@@ -97,6 +97,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/dashboard", h.handleDashboard)
 		if h.lots != nil {
 			r.Get("/lots", h.showLots)
+			r.Get("/lots/movements/{id}", func(w http.ResponseWriter, r *http.Request) { h.showMovement(w, r, nil) })
 		}
 	})
 	r.Group(func(r chi.Router) {
@@ -121,6 +122,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		if h.lots != nil {
 			r.Post("/lots/{id}/count", h.countLot)
 			r.Post("/lots/serials", h.changeSerials)
+			r.Post("/lots/movements/{id}", h.nameLots)
 		}
 	})
 }

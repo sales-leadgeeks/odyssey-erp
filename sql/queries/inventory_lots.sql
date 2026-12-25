@@ -74,7 +74,8 @@ LIMIT 501;
 
 -- name: LotMovements :many
 -- Where the goods of a lot came from and went, in all warehouses of the company.
-SELECT t.id, t.code, t.tx_type, t.ref_module, t.note, t.posted_at, w.name AS warehouse_name, l.qty, COALESCE(o.lot_number, '')::text AS lot_number, l.lot_assumed
+SELECT t.id, t.code, t.tx_type, t.ref_module, t.note, t.posted_at, w.name AS warehouse_name, l.qty, COALESCE(o.lot_number, '')::text AS lot_number, l.lot_assumed,
+    (l.qty < 0 AND t.tx_type <> 'TRANSFER' AND t.ref_module NOT LIKE 'MRP%')::boolean AS nameable
 FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
 LEFT JOIN inventory_lots o ON o.id = l.lot_id
 WHERE b.company_id = @company_id AND l.product_id = @product_id AND (@lot_number::text = '' OR o.lot_number = @lot_number::text)
@@ -133,3 +134,57 @@ WHERE id = ANY(@ids::bigint[]);
 UPDATE inventory_serials s SET status = 'IN_STOCK', left_tx_id = NULL, warehouse_id = @warehouse_id, note = @note, updated_at = NOW(),
     lot_id = (SELECT n.id FROM inventory_lots n JOIN inventory_lots o ON o.id = s.lot_id AND n.product_id = o.product_id AND n.lot_number = o.lot_number WHERE n.warehouse_id = @warehouse_id)
 WHERE s.id = ANY(@ids::bigint[]);
+
+-- name: MovementsToTrace :many
+-- Movements that took goods of a product with lots or serial numbers away, by their codes or an id. Transfers take their
+-- lots along, and material of production belongs to its order.
+SELECT t.id, t.code, t.ref_module, t.note, t.posted_at, t.warehouse_id::bigint AS warehouse_id, w.name AS warehouse_name, p.id AS product_id, p.sku, p.name AS product_name, p.track_batch, p.track_serial,
+    (-SUM(l.qty))::numeric(14,4) AS qty, EXISTS (SELECT 1 FROM inventory_tx b WHERE b.returns_tx_id = t.id)::boolean AS returned
+FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id = t.id JOIN products p ON p.id = l.product_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = @company_id AND (t.id = @id::bigint OR t.code = ANY(@codes::text[])) AND t.tx_type <> 'TRANSFER' AND t.ref_module NOT LIKE 'MRP%' AND l.qty < 0 AND (p.track_batch OR p.track_serial OR l.lot_id IS NOT NULL)
+GROUP BY t.id, w.id, p.id
+ORDER BY t.id;
+
+-- name: LotsOfMovements :many
+-- What movements took from which lots, and from none.
+SELECT l.tx_id, COALESCE(o.id, 0)::bigint AS lot_id, COALESCE(o.lot_number, '')::text AS lot_number, o.expiry_date, (-SUM(l.qty))::numeric(14,4) AS qty, BOOL_OR(l.lot_assumed)::boolean AS assumed,
+    COALESCE(o.expiry_date < t.posted_at::date, FALSE)::boolean AS expired
+FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id LEFT JOIN inventory_lots o ON o.id = l.lot_id
+WHERE b.company_id = @company_id AND l.tx_id = ANY(@ids::bigint[]) AND l.qty < 0
+GROUP BY l.tx_id, o.id, t.id
+ORDER BY l.tx_id, MIN(l.id);
+
+-- name: PiecesOfMovements :many
+SELECT s.left_tx_id::bigint AS tx_id, s.serial_number
+FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = @company_id AND s.left_tx_id = ANY(@ids::bigint[])
+ORDER BY s.left_tx_id, s.serial_number;
+
+-- name: LotsInWarehouse :many
+-- Every lot of a product in a warehouse, also those that are empty now.
+SELECT l.id, l.lot_number, l.expiry_date, l.qty_on_hand, EXISTS (SELECT 1 FROM qms_holds h WHERE h.lot_id = l.id AND h.status = 'ACTIVE')::boolean AS held
+FROM inventory_lots l JOIN warehouses w ON w.id = l.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = @company_id AND l.warehouse_id = @warehouse_id AND l.product_id = @product_id
+ORDER BY l.expiry_date NULLS LAST, l.received_at, l.id;
+
+-- name: LockMovement :one
+SELECT EXISTS (SELECT 1 FROM inventory_tx b WHERE b.returns_tx_id = t.id)::boolean AS returned
+FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE t.id = @id AND b.company_id = @company_id
+FOR UPDATE OF t;
+
+-- name: MoveLineToLot :exec
+-- One more line of a movement, from a lot or from none, like the others that it has.
+INSERT INTO inventory_tx_lines (tx_id, product_id, qty, unit_cost, src_warehouse_id, dst_warehouse_id, lot_id, lot_assumed)
+SELECT l.tx_id, l.product_id, @qty, l.unit_cost, l.src_warehouse_id, l.dst_warehouse_id, NULLIF(@lot_id::bigint, 0), FALSE
+FROM inventory_tx_lines l WHERE l.tx_id = @tx_id AND l.product_id = @product_id AND l.qty < 0 ORDER BY l.id LIMIT 1;
+
+-- name: DropLines :exec
+DELETE FROM inventory_tx_lines WHERE id = ANY(@ids::bigint[]);
+
+-- name: LinesThatLeft :many
+SELECT l.id, COALESCE(l.lot_id, 0)::bigint AS lot_id, l.qty FROM inventory_tx_lines l WHERE l.tx_id = @tx_id AND l.product_id = @product_id AND l.qty < 0 ORDER BY l.id;
+
+-- name: SerialsByNumber :many
+SELECT s.id, s.serial_number FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = @company_id AND s.product_id = @product_id AND s.serial_number = ANY(@numbers::text[]) AND s.status IN ('IN_STOCK', 'RESERVED');

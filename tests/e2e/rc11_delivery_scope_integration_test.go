@@ -71,7 +71,7 @@ func rc11DeliveryClient(t *testing.T, p *pgxpool.Pool, userID, companyID int64, 
 	})
 	r.Route("/delivery", func(r chi.Router) {
 		delivery.MountRoutes(r, p, logger, templates, shared.NewCSRFManager("rc11-secret"),
-			rbac.Middleware{Service: rc11AllDeliveryPerms{userID: userID}, Logger: logger}, inv)
+			rbac.Middleware{Service: rc11AllDeliveryPerms{userID: userID}, Logger: logger}, inv, nil)
 	})
 
 	return func(method, path string, values url.Values) *httptest.ResponseRecorder {

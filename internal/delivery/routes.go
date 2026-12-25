@@ -23,6 +23,7 @@ func MountRoutes(
 	csrf *shared.CSRFManager,
 	rbacMW rbac.Middleware,
 	inventorySvc *inventory.Service,
+	lots *inventory.Repository, // nil where the page of lots is not served
 ) {
 	if inventorySvc == nil {
 		if logger != nil {
@@ -37,6 +38,7 @@ func MountRoutes(
 	ordersSvc.SetInventory(orders.NewInventoryAdapter(inventorySvc))
 	ordersHandler := orders.NewHandler(logger, ordersSvc, templates, csrf, rbacMW)
 	ordersHandler.SetForms(orders.NewForms(pool))
+	ordersHandler.ShowLots(lots)
 
 	r.Route("/orders", func(r chi.Router) {
 		ordersHandler.MountRoutes(r)
