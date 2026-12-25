@@ -173,6 +173,8 @@ var pathRecords = map[string]string{
 	"/settings/integrations/{id}":                           ownedBy("connector_connections"),
 	"/tax/documents/{id}":                                   ownedBy("tax_documents"),
 	"/tax/periods/{id}":                                     ownedBy("tax_periods"),
+	"/tax/settings/identity/{id}":                           ownedBy("company_tax_identities"),
+	"/tax/settings/account/{id}":                            ownedBy("tax_account_mappings"),
 	"/tax/settings/ranges/{id}":                             ownedBy("tax_invoice_number_ranges"),
 	"/variance/snapshots/{id}":                              ownedThrough("variance_snapshots", "rule_id", "variance_rules"),
 	"/wms/pick-tasks/{id}":                                  ownedBy("wms_pick_tasks"),

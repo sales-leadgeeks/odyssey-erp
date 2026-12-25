@@ -93,6 +93,12 @@ type ExecutionBatchResult struct {
 	CommandIDs   []int64 `json:"command_ids,omitempty"`
 }
 
+// editable reports whether payments can be added to a batch and taken out of it: not once the
+// bank or a provider has it.
+func editable(status string) bool {
+	return status == "DRAFT" || status == "PENDING_APPROVAL" || status == "APPROVED"
+}
+
 type Service struct {
 	repo               Repository
 	apSvc              APService
@@ -112,12 +118,15 @@ var (
 	errCompanyScopeMismatch = errors.New("treasury: resource does not belong to active company")
 	// ErrItemWithoutInvoice refuses money that nothing would be booked for.
 	ErrItemWithoutInvoice = errors.New("treasury: payment item has no invoice")
+	// ErrBatchOnItsWay refuses to change what somebody is paying already.
+	ErrBatchOnItsWay = errors.New("treasury: batch is being paid or is finished")
 	// ErrSettlementDay refuses a day on which the bank cannot have paid the batch.
 	ErrSettlementDay = errors.New("treasury: batch was not paid on that day")
 )
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrItemWithoutInvoice, "Setiap pembayaran dalam batch membutuhkan faktur / Every payment of a batch needs an invoice")
+	shared.RegisterUserSafeMessage(ErrBatchOnItsWay, "Batch ini sedang dibayar atau sudah selesai dan tidak dapat diubah / This batch is being paid or is finished, and cannot be changed")
 	shared.RegisterUserSafeMessage(ErrSettlementDay, "Bank membayar batch ini antara hari ekspor dan hari ini / The bank paid this batch between the day it was exported and today")
 }
 
@@ -302,7 +311,7 @@ func (s *Service) ValidateLiveExecutionBoundary(batch PaymentBatch) error {
 	if batch.SourceBankAccountID == nil || *batch.SourceBankAccountID <= 0 {
 		return errors.New("payment batch has no source bank account")
 	}
-	if batch.Status != "APPROVED" && batch.Status != "EXPORTED" && batch.Status != "PROCESSING" {
+	if batch.Status != "APPROVED" && batch.Status != "PROCESSING" {
 		return errors.New("payment batch is not executable")
 	}
 	return nil
@@ -403,8 +412,8 @@ func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplier
 	if batch.CompanyID != companyID {
 		return PaymentBatchItem{}, errCompanyScopeMismatch
 	}
-	if batch.Status == "EXPORTED" || batch.Status == "SETTLED" || batch.Status == "CANCELLED" {
-		return PaymentBatchItem{}, errors.New("cannot edit batch in terminal or exported state")
+	if !editable(batch.Status) {
+		return PaymentBatchItem{}, ErrBatchOnItsWay
 	}
 	canPay, err := s.CanPaySupplier(ctx, batch.CompanyID, supplierID)
 	if err != nil {
@@ -616,8 +625,8 @@ func (s *Service) RemoveBatchItem(ctx context.Context, companyID, batchID, itemI
 	if batch.CompanyID != companyID {
 		return errCompanyScopeMismatch
 	}
-	if batch.Status == "EXPORTED" || batch.Status == "SETTLED" || batch.Status == "CANCELLED" {
-		return errors.New("cannot edit batch in terminal or exported state")
+	if !editable(batch.Status) {
+		return ErrBatchOnItsWay
 	}
 	items, err := s.repo.ListPaymentBatchItems(ctx, batchID)
 	if err != nil {

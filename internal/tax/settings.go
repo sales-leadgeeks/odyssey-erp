@@ -27,6 +27,8 @@ type Settings struct {
 
 // Identity is who a company is for the tax office, from a day on.
 type Identity struct {
+	ID                                   int64
+	Ahead                                bool // it has not begun
 	LegalName, NPWP, NITKU, PKP, Address string
 	From                                 time.Time
 	Until                                *time.Time
@@ -34,17 +36,19 @@ type Identity struct {
 
 // NumberRange holds numbers for tax invoices.
 type NumberRange struct {
-	ID                int64
-	Prefix            string
-	Start, End, Next  int64
-	From              time.Time
-	Until             *time.Time
-	Left              int64
-	Usable, StillOpen bool
+	ID               int64
+	Prefix           string
+	Start, End, Next int64
+	From             time.Time
+	Until            *time.Time
+	Left             int64
+	Usable           bool
 }
 
 // TaxAccount is where a category of tax is posted, from a day on.
 type TaxAccount struct {
+	ID                   int64
+	Ahead                bool // it has not begun
 	Category, Code, Name string
 	From                 time.Time
 	Until                *time.Time
@@ -60,6 +64,8 @@ type Rule struct {
 	Until                              *time.Time
 	CreatedBy                          int64
 	Author, Reviewer                   string
+	Ahead                              bool     // it has not begun
+	Ends                               []string // codes in force that approving it would end
 	Lines                              []string
 }
 
@@ -92,13 +98,15 @@ var (
 	ErrOverlap    = errors.New("tax: setting overlaps with a later one")
 	ErrSamePerson = errors.New("tax: rule is reviewed by its author")
 	ErrReviewed   = errors.New("tax: rule is reviewed already")
+	ErrBegun      = errors.New("tax: setting holds already")
 )
 
 func init() {
 	for err, message := range map[error]string{
 		ErrOverlap:    "Sudah ada pengaturan yang berlaku mulai tanggal itu atau sesudahnya / There is a setting already from that day on or later",
 		ErrSamePerson: "Aturan harus ditinjau orang lain / Somebody else has to review the rule",
-		ErrReviewed:   "Aturan ini sudah ditinjau atau tidak ada lagi / This rule has been reviewed already, or is gone",
+		ErrReviewed:   "Aturan ini sudah ditinjau dan berlaku atau dipakai, atau tidak ada lagi / This rule has been reviewed already and holds or is used, or it is gone",
+		ErrBegun:      "Pengaturan ini sudah berlaku; buat yang baru mulai suatu tanggal / This setting holds already; make a new one from some day on",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
 	}
@@ -123,7 +131,7 @@ func digits(text string, lengths ...int) string {
 
 // Settings reads the settings of a company, and the rules.
 func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings, err error) {
-	rows, err := r.pool.Query(ctx, `SELECT legal_name,npwp,nitku,COALESCE(pkp_number,''),registered_address,effective_from,effective_to FROM company_tax_identities WHERE company_id=$1 ORDER BY effective_from DESC`, companyID)
+	rows, err := r.pool.Query(ctx, `SELECT id,effective_from>CURRENT_DATE,legal_name,npwp,nitku,COALESCE(pkp_number,''),registered_address,effective_from,effective_to FROM company_tax_identities WHERE company_id=$1 ORDER BY effective_from DESC`, companyID)
 	if err != nil {
 		return s, err
 	}
@@ -131,20 +139,22 @@ func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings,
 		return s, err
 	}
 	if rows, err = r.pool.Query(ctx, `SELECT id,prefix,range_start,range_end,next_number,effective_from,effective_to,range_end-next_number+1,
-			next_number<=range_end AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE),effective_to IS NULL OR effective_to>=CURRENT_DATE
+			next_number<=range_end AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE)
 		FROM tax_invoice_number_ranges WHERE company_id=$1 ORDER BY effective_from DESC,id DESC`, companyID); err != nil {
 		return s, err
 	}
 	if s.Ranges, err = pgx.CollectRows(rows, pgx.RowToStructByPos[NumberRange]); err != nil {
 		return s, err
 	}
-	if rows, err = r.pool.Query(ctx, `SELECT m.category,a.code,a.name,m.effective_from,m.effective_to,a.id FROM tax_account_mappings m JOIN accounts a ON a.id=m.account_id WHERE m.company_id=$1 ORDER BY m.category,m.effective_from DESC`, companyID); err != nil {
+	if rows, err = r.pool.Query(ctx, `SELECT m.id,m.effective_from>CURRENT_DATE,m.category,a.code,a.name,m.effective_from,m.effective_to,a.id FROM tax_account_mappings m JOIN accounts a ON a.id=m.account_id WHERE m.company_id=$1 ORDER BY m.category,m.effective_from DESC`, companyID); err != nil {
 		return s, err
 	}
 	if s.Accounts, err = pgx.CollectRows(rows, pgx.RowToStructByPos[TaxAccount]); err != nil {
 		return s, err
 	}
-	if rows, err = r.pool.Query(ctx, `SELECT v.id,v.rule_kind,v.version_code,v.source_url,v.source_checksum,v.effective_from,v.effective_to,v.created_by,COALESCE(NULLIF(c.name,''),c.email),COALESCE(NULLIF(u.name,''),u.email,''),
+	if rows, err = r.pool.Query(ctx, `SELECT v.id,v.rule_kind,v.version_code,v.source_url,v.source_checksum,v.effective_from,v.effective_to,v.created_by,COALESCE(NULLIF(c.name,''),c.email),COALESCE(NULLIF(u.name,''),u.email,''),v.effective_from>CURRENT_DATE,
+			ARRAY(SELECT t.code FROM tax_codes t JOIN tax_rule_versions o ON o.id=t.rule_version_id WHERE v.reviewed_at IS NULL AND o.rule_kind=v.rule_kind AND o.reviewed_at IS NOT NULL AND o.effective_from<v.effective_from AND (o.effective_to IS NULL OR o.effective_to>=v.effective_from)
+				AND NOT EXISTS (SELECT 1 FROM tax_codes n WHERE n.rule_version_id=v.id AND n.code=t.code) ORDER BY t.code),
 			ARRAY(SELECT t.code||': '||t.name||', '||TRIM_SCALE(ROUND(COALESCE(w.rate_bps,r.rate_bps,0)/100.0,2))||'%'||COALESCE(' x '||NULLIF(r.dpp_numerator||'/'||r.dpp_denominator,'1/1'),'')||COALESCE(' ('||NULLIF(CONCAT_WS(', ',w.article,NULLIF(t.official_object_code,'')),'')||')','')||CASE WHEN w.recognition_event='INVOICE' THEN ' [INVOICE]' ELSE '' END
 				FROM tax_codes t LEFT JOIN tax_withholding_types w ON w.id=t.withholding_type_id LEFT JOIN tax_vat_rates r ON r.id=t.vat_rate_id WHERE t.rule_version_id=v.id OR w.rule_version_id=v.id OR r.rule_version_id=v.id ORDER BY t.code)
 		FROM tax_rule_versions v JOIN users c ON c.id=v.created_by LEFT JOIN users u ON u.id=v.reviewed_by ORDER BY v.rule_kind,v.effective_from DESC,v.id DESC`); err != nil {
@@ -158,12 +168,50 @@ func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings,
 		UNION ALL SELECT 2,'Nomor faktur keluaran / Numbers for output tax invoices' WHERE NOT EXISTS (SELECT 1 FROM tax_invoice_number_ranges WHERE company_id=$1 AND next_number<=range_end AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE))
 		UNION ALL SELECT 3,'Akun '||c||' / Account for '||c FROM UNNEST($2::text[]) c WHERE NOT EXISTS (SELECT 1 FROM tax_account_mappings WHERE company_id=$1 AND category=c AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE))
 		UNION ALL SELECT 4,'Aturan PPN yang sudah ditinjau / Reviewed VAT rule' WHERE (SELECT COUNT(DISTINCT t.tax_kind) FROM tax_codes t JOIN tax_rule_versions v ON v.id=t.rule_version_id WHERE t.tax_kind IN ('VAT_OUTPUT','VAT_INPUT') AND v.reviewed_at IS NOT NULL AND v.effective_from<=CURRENT_DATE AND (v.effective_to IS NULL OR v.effective_to>=CURRENT_DATE))<2
+		UNION ALL SELECT 5,'Akun '||m.category||' bukan akun pada pemetaan akun, '||a.code||' / The account for '||m.category||' is not that of the account mapping, '||a.code FROM tax_account_mappings m
+			JOIN `+ledgerAccounts+` ON l.category=m.category JOIN accounts a ON a.id=l.account_id WHERE m.company_id=$1 AND m.account_id<>l.account_id AND m.effective_from<=CURRENT_DATE AND (m.effective_to IS NULL OR m.effective_to>=CURRENT_DATE)
 		) m ORDER BY place,missing`, companyID, Categories)
 	if err != nil {
 		return s, err
 	}
 	s.Missing, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	return s, err
+}
+
+// ledgerAccounts is where the ledger posts output and input tax of company $1. The tax ledger
+// keeps the account that a document was recorded with, so another one could never agree.
+const ledgerAccounts = `(SELECT DISTINCT ON (k.category) k.category,am.account_id FROM (VALUES('VAT_OUTPUT','AR','ar.invoice.tax'),('VAT_INPUT','AP','ap.invoice.tax_input')) k(category,module,key)
+	JOIN account_mappings am ON am.module=k.module AND am.key=k.key AND (am.company_id=$1 OR am.company_id IS NULL) ORDER BY k.category,am.company_id NULLS LAST) l`
+
+// RemoveSetting takes back a setting that has not begun, and lets the one before it go on.
+func (r *Repository) RemoveSetting(ctx context.Context, companyID, actorID int64, kind string, id int64) error {
+	table, same := "company_tax_identities", ""
+	if kind == "account" {
+		table, same = "tax_account_mappings", " AND b.category=gone.category"
+	}
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM companies WHERE id=$1 FOR NO KEY UPDATE`, companyID); err != nil {
+			return err
+		}
+		var before int64
+		var from time.Time
+		var until *time.Time
+		err := tx.QueryRow(ctx, `SELECT gone.effective_from,gone.effective_to,COALESCE((SELECT b.id FROM `+table+` b WHERE b.company_id=gone.company_id AND b.effective_to=gone.effective_from-1`+same+`),0)
+			FROM `+table+` gone WHERE gone.id=$1 AND gone.company_id=$2 AND gone.effective_from>CURRENT_DATE`, id, companyID).Scan(&from, &until, &before)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrBegun
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE id=$1 AND company_id=$2`, id, companyID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE `+table+` SET effective_to=$2 WHERE id=$1 AND company_id=$3`, before, until, companyID); err != nil {
+			return err
+		}
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "remove", Entity: table, EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"from": from.Format(time.DateOnly)}})
+	})
 }
 
 // since ends the setting of a table that holds before a day, so that another one can begin then.
@@ -232,6 +280,14 @@ func (r *Repository) SetAccount(ctx context.Context, companyID, actorID int64, c
 		if !usable || !slices.Contains(Categories, category) {
 			return invalid("Pilih akun aktif perusahaan ini", "Choose an active account of this company")
 		}
+		var posted string
+		err := tx.QueryRow(ctx, `SELECT a.code FROM `+ledgerAccounts+` JOIN accounts a ON a.id=l.account_id WHERE l.category=$2 AND l.account_id<>$3`, companyID, category, accountID).Scan(&posted)
+		if err == nil {
+			return invalid("Buku besar memposting pajak ini ke akun "+posted+"; pilih akun itu, atau ubah pemetaan akun dahulu", "The ledger posts this tax to account "+posted+"; choose that one, or change the account mapping first")
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		same, err := since(ctx, tx, "tax_account_mappings", " AND category=$3", companyID, from, category)
 		if err != nil {
 			return err
@@ -267,7 +323,8 @@ func (r *Repository) AccountChoices(ctx context.Context, companyID int64) ([]Acc
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[AccountChoice])
 }
 
-// AddRange stores numbers for tax invoices. No number may be given out twice, by any company.
+// AddRange stores numbers for tax invoices. No number may be given out twice, by any company and
+// however it is split into a prefix and a number.
 func (r *Repository) AddRange(ctx context.Context, companyID, actorID int64, prefix string, start, end int64, from time.Time) error {
 	prefix = strings.TrimSpace(prefix)
 	switch {
@@ -283,7 +340,8 @@ func (r *Repository) AddRange(ctx context.Context, companyID, actorID int64, pre
 			return err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO tax_invoice_number_ranges(company_id,prefix,range_start,range_end,next_number,effective_from,created_by)
-			SELECT $1,$2,$3,$4,$3,$5::date,$6 WHERE NOT EXISTS (SELECT 1 FROM tax_invoice_number_ranges WHERE prefix=$2 AND range_start<=$4 AND range_end>=$3)`, companyID, prefix, start, end, from, actorID)
+			SELECT $1,$2,$3,$4,$3,$5::date,$6 WHERE NOT EXISTS (SELECT 1 FROM (SELECT prefix,range_start,range_end,prefix||LPAD(range_start::text,LENGTH(range_end::text),'0') AS first,prefix||range_end AS last FROM tax_invoice_number_ranges) n
+				WHERE n.prefix=$2 AND n.range_start<=$4 AND n.range_end>=$3 OR LENGTH(n.last)=LENGTH($2::text||$4::bigint) AND n.first COLLATE "C"<=$2::text||$4::bigint AND n.last COLLATE "C">=$2::text||LPAD(($3::bigint)::text,LENGTH(($4::bigint)::text),'0'))`, companyID, prefix, start, end, from, actorID)
 		if err != nil {
 			return err
 		}
@@ -294,17 +352,27 @@ func (r *Repository) AddRange(ctx context.Context, companyID, actorID int64, pre
 	})
 }
 
-// EndRange gives out no more numbers of a range after today.
+// EndRange gives out no more numbers of a range from now on. Numbers of which none was used are
+// free again.
 func (r *Repository) EndRange(ctx context.Context, companyID, actorID, id int64) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE tax_invoice_number_ranges SET effective_to=GREATEST(CURRENT_DATE-1,effective_from) WHERE id=$1 AND company_id=$2 AND (effective_to IS NULL OR effective_to>=CURRENT_DATE)`, id, companyID)
+		var start, next int64
+		err := tx.QueryRow(ctx, `SELECT range_start,next_number FROM tax_invoice_number_ranges WHERE id=$1 AND company_id=$2 AND next_number<=range_end FOR UPDATE`, id, companyID).Scan(&start, &next)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrInvalidInput
+		}
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return ErrInvalidInput
+		if next == start {
+			_, err = tx.Exec(ctx, `DELETE FROM tax_invoice_number_ranges WHERE id=$1 AND company_id=$2`, id, companyID)
+		} else {
+			_, err = tx.Exec(ctx, `UPDATE tax_invoice_number_ranges SET range_end=next_number-1 WHERE id=$1 AND company_id=$2`, id, companyID)
 		}
-		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "end", Entity: "tax_invoice_number_range", EntityID: strconv.FormatInt(id, 10)})
+		if err != nil {
+			return err
+		}
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "end", Entity: "tax_invoice_number_range", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"used": next - start}})
 	})
 }
 
@@ -391,7 +459,7 @@ func (r *Repository) ReviewRule(ctx context.Context, companyID, actorID, id int6
 		if author == actorID {
 			return ErrSamePerson
 		}
-		if _, err := tx.Exec(ctx, `UPDATE tax_rule_versions SET effective_to=$2::date-1 WHERE rule_kind=$1 AND reviewed_at IS NOT NULL AND effective_from<$2::date AND effective_to IS NULL`, kind, from); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE tax_rule_versions SET effective_to=$2::date-1 WHERE rule_kind=$1 AND reviewed_at IS NOT NULL AND effective_from<$2::date AND (effective_to IS NULL OR effective_to>=$2::date)`, kind, from); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE tax_rule_versions SET reviewed_by=$2,reviewed_at=NOW() WHERE id=$1`, id, actorID); err != nil {
@@ -406,25 +474,47 @@ func (r *Repository) ReviewRule(ctx context.Context, companyID, actorID, id int6
 	return err
 }
 
-// DeleteRule drops a rule that nobody has reviewed.
+// DeleteRule drops a rule that nobody has reviewed, or that has not begun; the one that it
+// ended goes on then.
 func (r *Repository) DeleteRule(ctx context.Context, companyID, actorID, id int64) error {
-	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		var version string
-		err := tx.QueryRow(ctx, `SELECT version_code FROM tax_rule_versions WHERE id=$1 AND reviewed_at IS NULL FOR UPDATE`, id).Scan(&version)
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('tax_rule_versions'))`); err != nil {
+			return err
+		}
+		var version, kind string
+		var reviewed bool
+		var from time.Time
+		var until *time.Time
+		err := tx.QueryRow(ctx, `SELECT version_code,rule_kind,reviewed_at IS NOT NULL,effective_from,effective_to FROM tax_rule_versions WHERE id=$1 AND (reviewed_at IS NULL OR effective_from>CURRENT_DATE) FOR UPDATE`, id).Scan(&version, &kind, &reviewed, &from, &until)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrReviewed
 		}
 		if err != nil {
 			return err
 		}
-		for _, table := range []string{"tax_codes", "tax_withholding_types", "tax_vat_rates"} {
-			if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE rule_version_id=$1`, id); err != nil {
-				return err
-			}
+		// Codes first: they refer to the rates.
+		if _, err := tx.Exec(ctx, `DELETE FROM tax_codes WHERE rule_version_id=$1`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM tax_withholding_types WHERE rule_version_id=$1`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM tax_vat_rates WHERE rule_version_id=$1`, id); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM tax_rule_versions WHERE id=$1`, id); err != nil {
 			return err
 		}
-		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "delete", Entity: "tax_rule", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"version": version}})
+		if reviewed {
+			if _, err := tx.Exec(ctx, `UPDATE tax_rule_versions SET effective_to=$3 WHERE rule_kind=$1 AND reviewed_at IS NOT NULL AND effective_to=$2::date-1`, kind, from, until); err != nil {
+				return err
+			}
+		}
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "delete", Entity: "tax_rule", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"version": version, "reviewed": reviewed}})
 	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		return ErrReviewed // something uses it
+	}
+	return err
 }

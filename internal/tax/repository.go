@@ -563,7 +563,8 @@ func (r *Repository) LockPeriod(ctx context.Context, companyID, periodID, actorI
 		// Money that a provider has paid out is booked on the day that it left, with the tax
 		// withheld from it.
 		var waiting bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_settlement_results WHERE company_id=$1 AND state IN ('SETTLED','PARTIALLY_SETTLED') AND NOT effect_applied)`, companyID).Scan(&waiting); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_settlement_results WHERE company_id=$1 AND state IN ('SETTLED','PARTIALLY_SETTLED') AND NOT effect_applied
+			AND COALESCE((payload->>'settled_at')::timestamptz,recorded_at)::date<=(SELECT ap.end_date FROM tax_periods tp JOIN accounting_periods ap ON ap.id=tp.accounting_period_id WHERE tp.id=$2))`, companyID, periodID).Scan(&waiting); err != nil {
 			return err
 		}
 		if waiting {

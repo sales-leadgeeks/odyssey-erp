@@ -162,7 +162,8 @@ func validateExecutableBatch(batch PaymentBatch) error {
 	if batch.SourceBankAccountID == nil || *batch.SourceBankAccountID <= 0 {
 		return fmt.Errorf("treasury: payment batch has no source bank account")
 	}
-	if batch.Status != "APPROVED" && batch.Status != "EXPORTED" && batch.Status != "PROCESSING" {
+	// Not one that was exported: somebody may have given the file to the bank.
+	if batch.Status != "APPROVED" && batch.Status != "PROCESSING" {
 		return fmt.Errorf("treasury: payment batch is not executable")
 	}
 	return nil

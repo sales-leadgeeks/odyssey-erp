@@ -478,6 +478,16 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 		},
 	})
 
+	// The item is done, and the rest of its invoice can be paid some other way.
+	if result.State == payments.StateSettled {
+		if _, err := tx.Exec(ctx, `UPDATE treasury_payment_batch_items SET status='SETTLED' WHERE id=$1`, itemID); err != nil {
+			return nil, fmt.Errorf("treasury: finish payment item %d: %w", itemID, err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE treasury_payment_batches SET status='SETTLED',settled_at=NOW(),updated_at=NOW() WHERE id=$1 AND status='PROCESSING' AND NOT EXISTS (SELECT 1 FROM treasury_payment_batch_items WHERE batch_id=$1 AND status='ACTIVE')`, batchID); err != nil {
+			return nil, fmt.Errorf("treasury: finish payment batch %d: %w", batchID, err)
+		}
+	}
+
 	meta := map[string]any{
 		"company_id":           result.CompanyID,
 		"payment_id":           paymentID,

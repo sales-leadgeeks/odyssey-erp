@@ -842,7 +842,7 @@ func (tx *pgTxRepository) LockInvoices(ctx context.Context, ids []int64) (map[in
 	rows, err := tx.tx.Query(ctx, `SELECT i.id, i.status::text, i.total::text, (i.total
 			- COALESCE((SELECT SUM(a.amount) FROM ap_payment_allocations a WHERE a.ap_invoice_id=i.id),0)
 			- COALESCE((SELECT SUM(a.amount) FROM ap_debit_note_allocations a WHERE a.ap_invoice_id=i.id),0))::text,
-			EXISTS (SELECT 1 FROM treasury_payment_batch_items t JOIN treasury_payment_batches b ON b.id=t.batch_id WHERE t.ap_invoice_id=i.id AND t.status='ACTIVE' AND b.status IN ('DRAFT','PENDING_APPROVAL','APPROVED','EXPORTED','PROCESSING'))
+			EXISTS (SELECT 1 FROM treasury_reserved_items t WHERE t.ap_invoice_id=i.id)
 		FROM ap_invoices i WHERE i.id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err

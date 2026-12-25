@@ -22,9 +22,9 @@
         <section class="card" aria-labelledby="identity">
             <h2 class="card__title" id="identity">Identitas perusahaan / Identity of the company</h2>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="identity">
-                <thead><tr><th>Nama / Name</th><th>NPWP</th><th>NITKU</th><th>PKP</th><th>Alamat / Address</th><th>Berlaku / Holds</th></tr></thead>
-                <tbody>{{ range $s.Identities }}<tr><td>{{ .LegalName }}</td><td>{{ .NPWP }}</td><td>{{ .NITKU }}</td><td>{{ or .PKP "—" }}</td><td>{{ .Address }}</td><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td></tr>
-                {{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+                <thead><tr><th>Nama / Name</th><th>NPWP</th><th>NITKU</th><th>PKP</th><th>Alamat / Address</th><th>Berlaku / Holds</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $s.Identities }}<tr><td>{{ .LegalName }}</td><td>{{ .NPWP }}</td><td>{{ .NITKU }}</td><td>{{ or .PKP "—" }}</td><td>{{ .Address }}</td><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td><td>{{ if and $.Data.Manages .Ahead }}<form method="post" action="/tax/settings/identity/{{ .ID }}/remove" class="inline-form" data-confirm="Hapus pengaturan ini? / Remove this setting?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus / Remove</button></form>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="7" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
             </table></div>
             {{ if .Data.Manages }}
             <form method="post" action="/tax/settings/identity" class="mt-4">
@@ -44,11 +44,11 @@
 
         <section class="card" aria-labelledby="accounts">
             <h2 class="card__title" id="accounts">Akun / Accounts</h2>
-            <p class="text-muted">Harus sama dengan akun pajak pada pemetaan akun; kalau tidak, periode pajak tidak dapat dikunci. / They have to be the tax accounts of the account mapping, or the tax period cannot be locked.</p>
+            <p class="text-muted">PPN memakai akun pada pemetaan akun. / VAT uses the accounts of the account mapping.</p>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="accounts">
-                <thead><tr><th>Pajak / Tax</th><th>Akun / Account</th><th>Berlaku / Holds</th></tr></thead>
-                <tbody>{{ range $s.Accounts }}<tr><td>{{ .Category }}</td><td>{{ .Code }} · {{ .Name }}</td><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td></tr>
-                {{ else }}<tr><td colspan="3" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+                <thead><tr><th>Pajak / Tax</th><th>Akun / Account</th><th>Berlaku / Holds</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $s.Accounts }}<tr><td>{{ .Category }}</td><td>{{ .Code }} · {{ .Name }}</td><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td><td>{{ if and $.Data.Manages .Ahead }}<form method="post" action="/tax/settings/account/{{ .ID }}/remove" class="inline-form" data-confirm="Hapus pengaturan ini? / Remove this setting?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus / Remove</button></form>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="4" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
             </table></div>
             {{ if .Data.Manages }}
             <form method="post" action="/tax/settings/accounts" class="mt-4">
@@ -68,7 +68,7 @@
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="ranges">
                 <thead><tr><th>Awalan / Prefix</th><th>Dari / From</th><th>Sampai / To</th><th>Berikutnya / Next</th><th>Sisa / Left</th><th>Berlaku / Holds</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
                 <tbody>{{ range $s.Ranges }}<tr><td>{{ .Prefix }}</td><td>{{ .Start }}</td><td>{{ .End }}</td><td>{{ if .Usable }}{{ .Next }}{{ else }}—{{ end }}</td><td>{{ .Left }}</td><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td>
-                    <td>{{ if and $.Data.Manages .StillOpen }}<form method="post" action="/tax/settings/ranges/{{ .ID }}/end" class="inline-form" data-confirm="Hentikan nomor ini? / Stop using these numbers?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hentikan / Stop</button></form>{{ end }}</td></tr>
+                    <td>{{ if and $.Data.Manages (gt .Left 0) }}<form method="post" action="/tax/settings/ranges/{{ .ID }}/end" class="inline-form" data-confirm="Hentikan nomor ini? / Stop using these numbers?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hentikan / Stop</button></form>{{ end }}</td></tr>
                 {{ else }}<tr><td colspan="7" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
             </table></div>
             {{ if .Data.Manages }}
@@ -87,17 +87,17 @@
 
         <section class="card" aria-labelledby="rules">
             <h2 class="card__title" id="rules">Tarif dan kode / Rates and codes</h2>
-            <p class="text-muted">Dipakai semua perusahaan, dan baru berlaku setelah ditinjau orang lain. / Every company uses them, and they hold once somebody else has reviewed them.</p>
+            <p class="text-muted">Dipakai semua perusahaan, dan baru berlaku setelah ditinjau orang lain. Satu versi menggantikan semua tarif sejenis: tulis juga tarif lama yang tetap berlaku. / Every company uses them, and they hold once somebody else has reviewed them. A version replaces all rates of its kind: enter the old ones that stay as well.</p>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="rules">
                 <thead><tr><th>Aturan / Rule</th><th>Tarif / Rates</th><th>Berlaku / Holds</th><th>Sumber / Source</th><th>Dibuat dan ditinjau / Made and reviewed</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
                 <tbody>{{ range $s.Rules }}<tr>
                     <td><strong>{{ .Version }}</strong><div class="text-muted">{{ .Kind }}</div></td>
-                    <td>{{ range .Lines }}<div>{{ . }}</div>{{ end }}</td>
+                    <td>{{ range .Lines }}<div>{{ . }}</div>{{ end }}{{ with .Ends }}<div><strong>Mengakhiri / Ends</strong> <span>{{ range $i, $code := . }}{{ if $i }}, {{ end }}{{ $code }}{{ end }}</span></div>{{ end }}</td>
                     <td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td>
                     <td><a href="{{ .SourceURL }}" rel="noopener noreferrer" target="_blank">Buka / Open</a><div class="text-muted" title="{{ .Checksum }}">{{ printf "%.18s" .Checksum }}…</div></td>
                     <td><div>{{ .Author }}</div><div>{{ if .Reviewer }}{{ .Reviewer }}{{ else }}<span class="text-muted">Belum ditinjau / Not reviewed</span>{{ end }}</div></td>
-                    <td>{{ if and $.Data.Shares (not .Reviewer) }}
-                        {{ if ne .CreatedBy $.Data.User }}<form method="post" action="/tax/settings/rules/{{ .ID }}/review" class="inline-form" data-confirm="Tarif ini sesuai dengan sumbernya? / Do these rates agree with their source?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary btn--sm">Setujui / Approve</button></form>{{ end }}
+                    <td>{{ if and $.Data.Shares (or .Ahead (not .Reviewer)) }}
+                        {{ if and (not .Reviewer) (ne .CreatedBy $.Data.User) }}<form method="post" action="/tax/settings/rules/{{ .ID }}/review" class="inline-form" data-confirm="Tarif ini sesuai dengan sumbernya? / Do these rates agree with their source?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary btn--sm">Setujui / Approve</button></form>{{ end }}
                         <form method="post" action="/tax/settings/rules/{{ .ID }}/delete" class="inline-form" data-confirm="Hapus aturan ini? / Delete this rule?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus / Delete</button></form>
                     {{ end }}</td>
                 </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>

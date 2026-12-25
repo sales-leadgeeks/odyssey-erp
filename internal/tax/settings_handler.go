@@ -34,6 +34,11 @@ func (s *SettingsHandler) mountRoutes(r chi.Router) {
 		r.Use(s.h.rbac.RequireAny(shared.PermTaxConfigManage))
 		r.Post("/settings/identity", s.change("Identitas disimpan / The identity was saved", s.setIdentity))
 		r.Post("/settings/accounts", s.change("Akun disimpan / The account was saved", s.setAccount))
+		for _, kind := range []string{"identity", "account"} {
+			r.Post("/settings/"+kind+"/{id}/remove", s.change("Pengaturan dihapus / The setting was removed", func(r *http.Request, company, actor int64) error {
+				return s.repo.RemoveSetting(r.Context(), company, actor, kind, pathID(r))
+			}))
+		}
 		r.Post("/settings/ranges", s.change("Nomor didaftarkan / The numbers were registered", s.addRange))
 		r.Post("/settings/ranges/{id}/end", s.change("Nomor tidak dipakai lagi / The numbers are used no more", func(r *http.Request, company, actor int64) error {
 			return s.repo.EndRange(r.Context(), company, actor, pathID(r))

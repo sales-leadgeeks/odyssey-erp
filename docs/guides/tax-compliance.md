@@ -27,14 +27,16 @@ Before posting taxable documents, set up on `/tax/settings` (not in `v0.10-core`
 `tax.config.manage`). The page lists what is missing today.
 
 1. **Identity of the company**: registered name and address, NPWP and NITKU, from a day on. A new
-   one ends the one before; the same day corrects it.
-2. **Accounts** for `VAT_OUTPUT`, `VAT_INPUT`, `PPh23` and `PPh4(2)`. Choose those of the account
-   mapping (`ar.invoice.tax`, `ap.invoice.tax_input`), or the recap never agrees.
+   one ends the one before; the same day corrects it, and one that has not begun can be removed.
+2. **Accounts** for `VAT_OUTPUT`, `VAT_INPUT`, `PPh23` and `PPh4(2)`. Those for VAT have to be
+   the accounts of the account mapping (`ar.invoice.tax`, `ap.invoice.tax_input`).
 3. **Numbers** for output tax invoices. No number can be registered twice, by any company.
-4. **Rates and codes**. Every company uses them, so entering them takes `org.edit` as well. A rule
+   Stopping a range gives out no other number of it from that moment.
+4. **Rates and codes**. Every company uses them, so entering them takes `org.edit` as well, unless
+   there is only one company. A version replaces all rates of its kind, so it repeats those that stay. A rule
    names its official address and a copy of the regulation, of which only the SHA-256 is kept.
    It holds once somebody else has approved it; a rule that was open until then ends the day
-   before. A rule that nobody has approved can be deleted. Invoices whose withholding type
+   before. A rule that nobody has approved, or that has not begun, can be deleted. Invoices whose withholding type
    belongs to a rule that has ended ask for the type again when they are paid.
 5. For the export, an official schema whose SHA-256 is its reviewed checksum. It has no page yet.
 
@@ -82,7 +84,8 @@ invoice in a foreign currency is withheld from at the rate of the payment date.
 
 Settlements of payment batches do the same. A batch refuses an invoice whose tax could not be
 recorded, because the money cannot be called back; while an invoice is in a batch nothing else
-pays, credits, voids or changes it. Confirming a batch that the bank paid records a payment
+pays, credits, voids or changes it. That ends when the payment is booked, or when a provider
+reports that it failed or was cancelled. Nobody changes a batch that is being paid. Confirming a batch that the bank paid records a payment
 for each supplier, on the day that is given and from the account of the bank. News of a payment in a month that is closed or locked is
 booked today, with the real day in its note. Reversing a payment takes the tax back on the
 day of the reversal. Payments of earlier releases with a type left the full amount to the supplier

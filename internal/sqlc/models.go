@@ -6170,6 +6170,16 @@ type TreasuryPaymentPolicy struct {
 	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
 }
 
+type TreasuryReservedItem struct {
+	ID          int64          `json:"id"`
+	BatchID     int64          `json:"batch_id"`
+	ApInvoiceID pgtype.Int8    `json:"ap_invoice_id"`
+	Amount      pgtype.Numeric `json:"amount"`
+	CompanyID   int64          `json:"company_id"`
+	Currency    string         `json:"currency"`
+	BatchStatus string         `json:"batch_status"`
+}
+
 type TreasurySupplierBankAccount struct {
 	ID                 int64              `json:"id"`
 	CompanyID          int64              `json:"company_id"`

@@ -113,12 +113,16 @@ func Deduct(ctx context.Context, tx pgx.Tx, p SupplierPayment) (Deduction, error
 // a day, before anything is paid.
 func CheckWithholding(ctx context.Context, tx pgx.Tx, invoiceID int64, day time.Time) error {
 	d := Deduction{invoiceID: invoiceID}
-	err := tx.QueryRow(ctx, `SELECT company_id,withholding_type_id,article FROM ap_invoice_withholding WHERE ap_invoice_id=$1 AND due>0`, invoiceID).Scan(&d.companyID, &d.typeID, &d.article)
+	var holds bool
+	err := tx.QueryRow(ctx, `SELECT company_id,withholding_type_id,article,$2::date>=effective_from AND (effective_to IS NULL OR $2::date<=effective_to) FROM ap_invoice_withholding WHERE ap_invoice_id=$1 AND due>0`, invoiceID, day).Scan(&d.companyID, &d.typeID, &d.article, &holds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if !holds {
+		return ErrWithholdingRule
 	}
 	return d.setUp(ctx, tx, day)
 }

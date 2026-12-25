@@ -182,8 +182,7 @@ WHERE ap_invoice_id = @invoice_id AND company_id = @company_id::bigint;
 -- cannot be withheld today by a company with books in rupiah.
 UPDATE ap_invoices i SET withholding_type_id = NULLIF(@type_id::bigint, 0), updated_at = NOW()
 WHERE i.id = @invoice_id AND i.status IN ('DRAFT', 'POSTED') AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint)
-  AND NOT EXISTS (SELECT 1 FROM treasury_payment_batch_items t JOIN treasury_payment_batches b ON b.id = t.batch_id
-      WHERE t.ap_invoice_id = i.id AND t.status = 'ACTIVE' AND b.status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'EXPORTED', 'PROCESSING'))
+  AND NOT EXISTS (SELECT 1 FROM treasury_reserved_items t WHERE t.ap_invoice_id = i.id)
   AND (@type_id::bigint = 0 OR i.subtotal > 0 AND EXISTS (SELECT 1 FROM tax_withholding_types w JOIN tax_rule_versions v ON v.id = w.rule_version_id JOIN companies c ON c.id = @company_id::bigint AND c.base_currency = 'IDR'
       WHERE w.id = @type_id::bigint AND w.recognition_event = 'PAYMENT' AND v.reviewed_at IS NOT NULL AND v.effective_from <= CURRENT_DATE AND (v.effective_to IS NULL OR v.effective_to >= CURRENT_DATE)));
 

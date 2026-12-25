@@ -365,6 +365,38 @@ func TestTaxWithheldFromAPaymentBatch(t *testing.T) {
 	require.Equal(t, "AP 0 cash -10780000 tax -220000; 220000 of 11000000, 0", w.books())
 	require.EqualValues(t, -980, w.id(`SELECT SUM(amount)::bigint FROM bank_transactions WHERE bank_account_id=$1`, b.account))
 
+	// A provider pays a part: the rest of the invoice is free again. While a batch is being paid
+	// nobody changes it, and a payment that failed frees its invoice.
+	execution := func(item int64, state string) {
+		w.exec(`INSERT INTO payment_executions(company_id,connection_id,provider,object_type,object_id,state,payload) SELECT $1,id,'iris','treasury_payment_item',$2,$3,'{}' FROM connector_connections WHERE company_id=$1 LIMIT 1`, w.company, fmt.Sprintf("treasury-batch-%d-item-%d", b.id, item), state)
+	}
+	w.exec(`INSERT INTO connector_connections(company_id,type,provider,name,secret_ref,status) VALUES($1,'payment','iris','suite','x','healthy')`, w.company)
+	part, failed := w.bill("USD", "1000", "0", w.kind), w.bill("USD", "100", "0", 0)
+	item, err = b.add(part, "490")
+	require.NoError(t, err)
+	other, err := b.add(failed, "100")
+	require.NoError(t, err)
+	w.exec(`UPDATE treasury_payment_batches SET status='PROCESSING' WHERE id=$1`, b.id)
+	_, err = b.add(part, "10")
+	require.ErrorIs(t, err, treasury.ErrBatchOnItsWay)
+	remove := w.clerk.sendAs("application/json", http.MethodDelete, fmt.Sprintf("/finance/treasury/batches/%d/items/%d", b.id, other), "")
+	require.Equal(t, http.StatusBadRequest, remove.Code)
+	require.Contains(t, remove.Body.String(), "being paid or is finished")
+	require.NoError(t, b.settled(item, "490.00", time.Now()))
+	w.pay(part, "490")
+	require.Equal(t, "PAID 1000.00 20.00", w.state(part))
+	in(w.clerk, "/finance/ap/payments", url.Values{"amount": {"100"}, "ap_invoice_id": {fmt.Sprint(failed)}, "allocation_amount": {"100"}})
+	execution(other, "FAILED")
+	w.pay(failed, "100")
+	require.Equal(t, "PAID 100.00 0.00", w.state(failed))
+	w.exec(`UPDATE treasury_payment_batches SET status='DRAFT' WHERE id=$1`, b.id)
+	w.exec(`UPDATE tax_rule_versions v SET effective_to=CURRENT_DATE-1 FROM tax_withholding_types k WHERE k.id=$1 AND v.id=k.rule_version_id`, w.kind)
+	ended := w.bill("USD", "1000", "0", 0)
+	w.exec(`UPDATE ap_invoices SET withholding_type_id=$2 WHERE id=$1`, ended, w.kind)
+	_, err = b.add(ended, "980")
+	require.ErrorIs(t, err, tax.ErrWithholdingRule)
+	w.exec(`UPDATE tax_rule_versions v SET effective_to=NULL FROM tax_withholding_types k WHERE k.id=$1 AND v.id=k.rule_version_id`, w.kind)
+
 	// Somebody chooses the type in the moment in which the invoice enters a batch.
 	bill = w.bill("USD", "1000", "0", 0)
 	busy, err := w.pool.Begin(t.Context())
@@ -395,10 +427,10 @@ func TestNewsAfterTheTaxPeriodIsLocked(t *testing.T) {
 	w.exec(`INSERT INTO accounting_periods(name,start_date,end_date,status) SELECT 'Last '||$1,date_trunc('month',CURRENT_DATE)-INTERVAL '1 month',date_trunc('month',CURRENT_DATE)-INTERVAL '1 day','OPEN' WHERE NOT EXISTS (SELECT 1 FROM accounting_periods WHERE start_date<=CURRENT_DATE-INTERVAL '1 month' AND end_date>=CURRENT_DATE-INTERVAL '1 month')`, w.suffix)
 	last := w.id(`INSERT INTO tax_periods(company_id,accounting_period_id) SELECT $1,id FROM accounting_periods WHERE CURRENT_DATE-INTERVAL '1 month' BETWEEN start_date AND end_date ORDER BY id LIMIT 1 RETURNING id`, w.company)
 	repository := tax.NewRepository(w.pool)
-	w.exec(`INSERT INTO payment_settlement_results(company_id,result_id,connection_id,provider,instruction_type,instruction_id,status,state,fingerprint,payload) VALUES($1,'waits',$2,'iris','x','x','SETTLED','SETTLED','x','{}')`, w.company,
+	w.exec(`INSERT INTO payment_settlement_results(company_id,result_id,connection_id,provider,instruction_type,instruction_id,status,state,fingerprint,payload) VALUES($1,'waits',$2,'iris','x','x','SETTLED','SETTLED','x',JSONB_BUILD_OBJECT('settled_at',CURRENT_DATE-INTERVAL '1 month'))`, w.company,
 		w.id(`INSERT INTO connector_connections(company_id,type,provider,name,secret_ref,status) VALUES($1,'payment','iris','suite','x','healthy') RETURNING id`, w.company))
 	require.ErrorIs(t, repository.LockPeriod(t.Context(), w.company, last, w.user), tax.ErrUnsettled)
-	w.exec(`UPDATE payment_settlement_results SET effect_applied=TRUE WHERE company_id=$1`, w.company)
+	w.exec(`UPDATE payment_settlement_results SET payload=JSONB_BUILD_OBJECT('settled_at',NOW()) WHERE company_id=$1`, w.company) // of a later month
 	require.NoError(t, repository.LockPeriod(t.Context(), w.company, last, w.user))
 
 	left := time.Now().AddDate(0, -1, 0)
@@ -515,6 +547,14 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 	saved("/identity", with(with(identity, "legal_name", "PT Tiga"), "identity_from", "2026-07-01"))
 	require.Equal(t, "PT Satu 012345678901234 2026-01-01 2026-06-30,PT Tiga 012345678901234 2026-07-01 -", f.text(`SELECT STRING_AGG(CONCAT_WS(' ',legal_name,npwp,effective_from,COALESCE(effective_to::text,'-')),',' ORDER BY effective_from) FROM company_tax_identities WHERE company_id=$1`, company))
 
+	// A year too far ahead is taken back, and the one before goes on.
+	saved("/identity", with(identity, "identity_from", "2062-01-01"))
+	refused("/identity", "from that day on or later", with(identity, "identity_from", "2061-01-01"))
+	ahead := f.id(`SELECT MAX(id) FROM company_tax_identities WHERE company_id=$1`, company)
+	saved(fmt.Sprintf("/identity/%d/remove", ahead), nil)
+	require.Equal(t, "PT Tiga", f.text(`SELECT legal_name FROM company_tax_identities WHERE company_id=$1 AND effective_to IS NULL`, company))
+	refused(fmt.Sprintf("/identity/%d/remove", f.id(`SELECT MAX(id) FROM company_tax_identities WHERE company_id=$1`, company)), "holds already", nil)
+
 	account := func(category string, id int64) url.Values {
 		return url.Values{"category": {category}, "account_id": {fmt.Sprint(id)}, "account_from": {"2026-01-01"}}
 	}
@@ -526,14 +566,25 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 		saved("/accounts", account(category, ledger[name]))
 	}
 
+	refused("/accounts", "The ledger posts this tax to account TAX", account("VAT_OUTPUT", ledger["VATIN"]))
+	f.exec(`UPDATE account_mappings SET account_id=$1 WHERE key='ar.invoice.tax'`, ledger["GRIR"])
+	require.Contains(t, show(c), "The account for VAT_OUTPUT is not that of the account mapping, GRIR")
+	f.exec(`UPDATE account_mappings SET account_id=$1 WHERE key='ar.invoice.tax'`, ledger["TAX"])
+
 	numbers := url.Values{"prefix": {"010." + f.suffix + "."}, "range_start": {"1"}, "range_end": {"99"}, "range_from": {"2026-01-01"}}
 	refused("/ranges", "at least the first one", with(numbers, "range_end", "0"))
 	refused("/ranges", "digits only", with(numbers, "range_end", "1.000"))
 	saved("/ranges", numbers)
 	refused("/ranges", "registered already", with(with(numbers, "range_start", "99"), "range_end", "200"))
 	saved("/ranges", with(with(numbers, "range_start", "100"), "range_end", "200"))
+	refused("/ranges", "registered already", with(with(numbers, "prefix", "010."+f.suffix+".0"), "range_end", "9"))
 	second := f.id(`SELECT MAX(id) FROM tax_invoice_number_ranges WHERE company_id=$1`, company)
+	f.exec(`UPDATE tax_invoice_number_ranges SET next_number=103 WHERE id=$1`, second)
 	saved(fmt.Sprintf("/ranges/%d/end", second), nil)
+	require.EqualValues(t, 102, f.id(`SELECT range_end FROM tax_invoice_number_ranges WHERE id=$1`, second), "no other number is given out, not even today")
+	saved("/ranges", with(with(numbers, "range_start", "500"), "range_end", "600"))
+	saved(fmt.Sprintf("/ranges/%d/end", second+1), nil)
+	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM tax_invoice_number_ranges WHERE company_id=$1`, company), "none of the others was used")
 	_, stranger := f.everything("stranger", other)
 	first := f.id(`SELECT MIN(id) FROM tax_invoice_number_ranges WHERE company_id=$1`, company)
 	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, fmt.Sprintf("%s/ranges/%d/end", page, first), nil, nil).Code)
@@ -605,6 +656,11 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 	reviews := f.signIn("reviewer")
 	require.Equal(t, http.StatusSeeOther, reviews.do(http.MethodPost, fmt.Sprintf("%s/rules/%d/review", page, id), nil, nil).Code)
 	require.Equal(t, "2026-12-31", f.text(`SELECT effective_to::text FROM tax_rule_versions WHERE version_code=$1`, "PPN-"+f.suffix))
+	saved(fmt.Sprintf("/rules/%d/delete", id), nil)
+	require.Equal(t, "-", f.text(`SELECT COALESCE(effective_to::text,'-') FROM tax_rule_versions WHERE version_code=$1`, "PPN-"+f.suffix), "the next one had not begun, and is gone")
+	rule(c, next, "text")
+	id = f.id(`SELECT id FROM tax_rule_versions WHERE version_code=$1`, "PPN2-"+f.suffix)
+	reviews.do(http.MethodPost, fmt.Sprintf("%s/rules/%d/review", page, id), nil, nil)
 	id = f.id(`SELECT id FROM tax_rule_versions WHERE version_code=$1`, "PPN3-"+f.suffix)
 	require.Contains(t, reviews.do(http.MethodPost, fmt.Sprintf("%s/rules/%d/review", page, id), nil, nil).Body.String(), "from that day on or later")
 	saved(fmt.Sprintf("/rules/%d/delete", id), nil)
@@ -625,6 +681,10 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 	lines, err := pgx.CollectRows(types, pgx.RowTo[string])
 	require.NoError(t, err)
 	require.Equal(t, []string{"JASA 200 PPh23", "SEWA 1000 PPh4(2)"}, lines)
+	withhold = url.Values{"kind": {"WITHHOLDING"}, "version": {"PPH2-" + f.suffix}, "rule_from": {"2027-01-01"}, "source_url": {"https://jdih.example.test/pph"}, "line_code": {"SEWA"}, "line_name": {"Sewa"}, "line_percent": {"10"}, "line_article": {"PPh4(2)"}, "line_object": {""}}
+	code, body = rule(c, withhold, "text")
+	require.Equal(t, http.StatusSeeOther, code, body)
+	require.Contains(t, show(reviews), "<strong>Mengakhiri / Ends</strong> <span>JASA</span>")
 }
 
 // TestABatchPaidAtTheBankIsBooked: confirming an exported batch records a payment for each

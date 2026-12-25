@@ -179,14 +179,11 @@ func (r *PGRepository) APInvoiceAllocationAvailable(ctx context.Context, invoice
 			        ), 0)
 			      - COALESCE((
 			          SELECT SUM(bi.amount)
-			          FROM treasury_payment_batch_items bi
-			          JOIN treasury_payment_batches b ON b.id = bi.batch_id
+			          FROM treasury_reserved_items bi
 			          WHERE bi.ap_invoice_id = i.id
-			            AND bi.status = 'ACTIVE'
-			            AND b.company_id = $3
-			            AND b.currency = $4
-			            AND b.status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'EXPORTED', 'PROCESSING')
-			            AND b.id <> $5
+			            AND bi.company_id = $3
+			            AND bi.currency = $4
+			            AND bi.batch_id <> $5
 			        ), 0) >= $6::numeric
 		)`, invoiceID, supplierID, companyID, strings.ToUpper(strings.TrimSpace(currency)), batchID, amount.String()).Scan(&available)
 	return available, err
@@ -321,8 +318,8 @@ func (r *PGRepository) CreatePaymentBatchItemAtomically(ctx context.Context, inp
 		FOR UPDATE`, input.BatchID).Scan(&batchStatus); err != nil {
 		return PaymentBatchItem{}, fmt.Errorf("treasury: lock payment batch: %w", err)
 	}
-	if batchStatus == "EXPORTED" || batchStatus == "SETTLED" || batchStatus == "CANCELLED" {
-		return PaymentBatchItem{}, errors.New("treasury: cannot edit batch in terminal or exported state")
+	if !editable(batchStatus) {
+		return PaymentBatchItem{}, ErrBatchOnItsWay
 	}
 
 	if input.APInvoiceID != nil {
@@ -340,12 +337,8 @@ func (r *PGRepository) CreatePaymentBatchItemAtomically(ctx context.Context, inp
 			       ), 0))::text,
 			       COALESCE((
 			           SELECT SUM(bi.amount)
-			           FROM treasury_payment_batch_items bi
-			           JOIN treasury_payment_batches b ON b.id = bi.batch_id
-			           WHERE bi.ap_invoice_id = i.id
-			             AND bi.status = 'ACTIVE'
-			             AND b.currency = i.currency
-			             AND b.status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'EXPORTED', 'PROCESSING')
+			           FROM treasury_reserved_items bi
+			           WHERE bi.ap_invoice_id = i.id AND bi.currency = i.currency
 			       ), 0)::text
 			FROM ap_invoices i
 			JOIN suppliers s ON s.id = i.supplier_id
