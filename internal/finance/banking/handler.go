@@ -44,6 +44,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Post("/accounts/{id}/transactions", h.recordEntry)
 	r.Post("/accounts/{id}/import", h.importStatement)
 	r.Post("/transactions/{id}/reconcile", h.reconcile)
+	r.Post("/transactions/{id}/unreconcile", h.unreconcile)
 	r.Post("/pending", h.book)
 	r.Post("/imports/{id}/undo", h.undoImport)
 	r.Post("/transfer", h.transfer)
@@ -237,6 +238,20 @@ func (h *Handler) reconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.outcome(w, r, accountPath(account), "Transaksi dicocokkan / Transaction reconciled", err)
+}
+
+func (h *Handler) unreconcile(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
+	account, err := h.service.Unreconcile(r.Context(), actorOf(r), id)
+	if account == 0 {
+		h.fail(w, r, err)
+		return
+	}
+	h.outcome(w, r, accountPath(account), "Pencocokan dibatalkan / The reconciliation was taken back", err)
 }
 
 const largestStatement = 5 << 20

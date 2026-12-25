@@ -192,6 +192,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- A reconciliation of a bank transaction can be taken back (`v0.11-finance` and `full`). Deleting a tax rule that has not
+  begun gives the one before it back the end that somebody had entered, and a range of tax invoice numbers that was
+  stopped keeps the number of digits, so none of its numbers can be registered again in another way. Migration `000209`.
+- Invoices and credit notes in a foreign currency that are worth less than half a cent are not posted; an invoice was
+  posted with its foreign amount before.
 - The till: single lines of a ticket can be taken back, with their part of price, discount and tax. Card, QRIS and
   transfer money can have accounts of its own and waits on `/finance/banking/till` until somebody records that the bank
   has paid it out, less its charge. `/pos/history` lists sessions and tickets, and somebody other than the cashier

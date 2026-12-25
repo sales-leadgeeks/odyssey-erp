@@ -64,6 +64,23 @@ func TestReceivablesPostAtTheRateOfTheInvoice(t *testing.T) {
 	require.EqualValues(t, 5, ledger.reversals[0].PostedBy)
 }
 
+// TestWorthNothing: what is worth less than half a cent in the currency of the company has no entry, and
+// certainly not one of its foreign amount.
+func TestWorthNothing(t *testing.T) {
+	postedAt := time.Date(2026, 7, 30, 9, 0, 0, 0, time.UTC)
+	ledger, ctx := &txLedgerCapture{t: t}, context.Background()
+	hooks := ownedHooks(ledger, openPeriod(postedAt), mappingFake{"ar.invoice.ar": 10, "ar.invoice.revenue": 20, "ar.invoice.tax": 30})
+	tiny := &ar.ARInvoice{ID: 8, Number: "INV-8", Subtotal: 40, Total: 40, Currency: "VND", BaseCurrency: "USD", BaseAmount: money("0"), PostedAt: &postedAt}
+	require.NoError(t, hooks.CreateARPostingJournalTx(ctx, &hooksFakeTx{}, tiny))
+	invoice := &ar.ARInvoice{ID: 9, Number: "INV-9", Subtotal: 110, Total: 110, Currency: "VND", BaseCurrency: "USD", BaseAmount: money("0.01"), PostedAt: &postedAt}
+	require.NoError(t, hooks.CreateARCreditNoteJournalTx(ctx, &hooksFakeTx{}, &ar.ARCreditNote{ID: 9, Number: "CN-9", Subtotal: 20, Total: 20, PostedAt: &postedAt}, invoice))
+	require.Empty(t, ledger.postings)
+	// One of an early release had no rate and was in the currency of the company.
+	early := &ar.ARInvoice{ID: 10, Number: "INV-10", Subtotal: 40, Total: 40, PostedAt: &postedAt}
+	require.NoError(t, hooks.CreateARPostingJournalTx(ctx, &hooksFakeTx{}, early))
+	require.EqualValues(t, 40, ledger.postings[0].Lines[0].Debit)
+}
+
 // TestVoidingADocumentWithoutAJournal has nothing to take back.
 func TestVoidingADocumentWithoutAJournal(t *testing.T) {
 	ledger := &txLedgerCapture{t: t, err: accountingshared.ErrJournalNotFound}

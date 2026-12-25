@@ -25,44 +25,46 @@ import (
 
 // Refusals. Each has a text for the user.
 var (
-	ErrNotFound    = errors.New("banking: not found")
-	ErrInvalid     = errors.New("banking: entry is not valid")
-	ErrAmount      = errors.New("banking: amount is not valid")
-	ErrDate        = errors.New("banking: date is not valid")
-	ErrLedger      = errors.New("banking: ledger account cannot be used")
-	ErrSameAccount = errors.New("banking: transfer to the same account")
-	ErrReceived    = errors.New("banking: received amount is required")
-	ErrBooked      = errors.New("banking: transaction is not waiting to be booked")
-	ErrReconciled  = errors.New("banking: transaction is reconciled")
-	ErrNotTheSame  = errors.New("banking: transactions are not the same money")
-	ErrInactive    = errors.New("banking: account is not active")
-	ErrWorthless   = errors.New("banking: amount is worth nothing in the ledger")
-	ErrOneCurrency = errors.New("banking: received amount differs in one currency")
-	ErrExists      = errors.New("banking: bank account exists")
-	ErrImportUsed  = errors.New("banking: rows of the import are in use")
-	ErrNoRows      = errors.New("banking: no rows were chosen")
-	ErrTwice       = errors.New("banking: already recorded")
+	ErrNotFound      = errors.New("banking: not found")
+	ErrInvalid       = errors.New("banking: entry is not valid")
+	ErrAmount        = errors.New("banking: amount is not valid")
+	ErrDate          = errors.New("banking: date is not valid")
+	ErrLedger        = errors.New("banking: ledger account cannot be used")
+	ErrSameAccount   = errors.New("banking: transfer to the same account")
+	ErrReceived      = errors.New("banking: received amount is required")
+	ErrBooked        = errors.New("banking: transaction is not waiting to be booked")
+	ErrReconciled    = errors.New("banking: transaction is reconciled")
+	ErrNotReconciled = errors.New("banking: transaction is not reconciled")
+	ErrNotTheSame    = errors.New("banking: transactions are not the same money")
+	ErrInactive      = errors.New("banking: account is not active")
+	ErrWorthless     = errors.New("banking: amount is worth nothing in the ledger")
+	ErrOneCurrency   = errors.New("banking: received amount differs in one currency")
+	ErrExists        = errors.New("banking: bank account exists")
+	ErrImportUsed    = errors.New("banking: rows of the import are in use")
+	ErrNoRows        = errors.New("banking: no rows were chosen")
+	ErrTwice         = errors.New("banking: already recorded")
 )
 
 func init() {
 	for err, text := range map[error]string{
-		ErrNotFound:    "Rekening atau transaksi tidak ditemukan di perusahaan ini / The account or transaction was not found in this company",
-		ErrInvalid:     "Isian belum lengkap atau tidak sah / The entry is incomplete or not valid",
-		ErrAmount:      "Masukkan jumlah dengan paling banyak dua desimal, misalnya 1250.50 / Enter an amount with at most two decimals, such as 1250.50",
-		ErrDate:        "Masukkan tanggal / Enter the date",
-		ErrLedger:      "Pilih akun buku besar yang aktif dari perusahaan ini; rekening bank memerlukan akun aset / Choose an active ledger account of this company; a bank account needs an asset account",
-		ErrSameAccount: "Pilih dua rekening yang berbeda / Choose two different accounts",
-		ErrReceived:    "Mata uangnya berbeda; masukkan juga jumlah yang diterima / The currencies differ; enter the received amount as well",
-		ErrBooked:      "Transaksi ini tidak menunggu pembukuan; muat ulang halaman / This transaction is not waiting to be booked; reload the page",
-		ErrReconciled:  "Transaksi ini sudah dicocokkan / This transaction has been reconciled already",
-		ErrNotTheSame:  "Pilih transaksi yang sudah dicatat di rekening ini dengan jumlah yang sama; muat ulang halaman / Choose a transaction that was recorded in this account with the same amount; reload the page",
-		ErrInactive:    "Rekening ini atau akun buku besarnya tidak aktif / This bank account or its ledger account is not active",
-		ErrWorthless:   "Jumlah ini bernilai nol dalam mata uang perusahaan, jadi tidak dapat dijurnal / This amount is worth nothing in the currency of the company, so it cannot be posted",
-		ErrOneCurrency: "Mata uangnya sama; kosongkan jumlah yang diterima, dan catat biaya bank sebagai transaksi sendiri / The currency is the same; leave the received amount empty and record bank charges as a transaction of their own",
-		ErrExists:      "Rekening dengan nama dan nomor ini sudah ada / A bank account with this name and number exists already",
-		ErrImportUsed:  "Impor ini tidak dapat dibatalkan: sebagian barisnya sudah dijurnal atau dicocokkan, atau berasal dari umpan bank / This import cannot be undone: some of its rows have been posted or matched, or it came from a bank feed",
-		ErrNoRows:      "Pilih setidaknya satu baris / Choose at least one row",
-		ErrTwice:       "Transaksi ini sudah dicatat / This transaction has been recorded already",
+		ErrNotFound:      "Rekening atau transaksi tidak ditemukan di perusahaan ini / The account or transaction was not found in this company",
+		ErrInvalid:       "Isian belum lengkap atau tidak sah / The entry is incomplete or not valid",
+		ErrAmount:        "Masukkan jumlah dengan paling banyak dua desimal, misalnya 1250.50 / Enter an amount with at most two decimals, such as 1250.50",
+		ErrDate:          "Masukkan tanggal / Enter the date",
+		ErrLedger:        "Pilih akun buku besar yang aktif dari perusahaan ini; rekening bank memerlukan akun aset / Choose an active ledger account of this company; a bank account needs an asset account",
+		ErrSameAccount:   "Pilih dua rekening yang berbeda / Choose two different accounts",
+		ErrReceived:      "Mata uangnya berbeda; masukkan juga jumlah yang diterima / The currencies differ; enter the received amount as well",
+		ErrBooked:        "Transaksi ini tidak menunggu pembukuan; muat ulang halaman / This transaction is not waiting to be booked; reload the page",
+		ErrReconciled:    "Transaksi ini sudah dicocokkan / This transaction has been reconciled already",
+		ErrNotReconciled: "Transaksi ini tidak sedang dicocokkan / This transaction is not reconciled",
+		ErrNotTheSame:    "Pilih transaksi yang sudah dicatat di rekening ini dengan jumlah yang sama; muat ulang halaman / Choose a transaction that was recorded in this account with the same amount; reload the page",
+		ErrInactive:      "Rekening ini atau akun buku besarnya tidak aktif / This bank account or its ledger account is not active",
+		ErrWorthless:     "Jumlah ini bernilai nol dalam mata uang perusahaan, jadi tidak dapat dijurnal / This amount is worth nothing in the currency of the company, so it cannot be posted",
+		ErrOneCurrency:   "Mata uangnya sama; kosongkan jumlah yang diterima, dan catat biaya bank sebagai transaksi sendiri / The currency is the same; leave the received amount empty and record bank charges as a transaction of their own",
+		ErrExists:        "Rekening dengan nama dan nomor ini sudah ada / A bank account with this name and number exists already",
+		ErrImportUsed:    "Impor ini tidak dapat dibatalkan: sebagian barisnya sudah dijurnal atau dicocokkan, atau berasal dari umpan bank / This import cannot be undone: some of its rows have been posted or matched, or it came from a bank feed",
+		ErrNoRows:        "Pilih setidaknya satu baris / Choose at least one row",
+		ErrTwice:         "Transaksi ini sudah dicatat / This transaction has been recorded already",
 	} {
 		shared.RegisterUserSafeMessage(err, text)
 	}
@@ -684,7 +686,7 @@ func (s *Service) Reconcile(ctx context.Context, actor Actor, id, sameAs uuid.UU
 		if t.Matched() {
 			return ErrReconciled
 		}
-		if _, err := tx.Exec(ctx, `UPDATE bank_transactions SET status='RECONCILED',updated_at=NOW() WHERE id=$1`, id); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE bank_transactions SET reconciled_from=status,status='RECONCILED',updated_at=NOW() WHERE id=$1`, id); err != nil {
 			return err
 		}
 		return s.record(ctx, tx, actor, "bank_transaction.reconciled", "bank_transaction", id.String(), map[string]any{"from": t.Status, "journal_id": t.JournalID})
@@ -697,7 +699,7 @@ func (s *Service) match(ctx context.Context, tx pgx.Tx, actor Actor, t Transacti
 	if !t.Waiting() {
 		return ErrBooked
 	}
-	done, err := tx.Exec(ctx, `UPDATE bank_transactions r SET status='RECONCILED',updated_at=NOW() FROM bank_transactions t WHERE t.id=$1 AND r.id=$2 AND `+sameMoney, t.ID, recorded)
+	done, err := tx.Exec(ctx, `UPDATE bank_transactions r SET reconciled_from=CASE WHEN r.status='RECONCILED' THEN r.reconciled_from ELSE r.status END,status='RECONCILED',updated_at=NOW() FROM bank_transactions t WHERE t.id=$1 AND r.id=$2 AND `+sameMoney, t.ID, recorded)
 	if err != nil {
 		return err
 	}
@@ -708,4 +710,35 @@ func (s *Service) match(ctx context.Context, tx pgx.Tx, actor Actor, t Transacti
 		return err
 	}
 	return s.record(ctx, tx, actor, "bank_transaction.matched", "bank_transaction", recorded.String(), map[string]any{"statement_row": t.ID.String(), "amount": t.Amount})
+}
+
+// before is the state of a reconciled transaction before that. One of an earlier release did not write it down: a row
+// of a statement without a journal was waiting for one.
+const before = `COALESCE(reconciled_from,CASE WHEN gl_journal_id IS NULL AND import_run_id IS NOT NULL THEN 'PENDING' ELSE 'CLEARED' END)`
+
+// Unreconcile takes a reconciliation back. A row of a statement and the entry that it was counted with part again:
+// the row waits, and the entry is as it was.
+func (s *Service) Unreconcile(ctx context.Context, actor Actor, id uuid.UUID) (bankAccount int64, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM bank_transactions WHERE id=$1 OR same_as=$1 OR id=(SELECT same_as FROM bank_transactions WHERE id=$1) ORDER BY id FOR UPDATE`, id); err != nil {
+			return err
+		}
+		t, bank, err := lockTransaction(ctx, tx, actor.CompanyID, id)
+		if err != nil {
+			return err
+		}
+		bankAccount = bank.ID
+		if t.Status != "RECONCILED" && !t.Matched() {
+			return ErrNotReconciled
+		}
+		var row, entry *uuid.UUID
+		if err := tx.QueryRow(ctx, `WITH pair AS (SELECT id,same_as FROM bank_transactions WHERE id=$1 OR same_as=$1),
+				row AS (UPDATE bank_transactions SET status='PENDING',same_as=NULL,updated_at=NOW() WHERE id=(SELECT id FROM pair WHERE same_as IS NOT NULL) RETURNING id),
+				entry AS (UPDATE bank_transactions SET status=`+before+`,reconciled_from=NULL,updated_at=NOW() WHERE id=COALESCE((SELECT same_as FROM pair WHERE same_as IS NOT NULL),$1) AND status='RECONCILED' RETURNING id)
+			SELECT (SELECT id FROM row),(SELECT id FROM entry)`, id).Scan(&row, &entry); err != nil {
+			return err
+		}
+		return s.record(ctx, tx, actor, "bank_transaction.unreconciled", "bank_transaction", id.String(), map[string]any{"statement_row": row, "entry": entry})
+	})
+	return bankAccount, err
 }

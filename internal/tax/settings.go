@@ -333,6 +333,9 @@ func (r *Repository) AccountChoices(ctx context.Context, companyID int64) ([]Acc
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[AccountChoice])
 }
 
+// writtenDigits says with how many digits the numbers of a range are written.
+const writtenDigits = `COALESCE(digits,LENGTH(range_end::text))::int`
+
 // AddRange stores numbers for tax invoices. No number may be given out twice, by any company and
 // however it is split into a prefix and a number.
 func (r *Repository) AddRange(ctx context.Context, companyID, actorID int64, prefix string, start, end int64, from time.Time) error {
@@ -349,8 +352,8 @@ func (r *Repository) AddRange(ctx context.Context, companyID, actorID int64, pre
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('tax_invoice_number_ranges'))`); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO tax_invoice_number_ranges(company_id,prefix,range_start,range_end,next_number,effective_from,created_by)
-			SELECT $1,$2,$3,$4,$3,$5::date,$6 WHERE NOT EXISTS (SELECT 1 FROM (SELECT prefix,range_start,range_end,prefix||LPAD(range_start::text,LENGTH(range_end::text),'0') AS first,prefix||range_end AS last FROM tax_invoice_number_ranges) n
+		tag, err := tx.Exec(ctx, `INSERT INTO tax_invoice_number_ranges(company_id,prefix,range_start,range_end,next_number,effective_from,created_by,digits)
+			SELECT $1,$2,$3,$4,$3,$5::date,$6,LENGTH(($4::bigint)::text) WHERE NOT EXISTS (SELECT 1 FROM (SELECT prefix,range_start,range_end,prefix||LPAD(range_start::text,`+writtenDigits+`,'0') AS first,prefix||LPAD(range_end::text,`+writtenDigits+`,'0') AS last FROM tax_invoice_number_ranges) n
 				WHERE n.prefix=$2 AND n.range_start<=$4 AND n.range_end>=$3 OR LENGTH(n.last)=LENGTH($2::text||$4::bigint) AND n.first COLLATE "C"<=$2::text||$4::bigint AND n.last COLLATE "C">=$2::text||LPAD(($3::bigint)::text,LENGTH(($4::bigint)::text),'0'))`, companyID, prefix, start, end, from, actorID)
 		if err != nil {
 			return err
@@ -469,7 +472,7 @@ func (r *Repository) ReviewRule(ctx context.Context, companyID, actorID, id int6
 		if author == actorID {
 			return ErrSamePerson
 		}
-		if _, err := tx.Exec(ctx, `UPDATE tax_rule_versions SET effective_to=$2::date-1 WHERE rule_kind=$1 AND reviewed_at IS NOT NULL AND effective_from<$2::date AND (effective_to IS NULL OR effective_to>=$2::date)`, kind, from); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE tax_rule_versions SET planned_to=effective_to,shortened_by=$3,effective_to=$2::date-1 WHERE rule_kind=$1 AND reviewed_at IS NOT NULL AND effective_from<$2::date AND (effective_to IS NULL OR effective_to>=$2::date)`, kind, from, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE tax_rule_versions SET reviewed_by=$2,reviewed_at=NOW() WHERE id=$1`, id, actorID); err != nil {
@@ -512,13 +515,24 @@ func (r *Repository) DeleteRule(ctx context.Context, companyID, actorID, id int6
 		if _, err := tx.Exec(ctx, `DELETE FROM tax_vat_rates WHERE rule_version_id=$1`, id); err != nil {
 			return err
 		}
+		// The one that it ended is no longer in its way afterwards. An earlier release did not write down which one
+		// that was: it ends the day before, and gets the end of the one that goes.
+		var ended *int64
+		var planned *time.Time
+		if err := tx.QueryRow(ctx, `SELECT MIN(id),MIN(planned_to) FROM tax_rule_versions WHERE shortened_by=$1`, id).Scan(&ended, &planned); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM tax_rule_versions WHERE id=$1`, id); err != nil {
 			return err
 		}
-		if reviewed {
-			if _, err := tx.Exec(ctx, `UPDATE tax_rule_versions SET effective_to=$3 WHERE rule_kind=$1 AND reviewed_at IS NOT NULL AND effective_to=$2::date-1`, kind, from, until); err != nil {
-				return err
-			}
+		switch {
+		case ended != nil:
+			_, err = tx.Exec(ctx, `UPDATE tax_rule_versions SET effective_to=$2,planned_to=NULL WHERE id=$1`, *ended, planned)
+		case reviewed:
+			_, err = tx.Exec(ctx, `UPDATE tax_rule_versions SET effective_to=$3 WHERE rule_kind=$1 AND reviewed_at IS NOT NULL AND effective_to=$2::date-1`, kind, from, until)
+		}
+		if err != nil {
+			return err
 		}
 		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "delete", Entity: "tax_rule", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"version": version, "reviewed": reviewed}})
 	})

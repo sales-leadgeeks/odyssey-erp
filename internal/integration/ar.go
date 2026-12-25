@@ -42,7 +42,7 @@ func (h *Hooks) CreateARPostingJournalTx(ctx context.Context, tx pgx.Tx, invoice
 		return err
 	}
 	total, err := inBase(invoice.Total, invoice)
-	if err != nil {
+	if err != nil || total == 0 { // worth less than half a cent
 		return err
 	}
 	taxAmount, err := inBase(invoice.TaxAmount, invoice)
@@ -72,7 +72,7 @@ func inBase(amount float64, invoice *ar.ARInvoice) (float64, error) {
 		return 0, err
 	}
 	base, err := fx.ParseDecimal(invoice.BaseAmount.String())
-	if err != nil || base.Cmp(fx.MustDecimal("0")) <= 0 {
+	if worthless := err == nil && base.IsZero() && invoice.BaseCurrency != "" && invoice.Currency != invoice.BaseCurrency; !worthless && (err != nil || base.Cmp(fx.Decimal{}) <= 0) {
 		base = whole // posted before amounts had a rate
 	}
 	return fx.Share(part, whole, base).Float64(), nil
@@ -122,7 +122,9 @@ func (h *Hooks) CreateARCreditNoteJournalTx(ctx context.Context, tx pgx.Tx, note
 	if err != nil {
 		return err
 	}
-	total = round2(total + leftover)
+	if total = round2(total + leftover); total == 0 && taxAmount == 0 { // less than what rounding the invoice took
+		return nil
+	}
 	lines := []journals.PostingLineInput{{AccountID: revenue, Debit: round2(total - taxAmount)}, {AccountID: receivable, Credit: total}}
 	if taxAmount > 0 {
 		tax, err := h.resolveAccount(ctx, "AR", "ar.invoice.tax")

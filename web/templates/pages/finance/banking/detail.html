@@ -48,6 +48,11 @@
                                     <button class="btn btn--primary btn--sm" type="submit">Cocokkan / Match</button>
                                 </form>
                                 {{ end }}
+                                {{ if and (or .Matched (eq .Status "RECONCILED")) (pathAllowed "POST /finance/banking/transactions/{id}/unreconcile") }}
+                                <form method="post" action="/finance/banking/transactions/{{ .ID }}/unreconcile">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button class="btn btn--ghost btn--sm" type="submit">Batalkan pencocokan / Take back</button>
+                                </form>
+                                {{ end }}
                                 {{ if not (or .Matched (eq .Status "RECONCILED")) }}
                                 <form method="post" action="/finance/banking/transactions/{{ .ID }}/reconcile">
                                     <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button class="btn btn--secondary btn--sm" type="submit">Tandai cocok / Reconcile</button>

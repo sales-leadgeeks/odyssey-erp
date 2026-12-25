@@ -1547,6 +1547,7 @@ type BankTransaction struct {
 	Fingerprint       pgtype.Text        `json:"fingerprint"`
 	SkipReason        pgtype.Text        `json:"skip_reason"`
 	SameAs            pgtype.UUID        `json:"same_as"`
+	ReconciledFrom    pgtype.Text        `json:"reconciled_from"`
 }
 
 type BoardPack struct {
@@ -6163,6 +6164,7 @@ type TaxInvoiceNumberRange struct {
 	EffectiveTo   pgtype.Date        `json:"effective_to"`
 	CreatedBy     int64              `json:"created_by"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	Digits        pgtype.Int2        `json:"digits"`
 }
 
 type TaxLedgerEntry struct {
@@ -6204,6 +6206,8 @@ type TaxRuleVersion struct {
 	ReviewedAt     pgtype.Timestamptz `json:"reviewed_at"`
 	CreatedBy      int64              `json:"created_by"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	ShortenedBy    pgtype.Int8        `json:"shortened_by"`
+	PlannedTo      pgtype.Date        `json:"planned_to"`
 }
 
 type TaxVatRate struct {

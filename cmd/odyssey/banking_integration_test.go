@@ -578,6 +578,30 @@ func TestMoneyThatWasRecordedBeforeCountsOnce(t *testing.T) {
 		require.NotContains(t, page, "IDR 251,00")
 		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action='bank_transaction.matched' AND entity_id=$1`, own))
 
+		// Taking it back parts them again, from either side; what was reconciled alone comes back too.
+		undo := func(id string) (int, string) {
+			return c.tell("/finance/banking/transactions/"+id+"/unreconcile", nil)
+		}
+		_, page = undo(row)
+		require.Contains(t, page, "The reconciliation was taken back")
+		require.Equal(t, "PENDING CLEARED CLEARED", state(), "as it was before anybody reconciled it")
+		_, page = undo(row)
+		require.Contains(t, page, "is not reconciled")
+		_, _ = match(own)
+		require.Equal(t, "MATCHED RECONCILED CLEARED", state())
+		f.exec(`UPDATE bank_transactions SET reconciled_from=NULL WHERE id=$1::uuid`, own) // by an earlier release
+		_, _ = undo(own)
+		require.Equal(t, "PENDING CLEARED CLEARED", state())
+		_, _ = c.tell("/finance/banking/transactions/"+row+"/reconcile", nil)
+		require.Equal(t, "RECONCILED CLEARED CLEARED", state(), "in the ledger through another document")
+		_, _ = undo(row)
+		require.Equal(t, "PENDING CLEARED CLEARED", state(), "it waits again")
+		other, _, _ := f.company("B")
+		_, stranger := f.everything("stranger", other)
+		require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, "/finance/banking/transactions/"+row+"/unreconcile", nil, nil).Code)
+		_, _ = match(own)
+		require.Equal(t, "MATCHED RECONCILED CLEARED", state())
+
 		// The bank reports a second payment of the same amount: the entry is taken.
 		twin := f.text(`INSERT INTO bank_transactions(bank_account_id,date,amount,description,status) VALUES($1,$2,-250,'BY BANK 2','PENDING') RETURNING id::text`, account, day)
 		require.NotContains(t, c.do(http.MethodGet, path, nil, nil).Body.String(), `<option value="`+own+`">`)

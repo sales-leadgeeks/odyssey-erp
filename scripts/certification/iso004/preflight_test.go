@@ -102,7 +102,7 @@ func TestRedisChecks(t *testing.T) {
 		// A task of another run must not trip the prefix check.
 		client := asynq.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
 		t.Cleanup(func() { _ = client.Close() })
-		_, err := client.Enqueue(asynq.NewTask("iso004:unregistered", nil), asynq.TaskID("iso004:7770:S01-unregistered-type:1"), asynq.Queue(workerQueue))
+		_, err := client.Enqueue(asynq.NewTask("iso004:unregistered", nil), asynq.TaskID("iso004:7770:S01-unregistered-type:1"), asynq.Queue(workerQueue), asynq.ProcessIn(time.Hour)) // the worker would take it away at once
 		require.NoError(t, err)
 
 		cfg.RedisAddr = mr.Addr()
@@ -114,7 +114,7 @@ func TestRedisChecks(t *testing.T) {
 		assert.Equal(t, 1, p.Servers[0].Queues[workerQueue])
 		assert.NotZero(t, p.Servers[0].PID)
 		require.NotNil(t, p.Queue)
-		assert.Equal(t, 1, p.Queue.Pending)
+		assert.Equal(t, 1, p.Queue.Scheduled)
 	})
 
 	t.Run("existing task with the run prefix", func(t *testing.T) {

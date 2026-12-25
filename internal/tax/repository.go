@@ -144,7 +144,7 @@ func (r *Repository) captureOnce(ctx context.Context, sourceID, actorID int64, q
 			taxNumber = ""
 		}
 		if s.direction == "OUTPUT" && !retail {
-			err = tx.QueryRow(ctx, `UPDATE tax_invoice_number_ranges SET next_number=next_number+1 WHERE id=(SELECT id FROM tax_invoice_number_ranges WHERE company_id=$1 AND effective_from<=$2::date AND (effective_to IS NULL OR effective_to >= $2::date) AND next_number<=range_end ORDER BY effective_from DESC,id FOR UPDATE LIMIT 1) RETURNING prefix||LPAD((next_number-1)::text,LENGTH(range_end::text),'0')`, s.companyID, s.postedAt).Scan(&taxNumber)
+			err = tx.QueryRow(ctx, `UPDATE tax_invoice_number_ranges SET next_number=next_number+1 WHERE id=(SELECT id FROM tax_invoice_number_ranges WHERE company_id=$1 AND effective_from<=$2::date AND (effective_to IS NULL OR effective_to >= $2::date) AND next_number<=range_end ORDER BY effective_from DESC,id FOR UPDATE LIMIT 1) RETURNING prefix||LPAD((next_number-1)::text,`+writtenDigits+`,'0')`, s.companyID, s.postedAt).Scan(&taxNumber)
 			if err != nil {
 				return ErrConfiguration
 			}
