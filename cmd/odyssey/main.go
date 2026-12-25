@@ -588,6 +588,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	apService.SetIntegrationHandler(integrationHooks)
 	apService.SetTaxService(taxService)
 	apService.SetFXResolver(rates)
+	treasuryService.SetPayables(batchPayments{pool: dbpool, payables: apService})
 	apHandler := ap.NewHandler(logger, apService, templates, csrfManager, sessionManager, rbacMiddleware)
 	reversalsHandler := reversals.NewHandler(logger, reversals.NewService(dbpool, integrationHooks, taxService), templates, rbacMiddleware)
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {

@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // Repository is the treasury persistence port. Generated SQL types stay inside
@@ -61,9 +64,20 @@ type BatchConfigurationValidator interface {
 	SourceBankAccountBelongsToCompany(context.Context, int64, int64, string) (bool, error)
 }
 
-// APService defines the required interoperability hooks into Accounts Payable.
+// SupplierPayment is what a supplier got through a batch that somebody paid at the bank.
+type SupplierPayment struct {
+	CompanyID, BatchID, SupplierID, ActorID int64
+	Number                                  string // the same whenever it is reported
+	Reference, Currency                     string
+	PaidAt                                  time.Time
+	SourceBankAccountID                     *int64
+	Items                                   []PaymentBatchItem
+}
+
+// APService records payments in accounts payable, with their journals. Recording one again
+// changes nothing.
 type APService interface {
-	MarkInvoicePaid(ctx context.Context, invoiceID, batchID int64, amount Amount) error
+	RecordBatchPayment(ctx context.Context, payment SupplierPayment) error
 }
 
 // ExecutionEnqueuer is the narrow boundary between treasury approval and the
@@ -96,7 +110,16 @@ type AutomationSettingsReader interface {
 var (
 	errCompanyScopeRequired = errors.New("treasury: company scope is required")
 	errCompanyScopeMismatch = errors.New("treasury: resource does not belong to active company")
+	// ErrItemWithoutInvoice refuses money that nothing would be booked for.
+	ErrItemWithoutInvoice = errors.New("treasury: payment item has no invoice")
+	// ErrSettlementDay refuses a day on which the bank cannot have paid the batch.
+	ErrSettlementDay = errors.New("treasury: batch was not paid on that day")
 )
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrItemWithoutInvoice, "Setiap pembayaran dalam batch membutuhkan faktur / Every payment of a batch needs an invoice")
+	shared.RegisterUserSafeMessage(ErrSettlementDay, "Bank membayar batch ini antara hari ekspor dan hari ini / The bank paid this batch between the day it was exported and today")
+}
 
 func NewService(repo Repository, apSvc APService, logger *slog.Logger, settings ...AutomationSettingsReader) *Service {
 	var automationSettings AutomationSettingsReader
@@ -105,6 +128,9 @@ func NewService(repo Repository, apSvc APService, logger *slog.Logger, settings 
 	}
 	return &Service{repo: repo, apSvc: apSvc, logger: logger, automationSettings: automationSettings}
 }
+
+// SetPayables says who records the payments of a batch.
+func (s *Service) SetPayables(payables APService) { s.apSvc = payables }
 
 func (s *Service) SetExecutionEnqueuer(enqueuer ExecutionEnqueuer) {
 	if s != nil {
@@ -463,6 +489,9 @@ func (s *Service) SubmitBatch(ctx context.Context, companyID, batchID, proposerI
 	if len(items) == 0 {
 		return PaymentBatch{}, errors.New("cannot submit an empty payment batch")
 	}
+	if slices.ContainsFunc(items, func(item PaymentBatchItem) bool { return item.APInvoiceID == nil && item.Status == "ACTIVE" }) {
+		return PaymentBatch{}, ErrItemWithoutInvoice
+	}
 	// Recompute from ACTIVE rows immediately before entering review so the
 	// approval queue never displays a caller-supplied aggregate.
 	batch, err = s.repo.UpdatePaymentBatchTotal(ctx, PaymentBatchTotalUpdate{ID: batchID})
@@ -699,8 +728,10 @@ func (s *Service) validateExportDuties(ctx context.Context, batch PaymentBatch, 
 	return automation.ValidatePaymentDutySeparation(settings, batch.ProposedBy, *batch.ApprovedBy, actorID)
 }
 
-// SettleBatch confirms the bank settlement and allocates AP invoices.
-func (s *Service) SettleBatch(ctx context.Context, companyID, batchID, actorID int64) (PaymentBatch, error) {
+// SettleBatch confirms that the bank paid an exported batch on a day, and records a payment for
+// each supplier. If one of them fails, the batch stays exported, and confirming it again records
+// only what is missing.
+func (s *Service) SettleBatch(ctx context.Context, companyID, batchID, actorID int64, paidAt time.Time) (PaymentBatch, error) {
 	if companyID <= 0 || batchID <= 0 || actorID <= 0 {
 		return PaymentBatch{}, errCompanyScopeRequired
 	}
@@ -717,19 +748,35 @@ func (s *Service) SettleBatch(ctx context.Context, companyID, batchID, actorID i
 	if batch.Status != "EXPORTED" {
 		return PaymentBatch{}, errors.New("only exported batches can be settled")
 	}
+	if s.apSvc == nil {
+		return PaymentBatch{}, errors.New("treasury: payables are not configured")
+	}
+	day := func(t time.Time) string { return t.Format(time.DateOnly) }
+	if paidAt.IsZero() {
+		paidAt = time.Now()
+	}
+	if day(paidAt) > day(time.Now()) || batch.ExportedAt != nil && day(paidAt) < day(batch.ExportedAt.Local()) {
+		return PaymentBatch{}, ErrSettlementDay
+	}
 	items, err := s.repo.ListPaymentBatchItems(ctx, batchID)
 	if err != nil {
 		return PaymentBatch{}, err
 	}
-	if s.apSvc != nil {
-		for _, item := range items {
-			if item.APInvoiceID == nil {
-				continue
-			}
-			if err := s.apSvc.MarkInvoicePaid(ctx, *item.APInvoiceID, batchID, item.Amount); err != nil {
-				s.logError("failed to mark AP invoice as paid", err)
-				return PaymentBatch{}, fmt.Errorf("failed to allocate AP payment for item %d: %w", item.ID, err)
-			}
+	bySupplier := map[int64][]PaymentBatchItem{}
+	for _, item := range items {
+		if item.Status != "ACTIVE" {
+			continue
+		}
+		if item.APInvoiceID == nil { // of a batch from before they were refused
+			return PaymentBatch{}, fmt.Errorf("item %d: %w", item.ID, ErrItemWithoutInvoice)
+		}
+		bySupplier[item.SupplierID] = append(bySupplier[item.SupplierID], item)
+	}
+	for _, supplier := range slices.Sorted(maps.Keys(bySupplier)) {
+		if err := s.apSvc.RecordBatchPayment(ctx, SupplierPayment{CompanyID: companyID, BatchID: batchID, SupplierID: supplier, ActorID: actorID, Number: fmt.Sprintf("PAY-BATCH-%d-%d", batchID, supplier),
+			Reference: batch.ReferenceCode, Currency: batch.Currency, PaidAt: paidAt, SourceBankAccountID: batch.SourceBankAccountID, Items: bySupplier[supplier]}); err != nil {
+			s.logError("failed to record the payment of a batch", err)
+			return PaymentBatch{}, fmt.Errorf("failed to record the payment to supplier %d: %w", supplier, err)
 		}
 	}
 	return s.repo.UpdatePaymentBatchSettlement(ctx, PaymentBatchSettlementUpdate{ID: batchID, SettledBy: int64Ptr(actorID)})

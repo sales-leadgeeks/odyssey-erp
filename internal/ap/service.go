@@ -722,7 +722,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 			if current.Status != APStatusPosted {
 				return ErrInvalidStatus
 			}
-			if current.InBatch {
+			if current.InBatch && input.BatchID == 0 {
 				return ErrInPaymentBatch
 			}
 		}
@@ -731,7 +731,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 		deductions, withheld := make([]tax.Deduction, len(allocations)), []procurement.AccountAmount{}
 		if s.tax != nil {
 			for i, alloc := range allocations {
-				d, err := s.tax.Deduct(ctx, tx.PGXTx(), tax.SupplierPayment{InvoiceID: alloc.APInvoiceID, PaidAt: input.PaidAt, Cash: invoiceTotals[alloc.APInvoiceID], Rate: paymentRate})
+				d, err := s.tax.Deduct(ctx, tx.PGXTx(), tax.SupplierPayment{InvoiceID: alloc.APInvoiceID, PaidAt: input.PaidAt, Cash: invoiceTotals[alloc.APInvoiceID], Rate: paymentRate, Left: input.BatchID != 0})
 				if err != nil {
 					return err
 				}
@@ -810,7 +810,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 			return nil
 		}
 		return s.integration.HandleAPPaymentPosted(ctx, tx.PGXTx(), procurement.APPaymentPostedEvent{
-			ID: paymentID, Number: input.Number, APInvoiceID: allocationInvoiceID, BaseAmount: moneyFloat(paymentVal.BaseAmount), Withheld: withheld, PaidAt: input.PaidAt, PostedBy: input.CreatedBy,
+			ID: paymentID, Number: input.Number, APInvoiceID: allocationInvoiceID, BaseAmount: moneyFloat(paymentVal.BaseAmount), Withheld: withheld, CashAccountID: input.CashAccountID, PaidAt: input.PaidAt, PostedBy: input.CreatedBy,
 		})
 	})
 	if err != nil {

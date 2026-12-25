@@ -47,10 +47,11 @@ type APPaymentPostedEvent struct {
 	Number      string
 	APInvoiceID int64
 	// BaseAmount is the money in the base currency.
-	BaseAmount float64
-	Withheld   []AccountAmount // for tax, in the base currency; the supplier is owed that less, too
-	PaidAt     time.Time
-	PostedBy   int64
+	BaseAmount    float64
+	CashAccountID int64           // where the money left, 0 for the account of all payments
+	Withheld      []AccountAmount // for tax, in the base currency; the supplier is owed that less, too
+	PaidAt        time.Time
+	PostedBy      int64
 }
 
 // AccountAmount is an amount for an account.

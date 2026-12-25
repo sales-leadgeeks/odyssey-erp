@@ -561,7 +561,17 @@ func TestServiceSubmitBatchRequiresProposerAndItems(t *testing.T) {
 	if _, err := svc.ApproveBankAccount(ctx, 1, account.ID, 43); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 0); err != nil {
+	bare, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SubmitBatch(ctx, 1, batch.ID, 44); !errors.Is(err, treasury.ErrItemWithoutInvoice) {
+		t.Fatalf("nothing would be booked for a payment without an invoice: %v", err)
+	}
+	if err := svc.RemoveBatchItem(ctx, 1, batch.ID, bare.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 99); err != nil {
 		t.Fatal(err)
 	}
 	submitted, err := svc.SubmitBatch(ctx, 1, batch.ID, 44)
@@ -637,8 +647,10 @@ func TestServiceExportBatchRejectsRevisionChangedDuringEncoding(t *testing.T) {
 
 type mockAP struct{ paid []int64 }
 
-func (m *mockAP) MarkInvoicePaid(_ context.Context, invoiceID, _ int64, _ treasury.Amount) error {
-	m.paid = append(m.paid, invoiceID)
+func (m *mockAP) RecordBatchPayment(_ context.Context, payment treasury.SupplierPayment) error {
+	for _, item := range payment.Items {
+		m.paid = append(m.paid, *item.APInvoiceID)
+	}
 	return nil
 }
 
@@ -676,7 +688,7 @@ func TestServiceSettleBatch(t *testing.T) {
 	_, _ = svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "300", 99)
 	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "EXPORTED"})
 
-	settled, err := svc.SettleBatch(ctx, 1, batch.ID, 47)
+	settled, err := svc.SettleBatch(ctx, 1, batch.ID, 47, time.Now())
 	if err != nil || settled.Status != "SETTLED" {
 		t.Fatalf("expected settled batch, batch=%+v err=%v", settled, err)
 	}

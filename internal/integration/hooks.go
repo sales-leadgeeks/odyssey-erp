@@ -456,7 +456,7 @@ func (h *Hooks) HandleAPPaymentPosted(ctx context.Context, tx pgx.Tx, evt procur
 	if evt.PaidAt.IsZero() {
 		return errors.New("integration: AP payment date required")
 	}
-	return h.postPair(ctx, tx, document{"PROCUREMENT.AP_PAYMENT", fmt.Sprintf("APPAY:%d", evt.ID), "AP Payment " + evt.Number, ownerOfAPPayment, evt.ID}, evt.PaidAt, evt.PostedBy, evt.BaseAmount, "AP", "ap.payment.ap", "ap.payment.cash", evt.Withheld...)
+	return h.postPair(ctx, tx, document{"PROCUREMENT.AP_PAYMENT", fmt.Sprintf("APPAY:%d", evt.ID), "AP Payment " + evt.Number, ownerOfAPPayment, evt.ID}, evt.PaidAt, evt.PostedBy, evt.BaseAmount, "AP", "ap.payment.ap", "ap.payment.cash", evt.CashAccountID, evt.Withheld...)
 }
 
 // CreateARPaymentJournalTx posts the money a customer paid. The difference to
@@ -466,12 +466,13 @@ func (h *Hooks) CreateARPaymentJournalTx(ctx context.Context, tx pgx.Tx, payment
 	if err != nil {
 		return err
 	}
-	return h.postPair(ctx, tx, document{"AR.PAYMENT", fmt.Sprintf("ARPAY:%d", payment.ID), "AR Payment " + payment.Number, ownerOfARPayment, payment.ID}, payment.PaidAt, payment.CreatedBy, amount, "AR", "ar.payment.cash", "ar.payment.ar")
+	return h.postPair(ctx, tx, document{"AR.PAYMENT", fmt.Sprintf("ARPAY:%d", payment.ID), "AR Payment " + payment.Number, ownerOfARPayment, payment.ID}, payment.PaidAt, payment.CreatedBy, amount, "AR", "ar.payment.cash", "ar.payment.ar", 0)
 }
 
-// postPair posts one amount from one mapped account to another. More credits are debited to
+// postPair posts one amount from one mapped account to another; credit names the second instead,
+// unless it is 0. More credits are debited to
 // the first account as well.
-func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.Time, actorID int64, amount float64, module, debitKey, creditKey string, more ...procurement.AccountAmount) error {
+func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.Time, actorID int64, amount float64, module, debitKey, creditKey string, credit int64, more ...procurement.AccountAmount) error {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
 		return err
@@ -487,9 +488,10 @@ func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.T
 	if err != nil {
 		return err
 	}
-	credit, err := h.resolveAccount(ctx, module, creditKey)
-	if err != nil {
-		return err
+	if credit == 0 {
+		if credit, err = h.resolveAccount(ctx, module, creditKey); err != nil {
+			return err
+		}
 	}
 	company, err := h.companyOf(ctx, tx, d.owner, d.id)
 	if err != nil {

@@ -238,6 +238,9 @@ type CreateAPPaymentInput struct {
 	Note        string
 	CreatedBy   int64
 	Allocations []PaymentAllocationInput
+
+	BatchID       int64 // the payment batch that paid it: the money has left
+	CashAccountID int64 // it left, if that is not the account for all payments
 }
 
 // PaymentAllocationInput for allocating payment to invoices.

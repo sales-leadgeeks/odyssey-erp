@@ -36,6 +36,19 @@ JOIN (SELECT 'AR_INVOICE' AS source_type, id, voided_at FROM ar_invoices
 WHERE l.source_type LIKE '%_CANCEL' AND i.voided_at::date > a.end_date;
 ```
 
+## Before payment batches are confirmed
+
+Confirming an exported batch (`POST /finance/treasury/batches/{id}/settle`) booked nothing in
+earlier releases. Look for batches that were confirmed and whose invoices are still open, and
+record their payments by hand. Batches with payments that name no invoice are refused now.
+
+```sql
+SELECT b.company_id, b.reference_code, b.status, t.id AS item, t.amount, i.number
+FROM treasury_payment_batches b JOIN treasury_payment_batch_items t ON t.batch_id = b.id AND t.status = 'ACTIVE'
+LEFT JOIN ap_invoices i ON i.id = t.ap_invoice_id
+WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED', 'EXPORTED') AND i.id IS NULL);
+```
+
 ## Accounts that automatic postings need
 
 `/accounting/account-mappings` lists all of them with those that are missing. New since `v0.10`:

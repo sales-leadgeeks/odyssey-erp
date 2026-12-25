@@ -626,3 +626,57 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"JASA 200 PPh23", "SEWA 1000 PPh4(2)"}, lines)
 }
+
+// TestABatchPaidAtTheBankIsBooked: confirming an exported batch records a payment for each
+// supplier, from the account of the bank, with its tax, and once.
+func TestABatchPaidAtTheBankIsBooked(t *testing.T) {
+	w := newWithheld(t)
+	b := w.batch("IDR")
+	bank := w.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Bank','ASSET') RETURNING id`, "BANK"+w.suffix[8:])
+	w.exec(`UPDATE bank_accounts SET gl_account_id=$2 WHERE id=$1`, b.account, bank)
+	services, goods := w.bill("IDR", "1000000", "110000", w.kind), w.bill("IDR", "500000", "0", 0)
+	_, err := b.add(services, "1090000")
+	require.NoError(t, err)
+	_, err = b.add(goods, "300000")
+	require.NoError(t, err)
+	settle := func(who *sweepClient, day string) (int, string) {
+		answer := who.sendAs("application/json", http.MethodPost, fmt.Sprintf("/finance/treasury/batches/%d/settle", b.id), fmt.Sprintf(`{"paid_at":%q}`, day))
+		return answer.Code, answer.Body.String()
+	}
+	now := time.Now()
+	today := now.Format(time.DateOnly)
+	code, body := settle(w.clerk, today)
+	require.Equal(t, http.StatusBadRequest, code, "it was not exported")
+	w.exec(`UPDATE treasury_payment_batches SET status='EXPORTED',exported_at=NOW() WHERE id=$1`, b.id)
+	for _, day := range []string{now.AddDate(0, 0, 1).Format(time.DateOnly), now.AddDate(0, 0, -1).Format(time.DateOnly)} {
+		code, body = settle(w.clerk, day)
+		require.Equal(t, http.StatusBadRequest, code)
+		require.Contains(t, body, "between the day it was exported and today")
+	}
+	other, _, _ := w.httpSuite.company("B")
+	_, stranger := w.everything("stranger", other)
+	code, _ = settle(stranger, today)
+	require.NotEqual(t, http.StatusOK, code)
+	require.Equal(t, "POSTED - POSTED -", w.state(services)+" "+w.state(goods))
+
+	// The tax cannot be recorded at first: nothing is confirmed until it can.
+	w.exec(`UPDATE suppliers SET tax_id='' WHERE id=$1`, w.supplier)
+	code, body = settle(w.clerk, today)
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Contains(t, body, "tax number of the supplier")
+	require.Equal(t, "EXPORTED", w.text(`SELECT status FROM treasury_payment_batches WHERE id=$1`, b.id))
+	w.exec(`UPDATE suppliers SET tax_id='0123456789012345' WHERE id=$1`, w.supplier)
+	for range 2 {
+		code, body = settle(w.clerk, "")
+		require.Equal(t, http.StatusOK, code, body)
+	}
+	require.Equal(t, "PAID 1110000.00 20000.00 POSTED 300000.00 0.00", w.state(services)+" "+w.state(goods))
+	require.Equal(t, "AP -200000 cash 0 tax -20000; 20000 of 1000000, 0", w.books())
+	require.EqualValues(t, -1390000, w.balance(bank), "from the account of the bank")
+	require.Equal(t, "SETTLED 1", w.text(`SELECT b.status||' '||(SELECT COUNT(*) FROM ap_payments WHERE supplier_id=$2) FROM treasury_payment_batches b WHERE b.id=$1`, b.id, w.supplier))
+	w.pay(goods, "200000")
+	require.Equal(t, "PAID 500000.00 0.00", w.state(goods), "the rest is no longer in a batch")
+	payment := w.id(`SELECT id FROM ap_payments WHERE number LIKE 'PAY-BATCH-%' AND supplier_id=$1`, w.supplier)
+	require.Equal(t, http.StatusSeeOther, w.clerk.do(http.MethodPost, fmt.Sprintf("/finance/ap/payment-reversals/%d", payment), url.Values{"day": {today}, "reason": {"returned"}}, nil).Code)
+	require.EqualValues(t, 0, w.balance(bank), "and back")
+}

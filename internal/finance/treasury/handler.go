@@ -3,8 +3,10 @@ package treasury
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -306,7 +308,19 @@ func (h *Handler) SettleBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	batch, err := h.service.SettleBatch(r.Context(), identity.CompanyID, batchID, identity.UserID)
+	var payload struct {
+		PaidAt string `json:"paid_at"` // today if it is missing
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
+		writeTreasuryError(w, http.StatusBadRequest, shared.ErrInvalidInput)
+		return
+	}
+	paidAt, err := shared.DayOr(payload.PaidAt, time.Now())
+	if err != nil {
+		writeTreasuryError(w, http.StatusBadRequest, err)
+		return
+	}
+	batch, err := h.service.SettleBatch(r.Context(), identity.CompanyID, batchID, identity.UserID, paidAt)
 	if err != nil {
 		writeTreasuryError(w, http.StatusBadRequest, err)
 		return
