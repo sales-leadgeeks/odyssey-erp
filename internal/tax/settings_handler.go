@@ -29,6 +29,7 @@ type SettingsHandler struct {
 func (h *Handler) OfferSettings(repo *Repository) { h.settings = &SettingsHandler{repo: repo, h: h} }
 
 func (s *SettingsHandler) mountRoutes(r chi.Router) {
+	s.mountCoretax(r)
 	r.With(s.h.rbac.RequireAny(shared.PermTaxView, shared.PermTaxConfigManage)).Get("/settings", func(w http.ResponseWriter, r *http.Request) { s.page(w, r, nil) })
 	r.Group(func(r chi.Router) {
 		r.Use(s.h.rbac.RequireAny(shared.PermTaxConfigManage))
@@ -100,7 +101,7 @@ func (s *SettingsHandler) page(w http.ResponseWriter, r *http.Request, problem e
 	for _, permission := range granted {
 		manages = manages || permission == shared.PermTaxConfigManage
 	}
-	data := map[string]any{"Settings": settings, "AccountChoices": accounts, "Categories": Categories, "Manages": manages, "Shares": manages && mdshared.ScopeFrom(ctx).Shared,
+	data := map[string]any{"Settings": settings, "AccountChoices": accounts, "Categories": Categories, "TransactionCodes": TransactionCodes, "Manages": manages, "Shares": manages && mdshared.ScopeFrom(ctx).Shared,
 		"User": taxActorID(r), "Today": time.Now().Format(time.DateOnly), "Form": url.Values{}, "Lines": []RuleLine{{}}, "Blank": RuleLine{}}
 	if len(settings.Identities) > 0 { // what is there now, so that a new address keeps the rest
 		now := settings.Identities[0]
@@ -108,6 +109,10 @@ func (s *SettingsHandler) page(w http.ResponseWriter, r *http.Request, problem e
 		if now.Retail {
 			form.Set("retail_in_total", "1")
 		}
+		if now.Coretax {
+			form.Set("coretax_numbers", "1")
+		}
+		form.Set("transaction_code", now.TransactionCode)
 		data["Form"] = form
 	}
 	status := http.StatusOK
@@ -155,7 +160,7 @@ func (s *SettingsHandler) setIdentity(r *http.Request, company, actor int64) err
 	if err != nil {
 		return err
 	}
-	return s.repo.SetIdentity(r.Context(), company, actor, Identity{LegalName: r.PostFormValue("legal_name"), NPWP: r.PostFormValue("npwp"), NITKU: r.PostFormValue("nitku"), PKP: r.PostFormValue("pkp"), Address: r.PostFormValue("address"), From: day, Retail: r.PostFormValue("retail_in_total") != ""})
+	return s.repo.SetIdentity(r.Context(), company, actor, Identity{LegalName: r.PostFormValue("legal_name"), NPWP: r.PostFormValue("npwp"), NITKU: r.PostFormValue("nitku"), PKP: r.PostFormValue("pkp"), Address: r.PostFormValue("address"), From: day, Retail: r.PostFormValue("retail_in_total") != "", Coretax: r.PostFormValue("coretax_numbers") != "", TransactionCode: r.PostFormValue("transaction_code")})
 }
 
 func (s *SettingsHandler) setAccount(r *http.Request, company, actor int64) error {

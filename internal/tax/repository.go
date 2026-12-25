@@ -120,8 +120,8 @@ func (r *Repository) captureOnce(ctx context.Context, sourceID, actorID int64, q
 		if s.companyID <= 0 || s.counterpartyTaxID == "" && !retail || !known {
 			return ErrConfiguration
 		}
-		var identity int64
-		if err := tx.QueryRow(ctx, `SELECT id FROM company_tax_identities WHERE company_id=$1 AND effective_from<=$2::date AND (effective_to IS NULL OR effective_to >= $2::date) AND (retail_in_total OR NOT $3)`, s.companyID, s.postedAt, retail).Scan(&identity); err != nil {
+		var coretax bool
+		if err := tx.QueryRow(ctx, `SELECT coretax_numbers FROM company_tax_identities WHERE company_id=$1 AND effective_from<=$2::date AND (effective_to IS NULL OR effective_to >= $2::date) AND (retail_in_total OR NOT $3)`, s.companyID, s.postedAt, retail).Scan(&coretax); err != nil {
 			return ErrConfiguration
 		}
 		periodID, err := ensurePeriod(ctx, tx, s.companyID, s.postedAt)
@@ -140,10 +140,9 @@ func (r *Repository) captureOnce(ctx context.Context, sourceID, actorID int64, q
 			return ErrConfiguration
 		}
 		taxNumber := s.number
-		if retail {
-			taxNumber = ""
-		}
-		if s.direction == "OUTPUT" && !retail {
+		if retail || coretax && s.direction == "OUTPUT" {
+			taxNumber = "" // Coretax gives it, if it has one
+		} else if s.direction == "OUTPUT" {
 			err = tx.QueryRow(ctx, `UPDATE tax_invoice_number_ranges SET next_number=next_number+1 WHERE id=(SELECT id FROM tax_invoice_number_ranges WHERE company_id=$1 AND effective_from<=$2::date AND (effective_to IS NULL OR effective_to >= $2::date) AND next_number<=range_end ORDER BY effective_from DESC,id FOR UPDATE LIMIT 1) RETURNING prefix||LPAD((next_number-1)::text,`+writtenDigits+`,'0')`, s.companyID, s.postedAt).Scan(&taxNumber)
 			if err != nil {
 				return ErrConfiguration
@@ -170,7 +169,7 @@ func (r *Repository) captureOnce(ctx context.Context, sourceID, actorID int64, q
 			}
 		}
 		if s.sourceType == "AR_INVOICE" {
-			_, err = tx.Exec(ctx, `UPDATE ar_invoices SET tax_document_id=$2,faktur_number=$3,faktur_issue_date=$4,buyer_tax_id=$5,faktur_taxable_base=$6,faktur_vat_amount=$7,faktur_status='ISSUED',tax_code_id=$8 WHERE id=$1`, s.sourceID, result.ID, taxNumber, s.postedAt, s.counterpartyTaxID, s.base, s.vat, taxCodeID)
+			_, err = tx.Exec(ctx, `UPDATE ar_invoices SET tax_document_id=$2,faktur_number=NULLIF($3,''),faktur_issue_date=$4,buyer_tax_id=$5,faktur_taxable_base=$6,faktur_vat_amount=$7,faktur_status='ISSUED',tax_code_id=$8 WHERE id=$1`, s.sourceID, result.ID, taxNumber, s.postedAt, s.counterpartyTaxID, s.base, s.vat, taxCodeID)
 			if err != nil {
 				return err
 			}
@@ -621,6 +620,12 @@ func (r *Repository) LockPeriod(ctx context.Context, companyID, periodID, actorI
 		}
 		if missing {
 			return ErrUnrecorded
+		}
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM v_tax_document_status d WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND d.status='ISSUED' AND d.tax_number IS NULL)`, companyID, periodID).Scan(&missing); err != nil {
+			return err
+		}
+		if missing {
+			return ErrNoNumber
 		}
 		// Money that a provider has paid out is booked on the day that it left, with the tax
 		// withheld from it.

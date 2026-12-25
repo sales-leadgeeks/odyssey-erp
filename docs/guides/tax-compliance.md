@@ -141,6 +141,37 @@ immutable export before a zero-difference GL recap is locked. This deterministic
 contract test does not replace the official DJP XSD/converter and Coretax
 staging/import evidence below.
 
+### Tax invoices for Coretax
+
+`/tax/coretax` (not under `v0.10-core`) writes the file that Coretax imports for output tax
+invoices, and takes the numbers that it gives. It replaces "Export Coretax XML", whose
+format is our own and cannot be imported; that button is left under `v0.10-core` only.
+
+1. **Template.** Somebody who may change what companies share downloads the sample XML (or
+   its XSD) for *faktur pajak keluaran* from the tax office, uploads it with its address and
+   the VAT rate that it writes, and somebody else reviews it. A file with other elements, or
+   in another order, than the program writes is refused: the program needs a change then. No
+   file can be written without a reviewed template. The structure in the program comes from
+   public descriptions and was not compared with the official file yet, so that comparison
+   is the first thing to do.
+2. **Numbers.** Choose "Coretax gives the numbers" with the identity of the company in the
+   tax settings, from a day on. Invoices from that day use no number from a range of ours.
+   The usual transaction code is chosen there, 04 at first.
+3. **Complete.** The page lists the invoices of a tax period that wait for a number, with
+   what is missing: identity, NITKU and country of the buyer; codes of units; a description
+   for an invoice without lines. Goods have the general code 000000 unless another one is
+   entered, and are goods unless they are said to be a service.
+4. **File.** It takes the complete invoices that are in no file yet, up to 1,000. If
+   Coretax refuses it, withdraw it with the reason, and its invoices go into the next one.
+5. **Numbers back.** Paste a line for each invoice: our number, a tab or semicolon, that of
+   Coretax. All lines are stored or none, and each wrong one is named. A tax period cannot be
+   locked while an output invoice has no number.
+
+A line at 11% is written with a base of 11/12 of its price at 12%, as the template asks for;
+the rate comes from the template and that of the line from the invoice. Codes 07 and 08, lines
+without VAT, replacements and returns are entered in Coretax itself; the numbers of invoices
+that were made there are entered here in the same way. Withholding slips have no file yet.
+
 ### Release gate
 
 Structural validation is not proof that DJP will accept a file. For every schema

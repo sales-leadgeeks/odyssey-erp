@@ -21,14 +21,7 @@ Kegiatan 0030, Lainnya 0033), `Price`, `Qty`, `TotalDiscount`, `TaxBase`, `Other
 
 Returns, BPPU and BPNR: no description was reachable.
 
-## Steps
+## State
 
-1. A page for export schemas: upload the official file, its version, address and SHA-256; a second person reviews it.
-2. What an invoice needs and we do not have: NITKU and kind of document of customers, country as alpha-3, code of goods
-   and services for products, code of the tax office for units, transaction code of an invoice (04 or 01 by default per
-   company, others by hand).
-3. Write the file for output invoices from the lines of the invoice, 1,000 at a time; numbers are given by Coretax, so
-   they are entered or imported afterwards instead of taken from a range.
-4. Validate against the uploaded schema if it is an XSD (`xmllint` is not in the image: compare the tree with the sample
-   file), refuse otherwise.
-5. Returns and withholding slips once their files are at hand.
+Built for output invoices (`internal/tax/coretax_*.go`). Open: returns and withholding slips (F-82), once their files are
+at hand. `sameTemplate` compares an uploaded file with what the program writes.

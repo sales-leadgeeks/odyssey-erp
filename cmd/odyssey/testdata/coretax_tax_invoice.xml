@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Not an official file: the elements that a template is expected to have, for the tests. -->
+<TaxInvoiceBulk xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="TaxInvoice.xsd">
+  <TIN/>
+  <ListOfTaxInvoice>
+    <TaxInvoice>
+      <TaxInvoiceDate/><TaxInvoiceOpt/><TrxCode/><AddInfo/><CustomDoc/><CustomDocMonthYear/><RefDesc/><FacilityStamp/><SellerIDTKU/>
+      <BuyerTin/><BuyerDocument/><BuyerCountry/><BuyerDocumentNumber/><BuyerName/><BuyerAdress/><BuyerEmail></BuyerEmail><BuyerIDTKU/>
+      <ListOfGoodService>
+        <GoodService><Opt/><Code/><Name/><Unit/><Price/><Qty/><TotalDiscount/><TaxBase/><OtherTaxBase/><VATRate/><VAT/><STLGRate/><STLG/></GoodService>
+      </ListOfGoodService>
+    </TaxInvoice>
+  </ListOfTaxInvoice>
+</TaxInvoiceBulk>

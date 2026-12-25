@@ -214,8 +214,8 @@ func TestATableFromItsRecipeToTheClosedOrder(t *testing.T) {
 
 			trace := f.page(f.reader, "/mrp/genealogy?lot=new")
 			require.Contains(t, trace, "T0, T1", "the lots that this paint went into")
-			require.NotContains(t, f.page(f.reader, "/mrp/genealogy?lot=OLD"), "T0")
-			require.NotContains(t, f.page(f.stranger, "/mrp/genealogy?lot=NEW"), "T0")
+			require.NotContains(t, f.page(f.reader, "/mrp/genealogy?lot=OLD"), "T0, T1") // a token can contain T0
+			require.NotContains(t, f.page(f.stranger, "/mrp/genealogy?lot=NEW"), "T0, T1")
 			require.Equal(t, "application/json", f.reader.do(http.MethodGet, "/mrp/genealogy", nil, nil).Header().Get("Content-Type"), "programs that do not say what they accept")
 
 			// An order that made nothing is cancelled.

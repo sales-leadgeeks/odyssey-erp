@@ -203,6 +203,7 @@ var pathRecords = map[string]string{
 	"/settings/integrations/{id}":                           ownedBy("connector_connections"),
 	"/tax/documents/{id}":                                   ownedBy("tax_documents"),
 	"/tax/periods/{id}":                                     ownedBy("tax_periods"),
+	"/tax/coretax/files/{id}":                               ownedBy("tax_invoice_files"),
 	"/tax/settings/identity/{id}":                           ownedBy("company_tax_identities"),
 	"/tax/settings/account/{id}":                            ownedBy("tax_account_mappings"),
 	"/tax/settings/ranges/{id}":                             ownedBy("tax_invoice_number_ranges"),
@@ -241,6 +242,7 @@ var otherPaths = map[string]string{
 	"/masterdata/taxes/{id}":                           "see branches",
 	"/masterdata/units/{id}":                           "see branches",
 	"/masterdata/warehouses/{id}":                      "see branches",
+	"/tax/coretax/templates/{id}":                      "files of the tax office, which companies share; tax asks for the right to change what they share",
 	"/tax/settings/rules/{id}":                         "rules, which companies share; tax asks for the right to change what they share",
 	"/mrp/gates/{gateType}":                            "a word",
 	"/projects/workspace/{id}/members/{memberID}":      "a user; the project before it is checked",
@@ -495,6 +497,10 @@ var recordForms = []recordForm{
 	}},
 	{"/tax", []string{"tax"}, map[string]string{
 		"account_id":     ownedBy("accounts"),
+		"customer_id":    ownedBy("customers"),
+		"invoice_id":     ownedThrough("ar_invoices", "customer_id", "customers"),
+		"period_id":      ownedBy("tax_periods"),
+		"product_id":     ownedBy("products"),
 		"replacement_id": ownedBy("tax_documents"),
 	}},
 	{"/variance", []string{"variance"}, map[string]string{
@@ -526,6 +532,7 @@ var otherFields = map[string]string{
 	"base_period_id":      "the calendar, which companies share: a period exists once by its dates",
 	"compare_period_id":   "see base_period_id",
 
+	"tax unit_id":                               "units, which companies share; tax asks for the right to change what they share",
 	"accounting/journals period_id":             "see base_period_id",
 	"ap source_id":                              "by source_type; ap checks the document",
 	"app branch_id":                             "checked with the company it is selected with",

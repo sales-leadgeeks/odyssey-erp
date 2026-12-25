@@ -39,6 +39,8 @@
                 </div>
                 <label class="check mt-4"><input class="check__input" type="checkbox" name="retail_in_total" value="1"{{ if $form.Get "retail_in_total" }} checked{{ end }}><span>Penjualan di kasir dilaporkan gabungan, tanpa faktur per pembeli / Sales at the till are reported in total, without an invoice for each buyer</span></label>
                 <p class="text-muted">Tanyakan kepada konsultan pajak apakah perusahaan ini boleh melakukannya. / Ask the tax adviser whether this company may do so.</p>
+                <label class="check mt-4"><input class="check__input" type="checkbox" name="coretax_numbers" value="1"{{ if $form.Get "coretax_numbers" }} checked{{ end }}><span>Coretax memberi nomor faktur; nomor di bawah tidak dipakai / Coretax gives the numbers of tax invoices; those below are not used</span></label>
+                <div class="form-grid mt-4"><div class="form-group"><label class="form-label" for="transaction_code">Kode transaksi yang biasa / The usual transaction code</label><select class="form-select" id="transaction_code" name="transaction_code">{{ range .Data.TransactionCodes }}<option{{ if eq . (or ($form.Get "transaction_code") "04") }} selected{{ end }}>{{ . }}</option>{{ end }}</select></div></div>
                 <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
             </form>
             {{ end }}

@@ -19,8 +19,10 @@ var (
 	// has been voided since.
 	ErrNotPosted = errors.New("tax: source document is not posted")
 	// ErrUnrecorded refuses to lock a period with documents that have no tax record.
-	ErrUnrecorded    = errors.New("tax: posted documents have no tax record")
-	ErrUnsettled     = errors.New("tax: paid settlements are not booked")
+	ErrUnrecorded = errors.New("tax: posted documents have no tax record")
+	ErrUnsettled  = errors.New("tax: paid settlements are not booked")
+	// ErrNoNumber refuses to lock a period with output invoices whose number Coretax has not given yet.
+	ErrNoNumber      = errors.New("tax: output invoices have no number")
 	ErrPeriodNotOver = errors.New("tax: period is not over")
 	ErrNotIssued     = errors.New("tax: document is cancelled or replaced")
 	// ErrStillRecording says that the worker goes on with a long list.
@@ -31,6 +33,7 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrPeriodLocked, "The tax period of this document is locked, so it cannot be voided or changed. Correct it with a credit or debit note in an open period.")
 	shared.RegisterUserSafeMessage(ErrConfiguration, "The tax settings are not complete: tax numbers of both parties, tax code, account and, for sales, a number range.")
 	shared.RegisterUserSafeMessage(ErrUnrecorded, "Ada dokumen tanpa catatan pajak pada periode ini; lihat daftarnya di atas dan lengkapi pengaturannya / This period has documents without a tax record; see the list above and complete the settings they need")
+	shared.RegisterUserSafeMessage(ErrNoNumber, "Ada faktur keluaran yang belum punya nomor dari Coretax; masukkan nomornya di halaman faktur pajak Coretax / Output invoices have no number from Coretax yet; enter them on the page of tax invoices for Coretax")
 	shared.RegisterUserSafeMessage(ErrUnsettled, "Ada pembayaran yang sudah keluar melalui penyedia tetapi belum dibukukan; selesaikan dahulu di operasi pembayaran / Money that left through a provider has not been booked yet; deal with it under payment operations first")
 	shared.RegisterUserSafeMessage(ErrPeriodNotOver, "Periode ini belum berakhir / This period is not over yet")
 	shared.RegisterUserSafeMessage(ErrStillRecording, "Dokumen lain sudah dicatat; penjualan kasir masih dicatat di latar belakang. Lihat lagi beberapa menit lagi. / Other documents are recorded; sales at the till are still being recorded in the background. Look again in a few minutes.")

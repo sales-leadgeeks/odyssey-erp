@@ -101,6 +101,16 @@ before"), before anybody records new arrivals. Choose the accounts below first i
 | `pos.fee` | What the bank keeps of it | An arrival with a charge is refused |
 | `pos.difference` | What a drawer had too much or too little | A difference cannot be accepted, unless it was posted before |
 
+## Before tax invoices go to Coretax
+
+The site of the tax office could not be reached while this was built. Somebody with access downloads the
+sample XML for *faktur pajak keluaran* from
+<https://www.pajak.go.id/id/reformdjp/coretax/template-xml-dan-converter-excel-ke-xml> and uploads it on
+`/tax/coretax`. If the program refuses it, it names the elements that differ: that needs a change of the
+program, and no way around it. Then import a file with one invoice, and look at it in Coretax before
+sending more. Follow [Coretax schema validation](../guides/tax-staff-coretax-validation.md). For returns
+and withholding slips the official templates are needed first (backlog F-82).
+
 ## To confirm by the owner
 
 `.autopilot/DECISIONS.md` lists every decision that was made without the owner. Those marked

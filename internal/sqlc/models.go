@@ -1767,6 +1767,8 @@ type CompanyTaxIdentity struct {
 	CreatedBy         int64              `json:"created_by"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	RetailInTotal     bool               `json:"retail_in_total"`
+	CoretaxNumbers    bool               `json:"coretax_numbers"`
+	TransactionCode   string             `json:"transaction_code"`
 }
 
 type ComplianceDecision struct {
@@ -6062,6 +6064,16 @@ type TaxAuditEvent struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
+type TaxBuyerDetail struct {
+	CustomerID     int64              `json:"customer_id"`
+	IdentityKind   string             `json:"identity_kind"`
+	IdentityNumber string             `json:"identity_number"`
+	Nitku          string             `json:"nitku"`
+	Country        string             `json:"country"`
+	UpdatedBy      int64              `json:"updated_by"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
 type TaxCaptureOutbox struct {
 	ID          int64              `json:"id"`
 	SourceType  string             `json:"source_type"`
@@ -6131,6 +6143,13 @@ type TaxDocumentEvent struct {
 	OccurredAt            pgtype.Timestamptz `json:"occurred_at"`
 }
 
+type TaxDocumentNumber struct {
+	TaxDocumentID int64              `json:"tax_document_id"`
+	Number        string             `json:"number"`
+	EnteredBy     int64              `json:"entered_by"`
+	EnteredAt     pgtype.Timestamptz `json:"entered_at"`
+}
+
 type TaxExport struct {
 	ID          int64              `json:"id"`
 	CompanyID   int64              `json:"company_id"`
@@ -6159,6 +6178,37 @@ type TaxExportSchema struct {
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	XmlDeclaration     string             `json:"xml_declaration"`
 	IncludeSignElement bool               `json:"include_sign_element"`
+	CreatedBy          pgtype.Int8        `json:"created_by"`
+	VatRate            pgtype.Numeric     `json:"vat_rate"`
+}
+
+type TaxInvoiceDetail struct {
+	ArInvoiceID     int64       `json:"ar_invoice_id"`
+	TransactionCode pgtype.Text `json:"transaction_code"`
+	Description     string      `json:"description"`
+	Service         bool        `json:"service"`
+}
+
+type TaxInvoiceFile struct {
+	ID              int64              `json:"id"`
+	CompanyID       int64              `json:"company_id"`
+	TaxPeriodID     int64              `json:"tax_period_id"`
+	SchemaID        int64              `json:"schema_id"`
+	Content         string             `json:"content"`
+	Sha256          string             `json:"sha256"`
+	Invoices        int32              `json:"invoices"`
+	TaxableBase     pgtype.Numeric     `json:"taxable_base"`
+	VatAmount       pgtype.Numeric     `json:"vat_amount"`
+	CreatedBy       int64              `json:"created_by"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	WithdrawnBy     pgtype.Int8        `json:"withdrawn_by"`
+	WithdrawnAt     pgtype.Timestamptz `json:"withdrawn_at"`
+	WithdrawnReason pgtype.Text        `json:"withdrawn_reason"`
+}
+
+type TaxInvoiceFileDocument struct {
+	FileID        int64 `json:"file_id"`
+	TaxDocumentID int64 `json:"tax_document_id"`
 }
 
 type TaxInvoiceNumberRange struct {
@@ -6202,6 +6252,12 @@ type TaxPeriod struct {
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 }
 
+type TaxProductCode struct {
+	ProductID int64  `json:"product_id"`
+	Service   bool   `json:"service"`
+	Code      string `json:"code"`
+}
+
 type TaxRuleVersion struct {
 	ID             int64              `json:"id"`
 	RuleKind       string             `json:"rule_kind"`
@@ -6216,6 +6272,11 @@ type TaxRuleVersion struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	ShortenedBy    pgtype.Int8        `json:"shortened_by"`
 	PlannedTo      pgtype.Date        `json:"planned_to"`
+}
+
+type TaxUnitCode struct {
+	UnitID int64  `json:"unit_id"`
+	Code   string `json:"code"`
 }
 
 type TaxVatRate struct {

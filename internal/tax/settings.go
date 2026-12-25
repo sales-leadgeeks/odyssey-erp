@@ -33,6 +33,8 @@ type Identity struct {
 	From                                 time.Time
 	Until                                *time.Time
 	Retail                               bool // sales at the till are reported in total
+	Coretax                              bool // Coretax gives the numbers of tax invoices, and no range of ours
+	TransactionCode                      string
 }
 
 // NumberRange holds numbers for tax invoices.
@@ -132,7 +134,7 @@ func digits(text string, lengths ...int) string {
 
 // Settings reads the settings of a company, and the rules.
 func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings, err error) {
-	rows, err := r.pool.Query(ctx, `SELECT id,effective_from>CURRENT_DATE,legal_name,npwp,nitku,COALESCE(pkp_number,''),registered_address,effective_from,effective_to,retail_in_total FROM company_tax_identities WHERE company_id=$1 ORDER BY effective_from DESC`, companyID)
+	rows, err := r.pool.Query(ctx, `SELECT id,effective_from>CURRENT_DATE,legal_name,npwp,nitku,COALESCE(pkp_number,''),registered_address,effective_from,effective_to,retail_in_total,coretax_numbers,transaction_code FROM company_tax_identities WHERE company_id=$1 ORDER BY effective_from DESC`, companyID)
 	if err != nil {
 		return s, err
 	}
@@ -167,6 +169,7 @@ func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings,
 	rows, err = r.pool.Query(ctx, `SELECT missing FROM (
 		SELECT 1 AS place,'Identitas perusahaan / Identity of the company' AS missing WHERE NOT EXISTS (SELECT 1 FROM company_tax_identities WHERE company_id=$1 AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE))
 		UNION ALL SELECT 2,'Nomor faktur keluaran / Numbers for output tax invoices' WHERE NOT EXISTS (SELECT 1 FROM tax_invoice_number_ranges WHERE company_id=$1 AND next_number<=range_end AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE))
+			AND NOT EXISTS (SELECT 1 FROM company_tax_identities WHERE company_id=$1 AND coretax_numbers AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE))
 		UNION ALL SELECT 3,'Akun '||c||' / Account for '||c FROM UNNEST($2::text[]) c WHERE NOT EXISTS (SELECT 1 FROM tax_account_mappings WHERE company_id=$1 AND category=c AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE))
 		UNION ALL SELECT 4,'Aturan PPN yang sudah ditinjau / Reviewed VAT rule' WHERE (SELECT COUNT(DISTINCT t.tax_kind) FROM tax_codes t JOIN tax_rule_versions v ON v.id=t.rule_version_id WHERE t.tax_kind IN ('VAT_OUTPUT','VAT_INPUT') AND v.reviewed_at IS NOT NULL AND v.effective_from<=CURRENT_DATE AND (v.effective_to IS NULL OR v.effective_to>=CURRENT_DATE))<2
 		UNION ALL SELECT 5,'Akun '||m.category||' bukan akun pada pemetaan akun, '||a.code||' / The account for '||m.category||' is not that of the account mapping, '||a.code FROM tax_account_mappings m
@@ -252,6 +255,12 @@ func (r *Repository) SetIdentity(ctx context.Context, companyID, actorID int64, 
 	case in.From.IsZero():
 		return invalid("Isi tanggal mulai berlaku", "Enter the day from which it holds")
 	}
+	if in.TransactionCode == "" {
+		in.TransactionCode = "04"
+	}
+	if !slices.Contains(TransactionCodes, in.TransactionCode) {
+		return invalid("Pilih kode transaksi", "Choose the transaction code")
+	}
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		var before bool
 		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT retail_in_total FROM company_tax_identities WHERE company_id=$1 AND effective_from<$2::date ORDER BY effective_from DESC LIMIT 1),FALSE)`, companyID, in.From).Scan(&before); err != nil {
@@ -264,16 +273,16 @@ func (r *Repository) SetIdentity(ctx context.Context, companyID, actorID int64, 
 		if err != nil {
 			return err
 		}
-		args := []any{companyID, strings.TrimSpace(in.LegalName), npwp, nitku, strings.TrimSpace(in.PKP), strings.TrimSpace(in.Address), in.From, actorID, in.Retail}
+		args := []any{companyID, strings.TrimSpace(in.LegalName), npwp, nitku, strings.TrimSpace(in.PKP), strings.TrimSpace(in.Address), in.From, actorID, in.Retail, in.Coretax, in.TransactionCode}
 		if same != 0 {
-			_, err = tx.Exec(ctx, `UPDATE company_tax_identities SET legal_name=$2,npwp=$3,nitku=$4,pkp_number=NULLIF($5,''),registered_address=$6,effective_from=$7,created_by=$8,retail_in_total=$9 WHERE company_id=$1 AND effective_from=$7::date`, args...)
+			_, err = tx.Exec(ctx, `UPDATE company_tax_identities SET legal_name=$2,npwp=$3,nitku=$4,pkp_number=NULLIF($5,''),registered_address=$6,effective_from=$7,created_by=$8,retail_in_total=$9,coretax_numbers=$10,transaction_code=$11 WHERE company_id=$1 AND effective_from=$7::date`, args...)
 		} else {
-			_, err = tx.Exec(ctx, `INSERT INTO company_tax_identities(company_id,legal_name,npwp,nitku,pkp_number,registered_address,effective_from,created_by,retail_in_total) VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9)`, args...)
+			_, err = tx.Exec(ctx, `INSERT INTO company_tax_identities(company_id,legal_name,npwp,nitku,pkp_number,registered_address,effective_from,created_by,retail_in_total,coretax_numbers,transaction_code) VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9,$10,$11)`, args...)
 		}
 		if err != nil {
 			return err
 		}
-		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "set", Entity: "company_tax_identity", EntityID: strconv.FormatInt(companyID, 10), Meta: map[string]any{"npwp": npwp, "nitku": nitku, "retail_in_total": in.Retail, "from": in.From.Format(time.DateOnly)}})
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "set", Entity: "company_tax_identity", EntityID: strconv.FormatInt(companyID, 10), Meta: map[string]any{"npwp": npwp, "nitku": nitku, "retail_in_total": in.Retail, "coretax_numbers": in.Coretax, "transaction_code": in.TransactionCode, "from": in.From.Format(time.DateOnly)}})
 	})
 }
 

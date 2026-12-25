@@ -192,6 +192,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- Tax invoices for Coretax: `/tax/coretax` writes an import file for output invoices like the template of the tax office,
+  once that has been uploaded and reviewed, lists what an invoice still misses, and takes the numbers that Coretax gives.
+  A company chooses with its tax identity that Coretax gives its numbers; nothing changes for others. Migration `000212`;
+  see [Tax invoices for Coretax](guides/tax-compliance.md#tax-invoices-for-coretax). Not part of `v0.10-core`.
 - Purchase orders keep the tax rate that they were made with (migration `000211`); until now a new rate of a tax changed
   what old orders were compared with. A line without a price beside a priced line of the same product, such as one free
   for ten, no longer needs a second person.
