@@ -67,6 +67,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - PPh 21 of December, and of the month in which somebody leaves, is that of the whole year less what was
   withheld ([guide](guides/payroll.md#the-tax-of-the-year)). Such a payroll needs rules for the year, which
   a second person approves, and is refused without them. Migration `000195`.
+- A payroll run can be recorded as paid, which settles payroll payable, and one that is wrong can be
+  reversed before that ([guide](guides/payroll.md#paying-and-correcting)). The cash forecast leaves out
+  runs that were paid. Migration `000196`.
 - The PDFs of the stock card and of goods receipts, which were always empty, show the goods, for
   people who may see them on the page. The stock card shows the latest movements when there are more
   than it can hold, and says so; it showed the oldest.

@@ -11,7 +11,7 @@ import (
 // TestPayrollMigrationsAgainstExistingData: components and runs of an earlier release stay as they
 // are, and rules for the tax of a year are not dropped.
 func TestPayrollMigrationsAgainstExistingData(t *testing.T) {
-	tx, run := rewind(t, "000195_payroll_annual_tax", "000194_payroll_setup")
+	tx, run := rewind(t, "000196_payroll_payments", "000195_payroll_annual_tax", "000194_payroll_setup")
 	exec := func(query string, args ...any) error {
 		_, err := tx.Exec(t.Context(), query, args...)
 		return err
@@ -41,4 +41,33 @@ func TestPayrollMigrationsAgainstExistingData(t *testing.T) {
 	require.NoError(t, exec(`DELETE FROM payroll_annual_tax_rules`))
 	require.NoError(t, run("000195_payroll_annual_tax.down.sql"))
 	require.NoError(t, run("000194_payroll_setup.down.sql"))
+}
+
+// TestReversedPayrollMigration: a posted run can become reversed and nothing else, and the earlier
+// release does not get such runs.
+func TestReversedPayrollMigration(t *testing.T) {
+	tx, run := rewind(t, "000196_payroll_payments")
+	exec := func(query string, args ...any) error {
+		_, err := tx.Exec(t.Context(), query, args...)
+		return err
+	}
+	var id int64
+	require.NoError(t, tx.QueryRow(t.Context(), `WITH c AS (INSERT INTO companies(code,name) VALUES('PAYREV','x') RETURNING id), u AS (INSERT INTO users(email,password_hash) VALUES('payrev@example.test','x') RETURNING id),
+			p AS (INSERT INTO payroll_periods(company_id,code,starts_on,ends_on,pay_date) SELECT id,'P',DATE '2026-07-01',DATE '2026-07-31',DATE '2026-07-31' FROM c RETURNING id),
+			o AS (INSERT INTO payroll_company_policies(company_id,rule_version_id,effective_from) SELECT c.id,(SELECT MIN(id) FROM payroll_rule_versions),DATE '2026-01-01' FROM c RETURNING id)
+		INSERT INTO payroll_runs(run_uuid,company_id,period_id,tax_rule_version_id,bpjs_rule_version_id,company_policy_id,status,created_by) SELECT gen_random_uuid(),c.id,p.id,(SELECT MIN(id) FROM payroll_rule_versions),(SELECT MIN(id) FROM payroll_rule_versions),o.id,'POSTED',u.id FROM c,u,p,o RETURNING id`).Scan(&id))
+	require.NoError(t, run("000196_payroll_payments.up.sql"))
+	for _, change := range []string{`status='DRAFT'`, `status='REVERSED',submitted_at=NOW()`, `submitted_at=NOW()`} {
+		require.NoError(t, exec(`SAVEPOINT wrong`))
+		require.Error(t, exec(`UPDATE payroll_runs SET `+change+` WHERE id=$1`, id), change)
+		require.NoError(t, exec(`ROLLBACK TO wrong`))
+	}
+	require.NoError(t, exec(`SAVEPOINT posted`))
+	require.NoError(t, exec(`UPDATE payroll_runs SET status='REVERSED',updated_at=NOW() WHERE id=$1`, id))
+	require.NoError(t, exec(`SAVEPOINT reversed`))
+	require.ErrorContains(t, exec(`UPDATE payroll_runs SET status='POSTED' WHERE id=$1`, id), "immutable")
+	require.NoError(t, exec(`ROLLBACK TO reversed`))
+	require.ErrorContains(t, run("000196_payroll_payments.down.sql"), "paid or reversed")
+	require.NoError(t, exec(`ROLLBACK TO posted`))
+	require.NoError(t, run("000196_payroll_payments.down.sql"))
 }

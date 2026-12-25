@@ -14,6 +14,7 @@ const (
 	StatusDraft    = "DRAFT"
 	StatusApproval = "APPROVAL"
 	StatusPosted   = "POSTED"
+	StatusReversed = "REVERSED"
 
 	KindEarning   = "EARNING"
 	KindDeduction = "DEDUCTION"
@@ -38,6 +39,8 @@ type RunLine struct {
 	DepartmentID                     *int64
 	CostCenterID                     *int64
 	Result                           Result
+	// Reversed says that the run was taken back.
+	Reversed bool
 }
 
 type PaymentInstruction struct {
@@ -95,6 +98,9 @@ type Store interface {
 	// Post posts an approved run with the journal that is made on the same transaction. A
 	// run that is posted already is returned without its payslips.
 	Post(ctx context.Context, runID int64, journal func(pgx.Tx, Posting) (entryID int64, err error)) (Run, []RunLine, error)
+	Pay(ctx context.Context, companyID, actorID, runID, bankAccountID int64, day time.Time, ledger JournalPoster) error
+	UndoPayment(ctx context.Context, companyID, actorID, runID int64, reason string, ledger JournalPoster) error
+	Reverse(ctx context.Context, companyID, actorID, runID int64, reason string, ledger JournalPoster) error
 	PendingPayslips(context.Context, int64) ([]RunLine, error)
 	Payslip(context.Context, int64, int64, bool) (RunLine, error)
 	PaymentInstructions(context.Context, int64) ([]PaymentInstruction, error)
@@ -107,6 +113,7 @@ type ApprovalEngine interface {
 
 type JournalPoster interface {
 	PostJournalInTx(context.Context, pgx.Tx, journals.PostingInput) (journals.JournalEntry, error)
+	ReverseSourceInTx(context.Context, pgx.Tx, journals.SourceReversal) (journals.JournalEntry, error)
 }
 
 type PayslipDelivery interface {

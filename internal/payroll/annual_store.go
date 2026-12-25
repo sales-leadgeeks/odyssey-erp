@@ -227,7 +227,7 @@ type Opening struct {
 }
 
 // settledYear says whether a submitted payroll has settled the tax of an employee's year.
-const settledYear = `SELECT EXISTS (SELECT 1 FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.status<>'DRAFT' JOIN payroll_periods p ON p.id=r.period_id WHERE l.employee_id=$1 AND EXTRACT(YEAR FROM p.pay_date)=$2 AND l.breakdown->'Annual'->>'RuleID' IS NOT NULL)`
+const settledYear = `SELECT EXISTS (SELECT 1 FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.status IN ('APPROVAL','POSTED') JOIN payroll_periods p ON p.id=r.period_id WHERE l.employee_id=$1 AND EXTRACT(YEAR FROM p.pay_date)=$2 AND l.breakdown->'Annual'->>'RuleID' IS NOT NULL)`
 
 // SetOpening stores the opening figures of somebody, found by number.
 func (r *Repository) SetOpening(ctx context.Context, companyID, actorID int64, employee string, in Opening) error {

@@ -21,7 +21,7 @@ func openInputs(ctx context.Context, tx pgx.Tx, companyID, periodID int64) error
 		return err
 	}
 	var submitted bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payroll_runs WHERE period_id=$1 AND status<>'DRAFT')`, periodID).Scan(&submitted); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payroll_runs WHERE period_id=$1 AND status IN ('APPROVAL','POSTED'))`, periodID).Scan(&submitted); err != nil {
 		return err
 	}
 	if !open || submitted {
@@ -292,7 +292,10 @@ type Detail struct {
 	Run
 	From, Until time.Time
 	Approval    string // of the request, while the run waits for it
-	Rejection   string
+	Remark      string // why it was rejected or reversed
+	RemarkBy    string
+	Payment     *Payment
+	Banks       []BankAccount
 	Journal     string
 	Lines       []Line
 	More        bool
@@ -356,8 +359,8 @@ func (r *Repository) Detail(ctx context.Context, companyID, runID int64, search 
 	if d.CompanyID != companyID {
 		return d, pgx.ErrNoRows
 	}
-	if err := r.pool.QueryRow(ctx, `SELECT p.starts_on,p.ends_on,COALESCE((SELECT status FROM approval_requests WHERE id=r.approval_request_id),''),COALESCE((SELECT note FROM payroll_run_events WHERE run_id=r.id ORDER BY id DESC LIMIT 1),''),COALESCE((SELECT number::text FROM journal_entries WHERE id=r.journal_entry_id),'')
-		FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.id=$1`, runID).Scan(&d.From, &d.Until, &d.Approval, &d.Rejection, &d.Journal); err != nil {
+	if err := r.pool.QueryRow(ctx, `SELECT p.starts_on,p.ends_on,COALESCE((SELECT status FROM approval_requests WHERE id=r.approval_request_id),''),COALESCE((SELECT note FROM payroll_run_events WHERE run_id=r.id ORDER BY id DESC LIMIT 1),''),COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM payroll_run_events v JOIN users u ON u.id=v.actor_id WHERE v.run_id=r.id ORDER BY v.id DESC LIMIT 1),''),COALESCE((SELECT number::text FROM journal_entries WHERE id=r.journal_entry_id),'')
+		FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.id=$1`, runID).Scan(&d.From, &d.Until, &d.Approval, &d.Remark, &d.RemarkBy, &d.Journal); err != nil {
 		return d, err
 	}
 	// Before the lines: if they change in between, submitting what this page shows is refused.
@@ -409,7 +412,19 @@ func (r *Repository) Detail(ctx context.Context, companyID, runID int64, search 
 	if d.People, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_periods p JOIN hr_employees e ON e.company_id=p.company_id AND `+payrollEligibleEmployeeSQL+` WHERE p.id=$1 AND p.company_id=$2 ORDER BY e.name LIMIT 2000`, d.PeriodID, companyID)); err != nil {
 		return d, err
 	}
-	if d.Status != StatusPosted {
+	if d.Status == StatusPosted {
+		var paid Payment
+		err := r.pool.QueryRow(ctx, `SELECT y.paid_on,b.name||' · '||b.account_number,y.amount::bigint,COALESCE(NULLIF(u.name,''),u.email) FROM payroll_payments y JOIN bank_accounts b ON b.id=y.bank_account_id JOIN users u ON u.id=y.created_by WHERE y.run_id=$1 AND y.undone_at IS NULL`, runID).Scan(&paid.Day, &paid.Bank, &paid.Amount, &paid.By)
+		if err == nil {
+			d.Payment = &paid
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return d, err
+		}
+		if d.Banks, err = r.BankAccounts(ctx, companyID); err != nil {
+			return d, err
+		}
+	}
+	if d.Status == StatusDraft || d.Status == StatusApproval {
 		_, _, d.Problem = accounting(ctx, r.pool, d.Run)
 	}
 	all, err := r.Components(ctx, companyID)

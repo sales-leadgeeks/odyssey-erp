@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -23,22 +22,23 @@ func (r *Repository) CreateDraft(ctx context.Context, companyID, periodID, actor
 		if err != nil {
 			return err
 		}
-		var paid bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payroll_periods p JOIN payroll_periods o ON o.company_id=p.company_id AND o.id<>p.id AND o.starts_on<=p.ends_on AND o.ends_on>=p.starts_on JOIN payroll_runs r ON r.period_id=o.id WHERE p.id=$1)`, periodID).Scan(&paid); err != nil {
+		var exists, overlaps bool
+		var reversed int64
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payroll_runs WHERE period_id=$1 AND status<>'REVERSED'),(SELECT COUNT(*) FROM payroll_runs WHERE period_id=$1 AND status='REVERSED'),
+			EXISTS (SELECT 1 FROM payroll_periods p JOIN payroll_periods o ON o.company_id=p.company_id AND o.id<>p.id AND o.starts_on<=p.ends_on AND o.ends_on>=p.starts_on JOIN payroll_runs r ON r.period_id=o.id AND r.status<>'REVERSED' WHERE p.id=$1)`, periodID).Scan(&exists, &reversed, &overlaps); err != nil {
 			return err
 		}
-		if paid { // earlier releases could make such periods
+		switch {
+		case exists:
+			return ErrRunExists
+		case overlaps: // earlier releases could make such periods
 			return ErrPeriodOverlap
 		}
 		if run.TaxRuleVersionID, run.BPJSRuleVersionID, run.PolicyID, err = versions(ctx, tx, companyID, run.PayDate); err != nil {
 			return err
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO payroll_runs(run_uuid,company_id,period_id,tax_rule_version_id,bpjs_rule_version_id,company_policy_id,created_by) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-			regularRunUUID(companyID, periodID), companyID, periodID, run.TaxRuleVersionID, run.BPJSRuleVersionID, run.PolicyID, actorID).Scan(&id)
-		var broken *pgconn.PgError
-		if errors.As(err, &broken) && broken.ConstraintName == "payroll_runs_run_uuid_key" {
-			return ErrRunExists
-		}
+			regularRunUUID(companyID, periodID, reversed), companyID, periodID, run.TaxRuleVersionID, run.BPJSRuleVersionID, run.PolicyID, actorID).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -181,7 +181,7 @@ func (r *Repository) Post(ctx context.Context, runID int64, journal func(pgx.Tx,
 		case amount != posting.total():
 			return ErrOtherJournal
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO payroll_payment_batches(run_id,instruction_count,total_amount) SELECT $1,COUNT(*) FILTER (WHERE net_pay>0),SUM(net_pay) FROM payroll_run_lines WHERE run_id=$1 ON CONFLICT(run_id) DO NOTHING`, runID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO payroll_payment_batches(run_id,instruction_count,total_amount,payable_account_id) SELECT $1,COUNT(*) FILTER (WHERE net_pay>0),SUM(net_pay),NULLIF($2::bigint,0) FROM payroll_run_lines WHERE run_id=$1 ON CONFLICT(run_id) DO NOTHING`, runID, posting.Accounts.PayrollPayable); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO payroll_payslips(run_line_id,document_key,checksum) SELECT id,'payroll/'||run_id||'/'||employee_id||'.pdf',md5(breakdown::text) FROM payroll_run_lines WHERE run_id=$1 ON CONFLICT(run_line_id) DO NOTHING`, runID); err != nil {

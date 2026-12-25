@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -408,6 +411,9 @@ func TestTheTaxOfTheYearIsSettled(t *testing.T) {
 	f.refused("/payroll/tax/openings", opening, "was settled in a payroll that was submitted")
 	f.refused(fmt.Sprintf("/payroll/settings/annual-rules/%d/delete", rule), nil, "was calculated with these rules")
 
+	october := fmt.Sprintf("/payroll/%d", f.id(`SELECT MIN(id) FROM payroll_runs WHERE company_id=$1`, f.company))
+	f.refused(october+"/reverse", url.Values{"reverse_reason": {"x"}}, "A later payroll calculated the annual PPh 21 with this one")
+
 	page := f.c.do(http.MethodGet, "/payroll/tax?year=2026", nil, nil).Body.String()
 	require.Contains(t, page, "3.331.200")
 	csv := f.c.do(http.MethodGet, "/payroll/tax.csv?year=2026", nil, nil).Body.String()
@@ -452,4 +458,82 @@ func TestPayInArrears(t *testing.T) {
 	f.press(path+"/submit", f.figures(path))
 	f.decide(f.boss, f.id(`SELECT approval_request_id FROM payroll_runs WHERE id=$1`, run), "approve")
 	require.Contains(t, f.c.do(http.MethodGet, path+"/bank.csv", nil, nil).Body.String(), "BNI,999")
+}
+
+// TestAPayrollIsPaidAndReversed: a payment settles what the ledger owes, once; a mistake is undone; a
+// wrong payroll is reversed with its reason, and its period is calculated anew.
+func TestAPayrollIsPaidAndReversed(t *testing.T) {
+	f := newPayrollSuite(t)
+	f.books(shared.BusinessToday())
+	f.setUp()
+	f.employee("E1", "Ayu", f.pay.AddDate(-3, 0, 0), 8_000_000)
+	bank := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,$1,'ASSET',$2) RETURNING id`, "BANK"+f.suffix[len(f.suffix)-9:], f.company)
+	account := f.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'Bank Gaji','777','IDR',$2) RETURNING id`, f.company, bank)
+	period := fmt.Sprint(f.id(`SELECT id FROM payroll_periods WHERE company_id=$1`, f.company))
+	post := func() (int64, string) {
+		f.press("/payroll", url.Values{"period_id": {period}})
+		run, path := f.run()
+		f.press(path+"/submit", f.figures(path))
+		f.decide(f.boss, f.id(`SELECT approval_request_id FROM payroll_runs WHERE id=$1`, run), "approve")
+		return run, path
+	}
+	balance := func(account int64) string {
+		return f.text(`SELECT COALESCE(SUM(l.debit-l.credit),0)::bigint::text FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE e.company_id=$1 AND l.account_id=$2`, f.company, account)
+	}
+	run, path := post()
+	require.Equal(t, "-7554192", balance(f.accounts["PAYABLE"]))
+	today := shared.BusinessToday()
+	pay := url.Values{"bank_account_id": {fmt.Sprint(account)}, "paid_on": {today.AddDate(0, 0, 1).Format(time.DateOnly)}}
+	f.refused(path+"/pay", pay, "today at the latest")
+	pay.Set("paid_on", today.Format(time.DateOnly))
+
+	// Two people record it at the same moment.
+	require.Equal(t, 1, f.atOnce("paymaster", path+"/pay", pay))
+	require.Equal(t, "0 -7554192", balance(f.accounts["PAYABLE"])+" "+balance(bank))
+	require.Contains(t, f.c.do(http.MethodGet, path, nil, nil).Body.String(), "Bank Gaji · 777")
+	f.refused(path+"/reverse", url.Values{"reverse_reason": {"x"}}, "undo the payment first")
+	f.refused(path+"/pay/undo", url.Values{"undo_reason": {" "}}, "Say why")
+	f.press(path+"/pay/undo", url.Values{"undo_reason": {"wrong bank"}})
+	require.Equal(t, "-7554192 0", balance(f.accounts["PAYABLE"])+" "+balance(bank))
+	f.press(path+"/pay", pay) // it can be paid again
+	require.Equal(t, "0 -7554192", balance(f.accounts["PAYABLE"])+" "+balance(bank))
+	f.press(path+"/pay/undo", url.Values{"undo_reason": {"it was not paid at all"}})
+
+	// The salary was wrong.
+	f.press(path+"/reverse", url.Values{"reverse_reason": {"gaji Ayu keliru"}})
+	for name, id := range f.accounts {
+		require.Equal(t, "0", balance(id), name)
+	}
+	page := f.c.do(http.MethodGet, path, nil, nil).Body.String()
+	require.Contains(t, page, "gaji Ayu keliru")
+	require.NotContains(t, page, path+"/pay")
+	require.Equal(t, http.StatusConflict, f.c.do(http.MethodGet, path+"/bank.csv", nil, nil).Code)
+	require.Equal(t, "REVERSED CANCELLED OPEN", f.text(`SELECT r.status||' '||b.status||' '||p.status FROM payroll_runs r JOIN payroll_payment_batches b ON b.run_id=r.id JOIN payroll_periods p ON p.id=r.period_id WHERE r.id=$1`, run))
+	f.refused(path+"/reverse", url.Values{"reverse_reason": {"again"}}, "Not possible in this status")
+	repo := payroll.NewRepository(f.pool)
+	pending, err := repo.PendingPayslips(t.Context(), run)
+	require.NoError(t, err)
+	require.Empty(t, pending, "nobody gets the payslip any more")
+	sent, err := repo.DeliverPayslipOnce(t.Context(), f.id(`SELECT s.id FROM payroll_payslips s JOIN payroll_run_lines l ON l.id=s.run_line_id WHERE l.run_id=$1`, run), func(context.Context, payroll.PayslipRecord) error { return errors.New("mailed") })
+	require.NoError(t, err)
+	require.False(t, sent)
+	years, err := repo.TaxYears(t.Context(), f.company, f.pay.Year())
+	require.NoError(t, err)
+	require.Empty(t, years, "it is no income")
+
+	// The period has another run, which is posted beside the reversed one.
+	f.exec(`UPDATE payroll_compensation_assignments SET base_salary=7000000 WHERE employee_id=(SELECT id FROM hr_employees WHERE company_id=$1)`, f.company)
+	next, nextPath := post()
+	require.NotEqual(t, run, next)
+	require.Contains(t, f.pays(next, "E1"), "7000000 0 0 0 7000000 ")
+	require.Equal(t, "POSTED", f.text(`SELECT status FROM payroll_runs WHERE id=$1`, next))
+	require.Equal(t, f.text(`SELECT (-net_pay)::bigint::text FROM payroll_run_lines WHERE run_id=$1`, next), balance(f.accounts["PAYABLE"]))
+
+	// Only those who may post do any of it.
+	f.user("clerk", f.company, "payroll.view", "payroll.process")
+	clerk := f.signIn("clerk")
+	for _, action := range []string{"/pay", "/pay/undo", "/reverse"} {
+		require.Equal(t, http.StatusForbidden, clerk.do(http.MethodPost, nextPath+action, pay, nil).Code, action)
+	}
+	require.NotContains(t, clerk.do(http.MethodGet, nextPath, nil, nil).Body.String(), nextPath+"/reverse")
 }

@@ -86,6 +86,9 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
   pay it on the base salary alone until they choose otherwise; the holiday allowance is
   a month of base salary and fixed allowances (decisions 90 and 91). Runs that earlier releases calculated paid overtime with one first hour a
   month; compare them if there was overtime on more than one day.
+- Payroll that was posted before migration `000196` is still owed in payroll payable. Record what was
+  paid on the page of each run, unless journals were made for it by hand; the cash forecast shows such
+  runs as unpaid until then.
 - Before the payroll of December, or when somebody leaves: enter the rules for the annual PPh 21 on
   `/payroll/settings` with the payroll adviser, have a second person approve them, and enter opening
   figures on `/payroll/tax` for the months that were paid outside Odyssey (decision 92). Earlier

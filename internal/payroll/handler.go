@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
@@ -52,6 +53,20 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/{id}/bank.csv", h.bankCSV)
 		r.Post("/{id}/post", h.act("Penggajian dibukukan / The payroll was posted", func(r *http.Request, _, user, id int64) error {
 			return h.service.Finish(r.Context(), id, user)
+		}))
+		r.Post("/{id}/pay", h.act("Pembayaran dicatat / The payment was recorded", func(r *http.Request, company, user, id int64) error {
+			bank, _ := strconv.ParseInt(r.PostFormValue("bank_account_id"), 10, 64)
+			day, err := shared.DayOr(r.PostFormValue("paid_on"), time.Time{})
+			if err != nil {
+				return err
+			}
+			return h.service.Pay(r.Context(), company, user, id, bank, day)
+		}))
+		r.Post("/{id}/pay/undo", h.act("Catatan pembayaran dibatalkan / The payment was undone", func(r *http.Request, company, user, id int64) error {
+			return h.service.UndoPayment(r.Context(), company, user, id, r.PostFormValue("undo_reason"))
+		}))
+		r.Post("/{id}/reverse", h.act("Penggajian dibatalkan; periodenya terbuka lagi / The payroll was reversed; its period is open again", func(r *http.Request, company, user, id int64) error {
+			return h.service.Reverse(r.Context(), company, user, id, r.PostFormValue("reverse_reason"))
 		}))
 	})
 	r.Group(func(r chi.Router) {

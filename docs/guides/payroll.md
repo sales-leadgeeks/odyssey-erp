@@ -72,9 +72,16 @@ withheld too much goes back to the employee with that pay.
   Odyssey does not produce. Income from a former employer, zakat through the employer, and
   employees who start or end being residents within the year are not covered.
 
-## Correcting a run
+## Paying and correcting
 
-A posted run cannot be changed or taken back yet; correct it with one-offs in the next period.
+Once the money has left, record it on the page of the run (`payroll.post`): it goes from the bank account
+to payroll payable, all of it at once. If part was paid in cash, move that part with a journal between
+bank and cash. A record that was a mistake is undone with a reason.
+
+A posted run cannot be changed. One that is wrong and was not paid can be reversed with a reason: its
+journal is reversed today, its payslips are marked and not sent any more, and its period is open for
+another run. That is refused while a later run has settled the tax of the year with it. After it was
+paid, correct a mistake with a one-off in the next period.
 
 Overtime counts by day: each day has a first hour. It is paid the same on rest days and holidays; enter
 the difference as a one-off where the law asks for more.
@@ -128,9 +135,9 @@ ORDER BY a.company_id, a.id;
 
 ## Lifecycle
 
-`DRAFT → APPROVAL → POSTED` is enforced by conditional updates. Calculation locks the run and its period, uses the rules that hold on the pay day, and atomically replaces only draft line snapshots. It records base salary, recurring/one-off components, overtime, THR, attendance/approved leave counts, department, PTKP/TER, BPJS, tax, and net pay. Approval rejection returns an unposted run to draft for correction and records its actor and note in `payroll_run_events`. Approval finalization posts it automatically. The audit trail has who created, discarded and changed what.
+`DRAFT → APPROVAL → POSTED (→ REVERSED)` is enforced by conditional updates. Calculation locks the run and its period, uses the rules that hold on the pay day, and atomically replaces only draft line snapshots. It records base salary, recurring/one-off components, overtime, THR, attendance/approved leave counts, department, PTKP/TER, BPJS, tax, and net pay. Approval rejection returns an unposted run to draft for correction and records its actor and note in `payroll_run_events`. Approval finalization posts it automatically. The audit trail has who created, discarded and changed what.
 
-Posting uses `payroll_runs.run_uuid` as the accounting source ID. Regular run UUIDs are deterministically derived from company and payroll period, while the partial unique index permits only one posted regular run per company/period. Posted lines are never recalculated or deleted; `ADJUSTMENT` and `REVERSAL` runs exist in the schema only.
+Posting uses `payroll_runs.run_uuid` as the accounting source ID. Regular run UUIDs are deterministically derived from company and payroll period, while the partial unique index permits only one posted regular run per company/period. Posted lines are never recalculated or deleted; a wrong run is `REVERSED` and followed by another for its period; `ADJUSTMENT` and `REVERSAL` runs exist in the schema only.
 
 The journal debits salary and employer BPJS expense and credits payroll, PPh 21 and BPJS payables, and the accounts of deductions. Salary expense is what is paid and withheld, so a rounded net pay balances. Lines are grouped by mapped accounting department/cost center. A posted run creates one payment batch; `/payroll/{id}/bank.csv` exports employee bank instructions.
 

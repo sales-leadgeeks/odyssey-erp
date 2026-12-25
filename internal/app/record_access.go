@@ -404,6 +404,7 @@ var recordForms = []recordForm{
 	}},
 	{"/payroll", []string{"payroll"}, map[string]string{
 		"account_id":               ownedBy("accounts"),
+		"bank_account_id":          ownedBy("bank_accounts"),
 		"bpjs_account_id":          ownedBy("accounts"),
 		"component_id":             ownedBy("payroll_components"),
 		"employer_bpjs_account_id": ownedBy("accounts"),

@@ -66,6 +66,15 @@ func (s *storeFake) Post(_ context.Context, _ int64, journal func(pgx.Tx, Postin
 	s.run.Status, s.run.JournalEntryID = StatusPosted, &entry
 	return s.run, s.lines, nil
 }
+func (s *storeFake) Pay(context.Context, int64, int64, int64, int64, time.Time, JournalPoster) error {
+	return nil
+}
+func (s *storeFake) UndoPayment(context.Context, int64, int64, int64, string, JournalPoster) error {
+	return nil
+}
+func (s *storeFake) Reverse(context.Context, int64, int64, int64, string, JournalPoster) error {
+	return nil
+}
 func (s *storeFake) PendingPayslips(context.Context, int64) ([]RunLine, error) { return s.lines, nil }
 func (s *storeFake) Payslip(_ context.Context, _ int64, actorID int64, staff bool) (RunLine, error) {
 	s.payslipActor, s.payslipStaff = actorID, staff
@@ -116,6 +125,10 @@ func (l *ledgerFake) PostJournalInTx(_ context.Context, _ pgx.Tx, in journals.Po
 	l.calls++
 	l.input = in
 	return journals.JournalEntry{ID: 88}, nil
+}
+
+func (l *ledgerFake) ReverseSourceInTx(context.Context, pgx.Tx, journals.SourceReversal) (journals.JournalEntry, error) {
+	return journals.JournalEntry{ID: 89}, nil
 }
 
 func TestPayrollApprovalAndRepeatedPostIdempotency(t *testing.T) {

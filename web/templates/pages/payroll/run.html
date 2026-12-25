@@ -22,7 +22,8 @@
     <div class="page-content">
         {{ with .Data.Problem }}<div class="alert alert--error" role="alert">{{ . }}</div>{{ end }}
         {{ with .Data.Obstacle }}<div class="alert alert--warning" role="status">{{ . }}</div>{{ end }}
-        {{ if and $draft $r.Rejection }}<div class="alert alert--warning" role="status"><div><strong>Ditolak / Rejected</strong><p>{{ $r.Rejection }}</p></div></div>{{ end }}
+        {{ if and $draft $r.Remark }}<div class="alert alert--warning" role="status"><div><strong>Ditolak / Rejected</strong><p>{{ $r.Remark }}</p><p>{{ $r.RemarkBy }}</p></div></div>{{ end }}
+        {{ if eq $r.Status "REVERSED" }}<div class="alert alert--warning" role="status"><div><strong>Dibatalkan; tidak berlaku lagi / Reversed; it does not count any more</strong><p>{{ $r.Remark }}</p><p>{{ $r.RemarkBy }}</p></div></div>{{ end }}
         {{ if eq $r.Status "APPROVAL" }}<div class="alert alert--info" role="status">{{ if eq $r.Approval "APPROVED" }}Sudah disetujui, tetapi belum dapat dibukukan. / Approved, but it could not be posted yet.{{ else }}Menunggu persetujuan; angkanya tidak dapat berubah lagi. / Waiting for approval; the figures cannot change any more.{{ end }}</div>{{ end }}
         {{ with $r.Unpaid }}<div class="alert alert--warning" role="status"><div><strong>Tidak dibayar, karena belum mempunyai gaji untuk periode ini: / Not paid, because they have no salary for this period:</strong><ul>{{ range . }}<li>{{ . }}</li>{{ end }}</ul></div></div>{{ end }}
         {{ with $r.NoBank }}<div class="alert alert--warning" role="status"><div><strong>Tanpa rekening bank, jadi tidak ada di berkas bank: / Without a bank account, so not in the file for the bank:</strong><ul>{{ range . }}<li>{{ . }}</li>{{ end }}</ul></div></div>{{ end }}
@@ -44,6 +45,39 @@
                 </tbody>
             </table></div>
         </section>
+
+        {{ if eq $r.Status "POSTED" }}
+        <section class="card" aria-labelledby="payment">
+            <h2 class="card__title" id="payment">Pembayaran / Payment</h2>
+            {{ with $r.Payment }}
+            <p class="mt-4"><strong>Rp {{ formatQuantity .Amount }}</strong> · <span>{{ .Day.Format "02 Jan 2006" }}</span> · <span>{{ .Bank }}</span> · <span class="text-muted">{{ .By }}</span></p>
+            {{ if $.Data.Posts }}
+            <form method="post" action="/payroll/{{ $r.ID }}/pay/undo" class="mt-4" data-confirm="Batalkan catatan pembayaran ini? Jurnalnya dibalik; uang di bank tidak berubah. / Undo the record of this payment? Its journal is reversed; the money at the bank does not move.">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid"><div class="form-group"><label class="form-label" for="undo_reason">Alasan, bila catatan ini keliru / Reason, if this record is a mistake</label><input class="form-input" id="undo_reason" name="undo_reason" maxlength="500" required value="{{ $form.Get "undo_reason" }}"></div></div>
+                <button type="submit" class="btn btn--secondary mt-4">Batalkan catatan / Undo the record</button>
+            </form>
+            {{ end }}
+            {{ else }}
+            <p class="text-muted">Setelah uangnya keluar, catat di sini; utang gajinya selesai di buku besar. Seluruhnya dicatat dari satu rekening: bila sebagian dibayar tunai, pindahkan bagian itu dengan jurnal antara bank dan kas. / Once the money has left, record it here; that settles payroll payable in the ledger. All of it is recorded from one account: if part was paid in cash, move that part with a journal between bank and cash.</p>
+            {{ if $.Data.Posts }}{{ if $r.Banks }}
+            <form method="post" action="/payroll/{{ $r.ID }}/pay" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="bank_account_id">Dari rekening / From the account</label><select class="form-select" id="bank_account_id" name="bank_account_id" required><option value="">—</option>{{ range $r.Banks }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) ($form.Get "bank_account_id") }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="paid_on">Tanggal keluar / Day on which it left</label><input class="form-input" type="date" id="paid_on" name="paid_on" required value="{{ or ($form.Get "paid_on") $.Data.Today }}"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Catat pembayaran / Record the payment</button>
+            </form>
+            {{ else }}<p class="text-muted">Belum ada rekening bank dalam rupiah; buat di perbankan. / There is no bank account in rupiah yet; create one under banking.</p>{{ end }}
+            <form method="post" action="/payroll/{{ $r.ID }}/reverse" class="mt-4" data-confirm="Batalkan seluruh penggajian ini? Jurnalnya dibalik dan periodenya terbuka lagi. / Reverse this whole payroll? Its journal is reversed and its period is open again.">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid"><div class="form-group"><label class="form-label" for="reverse_reason">Penggajian ini keliru, karena / This payroll is wrong, because</label><input class="form-input" id="reverse_reason" name="reverse_reason" maxlength="500" required value="{{ $form.Get "reverse_reason" }}"></div></div>
+                <button type="submit" class="btn btn--secondary mt-4">Batalkan penggajian / Reverse the payroll</button>
+            </form>
+            {{ end }}{{ end }}
+        </section>
+        {{ end }}
 
         <section class="card" aria-labelledby="lines">
             <h2 class="card__title" id="lines">Karyawan / Employees</h2>

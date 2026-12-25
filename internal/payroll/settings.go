@@ -143,8 +143,8 @@ func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings,
 	if s.Components, err = r.Components(ctx, companyID); err != nil {
 		return s, err
 	}
-	if rows, err = r.pool.Query(ctx, `SELECT p.id,p.code,p.starts_on,p.ends_on,p.pay_date,p.status='OPEN',COALESCE((SELECT MAX(r.id) FROM payroll_runs r WHERE r.period_id=p.id),0),
-			EXISTS (SELECT 1 FROM payroll_adjustments a WHERE a.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_thr t WHERE t.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_overtime o WHERE o.period_id=p.id)
+	if rows, err = r.pool.Query(ctx, `SELECT p.id,p.code,p.starts_on,p.ends_on,p.pay_date,p.status='OPEN',COALESCE((SELECT MAX(r.id) FROM payroll_runs r WHERE r.period_id=p.id AND r.status<>'REVERSED'),0),
+			EXISTS (SELECT 1 FROM payroll_adjustments a WHERE a.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_thr t WHERE t.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_overtime o WHERE o.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=p.id)
 		FROM payroll_periods p WHERE p.company_id=$1 ORDER BY p.starts_on DESC LIMIT 36`, companyID); err != nil {
 		return s, err
 	}
@@ -207,7 +207,7 @@ func (r *Repository) SetPolicy(ctx context.Context, companyID, actorID int64, in
 		}
 		var known, used bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payroll_bpjs_rates WHERE program='JKK' AND risk_class=$2),
-			EXISTS (SELECT 1 FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.company_id=$1 AND r.status<>'DRAFT' AND p.pay_date>=$3::date)`, companyID, in.RiskClass, in.From).Scan(&known, &used); err != nil {
+			EXISTS (SELECT 1 FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.company_id=$1 AND r.status IN ('APPROVAL','POSTED') AND p.pay_date>=$3::date)`, companyID, in.RiskClass, in.From).Scan(&known, &used); err != nil {
 			return err
 		}
 		if !known {

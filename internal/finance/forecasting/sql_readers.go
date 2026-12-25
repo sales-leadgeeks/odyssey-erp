@@ -414,6 +414,7 @@ func (r *SQLSourceReader) readPayroll(ctx context.Context, companyID int64, from
 		JOIN payroll_run_lines l ON l.run_id = r.id
 		WHERE r.company_id = $1
 		  AND r.status = 'POSTED'
+		  AND NOT EXISTS (SELECT 1 FROM payroll_payments paid WHERE paid.run_id = r.id AND paid.undone_at IS NULL)
 		  AND p.pay_date >= $2
 		  AND p.pay_date < $3
 		GROUP BY r.id, p.pay_date, policy.currency

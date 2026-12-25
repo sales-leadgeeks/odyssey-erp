@@ -4355,6 +4355,19 @@ type PayrollOvertime struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
+type PayrollPayment struct {
+	ID            int64              `json:"id"`
+	RunID         int64              `json:"run_id"`
+	BankAccountID int64              `json:"bank_account_id"`
+	PaidOn        pgtype.Date        `json:"paid_on"`
+	Amount        pgtype.Numeric     `json:"amount"`
+	CreatedBy     int64              `json:"created_by"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UndoneBy      pgtype.Int8        `json:"undone_by"`
+	UndoneAt      pgtype.Timestamptz `json:"undone_at"`
+	UndoneReason  pgtype.Text        `json:"undone_reason"`
+}
+
 type PayrollPaymentBatch struct {
 	ID               int64              `json:"id"`
 	RunID            int64              `json:"run_id"`
@@ -4363,6 +4376,7 @@ type PayrollPaymentBatch struct {
 	InstructionCount int32              `json:"instruction_count"`
 	TotalAmount      pgtype.Numeric     `json:"total_amount"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	PayableAccountID pgtype.Int8        `json:"payable_account_id"`
 }
 
 type PayrollPayslip struct {
