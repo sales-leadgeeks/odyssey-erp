@@ -39,7 +39,7 @@
                         {{end}}
                     </td>
                     <td>{{ formatDecimal .Amount }}</td>
-                    <td>{{.Method}}</td>
+                    <td>{{if eq .Method "WITHHOLDING"}}Pajak bersama faktur / Tax with the invoice{{else}}{{.Method}}{{end}}</td>
                     <td>{{.PaidAt.Format "2006-01-02"}}</td>
                     <td>{{.Note}}</td>
                 </tr>

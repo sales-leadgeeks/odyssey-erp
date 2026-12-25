@@ -208,11 +208,12 @@ func (r *pgRepository) ListAPDebitNotes(ctx context.Context, req ListAPDebitNote
 
 // Freer takes money of payments off an invoice, which it does not need any more. It becomes a
 // credit with the supplier.
-type Freer func(ctx context.Context, tx pgx.Tx, invoiceID int64, amount fx.Decimal) error
+type Freer func(ctx context.Context, tx pgx.Tx, invoiceID int64, amount fx.Decimal, actorID int64) error
 
 // PostAPDebitNote posts the note against what is open on the invoice, and then runs journal on the
-// same transaction. With free it may be more than that; without it is refused then.
-func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, free Freer, journal func(context.Context, pgx.Tx) error) error {
+// same transaction. Before it calls untax for the share of the tax that was withheld with the invoice.
+// With free it may be more than is open; without it is refused then.
+func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, untax func(ctx context.Context, tx pgx.Tx, note fx.Decimal) error, free Freer, journal func(context.Context, pgx.Tx) error) error {
 	requested, err := fx.FromLegacyFloat(amount, 2)
 	if err != nil {
 		return err
@@ -232,11 +233,17 @@ func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, poste
 		if invoice.InBatch {
 			return ErrInPaymentBatch
 		}
-		if requested.Cmp(invoice.Balance) > 0 {
+		if err := untax(ctx, tx, requested); err != nil {
+			return err
+		}
+		if locked, err = (&pgTxRepository{tx: tx}).LockInvoices(ctx, []int64{invoiceID}); err != nil {
+			return err
+		}
+		if balance := locked[invoiceID].Balance; requested.Cmp(balance) > 0 {
 			if free == nil {
 				return ErrDebitExceedsBalance
 			}
-			if err := free(ctx, tx, invoiceID, requested.Sub(invoice.Balance)); err != nil {
+			if err := free(ctx, tx, invoiceID, requested.Sub(balance), postedBy); err != nil {
 				return err
 			}
 		}

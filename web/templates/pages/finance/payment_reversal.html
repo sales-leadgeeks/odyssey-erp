@@ -28,7 +28,7 @@
             </div>
         </section>
         {{ if $p.Reversed }}
-        <p class="card p-4">Pembayaran ini sudah dibalik, atau merupakan pembalikan. / This payment has been reversed, or is a reversal.</p>
+        <p class="card p-4">Pembayaran ini sudah dibalik, atau merupakan pembalikan, atau pajak yang dipotong bersama faktur, yang diubah pada fakturnya. / This payment has been reversed, or is a reversal, or is tax withheld with an invoice, which is changed on the invoice.</p>
         {{ else }}
         <form class="card p-4" method="post" action="/finance/{{ .Data.Side }}/payment-reversals/{{ $p.ID }}">
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">

@@ -33,7 +33,7 @@ var (
 func init() {
 	for err, message := range map[error]string{
 		ErrNotFound:   "Pembayaran ini tidak ditemukan / This payment was not found",
-		ErrReversed:   "Pembayaran ini sudah dibalik, atau merupakan pembalikan / This payment has been reversed, or is a reversal",
+		ErrReversed:   "Pembayaran ini sudah dibalik, atau merupakan pembalikan, atau pajak yang dipotong bersama faktur, yang diubah pada fakturnya / This payment has been reversed, or is a reversal, or is tax withheld with an invoice, which is changed on the invoice",
 		ErrReason:     "Tulis alasannya / Give a reason",
 		ErrTooEarly:   "Tanggal pembalikan tidak boleh sebelum pembayarannya / The day of the reversal cannot be before the payment",
 		ErrRefunded:   "Sebagian dana pembayaran ini sudah dikembalikan; batalkan pengembalian itu dahulu pada halaman sisa dana / Money of this payment was paid back; take that back first on the page of unused money",
@@ -123,7 +123,7 @@ func (s *Service) Payment(ctx context.Context, side Side, companyID, id int64) (
 		party = `(SELECT v.name FROM suppliers v WHERE v.id=i.supplier_id)`
 	}
 	rows, err := s.pool.Query(ctx, side.sql(`SELECT p.number,COALESCE(p.currency,i.currency)::text,p.amount::text,p.paid_at::date,p.method,p.note,`+party+`,
-			p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),i.id,i.number,COALESCE(a.amount::text,'')
+			p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR p.amount=0 OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),i.id,i.number,COALESCE(a.amount::text,'')
 		FROM {ar}_payments p LEFT JOIN {ar}_payment_allocations a ON a.{ar}_payment_id=p.id JOIN {ar}_invoices i ON i.id=COALESCE(a.{ar}_invoice_id,p.{ar}_invoice_id)
 		WHERE p.id=$1 AND {owner}=$2 AND (a.id IS NOT NULL OR {on_account}) ORDER BY i.id`), id, companyID)
 	if err != nil {
@@ -208,7 +208,7 @@ func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal in
 		var number string
 		var reversed, early, provider bool
 		var paid time.Time
-		if err := tx.QueryRow(ctx, side.sql(`SELECT p.number,p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),p.paid_at::date>$2::date,p.paid_at::date,
+		if err := tx.QueryRow(ctx, side.sql(`SELECT p.number,p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR p.amount=0 OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),p.paid_at::date>$2::date,p.paid_at::date,
 			EXISTS (SELECT 1 FROM payment_settlement_effect_links l WHERE l.entity_type='{ar}_payment' AND l.entity_id=p.id::text) OR ('{ar}'='ar' AND p.number LIKE 'PAY-ONL-%' AND NOT EXISTS (
 				SELECT 1 FROM payment_intents o WHERE o.company_id=$3 AND starts_with(p.number,'PAY-ONL-'||o.provider_reference) AND o.status IN ('REFUNDED','CANCELLED')))
 			FROM {ar}_payments p WHERE p.id=$1`), in.PaymentID, in.Day.Format(time.DateOnly), in.CompanyID).Scan(&number, &reversed, &early, &paid, &provider); err != nil {

@@ -69,13 +69,22 @@ type Rule struct {
 	Author, Reviewer                   string
 	Ahead                              bool     // it has not begun
 	Ends                               []string // codes in force that approving it would end
-	Lines                              []string
+	Lines                              []RuleRate
+}
+
+// RuleRate is a rate of a rule as the page shows it.
+type RuleRate struct {
+	Text        string `json:"text"`
+	WithoutID   string `json:"without_id"` // the rate for suppliers without a tax number, or nothing
+	WithInvoice bool   `json:"with_invoice"`
 }
 
 // RuleLine is a rate of a rule.
 type RuleLine struct {
 	Code, Article, Name, ObjectCode string
 	Percent                         string
+	WithoutID                       string // the rate for a supplier without a tax number, or nothing
+	WithInvoice                     bool   // withheld with the invoice, and not with its payments
 }
 
 // NewRule is a version to be reviewed.
@@ -158,7 +167,7 @@ func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings,
 	if rows, err = r.pool.Query(ctx, `SELECT v.id,v.rule_kind,v.version_code,v.source_url,v.source_checksum,v.effective_from,v.effective_to,v.created_by,COALESCE(NULLIF(c.name,''),c.email),COALESCE(NULLIF(u.name,''),u.email,''),v.effective_from>CURRENT_DATE,
 			ARRAY(SELECT t.code FROM tax_codes t JOIN tax_rule_versions o ON o.id=t.rule_version_id WHERE v.reviewed_at IS NULL AND o.rule_kind=v.rule_kind AND o.reviewed_at IS NOT NULL AND o.effective_from<v.effective_from AND (o.effective_to IS NULL OR o.effective_to>=v.effective_from)
 				AND NOT EXISTS (SELECT 1 FROM tax_codes n WHERE n.rule_version_id=v.id AND n.code=t.code) ORDER BY t.code),
-			ARRAY(SELECT t.code||': '||t.name||', '||TRIM_SCALE(ROUND(COALESCE(w.rate_bps,r.rate_bps,0)/100.0,2))||'%'||COALESCE(' x '||NULLIF(r.dpp_numerator||'/'||r.dpp_denominator,'1/1'),'')||COALESCE(' ('||NULLIF(CONCAT_WS(', ',w.article,NULLIF(t.official_object_code,'')),'')||')','')||CASE WHEN w.recognition_event='INVOICE' THEN ' [INVOICE]' ELSE '' END
+			ARRAY(SELECT jsonb_build_object('text',t.code||': '||t.name||', '||TRIM_SCALE(ROUND(COALESCE(w.rate_bps,r.rate_bps,0)/100.0,2))||'%'||COALESCE(' x '||NULLIF(r.dpp_numerator||'/'||r.dpp_denominator,'1/1'),'')||COALESCE(' ('||NULLIF(CONCAT_WS(', ',w.article,NULLIF(t.official_object_code,'')),'')||')',''),'without_id',COALESCE(TRIM_SCALE(ROUND(w.no_tax_id_rate_bps/100.0,2))::text,''),'with_invoice',COALESCE(w.recognition_event='INVOICE',FALSE))
 				FROM tax_codes t LEFT JOIN tax_withholding_types w ON w.id=t.withholding_type_id LEFT JOIN tax_vat_rates r ON r.id=t.vat_rate_id WHERE t.rule_version_id=v.id OR w.rule_version_id=v.id OR r.rule_version_id=v.id ORDER BY t.code)
 		FROM tax_rule_versions v JOIN users c ON c.id=v.created_by LEFT JOIN users u ON u.id=v.reviewed_by ORDER BY v.rule_kind,v.effective_from DESC,v.id DESC`); err != nil {
 		return s, err
@@ -419,7 +428,7 @@ func (r *Repository) AddRule(ctx context.Context, companyID int64, in NewRule) e
 	case len(in.Lines) == 0:
 		return invalid("Isi paling sedikit satu tarif", "Enter at least one rate")
 	}
-	rates := make([]int64, len(in.Lines))
+	rates, without := make([]int64, len(in.Lines)), make([]*int64, len(in.Lines))
 	for i, line := range in.Lines {
 		bps, ok := basisPoints(line.Percent)
 		if !ok {
@@ -430,6 +439,13 @@ func (r *Repository) AddRule(ctx context.Context, companyID int64, in NewRule) e
 		}
 		if in.Kind == RuleWithholding && line.Article != "PPh23" && line.Article != "PPh4(2)" {
 			return invalid(fmt.Sprintf("Baris %d: pilih pasal", i+1), fmt.Sprintf("Line %d: choose the article", i+1))
+		}
+		if in.Kind == RuleWithholding && line.WithoutID != "" {
+			higher, ok := basisPoints(line.WithoutID)
+			if !ok || higher < bps {
+				return invalid(fmt.Sprintf("Baris %d: tarif tanpa NPWP tidak lebih rendah daripada tarifnya", i+1), fmt.Sprintf("Line %d: the rate without a tax number is not lower than the rate", i+1))
+			}
+			without[i] = &higher
 		}
 	}
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
@@ -444,8 +460,8 @@ func (r *Repository) AddRule(ctx context.Context, companyID int64, in NewRule) e
 				_, err = tx.Exec(ctx, `WITH rate AS (INSERT INTO tax_vat_rates(rule_version_id,code,name,rate_bps) VALUES($1,$2,$3,$4) RETURNING id)
 					INSERT INTO tax_codes(rule_version_id,code,name,tax_kind,official_object_code,vat_rate_id) SELECT $1,$2||s.suffix,$3,s.kind,NULLIF($5,''),rate.id FROM rate,(VALUES('-OUT','VAT_OUTPUT'),('-IN','VAT_INPUT')) s(suffix,kind)`, id, line.Code, line.Name, rates[i], line.ObjectCode)
 			case RuleWithholding:
-				_, err = tx.Exec(ctx, `WITH kind AS (INSERT INTO tax_withholding_types(rule_version_id,code,article,name,recognition_event,rate_bps) VALUES($1,$2,$3,$4,'PAYMENT',$5) RETURNING id)
-					INSERT INTO tax_codes(rule_version_id,code,name,tax_kind,official_object_code,withholding_type_id) SELECT $1,$2,$4,$3,NULLIF($6,''),id FROM kind`, id, line.Code, line.Article, line.Name, rates[i], line.ObjectCode)
+				_, err = tx.Exec(ctx, `WITH kind AS (INSERT INTO tax_withholding_types(rule_version_id,code,article,name,recognition_event,rate_bps,no_tax_id_rate_bps) VALUES($1,$2,$3,$4,CASE WHEN $8 THEN 'INVOICE' ELSE 'PAYMENT' END,$5,$7) RETURNING id)
+					INSERT INTO tax_codes(rule_version_id,code,name,tax_kind,official_object_code,withholding_type_id) SELECT $1,$2,$4,$3,NULLIF($6,''),id FROM kind`, id, line.Code, line.Article, line.Name, rates[i], line.ObjectCode, without[i], line.WithInvoice)
 			default:
 				err = ErrInvalidInput
 			}

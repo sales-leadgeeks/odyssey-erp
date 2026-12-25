@@ -83,12 +83,27 @@ and refunds of them, have no tax record either. What they owe has to be correcte
 
 ## Tax withheld from suppliers
 
-Choose the type on the supplier invoice (**Pajak yang dipotong dari pemasok**). Only types of a
-reviewed rule that are withheld with the payment and hold today are offered; a type that is
-withheld with the invoice is not, because nothing would post its liability. The choice can change
-until the invoice is settled or a payment batch has it. It needs books in rupiah, the tax number
-of the supplier, a tax code of the type and an account for its article.
+Choose the type on the supplier invoice (**Pajak yang dipotong dari pemasok**). The types of a
+reviewed rule that hold today are offered. The rule says for each type when it is withheld: with
+the payment, or with the invoice. The choice can change until the invoice is settled or a payment
+batch has it. It needs books in rupiah, the tax number of the supplier, a tax code of the type and
+an account for its article. A rule can have a second rate for suppliers without a tax number, which
+is not lower; without one, nothing can be paid to them or posted.
 
+**With the invoice**, the tax is withheld for the whole invoice on the day on which it is posted, or
+when the type is chosen later, for the day of the invoice. That month must not be locked, and nothing
+of the invoice may be paid yet. It settles its part of the invoice like a payment without money, and
+is in the list of payments as such: one journal debits payables and credits the account of the tax.
+It is not reversed by itself. Another type, or none, on the invoice gives it back, as voiding the
+invoice does.
+
+**Notes** give tax back. A debit note for a half of an invoice gives back the half of what was withheld
+with it. One for a paid invoice takes money off its last payment first, and with it the tax that was
+withheld for that part: the supplier owes the money, and the tax office is owed less. That goes into the
+tax period of the note. If the month of the payment was reported already, the slip has to be corrected
+with the tax office as well.
+
+**With the payment:**
 The tax is the rate on the invoice amount without VAT, in whole rupiah. Enter the money that is
 paid; the tax belonging to it is added and settles the invoice as well. 545,000 for an invoice of
 1,000,000 and 110,000 VAT at 2% settles 555,000. At most what is left after the tax can be paid.

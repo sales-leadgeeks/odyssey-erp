@@ -1001,7 +1001,7 @@ type ApInvoiceWithholding struct {
 	Code              string         `json:"code"`
 	Name              string         `json:"name"`
 	Article           string         `json:"article"`
-	RateBps           int32          `json:"rate_bps"`
+	RateBps           interface{}    `json:"rate_bps"`
 	EffectiveFrom     pgtype.Date    `json:"effective_from"`
 	EffectiveTo       pgtype.Date    `json:"effective_to"`
 	Due               interface{}    `json:"due"`
@@ -6309,14 +6309,15 @@ type TaxWithholdingRecord struct {
 }
 
 type TaxWithholdingType struct {
-	ID               int64  `json:"id"`
-	RuleVersionID    int64  `json:"rule_version_id"`
-	Code             string `json:"code"`
-	Article          string `json:"article"`
-	Name             string `json:"name"`
-	RecognitionEvent string `json:"recognition_event"`
-	RateBps          int32  `json:"rate_bps"`
-	TaxBase          string `json:"tax_base"`
+	ID               int64       `json:"id"`
+	RuleVersionID    int64       `json:"rule_version_id"`
+	Code             string      `json:"code"`
+	Article          string      `json:"article"`
+	Name             string      `json:"name"`
+	RecognitionEvent string      `json:"recognition_event"`
+	RateBps          int32       `json:"rate_bps"`
+	TaxBase          string      `json:"tax_base"`
+	NoTaxIDRateBps   pgtype.Int4 `json:"no_tax_id_rate_bps"`
 }
 
 type Timesheet struct {

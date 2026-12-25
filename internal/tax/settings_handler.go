@@ -197,7 +197,8 @@ func ruleLines(r *http.Request) (lines []RuleLine) {
 		return ""
 	}
 	for i := range names {
-		line := RuleLine{Code: at(codes, i), Name: at(names, i), Percent: at(percents, i), Article: at(r.PostForm["line_article"], i), ObjectCode: at(r.PostForm["line_object"], i)}
+		line := RuleLine{Code: at(codes, i), Name: at(names, i), Percent: at(percents, i), Article: at(r.PostForm["line_article"], i), ObjectCode: at(r.PostForm["line_object"], i),
+			WithoutID: at(r.PostForm["line_percent_without"], i), WithInvoice: at(r.PostForm["line_event"], i) == "INVOICE"}
 		if line.Code+line.Name+line.Percent != "" {
 			lines = append(lines, line)
 		}

@@ -206,6 +206,21 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 	if err := reverse(module, fmt.Sprintf(key, paymentID)); err != nil {
 		return err
 	}
+	if side == "ap" { // what notes gave back of the tax is a part of it
+		rows, err := tx.Query(ctx, `SELECT id FROM ap_payment_allocations WHERE ap_payment_id=$1 AND withheld<0 ORDER BY id`, paymentID)
+		if err != nil {
+			return err
+		}
+		corrections, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		for _, id := range corrections {
+			if err := reverse(module, taxBackKey(paymentID, id)); err != nil {
+				return err
+			}
+		}
+	}
 	// Refunds that were taken back again had moved a part of those differences.
 	parts := []int64{paymentID}
 	if side == "ar" {
@@ -227,6 +242,46 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 		}
 	}
 	return nil
+}
+
+func taxBackKey(paymentID, correctionID int64) string {
+	return fmt.Sprintf("APPAY:%d:TAX:%d", paymentID, correctionID)
+}
+
+// PostTaxBackTx posts tax that is not withheld from a supplier after all: owed to the supplier again, and no longer to
+// the tax office. Tax is in whole rupiah; what that makes of an invoice in a foreign currency is an exchange difference.
+func (h *Hooks) PostTaxBackTx(ctx context.Context, tx pgx.Tx, paymentID, correctionID, accountID int64, owed, rupiah fx.Decimal, day time.Time, actorID int64) error {
+	h = h.on(tx)
+	if err := h.ledgerReady(); err != nil {
+		return err
+	}
+	whose, err := h.booksOf(ctx, tx, ownerOfAPPayment, paymentID)
+	if err != nil {
+		return err
+	}
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, day)
+	if err != nil {
+		return err
+	}
+	payable, err := h.resolveAccount(ctx, "AP", "ap.payment.ap")
+	if err != nil {
+		return err
+	}
+	lines := []journals.PostingLineInput{{AccountID: accountID, DebitDecimal: rupiah}, {AccountID: payable, CreditDecimal: owed}}
+	if difference, zero := owed.Sub(rupiah), fx.MustDecimal("0"); difference.Cmp(zero) > 0 {
+		loss, err := h.resolveAccount(ctx, "FX", "fx.realized.loss")
+		if err != nil {
+			return err
+		}
+		lines = append(lines, journals.PostingLineInput{AccountID: loss, DebitDecimal: difference})
+	} else if difference.Cmp(zero) < 0 {
+		gain, err := h.resolveAccount(ctx, "FX", "fx.realized.gain")
+		if err != nil {
+			return err
+		}
+		lines = append(lines, journals.PostingLineInput{AccountID: gain, CreditDecimal: zero.Sub(difference)})
+	}
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: day, SourceModule: "PROCUREMENT.AP_PAYMENT", SourceID: uuid.NewSHA1(uuid.Nil, []byte(taxBackKey(paymentID, correctionID))), Memo: "Tax no longer withheld from a supplier", PostedBy: actorID, Lines: lines})
 }
 
 // refundDocument is the document of money that was paid back.

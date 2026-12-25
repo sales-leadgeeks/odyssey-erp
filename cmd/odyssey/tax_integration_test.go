@@ -120,7 +120,7 @@ func TestTaxOfForeignInvoicesIsInRupiah(t *testing.T) {
 // returns the type. Rules are the installation's: tests share the version.
 func (f *httpSuite) withholding(company, user, account, bps int64) int64 {
 	f.t.Helper()
-	version := f.id(`SELECT COALESCE(MAX(id),0) FROM tax_rule_versions WHERE rule_kind='WITHHOLDING'`)
+	version := f.id(`SELECT COALESCE(MAX(id),0) FROM tax_rule_versions WHERE rule_kind='WITHHOLDING' AND reviewed_at IS NOT NULL AND effective_from<=CURRENT_DATE-90 AND (effective_to IS NULL OR effective_to>=CURRENT_DATE)`)
 	if version == 0 {
 		version = f.id(`INSERT INTO tax_rule_versions(rule_kind,version_code,effective_from,source_url,source_checksum,reviewed_by,reviewed_at,created_by) VALUES('WITHHOLDING',$1,'2020-01-01','x','x',$2,NOW(),$2) RETURNING id`, "W"+f.suffix, user)
 	}
@@ -212,10 +212,6 @@ func TestTaxWithheldFromASupplier(t *testing.T) {
 		return body
 	}
 	require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "Jasa / Services, 2%")
-	invoiced := w.id(`INSERT INTO tax_withholding_types(rule_version_id,code,article,recognition_event,rate_bps,name) SELECT rule_version_id,'I'||code,article,'INVOICE',200,'x' FROM tax_withholding_types WHERE id=$1 RETURNING id`, w.kind)
-	require.NotContains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), fmt.Sprintf(`value="%d"`, invoiced), "nothing would be posted for it")
-	c.do(http.MethodPost, page+"/withholding", url.Values{"withholding_type_id": {fmt.Sprint(invoiced)}}, nil)
-	require.EqualValues(t, 0, w.id(`SELECT COALESCE(withholding_type_id,0) FROM ap_invoices WHERE id=$1`, bill))
 	other, _, _ := w.httpSuite.company("B")
 	_, stranger := w.everything("stranger", other)
 	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, page+"/withholding", url.Values{"withholding_type_id": {fmt.Sprint(w.kind)}}, nil).Code)
@@ -704,16 +700,23 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 	invoice := f.id(`SELECT id FROM ar_invoices WHERE number=$1`, "S"+f.suffix)
 	c.do(http.MethodPost, fmt.Sprintf("/finance/ar/invoices/%d/post", invoice), nil, nil)
 	require.Equal(t, "010."+f.suffix+".01", f.text(`SELECT faktur_number FROM ar_invoices WHERE id=$1`, invoice))
-	withhold := url.Values{"kind": {"WITHHOLDING"}, "version": {"PPH-" + f.suffix}, "rule_from": {"2026-01-01"}, "source_url": {"https://jdih.example.test/pph"}, "line_code": {"JASA", "SEWA"}, "line_name": {"Jasa " + f.suffix, "Sewa " + f.suffix}, "line_percent": {"2", "10"}, "line_article": {"PPh23", "PPh4(2)"}, "line_object": {"24-104-01", ""}}
+	withhold := url.Values{"kind": {"WITHHOLDING"}, "version": {"PPH-" + f.suffix}, "rule_from": {"2026-01-01"}, "source_url": {"https://jdih.example.test/pph"}, "line_code": {"JASA", "SEWA"}, "line_name": {"Jasa " + f.suffix, "Sewa " + f.suffix}, "line_percent": {"2", "10"}, "line_article": {"PPh23", "PPh4(2)"}, "line_object": {"24-104-01", ""},
+		"line_percent_without": {"4", ""}, "line_event": {"INVOICE", "PAYMENT"}}
+	code, body = rule(c, with(withhold, "line_percent_without", "1.5"), "text")
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Contains(t, body, "the rate without a tax number is not lower than the rate")
+	require.Contains(t, body, `value="1.5"`, "what was typed is kept")
 	code, body = rule(c, withhold, "text")
 	require.Equal(t, http.StatusSeeOther, code, body)
 	id = f.id(`SELECT id FROM tax_rule_versions WHERE version_code=$1`, "PPH-"+f.suffix)
 	require.Equal(t, http.StatusSeeOther, reviews.do(http.MethodPost, fmt.Sprintf("%s/rules/%d/review", page, id), nil, nil).Code)
-	types, err := f.pool.Query(t.Context(), `SELECT w.code||' '||w.rate_bps||' '||c.tax_kind FROM tax_withholding_types w JOIN tax_codes c ON c.withholding_type_id=w.id WHERE w.rule_version_id=$1 ORDER BY 1`, id)
+	types, err := f.pool.Query(t.Context(), `SELECT CONCAT_WS(' ',w.code,w.rate_bps,w.no_tax_id_rate_bps,w.recognition_event,c.tax_kind) FROM tax_withholding_types w JOIN tax_codes c ON c.withholding_type_id=w.id WHERE w.rule_version_id=$1 ORDER BY 1`, id)
 	require.NoError(t, err)
 	lines, err := pgx.CollectRows(types, pgx.RowTo[string])
 	require.NoError(t, err)
-	require.Equal(t, []string{"JASA 200 PPh23", "SEWA 1000 PPh4(2)"}, lines)
+	require.Equal(t, []string{"JASA 200 400 INVOICE PPh23", "SEWA 1000 PAYMENT PPh4(2)"}, lines)
+	require.Contains(t, show(c), "Without a tax number <span>4%</span>")
+	require.Contains(t, show(c), "Withheld with the invoice</div>")
 	withhold = url.Values{"kind": {"WITHHOLDING"}, "version": {"PPH2-" + f.suffix}, "rule_from": {"2027-01-01"}, "source_url": {"https://jdih.example.test/pph"}, "line_code": {"SEWA"}, "line_name": {"Sewa"}, "line_percent": {"10"}, "line_article": {"PPh4(2)"}, "line_object": {""}}
 	code, body = rule(c, withhold, "text")
 	require.Equal(t, http.StatusSeeOther, code, body)

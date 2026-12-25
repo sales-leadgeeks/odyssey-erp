@@ -163,11 +163,6 @@ func (r *Repository) captureOnce(ctx context.Context, sourceID, actorID int64, q
 		if _, err = tx.Exec(ctx, `INSERT INTO tax_audit_events(company_id,entity_type,entity_id,action,actor_id) VALUES($1,'TAX_DOCUMENT',$2,'ISSUED',$3)`, s.companyID, result.ID, actorID); err != nil {
 			return err
 		}
-		if s.sourceType == "AP_INVOICE" {
-			if err = captureInvoiceWithholding(ctx, tx, s, periodID, actorID); err != nil {
-				return err
-			}
-		}
 		if s.sourceType == "AR_INVOICE" {
 			_, err = tx.Exec(ctx, `UPDATE ar_invoices SET tax_document_id=$2,faktur_number=NULLIF($3,''),faktur_issue_date=$4,buyer_tax_id=$5,faktur_taxable_base=$6,faktur_vat_amount=$7,faktur_status='ISSUED',tax_code_id=$8 WHERE id=$1`, s.sourceID, result.ID, taxNumber, s.postedAt, s.counterpartyTaxID, s.base, s.vat, taxCodeID)
 			if err != nil {
@@ -178,39 +173,6 @@ func (r *Repository) captureOnce(ctx context.Context, sourceID, actorID int64, q
 		return nil
 	})
 	return result, err
-}
-
-func captureInvoiceWithholding(ctx context.Context, tx pgx.Tx, s sourceSnapshot, periodID, actorID int64) error {
-	var typeID, rate, accountID, taxCodeID int64
-	var article, taxID string
-	err := tx.QueryRow(ctx, `SELECT w.id,w.rate_bps,w.article,s.tax_id FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN tax_withholding_types w ON w.id=i.withholding_type_id JOIN tax_rule_versions rv ON rv.id=w.rule_version_id WHERE i.id=$1 AND w.recognition_event='INVOICE' AND rv.reviewed_at IS NOT NULL`, s.sourceID).Scan(&typeID, &rate, &article, &taxID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if taxID == "" {
-		return ErrConfiguration
-	}
-	if err = tx.QueryRow(ctx, `SELECT account_id FROM tax_account_mappings WHERE company_id=$1 AND category=$2 AND effective_from<=$3::date AND (effective_to IS NULL OR effective_to >= $3::date)`, s.companyID, article, s.postedAt).Scan(&accountID); err != nil {
-		return ErrConfiguration
-	}
-	if err = tx.QueryRow(ctx, `SELECT id FROM tax_codes WHERE withholding_type_id=$1 ORDER BY id LIMIT 1`, typeID).Scan(&taxCodeID); err != nil {
-		return ErrConfiguration
-	}
-	amount := calculateWithholding(s.base, rate)
-	digest := sha256.Sum256([]byte(fmt.Sprintf("AP_INVOICE|%d|%d|%d", s.sourceID, s.base, amount)))
-	var id int64
-	err = tx.QueryRow(ctx, `INSERT INTO tax_withholding_records(company_id,tax_period_id,ap_invoice_id,source_event,withholding_type_id,tax_code_id,recognition_date,taxable_base,withheld_amount,supplier_tax_id,source_hash,created_by) VALUES($1,$2,$3,'INVOICE',$4,NULLIF($5,0),$6,$7,$8,$9,$10,$11) ON CONFLICT(withholding_type_id,ap_invoice_id,source_event) WHERE ap_payment_id IS NULL DO NOTHING RETURNING id`, s.companyID, periodID, s.sourceID, typeID, taxCodeID, s.postedAt, s.base, amount, taxID, hex.EncodeToString(digest[:]), actorID).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // recorded before, and records do not change
-	}
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign) VALUES($1,$2,$3,$4,$5,'AP_INVOICE_WITHHOLDING',$4,$6,$7,$8,1) ON CONFLICT(category,source_type,source_id) DO NOTHING`, s.companyID, periodID, article, id, accountID, s.postedAt, s.base, amount)
-	return err
 }
 
 // today returns the tax period in which something is taken back: that of the journal which does
@@ -399,21 +361,15 @@ func (r *Repository) CancelPayment(ctx context.Context, tx pgx.Tx, paymentID int
 	if err != nil {
 		return err
 	}
-	periodID, err := ensurePeriod(ctx, tx, companyID, day)
+	periodID, err := heldPeriod(ctx, tx, companyID, day)
 	if err != nil {
 		return err
 	}
-	var locked bool
-	if err := tx.QueryRow(ctx, `SELECT status='LOCKED' FROM tax_periods WHERE id=$1 FOR SHARE`, periodID).Scan(&locked); err != nil {
-		return err
-	}
-	if locked {
-		return ErrPeriodLocked
-	}
+	// Notes may have given back a part of it before.
 	_, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign)
-		SELECT l.company_id,$2,l.category,l.withholding_record_id,l.account_id,'AP_PAYMENT_WITHHOLDING_CANCEL',l.source_id,$3::date,l.taxable_base,l.tax_amount,-l.sign
+		SELECT l.company_id,$2,l.category,l.withholding_record_id,l.account_id,'AP_PAYMENT_WITHHOLDING_CANCEL',l.withholding_record_id,$3::date,SUM(l.taxable_base*l.sign),SUM(l.tax_amount*l.sign),-1
 		FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id
-		WHERE w.ap_payment_id=$1 AND l.source_type='AP_PAYMENT_WITHHOLDING'`, paymentID, periodID, day)
+		WHERE w.ap_payment_id=$1 GROUP BY l.company_id,l.category,l.withholding_record_id,l.account_id HAVING SUM(l.tax_amount*l.sign)>0`, paymentID, periodID, day)
 	return err
 }
 

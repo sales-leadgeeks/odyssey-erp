@@ -22,7 +22,7 @@
                     <p><strong>Total:</strong> {{$inv.Currency}} {{printf "%.2f" $inv.Total}}</p>
                     <p><strong>Balance:</strong> {{$inv.Currency}} {{printf "%.2f" $inv.Balance}}</p>
                     {{with .Data.Withholding}}
-                    <p><strong>Dipotong saat dibayar / Withheld with the payment:</strong> <span>{{$inv.Currency}} {{formatDecimal .Due}} ({{.Name}}, {{.Percent}}%)</span></p>
+                    <p><strong>{{if not .WithInvoice}}Dipotong saat dibayar / Withheld with the payment:{{else if eq $inv.Status "DRAFT"}}Dipotong saat diposting / Withheld when it is posted:{{else}}Dipotong bersama faktur / Withheld with the invoice:{{end}}</strong> <span>{{if not (and .WithInvoice (eq $inv.Status "DRAFT"))}}{{$inv.Currency}} {{formatDecimal .Due}} {{end}}({{.Name}}, {{.Percent}}%)</span></p>
                     <p><strong>Dibayarkan / To pay:</strong> <span>{{$inv.Currency}} {{formatDecimal .ToPay}}</span></p>
                     {{end}}
                 </div>
@@ -63,7 +63,7 @@
                 <label class="form-label" for="withholding_type_id">Jenis / Type</label>
                 <select class="form-select" id="withholding_type_id" name="withholding_type_id">
                     <option data-bilingual value="0">Tidak ada / None</option>
-                    {{range .Data.WithholdingTypes}}<option value="{{.ID}}"{{if and $.Data.Withholding (eq $.Data.Withholding.ID .ID)}} selected{{end}}>{{.Code}}: {{.Name}}, {{.Percent}}%</option>{{end}}
+                    {{range .Data.WithholdingTypes}}<option{{if .WithInvoice}} data-bilingual{{end}} value="{{.ID}}"{{if and $.Data.Withholding (eq $.Data.Withholding.ID .ID)}} selected{{end}}>{{if .WithInvoice}}{{.Code}}: {{.Name}}, {{.Percent}}%, bersama faktur / {{.Code}}: {{.Name}}, {{.Percent}}%, with the invoice{{else}}{{.Code}}: {{.Name}}, {{.Percent}}%{{end}}</option>{{end}}
                 </select>
             </div>
             <div><button type="submit" class="btn btn--secondary">Simpan / Save</button></div>
@@ -144,7 +144,7 @@
                     <tr>
                         <td>{{.Number}}</td>
                         <td>{{.PaidAt.Format "2006-01-02"}}</td>
-                        <td>{{.Method}}</td>
+                        <td>{{if eq .Method "WITHHOLDING"}}Pajak bersama faktur / Tax with the invoice{{else}}{{.Method}}{{end}}</td>
                         <td>{{printf "%.2f" .AllocatedAmount}}</td>
                         <td>{{if .Withheld}}{{printf "%.2f" .Withheld}}{{else}}—{{end}}</td>
                         <td>{{.Note}}</td>

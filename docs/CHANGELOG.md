@@ -199,6 +199,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   customers and of suppliers, matching exceptions, the stock card, board packs, insights, eliminations, and quality.
   The two invoice forms keep what was entered when something is refused.
 - Whoever opens a page and has to sign in first goes on to that page afterwards.
+- Tax can be withheld from suppliers together with their invoice, and at a higher rate from those without
+  a tax number, if the rule says so. Debit notes give back the tax that was withheld for their part, also
+  on paid invoices ([guide](guides/tax-compliance.md#tax-withheld-from-suppliers)).
 - Whoever works in several companies and opens a record of another one of them is offered to go there; before, the page
   did not exist.
 - Emails of notifications lead to what they are about when `APP_BASE_URL` is set, and show names as text.

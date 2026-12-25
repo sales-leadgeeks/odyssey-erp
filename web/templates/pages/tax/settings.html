@@ -96,7 +96,7 @@
                 <thead><tr><th>Aturan / Rule</th><th>Tarif / Rates</th><th>Berlaku / Holds</th><th>Sumber / Source</th><th>Dibuat dan ditinjau / Made and reviewed</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
                 <tbody>{{ range $s.Rules }}<tr>
                     <td><strong>{{ .Version }}</strong><div class="text-muted">{{ .Kind }}</div></td>
-                    <td>{{ range .Lines }}<div>{{ . }}</div>{{ end }}{{ with .Ends }}<div><strong>Mengakhiri / Ends</strong> <span>{{ range $i, $code := . }}{{ if $i }}, {{ end }}{{ $code }}{{ end }}</span></div>{{ end }}</td>
+                    <td>{{ range .Lines }}<div>{{ .Text }}</div>{{ if .WithoutID }}<div class="text-muted">Tanpa NPWP / Without a tax number <span>{{ .WithoutID }}%</span></div>{{ end }}{{ if .WithInvoice }}<div class="text-muted">Dipotong bersama faktur / Withheld with the invoice</div>{{ end }}{{ end }}{{ with .Ends }}<div><strong>Mengakhiri / Ends</strong> <span>{{ range $i, $code := . }}{{ if $i }}, {{ end }}{{ $code }}{{ end }}</span></div>{{ end }}</td>
                     <td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td>
                     <td><a href="{{ .SourceURL }}" rel="noopener noreferrer" target="_blank">Buka / Open</a><div class="text-muted" title="{{ .Checksum }}">{{ printf "%.18s" .Checksum }}…</div></td>
                     <td><div>{{ .Author }}</div><div>{{ if .Reviewer }}{{ .Reviewer }}{{ else }}<span class="text-muted">Belum ditinjau / Not reviewed</span>{{ end }}</div></td>
@@ -120,13 +120,14 @@
                 <div data-lines class="mt-4">
                     <div class="table-wrap"><table class="table">
                         <caption class="sr-only">Tarif / Rates</caption>
-                        <thead><tr><th scope="col">Kode / Code</th><th scope="col">Nama / Name</th><th scope="col">Tarif % / Rate %</th><th scope="col">Pasal / Article</th><th scope="col">Objek pajak / Tax object</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                        <thead><tr><th scope="col">Kode / Code</th><th scope="col">Nama / Name</th><th scope="col">Tarif % / Rate %</th><th scope="col">Tanpa NPWP % / Without tax number %</th><th scope="col">Dipotong / Withheld</th><th scope="col">Pasal / Article</th><th scope="col">Objek pajak / Tax object</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
                         <tbody data-lines-body>{{ range .Data.Lines }}{{ template "partials/forms/tax_rate_line.html" . }}{{ end }}</tbody>
                     </table></div>
                     <template data-line-template>{{ template "partials/forms/tax_rate_line.html" .Data.Blank }}</template>
                     <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
                 </div>
                 <p class="mt-4 text-muted">Untuk PPN cukup satu baris; kode keluaran dan masukan dibuat sendiri. / VAT needs one line; the codes for output and input are made by themselves.</p>
+                <p class="text-muted">Tanpa tarif bagi yang tidak punya NPWP, pemasok seperti itu tidak dapat dibayar. / Without a rate for those who have no tax number, such suppliers cannot be paid.</p>
                 <button type="submit" class="btn btn--primary mt-4">Simpan untuk ditinjau / Save for review</button>
             </form>
             {{ end }}

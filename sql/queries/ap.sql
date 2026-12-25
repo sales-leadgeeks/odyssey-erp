@@ -99,7 +99,7 @@ RETURNING id;
 SELECT 
     p.id, p.number, p.ap_invoice_id, p.supplier_id, COALESCE(s.name, '') AS supplier_name, p.amount, p.paid_at, p.method, p.note, 
     p.created_by, p.created_at, p.updated_at,
-    (p.reverses_id IS NULL AND p.refunds_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id = p.id)
+    (p.amount > 0 AND p.reverses_id IS NULL AND p.refunds_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id = p.id)
         AND EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))::bool AS reversible
 FROM ap_payments p
 LEFT JOIN suppliers s ON s.id = p.supplier_id

@@ -175,6 +175,10 @@ to know one redirect address only, the one that the page shows.
 - Days begin at midnight in Jakarta everywhere, whatever the timezone of the server (decision 109).
 - Sales at the till are reported in total only for a company that says so in its tax identity; the
   tax adviser has to agree that it may (decision 89).
+- The rule of a tax to withhold says whether it goes with the payment or with the invoice, and how much
+  is withheld from suppliers without a tax number (decision 122). Without that rate they cannot be paid.
+  Confirm both for each type with the tax adviser, and how withholding slips of earlier months are
+  corrected after a debit note.
 - Tax is withheld from suppliers with the payment, on the amount without VAT, and at the exchange
   rate of the payment date (decisions 81 and 82). Tax of foreign invoices is reported at the rate
   of the invoice (decision 79). The tax adviser has to agree before the first period is locked.

@@ -12,6 +12,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 
+	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
@@ -25,22 +29,23 @@ var ErrInPaymentBatch = errors.New("ap: invoice is in a payment batch")
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrInPaymentBatch, "Faktur ini ada dalam batch pembayaran; keluarkan dahulu dari batch itu / This invoice is in a payment batch; take it out of the batch first")
-	shared.RegisterUserSafeMessage(ErrWithholdingChoice, "Pemotongan tidak dapat diubah: faktur sudah lunas atau batal, ada dalam batch pembayaran, jenisnya tidak berlaku hari ini, atau faktur tidak memiliki nilai tanpa pajak / The withholding cannot be changed: the invoice is settled or void, a payment batch has it, the type does not hold today, or the invoice has no amount without tax")
+	shared.RegisterUserSafeMessage(ErrWithholdingChoice, "Pemotongan tidak dapat diubah: faktur sudah lunas atau batal, ada dalam batch pembayaran, jenisnya tidak berlaku pada harinya, faktur tidak memiliki nilai tanpa pajak, atau sudah dibayar sebagian sehingga pajak tidak dapat lagi dipotong bersamanya / The withholding cannot be changed: the invoice is settled or void, a payment batch has it, the type does not hold on its day, the invoice has no amount without tax, or part of it is paid and tax cannot be withheld with it any more")
 }
 
 // OpenPayable is an invoice that can be paid.
 type OpenPayable = sqlc.InvoicesToPayRow
 
-// WithholdingType is what can be withheld from a payment for tax.
+// WithholdingType is what can be withheld from a supplier for tax.
 type WithholdingType struct {
-	ID         int64
-	Code, Name string
-	Percent    string
+	ID          int64
+	Code, Name  string
+	Percent     string
+	WithInvoice bool // and not with its payments
 }
 
 func percent(bps int32) string { return strconv.FormatFloat(float64(bps)/100, 'f', -1, 64) }
 
-// InvoiceWithholding is what has to be withheld of the rest of an invoice.
+// InvoiceWithholding is what has to be withheld of the rest of an invoice, or what was withheld with it.
 type InvoiceWithholding struct {
 	WithholdingType
 	Due, ToPay string
@@ -50,7 +55,6 @@ type withholdingRepository interface {
 	OpenPayables(ctx context.Context, companyID, first int64) ([]OpenPayable, error)
 	WithholdingTypes(ctx context.Context) ([]WithholdingType, error)
 	InvoiceWithholding(ctx context.Context, companyID, invoiceID int64) (*InvoiceWithholding, error)
-	SetInvoiceWithholding(ctx context.Context, companyID, invoiceID, typeID, actorID int64) error
 }
 
 func (r *pgRepository) OpenPayables(ctx context.Context, companyID, first int64) ([]OpenPayable, error) {
@@ -61,7 +65,7 @@ func (r *pgRepository) WithholdingTypes(ctx context.Context) ([]WithholdingType,
 	rows, err := r.q.WithholdingTypes(ctx)
 	types := make([]WithholdingType, len(rows))
 	for i, row := range rows {
-		types[i] = WithholdingType{ID: row.ID, Code: row.Code, Name: row.Name, Percent: percent(row.RateBps)}
+		types[i] = WithholdingType{ID: row.ID, Code: row.Code, Name: row.Name, Percent: percent(row.RateBps), WithInvoice: row.WithInvoice}
 	}
 	return types, err
 }
@@ -72,29 +76,114 @@ func (r *pgRepository) InvoiceWithholding(ctx context.Context, companyID, invoic
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	return &InvoiceWithholding{WithholdingType{ID: row.WithholdingTypeID, Code: row.Code, Name: row.Name, Percent: percent(row.RateBps)}, row.Due, row.ToPay}, err
+	return &InvoiceWithholding{WithholdingType{ID: row.WithholdingTypeID, Code: row.Code, Name: row.Name, Percent: percent(row.RateBps), WithInvoice: row.WithInvoice}, row.Due, row.ToPay}, err
 }
 
-func (r *pgRepository) SetInvoiceWithholding(ctx context.Context, companyID, invoiceID, typeID, actorID int64) error {
-	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+// SetWithholding chooses what is withheld from an invoice, or nothing with zero. What was withheld with the invoice is
+// given back first; the new tax is withheld at once if it goes with the invoice, and that is posted.
+func (s *Service) SetWithholding(ctx context.Context, companyID, invoiceID, typeID, actorID int64) error {
+	ctx = shared.WithAuditCompany(ctx, companyID)
+	if _, err := s.ownInvoice(ctx, companyID, invoiceID); err != nil {
+		return err
+	}
+	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		db := tx.PGXTx()
 		// First the lock, and in the next statement what was committed while waiting for it.
-		var before int64
-		err := tx.QueryRow(ctx, `SELECT COALESCE(withholding_type_id,0) FROM ap_invoices WHERE id=$1 AND COALESCE(company_id,(SELECT s.company_id FROM suppliers s WHERE s.id=supplier_id))=$2 FOR UPDATE`, invoiceID, companyID).Scan(&before)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrInvoiceNotFound
-		}
+		locked, err := tx.LockInvoices(ctx, []int64{invoiceID})
 		if err != nil {
 			return err
 		}
-		n, err := r.q.WithTx(tx).SetInvoiceWithholding(ctx, sqlc.SetInvoiceWithholdingParams{InvoiceID: invoiceID, CompanyID: companyID, TypeID: typeID})
+		if locked[invoiceID].InBatch {
+			return ErrInPaymentBatch
+		}
+		var before int64
+		if err := db.QueryRow(ctx, `SELECT COALESCE(withholding_type_id,0) FROM ap_invoices WHERE id=$1`, invoiceID).Scan(&before); err != nil {
+			return err
+		}
+		if before == typeID {
+			return nil
+		}
+		if status := locked[invoiceID].Status; status != APStatusDraft && status != APStatusPosted {
+			return ErrWithholdingChoice
+		}
+		if err := s.untax(ctx, db, invoiceID, nil, actorID); err != nil {
+			return err
+		}
+		n, err := sqlc.New(db).SetInvoiceWithholding(ctx, sqlc.SetInvoiceWithholdingParams{InvoiceID: invoiceID, CompanyID: companyID, TypeID: typeID})
 		if err != nil {
 			return err
 		}
 		if n == 0 {
 			return ErrWithholdingChoice
 		}
-		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "set_withholding", Entity: "ap_invoice", EntityID: strconv.FormatInt(invoiceID, 10), Meta: map[string]any{"withholding_type_id": typeID, "before": before}})
+		if err := s.withholdWithInvoice(ctx, tx, invoiceID, actorID); err != nil {
+			return err
+		}
+		return shared.RecordAudit(ctx, db, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "set_withholding", Entity: "ap_invoice", EntityID: strconv.FormatInt(invoiceID, 10), Meta: map[string]any{"withholding_type_id": typeID, "before": before}})
 	})
+}
+
+// untax gives back what was withheld together with an invoice: all, or the share of a note.
+func (s *Service) untax(ctx context.Context, tx pgx.Tx, invoiceID int64, note *fx.Decimal, actorID int64) error {
+	ledger, ok := s.integration.(credits.TaxLedger)
+	if s.tax == nil || !ok {
+		return nil // nothing can have been withheld
+	}
+	return credits.Payables{Tax: s.tax, Ledger: ledger}.Untax(ctx, tx, invoiceID, note, actorID)
+}
+
+// withholdWithInvoice settles a part of a posted invoice with the tax that is withheld with it: a payment without money.
+// The caller holds the lock on the invoice.
+func (s *Service) withholdWithInvoice(ctx context.Context, tx TxRepository, invoiceID, actorID int64) error {
+	if s.tax == nil {
+		return nil
+	}
+	db := tx.PGXTx()
+	d, day, err := s.tax.DeductWithInvoice(ctx, db, invoiceID)
+	if err != nil || d.IsZero() {
+		return err
+	}
+	if s.integration == nil {
+		return errors.New("ap: tax cannot be withheld without the ledger")
+	}
+	number, err := tx.GenerateAPPaymentNumber(ctx)
+	if err != nil {
+		return err
+	}
+	var id int64
+	var currency, base, rateText string
+	if err := db.QueryRow(ctx, `WITH paid AS (INSERT INTO ap_payments(number,ap_invoice_id,supplier_id,amount,paid_at,method,note,created_by,currency,original_currency_amount,base_currency,base_amount,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
+			SELECT $2,i.id,i.supplier_id,0,$3::date,'WITHHOLDING',i.number,$4,i.currency,0,i.base_currency,0,i.fx_rate,i.fx_rate_date,i.fx_rate_source,i.fx_rate_locked_at FROM ap_invoices i WHERE i.id=$1 RETURNING *)
+		INSERT INTO ap_payment_allocations(ap_payment_id,ap_invoice_id,amount,withheld,original_currency_amount,base_amount,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
+			SELECT p.id,$1,$5::numeric,$5::numeric,$5::numeric,$6::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at FROM paid p RETURNING ap_payment_id,COALESCE(currency,''),COALESCE(base_currency,''),COALESCE(fx_rate,1)::text`,
+		invoiceID, number, day, actorID, d.Amount.String(), d.Rupiah.String()).Scan(&id, &currency, &base, &rateText); err != nil {
+		return err
+	}
+	if _, err := s.tax.RecordDeduction(ctx, db, d, id, actorID, day); err != nil {
+		return err
+	}
+	if err := s.integration.HandleAPPaymentPosted(ctx, db, procurement.APPaymentPostedEvent{ID: id, Number: number, APInvoiceID: invoiceID, BaseAmount: d.Rupiah.Float64(), CashAccountID: d.AccountID, PaidAt: day, PostedBy: actorID}); err != nil {
+		return err
+	}
+	// Tax is in whole rupiah: what that makes of an invoice in a foreign currency is an exchange difference.
+	journal, ok := s.integration.(TransactionalAPPaymentFXJournalPort)
+	if !ok || currency == base {
+		return nil
+	}
+	rate, err := fx.ParseDecimal(rateText)
+	if err != nil {
+		return err
+	}
+	amount, err := accountingmoney.Parse(d.Amount.String(), 2)
+	if err != nil {
+		return err
+	}
+	rupiah, err := accountingmoney.Parse(d.Rupiah.String(), 2)
+	if err != nil {
+		return err
+	}
+	return journal.CreateAPRealizedFXJournalTx(ctx, db, &APPayment{ID: id, Number: number, Currency: currency, BaseCurrency: base, FXRate: rate, PaidAt: day, CreatedBy: actorID}, &APInvoice{ID: invoiceID, Currency: currency, BaseCurrency: base, FXRate: rate},
+		APAllocationValuation{InvoiceID: invoiceID, Currency: currency, BaseCurrency: base, OriginalAmount: amount, BaseAmount: rupiah, Rate: rate})
 }
 
 // withholdings returns the repository of a service that has a database.
@@ -117,11 +206,7 @@ func (h *Handler) setWithholding(w http.ResponseWriter, r *http.Request) {
 	}
 	page := fmt.Sprintf("/finance/ap/invoices/%d", id)
 	kind, _ := strconv.ParseInt(r.PostFormValue("withholding_type_id"), 10, 64)
-	repo, err := h.service.withholdings()
-	if err == nil {
-		err = repo.SetInvoiceWithholding(r.Context(), sessionCompany(r), id, max(kind, 0), getUserID(shared.SessionFromContext(r.Context())))
-	}
-	if err != nil {
+	if err := h.service.SetWithholding(r.Context(), sessionCompany(r), id, max(kind, 0), getUserID(shared.SessionFromContext(r.Context()))); err != nil {
 		h.logger.Warn("choose withholding", slog.Any("error", err), slog.Int64("invoice", id))
 		h.redirectWithFlash(w, r, page, "error", shared.UserSafeMessage(err))
 		return

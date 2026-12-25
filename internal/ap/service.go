@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -132,6 +133,9 @@ type TaxServicePort interface {
 	// the payment and holds the invoice; RecordDeduction records it once the payment has an id.
 	Deduct(ctx context.Context, tx pgx.Tx, payment tax.SupplierPayment) (tax.Deduction, error)
 	RecordDeduction(ctx context.Context, tx pgx.Tx, d tax.Deduction, paymentID, actorID int64, paidAt time.Time) (int64, error)
+	// DeductWithInvoice says what is withheld from a posted invoice at once, and on which day.
+	DeductWithInvoice(ctx context.Context, tx pgx.Tx, invoiceID int64) (tax.Deduction, time.Time, error)
+	credits.Tax
 	// CancelAPInvoice runs on the transaction that voids the invoice.
 	CancelAPInvoice(ctx context.Context, tx pgx.Tx, invoiceID, actorID int64, reason string) error
 }
@@ -419,6 +423,9 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 				return err
 			}
 		}
+		if err := s.withholdWithInvoice(txctx, tx, inv.ID, input.PostedBy); err != nil {
+			return err
+		}
 		return s.auditTx(txctx, tx, shared.AuditLog{ActorID: input.PostedBy, Action: "post", Entity: "ap_invoice", EntityID: strconv.FormatInt(inv.ID, 10), Meta: map[string]any{"fx_rate": valuation.Rate.String()}})
 	}); err != nil {
 		return err
@@ -518,16 +525,26 @@ func (s *Service) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) e
 		if !ok {
 			return ErrInvoiceNotFound
 		}
+		posted := current.Status == APStatusPosted
+		if posted && !current.InBatch && current.Balance.Cmp(current.Total) != 0 {
+			// What was withheld with it goes first.
+			if err := s.untax(ctx, tx.PGXTx(), inv.ID, nil, input.VoidedBy); err != nil {
+				return err
+			}
+			if locked, err = tx.LockInvoices(ctx, []int64{inv.ID}); err != nil {
+				return err
+			}
+			current = locked[inv.ID]
+		}
 		if current.Balance.Cmp(current.Total) != 0 {
 			return ErrInvoicePartlySettled
 		}
-		if current.Status != APStatusDraft && current.Status != APStatusPosted {
+		if current.Status != APStatusDraft && !posted {
 			return ErrInvalidStatus
 		}
 		if current.InBatch {
 			return ErrInPaymentBatch
 		}
-		posted := current.Status == APStatusPosted
 		if err := tx.VoidAPInvoice(ctx, input); err != nil {
 			return err
 		}

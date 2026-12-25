@@ -688,6 +688,7 @@ type Querier interface {
 	// WORK ORDER TASKS
 	// =============================================================================
 	InsertWorkOrderTask(ctx context.Context, arg InsertWorkOrderTaskParams) (int64, error)
+	// What is withheld with the payments of the rest of an invoice, or was with the invoice. A draft has nothing yet.
 	InvoiceWithholding(ctx context.Context, arg InvoiceWithholdingParams) (InvoiceWithholdingRow, error)
 	// What customers still owe; first is listed in any case, however many there are.
 	InvoicesToCollect(ctx context.Context, arg InvoicesToCollectParams) ([]InvoicesToCollectRow, error)
@@ -1071,8 +1072,9 @@ type Querier interface {
 	SerialsNamedFor(ctx context.Context, txID pgtype.Int8) (int64, error)
 	SetContractExpiryNotificationSent(ctx context.Context, id int64) error
 	SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) error
-	// No row when the invoice is settled or void, when a payment batch has it, or when the type
-	// cannot be withheld today by a company with books in rupiah.
+	// No row when the invoice is settled or void, when a payment batch has it, when an earlier release recorded its tax, or
+	// when the type cannot be withheld by a company with books in rupiah: today or, with the invoice, on its day. After a
+	// payment it is too late to withhold with the invoice.
 	SetInvoiceWithholding(ctx context.Context, arg SetInvoiceWithholdingParams) (int64, error)
 	SetPOApproval(ctx context.Context, arg SetPOApprovalParams) error
 	SetRunStatus(ctx context.Context, arg SetRunStatusParams) error
@@ -1210,7 +1212,7 @@ type Querier interface {
 	VoidARInvoice(ctx context.Context, arg VoidARInvoiceParams) error
 	// warehouses has no company_id; the company is the branch's.
 	WarehouseInCompany(ctx context.Context, arg WarehouseInCompanyParams) (bool, error)
-	// What can be withheld today from a payment to a supplier.
+	// What can be withheld from a supplier today, with an invoice or a payment.
 	WithholdingTypes(ctx context.Context) ([]WithholdingTypesRow, error)
 }
 

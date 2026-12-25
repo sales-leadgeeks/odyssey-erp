@@ -4,6 +4,8 @@
     <td><input class="form-input" name="line_code" maxlength="36" required aria-label="Kode / Code" placeholder="PPH23-JASA" value="{{ .Code }}"></td>
     <td class="table__wide"><input class="form-input" name="line_name" maxlength="120" required aria-label="Nama / Name" value="{{ .Name }}"></td>
     <td><input class="form-input" name="line_percent" inputmode="decimal" required aria-label="Tarif, persen / Rate, percent" value="{{ .Percent }}"></td>
+    <td><input class="form-input" name="line_percent_without" inputmode="decimal" aria-label="Tarif bagi pemasok tanpa NPWP, persen / Rate for a supplier without a tax number, percent" value="{{ .WithoutID }}"></td>
+    <td><select class="form-select" name="line_event" aria-label="Kapan pajak dipotong / When the tax is withheld"><option data-bilingual value="PAYMENT">Saat dibayar / With the payment</option><option data-bilingual value="INVOICE"{{ if .WithInvoice }} selected{{ end }}>Bersama faktur / With the invoice</option></select></td>
     <td><select class="form-select" name="line_article" aria-label="Pasal, untuk pemotongan / Article, for withholding"><option value="">—</option><option{{ if eq .Article "PPh23" }} selected{{ end }}>PPh23</option><option{{ if eq .Article "PPh4(2)" }} selected{{ end }}>PPh4(2)</option></select></td>
     <td><input class="form-input" name="line_object" maxlength="20" aria-label="Kode objek pajak / Tax object code" placeholder="24-104-01" value="{{ .ObjectCode }}"></td>
     <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>

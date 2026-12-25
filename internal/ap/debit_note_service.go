@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 )
 
@@ -84,7 +85,10 @@ func (s *Service) PostAPDebitNote(ctx context.Context, input PostAPDebitNoteInpu
 	if note.GoodsReturnGRNID != nil {
 		evt.GoodsReturnID = *note.GoodsReturnGRNID
 	}
-	if err := s.repo.PostAPDebitNote(ctx, note.ID, invoice.ID, input.PostedBy, note.Total, s.free, func(ctx context.Context, tx pgx.Tx) error {
+	untax := func(ctx context.Context, tx pgx.Tx, amount fx.Decimal) error {
+		return s.untax(ctx, tx, invoice.ID, &amount, input.PostedBy)
+	}
+	if err := s.repo.PostAPDebitNote(ctx, note.ID, invoice.ID, input.PostedBy, note.Total, untax, s.free, func(ctx context.Context, tx pgx.Tx) error {
 		if s.integration == nil {
 			return nil
 		}

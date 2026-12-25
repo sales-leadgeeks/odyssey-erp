@@ -39,7 +39,7 @@ func init() {
 		ErrAmount:     "Isi jumlah lebih dari nol, dengan paling banyak dua desimal / Enter an amount above zero with at most two decimals",
 		ErrInvoice:    "Pilih faktur terbuka dari pihak dan mata uang yang sama, yang tidak ada dalam batch pembayaran / Choose an open invoice of the same party and currency that is in no payment batch",
 		ErrWithhold:   "Dari faktur ini pajak harus dipotong; bayarlah dengan uang / Tax has to be withheld from this invoice; pay it with money",
-		ErrWithheld:   "Dengan pembayaran faktur ini pajak dipotong, sehingga dananya tidak dapat dilepas; balik pembayaran itu dahulu / Tax was withheld with the payment of this invoice, so its money cannot be freed; reverse that payment first",
+		ErrWithheld:   "Dengan pembayaran faktur ini pajak dicatat oleh versi terdahulu tanpa jurnal, sehingga dananya tidak dapat dilepas; balik pembayaran itu dahulu / An earlier release recorded tax with the payment of this invoice without a journal, so its money cannot be freed; reverse that payment first",
 		ErrCurrency:   "Faktur valuta asing sudah dibayar; balik pembayarannya dahulu, lalu posting nota ini / The invoice in a foreign currency has been paid; reverse its payment first, then post this note",
 		ErrForeign:    "Dana dalam valuta asing belum dapat dipakai atau dikembalikan di sini; balik pembayarannya dan catat lagi / Money in a foreign currency cannot be used or paid back here yet; reverse the payment and record it again",
 		ErrByProvider: "Pembayaran ini diselesaikan oleh penyedia pembayaran; dananya harus kembali melalui penyedia itu / This payment was settled by a payment provider; the money has to go back through it",
@@ -289,15 +289,19 @@ func move(ctx context.Context, tx pgx.Tx, side Side, id, invoiceID int64, amount
 	return err
 }
 
-// Freer returns what takes money off an invoice, that of the latest payment first, so that a note
-// can settle that part of it. The invoice has to be locked.
-func Freer(side Side) func(ctx context.Context, tx pgx.Tx, invoiceID int64, amount fx.Decimal) error {
-	return func(ctx context.Context, tx pgx.Tx, invoiceID int64, amount fx.Decimal) error {
-		return takeOff(ctx, tx, side, invoiceID, amount)
-	}
+// Free takes money of customers off an invoice, that of the latest payment first, so that a note can
+// settle that part of it. The invoice has to be locked.
+func Free(ctx context.Context, tx pgx.Tx, invoiceID int64, amount fx.Decimal) error {
+	return takeOff(ctx, tx, Receivable, invoiceID, amount, func(paymentID int64, part, _ fx.Decimal) error {
+		if err := lock(ctx, tx, Receivable, paymentID); err != nil {
+			return err
+		}
+		return move(ctx, tx, Receivable, paymentID, invoiceID, fx.MustDecimal("0").Sub(part))
+	})
 }
 
-func takeOff(ctx context.Context, tx pgx.Tx, side Side, invoiceID int64, amount fx.Decimal) error {
+// takeOff calls off for as many payments as it needs, each with its part and all that it settles.
+func takeOff(ctx context.Context, tx pgx.Tx, side Side, invoiceID int64, amount fx.Decimal, off func(paymentID int64, part, settled fx.Decimal) error) error {
 	var foreign bool
 	if err := tx.QueryRow(ctx, `SELECT is_foreign FROM invoice_balances WHERE side=$1 AND id=$2`, side, invoiceID).Scan(&foreign); err != nil {
 		return err
@@ -305,12 +309,12 @@ func takeOff(ctx context.Context, tx pgx.Tx, side Side, invoiceID int64, amount 
 	if foreign {
 		return ErrCurrency
 	}
-	query := `SELECT p.id,SUM(a.amount)::text,FALSE FROM ar_payments p JOIN ar_payment_allocations a ON a.ar_payment_id=p.id
+	query := `SELECT p.id,SUM(a.amount)::text FROM ar_payments p JOIN ar_payment_allocations a ON a.ar_payment_id=p.id
 		WHERE a.ar_invoice_id=$1 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id=p.id)
 		GROUP BY p.id HAVING SUM(a.amount)>0 ORDER BY p.paid_at DESC,p.id DESC`
 	if side == Payable {
-		query = `SELECT p.id,SUM(a.amount)::text,SUM(a.withheld)<>0 OR EXISTS (SELECT 1 FROM tax_withholding_records w WHERE w.ap_payment_id=p.id AND w.ap_invoice_id=$1) FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id
-		WHERE a.ap_invoice_id=$1 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
+		query = `SELECT p.id,SUM(a.amount)::text FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id
+		WHERE a.ap_invoice_id=$1 AND p.amount>0 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
 		GROUP BY p.id HAVING SUM(a.amount)>0 ORDER BY p.paid_at DESC,p.id DESC`
 	}
 	rows, err := tx.Query(ctx, query, invoiceID)
@@ -318,9 +322,8 @@ func takeOff(ctx context.Context, tx pgx.Tx, side Side, invoiceID int64, amount 
 		return err
 	}
 	type paid struct {
-		ID       int64
-		Amount   string
-		Withheld bool
+		ID     int64
+		Amount string
 	}
 	payments, err := pgx.CollectRows(rows, pgx.RowToStructByPos[paid])
 	if err != nil {
@@ -330,20 +333,15 @@ func takeOff(ctx context.Context, tx pgx.Tx, side Side, invoiceID int64, amount 
 		if amount.Cmp(fx.MustDecimal("0")) <= 0 {
 			return nil
 		}
-		if p.Withheld {
-			return ErrWithheld
-		}
-		part, err := fx.ParseDecimal(p.Amount)
+		settled, err := fx.ParseDecimal(p.Amount)
 		if err != nil {
 			return err
 		}
+		part := settled
 		if part.Cmp(amount) > 0 {
 			part = amount
 		}
-		if err := lock(ctx, tx, side, p.ID); err != nil {
-			return err
-		}
-		if err := move(ctx, tx, side, p.ID, invoiceID, fx.MustDecimal("0").Sub(part)); err != nil {
+		if err := off(p.ID, part, settled); err != nil {
 			return err
 		}
 		amount = amount.Sub(part)

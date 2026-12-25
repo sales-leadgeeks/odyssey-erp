@@ -288,6 +288,14 @@ func (apWorkerTaxFake) RecordAPDebitNote(context.Context, int64, int64) error {
 func (apWorkerTaxFake) Deduct(context.Context, pgx.Tx, tax.SupplierPayment) (tax.Deduction, error) {
 	return tax.Deduction{}, nil
 }
+func (apWorkerTaxFake) DeductWithInvoice(context.Context, pgx.Tx, int64) (tax.Deduction, time.Time, error) {
+	return tax.Deduction{}, time.Time{}, nil
+}
+
+func (apWorkerTaxFake) GiveBack(context.Context, pgx.Tx, int64, int64, int64, fx.Decimal, fx.Decimal, time.Time) (int64, fx.Decimal, error) {
+	return 0, fx.Decimal{}, nil
+}
+
 func (apWorkerTaxFake) RecordDeduction(context.Context, pgx.Tx, tax.Deduction, int64, int64, time.Time) (int64, error) {
 	return 0, nil
 }
