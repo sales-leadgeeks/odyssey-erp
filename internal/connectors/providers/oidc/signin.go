@@ -48,7 +48,11 @@ func (a *Adapter) discovered(ctx context.Context, creds Credentials) (*oidc.Prov
 	if err != nil {
 		err = fmt.Errorf("oidc: provider discovery failed: %w", err)
 		if ctx.Err() == nil {
-			a.providers.Store(creds.Issuer, known{nil, err, time.Now().Add(afterFailure)})
+			// Not in the place of what somebody else has found out meanwhile.
+			failure := known{nil, err, time.Now().Add(afterFailure)}
+			if other, there := a.providers.LoadOrStore(creds.Issuer, failure); there && (other.(known).err != nil || time.Now().After(other.(known).until)) {
+				a.providers.CompareAndSwap(creds.Issuer, other, failure)
+			}
 		}
 		return nil, err
 	}

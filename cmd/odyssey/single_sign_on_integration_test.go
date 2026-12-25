@@ -244,7 +244,14 @@ func TestPeopleSignInWithTheProviderOfTheirCompany(t *testing.T) {
 		require.Contains(t, show(c, begin(c)+"&iss="+url.QueryEscape(theirs.URL)), "did not confirm who you are")
 		require.Equal(t, before, provider.asked, "a provider that names itself is believed before anything is sent to ours")
 
-		// Whoever is signed in stays who they are.
+		// Whoever is signed in stays who they are, and with a password for as long as that lasts.
+		c = f.signIn("ann")
+		id := c.cookie.Value
+		require.Equal(t, "/", c.do(http.MethodGet, begin(c), nil, known).Header().Get("Location"))
+		require.Equal(t, id, c.cookie.Value)
+		status("disabled")
+		require.True(t, signedIn(c))
+		status("healthy")
 		c = f.signIn("bob")
 		require.Contains(t, show(c, begin(c)), "Another account is signed in")
 		require.Contains(t, show(c, "/profile"), f.email("bob"))
@@ -417,7 +424,11 @@ func TestSomebodyWhoFollowsALinkKeepsTheirSession(t *testing.T) {
 	require.Contains(t, w.Body.String(), `<script src="/static/js/pages/arrive.js"></script>`)
 	require.NotContains(t, w.Body.String(), "<b>")
 	require.Equal(t, http.StatusOK, open("/static/js/pages/arrive.js", "same-origin", "script").Code)
-	require.Equal(t, "/auth/login", open("/finance/ar/invoices/1?arrived=1", "cross-site", "document").Header().Get("Location"), "once")
+	w = open("/auth/login?arrived=1", "cross-site", "document")
+	require.Empty(t, w.Header().Values("Set-Cookie"), "another site can write the mark, too")
+	require.Contains(t, w.Body.String(), `<a id="arrive" href="/auth/login?arrived=1">`)
+	require.NotContains(t, w.Body.String(), "<script", "so it takes a click, or it could go on for ever")
+	require.NotContains(t, w.Body.String(), "refresh")
 	require.Equal(t, "/auth/login", open("/finance/ar/invoices/1", "same-origin", "document").Header().Get("Location"))
 	require.Equal(t, "/auth/login", open("/finance/ar/invoices/1", "none", "document").Header().Get("Location"))
 	require.NotContains(t, open("//evil.test/x", "cross-site", "document").Body.String(), "arrive")

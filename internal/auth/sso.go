@@ -278,6 +278,8 @@ func (h *Handler) finishSSO(w http.ResponseWriter, r *http.Request) {
 		h.ssoRefused(w, r, "/auth/login", err)
 	case start.Identity == 0:
 		http.Redirect(w, r, linkPath, http.StatusSeeOther)
+	case sess.User() == strconv.FormatInt(userID, 10) && sess.Get(ssoSession) == "":
+		http.Redirect(w, r, "/", http.StatusSeeOther) // they are in already, and with their password
 	case sess.User() == strconv.FormatInt(userID, 10) || h.sso.knows(r, start):
 		h.complete(w, r, sess, start, userID)
 	default:
