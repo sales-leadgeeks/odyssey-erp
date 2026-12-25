@@ -39,7 +39,7 @@
             {{ if .More }}<p class="mt-4">{{ .More }} tugas lagi tampil setelah yang ini selesai / {{ .More }} more tasks follow when these are done</p>{{ end }}
             {{ range .Changed }}<div class="alert alert-warning mt-4" role="status"><span data-verbatim>{{ .Number }}</span>: <span>isinya sudah berubah / its contents have changed</span>
                 {{ if $manages }}<form method="post" action="/wms/pick-tasks" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="wave_id" value="{{ $wave.ID }}"><input type="hidden" name="delivery_order_id" value="{{ .ID }}">
-                    {{ if .Excess }}<span data-verbatim>{{ .Excess }}</span><button type="submit" name="put_back" value="true" class="btn btn--primary btn--sm">Sudah dikembalikan ke rak / These went back</button>{{ end }}
+                    {{ if .Excess }}<span data-verbatim>{{ .Excess }}</span><button type="submit" name="put_back" value="{{ .Excess }}" class="btn btn--primary btn--sm">Sudah dikembalikan ke rak / These went back</button>{{ end }}
                     <button type="submit" name="renew" value="true" class="btn btn--secondary btn--sm">Perbarui tugasnya / Renew its tasks</button></form>{{ end }}</div>{{ end }}
             {{ if $manages }}
             <div class="form-grid mt-4">

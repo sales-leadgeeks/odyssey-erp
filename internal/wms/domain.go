@@ -65,6 +65,7 @@ type PickTask struct {
 	DeliveryOrderID                  *int64
 	Status, WaveStatus               string
 	DeliveryStatus                   *string `json:"-"`
+	NotFound                         bool    `json:"-"` // somebody looked and found nothing
 }
 
 type BarcodeTarget struct {
@@ -163,6 +164,7 @@ func (s *Service) step(ctx context.Context, companyID, taskID int64, next func(P
 		if status == "" {
 			return fmt.Errorf("%w: from %s", ErrInvalidState, task.Status)
 		}
+		task.NotFound = task.Status == "OPEN" && status == "CANCELLED"
 		task.Status = status
 		return repo.UpdatePickTask(ctx, task)
 	})

@@ -135,8 +135,8 @@ func takes(ctx context.Context, tx pgx.Tx, companyID, waveID, deliveryID int64) 
 
 // Again says how the tasks of a delivery order follow it when it has changed.
 type Again struct {
-	Renew   bool // what was not there stays out, instead of being asked for once more
-	PutBack bool // what was picked beyond the order goes back
+	Renew   bool   // what was not there stays out, instead of being asked for once more
+	PutBack string // what was picked beyond the order and went back, as the page has shown it
 }
 
 // PickDelivery makes the tasks of a wave those of a delivery order: one for each product. Done again it
@@ -148,13 +148,22 @@ func (r *SQLRepository) PickDelivery(ctx context.Context, companyID, waveID, del
 		if err := takes(ctx, tx, companyID, waveID, deliveryID); err != nil {
 			return err
 		}
+		if again.PutBack != "" {
+			var excess string
+			if err := tx.QueryRow(ctx, `SELECT COALESCE((`+beyond+`),'')`, deliveryID, waveID).Scan(&excess); err != nil {
+				return err
+			}
+			if excess != again.PutBack {
+				return ErrDeliveryChanged // somebody has put back something else than is too much now
+			}
+		}
 		do := func(query string, args ...any) error {
 			tag, err := tx.Exec(ctx, query, append([]any{deliveryID, waveID}, args...)...)
 			changed += tag.RowsAffected()
 			return err
 		}
 		if err := do(`UPDATE wms_pick_tasks t SET picked_qty=COALESCE(l.quantity,0),requested_qty=COALESCE(l.quantity,t.requested_qty),status=CASE WHEN l.quantity IS NULL THEN 'CANCELLED' ELSE 'PICKED' END,updated_at=NOW()
-				FROM wms_pick_tasks x LEFT JOIN (`+wanted+`) l ON l.product_id=x.product_id WHERE x.id=t.id AND $3 AND t.wave_id=$2 AND t.delivery_order_id=$1 AND t.status NOT IN ('SHIPPED','CANCELLED') AND t.picked_qty>COALESCE(l.quantity,0)`, again.PutBack); err != nil {
+				FROM wms_pick_tasks x LEFT JOIN (`+wanted+`) l ON l.product_id=x.product_id WHERE x.id=t.id AND $3 AND t.wave_id=$2 AND t.delivery_order_id=$1 AND t.status NOT IN ('SHIPPED','CANCELLED') AND t.picked_qty>COALESCE(l.quantity,0)`, again.PutBack != ""); err != nil {
 			return err
 		}
 		if err := do(`UPDATE wms_pick_tasks t SET requested_qty=l.quantity,status=CASE WHEN t.picked_qty=l.quantity THEN 'PICKED' WHEN t.picked_qty>0 THEN 'PICKING' ELSE 'OPEN' END,updated_at=NOW()
@@ -166,7 +175,7 @@ func (r *SQLRepository) PickDelivery(ctx context.Context, companyID, waveID, del
 			return err
 		}
 		if err := do(`INSERT INTO wms_pick_tasks(company_id,wave_id,delivery_order_id,product_id,requested_qty,status) SELECT w.company_id,w.id,$1,l.product_id,l.quantity,'OPEN' FROM wms_pick_waves w CROSS JOIN (`+wanted+`) l
-				WHERE w.id=$2 AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks t WHERE t.wave_id=w.id AND t.delivery_order_id=$1 AND t.product_id=l.product_id AND (t.status<>'CANCELLED' OR $3 AND t.requested_qty=l.quantity)) ORDER BY l.line`, again.Renew); err != nil {
+				WHERE w.id=$2 AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks t WHERE t.wave_id=w.id AND t.delivery_order_id=$1 AND t.product_id=l.product_id AND (t.status<>'CANCELLED' OR $3 AND t.not_found AND t.requested_qty=l.quantity)) ORDER BY l.line`, again.Renew); err != nil {
 			return err
 		}
 		if changed > 0 {
@@ -183,6 +192,10 @@ func (r *SQLRepository) PickDelivery(ctx context.Context, companyID, waveID, del
 	})
 	return changed, err
 }
+
+// beyond says what was picked for delivery order $1 in wave $2 beyond what it asks for.
+const beyond = `SELECT STRING_AGG(TRIM_SCALE(t.picked_qty-COALESCE(l.quantity,0))||' × '||p.sku,', ' ORDER BY p.sku) FROM wms_pick_tasks t JOIN products p ON p.id=t.product_id LEFT JOIN (` + wanted + `) l ON l.product_id=t.product_id
+	WHERE t.wave_id=$2 AND t.delivery_order_id=$1 AND t.status NOT IN ('SHIPPED','CANCELLED') AND t.picked_qty>COALESCE(l.quantity,0)`
 
 // wanted is what delivery order $1 asks for, by product.
 const wanted = `SELECT product_id,SUM(quantity_to_deliver) AS quantity,MIN(line_order) AS line FROM delivery_order_lines WHERE delivery_order_id=$1 GROUP BY product_id`
@@ -227,7 +240,7 @@ func (r *SQLRepository) UpdatePickTask(ctx context.Context, task PickTask) error
 	if task.PickedQty > task.RequestedQty {
 		return fmt.Errorf("%w: picked quantity exceeds requested quantity", ErrInvalidQuantity)
 	}
-	result, err := r.db.Exec(ctx, `UPDATE wms_pick_tasks SET picked_qty=$1,status=$2,updated_at=NOW() WHERE company_id=$3 AND id=$4`, task.PickedQty, task.Status, task.CompanyID, task.ID)
+	result, err := r.db.Exec(ctx, `UPDATE wms_pick_tasks SET picked_qty=$1,status=$2,not_found=$5,updated_at=NOW() WHERE company_id=$3 AND id=$4`, task.PickedQty, task.Status, task.CompanyID, task.ID, task.NotFound)
 	if err != nil {
 		return err
 	}

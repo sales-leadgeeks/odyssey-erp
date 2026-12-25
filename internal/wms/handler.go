@@ -202,7 +202,11 @@ func (h *Handler) act(status int, action, done string, do func(context.Context, 
 				}
 			}
 			shared.SessionFromContext(ctx).AddFlash(flash)
-			http.Redirect(w, r, "/wms/operations", http.StatusSeeOther)
+			page := "/wms/operations"
+			if from, err := url.Parse(r.Referer()); err == nil && number(from.Query().Get("warehouse")) > 0 {
+				page += "?warehouse=" + strconv.FormatInt(number(from.Query().Get("warehouse")), 10) // as it was chosen
+			}
+			http.Redirect(w, r, page, http.StatusSeeOther)
 			return
 		}
 		var held *inventory.QualityHoldError
@@ -336,8 +340,8 @@ func (h *Handler) createPickTask(ctx context.Context, q request) (int64, any, er
 	}
 	if delivery != 0 && product == 0 {
 		renew, _ := strconv.ParseBool(q.PostFormValue("renew"))
-		back, _ := strconv.ParseBool(q.PostFormValue("put_back"))
-		added, err := h.repo.PickDelivery(ctx, q.company, wave, delivery, Again{Renew: renew || back, PutBack: back})
+		back := strings.TrimSpace(q.PostFormValue("put_back"))
+		added, err := h.repo.PickDelivery(ctx, q.company, wave, delivery, Again{Renew: renew || back != "", PutBack: back})
 		return wave, map[string]int64{"tasks": added}, err
 	}
 	task, err := h.service.CreatePickTask(ctx, PickTask{CompanyID: q.company, WaveID: wave, ProductID: product, DeliveryOrderID: idOrNil(delivery), RequestedQty: rounded(quantity(q.PostFormValue("requested_qty")))})

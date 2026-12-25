@@ -6692,6 +6692,7 @@ type WmsPickTask struct {
 	AssignedTo      pgtype.Int8        `json:"assigned_to"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	NotFound        bool               `json:"not_found"`
 }
 
 type WmsPickWafe struct {

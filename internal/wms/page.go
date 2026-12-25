@@ -148,11 +148,11 @@ func (h *Handler) board(ctx context.Context, companyID, warehouseID int64) (b Bo
 	}
 	changed, err := rowsOf[ChangedOrder](ctx, h, `SELECT w.wave_id,o.id,o.doc_number,COALESCE(d.excess,'') FROM (SELECT DISTINCT wave_id,delivery_order_id FROM wms_pick_tasks WHERE wave_id=ANY($1) AND company_id=$2 AND delivery_order_id IS NOT NULL AND status NOT IN ('SHIPPED','CANCELLED')) w
 			JOIN delivery_orders o ON o.id=w.delivery_order_id AND o.status IN ('DRAFT','CONFIRMED')
-			CROSS JOIN LATERAL (SELECT COUNT(*) AS differences,STRING_AGG(TRIM_SCALE(t.picked-COALESCE(l.quantity,0))||' × '||p.sku,', ' ORDER BY p.sku) FILTER (WHERE t.picked>COALESCE(l.quantity,0)) AS excess
+			CROSS JOIN LATERAL (SELECT COUNT(*) AS differences,STRING_AGG(TRIM_SCALE(t.picked-COALESCE(l.quantity,0))||' × '||p.sku,', ' ORDER BY p.sku) FILTER (WHERE t.open AND t.picked>COALESCE(l.quantity,0)) AS excess
 				FROM (SELECT product_id,SUM(quantity_to_deliver) AS quantity FROM delivery_order_lines WHERE delivery_order_id=o.id GROUP BY 1) l
-				FULL JOIN (SELECT product_id,SUM(requested_qty) AS quantity,SUM(picked_qty) AS picked FROM wms_pick_tasks WHERE wave_id=w.wave_id AND delivery_order_id=o.id AND status<>'CANCELLED' GROUP BY 1) t USING (product_id) JOIN products p ON p.id=product_id
+				FULL JOIN (SELECT product_id,SUM(requested_qty) AS quantity,SUM(picked_qty) AS picked,BOOL_OR(status<>'SHIPPED') AS open FROM wms_pick_tasks WHERE wave_id=w.wave_id AND delivery_order_id=o.id AND status<>'CANCELLED' GROUP BY 1) t USING (product_id) JOIN products p ON p.id=product_id
 				-- What somebody did not find is no change of the order.
-				WHERE l.quantity IS NULL OR l.quantity NOT IN (t.quantity,t.picked) OR t.quantity IS NULL AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks c WHERE c.wave_id=w.wave_id AND c.delivery_order_id=o.id AND c.product_id=l.product_id AND c.requested_qty=l.quantity)) d
+				WHERE l.quantity IS NULL OR l.quantity NOT IN (t.quantity,t.picked) OR t.quantity IS NULL AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks c WHERE c.wave_id=w.wave_id AND c.delivery_order_id=o.id AND c.product_id=l.product_id AND c.not_found AND c.requested_qty=l.quantity)) d
 		WHERE d.differences>0 ORDER BY o.id`, ids, companyID)
 	if err != nil {
 		return b, err

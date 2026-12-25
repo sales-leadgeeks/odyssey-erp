@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -167,11 +168,17 @@ func TestAWaveIsPickedOnThePage(t *testing.T) {
 	require.Equal(t, "PICKED 2.1", status(threefold))
 	added := f.id(`SELECT id FROM wms_pick_tasks WHERE delivery_order_id=$1 AND product_id=$2`, late, f.b)
 	tell(task(added, "pack"), url.Values{"short": {"true"}}, "Saved") // it is not there
-	back := url.Values{"wave_id": {id(second)}, "delivery_order_id": {id(late)}, "put_back": {"true"}}
+	back := url.Values{"wave_id": {id(second)}, "delivery_order_id": {id(late)}, "put_back": {"9 × " + f.text(`SELECT sku FROM products WHERE id=$1`, f.a)}}
+	tell("/wms/pick-tasks", back, "The delivery order has changed") // that is not what is too much
+	back.Set("put_back", "1.1 × "+f.text(`SELECT sku FROM products WHERE id=$1`, f.a))
 	tell("/wms/pick-tasks", back, "The tasks were added")
 	require.Equal(t, "PICKED 1", status(threefold))
 	require.NotContains(t, look(c), "its contents have changed", "what was not there is no change")
 	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM wms_pick_tasks WHERE delivery_order_id=$1`, late))
+	renew.Set("renew", "true") // as the page sends it: what was not there stays out
+	w := c.do(http.MethodPost, "/wms/pick-tasks", renew, http.Header{"Referer": {fmt.Sprintf("http://example.com%s?warehouse=%d", page, f.warehouse)}})
+	require.Equal(t, fmt.Sprintf("%s?warehouse=%d", page, f.warehouse), w.Header().Get("Location"), "the warehouse stays chosen")
+	look(c)
 	f.exec(`UPDATE delivery_order_lines SET quantity_to_deliver=3 WHERE delivery_order_id=$1 AND product_id=$2`, late, f.a)
 	tell(task(threefold, "pack"), nil, "Saved")
 	f.exec(`UPDATE delivery_orders SET status='CONFIRMED',confirmed_at=NOW() WHERE id=$1`, late)
@@ -191,7 +198,7 @@ func TestAWaveIsPickedOnThePage(t *testing.T) {
 
 	// What programs sent before is still understood.
 	fourth := f.id(`INSERT INTO wms_pick_waves(company_id,warehouse_id,number,created_by,status) VALUES($1,$2,'JSON',$3,'DRAFT') RETURNING id`, f.company, f.warehouse, keeper)
-	w := c.sendJSON(http.MethodPost, "/wms/pick-tasks", fmt.Sprintf(`{"WaveID":%d,"ProductID":%d,"DeliveryOrderID":%d,"requested_qty":3e0}`, fourth, f.a, freed))
+	w = c.sendJSON(http.MethodPost, "/wms/pick-tasks", fmt.Sprintf(`{"WaveID":%d,"ProductID":%d,"DeliveryOrderID":%d,"requested_qty":3e0}`, fourth, f.a, freed))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	sent := f.id(`SELECT id FROM wms_pick_tasks WHERE wave_id=$1 AND delivery_order_id=$2 AND requested_qty=3`, fourth, freed)
 	require.Equal(t, http.StatusBadRequest, c.sendJSON(http.MethodPost, "/wms/pick-tasks", fmt.Sprintf(`{"WaveID":%d,"ProductID":%d,"DeliveryOrderID":%d,"requested_qty":1}`, fourth, f.a, freed)).Code, "a task for that product is there")
@@ -202,6 +209,47 @@ func TestAWaveIsPickedOnThePage(t *testing.T) {
 	require.Equal(t, "PICKING 0.3", status(sent))
 	require.Equal(t, http.StatusBadRequest, c.sendJSON(http.MethodPost, "/wms/pick-tasks", fmt.Sprintf(`{"WaveID":%d,"ProductID":%d,"DeliveryOrderID":%de0,"requested_qty":1}`, fourth, f.b, freed)).Code, "an id that cannot be read is not left out")
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM wms_pick_tasks WHERE wave_id=$1`, fourth))
+}
+
+// TestAProductThatComesBackIsPicked: a task that ended because its product left the order is no word of somebody
+// who has looked for it.
+func TestAProductThatComesBackIsPicked(t *testing.T) {
+	f := newStockSuite(t)
+	user := f.user("wave", f.company, "wms.manage")
+	c := f.signIn("wave")
+	customer := f.id(`INSERT INTO customers(company_id,code,name,created_by) VALUES($1,$2,'x',$3) RETURNING id`, f.company, "C"+f.suffix, user)
+	order := f.id(`INSERT INTO sales_orders(doc_number,company_id,customer_id,order_date,status,created_by) VALUES($1,$2,$3,CURRENT_DATE,'CONFIRMED',$4) RETURNING id`, "SO"+f.suffix, f.company, customer, user)
+	delivery := f.id(`INSERT INTO delivery_orders(doc_number,company_id,sales_order_id,warehouse_id,customer_id,delivery_date,created_by) VALUES($1,$2,$3,$4,$5,CURRENT_DATE,$6) RETURNING id`, "DO"+f.suffix, f.company, order, f.warehouse, customer, user)
+	wants := func(product int64, qty int) {
+		line := f.id(`INSERT INTO sales_order_lines(sales_order_id,product_id,quantity,uom,unit_price,line_total,line_order) VALUES($1,$2,9,'PCS',1,1,1) RETURNING id`, order, product)
+		f.exec(`INSERT INTO delivery_order_lines(delivery_order_id,sales_order_line_id,product_id,quantity_to_deliver,uom,unit_price) VALUES($1,$2,$3,$4,'PCS',1)`, delivery, line, product, qty)
+	}
+	wants(f.a, 4)
+	wants(f.b, 2)
+	wave := f.id(`INSERT INTO wms_pick_waves(company_id,warehouse_id,number,created_by,status) VALUES($1,$2,'x',$3,'RELEASED') RETURNING id`, f.company, f.warehouse, user)
+	renew := func() {
+		t.Helper()
+		_, said := c.tell("/wms/pick-tasks", url.Values{"wave_id": {fmt.Sprint(wave)}, "delivery_order_id": {fmt.Sprint(delivery)}, "renew": {"true"}})
+		require.Contains(t, said, "The tasks were added")
+	}
+	open := func() string {
+		return f.text(`SELECT COALESCE(STRING_AGG(TRIM_SCALE(requested_qty)::text,',' ORDER BY requested_qty DESC),'') FROM wms_pick_tasks WHERE wave_id=$1 AND status='OPEN'`, wave)
+	}
+	changed := func() bool {
+		return strings.Contains(c.do(http.MethodGet, "/wms/operations", nil, nil).Body.String(), "its contents have changed")
+	}
+	renew()
+	f.exec(`DELETE FROM delivery_order_lines WHERE delivery_order_id=$1 AND product_id=$2`, delivery, f.b)
+	require.True(t, changed())
+	renew()
+	require.Equal(t, "4", open())
+	wants(f.b, 2)
+	require.True(t, changed(), "it is back")
+	renew()
+	require.Equal(t, "4,2", open())
+	_, said := c.tell(fmt.Sprintf("/wms/pick-tasks/%d/pack", f.id(`SELECT id FROM wms_pick_tasks WHERE wave_id=$1 AND product_id=$2 AND status='OPEN'`, wave, f.b)), url.Values{"short": {"true"}})
+	require.Contains(t, said, "Saved")
+	require.False(t, changed(), "somebody has looked")
 }
 
 // TestADeliveryOrderGoesIntoOneWave: also if two people add it to two waves at the same moment.
