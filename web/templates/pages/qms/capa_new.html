@@ -59,8 +59,9 @@
           </div>
 
           <div class="mb-4">
-            <label class="form-label" for="capa-ncr-id">Linked NCR ID</label>
-            <input type="number" id="capa-ncr-id" name="ncr_id" class="form-input" min="1" step="1" value="{{ .Data.NCRID }}" placeholder="Optional: the NCR this CAPA addresses">
+            <label class="form-label" for="capa-ncr">Ketidaksesuaian, bila ada / Non-conformance, if there is one</label>
+            <input id="capa-ncr" name="ncr" class="form-input" list="document-choices" autocomplete="off" value="{{ .Data.NCR }}" placeholder="Nomor NCR / Number of the NCR">
+            {{ template "partials/forms/document_choices.html" .Data.Documents }}
             <div class="form-text small text-muted">An NCR cannot be closed while CAPAs linked to it are still open.</div>
           </div>
 

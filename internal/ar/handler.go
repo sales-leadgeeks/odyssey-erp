@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -33,7 +34,11 @@ type Handler struct {
 	notifications *notifications.Dispatcher
 	online        OnlinePayments
 	reversals     bool
+	choices       *choices.Service
 }
+
+// SetChoices lets the form for a new invoice offer customers and orders.
+func (h *Handler) SetChoices(c *choices.Service) { h.choices = c }
 
 // TakeOnlinePayments lets customers pay invoices with a provider.
 func (h *Handler) TakeOnlinePayments(online OnlinePayments) { h.online = online }
@@ -182,9 +187,26 @@ func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
 
 // showCreateInvoiceForm shows the create invoice form.
 func (h *Handler) showCreateInvoiceForm(w http.ResponseWriter, r *http.Request) {
-	h.render(w, r, "pages/ar/ar_invoice_form.html", map[string]any{
-		"Errors": formErrors{},
-	}, http.StatusOK)
+	h.invoiceForm(w, r, r.URL.Query(), "", http.StatusOK)
+}
+
+// invoiceForm shows the form with what was entered, and what was wrong with it.
+func (h *Handler) invoiceForm(w http.ResponseWriter, r *http.Request, form url.Values, wrong string, status int) {
+	data := map[string]any{"Form": form}
+	if wrong != "" {
+		data["Errors"] = formErrors{"general": wrong}
+	}
+	if ident, ok := identity(r); ok && h.choices != nil {
+		customers, err := h.choices.Customers(r.Context(), ident.CompanyID)
+		orders, err2 := h.choices.Documents(r.Context(), ident.CompanyID, choices.SalesOrder)
+		if err := errors.Join(err, err2); err != nil {
+			h.logger.Error("list customers and orders", slog.Any("error", err))
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			return
+		}
+		data["Customers"], data["Orders"] = customers, orders
+	}
+	h.render(w, r, "pages/ar/ar_invoice_form.html", data, status)
 }
 
 // createARInvoice handles invoice creation.
@@ -221,8 +243,18 @@ func (h *Handler) createARInvoice(w http.ResponseWriter, r *http.Request) {
 	if strings.ContainsFunc(number, unicode.IsControl) {
 		invalid["general"] = "Nomor invoice mengandung karakter yang tidak diizinkan / The invoice number has characters that are not allowed"
 	}
+	if order := strings.TrimSpace(r.PostFormValue("order")); order != "" && len(invalid) == 0 && h.choices != nil {
+		id, customer, _, err := h.choices.Document(r.Context(), ident.CompanyID, order, choices.SalesOrder)
+		switch {
+		case err != nil:
+			invalid["general"] = shared.UserMessage(err)
+		case customer != customerID:
+			invalid["general"] = "Pesanan ini milik pelanggan lain / This order is of another customer"
+		}
+		soID = id
+	}
 	if len(invalid) > 0 {
-		h.render(w, r, "pages/ar/ar_invoice_form.html", map[string]any{"Errors": invalid}, http.StatusBadRequest)
+		h.invoiceForm(w, r, r.PostForm, invalid["general"], http.StatusBadRequest)
 		return
 	}
 	userID := ident.UserID
@@ -240,9 +272,7 @@ func (h *Handler) createARInvoice(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		h.logger.Error("create AR invoice", slog.Any("error", err))
-		h.render(w, r, "pages/ar/ar_invoice_form.html", map[string]any{
-			"Errors": formErrors{"general": shared.UserSafeMessage(err)},
-		}, http.StatusBadRequest)
+		h.invoiceForm(w, r, r.PostForm, shared.UserSafeMessage(err), http.StatusBadRequest)
 		return
 	}
 

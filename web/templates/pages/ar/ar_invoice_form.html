@@ -2,76 +2,61 @@
 {{ template "layouts/base.html" . }}
 {{ end }}
 
-{{ define "title" }}New AR Invoice{{ end }}
+{{ define "title" }}Faktur penjualan baru / New sales invoice{{ end }}
 
 {{ define "content" }}
 <div class="page-container">
 <header class="page-header">
-    <div class="page-header__content"><h1 class="page-title">New AR Invoice</h1><p class="page-subtitle">Create a new accounts receivable invoice for a customer.</p></div>
-    <div class="page-header__actions"><a href="/finance/ar/invoices" class="btn btn--secondary">Cancel</a></div>
+    <div class="page-header__content"><h1 class="page-title">Faktur penjualan baru / New sales invoice</h1><p class="page-subtitle">Untuk penagihan yang tidak berasal dari surat jalan. / For what is not billed from a delivery.</p></div>
+    <div class="page-header__actions"><a href="/finance/ar/invoices" class="btn btn--secondary">Batal / Cancel</a></div>
 </header>
 
 <div class="page-content"><form method="post" action="/finance/ar/invoices" class="card form-section" data-component="form" data-validate="true">
     <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
 
-    <div class="form-group">
-        <label class="form-label" for="number">Invoice Number</label>
-        <input class="form-input" type="text" id="number" name="number" placeholder="e.g. INV-2023-001"
-            aria-describedby="number-hint">
-        <span id="number-hint" class="field-hint">Optional. Must be unique; leave blank to generate the next number.</span>
-    </div>
-
+    {{ with .Data.Errors }}<div class="alert alert--danger" role="alert">{{ index . "general" }}</div>{{ end }}
+    {{ $form := .Data.Form }}
     <div class="form-grid">
         <div class="form-group">
-            <label class="form-label" for="customer_id">Customer ID</label>
-            <input class="form-input" type="number" id="customer_id" name="customer_id" required>
+            <label class="form-label" for="customer_id">Pelanggan / Customer</label>
+            <select class="form-select" id="customer_id" name="customer_id" required><option value="" data-bilingual>-- pilih / choose --</option>{{ range .Data.Customers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) ($form.Get "customer_id") }} selected{{ end }}>{{ .Name }} ({{ .Code }})</option>{{ end }}</select>
         </div>
-
         <div class="form-group">
-            <label class="form-label" for="so_id">Sales Order ID</label>
-            <input class="form-input" type="number" id="so_id" name="so_id" required>
+            <label class="form-label" for="order">Pesanan penjualan, bila ada / Sales order, if there is one</label>
+            <input class="form-input" id="order" name="order" list="document-choices" autocomplete="off" placeholder="Nomor pesanan / Number of the order" value="{{ $form.Get "order" }}">
+            {{ template "partials/forms/document_choices.html" .Data.Orders }}
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="number">Nomor faktur / Invoice number</label>
+            <input class="form-input" type="text" id="number" name="number" maxlength="50" aria-describedby="number-hint" value="{{ $form.Get "number" }}">
+            <span id="number-hint" class="field-hint">Kosongkan untuk nomor berikutnya. / Leave it empty for the next number.</span>
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="due_date">Jatuh tempo / Due date</label>
+            <input class="form-input" type="date" id="due_date" name="due_date" required value="{{ $form.Get "due_date" }}">
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="currency">Mata uang / Currency</label>
+            <input class="form-input" type="text" id="currency" name="currency" maxlength="3" required value="{{ or ($form.Get "currency") "IDR" }}">
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="subtotal">Sebelum pajak / Before tax</label>
+            <input class="form-input" inputmode="decimal" id="subtotal" name="subtotal" aria-describedby="split-hint" value="{{ $form.Get "subtotal" }}">
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="tax_amount">Pajak / Tax</label>
+            <input class="form-input" inputmode="decimal" id="tax_amount" name="tax_amount" aria-describedby="split-hint" value="{{ $form.Get "tax_amount" }}">
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="total">Jumlah / Total</label>
+            <input class="form-input" inputmode="decimal" id="total" name="total" required value="{{ $form.Get "total" }}">
         </div>
     </div>
-
-    <div class="form-grid">
-        <div class="form-group">
-            <label class="form-label" for="currency">Currency</label>
-            <input class="form-input" type="text" id="currency" name="currency" value="IDR" required>
-        </div>
-
-        <div class="form-group">
-            <label class="form-label" for="total">Total Amount</label>
-            <input class="form-input" type="number" step="0.01" id="total" name="total" required>
-        </div>
-    </div>
-
-    <div class="form-grid">
-        <div class="form-group">
-            <label class="form-label" for="subtotal">Subtotal</label>
-            <input class="form-input" type="number" step="0.01" id="subtotal" name="subtotal" aria-describedby="split-hint">
-        </div>
-
-        <div class="form-group">
-            <label class="form-label" for="tax_amount">Tax Amount</label>
-            <input class="form-input" type="number" step="0.01" id="tax_amount" name="tax_amount" aria-describedby="split-hint">
-        </div>
-    </div>
-    <span id="split-hint" class="field-hint">Optional. Leave both blank to book the whole total as revenue; otherwise subtotal plus tax must equal the total.</span>
-
-    <div class="form-group">
-        <label class="form-label" for="due_date">Due Date</label>
-        <input class="form-input" type="date" id="due_date" name="due_date" required>
-    </div>
-
-    {{ if .Data.Errors }}
-    <div class="alert alert--danger" role="alert">
-        {{ index .Data.Errors "general" }}
-    </div>
-    {{ end }}
+    <p id="split-hint" class="field-hint">Tanpa kedua nilai di atas, seluruh jumlahnya pendapatan tanpa pajak. / Without the amounts before tax and of the tax, all of the total is revenue without tax.</p>
 
     <div class="form-actions">
-        <button type="submit" class="btn btn--primary">Create Invoice</button>
-        <a href="/finance/ar/invoices" class="btn btn--secondary">Cancel</a>
+        <button type="submit" class="btn btn--primary">Buat faktur / Create the invoice</button>
+        <a href="/finance/ar/invoices" class="btn btn--secondary">Batal / Cancel</a>
     </div>
 </form></div></div>
 {{ end }}

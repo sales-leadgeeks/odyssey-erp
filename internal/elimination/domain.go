@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -84,6 +86,22 @@ type PeriodView struct {
 }
 
 // CreateRuleInput validates new elimination configuration.
+// Choices are what a rule can be about.
+type Choices struct {
+	Groups, Companies []choices.Option
+	Accounts          []choices.Option
+}
+
+// Company is the name of a company of a rule.
+func (c Choices) Company(id int64) string {
+	for _, company := range c.Companies {
+		if company.ID == id {
+			return company.Name
+		}
+	}
+	return "#" + strconv.FormatInt(id, 10)
+}
+
 type CreateRuleInput struct {
 	Companies       Reach
 	GroupID         *int64

@@ -121,7 +121,7 @@ func TestGoodsComeBackOneByOne(t *testing.T) {
 	// Each of them has a tax record, and they agree with the ledger.
 	service := tax.NewService(tax.NewRepository(f.pool), nil)
 	_ = service.ProcessPending(t.Context(), 1000)
-	month := f.id(`INSERT INTO tax_periods(company_id,accounting_period_id) SELECT $1,id FROM accounting_periods WHERE CURRENT_DATE BETWEEN start_date AND end_date ORDER BY company_id=$1 DESC LIMIT 1 ON CONFLICT (company_id,accounting_period_id) DO UPDATE SET company_id=$1 RETURNING id`, f.company)
+	month := f.id(`SELECT DISTINCT tax_period_id FROM tax_documents WHERE company_id=$1`, f.company)
 	recap, err := service.Recap(t.Context(), f.company, month)
 	require.NoError(t, err)
 	at := slices.IndexFunc(recap, func(l tax.RecapLine) bool { return l.Category == "VAT_OUTPUT" })

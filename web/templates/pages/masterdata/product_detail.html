@@ -11,9 +11,9 @@
 {{ define "masterdata-detail-fields" }}
 <div><dt class="form-label">Code / SKU</dt><dd>{{ .Data.Product.Code }}</dd></div>
 <div><dt class="form-label">Name</dt><dd>{{ .Data.Product.Name }}</dd></div>
-<div><dt class="form-label">Category ID</dt><dd>{{ .Data.Product.CategoryID }}</dd></div>
-<div><dt class="form-label">Unit ID</dt><dd>{{ .Data.Product.UnitID }}</dd></div>
-<div><dt class="form-label">Tax ID</dt><dd>{{ .Data.Product.TaxID }}</dd></div>
+<div><dt class="form-label">Kategori / Category</dt><dd data-verbatim>{{ or .Data.Category "-" }}</dd></div>
+<div><dt class="form-label">Satuan / Unit</dt><dd data-verbatim>{{ or .Data.Unit "-" }}</dd></div>
+<div><dt class="form-label">Pajak / Tax</dt><dd data-verbatim>{{ or .Data.Tax "-" }}</dd></div>
 <div><dt class="form-label">Price</dt><dd class="numeric">{{ printf "%.2f" .Data.Product.Price }}</dd></div>
 <div><dt class="form-label">Cost</dt><dd class="numeric">{{ printf "%.2f" .Data.Product.Cost }}</dd></div>
 <div><dt class="form-label">Status</dt><dd>{{ if .Data.Product.IsActive }}<span class="badge badge--success">Active</span>{{ else }}<span class="badge badge--neutral">Inactive</span>{{ end }}</dd></div>

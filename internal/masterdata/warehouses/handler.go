@@ -81,8 +81,9 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	branch, _ := h.branchService.Get(r.Context(), warehouse.BranchID)
 	h.render(w, r, "pages/masterdata/warehouse_detail.html", map[string]any{
-		"Warehouse": warehouse,
+		"Warehouse": warehouse, "Branch": branch.Name,
 	}, http.StatusOK)
 }
 

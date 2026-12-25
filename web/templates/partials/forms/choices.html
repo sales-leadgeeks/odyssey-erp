@@ -1,2 +1,4 @@
 {{/* The products that the inputs with list="product-choices" offer. */}}
 {{ define "partials/forms/product_choices.html" }}<datalist id="product-choices">{{ range . }}<option value="{{ .Label }}">{{ .Unit }}</option>{{ end }}</datalist>{{ end }}
+{{/* The documents that the inputs with list="document-choices" offer. */}}
+{{ define "partials/forms/document_choices.html" }}<datalist id="document-choices">{{ range . }}<option value="{{ .Label }}"></option>{{ end }}</datalist>{{ end }}

@@ -4,9 +4,12 @@ package choices
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
@@ -245,4 +248,67 @@ func Lines(form map[string][]string, price string) []Line {
 func Problem(line int, indonesian, english string) error {
 	number := strconv.Itoa(line + 1)
 	return shared.NewValidationError("", "Baris "+number+": "+indonesian+" / Line "+number+": "+english)
+}
+
+// Kinds of documents that a form can name by their number.
+const (
+	SalesOrder      = "SALES_ORDER"
+	PurchaseOrder   = "PURCHASE_ORDER"
+	GoodsReceipt    = "GOODS_RECEIPT"
+	WorkOrder       = "WORK_ORDER"
+	NonConformance  = "NCR"
+	SupplierInvoice = "AP_INVOICE"
+)
+
+// Document is one of them. Party is whom or what it is about.
+type Document struct {
+	ID            int64
+	Number, Party string
+}
+
+// Label is how a document is offered. Its number leads back to it.
+func (d Document) Label() string { return d.Number + separator + d.Party }
+
+// Documents lists those of some kinds that something can still follow, the newest first.
+func (s *Service) Documents(ctx context.Context, companyID int64, kinds ...string) ([]Document, error) {
+	var documents []Document
+	for _, kind := range kinds {
+		rows, err := s.queries.LatestDocuments(ctx, sqlc.LatestDocumentsParams{Kind: kind, CompanyID: companyID})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			documents = append(documents, Document(row))
+		}
+	}
+	return documents, nil
+}
+
+// Document returns the id and the kind of the document that a text names, by its number or its label, and whose it is.
+// The first of the kinds that has one counts. A text that names none is refused with a message for people.
+func (s *Service) Document(ctx context.Context, companyID int64, text string, kinds ...string) (id, party int64, kind string, err error) {
+	text = strings.TrimSpace(text)
+	for _, kind := range kinds {
+		for _, number := range slices.Backward(codes(text)) {
+			row, err := s.queries.FindDocument(ctx, sqlc.FindDocumentParams{Kind: kind, CompanyID: companyID, Number: number})
+			if err == nil {
+				return row.ID, row.PartyID, kind, nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return 0, 0, "", err
+			}
+		}
+	}
+	text = shared.CleanText(text, 60)
+	return 0, 0, "", shared.NewValidationError("", "Dokumen "+text+" tidak ditemukan / There is no document "+text)
+}
+
+// Branches lists the branches of a company by name.
+func (s *Service) Branches(ctx context.Context, companyID int64) ([]Option, error) {
+	rows, err := s.queries.ListBranchChoices(ctx, companyID)
+	options := make([]Option, len(rows))
+	for i, row := range rows {
+		options[i] = Option(row)
+	}
+	return options, err
 }

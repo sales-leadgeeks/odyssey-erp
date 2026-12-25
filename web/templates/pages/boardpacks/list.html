@@ -14,7 +14,7 @@
 <section class="filters-card">
     <form method="get" class="filters-form"><div class="filters-grid">
         
-        <div class="form-group"><label class="form-label" for="period_id">Period ID</label><input class="form-input" id="period_id" type="number" name="period_id" value="{{ if gt .Data.Filter.PeriodID 0 }}{{ .Data.Filter.PeriodID }}{{ end }}"></div>
+        <div class="form-group"><label class="form-label" for="period_id">Periode / Period</label><select class="form-select" id="period_id" name="period_id"><option value="" data-bilingual>Semua / All</option>{{ range .Data.Periods }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Filter.PeriodID }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
         <div class="form-group"><label class="form-label" for="status">Status</label>
             <select class="form-select" name="status">
                 <option value="">Semua</option>

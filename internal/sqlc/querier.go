@@ -296,6 +296,8 @@ type Querier interface {
 	// Nobody said which lot the goods came from, so all of them are an estimate until they are counted.
 	EstimateLots(ctx context.Context, arg EstimateLotsParams) error
 	FilledInBy(ctx context.Context, arg FilledInByParams) ([]int64, error)
+	// A document of a kind by its number, and whose it is: a customer or a supplier, or zero.
+	FindDocument(ctx context.Context, arg FindDocumentParams) (FindDocumentRow, error)
 	FindProductChoices(ctx context.Context, arg FindProductChoicesParams) ([]FindProductChoicesRow, error)
 	ForecastScenarioBelongsToCompany(ctx context.Context, arg ForecastScenarioBelongsToCompanyParams) (bool, error)
 	FxRateForPeriod(ctx context.Context, arg FxRateForPeriodParams) (FxRateForPeriodRow, error)
@@ -700,6 +702,9 @@ type Querier interface {
 	KpiSummary(ctx context.Context, arg KpiSummaryParams) (KpiSummaryRow, error)
 	// What the products cost in the last order of a supplier that was approved, in a currency.
 	LastPurchasePrices(ctx context.Context, arg LastPurchasePricesParams) ([]LastPurchasePricesRow, error)
+	// Documents of a kind that a form can name by their number, the newest first, and only those that something can still
+	// follow.
+	LatestDocuments(ctx context.Context, arg LatestDocumentsParams) ([]LatestDocumentsRow, error)
 	// OPEN, CLOSED (provisionally) or LOCKED for the companies together, and whether anybody keeps the month.
 	LedgerPeriodStatus(ctx context.Context, arg LedgerPeriodStatusParams) (LedgerPeriodStatusRow, error)
 	LinesOfReturn(ctx context.Context, goodsReturnGrnID int64) ([]LinesOfReturnRow, error)
@@ -741,6 +746,7 @@ type Querier interface {
 	ListBankConnectionAccounts(ctx context.Context, connectionID int64) ([]BankConnectionAccount, error)
 	ListBankConnections(ctx context.Context, companyID int64) ([]BankConnection, error)
 	ListBoardPacks(ctx context.Context, arg ListBoardPacksParams) ([]ListBoardPacksRow, error)
+	ListBranchChoices(ctx context.Context, companyID int64) ([]ListBranchChoicesRow, error)
 	ListBudgetsByPeriod(ctx context.Context, arg ListBudgetsByPeriodParams) ([]AccountingBudget, error)
 	// Every filter is nullable: NULL means "any".
 	ListCAPAs(ctx context.Context, arg ListCAPAsParams) ([]Capa, error)

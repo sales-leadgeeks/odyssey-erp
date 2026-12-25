@@ -18,35 +18,28 @@
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
 
                 <div class="form-group">
-                    <label for="name" class="form-label">Rule Name</label>
-                    <input type="text" id="name" name="name" class="form-input" required
-                        placeholder="e.g. IC Sales Elimination">
+                    <label for="name" class="form-label">Nama aturan / Name of the rule</label>
+                    <input type="text" id="name" name="name" class="form-input" maxlength="200" required>
                 </div>
-
                 <div class="form-group">
-                    <label for="group_id" class="form-label">Group ID (Optional)</label>
-                    <input type="number" id="group_id" name="group_id" class="form-input" min="1"
-                        placeholder="All Groups">
+                    <label for="group_id" class="form-label">Grup konsolidasi / Consolidation group</label>
+                    <select id="group_id" name="group_id" class="form-select"><option value="" data-bilingual>Semua / All</option>{{ range .Data.Choices.Groups }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
                 </div>
-
                 <div class="form-group">
-                    <label for="source_company_id" class="form-label">Source Company ID</label>
-                    <input type="number" id="source_company_id" name="source_company_id" class="form-input" required>
+                    <label for="source_company_id" class="form-label">Dari perusahaan / From company</label>
+                    <select id="source_company_id" name="source_company_id" class="form-select" required><option value="" data-bilingual>-- pilih / choose --</option>{{ range .Data.Choices.Companies }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
                 </div>
-
                 <div class="form-group">
-                    <label for="target_company_id" class="form-label">Target Company ID</label>
-                    <input type="number" id="target_company_id" name="target_company_id" class="form-input" required>
+                    <label for="target_company_id" class="form-label">Ke perusahaan / To company</label>
+                    <select id="target_company_id" name="target_company_id" class="form-select" required><option value="" data-bilingual>-- pilih / choose --</option>{{ range .Data.Choices.Companies }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
                 </div>
-
                 <div class="form-group">
-                    <label for="account_src" class="form-label">Source Account (Code)</label>
-                    <input type="text" id="account_src" name="account_src" class="form-input" required>
+                    <label for="account_src" class="form-label">Akun perusahaan pertama / Account of the first company</label>
+                    <select id="account_src" name="account_src" class="form-select" required><option value="" data-bilingual>-- pilih / choose --</option>{{ range .Data.Choices.Accounts }}<option value="{{ .Code }}">{{ .Code }} — {{ .Name }}</option>{{ end }}</select>
                 </div>
-
                 <div class="form-group">
-                    <label for="account_tgt" class="form-label">Target Account (Code)</label>
-                    <input type="text" id="account_tgt" name="account_tgt" class="form-input" required>
+                    <label for="account_tgt" class="form-label">Akun perusahaan kedua / Account of the second company</label>
+                    <select id="account_tgt" name="account_tgt" class="form-select" required><option value="" data-bilingual>-- pilih / choose --</option>{{ range .Data.Choices.Accounts }}<option value="{{ .Code }}">{{ .Code }} — {{ .Name }}</option>{{ end }}</select>
                 </div>
 
                 <div class="form-actions">
@@ -79,7 +72,7 @@
                     {{ range $rule := .Data.Rules }}
                     <tr>
                         <td class="font-bold">{{ $rule.Name }}</td>
-                        <td>{{ $rule.SourceCompanyID }} &rarr; {{ $rule.TargetCompanyID }}</td>
+                        <td data-verbatim>{{ $.Data.Choices.Company $rule.SourceCompanyID }} &rarr; {{ $.Data.Choices.Company $rule.TargetCompanyID }}</td>
                         <td class="text-sm font-mono">{{ $rule.AccountSource }} → {{ $rule.AccountTarget }}</td>
                         <td>
                             <span class="badge {{ if $rule.Active }}badge--success{{ else }}badge--neutral{{ end }}">

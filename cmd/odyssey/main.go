@@ -589,6 +589,8 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		arHandler.TakeOnlinePayments(onlinePayments{svc: connectorsService, issues: connectorsRepo})
 	}
 	arHandler.SetNotificationDispatcher(notificationDispatcher)
+	formChoices := choices.NewService(dbpool)
+	arHandler.SetChoices(formChoices)
 
 	apRepo := ap.NewRepository(dbpool)
 	apService := ap.NewService(apRepo, procurementService)
@@ -597,6 +599,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	apService.SetFXResolver(rates)
 	treasuryService.SetPayables(batchPayments{pool: dbpool, payables: apService})
 	apHandler := ap.NewHandler(logger, apService, templates, csrfManager, sessionManager, rbacMiddleware)
+	apHandler.SetChoices(formChoices)
 	var creditsHandler *credits.Handler
 	reversalsHandler := reversals.NewHandler(logger, reversals.NewService(dbpool, integrationHooks, taxService), templates, rbacMiddleware)
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
@@ -644,6 +647,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	insightsRepo := insights.NewRepository(dbpool)
 	insightsService := insights.NewService(insightsRepo)
 	insightsHandler := insightshhtp.NewHandler(logger, insightsService, templates, rbacService)
+	insightsHandler.SetChoices(formChoices)
 	auditRepo := audit.NewRepository(dbpool)
 	auditService := audit.NewService(auditRepo)
 	auditExporter := audit.NewExporter(templates)

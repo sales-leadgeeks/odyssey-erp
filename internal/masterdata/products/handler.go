@@ -113,8 +113,12 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A record that is not there any more has no name.
+	category, _ := h.categoryService.Get(r.Context(), product.CategoryID)
+	unit, _ := h.unitService.Get(r.Context(), product.UnitID)
+	tax, _ := h.taxService.Get(r.Context(), product.TaxID)
 	h.render(w, r, "pages/masterdata/product_detail.html", map[string]any{
-		"Product": product,
+		"Product": product, "Category": category.Name, "Unit": unit.Name, "Tax": tax.Name,
 	}, http.StatusOK)
 }
 

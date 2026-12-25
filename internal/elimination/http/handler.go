@@ -52,8 +52,14 @@ func (h *Handler) listRules(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	h.render(w, r, "pages/eliminations/rules.html", "Elimination Rules", map[string]any{
-		"Rules": rules,
+	offered, err := h.service.Choices(r.Context(), companies(r))
+	if err != nil {
+		h.logger.Error("list choices of rules", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	h.render(w, r, "pages/eliminations/rules.html", "Aturan eliminasi / Elimination rules", map[string]any{
+		"Rules": rules, "Choices": offered,
 	}, http.StatusOK)
 }
 

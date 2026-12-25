@@ -20,6 +20,36 @@ func (q *Queries) BaseCurrency(ctx context.Context, companyID int64) (string, er
 	return base_currency, err
 }
 
+const findDocument = `-- name: FindDocument :one
+SELECT x.id, x.party_id::bigint AS party_id FROM (
+    SELECT 'SALES_ORDER' AS kind, id, company_id, doc_number AS number, customer_id AS party_id FROM sales_orders
+    UNION ALL SELECT 'PURCHASE_ORDER', id, company_id, number, supplier_id FROM pos
+    UNION ALL SELECT 'GOODS_RECEIPT', id, company_id, number, supplier_id FROM grns
+    UNION ALL SELECT 'WORK_ORDER', id, company_id, number, 0 FROM mrp_work_orders
+    UNION ALL SELECT 'NCR', id, company_id, number, 0 FROM ncrs
+    UNION ALL SELECT 'AP_INVOICE', i.id, COALESCE(i.company_id, s.company_id), i.number, i.supplier_id FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id
+) x WHERE x.kind = $1::text AND x.company_id = $2::bigint AND UPPER(x.number) = UPPER($3::text) ORDER BY x.id DESC LIMIT 1
+`
+
+type FindDocumentParams struct {
+	Kind      string `json:"kind"`
+	CompanyID int64  `json:"company_id"`
+	Number    string `json:"number"`
+}
+
+type FindDocumentRow struct {
+	ID      int64 `json:"id"`
+	PartyID int64 `json:"party_id"`
+}
+
+// A document of a kind by its number, and whose it is: a customer or a supplier, or zero.
+func (q *Queries) FindDocument(ctx context.Context, arg FindDocumentParams) (FindDocumentRow, error) {
+	row := q.db.QueryRow(ctx, findDocument, arg.Kind, arg.CompanyID, arg.Number)
+	var i FindDocumentRow
+	err := row.Scan(&i.ID, &i.PartyID)
+	return i, err
+}
+
 const findProductChoices = `-- name: FindProductChoices :many
 SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial, p.is_active, p.price::text AS price
 FROM products p JOIN units u ON u.id = p.unit_id
@@ -128,6 +158,79 @@ func (q *Queries) LastPurchasePrices(ctx context.Context, arg LastPurchasePrices
 	for rows.Next() {
 		var i LastPurchasePricesRow
 		if err := rows.Scan(&i.ProductID, &i.Price, &i.TaxID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const latestDocuments = `-- name: LatestDocuments :many
+SELECT x.id, x.number::text AS number, x.party::text AS party FROM (
+    SELECT 'SALES_ORDER' AS kind, o.id, o.company_id, o.doc_number AS number, c.name AS party FROM sales_orders o JOIN customers c ON c.id = o.customer_id WHERE o.status NOT IN ('DRAFT', 'CANCELLED')
+    UNION ALL SELECT 'PURCHASE_ORDER', p.id, p.company_id, p.number, s.name FROM pos p JOIN suppliers s ON s.id = p.supplier_id WHERE p.status IN ('APPROVED', 'CLOSED') AND NOT EXISTS (SELECT 1 FROM ap_invoices i WHERE i.po_id = p.id AND i.status <> 'VOID')
+    UNION ALL SELECT 'GOODS_RECEIPT', g.id, g.company_id, g.number, s.name FROM grns g JOIN suppliers s ON s.id = g.supplier_id WHERE g.status = 'POSTED' AND NOT EXISTS (SELECT 1 FROM ap_invoices i WHERE i.grn_id = g.id AND i.status <> 'VOID')
+    UNION ALL SELECT 'WORK_ORDER', w.id, w.company_id, w.number, p.name FROM mrp_work_orders w JOIN products p ON p.id = w.product_id WHERE w.status IN ('RELEASED', 'IN_PROGRESS', 'COMPLETED')
+    UNION ALL SELECT 'NCR', n.id, n.company_id, n.number, n.title FROM ncrs n WHERE n.status NOT IN ('CLOSED', 'CANCELLED')
+) x WHERE x.kind = $1::text AND x.company_id = $2::bigint ORDER BY x.id DESC LIMIT 500
+`
+
+type LatestDocumentsParams struct {
+	Kind      string `json:"kind"`
+	CompanyID int64  `json:"company_id"`
+}
+
+type LatestDocumentsRow struct {
+	ID     int64  `json:"id"`
+	Number string `json:"number"`
+	Party  string `json:"party"`
+}
+
+// Documents of a kind that a form can name by their number, the newest first, and only those that something can still
+// follow.
+func (q *Queries) LatestDocuments(ctx context.Context, arg LatestDocumentsParams) ([]LatestDocumentsRow, error) {
+	rows, err := q.db.Query(ctx, latestDocuments, arg.Kind, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LatestDocumentsRow
+	for rows.Next() {
+		var i LatestDocumentsRow
+		if err := rows.Scan(&i.ID, &i.Number, &i.Party); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBranchChoices = `-- name: ListBranchChoices :many
+SELECT id, code, name FROM branches WHERE company_id = $1::bigint ORDER BY name, id
+`
+
+type ListBranchChoicesRow struct {
+	ID   int64  `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+func (q *Queries) ListBranchChoices(ctx context.Context, companyID int64) ([]ListBranchChoicesRow, error) {
+	rows, err := q.db.Query(ctx, listBranchChoices, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBranchChoicesRow
+	for rows.Next() {
+		var i ListBranchChoicesRow
+		if err := rows.Scan(&i.ID, &i.Code, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
@@ -34,7 +36,11 @@ type Handler struct {
 	reversals     bool
 	matching      bool
 	withholding   bool
+	choices       *choices.Service
 }
+
+// SetChoices lets the form for a new invoice offer receipts and orders by their number.
+func (h *Handler) SetChoices(c *choices.Service) { h.choices = c }
 
 // OfferMatching lets invoices lead to the page that compares them with their order.
 func (h *Handler) OfferMatching() { h.matching = true }
@@ -172,9 +178,7 @@ func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
 	invoice, err := h.service.GetAPInvoiceWithDetails(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		h.logger.Error("get AP invoice", slog.Any("error", err), slog.Int64("id", id))
-		h.render(w, r, "pages/ap/ap_invoice_form.html", map[string]any{
-			"Errors": formErrors{"general": shared.UserSafeMessage(err)},
-		}, http.StatusNotFound)
+		h.invoiceForm(w, r, url.Values{}, shared.UserSafeMessage(err), http.StatusNotFound)
 		return
 	}
 
@@ -185,9 +189,25 @@ func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
 
 // showCreateInvoiceForm shows the create invoice form.
 func (h *Handler) showCreateInvoiceForm(w http.ResponseWriter, r *http.Request) {
-	h.render(w, r, "pages/ap/ap_invoice_form.html", map[string]any{
-		"Errors": formErrors{},
-	}, http.StatusOK)
+	h.invoiceForm(w, r, r.URL.Query(), "", http.StatusOK)
+}
+
+// invoiceForm shows the form with what was entered, and what was wrong with it.
+func (h *Handler) invoiceForm(w http.ResponseWriter, r *http.Request, form url.Values, wrong string, status int) {
+	data := map[string]any{"Form": form}
+	if wrong != "" {
+		data["Errors"] = formErrors{"general": wrong}
+	}
+	if h.choices != nil {
+		sources, err := h.choices.Documents(r.Context(), sessionCompany(r), choices.GoodsReceipt, choices.PurchaseOrder)
+		if err != nil {
+			h.logger.Error("list receipts and orders", slog.Any("error", err))
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			return
+		}
+		data["Sources"] = sources
+	}
+	h.render(w, r, "pages/ap/ap_invoice_form.html", data, status)
 }
 
 // createAPInvoice handles manual invoice creation.
@@ -208,17 +228,17 @@ func (h *Handler) createAPInvoice(w http.ResponseWriter, r *http.Request) {
 			sourceIDStr = r.PostFormValue("po_id")
 		}
 	}
-	if sourceIDStr == "" {
-		h.render(w, r, "pages/ap/ap_invoice_form.html", map[string]any{
-			"Errors": formErrors{"general": "Source ID is required"},
-		}, http.StatusBadRequest)
-		return
-	}
 	sourceID, err := strconv.ParseInt(sourceIDStr, 10, 64)
-	if err != nil {
-		h.render(w, r, "pages/ap/ap_invoice_form.html", map[string]any{
-			"Errors": formErrors{"general": "Invalid source ID"},
-		}, http.StatusBadRequest)
+	if source := r.PostFormValue("source"); source != "" && h.choices != nil {
+		var kind string
+		if sourceID, _, kind, err = h.choices.Document(r.Context(), sessionCompany(r), source, choices.GoodsReceipt, choices.PurchaseOrder); err != nil {
+			h.invoiceForm(w, r, r.PostForm, shared.UserMessage(err), http.StatusBadRequest)
+			return
+		}
+		sourceType = map[string]string{choices.GoodsReceipt: "grn", choices.PurchaseOrder: "po"}[kind]
+	}
+	if err != nil || sourceID <= 0 {
+		h.invoiceForm(w, r, r.PostForm, "Tulis nomor penerimaan barang atau pesanannya / Enter the number of the goods receipt or the order", http.StatusBadRequest)
 		return
 	}
 
@@ -255,9 +275,7 @@ func (h *Handler) createAPInvoice(w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		h.logger.Error("create AP invoice", slog.Any("error", err))
-		h.render(w, r, "pages/ap/ap_invoice_form.html", map[string]any{
-			"Errors": formErrors{"general": shared.UserSafeMessage(err)},
-		}, http.StatusBadRequest)
+		h.invoiceForm(w, r, r.PostForm, shared.UserSafeMessage(err), http.StatusBadRequest)
 		return
 	}
 
@@ -587,6 +605,16 @@ func (h *Handler) listExceptions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid invoice ID", http.StatusBadRequest)
 		return
 	}
+	number := strings.TrimSpace(query.Get("invoice"))
+	var unknown string
+	if number != "" && h.choices != nil {
+		id, _, _, err := h.choices.Document(r.Context(), identity.CompanyID, number, choices.SupplierInvoice)
+		if err != nil {
+			unknown = shared.UserMessage(err)
+			id = -1 // which no exception is about
+		}
+		invoiceID = id
+	}
 	offset, err := parseExceptionOffset(query.Get("offset"))
 	if err != nil {
 		http.Error(w, "Invalid offset", http.StatusBadRequest)
@@ -623,6 +651,8 @@ func (h *Handler) listExceptions(w http.ResponseWriter, r *http.Request) {
 		"StatusFilter":  status,
 		"OwnerFilter":   ownerID,
 		"InvoiceFilter": invoiceID,
+		"InvoiceNumber": number,
+		"Errors":        formErrors{"general": unknown},
 		"Offset":        offset,
 	}, http.StatusOK)
 }

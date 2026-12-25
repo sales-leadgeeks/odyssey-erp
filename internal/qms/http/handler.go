@@ -346,9 +346,20 @@ func (h *Handler) listCAPAs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) newCAPAForm(w http.ResponseWriter, r *http.Request) {
+	open, err := choices.NewService(h.pool).Documents(r.Context(), currentCompany(r), choices.NonConformance)
+	if err != nil {
+		h.failed(w, r, err, nil)
+		return
+	}
+	// Opened from an NCR, the form names it.
+	number := ""
+	if id := parseInt64(r.URL.Query().Get("ncr_id")); id > 0 {
+		if ncr, err := h.service.GetNCR(r.Context(), id, currentCompany(r)); err == nil {
+			number = ncr.Number
+		}
+	}
 	h.render(w, r, "pages/qms/capa_new.html", "New CAPA", map[string]any{
-		// Prefills the NCR link when the form is opened from an NCR.
-		"NCRID":            strings.TrimSpace(r.URL.Query().Get("ncr_id")),
+		"NCR": number, "Documents": open,
 		"Priorities":       []string{"LOW", "MEDIUM", "HIGH", "CRITICAL"},
 		"SourceTypes":      qms.CAPASourceTypes,
 		"RootCauseMethods": []string{"FIVE_WHYS", "FISHBONE", "FAULT_TREE", "PARETO"},
@@ -379,9 +390,12 @@ func (h *Handler) createCAPA(w http.ResponseWriter, r *http.Request) {
 		h.redirectWithFlash(w, r, "/qms/capas/new", "danger", qms.UserMessage(err))
 		return
 	}
-	// A non-numeric ncr_id parses to 0, which Validate refuses.
-	if raw := strings.TrimSpace(r.PostFormValue("ncr_id")); raw != "" {
-		ncrID := parseInt64(raw)
+	if number := strings.TrimSpace(r.PostFormValue("ncr")); number != "" {
+		ncrID, _, _, err := choices.NewService(h.pool).Document(r.Context(), companyID, number, choices.NonConformance)
+		if err != nil {
+			h.redirectWithFlash(w, r, "/qms/capas/new", "danger", qms.UserMessage(err))
+			return
+		}
 		req.NCRID = &ncrID
 	}
 
@@ -880,7 +894,12 @@ func (h *Handler) newInspection(w http.ResponseWriter, r *http.Request) {
 		h.failed(w, r, err, nil)
 		return
 	}
-	h.render(w, r, "pages/qms/inspection_new.html", "Plan Inspection", map[string]any{"Colleagues": colleagues})
+	documents, err := choices.NewService(h.pool).Documents(r.Context(), currentCompany(r), choices.GoodsReceipt, choices.WorkOrder)
+	if err != nil {
+		h.failed(w, r, err, nil)
+		return
+	}
+	h.render(w, r, "pages/qms/inspection_new.html", "Plan Inspection", map[string]any{"Colleagues": colleagues, "Documents": documents})
 }
 
 func (h *Handler) createInspection(w http.ResponseWriter, r *http.Request) {
@@ -901,11 +920,14 @@ func (h *Handler) createInspection(w http.ResponseWriter, r *http.Request) {
 		ActorID:         userID,
 	}
 
-	if refID := r.FormValue("reference_id"); refID != "" {
-		parsedRefID := parseInt64(refID)
-		if parsedRefID > 0 {
-			req.ReferenceID = &parsedRefID
+	if reference := strings.TrimSpace(r.FormValue("reference")); reference != "" {
+		kinds := map[string][]string{"PROCUREMENT": {choices.GoodsReceipt}, "MANUFACTURING": {choices.WorkOrder}}[req.ReferenceModule]
+		id, _, _, err := choices.NewService(h.pool).Document(r.Context(), companyID, reference, kinds...)
+		if err != nil {
+			h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", qms.UserMessage(err))
+			return
 		}
+		req.ReferenceID = &id
 	}
 
 	if inspectorID := r.FormValue("inspector_id"); inspectorID != "" {
@@ -971,8 +993,14 @@ func (h *Handler) listHolds(w http.ResponseWriter, r *http.Request) {
 	companyID := currentCompany(r)
 	module := strings.TrimSpace(r.URL.Query().Get("module"))
 	var referenceID *int64
-	if ref := parseInt64(r.URL.Query().Get("reference_id")); ref > 0 {
-		referenceID = &ref
+	reference := strings.TrimSpace(r.URL.Query().Get("reference"))
+	if reference != "" {
+		id, _, kind, err := choices.NewService(h.pool).Document(r.Context(), companyID, reference, choices.GoodsReceipt, choices.WorkOrder)
+		if err != nil {
+			h.redirectWithFlash(w, r, "/qms/holds", "danger", qms.UserMessage(err))
+			return
+		}
+		referenceID, module = &id, map[string]string{choices.GoodsReceipt: qms.HoldModuleGRN, choices.WorkOrder: qms.HoldModuleWorkOrder}[kind]
 	}
 	holds, err := h.service.ListQualityHolds(r.Context(), companyID, module, referenceID)
 	if err != nil {
@@ -981,10 +1009,10 @@ func (h *Handler) listHolds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.render(w, r, "pages/qms/holds.html", "Quality Holds", map[string]any{
-		"Holds":       holds,
-		"Modules":     holdModules,
-		"Module":      qms.NormaliseHoldModule(module),
-		"ReferenceID": r.URL.Query().Get("reference_id"),
+		"Holds":     holds,
+		"Modules":   holdModules,
+		"Module":    qms.NormaliseHoldModule(module),
+		"Reference": reference,
 	})
 }
 

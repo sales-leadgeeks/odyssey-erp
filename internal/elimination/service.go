@@ -11,6 +11,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -234,4 +235,25 @@ func buildLines(summary SimulationSummary, sourceAccount, targetAccount, sourceC
 		source.DebitDecimal, target.CreditDecimal = summary.Eliminated, summary.Eliminated
 	}
 	return []journals.PostingLineInput{source, target}
+}
+
+// Choices lists the companies that a rule may name, the groups that they are in, and the accounts that they use.
+func (s *Service) Choices(ctx context.Context, reach Reach) (c Choices, err error) {
+	list := func(into *[]choices.Option, rows pgx.Rows, err error) error {
+		if err != nil {
+			return err
+		}
+		*into, err = pgx.CollectRows(rows, pgx.RowToStructByPos[choices.Option])
+		return err
+	}
+	rows, err := s.repo.pool.Query(ctx, `SELECT id,code,name FROM companies WHERE id=ANY($1) ORDER BY name,id`, reach.list())
+	if err := list(&c.Companies, rows, err); err != nil {
+		return c, err
+	}
+	rows, err = s.repo.pool.Query(ctx, `SELECT g.id,g.reporting_currency,g.name FROM consol_groups g WHERE EXISTS (SELECT 1 FROM consol_members m WHERE m.group_id=g.id AND m.company_id=ANY($1)) ORDER BY g.name,g.id`, reach.list())
+	if err := list(&c.Groups, rows, err); err != nil {
+		return c, err
+	}
+	rows, err = s.repo.pool.Query(ctx, `SELECT id,code,name FROM accounts WHERE (company_id IS NULL OR company_id=ANY($1)) AND is_active ORDER BY code,id LIMIT 3000`, reach.list())
+	return c, list(&c.Accounts, rows, err)
 }

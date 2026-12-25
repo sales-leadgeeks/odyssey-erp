@@ -22,22 +22,13 @@
             <form method="get" action="/inventory/stock-card" class="filters-form" data-component="filters">
                 <div class="filters-grid">
                     <div class="form-group">
-                        <label for="warehouse_id" class="form-label">Warehouse ID <span
-                                class="text-danger">*</span></label>
-                        <input type="number" name="warehouse_id" id="warehouse_id" class="form-input"
-                            placeholder="e.g. 1" value="{{ if .Data.WarehouseID }}{{ .Data.WarehouseID }}{{ end }}"
-                            required>
-                        <span class="text-xs text-muted">
-                            <a href="/masterdata/warehouses" target="_blank" class="link">Find ID</a>
-                        </span>
+                        <label for="warehouse_id" class="form-label">Gudang / Warehouse</label>
+                        <select name="warehouse_id" id="warehouse_id" class="form-select" required><option value="" data-bilingual>-- pilih / choose --</option>{{ range .Data.Warehouses }}<option value="{{ .ID }}"{{ if eq .ID $.Data.WarehouseID }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select>
                     </div>
                     <div class="form-group">
-                        <label for="product_id" class="form-label">Product ID <span class="text-danger">*</span></label>
-                        <input type="number" name="product_id" id="product_id" class="form-input" placeholder="e.g. 101"
-                            value="{{ if .Data.ProductID }}{{ .Data.ProductID }}{{ end }}" required>
-                        <span class="text-xs text-muted">
-                            <a href="/masterdata/products" target="_blank" class="link">Find ID</a>
-                        </span>
+                        <label for="product" class="form-label">Produk / Product</label>
+                        <input name="product" id="product" class="form-input" list="product-choices" autocomplete="off" required placeholder="Kode atau nama / Code or name" value="{{ .Data.Product }}">
+                        {{ template "partials/forms/product_choices.html" .Data.Products }}
                     </div>
                     <div class="form-group">
                         <label for="from" class="form-label">From Date</label>

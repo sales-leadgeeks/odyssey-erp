@@ -165,12 +165,9 @@ func (s *SettingsHandler) coretaxPage(w http.ResponseWriter, r *http.Request, wr
 	status := http.StatusOK
 	if wrong != nil {
 		status = http.StatusBadRequest
-		data["Problem"], data["Numbers"] = shared.UserSafeMessage(wrong), r.PostFormValue("numbers")
-		var refused *shared.ValidationError
+		data["Problem"], data["Numbers"] = shared.UserMessage(wrong), r.PostFormValue("numbers")
 		var lines *NumbersError
-		if errors.As(wrong, &refused) {
-			data["Problem"] = refused.Error()
-		} else if errors.As(wrong, &lines) {
+		if errors.As(wrong, &lines) {
 			data["Problem"], data["Lines"] = "Tidak ada yang disimpan; perbaiki baris-baris ini / Nothing was stored; correct these lines", lines.Lines
 		}
 		s.h.logger.Warn("coretax refused", slog.Any("error", wrong))

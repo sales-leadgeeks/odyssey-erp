@@ -45,9 +45,10 @@
               </select>
             </div>
             <div class="col-md-6">
-              <label for="reference_id" class="form-label">Reference ID</label>
-              <input type="number" class="form-input" id="reference_id" name="reference_id" placeholder="e.g. 1024">
-              <div class="form-text text-muted small mt-1">ID of the related GRN or Work Order.</div>
+              <label for="reference" class="form-label">Nomor dokumen / Number of the document</label>
+              <input class="form-input" id="reference" name="reference" list="document-choices" autocomplete="off">
+              {{ template "partials/forms/document_choices.html" .Data.Documents }}
+              <div class="form-text text-muted small mt-1">Penerimaan barang untuk pengadaan, perintah produksi untuk produksi. / A goods receipt for procurement, a work order for manufacturing.</div>
             </div>
           </div>
 

@@ -100,8 +100,8 @@
     <input class="form-input" id="insights-to" type="month" name="to" value="{{ .Data.Filters.To }}">
 </div>
 <div class="form-group">
-    <label class="form-label" for="insights-branch">ID Cabang</label>
-    <input class="form-input" id="insights-branch" type="number" name="branch_id" min="1" value="{{ with .Data.Filters.BranchID }}{{ . }}{{ end }}">
+    <label class="form-label" for="insights-branch">Cabang / Branch</label>
+    <select class="form-select" id="insights-branch" name="branch_id"><option value="" data-bilingual>Semua / All</option>{{ range .Data.Branches }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Filters.Branch }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select>
 </div>
 {{ end }}
 {{ define "ui-filter-actions" }}<button type="submit" class="btn btn--primary">Terapkan</button>{{ end }}

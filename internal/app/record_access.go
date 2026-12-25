@@ -488,7 +488,6 @@ var recordForms = []recordForm{
 		"customer_id":  ownedBy("customers"),
 		"chart_id":     ownedBy("qms_spc_charts"),
 		"equipment_id": ownedBy("qms_ate_integrations"),
-		"ncr_id":       ownedBy("ncrs"),
 		"sample_id":    ownedBy("qms_lab_samples"),
 		"supplier_id":  ownedBy("suppliers"),
 	}},

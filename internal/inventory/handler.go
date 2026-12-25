@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
@@ -161,6 +162,9 @@ type stockCardPageData struct {
 	PDF         string
 	Errors      map[string]string
 	AppEnv      string
+	Product     string // as it was entered
+	Warehouses  []choices.Option
+	Products    []choices.Product
 }
 
 type transferForm struct {
@@ -190,6 +194,32 @@ func (h *Handler) handleStockCard(w http.ResponseWriter, r *http.Request) {
 			data.ProductID = id
 		} else {
 			data.Errors["product_id"] = "Produk tidak valid"
+		}
+	}
+	if h.pool != nil {
+		company, ok := shared.CompanyIDFromContext(r.Context())
+		service := choices.NewService(h.pool)
+		var err, err2 error
+		if ok {
+			data.Warehouses, err = service.Warehouses(r.Context(), company)
+			data.Products, err2 = service.Products(r.Context(), company)
+		}
+		if data.Product = strings.TrimSpace(q.Get("product")); data.Product == "" && data.ProductID > 0 {
+			data.Product = "#" + strconv.FormatInt(data.ProductID, 10)
+		}
+		if data.Product != "" && ok && err == nil && err2 == nil {
+			var found map[string]choices.Product
+			if found, err = service.Find(r.Context(), company, []string{data.Product}); err == nil {
+				if product, known := found[data.Product]; known {
+					data.ProductID, data.Product = product.ID, product.Label()
+				} else {
+					data.Errors["general"] = "Produk ini tidak ditemukan / There is no such product"
+				}
+			}
+		}
+		if err := errors.Join(err, err2); err != nil {
+			data.Errors["general"] = shared.UserSafeMessage(err)
+			h.logger.Error("list warehouses and products", slog.Any("error", err))
 		}
 	}
 	data.From = q.Get("from")

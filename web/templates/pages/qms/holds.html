@@ -29,8 +29,8 @@
         </select>
       </div>
       <div class="col-md-3">
-        <label for="hold-reference" class="form-label text-muted small fw-bold">REFERENCE ID</label>
-        <input id="hold-reference" type="number" min="1" name="reference_id" value="{{ .Data.ReferenceID }}" class="form-input form-control border-0 bg-light shadow-sm">
+        <label for="hold-reference" class="form-label text-muted small fw-bold">Penerimaan atau perintah produksi / Receipt or work order</label>
+        <input id="hold-reference" name="reference" value="{{ .Data.Reference }}" autocomplete="off" class="form-input form-control border-0 bg-light shadow-sm">
       </div>
       <div class="col-md-2">
         <button type="submit" class="btn btn-dark w-100 shadow-sm border-0">

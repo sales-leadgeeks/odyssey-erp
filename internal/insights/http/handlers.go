@@ -14,6 +14,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/insights"
 	insightssvg "github.com/odyssey-erp/odyssey-erp/internal/insights/svg"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -46,7 +47,11 @@ type Handler struct {
 	rbac      RBACService
 	chart     chartFunc
 	now       func() time.Time
+	choices   *choices.Service
 }
+
+// SetChoices lets the page offer the branches of the company.
+func (h *Handler) SetChoices(c *choices.Service) { h.choices = c }
 
 // NewHandler membuat instance handler insights baru.
 func NewHandler(logger *slog.Logger, service Service, templates *view.Engine, rbac RBACService) *Handler {
@@ -98,6 +103,13 @@ func (h *Handler) handleInsights(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.handleServerError(w, "build view model", err)
 		return
+	}
+
+	if h.choices != nil {
+		if vm.Branches, err = h.choices.Branches(ctx, *filters.CompanyID); err != nil {
+			h.handleServerError(w, "list branches", err)
+			return
+		}
 	}
 
 	var flash *shared.FlashMessage

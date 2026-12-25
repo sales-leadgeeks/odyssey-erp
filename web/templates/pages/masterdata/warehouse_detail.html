@@ -11,7 +11,7 @@
 {{ define "masterdata-detail-fields" }}
 <div><dt class="form-label">Code</dt><dd>{{ .Data.Warehouse.Code }}</dd></div>
 <div><dt class="form-label">Name</dt><dd>{{ .Data.Warehouse.Name }}</dd></div>
-<div><dt class="form-label">Branch ID</dt><dd>{{ .Data.Warehouse.BranchID }}</dd></div>
+<div><dt class="form-label">Cabang / Branch</dt><dd data-verbatim>{{ or .Data.Branch "-" }}</dd></div>
 <div><dt class="form-label">Address</dt><dd>{{ if .Data.Warehouse.Address }}{{ .Data.Warehouse.Address }}{{ else }}<span class="text-muted">Not provided</span>{{ end }}</dd></div>
 <div><dt class="form-label">Created</dt><dd>{{ formatDate .Data.Warehouse.CreatedAt }}</dd></div>
 <div><dt class="form-label">Updated</dt><dd>{{ formatDate .Data.Warehouse.UpdatedAt }}</dd></div>

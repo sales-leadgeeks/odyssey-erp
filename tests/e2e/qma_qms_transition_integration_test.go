@@ -305,12 +305,13 @@ func TestQMAQMSNCRCloseGuard(t *testing.T) {
 	// The form opened from the NCR prefills the link.
 	form := h.get(fmt.Sprintf("/qms/capas/new?ncr_id=%d", ncr))
 	require.Equal(t, http.StatusOK, form.status)
-	require.Contains(t, string(form.body), fmt.Sprintf(`value="%d"`, ncr))
+	number := func(id int64) string { return h.str(`SELECT number FROM ncrs WHERE id=$1`, id) }
+	require.Contains(t, string(form.body), fmt.Sprintf(`value="%s"`, number(ncr)))
 
 	capaTitle := h.uniq("QMA close guard CAPA")
 	capa := h.redirectID(h.postForm("/qms/capas", url.Values{
 		"title": {capaTitle}, "description": {"fix"}, "source_type": {"NCR"}, "priority": {"HIGH"},
-		"ncr_id": {fmt.Sprint(ncr)},
+		"ncr": {number(ncr)},
 	}), "/qms/capas/")
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM capas WHERE id=$1 AND ncr_id=$2 AND status='OPEN'`, capa, ncr))
 
@@ -344,23 +345,23 @@ func TestQMAQMSNCRCloseGuard(t *testing.T) {
 	cancelled := h.createNCR("QMA close guard NCR cancelled " + f.Suffix)
 	h.redirectID(h.postForm("/qms/capas", url.Values{
 		"title": {h.uniq("QMA close guard CAPA cancelled")}, "source_type": {"NCR"}, "priority": {"LOW"},
-		"ncr_id": {fmt.Sprint(cancelled)},
+		"ncr": {number(cancelled)},
 	}), "/qms/capas/")
 	h.requireFlash(h.postForm(fmt.Sprintf("/qms/ncrs/%d/status", cancelled), url.Values{"status": {"CANCELLED"}}), "success")
 	require.Equal(t, "CANCELLED", h.str(`SELECT status FROM ncrs WHERE id=$1`, cancelled))
 
-	// The CAPA form with another company's NCR id: flash, no CAPA row.
+	// The CAPA form with the number of another company's NCR: flash, no CAPA row.
 	foreignTitle := h.uniq("QMA close guard CAPA foreign")
 	res = h.postForm("/qms/capas", url.Values{
-		"title": {foreignTitle}, "source_type": {"NCR"}, "priority": {"LOW"}, "ncr_id": {fmt.Sprint(h.foreignNCR())},
+		"title": {foreignTitle}, "source_type": {"NCR"}, "priority": {"LOW"}, "ncr": {number(h.foreignNCR())},
 	})
 	h.requireFlash(res, "danger")
 	require.Equal(t, "/qms/capas/new", res.location)
-	require.Equal(t, shared.UserSafeMessage(qms.ErrNCRNotFound), res.flash.Message)
+	require.Contains(t, res.flash.Message, "There is no document")
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM capas WHERE title=$1`, foreignTitle))
-	// A non-positive NCR id is a validation error.
+	// So is a number that no NCR has.
 	res = h.postForm("/qms/capas", url.Values{
-		"title": {foreignTitle}, "source_type": {"NCR"}, "priority": {"LOW"}, "ncr_id": {"0"},
+		"title": {foreignTitle}, "source_type": {"NCR"}, "priority": {"LOW"}, "ncr": {"0"},
 	})
 	h.requireFlash(res, "danger")
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM capas WHERE title=$1`, foreignTitle))
@@ -377,7 +378,7 @@ func TestQMAQMSNCRCloseGuard(t *testing.T) {
 
 		formTitle := h.uniq("QMA close guard CAPA form on closed")
 		res = h.postForm("/qms/capas", url.Values{
-			"title": {formTitle}, "source_type": {"NCR"}, "priority": {"LOW"}, "ncr_id": {fmt.Sprint(target)},
+			"title": {formTitle}, "source_type": {"NCR"}, "priority": {"LOW"}, "ncr": {h.str(`SELECT number FROM ncrs WHERE id=$1`, target)},
 		})
 		h.requireFlash(res, "danger")
 		require.Equal(t, shared.UserSafeMessage(qms.ErrNCRNotLinkable), res.flash.Message)

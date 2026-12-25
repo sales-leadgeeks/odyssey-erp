@@ -50,6 +50,7 @@ type listPageData struct {
 	Filter    boardpack.ListFilter
 	Statuses  []boardpack.Status
 	Templates []boardpack.Template
+	Periods   []boardpack.Period
 }
 
 type newPageData struct {
@@ -75,7 +76,14 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	templates, _ := h.service.ListTemplates(r.Context())
+	periods, err := h.service.ListPeriods(r.Context(), filter.CompanyID, 60)
+	if err != nil {
+		h.logger.Error("list periods", slog.Any("error", err))
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 	data := listPageData{
+		Periods:   periods,
 		Packs:     packs,
 		Filter:    filter,
 		Statuses:  []boardpack.Status{boardpack.StatusPending, boardpack.StatusInProgress, boardpack.StatusReady, boardpack.StatusFailed},

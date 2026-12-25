@@ -1,6 +1,10 @@
 package insights
 
-import "html/template"
+import (
+	"html/template"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
+)
 
 // FiltersViewModel mewakili filter yang dikirim ke template SSR.
 type FiltersViewModel struct {
@@ -8,6 +12,14 @@ type FiltersViewModel struct {
 	To        string
 	CompanyID *int64
 	BranchID  *int64
+}
+
+// Branch is the id of the branch, or zero for all.
+func (f FiltersViewModel) Branch() int64 {
+	if f.BranchID == nil {
+		return 0
+	}
+	return *f.BranchID
 }
 
 // PointViewModel membungkus angka yang siap ditampilkan.
@@ -39,4 +51,5 @@ type ViewModel struct {
 	Contribution []ContributionViewModel
 	Chart        template.HTML
 	Ready        bool
+	Branches     []choices.Option
 }
