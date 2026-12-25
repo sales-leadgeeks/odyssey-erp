@@ -3,6 +3,7 @@ package orders
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/products"
@@ -612,7 +614,13 @@ func (h *Handler) EmailOrder(w http.ResponseWriter, r *http.Request) {
 		RequestedBy: ident.UserID,
 	})
 	if err == nil {
-		_, err = h.enqueuer.EnqueueContext(r.Context(), task)
+		var options []asynq.Option
+		if once, bad := uuid.Parse(r.PostFormValue("once")); bad == nil { // the key of the page: a double click sends one
+			options = append(options, asynq.TaskID(fmt.Sprintf("sales-order-email:%d:%s", order.ID, once)))
+		}
+		if _, err = h.enqueuer.EnqueueContext(r.Context(), task, options...); errors.Is(err, asynq.ErrTaskIDConflict) {
+			err = nil
+		}
 	}
 	if err != nil {
 		h.logger.Error("enqueue order email task", slog.Any("error", err), slog.Int64("id", id))

@@ -26,6 +26,7 @@
             {{ if eq (printf "%s" $inv.Status) "POSTED" }}
             <a href="/finance/ar/payments/new?invoice={{ $inv.ID }}" class="btn btn--secondary">Catat pembayaran / Record payment</a>
             <form action="/finance/ar/invoices/{{ $inv.ID }}/email" method="post" class="inline-form">
+                <input type="hidden" name="once" value="{{ once }}">
                 <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
                 <button type="submit" class="btn btn--secondary">Kirim ke pelanggan / Email</button>
             </form>

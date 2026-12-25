@@ -203,6 +203,8 @@ func NewEngine(opts ...Option) (*Engine, error) {
 			}
 			return 0
 		},
+		// once is a key for a form that must do its work only once, however often it is sent.
+		"once": uuid.NewString,
 		"formatUUID": func(u any) string {
 			if uid, ok := u.(pgtype.UUID); ok {
 				if !uid.Valid {

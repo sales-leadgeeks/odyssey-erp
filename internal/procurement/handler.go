@@ -54,7 +54,7 @@ func (h *Handler) receiptPage(id int64) string {
 // DocumentSender queues a document email and returns its recipient
 // (docmail.Sender).
 type DocumentSender interface {
-	Send(ctx context.Context, kind jobs.DocumentKind, companyID, documentID, userID int64) (string, error)
+	Send(ctx context.Context, kind jobs.DocumentKind, companyID, documentID, userID int64, once string) (string, error)
 }
 
 // NewHandler builds Handler instance.
@@ -328,7 +328,7 @@ func (h *Handler) emailPO(w http.ResponseWriter, r *http.Request) {
 		h.redirectWithFlash(w, r, h.orderPage(id), "error", "Email delivery is not configured")
 		return
 	}
-	email, err := h.documents.Send(r.Context(), jobs.DocumentPurchaseOrder, po.CompanyID, id, currentUser(r))
+	email, err := h.documents.Send(r.Context(), jobs.DocumentPurchaseOrder, po.CompanyID, id, currentUser(r), r.PostFormValue("once"))
 	if err != nil {
 		h.logger.Warn("email PO", slog.Any("error", err), slog.Int64("id", id))
 		h.redirectWithFlash(w, r, h.orderPage(id), "error", shared.UserSafeMessage(err))

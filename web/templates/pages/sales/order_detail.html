@@ -40,7 +40,7 @@
             {{ end }}
 
             {{ if .Data.Emails }}
-            <form method="post" action="/sales/orders/{{ .Data.Order.ID }}/email" class="inline-flex" data-confirm="Kirim pesanan ini ke pelanggan? / Send this order to the customer?">
+            <form method="post" action="/sales/orders/{{ .Data.Order.ID }}/email" class="inline-flex" data-confirm="Kirim pesanan ini ke pelanggan? / Send this order to the customer?"><input type="hidden" name="once" value="{{ once }}">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
                 <button type="submit" class="btn btn--secondary">Kirim lewat email / Send by email</button>
             </form>

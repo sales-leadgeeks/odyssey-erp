@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"html/template"
 	"net/mail"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -158,7 +160,7 @@ func NewSender(pool *pgxpool.Pool, client *asynq.Client) *Sender {
 // Send queues a document and returns the address it will go to. It checks the
 // document first, so the user learns of a problem now and not from an email
 // that never arrives.
-func (s *Sender) Send(ctx context.Context, kind jobs.DocumentKind, companyID, documentID, userID int64) (string, error) {
+func (s *Sender) Send(ctx context.Context, kind jobs.DocumentKind, companyID, documentID, userID int64, once string) (string, error) {
 	if s == nil || s.queue == nil {
 		return "", ErrQueueUnavailable
 	}
@@ -170,10 +172,15 @@ func (s *Sender) Send(ctx context.Context, kind jobs.DocumentKind, companyID, do
 	if err != nil {
 		return "", err
 	}
-	// A double click sends one mail. The identity lasts moments only: a mail
-	// that failed for good keeps its own for months, and sending again after
-	// correcting the address has to work.
-	_, err = s.queue.EnqueueContext(ctx, task, asynq.TaskID(fmt.Sprintf("document-email:%s:%d:%d", kind, documentID, time.Now().Unix()/10)))
+	// A double click sends one mail: once is the key of the page that asked. The page has another one when it
+	// is opened again, as a mail that failed for good keeps its own for months, and sending again after
+	// correcting the address has to work. A program without a key gets one for some moments.
+	if key, err := uuid.Parse(once); err == nil {
+		once = key.String()
+	} else {
+		once = strconv.FormatInt(time.Now().Unix()/10, 10)
+	}
+	_, err = s.queue.EnqueueContext(ctx, task, asynq.TaskID(fmt.Sprintf("document-email:%s:%d:%s", kind, documentID, once)))
 	if err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
 		return "", fmt.Errorf("queue %s %d: %w", kind, documentID, err)
 	}

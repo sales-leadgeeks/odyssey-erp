@@ -121,6 +121,10 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
 - Credit limits of customers are enforced when an order is confirmed (decision 97). Check the limits that
   were entered before, 0 is none; the header of migration `000197` has a query for customers who are over
   theirs. Give `sales.order.credit` to whoever may let an order go over: administrators have it.
+- Approved expense claims are posted and paid on `/hr/expenses/payments` (decision 102), not in `v0.10-core`.
+  Nothing is posted before the page names the account for what is owed to employees and the categories
+  with theirs. Mark the claims that were reimbursed before as paid another way. Give `hr.expense.pay` to
+  whoever pays: administrators have it. The owner has to agree that the approver of a claim may also pay it.
 - `v0.10-core` has the list of payrolls only, as it was released. Setting payroll up, one-offs, paying,
   reversing and the tax of the year need `v0.11-finance` or `full`. Under `v0.10-core` a payroll of
   December, or of a period in which somebody leaves, is refused until the rules for the annual PPh 21,

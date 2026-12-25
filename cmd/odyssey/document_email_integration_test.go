@@ -8,6 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"regexp"
 	"testing"
 	"time"
 
@@ -80,7 +82,13 @@ func TestDocumentEmailReachesTheRightParty(t *testing.T) {
 
 	page := clerk.do(http.MethodGet, fmt.Sprintf("/finance/ar/invoices/%d", invoice), nil, nil).Body.String()
 	require.Contains(t, page, `action="`+invoicePath+`"`)
-	require.Equal(t, http.StatusSeeOther, send(clerk, invoicePath))
+	key := regexp.MustCompile(`name="once" value="([0-9a-f-]{36})"`).FindStringSubmatch(page)
+	require.NotNil(t, key, "the page has a key of its own")
+	for range 2 {
+		require.Equal(t, http.StatusSeeOther, clerk.do(http.MethodPost, invoicePath, url.Values{"once": {key[1]}}, nil).Code)
+	}
+	require.Len(t, queued(), 1, "however long the second click takes")
+	require.Contains(t, queued()[0].ID, key[1])
 	require.Equal(t, http.StatusSeeOther, send(clerk, orderPath))
 	send(clerk, orderPath)
 	tasks := queued()

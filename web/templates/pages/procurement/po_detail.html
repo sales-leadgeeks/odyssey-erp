@@ -20,7 +20,7 @@
             <form method="post" action="/procurement/pos/{{ $o.ID }}/cancel" class="inline-form" data-confirm="Batalkan pesanan ini? / Cancel this order?"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--danger">Batalkan / Cancel</button></form>
             <form method="post" action="/procurement/pos/{{ $o.ID }}/submit" class="inline-form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--primary">Ajukan / Submit</button></form>
             {{ else if eq $o.Status "APPROVED" }}
-            <form method="post" action="/procurement/pos/{{ $o.ID }}/email" class="inline-form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--secondary">Kirim ke pemasok / Email to the supplier</button></form>
+            <form method="post" action="/procurement/pos/{{ $o.ID }}/email" class="inline-form"><input type="hidden" name="once" value="{{ once }}"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--secondary">Kirim ke pemasok / Email to the supplier</button></form>
             <form method="post" action="/procurement/pos/{{ $o.ID }}/close" class="inline-form" data-confirm="Tutup pesanan ini? Barang tidak dapat diterima lagi. / Close this order? No goods can be received any more."><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--secondary">Tutup / Close</button></form>
             {{ if .Data.Arrives }}<a href="/procurement/grns/new?po_id={{ $o.ID }}" class="btn btn--primary">Terima barang / Receive goods</a>{{ end }}
             {{ end }}

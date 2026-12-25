@@ -48,7 +48,7 @@ func (h *Handler) SetNotificationDispatcher(dispatcher *notifications.Dispatcher
 // DocumentSender queues a document email and returns its recipient
 // (docmail.Sender).
 type DocumentSender interface {
-	Send(ctx context.Context, kind jobs.DocumentKind, companyID, documentID, userID int64) (string, error)
+	Send(ctx context.Context, kind jobs.DocumentKind, companyID, documentID, userID int64, once string) (string, error)
 }
 
 // NewHandler builds Handler instance.
@@ -368,7 +368,7 @@ func (h *Handler) emailInvoice(w http.ResponseWriter, r *http.Request) {
 		h.redirectWithFlash(w, r, "/finance/ar/invoices/"+idStr, "error", "Email delivery is not configured")
 		return
 	}
-	email, err := h.documents.Send(r.Context(), jobs.DocumentARInvoice, ident.CompanyID, id, ident.UserID)
+	email, err := h.documents.Send(r.Context(), jobs.DocumentARInvoice, ident.CompanyID, id, ident.UserID, r.PostFormValue("once"))
 	if err != nil {
 		h.logger.Warn("email AR invoice", slog.Any("error", err), slog.Int64("id", id))
 		h.redirectWithFlash(w, r, "/finance/ar/invoices/"+idStr, "error", shared.UserSafeMessage(err))
