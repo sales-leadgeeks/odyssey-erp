@@ -248,6 +248,11 @@ func TestAccountsAreChangedOnlyByWhoAdministersThem(t *testing.T) {
 		require.Equal(t, http.StatusOK, owner.do(http.MethodGet, "/sales/customers", nil, http.Header{"Accept": {"text/html"}}).Code)
 		require.Equal(t, "users.closed,users.password_reset,users.renamed,users.reopened", f.text(`SELECT STRING_AGG(DISTINCT action,',' ORDER BY action) FROM audit_logs WHERE entity='user' AND entity_id=$1::text`, fmt.Sprint(worker)))
 
+		// Somebody who works in two companies: both read what happened to the account.
+		f.works(f.id(`SELECT id FROM users WHERE email=$1`, f.email("boss")), theirs, f.id(`SELECT role_id FROM rbac_user_role_assignments WHERE user_id=(SELECT id FROM users WHERE email=$1) LIMIT 1`, f.email("boss")))
+		account(c, both, "close")
+		require.Equal(t, fmt.Sprintf("%d,%d", min(ours, theirs), max(ours, theirs)), f.text(`SELECT COALESCE(STRING_AGG(company_id::text,',' ORDER BY company_id),'') FROM audit_logs WHERE action='users.closed' AND entity_id=$1`, fmt.Sprint(both)))
+
 		// Whoever is created on the page has a password somebody else knows, too.
 		f.exec(`UPDATE users SET password_change_required=FALSE WHERE id=$1`, worker)
 		w = c.do(http.MethodPost, "/users", url.Values{"name": {"Fresh"}, "email": {f.email("fresh")}, "password": {"first-password-1"}, "password_confirm": {"first-password-1"}, "role_id": {fmt.Sprint(f.role("fresh"))}}, nil)

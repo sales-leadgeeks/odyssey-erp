@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"maps"
 	"net/mail"
 	"slices"
 	"strconv"
@@ -320,6 +321,27 @@ func (s *Service) record(ctx context.Context, tx pgx.Tx, actor Actor, action, en
 	return s.audit.RecordTx(ctx, tx, shared.AuditLog{ActorID: actor.UserID, Action: action, Entity: entity, EntityID: strconv.FormatInt(id, 10), Meta: meta})
 }
 
+// recordAccount records what happens to an account in every company that its user works in or is a guest of,
+// as it takes effect in all of them.
+func (s *Service) recordAccount(ctx context.Context, tx pgx.Tx, actor Actor, action string, userID int64, meta map[string]any) error {
+	rows, err := tx.Query(ctx, `SELECT company_id FROM rbac_user_role_assignments WHERE user_id=$1 UNION SELECT company_id FROM portal_users WHERE user_id=$1 AND company_id IS NOT NULL UNION SELECT $2::bigint WHERE $2::bigint>0 ORDER BY 1`, userID, actor.CompanyID)
+	if err != nil {
+		return err
+	}
+	companies, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	for _, company := range companies {
+		where := map[string]any{"company_id": actor.CompanyID} // the one in which it was done
+		maps.Copy(where, meta)
+		if err := s.audit.RecordTx(ctx, tx, shared.AuditLog{CompanyID: company, ActorID: actor.UserID, Action: action, Entity: "user", EntityID: strconv.FormatInt(userID, 10), Meta: where}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // change changes something about an account the actor may see.
 func (s *Service) change(ctx context.Context, actor Actor, permission string, userID int64, do func(tx pgx.Tx, p person) error) error {
 	return s.begin(ctx, actor, permission, func(tx pgx.Tx) error {
@@ -494,7 +516,7 @@ func (s *Service) Rename(ctx context.Context, actor Actor, userID int64, name, e
 		if _, err := tx.Exec(ctx, `UPDATE users SET name=$2,email=$3,updated_at=NOW() WHERE id=$1`, userID, name, email); err != nil {
 			return err
 		}
-		return s.record(ctx, tx, actor, "users.renamed", "user", userID, map[string]any{"email_changed": email != p.Email})
+		return s.recordAccount(ctx, tx, actor, "users.renamed", userID, map[string]any{"email_changed": email != p.Email})
 	})
 }
 
@@ -507,7 +529,7 @@ func (s *Service) SetActive(ctx context.Context, actor Actor, userID int64, acti
 		if _, err := tx.Exec(ctx, `UPDATE users SET is_active=$2,session_epoch=session_epoch+1,updated_at=NOW() WHERE id=$1 AND is_active<>$2`, userID, active); err != nil {
 			return err
 		}
-		return s.record(ctx, tx, actor, map[bool]string{true: "users.reopened", false: "users.closed"}[active], "user", userID, nil)
+		return s.recordAccount(ctx, tx, actor, map[bool]string{true: "users.reopened", false: "users.closed"}[active], userID, nil)
 	})
 }
 
@@ -528,7 +550,7 @@ func (s *Service) ResetPassword(ctx context.Context, actor Actor, userID int64) 
 		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash=$2,password_change_required=TRUE,session_epoch=session_epoch+1,updated_at=NOW() WHERE id=$1`, userID, string(hash)); err != nil {
 			return err
 		}
-		if err := s.record(ctx, tx, actor, "users.password_reset", "user", userID, nil); err != nil {
+		if err := s.recordAccount(ctx, tx, actor, "users.password_reset", userID, nil); err != nil {
 			return err
 		}
 		return s.audit.RecordTx(ctx, tx, shared.AuditLog{ActorID: userID, Action: "password.reset_by_administrator", Entity: signin.AuditEntity, EntityID: strconv.FormatInt(userID, 10), Meta: map[string]any{"by": actor.UserID}})
