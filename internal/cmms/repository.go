@@ -343,7 +343,7 @@ func (r *Repository) ListPMSchedules(ctx context.Context, companyID, assetID int
 }
 
 // ListDuePMSchedules returns the active schedules of a company due on or
-// before asOf (a UTC date).
+// before asOf (a date).
 func (r *Repository) ListDuePMSchedules(ctx context.Context, companyID int64, asOf time.Time) ([]PreventiveMaintenanceSchedule, error) {
 	rows, err := r.queries.ListDuePMSchedules(ctx, sqlc.ListDuePMSchedulesParams{
 		CompanyID: companyID,
@@ -1118,7 +1118,7 @@ func priorityStringOrEmpty(p *Priority) string {
 }
 
 // ListAllDuePMSchedules returns the active schedules of every company due on
-// or before asOf (a UTC date).
+// or before asOf (a date).
 func (r *Repository) ListAllDuePMSchedules(ctx context.Context, asOf time.Time) ([]PreventiveMaintenanceSchedule, error) {
 	rows, err := r.queries.ListAllDuePMSchedules(ctx, pgtype.Date{Time: asOf, Valid: true})
 	if err != nil {

@@ -473,8 +473,8 @@ func toRateCardResponse(rc *RateCard) RateCardResponse {
 		PerCbmRate:         moneyPtr(rc.PerCbmRate),
 		Currency:           rc.Currency,
 		IsActive:           rc.IsActive,
-		CreatedAt:          rc.CreatedAt.Format("2006-01-02T15:04:05Z"),
-		UpdatedAt:          rc.UpdatedAt.Format("2006-01-02T15:04:05Z"),
+		CreatedAt:          rc.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+		UpdatedAt:          rc.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 	}
 }
 
@@ -502,7 +502,7 @@ func toFreightChargeResponse(fc *FreightCharge) FreightChargeResponse {
 		Status:          string(fc.Status),
 		InvoiceNumber:   fc.InvoiceNumber,
 		InvoiceDate:     timePtr(fc.InvoiceDate),
-		CreatedAt:       fc.CreatedAt.Format("2006-01-02T15:04:05Z"),
+		CreatedAt:       fc.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 	}
 }
 

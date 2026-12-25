@@ -198,13 +198,13 @@ func (h *Handler) handleStockCard(w http.ResponseWriter, r *http.Request) {
 		var fromTime, toTime time.Time
 		var err error
 		if data.From != "" {
-			fromTime, err = time.Parse("2006-01-02", data.From)
+			fromTime, err = time.ParseInLocation("2006-01-02", data.From, time.Local)
 			if err != nil {
 				data.Errors["from"] = "Tanggal mulai tidak valid"
 			}
 		}
 		if data.To != "" {
-			toTime, err = time.Parse("2006-01-02", data.To)
+			toTime, err = time.ParseInLocation("2006-01-02", data.To, time.Local)
 			if err != nil {
 				data.Errors["to"] = "Tanggal akhir tidak valid"
 			} else {

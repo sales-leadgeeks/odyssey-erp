@@ -284,7 +284,7 @@ func TestRC11CMMSMeterReadings(t *testing.T) {
 
 	assetPath := fmt.Sprintf("/cmms/assets/%d", f.AssetID)
 	readingsPath := assetPath + "/meter-readings"
-	date := time.Now().UTC().Format("2006-01-02")
+	date := shared.BusinessToday().Format("2006-01-02")
 
 	// The strict test posts with the CSRF token of the asset page and later
 	// GETs the readings page.
@@ -407,8 +407,8 @@ func TestRC11CMMSRunDue(t *testing.T) {
 	p, f := newRC11Fixture(t)
 	h := newRC11CMMSHarness(t, p, f)
 	ctx := context.Background()
-	today := time.Now().UTC().Format("2006-01-02")
-	tomorrow := time.Now().UTC().AddDate(0, 0, 1).Format("2006-01-02")
+	today := shared.BusinessToday().Format("2006-01-02")
+	tomorrow := shared.BusinessToday().AddDate(0, 0, 1).Format("2006-01-02")
 	runDue := func() rc11Result {
 		return h.post("/cmms/pm-schedules/run-due", "/cmms/pm-schedules", nil)
 	}
@@ -428,7 +428,7 @@ func TestRC11CMMSRunDue(t *testing.T) {
 	schedID, err := strconv.ParseInt(strings.TrimPrefix(create.location, "/cmms/pm-schedules/"), 10, 64)
 	require.NoError(t, err, "create PM schedule redirect %q flash %+v", create.location, create.flash)
 	require.Equal(t, today, h.str(`SELECT next_due_date::text FROM pm_schedules WHERE id=$1 AND company_id=$2`, schedID, f.CompanyID),
-		"a calendar schedule without a first due date is due today (UTC)")
+		"a calendar schedule without a first due date is due today")
 
 	first := runDue()
 	h.requireFlash(first, "success")
@@ -475,7 +475,7 @@ func TestRC11CMMSCertificationJourney(t *testing.T) {
 	p, f := newRC11Fixture(t)
 	h := newRC11CMMSHarness(t, p, f)
 	ctx := context.Background()
-	date := time.Now().UTC().Format("2006-01-02")
+	date := shared.BusinessToday().Format("2006-01-02")
 	id := func(location, prefix string) int64 {
 		t.Helper()
 		v, err := strconv.ParseInt(strings.TrimPrefix(location, prefix), 10, 64)

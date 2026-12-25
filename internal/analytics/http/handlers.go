@@ -314,7 +314,7 @@ func (h *Handler) respondAuthError(w http.ResponseWriter, err error) {
 }
 
 func (h *Handler) parseFilters(r *http.Request) (ui.DashboardFilters, error) {
-	now := h.now().UTC()
+	now := h.now()
 	period := strings.TrimSpace(r.URL.Query().Get("period"))
 	if period == "" {
 		period = now.Format("2006-01")

@@ -138,23 +138,28 @@ func (s *Service) takeOff(ctx context.Context, tx pgx.Tx, in Refund, refund int6
 		if err != nil {
 			return err
 		}
-		if part.Cmp(missing) > 0 { // the last part takes what rounding the others has left
-			rate, err := fx.ParseDecimal(invoice.Rate)
-			if err != nil {
-				return err
-			}
+		rate, err := fx.ParseDecimal(invoice.Rate)
+		if err != nil {
+			return err
+		}
+		all := part.Cmp(missing) <= 0
+		if !all {
 			part = missing
 			if base, err = fx.CalculateBaseAmount(part, payRate); err != nil {
 				return err
 			}
-			if carried, err = fx.CalculateBaseAmount(part, rate); err != nil {
-				return err
-			}
 		}
 		missing = missing.Sub(part)
+		value, err := fx.CalculateBaseAmount(part, rate)
+		if err != nil {
+			return err
+		}
 		rounding, err := fx.ParseDecimal(invoice.Rounding)
 		if err != nil {
 			return err
+		}
+		if all { // the last part takes what rounding the others has left, and its allocation remembers it (fx.TakeLeftover)
+			rounding = rounding.Add(carried.Sub(value))
 		}
 		// Not before the money was put there.
 		if _, err := tx.Exec(ctx, `INSERT INTO ar_payment_allocations(ar_payment_id,ar_invoice_id,amount,original_currency_amount,base_amount,rounding,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,applied_on)
@@ -163,7 +168,7 @@ func (s *Service) takeOff(ctx context.Context, tx pgx.Tx, in Refund, refund int6
 			FROM ar_payments p WHERE p.id=$1`, in.PaymentID, invoice.InvoiceID, part.String(), base.Round(2).String(), rounding.String(), in.Day.Format(time.DateOnly)); err != nil {
 			return err
 		}
-		if err := s.ledger.ReturnRealizedFXTx(ctx, tx, refund, invoice.InvoiceID, base.Sub(carried).Sub(rounding).Round(2), in.Day, in.UserID); err != nil {
+		if err := s.ledger.ReturnRealizedFXTx(ctx, tx, refund, invoice.InvoiceID, base.Sub(value).Sub(rounding).Round(2), in.Day, in.UserID); err != nil {
 			return err
 		}
 	}

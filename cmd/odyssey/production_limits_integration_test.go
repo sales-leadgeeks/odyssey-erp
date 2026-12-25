@@ -169,6 +169,17 @@ func TestCountsWhereOrdersWork(t *testing.T) {
 		agrees("legs that nobody holds", "0")
 	})
 
+	t.Run("goods that cost nothing", func(t *testing.T) { // they make what the orders hold cheaper
+		f, agrees := setUp(t)
+		bought(f, f.store, f.leg, "", 100)
+		_, order := f.order("2")
+		f.tells(f.c, order+"/materials/issue", f.issues(order, "4", "", ""), "The material was issued")
+		f.count(f.wip, f.leg, "8", "0")
+		agrees("four more", "20")
+		f.tells(f.c, order+"/complete", url.Values{"close": {"true"}, "leftover": {"returned"}}, "Saved")
+		agrees("nobody works", "0")
+	})
+
 	t.Run("a store that was named by mistake", func(t *testing.T) {
 		f, agrees := setUp(t)
 		other := f.warehouse(f.company, "M")

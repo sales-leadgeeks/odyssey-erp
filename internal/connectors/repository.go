@@ -285,7 +285,7 @@ func (r *PGRepository) MarkPaymentRefundFailed(ctx context.Context, companyID, c
 			  AND i.company_id = $1 AND i.connection_id = $2
 			  AND r.provider_reference = $3
 			  AND r.status NOT IN ('REFUNDED', 'SUCCEEDED', 'PARTIALLY_REFUNDED', 'RETURNED')
-			RETURNING i.id, i.provider_reference, r.amount::numeric(18,2)::text || ' ' || r.currency`, companyID, connectionID, refundKey, shared.CleanText(cause.Error(), 2000)).Scan(&intentID, &input.ProviderReference, &refund)
+			RETURNING i.id, i.provider_reference, r.amount::numeric(18,2)::text || ' ' || r.currency || ' ' || r.provider_reference`, companyID, connectionID, refundKey, shared.CleanText(cause.Error(), 2000)).Scan(&intentID, &input.ProviderReference, &refund)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -526,7 +526,7 @@ func (r *PGRepository) applyCorrection(ctx context.Context, tx pgx.Tx, input Pay
 			return ignored, nil
 		}
 		made := before == "REFUNDED" || before == "PARTIALLY_REFUNDED" || before == "SUCCEEDED"
-		if err := openPaymentIssue(ctx, tx, input, intent.ID, PaymentIssueRefundFailed, strings.TrimSuffix(fmt.Sprintf("%s %s: %s", input.Payment.Amount, input.Payment.Currency, input.Payment.Reason), ": ")); err != nil {
+		if err := openPaymentIssue(ctx, tx, input, intent.ID, PaymentIssueRefundFailed, strings.TrimSuffix(fmt.Sprintf("%s %s %s: %s", input.Payment.Amount, input.Payment.Currency, input.Payment.RefundID, input.Payment.Reason), ": ")); err != nil {
 			return PaymentTransitionResult{}, err
 		}
 		if !made {
@@ -550,6 +550,11 @@ func (r *PGRepository) applyCorrection(ctx context.Context, tx pgx.Tx, input Pay
 	return transition, storeTransition(ctx, tx, intent.ID, transition, input)
 }
 
+// oneLine keeps each thing that an issue says on a line of its own.
+func oneLine(details string) string {
+	return strings.Join(strings.Fields(shared.CleanText(details, 2000)), " ")
+}
+
 // openPaymentIssue shows people something about a payment that the program cannot settle.
 func openPaymentIssue(ctx context.Context, tx pgx.Tx, input PaymentIntentEventInput, intentID int64, kind, details string) error {
 	_, err := tx.Exec(ctx, `
@@ -558,9 +563,9 @@ func openPaymentIssue(ctx context.Context, tx pgx.Tx, input PaymentIntentEventIn
 		ON CONFLICT (company_id, connection_id, provider_reference, issue_type)
 		DO UPDATE SET status = 'OPEN', observed_status = EXCLUDED.observed_status, resolved_at = NULL, last_seen_at = NOW(), updated_at = NOW(),
 		    -- What is open already stays, with the new below it.
-		    details = CASE WHEN i.status <> 'OPEN' THEN EXCLUDED.details WHEN POSITION(EXCLUDED.details IN COALESCE(i.details, '')) > 0 THEN i.details ELSE RIGHT(COALESCE(i.details || E'\n', '') || EXCLUDED.details, 2000) END,
-		    alerted_at = CASE WHEN i.status = 'OPEN' AND POSITION(EXCLUDED.details IN COALESCE(i.details, '')) > 0 THEN i.alerted_at END`,
-		input.CompanyID, input.ConnectionID, intentID, input.ProviderReference, kind, input.EventType, shared.CleanText(details, 2000))
+		    details = CASE WHEN i.status <> 'OPEN' THEN EXCLUDED.details WHEN EXCLUDED.details = ANY(STRING_TO_ARRAY(i.details, E'\n')) THEN i.details ELSE RIGHT(COALESCE(i.details || E'\n', '') || EXCLUDED.details, 20000) END,
+		    alerted_at = CASE WHEN i.status = 'OPEN' AND EXCLUDED.details = ANY(STRING_TO_ARRAY(i.details, E'\n')) THEN i.alerted_at END`,
+		input.CompanyID, input.ConnectionID, intentID, input.ProviderReference, kind, input.EventType, oneLine(details))
 	return err
 }
 

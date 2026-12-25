@@ -62,7 +62,7 @@ func (r *PGRepository) OpenPaymentIssue(ctx context.Context, companyID, intentID
 			return fmt.Errorf("connectors: payment %d of the issue: %w", intentID, err)
 		}
 		var settled bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_reconciliation_issues WHERE company_id = $1 AND payment_intent_id = $2 AND issue_type = $3 AND status = 'RESOLVED' AND POSITION($4 IN details) > 0)`, companyID, intentID, kind, details).Scan(&settled); err != nil || settled {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_reconciliation_issues WHERE company_id = $1 AND payment_intent_id = $2 AND issue_type = $3 AND status = 'RESOLVED' AND $4 = ANY(STRING_TO_ARRAY(details, E'\n')))`, companyID, intentID, kind, oneLine(details)).Scan(&settled); err != nil || settled {
 			return err
 		}
 		return openPaymentIssue(ctx, tx, input, intentID, kind, details)

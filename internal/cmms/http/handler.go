@@ -599,7 +599,7 @@ func parseReadingDate(raw string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	return t.UTC(), nil
+	return t.In(time.Local), nil
 }
 
 // ============================================================================
@@ -680,7 +680,7 @@ func (h *Handler) createPMSchedule(w http.ResponseWriter, r *http.Request) {
 }
 
 // runDuePMSchedules generates the preventive work orders of every schedule of
-// the active company that is due today (UTC) or earlier.
+// the active company that is due today or earlier.
 func (h *Handler) runDuePMSchedules(w http.ResponseWriter, r *http.Request) {
 	const path = "/cmms/pm-schedules"
 	orders, err := h.service.GenerateDuePMWorkOrders(r.Context(), currentCompany(r), currentUser(r))

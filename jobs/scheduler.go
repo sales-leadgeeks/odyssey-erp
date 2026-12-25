@@ -32,12 +32,12 @@ JOIN companies co ON co.id = c.company_id
 WHERE i.status = 'POSTED' AND b.balance > 0
   -- Whole days: due today is not overdue, and a scan that starts a moment
   -- earlier than the last one still counts as the next day.
-  -- Dates are UTC whatever the session's time zone; a due date before 2000 is
-  -- an old form's blank field.
-  AND (i.due_at AT TIME ZONE 'UTC')::date < ($1::timestamptz AT TIME ZONE 'UTC')::date AND i.due_at >= '2000-01-01'
+  -- Days are those of the business, as on every connection (internal/platform/db);
+  -- a due date before 2000 is an old form's blank field.
+  AND i.due_at::date < ($1::timestamptz)::date AND i.due_at >= '2000-01-01'
   AND co.ar_reminder_interval_days IS NOT NULL
   AND c.is_active AND TRIM(COALESCE(c.email, '')) <> ''
-  AND (i.last_reminded_at IS NULL OR (i.last_reminded_at AT TIME ZONE 'UTC')::date <= ($1::timestamptz AT TIME ZONE 'UTC')::date - co.ar_reminder_interval_days)`
+  AND (i.last_reminded_at IS NULL OR i.last_reminded_at::date <= ($1::timestamptz)::date - co.ar_reminder_interval_days)`
 
 type overdueInvoice struct {
 	ID       int64

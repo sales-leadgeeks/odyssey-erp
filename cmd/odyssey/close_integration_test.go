@@ -238,7 +238,7 @@ func TestAHardCloseHoldsWhateverTheLedgerSays(t *testing.T) {
 	company, _, _ := f.company("A")
 	service := closing.NewService(closing.NewRepository(f.pool))
 	for month, state := range []string{"OPEN", "CLOSED", "OPEN_CONSOL"} {
-		_, ledger := f.period(company, 2094, month+1)
+		_, ledger := f.period(company, 2079, month+1)
 		f.exec(`UPDATE periods SET status=$2::period_status WHERE id=$1`, ledger, state)
 		f.exec(`UPDATE accounting_periods SET status='HARD_CLOSED' WHERE period_id=$1`, ledger)
 		require.Equal(t, "LOCKED", f.text(`SELECT ledger_period_status($1,ARRAY[$2::bigint])`, ledger, company), state)

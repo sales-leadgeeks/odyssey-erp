@@ -422,9 +422,9 @@ func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequ
 		}
 		req.NextDueMeter = &next
 	} else if req.NextDueDate == nil {
-		// A calendar schedule without a first due date is due today (UTC),
+		// A calendar schedule without a first due date is due today,
 		// so the next run-due picks it up.
-		today := utcDate(s.now())
+		today := shared.BusinessDate(s.now())
 		req.NextDueDate = &today
 	}
 	if req.TaskTemplateID == nil {
@@ -464,7 +464,7 @@ func (s *Service) ListPMSchedules(ctx context.Context, companyID, assetID int64)
 }
 
 // GenerateDuePMWorkOrders generates one PREVENTIVE work order for every
-// schedule of the company due on or before today (UTC), with the actor as
+// schedule of the company due on or before today, with the actor as
 // requester, and advances each schedule. Failures of individual schedules are
 // joined into the returned error; the work orders that were created are
 // returned alongside it.
@@ -475,7 +475,7 @@ func (s *Service) GenerateDuePMWorkOrders(ctx context.Context, companyID, actorI
 	if actorID <= 0 {
 		return nil, errors.New("cmms: actor id required")
 	}
-	asOf := utcDate(s.now())
+	asOf := shared.BusinessDate(s.now())
 	schedules, err := s.repo.ListDuePMSchedules(ctx, companyID, asOf)
 	if err != nil {
 		return nil, fmt.Errorf("cmms: list due PM schedules: %w", err)
@@ -493,7 +493,7 @@ func (s *Service) GenerateAllPMWorkOrders(ctx context.Context, actorID int64) ([
 	if actorID <= 0 {
 		return nil, errors.New("cmms: system user id required for the PM scan")
 	}
-	asOf := utcDate(s.now())
+	asOf := shared.BusinessDate(s.now())
 	schedules, err := s.repo.ListAllDuePMSchedules(ctx, asOf)
 	if err != nil {
 		return nil, fmt.Errorf("cmms: list due PM schedules: %w", err)
@@ -605,8 +605,8 @@ func nextDueDate(sched PreventiveMaintenanceSchedule, asOf time.Time) (time.Time
 	if sched.NextDueDate == nil {
 		return time.Time{}, 0, errors.New("calendar schedule has no next due date")
 	}
-	base := utcDate(*sched.NextDueDate)
-	asOf = utcDate(asOf)
+	base := shared.BusinessDate(*sched.NextDueDate)
+	asOf = shared.BusinessDate(asOf)
 	for k := 1; ; k++ {
 		next := base.AddDate(0, 0, k*days)
 		if months > 0 {
@@ -630,12 +630,6 @@ func addMonthsClamped(t time.Time, months int) time.Time {
 	return time.Date(first.Year(), first.Month(), day, 0, 0, 0, 0, time.UTC)
 }
 
-// utcDate truncates t to its UTC calendar date.
-func utcDate(t time.Time) time.Time {
-	t = t.UTC()
-	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
-}
-
 // RecordMeterReading records a meter reading for an asset.
 func (s *Service) RecordMeterReading(ctx context.Context, req CreateMeterReadingRequest) (MeterReading, error) {
 	if err := req.Validate(); err != nil {
@@ -645,7 +639,7 @@ func (s *Service) RecordMeterReading(ctx context.Context, req CreateMeterReading
 		return MeterReading{}, err
 	}
 	if req.ReadingDate.IsZero() {
-		req.ReadingDate = s.now().UTC()
+		req.ReadingDate = s.now()
 	}
 	reading, err := s.repo.InsertMeterReading(ctx, req)
 	if err != nil {
@@ -880,7 +874,7 @@ type CreatePMScheduleRequest struct {
 	FrequencyValue   int
 	MeterReadingType string
 	TaskTemplateID   *int64
-	NextDueDate      *time.Time // first due date; defaults to today (UTC) for calendar schedules
+	NextDueDate      *time.Time // first due date; defaults to today for calendar schedules
 	NextDueMeter     *float64   // set by CreatePMSchedule for METER_BASED schedules
 	Steps            []string   // what every work order of the schedule starts with
 	Active           bool

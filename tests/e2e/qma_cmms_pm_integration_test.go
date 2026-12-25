@@ -13,12 +13,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // TestQMACMMSMeterPMGeneration creates a METER_BASED schedule through the
@@ -27,7 +28,7 @@ import (
 func TestQMACMMSMeterPMGeneration(t *testing.T) {
 	p, f := newRC11Fixture(t)
 	h := newRC11CMMSHarness(t, p, f)
-	now := time.Now().UTC()
+	now := shared.BusinessToday()
 	// meter_readings.reading_date is a DATE; distinct days keep "latest"
 	// unambiguous for the due check.
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
@@ -89,7 +90,7 @@ func TestQMACMMSMeterPMBackfill(t *testing.T) {
 	p, f := newRC11Fixture(t)
 	h := newRC11CMMSHarness(t, p, f)
 	ctx := context.Background()
-	today := time.Now().UTC().Format("2006-01-02")
+	today := shared.BusinessToday().Format("2006-01-02")
 
 	files, err := filepath.Glob("../../migrations/000139_*.up.sql")
 	require.NoError(t, err)
@@ -134,7 +135,7 @@ func qmaDueCalendarSchedule(t *testing.T, h *rc11CMMSHarness, name string) int64
 	t.Helper()
 	var id int64
 	require.NoError(t, h.pool.QueryRow(context.Background(), `INSERT INTO pm_schedules(company_id,asset_id,name,frequency_type,frequency_value,next_due_date,active)
-		VALUES($1,$2,$3,'MONTHLY',1,(now() AT TIME ZONE 'UTC')::date - 1,true) RETURNING id`, h.f.CompanyID, h.f.AssetID, name).Scan(&id))
+		VALUES($1,$2,$3,'MONTHLY',1,CURRENT_DATE - 1,true) RETURNING id`, h.f.CompanyID, h.f.AssetID, name).Scan(&id))
 	return id
 }
 

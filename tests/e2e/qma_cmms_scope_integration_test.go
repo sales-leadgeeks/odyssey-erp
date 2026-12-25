@@ -18,6 +18,8 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // TestQMACMMSScopeByIdRoutes opens every CMMS by-id route with a row of the
@@ -28,7 +30,7 @@ func TestQMACMMSScopeByIdRoutes(t *testing.T) {
 	p, f := newRC11Fixture(t)
 	h := newRC11CMMSHarness(t, p, f)
 	ctx := context.Background()
-	today := time.Now().UTC().Format("2006-01-02")
+	today := shared.BusinessToday().Format("2006-01-02")
 
 	foreignCompanyID, foreignAssetID := h.foreignCompany()
 

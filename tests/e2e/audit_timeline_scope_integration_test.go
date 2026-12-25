@@ -281,7 +281,7 @@ func TestAuditTimelineScopeLimitedQuery(t *testing.T) {
 // the address, and rows of one moment keep their order over the pages.
 func TestAuditTimelineFilters(t *testing.T) {
 	s := newATSSuite(t)
-	noon := time.Date(2031, 2, 3, 12, 0, 0, 0, time.UTC)
+	noon := time.Date(2031, 2, 3, 12, 0, 0, 0, time.Local)
 	other := int64(0)
 	s.scan(&other, `INSERT INTO users(email,password_hash) VALUES('Budi.Santoso@example.test','integration') RETURNING id`)
 	add := func(actor int64, action string, at time.Time) {
@@ -289,8 +289,8 @@ func TestAuditTimelineFilters(t *testing.T) {
 		require.NoError(t, err)
 	}
 	add(s.actor, "LAST_DAY", noon)
-	add(other, "LAST_SECOND", noon.Truncate(24*time.Hour).Add(24*time.Hour-time.Second))
-	add(other, "NEXT_DAY", noon.Truncate(24*time.Hour).Add(24*time.Hour))
+	add(other, "LAST_SECOND", noon.Add(12*time.Hour-time.Second))
+	add(other, "NEXT_DAY", noon.Add(12*time.Hour))
 	for i := range 7 {
 		add(other, "SAME_"+strconv.Itoa(i), noon.AddDate(0, 0, -1))
 	}

@@ -962,9 +962,6 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		return nil, err
 	}
 	amount := round2(abs(evt.Qty) * evt.UnitCost)
-	if amount == 0 {
-		return nil, nil
-	}
 	sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", evt.Code, evt.ProductID)))
 	memo := fmt.Sprintf("Inventory Adjustment %s", evt.Code)
 	result := gainAccount
@@ -990,7 +987,13 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		}
 		lines = append(lines, debitOrCredit(account, inProgress))
 	}
-	if lines = append(lines, debitOrCredit(result, -amount)); amount < 0 { // debits first
+	if amount != 0 { // goods that cost nothing change the average, and so what orders hold is worth
+		lines = append(lines, debitOrCredit(result, -amount))
+	}
+	if len(lines) == 0 {
+		return nil, nil
+	}
+	if amount < 0 { // debits first
 		slices.Reverse(lines)
 	}
 	return &journals.PostingInput{
@@ -1020,7 +1023,7 @@ func heldByOrders(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPosted
 			WHERE m.movement_type='ISSUE' AND m.destination_warehouse_id=$1 AND m.product_id=$2)
 		SELECT GREATEST(COALESCE((SELECT SUM(CASE WHEN m.movement_type='ISSUE' THEN m.quantity ELSE -m.quantity END) FROM orders JOIN mrp_material_movements m ON m.work_order_id=orders.id AND m.product_id=$2
 				WHERE CASE WHEN m.movement_type='ISSUE' THEN m.destination_warehouse_id ELSE m.source_warehouse_id END=$1),0)
-			-COALESCE((SELECT SUM(ROUND(c.quantity,4)) FROM orders JOIN mrp_production_events e ON e.work_order_id=orders.id JOIN mrp_production_receipt_costs c ON c.production_event_id=e.id WHERE c.component_product_id=$2 AND c.wip_warehouse_id=$1),0),0)::float8`,
+			-COALESCE((SELECT SUM(ROUND(c.quantity,4)) FROM orders JOIN mrp_production_events e ON e.work_order_id=orders.id JOIN mrp_production_receipt_costs c ON c.production_event_id=e.id WHERE c.component_product_id=$2 AND COALESCE(c.wip_warehouse_id,(SELECT f.destination_warehouse_id FROM mrp_material_movements f WHERE f.work_order_id=orders.id AND f.product_id=$2 AND f.movement_type='ISSUE' ORDER BY f.id LIMIT 1))=$1),0),0)::float8`,
 		evt.WarehouseID, evt.ProductID).Scan(&held)
 	if err != nil || held == 0 {
 		return 0, err

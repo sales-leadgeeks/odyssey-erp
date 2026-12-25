@@ -118,7 +118,7 @@ func (h *Handler) handleInsights(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) parseFilters(r *http.Request) (insights.CompareFilters, error) {
-	now := h.now().UTC()
+	now := h.now()
 	toStr := strings.TrimSpace(r.URL.Query().Get("to"))
 	if toStr == "" {
 		toStr = now.Format("2006-01")

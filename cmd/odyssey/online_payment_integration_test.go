@@ -635,7 +635,7 @@ func TestCustomersPayOnline(t *testing.T) {
 		refund("pi_d1", "re_d3", "failed", 333)
 		require.Equal(t, "CAPTURED", intent(one))
 		require.Equal(t, "POSTED 6.67 3.33", state(bill)+" "+unused(one))
-		require.Contains(t, issues(), "REFUND_FAILED 3.33 USD: lost_or_stolen_card")
+		require.Contains(t, issues(), "REFUND_FAILED 3.33 USD re_d3: lost_or_stolen_card")
 		refund("pi_d1", "re_d3", "failed", 333)
 		require.Equal(t, "3.33", unused(one), "once")
 		refund("pi_d1", "re_d4", "succeeded", 1000)
@@ -704,7 +704,7 @@ func TestCustomersPayOnline(t *testing.T) {
 			work()
 		}
 		gate.down = false
-		require.Contains(t, issues(), "REFUND_FAILED 3.00 USD: ")
+		require.Regexp(t, `REFUND_FAILED 3\.00 USD refund-\d+-[0-9a-f-]+: `, issues())
 		require.Equal(t, "PAID 10.00", state(bill))
 
 		// The month is closed, so the news cannot be booked. Whoever opens it again tries again.
@@ -772,11 +772,12 @@ func TestCustomersPayOnline(t *testing.T) {
 		bill = invoice("USD", "10.00")
 		_, order = start(bill, cards)
 		pays(order, "pi_e", 1000)
+		refund("pi_e", "re_e0", "failed", 200)
 		refund("pi_e", "re_e1", "failed", 100)
 		refund("pi_e", "re_e2", "failed", 200)
 		refund("pi_e", "re_e1", "succeeded", 100)
 		require.Equal(t, "CAPTURED PAID 10.00", intent(order)+" "+state(bill))
-		require.Equal(t, "REFUND_FAILED 1.00 USD: lost_or_stolen_card\n2.00 USD: lost_or_stolen_card", issues(), "both are there")
+		require.Equal(t, "REFUND_FAILED 2.00 USD re_e0: lost_or_stolen_card\n1.00 USD re_e1: lost_or_stolen_card\n2.00 USD re_e2: lost_or_stolen_card", issues(), "each of them")
 
 		// Nobody can take a payment back by hand while its money is contested.
 		booked := f.id(`SELECT id FROM ar_payments WHERE number=$1`, "PAY-ONL-"+order)
@@ -806,6 +807,16 @@ func TestCustomersPayOnline(t *testing.T) {
 			refund("pi_z", fmt.Sprint("re_z", i), "succeeded", cents)
 		}
 		require.Equal(t, "REFUNDED POSTED 0.00", intent(order)+" "+state(bill))
+		receivable := func() string {
+			return f.text(`SELECT SUM(l.debit-l.credit)::text FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE l.account_id=$1 AND e.company_id=$2`, ledger["AR"], company)
+		}
+		open := receivable()
+		_, order = start(bill, cards)
+		pays(order, "pi_z2", 1000)
+		require.Equal(t, "PAID 10.00", state(bill), "paid again")
+		require.Equal(t, "100000.05", f.text(`SELECT $1::numeric-$2::numeric`, open, receivable()), "to the cent what the invoice was booked at")
+		refund("pi_z2", "re_z9", "succeeded", 1000)
+		require.Equal(t, open, receivable())
 		c.tell(fmt.Sprintf("/finance/ar/invoices/%d/void", bill), url.Values{"void_reason": {"over"}, "reason": {"over"}})
 		require.Equal(t, before, books())
 		f.exec(`UPDATE fx_daily_rates SET rate=10000 WHERE quote_currency='USD'`)
