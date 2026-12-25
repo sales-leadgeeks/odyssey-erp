@@ -198,32 +198,40 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 	if err != nil {
 		return err
 	}
-	reverse := func(module, key string) error {
-		_, err := ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: whose.Company, SourceModule: module, SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), PeriodID: period.ID, Date: day, Memo: fmt.Sprintf("Reversed %s payment %d", fxSide, paymentID), PostedBy: actorID})
+	reverse := func(module, key string, period int64, day time.Time) error {
+		_, err := ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: whose.Company, SourceModule: module, SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), PeriodID: period, Date: day, Memo: fmt.Sprintf("Reversed %s payment %d", fxSide, paymentID), PostedBy: actorID})
 		if errors.Is(err, shared.ErrJournalNotFound) {
 			return nil
 		}
 		return err
 	}
-	if err := reverse(module, fmt.Sprintf(key, paymentID)); err != nil {
+	if err := reverse(module, fmt.Sprintf(key, paymentID), period.ID, day); err != nil {
 		return err
 	}
 	// Its money may have been moved since then.
-	rows, err := tx.Query(ctx, `SELECT id FROM ar_payment_allocations WHERE $2='ar' AND ar_payment_id=$1 AND applied_on IS NOT NULL
-		UNION ALL SELECT id FROM ap_payment_allocations WHERE $2='ap' AND ap_payment_id=$1 AND applied_on IS NOT NULL ORDER BY id`, paymentID, side)
+	rows, err := tx.Query(ctx, `SELECT id,GREATEST(applied_on,$3::date) FROM ar_payment_allocations WHERE $2='ar' AND ar_payment_id=$1 AND applied_on IS NOT NULL
+		UNION ALL SELECT id,GREATEST(applied_on,$3::date) FROM ap_payment_allocations WHERE $2='ap' AND ap_payment_id=$1 AND applied_on IS NOT NULL ORDER BY id`, paymentID, side, day)
 	if err != nil {
 		return err
 	}
-	moves, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	type move struct {
+		ID  int64
+		Day time.Time // not before it was made
+	}
+	moves, err := pgx.CollectRows(rows, pgx.RowToStructByPos[move])
 	if err != nil {
 		return err
 	}
-	for _, id := range moves {
-		if err := reverse(module, moveKey(side, paymentID, id)); err != nil {
+	for _, m := range moves {
+		month, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, m.Day)
+		if err != nil {
+			return err
+		}
+		if err := reverse(module, moveKey(side, paymentID, m.ID), month.ID, m.Day); err != nil {
 			return err
 		}
 	}
-	// Refunds that were taken back again had moved a part of those differences.
+	// In an earlier release refunds that were taken back again had moved a part of those differences.
 	parts := []int64{paymentID}
 	if side == "ar" {
 		rows, err := tx.Query(ctx, `SELECT id FROM ar_payments WHERE refunds_id=$1 AND reverses_id IS NULL ORDER BY id`, paymentID)
@@ -238,7 +246,7 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 	}
 	for _, part := range parts {
 		for _, invoice := range invoices {
-			if err := reverse(fxSide+".PAYMENT.FX", fx.PaymentFXSourceKey(fxSide, part, invoice)); err != nil {
+			if err := reverse(fxSide+".PAYMENT.FX", fx.PaymentFXSourceKey(fxSide, part, invoice), period.ID, day); err != nil {
 				return err
 			}
 		}

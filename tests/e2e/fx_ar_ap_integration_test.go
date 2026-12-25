@@ -63,10 +63,6 @@ func TestFXARAPDatabaseIntegration(t *testing.T) {
 	arAllocation := allocate(t, p, "ar", arPayment, arInvoice, ids.periodID, "40.00", "640000.00", "AR_PAYMENT_FX:"+arPayment+":")
 	assertBalancedAndIdempotent(t, p, arAllocation, "AR_PAYMENT_FX:"+arPayment+":"+arAllocation)
 
-	arRevaluation := revalue(t, p, ids.periodID, arInvoice, "AR_INVOICE", "60.00", "900000.00", "100000.00")
-	assertRevaluation(t, p, arRevaluation, ids.periodID, "AR_INVOICE", arInvoice)
-	assertReversal(t, p, arRevaluation, ids.nextPeriodID)
-
 	apInvoice := createInvoice(t, p, "AP", ids.supplierID, ids.periodID, "AP-FX-"+suffix, "USD", "100.00", "15000.0000000000")
 	seedAPMatchingFixture(t, p, ids, suffix, mustID(t, apInvoice), "100.00")
 	apRepo := ap.NewRepository(p)
@@ -274,41 +270,6 @@ func assertBalancedAndIdempotent(t *testing.T, p *pgxpool.Pool, allocationID, so
 	}
 	if count != 1 {
 		t.Fatalf("FX source key %s count=%d", sourceKey, count)
-	}
-}
-
-func revalue(t *testing.T, p *pgxpool.Pool, periodID int64, invoiceID, documentType, balance, difference, closing string) int64 {
-	var id int64
-	if err := p.QueryRow(context.Background(), `INSERT INTO fx_revaluations(period_id,document_type,document_id,currency,original_balance,previous_base_amount,closing_base_amount,difference,closing_rate,rate_date,rate_source) VALUES($1,$2,$3,'USD',$4,900000,1000000,$5,$6,'2026-01-31','TEST') RETURNING id`, periodID, documentType, invoiceID, balance, difference, closing).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	return id
-}
-
-func assertRevaluation(t *testing.T, p *pgxpool.Pool, id, periodID int64, documentType, documentID string) {
-	var count int
-	if err := p.QueryRow(context.Background(), `SELECT COUNT(*) FROM fx_revaluations WHERE id=$1 AND period_id=$2 AND document_type=$3 AND document_id=$4`, id, periodID, documentType, documentID).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 1 {
-		t.Fatalf("revaluation %d not persisted", id)
-	}
-}
-
-func assertReversal(t *testing.T, p *pgxpool.Pool, revaluationID, nextPeriodID int64) {
-	ctx := context.Background()
-	var journalID int64
-	if err := p.QueryRow(ctx, `INSERT INTO journal_entries(period_id,date,source_module,memo) VALUES($1,'2026-02-01','FX_REVALUATION_REVERSAL','reversal') RETURNING id`, nextPeriodID).Scan(&journalID); err != nil {
-		t.Fatal(err)
-	}
-	mustQuery(t, p, `INSERT INTO fx_revaluation_reversals(revaluation_id,next_period_id,journal_entry_id,actor_id) SELECT $1,$2,$3,id FROM users ORDER BY id DESC LIMIT 1`, revaluationID, nextPeriodID, journalID)
-	mustQuery(t, p, `UPDATE fx_revaluations SET reversed_by_id=$2 WHERE id=$1`, revaluationID, journalID)
-	var got int64
-	if err := p.QueryRow(ctx, `SELECT reversed_by_id FROM fx_revaluations WHERE id=$1`, revaluationID).Scan(&got); err != nil {
-		t.Fatal(err)
-	}
-	if got != journalID {
-		t.Fatalf("reversal journal=%d, recorded=%d", journalID, got)
 	}
 }
 

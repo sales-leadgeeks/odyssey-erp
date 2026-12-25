@@ -64,6 +64,7 @@ var pathRecords = map[string]string{
 	"/accounting/fixed-assets/{id}":                         ownedBy("fixed_assets"),
 	"/accounting/periods/{id}":                              ownedBy("accounting_periods"),
 	"/accounting/report-schedules/{id}":                     ownedBy("report_schedules"),
+	"/accounting/revaluations/{id}":                         ownedBy("fx_revaluation_runs"),
 	"/api/freight/charges/{id}":                             ownedBy("freight_charges"),
 	"/api/freight/rate-cards/{id}":                          ownedBy("carrier_rate_cards"),
 	"/board-packs/{id}":                                     ownedBy("board_packs"),
@@ -536,6 +537,7 @@ var otherFields = map[string]string{
 
 	"tax unit_id":                               "units, which companies share; tax asks for the right to change what they share",
 	"accounting/journals period_id":             "see base_period_id",
+	"accounting/revaluation period_id":          "see base_period_id; the run is that of the company of the session",
 	"ap source_id":                              "by source_type; ap checks the document",
 	"app branch_id":                             "checked with the company it is selected with",
 	"approvals approver_role_id":                "a role",

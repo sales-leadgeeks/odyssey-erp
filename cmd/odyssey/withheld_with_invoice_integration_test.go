@@ -189,12 +189,19 @@ func TestNotesGiveBackTaxOfPayments(t *testing.T) {
 // TestSuppliersWithoutATaxNumber: more is withheld from them if the rule says how much, and nothing is paid otherwise.
 func TestSuppliersWithoutATaxNumber(t *testing.T) {
 	w := newWithheld(t)
-	w.exec(`UPDATE suppliers SET tax_id='' WHERE id=$1`, w.supplier)
 	bill := w.bill("IDR", "1000000", "0", w.kind)
-	code, body := w.pay(bill, "980000")
-	require.Equal(t, http.StatusBadRequest, code)
-	require.Contains(t, body, "or a rate without one in the rule")
+	refused := func(why string) {
+		t.Helper()
+		code, body := w.pay(bill, "980000")
+		require.Equal(t, http.StatusBadRequest, code, why)
+		require.Contains(t, body, "sixteen zeros if there is none, and the rate for that in the rule")
+	}
+	w.exec(`UPDATE suppliers SET tax_id='0000000000000000' WHERE id=$1`, w.supplier)
+	refused("the rule has no rate for them")
 	w.exec(`UPDATE tax_withholding_types SET no_tax_id_rate_bps=400 WHERE id=$1`, w.kind)
+	w.exec(`UPDATE suppliers SET tax_id='' WHERE id=$1`, w.supplier)
+	refused("nobody has asked for the number yet")
+	w.exec(`UPDATE suppliers SET tax_id='0000000000000000' WHERE id=$1`, w.supplier)
 	page := w.clerk.do(http.MethodGet, fmt.Sprintf("/finance/ap/invoices/%d", bill), nil, nil).Body.String()
 	require.Contains(t, page, "40.000")
 	require.Contains(t, page, ", 4%)")
@@ -204,8 +211,6 @@ func TestSuppliersWithoutATaxNumber(t *testing.T) {
 	kind := w.withInvoice()
 	w.exec(`UPDATE tax_withholding_types SET no_tax_id_rate_bps=400 WHERE id=$1`, kind)
 	require.Equal(t, "POSTED 40000.00 40000.00", w.state(w.bill("IDR", "1000000", "0", kind)))
-	// The zeros that the tax office prescribes for them are no number, either.
-	w.exec(`UPDATE suppliers SET tax_id='0000000000000000' WHERE id=$1`, w.supplier)
 	zeros := w.bill("IDR", "1000000", "0", kind)
 	require.Equal(t, "POSTED 40000.00 40000.00", w.state(zeros))
 	w.exec(`UPDATE suppliers SET tax_id='0123456789012345' WHERE id=$1`, w.supplier)
@@ -368,6 +373,10 @@ func TestNotesWithoutVAT(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bill := w.bill("IDR", "1000000", "110000", kind)
 			w.pay(bill, "1090000")
+			due := w.bill("IDR", "1000000", "110000", kind)
+			w.note(due, "500000", "0")
+			require.Equal(t, "610000.00 10000", w.text(`SELECT (total-500000)||' '||COALESCE((SELECT x.due::int FROM ap_invoice_withholding x WHERE x.ap_invoice_id=i.id),(SELECT SUM(a.withheld)::int FROM ap_payment_allocations a WHERE a.ap_invoice_id=i.id)) FROM ap_invoices i WHERE id=$1`, due), "of what the note has left")
+			w.pay(due, "600000")
 			for _, step := range [][3]string{{"0", "11000", "PAID 1099000.00 20000.00"}, {"500000", "0", "PAID 599000.00 10000.00"}, {"20", "0", "PAID 598980.00 10000.00"}, {"499980", "99000", "PAID 0.00 0.00"}} {
 				w.note(bill, step[0], step[1])
 				require.Equal(t, step[2], w.state(bill), "%v", step)
@@ -375,4 +384,54 @@ func TestNotesWithoutVAT(t *testing.T) {
 		})
 	}
 	w.balanced(fmt.Sprintf("%d.00", 2*1090000))
+	// What rounding has left of the base is no tax.
+	bill := w.bill("IDR", "1000000", "0", w.kind)
+	w.pay(bill, "980000")
+	w.note(bill, "999980", "0")
+	require.Equal(t, "PAID 20.00 0.00", w.state(bill))
+	w.note(bill, "20", "0")
+	require.Equal(t, "PAID 0.00 0.00", w.state(bill))
+}
+
+// TestAReversalIsNotBeforeWhatItTakesBack: a payment of last month, a note of today, and the payment reversed on a day of
+// last month. That month is as if there had been no payment, and the note belongs to this one.
+func TestAReversalIsNotBeforeWhatItTakesBack(t *testing.T) {
+	for _, c := range []struct{ side, currency string }{{"ar", "USD"}, {"ap", "USD"}, {"ap", "IDR"}} {
+		t.Run(c.side+" "+c.currency, func(t *testing.T) {
+			m := newMoneyAround(t, c.side, c.currency)
+			last := m.text(`SELECT (date_trunc('month',CURRENT_DATE)-INTERVAL '1 day')::date::text`)
+			kind := int64(0)
+			if c.currency == "IDR" {
+				kind = m.kind
+			}
+			m.rated(16000)
+			invoice := m.post("1000", kind)
+			m.rated(15000)
+			amount := map[string]string{"USD": "1000", "IDR": "980"}[c.currency]
+			payment := m.paid(invoice, amount, amount)
+			// Both were in the month before.
+			m.exec(`UPDATE `+c.side+`_invoices SET posted_at=$2::date-20 WHERE id=$1`, invoice, last)
+			m.exec(`UPDATE `+c.side+`_payments SET paid_at=$2::date-10 WHERE id=$1`, payment, last)
+			m.exec(`UPDATE journal_entries SET date=$2::date-10,period_id=ledger_period_of($1,$2::date) WHERE company_id=$1`, m.company, last)
+			m.exec(`INSERT INTO tax_periods(company_id,accounting_period_id,status) SELECT $1,a.id,'OPEN' FROM accounting_periods a WHERE $2::date BETWEEN a.start_date AND a.end_date ORDER BY a.id LIMIT 1`, m.company, last)
+			require.True(t, m.credited(invoice, "500"))
+			require.True(t, m.does(fmt.Sprintf("/finance/%s/payment-reversals/%d", c.side, payment), url.Values{"day": {last}, "reason": {"bounced"}}))
+			require.EqualValues(t, 1, m.id(`SELECT COUNT(*) FROM `+c.side+`_payments WHERE reverses_id=$1`, payment))
+			control, sign := m.ledger["AR"], 1
+			if c.side == "ap" {
+				control, sign = m.ledger["AP"], -1
+			}
+			books := func(day string) string {
+				return m.text(`SELECT CONCAT_WS(' ',($4*COALESCE(SUM(l.debit-l.credit) FILTER (WHERE l.account_id=$3),0))::bigint,COALESCE(SUM(l.debit-l.credit) FILTER (WHERE l.account_id IN (SELECT account_id FROM account_mappings WHERE module='FX' AND key LIKE 'fx.realized.%')),0)::bigint,COALESCE(SUM(l.credit-l.debit) FILTER (WHERE l.account_id=$5),0)::bigint)
+					FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE e.company_id=$1 AND e.date<=$2::date`, m.company, day, control, sign, m.tax)
+			}
+			owed := map[string][2]string{"USD": {"16000000 0 0", "8000000 0 0"}, "IDR": {"1000 0 0", "500 0 0"}}[c.currency]
+			require.Equal(t, owed[0], books(last), "nothing was paid, and there was no note yet")
+			require.Equal(t, owed[1], books(time.Now().Format(time.DateOnly)))
+			if kind != 0 {
+				require.Equal(t, "PAYMENT_WITHHOLDING_CANCEL -20 then, WITHHOLDING_BACK_CANCEL 10 today", m.text(`SELECT string_agg(SUBSTR(source_type,4)||' '||(tax_amount*sign)::int||CASE source_date WHEN $2::date THEN ' then' WHEN CURRENT_DATE THEN ' today' ELSE '' END,', ' ORDER BY source_type) FROM tax_ledger_entries WHERE company_id=$1 AND source_type LIKE '%CANCEL'`, m.company, last))
+			}
+			m.exact("reversed")
+		})
+	}
 }

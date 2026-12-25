@@ -25,6 +25,7 @@ var (
 	ErrInvoice    = errors.New("credits: invoice cannot be settled with the credit")
 	ErrWithhold   = errors.New("credits: tax has to be withheld from the invoice")
 	ErrWithheld   = errors.New("credits: tax was withheld with the payment")
+	ErrUnrated    = errors.New("credits: exchange rate of an earlier release is not known")
 	ErrByProvider = errors.New("credits: payment was settled by a provider")
 	ErrDay        = errors.New("credits: day of the refund")
 	ErrReason     = errors.New("credits: reason required")
@@ -38,6 +39,7 @@ func init() {
 		ErrInvoice:    "Pilih faktur terbuka dari pihak dan mata uang yang sama, yang tidak ada dalam batch pembayaran / Choose an open invoice of the same party and currency that is in no payment batch",
 		ErrWithhold:   "Dari faktur ini pajak harus dipotong; bayarlah dengan uang / Tax has to be withheld from this invoice; pay it with money",
 		ErrWithheld:   "Dengan pembayaran faktur ini pajak dicatat oleh versi terdahulu tanpa jurnal, sehingga dananya tidak dapat dilepas; balik pembayaran itu dahulu / An earlier release recorded tax with the payment of this invoice without a journal, so its money cannot be freed; reverse that payment first",
+		ErrUnrated:    "Versi terdahulu tidak mencatat kurs pembayaran atau faktur ini; balik pembayarannya dan catat lagi / An earlier release did not record the exchange rate of this payment or its invoice; reverse the payment and record it again",
 		ErrByProvider: "Pembayaran ini diselesaikan oleh penyedia pembayaran; dananya harus kembali melalui penyedia itu / This payment was settled by a payment provider; the money has to go back through it",
 		ErrDay:        "Tanggal pengembalian ada di antara pembayaran dan hari ini / The money went back between the payment and today",
 		ErrReason:     "Tulis alasannya / Give a reason",
@@ -282,6 +284,11 @@ func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id 
 	if note = strings.TrimSpace(note); note == "" {
 		return ErrReason
 	}
+	// Before the transaction: it reads on a connection of its own, and those who wait for locks may have all of them.
+	rate, err := s.rateOf(ctx, side, companyID, id, day)
+	if err != nil {
+		return err
+	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := lockInvoice(ctx, tx, side, id); err != nil {
 			return err
@@ -299,7 +306,7 @@ func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id 
 		if credit.Provider {
 			return ErrByProvider
 		}
-		paid, carried, rate, err := s.worth(ctx, tx, side, credit, amount, open, day)
+		paid, carried, err := worth(ctx, tx, side, credit, amount, open, rate)
 		if err != nil {
 			return err
 		}
@@ -323,31 +330,39 @@ func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id 
 	})
 }
 
-// worth returns what a refund is in the currency of the company: at the rate of its day, which is what the bank books,
-// and at that of the payment, which is what the ledger has.
-func (s *Service) worth(ctx context.Context, tx pgx.Tx, side Side, credit Credit, amount, open fx.Decimal, day time.Time) (paid, carried, rate fx.Decimal, err error) {
-	rate = fx.MustDecimal("1")
-	if !credit.Foreign {
-		return amount, amount, rate, nil
+// rateOf returns what the currency of a payment is worth on a day.
+func (s *Service) rateOf(ctx context.Context, side Side, companyID, id int64, day time.Time) (fx.Decimal, error) {
+	credit, err := find(ctx, s.pool, side, companyID, id)
+	if err != nil {
+		return fx.Decimal{}, err
 	}
+	if !credit.Foreign {
+		return fx.MustDecimal("1"), nil
+	}
+	if s.rates == nil {
+		return fx.Decimal{}, errors.New("credits: nobody says the exchange rate")
+	}
+	quote, err := s.rates.Resolve(ctx, credit.Base, credit.Currency, day)
+	return quote.Rate, err
+}
+
+// worth returns what a refund is in the currency of the company: at rate, which is that of its day and what the bank
+// books, and at that of the payment, which is what the ledger has.
+func worth(ctx context.Context, tx pgx.Tx, side Side, credit Credit, amount, open, rate fx.Decimal) (paid, carried fx.Decimal, err error) {
+	if !credit.Foreign {
+		return amount, amount, nil
+	}
+	mover := Mover{Side: side}
+	var invoice int64
 	var text string
-	if err = tx.QueryRow(ctx, Mover{Side: side}.sql(`SELECT COALESCE(NULLIF(fx_rate,0),1)::text FROM {ar}_payments WHERE id=$1`), credit.ID).Scan(&text); err != nil {
+	if err = tx.QueryRow(ctx, mover.sql(`SELECT COALESCE(NULLIF(p.fx_rate,0),1)::text,COALESCE((SELECT MIN(a.{ar}_invoice_id) FROM {ar}_payment_allocations a WHERE a.{ar}_payment_id=p.id),p.{ar}_invoice_id) FROM {ar}_payments p WHERE p.id=$1`), credit.ID).Scan(&text, &invoice); err != nil {
+		return
+	}
+	if err = mover.rated(ctx, tx, credit.ID, invoice); err != nil {
 		return
 	}
 	was, err := fx.ParseDecimal(text)
-	if err != nil {
-		return
-	}
-	if s.rates == nil {
-		err = errors.New("credits: nobody says the exchange rate")
-		return
-	}
-	quote, err := s.rates.Resolve(ctx, credit.Base, credit.Currency, day)
-	if err != nil {
-		return
-	}
-	carried = open.Mul(was).Round(2).Sub(open.Sub(amount).Mul(was).Round(2))
-	return amount.Mul(quote.Rate).Round(2), carried, quote.Rate, nil
+	return amount.Mul(rate).Round(2), open.Mul(was).Round(2).Sub(open.Sub(amount).Mul(was).Round(2)), err
 }
 
 // TakeBack corrects a refund that did not happen, today: its own month may be closed. That of a provider is

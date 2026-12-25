@@ -3,18 +3,27 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
 	"net/http"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/integration"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -126,6 +135,12 @@ func TestMoneyMovesInAnyOrder(t *testing.T) {
 				return fmt.Sprintf("%.2f", 0.01+random.Float64()*(most-0.01))
 			}
 			unit := map[string]float64{"IDR": 100000, "USD": 100}[c.currency]
+			cents := func(n int) float64 {
+				if c.currency == "IDR" {
+					return 0
+				}
+				return float64(n) / 100
+			}
 			var invoices, payments []int64
 			some := func(of []int64) int64 { return of[random.Intn(len(of))] }
 			number := func(query string, args ...any) (value float64) {
@@ -175,7 +190,7 @@ func TestMoneyMovesInAnyOrder(t *testing.T) {
 						var value float64
 						_, err := fmt.Sscan(part, &value)
 						require.NoError(t, err)
-						total = fmt.Sprintf("%.2f", value+float64(1+random.Intn(int(unit))))
+						total = fmt.Sprintf("%.2f", value+float64(1+random.Intn(int(unit)))+cents(random.Intn(100)))
 					}
 					if id := m.paid(invoice, total, part); id != 0 {
 						payments, ok = append(payments, id), true
@@ -253,22 +268,6 @@ func TestUnusedForeignMoney(t *testing.T) {
 			require.Equal(t, "40.00", m.open(payment))
 			require.Equal(t, fmt.Sprint("-440000 1100000 ", -60000*sign), books(), "at the rate at which the money came; the difference of 60 stays")
 
-			// The month ends at 12,000: what is unused is worth 40,000 more, and so are 40,000 less owed.
-			var differences []string
-			month := m.id(`SELECT id FROM periods WHERE CURRENT_DATE BETWEEN start_date AND end_date ORDER BY id LIMIT 1`)
-			balances, err := fx.NewSQLRevaluationRepository(m.pool).ListOutstandingBalances(t.Context(), shared.BusinessToday())
-			require.NoError(t, err)
-			for _, b := range balances {
-				if b.DocumentID == payment && (b.DocumentType == fx.ARCredit || b.DocumentType == fx.APCredit) {
-					result, err := fx.CalculateRevaluation(fx.RevaluationInput{DocumentType: b.DocumentType, OriginalBalance: b.OriginalBalance, PreviousBaseAmount: b.PreviousBaseAmount, ClosingRate: fx.MustDecimal("12000")})
-					require.NoError(t, err)
-					differences = append(differences, fmt.Sprint(b.DocumentType, " ", b.Currency, " ", b.OriginalBalance, " ", b.PreviousBaseAmount, " ", result.Difference))
-				}
-			}
-			require.Len(t, differences, 1)
-			require.Contains(t, differences[0], "_CREDIT USD 40")
-			require.NotZero(t, month)
-
 			// It is used for another invoice, and the rest goes back at the rate of that day.
 			m.rated(12000)
 			second := m.post("25", 0)
@@ -289,6 +288,8 @@ func TestUnusedForeignMoney(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, aging.Buckets{}, open)
 
+			require.Equal(t, fmt.Sprint(m.user), m.text(`SELECT string_agg(DISTINCT COALESCE(posted_by,0)::text,',') FROM journal_entries WHERE company_id=$1`, m.company), "every journal says whose it is")
+
 			// Without a rate nothing is paid back.
 			third := m.post("10", 0)
 			more := m.paid(third, "20", "10")
@@ -299,4 +300,35 @@ func TestUnusedForeignMoney(t *testing.T) {
 			m.exact("refused")
 		})
 	}
+}
+
+// TestRefundsWaitForNobody: with few connections, refunds in a foreign currency must not hold one while they ask for
+// another. An earlier release did not record rates: such money is not used.
+func TestRefundsWaitForNobody(t *testing.T) {
+	m := newMoneyAround(t, "ar", "USD")
+	m.rated(15000)
+	config := m.pool.Config().Copy()
+	config.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	require.NoError(t, err)
+	defer pool.Close()
+	hooks := integration.NewHooks(journals.NewService(journals.NewRepository(pool), nil, nil), periods.NewRepository(pool), mappings.NewRepository(pool))
+	service := credits.NewService(pool, hooks, fx.Resolver{Repo: fx.NewRepository(pool)})
+	var money []int64
+	for range 8 {
+		money = append(money, m.paid(m.post("10", 0), "30", "10"))
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, payment := range money {
+		wg.Go(func() {
+			assert.NoError(t, service.Refund(ctx, credits.Receivable, m.company, m.user, payment, "5.55", shared.BusinessToday(), "x"))
+		})
+	}
+	wg.Wait()
+	m.exact("refunds")
+	m.exec(`UPDATE ar_payments SET fx_rate=NULL WHERE id=$1`, money[0])
+	require.ErrorIs(t, service.Refund(t.Context(), credits.Receivable, m.company, m.user, money[0], "1", shared.BusinessToday(), "x"), credits.ErrUnrated)
+	require.ErrorIs(t, service.Settle(t.Context(), credits.Receivable, m.company, m.user, money[0], m.post("10", 0), "1"), credits.ErrUnrated)
 }

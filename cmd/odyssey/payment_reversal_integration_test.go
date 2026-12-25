@@ -13,9 +13,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/revaluation"
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
-	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 )
 
@@ -160,12 +160,12 @@ func TestAPaymentIsTakenBack(t *testing.T) {
 				c.do(http.MethodPost, fmt.Sprintf("/finance/%s/%s/%d/post", s.name, path, id), nil, nil)
 			}
 			expected := func(invoice int64) string {
-				revalued, err := fx.NewSQLRevaluationRepository(f.pool).ListOutstandingBalances(t.Context(), now)
+				revalued, err := revaluation.Open(t.Context(), f.pool, company, now)
 				require.NoError(t, err)
 				answer := "no revaluation"
 				for _, b := range revalued {
-					if b.DocumentID == invoice && string(b.DocumentType) == strings.ToUpper(s.name)+"_INVOICE" {
-						answer = fmt.Sprintf("%.2f", b.OriginalBalance.Float64())
+					if b.DocumentID == invoice && string(b.Kind) == strings.ToUpper(s.name)+"_INVOICE" {
+						answer = fmt.Sprintf("%.2f", b.Amount.Float64())
 					}
 				}
 				for _, reader := range forecasting.NewDatabaseReaders(f.pool) {

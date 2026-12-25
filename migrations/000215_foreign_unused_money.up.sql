@@ -1,14 +1,9 @@
--- Money of payments that settles no invoice, in foreign currencies too: what there is of it at the end of a day, and its
--- revaluation.
+-- Money of payments that settles no invoice, in foreign currencies too: what there is of it at the end of a day.
 --
--- Nothing is changed in existing data. Before this release unused money in a foreign currency was not revalued; the next
--- revaluation of a period takes it in. This lists what there is:
+-- Nothing is changed in existing data. This lists what there is:
 --   SELECT u.side, u.payment_id, u.currency, u.amount FROM unused_money(CURRENT_DATE) u JOIN companies c ON c.id = u.company_id WHERE u.amount <> 0 AND u.currency <> c.base_currency;
 --
--- Locks: ACCESS EXCLUSIVE on fx_revaluations, a small table; the check is only wider.
-
-ALTER TABLE fx_revaluations DROP CONSTRAINT fx_revaluations_document_type_check;
-ALTER TABLE fx_revaluations ADD CONSTRAINT fx_revaluations_document_type_check CHECK (document_type IN ('AR_INVOICE', 'AP_INVOICE', 'AR_CREDIT', 'AP_CREDIT'));
+-- Locks: none, it is a new function.
 
 -- A payment, its refunds and what took them back belong together. A payment of an early release that never named an
 -- invoice is left out, as before. rate is that of the payment, at which the ledger carries the money.

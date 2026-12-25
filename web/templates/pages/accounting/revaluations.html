@@ -1,0 +1,45 @@
+{{ define "pages/accounting/revaluations.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $may := .Data.May }}{{ $chosen := .Data.Month }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Yang terbuka dalam valuta asing pada akhir bulan dinilai dengan kurs hari itu. Selisihnya dijurnal pada hari terakhir dan dibalik pada hari berikutnya. / What is open in foreign currencies at the end of a month is valued at the rate of that day. The difference is posted on the last day and taken back on the next.</p>
+        </div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        {{ with $chosen }}{{ if $.Data.Valuation }}
+        <section class="card mb-6" aria-labelledby="preview">
+            <h2 class="card__title" id="preview">{{ .Code }}, {{ formatDate .End }}</h2>
+            {{ if $.Data.Valuation.Lines }}
+            <div class="mt-4">{{ template "partials/finance/revaluation_lines.html" (dict "Lines" $.Data.Valuation.Lines "Base" .Base "Gain" $.Data.Valuation.Gain.String "Loss" $.Data.Valuation.Loss.String) }}</div>
+            {{ if .RunID }}<p class="mt-4">Bulan ini sudah direvaluasi. / This month has been revalued. <a href="/accounting/revaluations/{{ .RunID }}">Buka / Open</a></p>
+            {{ else if not .Open }}<p class="mt-4 text-muted">Bulan ini sudah ditutup. / This month is closed.</p>
+            {{ else if $may }}<form method="post" action="/accounting/revaluations" class="mt-4" data-confirm="Posting revaluasi bulan ini? / Post the revaluation of this month?">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="period_id" value="{{ .ID }}">
+                <button type="submit" class="btn btn--primary">Posting / Post</button>
+            </form>{{ end }}
+            {{ else }}<p class="mt-4 text-muted">Tidak ada yang terbuka dalam valuta asing pada akhir bulan ini. / Nothing was open in a foreign currency at the end of this month.</p>{{ end }}
+            {{ with $.Data.Valuation.Unrated }}<div class="alert alert--warning mt-4"><p>Tidak dinilai, karena versi terdahulu tidak mencatat kursnya: / Not valued, as an earlier release did not record their rate:</p><p data-verbatim>{{ range $i, $l := . }}{{ if $i }}, {{ end }}{{ $l.Number }}{{ end }}</p></div>{{ end }}
+            <p class="mt-4 text-muted">Saldo rekening bank dalam valuta asing tidak termasuk; nilailah dengan jurnal manual. / Balances of bank accounts in foreign currencies are not included; value them with a manual journal.</p>
+        </section>
+        {{ end }}{{ end }}
+        <section class="card" aria-labelledby="months">
+            <h2 class="card__title" id="months">Bulan / Months</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="months">
+                <thead><tr><th scope="col">Bulan / Month</th><th scope="col">Status</th><th scope="col" class="numeric-right">Laba / Gain</th><th scope="col" class="numeric-right">Rugi / Loss</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range .Data.Months }}<tr>
+                    <td>{{ .Code }}</td>
+                    <td>{{ if .RunID }}<span class="badge badge--success">Direvaluasi / Revalued</span>{{ else if .Open }}<span class="badge badge--neutral">Belum / Not yet</span>{{ else }}<span class="badge badge--neutral">Ditutup / Closed</span>{{ end }}</td>
+                    <td class="numeric-right">{{ if .RunID }}{{ formatCurrency .Base .Gain }}{{ else }}—{{ end }}</td>
+                    <td class="numeric-right">{{ if .RunID }}{{ formatCurrency .Base .Loss }}{{ else }}—{{ end }}</td>
+                    <td>{{ if .RunID }}<a class="btn btn--secondary btn--sm" href="/accounting/revaluations/{{ .RunID }}">Buka / Open</a>{{ else }}<a class="btn btn--secondary btn--sm" href="/accounting/revaluations?month={{ .ID }}">Lihat nilainya / Show the values</a>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum ada bulan yang berakhir / No month is over yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

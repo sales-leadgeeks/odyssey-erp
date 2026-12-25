@@ -13,9 +13,7 @@ Daily transaction FX supports AR/AP. It is separate from the monthly
   Without a rate it stays a draft.
 - Invoice rates are locked when invoices are posted.
 - Payment rates are locked when payments are recorded.
-- Revaluation uses the period closing rate and never changes the original invoice journal.
 - Amounts and rates are persisted as PostgreSQL `NUMERIC`; AR/AP arithmetic uses exact decimals.
-- Revaluation uses the reversal model: reverse the prior period valuation, then value the new closing balance.
 
 ## Daily rate operations
 
@@ -71,9 +69,24 @@ AR_PAYMENT_FX:<payment-id>:<invoice-id>
 AP_PAYMENT_FX:<payment-id>:<invoice-id>
 ```
 
-Period revaluation stores details in `fx_revaluations`, claims each document
-before journal creation, and records reversal journals in
-`fx_revaluation_reversals`.
+## Revaluation at the end of a month
+
+`/accounting/revaluations` (**Akuntansi > Revaluasi valas**) shows what a company had open in foreign
+currencies on the last day of a month, at the rate of that day: invoices of customers and suppliers,
+and [money that settles none](accounting.md). Whoever has `finance.fx.revalue` posts the difference to
+what the ledger carries, once for each month:
+
+- one journal on the last day, against `ar.invoice.ar`, `ar.payment.ar`, `ap.invoice.ap` and
+  `ap.payment.ap`, with gains on `fx.revaluation.gain` and losses on `fx.revaluation.loss`;
+- its opposite on the next day, so that payments of the next month are booked against the original rates.
+
+The month and the next one have to be open. What was valued stays with the run
+(`fx_revaluation_runs`, `fx_revaluation_lines`). If documents or rates of the month change afterwards, the
+page of the run says so; undo it with a reason and post it again. On the last day of the month the
+control accounts differ from the ageing by the revaluation, as the ageing is at the rates of the documents.
+
+Balances of bank accounts in foreign currencies are not part of it. Value them with a manual journal and its
+reversal.
 
 ## Local acceptance result
 

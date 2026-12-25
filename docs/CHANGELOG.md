@@ -205,6 +205,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Suppliers have a tax number on their page. Until now it could only be set in the database.
 - Money that settles no invoice can be used and paid back in foreign currencies, too, and notes are possible
   for paid invoices in them. Exchange differences are booked with each step.
+- What is open in foreign currencies can be revalued at the end of a month, with a preview, and is taken back
+  on the next day ([guide](guides/transaction-fx.md#revaluation-at-the-end-of-a-month)). Until now the program
+  had tables and accounts for it, but nothing that did it.
 - Whoever works in several companies and opens a record of another one of them is offered to go there; before, the page
   did not exist.
 - Emails of notifications lead to what they are about when `APP_BASE_URL` is set, and show names as text.

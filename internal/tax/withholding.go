@@ -27,7 +27,7 @@ var (
 
 func init() {
 	for err, message := range map[error]string{
-		ErrWithholdingSetup:  "Pajak yang harus dipotong belum dapat dicatat: lengkapi NPWP pemasok (atau tarif tanpa NPWP pada aturannya), akun untuk pajak itu, dan periodenya; pembukuan perusahaan harus dalam rupiah / The tax to withhold cannot be recorded yet: complete the tax number of the supplier (or a rate without one in the rule), the account for this tax and its period; the books of the company have to be in rupiah",
+		ErrWithholdingSetup:  "Pajak yang harus dipotong belum dapat dicatat: lengkapi NPWP pemasok (enam belas nol bila tidak ada, dan tarif untuk itu pada aturannya), akun untuk pajak itu, dan periodenya; pembukuan perusahaan harus dalam rupiah / The tax to withhold cannot be recorded yet: complete the tax number of the supplier (sixteen zeros if there is none, and the rate for that in the rule), the account for this tax and its period; the books of the company have to be in rupiah",
 		ErrWithholdingLocked: "Periode pajak pada tanggal bayar sudah dikunci; pilih tanggal lain / The tax period of the payment date is locked; choose another date",
 		ErrWithholdingRule:   "Jenis pemotongan pada faktur ini tidak berlaku pada tanggal itu; pilih lagi pada fakturnya / The withholding type of this invoice does not hold on that day; choose it again on the invoice",
 		ErrInvoiceLocked:     "Periode pajak pada tanggal faktur ini sudah dikunci, sehingga pajak tidak dapat lagi dipotong bersamanya; pilih jenis yang dipotong saat dibayar, atau batalkan faktur ini dan catat lagi / The tax period of this invoice is locked, so nothing can be withheld with it any more; choose a type that is withheld with the payment, or void the invoice and enter it again",
@@ -233,8 +233,8 @@ func CheckWithholding(ctx context.Context, tx pgx.Tx, invoiceID int64, day time.
 
 // setUp finds what recording a deduction needs.
 func (d *Deduction) setUp(ctx context.Context, tx pgx.Tx, day time.Time) error {
-	var rated bool // suppliers without a tax number need a rate of their own
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(s.tax_id,''),COALESCE(s.tax_id,'') ~ '[1-9]' OR w.no_tax_id_rate_bps IS NOT NULL FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN tax_withholding_types w ON w.id=$2 WHERE i.id=$1`, d.invoiceID, d.typeID).Scan(&d.taxID, &rated); err != nil {
+	var rated bool // one without a tax number, which is written with zeros, needs a rate of its own
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(s.tax_id,''),s.tax_id ~ '[1-9]' OR s.tax_id ~ '^0+$' AND w.no_tax_id_rate_bps IS NOT NULL FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN tax_withholding_types w ON w.id=$2 WHERE i.id=$1`, d.invoiceID, d.typeID).Scan(&d.taxID, &rated); err != nil {
 		return err
 	}
 	err := tx.QueryRow(ctx, `SELECT m.account_id,(SELECT t.id FROM tax_codes t WHERE t.withholding_type_id=$4 ORDER BY t.id LIMIT 1) FROM tax_account_mappings m

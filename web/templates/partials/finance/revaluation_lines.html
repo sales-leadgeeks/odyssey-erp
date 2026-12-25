@@ -1,0 +1,21 @@
+{{/* What was open in foreign currencies. Data: Lines, Base, Gain and Loss. */}}
+{{ define "partials/finance/revaluation_lines.html" }}
+{{ $base := .Base }}
+<div class="table-wrap"><table class="table">
+    <caption class="sr-only">Dokumen terbuka dalam valuta asing / Open documents in foreign currencies</caption>
+    <thead><tr><th scope="col">Dokumen / Document</th><th scope="col">Pihak / Party</th><th scope="col" class="numeric-right">Terbuka / Open</th><th scope="col" class="numeric-right">Di buku / In the books</th><th scope="col" class="numeric-right">Kurs / Rate</th><th scope="col" class="numeric-right">Nilai / Value</th><th scope="col" class="numeric-right">Laba atau rugi / Gain or loss</th></tr></thead>
+    <tbody>{{ range .Lines }}<tr>
+        <td><div>{{ .Number }}</div><div class="text-muted">{{ if eq .Kind "AR_INVOICE" }}Faktur pelanggan / Customer invoice{{ else if eq .Kind "AP_INVOICE" }}Tagihan pemasok / Supplier invoice{{ else if eq .Kind "AR_CREDIT" }}Dana pelanggan yang belum dipakai / Unused money of a customer{{ else }}Dana di pemasok yang belum dipakai / Unused money with a supplier{{ end }}</div></td>
+        <td data-verbatim>{{ .Party }}</td>
+        <td class="numeric-right">{{ formatCurrency .Currency .Amount.String }}</td>
+        <td class="numeric-right">{{ formatCurrency $base .Carried.String }}</td>
+        <td class="numeric-right">{{ formatDecimal .Rate.String }}<div class="text-muted">{{ formatDate .RateDate }}</div></td>
+        <td class="numeric-right">{{ formatCurrency $base .Value.String }}</td>
+        <td class="numeric-right">{{ formatCurrency $base .Difference.String }}</td>
+    </tr>{{ end }}</tbody>
+    <tfoot>
+        <tr><th scope="row" colspan="6">Laba yang belum terealisasi / Unrealised gain</th><td class="numeric-right">{{ formatCurrency $base .Gain }}</td></tr>
+        <tr><th scope="row" colspan="6">Rugi yang belum terealisasi / Unrealised loss</th><td class="numeric-right">{{ formatCurrency $base .Loss }}</td></tr>
+    </tfoot>
+</table></div>
+{{ end }}

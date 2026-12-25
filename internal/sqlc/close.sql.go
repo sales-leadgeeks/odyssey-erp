@@ -79,9 +79,7 @@ const deleteLedgerMonth = `-- name: DeleteLedgerMonth :exec
 DELETE FROM periods p WHERE p.id = $1 AND NOT ledger_period_kept(p.id)
     AND NOT EXISTS (SELECT 1 FROM journal_entries e WHERE e.period_id = p.id)
     AND NOT EXISTS (SELECT 1 FROM elimination_journal_headers e WHERE e.period_id = p.id)
-    AND NOT EXISTS (SELECT 1 FROM fx_revaluations f WHERE f.period_id = p.id)
-    AND NOT EXISTS (SELECT 1 FROM fx_revaluation_idempotency f WHERE f.period_id = p.id)
-    AND NOT EXISTS (SELECT 1 FROM fx_revaluation_reversals f WHERE f.next_period_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM fx_revaluation_runs f WHERE f.period_id = p.id)
 `
 
 // The month of the ledger goes with the last company that kept it, if nothing was booked in it.

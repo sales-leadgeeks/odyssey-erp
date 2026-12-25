@@ -23,6 +23,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/revaluation"
 	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
@@ -103,8 +104,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 			return hooks.CreateARCreditNoteJournalTx(ctx, tx, &ar.ARCreditNote{ID: note, Total: 10, PostedAt: &now}, receivable)
 		})
 		tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := hooks.CreateRevaluationJournalTx(ctx, tx, fx.RevaluationJournal{PeriodID: period, DocumentID: invoice, DocumentType: fx.ARInvoice, Amount: rate("5"), Date: now, ActorID: user})
-			return err
+			return hooks.PostRevaluationTx(ctx, tx, revaluation.Posting{CompanyID: company, RunID: 1<<40 + company, Receivables: rate("5"), Gain: rate("5"), Day: now, ActorID: user})
 		})
 		tx(func(ctx context.Context, tx pgx.Tx) error {
 			return hooks.ReverseARInvoiceJournalTx(ctx, tx, receivable, user)
@@ -182,8 +182,8 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 	}
 
 	want := posted()
-	// What the migration finds companies for. Refunds and what the till posts besides its sales are younger, and always had one.
-	const old = `source_module NOT IN ('AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER')`
+	// What the migration finds companies for. Refunds, revaluations and what the till posts besides its sales are younger, and always had one.
+	const old = `source_module NOT IN ('AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER','FX.REVALUATION','FX.REVALUATION.BACK')`
 	f.exec(`UPDATE journal_lines SET dim_company_id=NULL WHERE je_id IN (SELECT id FROM journal_entries WHERE id>$1 AND `+old+`)`, first)
 	f.exec(`UPDATE journal_entries SET company_id=NULL WHERE id>$1 AND `+old, first)
 	// Nobody can tell whose this one is.

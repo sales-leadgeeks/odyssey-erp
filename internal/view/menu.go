@@ -244,6 +244,7 @@ var menu = []MenuGroup{
 		{Path: "/accounting/cash-flow", Label: "Arus kas / Cash flow", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},
 		{Path: "/accounting/account-mappings", Label: "Pemetaan akun / Account mappings", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},
 		{Path: "/accounting/exchange-rates", Label: "Kurs / Exchange rates", Opens: "finance.fx.override finance.fx.view finance.gl.view"},
+		{Path: "/accounting/revaluations", Label: "Revaluasi valas / Currency revaluation", Opens: "finance.fx.revalue finance.fx.view finance.gl.view"},
 		{Path: "/accounting/budget", Label: "Anggaran dan realisasi / Budget and actual", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},
 	}},
 	{Label: "Utang / Payables", Icon: `<rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/><polyline points="15 15 18 15 18 12"/>`, Items: []MenuItem{

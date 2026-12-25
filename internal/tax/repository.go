@@ -365,12 +365,36 @@ func (r *Repository) CancelPayment(ctx context.Context, tx pgx.Tx, paymentID int
 	if err != nil {
 		return err
 	}
-	// Notes may have given back a part of it before.
-	_, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign)
-		SELECT l.company_id,$2,l.category,l.withholding_record_id,l.account_id,'AP_PAYMENT_WITHHOLDING_CANCEL',l.withholding_record_id,$3::date,SUM(l.taxable_base*l.sign),SUM(l.tax_amount*l.sign),-1
+	if _, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign)
+		SELECT l.company_id,$2,l.category,l.withholding_record_id,l.account_id,'AP_PAYMENT_WITHHOLDING_CANCEL',l.source_id,$3::date,l.taxable_base,l.tax_amount,-l.sign
 		FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id
-		WHERE w.ap_payment_id=$1 GROUP BY l.company_id,l.category,l.withholding_record_id,l.account_id HAVING SUM(l.tax_amount*l.sign)>0`, paymentID, periodID, day)
-	return err
+		WHERE w.ap_payment_id=$1 AND l.source_type='AP_PAYMENT_WITHHOLDING'`, paymentID, periodID, day); err != nil {
+		return err
+	}
+	// What was given back since then goes on its own day, as in the ledger, if that is later.
+	rows, err := tx.Query(ctx, `SELECT l.id,GREATEST(l.source_date,$2::date) FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id
+		WHERE w.ap_payment_id=$1 AND l.source_type='AP_WITHHOLDING_BACK' ORDER BY l.id`, paymentID, day)
+	if err != nil {
+		return err
+	}
+	type back struct {
+		ID  int64
+		Day time.Time
+	}
+	backs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[back])
+	if err != nil {
+		return err
+	}
+	for _, b := range backs {
+		if periodID, err = heldPeriod(ctx, tx, companyID, b.Day); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign)
+			SELECT company_id,$2,category,withholding_record_id,account_id,'AP_WITHHOLDING_BACK_CANCEL',source_id,$3::date,taxable_base,tax_amount,-sign FROM tax_ledger_entries WHERE id=$1`, b.ID, periodID, b.Day); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // OutstandingCaptures implements Store. A company without a tax identity records

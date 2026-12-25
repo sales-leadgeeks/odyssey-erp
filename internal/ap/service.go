@@ -706,30 +706,14 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 	}
 	paymentVal := APPaymentValuation{Currency: input.Currency, BaseCurrency: baseCurrency, OriginalAmount: accountingmoney.Must(amount.String(), 2), BaseAmount: accountingmoney.Must(paymentBase.String(), 2), Rate: paymentRate, RateDate: rate.RateDate, Source: rate.Source, LockedAt: time.Now()}
 	allocVals := make([]APAllocationValuation, 0, len(input.Allocations))
-	unallocated := paymentBase
+	rest := amount // each part is worth what the rest is worth less after it, so that rounding leaves nothing over
 	for _, alloc := range input.Allocations {
-		invoice := invoices[alloc.APInvoiceID]
-		invoiceRate := invoice.FXRate
-		if invoiceRate.IsZero() {
-			invoiceRate = fx.MustDecimal("1")
-		}
 		allocated, err := fx.FromLegacyFloat(alloc.Amount, 2)
 		if err != nil {
 			return APPayment{}, err
 		}
-		pv, err := fx.CalculatePaymentValuation(allocated, invoiceRate, paymentRate)
-		if err != nil {
-			return APPayment{}, err
-		}
-		baseCurrency := "IDR"
-		if invoice.BaseCurrency != "" {
-			baseCurrency = invoice.BaseCurrency
-		}
-		settled := pv.SettlementBaseAmount
-		if len(allocVals) == len(input.Allocations)-1 && totalAllocated.Cmp(amount) == 0 {
-			settled = unallocated // the last one takes what rounding left of the payment
-		}
-		unallocated = unallocated.Sub(settled)
+		settled := rest.Mul(paymentRate).Round(2).Sub(rest.Sub(allocated).Mul(paymentRate).Round(2))
+		rest = rest.Sub(allocated)
 		allocVals = append(allocVals, APAllocationValuation{InvoiceID: alloc.APInvoiceID, Currency: input.Currency, BaseCurrency: baseCurrency, OriginalAmount: accountingmoney.Must(allocated.String(), 2), BaseAmount: accountingmoney.Must(settled.Round(2).String(), 2), Rate: paymentRate, RateDate: rate.RateDate, Source: rate.Source, LockedAt: time.Now()})
 	}
 
@@ -828,7 +812,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 				}
 			}
 			if journal, ok := s.integration.(TransactionalAPPaymentFXJournalPort); ok {
-				p := &APPayment{ID: id, Number: input.Number, Amount: input.Amount, Currency: input.Currency, OriginalAmount: paymentVal.OriginalAmount, BaseCurrency: paymentVal.BaseCurrency, BaseAmount: paymentVal.BaseAmount, FXRate: paymentVal.Rate, FXRateDate: paymentVal.RateDate, FXRateSource: paymentVal.Source, FXRateLockedAt: paymentVal.LockedAt, PaidAt: input.PaidAt}
+				p := &APPayment{ID: id, Number: input.Number, Amount: input.Amount, Currency: input.Currency, OriginalAmount: paymentVal.OriginalAmount, BaseCurrency: paymentVal.BaseCurrency, BaseAmount: paymentVal.BaseAmount, FXRate: paymentVal.Rate, FXRateDate: paymentVal.RateDate, FXRateSource: paymentVal.Source, FXRateLockedAt: paymentVal.LockedAt, PaidAt: input.PaidAt, CreatedBy: input.CreatedBy}
 				invoice := invoices[alloc.APInvoiceID]
 				if err := journal.CreateAPRealizedFXJournalTx(ctx, tx.PGXTx(), p, &invoice, allocVals[i]); err != nil {
 					return err

@@ -18,6 +18,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/access"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/rates"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/revaluation"
 	analytichttp "github.com/odyssey-erp/odyssey-erp/internal/analytics/http"
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
 	apihttp "github.com/odyssey-erp/odyssey-erp/internal/api"
@@ -99,6 +100,7 @@ type RouterParams struct {
 	UsersHandler       *users.Handler
 	CloseHandler       *closehttp.Handler
 	RatesHandler       *rates.Handler
+	RevaluationHandler *revaluation.Handler
 	EliminationHandler *eliminationhttp.Handler
 	VarianceHandler    *variance.Handler
 	InsightsHandler    *insightshhtp.Handler
@@ -1025,6 +1027,12 @@ func NewRouter(params RouterParams) http.Handler {
 			r.Use(params.masterDataScope(globalRoles)) // all companies use the same rates
 			r.Use(params.readWrite([]string{shared.PermFinanceGLView, shared.PermFinanceFXView, shared.PermFinanceFXOverride}, []string{shared.PermFinanceFXOverride}))
 			params.RatesHandler.MountRoutes(r)
+		}))
+	}
+	if params.RevaluationHandler != nil {
+		r.Route("/accounting/revaluations", companyScoped(func(r chi.Router) {
+			r.Use(params.readWrite([]string{shared.PermFinanceGLView, shared.PermFinanceFXView, shared.PermFinanceFXRevalue}, []string{shared.PermFinanceFXRevalue}))
+			params.RevaluationHandler.MountRoutes(r)
 		}))
 	}
 	if params.CloseHandler != nil {

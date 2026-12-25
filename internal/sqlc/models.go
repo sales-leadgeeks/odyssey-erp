@@ -2774,39 +2774,33 @@ type FxRate struct {
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
-type FxRevaluation struct {
-	ID                 int64              `json:"id"`
-	PeriodID           int64              `json:"period_id"`
-	DocumentType       string             `json:"document_type"`
-	DocumentID         int64              `json:"document_id"`
-	Currency           string             `json:"currency"`
-	OriginalBalance    pgtype.Numeric     `json:"original_balance"`
-	PreviousBaseAmount pgtype.Numeric     `json:"previous_base_amount"`
-	ClosingBaseAmount  pgtype.Numeric     `json:"closing_base_amount"`
-	Difference         pgtype.Numeric     `json:"difference"`
-	ClosingRate        pgtype.Numeric     `json:"closing_rate"`
-	RateDate           pgtype.Date        `json:"rate_date"`
-	RateSource         string             `json:"rate_source"`
-	JournalEntryID     pgtype.Int8        `json:"journal_entry_id"`
-	ActorID            pgtype.Int8        `json:"actor_id"`
-	ReversedByID       pgtype.Int8        `json:"reversed_by_id"`
-	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+type FxRevaluationLine struct {
+	RunID      int64          `json:"run_id"`
+	Kind       string         `json:"kind"`
+	DocumentID int64          `json:"document_id"`
+	Number     string         `json:"number"`
+	Party      string         `json:"party"`
+	Currency   string         `json:"currency"`
+	Amount     pgtype.Numeric `json:"amount"`
+	Carried    pgtype.Numeric `json:"carried"`
+	Rate       pgtype.Numeric `json:"rate"`
+	RateDate   pgtype.Date    `json:"rate_date"`
+	RateSource string         `json:"rate_source"`
+	Value      pgtype.Numeric `json:"value"`
 }
 
-type FxRevaluationIdempotency struct {
+type FxRevaluationRun struct {
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
 	PeriodID     int64              `json:"period_id"`
-	DocumentType string             `json:"document_type"`
-	DocumentID   int64              `json:"document_id"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-}
-
-type FxRevaluationReversal struct {
-	ID             int64              `json:"id"`
-	RevaluationID  int64              `json:"revaluation_id"`
-	NextPeriodID   int64              `json:"next_period_id"`
-	JournalEntryID int64              `json:"journal_entry_id"`
-	ActorID        int64              `json:"actor_id"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	AsOf         pgtype.Date        `json:"as_of"`
+	Gain         pgtype.Numeric     `json:"gain"`
+	Loss         pgtype.Numeric     `json:"loss"`
+	PostedBy     int64              `json:"posted_by"`
+	PostedAt     pgtype.Timestamptz `json:"posted_at"`
+	UndoneBy     pgtype.Int8        `json:"undone_by"`
+	UndoneAt     pgtype.Timestamptz `json:"undone_at"`
+	UndoneReason string             `json:"undone_reason"`
 }
 
 type GoodsReturnGrn struct {

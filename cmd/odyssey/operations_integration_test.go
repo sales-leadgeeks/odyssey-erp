@@ -7,11 +7,8 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
 
 // The statements behind these flows did not run at all until recently, so each
@@ -76,37 +73,6 @@ func TestSplittingAnOperationMakesRoomBehindIt(t *testing.T) {
 	require.Equal(t, "OPEN", f.text(`SELECT status FROM mrp_exceptions WHERE id=$1`, exception))
 	require.Equal(t, http.StatusNoContent, c.sendJSON(http.MethodPost, action, `{"action":"dismiss","comment":"ordered by phone"}`).Code)
 	require.Equal(t, fmt.Sprintf("DISMISSED/%d", planner), f.text(`SELECT status||'/'||resolved_by FROM mrp_exceptions WHERE id=$1`, exception))
-}
-
-func TestRevaluationSeesWhatIsStillOwedInForeignCurrency(t *testing.T) {
-	f := newHTTPSuite(t)
-	_, customer, _ := f.company("A")
-	posted := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	invoice := func(name, currency string, paid float64) int64 {
-		id := f.id(`INSERT INTO ar_invoices(number,customer_id,currency,base_currency,fx_rate,total,status,due_at,posted_at) VALUES($1,$2,$3,'IDR',16000,100,'POSTED',$4,$4) RETURNING id`, name+f.suffix, customer, currency, posted)
-		if paid > 0 {
-			payment := f.id(`INSERT INTO ar_payments(number,ar_invoice_id,amount,paid_at,method) VALUES($1,$2,$3,$4,'BANK') RETURNING id`, "P"+name+f.suffix, id, paid, posted)
-			f.exec(`INSERT INTO ar_payment_allocations(ar_payment_id,ar_invoice_id,amount,created_at) VALUES($1,$2,$3,$4)`, payment, id, paid, posted)
-		}
-		return id
-	}
-	open := invoice("FXOPEN", "USD", 40)
-	hidden := []int64{invoice("FXPAID", "USD", 100), invoice("FXBASE", "IDR", 0)}
-	balances, err := fx.NewSQLRevaluationRepository(f.pool).ListOutstandingBalances(t.Context(), posted.AddDate(0, 0, 29))
-	require.NoError(t, err)
-	found := false
-	for _, b := range balances {
-		if b.DocumentType != "AR_INVOICE" {
-			continue
-		}
-		require.NotContains(t, hidden, b.DocumentID)
-		if b.DocumentID == open {
-			found = true
-			require.Zero(t, b.OriginalBalance.Cmp(fx.MustDecimal("60")))
-			require.Zero(t, b.PreviousBaseAmount.Cmp(fx.MustDecimal("960000")))
-		}
-	}
-	require.True(t, found)
 }
 
 // TestAnExceptionTakesOnlyKnownActions: a misspelt one used to resolve it.

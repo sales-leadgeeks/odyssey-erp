@@ -87,9 +87,7 @@ DELETE FROM accounting_periods WHERE id = @id AND company_id = @company_id;
 DELETE FROM periods p WHERE p.id = @id AND NOT ledger_period_kept(p.id)
     AND NOT EXISTS (SELECT 1 FROM journal_entries e WHERE e.period_id = p.id)
     AND NOT EXISTS (SELECT 1 FROM elimination_journal_headers e WHERE e.period_id = p.id)
-    AND NOT EXISTS (SELECT 1 FROM fx_revaluations f WHERE f.period_id = p.id)
-    AND NOT EXISTS (SELECT 1 FROM fx_revaluation_idempotency f WHERE f.period_id = p.id)
-    AND NOT EXISTS (SELECT 1 FROM fx_revaluation_reversals f WHERE f.next_period_id = p.id);
+    AND NOT EXISTS (SELECT 1 FROM fx_revaluation_runs f WHERE f.period_id = p.id);
 
 -- name: InsertAccountingPeriod :one
 INSERT INTO accounting_periods (period_id, company_id, name, start_date, end_date, status, metadata, created_at, updated_at)

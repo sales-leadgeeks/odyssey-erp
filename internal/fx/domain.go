@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -219,4 +220,15 @@ func CalculatePaymentValuation(allocated, invoiceRate, paymentRate Decimal) (Pay
 		return PaymentValuation{}, err
 	}
 	return PaymentValuation{carrying, settlement, settlement.Sub(carrying).Round(2)}, nil
+}
+
+// FXRateResolver finds the rate of a currency on a day.
+type FXRateResolver interface {
+	Resolve(ctx context.Context, base, currency string, day time.Time) (FXQuote, error)
+}
+
+// PaymentFXSourceKey names the journal of the exchange difference that a payment brought on an invoice, so that it is
+// posted once.
+func PaymentFXSourceKey(module string, paymentID, invoiceID int64) string {
+	return module + "_PAYMENT_FX:" + strconv.FormatInt(paymentID, 10) + ":" + strconv.FormatInt(invoiceID, 10)
 }

@@ -38,13 +38,9 @@ func TestCurrencyNormalizesAndRejectsInvalidCodes(t *testing.T) {
 	}
 }
 
-func TestRevaluationPreservesCarryingAmountAndSupportsLoss(t *testing.T) {
-	result, err := CalculateRevaluation(RevaluationInput{DocumentType: ARInvoice, OriginalBalance: MustDecimal("100"), PreviousBaseAmount: MustDecimal("1500000"), ClosingRate: MustDecimal("14500")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.ClosingBaseAmount.String() != "1450000.0000000000" || result.Difference.String() != "-50000.0000000000" {
-		t.Fatalf("unexpected result: %+v", result)
+func TestPaymentFXSourceKey(t *testing.T) {
+	if got := PaymentFXSourceKey("AR", 12, 4); got != "AR_PAYMENT_FX:12:4" {
+		t.Fatalf("got %q", got)
 	}
 }
 

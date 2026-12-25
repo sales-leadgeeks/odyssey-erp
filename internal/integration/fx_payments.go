@@ -3,7 +3,6 @@ package integration
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -71,7 +70,7 @@ func (h *Hooks) CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 		return err
 	}
 	key := fx.PaymentFXSourceKey("AR", payment.ID, allocation.InvoiceID)
-	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: payment.PaidAt, SourceModule: "AR.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AR realized FX %s", payment.Number), Lines: lines})
+	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: payment.PaidAt, SourceModule: "AR.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AR realized FX %s", payment.Number), PostedBy: payment.CreatedBy, Lines: lines})
 }
 
 // receivableDifference returns the lines of what an invoice brought in above the rate that it was booked at, or below.
@@ -94,35 +93,6 @@ func (h *Hooks) receivableDifference(ctx context.Context, difference fx.Decimal)
 	}
 	amount := zero.Sub(difference)
 	return []journals.PostingLineInput{{AccountID: loss, DebitDecimal: amount}, {AccountID: arAccount, CreditDecimal: amount}}, nil
-}
-
-// ReturnRealizedFXTx takes back what money of a customer had brought on an invoice above its rate, or below,
-// when that money is refunded. The accounts are those of the payment, so that both leave nothing.
-func (h *Hooks) ReturnRealizedFXTx(ctx context.Context, tx pgx.Tx, refundID, invoiceID int64, realized fx.Decimal, day time.Time, actorID int64) error {
-	if realized.IsZero() {
-		return nil
-	}
-	h = h.on(tx)
-	if err := h.ledgerReady(); err != nil {
-		return err
-	}
-	whose, err := h.booksOf(ctx, tx, ownerOfARInvoice, invoiceID)
-	if err != nil {
-		return err
-	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, day)
-	if err != nil {
-		return err
-	}
-	lines, err := h.receivableDifference(ctx, realized)
-	if err != nil {
-		return err
-	}
-	for i := range lines {
-		lines[i].DebitDecimal, lines[i].CreditDecimal = lines[i].CreditDecimal, lines[i].DebitDecimal
-	}
-	key := fx.PaymentFXSourceKey("AR", refundID, invoiceID) // a refund is a payment of its own
-	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: day, SourceModule: "AR.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AR realized FX of refund %d", refundID), PostedBy: actorID, Lines: lines})
 }
 
 func (h *Hooks) CreateAPRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, payment *ap.APPayment, invoice *ap.APInvoice, allocation ap.APAllocationValuation) error {
@@ -179,5 +149,5 @@ func (h *Hooks) CreateAPRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 		lines = append(lines, journals.PostingLineInput{AccountID: apAccount, DebitDecimal: amount}, journals.PostingLineInput{AccountID: gain, CreditDecimal: amount})
 	}
 	key := fx.PaymentFXSourceKey("AP", payment.ID, allocation.InvoiceID)
-	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: payment.PaidAt, SourceModule: "AP.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AP Payment FX %s", payment.Number), Lines: lines})
+	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: payment.PaidAt, SourceModule: "AP.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AP Payment FX %s", payment.Number), PostedBy: payment.CreatedBy, Lines: lines})
 }

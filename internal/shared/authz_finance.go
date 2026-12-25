@@ -6,6 +6,7 @@ const (
 	PermFinanceGLEdit      = "finance.gl.edit"
 	PermFinanceFXView      = "finance.fx.view"
 	PermFinanceFXOverride  = "finance.fx.override"
+	PermFinanceFXRevalue   = "finance.fx.revalue"
 	PermFinancePeriodClose = "finance.period.close"
 	PermFinanceOverride    = "finance.override.lock"
 	PermFinanceBoardPack   = "finance.boardpack"
@@ -44,6 +45,7 @@ func FinanceScopes() []string {
 		PermFinanceGLEdit,
 		PermFinanceFXView,
 		PermFinanceFXOverride,
+		PermFinanceFXRevalue,
 		PermFinancePeriodClose,
 		PermFinanceOverride,
 		PermFinanceBoardPack,

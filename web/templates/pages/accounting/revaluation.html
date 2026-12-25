@@ -1,0 +1,29 @@
+{{ define "pages/accounting/revaluation.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $run := .Data.Run }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle"><span>{{ $run.Month }}, {{ formatDate $run.AsOf }}</span> · <span data-verbatim>{{ $run.PostedBy }}</span></p>
+        </div>
+        <div class="page-header__actions"><a href="/accounting/revaluations" class="btn btn--secondary">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        {{ if $run.UndoneAt }}<div class="alert alert--warning mb-6"><p>Revaluasi ini dibatalkan. / This revaluation was undone.</p><p data-verbatim>{{ $run.UndoneBy }}: {{ $run.Reason }}</p></div>
+        {{ else if $run.Changed }}<div class="alert alert--warning mb-6"><p>Sejak itu ada dokumen atau kurs bulan ini yang berubah. Batalkan dan ulangi revaluasinya. / Documents or rates of this month have changed since. Undo the revaluation and repeat it.</p></div>{{ end }}
+        <section class="card">{{ template "partials/finance/revaluation_lines.html" (dict "Lines" $run.Valuation.Lines "Base" $run.Base "Gain" $run.Gain "Loss" $run.Loss) }}</section>
+        {{ if and .Data.May (not $run.UndoneAt) }}
+        <form class="card p-4" method="post" action="/accounting/revaluations/{{ $run.ID }}/undo" data-confirm="Batalkan revaluasi ini? / Undo this revaluation?">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="reason">Alasan pembatalan / Reason for undoing it</label><input class="form-input" id="reason" name="reason" maxlength="500" required></div>
+                <div class="form-group form-group--actions"><button class="btn btn--danger" type="submit">Batalkan / Undo</button></div>
+            </div>
+        </form>
+        {{ end }}
+    </div>
+</div>
+{{ end }}
