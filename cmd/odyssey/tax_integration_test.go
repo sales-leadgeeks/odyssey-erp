@@ -667,6 +667,29 @@ func TestTaxIsSetUpOnAPage(t *testing.T) {
 	reviews.do(http.MethodPost, fmt.Sprintf("%s/rules/%d/review", page, id), nil, nil)
 	saved(fmt.Sprintf("/rules/%d/delete", id), nil)
 	require.Equal(t, "2027-06-30", f.text(`SELECT effective_to::text FROM tax_rule_versions WHERE version_code=$1`, "PPN-"+f.suffix), "the end that somebody had entered for it")
+	// Two of the next, taken back in both orders: the first goes on until what is still there, and in the end as
+	// long as it was meant to.
+	endOfFirst := func() string {
+		return f.text(`SELECT COALESCE(effective_to::text,'-') FROM tax_rule_versions WHERE version_code=$1`, "PPN-"+f.suffix)
+	}
+	for _, end := range []string{"-", "2028-12-31"} {
+		for _, order := range [][]string{{"LATE", "EARLY"}, {"EARLY", "LATE"}} {
+			f.exec(`UPDATE tax_rule_versions SET effective_to=NULLIF($2,'-')::date WHERE version_code=$1`, "PPN-"+f.suffix, end)
+			ids := map[string]int64{}
+			for name, days := range map[string][2]string{"LATE": {"2027-07-01", ""}, "EARLY": {"2027-04-01", "2027-06-30"}} {
+				rule(c, with(with(with(next, "version", name+"-"+f.suffix), "rule_from", days[0]), "rule_until", days[1]), "text")
+				ids[name] = f.id(`SELECT id FROM tax_rule_versions WHERE version_code=$1`, name+"-"+f.suffix)
+			}
+			for _, name := range []string{"LATE", "EARLY"} {
+				require.Equal(t, http.StatusSeeOther, reviews.do(http.MethodPost, fmt.Sprintf("%s/rules/%d/review", page, ids[name]), nil, nil).Code)
+			}
+			require.Equal(t, "2027-03-31", endOfFirst())
+			saved(fmt.Sprintf("/rules/%d/delete", ids[order[0]]), nil)
+			require.Equal(t, map[string]string{"LATE": "2027-03-31", "EARLY": "2027-06-30"}[order[0]], endOfFirst())
+			saved(fmt.Sprintf("/rules/%d/delete", ids[order[1]]), nil)
+			require.Equal(t, end, endOfFirst(), "%v", order)
+		}
+	}
 	f.exec(`UPDATE tax_rule_versions SET effective_to=NULL WHERE version_code=$1`, "PPN-"+f.suffix)
 	rule(c, next, "text")
 	id = f.id(`SELECT id FROM tax_rule_versions WHERE version_code=$1`, "PPN2-"+f.suffix)

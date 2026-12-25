@@ -52,19 +52,26 @@ legal holds, and what waits for a decision. Without a policy everything is kept 
 - A **policy** covers the documents of a category, of a classification, of both together, or all of
   the company. It counts days from the upload, the approval or the publication of a version, or from
   the day on which it was replaced or its document archived. If several cover a version, the one that
-  names more wins, and then the longer one. The page of the versions shows until when each is kept.
-- Every night (`documents:disposition`, 01:00 UTC) the worker proposes to dispose of versions whose
-  time is over. It never proposes a version that is in force or under review; archive the document
-  first. The worker acts as `WORKER_SYSTEM_USER_ID`.
-- Somebody **decides**: dispose of it, or keep it until a day, with a reason. A person can propose a
-  version as well, on the page of its versions, and then somebody else decides.
+  names more wins, then the nearest category, and then the one that keeps the version longest. One
+  whose event has not happened yet keeps it without an end. A category covers all below it. The page
+  of the versions shows until when each is kept, and which policy still waits for its event.
+- Every night (`documents:disposition`, 18:00 UTC, which is 01:00 in Jakarta) the worker proposes to dispose of versions whose
+  time is over. It never proposes a version that is in force, under review, or approved and waiting to
+  be published; archive the document first. The worker acts as `WORKER_SYSTEM_USER_ID`.
+- Somebody **decides**: dispose of it, or keep it until a day, with a reason. Several can be chosen;
+  the decision counts for all of them or for none. The list says what else uses the document, such
+  as an expense claim. A person can propose a version as well, on the page of its versions, and then
+  somebody else decides. If the version is still to be kept, they have to say that it goes earlier,
+  and whoever decides sees until when. An approval can be taken back until the night.
 - The next night an approved version loses its file and the text that was read from it. Its row
   stays with the size and checksum of the file, who decided, and why, and there is a row in the audit
   trail. A file that several versions share goes with the last of them. If the storage fails, the
-  worker tries again the next night, and the page says so.
+  worker tries again the next night, and the page says so. It also says if there was no file, which can
+  mean that the worker looks at another storage than the server.
 - A **legal hold** covers one document, a category, a classification or the whole company, also what
   is added to it later. Nothing under it is proposed, approved or disposed of, not even what was
-  approved before. Releasing it needs a reason and disposes of nothing by itself.
+  approved before: that has to be decided again. A hold on a category covers all below it. Releasing it
+  needs a reason and disposes of nothing by itself.
 - Stopping a policy withdraws what it proposed and nobody has decided. Its versions fall to the next
   policy that covers them.
 

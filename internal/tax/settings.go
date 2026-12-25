@@ -481,7 +481,7 @@ func (r *Repository) ReviewRule(ctx context.Context, companyID, actorID, id int6
 		if author == actorID {
 			return ErrSamePerson
 		}
-		if _, err := tx.Exec(ctx, `UPDATE tax_rule_versions SET planned_to=effective_to,shortened_by=$3,effective_to=$2::date-1 WHERE rule_kind=$1 AND reviewed_at IS NOT NULL AND effective_from<$2::date AND (effective_to IS NULL OR effective_to>=$2::date)`, kind, from, id); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE tax_rule_versions SET planned_to=CASE WHEN shortened_by IS NULL THEN effective_to ELSE planned_to END,shortened_by=$3,effective_to=$2::date-1 WHERE rule_kind=$1 AND reviewed_at IS NOT NULL AND effective_from<$2::date AND (effective_to IS NULL OR effective_to>=$2::date)`, kind, from, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE tax_rule_versions SET reviewed_by=$2,reviewed_at=NOW() WHERE id=$1`, id, actorID); err != nil {
@@ -505,9 +505,7 @@ func (r *Repository) DeleteRule(ctx context.Context, companyID, actorID, id int6
 		}
 		var version, kind string
 		var reviewed bool
-		var from time.Time
-		var until *time.Time
-		err := tx.QueryRow(ctx, `SELECT version_code,rule_kind,reviewed_at IS NOT NULL,effective_from,effective_to FROM tax_rule_versions WHERE id=$1 AND (reviewed_at IS NULL OR effective_from>CURRENT_DATE) FOR UPDATE`, id).Scan(&version, &kind, &reviewed, &from, &until)
+		err := tx.QueryRow(ctx, `SELECT version_code,rule_kind,reviewed_at IS NOT NULL FROM tax_rule_versions WHERE id=$1 AND (reviewed_at IS NULL OR effective_from>CURRENT_DATE) FOR UPDATE`, id).Scan(&version, &kind, &reviewed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrReviewed
 		}
@@ -524,8 +522,7 @@ func (r *Repository) DeleteRule(ctx context.Context, companyID, actorID, id int6
 		if _, err := tx.Exec(ctx, `DELETE FROM tax_vat_rates WHERE rule_version_id=$1`, id); err != nil {
 			return err
 		}
-		// The one that it ended is no longer in its way afterwards. An earlier release did not write down which one
-		// that was: it ends the day before, and gets the end of the one that goes.
+		// The one that it ended goes on: until the end that was entered for it, or the day before the next one.
 		var ended *int64
 		var planned *time.Time
 		if err := tx.QueryRow(ctx, `SELECT MIN(id),MIN(planned_to) FROM tax_rule_versions WHERE shortened_by=$1`, id).Scan(&ended, &planned); err != nil {
@@ -534,14 +531,12 @@ func (r *Repository) DeleteRule(ctx context.Context, companyID, actorID, id int6
 		if _, err := tx.Exec(ctx, `DELETE FROM tax_rule_versions WHERE id=$1`, id); err != nil {
 			return err
 		}
-		switch {
-		case ended != nil:
-			_, err = tx.Exec(ctx, `UPDATE tax_rule_versions SET effective_to=$2,planned_to=NULL WHERE id=$1`, *ended, planned)
-		case reviewed:
-			_, err = tx.Exec(ctx, `UPDATE tax_rule_versions SET effective_to=$3 WHERE rule_kind=$1 AND reviewed_at IS NOT NULL AND effective_to=$2::date-1`, kind, from, until)
-		}
-		if err != nil {
-			return err
+		if ended != nil {
+			if _, err := tx.Exec(ctx, `UPDATE tax_rule_versions r SET effective_to=LEAST($2::date,n.effective_from-1),shortened_by=n.id,planned_to=CASE WHEN n.id IS NOT NULL THEN $2::date END
+				FROM (SELECT 1) one LEFT JOIN (SELECT x.id,x.effective_from FROM tax_rule_versions x WHERE x.rule_kind=$3 AND x.reviewed_at IS NOT NULL AND x.effective_from>(SELECT effective_from FROM tax_rule_versions WHERE id=$1) AND x.effective_from<=COALESCE($2::date,'infinity') ORDER BY x.effective_from LIMIT 1) n ON TRUE
+				WHERE r.id=$1`, *ended, planned, kind); err != nil {
+				return err
+			}
 		}
 		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "delete", Entity: "tax_rule", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"version": version, "reviewed": reviewed}})
 	})

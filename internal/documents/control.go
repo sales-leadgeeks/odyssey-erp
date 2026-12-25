@@ -273,6 +273,10 @@ func (s *Service) Publish(ctx context.Context, companyID, versionID, actorID int
 // SetArchived takes a document out of use, or brings it back as it was.
 func (s *Service) SetArchived(ctx context.Context, companyID, documentID, actorID int64, archived bool) error {
 	return pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
+		// Locked in a statement of its own, so that the next sees what was disposed of while this one waited.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM documents WHERE id=$1 AND company_id=$2 FOR UPDATE`, documentID, companyID); err != nil {
+			return err
+		}
 		done, err := tx.Exec(ctx, `UPDATE documents d SET status=CASE WHEN $4 THEN 'ARCHIVED' WHEN EXISTS (SELECT 1 FROM document_versions v WHERE v.document_id=d.id AND v.status IN ('PUBLISHED','EFFECTIVE')) THEN 'PUBLISHED' ELSE 'DRAFT' END,
 			effective_to=CASE WHEN $4 THEN NOW() END,updated_by=$3,updated_at=NOW() WHERE id=$1 AND company_id=$2 AND (status='ARCHIVED')<>$4`, documentID, companyID, actorID, archived)
 		if err != nil || done.RowsAffected() == 0 {

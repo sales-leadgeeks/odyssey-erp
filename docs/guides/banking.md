@@ -77,7 +77,7 @@ Look at the preview: a payment that is wrongly shown as known can be recorded by
 somebody has compared a statement with the bank; it changes no transaction, and its import cannot be undone any more. Its
 import leads to the page of the account: there is one way to import a statement.
 
-A reconciliation can be taken back (not under `v0.10-core`): the transaction is as it was before, and a row of a
+A reconciliation can be taken back (not under `v0.10-core`): the transaction is as it was before it was reconciled at all, and a row of a
 statement that was matched with an entry waits again.
 
 Card, QRIS and transfer money of the till arrives through `/finance/banking/till`; see

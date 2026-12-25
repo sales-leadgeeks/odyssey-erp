@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,9 @@ var (
 	ErrReasonMissing = errors.New("documents: reason is required")
 	ErrKeepUntil     = errors.New("documents: day until which a version is kept is required")
 	ErrNoPolicy      = errors.New("documents: no retention policy applies yet")
+	ErrKept          = errors.New("documents: version is still kept")
+	ErrNothingChosen = errors.New("documents: no proposal is chosen")
+	ErrNotApproved   = errors.New("documents: disposal is not approved, or done already")
 )
 
 func init() {
@@ -49,6 +53,9 @@ func init() {
 		ErrReasonMissing: "Tulis alasannya / Enter the reason",
 		ErrKeepUntil:     "Isi sampai kapan disimpan, setelah hari ini / Enter until when it is kept, a day after today",
 		ErrNoPolicy:      "Belum ada kebijakan retensi yang berlaku untuk versi ini, atau kejadiannya belum ada / No retention policy applies to this version yet, or what it counts from has not happened",
+		ErrKept:          "Versi ini masih harus disimpan menurut kebijakan atau keputusan; centang pengecualiannya bila memang harus lebih awal / This version is still to be kept, by a policy or a decision; tick the exception if it has to go earlier",
+		ErrNothingChosen: "Pilih paling sedikit satu usulan / Choose at least one proposal",
+		ErrNotApproved:   "Usulan ini tidak sedang disetujui, atau sudah dilaksanakan / This proposal is not approved, or was carried out already",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
 	}
@@ -68,14 +75,19 @@ var Triggers = []string{FromSupersession, FromCreation, FromApproval, FromPublic
 const (
 	since = `CASE p.trigger_event WHEN 'CREATION' THEN v.created_at WHEN 'APPROVAL' THEN v.approved_at WHEN 'PUBLICATION' THEN v.effective_at
 		WHEN 'SUPERSESSION' THEN COALESCE(v.superseded_at,CASE WHEN d.status='ARCHIVED' THEN d.effective_to END) END`
-	// policyOf picks one policy for each version: the one that names most, then the longest.
-	policyOf = `policy_of AS (SELECT DISTINCT ON (v.id) v.id,v.company_id,p.id AS policy_id,` + since + ` AS since,p.retention_period_days AS days
-		FROM document_versions v JOIN documents d ON d.id=v.document_id JOIN retention_policies p ON p.company_id=v.company_id AND p.active
-			AND (p.classification_ids IS NULL OR v.classification_id=ANY(p.classification_ids)) AND (p.category_ids IS NULL OR d.category_id=ANY(p.category_ids))
+	// policyOf picks one policy for each version: the one that names most, the nearest category first, and then the
+	// one that keeps it longest. One whose time has not begun keeps it longer than any other.
+	policyOf = `paths AS MATERIALIZED (SELECT id,document_category_path(id) AS path FROM document_categories WHERE $1=0 OR company_id=$1),
+		policy_of AS (SELECT DISTINCT ON (v.id) v.id,v.company_id,p.id AS policy_id,` + since + ` AS since,p.retention_period_days AS days
+		FROM document_versions v JOIN documents d ON d.id=v.document_id LEFT JOIN paths c ON c.id=d.category_id JOIN retention_policies p ON p.company_id=v.company_id AND p.active
+			AND (p.classification_ids IS NULL OR v.classification_id=ANY(p.classification_ids)) AND (p.category_ids IS NULL OR c.path && p.category_ids)
 		WHERE v.disposed_at IS NULL AND ($1=0 OR v.company_id=$1) AND ($2=0 OR v.id=$2)
-		ORDER BY v.id,(p.classification_ids IS NOT NULL)::int+(p.category_ids IS NOT NULL)::int DESC,p.retention_period_days DESC,p.id)`
-	// inForce says that version v of document d is used, or on its way there.
-	inForce = `(v.status='UNDER_REVIEW' OR v.status IN ('PUBLISHED','EFFECTIVE') AND d.status<>'ARCHIVED')`
+		ORDER BY v.id,(p.classification_ids IS NOT NULL)::int+(p.category_ids IS NOT NULL)::int DESC,(SELECT MIN(ARRAY_POSITION(c.path,x)) FROM UNNEST(p.category_ids) x) NULLS LAST,` + since + `+p.retention_period_days*INTERVAL '1 day' DESC NULLS FIRST,p.id)`
+	// inForce says that version v of document d is used, or on its way there. An approved one that a newer version
+	// has overtaken is neither.
+	inForce = `(d.status<>'ARCHIVED' AND (v.status IN ('UNDER_REVIEW','PUBLISHED','EFFECTIVE') OR v.status='APPROVED' AND NOT EXISTS (SELECT 1 FROM document_versions n WHERE n.document_id=v.document_id AND n.version_number>v.version_number AND n.status IN ('PUBLISHED','EFFECTIVE'))))`
+	// keptUntil is the day until which version v is kept, by a policy or by a decision.
+	keptUntil = `GREATEST((SELECT MAX(r.expiry_date) FROM document_retention r WHERE r.document_version_id=v.id),v.kept_until::timestamptz)`
 )
 
 // KeepRetention lets the worker propose what is due in the name of system. automatic says that it works out the
@@ -87,18 +99,23 @@ func (s *Service) KeepRetention(system int64, automatic bool) *Service {
 
 // schedule works out until when versions are kept: of one company, or a single version, or of all with 0.
 func (s *Service) schedule(ctx context.Context, tx pgx.Tx, companyID, versionID int64) error {
-	if _, err := tx.Exec(ctx, `WITH `+policyOf+` INSERT INTO document_retention(company_id,document_version_id,policy_id,trigger_date,expiry_date,automatic)
+	// In one statement, so that all of it sees the table as it was. What another policy covers now, or none, is not
+	// kept by the one before any more.
+	added, err := tx.Exec(ctx, `WITH `+policyOf+`, gone AS (DELETE FROM document_retention r USING document_versions v WHERE v.id=r.document_version_id AND v.disposed_at IS NULL AND r.automatic
+			AND ($1=0 OR r.company_id=$1) AND ($2=0 OR r.document_version_id=$2) AND NOT EXISTS (SELECT 1 FROM policy_of p WHERE p.id=r.document_version_id AND p.policy_id=r.policy_id AND p.since IS NOT NULL))
+		INSERT INTO document_retention(company_id,document_version_id,policy_id,trigger_date,expiry_date,automatic)
 		SELECT company_id,id,policy_id,since,since+days*INTERVAL '1 day',TRUE FROM policy_of WHERE since IS NOT NULL
 		ON CONFLICT (document_version_id,policy_id) DO UPDATE SET trigger_date=EXCLUDED.trigger_date,expiry_date=EXCLUDED.expiry_date,status='ACTIVE',calculated_at=NOW()
-		WHERE document_retention.automatic AND (document_retention.trigger_date,document_retention.expiry_date)<>(EXCLUDED.trigger_date,EXCLUDED.expiry_date)`, companyID, versionID); err != nil {
+		WHERE document_retention.automatic AND (document_retention.trigger_date,document_retention.expiry_date)<>(EXCLUDED.trigger_date,EXCLUDED.expiry_date)`, companyID, versionID)
+	if err != nil {
 		return err
 	}
-	// What another policy covers now, or none, is not kept by this one any more.
-	if _, err := tx.Exec(ctx, `WITH `+policyOf+` DELETE FROM document_retention r USING document_versions v WHERE v.id=r.document_version_id AND v.disposed_at IS NULL AND r.automatic AND r.kept_until IS NULL
-		AND ($1=0 OR r.company_id=$1) AND ($2=0 OR r.document_version_id=$2) AND NOT EXISTS (SELECT 1 FROM policy_of b WHERE b.id=r.document_version_id AND b.policy_id=r.policy_id AND b.since IS NOT NULL)`, companyID, versionID); err != nil {
-		return err
+	if added.RowsAffected() > 10000 { // or the database plans what follows for the few rows that it knows of
+		if _, err := tx.Exec(ctx, `ANALYZE document_retention`); err != nil {
+			return err
+		}
 	}
-	_, err := tx.Exec(ctx, `UPDATE disposition_requests q SET status='WITHDRAWN',decided_at=NOW(),decision_note='Kebijakannya berubah / The policy has changed'
+	_, err = tx.Exec(ctx, `UPDATE disposition_requests q SET status='WITHDRAWN',decided_at=NOW(),decision_note='Kebijakannya berubah / The policy has changed'
 		WHERE q.status='PENDING' AND q.policy_id IS NOT NULL AND ($1=0 OR q.company_id=$1) AND ($2=0 OR q.document_version_id=$2)
 			AND NOT EXISTS (SELECT 1 FROM document_retention r WHERE r.document_version_id=q.document_version_id AND r.policy_id=q.policy_id AND r.status='EXPIRED')`, companyID, versionID)
 	return err
@@ -140,10 +157,11 @@ func (s *Service) propose(ctx context.Context, tx pgx.Tx) error {
 		return errors.New("documents: no system user for proposals")
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO disposition_requests(company_id,document_version_id,requested_by,reason,policy_id)
-		SELECT DISTINCT ON (v.id) r.company_id,v.id,$1::bigint,'Masa simpan berakhir / Retention ended: '||p.name,p.id
+		SELECT DISTINCT ON (v.id) r.company_id,v.id,$1::bigint,FORMAT('Masa simpan berakhir: %1$s / Retention ended: %1$s',REPLACE(p.name,' / ',', ')),p.id
 		FROM document_retention r JOIN retention_policies p ON p.id=r.policy_id JOIN document_versions v ON v.id=r.document_version_id JOIN documents d ON d.id=v.document_id
-		WHERE r.status='ACTIVE' AND r.expiry_date<=NOW() AND p.active AND v.disposed_at IS NULL AND NOT `+inForce+` AND NOT document_version_held(v.id)
-			AND NOT EXISTS (SELECT 1 FROM document_retention k WHERE k.document_version_id=v.id AND (k.kept_until>CURRENT_DATE OR k.status='ACTIVE' AND k.expiry_date>NOW()))
+		WHERE r.status='ACTIVE' AND r.expiry_date<=NOW() AND p.active AND v.disposed_at IS NULL AND (v.kept_until IS NULL OR v.kept_until<=CURRENT_DATE) AND NOT `+inForce+`
+			AND NOT EXISTS (SELECT 1 FROM document_retention k WHERE k.document_version_id=v.id AND k.expiry_date>NOW())
+			AND (NOT EXISTS (SELECT 1 FROM legal_holds h WHERE h.company_id=v.company_id AND h.status='ACTIVE') OR NOT document_version_held(v.id))
 			AND NOT EXISTS (SELECT 1 FROM disposition_requests q WHERE q.document_version_id=v.id AND q.status IN ('PENDING','APPROVED'))
 		ORDER BY v.id,r.expiry_date DESC ON CONFLICT DO NOTHING`, s.system); err != nil {
 		return err
@@ -165,8 +183,7 @@ func (s *Service) ProcessRetentionAndDispositions(ctx context.Context) error {
 	return errors.Join(err, s.ExecuteApprovedDispositions(ctx))
 }
 
-// ExecuteApprovedDispositions disposes of what somebody has approved. One that fails, or that a hold covers since, is
-// tried again the next time.
+// ExecuteApprovedDispositions disposes of what somebody has approved. One that fails is tried again the next time.
 func (s *Service) ExecuteApprovedDispositions(ctx context.Context) error {
 	rows, err := s.repo.pool.Query(ctx, `SELECT id FROM disposition_requests WHERE status='APPROVED' ORDER BY executed_at NULLS FIRST,id LIMIT 500`)
 	if err != nil {
@@ -182,9 +199,7 @@ func (s *Service) ExecuteApprovedDispositions(ctx context.Context) error {
 		if err == nil {
 			continue
 		}
-		if !errors.Is(err, ErrHeld) {
-			failures = append(failures, fmt.Errorf("disposition %d: %w", id, err))
-		}
+		failures = append(failures, fmt.Errorf("disposition %d: %w", id, err))
 		// executed_at says when it was tried last, so that one that fails does not keep the others waiting.
 		if _, noted := s.repo.pool.Exec(context.WithoutCancel(ctx), `UPDATE disposition_requests SET error_message=$2,executed_at=NOW() WHERE id=$1 AND status='APPROVED'`, id, shared.UserSafeMessage(err)); noted != nil {
 			failures = append(failures, noted)
@@ -199,8 +214,15 @@ func oneAtATime(ctx context.Context, tx pgx.Tx, companyID int64) error {
 	return err
 }
 
+// backToDecision asks again about disposals that were approved before something changed.
+func backToDecision(ctx context.Context, tx pgx.Tx, companyID, only int64, why string) error {
+	_, err := tx.Exec(ctx, `UPDATE disposition_requests SET status='PENDING',approved_by=NULL,approved_at=NULL,decided_by=NULL,decided_at=NULL,decision_note=NULL,error_message=$3
+		WHERE status='APPROVED' AND company_id=$1 AND ($2=0 OR id=$2) AND ($2<>0 OR document_version_held(document_version_id))`, companyID, only, why)
+	return err
+}
+
 // dispose removes the file of a version and the text that was read from it. The row of the version stays, with what
-// the file was. The file goes first: if anything fails afterwards the next run finds none, which is as good.
+// the file was. The file goes first: if anything fails afterwards the next run finds none, and says so.
 func (s *Service) dispose(ctx context.Context, request int64) error {
 	return pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
 		var companyID, versionID int64
@@ -208,6 +230,10 @@ func (s *Service) dispose(ctx context.Context, request int64) error {
 			return err
 		}
 		if err := oneAtATime(ctx, tx, companyID); err != nil {
+			return err
+		}
+		// The document first, as for publishing: nobody brings it back while its file goes.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM documents d JOIN document_versions v ON v.document_id=d.id WHERE v.id=$1 FOR UPDATE OF d`, versionID); err != nil {
 			return err
 		}
 		var documentID, blob, size, actor int64
@@ -223,17 +249,23 @@ func (s *Service) dispose(ctx context.Context, request int64) error {
 		case !approved:
 			return nil
 		case held:
-			return ErrHeld
-		case used: // somebody has brought the document back
+			return backToDecision(ctx, tx, companyID, request, underHold)
+		case used: // somebody has brought the document back; once it is out of use again it can be proposed again
+			if _, err := tx.Exec(ctx, `UPDATE document_retention SET status='ACTIVE' WHERE document_version_id=$1 AND status='EXPIRED'`, versionID); err != nil {
+				return err
+			}
 			_, err := tx.Exec(ctx, `UPDATE disposition_requests SET status='WITHDRAWN',decision_note=CONCAT_WS(' · ',decision_note,'Versinya berlaku lagi / The version is in force again') WHERE id=$1`, request)
 			return err
 		}
+		found := false
 		if !gone && !others && key != "" {
 			if s.storage == nil {
 				return errors.New("documents: document storage is not configured")
 			}
 			var missing storage.ErrNotFound
-			if err := s.storage.Delete(ctx, key); err != nil && !errors.As(err, &missing) {
+			if err := s.storage.Delete(ctx, key); err == nil {
+				found = true
+			} else if !errors.As(err, &missing) {
 				return err
 			}
 		}
@@ -250,7 +282,7 @@ func (s *Service) dispose(ctx context.Context, request int64) error {
 		if s.system > 0 {
 			by = s.system
 		}
-		evidence, err := json.Marshal(map[string]any{"blob_id": blob, "sha256": checksum, "size_bytes": size, "file_deleted": !others, "used_by_other_versions": others})
+		evidence, err := json.Marshal(map[string]any{"blob_id": blob, "sha256": checksum, "size_bytes": size, "file_deleted": found, "file_missing": !others && !gone && !found, "used_by_other_versions": others})
 		if err != nil {
 			return err
 		}
@@ -260,6 +292,8 @@ func (s *Service) dispose(ctx context.Context, request int64) error {
 		return s.recordTx(ctx, tx, actor, "documents.disposed", companyID, documentID, map[string]any{"version_id": versionID, "request_id": request, "sha256": checksum})
 	})
 }
+
+const underHold = "Ditahan setelah disetujui; putuskan lagi / Put on hold after the approval; decide again"
 
 // Policy says how long versions of some documents are kept.
 type Policy struct {
@@ -358,6 +392,9 @@ func (s *Service) PlaceHold(ctx context.Context, companyID, actorID int64, name,
 		if err != nil {
 			return err
 		}
+		if err := backToDecision(ctx, tx, companyID, 0, underHold); err != nil {
+			return err
+		}
 		return s.recordAs(ctx, tx, actorID, "documents.hold.placed", "legal_hold", companyID, hold, map[string]any{"name": name, "scope": scope, "why": why})
 	})
 }
@@ -379,8 +416,9 @@ func (s *Service) ReleaseHold(ctx context.Context, companyID, actorID, id int64,
 	})
 }
 
-// Propose asks to dispose of a version that no policy has brought up. Somebody else decides.
-func (s *Service) Propose(ctx context.Context, companyID, actorID, versionID int64, why string) error {
+// Propose asks to dispose of a version that no policy has brought up. Somebody else decides. early says that it is
+// meant to go before a policy or a decision lets it.
+func (s *Service) Propose(ctx context.Context, companyID, actorID, versionID int64, why string, early bool) error {
 	if why = strings.TrimSpace(why); why == "" {
 		return ErrReasonMissing
 	}
@@ -388,6 +426,13 @@ func (s *Service) Propose(ctx context.Context, companyID, actorID, versionID int
 		documentID, err := s.disposable(ctx, tx, companyID, versionID)
 		if err != nil {
 			return err
+		}
+		var kept bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(`+keptUntil+`>NOW(),FALSE) FROM document_versions v WHERE v.id=$1`, versionID).Scan(&kept); err != nil {
+			return err
+		}
+		if kept && !early {
+			return ErrKept
 		}
 		done, err := tx.Exec(ctx, `INSERT INTO disposition_requests(company_id,document_version_id,requested_by,reason)
 			SELECT $1,$2,$3,$4 WHERE NOT EXISTS (SELECT 1 FROM disposition_requests WHERE document_version_id=$2 AND status IN ('PENDING','APPROVED'))`, companyID, versionID, actorID, why)
@@ -397,7 +442,7 @@ func (s *Service) Propose(ctx context.Context, companyID, actorID, versionID int
 		if done.RowsAffected() == 0 {
 			return ErrProposed
 		}
-		return s.recordTx(ctx, tx, actorID, "documents.disposal.proposed", companyID, documentID, map[string]any{"version_id": versionID, "why": why})
+		return s.recordTx(ctx, tx, actorID, "documents.disposal.proposed", companyID, documentID, map[string]any{"version_id": versionID, "why": why, "earlier_than_kept": kept})
 	})
 }
 
@@ -420,43 +465,98 @@ func (s *Service) disposable(ctx context.Context, tx pgx.Tx, companyID, versionI
 	return documentID, nil
 }
 
-// Decide approves the disposal of a version, or keeps it until a day. Whoever proposed it does not decide.
-func (s *Service) Decide(ctx context.Context, companyID, actorID, request int64, approve bool, note string, until time.Time) error {
+// DecisionError names the version that a decision was refused for.
+type DecisionError struct {
+	Version string
+	Err     error
+}
+
+func (e *DecisionError) Error() string { return e.Version + ": " + e.Err.Error() }
+func (e *DecisionError) Unwrap() error { return e.Err }
+
+// Decide approves the disposal of some versions, or keeps them until a day: all of them or none. Whoever proposed one
+// does not decide it.
+func (s *Service) Decide(ctx context.Context, companyID, actorID int64, requests []int64, approve bool, note string, until time.Time) error {
 	note = strings.TrimSpace(note)
 	switch {
+	case len(requests) == 0:
+		return ErrNothingChosen
 	case !approve && note == "":
 		return ErrReasonMissing
 	case !approve && !until.After(shared.BusinessToday()):
 		return ErrKeepUntil
 	}
+	requests = slices.Clone(requests)
+	slices.Sort(requests)
 	return pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
-		var versionID, proposer int64
-		var policy *int64
-		var status string
-		err := tx.QueryRow(ctx, `SELECT document_version_id,requested_by,policy_id,status FROM disposition_requests WHERE id=$1 AND company_id=$2 FOR UPDATE`, request, companyID).Scan(&versionID, &proposer, &policy, &status)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			return ErrDocumentVersionNotFound
-		case err != nil:
+		if err := oneAtATime(ctx, tx, companyID); err != nil {
 			return err
-		case status != "PENDING":
-			return ErrDecided
-		case policy == nil && proposer == actorID:
-			return ErrOwnProposal
 		}
-		action, state := "documents.disposal.refused", "REJECTED"
-		if approve {
-			if _, err := s.disposable(ctx, tx, companyID, versionID); err != nil {
+		for _, request := range slices.Compact(requests) {
+			if err := s.decide(ctx, tx, companyID, actorID, request, approve, note, until); err != nil {
 				return err
 			}
-			action, state = "documents.disposal.approved", "APPROVED"
-		} else if _, err := tx.Exec(ctx, `UPDATE document_retention SET kept_until=$2,status='ACTIVE' WHERE document_version_id=$1`, versionID, until); err != nil {
+		}
+		return nil
+	})
+}
+
+func (s *Service) decide(ctx context.Context, tx pgx.Tx, companyID, actorID, request int64, approve bool, note string, until time.Time) error {
+	var versionID, proposer int64
+	var policy *int64
+	var status, name string
+	err := tx.QueryRow(ctx, `SELECT q.document_version_id,q.requested_by,q.policy_id,q.status,d.document_number||' v'||v.version_number FROM disposition_requests q JOIN document_versions v ON v.id=q.document_version_id JOIN documents d ON d.id=v.document_id WHERE q.id=$1 AND q.company_id=$2 FOR UPDATE OF q`, request, companyID).Scan(&versionID, &proposer, &policy, &status, &name)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ErrDocumentVersionNotFound
+	case err != nil:
+		return err
+	case status != "PENDING":
+		return &DecisionError{name, ErrDecided}
+	case policy == nil && proposer == actorID:
+		return &DecisionError{name, ErrOwnProposal}
+	}
+	action, state := "documents.disposal.refused", "REJECTED"
+	if approve {
+		if _, err := s.disposable(ctx, tx, companyID, versionID); err != nil {
+			return &DecisionError{name, err}
+		}
+		action, state = "documents.disposal.approved", "APPROVED"
+	} else {
+		if _, err := tx.Exec(ctx, `UPDATE document_versions SET kept_until=$2 WHERE id=$1`, versionID, until); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE disposition_requests SET status=$2::text,decided_by=$3::bigint,decided_at=NOW(),decision_note=NULLIF($4,''),approved_by=CASE WHEN $2::text='APPROVED' THEN $3::bigint END,approved_at=CASE WHEN $2::text='APPROVED' THEN NOW() END WHERE id=$1`, request, state, actorID, note); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE document_retention SET status='ACTIVE' WHERE document_version_id=$1 AND status='EXPIRED'`, versionID); err != nil {
 			return err
 		}
-		return s.recordAs(ctx, tx, actorID, action, "disposition_request", companyID, request, map[string]any{"version_id": versionID, "note": note})
+	}
+	if _, err := tx.Exec(ctx, `UPDATE disposition_requests SET status=$2::text,decided_by=$3::bigint,decided_at=NOW(),decision_note=NULLIF($4,''),error_message=NULL,approved_by=CASE WHEN $2::text='APPROVED' THEN $3::bigint END,approved_at=CASE WHEN $2::text='APPROVED' THEN NOW() END WHERE id=$1`, request, state, actorID, note); err != nil {
+		return err
+	}
+	return s.recordAs(ctx, tx, actorID, action, "disposition_request", companyID, request, map[string]any{"version_id": versionID, "note": note})
+}
+
+// Reopen takes an approval back, as long as the file is there.
+func (s *Service) Reopen(ctx context.Context, companyID, actorID, request int64) error {
+	return pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
+		if err := oneAtATime(ctx, tx, companyID); err != nil {
+			return err
+		}
+		var approved bool
+		err := tx.QueryRow(ctx, `SELECT status='APPROVED' FROM disposition_requests WHERE id=$1 AND company_id=$2 FOR UPDATE`, request, companyID).Scan(&approved)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrDocumentVersionNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !approved {
+			return ErrNotApproved
+		}
+		if err := backToDecision(ctx, tx, companyID, request, ""); err != nil {
+			return err
+		}
+		return s.recordAs(ctx, tx, actorID, "documents.disposal.reopened", "disposition_request", companyID, request, nil)
 	})
 }
 
@@ -466,45 +566,68 @@ func (s *Service) recordAs(ctx context.Context, tx pgx.Tx, actorID int64, action
 
 // Disposal is a proposal to dispose of a version, or what became of it.
 type Disposal struct {
-	ID, DocumentID           int64
-	Number, Title            string
-	Version                  int
-	Reason, By, Status       string
-	At                       time.Time
-	Held, Own                bool
-	DecidedBy, Note, Problem string
-	DecidedAt, ExecutedAt    *time.Time
+	ID, DocumentID        int64
+	Number, Title         string
+	Version               int
+	Reason, By, Status    string
+	At                    time.Time
+	Held, Own             bool
+	DecidedBy, Note       string
+	Problem               string
+	DecidedAt, ExecutedAt *time.Time
+	Until                 *time.Time // still kept until then
+	Uses                  string     // what else refers to the document
+	Missing               bool       // there was no file when it was to be deleted
 }
 
 // Governance is the page of retention, holds and disposal.
 type Governance struct {
-	Open, Done []Disposal
-	Holds      []Hold
-	Policies   []Policy
+	Open, Approved, Done     []Disposal
+	Waiting, WaitingForNight int
+	Newer, Older             int
+	More                     bool
+	Holds                    []Hold
+	Policies                 []Policy
 }
 
-// Governance reads it.
-func (s *Service) Governance(ctx context.Context, companyID, viewerID int64) (g Governance, err error) {
-	const disposals = ` q.id,d.id,d.document_number,d.title,v.version_number,q.reason,CASE WHEN q.policy_id IS NULL THEN COALESCE(NULLIF(u.name,''),u.email) ELSE '' END,q.status,q.created_at,q.status IN ('PENDING','APPROVED') AND document_version_held(v.id),q.policy_id IS NULL AND q.requested_by=$2,
-			COALESCE(NULLIF(b.name,''),b.email,''),COALESCE(q.decision_note,''),COALESCE(q.error_message,''),q.decided_at,CASE WHEN q.status='EXECUTED' THEN q.executed_at END
+const proposalsPerPage = 100
+
+// Governance reads it, with one page of the proposals.
+func (s *Service) Governance(ctx context.Context, companyID, viewerID int64, page int) (g Governance, err error) {
+	page = min(max(page, 1), 100000)
+	g.Newer, g.Older = page-1, page+1
+	if err := s.repo.pool.QueryRow(ctx, `SELECT COUNT(*) FILTER (WHERE status='PENDING')::int,COUNT(*) FILTER (WHERE status='APPROVED')::int FROM disposition_requests WHERE company_id=$1 AND status IN ('PENDING','APPROVED')`, companyID).Scan(&g.Waiting, &g.WaitingForNight); err != nil {
+		return g, err
+	}
+	const disposals = ` q.id,d.id,d.document_number,d.title,v.version_number,q.reason,CASE WHEN q.policy_id IS NULL THEN COALESCE(NULLIF(u.name,''),u.email) ELSE '' END,q.status,q.created_at,q.status='PENDING' AND document_version_held(v.id),q.policy_id IS NULL AND q.requested_by=$2,
+			COALESCE(NULLIF(b.name,''),b.email,''),COALESCE(q.decision_note,''),COALESCE(q.error_message,''),q.decided_at,CASE WHEN q.status='EXECUTED' THEN q.executed_at END,(SELECT x.until FROM (SELECT ` + keptUntil + ` AS until) x WHERE x.until>NOW() AND v.disposed_at IS NULL),
+			CONCAT_WS(', ',(SELECT 'Klaim biaya / Expense claim '||STRING_AGG(e.id::text,', ') FROM hr_expense_claims e WHERE e.document_id=d.id HAVING COUNT(*)>0),(SELECT STRING_AGG(l.target_module||' '||l.target_id,', ') FROM document_links l WHERE l.document_version_id=v.id)),COALESCE((q.execution_evidence->>'file_missing')::boolean,FALSE)
 		FROM disposition_requests q JOIN document_versions v ON v.id=q.document_version_id JOIN documents d ON d.id=v.document_id JOIN users u ON u.id=q.requested_by LEFT JOIN users b ON b.id=q.decided_by WHERE q.company_id=$1 AND `
-	rows, err := s.repo.pool.Query(ctx, `SELECT`+disposals+`q.status IN ('PENDING','APPROVED') ORDER BY q.status DESC,q.id LIMIT 200`, companyID, viewerID)
-	if err != nil {
+	read := func(rows pgx.Rows, err error) ([]Disposal, error) {
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowToStructByPos[Disposal])
+	}
+	if g.Open, err = read(s.repo.pool.Query(ctx, `SELECT`+disposals+`q.id IN (SELECT id FROM disposition_requests WHERE company_id=$1 AND status='PENDING' ORDER BY id LIMIT $3 OFFSET $4) ORDER BY q.id`, companyID, viewerID, proposalsPerPage+1, (page-1)*proposalsPerPage)); err != nil {
 		return g, err
 	}
-	if g.Open, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Disposal]); err != nil {
+	if g.More = len(g.Open) > proposalsPerPage; g.More {
+		g.Open = g.Open[:proposalsPerPage]
+	}
+	// Those that failed come first.
+	if g.Approved, err = read(s.repo.pool.Query(ctx, `SELECT`+disposals+`q.status='APPROVED' ORDER BY q.error_message IS NULL,q.id LIMIT 100`, companyID, viewerID)); err != nil {
 		return g, err
 	}
-	if rows, err = s.repo.pool.Query(ctx, `SELECT`+disposals+`q.status NOT IN ('PENDING','APPROVED') ORDER BY COALESCE(q.executed_at,q.decided_at,q.created_at) DESC,q.id DESC LIMIT 50`, companyID, viewerID); err != nil {
+	if g.Done, err = read(s.repo.pool.Query(ctx, `SELECT`+disposals+`q.status NOT IN ('PENDING','APPROVED') ORDER BY COALESCE(q.executed_at,q.decided_at,q.created_at) DESC,q.id DESC LIMIT 50`, companyID, viewerID)); err != nil {
 		return g, err
 	}
-	if g.Done, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Disposal]); err != nil {
-		return g, err
-	}
-	if rows, err = s.repo.pool.Query(ctx, `SELECT h.id,h.name,COALESCE(h.description,''),h.scope_type,COALESCE((SELECT name FROM document_categories WHERE h.scope_type='CATEGORY' AND id=h.scope_id),(SELECT name FROM document_classifications WHERE h.scope_type='CLASSIFICATION' AND id=h.scope_id),(SELECT document_number||' '||title FROM documents WHERE h.scope_type='DOCUMENT' AND id=h.scope_id),''),
-			COALESCE(NULLIF(u.name,''),u.email),h.issued_at,h.status='ACTIVE',CASE WHEN h.status='ACTIVE' THEN (SELECT COUNT(*) FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE v.company_id=h.company_id AND v.disposed_at IS NULL AND (h.scope_type IN ('COMPANY','ALL') OR h.scope_type='DOCUMENT' AND h.scope_id=d.id OR h.scope_type='DOCUMENT_VERSION' AND h.scope_id=v.id OR h.scope_type='CATEGORY' AND h.scope_id=d.category_id OR h.scope_type='CLASSIFICATION' AND h.scope_id IN (v.classification_id,d.classification_id))) ELSE 0 END::int,
+	rows, err := s.repo.pool.Query(ctx, `SELECT h.id,h.name,COALESCE(h.description,''),h.scope_type,COALESCE((SELECT name FROM document_categories WHERE h.scope_type='CATEGORY' AND id=h.scope_id),(SELECT name FROM document_classifications WHERE h.scope_type='CLASSIFICATION' AND id=h.scope_id),(SELECT document_number||' '||title FROM documents WHERE h.scope_type='DOCUMENT' AND id=h.scope_id),''),
+			COALESCE(NULLIF(u.name,''),u.email),h.issued_at,h.status='ACTIVE',CASE WHEN h.status='ACTIVE' THEN (SELECT COUNT(*) FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE v.company_id=h.company_id AND v.disposed_at IS NULL AND (h.scope_type IN ('COMPANY','ALL') OR h.scope_type='DOCUMENT' AND h.scope_id=d.id OR h.scope_type='DOCUMENT_VERSION' AND h.scope_id=v.id
+				OR h.scope_type='CATEGORY' AND d.category_id IN (SELECT c.id FROM document_categories c WHERE c.company_id=h.company_id AND h.scope_id=ANY(document_category_path(c.id))) OR h.scope_type='CLASSIFICATION' AND h.scope_id IN (v.classification_id,d.classification_id))) ELSE 0 END::int,
 			COALESCE(NULLIF(r.name,''),r.email,''),COALESCE(h.released_reason,''),h.released_at
-		FROM legal_holds h JOIN users u ON u.id=h.issued_by LEFT JOIN users r ON r.id=h.released_by WHERE h.company_id=$1 ORDER BY h.status,h.id DESC LIMIT 100`, companyID); err != nil {
+		FROM legal_holds h JOIN users u ON u.id=h.issued_by LEFT JOIN users r ON r.id=h.released_by WHERE h.company_id=$1 ORDER BY h.status,h.id DESC LIMIT 100`, companyID)
+	if err != nil {
 		return g, err
 	}
 	if g.Holds, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Hold]); err != nil {
@@ -525,20 +648,23 @@ type Fate struct {
 	Held, Proposed bool
 	Disposed       *time.Time
 	Disposable     bool
+	Early          bool   // it is still to be kept
+	Waits          string // the policy that keeps it and whose time has not begun
 }
 
 // Fates returns that of each version of a document.
 func (s *Service) Fates(ctx context.Context, companyID, documentID int64) (map[int64]Fate, error) {
-	rows, err := s.repo.pool.Query(ctx, `SELECT v.id,(SELECT MAX(GREATEST(r.expiry_date,r.kept_until::timestamptz)) FROM document_retention r WHERE r.document_version_id=v.id),document_version_held(v.id),
-			EXISTS (SELECT 1 FROM disposition_requests q WHERE q.document_version_id=v.id AND q.status IN ('PENDING','APPROVED')),v.disposed_at,NOT `+inForce+`
-		FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE v.document_id=$1 AND v.company_id=$2`, documentID, companyID)
+	rows, err := s.repo.pool.Query(ctx, `WITH `+policyOf+` SELECT v.id,`+keptUntil+`,document_version_held(v.id),
+			EXISTS (SELECT 1 FROM disposition_requests q WHERE q.document_version_id=v.id AND q.status IN ('PENDING','APPROVED')),v.disposed_at,NOT `+inForce+`,COALESCE(`+keptUntil+`>NOW(),FALSE),
+			COALESCE((SELECT p.name FROM policy_of o JOIN retention_policies p ON p.id=o.policy_id WHERE o.id=v.id AND o.since IS NULL),'')
+		FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE v.document_id=$3 AND v.company_id=$1`, companyID, int64(0), documentID)
 	if err != nil {
 		return nil, err
 	}
 	out := map[int64]Fate{}
 	var id int64
 	var f Fate
-	_, err = pgx.ForEachRow(rows, []any{&id, &f.Until, &f.Held, &f.Proposed, &f.Disposed, &f.Disposable}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&id, &f.Until, &f.Held, &f.Proposed, &f.Disposed, &f.Disposable, &f.Early, &f.Waits}, func() error {
 		out[id] = f
 		return nil
 	})

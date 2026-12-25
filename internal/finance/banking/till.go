@@ -33,6 +33,7 @@ var (
 	ErrUndone       = errors.New("banking: settlement was taken back before")
 	ErrWhy          = errors.New("banking: reason is required")
 	ErrArrivalDay   = errors.New("banking: money arrives after it was taken and not in the future")
+	ErrUndoDay      = errors.New("banking: an arrival is taken back after it was booked and not in the future")
 )
 
 func init() {
@@ -43,6 +44,7 @@ func init() {
 		ErrUndone:       "Penerimaan ini sudah dibatalkan / This settlement was taken back before",
 		ErrWhy:          "Tulis alasannya / Enter the reason",
 		ErrArrivalDay:   "Tanggal masuk tidak boleh sebelum hari penjualan yang dipilih atau setelah hari ini / The day of arrival is not before a chosen day of sale, nor after today",
+		ErrUndoDay:      "Pilih tanggal sejak uangnya dibukukan sampai hari ini / Choose a day from that on which it was booked until today",
 	} {
 		shared.RegisterUserSafeMessage(err, text)
 	}
@@ -365,6 +367,9 @@ func (s *Service) Unsettle(ctx context.Context, actor Actor, id int64, day time.
 	if day.IsZero() {
 		return ErrDate
 	}
+	if day.After(shared.BusinessToday()) {
+		return ErrUndoDay
+	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var request uuid.UUID
 		var bank *int64
@@ -390,7 +395,7 @@ func (s *Service) Unsettle(ctx context.Context, actor Actor, id int64, day time.
 				return err
 			}
 			if day.Before(posted) {
-				return ErrDate
+				return ErrUndoDay
 			}
 			period, err := OpenPeriod(ctx, tx, actor.CompanyID, day)
 			if err != nil {

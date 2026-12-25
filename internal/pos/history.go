@@ -136,7 +136,8 @@ func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	if session.Closed == nil { // the cashier counts before anybody can tell them
+	open := session.Closed == nil
+	if open { // the cashier counts before anybody can tell them
 		money = slices.DeleteFunc(money, func(m MethodRow) bool { return m.Method == "CASH" })
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
@@ -154,7 +155,7 @@ func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
 	if session.Closed != nil {
 		day = shared.BusinessDate(*session.Closed)
 	}
-	h.page(w, r, c, "pages/pos/session.html", "Sesi kasir / Till session", map[string]any{"Session": session, "Money": money, "Tickets": tickets, "Day": day, "Newer": page - 1, "Older": page + 1, "More": more})
+	h.page(w, r, c, "pages/pos/session.html", "Sesi kasir / Till session", map[string]any{"Session": session, "Money": money, "Open": open, "Tickets": tickets, "Day": day, "Newer": page - 1, "Older": page + 1, "More": more})
 }
 
 // TicketRow is a ticket in a list.

@@ -20,7 +20,7 @@ func TestServiceRejectsInvalidRequestsWithoutRepository(t *testing.T) {
 		{"retention", func() error { return svc.ApplyRetention(ctx, 0) }},
 		{"retention policy", func() error { return svc.AddPolicy(ctx, 1, 1, Policy{Code: "x y"}) }},
 		{"legal hold", func() error { return svc.PlaceHold(ctx, 1, 1, "", "why", "COMPANY", "") }},
-		{"disposal", func() error { return svc.Propose(ctx, 1, 1, 1, " ") }},
+		{"disposal", func() error { return svc.Propose(ctx, 1, 1, 1, " ", false) }},
 		{"OCR", func() error { return svc.ProcessOCR(ctx, 0) }},
 		{"collaboration session", func() error { _, err := svc.CreateCollaborationSession(ctx, CollaborationSession{}); return err }},
 		{"collaboration change", func() error { _, err := svc.RecordCollaborationChange(ctx, CollaborationChange{}); return err }},

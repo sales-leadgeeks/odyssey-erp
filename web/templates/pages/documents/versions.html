@@ -21,7 +21,8 @@
             {{ with .Decision }}<p class="text-sm"><span>Keputusan / Decision</span>: {{ . }}</p>{{ end }}
             {{ with .Signatures }}<p class="text-sm"><span>Ditandatangani / Signed</span>: {{ . }}</p>{{ end }}
             {{ if $fate.Disposed }}<p class="text-sm"><span>Dimusnahkan / Disposed of</span>: {{ formatDate $fate.Disposed }}</p>
-            {{ else if $fate.Until }}<p class="text-sm"><span>Disimpan sampai / Kept until</span>: {{ formatDate $fate.Until }}</p>{{ end }}
+            {{ else if $fate.Until }}<p class="text-sm"><span>Disimpan sampai / Kept until</span>: {{ formatDate $fate.Until }}</p>
+            {{ else if $fate.Waits }}<p class="text-sm"><span>Disimpan tanpa batas dahulu; kejadian yang dihitung kebijakan ini belum ada / Kept without an end for now; what this policy counts from has not happened</span>: <span data-verbatim>{{ $fate.Waits }}</span></p>{{ end }}
             {{ if $fate.Held }}<p class="text-sm"><span class="badge badge--warning">Ditahan untuk kepentingan hukum / Legal hold</span></p>{{ end }}
             <div class="button-group mt-4">
                 {{ if not $fate.Disposed }}<a class="btn btn--secondary btn--sm" href="{{ $version }}/download">Unduh / Download</a>{{ end }}
@@ -43,6 +44,7 @@
             {{ else }}<details class="mt-4"><summary>Usulkan pemusnahan / Propose its disposal</summary><form class="form-grid" action="/documents/control/{{ $doc.ID }}/versions/{{ .ID }}/dispose" method="post">
                 <input type="hidden" name="csrf_token" value="{{ $csrf }}">
                 <label class="form-group"><span class="form-label">Alasan / Reason</span><input class="form-input" name="reason" maxlength="500" required></label>
+                {{ if $fate.Early }}<div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="early" value="1"><span>Lebih awal daripada batas simpannya / Earlier than it may go by itself</span></label></div>{{ end }}
                 <div class="form-group form-group--actions"><button class="btn btn--secondary btn--sm" type="submit">Usulkan / Propose</button></div>
             </form></details>{{ end }}{{ end }}
             {{ if and (eq .Status "UNDER_REVIEW") .StepID $may.Review (not $archived) }}

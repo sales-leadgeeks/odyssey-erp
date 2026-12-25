@@ -159,7 +159,9 @@ and withholding slips the official templates are needed first (backlog F-82).
   bank until somebody records what the bank paid out (decision 110).
 - Documents are kept without an end until somebody enters policies on `/documents/control/retention`. How long
   papers have to be kept is for the owner and a lawyer to say; one person with `documents.admin` decides about what a
-  policy proposes (decisions 113 and 114). Backups keep what was disposed of until they are deleted themselves.
+  policy proposes (decisions 113 and 114). Backups keep what was disposed of until they are deleted themselves. One administrator can
+  add a policy and decide what it proposes; say whether that should take two people. What an earlier release gave
+  up (`FAILED`) is proposed again in the first night after the upgrade.
 - Money that customers pay online for an invoice that is settled or voided is kept for them as unused
   money, and a refund by the provider opens the invoice again (decisions 107 and 108).
 - Days begin at midnight in Jakarta everywhere, whatever the timezone of the server (decision 109).

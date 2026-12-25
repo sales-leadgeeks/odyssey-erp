@@ -335,6 +335,7 @@ var recordForms = []recordForm{
 		"category_id":       ownedBy("document_categories"),
 		"classification_id": ownedBy("document_classifications"),
 		"parent_id":         ownedBy("document_categories"),
+		"request_id":        ownedBy("disposition_requests"),
 		"session_id":        ownedBy("doc_collaboration_sessions"),
 		"step_id":           ownedBy("document_review_steps"),
 		"version_id":        ownedBy("document_versions"),

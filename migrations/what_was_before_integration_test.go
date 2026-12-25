@@ -8,7 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRangesBeforeAndAfter000209: a range that was stopped early gets the digits of the numbers that it gave out.
+// TestRangesBeforeAndAfter000209: a range that was stopped early gets the digits of the numbers that it gave out, and
+// a rule that ends where the next begins goes on as long as those after it when they are taken back.
 func TestRangesBeforeAndAfter000209(t *testing.T) {
 	const name = "000209_what_was_before"
 	tx, run := rewind(t, name)
@@ -40,7 +41,25 @@ func TestRangesBeforeAndAfter000209(t *testing.T) {
 		require.NoError(t, tx.QueryRow(t.Context(), `SELECT digits FROM tax_invoice_number_ranges WHERE id=$1`, id).Scan(&out))
 		return out
 	}
+	// Three rules after another, and one with a gap before it.
+	rule := func(code, from, until string) int64 {
+		return id(`INSERT INTO tax_rule_versions(rule_kind,version_code,effective_from,effective_to,source_url,source_checksum,created_by,reviewed_by,reviewed_at) VALUES('WITHHOLDING',$1,$2::date,NULLIF($3,'')::date,'x','x',$4,$4,NOW()) RETURNING id`, code, from, until, user)
+	}
+	rules := []int64{rule("WB1", "1990-01-01", "1990-12-31"), rule("WB2", "1991-01-01", "1991-12-31"), rule("WB3", "1992-01-01", "1994-12-31"), rule("WB4", "1995-02-01", "1995-12-31")}
+	ended := func(id int64) (by int64, until string) {
+		t.Helper()
+		require.NoError(t, tx.QueryRow(t.Context(), `SELECT COALESCE(shortened_by,0),COALESCE(planned_to::text,'-') FROM tax_rule_versions WHERE id=$1`, id).Scan(&by, &until))
+		return by, until
+	}
 	require.NoError(t, run(name+".up.sql"))
+	for i, want := range []struct {
+		by    int64
+		until string
+	}{{rules[1], "1994-12-31"}, {rules[2], "1994-12-31"}, {0, "-"}, {0, "-"}} {
+		by, until := ended(rules[i])
+		require.Equal(t, want.by, by, i)
+		require.Equal(t, want.until, until, i)
+	}
 	require.Equal(t, []int{5, 5, 1}, []int{digits(whole), digits(stopped), digits(other)})
 	require.NoError(t, run(name+".down.sql"))
 	require.NoError(t, run(name+".up.sql"))

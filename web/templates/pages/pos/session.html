@@ -39,8 +39,9 @@
             <div class="table-wrap"><table class="table">
                 <thead><tr><th>Cara bayar / Method</th><th class="numeric-right">Diterima / Taken</th><th class="numeric-right">Dikembalikan dari laci ini / Given back out of this drawer</th><th class="numeric-right">Sisa / Left</th></tr></thead>
                 <tbody>{{ range .Data.Money }}<tr><td>{{ template "pos_method" .Method }}</td><td class="numeric-right">{{ formatCurrency $c .Taken }}</td><td class="numeric-right">{{ formatCurrency $c .GivenBack }}</td><td class="numeric-right">{{ formatCurrency $c .Left }}</td></tr>
-                {{ else }}<tr><td colspan="4" class="table-empty">Belum ada pembayaran / No payments yet</td></tr>{{ end }}</tbody>
+                {{ else }}<tr><td colspan="4" class="table-empty">{{ if .Data.Open }}Belum ada pembayaran selain tunai / No payments other than cash yet{{ else }}Tidak ada pembayaran / No payments{{ end }}</td></tr>{{ end }}</tbody>
             </table></div>
+            {{ if .Data.Open }}<p class="text-muted">Uang tunai baru tampil setelah kasir menghitungnya dan sesi ditutup. / Cash is shown once the cashier has counted it and the session is closed.</p>{{ end }}
         </section>
         <section class="card">
             <div class="card__header"><h2 class="card__title">Tiket / Tickets</h2></div>

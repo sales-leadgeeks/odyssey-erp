@@ -2317,7 +2317,6 @@ type DocumentRetention struct {
 	Status            string             `json:"status"`
 	CalculatedAt      pgtype.Timestamptz `json:"calculated_at"`
 	Automatic         bool               `json:"automatic"`
-	KeptUntil         pgtype.Date        `json:"kept_until"`
 }
 
 type DocumentReviewDecision struct {
@@ -2401,6 +2400,7 @@ type DocumentVersion struct {
 	MigrationSourceID     pgtype.Text        `json:"migration_source_id"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	CreatedBy             int64              `json:"created_by"`
+	KeptUntil             pgtype.Date        `json:"kept_until"`
 }
 
 type Driver struct {
