@@ -9,7 +9,7 @@ STATUS: RUNNING
 - **Last green gates:**
   - At the commit of this file: unit tests, 703 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
   - `.autopilot/live.sh`: at `d98407b` migrations up, down to 000146 and up to 000191, seeds twice, `v0.10-core` 501, `v0.11-finance` 597 and `full` 669 route checks.
-- **Open reviews:** stock lots (`d98407b`) and returns to suppliers (the commit of this file). Everything before is approved, or its findings are fixed or in the backlog (F-76, F-77).
+- **Open reviews:** returns to suppliers (`708cb2c`). Stock lots (`d98407b`) are approved with one change to 000191, made in the commit of this file; the rest is in L-27. Everything before is approved, or its findings are fixed or in the backlog (F-76, F-77).
 - **Not run on the latest commits:** race tests, `pdf-release-check`, `production-build-check` as one command, PostgreSQL 17, an upgrade from 000124 with data, CI (it does not run for this branch).
 - **Disk:** the Go build cache grew to 47 GB and filled the disk. `find ~/.cache/go-build -type f -mmin +120 -delete` is safe while tests run.
 - **Environment:** `bash .autopilot/setup.sh && source ~/.odyssey-auto/env.sh`. The host exports AWS credentials; `env.sh` unsets them, never use them.

@@ -210,6 +210,8 @@ func TestLotsAreCountedAndCorrected(t *testing.T) {
 	l.c.quiet()
 	require.Contains(t, count(l.c, late, "6", ""), "more than the stock")
 	require.Contains(t, count(l.c, late, "-1", ""), "must be a number")
+	require.Contains(t, count(l.c, late, "5", "2031-01-03"), "was saved")
+	require.Equal(t, "LATE 5?, NEW 2?; 7", l.lots(l.warehouse), "another date is no count")
 	require.Contains(t, count(l.c, late, "4.5", "2031-01-02"), "was saved")
 	require.Contains(t, count(l.c, fresh, "2.5", ""), "was saved")
 	require.Equal(t, "LATE 4.5, NEW 2.5; 7", l.lots(l.warehouse))
@@ -259,6 +261,7 @@ func TestSerialNumbersSayWhereAPieceIs(t *testing.T) {
 	page := l.c.do(http.MethodGet, fmt.Sprintf("/inventory/lots?product_id=%d", l.product), nil, nil).Body.String()
 	require.Contains(t, page, "Stock that is not clear", "one piece in stock, four numbers")
 	require.Contains(t, page, "SALE"+l.suffix)
+	require.Contains(t, l.c.do(http.MethodGet, "/inventory/lots?search=s3", nil, nil).Body.String(), ">S3</a>", "whatever the product")
 
 	shop := l.httpSuite.warehouse(l.company, "S")
 	say := func(c *sweepClient, what string, movement, place int64, note string, serials ...string) string {
@@ -291,6 +294,7 @@ func TestSerialNumbersSayWhereAPieceIs(t *testing.T) {
 	l.exec(`UPDATE products SET company_id=NULL WHERE id=$1`, l.product)
 	require.ErrorIs(t, receive(l.product, theirs, "D", "S1"), inventory.ErrSerialKnown)
 	require.NoError(t, receive(l.product, l.warehouse, "E", "S1"))
+	require.Equal(t, "← SALE"+l.suffix, l.text(`SELECT note FROM inventory_serials WHERE product_id=$1 AND serial_number='S1'`, l.product), "it was sold before")
 	require.Equal(t, "S1 IN_STOCK, S2 SOLD SALE, S3 VOID USED, S4 IN_STOCK shop", state())
 	l.user("stranger", other, "inventory.view", "inventory.edit")
 	l.user("reader", l.company, "inventory.view")

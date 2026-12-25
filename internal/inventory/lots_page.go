@@ -111,17 +111,19 @@ func (r *Repository) Traces(ctx context.Context, companyID int64, f LotFilter) (
 		stock := numericToFloat(gap.Qty)
 		t.Gaps = append(t.Gaps, TraceGap{StockAndTracesRow: gap, Stock: stock, Loose: fromUnits(max(toUnits(stock), 0) - toUnits(numericToFloat(gap.Lots)))})
 	}
+	if f.ProductID != 0 || f.Search != "" {
+		if t.Serials, err = r.queries.ListSerials(ctx, sqlc.ListSerialsParams{CompanyID: companyID, ProductID: f.ProductID, Search: f.Search}); err != nil {
+			return t, err
+		}
+		if len(t.Serials) > lotRows {
+			t.Serials, t.More = t.Serials[:lotRows], true
+		}
+	}
 	if f.ProductID == 0 {
 		return t, nil
 	}
 	if t.Movements, err = r.queries.LotMovements(ctx, sqlc.LotMovementsParams{CompanyID: companyID, ProductID: f.ProductID, LotNumber: f.Lot}); err != nil {
 		return t, err
-	}
-	if t.Serials, err = r.queries.ListSerials(ctx, sqlc.ListSerialsParams{CompanyID: companyID, ProductID: f.ProductID, Search: f.Search}); err != nil {
-		return t, err
-	}
-	if len(t.Serials) > lotRows {
-		t.Serials, t.More = t.Serials[:lotRows], true
 	}
 	t.Left, err = r.queries.MovementsWithoutSerials(ctx, sqlc.MovementsWithoutSerialsParams{CompanyID: companyID, ProductID: f.ProductID})
 	return t, err

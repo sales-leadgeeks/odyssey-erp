@@ -5,9 +5,9 @@ ALTER TABLE inventory_tx_lines ADD COLUMN lot_assumed BOOLEAN NOT NULL DEFAULT F
 CREATE INDEX idx_inventory_tx_lines_lot ON inventory_tx_lines(lot_id) WHERE lot_id IS NOT NULL;
 ALTER TABLE inventory_adjustment_lines ADD COLUMN lot_number TEXT NOT NULL DEFAULT '', ADD COLUMN expiry_date DATE;
 
--- Lots only grew until now. What they have beyond the stock is taken from them in the order in
--- which goods are taken from now on, from lots on hold last. What is left is an estimate until
--- somebody counts it. The old programs have to be stopped: they would add to lots and take
+-- Lots only grew until now. What they have beyond the stock is taken from them, first from those
+-- that expire first: goods that have expired by now had not when they were sold. Lots on hold come
+-- last. What is left is an estimate until somebody counts it. The old programs have to be stopped: they would add to lots and take
 -- nothing. Pre-check, the products that this concerns:
 --   SELECT l.warehouse_id,l.product_id,SUM(l.qty_on_hand) AS lots,MAX(b.qty) AS stock FROM inventory_lots l
 --   LEFT JOIN inventory_balances b USING (warehouse_id,product_id) GROUP BY 1,2
@@ -26,7 +26,7 @@ WITH surplus AS (
 ), ordered AS (
     SELECT l.id, l.qty_on_hand, s.qty AS surplus,
         SUM(l.qty_on_hand) OVER (PARTITION BY l.warehouse_id, l.product_id ORDER BY EXISTS (SELECT 1 FROM qms_holds h WHERE h.lot_id = l.id AND h.status = 'ACTIVE'),
-            COALESCE(l.expiry_date < CURRENT_DATE, FALSE), l.expiry_date NULLS LAST, l.received_at, l.id) - l.qty_on_hand AS before
+            l.expiry_date NULLS LAST, l.received_at, l.id) - l.qty_on_hand AS before
     FROM inventory_lots l JOIN surplus s ON s.warehouse_id = l.warehouse_id AND s.product_id = l.product_id
 ), corrected AS (
     INSERT INTO inventory_lot_corrections (lot_id, qty_before, qty_after)

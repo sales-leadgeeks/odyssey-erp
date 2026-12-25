@@ -41,7 +41,8 @@ ORDER BY MIN(l.id);
 -- A piece that left can come back, to the company that had it.
 INSERT INTO inventory_serials AS s (product_id, warehouse_id, lot_id, serial_number)
 VALUES (@product_id, @warehouse_id, (SELECT id FROM inventory_lots WHERE product_id = @product_id AND warehouse_id = @warehouse_id AND lot_number = @lot_number::text), @serial_number)
-ON CONFLICT (product_id, serial_number) DO UPDATE SET warehouse_id = EXCLUDED.warehouse_id, lot_id = EXCLUDED.lot_id, status = 'IN_STOCK', received_at = NOW(), left_tx_id = NULL, note = '', updated_at = NOW()
+ON CONFLICT (product_id, serial_number) DO UPDATE SET warehouse_id = EXCLUDED.warehouse_id, lot_id = EXCLUDED.lot_id, status = 'IN_STOCK', received_at = NOW(), left_tx_id = NULL, updated_at = NOW(),
+    note = CONCAT_WS(' ', NULLIF(s.note, ''), (SELECT '← ' || t.code FROM inventory_tx t WHERE t.id = s.left_tx_id))
 WHERE s.status IN ('SOLD', 'VOID') AND (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = s.warehouse_id)
     = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = EXCLUDED.warehouse_id);
 
@@ -81,10 +82,10 @@ ORDER BY t.posted_at DESC, l.id DESC
 LIMIT 200;
 
 -- name: ListSerials :many
-SELECT s.id, s.serial_number, s.status, s.note, w.name AS warehouse_name, COALESCE(o.lot_number, '')::text AS lot_number, COALESCE(t.code, '')::text AS left_with, s.received_at
-FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
+SELECT s.id, s.product_id, p.sku, p.name AS product_name, s.serial_number, s.status, s.note, w.name AS warehouse_name, COALESCE(o.lot_number, '')::text AS lot_number, COALESCE(t.code, '')::text AS left_with, s.received_at
+FROM inventory_serials s JOIN products p ON p.id = s.product_id JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
 LEFT JOIN inventory_lots o ON o.id = s.lot_id LEFT JOIN inventory_tx t ON t.id = s.left_tx_id
-WHERE b.company_id = @company_id AND s.product_id = @product_id AND (@search::text = '' OR POSITION(LOWER(@search::text) IN LOWER(s.serial_number)) > 0)
+WHERE b.company_id = @company_id AND (@product_id::bigint = 0 OR s.product_id = @product_id::bigint) AND (@search::text = '' OR POSITION(LOWER(@search::text) IN LOWER(s.serial_number)) > 0)
 ORDER BY s.status NOT IN ('IN_STOCK', 'RESERVED'), s.updated_at DESC, s.serial_number
 LIMIT 501;
 
@@ -106,7 +107,8 @@ FROM inventory_lots l JOIN warehouses w ON w.id = l.warehouse_id JOIN branches b
 WHERE l.id = @id AND b.company_id = @company_id;
 
 -- name: CountLot :exec
-UPDATE inventory_lots SET qty_on_hand = @qty, expiry_date = @expiry_date, estimated = FALSE, updated_at = NOW() WHERE id = @id;
+-- Whoever only corrects the expiry date has not counted anything.
+UPDATE inventory_lots SET qty_on_hand = @qty, expiry_date = @expiry_date, estimated = estimated AND qty_on_hand = @qty AND expiry_date IS DISTINCT FROM @expiry_date, updated_at = NOW() WHERE id = @id;
 
 -- name: LockSerials :many
 SELECT s.id, s.serial_number, s.status FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id

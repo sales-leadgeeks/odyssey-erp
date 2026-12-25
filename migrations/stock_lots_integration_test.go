@@ -10,7 +10,8 @@ import (
 )
 
 // TestLotsAreReducedToTheStock: lots only grew until 000191. What they have beyond the stock is
-// taken from them, first from what expires first, from held lots last, and the way back restores it.
+// taken from them, first from what expires first, also if it has by now, from held lots last. The
+// way back restores it.
 func TestLotsAreReducedToTheStock(t *testing.T) {
 	const name = "000191_stock_lots"
 	tx, run := rewind(t, name)
@@ -54,7 +55,7 @@ func TestLotsAreReducedToTheStock(t *testing.T) {
 	}
 	require.NoError(t, run(name+".up.sql"))
 	mark := `CASE WHEN estimated THEN '?' ELSE '' END`
-	require.Equal(t, "HELD 10?, FIRST 0?, SECOND 0?, NONE 0?, GONE 3?", shown(many, mark))
+	require.Equal(t, "HELD 10?, FIRST 0?, SECOND 0?, NONE 3?, GONE 0?", shown(many, mark))
 	require.Equal(t, "FIRST 10", shown(fits, mark))
 	require.Equal(t, "FIRST 0?", shown(empty, mark))
 	require.Equal(t, "FIRST 0?", shown(below, mark))

@@ -78,17 +78,7 @@ func takeFromLots(lots []InventoryLot, stock, need int64, number string) []lotSh
 	for _, lot := range others {
 		take(lot, toUnits(lot.QtyOnHand), assumed)
 	}
-	if need == 0 && len(shares) > 0 {
-		return shares
-	}
-	// More than there is, where negative stock is allowed.
-	for i := range shares {
-		if shares[i].lot.LotNumber == "" {
-			shares[i].units += need
-			return shares
-		}
-	}
-	return append(shares, lotShare{units: need})
+	return withoutLot(shares, need) // more than there is, where negative stock is allowed
 }
 
 // returnToLots says which lots goods come back to: those that they left from, as far as they have
@@ -111,10 +101,21 @@ func returnToLots(left []lotShare, qty int64) []lotShare {
 			qty -= share.units
 		}
 	}
-	if qty > 0 || len(shares) == 0 {
-		shares = append(shares, lotShare{units: qty})
+	return withoutLot(shares, qty)
+}
+
+// withoutLot adds goods that are in no lot, to the share that has such goods already.
+func withoutLot(shares []lotShare, units int64) []lotShare {
+	if units == 0 && len(shares) > 0 {
+		return shares
 	}
-	return shares
+	for i := range shares {
+		if shares[i].lot.LotNumber == "" {
+			shares[i].units += units
+			return shares
+		}
+	}
+	return append(shares, lotShare{units: units})
 }
 
 // moveLots updates the lots for a movement and returns its lines. The balance is as it was before.

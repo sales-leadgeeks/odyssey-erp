@@ -52,7 +52,7 @@ func (q *Queries) AddToLot(ctx context.Context, arg AddToLotParams) (int64, erro
 }
 
 const countLot = `-- name: CountLot :exec
-UPDATE inventory_lots SET qty_on_hand = $1, expiry_date = $2, estimated = FALSE, updated_at = NOW() WHERE id = $3
+UPDATE inventory_lots SET qty_on_hand = $1, expiry_date = $2, estimated = estimated AND qty_on_hand = $1 AND expiry_date IS DISTINCT FROM $2, updated_at = NOW() WHERE id = $3
 `
 
 type CountLotParams struct {
@@ -61,6 +61,7 @@ type CountLotParams struct {
 	ID         int64          `json:"id"`
 }
 
+// Whoever only corrects the expiry date has not counted anything.
 func (q *Queries) CountLot(ctx context.Context, arg CountLotParams) error {
 	_, err := q.db.Exec(ctx, countLot, arg.Qty, arg.ExpiryDate, arg.ID)
 	return err
@@ -156,10 +157,10 @@ func (q *Queries) ListLots(ctx context.Context, arg ListLotsParams) ([]ListLotsR
 }
 
 const listSerials = `-- name: ListSerials :many
-SELECT s.id, s.serial_number, s.status, s.note, w.name AS warehouse_name, COALESCE(o.lot_number, '')::text AS lot_number, COALESCE(t.code, '')::text AS left_with, s.received_at
-FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
+SELECT s.id, s.product_id, p.sku, p.name AS product_name, s.serial_number, s.status, s.note, w.name AS warehouse_name, COALESCE(o.lot_number, '')::text AS lot_number, COALESCE(t.code, '')::text AS left_with, s.received_at
+FROM inventory_serials s JOIN products p ON p.id = s.product_id JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
 LEFT JOIN inventory_lots o ON o.id = s.lot_id LEFT JOIN inventory_tx t ON t.id = s.left_tx_id
-WHERE b.company_id = $1 AND s.product_id = $2 AND ($3::text = '' OR POSITION(LOWER($3::text) IN LOWER(s.serial_number)) > 0)
+WHERE b.company_id = $1 AND ($2::bigint = 0 OR s.product_id = $2::bigint) AND ($3::text = '' OR POSITION(LOWER($3::text) IN LOWER(s.serial_number)) > 0)
 ORDER BY s.status NOT IN ('IN_STOCK', 'RESERVED'), s.updated_at DESC, s.serial_number
 LIMIT 501
 `
@@ -172,6 +173,9 @@ type ListSerialsParams struct {
 
 type ListSerialsRow struct {
 	ID            int64              `json:"id"`
+	ProductID     int64              `json:"product_id"`
+	Sku           string             `json:"sku"`
+	ProductName   string             `json:"product_name"`
 	SerialNumber  string             `json:"serial_number"`
 	Status        string             `json:"status"`
 	Note          string             `json:"note"`
@@ -192,6 +196,9 @@ func (q *Queries) ListSerials(ctx context.Context, arg ListSerialsParams) ([]Lis
 		var i ListSerialsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.ProductID,
+			&i.Sku,
+			&i.ProductName,
 			&i.SerialNumber,
 			&i.Status,
 			&i.Note,
@@ -532,7 +539,8 @@ func (q *Queries) MovementsWithoutSerials(ctx context.Context, arg MovementsWith
 const receiveSerial = `-- name: ReceiveSerial :execrows
 INSERT INTO inventory_serials AS s (product_id, warehouse_id, lot_id, serial_number)
 VALUES ($1, $2, (SELECT id FROM inventory_lots WHERE product_id = $1 AND warehouse_id = $2 AND lot_number = $3::text), $4)
-ON CONFLICT (product_id, serial_number) DO UPDATE SET warehouse_id = EXCLUDED.warehouse_id, lot_id = EXCLUDED.lot_id, status = 'IN_STOCK', received_at = NOW(), left_tx_id = NULL, note = '', updated_at = NOW()
+ON CONFLICT (product_id, serial_number) DO UPDATE SET warehouse_id = EXCLUDED.warehouse_id, lot_id = EXCLUDED.lot_id, status = 'IN_STOCK', received_at = NOW(), left_tx_id = NULL, updated_at = NOW(),
+    note = CONCAT_WS(' ', NULLIF(s.note, ''), (SELECT '← ' || t.code FROM inventory_tx t WHERE t.id = s.left_tx_id))
 WHERE s.status IN ('SOLD', 'VOID') AND (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = s.warehouse_id)
     = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = EXCLUDED.warehouse_id)
 `

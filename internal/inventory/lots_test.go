@@ -57,5 +57,6 @@ func TestReturnToLots(t *testing.T) {
 	require.Equal(t, "B:7", shown(returnToLots(left(back, b), 7)), "all of A is back already")
 	require.Equal(t, ":5? A:1?", shown(returnToLots(left(none, a), 6)))
 	require.Equal(t, "B:10 :2", shown(returnToLots(left(b), 12)))
+	require.Equal(t, ":8", shown(returnToLots(left(none), 8)), "one line for goods without lots")
 	require.Equal(t, ":3", shown(returnToLots(nil, 3)), "a movement of an earlier release named no lot")
 }

@@ -59,6 +59,13 @@
         </section>
         {{ end }}
 
+        {{ if and $t.Serials (not $product) }}
+        <section class="card" aria-labelledby="found">
+            <h2 class="card__title" id="found">Nomor seri yang ditemukan / Serial numbers found</h2>
+            <ul>{{ range $t.Serials }}<li><a href="/inventory/lots?product_id={{ .ProductID }}&amp;search={{ .SerialNumber }}">{{ .SerialNumber }}</a> · <span>{{ .ProductName }}</span> · <span>{{ .WarehouseName }}</span></li>{{ end }}</ul>
+        </section>
+        {{ end }}
+
         {{ if $product }}
         {{ if $t.Serials }}
         <section class="card" aria-labelledby="serials">
