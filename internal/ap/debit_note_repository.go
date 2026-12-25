@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -12,8 +14,8 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
-func (r *pgRepository) CreateAPDebitNoteFromReturn(ctx context.Context, input CreateAPDebitNoteFromReturnInput) (*APDebitNote, error) {
-	var id int64
+func (r *pgRepository) CreateAPDebitNotesFromReturn(ctx context.Context, input CreateAPDebitNoteFromReturnInput) ([]APDebitNote, error) {
+	var ids []int64
 	// READ COMMITTED: a simultaneous debit note waits for the invoices and for its number.
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		q := r.q.WithTx(tx)
@@ -21,69 +23,94 @@ func (r *pgRepository) CreateAPDebitNoteFromReturn(ctx context.Context, input Cr
 		if err != nil {
 			return err
 		}
-		lines, invoiceID, err := credit(returned, billed)
+		lines, err := credit(returned, billed)
 		if err != nil {
 			return err
 		}
-		invoice, err := q.GetAPInvoice(ctx, invoiceID)
-		if err != nil {
-			return err
-		}
-		number, err := q.GenerateAPDebitNoteNumber(ctx)
-		if err != nil {
-			return err
-		}
-		zero := fx.MustDecimal("0")
-		sum := amounts{zero, zero, zero}
-		for _, line := range lines {
-			sum = amounts{sum.net.Add(line.value.net), sum.tax.Add(line.value.tax), sum.total.Add(line.value.total)}
-		}
-		id, err = q.CreateAPDebitNote(ctx, sqlc.CreateAPDebitNoteParams{
-			Number: number, SupplierID: invoice.SupplierID, ApInvoiceID: invoiceID, GoodsReturnGrnID: toNullInt64(&input.GoodsReturnGRNID), Currency: invoice.Currency, Reason: input.Reason,
-			Subtotal: decimalToNumeric(sum.net), TaxAmount: decimalToNumeric(sum.tax), Total: decimalToNumeric(sum.total), Status: sqlc.ApDebitNoteStatusDRAFT, CreatedBy: input.CreatedBy,
-		})
-		if err != nil {
-			return err
-		}
-		for _, line := range lines {
-			if _, err := q.CreateAPDebitNoteLine(ctx, sqlc.CreateAPDebitNoteLineParams{
-				ApDebitNoteID: id, ApInvoiceLineID: toNullInt64(line.APInvoiceLineID), GoodsReturnGrnLineID: toNullInt64(line.GoodsReturnGRNLineID),
-				ProductID: line.ProductID, Description: line.Description, Quantity: floatToNumeric(line.Quantity), UnitPrice: floatToNumeric(line.UnitPrice),
-				DiscountPct: floatToNumeric(line.DiscountPct), TaxPct: floatToNumeric(line.TaxPct), Subtotal: decimalToNumeric(line.value.net), TaxAmount: decimalToNumeric(line.value.tax), Total: decimalToNumeric(line.value.total),
-			}); err != nil {
+		for _, invoice := range slices.Sorted(maps.Keys(lines)) {
+			id, err := createDebitNote(ctx, q, input, invoice, lines[invoice])
+			if err != nil {
 				return err
 			}
+			ids = append(ids, id)
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
+	notes := make([]APDebitNote, len(ids))
+	for i, id := range ids {
+		if err != nil {
+			break
+		}
+		var note *APDebitNote
+		if note, err = r.GetAPDebitNote(ctx, id); err == nil {
+			notes[i] = *note
+		}
 	}
-	return r.GetAPDebitNote(ctx, id)
+	return notes, err
+}
+
+func createDebitNote(ctx context.Context, q *sqlc.Queries, input CreateAPDebitNoteFromReturnInput, invoiceID int64, lines []CreateAPDebitNoteLineInput) (int64, error) {
+	invoice, err := q.GetAPInvoice(ctx, invoiceID)
+	if err != nil {
+		return 0, err
+	}
+	number, err := q.GenerateAPDebitNoteNumber(ctx)
+	if err != nil {
+		return 0, err
+	}
+	zero := fx.MustDecimal("0")
+	sum := amounts{zero, zero, zero}
+	for _, line := range lines {
+		sum = amounts{sum.net.Add(line.value.net), sum.tax.Add(line.value.tax), sum.total.Add(line.value.total)}
+	}
+	id, err := q.CreateAPDebitNote(ctx, sqlc.CreateAPDebitNoteParams{
+		Number: number, SupplierID: invoice.SupplierID, ApInvoiceID: invoiceID, GoodsReturnGrnID: toNullInt64(&input.GoodsReturnGRNID), Currency: invoice.Currency, Reason: input.Reason,
+		Subtotal: decimalToNumeric(sum.net), TaxAmount: decimalToNumeric(sum.tax), Total: decimalToNumeric(sum.total), Status: sqlc.ApDebitNoteStatusDRAFT, CreatedBy: input.CreatedBy,
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range lines {
+		if _, err := q.CreateAPDebitNoteLine(ctx, sqlc.CreateAPDebitNoteLineParams{
+			ApDebitNoteID: id, ApInvoiceLineID: toNullInt64(line.APInvoiceLineID), GoodsReturnGrnLineID: toNullInt64(line.GoodsReturnGRNLineID),
+			ProductID: line.ProductID, Description: line.Description, Quantity: floatToNumeric(line.Quantity), UnitPrice: floatToNumeric(line.UnitPrice),
+			DiscountPct: floatToNumeric(line.DiscountPct), TaxPct: floatToNumeric(line.TaxPct), Subtotal: decimalToNumeric(line.value.net), TaxAmount: decimalToNumeric(line.value.tax), Total: decimalToNumeric(line.value.total),
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return id, nil
 }
 
 // goodsOfReturn reads what went back and what was billed of it, and holds the invoices.
 func goodsOfReturn(ctx context.Context, q *sqlc.Queries, input CreateAPDebitNoteFromReturnInput) ([]returnedGoods, []billedGoods, error) {
-	rows, err := q.ReturnedGoods(ctx, sqlc.ReturnedGoodsParams{ReturnID: input.GoodsReturnGRNID, CompanyID: input.CompanyID})
+	of := sqlc.ReturnedGoodsParams{ReturnID: input.GoodsReturnGRNID, CompanyID: input.CompanyID}
+	rows, err := q.ReturnedGoods(ctx, of)
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(rows) == 0 {
 		return nil, nil, ErrReturnNotConfirmed
 	}
-	returned := make([]returnedGoods, len(rows))
 	receiptLines, orders := make([]int64, len(rows)), []int64{}
 	for i, row := range rows {
-		returned[i] = returnedGoods{ID: row.ID, GRNLineID: row.GrnLineID, ProductID: row.ProductID, POID: row.PoID}
-		if err := parseDecimals(map[*fx.Decimal]string{&returned[i].Returned: row.Returned, &returned[i].Kept: row.Kept, &returned[i].KeptOfOrder: row.KeptOfOrder}); err != nil {
-			return nil, nil, err
-		}
 		if receiptLines[i] = row.GrnLineID; row.PoID != 0 {
 			orders = append(orders, row.PoID)
 		}
 	}
 	if err := q.LockInvoicesOfReceipts(ctx, sqlc.LockInvoicesOfReceiptsParams{ReceiptLines: receiptLines, Orders: orders, CompanyID: input.CompanyID}); err != nil {
 		return nil, nil, err
+	}
+	// Once more: somebody who had the invoices may have credited some of it.
+	if rows, err = q.ReturnedGoods(ctx, of); err != nil {
+		return nil, nil, err
+	}
+	returned := make([]returnedGoods, len(rows))
+	for i, row := range rows {
+		returned[i] = returnedGoods{ID: row.ID, GRNLineID: row.GrnLineID, ProductID: row.ProductID, POID: row.PoID}
+		if err := parseDecimals(map[*fx.Decimal]string{&returned[i].Returned: row.Returned, &returned[i].Kept: row.Kept, &returned[i].Unbilled: row.Unbilled}); err != nil {
+			return nil, nil, err
+		}
 	}
 	lines, err := q.BilledGoods(ctx, sqlc.BilledGoodsParams{ReceiptLines: receiptLines, Orders: orders, CompanyID: input.CompanyID})
 	if err != nil {

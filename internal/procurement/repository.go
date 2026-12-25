@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,8 +38,13 @@ type TxRepository interface {
 	MovePRStatus(ctx context.Context, pr PurchaseRequest, to PRStatus) error
 	CreatePO(ctx context.Context, po PurchaseOrder) (int64, error)
 	InsertPOLine(ctx context.Context, line POLine) error
-	// UpdateDraftPO replaces a draft and removes its lines; ErrInvalidState when it is none.
-	UpdateDraftPO(ctx context.Context, po PurchaseOrder) error
+	// UpdateDraftPO replaces a draft with its lines; ErrInvalidState when it is none. Lines that
+	// keep their product stay, with what refers to them.
+	UpdateDraftPO(ctx context.Context, po PurchaseOrder, lines []POLine) error
+	// ReadPO reads an order that this transaction has locked.
+	ReadPO(ctx context.Context, id int64) (PurchaseOrder, []POLine, error)
+	// CancelGRN drops a draft receipt, ErrInvalidState when it is none.
+	CancelGRN(ctx context.Context, id, companyID int64) error
 	// MovePOStatus locks the order and refuses one whose status is no longer that
 	// of po.
 	MovePOStatus(ctx context.Context, po PurchaseOrder, to POStatus) error
@@ -165,7 +171,15 @@ func (r *Repository) GetPR(ctx context.Context, id int64) (PurchaseRequest, []PR
 
 // GetPO returns purchase order and lines.
 func (r *Repository) GetPO(ctx context.Context, id int64) (PurchaseOrder, []POLine, error) {
-	row, err := r.queries.GetPO(ctx, id)
+	return readPO(ctx, r.queries, id)
+}
+
+func (tx *txRepo) ReadPO(ctx context.Context, id int64) (PurchaseOrder, []POLine, error) {
+	return readPO(ctx, tx.queries, id)
+}
+
+func readPO(ctx context.Context, queries *sqlc.Queries, id int64) (PurchaseOrder, []POLine, error) {
+	row, err := queries.GetPO(ctx, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return PurchaseOrder{}, nil, ErrNotFound
@@ -191,7 +205,7 @@ func (r *Repository) GetPO(ctx context.Context, id int64) (PurchaseOrder, []POLi
 		po.CompanyID = row.CompanyID.Int64
 	}
 
-	lineRows, err := r.queries.GetPOLines(ctx, id)
+	lineRows, err := queries.GetPOLines(ctx, id)
 	if err != nil {
 		return PurchaseOrder{}, nil, err
 	}
@@ -597,12 +611,37 @@ func (tx *txRepo) MovePRStatus(ctx context.Context, pr PurchaseRequest, to PRSta
 	return changedOne(tx.queries.MovePRStatus(ctx, sqlc.MovePRStatusParams{ID: pr.ID, CompanyID: pr.CompanyID, FromStatus: string(pr.Status), ToStatus: string(to)}))
 }
 
-func (tx *txRepo) UpdateDraftPO(ctx context.Context, po PurchaseOrder) error {
+func (tx *txRepo) CancelGRN(ctx context.Context, id, companyID int64) error {
+	return changedOne(tx.queries.CancelGRN(ctx, sqlc.CancelGRNParams{ID: id, CompanyID: companyID}))
+}
+
+func (tx *txRepo) UpdateDraftPO(ctx context.Context, po PurchaseOrder, lines []POLine) error {
 	if err := changedOne(tx.queries.UpdateDraftPO(ctx, sqlc.UpdateDraftPOParams{ID: po.ID, CompanyID: po.CompanyID, SupplierID: po.SupplierID, WarehouseID: po.ExpectedWarehouseID,
 		Currency: po.Currency, ExpectedDate: pgtype.Date{Time: po.ExpectedDate, Valid: !po.ExpectedDate.IsZero()}, Note: po.Note, IsService: po.Service})); err != nil {
 		return err
 	}
-	return tx.queries.DeletePOLines(ctx, po.ID)
+	_, left, err := tx.ReadPO(ctx, po.ID)
+	if err != nil {
+		return err
+	}
+	for _, line := range lines {
+		i := slices.IndexFunc(left, func(was POLine) bool { return was.ProductID == line.ProductID })
+		if i < 0 {
+			if err := tx.InsertPOLine(ctx, line); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := tx.queries.UpdatePOLine(ctx, sqlc.UpdatePOLineParams{ID: left[i].ID, CompanyID: po.CompanyID, Qty: numericOf(line.Qty), Price: numericOf(line.Price), TaxID: pgtype.Int8{Int64: line.TaxID, Valid: line.TaxID != 0}, Note: line.Note}); err != nil {
+			return err
+		}
+		left = slices.Delete(left, i, i+1)
+	}
+	gone := make([]int64, len(left))
+	for i, line := range left {
+		gone[i] = line.ID
+	}
+	return tx.queries.DeletePOLines(ctx, sqlc.DeletePOLinesParams{PoID: po.ID, Lines: gone})
 }
 
 func (tx *txRepo) CreatePO(ctx context.Context, po PurchaseOrder) (int64, error) {

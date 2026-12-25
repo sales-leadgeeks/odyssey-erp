@@ -2,6 +2,9 @@ package ap
 
 import (
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,53 +19,60 @@ func billedLine(t *testing.T, id, invoice, receiptLine int64, quantity, price fl
 	return billedGoods{ID: id, InvoiceID: invoice, GRNLineID: receiptLine, POID: 5, ProductID: 7, UnitPrice: price, TaxPct: 11, Quantity: fx.MustDecimal(fmt.Sprint(quantity)), Left: value}
 }
 
-func backFrom(receiptLine int64, returned, kept, keptOfOrder string) returnedGoods {
+func backFrom(receiptLine int64, returned, kept, unbilled string) returnedGoods {
 	d := fx.MustDecimal
-	return returnedGoods{ID: receiptLine * 10, GRNLineID: receiptLine, ProductID: 7, POID: 5, Returned: d(returned), Kept: d(kept), KeptOfOrder: d(keptOfOrder)}
+	return returnedGoods{ID: receiptLine * 10, GRNLineID: receiptLine, ProductID: 7, POID: 5, Returned: d(returned), Kept: d(kept), Unbilled: d(unbilled)}
 }
 
 func TestCredit(t *testing.T) {
 	bill := func(lines ...billedGoods) []billedGoods { return lines }
+	back := func(lines ...returnedGoods) []returnedGoods { return lines }
 	for name, test := range map[string]struct {
 		returned []returnedGoods
 		billed   []billedGoods
-		want     string // line x quantity = total
-		invoice  int64
-		err      error
+		want     string // invoice: line x quantity = total
 	}{
-		"part of a receipt":                      {[]returnedGoods{backFrom(1, "4", "6", "6")}, bill(billedLine(t, 1, 1, 1, 10, 1000)), "1x4=4440.00", 1, nil},
-		"while another receipt is not billed":    {[]returnedGoods{backFrom(1, "4", "6", "16")}, bill(billedLine(t, 1, 1, 1, 10, 1000)), "1x4=4440.00", 1, nil},
-		"it was not billed yet":                  {[]returnedGoods{backFrom(1, "4", "6", "6")}, nil, "", 0, ErrNotBilled},
-		"only what was kept was billed":          {[]returnedGoods{backFrom(1, "4", "6", "6")}, bill(billedLine(t, 1, 1, 1, 6, 1000)), "", 0, ErrNotBilled},
-		"some of it was billed":                  {[]returnedGoods{backFrom(1, "4", "6", "6")}, bill(billedLine(t, 1, 1, 1, 8, 1000)), "1x2=2220.00", 1, nil},
-		"one receipt line at two prices, all":    {[]returnedGoods{backFrom(1, "10", "0", "0")}, bill(billedLine(t, 1, 1, 1, 5, 2000), billedLine(t, 2, 1, 1, 5, 1000)), "2x5=5550.00 1x5=11100.00", 1, nil},
-		"one receipt line at two prices, most":   {[]returnedGoods{backFrom(1, "6", "4", "4")}, bill(billedLine(t, 1, 1, 1, 5, 2000), billedLine(t, 2, 1, 1, 5, 1000)), "2x5=5550.00 1x1=2220.00", 1, nil},
-		"billed from the order":                  {[]returnedGoods{backFrom(1, "4", "6", "6")}, bill(billedLine(t, 1, 1, 0, 10, 1000)), "1x4=4440.00", 1, nil},
-		"billed from the order, less than came":  {[]returnedGoods{backFrom(1, "4", "6", "16")}, bill(billedLine(t, 1, 1, 0, 10, 1000)), "", 0, ErrNotBilled},
-		"billed from the order, on two invoices": {[]returnedGoods{backFrom(1, "8", "2", "2")}, bill(billedLine(t, 1, 1, 0, 5, 1000), billedLine(t, 2, 2, 0, 5, 1000)), "", 0, ErrSeveralInvoices},
-		"one of two invoices is enough":          {[]returnedGoods{backFrom(1, "4", "6", "6")}, bill(billedLine(t, 1, 1, 0, 5, 1000), billedLine(t, 2, 2, 0, 5, 1000)), "2x4=4440.00", 2, nil},
-		"two lines of the return, one of a bill": {[]returnedGoods{backFrom(1, "3", "0", "2"), backFrom(1, "4", "0", "2")}, bill(billedLine(t, 1, 1, 1, 5, 1000)), "1x3=3330.00 1x2=2220.00", 1, nil},
+		"part of a receipt":                      {back(backFrom(1, "4", "6", "0")), bill(billedLine(t, 1, 1, 1, 10, 1000)), "1: 1x4=4440.00"},
+		"while another receipt is not billed":    {back(backFrom(1, "4", "6", "10")), bill(billedLine(t, 1, 1, 1, 10, 1000)), "1: 1x4=4440.00"},
+		"it was not billed yet":                  {back(backFrom(1, "4", "6", "6")), nil, ""},
+		"only what was kept was billed":          {back(backFrom(1, "4", "6", "0")), bill(billedLine(t, 1, 1, 1, 6, 1000)), ""},
+		"some of it was billed":                  {back(backFrom(1, "4", "6", "0")), bill(billedLine(t, 1, 1, 1, 8, 1000)), "1: 1x2=2220.00"},
+		"more was billed than arrived":           {back(backFrom(1, "4", "6", "0")), bill(billedLine(t, 1, 1, 1, 12, 1000)), "1: 1x4=4440.00"},
+		"one receipt line at two prices, all":    {back(backFrom(1, "10", "0", "0")), bill(billedLine(t, 1, 1, 1, 5, 2000), billedLine(t, 2, 1, 1, 5, 1000)), "1: 2x5=5550.00 1x5=11100.00"},
+		"one receipt line at two prices, most":   {back(backFrom(1, "6", "4", "0")), bill(billedLine(t, 1, 1, 1, 5, 2000), billedLine(t, 2, 1, 1, 5, 1000)), "1: 2x5=5550.00 1x1=2220.00"},
+		"billed from the order":                  {back(backFrom(1, "4", "6", "6")), bill(billedLine(t, 1, 1, 0, 10, 1000)), "1: 1x4=4440.00"},
+		"billed from the order, less than came":  {back(backFrom(1, "4", "6", "16")), bill(billedLine(t, 1, 1, 0, 10, 1000)), ""},
+		"billed from the order, on two invoices": {back(backFrom(1, "8", "2", "2")), bill(billedLine(t, 1, 1, 0, 5, 1000), billedLine(t, 2, 2, 0, 5, 1000)), "1: 1x3=3330.00; 2: 2x5=5550.00"},
+		"one of two invoices is enough":          {back(backFrom(1, "4", "6", "6")), bill(billedLine(t, 1, 1, 0, 5, 1000), billedLine(t, 2, 2, 0, 5, 1000)), "2: 2x4=4440.00"},
+		"for the receipt and from the order":     {back(backFrom(1, "4", "6", "0")), bill(billedLine(t, 1, 1, 1, 6, 1000), billedLine(t, 2, 2, 0, 4, 1000)), "2: 2x4=4440.00"},
+		"both, and more goes back":               {back(backFrom(1, "7", "3", "0")), bill(billedLine(t, 1, 1, 1, 6, 1000), billedLine(t, 2, 2, 0, 4, 1000)), "1: 1x3=3330.00; 2: 2x4=4440.00"},
+		"two lines of the return":                {back(backFrom(1, "3", "0", "0"), backFrom(1, "4", "0", "0")), bill(billedLine(t, 1, 1, 1, 5, 1000)), "1: 1x3=3330.00 1x2=2220.00"},
+		"two receipts, one goes back":            {back(backFrom(2, "5", "0", "0")), bill(billedLine(t, 1, 1, 1, 5, 1000), billedLine(t, 2, 1, 2, 5, 1000)), "1: 2x5=5550.00"},
 	} {
-		lines, invoice, err := credit(test.returned, test.billed)
-		require.ErrorIs(t, err, test.err, name)
-		require.Equal(t, test.invoice, invoice, name)
-		got := ""
-		for i, line := range lines {
-			if i > 0 {
-				got += " "
-			}
-			got += fmt.Sprintf("%dx%v=%.2f", *line.APInvoiceLineID, line.Quantity, cents(line.value.total.Float64()))
+		notes, err := credit(test.returned, test.billed)
+		if test.want == "" {
+			require.ErrorIs(t, err, ErrNotBilled, name)
+			continue
 		}
-		require.Equal(t, test.want, got, name)
+		require.NoError(t, err, name)
+		var got []string
+		for _, invoice := range slices.Sorted(maps.Keys(notes)) {
+			text := fmt.Sprintf("%d:", invoice)
+			for _, line := range notes[invoice] {
+				text += fmt.Sprintf(" %dx%v=%.2f", *line.APInvoiceLineID, line.Quantity, line.value.total.Float64())
+			}
+			got = append(got, text)
+		}
+		require.Equal(t, test.want, strings.Join(got, "; "), name)
 	}
 
 	// Three at 10.05 cost 33.47 with tax. One at a time, the last one takes what is left.
 	left := billedLine(t, 1, 1, 1, 3, 10.05)
 	var totals []string
 	for kept := 2; kept >= 0; kept-- {
-		lines, _, err := credit([]returnedGoods{backFrom(1, "1", fmt.Sprint(kept), fmt.Sprint(kept))}, []billedGoods{left})
+		notes, err := credit([]returnedGoods{backFrom(1, "1", fmt.Sprint(kept), fmt.Sprint(kept))}, []billedGoods{left})
 		require.NoError(t, err)
-		value := lines[0].value
+		value := notes[1][0].value
 		left.Quantity = left.Quantity.Sub(fx.MustDecimal("1"))
 		left.Left = amounts{left.Left.net.Sub(value.net), left.Left.tax.Sub(value.tax), left.Left.total.Sub(value.total)}
 		totals = append(totals, fmt.Sprintf("%.2f", value.total.Float64()))

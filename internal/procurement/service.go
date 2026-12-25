@@ -147,6 +147,7 @@ type GRNLineInput struct {
 	ProductID     int64
 	Qty           float64
 	UnitCost      float64
+	AtOrderPrice  bool // and not at UnitCost
 	LotNumber     string
 	ExpiryDate    *time.Time
 	SerialNumbers []string
@@ -235,6 +236,12 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, poID int64, actorID i
 	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		if err := tx.MovePOStatus(ctx, po, POStatusApproval); err != nil {
 			return err
+		}
+		// Now nobody can change it. The value was that of the order as it was read before.
+		if order, now, err := tx.ReadPO(ctx, poID); err != nil {
+			return err
+		} else if order.Currency != po.Currency || !slices.Equal(now, lines) {
+			return ErrInvalidState
 		}
 		if s.approvalEngine != nil {
 			var companyID *int64
@@ -363,6 +370,11 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input CreateGRNInput) 
 	if input.SupplierID == 0 {
 		input.SupplierID = po.SupplierID
 	}
+	for i, line := range input.Lines {
+		if line.AtOrderPrice {
+			input.Lines[i].UnitCost = orderPrice(poLines, line.ProductID)
+		}
+	}
 	if err := validateGoodsReceiptInput(input, po, poLines); err != nil {
 		return GoodsReceipt{}, err
 	}
@@ -400,6 +412,38 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input CreateGRNInput) 
 	}
 	s.recordAudit(ctx, "GRN_CREATE", grn.ID, map[string]any{"number": grn.Number})
 	return grn, nil
+}
+
+// orderPrice is what a piece of a product costs in an order, on average.
+func orderPrice(lines []POLine, product int64) float64 {
+	quantity, value := fx.MustDecimal("0"), fx.MustDecimal("0")
+	for _, line := range lines {
+		pieces, err := fx.FromLegacyFloat(line.Qty, 4)
+		price, err2 := fx.FromLegacyFloat(line.Price, 4)
+		if err == nil && err2 == nil && line.ProductID == product {
+			quantity, value = quantity.Add(pieces), value.Add(pieces.Mul(price))
+		}
+	}
+	if quantity.IsZero() {
+		return 0
+	}
+	return value.Div(quantity).Round(4).Float64()
+}
+
+// CancelGoodsReceipt drops a draft: what it was about can be received again.
+func (s *Service) CancelGoodsReceipt(ctx context.Context, id int64) error {
+	grn, _, err := s.repo.GetGRN(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := enforceRequestCompany(ctx, grn.CompanyID); err != nil {
+		return err
+	}
+	if err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error { return tx.CancelGRN(ctx, id, grn.CompanyID) }); err != nil {
+		return err
+	}
+	s.recordAudit(ctx, "GRN_CANCEL", id, map[string]any{"number": grn.Number})
+	return nil
 }
 
 // validateGoodsReceiptInput keeps the receipt facts bounded by the approved

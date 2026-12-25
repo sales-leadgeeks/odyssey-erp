@@ -31,7 +31,6 @@ var (
 	ErrNotBilled          = errors.New("ap: returned goods were not billed")
 	ErrReturnNotConfirmed = errors.New("ap: goods return is not confirmed")
 	ErrTooMuch            = errors.New("ap: amount is too large")
-	ErrSeveralInvoices    = errors.New("ap: returned goods are on several invoices")
 	ErrPolicyNotEditable  = errors.New("ap: matching policy cannot be ended")
 )
 
@@ -47,9 +46,10 @@ func init() {
 		ErrMatchingOutdated:       "Pesanan atau faktur berubah sejak dicocokkan; cocokkan lagi / The order or the invoice has changed since it was matched; match it again",
 		ErrWorthless:              "Faktur bernilai nol tidak dapat diposting / An invoice worth nothing cannot be posted",
 		ErrReturnNotConfirmed:     "Pengembalian ini belum dikonfirmasi / This return has not been confirmed",
+		ErrExceptionAlreadyClosed: "Pertanyaan ini sudah dijawab atau digantikan oleh pencocokan baru / This question has been answered already, or a new comparison has replaced it",
+		ErrDebitExceedsBalance:    "Nilai nota debit melebihi sisa faktur; mungkin faktur sudah dibayar / The debit note is more than what is still open on the invoice; it may have been paid",
 		ErrTooMuch:                "Jumlah atau nilai ini terlalu besar / This quantity or amount is too large",
-		ErrSeveralInvoices:        "Barang ini ditagih pada beberapa faktur; catat pengembalian per faktur / These goods were billed on several invoices; record a return for each of them",
-		ErrNotBilled:              "Barang yang dikembalikan ini tidak pernah ditagih; nota debit tidak diperlukan / These returned goods were never billed; no debit note is needed",
+		ErrNotBilled:              "Barang yang dikembalikan ini belum pernah ditagih, atau sudah dibuatkan nota debit / These returned goods were never billed, or have been credited already",
 		ErrPolicyInput:            "Isi nama, toleransi 0 sampai 100 persen, dan tanggal mulai / Fill in a name, tolerances from 0 to 100 percent and the first day",
 		ErrPolicyNotEditable:      "Kebijakan ini tidak dapat diakhiri di sini / This policy cannot be ended here",
 		ErrMatchingPolicyNotFound: "Belum ada kebijakan pencocokan untuk pemasok ini / There is no matching policy for this supplier yet",
@@ -166,10 +166,10 @@ type BilledInvoice struct {
 	Lines                        []BilledLine
 }
 
-// What the columns hold: quantities and prices as in orders, totals in NUMERIC(15,2).
+// What the columns hold: quantities and prices as in orders, totals in NUMERIC(14,2).
 const (
 	largestOnLine = 1e10
-	largestTotal  = 1e13
+	largestTotal  = 1e12
 )
 
 func deref(text *string) string {

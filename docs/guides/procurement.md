@@ -25,12 +25,17 @@ Menjamin alur pengadaan PR → PO → GRN → AP berjalan konsisten, terdokument
      harga ditolak.
    - Setelah disetujui: kirim ke pemasok, terima barang, masukkan faktur, atau **Tutup** jika sisanya
      tidak akan datang.
-   - Profil `v0.10-core` tidak memiliki halaman per pesanan; ajukan dan setujui dari daftar.
+   - Mata uang lain membutuhkan kurs di menu kurs.
+   - Profil `v0.10-core` tidak memiliki halaman per pesanan; ajukan dan setujui dari daftar, dan isi
+     harganya langsung: pesanan tanpa harga ditolak karena tidak dapat diubah lagi.
 
 3. **Penerimaan barang (GRN)**, `/procurement/grns/new?po_id=…`
    - Pilih pesanan. Yang belum datang diusulkan dengan harga pesanan; isi 0 untuk yang tidak datang.
    - Produk yang dilacak per lot membutuhkan nomor lot (satu baris per lot); produk berseri satu
      nomor seri per unit.
+   - Biaya yang dikosongkan adalah harga pesanan; tulis 0 untuk barang gratis.
+   - Draf yang salah dapat dibatalkan dari halamannya (tidak pada `v0.10-core`); barangnya lalu
+     dapat diterima lagi.
    - Periksa, lalu **Posting ke stok**: jumlah dan biaya persediaan bertambah, dalam mata uang
      perusahaan menurut kurs hari penerimaan.
 
@@ -121,5 +126,7 @@ sama dengan yang dicocokkan.
 
 **Pajak masukan** dibukukan ke akun `ap.invoice.tax_input`, sisanya ke persediaan, GR/IR, atau beban.
 Tanpa akun itu faktur yang berpajak tidak dapat diposting. Nota debit mengurangi pajak yang sama;
-nilainya adalah yang ditagih lebih dari yang disimpan, per baris penerimaan. Untuk barang yang
-dikembalikan sebelum ditagih, nota debit tidak diperlukan dan ditolak.
+nilainya adalah yang ditagih lebih dari yang disimpan, per baris penerimaan atau, untuk faktur
+yang hanya menyebut pesanan, per produk dari pesanan itu. Jika barangnya ditagih pada beberapa
+faktur, setiap faktur mendapat nota sendiri. Untuk barang yang dikembalikan sebelum ditagih, nota
+debit tidak diperlukan dan ditolak.

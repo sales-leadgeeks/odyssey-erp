@@ -35,7 +35,7 @@ type Repository interface {
 	PaymentInCompany(ctx context.Context, companyID, id int64) (bool, error)
 	GetAPPaymentWithDetails(ctx context.Context, id int64) (APPaymentWithDetails, error)
 
-	CreateAPDebitNoteFromReturn(ctx context.Context, input CreateAPDebitNoteFromReturnInput) (*APDebitNote, error)
+	CreateAPDebitNotesFromReturn(ctx context.Context, input CreateAPDebitNoteFromReturnInput) ([]APDebitNote, error)
 	GetAPDebitNote(ctx context.Context, id int64) (*APDebitNote, error)
 	GetAPDebitNoteWithDetails(ctx context.Context, id int64) (*APDebitNoteWithDetails, error)
 	ListAPDebitNotes(ctx context.Context, req ListAPDebitNotesRequest) ([]APDebitNote, error)

@@ -448,6 +448,24 @@ func TestReturnedGoodsAreCreditedOnce(t *testing.T) {
 	require.Equal(t, "POSTED 8000.00", m.postNote(note))
 	require.EqualValues(t, 0, m.id(`SELECT (i.total-COALESCE((SELECT SUM(amount) FROM ap_debit_note_allocations WHERE ap_invoice_id=i.id),0))::bigint FROM ap_invoices i WHERE i.id=$1`, invoice))
 	require.EqualValues(t, -(6000 + 10000 + 6000), m.balance(m.ledger["AP"]))
+
+	// Six of ten were billed for the receipt, and the other four from the order.
+	order = m.order(product, "", "10x1000")
+	receipt = m.receive(order, product, "10")
+	byReceipt := m.draft("grn", receipt)
+	m.bill(m.clerk, byReceipt, "6x1000")
+	m.post(m.clerk, byReceipt)
+	byOrder := m.draft("po", order)
+	m.bill(m.clerk, byOrder, "4x1000")
+	m.post(m.clerk, byOrder)
+	require.Equal(t, "POSTED 6000.00 POSTED 4000.00", m.status(byReceipt)+" "+m.status(byOrder))
+	note, _ = m.goBack(receipt, "3")
+	require.Equal(t, "POSTED 3000.00", m.postNote(note))
+	m.goBack(receipt, "5")
+	require.Equal(t, fmt.Sprintf("%d 4000.00,%d 1000.00", byReceipt, byOrder), m.text(`SELECT STRING_AGG(ap_invoice_id||' '||total::numeric(18,2),',' ORDER BY ap_invoice_id) FROM ap_debit_notes WHERE goods_return_grn_id=(SELECT MAX(id) FROM goods_return_grns)`))
+	back = m.id(`SELECT MAX(id) FROM goods_return_grns`)
+	m.clerk.do(http.MethodPost, fmt.Sprintf("/finance/ap/debit-notes/from-return/%d", back), nil, nil)
+	require.EqualValues(t, 2, m.id(`SELECT COUNT(*) FROM ap_debit_notes WHERE goods_return_grn_id=$1`, back), "nothing is left to credit")
 }
 
 // TestWhatElseCannotSlipThrough: prices within an order, tolerances of a line, and policies.

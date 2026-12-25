@@ -66,6 +66,7 @@ type Querier interface {
 	CalculateQualityScore(ctx context.Context, arg CalculateQualityScoreParams) (CalculateQualityScoreRow, error)
 	CalculateRFQResponsivenessScore(ctx context.Context, arg CalculateRFQResponsivenessScoreParams) (CalculateRFQResponsivenessScoreRow, error)
 	CancelCloseRun(ctx context.Context, arg CancelCloseRunParams) error
+	CancelGRN(ctx context.Context, arg CancelGRNParams) (int64, error)
 	CancelGoodsReturnGRN(ctx context.Context, arg CancelGoodsReturnGRNParams) (int64, error)
 	CancelOtherCloseRuns(ctx context.Context, arg CancelOtherCloseRunsParams) (int64, error)
 	CheckDuplicateInvoice(ctx context.Context, arg CheckDuplicateInvoiceParams) (CheckDuplicateInvoiceRow, error)
@@ -252,7 +253,7 @@ type Querier interface {
 	DeleteDocumentLink(ctx context.Context, id int64) error
 	DeleteDocumentRetention(ctx context.Context, arg DeleteDocumentRetentionParams) error
 	DeleteLines(ctx context.Context, deliveryOrderID int64) error
-	DeletePOLines(ctx context.Context, poID int64) error
+	DeletePOLines(ctx context.Context, arg DeletePOLinesParams) error
 	DeleteProduct(ctx context.Context, id int64) error
 	DeleteQuotationLines(ctx context.Context, quotationID int64) error
 	DeleteRateSurcharge(ctx context.Context, id int64) error
@@ -701,6 +702,7 @@ type Querier interface {
 	// Issues a usage of a work order of the company once; a second call matches
 	// no row.
 	IssueWorkOrderSparePart(ctx context.Context, arg IssueWorkOrderSparePartParams) (int64, error)
+	KnownSerials(ctx context.Context, serials []string) ([]string, error)
 	KpiSummary(ctx context.Context, arg KpiSummaryParams) (KpiSummaryRow, error)
 	// What the products cost in the last order of a supplier that was approved, in a currency.
 	LastPurchasePrices(ctx context.Context, arg LastPurchasePricesParams) ([]LastPurchasePricesRow, error)
@@ -966,7 +968,8 @@ type Querier interface {
 	// What a release before 000161 booked for a receipt before posting it failed:
 	// it named its movements after number and product, and committed each of them.
 	ProductsBookedForGRN(ctx context.Context, arg ProductsBookedForGRNParams) ([]int64, error)
-	// What warehouses of a company miss, less what is requested or ordered and has not come.
+	// What warehouses of a company miss, less what is requested or ordered and has not come. Drafts
+	// of orders without any price do not count: those of earlier releases never become an order.
 	ProductsToReorder(ctx context.Context, companyID int64) ([]ProductsToReorderRow, error)
 	PublishSupplierScorecard(ctx context.Context, arg PublishSupplierScorecardParams) error
 	// QMSUpdateCAPAStatus is a compare-and-set on the status the caller read:
@@ -1010,7 +1013,8 @@ type Querier interface {
 	// cross-company ID therefore cannot be updated or generate an event.
 	ResolveAPExceptionForCompany(ctx context.Context, arg ResolveAPExceptionForCompanyParams) (int64, error)
 	ResolvePredictiveAlert(ctx context.Context, arg ResolvePredictiveAlertParams) error
-	// What went back to a supplier, by line of the receipt, and what was kept of that line.
+	// What went back to a supplier, by line of the receipt, what debit notes have credited of that,
+	// what was kept of the line, and what was kept of the order and is on no invoice for its receipt.
 	ReturnedGoods(ctx context.Context, arg ReturnedGoodsParams) ([]ReturnedGoodsRow, error)
 	// Per line of the delivery order: the delivered quantity and what returns
 	// that are not CANCELLED already take back. Run after LockDeliveryOrderLines.
@@ -1095,6 +1099,8 @@ type Querier interface {
 	// Compare-and-set: advances the schedule only while it still has the due
 	// values the caller generated from, so overlapping scans advance it once.
 	UpdatePMScheduleNextDue(ctx context.Context, arg UpdatePMScheduleNextDueParams) (int64, error)
+	// What somebody accepted as different from a contract was accepted at the price of that time.
+	UpdatePOLine(ctx context.Context, arg UpdatePOLineParams) error
 	UpdatePaymentDisputeStatus(ctx context.Context, arg UpdatePaymentDisputeStatusParams) (PaymentDispute, error)
 	UpdatePaymentRefundStatus(ctx context.Context, arg UpdatePaymentRefundStatusParams) (PaymentRefund, error)
 	UpdateProduct(ctx context.Context, arg UpdateProductParams) error

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -213,13 +214,15 @@ func TestPurchasingInTheSmallestProfile(t *testing.T) {
 	_, page := p.buyer.tell("/procurement/pos", url.Values{"supplier_id": {fmt.Sprint(p.supplier)}, "expected_warehouse_id": {fmt.Sprint(p.warehouse)}, "product": {wire}, "qty": {"2"}, "price": {"500"}})
 	require.Contains(t, page, "was made")
 	order := fmt.Sprintf("/procurement/pos/%d", p.id(`SELECT MAX(id) FROM pos WHERE company_id=$1`, p.company))
+	_, free := p.buyer.tell("/procurement/pos", url.Values{"supplier_id": {fmt.Sprint(p.supplier)}, "expected_warehouse_id": {fmt.Sprint(p.warehouse)}, "product": {wire}, "qty": {"2"}, "price": {""}})
+	require.Contains(t, free, "Enter the prices", "nobody could enter them later")
 	require.NotContains(t, page, order+`"`)
 	require.Contains(t, page, order+`/submit"`)
 	for _, path := range []string{order, order + "/edit"} {
 		require.Equal(t, http.StatusNotFound, p.buyer.do(http.MethodGet, path, nil, nil).Code)
 	}
-	for _, action := range []string{"/edit", "/reject", "/cancel", "/close"} {
-		require.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, p.buyer.do(http.MethodPost, order+action, nil, nil).Code, action)
+	for _, path := range []string{order + "/edit", order + "/reject", order + "/cancel", order + "/close", "/procurement/grns/1/cancel"} {
+		require.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, p.buyer.do(http.MethodPost, path, nil, nil).Code, path)
 	}
 }
 
@@ -247,4 +250,125 @@ func TestStockThatRunsShortIsRequestedOnce(t *testing.T) {
 	p.exec(`UPDATE pos SET status='CANCELLED' WHERE company_id=$1`, p.company)
 	press()
 	require.Equal(t, short+" 21,"+short+" 21", requested(), "nothing is on its way")
+
+	// Nor are orders for services, and old drafts without prices that nobody can submit. A
+	// product whose supplier belongs to another company does not stop the others.
+	p.exec(`UPDATE prs SET status='CLOSED' WHERE company_id=$1`, p.company)
+	order := func(status, price string, service bool) {
+		id := p.id(`INSERT INTO pos(number,supplier_id,status,company_id,is_service) VALUES('OLD'||nextval('pos_id_seq')||$1,$2,$3,$4,$5) RETURNING id`, p.suffix, p.supplier, status, p.company, service)
+		p.exec(`INSERT INTO po_lines(po_id,product_id,qty,price) SELECT $1,id,100,$3::numeric FROM products WHERE sku=$2`, id, short, price)
+	}
+	order("DRAFT", "0", false)
+	order("APPROVED", "5", true)
+	_, _, elsewhere := p.httpSuite.company("B")
+	p.goods(nil, "SHARED", fmt.Sprintf("min_stock=10,preferred_supplier_id=%d", elsewhere))
+	p.exec(`INSERT INTO inventory_balances(warehouse_id,product_id,qty,avg_cost) SELECT $1,id,0,1 FROM products WHERE sku=$2`, p.warehouse, "SHARED"+p.suffix)
+	press()
+	require.Equal(t, short+" 21,"+short+" 21,"+short+" 21", requested())
+	order("DRAFT", "5", false)
+	p.exec(`UPDATE prs SET status='CLOSED' WHERE company_id=$1`, p.company)
+	press()
+	require.Equal(t, short+" 21,"+short+" 21,"+short+" 21", requested(), "that draft counts")
+}
+
+// TestAnOrderIsApprovedAsItWasSubmitted: somebody who changes it in that moment does not get
+// another amount past the limit; and what refers to its lines survives a change.
+func TestAnOrderIsApprovedAsItWasSubmitted(t *testing.T) {
+	p := newPurchasing(t, "full")
+	wire, bolt := p.goods(p.company, "WIRE", ""), p.goods(p.company, "BOLT", "")
+	form := url.Values{"supplier_id": {fmt.Sprint(p.supplier)}, "expected_warehouse_id": {fmt.Sprint(p.warehouse)}, "product": {wire, bolt}, "qty": {"1", "1"}, "price": {"100", "100"}}
+	p.buyer.tell("/procurement/pos", form)
+	id := p.id(`SELECT MAX(id) FROM pos WHERE company_id=$1`, p.company)
+	order := fmt.Sprintf("/procurement/pos/%d", id)
+
+	busy, err := p.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = busy.Rollback(context.Background()) }()
+	_, err = busy.Exec(t.Context(), `UPDATE pos SET note='x' WHERE id=$1`, id)
+	require.NoError(t, err)
+	_, err = busy.Exec(t.Context(), `UPDATE po_lines SET price=50000000 WHERE po_id=$1`, id)
+	require.NoError(t, err)
+	page := make(chan string)
+	go func() {
+		_, body := p.buyer.tell(order+"/submit", nil)
+		page <- body
+	}()
+	p.waitForLock()
+	require.NoError(t, busy.Commit(t.Context()))
+	require.Contains(t, <-page, "somebody else may have dealt with it")
+	require.Equal(t, "DRAFT", p.text(`SELECT status FROM pos WHERE id=$1`, id))
+
+	line := p.id(`SELECT MIN(id) FROM po_lines WHERE po_id=$1`, id)
+	accepted := p.id(`INSERT INTO po_contract_variances(company_id,po_id,po_line_id,variance_type,approval_status) VALUES($1,$2,$3,'PRICE_VARIANCE','APPROVED') RETURNING id`, p.company, id, line)
+	state := func() string {
+		return p.text(`SELECT v.approval_status||' '||TRIM_SCALE(l.qty)||' x '||TRIM_SCALE(l.price)||' of '||(SELECT COUNT(*) FROM po_lines WHERE po_id=l.po_id) FROM po_contract_variances v JOIN po_lines l ON l.id=v.po_line_id WHERE v.id=$1`, accepted)
+	}
+	form["product"], form["qty"], form["price"] = []string{bolt, wire, bolt}, []string{"3", "2", "1"}, []string{"100", "50000000", "90"}
+	p.buyer.tell(order+"/edit", form)
+	require.Equal(t, "APPROVED 2 x 50000000 of 3", state(), "at the price that was accepted")
+	form["product"], form["qty"], form["price"] = []string{wire}, []string{"2"}, []string{"60000000"}
+	p.buyer.tell(order+"/edit", form)
+	require.Equal(t, "PENDING 2 x 60000000 of 1", state())
+
+	for says, wrong := range map[string]url.Values{
+		"no exchange rate":       {"currency": {"XXX"}},
+		"above zero":             {"qty": {"0.00001"}},
+		"too large":              {"price": {"99999999999"}},
+		"unknown tax":            {"tax_id": {"999999"}},
+		"is not active any more": {"product": {p.goods(p.company, "GONE", "is_active=FALSE")}},
+	} {
+		tried := url.Values{}
+		for name, values := range form {
+			tried[name] = values
+		}
+		for name, values := range wrong {
+			tried[name] = values
+		}
+		_, body := p.buyer.tell(order+"/edit", tried)
+		require.Contains(t, body, says)
+	}
+	require.Equal(t, http.StatusOK, p.buyer.do(http.MethodGet, "/procurement/prs?page=9223372036854775807", nil, nil).Code)
+}
+
+// TestAMistakeInAReceiptCanBeUndone: its cost is that of the order unless another is given, a
+// serial number is a piece, and a draft can be dropped.
+func TestAMistakeInAReceiptCanBeUndone(t *testing.T) {
+	p := newPurchasing(t, "v0.11-finance")
+	c := p.buyer
+	phone := p.goods(p.company, "PHONE", "track_serial=TRUE")
+	order := p.id(`INSERT INTO pos(number,supplier_id,status,company_id,expected_warehouse_id,currency) VALUES('PO'||$1,$2,'APPROVED',$3,$4,'IDR') RETURNING id`, p.suffix, p.supplier, p.company, p.warehouse)
+	p.exec(`INSERT INTO po_lines(po_id,product_id,qty,price) SELECT $1,id,q,v FROM products,(VALUES(1,1000),(3,2000)) x(q,v) WHERE sku=$2`, order, phone)
+	form := url.Values{"po_id": {fmt.Sprint(order)}, "warehouse_id": {fmt.Sprint(p.warehouse)}, "product": {phone, phone}, "qty": {"2", "1"}, "serial_numbers": {"A, B", "A"}}
+	_, page := c.tell("/procurement/grns", form)
+	require.Contains(t, page, "Line 2: the serial number &#34;A&#34; is written twice")
+	form["serial_numbers"] = []string{"A, B", "C"}
+	_, page = c.tell("/procurement/grns", form)
+	require.Contains(t, page, "was made")
+	receipt := p.id(`SELECT MAX(id) FROM grns WHERE po_id=$1`, order)
+	require.Equal(t, "1750.0000 1750.0000", p.text(`SELECT STRING_AGG(unit_cost::text,' ') FROM grn_lines WHERE grn_id=$1`, receipt), "4 cost 7000")
+
+	other, _, _ := p.httpSuite.company("B")
+	_, stranger := p.everything("stranger", other)
+	cancel := fmt.Sprintf("/procurement/grns/%d/cancel", receipt)
+	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, cancel, nil, nil).Code)
+	_, page = c.tell(cancel, nil)
+	require.Contains(t, page, "can be received again")
+	_, page = c.tell(cancel, nil)
+	require.Contains(t, page, "somebody else may have dealt with it")
+	form["unit_cost"] = []string{"0", ""} // one was a gift
+	c.tell("/procurement/grns", form)
+	receipt = p.id(`SELECT MAX(id) FROM grns WHERE po_id=$1`, order)
+	require.Equal(t, "0.0000 1750.0000", p.text(`SELECT STRING_AGG(unit_cost::text,' ' ORDER BY id) FROM grn_lines WHERE grn_id=$1`, receipt))
+	p.controlAccounts()
+	c.do(http.MethodPost, fmt.Sprintf("/procurement/grns/%d/post", receipt), nil, nil)
+	require.Equal(t, "POSTED 3", p.text(`SELECT g.status||' '||(SELECT COUNT(*) FROM inventory_serials s JOIN products x ON x.id=s.product_id WHERE x.sku=$2) FROM grns g WHERE g.id=$1`, receipt, phone))
+	form["product"], form["qty"], form["serial_numbers"], form["unit_cost"] = []string{phone, phone}, []string{"0", "1"}, []string{"", "C"}, nil
+	for range 4 {
+		c.do(http.MethodGet, "/procurement/pos", nil, nil)
+	}
+	_, page = c.tell("/procurement/grns", form)
+	require.Contains(t, page, "These serial numbers exist already: C")
+	form["serial_numbers"] = []string{"", ""}
+	_, page = c.tell("/procurement/grns", form)
+	require.Contains(t, page, "Line 2: enter one serial number")
 }

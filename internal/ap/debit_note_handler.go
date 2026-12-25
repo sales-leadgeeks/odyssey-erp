@@ -3,6 +3,7 @@ package ap
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -37,12 +38,20 @@ func (h *Handler) createDebitNoteFromReturn(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Invalid goods return ID", http.StatusBadRequest)
 		return
 	}
-	note, err := h.service.CreateAPDebitNoteFromReturn(r.Context(), CreateAPDebitNoteFromReturnInput{CompanyID: sessionCompany(r), GoodsReturnGRNID: returnID, Reason: r.FormValue("reason"), CreatedBy: getUserID(shared.SessionFromContext(r.Context()))})
+	notes, err := h.service.CreateAPDebitNotesFromReturn(r.Context(), CreateAPDebitNoteFromReturnInput{CompanyID: sessionCompany(r), GoodsReturnGRNID: returnID, Reason: r.FormValue("reason"), CreatedBy: getUserID(shared.SessionFromContext(r.Context()))})
 	if err != nil {
 		h.redirectWithFlash(w, r, "/procurement/grns/returns/"+strconv.FormatInt(returnID, 10), "error", shared.UserSafeMessage(err))
 		return
 	}
-	h.redirectWithFlash(w, r, debitNoteURL(note.ID), "success", "Debit note created")
+	if len(notes) > 1 {
+		numbers := make([]string, len(notes))
+		for i, note := range notes {
+			numbers[i] = note.Number
+		}
+		h.redirectWithFlash(w, r, "/finance/ap/debit-notes", "success", "Nota debit dibuat, satu per faktur: "+strings.Join(numbers, ", ")+" / Debit notes were made, one for each invoice")
+		return
+	}
+	h.redirectWithFlash(w, r, debitNoteURL(notes[0].ID), "success", "Debit note created")
 }
 
 func (h *Handler) postDebitNote(w http.ResponseWriter, r *http.Request) {

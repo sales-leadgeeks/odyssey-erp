@@ -5,11 +5,11 @@ STATUS: RUNNING
 - **Phase:** 1. Phase 0 is closed.
 - **In progress:** withholding tax (`.autopilot/plans/F-57.md`), planned and reviewed, not begun.
 - **Next:** stock lots (L-20) and reorder requests (L-23), tax in foreign currencies and in the ledger (F-56, F-57), payroll (Q-17), then the rest of Phase 1 in the backlog. Rest of Q-13 (pages for retention, legal holds and disposal) and S-05 (single sign-on, decision 49) are open as well.
-- **Migrations:** the next free number is 000188. None from 000147 on has been released, so they may still change.
+- **Migrations:** the next free number is 000189. None from 000147 on has been released, so they may still change.
 - **Last green gates:**
-  - At the commit of this file: unit tests, 683 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
+  - At the commit of this file: unit tests, 685 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
   - At `c6da2eb`: `.autopilot/live.sh`: migrations up, down to 000146 and up to 000181, seeds twice, `v0.10-core` 500, `v0.11-finance` 571, `full` 643 route checks.
-- **Open reviews:** purchasing (`cc93eed`) and credits of returned goods (`aa486c3`) have findings that are being fixed now.
+- **Open reviews:** none. The findings on purchasing (`cc93eed`) and credits of returned goods (`aa486c3`) are fixed in the commit of this file.
 - **Not run on the latest commits:** the live profiles, race tests, `pdf-release-check`, `production-build-check` as one command, PostgreSQL 17, an upgrade from 000124 with data, CI (it does not run for this branch).
 - **Disk:** the Go build cache grew to 47 GB and filled the disk. `find ~/.cache/go-build -type f -mmin +120 -delete` is safe while tests run.
 - **Environment:** `bash .autopilot/setup.sh && source ~/.odyssey-auto/env.sh`. The host exports AWS credentials; `env.sh` unsets them, never use them.

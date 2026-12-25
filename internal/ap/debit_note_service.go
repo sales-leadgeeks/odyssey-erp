@@ -15,10 +15,10 @@ var (
 	ErrDebitExceedsBalance = errors.New("ap: debit note exceeds invoice balance")
 )
 
-// CreateAPDebitNoteFromReturn makes a draft of what a supplier has to credit for goods that
-// went back.
-func (s *Service) CreateAPDebitNoteFromReturn(ctx context.Context, input CreateAPDebitNoteFromReturnInput) (*APDebitNote, error) {
-	return s.repo.CreateAPDebitNoteFromReturn(ctx, input)
+// CreateAPDebitNotesFromReturn makes drafts of what a supplier has to credit for goods that
+// went back, one for each invoice that they were billed on.
+func (s *Service) CreateAPDebitNotesFromReturn(ctx context.Context, input CreateAPDebitNoteFromReturnInput) ([]APDebitNote, error) {
+	return s.repo.CreateAPDebitNotesFromReturn(ctx, input)
 }
 
 // ownDebitNote loads a debit note on an invoice of the company.

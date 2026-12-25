@@ -7,7 +7,7 @@ WHERE (p.company_id = @company_id::bigint OR p.company_id IS NULL) AND p.is_acti
 ORDER BY p.sku LIMIT 3000;
 
 -- name: FindProductChoices :many
-SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial
+SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial, p.is_active
 FROM products p JOIN units u ON u.id = p.unit_id
 WHERE (p.company_id = @company_id::bigint OR p.company_id IS NULL) AND p.deleted_at IS NULL
   AND (UPPER(p.sku) = ANY(@skus::text[]) OR p.id = ANY(@ids::bigint[]));

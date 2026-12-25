@@ -64,8 +64,22 @@ FROM suppliers s, warehouses w JOIN branches b ON b.id = w.branch_id
 WHERE o.id = @id AND o.company_id = @company_id::bigint AND o.status = 'DRAFT'
   AND s.id = @supplier_id AND (s.company_id = o.company_id OR s.company_id IS NULL) AND w.id = @warehouse_id AND b.company_id = o.company_id;
 
+-- name: UpdatePOLine :exec
+-- What somebody accepted as different from a contract was accepted at the price of that time.
+WITH asked AS (
+    UPDATE po_contract_variances v SET approval_status = 'PENDING', approved_by = NULL, approved_at = NULL, updated_at = NOW()
+    FROM po_lines was WHERE was.id = @id AND v.po_line_id = was.id AND v.company_id = @company_id::bigint AND v.approval_status = 'APPROVED' AND was.price <> @price
+)
+UPDATE po_lines l SET qty = @qty, price = @price, tax_id = @tax_id, note = @note WHERE l.id = @id;
+
 -- name: DeletePOLines :exec
-DELETE FROM po_lines WHERE po_id = $1;
+DELETE FROM po_lines WHERE po_id = $1 AND id = ANY(@lines::bigint[]);
+
+-- name: CancelGRN :execrows
+UPDATE grns SET status = 'CANCELLED' WHERE id = @id AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0);
+
+-- name: KnownSerials :many
+SELECT serial_number FROM inventory_serials WHERE serial_number = ANY(@serials::text[]);
 
 -- name: CompanyCurrency :one
 SELECT UPPER(base_currency)::text AS currency FROM companies WHERE id = $1;
@@ -80,7 +94,7 @@ WHERE o.id = @id AND o.company_id = @company_id::bigint;
 SELECT l.id, l.product_id, p.sku, p.name, u.code AS unit, l.qty::text AS qty, l.price::text AS price, COALESCE(l.tax_id, 0)::bigint AS tax_id, l.note,
        COALESCE(t.rate, 0)::text AS tax_rate, ROUND(l.qty * l.price, 2)::text AS net, ROUND(ROUND(l.qty * l.price, 2) * COALESCE(t.rate, 0) / 100, 2)::text AS tax,
        COALESCE(f.received_qty, 0)::text AS received, COALESCE(f.billed_qty, 0)::text AS billed
-FROM po_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id LEFT JOIN taxes t ON t.id = l.tax_id LEFT JOIN po_matching_facts f ON f.po_line_id = l.id
+FROM po_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id LEFT JOIN taxes t ON t.id = l.tax_id LEFT JOIN po_matching_facts f ON f.po_id = $1 AND f.po_line_id = l.id
 WHERE l.po_id = $1 ORDER BY l.id;
 
 -- name: OrderIsStillToCome :many
@@ -100,17 +114,19 @@ WHERE o.company_id = @company_id::bigint AND o.status = 'APPROVED' ORDER BY o.cr
 SELECT 1 FROM companies WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: ProductsToReorder :many
--- What warehouses of a company miss, less what is requested or ordered and has not come.
+-- What warehouses of a company miss, less what is requested or ordered and has not come. Drafts
+-- of orders without any price do not count: those of earlier releases never become an order.
 SELECT p.preferred_supplier_id::bigint AS supplier_id, p.id AS product_id, p.sku, (n.qty - COALESCE(q.qty, 0) - COALESCE(o.qty, 0))::float8 AS qty
 FROM products p
+JOIN suppliers s ON s.id = p.preferred_supplier_id AND (s.company_id = @company_id::bigint OR s.company_id IS NULL)
 JOIN (SELECT b.product_id, SUM(GREATEST(x.reorder_target, x.min_stock) - b.qty) AS qty
       FROM inventory_balances b JOIN products x ON x.id = b.product_id JOIN warehouses w ON w.id = b.warehouse_id JOIN branches br ON br.id = w.branch_id
       WHERE br.company_id = @company_id::bigint AND b.qty < x.min_stock GROUP BY b.product_id) n ON n.product_id = p.id
 LEFT JOIN (SELECT l.product_id, SUM(l.qty) AS qty FROM prs r JOIN pr_lines l ON l.pr_id = r.id WHERE r.company_id = @company_id AND r.status IN ('DRAFT', 'SUBMITTED') GROUP BY l.product_id) q ON q.product_id = p.id
 LEFT JOIN (SELECT y.product_id, SUM(GREATEST(y.qty - COALESCE((SELECT SUM(gl.qty) FROM grns g JOIN grn_lines gl ON gl.grn_id = g.id WHERE g.po_id = y.po_id AND g.status = 'POSTED' AND gl.product_id = y.product_id), 0), 0)) AS qty
-           FROM (SELECT l.po_id, l.product_id, SUM(l.qty) AS qty FROM pos z JOIN po_lines l ON l.po_id = z.id WHERE z.company_id = @company_id AND z.status IN ('DRAFT', 'APPROVAL', 'APPROVED') GROUP BY l.po_id, l.product_id) y
+           FROM (SELECT l.po_id, l.product_id, SUM(l.qty) AS qty FROM pos z JOIN po_lines l ON l.po_id = z.id WHERE z.company_id = @company_id AND NOT z.is_service AND (z.status IN ('APPROVAL', 'APPROVED') OR z.status = 'DRAFT' AND EXISTS (SELECT 1 FROM po_lines v WHERE v.po_id = z.id AND v.price > 0)) GROUP BY l.po_id, l.product_id) y
            GROUP BY y.product_id) o ON o.product_id = p.id
-WHERE p.is_active AND p.deleted_at IS NULL AND p.preferred_supplier_id IS NOT NULL AND n.qty > COALESCE(q.qty, 0) + COALESCE(o.qty, 0)
+WHERE p.is_active AND p.deleted_at IS NULL AND n.qty > COALESCE(q.qty, 0) + COALESCE(o.qty, 0)
 ORDER BY supplier_id, p.sku;
 
 -- name: GetPO :one

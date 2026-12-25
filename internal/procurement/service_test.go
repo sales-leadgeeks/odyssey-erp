@@ -151,13 +151,32 @@ func (tx *memoryProcTx) MovePRStatus(_ context.Context, was PurchaseRequest, to 
 	return nil
 }
 
-func (tx *memoryProcTx) UpdateDraftPO(_ context.Context, po PurchaseOrder) error {
+func (tx *memoryProcTx) ReadPO(ctx context.Context, id int64) (PurchaseOrder, []POLine, error) {
+	return tx.repo.GetPO(ctx, id)
+}
+
+func (tx *memoryProcTx) CancelGRN(_ context.Context, id, _ int64) error {
+	grn := tx.repo.grns[id]
+	if grn.Status != GRNStatusDraft {
+		return ErrInvalidState
+	}
+	grn.Status = GRNStatusCancelled
+	tx.repo.grns[id] = grn
+	return nil
+}
+
+func (tx *memoryProcTx) UpdateDraftPO(ctx context.Context, po PurchaseOrder, lines []POLine) error {
 	if tx.repo.pos[po.ID].Status != POStatusDraft {
 		return ErrInvalidState
 	}
 	po.Status = POStatusDraft
 	tx.repo.pos[po.ID] = po
 	delete(tx.repo.poLines, po.ID)
+	for _, line := range lines {
+		if err := tx.InsertPOLine(ctx, line); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

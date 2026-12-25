@@ -100,6 +100,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			r.Post("/pos/{id}/cancel", h.orderAction("Pesanan dibatalkan / The order was cancelled", func(r *http.Request, id int64) error {
 				return h.service.CancelPurchaseOrder(r.Context(), id)
 			}))
+			r.Post("/grns/{id}/cancel", h.cancelReceipt)
 			r.Post("/pos/{id}/close", h.orderAction("Pesanan ditutup / The order was closed", func(r *http.Request, id int64) error {
 				return h.service.ClosePurchaseOrder(r.Context(), id)
 			}))
@@ -348,7 +349,7 @@ func (h *Handler) grnPage(w http.ResponseWriter, r *http.Request, problem string
 	h.render(w, r, "pages/procurement/grn_detail.html", map[string]any{
 		"GRN": doc.GRN, "Lines": doc.Lines, "Supplier": doc.Supplier, "Warehouse": doc.Warehouse, "PONumber": doc.PONumber,
 		"Currency": doc.Currency, "Rate": doc.Rate, "Problem": problem,
-		"CanPost": doc.GRN.Status == GRNStatusDraft && slices.Contains(granted, "procurement.edit"),
+		"CanPost": doc.GRN.Status == GRNStatusDraft && slices.Contains(granted, "procurement.edit"), "CanCancel": h.details,
 	}, status)
 }
 
@@ -366,6 +367,21 @@ func (h *Handler) postGRN(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.redirectWithFlash(w, r, "/procurement/grns/"+strconv.FormatInt(id, 10), "success", "GRN diposting")
+}
+
+func (h *Handler) cancelReceipt(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireCompany(w, r); !ok {
+		return
+	}
+	id := number(chi.URLParam(r, "id"))
+	page := "/procurement/grns/" + strconv.FormatInt(id, 10)
+	if err := h.service.CancelGoodsReceipt(r.Context(), id); err != nil {
+		if !writeCompanyScopeError(w, r, err) {
+			h.redirectWithFlash(w, r, page, "error", message(err))
+		}
+		return
+	}
+	h.redirectWithFlash(w, r, page, "success", "Penerimaan dibatalkan; barangnya dapat diterima lagi / The receipt was cancelled; its goods can be received again")
 }
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, template string, data map[string]any, status int) {

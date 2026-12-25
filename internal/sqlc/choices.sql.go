@@ -10,7 +10,7 @@ import (
 )
 
 const findProductChoices = `-- name: FindProductChoices :many
-SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial
+SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial, p.is_active
 FROM products p JOIN units u ON u.id = p.unit_id
 WHERE (p.company_id = $1::bigint OR p.company_id IS NULL) AND p.deleted_at IS NULL
   AND (UPPER(p.sku) = ANY($2::text[]) OR p.id = ANY($3::bigint[]))
@@ -30,6 +30,7 @@ type FindProductChoicesRow struct {
 	TaxID       int64  `json:"tax_id"`
 	TrackBatch  bool   `json:"track_batch"`
 	TrackSerial bool   `json:"track_serial"`
+	IsActive    bool   `json:"is_active"`
 }
 
 func (q *Queries) FindProductChoices(ctx context.Context, arg FindProductChoicesParams) ([]FindProductChoicesRow, error) {
@@ -49,6 +50,7 @@ func (q *Queries) FindProductChoices(ctx context.Context, arg FindProductChoices
 			&i.TaxID,
 			&i.TrackBatch,
 			&i.TrackSerial,
+			&i.IsActive,
 		); err != nil {
 			return nil, err
 		}

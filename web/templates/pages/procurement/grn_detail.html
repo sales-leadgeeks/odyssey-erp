@@ -11,6 +11,12 @@
         <div class="page-header__actions">
             <a href="/procurement/grns" class="btn btn--secondary">Kembali / Back</a>
             {{ if .Data.CanPost }}
+            {{ if .Data.CanCancel }}
+            <form method="post" action="/procurement/grns/{{ $grn.ID }}/cancel" class="inline-form" data-confirm="Batalkan penerimaan ini? / Cancel this receipt?">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <button type="submit" class="btn btn--secondary">Batalkan / Cancel</button>
+            </form>
+            {{ end }}
             <form method="post" action="/procurement/grns/{{ $grn.ID }}/post" class="inline-form">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
                 <button type="submit" class="btn btn--primary">Posting ke stok / Post to stock</button>

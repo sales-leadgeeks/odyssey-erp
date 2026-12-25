@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -96,16 +97,25 @@ type valued struct {
 	Quantity, Price float64
 	TaxID           int64
 	Line            choices.Line
+	Index           int // of the line in the form
 }
 
+// tooLarge is more than the columns hold.
+const tooLarge = 1e10
+
 // understand looks the products of lines up and reads their numbers. Lines without a quantity
-// are left out if the form proposes them.
-func (h *Handler) understand(r *http.Request, companyID int64, lines []choices.Line, proposed bool) ([]valued, error) {
+// are left out if the form proposes them. Products that are not active any more are refused,
+// except those that were in the document before.
+func (h *Handler) understand(r *http.Request, companyID int64, lines []choices.Line, proposed bool, before ...int64) ([]valued, error) {
 	names := make([]string, len(lines))
 	for i, line := range lines {
 		names[i] = line.Product
 	}
 	found, err := h.choices.Find(r.Context(), companyID, names)
+	if err != nil {
+		return nil, err
+	}
+	taxes, err := h.choices.Taxes(r.Context())
 	if err != nil {
 		return nil, err
 	}
@@ -115,16 +125,20 @@ func (h *Handler) understand(r *http.Request, companyID int64, lines []choices.L
 	}
 	var values []valued
 	for i, line := range lines {
-		value := valued{Line: line}
+		value := valued{Line: line, Index: i}
 		if value.Quantity, err = shared.ParseOptionalAmount(line.Quantity); err != nil {
 			return nil, problem(i, err)
 		}
+		value.Quantity = math.Round(value.Quantity*10000) / 10000
 		if value.Quantity == 0 && proposed {
 			continue
 		}
 		product, ok := found[line.Product]
 		if !ok {
 			return nil, choices.Problem(i, fmt.Sprintf("produk %q tidak ditemukan", line.Product), fmt.Sprintf("there is no product %q", line.Product))
+		}
+		if product.Inactive && !proposed && !slices.Contains(before, product.ID) {
+			return nil, choices.Problem(i, fmt.Sprintf("produk %q tidak aktif lagi", product.SKU), fmt.Sprintf("the product %q is not active any more", product.SKU))
 		}
 		value.Product = product
 		if value.Quantity <= 0 {
@@ -136,8 +150,12 @@ func (h *Handler) understand(r *http.Request, companyID int64, lines []choices.L
 		if value.Price < 0 {
 			return nil, choices.Problem(i, "harga tidak boleh negatif", "a price cannot be negative")
 		}
+		if value.Price >= tooLarge || value.Quantity >= tooLarge {
+			return nil, choices.Problem(i, "jumlah atau harga terlalu besar", "the quantity or the price is too large")
+		}
 		if value.TaxID = product.TaxID; line.TaxID != asProduct && line.TaxID != "" {
-			if value.TaxID, err = strconv.ParseInt(line.TaxID, 10, 64); err != nil || value.TaxID < 0 {
+			value.TaxID, err = strconv.ParseInt(line.TaxID, 10, 64)
+			if err != nil || value.TaxID != 0 && !slices.ContainsFunc(taxes, func(tax choices.Tax) bool { return tax.ID == value.TaxID }) {
 				return nil, choices.Problem(i, "pajak tidak dikenal", "unknown tax")
 			}
 		}
@@ -182,7 +200,7 @@ func (h *Handler) showRequests(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) requestsPage(w http.ResponseWriter, r *http.Request, companyID int64, f form, problem error) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	page = max(page, 1)
+	page = min(max(page, 1), 1_000_000)
 	status := r.URL.Query().Get("status")
 	var requests []RequestListItem
 	if h.documentsOf != nil {
@@ -254,7 +272,15 @@ func (h *Handler) newOrder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	f := form{template: "pages/procurement/po_form.html", values: map[string]string{"currency": "IDR"}}
+	currency := "IDR"
+	if h.documentsOf != nil {
+		if base, err := h.documentsOf.BaseCurrency(r.Context(), companyID); err != nil {
+			h.logger.Error("currency of an order", slog.Any("error", err))
+		} else if base != "" {
+			currency = base
+		}
+	}
+	f := form{template: "pages/procurement/po_form.html", values: map[string]string{"currency": currency}}
 	id := number(r.URL.Query().Get("pr_id"))
 	if id == 0 || h.choices == nil || h.documentsOf == nil {
 		h.orderForm(w, r, companyID, f, nil)
@@ -273,7 +299,7 @@ func (h *Handler) newOrder(w http.ResponseWriter, r *http.Request) {
 		names[i], ids[i] = "#"+strconv.FormatInt(line.ProductID, 10), line.ProductID
 	}
 	products, err2 := h.choices.Find(r.Context(), companyID, names)
-	prices, err3 := h.choices.LastPrices(r.Context(), companyID, pr.SupplierID, "IDR", ids)
+	prices, err3 := h.choices.LastPrices(r.Context(), companyID, pr.SupplierID, currency, ids)
 	if err := errors.Join(err, err2, err3); err != nil {
 		h.logger.Error("propose an order", slog.Any("error", err), slog.Int64("pr_id", id))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
@@ -305,7 +331,8 @@ func (h *Handler) orderForm(w http.ResponseWriter, r *http.Request, companyID in
 }
 
 // readOrder reads the form of an order. A program that only names a request gets its lines.
-func (h *Handler) readOrder(r *http.Request, companyID int64, lines []choices.Line) (CreatePOInput, error) {
+// before are the products that the order has already.
+func (h *Handler) readOrder(r *http.Request, companyID int64, lines []choices.Line, before ...int64) (CreatePOInput, error) {
 	input := CreatePOInput{CompanyID: companyID, PRID: number(r.PostFormValue("pr_id")), SupplierID: number(r.PostFormValue("supplier_id")), Number: strings.TrimSpace(r.PostFormValue("number")),
 		Currency: strings.ToUpper(strings.TrimSpace(r.PostFormValue("currency"))), ExpectedWarehouseID: number(r.PostFormValue("expected_warehouse_id")), Note: strings.TrimSpace(r.PostFormValue("note")), Service: r.PostFormValue("is_service") != ""}
 	if input.Currency != "" && len(input.Currency) != 3 {
@@ -318,7 +345,7 @@ func (h *Handler) readOrder(r *http.Request, companyID int64, lines []choices.Li
 	if len(lines) == 0 && input.PRID != 0 {
 		return input, nil
 	}
-	values, err := h.understand(r, companyID, lines, false)
+	values, err := h.understand(r, companyID, lines, false, before...)
 	for _, value := range values {
 		input.Lines = append(input.Lines, POLineInput{ProductID: value.ID, TaxID: value.TaxID, Qty: value.Quantity, Price: value.Price, Note: value.Line.Note})
 	}
@@ -337,6 +364,9 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 	lines := choices.Lines(r.PostForm, "price")
 	input, err := h.readOrder(r, companyID, lines)
 	var po PurchaseOrder
+	if err == nil && !h.details && !slices.ContainsFunc(input.Lines, func(line POLineInput) bool { return line.Price > 0 }) {
+		err = ErrOrderWithoutPrice // nobody could enter them later
+	}
 	if err == nil {
 		po, err = h.service.CreatePurchaseOrder(r.Context(), input)
 	}
@@ -413,7 +443,11 @@ func (h *Handler) saveOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lines := choices.Lines(r.PostForm, "price")
-	input, err := h.readOrder(r, doc.CompanyID, lines)
+	before := make([]int64, len(doc.Lines))
+	for i, line := range doc.Lines {
+		before[i] = line.ProductID
+	}
+	input, err := h.readOrder(r, doc.CompanyID, lines, before...)
 	if err == nil {
 		err = h.service.EditPurchaseOrder(r.Context(), doc.ID, input)
 	}
@@ -524,8 +558,10 @@ func (h *Handler) createReceipt(w http.ResponseWriter, r *http.Request) {
 		if input.ReceivedAt, err = day(r.PostFormValue("received_at")); err != nil {
 			return GoodsReceipt{}, err
 		}
-		for i, value := range values {
-			line := GRNLineInput{ProductID: value.ID, Qty: value.Quantity, UnitCost: value.Price, LotNumber: value.Line.Lot}
+		var serials []string
+		for _, value := range values {
+			i := value.Index
+			line := GRNLineInput{ProductID: value.ID, Qty: value.Quantity, UnitCost: value.Price, AtOrderPrice: strings.TrimSpace(value.Line.Price) == "", LotNumber: value.Line.Lot}
 			expiry, err := day(value.Line.Expiry)
 			if err != nil {
 				return GoodsReceipt{}, choices.Problem(i, "tanggal kedaluwarsa tidak dikenal", "unknown expiry date")
@@ -535,6 +571,10 @@ func (h *Handler) createReceipt(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, serial := range strings.Split(value.Line.Serials, ",") {
 				if serial = strings.TrimSpace(serial); serial != "" {
+					if slices.Contains(serials, serial) {
+						return GoodsReceipt{}, choices.Problem(i, fmt.Sprintf("nomor seri %q ditulis dua kali", serial), fmt.Sprintf("the serial number %q is written twice", serial))
+					}
+					serials = append(serials, serial)
 					line.SerialNumbers = append(line.SerialNumbers, serial)
 				}
 			}
@@ -545,6 +585,16 @@ func (h *Handler) createReceipt(w http.ResponseWriter, r *http.Request) {
 				return GoodsReceipt{}, choices.Problem(i, "isi satu nomor seri untuk setiap unit, dipisahkan koma", "enter one serial number for each unit, separated by commas")
 			}
 			input.Lines = append(input.Lines, line)
+		}
+		if h.documentsOf != nil && len(serials) > 0 {
+			known, err := h.documentsOf.KnownSerials(r.Context(), serials)
+			if err != nil {
+				return GoodsReceipt{}, err
+			}
+			if len(known) > 0 {
+				text := strings.Join(known, ", ")
+				return GoodsReceipt{}, shared.NewValidationError("", "Nomor seri sudah ada: "+text+" / These serial numbers exist already: "+text)
+			}
 		}
 		return h.service.CreateGoodsReceipt(r.Context(), input)
 	}()

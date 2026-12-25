@@ -273,7 +273,7 @@ func (r *memoryAPRepo) Aging(context.Context, int64, time.Time) (aging.Buckets, 
 	return aging.Buckets{}, nil
 }
 
-func (r *memoryAPRepo) CreateAPDebitNoteFromReturn(context.Context, CreateAPDebitNoteFromReturnInput) (*APDebitNote, error) {
+func (r *memoryAPRepo) CreateAPDebitNotesFromReturn(context.Context, CreateAPDebitNoteFromReturnInput) ([]APDebitNote, error) {
 	return nil, errors.New("not implemented")
 }
 

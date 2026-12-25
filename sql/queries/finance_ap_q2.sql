@@ -141,11 +141,12 @@ SELECT EXISTS (SELECT 1 FROM ap_invoices WHERE supplier_id = $1 AND supplier_doc
 SELECT id, name FROM suppliers WHERE company_id = @company_id::bigint OR company_id IS NULL ORDER BY name, id LIMIT 2000;
 
 -- name: ReturnedGoods :many
--- What went back to a supplier, by line of the receipt, and what was kept of that line.
-SELECT x.id, x.grn_line_id, x.product_id, COALESCE(g.po_id, 0)::bigint AS po_id, x.quantity_returned::text AS returned,
-       (l.qty - COALESCE((SELECT SUM(y.quantity_returned) FROM goods_return_grn_lines y JOIN goods_return_grns o ON o.id = y.goods_return_grn_id WHERE y.grn_line_id = l.id AND o.status = 'CONFIRMED'), 0))::text AS kept,
-       COALESCE((SELECT MAX(f.received_qty) FROM po_matching_facts f WHERE f.po_id = g.po_id AND f.product_id = x.product_id), 0)::text AS kept_of_order
-FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id JOIN grn_lines l ON l.id = x.grn_line_id JOIN grns g ON g.id = l.grn_id
+-- What went back to a supplier, by line of the receipt, what debit notes have credited of that,
+-- what was kept of the line, and what was kept of the order and is on no invoice for its receipt.
+SELECT x.id, x.grn_line_id, x.product_id, COALESCE(g.po_id, 0)::bigint AS po_id, k.kept::text AS kept,
+       (x.quantity_returned - COALESCE((SELECT SUM(n.quantity) FROM ap_debit_note_lines n JOIN ap_debit_notes d ON d.id = n.ap_debit_note_id WHERE n.goods_return_grn_line_id = x.id AND d.status <> 'VOID'), 0))::text AS returned,
+       COALESCE((SELECT SUM(GREATEST(b.kept - b.billed, 0)) FROM receipt_lines_kept b WHERE b.po_id = g.po_id AND b.product_id = x.product_id), 0)::text AS unbilled
+FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id JOIN receipt_lines_kept k ON k.id = x.grn_line_id JOIN grns g ON g.id = k.grn_id
 WHERE h.id = @return_id AND h.company_id = @company_id::bigint AND h.status = 'CONFIRMED' ORDER BY x.id;
 
 -- name: LockInvoicesOfReceipts :exec

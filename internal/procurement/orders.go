@@ -80,6 +80,9 @@ func (s *Service) CreatePurchaseOrder(ctx context.Context, input CreatePOInput) 
 	if err != nil {
 		return PurchaseOrder{}, err
 	}
+	if _, err := s.rateOf(ctx, po); err != nil {
+		return PurchaseOrder{}, err
+	}
 	if po.Number == "" {
 		if po.Number, err = s.repo.NextNumber(ctx, shared.PurchaseOrderNumbers, pr.CompanyID); err != nil {
 			return PurchaseOrder{}, err
@@ -101,7 +104,12 @@ func (s *Service) CreatePurchaseOrder(ctx context.Context, input CreatePOInput) 
 		if po.ID, err = tx.CreatePO(ctx, po); err != nil {
 			return err
 		}
-		return insertLines(ctx, tx, po.ID, input.Lines)
+		for _, line := range input.lines(po.ID) {
+			if err := tx.InsertPOLine(ctx, line); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return PurchaseOrder{}, err
@@ -130,13 +138,12 @@ func (input CreatePOInput) order(pr PurchaseRequest) (PurchaseOrder, error) {
 		Currency: defaultString(input.Currency, "IDR"), ExpectedDate: input.ExpectedDate, Note: input.Note, Service: input.Service}, nil
 }
 
-func insertLines(ctx context.Context, tx TxRepository, order int64, lines []POLineInput) error {
-	for _, line := range lines {
-		if err := tx.InsertPOLine(ctx, POLine{POID: order, ProductID: line.ProductID, Qty: line.Qty, Price: line.Price, TaxID: line.TaxID, Note: line.Note}); err != nil {
-			return err
-		}
+func (input CreatePOInput) lines(order int64) []POLine {
+	lines := make([]POLine, len(input.Lines))
+	for i, line := range input.Lines {
+		lines[i] = POLine{POID: order, ProductID: line.ProductID, Qty: line.Qty, Price: line.Price, TaxID: line.TaxID, Note: line.Note}
 	}
-	return nil
+	return lines
 }
 
 // EditPurchaseOrder replaces a draft.
@@ -156,11 +163,11 @@ func (s *Service) EditPurchaseOrder(ctx context.Context, id int64, input CreateP
 		return err
 	}
 	po.ID = id
+	if _, err := s.rateOf(ctx, po); err != nil {
+		return err
+	}
 	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.UpdateDraftPO(ctx, po); err != nil {
-			return err
-		}
-		return insertLines(ctx, tx, id, input.Lines)
+		return tx.UpdateDraftPO(ctx, po, input.lines(id))
 	})
 	if err == nil {
 		s.recordAudit(ctx, "PO_EDIT", id, map[string]any{"number": was.Number})
@@ -214,21 +221,31 @@ func (s *Service) orderValue(ctx context.Context, po PurchaseOrder, lines []POLi
 	if value = value.Round(2); value.Cmp(fx.MustDecimal("0")) <= 0 {
 		return 0, ErrOrderWithoutPrice
 	}
-	base, err := s.repo.BaseCurrency(ctx, po.CompanyID)
+	rate, err := s.rateOf(ctx, po)
 	if err != nil {
 		return 0, err
 	}
-	if base != "" && base != po.Currency {
-		if s.rates == nil {
-			return 0, fmt.Errorf("procurement: order in %s: %w", po.Currency, fx.ErrRateNotFound)
-		}
-		quote, err := s.rates.Resolve(ctx, base, po.Currency, time.Now())
-		if err != nil {
-			return 0, fmt.Errorf("procurement: order in %s: %w", po.Currency, err)
-		}
-		value = value.Mul(quote.Rate).Round(2)
+	return strconv.ParseFloat(value.Mul(rate).Round(2).String(), 64)
+}
+
+// rateOf is what a unit of the currency of an order is worth today in that of the company.
+// Without a rate an order can be neither compared with limits nor received.
+func (s *Service) rateOf(ctx context.Context, po PurchaseOrder) (fx.Decimal, error) {
+	base, err := s.repo.BaseCurrency(ctx, po.CompanyID)
+	if err != nil {
+		return fx.Decimal{}, err
 	}
-	return strconv.ParseFloat(value.String(), 64)
+	if base == "" || base == po.Currency {
+		return fx.MustDecimal("1"), nil
+	}
+	if s.rates == nil {
+		return fx.Decimal{}, fmt.Errorf("procurement: order in %s: %w", po.Currency, fx.ErrRateNotFound)
+	}
+	quote, err := s.rates.Resolve(ctx, base, po.Currency, time.Now())
+	if err != nil {
+		return fx.Decimal{}, fmt.Errorf("procurement: order in %s: %w", po.Currency, err)
+	}
+	return quote.Rate, nil
 }
 
 // Reorder makes a draft request for each preferred supplier of products that run short, less
@@ -351,6 +368,11 @@ func (r *Repository) OrderDocument(ctx context.Context, companyID, id int64) (Or
 // StillToCome returns what has not arrived of an order.
 func (r *Repository) StillToCome(ctx context.Context, order int64) ([]sqlc.OrderIsStillToComeRow, error) {
 	return r.queries.OrderIsStillToCome(ctx, order)
+}
+
+// KnownSerials returns those of the serial numbers that a piece has already.
+func (r *Repository) KnownSerials(ctx context.Context, serials []string) ([]string, error) {
+	return r.queries.KnownSerials(ctx, serials)
 }
 
 // OpenOrders lists the orders of a company that goods can arrive for.

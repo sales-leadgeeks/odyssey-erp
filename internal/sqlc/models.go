@@ -5195,6 +5195,15 @@ type RbacUserRoleAssignment struct {
 	Pending   bool               `json:"pending"`
 }
 
+type ReceiptLinesKept struct {
+	ID        int64       `json:"id"`
+	GrnID     int64       `json:"grn_id"`
+	PoID      pgtype.Int8 `json:"po_id"`
+	ProductID int64       `json:"product_id"`
+	Kept      int32       `json:"kept"`
+	Billed    interface{} `json:"billed"`
+}
+
 type ReportRun struct {
 	ID                pgtype.UUID        `json:"id"`
 	CompanyID         int64              `json:"company_id"`
@@ -5872,6 +5881,15 @@ type TaxDocument struct {
 	SourceHash        string             `json:"source_hash"`
 	CreatedBy         int64              `json:"created_by"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+}
+
+type TaxDocumentCorrection struct {
+	TaxDocumentID int64              `json:"tax_document_id"`
+	TaxableBase   pgtype.Numeric     `json:"taxable_base"`
+	VatAmount     pgtype.Numeric     `json:"vat_amount"`
+	GrossAmount   pgtype.Numeric     `json:"gross_amount"`
+	Reason        string             `json:"reason"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
 type TaxDocumentEvent struct {

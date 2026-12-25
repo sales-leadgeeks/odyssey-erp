@@ -23,6 +23,7 @@ type Product struct {
 	SKU, Name, Unit string
 	TaxID           int64
 	Batch, Serial   bool // whether each receipt names a lot, or every single piece
+	Inactive        bool // still in older documents, and in no new one
 }
 
 // separator stands between the code and the name of a label.
@@ -72,7 +73,7 @@ func (s *Service) Find(ctx context.Context, companyID int64, texts []string) (ma
 	for _, text := range texts {
 		for _, row := range rows {
 			if strings.EqualFold(row.Sku, code(text)) || text == "#"+strconv.FormatInt(row.ID, 10) {
-				found[text] = Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial}
+				found[text] = Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial, Inactive: !row.IsActive}
 			}
 		}
 	}

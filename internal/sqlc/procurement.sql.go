@@ -11,6 +11,23 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const cancelGRN = `-- name: CancelGRN :execrows
+UPDATE grns SET status = 'CANCELLED' WHERE id = $1 AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF($2::bigint, 0)
+`
+
+type CancelGRNParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) CancelGRN(ctx context.Context, arg CancelGRNParams) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelGRN, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const cancelGoodsReturnGRN = `-- name: CancelGoodsReturnGRN :execrows
 UPDATE goods_return_grns
 SET status = 'CANCELLED', voided_by = $2, voided_at = NOW(), updated_at = NOW()
@@ -249,11 +266,16 @@ func (q *Queries) CreatePR(ctx context.Context, arg CreatePRParams) (int64, erro
 }
 
 const deletePOLines = `-- name: DeletePOLines :exec
-DELETE FROM po_lines WHERE po_id = $1
+DELETE FROM po_lines WHERE po_id = $1 AND id = ANY($2::bigint[])
 `
 
-func (q *Queries) DeletePOLines(ctx context.Context, poID int64) error {
-	_, err := q.db.Exec(ctx, deletePOLines, poID)
+type DeletePOLinesParams struct {
+	PoID  int64   `json:"po_id"`
+	Lines []int64 `json:"lines"`
+}
+
+func (q *Queries) DeletePOLines(ctx context.Context, arg DeletePOLinesParams) error {
+	_, err := q.db.Exec(ctx, deletePOLines, arg.PoID, arg.Lines)
 	return err
 }
 
@@ -640,6 +662,30 @@ func (q *Queries) InsertPRLine(ctx context.Context, arg InsertPRLineParams) (int
 	return result.RowsAffected(), nil
 }
 
+const knownSerials = `-- name: KnownSerials :many
+SELECT serial_number FROM inventory_serials WHERE serial_number = ANY($1::text[])
+`
+
+func (q *Queries) KnownSerials(ctx context.Context, serials []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, knownSerials, serials)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var serial_number string
+		if err := rows.Scan(&serial_number); err != nil {
+			return nil, err
+		}
+		items = append(items, serial_number)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGoodsReturnGRNLines = `-- name: ListGoodsReturnGRNLines :many
 SELECT id, goods_return_grn_id, grn_line_id, product_id,
        quantity_returned, unit_cost, notes, line_order, created_at, updated_at
@@ -985,7 +1031,7 @@ const orderLines = `-- name: OrderLines :many
 SELECT l.id, l.product_id, p.sku, p.name, u.code AS unit, l.qty::text AS qty, l.price::text AS price, COALESCE(l.tax_id, 0)::bigint AS tax_id, l.note,
        COALESCE(t.rate, 0)::text AS tax_rate, ROUND(l.qty * l.price, 2)::text AS net, ROUND(ROUND(l.qty * l.price, 2) * COALESCE(t.rate, 0) / 100, 2)::text AS tax,
        COALESCE(f.received_qty, 0)::text AS received, COALESCE(f.billed_qty, 0)::text AS billed
-FROM po_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id LEFT JOIN taxes t ON t.id = l.tax_id LEFT JOIN po_matching_facts f ON f.po_line_id = l.id
+FROM po_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id LEFT JOIN taxes t ON t.id = l.tax_id LEFT JOIN po_matching_facts f ON f.po_id = $1 AND f.po_line_id = l.id
 WHERE l.po_id = $1 ORDER BY l.id
 `
 
@@ -1125,14 +1171,15 @@ func (q *Queries) ProductsBookedForGRN(ctx context.Context, arg ProductsBookedFo
 const productsToReorder = `-- name: ProductsToReorder :many
 SELECT p.preferred_supplier_id::bigint AS supplier_id, p.id AS product_id, p.sku, (n.qty - COALESCE(q.qty, 0) - COALESCE(o.qty, 0))::float8 AS qty
 FROM products p
+JOIN suppliers s ON s.id = p.preferred_supplier_id AND (s.company_id = $1::bigint OR s.company_id IS NULL)
 JOIN (SELECT b.product_id, SUM(GREATEST(x.reorder_target, x.min_stock) - b.qty) AS qty
       FROM inventory_balances b JOIN products x ON x.id = b.product_id JOIN warehouses w ON w.id = b.warehouse_id JOIN branches br ON br.id = w.branch_id
       WHERE br.company_id = $1::bigint AND b.qty < x.min_stock GROUP BY b.product_id) n ON n.product_id = p.id
 LEFT JOIN (SELECT l.product_id, SUM(l.qty) AS qty FROM prs r JOIN pr_lines l ON l.pr_id = r.id WHERE r.company_id = $1 AND r.status IN ('DRAFT', 'SUBMITTED') GROUP BY l.product_id) q ON q.product_id = p.id
 LEFT JOIN (SELECT y.product_id, SUM(GREATEST(y.qty - COALESCE((SELECT SUM(gl.qty) FROM grns g JOIN grn_lines gl ON gl.grn_id = g.id WHERE g.po_id = y.po_id AND g.status = 'POSTED' AND gl.product_id = y.product_id), 0), 0)) AS qty
-           FROM (SELECT l.po_id, l.product_id, SUM(l.qty) AS qty FROM pos z JOIN po_lines l ON l.po_id = z.id WHERE z.company_id = $1 AND z.status IN ('DRAFT', 'APPROVAL', 'APPROVED') GROUP BY l.po_id, l.product_id) y
+           FROM (SELECT l.po_id, l.product_id, SUM(l.qty) AS qty FROM pos z JOIN po_lines l ON l.po_id = z.id WHERE z.company_id = $1 AND NOT z.is_service AND (z.status IN ('APPROVAL', 'APPROVED') OR z.status = 'DRAFT' AND EXISTS (SELECT 1 FROM po_lines v WHERE v.po_id = z.id AND v.price > 0)) GROUP BY l.po_id, l.product_id) y
            GROUP BY y.product_id) o ON o.product_id = p.id
-WHERE p.is_active AND p.deleted_at IS NULL AND p.preferred_supplier_id IS NOT NULL AND n.qty > COALESCE(q.qty, 0) + COALESCE(o.qty, 0)
+WHERE p.is_active AND p.deleted_at IS NULL AND n.qty > COALESCE(q.qty, 0) + COALESCE(o.qty, 0)
 ORDER BY supplier_id, p.sku
 `
 
@@ -1143,7 +1190,8 @@ type ProductsToReorderRow struct {
 	Qty        float64 `json:"qty"`
 }
 
-// What warehouses of a company miss, less what is requested or ordered and has not come.
+// What warehouses of a company miss, less what is requested or ordered and has not come. Drafts
+// of orders without any price do not count: those of earlier releases never become an order.
 func (q *Queries) ProductsToReorder(ctx context.Context, companyID int64) ([]ProductsToReorderRow, error) {
 	rows, err := q.db.Query(ctx, productsToReorder, companyID)
 	if err != nil {
@@ -1233,5 +1281,35 @@ type UpdateGoodsReturnGRNStatusParams struct {
 
 func (q *Queries) UpdateGoodsReturnGRNStatus(ctx context.Context, arg UpdateGoodsReturnGRNStatusParams) error {
 	_, err := q.db.Exec(ctx, updateGoodsReturnGRNStatus, arg.ID, arg.Status)
+	return err
+}
+
+const updatePOLine = `-- name: UpdatePOLine :exec
+WITH asked AS (
+    UPDATE po_contract_variances v SET approval_status = 'PENDING', approved_by = NULL, approved_at = NULL, updated_at = NOW()
+    FROM po_lines was WHERE was.id = $5 AND v.po_line_id = was.id AND v.company_id = $6::bigint AND v.approval_status = 'APPROVED' AND was.price <> $2
+)
+UPDATE po_lines l SET qty = $1, price = $2, tax_id = $3, note = $4 WHERE l.id = $5
+`
+
+type UpdatePOLineParams struct {
+	Qty       pgtype.Numeric `json:"qty"`
+	Price     pgtype.Numeric `json:"price"`
+	TaxID     pgtype.Int8    `json:"tax_id"`
+	Note      string         `json:"note"`
+	ID        int64          `json:"id"`
+	CompanyID int64          `json:"company_id"`
+}
+
+// What somebody accepted as different from a contract was accepted at the price of that time.
+func (q *Queries) UpdatePOLine(ctx context.Context, arg UpdatePOLineParams) error {
+	_, err := q.db.Exec(ctx, updatePOLine,
+		arg.Qty,
+		arg.Price,
+		arg.TaxID,
+		arg.Note,
+		arg.ID,
+		arg.CompanyID,
+	)
 	return err
 }
