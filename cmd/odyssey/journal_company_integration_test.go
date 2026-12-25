@@ -224,18 +224,21 @@ func TestOldJournalsGetTheirCompany(t *testing.T) {
 	key := func(text string) string { return uuid.NewSHA1(uuid.Nil, []byte(text)).String() }
 
 	manual := entry("MANUAL", any(), ofSecond, nil, nil)
+	reversal := entry("MANUAL:REVERSAL", any(), shared, nil, nil) // as releases before v0.11 wrote it
+	f.exec(`INSERT INTO audit_logs(actor_id,action,entity,entity_id,meta) VALUES($1,'journal.reverse','journal_entry',$2,jsonb_build_object('reversal_id',$3::bigint))`, user, fmt.Sprint(manual), reversal)
 	cases := map[string]struct{ entry, company int64 }{
-		"a refund, whatever its account":          {entry("POS.REFUND", key(fmt.Sprint("POS:REFUND:", ticket)), ofFirst, nil, nil), second},
-		"a bank transaction":                      {entry("FINANCE.BANKING", booked, shared, nil, nil), second},
-		"a transfer":                              {transfer, second},
-		"a company on one line":                   {entry("MANUAL", any(), shared, second, nil), second},
-		"a department":                            {entry("MANUAL", any(), shared, nil, department), second},
-		"an account of a manual entry":            {manual, second},
-		"its reversal":                            {entry("MANUAL:REVERSAL", key(fmt.Sprint("journal-reversal:", manual)), ofSecond, nil, nil), second},
-		"a manual entry that says nothing":        {entry("MANUAL", any(), shared, nil, nil), 0},
-		"accounts of an automatic entry":          {entry("INVENTORY.ADJUSTMENT", any(), ofFirst, nil, nil), 0},
-		"a payment of invoices of two companies":  {entry("PROCUREMENT.AP_PAYMENT", key(fmt.Sprint("APPAY:", mixed)), shared, nil, nil), 0},
-		"a department of a line of another owner": {entry("MANUAL", any(), shared, first, department), 0},
+		"a refund, whatever its account":         {entry("POS.REFUND", key(fmt.Sprint("POS:REFUND:", ticket)), ofFirst, nil, nil), second},
+		"a bank transaction":                     {entry("FINANCE.BANKING", booked, shared, nil, nil), second},
+		"a transfer":                             {transfer, second},
+		"a company on one line":                  {entry("MANUAL", any(), shared, second, nil), second},
+		"a department":                           {entry("MANUAL", any(), shared, nil, department), second},
+		"an account of a manual entry":           {manual, second},
+		"its reversal":                           {entry("MANUAL:REVERSAL", key(fmt.Sprint("journal-reversal:", manual)), ofSecond, nil, nil), second},
+		"a manual entry that says nothing":       {entry("MANUAL", any(), shared, nil, nil), 0},
+		"accounts of an automatic entry":         {entry("INVENTORY.ADJUSTMENT", any(), ofFirst, nil, nil), 0},
+		"a payment of invoices of two companies": {entry("PROCUREMENT.AP_PAYMENT", key(fmt.Sprint("APPAY:", mixed)), shared, nil, nil), 0},
+		"a line, whatever its department":        {entry("MANUAL", any(), shared, first, department), first},
+		"a reversal with an id of its own":       {reversal, second},
 	}
 	f.findCompanies()
 	for name, want := range cases {
@@ -305,6 +308,14 @@ func TestAnEntryOfNobodyIsShownToNobody(t *testing.T) {
 	require.Zero(t, f.id(`SELECT COUNT(*) FROM journal_entries WHERE memo=$1`, "Mixed "+f.suffix))
 
 	c := f.signIn("accountant")
+	// An entry can be taken back even when its account has gone to another company.
+	moved := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Moved','ASSET',$2) RETURNING id`, "Z3"+f.suffix[8:], company)
+	mine, err := service.PostJournal(t.Context(), journals.PostingInput{CompanyID: company, PeriodID: period, Date: day, SourceModule: "MANUAL", SourceID: uuid.New(), Memo: "x", PostedBy: user,
+		Lines: []journals.PostingLineInput{{AccountID: moved, Debit: 1}, {AccountID: moved, Credit: 1}}})
+	require.NoError(t, err)
+	f.exec(`UPDATE accounts SET company_id=$2 WHERE id=$1`, moved, other)
+	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, fmt.Sprintf("/accounting/journals/%d/reverse", mine.ID), url.Values{"memo": {"back"}}, nil).Code)
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM journal_entries WHERE source_module='MANUAL:REVERSAL' AND company_id=$1`, company))
 	page := func(path string) (int, string) {
 		w := c.do(http.MethodGet, path, nil, nil)
 		return w.Code, w.Body.String()
@@ -314,6 +325,26 @@ func TestAnEntryOfNobodyIsShownToNobody(t *testing.T) {
 	// Another suite may have left some.
 	without := f.id(`SELECT COUNT(*) FROM journal_entries e WHERE company_id IS NULL AND EXISTS (SELECT 1 FROM journal_lines l WHERE l.je_id=e.id AND l.dim_company_id IS NULL)`)
 	require.Equal(t, without > 0, strings.Contains(list, "old journals"))
+	// Fifty to a page, with a filter that the links keep.
+	for range 55 {
+		_, err := post(shared, shared, "Bulk 100% "+f.suffix)
+		require.NoError(t, err)
+	}
+	rows := func(path string) (int, string) {
+		_, body := page(path)
+		return strings.Count(body, "Bulk 100% "+f.suffix), body
+	}
+	seen, body := rows("/accounting/journals?q=100%25&from=2013-05-01&to=2013-05-31")
+	require.Equal(t, 50, seen)
+	require.Contains(t, body, `href="/accounting/journals?from=2013-05-01&amp;page=2&amp;q=100%25&amp;to=2013-05-31"`)
+	seen, body = rows("/accounting/journals?q=100%25&from=2013-05-01&to=2013-05-31&page=2")
+	require.Equal(t, 5, seen)
+	require.NotContains(t, body, `rel="next"`)
+	seen, _ = rows("/accounting/journals?to=2013-05-04")
+	require.Zero(t, seen)
+	code, _ := page("/accounting/journals?from=May")
+	require.Equal(t, http.StatusBadRequest, code)
+	f.exec(`UPDATE journal_entries SET date='2014-04-01' WHERE memo=$1`, "Bulk 100% "+f.suffix)
 	const balance = "/accounting/trial-balance?as_of=2013-05-31"
 	_, trial := page(balance)
 	require.Contains(t, trial, "7,00")
@@ -325,7 +356,7 @@ func TestAnEntryOfNobodyIsShownToNobody(t *testing.T) {
 	require.Contains(t, list, fmt.Sprintf("%d old journals do not say whose they are", without+1))
 	_, trial = page(balance)
 	require.NotContains(t, trial, "7,00")
-	code, _ := page(fmt.Sprintf("/accounting/journals/%d", entry.ID))
+	code, _ = page(fmt.Sprintf("/accounting/journals/%d", entry.ID))
 	require.Equal(t, http.StatusNotFound, code)
 	for _, action := range []string{"void", "reverse"} {
 		w := c.do(http.MethodPost, fmt.Sprintf("/accounting/journals/%d/%s", entry.ID, action), url.Values{"reason": {"x"}, "override_date": {"2013-05-06"}}, nil)

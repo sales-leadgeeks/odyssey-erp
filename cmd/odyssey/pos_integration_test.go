@@ -103,7 +103,7 @@ func TestTheTillSellsAndGivesBack(t *testing.T) {
 	// Who may only look does not sell, and who sells does not refund.
 	viewer := f.signIn("viewer")
 	require.Equal(t, http.StatusForbidden, f.call(viewer, fmt.Sprintf("/terminals/%d/open", f.terminal), `{}`).Code)
-	require.Equal(t, http.StatusForbidden, f.call(f.cashier, "/tickets/1/refund", `{"reason":"x"}`).Code)
+	require.Equal(t, http.StatusForbidden, f.call(f.cashier, "/tickets/999999999/refund", `{"reason":"x"}`).Code)
 	require.Equal(t, http.StatusForbidden, f.call(f.cashier, "/terminals", `{"code":"X","name":"X"}`).Code)
 
 	session := f.open(f.cashier, f.terminal, "200.50")

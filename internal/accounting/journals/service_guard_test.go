@@ -23,7 +23,7 @@ func (r stubRepo) WithTx(ctx context.Context, fn func(context.Context, TxReposit
 }
 
 func (r stubRepo) Unassigned(context.Context) (int64, error) { return 0, nil }
-func (r stubRepo) List(ctx context.Context, companyID int64) ([]JournalEntry, error) {
+func (r stubRepo) List(ctx context.Context, companyID int64, _ ListFilter) ([]JournalEntry, error) {
 	return nil, nil
 }
 
@@ -142,3 +142,5 @@ func (stubTx) SourceEntry(context.Context, string, uuid.UUID) (int64, error) {
 }
 
 func (stubTx) AssignCompany(context.Context, int64, int64) error { return nil }
+
+func (stubTx) CheckAccounts(context.Context, []PostingLineInput) error { return nil }

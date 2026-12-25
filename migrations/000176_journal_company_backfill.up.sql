@@ -1,7 +1,7 @@
 -- The company of the journals that were posted before 000175.
 --
--- It comes from the lines with their departments and branches, the document, the accounts
--- of a manual entry, the entry that a reversal takes back, or the only company there is, in
+-- It comes from the lines, their departments and branches, the document, the accounts of a
+-- manual entry, the entry that a reversal takes back, or the only company there is, in
 -- this order. Nothing is guessed: what leads to none
 -- or to several stays without one. These entries, read-only, after the upgrade:
 --   SELECT id, number, date, source_module, memo FROM journal_entries WHERE company_id IS NULL ORDER BY date, id;
@@ -19,13 +19,16 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp"; -- repeats the ids that documents gi
 LOCK TABLE journal_entries, journal_lines IN SHARE ROW EXCLUSIVE MODE;
 
 UPDATE journal_entries e SET company_id = l.company
+FROM (SELECT je_id, MIN(dim_company_id) AS company FROM journal_lines WHERE dim_company_id IS NOT NULL GROUP BY je_id HAVING COUNT(DISTINCT dim_company_id) = 1) l
+WHERE e.company_id IS NULL AND l.je_id = e.id;
+
+UPDATE journal_entries e SET company_id = l.company
 FROM (SELECT je_id, MIN(company) AS company FROM (
-        SELECT je_id, dim_company_id AS company FROM journal_lines
-        UNION ALL SELECT l.je_id, d.company_id FROM journal_lines l JOIN departments d ON d.id = l.department_id
+        SELECT l.je_id, d.company_id AS company FROM journal_lines l JOIN departments d ON d.id = l.department_id
         UNION ALL SELECT l.je_id, c.company_id FROM journal_lines l JOIN cost_centers c ON c.id = l.cost_center_id
         UNION ALL SELECT l.je_id, b.company_id FROM journal_lines l JOIN branches b ON b.id = l.dim_branch_id
-    ) named WHERE company IS NOT NULL GROUP BY je_id HAVING COUNT(DISTINCT company) = 1) l
-WHERE e.company_id IS NULL AND l.je_id = e.id;
+    ) named GROUP BY je_id HAVING COUNT(DISTINCT company) = 1) l
+WHERE e.company_id IS NULL AND l.je_id = e.id AND NOT EXISTS (SELECT 1 FROM journal_lines o WHERE o.je_id = e.id AND o.dim_company_id IS NOT NULL);
 
 WITH documents(module, key, company) AS (
     SELECT 'AR.INVOICE', 'ARINV:' || d.id, c.company_id FROM ar_invoices d JOIN customers c ON c.id = d.customer_id
@@ -73,11 +76,16 @@ WHERE e.company_id IS NULL AND b.entry = e.id;
 -- installation, so an automatic posting says nothing by its accounts.
 UPDATE journal_entries e SET company_id = a.company
 FROM (SELECT l.je_id, MIN(a.company_id) AS company FROM journal_lines l JOIN accounts a ON a.id = l.account_id WHERE a.company_id IS NOT NULL GROUP BY l.je_id HAVING COUNT(DISTINCT a.company_id) = 1) a
-WHERE e.company_id IS NULL AND e.source_module = 'MANUAL' AND a.je_id = e.id AND NOT EXISTS (SELECT 1 FROM journal_lines l WHERE l.je_id = e.id AND l.dim_company_id IS NOT NULL);
+WHERE e.company_id IS NULL AND e.source_module IN ('MANUAL', 'MANUAL:REVERSAL') AND a.je_id = e.id AND NOT EXISTS (SELECT 1 FROM journal_lines l WHERE l.je_id = e.id AND l.dim_company_id IS NOT NULL);
 
 UPDATE journal_entries e SET company_id = o.company_id
 FROM journal_entries o
 WHERE e.company_id IS NULL AND o.company_id IS NOT NULL AND e.source_module = o.source_module || ':REVERSAL' AND e.source_id = uuid_generate_v5(uuid_nil(), 'journal-reversal:' || o.id);
+
+-- Earlier releases gave a reversal an id of its own; the audit record knows both entries.
+UPDATE journal_entries e SET company_id = o.company_id
+FROM audit_logs a JOIN journal_entries o ON o.id::text = a.entity_id
+WHERE e.company_id IS NULL AND o.company_id IS NOT NULL AND a.action = 'journal.reverse' AND a.meta->>'reversal_id' = e.id::text;
 
 UPDATE journal_entries e SET company_id = c.id
 FROM (SELECT MIN(id) AS id FROM companies HAVING COUNT(*) = 1) c

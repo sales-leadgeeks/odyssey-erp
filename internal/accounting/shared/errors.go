@@ -46,7 +46,7 @@ func init() {
 		ErrPeriodLocked:    "The accounting period of this date is closed.",
 		ErrDateOutOfRange:  "The date is outside its accounting period.",
 		ErrCompanyRequired: "Dokumen ini tidak menyebut satu perusahaan, jadi tidak dapat dijurnal / This document does not lead to one company, so it cannot be posted",
-		ErrForeignAccount:  "Salah satu akun jurnal ini tidak ada di perusahaan ini / An account of this journal does not belong to this company",
+		ErrForeignAccount:  "Salah satu akun jurnal ini milik perusahaan lain. Pemetaan akun memerlukan akun yang dipakai semua perusahaan / An account of this journal belongs to another company. The account mapping needs accounts that every company uses",
 		ErrMappingNotFound: "An account for this posting is not set up yet. Ask your accountant to complete the account mapping, then try again.",
 	} {
 		shared.RegisterUserSafeMessage(err, message)

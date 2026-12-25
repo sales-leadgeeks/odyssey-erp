@@ -33,7 +33,9 @@ type fakeJournalService struct {
 
 func (*fakeJournalService) Unassigned(context.Context) (int64, error) { return 2, nil }
 
-func (f *fakeJournalService) List(context.Context, int64) ([]JournalEntry, error) { return nil, nil }
+func (f *fakeJournalService) List(context.Context, int64, ListFilter) ([]JournalEntry, error) {
+	return nil, nil
+}
 
 func (f *fakeJournalService) PostJournal(context.Context, PostingInput) (JournalEntry, error) {
 	return JournalEntry{}, errors.New("not used")

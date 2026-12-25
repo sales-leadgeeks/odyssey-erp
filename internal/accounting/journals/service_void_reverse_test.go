@@ -43,7 +43,7 @@ type vrRepo struct {
 
 func linkKey(module string, ref uuid.UUID) string { return module + "|" + ref.String() }
 
-func (r *vrRepo) List(context.Context, int64) ([]JournalEntry, error) { return nil, nil }
+func (r *vrRepo) List(context.Context, int64, ListFilter) ([]JournalEntry, error) { return nil, nil }
 
 func (r *vrRepo) Unassigned(context.Context) (int64, error) { return 0, nil }
 
@@ -599,3 +599,5 @@ func (*vrTx) SourceEntry(context.Context, string, uuid.UUID) (int64, error) {
 }
 
 func (*vrTx) AssignCompany(context.Context, int64, int64) error { return nil }
+
+func (*vrTx) CheckAccounts(context.Context, []PostingLineInput) error { return nil }

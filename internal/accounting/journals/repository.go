@@ -19,7 +19,7 @@ import (
 // Repository encapsulates DB operations for journals.
 // It also needs access to periods for transaction-safe checks.
 type Repository interface {
-	List(ctx context.Context, companyID int64) ([]JournalEntry, error)
+	List(ctx context.Context, companyID int64, filter ListFilter) ([]JournalEntry, error)
 	// Unassigned counts the entries of earlier releases that do not say whose
 	// they are; no company sees them.
 	Unassigned(ctx context.Context) (int64, error)
@@ -38,6 +38,9 @@ type TxRepository interface {
 	LinkSource(ctx context.Context, module string, ref uuid.UUID, entryID int64) error
 	GetJournalWithLines(ctx context.Context, entryID int64) (JournalEntry, []JournalLine, error)
 	UpdateJournalStatus(ctx context.Context, entryID int64, status JournalStatus) error
+	// CheckAccounts refuses lines on an account of another company than theirs: no
+	// report would show them.
+	CheckAccounts(ctx context.Context, lines []PostingLineInput) error
 	// AssignCompany says whose an entry of an earlier release is, on the entry and
 	// its lines.
 	AssignCompany(ctx context.Context, entryID, companyID int64) error
@@ -63,9 +66,19 @@ func NewRepository(db *pgxpool.Pool) Repository {
 	return &repository{db: db}
 }
 
-func (r *repository) List(ctx context.Context, companyID int64) ([]JournalEntry, error) {
+// ListFilter picks journals of a company, the latest first.
+type ListFilter struct {
+	From, To time.Time // without one there is no limit
+	Text     string    // of the number or the memo
+	Limit    int
+	Offset   int
+}
+
+func (r *repository) List(ctx context.Context, companyID int64, filter ListFilter) ([]JournalEntry, error) {
 	rows, err := r.db.Query(ctx, `SELECT id, number, period_id, date, source_module, source_id, memo, posted_by, posted_at, status, created_at, updated_at, company_id FROM journal_entries
-		WHERE company_id = $1 ORDER BY number DESC`, companyID)
+		WHERE company_id = $1 AND ($2::date IS NULL OR date >= $2) AND ($3::date IS NULL OR date <= $3)
+			AND ($4 = '' OR number::text = $4 OR POSITION(LOWER($4) IN LOWER(memo)) > 0)
+		ORDER BY date DESC, id DESC LIMIT $5 OFFSET $6`, companyID, day(filter.From), day(filter.To), filter.Text, filter.Limit, filter.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -93,6 +106,9 @@ func (r *repository) List(ctx context.Context, companyID int64) ([]JournalEntry,
 	}
 	return entries, rows.Err()
 }
+
+// day is NULL for no day.
+func day(t time.Time) pgtype.Date { return pgtype.Date{Time: t, Valid: !t.IsZero()} }
 
 // Unassigned implements Repository.
 func (r *repository) Unassigned(ctx context.Context) (int64, error) {
@@ -146,14 +162,9 @@ VALUES ($1,$2,$3,$4,$5,$6,'POSTED',$7) RETURNING id, number, posted_at, created_
 func (r *txRepository) InsertJournalLines(ctx context.Context, entryID int64, lines []PostingLineInput) error {
 	for _, line := range lines {
 		debit, credit := decimalOrFloat(line.DebitDecimal, line.Debit), decimalOrFloat(line.CreditDecimal, line.Credit)
-		// An account of another company would keep the line out of every report.
-		cmd, err := r.tx.Exec(ctx, `INSERT INTO journal_lines (je_id, account_id, debit, credit, dim_company_id, dim_branch_id, dim_warehouse_id, department_id, cost_center_id)
-SELECT $1,a.id,$3::numeric,$4::numeric,$5,$6,$7,$8,$9 FROM accounts a WHERE a.id=$2 AND (a.company_id IS NULL OR a.company_id=$5)`, entryID, line.AccountID, debit, credit, nullIntPtr(line.CompanyID), nullIntPtr(line.BranchID), nullIntPtr(line.Warehouse), nullIntPtr(line.DepartmentID), nullIntPtr(line.CostCenterID))
-		if err != nil {
+		if _, err := r.tx.Exec(ctx, `INSERT INTO journal_lines (je_id, account_id, debit, credit, dim_company_id, dim_branch_id, dim_warehouse_id, department_id, cost_center_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, entryID, line.AccountID, debit, credit, nullIntPtr(line.CompanyID), nullIntPtr(line.BranchID), nullIntPtr(line.Warehouse), nullIntPtr(line.DepartmentID), nullIntPtr(line.CostCenterID)); err != nil {
 			return err
-		}
-		if cmd.RowsAffected() == 0 {
-			return fmt.Errorf("account %d: %w", line.AccountID, shared.ErrForeignAccount)
 		}
 	}
 	return nil
@@ -227,6 +238,25 @@ func (r *txRepository) UpdateJournalStatus(ctx context.Context, entryID int64, s
 		return shared.ErrJournalNotFound
 	}
 	return nil
+}
+
+func (r *txRepository) CheckAccounts(ctx context.Context, lines []PostingLineInput) error {
+	accounts, companies := make([]int64, len(lines)), make([]int64, len(lines))
+	for i, line := range lines {
+		accounts[i] = line.AccountID
+		if line.CompanyID != nil {
+			companies[i] = *line.CompanyID
+		}
+	}
+	var code string
+	err := r.tx.QueryRow(ctx, `SELECT a.code FROM UNNEST($1::bigint[],$2::bigint[]) AS line(account,company) JOIN accounts a ON a.id=line.account WHERE a.company_id<>line.company LIMIT 1`, accounts, companies).Scan(&code)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("account %s: %w", code, shared.ErrForeignAccount)
 }
 
 func (r *txRepository) AssignCompany(ctx context.Context, entryID, companyID int64) error {

@@ -34,7 +34,9 @@ type PostingInput struct {
 	CompanyID int64
 	// Group marks an entry between companies, such as an elimination. It belongs to
 	// none of them, and every line names its own.
-	Group        bool
+	Group bool
+	// reversal takes an entry back on its own accounts, whatever they are by now.
+	reversal     bool
 	PeriodID     int64
 	Date         time.Time
 	SourceModule string

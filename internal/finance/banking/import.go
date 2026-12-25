@@ -342,7 +342,7 @@ func findSign(header []string, places map[string]int, rows [][]string) error {
 			len(words) == 0 && (signed || !fits), // a kind of transaction
 			fits && others && !plain && signed:   // the same, with a letter among them
 			continue
-		case fits && !others && !(len(words) == 1 && words["-"]) && places["sign"] < 0:
+		case fits && !others && (len(words) > 1 || !words["-"]) && places["sign"] < 0:
 			places["sign"] = place
 			continue
 		}

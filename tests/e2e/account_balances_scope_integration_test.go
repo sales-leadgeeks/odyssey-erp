@@ -401,7 +401,7 @@ func TestAccountBalancesScopeSamePredicateAsPhase4(t *testing.T) {
 	live := absEntries[:7] // E1..E7
 
 	for _, company := range []string{"A", "B"} {
-		listed, err := svc.List(ctx, s.companies[company])
+		listed, err := svc.List(ctx, s.companies[company], journals.ListFilter{Limit: 1000})
 		require.NoError(t, err)
 		foreign := map[string]bool{}
 		for _, e := range live {

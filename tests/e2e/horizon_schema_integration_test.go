@@ -135,16 +135,22 @@ func TestHorizonSchemaAndAdminPermissions(t *testing.T) {
 	if err := p.QueryRow(ctx, `SELECT id FROM periods WHERE status IN ('OPEN','CLOSED') AND start_date<=CURRENT_DATE AND end_date>=CURRENT_DATE ORDER BY id LIMIT 1`).Scan(&periodID); err != nil {
 		t.Fatal(err)
 	}
+	var ticketID int64
+	if err := p.QueryRow(ctx, `WITH terminal AS (INSERT INTO pos_terminals(company_id,code,name) VALUES($1,'H','Horizon till') RETURNING id),
+		session AS (INSERT INTO pos_sessions(company_id,terminal_id,cashier_id) SELECT $1,id,$2 FROM terminal RETURNING id)
+		INSERT INTO pos_tickets(company_id,session_id,number,created_by) SELECT $1,id,'H-'||id,$2 FROM session RETURNING id`, companyID, userID).Scan(&ticketID); err != nil {
+		t.Fatal(err)
+	}
 	hooks := integration.NewHooks(journals.NewService(journals.NewRepository(p), nil, nil), periods.NewRepository(p), mappings.NewRepository(p))
 	for range 2 {
 		if err := pgx.BeginFunc(ctx, p, func(tx pgx.Tx) error {
-			return hooks.HandlePOSSalePosted(ctx, tx, pos.SalePostedEvent{TicketID: sheetID, ActorID: userID, Gross: 100})
+			return hooks.HandlePOSSalePosted(ctx, tx, pos.SalePostedEvent{TicketID: ticketID, ActorID: userID, Gross: 100})
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var journalCount, lineCount int
-	sourceID := uuid.NewSHA1(uuid.Nil, []byte("POS:"+fmt.Sprint(sheetID)))
+	sourceID := uuid.NewSHA1(uuid.Nil, []byte("POS:"+fmt.Sprint(ticketID)))
 	if err := p.QueryRow(ctx, `SELECT COUNT(*) FROM journal_entries WHERE source_module='POS.SALE' AND source_id=$1`, sourceID).Scan(&journalCount); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +162,7 @@ func TestHorizonSchemaAndAdminPermissions(t *testing.T) {
 	}
 	// A refund takes the journal back, once.
 	refund := func() error {
-		return pgx.BeginFunc(ctx, p, func(tx pgx.Tx) error { return hooks.HandlePOSRefunded(ctx, tx, sheetID, userID) })
+		return pgx.BeginFunc(ctx, p, func(tx pgx.Tx) error { return hooks.HandlePOSRefunded(ctx, tx, ticketID, userID) })
 	}
 	if err := refund(); err != nil {
 		t.Fatal(err)

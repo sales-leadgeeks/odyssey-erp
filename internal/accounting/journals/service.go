@@ -47,8 +47,8 @@ func (s *Service) WithNow(now func() time.Time) {
 
 // List returns the entries Get would open: those without a line of another
 // company.
-func (s *Service) List(ctx context.Context, companyID int64) ([]JournalEntry, error) {
-	return s.repo.List(ctx, companyID)
+func (s *Service) List(ctx context.Context, companyID int64, filter ListFilter) ([]JournalEntry, error) {
+	return s.repo.List(ctx, companyID, filter)
 }
 
 // Unassigned counts the entries that no company sees, see Repository.
@@ -75,10 +75,11 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 	audited := false
 	auditOf := func(entry JournalEntry) internalShared.AuditLog {
 		return internalShared.AuditLog{
-			ActorID:  input.PostedBy,
-			Action:   "journal.post",
-			Entity:   "journal_entry",
-			EntityID: fmt.Sprintf("%d", entry.ID),
+			CompanyID: auditCompany(input),
+			ActorID:   input.PostedBy,
+			Action:    "journal.post",
+			Entity:    "journal_entry",
+			EntityID:  fmt.Sprintf("%d", entry.ID),
 			Meta: map[string]any{
 				"number":        entry.Number,
 				"source_module": input.SourceModule,
@@ -93,6 +94,9 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 			return err
 		}
 		if err := checkPostingPeriod(input, period); err != nil {
+			return err
+		}
+		if err := tx.CheckAccounts(ctx, input.Lines); err != nil {
 			return err
 		}
 		inserted, err := tx.InsertJournalEntry(ctx, input)
@@ -143,6 +147,14 @@ func postingActor(ctx context.Context, input PostingInput) int64 {
 	}
 	identity, _ := internalShared.IdentityFromContext(ctx)
 	return identity.UserID
+}
+
+// auditCompany is whose event a posting is; one between companies is that of no company.
+func auditCompany(input PostingInput) int64 {
+	if input.Group {
+		return internalShared.NoCompany
+	}
+	return input.CompanyID
 }
 
 // checkPostingPeriod decides whether input may post into period, whose row the
@@ -201,6 +213,11 @@ func (s *Service) PostJournalInTx(ctx context.Context, dbtx pgx.Tx, input Postin
 		if err := checkPostingPeriod(input, period); err != nil {
 			return err
 		}
+		if !input.reversal {
+			if err := tx.CheckAccounts(ctx, input.Lines); err != nil {
+				return err
+			}
+		}
 		if entry, err = tx.InsertJournalEntry(ctx, input); err != nil {
 			return err
 		}
@@ -218,7 +235,7 @@ func (s *Service) PostJournalInTx(ctx context.Context, dbtx pgx.Tx, input Postin
 			return nil // see PostJournal: an audit row needs a user
 		}
 		if audit, ok := s.audit.(TransactionalAuditPort); ok {
-			return audit.RecordTx(ctx, savepoint, internalShared.AuditLog{ActorID: input.PostedBy, Action: "journal.post", Entity: "journal_entry", EntityID: fmt.Sprint(entry.ID), Meta: map[string]any{"source_module": input.SourceModule}})
+			return audit.RecordTx(ctx, savepoint, internalShared.AuditLog{CompanyID: auditCompany(input), ActorID: input.PostedBy, Action: "journal.post", Entity: "journal_entry", EntityID: fmt.Sprint(entry.ID), Meta: map[string]any{"source_module": input.SourceModule}})
 		}
 		return nil
 	})
@@ -267,7 +284,7 @@ func (s *Service) ReverseSourceInTx(ctx context.Context, dbtx pgx.Tx, in SourceR
 	}
 	return s.PostJournalInTx(ctx, dbtx, PostingInput{
 		CompanyID: company, PeriodID: in.PeriodID, Date: in.Date, Memo: defaultReversalMemo(in.Memo, original.Number), PostedBy: in.PostedBy,
-		SourceModule: reversalSourceModule(original), SourceID: reversalSourceID(original.ID), Lines: reverseLines(lines),
+		SourceModule: reversalSourceModule(original), SourceID: reversalSourceID(original.ID), Lines: reverseLines(lines), reversal: true,
 	})
 }
 
