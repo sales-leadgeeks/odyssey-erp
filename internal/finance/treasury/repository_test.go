@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCreatePaymentBatchItemAtomicallyLocksAndRechecksInvoiceBalance(t *testing.T) {
+func TestCreatePaymentBatchItemLocksAndRechecksInvoiceBalance(t *testing.T) {
 	db, err := pgxmock.NewPool()
 	require.NoError(t, err)
 	defer db.Close()
@@ -31,10 +31,11 @@ func TestCreatePaymentBatchItemAtomicallyLocksAndRechecksInvoiceBalance(t *testi
 		WillReturnRows(pgxmock.NewRows([]string{
 			"id", "batch_id", "supplier_id", "bank_account_id", "amount", "ap_invoice_id", "status", "created_at",
 		}).AddRow(int64(301), int64(20), int64(55), int64(77), "65.00", int64(101), "ACTIVE", time.Now().UTC()))
+	db.ExpectExec(`UPDATE treasury_payment_batches\s+SET revision_number`).WithArgs(int64(20)).WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 	db.ExpectCommit()
 
 	repo := &PGRepository{queries: sqlc.New(db), pool: db}
-	item, err := repo.CreatePaymentBatchItemAtomically(ctx, PaymentBatchItemCreate{
+	item, err := repo.CreatePaymentBatchItem(ctx, PaymentBatchItemCreate{
 		BatchID:       20,
 		SupplierID:    55,
 		BankAccountID: 77,
@@ -47,7 +48,7 @@ func TestCreatePaymentBatchItemAtomicallyLocksAndRechecksInvoiceBalance(t *testi
 	require.NoError(t, db.ExpectationsWereMet())
 }
 
-func TestCreatePaymentBatchItemAtomicallyRejectsOverAllocationBeforeInsert(t *testing.T) {
+func TestCreatePaymentBatchItemRejectsOverAllocationBeforeInsert(t *testing.T) {
 	db, err := pgxmock.NewPool()
 	require.NoError(t, err)
 	defer db.Close()
@@ -63,7 +64,7 @@ func TestCreatePaymentBatchItemAtomicallyRejectsOverAllocationBeforeInsert(t *te
 	db.ExpectRollback()
 
 	repo := &PGRepository{queries: sqlc.New(db), pool: db}
-	_, err = repo.CreatePaymentBatchItemAtomically(ctx, PaymentBatchItemCreate{
+	_, err = repo.CreatePaymentBatchItem(ctx, PaymentBatchItemCreate{
 		BatchID:       20,
 		SupplierID:    55,
 		BankAccountID: 77,

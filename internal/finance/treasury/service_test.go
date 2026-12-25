@@ -160,6 +160,10 @@ func (m *mockRepo) GetPaymentBatch(_ context.Context, id int64) (treasury.Paymen
 func (m *mockRepo) UpdatePaymentBatchStatus(_ context.Context, input treasury.PaymentBatchStatusUpdate) (treasury.PaymentBatch, error) {
 	for i, batch := range m.batches {
 		if batch.ID == input.ID {
+			// Tests that put a batch into a state do not say from which.
+			if input.Was != "" && (input.Was != batch.Status || input.Revision != batch.RevisionNumber) {
+				return treasury.PaymentBatch{}, treasury.ErrPaymentBatchRevisionConflict
+			}
 			m.batches[i].Status = input.Status
 			m.batches[i].ApprovedBy = input.ApprovedBy
 			m.batches[i].ApprovedAt = input.ApprovedAt
@@ -169,20 +173,39 @@ func (m *mockRepo) UpdatePaymentBatchStatus(_ context.Context, input treasury.Pa
 	return treasury.PaymentBatch{}, nil
 }
 
-func (m *mockRepo) UpdatePaymentBatchRevision(_ context.Context, input treasury.PaymentBatchRevisionUpdate) (treasury.PaymentBatch, error) {
+func (m *mockRepo) draftAgain(id int64) error {
 	for i, batch := range m.batches {
-		if batch.ID == input.ID {
+		if batch.ID == id {
+			if batch.Status != "DRAFT" && batch.Status != "PENDING_APPROVAL" && batch.Status != "APPROVED" {
+				return treasury.ErrBatchOnItsWay
+			}
 			m.batches[i].RevisionNumber++
 			m.batches[i].Status = "DRAFT"
 			m.batches[i].ApprovedBy = nil
 			m.batches[i].ApprovedAt = nil
-			m.batches[i].ExportedFileHash = ""
-			m.batches[i].ExportedBy = nil
-			m.batches[i].TotalAmount = batchTotal(m.batchItems, input.ID)
+			m.batches[i].TotalAmount = batchTotal(m.batchItems, id)
+		}
+	}
+	return nil
+}
+
+func (m *mockRepo) ReleasePaymentBatch(_ context.Context, id int64) error {
+	for i, batch := range m.batches {
+		if batch.ID == id && batch.Status == "PROCESSING" {
+			m.batches[i].Status = "APPROVED"
+		}
+	}
+	return nil
+}
+
+func (m *mockRepo) CancelPaymentBatch(_ context.Context, companyID, id, _ int64, _ string) (treasury.PaymentBatch, error) {
+	for i, batch := range m.batches {
+		if batch.ID == id && batch.CompanyID == companyID && batch.Status == "EXPORTED" {
+			m.batches[i].Status = "CANCELLED"
 			return m.batches[i], nil
 		}
 	}
-	return treasury.PaymentBatch{}, nil
+	return treasury.PaymentBatch{}, treasury.ErrBatchNotExported
 }
 
 func (m *mockRepo) UpdatePaymentBatchTotal(_ context.Context, input treasury.PaymentBatchTotalUpdate) (treasury.PaymentBatch, error) {
@@ -252,7 +275,7 @@ func (m *mockRepo) CreatePaymentBatchItem(_ context.Context, input treasury.Paym
 		Status:        "ACTIVE",
 	}
 	m.batchItems = append(m.batchItems, item)
-	return item, nil
+	return item, m.draftAgain(input.BatchID)
 }
 
 func (m *mockRepo) ListPaymentBatchItems(_ context.Context, batchID int64) ([]treasury.PaymentBatchItem, error) {
@@ -265,13 +288,14 @@ func (m *mockRepo) ListPaymentBatchItems(_ context.Context, batchID int64) ([]tr
 	return result, nil
 }
 
-func (m *mockRepo) RemovePaymentBatchItem(_ context.Context, id int64) error {
+func (m *mockRepo) RemovePaymentBatchItem(_ context.Context, batchID, itemID int64) error {
 	for i, item := range m.batchItems {
-		if item.ID == id {
+		if item.ID == itemID && item.BatchID == batchID && item.Status == "ACTIVE" {
 			m.batchItems[i].Status = "REMOVED"
+			return m.draftAgain(batchID)
 		}
 	}
-	return nil
+	return errors.New("batch item not found")
 }
 
 func TestServiceApproveBankAccount(t *testing.T) {
@@ -656,10 +680,16 @@ func (m *mockAP) RecordBatchPayment(_ context.Context, payment treasury.Supplier
 
 type executionEnqueuerFake struct {
 	called bool
+	during func() error // what happens while the payments are queued
 }
 
 func (f *executionEnqueuerFake) EnqueueBatchExecution(_ context.Context, companyID, batchID, _ int64) (treasury.ExecutionBatchResult, error) {
 	f.called = true
+	if f.during != nil {
+		if err := f.during(); err != nil {
+			return treasury.ExecutionBatchResult{}, err
+		}
+	}
 	return treasury.ExecutionBatchResult{BatchID: batchID, CommandCount: 1, CommandIDs: []int64{companyID}}, nil
 }
 
@@ -743,6 +773,33 @@ func TestServiceExecuteBatchEnqueuesAndMarksProcessing(t *testing.T) {
 	}
 	if settingsReader.company != 1 {
 		t.Fatalf("settings loaded for company %d, want 1", settingsReader.company)
+	}
+}
+
+// TestServiceExecuteBatchTakesTheBatchFirst: while the payments are queued nobody changes the batch
+// or exports it, and a batch of which nothing could be queued can be changed again.
+func TestServiceExecuteBatchTakesTheBatchFirst(t *testing.T) {
+	ctx := context.Background()
+	repo := &mockRepo{}
+	connectionID, bankID := int64(11), int64(12)
+	batch, _ := repo.CreatePaymentBatch(ctx, treasury.PaymentBatchCreate{CompanyID: 1, ReferenceCode: "EXEC-2", Currency: "USD", ProposedBy: 4, PaymentConnectionID: &connectionID, SourceBankAccountID: &bankID})
+	item, _ := repo.CreatePaymentBatchItem(ctx, treasury.PaymentBatchItemCreate{BatchID: batch.ID, SupplierID: 7, BankAccountID: 8, Amount: treasury.MustParseAmount("10")})
+	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "APPROVED"})
+	settings := automation.DefaultSettings(1)
+	settings.PaymentSchedulingEnabled, settings.PaymentExecutionEnabled = true, true
+	svc := treasury.NewService(repo, nil, slog.Default(), &automationSettingsReaderFake{settings: settings})
+	refused := errors.New("the provider is away")
+	svc.SetExecutionEnqueuer(&executionEnqueuerFake{during: func() error {
+		if err := svc.RemoveBatchItem(ctx, 1, batch.ID, item.ID); !errors.Is(err, treasury.ErrBatchOnItsWay) {
+			t.Errorf("RemoveBatchItem() error = %v while the batch goes out", err)
+		}
+		return refused
+	}})
+	if _, err := svc.ExecuteBatch(ctx, 1, batch.ID, 9); !errors.Is(err, refused) {
+		t.Fatalf("ExecuteBatch() error = %v", err)
+	}
+	if err := svc.RemoveBatchItem(ctx, 1, batch.ID, item.ID); err != nil {
+		t.Fatalf("nothing went out, and still: %v", err)
 	}
 }
 

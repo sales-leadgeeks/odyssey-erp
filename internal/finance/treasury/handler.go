@@ -47,6 +47,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Post("/batches/{id}/export", h.ExportBatch)
 	r.Post("/batches/{id}/execute", h.ExecuteBatch)
 	r.Post("/batches/{id}/settle", h.SettleBatch)
+	r.Post("/batches/{id}/cancel", h.CancelBatch)
 }
 
 // MountScopedRoutes mounts the treasury API with a separate permission for
@@ -74,6 +75,7 @@ func (h *Handler) MountScopedRoutes(r chi.Router, require func(...string) func(h
 	r.With(require(shared.PermFinancePaymentExport)).Post("/batches/{id}/export", h.ExportBatch)
 	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/execute", h.ExecuteBatch)
 	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/settle", h.SettleBatch)
+	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/cancel", h.CancelBatch)
 }
 
 func (h *Handler) AddBankAccount(w http.ResponseWriter, r *http.Request) {
@@ -321,6 +323,33 @@ func (h *Handler) SettleBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	batch, err := h.service.SettleBatch(r.Context(), identity.CompanyID, batchID, identity.UserID, paidAt)
+	if err != nil {
+		writeTreasuryError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeTreasuryJSON(w, http.StatusOK, batch)
+}
+
+// CancelBatch ends an exported batch that the bank did not pay. The body says why.
+func (h *Handler) CancelBatch(w http.ResponseWriter, r *http.Request) {
+	identity, ok := shared.IdentityFromContext(r.Context())
+	if !ok {
+		writeTreasuryError(w, http.StatusUnauthorized, shared.ErrUnauthorized)
+		return
+	}
+	batchID, ok := treasuryParamID(r, "id")
+	if !ok {
+		writeTreasuryError(w, http.StatusBadRequest, shared.ErrInvalidInput)
+		return
+	}
+	var payload struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
+		writeTreasuryError(w, http.StatusBadRequest, shared.ErrInvalidInput)
+		return
+	}
+	batch, err := h.service.CancelBatch(r.Context(), identity.CompanyID, batchID, identity.UserID, payload.Reason)
 	if err != nil {
 		writeTreasuryError(w, http.StatusBadRequest, err)
 		return

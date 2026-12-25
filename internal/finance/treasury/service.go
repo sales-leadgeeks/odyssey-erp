@@ -28,13 +28,18 @@ type Repository interface {
 	CreatePaymentBatch(ctx context.Context, input PaymentBatchCreate) (PaymentBatch, error)
 	GetPaymentBatch(ctx context.Context, id int64) (PaymentBatch, error)
 	UpdatePaymentBatchStatus(ctx context.Context, input PaymentBatchStatusUpdate) (PaymentBatch, error)
-	UpdatePaymentBatchRevision(ctx context.Context, input PaymentBatchRevisionUpdate) (PaymentBatch, error)
+	// ReleasePaymentBatch makes a batch editable again of which nothing went to a provider.
+	ReleasePaymentBatch(ctx context.Context, id int64) error
+	// CancelPaymentBatch ends an exported batch that the bank did not pay, ErrBatchNotExported if it is none.
+	CancelPaymentBatch(ctx context.Context, companyID, id, actorID int64, reason string) (PaymentBatch, error)
 	UpdatePaymentBatchTotal(ctx context.Context, input PaymentBatchTotalUpdate) (PaymentBatch, error)
 	UpdatePaymentBatchExport(ctx context.Context, input PaymentBatchExportUpdate) (PaymentBatch, error)
 	UpdatePaymentBatchSettlement(ctx context.Context, input PaymentBatchSettlementUpdate) (PaymentBatch, error)
+	// CreatePaymentBatchItem and RemovePaymentBatchItem lock the batch and make it a draft again,
+	// ErrBatchOnItsWay when it has gone out.
 	CreatePaymentBatchItem(ctx context.Context, input PaymentBatchItemCreate) (PaymentBatchItem, error)
 	ListPaymentBatchItems(ctx context.Context, batchID int64) ([]PaymentBatchItem, error)
-	RemovePaymentBatchItem(ctx context.Context, id int64) error
+	RemovePaymentBatchItem(ctx context.Context, batchID, itemID int64) error
 }
 
 // APInvoiceAllocationValidator is an optional persistence capability for
@@ -45,14 +50,6 @@ type Repository interface {
 // the capability at the exact NUMERIC boundary.
 type APInvoiceAllocationValidator interface {
 	APInvoiceAllocationAvailable(context.Context, int64, int64, int64, string, int64, Amount) (bool, error)
-}
-
-// AtomicPaymentBatchItemCreator is implemented by the PostgreSQL repository
-// so an AP-backed proposal cannot race another proposal between its balance
-// check and item insert. The legacy creator remains available for lightweight
-// repositories that do not provide database locking.
-type AtomicPaymentBatchItemCreator interface {
-	CreatePaymentBatchItemAtomically(context.Context, PaymentBatchItemCreate) (PaymentBatchItem, error)
 }
 
 // BatchConfigurationValidator is an optional repository capability used by
@@ -120,6 +117,10 @@ var (
 	ErrItemWithoutInvoice = errors.New("treasury: payment item has no invoice")
 	// ErrBatchOnItsWay refuses to change what somebody is paying already.
 	ErrBatchOnItsWay = errors.New("treasury: batch is being paid or is finished")
+	// ErrBatchNotExported refuses to end a batch that the bank does not have.
+	ErrBatchNotExported = errors.New("treasury: only an exported batch can be confirmed or cancelled")
+	// ErrCancelReason refuses to cancel a batch without saying why.
+	ErrCancelReason = errors.New("treasury: a reason is required")
 	// ErrSettlementDay refuses a day on which the bank cannot have paid the batch.
 	ErrSettlementDay = errors.New("treasury: batch was not paid on that day")
 )
@@ -127,6 +128,9 @@ var (
 func init() {
 	shared.RegisterUserSafeMessage(ErrItemWithoutInvoice, "Setiap pembayaran dalam batch membutuhkan faktur / Every payment of a batch needs an invoice")
 	shared.RegisterUserSafeMessage(ErrBatchOnItsWay, "Batch ini sedang dibayar atau sudah selesai dan tidak dapat diubah / This batch is being paid or is finished, and cannot be changed")
+	shared.RegisterUserSafeMessage(ErrBatchNotExported, "Batch ini tidak sedang menunggu bank / This batch is not waiting for the bank")
+	shared.RegisterUserSafeMessage(ErrCancelReason, "Tuliskan mengapa bank tidak membayar batch ini / Say why the bank did not pay this batch")
+	shared.RegisterUserSafeMessage(ErrPaymentBatchRevisionConflict, "Batch ini baru saja diubah; buka lagi dan periksa / This batch has just been changed; open it again and check it")
 	shared.RegisterUserSafeMessage(ErrSettlementDay, "Bank membayar batch ini antara hari ekspor dan hari ini / The bank paid this batch between the day it was exported and today")
 }
 
@@ -342,17 +346,27 @@ func (s *Service) ExecuteBatch(ctx context.Context, companyID, batchID, executor
 	if err := s.ValidateLiveExecutionBoundary(batch); err != nil {
 		return ExecutionBatchResult{}, err
 	}
+	if err := validateExecutableBatch(batch); err != nil {
+		return ExecutionBatchResult{}, err
+	}
+	// The batch is taken before anything goes out, so that nobody changes or exports it meanwhile.
+	// It stays taken when only a part went out: executing it again sends the rest.
+	if batch.Status != "PROCESSING" {
+		if _, err := s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{ID: batchID, Was: batch.Status, Revision: batch.RevisionNumber, Status: "PROCESSING"}); err != nil {
+			return ExecutionBatchResult{}, err
+		}
+	}
 	result, err := s.executionEnqueuer.EnqueueBatchExecution(ctx, companyID, batchID, executorID)
+	if err != nil || result.CommandCount == 0 {
+		if releaseErr := s.repo.ReleasePaymentBatch(context.WithoutCancel(ctx), batchID); releaseErr != nil {
+			s.logError("failed to release a payment batch", releaseErr)
+		}
+	}
 	if err != nil {
 		return ExecutionBatchResult{}, err
 	}
 	if result.BatchID == 0 {
 		result.BatchID = batchID
-	}
-	if result.CommandCount > 0 && batch.Status != "PROCESSING" {
-		if _, err := s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{ID: batchID, Status: "PROCESSING"}); err != nil {
-			return ExecutionBatchResult{}, err
-		}
 	}
 	return result, nil
 }
@@ -448,26 +462,13 @@ func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplier
 		}
 	}
 
-	itemInput := PaymentBatchItemCreate{
+	return s.repo.CreatePaymentBatchItem(ctx, PaymentBatchItemCreate{
 		BatchID:       batchID,
 		SupplierID:    supplierID,
 		BankAccountID: bankAccountID,
 		Amount:        amount,
 		APInvoiceID:   optionalID(apInvoiceID),
-	}
-	var item PaymentBatchItem
-	if atomicCreator, ok := s.repo.(AtomicPaymentBatchItemCreator); ok {
-		item, err = atomicCreator.CreatePaymentBatchItemAtomically(ctx, itemInput)
-	} else {
-		item, err = s.repo.CreatePaymentBatchItem(ctx, itemInput)
-	}
-	if err != nil {
-		return PaymentBatchItem{}, err
-	}
-	// The database recomputes the aggregate from ACTIVE rows. The service does
-	// not re-sum values and then race the authoritative SQL total.
-	_, err = s.repo.UpdatePaymentBatchRevision(ctx, PaymentBatchRevisionUpdate{ID: batchID})
-	return item, err
+	})
 }
 
 // SubmitBatch moves a complete draft proposal into the review queue. The
@@ -510,7 +511,7 @@ func (s *Service) SubmitBatch(ctx context.Context, companyID, batchID, proposerI
 	if err := batch.TotalAmount.Validate(); err != nil || !batch.TotalAmount.IsPositive() {
 		return PaymentBatch{}, errors.New("payment batch total must be greater than zero")
 	}
-	return s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{ID: batchID, Status: "PENDING_APPROVAL"})
+	return s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{ID: batchID, Was: "DRAFT", Revision: batch.RevisionNumber, Status: "PENDING_APPROVAL"})
 }
 
 func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approverID int64) (PaymentBatch, error) {
@@ -606,6 +607,8 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 
 	return s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{
 		ID:         batchID,
+		Was:        "PENDING_APPROVAL",
+		Revision:   batch.RevisionNumber,
 		Status:     "APPROVED",
 		ApprovedBy: int64Ptr(approverID),
 		ApprovedAt: timePtr(time.Now()),
@@ -628,25 +631,7 @@ func (s *Service) RemoveBatchItem(ctx context.Context, companyID, batchID, itemI
 	if !editable(batch.Status) {
 		return ErrBatchOnItsWay
 	}
-	items, err := s.repo.ListPaymentBatchItems(ctx, batchID)
-	if err != nil {
-		return err
-	}
-	found := false
-	for _, item := range items {
-		if item.ID == itemID {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return errors.New("batch item not found")
-	}
-	if err := s.repo.RemovePaymentBatchItem(ctx, itemID); err != nil {
-		return err
-	}
-	_, err = s.repo.UpdatePaymentBatchRevision(ctx, PaymentBatchRevisionUpdate{ID: batchID})
-	return err
+	return s.repo.RemovePaymentBatchItem(ctx, batchID, itemID)
 }
 
 // ExportBatch generates a bank format representation and marks the batch exported.
@@ -755,7 +740,7 @@ func (s *Service) SettleBatch(ctx context.Context, companyID, batchID, actorID i
 		return batch, nil
 	}
 	if batch.Status != "EXPORTED" {
-		return PaymentBatch{}, errors.New("only exported batches can be settled")
+		return PaymentBatch{}, ErrBatchNotExported
 	}
 	if s.apSvc == nil {
 		return PaymentBatch{}, errors.New("treasury: payables are not configured")
@@ -788,7 +773,26 @@ func (s *Service) SettleBatch(ctx context.Context, companyID, batchID, actorID i
 			return PaymentBatch{}, fmt.Errorf("failed to record the payment to supplier %d: %w", supplier, err)
 		}
 	}
-	return s.repo.UpdatePaymentBatchSettlement(ctx, PaymentBatchSettlementUpdate{ID: batchID, SettledBy: int64Ptr(actorID)})
+	settled, err := s.repo.UpdatePaymentBatchSettlement(ctx, PaymentBatchSettlementUpdate{ID: batchID, SettledBy: int64Ptr(actorID)})
+	if errors.Is(err, ErrBatchNotExported) {
+		// Somebody else confirmed it at the same time.
+		if batch, readErr := s.repo.GetPaymentBatch(ctx, batchID); readErr == nil && batch.Status == "SETTLED" {
+			return batch, nil
+		}
+	}
+	return settled, err
+}
+
+// CancelBatch ends an exported batch that the bank did not pay, so that its invoices can be paid
+// some other way. What was confirmed of it already stays booked.
+func (s *Service) CancelBatch(ctx context.Context, companyID, batchID, actorID int64, reason string) (PaymentBatch, error) {
+	if companyID <= 0 || batchID <= 0 || actorID <= 0 {
+		return PaymentBatch{}, errCompanyScopeRequired
+	}
+	if reason = strings.TrimSpace(reason); reason == "" {
+		return PaymentBatch{}, ErrCancelReason
+	}
+	return s.repo.CancelPaymentBatch(ctx, companyID, batchID, actorID, reason)
 }
 
 func int64Ptr(value int64) *int64        { return &value }

@@ -19,7 +19,7 @@ var (
 	ErrPaymentApprovalRequired       = errors.New("treasury: payment batch is missing independent approval")
 	ErrBankFormatMismatch            = errors.New("treasury: payment export does not match configured bank format")
 	ErrPaymentEvidenceRequired       = errors.New("treasury: supplier bank evidence reference is required")
-	ErrPaymentBatchRevisionConflict  = errors.New("treasury: payment batch changed during export")
+	ErrPaymentBatchRevisionConflict  = errors.New("treasury: payment batch was changed meanwhile")
 )
 
 const paymentDay = 24 * time.Hour

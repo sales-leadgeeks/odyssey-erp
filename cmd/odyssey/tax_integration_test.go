@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
@@ -307,12 +308,12 @@ func (w *withheld) batch(currency string) *batch {
 	b := &batch{withheld: w, currency: currency}
 	b.account = w.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,$2::text,$2::text,$2::text,$3) RETURNING id`, w.company, currency, w.ledger["CASH"])
 	b.theirs = w.id(`INSERT INTO treasury_supplier_bank_accounts(company_id,supplier_id,bank_name,account_number,currency,effective_from,verification_status,hold_payments,created_by,approved_by) VALUES($1,$2,'x','2',$4,'2020-01-01','VERIFIED',FALSE,$3,$3) RETURNING id`, w.company, w.supplier, w.user, currency)
-	b.id = w.id(`INSERT INTO treasury_payment_batches(company_id,reference_code,currency,proposed_by,source_bank_account_id) VALUES($1,$5::text||$2,$5::text,$3,$4) RETURNING id`, w.company, w.suffix, w.user, b.account, currency)
+	b.id = w.id(`INSERT INTO treasury_payment_batches(company_id,reference_code,currency,proposed_by,source_bank_account_id) VALUES($1,$5::text||$2||(SELECT COUNT(*) FROM treasury_payment_batches),$5::text,$3,$4) RETURNING id`, w.company, w.suffix, w.user, b.account, currency)
 	return b
 }
 
 func (b *batch) add(invoice int64, amount string) (int64, error) {
-	item, err := treasury.NewPGRepository(b.pool).CreatePaymentBatchItemAtomically(b.t.Context(), treasury.PaymentBatchItemCreate{BatchID: b.id, SupplierID: b.supplier, BankAccountID: b.theirs, Amount: treasury.MustParseAmount(amount), APInvoiceID: &invoice})
+	item, err := treasury.NewPGRepository(b.pool).CreatePaymentBatchItem(b.t.Context(), treasury.PaymentBatchItemCreate{BatchID: b.id, SupplierID: b.supplier, BankAccountID: b.theirs, Amount: treasury.MustParseAmount(amount), APInvoiceID: &invoice})
 	return item.ID, err
 }
 
@@ -739,4 +740,96 @@ func TestABatchPaidAtTheBankIsBooked(t *testing.T) {
 	payment := w.id(`SELECT id FROM ap_payments WHERE number LIKE 'PAY-BATCH-%' AND supplier_id=$1`, w.supplier)
 	require.Equal(t, http.StatusSeeOther, w.clerk.do(http.MethodPost, fmt.Sprintf("/finance/ap/payment-reversals/%d", payment), url.Values{"day": {today}, "reason": {"returned"}}, nil).Code)
 	require.EqualValues(t, 0, w.balance(bank), "and back")
+}
+
+// TestABatchOnItsWayStaysAsItIs: whoever changes a batch while it goes out waits, and is refused;
+// what is in it cannot be paid a second time.
+func TestABatchOnItsWayStaysAsItIs(t *testing.T) {
+	w := newWithheld(t)
+	b := w.batch("IDR")
+	first, second := w.bill("IDR", "1000", "0", 0), w.bill("IDR", "500", "0", 0)
+	item, err := b.add(first, "1000")
+	require.NoError(t, err)
+	path := fmt.Sprintf("/finance/treasury/batches/%d", b.id)
+	call := func(who *sweepClient, method, path, body string) (int, string) {
+		answer := who.sendAs("application/json", method, path, body)
+		return answer.Code, answer.Body.String()
+	}
+	status := func() string { return w.text(`SELECT status FROM treasury_payment_batches WHERE id=$1`, b.id) }
+
+	// goesOut sets a status in a transaction that commits once the change waits for it.
+	goesOut := func(status string, change func()) {
+		w.exec(`UPDATE treasury_payment_batches SET status='APPROVED' WHERE id=$1`, b.id)
+		tx, err := w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(t.Context()) }()
+		_, err = tx.Exec(t.Context(), `UPDATE treasury_payment_batches SET status=$2,exported_at=NOW() WHERE id=$1`, b.id, status)
+		require.NoError(t, err)
+		done := make(chan struct{})
+		go func() { defer close(done); change() }()
+		w.waitForLock()
+		require.NoError(t, tx.Commit(t.Context()))
+		<-done
+	}
+	goesOut("EXPORTED", func() {
+		code, body := call(w.clerk, http.MethodDelete, fmt.Sprintf("%s/items/%d", path, item), "")
+		assert.Equal(t, http.StatusBadRequest, code)
+		assert.Contains(t, body, "being paid or is finished")
+	})
+	goesOut("PROCESSING", func() {
+		_, err := b.add(second, "500")
+		assert.ErrorIs(t, err, treasury.ErrBatchOnItsWay)
+	})
+	require.Equal(t, "PROCESSING 1", w.text(`SELECT b.status||' '||(SELECT COUNT(*) FROM treasury_payment_batch_items WHERE batch_id=b.id AND status='ACTIVE') FROM treasury_payment_batches b WHERE id=$1`, b.id))
+
+	// A batch is only given back when nothing of it went to a provider.
+	repository := treasury.NewPGRepository(w.pool)
+	w.exec(`INSERT INTO connector_connections(company_id,type,provider,name,secret_ref,status) VALUES($1,'payment','iris','suite','x','healthy')`, w.company)
+	w.exec(`INSERT INTO payment_executions(company_id,connection_id,provider,object_type,object_id,state,payload) SELECT $1,id,'iris','treasury_payment_item',$2,'SUBMITTED','{}' FROM connector_connections WHERE company_id=$1`, w.company, fmt.Sprintf("treasury-batch-%d-item-%d", b.id, item))
+	require.NoError(t, repository.ReleasePaymentBatch(t.Context(), b.id))
+	require.Equal(t, "PROCESSING", status())
+	w.exec(`DELETE FROM payment_executions WHERE company_id=$1`, w.company)
+	require.NoError(t, repository.ReleasePaymentBatch(t.Context(), b.id))
+	require.Equal(t, "APPROVED", status())
+
+	// Who approves a batch approves what they read.
+	_, err = repository.UpdatePaymentBatchStatus(t.Context(), treasury.PaymentBatchStatusUpdate{ID: b.id, Was: "APPROVED", Revision: 99, Status: "PROCESSING"})
+	require.ErrorIs(t, err, treasury.ErrPaymentBatchRevisionConflict)
+
+	// The bank refuses the file: the batch ends, with a reason, and its invoice can be paid by hand.
+	code, _ := call(w.clerk, http.MethodPost, path+"/cancel", `{"reason":"early"}`)
+	require.Equal(t, http.StatusBadRequest, code, "the bank does not have it")
+	w.exec(`UPDATE treasury_payment_batches SET status='EXPORTED',exported_at=NOW() WHERE id=$1`, b.id)
+	code, body := call(w.clerk, http.MethodPost, path+"/cancel", `{"reason":" "}`)
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Contains(t, body, "Say why")
+	other, _, _ := w.httpSuite.company("B")
+	_, stranger := w.everything("stranger", other)
+	code, _ = call(stranger, http.MethodPost, path+"/cancel", `{"reason":"mine"}`)
+	require.NotEqual(t, http.StatusOK, code)
+	require.Equal(t, "EXPORTED", status())
+	code, body = call(w.clerk, http.MethodPost, path+"/cancel", `{"reason":"file refused"}`)
+	require.Equal(t, http.StatusOK, code, body)
+	require.Equal(t, "CANCELLED file refused", status()+" "+w.text(`SELECT meta->>'reason' FROM audit_logs WHERE entity='treasury_payment_batch' AND action='cancel' AND entity_id=$1 AND company_id=$2`, fmt.Sprint(b.id), w.company))
+	code, _ = call(w.clerk, http.MethodPost, path+"/settle", `{}`)
+	require.Equal(t, http.StatusBadRequest, code)
+	w.pay(first, "1000")
+	require.Equal(t, "PAID 1000.00 0.00", w.state(first))
+
+	// Two people confirm one batch: both hear that it is confirmed, and it is booked once.
+	b = w.batch("IDR")
+	path = fmt.Sprintf("/finance/treasury/batches/%d", b.id)
+	_, err = b.add(second, "200")
+	require.NoError(t, err)
+	w.exec(`UPDATE treasury_payment_batches SET status='EXPORTED',exported_at=NOW() WHERE id=$1`, b.id)
+	var people sync.WaitGroup
+	for range 4 {
+		people.Go(func() {
+			code, body := call(w.clerk, http.MethodPost, path+"/settle", `{}`)
+			assert.Equal(t, http.StatusOK, code, body)
+		})
+	}
+	people.Wait()
+	require.Equal(t, "SETTLED", status())
+	require.Equal(t, "POSTED 200.00 0.00", w.state(second))
 }

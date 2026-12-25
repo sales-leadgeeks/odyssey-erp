@@ -69,6 +69,8 @@ type Querier interface {
 	CancelGRN(ctx context.Context, arg CancelGRNParams) (int64, error)
 	CancelGoodsReturnGRN(ctx context.Context, arg CancelGoodsReturnGRNParams) (int64, error)
 	CancelOtherCloseRuns(ctx context.Context, arg CancelOtherCloseRunsParams) (int64, error)
+	// The bank did not pay it. Waits for whoever is confirming that it did.
+	CancelTreasuryPaymentBatch(ctx context.Context, arg CancelTreasuryPaymentBatchParams) (TreasuryPaymentBatch, error)
 	CheckDuplicateInvoice(ctx context.Context, arg CheckDuplicateInvoiceParams) (CheckDuplicateInvoiceRow, error)
 	CheckWarehouseExists(ctx context.Context, id int64) (bool, error)
 	ClaimBankFeedEvent(ctx context.Context, id int64) (int64, error)
@@ -999,8 +1001,10 @@ type Querier interface {
 	// Zero rows: no ACTIVE hold with that id in the company (unknown, foreign or
 	// already released).
 	ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) (int64, error)
+	// Gives back a batch of which nothing went to a provider.
+	ReleaseTreasuryPaymentBatch(ctx context.Context, id int64) error
 	RemoveRoleFromUser(ctx context.Context, arg RemoveRoleFromUserParams) error
-	RemoveTreasuryPaymentBatchItem(ctx context.Context, id int64) error
+	RemoveTreasuryPaymentBatchItem(ctx context.Context, arg RemoveTreasuryPaymentBatchItemParams) (int64, error)
 	// =============================================================================
 	// DOCUMENT ACLS
 	// =============================================================================
@@ -1131,8 +1135,9 @@ type Querier interface {
 	UpdateSyncRun(ctx context.Context, arg UpdateSyncRunParams) (ConnectorSyncRun, error)
 	UpdateTax(ctx context.Context, arg UpdateTaxParams) error
 	UpdateTreasuryPaymentBatchExport(ctx context.Context, arg UpdateTreasuryPaymentBatchExportParams) (TreasuryPaymentBatch, error)
-	UpdateTreasuryPaymentBatchRevision(ctx context.Context, arg UpdateTreasuryPaymentBatchRevisionParams) (TreasuryPaymentBatch, error)
+	UpdateTreasuryPaymentBatchRevision(ctx context.Context, batchID int64) (int64, error)
 	UpdateTreasuryPaymentBatchSettlement(ctx context.Context, arg UpdateTreasuryPaymentBatchSettlementParams) (TreasuryPaymentBatch, error)
+	// Nothing, when somebody has changed the batch since it was read.
 	UpdateTreasuryPaymentBatchStatus(ctx context.Context, arg UpdateTreasuryPaymentBatchStatusParams) (TreasuryPaymentBatch, error)
 	UpdateTreasuryPaymentBatchTotal(ctx context.Context, arg UpdateTreasuryPaymentBatchTotalParams) (TreasuryPaymentBatch, error)
 	UpdateTreasurySupplierBankAccountVerification(ctx context.Context, arg UpdateTreasurySupplierBankAccountVerificationParams) (TreasurySupplierBankAccount, error)

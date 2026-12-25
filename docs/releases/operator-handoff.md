@@ -40,7 +40,11 @@ WHERE l.source_type LIKE '%_CANCEL' AND i.voided_at::date > a.end_date;
 
 Confirming an exported batch (`POST /finance/treasury/batches/{id}/settle`) booked nothing in
 earlier releases. Look for batches that were confirmed and whose invoices are still open, and
-record their payments by hand. Batches with payments that name no invoice are refused now.
+record their payments by hand. Batches with payments that name no invoice are refused now. One that
+is `EXPORTED` already cannot be confirmed; if the bank paid it, record the payments by hand after
+ending it, and if it did not, just end it:
+`POST /finance/treasury/batches/{id}/cancel` with `{"reason": "…"}` (permission
+`finance.payment.execute`). That frees its invoices, so find out first what the bank did.
 
 ```sql
 SELECT b.company_id, b.reference_code, b.status, t.id AS item, t.amount, i.number

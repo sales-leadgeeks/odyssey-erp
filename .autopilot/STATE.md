@@ -7,9 +7,9 @@ STATUS: RUNNING
 - **Next:** stock lots (L-20) and reorder requests (L-23), tax in foreign currencies and in the ledger (F-56, F-57), payroll (Q-17), then the rest of Phase 1 in the backlog. Rest of Q-13 (pages for retention, legal holds and disposal) and S-05 (single sign-on, decision 49) are open as well.
 - **Migrations:** the next free number is 000191. None from 000147 on has been released, so they may still change.
 - **Last green gates:**
-  - At the commit of this file: unit tests, 694 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
+  - At the commit of this file: unit tests, 696 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
   - `.autopilot/live.sh`: at `9dc3b7a` migrations up, down to 000146 and up to 000189, seeds twice, `v0.10-core` 501 and `v0.11-finance` 583 route checks; at `9aff767` the same and `full` 663.
-- **Open reviews:** none with findings: those on `9aff767` and `3cc587f` are fixed in the commit of this file. `373b9ae` has not been reviewed.
+- **Open reviews:** none with findings. `373b9ae` is approved; what the review of `2173544` asked for is in the commit of this file, rest in F-76 and F-77.
 - **Not run on the latest commits:** race tests, `pdf-release-check`, `production-build-check` as one command, PostgreSQL 17, an upgrade from 000124 with data, CI (it does not run for this branch).
 - **Disk:** the Go build cache grew to 47 GB and filled the disk. `find ~/.cache/go-build -type f -mmin +120 -delete` is safe while tests run.
 - **Environment:** `bash .autopilot/setup.sh && source ~/.odyssey-auto/env.sh`. The host exports AWS credentials; `env.sh` unsets them, never use them.

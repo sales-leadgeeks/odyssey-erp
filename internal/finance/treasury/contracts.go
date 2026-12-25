@@ -105,16 +105,15 @@ type PaymentBatchCreate struct {
 	SourceBankAccountID *int64
 }
 
+// PaymentBatchStatusUpdate moves a batch on from the status and revision that were read. A batch
+// that somebody has changed since is not moved, ErrPaymentBatchRevisionConflict.
 type PaymentBatchStatusUpdate struct {
 	ID         int64
+	Was        string
+	Revision   int32
 	Status     string
 	ApprovedBy *int64
 	ApprovedAt *time.Time
-}
-
-type PaymentBatchRevisionUpdate struct {
-	ID          int64
-	TotalAmount Amount
 }
 
 type PaymentBatchTotalUpdate struct {

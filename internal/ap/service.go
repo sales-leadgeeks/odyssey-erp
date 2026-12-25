@@ -708,6 +708,16 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 	var allocationInvoiceID int64
 	paymentValuation := paymentVal
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		if input.BatchID != 0 {
+			// Nobody cancels the batch while its payments are booked.
+			var exported bool
+			if err := tx.PGXTx().QueryRow(ctx, `SELECT status='EXPORTED' FROM treasury_payment_batches WHERE id=$1 AND company_id=$2 FOR SHARE`, input.BatchID, input.CompanyID).Scan(&exported); err != nil {
+				return err
+			}
+			if !exported {
+				return ErrInvalidStatus
+			}
+		}
 		// The checks above were made without a lock. Another payment, a debit
 		// note or a void may have come in between.
 		locked, err := tx.LockInvoices(ctx, slices.Collect(maps.Keys(invoiceTotals)))

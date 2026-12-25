@@ -11,6 +11,45 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const cancelTreasuryPaymentBatch = `-- name: CancelTreasuryPaymentBatch :one
+UPDATE treasury_payment_batches SET status = 'CANCELLED', updated_at = NOW()
+WHERE id = $1 AND company_id = $2 AND status = 'EXPORTED'
+RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id
+`
+
+type CancelTreasuryPaymentBatchParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// The bank did not pay it. Waits for whoever is confirming that it did.
+func (q *Queries) CancelTreasuryPaymentBatch(ctx context.Context, arg CancelTreasuryPaymentBatchParams) (TreasuryPaymentBatch, error) {
+	row := q.db.QueryRow(ctx, cancelTreasuryPaymentBatch, arg.ID, arg.CompanyID)
+	var i TreasuryPaymentBatch
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.ReferenceCode,
+		&i.Status,
+		&i.Currency,
+		&i.TotalAmount,
+		&i.RevisionNumber,
+		&i.ProposedBy,
+		&i.ApprovedBy,
+		&i.ApprovedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ExportedFileHash,
+		&i.ExportedAt,
+		&i.ExportedBy,
+		&i.SettledAt,
+		&i.SettledBy,
+		&i.PaymentConnectionID,
+		&i.SourceBankAccountID,
+	)
+	return i, err
+}
+
 const createTreasuryPaymentBatch = `-- name: CreateTreasuryPaymentBatch :one
 INSERT INTO treasury_payment_batches (
     company_id, reference_code, currency, proposed_by,
@@ -165,18 +204,37 @@ func (q *Queries) ListTreasuryPaymentBatchItems(ctx context.Context, batchID int
 	return items, nil
 }
 
-const removeTreasuryPaymentBatchItem = `-- name: RemoveTreasuryPaymentBatchItem :exec
-UPDATE treasury_payment_batch_items
-SET status = 'REMOVED'
-WHERE id = $1
+const releaseTreasuryPaymentBatch = `-- name: ReleaseTreasuryPaymentBatch :exec
+UPDATE treasury_payment_batches b SET status = 'APPROVED', updated_at = NOW()
+WHERE b.id = $1 AND b.status = 'PROCESSING' AND NOT EXISTS (SELECT 1 FROM treasury_payment_batch_items t JOIN payment_executions e ON e.company_id = b.company_id AND e.object_id = 'treasury-batch-' || b.id || '-item-' || t.id WHERE t.batch_id = b.id)
 `
 
-func (q *Queries) RemoveTreasuryPaymentBatchItem(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, removeTreasuryPaymentBatchItem, id)
+// Gives back a batch of which nothing went to a provider.
+func (q *Queries) ReleaseTreasuryPaymentBatch(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, releaseTreasuryPaymentBatch, id)
 	return err
 }
 
-const updateTreasuryPaymentBatchRevision = `-- name: UpdateTreasuryPaymentBatchRevision :one
+const removeTreasuryPaymentBatchItem = `-- name: RemoveTreasuryPaymentBatchItem :execrows
+UPDATE treasury_payment_batch_items
+SET status = 'REMOVED'
+WHERE id = $1 AND batch_id = $2 AND status = 'ACTIVE'
+`
+
+type RemoveTreasuryPaymentBatchItemParams struct {
+	ID      int64 `json:"id"`
+	BatchID int64 `json:"batch_id"`
+}
+
+func (q *Queries) RemoveTreasuryPaymentBatchItem(ctx context.Context, arg RemoveTreasuryPaymentBatchItemParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeTreasuryPaymentBatchItem, arg.ID, arg.BatchID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateTreasuryPaymentBatchRevision = `-- name: UpdateTreasuryPaymentBatchRevision :execrows
 UPDATE treasury_payment_batches
 SET revision_number = revision_number + 1,
     status = 'DRAFT',
@@ -189,42 +247,17 @@ SET revision_number = revision_number + 1,
         SELECT SUM(amount)
         FROM treasury_payment_batch_items
         WHERE batch_id = $1 AND status = 'ACTIVE'
-    ), $2),
+    ), 0),
     updated_at = NOW()
-WHERE id = $1
-RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id
+WHERE id = $1 AND status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED')
 `
 
-type UpdateTreasuryPaymentBatchRevisionParams struct {
-	BatchID     int64          `json:"batch_id"`
-	TotalAmount pgtype.Numeric `json:"total_amount"`
-}
-
-func (q *Queries) UpdateTreasuryPaymentBatchRevision(ctx context.Context, arg UpdateTreasuryPaymentBatchRevisionParams) (TreasuryPaymentBatch, error) {
-	row := q.db.QueryRow(ctx, updateTreasuryPaymentBatchRevision, arg.BatchID, arg.TotalAmount)
-	var i TreasuryPaymentBatch
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.ReferenceCode,
-		&i.Status,
-		&i.Currency,
-		&i.TotalAmount,
-		&i.RevisionNumber,
-		&i.ProposedBy,
-		&i.ApprovedBy,
-		&i.ApprovedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.ExportedFileHash,
-		&i.ExportedAt,
-		&i.ExportedBy,
-		&i.SettledAt,
-		&i.SettledBy,
-		&i.PaymentConnectionID,
-		&i.SourceBankAccountID,
-	)
-	return i, err
+func (q *Queries) UpdateTreasuryPaymentBatchRevision(ctx context.Context, batchID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, updateTreasuryPaymentBatchRevision, batchID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateTreasuryPaymentBatchStatus = `-- name: UpdateTreasuryPaymentBatchStatus :one
@@ -233,23 +266,28 @@ SET status = $2,
     approved_by = COALESCE($3, approved_by),
     approved_at = COALESCE($4, approved_at),
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND status = $5 AND revision_number = $6
 RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id
 `
 
 type UpdateTreasuryPaymentBatchStatusParams struct {
-	ID         int64              `json:"id"`
-	Status     string             `json:"status"`
-	ApprovedBy pgtype.Int8        `json:"approved_by"`
-	ApprovedAt pgtype.Timestamptz `json:"approved_at"`
+	ID             int64              `json:"id"`
+	Status         string             `json:"status"`
+	ApprovedBy     pgtype.Int8        `json:"approved_by"`
+	ApprovedAt     pgtype.Timestamptz `json:"approved_at"`
+	Was            string             `json:"was"`
+	RevisionNumber int32              `json:"revision_number"`
 }
 
+// Nothing, when somebody has changed the batch since it was read.
 func (q *Queries) UpdateTreasuryPaymentBatchStatus(ctx context.Context, arg UpdateTreasuryPaymentBatchStatusParams) (TreasuryPaymentBatch, error) {
 	row := q.db.QueryRow(ctx, updateTreasuryPaymentBatchStatus,
 		arg.ID,
 		arg.Status,
 		arg.ApprovedBy,
 		arg.ApprovedAt,
+		arg.Was,
+		arg.RevisionNumber,
 	)
 	var i TreasuryPaymentBatch
 	err := row.Scan(

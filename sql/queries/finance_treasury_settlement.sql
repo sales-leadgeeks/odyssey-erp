@@ -4,5 +4,5 @@ SET status = 'SETTLED',
     settled_by = $2,
     settled_at = NOW(),
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND status = 'EXPORTED'
 RETURNING *;

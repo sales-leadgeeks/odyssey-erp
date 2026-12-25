@@ -86,7 +86,9 @@ Settlements of payment batches do the same. A batch refuses an invoice whose tax
 recorded, because the money cannot be called back; while an invoice is in a batch nothing else
 pays, credits, voids or changes it. That ends when the payment is booked, or when a provider
 reports that it failed or was cancelled. Nobody changes a batch that is being paid. Confirming a batch that the bank paid records a payment
-for each supplier, on the day that is given and from the account of the bank. News of a payment in a month that is closed or locked is
+for each supplier, on the day that is given and from the account of the bank. If the bank did not
+pay it, somebody ends it with a reason (`POST /finance/treasury/batches/{id}/cancel`), and its
+invoices are free again. News of a payment in a month that is closed or locked is
 booked today, with the real day in its note. Reversing a payment takes the tax back on the
 day of the reversal. Payments of earlier releases with a type left the full amount to the supplier
 and recorded the tax without a journal: their period shows a difference that a manual journal does
