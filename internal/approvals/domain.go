@@ -101,4 +101,13 @@ type DelegationInput struct {
 	DelegatorID, DelegateID int64
 	Module                  string
 	StartsAt, EndsAt        time.Time
+	CompanyID               int64 // where it is recorded; it holds in all of them
+}
+
+// Delegation is somebody else who decides for a while.
+type Delegation struct {
+	ID     int64
+	To     string
+	Module string // empty for all
+	EndsAt time.Time
 }

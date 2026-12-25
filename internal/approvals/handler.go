@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -76,7 +77,24 @@ func (h *Handler) inbox(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.Error("list approvals", slog.Any("error", err))
 	}
-	h.render(w, r, "pages/approvals/inbox.html", "Persetujuan saya / My approvals", map[string]any{"Assignments": items, "Failed": err != nil})
+	data := map[string]any{"Assignments": items, "Failed": err != nil}
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		h.logger.Error("approval permissions", slog.Any("error", err))
+	}
+	data["SeesPolicies"] = slices.Contains(granted, shared.PermApprovalsPolicyAdmin)
+	if slices.Contains(granted, shared.PermApprovalsDelegate) {
+		delegations, err := h.service.Delegations(r.Context(), userID(r))
+		users, _, err2 := h.loadOptions(r)
+		if err := errors.Join(err, err2); err != nil {
+			h.logger.Error("list delegations", slog.Any("error", err))
+		} else {
+			me := userID(r)
+			data["Delegates"], data["Delegations"] = true, delegations
+			data["Users"], data["Modules"] = slices.DeleteFunc(users, func(o option) bool { return o.ID == me }), h.service.Modules()
+		}
+	}
+	h.render(w, r, "pages/approvals/inbox.html", "Persetujuan saya / My approvals", data)
 }
 func (h *Handler) decide(w http.ResponseWriter, r *http.Request, decision string) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
@@ -289,19 +307,30 @@ func policyFromForm(r *http.Request, company int64) (CreatePolicyInput, error) {
 	return in, nil
 }
 
+// createDelegation lets somebody else decide for a while, or ends the delegation that
+// delegation_id names.
 func (h *Handler) createDelegation(w http.ResponseWriter, r *http.Request) {
+	if id := parseOptionalInt(r.PostFormValue("delegation_id")); id != nil {
+		if err := h.service.EndDelegation(r.Context(), userID(r), companyID(r), *id); err != nil {
+			h.logger.Error("end delegation", slog.Any("error", err))
+			flashRedirect(w, r, "/approvals", "error", shared.UserSafeMessage(err))
+			return
+		}
+		flashRedirect(w, r, "/approvals", "success", "Delegasi diakhiri / The delegation was ended")
+		return
+	}
 	start := time.Now()
 	end, err := time.Parse("2006-01-02", r.FormValue("ends_at"))
 	delegate := parseOptionalInt(r.FormValue("delegate_id"))
 	if err == nil && delegate != nil {
-		err = h.service.Delegate(r.Context(), DelegationInput{DelegatorID: userID(r), DelegateID: *delegate, Module: r.FormValue("module"), StartsAt: start, EndsAt: end.Add(24*time.Hour - time.Nanosecond)})
+		err = h.service.Delegate(r.Context(), DelegationInput{DelegatorID: userID(r), DelegateID: *delegate, Module: r.FormValue("module"), StartsAt: start, EndsAt: end.Add(24*time.Hour - time.Nanosecond), CompanyID: companyID(r)})
 	} else if err == nil {
 		err = ErrInvalid
 	}
 	if err != nil {
 		h.logger.Warn("create delegation", slog.Any("error", err))
-		flashRedirect(w, r, "/approvals/policies", "error", "Pilih orang lain dan tanggal mulai hari ini / Choose another person and a date from today on")
+		flashRedirect(w, r, "/approvals", "error", "Pilih orang lain dan tanggal mulai hari ini / Choose another person and a date from today on")
 		return
 	}
-	flashRedirect(w, r, "/approvals/policies", "success", "Delegasi dibuat / Delegation created")
+	flashRedirect(w, r, "/approvals", "success", "Delegasi dibuat / Delegation created")
 }

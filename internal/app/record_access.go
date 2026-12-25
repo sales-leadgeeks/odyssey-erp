@@ -497,6 +497,7 @@ var otherFields = map[string]string{
 	"approvals approver_role_id":                "a role",
 	"approvals approver_user_id":                "a user",
 	"approvals delegate_id":                     "a user",
+	"approvals delegation_id":                   "one's own; the query asks for the delegator",
 	"auth mfa_pending_user_id":                  "read from the session",
 	"boardpack/http period_id":                  "see base_period_id",
 	"boardpack/http template_id":                "a template, which companies share",

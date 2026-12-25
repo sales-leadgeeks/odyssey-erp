@@ -10,12 +10,14 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/approvals"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // approvalSuite is a company whose buyer submits purchase orders under a policy
@@ -519,4 +521,45 @@ func TestRealisticManagersCanApprove(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, slices.ContainsFunc(staff, func(p approvals.Person) bool { return p.ID == r.Manager }), "user %d in company %d", r.Manager, r.Company)
 	}
+}
+
+// TestWhoeverIsAwayNamesSomebody: naming a deputy needs no access to the policies, can be ended, and is
+// nobody else's to end.
+func TestWhoeverIsAwayNamesSomebody(t *testing.T) {
+	f := newPayrollSuite(t)
+	f.setUp()
+	f.employee("E1", "Ayu", f.pay.AddDate(-3, 0, 0), 8_000_000)
+	f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT ur.role_id,p.id FROM user_roles ur,users u,permissions p WHERE u.id=ur.user_id AND u.email=$1 AND p.name='approvals.delegate'`, f.email("boss"))
+	deputy := f.user("deputy", f.company, "approvals.inbox", "approvals.delegate")
+	boss, stand := f.signIn("boss"), f.signIn("deputy")
+	require.Equal(t, http.StatusForbidden, boss.do(http.MethodGet, "/approvals/policies", nil, nil).Code)
+	page := func(c *sweepClient) string { return c.do(http.MethodGet, "/approvals", nil, nil).Body.String() }
+	require.NotContains(t, page(boss), `href="/approvals/policies"`)
+	require.NotContains(t, page(boss), ">boss<", "nobody names themselves")
+	until := shared.BusinessToday().AddDate(0, 0, 3).Format(time.DateOnly)
+	code, said := boss.tell("/approvals/delegations", url.Values{"delegate_id": {fmt.Sprint(deputy)}, "ends_at": {until}})
+	require.Equal(t, http.StatusSeeOther, code)
+	require.Contains(t, said, "Delegation created")
+	delegation := f.id(`SELECT id FROM approval_delegations WHERE delegate_id=$1`, deputy)
+	stand.do(http.MethodPost, "/approvals/delegations", url.Values{"delegation_id": {fmt.Sprint(delegation)}}, nil)
+	require.Equal(t, "true", f.text(`SELECT is_active::text FROM approval_delegations WHERE id=$1`, delegation))
+
+	// The deputy decides now, and the boss again after ending it.
+	submit := func() int64 {
+		f.press("/payroll", url.Values{"period_id": {fmt.Sprint(f.id(`SELECT id FROM payroll_periods WHERE company_id=$1`, f.company))}})
+		run, path := f.run()
+		f.press(path+"/submit", f.figures(path))
+		return f.id(`SELECT approval_request_id FROM payroll_runs WHERE id=$1`, run)
+	}
+	who := func(request int64) string {
+		return f.text(`SELECT STRING_AGG(u.name,',') FROM approval_assignments a JOIN users u ON u.id=a.approver_id WHERE a.request_id=$1`, request)
+	}
+	first := submit()
+	require.Equal(t, "deputy", who(first))
+	f.decide(stand, first, "reject")
+	boss.do(http.MethodPost, "/approvals/delegations", url.Values{"delegation_id": {fmt.Sprint(delegation)}}, nil)
+	require.Contains(t, page(boss), "No delegations")
+	_, path := f.run()
+	f.press(path+"/submit", f.figures(path))
+	require.Equal(t, "boss", who(f.id(`SELECT MAX(id) FROM approval_requests WHERE module='PAYROLL' AND company_id=$1`, f.company)))
 }

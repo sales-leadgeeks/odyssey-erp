@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -568,8 +569,33 @@ func (r *Repository) SetPolicy(ctx context.Context, companyID int64, everyCompan
 }
 
 func (r *Repository) CreateDelegation(ctx context.Context, in DelegationInput) error {
-	_, err := r.pool.Exec(ctx, `INSERT INTO approval_delegations(delegator_id,delegate_id,module,starts_at,ends_at) VALUES($1,$2,NULLIF($3,''),$4,$5)`, in.DelegatorID, in.DelegateID, in.Module, in.StartsAt, in.EndsAt)
-	return err
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		var id int64
+		if err := tx.QueryRow(ctx, `INSERT INTO approval_delegations(delegator_id,delegate_id,module,starts_at,ends_at) VALUES($1,$2,NULLIF($3,''),$4,$5) RETURNING id`, in.DelegatorID, in.DelegateID, in.Module, in.StartsAt, in.EndsAt).Scan(&id); err != nil {
+			return err
+		}
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: in.CompanyID, ActorID: in.DelegatorID, Action: "approvals.delegated", Entity: "approval_delegation", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"delegate_id": in.DelegateID, "module": in.Module, "ends_at": in.EndsAt}})
+	})
+}
+
+// Delegations implements Store.
+func (r *Repository) Delegations(ctx context.Context, delegatorID int64) ([]Delegation, error) {
+	rows, err := r.pool.Query(ctx, `SELECT d.id,COALESCE(NULLIF(u.name,''),u.email),COALESCE(d.module,''),d.ends_at FROM approval_delegations d JOIN users u ON u.id=d.delegate_id WHERE d.delegator_id=$1 AND d.is_active AND d.ends_at>=NOW() ORDER BY d.ends_at,d.id`, delegatorID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Delegation])
+}
+
+// EndDelegation implements Store.
+func (r *Repository) EndDelegation(ctx context.Context, delegatorID, companyID, id int64) error {
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE approval_delegations SET is_active=FALSE WHERE id=$1 AND delegator_id=$2 AND is_active`, id, delegatorID)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: delegatorID, Action: "approvals.delegation_ended", Entity: "approval_delegation", EntityID: strconv.FormatInt(id, 10)})
+	})
 }
 
 func (r *Repository) FindPendingRequest(ctx context.Context, module string, documentID int64) (Request, error) {

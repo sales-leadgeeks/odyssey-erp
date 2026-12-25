@@ -139,15 +139,7 @@ type notificationEmailQueue struct{ client *jobs.Client }
 type payrollDeliveryQueue struct{ client *jobs.Client }
 
 func (q payrollDeliveryQueue) EnqueuePayslip(ctx context.Context, line payroll.RunLine) error {
-	task, err := jobs.NewPayrollPayslipTask(line.PayslipID)
-	if err != nil {
-		return err
-	}
-	_, err = q.client.AsynqClient().EnqueueContext(ctx, task, asynq.Queue(jobs.QueueDefault), asynq.MaxRetry(5), asynq.Timeout(3*time.Minute), asynq.TaskID(fmt.Sprintf("payroll-payslip-%d", line.PayslipID)))
-	if errors.Is(err, asynq.ErrTaskIDConflict) {
-		return nil
-	}
-	return err
+	return jobs.EnqueuePayslip(ctx, q.client.AsynqClient(), line.PayslipID)
 }
 
 func (q notificationEmailQueue) EnqueueEmail(ctx context.Context, email notifications.Email) error {

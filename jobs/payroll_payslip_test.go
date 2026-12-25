@@ -105,3 +105,30 @@ func TestWorkerArchivesNotFoundPayslipWithoutRetry(t *testing.T) {
 		t.Fatal("worker did not stop")
 	}
 }
+
+// TestAPayslipThatCouldNotBeSentIsTriedAgain: a task that has used up its tries stays under its id.
+// The next day has another one.
+func TestAPayslipThatCouldNotBeSentIsTriedAgain(t *testing.T) {
+	mr := miniredis.RunT(t)
+	redisOpts := asynq.RedisClientOpt{Addr: mr.Addr()}
+	client := asynq.NewClient(redisOpts)
+	t.Cleanup(func() { _ = client.Close() })
+	inspector := asynq.NewInspector(redisOpts)
+	t.Cleanup(func() { _ = inspector.Close() })
+	day := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	for range 2 {
+		require.NoError(t, enqueuePayslip(t.Context(), client, 7, day))
+	}
+	pending, err := inspector.ListPendingTasks(QueueDefault)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.NoError(t, inspector.ArchiveTask(QueueDefault, pending[0].ID))
+	require.NoError(t, enqueuePayslip(t.Context(), client, 7, day))
+	pending, err = inspector.ListPendingTasks(QueueDefault)
+	require.NoError(t, err)
+	require.Empty(t, pending)
+	require.NoError(t, enqueuePayslip(t.Context(), client, 7, day.AddDate(0, 0, 1)))
+	pending, err = inspector.ListPendingTasks(QueueDefault)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+}

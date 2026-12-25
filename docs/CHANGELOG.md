@@ -73,6 +73,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - The menu has the general ledger, journals, chart of accounts, trial balance, profit and loss, balance
   sheet, fixed assets, debit notes, bills of materials and the search in documents. Some of them could
   only be opened by their address.
+- Whoever may delegate approvals names a deputy on the page of their approvals, where they see and end it
+  as well; the form was on a page for administrators of policies.
+- A payslip that could not be mailed is tried again every day until it is.
 - The PDFs of the stock card and of goods receipts, which were always empty, show the goods, for
   people who may see them on the page. The stock card shows the latest movements when there are more
   than it can hold, and says so; it showed the oldest.

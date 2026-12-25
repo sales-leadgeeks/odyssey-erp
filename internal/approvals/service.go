@@ -55,6 +55,9 @@ type Store interface {
 	Refresh(ctx context.Context) ([]Assignment, error)
 	EscalateOverdue(context.Context) ([]Assignment, error)
 	CreateDelegation(context.Context, DelegationInput) error
+	// Delegations lists what somebody has delegated and has not ended.
+	Delegations(ctx context.Context, delegatorID int64) ([]Delegation, error)
+	EndDelegation(ctx context.Context, delegatorID, companyID, id int64) error
 	FindPendingRequest(context.Context, string, int64) (Request, error)
 	// FindDecidedRequest finds by id, or by document when id is zero.
 	FindDecidedRequest(ctx context.Context, id int64, module string, documentID int64) (Request, error)
@@ -288,6 +291,17 @@ func (s *Service) Escalate(ctx context.Context) (int, error) {
 	}
 	return len(items), nil
 }
+
+// Delegations lists what somebody has delegated and has not ended.
+func (s *Service) Delegations(ctx context.Context, delegatorID int64) ([]Delegation, error) {
+	return s.store.Delegations(ctx, delegatorID)
+}
+
+// EndDelegation ends a delegation of the delegator now.
+func (s *Service) EndDelegation(ctx context.Context, delegatorID, companyID, id int64) error {
+	return s.store.EndDelegation(ctx, delegatorID, companyID, id)
+}
+
 func (s *Service) Delegate(ctx context.Context, in DelegationInput) error {
 	if in.DelegatorID <= 0 || in.DelegateID <= 0 || in.DelegatorID == in.DelegateID || !in.EndsAt.After(in.StartsAt) {
 		return ErrInvalid

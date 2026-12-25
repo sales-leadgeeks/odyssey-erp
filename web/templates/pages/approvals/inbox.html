@@ -3,7 +3,7 @@
 {{ define "ui-empty-state-icon" }}<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>{{ end }}
 {{ define "ui-empty-state-title" }}Tidak ada yang menunggu / Inbox clear{{ end }}
 {{ define "ui-empty-state-description" }}Tidak ada permintaan yang menunggu keputusan Anda. / No approval requests are assigned to you.{{ end }}
-{{ define "ui-empty-state-action" }}<a class="btn btn--secondary" href="/approvals/policies">Lihat kebijakan / View policies</a>{{ end }}
+{{ define "ui-empty-state-action" }}{{ if .Data.SeesPolicies }}<a class="btn btn--secondary" href="/approvals/policies">Lihat kebijakan / View policies</a>{{ end }}{{ end }}
 {{ define "content" }}
 <div class="page-container">
     <header class="page-header">
@@ -11,7 +11,7 @@
             <h1 class="page-title">{{ .Title }}</h1>
             <p class="page-subtitle">Permintaan yang menunggu keputusan Anda, dari semua perusahaan. / Requests waiting for your decision, from every company.</p>
         </div>
-        <div class="page-header__actions"><a class="btn btn--secondary" href="/approvals/policies">Kebijakan / Policies</a></div>
+        <div class="page-header__actions">{{ if .Data.SeesPolicies }}<a class="btn btn--secondary" href="/approvals/policies">Kebijakan / Policies</a>{{ end }}</div>
     </header>
     <div class="page-content">
         {{ if .Data.Failed }}<div class="alert alert-error" role="alert">Daftar tidak dapat dimuat; coba lagi. / The list cannot be loaded; try again.</div>
@@ -60,6 +60,28 @@
             </div>
         </section>
         {{ else }}{{ template "partials/ui/empty_state.html" . }}{{ end }}
+
+        {{ if .Data.Delegates }}
+        <section class="card" aria-labelledby="delegate">
+            <h2 class="card__title" id="delegate">Saat saya tidak ada / While I am away</h2>
+            <p class="text-muted">Orang yang Anda tunjuk memutuskan menggantikan Anda, bila ia bekerja di perusahaan itu dan boleh membuka persetujuan. / Whoever you name decides in your place, if they work in that company and may open approvals.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="delegate">
+                <thead><tr><th>Kepada / To</th><th>Modul / Module</th><th>Sampai / Through</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range .Data.Delegations }}<tr><td>{{ .To }}</td><td>{{ if .Module }}{{ .Module }}{{ else }}Semua / All{{ end }}</td><td>{{ formatDate .EndsAt }}</td>
+                    <td><form method="post" action="/approvals/delegations" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="delegation_id" value="{{ .ID }}"><button class="btn btn--secondary btn--sm" type="submit">Akhiri / End</button></form></td>
+                </tr>{{ else }}<tr><td colspan="4" class="table-empty">Tidak ada delegasi / No delegations</td></tr>{{ end }}</tbody>
+            </table></div>
+            <form method="post" action="/approvals/delegations" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="delegate_id">Kepada / To</label><select class="form-select" id="delegate_id" name="delegate_id" required><option value="">—</option>{{ range .Data.Users }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="module">Modul / Module</label><select class="form-select" id="module" name="module"><option value="">Semua / All</option>{{ range .Data.Modules }}<option value="{{ . }}">{{ . }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="ends_at">Sampai / Through</label><input class="form-input" type="date" id="ends_at" name="ends_at" required></div>
+                </div>
+                <button class="btn btn--primary mt-4" type="submit">Tunjuk / Name them</button>
+            </form>
+        </section>
+        {{ end }}
     </div>
 </div>
 {{ end }}

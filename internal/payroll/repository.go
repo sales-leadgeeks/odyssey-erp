@@ -129,9 +129,10 @@ type querier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-// payslips lists those that were not delivered yet, of a run or of all.
+// payslips lists those that were not delivered yet, of a run or of all. A short list could consist of
+// addresses that do not work, and the others would never have their turn.
 func payslips(ctx context.Context, q querier, runID int64) ([]RunLine, error) {
-	rows, err := q.Query(ctx, `SELECT l.id,ps.id,l.run_id,l.employee_id,e.name,e.email,e.user_id,m.user_id,l.department_id,l.cost_center_id,p.code FROM payroll_run_lines l JOIN payroll_payslips ps ON ps.run_line_id=l.id JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id LEFT JOIN hr_employees m ON m.id=e.manager_id WHERE ps.delivered_at IS NULL AND r.status<>'REVERSED' AND ($1=0 OR l.run_id=$1) ORDER BY ps.id LIMIT 500`, runID)
+	rows, err := q.Query(ctx, `SELECT l.id,ps.id,l.run_id,l.employee_id,e.name,e.email,e.user_id,m.user_id,l.department_id,l.cost_center_id,p.code FROM payroll_run_lines l JOIN payroll_payslips ps ON ps.run_line_id=l.id JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id LEFT JOIN hr_employees m ON m.id=e.manager_id WHERE ps.delivered_at IS NULL AND r.status<>'REVERSED' AND ($1=0 OR l.run_id=$1) ORDER BY ps.id LIMIT 20000`, runID)
 	if err != nil {
 		return nil, err
 	}

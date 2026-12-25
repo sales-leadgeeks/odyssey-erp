@@ -143,7 +143,7 @@ The journal debits salary and employer BPJS expense and credits payroll, PPh 21 
 
 ## Payslips and access
 
-Posting creates immutable payslip records that also serve as a durable delivery outbox. Initial enqueue errors do not undo a posted run or stop later employees from being queued. The worker runs `payroll:payslip_dispatch` every five minutes to re-enqueue records without `delivered_at`, then `payroll:payslip_email` renders `payroll_payslip_pdf.html` through Gotenberg and sends the PDF with the shared SMTP mail client. The delivery task ID is `payroll-payslip-{payslipID}` and retries at most five times.
+Posting creates immutable payslip records that also serve as a durable delivery outbox. Initial enqueue errors do not undo a posted run or stop later employees from being queued. The worker runs `payroll:payslip_dispatch` every five minutes to re-enqueue records without `delivered_at`, then `payroll:payslip_email` renders `payroll_payslip_pdf.html` through Gotenberg and sends the PDF with the shared SMTP mail client. The delivery task ID is `payroll-payslip-{payslipID}-{day}`; a task retries at most five times, and the next day has another one until the payslip is delivered.
 
 `/payroll/payslips/{id}.pdf` allows payroll staff, the linked employee user, or that employee's linked manager. Authorization is enforced in the repository query as well as route RBAC. Missing and unauthorized records both return HTTP 404 to prevent payslip-ID enumeration.
 
