@@ -200,6 +200,8 @@ func TestAWaveIsPickedOnThePage(t *testing.T) {
 	require.Equal(t, http.StatusOK, c.sendJSON(http.MethodPost, task(sent, "scan"), `{"barcode":"899","quantity":0.30000000000000004,"idempotency_key":"a"}`).Code)
 	require.Equal(t, http.StatusNotFound, c.sendJSON(http.MethodPost, task(sent, "scan"), `{"barcode":"nothing","quantity":1,"idempotency_key":"b"}`).Code)
 	require.Equal(t, "PICKING 0.3", status(sent))
+	require.Equal(t, http.StatusBadRequest, c.sendJSON(http.MethodPost, "/wms/pick-tasks", fmt.Sprintf(`{"WaveID":%d,"ProductID":%d,"DeliveryOrderID":%de0,"requested_qty":1}`, fourth, f.b, freed)).Code, "an id that cannot be read is not left out")
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM wms_pick_tasks WHERE wave_id=$1`, fourth))
 }
 
 // TestADeliveryOrderGoesIntoOneWave: also if two people add it to two waves at the same moment.

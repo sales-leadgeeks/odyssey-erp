@@ -3,6 +3,7 @@ package payroll
 import (
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -124,17 +125,15 @@ func (h *Handler) bankCSV(w http.ResponseWriter, r *http.Request) {
 }
 func (h *Handler) payslip(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	staff := false
+	var perms []string
 	if h.rbac.Service != nil {
-		perms, _ := h.rbac.Service.EffectivePermissions(r.Context(), payrollUserID(r))
-		for _, p := range perms {
-			if p == "payroll.view" || p == "payroll.process" || p == "payroll.post" {
-				staff = true
-				break
-			}
-		}
+		perms, _ = h.rbac.Service.EffectivePermissions(r.Context(), payrollUserID(r))
 	}
+	staff := slices.ContainsFunc(perms, func(p string) bool { return p == "payroll.view" || p == "payroll.process" || p == "payroll.post" })
 	line, err := h.service.Payslip(r.Context(), id, payrollUserID(r), staff)
+	if own := line.UserID != nil && *line.UserID == payrollUserID(r); err == nil && !staff && !own && !slices.Contains(perms, shared.PermPayrollPayslipManager) {
+		err = ErrUnauthorized // somebody else's takes the permission for that
+	}
 	if err != nil {
 		// Missing and unauthorized payslips are deliberately indistinguishable.
 		shared.WriteHTTPError(w, http.StatusNotFound, "")

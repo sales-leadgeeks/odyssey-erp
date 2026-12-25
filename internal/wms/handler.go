@@ -108,32 +108,44 @@ func sentAsForm(r *http.Request) bool {
 // written as warehouse_id or WarehouseID.
 func asForm(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if sentAsForm(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		body := map[string]any{}
-		decoder := json.NewDecoder(r.Body)
-		decoder.UseNumber()
-		if err := decoder.Decode(&body); err != nil && !errors.Is(err, io.EOF) { // a step needs no body
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		plain := func(name string) string { return strings.ToLower(strings.ReplaceAll(name, "_", "")) }
-		values := url.Values{}
-		for name, value := range body {
-			for _, known := range jsonNames {
-				if value != nil && plain(name) == plain(known) {
-					values.Set(known, written(known, value))
-				}
+		if !sentAsForm(r) {
+			if err := readJSON(r); err != nil {
+				http.Error(w, "invalid JSON", http.StatusBadRequest)
+				return
 			}
 		}
-		if key := r.Header.Get("Idempotency-Key"); values.Get("idempotency_key") == "" && key != "" {
-			values.Set("idempotency_key", key)
+		for _, name := range jsonNames {
+			// Left out, an id would mean something else than what was sent.
+			if raw := strings.TrimSpace(r.PostFormValue(name)); strings.HasSuffix(name, "_id") && raw != "" && raw != "0" && number(raw) == 0 {
+				http.Error(w, "invalid "+name, http.StatusBadRequest)
+				return
+			}
 		}
-		r.PostForm, r.Form = values, values
 		next.ServeHTTP(w, r)
 	})
+}
+
+func readJSON(r *http.Request) error {
+	body := map[string]any{}
+	decoder := json.NewDecoder(r.Body)
+	decoder.UseNumber()
+	if err := decoder.Decode(&body); err != nil && !errors.Is(err, io.EOF) { // a step needs no body
+		return err
+	}
+	plain := func(name string) string { return strings.ToLower(strings.ReplaceAll(name, "_", "")) }
+	values := url.Values{}
+	for name, value := range body {
+		for _, known := range jsonNames {
+			if value != nil && plain(name) == plain(known) {
+				values.Set(known, written(known, value))
+			}
+		}
+	}
+	if key := r.Header.Get("Idempotency-Key"); values.Get("idempotency_key") == "" && key != "" {
+		values.Set("idempotency_key", key)
+	}
+	r.PostForm, r.Form = values, values
+	return nil
 }
 
 // written is a value of JSON as somebody would type it: for an amount 1e0 is 1, and 0.30000000000000004 is

@@ -286,6 +286,12 @@ func TestPayrollFromNothing(t *testing.T) {
 	require.Equal(t, http.StatusOK, mine.do(http.MethodGet, "/portal/employee/payslips/"+slip, nil, nil).Code)
 	require.Equal(t, http.StatusNotFound, theirs.do(http.MethodGet, "/portal/employee/payslips/"+slip, nil, nil).Code)
 	require.NotContains(t, theirs.portal(t, "payslips"), slip)
+	// The older address asks for a permission, and for another one to open those of one's staff.
+	lead := f.id(`SELECT user_id FROM hr_employees WHERE id=$1`, chief)
+	f.works(lead, f.company, f.httpSuite.role("own-slip", "payroll.payslip.own"))
+	require.Equal(t, http.StatusNotFound, f.signIn("chief").do(http.MethodGet, "/payroll/payslips/"+slip, nil, nil).Code)
+	f.works(lead, f.company, f.httpSuite.role("staff-slips", "payroll.payslip.manager"))
+	require.Equal(t, http.StatusOK, f.signIn("chief").do(http.MethodGet, "/payroll/payslips/"+slip, nil, nil).Code)
 }
 
 // TestPayrollIsPostedAsAWhole: a release before posted the journal first and could stop there. Such
