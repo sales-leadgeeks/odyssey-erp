@@ -144,8 +144,20 @@ func (m *memoryAPRepo) ListMatchingPolicies(context.Context, int64) ([]MatchingP
 	return nil, nil
 }
 func (m *memoryAPRepo) SuppliersOf(context.Context, int64) ([]SupplierChoice, error) { return nil, nil }
-func (m *memoryAPRepo) RunIsAccepted(context.Context, int64) (bool, error)           { return false, nil }
-func (m *memoryAPRepo) OrderMovedSince(context.Context, int64) (bool, error)         { return false, nil }
+func (m *memoryAPRepo) FilledInBy(context.Context, *int64, int64) ([]int64, error)   { return nil, nil }
+
+// Standing is that of an invoice that agrees.
+func (m *memoryAPRepo) Standing(_ context.Context, invoiceID int64) (*Standing, error) {
+	return &Standing{Status: MatchExact, Automatic: true, Describes: true, Total: money(m.invoices[invoiceID].Total), Tax: money(m.invoices[invoiceID].TaxAmount)}, nil
+}
+
+func money(amount float64) fx.Decimal {
+	d, err := fx.FromLegacyFloat(amount, 2)
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
 
 func (m *memoryAPRepo) GetLatestMatchingRun(ctx context.Context, invoiceID int64) (*MatchingRun, error) {
 	return &MatchingRun{Status: "MATCHED"}, nil
@@ -524,14 +536,18 @@ func (t *memoryAPTx) GetActiveMatchingPolicy(ctx context.Context) (MatchingPolic
 	return MatchingPolicy{}, nil
 }
 
-func (t *memoryAPTx) HoldOrder(context.Context, int64, int64) (bool, error) { return false, nil }
+func (t *memoryAPTx) CloseSupersededExceptions(context.Context, int64, int64) error { return nil }
+func (t *memoryAPTx) HoldForPosting(ctx context.Context, invoiceID int64) (APInvoiceStatus, *Standing, error) {
+	standing, err := t.repo.Standing(ctx, invoiceID)
+	return t.repo.invoices[invoiceID].Status, standing, err
+}
 func (t *memoryAPTx) SaveBill(context.Context, BilledInvoice, int64, map[int64]amounts, amounts) error {
 	return errors.New("not implemented")
 }
 func (t *memoryAPTx) CreateMatchingPolicy(context.Context, PolicyInput) (int64, error) {
 	return 0, errors.New("not implemented")
 }
-func (t *memoryAPTx) EndMatchingPolicy(context.Context, int64, int64, time.Time) (bool, error) {
+func (t *memoryAPTx) EndMatchingPolicy(context.Context, int64, int64) (bool, error) {
 	return false, errors.New("not implemented")
 }
 
@@ -646,8 +662,8 @@ func TestCreateAPInvoiceFromGRN(t *testing.T) {
 }
 
 // TestCreateAPInvoiceFromGRNLinksPOLines: grn_lines carry no po_line_id, so
-// each invoice line is linked to the GRN's PO line for the same product
-// (lowest id first); a GRN without a PO, or a product missing from the PO, is
+// each invoice line is linked to a PO line of the GRN for the same product,
+// from the lowest id on, as far as it goes; a GRN without a PO, or a product missing from the PO, is
 // refused before anything is written.
 func TestCreateAPInvoiceFromGRNLinksPOLines(t *testing.T) {
 	tests := []struct {
@@ -666,11 +682,11 @@ func TestCreateAPInvoiceFromGRNLinksPOLines(t *testing.T) {
 			wantLinkIDs: []int64{220, 221},
 		},
 		{
-			name:        "repeated product links the lowest line id",
+			name:        "repeated product fills its lines from the lowest id",
 			grnPOID:     22,
 			grnLines:    []procurement.GRNLine{{ID: 1, ProductID: 100, Qty: 2, UnitCost: 50}},
 			poLines:     []procurement.POLine{{ID: 230, ProductID: 100, Qty: 1, Price: 50}, {ID: 225, ProductID: 100, Qty: 1, Price: 50}},
-			wantLinkIDs: []int64{225},
+			wantLinkIDs: []int64{225, 230},
 		},
 		{
 			name:     "product missing from the PO",
@@ -694,6 +710,11 @@ func TestCreateAPInvoiceFromGRNLinksPOLines(t *testing.T) {
 			procRepo.grnLines[1] = tc.grnLines
 			procRepo.pos[22] = procurement.PurchaseOrder{CompanyID: testCompany, ID: 22, SupplierID: 10, Status: procurement.POStatusApproved}
 			procRepo.poLines[22] = tc.poLines
+			facts := map[int64]OrderFact{}
+			for _, line := range tc.poLines {
+				facts[line.ID] = orderFact(line.ID, line.ProductID, fmt.Sprint(line.Price), "0", fmt.Sprint(line.Qty), fmt.Sprint(line.Qty), "0")
+			}
+			apRepo.facts = map[int64]map[int64]OrderFact{22: facts}
 			svc := NewService(apRepo, procurement.NewService(nil, procRepo, nil, nil, nil, nil, nil))
 
 			inv, err := svc.CreateAPInvoiceFromGRN(context.Background(), CreateAPInvoiceFromGRNInput{CompanyID: testCompany, GRNID: 1, CreatedBy: 5, Number: "INV-GRN-1"})

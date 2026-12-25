@@ -166,11 +166,10 @@ func (h *Handler) endMatchingPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	// It still counts today: invoices of today have been matched by it.
-	if err := h.service.EndMatchingPolicy(r.Context(), identity.CompanyID, identity.UserID, id, time.Now()); err != nil {
+	if err := h.service.EndMatchingPolicy(r.Context(), identity.CompanyID, identity.UserID, id); err != nil {
 		h.logger.Warn("end AP matching policy", slog.Int64("id", id), slog.Any("error", err))
 		h.redirectWithFlash(w, r, "/finance/ap/matching-policies", "error", shared.UserSafeMessage(err))
 		return
 	}
-	h.redirectWithFlash(w, r, "/finance/ap/matching-policies", "success", "Kebijakan ini berlaku sampai hari ini / The policy counts until today")
+	h.redirectWithFlash(w, r, "/finance/ap/matching-policies", "success", "Kebijakan ini tidak berlaku lagi / The policy does not count any more")
 }

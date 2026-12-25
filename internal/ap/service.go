@@ -286,29 +286,13 @@ func (s *Service) CreateAPInvoiceFromGRN(ctx context.Context, input CreateAPInvo
 	poID := grn.POID
 	invInput.POID = &poID
 
-	// 3. Map lines. A receipt says which product came, not for which line of the order; it
-	// is billed at the price and tax of the order, not at what the stock was valued with.
+	// 3. Map lines, at the price and tax of the order, not at what the stock was valued with.
 	facts, err := s.repo.OrderFacts(ctx, grn.POID)
 	if err != nil {
 		return APInvoice{}, fmt.Errorf("failed to load what the order has seen: %w", err)
 	}
-	used := map[int64]float64{}
-	for _, l := range lines {
-		poLineID, ok := orderLineOf(poLines, l.ProductID, used)
-		if !ok {
-			return APInvoice{}, fmt.Errorf("%w: GRN %d product %d, PO %d", ErrGRNLineHasNoPOLine, grn.ID, l.ProductID, grn.POID)
-		}
-		used[poLineID] += l.Qty
-		fact := facts[poLineID]
-		invInput.Lines = append(invInput.Lines, CreateAPInvoiceLineInput{
-			POLineID:    &poLineID,
-			GRNLineID:   &l.ID,
-			ProductID:   l.ProductID,
-			Description: fact.Product,
-			Quantity:    l.Qty,
-			UnitPrice:   fact.Price.Float64(),
-			TaxPct:      fact.TaxPct.Float64(),
-		})
+	if invInput.Lines, err = billReceipt(lines, poLines, facts); err != nil {
+		return APInvoice{}, fmt.Errorf("GRN %d, PO %d: %w", grn.ID, grn.POID, err)
 	}
 
 	// 4. Create Invoice
@@ -376,8 +360,10 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 		return ErrInvalidStatus
 	}
 
-	run, err := s.postable(ctx, input.InvoiceID)
-	if err != nil {
+	if inv.Total <= 0 {
+		return ErrWorthless
+	}
+	if err := s.refreshMatching(ctx, input); err != nil {
 		return err
 	}
 
@@ -386,14 +372,19 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 		return err
 	}
 	if err := s.repo.WithTx(ctx, func(txctx context.Context, tx TxRepository) error {
-		if inv.POID != nil {
-			moved, err := tx.HoldOrder(txctx, inv.ID, run.ID)
-			if err != nil {
-				return err
-			}
-			if moved {
-				return ErrMatchingOutdated
-			}
+		// Everything above was read without a lock.
+		status, standing, err := tx.HoldForPosting(txctx, inv.ID)
+		if err != nil {
+			return err
+		}
+		if status != APStatusDraft {
+			return ErrInvalidStatus
+		}
+		if err := standing.allows(input.Automatic); err != nil {
+			return err
+		}
+		if standing.Total.Float64() != inv.Total || standing.Tax.Float64() != inv.TaxAmount {
+			return ErrMatchingOutdated
 		}
 		if poster, ok := tx.(TxValuatedAPInvoicePoster); ok {
 			if err := poster.PostAPInvoiceWithValuation(txctx, input, *valuation); err != nil {

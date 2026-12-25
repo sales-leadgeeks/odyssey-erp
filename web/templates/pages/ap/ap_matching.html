@@ -32,12 +32,13 @@
                 <p>Faktur ini belum dicocokkan. Mungkin belum ada kebijakan untuk pemasok ini. / This invoice has not been matched. There may be no policy for this supplier yet. <a href="/finance/ap/matching-policies">Kebijakan / Policies</a></p>
                 {{ else }}
                 <p>
-                    {{ if eq $m.Run.Status "MATCHED" }}<strong>Cocok dengan pesanan dan penerimaan / It agrees with the order and the receipts</strong>
+                    {{ if $m.Moved }}<strong>Pencocokan ini sudah tidak berlaku / This matching does not count any more</strong>
+                    {{ else if eq $m.Run.Status "MATCHED" }}<strong>Cocok dengan pesanan dan penerimaan / It agrees with the order and the receipts</strong>
                     {{ else if eq $m.Run.Status "WITHIN_TOLERANCE" }}<strong>Selisih dalam toleransi / The differences are within the tolerance</strong>
                     {{ else if $m.Accepted }}<strong>Ada selisih, dan sudah diterima / It differs, and the differences were accepted</strong>
                     {{ else }}<strong>Ada selisih yang harus diputuskan / It differs, and somebody has to decide</strong>{{ end }}
                 </p>
-                {{ if $m.Moved }}<p class="alert alert--danger" role="status">Pesanan berubah sejak pencocokan ini; cocokkan lagi. / The order has changed since this matching; match it again.</p>{{ end }}
+                {{ if $m.Moved }}<p class="alert alert--danger" role="status">Pesanan atau faktur berubah sejak pencocokan ini; cocokkan lagi. / The order or the invoice has changed since this matching; match it again.</p>{{ end }}
                 {{ range $m.Run.Why }}<p>{{ . }}</p>{{ end }}
                 {{ end }}
             </div>
@@ -47,6 +48,7 @@
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
             <div class="card__body">
                 <h2 class="card__title">Yang ditagih pemasok / What the supplier billed</h2>
+                {{ if $edit }}<p class="mb-6">Isi 0 untuk barang yang tidak ada di faktur ini; ditagih pada faktur berikutnya. / Enter 0 for goods that are not on this invoice; a later one bills them.</p>{{ end }}
                 <div class="form-grid mb-6">
                     <div class="form-group">
                         <label class="form-label" for="document_number">Nomor faktur pemasok / Invoice number of the supplier</label>

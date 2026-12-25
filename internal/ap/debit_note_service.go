@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 )
 
@@ -67,8 +68,37 @@ func (s *Service) CreateAPDebitNoteFromReturn(ctx context.Context, input CreateA
 		returnLineID := returnedLine.ID
 		lines = append(lines, CreateAPDebitNoteLineInput{APInvoiceLineID: &invoiceLineID, GoodsReturnGRNLineID: &returnLineID, ProductID: returnedLine.ProductID, Description: invoiceLine.Description, Quantity: returnedLine.QuantityReturned, UnitPrice: invoiceLine.UnitPrice, DiscountPct: invoiceLine.DiscountPct, TaxPct: invoiceLine.TaxPct})
 	}
+	if err := s.wasBilled(ctx, invoice, lines); err != nil {
+		return nil, err
+	}
 	returnID := returned.ID
 	return s.repo.CreateAPDebitNote(ctx, CreateAPDebitNoteInput{SupplierID: invoice.SupplierID, APInvoiceID: invoice.ID, GoodsReturnGRNID: &returnID, Currency: invoice.Currency, Reason: input.Reason, CreatedBy: input.CreatedBy, Lines: lines})
+}
+
+// wasBilled refuses a note for goods that went back before the supplier billed them: what is
+// billed of a product may not fall below what was kept.
+func (s *Service) wasBilled(ctx context.Context, invoice APInvoice, lines []CreateAPDebitNoteLineInput) error {
+	if invoice.POID == nil {
+		return nil
+	}
+	facts, err := s.repo.OrderFacts(ctx, *invoice.POID)
+	if err != nil {
+		return err
+	}
+	noted := map[int64]fx.Decimal{}
+	for _, line := range lines {
+		quantity, err := fx.FromLegacyFloat(line.Quantity, 4)
+		if err != nil {
+			return err
+		}
+		noted[line.ProductID] = noted[line.ProductID].Add(quantity)
+	}
+	for _, fact := range facts {
+		if quantity, ok := noted[fact.ProductID]; ok && quantity.Cmp(fact.Billed.Sub(fact.Received)) > 0 {
+			return ErrNotBilled
+		}
+	}
+	return nil
 }
 
 // ownDebitNote loads a debit note on an invoice of the company.

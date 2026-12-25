@@ -212,6 +212,7 @@ type PostAPInvoiceInput struct {
 	CompanyID int64 // the company the caller works in
 	InvoiceID int64
 	PostedBy  int64
+	Automatic bool // by itself, which the policy has to allow
 }
 
 // VoidAPInvoiceInput for voiding an invoice.

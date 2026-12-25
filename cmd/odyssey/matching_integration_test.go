@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -64,7 +65,7 @@ func TestAnInvoiceAgreesWithWhatArrived(t *testing.T) {
 	first := receive(po, "6")
 	invoice, page := create("grn", first)
 	require.Contains(t, page, "This invoice has not been matched")
-	require.Contains(t, post(c, invoice), "has not been matched yet")
+	require.Contains(t, post(c, invoice), "no matching policy for this supplier yet")
 	policy := url.Values{"name": {"Exact"}, "from": {time.Now().Format(time.DateOnly)}, "quantity_pct": {"0"}, "price_pct": {"0"}, "tax_pct": {"0"}, "total_amount": {"0"}, "require_receipt": {"1"}}
 	f.user("reader", company, "finance.ap.view", "finance.ap.create")
 	reader := f.signIn("reader")
@@ -99,10 +100,10 @@ func TestAnInvoiceAgreesWithWhatArrived(t *testing.T) {
 	second := receive(po, "2.5")
 	invoice, _ = create("po", po)
 	require.Equal(t, "2.5000", f.text(`SELECT quantity::text FROM ap_invoice_lines WHERE ap_invoice_id=$1`, invoice))
-	for name, wrong := range map[string][3]string{"nothing": {"0", "1000", "11"}, "a negative price": {"1", "-1", "11"}, "no number": {"1", "x", "11"}, "a tax of 101%": {"1", "1", "101"}} {
+	for name, wrong := range map[string][3]string{"nothing": {"0", "1000", "11"}, "too much": {"99999999999", "1", "11"}, "a negative price": {"1", "-1", "11"}, "no number": {"1", "x", "11"}, "a tax of 101%": {"1", "1", "101"}} {
 		code, page := bill(c, invoice, "SUP-2", wrong[0], wrong[1], wrong[2])
 		require.Equal(t, http.StatusBadRequest, code, name)
-		require.Contains(t, page, "Quantities have to be above zero")
+		require.Contains(t, page, "at least one line has to be billed")
 		require.Contains(t, page, fmt.Sprintf("value=%q", wrong[1]), "it is still on the page")
 	}
 	_, page = bill(c, invoice, "SUP-1", "4", "1000", "11")
@@ -118,19 +119,21 @@ func TestAnInvoiceAgreesWithWhatArrived(t *testing.T) {
 	bill(boss, invoice, "SUP-2", "5", "1005", "11")
 	require.Contains(t, decide(boss, invoice, "RESOLVED", "I changed it"), "decided by somebody else")
 	bill(c, invoice, "SUP-2", "4", "1005", "11")
-	require.Contains(t, decide(boss, invoice, "RESOLVED", " "), "Give a reason")
-	decide(boss, invoice, "REJECTED", "wrong price")
+	require.Contains(t, decide(boss, invoice, "RESOLVED", "not any more"), "decided by somebody else")
+	_, judge := f.everything("judge", company)
+	require.Contains(t, decide(judge, invoice, "RESOLVED", " "), "Give a reason")
+	decide(judge, invoice, "REJECTED", "wrong price")
 	require.Contains(t, post(boss, invoice), "have not been accepted", "it was rejected")
 	bill(c, invoice, "SUP-2", "4", "1000", "11") // corrected, but still too many
 	require.Contains(t, post(boss, invoice), "have not been accepted", "a new comparison needs a new decision")
-	require.Contains(t, decide(boss, invoice, "RESOLVED", "the rest comes tomorrow"), "the differences were accepted")
+	require.Contains(t, decide(judge, invoice, "RESOLVED", "the rest comes tomorrow"), "the differences were accepted")
 
 	// In the meantime another invoice of the order is posted: the decision was about less.
 	third, _ := create("grn", second)
 	post(boss, third)
 	require.Equal(t, "POSTED MATCHED", status(third))
-	require.Contains(t, post(boss, invoice), "match it again")
-	require.Contains(t, c.do(http.MethodGet, fmt.Sprintf("/finance/ap/matching/%d", invoice), nil, nil).Body.String(), "The order has changed")
+	require.Contains(t, c.do(http.MethodGet, fmt.Sprintf("/finance/ap/matching/%d", invoice), nil, nil).Body.String(), "has changed since this matching")
+	require.Contains(t, post(boss, invoice), "have not been accepted", "it was compared again")
 
 	// Two people post two invoices for the same goods at the same time.
 	po = order()
@@ -169,5 +172,212 @@ func TestAnInvoiceAgreesWithWhatArrived(t *testing.T) {
 	mine := f.id(`SELECT MAX(id) FROM ap_matching_policies WHERE company_id=$1`, company)
 	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, fmt.Sprintf("/finance/ap/matching-policies/%d/end", mine), nil, nil).Code)
 	c.do(http.MethodPost, fmt.Sprintf("/finance/ap/matching-policies/%d/end", mine), nil, nil)
-	require.Equal(t, time.Now().Format(time.DateOnly), f.text(`SELECT effective_to::text FROM ap_matching_policies WHERE id=$1`, mine))
+	require.Equal(t, "t", f.text(`SELECT (effective_to<CURRENT_DATE)::text::char FROM ap_matching_policies WHERE id=$1`, mine))
+	require.Contains(t, c.do(http.MethodGet, "/finance/ap/matching-policies", nil, nil).Body.String(), "Withdrawn")
+	invoice, _ = create("grn", receive(order(), "10"))
+	require.Equal(t, "DRAFT MATCHED", status(invoice), "the exact policy counts again, and leaves the posting to a person")
+}
+
+// matchingSuite has a company with a clerk, somebody who decides, and an exact policy.
+type matchingSuite struct {
+	*httpSuite
+	company, supplier, warehouse int64
+	clerk, boss                  *sweepClient
+	ledger                       map[string]int64
+}
+
+func newMatchingSuite(t *testing.T) *matchingSuite {
+	m := &matchingSuite{httpSuite: newHTTPSuiteFor(t, "full")}
+	m.company, _, m.supplier = m.httpSuite.company("A")
+	_, m.clerk = m.everything("clerk", m.company)
+	_, m.boss = m.everything("boss", m.company)
+	m.ledger, m.warehouse = m.controlAccounts(), m.httpSuite.warehouse(m.company, "W")
+	m.policy("0", "")
+	return m
+}
+
+func (m *matchingSuite) policy(price, automatic string) int64 {
+	m.clerk.tell("/finance/ap/matching-policies", url.Values{"name": {"P"}, "from": {time.Now().Format(time.DateOnly)}, "quantity_pct": {"0"}, "price_pct": {price}, "tax_pct": {"0"}, "total_amount": {map[bool]string{true: "0", false: "1000000"}[price == "0"]}, "require_receipt": {"1"}, "auto_post": {automatic}})
+	return m.id(`SELECT MAX(id) FROM ap_matching_policies WHERE company_id=$1`, m.company)
+}
+
+// order makes an approved order of lines such as "2x1000" of one product each time, and lets
+// all of it arrive.
+func (m *matchingSuite) order(product int64, arrived string, lines ...string) int64 {
+	order := m.id(`INSERT INTO pos(number,supplier_id,status,company_id) VALUES('PO-'||nextval('pos_id_seq')||$1,$2,'APPROVED',$3) RETURNING id`, m.suffix, m.supplier, m.company)
+	for _, line := range lines {
+		quantity, price, _ := strings.Cut(line, "x")
+		m.exec(`INSERT INTO po_lines(po_id,product_id,qty,price) VALUES($1,$2,$3::numeric,$4::numeric)`, order, product, quantity, price)
+	}
+	if arrived != "" {
+		m.receive(order, product, arrived)
+	}
+	return order
+}
+
+func (m *matchingSuite) receive(order, product int64, quantity string) int64 {
+	receipt := m.id(`INSERT INTO grns(number,po_id,supplier_id,warehouse_id,status,received_at,note,company_id) VALUES('GRN-'||nextval('grns_id_seq')||$1,$2,$3,$4,'DRAFT',NOW(),'',$5) RETURNING id`, m.suffix, order, m.supplier, m.warehouse, m.company)
+	m.exec(`INSERT INTO grn_lines(grn_id,product_id,qty,unit_cost) VALUES($1,$2,$3::numeric,1000)`, receipt, product, quantity)
+	m.clerk.tell(fmt.Sprintf("/procurement/grns/%d/post", receipt), nil)
+	require.Equal(m.t, "POSTED", m.text(`SELECT status FROM grns WHERE id=$1`, receipt))
+	return receipt
+}
+
+func (m *matchingSuite) draft(kind string, source int64) int64 {
+	m.clerk.tell("/finance/ap/invoices", url.Values{"source_type": {kind}, "source_id": {fmt.Sprint(source)}, "due_date": {"2027-01-31"}})
+	return m.id(`SELECT COALESCE(MAX(id),0) FROM ap_invoices WHERE company_id=$1`, m.company)
+}
+
+// bill enters lines such as "2x1000", in their order.
+func (m *matchingSuite) bill(c *sweepClient, invoice int64, lines ...string) (int, string) {
+	form := url.Values{"document_number": {fmt.Sprintf("S%d%s", invoice, m.suffix)}, "due_date": {"2027-01-31"}}
+	for i, line := range lines {
+		id := m.text(`SELECT id::text FROM ap_invoice_lines WHERE ap_invoice_id=$1 ORDER BY id OFFSET $2 LIMIT 1`, invoice, i)
+		quantity, price, _ := strings.Cut(line, "x")
+		form.Add("line_id", id)
+		form.Set("quantity:"+id, quantity)
+		form.Set("unit_price:"+id, price)
+		form.Set("tax_pct:"+id, "0")
+	}
+	return c.tell(fmt.Sprintf("/finance/ap/matching/%d", invoice), form)
+}
+
+func (m *matchingSuite) post(c *sweepClient, invoice int64) string {
+	_, page := c.tell(fmt.Sprintf("/finance/ap/invoices/%d/post", invoice), nil)
+	return page
+}
+
+func (m *matchingSuite) accept(c *sweepClient, invoice int64) string {
+	_, page := c.tell(fmt.Sprintf("/finance/ap/exceptions/%d/resolve", m.id(`SELECT MAX(id) FROM ap_exceptions WHERE ap_invoice_id=$1`, invoice)), url.Values{"resolution": {"RESOLVED"}, "comment": {"agreed"}, "invoice_id": {fmt.Sprint(invoice)}})
+	return page
+}
+
+func (m *matchingSuite) status(invoice int64) string {
+	return m.text(`SELECT status||' '||total FROM ap_invoices WHERE id=$1`, invoice)
+}
+
+// TestOnlyWhatWasMatchedIsPosted: the draft may change after the comparison, and the policy.
+func TestOnlyWhatWasMatchedIsPosted(t *testing.T) {
+	m := newMatchingSuite(t)
+	product := m.product(m.company, "P")
+	_, third := m.everything("third", m.company)
+
+	// Nothing says any more how exact it has to be: neither the earlier comparison counts for
+	// other amounts, nor what somebody accepted.
+	matched, accepted := m.draft("po", m.order(product, "10", "10x1000")), m.draft("po", m.order(product, "10", "10x1000"))
+	m.bill(m.clerk, accepted, "10x1005")
+	require.Contains(t, m.accept(m.boss, accepted), "the differences were accepted")
+	m.exec(`UPDATE ap_matching_policies SET effective_to=CURRENT_DATE-1 WHERE company_id=$1`, m.company)
+	for _, invoice := range []int64{matched, accepted} {
+		_, page := m.bill(m.clerk, invoice, "100x99000")
+		require.Contains(t, page, "no matching policy")
+		require.Contains(t, page, "does not count any more")
+		require.Contains(t, m.post(m.clerk, invoice), "no matching policy")
+		require.Equal(t, "DRAFT 9900000.00", m.status(invoice))
+	}
+	policy := m.policy("0", "")
+
+	// Somebody saves another bill while the posting waits for the order.
+	source := m.order(product, "10", "10x1000")
+	invoice := m.draft("po", source)
+	busy, err := m.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = busy.Rollback(context.Background()) }()
+	_, err = busy.Exec(t.Context(), `SELECT 1 FROM pos WHERE id=$1 FOR UPDATE`, source)
+	require.NoError(t, err)
+	var both sync.WaitGroup
+	both.Go(func() { m.boss.do(http.MethodPost, fmt.Sprintf("/finance/ap/invoices/%d/post", invoice), nil, nil) })
+	m.waitForLock()
+	both.Go(func() { m.bill(m.clerk, invoice, "10x9000") })
+	time.Sleep(200 * time.Millisecond)
+	require.NoError(t, busy.Rollback(t.Context()))
+	both.Wait()
+	m.boss.do(http.MethodGet, "/finance/ap/matching-policies", nil, nil) // the message about it
+	require.Equal(t, "POSTED 10000.00", m.status(invoice), "the posting had it first")
+	require.EqualValues(t, -10000, m.balance(m.ledger["AP"]))
+
+	// Whoever has filled it in does not decide, whatever others do afterwards.
+	invoice = m.draft("po", m.order(product, "10", "10x1000"))
+	m.bill(m.boss, invoice, "10x5000")
+	m.bill(third, invoice, "10x5000")
+	require.Contains(t, m.accept(m.boss, invoice), "decided by somebody else")
+	require.Contains(t, m.accept(third, invoice), "the differences were accepted", "to look again is not to fill in")
+
+	// What was closed under the rules of an earlier release does not count.
+	invoice = m.draft("po", m.order(product, "10", "10x1000"))
+	m.bill(m.clerk, invoice, "90x1000")
+	m.exec(`UPDATE ap_exceptions SET status='RESOLVED' WHERE ap_invoice_id=$1`, invoice)
+	m.exec(`UPDATE ap_matching_run_lines SET invoice_tax_pct=NULL,prior_qty=NULL WHERE ap_matching_run_id IN (SELECT id FROM ap_matching_runs WHERE ap_invoice_id=$1)`, invoice)
+	require.Contains(t, m.post(m.clerk, invoice), "have not been accepted")
+
+	// A wrong policy is withdrawn on the day it was made, and a better one replaces it.
+	m.clerk.tell(fmt.Sprintf("/finance/ap/matching-policies/%d/end", policy), nil)
+	wrong := m.policy("100", "1")
+	m.clerk.tell(fmt.Sprintf("/finance/ap/matching-policies/%d/end", wrong), nil)
+	m.policy("0", "")
+	invoice = m.draft("po", m.order(product, "10", "10x1000"))
+	_, page := m.bill(m.clerk, invoice, "10x1900")
+	require.Contains(t, page, "Another price than ordered")
+	// One of an earlier release that would not be accepted today can be ended.
+	m.exec(`ALTER TABLE ap_matching_policies DISABLE TRIGGER ALL`)
+	old := m.id(`INSERT INTO ap_matching_policies(name,company_id,price_tolerance_pct,effective_from,effective_to) VALUES('old',$1,150,'2020-01-01',CURRENT_DATE+30) RETURNING id`, m.company)
+	m.exec(`ALTER TABLE ap_matching_policies ENABLE TRIGGER ALL`)
+	_, page = m.clerk.tell(fmt.Sprintf("/finance/ap/matching-policies/%d/end", old), nil)
+	require.Contains(t, page, "does not count any more")
+}
+
+// TestEachLineOfAnOrderHasItsPrice: also when one product is on two of them.
+func TestEachLineOfAnOrderHasItsPrice(t *testing.T) {
+	m := newMatchingSuite(t)
+	product, other := m.product(m.company, "P"), m.product(m.company, "Q")
+	m.policy("0", "1") // posts what agrees
+
+	// An order that was made without prices has none to agree with.
+	invoice := m.draft("po", m.order(product, "10", "10x0"))
+	require.Equal(t, "DRAFT 0.00", m.status(invoice))
+	require.Contains(t, m.clerk.do(http.MethodGet, fmt.Sprintf("/finance/ap/matching/%d", invoice), nil, nil).Body.String(), "The order has no price")
+	m.accept(m.boss, invoice)
+	require.Contains(t, m.post(m.clerk, invoice), "worth nothing")
+
+	// One dear and 99 cheap ones, billed the other way round.
+	invoice = m.draft("po", m.order(product, "", "1x1000000", "99x10"))
+	require.Equal(t, "DRAFT 1000990.00", m.status(invoice), "nothing has come")
+	m.receive(m.id(`SELECT po_id FROM ap_invoices WHERE id=$1`, invoice), product, "100")
+	_, page := m.bill(m.clerk, invoice, "99x1000000", "1x10")
+	require.Contains(t, page, "More than was ordered", m.text(`SELECT STRING_AGG(l.status||' '||l.reasons::text||' '||l.invoice_qty||'x'||l.invoice_price, '; ') FROM ap_matching_run_lines l WHERE l.ap_matching_run_id=(SELECT MAX(id) FROM ap_matching_runs WHERE ap_invoice_id=$1)`, invoice))
+
+	// Two halves are about both prices, and the second receipt is not billed at the first.
+	order := m.order(product, "", "5x2000", "5x1000")
+	for i, want := range []string{"POSTED 10000.00", "POSTED 5000.00"} {
+		require.Equal(t, want, m.status(m.draft("grn", m.receive(order, product, "5"))), i)
+	}
+
+	// The supplier bills one of two products, and the other one later.
+	order = m.order(product, "10", "10x1000")
+	m.exec(`INSERT INTO po_lines(po_id,product_id,qty,price) VALUES($1,$2,4,500)`, order, other)
+	m.exec(`UPDATE ap_matching_policies SET auto_post=FALSE WHERE company_id=$1`, m.company)
+	m.receive(order, other, "4")
+	invoice = m.draft("po", order)
+	_, page = m.bill(m.clerk, invoice, "10x1000", "0x500")
+	require.Contains(t, page, "It agrees with the order and the receipts")
+	m.post(m.clerk, invoice)
+	require.Equal(t, "POSTED 10000.00", m.status(invoice))
+	require.Equal(t, "DRAFT 2000.00", m.status(m.draft("po", order)))
+
+	// Goods that were missing arrive: posting looks again.
+	order = m.order(product, "", "10x1000")
+	invoice = m.draft("po", order)
+	require.Contains(t, m.post(m.clerk, invoice), "have not been accepted")
+	m.receive(order, product, "10")
+	m.post(m.clerk, invoice)
+	require.Equal(t, "POSTED 10000.00", m.status(invoice))
+	require.Zero(t, m.id(`SELECT COUNT(*) FROM ap_exceptions WHERE ap_invoice_id=$1 AND status='OPEN'`, invoice), "nobody has to decide any more")
+
+	// After a void the same receipt can be billed again.
+	order = m.order(product, "", "10x1000")
+	receipt := m.receive(order, product, "10")
+	invoice = m.draft("grn", receipt)
+	m.clerk.tell(fmt.Sprintf("/finance/ap/invoices/%d/void", invoice), url.Values{"reason": {"wrong"}, "void_reason": {"wrong"}})
+	require.Equal(t, "VOID 10000.00", m.status(invoice))
+	require.NotEqual(t, invoice, m.draft("grn", receipt))
 }

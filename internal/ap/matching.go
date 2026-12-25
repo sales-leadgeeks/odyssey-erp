@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
@@ -24,6 +25,7 @@ const (
 	reasonOverOrdered   = "INVOICED_QTY_EXCEEDED"
 	reasonNotReceived   = "NOT_RECEIVED"
 	reasonPrice         = "PRICE_VARIANCE"
+	reasonNoPrice       = "NO_ORDER_PRICE"
 	reasonTax           = "TAX_VARIANCE"
 	reasonTotal         = "TOTAL_VARIANCE"
 	reasonNoLines       = "NO_LINES"
@@ -44,6 +46,8 @@ func ReasonLabel(reason string) string {
 		return "Lebih banyak dari yang diterima / More than has arrived"
 	case reasonPrice:
 		return "Harga lain dari pesanan / Another price than ordered"
+	case reasonNoPrice:
+		return "Pesanan tidak memuat harga / The order has no price"
 	case reasonTax:
 		return "Pajak lain dari pesanan / Another tax rate than ordered"
 	case reasonTotal:
@@ -65,6 +69,7 @@ type OrderFact struct {
 	Service                   bool
 	Price, TaxPct             fx.Decimal
 	Ordered, Received, Billed fx.Decimal
+	LineOrdered, LineBilled   fx.Decimal // of the line itself: others may have another price
 }
 
 // MatchingService compares invoices with their orders and receipts.
@@ -106,6 +111,9 @@ func (s *MatchingService) RunMatch(ctx context.Context, invoiceID int64, runBy i
 		if run.ID, err = tx.CreateMatchingRun(ctx, run); err != nil {
 			return err
 		}
+		if err := tx.CloseSupersededExceptions(ctx, invoiceID, run.ID); err != nil {
+			return err
+		}
 		for i := range run.Lines {
 			run.Lines[i].MatchingRunID = run.ID
 			if err := tx.CreateMatchingRunLine(ctx, run.Lines[i]); err != nil {
@@ -118,8 +126,9 @@ func (s *MatchingService) RunMatch(ctx context.Context, invoiceID int64, runBy i
 }
 
 // match compares what an invoice bills with what was ordered and received. Quantities are
-// added up over the product, with what was billed before; prices and tax rates are those of
-// the line of the order.
+// added up over the product, with what was billed before, because a receipt does not say for
+// which line of an order it is; and over the line, because prices and tax rates are those of
+// the line. A line with a quantity of zero is not billed this time.
 func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]OrderFact) (MatchingRun, error) {
 	run := MatchingRun{APInvoiceID: invoice.ID, PolicyID: &policy.ID, InvoiceTotal: invoice.Total, Status: MatchExact, ActionRecommended: "MANUAL_POST"}
 	if policy.AutoPost {
@@ -145,6 +154,8 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]
 	type values struct{ quantity, price, tax fx.Decimal }
 	lines := make([]values, len(invoice.Lines))
 	billed := map[int64]fx.Decimal{} // now, by product
+	onLine := map[int64]fx.Decimal{} // now, by line of the order
+	some := false
 	for i, line := range invoice.Lines {
 		quantity, err := fx.FromLegacyFloat(line.Quantity, 4)
 		if err != nil {
@@ -164,6 +175,10 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]
 		}
 		lines[i] = values{quantity, price.Mul(hundred.Sub(discount)).Div(hundred), rate}
 		billed[line.ProductID] = billed[line.ProductID].Add(quantity)
+		if line.POLineID != nil {
+			onLine[*line.POLineID] = onLine[*line.POLineID].Add(quantity)
+		}
+		some = some || !quantity.IsZero()
 	}
 
 	expected, ordered, received := zero, zero, zero
@@ -171,8 +186,10 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]
 		result := MatchingRunLine{APInvoiceLineID: line.ID, POLineID: line.POLineID, GRNLineID: line.GRNLineID, InvoiceQty: line.Quantity, InvoicePrice: line.UnitPrice, InvoiceTaxPct: line.TaxPct, Status: MatchExact}
 		differ := func(status string, reasons ...string) {
 			worse(&result.Status, status)
-			if status == MatchException {
-				result.Reasons = append(result.Reasons, reasons...)
+			for _, reason := range reasons {
+				if !slices.Contains(result.Reasons, reason) {
+					result.Reasons = append(result.Reasons, reason)
+				}
 			}
 		}
 		now := lines[i]
@@ -186,27 +203,35 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]
 			differ(MatchException, reasonNoOrderLine)
 		case fact.ProductID != line.ProductID:
 			differ(MatchException, reasonOtherProduct)
-		case now.quantity.Cmp(zero) <= 0 || fact.Ordered.Cmp(zero) <= 0 || fact.Billed.Cmp(zero) < 0:
+		case now.quantity.Cmp(zero) < 0 || fact.Ordered.Cmp(zero) <= 0 || fact.Billed.Cmp(zero) < 0:
 			differ(MatchException, reasonBadQuantities)
 		default:
 			poQty, poPrice, grnQty, prior, poTax := fact.Ordered.Float64(), fact.Price.Float64(), fact.Received.Float64(), fact.Billed.Float64(), fact.TaxPct.Float64()
 			result.POQty, result.POPrice, result.GRNQty, result.PriorQty, result.POTaxPct = &poQty, &poPrice, &grnQty, &prior, &poTax
 
-			all := fact.Billed.Add(billed[line.ProductID])
-			// over compares with a limit that may be exceeded by the tolerance.
-			over := func(limit fx.Decimal, reason string) {
+			if now.quantity.IsZero() {
+				break
+			}
+			// over compares with a limit that may be exceeded by the tolerance, which is a
+			// share of the product in the whole order or receipt.
+			over := func(all, limit, whole fx.Decimal, reason string) {
 				if all.Cmp(limit) <= 0 {
 					return
 				}
-				if limit.Cmp(zero) > 0 && all.Sub(limit).Mul(hundred).Cmp(limit.Mul(tolerance["quantity"])) <= 0 {
+				if limit.Cmp(zero) > 0 && all.Sub(limit).Mul(hundred).Cmp(whole.Mul(tolerance["quantity"])) <= 0 {
 					differ(MatchTolerated)
 					return
 				}
 				differ(MatchException, reason)
 			}
-			over(fact.Ordered, reasonOverOrdered)
+			all := fact.Billed.Add(billed[line.ProductID])
+			over(all, fact.Ordered, fact.Ordered, reasonOverOrdered)
+			over(fact.LineBilled.Add(onLine[fact.POLineID]), fact.LineOrdered, fact.Ordered, reasonOverOrdered)
 			if policy.RequireReceipt && !fact.Service {
-				over(fact.Received, reasonNotReceived)
+				over(all, fact.Received, fact.Received, reasonNotReceived)
+			}
+			if fact.Price.Cmp(zero) <= 0 {
+				differ(MatchException, reasonNoPrice)
 			}
 			if difference := absolute(now.price.Sub(fact.Price)); !difference.IsZero() {
 				if fact.Price.Cmp(zero) > 0 && difference.Mul(hundred).Cmp(fact.Price.Mul(tolerance["price"])) <= 0 {
@@ -232,7 +257,7 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]
 		worse(&run.Status, result.Status)
 		run.Lines = append(run.Lines, result)
 	}
-	if len(invoice.Lines) == 0 {
+	if !some {
 		run.Status, run.Reasons = MatchException, append(run.Reasons, reasonNoLines)
 	}
 

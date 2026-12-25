@@ -53,10 +53,10 @@ type Repository interface {
 	ListMatchingPolicies(ctx context.Context, companyID int64) ([]MatchingPolicy, error)
 	// SuppliersOf lists the suppliers that a company may choose, by name.
 	SuppliersOf(ctx context.Context, companyID int64) ([]SupplierChoice, error)
-	// RunIsAccepted reports whether somebody has accepted all differences of a run.
-	RunIsAccepted(ctx context.Context, runID int64) (bool, error)
-	// OrderMovedSince reports whether something else was billed for the order after a run.
-	OrderMovedSince(ctx context.Context, runID int64) (bool, error)
+	// Standing returns what the last comparison of an invoice is worth, nil if there is none.
+	Standing(ctx context.Context, invoiceID int64) (*Standing, error)
+	// FilledInBy returns who has changed what an invoice bills.
+	FilledInBy(ctx context.Context, companyID *int64, invoiceID int64) ([]int64, error)
 
 	// Q3 Additions
 	GetAPException(ctx context.Context, id int64) (APException, error)
@@ -101,12 +101,13 @@ type TxRepository interface {
 	// Q2 Additions
 	CreateMatchingRun(ctx context.Context, run MatchingRun) (int64, error)
 	CreateMatchingRunLine(ctx context.Context, line MatchingRunLine) error
-	// HoldOrder locks the order of an invoice until the transaction ends, and reports whether something
-	// else was billed for it after a run.
-	HoldOrder(ctx context.Context, invoiceID, runID int64) (moved bool, err error)
+	CloseSupersededExceptions(ctx context.Context, invoiceID, runID int64) error
+	// HoldForPosting locks an invoice and its order until the transaction ends, and returns
+	// what its last comparison is worth under these locks.
+	HoldForPosting(ctx context.Context, invoiceID int64) (APInvoiceStatus, *Standing, error)
 	SaveBill(ctx context.Context, in BilledInvoice, supplierID int64, lines map[int64]amounts, sum amounts) error
 	CreateMatchingPolicy(ctx context.Context, in PolicyInput) (int64, error)
-	EndMatchingPolicy(ctx context.Context, companyID, id int64, lastDay time.Time) (bool, error)
+	EndMatchingPolicy(ctx context.Context, companyID, id int64) (bool, error)
 
 	// Q3 Additions
 	CreateAPException(ctx context.Context, exc APException) (int64, error)
@@ -223,8 +224,8 @@ func (r *pgRepository) OrderFacts(ctx context.Context, poID int64) (map[int64]Or
 	facts := make(map[int64]OrderFact, len(rows))
 	for _, row := range rows {
 		fact := OrderFact{POLineID: row.PoLineID, ProductID: row.ProductID, Product: row.Product, Service: row.IsService}
-		texts := []string{row.Price, row.TaxPct, row.Ordered, row.Received, row.Billed}
-		for i, value := range []*fx.Decimal{&fact.Price, &fact.TaxPct, &fact.Ordered, &fact.Received, &fact.Billed} {
+		texts := []string{row.Price, row.TaxPct, row.Ordered, row.Received, row.Billed, row.LineOrdered, row.LineBilled}
+		for i, value := range []*fx.Decimal{&fact.Price, &fact.TaxPct, &fact.Ordered, &fact.Received, &fact.Billed, &fact.LineOrdered, &fact.LineBilled} {
 			if *value, err = fx.ParseDecimal(texts[i]); err != nil {
 				return nil, fmt.Errorf("ap: line %d of order %d: %w", row.PoLineID, poID, err)
 			}
@@ -263,12 +264,27 @@ func (r *pgRepository) SuppliersOf(ctx context.Context, companyID int64) ([]Supp
 	return suppliers, nil
 }
 
-func (r *pgRepository) RunIsAccepted(ctx context.Context, runID int64) (bool, error) {
-	return r.q.RunIsAccepted(ctx, runID)
+func (r *pgRepository) Standing(ctx context.Context, invoiceID int64) (*Standing, error) {
+	return standing(r.q.MatchingStanding(ctx, invoiceID))
 }
 
-func (r *pgRepository) OrderMovedSince(ctx context.Context, runID int64) (bool, error) {
-	return r.q.OrderMovedSinceMatching(ctx, runID)
+func standing(row sqlc.MatchingStandingRow, err error) (*Standing, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s := &Standing{RunID: row.RunID, Status: row.Status, Automatic: row.ActionRecommended == "AUTO_POST", Describes: row.Describes, Moved: row.Moved, MoreArrived: row.MoreArrived, Accepted: row.Accepted}
+	if s.Total, err = fx.ParseDecimal(row.Total); err != nil {
+		return nil, err
+	}
+	s.Tax, err = fx.ParseDecimal(row.TaxAmount)
+	return s, err
+}
+
+func (r *pgRepository) FilledInBy(ctx context.Context, companyID *int64, invoiceID int64) ([]int64, error) {
+	return r.q.FilledInBy(ctx, sqlc.FilledInByParams{ID: invoiceID, CompanyID: toNullInt64(companyID)})
 }
 
 func (r *pgRepository) GetAPException(ctx context.Context, id int64) (APException, error) {
@@ -529,7 +545,7 @@ func decimalScale(v string) int {
 
 func (r *pgRepository) CountInvoicesByGRN(ctx context.Context, grnID int64) (int, error) {
 	var count int
-	err := r.pool.QueryRow(ctx, "SELECT COUNT(*) FROM ap_invoices WHERE grn_id = $1", grnID).Scan(&count)
+	err := r.pool.QueryRow(ctx, "SELECT COUNT(*) FROM ap_invoices WHERE grn_id = $1 AND status <> 'VOID'", grnID).Scan(&count)
 	if err != nil {
 		return 0, err
 	}
@@ -936,12 +952,25 @@ func (tx *pgTxRepository) CreateMatchingRunLine(ctx context.Context, line Matchi
 	return err
 }
 
-func (tx *pgTxRepository) HoldOrder(ctx context.Context, invoiceID, runID int64) (bool, error) {
-	if err := tx.q.LockOrderForPosting(ctx, invoiceID); err != nil {
-		return false, err
+func (tx *pgTxRepository) HoldForPosting(ctx context.Context, invoiceID int64) (APInvoiceStatus, *Standing, error) {
+	locked, err := tx.LockInvoices(ctx, []int64{invoiceID})
+	if err != nil {
+		return "", nil, err
 	}
-	// A second statement: it sees what the transaction before this one has posted.
-	return tx.q.OrderMovedSinceMatching(ctx, runID)
+	invoice, ok := locked[invoiceID]
+	if !ok {
+		return "", nil, ErrInvoiceNotFound
+	}
+	if err := tx.q.LockOrderForPosting(ctx, invoiceID); err != nil {
+		return "", nil, err
+	}
+	// Another statement: it sees what the transactions before this one have posted.
+	s, err := standing(tx.q.MatchingStanding(ctx, invoiceID))
+	return invoice.Status, s, err
+}
+
+func (tx *pgTxRepository) CloseSupersededExceptions(ctx context.Context, invoiceID, runID int64) error {
+	return tx.q.CloseSupersededExceptions(ctx, sqlc.CloseSupersededExceptionsParams{InvoiceID: invoiceID, RunID: runID})
 }
 
 func (tx *pgTxRepository) SaveBill(ctx context.Context, in BilledInvoice, supplierID int64, lines map[int64]amounts, sum amounts) error {
@@ -961,7 +990,7 @@ func (tx *pgTxRepository) SaveBill(ctx context.Context, in BilledInvoice, suppli
 			return err
 		}
 	}
-	changed, err := tx.q.UpdateDraftInvoice(ctx, sqlc.UpdateDraftInvoiceParams{ID: in.InvoiceID, CompanyID: in.CompanyID, DocumentNumber: in.DocumentNumber, DueAt: timeToDate(in.DueDate),
+	changed, err := tx.q.UpdateDraftInvoice(ctx, sqlc.UpdateDraftInvoiceParams{ID: in.InvoiceID, CompanyID: in.CompanyID, FilledInBy: in.UserID, DocumentNumber: in.DocumentNumber, DueAt: timeToDate(in.DueDate),
 		Subtotal: decimalToNumeric(sum.net), TaxAmount: decimalToNumeric(sum.tax), Total: decimalToNumeric(sum.total)})
 	if err == nil && changed == 0 {
 		err = ErrInvalidStatus
@@ -974,8 +1003,8 @@ func (tx *pgTxRepository) CreateMatchingPolicy(ctx context.Context, in PolicyInp
 		QtyPct: floatToNumeric(in.QtyTolerancePct), PricePct: floatToNumeric(in.PriceTolerancePct), TaxPct: floatToNumeric(in.TaxTolerancePct), TotalAmount: floatToNumeric(in.TotalToleranceAmt), RequireReceipt: in.RequireReceipt, AutoPost: in.AutoPost})
 }
 
-func (tx *pgTxRepository) EndMatchingPolicy(ctx context.Context, companyID, id int64, lastDay time.Time) (bool, error) {
-	ended, err := tx.q.EndMatchingPolicy(ctx, sqlc.EndMatchingPolicyParams{ID: id, CompanyID: companyID, LastDay: timeToDate(lastDay)})
+func (tx *pgTxRepository) EndMatchingPolicy(ctx context.Context, companyID, id int64) (bool, error) {
+	ended, err := tx.q.EndMatchingPolicy(ctx, sqlc.EndMatchingPolicyParams{ID: id, CompanyID: companyID})
 	return ended > 0, err
 }
 

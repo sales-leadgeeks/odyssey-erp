@@ -24,10 +24,9 @@ func (m *mockExceptionRepo) GetAPInvoice(_ context.Context, id int64) (APInvoice
 	return APInvoice{ID: id, CreatedBy: 1}, nil
 }
 
-// GetLatestMatchingRun is one of what user 3 entered.
-func (m *mockExceptionRepo) GetLatestMatchingRun(context.Context, int64) (*MatchingRun, error) {
-	by := int64(3)
-	return &MatchingRun{RunBy: &by}, nil
+// FilledInBy says that user 3 has filled it in.
+func (m *mockExceptionRepo) FilledInBy(context.Context, *int64, int64) ([]int64, error) {
+	return []int64{3}, nil
 }
 
 func (m *mockExceptionRepo) CreateAPException(ctx context.Context, exc APException) (int64, error) {

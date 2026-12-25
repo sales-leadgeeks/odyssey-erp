@@ -1,5 +1,6 @@
 -- name: GetOrderFacts :many
-SELECT f.po_line_id, f.product_id, p.name AS product, f.is_service, f.price::text AS price, f.tax_pct::text AS tax_pct, f.ordered_qty::text AS ordered, f.received_qty::text AS received, f.billed_qty::text AS billed
+SELECT f.po_line_id, f.product_id, p.name AS product, f.is_service, f.price::text AS price, f.tax_pct::text AS tax_pct, f.ordered_qty::text AS ordered, f.received_qty::text AS received, f.billed_qty::text AS billed,
+    f.line_ordered_qty::text AS line_ordered, f.line_billed_qty::text AS line_billed
 FROM po_matching_facts f JOIN products p ON p.id = f.product_id
 WHERE f.po_id = $1;
 

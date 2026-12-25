@@ -90,11 +90,12 @@ faktur pemasok, lalu tekan **Simpan dan cocokkan**.
 
 | Yang dibandingkan | Aturan |
 | --- | --- |
-| Jumlah | Per produk dalam satu PO: yang ditagih sebelumnya ditambah yang ditagih sekarang tidak melebihi yang dipesan dan yang diterima. Barang yang dikembalikan tidak dihitung sebagai diterima. Jasa tidak perlu diterima |
-| Harga dan tarif pajak | Sama dengan baris PO. Lebih murah juga selisih |
+| Jumlah | Per produk dalam satu PO: yang ditagih sebelumnya ditambah yang ditagih sekarang tidak melebihi yang dipesan dan yang diterima. Barang yang dikembalikan tidak dihitung sebagai diterima. Jasa tidak perlu diterima. Jika satu produk ada di beberapa baris PO, setiap baris juga hanya sampai jumlahnya sendiri |
+| Harga dan tarif pajak | Sama dengan baris PO. Lebih murah juga selisih. PO tanpa harga selalu selisih |
 | Nilai faktur | Sama dengan jumlah yang ditagih dikali harga dan pajak PO |
 
-Menagih sebagian boleh; faktur berikutnya mengambil sisanya.
+Menagih sebagian boleh; faktur berikutnya mengambil sisanya. Isi 0 untuk barang yang tidak ada di
+faktur ini. Faktur bernilai nol tidak dapat diposting.
 
 **Toleransi** diatur di `/finance/ap/matching-policies` (izin `approvals.policy.admin`), untuk satu
 pemasok atau semua. Kebijakan pemasok didahulukan, lalu yang terakhir mulai berlaku. Kebijakan baru
@@ -102,11 +103,15 @@ menuntut kecocokan tepat, menuntut penerimaan barang, dan tidak memposting sendi
 faktur tidak dapat diposting. Kebijakan yang sudah ada sebelum halaman ini tetap memposting faktur
 yang cocok secara otomatis; akhiri kebijakan itu dan buat yang baru jika tidak dikehendaki.
 
-**Selisih** diputuskan oleh orang lain daripada yang membuat atau mengisi faktur (izin
+Kebijakan yang diakhiri tidak berlaku lagi sejak saat itu juga.
+
+**Selisih** diputuskan oleh orang lain daripada yang membuat atau pernah mengisi faktur (izin
 `procurement.p2p_exception.resolve`), dengan alasan. Setelah diterima, faktur dapat diposting oleh
 yang berizin `finance.ap.post`. Setelah ditolak, perbaiki faktur dan cocokkan lagi. Setiap
-pencocokan baru memerlukan keputusan baru. Jika faktur lain untuk PO yang sama diposting sementara
-itu, faktur harus dicocokkan lagi sebelum diposting.
+pencocokan baru memerlukan keputusan baru. Tombol **Posting** mencocokkan lagi jika faktur atau PO
+berubah sejak pencocokan terakhir, atau jika barang yang kurang sudah datang; yang diposting selalu
+sama dengan yang dicocokkan.
 
 **Pajak masukan** dibukukan ke akun `ap.invoice.tax_input`, sisanya ke persediaan, GR/IR, atau beban.
-Tanpa akun itu faktur yang berpajak tidak dapat diposting. Nota debit mengurangi pajak yang sama.
+Tanpa akun itu faktur yang berpajak tidak dapat diposting. Nota debit mengurangi pajak yang sama;
+untuk barang yang dikembalikan sebelum ditagih, nota debit tidak diperlukan dan ditolak.

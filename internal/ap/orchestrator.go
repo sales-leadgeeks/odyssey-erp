@@ -156,9 +156,10 @@ func (o *Orchestrator) evaluateRun(ctx context.Context, inv APInvoice, actor int
 			CompanyID: company,
 			InvoiceID: invoiceID,
 			PostedBy:  actor,
+			Automatic: true,
 		})
-		if postErr == nil {
-			return nil
+		if postErr == nil || errors.Is(postErr, ErrNotAutomatic) || errors.Is(postErr, ErrMatchingOutdated) || errors.Is(postErr, ErrDifferencesOpen) {
+			return nil // somebody has changed the draft in the meantime, and goes on with it
 		}
 		if excErr := o.createExceptionOnce(ctx, APException{
 			APInvoiceID:     invoiceID,

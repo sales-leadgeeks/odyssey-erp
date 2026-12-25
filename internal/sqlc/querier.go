@@ -71,6 +71,8 @@ type Querier interface {
 	// Claims one command for execution: CAS on state/next_attempt/attempts, bumps
 	// attempts and leases the row for 10 minutes so an overlapping sweep skips it.
 	ClaimOutboxCommand(ctx context.Context, id int64) (ConnectorOutboxCommand, error)
+	// A new comparison replaces what the earlier ones asked somebody to decide.
+	CloseSupersededExceptions(ctx context.Context, arg CloseSupersededExceptionsParams) error
 	CloseWorkOrder(ctx context.Context, arg CloseWorkOrderParams) (int64, error)
 	CompareMonthlyNetRevenue(ctx context.Context, arg CompareMonthlyNetRevenueParams) ([]CompareMonthlyNetRevenueRow, error)
 	// CompleteQMSInspection records the outcome of a results post (PASSED or
@@ -269,12 +271,13 @@ type Querier interface {
 	EliminationBalance(ctx context.Context, arg EliminationBalanceParams) (string, error)
 	// Under which module and id the journal of a run was posted.
 	EliminationSource(ctx context.Context, id int64) (EliminationSourceRow, error)
-	// The last day on which a policy of the company counts. Those of all companies are not
-	// changed here.
+	// A policy of the company does not count any more, from this day on. Those of all companies
+	// are not changed here.
 	EndMatchingPolicy(ctx context.Context, arg EndMatchingPolicyParams) (int64, error)
 	EnqueueOutboxCommand(ctx context.Context, arg EnqueueOutboxCommandParams) (ConnectorOutboxCommand, error)
 	// A row to lock, so that two first movements of a product wait for each other.
 	EnsureBalance(ctx context.Context, arg EnsureBalanceParams) error
+	FilledInBy(ctx context.Context, arg FilledInByParams) ([]int64, error)
 	// The balance view also counts credit notes and allocations of one payment to
 	// several invoices.
 	FindUnpaidARInvoicesForMatching(ctx context.Context, arg FindUnpaidARInvoicesForMatchingParams) ([]FindUnpaidARInvoicesForMatchingRow, error)
@@ -882,6 +885,11 @@ type Querier interface {
 	MarkOutboxEventPublished(ctx context.Context, id int64) error
 	MarkReady(ctx context.Context, arg MarkReadyParams) error
 	MarkRunPosted(ctx context.Context, arg MarkRunPostedParams) error
+	// What the last comparison of an invoice is worth by now. It describes the invoice if that has
+	// not been changed since. The order has moved if something else was billed for it, or goods went
+	// back; more has arrived is good news. Runs of earlier releases said less, and what was
+	// accepted under their rules, by anybody and without a reason, does not count.
+	MatchingStanding(ctx context.Context, id int64) (MatchingStandingRow, error)
 	MaxAuditNumberSuffix(ctx context.Context, arg MaxAuditNumberSuffixParams) (int64, error)
 	MaxCAPANumberSuffix(ctx context.Context, arg MaxCAPANumberSuffixParams) (int64, error)
 	// =============================================================================
@@ -921,9 +929,6 @@ type Querier interface {
 	// What is open at the end of a day, by how long it is overdue, in the currency of the
 	// company at the rates of the invoices. What was settled after the day was open on it.
 	OpenReceivables(ctx context.Context, arg OpenReceivablesParams) (OpenReceivablesRow, error)
-	// Whether something else was billed for the order since a run, or goods went back. Runs of an
-	// earlier release did not say what they had seen.
-	OrderMovedSinceMatching(ctx context.Context, apMatchingRunID int64) (bool, error)
 	POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error)
 	PeriodHasActiveRun(ctx context.Context, periodID int64) (int32, error)
 	PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error)
@@ -985,8 +990,6 @@ type Querier interface {
 	ReturnedQuantities(ctx context.Context, deliveryOrderID int64) ([]ReturnedQuantitiesRow, error)
 	RolesCreateRole(ctx context.Context, arg RolesCreateRoleParams) (Role, error)
 	RolesListRoles(ctx context.Context, arg RolesListRolesParams) ([]Role, error)
-	// Whether somebody has accepted every difference that a run found.
-	RunIsAccepted(ctx context.Context, dollar_1 int64) (bool, error)
 	SavePayload(ctx context.Context, arg SavePayloadParams) error
 	SaveRunSimulation(ctx context.Context, arg SaveRunSimulationParams) error
 	SearchDocumentsFullText(ctx context.Context, arg SearchDocumentsFullTextParams) ([]SearchDocumentsFullTextRow, error)

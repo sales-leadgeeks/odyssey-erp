@@ -23,9 +23,12 @@ var (
 	ErrOwnException      = errors.New("ap: exception of an own invoice")
 	ErrExceptionReason   = errors.New("ap: exception resolution needs a reason")
 	ErrNotMatched        = errors.New("ap: invoice is not matched")
+	ErrNotAutomatic      = errors.New("ap: the policy leaves the posting to a person")
 	ErrDifferencesOpen   = errors.New("ap: differences are not accepted")
 	ErrMatchingOutdated  = errors.New("ap: order has moved since the invoice was matched")
 	ErrPolicyInput       = errors.New("ap: matching policy is incomplete")
+	ErrWorthless         = errors.New("ap: invoice is worth nothing")
+	ErrNotBilled         = errors.New("ap: returned goods were not billed")
 	ErrPolicyNotEditable = errors.New("ap: matching policy cannot be ended")
 )
 
@@ -33,12 +36,14 @@ func init() {
 	for err, message := range map[error]string{
 		ErrNothingToInvoice:       "Tidak ada lagi yang dapat ditagih untuk pesanan ini / Nothing is left to invoice on this order",
 		ErrDocumentTaken:          "Nomor faktur pemasok ini sudah dipakai / This invoice number of the supplier was entered before",
-		ErrBilledAmounts:          "Jumlah harus lebih dari nol, harga dan pajak tidak boleh negatif / Quantities have to be above zero, prices and taxes not below",
+		ErrBilledAmounts:          "Jumlah, harga, dan pajak tidak boleh negatif, dan paling sedikit satu baris harus ditagih / Quantities, prices and taxes cannot be negative, and at least one line has to be billed",
 		ErrOwnException:           "Selisih faktur yang Anda buat atau isi diputuskan oleh orang lain / Differences of an invoice that you made or filled in are decided by somebody else",
 		ErrExceptionReason:        "Tulis alasannya / Give a reason",
 		ErrNotMatched:             "Faktur ini belum dicocokkan / This invoice has not been matched yet",
 		ErrDifferencesOpen:        "Selisih faktur ini belum diterima; lihat pencocokannya / The differences of this invoice have not been accepted; see its matching",
-		ErrMatchingOutdated:       "Pesanan berubah sejak faktur dicocokkan; cocokkan lagi / The order has changed since this invoice was matched; match it again",
+		ErrMatchingOutdated:       "Pesanan atau faktur berubah sejak dicocokkan; cocokkan lagi / The order or the invoice has changed since it was matched; match it again",
+		ErrWorthless:              "Faktur bernilai nol tidak dapat diposting / An invoice worth nothing cannot be posted",
+		ErrNotBilled:              "Barang yang dikembalikan ini tidak pernah ditagih; nota debit tidak diperlukan / These returned goods were never billed; no debit note is needed",
 		ErrPolicyInput:            "Isi nama, toleransi 0 sampai 100 persen, dan tanggal mulai / Fill in a name, tolerances from 0 to 100 percent and the first day",
 		ErrPolicyNotEditable:      "Kebijakan ini tidak dapat diakhiri di sini / This policy cannot be ended here",
 		ErrMatchingPolicyNotFound: "Belum ada kebijakan pencocokan untuk pemasok ini / There is no matching policy for this supplier yet",
@@ -54,7 +59,8 @@ func lineAmounts(quantity, unitPrice, discountPct, taxPct float64) (a amounts, e
 	hundred := fx.MustDecimal("100")
 	values := make([]fx.Decimal, 4)
 	for i, v := range []float64{quantity, unitPrice, discountPct, taxPct} {
-		if values[i], err = fx.FromLegacyFloat(v, 6); err != nil {
+		// As they are stored.
+		if values[i], err = fx.FromLegacyFloat(v, []int{4, 4, 2, 2}[i]); err != nil {
 			return a, err
 		}
 	}
@@ -66,7 +72,7 @@ func lineAmounts(quantity, unitPrice, discountPct, taxPct float64) (a amounts, e
 
 // leftToBill returns the lines of an order with what can be invoiced of them: what has come
 // and was not billed, or what was ordered if nothing has come yet. Several lines of one
-// product share it in their order.
+// product share it in their order, each up to what is left of itself.
 func leftToBill(lines []procurement.POLine, facts map[int64]OrderFact) []CreateAPInvoiceLineInput {
 	zero := fx.MustDecimal("0")
 	left := map[int64]fx.Decimal{} // by product
@@ -83,40 +89,61 @@ func leftToBill(lines []procurement.POLine, facts map[int64]OrderFact) []CreateA
 		if !ok || left[line.ProductID].Cmp(zero) <= 0 {
 			continue
 		}
-		quantity, err := fx.FromLegacyFloat(line.Qty, 4)
-		if err != nil {
-			continue
-		}
+		quantity := fact.LineOrdered.Sub(fact.LineBilled)
 		last := !slices.ContainsFunc(lines[i+1:], func(l procurement.POLine) bool { return l.ProductID == line.ProductID })
 		if quantity.Cmp(left[line.ProductID]) > 0 || last {
 			quantity = left[line.ProductID]
 		}
-		left[line.ProductID] = left[line.ProductID].Sub(quantity)
-		id := line.ID
-		description := line.Note
-		if description == "" {
-			description = fact.Product
+		if quantity.Cmp(zero) <= 0 {
+			continue
 		}
-		billed = append(billed, CreateAPInvoiceLineInput{POLineID: &id, ProductID: line.ProductID, Description: description, Quantity: quantity.Float64(), UnitPrice: fact.Price.Float64(), TaxPct: fact.TaxPct.Float64()})
+		left[line.ProductID] = left[line.ProductID].Sub(quantity)
+		billed = append(billed, billLine(line, nil, fact, quantity))
 	}
 	return billed
 }
 
-// orderLineOf returns the line of an order that a received product belongs to: the first one
-// that is not used up yet, or the last.
-func orderLineOf(lines []procurement.POLine, productID int64, used map[int64]float64) (int64, bool) {
-	var id int64
+// billReceipt returns the lines of a receipt at the prices and taxes of its order. A receipt
+// says which product came, not for which line of the order: the lines that are not billed yet
+// take it, one after the other.
+func billReceipt(received []procurement.GRNLine, lines []procurement.POLine, facts map[int64]OrderFact) ([]CreateAPInvoiceLineInput, error) {
+	zero := fx.MustDecimal("0")
+	left := map[int64]fx.Decimal{} // by line of the order
+	for id, fact := range facts {
+		left[id] = fact.LineOrdered.Sub(fact.LineBilled)
+	}
 	lines = slices.SortedFunc(slices.Values(lines), func(a, b procurement.POLine) int { return cmp.Compare(a.ID, b.ID) })
-	for _, line := range lines {
-		if line.ProductID != productID {
-			continue
+	var billed []CreateAPInvoiceLineInput
+	for _, receipt := range received {
+		rest, err := fx.FromLegacyFloat(receipt.Qty, 4)
+		if err != nil {
+			return nil, err
 		}
-		id = line.ID
-		if used[line.ID] < line.Qty {
-			break
+		of := slices.DeleteFunc(slices.Clone(lines), func(l procurement.POLine) bool { return l.ProductID != receipt.ProductID })
+		if len(of) == 0 {
+			return nil, fmt.Errorf("%w: product %d", ErrGRNLineHasNoPOLine, receipt.ProductID)
+		}
+		for i, line := range of {
+			quantity := left[line.ID]
+			if quantity.Cmp(rest) > 0 || i == len(of)-1 {
+				quantity = rest
+			}
+			if quantity.Cmp(zero) <= 0 {
+				continue
+			}
+			left[line.ID], rest = left[line.ID].Sub(quantity), rest.Sub(quantity)
+			billed = append(billed, billLine(line, &receipt.ID, facts[line.ID], quantity))
 		}
 	}
-	return id, id != 0
+	return billed, nil
+}
+
+func billLine(line procurement.POLine, receiptLine *int64, fact OrderFact, quantity fx.Decimal) CreateAPInvoiceLineInput {
+	description := line.Note
+	if description == "" {
+		description = fact.Product
+	}
+	return CreateAPInvoiceLineInput{POLineID: &line.ID, GRNLineID: receiptLine, ProductID: line.ProductID, Description: description, Quantity: quantity.Float64(), UnitPrice: fact.Price.Float64(), TaxPct: fact.TaxPct.Float64()}
 }
 
 // BilledLine is what a supplier billed for a line of a draft.
@@ -133,6 +160,16 @@ type BilledInvoice struct {
 	Lines                        []BilledLine
 }
 
+// largestBill is far below what the columns hold.
+const largestBill = 1e10
+
+func deref(text *string) string {
+	if text == nil {
+		return ""
+	}
+	return *text
+}
+
 // EnterBill corrects a draft to what the supplier billed, and matches it again.
 func (s *Service) EnterBill(ctx context.Context, in BilledInvoice) (MatchingRun, error) {
 	invoice, err := s.GetAPInvoiceWithDetails(ctx, in.CompanyID, in.InvoiceID)
@@ -145,8 +182,9 @@ func (s *Service) EnterBill(ctx context.Context, in BilledInvoice) (MatchingRun,
 	zero := fx.MustDecimal("0")
 	sum := amounts{zero, zero, zero}
 	values := make(map[int64]amounts, len(in.Lines))
+	changed := false
 	for _, line := range in.Lines {
-		if line.Quantity <= 0 || line.UnitPrice < 0 || line.TaxPct < 0 || line.TaxPct > 100 {
+		if line.Quantity < 0 || line.Quantity > largestBill || line.UnitPrice < 0 || line.UnitPrice > largestBill || line.TaxPct < 0 || line.TaxPct > 100 {
 			return MatchingRun{}, ErrBilledAmounts
 		}
 		i := slices.IndexFunc(invoice.Lines, func(l APInvoiceLine) bool { return l.ID == line.ID })
@@ -158,12 +196,17 @@ func (s *Service) EnterBill(ctx context.Context, in BilledInvoice) (MatchingRun,
 			return MatchingRun{}, ErrBilledAmounts
 		}
 		values[line.ID] = a
+		was := invoice.Lines[i]
+		changed = changed || was.Quantity != line.Quantity || was.UnitPrice != line.UnitPrice || was.TaxPct != line.TaxPct
 		sum = amounts{sum.net.Add(a.net), sum.tax.Add(a.tax), sum.total.Add(a.total)}
 	}
-	if len(values) != len(invoice.Lines) {
+	if len(values) != len(invoice.Lines) || !slices.ContainsFunc(in.Lines, func(l BilledLine) bool { return l.Quantity > 0 }) || sum.total.Float64() > largestBill {
 		return MatchingRun{}, ErrBilledAmounts
 	}
 	in.DocumentNumber = strings.TrimSpace(in.DocumentNumber)
+	if !changed && in.DocumentNumber == deref(invoice.SupplierDocumentNumber) && in.DueDate.Format(time.DateOnly) == invoice.DueAt.Format(time.DateOnly) {
+		return s.MatchAgain(ctx, in.CompanyID, in.InvoiceID, in.UserID) // whoever only looks has not filled it in
+	}
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		locked, err := tx.LockInvoices(ctx, []int64{in.InvoiceID})
 		if err != nil {
@@ -214,7 +257,7 @@ type MatchingView struct {
 	Run        *MatchingRun
 	Exceptions []APException
 	Accepted   bool // the differences
-	Moved      bool // the order has, since the run
+	Moved      bool // the order or the invoice has changed since the run
 }
 
 // Matching returns the matching of an invoice of the company.
@@ -232,13 +275,13 @@ func (s *Service) Matching(ctx context.Context, companyID, invoiceID int64) (Mat
 		for i := range view.Run.Lines {
 			results[view.Run.Lines[i].APInvoiceLineID] = &view.Run.Lines[i]
 		}
-		if view.Accepted, err = s.repo.RunIsAccepted(ctx, view.Run.ID); err != nil {
+		standing, err := s.repo.Standing(ctx, invoiceID)
+		if err != nil {
 			return view, err
 		}
-		if invoice.Status == APStatusDraft {
-			if view.Moved, err = s.repo.OrderMovedSince(ctx, view.Run.ID); err != nil {
-				return view, err
-			}
+		if standing != nil {
+			view.Accepted = standing.Accepted
+			view.Moved = invoice.Status == APStatusDraft && !standing.current()
 		}
 	}
 	for _, line := range invoice.Lines {
@@ -248,26 +291,47 @@ func (s *Service) Matching(ctx context.Context, companyID, invoiceID int64) (Mat
 	return view, err
 }
 
-// postable says whether the last run of an invoice allows posting it.
-func (s *Service) postable(ctx context.Context, invoiceID int64) (*MatchingRun, error) {
-	run, err := s.repo.GetLatestMatchingRun(ctx, invoiceID)
+// Standing is what the last comparison of an invoice is worth.
+type Standing struct {
+	RunID       int64
+	Status      string
+	Automatic   bool // the policy posts what matches
+	Describes   bool // the invoice as it is now
+	Moved       bool // something else was billed for the order since, or goods went back
+	MoreArrived bool
+	Accepted    bool // all differences, by somebody
+	Total, Tax  fx.Decimal
+}
+
+func (s *Standing) current() bool { return s.Describes && !s.Moved }
+
+// allows says why an invoice cannot be posted, or nil.
+func (s *Standing) allows(automatic bool) error {
+	switch {
+	case s == nil:
+		return ErrNotMatched
+	case !s.current():
+		return ErrMatchingOutdated
+	case automatic && !s.Automatic:
+		return ErrNotAutomatic
+	case s.Status == MatchExact || s.Status == MatchTolerated || s.Accepted:
+		return nil
+	}
+	return fmt.Errorf("%w: matching status is %s", ErrDifferencesOpen, s.Status)
+}
+
+// refreshMatching compares an invoice again before somebody posts it, if the last comparison
+// is out of date or goods have arrived that were missing. What was accepted stays.
+func (s *Service) refreshMatching(ctx context.Context, input PostAPInvoiceInput) error {
+	standing, err := s.repo.Standing(ctx, input.InvoiceID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to check matching status: %w", err)
+		return fmt.Errorf("failed to check matching status: %w", err)
 	}
-	if run == nil {
-		return nil, ErrNotMatched
+	if input.Automatic || standing.allows(false) == nil || standing != nil && standing.current() && !standing.MoreArrived {
+		return nil // or there is nothing new; the posting says what is wrong
 	}
-	if run.Status == MatchExact || run.Status == MatchTolerated {
-		return run, nil
-	}
-	accepted, err := s.repo.RunIsAccepted(ctx, run.ID)
-	if err != nil {
-		return nil, err
-	}
-	if !accepted {
-		return nil, fmt.Errorf("%w: matching status is %s", ErrDifferencesOpen, run.Status)
-	}
-	return run, nil
+	_, err = s.MatchAgain(ctx, input.CompanyID, input.InvoiceID, input.PostedBy)
+	return err
 }
 
 // PolicyInput is a new matching policy.
@@ -311,9 +375,9 @@ func labels(reasons []string) []string {
 	return words
 }
 
-// Counts reports whether a policy counts on a day.
-func (p MatchingPolicy) Counts(day time.Time) bool {
-	return !p.EffectiveFrom.After(day) && (p.EffectiveTo == nil || !p.EffectiveTo.AddDate(0, 0, 1).Before(day))
+// Withdrawn reports whether a policy was ended before it counted for a whole day.
+func (p MatchingPolicy) Withdrawn() bool {
+	return p.EffectiveTo != nil && p.EffectiveTo.Before(p.EffectiveFrom)
 }
 
 // AddMatchingPolicy stores a policy of a company. The latest one that has begun counts, one
@@ -338,16 +402,16 @@ func (s *Service) AddMatchingPolicy(ctx context.Context, in PolicyInput) error {
 	})
 }
 
-// EndMatchingPolicy lets a policy of the company count for the last time on a day.
-func (s *Service) EndMatchingPolicy(ctx context.Context, companyID, userID, id int64, lastDay time.Time) error {
+// EndMatchingPolicy withdraws a policy of the company, from this day on.
+func (s *Service) EndMatchingPolicy(ctx context.Context, companyID, userID, id int64) error {
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		ended, err := tx.EndMatchingPolicy(ctx, companyID, id, lastDay)
+		ended, err := tx.EndMatchingPolicy(ctx, companyID, id)
 		if err != nil {
 			return err
 		}
 		if !ended {
 			return ErrPolicyNotEditable
 		}
-		return s.auditTx(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: userID, Action: "matching_policy.end", Entity: "ap_matching_policy", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"last_day": lastDay.Format(time.DateOnly)}})
+		return s.auditTx(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: userID, Action: "matching_policy.end", Entity: "ap_matching_policy", EntityID: strconv.FormatInt(id, 10)})
 	})
 }

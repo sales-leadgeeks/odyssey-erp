@@ -11,6 +11,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const closeSupersededExceptions = `-- name: CloseSupersededExceptions :exec
+UPDATE ap_exceptions SET status = 'REJECTED', comments = COALESCE(comments, '{}') || ARRAY['Digantikan oleh pencocokan baru / Replaced by a new comparison'], resolved_at = NOW(), updated_at = NOW()
+WHERE ap_invoice_id = $1 AND ap_matching_run_id IS DISTINCT FROM $2::bigint AND exception_type IN ('MISMATCH', 'MISSING_MAPPING') AND status IN ('OPEN', 'IN_REVIEW')
+`
+
+type CloseSupersededExceptionsParams struct {
+	InvoiceID int64 `json:"invoice_id"`
+	RunID     int64 `json:"run_id"`
+}
+
+// A new comparison replaces what the earlier ones asked somebody to decide.
+func (q *Queries) CloseSupersededExceptions(ctx context.Context, arg CloseSupersededExceptionsParams) error {
+	_, err := q.db.Exec(ctx, closeSupersededExceptions, arg.InvoiceID, arg.RunID)
+	return err
+}
+
 const createMatchingPolicy = `-- name: CreateMatchingPolicy :one
 INSERT INTO ap_matching_policies (
     name, company_id, supplier_id, qty_tolerance_pct, price_tolerance_pct, tax_tolerance_pct, total_tolerance_amt,
@@ -147,24 +163,39 @@ func (q *Queries) CreateMatchingRunLine(ctx context.Context, arg CreateMatchingR
 }
 
 const endMatchingPolicy = `-- name: EndMatchingPolicy :execrows
-UPDATE ap_matching_policies SET effective_to = GREATEST($1::date, effective_from), updated_at = NOW()
-WHERE id = $2 AND company_id = $3::bigint AND (effective_to IS NULL OR effective_to > $1::date)
+UPDATE ap_matching_policies SET effective_to = CURRENT_DATE - 1, updated_at = NOW()
+WHERE id = $1 AND company_id = $2::bigint AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)
 `
 
 type EndMatchingPolicyParams struct {
-	LastDay   pgtype.Date `json:"last_day"`
-	ID        int64       `json:"id"`
-	CompanyID int64       `json:"company_id"`
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
 }
 
-// The last day on which a policy of the company counts. Those of all companies are not
-// changed here.
+// A policy of the company does not count any more, from this day on. Those of all companies
+// are not changed here.
 func (q *Queries) EndMatchingPolicy(ctx context.Context, arg EndMatchingPolicyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, endMatchingPolicy, arg.LastDay, arg.ID, arg.CompanyID)
+	result, err := q.db.Exec(ctx, endMatchingPolicy, arg.ID, arg.CompanyID)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const filledInBy = `-- name: FilledInBy :one
+SELECT filled_in_by FROM ap_invoices WHERE id = $1 AND company_id IS NOT DISTINCT FROM $2::bigint
+`
+
+type FilledInByParams struct {
+	ID        int64       `json:"id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+}
+
+func (q *Queries) FilledInBy(ctx context.Context, arg FilledInByParams) ([]int64, error) {
+	row := q.db.QueryRow(ctx, filledInBy, arg.ID, arg.CompanyID)
+	var filled_in_by []int64
+	err := row.Scan(&filled_in_by)
+	return filled_in_by, err
 }
 
 const getActiveMatchingPolicy = `-- name: GetActiveMatchingPolicy :one
@@ -182,7 +213,8 @@ ORDER BY
     company_id DESC NULLS LAST,
     supplier_id DESC NULLS LAST,
     category_id DESC NULLS LAST,
-    effective_from DESC
+    effective_from DESC,
+    id DESC
 LIMIT 1
 `
 
@@ -372,20 +404,54 @@ func (q *Queries) LockOrderForPosting(ctx context.Context, invoiceID int64) erro
 	return err
 }
 
-const orderMovedSinceMatching = `-- name: OrderMovedSinceMatching :one
-SELECT EXISTS (
-    SELECT 1 FROM ap_matching_run_lines l JOIN po_matching_facts f ON f.po_line_id = l.po_line_id
-    WHERE l.ap_matching_run_id = $1 AND l.prior_qty IS NOT NULL AND (l.prior_qty <> f.billed_qty OR f.received_qty < l.grn_qty)
-)
+const matchingStanding = `-- name: MatchingStanding :one
+SELECT r.id AS run_id, r.status, r.action_recommended, i.total::text AS total, i.tax_amount::text AS tax_amount,
+    (r.invoice_total = i.total AND NOT EXISTS (
+        SELECT 1 FROM ap_invoice_lines a WHERE a.ap_invoice_id = i.id AND NOT EXISTS (
+            SELECT 1 FROM ap_matching_run_lines l WHERE l.ap_matching_run_id = r.id AND l.ap_invoice_line_id = a.id
+                AND l.invoice_qty = a.quantity AND l.invoice_price = a.unit_price AND COALESCE(l.invoice_tax_pct, a.tax_pct) = a.tax_pct)))::bool AS describes,
+    EXISTS (SELECT 1 FROM ap_matching_run_lines l JOIN po_matching_facts f ON f.po_id = i.po_id AND f.po_line_id = l.po_line_id
+        WHERE l.ap_matching_run_id = r.id AND l.prior_qty IS NOT NULL AND (l.prior_qty <> f.billed_qty OR f.received_qty < l.grn_qty))::bool AS moved,
+    EXISTS (SELECT 1 FROM ap_matching_run_lines l JOIN po_matching_facts f ON f.po_id = i.po_id AND f.po_line_id = l.po_line_id
+        WHERE l.ap_matching_run_id = r.id AND f.received_qty > COALESCE(l.grn_qty, 0))::bool AS more_arrived,
+    (COALESCE((SELECT BOOL_AND(e.status = 'RESOLVED') FROM ap_exceptions e WHERE e.ap_matching_run_id = r.id), FALSE)
+        AND NOT EXISTS (SELECT 1 FROM ap_matching_run_lines l WHERE l.ap_matching_run_id = r.id AND l.invoice_tax_pct IS NULL))::bool AS accepted
+FROM ap_invoices i
+JOIN LATERAL (SELECT id, ap_invoice_id, policy_id, status, invoice_total, po_total, grn_total, reasons, action_recommended, run_at, run_by FROM ap_matching_runs x WHERE x.ap_invoice_id = i.id ORDER BY x.run_at DESC, x.id DESC LIMIT 1) r ON TRUE
+WHERE i.id = $1
 `
 
-// Whether something else was billed for the order since a run, or goods went back. Runs of an
-// earlier release did not say what they had seen.
-func (q *Queries) OrderMovedSinceMatching(ctx context.Context, apMatchingRunID int64) (bool, error) {
-	row := q.db.QueryRow(ctx, orderMovedSinceMatching, apMatchingRunID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+type MatchingStandingRow struct {
+	RunID             int64  `json:"run_id"`
+	Status            string `json:"status"`
+	ActionRecommended string `json:"action_recommended"`
+	Total             string `json:"total"`
+	TaxAmount         string `json:"tax_amount"`
+	Describes         bool   `json:"describes"`
+	Moved             bool   `json:"moved"`
+	MoreArrived       bool   `json:"more_arrived"`
+	Accepted          bool   `json:"accepted"`
+}
+
+// What the last comparison of an invoice is worth by now. It describes the invoice if that has
+// not been changed since. The order has moved if something else was billed for it, or goods went
+// back; more has arrived is good news. Runs of earlier releases said less, and what was
+// accepted under their rules, by anybody and without a reason, does not count.
+func (q *Queries) MatchingStanding(ctx context.Context, id int64) (MatchingStandingRow, error) {
+	row := q.db.QueryRow(ctx, matchingStanding, id)
+	var i MatchingStandingRow
+	err := row.Scan(
+		&i.RunID,
+		&i.Status,
+		&i.ActionRecommended,
+		&i.Total,
+		&i.TaxAmount,
+		&i.Describes,
+		&i.Moved,
+		&i.MoreArrived,
+		&i.Accepted,
+	)
+	return i, err
 }
 
 const supplierDocumentTaken = `-- name: SupplierDocumentTaken :one
@@ -437,8 +503,9 @@ func (q *Queries) SuppliersOfCompany(ctx context.Context, companyID int64) ([]Su
 
 const updateDraftInvoice = `-- name: UpdateDraftInvoice :execrows
 UPDATE ap_invoices
-SET supplier_document_number = NULLIF($1::text, ''), due_at = $2, subtotal = $3, tax_amount = $4, total = $5, updated_at = NOW()
-WHERE id = $6 AND company_id = $7::bigint AND status = 'DRAFT'
+SET supplier_document_number = NULLIF($1::text, ''), due_at = $2, subtotal = $3, tax_amount = $4, total = $5, updated_at = NOW(),
+    filled_in_by = CASE WHEN $6::bigint = ANY(filled_in_by) THEN filled_in_by ELSE filled_in_by || $6::bigint END
+WHERE id = $7 AND company_id = $8::bigint AND status = 'DRAFT'
 `
 
 type UpdateDraftInvoiceParams struct {
@@ -447,6 +514,7 @@ type UpdateDraftInvoiceParams struct {
 	Subtotal       pgtype.Numeric `json:"subtotal"`
 	TaxAmount      pgtype.Numeric `json:"tax_amount"`
 	Total          pgtype.Numeric `json:"total"`
+	FilledInBy     int64          `json:"filled_in_by"`
 	ID             int64          `json:"id"`
 	CompanyID      int64          `json:"company_id"`
 }
@@ -458,6 +526,7 @@ func (q *Queries) UpdateDraftInvoice(ctx context.Context, arg UpdateDraftInvoice
 		arg.Subtotal,
 		arg.TaxAmount,
 		arg.Total,
+		arg.FilledInBy,
 		arg.ID,
 		arg.CompanyID,
 	)

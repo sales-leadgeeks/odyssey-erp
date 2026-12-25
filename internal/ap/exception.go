@@ -128,16 +128,16 @@ func (s *ExceptionService) resolveException(ctx context.Context, companyID, id, 
 	}
 	if resolution == "RESOLVED" {
 		// Accepting a difference pays more than was agreed. Neither who made the invoice
-		// decides that, nor who entered what it bills now.
+		// decides that, nor anybody who has filled it in.
 		invoice, err := s.repo.GetAPInvoice(ctx, exc.APInvoiceID)
 		if err != nil {
 			return err
 		}
-		run, err := s.repo.GetLatestMatchingRun(ctx, exc.APInvoiceID)
+		hands, err := s.repo.FilledInBy(ctx, invoice.CompanyID, exc.APInvoiceID)
 		if err != nil {
 			return err
 		}
-		if invoice.CreatedBy == resolvedBy || run != nil && run.RunBy != nil && *run.RunBy == resolvedBy {
+		if invoice.CreatedBy == resolvedBy || slices.Contains(hands, resolvedBy) {
 			return ErrOwnException
 		}
 	}

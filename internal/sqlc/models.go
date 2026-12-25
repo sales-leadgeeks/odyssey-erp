@@ -970,6 +970,7 @@ type ApInvoice struct {
 	SupplierDocumentNumber pgtype.Text        `json:"supplier_document_number"`
 	AttachmentHash         pgtype.Text        `json:"attachment_hash"`
 	DuplicateStatus        string             `json:"duplicate_status"`
+	FilledInBy             []int64            `json:"filled_in_by"`
 }
 
 type ApInvoiceLine struct {
@@ -4559,15 +4560,17 @@ type PoLineProgress struct {
 }
 
 type PoMatchingFact struct {
-	PoID        int64          `json:"po_id"`
-	PoLineID    int64          `json:"po_line_id"`
-	ProductID   int64          `json:"product_id"`
-	Price       pgtype.Numeric `json:"price"`
-	TaxPct      pgtype.Numeric `json:"tax_pct"`
-	IsService   bool           `json:"is_service"`
-	OrderedQty  int64          `json:"ordered_qty"`
-	ReceivedQty pgtype.Numeric `json:"received_qty"`
-	BilledQty   pgtype.Numeric `json:"billed_qty"`
+	PoID           int64          `json:"po_id"`
+	PoLineID       int64          `json:"po_line_id"`
+	ProductID      int64          `json:"product_id"`
+	Price          pgtype.Numeric `json:"price"`
+	TaxPct         pgtype.Numeric `json:"tax_pct"`
+	IsService      bool           `json:"is_service"`
+	OrderedQty     int64          `json:"ordered_qty"`
+	ReceivedQty    pgtype.Numeric `json:"received_qty"`
+	BilledQty      pgtype.Numeric `json:"billed_qty"`
+	LineOrderedQty pgtype.Numeric `json:"line_ordered_qty"`
+	LineBilledQty  pgtype.Numeric `json:"line_billed_qty"`
 }
 
 type PolicyVersion struct {

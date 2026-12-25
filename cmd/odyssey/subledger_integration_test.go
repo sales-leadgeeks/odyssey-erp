@@ -44,6 +44,12 @@ func (f *httpSuite) controlAccounts() map[string]int64 {
 	return accounts
 }
 
+// billsBeforeGoods lets a company post invoices that agree with their order, whether the goods
+// have come or not.
+func (f *httpSuite) billsBeforeGoods(company int64) {
+	f.exec(`INSERT INTO ap_matching_policies(name,company_id,effective_from,require_receipt,auto_post) VALUES('suite',$1,CURRENT_DATE,FALSE,FALSE)`, company)
+}
+
 // balance is debit minus credit.
 func (f *httpSuite) balance(account int64) int64 {
 	return f.id(`SELECT COALESCE(SUM(l.debit-l.credit),0)::bigint FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE l.account_id=$1 AND e.status='POSTED'`, account)
@@ -149,6 +155,7 @@ func TestPayablesMatchTheirControlAccount(t *testing.T) {
 	company, _, supplier := f.company("A")
 	_, c := f.everything("clerk", company)
 	ledger := f.controlAccounts()
+	f.billsBeforeGoods(company)
 	warehouse, product := f.warehouse(company, "W"), f.product(company, "P")
 	matches := func(stock, grir, owed, cash int64) {
 		t.Helper()
@@ -168,7 +175,6 @@ func TestPayablesMatchTheirControlAccount(t *testing.T) {
 		}
 		id := f.id(`INSERT INTO ap_invoices(number,supplier_id,grn_id,po_id,company_id,currency,subtotal,total,status,due_at) VALUES('BILL-'||nextval('ap_invoices_id_seq')||$1,$2,$3,$4,$5,'IDR',1000,1000,'DRAFT',NOW()) RETURNING id`, f.suffix, supplier, receipt, order, company)
 		f.exec(`INSERT INTO ap_invoice_lines(ap_invoice_id,po_line_id,product_id,description,quantity,unit_price,subtotal,total) VALUES($1,$2,$3,'x',4,250,1000,1000)`, id, orderLine, product)
-		f.exec(`INSERT INTO ap_matching_runs(ap_invoice_id,status,invoice_total,action_recommended) VALUES($1,'MATCHED',1000,'POST')`, id)
 		return fmt.Sprint(id)
 	}
 	press := func(id, action string, form url.Values) string {
@@ -222,6 +228,7 @@ func TestAnInvoiceSettlesWhereItsGoodsAre(t *testing.T) {
 	company, _, supplier := f.company("A")
 	user, c := f.everything("clerk", company)
 	ledger := f.controlAccounts()
+	f.billsBeforeGoods(company)
 	warehouse, product := f.warehouse(company, "W"), f.product(company, "P")
 	order := func(currency string, service bool) int64 {
 		id := f.id(`INSERT INTO pos(number,supplier_id,status,company_id,currency,is_service) VALUES('PO-'||nextval('pos_id_seq')||$1,$2,'APPROVED',$3,$4,$5) RETURNING id`, f.suffix, supplier, company, currency, service)
@@ -240,7 +247,6 @@ func TestAnInvoiceSettlesWhereItsGoodsAre(t *testing.T) {
 	invoice := func(order int64, receipt any) int64 {
 		id := f.id(`INSERT INTO ap_invoices(number,supplier_id,grn_id,po_id,company_id,currency,subtotal,total,status,due_at) SELECT 'BILL-'||nextval('ap_invoices_id_seq')||$1,$2,$3,o.id,$4,o.currency,1000,1000,'DRAFT',NOW() FROM pos o WHERE o.id=$5 RETURNING id`, f.suffix, supplier, receipt, company, order)
 		f.exec(`INSERT INTO ap_invoice_lines(ap_invoice_id,po_line_id,product_id,description,quantity,unit_price,subtotal,total) SELECT $1,l.id,l.product_id,'x',4,250,1000,1000 FROM po_lines l WHERE l.po_id=$2`, id, order)
-		f.exec(`INSERT INTO ap_matching_runs(ap_invoice_id,status,invoice_total,action_recommended) VALUES($1,'MATCHED',1000,'POST')`, id)
 		require.Equal(t, http.StatusSeeOther, post(invoices, id))
 		require.Equal(t, "POSTED", f.text(`SELECT status::text FROM ap_invoices WHERE id=$1`, id))
 		return id

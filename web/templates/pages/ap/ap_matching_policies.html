@@ -33,7 +33,7 @@
                             <td>{{ if .SupplierID }}<span>{{ .SupplierName }}</span>{{ else }}<span>Semua / All</span>{{ end }}{{ if not .CompanyID }}<br><small class="text-muted">Untuk semua perusahaan / For all companies</small>{{ end }}</td>
                             <td class="numeric-right">{{ formatQuantity .QtyTolerancePct }}</td><td class="numeric-right">{{ formatQuantity .PriceTolerancePct }}</td><td class="numeric-right">{{ formatQuantity .TaxTolerancePct }}</td><td class="numeric-right">{{ formatDecimal .TotalToleranceAmt }}</td>
                             <td>{{ if .RequireReceipt }}Ya / Yes{{ else }}Tidak / No{{ end }}</td><td>{{ if .AutoPost }}Ya / Yes{{ else }}Tidak / No{{ end }}</td>
-                            <td>{{ formatDate .EffectiveFrom }} – {{ formatDatePtr .EffectiveTo }}</td>
+                            <td>{{ if .Withdrawn }}Dicabut / Withdrawn{{ else }}{{ formatDate .EffectiveFrom }} – {{ formatDatePtr .EffectiveTo }}{{ end }}</td>
                             <td>{{ if and $.Data.Edits .CompanyID (not .EffectiveTo) }}
                                 <form method="post" action="/finance/ap/matching-policies/{{ .ID }}/end" class="inline-form">
                                     <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">

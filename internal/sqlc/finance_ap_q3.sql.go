@@ -481,18 +481,6 @@ func (q *Queries) ResolveAPExceptionForCompany(ctx context.Context, arg ResolveA
 	return id, err
 }
 
-const runIsAccepted = `-- name: RunIsAccepted :one
-SELECT COALESCE(BOOL_AND(status = 'RESOLVED'), FALSE)::bool FROM ap_exceptions WHERE ap_matching_run_id = $1::bigint
-`
-
-// Whether somebody has accepted every difference that a run found.
-func (q *Queries) RunIsAccepted(ctx context.Context, dollar_1 int64) (bool, error) {
-	row := q.db.QueryRow(ctx, runIsAccepted, dollar_1)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const updateAPExceptionStatus = `-- name: UpdateAPExceptionStatus :exec
 UPDATE ap_exceptions
 SET 

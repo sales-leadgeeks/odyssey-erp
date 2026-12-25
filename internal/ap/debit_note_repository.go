@@ -16,18 +16,21 @@ func (r *pgRepository) CreateAPDebitNote(ctx context.Context, input CreateAPDebi
 	if len(input.Lines) == 0 {
 		return nil, errors.New("ap: debit note lines required")
 	}
-	var subtotal, taxAmount, total float64
-	for _, line := range input.Lines {
+	zero := fx.MustDecimal("0")
+	sum := amounts{zero, zero, zero}
+	values := make([]amounts, len(input.Lines))
+	for i, line := range input.Lines {
 		if line.Quantity <= 0 {
 			return nil, errors.New("ap: debit note quantity must be positive")
 		}
-		lineSubtotal := line.Quantity * line.UnitPrice * (1 - line.DiscountPct/100)
-		lineTax := lineSubtotal * line.TaxPct / 100
-		subtotal += lineSubtotal
-		taxAmount += lineTax
-		total += lineSubtotal + lineTax
+		a, err := lineAmounts(line.Quantity, line.UnitPrice, line.DiscountPct, line.TaxPct)
+		if err != nil {
+			return nil, err
+		}
+		values[i] = a
+		sum = amounts{sum.net.Add(a.net), sum.tax.Add(a.tax), sum.total.Add(a.total)}
 	}
-	if total <= 0 {
+	if sum.total.Cmp(zero) <= 0 {
 		return nil, errors.New("ap: debit note total must be positive")
 	}
 	// READ COMMITTED: a simultaneous debit note waits for its number.
@@ -46,19 +49,17 @@ func (r *pgRepository) CreateAPDebitNote(ctx context.Context, input CreateAPDebi
 	id, err := q.CreateAPDebitNote(ctx, sqlc.CreateAPDebitNoteParams{
 		Number: input.Number, SupplierID: input.SupplierID, ApInvoiceID: input.APInvoiceID,
 		GoodsReturnGrnID: toNullInt64(input.GoodsReturnGRNID), Currency: input.Currency, Reason: input.Reason,
-		Subtotal: floatToNumeric(subtotal), TaxAmount: floatToNumeric(taxAmount), Total: floatToNumeric(total),
+		Subtotal: decimalToNumeric(sum.net), TaxAmount: decimalToNumeric(sum.tax), Total: decimalToNumeric(sum.total),
 		Status: sqlc.ApDebitNoteStatusDRAFT, CreatedBy: input.CreatedBy,
 	})
 	if err != nil {
 		return nil, err
 	}
-	for _, line := range input.Lines {
-		lineSubtotal := line.Quantity * line.UnitPrice * (1 - line.DiscountPct/100)
-		lineTax := lineSubtotal * line.TaxPct / 100
+	for i, line := range input.Lines {
 		if _, err := q.CreateAPDebitNoteLine(ctx, sqlc.CreateAPDebitNoteLineParams{
 			ApDebitNoteID: id, ApInvoiceLineID: toNullInt64(line.APInvoiceLineID), GoodsReturnGrnLineID: toNullInt64(line.GoodsReturnGRNLineID),
 			ProductID: line.ProductID, Description: line.Description, Quantity: floatToNumeric(line.Quantity), UnitPrice: floatToNumeric(line.UnitPrice),
-			DiscountPct: floatToNumeric(line.DiscountPct), TaxPct: floatToNumeric(line.TaxPct), Subtotal: floatToNumeric(lineSubtotal), TaxAmount: floatToNumeric(lineTax), Total: floatToNumeric(lineSubtotal + lineTax),
+			DiscountPct: floatToNumeric(line.DiscountPct), TaxPct: floatToNumeric(line.TaxPct), Subtotal: decimalToNumeric(values[i].net), TaxAmount: decimalToNumeric(values[i].tax), Total: decimalToNumeric(values[i].total),
 		}); err != nil {
 			return nil, err
 		}
