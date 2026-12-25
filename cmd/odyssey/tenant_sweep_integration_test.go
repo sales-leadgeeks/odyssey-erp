@@ -350,7 +350,7 @@ var sharedPages = map[string]string{
 }
 
 // sharedLinks lead to records that every company or the installation uses.
-var sharedLinks = regexp.MustCompile(`^/(masterdata/(units|taxes|categories|products|suppliers)|accounting/(budgets|coa|journals)|(access/)?roles)/`)
+var sharedLinks = regexp.MustCompile(`^/(tax/coretax/templates|masterdata/(units|taxes|categories|products|suppliers)|accounting/(budgets|coa|journals)|(access/)?roles)/`)
 
 func matchesPattern(pattern, path string) bool {
 	want, got := strings.Split(strings.Trim(pattern, "/"), "/"), strings.Split(strings.Trim(path, "/"), "/")
