@@ -1,20 +1,25 @@
 package elimination
 
-import "math"
+import "github.com/odyssey-erp/odyssey-erp/internal/fx"
 
-// ComputeElimination derives summary values from balances.
-func ComputeElimination(sourceBalance, targetBalance float64) SimulationSummary {
-	amount := math.Min(math.Abs(sourceBalance), math.Abs(targetBalance))
-	if math.IsNaN(amount) || math.IsInf(amount, 0) {
-		amount = 0
+// ComputeElimination says what two balances have in common: the smaller of the two, when
+// one is a debit and the other a credit. Two on the same side have nothing to eliminate.
+func ComputeElimination(source, target fx.Decimal) SimulationSummary {
+	summary := SimulationSummary{SourceBalance: source, TargetBalance: target}
+	zero := fx.Decimal{}
+	if source.Cmp(zero)*target.Cmp(zero) >= 0 {
+		return summary
 	}
-	return SimulationSummary{
-		SourceBalance: round2(sourceBalance),
-		TargetBalance: round2(targetBalance),
-		Eliminated:    round2(amount),
+	summary.Eliminated = magnitude(source)
+	if other := magnitude(target); other.Cmp(summary.Eliminated) < 0 {
+		summary.Eliminated = other
 	}
+	return summary
 }
 
-func round2(v float64) float64 {
-	return math.Round(v*100) / 100
+func magnitude(d fx.Decimal) fx.Decimal {
+	if zero := (fx.Decimal{}); d.Cmp(zero) < 0 {
+		return zero.Sub(d)
+	}
+	return d
 }

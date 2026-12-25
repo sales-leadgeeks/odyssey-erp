@@ -49,16 +49,15 @@
             <div class="responsive-grid responsive-grid--compact mb-6">
                 <div class="stat-card">
                     <span class="stat-card__label">Source Balance</span>
-                    <span class="stat-card__value font-mono">{{ printf "%.2f" $run.Summary.SourceBalance }}</span>
+                    <span class="stat-card__value font-mono">{{ formatDecimal $run.Summary.SourceBalance.String }}</span>
                 </div>
                 <div class="stat-card">
                     <span class="stat-card__label">Target Balance</span>
-                    <span class="stat-card__value font-mono">{{ printf "%.2f" $run.Summary.TargetBalance }}</span>
+                    <span class="stat-card__value font-mono">{{ formatDecimal $run.Summary.TargetBalance.String }}</span>
                 </div>
                 <div class="stat-card">
                     <span class="stat-card__label text-danger">Eliminated Amount</span>
-                    <span class="stat-card__value font-mono text-danger">({{ printf "%.2f" $run.Summary.Eliminated
-                        }})</span>
+                    <span class="stat-card__value font-mono text-danger">{{ formatDecimal $run.Summary.Eliminated.String }}</span>
                 </div>
             </div>
             {{ else }}
@@ -68,19 +67,25 @@
             {{ end }}
 
             <div class="flex gap-4 border-t border-border pt-6">
+                {{ if eq $run.Status "POSTED" }}
+                <form method="post" action="/eliminations/runs/{{ $run.ID }}/reverse">
+                    <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                    <button type="submit" class="btn btn--danger">Balik jurnal / Reverse the journal</button>
+                </form>
+                {{ else if ne $run.Status "REVERSED" }}
                 <form method="post" action="/eliminations/runs/{{ $run.ID }}/simulate">
                     <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
                     <button type="submit" class="btn btn--secondary">
                         {{ if $run.Summary }}Re-Simulate{{ else }}Run Simulation{{ end }}
                     </button>
                 </form>
-
+                {{ if eq $run.Status "SIMULATED" }}
                 <form method="post" action="/eliminations/runs/{{ $run.ID }}/post">
                     <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-                    <button type="submit" class="btn btn--primary" {{ if ne $run.Status "SIMULATED" }}disabled{{ end }}>
-                        Post Journal
-                    </button>
+                    <button type="submit" class="btn btn--primary">Post Journal</button>
                 </form>
+                {{ end }}
+                {{ end }}
             </div>
         </div>
     </section>

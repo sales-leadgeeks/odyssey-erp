@@ -41,6 +41,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			r.Get("/", h.showRun)
 			r.Post("/simulate", h.simulateRun)
 			r.Post("/post", h.postRun)
+			r.Post("/reverse", h.reverseRun)
 		})
 	})
 }
@@ -189,6 +190,17 @@ func (h *Handler) postRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.redirectWithFlash(w, r, "/eliminations/runs/"+strconv.FormatInt(id, 10), "success", "Journal posted")
+}
+
+func (h *Handler) reverseRun(w http.ResponseWriter, r *http.Request) {
+	id := parseInt64(chi.URLParam(r, "id"))
+	page := "/eliminations/runs/" + strconv.FormatInt(id, 10)
+	if err := h.service.ReverseRun(r.Context(), companies(r), id, currentUser(r)); err != nil {
+		h.logger.Warn("reverse elimination run", slog.Any("error", err), slog.Int64("id", id))
+		h.redirectWithFlash(w, r, page, "danger", shared.UserSafeMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, page, "success", "Jurnal eliminasi dibalik / The elimination journal was reversed")
 }
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, tpl, title string, data any, status int) {

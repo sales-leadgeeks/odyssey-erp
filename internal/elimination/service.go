@@ -2,18 +2,24 @@ package elimination
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 const sourceModule = "ELIMINATIONS"
 
-// LedgerPoster abstracts journal posting behaviour.
+// LedgerPoster posts to the ledger on the transaction that changes the run.
 type LedgerPoster interface {
-	PostJournal(ctx context.Context, input journals.PostingInput) (journals.JournalEntry, error)
+	PostJournalInTx(ctx context.Context, tx pgx.Tx, input journals.PostingInput) (journals.JournalEntry, error)
+	ReverseSourceInTx(ctx context.Context, tx pgx.Tx, in journals.SourceReversal) (journals.JournalEntry, error)
 }
 
 // Service orchestrates elimination rules, simulations, and postings.
@@ -83,93 +89,119 @@ func (s *Service) GetRun(ctx context.Context, companies Reach, id int64) (Run, e
 	return run, nil
 }
 
-// SimulateRun aggregates balances and stores them on the run summary.
-func (s *Service) SimulateRun(ctx context.Context, companies Reach, id int64) (Run, SimulationSummary, error) {
-	run, err := s.GetRun(ctx, companies, id)
-	if err != nil {
-		return Run{}, SimulationSummary{}, err
+// SimulateRun works out what a run would eliminate now, and keeps it with the run.
+func (s *Service) SimulateRun(ctx context.Context, companies Reach, id int64) (run Run, summary SimulationSummary, err error) {
+	if run, err = s.GetRun(ctx, companies, id); err != nil {
+		return Run{}, summary, err
 	}
-	summary, err := s.calculateSummary(ctx, run)
-	if err != nil {
-		return Run{}, SimulationSummary{}, err
-	}
-	status := RunStatusSimulated
-	if summary.Eliminated <= 0 {
-		status = RunStatusFailed
-	}
-	now := s.now()
-	if err := s.repo.SaveRunSimulation(ctx, run.ID, summary, status, now); err != nil {
-		return Run{}, SimulationSummary{}, err
-	}
-	run.Status = status
-	run.Summary = &summary
-	run.SimulatedAt = &now
-	return run, summary, nil
+	err = s.repo.InTx(ctx, run.RuleID, func(_ pgx.Tx, repo *Repository) error {
+		if run, err = repo.GetRun(ctx, id); err != nil {
+			return err
+		}
+		if run.Status == RunStatusPosted || run.Status == RunStatusReversed {
+			return ErrInvalidStatus
+		}
+		if summary, err = calculate(ctx, repo, run); err != nil {
+			return err
+		}
+		run.Status = RunStatusSimulated
+		if summary.Eliminated.IsZero() {
+			run.Status = RunStatusFailed
+		}
+		now := s.now()
+		run.Summary, run.SimulatedAt = &summary, &now
+		return repo.SaveRunSimulation(ctx, run.ID, summary, run.Status, now)
+	})
+	return run, summary, err
 }
 
-// PostRun converts the simulation into a journal entry.
-func (s *Service) PostRun(ctx context.Context, companies Reach, id int64, actorID int64) (Run, error) {
+// PostRun posts what the simulation showed, once. When the balances have moved since, it
+// refuses: somebody has to look at the new amount first.
+func (s *Service) PostRun(ctx context.Context, companies Reach, id int64, actorID int64) (run Run, err error) {
+	if run, err = s.GetRun(ctx, companies, id); err != nil {
+		return Run{}, err
+	}
+	err = s.repo.InTx(ctx, run.RuleID, func(tx pgx.Tx, repo *Repository) error {
+		if run, err = repo.GetRun(ctx, id); err != nil {
+			return err
+		}
+		if run.Status != RunStatusSimulated || run.Summary == nil {
+			return ErrInvalidStatus
+		}
+		summary, err := calculate(ctx, repo, run)
+		if err != nil {
+			return err
+		}
+		if summary.Eliminated.Cmp(run.Summary.Eliminated) != 0 {
+			return ErrBalancesMoved
+		}
+		if summary.Eliminated.IsZero() {
+			return ErrNoElimination
+		}
+		period, err := repo.LoadAccountingPeriod(ctx, run.PeriodID)
+		if err != nil {
+			return err
+		}
+		source, err := repo.LookupAccountID(ctx, run.Rule.AccountSource)
+		if err != nil {
+			return err
+		}
+		target, err := repo.LookupAccountID(ctx, run.Rule.AccountTarget)
+		if err != nil {
+			return err
+		}
+		entry, err := s.ledger.PostJournalInTx(ctx, tx, journals.PostingInput{
+			Group: true, PeriodID: period.LedgerID, Date: period.EndDate, SourceModule: sourceModule, SourceID: uuid.NewSHA1(uuid.Nil, fmt.Appendf(nil, "elimination-run:%d", run.ID)),
+			Memo: FormatMemo(*run.Rule, period), PostedBy: actorID, Lines: buildLines(summary, source, target, run.Rule.SourceCompanyID, run.Rule.TargetCompanyID),
+		})
+		if err != nil {
+			return err
+		}
+		now := s.now()
+		run.Status, run.PostedAt, run.JournalEntry = RunStatusPosted, &now, &entry.ID
+		if err := repo.MarkRunPosted(ctx, run.ID, entry.ID, now); err != nil {
+			return err
+		}
+		return s.record(ctx, tx, companies, actorID, "elimination.post", run)
+	})
+	return run, err
+}
+
+// ReverseRun takes the journal entry of a run back, in the period in which it was posted.
+// What it eliminated can then be eliminated by another run.
+func (s *Service) ReverseRun(ctx context.Context, companies Reach, id int64, actorID int64) error {
 	run, err := s.GetRun(ctx, companies, id)
 	if err != nil {
-		return Run{}, err
+		return err
 	}
-	if run.Status != RunStatusSimulated && run.Status != RunStatusDraft && run.Status != RunStatusFailed {
-		return Run{}, ErrInvalidStatus
-	}
-	summary, err := s.calculateSummary(ctx, run)
-	if err != nil {
-		return Run{}, err
-	}
-	if summary.Eliminated <= 0 {
-		return Run{}, ErrNoElimination
-	}
-	period, err := s.repo.LoadAccountingPeriod(ctx, run.PeriodID)
-	if err != nil {
-		return Run{}, err
-	}
-	rule := run.Rule
-	if rule == nil {
-		r, err := s.repo.GetRule(ctx, run.RuleID)
-		if err != nil {
-			return Run{}, err
+	return s.repo.InTx(ctx, run.RuleID, func(tx pgx.Tx, repo *Repository) error {
+		if run, err = repo.GetRun(ctx, id); err != nil {
+			return err
 		}
-		rule = &r
-	}
-	srcAccountID, err := s.repo.LookupAccountID(ctx, rule.AccountSource)
-	if err != nil {
-		return Run{}, err
-	}
-	tgtAccountID, err := s.repo.LookupAccountID(ctx, rule.AccountTarget)
-	if err != nil {
-		return Run{}, err
-	}
-	lines := buildLines(summary, srcAccountID, tgtAccountID, rule.SourceCompanyID, rule.TargetCompanyID)
-	posting := journals.PostingInput{
-		Group:        true,
-		PeriodID:     period.LedgerID,
-		Date:         period.EndDate,
-		SourceModule: sourceModule,
-		SourceID:     uuid.New(),
-		Memo:         FormatMemo(*rule, period),
-		PostedBy:     actorID,
-		Lines:        lines,
-	}
-	entry, err := s.ledger.PostJournal(ctx, posting)
-	if err != nil {
-		return Run{}, err
-	}
-	now := s.now()
-	if err := s.repo.SaveRunSimulation(ctx, run.ID, summary, RunStatusSimulated, now); err != nil {
-		return Run{}, err
-	}
-	if err := s.repo.MarkRunPosted(ctx, run.ID, entry.ID, now); err != nil {
-		return Run{}, err
-	}
-	run.Status = RunStatusPosted
-	run.PostedAt = &now
-	run.JournalEntry = &entry.ID
-	run.Summary = &summary
-	return run, nil
+		if run.Status != RunStatusPosted || run.JournalEntry == nil {
+			return ErrInvalidStatus
+		}
+		period, err := repo.LoadAccountingPeriod(ctx, run.PeriodID)
+		if err != nil {
+			return err
+		}
+		module, source, err := repo.Source(ctx, run.ID)
+		if err != nil {
+			return err
+		}
+		if _, err := s.ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{SourceModule: module, SourceID: source, PeriodID: period.LedgerID, Date: period.EndDate, PostedBy: actorID}); err != nil {
+			return err
+		}
+		if err := repo.SetStatus(ctx, run.ID, RunStatusReversed); err != nil {
+			return err
+		}
+		return s.record(ctx, tx, companies, actorID, "elimination.reverse", run)
+	})
+}
+
+func (s *Service) record(ctx context.Context, tx pgx.Tx, companies Reach, actorID int64, action string, run Run) error {
+	return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companies.Active, ActorID: actorID, Action: action, Entity: "elimination_run", EntityID: strconv.FormatInt(run.ID, 10),
+		Meta: map[string]any{"journal_entry_id": run.JournalEntry, "eliminated": run.Summary.Eliminated.Round(2).String(), "source_company_id": run.Rule.SourceCompanyID, "target_company_id": run.Rule.TargetCompanyID}})
 }
 
 // RecentPeriods exposes the latest accounting periods for UI.
@@ -177,41 +209,29 @@ func (s *Service) RecentPeriods(ctx context.Context, limit int) ([]PeriodView, e
 	return s.repo.ListRecentPeriods(ctx, limit)
 }
 
-func (s *Service) calculateSummary(ctx context.Context, run Run) (SimulationSummary, error) {
+func calculate(ctx context.Context, repo *Repository, run Run) (SimulationSummary, error) {
 	rule := run.Rule
-	if rule == nil {
-		fetched, err := s.repo.GetRule(ctx, run.RuleID)
-		if err != nil {
-			return SimulationSummary{}, err
-		}
-		rule = &fetched
-	}
-	if err := s.repo.CheckCurrency(ctx, rule.SourceCompanyID, rule.TargetCompanyID); err != nil {
+	if err := repo.CheckCurrency(ctx, rule.SourceCompanyID, rule.TargetCompanyID); err != nil {
 		return SimulationSummary{}, err
 	}
-	srcBalance, err := s.repo.SumAccountBalance(ctx, run.PeriodID, rule.SourceCompanyID, rule.AccountSource)
+	source, err := repo.Balance(ctx, run.PeriodID, rule.SourceCompanyID, rule.AccountSource)
 	if err != nil {
 		return SimulationSummary{}, err
 	}
-	tgtBalance, err := s.repo.SumAccountBalance(ctx, run.PeriodID, rule.TargetCompanyID, rule.AccountTarget)
+	target, err := repo.Balance(ctx, run.PeriodID, rule.TargetCompanyID, rule.AccountTarget)
 	if err != nil {
 		return SimulationSummary{}, err
 	}
-	return ComputeElimination(srcBalance, tgtBalance), nil
+	return ComputeElimination(source, target), nil
 }
 
-func buildLines(summary SimulationSummary, srcAccountID, tgtAccountID int64, srcCompany, tgtCompany int64) []journals.PostingLineInput {
-	amount := summary.Eliminated
-	companyA := srcCompany
-	companyB := tgtCompany
-	lineSrc := journals.PostingLineInput{AccountID: srcAccountID, CompanyID: &companyA}
-	lineTgt := journals.PostingLineInput{AccountID: tgtAccountID, CompanyID: &companyB}
-	if summary.SourceBalance >= 0 {
-		lineSrc.Credit = amount
-		lineTgt.Debit = amount
+func buildLines(summary SimulationSummary, sourceAccount, targetAccount, sourceCompany, targetCompany int64) []journals.PostingLineInput {
+	source := journals.PostingLineInput{AccountID: sourceAccount, CompanyID: &sourceCompany}
+	target := journals.PostingLineInput{AccountID: targetAccount, CompanyID: &targetCompany}
+	if summary.SourceBalance.Cmp(fx.Decimal{}) > 0 {
+		source.CreditDecimal, target.DebitDecimal = summary.Eliminated, summary.Eliminated
 	} else {
-		lineSrc.Debit = amount
-		lineTgt.Credit = amount
+		source.DebitDecimal, target.CreditDecimal = summary.Eliminated, summary.Eliminated
 	}
-	return []journals.PostingLineInput{lineSrc, lineTgt}
+	return []journals.PostingLineInput{source, target}
 }

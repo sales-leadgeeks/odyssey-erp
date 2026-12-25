@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -29,8 +30,10 @@ const (
 	RunStatusSimulated RunStatus = "SIMULATED"
 	// RunStatusPosted indicates the run has posted a journal entry.
 	RunStatusPosted RunStatus = "POSTED"
-	// RunStatusFailed indicates the run failed during processing.
+	// RunStatusFailed indicates that there was nothing to eliminate.
 	RunStatusFailed RunStatus = "FAILED"
+	// RunStatusReversed indicates that the journal entry was taken back.
+	RunStatusReversed RunStatus = "REVERSED"
 )
 
 // Rule describes how to eliminate intercompany balances between two companies.
@@ -66,9 +69,9 @@ type Run struct {
 
 // SimulationSummary stores computed balances to be rendered on UI.
 type SimulationSummary struct {
-	SourceBalance float64 `json:"source_balance"`
-	TargetBalance float64 `json:"target_balance"`
-	Eliminated    float64 `json:"eliminated"`
+	SourceBalance fx.Decimal `json:"source_balance"`
+	TargetBalance fx.Decimal `json:"target_balance"`
+	Eliminated    fx.Decimal `json:"eliminated"`
 }
 
 // PeriodView represents minimal accounting period metadata for UI forms.
@@ -96,19 +99,19 @@ type CreateRuleInput struct {
 // Validate ensures the request is coherent.
 func (in CreateRuleInput) Validate() error {
 	if strings.TrimSpace(in.Name) == "" {
-		return errors.New("elimination: name required")
+		return ErrIncomplete
 	}
 	if in.SourceCompanyID == 0 || in.TargetCompanyID == 0 {
-		return errors.New("elimination: company pair required")
+		return ErrIncomplete
 	}
 	if in.SourceCompanyID == in.TargetCompanyID {
-		return errors.New("elimination: companies must differ")
+		return ErrOneCompany
 	}
 	if strings.TrimSpace(in.AccountSource) == "" || strings.TrimSpace(in.AccountTarget) == "" {
-		return errors.New("elimination: account codes required")
+		return ErrIncomplete
 	}
 	if in.ActorID == 0 {
-		return errors.New("elimination: actor required")
+		return ErrIncomplete
 	}
 	return nil
 }
@@ -124,10 +127,10 @@ type UpdateRuleInput struct {
 // Validate ensures update input remains valid.
 func (in UpdateRuleInput) Validate() error {
 	if strings.TrimSpace(in.Name) == "" {
-		return errors.New("elimination: name required")
+		return ErrIncomplete
 	}
 	if strings.TrimSpace(in.AccountSource) == "" || strings.TrimSpace(in.AccountTarget) == "" {
-		return errors.New("elimination: account codes required")
+		return ErrIncomplete
 	}
 	return nil
 }
@@ -143,10 +146,10 @@ type CreateRunInput struct {
 // Validate ensures identifiers are supplied.
 func (in CreateRunInput) Validate() error {
 	if in.PeriodID == 0 || in.RuleID == 0 {
-		return errors.New("elimination: period and rule required")
+		return ErrIncomplete
 	}
 	if in.ActorID == 0 {
-		return errors.New("elimination: actor required")
+		return ErrIncomplete
 	}
 	return nil
 }
@@ -159,7 +162,29 @@ var ErrGroupWithoutCompanies = errors.New("elimination: group does not hold both
 // in different currencies: 100 rupiah are not 100 dollars.
 var ErrSeveralCurrencies = errors.New("elimination: companies have different currencies")
 
+// ErrIncomplete refuses a rule or run with something missing.
+var ErrIncomplete = errors.New("elimination: something is missing")
+
+// ErrOneCompany refuses a rule between a company and itself.
+var ErrOneCompany = errors.New("elimination: companies must differ")
+
+// ErrBalancesMoved refuses to post another amount than the one that was looked at.
+var ErrBalancesMoved = errors.New("elimination: balances have changed since the simulation")
+
 func init() {
+	for err, message := range map[error]string{
+		ErrIncomplete:      "Lengkapi semua isian / Fill in every field",
+		ErrOneCompany:      "Pilih dua perusahaan yang berbeda / Choose two different companies",
+		ErrBalancesMoved:   "Saldonya berubah sejak simulasi. Simulasikan lagi, periksa jumlahnya, lalu jurnal / The balances have changed since the simulation. Simulate again, check the amount, then post",
+		ErrRuleNotFound:    "Aturan ini tidak ditemukan / This rule was not found",
+		ErrRunNotFound:     "Eliminasi ini tidak ditemukan / This run was not found",
+		ErrNoElimination:   "Tidak ada yang dapat dieliminasi: saldo kedua akun tidak berlawanan / There is nothing to eliminate: the balances of the two accounts are not opposite",
+		ErrInvalidStatus:   "Eliminasi ini tidak dalam status yang sesuai; muat ulang halaman / This run is not in the right state for that; reload the page",
+		ErrAccountNotFound: "Kode akun dalam aturan ini tidak ada / An account code of this rule does not exist",
+		ErrPeriodNotFound:  "Pilih periode / Choose a period",
+	} {
+		shared.RegisterUserSafeMessage(err, message)
+	}
 	shared.RegisterUserSafeMessage(ErrSeveralCurrencies, "Kedua perusahaan memakai mata uang pembukuan yang berbeda, jadi saldonya tidak dapat dieliminasi otomatis / The two companies keep their books in different currencies, so their balances cannot be eliminated automatically")
 	shared.RegisterUserSafeMessage(ErrGroupWithoutCompanies, "Grup ini tidak memuat kedua perusahaan / This group does not contain both companies")
 }

@@ -165,20 +165,41 @@ func TestAnEliminationIsForGroupsOfBothCompanies(t *testing.T) {
 			"account_src": {f.text(`SELECT code FROM accounts WHERE id=$1`, accounts[alpha][0])}, "account_tgt": {f.text(`SELECT code FROM accounts WHERE id=$1`, accounts[target][1])}})
 		return page
 	}
+	run := func(action string) string {
+		_, page := c.tell("/eliminations/runs/"+f.text(`SELECT MAX(id)::text FROM elimination_runs`)+"/"+action, nil)
+		return page
+	}
 	eliminate := func(target int64) string {
 		_, page := c.tell("/eliminations/runs", url.Values{"period_id": {fmt.Sprint(period)}, "rule_id": {f.text(`SELECT id::text FROM elimination_rules WHERE target_company_id=$1`, target)}})
 		require.Contains(t, page, "Run created")
-		_, page = c.tell("/eliminations/runs/"+f.text(`SELECT MAX(id)::text FROM elimination_runs`)+"/post", nil)
-		return page
+		return run("simulate")
 	}
 	require.Equal(t, "2000.00 2000.00 true", sheet(ab, ""))
 	require.Contains(t, rule(beta), "Rule created")
-	require.Contains(t, eliminate(beta), "Journal posted")
+	require.Contains(t, eliminate(beta), "Simulation updated")
+	// Somebody posts in between: another amount than the one that was looked at.
+	entry := f.id(`INSERT INTO journal_entries(period_id,date,source_module,source_id,memo,company_id) VALUES($1,'2011-07-06','SUITE',$2::uuid,'x',$3) RETURNING id`, ledger, uuid.NewString(), beta)
+	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id) VALUES($1,$2,400,0,$4),($1,$3,0,400,$4)`, entry, accounts[beta][1], accounts[beta][0], beta)
+	require.Contains(t, run("post"), "The balances have changed since the simulation")
+	f.exec(`DELETE FROM journal_entries WHERE id=$1`, entry)
+	require.Contains(t, run("post"), "Journal posted")
+	require.Contains(t, run("post"), "not in the right state")
+	require.Contains(t, run("simulate"), "not in the right state", "it stays posted")
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM journal_entries WHERE source_module='ELIMINATIONS' AND period_id=$1`, ledger))
 	require.Equal(t, "1000.00 1000.00 true", sheet(ab, ""), "between its two members")
 	require.Equal(t, "2000.00 2000.00 true", sheet(ac, ""), "Beta is not in this group")
 	require.Equal(t, "1000.00 1000.00 true", sheet(ab, fmt.Sprint(alpha)), "Alpha alone")
 	f.exec(`UPDATE consol_members SET enabled=FALSE WHERE group_id=$1 AND company_id=$2`, ab, beta)
 	require.Equal(t, "1000.00 1000.00 true", sheet(ab, ""), "Beta has left the group")
+
+	f.exec(`UPDATE consol_members SET enabled=TRUE WHERE group_id=$1`, ab)
+	require.Contains(t, eliminate(beta), "Simulation updated")
+	require.Contains(t, run("post"), "not in the right state", "nothing is left to eliminate")
+	f.exec(`DELETE FROM elimination_runs WHERE id=(SELECT MAX(id) FROM elimination_runs)`)
+	require.Contains(t, run("reverse"), "The elimination journal was reversed")
+	require.Equal(t, "2000.00 2000.00 true", sheet(ab, ""), "both are there again")
+	require.Contains(t, run("reverse"), "not in the right state")
+	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='elimination_run' AND company_id=$1`, alpha))
 
 	// 1000 dollars are not 1000 rupiah.
 	require.Contains(t, rule(dollar), "different currencies")

@@ -254,6 +254,49 @@ func (q *Queries) ElimOneCurrency(ctx context.Context, arg ElimOneCurrencyParams
 	return column_1, err
 }
 
+const eliminationBalance = `-- name: EliminationBalance :one
+SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::text AS balance
+FROM accounting_periods ap
+JOIN accounts acc ON acc.code = $1
+JOIN journal_lines jl ON jl.account_id = acc.id AND jl.dim_company_id = $2::bigint
+JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED' AND je.date <= ap.end_date
+    AND (acc.type NOT IN ('REVENUE', 'EXPENSE') OR je.date >= ap.start_date)
+WHERE ap.id = $3
+`
+
+type EliminationBalanceParams struct {
+	Code      string `json:"code"`
+	CompanyID int64  `json:"company_id"`
+	PeriodID  int64  `json:"period_id"`
+}
+
+// What a company has on an account, debit less credit: within the period for revenue and
+// expenses, else at its end. By the company of the lines, so that what was eliminated before
+// is taken off.
+func (q *Queries) EliminationBalance(ctx context.Context, arg EliminationBalanceParams) (string, error) {
+	row := q.db.QueryRow(ctx, eliminationBalance, arg.Code, arg.CompanyID, arg.PeriodID)
+	var balance string
+	err := row.Scan(&balance)
+	return balance, err
+}
+
+const eliminationSource = `-- name: EliminationSource :one
+SELECT e.source_module, e.source_id FROM elimination_runs r JOIN journal_entries e ON e.id = r.journal_entry_id WHERE r.id = $1
+`
+
+type EliminationSourceRow struct {
+	SourceModule string      `json:"source_module"`
+	SourceID     pgtype.UUID `json:"source_id"`
+}
+
+// Under which module and id the journal of a run was posted.
+func (q *Queries) EliminationSource(ctx context.Context, id int64) (EliminationSourceRow, error) {
+	row := q.db.QueryRow(ctx, eliminationSource, id)
+	var i EliminationSourceRow
+	err := row.Scan(&i.SourceModule, &i.SourceID)
+	return i, err
+}
+
 const getRun = `-- name: GetRun :one
 SELECT er.id, er.period_id, er.rule_id, er.status, er.created_by, er.created_at, er.simulated_at, er.posted_at, er.journal_entry_id, er.summary,
        ru.id, ru.group_id, ru.name, ru.source_company_id, ru.target_company_id, ru.account_src, ru.account_tgt, ru.match_criteria,
@@ -451,6 +494,16 @@ func (q *Queries) ListRuns(ctx context.Context, arg ListRunsParams) ([]ListRunsR
 	return items, nil
 }
 
+const lockEliminationRule = `-- name: LockEliminationRule :exec
+SELECT 1 FROM elimination_rules WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// One posting of a rule at a time: the balances have to include what another one took off.
+func (q *Queries) LockEliminationRule(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, lockEliminationRule, id)
+	return err
+}
+
 const lookupAccountID = `-- name: LookupAccountID :one
 SELECT id FROM accounts WHERE code = $1
 `
@@ -506,27 +559,16 @@ func (q *Queries) SaveRunSimulation(ctx context.Context, arg SaveRunSimulationPa
 	return err
 }
 
-const sumAccountBalance = `-- name: SumAccountBalance :one
-SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::float8
-FROM journal_lines jl
-JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED'
-JOIN accounts acc ON acc.id = jl.account_id
-JOIN accounting_periods ap ON ap.id = $1
-WHERE je.period_id = ap.period_id
-  AND acc.code = $2
-  AND COALESCE(jl.dim_company_id, 0) = $3
+const setRunStatus = `-- name: SetRunStatus :exec
+UPDATE elimination_runs SET status = $2 WHERE id = $1
 `
 
-type SumAccountBalanceParams struct {
-	ID           int64       `json:"id"`
-	Code         string      `json:"code"`
-	DimCompanyID pgtype.Int8 `json:"dim_company_id"`
+type SetRunStatusParams struct {
+	ID     int64                `json:"id"`
+	Status EliminationRunStatus `json:"status"`
 }
 
-// By the company of the lines, so that what was eliminated before is taken off.
-func (q *Queries) SumAccountBalance(ctx context.Context, arg SumAccountBalanceParams) (float64, error) {
-	row := q.db.QueryRow(ctx, sumAccountBalance, arg.ID, arg.Code, arg.DimCompanyID)
-	var column_1 float64
-	err := row.Scan(&column_1)
-	return column_1, err
+func (q *Queries) SetRunStatus(ctx context.Context, arg SetRunStatusParams) error {
+	_, err := q.db.Exec(ctx, setRunStatus, arg.ID, arg.Status)
+	return err
 }

@@ -84,7 +84,7 @@
                         </td>
                         <td class="text-right font-mono">
                             {{ if $run.Summary }}
-                            {{ printf "%.2f" $run.Summary.Eliminated }}
+                            {{ formatDecimal $run.Summary.Eliminated.String }}
                             {{ else }}
                             -
                             {{ end }}

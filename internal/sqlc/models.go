@@ -367,6 +367,7 @@ const (
 	EliminationRunStatusSIMULATED EliminationRunStatus = "SIMULATED"
 	EliminationRunStatusPOSTED    EliminationRunStatus = "POSTED"
 	EliminationRunStatusFAILED    EliminationRunStatus = "FAILED"
+	EliminationRunStatusREVERSED  EliminationRunStatus = "REVERSED"
 )
 
 func (e *EliminationRunStatus) Scan(src interface{}) error {

@@ -72,16 +72,28 @@ SET status = 'POSTED',
     journal_entry_id = $3
 WHERE id = $1;
 
--- By the company of the lines, so that what was eliminated before is taken off.
--- name: SumAccountBalance :one
-SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::float8
-FROM journal_lines jl
-JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED'
-JOIN accounts acc ON acc.id = jl.account_id
-JOIN accounting_periods ap ON ap.id = $1
-WHERE je.period_id = ap.period_id
-  AND acc.code = $2
-  AND COALESCE(jl.dim_company_id, 0) = $3;
+-- name: EliminationBalance :one
+-- What a company has on an account, debit less credit: within the period for revenue and
+-- expenses, else at its end. By the company of the lines, so that what was eliminated before
+-- is taken off.
+SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::text AS balance
+FROM accounting_periods ap
+JOIN accounts acc ON acc.code = @code
+JOIN journal_lines jl ON jl.account_id = acc.id AND jl.dim_company_id = @company_id::bigint
+JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED' AND je.date <= ap.end_date
+    AND (acc.type NOT IN ('REVENUE', 'EXPENSE') OR je.date >= ap.start_date)
+WHERE ap.id = @period_id;
+
+-- name: LockEliminationRule :exec
+-- One posting of a rule at a time: the balances have to include what another one took off.
+SELECT 1 FROM elimination_rules WHERE id = $1 FOR NO KEY UPDATE;
+
+-- name: EliminationSource :one
+-- Under which module and id the journal of a run was posted.
+SELECT e.source_module, e.source_id FROM elimination_runs r JOIN journal_entries e ON e.id = r.journal_entry_id WHERE r.id = $1;
+
+-- name: SetRunStatus :exec
+UPDATE elimination_runs SET status = $2 WHERE id = $1;
 
 -- name: LookupAccountID :one
 SELECT id FROM accounts WHERE code = $1;

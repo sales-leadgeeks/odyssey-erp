@@ -31,7 +31,10 @@ user who works in all of its enabled members, while working in one of them.
 
 Intercompany balances are not eliminated by these pages: post them with an elimination run
 (`/eliminations/runs`). Its journal belongs to neither company; it is part of a statement
-that has both, and of no other. A run compares two balances as they are in the books, so
+that has both, and of no other. A run takes the smaller of two opposite balances: at the end
+of the period, or within it for revenue and expenses. What was eliminated before is taken
+off, so a run posts only what is left. It posts the amount that the simulation showed, and
+can be reversed. It compares the balances as they are in the books, so
 both companies have to keep them in one currency. For others, enter a manual journal in each
 company, against a clearing account that is mapped to the same group account in both.
 

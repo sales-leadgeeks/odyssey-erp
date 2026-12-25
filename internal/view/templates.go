@@ -97,6 +97,36 @@ func WithPathAllowed(allowed func(path string) bool) Option {
 	return func(o *engineOptions) { o.pathAllowed = allowed }
 }
 
+// numberOf reads an amount of any type that pages get, 0 for none.
+func numberOf(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case *float64:
+		if n != nil {
+			return *n
+		}
+	case int:
+		return float64(n)
+	case int32:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case pgtype.Numeric:
+		f, _ := n.Float64Value()
+		return f.Float64
+	case string:
+		f, _ := shared.ParseAmount(n)
+		return f
+	case fmt.Stringer: // exact amounts
+		f, _ := shared.ParseAmount(n.String())
+		return f
+	}
+	return 0
+}
+
 // NewEngine parses templates at build-time.
 func NewEngine(opts ...Option) (*Engine, error) {
 	var options engineOptions
@@ -115,34 +145,8 @@ func NewEngine(opts ...Option) (*Engine, error) {
 		"formatDate":     formatDate,
 		"formatDateTime": func(v any) string { return formatMoment(v, "02 Jan 2006 15:04") },
 		"formatTime":     func(v any) string { return formatMoment(v, "15:04") },
-		"formatDecimal": func(v any) string {
-			if n, ok := v.(pgtype.Numeric); ok {
-				f, _ := n.Float64Value()
-				return printer.Sprintf("%.2f", f.Float64)
-			}
-			if f, ok := v.(*float64); ok && f != nil {
-				return printer.Sprintf("%.2f", *f)
-			}
-			return printer.Sprintf("%.2f", v)
-		},
-		"formatCurrency": func(currency string, v any) string {
-			var val float64
-			if n, ok := v.(pgtype.Numeric); ok {
-				f, _ := n.Float64Value()
-				val = f.Float64
-			} else if f, ok := v.(float64); ok {
-				val = f
-			} else if i, ok := v.(int64); ok {
-				val = float64(i)
-			} else if i, ok := v.(int); ok {
-				val = float64(i)
-			} else if s, ok := v.(string); ok {
-				if f, err := shared.ParseAmount(s); err == nil {
-					val = f
-				}
-			}
-			return printer.Sprintf("%s %.2f", currency, val)
-		},
+		"formatDecimal":  func(v any) string { return printer.Sprintf("%.2f", numberOf(v)) },
+		"formatCurrency": func(currency string, v any) string { return printer.Sprintf("%s %.2f", currency, numberOf(v)) },
 		"toFloat": func(v any) float64 {
 			if n, ok := v.(pgtype.Numeric); ok {
 				f, _ := n.Float64Value()

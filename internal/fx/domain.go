@@ -55,6 +55,19 @@ func (d Decimal) String() string {
 	}
 	return d.value.FloatString(10)
 }
+
+// MarshalJSON writes the exact number.
+func (d Decimal) MarshalJSON() ([]byte, error) { return []byte(d.String()), nil }
+
+// UnmarshalJSON reads a number, or a text with one.
+func (d *Decimal) UnmarshalJSON(data []byte) error {
+	value, err := ParseDecimal(strings.Trim(string(data), `"`))
+	if err == nil {
+		*d = value
+	}
+	return err
+}
+
 func (d Decimal) IsZero() bool              { return d.value == nil || d.value.Sign() == 0 }
 func (d Decimal) Cmp(other Decimal) int     { return d.rat().Cmp(other.rat()) }
 func (d Decimal) Add(other Decimal) Decimal { return Decimal{new(big.Rat).Add(d.rat(), other.rat())} }

@@ -6,9 +6,12 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -193,17 +196,36 @@ func (r *Repository) CheckCurrency(ctx context.Context, source, target int64) er
 	return err
 }
 
-// SumAccountBalance aggregates net balance for company+account in a period.
-func (r *Repository) SumAccountBalance(ctx context.Context, accountingPeriodID, companyID int64, accountCode string) (float64, error) {
-	val, err := r.queries.SumAccountBalance(ctx, sqlc.SumAccountBalanceParams{
-		ID:           accountingPeriodID,
-		Code:         accountCode,
-		DimCompanyID: int8FromInt64(companyID),
-	})
+// Balance is what a company has on an account in, or at the end of, an accounting period.
+func (r *Repository) Balance(ctx context.Context, periodID, companyID int64, code string) (fx.Decimal, error) {
+	text, err := r.queries.EliminationBalance(ctx, sqlc.EliminationBalanceParams{PeriodID: periodID, CompanyID: companyID, Code: code})
 	if err != nil {
-		return 0, err
+		return fx.Decimal{}, err
 	}
-	return val, nil
+	return fx.ParseDecimal(text)
+}
+
+// InTx runs fn with a repository on one transaction, which only one run of the rule has at
+// a time.
+func (r *Repository) InTx(ctx context.Context, ruleID int64, fn func(tx pgx.Tx, repo *Repository) error) error {
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		repo := &Repository{pool: r.pool, queries: r.queries.WithTx(tx)}
+		if err := repo.queries.LockEliminationRule(ctx, ruleID); err != nil {
+			return err
+		}
+		return fn(tx, repo)
+	})
+}
+
+// Source returns the module and id under which the journal of a run was posted.
+func (r *Repository) Source(ctx context.Context, runID int64) (string, uuid.UUID, error) {
+	row, err := r.queries.EliminationSource(ctx, runID)
+	return row.SourceModule, uuid.UUID(row.SourceID.Bytes), err
+}
+
+// SetStatus changes the status of a run.
+func (r *Repository) SetStatus(ctx context.Context, id int64, status RunStatus) error {
+	return r.queries.SetRunStatus(ctx, sqlc.SetRunStatusParams{ID: id, Status: sqlc.EliminationRunStatus(status)})
 }
 
 // LookupAccountID resolves an account code to identifier.

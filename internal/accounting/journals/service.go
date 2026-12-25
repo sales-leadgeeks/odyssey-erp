@@ -283,7 +283,7 @@ func (s *Service) ReverseSourceInTx(ctx context.Context, dbtx pgx.Tx, in SourceR
 		}
 	}
 	return s.PostJournalInTx(ctx, dbtx, PostingInput{
-		CompanyID: company, PeriodID: in.PeriodID, Date: in.Date, Memo: defaultReversalMemo(in.Memo, original.Number), PostedBy: in.PostedBy,
+		CompanyID: company, Group: company == 0, PeriodID: in.PeriodID, Date: in.Date, Memo: defaultReversalMemo(in.Memo, original.Number), PostedBy: in.PostedBy,
 		SourceModule: reversalSourceModule(original), SourceID: reversalSourceID(original.ID), Lines: reverseLines(lines), reversal: true,
 	})
 }

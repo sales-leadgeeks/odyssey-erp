@@ -263,6 +263,12 @@ type Querier interface {
 	ElimLoadAccountingPeriod(ctx context.Context, id int64) (ElimLoadAccountingPeriodRow, error)
 	// Whether two companies keep their books in the same currency.
 	ElimOneCurrency(ctx context.Context, arg ElimOneCurrencyParams) (bool, error)
+	// What a company has on an account, debit less credit: within the period for revenue and
+	// expenses, else at its end. By the company of the lines, so that what was eliminated before
+	// is taken off.
+	EliminationBalance(ctx context.Context, arg EliminationBalanceParams) (string, error)
+	// Under which module and id the journal of a run was posted.
+	EliminationSource(ctx context.Context, id int64) (EliminationSourceRow, error)
 	EnqueueOutboxCommand(ctx context.Context, arg EnqueueOutboxCommandParams) (ConnectorOutboxCommand, error)
 	// A row to lock, so that two first movements of a product wait for each other.
 	EnsureBalance(ctx context.Context, arg EnsureBalanceParams) error
@@ -852,6 +858,8 @@ type Querier interface {
 	// archived meanwhile. The document is locked first, as when publishing.
 	LockDocumentVersionStatus(ctx context.Context, id int64) (LockDocumentVersionStatusRow, error)
 	LockDraftStockTake(ctx context.Context, id int64) (int64, error)
+	// One posting of a rule at a time: the balances have to include what another one took off.
+	LockEliminationRule(ctx context.Context, id int64) error
 	// Locks the return row before its credit-note check and status change.
 	LockReturnDeliveryOrder(ctx context.Context, id int64) (LockReturnDeliveryOrderRow, error)
 	// The shared first lock of every writer that guards a sales order's delivered
@@ -973,14 +981,13 @@ type Querier interface {
 	SetContractExpiryNotificationSent(ctx context.Context, id int64) error
 	SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) error
 	SetPOApproval(ctx context.Context, arg SetPOApprovalParams) error
+	SetRunStatus(ctx context.Context, arg SetRunStatusParams) error
 	SoftDeleteProduct(ctx context.Context, arg SoftDeleteProductParams) error
 	// A product links to a spare part when it belongs to the company or is shared
 	// (company_id NULL), the sales-plan rule.
 	SparePartProductVisible(ctx context.Context, arg SparePartProductVisibleParams) (bool, error)
 	// A warehouse links to a spare part when its branch belongs to the company.
 	SparePartWarehouseVisible(ctx context.Context, arg SparePartWarehouseVisibleParams) (bool, error)
-	// By the company of the lines, so that what was eliminated before is taken off.
-	SumAccountBalance(ctx context.Context, arg SumAccountBalanceParams) (float64, error)
 	SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error)
 	SupplierBelongsToCompany(ctx context.Context, arg SupplierBelongsToCompanyParams) (bool, error)
 	// =============================================================================
