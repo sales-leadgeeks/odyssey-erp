@@ -209,7 +209,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Q-20 | Stock-card and GRN PDFs always empty (`report/sample.go:225,261`) | done with the commit of this row: `TestPrintedStockCardAndReceipt` |
 | Q-21 | HR: leave has no retry, offboarding orphans approvals, delegation form behind the wrong permission, approved expenses reach no ledger, payslip mail can stall | todo |
 | Q-22 | Scheduled report emails contain relative links and no report (`jobs/report_schedule.go:46`) | doing: links use APP_BASE_URL 7378ff1; the mail still carries no report |
-| Q-23 | Navigation lacks ledger pages, reports, contracts, scorecards; `partials/nav.html` unused | todo |
+| Q-23 | Navigation lacked ledger pages, reports, contracts, scorecards; `partials/nav.html` unused | done with the commit of this row: `TestLinksLeadSomewhere` finds pages that nothing leads to. Contracts and scorecards have no pages yet (Phase 3) |
 | Q-24 | The API takes webhook subscriptions, but no module publishes an event (`internal/api/webhooks.go` `Publish` has no caller). Their secrets are encrypted with `SESSION_SECRET`, so a new one makes them unreadable; it should be `APP_MASTER_KEY`. Belongs to Phase 3, connectors | todo |
 | Q-25 | The portal shows invoices without a way to pay them online; staff send the link. Belongs to Phase 3, portal | todo |
 | Q-26 | `users.closed`, `users.reopened` and `users.renamed` act on an account in every company but are in the audit trail of the active one only (review of ed47c39, B6) | todo |

@@ -78,10 +78,11 @@
                 </div>
             </details>
 
-            <details class="sidebar-menu" data-sidebar-menu{{ if or (isActive .CurrentPath "/mrp/dispatch") (isActive .CurrentPath "/mrp/scheduling") (isActive .CurrentPath "/mrp/exceptions") (isActive .CurrentPath "/mrp/analytics") (isActive .CurrentPath "/mrp/quality") (isActive .CurrentPath "/mrp/wip-locations/manage") (isActive .CurrentPath "/mrp/decisions") (isActive .CurrentPath "/mrp/gates") }} open{{ end }}>
+            <details class="sidebar-menu" data-sidebar-menu{{ if or (isActive .CurrentPath "/mrp/dispatch") (isActive .CurrentPath "/mrp/boms") (isActive .CurrentPath "/mrp/scheduling") (isActive .CurrentPath "/mrp/exceptions") (isActive .CurrentPath "/mrp/analytics") (isActive .CurrentPath "/mrp/quality") (isActive .CurrentPath "/mrp/wip-locations/manage") (isActive .CurrentPath "/mrp/decisions") (isActive .CurrentPath "/mrp/gates") }} open{{ end }}>
                 <summary data-tooltip="Manufaktur"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8l-7 5V8l-7 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/></svg></span><span class="nav-item-text">Manufaktur (MRP)</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
                     <a href="/mrp/dispatch" class="nav-item{{ if isActive .CurrentPath "/mrp/dispatch" }} active{{ end }}" data-tooltip="Dispatch"><span class="nav-item-text">Dispatch Board</span></a>
+                    <a href="/mrp/boms" class="nav-item{{ if isActive .CurrentPath "/mrp/boms" }} active{{ end }}" data-tooltip="Bill of Materials"><span class="nav-item-text">Bill of Materials</span></a>
                     <a href="/mrp/scheduling" class="nav-item{{ if isActive .CurrentPath "/mrp/scheduling" }} active{{ end }}" data-tooltip="Scheduling"><span class="nav-item-text">Scheduling</span></a>
                     <a href="/mrp/exceptions" class="nav-item{{ if isActive .CurrentPath "/mrp/exceptions" }} active{{ end }}" data-tooltip="Exceptions"><span class="nav-item-text">Exception Workbench</span></a>
                     <a href="/mrp/quality" class="nav-item{{ if isActive .CurrentPath "/mrp/quality" }} active{{ end }}" data-tooltip="Quality"><span class="nav-item-text">Quality</span></a>
@@ -134,10 +135,11 @@
                 </div>
             </details>
 
-            <details class="sidebar-menu" data-sidebar-menu{{ if or (isActive .CurrentPath "/documents/library") (isActive .CurrentPath "/documents/categories") (isActive .CurrentPath "/documents/classifications") }} open{{ end }}>
+            <details class="sidebar-menu" data-sidebar-menu{{ if or (isActive .CurrentPath "/documents/library") (isActive .CurrentPath "/documents/search") (isActive .CurrentPath "/documents/categories") (isActive .CurrentPath "/documents/classifications") }} open{{ end }}>
                 <summary data-tooltip="Dokumen"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><span class="nav-item-text">Dokumen</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
                     <a href="/documents/library" class="nav-item{{ if isActive .CurrentPath "/documents/library" }} active{{ end }}" data-tooltip="Library"><span class="nav-item-text">Library</span></a>
+                    {{ if pathAllowed "/documents/search" }}<a href="/documents/search" class="nav-item{{ if isActive .CurrentPath "/documents/search" }} active{{ end }}" data-tooltip="Cari dokumen"><span class="nav-item-text">Cari dokumen</span></a>{{ end }}
                     <a href="/documents/categories" class="nav-item{{ if isActive .CurrentPath "/documents/categories" }} active{{ end }}" data-tooltip="Kategori"><span class="nav-item-text">Kategori</span></a>
                     <a href="/documents/classifications" class="nav-item{{ if isActive .CurrentPath "/documents/classifications" }} active{{ end }}" data-tooltip="Klasifikasi"><span class="nav-item-text">Klasifikasi</span></a>
                 </div>
@@ -148,6 +150,20 @@
 
             <span class="sidebar-section-title">Finance</span>
             <a href="/tax" class="nav-item{{ if isActive .CurrentPath "/tax" }} active{{ end }}" data-tooltip="Tax Compliance"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/></svg></span><span class="nav-item-text">Tax Compliance</span></a>
+            <details class="sidebar-menu" data-sidebar-menu{{ if or (isActive .CurrentPath "/accounting/gl") (isActive .CurrentPath "/accounting/journals") (isActive .CurrentPath "/accounting/coa") (isActive .CurrentPath "/accounting/trial-balance") (isActive .CurrentPath "/accounting/pnl") (isActive .CurrentPath "/accounting/balance-sheet") (isActive .CurrentPath "/accounting/fixed-assets") (isActive .CurrentPath "/accounting/fixed-assets/categories") (isActive .CurrentPath "/accounting/dimensions") }} open{{ end }}>
+                <summary data-tooltip="Pembukuan"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><span class="nav-item-text">Pembukuan</span><span class="sidebar-menu__arrow">⌄</span></summary>
+                <div class="sidebar-menu__items">
+                    <a href="/accounting/gl" class="nav-item{{ if isActive .CurrentPath "/accounting/gl" }} active{{ end }}" data-tooltip="Buku besar"><span class="nav-item-text">Buku besar</span></a>
+                    <a href="/accounting/journals" class="nav-item{{ if isActive .CurrentPath "/accounting/journals" }} active{{ end }}" data-tooltip="Jurnal"><span class="nav-item-text">Jurnal</span></a>
+                    <a href="/accounting/coa" class="nav-item{{ if isActive .CurrentPath "/accounting/coa" }} active{{ end }}" data-tooltip="Bagan akun"><span class="nav-item-text">Bagan akun</span></a>
+                    <a href="/accounting/trial-balance" class="nav-item{{ if isActive .CurrentPath "/accounting/trial-balance" }} active{{ end }}" data-tooltip="Neraca saldo"><span class="nav-item-text">Neraca saldo</span></a>
+                    <a href="/accounting/pnl" class="nav-item{{ if isActive .CurrentPath "/accounting/pnl" }} active{{ end }}" data-tooltip="Laba rugi"><span class="nav-item-text">Laba rugi</span></a>
+                    <a href="/accounting/balance-sheet" class="nav-item{{ if isActive .CurrentPath "/accounting/balance-sheet" }} active{{ end }}" data-tooltip="Neraca"><span class="nav-item-text">Neraca</span></a>
+                    <a href="/accounting/fixed-assets" class="nav-item{{ if isActive .CurrentPath "/accounting/fixed-assets" }} active{{ end }}" data-tooltip="Aset tetap"><span class="nav-item-text">Aset tetap</span></a>
+                    <a href="/accounting/fixed-assets/categories" class="nav-item{{ if isActive .CurrentPath "/accounting/fixed-assets/categories" }} active{{ end }}" data-tooltip="Kategori aset tetap"><span class="nav-item-text">Kategori aset tetap</span></a>
+                    <a href="/accounting/dimensions" class="nav-item{{ if isActive .CurrentPath "/accounting/dimensions" }} active{{ end }}" data-tooltip="Dimensi laporan"><span class="nav-item-text">Dimensi laporan</span></a>
+                </div>
+            </details>
             <details class="sidebar-menu" data-sidebar-menu{{ if or (isActive .CurrentPath "/accounting/periods") (isActive .CurrentPath "/finance/banking/accounts") (isActive .CurrentPath "/accounting/banks/statements") (isActive .CurrentPath "/accounting/cash-flow") (isActive .CurrentPath "/accounting/budget") (isActive .CurrentPath "/accounting/account-mappings") (isActive .CurrentPath "/accounting/exchange-rates") }} open{{ end }}>
                 <summary data-tooltip="Keuangan"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><span class="nav-item-text">Keuangan</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
@@ -160,11 +176,13 @@
                     <a href="/accounting/budget" class="nav-item{{ if isActive .CurrentPath "/accounting/budget" }} active{{ end }}" data-tooltip="Budget vs Actual"><span class="nav-item-text">Budget vs Actual</span></a>
                 </div>
             </details>
-            <details class="sidebar-menu" data-sidebar-menu{{ if or (isActive .CurrentPath "/finance/ap/invoices") (isActive .CurrentPath "/finance/ap/payments") (isActive .CurrentPath "/finance/ap/aging") (isActive .CurrentPath "/finance/ap/exceptions") }} open{{ end }}>
+            <details class="sidebar-menu" data-sidebar-menu{{ if or (isActive .CurrentPath "/finance/ap/invoices") (isActive .CurrentPath "/finance/ap/payments") (isActive .CurrentPath "/finance/ap/aging") (isActive .CurrentPath "/finance/ap/exceptions") (isActive .CurrentPath "/finance/ap/debit-notes") (isActive .CurrentPath "/finance/treasury/operations") }} open{{ end }}>
                 <summary data-tooltip="Accounts Payable"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/><polyline points="15 15 18 15 18 12"/></svg></span><span class="nav-item-text">Accounts Payable</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
                     <a href="/finance/ap/invoices" class="nav-item{{ if isActive .CurrentPath "/finance/ap/invoices" }} active{{ end }}" data-tooltip="AP Invoices"><span class="nav-item-text">AP Invoices</span></a>
                     <a href="/finance/ap/payments" class="nav-item{{ if isActive .CurrentPath "/finance/ap/payments" }} active{{ end }}" data-tooltip="AP Payments"><span class="nav-item-text">AP Payments</span></a>
+                    <a href="/finance/ap/debit-notes" class="nav-item{{ if isActive .CurrentPath "/finance/ap/debit-notes" }} active{{ end }}" data-tooltip="AP Debit Notes"><span class="nav-item-text">AP Debit Notes</span></a>
+                    {{ if pathAllowed "/finance/treasury/operations" }}<a href="/finance/treasury/operations" class="nav-item{{ if isActive .CurrentPath "/finance/treasury/operations" }} active{{ end }}" data-tooltip="Payment Operations"><span class="nav-item-text">Payment Operations</span></a>{{ end }}
                     <a href="/finance/ap/aging" class="nav-item{{ if isActive .CurrentPath "/finance/ap/aging" }} active{{ end }}" data-tooltip="AP Aging"><span class="nav-item-text">AP Aging Report</span></a>
                     {{ if pathAllowed "/finance/ap/exceptions" }}<a href="/finance/ap/exceptions" class="nav-item{{ if isActive .CurrentPath "/finance/ap/exceptions" }} active{{ end }}" data-tooltip="AP Exceptions"><span class="nav-item-text">AP Exceptions</span></a>{{ end }}
                 </div>

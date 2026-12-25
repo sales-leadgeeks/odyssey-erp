@@ -22,9 +22,19 @@ var assetURL = regexp.MustCompile(`(?:src|href)="(/static/[^"?#]+)`)
 // nullable text, 0xc000012345 a pointer, %!d a format that does not fit, 0001-01-01 no date.
 var rawValue = regexp.MustCompile(`>\s*\{[^{}<>"&]{0,80} (true|false)\}|0xc[0-9a-f]{9}|%![a-zA-Z(]|&lt;nil&gt;|map\[[^\]<]{0,40}\]|0001-01-01|01 Jan 0001|ZgotmplZ`)
 
+// sameAs holds addresses that serve a page which has another address in the menu.
+var sameAs = map[string]string{
+	"/analytics/kpi":     "/analytics",
+	"/finance/ap":        "/finance/ap/invoices",
+	"/finance/ar":        "/finance/ar/invoices",
+	"/finance/consol":    "/consol",
+	"/mrp/wip-locations": "/mrp/wip-locations/manage",
+}
+
 // TestLinksLeadSomewhere crawls every page as an administrator of the seeded
 // company, in each release profile, and follows what the pages offer: a link
-// has to open, a form has to have a route, a script or style has to exist.
+// has to open, a form has to have a route, a script or style has to exist, and something has to
+// lead to each page.
 func TestLinksLeadSomewhere(t *testing.T) { followLinks(t, releaseProfiles...) }
 
 // TestRealisticLinksLeadSomewhere opens the same pages with much more on them.
@@ -57,6 +67,7 @@ func followLinks(t *testing.T, profiles ...string) {
 				}
 			}
 			examples := map[string]int{}
+			pages, linked := map[string]bool{}, map[string]bool{}
 			dead := map[string]bool{}
 			report := func(format string, args ...any) { dead[fmt.Sprintf(format, args...)] = true }
 			posts := map[string]bool{}
@@ -84,6 +95,9 @@ func followLinks(t *testing.T, profiles ...string) {
 					continue
 				}
 				body := w.Body.String()
+				if page == "" && strings.Contains(body, `id="sidebar"`) {
+					pages[bare] = true
+				}
 				if n, tokens := strings.Count(strings.ToLower(body), `method="post"`), len(csrfInput.FindAllString(body, -1)); tokens < n {
 					report("%s has %d POST forms and %d tokens", shape, n, tokens)
 				}
@@ -94,6 +108,9 @@ func followLinks(t *testing.T, profiles ...string) {
 				for _, link := range links {
 					if !strings.HasPrefix(link, "/static/") && !strings.HasPrefix(link, "//") {
 						offer(link, bare)
+						if to := strings.FieldsFunc(link, func(r rune) bool { return r == '?' || r == '#' }); len(to) > 0 && to[0] != bare {
+							linked[strings.TrimSuffix(to[0], "/")] = true
+						}
 					}
 				}
 				for _, form := range forms {
@@ -119,6 +136,11 @@ func followLinks(t *testing.T, profiles ...string) {
 							report("%s loads %s -> %d", shape, m[1], code)
 						}
 					}
+				}
+			}
+			for page := range pages {
+				if page != "/" && !linked[strings.TrimSuffix(page, "/")] && sameAs[page] == "" {
+					report("nothing leads to %s", page)
 				}
 			}
 			var list []string

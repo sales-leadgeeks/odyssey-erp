@@ -70,6 +70,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A payroll run can be recorded as paid, which settles payroll payable, and one that is wrong can be
   reversed before that ([guide](guides/payroll.md#paying-and-correcting)). The cash forecast leaves out
   runs that were paid. Migration `000196`.
+- The menu has the general ledger, journals, chart of accounts, trial balance, profit and loss, balance
+  sheet, fixed assets, debit notes, bills of materials and the search in documents. Some of them could
+  only be opened by their address.
 - The PDFs of the stock card and of goods receipts, which were always empty, show the goods, for
   people who may see them on the page. The stock card shows the latest movements when there are more
   than it can hold, and says so; it showed the oldest.
