@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -146,12 +148,17 @@ func (h *Handler) handleCreateReorderRequests(w http.ResponseWriter, r *http.Req
 	http.Redirect(w, r, "/procurement/prs", http.StatusSeeOther)
 }
 
+// stockCardRows is how many movements the page shows, the latest.
+const stockCardRows = 500
+
 type stockCardPageData struct {
 	WarehouseID int64
 	ProductID   int64
 	From        string
 	To          string
 	Entries     []StockCardEntry
+	More        bool // there are earlier movements
+	PDF         string
 	Errors      map[string]string
 	AppEnv      string
 }
@@ -209,13 +216,19 @@ func (h *Handler) handleStockCard(w http.ResponseWriter, r *http.Request) {
 			var entries []StockCardEntry
 			err := h.usable(r, data.ProductID, data.WarehouseID)
 			if err == nil {
-				entries, err = h.service.GetStockCard(r.Context(), StockCardFilter{WarehouseID: data.WarehouseID, ProductID: data.ProductID, From: fromTime, To: toTime, Limit: 500})
+				entries, err = h.service.GetStockCard(r.Context(), StockCardFilter{WarehouseID: data.WarehouseID, ProductID: data.ProductID, From: fromTime, To: toTime, Limit: stockCardRows + 1})
+				if data.More = len(entries) > stockCardRows; data.More {
+					entries = entries[1:]
+				}
 			}
 			if err != nil {
 				data.Errors["general"] = shared.UserSafeMessage(err)
 				h.logger.Error("failed to get stock card", slog.Any("error", err))
 			} else {
 				data.Entries = entries
+				if granted, _ := h.rbac.Granted(r); slices.Contains(granted, shared.PermReportView) {
+					data.PDF = "/report/stock-card/pdf?" + url.Values{"warehouse_id": {strconv.FormatInt(data.WarehouseID, 10)}, "product_id": {strconv.FormatInt(data.ProductID, 10)}, "from": {data.From}, "to": {data.To}}.Encode()
+				}
 				h.logger.Info("got stock card",
 					slog.Int("count", len(entries)),
 					slog.Int64("warehouse_id", data.WarehouseID),

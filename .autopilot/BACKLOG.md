@@ -201,7 +201,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Q-17 | Payroll: run stuck in APPROVAL, no UI or service for periods, policies, mappings; annual PPh 21 reconciliation unwired | todo |
 | Q-18 | Users: no edit, deactivate, reset or role change; no role-permission page | done: `/access/users`, `/access/roles` |
 | Q-19 | Mock pages: home, `/documents/workspace`, `/wms/operations`, `/projects/gantt`, `/cmms/dashboard`, `/qms/dashboard`, `/mrp/quality` | todo |
-| Q-20 | Stock-card and GRN PDFs always empty (`report/sample.go:225,261`) | todo |
+| Q-20 | Stock-card and GRN PDFs always empty (`report/sample.go:225,261`) | done with the commit of this row: `TestPrintedStockCardAndReceipt` |
 | Q-21 | HR: leave has no retry, offboarding orphans approvals, delegation form behind the wrong permission, approved expenses reach no ledger, payslip mail can stall | todo |
 | Q-22 | Scheduled report emails contain relative links and no report (`jobs/report_schedule.go:46`) | doing: links use APP_BASE_URL 7378ff1; the mail still carries no report |
 | Q-23 | Navigation lacks ledger pages, reports, contracts, scorecards; `partials/nav.html` unused | todo |

@@ -57,6 +57,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Sales at the till can be reported for VAT in total, which a company says with its tax
   identity ([guide](guides/tax-compliance.md#sales-at-the-till)). Until it does, its tax periods
   with such sales cannot be locked, as before.
+- The PDFs of the stock card and of goods receipts, which were always empty, show the goods, for
+  people who may see them on the page. The stock card shows the latest movements when there are more
+  than it can hold, and says so; it showed the oldest.
 - Projects have pages for tasks, members, milestones, schedule and hours. Migration
   `000171` adds `projects.time` for booking own hours; give it to the roles of those who
   only work on projects. Nobody approves their own hours.

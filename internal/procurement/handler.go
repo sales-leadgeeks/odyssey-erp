@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 
@@ -357,6 +358,7 @@ func (h *Handler) grnPage(w http.ResponseWriter, r *http.Request, problem string
 		"GRN": doc.GRN, "Lines": doc.Lines, "Supplier": doc.Supplier, "Warehouse": doc.Warehouse, "PONumber": doc.PONumber,
 		"Currency": doc.Currency, "Rate": doc.Rate, "Problem": problem,
 		"CanPost": doc.GRN.Status == GRNStatusDraft && slices.Contains(granted, "procurement.edit"), "CanCancel": h.details,
+		"PDF":       map[bool]string{true: "/report/grn/pdf?" + url.Values{"number": {doc.GRN.Number}}.Encode()}[slices.Contains(granted, shared.PermReportView)],
 		"CanReturn": h.details && doc.GRN.Status == GRNStatusPosted && doc.GRN.CompanyID != 0 && len(doc.Lines) > 0 && slices.Contains(granted, "procurement.edit"), "Returns": h.returnsOf(r, companyID, id),
 	}, status)
 }

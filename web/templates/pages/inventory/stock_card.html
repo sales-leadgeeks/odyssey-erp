@@ -62,6 +62,8 @@
         </div>
         {{ end }}
 
+        {{ if .Data.More }}<p class="text-muted">Hanya 500 pergerakan terakhir; persempit tanggalnya untuk yang lebih lama. / Only the last 500 movements; narrow the dates for earlier ones.</p>{{ end }}
+        {{ if .Data.PDF }}<p class="mb-4"><a href="{{ .Data.PDF }}" class="btn btn--secondary" target="_blank" rel="noopener">PDF</a></p>{{ end }}
         <!-- Results Table -->
         <div class="card p-0 overflow-hidden" data-component="datatable">
             <div class="table-wrap">

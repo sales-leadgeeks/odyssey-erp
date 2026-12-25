@@ -668,6 +668,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	payrollProcessor := payroll.NewPayslipProcessor(payrollRepo, reportClient, nil)
 	payrollHandler := payroll.NewHandler(logger, payrollService, payrollProcessor, templates, csrfManager, rbacMiddleware)
 	reportHandler := report.NewHandler(reportClient, logger)
+	reportHandler.SetDocuments(reportDocuments{pool: dbpool, stock: inventoryService, receipts: procurementService})
 	creditNotePDF, err := ar.NewCreditNotePDFRenderer(reportClient)
 	if err != nil {
 		return nil, nil, fmt.Errorf("init AR credit note PDF renderer: %w", err)

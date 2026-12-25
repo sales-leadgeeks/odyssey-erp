@@ -1126,7 +1126,9 @@ func NewRouter(params RouterParams) http.Handler {
 		delivery.MountRoutes(r, params.Pool, params.Logger, params.Templates, params.CSRFManager, params.RBACMiddleware, params.InventoryService)
 	})
 	if params.ReportHandler != nil {
-		r.With(requireActiveCompany, params.scoped, params.RBACMiddleware.RequireAny(shared.PermReportView)).Route("/report", params.ReportHandler.MountRoutes)
+		r.With(requireActiveCompany, params.scoped, params.RBACMiddleware.RequireAny(shared.PermReportView)).Route("/report", func(r chi.Router) {
+			params.ReportHandler.MountRoutes(r, params.RBACMiddleware.RequireAny)
+		})
 	}
 	if params.ConsolHandler != nil {
 		r.Group(func(r chi.Router) {

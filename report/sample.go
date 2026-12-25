@@ -2,6 +2,8 @@ package report
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"html/template"
 	"log/slog"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 	"github.com/odyssey-erp/odyssey-erp/web"
 )
@@ -21,6 +24,7 @@ type Handler struct {
 	client    *Client
 	logger    *slog.Logger
 	templates *template.Template
+	documents Documents
 }
 
 // NewHandler creates a report handler.
@@ -95,12 +99,16 @@ func NewHandler(client *Client, logger *slog.Logger) *Handler {
 	return &Handler{client: client, logger: logger, templates: tpl}
 }
 
-// MountRoutes registers report routes.
-func (h *Handler) MountRoutes(r chi.Router) {
+// SetDocuments connects the printed documents to their modules.
+func (h *Handler) SetDocuments(documents Documents) { h.documents = documents }
+
+// MountRoutes registers report routes. A printed document needs the permission to see it, which
+// allow checks.
+func (h *Handler) MountRoutes(r chi.Router, allow func(permissions ...string) func(http.Handler) http.Handler) {
 	r.Get("/ping", h.ping)
 	r.Post("/sample", h.sample)
-	r.Get("/stock-card/pdf", h.stockCardPDF)
-	r.Get("/grn/pdf", h.grnPDF)
+	r.With(allow("inventory.view")).Get("/stock-card/pdf", h.stockCardPDF)
+	r.With(allow("procurement.view")).Get("/grn/pdf", h.grnPDF)
 }
 
 func (h *Handler) ping(w http.ResponseWriter, r *http.Request) {
@@ -203,75 +211,86 @@ func (h *Handler) sample(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(pdf)
 }
 
+// Documents reads what the printed documents show.
+type Documents interface {
+	// StockCard returns the movements of a product in a warehouse of a company, the latest at the
+	// end, shared.ErrNotFound when the company has no such warehouse or product.
+	StockCard(ctx context.Context, companyID, warehouseID, productID int64, from, to time.Time) (StockCard, error)
+	// Receipt returns a goods receipt of a company by its number, or shared.ErrNotFound.
+	Receipt(ctx context.Context, companyID int64, number string) (Receipt, error)
+}
+
+// StockCard is what a stock card shows.
+type StockCard struct {
+	Company, Warehouse, Product string
+	From, To                    time.Time
+	Entries                     []StockEntry
+	More                        bool // there are earlier movements that are not shown
+}
+
+// StockEntry is a movement on a stock card.
+type StockEntry struct {
+	Code, Type, Note                    string
+	PostedAt                            time.Time
+	QtyIn, QtyOut, BalanceQty, UnitCost float64
+}
+
+// Receipt is what a goods receipt shows. Quantities and costs are texts, as on its page.
+type Receipt struct {
+	Company, Number, Status, Supplier, Warehouse, Order, Currency, Note string
+	ReceivedAt                                                          time.Time
+	Lines                                                               []ReceiptLine
+}
+
+// ReceiptLine is an item of a goods receipt.
+type ReceiptLine struct{ Product, Quantity, UnitCost string }
+
 func (h *Handler) stockCardPDF(w http.ResponseWriter, r *http.Request) {
-	if h.templates == nil {
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+	q := r.URL.Query()
+	warehouseID, _ := strconv.ParseInt(q.Get("warehouse_id"), 10, 64)
+	productID, _ := strconv.ParseInt(q.Get("product_id"), 10, 64)
+	from, fromErr := shared.DayOr(q.Get("from"), time.Time{})
+	to, toErr := shared.DayOr(q.Get("to"), time.Time{})
+	if err := errors.Join(fromErr, toErr); err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, shared.UserSafeMessage(shared.ErrInvalidDay))
 		return
 	}
-	warehouseID, _ := strconv.ParseInt(r.URL.Query().Get("warehouse_id"), 10, 64)
-	productID, _ := strconv.ParseInt(r.URL.Query().Get("product_id"), 10, 64)
-	data := struct {
-		WarehouseID int64
-		ProductID   int64
-		Entries     []struct {
-			TxCode     string
-			TxType     string
-			PostedAt   time.Time
-			QtyIn      float64
-			QtyOut     float64
-			BalanceQty float64
-			UnitCost   float64
-		}
-	}{WarehouseID: warehouseID, ProductID: productID, Entries: nil}
-	buf := &bytes.Buffer{}
-	if err := h.templates.ExecuteTemplate(buf, "reports/stock_card_pdf.html", view.TemplateData{Data: data}); err != nil {
-		h.logger.Error("render stock card report", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-	pdf, err := h.client.RenderHTML(r.Context(), buf.String())
-	if err != nil {
-		h.logger.Error("render stock card pdf", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
-		return
-	}
-	w.Header().Set("Content-Type", "application/pdf")
-	w.Header().Set("Content-Disposition", "inline; filename=stock-card.pdf")
-	_, _ = w.Write(pdf)
+	company, _ := shared.CompanyIDFromContext(r.Context())
+	card, err := h.documents.StockCard(r.Context(), company, warehouseID, productID, from, to)
+	h.print(w, r, "stock_card_pdf.html", "stock-card.pdf", card, err)
 }
 
 func (h *Handler) grnPDF(w http.ResponseWriter, r *http.Request) {
-	if h.templates == nil {
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+	company, _ := shared.CompanyIDFromContext(r.Context())
+	receipt, err := h.documents.Receipt(r.Context(), company, strings.TrimSpace(r.URL.Query().Get("number")))
+	h.print(w, r, "grn_pdf.html", "grn.pdf", receipt, err)
+}
+
+// print answers with a document, or says why there is none.
+func (h *Handler) print(w http.ResponseWriter, r *http.Request, template, file string, document any, err error) {
+	if errors.Is(err, shared.ErrNotFound) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
 		return
 	}
-	number := r.URL.Query().Get("number")
-	supplierID, _ := strconv.ParseInt(r.URL.Query().Get("supplier_id"), 10, 64)
-	warehouseID, _ := strconv.ParseInt(r.URL.Query().Get("warehouse_id"), 10, 64)
-	data := struct {
-		Number      string
-		SupplierID  int64
-		WarehouseID int64
-		ReceivedAt  time.Time
-		Lines       []struct {
-			ProductID int64
-			Qty       float64
-			UnitCost  float64
-		}
-	}{Number: number, SupplierID: supplierID, WarehouseID: warehouseID, Lines: nil}
 	buf := &bytes.Buffer{}
-	if err := h.templates.ExecuteTemplate(buf, "reports/grn_pdf.html", view.TemplateData{Data: data}); err != nil {
-		h.logger.Error("render grn report", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+	if err == nil && h.templates == nil {
+		err = errors.New("report: templates are missing")
+	}
+	if err == nil {
+		err = h.templates.ExecuteTemplate(buf, "reports/"+template, view.TemplateData{Data: document})
+	}
+	if err != nil {
+		h.logger.Error("prepare report", slog.String("report", file), slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 		return
 	}
 	pdf, err := h.client.RenderHTML(r.Context(), buf.String())
 	if err != nil {
-		h.logger.Error("render grn pdf", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
+		h.logger.Error("render report", slog.String("report", file), slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusBadGateway, "")
 		return
 	}
 	w.Header().Set("Content-Type", "application/pdf")
-	w.Header().Set("Content-Disposition", "inline; filename=grn.pdf")
+	w.Header().Set("Content-Disposition", "inline; filename="+file)
 	_, _ = w.Write(pdf)
 }

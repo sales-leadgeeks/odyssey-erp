@@ -1,34 +1,19 @@
-{{ define "reports/grn_pdf.html" }}
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <title>Goods Receipt</title>
-    <style>
-    body { font-family: Arial, sans-serif; font-size: 12px; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { border: 1px solid #000; padding: 4px; }
-    </style>
-</head>
+{{ define "reports/grn_pdf.html" }}<!DOCTYPE html>
+<html lang="id">
+<head><meta charset="utf-8"><title>Penerimaan barang / Goods receipt</title><style>body{font-family:Arial,sans-serif;font-size:12px;color:#111;margin:32px}h1{font-size:20px;margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border-bottom:1px solid #bbb;padding:5px;text-align:left}thead{display:table-header-group}tr{break-inside:avoid}dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;margin:8px 0}dt{color:#555}dd{margin:0}.num{text-align:right;white-space:nowrap}</style></head>
 <body>
-<h1 id="grn-report-title">GRN {{ .Data.Number }}</h1>
-<p>Supplier: {{ .Data.SupplierID }} · Warehouse: {{ .Data.WarehouseID }} · Received: {{ formatDate .Data.ReceivedAt }}</p>
+{{ with .Data }}
+<h1 id="grn-report-title">Penerimaan barang / Goods receipt</h1>
+<p><strong>{{ .Number }}</strong></p>
+<p>{{ .Company }} · {{ .Warehouse }}</p>
+<dl><dt>Pemasok / Supplier</dt><dd>{{ .Supplier }}</dd><dt>PO</dt><dd>{{ or .Order "—" }}</dd><dt>Diterima / Received</dt><dd>{{ formatDate .ReceivedAt }}</dd><dt>Status</dt><dd>{{ .Status }}</dd>{{ with .Note }}<dt>Catatan / Note</dt><dd>{{ . }}</dd>{{ end }}</dl>
 <table class="table" aria-labelledby="grn-report-title">
-    <thead>
-    <tr><th>Product</th><th>Qty</th><th>Unit Cost</th></tr>
-    </thead>
+    <thead><tr><th>Produk / Product</th><th class="num">Jumlah / Quantity</th><th class="num">Biaya satuan / Unit cost{{ with .Currency }} <span>({{ . }})</span>{{ end }}</th></tr></thead>
     <tbody>
-    {{ range .Data.Lines }}
-    <tr>
-        <td>{{ .ProductID }}</td>
-        <td>{{ printf "%.4f" .Qty }}</td>
-        <td>{{ printf "%.2f" .UnitCost }}</td>
-    </tr>
-    {{ else }}
-    <tr><td colspan="3">No lines.</td></tr>
-    {{ end }}
+    {{ range .Lines }}<tr><td>{{ .Product }}</td><td class="num">{{ .Quantity }}</td><td class="num">{{ .UnitCost }}</td></tr>
+    {{ else }}<tr><td colspan="3">Belum ada barang / No lines</td></tr>{{ end }}
     </tbody>
 </table>
-</body>
-</html>
 {{ end }}
+</body>
+</html>{{ end }}

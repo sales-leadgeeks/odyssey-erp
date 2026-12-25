@@ -52,8 +52,10 @@ Menjamin alur pengadaan PR → PO → GRN → AP berjalan konsisten, terdokument
    - Jika jumlah bayar ≥ total invoice maka status diubah menjadi `PAID`.
 
 6. **Laporan PDF**
-   - Stock card: `GET /report/stock-card/pdf?warehouse_id=...&product_id=...`.
-   - GRN: `GET /report/grn/pdf?number=...`.
+   - Tombol **PDF** di halaman kartu stok dan di halaman penerimaan. Perlu izin `report.view`
+     selain izin halamannya. Kartu stok memuat paling banyak 2.000 pergerakan terakhir.
+   - Langsung: `GET /report/stock-card/pdf?warehouse_id=...&product_id=...&from=...&to=...` dan
+     `GET /report/grn/pdf?number=...`.
 
 ## RFQ sourcing foundation
 

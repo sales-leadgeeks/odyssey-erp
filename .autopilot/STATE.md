@@ -7,7 +7,7 @@ STATUS: RUNNING
 - **Next:** payroll (Q-17); then the rest of Phase 1 in the backlog. Rest of Q-13 (pages for retention, legal holds and disposal) and S-05 (single sign-on, decision 49) are open as well.
 - **Migrations:** the next free number is 000194. None from 000147 on has been released, so they may still change.
 - **Last green gates:**
-  - At the commit of this file: unit tests, 706 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
+  - At the commit of this file: unit tests, 707 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
   - `.autopilot/live.sh`: at `a53f101` migrations up, down to 000146 and up to 000192, seeds twice, `v0.10-core` 501, `v0.11-finance` 612 and `full` 684 route checks.
 - **Open reviews:** tax records of the till (`c65aafe`, migration 000193), and whether the commit of this file answers the review of unused money (`a53f101`). Everything before is approved, or its findings are fixed or in the backlog (L-27, L-28, F-76, F-77).
 - **Not run on the latest commits:** race tests, `pdf-release-check`, `production-build-check` as one command, PostgreSQL 17, an upgrade from 000124 with data, CI (it does not run for this branch).

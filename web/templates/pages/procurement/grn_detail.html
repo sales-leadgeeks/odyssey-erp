@@ -10,6 +10,7 @@
         </div>
         <div class="page-header__actions">
             <a href="/procurement/grns" class="btn btn--secondary">Kembali / Back</a>
+            {{ if .Data.PDF }}<a href="{{ .Data.PDF }}" class="btn btn--secondary" target="_blank" rel="noopener">PDF</a>{{ end }}
             {{ if .Data.CanReturn }}<a href="/procurement/grns/{{ $grn.ID }}/return" class="btn btn--secondary">Kembalikan barang / Return goods</a>{{ end }}
             {{ if .Data.CanPost }}
             {{ if .Data.CanCancel }}

@@ -102,13 +102,16 @@ func (q *Queries) GetStockBalance(ctx context.Context, arg GetStockBalanceParams
 
 const getStockCard = `-- name: GetStockCard :many
 SELECT tx_code, tx_type, posted_at, qty_in, qty_out, balance_qty, unit_cost, balance_cost, note
-FROM inventory_cards
-WHERE warehouse_id = $1 
-  AND product_id = $2 
-  AND posted_at >= COALESCE($4::timestamptz, '-infinity') 
-  AND posted_at <= COALESCE($5::timestamptz, 'infinity')
+FROM (
+    SELECT id, warehouse_id, product_id, tx_id, tx_code, tx_type, qty_in, qty_out, balance_qty, unit_cost, balance_cost, posted_at, note, created_at FROM inventory_cards
+    WHERE warehouse_id = $1
+      AND product_id = $2
+      AND posted_at >= COALESCE($4::timestamptz, '-infinity')
+      AND posted_at <= COALESCE($5::timestamptz, 'infinity')
+    ORDER BY posted_at DESC, id DESC
+    LIMIT $3
+) latest
 ORDER BY posted_at ASC, id ASC
-LIMIT $3
 `
 
 type GetStockCardParams struct {
@@ -131,6 +134,7 @@ type GetStockCardRow struct {
 	Note        string             `json:"note"`
 }
 
+// The latest movements, the last one at the end.
 func (q *Queries) GetStockCard(ctx context.Context, arg GetStockCardParams) ([]GetStockCardRow, error) {
 	rows, err := q.db.Query(ctx, getStockCard,
 		arg.WarehouseID,

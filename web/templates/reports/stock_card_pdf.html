@@ -1,38 +1,18 @@
-{{ define "reports/stock_card_pdf.html" }}
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <title>Stock Card Report</title>
-    <style>
-    body { font-family: Arial, sans-serif; font-size: 12px; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { border: 1px solid #000; padding: 4px; }
-    </style>
-</head>
+{{ define "reports/stock_card_pdf.html" }}<!DOCTYPE html>
+<html lang="id">
+<head><meta charset="utf-8"><title>Kartu stok / Stock card</title><style>body{font-family:Arial,sans-serif;font-size:12px;color:#111;margin:32px}h1{font-size:20px;margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border-bottom:1px solid #bbb;padding:5px;text-align:left}thead{display:table-header-group}tr{break-inside:avoid}.num{text-align:right;white-space:nowrap}</style></head>
 <body>
-<h1 id="stock-card-report-title">Stock Card</h1>
-<p>Warehouse: {{ .Data.WarehouseID }} · Product: {{ .Data.ProductID }}</p>
+{{ with .Data }}
+<h1 id="stock-card-report-title">Kartu stok / Stock card</h1>
+<p>{{ .Company }} · {{ .Warehouse }}<br>{{ .Product }}<br>{{ with formatDate .From }}{{ . }}{{ else }}…{{ end }} – {{ with formatDate .To }}{{ . }}{{ else }}{{ formatDate now }}{{ end }}</p>
+{{ if .More }}<p>Hanya pergerakan terakhir; persempit tanggalnya untuk yang lebih lama. / Only the last movements; narrow the dates for earlier ones.</p>{{ end }}
 <table class="table" aria-labelledby="stock-card-report-title">
-    <thead>
-    <tr><th>Date</th><th>Code</th><th>Type</th><th>In</th><th>Out</th><th>Balance</th><th>Cost</th></tr>
-    </thead>
+    <thead><tr><th>Tanggal / Date</th><th>Kode / Code</th><th>Catatan / Note</th><th class="num">Masuk / In</th><th class="num">Keluar / Out</th><th class="num">Saldo / Balance</th><th class="num">Biaya / Cost</th></tr></thead>
     <tbody>
-    {{ range .Data.Entries }}
-    <tr>
-        <td>{{ formatDate .PostedAt }}</td>
-        <td>{{ .TxCode }}</td>
-        <td>{{ .TxType }}</td>
-        <td>{{ printf "%.4f" .QtyIn }}</td>
-        <td>{{ printf "%.4f" .QtyOut }}</td>
-        <td>{{ printf "%.4f" .BalanceQty }}</td>
-        <td>{{ printf "%.2f" .UnitCost }}</td>
-    </tr>
-    {{ else }}
-    <tr><td colspan="7">No data available</td></tr>
-    {{ end }}
+    {{ range .Entries }}<tr><td>{{ formatDate .PostedAt }}</td><td>{{ .Code }}</td><td>{{ .Note }}</td><td class="num">{{ formatQty .QtyIn }}</td><td class="num">{{ formatQty .QtyOut }}</td><td class="num">{{ formatQty .BalanceQty }}</td><td class="num">{{ formatDecimal .UnitCost }}</td></tr>
+    {{ else }}<tr><td colspan="7">Tidak ada pergerakan / No movements</td></tr>{{ end }}
     </tbody>
 </table>
-</body>
-</html>
 {{ end }}
+</body>
+</html>{{ end }}

@@ -1,12 +1,16 @@
 -- name: GetStockCard :many
+-- The latest movements, the last one at the end.
 SELECT tx_code, tx_type, posted_at, qty_in, qty_out, balance_qty, unit_cost, balance_cost, note
-FROM inventory_cards
-WHERE warehouse_id = $1 
-  AND product_id = $2 
-  AND posted_at >= COALESCE(sqlc.narg('from_date')::timestamptz, '-infinity') 
-  AND posted_at <= COALESCE(sqlc.narg('to_date')::timestamptz, 'infinity')
-ORDER BY posted_at ASC, id ASC
-LIMIT $3;
+FROM (
+    SELECT * FROM inventory_cards
+    WHERE warehouse_id = $1
+      AND product_id = $2
+      AND posted_at >= COALESCE(sqlc.narg('from_date')::timestamptz, '-infinity')
+      AND posted_at <= COALESCE(sqlc.narg('to_date')::timestamptz, 'infinity')
+    ORDER BY posted_at DESC, id DESC
+    LIMIT $3
+) latest
+ORDER BY posted_at ASC, id ASC;
 
 -- name: InsertTransaction :one
 INSERT INTO inventory_tx (
