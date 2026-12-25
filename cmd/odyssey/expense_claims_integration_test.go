@@ -34,7 +34,7 @@ func TestExpenseClaimsArePostedAndPaid(t *testing.T) {
 	}
 	head := hire("Chief", chief, nil)
 	hire("Worker", worker, head)
-	hire("Cashier", cashier, head)
+	cashierRecord := hire("Cashier", cashier, head)
 	f.exec(`INSERT INTO approval_policies(name,module,company_id,created_by) VALUES('claims','EXPENSE',$1,$2)`, f.company, chief)
 	f.exec(`INSERT INTO approval_policy_steps(policy_id,step_order,name,approver_user_id) SELECT id,1,'one',$2 FROM approval_policies WHERE company_id=$1 AND module='EXPENSE'`, f.company, chief)
 	boss, me, pay, clerk, stranger := f.signIn("chief"), f.signIn("worker"), f.signIn("cashier"), f.signIn("clerk"), f.signIn("stranger")
@@ -101,7 +101,12 @@ func TestExpenseClaimsArePostedAndPaid(t *testing.T) {
 		return form
 	}
 	tell(pay, page, payment(lunch, own), "Somebody else has to post and pay your own claim")
-	tell(pay, page, payment(), "Choose the claims to pay")
+	f.exec(`UPDATE hr_expense_claims SET posted_on=CURRENT_DATE,payable_account_id=$2 WHERE id=$1`, own, owed)
+	f.exec(`UPDATE hr_employees SET user_id=NULL WHERE id=$1`, cashierRecord)
+	tell(pay, page, payment(own), "Somebody else has to post and pay your own claim")
+	f.exec(`UPDATE hr_employees SET user_id=$2 WHERE id=$1`, cashierRecord, cashier)
+	f.exec(`UPDATE hr_expense_claims SET posted_on=NULL,payable_account_id=NULL WHERE id=$1 AND posting=0`, own)
+	tell(pay, page, payment(), "Choose the claims")
 	stranger.do(http.MethodPost, page, payment(lunch), nil)
 	require.Zero(t, f.id(`SELECT COUNT(*) FROM expense_payments p JOIN bank_accounts b ON b.id=p.bank_account_id WHERE b.id=$1`, bank))
 	f.atOnce("cashier", page, payment(early, lunch))
@@ -131,7 +136,39 @@ func TestExpenseClaimsArePostedAndPaid(t *testing.T) {
 	approve(late)
 	require.False(t, posted(late))
 	tell(pay, fmt.Sprintf("/hr/expenses/%d/post", late), url.Values{"account_id": {fmt.Sprint(meals)}, "day": {today}}, "No accounting period is open for")
-	for _, action := range []string{"EXPENSE_POSTED", "EXPENSE_PAID", "EXPENSE_PAYMENT_UNDONE", "EXPENSE_WITHDRAWN", "EXPENSE_SETTINGS"} {
+
+	// Claims from before: those that were paid another way get no entry, and do not hide the others.
+	f.exec(`INSERT INTO hr_expense_claims(company_id,employee_id,claim_date,category,amount,status,decided_at) SELECT $1,$2,'2020-01-05','Lama',10,'APPROVED','2020-01-06' FROM generate_series(1,60)`, f.company, cashierRecord)
+	require.Contains(t, pay.do(http.MethodGet, page, nil, nil).Body.String(), "50 of 61 shown")
+	old := f.id(`SELECT MIN(id) FROM hr_expense_claims WHERE company_id=$1 AND category='Lama'`, f.company)
+	before := f.id(`SELECT COUNT(*) FROM journal_entries WHERE company_id=$1`, f.company)
+	tell(pay, "/hr/expenses/settle", url.Values{"claim": {fmt.Sprint(old)}}, "Say why")
+	tell(pay, "/hr/expenses/settle", url.Values{"reason": {"cash"}}, "Choose the claims")
+	stranger.do(http.MethodPost, "/hr/expenses/settle", url.Values{"claim": {fmt.Sprint(old)}, "until": {today}, "reason": {"cash"}}, nil)
+	settled := func() int64 {
+		return f.id(`SELECT COUNT(*) FROM hr_expense_claims WHERE company_id=$1 AND settled_on IS NOT NULL`, f.company)
+	}
+	require.Zero(t, settled())
+	tell(pay, "/hr/expenses/settle", url.Values{"claim": {fmt.Sprint(old)}, "reason": {"cash"}}, "marked as paid")
+	require.EqualValues(t, 1, settled())
+	tell(pay, fmt.Sprintf("/hr/expenses/%d/post", old), url.Values{"account_id": {fmt.Sprint(meals)}, "day": {today}}, "The state of this claim has changed")
+	tell(pay, "/hr/expenses/settle", url.Values{"until": {"2020-01-06"}, "reason": {"with the salary"}}, "marked as paid")
+	require.EqualValues(t, 60, settled())
+	require.Equal(t, before, f.id(`SELECT COUNT(*) FROM journal_entries WHERE company_id=$1`, f.company))
+	require.Contains(t, pay.do(http.MethodGet, "/portal/employee/expenses", nil, nil).Body.String(), `"category":"Lama","description":"","amount":"10.00","currency":"IDR","document_id":null,"status":"PAID"`)
+
+	// A category whose account is gone can be hidden, and rupiah is not written into books in dollars.
+	f.exec(`UPDATE accounts SET is_active=FALSE WHERE id=$1`, meals)
+	tell(pay, "/hr/expenses/categories", url.Values{"name": {"Makan"}, "account_id": {fmt.Sprint(meals)}, "active": {"false"}}, "The category was saved")
+	f.exec(`UPDATE accounts SET is_active=FALSE WHERE id=$1`, owed)
+	require.Contains(t, pay.do(http.MethodGet, page, nil, nil).Body.String(), "Nothing is posted before that")
+	f.exec(`UPDATE accounts SET is_active=TRUE WHERE id=$1`, owed)
+	f.exec(`UPDATE companies SET base_currency='USD' WHERE id=$1`, f.company)
+	tell(pay, "/hr/expenses/settings", url.Values{"payable_account_id": {fmt.Sprint(owed)}}, "books kept in rupiah")
+	tell(pay, fmt.Sprintf("/hr/expenses/%d/post", late), url.Values{"account_id": {fmt.Sprint(travel)}, "day": {today}}, "books kept in rupiah")
+
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action='EXPENSE_SETTINGS' AND entity='hr_expense_claim' AND company_id=$1`, f.company), "settings are not the history of a claim")
+	for _, action := range []string{"EXPENSE_SETTLED", "EXPENSE_POSTED", "EXPENSE_PAID", "EXPENSE_PAYMENT_UNDONE", "EXPENSE_WITHDRAWN", "EXPENSE_SETTINGS"} {
 		require.NotZero(t, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action=$1 AND company_id=$2 AND actor_id=$3`, action, f.company, cashier), action)
 	}
 }

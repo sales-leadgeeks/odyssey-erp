@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ type HandlerService interface {
 	SaveCategory(ctx context.Context, companyID, actorID int64, name string, accountID int64, active bool) error
 	Post(ctx context.Context, companyID, claimID, actorID, accountID int64, day time.Time) error
 	Withdraw(ctx context.Context, companyID, claimID, actorID int64, reason string) error
+	Settle(ctx context.Context, companyID, actorID int64, claims []int64, until time.Time, reason string) (int, error)
 	Pay(ctx context.Context, companyID, actorID, bankAccountID int64, claims []int64, day time.Time) error
 	UndoPayment(ctx context.Context, companyID, paymentID, actorID int64, reason string) error
 }
@@ -58,22 +60,26 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermHRExpensePay))
 		r.Get("/payments", h.books)
 		r.Post("/payments", h.act("Pembayaran dicatat / The payment was recorded", func(ctx context.Context, a action) error {
-			return h.service.Pay(ctx, a.company, a.user, a.number("bank_account_id"), a.claims(), a.day("day"))
+			return h.service.Pay(ctx, a.company, a.user, number(a.r.PostFormValue("bank_account_id")), a.claims(), a.day("day"))
 		}))
 		r.Post("/payments/{id}/undo", h.act("Pembayaran dibatalkan / The payment was undone", func(ctx context.Context, a action) error {
 			return h.service.UndoPayment(ctx, a.company, a.id, a.user, a.r.PostFormValue("reason"))
 		}))
 		r.Post("/{id}/post", h.act("Klaim dicatat di pembukuan / The claim was posted", func(ctx context.Context, a action) error {
-			return h.service.Post(ctx, a.company, a.id, a.user, a.number("account_id"), a.day("day"))
+			return h.service.Post(ctx, a.company, a.id, a.user, number(a.r.PostFormValue("account_id")), a.day("day"))
 		}))
 		r.Post("/{id}/withdraw", h.act("Klaim ditarik / The claim was withdrawn", func(ctx context.Context, a action) error {
 			return h.service.Withdraw(ctx, a.company, a.id, a.user, a.r.PostFormValue("reason"))
 		}))
+		r.Post("/settle", h.act("Klaim ditandai sudah dibayar / The claims were marked as paid", func(ctx context.Context, a action) error {
+			_, err := h.service.Settle(ctx, a.company, a.user, a.claims(), a.day("until"), a.r.PostFormValue("reason"))
+			return err
+		}))
 		r.Post("/settings", h.act("Pengaturan disimpan / The settings were saved", func(ctx context.Context, a action) error {
-			return h.service.SetPayable(ctx, a.company, a.user, a.number("payable_account_id"))
+			return h.service.SetPayable(ctx, a.company, a.user, number(a.r.PostFormValue("payable_account_id")))
 		}))
 		r.Post("/categories", h.act("Kategori disimpan / The category was saved", func(ctx context.Context, a action) error {
-			return h.service.SaveCategory(ctx, a.company, a.user, a.r.PostFormValue("name"), a.number("account_id"), a.r.PostFormValue("active") != "false")
+			return h.service.SaveCategory(ctx, a.company, a.user, a.r.PostFormValue("name"), number(a.r.PostFormValue("account_id")), a.r.PostFormValue("active") != "false")
 		}))
 	})
 }
@@ -171,8 +177,8 @@ type action struct {
 	company, user, id int64
 }
 
-func (a action) number(field string) int64 {
-	n, _ := strconv.ParseInt(a.r.PostFormValue(field), 10, 64)
+func number(raw string) int64 {
+	n, _ := strconv.ParseInt(raw, 10, 64)
 	return n
 }
 
@@ -228,18 +234,14 @@ func (h *Handler) books(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 		return
 	}
-	var post, pay []Open
-	for _, claim := range books.Claims {
-		if claim.PostedOn == nil {
-			post = append(post, claim)
-		} else {
-			pay = append(pay, claim)
-		}
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		h.logger.Error("expense claims to post and pay", slog.Any("error", err))
 	}
 	s := shared.SessionFromContext(r.Context())
 	token, _ := h.csrf.EnsureToken(r.Context(), s)
 	if err := h.templates.Render(w, "pages/hr/expense_payments.html", view.TemplateData{Title: "Expense claims", CurrentPath: r.URL.Path, CSRFToken: token, Flash: s.PopFlash(),
-		Data: map[string]any{"Books": books, "Post": post, "Pay": pay, "Today": shared.BusinessToday().Format(time.DateOnly)}}); err != nil {
+		Data: map[string]any{"Books": books, "SeesAll": slices.Contains(granted, shared.PermHRExpenseAdmin), "SeesReceipts": slices.Contains(granted, shared.PermDocumentsView), "Today": shared.BusinessToday().Format(time.DateOnly)}}); err != nil {
 		h.logger.Error("render expense payments page", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 	}

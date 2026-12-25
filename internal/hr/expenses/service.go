@@ -70,7 +70,7 @@ var (
 	ErrInvalidRequest         = errors.New("hr: invalid expense claim")
 	ErrInvalidAmount          = errors.New("hr: expense amount must be a positive decimal with at most 2 decimal places")
 	ErrCategoryRequired       = errors.New("hr: expense category required")
-	ErrUnknownCategory        = errors.New("hr: choose a category from the list")
+	ErrUnknownCategory        = errors.New("hr: Pilih kategori dari daftar / Choose a category from the list")
 	ErrManagerRequired        = errors.New("hr: employee manager must have a user account")
 	ErrNoApprovers            = errors.New("hr: the manager or approver must be active, work in this company and have access to approvals")
 	ErrNoPolicy               = errors.New("hr: no approval policy configured for expense claims")
@@ -485,7 +485,7 @@ func scanClaim(row pgx.Row) (Claim, error) {
 	return c, err
 }
 
-const listCols = `c.id, c.company_id, c.employee_id, c.claim_date, c.category, c.description, c.amount::text, c.currency, c.document_id, c.status, c.approval_request_id, c.apply_error, c.decided_by, c.decided_at, c.created_at, c.updated_at, e.name, e.employee_number, COALESCE(d.name,''), (SELECT p.paid_on FROM expense_payments p WHERE p.id=c.payment_id)`
+const listCols = `c.id, c.company_id, c.employee_id, c.claim_date, c.category, c.description, c.amount::text, c.currency, c.document_id, c.status, c.approval_request_id, c.apply_error, c.decided_by, c.decided_at, c.created_at, c.updated_at, e.name, e.employee_number, COALESCE(d.name,''), COALESCE(c.settled_on,(SELECT p.paid_on FROM expense_payments p WHERE p.id=c.payment_id))`
 
 const listFrom = ` FROM hr_expense_claims c JOIN hr_employees e ON e.id=c.employee_id AND e.company_id=c.company_id LEFT JOIN hr_departments d ON d.id=e.department_id`
 

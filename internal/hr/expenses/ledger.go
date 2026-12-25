@@ -29,6 +29,7 @@ const (
 const (
 	ActionPosted      = "EXPENSE_POSTED"
 	ActionWithdrawn   = "EXPENSE_WITHDRAWN"
+	ActionSettled     = "EXPENSE_SETTLED"
 	ActionPaid        = "EXPENSE_PAID"
 	ActionPaymentUndo = "EXPENSE_PAYMENT_UNDONE"
 	ActionSettings    = "EXPENSE_SETTINGS"
@@ -37,11 +38,12 @@ const (
 var (
 	errNotConfigured = shared.NewValidationError("", "Pilih dahulu akun utang kepada karyawan di pengaturan halaman ini / First choose the account for what is owed to employees in the settings of this page")
 	errOwnClaim      = shared.NewValidationError("", "Klaim sendiri harus dicatat dan dibayar orang lain / Somebody else has to post and pay your own claim")
+	errCurrency      = shared.NewValidationError("", "Klaim dalam rupiah hanya dapat dicatat di pembukuan rupiah / Claims in rupiah can only be posted in books kept in rupiah")
 	errAccount       = shared.NewValidationError("", "Pilih akun yang aktif dari perusahaan ini / Choose an active account of this company")
 	errBank          = shared.NewValidationError("", "Pilih rekening bank dalam rupiah / Choose a bank account in rupiah")
 	errDay           = shared.NewValidationError("", "Isi harinya, paling lambat hari ini / Enter the day, today at the latest")
 	errChanged       = shared.NewValidationError("", "Status klaim ini sudah berubah; muat ulang halaman / The state of this claim has changed; reload the page")
-	errNoClaims      = shared.NewValidationError("", "Pilih klaim yang dibayar / Choose the claims to pay")
+	errNoClaims      = shared.NewValidationError("", "Pilih klaimnya / Choose the claims")
 	errWhy           = shared.NewValidationError("", "Tulis alasannya / Say why")
 )
 
@@ -69,16 +71,16 @@ type Category struct {
 
 // Open is an approved claim that is not paid yet.
 type Open struct {
-	ID                 int64
-	Employee, Number   string
-	ClaimDate          time.Time
-	Category, About    string
-	Amount             string
-	DocumentID         *int64
-	PostedOn           *time.Time
-	AccountID          int64 // of the category, 0 for none
-	Own                bool  // of the user who looks
-	Currency, Decision string
+	ID               int64
+	Employee, Number string
+	ClaimDate        time.Time
+	Category, About  string
+	Amount           string
+	DocumentID       *int64
+	PostedOn         *time.Time
+	AccountID        int64 // of the category, 0 for none
+	Own              bool  // of the user who looks
+	Currency         string
 }
 
 // Payment is money that went to employees for their claims.
@@ -101,9 +103,21 @@ type Books struct {
 	Accounts   []Choice
 	Payables   []Choice
 	Banks      []Choice
-	Claims     []Open
-	Payments   []Payment
+	Post, Pay  []Open // not posted yet, and posted but not paid
+	// How many of them there are, more than are shown at once.
+	PostTotal, PayTotal int64
+	Payments            []Payment
 }
+
+// How many claims the page shows at once. Each to post has a list of accounts.
+const (
+	shownToPost = 50
+	shownToPay  = 500
+)
+
+// own is the condition that a claim c of an employee e is that of user $2: linked to them now, or handed
+// in by them, whatever has happened to the link since.
+const own = `(e.user_id IS NOT DISTINCT FROM $2 OR EXISTS (SELECT 1 FROM approval_requests q WHERE q.id=c.approval_request_id AND q.requester_id=$2))`
 
 func rowsOf[T any](ctx context.Context, q db, query string, args ...any) ([]T, error) {
 	rows, err := q.Query(ctx, query, args...)
@@ -115,17 +129,21 @@ func rowsOf[T any](ctx context.Context, q db, query string, args ...any) ([]T, e
 
 // Books reads what is approved and not paid, the latest payments, and the settings of a company.
 func (s *Service) Books(ctx context.Context, companyID, userID int64) (b Books, err error) {
-	if err = s.pool.QueryRow(ctx, `SELECT COALESCE((SELECT payable_account_id FROM expense_settings WHERE company_id=$1),0)`, companyID).Scan(&b.Payable); err != nil {
+	if err = s.pool.QueryRow(ctx, `SELECT COALESCE((SELECT x.payable_account_id FROM expense_settings x JOIN accounts a ON a.id=x.payable_account_id AND a.is_active WHERE x.company_id=$1),0),
+			COUNT(*) FILTER (WHERE posted_on IS NULL),COUNT(*) FILTER (WHERE posted_on IS NOT NULL)
+		FROM hr_expense_claims WHERE company_id=$1 AND status='APPROVED' AND payment_id IS NULL AND settled_on IS NULL`, companyID).Scan(&b.Payable, &b.PostTotal, &b.PayTotal); err != nil {
 		return b, err
 	}
-	var errs [6]error
-	b.Categories, errs[0] = rowsOf[Category](ctx, s.pool, `SELECT c.id,c.account_id,c.name,a.code||' '||a.name,c.is_active FROM expense_categories c JOIN accounts a ON a.id=c.account_id WHERE c.company_id=$1 ORDER BY NOT c.is_active,LOWER(c.name)`, companyID)
+	var errs [7]error
+	b.Categories, errs[0] = rowsOf[Category](ctx, s.pool, `SELECT c.id,c.account_id,c.name,a.code||' '||a.name||CASE WHEN a.is_active THEN '' ELSE ' (nonaktif / inactive)' END,c.is_active FROM expense_categories c JOIN accounts a ON a.id=c.account_id WHERE c.company_id=$1 ORDER BY NOT c.is_active,LOWER(c.name)`, companyID)
 	b.Accounts, errs[1] = rowsOf[Choice](ctx, s.pool, `SELECT id,code||' '||name FROM accounts WHERE is_active AND type IN ('EXPENSE','ASSET') AND (company_id=$1 OR company_id IS NULL) ORDER BY type DESC,code`, companyID)
 	b.Payables, errs[2] = rowsOf[Choice](ctx, s.pool, `SELECT id,code||' '||name FROM accounts WHERE is_active AND type='LIABILITY' AND (company_id=$1 OR company_id IS NULL) ORDER BY code`, companyID)
 	b.Banks, errs[3] = rowsOf[Choice](ctx, s.pool, `SELECT b.id,b.name||' · '||b.account_number FROM bank_accounts b JOIN accounts a ON a.id=b.gl_account_id AND a.is_active WHERE b.company_id=$1 AND b.is_active AND b.currency='IDR' ORDER BY b.name,b.id`, companyID)
-	b.Claims, errs[4] = rowsOf[Open](ctx, s.pool, `SELECT c.id,e.name,e.employee_number,c.claim_date,c.category,c.description,c.amount::text,c.document_id,c.posted_on,COALESCE(k.account_id,0),COALESCE(e.user_id=$2,FALSE),c.currency::text,COALESCE(TO_CHAR(c.decided_at AT TIME ZONE 'Asia/Jakarta','YYYY-MM-DD'),'')
+	const open = `SELECT c.id,e.name,e.employee_number,c.claim_date,c.category,c.description,c.amount::text,c.document_id,c.posted_on,COALESCE(k.account_id,0),` + own + `,c.currency::text
 		FROM hr_expense_claims c JOIN hr_employees e ON e.id=c.employee_id LEFT JOIN expense_categories k ON k.company_id=c.company_id AND k.is_active AND LOWER(TRIM(k.name))=LOWER(TRIM(c.category))
-		WHERE c.company_id=$1 AND c.status='APPROVED' AND c.payment_id IS NULL ORDER BY c.posted_on NULLS FIRST,c.claim_date,c.id LIMIT 500`, companyID, userID)
+		WHERE c.company_id=$1 AND c.status='APPROVED' AND c.payment_id IS NULL AND c.settled_on IS NULL AND (c.posted_on IS NOT NULL)=$3 ORDER BY c.claim_date,c.id LIMIT $4`
+	b.Post, errs[4] = rowsOf[Open](ctx, s.pool, open, companyID, userID, false, shownToPost)
+	b.Pay, errs[6] = rowsOf[Open](ctx, s.pool, open, companyID, userID, true, shownToPay)
 	b.Payments, errs[5] = rowsOf[Payment](ctx, s.pool, `SELECT p.id,p.paid_on,b.name,p.amount::text,
 			COALESCE((SELECT STRING_AGG(e.name||' '||c.amount::text,', ' ORDER BY c.id) FROM hr_expense_claims c JOIN hr_employees e ON e.id=c.employee_id WHERE c.payment_id=p.id),''),
 			COALESCE(NULLIF(u.name,''),u.email),p.undone_at,p.undone_reason,(SELECT COALESCE(NULLIF(x.name,''),x.email) FROM users x WHERE x.id=p.undone_by)
@@ -163,10 +181,18 @@ func (s *Service) SetPayable(ctx context.Context, companyID, actorID, accountID 
 		if err := checkAccount(ctx, tx, companyID, accountID, "LIABILITY"); err != nil {
 			return err
 		}
+		var rupiah bool
+		var before int64
+		if err := tx.QueryRow(ctx, `SELECT base_currency='IDR',COALESCE((SELECT payable_account_id FROM expense_settings WHERE company_id=$1),0) FROM companies WHERE id=$1`, companyID).Scan(&rupiah, &before); err != nil {
+			return err
+		}
+		if !rupiah {
+			return errCurrency
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO expense_settings(company_id,payable_account_id,updated_by) VALUES($1,$2,$3) ON CONFLICT (company_id) DO UPDATE SET payable_account_id=$2,updated_by=$3,updated_at=NOW()`, companyID, accountID, actorID); err != nil {
 			return err
 		}
-		return s.ledgerAudit(ctx, tx, companyID, actorID, ActionSettings, companyID, map[string]any{"payable_account_id": accountID})
+		return s.ledgerAudit(ctx, tx, companyID, actorID, ActionSettings, "expense_settings", companyID, map[string]any{"payable_account_id": accountID, "before": before})
 	})
 }
 
@@ -176,21 +202,23 @@ func (s *Service) SaveCategory(ctx context.Context, companyID, actorID int64, na
 		return shared.NewValidationError("", "Isi nama kategorinya / Enter the name of the category")
 	}
 	return s.inTx(ctx, func(tx pgx.Tx) error {
-		if err := checkAccount(ctx, tx, companyID, accountID, "EXPENSE", "ASSET"); err != nil {
-			return err
+		if active { // one whose account is gone can still be hidden
+			if err := checkAccount(ctx, tx, companyID, accountID, "EXPENSE", "ASSET"); err != nil {
+				return err
+			}
 		}
 		var id int64
 		if err := tx.QueryRow(ctx, `INSERT INTO expense_categories(company_id,name,account_id,is_active) VALUES($1,$2,$3,$4) ON CONFLICT (company_id,LOWER(TRIM(name))) DO UPDATE SET name=$2,account_id=$3,is_active=$4 RETURNING id`, companyID, name, accountID, active).Scan(&id); err != nil {
 			return err
 		}
-		return s.ledgerAudit(ctx, tx, companyID, actorID, ActionSettings, id, map[string]any{"category": name, "account_id": accountID, "active": active})
+		return s.ledgerAudit(ctx, tx, companyID, actorID, ActionSettings, "expense_category", id, map[string]any{"category": name, "account_id": accountID, "active": active})
 	})
 }
 
 // posting is a claim that is locked for the ledger.
 type posting struct {
 	ID, CompanyID     int64
-	EmployeeUser      *int64
+	Own, Base         bool // of whoever acts, and in the currency of the books
 	Employee, Status  string
 	Category, Amount  string
 	Currency          string
@@ -201,12 +229,12 @@ type posting struct {
 	Payable, Expenses int64 // of the settings, 0 for none
 }
 
-func lockClaim(ctx context.Context, tx pgx.Tx, companyID, claimID int64) (p posting, err error) {
-	err = tx.QueryRow(ctx, `SELECT c.id,c.company_id,e.user_id,e.name,c.status,c.category,c.amount::text,c.currency::text,c.posting,c.posted_on,c.payment_id,c.claim_date,
+func lockClaim(ctx context.Context, tx pgx.Tx, companyID, actorID, claimID int64) (p posting, err error) {
+	err = tx.QueryRow(ctx, `SELECT c.id,c.company_id,`+own+`,c.currency=b.base_currency,e.name,CASE WHEN c.settled_on IS NULL THEN c.status ELSE 'SETTLED' END,c.category,c.amount::text,c.currency::text,c.posting,c.posted_on,c.payment_id,c.claim_date,
 			COALESCE(c.payable_account_id,(SELECT x.payable_account_id FROM expense_settings x JOIN accounts a ON a.id=x.payable_account_id AND a.is_active WHERE x.company_id=c.company_id),0),
 			COALESCE((SELECT k.account_id FROM expense_categories k JOIN accounts a ON a.id=k.account_id AND a.is_active WHERE k.company_id=c.company_id AND k.is_active AND LOWER(TRIM(k.name))=LOWER(TRIM(c.category))),0)
-		FROM hr_expense_claims c JOIN hr_employees e ON e.id=c.employee_id WHERE c.id=$2 AND c.company_id=$1 FOR UPDATE OF c`, companyID, claimID).
-		Scan(&p.ID, &p.CompanyID, &p.EmployeeUser, &p.Employee, &p.Status, &p.Category, &p.Amount, &p.Currency, &p.Number, &p.PostedOn, &p.PaymentID, &p.ClaimDate, &p.Payable, &p.Expenses)
+		FROM hr_expense_claims c JOIN hr_employees e ON e.id=c.employee_id JOIN companies b ON b.id=c.company_id WHERE c.id=$3 AND c.company_id=$1 FOR UPDATE OF c`, companyID, actorID, claimID).
+		Scan(&p.ID, &p.CompanyID, &p.Own, &p.Base, &p.Employee, &p.Status, &p.Category, &p.Amount, &p.Currency, &p.Number, &p.PostedOn, &p.PaymentID, &p.ClaimDate, &p.Payable, &p.Expenses)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrClaimNotFound
 	}
@@ -224,8 +252,10 @@ func (s *Service) post(ctx context.Context, tx pgx.Tx, p posting, actorID, accou
 		return errNotConfigured
 	case p.Status != StatusApproved || p.PostedOn != nil:
 		return errChanged
-	case p.EmployeeUser != nil && *p.EmployeeUser == actorID:
+	case p.Own:
 		return errOwnClaim
+	case !p.Base:
+		return errCurrency
 	case day.IsZero() || day.After(shared.BusinessToday()):
 		return errDay
 	}
@@ -251,13 +281,13 @@ func (s *Service) post(ctx context.Context, tx pgx.Tx, p posting, actorID, accou
 	if _, err := tx.Exec(ctx, `UPDATE hr_expense_claims SET posted_on=$2,posted_by=$3,posting=$4,payable_account_id=$5,updated_at=NOW() WHERE id=$1`, p.ID, day, actorID, p.Number, p.Payable); err != nil {
 		return err
 	}
-	return s.ledgerAudit(ctx, tx, p.CompanyID, actorID, ActionPosted, p.ID, map[string]any{"account_id": accountID, "day": day.Format(time.DateOnly), "amount": p.Amount})
+	return s.ledgerAudit(ctx, tx, p.CompanyID, actorID, ActionPosted, entity, p.ID, map[string]any{"account_id": accountID, "day": day.Format(time.DateOnly), "amount": p.Amount})
 }
 
 // Post books an approved claim on a day; accountID replaces the account of its category unless it is 0.
 func (s *Service) Post(ctx context.Context, companyID, claimID, actorID, accountID int64, day time.Time) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
-		p, err := lockClaim(ctx, tx, companyID, claimID)
+		p, err := lockClaim(ctx, tx, companyID, actorID, claimID)
 		if err != nil {
 			return err
 		}
@@ -272,7 +302,7 @@ func (s *Service) postApproved(ctx context.Context, tx pgx.Tx, companyID, claimI
 		return
 	}
 	err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error {
-		p, err := lockClaim(ctx, tx, companyID, claimID)
+		p, err := lockClaim(ctx, tx, companyID, actorID, claimID)
 		if err != nil || p.Payable == 0 || p.Expenses == 0 {
 			return err
 		}
@@ -283,13 +313,46 @@ func (s *Service) postApproved(ctx context.Context, tx pgx.Tx, companyID, claimI
 	}
 }
 
+// Settle marks claims as paid another way, such as before this page existed: the chosen ones, or all that were
+// approved until a day. They reach no ledger here, because they are in it already.
+func (s *Service) Settle(ctx context.Context, companyID, actorID int64, claims []int64, until time.Time, reason string) (int, error) {
+	if reason = strings.TrimSpace(reason); reason == "" || len(reason) > 500 {
+		return 0, errWhy
+	}
+	if len(claims) == 0 && until.IsZero() {
+		return 0, errNoClaims
+	}
+	var settled []int64
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE hr_expense_claims c SET settled_on=$2,settled_by=$3,settled_note=$4,updated_at=NOW()
+			WHERE company_id=$1 AND status='APPROVED' AND posted_on IS NULL AND settled_on IS NULL
+				AND CASE WHEN CARDINALITY($5::bigint[])>0 THEN id=ANY($5) ELSE (decided_at AT TIME ZONE 'Asia/Jakarta')::date<=$6::date END RETURNING id`, companyID, shared.BusinessToday(), actorID, reason, append([]int64{}, claims...), until)
+		if err != nil {
+			return err
+		}
+		if settled, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+			return err
+		}
+		if len(settled) == 0 {
+			return errChanged
+		}
+		for _, id := range settled {
+			if err := s.ledgerAudit(ctx, tx, companyID, actorID, ActionSettled, entity, id, map[string]any{"reason": reason}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return len(settled), err
+}
+
 // Withdraw ends an approved claim that is not paid, and takes its entry back.
 func (s *Service) Withdraw(ctx context.Context, companyID, claimID, actorID int64, reason string) error {
 	if reason = strings.TrimSpace(reason); reason == "" || len(reason) > 500 {
 		return errWhy
 	}
 	return s.inTx(ctx, func(tx pgx.Tx) error {
-		p, err := lockClaim(ctx, tx, companyID, claimID)
+		p, err := lockClaim(ctx, tx, companyID, actorID, claimID)
 		if err != nil {
 			return err
 		}
@@ -304,7 +367,7 @@ func (s *Service) Withdraw(ctx context.Context, companyID, claimID, actorID int6
 		if _, err := tx.Exec(ctx, `UPDATE hr_expense_claims SET status='CANCELLED',posted_on=NULL,posted_by=NULL,payable_account_id=NULL,updated_at=NOW() WHERE id=$1`, claimID); err != nil {
 			return err
 		}
-		return s.ledgerAudit(ctx, tx, companyID, actorID, ActionWithdrawn, claimID, map[string]any{"reason": reason, "posted": p.PostedOn != nil})
+		return s.ledgerAudit(ctx, tx, companyID, actorID, ActionWithdrawn, entity, claimID, map[string]any{"reason": reason, "posted": p.PostedOn != nil})
 	})
 }
 
@@ -329,14 +392,14 @@ func (s *Service) Pay(ctx context.Context, companyID, actorID, bankAccountID int
 		total := fx.MustDecimal("0")
 		payable := map[int64]fx.Decimal{}
 		for _, id := range claims { // in this order, so that two payments do not wait for each other
-			p, err := lockClaim(ctx, tx, companyID, id)
+			p, err := lockClaim(ctx, tx, companyID, actorID, id)
 			if err != nil {
 				return err
 			}
 			switch {
 			case p.Status != StatusApproved || p.PostedOn == nil || p.PaymentID != nil:
 				return errChanged
-			case p.EmployeeUser != nil && *p.EmployeeUser == actorID:
+			case p.Own:
 				return errOwnClaim
 			case p.Currency != "IDR":
 				return errBank
@@ -382,7 +445,7 @@ func (s *Service) Pay(ctx context.Context, companyID, actorID, bankAccountID int
 		if _, err := tx.Exec(ctx, `UPDATE hr_expense_claims SET payment_id=$2,updated_at=NOW() WHERE id=ANY($1)`, claims, payment); err != nil {
 			return err
 		}
-		return s.ledgerAudit(ctx, tx, companyID, actorID, ActionPaid, payment, map[string]any{"claims": claims, "day": day.Format(time.DateOnly), "bank_account_id": bankAccountID, "amount": total.String()})
+		return s.ledgerAudit(ctx, tx, companyID, actorID, ActionPaid, "expense_payment", payment, map[string]any{"claims": claims, "day": day.Format(time.DateOnly), "bank_account_id": bankAccountID, "amount": total.String()})
 	})
 }
 
@@ -405,7 +468,7 @@ func (s *Service) UndoPayment(ctx context.Context, companyID, paymentID, actorID
 		if err := s.takeBack(ctx, tx, companyID, actorID, paymentModule, paymentSource(paymentID), fmt.Sprintf("Payment %d of expense claims undone: %s", paymentID, reason)); err != nil {
 			return err
 		}
-		return s.ledgerAudit(ctx, tx, companyID, actorID, ActionPaymentUndo, paymentID, map[string]any{"reason": reason})
+		return s.ledgerAudit(ctx, tx, companyID, actorID, ActionPaymentUndo, "expense_payment", paymentID, map[string]any{"reason": reason})
 	})
 }
 
@@ -444,9 +507,9 @@ func (s *Service) inTx(ctx context.Context, do func(tx pgx.Tx) error) error {
 	return tx.Commit(ctx)
 }
 
-func (s *Service) ledgerAudit(ctx context.Context, tx pgx.Tx, companyID, actorID int64, action string, id int64, meta map[string]any) error {
+func (s *Service) ledgerAudit(ctx context.Context, tx pgx.Tx, companyID, actorID int64, action, of string, id int64, meta map[string]any) error {
 	if s.audit == nil {
 		return errAuditNotConfigured
 	}
-	return s.audit.RecordTx(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: action, Entity: map[bool]string{true: "expense_payment", false: entity}[action == ActionPaid || action == ActionPaymentUndo], EntityID: fmt.Sprint(id), Meta: meta})
+	return s.audit.RecordTx(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: action, Entity: of, EntityID: fmt.Sprint(id), Meta: meta})
 }

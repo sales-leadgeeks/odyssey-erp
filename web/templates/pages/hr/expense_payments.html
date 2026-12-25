@@ -5,7 +5,7 @@
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content"><h1 class="page-title">Bayar klaim biaya / Pay expense claims</h1><p class="page-subtitle">Klaim yang disetujui dicatat sebagai utang kepada karyawan, lalu dibayar. / Approved claims are posted as owed to the employee, and then paid.</p></div>
-        <div class="page-header__actions"><a class="btn btn--secondary" href="/hr/expenses">Semua klaim / All claims</a></div>
+        {{ if .Data.SeesAll }}<div class="page-header__actions"><a class="btn btn--secondary" href="/hr/expenses">Semua klaim / All claims</a></div>{{ end }}
     </header>
     <div class="page-content">
         {{ if not $books.Payable }}<div class="alert alert-warning" role="status"><p>Pilih di bawah akun untuk utang kepada karyawan. Sebelum itu tidak ada klaim yang dicatat. / Choose below the account for what is owed to employees. Nothing is posted before that.</p></div>{{ end }}
@@ -13,16 +13,29 @@
             <h2 class="card__title" id="to-post">Belum dicatat / Not posted yet</h2>
             <p class="mt-4">Klaim dicatat sendiri saat disetujui bila kategorinya mempunyai akun. / A claim is posted by itself when it is approved, if its category has an account.</p>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="to-post">
-                <thead><tr><th>Karyawan / Employee</th><th>Tanggal / Date</th><th>Untuk / For</th><th>Bukti / Receipt</th><th class="text-right">Jumlah / Amount</th><th>Catat / Post</th><th></th></tr></thead>
-                <tbody>{{ range .Data.Post }}<tr>
+                <thead><tr><th>Pilih / Choose</th><th>Karyawan / Employee</th><th>Tanggal / Date</th><th>Untuk / For</th><th>Bukti / Receipt</th><th class="text-right">Jumlah / Amount</th><th>Catat / Post</th><th></th></tr></thead>
+                <tbody>{{ range $books.Post }}<tr>
+                    <td><input class="checkbox-input" type="checkbox" form="settle" name="claim" value="{{ .ID }}" aria-label="Pilih / Choose"></td>
                     <td data-verbatim>{{ .Employee }} · {{ .Number }}</td><td>{{ formatDatePtr .ClaimDate }}</td><td data-verbatim>{{ .Category }}{{ with .About }} · {{ . }}{{ end }}</td>
-                    <td>{{ if .DocumentID }}<a href="/documents/library/{{ .DocumentID }}">Lihat / View</a>{{ else }}—{{ end }}</td><td class="text-right">{{ formatCurrency .Currency .Amount }}</td>
+                    <td>{{ if and .DocumentID $.Data.SeesReceipts }}<a href="/documents/library/{{ .DocumentID }}">Lihat / View</a>{{ else }}—{{ end }}</td><td class="text-right">{{ formatCurrency .Currency .Amount }}</td>
                     <td>{{ if .Own }}Klaim Anda sendiri / Your own claim{{ else }}<form method="post" action="/hr/expenses/{{ .ID }}/post" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
                         <select class="form-select" name="account_id" required aria-label="Akun biaya / Expense account"><option value="">—</option>{{ $account := .AccountID }}{{ range $books.Accounts }}<option value="{{ .ID }}"{{ if eq .ID $account }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select>
                         <input class="form-input" type="date" name="day" value="{{ $today }}" max="{{ $today }}" required aria-label="Hari pencatatan / Posting day"><button type="submit" class="btn btn--primary btn--sm">Catat / Post</button></form>{{ end }}</td>
                     <td><form method="post" action="/hr/expenses/{{ .ID }}/withdraw" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="reason" maxlength="500" required placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--secondary btn--sm">Tarik / Withdraw</button></form></td></tr>
-                {{ else }}<tr><td colspan="7" class="table-empty">Tidak ada / Nothing</td></tr>{{ end }}</tbody>
+                {{ else }}<tr><td colspan="8" class="table-empty">Tidak ada / Nothing</td></tr>{{ end }}</tbody>
             </table></div>
+            {{ if $books.Post }}
+            {{ $all := len $books.Post }}{{ if gt $books.PostTotal $all }}<p class="mt-4">{{ $all }} dari {{ $books.PostTotal }} ditampilkan / {{ $all }} of {{ $books.PostTotal }} shown</p>{{ end }}
+            <form method="post" action="/hr/expenses/settle" id="settle" class="mt-6"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <h3 class="card__title">Sudah dibayar dengan cara lain / Already paid another way</h3>
+                <p class="mt-4">Untuk klaim yang sudah dibayar dan dicatat di luar halaman ini. Pilih klaimnya, atau semua yang disetujui sampai suatu hari. / For claims that were paid and booked outside this page. Choose them, or all that were approved until a day.</p>
+                <div class="form-grid mt-4">
+                    <div class="form-group"><label class="form-label" for="until">Semua sampai / All until</label><input class="form-input" type="date" id="until" name="until" max="{{ $today }}"></div>
+                    <div class="form-group"><label class="form-label" for="settled">Dibayar bagaimana / How it was paid</label><input class="form-input" id="settled" name="reason" maxlength="500" required></div>
+                </div>
+                <button type="submit" class="btn btn--secondary mt-4">Tandai sudah dibayar / Mark as paid</button>
+            </form>
+            {{ end }}
         </section>
         <section class="card" aria-labelledby="to-pay">
             <h2 class="card__title" id="to-pay">Belum dibayar / Not paid yet</h2>
@@ -34,13 +47,14 @@
             </form>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="to-pay">
                 <thead><tr><th>Bayar / Pay</th><th>Karyawan / Employee</th><th>Untuk / For</th><th>Dicatat / Posted</th><th class="text-right">Jumlah / Amount</th><th></th></tr></thead>
-                <tbody>{{ range .Data.Pay }}<tr>
+                <tbody>{{ range $books.Pay }}<tr>
                     <td>{{ if .Own }}Klaim Anda sendiri / Your own claim{{ else }}<input class="checkbox-input" type="checkbox" form="pay" name="claim" value="{{ .ID }}" aria-label="Bayar / Pay">{{ end }}</td>
                     <td data-verbatim>{{ .Employee }} · {{ .Number }}</td><td data-verbatim>{{ .Category }}{{ with .About }} · {{ . }}{{ end }}</td><td>{{ formatDatePtr .PostedOn }}</td><td class="text-right">{{ formatCurrency .Currency .Amount }}</td>
                     <td><form method="post" action="/hr/expenses/{{ .ID }}/withdraw" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="reason" maxlength="500" required placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--secondary btn--sm">Tarik / Withdraw</button></form></td></tr>
                 {{ else }}<tr><td colspan="6" class="table-empty">Tidak ada / Nothing</td></tr>{{ end }}</tbody>
             </table></div>
-            {{ if .Data.Pay }}<button type="submit" form="pay" class="btn btn--primary mt-4">Catat pembayaran / Record the payment</button>{{ end }}
+            {{ $shown := len $books.Pay }}{{ if gt $books.PayTotal $shown }}<p class="mt-4">{{ $shown }} dari {{ $books.PayTotal }} ditampilkan / {{ $shown }} of {{ $books.PayTotal }} shown</p>{{ end }}
+            {{ if $books.Pay }}<button type="submit" form="pay" class="btn btn--primary mt-4">Catat pembayaran / Record the payment</button>{{ end }}
         </section>
         <section class="card" aria-labelledby="paid">
             <h2 class="card__title" id="paid">Pembayaran / Payments</h2>

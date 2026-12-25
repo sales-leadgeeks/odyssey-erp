@@ -28,18 +28,21 @@ has an account and today's month is open, it is made in the moment of the approv
 claim waits under "Not posted yet", where somebody chooses the account and the day. The decision never
 fails because of the ledger.
 
-Claims that were approved before this release wait there, too. **Withdraw** those that were paid another
-way.
+Claims that were approved before this release wait there, too. Mark those as **paid another way** that were
+reimbursed already, one by one or all until a day. They get no entry here, and employees see them as paid.
 
 ## Payment
 
 Tick the claims, choose the bank account and the day on which the money left. That is one entry, like the
 one line on the statement of the bank. This records a payment; it does not send one.
 
-- Nobody posts or pays their own claim.
+- Nobody posts or pays a claim that they have handed in, or that is of their own employee record. The
+  approver may pay.
+- On the statement of the bank, reconcile the line with this entry. Posting the line books it twice.
 - A payment that was recorded by mistake is **undone** with a reason: its entry is reversed today, and the
   claims can be paid again.
 - An approved claim that is not paid can be **withdrawn** with a reason; its entry is reversed.
 
-Every step is in the audit log. Claims are in rupiah. Paying them with the payroll, advances, and taxes on
+Every step is in the audit log. To open the receipts, whoever pays also needs `documents.view`. Claims are in
+rupiah, and only books kept in rupiah take them. Paying them with the payroll, advances, and taxes on
 benefits are not covered.

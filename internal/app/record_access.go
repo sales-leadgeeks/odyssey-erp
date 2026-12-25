@@ -365,6 +365,11 @@ var recordForms = []recordForm{
 		"manager_id":    ownedBy("hr_employees"),
 		"position_id":   ownedBy("hr_positions"),
 	}},
+	{"/hr/expenses", []string{"hr/expenses"}, map[string]string{
+		"account_id":         ownedBy("accounts"),
+		"bank_account_id":    ownedBy("bank_accounts"),
+		"payable_account_id": ownedBy("accounts"),
+	}},
 	{"/hr/leave", []string{"hr/leave"}, map[string]string{
 		"employee_id":   ownedBy("hr_employees"),
 		"leave_type_id": ownedBy("hr_leave_types"),

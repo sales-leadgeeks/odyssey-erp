@@ -1,6 +1,6 @@
 -- Approved expense claims reach the ledger and are paid. Nothing is posted until a company names the
 -- account that it owes its employees on. Claims that were approved before wait on the page like new ones;
--- withdraw those that were paid another way:
+-- mark those as settled there that were paid another way:
 --   SELECT company_id, COUNT(*), SUM(amount) FROM hr_expense_claims WHERE status = 'APPROVED' GROUP BY 1;
 INSERT INTO permissions (name, description) VALUES
     ('hr.expense.pay', 'Post and pay approved expense claims of other people')
@@ -50,6 +50,9 @@ ALTER TABLE hr_expense_claims
     ADD COLUMN posting INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN payable_account_id BIGINT REFERENCES accounts(id) ON DELETE RESTRICT,
     ADD COLUMN payment_id BIGINT REFERENCES expense_payments(id) ON DELETE RESTRICT,
+    ADD COLUMN settled_on DATE, -- paid another way, without an entry here
+    ADD COLUMN settled_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    ADD COLUMN settled_note TEXT,
     ADD CONSTRAINT hr_expense_claims_posted CHECK ((posted_on IS NULL) = (payable_account_id IS NULL) AND (payment_id IS NULL OR posted_on IS NOT NULL)
-        AND (posted_on IS NULL OR status = 'APPROVED'));
+        AND (posted_on IS NULL OR status = 'APPROVED') AND (settled_on IS NULL OR status = 'APPROVED' AND posted_on IS NULL));
 CREATE INDEX idx_hr_expense_claims_payment ON hr_expense_claims (payment_id) WHERE payment_id IS NOT NULL;

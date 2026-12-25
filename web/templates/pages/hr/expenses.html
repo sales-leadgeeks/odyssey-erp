@@ -5,7 +5,7 @@
     <header class="page-header">
         <div class="page-header__content">
             <h1 class="page-title">Expense Claims</h1>
-            <p class="page-subtitle">Employee expense claims submitted from the portal. Approve or reject them in <a href="/approvals">Approvals</a>; approved claims are posted and paid by whoever may do that.</p>
+            <p class="page-subtitle">Employee expense claims submitted from the portal. Approve or reject them in <a href="/approvals">Approvals</a>; {{ if pathAllowed "GET /hr/expenses/payments" }}approved claims are posted and paid by whoever may do that.{{ else }}approved claims are not posted here.{{ end }}</p>
         </div>
         {{ if pathAllowed "GET /hr/expenses/payments" }}<div class="page-header__actions"><a class="btn btn--secondary" href="/hr/expenses/payments">Bayar klaim / Pay claims</a></div>{{ end }}
     </header>
