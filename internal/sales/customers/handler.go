@@ -168,7 +168,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	userID := ident.UserID
 
 	// Parse form data
-	creditLimit, creditErr := shared.ParseOptionalAmount(r.PostFormValue("credit_limit"))
+	creditLimit, creditErr := shared.ParseOptionalMoney(r.PostFormValue("credit_limit"))
 	paymentTerms, _ := strconv.Atoi(r.PostFormValue("payment_terms_days"))
 
 	req := CreateCustomerRequest{
@@ -289,7 +289,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	var creditErr error
 	if creditLimit := r.PostFormValue("credit_limit"); creditLimit != "" {
 		var val float64
-		if val, creditErr = shared.ParseAmount(creditLimit); creditErr == nil {
+		if val, creditErr = shared.ParseMoney(creditLimit); creditErr == nil {
 			req.CreditLimit = &val
 		}
 	}

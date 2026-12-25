@@ -193,16 +193,19 @@ func (h *Handler) createARInvoice(w http.ResponseWriter, r *http.Request) {
 
 	customerID, _ := strconv.ParseInt(r.PostFormValue("customer_id"), 10, 64)
 	soID, _ := strconv.ParseInt(r.PostFormValue("so_id"), 10, 64)
-	total, totalErr := shared.ParseAmount(r.PostFormValue("total"))
+	total, totalErr := shared.ParseMoney(r.PostFormValue("total"))
 	// subtotal and tax_amount are optional: when both are absent the service
 	// treats the whole total as revenue.
-	subtotal, subtotalErr := shared.ParseOptionalAmount(r.PostFormValue("subtotal"))
-	taxAmount, taxErr := shared.ParseOptionalAmount(r.PostFormValue("tax_amount"))
+	subtotal, subtotalErr := shared.ParseOptionalMoney(r.PostFormValue("subtotal"))
+	taxAmount, taxErr := shared.ParseOptionalMoney(r.PostFormValue("tax_amount"))
 	dueDate, dueErr := time.Parse("2006-01-02", r.PostFormValue("due_date"))
 	number := strings.TrimSpace(r.PostFormValue("number"))
 	invalid := formErrors{}
 	if totalErr != nil || subtotalErr != nil || taxErr != nil {
 		invalid["general"] = "Nilai harus berupa angka biasa, misalnya 1250000.50 / Amounts must be plain numbers"
+	}
+	if err := errors.Join(totalErr, subtotalErr, taxErr); errors.Is(err, shared.ErrUnclearAmount) {
+		invalid["general"] = shared.UserSafeMessage(shared.ErrUnclearAmount)
 	}
 	if dueErr != nil || dueDate.Year() < 2000 {
 		invalid["general"] = "Tanggal jatuh tempo wajib diisi / A due date is required"
@@ -426,22 +429,24 @@ func (h *Handler) createARPayment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	invoiceID, _ := strconv.ParseInt(r.PostFormValue("ar_invoice_id"), 10, 64)
-	amount, _ := shared.ParseAmount(r.PostFormValue("amount")) // the service refuses 0
+	amount, err := shared.ParseMoney(r.PostFormValue("amount"))
 	paidAt, _ := time.Parse("2006-01-02", r.PostFormValue("paid_at"))
 	if paidAt.IsZero() {
 		paidAt = time.Now()
 	}
 
-	_, err := h.service.RegisterARPayment(r.Context(), ident.CompanyID, CreateARPaymentInput{
-		Amount:    amount,
-		PaidAt:    paidAt,
-		Method:    r.PostFormValue("method"),
-		Note:      r.PostFormValue("note"),
-		CreatedBy: ident.UserID,
-		Allocations: []PaymentAllocationInput{
-			{ARInvoiceID: invoiceID, Amount: amount},
-		},
-	})
+	if err == nil {
+		_, err = h.service.RegisterARPayment(r.Context(), ident.CompanyID, CreateARPaymentInput{
+			Amount:    amount,
+			PaidAt:    paidAt,
+			Method:    r.PostFormValue("method"),
+			Note:      r.PostFormValue("note"),
+			CreatedBy: ident.UserID,
+			Allocations: []PaymentAllocationInput{
+				{ARInvoiceID: invoiceID, Amount: amount},
+			},
+		})
+	}
 	if err != nil {
 		h.logger.Error("create AR payment", slog.Any("error", err))
 		h.render(w, r, "pages/ar/ar_payment_form.html", map[string]any{

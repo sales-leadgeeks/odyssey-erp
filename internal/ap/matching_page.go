@@ -75,7 +75,13 @@ func (h *Handler) enterBill(w http.ResponseWriter, r *http.Request) {
 				return ErrBilledAmounts
 			}
 			for name, value := range map[string]*float64{"quantity": &line.Quantity, "unit_price": &line.UnitPrice, "tax_pct": &line.TaxPct} {
-				if *value, err = shared.ParseAmount(r.PostFormValue(name + ":" + text)); err != nil {
+				read := shared.ParseAmount
+				if name == "unit_price" {
+					read = shared.ParseMoney
+				}
+				if *value, err = read(r.PostFormValue(name + ":" + text)); errors.Is(err, shared.ErrUnclearAmount) {
+					return err
+				} else if err != nil {
 					return ErrBilledAmounts
 				}
 			}
@@ -130,10 +136,15 @@ func (h *Handler) addMatchingPolicy(w http.ResponseWriter, r *http.Request) {
 		if supplier, _ := strconv.ParseInt(r.PostFormValue("supplier_id"), 10, 64); supplier > 0 {
 			in.SupplierID = &supplier
 		}
-		for name, value := range map[string]*float64{"quantity_pct": &in.QtyTolerancePct, "price_pct": &in.PriceTolerancePct, "tax_pct": &in.TaxTolerancePct, "total_amount": &in.TotalToleranceAmt} {
+		for name, value := range map[string]*float64{"quantity_pct": &in.QtyTolerancePct, "price_pct": &in.PriceTolerancePct, "tax_pct": &in.TaxTolerancePct} {
 			if *value, err = shared.ParseAmount(r.PostFormValue(name)); err != nil {
 				return ErrPolicyInput
 			}
+		}
+		if in.TotalToleranceAmt, err = shared.ParseMoney(r.PostFormValue("total_amount")); errors.Is(err, shared.ErrUnclearAmount) {
+			return err
+		} else if err != nil {
+			return ErrPolicyInput
 		}
 		if in.From, err = time.Parse(time.DateOnly, r.PostFormValue("from")); err != nil {
 			return ErrPolicyInput

@@ -1,6 +1,7 @@
 package crm
 
 import (
+	"cmp"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -155,7 +156,7 @@ func (h *Handler) lead(w http.ResponseWriter, r *http.Request) {
 }
 func (h *Handler) qualify(w http.ResponseWriter, r *http.Request) {
 	var opp Opportunity
-	value, err := shared.ParseOptionalAmount(r.FormValue("expected_value"))
+	value, err := shared.ParseOptionalMoney(r.FormValue("expected_value"))
 	if err == nil {
 		opp, err = h.service.Qualify(r.Context(), h.scope(r), QualifyInput{LeadID: routeID(r), OpportunityName: r.FormValue("name"), ExpectedValue: value, CloseDate: parseDate(r.FormValue("close_date"))})
 	}
@@ -221,9 +222,9 @@ func (h *Handler) convert(w http.ResponseWriter, r *http.Request) {
 	customer, _ := strconv.ParseInt(r.FormValue("customer_id"), 10, 64)
 	product, _ := strconv.ParseInt(r.FormValue("product_id"), 10, 64)
 	qty, qtyErr := shared.ParseOptionalAmount(r.FormValue("quantity"))
-	price, priceErr := shared.ParseOptionalAmount(r.FormValue("unit_price"))
-	if qtyErr != nil || priceErr != nil {
-		h.redirect(w, r, "/crm/opportunities/"+strconv.FormatInt(routeID(r), 10), shared.ErrInvalidAmount, "")
+	price, priceErr := shared.ParseOptionalMoney(r.FormValue("unit_price"))
+	if err := cmp.Or(qtyErr, priceErr); err != nil {
+		h.redirect(w, r, "/crm/opportunities/"+strconv.FormatInt(routeID(r), 10), err, "")
 		return
 	}
 	var lines []quotations.CreateQuotationLineReq

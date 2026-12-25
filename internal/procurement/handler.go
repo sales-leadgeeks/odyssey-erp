@@ -1,6 +1,7 @@
 package procurement
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -474,9 +475,16 @@ func (h *Handler) createGRN(w http.ResponseWriter, r *http.Request) {
 	for i := range productIDs {
 		pid, _ := strconv.ParseInt(productIDs[i], 10, 64)
 		qty, qtyErr := lineNumber(qtys, i)
-		cost, costErr := lineNumber(costs, i)
-		if err := errors.Join(qtyErr, costErr); err != nil || cost < 0 {
-			h.render(w, r, "pages/procurement/grn_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(shared.ErrInvalidAmount)}}, http.StatusBadRequest)
+		var cost float64
+		var costErr error
+		if i < len(costs) {
+			cost, costErr = shared.ParseOptionalMoney(costs[i])
+		}
+		if cost < 0 {
+			costErr = shared.ErrInvalidAmount
+		}
+		if err := cmp.Or(qtyErr, costErr); err != nil {
+			h.render(w, r, "pages/procurement/grn_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusBadRequest)
 			return
 		}
 		if pid == 0 || qty <= 0 {

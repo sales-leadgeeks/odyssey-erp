@@ -1,6 +1,7 @@
 package products
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -159,7 +160,11 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		IsActive: active, ForEveryone: r.PostFormValue("for_everyone") == "on",
 	}
 
-	created, err := h.service.Create(r.Context(), product)
+	var created Product
+	_, err := internalShared.ParseOptionalMoney(r.PostFormValue("price"))
+	if !errors.Is(err, internalShared.ErrUnclearAmount) {
+		created, err = h.service.Create(r.Context(), product)
+	}
 	if err != nil {
 		h.logger.Error("create product failed", "error", err)
 		cats, _, _ := h.categoryService.List(r.Context(), shared.ListFilters{})
@@ -251,7 +256,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		IsActive: active,
 	}
 
-	err = h.service.Update(r.Context(), id, product)
+	_, err = internalShared.ParseOptionalMoney(r.PostFormValue("price"))
+	if !errors.Is(err, internalShared.ErrUnclearAmount) {
+		err = h.service.Update(r.Context(), id, product)
+	}
 	if err != nil {
 		h.logger.Error("update product failed", "error", err, "id", id)
 		cats, _, _ := h.categoryService.List(r.Context(), shared.ListFilters{})

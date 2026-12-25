@@ -111,7 +111,10 @@ func (h *Handler) refundOnlinePayment(w http.ResponseWriter, r *http.Request) {
 		}
 		amount := strings.TrimSpace(r.PostFormValue("amount"))
 		if amount != "" {
-			value, err := shared.ParseAmount(amount)
+			value, err := shared.ParseMoney(amount)
+			if errors.Is(err, shared.ErrUnclearAmount) {
+				return err
+			}
 			if err != nil || value <= 0 {
 				return errRefundAmount
 			}

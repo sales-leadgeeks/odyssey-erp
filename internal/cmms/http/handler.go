@@ -314,7 +314,11 @@ func (h *Handler) addWorkOrderSparePart(w http.ResponseWriter, r *http.Request) 
 	unitCost := 0.0
 	var cErr error
 	if raw := strings.TrimSpace(r.PostFormValue("unit_cost")); raw != "" {
-		unitCost, cErr = shared.ParseAmount(raw)
+		unitCost, cErr = shared.ParseMoney(raw)
+	}
+	if errors.Is(cErr, shared.ErrUnclearAmount) {
+		h.redirectWithFlash(w, r, path, "danger", shared.UserSafeMessage(cErr))
+		return
 	}
 	if qErr != nil || cErr != nil {
 		h.redirectWithFlash(w, r, path, "danger", "Quantity and unit cost must be numbers.")

@@ -404,9 +404,13 @@ func rowsToDimensionMaps(rows interface {
 func (h *Handler) createFixedAsset(w http.ResponseWriter, r *http.Request) {
 	companyID := h.companyID(r)
 	categoryID, _ := strconv.ParseInt(r.PostFormValue("category_id"), 10, 64)
-	cost, costErr := shared.ParseAmount(r.PostFormValue("acquisition_cost"))
+	cost, costErr := shared.ParseMoney(r.PostFormValue("acquisition_cost"))
 	life, _ := strconv.Atoi(r.PostFormValue("useful_life_months"))
 	date, err := time.Parse("2006-01-02", r.PostFormValue("in_service_date"))
+	if errors.Is(costErr, shared.ErrUnclearAmount) {
+		shared.WriteHTTPError(w, 400, shared.UserSafeMessage(costErr))
+		return
+	}
 	if err != nil || costErr != nil || companyID == 0 || categoryID == 0 || cost <= 0 || life <= 0 {
 		shared.WriteHTTPError(w, 400, "Data aset tidak valid")
 		return

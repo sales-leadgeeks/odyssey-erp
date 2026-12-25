@@ -487,7 +487,7 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	supplierID, _ := strconv.ParseInt(r.PostFormValue("supplier_id"), 10, 64)
-	amount, _ := shared.ParseOptionalAmount(r.PostFormValue("amount")) // 0 is refused by the service
+	amount, amountErr := shared.ParseOptionalMoney(r.PostFormValue("amount")) // 0 is refused by the service
 	paidAt, _ := time.Parse("2006-01-02", r.PostFormValue("paid_at"))
 	if paidAt.IsZero() {
 		paidAt = time.Now()
@@ -504,8 +504,12 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 		if err != nil || invoiceID == 0 {
 			continue
 		}
-		allocAmount, err := shared.ParseAmount(allocationAmounts[i])
-		if err != nil || allocAmount <= 0 {
+		allocAmount, err := shared.ParseOptionalMoney(allocationAmounts[i])
+		if err != nil { // leaving it out would pay another invoice than the user meant
+			amountErr = err
+			break
+		}
+		if allocAmount <= 0 {
 			continue
 		}
 		allocations = append(allocations, PaymentAllocationInput{
@@ -514,16 +518,20 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	payment, err := h.service.RegisterAPPayment(r.Context(), CreateAPPaymentInput{
-		CompanyID:   sessionCompany(r),
-		SupplierID:  supplierID,
-		Amount:      amount,
-		PaidAt:      paidAt,
-		Method:      r.PostFormValue("method"),
-		Note:        r.PostFormValue("note"),
-		CreatedBy:   userID,
-		Allocations: allocations,
-	})
+	var payment APPayment
+	err := amountErr
+	if err == nil {
+		payment, err = h.service.RegisterAPPayment(r.Context(), CreateAPPaymentInput{
+			CompanyID:   sessionCompany(r),
+			SupplierID:  supplierID,
+			Amount:      amount,
+			PaidAt:      paidAt,
+			Method:      r.PostFormValue("method"),
+			Note:        r.PostFormValue("note"),
+			CreatedBy:   userID,
+			Allocations: allocations,
+		})
+	}
 	if err != nil {
 		h.logger.Error("create AP payment", slog.Any("error", err))
 		invoices, _ := h.service.ListAPInvoices(r.Context(), ListAPInvoicesRequest{

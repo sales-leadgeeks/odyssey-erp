@@ -172,6 +172,9 @@ func ParseFormNumber(field string, line int, raw string, blankZero bool) (float6
 	if err != nil || !isFinite(v) {
 		return 0, appshared.NewValidationError(fmt.Sprintf("line %d", line), field+" is not a number")
 	}
+	if _, err := appshared.ParseMoneyText(raw); field == "unit_price" && errors.Is(err, appshared.ErrUnclearAmount) {
+		return 0, appshared.NewValidationError(fmt.Sprintf("line %d", line), appshared.UserSafeMessage(err))
+	}
 	limit := float64(MaxAmount)
 	if field == "quantity" {
 		limit = MaxQuantity

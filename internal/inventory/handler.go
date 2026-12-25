@@ -338,7 +338,10 @@ func submittedCost(r *http.Request) (*float64, error) {
 	if value == "" {
 		return nil, nil
 	}
-	cost, err := shared.ParseAmount(value)
+	cost, err := shared.ParseMoney(value)
+	if errors.Is(err, shared.ErrUnclearAmount) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, ErrInvalidUnitCost
 	}

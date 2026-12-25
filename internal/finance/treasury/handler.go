@@ -2,6 +2,7 @@ package treasury
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -200,6 +201,10 @@ func (h *Handler) AddBatchItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, err := shared.ParseMoneyText(payload.Amount); errors.Is(err, shared.ErrUnclearAmount) {
+		writeTreasuryError(w, http.StatusBadRequest, err)
+		return
+	}
 	item, err := h.service.AddBatchItem(r.Context(), identity.CompanyID, batchID, payload.SupplierID, payload.BankAccountID, payload.Amount, payload.APInvoiceID)
 	if err != nil {
 		writeTreasuryError(w, http.StatusBadRequest, err)

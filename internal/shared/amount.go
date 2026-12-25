@@ -13,6 +13,7 @@ var ErrInvalidAmount = errors.New("invalid amount")
 
 func init() {
 	RegisterUserSafeMessage(ErrInvalidAmount, "Masukkan angka biasa, misalnya 1250.50 / Enter a plain number, such as 1250.50")
+	RegisterUserSafeMessage(ErrUnclearAmount, "Nilai seperti 30.000 tidak jelas: tulis 30000 atau 30.00 / An amount such as 30.000 is unclear: write 30000 or 30.00")
 }
 
 // plainDecimal leaves out what the parsers of Go accept beyond a number a
@@ -41,6 +42,39 @@ func ParseAmount(raw string) (float64, error) {
 		return 0, ErrInvalidAmount
 	}
 	return value, nil
+}
+
+// ErrUnclearAmount reports money such as 30.000, which is thirty thousand to one reader and
+// thirty to another.
+var ErrUnclearAmount = errors.New("unclear amount")
+
+var thousands = regexp.MustCompile(`^-?[1-9][0-9]{0,2}\.[0-9]{3}$`)
+
+// ParseMoneyText is ParseAmountText for money that a person types. Quantities use the other
+// one: 1.125 kg is a fair weight.
+func ParseMoneyText(raw string) (string, error) {
+	text, err := ParseAmountText(raw)
+	if err == nil && thousands.MatchString(text) {
+		return "", ErrUnclearAmount
+	}
+	return text, err
+}
+
+// ParseMoney is ParseMoneyText for callers that still work in float64.
+func ParseMoney(raw string) (float64, error) {
+	text, err := ParseMoneyText(raw)
+	if err != nil {
+		return 0, err
+	}
+	return ParseAmount(text)
+}
+
+// ParseOptionalMoney is ParseMoney where blank means zero.
+func ParseOptionalMoney(raw string) (float64, error) {
+	if strings.TrimSpace(raw) == "" {
+		return 0, nil
+	}
+	return ParseMoney(raw)
 }
 
 // ParseOptionalAmount is ParseAmount where blank means zero.

@@ -241,11 +241,11 @@ func formSwitch(r *http.Request, name string) *bool {
 func policyFromForm(r *http.Request, company int64) (CreatePolicyInput, error) {
 	in := CreatePolicyInput{Name: r.PostFormValue("name"), Module: r.PostFormValue("module"), CompanyID: &company, CreatedBy: userID(r), AllowRequester: r.PostFormValue("allow_requester") == "true"}
 	var err error
-	if in.MinAmount, err = shared.ParseOptionalAmount(r.PostFormValue("min_amount")); err != nil {
+	if in.MinAmount, err = shared.ParseOptionalMoney(r.PostFormValue("min_amount")); err != nil {
 		return in, err
 	}
 	if text := r.PostFormValue("max_amount"); strings.TrimSpace(text) != "" {
-		limit, err := shared.ParseAmount(text)
+		limit, err := shared.ParseMoney(text)
 		if err != nil {
 			return in, err
 		}
