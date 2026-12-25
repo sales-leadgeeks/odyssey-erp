@@ -132,7 +132,7 @@ func (s *Service) PostRun(ctx context.Context, companies Reach, id int64, actorI
 		if err != nil {
 			return err
 		}
-		if summary.Eliminated.Cmp(run.Summary.Eliminated) != 0 {
+		if summary.Eliminated.Cmp(run.Summary.Eliminated) != 0 || summary.SourceBalance.Cmp(run.Summary.SourceBalance) != 0 || summary.TargetBalance.Cmp(run.Summary.TargetBalance) != 0 {
 			return ErrBalancesMoved
 		}
 		if summary.Eliminated.IsZero() {

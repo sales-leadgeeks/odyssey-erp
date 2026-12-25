@@ -3,15 +3,20 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 )
 
 // TestAPaymentIsTakenBack: on both sides of the ledger, in a foreign currency, with what was
@@ -145,21 +150,59 @@ func TestAPaymentIsTakenBack(t *testing.T) {
 			pay(invoice, "0.34")
 			require.Equal(t, "0.00", cents(control))
 
-			// What is left when a note settles the invoice goes with the note.
+			// What is left when a note settles the invoice goes with the note. Whichever of the
+			// two comes last, the invoice is settled, and nobody waits for money any more.
 			rate("0.337")
+			credit := func(invoice int64) {
+				path, id := "credit-notes", int64(0)
+				if s.name == "ar" {
+					id = f.id(`INSERT INTO ar_credit_notes(number,customer_id,ar_invoice_id,currency,subtotal,total,status,created_by) VALUES('CN-'||nextval('ar_credit_notes_id_seq')||$1,$2,$3,'USD',0.30,0.30,'DRAFT',$4) RETURNING id`, f.suffix, customer, invoice, user)
+				} else {
+					path = "debit-notes"
+					id = f.id(`INSERT INTO ap_debit_notes(number,supplier_id,ap_invoice_id,currency,subtotal,total,status,created_by) VALUES('DN-'||nextval('ap_debit_notes_id_seq')||$1,$2,$3,'USD',0.30,0.30,'DRAFT',$4) RETURNING id`, f.suffix, supplier, invoice, user)
+				}
+				c.do(http.MethodPost, fmt.Sprintf("/finance/%s/%s/%d/post", s.name, path, id), nil, nil)
+			}
+			expected := func(invoice int64) string {
+				revalued, err := fx.NewSQLRevaluationRepository(f.pool).ListOutstandingBalances(t.Context(), now)
+				require.NoError(t, err)
+				answer := "no revaluation"
+				for _, b := range revalued {
+					if b.DocumentID == invoice && string(b.DocumentType) == strings.ToUpper(s.name)+"_INVOICE" {
+						answer = fmt.Sprintf("%.2f", b.OriginalBalance.Float64())
+					}
+				}
+				for _, reader := range forecasting.NewDatabaseReaders(f.pool) {
+					if reader.Name() == "forecast-adjustments" {
+						continue // it belongs to a scenario
+					}
+					flows, err := reader.ReadExpectedFlows(t.Context(), company, now.AddDate(0, 0, -1), now.AddDate(0, 1, 0))
+					require.NoError(t, err)
+					for _, flow := range flows {
+						if flow.SourceRef == fmt.Sprintf("%s-invoice:%d", s.name, invoice) {
+							return answer + ", expected " + strings.TrimSuffix(strings.TrimPrefix(flow.Amount.Amount.String(), "-"), "00")
+						}
+					}
+				}
+				return answer
+			}
 			noted := post("1.00")
 			for _, amount := range []string{"0.33", "0.33", "0.04"} {
 				pay(noted, amount)
 			}
-			note, path := int64(0), "credit-notes"
-			if s.name == "ar" {
-				note = f.id(`INSERT INTO ar_credit_notes(number,customer_id,ar_invoice_id,currency,subtotal,total,status,created_by) VALUES($1,$2,$3,'USD',0.30,0.30,'DRAFT',$4) RETURNING id`, "CN"+f.suffix, customer, noted, user)
-			} else {
-				path = "debit-notes"
-				note = f.id(`INSERT INTO ap_debit_notes(number,supplier_id,ap_invoice_id,currency,subtotal,total,status,created_by) VALUES($1,$2,$3,'USD',0.30,0.30,'DRAFT',$4) RETURNING id`, "DN"+f.suffix, supplier, noted, user)
-			}
 			require.Equal(t, s.sign+"0.11", cents(control))
-			c.do(http.MethodPost, fmt.Sprintf("/finance/%s/%s/%d/post", s.name, path, note), nil, nil)
+			credit(noted)
+			require.Equal(t, "0.00", cents(control))
+			require.Equal(t, "PAID", status(noted))
+			noted = post("1.00")
+			credit(noted)
+			require.Equal(t, "0.70, expected 0.70", expected(noted))
+			settling := pay(noted, "0.70")
+			require.Equal(t, "0.00", cents(control))
+			require.Equal(t, "PAID no revaluation", status(noted)+" "+expected(noted))
+			require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, reversal(settling), form, nil).Code)
+			require.Equal(t, "POSTED 0.70, expected 0.70", status(noted)+" "+expected(noted))
+			pay(noted, "0.70")
 			require.Equal(t, "0.00", cents(control))
 
 			// What was withheld is given back with the payment, on the day of the reversal.
@@ -178,6 +221,32 @@ func TestAPaymentIsTakenBack(t *testing.T) {
 				require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, reversal(large), form, nil).Code)
 				require.Equal(t, "AP_PAYMENT_WITHHOLDING 500, AP_PAYMENT_WITHHOLDING_CANCEL -500", tax())
 				require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM tax_capture_outbox WHERE source_type='AP_PAYMENT' AND source_id IN (SELECT id FROM ap_payments WHERE reverses_id IS NOT NULL)`))
+			}
+
+			// The worker records the tax of a payment while somebody reverses it.
+			if s.name == "ap" {
+				f.exec(`UPDATE suppliers SET tax_id='' WHERE id=$1`, supplier)
+				bill := post("1000")
+				late := pay(bill, "400") // the tax is outstanding
+				f.exec(`UPDATE suppliers SET tax_id='0123456789012345' WHERE id=$1`, supplier)
+				busy, err := f.pool.Begin(t.Context())
+				require.NoError(t, err)
+				defer func() { _ = busy.Rollback(context.Background()) }()
+				_, err = busy.Exec(t.Context(), `SELECT 1 FROM tax_capture_outbox WHERE source_type='AP_PAYMENT' AND source_id=$1 FOR UPDATE`, late)
+				require.NoError(t, err)
+				reversed, recorded := make(chan int, 1), make(chan error, 1)
+				go func() { reversed <- c.do(http.MethodPost, reversal(late), form, nil).Code }()
+				f.waitForLock() // it has changed the payment, and now waits for the outbox
+				taxes := tax.NewService(tax.NewRepository(f.pool), nil)
+				go func() { recorded <- taxes.RecordAPPayment(context.Background(), late, user) }()
+				time.Sleep(200 * time.Millisecond)
+				require.NoError(t, busy.Rollback(t.Context()))
+				require.Equal(t, http.StatusSeeOther, <-reversed)
+				if err := <-recorded; err != nil {
+					require.NoError(t, taxes.RecordAPPayment(t.Context(), late, user), "after %v", err)
+				}
+				require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM tax_withholding_records WHERE ap_payment_id=$1`, late), "nothing is withheld with a payment that was taken back")
+				pay(bill, "1000")
 			}
 
 			// A payment that a provider settled goes back through the provider.

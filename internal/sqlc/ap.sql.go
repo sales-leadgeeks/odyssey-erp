@@ -467,35 +467,11 @@ func (q *Queries) GetAPInvoice(ctx context.Context, id int64) (GetAPInvoiceRow, 
 	return i, err
 }
 
-const getAPInvoiceBalance = `-- name: GetAPInvoiceBalance :one
-SELECT 
-    i.total,
-    COALESCE(SUM(pa.amount), 0)::NUMERIC AS paid_amount,
-    (i.total - COALESCE(SUM(pa.amount), 0))::NUMERIC AS balance
-FROM ap_invoices i
-LEFT JOIN ap_payment_allocations pa ON pa.ap_invoice_id = i.id
-WHERE i.id = $1
-GROUP BY i.id
-`
-
-type GetAPInvoiceBalanceRow struct {
-	Total      pgtype.Numeric `json:"total"`
-	PaidAmount pgtype.Numeric `json:"paid_amount"`
-	Balance    pgtype.Numeric `json:"balance"`
-}
-
-func (q *Queries) GetAPInvoiceBalance(ctx context.Context, id int64) (GetAPInvoiceBalanceRow, error) {
-	row := q.db.QueryRow(ctx, getAPInvoiceBalance, id)
-	var i GetAPInvoiceBalanceRow
-	err := row.Scan(&i.Total, &i.PaidAmount, &i.Balance)
-	return i, err
-}
-
 const getAPInvoiceBalanceWithDebitNotes = `-- name: GetAPInvoiceBalanceWithDebitNotes :one
 SELECT
     i.total,
-    COALESCE(pa.paid_amount, 0) + COALESCE(dna.debit_amount, 0) AS paid_amount,
-    (i.total - COALESCE(pa.paid_amount, 0) - COALESCE(dna.debit_amount, 0)) AS balance
+    (COALESCE(pa.paid_amount, 0) + COALESCE(dna.debit_amount, 0))::NUMERIC AS paid_amount,
+    (i.total - COALESCE(pa.paid_amount, 0) - COALESCE(dna.debit_amount, 0))::NUMERIC AS balance
 FROM ap_invoices i
 LEFT JOIN (
     SELECT ap_invoice_id, SUM(amount) AS paid_amount
@@ -512,8 +488,8 @@ WHERE i.id = $1
 
 type GetAPInvoiceBalanceWithDebitNotesRow struct {
 	Total      pgtype.Numeric `json:"total"`
-	PaidAmount int32          `json:"paid_amount"`
-	Balance    int32          `json:"balance"`
+	PaidAmount pgtype.Numeric `json:"paid_amount"`
+	Balance    pgtype.Numeric `json:"balance"`
 }
 
 func (q *Queries) GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, id int64) (GetAPInvoiceBalanceWithDebitNotesRow, error) {

@@ -85,8 +85,10 @@ JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED' AND je.date
 WHERE ap.id = @period_id;
 
 -- name: LockEliminationRule :exec
--- One posting of a rule at a time: the balances have to include what another one took off.
-SELECT 1 FROM elimination_rules WHERE id = $1 FOR NO KEY UPDATE;
+-- One posting at a time between two companies, and for either of them: several rules may
+-- take off the same account, and the balances have to include what another one took.
+SELECT 1 FROM companies c JOIN elimination_rules r ON c.id IN (r.source_company_id, r.target_company_id)
+WHERE r.id = $1 ORDER BY c.id FOR NO KEY UPDATE OF c;
 
 -- name: EliminationSource :one
 -- Under which module and id the journal of a run was posted.

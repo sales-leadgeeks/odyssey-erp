@@ -14,7 +14,10 @@ import (
 const aRStatement = `-- name: ARStatement :many
 WITH events AS (
     SELECT i.currency::text AS currency, COALESCE(i.posted_at, i.created_at)::date AS day, 1 AS kind, i.id, i.number, i.id AS invoice_id, i.total AS amount
-    FROM ar_invoices i WHERE i.customer_id = $1 AND i.status IN ('POSTED', 'PAID')
+    FROM ar_invoices i WHERE i.customer_id = $1 AND (i.status IN ('POSTED', 'PAID') OR (i.status = 'VOID' AND i.posted_at IS NOT NULL))
+    UNION ALL
+    SELECT i.currency::text, i.voided_at::date, 5, i.id, i.number, i.id, -i.total
+    FROM ar_invoices i WHERE i.customer_id = $1 AND i.status = 'VOID' AND i.posted_at IS NOT NULL
     UNION ALL
     SELECT i.currency::text, n.posted_at::date, 2, n.id, n.number, i.id, -n.total
     FROM ar_credit_notes n JOIN ar_invoices i ON i.id = n.ar_invoice_id WHERE n.customer_id = $1 AND n.status = 'POSTED'
@@ -433,30 +436,6 @@ func (q *Queries) GetARInvoiceByNumber(ctx context.Context, number string) (GetA
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
-	return i, err
-}
-
-const getInvoiceBalance = `-- name: GetInvoiceBalance :one
-SELECT 
-    i.total,
-    COALESCE(SUM(pa.amount), 0)::NUMERIC AS paid_amount,
-    (i.total - COALESCE(SUM(pa.amount), 0))::NUMERIC AS balance
-FROM ar_invoices i
-LEFT JOIN ar_payment_allocations pa ON pa.ar_invoice_id = i.id
-WHERE i.id = $1
-GROUP BY i.id
-`
-
-type GetInvoiceBalanceRow struct {
-	Total      pgtype.Numeric `json:"total"`
-	PaidAmount pgtype.Numeric `json:"paid_amount"`
-	Balance    pgtype.Numeric `json:"balance"`
-}
-
-func (q *Queries) GetInvoiceBalance(ctx context.Context, id int64) (GetInvoiceBalanceRow, error) {
-	row := q.db.QueryRow(ctx, getInvoiceBalance, id)
-	var i GetInvoiceBalanceRow
-	err := row.Scan(&i.Total, &i.PaidAmount, &i.Balance)
 	return i, err
 }
 

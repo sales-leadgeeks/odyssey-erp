@@ -3,10 +3,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -182,6 +184,15 @@ func TestAnEliminationIsForGroupsOfBothCompanies(t *testing.T) {
 	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id) VALUES($1,$2,400,0,$4),($1,$3,0,400,$4)`, entry, accounts[beta][1], accounts[beta][0], beta)
 	require.Contains(t, run("post"), "The balances have changed since the simulation")
 	f.exec(`DELETE FROM journal_entries WHERE id=$1`, entry)
+	// Both sides have turned round: the amount is the same, and the entry would be its opposite.
+	var turned []int64
+	for _, company := range []int64{alpha, beta} {
+		id := f.id(`INSERT INTO journal_entries(period_id,date,source_module,source_id,memo,company_id) VALUES($1,'2011-07-06','SUITE',$2::uuid,'x',$3) RETURNING id`, ledger, uuid.NewString(), company)
+		f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id) VALUES($1,$2,2000,0,$4),($1,$3,0,2000,$4)`, id, accounts[company][1], accounts[company][0], company)
+		turned = append(turned, id)
+	}
+	require.Contains(t, run("post"), "The balances have changed since the simulation")
+	f.exec(`DELETE FROM journal_entries WHERE id=ANY($1::bigint[])`, turned)
 	require.Contains(t, run("post"), "Journal posted")
 	require.Contains(t, run("post"), "not in the right state")
 	require.Contains(t, run("simulate"), "not in the right state", "it stays posted")
@@ -200,6 +211,31 @@ func TestAnEliminationIsForGroupsOfBothCompanies(t *testing.T) {
 	require.Equal(t, "2000.00 2000.00 true", sheet(ab, ""), "both are there again")
 	require.Contains(t, run("reverse"), "not in the right state")
 	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='elimination_run' AND company_id=$1`, alpha))
+
+	// What Alpha lent is set against Beta by one rule and against Gamma by another, and both
+	// are posted at the same time. It is only there once.
+	require.Contains(t, rule(gamma), "Rule created")
+	require.Contains(t, eliminate(beta), "Simulation updated")
+	require.Contains(t, eliminate(gamma), "Simulation updated")
+	latest := f.id(`SELECT MAX(id) FROM elimination_runs`)
+	busy, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = busy.Rollback(context.Background()) }()
+	_, err = busy.Exec(t.Context(), `SELECT 1 FROM companies WHERE id=$1 FOR NO KEY UPDATE`, alpha)
+	require.NoError(t, err)
+	var both sync.WaitGroup
+	for _, id := range []int64{latest - 1, latest} {
+		client := f.signIn("controller")
+		client.tell("/company/select", url.Values{"company_id": {fmt.Sprint(alpha)}})
+		both.Go(func() { client.do(http.MethodPost, fmt.Sprintf("/eliminations/runs/%d/post", id), nil, nil) })
+	}
+	f.waitForLock()
+	require.NoError(t, busy.Rollback(t.Context()))
+	both.Wait()
+	require.Equal(t, "POSTED,SIMULATED", f.text(`SELECT STRING_AGG(status::text,',' ORDER BY status::text) FROM elimination_runs WHERE id>=$1`, latest-1))
+	require.EqualValues(t, 0, f.balance(accounts[alpha][0]))
+	f.exec(`UPDATE elimination_runs SET status='FAILED' WHERE id>=$1 AND status='SIMULATED'`, latest-1)
+	f.exec(`DELETE FROM elimination_rules WHERE target_company_id=$1 AND NOT EXISTS (SELECT 1 FROM elimination_runs r WHERE r.rule_id=elimination_rules.id)`, gamma)
 
 	// 1000 dollars are not 1000 rupiah.
 	require.Contains(t, rule(dollar), "different currencies")

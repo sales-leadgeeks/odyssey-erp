@@ -25,6 +25,10 @@ SELECT EXISTS(
           SELECT SUM(pa.amount)
           FROM ap_payment_allocations pa
           WHERE pa.ap_invoice_id = i.id
+      ), 0) + COALESCE((
+          SELECT SUM(da.amount)
+          FROM ap_debit_note_allocations da
+          WHERE da.ap_invoice_id = i.id
       ), 0)
 )
 `

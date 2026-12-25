@@ -4,7 +4,9 @@
 -- Read-only, before the upgrade; every row would stop it:
 --   SELECT id, number, amount FROM ap_payments WHERE amount <= 0 UNION ALL SELECT id, number, amount FROM ar_payments WHERE amount <= 0;
 --
--- Locks: ACCESS EXCLUSIVE on the tables of payments and allocations while their rows are read once.
+-- Locks: ACCESS EXCLUSIVE on the tables of payments and allocations while their rows are read
+-- once. Requests that hold one of them and want another may be cancelled as a deadlock, and so
+-- may this; run it while nobody records payments, and again if it was the one.
 ALTER TABLE ar_payments
     ADD COLUMN reverses_id BIGINT UNIQUE REFERENCES ar_payments(id),
     DROP CONSTRAINT ar_payments_amount_check,
@@ -23,16 +25,16 @@ ALTER TABLE ar_payment_allocations
     DROP CONSTRAINT ar_payment_allocations_amount_check,
     ADD CONSTRAINT ar_payment_allocations_amount_check CHECK (amount <> 0);
 
+-- Payments and credit notes settle an invoice together, whichever comes last.
 CREATE OR REPLACE FUNCTION update_invoice_status_on_payment() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
-    invoice_total NUMERIC;
-    total_paid NUMERIC;
+    settled BOOLEAN;
 BEGIN
-    SELECT total INTO invoice_total FROM ar_invoices WHERE id = NEW.ar_invoice_id;
-    SELECT COALESCE(SUM(amount), 0) INTO total_paid
-    FROM ar_payment_allocations WHERE ar_invoice_id = NEW.ar_invoice_id;
+    SELECT COALESCE((SELECT SUM(amount) FROM ar_payment_allocations WHERE ar_invoice_id = i.id), 0)
+         + COALESCE((SELECT SUM(amount) FROM ar_credit_note_allocations WHERE ar_invoice_id = i.id), 0) >= i.total
+    INTO settled FROM ar_invoices i WHERE i.id = NEW.ar_invoice_id;
 
-    IF total_paid >= invoice_total THEN
+    IF settled THEN
         UPDATE ar_invoices SET status = 'PAID', updated_at = NOW()
         WHERE id = NEW.ar_invoice_id AND status = 'POSTED';
     ELSIF NEW.amount < 0 THEN
@@ -43,6 +45,14 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+CREATE TRIGGER trg_update_invoice_status_on_note AFTER INSERT ON ar_credit_note_allocations
+    FOR EACH ROW EXECUTE FUNCTION update_invoice_status_on_payment();
+
+-- Invoices that a note and payments have settled so far were still shown as open.
+UPDATE ar_invoices i SET status = 'PAID', updated_at = NOW()
+WHERE i.status = 'POSTED' AND i.total <= COALESCE((SELECT SUM(amount) FROM ar_payment_allocations WHERE ar_invoice_id = i.id), 0)
+    + COALESCE((SELECT SUM(amount) FROM ar_credit_note_allocations WHERE ar_invoice_id = i.id), 0)
+    AND EXISTS (SELECT 1 FROM ar_credit_note_allocations WHERE ar_invoice_id = i.id);
 
 -- The tax withheld with a payment is taken back with it, not withheld again.
 CREATE OR REPLACE FUNCTION enqueue_ap_payment_tax_capture() RETURNS trigger LANGUAGE plpgsql AS $$

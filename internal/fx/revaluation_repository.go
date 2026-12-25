@@ -34,20 +34,21 @@ func (r *SQLRevaluationRepository) PeriodLocked(ctx context.Context, periodID in
 }
 
 func (r *SQLRevaluationRepository) ListOutstandingBalances(ctx context.Context, asOf time.Time) ([]OutstandingBalance, error) {
+	// What was owed at the end of that day, whatever has happened since.
 	rows, err := r.pool.Query(ctx, `
-SELECT 'AR_INVOICE', i.id, i.currency, COALESCE(i.base_currency,co.base_currency,'IDR'),
-       (i.total-COALESCE(SUM(pa.amount),0))::text,
-       ((i.total-COALESCE(SUM(pa.amount),0))*COALESCE(i.fx_rate,1))::text
-FROM ar_invoices i JOIN customers c ON c.id=i.customer_id JOIN companies co ON co.id=c.company_id LEFT JOIN ar_payment_allocations pa ON pa.ar_invoice_id=i.id AND pa.created_at <= $1
-WHERE i.status='POSTED' AND i.posted_at <= $1 AND i.currency<>COALESCE(i.base_currency,co.base_currency,'IDR')
-GROUP BY i.id, co.id HAVING (i.total-COALESCE(SUM(pa.amount),0)) > 0
+SELECT 'AR_INVOICE', i.id, i.currency, COALESCE(i.base_currency,co.base_currency,'IDR'), o.open::text, (o.open*COALESCE(i.fx_rate,1))::text
+FROM ar_invoices i JOIN customers c ON c.id=i.customer_id JOIN companies co ON co.id=c.company_id
+CROSS JOIN LATERAL (SELECT i.total
+	-COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE a.ar_invoice_id=i.id AND p.paid_at::date<=$1::date),0)
+	-COALESCE((SELECT SUM(a.amount) FROM ar_credit_note_allocations a JOIN ar_credit_notes n ON n.id=a.ar_credit_note_id WHERE a.ar_invoice_id=i.id AND n.posted_at::date<=$1::date),0) AS open) o
+WHERE (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$1::date)) AND i.posted_at::date<=$1::date AND i.currency<>COALESCE(i.base_currency,co.base_currency,'IDR') AND o.open>0
 UNION ALL
-SELECT 'AP_INVOICE', i.id, i.currency, COALESCE(i.base_currency,co.base_currency,'IDR'),
-       (i.total-COALESCE(SUM(pa.amount),0))::text,
-       ((i.total-COALESCE(SUM(pa.amount),0))*COALESCE(i.fx_rate,1))::text
-FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN companies co ON co.id=COALESCE(i.company_id,s.company_id) LEFT JOIN ap_payment_allocations pa ON pa.ap_invoice_id=i.id AND pa.created_at <= $1
-WHERE i.status='POSTED' AND i.posted_at <= $1 AND i.currency<>COALESCE(i.base_currency,co.base_currency,'IDR')
-GROUP BY i.id, co.id HAVING (i.total-COALESCE(SUM(pa.amount),0)) > 0`, asOf)
+SELECT 'AP_INVOICE', i.id, i.currency, COALESCE(i.base_currency,co.base_currency,'IDR'), o.open::text, (o.open*COALESCE(i.fx_rate,1))::text
+FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN companies co ON co.id=COALESCE(i.company_id,s.company_id)
+CROSS JOIN LATERAL (SELECT i.total
+	-COALESCE((SELECT SUM(a.amount) FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE a.ap_invoice_id=i.id AND p.paid_at<=$1::date),0)
+	-COALESCE((SELECT SUM(a.amount) FROM ap_debit_note_allocations a JOIN ap_debit_notes n ON n.id=a.ap_debit_note_id WHERE a.ap_invoice_id=i.id AND n.posted_at::date<=$1::date),0) AS open) o
+WHERE (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$1::date)) AND i.posted_at::date<=$1::date AND i.currency<>COALESCE(i.base_currency,co.base_currency,'IDR') AND o.open>0`, asOf)
 	if err != nil {
 		return nil, err
 	}

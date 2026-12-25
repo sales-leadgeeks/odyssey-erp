@@ -292,7 +292,6 @@ type Querier interface {
 	// retained for invoices created before company_id was populated.
 	GetAPExceptionForCompany(ctx context.Context, arg GetAPExceptionForCompanyParams) (ApException, error)
 	GetAPInvoice(ctx context.Context, id int64) (GetAPInvoiceRow, error)
-	GetAPInvoiceBalance(ctx context.Context, id int64) (GetAPInvoiceBalanceRow, error)
 	GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, id int64) (GetAPInvoiceBalanceWithDebitNotesRow, error)
 	GetAPInvoiceByNumber(ctx context.Context, number string) (GetAPInvoiceByNumberRow, error)
 	GetAPPayment(ctx context.Context, id int64) (GetAPPaymentRow, error)
@@ -370,7 +369,6 @@ type Querier interface {
 	GetGroup(ctx context.Context, id int64) (GetGroupRow, error)
 	// What is still there came in last.
 	GetInboundHistory(ctx context.Context, arg GetInboundHistoryParams) ([]GetInboundHistoryRow, error)
-	GetInvoiceBalance(ctx context.Context, id int64) (GetInvoiceBalanceRow, error)
 	GetIoTSensor(ctx context.Context, arg GetIoTSensorParams) (CmmsIotSensor, error)
 	GetLabSample(ctx context.Context, arg GetLabSampleParams) (QmsLabSample, error)
 	GetLandedCost(ctx context.Context, arg GetLandedCostParams) (LandedCost, error)
@@ -858,7 +856,8 @@ type Querier interface {
 	// archived meanwhile. The document is locked first, as when publishing.
 	LockDocumentVersionStatus(ctx context.Context, id int64) (LockDocumentVersionStatusRow, error)
 	LockDraftStockTake(ctx context.Context, id int64) (int64, error)
-	// One posting of a rule at a time: the balances have to include what another one took off.
+	// One posting at a time between two companies, and for either of them: several rules may
+	// take off the same account, and the balances have to include what another one took.
 	LockEliminationRule(ctx context.Context, id int64) error
 	// Locks the return row before its credit-note check and status change.
 	LockReturnDeliveryOrder(ctx context.Context, id int64) (LockReturnDeliveryOrderRow, error)

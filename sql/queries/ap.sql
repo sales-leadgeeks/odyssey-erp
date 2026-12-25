@@ -150,16 +150,6 @@ SELECT EXISTS (
     WHERE source_module = $1 AND source_id = $2 AND status = 'POSTED'
 );
 
--- name: GetAPInvoiceBalance :one
-SELECT 
-    i.total,
-    COALESCE(SUM(pa.amount), 0)::NUMERIC AS paid_amount,
-    (i.total - COALESCE(SUM(pa.amount), 0))::NUMERIC AS balance
-FROM ap_invoices i
-LEFT JOIN ap_payment_allocations pa ON pa.ap_invoice_id = i.id
-WHERE i.id = $1
-GROUP BY i.id;
-
 -- name: GenerateAPInvoiceNumber :one
 SELECT next_document_number('ap_invoices', 'number', NULL, 'BILL', TO_CHAR(NOW(), 'YYMM'), 5)::text;
 
@@ -274,8 +264,8 @@ ORDER BY id;
 -- name: GetAPInvoiceBalanceWithDebitNotes :one
 SELECT
     i.total,
-    COALESCE(pa.paid_amount, 0) + COALESCE(dna.debit_amount, 0) AS paid_amount,
-    (i.total - COALESCE(pa.paid_amount, 0) - COALESCE(dna.debit_amount, 0)) AS balance
+    (COALESCE(pa.paid_amount, 0) + COALESCE(dna.debit_amount, 0))::NUMERIC AS paid_amount,
+    (i.total - COALESCE(pa.paid_amount, 0) - COALESCE(dna.debit_amount, 0))::NUMERIC AS balance
 FROM ap_invoices i
 LEFT JOIN (
     SELECT ap_invoice_id, SUM(amount) AS paid_amount

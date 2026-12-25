@@ -170,6 +170,9 @@ func TestAStatementOfACustomer(t *testing.T) {
 	second := invoice("NEW", "2014-03-05", "POSTED", "IDR", 1000)
 	dollars := invoice("USD", "2014-03-06", "POSTED", "USD", 7)
 	invoice("VOID", "2014-03-07", "VOID", "IDR", 90000)
+	f.exec(`UPDATE ar_invoices SET voided_at='2014-04-02' WHERE number=$1`, "VOID"+f.suffix)
+	never := invoice("NEVER", "2014-03-07", "VOID", "IDR", 90000)
+	f.exec(`UPDATE ar_invoices SET posted_at=NULL,voided_at='2014-03-08' WHERE id=$1`, never)
 	invoice("DRAFT", "2014-03-07", "DRAFT", "IDR", 90000)
 	invoice("LATER", "2014-04-01", "POSTED", "IDR", 90000)
 	pay := func(name string, invoice int64, day string, amount int) {
@@ -189,12 +192,15 @@ func TestAStatementOfACustomer(t *testing.T) {
 	code, text := page(customer, "from=2014-03-01&to=2014-03-31")
 	require.Equal(t, http.StatusOK, code)
 	for _, want := range []string{
-		"Saldo awal / Opening balance 300,00 2014-03-05 Faktur / Invoice NEW 1.000,00 1.300,00 2014-03-05 Pembayaran / Payment P2 -300,00 1.000,00 2014-03-20 Nota kredit / Credit note CN -100,00 900,00 2014-03-31 Saldo akhir / Closing balance 900,00",
+		"Saldo awal / Opening balance 300,00 2014-03-05 Faktur / Invoice NEW 1.000,00 1.300,00 2014-03-05 Pembayaran / Payment P2 -300,00 1.000,00 2014-03-07 Faktur / Invoice VOID 90.000,00 91.000,00 2014-03-20 Nota kredit / Credit note CN -100,00 90.900,00 2014-03-31 Saldo akhir / Closing balance 90.900,00",
 		"Saldo awal / Opening balance 0,00 2014-03-06 Faktur / Invoice USD 7,00 7,00 2014-03-31 Pembayaran / Payment P3 -7,00 0,00 2014-03-31 Saldo akhir / Closing balance 0,00",
 	} {
 		require.Contains(t, text, want)
 	}
-	require.NotContains(t, text, "90.000")
+	require.NotContains(t, text, "DRAFT")
+	require.NotContains(t, text, "NEVER")
+	_, text = page(customer, "from=2014-04-01&to=2014-04-30")
+	require.Contains(t, text, "Faktur / Invoice LATER 90.000,00 180.900,00 2014-04-02 Faktur dibatalkan / Invoice voided VOID -90.000,00 90.900,00 2014-04-30", "on the day on which it was voided, as in ageing")
 	_, text = page(customer, "from=2014-05-01&to=2014-05-31")
 	require.Contains(t, text, "Opening balance 90.900,00 2014-05-31 Saldo akhir / Closing balance 90.900,00", "nothing happened, and it is still owed")
 	_, text = page(customer, "from=2013-01-01&to=2013-12-31")

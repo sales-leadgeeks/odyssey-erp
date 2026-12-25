@@ -495,10 +495,12 @@ func (q *Queries) ListRuns(ctx context.Context, arg ListRunsParams) ([]ListRunsR
 }
 
 const lockEliminationRule = `-- name: LockEliminationRule :exec
-SELECT 1 FROM elimination_rules WHERE id = $1 FOR NO KEY UPDATE
+SELECT 1 FROM companies c JOIN elimination_rules r ON c.id IN (r.source_company_id, r.target_company_id)
+WHERE r.id = $1 ORDER BY c.id FOR NO KEY UPDATE OF c
 `
 
-// One posting of a rule at a time: the balances have to include what another one took off.
+// One posting at a time between two companies, and for either of them: several rules may
+// take off the same account, and the balances have to include what another one took.
 func (q *Queries) LockEliminationRule(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, lockEliminationRule, id)
 	return err

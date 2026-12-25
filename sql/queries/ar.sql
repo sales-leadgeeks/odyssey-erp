@@ -113,16 +113,6 @@ JOIN ar_payment_allocations pa ON pa.ar_payment_id = p.id
 WHERE pa.ar_invoice_id = $1
 ORDER BY p.paid_at;
 
--- name: GetInvoiceBalance :one
-SELECT 
-    i.total,
-    COALESCE(SUM(pa.amount), 0)::NUMERIC AS paid_amount,
-    (i.total - COALESCE(SUM(pa.amount), 0))::NUMERIC AS balance
-FROM ar_invoices i
-LEFT JOIN ar_payment_allocations pa ON pa.ar_invoice_id = i.id
-WHERE i.id = $1
-GROUP BY i.id;
-
 -- name: ListARInvoices :many
 SELECT 
     id, number, customer_id, so_id, delivery_order_id, currency, 
@@ -177,7 +167,10 @@ SELECT id, code, name FROM customers WHERE company_id = $1 ORDER BY name, code;
 -- from_date, then each invoice, payment and credit note with the balance after it.
 WITH events AS (
     SELECT i.currency::text AS currency, COALESCE(i.posted_at, i.created_at)::date AS day, 1 AS kind, i.id, i.number, i.id AS invoice_id, i.total AS amount
-    FROM ar_invoices i WHERE i.customer_id = @customer_id AND i.status IN ('POSTED', 'PAID')
+    FROM ar_invoices i WHERE i.customer_id = @customer_id AND (i.status IN ('POSTED', 'PAID') OR (i.status = 'VOID' AND i.posted_at IS NOT NULL))
+    UNION ALL
+    SELECT i.currency::text, i.voided_at::date, 5, i.id, i.number, i.id, -i.total
+    FROM ar_invoices i WHERE i.customer_id = @customer_id AND i.status = 'VOID' AND i.posted_at IS NOT NULL
     UNION ALL
     SELECT i.currency::text, n.posted_at::date, 2, n.id, n.number, i.id, -n.total
     FROM ar_credit_notes n JOIN ar_invoices i ON i.id = n.ar_invoice_id WHERE n.customer_id = @customer_id AND n.status = 'POSTED'

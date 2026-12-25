@@ -539,7 +539,7 @@ func (r *pgRepository) GetAPInvoiceWithDetails(ctx context.Context, id int64) (A
 	}
 
 	// 4. Calculate Balance
-	balRow, err := r.q.GetAPInvoiceBalance(ctx, id)
+	balRow, err := r.q.GetAPInvoiceBalanceWithDebitNotes(ctx, id)
 	var paidAmount, balance float64
 	if err == nil {
 		paidAmount = numericToFloat(balRow.PaidAmount)

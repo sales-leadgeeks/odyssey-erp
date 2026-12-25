@@ -132,6 +132,7 @@ type Input struct {
 	CompanyID, UserID, PaymentID int64
 	Day                          time.Time
 	Reason                       string
+	Refunded                     bool // the provider has given the money back
 }
 
 // Reverse takes a payment back on a day: its invoices are open again, and the ledger, the
@@ -154,19 +155,23 @@ func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal in
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, side.sql(`SELECT 1 FROM {ar}_payments WHERE id=$1 FOR UPDATE`), in.PaymentID); err != nil {
+		// Changed and not only locked: whoever records tax for it at the same time has to
+		// look again, and finds the reversal.
+		if _, err := tx.Exec(ctx, side.sql(`UPDATE {ar}_payments SET updated_at=NOW() WHERE id=$1`), in.PaymentID); err != nil {
 			return err
 		}
 		var number string
 		var reversed, early, provider bool
 		if err := tx.QueryRow(ctx, side.sql(`SELECT p.number,p.reverses_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),p.paid_at::date>$2::date,
-			EXISTS (SELECT 1 FROM payment_settlement_effect_links l WHERE l.entity_type='{ar}_payment' AND l.entity_id=p.id::text) FROM {ar}_payments p WHERE p.id=$1`), in.PaymentID, in.Day.Format(time.DateOnly)).Scan(&number, &reversed, &early, &provider); err != nil {
+			EXISTS (SELECT 1 FROM payment_settlement_effect_links l WHERE l.entity_type='{ar}_payment' AND l.entity_id=p.id::text) OR ('{ar}'='ar' AND p.number LIKE 'PAY-ONL-%' AND NOT EXISTS (
+				SELECT 1 FROM payment_intents o WHERE o.company_id=$3 AND 'PAY-ONL-'||o.provider_reference=p.number AND o.status IN ('PARTIALLY_REFUNDED','REFUNDED','DISPUTED')))
+			FROM {ar}_payments p WHERE p.id=$1`), in.PaymentID, in.Day.Format(time.DateOnly), in.CompanyID).Scan(&number, &reversed, &early, &provider); err != nil {
 			return err
 		}
 		switch {
 		case reversed:
 			return ErrReversed
-		case provider:
+		case provider && !in.Refunded:
 			return ErrByProvider
 		case early:
 			return ErrTooEarly

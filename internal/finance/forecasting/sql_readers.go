@@ -308,15 +308,17 @@ func (r *SQLSourceReader) readOpenAR(ctx context.Context, companyID int64, fromD
 		SELECT i.id,
 		       i.currency,
 		       GREATEST(i.due_at::date, $2::date),
-		       (i.total - COALESCE(SUM(pa.amount), 0))::text
+		       o.open::text
 		FROM ar_invoices i
 		JOIN customers c ON c.id = i.customer_id
-		LEFT JOIN ar_payment_allocations pa ON pa.ar_invoice_id = i.id
+		CROSS JOIN LATERAL (
+			SELECT i.total - COALESCE((SELECT SUM(amount) FROM ar_payment_allocations WHERE ar_invoice_id = i.id), 0)
+			               - COALESCE((SELECT SUM(amount) FROM ar_credit_note_allocations WHERE ar_invoice_id = i.id), 0) AS open
+		) o
 		WHERE c.company_id = $1
 		  AND i.status = 'POSTED'
 		  AND i.due_at < $3
-		GROUP BY i.id, i.currency, i.due_at, i.total
-		HAVING i.total - COALESCE(SUM(pa.amount), 0) > 0
+		  AND o.open > 0
 		ORDER BY i.due_at, i.id`, companyID, fromDate, toDate)
 	if err != nil {
 		return nil, err
@@ -351,11 +353,13 @@ func (r *SQLSourceReader) readPostedAP(ctx context.Context, companyID int64, fro
 		SELECT i.id,
 		       i.currency,
 		       GREATEST(COALESCE(i.due_at, i.issued_at)::date, $2::date),
-		       (i.total - COALESCE(SUM(pa.amount), 0) -
-		        COALESCE(approved.approved_amount, 0))::text
+		       (o.open - COALESCE(approved.approved_amount, 0))::text
 		FROM ap_invoices i
 		JOIN suppliers s ON s.id = i.supplier_id
-		LEFT JOIN ap_payment_allocations pa ON pa.ap_invoice_id = i.id
+		CROSS JOIN LATERAL (
+			SELECT i.total - COALESCE((SELECT SUM(amount) FROM ap_payment_allocations WHERE ap_invoice_id = i.id), 0)
+			               - COALESCE((SELECT SUM(amount) FROM ap_debit_note_allocations WHERE ap_invoice_id = i.id), 0) AS open
+		) o
 		LEFT JOIN (
 			SELECT bi.ap_invoice_id, SUM(bi.amount) AS approved_amount
 			FROM treasury_payment_batch_items bi
@@ -368,9 +372,7 @@ func (r *SQLSourceReader) readPostedAP(ctx context.Context, companyID int64, fro
 		WHERE s.company_id = $1
 		  AND i.status = 'POSTED'
 		  AND COALESCE(i.due_at, i.issued_at) < $3
-		GROUP BY i.id, i.currency, i.due_at, i.issued_at, i.total, approved.approved_amount
-		HAVING i.total - COALESCE(SUM(pa.amount), 0) -
-		       COALESCE(approved.approved_amount, 0) > 0
+		  AND o.open - COALESCE(approved.approved_amount, 0) > 0
 		ORDER BY COALESCE(i.due_at, i.issued_at), i.id`, companyID, fromDate, toDate)
 	if err != nil {
 		return nil, err

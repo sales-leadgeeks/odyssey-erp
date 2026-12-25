@@ -5,6 +5,7 @@ DO $$ BEGIN
     END IF;
 END $$;
 
+DROP TRIGGER trg_update_invoice_status_on_note ON ar_credit_note_allocations;
 CREATE OR REPLACE FUNCTION update_invoice_status_on_payment()
  RETURNS trigger
  LANGUAGE plpgsql
