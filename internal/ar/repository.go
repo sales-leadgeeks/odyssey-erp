@@ -572,12 +572,14 @@ func (r *Repository) ListARPayments(ctx context.Context, companyID int64) ([]ARP
 	query := `
 		SELECT p.id, p.number, p.ar_invoice_id, p.amount, p.paid_at, p.method, p.note,
 			p.created_by, p.created_at, p.updated_at,
-			COALESCE(i.number, ''), COALESCE(c.name, '')
+			COALESCE(i.number, ''), COALESCE(c.name, ''),
+			p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id = p.id)
+				AND EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id)
 		FROM ar_payments p
 		JOIN ar_invoices i ON i.id = p.ar_invoice_id
 		JOIN customers c ON c.id = i.customer_id
 		WHERE c.company_id = $1
-		ORDER BY p.paid_at DESC`
+		ORDER BY p.paid_at DESC, p.id DESC`
 
 	rows, err := r.pool.Query(ctx, query, companyID)
 	if err != nil {
@@ -593,7 +595,7 @@ func (r *Repository) ListARPayments(ctx context.Context, companyID int64) ([]ARP
 		err := rows.Scan(
 			&p.ID, &p.Number, &p.ARInvoiceID, &p.Amount, &p.PaidAt, &p.Method, &p.Note,
 			&createdBy, &p.CreatedAt, &p.UpdatedAt,
-			&p.InvoiceNumber, &p.CustomerName,
+			&p.InvoiceNumber, &p.CustomerName, &p.Reversible,
 		)
 		if err != nil {
 			return nil, err

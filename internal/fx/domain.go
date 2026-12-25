@@ -74,6 +74,13 @@ func (d Decimal) Add(other Decimal) Decimal { return Decimal{new(big.Rat).Add(d.
 func (d Decimal) Sub(other Decimal) Decimal { return Decimal{new(big.Rat).Sub(d.rat(), other.rat())} }
 func (d Decimal) Mul(other Decimal) Decimal { return Decimal{new(big.Rat).Mul(d.rat(), other.rat())} }
 func (d Decimal) Div(other Decimal) Decimal { return Decimal{new(big.Rat).Quo(d.rat(), other.rat())} }
+
+// Float64 is for what still computes in it; two decimals survive the round trip.
+func (d Decimal) Float64() float64 {
+	value, _ := d.rat().Float64()
+	return value
+}
+
 func (d Decimal) Round(scale int) Decimal {
 	if scale < 0 {
 		scale = 0
@@ -187,6 +194,14 @@ func CalculateBaseAmount(original, rate Decimal) (Decimal, error) {
 		return Decimal{}, ErrInvalidRate
 	}
 	return original.Mul(rate).Round(2), nil
+}
+
+// Share is the value of a part of an invoice: what the whole is worth, in proportion.
+func Share(part, total, base Decimal) Decimal {
+	if total.IsZero() {
+		return part.Round(2)
+	}
+	return part.Mul(base).Div(total).Round(2)
 }
 
 type PaymentValuation struct{ CarryingBaseAmount, SettlementBaseAmount, RealizedDifference Decimal }

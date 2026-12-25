@@ -57,6 +57,7 @@ func (f *fakeStore) CancelDocument(_ context.Context, id, _ int64, _ string) err
 	f.cancelled = append(f.cancelled, id)
 	return nil
 }
+func (*fakeStore) CancelPayment(context.Context, pgx.Tx, int64, time.Time) error { return nil }
 func (*fakeStore) CancelSource(context.Context, pgx.Tx, string, int64, int64, string) error {
 	return nil
 }

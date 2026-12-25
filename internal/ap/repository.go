@@ -604,6 +604,7 @@ func (r *pgRepository) ListAPPayments(ctx context.Context, companyID int64) ([]A
 			Note:         r.Note,
 			CreatedBy:    r.CreatedBy.Int64,
 			CreatedAt:    safeTime(r.CreatedAt),
+			Reversible:   r.Reversible,
 		}
 	}
 	return payments, nil
@@ -622,7 +623,8 @@ func (r *pgRepository) GetAPPaymentWithDetails(ctx context.Context, id int64) (A
 	var payment APPayment
 	err := r.pool.QueryRow(ctx, `
 SELECT p.id, p.number, p.ap_invoice_id, p.supplier_id, COALESCE(s.name, '') AS supplier_name,
-       p.amount, p.paid_at, p.method, p.note, p.created_by, p.created_at, p.updated_at
+       p.amount, p.paid_at, p.method, p.note, p.created_by, p.created_at, p.updated_at,
+       p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id) AND EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)
 FROM ap_payments p
 LEFT JOIN suppliers s ON s.id = p.supplier_id
 WHERE p.id = $1`, id).Scan(
@@ -638,6 +640,7 @@ WHERE p.id = $1`, id).Scan(
 		&createdBy,
 		&createdAt,
 		&updatedAt,
+		&payment.Reversible,
 	)
 	if err != nil {
 		return APPaymentWithDetails{}, err

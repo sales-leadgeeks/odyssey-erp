@@ -47,6 +47,7 @@ const (
 	ownerOfAPInvoice  = "SELECT i.id, COALESCE(i.company_id, s.company_id) FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.id = ANY($1)"
 	ownerOfPayslip    = "SELECT p.id, r.company_id FROM payroll_payslips p JOIN payroll_run_lines l ON l.id = p.run_line_id JOIN payroll_runs r ON r.id = l.run_id WHERE p.id = ANY($1)"
 	ownerOfPaymentAP  = "SELECT a.ap_payment_id, COALESCE(i.company_id, s.company_id) FROM ap_payment_allocations a JOIN ap_invoices i ON i.id = a.ap_invoice_id JOIN suppliers s ON s.id = i.supplier_id WHERE a.ap_payment_id = ANY($1)"
+	ownerOfPaymentAR  = "SELECT p.id, c.company_id FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id JOIN customers c ON c.id = i.customer_id WHERE p.id = ANY($1)"
 	ownerOfDebitNote  = "SELECT n.id, COALESCE(i.company_id, s.company_id) FROM ap_debit_notes n JOIN ap_invoices i ON i.id = n.ap_invoice_id JOIN suppliers s ON s.id = n.supplier_id WHERE n.id = ANY($1)"
 	ownerOfException  = "SELECT e.id, COALESCE(i.company_id, s.company_id) FROM ap_exceptions e JOIN ap_invoices i ON i.id = e.ap_invoice_id JOIN suppliers s ON s.id = i.supplier_id WHERE e.id = ANY($1)"
 	ownerOfBidLine    = "SELECT l.id, b.company_id FROM rfq_bid_lines l JOIN rfq_bids b ON b.id = l.bid_id WHERE l.id = ANY($1)"
@@ -94,6 +95,8 @@ var pathRecords = map[string]string{
 	"/finance/ap/invoices/from-po/{poID}":               ownedBy("pos"),
 	"/finance/ap/invoices/{id}":                         ownerOfAPInvoice,
 	"/finance/ap/payments/{id}":                         ownerOfPaymentAP,
+	"/finance/ap/payment-reversals/{id}":                ownerOfPaymentAP,
+	"/finance/ar/payment-reversals/{id}":                ownerOfPaymentAR,
 	"/finance/ar/credit-notes/from-return/{returnID}":   ownedBy("return_delivery_orders"),
 	"/finance/ar/credit-notes/{id}":                     ownedThrough("ar_credit_notes", "customer_id", "customers"),
 	"/finance/ar/invoices/from-delivery/{doID}":         ownedBy("delivery_orders"),

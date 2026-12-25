@@ -1,0 +1,43 @@
+{{ define "pages/finance/payment_reversal.html" }}
+{{ template "layouts/base.html" . }}
+{{ end }}
+
+{{ define "title" }}{{ .Title }}{{ end }}
+
+{{ define "content" }}
+{{ $p := .Data.Payment }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Balik pembayaran / Reverse a payment</h1><p class="page-subtitle"><span>{{ $p.Number }}</span></p></div>
+        <div class="page-header__actions"><a href="/finance/{{ .Data.Side }}/payments" class="btn btn--secondary">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <section class="card mb-6">
+            <div class="card__body">
+                <p><strong>{{ $p.Party }}</strong></p>
+                <p>{{ formatDate $p.PaidAt }}, {{ $p.Method }}: <strong>{{ formatCurrency $p.Currency $p.Amount }}</strong></p>
+                {{ with $p.Note }}<p class="text-muted">{{ . }}</p>{{ end }}
+            </div>
+            <div class="table-wrap">
+                <table class="table">
+                    <caption class="sr-only">Faktur yang dibayar / Invoices that it paid</caption>
+                    <thead><tr><th scope="col">Faktur / Invoice</th><th scope="col" class="numeric-right">Jumlah / Amount</th></tr></thead>
+                    <tbody>{{ range $p.Allocations }}<tr><td><a href="/finance/{{ $.Data.Side }}/invoices/{{ .InvoiceID }}">{{ .Number }}</a></td><td class="numeric-right">{{ formatCurrency $p.Currency .Amount }}</td></tr>{{ end }}</tbody>
+                </table>
+            </div>
+        </section>
+        {{ if $p.Reversed }}
+        <p class="card p-4">Pembayaran ini sudah dibalik, atau merupakan pembalikan. / This payment has been reversed, or is a reversal.</p>
+        {{ else }}
+        <form class="card p-4" method="post" action="/finance/{{ .Data.Side }}/payment-reversals/{{ $p.ID }}">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <p class="mb-6">Fakturnya terbuka lagi, dan jurnal, selisih kurs serta pajak yang dipotong dibalik pada tanggal ini. / Its invoices are open again, and the journal, exchange differences and tax withheld are taken back on this day.</p>
+            <div class="form-group"><label class="form-label" for="day">Tanggal / Day</label><input class="form-input" type="date" id="day" name="day" value="{{ .Data.Day }}" required></div>
+            <div class="form-group"><label class="form-label" for="reason">Alasan / Reason</label><input class="form-input" id="reason" name="reason" value="{{ .Data.Reason }}" maxlength="500" required></div>
+            <button class="btn btn--danger" type="submit">Balik pembayaran / Reverse the payment</button>
+        </form>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

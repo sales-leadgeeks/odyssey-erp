@@ -16,6 +16,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/pos"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
@@ -158,6 +159,57 @@ func (h *Hooks) reverseTx(ctx context.Context, tx pgx.Tx, d document, actorID in
 		return nil
 	}
 	return err
+}
+
+// leftoverOf is fx.TakeLeftover for journals that are worked out in float64.
+func leftoverOf(ctx context.Context, tx pgx.Tx, by fx.Settler, documentID, invoiceID int64) (float64, error) {
+	leftover, err := fx.TakeLeftover(ctx, tx, by, documentID, invoiceID)
+	if err != nil {
+		return 0, err
+	}
+	return leftover.Float64(), nil
+}
+
+// ReversePaymentTx takes back, on a day, the journal of a payment and the exchange
+// differences that it realised on its invoices. Payments of an earlier release may have
+// neither. side is "ar" or "ap".
+func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, paymentID int64, invoices []int64, day time.Time, actorID int64) error {
+	h = h.on(tx)
+	if err := h.ledgerReady(); err != nil {
+		return err
+	}
+	ledger, ok := h.ledger.(TransactionalLedger)
+	if !ok {
+		return errors.New("integration: ledger does not support caller transaction")
+	}
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, day)
+	if err != nil {
+		return err
+	}
+	module, key, who, fxSide := "AR.PAYMENT", "ARPAY:%d", ownerOfARPayment, "AR"
+	if side == "ap" {
+		module, key, who, fxSide = "PROCUREMENT.AP_PAYMENT", "APPAY:%d", ownerOfAPPayment, "AP"
+	}
+	company, err := h.companyOf(ctx, tx, who, paymentID)
+	if err != nil {
+		return err
+	}
+	reverse := func(module, key string) error {
+		_, err := ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: company, SourceModule: module, SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), PeriodID: period.ID, Date: day, Memo: fmt.Sprintf("Reversed %s payment %d", fxSide, paymentID), PostedBy: actorID})
+		if errors.Is(err, shared.ErrJournalNotFound) {
+			return nil
+		}
+		return err
+	}
+	if err := reverse(module, fmt.Sprintf(key, paymentID)); err != nil {
+		return err
+	}
+	for _, invoice := range invoices {
+		if err := reverse(fxSide+".PAYMENT.FX", fx.PaymentFXSourceKey(fxSide, paymentID, invoice)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *Hooks) postFXTx(ctx context.Context, tx pgx.Tx, sourceKey string, input journals.PostingInput) error {
@@ -447,7 +499,11 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procur
 	if err := h.ledgerReady(); err != nil {
 		return err
 	}
-	amount := round2(evt.BaseAmount)
+	leftover, err := leftoverOf(ctx, tx, fx.APDebitNote, evt.ID, evt.APInvoiceID)
+	if err != nil {
+		return err
+	}
+	amount := round2(round2(evt.BaseAmount) + leftover)
 	if amount <= 0 {
 		return nil
 	}

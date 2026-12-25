@@ -108,6 +108,8 @@ type Store interface {
 	// CancelSource cancels what was recorded for a document, on the transaction
 	// that voids it. Nothing recorded is nothing to do.
 	CancelSource(ctx context.Context, tx pgx.Tx, sourceType string, sourceID, actorID int64, reason string) error
+	// CancelPayment takes back what was withheld with a payment, on a day.
+	CancelPayment(ctx context.Context, tx pgx.Tx, paymentID int64, day time.Time) error
 	// OutstandingCaptures lists the posted documents of a company that still
 	// have no tax document.
 	OutstandingCaptures(ctx context.Context, companyID int64) ([]OutstandingCapture, error)

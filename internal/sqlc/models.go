@@ -888,6 +888,7 @@ type ApDebitNoteAllocation struct {
 	ApInvoiceID   int64              `json:"ap_invoice_id"`
 	Amount        pgtype.Numeric     `json:"amount"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	Rounding      pgtype.Numeric     `json:"rounding"`
 }
 
 type ApDebitNoteLine struct {
@@ -1054,6 +1055,7 @@ type ApPayment struct {
 	FxRateDate             pgtype.Date        `json:"fx_rate_date"`
 	FxRateSource           pgtype.Text        `json:"fx_rate_source"`
 	FxRateLockedAt         pgtype.Timestamptz `json:"fx_rate_locked_at"`
+	ReversesID             pgtype.Int8        `json:"reverses_id"`
 }
 
 type ApPaymentAllocation struct {
@@ -1070,6 +1072,7 @@ type ApPaymentAllocation struct {
 	FxRateDate             pgtype.Date        `json:"fx_rate_date"`
 	FxRateSource           pgtype.Text        `json:"fx_rate_source"`
 	FxRateLockedAt         pgtype.Timestamptz `json:"fx_rate_locked_at"`
+	Rounding               pgtype.Numeric     `json:"rounding"`
 }
 
 type ApiKey struct {
@@ -1204,6 +1207,7 @@ type ArCreditNoteAllocation struct {
 	ArInvoiceID    int64              `json:"ar_invoice_id"`
 	Amount         pgtype.Numeric     `json:"amount"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	Rounding       pgtype.Numeric     `json:"rounding"`
 }
 
 type ArCreditNoteLine struct {
@@ -1297,6 +1301,7 @@ type ArPayment struct {
 	FxRateDate             pgtype.Date        `json:"fx_rate_date"`
 	FxRateSource           pgtype.Text        `json:"fx_rate_source"`
 	FxRateLockedAt         pgtype.Timestamptz `json:"fx_rate_locked_at"`
+	ReversesID             pgtype.Int8        `json:"reverses_id"`
 }
 
 type ArPaymentAllocation struct {
@@ -1313,6 +1318,7 @@ type ArPaymentAllocation struct {
 	FxRateDate             pgtype.Date        `json:"fx_rate_date"`
 	FxRateSource           pgtype.Text        `json:"fx_rate_source"`
 	FxRateLockedAt         pgtype.Timestamptz `json:"fx_rate_locked_at"`
+	Rounding               pgtype.Numeric     `json:"rounding"`
 }
 
 type Asset struct {

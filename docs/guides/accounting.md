@@ -22,6 +22,12 @@ part of `v0.10-core`.
   by the accounting services.
 - Use the journal workflow for manual entries. Void or reverse a posted entry
   through the available journal actions instead of changing records directly.
+- A payment that bounced or was entered wrongly is taken back under **Balik / Reverse** in
+  `/finance/ar/payments`, or on the page of a supplier payment. The reversal is a payment of
+  its own, with the opposite sign and `-R` after the number, on the day that is chosen. Its
+  invoices are open again, and the journal, exchange differences and tax withheld are taken
+  back on that day, which needs an open accounting period and tax period. A payment that a
+  provider settled goes back through the provider. Not part of `v0.10-core`.
 - Reconciliation and statement import are managed under `/accounting/banks`.
 - Use the reports at `/accounting/trial-balance`, `/accounting/pnl`,
   `/accounting/balance-sheet`, `/accounting/cash-flow`, and `/accounting/budget`.

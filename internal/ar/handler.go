@@ -32,7 +32,11 @@ type Handler struct {
 	creditNotePDF CreditNotePDFRenderer
 	notifications *notifications.Dispatcher
 	checkouts     CheckoutService
+	reversals     bool
 }
+
+// OfferReversals lets the list of payments lead to the page that takes one back.
+func (h *Handler) OfferReversals() { h.reversals = true }
 
 type CheckoutService interface {
 	CreateCheckoutIntent(ctx context.Context, companyID, connectionID int64, sourceType string, sourceID int64, amount float64, currency, customerName, customerEmail, orderID string) (string, error)
@@ -386,7 +390,7 @@ func (h *Handler) listPayments(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.render(w, r, "pages/ar/ar_payment_list.html", map[string]any{
-		"Payments": payments,
+		"Payments": payments, "Reversals": h.reversals,
 	}, http.StatusOK)
 }
 

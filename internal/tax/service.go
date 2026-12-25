@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -77,6 +78,16 @@ func (s *Service) CancelAPInvoice(ctx context.Context, tx pgx.Tx, invoiceID, act
 	}
 	return s.store.CancelSource(ctx, tx, "AP_INVOICE", invoiceID, actorID, reason)
 }
+
+// CancelAPPayment takes back what was withheld with a payment, on the transaction that
+// reverses it and in the tax period of that day. ErrPeriodLocked refuses both.
+func (s *Service) CancelAPPayment(ctx context.Context, tx pgx.Tx, paymentID, actorID int64, day time.Time, reason string) error {
+	if paymentID <= 0 || actorID <= 0 || reason == "" {
+		return ErrInvalidInput
+	}
+	return s.store.CancelPayment(ctx, tx, paymentID, day)
+}
+
 func (s *Service) Replace(ctx context.Context, originalID, replacementID, actorID int64, reason string) error {
 	if originalID <= 0 || replacementID <= 0 || originalID == replacementID || actorID <= 0 || reason == "" {
 		return ErrInvalidInput

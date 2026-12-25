@@ -9,7 +9,7 @@
     {{$pay := .Data.Payment}}
     <header class="page-header">
         <div class="page-header__content"><div class="flex items-center gap-3"><h1 class="page-title">{{$pay.Number}}</h1>{{if $pay.LedgerPosted}}{{ template "partials/ui/status_badge.html" "POSTED" }}{{else}}{{ template "partials/ui/status_badge.html" "UNPOSTED" }}{{end}}</div><p class="page-subtitle">Supplier payment allocation and ledger details</p></div>
-        <div class="page-header__actions"><a href="/finance/ap/payments" class="btn btn--secondary">Back to Payments</a></div>
+        <div class="page-header__actions">{{ if and .Data.Reversals $pay.Reversible }}<a href="/finance/ap/payment-reversals/{{ $pay.ID }}" class="btn btn--danger">Balik / Reverse</a>{{ end }}<a href="/finance/ap/payments" class="btn btn--secondary">Back to Payments</a></div>
     </header>
     <div class="page-content">
 

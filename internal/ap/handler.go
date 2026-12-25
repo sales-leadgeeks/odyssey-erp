@@ -31,7 +31,11 @@ type Handler struct {
 	// processInline runs matching (and, on a match, posting) for a new
 	// invoice inside the create request; see SetInlineProcessor.
 	processInline func(ctx context.Context, invoiceID, createdBy int64) error
+	reversals     bool
 }
+
+// OfferReversals lets a payment lead to the page that takes it back.
+func (h *Handler) OfferReversals() { h.reversals = true }
 
 // exceptionWorkbenchService is deliberately narrower than ExceptionService:
 // the HTTP workbench only needs read, list, and terminal-resolution behavior.
@@ -426,7 +430,7 @@ func (h *Handler) listPayments(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.render(w, r, "pages/ap/ap_payment_list.html", map[string]any{
-		"Payments": payments,
+		"Payments": payments, "Reversals": h.reversals,
 	}, http.StatusOK)
 }
 
@@ -463,7 +467,7 @@ func (h *Handler) showPaymentDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.render(w, r, "pages/ap/ap_payment_detail.html", map[string]any{
-		"Payment": payment,
+		"Payment": payment, "Reversals": h.reversals,
 	}, http.StatusOK)
 }
 

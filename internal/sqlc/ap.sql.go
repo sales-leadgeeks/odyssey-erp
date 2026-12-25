@@ -15,7 +15,7 @@ const aPPaymentInCompany = `-- name: APPaymentInCompany :one
 SELECT EXISTS (
     SELECT 1 FROM ap_payments p
     LEFT JOIN suppliers s ON s.id = p.supplier_id
-    LEFT JOIN ap_invoices i ON i.id = p.ap_invoice_id
+    LEFT JOIN ap_invoices i ON i.id = COALESCE(p.ap_invoice_id, (SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))
     WHERE p.id = $1 AND (i.company_id = $2::bigint OR (i.company_id IS NULL AND s.company_id = $2::bigint))
 )::boolean
 `
@@ -663,15 +663,23 @@ WHERE ap_debit_note_id = $1
 ORDER BY id
 `
 
-func (q *Queries) ListAPDebitNoteAllocations(ctx context.Context, apDebitNoteID int64) ([]ApDebitNoteAllocation, error) {
+type ListAPDebitNoteAllocationsRow struct {
+	ID            int64              `json:"id"`
+	ApDebitNoteID int64              `json:"ap_debit_note_id"`
+	ApInvoiceID   int64              `json:"ap_invoice_id"`
+	Amount        pgtype.Numeric     `json:"amount"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) ListAPDebitNoteAllocations(ctx context.Context, apDebitNoteID int64) ([]ListAPDebitNoteAllocationsRow, error) {
 	rows, err := q.db.Query(ctx, listAPDebitNoteAllocations, apDebitNoteID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ApDebitNoteAllocation
+	var items []ListAPDebitNoteAllocationsRow
 	for rows.Next() {
-		var i ApDebitNoteAllocation
+		var i ListAPDebitNoteAllocationsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ApDebitNoteID,
@@ -1229,10 +1237,12 @@ func (q *Queries) ListAPPaymentAllocations(ctx context.Context, apPaymentID int6
 const listAPPayments = `-- name: ListAPPayments :many
 SELECT 
     p.id, p.number, p.ap_invoice_id, p.supplier_id, COALESCE(s.name, '') AS supplier_name, p.amount, p.paid_at, p.method, p.note, 
-    p.created_by, p.created_at, p.updated_at 
+    p.created_by, p.created_at, p.updated_at,
+    (p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id = p.id)
+        AND EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))::bool AS reversible
 FROM ap_payments p
 LEFT JOIN suppliers s ON s.id = p.supplier_id
-LEFT JOIN ap_invoices i ON i.id = p.ap_invoice_id
+LEFT JOIN ap_invoices i ON i.id = COALESCE(p.ap_invoice_id, (SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))
 WHERE (i.company_id = $1::bigint OR (i.company_id IS NULL AND s.company_id = $1::bigint))
 ORDER BY p.paid_at DESC, p.id DESC
 `
@@ -1250,6 +1260,7 @@ type ListAPPaymentsRow struct {
 	CreatedBy    pgtype.Int8        `json:"created_by"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	Reversible   bool               `json:"reversible"`
 }
 
 func (q *Queries) ListAPPayments(ctx context.Context, companyID int64) ([]ListAPPaymentsRow, error) {
@@ -1274,6 +1285,7 @@ func (q *Queries) ListAPPayments(ctx context.Context, companyID int64) ([]ListAP
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Reversible,
 		); err != nil {
 			return nil, err
 		}

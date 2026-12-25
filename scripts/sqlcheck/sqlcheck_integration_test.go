@@ -26,7 +26,10 @@ import (
 )
 
 // statement tells SQL from messages such as "update checklist".
-var statement = regexp.MustCompile(`(?s)^\s*(--[^\n]*\n\s*)*(SELECT\s|(?i:select\s.*\sfrom\s|insert\s+into\s|delete\s+from\s|update\s+[\w.]+(\s+(as\s+)?\w+)?\s+set\s|with\s+(recursive\s+)?\w+(\s*\([^)]*\))?\s+as\s))`)
+var statement = regexp.MustCompile(`(?s)^\s*(--[^\n]*\n\s*)*(SELECT\s|(?i:select\s.*\sfrom\s|insert\s+into\s|delete\s+from\s|update\s+[\w.{}]+(\s+(as\s+)?\w+)?\s+set\s|with\s+(recursive\s+)?\w+(\s*\([^)]*\))?\s+as\s))`)
+
+// placeholder is a table name that is filled in at run time, as in {ar}_payments.
+var placeholder = regexp.MustCompile(`\{[a-z]+\}`)
 
 // constants collects the string constants of a package, so a statement built
 // from them can be put together.
@@ -113,7 +116,7 @@ func collect(t *testing.T, root string) (out []found, dynamic []string) {
 						}
 						switch where := fset.Position(e.Pos()).String(); {
 						case !statement.MatchString(s):
-						case !ok, strings.Contains(s, "%s"), strings.Contains(s, "%d"), strings.Contains(s, "%v"):
+						case !ok, strings.Contains(s, "%s"), strings.Contains(s, "%d"), strings.Contains(s, "%v"), placeholder.MatchString(s):
 							dynamic = append(dynamic, strings.TrimPrefix(where, "../../"))
 						default:
 							out = append(out, found{where, s})

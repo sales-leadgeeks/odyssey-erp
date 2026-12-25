@@ -182,7 +182,7 @@ WITH events AS (
     SELECT i.currency::text, n.posted_at::date, 2, n.id, n.number, i.id, -n.total
     FROM ar_credit_notes n JOIN ar_invoices i ON i.id = n.ar_invoice_id WHERE n.customer_id = @customer_id AND n.status = 'POSTED'
     UNION ALL
-    SELECT COALESCE(p.currency, i.currency)::text, p.paid_at::date, 3, p.id, p.number, i.id, -p.amount
+    SELECT COALESCE(p.currency, i.currency)::text, p.paid_at::date, CASE WHEN p.reverses_id IS NULL THEN 3 ELSE 4 END, p.id, p.number, i.id, -p.amount
     FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id WHERE i.customer_id = @customer_id
 ), balanced AS (
     SELECT e.*, SUM(e.amount) OVER (PARTITION BY e.currency ORDER BY e.day, e.kind, e.id) AS balance FROM events e WHERE e.day <= @to_date::date

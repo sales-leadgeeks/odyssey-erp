@@ -672,6 +672,7 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 	}
 	paymentVal := ARPaymentValuation{Currency: input.Currency, BaseCurrency: baseCurrency, OriginalAmount: accountingmoney.Must(amount.String(), 2), BaseAmount: accountingmoney.Must(paymentBase.String(), 2), Rate: paymentRate, RateDate: rate.RateDate, Source: rate.Source, LockedAt: time.Now()}
 	allocVals := make([]ARAllocationValuation, 0, len(input.Allocations))
+	unallocated := paymentBase
 	for _, alloc := range input.Allocations {
 		invoiceRate := invoices[alloc.ARInvoiceID].FXRate
 		if invoiceRate.IsZero() {
@@ -685,7 +686,12 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 		if err != nil {
 			return nil, err
 		}
-		allocVals = append(allocVals, ARAllocationValuation{InvoiceID: alloc.ARInvoiceID, Currency: input.Currency, BaseCurrency: baseCurrency, OriginalAmount: accountingmoney.Must(allocated.String(), 2), BaseAmount: accountingmoney.Must(pv.SettlementBaseAmount.String(), 2), Rate: paymentRate, RateDate: rate.RateDate, Source: rate.Source, LockedAt: time.Now()})
+		settled := pv.SettlementBaseAmount
+		if len(allocVals) == len(input.Allocations)-1 && totalAllocated.Cmp(amount) == 0 {
+			settled = unallocated // the last one takes what rounding left of the payment
+		}
+		unallocated = unallocated.Sub(settled)
+		allocVals = append(allocVals, ARAllocationValuation{InvoiceID: alloc.ARInvoiceID, Currency: input.Currency, BaseCurrency: baseCurrency, OriginalAmount: accountingmoney.Must(allocated.String(), 2), BaseAmount: accountingmoney.Must(settled.Round(2).String(), 2), Rate: paymentRate, RateDate: rate.RateDate, Source: rate.Source, LockedAt: time.Now()})
 	}
 
 	// Generate number if not provided

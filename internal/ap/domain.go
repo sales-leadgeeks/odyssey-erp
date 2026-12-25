@@ -121,6 +121,7 @@ type APPayment struct {
 	CreatedBy      int64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	Reversible     bool // neither reversed nor a reversal, and it settles something
 }
 
 // APPaymentSummary for display in invoice detail.

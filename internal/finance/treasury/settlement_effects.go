@@ -367,6 +367,11 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 		if err != nil {
 			return nil, fmt.Errorf("treasury: AP invoice %d carrying valuation: %w", invoiceID.Int64, err)
 		}
+		leftover, err := fx.TakeLeftover(ctx, tx, fx.APPayment, paymentID, invoiceID.Int64)
+		if err != nil {
+			return nil, err
+		}
+		invoiceCarryingBaseAmount = invoiceCarryingBaseAmount.Add(leftover).Round(2)
 		links = append(links, payments.SettlementEffectLink{
 			LinkType:   "settlement.ap_allocation",
 			EntityType: "ap_payment_allocation",

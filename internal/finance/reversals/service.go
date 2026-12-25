@@ -1,0 +1,205 @@
+// Package reversals takes back payments that bounced or were entered wrongly. A reversal is
+// a payment of the same amount with the opposite sign, so whatever adds up payments stays
+// right, on every day in between as well.
+package reversals
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+)
+
+// Errors of the service.
+var (
+	ErrNotFound   = errors.New("reversals: payment not found")
+	ErrReversed   = errors.New("reversals: payment is reversed or a reversal")
+	ErrReason     = errors.New("reversals: reason required")
+	ErrTooEarly   = errors.New("reversals: day before the payment")
+	ErrByProvider = errors.New("reversals: payment was settled by a provider")
+)
+
+func init() {
+	for err, message := range map[error]string{
+		ErrNotFound:   "Pembayaran ini tidak ditemukan / This payment was not found",
+		ErrReversed:   "Pembayaran ini sudah dibalik, atau merupakan pembalikan / This payment has been reversed, or is a reversal",
+		ErrReason:     "Tulis alasannya / Give a reason",
+		ErrTooEarly:   "Tanggal pembalikan tidak boleh sebelum pembayarannya / The day of the reversal cannot be before the payment",
+		ErrByProvider: "Pembayaran ini diselesaikan oleh penyedia pembayaran; dananya harus kembali melalui penyedia itu / This payment was settled by a payment provider; the money has to come back through it",
+	} {
+		shared.RegisterUserSafeMessage(err, message)
+	}
+}
+
+// Side is the money of customers or that of suppliers.
+type Side string
+
+// The sides. They are parts of table names.
+const (
+	Receivable Side = "ar"
+	Payable    Side = "ap"
+)
+
+// owner is the company of an invoice i of the side.
+func (s Side) owner() string {
+	if s == Receivable {
+		return `(SELECT c.company_id FROM customers c WHERE c.id=i.customer_id)`
+	}
+	return `COALESCE(i.company_id,(SELECT v.company_id FROM suppliers v WHERE v.id=i.supplier_id))`
+}
+
+// sql fills in the tables of the side.
+func (s Side) sql(query string) string {
+	return strings.NewReplacer("{ar}", string(s), "{owner}", s.owner()).Replace(query)
+}
+
+// Ledger takes back the journal of a payment and of its exchange differences.
+type Ledger interface {
+	ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, paymentID int64, invoices []int64, day time.Time, actorID int64) error
+}
+
+// Tax takes back what was withheld with a payment to a supplier.
+type Tax interface {
+	CancelAPPayment(ctx context.Context, tx pgx.Tx, paymentID, actorID int64, day time.Time, reason string) error
+}
+
+// Service reverses payments.
+type Service struct {
+	pool   *pgxpool.Pool
+	ledger Ledger
+	tax    Tax
+}
+
+// NewService returns a service. Payments are never reversed without the ledger.
+func NewService(pool *pgxpool.Pool, ledger Ledger, tax Tax) *Service {
+	return &Service{pool: pool, ledger: ledger, tax: tax}
+}
+
+// Allocation is what a payment settles of an invoice.
+type Allocation struct {
+	InvoiceID int64
+	Number    string
+	Amount    string
+}
+
+// Payment is one to look at before it is reversed.
+type Payment struct {
+	ID          int64
+	Number      string
+	Currency    string
+	Amount      string
+	PaidAt      time.Time
+	Method      string
+	Note        string
+	Party       string
+	Reversed    bool // or a reversal itself
+	Allocations []Allocation
+}
+
+// Payment returns a payment of a company.
+func (s *Service) Payment(ctx context.Context, side Side, companyID, id int64) (Payment, error) {
+	p := Payment{ID: id}
+	party := `(SELECT c.name FROM customers c WHERE c.id=i.customer_id)`
+	if side == Payable {
+		party = `(SELECT v.name FROM suppliers v WHERE v.id=i.supplier_id)`
+	}
+	rows, err := s.pool.Query(ctx, side.sql(`SELECT p.number,COALESCE(p.currency,i.currency)::text,p.amount::text,p.paid_at::date,p.method,p.note,`+party+`,
+			p.reverses_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),i.id,i.number,a.amount::text
+		FROM {ar}_payments p JOIN {ar}_payment_allocations a ON a.{ar}_payment_id=p.id JOIN {ar}_invoices i ON i.id=a.{ar}_invoice_id
+		WHERE p.id=$1 AND {owner}=$2 ORDER BY i.id`), id, companyID)
+	if err != nil {
+		return p, err
+	}
+	p.Allocations, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (a Allocation, err error) {
+		err = row.Scan(&p.Number, &p.Currency, &p.Amount, &p.PaidAt, &p.Method, &p.Note, &p.Party, &p.Reversed, &a.InvoiceID, &a.Number, &a.Amount)
+		return a, err
+	})
+	if err == nil && len(p.Allocations) == 0 {
+		err = ErrNotFound
+	}
+	return p, err
+}
+
+// Input says which payment to take back, and why.
+type Input struct {
+	CompanyID, UserID, PaymentID int64
+	Day                          time.Time
+	Reason                       string
+}
+
+// Reverse takes a payment back on a day: its invoices are open again, and the ledger, the
+// exchange differences and the tax withheld are corrected on that day. It returns the
+// payment that does so.
+func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal int64, err error) {
+	if in.Reason = strings.TrimSpace(in.Reason); in.Reason == "" {
+		return 0, ErrReason
+	}
+	if _, err := s.Payment(ctx, side, in.CompanyID, in.PaymentID); err != nil {
+		return 0, err
+	}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Invoices first, as a new payment does.
+		rows, err := tx.Query(ctx, side.sql(`SELECT i.id FROM {ar}_invoices i WHERE i.id IN (SELECT a.{ar}_invoice_id FROM {ar}_payment_allocations a WHERE a.{ar}_payment_id=$1) ORDER BY i.id FOR UPDATE`), in.PaymentID)
+		if err != nil {
+			return err
+		}
+		invoices, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, side.sql(`SELECT 1 FROM {ar}_payments WHERE id=$1 FOR UPDATE`), in.PaymentID); err != nil {
+			return err
+		}
+		var number string
+		var reversed, early, provider bool
+		if err := tx.QueryRow(ctx, side.sql(`SELECT p.number,p.reverses_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),p.paid_at::date>$2::date,
+			EXISTS (SELECT 1 FROM payment_settlement_effect_links l WHERE l.entity_type='{ar}_payment' AND l.entity_id=p.id::text) FROM {ar}_payments p WHERE p.id=$1`), in.PaymentID, in.Day.Format(time.DateOnly)).Scan(&number, &reversed, &early, &provider); err != nil {
+			return err
+		}
+		switch {
+		case reversed:
+			return ErrReversed
+		case provider:
+			return ErrByProvider
+		case early:
+			return ErrTooEarly
+		}
+		columns := `{ar}_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at`
+		header, party := columns+`,method`, ""
+		if side == Payable {
+			party = `,supplier_id`
+		}
+		if err := tx.QueryRow(ctx, side.sql(`INSERT INTO {ar}_payments(number,amount,original_currency_amount,base_amount,paid_at,note,created_by,reverses_id,`+header+party+`)
+			SELECT number||'-R',-amount,-original_currency_amount,-base_amount,$2::date,$3,$4,id,`+header+party+` FROM {ar}_payments WHERE id=$1 RETURNING id`), in.PaymentID, in.Day.Format(time.DateOnly), in.Reason, in.UserID).Scan(&reversal); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, side.sql(`INSERT INTO {ar}_payment_allocations({ar}_payment_id,amount,original_currency_amount,base_amount,rounding,`+columns+`)
+			SELECT $2,-amount,-original_currency_amount,-base_amount,-rounding,`+columns+` FROM {ar}_payment_allocations WHERE {ar}_payment_id=$1 ORDER BY id`), in.PaymentID, reversal); err != nil {
+			return err
+		}
+		if err := s.ledger.ReversePaymentTx(ctx, tx, string(side), in.PaymentID, invoices, in.Day, in.UserID); err != nil {
+			return err
+		}
+		if side == Payable { // receivables have a trigger for it
+			if _, err := tx.Exec(ctx, `UPDATE ap_invoices SET status='POSTED',updated_at=NOW() WHERE id=ANY($1) AND status='PAID'`, invoices); err != nil {
+				return err
+			}
+			if err := s.tax.CancelAPPayment(ctx, tx, in.PaymentID, in.UserID, in.Day, in.Reason); err != nil {
+				return err
+			}
+		}
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: in.CompanyID, ActorID: in.UserID, Action: "reverse", Entity: string(side) + "_payment", EntityID: strconv.FormatInt(in.PaymentID, 10),
+			Meta: map[string]any{"number": number, "reversal_id": reversal, "day": in.Day.Format(time.DateOnly), "reason": in.Reason}})
+	})
+	if err != nil {
+		return 0, fmt.Errorf("reverse payment %d: %w", in.PaymentID, err)
+	}
+	return reversal, nil
+}

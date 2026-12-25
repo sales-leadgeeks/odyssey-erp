@@ -176,20 +176,28 @@ func scanDocument(row pgx.Row, d *Document) error {
 func (r *Repository) CaptureAPPayment(ctx context.Context, paymentID, actorID int64) ([]Withholding, error) {
 	var out []Withholding
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT COALESCE(i.company_id,s.company_id),i.id,p.id,p.paid_at,ROUND(a.amount)::bigint,ROUND(i.subtotal)::bigint,ROUND(i.total)::bigint,s.tax_id,w.id,w.article,w.code,w.rate_bps FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id JOIN ap_invoices i ON i.id=a.ap_invoice_id JOIN suppliers s ON s.id=i.supplier_id JOIN tax_withholding_types w ON w.id=i.withholding_type_id JOIN tax_rule_versions rv ON rv.id=w.rule_version_id WHERE p.id=$1 AND w.recognition_event='PAYMENT' AND rv.reviewed_at IS NOT NULL`, paymentID)
+		rows, err := tx.Query(ctx, `SELECT COALESCE(i.company_id,s.company_id),i.id,p.id,p.paid_at,ROUND(a.amount)::bigint,ROUND(i.subtotal)::bigint,ROUND(i.total)::bigint,s.tax_id,w.id,w.article,w.code,w.rate_bps FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id JOIN ap_invoices i ON i.id=a.ap_invoice_id JOIN suppliers s ON s.id=i.supplier_id JOIN tax_withholding_types w ON w.id=i.withholding_type_id JOIN tax_rule_versions rv ON rv.id=w.rule_version_id WHERE p.id=$1 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id) AND w.recognition_event='PAYMENT' AND rv.reviewed_at IS NOT NULL`, paymentID)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var companyID, invoiceID, payID, typeID int64
-			var paidAt time.Time
-			var allocation, subtotal, gross Money
-			var taxID, article, code string
-			var rate int
-			if err = rows.Scan(&companyID, &invoiceID, &payID, &paidAt, &allocation, &subtotal, &gross, &taxID, &typeID, &article, &code, &rate); err != nil {
-				return err
-			}
+		type part struct {
+			companyID, invoiceID, payID, typeID int64
+			paidAt                              time.Time
+			allocation, subtotal, gross         Money
+			taxID, article, code                string
+			rate                                int
+		}
+		// All of them first: the connection serves one query at a time.
+		parts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (p part, err error) {
+			err = row.Scan(&p.companyID, &p.invoiceID, &p.payID, &p.paidAt, &p.allocation, &p.subtotal, &p.gross, &p.taxID, &p.typeID, &p.article, &p.code, &p.rate)
+			return p, err
+		})
+		if err != nil {
+			return err
+		}
+		for _, p := range parts {
+			companyID, invoiceID, payID, typeID, paidAt := p.companyID, p.invoiceID, p.payID, p.typeID, p.paidAt
+			taxID, article, code := p.taxID, p.article, p.code
 			if companyID <= 0 || taxID == "" {
 				return ErrConfiguration
 			}
@@ -197,8 +205,8 @@ func (r *Repository) CaptureAPPayment(ctx context.Context, paymentID, actorID in
 			if err != nil {
 				return err
 			}
-			base := prorateBase(allocation, subtotal, gross)
-			amount := calculateWithholding(base, int64(rate))
+			base := prorateBase(p.allocation, p.subtotal, p.gross)
+			amount := calculateWithholding(base, int64(p.rate))
 			var accountID, taxCodeID int64
 			if err = tx.QueryRow(ctx, `SELECT account_id FROM tax_account_mappings WHERE company_id=$1 AND category=$2 AND effective_from<=$3::date AND (effective_to IS NULL OR effective_to >= $3::date)`, companyID, article, paidAt).Scan(&accountID); err != nil {
 				return ErrConfiguration
@@ -219,7 +227,7 @@ func (r *Repository) CaptureAPPayment(ctx context.Context, paymentID, actorID in
 			pay := payID
 			out = append(out, Withholding{ID: id, CompanyID: companyID, PeriodID: periodID, APInvoiceID: invoiceID, APPaymentID: &pay, Article: article, Code: code, SupplierTaxID: taxID, RecognitionDate: paidAt, TaxableBase: base, Amount: amount})
 		}
-		return rows.Err()
+		return nil
 	})
 	return out, err
 }
@@ -283,6 +291,37 @@ func (r *Repository) CancelSource(ctx context.Context, tx pgx.Tx, sourceType str
 		SELECT l.company_id,l.tax_period_id,l.category,l.withholding_record_id,l.account_id,'AP_INVOICE_WITHHOLDING_CANCEL',l.source_id,CURRENT_DATE,l.taxable_base,l.tax_amount,-l.sign
 		FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id
 		WHERE w.ap_invoice_id=$1 AND l.source_type='AP_INVOICE_WITHHOLDING'`, sourceID)
+	return err
+}
+
+// CancelPayment implements Store. The caller holds the lock on the payment.
+func (r *Repository) CancelPayment(ctx context.Context, tx pgx.Tx, paymentID int64, day time.Time) error {
+	if _, err := tx.Exec(ctx, `UPDATE tax_capture_outbox SET completed_at=NOW(),updated_at=NOW() WHERE source_type='AP_PAYMENT' AND source_id=$1 AND completed_at IS NULL`, paymentID); err != nil {
+		return err
+	}
+	var companyID int64
+	err := tx.QueryRow(ctx, `SELECT company_id FROM tax_withholding_records WHERE ap_payment_id=$1 LIMIT 1`, paymentID).Scan(&companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // nothing was withheld
+	}
+	if err != nil {
+		return err
+	}
+	periodID, err := ensurePeriod(ctx, tx, companyID, day)
+	if err != nil {
+		return err
+	}
+	var locked bool
+	if err := tx.QueryRow(ctx, `SELECT status='LOCKED' FROM tax_periods WHERE id=$1 FOR SHARE`, periodID).Scan(&locked); err != nil {
+		return err
+	}
+	if locked {
+		return ErrPeriodLocked
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign)
+		SELECT l.company_id,$2,l.category,l.withholding_record_id,l.account_id,'AP_PAYMENT_WITHHOLDING_CANCEL',l.source_id,$3::date,l.taxable_base,l.tax_amount,-l.sign
+		FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id
+		WHERE w.ap_payment_id=$1 AND l.source_type='AP_PAYMENT_WITHHOLDING'`, paymentID, periodID, day)
 	return err
 }
 
@@ -394,7 +433,7 @@ func (r *Repository) ListPostedSources(ctx context.Context, companyID, periodID 
 		 UNION ALL SELECT 'AR_CREDIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE c.company_id=$1 AND n.status='POSTED'
 		 UNION ALL SELECT 'AP_INVOICE',i.id,COALESCE(i.posted_at,i.created_at)::date FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND i.status IN ('POSTED','PAID')
 		 UNION ALL SELECT 'AP_DEBIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND n.status='POSTED'
-		 UNION SELECT 'AP_PAYMENT',p.id,p.paid_at::date FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id JOIN ap_invoices i ON i.id=a.ap_invoice_id JOIN suppliers s ON s.id=i.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1
+		 UNION SELECT 'AP_PAYMENT',p.id,p.paid_at::date FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id JOIN ap_invoices i ON i.id=a.ap_invoice_id JOIN suppliers s ON s.id=i.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
 		) sources CROSS JOIN bounds WHERE source_date BETWEEN bounds.start_date AND bounds.end_date ORDER BY source_date,source_type,source_id`, companyID, periodID)
 	if err != nil {
 		return nil, err

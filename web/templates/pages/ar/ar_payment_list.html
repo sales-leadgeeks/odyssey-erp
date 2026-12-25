@@ -30,6 +30,7 @@
                         <th>Method</th>
                         <th>Date</th>
                         <th>Note</th>
+                        {{ if .Data.Reversals }}<th><span class="sr-only">Tindakan / Action</span></th>{{ end }}
                     </tr>
                 </thead>
                 <tbody>
@@ -42,10 +43,11 @@
                             <a href="/finance/ar/invoices/{{ .ARInvoiceID }}" class="link">{{ .InvoiceNumber }}</a>
                             {{ else }}—{{ end }}
                         </td>
-                        <td class="numeric-right">{{ printf "%.2f" .Amount }}</td>
+                        <td class="numeric-right">{{ formatDecimal .Amount }}</td>
                         <td>{{ .Method }}</td>
                         <td>{{ .PaidAt.Format "2006-01-02" }}</td>
                         <td class="text-muted">{{ if .Note }}{{ .Note }}{{ else }}—{{ end }}</td>
+                        {{ if $.Data.Reversals }}<td class="text-right">{{ if .Reversible }}<a class="btn btn--secondary btn--sm" href="/finance/ar/payment-reversals/{{ .ID }}">Balik / Reverse</a>{{ end }}</td>{{ end }}
                     </tr>
                     {{ end }}
                 </tbody>

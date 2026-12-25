@@ -55,6 +55,16 @@ func (l *txLedgerCapture) HasSourceInTx(_ context.Context, _ pgx.Tx, module stri
 
 type hooksFakeTx struct{ pgx.Tx }
 
+// QueryRow answers fx.TakeLeftover: rounding leaves nothing.
+func (hooksFakeTx) QueryRow(context.Context, string, ...any) pgx.Row { return nothingLeft{} }
+
+type nothingLeft struct{}
+
+func (nothingLeft) Scan(dest ...any) error {
+	*dest[0].(*string) = "0"
+	return nil
+}
+
 const ownCompany = 5
 
 // ownedHooks are hooks whose documents all belong to one company.

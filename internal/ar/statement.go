@@ -23,6 +23,7 @@ const (
 	StatementInvoice StatementKind = iota + 1
 	StatementCreditNote
 	StatementPayment
+	StatementReversal
 )
 
 // Label names the kind.
@@ -34,6 +35,8 @@ func (k StatementKind) Label() string {
 		return "Nota kredit / Credit note"
 	case StatementPayment:
 		return "Pembayaran / Payment"
+	case StatementReversal:
+		return "Pembalikan pembayaran / Payment reversed"
 	}
 	return ""
 }

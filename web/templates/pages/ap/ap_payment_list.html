@@ -38,7 +38,7 @@
                         -
                         {{end}}
                     </td>
-                    <td>{{printf "%.2f" .Amount}}</td>
+                    <td>{{ formatDecimal .Amount }}</td>
                     <td>{{.Method}}</td>
                     <td>{{.PaidAt.Format "2006-01-02"}}</td>
                     <td>{{.Note}}</td>

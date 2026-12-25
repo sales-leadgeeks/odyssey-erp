@@ -11,6 +11,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
 
 // CreateARPostingJournalTx posts the accounting entry of a customer invoice on
@@ -95,6 +96,22 @@ func (h *Hooks) CreateARCreditNoteJournalTx(ctx context.Context, tx pgx.Tx, note
 	}
 	rate := baseRate(invoice)
 	total, taxAmount := round2(note.Total*rate), round2(note.TaxAmount*rate)
+	if base, err := fx.ParseDecimal(invoice.BaseAmount.String()); err == nil && !base.IsZero() {
+		part, err := fx.FromLegacyFloat(note.Total, 2)
+		if err != nil {
+			return err
+		}
+		whole, err := fx.FromLegacyFloat(invoice.Total, 2)
+		if err != nil {
+			return err
+		}
+		total = fx.Share(part, whole, base).Float64() // as fx.TakeLeftover values it
+	}
+	leftover, err := leftoverOf(ctx, tx, fx.ARCreditNote, note.ID, invoice.ID)
+	if err != nil {
+		return err
+	}
+	total = round2(total + leftover)
 	lines := []journals.PostingLineInput{{AccountID: revenue, Debit: round2(total - taxAmount)}, {AccountID: receivable, Credit: total}}
 	if taxAmount > 0 {
 		tax, err := h.resolveAccount(ctx, "AR", "ar.invoice.tax")

@@ -43,7 +43,8 @@ the rupiah.
 Tax documents, withholding records, ledger rows, correction events, and export
 records reject update/delete operations in PostgreSQL. Cancellation and
 replacement append an event and a reversing ledger row. The original record is
-never rewritten. Duplicate source documents and faktur numbers are prevented by
+never rewritten. Reversing a supplier payment takes back what was withheld with
+it, in the tax period of that day. Duplicate source documents and faktur numbers are prevented by
 unique constraints.
 
 AR/AP posting writes a tax-capture outbox row in the same database transaction

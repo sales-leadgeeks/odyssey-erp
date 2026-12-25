@@ -679,6 +679,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 	}
 	paymentVal := APPaymentValuation{Currency: input.Currency, BaseCurrency: baseCurrency, OriginalAmount: accountingmoney.Must(amount.String(), 2), BaseAmount: accountingmoney.Must(paymentBase.String(), 2), Rate: paymentRate, RateDate: rate.RateDate, Source: rate.Source, LockedAt: time.Now()}
 	allocVals := make([]APAllocationValuation, 0, len(input.Allocations))
+	unallocated := paymentBase
 	for _, alloc := range input.Allocations {
 		invoice := invoices[alloc.APInvoiceID]
 		invoiceRate := invoice.FXRate
@@ -697,7 +698,12 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 		if invoice.BaseCurrency != "" {
 			baseCurrency = invoice.BaseCurrency
 		}
-		allocVals = append(allocVals, APAllocationValuation{InvoiceID: alloc.APInvoiceID, Currency: input.Currency, BaseCurrency: baseCurrency, OriginalAmount: accountingmoney.Must(allocated.String(), 2), BaseAmount: accountingmoney.Must(pv.SettlementBaseAmount.String(), 2), Rate: paymentRate, RateDate: rate.RateDate, Source: rate.Source, LockedAt: time.Now()})
+		settled := pv.SettlementBaseAmount
+		if len(allocVals) == len(input.Allocations)-1 && totalAllocated.Cmp(amount) == 0 {
+			settled = unallocated // the last one takes what rounding left of the payment
+		}
+		unallocated = unallocated.Sub(settled)
+		allocVals = append(allocVals, APAllocationValuation{InvoiceID: alloc.APInvoiceID, Currency: input.Currency, BaseCurrency: baseCurrency, OriginalAmount: accountingmoney.Must(allocated.String(), 2), BaseAmount: accountingmoney.Must(settled.Round(2).String(), 2), Rate: paymentRate, RateDate: rate.RateDate, Source: rate.Source, LockedAt: time.Now()})
 	}
 
 	var paymentID int64

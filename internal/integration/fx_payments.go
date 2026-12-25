@@ -7,10 +7,31 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
+	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
+
+// realized is the difference between what an allocation brought in, or cost, and what it
+// takes off the control account.
+func realized(ctx context.Context, tx pgx.Tx, by fx.Settler, paymentID, invoiceID int64, allocated, invoiceRate, paymentRate fx.Decimal, base accountingmoney.Money) (fx.Decimal, error) {
+	valuation, err := fx.CalculatePaymentValuation(allocated, invoiceRate, paymentRate)
+	if err != nil {
+		return fx.Decimal{}, err
+	}
+	settled := valuation.SettlementBaseAmount
+	if base.String() != "" {
+		if settled, err = fx.ParseDecimal(base.String()); err != nil {
+			return fx.Decimal{}, err
+		}
+	}
+	leftover, err := fx.TakeLeftover(ctx, tx, by, paymentID, invoiceID)
+	if err != nil {
+		return fx.Decimal{}, err
+	}
+	return settled.Sub(valuation.CarryingBaseAmount).Sub(leftover).Round(2), nil
+}
 
 func (h *Hooks) CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, payment *ar.ARPayment, invoice *ar.ARInvoice, allocation ar.ARAllocationValuation) error {
 	h = h.on(tx)
@@ -33,11 +54,11 @@ func (h *Hooks) CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 	if paymentRate.IsZero() {
 		paymentRate = allocation.Rate
 	}
-	result, err := fx.CalculatePaymentValuation(allocated, invoiceRate, paymentRate)
+	difference, err := realized(ctx, tx, fx.ARPayment, payment.ID, allocation.InvoiceID, allocated, invoiceRate, paymentRate, allocation.BaseAmount)
 	if err != nil {
 		return err
 	}
-	if result.RealizedDifference.IsZero() {
+	if difference.IsZero() {
 		return nil
 	}
 	arAccount, err := h.resolveAccount(ctx, "AR", "ar.invoice.ar")
@@ -54,10 +75,10 @@ func (h *Hooks) CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 	}
 	lines := []journals.PostingLineInput{}
 	zero := fx.MustDecimal("0")
-	if result.RealizedDifference.Cmp(zero) > 0 {
-		lines = append(lines, journals.PostingLineInput{AccountID: arAccount, DebitDecimal: result.RealizedDifference}, journals.PostingLineInput{AccountID: gain, CreditDecimal: result.RealizedDifference})
+	if difference.Cmp(zero) > 0 {
+		lines = append(lines, journals.PostingLineInput{AccountID: arAccount, DebitDecimal: difference}, journals.PostingLineInput{AccountID: gain, CreditDecimal: difference})
 	} else {
-		amount := zero.Sub(result.RealizedDifference)
+		amount := zero.Sub(difference)
 		lines = append(lines, journals.PostingLineInput{AccountID: loss, DebitDecimal: amount}, journals.PostingLineInput{AccountID: arAccount, CreditDecimal: amount})
 	}
 	company, err := h.companyOf(ctx, tx, ownerOfARInvoice, allocation.InvoiceID)
@@ -89,11 +110,11 @@ func (h *Hooks) CreateAPRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 	if paymentRate.IsZero() {
 		paymentRate = allocation.Rate
 	}
-	result, err := fx.CalculatePaymentValuation(allocated, invoiceRate, paymentRate)
+	difference, err := realized(ctx, tx, fx.APPayment, payment.ID, allocation.InvoiceID, allocated, invoiceRate, paymentRate, allocation.BaseAmount)
 	if err != nil {
 		return err
 	}
-	if result.RealizedDifference.IsZero() {
+	if difference.IsZero() {
 		return nil
 	}
 	apAccount, err := h.resolveAccount(ctx, "AP", "ap.invoice.ap")
@@ -110,11 +131,11 @@ func (h *Hooks) CreateAPRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 	}
 	lines := []journals.PostingLineInput{}
 	zero := fx.MustDecimal("0")
-	if result.RealizedDifference.Cmp(zero) > 0 {
-		amount := result.RealizedDifference
+	if difference.Cmp(zero) > 0 {
+		amount := difference
 		lines = append(lines, journals.PostingLineInput{AccountID: loss, DebitDecimal: amount}, journals.PostingLineInput{AccountID: apAccount, CreditDecimal: amount})
 	} else {
-		amount := zero.Sub(result.RealizedDifference)
+		amount := zero.Sub(difference)
 		lines = append(lines, journals.PostingLineInput{AccountID: apAccount, DebitDecimal: amount}, journals.PostingLineInput{AccountID: gain, CreditDecimal: amount})
 	}
 	company, err := h.companyOf(ctx, tx, ownerOfAPInvoice, allocation.InvoiceID)

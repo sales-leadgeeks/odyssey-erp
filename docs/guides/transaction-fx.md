@@ -61,8 +61,10 @@ Do not expose `FX_API_KEY` to templates, browser code, or logs.
 Invoice posting stores the original currency amount, base amount, rate, rate
 date, source, and lock timestamp. Missing or stale local rates reject posting.
 
-Payment allocations calculate realized FX only for the allocated amount. Journal
-source keys are deterministic and protected by `fx_journal_idempotency`:
+Payment allocations calculate realized FX only for the allocated amount. Each payment and
+note is rounded by itself, so cents of the invoice may be left when nothing is owed any
+more. The one that settles the invoice takes them, and `rounding` on its allocation says how
+much, for a reversal to give back. Journal source keys are deterministic and protected by `fx_journal_idempotency`:
 
 ```text
 AR_PAYMENT_FX:<payment-id>:<invoice-id>

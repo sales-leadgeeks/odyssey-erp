@@ -98,10 +98,12 @@ RETURNING id;
 -- name: ListAPPayments :many
 SELECT 
     p.id, p.number, p.ap_invoice_id, p.supplier_id, COALESCE(s.name, '') AS supplier_name, p.amount, p.paid_at, p.method, p.note, 
-    p.created_by, p.created_at, p.updated_at 
+    p.created_by, p.created_at, p.updated_at,
+    (p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id = p.id)
+        AND EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))::bool AS reversible
 FROM ap_payments p
 LEFT JOIN suppliers s ON s.id = p.supplier_id
-LEFT JOIN ap_invoices i ON i.id = p.ap_invoice_id
+LEFT JOIN ap_invoices i ON i.id = COALESCE(p.ap_invoice_id, (SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))
 WHERE (i.company_id = @company_id::bigint OR (i.company_id IS NULL AND s.company_id = @company_id::bigint))
 ORDER BY p.paid_at DESC, p.id DESC;
 
@@ -111,7 +113,7 @@ ORDER BY p.paid_at DESC, p.id DESC;
 SELECT EXISTS (
     SELECT 1 FROM ap_payments p
     LEFT JOIN suppliers s ON s.id = p.supplier_id
-    LEFT JOIN ap_invoices i ON i.id = p.ap_invoice_id
+    LEFT JOIN ap_invoices i ON i.id = COALESCE(p.ap_invoice_id, (SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))
     WHERE p.id = @id AND (i.company_id = @company_id::bigint OR (i.company_id IS NULL AND s.company_id = @company_id::bigint))
 )::boolean;
 
