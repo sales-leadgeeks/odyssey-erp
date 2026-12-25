@@ -35,6 +35,8 @@ func TestAnEventHasTheCompanyOfItsRecord(t *testing.T) {
 		"its own":          {request, AuditLog{CompanyID: 5, Meta: map[string]any{"company_id": int64(4)}}, int64(5)},
 		"in its details":   {request, AuditLog{Meta: map[string]any{"company_id": int64(4)}}, int64(4)},
 		"of the request":   {request, AuditLog{}, int64(3)},
+		"of the document":  {WithAuditCompany(request, 7), AuditLog{}, int64(7)},
+		"of every company": {WithAuditCompany(request, NoCompany), AuditLog{}, nil},
 		"of nobody":        {request, AuditLog{CompanyID: NoCompany, Meta: map[string]any{"company_id": int64(4)}}, nil},
 		"background":       {context.Background(), AuditLog{}, nil},
 		"background, said": {context.Background(), AuditLog{Meta: map[string]any{"company_id": 6}}, int64(6)},

@@ -802,6 +802,7 @@ func (s *Service) SetRole(ctx context.Context, actor Actor, roleID int64, opened
 				return ErrLastOfItsKind
 			}
 		}
-		return s.record(ctx, tx, actor, "roles.permissions_changed", "role", roleID, map[string]any{"role": page.Name, "given": given, "taken": taken})
+		return s.audit.RecordTx(ctx, tx, shared.AuditLog{CompanyID: shared.NoCompany, ActorID: actor.UserID, Action: "roles.permissions_changed", Entity: "role", EntityID: strconv.FormatInt(roleID, 10),
+			Meta: map[string]any{"role": page.Name, "given": given, "taken": taken}})
 	})
 }

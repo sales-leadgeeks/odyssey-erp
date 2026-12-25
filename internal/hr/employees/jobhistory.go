@@ -527,7 +527,7 @@ ORDER BY jh.valid_from DESC LIMIT 1`, employeeID, companyID, asOf).
 			actor = *createdBy
 		}
 		return s.recordTx(ctx, tx, actor, ActionEmployeeJobChanged, employeeID, map[string]any{
-			"job_history_id": jhID, "valid_from": dateOnly(validFrom).Format("2006-01-02"), "fields": fields, "source": "scheduled",
+			"job_history_id": jhID, "valid_from": dateOnly(validFrom).Format("2006-01-02"), "fields": fields, "source": "scheduled", "company_id": companyID,
 		})
 	})
 	if err != nil {

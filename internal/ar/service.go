@@ -597,6 +597,7 @@ func (s *Service) VoidARInvoice(ctx context.Context, companyID int64, input Void
 // companyID. Every allocated invoice must belong to companyID, so a payment
 // never spans companies (its company is that of ar_payments.ar_invoice_id).
 func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input CreateARPaymentInput) (*ARPayment, error) {
+	ctx = shared.WithAuditCompany(ctx, companyID) // an online payment arrives in a job
 	amount, err := fx.FromLegacyFloat(input.Amount, 2)
 	if err != nil || amount.Cmp(fx.MustDecimal("0")) <= 0 {
 		return nil, errors.New("amount must be positive")

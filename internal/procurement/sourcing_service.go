@@ -72,7 +72,7 @@ func (s *SourcingService) CreateRFQ(ctx context.Context, input CreateRFQInput) (
 	if err != nil {
 		return RFQ{}, err
 	}
-	s.record(ctx, "RFQ_CREATE", created.ID, map[string]any{"number": created.Number, "supplier_count": len(created.Suppliers)})
+	s.record(ctx, "RFQ_CREATE", created.ID, map[string]any{"actor_id": input.CreatedBy, "number": created.Number, "supplier_count": len(created.Suppliers)})
 	return created, nil
 }
 
@@ -161,7 +161,7 @@ func (s *SourcingService) CreateBid(ctx context.Context, input CreateBidInput) (
 	if err != nil {
 		return 0, err
 	}
-	s.record(ctx, "RFQ_BID_CREATE", id, map[string]any{"rfq_id": input.RFQID, "supplier_id": input.SupplierID, "source_reference": input.SourceReference})
+	s.record(ctx, "RFQ_BID_CREATE", id, map[string]any{"actor_id": input.CreatedBy, "rfq_id": input.RFQID, "supplier_id": input.SupplierID, "source_reference": input.SourceReference})
 	return id, nil
 }
 

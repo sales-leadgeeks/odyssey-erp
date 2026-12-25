@@ -398,6 +398,7 @@ func (s *Service) CreateAPInvoiceFromPO(ctx context.Context, input CreateAPInvoi
 
 // PostAPInvoice posts a draft invoice.
 func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) error {
+	ctx = shared.WithAuditCompany(ctx, input.CompanyID) // it may be posted by a job
 	inv, err := s.ownInvoice(ctx, input.CompanyID, input.InvoiceID)
 	if err != nil {
 		return err

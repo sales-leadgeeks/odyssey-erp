@@ -28,6 +28,7 @@ func TestAccountsOfAutomaticPostingsCanBeChosen(t *testing.T) {
 	}
 	bank, private, sales := account("BANK", "ASSET", nil), account("OWN", "ASSET", company), account("SALES", "REVENUE", nil)
 	f.exec(`DELETE FROM account_mappings WHERE key='ar.payment.cash'`)
+	f.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES('AR','ar.invoice.ar',$1::bigint) ON CONFLICT (module,key) DO NOTHING`, bank)
 	mapped := func() string {
 		return f.text(`SELECT COALESCE((SELECT account_id::text FROM account_mappings WHERE module='AR' AND key='ar.payment.cash'),'')`)
 	}

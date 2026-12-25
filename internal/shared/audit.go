@@ -27,6 +27,15 @@ type AuditLog struct {
 	At        time.Time
 }
 
+type auditCompanyKey struct{}
+
+// WithAuditCompany names the company that the records made with the context concern, where
+// it is not the one in which the user works: an approval may be decided from another one,
+// and a job has no user. NoCompany is what concerns the whole installation.
+func WithAuditCompany(ctx context.Context, companyID int64) context.Context {
+	return context.WithValue(ctx, auditCompanyKey{}, companyID)
+}
+
 // company returns the company to store, or nil for none.
 func (log AuditLog) company(ctx context.Context) any {
 	id := log.CompanyID
@@ -37,6 +46,9 @@ func (log AuditLog) company(ctx context.Context) any {
 		case int:
 			id = int64(named)
 		}
+	}
+	if id == 0 {
+		id, _ = ctx.Value(auditCompanyKey{}).(int64)
 	}
 	if id == 0 {
 		id, _ = CompanyIDFromContext(ctx)
@@ -86,10 +98,10 @@ func RecordAudit(ctx context.Context, db interface {
 		return err
 	}
 	// What happens to the sign-in of an account concerns the company in which its user
-	// works, if it is a single one.
+	// works, or whose portal it is, if it is a single one.
 	_, err = db.Exec(ctx, `INSERT INTO audit_logs (actor_id, action, entity, entity_id, meta, occurred_at, company_id)
 		VALUES ($1, $2, $3, $4, $5, COALESCE($6, NOW()), CASE WHEN $3::text = 'account_security'
-			THEN (SELECT MIN(w.company_id) FROM rbac_user_role_assignments w WHERE w.user_id = $1::bigint HAVING COUNT(DISTINCT w.company_id) = 1)
+			THEN (SELECT MIN(w.company_id) FROM (SELECT user_id, company_id FROM rbac_user_role_assignments UNION SELECT user_id, company_id FROM portal_users) w WHERE w.user_id = $1::bigint HAVING COUNT(DISTINCT w.company_id) = 1)
 			ELSE $7::bigint END)`, log.ActorID, log.Action, log.Entity, log.EntityID, meta, auditTimeArg(log.At), log.company(ctx))
 	return err
 }

@@ -171,6 +171,9 @@ func decided(decision string) string {
 // apply hands a decision to its document, in the name of the person who took it.
 func (s *Service) apply(ctx context.Context, req Request) (DecisionResult, error) {
 	if finalizer := s.finalizers[req.Module]; finalizer != nil {
+		if req.CompanyID != nil { // the approver may work in another one
+			ctx = shared.WithAuditCompany(ctx, *req.CompanyID)
+		}
 		if err := finalizer.FinalizeApproval(ctx, req, req.Status, req.DecidedBy, req.Note); err != nil {
 			return DecisionResult{}, &FinalizeError{Err: err}
 		}

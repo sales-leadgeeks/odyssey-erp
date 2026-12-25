@@ -540,7 +540,7 @@ func (s *Service) generateWorkOrderForSchedule(ctx context.Context, sched Preven
 		return WorkOrder{}, fmt.Errorf("generate work order: %w", err)
 	}
 	s.record(ctx, actorID, AuditEntityWorkOrder, "create", wo.ID, map[string]any{"number": wo.Number, "company_id": wo.CompanyID, "category": wo.Category, "pm_schedule_id": sched.ID})
-	meta := map[string]any{"work_order_id": wo.ID}
+	meta := map[string]any{"work_order_id": wo.ID, "company_id": wo.CompanyID}
 	if !nextDate.IsZero() {
 		meta["next_due_date"] = nextDate.Format("2006-01-02")
 	}
