@@ -173,6 +173,7 @@ var pathRecords = map[string]string{
 	"/settings/integrations/{id}":                           ownedBy("connector_connections"),
 	"/tax/documents/{id}":                                   ownedBy("tax_documents"),
 	"/tax/periods/{id}":                                     ownedBy("tax_periods"),
+	"/tax/settings/ranges/{id}":                             ownedBy("tax_invoice_number_ranges"),
 	"/variance/snapshots/{id}":                              ownedThrough("variance_snapshots", "rule_id", "variance_rules"),
 	"/wms/pick-tasks/{id}":                                  ownedBy("wms_pick_tasks"),
 	"/wms/waves/{id}":                                       ownedBy("wms_pick_waves"),
@@ -202,6 +203,7 @@ var otherPaths = map[string]string{
 	"/masterdata/taxes/{id}":                           "see branches",
 	"/masterdata/units/{id}":                           "see branches",
 	"/masterdata/warehouses/{id}":                      "see branches",
+	"/tax/settings/rules/{id}":                         "rules, which companies share; tax asks for the right to change what they share",
 	"/mrp/gates/{gateType}":                            "a word",
 	"/projects/workspace/{id}/members/{memberID}":      "a user; the project before it is checked",
 	"/access/assignments/{id}":                         "access looks it up in the active company",
@@ -430,6 +432,7 @@ var recordForms = []recordForm{
 		"quotation_id":             ownedBy("quotations"),
 	}},
 	{"/tax", []string{"tax"}, map[string]string{
+		"account_id":     ownedBy("accounts"),
 		"replacement_id": ownedBy("tax_documents"),
 	}},
 	{"/variance", []string{"variance"}, map[string]string{

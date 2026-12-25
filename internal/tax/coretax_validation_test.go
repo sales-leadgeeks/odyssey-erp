@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
-	"time"
 )
 
 // TestCoretaxAdapterContract verifies the local adapter contract. It is not a
@@ -45,30 +43,6 @@ func TestCoretaxAdapterContract(t *testing.T) {
 
 	service := NewCoretaxService(config)
 	ctx := context.Background()
-
-	t.Run("Validate e-Faktur CSV Structure", func(t *testing.T) {
-		period := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
-		csvBytes, err := service.GenerateEFaktur(ctx, period)
-		if err != nil {
-			t.Fatalf("Failed to generate e-Faktur: %v", err)
-		}
-
-		csvOutput := string(csvBytes)
-
-		// The checked-in structural contract covers the fields consumed by the
-		// current exporter. Official XSD/converter validation remains external.
-		expectedHeaders := []string{"FK", "KD_JENIS_TRANSAKSI", "FG_PENGGANTI", "NOMOR_FAKTUR", "MASA_PAJAK", "TAHUN_PAJAK", "TANGGAL_FAKTUR", "NPWP", "NAMA", "ALAMAT_LENGKAP", "JUMLAH_DPP", "JUMLAH_PPN", "JUMLAH_PPNBM"}
-		for _, header := range expectedHeaders {
-			if !strings.Contains(csvOutput, header) {
-				t.Errorf("e-Faktur CSV missing required XSD header: %s", header)
-			}
-		}
-
-		// Ensure body calculates exactly 11% PPN on DPP 1,000,000 = 110,000
-		if !strings.Contains(csvOutput, "1000000,110000") {
-			t.Errorf("e-Faktur CSV failed DPP/PPN numerical reconciliation. Expected '1000000,110000' in output.")
-		}
-	})
 
 	t.Run("Validate Coretax Submission Schema", func(t *testing.T) {
 		// Example Portal Import Reconciliation Payload

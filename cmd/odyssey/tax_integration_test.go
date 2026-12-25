@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -84,9 +86,9 @@ func TestTaxOfForeignInvoicesIsInRupiah(t *testing.T) {
 	// cannot be undone.
 	require.Contains(t, c.do(http.MethodGet, "/tax", nil, nil).Body.String(), "Other movements")
 	lock := func(period int64) string {
-		for range 30 { // earlier messages
-			c.do(http.MethodGet, "/tax", nil, nil)
-		}
+		c.quiet()
+		c.quiet()
+		c.quiet()
 		_, page := c.tell(fmt.Sprintf("/tax/periods/%d/lock", period), nil)
 		return page
 	}
@@ -325,4 +327,167 @@ func TestTaxWithheldFromAForeignInvoice(t *testing.T) {
 	require.Equal(t, "PAID 1000.00 20.00", w.state(bill))
 	require.Equal(t, "AP 0 cash -21560110 tax -439890; 439890 of 22000000, 0", w.books())
 	require.EqualValues(t, -980, w.id(`SELECT SUM(amount)::bigint FROM bank_transactions WHERE bank_account_id=$1`, account))
+}
+
+// TestTaxIsSetUpOnAPage: from nothing to an invoice with its tax record, without SQL. Rules are
+// made by one person and hold once another has reviewed them.
+func TestTaxIsSetUpOnAPage(t *testing.T) {
+	f := newHTTPSuiteFor(t, "v0.11-finance")
+	f.exec(`UPDATE tax_rule_versions SET effective_to=effective_from WHERE reviewed_at IS NOT NULL`) // of other tests
+	company, customer, _ := f.company("A")
+	other, _, _ := f.company("B")
+	clerk := f.user("clerk", company)
+	f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT a.role_id,p.id FROM rbac_user_role_assignments a,permissions p WHERE a.user_id=$1`, clerk)
+	c := f.signIn("clerk")
+	reviewer := f.user("reviewer", company, "tax.view", "tax.config.manage", "org.edit")
+	f.user("local", company, "tax.view", "tax.config.manage")
+	f.user("reader", company, "tax.view")
+	ledger := f.controlAccounts()
+	const page = "/tax/settings"
+	show := func(c *sweepClient) string { return c.do(http.MethodGet, page, nil, nil).Body.String() }
+	today := time.Now().Format(time.DateOnly)
+
+	body := show(c)
+	for _, missing := range []string{"Identity of the company", "Numbers for output tax invoices", "Account for VAT_OUTPUT", "Account for PPh4(2)", "Reviewed VAT rule"} {
+		require.Contains(t, body, missing)
+	}
+	refused := func(path, says string, form url.Values) {
+		t.Helper()
+		w := c.do(http.MethodPost, page+path, form, nil)
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		require.Contains(t, w.Body.String(), says)
+	}
+	saved := func(path string, form url.Values) {
+		t.Helper()
+		w := c.do(http.MethodPost, page+path, form, nil)
+		require.Equal(t, http.StatusSeeOther, w.Code, w.Body.String())
+	}
+	identity := url.Values{"legal_name": {"PT Satu"}, "npwp": {"01.234.567.8-901.234"}, "nitku": {"0123456789012345000000"}, "address": {"Jakarta"}, "identity_from": {"2026-01-01"}}
+	with := func(form url.Values, name, value string) url.Values {
+		changed := url.Values{}
+		for key, values := range form {
+			changed[key] = values
+		}
+		changed[name] = []string{value}
+		return changed
+	}
+	refused("/identity", "The tax number has 15 or 16 digits", with(identity, "npwp", "12345"))
+	refused("/identity", "The NITKU has 22 digits", with(identity, "nitku", "PT"))
+	refused("/identity", "cannot be right", with(identity, "identity_from", "0026-01-01"))
+	saved("/identity", identity)
+	saved("/identity", with(with(identity, "legal_name", "PT Dua"), "identity_from", "2026-07-01"))
+	refused("/identity", "from that day on or later", identity)
+	saved("/identity", with(with(identity, "legal_name", "PT Tiga"), "identity_from", "2026-07-01"))
+	require.Equal(t, "PT Satu 012345678901234 2026-01-01 2026-06-30,PT Tiga 012345678901234 2026-07-01 -", f.text(`SELECT STRING_AGG(CONCAT_WS(' ',legal_name,npwp,effective_from,COALESCE(effective_to::text,'-')),',' ORDER BY effective_from) FROM company_tax_identities WHERE company_id=$1`, company))
+
+	account := func(category string, id int64) url.Values {
+		return url.Values{"category": {category}, "account_id": {fmt.Sprint(id)}, "account_from": {"2026-01-01"}}
+	}
+	revenue := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'x','REVENUE') RETURNING id`, "REV"+f.suffix[8:])
+	refused("/accounts", "Choose an active account", account("VAT_OUTPUT", revenue))
+	theirs := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'x','LIABILITY',$2) RETURNING id`, "THEIR"+f.suffix[8:], other)
+	require.Contains(t, []int{http.StatusBadRequest, http.StatusNotFound}, c.do(http.MethodPost, page+"/accounts", account("VAT_OUTPUT", theirs), nil).Code)
+	for category, name := range map[string]string{"VAT_OUTPUT": "TAX", "VAT_INPUT": "VATIN", "PPh23": "GRIR", "PPh4(2)": "GRIR"} {
+		saved("/accounts", account(category, ledger[name]))
+	}
+
+	numbers := url.Values{"prefix": {"010." + f.suffix + "."}, "range_start": {"1"}, "range_end": {"99"}, "range_from": {"2026-01-01"}}
+	refused("/ranges", "at least the first one", with(numbers, "range_end", "0"))
+	refused("/ranges", "digits only", with(numbers, "range_end", "1.000"))
+	saved("/ranges", numbers)
+	refused("/ranges", "registered already", with(with(numbers, "range_start", "99"), "range_end", "200"))
+	saved("/ranges", with(with(numbers, "range_start", "100"), "range_end", "200"))
+	second := f.id(`SELECT MAX(id) FROM tax_invoice_number_ranges WHERE company_id=$1`, company)
+	saved(fmt.Sprintf("/ranges/%d/end", second), nil)
+	_, stranger := f.everything("stranger", other)
+	first := f.id(`SELECT MIN(id) FROM tax_invoice_number_ranges WHERE company_id=$1`, company)
+	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, fmt.Sprintf("%s/ranges/%d/end", page, first), nil, nil).Code)
+	require.NotContains(t, show(stranger), "PT Tiga")
+
+	// Rules, with a copy of the regulation.
+	rule := func(c *sweepClient, form url.Values, source string) (int, string) {
+		var sent bytes.Buffer
+		parts := multipart.NewWriter(&sent)
+		require.NoError(t, parts.WriteField("csrf_token", c.csrf))
+		for name, values := range form {
+			for _, value := range values {
+				require.NoError(t, parts.WriteField(name, value))
+			}
+		}
+		if source != "" {
+			file, err := parts.CreateFormFile("source", "pmk.pdf")
+			require.NoError(t, err)
+			_, _ = file.Write([]byte(source))
+		}
+		require.NoError(t, parts.Close())
+		w := c.sendAs(parts.FormDataContentType(), http.MethodPost, page+"/rules", sent.String())
+		return w.Code, w.Body.String()
+	}
+	vat := url.Values{"kind": {"VAT"}, "version": {"PPN-" + f.suffix}, "rule_from": {"2026-01-01"}, "source_url": {"https://jdih.example.test/ppn"}, "line_code": {"PPN"}, "line_name": {"PPN"}, "line_percent": {"11"}, "line_article": {""}, "line_object": {""}}
+	for says, wrong := range map[string]url.Values{
+		"at least one rate":     with(vat, "line_name", ""),
+		"between 0 and 100":     with(vat, "line_percent", "11.005"),
+		"https:// address":      with(vat, "source_url", "javascript:alert(1)"),
+		"Check the days":        with(vat, "rule_until", "2025-01-01"),
+		"code for the version":  with(vat, "version", " "),
+		"Line 1: choose the ar": with(vat, "kind", "WITHHOLDING"),
+	} {
+		if says == "at least one rate" {
+			wrong["line_code"], wrong["line_percent"] = []string{""}, []string{""}
+		}
+		code, body := rule(c, wrong, "text")
+		require.Equal(t, http.StatusBadRequest, code, says)
+		require.Contains(t, body, says)
+	}
+	code, body := rule(c, vat, "")
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Contains(t, body, "copy of the regulation")
+	require.Contains(t, body, `value="PPN-`+f.suffix, "what was typed is kept")
+	code, body = rule(c, vat, "text")
+	require.Equal(t, http.StatusSeeOther, code, body)
+	id := f.id(`SELECT MAX(id) FROM tax_rule_versions`)
+	require.Equal(t, "sha256:982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1", f.text(`SELECT source_checksum FROM tax_rule_versions WHERE id=$1`, id))
+	review := fmt.Sprintf("/rules/%d/review", id)
+	refused(review, "Somebody else has to review", nil)
+	require.Contains(t, show(c), "Reviewed VAT rule")
+	require.Equal(t, http.StatusForbidden, f.signIn("reader").do(http.MethodPost, page+review, nil, nil).Code)
+	require.NotContains(t, show(f.signIn("reader")), `method="post" action="/tax/settings`)
+	local := f.signIn("local")
+	w := local.do(http.MethodPost, page+review, nil, nil)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "only an organization administrator")
+	require.Equal(t, http.StatusSeeOther, f.signIn("reviewer").do(http.MethodPost, page+review, nil, nil).Code)
+	require.Equal(t, reviewer, f.id(`SELECT reviewed_by FROM tax_rule_versions WHERE id=$1`, id))
+	refused(fmt.Sprintf("/rules/%d/delete", id), "has been reviewed already", nil)
+	require.Contains(t, show(c), "Everything that VAT needs is there")
+
+	// The next one ends it, and one in between is refused.
+	next := with(with(vat, "version", "PPN2-"+f.suffix), "rule_from", "2027-01-01")
+	rule(c, with(next, "line_percent", "12"), "text")
+	between := with(with(vat, "version", "PPN3-"+f.suffix), "rule_from", "2026-06-01")
+	rule(c, between, "text")
+	id = f.id(`SELECT id FROM tax_rule_versions WHERE version_code=$1`, "PPN2-"+f.suffix)
+	reviews := f.signIn("reviewer")
+	require.Equal(t, http.StatusSeeOther, reviews.do(http.MethodPost, fmt.Sprintf("%s/rules/%d/review", page, id), nil, nil).Code)
+	require.Equal(t, "2026-12-31", f.text(`SELECT effective_to::text FROM tax_rule_versions WHERE version_code=$1`, "PPN-"+f.suffix))
+	id = f.id(`SELECT id FROM tax_rule_versions WHERE version_code=$1`, "PPN3-"+f.suffix)
+	require.Contains(t, reviews.do(http.MethodPost, fmt.Sprintf("%s/rules/%d/review", page, id), nil, nil).Body.String(), "from that day on or later")
+	saved(fmt.Sprintf("/rules/%d/delete", id), nil)
+
+	// It works: an invoice gets its tax record and its number, and a type can be withheld.
+	f.exec(`UPDATE customers SET tax_id='0123456789012345' WHERE id=$1`, customer)
+	c.do(http.MethodPost, "/finance/ar/invoices", url.Values{"customer_id": {fmt.Sprint(customer)}, "number": {"S" + f.suffix}, "subtotal": {"1000"}, "tax_amount": {"110"}, "total": {"1110"}, "due_date": {today}, "currency": {"IDR"}}, nil)
+	invoice := f.id(`SELECT id FROM ar_invoices WHERE number=$1`, "S"+f.suffix)
+	c.do(http.MethodPost, fmt.Sprintf("/finance/ar/invoices/%d/post", invoice), nil, nil)
+	require.Equal(t, "010."+f.suffix+".01", f.text(`SELECT faktur_number FROM ar_invoices WHERE id=$1`, invoice))
+	withhold := url.Values{"kind": {"WITHHOLDING"}, "version": {"PPH-" + f.suffix}, "rule_from": {"2026-01-01"}, "source_url": {"https://jdih.example.test/pph"}, "line_code": {"JASA", "SEWA"}, "line_name": {"Jasa " + f.suffix, "Sewa " + f.suffix}, "line_percent": {"2", "10"}, "line_article": {"PPh23", "PPh4(2)"}, "line_object": {"24-104-01", ""}}
+	code, body = rule(c, withhold, "text")
+	require.Equal(t, http.StatusSeeOther, code, body)
+	id = f.id(`SELECT id FROM tax_rule_versions WHERE version_code=$1`, "PPH-"+f.suffix)
+	require.Equal(t, http.StatusSeeOther, reviews.do(http.MethodPost, fmt.Sprintf("%s/rules/%d/review", page, id), nil, nil).Code)
+	types, err := f.pool.Query(t.Context(), `SELECT w.code||' '||w.rate_bps||' '||c.tax_kind FROM tax_withholding_types w JOIN tax_codes c ON c.withholding_type_id=w.id WHERE w.rule_version_id=$1 ORDER BY 1`, id)
+	require.NoError(t, err)
+	lines, err := pgx.CollectRows(types, pgx.RowTo[string])
+	require.NoError(t, err)
+	require.Equal(t, []string{"JASA 200 PPh23", "SEWA 1000 PPh4(2)"}, lines)
 }

@@ -23,14 +23,20 @@ Review configuration against the official DJP references:
 - [DJP PPh Pasal 4 ayat (2) guidance](https://www.pajak.go.id/id/pph-pasal-4-ayat-2)
 - [PMK 11/2025 DPP Nilai Lain](https://www.pajak.go.id/id/peraturan/ketentuan-nilai-lain-sebagai-dasar-pengenaan-pajak-dan-besaran-tertentu-pajak-pertambahan)
 
-Before posting taxable documents, configure:
+Before posting taxable documents, set up on `/tax/settings` (not in `v0.10-core`; permission
+`tax.config.manage`). The page lists what is missing today.
 
-1. A reviewed VAT or withholding rule version and its rates/codes.
-2. Effective company NPWP, NITKU, PKP identity, and registered address.
-3. An active faktur numbering range for output VAT.
-4. Tax-to-GL mappings for `VAT_OUTPUT`, `VAT_INPUT`, `PPh23`, and `PPh4(2)`.
-5. An official export schema artifact whose stored SHA-256 matches its reviewed
-   checksum.
+1. **Identity of the company**: registered name and address, NPWP and NITKU, from a day on. A new
+   one ends the one before; the same day corrects it.
+2. **Accounts** for `VAT_OUTPUT`, `VAT_INPUT`, `PPh23` and `PPh4(2)`. Choose those of the account
+   mapping (`ar.invoice.tax`, `ap.invoice.tax_input`), or the recap never agrees.
+3. **Numbers** for output tax invoices. No number can be registered twice, by any company.
+4. **Rates and codes**. Every company uses them, so entering them takes `org.edit` as well. A rule
+   names its official address and a copy of the regulation, of which only the SHA-256 is kept.
+   It holds once somebody else has approved it; a rule that was open until then ends the day
+   before. A rule that nobody has approved can be deleted. Invoices whose withholding type
+   belongs to a rule that has ended ask for the type again when they are paid.
+5. For the export, an official schema whose SHA-256 is its reviewed checksum. It has no page yet.
 
 ## Document and ledger lifecycle
 

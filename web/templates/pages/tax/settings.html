@@ -1,0 +1,132 @@
+{{ define "pages/tax/settings.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $form := .Data.Form }}{{ $csrf := .CSRFToken }}{{ $s := .Data.Settings }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Pengaturan pajak / Tax settings</h1>
+            <p class="page-subtitle">Tanpa pengaturan ini dokumen tidak mendapat catatan pajak. / Without these settings documents get no tax record.</p>
+        </div>
+        <div class="page-header__actions"><a href="/tax" class="btn btn--secondary">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ if .Data.Problem }}<div class="alert alert-error" role="alert">{{ .Data.Problem }}</div>{{ end }}
+        {{ if $s.Missing }}
+        <section class="card" aria-labelledby="missing">
+            <h2 class="card__title" id="missing">Yang masih kurang hari ini / What is missing today</h2>
+            <ul>{{ range $s.Missing }}<li>{{ . }}</li>{{ end }}</ul>
+        </section>
+        {{ else }}<p class="text-muted">Semua yang dibutuhkan untuk PPN tersedia. / Everything that VAT needs is there.</p>{{ end }}
+
+        <section class="card" aria-labelledby="identity">
+            <h2 class="card__title" id="identity">Identitas perusahaan / Identity of the company</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="identity">
+                <thead><tr><th>Nama / Name</th><th>NPWP</th><th>NITKU</th><th>PKP</th><th>Alamat / Address</th><th>Berlaku / Holds</th></tr></thead>
+                <tbody>{{ range $s.Identities }}<tr><td>{{ .LegalName }}</td><td>{{ .NPWP }}</td><td>{{ .NITKU }}</td><td>{{ or .PKP "—" }}</td><td>{{ .Address }}</td><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if .Data.Manages }}
+            <form method="post" action="/tax/settings/identity" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="legal_name">Nama terdaftar / Registered name</label><input class="form-input" id="legal_name" name="legal_name" maxlength="200" required value="{{ $form.Get "legal_name" }}"></div>
+                    <div class="form-group"><label class="form-label" for="npwp">NPWP, 15 atau 16 angka / digits</label><input class="form-input" id="npwp" name="npwp" maxlength="25" required value="{{ $form.Get "npwp" }}"></div>
+                    <div class="form-group"><label class="form-label" for="nitku">NITKU, 22 angka / digits</label><input class="form-input" id="nitku" name="nitku" maxlength="30" required value="{{ $form.Get "nitku" }}"></div>
+                    <div class="form-group"><label class="form-label" for="pkp">Nomor PKP, jika ada / PKP number, if any</label><input class="form-input" id="pkp" name="pkp" maxlength="60" value="{{ $form.Get "pkp" }}"></div>
+                    <div class="form-group"><label class="form-label" for="address">Alamat terdaftar / Registered address</label><input class="form-input" id="address" name="address" maxlength="500" required value="{{ $form.Get "address" }}"></div>
+                    <div class="form-group"><label class="form-label" for="identity_from">Berlaku mulai / Holds from</label><input class="form-input" type="date" id="identity_from" name="identity_from" required value="{{ or ($form.Get "identity_from") .Data.Today }}"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+            {{ end }}
+        </section>
+
+        <section class="card" aria-labelledby="accounts">
+            <h2 class="card__title" id="accounts">Akun / Accounts</h2>
+            <p class="text-muted">Harus sama dengan akun pajak pada pemetaan akun; kalau tidak, periode pajak tidak dapat dikunci. / They have to be the tax accounts of the account mapping, or the tax period cannot be locked.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="accounts">
+                <thead><tr><th>Pajak / Tax</th><th>Akun / Account</th><th>Berlaku / Holds</th></tr></thead>
+                <tbody>{{ range $s.Accounts }}<tr><td>{{ .Category }}</td><td>{{ .Code }} · {{ .Name }}</td><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="3" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if .Data.Manages }}
+            <form method="post" action="/tax/settings/accounts" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="category">Pajak / Tax</label><select class="form-select" id="category" name="category" required>{{ range .Data.Categories }}<option{{ if eq . ($form.Get "category") }} selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="account_id">Akun / Account</label><select class="form-select" id="account_id" name="account_id" required><option value="">—</option>{{ range .Data.AccountChoices }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) ($form.Get "account_id") }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="account_from">Berlaku mulai / Holds from</label><input class="form-input" type="date" id="account_from" name="account_from" required value="{{ or ($form.Get "account_from") .Data.Today }}"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+            {{ end }}
+        </section>
+
+        <section class="card" aria-labelledby="ranges">
+            <h2 class="card__title" id="ranges">Nomor faktur keluaran / Numbers for output tax invoices</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="ranges">
+                <thead><tr><th>Awalan / Prefix</th><th>Dari / From</th><th>Sampai / To</th><th>Berikutnya / Next</th><th>Sisa / Left</th><th>Berlaku / Holds</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $s.Ranges }}<tr><td>{{ .Prefix }}</td><td>{{ .Start }}</td><td>{{ .End }}</td><td>{{ if .Usable }}{{ .Next }}{{ else }}—{{ end }}</td><td>{{ .Left }}</td><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td>
+                    <td>{{ if and $.Data.Manages .StillOpen }}<form method="post" action="/tax/settings/ranges/{{ .ID }}/end" class="inline-form" data-confirm="Hentikan nomor ini? / Stop using these numbers?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hentikan / Stop</button></form>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="7" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if .Data.Manages }}
+            <form method="post" action="/tax/settings/ranges" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="prefix">Awalan / Prefix</label><input class="form-input" id="prefix" name="prefix" maxlength="40" required placeholder="010.000-26." value="{{ $form.Get "prefix" }}"></div>
+                    <div class="form-group"><label class="form-label" for="range_start">Nomor pertama / First number</label><input class="form-input" id="range_start" name="range_start" inputmode="numeric" required value="{{ $form.Get "range_start" }}"></div>
+                    <div class="form-group"><label class="form-label" for="range_end">Nomor terakhir / Last number</label><input class="form-input" id="range_end" name="range_end" inputmode="numeric" required value="{{ $form.Get "range_end" }}"></div>
+                    <div class="form-group"><label class="form-label" for="range_from">Berlaku mulai / Holds from</label><input class="form-input" type="date" id="range_from" name="range_from" required value="{{ or ($form.Get "range_from") .Data.Today }}"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Daftarkan / Register</button>
+            </form>
+            {{ end }}
+        </section>
+
+        <section class="card" aria-labelledby="rules">
+            <h2 class="card__title" id="rules">Tarif dan kode / Rates and codes</h2>
+            <p class="text-muted">Dipakai semua perusahaan, dan baru berlaku setelah ditinjau orang lain. / Every company uses them, and they hold once somebody else has reviewed them.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="rules">
+                <thead><tr><th>Aturan / Rule</th><th>Tarif / Rates</th><th>Berlaku / Holds</th><th>Sumber / Source</th><th>Dibuat dan ditinjau / Made and reviewed</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $s.Rules }}<tr>
+                    <td><strong>{{ .Version }}</strong><div class="text-muted">{{ .Kind }}</div></td>
+                    <td>{{ range .Lines }}<div>{{ . }}</div>{{ end }}</td>
+                    <td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td>
+                    <td><a href="{{ .SourceURL }}" rel="noopener noreferrer" target="_blank">Buka / Open</a><div class="text-muted" title="{{ .Checksum }}">{{ printf "%.18s" .Checksum }}…</div></td>
+                    <td><div>{{ .Author }}</div><div>{{ if .Reviewer }}{{ .Reviewer }}{{ else }}<span class="text-muted">Belum ditinjau / Not reviewed</span>{{ end }}</div></td>
+                    <td>{{ if and $.Data.Shares (not .Reviewer) }}
+                        {{ if ne .CreatedBy $.Data.User }}<form method="post" action="/tax/settings/rules/{{ .ID }}/review" class="inline-form" data-confirm="Tarif ini sesuai dengan sumbernya? / Do these rates agree with their source?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary btn--sm">Setujui / Approve</button></form>{{ end }}
+                        <form method="post" action="/tax/settings/rules/{{ .ID }}/delete" class="inline-form" data-confirm="Hapus aturan ini? / Delete this rule?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus / Delete</button></form>
+                    {{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if .Data.Shares }}
+            <form method="post" action="/tax/settings/rules" enctype="multipart/form-data" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="kind">Jenis / Kind</label><select class="form-select" id="kind" name="kind" required><option value="VAT">PPN / VAT</option><option value="WITHHOLDING"{{ if eq ($form.Get "kind") "WITHHOLDING" }} selected{{ end }}>Pemotongan dari pemasok / Withheld from suppliers</option></select></div>
+                    <div class="form-group"><label class="form-label" for="version">Kode versi / Code of the version</label><input class="form-input" id="version" name="version" maxlength="40" required value="{{ $form.Get "version" }}"></div>
+                    <div class="form-group"><label class="form-label" for="rule_from">Berlaku mulai / Holds from</label><input class="form-input" type="date" id="rule_from" name="rule_from" required value="{{ $form.Get "rule_from" }}"></div>
+                    <div class="form-group"><label class="form-label" for="rule_until">Sampai, jika sudah pasti / Until, if known</label><input class="form-input" type="date" id="rule_until" name="rule_until" value="{{ $form.Get "rule_until" }}"></div>
+                    <div class="form-group"><label class="form-label" for="source_url">Alamat sumber resmi / Address of the official source</label><input class="form-input" type="url" id="source_url" name="source_url" maxlength="500" required placeholder="https://" value="{{ $form.Get "source_url" }}"></div>
+                    <div class="form-group"><label class="form-label" for="source">Salinan peraturan; hanya sidik jarinya disimpan / Copy of the regulation; only its fingerprint is kept</label><input class="form-input" type="file" id="source" name="source" required></div>
+                </div>
+                <div data-lines class="mt-4">
+                    <div class="table-wrap"><table class="table">
+                        <caption class="sr-only">Tarif / Rates</caption>
+                        <thead><tr><th scope="col">Kode / Code</th><th scope="col">Nama / Name</th><th scope="col">Tarif % / Rate %</th><th scope="col">Pasal / Article</th><th scope="col">Objek pajak / Tax object</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                        <tbody data-lines-body>{{ range .Data.Lines }}{{ template "partials/forms/tax_rate_line.html" . }}{{ end }}</tbody>
+                    </table></div>
+                    <template data-line-template>{{ template "partials/forms/tax_rate_line.html" .Data.Blank }}</template>
+                    <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
+                </div>
+                <p class="mt-4 text-muted">Untuk PPN cukup satu baris; kode keluaran dan masukan dibuat sendiri. / VAT needs one line; the codes for output and input are made by themselves.</p>
+                <button type="submit" class="btn btn--primary mt-4">Simpan untuk ditinjau / Save for review</button>
+            </form>
+            {{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

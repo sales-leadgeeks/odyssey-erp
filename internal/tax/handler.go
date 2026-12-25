@@ -18,6 +18,7 @@ type Handler struct {
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
+	settings  *SettingsHandler
 }
 
 func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager, middleware rbac.Middleware) *Handler {
@@ -25,6 +26,9 @@ func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, c
 }
 
 func (h *Handler) MountRoutes(r chi.Router) {
+	if h.settings != nil {
+		h.settings.mountRoutes(r)
+	}
 	r.Group(func(r chi.Router) { r.Use(h.rbac.RequireAny(shared.PermTaxView)); r.Get("/", h.dashboard) })
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermTaxPeriodLock))
@@ -81,7 +85,7 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 			token, _ = h.csrf.EnsureToken(r.Context(), s)
 		}
 	}
-	data := map[string]any{"Periods": periods, "PeriodID": periodID, "Documents": documents, "Recap": recap, "Outstanding": outstanding, "Error": errors.Join(periodErr, docErr, recapErr, outstandingErr)}
+	data := map[string]any{"Periods": periods, "PeriodID": periodID, "Documents": documents, "Recap": recap, "Outstanding": outstanding, "Settings": h.settings != nil, "Error": errors.Join(periodErr, docErr, recapErr, outstandingErr)}
 	if err := h.templates.Render(w, "pages/tax/dashboard.html", view.TemplateData{Title: "Tax Compliance", CurrentPath: r.URL.Path, CSRFToken: token, Flash: flash, Data: data}); err != nil {
 		if h.logger != nil {
 			h.logger.Error("render tax dashboard", slog.Any("error", err))

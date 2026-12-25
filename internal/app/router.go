@@ -958,7 +958,10 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Route("/payroll", companyScoped(params.PayrollHandler.MountRoutes))
 	}
 	if params.TaxHandler != nil {
-		r.Route("/tax", companyScoped(params.TaxHandler.MountRoutes))
+		r.Route("/tax", companyScoped(func(r chi.Router) {
+			r.Use(params.masterDataScope(globalRoles)) // all companies use the same rates and codes
+			params.TaxHandler.MountRoutes(r)
+		}))
 	}
 	if params.CRMHandler != nil {
 		r.Route("/crm", companyScoped(params.CRMHandler.MountRoutes))
