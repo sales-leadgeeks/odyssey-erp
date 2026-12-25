@@ -563,10 +563,10 @@ func (h *Handler) tracePage(w http.ResponseWriter, r *http.Request) {
 		if lot == "" {
 			return data, nil
 		}
-		// Orders that made the lot, or used it: the codes of the stock movements name them.
+		// Orders that made the lot, or used it: the codes of the stock movements name them. People write codes, too.
 		uses, err := rowsOf[use](ctx, h, `WITH about AS MATERIALIZED (
 				SELECT DISTINCT o.id AS work_order_id FROM inventory_lots x JOIN inventory_tx_lines l ON l.lot_id=x.id JOIN inventory_tx t ON t.id=l.tx_id
-					JOIN mrp_work_orders o ON o.company_id=$1 AND o.id=CASE WHEN t.code LIKE 'MRP-WIP-CONSUME-%' THEN SPLIT_PART(t.code,'-',4)::bigint WHEN t.code LIKE 'MRP-RECEIPT-%' THEN SPLIT_PART(t.code,'-',3)::bigint END
+					JOIN mrp_work_orders o ON o.company_id=$1 AND o.id=CASE WHEN t.code~'^MRP-WIP-CONSUME-[0-9]{1,18}-[0-9]+-' THEN SPLIT_PART(t.code,'-',4)::bigint WHEN t.code~'^MRP-RECEIPT-[0-9]{1,18}-[0-9]+$' THEN SPLIT_PART(t.code,'-',3)::bigint END
 				WHERE UPPER(x.lot_number)=UPPER($2) ORDER BY o.id DESC LIMIT 300),
 			events AS (SELECT e.* FROM mrp_production_events e JOIN about a ON a.work_order_id=e.work_order_id WHERE e.company_id=$1),
 			moved AS (

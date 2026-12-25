@@ -68,7 +68,7 @@ func upsertExceptions(ctx context.Context, tx pgx.Tx, companyID int64, found []E
 // it is reported when it comes back; a supply that is left out stays so.
 func resolveOthers(ctx context.Context, tx pgx.Tx, companyID int64, prefix string, still []string) error {
 	_, err := tx.Exec(ctx, `UPDATE mrp_exceptions SET status='RESOLVED',resolved_action=COALESCE(resolved_action,'gone'),resolved_at=COALESCE(resolved_at,NOW()),updated_at=NOW()
-		WHERE company_id=$1 AND starts_with(fingerprint,$2) AND status IN ('OPEN','ASSIGNED','DISMISSED') AND COALESCE(resolved_action,'')<>'leave_out' AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) AS found(fingerprint) WHERE found.fingerprint=mrp_exceptions.fingerprint)`, companyID, prefix, append([]string{}, still...))
+		WHERE company_id=$1 AND starts_with(fingerprint,$2) AND status IN ('OPEN','ASSIGNED','DISMISSED') AND COALESCE(resolved_action,'')<>'leave_out' AND fingerprint<>ALL($3)`, companyID, prefix, append([]string{}, still...))
 	return err
 }
 

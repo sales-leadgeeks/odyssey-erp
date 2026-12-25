@@ -141,7 +141,7 @@ func seedPhase06MRP(ctx context.Context, sctx *SeedContext) error {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO mrp_wip_locations (company_id, warehouse_id, wip_warehouse_id, work_center_id, name, active, created_by)
 				VALUES ($1, $2, $3, $4, $5, TRUE, $6)
-				ON CONFLICT (company_id, warehouse_id, work_center_id) DO UPDATE SET
+				ON CONFLICT (company_id, warehouse_id, work_center_id) WHERE active DO UPDATE SET
 					wip_warehouse_id = EXCLUDED.wip_warehouse_id,
 					name = EXCLUDED.name,
 					active = TRUE`, companyID, whRawID, whWIPID, wcID, wl.name, prodMgrID); err != nil {

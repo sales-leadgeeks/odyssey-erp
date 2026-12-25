@@ -872,7 +872,15 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 	if err != nil {
 		return nil, err
 	}
-	inventoryAccount, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.inventory")
+	// What waits at a workplace is in the account of work in progress.
+	stock, inProgress := "inventory.adjustment.inventory", false
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM mrp_wip_locations WHERE wip_warehouse_id=$1)`, evt.WarehouseID).Scan(&inProgress); err != nil {
+		return nil, err
+	}
+	if inProgress {
+		stock = "manufacturing.wip.inventory"
+	}
+	inventoryAccount, err := h.resolveAccount(ctx, "INVENTORY", stock)
 	if err != nil {
 		return nil, err
 	}

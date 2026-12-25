@@ -94,7 +94,7 @@ ahead. A step begins when those before it end. Steps with a date given by hand k
 without shifts works its hours per day from Monday to Friday, from eight o'clock. Two machines in one shift of eight hours
 have 16 hours of work. A night shift is entered in two parts, the first of them until 00:00;
 nobody works between two shifts. A special day has the hours of work that are entered for it, whichever shifts it has.
-A workplace does one thing after the other, each with all of its machines. A step that somebody planned by hand keeps
+A workplace does one thing after the other, each with all of its machines and, where shifts overlap, with both crews. A step that somebody planned by hand keeps
 its time. When that has passed and the step is not finished, it is reported, and what waits for it is planned after the
 work that is left.
 

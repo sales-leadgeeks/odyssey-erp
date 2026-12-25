@@ -61,7 +61,14 @@ func TestScheduleKeepsWhatPeopleDecided(t *testing.T) {
 // Time that has passed does no work: what is left of it is done next, and what waits for it waits on.
 func TestScheduleFinishesWhatWasPlannedByHandBefore(t *testing.T) {
 	byHand := SchedulableOperation{ID: 1, WorkCenterID: 1, DurationHours: 12, Manual: true, Start: in(1).Add(8 * time.Hour), End: in(1).Add(14 * time.Hour)}
-	times, issues := schedule(t, in(3), append(week(1, 9), week(2, 9)...), byHand,
+	// Another one that was planned by hand for the days to come keeps its hours.
+	ahead := SchedulableOperation{ID: 4, WorkCenterID: 1, DurationHours: 8, Manual: true, Due: in(9), Start: in(3).Add(8 * time.Hour), End: in(3).Add(16 * time.Hour)}
+	byHand.Due = in(1)
+	times, issues := schedule(t, in(3), week(1, 9), byHand, ahead)
+	require.Equal(t, map[int64]string{1: "4 08:00 - 4 14:00", 4: "6 08:00 - 6 16:00"}, times)
+	require.Equal(t, map[int64]string{1: scheduleLate}, issues)
+	byHand.Due = time.Time{}
+	times, issues = schedule(t, in(3), append(week(1, 9), week(2, 9)...), byHand,
 		SchedulableOperation{ID: 2, WorkCenterID: 2, DurationHours: 1, Predecessors: []int64{1}}, SchedulableOperation{ID: 3, WorkCenterID: 1, DurationHours: 1})
 	require.Equal(t, map[int64]string{1: "4 08:00 - 4 14:00", 2: "7 12:00 - 7 13:00", 3: "7 12:00 - 7 13:00"}, times)
 	require.Equal(t, map[int64]string{1: scheduleLate}, issues)
@@ -81,6 +88,19 @@ func TestScheduleDoesNotBookTheSameHoursTwice(t *testing.T) {
 	require.Empty(t, issues)
 	_, issues = schedule(t, planned, week(1, 2), SchedulableOperation{ID: 1, WorkCenterID: 1, DurationHours: 4, Manual: true, Start: at(12), End: at(16)}, SchedulableOperation{ID: 2, WorkCenterID: 1, DurationHours: 3, Manual: true, Start: at(11), End: at(14)})
 	require.Equal(t, map[int64]string{2: scheduleOverload}, issues, "two by hand at once")
+}
+
+// Two shifts that overlap for an hour are two crews in that hour, on one piece of work after the other.
+func TestScheduleOfShiftsThatOverlap(t *testing.T) {
+	shifts := []Shift{{WorkCenterID: 1, Date: planned, Hours: 8, Opens: 14 * time.Hour, Closes: 22 * time.Hour}, {WorkCenterID: 1, Date: planned, Hours: 8, Opens: 7 * time.Hour, Closes: 15 * time.Hour}}
+	at := func(hour int) time.Time { return planned.Add(time.Duration(hour) * time.Hour) }
+	times, issues := schedule(t, planned, shifts, SchedulableOperation{ID: 1, WorkCenterID: 1, DurationHours: 8, Due: in(1)}, SchedulableOperation{ID: 2, WorkCenterID: 1, DurationHours: 3, Due: in(2)})
+	require.Empty(t, issues)
+	require.Equal(t, map[int64]string{1: "3 07:00 - 3 14:30", 2: "3 14:30 - 3 17:00"}, times)
+	_, issues = schedule(t, planned, shifts, SchedulableOperation{ID: 1, WorkCenterID: 1, DurationHours: 2, Manual: true, Start: at(14), End: at(16)}, SchedulableOperation{ID: 2, WorkCenterID: 1, DurationHours: 1, Manual: true, Start: at(10), End: at(11)})
+	require.Empty(t, issues)
+	_, issues = schedule(t, planned, shifts, SchedulableOperation{ID: 1, WorkCenterID: 1, DurationHours: 16}, SchedulableOperation{ID: 2, WorkCenterID: 1, DurationHours: 1})
+	require.Equal(t, map[int64]string{2: scheduleNoCapacity}, issues)
 }
 
 // Nobody works between two shifts.

@@ -246,6 +246,17 @@ func missing(err error) error {
 	return err
 }
 
+// timeOfDay reads a time such as 8:00 or 08:00:00; 24:00 is midnight.
+func timeOfDay(text string) (time.Time, error) {
+	if text == "24:00" || text == "24:00:00" {
+		text = "00:00"
+	}
+	if at, err := time.Parse("15:04", text); err == nil {
+		return at, nil
+	}
+	return time.Parse("15:04:05", text)
+}
+
 func (h *Handler) createWorkCenterShift(ctx context.Context, q *request) (int64, any, error) {
 	weekday, err := strconv.Atoi(strings.TrimSpace(q.PostFormValue("weekday")))
 	if err != nil || weekday < 0 || weekday > 6 {
@@ -264,13 +275,13 @@ func (h *Handler) createWorkCenterShift(ctx context.Context, q *request) (int64,
 	if start == "" || end == "" || hours <= 0 {
 		return 0, nil, refuse("Isi jam mulai, jam selesai, dan jam kerja / Enter when the shift begins and ends, and its hours of work")
 	}
-	opens, errOpens := time.Parse("15:04", start)
-	closes, errCloses := time.Parse("15:04", end)
-	if closes.Hour() == 0 && closes.Minute() == 0 {
-		closes, end = closes.AddDate(0, 0, 1), "24:00" // midnight ends the day
-	}
-	if errOpens != nil || errCloses != nil && end != "24:00" {
+	opens, errOpens := timeOfDay(start)
+	closes, errCloses := timeOfDay(end)
+	if errOpens != nil || errCloses != nil {
 		return 0, nil, refuse("Tulis jam seperti 08:00 / Write a time like 08:00")
+	}
+	if closes.Hour()+closes.Minute()+closes.Second() == 0 { // midnight ends the day
+		closes, end = closes.AddDate(0, 0, 1), "24:00"
 	}
 	if !closes.After(opens) {
 		return 0, nil, refuse("Jam selesai harus setelah jam mulai; bagi giliran malam menjadi dua / A shift ends after it begins; enter a night shift in two parts")

@@ -148,7 +148,20 @@ func loadCanonicalRecordSnapshot(ctx context.Context, tx pgx.Tx, companyID int64
 
 	query := snapshotQuery(normalizedType, lock)
 
-	if err := tx.QueryRow(ctx, query, companyID, recordID).Scan(&rawJSON, &versionText, &versionTime, &createdBy); err != nil {
+	// The record is written down with its times in UTC, whatever the connection uses: what was signed has to look the
+	// same for ever.
+	var zone string
+	if err := tx.QueryRow(ctx, `SELECT current_setting('TimeZone')`).Scan(&zone); err != nil {
+		return canonicalRecordSnapshot{}, err
+	}
+	if _, err := tx.Exec(ctx, `SELECT set_config('TimeZone','UTC',TRUE)`); err != nil {
+		return canonicalRecordSnapshot{}, err
+	}
+	err = tx.QueryRow(ctx, query, companyID, recordID).Scan(&rawJSON, &versionText, &versionTime, &createdBy)
+	if _, zoneErr := tx.Exec(ctx, `SELECT set_config('TimeZone',$1,TRUE)`, zone); err == nil && zoneErr != nil {
+		return canonicalRecordSnapshot{}, zoneErr
+	}
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return canonicalRecordSnapshot{}, &ComplianceGateError{
 				Code:    "RECORD_NOT_FOUND",
@@ -190,7 +203,7 @@ func loadCanonicalRecordSnapshot(ctx context.Context, tx pgx.Tx, companyID int64
 		RecordVersion: version,
 		CanonicalJSON: canonicalJSON,
 		Hash:          hashCanonicalJSON(canonicalJSON),
-		CapturedAt:    time.Now().UTC(),
+		CapturedAt:    time.Now(),
 		CreatedBy:     int8Pointer(&createdBy),
 	}, nil
 }
@@ -214,7 +227,8 @@ func snapshotQuery(normalizedType string, lock bool) string {
 			)::text, b.version || ':' || b.revision_status || COALESCE(':' || b.effective_to, ''), COALESCE(b.approved_at, TIMESTAMPTZ 'epoch'), b.created_by
 			FROM mrp_boms b
 			WHERE b.company_id = $1 AND b.id = $2`
-	case "WORK_ORDER": // when a step is planned for is no part of it: that changes every night
+	case "WORK_ORDER": // when a step is planned for is no part of it, as that changes every night. Versions
+		// without "steps:" are of the release before, where it was
 		query = `
 			SELECT jsonb_build_object(
 				'record_type', 'WORK_ORDER',
@@ -222,7 +236,7 @@ func snapshotQuery(normalizedType string, lock bool) string {
 				'record', to_jsonb(wo),
 				'operations', COALESCE((SELECT jsonb_agg(to_jsonb(op) - ARRAY['scheduled_start_at', 'scheduled_end_at', 'schedule_sequence', 'scheduled_by', 'schedule_manual', 'updated_at'] ORDER BY op.sequence, op.id)
 					FROM mrp_work_order_operations op WHERE op.work_order_id = wo.id), '[]'::jsonb)
-			)::text, '', wo.updated_at, wo.created_by
+			)::text, 'steps:' || to_char(wo.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), wo.updated_at, wo.created_by
 			FROM mrp_work_orders wo
 			WHERE wo.company_id = $1 AND wo.id = $2`
 	case "OPERATION":

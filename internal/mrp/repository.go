@@ -226,20 +226,9 @@ func (r *SQLRepository) GetBOM(ctx context.Context, companyID, bomID int64) (BOM
 }
 func (r *SQLRepository) CreateWIPLocation(ctx context.Context, location WIPLocation) (WIPLocation, error) {
 	var out WIPLocation
-	fields := []any{&out.ID, &out.CompanyID, &out.WarehouseID, &out.WIPWarehouseID, &out.WorkCenterID, &out.Name, &out.Active, &out.CreatedBy}
-	name := strings.TrimSpace(location.Name)
-	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		// One that is not used any more still holds the place of its warehouse and workplace. It is used again.
-		err := tx.QueryRow(ctx, `UPDATE mrp_wip_locations l SET wip_warehouse_id=wip.id,name=$5,active=TRUE,created_by=$6 FROM warehouses wip JOIN branches wb ON wb.id=wip.branch_id AND wb.company_id=$1
-			WHERE wip.id=$3 AND l.company_id=$1 AND l.warehouse_id=$2 AND l.work_center_id IS NOT DISTINCT FROM $4::bigint AND NOT l.active
-			RETURNING l.id,l.company_id,l.warehouse_id,l.wip_warehouse_id,l.work_center_id,l.name,l.active,l.created_by`, location.CompanyID, location.WarehouseID, location.WIPWarehouseID, location.WorkCenterID, name, location.CreatedBy).Scan(fields...)
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		return tx.QueryRow(ctx, `INSERT INTO mrp_wip_locations(company_id,warehouse_id,wip_warehouse_id,work_center_id,name,active,created_by)
-			SELECT $1,source.id,wip.id,$4,$5,TRUE,$6 FROM warehouses source JOIN branches sb ON sb.id=source.branch_id AND sb.company_id=$1 JOIN warehouses wip ON wip.id=$3 JOIN branches wb ON wb.id=wip.branch_id AND wb.company_id=$1 WHERE source.id=$2
-			RETURNING id,company_id,warehouse_id,wip_warehouse_id,work_center_id,name,active,created_by`, location.CompanyID, location.WarehouseID, location.WIPWarehouseID, location.WorkCenterID, name, location.CreatedBy).Scan(fields...)
-	})
+	err := r.pool.QueryRow(ctx, `INSERT INTO mrp_wip_locations(company_id,warehouse_id,wip_warehouse_id,work_center_id,name,active,created_by)
+		SELECT $1,source.id,wip.id,$4,$5,TRUE,$6 FROM warehouses source JOIN branches sb ON sb.id=source.branch_id AND sb.company_id=$1 JOIN warehouses wip ON wip.id=$3 JOIN branches wb ON wb.id=wip.branch_id AND wb.company_id=$1 WHERE source.id=$2
+		RETURNING id,company_id,warehouse_id,wip_warehouse_id,work_center_id,name,active,created_by`, location.CompanyID, location.WarehouseID, location.WIPWarehouseID, location.WorkCenterID, strings.TrimSpace(location.Name), location.CreatedBy).Scan(&out.ID, &out.CompanyID, &out.WarehouseID, &out.WIPWarehouseID, &out.WorkCenterID, &out.Name, &out.Active, &out.CreatedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return WIPLocation{}, ErrNotFound
 	}

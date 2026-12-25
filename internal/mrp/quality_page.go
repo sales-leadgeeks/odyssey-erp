@@ -15,7 +15,7 @@ var productionQuality = overview.Page{
 		{Query: `SELECT 'Barang rusak dalam 30 hari / Goods scrapped within 30 days',COALESCE(TRIM_SCALE(SUM(p.scrap_quantity)),0)::text,NULL::date,'',FALSE FROM mrp_work_order_operations p JOIN mrp_work_orders o ON o.id=p.work_order_id WHERE o.company_id=$1 AND p.completed_at>NOW()-INTERVAL '30 days'`, Needs: []string{"mrp.manage"}},
 	},
 	Lists: []overview.List{
-		{Title: "Ditahan / On hold", Needs: []string{"mrp.manage"}, Query: `SELECT COALESCE(o.number,h.reference_id::text)||COALESCE(' · '||p.name,''),h.reason,(h.created_at AT TIME ZONE 'Asia/Jakarta')::date,'/mrp/work-orders/'||h.reference_id,TRUE
+		{Title: "Ditahan / On hold", Needs: []string{"mrp.manage"}, Query: `SELECT COALESCE(o.number,h.reference_id::text)||COALESCE(' · '||p.name,''),h.reason,(h.created_at AT TIME ZONE 'Asia/Jakarta')::date,'/mrp/work-orders/'||h.reference_id||'/dispatch',TRUE
 			FROM qms_holds h LEFT JOIN mrp_work_orders o ON o.id=h.reference_id AND o.company_id=h.company_id LEFT JOIN products p ON p.id=o.product_id WHERE h.company_id=$1 AND h.status='ACTIVE' AND h.reference_module='WORK_ORDER' ORDER BY h.created_at LIMIT 20`},
 		{Title: "Ketidaksesuaian dari produksi dan pemeriksaan / Nonconformities from production and inspections", Needs: []string{shared.PermQMSNCRView}, Query: `SELECT number||' · '||title,severity||' · '||status,(detected_at AT TIME ZONE 'Asia/Jakarta')::date,'/qms/ncrs/'||id,severity='CRITICAL'
 			FROM ncrs WHERE company_id=$1 AND status NOT IN ('CLOSED','CANCELLED') AND source_type IN ('PRODUCTION','INSPECTION') ORDER BY id DESC LIMIT 20`},

@@ -55,13 +55,18 @@ func (l *txLedgerCapture) HasSourceInTx(_ context.Context, _ pgx.Tx, module stri
 
 type hooksFakeTx struct{ pgx.Tx }
 
-// QueryRow answers fx.TakeLeftover: rounding leaves nothing.
+// QueryRow answers fx.TakeLeftover: rounding leaves nothing. And no warehouse holds work in progress.
 func (hooksFakeTx) QueryRow(context.Context, string, ...any) pgx.Row { return nothingLeft{} }
 
 type nothingLeft struct{}
 
 func (nothingLeft) Scan(dest ...any) error {
-	*dest[0].(*string) = "0"
+	switch to := dest[0].(type) {
+	case *string:
+		*to = "0"
+	case *bool:
+		*to = false
+	}
 	return nil
 }
 

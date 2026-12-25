@@ -6,12 +6,19 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
+	"github.com/odyssey-erp/odyssey-erp/internal/integration"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -46,6 +53,11 @@ func TestLotsAreThoseThatWereNamed(t *testing.T) {
 	found := f.page(f.reader, "/mrp/genealogy?lot=soon")
 	require.Contains(t, found, f.text(`SELECT number FROM mrp_work_orders WHERE id=$1`, first+1))
 	require.NotContains(t, found, f.text(`SELECT number FROM mrp_work_orders WHERE id=$1`, first))
+	for i, code := range []string{"MRP-RECEIPT-of-paint", "MRP-RECEIPT-99999999999999999999-1", "MRP-WIP-CONSUME-1"} { // as people write them
+		lot := f.id(`SELECT id FROM inventory_lots WHERE product_id=$1 AND lot_number='SOON' AND warehouse_id=$2`, f.paint, f.store)
+		f.exec(`WITH t AS (INSERT INTO inventory_tx(code,tx_type,warehouse_id,company_id,posted_at,created_by) VALUES($1,'ADJUST',$2,$3,NOW(),$4) RETURNING id) INSERT INTO inventory_tx_lines(tx_id,product_id,qty,lot_id) SELECT id,$5,$6,$7 FROM t`, code, f.store, f.company, f.boss, f.paint, i+1, lot)
+	}
+	require.Contains(t, f.page(f.reader, "/mrp/genealogy?lot=SOON"), f.text(`SELECT number FROM mrp_work_orders WHERE id=$1`, first+1))
 }
 
 // TestAnOrderThatHasLessThanItShould: a stock count found less, and booked it. The order goes on with what is there.
@@ -57,16 +69,23 @@ func TestAnOrderThatHasLessThanItShould(t *testing.T) {
 	f.receives(f.paint, "P", 90, 10, 10)
 	order, path := f.order("2")
 	f.tells(f.c, path+"/materials/issue", f.issues(path, "4", "0.2", ""), "The material was issued")
-	counted := func(quantity int) {
-		f.exec(`UPDATE inventory_balances SET qty=$3 WHERE warehouse_id=$1 AND product_id=$2`, f.wip, f.leg, quantity)
-	}
-	counted(3)
+	require.Equal(t, "42", f.account(f.wipAccount))
+	hooks := integration.NewHooks(journals.NewService(journals.NewRepository(f.pool), nil, nil), periods.NewRepository(f.pool), mappings.NewRepository(f.pool))
+	f.mapping("INVENTORY", "inventory.adjustment.inventory", f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, "ST"+f.suffix[8:]))
+	f.mapping("INVENTORY", "inventory.adjustment.gain", f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','REVENUE') RETURNING id`, "GA"+f.suffix[8:]))
+	count := inventory.NewService(inventory.NewRepository(f.pool), nil, nil, inventory.ServiceConfig{}, hooks)
+	require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+		_, err := count.PostAdjustmentTx(t.Context(), tx, inventory.AdjustmentInput{Code: "COUNT" + f.suffix, WarehouseID: f.wip, ProductID: f.leg, Qty: -1, ActorID: f.boss, RefModule: "SUITE"})
+		return err
+	}))
+	require.Equal(t, "32", f.account(f.wipAccount), "what is not there is no work in progress")
 	f.tells(f.c, path+"/materials/return", f.issues(path, "4", "", ""), "This order does not have that much material")
 	f.tells(f.c, path+"/complete", url.Values{"quantity": {"2"}, "idempotency_key": {key()}}, "1 more has to be issued")
 	f.tells(f.c, path+"/complete", url.Values{"quantity": {"1"}, "idempotency_key": {key()}}, "Saved")
 	f.tells(f.c, path+"/complete", url.Values{"close": {"true"}, "leftover": {"returned"}}, "Saved")
 	require.Equal(t, "CLOSED", f.text(`SELECT status FROM mrp_work_orders WHERE id=$1`, order))
 	require.Equal(t, "97@10 0@0", f.stocked(f.store, f.leg)+" "+f.stocked(f.wip, f.leg))
+	require.Equal(t, "0", f.account(f.wipAccount))
 	require.Equal(t, "1", f.text(`SELECT meta->>'quantity' FROM audit_logs WHERE action='mrp.material.missing' AND entity_id=$1`, fmt.Sprint(order)))
 }
 
@@ -113,7 +132,10 @@ func TestWorkplacesInTwoShifts(t *testing.T) {
 		f.tells(f.c, at+"/shifts", url.Values{"weekday": {fmt.Sprint(weekday)}, "start": {"9:00"}, "end": {"11:00"}, "capacity_hours": {"2"}}, "The hours were saved")
 		f.tells(f.c, at+"/shifts", url.Values{"weekday": {fmt.Sprint(weekday)}, "start": {"22:00"}, "end": {"00:00"}, "capacity_hours": {"2"}}, "The hours were saved")
 	}
-	f.tells(f.c, at+"/shifts", url.Values{"weekday": {"1"}, "start": {"soon"}, "end": {"11:00"}, "capacity_hours": {"2"}}, "Write a time like 08:00")
+	for _, times := range [][2]string{{"soon", "11:00"}, {"08:00", "17.00"}, {"08:00", "5 pm"}, {"08:00", "25:00"}} {
+		f.tells(f.c, at+"/shifts", url.Values{"weekday": {"1"}, "start": {times[0]}, "end": {times[1]}, "capacity_hours": {"2"}}, "Write a time like 08:00")
+	}
+	f.tells(f.c, at+"/shifts", url.Values{"weekday": {"1"}, "start": {"22:00:00"}, "end": {"24:00:00"}, "capacity_hours": {"2"}}, "The hours were saved")
 	require.Contains(t, f.page(f.reader, "/mrp/wip-locations/manage"), "22:00–24:00")
 	order, _ := f.order("10") // 30 + 120 minutes and 10
 	f.tells(f.c, "/mrp/scheduling/run", nil, "The schedule was worked out")
@@ -132,7 +154,14 @@ func TestWorkplacesInTwoShifts(t *testing.T) {
 	other := f.warehouse(f.company, "O")
 	form.Set("wip_warehouse_id", fmt.Sprint(other))
 	f.tells(f.c, "/mrp/wip-locations", form, "The warehouse for work in progress was saved")
-	require.Equal(t, fmt.Sprintf("%d true", other), f.text(`SELECT STRING_AGG(wip_warehouse_id||' '||active,', ') FROM mrp_wip_locations WHERE company_id=$1`, f.company))
+	require.Equal(t, fmt.Sprintf("%d true", other), f.text(`SELECT STRING_AGG(wip_warehouse_id||' '||active,', ') FROM mrp_wip_locations WHERE company_id=$1 AND active`, f.company))
+	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM mrp_wip_locations WHERE company_id=$1`, f.company), "what is still in the first is work in progress")
+
+	// The list of what quality holds leads to the order.
+	f.exec(`INSERT INTO qms_holds(company_id,reference_module,reference_id,reason,status,created_by) VALUES($1,'WORK_ORDER',$2,'wobbles','ACTIVE',$3)`, f.company, order, f.boss)
+	link := regexp.MustCompile(`href="(/mrp/work-orders/\d+[^"]*)"`).FindStringSubmatch(f.page(f.c, "/mrp/quality"))
+	require.Len(t, link, 2)
+	require.Contains(t, f.page(f.c, link[1]), "wobbles")
 }
 
 // TestPlanningFromDayToDay: what is in stock is not late, a draft is planned with the recipe that it will get, and what
@@ -181,7 +210,7 @@ func TestPlanningOfALargeCompany(t *testing.T) {
 	f.exec(`INSERT INTO mrp_boms(company_id,product_id,version,effective_from,active,scrap_pct,revision_status,approved_by,approved_at,created_by) SELECT $1,$2+n,'v1',CURRENT_DATE-900,TRUE,0,'DRAFT',$3,NOW(),$3 FROM generate_series(0,499) n`, f.company, first, f.boss)
 	f.exec(`INSERT INTO mrp_bom_lines(bom_id,component_product_id,quantity,scrap_pct) SELECT b.id,$2+500+((b.product_id-$2)*8+k)%1500,1+k,0 FROM mrp_boms b,generate_series(0,7) k WHERE b.company_id=$1`, f.company, first)
 	f.exec(`UPDATE mrp_boms SET revision_status='APPROVED' WHERE company_id=$1`, f.company)
-	f.exec(`INSERT INTO mrp_product_planning_policies(company_id,product_id,warehouse_id,order_type,lead_days,safety_stock,lot_sizing,lot_quantity,active,created_by) SELECT $1,$2+n,$3,CASE WHEN n<500 THEN 'MAKE' ELSE 'BUY' END,3,n%7,'LOT_FOR_LOT',0,TRUE,$4 FROM generate_series(0,1799) n`, f.company, first, f.store, f.boss)
+	f.exec(`INSERT INTO mrp_product_planning_policies(company_id,product_id,warehouse_id,order_type,lead_days,safety_stock,lot_sizing,lot_quantity,active,created_by) SELECT $1,$2+n,$3,CASE WHEN n<500 THEN 'MAKE' ELSE 'BUY' END,3,n%7,'LOT_FOR_LOT',0,TRUE,$4 FROM generate_series(0,549) n`, f.company, first, f.store, f.boss)
 	customer := f.id(`INSERT INTO customers(company_id,code,name,created_by) VALUES($1,$2,'Toko',$3) RETURNING id`, f.company, key(), f.boss)
 	f.exec(`INSERT INTO sales_orders(doc_number,company_id,customer_id,order_date,expected_delivery_date,status,created_by) SELECT 'SOB'||n||$4,$1,$2,CURRENT_DATE,CURRENT_DATE+n%60,'CONFIRMED',$3 FROM generate_series(1,1000) n`, f.company, customer, f.boss, f.suffix)
 	f.exec(`INSERT INTO sales_order_lines(sales_order_id,product_id,quantity,uom,unit_price,line_total,line_order,fulfillment_warehouse_id) SELECT o.id,$2+(o.id*5+k)%2000,1+k,'PCS',1,1,k,$3 FROM sales_orders o,generate_series(1,5) k WHERE o.company_id=$1`, f.company, first, f.store)

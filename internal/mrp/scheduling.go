@@ -66,8 +66,8 @@ func ScheduleFinite(asOf time.Time, shifts []Shift, operations []SchedulableOper
 			s.free[shift.WorkCenterID] = append(s.free[shift.WorkCenterID], w)
 		}
 	}
-	for _, free := range s.free {
-		slices.SortFunc(free, func(a, b window) int { return a.from.Compare(b.from) })
+	for workCenter, shifts := range s.free {
+		s.free[workCenter] = together(shifts)
 	}
 	slices.SortStableFunc(operations, func(a, b SchedulableOperation) int {
 		if a.Due.IsZero() != b.Due.IsZero() { // what nobody waits for comes last
@@ -81,9 +81,12 @@ func ScheduleFinite(asOf time.Time, shifts []Shift, operations []SchedulableOper
 		}
 		s.byID[operations[i].ID] = &operations[i]
 	}
-	for i := range operations { // what people have decided has its hours before the rest
-		if operations[i].Manual {
-			s.keep(&operations[i])
+	// What people have decided has its hours before the rest, and before what is left of a time that has passed.
+	for _, passed := range []bool{false, true} {
+		for i := range operations {
+			if op := &operations[i]; op.Manual && passed == !op.End.After(asOf) {
+				s.keep(op)
+			}
 		}
 	}
 	for i := range operations {
@@ -96,6 +99,27 @@ func ScheduleFinite(asOf time.Time, shifts []Shift, operations []SchedulableOper
 type window struct {
 	from, to time.Time
 	rate     float64
+}
+
+// together makes one list of windows, none of which overlap, from shifts that may: where they do, all of them work.
+func together(shifts []window) (windows []window) {
+	var times []time.Time
+	for _, shift := range shifts {
+		times = append(times, shift.from, shift.to)
+	}
+	slices.SortFunc(times, time.Time.Compare)
+	for i := 1; i < len(times); i++ {
+		w := window{from: times[i-1], to: times[i]}
+		for _, shift := range shifts {
+			if !shift.from.After(w.from) && !shift.to.Before(w.to) {
+				w.rate += shift.rate
+			}
+		}
+		if w.rate > 0 && w.to.After(w.from) {
+			windows = append(windows, w)
+		}
+	}
+	return windows
 }
 
 type scheduler struct {
