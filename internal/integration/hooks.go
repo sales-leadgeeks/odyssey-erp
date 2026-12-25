@@ -953,19 +953,6 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		return &journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.GOODS_RETURN",
 			SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", evt.Code, evt.ProductID))), Memo: "Goods Return " + evt.Code, Lines: lines}, nil
 	}
-	if evt.RefModule == "STOCK_TAKE" || evt.RefModule == "STOCK_ADJUSTMENT" {
-		// Somebody has counted. What orders were issued is in the account of work in progress, so a warehouse that
-		// they were issued to is corrected there.
-		var issued bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM mrp_material_movements WHERE destination_warehouse_id=$1 AND movement_type='ISSUE')`, evt.WarehouseID).Scan(&issued); err != nil {
-			return nil, err
-		}
-		if issued {
-			if inventoryAccount, err = h.resolveAccount(ctx, "INVENTORY", "manufacturing.wip.inventory"); err != nil {
-				return nil, err
-			}
-		}
-	}
 	gainAccount, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.gain")
 	if err != nil {
 		return nil, err
@@ -979,18 +966,32 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		return nil, nil
 	}
 	sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", evt.Code, evt.ProductID)))
-	lines := make([]journals.PostingLineInput, 0, 2)
 	memo := fmt.Sprintf("Inventory Adjustment %s", evt.Code)
-	if evt.Qty > 0 {
-		lines = append(lines,
-			journals.PostingLineInput{AccountID: inventoryAccount, Debit: amount},
-			journals.PostingLineInput{AccountID: gainAccount, Credit: amount},
-		)
-	} else {
-		lines = append(lines,
-			journals.PostingLineInput{AccountID: lossAccount, Debit: amount},
-			journals.PostingLineInput{AccountID: inventoryAccount, Credit: amount},
-		)
+	result := gainAccount
+	if evt.Qty < 0 {
+		result, amount = lossAccount, -amount
+	}
+	// Somebody has counted, or written something off. What production orders hold is in the account of work in
+	// progress, and the rest in that of the stock.
+	inProgress := 0.0
+	if evt.RefModule == "STOCK_TAKE" || evt.RefModule == "STOCK_ADJUSTMENT" {
+		if inProgress, err = heldByOrders(ctx, tx, evt); err != nil {
+			return nil, err
+		}
+	}
+	var lines []journals.PostingLineInput
+	if stock := round2(amount - inProgress); stock != 0 {
+		lines = append(lines, debitOrCredit(inventoryAccount, stock))
+	}
+	if inProgress != 0 {
+		account, err := h.resolveAccount(ctx, "INVENTORY", "manufacturing.wip.inventory")
+		if err != nil {
+			return nil, err
+		}
+		lines = append(lines, debitOrCredit(account, inProgress))
+	}
+	if lines = append(lines, debitOrCredit(result, -amount)); amount < 0 { // debits first
+		slices.Reverse(lines)
 	}
 	return &journals.PostingInput{
 		CompanyID:    whose.Company,
@@ -1003,6 +1004,33 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		Memo:         memo,
 		Lines:        lines,
 	}, nil
+}
+
+// debitOrCredit debits an amount, or credits one that is negative.
+func debitOrCredit(account int64, amount float64) journals.PostingLineInput {
+	return journals.PostingLineInput{AccountID: account, Debit: max(amount, 0), Credit: max(-amount, 0)}
+}
+
+// heldByOrders is how much of the value of an adjustment is that of material which open production orders hold. They
+// have what they were issued and have not used or given back, as far as it is there (as in internal/mrp).
+func heldByOrders(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPostedEvent) (float64, error) {
+	var held float64
+	err := tx.QueryRow(ctx, `WITH orders AS MATERIALIZED (
+			SELECT DISTINCT m.work_order_id AS id FROM mrp_material_movements m JOIN mrp_work_orders o ON o.id=m.work_order_id AND o.status NOT IN ('CLOSED','CANCELLED')
+			WHERE m.movement_type='ISSUE' AND m.destination_warehouse_id=$1 AND m.product_id=$2)
+		SELECT GREATEST(COALESCE((SELECT SUM(CASE WHEN m.movement_type='ISSUE' THEN m.quantity ELSE -m.quantity END) FROM orders JOIN mrp_material_movements m ON m.work_order_id=orders.id AND m.product_id=$2
+				WHERE CASE WHEN m.movement_type='ISSUE' THEN m.destination_warehouse_id ELSE m.source_warehouse_id END=$1),0)
+			-COALESCE((SELECT SUM(ROUND(c.quantity,4)) FROM orders JOIN mrp_production_events e ON e.work_order_id=orders.id JOIN mrp_production_receipt_costs c ON c.production_event_id=e.id WHERE c.component_product_id=$2 AND c.wip_warehouse_id=$1),0),0)::float8`,
+		evt.WarehouseID, evt.ProductID).Scan(&held)
+	if err != nil || held == 0 {
+		return 0, err
+	}
+	value := evt.BalanceQty*evt.BalanceCost - evt.Qty*evt.UnitCost
+	was := 0.0 // the average before
+	if quantity := evt.BalanceQty - evt.Qty; quantity > 1e-9 {
+		was = value / quantity * min(held, quantity)
+	}
+	return round2(min(held, max(evt.BalanceQty, 0))*evt.BalanceCost - was), nil
 }
 
 // PostMaterialToWIP moves the value of issued material from stock to work in

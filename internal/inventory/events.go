@@ -12,9 +12,11 @@ type AdjustmentPostedEvent struct {
 	// ReceiptCost is the unit cost at which goods came that go back to the
 	// supplier, the same as UnitCost where it is not known.
 	ReceiptCost float64
-	PostedAt    time.Time
-	RefModule   string
-	RefID       string
+	// BalanceQty and BalanceCost are what the warehouse has of the product after the movement, and its average cost.
+	BalanceQty, BalanceCost float64
+	PostedAt                time.Time
+	RefModule               string
+	RefID                   string
 	// ActorID is the user who posted the movement (AdjustmentInput.ActorID).
 	// A journal posted on the caller's transaction records it as posted_by
 	// and as the actor of its in-transaction audit row.

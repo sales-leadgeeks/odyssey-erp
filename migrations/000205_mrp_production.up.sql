@@ -89,5 +89,5 @@ ALTER TABLE mrp_wip_locations DROP CONSTRAINT IF EXISTS mrp_wip_locations_compan
 DROP INDEX IF EXISTS idx_mrp_wip_locations_one_default;
 CREATE UNIQUE INDEX idx_mrp_wip_locations_one_default ON mrp_wip_locations (company_id, warehouse_id) WHERE work_center_id IS NULL AND active;
 CREATE UNIQUE INDEX idx_mrp_wip_locations_one_workplace ON mrp_wip_locations (company_id, warehouse_id, work_center_id) WHERE active;
--- A count asks whether orders were issued material to a warehouse: then its value is work in progress.
-CREATE INDEX idx_mrp_material_movements_issued ON mrp_material_movements (destination_warehouse_id) WHERE movement_type = 'ISSUE';
+-- A count asks what orders hold of a product in a warehouse: its value is work in progress.
+CREATE INDEX idx_mrp_material_movements_issued ON mrp_material_movements (destination_warehouse_id, product_id) WHERE movement_type = 'ISSUE';

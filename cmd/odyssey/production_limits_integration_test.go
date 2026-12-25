@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -69,33 +70,132 @@ func TestAnOrderThatHasLessThanItShould(t *testing.T) {
 	f.receives(f.paint, "P", 90, 10, 10)
 	order, path := f.order("2")
 	f.tells(f.c, path+"/materials/issue", f.issues(path, "4", "0.2", ""), "The material was issued")
-	require.Equal(t, "42", f.account(f.wipAccount))
-	hooks := integration.NewHooks(journals.NewService(journals.NewRepository(f.pool), nil, nil), periods.NewRepository(f.pool), mappings.NewRepository(f.pool))
-	f.mapping("INVENTORY", "inventory.adjustment.inventory", f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, "ST"+f.suffix[8:]))
-	f.mapping("INVENTORY", "inventory.adjustment.gain", f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','REVENUE') RETURNING id`, "GA"+f.suffix[8:]))
-	count := inventory.NewService(inventory.NewRepository(f.pool), nil, nil, inventory.ServiceConfig{}, hooks)
-	require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
-		_, err := count.PostAdjustmentTx(t.Context(), tx, inventory.AdjustmentInput{Code: "COUNT" + f.suffix, WarehouseID: f.wip, ProductID: f.leg, Qty: -1, ActorID: f.boss, RefModule: "STOCK_TAKE"})
-		return err
-	}))
-	require.Equal(t, "32", f.account(f.wipAccount), "what is not there is no work in progress")
-
-	// Only there, and only a count. The store was named as a place for work in progress by mistake.
-	mistake := url.Values{"warehouse_id": {fmt.Sprint(f.warehouse(f.company, "M"))}, "wip_warehouse_id": {fmt.Sprint(f.store)}, "work_center_id": {""}}
-	f.tells(f.c, "/mrp/wip-locations", mistake, "The warehouse for work in progress was saved")
-	for _, other := range []inventory.AdjustmentInput{{Code: "STORE" + f.suffix, WarehouseID: f.store, RefModule: "STOCK_ADJUSTMENT"}, {Code: "SOLD" + f.suffix, WarehouseID: f.wip, RefModule: "DELIVERY"}, {Code: "BACK" + f.suffix, WarehouseID: f.wip, RefModule: "DELIVERY", Qty: 1}} {
-		other.ProductID, other.ActorID, other.UnitCost, other.Qty = f.leg, f.boss, 10, other.Qty*2-1
-		require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { _, err := count.PostAdjustmentTx(t.Context(), tx, other); return err }), other.Code)
-	}
-	require.Equal(t, "32", f.account(f.wipAccount))
+	f.keepsBooks()
+	f.count(f.wip, f.leg, "3", "")
 	f.tells(f.c, path+"/materials/return", f.issues(path, "4", "", ""), "This order does not have that much material")
 	f.tells(f.c, path+"/complete", url.Values{"quantity": {"2"}, "idempotency_key": {key()}}, "1 more has to be issued")
 	f.tells(f.c, path+"/complete", url.Values{"quantity": {"1"}, "idempotency_key": {key()}}, "Saved")
 	f.tells(f.c, path+"/complete", url.Values{"close": {"true"}, "leftover": {"returned"}}, "Saved")
 	require.Equal(t, "CLOSED", f.text(`SELECT status FROM mrp_work_orders WHERE id=$1`, order))
-	require.Equal(t, "96@10 0@0", f.stocked(f.store, f.leg)+" "+f.stocked(f.wip, f.leg))
+	require.Equal(t, "97@10 0@0", f.stocked(f.store, f.leg)+" "+f.stocked(f.wip, f.leg))
 	require.Equal(t, "0", f.account(f.wipAccount))
 	require.Equal(t, "1", f.text(`SELECT meta->>'quantity' FROM audit_logs WHERE action='mrp.material.missing' AND entity_id=$1`, fmt.Sprint(order)))
+}
+
+// keepsBooks gives stock an account, and the factory somebody who counts it.
+func (f *factory) keepsBooks() (stockAccount int64) {
+	f.t.Helper()
+	for key, kind := range map[string]string{"inventory.adjustment.inventory": "ASSET", "inventory.adjustment.gain": "REVENUE"} {
+		account := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite',$2) RETURNING id`, kind[:2]+f.suffix[8:], kind)
+		f.mapping("INVENTORY", key, account)
+		f.exec(`UPDATE account_mappings SET account_id=$1 WHERE module='INVENTORY' AND key=$2`, account, key) // also if the seed has it
+	}
+	f.user("counter", f.company, "inventory.view", "inventory.edit")
+	return f.id(`SELECT account_id FROM account_mappings WHERE module='INVENTORY' AND key='inventory.adjustment.inventory'`)
+}
+
+// count and adjusts go through the pages of the stock.
+func (f *factory) count(warehouse, product int64, physical, cost string) {
+	f.t.Helper()
+	f.document("/inventory/stock-takes", warehouse, url.Values{"product_id": {fmt.Sprint(product)}, "physical_qty": {physical}, "unit_cost": {cost}})
+}
+
+func (f *factory) adjusts(warehouse, product int64, quantity, cost string) {
+	f.t.Helper()
+	f.document("/inventory/adjustments", warehouse, url.Values{"product_id": {fmt.Sprint(product)}, "qty": {quantity}, "unit_cost": {cost}})
+}
+
+func (f *factory) document(page string, warehouse int64, line url.Values) {
+	f.t.Helper()
+	c := f.signIn("counter")
+	at := c.do(http.MethodPost, page, url.Values{"warehouse_id": {fmt.Sprint(warehouse)}, "taken_at": {shared.BusinessToday().Format(time.DateOnly)}}, nil).Header().Get("Location")
+	require.Regexp(f.t, page+`/\d+`, at)
+	c.tell(at+"/lines", line)
+	_, said := c.tell(at+"/post", nil)
+	require.Equal(f.t, "POSTED", f.text(`SELECT status FROM (SELECT status FROM inventory_adjustments WHERE $1 LIKE '%adjustments/'||id UNION ALL SELECT status FROM inventory_stock_takes WHERE $1 LIKE '%stock-takes/'||id) d`, at), said)
+}
+
+// TestCountsWhereOrdersWork: what open orders hold is in the account of work in progress, and everything else in that of
+// the stock, whatever the goods did in between.
+func TestCountsWhereOrdersWork(t *testing.T) {
+	bought := func(f *factory, warehouse, product int64, lot string, quantity float64) { // with the journal of a receipt
+		t.Helper()
+		hooks := integration.NewHooks(journals.NewService(journals.NewRepository(f.pool), nil, nil), periods.NewRepository(f.pool), mappings.NewRepository(f.pool))
+		stock := inventory.NewService(inventory.NewRepository(f.pool), nil, nil, inventory.ServiceConfig{}, hooks)
+		require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+			_, err := stock.PostAdjustmentTx(t.Context(), tx, inventory.AdjustmentInput{Code: "BUY" + key(), WarehouseID: warehouse, ProductID: product, LotNumber: lot, Qty: quantity, UnitCost: 10, ActorID: f.boss, RefModule: "SUITE"})
+			return err
+		}))
+	}
+	setUp := func(t *testing.T) (f *factory, agrees func(step, inProgress string)) {
+		f = newFactory(t, "full")
+		f.setUp()
+		f.approve("v1")
+		stock := f.keepsBooks()
+		return f, func(step, inProgress string) {
+			t.Helper()
+			require.Equal(t, inProgress, f.account(f.wipAccount), step)
+			require.Equal(t, f.text(`SELECT TRIM_SCALE(ROUND(COALESCE(SUM(b.qty*b.avg_cost),0),2))::text FROM inventory_balances b JOIN warehouses w ON w.id=b.warehouse_id JOIN branches r ON r.id=w.branch_id WHERE r.company_id=$1 AND b.product_id IN ($2,$3)`, f.company, f.leg, f.paint),
+				f.text(`SELECT TRIM_SCALE(SUM(l.debit-l.credit))::text FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE l.account_id IN ($1,$2) AND e.company_id=$3`, stock, f.wipAccount, f.company), "%s: the goods are worth what both accounts say", step)
+		}
+	}
+
+	t.Run("orders that share a workplace", func(t *testing.T) {
+		f, agrees := setUp(t)
+		bought(f, f.store, f.leg, "", 100)
+		bought(f, f.store, f.paint, "P", 10)
+		_, one := f.order("3")
+		_, two := f.order("2")
+		f.tells(f.c, one+"/materials/issue", f.issues(one, "6", "0.3", ""), "The material was issued")
+		f.tells(f.c, two+"/materials/issue", f.issues(two, "4", "0.2", ""), "The material was issued")
+		agrees("ten legs and half a litre", "105")
+		f.count(f.wip, f.leg, "7", "")
+		agrees("three are gone", "75")
+		f.count(f.wip, f.leg, "9", "")
+		agrees("two were found", "95")
+		f.count(f.wip, f.leg, "12", "16")
+		agrees("three more, dearer, one of which no order holds", "120")
+		f.adjusts(f.wip, f.leg, "-1", "")
+		agrees("one breaks", "120")
+		f.tells(f.c, one+"/materials/return", f.issues(one, "1", "", ""), "The material went back")
+		f.tells(f.c, one+"/complete", url.Values{"quantity": {"2"}, "idempotency_key": {key()}}, "Saved")
+		f.count(f.wip, f.paint, "0.1", "")
+		f.tells(f.c, one+"/complete", url.Values{"close": {"true"}, "leftover": {"used"}}, "Saved")
+		f.count(f.wip, f.leg, "2", "")
+		agrees("one order is closed, and of the four legs of the other two are there", f.text(`SELECT TRIM_SCALE(ROUND(SUM(qty*avg_cost),2))::text FROM inventory_balances WHERE warehouse_id=$1`, f.wip))
+		f.tells(f.c, two+"/complete", url.Values{"close": {"true"}, "leftover": {"returned"}}, "Saved")
+		agrees("nobody works", "0")
+		f.count(f.wip, f.leg, "5", "10")
+		agrees("legs that nobody holds", "0")
+	})
+
+	t.Run("a store that was named by mistake", func(t *testing.T) {
+		f, agrees := setUp(t)
+		other := f.warehouse(f.company, "M")
+		bought(f, other, f.leg, "", 100)
+		bought(f, f.store, f.leg, "", 20)
+		f.exec(`UPDATE mrp_wip_locations SET active=FALSE WHERE company_id=$1`, f.company)
+		f.tells(f.c, "/mrp/wip-locations", url.Values{"warehouse_id": {fmt.Sprint(f.store)}, "wip_warehouse_id": {fmt.Sprint(other)}, "work_center_id": {""}}, "The warehouse for work in progress was saved")
+		_, one := f.order("1")
+		f.tells(f.c, one+"/materials/issue", f.issues(one, "2", "", ""), "The material was issued")
+		f.count(other, f.leg, "101", "")
+		agrees("two of them are held, and all of those are there", "20")
+		f.tells(f.c, one+"/materials/return", f.issues(one, "2", "", ""), "The material went back")
+		f.count(other, f.leg, "97", "")
+		agrees("the order holds nothing any more", "0")
+	})
+
+	t.Run("goods that came to the workplace in another way", func(t *testing.T) {
+		f, agrees := setUp(t)
+		bought(f, f.store, f.leg, "", 100)
+		bought(f, f.wip, f.leg, "", 50)
+		_, one := f.order("1")
+		f.tells(f.c, one+"/materials/issue", f.issues(one, "2", "", ""), "The material was issued")
+		f.count(f.wip, f.leg, "42", "")
+		agrees("ten of those that were bought", "20")
+		f.tells(f.c, one+"/complete", url.Values{"close": {"true"}, "leftover": {"returned"}}, "Saved")
+		agrees("closed", "0")
+	})
 }
 
 // TestAStepIsReportedOnce: the page remembers what was reported when it was made. And a report is another version of the
