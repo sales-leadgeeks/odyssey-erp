@@ -698,6 +698,9 @@ type Querier interface {
 	// WORK ORDER TASKS
 	// =============================================================================
 	InsertWorkOrderTask(ctx context.Context, arg InsertWorkOrderTaskParams) (int64, error)
+	InvoiceWithholding(ctx context.Context, arg InvoiceWithholdingParams) (InvoiceWithholdingRow, error)
+	// Invoices of a company that can be paid, with what is paid and what is withheld of the rest.
+	InvoicesToPay(ctx context.Context, arg InvoicesToPayParams) ([]InvoicesToPayRow, error)
 	IsAPPaymentPosted(ctx context.Context, arg IsAPPaymentPostedParams) (bool, error)
 	// Issues a usage of a work order of the company once; a second call matches
 	// no row.
@@ -1026,6 +1029,9 @@ type Querier interface {
 	SearchDocumentsFullText(ctx context.Context, arg SearchDocumentsFullTextParams) ([]SearchDocumentsFullTextRow, error)
 	SetContractExpiryNotificationSent(ctx context.Context, id int64) error
 	SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) error
+	// No row when the invoice is settled or void, when a payment batch has it, or when the type
+	// cannot be withheld today by a company with books in rupiah.
+	SetInvoiceWithholding(ctx context.Context, arg SetInvoiceWithholdingParams) (int64, error)
 	SetPOApproval(ctx context.Context, arg SetPOApprovalParams) error
 	SetRunStatus(ctx context.Context, arg SetRunStatusParams) error
 	SoftDeleteProduct(ctx context.Context, arg SoftDeleteProductParams) error
@@ -1156,6 +1162,8 @@ type Querier interface {
 	VoidARInvoice(ctx context.Context, arg VoidARInvoiceParams) error
 	// warehouses has no company_id; the company is the branch's.
 	WarehouseInCompany(ctx context.Context, arg WarehouseInCompanyParams) (bool, error)
+	// What can be withheld today from a payment to a supplier.
+	WithholdingTypes(ctx context.Context) ([]WithholdingTypesRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

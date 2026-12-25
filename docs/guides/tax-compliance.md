@@ -39,9 +39,7 @@ the exact effective rule version, DPP, PPN, and source hash. Amounts are in whol
 rupiah; those of an invoice in a foreign currency, and of its notes, are converted
 at the rate that the invoice was posted with. A company whose base currency is not
 the rupiah gets no tax document for a foreign invoice. Posted credit/debit
-notes use a negative ledger sign. AP withholding is recognized at the configured
-invoice or payment event; partial payments prorate the invoice DPP and round to
-the rupiah.
+notes use a negative ledger sign. Withholding from suppliers is described below.
 
 Tax documents, withholding records, ledger rows, correction events, and export
 records reject update/delete operations in PostgreSQL. Cancellation and
@@ -60,6 +58,27 @@ minutes, so an accounting integration succeeding while the immediate tax hook
 fails cannot permanently omit the tax document. **Rebuild from posted sources**
 remains an explicit recovery/audit control. Both paths use idempotent source
 keys and never read editable browser totals.
+
+## Tax withheld from suppliers
+
+Choose the type on the supplier invoice (**Pajak yang dipotong dari pemasok**). Only types of a
+reviewed rule that are withheld with the payment and hold today are offered; a type that is
+withheld with the invoice is not, because nothing would post its liability. The choice can change
+until the invoice is settled or a payment batch has it. It needs books in rupiah, the tax number
+of the supplier, a tax code of the type and an account for its article.
+
+The tax is the rate on the invoice amount without VAT, in whole rupiah. Enter the money that is
+paid; the tax belonging to it is added and settles the invoice as well. 545,000 for an invoice of
+1,000,000 and 110,000 VAT at 2% settles 555,000. At most what is left after the tax can be paid.
+One journal debits payables with both, and credits the bank and the account of the tax; the tax
+record and the tax ledger are written in the same transaction, or the payment is refused. An
+invoice in a foreign currency is withheld from at the rate of the payment date.
+
+Settlements of payment batches do the same. A batch refuses an invoice whose tax could not be
+recorded, because the money cannot be called back. Reversing a payment takes the tax back on the
+day of the reversal. Payments of earlier releases with a type left the full amount to the supplier
+and recorded the tax without a journal: their period shows a difference that a manual journal does
+not remove; ask the tax adviser.
 
 ## Reconciliation, locking, and export
 

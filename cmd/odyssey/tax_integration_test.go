@@ -6,10 +6,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 )
 
@@ -102,4 +109,220 @@ func TestTaxOfForeignInvoicesIsInRupiah(t *testing.T) {
 	cancelled := f.id(`SELECT id FROM tax_documents WHERE source_type='AR_INVOICE' AND source_id=$1`, old)
 	require.ErrorIs(t, service.Replace(t.Context(), cancelled, cancelled-1, user, "x"), tax.ErrNotIssued)
 	require.ErrorIs(t, service.Cancel(t.Context(), cancelled, user, "x"), tax.ErrNotIssued)
+}
+
+// withholding sets up what a company withholds from payments for services, on an account, and
+// returns the type. Rules are the installation's: tests share the version.
+func (f *httpSuite) withholding(company, user, account, bps int64) int64 {
+	f.t.Helper()
+	version := f.id(`SELECT COALESCE(MAX(id),0) FROM tax_rule_versions WHERE rule_kind='WITHHOLDING'`)
+	if version == 0 {
+		version = f.id(`INSERT INTO tax_rule_versions(rule_kind,version_code,effective_from,source_url,source_checksum,reviewed_by,reviewed_at,created_by) VALUES('WITHHOLDING',$1,'2020-01-01','x','x',$2,NOW(),$2) RETURNING id`, "W"+f.suffix, user)
+	}
+	code := fmt.Sprintf("SRV%d-%s", bps, f.suffix)
+	kind := f.id(`INSERT INTO tax_withholding_types(rule_version_id,code,article,recognition_event,rate_bps,name) VALUES($1,$2,'PPh23','PAYMENT',$3,'Jasa / Services') RETURNING id`, version, code, bps)
+	f.exec(`INSERT INTO tax_codes(rule_version_id,code,name,tax_kind,withholding_type_id) VALUES($1,$2,'x','PPh23',$3)`, version, code, kind)
+	f.exec(`INSERT INTO tax_account_mappings(company_id,category,account_id,effective_from,created_by) VALUES($1,'PPh23',$2,'2020-01-01',$3)`, company, account, user)
+	return kind
+}
+
+// withheld is a company that withholds two percent from what it pays for services.
+type withheld struct {
+	*httpSuite
+	company, supplier, user, kind, tax int64
+	clerk                              *sweepClient
+	ledger                             map[string]int64
+}
+
+func newWithheld(t *testing.T) *withheld {
+	w := &withheld{httpSuite: newHTTPSuiteFor(t, "full")}
+	w.company, _, w.supplier = w.httpSuite.company("A")
+	w.user, w.clerk = w.everything("clerk", w.company)
+	w.ledger = w.controlAccounts()
+	w.tax = w.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','LIABILITY') RETURNING id`, "PPH"+w.suffix[8:])
+	w.kind = w.withholding(w.company, w.user, w.tax, 200)
+	w.exec(`UPDATE suppliers SET tax_id='0123456789012345' WHERE id=$1`, w.supplier)
+	fx := w.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','EXPENSE') RETURNING id`, "FX"+w.suffix[8:])
+	w.mapping("FX", "fx.realized.gain", fx)
+	w.mapping("FX", "fx.realized.loss", fx)
+	return w
+}
+
+// bill makes a posted invoice, from which the tax is withheld if a type is given.
+func (w *withheld) bill(currency, net, vat string, kind int64) int64 {
+	w.t.Helper()
+	id := w.id(`INSERT INTO ap_invoices(number,supplier_id,company_id,currency,subtotal,tax_amount,total,status,due_at) VALUES('BILL-'||nextval('ap_invoices_id_seq')||$1,$2,$3,$4,$5::numeric,$6::numeric,$5::numeric+$6::numeric,'DRAFT',NOW()) RETURNING id`, w.suffix, w.supplier, w.company, currency, net, vat)
+	w.exec(`INSERT INTO ap_matching_runs(ap_invoice_id,status,invoice_total,action_recommended) SELECT id,'MATCHED',total,'POST' FROM ap_invoices WHERE id=$1`, id)
+	w.clerk.do(http.MethodPost, fmt.Sprintf("/finance/ap/invoices/%d/post", id), nil, nil)
+	if kind != 0 {
+		w.clerk.do(http.MethodPost, fmt.Sprintf("/finance/ap/invoices/%d/withholding", id), url.Values{"withholding_type_id": {fmt.Sprint(kind)}}, nil)
+	}
+	require.Equal(w.t, fmt.Sprintf("POSTED %d", kind), w.text(`SELECT status||' '||COALESCE(withholding_type_id,0) FROM ap_invoices WHERE id=$1`, id))
+	return id
+}
+
+// pay pays invoices, given as id and amount, and returns the page after it.
+func (w *withheld) pay(rows ...any) (int, string) {
+	form := url.Values{"method": {"TRANSFER"}, "paid_at": {time.Now().Format(time.DateOnly)}}
+	total := 0.0
+	for i := 0; i < len(rows); i += 2 {
+		form.Add("ap_invoice_id", fmt.Sprint(rows[i]))
+		form.Add("allocation_amount", fmt.Sprint(rows[i+1]))
+		amount, err := strconv.ParseFloat(fmt.Sprint(rows[i+1]), 64)
+		require.NoError(w.t, err)
+		total += amount
+	}
+	form.Set("amount", strconv.FormatFloat(total, 'f', 2, 64))
+	return w.clerk.tell("/finance/ap/payments", form)
+}
+
+// state is the status of an invoice, what settled it and what of that was withheld.
+func (w *withheld) state(invoice int64) string {
+	return w.text(`SELECT status||' '||COALESCE((SELECT SUM(amount)::numeric(18,2)||' '||SUM(withheld)::numeric(18,2) FROM ap_payment_allocations WHERE ap_invoice_id=i.id),'-') FROM ap_invoices i WHERE id=$1`, invoice)
+}
+
+// books is what the ledger has of payables, money and withheld tax, and the recap of the tax.
+func (w *withheld) books() string {
+	period := w.id(`SELECT COALESCE(MAX(t.id),0) FROM tax_periods t JOIN accounting_periods p ON p.id=t.accounting_period_id WHERE t.company_id=$1 AND p.end_date>=CURRENT_DATE`, w.company)
+	recap, err := tax.NewRepository(w.pool).Recap(w.t.Context(), w.company, period)
+	require.NoError(w.t, err)
+	line := "nothing"
+	for _, l := range recap {
+		if l.Category == "PPh23" {
+			line = fmt.Sprintf("%d of %d, %d", l.TaxAmount, l.TaxableBase, l.Difference)
+		}
+	}
+	return fmt.Sprintf("AP %d cash %d tax %d; %s", w.balance(w.ledger["AP"]), w.balance(w.ledger["CASH"]), w.balance(w.tax), line)
+}
+
+// TestTaxWithheldFromASupplier: the supplier gets less, the invoice is settled, and the rest is
+// owed to the tax office, in the ledger and in the tax record alike.
+func TestTaxWithheldFromASupplier(t *testing.T) {
+	w := newWithheld(t)
+	c := w.clerk
+	bill := w.bill("IDR", "1000000", "110000", 0)
+	page := fmt.Sprintf("/finance/ap/invoices/%d", bill)
+	choose := func(who *sweepClient, kind int64) string {
+		_, body := who.tell(page+"/withholding", url.Values{"withholding_type_id": {fmt.Sprint(kind)}})
+		return body
+	}
+	require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "Jasa / Services, 2%")
+	invoiced := w.id(`INSERT INTO tax_withholding_types(rule_version_id,code,article,recognition_event,rate_bps,name) SELECT rule_version_id,'I'||code,article,'INVOICE',200,'x' FROM tax_withholding_types WHERE id=$1 RETURNING id`, w.kind)
+	require.NotContains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), fmt.Sprintf(`value="%d"`, invoiced), "nothing would be posted for it")
+	c.do(http.MethodPost, page+"/withholding", url.Values{"withholding_type_id": {fmt.Sprint(invoiced)}}, nil)
+	require.EqualValues(t, 0, w.id(`SELECT COALESCE(withholding_type_id,0) FROM ap_invoices WHERE id=$1`, bill))
+	other, _, _ := w.httpSuite.company("B")
+	_, stranger := w.everything("stranger", other)
+	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, page+"/withholding", url.Values{"withholding_type_id": {fmt.Sprint(w.kind)}}, nil).Code)
+	w.httpSuite.user("reader", w.company, "finance.ap.view", "finance.ap.payment")
+	require.Equal(t, http.StatusForbidden, w.signIn("reader").do(http.MethodPost, page+"/withholding", url.Values{"withholding_type_id": {fmt.Sprint(w.kind)}}, nil).Code)
+	body := choose(c, w.kind)
+	require.Contains(t, body, "20.000")
+	require.Contains(t, body, "1.090.000")
+	form := c.do(http.MethodGet, fmt.Sprintf("/finance/ap/payments/new?ap_invoice_id=%d", bill), nil, nil).Body.String()
+	require.Contains(t, form, `value="1090000.00"`)
+
+	// Without all that the record needs, and with the tax in it, nothing is paid.
+	refused := func(says string, amount any) {
+		t.Helper()
+		code, body := w.pay(bill, amount)
+		require.Equal(t, http.StatusBadRequest, code)
+		require.Contains(t, body, says)
+		require.Contains(t, body, fmt.Sprintf(`value="%v"`, amount), "what was typed is kept")
+	}
+	refused("tax that has to be withheld", "1110000")
+	w.exec(`UPDATE suppliers SET tax_id='' WHERE id=$1`, w.supplier)
+	refused("complete the tax number of the supplier", "1090000")
+	w.exec(`UPDATE suppliers SET tax_id='0123456789012345' WHERE id=$1`, w.supplier)
+	w.exec(`UPDATE tax_account_mappings SET effective_from='2099-01-01' WHERE company_id=$1`, w.company)
+	refused("the account for this tax", "1090000")
+	w.exec(`UPDATE tax_account_mappings SET effective_from='2020-01-01' WHERE company_id=$1`, w.company)
+	w.exec(`INSERT INTO tax_periods(company_id,accounting_period_id,status,locked_at) SELECT $1,id,'LOCKED',NOW() FROM accounting_periods WHERE CURRENT_DATE BETWEEN start_date AND end_date ORDER BY id LIMIT 1`, w.company)
+	refused("choose another date", "1090000")
+	w.exec(`UPDATE tax_periods SET status='OPEN',locked_at=NULL WHERE company_id=$1`, w.company)
+	require.Equal(t, "POSTED -", w.state(bill))
+
+	// Half of it, twice.
+	code, body := w.pay(bill, "545000")
+	require.Equal(t, http.StatusSeeOther, code)
+	require.Contains(t, body, "Withheld for tax")
+	require.Equal(t, "POSTED 555000.00 10000.00", w.state(bill))
+	require.Equal(t, "AP -555000 cash -545000 tax -10000; 10000 of 500000, 0", w.books())
+	w.pay(bill, "545000")
+	require.Equal(t, "PAID 1110000.00 20000.00", w.state(bill))
+	require.Equal(t, "AP 0 cash -1090000 tax -20000; 20000 of 1000000, 0", w.books())
+
+	// One goes back, with what was withheld.
+	last := w.id(`SELECT MAX(id) FROM ap_payments`)
+	c.do(http.MethodPost, fmt.Sprintf("/finance/ap/payment-reversals/%d", last), url.Values{"day": {time.Now().Format(time.DateOnly)}, "reason": {"bounced"}}, nil)
+	require.Equal(t, "POSTED 555000.00 10000.00", w.state(bill))
+	require.Equal(t, "AP -555000 cash -545000 tax -10000; 10000 of 500000, 0", w.books())
+
+	// Together with an invoice of goods, and with cents. At once, only one of two gets through.
+	goods, cents := w.bill("IDR", "1000", "110", 0), w.bill("IDR", "333333.33", "0", w.kind)
+	require.Equal(t, "6667 326666.33", w.text(`SELECT due||' '||balance-due FROM ap_invoice_withholding WHERE ap_invoice_id=$1`, cents))
+	w.pay(bill, "545000", goods, "1110", cents, "326666.33")
+	require.Equal(t, "PAID 1110000.00 20000.00 PAID 1110.00 0.00 PAID 333333.33 6667.00", w.state(bill)+" "+w.state(goods)+" "+w.state(cents))
+	require.Equal(t, "AP 0 cash -1417776 tax -26667; 26667 of 1333333, 0", w.books())
+	twice := w.bill("IDR", "1000000", "0", w.kind)
+	require.Equal(t, 1, w.atOnce("clerk", "/finance/ap/payments", url.Values{"amount": {"980000"}, "method": {"TRANSFER"}, "ap_invoice_id": {fmt.Sprint(twice)}, "allocation_amount": {"980000"}}))
+	require.Equal(t, "PAID 1000000.00 20000.00", w.state(twice))
+	require.Equal(t, "AP 0 cash -2397776 tax -46667; 46667 of 2333333, 0", w.books())
+	require.NotContains(t, choose(c, 0), "Withheld with the payment")
+	require.Equal(t, w.kind, w.id(`SELECT withholding_type_id FROM ap_invoices WHERE id=$1`, bill), "a settled invoice keeps its type")
+}
+
+// TestTaxWithheldFromAForeignInvoice: in rupiah of the day of the payment; the difference to the
+// day of the invoice is one of the exchange rate.
+func TestTaxWithheldFromAForeignInvoice(t *testing.T) {
+	w := newWithheld(t)
+	rate := func(value int) {
+		w.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD'`)
+		w.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source,fetched_at) VALUES('IDR','USD',CURRENT_DATE,$1,'MANUAL',NOW())`, value)
+	}
+	rate(10000)
+	bill := w.bill("USD", "1000", "0", w.kind)
+	rate(11000)
+	w.pay(bill, "490")
+	require.Equal(t, "POSTED 500.00 10.00", w.state(bill))
+	require.Equal(t, "AP -5000000 cash -5390000 tax -110000; 110000 of 5500000, 0", w.books())
+	w.pay(bill, "490.01") // a cent too much is rounding, and withheld less
+	require.Equal(t, "PAID 1000.00 19.99", w.state(bill))
+	require.Equal(t, "AP 0 cash -10780110 tax -219890; 219890 of 11000000, 0", w.books())
+
+	// A provider settles a payment batch. The money has left: whatever is still open is settled.
+	account := w.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'x','1','USD',$2) RETURNING id`, w.company, w.ledger["CASH"])
+	theirs := w.id(`INSERT INTO treasury_supplier_bank_accounts(company_id,supplier_id,bank_name,account_number,currency,effective_from,verification_status,hold_payments,created_by,approved_by) VALUES($1,$2,'x','2','USD','2020-01-01','VERIFIED',FALSE,$3,$3) RETURNING id`, w.company, w.supplier, w.user)
+	batch := w.id(`INSERT INTO treasury_payment_batches(company_id,reference_code,currency,proposed_by,source_bank_account_id) VALUES($1,'B'||$2,'USD',$3,$4) RETURNING id`, w.company, w.suffix, w.user, account)
+	repository := treasury.NewPGRepository(w.pool)
+	add := func(invoice int64, amount string) (treasury.PaymentBatchItem, error) {
+		return repository.CreatePaymentBatchItemAtomically(t.Context(), treasury.PaymentBatchItemCreate{BatchID: batch, SupplierID: w.supplier, BankAccountID: theirs, Amount: treasury.MustParseAmount(amount), APInvoiceID: &invoice})
+	}
+	bill = w.bill("USD", "1000", "0", w.kind)
+	_, err := add(bill, "1000")
+	require.ErrorIs(t, err, treasury.ErrPaymentInvoiceAllocationLimit, "20 of it are not for the supplier")
+	w.exec(`UPDATE suppliers SET tax_id='' WHERE id=$1`, w.supplier)
+	_, err = add(bill, "980")
+	require.ErrorIs(t, err, tax.ErrWithholdingSetup, "before the money leaves")
+	w.exec(`UPDATE suppliers SET tax_id='0123456789012345' WHERE id=$1`, w.supplier)
+	item, err := add(bill, "980")
+	require.NoError(t, err)
+	w.clerk.do(http.MethodPost, fmt.Sprintf("/finance/ap/invoices/%d/withholding", bill), url.Values{"withholding_type_id": {"0"}}, nil)
+	require.Equal(t, w.kind, w.id(`SELECT withholding_type_id FROM ap_invoices WHERE id=$1`, bill), "it is in a batch")
+
+	connection := automation.ConnectionRef{CompanyID: w.company, ConnectionID: 1, Provider: "iris"}
+	settle := func() error {
+		return pgx.BeginFunc(t.Context(), w.pool, func(tx pgx.Tx) error {
+			_, err := treasury.NewTreasurySettlementEffects().ApplySettlementEffectsTx(t.Context(), tx, payments.SettlementEffectRequest{CompanyID: w.company, EffectKey: "r" + w.suffix, ActorID: w.user, Result: payments.SettlementResult{
+				CompanyID: w.company, ResultID: "r" + w.suffix, Status: payments.ResultStatusSettled, State: payments.StateSettled, SettledAt: time.Now(),
+				InstructionReference: automation.ExternalReference{Connection: connection, ObjectType: "treasury_payment_item", ObjectID: fmt.Sprintf("treasury-batch-%d-item-%d", batch, item.ID)},
+				SettledAmount:        automation.ExactAmount{Amount: accountingmoney.Must("980.00", 2), Currency: "USD"},
+			}})
+			return err
+		})
+	}
+	require.NoError(t, settle())
+	require.Equal(t, "PAID 1000.00 20.00", w.state(bill))
+	require.Equal(t, "AP 0 cash -21560110 tax -439890; 439890 of 22000000, 0", w.books())
+	require.EqualValues(t, -980, w.id(`SELECT SUM(amount)::bigint FROM bank_transactions WHERE bank_account_id=$1`, account))
 }

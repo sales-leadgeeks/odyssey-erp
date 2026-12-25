@@ -11,7 +11,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 )
 
 // PGRepository adapts generated treasury rows to the storage-neutral treasury port.
@@ -165,6 +167,7 @@ func (r *PGRepository) APInvoiceAllocationAvailable(ctx context.Context, invoice
 			  AND i.currency = $4
 			  AND i.status = 'POSTED'
 			  AND i.total
+			      - COALESCE((SELECT w.due FROM ap_invoice_withholding w WHERE w.ap_invoice_id = i.id), 0)
 			      - COALESCE((
 			          SELECT SUM(pa.amount)
 			          FROM ap_payment_allocations pa
@@ -326,7 +329,7 @@ func (r *PGRepository) CreatePaymentBatchItemAtomically(ctx context.Context, inp
 	if input.APInvoiceID != nil {
 		var totalText, paidText, reservedText string
 		err := tx.QueryRow(ctx, `
-			SELECT i.total::text,
+			SELECT (i.total - COALESCE((SELECT w.due FROM ap_invoice_withholding w WHERE w.ap_invoice_id = i.id), 0))::text,
 			       (COALESCE((
 			           SELECT SUM(pa.amount)
 			           FROM ap_payment_allocations pa
@@ -384,6 +387,15 @@ func (r *PGRepository) CreatePaymentBatchItemAtomically(ctx context.Context, inp
 			return PaymentBatchItem{}, fmt.Errorf("treasury: AP invoice %d balance comparison: %w", *input.APInvoiceID, err)
 		} else if exceeds > 0 {
 			return PaymentBatchItem{}, fmt.Errorf("%w: invoice %d", ErrPaymentInvoiceAllocationLimit, *input.APInvoiceID)
+		}
+		// Once the money has left it is too late to find out that the tax withheld from it
+		// cannot be recorded.
+		cash, err := fx.ParseDecimal(input.Amount.String())
+		if err != nil {
+			return PaymentBatchItem{}, err
+		}
+		if _, err := tax.Deduct(ctx, tx, tax.SupplierPayment{InvoiceID: *input.APInvoiceID, PaidAt: time.Now(), Cash: cash, Rate: fx.MustDecimal("1")}); err != nil {
+			return PaymentBatchItem{}, fmt.Errorf("treasury: withhold from AP invoice %d: %w", *input.APInvoiceID, err)
 		}
 	}
 

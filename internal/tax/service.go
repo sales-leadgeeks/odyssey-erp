@@ -47,6 +47,9 @@ func (s *Service) RecordAPDebitNote(ctx context.Context, id, actorID int64) erro
 	_, err := s.store.CaptureAPDebitNote(ctx, id, actorID)
 	return err
 }
+
+// RecordAPPayment records what should have been withheld with a payment of an earlier release,
+// which was made in full. Newer ones are recorded with their deduction.
 func (s *Service) RecordAPPayment(ctx context.Context, id, actorID int64) error {
 	if id <= 0 || actorID <= 0 {
 		return ErrInvalidInput
@@ -125,8 +128,6 @@ func (s *Service) BuildPeriod(ctx context.Context, companyID, periodID, actorID 
 			err = s.RecordAPInvoice(ctx, source.ID, actorID)
 		case "AP_DEBIT_NOTE":
 			err = s.RecordAPDebitNote(ctx, source.ID, actorID)
-		case "AP_PAYMENT":
-			err = s.RecordAPPayment(ctx, source.ID, actorID)
 		default:
 			err = ErrInvalidInput
 		}

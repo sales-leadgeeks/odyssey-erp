@@ -113,6 +113,7 @@ type APPaymentSummary struct {
 	Number          string
 	Amount          float64
 	AllocatedAmount float64
+	Withheld        float64
 	PaidAt          time.Time
 	Method          string
 	Note            string
@@ -137,7 +138,8 @@ type APPaymentAllocationDetail struct {
 	InvoiceStatus  APInvoiceStatus
 	InvoiceTotal   float64
 	DueAt          time.Time
-	Amount         float64
+	Amount         float64 // with what was withheld
+	Withheld       float64
 	Currency       string
 	OriginalAmount accountingmoney.Money
 	BaseCurrency   string
@@ -152,7 +154,8 @@ type APPaymentAllocationDetail struct {
 type APPaymentWithDetails struct {
 	APPayment
 	Allocations    []APPaymentAllocationDetail
-	TotalAllocated float64
+	TotalAllocated float64 // with what was withheld
+	TotalWithheld  float64
 	Unallocated    float64
 	LedgerPosted   bool
 }
@@ -240,7 +243,8 @@ type CreateAPPaymentInput struct {
 // PaymentAllocationInput for allocating payment to invoices.
 type PaymentAllocationInput struct {
 	APInvoiceID int64
-	Amount      float64
+	Amount      float64 // of money
+	withheld    float64 // for tax, which settles the invoice as well
 }
 
 // ListAPInvoicesRequest for filtering invoices.

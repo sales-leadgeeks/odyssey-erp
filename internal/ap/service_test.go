@@ -15,6 +15,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 )
 
 type memoryAPRepo struct {
@@ -47,7 +48,12 @@ func (f *taxPortFake) RecordAPDebitNote(context.Context, int64, int64) error {
 	f.debitNoteCalls++
 	return nil
 }
-func (*taxPortFake) RecordAPPayment(context.Context, int64, int64) error                 { return nil }
+func (*taxPortFake) Deduct(context.Context, pgx.Tx, tax.SupplierPayment) (tax.Deduction, error) {
+	return tax.Deduction{}, nil
+}
+func (*taxPortFake) RecordDeduction(context.Context, pgx.Tx, tax.Deduction, int64, int64, time.Time) (int64, error) {
+	return 0, nil
+}
 func (*taxPortFake) CancelAPInvoice(context.Context, pgx.Tx, int64, int64, string) error { return nil }
 
 func newMemoryAPRepo() *memoryAPRepo {

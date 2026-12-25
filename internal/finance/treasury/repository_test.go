@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	pgxmock "github.com/pashagolub/pgxmock/v4"
 	"github.com/stretchr/testify/require"
@@ -21,9 +22,10 @@ func TestCreatePaymentBatchItemAtomicallyLocksAndRechecksInvoiceBalance(t *testi
 	db.ExpectQuery(`SELECT status\s+FROM treasury_payment_batches\s+WHERE id = \$1\s+FOR UPDATE`).
 		WithArgs(int64(20)).
 		WillReturnRows(pgxmock.NewRows([]string{"status"}).AddRow("DRAFT"))
-	db.ExpectQuery(`SELECT i\.total::text`).
+	db.ExpectQuery(`SELECT \(i\.total - COALESCE\(\(SELECT w\.due`).
 		WithArgs(int64(101), int64(20), int64(55)).
 		WillReturnRows(pgxmock.NewRows([]string{"total", "paid", "reserved"}).AddRow("100.00", "10.00", "25.00"))
+	db.ExpectQuery(`FROM ap_invoice_withholding`).WithArgs(int64(101), pgxmock.AnyArg()).WillReturnError(pgx.ErrNoRows) // nothing is withheld
 	db.ExpectQuery(`INSERT INTO treasury_payment_batch_items`).
 		WithArgs(int64(20), int64(55), int64(77), pgxmock.AnyArg(), pgxmock.AnyArg()).
 		WillReturnRows(pgxmock.NewRows([]string{
@@ -55,7 +57,7 @@ func TestCreatePaymentBatchItemAtomicallyRejectsOverAllocationBeforeInsert(t *te
 	db.ExpectQuery(`SELECT status\s+FROM treasury_payment_batches`).
 		WithArgs(int64(20)).
 		WillReturnRows(pgxmock.NewRows([]string{"status"}).AddRow("PENDING_APPROVAL"))
-	db.ExpectQuery(`SELECT i\.total::text`).
+	db.ExpectQuery(`SELECT \(i\.total - COALESCE\(\(SELECT w\.due`).
 		WithArgs(int64(101), int64(20), int64(55)).
 		WillReturnRows(pgxmock.NewRows([]string{"total", "paid", "reserved"}).AddRow("100.00", "10.00", "25.00"))
 	db.ExpectRollback()

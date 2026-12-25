@@ -17,6 +17,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 )
 
 var (
@@ -123,7 +124,10 @@ type TransactionalAPPaymentFXJournalPort interface {
 type TaxServicePort interface {
 	RecordAPInvoice(context.Context, int64, int64) error
 	RecordAPDebitNote(context.Context, int64, int64) error
-	RecordAPPayment(context.Context, int64, int64) error
+	// Deduct says what is withheld from a payment for an invoice, on the transaction that makes
+	// the payment and holds the invoice; RecordDeduction records it once the payment has an id.
+	Deduct(ctx context.Context, tx pgx.Tx, payment tax.SupplierPayment) (tax.Deduction, error)
+	RecordDeduction(ctx context.Context, tx pgx.Tx, d tax.Deduction, paymentID, actorID int64, paidAt time.Time) (int64, error)
 	// CancelAPInvoice runs on the transaction that voids the invoice.
 	CancelAPInvoice(ctx context.Context, tx pgx.Tx, invoiceID, actorID int64, reason string) error
 }
@@ -542,6 +546,23 @@ func taxLater(ctx context.Context, kind string, id int64, err error) {
 
 // cents rounds an amount to what is stored and booked, so that an invoice is not
 // left open by a fraction nobody can pay.
+// with adds what was withheld to what an allocation settles.
+func (v APAllocationValuation) with(d tax.Deduction) (APAllocationValuation, error) {
+	original, err := fx.ParseDecimal(v.OriginalAmount.String())
+	if err != nil {
+		return v, err
+	}
+	base, err := fx.ParseDecimal(v.BaseAmount.String())
+	if err != nil {
+		return v, err
+	}
+	if v.OriginalAmount, err = accountingmoney.Parse(original.Add(d.Amount).Round(2).String(), 2); err != nil {
+		return v, err
+	}
+	v.BaseAmount, err = accountingmoney.Parse(base.Add(d.Rupiah).Round(2).String(), 2)
+	return v, err
+}
+
 func cents(amount float64) float64 { return math.Round(amount*100) / 100 }
 
 // perInvoice adds up what one payment allocates to the same invoice: it is
@@ -690,7 +711,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 		if err != nil {
 			return err
 		}
-		for invoiceID, allocated := range invoiceTotals {
+		for invoiceID := range invoiceTotals {
 			current, ok := locked[invoiceID]
 			if !ok {
 				return ErrInvoiceNotFound
@@ -698,7 +719,29 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 			if current.Status != APStatusPosted {
 				return ErrInvalidStatus
 			}
-			if allocated.Cmp(current.Balance) > 0 {
+		}
+		// What is withheld for tax settles the invoice together with the money.
+		allocations, settled := slices.Clone(input.Allocations), maps.Clone(invoiceTotals)
+		deductions, withheld := make([]tax.Deduction, len(allocations)), []procurement.AccountAmount{}
+		if s.tax != nil {
+			for i, alloc := range allocations {
+				d, err := s.tax.Deduct(ctx, tx.PGXTx(), tax.SupplierPayment{InvoiceID: alloc.APInvoiceID, PaidAt: input.PaidAt, Cash: invoiceTotals[alloc.APInvoiceID], Rate: paymentRate})
+				if err != nil {
+					return err
+				}
+				if d.IsZero() {
+					continue
+				}
+				deductions[i], allocations[i].withheld = d, d.Amount.Float64()
+				settled[alloc.APInvoiceID] = settled[alloc.APInvoiceID].Add(d.Amount)
+				withheld = append(withheld, procurement.AccountAmount{AccountID: d.AccountID, Amount: d.Rupiah.Float64()})
+				if allocVals[i], err = allocVals[i].with(d); err != nil {
+					return err
+				}
+			}
+		}
+		for invoiceID, amount := range settled {
+			if amount.Cmp(locked[invoiceID].Balance) > 0 {
 				return ErrAllocationExceedsBalance
 			}
 		}
@@ -725,9 +768,14 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 			}
 		}
 
-		for i, alloc := range input.Allocations {
+		for i, alloc := range allocations {
 			if err := tx.CreatePaymentAllocation(ctx, alloc, id); err != nil {
 				return err
+			}
+			if !deductions[i].IsZero() {
+				if _, err := s.tax.RecordDeduction(ctx, tx.PGXTx(), deductions[i], id, input.CreatedBy, input.PaidAt); err != nil {
+					return err
+				}
 			}
 			if writer, ok := tx.(TxAPPaymentValuationWriter); ok {
 				if err := writer.UpdateAPAllocationValuation(ctx, id, alloc.APInvoiceID, allocVals[i]); err != nil {
@@ -745,8 +793,8 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 				return err
 			}
 		}
-		for invoiceID, allocated := range invoiceTotals {
-			if allocated.Cmp(locked[invoiceID].Balance) == 0 {
+		for invoiceID, amount := range settled {
+			if amount.Cmp(locked[invoiceID].Balance) == 0 {
 				if err := tx.UpdateAPStatus(ctx, invoiceID, APStatusPaid); err != nil {
 					return err
 				}
@@ -756,7 +804,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 			return nil
 		}
 		return s.integration.HandleAPPaymentPosted(ctx, tx.PGXTx(), procurement.APPaymentPostedEvent{
-			ID: paymentID, Number: input.Number, APInvoiceID: allocationInvoiceID, BaseAmount: moneyFloat(paymentVal.BaseAmount), PaidAt: input.PaidAt, PostedBy: input.CreatedBy,
+			ID: paymentID, Number: input.Number, APInvoiceID: allocationInvoiceID, BaseAmount: moneyFloat(paymentVal.BaseAmount), Withheld: withheld, PaidAt: input.PaidAt, PostedBy: input.CreatedBy,
 		})
 	})
 	if err != nil {
@@ -773,10 +821,6 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 		BaseCurrency: paymentVal.BaseCurrency, BaseAmount: paymentVal.BaseAmount, FXRate: paymentVal.Rate,
 		FXRateDate: paymentVal.RateDate, FXRateSource: paymentVal.Source, FXRateLockedAt: paymentVal.LockedAt,
 		PaidAt: input.PaidAt, Method: input.Method, Note: input.Note,
-	}
-
-	if s.tax != nil {
-		taxLater(ctx, "payment", paymentID, s.tax.RecordAPPayment(ctx, paymentID, input.CreatedBy))
 	}
 
 	// Return the payment (simple struct, no query for ID yet in repo, assumes success)

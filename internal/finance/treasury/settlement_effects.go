@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 )
 
 const settlementFXMaxAge = 48 * time.Hour
@@ -297,6 +298,8 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 		invoiceBaseAmountText     string
 		invoiceRate               = fx.MustDecimal("1")
 		invoiceCarryingBaseAmount = fx.MustDecimal("0")
+		deduction                 tax.Deduction // what was withheld, and settles the invoice as well
+		settledBaseAmount         = settlementBaseAmount
 	)
 	if invoiceID.Valid {
 		var invoiceStatus string
@@ -344,16 +347,21 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 		if result.SettledAmount.Amount.Cmp(balance) > 0 {
 			return nil, fmt.Errorf("treasury: settlement exceeds AP invoice %d balance", invoiceID.Int64)
 		}
+		if deduction, err = tax.Deduct(ctx, tx, tax.SupplierPayment{InvoiceID: invoiceID.Int64, PaidAt: paidAt, Cash: settledDecimal, Rate: quote.Rate, Left: true}); err != nil {
+			return nil, fmt.Errorf("treasury: withhold from AP invoice %d: %w", invoiceID.Int64, err)
+		}
+		allocated := settledDecimal.Add(deduction.Amount)
+		settledBaseAmount = settlementBaseAmount.Add(deduction.Rupiah)
 		var allocationID int64
 		err = tx.QueryRow(ctx, `
 			INSERT INTO ap_payment_allocations (
 				ap_payment_id, ap_invoice_id, amount, currency,
 				original_currency_amount, base_currency, base_amount, fx_rate,
-				fx_rate_date, fx_rate_source, fx_rate_locked_at, created_at
+				fx_rate_date, fx_rate_source, fx_rate_locked_at, withheld, created_at
 			) VALUES ($1, $2, $3::numeric, $4, $3::numeric, $5, $6::numeric, $7::numeric,
-			          $8::date, $9, $10::timestamptz, NOW())
-			RETURNING id`, paymentID, invoiceID.Int64, amount, batchCurrency, baseCurrency,
-			settlementBaseAmount.String(), quote.Rate.String(), quote.RateDate, quote.Source, paidAt).Scan(&allocationID)
+			          $8::date, $9, $10::timestamptz, $11::numeric, NOW())
+			RETURNING id`, paymentID, invoiceID.Int64, allocated.Round(2).String(), batchCurrency, baseCurrency,
+			settledBaseAmount.String(), quote.Rate.String(), quote.RateDate, quote.Source, paidAt, deduction.Amount.String()).Scan(&allocationID)
 		if err != nil {
 			return nil, fmt.Errorf("treasury: allocate AP payment: %w", err)
 		}
@@ -363,7 +371,15 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 			  + COALESCE((SELECT SUM(amount) FROM ap_debit_note_allocations WHERE ap_invoice_id = $1), 0)`, invoiceID.Int64); err != nil {
 			return nil, fmt.Errorf("treasury: update AP invoice status: %w", err)
 		}
-		invoiceCarryingBaseAmount, err = fx.CalculateBaseAmount(settledDecimal, invoiceRate)
+		withheldID, err := tax.RecordDeduction(ctx, tx, deduction, paymentID, request.ActorID, paidAt)
+		if err != nil {
+			return nil, fmt.Errorf("treasury: record what was withheld from AP invoice %d: %w", invoiceID.Int64, err)
+		}
+		if withheldID > 0 {
+			links = append(links, payments.SettlementEffectLink{LinkType: "settlement.withholding", EntityType: "tax_withholding_record", EntityID: strconv.FormatInt(withheldID, 10),
+				Metadata: map[string]any{"payment_id": paymentID, "amount": deduction.Rupiah.String(), "provider_result": result.ResultID}})
+		}
+		invoiceCarryingBaseAmount, err = fx.CalculateBaseAmount(allocated, invoiceRate)
 		if err != nil {
 			return nil, fmt.Errorf("treasury: AP invoice %d carrying valuation: %w", invoiceID.Int64, err)
 		}
@@ -381,7 +397,8 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 				"invoice_id":      invoiceID.Int64,
 				"provider_result": result.ResultID,
 				"base_currency":   baseCurrency,
-				"base_amount":     settlementBaseAmount.String(),
+				"base_amount":     settledBaseAmount.String(),
+				"withheld":        deduction.Amount.String(),
 			},
 		})
 	}
@@ -390,7 +407,7 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 	if result.ProviderFee.IsPositive() {
 		bankAmount = bankAmount.Add(providerFeeDecimal)
 	}
-	journalID, err := postSettlementJournal(ctx, tx, result, paidAt, sourceGLAccountID, settlementBaseAmount.String(), providerFeeBaseAmount.String(), settlementBaseAmount.Add(providerFeeBaseAmount).String())
+	journalID, err := postSettlementJournal(ctx, tx, result, paidAt, sourceGLAccountID, settledBaseAmount.String(), deduction, providerFeeBaseAmount.String(), settlementBaseAmount.Add(providerFeeBaseAmount).String())
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +425,7 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 		},
 	})
 	if invoiceID.Valid {
-		fxJournalID, fxErr := postAPRealizedFXJournal(ctx, tx, result.CompanyID, paymentID, invoiceID.Int64, result, paidAt, invoiceRate, quote.Rate, invoiceCarryingBaseAmount, settlementBaseAmount)
+		fxJournalID, fxErr := postAPRealizedFXJournal(ctx, tx, result.CompanyID, paymentID, invoiceID.Int64, result, paidAt, invoiceRate, quote.Rate, invoiceCarryingBaseAmount, settledBaseAmount)
 		if fxErr != nil {
 			return nil, fxErr
 		}
@@ -419,7 +436,7 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 				EntityID:   strconv.FormatInt(fxJournalID, 10),
 				Metadata: map[string]any{
 					"invoice_id":          invoiceID.Int64,
-					"realized_difference": settlementBaseAmount.Sub(invoiceCarryingBaseAmount).String(),
+					"realized_difference": settledBaseAmount.Sub(invoiceCarryingBaseAmount).String(),
 					"base_currency":       baseCurrency,
 					"provider_result":     result.ResultID,
 				},
@@ -453,34 +470,6 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 			"provider_result": result.ResultID,
 		},
 	})
-
-	var taxCaptureID int64
-	if invoiceID.Valid {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO tax_capture_outbox (source_type, source_id, actor_id)
-			SELECT 'AP_PAYMENT', p.id, p.created_by
-			FROM ap_payments p
-			JOIN ap_invoices i ON i.id = $2
-			JOIN tax_withholding_types w ON w.id = i.withholding_type_id
-			WHERE p.id = $1 AND w.recognition_event = 'PAYMENT'
-			ON CONFLICT (source_type, source_id) DO NOTHING`, paymentID, invoiceID.Int64); err != nil {
-			return nil, fmt.Errorf("treasury: enqueue AP payment tax capture: %w", err)
-		}
-		if err := tx.QueryRow(ctx, `SELECT id FROM tax_capture_outbox WHERE source_type='AP_PAYMENT' AND source_id=$1`, paymentID).Scan(&taxCaptureID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("treasury: load AP payment tax capture: %w", err)
-		}
-	}
-	if taxCaptureID > 0 {
-		links = append(links, payments.SettlementEffectLink{
-			LinkType:   "settlement.tax_capture",
-			EntityType: "tax_capture_outbox",
-			EntityID:   strconv.FormatInt(taxCaptureID, 10),
-			Metadata: map[string]any{
-				"payment_id":      paymentID,
-				"provider_result": result.ResultID,
-			},
-		})
-	}
 
 	meta := map[string]any{
 		"company_id":           result.CompanyID,
@@ -597,7 +586,7 @@ func lockOpenPeriod(ctx context.Context, tx pgx.Tx, day time.Time) (int64, error
 	return id, err
 }
 
-func postSettlementJournal(ctx context.Context, tx pgx.Tx, result payments.SettlementResult, paidAt time.Time, sourceGLAccountID int64, settledBaseAmount, providerFeeBaseAmount, bankBaseAmount string) (int64, error) {
+func postSettlementJournal(ctx context.Context, tx pgx.Tx, result payments.SettlementResult, paidAt time.Time, sourceGLAccountID int64, settledBaseAmount string, withheld tax.Deduction, providerFeeBaseAmount, bankBaseAmount string) (int64, error) {
 	periodID, err := lockOpenPeriod(ctx, tx, paidAt)
 	if err != nil {
 		return 0, fmt.Errorf("treasury: find open accounting period: %w", err)
@@ -632,6 +621,13 @@ func postSettlementJournal(ctx context.Context, tx pgx.Tx, result payments.Settl
 		INSERT INTO journal_lines (je_id, account_id, debit, credit, dim_company_id)
 		VALUES ($1, $2, $3::numeric, 0, $4)`, journalID, apAccountID, settledBaseAmount, result.CompanyID); err != nil {
 		return 0, fmt.Errorf("treasury: debit AP settlement journal: %w", err)
+	}
+	if !withheld.IsZero() {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO journal_lines (je_id, account_id, debit, credit, dim_company_id)
+			VALUES ($1, $2, 0, $3::numeric, $4)`, journalID, withheld.AccountID, withheld.Rupiah.String(), result.CompanyID); err != nil {
+			return 0, fmt.Errorf("treasury: credit withheld tax: %w", err)
+		}
 	}
 	if feeAccountID > 0 {
 		if _, err := tx.Exec(ctx, `

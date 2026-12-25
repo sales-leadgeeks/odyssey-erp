@@ -166,3 +166,32 @@ LEFT JOIN LATERAL (SELECT SUM(x.quantity) AS quantity, SUM(x.subtotal) AS subtot
 WHERE i.company_id = @company_id::bigint AND i.status IN ('POSTED', 'PAID') AND l.quantity > 0
   AND (l.grn_line_id = ANY(@receipt_lines::bigint[]) OR i.po_id = ANY(@orders::bigint[]))
 ORDER BY l.id;
+
+-- name: WithholdingTypes :many
+-- What can be withheld today from a payment to a supplier.
+SELECT w.id, w.code, w.name, w.rate_bps FROM tax_withholding_types w JOIN tax_rule_versions v ON v.id = w.rule_version_id
+WHERE w.recognition_event = 'PAYMENT' AND v.reviewed_at IS NOT NULL AND v.effective_from <= CURRENT_DATE AND (v.effective_to IS NULL OR v.effective_to >= CURRENT_DATE)
+ORDER BY w.code, w.id;
+
+-- name: InvoiceWithholding :one
+SELECT withholding_type_id, code, name, rate_bps, due::text AS due, (balance - due)::text AS to_pay FROM ap_invoice_withholding
+WHERE ap_invoice_id = @invoice_id AND company_id = @company_id::bigint;
+
+-- name: SetInvoiceWithholding :execrows
+-- No row when the invoice is settled or void, when a payment batch has it, or when the type
+-- cannot be withheld today by a company with books in rupiah.
+UPDATE ap_invoices i SET withholding_type_id = NULLIF(@type_id::bigint, 0), updated_at = NOW()
+WHERE i.id = @invoice_id AND i.status IN ('DRAFT', 'POSTED') AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint)
+  AND NOT EXISTS (SELECT 1 FROM treasury_payment_batch_items t JOIN treasury_payment_batches b ON b.id = t.batch_id
+      WHERE t.ap_invoice_id = i.id AND t.status = 'ACTIVE' AND b.status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'EXPORTED', 'PROCESSING'))
+  AND (@type_id::bigint = 0 OR EXISTS (SELECT 1 FROM tax_withholding_types w JOIN tax_rule_versions v ON v.id = w.rule_version_id JOIN companies c ON c.id = @company_id::bigint AND c.base_currency = 'IDR'
+      WHERE w.id = @type_id::bigint AND w.recognition_event = 'PAYMENT' AND v.reviewed_at IS NOT NULL AND v.effective_from <= CURRENT_DATE AND (v.effective_to IS NULL OR v.effective_to >= CURRENT_DATE)));
+
+-- name: InvoicesToPay :many
+-- Invoices of a company that can be paid, with what is paid and what is withheld of the rest.
+SELECT i.id, i.number, s.name AS supplier, i.currency, i.due_at, b.balance::text AS balance, COALESCE(w.due, 0)::text AS withheld, (b.balance - COALESCE(w.due, 0))::text AS to_pay
+FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id LEFT JOIN ap_invoice_withholding w ON w.ap_invoice_id = i.id
+CROSS JOIN LATERAL (SELECT i.total - COALESCE((SELECT SUM(a.amount) FROM ap_payment_allocations a WHERE a.ap_invoice_id = i.id), 0)
+    - COALESCE((SELECT SUM(d.amount) FROM ap_debit_note_allocations d WHERE d.ap_invoice_id = i.id), 0) AS balance) b
+WHERE COALESCE(i.company_id, s.company_id) = @company_id::bigint AND i.status = 'POSTED' AND b.balance > 0
+ORDER BY i.id = @first::bigint DESC, i.due_at, i.id LIMIT 500;

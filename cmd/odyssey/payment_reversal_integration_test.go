@@ -41,11 +41,7 @@ func TestAPaymentIsTakenBack(t *testing.T) {
 		return f.text(`SELECT COALESCE(SUM(l.debit-l.credit),0)::numeric(18,2)::text FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE l.account_id=$1 AND e.status='POSTED'`, account)
 	}
 
-	// Withheld when it is paid, two percent of what is not tax.
-	version := f.id(`INSERT INTO tax_rule_versions(rule_kind,version_code,effective_from,effective_to,source_url,source_checksum,reviewed_by,reviewed_at,created_by) VALUES('WITHHOLDING',$1,'1990-01-01','1990-01-02','test','x',$2,NOW(),$2) RETURNING id`, "R"+f.suffix, user)
-	withheld := f.id(`INSERT INTO tax_withholding_types(rule_version_id,code,article,recognition_event,rate_bps,name) VALUES($1,'W','PPh23','PAYMENT',5000,'x') RETURNING id`, version)
-	f.exec(`INSERT INTO tax_codes(rule_version_id,code,name,tax_kind,withholding_type_id) VALUES($1,'W','x','PPh23',$2)`, version, withheld)
-	f.exec(`INSERT INTO tax_account_mappings(company_id,category,account_id,effective_from,created_by) VALUES($1,'PPh23',$2,'2010-01-01',$3)`, company, gain, user)
+	half := f.withholding(company, user, gain, 5000)
 	f.exec(`UPDATE suppliers SET tax_id='0123456789012345' WHERE id=$1`, supplier)
 
 	type side struct {
@@ -58,7 +54,7 @@ func TestAPaymentIsTakenBack(t *testing.T) {
 			return f.id(`INSERT INTO ar_invoices(number,customer_id,currency,subtotal,total,status,due_at,created_by) VALUES('INV-'||nextval('ar_invoices_id_seq')||$1,$2,'USD',$3::numeric,$3::numeric,'DRAFT',NOW(),$4) RETURNING id`, f.suffix, customer, total, user)
 		}},
 		{"ap", "AP", "ap_invoice_id", "-", func(total string) int64 {
-			id := f.id(`INSERT INTO ap_invoices(number,supplier_id,company_id,currency,subtotal,total,status,due_at,withholding_type_id) VALUES('BILL-'||nextval('ap_invoices_id_seq')||$1,$2,$3,'USD',$4::numeric,$4::numeric,'DRAFT',NOW(),$5) RETURNING id`, f.suffix, supplier, company, total, withheld)
+			id := f.id(`INSERT INTO ap_invoices(number,supplier_id,company_id,currency,subtotal,total,status,due_at) VALUES('BILL-'||nextval('ap_invoices_id_seq')||$1,$2,$3,'USD',$4::numeric,$4::numeric,'DRAFT',NOW()) RETURNING id`, f.suffix, supplier, company, total)
 			f.exec(`INSERT INTO ap_matching_runs(ap_invoice_id,status,invoice_total,action_recommended) VALUES($1,'MATCHED',$2::numeric,'POST')`, id, total)
 			return id
 		}},
@@ -207,11 +203,14 @@ func TestAPaymentIsTakenBack(t *testing.T) {
 
 			// What was withheld is given back with the payment, on the day of the reversal.
 			if s.name == "ap" {
-				large := pay(post("1000"), "1000")
+				bill := post("1000")
+				f.exec(`UPDATE ap_invoices SET withholding_type_id=$2 WHERE id=$1`, bill, half)
+				large := pay(bill, "500")
+				require.Equal(t, "PAID", status(bill), "the other half was withheld")
 				tax := func() string {
 					return f.text(`SELECT COALESCE(STRING_AGG(l.source_type||' '||ROUND(l.tax_amount*l.sign), ', ' ORDER BY l.id),'') FROM tax_ledger_entries l JOIN tax_withholding_records w ON w.id=l.withholding_record_id WHERE w.ap_payment_id=$1 AND l.company_id=$2`, large, company)
 				}
-				require.Equal(t, "AP_PAYMENT_WITHHOLDING 500", tax())
+				require.Equal(t, "AP_PAYMENT_WITHHOLDING 169", tax(), "500 dollars at 0.337")
 				period := f.id(`SELECT tax_period_id FROM tax_withholding_records WHERE ap_payment_id=$1`, large)
 				f.exec(`UPDATE tax_periods SET status='LOCKED',locked_at=NOW() WHERE id=$1`, period)
 				w := c.do(http.MethodPost, reversal(large), form, nil)
@@ -219,16 +218,19 @@ func TestAPaymentIsTakenBack(t *testing.T) {
 				require.Contains(t, w.Body.String(), "tax period")
 				f.exec(`UPDATE tax_periods SET status='OPEN',locked_at=NULL WHERE id=$1`, period)
 				require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, reversal(large), form, nil).Code)
-				require.Equal(t, "AP_PAYMENT_WITHHOLDING 500, AP_PAYMENT_WITHHOLDING_CANCEL -500", tax())
-				require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM tax_capture_outbox WHERE source_type='AP_PAYMENT' AND source_id IN (SELECT id FROM ap_payments WHERE reverses_id IS NOT NULL)`))
+				require.Equal(t, "AP_PAYMENT_WITHHOLDING 169, AP_PAYMENT_WITHHOLDING_CANCEL -169", tax())
+				require.Equal(t, "POSTED 0.00 0.00", status(bill)+f.text(`SELECT ' '||SUM(a.amount)||' '||SUM(a.withheld) FROM ap_payment_allocations a WHERE a.ap_invoice_id=$1`, bill))
+				require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM tax_capture_outbox WHERE source_type='AP_PAYMENT'`), "nothing is left for later")
+				require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, fmt.Sprintf("/finance/ap/invoices/%d/void", bill), url.Values{"reason": {"x"}}, nil).Code)
 			}
 
-			// The worker records the tax of a payment while somebody reverses it.
+			// The worker records the tax of a payment of an earlier release while somebody
+			// reverses it.
 			if s.name == "ap" {
-				f.exec(`UPDATE suppliers SET tax_id='' WHERE id=$1`, supplier)
 				bill := post("1000")
-				late := pay(bill, "400") // the tax is outstanding
-				f.exec(`UPDATE suppliers SET tax_id='0123456789012345' WHERE id=$1`, supplier)
+				late := pay(bill, "400")
+				f.exec(`UPDATE ap_invoices SET withholding_type_id=$2 WHERE id=$1`, bill, half)
+				f.exec(`INSERT INTO tax_capture_outbox(source_type,source_id,actor_id) VALUES('AP_PAYMENT',$1,$2)`, late, user)
 				busy, err := f.pool.Begin(t.Context())
 				require.NoError(t, err)
 				defer func() { _ = busy.Rollback(context.Background()) }()
@@ -246,7 +248,7 @@ func TestAPaymentIsTakenBack(t *testing.T) {
 					require.NoError(t, taxes.RecordAPPayment(t.Context(), late, user), "after %v", err)
 				}
 				require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM tax_withholding_records WHERE ap_payment_id=$1`, late), "nothing is withheld with a payment that was taken back")
-				pay(bill, "1000")
+				pay(bill, "500")
 			}
 
 			// A payment that a provider settled goes back through the provider.

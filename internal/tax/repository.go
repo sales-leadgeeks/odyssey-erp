@@ -471,10 +471,7 @@ const postedSources = `SELECT source_type,source_id,source_date FROM (
 		) sources JOIN (SELECT ap.start_date,ap.end_date FROM tax_periods tp JOIN accounting_periods ap ON ap.id=tp.accounting_period_id WHERE tp.id=$2 AND tp.company_id=$1) bounds ON source_date BETWEEN bounds.start_date AND bounds.end_date`
 
 func (r *Repository) ListPostedSources(ctx context.Context, companyID, periodID int64) ([]PostedSource, error) {
-	rows, err := r.pool.Query(ctx, `SELECT source_type,source_id FROM (`+postedSources+`
-		 UNION SELECT 'AP_PAYMENT',p.id,p.paid_at::date FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id JOIN ap_invoices i ON i.id=a.ap_invoice_id JOIN suppliers s ON s.id=i.supplier_id JOIN tax_periods tp ON tp.id=$2 AND tp.company_id=$1 JOIN accounting_periods ap ON ap.id=tp.accounting_period_id AND p.paid_at::date BETWEEN ap.start_date AND ap.end_date
-		  WHERE COALESCE(i.company_id,s.company_id)=$1 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
-		) all_sources ORDER BY source_date,source_type,source_id`, companyID, periodID)
+	rows, err := r.pool.Query(ctx, `SELECT source_type,source_id FROM (`+postedSources+`) p ORDER BY source_date,source_type,source_id`, companyID, periodID)
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +490,8 @@ func (r *Repository) ListPostedSources(ctx context.Context, companyID, periodID 
 // documentJournals says where the ledger posts the tax of a category. What else moves its
 // account, such as paying the tax office, is no tax of a document. Sales at the till have no tax
 // document yet, and are a difference for that reason: a period must not be locked without them.
-const documentJournals = `(VALUES ('VAT_OUTPUT','AR.INVOICE'),('VAT_OUTPUT','AR.CREDIT_NOTE'),('VAT_OUTPUT','POS.SALE'),('VAT_INPUT','PROCUREMENT.AP_INVOICE'),('VAT_INPUT','PROCUREMENT.AP_DEBIT_NOTE'))`
+const documentJournals = `(VALUES ('VAT_OUTPUT','AR.INVOICE'),('VAT_OUTPUT','AR.CREDIT_NOTE'),('VAT_OUTPUT','POS.SALE'),('VAT_INPUT','PROCUREMENT.AP_INVOICE'),('VAT_INPUT','PROCUREMENT.AP_DEBIT_NOTE'),
+	('PPh23','PROCUREMENT.AP_PAYMENT'),('PPh4(2)','PROCUREMENT.AP_PAYMENT'),('PPh23','FINANCE.MIDTRANS_IRIS'),('PPh4(2)','FINANCE.MIDTRANS_IRIS'))`
 
 func (r *Repository) Recap(ctx context.Context, companyID, periodID int64) ([]RecapLine, error) {
 	// Liability categories reconcile on their natural credit balance. VAT input

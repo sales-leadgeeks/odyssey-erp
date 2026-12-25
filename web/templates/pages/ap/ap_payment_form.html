@@ -23,30 +23,30 @@
 
         <section>
             <h2>Allocations</h2>
-            <p>Split payment across multiple invoices if needed.</p>
+            <p>Tulis uang yang dibayarkan. Pajak yang dipotong dari pemasok ditambahkan sendiri dan ikut melunasi faktur. / Enter the money that is paid. Tax withheld from the supplier is added by itself and settles the invoice as well.</p>
 
             <div id="allocation-rows">
+                {{range $row := .Data.Rows}}
                 <div class="responsive-grid responsive-grid--wide allocation-row">
                     <label class="form-label">
                         Invoice *
-                        <select class="form-select" name="ap_invoice_id" required>
+                        <select class="form-select" name="ap_invoice_id" required data-allocation-invoice>
                             <option value="">-- Select Invoice --</option>
-                            {{range .Data.Invoices}}
-                            <option value="{{.ID}}" {{if eq $.Data.SelectedInvoiceID .ID}}selected{{end}}>
-                                {{.Number}} - Supplier #{{.SupplierID}} - {{printf "%.2f" .Total}}
-                            </option>
+                            {{range $.Data.Invoices}}
+                            <option value="{{.ID}}" data-to-pay="{{.ToPay}}"{{if eq $row.InvoiceID .ID}} selected{{end}}>{{.Number}} · {{.Supplier}} · {{.Currency}} {{formatDecimal .ToPay}}{{if ne .Balance .ToPay}} (+ {{formatDecimal .Withheld}} dipotong / withheld){{end}}</option>
                             {{end}}
                         </select>
                     </label>
                     <label class="form-label">
-                        Allocation Amount *
-                        <input class="form-input" type="number" name="allocation_amount" step="0.01" required placeholder="0.00">
+                        Dibayar untuk faktur ini / Paid for this invoice *
+                        <input class="form-input" name="allocation_amount" inputmode="decimal" required placeholder="0.00" value="{{$row.Amount}}" data-allocation-amount>
                     </label>
-                    <label class="form-label">
+                    <div class="form-label">
                         &nbsp;
                         <button type="button" class="btn btn--ghost" data-allocation-remove>Remove</button>
-                    </label>
+                    </div>
                 </div>
+                {{end}}
             </div>
             <button type="button" class="btn btn--secondary" data-allocation-add>+ Add Allocation</button>
         </section>
@@ -54,28 +54,28 @@
         <div class="responsive-grid responsive-grid--wide">
             <label class="form-label">
                 Payment Amount *
-                <input class="form-input" type="number" name="amount" step="0.01" required placeholder="0.00">
+                <input class="form-input" name="amount" inputmode="decimal" required placeholder="0.00" value="{{.Data.Form.amount}}" data-allocation-total>
             </label>
             <label class="form-label">
                 Payment Date *
-                <input class="form-input" type="date" name="paid_at" required>
+                <input class="form-input" type="date" name="paid_at" required value="{{or .Data.Form.paid_at .Data.Today}}">
             </label>
         </div>
 
         <label class="form-label">
             Payment Method
             <select class="form-select" name="method">
-                <option value="TRANSFER" selected>Bank Transfer</option>
-                <option value="CASH">Cash</option>
-                <option value="CHECK">Check</option>
-                <option value="CREDIT_CARD">Credit Card</option>
-                <option value="OTHER">Other</option>
+                <option value="TRANSFER"{{if eq .Data.Form.method "TRANSFER"}} selected{{end}}>Bank Transfer</option>
+                <option value="CASH"{{if eq .Data.Form.method "CASH"}} selected{{end}}>Cash</option>
+                <option value="CHECK"{{if eq .Data.Form.method "CHECK"}} selected{{end}}>Check</option>
+                <option value="CREDIT_CARD"{{if eq .Data.Form.method "CREDIT_CARD"}} selected{{end}}>Credit Card</option>
+                <option value="OTHER"{{if eq .Data.Form.method "OTHER"}} selected{{end}}>Other</option>
             </select>
         </label>
 
         <label class="form-label">
             Note
-            <textarea class="form-textarea" name="note" placeholder="Optional payment notes..."></textarea>
+            <textarea class="form-textarea" name="note" placeholder="Optional payment notes...">{{.Data.Form.note}}</textarea>
         </label>
 
         <footer class="form-actions">

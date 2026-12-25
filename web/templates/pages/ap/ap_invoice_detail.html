@@ -21,6 +21,10 @@
                 <div class="text-right">
                     <p><strong>Total:</strong> {{$inv.Currency}} {{printf "%.2f" $inv.Total}}</p>
                     <p><strong>Balance:</strong> {{$inv.Currency}} {{printf "%.2f" $inv.Balance}}</p>
+                    {{with .Data.Withholding}}
+                    <p><strong>Dipotong saat dibayar / Withheld with the payment:</strong> <span>{{$inv.Currency}} {{formatDecimal .Due}} ({{.Name}}, {{.Percent}}%)</span></p>
+                    <p><strong>Dibayarkan / To pay:</strong> <span>{{$inv.Currency}} {{formatDecimal .ToPay}}</span></p>
+                    {{end}}
                 </div>
         </div>
 
@@ -49,6 +53,23 @@
 
         </div>
     </section>
+
+    {{if .Data.WithholdingTypes}}
+    <section class="card">
+        <header class="card__header"><h2 class="card__title">Pajak yang dipotong dari pemasok / Tax withheld from the supplier</h2></header>
+        <form method="post" action="/finance/ap/invoices/{{$inv.ID}}/withholding" class="card__body">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <div class="form-group">
+                <label class="form-label" for="withholding_type_id">Jenis / Type</label>
+                <select class="form-select" id="withholding_type_id" name="withholding_type_id">
+                    <option value="0">Tidak ada / None</option>
+                    {{range .Data.WithholdingTypes}}<option value="{{.ID}}"{{if and $.Data.Withholding (eq $.Data.Withholding.ID .ID)}} selected{{end}}>{{.Code}}: {{.Name}}, {{.Percent}}%</option>{{end}}
+                </select>
+            </div>
+            <div><button type="submit" class="btn btn--secondary">Simpan / Save</button></div>
+        </form>
+    </section>
+    {{end}}
 
     <!-- Line Items -->
     {{if $inv.Lines}}
@@ -113,7 +134,8 @@
                         <th>Number</th>
                         <th>Date</th>
                         <th>Method</th>
-                        <th>Amount</th>
+                        <th>Melunasi / Settles</th>
+                        <th>Dipotong / Withheld</th>
                         <th>Note</th>
                     </tr>
                 </thead>
@@ -123,7 +145,8 @@
                         <td>{{.Number}}</td>
                         <td>{{.PaidAt.Format "2006-01-02"}}</td>
                         <td>{{.Method}}</td>
-                        <td>{{printf "%.2f" .Amount}}</td>
+                        <td>{{printf "%.2f" .AllocatedAmount}}</td>
+                        <td>{{if .Withheld}}{{printf "%.2f" .Withheld}}{{else}}—{{end}}</td>
                         <td>{{.Note}}</td>
                     </tr>
                     {{end}}
@@ -133,6 +156,7 @@
                         <td colspan="2"></td>
                         <td><strong>Total Paid</strong></td>
                         <td><strong>{{printf "%.2f" $inv.PaidAmount}}</strong></td>
+                        <td></td>
                         <td></td>
                     </tr>
                 </tfoot>

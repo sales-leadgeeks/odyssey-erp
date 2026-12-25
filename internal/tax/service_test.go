@@ -201,11 +201,11 @@ func TestReviewedSchemaChecksumIsReleaseGate(t *testing.T) {
 }
 
 func TestBuildPeriodCapturesEveryPostedSourceType(t *testing.T) {
-	f := &fakeStore{sources: []PostedSource{{"AR_INVOICE", 1}, {"AR_CREDIT_NOTE", 2}, {"AP_INVOICE", 3}, {"AP_DEBIT_NOTE", 4}, {"AP_PAYMENT", 5}}}
+	f := &fakeStore{sources: []PostedSource{{"AR_INVOICE", 1}, {"AR_CREDIT_NOTE", 2}, {"AP_INVOICE", 3}, {"AP_DEBIT_NOTE", 4}}}
 	if err := NewService(f, nil).BuildPeriod(context.Background(), 1, 2, 3); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(f.captured, ","); got != "AR_INVOICE,AR_CREDIT_NOTE,AP_INVOICE,AP_DEBIT_NOTE,AP_PAYMENT" {
+	if got := strings.Join(f.captured, ","); got != "AR_INVOICE,AR_CREDIT_NOTE,AP_INVOICE,AP_DEBIT_NOTE" {
 		t.Fatalf("captured %s", got)
 	}
 }

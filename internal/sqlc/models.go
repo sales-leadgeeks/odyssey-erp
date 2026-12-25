@@ -990,6 +990,23 @@ type ApInvoiceLine struct {
 	PoLineID    pgtype.Int8        `json:"po_line_id"`
 }
 
+type ApInvoiceWithholding struct {
+	ApInvoiceID       int64          `json:"ap_invoice_id"`
+	CompanyID         pgtype.Int8    `json:"company_id"`
+	Currency          string         `json:"currency"`
+	Subtotal          pgtype.Numeric `json:"subtotal"`
+	Total             pgtype.Numeric `json:"total"`
+	Balance           int32          `json:"balance"`
+	WithholdingTypeID int64          `json:"withholding_type_id"`
+	Code              string         `json:"code"`
+	Name              string         `json:"name"`
+	Article           string         `json:"article"`
+	RateBps           int32          `json:"rate_bps"`
+	EffectiveFrom     pgtype.Date    `json:"effective_from"`
+	EffectiveTo       pgtype.Date    `json:"effective_to"`
+	Due               interface{}    `json:"due"`
+}
+
 type ApMatchingPolicy struct {
 	ID                  int64              `json:"id"`
 	Name                string             `json:"name"`
@@ -1081,6 +1098,7 @@ type ApPaymentAllocation struct {
 	FxRateSource           pgtype.Text        `json:"fx_rate_source"`
 	FxRateLockedAt         pgtype.Timestamptz `json:"fx_rate_locked_at"`
 	Rounding               pgtype.Numeric     `json:"rounding"`
+	Withheld               pgtype.Numeric     `json:"withheld"`
 }
 
 type ApiKey struct {

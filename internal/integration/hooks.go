@@ -456,7 +456,7 @@ func (h *Hooks) HandleAPPaymentPosted(ctx context.Context, tx pgx.Tx, evt procur
 	if evt.PaidAt.IsZero() {
 		return errors.New("integration: AP payment date required")
 	}
-	return h.postPair(ctx, tx, document{"PROCUREMENT.AP_PAYMENT", fmt.Sprintf("APPAY:%d", evt.ID), "AP Payment " + evt.Number, ownerOfAPPayment, evt.ID}, evt.PaidAt, evt.PostedBy, evt.BaseAmount, "AP", "ap.payment.ap", "ap.payment.cash")
+	return h.postPair(ctx, tx, document{"PROCUREMENT.AP_PAYMENT", fmt.Sprintf("APPAY:%d", evt.ID), "AP Payment " + evt.Number, ownerOfAPPayment, evt.ID}, evt.PaidAt, evt.PostedBy, evt.BaseAmount, "AP", "ap.payment.ap", "ap.payment.cash", evt.Withheld...)
 }
 
 // CreateARPaymentJournalTx posts the money a customer paid. The difference to
@@ -469,8 +469,9 @@ func (h *Hooks) CreateARPaymentJournalTx(ctx context.Context, tx pgx.Tx, payment
 	return h.postPair(ctx, tx, document{"AR.PAYMENT", fmt.Sprintf("ARPAY:%d", payment.ID), "AR Payment " + payment.Number, ownerOfARPayment, payment.ID}, payment.PaidAt, payment.CreatedBy, amount, "AR", "ar.payment.cash", "ar.payment.ar")
 }
 
-// postPair posts one amount from one mapped account to another.
-func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.Time, actorID int64, amount float64, module, debitKey, creditKey string) error {
+// postPair posts one amount from one mapped account to another. More credits are debited to
+// the first account as well.
+func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.Time, actorID int64, amount float64, module, debitKey, creditKey string, more ...procurement.AccountAmount) error {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
 		return err
@@ -494,8 +495,12 @@ func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.T
 	if err != nil {
 		return err
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: date, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: actorID,
-		Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: credit, Credit: amount}}})
+	lines := []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: credit, Credit: amount}}
+	for _, credit := range more {
+		lines[0].Debit = round2(lines[0].Debit + credit.Amount)
+		lines = append(lines, journals.PostingLineInput{AccountID: credit.AccountID, Credit: credit.Amount})
+	}
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: date, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: actorID, Lines: lines})
 }
 
 // HandleDebitNotePosted posts a debit note on the transaction that posts it.

@@ -372,6 +372,94 @@ func (q *Queries) GetMatchingRun(ctx context.Context, id int64) (ApMatchingRun, 
 	return i, err
 }
 
+const invoiceWithholding = `-- name: InvoiceWithholding :one
+SELECT withholding_type_id, code, name, rate_bps, due::text AS due, (balance - due)::text AS to_pay FROM ap_invoice_withholding
+WHERE ap_invoice_id = $1 AND company_id = $2::bigint
+`
+
+type InvoiceWithholdingParams struct {
+	InvoiceID int64 `json:"invoice_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type InvoiceWithholdingRow struct {
+	WithholdingTypeID int64  `json:"withholding_type_id"`
+	Code              string `json:"code"`
+	Name              string `json:"name"`
+	RateBps           int32  `json:"rate_bps"`
+	Due               string `json:"due"`
+	ToPay             string `json:"to_pay"`
+}
+
+func (q *Queries) InvoiceWithholding(ctx context.Context, arg InvoiceWithholdingParams) (InvoiceWithholdingRow, error) {
+	row := q.db.QueryRow(ctx, invoiceWithholding, arg.InvoiceID, arg.CompanyID)
+	var i InvoiceWithholdingRow
+	err := row.Scan(
+		&i.WithholdingTypeID,
+		&i.Code,
+		&i.Name,
+		&i.RateBps,
+		&i.Due,
+		&i.ToPay,
+	)
+	return i, err
+}
+
+const invoicesToPay = `-- name: InvoicesToPay :many
+SELECT i.id, i.number, s.name AS supplier, i.currency, i.due_at, b.balance::text AS balance, COALESCE(w.due, 0)::text AS withheld, (b.balance - COALESCE(w.due, 0))::text AS to_pay
+FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id LEFT JOIN ap_invoice_withholding w ON w.ap_invoice_id = i.id
+CROSS JOIN LATERAL (SELECT i.total - COALESCE((SELECT SUM(a.amount) FROM ap_payment_allocations a WHERE a.ap_invoice_id = i.id), 0)
+    - COALESCE((SELECT SUM(d.amount) FROM ap_debit_note_allocations d WHERE d.ap_invoice_id = i.id), 0) AS balance) b
+WHERE COALESCE(i.company_id, s.company_id) = $1::bigint AND i.status = 'POSTED' AND b.balance > 0
+ORDER BY i.id = $2::bigint DESC, i.due_at, i.id LIMIT 500
+`
+
+type InvoicesToPayParams struct {
+	CompanyID int64 `json:"company_id"`
+	First     int64 `json:"first"`
+}
+
+type InvoicesToPayRow struct {
+	ID       int64       `json:"id"`
+	Number   string      `json:"number"`
+	Supplier string      `json:"supplier"`
+	Currency string      `json:"currency"`
+	DueAt    pgtype.Date `json:"due_at"`
+	Balance  string      `json:"balance"`
+	Withheld string      `json:"withheld"`
+	ToPay    string      `json:"to_pay"`
+}
+
+// Invoices of a company that can be paid, with what is paid and what is withheld of the rest.
+func (q *Queries) InvoicesToPay(ctx context.Context, arg InvoicesToPayParams) ([]InvoicesToPayRow, error) {
+	rows, err := q.db.Query(ctx, invoicesToPay, arg.CompanyID, arg.First)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []InvoicesToPayRow
+	for rows.Next() {
+		var i InvoicesToPayRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.Supplier,
+			&i.Currency,
+			&i.DueAt,
+			&i.Balance,
+			&i.Withheld,
+			&i.ToPay,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMatchingPolicies = `-- name: ListMatchingPolicies :many
 SELECT p.id, p.name, p.company_id, p.supplier_id, COALESCE(s.name, '')::text AS supplier_name,
        p.qty_tolerance_pct, p.price_tolerance_pct, p.tax_tolerance_pct, p.total_tolerance_amt, p.require_receipt, p.auto_post, p.effective_from, p.effective_to
@@ -611,6 +699,31 @@ func (q *Queries) ReturnedGoods(ctx context.Context, arg ReturnedGoodsParams) ([
 	return items, nil
 }
 
+const setInvoiceWithholding = `-- name: SetInvoiceWithholding :execrows
+UPDATE ap_invoices i SET withholding_type_id = NULLIF($1::bigint, 0), updated_at = NOW()
+WHERE i.id = $2 AND i.status IN ('DRAFT', 'POSTED') AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = $3::bigint)
+  AND NOT EXISTS (SELECT 1 FROM treasury_payment_batch_items t JOIN treasury_payment_batches b ON b.id = t.batch_id
+      WHERE t.ap_invoice_id = i.id AND t.status = 'ACTIVE' AND b.status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'EXPORTED', 'PROCESSING'))
+  AND ($1::bigint = 0 OR EXISTS (SELECT 1 FROM tax_withholding_types w JOIN tax_rule_versions v ON v.id = w.rule_version_id JOIN companies c ON c.id = $3::bigint AND c.base_currency = 'IDR'
+      WHERE w.id = $1::bigint AND w.recognition_event = 'PAYMENT' AND v.reviewed_at IS NOT NULL AND v.effective_from <= CURRENT_DATE AND (v.effective_to IS NULL OR v.effective_to >= CURRENT_DATE)))
+`
+
+type SetInvoiceWithholdingParams struct {
+	TypeID    int64 `json:"type_id"`
+	InvoiceID int64 `json:"invoice_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// No row when the invoice is settled or void, when a payment batch has it, or when the type
+// cannot be withheld today by a company with books in rupiah.
+func (q *Queries) SetInvoiceWithholding(ctx context.Context, arg SetInvoiceWithholdingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setInvoiceWithholding, arg.TypeID, arg.InvoiceID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const supplierDocumentTaken = `-- name: SupplierDocumentTaken :one
 SELECT EXISTS (SELECT 1 FROM ap_invoices WHERE supplier_id = $1 AND supplier_document_number = $2 AND status <> 'VOID' AND id <> $3)
 `
@@ -725,4 +838,43 @@ func (q *Queries) UpdateDraftInvoiceLine(ctx context.Context, arg UpdateDraftInv
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const withholdingTypes = `-- name: WithholdingTypes :many
+SELECT w.id, w.code, w.name, w.rate_bps FROM tax_withholding_types w JOIN tax_rule_versions v ON v.id = w.rule_version_id
+WHERE w.recognition_event = 'PAYMENT' AND v.reviewed_at IS NOT NULL AND v.effective_from <= CURRENT_DATE AND (v.effective_to IS NULL OR v.effective_to >= CURRENT_DATE)
+ORDER BY w.code, w.id
+`
+
+type WithholdingTypesRow struct {
+	ID      int64  `json:"id"`
+	Code    string `json:"code"`
+	Name    string `json:"name"`
+	RateBps int32  `json:"rate_bps"`
+}
+
+// What can be withheld today from a payment to a supplier.
+func (q *Queries) WithholdingTypes(ctx context.Context) ([]WithholdingTypesRow, error) {
+	rows, err := q.db.Query(ctx, withholdingTypes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WithholdingTypesRow
+	for rows.Next() {
+		var i WithholdingTypesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.Name,
+			&i.RateBps,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

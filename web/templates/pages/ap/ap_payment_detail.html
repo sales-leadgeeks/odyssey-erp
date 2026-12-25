@@ -20,6 +20,7 @@
                 </div>
                 <div class="text-right">
                     <p><strong>Amount:</strong> {{printf "%.2f" $pay.Amount}}</p>
+                    {{if $pay.TotalWithheld}}<p><strong>Dipotong untuk pajak / Withheld for tax:</strong> <span>{{printf "%.2f" $pay.TotalWithheld}}</span></p>{{end}}
                     <p><strong>Allocated:</strong> {{printf "%.2f" $pay.TotalAllocated}}</p>
                     {{if gt $pay.Unallocated 0.0}}
                     <p><strong>Unallocated:</strong> {{printf "%.2f" $pay.Unallocated}}</p>
@@ -56,6 +57,7 @@
                         <th>Status</th>
                         <th>Due Date</th>
                         <th>Allocated</th>
+                        {{if $pay.TotalWithheld}}<th>Dipotong / Withheld</th>{{end}}
                         <th>Invoice Total</th>
                     </tr>
                 </thead>
@@ -67,15 +69,18 @@
                         <td>{{ template "partials/ui/status_badge.html" .InvoiceStatus }}</td>
                         <td>{{.DueAt.Format "2006-01-02"}}</td>
                         <td>{{printf "%.2f" .Amount}}</td>
+                        {{if $pay.TotalWithheld}}<td>{{printf "%.2f" .Withheld}}</td>{{end}}
                         <td>{{printf "%.2f" .InvoiceTotal}}</td>
                     </tr>
                     {{end}}
                 </tbody>
                 <tfoot>
                     <tr>
-                        <td colspan="4"></td>
+                        <td colspan="3"></td>
                         <td><strong>Total</strong></td>
                         <td><strong>{{printf "%.2f" $pay.TotalAllocated}}</strong></td>
+                        {{if $pay.TotalWithheld}}<td><strong>{{printf "%.2f" $pay.TotalWithheld}}</strong></td>{{end}}
+                        <td></td>
                     </tr>
                 </tfoot>
             </table>

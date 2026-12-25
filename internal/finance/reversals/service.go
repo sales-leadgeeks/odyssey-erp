@@ -188,8 +188,12 @@ func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal in
 			SELECT number||'-R',-amount,-original_currency_amount,-base_amount,$2::date,$3,$4,id,`+header+party+` FROM {ar}_payments WHERE id=$1 RETURNING id`), in.PaymentID, in.Day.Format(time.DateOnly), in.Reason, in.UserID).Scan(&reversal); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, side.sql(`INSERT INTO {ar}_payment_allocations({ar}_payment_id,amount,original_currency_amount,base_amount,rounding,`+columns+`)
-			SELECT $2,-amount,-original_currency_amount,-base_amount,-rounding,`+columns+` FROM {ar}_payment_allocations WHERE {ar}_payment_id=$1 ORDER BY id`), in.PaymentID, reversal); err != nil {
+		into, from := `{ar}_payment_id,amount,original_currency_amount,base_amount,rounding`, `$2,-amount,-original_currency_amount,-base_amount,-rounding`
+		if side == Payable {
+			into, from = into+`,withheld`, from+`,-withheld`
+		}
+		if _, err := tx.Exec(ctx, side.sql(`INSERT INTO {ar}_payment_allocations(`+into+`,`+columns+`)
+			SELECT `+from+`,`+columns+` FROM {ar}_payment_allocations WHERE {ar}_payment_id=$1 ORDER BY id`), in.PaymentID, reversal); err != nil {
 			return err
 		}
 		if err := s.ledger.ReversePaymentTx(ctx, tx, string(side), in.PaymentID, invoices, in.Day, in.UserID); err != nil {

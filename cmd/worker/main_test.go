@@ -285,7 +285,12 @@ func (apWorkerTaxFake) RecordAPInvoice(context.Context, int64, int64) error { re
 func (apWorkerTaxFake) RecordAPDebitNote(context.Context, int64, int64) error {
 	return nil
 }
-func (apWorkerTaxFake) RecordAPPayment(context.Context, int64, int64) error { return nil }
+func (apWorkerTaxFake) Deduct(context.Context, pgx.Tx, tax.SupplierPayment) (tax.Deduction, error) {
+	return tax.Deduction{}, nil
+}
+func (apWorkerTaxFake) RecordDeduction(context.Context, pgx.Tx, tax.Deduction, int64, int64, time.Time) (int64, error) {
+	return 0, nil
+}
 func (apWorkerTaxFake) CancelAPInvoice(context.Context, pgx.Tx, int64, int64, string) error {
 	return nil
 }

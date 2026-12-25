@@ -609,6 +609,7 @@ func (r *pgRepository) GetAPInvoiceWithDetails(ctx context.Context, id int64) (A
 			Number:          p.Number,
 			Amount:          numericToFloat(p.Amount),
 			AllocatedAmount: numericToFloat(p.AllocatedAmount),
+			Withheld:        numericToFloat(p.Withheld),
 			PaidAt:          dateToTime(p.PaidAt),
 			Method:          p.Method,
 			Note:            p.Note,
@@ -731,7 +732,7 @@ WHERE p.id = $1`, id).Scan(
 	payment.UpdatedAt = safeTime(updatedAt)
 
 	rows, err := r.pool.Query(ctx, `
-SELECT pa.id, pa.ap_payment_id, pa.ap_invoice_id, pa.amount,
+SELECT pa.id, pa.ap_payment_id, pa.ap_invoice_id, pa.amount, pa.withheld,
        i.number AS invoice_number, i.po_id, i.total, i.status, i.due_at
 FROM ap_payment_allocations pa
 JOIN ap_invoices i ON i.id = pa.ap_invoice_id
@@ -743,10 +744,10 @@ ORDER BY i.number`, id)
 	defer rows.Close()
 
 	var allocations []APPaymentAllocationDetail
-	totalAllocated := fx.MustDecimal("0")
+	totalAllocated, totalWithheld := fx.MustDecimal("0"), fx.MustDecimal("0")
 	for rows.Next() {
 		var alloc APPaymentAllocationDetail
-		var allocAmount pgtype.Numeric
+		var allocAmount, withheld pgtype.Numeric
 		var poID pgtype.Int8
 		var total pgtype.Numeric
 		var status string
@@ -756,6 +757,7 @@ ORDER BY i.number`, id)
 			&alloc.APPaymentID,
 			&alloc.APInvoiceID,
 			&allocAmount,
+			&withheld,
 			&alloc.InvoiceNumber,
 			&poID,
 			&total,
@@ -768,7 +770,12 @@ ORDER BY i.number`, id)
 		alloc.InvoiceStatus = APInvoiceStatus(status)
 		alloc.InvoiceTotal = numericToFloat(total)
 		alloc.DueAt = dateToTime(dueAt)
-		alloc.Amount = numericToFloat(allocAmount)
+		alloc.Amount, alloc.Withheld = numericToFloat(allocAmount), numericToFloat(withheld)
+		held, err := fx.FromLegacyFloat(alloc.Withheld, 2)
+		if err != nil {
+			return APPaymentWithDetails{}, err
+		}
+		totalWithheld = totalWithheld.Add(held)
 		allocated, err := fx.FromLegacyFloat(alloc.Amount, 2)
 		if err != nil {
 			return APPaymentWithDetails{}, err
@@ -795,7 +802,7 @@ SELECT EXISTS (
 	if err != nil {
 		return APPaymentWithDetails{}, err
 	}
-	unallocated := paymentAmount.Sub(totalAllocated)
+	unallocated := paymentAmount.Sub(totalAllocated.Sub(totalWithheld))
 	if unallocated.Cmp(fx.MustDecimal("0")) < 0 {
 		unallocated = fx.MustDecimal("0")
 	}
@@ -804,6 +811,7 @@ SELECT EXISTS (
 		APPayment:      payment,
 		Allocations:    allocations,
 		TotalAllocated: legacyFloat(totalAllocated),
+		TotalWithheld:  legacyFloat(totalWithheld),
 		Unallocated:    legacyFloat(unallocated),
 		LedgerPosted:   posted,
 	}, nil
@@ -1128,7 +1136,8 @@ func (tx *pgTxRepository) CreatePaymentAllocation(ctx context.Context, input Pay
 	_, err := tx.q.CreateAPPaymentAllocation(ctx, sqlc.CreateAPPaymentAllocationParams{
 		ApPaymentID: paymentID,
 		ApInvoiceID: input.APInvoiceID,
-		Amount:      floatToNumeric(input.Amount),
+		Amount:      floatToNumeric(cents(input.Amount + input.withheld)),
+		Withheld:    floatToNumeric(input.withheld),
 	})
 	return err
 }

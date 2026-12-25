@@ -408,9 +408,10 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 		var whtTypeID int64
 		err = tx.QueryRow(ctx, `
 			INSERT INTO tax_withholding_types (rule_version_id, code, article, name, recognition_event, rate_bps, tax_base)
-			VALUES ($1, 'PPH23-SRV', 'PPh23', 'PPh 23 Jasa Teknik & Manajemen', 'INVOICE', 200, 'GROSS')
+			VALUES ($1, 'PPH23-SRV', 'PPh23', 'PPh 23 Jasa Teknik & Manajemen', 'PAYMENT', 200, 'GROSS')
 			ON CONFLICT (rule_version_id, code) DO UPDATE SET
 				name = EXCLUDED.name,
+				recognition_event = EXCLUDED.recognition_event,
 				rate_bps = EXCLUDED.rate_bps
 			RETURNING id`, whtRuleID).Scan(&whtTypeID)
 		if err != nil {

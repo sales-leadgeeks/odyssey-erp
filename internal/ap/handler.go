@@ -33,6 +33,7 @@ type Handler struct {
 	processInline func(ctx context.Context, invoiceID, createdBy int64) error
 	reversals     bool
 	matching      bool
+	withholding   bool
 }
 
 // OfferMatching lets invoices lead to the page that compares them with their order.
@@ -109,6 +110,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAll(shared.PermApprovalsPolicyAdmin)).Post("/matching-policies", h.addMatchingPolicy)
 		r.With(h.rbac.RequireAll(shared.PermApprovalsPolicyAdmin)).Post("/matching-policies/{id}/end", h.endMatchingPolicy)
 		r.With(h.rbac.RequireAny("finance.ap.post")).Post("/invoices/{id}/post", h.postInvoice)
+		if h.withholding {
+			r.With(h.rbac.RequireAny("finance.ap.create")).Post("/invoices/{id}/withholding", h.setWithholding)
+		}
 		r.With(h.rbac.RequireAny("finance.ap.void")).Post("/invoices/{id}/void", h.voidInvoice)
 		r.With(h.rbac.RequireAny("finance.ap.payment")).Post("/payments", h.createAPPayment)
 		r.With(h.rbac.RequireAny(shared.PermFinanceAPDebitNoteCreate)).Post("/debit-notes/from-return/{returnID}", h.createDebitNoteFromReturn)
@@ -174,9 +178,9 @@ func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.render(w, r, "pages/ap/ap_invoice_detail.html", map[string]any{
-		"Invoice": invoice, "Matching": h.matching,
-	}, http.StatusOK)
+	data := map[string]any{"Invoice": invoice, "Matching": h.matching}
+	h.addWithholding(r, invoice.APInvoice, data)
+	h.render(w, r, "pages/ap/ap_invoice_detail.html", data, http.StatusOK)
 }
 
 // showCreateInvoiceForm shows the create invoice form.
@@ -444,18 +448,11 @@ func (h *Handler) listPayments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) showCreatePaymentForm(w http.ResponseWriter, r *http.Request) {
-	invoices, _ := h.service.ListAPInvoices(r.Context(), ListAPInvoicesRequest{
-		CompanyID: sessionCompany(r),
-		Status:    APStatusPosted,
-		Limit:     100,
-	})
-	selectedID, _ := strconv.ParseInt(r.URL.Query().Get("ap_invoice_id"), 10, 64)
-
-	h.render(w, r, "pages/ap/ap_payment_form.html", map[string]any{
-		"Errors":            formErrors{},
-		"Invoices":          invoices,
-		"SelectedInvoiceID": selectedID,
-	}, http.StatusOK)
+	var rows []paymentRow
+	if id, _ := strconv.ParseInt(r.URL.Query().Get("ap_invoice_id"), 10, 64); id > 0 {
+		rows = append(rows, paymentRow{InvoiceID: id})
+	}
+	h.paymentForm(w, r, rows, http.StatusOK, nil)
 }
 
 func (h *Handler) showPaymentDetail(w http.ResponseWriter, r *http.Request) {
@@ -499,8 +496,10 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 	var allocations []PaymentAllocationInput
 	invoiceIDs := r.PostForm["ap_invoice_id"]
 	allocationAmounts := r.PostForm["allocation_amount"]
+	var rows []paymentRow
 	for i := 0; i < len(invoiceIDs) && i < len(allocationAmounts); i++ {
 		invoiceID, err := strconv.ParseInt(invoiceIDs[i], 10, 64)
+		rows = append(rows, paymentRow{InvoiceID: invoiceID, Amount: allocationAmounts[i]})
 		if err != nil || invoiceID == 0 {
 			continue
 		}
@@ -534,15 +533,7 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		h.logger.Error("create AP payment", slog.Any("error", err))
-		invoices, _ := h.service.ListAPInvoices(r.Context(), ListAPInvoicesRequest{
-			CompanyID: sessionCompany(r),
-			Status:    APStatusPosted,
-			Limit:     100,
-		})
-		h.render(w, r, "pages/ap/ap_payment_form.html", map[string]any{
-			"Errors":   formErrors{"general": shared.UserSafeMessage(err)},
-			"Invoices": invoices,
-		}, http.StatusBadRequest)
+		h.paymentForm(w, r, rows, http.StatusBadRequest, err)
 		return
 	}
 

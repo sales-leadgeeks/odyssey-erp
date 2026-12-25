@@ -91,8 +91,8 @@ INSERT INTO ap_payments (
 
 -- name: CreateAPPaymentAllocation :one
 INSERT INTO ap_payment_allocations (
-    ap_payment_id, ap_invoice_id, amount, created_at
-) VALUES ($1, $2, $3, NOW())
+    ap_payment_id, ap_invoice_id, amount, withheld, created_at
+) VALUES ($1, $2, $3, $4, NOW())
 RETURNING id;
 
 -- name: ListAPPayments :many
@@ -128,7 +128,7 @@ WHERE p.id = $1;
 -- name: ListAPInvoicePayments :many
 SELECT 
     p.id, p.number, p.amount, p.paid_at, p.method, p.note,
-    pa.amount AS allocated_amount
+    pa.amount AS allocated_amount, pa.withheld
 FROM ap_payments p
 JOIN ap_payment_allocations pa ON pa.ap_payment_id = p.id
 WHERE pa.ap_invoice_id = $1

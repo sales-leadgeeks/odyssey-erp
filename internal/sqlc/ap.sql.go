@@ -280,8 +280,8 @@ func (q *Queries) CreateAPPayment(ctx context.Context, arg CreateAPPaymentParams
 
 const createAPPaymentAllocation = `-- name: CreateAPPaymentAllocation :one
 INSERT INTO ap_payment_allocations (
-    ap_payment_id, ap_invoice_id, amount, created_at
-) VALUES ($1, $2, $3, NOW())
+    ap_payment_id, ap_invoice_id, amount, withheld, created_at
+) VALUES ($1, $2, $3, $4, NOW())
 RETURNING id
 `
 
@@ -289,10 +289,16 @@ type CreateAPPaymentAllocationParams struct {
 	ApPaymentID int64          `json:"ap_payment_id"`
 	ApInvoiceID int64          `json:"ap_invoice_id"`
 	Amount      pgtype.Numeric `json:"amount"`
+	Withheld    pgtype.Numeric `json:"withheld"`
 }
 
 func (q *Queries) CreateAPPaymentAllocation(ctx context.Context, arg CreateAPPaymentAllocationParams) (int64, error) {
-	row := q.db.QueryRow(ctx, createAPPaymentAllocation, arg.ApPaymentID, arg.ApInvoiceID, arg.Amount)
+	row := q.db.QueryRow(ctx, createAPPaymentAllocation,
+		arg.ApPaymentID,
+		arg.ApInvoiceID,
+		arg.Amount,
+		arg.Withheld,
+	)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
@@ -1025,7 +1031,7 @@ func (q *Queries) ListAPInvoiceLines(ctx context.Context, apInvoiceID int64) ([]
 const listAPInvoicePayments = `-- name: ListAPInvoicePayments :many
 SELECT 
     p.id, p.number, p.amount, p.paid_at, p.method, p.note,
-    pa.amount AS allocated_amount
+    pa.amount AS allocated_amount, pa.withheld
 FROM ap_payments p
 JOIN ap_payment_allocations pa ON pa.ap_payment_id = p.id
 WHERE pa.ap_invoice_id = $1
@@ -1040,6 +1046,7 @@ type ListAPInvoicePaymentsRow struct {
 	Method          string         `json:"method"`
 	Note            string         `json:"note"`
 	AllocatedAmount pgtype.Numeric `json:"allocated_amount"`
+	Withheld        pgtype.Numeric `json:"withheld"`
 }
 
 func (q *Queries) ListAPInvoicePayments(ctx context.Context, apInvoiceID int64) ([]ListAPInvoicePaymentsRow, error) {
@@ -1059,6 +1066,7 @@ func (q *Queries) ListAPInvoicePayments(ctx context.Context, apInvoiceID int64) 
 			&i.Method,
 			&i.Note,
 			&i.AllocatedAmount,
+			&i.Withheld,
 		); err != nil {
 			return nil, err
 		}

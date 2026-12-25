@@ -53,3 +53,6 @@ WHERE l.source_type LIKE '%_CANCEL' AND i.voided_at::date > a.end_date;
   `/finance/ap/matching-policies` and enter new ones if a person has to look (decision 75).
 - Tolerances start at zero, and somebody else accepts differences. A company with one person in
   payables needs a second one (decision 76).
+- Tax is withheld from suppliers with the payment, on the amount without VAT, and at the exchange
+  rate of the payment date (decisions 81 and 82). Tax of foreign invoices is reported at the rate
+  of the invoice (decision 79). The tax adviser has to agree before the first period is locked.

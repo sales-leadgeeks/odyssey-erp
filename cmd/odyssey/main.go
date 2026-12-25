@@ -594,6 +594,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		arHandler.OfferReversals()
 		apHandler.OfferReversals()
 		apHandler.OfferMatching()
+		apHandler.OfferWithholding()
 	}
 	// Match (and, on a match, post) new invoices inside the create request;
 	// the queued ap:invoice_process task is the retry path.

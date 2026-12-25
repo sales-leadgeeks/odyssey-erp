@@ -449,16 +449,17 @@ var recordForms = []recordForm{
 // otherFields holds the ids that recordAccess leaves alone, by module and
 // name, or by name for all modules, each with the reason.
 var otherFields = map[string]string{
-	"company_id":        "the workspace; whoever reads it checks the user's assignment",
-	"id":                "the record that the body describes, new ones have none",
-	"actor_id":          "a user",
-	"owner_id":          "a user",
-	"user_id":           "a user",
-	"role_id":           "a role",
-	"tax_id":            "a tax rate, which companies share, or a taxpayer number",
-	"gl_account":        "an account number; the freight posting that would read it is not wired up",
-	"base_period_id":    "the calendar, which companies share: a period exists once by its dates",
-	"compare_period_id": "see base_period_id",
+	"company_id":          "the workspace; whoever reads it checks the user's assignment",
+	"id":                  "the record that the body describes, new ones have none",
+	"actor_id":            "a user",
+	"owner_id":            "a user",
+	"user_id":             "a user",
+	"role_id":             "a role",
+	"tax_id":              "a tax rate, which companies share, or a taxpayer number",
+	"withholding_type_id": "a kind of tax, which companies share",
+	"gl_account":          "an account number; the freight posting that would read it is not wired up",
+	"base_period_id":      "the calendar, which companies share: a period exists once by its dates",
+	"compare_period_id":   "see base_period_id",
 
 	"accounting/journals period_id":             "see base_period_id",
 	"ap source_id":                              "by source_type; ap checks the document",
