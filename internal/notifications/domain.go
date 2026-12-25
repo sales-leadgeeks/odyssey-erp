@@ -44,7 +44,6 @@ type Message struct {
 	Title       string
 	Body        string
 	URL         string
-	EmailBody   string
 }
 
 type Channels struct {

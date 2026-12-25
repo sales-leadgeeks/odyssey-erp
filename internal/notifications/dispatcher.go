@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"html"
+	"strings"
 )
 
 type PreferenceStore interface {
@@ -25,6 +27,23 @@ type Dispatcher struct {
 	prefs     PreferenceStore
 	email     EmailEnqueuer
 	messaging MessagingEnqueuer
+	baseURL   string
+}
+
+// LinkTo lets emails lead to what they are about. baseURL is the address of the application on the internet; without
+// it they have no link.
+func (d *Dispatcher) LinkTo(baseURL string) *Dispatcher {
+	d.baseURL = strings.TrimRight(baseURL, "/")
+	return d
+}
+
+// emailBody is the text of a message as HTML, which emails are. Names in it are what somebody wrote.
+func (d *Dispatcher) emailBody(msg Message) string {
+	body := "<p>" + strings.ReplaceAll(html.EscapeString(msg.Body), "\n", "<br>") + "</p>"
+	if d.baseURL == "" || !strings.HasPrefix(msg.URL, "/") {
+		return body
+	}
+	return body + `<p><a href="` + html.EscapeString(d.baseURL+msg.URL) + `">Buka di Odyssey / Open in Odyssey</a></p>`
 }
 
 type OutboundMessage struct {
@@ -67,16 +86,12 @@ func (d *Dispatcher) Dispatch(ctx context.Context, msg Message) error {
 		if err != nil {
 			return err
 		}
-		body := msg.EmailBody
-		if body == "" {
-			body = msg.Body
-		}
 		correlationID := fmt.Sprintf("notification-email-%d", notificationID)
 		if notificationID == 0 {
 			sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s", msg.RecipientID, msg.Type, msg.DedupeKey)))
 			correlationID = fmt.Sprintf("notification-email-%x", sum)
 		}
-		if err := d.email.EnqueueEmail(ctx, Email{To: address, Subject: msg.Title, Body: body, CorrelationID: correlationID}); err != nil {
+		if err := d.email.EnqueueEmail(ctx, Email{To: address, Subject: msg.Title, Body: d.emailBody(msg), CorrelationID: correlationID}); err != nil {
 			return err
 		}
 	}

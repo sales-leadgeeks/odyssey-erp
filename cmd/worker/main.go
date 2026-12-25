@@ -497,7 +497,7 @@ func main() {
 	}()
 	notificationRepo := notifications.NewRepository(pool)
 	notificationService := notifications.NewService(notificationRepo)
-	notificationDispatcher := notifications.NewDispatcher(notificationService, notificationRepo, notificationEmailQueue{client: asynqClient}, nil)
+	notificationDispatcher := notifications.NewDispatcher(notificationService, notificationRepo, notificationEmailQueue{client: asynqClient}, nil).LinkTo(cfg.AppBaseURL)
 	payrollOutbox := payroll.NewOutboxDispatcher(payrollRepo, payrollDeliveryQueue{client: asynqClient})
 	taxService := tax.NewService(tax.NewRepository(pool), nil)
 	crmService := crm.NewService(crm.NewRepository(pool), nil, nil, crm.NewNotificationAdapter(notificationDispatcher))

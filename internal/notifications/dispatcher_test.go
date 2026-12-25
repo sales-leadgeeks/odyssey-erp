@@ -106,3 +106,21 @@ func TestDispatcherHonorsPerEventChannelPreferences(t *testing.T) {
 	require.Len(t, queue.messages, 1)
 	require.Equal(t, TypePasswordReset, store.items[0].Type)
 }
+
+// TestEmailsLeadToWhatTheyAreAbout, and what somebody wrote in a name stays text.
+func TestEmailsLeadToWhatTheyAreAbout(t *testing.T) {
+	queue := &emailQueueFake{}
+	dispatcher := NewDispatcher(NewService(&memoryStore{}), preferenceFake{channels: Channels{Email: true}, email: "person@example.com"}, queue, nil)
+	message := InvoiceIssued(8, 12, `INV-<a href="https://evil.test">12</a>`)
+	require.NoError(t, dispatcher.Dispatch(context.Background(), message))
+	require.Equal(t, "<p>Invoice INV-&lt;a href=&#34;https://evil.test&#34;&gt;12&lt;/a&gt; has been issued.</p>", queue.messages[0].Body, "no address, no link")
+	dispatcher.LinkTo("https://erp.example.test/")
+	require.NoError(t, dispatcher.Dispatch(context.Background(), message))
+	require.Contains(t, queue.messages[1].Body, `<p><a href="https://erp.example.test/finance/ar/invoices/12">Buka di Odyssey / Open in Odyssey</a></p>`)
+	message.URL = "https://evil.test/x"
+	require.NoError(t, dispatcher.Dispatch(context.Background(), message))
+	require.NotContains(t, queue.messages[2].Body, "Open in Odyssey", "only to pages of ours")
+	message.URL = "//evil.test/x"
+	require.NoError(t, dispatcher.Dispatch(context.Background(), message))
+	require.Contains(t, queue.messages[3].Body, `href="https://erp.example.test//evil.test/x"`)
+}
