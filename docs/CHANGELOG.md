@@ -192,6 +192,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- Online payments: when a customer pays twice, or pays an invoice that was voided, the money is on their account instead of
+  nowhere. Partial refunds, refunds that fail later and disputes that are lost are booked by themselves. What needs a person
+  is listed under Receivables, Online payments. The form of a refund says how much goes back, and sending it twice asks once.
+  Midtrans is asked what a notice means before anything is booked. Migration `000206_online_money`; no data changes.
 - The menu shows what a person may open, in both languages, and marks the page that they are on. The button for something
   new does the same. It no longer says "development" at the bottom.
 - Manufacturing: products shared by companies can be made. An approved recipe that begins later no longer leaves the days

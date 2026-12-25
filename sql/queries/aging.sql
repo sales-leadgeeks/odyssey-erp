@@ -58,7 +58,7 @@ FROM (
 -- What customers had paid at the end of a day that settled no invoice then.
 SELECT COALESCE(SUM(ROUND((p.amount - COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id AND COALESCE(a.applied_on, p.paid_at::date) <= @as_of::date), 0)) * COALESCE(p.fx_rate, 1), 2)), 0)::float8 AS amount
 FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id JOIN customers c ON c.id = i.customer_id
-WHERE c.company_id = @company_id AND (sqlc.narg(customer_id)::bigint IS NULL OR c.id = sqlc.narg(customer_id)::bigint) AND p.paid_at::date <= @as_of::date AND (p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id));
+WHERE c.company_id = @company_id AND (sqlc.narg(customer_id)::bigint IS NULL OR c.id = sqlc.narg(customer_id)::bigint) AND p.paid_at::date <= @as_of::date AND (p.refunds_id IS NOT NULL OR p.on_account OR EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id));
 
 -- name: UnusedSupplierMoney :one
 -- What suppliers had got at the end of a day that settled no invoice then.

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -60,12 +62,19 @@ func (s Side) owner() string {
 
 // sql fills in the tables of the side.
 func (s Side) sql(query string) string {
-	return strings.NewReplacer("{ar}", string(s), "{owner}", s.owner()).Replace(query)
+	onAccount := "FALSE"
+	if s == Receivable {
+		onAccount = "p.on_account"
+	}
+	return strings.NewReplacer("{ar}", string(s), "{owner}", s.owner(), "{on_account}", onAccount).Replace(query)
 }
 
 // Ledger takes back the journal of a payment and of its exchange differences.
 type Ledger interface {
 	ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, paymentID int64, invoices []int64, day time.Time, actorID int64) error
+	PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, number string, amount float64, day time.Time, actorID int64) error
+	// ReturnRealizedFXTx takes back the exchange difference that money of a customer had brought on an invoice.
+	ReturnRealizedFXTx(ctx context.Context, tx pgx.Tx, refundID, invoiceID int64, realized fx.Decimal, day time.Time, actorID int64) error
 }
 
 // Tax takes back what was withheld with a payment to a supplier.
@@ -114,9 +123,9 @@ func (s *Service) Payment(ctx context.Context, side Side, companyID, id int64) (
 		party = `(SELECT v.name FROM suppliers v WHERE v.id=i.supplier_id)`
 	}
 	rows, err := s.pool.Query(ctx, side.sql(`SELECT p.number,COALESCE(p.currency,i.currency)::text,p.amount::text,p.paid_at::date,p.method,p.note,`+party+`,
-			p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),i.id,i.number,a.amount::text
-		FROM {ar}_payments p JOIN {ar}_payment_allocations a ON a.{ar}_payment_id=p.id JOIN {ar}_invoices i ON i.id=a.{ar}_invoice_id
-		WHERE p.id=$1 AND {owner}=$2 ORDER BY i.id`), id, companyID)
+			p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),i.id,i.number,COALESCE(a.amount::text,'')
+		FROM {ar}_payments p LEFT JOIN {ar}_payment_allocations a ON a.{ar}_payment_id=p.id JOIN {ar}_invoices i ON i.id=COALESCE(a.{ar}_invoice_id,p.{ar}_invoice_id)
+		WHERE p.id=$1 AND {owner}=$2 AND (a.id IS NOT NULL OR {on_account}) ORDER BY i.id`), id, companyID)
 	if err != nil {
 		return p, err
 	}
@@ -127,6 +136,7 @@ func (s *Service) Payment(ctx context.Context, side Side, companyID, id int64) (
 	if err == nil && len(p.Allocations) == 0 {
 		err = ErrNotFound
 	}
+	p.Allocations = slices.DeleteFunc(p.Allocations, func(a Allocation) bool { return a.Amount == "" }) // on account
 	return p, err
 }
 
@@ -162,29 +172,38 @@ func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal in
 // errMoved says that money of the payment went to another invoice while the reversal waited for it.
 var errMoved = errors.New("reversals: money of the payment was moved")
 
+// lock locks the invoices of a payment, and then the payment. It returns the invoices.
+func lock(ctx context.Context, tx pgx.Tx, side Side, paymentID int64) ([]int64, error) {
+	// Invoices first, as a new payment does, and with them the one that it names.
+	rows, err := tx.Query(ctx, side.sql(`SELECT i.id FROM {ar}_invoices i WHERE i.id IN (SELECT a.{ar}_invoice_id FROM {ar}_payment_allocations a WHERE a.{ar}_payment_id=$1 UNION SELECT p.{ar}_invoice_id FROM {ar}_payments p WHERE p.id=$1) ORDER BY i.id FOR UPDATE`), paymentID)
+	if err != nil {
+		return nil, err
+	}
+	invoices, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, err
+	}
+	// Changed and not only locked: whoever records tax for it at the same time has to
+	// look again, and finds the reversal.
+	if _, err := tx.Exec(ctx, side.sql(`UPDATE {ar}_payments SET updated_at=NOW() WHERE id=$1`), paymentID); err != nil {
+		return nil, err
+	}
+	var moved bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ar_payment_allocations WHERE $3='ar' AND ar_payment_id=$1 AND ar_invoice_id<>ALL($2))
+		OR EXISTS (SELECT 1 FROM ap_payment_allocations WHERE $3='ap' AND ap_payment_id=$1 AND ap_invoice_id<>ALL($2))`, paymentID, invoices, string(side)).Scan(&moved); err != nil {
+		return nil, err
+	}
+	if moved {
+		return nil, errMoved
+	}
+	return invoices, nil
+}
+
 func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal int64, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// Invoices first, as a new payment does.
-		rows, err := tx.Query(ctx, side.sql(`SELECT i.id FROM {ar}_invoices i WHERE i.id IN (SELECT a.{ar}_invoice_id FROM {ar}_payment_allocations a WHERE a.{ar}_payment_id=$1) ORDER BY i.id FOR UPDATE`), in.PaymentID)
+		invoices, err := lock(ctx, tx, side, in.PaymentID)
 		if err != nil {
 			return err
-		}
-		invoices, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-		if err != nil {
-			return err
-		}
-		// Changed and not only locked: whoever records tax for it at the same time has to
-		// look again, and finds the reversal.
-		if _, err := tx.Exec(ctx, side.sql(`UPDATE {ar}_payments SET updated_at=NOW() WHERE id=$1`), in.PaymentID); err != nil {
-			return err
-		}
-		var moved bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ar_payment_allocations WHERE $3='ar' AND ar_payment_id=$1 AND ar_invoice_id<>ALL($2))
-			OR EXISTS (SELECT 1 FROM ap_payment_allocations WHERE $3='ap' AND ap_payment_id=$1 AND ap_invoice_id<>ALL($2))`, in.PaymentID, invoices, string(side)).Scan(&moved); err != nil {
-			return err
-		}
-		if moved {
-			return errMoved
 		}
 		var number string
 		var reversed, early, provider bool
@@ -214,7 +233,7 @@ func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal in
 		}
 		columns := `{ar}_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at`
 		header, party := columns+`,method`, ""
-		if side == Payable {
+		if party = `,on_account`; side == Payable {
 			party = `,supplier_id`
 		}
 		if err := tx.QueryRow(ctx, side.sql(`INSERT INTO {ar}_payments(number,amount,original_currency_amount,base_amount,paid_at,note,created_by,reverses_id,`+header+party+`)

@@ -1,0 +1,37 @@
+{{ define "pages/ar/online_payments.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Pembayaran online / Online payments{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $edits := .Data.Edits }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Pembayaran online yang perlu ditindaklanjuti / Online payments that need attention</h1>
+            <p class="page-subtitle">Yang tidak dapat diselesaikan sendiri oleh program. Selebihnya dibukukan begitu penyedia mengabarkannya. / What the program cannot settle by itself. Everything else is booked as soon as the provider reports it.</p>
+        </div>
+        <div class="page-header__actions"><a href="/finance/ar/credits" class="btn btn--secondary">Dana yang belum dipakai / Unused money</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card">
+            <div class="table-wrap"><table class="table" aria-label="Pembayaran online / Online payments">
+                <thead><tr><th>Sejak / Since</th><th>Pembayaran / Payment</th><th>Apa yang terjadi / What happened</th>{{ if $edits }}<th><span class="sr-only">Tindakan / Action</span></th>{{ end }}</tr></thead>
+                <tbody>{{ range .Data.Issues }}<tr>
+                    <td>{{ formatDateTime .Since }}</td>
+                    <td><span data-verbatim>{{ .Provider }}</span><br><code>{{ .Reference }}</code>{{ if .InvoiceID }}<br><a href="/finance/ar/invoices/{{ .InvoiceID }}">Buka faktur / Open the invoice</a>{{ end }}</td>
+                    <td><strong>{{ if eq .Kind "NOTHING_OWED" }}Pelanggan membayar faktur yang sudah lunas atau dibatalkan. Dananya ada pada dana yang belum dipakai: pakai untuk faktur lain, atau kembalikan dari halaman fakturnya. / A customer paid an invoice that was paid already, or voided. The money is with the unused money: use it for another invoice, or refund it on the page of its invoice.
+                        {{- else if eq .Kind "DISPUTED" }}Pelanggan membantah pembayaran ini di banknya. Jawablah di halaman penyedia sebelum batas waktunya; bila kalah, pengembaliannya dibukukan sendiri. / The customer disputes this payment with their bank. Answer on the pages of the provider before its deadline; if it is lost, the refund is booked by itself.
+                        {{- else if eq .Kind "REFUND_FAILED" }}Pengembalian dana ini gagal dan uangnya masih pada Anda. Minta lagi pada halaman fakturnya, atau kembalikan dengan cara lain. / This refund failed, and you still have the money. Ask for it again on the page of the invoice, or give it back in another way.
+                        {{- else if eq .Kind "NOT_BOOKED" }}Kabar tentang pembayaran ini tidak dapat dibukukan. Perbaiki penyebabnya, lalu coba lagi. / News about this payment could not be booked. Remove the cause, and try again.
+                        {{- else if eq .Kind "UNEXPECTED_NEWS" }}Penyedia mengabarkan sesuatu yang tidak cocok dengan pembukuan. Bandingkan dengan halaman penyedia. / The provider reported something that does not fit the books. Compare them with its pages.
+                        {{- else if eq .Kind "MISSING_LOCAL_INTENT" }}Pembayaran ini tidak dimulai di sini, mungkin dari toko lain dengan akun yang sama. Tidak ada yang dibukukan. / This payment was not started here, maybe in another shop with the same account. Nothing was booked.
+                        {{- else }}Penyedia tidak dapat ditanya tentang pembayaran ini. Hilang sendiri begitu bisa. / The provider cannot be asked about this payment. This goes away by itself once it can.{{ end }}</strong>
+                        {{ with .Details }}<br><small class="text-muted" data-verbatim>{{ . }}</small>{{ end }}</td>
+                    {{ if $edits }}<td>
+                        {{ if .Again }}<form method="post" action="/finance/ar/online-payments/{{ .ID }}/again" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary btn--sm">Coba lagi / Try again</button></form>{{ end }}
+                        <form method="post" action="/finance/ar/online-payments/{{ .ID }}/settle" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="note" required maxlength="500" aria-label="Apa yang sudah dilakukan / What has been done" placeholder="Apa yang sudah dilakukan / What has been done"><button type="submit" class="btn btn--secondary btn--sm">Selesai / Dealt with</button></form>
+                    </td>{{ end }}
+                </tr>{{ else }}<tr><td colspan="4" class="table-empty">Tidak ada / None</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

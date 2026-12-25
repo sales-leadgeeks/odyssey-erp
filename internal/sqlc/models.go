@@ -1331,6 +1331,8 @@ type ArPayment struct {
 	FxRateLockedAt         pgtype.Timestamptz `json:"fx_rate_locked_at"`
 	ReversesID             pgtype.Int8        `json:"reverses_id"`
 	RefundsID              pgtype.Int8        `json:"refunds_id"`
+	OnAccount              bool               `json:"on_account"`
+	ProviderRefund         pgtype.Text        `json:"provider_refund"`
 }
 
 type ArPaymentAllocation struct {

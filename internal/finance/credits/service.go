@@ -163,7 +163,7 @@ func (s *Service) Detail(ctx context.Context, side Side, companyID, id int64) (d
 	}
 	if side == Receivable {
 		rows, err = s.pool.Query(ctx, `SELECT 0::bigint AS id,i.number,a.amount::numeric(18,2)::text,COALESCE(a.applied_on,p.paid_at::date) AS day,'' AS note,FALSE FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id JOIN ar_invoices i ON i.id=a.ar_invoice_id WHERE p.id=$1
-			UNION ALL SELECT r.id,'',(-r.amount)::numeric(18,2)::text,r.paid_at::date,r.note,r.amount<0 AND NOT EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id) FROM ar_payments r WHERE r.refunds_id=$1 ORDER BY day,id`, id)
+			UNION ALL SELECT r.id,'',(-r.amount)::numeric(18,2)::text,r.paid_at::date,r.note,r.amount<0 AND r.provider_refund IS NULL AND NOT EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id) FROM ar_payments r WHERE r.refunds_id=$1 ORDER BY day,id`, id)
 	} else {
 		rows, err = s.pool.Query(ctx, `SELECT 0::bigint AS id,i.number,(a.amount-a.withheld)::numeric(18,2)::text,COALESCE(a.applied_on,p.paid_at) AS day,'' AS note,FALSE FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id JOIN ap_invoices i ON i.id=a.ap_invoice_id WHERE p.id=$1
 			UNION ALL SELECT r.id,'',(-r.amount)::numeric(18,2)::text,r.paid_at,r.note,r.amount<0 AND NOT EXISTS (SELECT 1 FROM ap_payments b WHERE b.reverses_id=r.id) FROM ap_payments r WHERE r.refunds_id=$1 ORDER BY day,id`, id)
@@ -403,11 +403,31 @@ func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id 
 	})
 }
 
-// TakeBack corrects a refund that did not happen, today: its own month may be closed.
+// TakeBack corrects a refund that did not happen, today: its own month may be closed. That of a provider is
+// taken back by RefundFailed.
 func (s *Service) TakeBack(ctx context.Context, side Side, companyID, actorID, id, refundID int64, note string) error {
 	if note = strings.TrimSpace(note); note == "" {
 		return ErrReason
 	}
+	return s.takeBack(ctx, side, companyID, actorID, id, refundID, note, false)
+}
+
+// RefundFailed takes back the refund of a provider that did not reach the customer: the money is there again, and
+// settles nothing. It accepts one that was taken back already.
+func (s *Service) RefundFailed(ctx context.Context, companyID, actorID, id int64, name, note string) error {
+	var refund int64
+	var done bool
+	err := s.pool.QueryRow(ctx, `SELECT r.id,EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id) FROM ar_payments r WHERE r.refunds_id=$1 AND r.provider_refund=$2`, id, name).Scan(&refund, &done)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil || done {
+		return err
+	}
+	return s.takeBack(ctx, Receivable, companyID, actorID, id, refund, note, true)
+}
+
+func (s *Service) takeBack(ctx context.Context, side Side, companyID, actorID, id, refundID int64, note string, provider bool) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := lockInvoice(ctx, tx, side, id); err != nil {
 			return err
@@ -419,13 +439,13 @@ func (s *Service) TakeBack(ctx context.Context, side Side, companyID, actorID, i
 		today := shared.BusinessToday()
 		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
 			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,-r.base_amount,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ar_invoice_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at
-			FROM ar_payments r WHERE r.id=$1 AND r.refunds_id=$2 AND r.amount<0 AND NOT EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id)`
+			FROM ar_payments r WHERE r.id=$1 AND r.refunds_id=$2 AND r.amount<0 AND (r.provider_refund IS NOT NULL)=$6 AND NOT EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id)`
 		if side == Payable {
 			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
 			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,-r.base_amount,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ap_invoice_id,r.supplier_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at
-			FROM ap_payments r WHERE r.id=$1 AND r.refunds_id=$2 AND r.amount<0 AND NOT EXISTS (SELECT 1 FROM ap_payments b WHERE b.reverses_id=r.id)`
+			FROM ap_payments r WHERE r.id=$1 AND r.refunds_id=$2 AND r.amount<0 AND NOT $6 AND NOT EXISTS (SELECT 1 FROM ap_payments b WHERE b.reverses_id=r.id)`
 		}
-		tag, err := tx.Exec(ctx, query, refundID, id, note, actorID, today.Format(time.DateOnly))
+		tag, err := tx.Exec(ctx, query, refundID, id, note, actorID, today.Format(time.DateOnly), provider)
 		if err != nil {
 			return err
 		}

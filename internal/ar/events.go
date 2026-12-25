@@ -14,36 +14,45 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-// ReversePayment takes a payment back on a day. It accepts one that is reversed already.
-type ReversePayment func(ctx context.Context, companyID, paymentID int64, day time.Time, reason string) error
+// OnlineBooks does what events say about payments that are in the books already.
+type OnlineBooks struct {
+	// Reverse takes a payment back on a day: the money never came to stay.
+	Reverse func(ctx context.Context, companyID, paymentID int64, day time.Time, reason string) error
+	// Refund books money that the provider has given back, once for each name of a refund.
+	Refund func(ctx context.Context, companyID, paymentID int64, name, amount string, day time.Time, note string) error
+	// RefundFailed takes such a refund back.
+	RefundFailed func(ctx context.Context, companyID, paymentID int64, name, note string) error
+	// Tell shows people something about a payment that was started here.
+	Tell func(ctx context.Context, companyID, startedID int64, kind, details string) error
+}
 
-// RegisterOutboxHandlers connects AR logic to shared outbox events.
-// systemUserID is the worker system user (WORKER_SYSTEM_USER_ID) recorded as
-// the creator of payments the worker registers.
-func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, service *Service, systemUserID int64, reverse ReversePayment, logger *slog.Logger) {
+// NothingOwed is what people are told when a customer pays an invoice that has nothing open.
+const NothingOwed = "NOTHING_OWED"
+
+// RegisterOutboxHandlers registers receivables event handlers with the dispatcher.
+// systemUserID is recorded as the user who registers online payments; a value
+// of zero makes the handler refuse the payment.
+func RegisterOutboxHandlers(dispatcher *outbox.Dispatcher, service *Service, systemUserID int64, books OnlineBooks, logger *slog.Logger) {
 	captured := func(ctx context.Context, event outbox.Event) error {
-		return processPaymentCaptured(ctx, service, systemUserID, logger, event)
+		return processPaymentCaptured(ctx, service, systemUserID, books, logger, event)
 	}
 	dispatcher.Register("payment.captured", captured)
 	dispatcher.Register("payment.settled", captured)
-	dispatcher.Register("payment.refunded", func(ctx context.Context, event outbox.Event) error {
-		return processPaymentRefunded(ctx, service, reverse, event)
-	})
-	// What it means for the invoice is not in the event: a price reduction, a return, or a
-	// part of the money that the customer paid twice.
-	person := func(_ context.Context, event outbox.Event) error {
-		return fmt.Errorf("ar: %s has to be entered by hand, as a credit note or a new payment: %w", event.EventType, outbox.ErrPermanent)
+	refunded := func(ctx context.Context, event outbox.Event) error {
+		return processPaymentRefunded(ctx, service, books, event)
 	}
-	dispatcher.Register("payment.partially_refunded", person)
-	dispatcher.Register("payment.disputed", person)
-	// The state of the payment says it all.
-	dispatcher.Ignore("payment.created", "payment.pending", "payment.authorized", "payment.expired", "payment.failed", "payment.cancelled", "payment.canceled")
+	dispatcher.Register("payment.refunded", refunded)
+	dispatcher.Register("payment.partially_refunded", refunded)
+	dispatcher.Register("payment.refund_failed", refunded)
+	// The state of the payment says it all. People are told of a dispute by the connectors.
+	dispatcher.Ignore("payment.created", "payment.pending", "payment.authorized", "payment.expired", "payment.failed", "payment.cancelled", "payment.canceled", "payment.disputed", "payment.dispute_closed")
 }
 
 // onlineNews is what an event says about a payment that a customer made with a provider.
 type onlineNews struct {
 	invoiceID        int64
 	reference        string // the same for all events of one payment
+	refund           string // the name of a refund, if it has one
 	amount, currency string
 	at               time.Time
 	returns          int // how often the provider had taken money of this page back
@@ -73,6 +82,7 @@ func readOnlineNews(payload []byte) (onlineNews, error) {
 			Currency   string    `json:"currency"`
 			OccurredAt time.Time `json:"occurred_at"`
 			Returns    int       `json:"returns"`
+			RefundID   string    `json:"refund_id"`
 		} `json:"payment"`
 		OrderID     string `json:"order_id"`
 		GrossAmount any    `json:"gross_amount"`
@@ -85,7 +95,7 @@ func readOnlineNews(payload []byte) (onlineNews, error) {
 		if p.SourceType != OnlineSource {
 			return onlineNews{}, fmt.Errorf("ar: payment for a %q: %w", p.SourceType, outbox.ErrPermanent)
 		}
-		return onlineNews{invoiceID: p.SourceID, reference: p.Reference, amount: p.Amount, currency: p.Currency, at: p.OccurredAt, returns: p.Returns}, nil
+		return onlineNews{invoiceID: p.SourceID, refund: p.RefundID, reference: p.Reference, amount: p.Amount, currency: p.Currency, at: p.OccurredAt, returns: p.Returns}, nil
 	}
 	parts := strings.Split(event.OrderID, "-")
 	if len(parts) < 2 {
@@ -101,14 +111,15 @@ func readOnlineNews(payload []byte) (onlineNews, error) {
 // OnlineSource is what payment intents of the connectors call an invoice.
 const OnlineSource = "ar_invoice"
 
-// processPaymentRefunded takes back the payment whose money the customer has got back. What
-// it settled is open again.
-func processPaymentRefunded(ctx context.Context, service *Service, reverse ReversePayment, event outbox.Event) error {
+// processPaymentRefunded books money that the customer has got back, or has not got after all. What it settled is
+// open again.
+func processPaymentRefunded(ctx context.Context, service *Service, books OnlineBooks, event outbox.Event) error {
 	news, err := readOnlineNews(event.Payload)
 	if err != nil {
 		return err
 	}
-	if err := service.invoiceForCompany(ctx, event.CompanyID, news.invoiceID); errors.Is(err, ErrInvoiceNotFound) {
+	invoice, err := service.GetARInvoiceWithDetails(ctx, event.CompanyID, news.invoiceID)
+	if errors.Is(err, ErrInvoiceNotFound) || (err == nil && invoice == nil) {
 		return fmt.Errorf("ar: refund for invoice %d, not of company %d: %w", news.invoiceID, event.CompanyID, outbox.ErrPermanent)
 	} else if err != nil {
 		return err
@@ -129,7 +140,19 @@ func processPaymentRefunded(ctx context.Context, service *Service, reverse Rever
 	if day.IsZero() {
 		day = time.Now()
 	}
-	return reverse(ctx, event.CompanyID, id, day.In(time.Local), "Dana dikembalikan / Refunded: "+news.reference)
+	day = day.In(time.Local)
+	switch {
+	case event.EventType == "payment.refund_failed":
+		return books.RefundFailed(ctx, event.CompanyID, id, news.refund, "Pengembalian dana gagal / The refund failed: "+news.refund)
+	case news.refund == "" && event.EventType == "payment.refunded":
+		return books.Reverse(ctx, event.CompanyID, id, day, "Dana dikembalikan / Refunded: "+news.reference)
+	case news.refund == "": // of an earlier release
+		news.refund = "event-" + strconv.FormatInt(event.ID, 10)
+	}
+	if _, err := news.captured(invoice.Currency); err != nil && news.amount != "" { // or all that is left
+		return fmt.Errorf("ar: refund %s: %w: %w", news.refund, err, outbox.ErrPermanent)
+	}
+	return books.Refund(ctx, event.CompanyID, id, news.refund, news.amount, day, "Dana dikembalikan / Refunded: "+news.refund)
 }
 
 // processPaymentCaptured registers the payment an online payment event
@@ -137,7 +160,7 @@ func processPaymentRefunded(ctx context.Context, service *Service, reverse Rever
 // (invoice unknown or of another company than the event, no system user) is
 // returned wrapped with outbox.ErrPermanent so the dispatcher parks it with
 // its error; any other failure is returned as it is and retried.
-func processPaymentCaptured(ctx context.Context, service *Service, systemUserID int64, logger *slog.Logger, event outbox.Event) error {
+func processPaymentCaptured(ctx context.Context, service *Service, systemUserID int64, books OnlineBooks, logger *slog.Logger, event outbox.Event) error {
 	if systemUserID <= 0 {
 		return fmt.Errorf("ar: worker system user is not configured (WORKER_SYSTEM_USER_ID): %w", outbox.ErrPermanent)
 	}
@@ -167,7 +190,8 @@ func processPaymentCaptured(ctx context.Context, service *Service, systemUserID 
 		logger.Info("payment already registered", slog.String("number", number))
 		return nil
 	}
-	if invoice.Balance <= 0 {
+	owed := invoice.Status == ARStatusPosted && invoice.Balance > 0
+	if !owed {
 		// An earlier release booked the capture under the number of the invoice,
 		// and for its whole balance. This is the settlement of the same money.
 		earlier, err := service.repo.PaymentByNumber(ctx, fmt.Sprintf("PAY-ONL-%d", invoiceID))
@@ -178,9 +202,13 @@ func processPaymentCaptured(ctx context.Context, service *Service, systemUserID 
 			logger.Info("payment already registered by an earlier release", slog.Int64("invoice_id", invoiceID))
 			return nil
 		}
-		// Money has come in that no invoice waits for. Somebody has to decide
-		// about it, so the event is kept with its error.
-		return fmt.Errorf("ar: payment %s of %v for invoice %d, which has nothing open: %w", orderID, captured, invoiceID, outbox.ErrPermanent)
+		// Somebody has to decide about it. Told before it is booked: the other way round, they would never
+		// hear of it if this stops in between.
+		if event.AggregateType == "PaymentIntent" { // or it is of an early release
+			if err := books.Tell(ctx, event.CompanyID, event.AggregateID, NothingOwed, fmt.Sprintf("%s %s, invoice %s is %s", news.amount, invoice.Currency, invoice.Number, invoice.Status)); err != nil {
+				return fmt.Errorf("ar: tell about payment %s: %w", orderID, err)
+			}
+		}
 	}
 
 	paidAt := news.at.In(time.Local)
@@ -196,7 +224,10 @@ func processPaymentCaptured(ctx context.Context, service *Service, systemUserID 
 		Method:      "online",
 		Note:        fmt.Sprintf("Payment via Provider Ref: %s", orderID),
 		CreatedBy:   systemUserID,
-		Allocations: []PaymentAllocationInput{{ARInvoiceID: invoiceID, Amount: min(captured, invoice.Balance)}},
+		OnAccountOf: invoiceID,
+	}
+	if owed {
+		input.OnAccountOf, input.Allocations = 0, []PaymentAllocationInput{{ARInvoiceID: invoiceID, Amount: min(captured, invoice.Balance)}}
 	}
 
 	payment, err := service.RegisterARPayment(ctx, event.CompanyID, input)

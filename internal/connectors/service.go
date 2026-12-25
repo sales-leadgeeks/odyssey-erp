@@ -78,6 +78,8 @@ type PaymentIntentRepository interface {
 	// SetCheckout stores where the customer pays. A payment that has already arrived keeps
 	// its state.
 	SetCheckout(ctx context.Context, companyID, intentID int64, objectID, checkoutURL string) error
+	// CheckoutFailed notes that the provider gave no page to pay on.
+	CheckoutFailed(ctx context.Context, companyID, intentID int64) error
 	ApplyPaymentIntentEvent(ctx context.Context, input PaymentIntentEventInput) (PaymentTransitionResult, error)
 }
 
@@ -452,6 +454,11 @@ func (s *Service) CreateCheckoutIntent(ctx context.Context, req CreateCheckoutIn
 	}
 	cmd := &OutboxCommand{CompanyID: req.CompanyID, ConnectionID: req.ConnectionID, CommandType: "payment.create_checkout", CorrelationID: req.OrderID, Payload: payload}
 	if err := adapter.ExecuteCommand(ctx, &conn, cmd); err != nil {
+		if payments != nil { // nobody has a link to it; news of it still count, should there be any
+			if closeErr := payments.CheckoutFailed(ctx, req.CompanyID, intentID); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+		}
 		return result, fmt.Errorf("%w: %w", ErrProviderFailed, err)
 	}
 	var answer struct {

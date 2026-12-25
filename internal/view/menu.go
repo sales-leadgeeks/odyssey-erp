@@ -254,6 +254,7 @@ var menu = []MenuGroup{
 	{Label: "Piutang / Receivables", Icon: `<rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/><polyline points="6 15 9 15 9 12"/>`, Items: []MenuItem{
 		{Path: "/finance/ar/invoices", Label: "Faktur pelanggan / Customer invoices", Opens: "finance.ar.view"},
 		{Path: "/finance/ar/payments", Label: "Pembayaran pelanggan / Customer payments", Opens: "finance.ar.view"},
+		{Path: "/finance/ar/online-payments", Label: "Pembayaran online / Online payments", Opens: "finance.ar.view"},
 		{Path: "/finance/ar/aging", Label: "Umur piutang / Receivables ageing", Opens: "finance.ar.view"},
 		{Path: "/finance/ar/customer-statement", Label: "Laporan pelanggan / Customer statement", Opens: "finance.ar.view"},
 	}},

@@ -1,11 +1,13 @@
 package connectors_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -73,12 +75,16 @@ func TestInboxProcessorDeduplicatesAndDoesNotRegressPaymentState(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := &paymentInboxFake{connection: conn, status: connectors.PaymentStatusPending}
+	var answer []byte // of Midtrans, when it is asked about the notice
 	registry := connectors.NewRegistry()
-	registry.Register("midtrans", midtrans.NewAdapter(slog.New(slog.NewTextHandler(ioDiscard{}, nil)), vault))
+	registry.Register("midtrans", midtrans.NewAdapter(slog.New(slog.NewTextHandler(ioDiscard{}, nil)), vault, connectors.ProviderOptions{HTTPClient: &http.Client{Transport: answerFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(answer)), Request: req}, nil
+	})}}))
 	processor := connectors.NewInboxProcessor(repo, registry, slog.Default())
 
 	settledAt := time.Date(2026, 8, 10, 8, 0, 0, 0, time.UTC)
 	settled := inboxCallback("inv-9-1", "settlement", "txn-9", "100000.00", settledAt, serverKey)
+	answer = settled
 	if err := processor.ProcessWebhook(context.Background(), conn.ID, conn.CompanyID, nil, settled); err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +93,7 @@ func TestInboxProcessorDeduplicatesAndDoesNotRegressPaymentState(t *testing.T) {
 	}
 
 	stale := inboxCallback("inv-9-1", "authorize", "txn-9", "100000.00", settledAt.Add(-time.Minute), serverKey)
+	answer = stale
 	if err := processor.ProcessWebhook(context.Background(), conn.ID, conn.CompanyID, nil, stale); err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +104,10 @@ func TestInboxProcessorDeduplicatesAndDoesNotRegressPaymentState(t *testing.T) {
 		t.Fatalf("canonical events = %d, want the first event plus the auditable stale event", len(repo.canonical))
 	}
 }
+
+type answerFunc func(*http.Request) (*http.Response, error)
+
+func (f answerFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 type ioDiscard struct{}
 

@@ -25,6 +25,9 @@ const (
 	refundNote = "odyssey_refund_key"
 )
 
+// eventTypeRefundFailed is newer than the library.
+const eventTypeRefundFailed stripego.EventType = "refund.failed"
+
 // decimals returns how many decimals the smallest unit of a currency stands for. The rupiah
 // has two here, and so do ISK and UGX, although they are only taken in whole amounts:
 // https://docs.stripe.com/currencies
@@ -148,7 +151,11 @@ func refundFacts(r *stripego.Refund) connectors.PaymentFacts {
 	if id == "" {
 		id = r.ID
 	}
-	return connectors.PaymentFacts{Amount: fromUnits(r.Amount, r.Currency), Currency: strings.ToUpper(string(r.Currency)), RefundID: id, Reason: string(r.Reason), At: time.Unix(r.Created, 0).UTC()}
+	reason := string(r.Reason)
+	if r.FailureReason != "" {
+		reason = string(r.FailureReason)
+	}
+	return connectors.PaymentFacts{Amount: fromUnits(r.Amount, r.Currency), Currency: strings.ToUpper(string(r.Currency)), RefundID: id, Reason: reason, At: time.Unix(r.Created, 0).UTC()}
 }
 
 // paidAt is the time of a payment that was found by asking for it, or now if it is not said.
@@ -216,8 +223,11 @@ func (a *Adapter) LookupPaymentStatus(ctx context.Context, conn *connectors.Conn
 		list.Context = ctx
 		refunds := (refund.Client{B: a.backend(), Key: creds.APIKey}).List(list)
 		for refunds.Next() {
-			if r := refunds.Refund(); r.Status == stripego.RefundStatusSucceeded {
+			switch r := refunds.Refund(); r.Status {
+			case stripego.RefundStatusSucceeded:
 				snapshot.Refunds = append(snapshot.Refunds, refundFacts(r))
+			case stripego.RefundStatusFailed, stripego.RefundStatusCanceled:
+				snapshot.FailedRefunds = append(snapshot.FailedRefunds, refundFacts(r))
 			}
 		}
 		if err := refunds.Err(); err != nil {
@@ -295,19 +305,24 @@ func payment(event stripego.Event) (eventType, reference string, facts connector
 			facts.ObjectID = charge.PaymentIntent.ID
 		}
 		return "payment.captured", charge.Metadata[orderNote], facts, nil
-	case stripego.EventTypeRefundCreated, stripego.EventTypeRefundUpdated, stripego.EventTypeChargeRefundUpdated:
+	case stripego.EventTypeRefundCreated, stripego.EventTypeRefundUpdated, stripego.EventTypeChargeRefundUpdated, eventTypeRefundFailed:
 		var r stripego.Refund
 		if err = json.Unmarshal(event.Data.Raw, &r); err != nil {
 			return "", "", facts, err
 		}
-		if r.Status != stripego.RefundStatusSucceeded {
+		switch r.Status {
+		case stripego.RefundStatusSucceeded:
+			eventType = "payment.partially_refunded"
+		case stripego.RefundStatusFailed, stripego.RefundStatusCanceled: // it may have succeeded before
+			eventType = "payment.refund_failed"
+		default:
 			return "", "", facts, nil
 		}
 		if reference = r.Metadata[orderNote]; reference == "" && r.PaymentIntent != nil {
 			reference = r.PaymentIntent.ID // made on the pages of Stripe
 		}
-		return "payment.partially_refunded", reference, refundFacts(&r), nil
-	case stripego.EventTypeChargeDisputeCreated:
+		return eventType, reference, refundFacts(&r), nil
+	case stripego.EventTypeChargeDisputeCreated, stripego.EventTypeChargeDisputeClosed:
 		var dispute stripego.Dispute
 		if err = json.Unmarshal(event.Data.Raw, &dispute); err != nil {
 			return "", "", facts, err
@@ -316,7 +331,15 @@ func payment(event stripego.Event) (eventType, reference string, facts connector
 			reference = dispute.PaymentIntent.ID
 		}
 		facts = connectors.PaymentFacts{Amount: fromUnits(dispute.Amount, dispute.Currency), Currency: strings.ToUpper(string(dispute.Currency)), Reason: string(dispute.Reason)}
-		return "payment.disputed", reference, facts, nil
+		if event.Type == stripego.EventTypeChargeDisputeCreated {
+			return "payment.disputed", reference, facts, nil
+		}
+		facts.DisputeOver = true
+		if dispute.Status != stripego.DisputeStatusLost {
+			return "payment.dispute_closed", reference, facts, nil
+		}
+		facts.RefundID = dispute.ID // the bank has given the money back
+		return "payment.partially_refunded", reference, facts, nil
 	}
 	return "", "", facts, nil
 }

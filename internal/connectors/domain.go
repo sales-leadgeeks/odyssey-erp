@@ -103,7 +103,8 @@ type PaymentFacts struct {
 	// At is when the refund was made, CapturedAt when the payment that it is about was.
 	At, CapturedAt time.Time
 
-	PageClosed bool // the customer cannot use the page of the provider any more
+	PageClosed  bool // the customer cannot use the page of the provider any more
+	DisputeOver bool // this is how a dispute ended
 }
 
 // OutboxCommand represents a domain module's request for a provider action.

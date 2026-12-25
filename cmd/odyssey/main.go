@@ -416,22 +416,25 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	outboxRepo := outbox.NewRepository(dbpool)
 	connectorsRepo := connectors.NewRepository(dbpool)
 	connectorsRegistry := connectors.NewRegistry()
-	if cfg.ConnectorDevelopmentMode {
-		connectorsRegistry.Register("mockpay", mockpay.NewAdapter(logger))
-	}
 	providerOptions := connectors.ProviderOptions{
 		Vault:           vault,
 		HTTPClient:      providerClient(cfg.ConnectorDevelopmentMode),
 		DevelopmentMode: cfg.ConnectorDevelopmentMode,
 	}
-	connectorsRegistry.Register("stripe", stripe.NewAdapter(logger, providerOptions))
+	// Customers pay online in the full profile only: the others serve neither the pages nor the notices of a provider.
+	if releaseProfile == app.ReleaseProfileFull {
+		connectorsRegistry.Register("stripe", stripe.NewAdapter(logger, providerOptions))
+		connectorsRegistry.Register("midtrans", midtrans.NewAdapter(logger, vault, providerOptions))
+		if cfg.ConnectorDevelopmentMode {
+			connectorsRegistry.Register("mockpay", mockpay.NewAdapter(logger))
+		}
+	}
 	connectorsRegistry.Register("oidc", oidc.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("shopify", shopify.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("whatsapp", whatsapp.NewAdapter(logger, vault, providerOptions))
 	connectorsRegistry.Register("openai", openai.NewAdapter(logger))
 	connectorsRegistry.Register("dhl", dhl.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("awss3", awss3.NewAdapter(logger, vault, providerOptions))
-	connectorsRegistry.Register("midtrans", midtrans.NewAdapter(logger, vault, providerOptions))
 	irisAdapter := midtransiris.NewAdapter(logger, vault, midtransiris.Options{
 		ProviderOptions: providerOptions,
 		SandboxOnly:     cfg.IsFinanceSandbox(),
@@ -575,7 +578,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	documentSender := docmail.NewSender(dbpool, jobClient.AsynqClient())
 	arHandler := ar.NewHandler(logger, arService, templates, csrfManager, sessionManager, rbacMiddleware, documentSender)
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile == app.ReleaseProfileFull {
-		arHandler.TakeOnlinePayments(onlinePayments{svc: connectorsService})
+		arHandler.TakeOnlinePayments(onlinePayments{svc: connectorsService, issues: connectorsRepo})
 	}
 	arHandler.SetNotificationDispatcher(notificationDispatcher)
 

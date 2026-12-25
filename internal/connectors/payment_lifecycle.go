@@ -46,6 +46,7 @@ type PaymentStatusSnapshot struct {
 	OccurredAt        time.Time
 	Payment           PaymentFacts
 	Refunds           []PaymentFacts // that have been made
+	FailedRefunds     []PaymentFacts
 }
 
 // events returns what a status means, as if the provider had sent it. An event has the same
@@ -66,7 +67,23 @@ func (s PaymentStatusSnapshot) events(companyID, connectionID int64, reference s
 		}
 		events = append(events, event)
 	}
+	for _, refund := range s.FailedRefunds {
+		event.EventType, event.Payment, event.OccurredAt = refundFailedEvent, refund, s.OccurredAt
+		event.ProviderEventID = "status-" + reference + "-failed-" + refund.RefundID
+		events = append(events, event)
+	}
 	return events
+}
+
+// Events that change a payment without naming its state.
+const (
+	refundFailedEvent  = "payment.refund_failed"  // the money did not reach the customer
+	disputeClosedEvent = "payment.dispute_closed" // and the money stays
+)
+
+func isPaymentEvent(eventType string) bool {
+	_, state := PaymentStatusForEvent(eventType)
+	return state || eventType == refundFailedEvent || eventType == disputeClosedEvent
 }
 
 // PaymentReference names a payment to its provider: by the order number that we gave it,
@@ -185,8 +202,8 @@ func paymentTransitionAllowed(from, to PaymentStatus) bool {
 		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized || from == PaymentStatusFailed || from == PaymentStatusExpired
 	case PaymentStatusSettled:
 		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized || from == PaymentStatusCaptured || from == PaymentStatusFailed || from == PaymentStatusExpired
-	case PaymentStatusExpired:
-		return from == PaymentStatusCreated || from == PaymentStatusPending
+	case PaymentStatusExpired: // also what could not be started
+		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusFailed
 	case PaymentStatusFailed:
 		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized
 	case PaymentStatusCancelled:

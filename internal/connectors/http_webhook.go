@@ -81,7 +81,7 @@ func (h *WebhookHandler) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusUnauthorized
 		case errors.Is(err, ErrUnreadableWebhook):
 			status = http.StatusBadRequest
-		case errors.Is(err, ErrConnectionDisabled), errors.Is(err, ErrRefundBeforePayment):
+		case errors.Is(err, ErrConnectionDisabled), errors.Is(err, ErrRefundBeforePayment), errors.Is(err, ErrProviderFailed):
 			// The provider sends it again later.
 			w.Header().Set("Retry-After", "600")
 			status = http.StatusServiceUnavailable

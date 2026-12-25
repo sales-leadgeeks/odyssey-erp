@@ -104,6 +104,7 @@ var pathRecords = map[string]string{
 	"/finance/ap/matching-policies/{id}":                    "SELECT id, company_id FROM ap_matching_policies WHERE id = ANY($1) AND company_id IS NOT NULL",
 	"/finance/ap/payments/{id}":                             ownerOfPaymentAP,
 	"/finance/ar/invoices/{id}/online-payments/{paymentID}": ownedBy("payment_intents"),
+	"/finance/ar/online-payments/{id}":                      ownedBy("payment_reconciliation_issues"),
 	"/finance/ap/credits/{id}":                              ownerOfPaymentAP,
 	"/finance/ap/credits/{id}/refunds/{refundID}":           ownerOfPaymentAP,
 	"/finance/ar/credits/{id}":                              ownerOfPaymentAR,

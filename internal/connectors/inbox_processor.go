@@ -66,6 +66,9 @@ func (p *InboxProcessor) ProcessWebhook(ctx context.Context, connectionID int64,
 		return nil
 	}
 	events, err := adapter.TranslateWebhook(ctx, &conn, headers, payload)
+	if errors.Is(err, ErrProviderFailed) {
+		return fmt.Errorf("connectors: ask about the webhook: %w", err)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrUnreadableWebhook, err)
 	}

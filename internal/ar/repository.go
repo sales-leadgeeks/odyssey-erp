@@ -578,7 +578,7 @@ func (r *Repository) ListARPayments(ctx context.Context, companyID int64) ([]ARP
 			p.created_by, p.created_at, p.updated_at,
 			COALESCE(i.number, ''), COALESCE(c.name, ''),
 			p.reverses_id IS NULL AND p.refunds_id IS NULL AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id = p.id)
-				AND EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id)
+				AND (p.on_account OR EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id))
 		FROM ar_payments p
 		JOIN ar_invoices i ON i.id = p.ar_invoice_id
 		JOIN customers c ON c.id = i.customer_id
@@ -800,11 +800,11 @@ func (t *txRepo) VoidARInvoice(ctx context.Context, id, voidedBy int64, reason s
 
 func (t *txRepo) CreateARPayment(ctx context.Context, input CreateARPaymentInput) (*ARPayment, error) {
 	var p ARPayment
-	var invoiceID int64
+	invoiceID := input.OnAccountOf
 	if len(input.Allocations) > 0 {
 		invoiceID = input.Allocations[0].ARInvoiceID
 	}
-	err := t.tx.QueryRow(ctx, `INSERT INTO ar_payments (number, ar_invoice_id, amount, currency, paid_at, method, note, created_by, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW(),NOW()) RETURNING id, created_at, updated_at`, input.Number, invoiceID, input.Amount, input.Currency, input.PaidAt, input.Method, input.Note, input.CreatedBy).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
+	err := t.tx.QueryRow(ctx, `INSERT INTO ar_payments (number, ar_invoice_id, amount, currency, paid_at, method, note, created_by, on_account, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW(),NOW()) RETURNING id, created_at, updated_at`, input.Number, invoiceID, input.Amount, input.Currency, input.PaidAt, input.Method, input.Note, input.CreatedBy, len(input.Allocations) == 0).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}

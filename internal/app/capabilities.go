@@ -136,7 +136,8 @@ var coreRouteBlockedPrefixes = []string{
 	"/documents/search",
 	"/cmms/iot",
 	"/cmms/predictive",
-	"/cmms/sensors", // which send their readings to /cmms/iot
+	"/cmms/sensors",               // which send their readings to /cmms/iot
+	"/finance/ar/online-payments", // no provider sends its notices there
 }
 
 // v0.11-only surfaces that live under prefixes the v0.10-core profile

@@ -77,10 +77,15 @@ news (outbox) -> worker -> payment on the invoice, with ledger, tax and audit
 - Midtrans payments count when the fraud check has accepted them.
 - Notices may be repeated and come in any order. A status lookup every five minutes finds the
   ones that never came, and goes the same way.
-- **Refund** needs `finance.ap.payment` as well. When the provider confirms that everything
-  has been given back, the payment is reversed on that day and the invoice is open again. A
-  part, or a dispute, is left to a person: the event waits with that reason in
-  `outbox_events.last_error`, and the page shows what was given back.
+- **Refund** needs `finance.ap.payment` as well. When the provider confirms it, that amount is booked as a refund on that
+  day: from unused money of the payment first, and then from the invoice, which is owed again by it.
+- Money for an invoice that is paid or voided stays on the account of the customer. That, a dispute, a refund that failed
+  and news that could not be booked are listed under **Receivables, Online payments**, with what to do about each; see
+  [payment recovery](payment-recovery.md#what-needs-a-person).
+- For Stripe, let the notification address have these events: `checkout.session.completed`, `checkout.session.expired`,
+  `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `charge.succeeded`,
+  `refund.created`, `refund.updated`, `refund.failed`, `charge.dispute.created` and `charge.dispute.closed`.
+- The web application asks Midtrans about each of its notices, so it needs to reach its API, like the worker.
 - A payment made online cannot be reversed by hand before the provider has given it back.
 
 ## Events between modules

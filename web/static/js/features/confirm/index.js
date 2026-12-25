@@ -8,7 +8,10 @@ function init() {
 
     document.addEventListener('submit', (event) => {
         const form = event.target.closest('form[data-confirm]');
-        if (!form || window.confirm(inLanguage(form.dataset.confirm))) return;
+        if (!form) return;
+        // {name} is what stands in the field of that name.
+        const question = inLanguage(form.dataset.confirm).replace(/\{(\w+)\}/g, (all, name) => form.elements[name]?.value ?? all);
+        if (window.confirm(question)) return;
         event.preventDefault();
     }, { signal: controller.signal });
 }

@@ -21,6 +21,12 @@ const (
 	PaymentIssueUnknownStatus       = "UNKNOWN_PROVIDER_STATUS"
 	PaymentIssueMissingIntent       = "MISSING_LOCAL_INTENT"
 	PaymentIssueStateMismatch       = "STATE_MISMATCH"
+
+	// These wait for a person: no later lookup settles them.
+	PaymentIssueUnexpectedNews = "UNEXPECTED_NEWS" // money moved in a way that does not fit
+	PaymentIssueDisputed       = "DISPUTED"
+	PaymentIssueRefundFailed   = "REFUND_FAILED"
+	PaymentIssueNotBooked      = "NOT_BOOKED"
 )
 
 // PaymentReconciliationCandidate is a local payment that can be checked
@@ -96,6 +102,9 @@ type PaymentReconciliationStore interface {
 	UpsertPaymentReconciliationIssue(context.Context, PaymentReconciliationIssue) (bool, error)
 	MarkPaymentReconciliationIssueAlerted(context.Context, PaymentReconciliationIssue, time.Time) error
 	ResolvePaymentReconciliationIssues(context.Context, int64, int64, string) error
+	// IssuesToAlert opens an issue for each payment whose news could not be booked, and returns the issues
+	// that nobody was told about yet.
+	IssuesToAlert(context.Context) ([]PaymentReconciliationIssue, error)
 	ListConnectorDeadLetters(context.Context, int) ([]ConnectorDeadLetter, error)
 	MarkConnectorDeadLetterAlerted(context.Context, int64, time.Time) error
 	ReplayConnectorDeadLetter(context.Context, int64) error
@@ -317,6 +326,8 @@ func (s *PaymentReconciliationService) Reconcile(ctx context.Context) (PaymentRe
 		failures = append(failures, fmt.Errorf("payment reconciliation mismatch for %s: %s", providerReference, transition.IgnoredReason))
 	}
 
+	failures = append(failures, s.alertNew(ctx)...)
+
 	report.FinishedAt = s.now().UTC()
 	report.Status = ReconciliationRunSuccess
 	if len(failures) > 0 || report.Unmatched > 0 || report.Errors > 0 {
@@ -329,6 +340,29 @@ func (s *PaymentReconciliationService) Reconcile(ctx context.Context) (PaymentRe
 		s.metrics.ObserveReconciliationRun(report.Status)
 	}
 	return report, errors.Join(failures...)
+}
+
+// alertNew tells about issues that were opened by a notice of a provider or while the books were kept.
+func (s *PaymentReconciliationService) alertNew(ctx context.Context) (failures []error) {
+	issues, err := s.store.IssuesToAlert(ctx)
+	if err != nil {
+		return []error{err}
+	}
+	for _, issue := range issues {
+		if s.metrics != nil {
+			s.metrics.ObserveIssue(issue.Provider, issue.IssueType)
+		}
+		if s.alerts != nil {
+			if err := s.alerts.AlertUnmatchedPayment(ctx, issue); err != nil {
+				failures = append(failures, err)
+				continue
+			}
+		}
+		if err := s.store.MarkPaymentReconciliationIssueAlerted(ctx, issue, s.now().UTC()); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return failures
 }
 
 func (s *PaymentReconciliationService) recordRun(ctx context.Context, report PaymentReconciliationReport, cause error) error {

@@ -622,7 +622,7 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 	if err != nil || amount.Cmp(fx.MustDecimal("0")) <= 0 {
 		return nil, errors.New("amount must be positive")
 	}
-	if len(input.Allocations) == 0 {
+	if (len(input.Allocations) == 0) != (input.OnAccountOf != 0) {
 		return nil, errors.New("at least one allocation required")
 	}
 
@@ -670,6 +670,21 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 		invoiceIDs = append(invoiceIDs, alloc.ARInvoiceID)
 	}
 	sort.Slice(invoiceIDs, func(i, j int) bool { return invoiceIDs[i] < invoiceIDs[j] })
+	if input.OnAccountOf != 0 {
+		if err := s.invoiceForCompany(ctx, companyID, input.OnAccountOf); err != nil {
+			return nil, err
+		}
+		if firstInvoice, err = s.repo.GetARInvoice(ctx, input.OnAccountOf); err != nil {
+			return nil, err
+		}
+		if firstInvoice == nil {
+			return nil, ErrInvoiceNotFound
+		}
+		if input.Currency != "" && input.Currency != firstInvoice.Currency {
+			return nil, errors.New("payment allocations must use one currency")
+		}
+		input.Currency = firstInvoice.Currency
+	}
 
 	if totalAllocated.Cmp(amount) > 0 {
 		return nil, ErrAllocationExceedsPayment
@@ -764,6 +779,9 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 			if err := s.auditTx(txctx, tx, shared.AuditLog{ActorID: input.CreatedBy, Action: "record", Entity: "ar_payment", EntityID: strconv.FormatInt(payment.ID, 10), Meta: map[string]any{"fx_rate": paymentVal.Rate.String(), "allocation_id": alloc.ARInvoiceID}}); err != nil {
 				return err
 			}
+		}
+		if input.OnAccountOf != 0 {
+			return s.auditTx(txctx, tx, shared.AuditLog{ActorID: input.CreatedBy, Action: "record", Entity: "ar_payment", EntityID: strconv.FormatInt(payment.ID, 10), Meta: map[string]any{"fx_rate": paymentVal.Rate.String(), "on_account": true, "invoice_id": input.OnAccountOf}})
 		}
 		return nil
 	})

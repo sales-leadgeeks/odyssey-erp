@@ -28,8 +28,22 @@ the payment is `EXPIRED`.
 A lookup is passed through the same rules as a webhook, and books what it finds. News without
 money (pending, failed, expired) is ignored when newer news is known. News of money counts
 whenever it arrives, on the day the provider names: a payment, a refund, a dispute, and a
-cancellation or refusal after the money had come, which takes the whole payment back. If it
-cannot be booked, for example a refund of more than was paid, it opens an issue.
+cancellation or refusal after the money had come, which takes the whole payment back.
+
+A notice of Midtrans only says that there is news. Its signature does not cover the state of the payment, so the
+program asks Midtrans what the state is, and answers 503 when it gets no answer; the notice then comes again.
+
+## What is booked
+
+| News | In the books |
+|---|---|
+| A payment | It settles its invoice. What was paid beyond the open amount is unused money of the customer |
+| A payment for an invoice that is paid or voided | Unused money of the customer, and an issue: use it for another invoice, or refund it on the page of its invoice |
+| A refund, whole or in part | A refund of the payment, once for each name that the provider gives it. It takes unused money first, and then money of the invoice, which is owed again by that amount. A credit note may settle it, before or after |
+| A refund that failed after it had been reported | The refund is taken back; the money is unused money again, and an issue says so |
+| A dispute | Nothing yet, and an issue. When it is lost, a refund; when it is won, the payment stands and the issue is closed |
+
+Exchange differences of a payment go back with the part that is refunded, at the rates of the payment and the invoice.
 
 Run the worker and web application from the same release commit. Apply migration
 `000120_payment_reconciliation_operations` before starting a worker that contains
@@ -99,6 +113,20 @@ ORDER BY r.updated_at ASC;
 Do not include secret references, decrypted credentials, or raw provider payloads
 in tickets or chat messages.
 
+## What needs a person
+
+`/finance/ar/online-payments` (full profile, `finance.ar.view`) lists the open issues of a company with what to do about
+each. Whoever has `finance.ar.edit` closes one with a note of what was done, or tries again to book news that could not
+be booked, for example because the month was closed. Both are in the audit log. News are tried ten times over about six
+hours before they show up here.
+
+| Kind | Opened by | Closed by |
+|---|---|---|
+| `NOTHING_OWED`, `UNEXPECTED_NEWS`, `REFUND_FAILED`, `MISSING_LOCAL_INTENT` | news of the provider | a person |
+| `NOT_BOOKED` | the scheduled pass, for news that failed ten times | a person, or "try again" |
+| `DISPUTED` | news of a dispute | its end, or a person |
+| `PROVIDER_UNAVAILABLE`, `LOOKUP_FAILED`, `UNKNOWN_PROVIDER_STATUS`, `STATE_MISMATCH` | a lookup | the next lookup that works |
+
 ## Alerts and issue resolution
 
 The worker sends in-app and email notifications to active global administrators and
@@ -107,7 +135,7 @@ reopens, or after the one-hour alert interval. Notification keys include the hou
 bucket so a persistent issue can generate a fresh alert without creating duplicates
 inside the same interval.
 
-An issue is resolved when a later lookup produces an accepted, duplicate, or
+An issue that a lookup opened is resolved when a later lookup produces an accepted, duplicate, or
 out-of-order lifecycle result for the provider reference. If a provider is
 unavailable or does not implement status lookup, leave the issue open while the
 connection, credentials, or adapter is repaired; the next scheduled pass retries it.

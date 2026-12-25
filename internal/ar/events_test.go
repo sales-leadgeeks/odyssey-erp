@@ -3,6 +3,7 @@ package ar
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -42,7 +43,7 @@ func TestProcessPaymentCapturedPermanentFailures(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := paymentEventFixture()
-			err := processPaymentCaptured(context.Background(), NewService(repo), tc.systemUserID, slog.New(slog.NewTextHandler(io.Discard, nil)), tc.event)
+			err := processPaymentCaptured(context.Background(), NewService(repo), tc.systemUserID, OnlineBooks{}, slog.New(slog.NewTextHandler(io.Discard, nil)), tc.event)
 			require.Error(t, err, "a failed payment event must never be acknowledged")
 			require.ErrorIs(t, err, outbox.ErrPermanent)
 			require.Empty(t, repo.payments, "no payment may be recorded")
@@ -55,7 +56,7 @@ func TestProcessPaymentCapturedTransientErrorIsRetryable(t *testing.T) {
 	dbErr := errors.New("connection reset by peer")
 	repo.failWith = dbErr
 
-	err := processPaymentCaptured(context.Background(), NewService(repo), 42, slog.New(slog.NewTextHandler(io.Discard, nil)), paymentEvent(1, "inv-1-1700000000"))
+	err := processPaymentCaptured(context.Background(), NewService(repo), 42, OnlineBooks{}, slog.New(slog.NewTextHandler(io.Discard, nil)), paymentEvent(1, "inv-1-1700000000"))
 	require.ErrorIs(t, err, dbErr, "the database error must reach the dispatcher")
 	require.NotErrorIs(t, err, outbox.ErrPermanent, "a transient error must stay retryable")
 	require.Empty(t, repo.payments)
@@ -64,7 +65,7 @@ func TestProcessPaymentCapturedTransientErrorIsRetryable(t *testing.T) {
 func TestProcessPaymentCapturedRecordsPaymentAsSystemUser(t *testing.T) {
 	repo := paymentEventFixture()
 
-	err := processPaymentCaptured(context.Background(), NewService(repo), 42, slog.New(slog.NewTextHandler(io.Discard, nil)), paymentEvent(1, "inv-1-1700000000"))
+	err := processPaymentCaptured(context.Background(), NewService(repo), 42, OnlineBooks{}, slog.New(slog.NewTextHandler(io.Discard, nil)), paymentEvent(1, "inv-1-1700000000"))
 	require.NoError(t, err)
 	require.Len(t, repo.payments, 1)
 	for _, p := range repo.payments {
@@ -78,8 +79,13 @@ func TestProcessPaymentCapturedRecordsPaymentAsSystemUser(t *testing.T) {
 func TestOnlinePaymentsRecordWhatWasCaptured(t *testing.T) {
 	repo := paymentEventFixture()
 	service, logger := NewService(repo), slog.New(slog.DiscardHandler)
+	var told []string
+	books := OnlineBooks{Tell: func(_ context.Context, companyID, startedID int64, kind, details string) error {
+		told = append(told, fmt.Sprint(companyID, " ", startedID, " ", kind, " ", details))
+		return nil
+	}}
 	process := func(event outbox.Event) error {
-		return processPaymentCaptured(context.Background(), service, 42, logger, event)
+		return processPaymentCaptured(context.Background(), service, 42, books, logger, event)
 	}
 	require.NoError(t, process(capturedEvent(1, "inv-1-1", `"400.00"`)))
 	require.NoError(t, process(capturedEvent(1, "inv-1-1", `"400.00"`)), "captured and settled")
@@ -90,12 +96,22 @@ func TestOnlinePaymentsRecordWhatWasCaptured(t *testing.T) {
 	require.Equal(t, 600.0, repo.allocations[2][0].Amount)
 
 	for name, event := range map[string]outbox.Event{
-		"nothing is open any more": capturedEvent(1, "inv-1-3", `"5.00"`),
-		"no amount":                capturedEvent(1, "inv-1-4", `null`),
-		"no number":                capturedEvent(1, "inv-1-4", `"NaN"`),
-		"another currency":         {CompanyID: 1, Payload: []byte(`{"order_id":"inv-1-4","gross_amount":"5","currency":"USD"}`)},
+		"no amount":        capturedEvent(1, "inv-1-4", `null`),
+		"no number":        capturedEvent(1, "inv-1-4", `"NaN"`),
+		"another currency": {CompanyID: 1, Payload: []byte(`{"order_id":"inv-1-4","gross_amount":"5","currency":"USD"}`)},
 	} {
 		require.ErrorIs(t, process(event), outbox.ErrPermanent, name)
 	}
 	require.Len(t, repo.payments, 2)
+
+	// Nothing is open any more: the money goes to the customer's account, and somebody is told.
+	event := capturedEvent(1, "inv-1-3", `"5.00"`)
+	event.AggregateType, event.AggregateID = "PaymentIntent", 77
+	require.NoError(t, process(event))
+	require.Len(t, repo.payments, 3)
+	require.Empty(t, repo.allocations[3])
+	require.Len(t, told, 1)
+	require.Contains(t, told[0], "1 77 NOTHING_OWED 5.00")
+	require.NoError(t, process(event))
+	require.Len(t, repo.payments, 3)
 }

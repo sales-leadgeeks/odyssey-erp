@@ -132,7 +132,7 @@ func (q *Queries) OpenReceivables(ctx context.Context, arg OpenReceivablesParams
 const unusedCustomerMoney = `-- name: UnusedCustomerMoney :one
 SELECT COALESCE(SUM(ROUND((p.amount - COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id AND COALESCE(a.applied_on, p.paid_at::date) <= $1::date), 0)) * COALESCE(p.fx_rate, 1), 2)), 0)::float8 AS amount
 FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id JOIN customers c ON c.id = i.customer_id
-WHERE c.company_id = $2 AND ($3::bigint IS NULL OR c.id = $3::bigint) AND p.paid_at::date <= $1::date AND (p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id))
+WHERE c.company_id = $2 AND ($3::bigint IS NULL OR c.id = $3::bigint) AND p.paid_at::date <= $1::date AND (p.refunds_id IS NOT NULL OR p.on_account OR EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id))
 `
 
 type UnusedCustomerMoneyParams struct {

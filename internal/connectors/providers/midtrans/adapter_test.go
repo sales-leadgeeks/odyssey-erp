@@ -123,9 +123,43 @@ func TestMidtransAdapter_VerifyCallbackSignature_WrongKey(t *testing.T) {
 
 // TranslateWebhook ----------------------------------------------------------
 
+// asked is an adapter whose Midtrans answers questions about an order with whatever answer holds.
+func asked(t *testing.T, answer *string) (*midtrans.Adapter, *connectors.Connection) {
+	adapter := midtrans.NewAdapter(silentLogger(), nil, connectors.ProviderOptions{AllowPlaintextCredentials: true, RetryPolicy: connectors.RetryPolicy{MaxAttempts: 1},
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if *answer == "" {
+				return response(http.StatusServiceUnavailable, `{}`, req), nil
+			}
+			return response(http.StatusOK, *answer, req), nil
+		})}})
+	return adapter, plaintextConnection(t, midtrans.Credentials{ServerKey: "SB-Mid-server-abc", BaseURL: "https://sandbox.invalid"})
+}
+
+// TestMidtransIsAskedWhatANoticeMeans: the signature of a notice does not cover its state, so somebody who has seen
+// one of a payment can make another that takes the money back.
+func TestMidtransIsAskedWhatANoticeMeans(t *testing.T) {
+	answer := `{"order_id":"inv-1","transaction_id":"t","gross_amount":"100.00","status_code":"200","transaction_status":"settlement"}`
+	adapter, conn := asked(t, &answer)
+	notice := []byte(`{"order_id":"inv-1","transaction_id":"t","gross_amount":"100.00","status_code":"200","transaction_status":"refund","refund_amount":"100.00","refund_key":"x"}`)
+	events, err := adapter.TranslateWebhook(context.Background(), conn, nil, notice)
+	if err != nil || len(events) != 1 || events[0].EventType != "payment.settled" {
+		t.Fatalf("events = %+v, %v", events, err)
+	}
+	for _, broken := range []string{"", `{"order_id":"inv-2","transaction_status":"refund"}`} { // it comes again later
+		answer = broken
+		if _, err := adapter.TranslateWebhook(context.Background(), conn, nil, notice); !errors.Is(err, connectors.ErrProviderFailed) {
+			t.Fatalf("answer %q: %v", broken, err)
+		}
+	}
+	answer = `{"status_code":"404"}` // the test button of its dashboard
+	if events, err = adapter.TranslateWebhook(context.Background(), conn, nil, notice); err != nil || len(events) != 0 {
+		t.Fatalf("events = %+v, %v", events, err)
+	}
+}
+
 func TestMidtransAdapter_TranslateWebhook(t *testing.T) {
-	adapter := midtrans.NewAdapter(silentLogger(), newTestVault(t))
-	conn := &connectors.Connection{ID: 1, CompanyID: 42}
+	var answer string
+	adapter, conn := asked(t, &answer)
 	for status, expected := range map[string]string{
 		"settlement":     "payment.settled",
 		"capture":        "payment.captured",
@@ -136,6 +170,7 @@ func TestMidtransAdapter_TranslateWebhook(t *testing.T) {
 		"deny":           "payment.failed",
 		"refund":         "payment.refunded",
 		"partial_refund": "payment.partially_refunded",
+		"chargeback":     "payment.refunded",
 	} {
 		t.Run(status, func(t *testing.T) {
 			payload, _ := json.Marshal(map[string]string{
@@ -146,6 +181,7 @@ func TestMidtransAdapter_TranslateWebhook(t *testing.T) {
 				"status_code":        "200",
 				"transaction_time":   "2026-08-10 12:00:00",
 			})
+			answer = string(payload)
 			events, err := adapter.TranslateWebhook(context.Background(), conn, nil, payload)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
@@ -176,11 +212,13 @@ func TestMidtransAdapter_TranslateWebhook(t *testing.T) {
 // TestMidtransAdapter_Days: an account to pay to was opened on the 22nd, the money came on the
 // 25th, and went back in two parts later.
 func TestMidtransAdapter_Days(t *testing.T) {
-	adapter := midtrans.NewAdapter(silentLogger(), newTestVault(t))
+	var answer string
+	adapter, conn := asked(t, &answer)
 	translate := func(status string) []*connectors.CanonicalEvent {
 		payload := []byte(`{"order_id":"inv-1","transaction_id":"t","gross_amount":"100.00","status_code":"200","transaction_status":"` + status + `","transaction_time":"2026-12-22 09:00:00","settlement_time":"2026-12-25 01:30:00",
 			"refunds":[{"refund_key":"a","refund_amount":"40.00","created_at":"2027-01-03 08:00:00"},{"refund_chargeback_id":2,"refund_amount":"60.00","created_at":"2027-02-01 08:00:00"}]}`)
-		events, err := adapter.TranslateWebhook(context.Background(), &connectors.Connection{ID: 1, CompanyID: 42}, nil, payload)
+		answer = string(payload)
+		events, err := adapter.TranslateWebhook(context.Background(), conn, nil, payload)
 		if err != nil {
 			t.Fatal(err)
 		}

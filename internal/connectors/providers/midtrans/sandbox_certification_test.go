@@ -52,7 +52,7 @@ func TestMidtransSandboxCertification(t *testing.T) {
 
 	mainPayment := &certifiedPayment{status: connectors.PaymentStatusPending}
 	settledAt := time.Date(2026, 8, 10, 8, 0, 0, 0, time.UTC)
-	applyCallback(t, adapter, conn, mainPayment, "cert-main", "settlement", "txn-main", "100000.00", settledAt)
+	applyCallback(t, sandbox, adapter, conn, mainPayment, "cert-main", "settlement", "txn-main", "100000.00", settledAt)
 	if mainPayment.status != connectors.PaymentStatusSettled || mainPayment.confirmations != 1 {
 		t.Fatalf("settlement state = %#v", mainPayment)
 	}
@@ -60,11 +60,11 @@ func TestMidtransSandboxCertification(t *testing.T) {
 	// Midtrans can retry the same notification and can deliver an older status
 	// after a newer status. Neither may create a second confirmation or reopen
 	// the intent.
-	duplicate := applyCallback(t, adapter, conn, mainPayment, "cert-main", "settlement", "txn-main", "100000.00", settledAt)
+	duplicate := applyCallback(t, sandbox, adapter, conn, mainPayment, "cert-main", "settlement", "txn-main", "100000.00", settledAt)
 	if duplicate.Applied || !duplicate.Duplicate {
 		t.Fatalf("duplicate callback result = %#v", duplicate)
 	}
-	stale := applyCallback(t, adapter, conn, mainPayment, "cert-main", "authorize", "txn-main", "100000.00", settledAt.Add(-time.Minute))
+	stale := applyCallback(t, sandbox, adapter, conn, mainPayment, "cert-main", "authorize", "txn-main", "100000.00", settledAt.Add(-time.Minute))
 	if stale.Applied || !stale.OutOfOrder {
 		t.Fatalf("out-of-order callback result = %#v", stale)
 	}
@@ -81,7 +81,7 @@ func TestMidtransSandboxCertification(t *testing.T) {
 	if err := adapter.ExecuteCommand(ctx, conn, partialRefund); err != nil {
 		t.Fatalf("partial refund certification failed: %v", err)
 	}
-	applyCallback(t, adapter, conn, mainPayment, "cert-main", "partial_refund", "txn-main", "100000.00", settledAt.Add(2*time.Hour))
+	applyCallback(t, sandbox, adapter, conn, mainPayment, "cert-main", "partial_refund", "txn-main", "100000.00", settledAt.Add(2*time.Hour))
 	if mainPayment.status != connectors.PaymentStatusPartiallyRefunded {
 		t.Fatalf("partial refund state = %#v", mainPayment)
 	}
@@ -93,7 +93,7 @@ func TestMidtransSandboxCertification(t *testing.T) {
 	if err := adapter.ExecuteCommand(ctx, conn, fullRefund); err != nil {
 		t.Fatalf("full refund certification failed: %v", err)
 	}
-	applyCallback(t, adapter, conn, mainPayment, "cert-main", "refund", "txn-main", "100000.00", settledAt.Add(3*time.Hour))
+	applyCallback(t, sandbox, adapter, conn, mainPayment, "cert-main", "refund", "txn-main", "100000.00", settledAt.Add(3*time.Hour))
 	if mainPayment.status != connectors.PaymentStatusRefunded {
 		t.Fatalf("full refund state = %#v", mainPayment)
 	}
@@ -105,8 +105,8 @@ func TestMidtransSandboxCertification(t *testing.T) {
 	}
 	expiredPayment := &certifiedPayment{status: connectors.PaymentStatusPending}
 	expiredAt := settledAt.Add(4 * time.Hour)
-	applyCallback(t, adapter, conn, expiredPayment, "cert-expire", "expire", "txn-expire", "50000.00", expiredAt)
-	lateSettlement := applyCallback(t, adapter, conn, expiredPayment, "cert-expire", "settlement", "txn-expire", "50000.00", expiredAt.Add(-time.Minute))
+	applyCallback(t, sandbox, adapter, conn, expiredPayment, "cert-expire", "expire", "txn-expire", "50000.00", expiredAt)
+	lateSettlement := applyCallback(t, sandbox, adapter, conn, expiredPayment, "cert-expire", "settlement", "txn-expire", "50000.00", expiredAt.Add(-time.Minute))
 	if expiredPayment.status != connectors.PaymentStatusSettled || expiredPayment.confirmations != 1 || !lateSettlement.Applied {
 		t.Fatalf("expiry recovery state = %#v, late=%#v", expiredPayment, lateSettlement)
 	}
@@ -172,9 +172,10 @@ type certifiedPayment struct {
 	confirmations int
 }
 
-func applyCallback(t *testing.T, adapter *midtrans.Adapter, conn *connectors.Connection, payment *certifiedPayment, orderID, status, transactionID, grossAmount string, occurredAt time.Time) connectors.PaymentTransitionResult {
+func applyCallback(t *testing.T, sandbox *sandboxSimulator, adapter *midtrans.Adapter, conn *connectors.Connection, payment *certifiedPayment, orderID, status, transactionID, grossAmount string, occurredAt time.Time) connectors.PaymentTransitionResult {
 	t.Helper()
 	payload := signedCallback(orderID, status, transactionID, grossAmount, occurredAt, sandboxServerKey)
+	sandbox.notices[orderID] = string(payload) // it answers what it has told
 	if err := adapter.VerifyCallbackSignature(context.Background(), conn, nil, payload); err != nil {
 		t.Fatalf("callback signature rejected: %v", err)
 	}
@@ -242,6 +243,7 @@ type sandboxSimulator struct {
 	checkoutCalls       map[string]int
 	refundCalls         map[string]int
 	timeoutNextCheckout bool
+	notices             map[string]string // the last one of an order
 }
 
 func newSandboxSimulator() *sandboxSimulator {
@@ -249,6 +251,7 @@ func newSandboxSimulator() *sandboxSimulator {
 		orders:        make(map[string]*sandboxOrder),
 		checkoutCalls: make(map[string]int),
 		refundCalls:   make(map[string]int),
+		notices:       make(map[string]string),
 	}
 }
 
@@ -321,5 +324,8 @@ func (s *sandboxSimulator) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 func (s *sandboxSimulator) statusPayload(orderID string, order *sandboxOrder) string {
+	if notice := s.notices[orderID]; notice != "" {
+		return notice
+	}
 	return fmt.Sprintf(`{"order_id":%q,"transaction_id":%q,"gross_amount":"%d.00","transaction_status":%q,"transaction_time":%q}`, orderID, order.transactionID, order.amount, order.status, order.transactionTime.In(time.FixedZone("WIB", 7*60*60)).Format("2006-01-02 15:04:05"))
 }

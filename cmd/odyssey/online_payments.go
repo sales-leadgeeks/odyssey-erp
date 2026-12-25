@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -16,7 +18,10 @@ import (
 var providerClient = connectors.HTTPClient
 
 // onlinePayments lets the pages of receivables use the connections to payment providers.
-type onlinePayments struct{ svc *connectors.Service }
+type onlinePayments struct {
+	svc    *connectors.Service
+	issues *connectors.PGRepository
+}
 
 func (o onlinePayments) Ways(ctx context.Context, companyID int64) ([]ar.PaymentWay, error) {
 	connections, err := o.svc.PaymentConnections(ctx, companyID)
@@ -38,6 +43,8 @@ func (o onlinePayments) Of(ctx context.Context, companyID, invoiceID int64) ([]a
 		switch p.Status {
 		case connectors.PaymentStatusCaptured, connectors.PaymentStatusSettled, connectors.PaymentStatusPartiallyRefunded:
 			payments[i].Refundable = p.Refunded < p.Amount
+			payments[i].Left = strconv.FormatFloat(p.Amount-p.Refunded, 'f', 2, 64)
+			payments[i].RefundKey = uuid.NewString()
 		}
 	}
 	return payments, err
@@ -52,7 +59,7 @@ func (o onlinePayments) Start(ctx context.Context, companyID, wayID int64, invoi
 	return result.RedirectURL, err
 }
 
-func (o onlinePayments) Refund(ctx context.Context, companyID, invoiceID, paymentID, actorID int64, amount, reason string) error {
+func (o onlinePayments) Refund(ctx context.Context, companyID, invoiceID, paymentID, actorID int64, key, amount, reason string) error {
 	started, err := o.svc.PaymentsOf(ctx, companyID, ar.OnlineSource, invoiceID)
 	if err != nil {
 		return err
@@ -60,10 +67,45 @@ func (o onlinePayments) Refund(ctx context.Context, companyID, invoiceID, paymen
 	if !slices.ContainsFunc(started, func(p connectors.PaymentIntent) bool { return p.ID == paymentID }) {
 		return ar.ErrInvoiceNotFound
 	}
+	// The same form sent twice asks once.
+	id, err := uuid.Parse(key)
+	if err != nil {
+		id = uuid.New()
+	}
 	_, err = o.svc.RequestPaymentRefund(ctx, connectors.PaymentRefundRequest{
 		CompanyID: companyID, PaymentIntentID: paymentID, ActorID: actorID, Amount: amount, Reason: reason,
-		RefundKey: fmt.Sprintf("refund-%d-%s", paymentID, uuid.NewString()[:13]),
+		RefundKey: fmt.Sprintf("refund-%d-%s", paymentID, id.String()[:13]),
 	})
+	return err
+}
+
+// Issues implements ar.OnlinePayments.
+func (o onlinePayments) Issues(ctx context.Context, companyID int64) ([]ar.OnlineIssue, error) {
+	open, err := o.issues.PaymentIssues(ctx, companyID)
+	issues := make([]ar.OnlineIssue, len(open))
+	for i, x := range open {
+		issues[i] = ar.OnlineIssue{ID: x.ID, Kind: x.Kind, Provider: x.Provider, Reference: x.Reference, Details: x.Details, Since: x.Since, Again: x.Kind == connectors.PaymentIssueNotBooked}
+		if x.SourceType == ar.OnlineSource {
+			issues[i].InvoiceID = x.SourceID
+		}
+	}
+	return issues, err
+}
+
+// Settle implements ar.OnlinePayments.
+func (o onlinePayments) Settle(ctx context.Context, companyID, issueID, actorID int64, note string) error {
+	return o.known(o.issues.SettlePaymentIssue(ctx, companyID, issueID, actorID, note))
+}
+
+// Again implements ar.OnlinePayments.
+func (o onlinePayments) Again(ctx context.Context, companyID, issueID, actorID int64) error {
+	return o.known(o.issues.RetryPaymentIssue(ctx, companyID, issueID, actorID))
+}
+
+func (onlinePayments) known(err error) error {
+	if errors.Is(err, connectors.ErrIssueNotFound) {
+		return ar.ErrNotFound
+	}
 	return err
 }
 

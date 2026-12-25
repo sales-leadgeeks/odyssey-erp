@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +53,20 @@ type OnlinePayment struct {
 	Refunded   float64 // or on its way back
 	StartedAt  time.Time
 	Refundable bool
+	Left       string // what can be refunded, as somebody would type it
+	RefundKey  string // of the form that refunds it
+}
+
+// OnlineIssue is something about an online payment that waits for a person.
+type OnlineIssue struct {
+	ID        int64
+	Kind      string
+	Provider  string
+	Reference string
+	InvoiceID int64 // zero for a payment that was not started here
+	Details   string
+	Since     time.Time
+	Again     bool // booking it can be tried again
 }
 
 // OnlinePayments lets customers pay invoices with a provider.
@@ -60,8 +75,13 @@ type OnlinePayments interface {
 	Of(ctx context.Context, companyID, invoiceID int64) ([]OnlinePayment, error)
 	// Start returns the page on which the customer pays what is open.
 	Start(ctx context.Context, companyID, wayID int64, invoice *ARInvoiceWithDetails) (string, error)
-	// Refund asks the provider to give money back; no amount means all that is left.
-	Refund(ctx context.Context, companyID, invoiceID, paymentID, actorID int64, amount, reason string) error
+	// Refund asks the provider to give money back, once for each key; no amount means all that is left.
+	Refund(ctx context.Context, companyID, invoiceID, paymentID, actorID int64, key, amount, reason string) error
+	// Issues are those that are open.
+	Issues(ctx context.Context, companyID int64) ([]OnlineIssue, error)
+	// Settle closes an issue that a person has dealt with, and Again books what could not be booked.
+	Settle(ctx context.Context, companyID, issueID, actorID int64, note string) error
+	Again(ctx context.Context, companyID, issueID, actorID int64) error
 }
 
 // onlineData returns what the page of an invoice says about payments with a provider.
@@ -120,8 +140,59 @@ func (h *Handler) refundOnlinePayment(w http.ResponseWriter, r *http.Request) {
 			}
 			amount = strconv.FormatFloat(value, 'f', 2, 64)
 		}
-		return h.online.Refund(r.Context(), companyID, invoice.ID, payment, userID, amount, reason)
+		return h.online.Refund(r.Context(), companyID, invoice.ID, payment, userID, r.PostFormValue("refund_key"), amount, reason)
 	})
+}
+
+// showOnlineIssues lists what waits for a person.
+func (h *Handler) showOnlineIssues(w http.ResponseWriter, r *http.Request) {
+	ident, ok := identity(r)
+	if !ok {
+		unauthorized(w)
+		return
+	}
+	if h.online == nil {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
+	issues, err := h.online.Issues(r.Context(), ident.CompanyID)
+	if err != nil {
+		h.logger.Error("list issues of online payments", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return
+	}
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		h.logger.Error("permissions for online payments", slog.Any("error", err))
+	}
+	h.render(w, r, "pages/ar/online_payments.html", map[string]any{"Issues": issues, "Edits": slices.Contains(granted, shared.PermFinanceAREdit)}, http.StatusOK)
+}
+
+// onIssue runs an action on an issue of the company and returns to the list.
+func (h *Handler) onIssue(done string, act func(r *http.Request, companyID, issueID, userID int64) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ident, ok := identity(r)
+		if !ok {
+			unauthorized(w)
+			return
+		}
+		id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+		if h.online == nil {
+			shared.WriteHTTPError(w, http.StatusNotFound, "")
+			return
+		}
+		err := act(r, ident.CompanyID, id, ident.UserID)
+		if errors.Is(err, ErrNotFound) {
+			shared.WriteHTTPError(w, http.StatusNotFound, "")
+			return
+		}
+		if err != nil {
+			h.logger.Warn("issue of an online payment", slog.Int64("issue_id", id), slog.Any("error", err))
+			h.redirectWithFlash(w, r, "/finance/ar/online-payments", "error", shared.UserSafeMessage(err))
+			return
+		}
+		h.redirectWithFlash(w, r, "/finance/ar/online-payments", "success", done)
+	}
 }
 
 // withInvoice runs an action on an invoice of the company and returns to its page.

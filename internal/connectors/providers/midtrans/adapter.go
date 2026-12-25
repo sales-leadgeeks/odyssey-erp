@@ -256,12 +256,29 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 	if conn == nil {
 		return nil, errors.New("midtrans: connection is required")
 	}
-	var notif WebhookNotification
-	if err := json.Unmarshal(payload, &notif); err != nil {
+	var sent WebhookNotification
+	if err := json.Unmarshal(payload, &sent); err != nil {
 		return nil, fmt.Errorf("midtrans: invalid webhook payload: %w", err)
 	}
-	if strings.TrimSpace(notif.OrderID) == "" || strings.TrimSpace(notif.TransactionStatus) == "" {
+	if strings.TrimSpace(sent.OrderID) == "" || strings.TrimSpace(sent.TransactionStatus) == "" {
 		return nil, errors.New("midtrans: webhook order_id and transaction_status are required")
+	}
+	// The signature covers the order, the code and the amount, and not the state or the refunds. So a notice only
+	// says that there is news; what it is, Midtrans is asked for.
+	creds, err := a.credentials(conn)
+	if err != nil {
+		return nil, err
+	}
+	notif, err := a.client(creds).GetTransactionStatus(ctx, sent.OrderID)
+	if errors.Is(err, connectors.ErrPaymentUnknown) {
+		a.logger.Info("Midtrans sent a notice about an order that it does not know", slog.Int64("connection_id", conn.ID))
+		return nil, nil // the test button of its dashboard
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", connectors.ErrProviderFailed, err)
+	}
+	if notif.OrderID != sent.OrderID {
+		return nil, fmt.Errorf("%w: midtrans answered about another order", connectors.ErrProviderFailed)
 	}
 
 	causationID := connectors.Header(headers, "X-Midtrans-Event-Id", "X-Provider-Event-Id")
@@ -297,8 +314,11 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 }
 
 func (n *WebhookNotification) refunded() bool {
-	status := strings.ToLower(strings.TrimSpace(n.TransactionStatus))
-	return status == "refund" || status == "partial_refund"
+	switch strings.ToLower(strings.TrimSpace(n.TransactionStatus)) {
+	case "refund", "partial_refund", "chargeback", "partial_chargeback":
+		return true
+	}
+	return false
 }
 
 // paidAt is when the money of a payment came, or zero: transaction_time is when the customer
@@ -351,6 +371,9 @@ func (n *WebhookNotification) refunds() []connectors.PaymentFacts {
 		if id == "" && refund.ID != 0 {
 			id = strconv.FormatInt(refund.ID, 10)
 		}
+		if id == "" { // a bank that takes money back names nothing
+			id = strings.ToLower(strings.TrimSpace(n.TransactionStatus)) + "-" + n.TransactionID
+		}
 		refunds[i] = connectors.PaymentFacts{Amount: refund.RefundAmount, Currency: n.currency(), ObjectID: n.TransactionID, RefundID: id, Reason: refund.Reason, Captured: n.GrossAmount, CapturedAt: n.paidAt()}
 		if at, err := parseTransactionTime(refund.CreatedAt); err == nil {
 			refunds[i].At = at
@@ -385,9 +408,9 @@ func (n *WebhookNotification) eventType() string {
 		return "payment.cancelled"
 	case "deny", "failure":
 		return "payment.failed"
-	case "partial_refund":
+	case "partial_refund", "partial_chargeback":
 		return "payment.partially_refunded"
-	case "refund":
+	case "refund", "chargeback":
 		return "payment.refunded"
 	default:
 		return "payment.unknown"

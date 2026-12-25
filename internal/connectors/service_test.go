@@ -68,6 +68,7 @@ type checkoutRepo struct {
 	input      connectors.PaymentIntentInput
 	updatedURL string
 	started    []connectors.PaymentIntent
+	failed     int // pages that could not be made
 }
 
 func (r *checkoutRepo) ListConnections(context.Context, int64) ([]connectors.Connection, error) {
@@ -93,6 +94,10 @@ func (r *checkoutRepo) EnqueueOutboxCommand(context.Context, connectors.OutboxEn
 func (r *checkoutRepo) SetCheckout(_ context.Context, _, _ int64, _, url string) error {
 	r.updatedURL = url
 	r.started = append(r.started, connectors.PaymentIntent{ID: 101, ConnectionID: r.input.ConnectionID, Status: connectors.PaymentStatusPending, CheckoutURL: url, Currency: r.input.Currency, Amount: r.input.Amount, CreatedAt: time.Now()})
+	return nil
+}
+func (r *checkoutRepo) CheckoutFailed(context.Context, int64, int64) error {
+	r.failed++
 	return nil
 }
 func (r *checkoutRepo) PaymentsOf(context.Context, int64, string, int64) ([]connectors.PaymentIntent, error) {

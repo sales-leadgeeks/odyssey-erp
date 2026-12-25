@@ -198,9 +198,9 @@ func (s *paymentAlertSink) AlertUnmatchedPayment(ctx context.Context, issue conn
 			RecipientID: recipientID,
 			DedupeKey:   fmt.Sprintf("payment-reconciliation:%d:%d:%s:%s:%d", issue.CompanyID, issue.ConnectionID, issue.ProviderReference, issue.IssueType, time.Now().UTC().Truncate(time.Hour).Unix()),
 			Type:        notifications.TypePaymentReconciliationUnmatched,
-			Title:       "Payment reconciliation requires review",
+			Title:       "Pembayaran online perlu ditindaklanjuti / An online payment needs attention",
 			Body:        fmt.Sprintf("Provider %s reported %q for payment %s; local status is %q. %s", issue.Provider, issue.ObservedStatus, issue.ProviderReference, issue.ExpectedStatus, issue.Details),
-			URL:         "/settings/integrations",
+			URL:         "/finance/ar/online-payments",
 		})
 		if err != nil {
 			failures = append(failures, err)
@@ -622,7 +622,7 @@ func main() {
 	qms.RegisterOutboxHandlers(outboxDispatcher, qmsService, cfg.WorkerSystemUserID, logger)
 
 	arService := newWorkerARService(pool, taxService, fxResolver)
-	ar.RegisterOutboxHandlers(outboxDispatcher, arService, cfg.WorkerSystemUserID, newWorkerReversal(pool, taxService, cfg.WorkerSystemUserID), logger)
+	ar.RegisterOutboxHandlers(outboxDispatcher, arService, cfg.WorkerSystemUserID, newOnlineBooks(pool, taxService, connectorsRepo, cfg.WorkerSystemUserID), logger)
 
 	// Marketplace order import is parked: created events stay in the outbox.
 	wireMarketplace(outboxDispatcher, logger)

@@ -23,6 +23,11 @@ type reconciliationStoreFake struct {
 	deadLetters []connectors.ConnectorDeadLetter
 	deadAlerted []int64
 	replayed    []int64
+	fresh       []connectors.PaymentReconciliationIssue // that nobody was told about
+}
+
+func (f *reconciliationStoreFake) IssuesToAlert(context.Context) ([]connectors.PaymentReconciliationIssue, error) {
+	return f.fresh, nil
 }
 
 func (f *reconciliationStoreFake) ListPaymentReconciliationCandidates(context.Context, int, time.Time) ([]connectors.PaymentReconciliationCandidate, error) {
