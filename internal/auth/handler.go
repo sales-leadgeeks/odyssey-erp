@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -78,7 +77,7 @@ type loginPageData struct {
 
 // wanted returns the page that somebody opened before they were asked to sign in, if it is one of ours.
 func wanted(page string) string {
-	if !shared.OwnPage(page) || strings.HasPrefix(page, "/auth/") {
+	if !shared.ReturnPage(page) {
 		return ""
 	}
 	return page

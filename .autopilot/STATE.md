@@ -1,16 +1,18 @@
 STATUS: RUNNING
 
-- **Iteration:** 4, begun on 2026-12-25 (the owner asked twice that day to fast-forward `main` and to continue with Phase 1).
-- **Branch:** `claude/gracious-wozniak-rbdyg5` (decision 1). `main` is fast-forwarded only when the owner asks; it was at the commit of this line. CI does not run for the branch: `ci.yml` triggers on `main`, `staging`, release branches and pull requests.
+- **Iteration:** 4 ended on 2026-12-26 (begun on 2026-12-25, when the owner asked twice to fast-forward `main` and to continue with Phase 1).
+- **Branch:** `claude/gracious-wozniak-rbdyg5` (decision 1). `main` is fast-forwarded only when the owner asks; it is at `367c757`, with CI green, and the branch is ahead of it. CI does not run for the branch: `ci.yml` triggers on `main`, `staging`, release branches and pull requests.
 - **Phase:** 1. Phase 0 is closed.
-- **In progress:** Q-14 to Q-16, manufacturing. Pages, planning, scheduling and signing are rebuilt on the server.
-- **Next:** the rest of Phase 1 in the backlog. The largest are F-75 (official templates for Coretax, high for filing), F-46 (till), F-65 and F-66 (payment providers), L-16 (freight postings), L-26 (forms that ask for numbers of rows), Q-34 (menu by permission) and S-05 (single sign-on, decision 49). Rest of Q-13 (pages for retention, legal holds and disposal) is open as well.
-- **Migrations:** the next free number is 000205. Those up to 000204 are on `main` and stay as they are. 000200 and 000202 to 000204 changed before they got there: a database that has an earlier version of them (it stood on this branch only) goes down to 000199 with its own files and up again.
-- **Last green gates:**
-  - At `5b95b2d`: unit tests, 778 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`, race tests of the packages that changed last, and `.autopilot/live.sh` (491, 673 and 762 route checks).
-  - At `f34bca2`: race tests of 25 packages, `pdf-release-check`, `production-build-check`, and on PostgreSQL 17 every integration suite and the migrations up, down to 000146 and up.
-- **Reviews of this iteration:** portal, closing by company, branches on entries, expense claims and settling them are approved. So are the warehouse with its migration (`5b95b2d`), the start pages and the payslips. Quality (`d653f3f`) and maintenance (`fec578c`) were reviewed for tenancy and permissions only.
-- **Not run on the latest commits:** an upgrade from 000124 with data; CI, until `main` has them.
+- **Done in iteration 4:** Q-14 to Q-16 manufacturing (`3465a6b` and its reviews), Q-34 menu (`c16b994`), L-16 (`26fa0fd`), F-65 and F-66 online payments (`738672b`, `bf21951`), F-79 calendar (`15def44`), F-48 statements (`63b1c0e`), F-46 till (`2ed55f0`, `6d0fe2d`), F-61, F-77 and F-81 (`c7b85d0`), Q-13 disposal (`00334a6`, `99be118`), F-68 (`be0b498`), F-75 Coretax (`b06fa7e`, `496a9df`), S-05 single sign-on (`d78af55`, `2e4a4a3`, `1df371b`), L-26 (`24207c4`), X-07 (`2d21e0d`), X-10 (`fef1f75`); the last answers to reviews are in `8ba27f5` and `0db11a8`.
+- **In progress:** nothing.
+- **Next:** the rest of Phase 1 in the backlog, all medium or low: F-73 (withholding with the invoice), F-78 with S-46 (unused money in foreign currencies), L-29 (lots on deliveries and at the till), F-55, F-59, F-72, L-27, L-28, Q-29, Q-30, Q-32, Q-33, Q-35, S-49, S-50. F-76, Q-24, Q-25 and S-48 belong to Phase 3. F-82 is blocked: it needs files of the tax office. Then Phase 2.
+- **Migrations:** the next free number is 000214. Those up to 000204 are on `main` and stay as they are. 000209, 000210 and 000212 changed after they were pushed to this branch: a database that has an earlier version of them goes down to 000208 with its own files and up again.
+- **Last green gates, at `0db11a8`:**
+  - unit tests, 832 integration tests (none skipped) on PostgreSQL 15 and again on 17, lint, `tenancy-check`, `docs-check`, `release-check`, race tests of the packages that changed last. `pdf-release-check`, `production-build-check` and race tests of 31 packages at `8ba27f5`. Migrations up, down to 000146 and up on PostgreSQL 17 at `24207c4`; none came after it.
+  - `.autopilot/live.sh`: 491, 703 and 795 route checks under the three profiles.
+  - Upgrade, at `24207c4`: a database of `5ed11da`, whose schema ends at 000124, with its seed and 4,000 invoices more, went up to 000213; the server of today opened 256 pages on it without an error.
+- **Reviews of this iteration:** every migration, and everything about the ledger, tax, payments, stock, tenancy and sign-in, was reviewed by fresh subagents, sign-in and disposal several times; what had to be fixed is fixed. The last two confirmations (`8ba27f5`, `0db11a8`) are approved; the commit of this line adds the two small points of the second.
+- **Not run:** CI, until `main` has the commits; the production image (below); Firefox, Safari and a real identity provider for single sign-on; the official template of Coretax.
 - **Disk:** the Go build cache grows to 49 GB within an iteration and fills the disk (twice so far). `find ~/.cache/go-build -type f -mmin +120 -delete` is safe while tests run.
 - **Environment:** `bash .autopilot/setup.sh && source ~/.odyssey-auto/env.sh`. The host exports AWS credentials; `env.sh` unsets them, never use them.
 - **Not possible here:** building the production image. Its `apk` step needs `dl-cdn.alpinelinux.org`, which the network refuses. The Compose wiring was tried with the same binaries in another base image.

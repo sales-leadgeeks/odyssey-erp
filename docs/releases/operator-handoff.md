@@ -112,6 +112,13 @@ the document number of a buyer with a tax number. Then import a file with one in
 sending more. Follow [Coretax schema validation](../guides/tax-staff-coretax-validation.md). For returns
 and withholding slips the official templates are needed first (backlog F-82).
 
+## Single sign-on
+
+It was tried with a small provider of our own, also in a browser, and not with a real one. Register the
+application with the provider of one company, link one account, and see that a second company for that
+person ends the session. The steps are in [Sign-in](../guides/sign-in.md#single-sign-on). The provider has
+to know one redirect address only, the one that the page shows.
+
 ## To confirm by the owner
 
 `.autopilot/DECISIONS.md` lists every decision that was made without the owner. Those marked
@@ -171,3 +178,6 @@ and withholding slips the official templates are needed first (backlog F-82).
 - Tax is withheld from suppliers with the payment, on the amount without VAT, and at the exchange
   rate of the payment date (decisions 81 and 82). Tax of foreign invoices is reported at the rate
   of the invoice (decision 79). The tax adviser has to agree before the first period is locked.
+- A session that began at an identity provider lasts 12 hours, because the provider does not say when somebody
+  leaves (decision 120). People who work in several companies cannot use single sign-on.
+- Invoices without VAT need no number of Coretax, and do not keep a tax period open (decision 121).

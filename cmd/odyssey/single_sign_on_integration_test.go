@@ -455,10 +455,12 @@ func TestSigningInLeadsToThePageThatWasOpened(t *testing.T) {
 	wrong := visitor.do(http.MethodPost, "/auth/login", url.Values{"email": {f.email("ann")}, "password": {"wrong"}, "open": {"/finance/ar/invoices/7"}}, nil)
 	require.Contains(t, wrong.Body.String(), `name="open" value="/finance/ar/invoices/7"`, "also after a mistake")
 	require.Equal(t, "/finance/ar/invoices/7?x=1", enter("/finance/ar/invoices/7?x=1"))
-	for _, elsewhere := range []string{"", "//evil.test", `/\evil.test`, "https://evil.test/", "/\t/evil.test", "javascript:alert(1)", "/auth/logout", " /x"} {
+	for _, elsewhere := range []string{"", "//evil.test", `/\evil.test`, "https://evil.test/", "/\t/evil.test", "javascript:alert(1)", "/auth/logout", " /x", "/x/../auth/login#invitation=T", "/./auth/logout", "/?x=1"} {
 		require.Equal(t, "/", enter(elsewhere), elsewhere)
 	}
 	require.NotContains(t, visitor.do(http.MethodGet, "/auth/login?open="+url.QueryEscape("//evil.test"), nil, html).Body.String(), "evil.test")
+
+	require.Equal(t, "/auth/login", visitor.do(http.MethodGet, "/auth/mfa/setup?code=SECRET", nil, html).Header().Get("Location"), "what a provider sends back stays out of the address")
 
 	c := f.signIn("ann")
 	c.csrf = csrfInput.FindStringSubmatch(show(t, c, "/auth/mfa/setup"))[1]
