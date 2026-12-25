@@ -365,13 +365,18 @@ func TestEveryCompanyUsesTheSharedCalendar(t *testing.T) {
 // taxed gives a company everything that tax documents need.
 func (f *httpSuite) taxed(company, user int64) {
 	f.t.Helper()
-	version := f.id(`INSERT INTO tax_rule_versions(rule_kind,version_code,effective_from,source_url,source_checksum,reviewed_by,reviewed_at,created_by) VALUES('VAT',$1,'2020-01-01','x','x',$2,NOW(),$2) RETURNING id`, "V"+f.suffix, user)
+	version := f.id(`SELECT COALESCE(MAX(id),0) FROM tax_rule_versions WHERE rule_kind='VAT'`) // of another test
+	if version == 0 {
+		version = f.id(`INSERT INTO tax_rule_versions(rule_kind,version_code,effective_from,source_url,source_checksum,reviewed_by,reviewed_at,created_by) VALUES('VAT',$1,'2020-01-01','x','x',$2,NOW(),$2) RETURNING id`, "V"+f.suffix, user)
+		for _, kind := range []string{"VAT_OUTPUT", "VAT_INPUT"} {
+			f.exec(`INSERT INTO tax_codes(rule_version_id,code,name,tax_kind) VALUES($1,$2,$2,$2)`, version, kind)
+		}
+	}
 	f.exec(`UPDATE customers SET tax_id='01.234' WHERE company_id=$1`, company)
 	f.exec(`UPDATE suppliers SET tax_id='05.678' WHERE company_id=$1`, company)
 	f.exec(`INSERT INTO company_tax_identities(company_id,legal_name,npwp,nitku,registered_address,effective_from,created_by) VALUES($1,'x','1','1','x','2020-01-01',$2)`, company, user)
-	f.exec(`INSERT INTO tax_invoice_number_ranges(company_id,prefix,range_start,range_end,next_number,effective_from,created_by) VALUES($1,'010.',1,999,1,'2020-01-01',$2)`, company, user)
+	f.exec(`INSERT INTO tax_invoice_number_ranges(company_id,prefix,range_start,range_end,next_number,effective_from,created_by) VALUES($1,'010.'||$1::bigint||'.',1,999,1,'2020-01-01',$2)`, company, user)
 	for _, kind := range []string{"VAT_OUTPUT", "VAT_INPUT"} {
-		f.exec(`INSERT INTO tax_codes(rule_version_id,code,name,tax_kind) VALUES($1,$2,$2,$2)`, version, kind)
 		account := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','LIABILITY') RETURNING id`, kind[4:]+f.suffix[8:])
 		f.exec(`INSERT INTO tax_account_mappings(company_id,category,account_id,effective_from,created_by) VALUES($1,$2,$3,'2020-01-01',$4)`, company, kind, account, user)
 	}

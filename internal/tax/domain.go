@@ -58,6 +58,7 @@ type RecapLine struct {
 	DocumentCount                      int
 	TaxableBase, TaxAmount, GLAmount   Money
 	Difference                         Money
+	Other                              Money // movements of the account that no document made
 }
 
 type Period struct {

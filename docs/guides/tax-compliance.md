@@ -35,15 +35,22 @@ Before posting taxable documents, configure:
 ## Document and ledger lifecycle
 
 Posting an AR/AP invoice snapshots posted source totals, counterparty tax ID,
-the exact effective rule version, DPP, PPN, and source hash. Posted credit/debit
+the exact effective rule version, DPP, PPN, and source hash. Amounts are in whole
+rupiah; those of an invoice in a foreign currency, and of its notes, are converted
+at the rate that the invoice was posted with. A company whose base currency is not
+the rupiah gets no tax document for a foreign invoice. Posted credit/debit
 notes use a negative ledger sign. AP withholding is recognized at the configured
 invoice or payment event; partial payments prorate the invoice DPP and round to
 the rupiah.
 
 Tax documents, withholding records, ledger rows, correction events, and export
 records reject update/delete operations in PostgreSQL. Cancellation and
-replacement append an event and a reversing ledger row. The original record is
-never rewritten. Reversing a supplier payment takes back what was withheld with
+replacement append an event and a reversing ledger row, dated today like the
+journal; both that tax period and the original one have to be open. The original
+record is never rewritten. Migration `000187` corrected documents of foreign
+invoices that had been recorded with their amounts as if they were rupiah, by a
+row in `tax_document_corrections` and a second ledger entry; those in locked
+periods stay, and its header has the query that lists them. Reversing a supplier payment takes back what was withheld with
 it, in the tax period of that day. Duplicate source documents and faktur numbers are prevented by
 unique constraints.
 
@@ -57,8 +64,12 @@ keys and never read editable browser totals.
 ## Reconciliation, locking, and export
 
 The monthly recap groups each tax category by its effective mapped GL account.
-The tax period cannot lock while any category differs from posted GL activity by
-even one rupiah. Once locked, database triggers reject new documents,
+It compares the tax ledger with the journals of the same kind of documents, each
+rounded to the rupiah, because the general ledger has cents. What else moved the
+account, such as a payment to the tax office, a sale at the till or a manual
+journal, is shown as "Other movements" and does not count. The tax period cannot
+lock while any category differs by even one rupiah, or while a posted document has
+no tax record. Once locked, database triggers reject new documents,
 withholding, or ledger rows for that period.
 
 Coretax XML generation is a POST action and requires `tax.report.export`. The output stores schema

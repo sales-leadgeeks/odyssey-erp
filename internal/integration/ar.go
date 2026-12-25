@@ -3,7 +3,6 @@ package integration
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,8 +36,15 @@ func (h *Hooks) CreateARPostingJournalTx(ctx context.Context, tx pgx.Tx, invoice
 	if err != nil {
 		return err
 	}
-	d, rate := arInvoiceDocument(invoice.ID, invoice.Number), baseRate(invoice)
-	total, taxAmount := round2(invoice.Total*rate), round2(invoice.TaxAmount*rate)
+	d := arInvoiceDocument(invoice.ID, invoice.Number)
+	total, err := inBase(invoice.Total, invoice)
+	if err != nil {
+		return err
+	}
+	taxAmount, err := inBase(invoice.TaxAmount, invoice)
+	if err != nil {
+		return err
+	}
 	lines := []journals.PostingLineInput{{AccountID: receivable, Debit: total}, {AccountID: revenue, Credit: round2(total - taxAmount)}}
 	if taxAmount > 0 {
 		tax, err := h.resolveAccount(ctx, "AR", "ar.invoice.tax")
@@ -54,16 +60,22 @@ func (h *Hooks) CreateARPostingJournalTx(ctx context.Context, tx pgx.Tx, invoice
 	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: postingDate, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: pointerValue(invoice.PostedBy), Lines: lines})
 }
 
-// baseRate converts the amounts of an invoice to the base currency at the rate
-// it was posted with.
-func baseRate(invoice *ar.ARInvoice) float64 {
-	if invoice == nil || invoice.Total == 0 {
-		return 1
+// inBase converts an amount of an invoice, or of a credit note for it, to the base currency at
+// the rate that the invoice was posted with. Tax documents do the same.
+func inBase(amount float64, invoice *ar.ARInvoice) (float64, error) {
+	part, err := fx.FromLegacyFloat(amount, 4)
+	if err != nil {
+		return 0, err
 	}
-	if base, err := strconv.ParseFloat(invoice.BaseAmount.String(), 64); err == nil && base > 0 {
-		return base / invoice.Total
+	whole, err := fx.FromLegacyFloat(invoice.Total, 2)
+	if err != nil {
+		return 0, err
 	}
-	return 1
+	base, err := fx.ParseDecimal(invoice.BaseAmount.String())
+	if err != nil || base.Cmp(fx.MustDecimal("0")) <= 0 {
+		base = whole // posted before amounts had a rate
+	}
+	return fx.Share(part, whole, base).Float64(), nil
 }
 
 // ReverseARInvoiceJournalTx takes back the journal of a voided invoice.
@@ -94,18 +106,13 @@ func (h *Hooks) CreateARCreditNoteJournalTx(ctx context.Context, tx pgx.Tx, note
 	if err != nil {
 		return err
 	}
-	rate := baseRate(invoice)
-	total, taxAmount := round2(note.Total*rate), round2(note.TaxAmount*rate)
-	if base, err := fx.ParseDecimal(invoice.BaseAmount.String()); err == nil && !base.IsZero() {
-		part, err := fx.FromLegacyFloat(note.Total, 2)
-		if err != nil {
-			return err
-		}
-		whole, err := fx.FromLegacyFloat(invoice.Total, 2)
-		if err != nil {
-			return err
-		}
-		total = fx.Share(part, whole, base).Float64() // as fx.TakeLeftover values it
+	total, err := inBase(note.Total, invoice)
+	if err != nil {
+		return err
+	}
+	taxAmount, err := inBase(note.TaxAmount, invoice)
+	if err != nil {
+		return err
 	}
 	leftover, err := leftoverOf(ctx, tx, fx.ARCreditNote, note.ID, invoice.ID)
 	if err != nil {
