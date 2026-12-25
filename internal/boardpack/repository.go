@@ -192,7 +192,7 @@ func (r *Repository) ListRecentPeriods(ctx context.Context, companyID int64, lim
 		limit = 36
 	}
 	rows, err := r.queries.ListRecentPeriods(ctx, sqlc.ListRecentPeriodsParams{
-		CompanyID: pgtype.Int8{Int64: companyID, Valid: true},
+		CompanyID: companyID,
 		PageLimit: int32(limit),
 	})
 	if err != nil {

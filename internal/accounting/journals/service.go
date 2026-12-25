@@ -25,7 +25,8 @@ type TransactionalAuditPort interface {
 }
 
 type PeriodGuard interface {
-	EnsurePeriodOpenForPosting(ctx context.Context, periodID int64) error
+	// The companies are those whose books the entry is in.
+	EnsurePeriodOpenForPosting(ctx context.Context, periodID int64, companies []int64) error
 }
 
 type Service struct {
@@ -64,7 +65,7 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 	// would need a second connection while holding the first, and posts at the
 	// same moment would wait for each other. The locked row below decides again.
 	if s.guard != nil {
-		if err := s.guard.EnsurePeriodOpenForPosting(ctx, input.PeriodID); err != nil {
+		if err := s.guard.EnsurePeriodOpenForPosting(ctx, input.PeriodID, input.books()); err != nil {
 			if errors.Is(err, closepkg.ErrPeriodHardClosed) {
 				return JournalEntry{}, shared.ErrPeriodLocked
 			}
@@ -89,7 +90,7 @@ func (s *Service) PostJournal(ctx context.Context, input PostingInput) (JournalE
 		}
 	}
 	post := func(ctx context.Context, tx TxRepository) error {
-		period, err := tx.GetPeriodForUpdate(ctx, input.PeriodID)
+		period, err := tx.GetPeriodForUpdate(ctx, input.PeriodID, input.books())
 		if err != nil {
 			return err
 		}
@@ -206,7 +207,7 @@ func (s *Service) PostJournalInTx(ctx context.Context, dbtx pgx.Tx, input Postin
 	var entry JournalEntry
 	err := pgx.BeginFunc(ctx, dbtx, func(savepoint pgx.Tx) error {
 		tx := factory.TxRepositoryFor(savepoint)
-		period, err := tx.GetPeriodForUpdate(ctx, input.PeriodID)
+		period, err := tx.GetPeriodForUpdate(ctx, input.PeriodID, input.books())
 		if err != nil {
 			return err
 		}
@@ -367,14 +368,14 @@ func loadForCompany(ctx context.Context, tx TxRepository, entryID, companyID int
 // ensureOpenInTx asks the period guard on the connection of the transaction
 // where both support it. Another connection from the pool, taken while holding
 // this one, lets simultaneous reversals wait for each other.
-func (s *Service) ensureOpenInTx(ctx context.Context, tx TxRepository, periodID int64) error {
+func (s *Service) ensureOpenInTx(ctx context.Context, tx TxRepository, periodID int64, companies []int64) error {
 	guard, ok := s.guard.(interface {
-		EnsurePeriodOpenForPostingTx(ctx context.Context, tx pgx.Tx, ledgerPeriodID int64) error
+		EnsurePeriodOpenForPostingTx(ctx context.Context, tx pgx.Tx, ledgerPeriodID int64, companies []int64) error
 	})
 	if provider, hasTx := tx.(txProvider); ok && hasTx {
-		return guard.EnsurePeriodOpenForPostingTx(ctx, provider.Tx(), periodID)
+		return guard.EnsurePeriodOpenForPostingTx(ctx, provider.Tx(), periodID, companies)
 	}
-	return s.guard.EnsurePeriodOpenForPosting(ctx, periodID)
+	return s.guard.EnsurePeriodOpenForPosting(ctx, periodID, companies)
 }
 
 // recordAuditInTx writes the audit row in the caller's transaction when both
@@ -446,7 +447,7 @@ func (s *Service) VoidJournal(ctx context.Context, input VoidInput) (JournalEntr
 		if err != nil {
 			return err
 		}
-		period, err := tx.GetPeriodForUpdate(ctx, current.PeriodID)
+		period, err := tx.GetPeriodForUpdate(ctx, current.PeriodID, []int64{input.CompanyID})
 		if err != nil {
 			return err
 		}
@@ -524,7 +525,7 @@ func (s *Service) ReverseJournal(ctx context.Context, input ReverseInput) (Journ
 		if original.SourceModule != manualSourceModule {
 			return shared.ErrInvalidSource
 		}
-		period, err := tx.GetPeriodForUpdate(ctx, original.PeriodID)
+		period, err := tx.GetPeriodForUpdate(ctx, original.PeriodID, []int64{input.CompanyID})
 		if err != nil {
 			return err
 		}
@@ -551,13 +552,13 @@ func (s *Service) ReverseJournal(ctx context.Context, input ReverseInput) (Journ
 			if period.Status == periods.PeriodStatusLocked && !input.Override {
 				return shared.ErrPeriodLocked
 			}
-			next, err := tx.GetNextOpenPeriodAfter(ctx, period.EndDate.AddDate(0, 0, 1))
+			next, err := tx.GetNextOpenPeriodAfter(ctx, input.CompanyID, period.EndDate.AddDate(0, 0, 1))
 			if err != nil {
 				return err
 			}
 			// GetNextOpenPeriodAfter takes no lock: lock the target and
 			// re-check that it is still OPEN.
-			locked, err := tx.GetPeriodForUpdate(ctx, next.ID)
+			locked, err := tx.GetPeriodForUpdate(ctx, next.ID, []int64{input.CompanyID})
 			if err != nil {
 				return err
 			}
@@ -574,7 +575,7 @@ func (s *Service) ReverseJournal(ctx context.Context, input ReverseInput) (Journ
 			return shared.ErrDateOutOfRange
 		}
 		if s.guard != nil {
-			if err := s.ensureOpenInTx(ctx, tx, targetPeriod.ID); err != nil {
+			if err := s.ensureOpenInTx(ctx, tx, targetPeriod.ID, []int64{input.CompanyID}); err != nil {
 				if errors.Is(err, closepkg.ErrPeriodHardClosed) {
 					return shared.ErrPeriodLocked
 				}

@@ -846,7 +846,7 @@ type AccountingBudget struct {
 type AccountingPeriod struct {
 	ID           int64                  `json:"id"`
 	PeriodID     int64                  `json:"period_id"`
-	CompanyID    pgtype.Int8            `json:"company_id"`
+	CompanyID    int64                  `json:"company_id"`
 	Name         string                 `json:"name"`
 	StartDate    pgtype.Date            `json:"start_date"`
 	EndDate      pgtype.Date            `json:"end_date"`

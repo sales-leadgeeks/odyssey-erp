@@ -79,10 +79,10 @@ GROUP BY acc.code, acc.name;
 SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
 FROM accounting_periods ap WHERE ap.id = $1;
 
--- The calendar is shared: a ledger period is unique by its dates, whichever
--- company created it. Amounts are filtered by company when aggregated.
 -- name: VarListPeriods :many
-SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
-FROM accounting_periods ap
-ORDER BY ap.start_date DESC, ap.id DESC
+-- The months of a company, and those of the ledger that it does not keep, from whoever does. Amounts are
+-- filtered by company when aggregated.
+SELECT DISTINCT ON (ap.start_date, ap.period_id) ap.id, ap.period_id, p.code::text AS name, ap.start_date, ap.end_date
+FROM accounting_periods ap JOIN periods p ON p.id = ap.period_id
+ORDER BY ap.start_date DESC, ap.period_id, ap.company_id <> @company_id, ap.id
 LIMIT 120;

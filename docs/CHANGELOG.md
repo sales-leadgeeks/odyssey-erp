@@ -173,14 +173,25 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   needs the accounts for work in progress and stock that completion needed before.
 - With `APP_BASE_URL` set, `POST /portal/admin/invitations` mails the invitation and no longer
   returns its token.
+- Stop the web application and the worker before migrating, and start the new release afterwards.
+  Migrations `000199` and `000200` correct data that the release before would go on writing the old way.
+- Every company closes its own months (`000200`, see the
+  [period policy](reference/period-policy.md)). A month that one company had closed for good was locked
+  for everybody and stays so for the companies that exist now; one that was closed provisionally is
+  open again for the others.
 - Migration `000199` corrects clock times of attendance that were entered by hand, and the last day
   of delegations: they were stored seven hours late. Times from CSV files without a time zone were
   too, but cannot be told from right ones; the file has a query to find the imports and a statement
-  to correct one. Due times of CRM activities were typed the same way and are not changed: they
+  to correct one. `/portal/employee/attendance` answers with the right moment now, `01:30Z` for 08:30. Due times of CRM activities were typed the same way and are not changed: they
   show seven hours later than they were typed, which is when their reminders went out.
 
 ### Fixed
 
+- Only one company could keep an accounting month, and its close locked the books of all others.
+- A nightly check finds journal entries that do not balance, have no lines, belong to two companies,
+  or lie outside their month or after its close; it tells those who close the periods, and a month
+  with such entries is not closed for good. The job of that name only wrote a line to the log. Two
+  jobs that did nothing (`inventory:revaluation`, `procurement:reindex`) are gone.
 - `/portal/app` shows customers, suppliers and employees their own papers, requests for
   quotation, messages and documents. It showed an invented person, invented requests and an
   invented conversation, and most data had no page. Staff invite people, answer messages and

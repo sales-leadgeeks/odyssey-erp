@@ -38,7 +38,11 @@ func (h *Hooks) CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 	if h == nil || invoice == nil {
 		return nil
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, payment.PaidAt)
+	company, err := h.companyOf(ctx, tx, ownerOfARInvoice, allocation.InvoiceID)
+	if err != nil {
+		return err
+	}
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, payment.PaidAt)
 	if err != nil {
 		return err
 	}
@@ -81,10 +85,6 @@ func (h *Hooks) CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 		amount := zero.Sub(difference)
 		lines = append(lines, journals.PostingLineInput{AccountID: loss, DebitDecimal: amount}, journals.PostingLineInput{AccountID: arAccount, CreditDecimal: amount})
 	}
-	company, err := h.companyOf(ctx, tx, ownerOfARInvoice, allocation.InvoiceID)
-	if err != nil {
-		return err
-	}
 	key := fx.PaymentFXSourceKey("AR", payment.ID, allocation.InvoiceID)
 	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: payment.PaidAt, SourceModule: "AR.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AR realized FX %s", payment.Number), Lines: lines})
 }
@@ -94,7 +94,11 @@ func (h *Hooks) CreateAPRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 	if h == nil || invoice == nil {
 		return nil
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, payment.PaidAt)
+	company, err := h.companyOf(ctx, tx, ownerOfAPInvoice, allocation.InvoiceID)
+	if err != nil {
+		return err
+	}
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, payment.PaidAt)
 	if err != nil {
 		return err
 	}
@@ -137,10 +141,6 @@ func (h *Hooks) CreateAPRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 	} else {
 		amount := zero.Sub(difference)
 		lines = append(lines, journals.PostingLineInput{AccountID: apAccount, DebitDecimal: amount}, journals.PostingLineInput{AccountID: gain, CreditDecimal: amount})
-	}
-	company, err := h.companyOf(ctx, tx, ownerOfAPInvoice, allocation.InvoiceID)
-	if err != nil {
-		return err
 	}
 	key := fx.PaymentFXSourceKey("AP", payment.ID, allocation.InvoiceID)
 	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: payment.PaidAt, SourceModule: "AP.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AP Payment FX %s", payment.Number), Lines: lines})

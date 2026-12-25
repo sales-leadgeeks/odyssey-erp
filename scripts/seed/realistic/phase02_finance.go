@@ -152,8 +152,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			err = tx.QueryRow(ctx, `
 				INSERT INTO accounting_periods (period_id, company_id, name, start_date, end_date, status, created_at, updated_at)
 				VALUES ($1, $2, $3, $4, $5, 'OPEN', NOW(), NOW())
-				ON CONFLICT (period_id) DO UPDATE SET
-					company_id = EXCLUDED.company_id,
+				ON CONFLICT (period_id, company_id) DO UPDATE SET
 					name = EXCLUDED.name,
 					start_date = EXCLUDED.start_date,
 					end_date = EXCLUDED.end_date,

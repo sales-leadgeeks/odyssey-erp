@@ -106,9 +106,10 @@ FROM accounting_periods ap
 WHERE ap.id = $1;
 
 -- name: ElimListRecentPeriods :many
-SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
-FROM accounting_periods ap
-ORDER BY ap.start_date DESC
+-- An elimination is between companies, so each month once, whoever keeps it.
+SELECT DISTINCT ON (ap.start_date, ap.period_id) ap.id, ap.period_id, p.code::text AS name, ap.start_date, ap.end_date
+FROM accounting_periods ap JOIN periods p ON p.id = ap.period_id
+ORDER BY ap.start_date DESC, ap.period_id, ap.id
 LIMIT $1;
 
 -- name: ElimOneCurrency :one

@@ -186,8 +186,8 @@ func (r *Repository) AggregateBalances(ctx context.Context, accountingPeriodID, 
 }
 
 // ListPeriods returns the periods that can be compared, newest first.
-func (r *Repository) ListPeriods(ctx context.Context) ([]PeriodView, error) {
-	rows, err := r.queries.VarListPeriods(ctx)
+func (r *Repository) ListPeriods(ctx context.Context, companyID int64) ([]PeriodView, error) {
+	rows, err := r.queries.VarListPeriods(ctx, companyID)
 	if err != nil {
 		return nil, err
 	}

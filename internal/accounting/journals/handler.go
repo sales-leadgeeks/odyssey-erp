@@ -172,10 +172,9 @@ func formAmount(raw string) (fx.Decimal, error) {
 
 // The choices a company has on a manual journal. Accounts without a company are
 // shared; departments and cost centers always have one. Every company posts
-// into the same calendar: a ledger period is unique by its dates, so the ones
-// another company created are the only ones there are.
+// into the same months of the ledger and closes them by itself.
 const (
-	journalPeriodsSQL     = `SELECT p.id,p.code,p.code FROM periods p WHERE p.status='OPEN' AND $1::bigint > 0`
+	journalPeriodsSQL     = `SELECT p.id,p.code,p.code FROM periods p WHERE ledger_period_status(p.id,ARRAY[$1::bigint])='OPEN'`
 	journalAccountsSQL    = `SELECT a.id,a.code,a.name FROM accounts a WHERE a.is_active AND (a.company_id=$1 OR a.company_id IS NULL)`
 	journalDepartmentsSQL = `SELECT d.id,d.code,d.name FROM departments d WHERE d.is_active AND d.company_id=$1`
 	journalCentersSQL     = `SELECT c.id,c.code,c.name FROM cost_centers c WHERE c.is_active AND c.company_id=$1`

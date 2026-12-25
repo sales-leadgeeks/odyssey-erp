@@ -53,9 +53,9 @@ func (r *Repository) BankAccounts(ctx context.Context, companyID int64) ([]BankA
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[BankAccount])
 }
 
-// openPeriod returns the accounting period that a day can be posted to.
-func openPeriod(ctx context.Context, q rowQuerier, day time.Time) (id int64, err error) {
-	err = q.QueryRow(ctx, `SELECT p.id FROM periods p WHERE p.start_date<=$1::date AND p.end_date>=$1::date AND p.status='OPEN' AND NOT EXISTS (SELECT 1 FROM accounting_periods ap WHERE ap.period_id=p.id AND ap.status='HARD_CLOSED') ORDER BY p.id DESC LIMIT 1`, day).Scan(&id)
+// openPeriod returns the accounting period that a company can post a day to.
+func openPeriod(ctx context.Context, q rowQuerier, companyID int64, day time.Time) (id int64, err error) {
+	err = q.QueryRow(ctx, `SELECT p.id FROM periods p WHERE p.start_date<=$1::date AND p.end_date>=$1::date AND ledger_period_status(p.id,ARRAY[$2::bigint])='OPEN' ORDER BY p.id DESC LIMIT 1`, day, companyID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = invalid("Tidak ada periode akuntansi yang terbuka untuk "+day.Format(time.DateOnly), "No accounting period is open for "+day.Format(time.DateOnly))
 	}
@@ -113,7 +113,7 @@ func (r *Repository) Pay(ctx context.Context, companyID, actorID, runID, bankAcc
 		case payable == 0:
 			return invalid("Jurnal penggajian ini memakai akun utang gaji lain daripada pengaturan sekarang; pilih kembali akun itu di pengaturan, catat pembayarannya, lalu ubah lagi", "The journal of this payroll used another account for payroll payable than the settings name now; choose that one again in the settings, record the payment, and change it back")
 		}
-		period, err := openPeriod(ctx, tx, day)
+		period, err := openPeriod(ctx, tx, companyID, day)
 		if err != nil {
 			return err
 		}
@@ -176,7 +176,7 @@ func (r *Repository) UndoPayment(ctx context.Context, companyID, actorID, runID 
 
 // takeBack reverses the journal of a document on a day.
 func takeBack(ctx context.Context, tx pgx.Tx, ledger JournalPoster, companyID, actorID int64, day time.Time, module string, source uuid.UUID, memo string) error {
-	period, err := openPeriod(ctx, tx, day)
+	period, err := openPeriod(ctx, tx, companyID, day)
 	if err != nil {
 		return err
 	}

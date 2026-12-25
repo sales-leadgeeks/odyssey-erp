@@ -365,11 +365,10 @@ type Entry struct {
 	From, To               int64 // of a transfer
 }
 
-// OpenPeriod returns the open ledger period of a date. All companies share one calendar,
-// whose rows only one of them can own.
+// OpenPeriod returns the ledger period of a date, unless the company has closed it or nobody keeps it.
 func OpenPeriod(ctx context.Context, db querier, company int64, date time.Time) (int64, error) {
 	var period int64
-	err := db.QueryRow(ctx, `SELECT period_id FROM accounting_periods WHERE start_date<=$2 AND end_date>=$2 AND status='OPEN' ORDER BY (company_id IS NOT DISTINCT FROM $1) DESC,id DESC LIMIT 1`, company, date).Scan(&period)
+	err := db.QueryRow(ctx, `SELECT p.id FROM periods p WHERE p.start_date<=$2 AND p.end_date>=$2 AND ledger_period_status(p.id,ARRAY[$1::bigint])='OPEN' AND ledger_period_kept(p.id) ORDER BY p.id DESC LIMIT 1`, company, date).Scan(&period)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, accountingshared.ErrInvalidPeriod
 	}

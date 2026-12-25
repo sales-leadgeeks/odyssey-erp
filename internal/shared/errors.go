@@ -121,6 +121,16 @@ func UserSafeMessage(err error) string {
 	return "An unexpected error occurred. Please try again."
 }
 
+// UserMessage is the text to show for err: that of a *ValidationError, which is written for users, or
+// UserSafeMessage for anything else.
+func UserMessage(err error) string {
+	var invalid *ValidationError
+	if errors.As(err, &invalid) {
+		return invalid.Error()
+	}
+	return UserSafeMessage(err)
+}
+
 // UserSafeMessageWithLog returns a user-friendly message and logs the actual error.
 // Use this in handlers to both log the real error and return a safe message.
 //

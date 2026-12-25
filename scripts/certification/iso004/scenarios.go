@@ -628,8 +628,6 @@ type workerPayload struct {
 var workerPayloads = []workerPayload{
 	{jobs.TaskTypeSendEmail, reflect.TypeOf(jobs.SendEmailPayload{}), "jobs/tasks.go:154"},
 	{jobs.TypeEmailDelivery, reflect.TypeOf(jobs.EmailDeliveryPayload{}), "jobs/email_task.go:18"},
-	{jobs.TaskInventoryRevaluation, reflect.TypeOf(jobs.InventoryRevaluationPayload{}), "jobs/inventory_reval.go:18"},
-	{jobs.TaskProcurementReindex, reflect.TypeOf(jobs.ProcurementReindexPayload{}), "jobs/procure_reindex.go:17"},
 	{jobs.TaskFXDailyRates, reflect.TypeOf(jobs.FXDailyRatesPayload{}), "jobs/fx_daily_rates.go:23"},
 	{jobs.TaskBIExport, reflect.TypeOf(jobs.BIExportPayload{}), "jobs/bi_export.go:18"},
 	{jobs.TaskAnalyticsInsightsWarmup, reflect.TypeOf(jobs.InsightsWarmupPayload{}), "jobs/tasks.go:196"},
@@ -646,6 +644,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TypeSalesOrderEmail, reflect.TypeOf(jobs.SalesOrderEmailPayload{}), "jobs/sales_order_email_task.go:22"},
 	{jobs.TypeDocumentEmail, reflect.TypeOf(jobs.DocumentEmailPayload{}), "jobs/document_email_task.go:29"},
 	{jobs.TypeOverdueInvoicesScan, nil, "jobs/scheduler.go:18"},
+	{jobs.TaskLedgerIntegrity, nil, "jobs/gl_integrity.go:15"},
 	{jobs.TypeReportScheduleScan, nil, "jobs/report_schedule.go:18"},
 	{jobs.TaskFixedAssetDepreciation, nil, "jobs/fixed_assets.go:10"},
 	{jobs.TaskPayrollPayslipDispatch, nil, "jobs/tasks.go:30"},

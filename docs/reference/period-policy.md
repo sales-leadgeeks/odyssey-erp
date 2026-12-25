@@ -1,57 +1,61 @@
 # Accounting Period Policy
 
-Status: Finalised
+How months are kept, closed and reopened. The code is in `internal/close`; the pages are
+`/accounting/periods` and `/close-runs/{id}`, for `finance.period.close`.
 
-This policy defines lifecycle management, permissions, and audit requirements for accounting periods in Odyssey ERP.
+## One calendar, closed by each company
 
-## Period Lifecycle
-1. **Draft (implicit)** – Period record created via UI/API but not yet opened. Validated for non-overlap and chronological order.
-2. **OPEN** – Default operational state. Journal postings and reversals allowed. System ensures journal dates fall within `start_date` and `end_date`.
-3. **SOFT_CLOSED** – Month-end review completed. Adjustments are discouraged but still allowed while finance executes the close checklist. Reversal automatically posts into the earliest subsequent OPEN period.
-4. **HARD_CLOSED** – Financial statements published. Only users with `finance.override.lock` may reopen/override. Locking captures time, actor, and justification in audit log and the posting guard blocks new journals.
+A month of the ledger (`periods`) exists once for all companies, because consolidation and
+eliminations compare the same month of several of them. Whether it is open is a matter of each
+company (`accounting_periods`, one row for a company and a month):
 
-Transitions:
-* Draft → OPEN (requires `finance.period.close`). System stores opener ID/timestamp.
-* OPEN → SOFT_CLOSED (requires `finance.period.close`). Validation ensures all source modules have completed (procurement receipts approved, AP invoices posted, inventory adjustments reconciled). Integrity job must pass with zero imbalances before closing.
-* SOFT_CLOSED → OPEN (reopen) allowed with justification; requires `finance.period.close` and records audit entry with before/after status.
-* SOFT_CLOSED → HARD_CLOSED (requires `finance.period.close`). Optional manual approval step may be toggled via configuration.
-* HARD_CLOSED → SOFT_CLOSED (override) is planned, not implemented: a hard close is final. It is meant to need `finance.override.lock` and a second factor.
-* A close run whose period is still OPEN can be cancelled with a reason; another can then be started.
+* A company adds a month on `/accounting/periods`. If another one keeps it already, both use the same
+  month of the ledger. Dates that overlap a month with other dates are refused, until companies can
+  have calendars of their own.
+* Closing a month locks it for that company alone. A company that keeps no row for a month can post to
+  it as long as the ledger has it.
+* An entry between companies needs the month to be open for each company on its lines.
 
-* Reopening resets the close checklist; the sign-off has to be given again. A period has one close run at a time.
-* A period that belongs to no company (`accounting_periods.company_id IS NULL`, as migration 000008 created them for older ledgers) cannot be closed while the installation has more than one company, because that would lock the ledger for all of them. There is no screen for this yet; a database administrator assigns the period once the companies agree who closes it. Close runs of the other companies are cancelled with it, whatever their state, so that the new owner can start one:
+## States
 
-  ```sql
-  SELECT id, name, start_date, end_date FROM accounting_periods WHERE company_id IS NULL ORDER BY start_date;
-  BEGIN;
-  UPDATE period_close_runs SET status = 'CANCELLED', updated_at = NOW() WHERE period_id = <period> AND company_id <> <company> AND status <> 'CANCELLED';
-  UPDATE accounting_periods SET company_id = <company>, updated_at = NOW() WHERE id = <period> AND company_id IS NULL;
-  COMMIT;
-  ```
+1. **OPEN** - postings are allowed on the days of the month.
+2. **SOFT_CLOSED** - the month is being reviewed. Automatic postings are refused; a manual journal can
+   still be entered for a correction.
+3. **HARD_CLOSED** - final. Nothing is posted any more.
 
-## Validation Rules
-* Period date ranges may not overlap and must progress sequentially (previous period end + 1 day == next period start).
-* Journal posting service validates period status atomically within transaction; race conditions mitigated via `SELECT ... FOR UPDATE` on period row.
-* GL postings referencing historical periods must pass override permission checks.
-* Source modules respect `periods.current_open` pointer to default period when not explicitly provided.
+| From | To | What it takes |
+|---|---|---|
+| OPEN | SOFT_CLOSED | a close run |
+| SOFT_CLOSED | OPEN | a reason; the checklist starts over and has to be signed off again |
+| OPEN or SOFT_CLOSED | HARD_CLOSED | every item of the checklist done or skipped, and no entry of the month that needs attention (below) |
 
-## Audit Trail
-* All state transitions create entries in `audit_logs` with `entity = 'period'` and JSON metadata `{ "from": "OPEN", "to": "SOFT_CLOSED", "period_id": <id>, "reason": "<text>" }`.
-* UI requires operator to enter free-text reason for closing, reopening, or locking.
-* Reports include last lock timestamp and actor for transparency.
+* A month has one close run of a company at a time. While the month is open it can be cancelled with a
+  reason, and another can be started.
+* Reopening a hard-closed month is not possible. Correct it with an entry in an open month. Whether
+  there should be a way back, with a permission of its own and a second person, is for the owner to
+  decide.
+* A posting and a close at the same moment take turns: the close waits for the posting, or the posting
+  finds the month closed.
 
-## Operational Procedures
-* Nightly Asynq job `jobs/gl_integrity.go` validates that per-period debits equal credits, no orphaned source links exist, and all postings fall inside active periods.
-* Prior to closing, finance runs `make reports-demo` to generate TB/P&L/BS snapshots and reviews anomalies.
-* After locking, any discovered errors require override process: request approval, unlock, post adjustments in corrective period, relock.
+## Entries that need attention
+
+Every night at 02:30 Jakarta time the worker looks at all posted entries (`accounting:integrity`,
+`internal/accounting/integrity`) for what the ledger itself would refuse: debits and credits that
+differ, entries without lines, lines of another company, dates outside the month, and entries posted
+after the hard close. Those who may close the periods of the company are told, once a day until it is
+dealt with. The same check runs before a hard close and stops it, with the numbers of the entries.
+
+## Audit trail
+
+Creating, soft-closing, reopening and hard-closing a month, and starting and cancelling a run, are in
+the audit log with the state before and after, the person and the reason.
 
 ## Future Enhancements
 * Implement the company-scoped fiscal calendar/version and legacy-period migration in
   the
   [`Reporting and Administration Depth Execution Plan`](../guides/reporting-administration-depth-plan.md),
   including month-based, 4-4-5, 4-5-4, 5-4-4, 52/53-week, and custom periods.
-* Introduce segregation-of-duties automation: separate permissions for preparer vs approver.
-* Add webhook notifications on period status changes to alert BI systems.
+* Separate permissions for who prepares a close and who approves it.
 
 ## Year end
 

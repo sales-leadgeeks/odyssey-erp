@@ -47,11 +47,11 @@ func (s *Service) WithPeriodGuard(g journals.PeriodGuard) *Service {
 // ensurePeriodOpen calls the optional hard-close guard. A hard-closed period
 // maps to shared.ErrPeriodLocked, exactly as journals.Service.PostJournal does;
 // a ledger period with no close-management row maps to ErrNoOpenPeriod.
-func (s *Service) ensurePeriodOpen(ctx context.Context, periodID int64) error {
+func (s *Service) ensurePeriodOpen(ctx context.Context, companyID, periodID int64) error {
 	if s.guard == nil {
 		return nil
 	}
-	if err := s.guard.EnsurePeriodOpenForPosting(ctx, periodID); err != nil {
+	if err := s.guard.EnsurePeriodOpenForPosting(ctx, periodID, []int64{companyID}); err != nil {
 		switch {
 		case errors.Is(err, closepkg.ErrPeriodHardClosed):
 			return shared.ErrPeriodLocked
@@ -81,7 +81,7 @@ func (s *Service) RunMonthlyDepreciation(ctx context.Context, month time.Time) (
 	month = time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
 	rows, err := s.db.Query(ctx, `SELECT a.id,a.company_id,p.id
  FROM fixed_assets a JOIN fixed_asset_categories c ON c.id=a.category_id JOIN periods p ON $1 BETWEEN p.start_date AND p.end_date
- WHERE a.status='ACTIVE' AND a.in_service_date <= $1 AND (a.last_depreciated_on IS NULL OR a.last_depreciated_on < $1) AND p.status='OPEN'`, month)
+ WHERE a.status='ACTIVE' AND a.in_service_date <= $1 AND (a.last_depreciated_on IS NULL OR a.last_depreciated_on < $1) AND ledger_period_status(p.id,ARRAY[a.company_id])='OPEN'`, month)
 	if err != nil {
 		return 0, err
 	}
@@ -124,7 +124,7 @@ func (s *Service) RunMonthlyDepreciation(ctx context.Context, month time.Time) (
 func (s *Service) depreciateAsset(ctx context.Context, c depreciationCandidate, month time.Time) (bool, error) {
 	// The guard uses the pool, so it runs before this takes a connection and a
 	// row lock. The posting re-checks the period under its lock.
-	if err := s.ensurePeriodOpen(ctx, c.periodID); err != nil {
+	if err := s.ensurePeriodOpen(ctx, c.companyID, c.periodID); err != nil {
 		return false, err
 	}
 	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -220,13 +220,19 @@ func (s *Service) Dispose(ctx context.Context, in DisposeInput) error {
 	// connection while the asset is locked. OpenPeriodOnly makes the posting
 	// re-check it under the period lock, which a concurrent close also takes.
 	var periodID int64
-	periodErr := s.db.QueryRow(ctx, `SELECT id FROM periods WHERE $1 BETWEEN start_date AND end_date AND status='OPEN' ORDER BY start_date, id LIMIT 1`, date).Scan(&periodID)
-	if periodErr == nil {
-		periodErr = s.ensurePeriodOpen(ctx, periodID)
-	} else if errors.Is(periodErr, pgx.ErrNoRows) {
+	var state string
+	periodErr := s.db.QueryRow(ctx, `SELECT id,ledger_period_status(id,ARRAY[$2::bigint]) FROM periods WHERE $1 BETWEEN start_date AND end_date ORDER BY start_date, id LIMIT 1`, date, in.CompanyID).Scan(&periodID, &state)
+	switch {
+	case errors.Is(periodErr, pgx.ErrNoRows):
 		periodErr = ErrNoOpenPeriod
-	} else {
+	case periodErr != nil:
 		return fmt.Errorf("fixed assets: find period: %w", periodErr)
+	case state == "LOCKED":
+		periodErr = shared.ErrPeriodLocked
+	case state != "OPEN":
+		periodErr = ErrNoOpenPeriod
+	default:
+		periodErr = s.ensurePeriodOpen(ctx, in.CompanyID, periodID)
 	}
 
 	// READ COMMITTED: a lock that had to wait re-reads the committed row.

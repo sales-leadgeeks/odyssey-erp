@@ -129,16 +129,8 @@ func plural(n, word string) string {
 	return word + "s"
 }
 
-// UserMessage is the text a handler shows for err: the message of a
-// *shared.ValidationError (written for users by Struct and the form
-// parsers) or shared.UserSafeMessage for anything else.
-func UserMessage(err error) string {
-	var ve *appshared.ValidationError
-	if errors.As(err, &ve) {
-		return ve.Error()
-	}
-	return appshared.UserSafeMessage(err)
-}
+// UserMessage is shared.UserMessage: Struct and the form parsers write their messages for users.
+func UserMessage(err error) string { return appshared.UserMessage(err) }
 
 // LineIncomplete reports a form line whose fields were not all posted.
 func LineIncomplete(line int) error {

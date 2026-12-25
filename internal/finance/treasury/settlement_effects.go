@@ -597,8 +597,7 @@ func validateSettlementQuote(quote fx.FXQuote, base, currency string, settlement
 // late, and cannot be refused.
 func bookingDay(ctx context.Context, tx pgx.Tx, companyID, invoiceID int64, leftAt, today time.Time) (time.Time, error) {
 	var closed bool
-	err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM periods p WHERE p.status = 'OPEN' AND $3::date BETWEEN p.start_date AND p.end_date
-			AND NOT EXISTS (SELECT 1 FROM accounting_periods ap WHERE ap.period_id = p.id AND ap.status = 'HARD_CLOSED'))
+	err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM periods p WHERE $3::date BETWEEN p.start_date AND p.end_date AND ledger_period_status(p.id, ARRAY[$1::bigint]) = 'OPEN')
 		OR EXISTS (SELECT 1 FROM tax_periods t JOIN accounting_periods ap ON ap.id = t.accounting_period_id AND $3::date BETWEEN ap.start_date AND ap.end_date
 			WHERE t.company_id = $1 AND t.status = 'LOCKED' AND EXISTS (SELECT 1 FROM ap_invoice_withholding w WHERE w.ap_invoice_id = $2 AND w.due > 0))`, companyID, invoiceID, leftAt).Scan(&closed)
 	if err != nil {
@@ -610,19 +609,19 @@ func bookingDay(ctx context.Context, tx pgx.Tx, companyID, invoiceID int64, left
 	return leftAt, nil
 }
 
-func lockOpenPeriod(ctx context.Context, tx pgx.Tx, day time.Time) (int64, error) {
+func lockOpenPeriod(ctx context.Context, tx pgx.Tx, companyID int64, day time.Time) (int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, `
-		SELECT p.id FROM periods p
-		WHERE p.status = 'OPEN' AND $1::date BETWEEN p.start_date AND p.end_date
-		  AND NOT EXISTS (SELECT 1 FROM accounting_periods ap WHERE ap.period_id = p.id AND ap.status = 'HARD_CLOSED')
-		ORDER BY p.start_date DESC LIMIT 1
-		FOR UPDATE OF p`, day).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT id FROM periods WHERE $1::date BETWEEN start_date AND end_date ORDER BY start_date DESC LIMIT 1 FOR UPDATE`, day).Scan(&id)
+	if err != nil {
+		return 0, err
+	}
+	// Asked after the lock was obtained: together with it, the answer would be from before the wait.
+	err = tx.QueryRow(ctx, `SELECT id FROM periods WHERE id = $1 AND ledger_period_status(id, ARRAY[$2::bigint]) = 'OPEN'`, id, companyID).Scan(&id)
 	return id, err
 }
 
 func postSettlementJournal(ctx context.Context, tx pgx.Tx, result payments.SettlementResult, paidAt time.Time, sourceGLAccountID int64, settledBaseAmount string, withheld tax.Deduction, providerFeeBaseAmount, bankBaseAmount string) (int64, error) {
-	periodID, err := lockOpenPeriod(ctx, tx, paidAt)
+	periodID, err := lockOpenPeriod(ctx, tx, result.CompanyID, paidAt)
 	if err != nil {
 		return 0, fmt.Errorf("treasury: find open accounting period: %w", err)
 	}
@@ -697,7 +696,7 @@ func postAPRealizedFXJournal(ctx context.Context, tx pgx.Tx, companyID, paymentI
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("treasury: load realized FX journal claim: %w", err)
 	}
-	periodID, err := lockOpenPeriod(ctx, tx, paidAt)
+	periodID, err := lockOpenPeriod(ctx, tx, companyID, paidAt)
 	if err != nil {
 		return 0, fmt.Errorf("treasury: find realized FX period: %w", err)
 	}

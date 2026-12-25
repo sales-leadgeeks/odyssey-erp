@@ -113,13 +113,13 @@ SELECT id, code, name FROM companies ORDER BY name;
 SELECT id, code, name FROM companies WHERE id = $1;
 
 -- name: GetPeriod :one
-SELECT id, name, start_date, end_date, status, COALESCE(company_id, 0) as company_id
+SELECT id, name, start_date, end_date, status, company_id
 FROM accounting_periods WHERE id = $1;
 
 -- name: ListRecentPeriods :many
-SELECT id, name, start_date, end_date, status, COALESCE(company_id, 0) as company_id
+SELECT id, name, start_date, end_date, status, company_id
 FROM accounting_periods
-WHERE company_id = @company_id OR company_id IS NULL
+WHERE company_id = @company_id
 ORDER BY start_date DESC
 LIMIT @page_limit;
 

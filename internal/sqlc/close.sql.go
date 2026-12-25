@@ -48,17 +48,6 @@ func (q *Queries) CancelOtherCloseRuns(ctx context.Context, arg CancelOtherClose
 	return result.RowsAffected(), nil
 }
 
-const countCompanies = `-- name: CountCompanies :one
-SELECT COUNT(*) FROM companies
-`
-
-func (q *Queries) CountCompanies(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countCompanies)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countPendingChecklistItems = `-- name: CountPendingChecklistItems :one
 SELECT COUNT(*) 
 FROM period_close_checklist_items
@@ -80,7 +69,7 @@ RETURNING id
 
 type InsertAccountingPeriodParams struct {
 	PeriodID  int64                  `json:"period_id"`
-	CompanyID pgtype.Int8            `json:"company_id"`
+	CompanyID int64                  `json:"company_id"`
 	Name      string                 `json:"name"`
 	StartDate pgtype.Date            `json:"start_date"`
 	EndDate   pgtype.Date            `json:"end_date"`
@@ -182,34 +171,55 @@ func (q *Queries) InsertCloseRun(ctx context.Context, arg InsertCloseRunParams) 
 	return i, err
 }
 
-const insertPeriodLegacy = `-- name: InsertPeriodLegacy :one
+const insertLedgerMonth = `-- name: InsertLedgerMonth :one
 INSERT INTO periods (code, start_date, end_date, status)
-VALUES ($1, $2, $3, $4)
-RETURNING id, created_at, updated_at
+SELECT CASE WHEN LENGTH($1::text) > 20 OR EXISTS (SELECT 1 FROM periods taken WHERE taken.code = $1::text)
+        THEN TO_CHAR($2::date, 'YYYYMMDD') || '-' || TO_CHAR($3::date, 'YYYYMMDD') ELSE $1::text END,
+    $2::date, $3::date, 'OPEN'
+ON CONFLICT (start_date, end_date) DO UPDATE SET updated_at = periods.updated_at
+RETURNING id, status::text AS status
 `
 
-type InsertPeriodLegacyParams struct {
-	Code      string       `json:"code"`
-	StartDate pgtype.Date  `json:"start_date"`
-	EndDate   pgtype.Date  `json:"end_date"`
-	Status    PeriodStatus `json:"status"`
+type InsertLedgerMonthParams struct {
+	Code      string      `json:"code"`
+	StartDate pgtype.Date `json:"start_date"`
+	EndDate   pgtype.Date `json:"end_date"`
 }
 
-type InsertPeriodLegacyRow struct {
-	ID        int64              `json:"id"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+type InsertLedgerMonthRow struct {
+	ID     int64  `json:"id"`
+	Status string `json:"status"`
 }
 
-func (q *Queries) InsertPeriodLegacy(ctx context.Context, arg InsertPeriodLegacyParams) (InsertPeriodLegacyRow, error) {
-	row := q.db.QueryRow(ctx, insertPeriodLegacy,
-		arg.Code,
-		arg.StartDate,
-		arg.EndDate,
-		arg.Status,
-	)
-	var i InsertPeriodLegacyRow
-	err := row.Scan(&i.ID, &i.CreatedAt, &i.UpdatedAt)
+// The month of the ledger is one for all companies; whoever keeps it first makes it.
+func (q *Queries) InsertLedgerMonth(ctx context.Context, arg InsertLedgerMonthParams) (InsertLedgerMonthRow, error) {
+	row := q.db.QueryRow(ctx, insertLedgerMonth, arg.Code, arg.StartDate, arg.EndDate)
+	var i InsertLedgerMonthRow
+	err := row.Scan(&i.ID, &i.Status)
+	return i, err
+}
+
+const ledgerPeriodStatus = `-- name: LedgerPeriodStatus :one
+SELECT ledger_period_status(p.id, $1::bigint[])::text AS status,
+       ledger_period_kept(p.id)::boolean AS kept
+FROM periods p WHERE p.id = $2
+`
+
+type LedgerPeriodStatusParams struct {
+	Companies []int64 `json:"companies"`
+	ID        int64   `json:"id"`
+}
+
+type LedgerPeriodStatusRow struct {
+	Status string `json:"status"`
+	Kept   bool   `json:"kept"`
+}
+
+// OPEN, CLOSED (provisionally) or LOCKED for the companies together, and whether anybody keeps the month.
+func (q *Queries) LedgerPeriodStatus(ctx context.Context, arg LedgerPeriodStatusParams) (LedgerPeriodStatusRow, error) {
+	row := q.db.QueryRow(ctx, ledgerPeriodStatus, arg.Companies, arg.ID)
+	var i LedgerPeriodStatusRow
+	err := row.Scan(&i.Status, &i.Kept)
 	return i, err
 }
 
@@ -252,7 +262,7 @@ func (q *Queries) ListChecklistItems(ctx context.Context, periodCloseRunID int64
 }
 
 const listPeriods = `-- name: ListPeriods :many
-SELECT ap.id, ap.period_id, COALESCE(ap.company_id, 0), ap.name, ap.start_date, ap.end_date, ap.status,
+SELECT ap.id, ap.period_id, ap.company_id, ap.name, ap.start_date, ap.end_date, ap.status,
        ap.soft_closed_by, ap.soft_closed_at, ap.closed_by, ap.closed_at, ap.metadata, ap.created_at, ap.updated_at,
        COALESCE(lr.id, 0) AS latest_run_id
 FROM accounting_periods ap
@@ -263,7 +273,7 @@ LEFT JOIN LATERAL (
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
-WHERE ap.company_id = $1 OR ap.company_id IS NULL
+WHERE ap.company_id = $1
 ORDER BY start_date DESC
 LIMIT $2 OFFSET $3
 `
@@ -393,7 +403,7 @@ func (q *Queries) LoadCloseRunForUpdate(ctx context.Context, id int64) (LoadClos
 }
 
 const loadPeriod = `-- name: LoadPeriod :one
-SELECT ap.id, ap.period_id, COALESCE(ap.company_id, 0), ap.name, ap.start_date, ap.end_date, ap.status,
+SELECT ap.id, ap.period_id, ap.company_id, ap.name, ap.start_date, ap.end_date, ap.status,
        ap.soft_closed_by, ap.soft_closed_at, ap.closed_by, ap.closed_at, ap.metadata, ap.created_at, ap.updated_at,
        COALESCE(lr.id, 0) AS latest_run_id
 FROM accounting_periods ap
@@ -448,64 +458,8 @@ func (q *Queries) LoadPeriod(ctx context.Context, id int64) (LoadPeriodRow, erro
 	return i, err
 }
 
-const loadPeriodByLedgerID = `-- name: LoadPeriodByLedgerID :one
-SELECT ap.id, ap.period_id, COALESCE(ap.company_id, 0), ap.name, ap.start_date, ap.end_date, ap.status,
-       ap.soft_closed_by, ap.soft_closed_at, ap.closed_by, ap.closed_at, ap.metadata, ap.created_at, ap.updated_at,
-       COALESCE(lr.id, 0) AS latest_run_id
-FROM accounting_periods ap
-LEFT JOIN LATERAL (
-    SELECT id
-    FROM period_close_runs r
-    WHERE r.period_id = ap.id AND r.status <> 'CANCELLED'
-    ORDER BY r.created_at DESC
-    LIMIT 1
-) lr ON TRUE
-WHERE ap.period_id = $1
-`
-
-type LoadPeriodByLedgerIDRow struct {
-	ID           int64                  `json:"id"`
-	PeriodID     int64                  `json:"period_id"`
-	CompanyID    int64                  `json:"company_id"`
-	Name         string                 `json:"name"`
-	StartDate    pgtype.Date            `json:"start_date"`
-	EndDate      pgtype.Date            `json:"end_date"`
-	Status       AccountingPeriodStatus `json:"status"`
-	SoftClosedBy pgtype.Int8            `json:"soft_closed_by"`
-	SoftClosedAt pgtype.Timestamptz     `json:"soft_closed_at"`
-	ClosedBy     pgtype.Int8            `json:"closed_by"`
-	ClosedAt     pgtype.Timestamptz     `json:"closed_at"`
-	Metadata     []byte                 `json:"metadata"`
-	CreatedAt    pgtype.Timestamptz     `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz     `json:"updated_at"`
-	LatestRunID  int64                  `json:"latest_run_id"`
-}
-
-func (q *Queries) LoadPeriodByLedgerID(ctx context.Context, periodID int64) (LoadPeriodByLedgerIDRow, error) {
-	row := q.db.QueryRow(ctx, loadPeriodByLedgerID, periodID)
-	var i LoadPeriodByLedgerIDRow
-	err := row.Scan(
-		&i.ID,
-		&i.PeriodID,
-		&i.CompanyID,
-		&i.Name,
-		&i.StartDate,
-		&i.EndDate,
-		&i.Status,
-		&i.SoftClosedBy,
-		&i.SoftClosedAt,
-		&i.ClosedBy,
-		&i.ClosedAt,
-		&i.Metadata,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.LatestRunID,
-	)
-	return i, err
-}
-
 const loadPeriodForUpdate = `-- name: LoadPeriodForUpdate :one
-SELECT ap.id, ap.period_id, COALESCE(ap.company_id, 0), ap.name, ap.start_date, ap.end_date, ap.status,
+SELECT ap.id, ap.period_id, ap.company_id, ap.name, ap.start_date, ap.end_date, ap.status,
        ap.soft_closed_by, ap.soft_closed_at, ap.closed_by, ap.closed_at, ap.metadata, ap.created_at, ap.updated_at,
        COALESCE(lr.id, 0) AS latest_run_id
 FROM accounting_periods ap
@@ -572,6 +526,25 @@ func (q *Queries) LockChecklistItemRun(ctx context.Context, id int64) (int64, er
 	return period_close_run_id, err
 }
 
+const otherCalendar = `-- name: OtherCalendar :one
+SELECT EXISTS (SELECT 1 FROM periods
+    WHERE daterange(start_date, end_date, '[]') && daterange($1::date, $2::date, '[]')
+      AND (start_date, end_date) <> ($1::date, $2::date))
+`
+
+type OtherCalendarParams struct {
+	StartDate pgtype.Date `json:"start_date"`
+	EndDate   pgtype.Date `json:"end_date"`
+}
+
+// Whether the ledger has a month that overlaps these days and is not the same.
+func (q *Queries) OtherCalendar(ctx context.Context, arg OtherCalendarParams) (bool, error) {
+	row := q.db.QueryRow(ctx, otherCalendar, arg.StartDate, arg.EndDate)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const periodHasActiveRun = `-- name: PeriodHasActiveRun :one
 SELECT 1 FROM period_close_runs
 WHERE period_id = $1 AND status <> 'CANCELLED'
@@ -594,7 +567,7 @@ LIMIT 1
 `
 
 type PeriodRangeConflictParams struct {
-	CompanyID   pgtype.Int8 `json:"company_id"`
+	CompanyID   int64       `json:"company_id"`
 	Daterange   pgtype.Date `json:"daterange"`
 	Daterange_2 pgtype.Date `json:"daterange_2"`
 }
@@ -614,6 +587,18 @@ WHERE period_close_run_id = $1
 
 func (q *Queries) ResetCloseRunChecklist(ctx context.Context, runID int64) error {
 	_, err := q.db.Exec(ctx, resetCloseRunChecklist, runID)
+	return err
+}
+
+const touchLedgerMonth = `-- name: TouchLedgerMonth :exec
+UPDATE periods SET updated_at = NOW()
+WHERE id = (SELECT period_id FROM accounting_periods WHERE accounting_periods.id = $1)
+`
+
+// Postings lock the month of the ledger. Writing it makes a close wait for them, and makes those that
+// began before the close look again.
+func (q *Queries) TouchLedgerMonth(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, touchLedgerMonth, id)
 	return err
 }
 
@@ -687,22 +672,6 @@ func (q *Queries) UpdateChecklistStatus(ctx context.Context, arg UpdateChecklist
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const updateLegacyPeriodStatus = `-- name: UpdateLegacyPeriodStatus :exec
-UPDATE periods 
-SET status = $2, updated_at = NOW() 
-WHERE id = (SELECT period_id FROM accounting_periods WHERE accounting_periods.id = $1)
-`
-
-type UpdateLegacyPeriodStatusParams struct {
-	ID     int64        `json:"id"`
-	Status PeriodStatus `json:"status"`
-}
-
-func (q *Queries) UpdateLegacyPeriodStatus(ctx context.Context, arg UpdateLegacyPeriodStatusParams) error {
-	_, err := q.db.Exec(ctx, updateLegacyPeriodStatus, arg.ID, arg.Status)
-	return err
 }
 
 const updateRunStatus = `-- name: UpdateRunStatus :exec

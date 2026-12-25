@@ -344,7 +344,7 @@ GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO odyssey_user;
 
 `migrate-guard` also refuses any `PG_DSN` containing `host=`, `hostaddr=` or `service=`, because libpq/pq let those parameters override the URL host.
 
-**Release order:** apply migrations before the new code; to reverse a release, roll the code back first and only then run `migrate down`. Before the HRIS release, run the payroll-period overlap query from [`docs/guides/payroll.md`](guides/payroll.md#deployment-order) on staging and production.
+**Release order:** apply migrations before the new code; to reverse a release, stop the application, run `migrate down`, and start the earlier code; code of one release does not run on the data of the other since 000199. Before the HRIS release, run the payroll-period overlap query from [`docs/guides/payroll.md`](guides/payroll.md#deployment-order) on staging and production.
 
 **Migration ordering gate:** 000130+ must not reach main or staging until 000125-000129 are applied there; verify with `SELECT version FROM schema_migrations` >= 129 before deploying; if you applied 000130+ locally before pulling finance-prep, run `migrate down` to 000124 first.
 

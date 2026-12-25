@@ -118,18 +118,9 @@ func (h *Handler) admin(w http.ResponseWriter, r *http.Request, link string, pro
 	}
 	status := http.StatusOK
 	if problem != nil {
-		status, data["Problem"] = http.StatusBadRequest, explain(problem)
+		status, data["Problem"] = http.StatusBadRequest, shared.UserMessage(problem)
 	}
 	h.show(w, r, "pages/portal/admin.html", "Portal", data, status)
-}
-
-// explain is what a user reads about an error.
-func explain(err error) string {
-	var invalid *shared.ValidationError
-	if errors.As(err, &invalid) {
-		return invalid.Error()
-	}
-	return shared.UserSafeMessage(err)
 }
 
 // show renders a page for staff.
@@ -154,7 +145,7 @@ func done(w http.ResponseWriter, r *http.Request, target, message string, err er
 	kind := "success"
 	if err != nil {
 		slog.Warn("portal action refused", slog.String("path", r.URL.Path), slog.Any("error", err))
-		kind, message = "error", explain(err)
+		kind, message = "error", shared.UserMessage(err)
 	}
 	if sess := shared.SessionFromContext(r.Context()); sess != nil {
 		sess.AddFlash(shared.FlashMessage{Kind: kind, Message: message})

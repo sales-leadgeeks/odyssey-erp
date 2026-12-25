@@ -1,5 +1,5 @@
 -- name: ListPeriods :many
-SELECT ap.id, ap.period_id, COALESCE(ap.company_id, 0), ap.name, ap.start_date, ap.end_date, ap.status,
+SELECT ap.id, ap.period_id, ap.company_id, ap.name, ap.start_date, ap.end_date, ap.status,
        ap.soft_closed_by, ap.soft_closed_at, ap.closed_by, ap.closed_at, ap.metadata, ap.created_at, ap.updated_at,
        COALESCE(lr.id, 0) AS latest_run_id
 FROM accounting_periods ap
@@ -10,12 +10,12 @@ LEFT JOIN LATERAL (
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
-WHERE ap.company_id = $1 OR ap.company_id IS NULL
+WHERE ap.company_id = $1
 ORDER BY start_date DESC
 LIMIT $2 OFFSET $3;
 
 -- name: LoadPeriod :one
-SELECT ap.id, ap.period_id, COALESCE(ap.company_id, 0), ap.name, ap.start_date, ap.end_date, ap.status,
+SELECT ap.id, ap.period_id, ap.company_id, ap.name, ap.start_date, ap.end_date, ap.status,
        ap.soft_closed_by, ap.soft_closed_at, ap.closed_by, ap.closed_at, ap.metadata, ap.created_at, ap.updated_at,
        COALESCE(lr.id, 0) AS latest_run_id
 FROM accounting_periods ap
@@ -28,22 +28,14 @@ LEFT JOIN LATERAL (
 ) lr ON TRUE
 WHERE ap.id = $1;
 
--- name: LoadPeriodByLedgerID :one
-SELECT ap.id, ap.period_id, COALESCE(ap.company_id, 0), ap.name, ap.start_date, ap.end_date, ap.status,
-       ap.soft_closed_by, ap.soft_closed_at, ap.closed_by, ap.closed_at, ap.metadata, ap.created_at, ap.updated_at,
-       COALESCE(lr.id, 0) AS latest_run_id
-FROM accounting_periods ap
-LEFT JOIN LATERAL (
-    SELECT id
-    FROM period_close_runs r
-    WHERE r.period_id = ap.id AND r.status <> 'CANCELLED'
-    ORDER BY r.created_at DESC
-    LIMIT 1
-) lr ON TRUE
-WHERE ap.period_id = $1;
+-- name: LedgerPeriodStatus :one
+-- OPEN, CLOSED (provisionally) or LOCKED for the companies together, and whether anybody keeps the month.
+SELECT ledger_period_status(p.id, @companies::bigint[])::text AS status,
+       ledger_period_kept(p.id)::boolean AS kept
+FROM periods p WHERE p.id = @id;
 
 -- name: LoadPeriodForUpdate :one
-SELECT ap.id, ap.period_id, COALESCE(ap.company_id, 0), ap.name, ap.start_date, ap.end_date, ap.status,
+SELECT ap.id, ap.period_id, ap.company_id, ap.name, ap.start_date, ap.end_date, ap.status,
        ap.soft_closed_by, ap.soft_closed_at, ap.closed_by, ap.closed_at, ap.metadata, ap.created_at, ap.updated_at,
        COALESCE(lr.id, 0) AS latest_run_id
 FROM accounting_periods ap
@@ -57,10 +49,20 @@ LEFT JOIN LATERAL (
 WHERE ap.id = $1
 FOR UPDATE OF ap;
 
--- name: InsertPeriodLegacy :one
+-- name: InsertLedgerMonth :one
+-- The month of the ledger is one for all companies; whoever keeps it first makes it.
 INSERT INTO periods (code, start_date, end_date, status)
-VALUES ($1, $2, $3, $4)
-RETURNING id, created_at, updated_at;
+SELECT CASE WHEN LENGTH(@code::text) > 20 OR EXISTS (SELECT 1 FROM periods taken WHERE taken.code = @code::text)
+        THEN TO_CHAR(@start_date::date, 'YYYYMMDD') || '-' || TO_CHAR(@end_date::date, 'YYYYMMDD') ELSE @code::text END,
+    @start_date::date, @end_date::date, 'OPEN'
+ON CONFLICT (start_date, end_date) DO UPDATE SET updated_at = periods.updated_at
+RETURNING id, status::text AS status;
+
+-- name: OtherCalendar :one
+-- Whether the ledger has a month that overlaps these days and is not the same.
+SELECT EXISTS (SELECT 1 FROM periods
+    WHERE daterange(start_date, end_date, '[]') && daterange(@start_date::date, @end_date::date, '[]')
+      AND (start_date, end_date) <> (@start_date::date, @end_date::date));
 
 -- name: InsertAccountingPeriod :one
 INSERT INTO accounting_periods (period_id, company_id, name, start_date, end_date, status, metadata, created_at, updated_at)
@@ -93,9 +95,10 @@ SET status = sqlc.arg(status)::accounting_period_status,
     updated_at = NOW()
 WHERE id = sqlc.arg(id);
 
--- name: UpdateLegacyPeriodStatus :exec
-UPDATE periods 
-SET status = $2, updated_at = NOW() 
+-- name: TouchLedgerMonth :exec
+-- Postings lock the month of the ledger. Writing it makes a close wait for them, and makes those that
+-- began before the close look again.
+UPDATE periods SET updated_at = NOW()
 WHERE id = (SELECT period_id FROM accounting_periods WHERE accounting_periods.id = $1);
 
 -- name: PeriodRangeConflict :one
@@ -159,9 +162,6 @@ WHERE period_id = sqlc.arg(period_id) AND id <> sqlc.arg(run_id) AND status <> '
 UPDATE period_close_checklist_items
 SET status = 'PENDING', completed_at = NULL, updated_at = NOW()
 WHERE period_close_run_id = sqlc.arg(run_id);
-
--- name: CountCompanies :one
-SELECT COUNT(*) FROM companies;
 
 -- name: CancelCloseRun :exec
 UPDATE period_close_runs

@@ -25,7 +25,7 @@ func (l *ledgerCapture) PostJournal(_ context.Context, input journals.PostingInp
 
 type periodFake struct{ period periods.Period }
 
-func (f periodFake) FindOpenPeriodByDate(context.Context, time.Time) (periods.Period, error) {
+func (f periodFake) FindOpenPeriodByDate(context.Context, int64, time.Time) (periods.Period, error) {
 	return f.period, nil
 }
 

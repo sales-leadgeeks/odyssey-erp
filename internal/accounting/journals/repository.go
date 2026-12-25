@@ -54,8 +54,9 @@ type TxRepository interface {
 	SourceEntry(ctx context.Context, module string, ref uuid.UUID) (int64, error)
 
 	// Period operations needed within journal transactions
-	GetPeriodForUpdate(ctx context.Context, periodID int64) (periods.Period, error)
-	GetNextOpenPeriodAfter(ctx context.Context, date time.Time) (periods.Period, error)
+	// The state of a period is that of the companies together, of all of them if none is named.
+	GetPeriodForUpdate(ctx context.Context, periodID int64, companies []int64) (periods.Period, error)
+	GetNextOpenPeriodAfter(ctx context.Context, companyID int64, date time.Time) (periods.Period, error)
 }
 
 type repository struct {
@@ -294,18 +295,18 @@ func (r *txRepository) SourceEntry(ctx context.Context, module string, ref uuid.
 	return id, err
 }
 
-// GetPeriodForUpdate locks a ledger period and returns its status. A period
-// hard-closed in close management reads as LOCKED whatever its own row says,
-// so no caller has to consult close management separately. Closing updates both
-// rows in one transaction, so the lock taken here also orders it against
-// postings.
-func (r *txRepository) GetPeriodForUpdate(ctx context.Context, periodID int64) (periods.Period, error) {
+// GetPeriodForUpdate locks a ledger period and returns its status for the
+// companies. Closing writes the row that is locked here, so a close and a
+// posting never miss each other. The status is read after the lock was
+// obtained: read with it, it would be the one from before the wait.
+func (r *txRepository) GetPeriodForUpdate(ctx context.Context, periodID int64, companies []int64) (periods.Period, error) {
 	var p periods.Period
-	err := r.tx.QueryRow(ctx, `SELECT id, code, start_date, end_date,
-  CASE WHEN EXISTS (SELECT 1 FROM accounting_periods ap WHERE ap.period_id=periods.id AND ap.status='HARD_CLOSED') THEN 'LOCKED' ELSE status END,
-  closed_at, locked_by, created_at, updated_at
+	err := r.tx.QueryRow(ctx, `SELECT id, code, start_date, end_date, closed_at, locked_by, created_at, updated_at
 FROM periods WHERE id=$1 FOR UPDATE`, periodID).
-		Scan(&p.ID, &p.Code, &p.StartDate, &p.EndDate, &p.Status, &p.ClosedAt, &p.LockedBy, &p.CreatedAt, &p.UpdatedAt)
+		Scan(&p.ID, &p.Code, &p.StartDate, &p.EndDate, &p.ClosedAt, &p.LockedBy, &p.CreatedAt, &p.UpdatedAt)
+	if err == nil {
+		err = r.tx.QueryRow(ctx, `SELECT ledger_period_status($1,$2)`, periodID, companies).Scan(&p.Status)
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return periods.Period{}, shared.ErrInvalidPeriod
@@ -315,10 +316,10 @@ FROM periods WHERE id=$1 FOR UPDATE`, periodID).
 	return p, nil
 }
 
-func (r *txRepository) GetNextOpenPeriodAfter(ctx context.Context, date time.Time) (periods.Period, error) {
+func (r *txRepository) GetNextOpenPeriodAfter(ctx context.Context, companyID int64, date time.Time) (periods.Period, error) {
 	var p periods.Period
 	err := r.tx.QueryRow(ctx, `SELECT id, code, start_date, end_date, status, closed_at, locked_by, created_at, updated_at
-FROM periods WHERE status='OPEN' AND start_date >= $1 ORDER BY start_date ASC LIMIT 1`, date).
+FROM periods WHERE start_date >= $1 AND ledger_period_status(id,ARRAY[$2::bigint])='OPEN' ORDER BY start_date ASC LIMIT 1`, date, companyID).
 		Scan(&p.ID, &p.Code, &p.StartDate, &p.EndDate, &p.Status, &p.ClosedAt, &p.LockedBy, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

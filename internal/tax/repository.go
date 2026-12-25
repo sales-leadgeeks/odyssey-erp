@@ -228,12 +228,13 @@ func today(ctx context.Context, tx pgx.Tx, companyID, original int64) (period in
 	return period, day, nil
 }
 
-// ensurePeriod returns the tax period of a company, which it locks by itself, over the calendar
-// that all companies share: only one of them can own the row. One that exists is only read:
+// ensurePeriod returns the tax period of a company for the month of a date. It hangs on the closing
+// row of the company or, where the company has none, on that of another one: the month is the same,
+// and what is locked is the tax period. One that exists is only read:
 // writing it each time would make payments wait for each other, and for reversals in turn.
 func ensurePeriod(ctx context.Context, tx pgx.Tx, companyID int64, date time.Time) (int64, error) {
 	var calendar, id int64
-	err := tx.QueryRow(ctx, `SELECT p.id,COALESCE((SELECT t.id FROM tax_periods t WHERE t.company_id=$1 AND t.accounting_period_id=p.id),0) FROM accounting_periods p
+	err := tx.QueryRow(ctx, `SELECT p.id,COALESCE((SELECT t.id FROM tax_periods t JOIN accounting_periods a ON a.id=t.accounting_period_id AND a.period_id=p.period_id WHERE t.company_id=$1 ORDER BY t.id LIMIT 1),0) FROM accounting_periods p
 		WHERE p.start_date<=$2::date AND p.end_date>=$2::date ORDER BY (p.company_id IS NOT DISTINCT FROM $1) DESC,p.id LIMIT 1`, companyID, date).Scan(&calendar, &id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrConfiguration

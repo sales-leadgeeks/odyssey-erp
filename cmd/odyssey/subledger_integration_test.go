@@ -349,13 +349,13 @@ func TestACreditNoteIsNotSavedWithoutItsJournal(t *testing.T) {
 	require.EqualValues(t, 1_200_000, f.balance(ledger["AR"]))
 }
 
-// TestEveryCompanyUsesTheSharedCalendar: the row of a month belongs to the
-// company that opened it, and the others record money in it as well.
+// TestEveryCompanyUsesTheSharedCalendar: a company that keeps no months of its
+// own records money in those of the ledger.
 func TestEveryCompanyUsesTheSharedCalendar(t *testing.T) {
 	f := newHTTPSuite(t)
 	owner, _, _ := f.company("A")
 	other, _, _ := f.company("B")
-	f.exec(`UPDATE accounting_periods SET company_id=$1 WHERE CURRENT_DATE BETWEEN start_date AND end_date`, owner)
+	f.exec(`INSERT INTO accounting_periods(period_id,company_id,name,start_date,end_date) SELECT id,$1,code,start_date,end_date FROM periods WHERE CURRENT_DATE BETWEEN start_date AND end_date`, owner)
 	today := time.Now().Truncate(24 * time.Hour)
 	period, err := banking.OpenPeriod(t.Context(), f.pool, other, today)
 	require.NoError(t, err)

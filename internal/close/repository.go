@@ -65,7 +65,7 @@ func (r *Repository) ListPeriods(ctx context.Context, companyID int64, limit, of
 		p := Period{
 			ID:           row.ID,
 			PeriodID:     row.PeriodID,
-			CompanyID:    int64(row.CompanyID),
+			CompanyID:    row.CompanyID,
 			Name:         row.Name,
 			StartDate:    row.StartDate.Time,
 			EndDate:      row.EndDate.Time,
@@ -98,15 +98,6 @@ func (r *Repository) LoadPeriod(ctx context.Context, id int64) (Period, error) {
 	return mapPeriod(row), nil
 }
 
-// LoadPeriodByLedgerID fetches a period by the legacy periods.id reference.
-func (r *Repository) LoadPeriodByLedgerID(ctx context.Context, periodID int64) (Period, error) {
-	row, err := r.queries.LoadPeriodByLedgerID(ctx, periodID)
-	if err != nil {
-		return Period{}, err
-	}
-	return mapPeriodByLedger(row), nil
-}
-
 // LoadPeriodForUpdate locks a period row.
 // Explicit tx usage requires we use q.WithTx(tx) or create new queries from tx.
 func (r *Repository) LoadPeriodForUpdate(ctx context.Context, tx pgx.Tx, id int64) (Period, error) {
@@ -121,77 +112,64 @@ func (r *Repository) LoadPeriodForUpdate(ctx context.Context, tx pgx.Tx, id int6
 	return mapPeriodForUpdate(row), nil
 }
 
-// InsertPeriod creates a new period row in both periods and accounting_periods tables.
-func (r *Repository) InsertPeriod(ctx context.Context, tx pgx.Tx, in CreatePeriodInput, status PeriodStatus) (Period, error) {
+// InsertPeriod gives a company a closing row for a month of the ledger, which it makes if nobody keeps
+// that month yet. In a month that the ledger itself has closed the row is closed, too.
+func (r *Repository) InsertPeriod(ctx context.Context, tx pgx.Tx, in CreatePeriodInput) (Period, error) {
 	q := sqlc.New(tx)
-
-	// Insert Legacy
-	legacyStatus := legacyStatusFromAccounting(status)
-	legacyRow, err := q.InsertPeriodLegacy(ctx, sqlc.InsertPeriodLegacyParams{
-		Code:      in.Name,
-		StartDate: pgtype.Date{Time: in.StartDate, Valid: true},
-		EndDate:   pgtype.Date{Time: in.EndDate, Valid: true},
-		Status:    sqlc.PeriodStatus(legacyStatus),
-	})
+	start, end := pgtype.Date{Time: in.StartDate, Valid: true}, pgtype.Date{Time: in.EndDate, Valid: true}
+	if other, err := q.OtherCalendar(ctx, sqlc.OtherCalendarParams{StartDate: start, EndDate: end}); err != nil {
+		return Period{}, err
+	} else if other {
+		return Period{}, ErrOtherCalendar
+	}
+	month, err := q.InsertLedgerMonth(ctx, sqlc.InsertLedgerMonthParams{Code: in.Name, StartDate: start, EndDate: end})
 	if err != nil {
 		return Period{}, err
 	}
-
+	status := PeriodStatusOpen
+	switch month.Status {
+	case "LOCKED":
+		status = PeriodStatusHardClosed
+	case "CLOSED":
+		status = PeriodStatusSoftClosed
+	}
 	metaBytes, _ := json.Marshal(in.Metadata)
-
-	// Insert Accounting
-	accountingID, err := q.InsertAccountingPeriod(ctx, sqlc.InsertAccountingPeriodParams{
-		PeriodID:  legacyRow.ID,
-		CompanyID: int8FromInt64(in.CompanyID),
-		Name:      in.Name,
-		StartDate: pgtype.Date{Time: in.StartDate, Valid: true},
-		EndDate:   pgtype.Date{Time: in.EndDate, Valid: true},
-		Status:    sqlc.AccountingPeriodStatus(status),
-		Metadata:  metaBytes,
-		CreatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
-		UpdatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
-	})
-	if err != nil {
-		return Period{}, err
-	}
-
-	return Period{
-		ID:        accountingID,
-		PeriodID:  legacyRow.ID,
+	now := time.Now()
+	id, err := q.InsertAccountingPeriod(ctx, sqlc.InsertAccountingPeriodParams{
+		PeriodID:  month.ID,
 		CompanyID: in.CompanyID,
 		Name:      in.Name,
-		StartDate: in.StartDate,
-		EndDate:   in.EndDate,
-		Status:    status,
-		Metadata:  in.Metadata,
-		CreatedAt: legacyRow.CreatedAt.Time,
-		UpdatedAt: legacyRow.UpdatedAt.Time,
-	}, nil
+		StartDate: start,
+		EndDate:   end,
+		Status:    sqlc.AccountingPeriodStatus(status),
+		Metadata:  metaBytes,
+		CreatedAt: pgtype.Timestamptz{Time: now, Valid: true},
+		UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
+	})
+	if err != nil {
+		return Period{}, err
+	}
+	return Period{ID: id, PeriodID: month.ID, CompanyID: in.CompanyID, Name: in.Name, StartDate: in.StartDate, EndDate: in.EndDate, Status: status, Metadata: in.Metadata, CreatedAt: now, UpdatedAt: now}, nil
 }
 
-// UpdatePeriodStatus mutates the period status in both tables.
+// UpdatePeriodStatus changes the state of a month for its company. Postings that are under way hold the
+// month of the ledger; it is written first, so that this waits for them.
 func (r *Repository) UpdatePeriodStatus(ctx context.Context, tx pgx.Tx, periodID int64, status PeriodStatus, actorID int64) error {
 	q := sqlc.New(tx)
-
-	err := q.UpdateAccountingPeriodStatus(ctx, sqlc.UpdateAccountingPeriodStatusParams{
+	if err := q.TouchLedgerMonth(ctx, periodID); err != nil {
+		return err
+	}
+	return q.UpdateAccountingPeriodStatus(ctx, sqlc.UpdateAccountingPeriodStatusParams{
 		ID:           periodID,
 		Status:       sqlc.AccountingPeriodStatus(status),
 		SoftClosedBy: int8FromInt64(actorID),
-	})
-	if err != nil {
-		return err
-	}
-
-	return q.UpdateLegacyPeriodStatus(ctx, sqlc.UpdateLegacyPeriodStatusParams{
-		ID:     periodID,
-		Status: sqlc.PeriodStatus(legacyStatusFromAccounting(status)),
 	})
 }
 
 // PeriodRangeConflict reports whether a company already has a period overlapping the provided range.
 func (r *Repository) PeriodRangeConflict(ctx context.Context, companyID int64, startDate, endDate time.Time) (bool, error) {
 	_, err := r.queries.PeriodRangeConflict(ctx, sqlc.PeriodRangeConflictParams{
-		CompanyID:   int8FromInt64(companyID),
+		CompanyID:   companyID,
 		Daterange:   pgtype.Date{Time: startDate, Valid: true},
 		Daterange_2: pgtype.Date{Time: endDate, Valid: true},
 	})
@@ -339,12 +317,6 @@ func (r *Repository) CancelOtherRuns(ctx context.Context, tx pgx.Tx, periodID, r
 	return sqlc.New(tx).CancelOtherCloseRuns(ctx, sqlc.CancelOtherCloseRunsParams{PeriodID: periodID, RunID: runID})
 }
 
-// SoleCompany reports whether the installation has no more than one company.
-func (r *Repository) SoleCompany(ctx context.Context, db sqlc.DBTX) (bool, error) {
-	n, err := sqlc.New(db).CountCompanies(ctx)
-	return n <= 1, err
-}
-
 // CancelRun marks a run cancelled and keeps the reason with its notes.
 func (r *Repository) CancelRun(ctx context.Context, tx pgx.Tx, companyID, runID int64, reason string) error {
 	return sqlc.New(tx).CancelCloseRun(ctx, sqlc.CancelCloseRunParams{ID: runID, CompanyID: companyID, Reason: reason})
@@ -368,47 +340,13 @@ func openRunError(err error) error {
 	return err
 }
 
-func legacyStatusFromAccounting(status PeriodStatus) string {
-	switch status {
-	case PeriodStatusSoftClosed:
-		return "CLOSED"
-	case PeriodStatusHardClosed:
-		return "LOCKED"
-	default:
-		return "OPEN"
-	}
-}
-
 // Mappers
 
 func mapPeriod(row sqlc.LoadPeriodRow) Period {
 	p := Period{
 		ID:           row.ID,
 		PeriodID:     row.PeriodID,
-		CompanyID:    int64(row.CompanyID),
-		Name:         row.Name,
-		StartDate:    row.StartDate.Time,
-		EndDate:      row.EndDate.Time,
-		Status:       PeriodStatus(row.Status),
-		SoftClosedBy: int8ToPointer(row.SoftClosedBy),
-		SoftClosedAt: timeToPointer(row.SoftClosedAt),
-		ClosedBy:     int8ToPointer(row.ClosedBy),
-		ClosedAt:     timeToPointer(row.ClosedAt),
-		LatestRunID:  row.LatestRunID,
-		CreatedAt:    row.CreatedAt.Time,
-		UpdatedAt:    row.UpdatedAt.Time,
-	}
-	if len(row.Metadata) > 0 {
-		_ = json.Unmarshal(row.Metadata, &p.Metadata)
-	}
-	return p
-}
-
-func mapPeriodByLedger(row sqlc.LoadPeriodByLedgerIDRow) Period {
-	p := Period{
-		ID:           row.ID,
-		PeriodID:     row.PeriodID,
-		CompanyID:    int64(row.CompanyID),
+		CompanyID:    row.CompanyID,
 		Name:         row.Name,
 		StartDate:    row.StartDate.Time,
 		EndDate:      row.EndDate.Time,
@@ -431,7 +369,7 @@ func mapPeriodForUpdate(row sqlc.LoadPeriodForUpdateRow) Period {
 	p := Period{
 		ID:           row.ID,
 		PeriodID:     row.PeriodID,
-		CompanyID:    int64(row.CompanyID),
+		CompanyID:    row.CompanyID,
 		Name:         row.Name,
 		StartDate:    row.StartDate.Time,
 		EndDate:      row.EndDate.Time,

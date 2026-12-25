@@ -184,7 +184,7 @@ func (h *Handler) sendChatMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	uid, _ := strconv.ParseInt(shared.SessionFromContext(r.Context()).User(), 10, 64)
 	if err := h.say(r.Context(), conversation, uid, in.Message); errors.Is(err, errMessage) {
-		http.Error(w, explain(err), http.StatusBadRequest)
+		http.Error(w, shared.UserMessage(err), http.StatusBadRequest)
 		return
 	} else if err != nil {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)

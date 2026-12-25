@@ -887,7 +887,7 @@ func TestBaseSeedDBPeriodAcceptedByPostingGuard(t *testing.T) {
 		t.Fatalf("seeded period: %v", err)
 	}
 	guard := closepkg.NewService(closepkg.NewRepository(d.Pool))
-	if err := guard.EnsurePeriodOpenForPosting(ctx, periodID); err != nil {
+	if err := guard.EnsurePeriodOpenForPosting(ctx, periodID, nil); err != nil {
 		t.Fatalf("posting guard refused the seeded period %d: %v", periodID, err)
 	}
 }

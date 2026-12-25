@@ -50,7 +50,7 @@ func (h *Handler) listRules(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	periods, err := h.service.ListPeriods(r.Context())
+	periods, err := h.service.ListPeriods(r.Context(), sessionCompany(r))
 	if err != nil {
 		h.logger.Error("list periods for variance", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
@@ -127,7 +127,7 @@ func (h *Handler) listSnapshots(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	periods, err := h.service.ListPeriods(r.Context())
+	periods, err := h.service.ListPeriods(r.Context(), sessionCompany(r))
 	if err != nil {
 		h.logger.Error("list periods for variance", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)

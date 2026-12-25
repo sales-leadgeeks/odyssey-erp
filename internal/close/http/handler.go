@@ -21,7 +21,6 @@ import (
 const periodsPageLimit = 100
 
 type closeService interface {
-	ClosesSharedPeriods(ctx context.Context) (bool, error)
 	ListPeriods(ctx context.Context, companyID int64, limit, offset int) ([]close.Period, error)
 	CreatePeriod(ctx context.Context, in close.CreatePeriodInput) (close.Period, error)
 	StartCloseRun(ctx context.Context, in close.StartCloseRunInput) (close.CloseRun, error)
@@ -57,7 +56,6 @@ type periodListRow struct {
 	HasRun       bool
 	RunURL       string
 	ShowStartRun bool
-	Shared       bool // belongs to no company, so none may close it
 }
 
 type closeRunPageData struct {
@@ -154,12 +152,6 @@ func (h *Handler) listPeriods(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	closesShared, err := h.service.ClosesSharedPeriods(r.Context())
-	if err != nil {
-		h.logger.Error("count companies", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
 	yearFilter := strings.TrimSpace(r.URL.Query().Get("year"))
 	var yearValue int
 	var yearErr string
@@ -182,7 +174,7 @@ func (h *Handler) listPeriods(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]periodListRow, 0, len(filtered))
 	for _, period := range filtered {
-		rows = append(rows, h.periodRow(period, closesShared))
+		rows = append(rows, h.periodRow(period))
 	}
 	h.render(w, r, "pages/close/periods.html", "Accounting Periods", periodListPageData{
 		CompanyID:  companyID,
@@ -218,7 +210,7 @@ func (h *Handler) createPeriod(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := h.service.CreatePeriod(r.Context(), input); err != nil {
 		h.logger.Warn("create period", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/accounting/periods", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/accounting/periods", "danger", shared.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/accounting/periods", "success", "Periode berhasil dibuat")
@@ -239,7 +231,7 @@ func (h *Handler) startCloseRun(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		h.logger.Warn("start close run", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/accounting/periods", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/accounting/periods", "danger", shared.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/close-runs/"+strconv.FormatInt(run.ID, 10), "success", "Close run dimulai")
@@ -311,7 +303,7 @@ func (h *Handler) updateChecklist(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		h.logger.Warn("update checklist", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/close-runs/"+strconv.FormatInt(runID, 10), "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/close-runs/"+strconv.FormatInt(runID, 10), "danger", shared.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/close-runs/"+strconv.FormatInt(runID, 10), "success", "Checklist diperbarui")
@@ -359,7 +351,7 @@ func (h *Handler) change(w http.ResponseWriter, r *http.Request, name, done stri
 	page := "/close-runs/" + strconv.FormatInt(runID, 10)
 	if err != nil {
 		h.logger.Warn(name, slog.Int64("close_run_id", runID), slog.Any("error", err))
-		h.redirectWithFlash(w, r, page, "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, page, "danger", shared.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, page, "success", done)
@@ -412,17 +404,16 @@ func currentUser(r *http.Request) int64 {
 	return id
 }
 
-func (h *Handler) periodRow(period close.Period, closesShared bool) periodListRow {
-	row := newPeriodListRow(period, closesShared)
+func (h *Handler) periodRow(period close.Period) periodListRow {
+	row := newPeriodListRow(period)
 	if h.withoutRuns {
-		row.HasRun, row.RunURL, row.ShowStartRun, row.Shared = false, "", false, false
+		row.HasRun, row.RunURL, row.ShowStartRun = false, "", false
 	}
 	return row
 }
 
-func newPeriodListRow(period close.Period, closesShared bool) periodListRow {
+func newPeriodListRow(period close.Period) periodListRow {
 	hasRun := period.LatestRunID > 0
-	shared := period.CompanyID == 0 && !closesShared
 	var runURL string
 	if hasRun {
 		runURL = "/close-runs/" + strconv.FormatInt(period.LatestRunID, 10)
@@ -432,8 +423,7 @@ func newPeriodListRow(period close.Period, closesShared bool) periodListRow {
 		StatusBadge:  badgeForPeriodStatus(period.Status),
 		HasRun:       hasRun,
 		RunURL:       runURL,
-		ShowStartRun: !hasRun && period.Status == close.PeriodStatusOpen && !shared,
-		Shared:       shared,
+		ShowStartRun: !hasRun && period.Status == close.PeriodStatusOpen,
 	}
 }
 

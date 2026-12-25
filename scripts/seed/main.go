@@ -1406,9 +1406,8 @@ func seedVariance(ctx context.Context, pool *pgxpool.Pool) error {
 		return tx.Commit(ctx)
 	}
 
-	// Get Accounting Period IDs - ignore company_id since it might be NULL or arbitrary due to unique constraint
-	_ = pool.QueryRow(ctx, "SELECT id FROM accounting_periods WHERE period_id = $1 LIMIT 1", rawPeriodID).Scan(&acctPeriodID)
-	_ = pool.QueryRow(ctx, "SELECT id FROM accounting_periods WHERE period_id = $1 LIMIT 1", rawPrevPeriodID).Scan(&acctPrevPeriodID)
+	_ = pool.QueryRow(ctx, "SELECT id FROM accounting_periods WHERE period_id = $1 AND company_id = $2", rawPeriodID, c1).Scan(&acctPeriodID)
+	_ = pool.QueryRow(ctx, "SELECT id FROM accounting_periods WHERE period_id = $1 AND company_id = $2", rawPrevPeriodID, c1).Scan(&acctPrevPeriodID)
 
 	if acctPeriodID == 0 {
 		// Maybe accounting periods not seeded yet? fallback or return error

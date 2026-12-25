@@ -39,8 +39,8 @@ func (s *Service) ListRules(ctx context.Context, companyID int64) ([]Rule, error
 }
 
 // ListPeriods returns the periods that can be compared, newest first.
-func (s *Service) ListPeriods(ctx context.Context) ([]PeriodView, error) {
-	return s.repo.ListPeriods(ctx)
+func (s *Service) ListPeriods(ctx context.Context, companyID int64) ([]PeriodView, error) {
+	return s.repo.ListPeriods(ctx, companyID)
 }
 
 // TriggerSnapshot inserts a pending snapshot.

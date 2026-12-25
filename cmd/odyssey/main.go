@@ -162,10 +162,9 @@ func (v analyticsPeriodValidator) ValidatePeriod(ctx context.Context, period str
 		return errors.New("analytics: no active company")
 	}
 	// A company that keeps no accounting periods yet may look at any month;
-	// one that does, only at months they cover.
-	const query = `SELECT NOT EXISTS (SELECT 1 FROM accounting_periods WHERE company_id = $1 OR company_id IS NULL)
-		OR EXISTS (SELECT 1 FROM accounting_periods WHERE (company_id = $1 OR company_id IS NULL)
-		  AND TO_CHAR(start_date, 'YYYY-MM') <= $2 AND TO_CHAR(end_date, 'YYYY-MM') >= $2)`
+	// one that does, only at months of the ledger.
+	const query = `SELECT NOT EXISTS (SELECT 1 FROM accounting_periods WHERE company_id = $1)
+		OR EXISTS (SELECT 1 FROM periods WHERE TO_CHAR(start_date, 'YYYY-MM') <= $2 AND TO_CHAR(end_date, 'YYYY-MM') >= $2)`
 	var accessible bool
 	if err := v.pool.QueryRow(ctx, query, companyID, period).Scan(&accessible); err != nil {
 		return fmt.Errorf("analytics: validate period: %w", err)

@@ -107,7 +107,7 @@ func (tx *vrTx) GetJournalWithLines(_ context.Context, id int64) (JournalEntry, 
 	return e, append([]JournalLine(nil), tx.repo.lines...), nil
 }
 
-func (tx *vrTx) GetPeriodForUpdate(_ context.Context, id int64) (periods.Period, error) {
+func (tx *vrTx) GetPeriodForUpdate(_ context.Context, id int64, _ []int64) (periods.Period, error) {
 	if err := tx.record(fmt.Sprintf("GetPeriodForUpdate:%d", id)); err != nil {
 		return periods.Period{}, err
 	}
@@ -121,7 +121,7 @@ func (tx *vrTx) GetPeriodForUpdate(_ context.Context, id int64) (periods.Period,
 	return p, nil
 }
 
-func (tx *vrTx) GetNextOpenPeriodAfter(_ context.Context, date time.Time) (periods.Period, error) {
+func (tx *vrTx) GetNextOpenPeriodAfter(_ context.Context, _ int64, date time.Time) (periods.Period, error) {
 	tx.repo.nextArg = date
 	if err := tx.record("GetNextOpenPeriodAfter"); err != nil {
 		return periods.Period{}, err
@@ -207,7 +207,7 @@ type recGuard struct {
 	calls []int64
 }
 
-func (g *recGuard) EnsurePeriodOpenForPosting(_ context.Context, id int64) error {
+func (g *recGuard) EnsurePeriodOpenForPosting(_ context.Context, id int64, _ []int64) error {
 	g.calls = append(g.calls, id)
 	return g.err
 }

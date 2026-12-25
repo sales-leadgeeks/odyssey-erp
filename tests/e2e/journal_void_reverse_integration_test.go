@@ -559,7 +559,8 @@ func TestJournalVoidReverseClosedPeriodNextOpen(t *testing.T) {
 
 // TestJournalVoidReverseTargetPeriodGuard: when the next OPEN target period has
 // no accounting_periods row the reversal fails closed with ErrInvalidPeriod
-// and inserts nothing; a HARD_CLOSED target is ErrPeriodLocked.
+// and inserts nothing; a month that the company has hard-closed is no target,
+// so without a later one there is none.
 func TestJournalVoidReverseTargetPeriodGuard(t *testing.T) {
 	t.Run("no accounting_periods row", func(t *testing.T) {
 		s := newJVSuite(t)
@@ -589,7 +590,7 @@ func TestJournalVoidReverseTargetPeriodGuard(t *testing.T) {
 
 		before := s.counts()
 		_, err := s.reverse(orig.ID)
-		require.ErrorIs(t, err, shared.ErrPeriodLocked)
+		require.ErrorIs(t, err, shared.ErrInvalidPeriod)
 		require.Equal(t, before, s.counts())
 		require.Zero(t, s.reversals())
 	})

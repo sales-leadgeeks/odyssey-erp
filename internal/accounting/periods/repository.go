@@ -10,7 +10,7 @@ import (
 )
 
 type Repository interface {
-	FindOpenPeriodByDate(ctx context.Context, date time.Time) (Period, error)
+	FindOpenPeriodByDate(ctx context.Context, companyID int64, date time.Time) (Period, error)
 	// Additional methods can be added as needed
 }
 
@@ -29,11 +29,11 @@ func NewRepository(db db) Repository {
 // OnTx returns the repository reading on the transaction.
 func (r *repository) OnTx(tx pgx.Tx) Repository { return &repository{db: tx} }
 
-// FindOpenPeriodByDate returns the open period covering the supplied date.
-func (r *repository) FindOpenPeriodByDate(ctx context.Context, date time.Time) (Period, error) {
+// FindOpenPeriodByDate returns the month of a date if the company has not closed it.
+func (r *repository) FindOpenPeriodByDate(ctx context.Context, companyID int64, date time.Time) (Period, error) {
 	var period Period
 	err := r.db.QueryRow(ctx, `SELECT id, code, start_date, end_date, status, closed_at, locked_by, created_at, updated_at
-FROM periods WHERE status='OPEN' AND $1 BETWEEN start_date AND end_date ORDER BY start_date LIMIT 1`, date).
+FROM periods WHERE $1 BETWEEN start_date AND end_date AND ledger_period_status(id,ARRAY[$2::bigint])='OPEN' ORDER BY start_date LIMIT 1`, date, companyID).
 		Scan(&period.ID, &period.Code, &period.StartDate, &period.EndDate, &period.Status, &period.ClosedAt, &period.LockedBy, &period.CreatedAt, &period.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

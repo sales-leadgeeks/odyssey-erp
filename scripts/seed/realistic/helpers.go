@@ -193,10 +193,10 @@ func LookupPeriodID(ctx context.Context, tx pgx.Tx, code string) (int64, error) 
 	return id, nil
 }
 
-// LookupAccountingPeriodID finds an accounting period ID by period ID.
-func LookupAccountingPeriodID(ctx context.Context, tx pgx.Tx, periodID int64) (int64, error) {
+// LookupAccountingPeriodID finds the closing row of a company for a period.
+func LookupAccountingPeriodID(ctx context.Context, tx pgx.Tx, companyID, periodID int64) (int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, `SELECT id FROM accounting_periods WHERE period_id = $1`, periodID).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT id FROM accounting_periods WHERE period_id = $1 AND company_id = $2`, periodID, companyID).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("lookup accounting period for period %d: %w", periodID, err)
 	}

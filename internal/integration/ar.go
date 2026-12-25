@@ -24,7 +24,12 @@ func (h *Hooks) CreateARPostingJournalTx(ctx context.Context, tx pgx.Tx, invoice
 	if invoice.PostedAt != nil {
 		postingDate = *invoice.PostedAt
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, postingDate)
+	d := arInvoiceDocument(invoice.ID, invoice.Number)
+	company, err := h.companyOf(ctx, tx, d.owner, d.id)
+	if err != nil {
+		return err
+	}
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, postingDate)
 	if err != nil {
 		return err
 	}
@@ -36,7 +41,6 @@ func (h *Hooks) CreateARPostingJournalTx(ctx context.Context, tx pgx.Tx, invoice
 	if err != nil {
 		return err
 	}
-	d := arInvoiceDocument(invoice.ID, invoice.Number)
 	total, err := inBase(invoice.Total, invoice)
 	if err != nil {
 		return err
@@ -52,10 +56,6 @@ func (h *Hooks) CreateARPostingJournalTx(ctx context.Context, tx pgx.Tx, invoice
 			return err
 		}
 		lines = append(lines, journals.PostingLineInput{AccountID: tax, Credit: taxAmount})
-	}
-	company, err := h.companyOf(ctx, tx, d.owner, d.id)
-	if err != nil {
-		return err
 	}
 	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: postingDate, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: pointerValue(invoice.PostedBy), Lines: lines})
 }
@@ -94,7 +94,11 @@ func (h *Hooks) CreateARCreditNoteJournalTx(ctx context.Context, tx pgx.Tx, note
 	if note.PostedAt != nil {
 		postingDate = *note.PostedAt
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, postingDate)
+	company, err := h.companyOf(ctx, tx, ownerOfCreditNote, note.ID)
+	if err != nil {
+		return err
+	}
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, postingDate)
 	if err != nil {
 		return err
 	}
@@ -126,10 +130,6 @@ func (h *Hooks) CreateARCreditNoteJournalTx(ctx context.Context, tx pgx.Tx, note
 			return err
 		}
 		lines = append(lines, journals.PostingLineInput{AccountID: tax, Debit: taxAmount})
-	}
-	company, err := h.companyOf(ctx, tx, ownerOfCreditNote, note.ID)
-	if err != nil {
-		return err
 	}
 	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: postingDate, SourceModule: "AR.CREDIT_NOTE",
 		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ARCN:%d", note.ID))), Memo: fmt.Sprintf("AR Credit Note %s", note.Number), PostedBy: pointerValue(note.PostedBy), Lines: lines})

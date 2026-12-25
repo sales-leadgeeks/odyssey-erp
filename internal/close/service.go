@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/integrity"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
@@ -78,13 +79,13 @@ func (s *Service) CreatePeriod(ctx context.Context, in CreatePeriodInput) (Perio
 	var period Period
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var e error
-		if period, e = s.repo.InsertPeriod(ctx, tx, in, PeriodStatusOpen); e != nil {
+		if period, e = s.repo.InsertPeriod(ctx, tx, in); e != nil {
 			return e
 		}
 		if in.ActorID == 0 {
 			return nil
 		}
-		return s.record(ctx, tx, "period.create", in.ActorID, "period", period.ID, map[string]any{"to": PeriodStatusOpen, "period_id": period.ID, "company_id": in.CompanyID, "name": in.Name})
+		return s.record(ctx, tx, "period.create", in.ActorID, "period", period.ID, map[string]any{"to": period.Status, "period_id": period.ID, "company_id": in.CompanyID, "name": in.Name})
 	})
 	if err != nil {
 		return Period{}, err
@@ -103,11 +104,8 @@ func (s *Service) StartCloseRun(ctx context.Context, in StartCloseRunInput) (Clo
 		if err != nil {
 			return err
 		}
-		if period.CompanyID != 0 && period.CompanyID != in.CompanyID {
+		if period.CompanyID != in.CompanyID {
 			return ErrPeriodNotFound
-		}
-		if err := s.refuseShared(ctx, tx, period); err != nil {
-			return err
 		}
 		if period.Status == PeriodStatusHardClosed {
 			return ErrPeriodHardClosed
@@ -134,27 +132,6 @@ func (s *Service) StartCloseRun(ctx context.Context, in StartCloseRunInput) (Clo
 		return CloseRun{}, err
 	}
 	return run, nil
-}
-
-// refuseShared keeps one company from closing a period that belongs to none:
-// that would lock everyone's ledger on its word.
-func (s *Service) refuseShared(ctx context.Context, tx pgx.Tx, period Period) error {
-	if period.CompanyID != 0 {
-		return nil
-	}
-	sole, err := s.repo.SoleCompany(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if !sole {
-		return ErrPeriodShared
-	}
-	return nil
-}
-
-// ClosesSharedPeriods reports whether periods without a company can be closed.
-func (s *Service) ClosesSharedPeriods(ctx context.Context) (bool, error) {
-	return s.repo.SoleCompany(ctx, s.repo.pool)
 }
 
 // GetCloseRun returns a run of the company with checklist details.
@@ -262,11 +239,6 @@ func (s *Service) transition(ctx context.Context, in TransitionInput, action str
 		if run.Status == RunStatusCancelled {
 			return ErrChecklistLocked
 		}
-		if to != PeriodStatusOpen {
-			if err := s.refuseShared(ctx, tx, period); err != nil {
-				return err
-			}
-		}
 		if err := allowed(ctx, tx, run, period); err != nil {
 			return err
 		}
@@ -341,6 +313,14 @@ func (s *Service) HardClose(ctx context.Context, in TransitionInput) (Period, er
 		if !done {
 			return ErrChecklistIncomplete
 		}
+		problems, err := integrity.Check(ctx, tx, run.CompanyID, period.PeriodID)
+		if err != nil {
+			return err
+		}
+		if len(problems) > 0 {
+			indonesian, english := integrity.Describe(problems)
+			return shared.NewValidationError("", "Perbaiki dahulu jurnal bulan ini. "+indonesian+" / Correct the entries of this month first. "+english)
+		}
 		return s.repo.UpdateRunStatus(ctx, tx, run.ID, RunStatusCompleted)
 	})
 }
@@ -369,26 +349,26 @@ func (s *Service) CancelRun(ctx context.Context, in TransitionInput) error {
 	})
 }
 
-// EnsurePeriodOpenForPosting validates that the ledger period is not hard closed.
-func (s *Service) EnsurePeriodOpenForPosting(ctx context.Context, ledgerPeriodID int64) error {
-	return ensureOpen(s.repo.LoadPeriodByLedgerID(ctx, ledgerPeriodID))
+// EnsurePeriodOpenForPosting refuses a month of the ledger that one of the companies has closed for good,
+// all of them if none is named, and one that nobody keeps.
+func (s *Service) EnsurePeriodOpenForPosting(ctx context.Context, ledgerPeriodID int64, companies []int64) error {
+	return ensureOpen(ctx, s.repo.queries, ledgerPeriodID, companies)
 }
 
 // EnsurePeriodOpenForPostingTx is EnsurePeriodOpenForPosting on the connection
 // of the caller's transaction.
-func (s *Service) EnsurePeriodOpenForPostingTx(ctx context.Context, tx pgx.Tx, ledgerPeriodID int64) error {
-	row, err := sqlc.New(tx).LoadPeriodByLedgerID(ctx, ledgerPeriodID)
-	if err != nil {
-		return err
-	}
-	return ensureOpen(mapPeriodByLedger(row), nil)
+func (s *Service) EnsurePeriodOpenForPostingTx(ctx context.Context, tx pgx.Tx, ledgerPeriodID int64, companies []int64) error {
+	return ensureOpen(ctx, sqlc.New(tx), ledgerPeriodID, companies)
 }
 
-func ensureOpen(period Period, err error) error {
-	if err != nil {
+func ensureOpen(ctx context.Context, queries *sqlc.Queries, ledgerPeriodID int64, companies []int64) error {
+	month, err := queries.LedgerPeriodStatus(ctx, sqlc.LedgerPeriodStatusParams{Companies: companies, ID: ledgerPeriodID})
+	switch {
+	case err != nil:
 		return err
-	}
-	if period.Status == PeriodStatusHardClosed {
+	case !month.Kept:
+		return pgx.ErrNoRows
+	case month.Status == "LOCKED":
 		return ErrPeriodHardClosed
 	}
 	return nil
@@ -421,7 +401,7 @@ var registerMessages = sync.OnceFunc(func() {
 		ErrInvalidChecklistStatus: "Status checklist tidak valid.",
 		ErrChecklistIncomplete:    "Selesaikan semua checklist sebelum hard close.",
 		ErrActiveRunExists:        "Periode ini sudah memiliki close run. Lanjutkan atau batalkan dahulu.",
-		ErrPeriodShared:           "Periode ini dipakai semua perusahaan. Administrator harus menetapkannya ke satu perusahaan sebelum ditutup.",
+		ErrOtherCalendar:          "Perusahaan lain memakai tanggal periode yang berbeda untuk hari-hari ini. Pakai tanggal yang sama. / Another company uses other period dates for these days. Use the same dates.",
 		ErrPeriodTransition:       "Status periode sudah berubah. Muat ulang halaman.",
 		ErrRunNotCancellable:      "Hanya close run yang periodenya masih terbuka yang dapat dibatalkan.",
 		ErrReasonRequired:         "Alasan wajib diisi.",

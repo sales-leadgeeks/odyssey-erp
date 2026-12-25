@@ -62,6 +62,20 @@ func (in PostingInput) stamped() PostingInput {
 	return in
 }
 
+// books returns the companies in whose books the entry is.
+func (in PostingInput) books() []int64 {
+	if !in.Group {
+		return []int64{in.CompanyID}
+	}
+	var companies []int64
+	for _, line := range in.Lines {
+		if line.CompanyID != nil && !slices.Contains(companies, *line.CompanyID) {
+			companies = append(companies, *line.CompanyID)
+		}
+	}
+	return companies
+}
+
 // Validate ensures posting input meets minimum criteria.
 func (in PostingInput) Validate() error {
 	if in.PeriodID == 0 {

@@ -178,6 +178,5 @@ var ErrRunNotCancellable = errors.New("close: only a running close of an open pe
 // ErrReasonRequired indicates a transition without its justification.
 var ErrReasonRequired = errors.New("close: reason required")
 
-// ErrPeriodShared indicates a period no company owns on an installation with
-// several of them.
-var ErrPeriodShared = errors.New("close: period is shared by all companies")
+// ErrOtherCalendar indicates days that belong to another month of the ledger, which all companies share.
+var ErrOtherCalendar = errors.New("close: the ledger has a period with other dates for these days")

@@ -273,7 +273,7 @@ func TestDisposeValidatesInputBeforeDatabase(t *testing.T) {
 
 type fakeGuard struct{ err error }
 
-func (g fakeGuard) EnsurePeriodOpenForPosting(context.Context, int64) error { return g.err }
+func (g fakeGuard) EnsurePeriodOpenForPosting(context.Context, int64, []int64) error { return g.err }
 
 func TestEnsurePeriodOpenMapsGuardErrors(t *testing.T) {
 	other := errors.New("boom")
@@ -296,7 +296,7 @@ func TestEnsurePeriodOpenMapsGuardErrors(t *testing.T) {
 					t.Fatal("WithPeriodGuard must return the same service")
 				}
 			}
-			err := svc.ensurePeriodOpen(context.Background(), 5)
+			err := svc.ensurePeriodOpen(context.Background(), 1, 5)
 			if tt.want == nil {
 				if err != nil {
 					t.Fatalf("err = %v, want nil", err)

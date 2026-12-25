@@ -29,7 +29,7 @@ func (r *SQLRevaluationRepository) WithTx(ctx context.Context, fn func(context.C
 
 func (r *SQLRevaluationRepository) PeriodLocked(ctx context.Context, periodID int64) (bool, error) {
 	var locked bool
-	err := r.pool.QueryRow(ctx, `SELECT status IN ('LOCKED') FROM periods WHERE id=$1`, periodID).Scan(&locked)
+	err := r.pool.QueryRow(ctx, `SELECT p.status='LOCKED' OR NOT EXISTS (SELECT 1 FROM companies c WHERE ledger_period_status(p.id,ARRAY[c.id])<>'LOCKED') FROM periods p WHERE p.id=$1`, periodID).Scan(&locked)
 	return locked, err
 }
 

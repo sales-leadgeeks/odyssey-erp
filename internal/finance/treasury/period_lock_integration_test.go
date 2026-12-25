@@ -50,7 +50,7 @@ func TestSettlementAndCloseTakeTurns(t *testing.T) {
 
 	posting, err := pool.Begin(ctx)
 	require.NoError(t, err)
-	got, err := lockOpenPeriod(ctx, posting, day)
+	got, err := lockOpenPeriod(ctx, posting, company, day)
 	require.NoError(t, err)
 	require.Equal(t, ledger, got)
 	require.ErrorIs(t, softClose(300*time.Millisecond), context.DeadlineExceeded, "waits for the posting")
@@ -58,7 +58,7 @@ func TestSettlementAndCloseTakeTurns(t *testing.T) {
 	require.NoError(t, softClose(5*time.Second))
 
 	late := func() error {
-		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { _, err := lockOpenPeriod(ctx, tx, day); return err })
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { _, err := lockOpenPeriod(ctx, tx, company, day); return err })
 	}
 	require.ErrorIs(t, late(), pgx.ErrNoRows)
 	// Records that disagree about a hard close still keep the ledger shut.

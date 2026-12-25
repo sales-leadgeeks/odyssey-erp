@@ -91,8 +91,6 @@ func NewWorker(cfg WorkerConfig) (*Worker, error) {
 	mux := asynq.NewServeMux()
 	mux.HandleFunc(TaskTypeSendEmail, HandleSendEmailTask(cfg.Mailer))
 	mux.HandleFunc(TypeEmailDelivery, HandleEmailDeliveryTask(cfg.Logger, cfg.Mailer))
-	mux.HandleFunc(TaskInventoryRevaluation, HandleInventoryRevaluationTask)
-	mux.HandleFunc(TaskProcurementReindex, HandleProcurementReindexTask)
 	if cfg.FXFetcher != nil && cfg.FXCompanies != nil {
 		mux.HandleFunc(TaskFXDailyRates, HandleFXDailyRatesTask(cfg.FXFetcher, cfg.FXCompanies, cfg.FXLocation, cfg.FXLogger))
 	}

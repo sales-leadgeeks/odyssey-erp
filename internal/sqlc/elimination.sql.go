@@ -121,9 +121,9 @@ func (q *Queries) ElimInsertRule(ctx context.Context, arg ElimInsertRuleParams) 
 }
 
 const elimListRecentPeriods = `-- name: ElimListRecentPeriods :many
-SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
-FROM accounting_periods ap
-ORDER BY ap.start_date DESC
+SELECT DISTINCT ON (ap.start_date, ap.period_id) ap.id, ap.period_id, p.code::text AS name, ap.start_date, ap.end_date
+FROM accounting_periods ap JOIN periods p ON p.id = ap.period_id
+ORDER BY ap.start_date DESC, ap.period_id, ap.id
 LIMIT $1
 `
 
@@ -135,6 +135,7 @@ type ElimListRecentPeriodsRow struct {
 	EndDate   pgtype.Date `json:"end_date"`
 }
 
+// An elimination is between companies, so each month once, whoever keeps it.
 func (q *Queries) ElimListRecentPeriods(ctx context.Context, limit int32) ([]ElimListRecentPeriodsRow, error) {
 	rows, err := q.db.Query(ctx, elimListRecentPeriods, limit)
 	if err != nil {

@@ -108,7 +108,6 @@ type Querier interface {
 	ConsumeDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (ConsumeDocumentSignatureChallengeRow, error)
 	ContributionByBranch(ctx context.Context, arg ContributionByBranchParams) ([]ContributionByBranchRow, error)
 	CountARInvoicesByDelivery(ctx context.Context, deliveryOrderID pgtype.Int8) (int64, error)
-	CountCompanies(ctx context.Context) (int64, error)
 	// Whoever only corrects the expiry date has not counted anything.
 	CountLot(ctx context.Context, arg CountLotParams) error
 	// CountOpenCAPAsForNCR counts the company's CAPAs linked to an NCR that are
@@ -278,6 +277,7 @@ type Querier interface {
 	ElimGetRule(ctx context.Context, id int64) (EliminationRule, error)
 	ElimGroupHoldsCompanies(ctx context.Context, arg ElimGroupHoldsCompaniesParams) (bool, error)
 	ElimInsertRule(ctx context.Context, arg ElimInsertRuleParams) (EliminationRule, error)
+	// An elimination is between companies, so each month once, whoever keeps it.
 	ElimListRecentPeriods(ctx context.Context, limit int32) ([]ElimListRecentPeriodsRow, error)
 	ElimListRules(ctx context.Context, arg ElimListRulesParams) ([]EliminationRule, error)
 	ElimLoadAccountingPeriod(ctx context.Context, id int64) (ElimLoadAccountingPeriodRow, error)
@@ -423,7 +423,6 @@ type Querier interface {
 	GetObjectMappingByLocal(ctx context.Context, arg GetObjectMappingByLocalParams) (ConnectorObjectMapping, error)
 	GetObjectMappingByRemote(ctx context.Context, arg GetObjectMappingByRemoteParams) (ConnectorObjectMapping, error)
 	GetOpenDispositionRequestForVersion(ctx context.Context, documentVersionID int64) (DispositionRequest, error)
-	GetOpenPeriodByDate(ctx context.Context, startDate pgtype.Date) (Period, error)
 	GetOrderFacts(ctx context.Context, poID int64) ([]GetOrderFactsRow, error)
 	GetPMSchedule(ctx context.Context, arg GetPMScheduleParams) (GetPMScheduleRow, error)
 	GetPO(ctx context.Context, id int64) (GetPORow, error)
@@ -605,6 +604,8 @@ type Querier interface {
 	InsertIoTReading(ctx context.Context, arg InsertIoTReadingParams) (int64, error)
 	// Inserts only for a sensor of the company; no row otherwise.
 	InsertIoTReadingAt(ctx context.Context, arg InsertIoTReadingAtParams) (int64, error)
+	// The month of the ledger is one for all companies; whoever keeps it first makes it.
+	InsertLedgerMonth(ctx context.Context, arg InsertLedgerMonthParams) (InsertLedgerMonthRow, error)
 	// =============================================================================
 	// USER ROLES (for ACL checking)
 	// =============================================================================
@@ -642,7 +643,6 @@ type Querier interface {
 	// No row when the product belongs to another company.
 	InsertPRLine(ctx context.Context, arg InsertPRLineParams) (int64, error)
 	InsertPaymentIntentTransition(ctx context.Context, arg InsertPaymentIntentTransitionParams) (PaymentIntentTransition, error)
-	InsertPeriodLegacy(ctx context.Context, arg InsertPeriodLegacyParams) (InsertPeriodLegacyRow, error)
 	// =============================================================================
 	// QMS HOLDS
 	// =============================================================================
@@ -725,6 +725,8 @@ type Querier interface {
 	KpiSummary(ctx context.Context, arg KpiSummaryParams) (KpiSummaryRow, error)
 	// What the products cost in the last order of a supplier that was approved, in a currency.
 	LastPurchasePrices(ctx context.Context, arg LastPurchasePricesParams) ([]LastPurchasePricesRow, error)
+	// OPEN, CLOSED (provisionally) or LOCKED for the companies together, and whether anybody keeps the month.
+	LedgerPeriodStatus(ctx context.Context, arg LedgerPeriodStatusParams) (LedgerPeriodStatusRow, error)
 	LinesOfReturn(ctx context.Context, goodsReturnGrnID int64) ([]LinesOfReturnRow, error)
 	// The lines of a posted receipt with what can still go back, less what other returns have, those
 	// included that are not confirmed yet.
@@ -899,7 +901,6 @@ type Querier interface {
 	LoadCloseRunForUpdate(ctx context.Context, id int64) (LoadCloseRunForUpdateRow, error)
 	LoadPayload(ctx context.Context, id int64) ([]byte, error)
 	LoadPeriod(ctx context.Context, id int64) (LoadPeriodRow, error)
-	LoadPeriodByLedgerID(ctx context.Context, periodID int64) (LoadPeriodByLedgerIDRow, error)
 	LoadPeriodForUpdate(ctx context.Context, id int64) (LoadPeriodForUpdateRow, error)
 	LockChecklistItemRun(ctx context.Context, id int64) (int64, error)
 	LockCompanyForReorder(ctx context.Context, id int64) error
@@ -1006,6 +1007,8 @@ type Querier interface {
 	// What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or a
 	// delivery of it. Of an order that is done only what was delivered counts: its rest was cancelled.
 	OrdersNotInvoiced(ctx context.Context, arg OrdersNotInvoicedParams) ([]OrdersNotInvoicedRow, error)
+	// Whether the ledger has a month that overlaps these days and is not the same.
+	OtherCalendar(ctx context.Context, arg OtherCalendarParams) (bool, error)
 	POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error)
 	PeriodHasActiveRun(ctx context.Context, periodID int64) (int32, error)
 	PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error)
@@ -1116,6 +1119,9 @@ type Querier interface {
 	TakeDocumentSequence(ctx context.Context, arg TakeDocumentSequenceParams) (TakeDocumentSequenceRow, error)
 	TakeFromLot(ctx context.Context, arg TakeFromLotParams) error
 	TerminateSupplierContract(ctx context.Context, id int64) error
+	// Postings lock the month of the ledger. Writing it makes a close wait for them, and makes those that
+	// began before the close look again.
+	TouchLedgerMonth(ctx context.Context, id int64) error
 	// What customers had paid at the end of a day that settled no invoice then.
 	UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (float64, error)
 	// What suppliers had got at the end of a day that settled no invoice then.
@@ -1164,7 +1170,6 @@ type Querier interface {
 	UpdateGoodsReturnGRNStatus(ctx context.Context, arg UpdateGoodsReturnGRNStatusParams) error
 	UpdateIoTSensorReading(ctx context.Context, arg UpdateIoTSensorReadingParams) error
 	UpdateLabSampleStatus(ctx context.Context, arg UpdateLabSampleStatusParams) (int64, error)
-	UpdateLegacyPeriodStatus(ctx context.Context, arg UpdateLegacyPeriodStatusParams) error
 	UpdateLineQuantity(ctx context.Context, arg UpdateLineQuantityParams) error
 	UpdateNCR(ctx context.Context, arg UpdateNCRParams) (int64, error)
 	UpdateOutboxCommandState(ctx context.Context, arg UpdateOutboxCommandStateParams) (ConnectorOutboxCommand, error)
@@ -1218,9 +1223,9 @@ type Querier interface {
 	UserHasActiveCompanyAssignment(ctx context.Context, arg UserHasActiveCompanyAssignmentParams) (bool, error)
 	VarGetRule(ctx context.Context, id int64) (VarianceRule, error)
 	VarInsertRule(ctx context.Context, arg VarInsertRuleParams) (VarianceRule, error)
-	// The calendar is shared: a ledger period is unique by its dates, whichever
-	// company created it. Amounts are filtered by company when aggregated.
-	VarListPeriods(ctx context.Context) ([]VarListPeriodsRow, error)
+	// The months of a company, and those of the ledger that it does not keep, from whoever does. Amounts are
+	// filtered by company when aggregated.
+	VarListPeriods(ctx context.Context, companyID int64) ([]VarListPeriodsRow, error)
 	VarListRules(ctx context.Context, companyID int64) ([]VarianceRule, error)
 	VarLoadAccountingPeriod(ctx context.Context, id int64) (VarLoadAccountingPeriodRow, error)
 	VarUpdateStatus(ctx context.Context, arg VarUpdateStatusParams) error

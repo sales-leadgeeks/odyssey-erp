@@ -196,7 +196,7 @@ func (q *Queries) GetCompany(ctx context.Context, id int64) (GetCompanyRow, erro
 }
 
 const getPeriod = `-- name: GetPeriod :one
-SELECT id, name, start_date, end_date, status, COALESCE(company_id, 0) as company_id
+SELECT id, name, start_date, end_date, status, company_id
 FROM accounting_periods WHERE id = $1
 `
 
@@ -484,16 +484,16 @@ func (q *Queries) ListCompanies(ctx context.Context) ([]ListCompaniesRow, error)
 }
 
 const listRecentPeriods = `-- name: ListRecentPeriods :many
-SELECT id, name, start_date, end_date, status, COALESCE(company_id, 0) as company_id
+SELECT id, name, start_date, end_date, status, company_id
 FROM accounting_periods
-WHERE company_id = $1 OR company_id IS NULL
+WHERE company_id = $1
 ORDER BY start_date DESC
 LIMIT $2
 `
 
 type ListRecentPeriodsParams struct {
-	CompanyID pgtype.Int8 `json:"company_id"`
-	PageLimit int32       `json:"page_limit"`
+	CompanyID int64 `json:"company_id"`
+	PageLimit int32 `json:"page_limit"`
 }
 
 type ListRecentPeriodsRow struct {

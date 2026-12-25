@@ -9,9 +9,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
+	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	closing "github.com/odyssey-erp/odyssey-erp/internal/close"
 )
 
@@ -45,7 +51,7 @@ func TestClosePeriodLifecycle(t *testing.T) {
 		return w.Code
 	}
 	status := func() string {
-		return f.text(`SELECT ap.status||'/'||p.status FROM accounting_periods ap JOIN periods p ON p.id=ap.period_id WHERE ap.id=$1`, period)
+		return f.text(`SELECT status||'/'||ledger_period_status(period_id,ARRAY[company_id]) FROM accounting_periods WHERE id=$1`, period)
 	}
 	start := func(c *sweepClient) { post(c, fmt.Sprintf("/accounting/periods/%d/close-run", period), nil) }
 	runs := func() int64 { return f.id(`SELECT COUNT(*) FROM period_close_runs WHERE period_id=$1`, period) }
@@ -134,27 +140,95 @@ func TestClosePeriodLifecycle(t *testing.T) {
 	_ = ledger
 }
 
-func TestSharedPeriodIsNotOneCompanysToClose(t *testing.T) {
+// TestEachCompanyClosesItsOwnMonths: the month of the ledger is one for all, its state is not. One company
+// could keep a month before, and its close locked the books of everybody.
+func TestEachCompanyClosesItsOwnMonths(t *testing.T) {
 	f := newHTTPSuite(t)
-	company, _, _ := f.company("A")
-	f.company("B")
-	controller := f.user("controller", company, "finance.period.close")
-	period, _ := f.period(company, 2091, 7)
-	f.exec(`UPDATE accounting_periods SET company_id=NULL WHERE id=$1`, period)
-	c := f.signIn("controller")
-	start := fmt.Sprintf("/accounting/periods/%d/close-run", period)
-	page := c.do(http.MethodGet, "/accounting/periods?year=2091", nil, nil).Body.String()
-	require.Contains(t, page, "Shared period")
-	require.NotContains(t, page, start)
-	c.do(http.MethodPost, start, nil, nil)
-	require.Zero(t, f.id(`SELECT COUNT(*) FROM period_close_runs WHERE period_id=$1`, period))
-
-	// A run left by an earlier release closes nothing either.
-	run := f.id(`INSERT INTO period_close_runs(company_id,period_id,status,created_by) VALUES($1,$2,'COMPLETED',$3) RETURNING id`, company, period, controller)
-	for _, step := range []string{"soft-close", "hard-close"} {
-		c.do(http.MethodPost, fmt.Sprintf("/close-runs/%d/%s", run, step), nil, nil)
-		require.Equal(t, "OPEN", f.text(`SELECT status FROM accounting_periods WHERE id=$1`, period), step)
+	first, _, _ := f.company("A")
+	second, _, _ := f.company("B")
+	controller := f.user("controller", first, "finance.period.close", "finance.gl.edit")
+	f.user("other", second, "finance.period.close", "finance.gl.edit")
+	a, b := f.signIn("controller"), f.signIn("other")
+	month := func(name, from, to string) url.Values {
+		return url.Values{"name": {name}, "start_date": {from}, "end_date": {to}}
 	}
+	a.tell("/accounting/periods", month("Jul A"+f.suffix[12:], "2091-07-01", "2091-07-31"))
+	_, page := b.tell("/accounting/periods", month("Jul B"+f.suffix[12:], "2091-07-01", "2091-07-31"))
+	require.Contains(t, page, "Jul B")
+	require.NotContains(t, page, "Jul A")
+	ledger := f.id(`SELECT id FROM periods WHERE start_date='2091-07-01'`)
+	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM accounting_periods WHERE period_id=$1`, ledger))
+	_, page = b.tell("/accounting/periods", month("Odd"+f.suffix[12:], "2091-08-15", "2091-09-14"))
+	require.Contains(t, page, "Odd", "dates that nobody uses yet")
+	_, page = a.tell("/accounting/periods", month("Aug"+f.suffix[12:], "2091-08-01", "2091-08-31"))
+	require.Contains(t, page, "Another company uses other period dates for these days")
+
+	period := f.id(`SELECT id FROM accounting_periods WHERE period_id=$1 AND company_id=$2`, ledger, first)
+	b.tell(fmt.Sprintf("/accounting/periods/%d/close-run", period), nil)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM period_close_runs WHERE period_id=$1`, period), "the row of another company")
+	service := closing.NewService(closing.NewRepository(f.pool))
+	run, err := service.StartCloseRun(t.Context(), closing.StartCloseRunInput{CompanyID: first, PeriodID: period, ActorID: controller})
+	require.NoError(t, err)
+
+	debit := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'x','ASSET') RETURNING id`, "9"+f.suffix[8:])
+	credit := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'x','REVENUE') RETURNING id`, "8"+f.suffix[8:])
+	books := journals.NewService(journals.NewRepository(f.pool), nil, service)
+	entry := func(companies ...int64) journals.PostingInput {
+		in := journals.PostingInput{PeriodID: ledger, Date: time.Date(2091, 7, 10, 0, 0, 0, 0, time.UTC), SourceModule: "TEST", SourceID: uuid.New(), PostedBy: controller,
+			Lines: []journals.PostingLineInput{{AccountID: debit, Debit: 5}, {AccountID: credit, Credit: 5}}}
+		if in.CompanyID = companies[0]; len(companies) > 1 {
+			in.CompanyID, in.Group, in.Lines[0].CompanyID, in.Lines[1].CompanyID = 0, true, &companies[0], &companies[1]
+		}
+		return in
+	}
+	post := func(in journals.PostingInput) error { _, err := books.PostJournal(t.Context(), in); return err }
+	inTx := func(in journals.PostingInput) error {
+		return pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+			_, err := books.PostJournalInTx(t.Context(), tx, in)
+			return err
+		})
+	}
+	find := func(company int64) error {
+		_, err := periods.NewRepository(f.pool).FindOpenPeriodByDate(t.Context(), company, time.Date(2091, 7, 31, 0, 0, 0, 0, time.UTC))
+		return err
+	}
+	in := closing.TransitionInput{CompanyID: first, RunID: run.ID, ActorID: controller, Reason: "x"}
+
+	// A posting that is under way ends before the close, and one that begins during it sees the close.
+	held, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	_, err = books.PostJournalInTx(t.Context(), held, entry(first))
+	require.NoError(t, err)
+	f.exec(`UPDATE period_close_checklist_items SET status='DONE' WHERE period_close_run_id=$1`, run.ID)
+	closed := make(chan error, 1)
+	go func() { _, err := service.HardClose(t.Context(), in); closed <- err }()
+	f.waitForLock()
+	late := make(chan error, 2)
+	go func() { late <- inTx(entry(first)) }()
+	go func() { late <- post(entry(first)) }()
+	time.Sleep(100 * time.Millisecond)
+	require.NoError(t, held.Commit(t.Context()))
+	require.NoError(t, <-closed)
+	posted := 0
+	for range 2 {
+		if err := <-late; err == nil {
+			posted++ // it got the lock before the close did
+		} else {
+			require.ErrorIs(t, err, accountingshared.ErrPeriodLocked)
+		}
+	}
+	require.EqualValues(t, 1+posted, f.id(`SELECT COUNT(*) FROM journal_entries WHERE period_id=$1`, ledger))
+
+	for name, attempt := range map[string]func() error{"alone": func() error { return post(entry(first)) }, "in a transaction": func() error { return inTx(entry(first)) }, "between both": func() error { return inTx(entry(first, second)) }} {
+		require.ErrorIs(t, attempt(), accountingshared.ErrPeriodLocked, name)
+	}
+	require.ErrorIs(t, find(first), accountingshared.ErrInvalidPeriod)
+	require.NoError(t, post(entry(second)))
+	require.NoError(t, inTx(entry(second)))
+	require.NoError(t, find(second))
+	offered := f.text(`SELECT code FROM periods WHERE id=$1`, ledger)
+	require.NotContains(t, a.do(http.MethodGet, "/accounting/journals/new", nil, nil).Body.String(), offered)
+	require.Contains(t, b.do(http.MethodGet, "/accounting/journals/new", nil, nil).Body.String(), offered)
 }
 
 // TestReopeningWithdrawsEverySignOff starts from what two simultaneous starts

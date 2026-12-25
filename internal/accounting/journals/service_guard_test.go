@@ -53,11 +53,11 @@ func (tx stubTx) LinkSource(ctx context.Context, module string, ref uuid.UUID, e
 	return nil
 }
 
-func (tx stubTx) GetPeriodForUpdate(ctx context.Context, periodID int64) (periods.Period, error) {
+func (tx stubTx) GetPeriodForUpdate(ctx context.Context, periodID int64, _ []int64) (periods.Period, error) {
 	return tx.period, nil
 }
 
-func (tx stubTx) GetNextOpenPeriodAfter(ctx context.Context, date time.Time) (periods.Period, error) {
+func (tx stubTx) GetNextOpenPeriodAfter(ctx context.Context, _ int64, date time.Time) (periods.Period, error) {
 	return periods.Period{}, errors.New("not implemented")
 }
 
@@ -81,7 +81,7 @@ type stubGuard struct {
 	err error
 }
 
-func (g stubGuard) EnsurePeriodOpenForPosting(ctx context.Context, periodID int64) error {
+func (g stubGuard) EnsurePeriodOpenForPosting(ctx context.Context, periodID int64, _ []int64) error {
 	return g.err
 }
 

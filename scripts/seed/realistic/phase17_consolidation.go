@@ -38,7 +38,7 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 			if err != nil {
 				return fmt.Errorf("lookup period %q: %w", pcode, err)
 			}
-			err = tx.QueryRow(ctx, `SELECT id FROM accounting_periods WHERE period_id = $1 AND (company_id = $2 OR company_id IS NULL) LIMIT 1`, pid, sctx.CompanyNTPID).Scan(&apid)
+			err = tx.QueryRow(ctx, `SELECT id FROM accounting_periods WHERE period_id = $1 AND company_id = $2`, pid, sctx.CompanyNTPID).Scan(&apid)
 			if err != nil {
 				return fmt.Errorf("lookup accounting_period for %q: %w", pcode, err)
 			}

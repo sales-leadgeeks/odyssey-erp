@@ -10,12 +10,27 @@ branch and is complete only when `.autopilot/STATE.md` says `COMPLETE`.
    they list.
 3. Enter the accounts below, as far as the pages of the running release allow it; the rest directly
    after the migration, before anybody posts.
-4. **Stop the worker of the earlier release, and wait until it has ended.** It would post supplier
-   invoices that the new policies hold back, and it does not understand the payment events that the
-   new release writes.
+4. **Stop the web application and the worker of the earlier release, and wait until both have ended.**
+   They would go on storing times and closing months in the old way, which `000199` and `000200`
+   correct; the worker would post supplier invoices that the new policies hold back, and it does not
+   understand the payment events that the new release writes.
 5. Migrate. Migrations wait for running transactions, and everything else waits for them: do it when
    nobody works, or set `lock_timeout` for the user that migrates and try again.
 6. Start the web application, then the worker of the same release.
+
+To go back, stop both again, run the `down` migrations, and only then start the earlier release.
+
+## After the upgrade
+
+- **Attendance from files.** Times without a time zone were stored seven hours late, and nothing says
+  whether a file had one. The header of migration `000199` has the query that lists the imports and
+  the statement that corrects one. Correct each import once.
+- **Accounting months.** Every company closes its own now. Months that one company had closed for good
+  are still locked for all companies that existed. If another company has to post to one, that is for
+  the owner to decide: `UPDATE accounting_periods SET status = 'OPEN', closed_by = NULL, closed_at =
+  NULL WHERE period_id = … AND company_id = …`, for a row whose `metadata` says `copied_from`.
+- **Activities of the CRM** that were entered before show seven hours later than they were typed,
+  which is when their reminders went out.
 
 ## Before the tax module is used on existing data
 
