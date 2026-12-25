@@ -1158,7 +1158,10 @@ func NewRouter(params RouterParams) http.Handler {
 		scopedGroup(params.InsightsHandler.MountRoutes)
 	}
 	if params.AuditHandler != nil {
-		scopedGroup(params.AuditHandler.MountRoutes)
+		scopedGroup(func(r chi.Router) {
+			r.Use(params.masterDataScope(globalRoles)) // for the records of no company
+			params.AuditHandler.MountRoutes(r)
+		})
 	}
 	if params.PermissionsHandler != nil {
 		r.With(params.masterDataScope(globalRoles)).Route("/permissions", params.PermissionsHandler.MountRoutes)

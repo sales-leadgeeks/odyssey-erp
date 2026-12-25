@@ -167,7 +167,7 @@ func Delete(ctx context.Context, pool *pgxpool.Pool, table Table, id int64) erro
 			-- only has the same name.
 			SELECT c.relname::text, a.attname::text FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
 			WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace AND NOT a.attisdropped AND a.atttypid = 'bigint'::regtype
-			  AND (a.attname = $3 OR a.attname LIKE '%\_' || $3) AND c.relname <> $1::text AND c.relname <> ALL($2::text[])
+			  AND (a.attname = $3 OR a.attname LIKE '%\_' || $3) AND c.relname <> $1::text AND c.relname <> ALL($2::text[]) AND c.relname <> 'audit_logs' -- a record of what was
 			  AND NOT EXISTS (SELECT 1 FROM pg_constraint f WHERE f.conrelid = c.oid AND f.contype = 'f' AND a.attnum = ANY(f.conkey))
 			ORDER BY 1, 2`, table.Name, append([]string{}, table.Setup...), table.Column)
 		if err != nil {

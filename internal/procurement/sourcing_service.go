@@ -299,7 +299,8 @@ func (s *SourcingService) FinalizeApproval(ctx context.Context, request approval
 
 func (s *SourcingService) record(ctx context.Context, action string, id int64, meta map[string]any) {
 	if s.audit != nil {
-		_ = s.audit.Record(ctx, shared.AuditLog{Action: action, Entity: "procurement_rfq", EntityID: fmt.Sprintf("%d", id), Meta: meta})
+		actor, _ := meta["actor_id"].(int64) // the table does not take a record without one
+		_ = s.audit.Record(ctx, shared.AuditLog{ActorID: actor, Action: action, Entity: "procurement_rfq", EntityID: fmt.Sprintf("%d", id), Meta: meta})
 	}
 }
 

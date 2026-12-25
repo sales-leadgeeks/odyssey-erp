@@ -218,7 +218,11 @@ func (h *Handler) saveMappings(w http.ResponseWriter, r *http.Request) {
 			if changed.RowsAffected() != 1 {
 				return errMappingAccount
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO audit_logs(actor_id,action,entity,entity_id,meta) VALUES($1,'account_mapping.update','account_mapping',$2,jsonb_build_object('from',NULLIF($3::bigint,0),'to',$4::bigint))`, scope.UserID, field, before, id); err != nil {
+			meta := map[string]any{"from": nil, "to": id}
+			if before != 0 {
+				meta["from"] = before
+			}
+			if err := shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: shared.NoCompany, ActorID: scope.UserID, Action: "account_mapping.update", Entity: "account_mapping", EntityID: field, Meta: meta}); err != nil {
 				return err
 			}
 		}

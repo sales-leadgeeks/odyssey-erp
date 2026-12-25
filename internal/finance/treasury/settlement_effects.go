@@ -493,9 +493,9 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 	}
 	var auditID int64
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO audit_logs (actor_id, action, entity, entity_id, meta, occurred_at)
-		VALUES ($1, 'settlement.apply', 'payment_settlement', $2, $3::jsonb, $4)
-		RETURNING id`, request.ActorID, result.ResultID, metaPayload, paidAt).Scan(&auditID); err != nil {
+		INSERT INTO audit_logs (actor_id, action, entity, entity_id, meta, occurred_at, company_id)
+		VALUES ($1, 'settlement.apply', 'payment_settlement', $2, $3::jsonb, $4, $5)
+		RETURNING id`, request.ActorID, result.ResultID, metaPayload, paidAt, result.CompanyID).Scan(&auditID); err != nil {
 		return nil, fmt.Errorf("treasury: record settlement audit: %w", err)
 	}
 	links = append(links, payments.SettlementEffectLink{

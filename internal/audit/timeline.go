@@ -7,13 +7,16 @@ import "time"
 // the request.
 type TimelineFilters struct {
 	CompanyID int64
-	From      time.Time
-	To        time.Time
-	Actor     string
-	Entity    string
-	Action    string
-	Page      int
-	PageSize  int
+	// Installation asks for the records of no company: about what every company
+	// uses, or older ones that do not say whose they are.
+	Installation bool
+	From         time.Time
+	To           time.Time
+	Actor        string
+	Entity       string
+	Action       string
+	Page         int
+	PageSize     int
 }
 
 // TimelineRow mewakili satu baris audit timeline.
@@ -43,6 +46,9 @@ type FiltersViewModel struct {
 	Actor  string
 	Entity string
 	Action string
+
+	Installation bool
+	MayChoose    bool // may see the records of the installation
 }
 
 // ViewModel menyatukan data untuk template audit timeline.

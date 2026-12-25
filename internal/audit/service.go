@@ -8,7 +8,8 @@ import (
 )
 
 // ErrCompanyRequired is returned when a timeline query has no positive
-// company. Every timeline query is scoped to one company.
+// company. Every timeline query is scoped to one company, or to what every
+// company uses.
 var ErrCompanyRequired = errors.New("audit: company required")
 
 // Repository exposes audit data in domain terms. PostgreSQL encodings are
@@ -20,14 +21,16 @@ type Repository interface {
 }
 
 type TimelineQuery struct {
-	CompanyID  int64
-	From       time.Time
-	Before     time.Time // the first moment that is not included
-	Actor      string
-	Entity     string
-	Action     string
-	OffsetRows int
-	LimitRows  int
+	CompanyID int64
+	// Installation reads the records of no company instead.
+	Installation bool
+	From         time.Time
+	Before       time.Time // the first moment that is not included
+	Actor        string
+	Entity       string
+	Action       string
+	OffsetRows   int
+	LimitRows    int
 }
 
 type TimelineStorageRow struct {
@@ -61,7 +64,7 @@ func (s *Service) Timeline(ctx context.Context, filters TimelineFilters) (Result
 	if s.repo == nil {
 		return Result{}, fmt.Errorf("audit: repository not configured")
 	}
-	if filters.CompanyID <= 0 {
+	if filters.CompanyID <= 0 && !filters.Installation {
 		return Result{}, ErrCompanyRequired
 	}
 	pageSize := filters.PageSize
@@ -77,14 +80,15 @@ func (s *Service) Timeline(ctx context.Context, filters TimelineFilters) (Result
 	}
 	offset := (page - 1) * pageSize
 	params := TimelineQuery{
-		CompanyID:  filters.CompanyID,
-		From:       filters.From,
-		Before:     filters.To.AddDate(0, 0, 1),
-		Actor:      filters.Actor,
-		Entity:     filters.Entity,
-		Action:     filters.Action,
-		OffsetRows: offset,
-		LimitRows:  pageSize + 1,
+		CompanyID:    filters.CompanyID,
+		Installation: filters.Installation,
+		From:         filters.From,
+		Before:       filters.To.AddDate(0, 0, 1),
+		Actor:        filters.Actor,
+		Entity:       filters.Entity,
+		Action:       filters.Action,
+		OffsetRows:   offset,
+		LimitRows:    pageSize + 1,
 	}
 	rows, err := s.repo.AuditTimelineWindow(ctx, params)
 	if err != nil {
@@ -115,7 +119,7 @@ func (s *Service) Export(ctx context.Context, filters TimelineFilters, limit int
 	if s.repo == nil {
 		return nil, fmt.Errorf("audit: repository not configured")
 	}
-	if filters.CompanyID <= 0 {
+	if filters.CompanyID <= 0 && !filters.Installation {
 		return nil, ErrCompanyRequired
 	}
 	if limit <= 0 {
@@ -132,12 +136,13 @@ func (s *Service) Export(ctx context.Context, filters TimelineFilters, limit int
 
 func exportQuery(filters TimelineFilters) TimelineQuery {
 	return TimelineQuery{
-		CompanyID: filters.CompanyID,
-		From:      filters.From,
-		Before:    filters.To.AddDate(0, 0, 1),
-		Actor:     filters.Actor,
-		Entity:    filters.Entity,
-		Action:    filters.Action,
+		CompanyID:    filters.CompanyID,
+		Installation: filters.Installation,
+		From:         filters.From,
+		Before:       filters.To.AddDate(0, 0, 1),
+		Actor:        filters.Actor,
+		Entity:       filters.Entity,
+		Action:       filters.Action,
 	}
 }
 

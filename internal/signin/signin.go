@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -303,8 +304,7 @@ func Reset(ctx context.Context, tx pgx.Tx, email string) error {
 		return err
 	}
 	// The operator has no account here; the row stands with the account.
-	_, err := tx.Exec(ctx, `INSERT INTO audit_logs(actor_id,action,entity,entity_id,meta) VALUES($2::bigint,'second_step.reset_by_operator',$1,$2::bigint::text,'{}')`, AuditEntity, userID)
-	return err
+	return shared.RecordAudit(ctx, tx, shared.AuditLog{ActorID: userID, Action: "second_step.reset_by_operator", Entity: AuditEntity, EntityID: strconv.FormatInt(userID, 10), Meta: map[string]any{}})
 }
 
 // Seal encrypts the secrets that an earlier release stored as they are.

@@ -1,12 +1,6 @@
--- Company scope (all audit timeline queries): an audit row is hidden from
--- company C when it is explicitly another company's, that is when
---   (a) meta->>'company_id' is a positive integer other than C, or
---   (b) the journal entry it resolves to (directly for entity
---       'journal_entries', or through source_links) is not C's.
--- audit_logs has no company column, so rows with neither attribution stay
--- visible to every company, except those about the sign-ins and the protection of
--- an account (entity 'account_security'): these are shown to the company of a user
--- who works in no other. sqlc.arg(company_id) always comes from the session.
+-- An audit record is shown to its company alone. Records without one, about what every
+-- company uses or from before 000179, are read with company_id NULL, which the page allows
+-- to administrators of the whole installation.
 
 -- name: AuditTimelineWindow :many
 SELECT a.occurred_at AS at,
@@ -20,22 +14,15 @@ FROM audit_logs a
 LEFT JOIN users u ON u.id = a.actor_id
 LEFT JOIN source_links sl
        ON sl.module = a.entity
-      AND sl.ref_id::text = a.entity_id::text
+      AND sl.ref_id = CASE WHEN a.entity_id ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN a.entity_id::uuid END
 LEFT JOIN journal_entries je
-       ON (a.entity = 'journal_entries' AND je.id::text = a.entity_id::text)
-       OR (sl.je_id = je.id)
+       ON je.id = COALESCE(CASE WHEN a.entity IN ('journal_entry', 'journal_entries') AND a.entity_id ~ '^[0-9]{1,18}$' THEN a.entity_id::bigint END, sl.je_id)
 LEFT JOIN periods p ON p.id = je.period_id
 WHERE a.occurred_at >= sqlc.arg(from_at) AND a.occurred_at < sqlc.arg(before_at)
   AND (sqlc.narg(actor)::text IS NULL OR a.actor_id::text = sqlc.narg(actor)::text OR POSITION(LOWER(sqlc.narg(actor)::text) IN LOWER(u.email)) > 0)
   AND (sqlc.narg(entity)::text IS NULL OR a.entity = sqlc.narg(entity)::text)
   AND (sqlc.narg(action)::text IS NULL OR a.action = sqlc.narg(action)::text)
-  AND COALESCE(CASE WHEN a.meta->>'company_id' ~ '^[1-9][0-9]{0,17}$'
-                    THEN (a.meta->>'company_id')::bigint END,
-               sqlc.arg(company_id)::bigint) = sqlc.arg(company_id)::bigint
-  AND (a.entity <> 'account_security' OR (
-        EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id = sqlc.arg(company_id)::bigint)
-        AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id <> sqlc.arg(company_id)::bigint)))
-  AND (je.id IS NULL OR je.company_id = sqlc.arg(company_id)::bigint)
+  AND (a.company_id = sqlc.narg(company_id)::bigint OR (sqlc.narg(company_id)::bigint IS NULL AND a.company_id IS NULL))
 ORDER BY a.occurred_at DESC, a.id DESC
 LIMIT sqlc.arg(limit_rows) OFFSET sqlc.arg(offset_rows);
 
@@ -53,21 +40,14 @@ FROM audit_logs a
 LEFT JOIN users u ON u.id = a.actor_id
 LEFT JOIN source_links sl
        ON sl.module = a.entity
-      AND sl.ref_id::text = a.entity_id::text
+      AND sl.ref_id = CASE WHEN a.entity_id ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN a.entity_id::uuid END
 LEFT JOIN journal_entries je
-       ON (a.entity = 'journal_entries' AND je.id::text = a.entity_id::text)
-       OR (sl.je_id = je.id)
+       ON je.id = COALESCE(CASE WHEN a.entity IN ('journal_entry', 'journal_entries') AND a.entity_id ~ '^[0-9]{1,18}$' THEN a.entity_id::bigint END, sl.je_id)
 LEFT JOIN periods p ON p.id = je.period_id
 WHERE a.occurred_at >= sqlc.arg(from_at) AND a.occurred_at < sqlc.arg(before_at)
   AND (sqlc.narg(actor)::text IS NULL OR a.actor_id::text = sqlc.narg(actor)::text OR POSITION(LOWER(sqlc.narg(actor)::text) IN LOWER(u.email)) > 0)
   AND (sqlc.narg(entity)::text IS NULL OR a.entity = sqlc.narg(entity)::text)
   AND (sqlc.narg(action)::text IS NULL OR a.action = sqlc.narg(action)::text)
-  AND COALESCE(CASE WHEN a.meta->>'company_id' ~ '^[1-9][0-9]{0,17}$'
-                    THEN (a.meta->>'company_id')::bigint END,
-               sqlc.arg(company_id)::bigint) = sqlc.arg(company_id)::bigint
-  AND (a.entity <> 'account_security' OR (
-        EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id = sqlc.arg(company_id)::bigint)
-        AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id <> sqlc.arg(company_id)::bigint)))
-  AND (je.id IS NULL OR je.company_id = sqlc.arg(company_id)::bigint)
+  AND (a.company_id = sqlc.narg(company_id)::bigint OR (sqlc.narg(company_id)::bigint IS NULL AND a.company_id IS NULL))
 ORDER BY a.occurred_at DESC, a.id DESC
 LIMIT sqlc.arg(limit_rows);

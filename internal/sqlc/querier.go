@@ -44,15 +44,9 @@ type Querier interface {
 	// Same rows and order, capped in SQL. The exports ask for one row more than they
 	// hold, so that they can tell that the result was cut.
 	AuditTimelineLimited(ctx context.Context, arg AuditTimelineLimitedParams) ([]AuditTimelineLimitedRow, error)
-	// Company scope (all audit timeline queries): an audit row is hidden from
-	// company C when it is explicitly another company's, that is when
-	//   (a) meta->>'company_id' is a positive integer other than C, or
-	//   (b) the journal entry it resolves to (directly for entity
-	//       'journal_entries', or through source_links) is not C's.
-	// audit_logs has no company column, so rows with neither attribution stay
-	// visible to every company, except those about the sign-ins and the protection of
-	// an account (entity 'account_security'): these are shown to the company of a user
-	// who works in no other. sqlc.arg(company_id) always comes from the session.
+	// An audit record is shown to its company alone. Records without one, about what every
+	// company uses or from before 000179, are read with company_id NULL, which the page allows
+	// to administrators of the whole installation.
 	AuditTimelineWindow(ctx context.Context, arg AuditTimelineWindowParams) ([]AuditTimelineWindowRow, error)
 	AuthGetUserByEmail(ctx context.Context, email string) (AuthGetUserByEmailRow, error)
 	AuthGetUserByID(ctx context.Context, id int64) (AuthGetUserByIDRow, error)

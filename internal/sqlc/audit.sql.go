@@ -23,22 +23,15 @@ FROM audit_logs a
 LEFT JOIN users u ON u.id = a.actor_id
 LEFT JOIN source_links sl
        ON sl.module = a.entity
-      AND sl.ref_id::text = a.entity_id::text
+      AND sl.ref_id = CASE WHEN a.entity_id ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN a.entity_id::uuid END
 LEFT JOIN journal_entries je
-       ON (a.entity = 'journal_entries' AND je.id::text = a.entity_id::text)
-       OR (sl.je_id = je.id)
+       ON je.id = COALESCE(CASE WHEN a.entity IN ('journal_entry', 'journal_entries') AND a.entity_id ~ '^[0-9]{1,18}$' THEN a.entity_id::bigint END, sl.je_id)
 LEFT JOIN periods p ON p.id = je.period_id
 WHERE a.occurred_at >= $1 AND a.occurred_at < $2
   AND ($3::text IS NULL OR a.actor_id::text = $3::text OR POSITION(LOWER($3::text) IN LOWER(u.email)) > 0)
   AND ($4::text IS NULL OR a.entity = $4::text)
   AND ($5::text IS NULL OR a.action = $5::text)
-  AND COALESCE(CASE WHEN a.meta->>'company_id' ~ '^[1-9][0-9]{0,17}$'
-                    THEN (a.meta->>'company_id')::bigint END,
-               $6::bigint) = $6::bigint
-  AND (a.entity <> 'account_security' OR (
-        EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id = $6::bigint)
-        AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id <> $6::bigint)))
-  AND (je.id IS NULL OR je.company_id = $6::bigint)
+  AND (a.company_id = $6::bigint OR ($6::bigint IS NULL AND a.company_id IS NULL))
 ORDER BY a.occurred_at DESC, a.id DESC
 LIMIT $7
 `
@@ -49,7 +42,7 @@ type AuditTimelineLimitedParams struct {
 	Actor     pgtype.Text        `json:"actor"`
 	Entity    pgtype.Text        `json:"entity"`
 	Action    pgtype.Text        `json:"action"`
-	CompanyID int64              `json:"company_id"`
+	CompanyID pgtype.Int8        `json:"company_id"`
 	LimitRows int32              `json:"limit_rows"`
 }
 
@@ -114,22 +107,15 @@ FROM audit_logs a
 LEFT JOIN users u ON u.id = a.actor_id
 LEFT JOIN source_links sl
        ON sl.module = a.entity
-      AND sl.ref_id::text = a.entity_id::text
+      AND sl.ref_id = CASE WHEN a.entity_id ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN a.entity_id::uuid END
 LEFT JOIN journal_entries je
-       ON (a.entity = 'journal_entries' AND je.id::text = a.entity_id::text)
-       OR (sl.je_id = je.id)
+       ON je.id = COALESCE(CASE WHEN a.entity IN ('journal_entry', 'journal_entries') AND a.entity_id ~ '^[0-9]{1,18}$' THEN a.entity_id::bigint END, sl.je_id)
 LEFT JOIN periods p ON p.id = je.period_id
 WHERE a.occurred_at >= $1 AND a.occurred_at < $2
   AND ($3::text IS NULL OR a.actor_id::text = $3::text OR POSITION(LOWER($3::text) IN LOWER(u.email)) > 0)
   AND ($4::text IS NULL OR a.entity = $4::text)
   AND ($5::text IS NULL OR a.action = $5::text)
-  AND COALESCE(CASE WHEN a.meta->>'company_id' ~ '^[1-9][0-9]{0,17}$'
-                    THEN (a.meta->>'company_id')::bigint END,
-               $6::bigint) = $6::bigint
-  AND (a.entity <> 'account_security' OR (
-        EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id = $6::bigint)
-        AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments w WHERE w.user_id = a.actor_id AND w.company_id <> $6::bigint)))
-  AND (je.id IS NULL OR je.company_id = $6::bigint)
+  AND (a.company_id = $6::bigint OR ($6::bigint IS NULL AND a.company_id IS NULL))
 ORDER BY a.occurred_at DESC, a.id DESC
 LIMIT $8 OFFSET $7
 `
@@ -140,7 +126,7 @@ type AuditTimelineWindowParams struct {
 	Actor      pgtype.Text        `json:"actor"`
 	Entity     pgtype.Text        `json:"entity"`
 	Action     pgtype.Text        `json:"action"`
-	CompanyID  int64              `json:"company_id"`
+	CompanyID  pgtype.Int8        `json:"company_id"`
 	OffsetRows int32              `json:"offset_rows"`
 	LimitRows  int32              `json:"limit_rows"`
 }
@@ -155,17 +141,9 @@ type AuditTimelineWindowRow struct {
 	PeriodCode pgtype.Text        `json:"period_code"`
 }
 
-// Company scope (all audit timeline queries): an audit row is hidden from
-// company C when it is explicitly another company's, that is when
-//
-//	(a) meta->>'company_id' is a positive integer other than C, or
-//	(b) the journal entry it resolves to (directly for entity
-//	    'journal_entries', or through source_links) is not C's.
-//
-// audit_logs has no company column, so rows with neither attribution stay
-// visible to every company, except those about the sign-ins and the protection of
-// an account (entity 'account_security'): these are shown to the company of a user
-// who works in no other. sqlc.arg(company_id) always comes from the session.
+// An audit record is shown to its company alone. Records without one, about what every
+// company uses or from before 000179, are read with company_id NULL, which the page allows
+// to administrators of the whole installation.
 func (q *Queries) AuditTimelineWindow(ctx context.Context, arg AuditTimelineWindowParams) ([]AuditTimelineWindowRow, error) {
 	rows, err := q.db.Query(ctx, auditTimelineWindow,
 		arg.FromAt,

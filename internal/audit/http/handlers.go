@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/audit"
+	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -86,6 +87,10 @@ func (h *Handler) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters.CompanyID = companyID
+	if filters.Installation && !mdshared.ScopeFrom(r.Context()).Shared {
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		return
+	}
 
 	result, err := h.service.Timeline(r.Context(), filters)
 	if err != nil {
@@ -94,6 +99,7 @@ func (h *Handler) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	vm := h.buildViewModel(filters, result)
+	vm.Filters.MayChoose = mdshared.ScopeFrom(r.Context()).Shared
 	var flash *shared.FlashMessage
 	if sess != nil {
 		flash = sess.PopFlash()
@@ -130,6 +136,10 @@ func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters.CompanyID = companyID
+	if filters.Installation && !mdshared.ScopeFrom(r.Context()).Shared {
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		return
+	}
 	rows, err := h.service.Export(r.Context(), filters, audit.MaxCSVRows+1)
 	if err != nil {
 		h.handleQueryError(w, "export audit timeline", err)
@@ -172,6 +182,10 @@ func (h *Handler) handlePDF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters.CompanyID = companyID
+	if filters.Installation && !mdshared.ScopeFrom(r.Context()).Shared {
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		return
+	}
 	// One row past the cap tells RenderPDF that the timeline was cut.
 	rows, err := h.service.Export(r.Context(), filters, audit.MaxPDFRows+1)
 	if err != nil {
@@ -245,13 +259,14 @@ func (h *Handler) parseFilters(r *http.Request) (audit.TimelineFilters, error) {
 	}
 
 	return audit.TimelineFilters{
-		From:     fromTime,
-		To:       toTime,
-		Actor:    strings.TrimSpace(r.URL.Query().Get("actor")),
-		Entity:   strings.TrimSpace(r.URL.Query().Get("entity")),
-		Action:   strings.TrimSpace(r.URL.Query().Get("action")),
-		Page:     page,
-		PageSize: pageSize,
+		Installation: r.URL.Query().Get("records") == "installation",
+		From:         fromTime,
+		To:           toTime,
+		Actor:        strings.TrimSpace(r.URL.Query().Get("actor")),
+		Entity:       strings.TrimSpace(r.URL.Query().Get("entity")),
+		Action:       strings.TrimSpace(r.URL.Query().Get("action")),
+		Page:         page,
+		PageSize:     pageSize,
 	}, nil
 }
 
@@ -260,11 +275,12 @@ func (h *Handler) buildViewModel(filters audit.TimelineFilters, result audit.Res
 	copy(rows, result.Rows)
 	return audit.ViewModel{
 		Filters: audit.FiltersViewModel{
-			From:   filters.From,
-			To:     filters.To,
-			Actor:  filters.Actor,
-			Entity: filters.Entity,
-			Action: filters.Action,
+			From:         filters.From,
+			To:           filters.To,
+			Actor:        filters.Actor,
+			Entity:       filters.Entity,
+			Action:       filters.Action,
+			Installation: filters.Installation,
 		},
 		Rows:   rows,
 		Paging: result.Paging,

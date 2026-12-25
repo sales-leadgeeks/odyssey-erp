@@ -21,6 +21,30 @@ func TestAuditTimeArgZeroIsNil(t *testing.T) {
 	}
 }
 
+// TestAnEventHasTheCompanyOfItsRecord, else that of the request.
+func TestAnEventHasTheCompanyOfItsRecord(t *testing.T) {
+	sess := &Session{ID: "s"}
+	sess.SetUser("7")
+	sess.Set("company_id", "3")
+	request := ContextWithSession(context.Background(), sess)
+	for name, test := range map[string]struct {
+		ctx  context.Context
+		log  AuditLog
+		want any
+	}{
+		"its own":          {request, AuditLog{CompanyID: 5, Meta: map[string]any{"company_id": int64(4)}}, int64(5)},
+		"in its details":   {request, AuditLog{Meta: map[string]any{"company_id": int64(4)}}, int64(4)},
+		"of the request":   {request, AuditLog{}, int64(3)},
+		"of nobody":        {request, AuditLog{CompanyID: NoCompany, Meta: map[string]any{"company_id": int64(4)}}, nil},
+		"background":       {context.Background(), AuditLog{}, nil},
+		"background, said": {context.Background(), AuditLog{Meta: map[string]any{"company_id": 6}}, int64(6)},
+	} {
+		if got := test.log.company(test.ctx); got != test.want {
+			t.Errorf("%s: %v, want %v", name, got, test.want)
+		}
+	}
+}
+
 func TestRecordTxPassesNilTimeWhenUnset(t *testing.T) {
 	db, err := pgxmock.NewPool()
 	if err != nil {
@@ -28,7 +52,7 @@ func TestRecordTxPassesNilTimeWhenUnset(t *testing.T) {
 	}
 	defer db.Close()
 	db.ExpectBegin()
-	db.ExpectExec("INSERT INTO audit_logs").WithArgs(int64(7), "A", "e", "1", pgxmock.AnyArg(), nil).WillReturnResult(pgxmock.NewResult("INSERT", 1))
+	db.ExpectExec("INSERT INTO audit_logs").WithArgs(int64(7), "A", "e", "1", pgxmock.AnyArg(), nil, nil).WillReturnResult(pgxmock.NewResult("INSERT", 1))
 	db.ExpectRollback()
 	tx, err := db.Begin(context.Background())
 	if err != nil {
@@ -44,7 +68,7 @@ func TestRecordTxPassesNilTimeWhenUnset(t *testing.T) {
 
 	db.ExpectBegin()
 	at := time.Date(2026, 5, 4, 1, 2, 3, 0, time.UTC)
-	db.ExpectExec("INSERT INTO audit_logs").WithArgs(int64(7), "A", "e", "1", pgxmock.AnyArg(), at).WillReturnResult(pgxmock.NewResult("INSERT", 1))
+	db.ExpectExec("INSERT INTO audit_logs").WithArgs(int64(7), "A", "e", "1", pgxmock.AnyArg(), at, nil).WillReturnResult(pgxmock.NewResult("INSERT", 1))
 	db.ExpectRollback()
 	tx, _ = db.Begin(context.Background())
 	if err := (&AuditLogger{}).RecordTx(context.Background(), tx, AuditLog{ActorID: 7, Action: "A", Entity: "e", EntityID: "1", At: at}); err != nil {

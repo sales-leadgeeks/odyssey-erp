@@ -1403,6 +1403,7 @@ type AuditLog struct {
 	EntityID   string             `json:"entity_id"`
 	Meta       []byte             `json:"meta"`
 	OccurredAt pgtype.Timestamptz `json:"occurred_at"`
+	CompanyID  pgtype.Int8        `json:"company_id"`
 }
 
 type BankAccount struct {

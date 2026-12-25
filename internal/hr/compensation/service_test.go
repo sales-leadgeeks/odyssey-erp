@@ -420,7 +420,7 @@ func TestAuditAdapterForMinimalTx(t *testing.T) {
 	logger := shared.NewAuditLogger(nil)
 	svc := &Service{audit: logger}
 	db.ExpectExec(q("INSERT INTO audit_logs")).
-		WithArgs(actor, ActionBankChanged, "hr_employee", "42", pgxmock.AnyArg(), pgxmock.AnyArg()).
+		WithArgs(actor, ActionBankChanged, "hr_employee", "42", pgxmock.AnyArg(), pgxmock.AnyArg(), pgxmock.AnyArg()).
 		WillReturnResult(pgxmock.NewResult("INSERT", 1))
 	require.NoError(t, svc.record(context.Background(), minimalTx{db}, actor, ActionBankChanged, employee, 5, day(2026, 1, 1), "r"))
 	require.NoError(t, db.ExpectationsWereMet())

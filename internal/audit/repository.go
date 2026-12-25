@@ -27,7 +27,7 @@ func (r *PGRepository) AuditTimelineWindow(ctx context.Context, query TimelineQu
 		Actor:      optionalText(query.Actor),
 		Entity:     optionalText(query.Entity),
 		Action:     optionalText(query.Action),
-		CompanyID:  query.CompanyID,
+		CompanyID:  companyOf(query),
 		OffsetRows: int32(query.OffsetRows),
 		LimitRows:  int32(query.LimitRows),
 	})
@@ -44,7 +44,7 @@ func (r *PGRepository) AuditTimelineLimited(ctx context.Context, query TimelineQ
 		Actor:     optionalText(query.Actor),
 		Entity:    optionalText(query.Entity),
 		Action:    optionalText(query.Action),
-		CompanyID: query.CompanyID,
+		CompanyID: companyOf(query),
 		LimitRows: int32(query.LimitRows),
 	})
 	if err != nil {
@@ -79,6 +79,11 @@ func mapTimelineRows(rows []sqlc.AuditTimelineWindowRow) []TimelineStorageRow {
 		})
 	}
 	return result
+}
+
+// companyOf is NULL for the records of no company.
+func companyOf(query TimelineQuery) pgtype.Int8 {
+	return pgtype.Int8{Int64: query.CompanyID, Valid: !query.Installation}
 }
 
 func toPgTime(value time.Time) pgtype.Timestamptz {

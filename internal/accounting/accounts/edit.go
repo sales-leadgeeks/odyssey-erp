@@ -202,9 +202,12 @@ func (h *Handler) save(r *http.Request, a *Account, owner *int64) error {
 			}
 		}
 		scope := mdshared.ScopeFrom(ctx)
-		_, err := tx.Exec(ctx, `INSERT INTO audit_logs(actor_id,action,entity,entity_id,meta) VALUES($1,$2,'account',$3,jsonb_build_object('code',$4::text,'name',$5::text,'type',$6::text,'active',$7::bool,'company_id',$8::bigint))`,
-			scope.UserID, action, strconv.FormatInt(a.ID, 10), a.Code, a.Name, string(a.Type), a.IsActive, scope.CompanyID)
-		return err
+		company := shared.NoCompany // every company uses it
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(company_id,$2) FROM accounts WHERE id=$1`, a.ID, shared.NoCompany).Scan(&company); err != nil {
+			return err
+		}
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: company, ActorID: scope.UserID, Action: action, Entity: "account", EntityID: strconv.FormatInt(a.ID, 10),
+			Meta: map[string]any{"code": a.Code, "name": a.Name, "type": string(a.Type), "active": a.IsActive, "company_id": scope.CompanyID}})
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.ConstraintName == "accounts_code_key" {

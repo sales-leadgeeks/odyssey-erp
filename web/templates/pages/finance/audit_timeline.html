@@ -39,6 +39,15 @@
                     <span>Aksi</span>
                     <input class="form-input" type="text" name="action" value="{{ $filters.Action }}" aria-label="Filter aksi">
                 </label>
+                {{ if $filters.MayChoose }}
+                <label class="form-group form-label">
+                    <span>Catatan / Records</span>
+                    <select class="form-select" name="records">
+                        <option value="">Perusahaan ini / This company</option>
+                        <option value="installation"{{ if $filters.Installation }} selected{{ end }}>Tanpa perusahaan / Of no company</option>
+                    </select>
+                </label>
+                {{ end }}
             </div>
         </fieldset>
         <input type="hidden" name="page" value="1">
@@ -51,10 +60,10 @@
     {{ if .Data.Rows }}
     <div class="export-links" role="group" aria-label="Ekspor timeline">
         <a class="btn btn--secondary"
-            href="/audit/export.csv?from={{ $from }}&amp;to={{ $to }}{{ with $filters.Actor }}&amp;actor={{ urlquery . }}{{ end }}{{ with $filters.Entity }}&amp;entity={{ urlquery . }}{{ end }}{{ with $filters.Action }}&amp;action={{ urlquery . }}{{ end }}">Unduh
+            href="/audit/export.csv?from={{ $from }}&amp;to={{ $to }}{{ with $filters.Actor }}&amp;actor={{ urlquery . }}{{ end }}{{ with $filters.Entity }}&amp;entity={{ urlquery . }}{{ end }}{{ with $filters.Action }}&amp;action={{ urlquery . }}{{ end }}{{ if $filters.Installation }}&amp;records=installation{{ end }}">Unduh
             CSV</a>
         <a class="btn btn--secondary"
-            href="/audit/pdf?from={{ $from }}&amp;to={{ $to }}{{ with $filters.Actor }}&amp;actor={{ urlquery . }}{{ end }}{{ with $filters.Entity }}&amp;entity={{ urlquery . }}{{ end }}{{ with $filters.Action }}&amp;action={{ urlquery . }}{{ end }}">Unduh
+            href="/audit/pdf?from={{ $from }}&amp;to={{ $to }}{{ with $filters.Actor }}&amp;actor={{ urlquery . }}{{ end }}{{ with $filters.Entity }}&amp;entity={{ urlquery . }}{{ end }}{{ with $filters.Action }}&amp;action={{ urlquery . }}{{ end }}{{ if $filters.Installation }}&amp;records=installation{{ end }}">Unduh
             PDF</a>
     </div>
     <h2 id="audit-timeline-results" class="sr-only">Audit timeline results</h2>
@@ -89,11 +98,11 @@
         <div>
             {{ if gt .Data.Paging.PrevPage 0 }}
             <a
-                href="/audit?from={{ $from }}&amp;to={{ $to }}{{ with $filters.Actor }}&amp;actor={{ urlquery . }}{{ end }}{{ with $filters.Entity }}&amp;entity={{ urlquery . }}{{ end }}{{ with $filters.Action }}&amp;action={{ urlquery . }}{{ end }}&amp;page={{ .Data.Paging.PrevPage }}&amp;page_size={{ .Data.Paging.PageSize }}">Sebelumnya</a>
+                href="/audit?from={{ $from }}&amp;to={{ $to }}{{ with $filters.Actor }}&amp;actor={{ urlquery . }}{{ end }}{{ with $filters.Entity }}&amp;entity={{ urlquery . }}{{ end }}{{ with $filters.Action }}&amp;action={{ urlquery . }}{{ end }}{{ if $filters.Installation }}&amp;records=installation{{ end }}&amp;page={{ .Data.Paging.PrevPage }}&amp;page_size={{ .Data.Paging.PageSize }}">Sebelumnya</a>
             {{ end }}
             {{ if gt .Data.Paging.NextPage 0 }}
             <a
-                href="/audit?from={{ $from }}&amp;to={{ $to }}{{ with $filters.Actor }}&amp;actor={{ urlquery . }}{{ end }}{{ with $filters.Entity }}&amp;entity={{ urlquery . }}{{ end }}{{ with $filters.Action }}&amp;action={{ urlquery . }}{{ end }}&amp;page={{ .Data.Paging.NextPage }}&amp;page_size={{ .Data.Paging.PageSize }}">Berikutnya</a>
+                href="/audit?from={{ $from }}&amp;to={{ $to }}{{ with $filters.Actor }}&amp;actor={{ urlquery . }}{{ end }}{{ with $filters.Entity }}&amp;entity={{ urlquery . }}{{ end }}{{ with $filters.Action }}&amp;action={{ urlquery . }}{{ end }}{{ if $filters.Installation }}&amp;records=installation{{ end }}&amp;page={{ .Data.Paging.NextPage }}&amp;page_size={{ .Data.Paging.PageSize }}">Berikutnya</a>
             {{ end }}
         </div>
     </nav>

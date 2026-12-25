@@ -21,6 +21,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/audit"
 	audithttp "github.com/odyssey-erp/odyssey-erp/internal/audit/http"
+	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -28,12 +29,10 @@ import (
 // Company scope of the audit timeline (page, CSV export, PDF export) against a
 // real PostgreSQL, through the real handler, service and repository.
 //
-// audit_logs has no company column. The rule in sql/queries/audit.sql hides a
-// row from company C when meta.company_id is a positive integer other than C,
-// or when the journal entry it resolves to (entity 'journal_entries', or via
-// source_links) is foreign to C (EntryForeignToCompany). Rows with neither
-// attribution stay visible to every company; the fixture includes such rows so
-// the limit is pinned down too.
+// A record is shown to its company alone. The fixture writes records as releases before
+// 000178 did, without one, and migration 000179 finds it: in the journal, directly or via
+// source_links, or in the details. What leads to none was shown to every company; now it is
+// for administrators of the installation.
 //
 // Like the balances scope suite it uses a loopback-only scratch database
 // (newRC11ScratchDB), must not call t.Parallel(), and CI runs it with -p 1.
@@ -58,9 +57,8 @@ var atsVisibility = []struct {
 	{"SCOPE_JE_B", map[string]bool{"A": false, "B": true}},
 	{"SCOPE_SL_B", map[string]bool{"A": false, "B": true}},
 	{"SCOPE_JE_MIXED", map[string]bool{"A": false, "B": false}},
-	// Limits of the rule: unattributed rows are shared.
-	{"SCOPE_SHARED", map[string]bool{"A": true, "B": true}},
-	{"SCOPE_META_ZERO", map[string]bool{"A": true, "B": true}},
+	{"SCOPE_SHARED", map[string]bool{"A": false, "B": false}},
+	{"SCOPE_META_ZERO", map[string]bool{"A": false, "B": false}},
 }
 
 func newATSSuite(t *testing.T) *atsSuite {
@@ -155,6 +153,12 @@ func (s *atsSuite) build() {
 	insert("SCOPE_JE_MIXED", "journal_entries", strconv.FormatInt(jeMixed, 10), map[string]any{})
 	insert("SCOPE_SHARED", "inventory_tx", "IN:1", map[string]any{"qty": 1})
 	insert("SCOPE_META_ZERO", "hr_report", "x", map[string]any{"company_id": 0})
+	migration, err := os.ReadFile("../../migrations/000179_audit_company_backfill.up.sql")
+	require.NoError(s.t, err)
+	backfill, _, found := strings.Cut(string(migration), "CREATE INDEX")
+	require.True(s.t, found)
+	_, err = s.pool.Exec(ctx, backfill)
+	require.NoError(s.t, err)
 }
 
 type atsRBAC struct{}
@@ -175,6 +179,12 @@ func (c atsPDFClient) RenderHTML(_ context.Context, html string) ([]byte, error)
 // PDF client.
 func (s *atsSuite) get(company, target string) (int, string) {
 	s.t.Helper()
+	return s.getAs(company, target, false)
+}
+
+// getAs is get for an administrator of the installation, too.
+func (s *atsSuite) getAs(company, target string, administrator bool) (int, string) {
+	s.t.Helper()
 	templates, err := view.NewEngine()
 	require.NoError(s.t, err)
 	var pdfHTML string
@@ -190,7 +200,7 @@ func (s *atsSuite) get(company, target string) (int, string) {
 	if company != "" {
 		sess.Set("company_id", strconv.FormatInt(s.companies[company], 10))
 	}
-	req = req.WithContext(shared.ContextWithSession(req.Context(), sess))
+	req = req.WithContext(mdshared.WithScope(shared.ContextWithSession(req.Context(), sess), mdshared.Scope{Shared: administrator}))
 	rr := httptest.NewRecorder()
 	router.ServeHTTP(rr, req)
 	if strings.HasPrefix(target, "/audit/pdf") && rr.Code == http.StatusOK {
@@ -231,6 +241,13 @@ func TestAuditTimelineScope(t *testing.T) {
 				}
 			}
 		}
+		code, _ := s.get("A", base+"&records=installation")
+		require.Equal(t, http.StatusForbidden, code, "%s: the records of no company are for administrators", name)
+		code, body := s.getAs("A", base+"&records=installation", true)
+		require.Equal(t, http.StatusOK, code)
+		for _, row := range atsVisibility {
+			require.Equal(t, !row.visible["A"] && !row.visible["B"], strings.Contains(body, row.action), "%s: %s", name, row.action)
+		}
 		t.Run(name+" without company is 403", func(t *testing.T) {
 			code, _ := s.get("", base)
 			require.Equal(t, http.StatusForbidden, code)
@@ -250,14 +267,14 @@ func TestAuditTimelineScopeLimitedQuery(t *testing.T) {
 	}
 	all, err := svc.Export(context.Background(), filters, 100)
 	require.NoError(t, err)
-	// B sees META_B, JE_B, SL_B, SHARED, META_ZERO.
-	require.Len(t, all, 5)
+	// B sees META_B, JE_B, SL_B.
+	require.Len(t, all, 3)
 	limited, err := svc.Export(context.Background(), filters, 2)
 	require.NoError(t, err)
 	require.Len(t, limited, 2)
 	require.Equal(t, all[0].Action, limited[0].Action)
 	require.Equal(t, all[1].Action, limited[1].Action)
-	require.Equal(t, "SCOPE_META_ZERO", limited[0].Action)
+	require.Equal(t, "SCOPE_SL_B", limited[0].Action)
 }
 
 // TestAuditTimelineFilters: the last day counts whole, an actor is found by a part of
@@ -268,7 +285,7 @@ func TestAuditTimelineFilters(t *testing.T) {
 	other := int64(0)
 	s.scan(&other, `INSERT INTO users(email,password_hash) VALUES('Budi.Santoso@example.test','integration') RETURNING id`)
 	add := func(actor int64, action string, at time.Time) {
-		_, err := s.pool.Exec(context.Background(), `INSERT INTO audit_logs(actor_id,action,entity,entity_id,meta,occurred_at) VALUES($1,$2,'filter','1','{}',$3)`, actor, action, at)
+		_, err := s.pool.Exec(context.Background(), `INSERT INTO audit_logs(actor_id,action,entity,entity_id,meta,occurred_at,company_id) VALUES($1,$2,'filter','1','{}',$3,$4)`, actor, action, at, s.companies["A"])
 		require.NoError(t, err)
 	}
 	add(s.actor, "LAST_DAY", noon)

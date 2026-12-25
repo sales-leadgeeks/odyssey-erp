@@ -6,6 +6,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type SQLRepository struct{ pool *pgxpool.Pool }
@@ -57,9 +59,8 @@ func (r *SQLRepository) EnterRate(ctx context.Context, in EnteredRate) error {
 			ON CONFLICT (base_currency,quote_currency,rate_date,source) DO UPDATE SET rate=EXCLUDED.rate, source_reference=EXCLUDED.source_reference, fetched_at=NOW()`, in.Base, in.Quote, in.Day, in.Rate.String(), in.Reason); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO audit_logs(actor_id,action,entity,entity_id,meta) VALUES($1,'fx_rate.enter','fx_rate',$2,jsonb_build_object('from',$3::text,'to',$4::text,'reason',$5::text))`,
-			in.ActorID, fmt.Sprintf("%s/%s %s", in.Quote, in.Base, in.Day.Format("2006-01-02")), before, in.Rate.String(), in.Reason)
-		return err
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: shared.NoCompany, ActorID: in.ActorID, Action: "fx_rate.enter", Entity: "fx_rate",
+			EntityID: fmt.Sprintf("%s/%s %s", in.Quote, in.Base, in.Day.Format("2006-01-02")), Meta: map[string]any{"from": before, "to": in.Rate.String(), "reason": in.Reason}})
 	})
 }
 
