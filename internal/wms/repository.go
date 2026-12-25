@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -153,7 +154,7 @@ func (r *SQLRepository) PickDelivery(ctx context.Context, companyID, waveID, del
 			if err := tx.QueryRow(ctx, `SELECT COALESCE((`+beyond+`),'')`, deliveryID, waveID).Scan(&excess); err != nil {
 				return err
 			}
-			if excess != again.PutBack {
+			if strings.TrimSpace(excess) != strings.TrimSpace(again.PutBack) {
 				return ErrDeliveryChanged // somebody has put back something else than is too much now
 			}
 		}
