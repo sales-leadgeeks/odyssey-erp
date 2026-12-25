@@ -414,7 +414,11 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, tx pgx.Tx, evt procur
 		amount = round2(evt.BaseAmount)
 	}
 	tax := round2(evt.BaseTax)
-	goods, err := h.goods(ctx, tx, evt.GRNID, evt.POID, "ap.invoice", round2(amount-tax))
+	rate := 1.0
+	if evt.BaseAmount > 0 {
+		rate = evt.BaseAmount / evt.Total
+	}
+	goods, err := h.goods(ctx, tx, evt.ID, evt.GRNID, evt.POID, "ap.invoice", round2(amount-tax), rate)
 	if err != nil {
 		return err
 	}
@@ -438,9 +442,10 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, tx pgx.Tx, evt procur
 // settles that. It takes the stock itself when a receipt of them left it out:
 // posted by a release or an installation without that journal, or without
 // converting a foreign currency. With receipts of both kinds it is divided by what
-// they were worth. A service, and an invoice that names neither a receipt nor an
-// order, is an expense.
-func (h *Hooks) goods(ctx context.Context, tx pgx.Tx, grnID, poID int64, document string, amount float64) ([]share, error) {
+// of them the other invoices of the order have left. A service, and an invoice that
+// names neither a receipt nor an order, is an expense. rate converts the currency of
+// the invoice.
+func (h *Hooks) goods(ctx context.Context, tx pgx.Tx, invoiceID, grnID, poID int64, document string, amount, rate float64) ([]share, error) {
 	all := func(module, key string) ([]share, error) {
 		account, err := h.resolveAccount(ctx, module, key)
 		return []share{{account, amount}}, err
@@ -459,34 +464,138 @@ func (h *Hooks) goods(ctx context.Context, tx pgx.Tx, grnID, poID int64, documen
 	if service {
 		return all("AP", document+".expense")
 	}
-	var settled, total float64
+	var booked, unbooked float64
 	count := 0
 	for _, receipt := range receipts {
-		booked := receipt.Converted
-		if booked {
-			if booked, err = ledger.HasSourceInTx(ctx, tx, "PROCUREMENT.GRN", uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d", receipt.ID)))); err != nil {
+		inLedger := receipt.Converted
+		if inLedger {
+			if inLedger, err = ledger.HasSourceInTx(ctx, tx, "PROCUREMENT.GRN", uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d", receipt.ID)))); err != nil {
 				return nil, err
 			}
 		}
-		total += receipt.Value
-		if booked {
-			settled += receipt.Value
+		if receipt.Foreign {
+			receipt.Value *= rate
+		}
+		if inLedger {
+			booked += receipt.Value
 			count++
+		} else {
+			unbooked += receipt.Value
 		}
 	}
 	switch {
 	case count == len(receipts):
 		return all("GRN", "grn.grir")
-	case count == 0 || total <= 0:
+	case count == 0 || booked+unbooked <= 0:
 		return all("AP", document+".inventory")
 	}
-	first, err := h.resolveAccount(ctx, "GRN", "grn.grir")
+	received, err := h.resolveAccount(ctx, "GRN", "grn.grir")
 	if err != nil {
 		return nil, err
 	}
-	second, err := h.resolveAccount(ctx, "AP", document+".inventory")
-	part := round2(amount * settled / total)
-	return slices.DeleteFunc([]share{{first, part}, {second, round2(amount - part)}}, func(s share) bool { return s.Amount <= 0 }), err
+	stock, err := h.resolveAccount(ctx, "AP", document+".inventory")
+	if err != nil {
+		return nil, err
+	}
+	before, err := invoicedBefore(ctx, tx, poID, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	if left, leftOut := max(booked-before[received], 0), max(unbooked-before[stock], 0); left+leftOut >= 0.01 {
+		booked, unbooked = left, leftOut
+	}
+	part := round2(amount * booked / (booked + unbooked))
+	return divided(share{received, part}, share{stock, round2(amount - part)}), nil
+}
+
+// invoicedBefore is what the other posted invoices of an order have taken from each account.
+func invoicedBefore(ctx context.Context, tx pgx.Tx, orderID, invoiceID int64) (map[int64]float64, error) {
+	// Two of them at the same moment would both take the same goods.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM pos WHERE id=$1 FOR NO KEY UPDATE`, orderID); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT id FROM ap_invoices WHERE (po_id=$1 OR grn_id IN (SELECT id FROM grns WHERE po_id=$1)) AND id<>$2 AND status IN ('POSTED','PAID')`, orderID, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	invoices, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil || len(invoices) == 0 {
+		return nil, err
+	}
+	return debitsOf(ctx, tx, invoices...)
+}
+
+// debitsOf is what the journals of invoices of suppliers have debited, by account.
+func debitsOf(ctx context.Context, tx pgx.Tx, invoices ...int64) (map[int64]float64, error) {
+	sources := make([]uuid.UUID, len(invoices))
+	for i, id := range invoices {
+		sources[i] = apInvoiceDocument(id, "").sourceID()
+	}
+	rows, err := tx.Query(ctx, `SELECT l.account_id,SUM(l.debit)::float8 FROM source_links s JOIN journal_lines l ON l.je_id=s.je_id AND l.debit>0 WHERE s.module='PROCUREMENT.AP_INVOICE' AND s.ref_id=ANY($1) GROUP BY 1 ORDER BY 1`, sources)
+	if err != nil {
+		return nil, err
+	}
+	debits := map[int64]float64{}
+	var account int64
+	var amount float64
+	_, err = pgx.ForEachRow(rows, []any{&account, &amount}, func() error { debits[account] = amount; return nil })
+	return debits, err
+}
+
+// asInvoiced divides a debit note like the journal of its invoice, whatever has arrived since. Without
+// that journal, or with accounts that are no longer mapped, there is nothing to go by.
+func (h *Hooks) asInvoiced(ctx context.Context, tx pgx.Tx, invoiceID int64, amount float64) ([]share, error) {
+	if invoiceID == 0 {
+		return nil, nil
+	}
+	debits, err := debitsOf(ctx, tx, invoiceID)
+	if err != nil || len(debits) == 0 {
+		return nil, err
+	}
+	// taken is what an account that is mapped now has got of it.
+	taken := func(module, key string) (float64, error) {
+		account, err := h.resolveAccount(ctx, module, key)
+		if err != nil && !errors.Is(err, shared.ErrMappingNotFound) {
+			return 0, err
+		}
+		amount := debits[account]
+		delete(debits, account)
+		return amount, nil
+	}
+	var parts []share
+	var total float64
+	for _, kind := range [][4]string{{"GRN", "grn.grir", "GRN", "grn.grir"}, {"AP", "ap.invoice.inventory", "AP", "ap.debit_note.inventory"}, {"AP", "ap.invoice.expense", "AP", "ap.debit_note.expense"}} {
+		debit, err := taken(kind[0], kind[1])
+		if err != nil {
+			return nil, err
+		}
+		if debit == 0 {
+			continue
+		}
+		account, err := h.resolveAccount(ctx, kind[2], kind[3])
+		if err != nil {
+			return nil, err
+		}
+		parts, total = append(parts, share{account, debit}), total+debit
+	}
+	if _, err := taken("AP", "ap.invoice.tax_input"); err != nil { // the note has a line of its own for it
+		return nil, err
+	}
+	if len(parts) == 0 || len(debits) > 0 {
+		return nil, nil
+	}
+	rest := amount
+	for i := range parts[1:] {
+		parts[i+1].Amount = round2(amount * parts[i+1].Amount / total)
+		rest -= parts[i+1].Amount
+	}
+	parts[0].Amount = round2(rest)
+	return divided(parts...), nil
+}
+
+// divided leaves out the parts with nothing in them.
+func divided(parts ...share) []share {
+	return slices.DeleteFunc(parts, func(s share) bool { return s.Amount <= 0 })
 }
 
 // share is the part of an amount that belongs to an account.
@@ -498,6 +607,7 @@ type share struct {
 type postedReceipt struct {
 	ID        int64
 	Converted bool // into the currency of the company, or in it already
+	Foreign   bool // the value is not in that currency
 	Value     float64
 }
 
@@ -511,7 +621,8 @@ func (h *Hooks) receipts(ctx context.Context, tx pgx.Tx, grnID, poID int64) (boo
 		}
 	}
 	rows, err := tx.Query(ctx, `SELECT g.id, o.id IS NULL OR c.id IS NULL OR UPPER(o.currency)=UPPER(c.base_currency) OR g.fx_rate IS NOT NULL,
-			COALESCE((SELECT SUM(l.qty*l.unit_cost) FROM grn_lines l WHERE l.grn_id=g.id),0)::float8
+			g.fx_rate IS NULL AND o.id IS NOT NULL AND c.id IS NOT NULL AND UPPER(o.currency)<>UPPER(c.base_currency),
+			COALESCE((SELECT SUM(l.qty*l.unit_cost) FROM grn_lines l WHERE l.grn_id=g.id),0)::float8*COALESCE(g.fx_rate,1)::float8
 		FROM grns g LEFT JOIN pos o ON o.id=g.po_id LEFT JOIN companies c ON c.id=COALESCE(g.company_id,o.company_id)
 		WHERE CASE WHEN $1::bigint > 0 THEN g.id=$1 ELSE g.po_id=$2 END AND g.status='POSTED' ORDER BY g.id`, grnID, poID)
 	if err != nil {
@@ -620,7 +731,10 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procur
 		received, err = h.resolveAccount(ctx, "GRN", "grn.grir")
 		goods = []share{{received, round2(amount - tax)}}
 	} else {
-		goods, err = h.goods(ctx, tx, evt.GRNID, evt.POID, "ap.debit_note", round2(amount-tax))
+		goods, err = h.asInvoiced(ctx, tx, evt.APInvoiceID, round2(amount-tax))
+		if err == nil && len(goods) == 0 {
+			goods, err = h.goods(ctx, tx, evt.APInvoiceID, evt.GRNID, evt.POID, "ap.debit_note", round2(amount-tax), 1)
+		}
 	}
 	if err != nil {
 		return err

@@ -50,8 +50,10 @@ after the hard close. Those who may close the periods of the company are told, o
 dealt with. The same check runs before a hard close and stops it, with the numbers of the entries.
 
 Such an entry can often not be voided or reversed, because the ledger refuses the correction for the same
-reason. The page of the close run lists what was found and lets the closer accept it with a reason, which
-goes into the audit log. An accepted entry is not reported again, and no longer stops the close.
+reason. "Check entries" of a month on `/accounting/periods` lists what was found; whoever closes chooses what
+to accept and gives a reason, which goes into the audit log. That works in a closed month as well. An
+accepted entry is not reported again, and no longer stops the close, unless its difference changes. An
+entry between companies is accepted by each of them for itself.
 
 ## Audit trail
 

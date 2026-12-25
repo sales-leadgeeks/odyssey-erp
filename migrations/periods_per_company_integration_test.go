@@ -96,3 +96,46 @@ func TestEveryCompanyGetsItsMonths(t *testing.T) {
 	require.NoError(t, run(name+".up.sql"))
 	require.Equal(t, "LOCKED LOCKED LOCKED LOCKED", state(shared))
 }
+
+// TestTwoCalendarsGoOnAfterTheUpgrade: one company closed calendar months for good, another keeps the 26th to the
+// 25th, and a third none. What the first closed must not close the open months of the others.
+func TestTwoCalendarsGoOnAfterTheUpgrade(t *testing.T) {
+	const name = "000200_periods_per_company"
+	tx, run := rewind(t, name)
+	ctx := context.Background()
+	id := func(query string, args ...any) (v int64) {
+		t.Helper()
+		require.NoError(t, tx.QueryRow(ctx, query, args...).Scan(&v), query)
+		return v
+	}
+	company := func(code string) int64 {
+		return id(`INSERT INTO companies(code,name) VALUES($1,'x') RETURNING id`, code)
+	}
+	calendar, fiscal, none := company("CAL200A"), company("CAL200B"), company("CAL200C")
+	month := func(company int64, code, from, to, ledger, state string) {
+		t.Helper()
+		period := id(`INSERT INTO periods(code,start_date,end_date,status) VALUES($1,$2,$3,$4::period_status) RETURNING id`, code, from, to, ledger)
+		id(`INSERT INTO accounting_periods(period_id,company_id,name,start_date,end_date,status) VALUES($1,$2,$3,$4,$5,$6::accounting_period_status) RETURNING id`, period, company, code, from, to, state)
+	}
+	month(calendar, "C200-02", "2072-02-01", "2072-02-29", "LOCKED", "HARD_CLOSED")
+	month(calendar, "C200-03", "2072-03-01", "2072-03-31", "LOCKED", "HARD_CLOSED")
+	month(calendar, "C200-04", "2072-04-01", "2072-04-30", "OPEN", "OPEN")
+	month(fiscal, "F200-03", "2072-02-26", "2072-03-25", "OPEN", "OPEN")
+	month(fiscal, "F200-04", "2072-03-26", "2072-04-25", "OPEN", "OPEN")
+	require.NoError(t, run(name+".up.sql"))
+
+	at := func(company int64, day string) (v string) {
+		t.Helper()
+		require.NoError(t, tx.QueryRow(ctx, `SELECT code||' '||ledger_period_status(id,ARRAY[$1::bigint]) FROM periods WHERE id=ledger_period_of($1,$2::date)`, company, day).Scan(&v))
+		return v
+	}
+	require.Equal(t, "F200-03 OPEN", at(fiscal, "2072-02-28"))
+	require.Equal(t, "F200-04 OPEN", at(fiscal, "2072-04-10"))
+	require.Equal(t, "C200-03 LOCKED", at(calendar, "2072-03-28"))
+	require.Equal(t, "C200-03 LOCKED", at(none, "2072-03-28"), "closed for everybody then")
+	require.Equal(t, "C200-04 OPEN", at(none, "2072-04-10"))
+	require.Equal(t, "C200-04 OPEN", at(calendar, "2072-04-10"))
+	// Without its own month the copy holds.
+	id(`DELETE FROM accounting_periods WHERE company_id=$1 AND name='F200-04' RETURNING id`, fiscal)
+	require.Equal(t, "C200-03 LOCKED", at(fiscal, "2072-03-28"))
+}

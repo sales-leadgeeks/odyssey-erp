@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,24 +31,38 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 
 // attempts is how often something is tried when others write the same month of the ledger, which all
 // companies share.
-const attempts = 6
+const attempts = 10
 
 // WithTx executes fn inside a repeatable-read transaction, again if another one was in the way.
 func (r *Repository) WithTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
+	return r.withTx(ctx, pgx.RepeatableRead, fn)
+}
+
+func (r *Repository) withTx(ctx context.Context, level pgx.TxIsoLevel, fn func(context.Context, pgx.Tx) error) error {
 	if r == nil || r.pool == nil {
 		return fmt.Errorf("close: repository not initialised")
 	}
 	for attempt := 1; ; attempt++ {
-		err := r.once(ctx, fn)
-		var pgErr *pgconn.PgError
-		if attempt == attempts || !errors.As(err, &pgErr) || pgErr.Code != "40001" && pgErr.Code != "40P01" {
+		err := r.once(ctx, level, fn)
+		if attempt == attempts || !inTheWay(err) {
 			return err
+		}
+		select { // of several that collided, not all come back at the same moment
+		case <-ctx.Done():
+			return err
+		case <-time.After(rand.N(time.Duration(attempt) * 20 * time.Millisecond)):
 		}
 	}
 }
 
-func (r *Repository) once(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+// inTheWay says that somebody else wrote the same month at the same time, and another try finds it.
+func inTheWay(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "40001" || pgErr.Code == "40P01" || pgErr.Code == "23505" && pgErr.ConstraintName == "periods_code_key")
+}
+
+func (r *Repository) once(ctx context.Context, level pgx.TxIsoLevel, fn func(context.Context, pgx.Tx) error) error {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: level})
 	if err != nil {
 		return err
 	}
@@ -160,6 +175,10 @@ func (r *Repository) InsertPeriod(ctx context.Context, tx pgx.Tx, in CreatePerio
 		CreatedAt: pgtype.Timestamptz{Time: now, Valid: true},
 		UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
 	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.ConstraintName == "uq_accounting_periods_book" {
+		return Period{}, ErrPeriodOverlap // somebody pressed the button twice
+	}
 	if err != nil {
 		return Period{}, err
 	}

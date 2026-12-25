@@ -72,6 +72,7 @@
                         {{ else }}
                             <span class="muted">Belum ada run</span>
                         {{ end }}
+                        {{ if pathAllowed "GET /accounting/periods/{id}/entries" }}<a class="btn btn--ghost btn--sm" href="/accounting/periods/{{ $row.Period.ID }}/entries">Periksa jurnal / Check entries</a>{{ end }}
                     </td>
                     <td>
                         {{ if $row.ShowStartRun }}

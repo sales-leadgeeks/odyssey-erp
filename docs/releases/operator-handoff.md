@@ -33,7 +33,7 @@ To go back, stop both again, run the `down` migrations, and only then start the 
   Companies that keep different dates go on with their own; a company that keeps none posts into the
   month of another. If one of them was a slip, delete it on `/accounting/periods` while it is empty.
 - **Entries that do not balance** or belong to two companies are reported from the first night on, and
-  stop a hard close. Correct them, or accept them with a reason on the page of the close run.
+  stop a hard close. Correct them, or accept them with a reason: `/accounting/periods`, "Check entries" of the month.
 - **Activities of the CRM** that were entered before show seven hours later than they were typed,
   which is when their reminders went out.
 

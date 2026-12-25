@@ -1017,6 +1017,7 @@ type Querier interface {
 	PeriodHasActiveRun(ctx context.Context, periodID int64) (int32, error)
 	// Whether anything refers to the month of a company.
 	PeriodInUse(ctx context.Context, arg PeriodInUseParams) (bool, error)
+	// A month that the company only has because another one closed it (000200) is not of its calendar.
 	PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error)
 	PostAPDebitNote(ctx context.Context, arg PostAPDebitNoteParams) error
 	PostAPInvoice(ctx context.Context, arg PostAPInvoiceParams) error

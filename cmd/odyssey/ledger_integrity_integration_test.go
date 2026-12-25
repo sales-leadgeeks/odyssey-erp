@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -50,8 +51,9 @@ func TestLedgerIntegrity(t *testing.T) {
 
 	found, err := integrity.Check(t.Context(), f.pool, company, ledger)
 	require.NoError(t, err)
-	require.Equal(t, []integrity.Problem{{CompanyID: company, Kind: "UNBALANCED", Entries: 1, Numbers: []string{unbalanced}}, {CompanyID: company, Kind: "EMPTY", Entries: 1, Numbers: []string{empty}},
-		{CompanyID: company, Kind: "FOREIGN", Entries: 1, Numbers: []string{foreign}}, {CompanyID: company, Kind: "OUTSIDE", Entries: 1, Numbers: []string{outside}}}, found)
+	months := []string{f.text(`SELECT code FROM periods WHERE id=$1`, ledger)}
+	require.Equal(t, []integrity.Problem{{CompanyID: company, Kind: "UNBALANCED", Entries: 1, Numbers: []string{unbalanced}, Months: months}, {CompanyID: company, Kind: "EMPTY", Entries: 1, Numbers: []string{empty}, Months: months},
+		{CompanyID: company, Kind: "FOREIGN", Entries: 1, Numbers: []string{foreign}, Months: months}, {CompanyID: company, Kind: "OUTSIDE", Entries: 1, Numbers: []string{outside}, Months: months}}, found)
 
 	var notices sentNotices
 	total, err := integrity.Watch(t.Context(), f.pool, &notices, time.Date(2093, 2, 2, 0, 0, 0, 0, time.UTC))
@@ -67,7 +69,7 @@ func TestLedgerIntegrity(t *testing.T) {
 		}
 	}
 	require.Len(t, mine, 1)
-	require.Contains(t, mine[0].Body, "debits and credits differ: "+unbalanced)
+	require.Contains(t, mine[0].Body, "Months "+months[0]+". debits and credits differ: "+unbalanced)
 
 	service := closing.NewService(closing.NewRepository(f.pool))
 	run, err := service.StartCloseRun(t.Context(), closing.StartCloseRunInput{CompanyID: company, PeriodID: period, ActorID: controller})
@@ -82,15 +84,47 @@ func TestLedgerIntegrity(t *testing.T) {
 	require.Contains(t, page, "Correct the entries of this month first")
 	require.Contains(t, page, "Entries that need attention")
 
-	// They cannot be voided or reversed, so somebody accepts them, and says why.
-	_, page = c.tell(at+"/accept-entries", url.Values{"reason": {" "}})
+	// They cannot be voided or reversed, so somebody accepts them one by one, and says why. An entry that came
+	// after the page was opened, or has changed since, is not among them.
+	list := fmt.Sprintf("/accounting/periods/%d/entries", period)
+	require.Contains(t, page, `href="`+list+`"`)
+	keys := func() (keys []string) {
+		_, findings, err := service.Findings(t.Context(), company, period)
+		require.NoError(t, err)
+		for _, finding := range findings {
+			keys = append(keys, finding.Key())
+		}
+		return keys
+	}
+	exceptions := func() int64 {
+		return f.id(`SELECT COUNT(*) FROM ledger_exceptions x JOIN journal_entries e ON e.id=x.je_id WHERE e.period_id=$1`, ledger)
+	}
+	seen := keys()
+	require.Len(t, seen, 4)
+	html := c.do(http.MethodGet, list, nil, nil).Body.String()
+	for _, key := range seen {
+		require.Contains(t, html, `value="`+key+`"`)
+	}
+	_, page = c.tell(list, url.Values{"reason": {" "}, "finding": seen})
 	require.Contains(t, page, "Alasan wajib diisi")
-	f.signIn("stranger").do(http.MethodPost, at+"/accept-entries", url.Values{"reason": {"x"}}, nil)
-	require.Zero(t, f.id(`SELECT COUNT(*) FROM ledger_exceptions x JOIN journal_entries e ON e.id=x.je_id WHERE e.period_id=$1`, ledger))
-	_, page = c.tell(at+"/accept-entries", url.Values{"reason": {"from the old system"}})
-	require.NotContains(t, page, "Entries that need attention")
-	require.Contains(t, f.text(`SELECT meta::text FROM audit_logs WHERE action='period.accept_entries' AND actor_id=$1`, controller), unbalanced+" UNBALANCED")
+	_, page = c.tell(list, url.Values{"reason": {"x"}})
+	require.Contains(t, page, "Choose the entries")
+	stranger := f.signIn("stranger")
+	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodGet, list, nil, nil).Code)
+	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, list, url.Values{"reason": {"x"}, "finding": seen}, nil).Code)
+	require.Equal(t, http.StatusForbidden, f.signIn("clerk").do(http.MethodPost, list, url.Values{"reason": {"x"}, "finding": seen}, nil).Code)
+	require.Zero(t, exceptions())
+	arrived := entry("2093-01-20")
+	f.exec(`UPDATE journal_lines SET credit=3 WHERE credit=4 AND je_id=(SELECT id FROM journal_entries WHERE period_id=$1 AND number=$2::bigint)`, ledger, unbalanced)
+	_, page = c.tell(list, url.Values{"reason": {"from the old system"}, "finding": seen})
+	require.Contains(t, page, "3 accepted as they are")
+	require.Len(t, keys(), 2, "the changed one and "+arrived)
+	_, page = c.tell(list, url.Values{"reason": {"from the old system"}, "finding": keys()})
+	require.Contains(t, page, "2 accepted as they are")
+	require.Contains(t, f.text(`SELECT STRING_AGG(meta::text,' ') FROM audit_logs WHERE action='period.accept_entries' AND actor_id=$1`, controller), unbalanced+" UNBALANCED")
 	require.Equal(t, "from the old system", f.text(`SELECT DISTINCT x.reason FROM ledger_exceptions x JOIN journal_entries e ON e.id=x.je_id WHERE e.period_id=$1`, ledger))
+	_, page = c.tell(at+"/checklist/0", nil)
+	require.NotContains(t, page, "Entries that need attention")
 	_, err = service.HardClose(t.Context(), in)
 	require.NoError(t, err)
 
@@ -101,5 +135,37 @@ func TestLedgerIntegrity(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, found, 1, "what was accepted stays accepted, what is new does not")
 	require.Equal(t, "LATE", found[0].Kind)
-	require.EqualValues(t, 5, found[0].Entries)
+	require.EqualValues(t, 6, found[0].Entries)
+
+	// A month without a run, as an earlier release has closed it for others, is dealt with in the same way.
+	f.exec(`DELETE FROM period_close_runs WHERE period_id=$1`, period)
+	_, page = c.tell(list, url.Values{"reason": {"known"}, "finding": keys()})
+	require.Contains(t, page, "6 accepted as they are")
+	// What was accepted is found again when it is changed by more.
+	f.exec(`UPDATE journal_lines SET credit=1 WHERE credit=3 AND je_id=(SELECT id FROM journal_entries WHERE period_id=$1 AND number=$2::bigint)`, ledger, unbalanced)
+	require.Len(t, keys(), 1)
+}
+
+// TestEachCompanyAcceptsForItself: an entry between companies is wrong for both.
+func TestEachCompanyAcceptsForItself(t *testing.T) {
+	f := newHTTPSuite(t)
+	first, _, _ := f.company("A")
+	second, _, _ := f.company("B")
+	actor := f.user("controller", first)
+	_, ledger := f.period(first, 2093, 3)
+	account := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'x','ASSET') RETURNING id`, "6"+f.suffix[8:])
+	id := f.id(`INSERT INTO journal_entries(period_id,date,source_module,source_id,posted_by) VALUES($1,'2093-03-10','X',gen_random_uuid(),$2) RETURNING id`, ledger, actor)
+	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit,dim_company_id) VALUES($1,$2,5,0,$3),($1,$2,0,4,$4)`, id, account, first, second)
+	check := func(company int64) int {
+		found, err := integrity.Findings(t.Context(), f.pool, company, ledger)
+		require.NoError(t, err)
+		return len(found)
+	}
+	require.Equal(t, []int{1, 1, 2}, []int{check(first), check(second), check(0)}, "both are told")
+	findings, err := integrity.Findings(t.Context(), f.pool, first, ledger)
+	require.NoError(t, err)
+	accepted, err := integrity.Accept(t.Context(), f.pool, first, ledger, actor, "known", []string{findings[0].Key()})
+	require.NoError(t, err)
+	require.Len(t, accepted, 1)
+	require.Equal(t, []int{0, 1, 1}, []int{check(first), check(second), check(0)})
 }

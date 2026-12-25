@@ -33,7 +33,8 @@ type closeService interface {
 	HardClose(ctx context.Context, in close.TransitionInput) (close.Period, error)
 	CancelRun(ctx context.Context, in close.TransitionInput) error
 	Problems(ctx context.Context, companyID int64, period close.Period) ([]integrity.Problem, error)
-	AcceptEntries(ctx context.Context, in close.TransitionInput) error
+	Findings(ctx context.Context, companyID, id int64) (close.Period, []integrity.Finding, error)
+	AcceptEntries(ctx context.Context, in close.AcceptInput) (int, error)
 	DeletePeriod(ctx context.Context, companyID, id, actorID int64) error
 }
 
@@ -127,10 +128,12 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Route("/accounting/periods", func(r chi.Router) {
 		r.Use(h.rbac.RequireAny("finance.period.close"))
 		r.Get("/", h.listPeriods)
+		r.Get("/{id}/entries", h.showEntries)
 		r.Group(func(r chi.Router) {
 			r.Use(h.rbac.RequireAll("finance.period.close"))
 			r.Post("/", h.createPeriod)
 			r.Post("/{id}/delete", h.deletePeriod)
+			r.Post("/{id}/entries", h.acceptEntries)
 			if !h.withoutRuns {
 				r.Post("/{id}/close-run", h.startCloseRun)
 			}
@@ -144,7 +147,6 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			r.Post("/{id}/checklist/{itemID}", h.updateChecklist)
 			r.Post("/{id}/soft-close", h.softClose)
 			r.Post("/{id}/hard-close", h.hardClose)
-			r.Post("/{id}/accept-entries", h.acceptEntries)
 			r.Post("/{id}/reopen", h.reopen)
 			r.Post("/{id}/cancel", h.cancelRun)
 		})
@@ -336,8 +338,37 @@ func (h *Handler) hardClose(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// showEntries lists what the ledger check finds in a month.
+func (h *Handler) showEntries(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	period, findings, err := h.service.Findings(r.Context(), sessionCompany(r), id)
+	if errors.Is(err, close.ErrPeriodNotFound) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
+	if err != nil {
+		h.logger.Error("check entries of a period", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return
+	}
+	h.render(w, r, "pages/close/entries.html", "Periksa jurnal / Check entries", map[string]any{"Period": period, "Findings": findings, "More": len(findings) == integrity.Shown}, http.StatusOK)
+}
+
+// acceptEntries leaves the chosen ones as they are.
 func (h *Handler) acceptEntries(w http.ResponseWriter, r *http.Request) {
-	h.change(w, r, "accept entries", "Jurnal diterima apa adanya / The entries were accepted as they are", h.service.AcceptEntries)
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err := r.ParseForm(); err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "")
+		return
+	}
+	page := "/accounting/periods/" + strconv.FormatInt(id, 10) + "/entries"
+	n, err := h.service.AcceptEntries(r.Context(), close.AcceptInput{CompanyID: sessionCompany(r), PeriodID: id, ActorID: currentUser(r), Reason: r.PostFormValue("reason"), Findings: r.PostForm["finding"]})
+	if err != nil {
+		h.logger.Warn("accept entries", slog.Int64("period_id", id), slog.Any("error", err))
+		h.redirectWithFlash(w, r, page, "danger", shared.UserMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, page, "success", fmt.Sprintf("%d diterima apa adanya / %d accepted as they are", n, n))
 }
 
 func (h *Handler) deletePeriod(w http.ResponseWriter, r *http.Request) {

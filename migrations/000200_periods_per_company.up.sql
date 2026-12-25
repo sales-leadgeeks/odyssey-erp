@@ -36,9 +36,14 @@ CREATE FUNCTION ledger_period_status(p_period bigint, p_companies bigint[]) RETU
 $$;
 
 CREATE FUNCTION ledger_period_of(p_company bigint, p_day date) RETURNS bigint LANGUAGE sql STABLE AS $$
-    -- The month of a day for a company: the one that it keeps, or else that of the others.
+    -- The month of a day for a company: the one that it keeps, before one that it only has because another
+    -- company closed it (copied_from below), or else that of the others. Of those, one whose dates do not
+    -- run into a month of the company, where they would be as closed as that is.
     SELECT p.id FROM periods p LEFT JOIN accounting_periods a ON a.period_id = p.id AND a.company_id = p_company
-    WHERE p_day BETWEEN p.start_date AND p.end_date ORDER BY a.id IS NULL, p.start_date, p.id LIMIT 1
+    WHERE p_day BETWEEN p.start_date AND p.end_date
+    ORDER BY a.id IS NULL, COALESCE(a.metadata ? 'copied_from', FALSE),
+        a.id IS NULL AND EXISTS (SELECT 1 FROM accounting_periods m WHERE m.company_id = p_company AND m.start_date <= p.end_date AND m.end_date >= p.start_date),
+        p.start_date, p.id LIMIT 1
 $$;
 
 CREATE FUNCTION ledger_period_kept(p_period bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
@@ -52,7 +57,7 @@ INSERT INTO accounting_periods (period_id, company_id, name, start_date, end_dat
 SELECT a.period_id, c.id,
     a.name || CASE WHEN EXISTS (SELECT 1 FROM accounting_periods o WHERE o.id <> a.id AND o.name = a.name
         AND (o.company_id IS NULL OR o.company_id = c.id OR o.status = 'HARD_CLOSED')) THEN ' #' || a.id ELSE '' END,
-    a.start_date, a.end_date, a.status, a.soft_closed_by, a.soft_closed_at, a.closed_by, a.closed_at, a.metadata || jsonb_build_object('copied_from', a.id), a.created_at
+    a.start_date, a.end_date, a.status, a.soft_closed_by, a.soft_closed_at, a.closed_by, a.closed_at, a.metadata || jsonb_build_object(CASE WHEN a.company_id IS NULL THEN 'shared_from' ELSE 'copied_from' END, a.id), a.created_at
 FROM accounting_periods a CROSS JOIN companies c
 WHERE (a.company_id IS NULL OR (a.status = 'HARD_CLOSED' AND a.company_id <> c.id))
 ORDER BY a.start_date, c.id;
@@ -60,7 +65,7 @@ ORDER BY a.start_date, c.id;
 -- A run also moves off the row of another company, which it decides nothing about any more.
 INSERT INTO accounting_periods (period_id, company_id, name, start_date, end_date, metadata)
 SELECT DISTINCT ON (a.period_id, r.company_id) a.period_id, r.company_id,
-    a.name || CASE WHEN EXISTS (SELECT 1 FROM accounting_periods o WHERE o.company_id = r.company_id AND o.name = a.name) THEN ' #' || a.id ELSE '' END,
+    a.name || CASE WHEN EXISTS (SELECT 1 FROM accounting_periods o WHERE o.name = a.name AND o.period_id <> a.period_id) THEN ' #' || a.id ELSE '' END,
     a.start_date, a.end_date, jsonb_build_object('run_of', a.id)
 FROM period_close_runs r JOIN accounting_periods a ON a.id = r.period_id
 WHERE a.company_id <> r.company_id AND NOT EXISTS (SELECT 1 FROM accounting_periods own WHERE own.period_id = a.period_id AND own.company_id = r.company_id)

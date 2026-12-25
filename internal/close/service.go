@@ -95,7 +95,8 @@ func (s *Service) CreatePeriod(ctx context.Context, in CreatePeriodInput) (Perio
 
 // DeletePeriod takes back a month that was added by mistake: an open one that nothing refers to.
 func (s *Service) DeletePeriod(ctx context.Context, companyID, id, actorID int64) error {
-	return s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	// It waits for postings that are under way, and has to see them then.
+	return s.repo.withTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		period, err := s.repo.LoadPeriodForUpdate(ctx, tx, id)
 		if err != nil {
 			return err
@@ -118,26 +119,45 @@ func (s *Service) Problems(ctx context.Context, companyID int64, period Period) 
 	return integrity.Check(ctx, s.repo.pool, companyID, period.PeriodID)
 }
 
-// AcceptEntries leaves the entries of a month as they are that need attention now, and says why. Some
-// cannot be corrected: what is wrong with them is also what keeps them from being voided or reversed.
-func (s *Service) AcceptEntries(ctx context.Context, in TransitionInput) error {
+// Findings lists them one by one, whatever the state of the month is.
+func (s *Service) Findings(ctx context.Context, companyID, id int64) (Period, []integrity.Finding, error) {
+	period, err := s.GetPeriod(ctx, companyID, id)
+	if err != nil {
+		return Period{}, nil, err
+	}
+	findings, err := integrity.Findings(ctx, s.repo.pool, companyID, period.PeriodID)
+	return period, findings, err
+}
+
+// AcceptEntries leaves the findings of a month as they are that somebody has chosen, and says why. Some
+// entries cannot be corrected: what is wrong with them is also what keeps them from being voided or
+// reversed. It returns how many were accepted; those that somebody dealt with meanwhile are not.
+func (s *Service) AcceptEntries(ctx context.Context, in AcceptInput) (int, error) {
 	if in.ActorID == 0 {
-		return errors.New("close: actor required")
+		return 0, errors.New("close: actor required")
 	}
 	if in.Reason = strings.TrimSpace(in.Reason); in.Reason == "" {
-		return ErrReasonRequired
+		return 0, ErrReasonRequired
 	}
-	return s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		run, period, err := s.lockRun(ctx, tx, in.CompanyID, in.RunID)
+	var accepted []string
+	err := s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		period, err := s.repo.LoadPeriodForUpdate(ctx, tx, in.PeriodID)
 		if err != nil {
 			return err
 		}
-		accepted, err := integrity.Accept(ctx, tx, in.CompanyID, period.PeriodID, in.ActorID, in.Reason)
-		if err != nil || len(accepted) == 0 {
+		if period.CompanyID != in.CompanyID {
+			return ErrPeriodNotFound
+		}
+		accepted, err = integrity.Accept(ctx, tx, in.CompanyID, period.PeriodID, in.ActorID, in.Reason, in.Findings)
+		if err != nil {
 			return err
 		}
-		return s.record(ctx, tx, "period.accept_entries", in.ActorID, "close_run", run.ID, map[string]any{"period_id": period.ID, "company_id": in.CompanyID, "reason": in.Reason, "entries": accepted})
+		if len(accepted) == 0 {
+			return ErrNothingAccepted
+		}
+		return s.record(ctx, tx, "period.accept_entries", in.ActorID, "period", period.ID, map[string]any{"period_id": period.ID, "company_id": in.CompanyID, "reason": in.Reason, "entries": accepted})
 	})
+	return len(accepted), err
 }
 
 // StartCloseRun creates a new close run for a period and seeds default checklist items.

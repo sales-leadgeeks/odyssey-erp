@@ -49,7 +49,9 @@ func TestExpenseClaimsArePostedAndPaid(t *testing.T) {
 		boss.do(http.MethodPost, fmt.Sprintf("/approvals/%d/approve", f.id(`SELECT approval_request_id FROM hr_expense_claims WHERE id=$1`, id)), nil, nil)
 		require.Equal(t, "APPROVED", f.text(`SELECT status FROM hr_expense_claims WHERE id=$1`, id))
 	}
-	posted := func(id int64) bool { return f.id(`SELECT (posted_on IS NOT NULL)::int FROM hr_expense_claims WHERE id=$1`, id) == 1 }
+	posted := func(id int64) bool {
+		return f.id(`SELECT (posted_on IS NOT NULL)::int FROM hr_expense_claims WHERE id=$1`, id) == 1
+	}
 	balance := func(account int64) string {
 		return f.text(`SELECT COALESCE(SUM(l.debit-l.credit),0)::text FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id AND e.status='POSTED' AND e.company_id=$1 WHERE l.account_id=$2`, f.company, account)
 	}

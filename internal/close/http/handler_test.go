@@ -180,8 +180,13 @@ type stubCloseService struct {
 func (s *stubCloseService) Problems(context.Context, int64, close.Period) ([]integrity.Problem, error) {
 	return nil, nil
 }
-func (s *stubCloseService) AcceptEntries(context.Context, close.TransitionInput) error { return nil }
-func (s *stubCloseService) DeletePeriod(context.Context, int64, int64, int64) error    { return nil }
+func (s *stubCloseService) AcceptEntries(context.Context, close.AcceptInput) (int, error) {
+	return 0, nil
+}
+func (s *stubCloseService) Findings(context.Context, int64, int64) (close.Period, []integrity.Finding, error) {
+	return close.Period{}, nil, nil
+}
+func (s *stubCloseService) DeletePeriod(context.Context, int64, int64, int64) error { return nil }
 
 func (s *stubCloseService) ListPeriods(ctx context.Context, companyID int64, limit, offset int) ([]close.Period, error) {
 	if s.listPeriodsFn != nil {

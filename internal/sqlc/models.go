@@ -2469,6 +2469,34 @@ type EvidenceRecord struct {
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
+type ExpenseCategory struct {
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+	Name      string `json:"name"`
+	AccountID int64  `json:"account_id"`
+	IsActive  bool   `json:"is_active"`
+}
+
+type ExpensePayment struct {
+	ID            int64              `json:"id"`
+	CompanyID     int64              `json:"company_id"`
+	BankAccountID int64              `json:"bank_account_id"`
+	PaidOn        pgtype.Date        `json:"paid_on"`
+	Amount        pgtype.Numeric     `json:"amount"`
+	CreatedBy     int64              `json:"created_by"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UndoneBy      pgtype.Int8        `json:"undone_by"`
+	UndoneAt      pgtype.Timestamptz `json:"undone_at"`
+	UndoneReason  pgtype.Text        `json:"undone_reason"`
+}
+
+type ExpenseSetting struct {
+	CompanyID        int64              `json:"company_id"`
+	PayableAccountID int64              `json:"payable_account_id"`
+	UpdatedBy        int64              `json:"updated_by"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
 type FinanceAutomationOutbox struct {
 	ID             int64              `json:"id"`
 	CompanyID      int64              `json:"company_id"`
@@ -3039,6 +3067,11 @@ type HrExpenseClaim struct {
 	DecidedAt         pgtype.Timestamptz `json:"decided_at"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	PostedOn          pgtype.Date        `json:"posted_on"`
+	PostedBy          pgtype.Int8        `json:"posted_by"`
+	Posting           int32              `json:"posting"`
+	PayableAccountID  pgtype.Int8        `json:"payable_account_id"`
+	PaymentID         pgtype.Int8        `json:"payment_id"`
 }
 
 type HrHoliday struct {
@@ -3441,7 +3474,9 @@ type LandedCost struct {
 
 type LedgerException struct {
 	JeID       int64              `json:"je_id"`
+	CompanyID  int64              `json:"company_id"`
 	Kind       string             `json:"kind"`
+	Difference pgtype.Numeric     `json:"difference"`
 	Reason     string             `json:"reason"`
 	AcceptedBy int64              `json:"accepted_by"`
 	AcceptedAt pgtype.Timestamptz `json:"accepted_at"`

@@ -74,7 +74,9 @@ SELECT (EXISTS (SELECT 1 FROM period_close_runs r WHERE r.period_id = a.id)
     OR EXISTS (SELECT 1 FROM variance_rules v WHERE a.id IN (v.base_period_id, v.compare_period_id))
     OR EXISTS (SELECT 1 FROM variance_snapshots v WHERE v.period_id = a.id)
     OR EXISTS (SELECT 1 FROM elimination_runs e WHERE e.period_id = a.id)
-    OR EXISTS (SELECT 1 FROM journal_entries e WHERE e.period_id = a.period_id AND (e.company_id = a.company_id OR e.company_id IS NULL)))::boolean AS used
+    -- Others may have booked in the month without keeping it. They need somebody who does.
+    OR EXISTS (SELECT 1 FROM journal_entries e WHERE e.period_id = a.period_id AND (e.company_id = a.company_id OR e.company_id IS NULL
+        OR NOT EXISTS (SELECT 1 FROM accounting_periods o WHERE o.period_id = a.period_id AND o.id <> a.id))))::boolean AS used
 FROM accounting_periods a WHERE a.id = @id AND a.company_id = @company_id;
 
 -- name: DeleteAccountingPeriod :exec
@@ -127,10 +129,12 @@ UPDATE periods SET updated_at = NOW()
 WHERE id = (SELECT period_id FROM accounting_periods WHERE accounting_periods.id = $1);
 
 -- name: PeriodRangeConflict :one
+-- A month that the company only has because another one closed it (000200) is not of its calendar.
 SELECT 1
 FROM accounting_periods
 WHERE company_id = $1
   AND daterange(start_date, end_date, '[]') && daterange($2, $3, '[]')
+  AND NOT (metadata ? 'copied_from' AND (start_date, end_date) <> ($2, $3))
 LIMIT 1;
 
 -- name: PeriodHasActiveRun :one

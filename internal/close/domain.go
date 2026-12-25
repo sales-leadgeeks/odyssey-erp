@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // PeriodStatus enumerates accounting period lifecycle stages.
@@ -135,6 +137,13 @@ type TransitionInput struct {
 	Reason    string
 }
 
+// AcceptInput leaves findings of the ledger check in a month as they are. Findings are their keys.
+type AcceptInput struct {
+	CompanyID, PeriodID, ActorID int64
+	Reason                       string
+	Findings                     []string
+}
+
 // ChecklistUpdateInput controls checklist status changes. The item must
 // belong to run RunID of company CompanyID.
 type ChecklistUpdateInput struct {
@@ -183,6 +192,9 @@ var ErrReasonRequired = errors.New("close: reason required")
 
 // ErrOtherCalendar indicates days that belong to another month of the ledger, which all companies share.
 var ErrOtherCalendar = errors.New("close: the ledger has a period with other dates for these days")
+
+// ErrNothingAccepted indicates that no finding was chosen, or none that is still there.
+var ErrNothingAccepted = shared.NewValidationError("", "Pilih jurnalnya; mungkin sudah berubah sejak halaman ini dibuka / Choose the entries; they may have changed since this page was opened")
 
 // ErrPeriodInUse indicates a month that something refers to, or that is not open.
 var ErrPeriodInUse = errors.New("close: period is in use")

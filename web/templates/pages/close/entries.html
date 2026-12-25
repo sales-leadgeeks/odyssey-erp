@@ -1,0 +1,30 @@
+{{ define "pages/close/entries.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Periksa jurnal / Check entries{{ end }}
+{{ define "content" }}
+{{ $data := .Data }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Periksa jurnal / Check entries</h1><p class="page-subtitle" data-verbatim>{{ $data.Period.Name }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/accounting/periods">Periode / Periods</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card" aria-labelledby="findings">
+            <h2 class="card__title" id="findings">Yang perlu diperiksa / What needs attention</h2>
+            {{ if $data.Findings }}
+            <p class="mt-4">Perbaiki jurnalnya, atau pilih yang tidak dapat diperbaiki dan terima apa adanya. Selama masih ada, bulan ini tidak dapat ditutup permanen. / Correct the entries, or choose those that cannot be corrected and accept them as they are. The month cannot be closed for good while there are any.</p>
+            {{ if $data.More }}<p class="mt-4">Yang lain tampil setelah yang ini selesai. / The others follow when these are dealt with.</p>{{ end }}
+            <form method="post" action="/accounting/periods/{{ $data.Period.ID }}/entries">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="table-wrap mt-4"><table class="table" aria-labelledby="findings">
+                    <thead><tr><th>Terima / Accept</th><th>Jurnal / Entry</th><th>Tanggal / Date</th><th>Masalah / Problem</th><th class="text-right">Selisih / Difference</th></tr></thead>
+                    <tbody>{{ range $data.Findings }}<tr><td><input class="checkbox-input" type="checkbox" name="finding" value="{{ .Key }}" aria-label="Terima / Accept {{ .Number }}"></td>
+                        <td><a href="/accounting/journals/{{ .Entry }}">{{ .Number }}</a></td><td>{{ formatDatePtr .Date }}</td><td>{{ .What }}</td><td class="text-right">{{ .Difference }}</td></tr>{{ end }}</tbody>
+                </table></div>
+                <div class="form-group mt-4"><label class="form-label" for="reason">Alasan menerima apa adanya / Reason for accepting them</label><input class="form-input" type="text" id="reason" name="reason" maxlength="500" required></div>
+                <button type="submit" class="btn btn--primary">Terima yang dipilih / Accept the chosen ones</button>
+            </form>
+            {{ else }}<p class="mt-4">Tidak ada. / Nothing.</p>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

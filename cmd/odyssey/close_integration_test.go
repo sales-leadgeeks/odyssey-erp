@@ -303,7 +303,40 @@ func TestCompaniesWithDifferentMonths(t *testing.T) {
 	require.ErrorIs(t, service.DeletePeriod(t.Context(), first, row(first, "2095-08-01"), controller), closing.ErrPeriodInUse)
 	require.NoError(t, service.DeletePeriod(t.Context(), third, row(third, "2095-08-01"), controller))
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM periods WHERE id=$1`, august), "another company keeps it")
+	// One that keeps no month of its own has booked in the only one there is.
+	september := row(third, "2095-09-10")
+	f.exec(`INSERT INTO journal_entries(period_id,date,source_module,source_id,company_id) SELECT period_id,'2095-09-12','X',gen_random_uuid(),$2 FROM accounting_periods WHERE id=$1`, september, first)
+	require.ErrorIs(t, service.DeletePeriod(t.Context(), third, september, controller), closing.ErrPeriodInUse)
+	// A month that is only there because somebody else closed it does not stand in the way of the next one.
+	october := legacy(first, "2095-10-01", "2095-10-31")
+	f.exec(`INSERT INTO accounting_periods(period_id,company_id,name,start_date,end_date,status,metadata) SELECT id,$2,'copy',start_date,end_date,'HARD_CLOSED','{"copied_from":1}' FROM periods WHERE id=$1`, october, second)
+	require.NoError(t, create(second, "2095-09-26", "2095-10-25"))
+	require.ErrorIs(t, create(second, "2095-10-01", "2095-10-31"), closing.ErrPeriodOverlap)
 	require.ErrorIs(t, service.DeletePeriod(t.Context(), first, row(first, "2095-07-01"), controller), closing.ErrPeriodInUse, "a closed one")
+}
+
+// TestDeletingAMonthWaitsForPostings: an entry that is under way when somebody takes back the month keeps it.
+func TestDeletingAMonthWaitsForPostings(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	other, _, _ := f.company("B")
+	controller := f.user("controller", company, "finance.period.close")
+	period, ledger := f.period(company, 2097, 1)
+	f.exec(`INSERT INTO accounting_periods(period_id,company_id,name,start_date,end_date) SELECT id,$2,code,start_date,end_date FROM periods WHERE id=$1`, ledger, other)
+	service := closing.NewService(closing.NewRepository(f.pool))
+	books := journals.NewService(journals.NewRepository(f.pool), nil, service)
+	account := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'x','ASSET') RETURNING id`, "8"+f.suffix[8:])
+	held, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	_, err = books.PostJournalInTx(t.Context(), held, journals.PostingInput{CompanyID: company, PeriodID: ledger, Date: time.Date(2097, 1, 5, 0, 0, 0, 0, time.UTC), SourceModule: "SUITE", SourceID: uuid.New(), Memo: "x", PostedBy: controller,
+		Lines: []journals.PostingLineInput{{AccountID: account, Debit: 5}, {AccountID: account, Credit: 5}}})
+	require.NoError(t, err)
+	deleted := make(chan error, 1)
+	go func() { deleted <- service.DeletePeriod(t.Context(), company, period, controller) }()
+	f.waitForLock()
+	require.NoError(t, held.Commit(t.Context()))
+	require.ErrorIs(t, <-deleted, closing.ErrPeriodInUse)
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM accounting_periods WHERE id=$1`, period))
 }
 
 // TestCompaniesKeepTheSameMonthsAtOnce: requests for the same months of the ledger take turns.
@@ -311,13 +344,13 @@ func TestCompaniesKeepTheSameMonthsAtOnce(t *testing.T) {
 	f := newHTTPSuite(t)
 	service := closing.NewService(closing.NewRepository(f.pool))
 	actor := int64(0)
-	companies := make([]int64, 4)
+	companies := make([]int64, 8)
 	for i := range companies {
 		companies[i], _, _ = f.company(fmt.Sprint("N", i))
 		actor = f.user(fmt.Sprint("closer", i), companies[i])
 	}
 	var wg sync.WaitGroup
-	errs := make([]error, 4*6)
+	errs := make([]error, 8*6)
 	for i, company := range companies {
 		for month := range 6 {
 			wg.Go(func() {
