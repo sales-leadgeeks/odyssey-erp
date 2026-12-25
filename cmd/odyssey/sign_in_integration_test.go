@@ -202,19 +202,21 @@ func TestTheSecondStep(t *testing.T) {
 	}
 	c := enter()
 	require.Equal(t, "/auth/mfa/verify", f.verify(c, "000000"))
-	require.Equal(t, "/", f.verify(c, codeOf(t, secret, 0)))
+	code := codeOf(t, secret, 0) // once: half a minute later it would be another one
+	require.Equal(t, "/", f.verify(c, code))
 	require.True(t, signedIn(c))
 	again := enter()
-	require.Equal(t, "/auth/mfa/verify", f.verify(again, codeOf(t, secret, 0)))
+	require.Equal(t, "/auth/mfa/verify", f.verify(again, code))
 	require.Contains(t, again.do(http.MethodGet, "/auth/mfa/verify", nil, nil).Body.String(), "This code has been used")
 
 	// One code, many requests at once: one of them signs in.
 	entered := make([]string, 6)
 	var wg sync.WaitGroup
+	code = codeOf(t, secret, 1)
 	for i := range entered {
 		c, peer := enter(), 1000*(i+1)
 		c.peer = &peer
-		wg.Go(func() { entered[i] = f.verify(c, codeOf(t, secret, 1)) })
+		wg.Go(func() { entered[i] = f.verify(c, code) })
 	}
 	wg.Wait()
 	require.Equal(t, 1, strings.Count(strings.Join(entered, " ")+" ", "/ "), entered)

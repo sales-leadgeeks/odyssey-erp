@@ -237,6 +237,7 @@ var nonPagePrefixes = []string{
 	"/debug",
 	"/api",
 	"/legal",
+	"/pay", // where customers arrive after paying an invoice online
 	"/pos/terminal",
 	"/pos/catalog",
 	"/pos/tickets",
