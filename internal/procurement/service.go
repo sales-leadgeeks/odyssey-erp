@@ -370,8 +370,12 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input CreateGRNInput) 
 	if input.SupplierID == 0 {
 		input.SupplierID = po.SupplierID
 	}
+	priced := slices.ContainsFunc(poLines, func(line POLine) bool { return line.Price > 0 })
 	for i, line := range input.Lines {
 		if line.AtOrderPrice {
+			if !priced {
+				return GoodsReceipt{}, ErrReceiptWithoutCost
+			}
 			input.Lines[i].UnitCost = orderPrice(poLines, line.ProductID)
 		}
 	}
@@ -432,14 +436,24 @@ func orderPrice(lines []POLine, product int64) float64 {
 
 // CancelGoodsReceipt drops a draft: what it was about can be received again.
 func (s *Service) CancelGoodsReceipt(ctx context.Context, id int64) error {
-	grn, _, err := s.repo.GetGRN(ctx, id)
+	grn, lines, err := s.repo.GetGRN(ctx, id)
 	if err != nil {
 		return err
 	}
 	if err := enforceRequestCompany(ctx, grn.CompanyID); err != nil {
 		return err
 	}
-	if err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error { return tx.CancelGRN(ctx, id, grn.CompanyID) }); err != nil {
+	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		booked, err := tx.ProductsBookedForGRN(ctx, id, grn.CompanyID, earlierMovements(grn.ID, lines))
+		if err != nil {
+			return err
+		}
+		if len(booked) > 0 {
+			return ErrInvalidState // some of it is in stock already: it can only be finished
+		}
+		return tx.CancelGRN(ctx, id, grn.CompanyID)
+	})
+	if err != nil {
 		return err
 	}
 	s.recordAudit(ctx, "GRN_CANCEL", id, map[string]any{"number": grn.Number})
@@ -507,6 +521,15 @@ func validateGoodsReceiptInput(input CreateGRNInput, po PurchaseOrder, poLines [
 	return nil
 }
 
+// earlierMovements is what a release before 000161 called the movements of a receipt.
+func earlierMovements(id int64, lines []GRNLine) []uuid.UUID {
+	refs := make([]uuid.UUID, len(lines))
+	for i, line := range lines {
+		refs[i] = uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d:%d", id, line.ProductID)))
+	}
+	return refs
+}
+
 // PostGoodsReceipt posts GRN and updates inventory.
 func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 	grn, lines, err := s.repo.GetGRN(ctx, grnID)
@@ -528,11 +551,7 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 	rate, rateErr := s.receiptRate(ctx, grn)
 	var receipts []inventory.InboundInput
 	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		earlier := make([]uuid.UUID, 0, len(lines)) // what a release before 000161 called its movements
-		for _, line := range lines {
-			earlier = append(earlier, uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d:%d", grn.ID, line.ProductID))))
-		}
-		booked, err := tx.ProductsBookedForGRN(ctx, grnID, grn.CompanyID, earlier)
+		booked, err := tx.ProductsBookedForGRN(ctx, grnID, grn.CompanyID, earlierMovements(grn.ID, lines))
 		if err != nil {
 			return err
 		}

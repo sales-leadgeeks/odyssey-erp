@@ -33,7 +33,8 @@ Menjamin alur pengadaan PR → PO → GRN → AP berjalan konsisten, terdokument
    - Pilih pesanan. Yang belum datang diusulkan dengan harga pesanan; isi 0 untuk yang tidak datang.
    - Produk yang dilacak per lot membutuhkan nomor lot (satu baris per lot); produk berseri satu
      nomor seri per unit.
-   - Biaya yang dikosongkan adalah harga pesanan; tulis 0 untuk barang gratis.
+   - Biaya yang dikosongkan adalah harga pesanan; tulis 0 untuk barang gratis. Pesanan lama tanpa harga
+     meminta biayanya diisi.
    - Draf yang salah dapat dibatalkan dari halamannya (tidak pada `v0.10-core`); barangnya lalu
      dapat diterima lagi.
    - Periksa, lalu **Posting ke stok**: jumlah dan biaya persediaan bertambah, dalam mata uang

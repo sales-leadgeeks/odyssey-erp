@@ -68,7 +68,7 @@ WHERE o.id = @id AND o.company_id = @company_id::bigint AND o.status = 'DRAFT'
 -- What somebody accepted as different from a contract was accepted at the price of that time.
 WITH asked AS (
     UPDATE po_contract_variances v SET approval_status = 'PENDING', approved_by = NULL, approved_at = NULL, updated_at = NOW()
-    FROM po_lines was WHERE was.id = @id AND v.po_line_id = was.id AND v.company_id = @company_id::bigint AND v.approval_status = 'APPROVED' AND was.price <> @price
+    FROM po_lines was WHERE was.id = @id AND v.po_line_id = was.id AND v.company_id = @company_id::bigint AND v.approval_status = 'APPROVED' AND (was.price <> @price OR @currency_changed::boolean)
 )
 UPDATE po_lines l SET qty = @qty, price = @price, tax_id = @tax_id, note = @note WHERE l.id = @id;
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 // asProduct is the tax of a line that has that of its product.
@@ -497,7 +498,11 @@ func (h *Handler) newReceipt(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.Error("what is still to come", slog.Any("error", err))
 	}
+	priced := slices.ContainsFunc(still, func(line sqlc.OrderIsStillToComeRow) bool { return strings.Trim(line.Price, "0.") != "" })
 	for _, line := range still {
+		if !priced {
+			line.Price = "" // an order of an earlier release: somebody has to know
+		}
 		f.lines = append(f.lines, choices.Line{Product: choices.Product{SKU: line.Sku, Name: line.Name}.Label(), Quantity: line.Qty, Price: line.Price})
 	}
 	h.receiptForm(w, r, companyID, order, f, nil)

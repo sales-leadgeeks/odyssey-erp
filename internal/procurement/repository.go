@@ -616,6 +616,10 @@ func (tx *txRepo) CancelGRN(ctx context.Context, id, companyID int64) error {
 }
 
 func (tx *txRepo) UpdateDraftPO(ctx context.Context, po PurchaseOrder, lines []POLine) error {
+	was, _, err := tx.ReadPO(ctx, po.ID)
+	if err != nil {
+		return err
+	}
 	if err := changedOne(tx.queries.UpdateDraftPO(ctx, sqlc.UpdateDraftPOParams{ID: po.ID, CompanyID: po.CompanyID, SupplierID: po.SupplierID, WarehouseID: po.ExpectedWarehouseID,
 		Currency: po.Currency, ExpectedDate: pgtype.Date{Time: po.ExpectedDate, Valid: !po.ExpectedDate.IsZero()}, Note: po.Note, IsService: po.Service})); err != nil {
 		return err
@@ -632,7 +636,7 @@ func (tx *txRepo) UpdateDraftPO(ctx context.Context, po PurchaseOrder, lines []P
 			}
 			continue
 		}
-		if err := tx.queries.UpdatePOLine(ctx, sqlc.UpdatePOLineParams{ID: left[i].ID, CompanyID: po.CompanyID, Qty: numericOf(line.Qty), Price: numericOf(line.Price), TaxID: pgtype.Int8{Int64: line.TaxID, Valid: line.TaxID != 0}, Note: line.Note}); err != nil {
+		if err := tx.queries.UpdatePOLine(ctx, sqlc.UpdatePOLineParams{ID: left[i].ID, CompanyID: po.CompanyID, CurrencyChanged: was.Currency != po.Currency, Qty: numericOf(line.Qty), Price: numericOf(line.Price), TaxID: pgtype.Int8{Int64: line.TaxID, Valid: line.TaxID != 0}, Note: line.Note}); err != nil {
 			return err
 		}
 		left = slices.Delete(left, i, i+1)

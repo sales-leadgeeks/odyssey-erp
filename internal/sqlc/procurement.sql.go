@@ -1287,18 +1287,19 @@ func (q *Queries) UpdateGoodsReturnGRNStatus(ctx context.Context, arg UpdateGood
 const updatePOLine = `-- name: UpdatePOLine :exec
 WITH asked AS (
     UPDATE po_contract_variances v SET approval_status = 'PENDING', approved_by = NULL, approved_at = NULL, updated_at = NOW()
-    FROM po_lines was WHERE was.id = $5 AND v.po_line_id = was.id AND v.company_id = $6::bigint AND v.approval_status = 'APPROVED' AND was.price <> $2
+    FROM po_lines was WHERE was.id = $5 AND v.po_line_id = was.id AND v.company_id = $6::bigint AND v.approval_status = 'APPROVED' AND (was.price <> $2 OR $7::boolean)
 )
 UPDATE po_lines l SET qty = $1, price = $2, tax_id = $3, note = $4 WHERE l.id = $5
 `
 
 type UpdatePOLineParams struct {
-	Qty       pgtype.Numeric `json:"qty"`
-	Price     pgtype.Numeric `json:"price"`
-	TaxID     pgtype.Int8    `json:"tax_id"`
-	Note      string         `json:"note"`
-	ID        int64          `json:"id"`
-	CompanyID int64          `json:"company_id"`
+	Qty             pgtype.Numeric `json:"qty"`
+	Price           pgtype.Numeric `json:"price"`
+	TaxID           pgtype.Int8    `json:"tax_id"`
+	Note            string         `json:"note"`
+	ID              int64          `json:"id"`
+	CompanyID       int64          `json:"company_id"`
+	CurrencyChanged bool           `json:"currency_changed"`
 }
 
 // What somebody accepted as different from a contract was accepted at the price of that time.
@@ -1310,6 +1311,7 @@ func (q *Queries) UpdatePOLine(ctx context.Context, arg UpdatePOLineParams) erro
 		arg.Note,
 		arg.ID,
 		arg.CompanyID,
+		arg.CurrencyChanged,
 	)
 	return err
 }

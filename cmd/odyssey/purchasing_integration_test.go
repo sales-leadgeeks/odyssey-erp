@@ -309,6 +309,11 @@ func TestAnOrderIsApprovedAsItWasSubmitted(t *testing.T) {
 	form["product"], form["qty"], form["price"] = []string{wire}, []string{"2"}, []string{"60000000"}
 	p.buyer.tell(order+"/edit", form)
 	require.Equal(t, "PENDING 2 x 60000000 of 1", state())
+	p.exec(`UPDATE po_contract_variances SET approval_status='APPROVED' WHERE id=$1`, accepted)
+	p.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',CURRENT_DATE,10000,'MANUAL') ON CONFLICT DO NOTHING`)
+	form["currency"] = []string{"USD"}
+	p.buyer.tell(order+"/edit", form)
+	require.Equal(t, "PENDING 2 x 60000000 of 1", state(), "dollars are another price")
 
 	for says, wrong := range map[string]url.Values{
 		"no exchange rate":       {"currency": {"XXX"}},
@@ -362,6 +367,23 @@ func TestAMistakeInAReceiptCanBeUndone(t *testing.T) {
 	p.controlAccounts()
 	c.do(http.MethodPost, fmt.Sprintf("/procurement/grns/%d/post", receipt), nil, nil)
 	require.Equal(t, "POSTED 3", p.text(`SELECT g.status||' '||(SELECT COUNT(*) FROM inventory_serials s JOIN products x ON x.id=s.product_id WHERE x.sku=$2) FROM grns g WHERE g.id=$1`, receipt, phone))
+	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, fmt.Sprintf("/procurement/grns/%d/cancel", receipt), nil, nil).Code)
+	require.Equal(t, "POSTED", p.text(`SELECT status FROM grns WHERE id=$1`, receipt), "it is in stock")
+
+	// An order of an earlier release has no price, and nobody gets goods for nothing by accident.
+	wire := p.goods(p.company, "WIRE", "")
+	free := p.id(`INSERT INTO pos(number,supplier_id,status,company_id,expected_warehouse_id,currency) VALUES('FREE'||$1,$2,'APPROVED',$3,$4,'IDR') RETURNING id`, p.suffix, p.supplier, p.company, p.warehouse)
+	p.exec(`INSERT INTO po_lines(po_id,product_id,qty,price) SELECT $1,id,10,0 FROM products WHERE sku=$2`, free, wire)
+	page = c.do(http.MethodGet, fmt.Sprintf("/procurement/grns/new?po_id=%d", free), nil, nil).Body.String()
+	require.Contains(t, page, `value="10.0000"`)
+	require.NotContains(t, page, `value="0.0000"`)
+	unpriced := url.Values{"po_id": {fmt.Sprint(free)}, "warehouse_id": {fmt.Sprint(p.warehouse)}, "product": {wire}, "qty": {"10"}, "unit_cost": {""}}
+	_, page = c.tell("/procurement/grns", unpriced)
+	require.Contains(t, page, "This order has no prices")
+	unpriced["unit_cost"] = []string{"0"}
+	c.tell("/procurement/grns", unpriced)
+	require.Equal(t, "0.0000", p.text(`SELECT unit_cost::text FROM grn_lines l JOIN grns g ON g.id=l.grn_id WHERE g.po_id=$1`, free))
+
 	form["product"], form["qty"], form["serial_numbers"], form["unit_cost"] = []string{phone, phone}, []string{"0", "1"}, []string{"", "C"}, nil
 	for range 4 {
 		c.do(http.MethodGet, "/procurement/pos", nil, nil)

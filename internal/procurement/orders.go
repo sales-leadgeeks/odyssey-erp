@@ -19,12 +19,17 @@ import (
 // limit would count, and its invoices would never agree.
 var ErrOrderWithoutPrice = errors.New("procurement: order has no prices")
 
+// ErrReceiptWithoutCost asks for the cost of goods whose order says nothing about it: orders of
+// earlier releases had no prices.
+var ErrReceiptWithoutCost = errors.New("procurement: receipt has no cost and its order no prices")
+
 func init() {
 	for err, message := range map[error]string{
-		ErrInvalidState:      "Status dokumen tidak mengizinkan ini lagi; mungkin sudah diproses orang lain / The document is no longer in a state that allows this; somebody else may have dealt with it",
-		ErrNotFound:          "Dokumen tidak ditemukan / There is no such document",
-		ErrValidation:        "Periksa pemasok, gudang, produk, dan jumlahnya / Check the supplier, the warehouse, the products and their quantities",
-		ErrOrderWithoutPrice: "Isi harga pesanan ini sebelum diajukan / Enter the prices of this order before you submit it",
+		ErrReceiptWithoutCost: "Pesanan ini tidak memiliki harga; isi biaya setiap baris, dan 0 untuk barang gratis / This order has no prices; enter the cost of each line, and 0 for free goods",
+		ErrInvalidState:       "Status dokumen tidak mengizinkan ini lagi; mungkin sudah diproses orang lain / The document is no longer in a state that allows this; somebody else may have dealt with it",
+		ErrNotFound:           "Dokumen tidak ditemukan / There is no such document",
+		ErrValidation:         "Periksa pemasok, gudang, produk, dan jumlahnya / Check the supplier, the warehouse, the products and their quantities",
+		ErrOrderWithoutPrice:  "Isi harga pesanan ini sebelum diajukan / Enter the prices of this order before you submit it",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
 	}
