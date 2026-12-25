@@ -53,6 +53,17 @@ func main() {
 		{"18", "General Ledger Posting", seedPhase18JournalsRefresh},
 	}
 
+	// The last phase posts the eliminations between the two companies. Once it has, the documents are not
+	// seeded again: some have no number of their own and would be there twice.
+	var seeded bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM elimination_runs r JOIN elimination_rules e ON e.id=r.rule_id JOIN companies c ON c.id IN (e.source_company_id,e.target_company_id) WHERE c.code='NTP-HQ' AND r.journal_entry_id IS NOT NULL)`).Scan(&seeded); err != nil {
+		log.Fatalf("look for the realistic data: %v", err)
+	}
+	if seeded {
+		fmt.Println("→ The documents are there already; only master data, permissions and exchange rates are renewed.")
+		phases = phases[:2]
+	}
+
 	for _, p := range phases {
 		phaseStart := time.Now()
 		fmt.Printf("→ Seeding Phase %s: %s...\n", p.num, p.name)

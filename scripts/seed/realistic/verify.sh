@@ -5,6 +5,8 @@
 # Usage:
 #   bash scripts/seed/realistic/verify.sh
 #
+# Other data may be in the database: books and dates are checked for the two companies of this seed.
+#
 # Environment variables:
 #   PG_DSN  - PostgreSQL connection string (defaults to localhost:5434 or 5432)
 # ==============================================================================
@@ -32,12 +34,12 @@ echo -e "${BOLD}${CYAN}=========================================================
 # ------------------------------------------------------------------------------
 echo -e "${BOLD}${BLUE}==> 1. Verifying Go Seed Package Compilation...${NC}"
 
-if go build ./scripts/seed/realistic/... > /dev/null 2>&1; then
+if go build -o /dev/null ./scripts/seed/realistic/... > /dev/null 2>&1; then
     echo -e "  ${GREEN}[ PASS ]${NC} Package ./scripts/seed/realistic/... compiles cleanly"
     TOTAL_PASS=$((TOTAL_PASS + 1))
 else
     # In case the directory only contains non-main files during development or compilation errors
-    COMPILE_OUT=$(go build ./scripts/seed/realistic/... 2>&1 || true)
+    COMPILE_OUT=$(go build -o /dev/null ./scripts/seed/realistic/... 2>&1 || true)
     if echo "$COMPILE_OUT" | grep -q "no Go files"; then
         echo -e "  ${YELLOW}[ WARN ]${NC} Package ./scripts/seed/realistic/... has no Go files yet (test infra ready)"
         TOTAL_PASS=$((TOTAL_PASS + 1))
@@ -73,6 +75,9 @@ fi
 
 echo -e "  ${GREEN}[ PASS ]${NC} Successfully connected to PostgreSQL: ${TARGET_DSN}"
 TOTAL_PASS=$((TOTAL_PASS + 1))
+
+# The companies of this seed
+OURS="(SELECT id FROM companies WHERE code IN ('NTP-HQ','NDM-SUB'))"
 
 # Helper: execute query and trim output
 exec_query() {
@@ -160,13 +165,13 @@ assert_eq \
 # 3.4 AR Invoices source links coverage
 assert_eq \
     "100% source links coverage for all POSTED and PAID AR invoices" \
-    "SELECT COUNT(*) FROM ar_invoices inv WHERE inv.status IN ('POSTED', 'PAID') AND NOT EXISTS (SELECT 1 FROM source_links sl JOIN journal_entries je ON je.id = sl.je_id WHERE sl.module = 'SALES.AR_INVOICE' AND je.memo LIKE '%' || inv.number || '%');" \
+    "SELECT COUNT(*) FROM ar_invoices inv WHERE inv.status IN ('POSTED', 'PAID') AND inv.customer_id IN (SELECT id FROM customers WHERE company_id IN $OURS) AND NOT EXISTS (SELECT 1 FROM source_links sl JOIN journal_entries je ON je.id = sl.je_id WHERE sl.module = 'AR.INVOICE' AND je.memo LIKE '%' || inv.number || '%');" \
     "0"
 
 # 3.5 AP Invoices source links coverage
 assert_eq \
     "100% source links coverage for all POSTED and PAID AP invoices" \
-    "SELECT COUNT(*) FROM ap_invoices inv WHERE inv.status IN ('POSTED', 'PAID') AND NOT EXISTS (SELECT 1 FROM source_links sl JOIN journal_entries je ON je.id = sl.je_id WHERE sl.module = 'PROCUREMENT.AP_INVOICE' AND je.memo LIKE '%' || inv.number || '%');" \
+    "SELECT COUNT(*) FROM ap_invoices inv WHERE inv.status IN ('POSTED', 'PAID') AND inv.company_id IN $OURS AND NOT EXISTS (SELECT 1 FROM source_links sl JOIN journal_entries je ON je.id = sl.je_id WHERE sl.module = 'PROCUREMENT.AP_INVOICE' AND je.memo LIKE '%' || inv.number || '%');" \
     "0"
 
 # 3.6 Non-negative inventory balances
@@ -181,10 +186,10 @@ assert_eq \
     "SELECT COUNT(*) FROM spare_parts WHERE min_quantity < 0 OR reorder_point < 0;" \
     "0"
 
-# 3.8 Strict Date Boundaries (March 1, 2026 - August 31, 2026)
+# 3.8 Strict Date Boundaries (March 1, 2026 - August 31, 2026); exchange rates go on until today
 assert_eq \
     "Zero transactions outside trailing 6 months (2026-03-01 to 2026-08-31)" \
-    "SELECT ((SELECT COUNT(*) FROM journal_entries WHERE date < '2026-03-01' OR date > '2026-08-31') + (SELECT COUNT(*) FROM ap_invoices WHERE issued_at < '2026-03-01' OR issued_at > '2026-08-31') + (SELECT COUNT(*) FROM ar_invoices WHERE DATE(created_at) < '2026-03-01' OR DATE(created_at) > '2026-08-31') + (SELECT COUNT(*) FROM pos WHERE (expected_date IS NOT NULL AND expected_date < '2026-03-01') OR (expected_date > '2026-08-31')) + (SELECT COUNT(*) FROM sales_orders WHERE order_date < '2026-03-01' OR order_date > '2026-08-31') + (SELECT COUNT(*) FROM timesheets WHERE work_date < '2026-03-01' OR work_date > '2026-08-31') + (SELECT COUNT(*) FROM hr_attendance WHERE attendance_date < '2026-03-01' OR attendance_date > '2026-08-31') + (SELECT COUNT(*) FROM fx_daily_rates WHERE rate_date < '2026-03-01' OR rate_date > '2026-08-31'));" \
+    "SELECT ((SELECT COUNT(*) FROM journal_entries WHERE (company_id IS NULL OR company_id IN $OURS) AND (date < '2026-03-01' OR date > '2026-08-31')) + (SELECT COUNT(*) FROM ap_invoices WHERE company_id IN $OURS AND (issued_at < '2026-03-01' OR issued_at > '2026-08-31')) + (SELECT COUNT(*) FROM ar_invoices WHERE customer_id IN (SELECT id FROM customers WHERE company_id IN $OURS) AND (DATE(created_at) < '2026-03-01' OR DATE(created_at) > '2026-08-31')) + (SELECT COUNT(*) FROM pos WHERE company_id IN $OURS AND ((expected_date IS NOT NULL AND expected_date < '2026-03-01') OR (expected_date > '2026-08-31'))) + (SELECT COUNT(*) FROM sales_orders WHERE company_id IN $OURS AND (order_date < '2026-03-01' OR order_date > '2026-08-31')) + (SELECT COUNT(*) FROM timesheets WHERE work_date < '2026-03-01' OR work_date > '2026-08-31') + (SELECT COUNT(*) FROM hr_attendance WHERE attendance_date < '2026-03-01' OR attendance_date > '2026-08-31') + (SELECT COUNT(*) FROM fx_daily_rates WHERE rate_date < '2026-03-01' OR rate_date > GREATEST(CURRENT_DATE, DATE '2026-08-31')));" \
     "0"
 
 # ------------------------------------------------------------------------------
