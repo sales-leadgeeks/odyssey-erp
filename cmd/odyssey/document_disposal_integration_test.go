@@ -411,4 +411,11 @@ func TestWhichPolicyKeepsAVersion(t *testing.T) {
 	require.Empty(t, store.deleted)
 	require.Equal(t, "PENDING", f.text(`SELECT status FROM disposition_requests WHERE id=$1::bigint`, request))
 	require.Contains(t, b.do(http.MethodGet, retentionPage, nil, nil).Body.String(), "keeps it since the approval; decide again")
+
+	// They know now, and it goes all the same.
+	_, body = b.tell(retentionPage+"/decide", url.Values{"decision": {"approve"}, "request_id": {request}})
+	require.Contains(t, body, "Disposal approved")
+	require.NoError(t, worker.ProcessRetentionAndDispositions(t.Context()))
+	require.Equal(t, "EXECUTED", f.text(`SELECT status FROM disposition_requests WHERE id=$1::bigint`, request))
+	require.Len(t, store.deleted, 1)
 }

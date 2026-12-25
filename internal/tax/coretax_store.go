@@ -75,7 +75,7 @@ const waitsForNumber = `d.source_type='AR_INVOICE' AND d.status='ISSUED' AND d.t
 func openInvoices(ctx context.Context, db rowsOrRow, companyID, periodID int64, rate fx.Decimal, unwritten bool, limit int) ([]CoretaxInvoice, []cxInvoice, error) {
 	rows, err := db.Query(ctx, `SELECT d.id,i.id,c.id,d.source_number,d.counterparty_name,d.issue_date::timestamptz,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,COALESCE(t.transaction_code,e.transaction_code),t.transaction_code IS NULL,COALESCE(t.description,''),COALESCE(t.service,FALSE),
 			COALESCE(b.identity_kind,''),COALESCE(b.identity_number,''),COALESCE(b.nitku,''),COALESCE(b.country,''),d.counterparty_tax_id,CONCAT_WS(' ',c.address_line1,c.address_line2,c.city,c.state,c.postal_code),COALESCE(c.email,''),
-			COALESCE(CASE WHEN i.currency='IDR' THEN 1 ELSE i.base_amount/NULLIF(i.total,0) END,0)::text,e.npwp,e.nitku,COALESCE(f.file_id,0),COALESCE((SELECT (v.rate_bps::numeric/100)::text FROM tax_codes k JOIN tax_vat_rates v ON v.id=k.vat_rate_id WHERE k.id=d.tax_code_id),'')
+			COALESCE(CASE WHEN i.currency='IDR' THEN 1 ELSE i.base_amount/NULLIF(i.total,0) END,0)::text,CASE WHEN i.currency='IDR' THEN '' ELSE i.tax_amount::text END,e.npwp,e.nitku,COALESCE(f.file_id,0),COALESCE((SELECT (v.rate_bps::numeric/100)::text FROM tax_codes k JOIN tax_vat_rates v ON v.id=k.vat_rate_id WHERE k.id=d.tax_code_id),'')
 		FROM v_tax_document_status d JOIN ar_invoices i ON i.id=d.source_id JOIN customers c ON c.id=i.customer_id
 			JOIN LATERAL (SELECT npwp,nitku,transaction_code FROM company_tax_identities WHERE company_id=$1 AND effective_from<=d.issue_date AND (effective_to IS NULL OR effective_to>=d.issue_date) LIMIT 1) e ON TRUE
 			LEFT JOIN tax_invoice_details t ON t.ar_invoice_id=i.id LEFT JOIN tax_buyer_details b ON b.customer_id=c.id
@@ -85,7 +85,7 @@ func openInvoices(ctx context.Context, db rowsOrRow, companyID, periodID int64, 
 		return nil, nil, err
 	}
 	invoices, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (i CoretaxInvoice, err error) {
-		err = row.Scan(&i.DocumentID, &i.InvoiceID, &i.CustomerID, &i.Number, &i.Customer, &i.Day, &i.Base, &i.VAT, &i.Code, &i.Usual, &i.Description, &i.Service, &i.BuyerKind, &i.BuyerNumber, &i.BuyerNITKU, &i.Country, &i.TaxID, &i.Address, &i.Email, &i.Factor, &i.SellerNPWP, &i.SellerNITKU, &i.FileID, &i.Rate)
+		err = row.Scan(&i.DocumentID, &i.InvoiceID, &i.CustomerID, &i.Number, &i.Customer, &i.Day, &i.Base, &i.VAT, &i.Code, &i.Usual, &i.Description, &i.Service, &i.BuyerKind, &i.BuyerNumber, &i.BuyerNITKU, &i.Country, &i.TaxID, &i.Address, &i.Email, &i.Factor, &i.Tax, &i.SellerNPWP, &i.SellerNITKU, &i.FileID, &i.Rate)
 		return i, err
 	})
 	if err != nil {
@@ -172,7 +172,7 @@ func (r *Repository) Coretax(ctx context.Context, companyID, periodID int64) (pa
 		}
 	}
 	rows, err := r.pool.Query(ctx, `SELECT f.id,f.created_at,COALESCE(NULLIF(u.name,''),u.email),f.invoices,(SELECT COUNT(*)::int FROM tax_invoice_file_documents x JOIN tax_document_numbers n ON n.tax_document_id=x.tax_document_id WHERE x.file_id=f.id),f.taxable_base::text,f.vat_amount::text,f.withdrawn_at IS NOT NULL,COALESCE(f.withdrawn_reason,''),
-			COALESCE((SELECT STRING_AGG(d.source_number||COALESCE(' ('||d.tax_number||')',''),', ' ORDER BY d.id) FROM tax_invoice_file_documents x JOIN v_tax_document_status d ON d.id=x.tax_document_id WHERE x.file_id=f.id AND f.withdrawn_at IS NULL AND d.status<>'ISSUED'),'')
+			COALESCE((SELECT STRING_AGG(d.source_number||COALESCE(' ('||d.tax_number||')',''),', ' ORDER BY d.id) FROM tax_invoice_file_documents x JOIN v_tax_document_status d ON d.id=x.tax_document_id WHERE x.file_id=f.id AND f.withdrawn_at IS NULL AND d.status='CANCELLED'),'')
 		FROM tax_invoice_files f JOIN users u ON u.id=f.created_by WHERE f.company_id=$1 AND f.tax_period_id=$2 ORDER BY f.id DESC LIMIT 50`, companyID, periodID)
 	if err != nil {
 		return page, err
@@ -469,7 +469,7 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 		if err := openPeriod(ctx, tx, companyID, periodID); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT UPPER(d.source_number),d.id,COALESCE(d.tax_number,''),EXISTS (SELECT 1 FROM tax_documents x WHERE x.id=d.id AND x.tax_number IS NOT NULL) FROM v_tax_document_status d WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND d.status<>'REPLACED' AND UPPER(d.source_number)=ANY($3) ORDER BY d.status='ISSUED',d.id`, companyID, periodID, ours)
+		rows, err := tx.Query(ctx, `SELECT d.source_number,d.id,COALESCE(d.tax_number,''),EXISTS (SELECT 1 FROM tax_documents x WHERE x.id=d.id AND x.tax_number IS NOT NULL) FROM v_tax_document_status d WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND d.status<>'REPLACED' AND UPPER(d.source_number)=ANY($3) ORDER BY d.status='ISSUED',d.id`, companyID, periodID, ours)
 		if err != nil {
 			return err
 		}
@@ -483,15 +483,27 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 		if err != nil {
 			return err
 		}
-		byNumber := map[string]known{}
+		// As it is written, or in another case if only one invoice is meant then.
+		exact, byNumber, alike := map[string]known{}, map[string]known{}, map[string]map[string]bool{}
 		for _, k := range found {
-			byNumber[k.Number] = k
+			upper := strings.ToUpper(k.Number)
+			if exact[k.Number], byNumber[upper] = k, k; alike[upper] == nil {
+				alike[upper] = map[string]bool{}
+			}
+			alike[upper][k.Number] = true
+		}
+		meant := func(i int) (known, bool) {
+			if k, ok := exact[entries[i].ours]; ok {
+				return k, true
+			}
+			k, ok := byNumber[ours[i]]
+			return k, ok
 		}
 		seen := map[int64]int{}
 		// Those that change let go of their numbers first, so that two can swap theirs.
 		var changing []int64
 		for i, e := range entries {
-			if k, ok := byNumber[ours[i]]; ok && replace && !k.Fixed && k.Has != "" && k.Has != e.theirs {
+			if k, ok := meant(i); ok && replace && !k.Fixed && k.Has != "" && k.Has != e.theirs {
 				changing = append(changing, k.ID)
 			}
 		}
@@ -499,8 +511,11 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 			return err
 		}
 		for i, e := range entries {
-			k, ok := byNumber[ours[i]]
+			k, ok := meant(i)
 			switch {
+			case ok && k.Number != e.ours && len(alike[ours[i]]) > 1:
+				bad(e.line, "ada beberapa faktur yang hanya berbeda huruf besarnya; tulis "+e.ours+" persis", "some invoices differ only in capital letters; write "+e.ours+" exactly")
+				continue
 			case !ok:
 				bad(e.line, "faktur "+e.ours+" tidak ada di masa pajak ini", "there is no invoice "+e.ours+" in this tax period")
 				continue

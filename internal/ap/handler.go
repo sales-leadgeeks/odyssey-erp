@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -192,13 +193,19 @@ func (h *Handler) showCreateInvoiceForm(w http.ResponseWriter, r *http.Request) 
 	h.invoiceForm(w, r, r.URL.Query(), "", http.StatusOK)
 }
 
+func (h *Handler) mayCreate(r *http.Request) bool {
+	granted, _ := h.rbac.Granted(r)
+	return slices.Contains(granted, "finance.ap.create")
+}
+
 // invoiceForm shows the form with what was entered, and what was wrong with it.
 func (h *Handler) invoiceForm(w http.ResponseWriter, r *http.Request, form url.Values, wrong string, status int) {
 	data := map[string]any{"Form": form}
 	if wrong != "" {
 		data["Errors"] = formErrors{"general": wrong}
 	}
-	if h.choices != nil {
+	// Whoever may only look at invoices does not learn of receipts and orders here.
+	if h.choices != nil && h.mayCreate(r) {
 		sources, err := h.choices.Documents(r.Context(), sessionCompany(r), choices.GoodsReceipt, choices.PurchaseOrder)
 		if err != nil {
 			h.logger.Error("list receipts and orders", slog.Any("error", err))

@@ -296,7 +296,8 @@ type Querier interface {
 	// Nobody said which lot the goods came from, so all of them are an estimate until they are counted.
 	EstimateLots(ctx context.Context, arg EstimateLotsParams) error
 	FilledInBy(ctx context.Context, arg FilledInByParams) ([]int64, error)
-	// A document of a kind by its number, and whose it is: a customer or a supplier, or zero.
+	// A document of a kind by its number, and whose it is: a customer or a supplier, or zero. As it is written comes first;
+	// alike says how many there are if case does not matter.
 	FindDocument(ctx context.Context, arg FindDocumentParams) (FindDocumentRow, error)
 	FindProductChoices(ctx context.Context, arg FindProductChoicesParams) ([]FindProductChoicesRow, error)
 	ForecastScenarioBelongsToCompany(ctx context.Context, arg ForecastScenarioBelongsToCompanyParams) (bool, error)

@@ -115,6 +115,18 @@ func TestAnInvoiceInAnotherCurrency(t *testing.T) {
 			require.Empty(t, i.Problems, "without lines, %s", amount)
 		}
 	}
+	// Sixty lines, and one of them with a tax that is wrong.
+	many := completeInvoice()
+	many.Factor, many.Tax, many.Lines = "16300", "6.90", nil
+	for range 60 {
+		many.Lines = append(many.Lines, CoretaxLine{Name: "Baut", UnitCode: "UM.0021", Code: "000000", Quantity: "1", Price: "1.00", Subtotal: "1.00", TaxPct: "11"})
+	}
+	many.Base, many.VAT = 60*16300, Money(690*163)
+	many.written(fx.MustDecimal("12"))
+	require.Contains(t, strings.Join(many.Problems, "\n"), "The tax of its lines is not that of the invoice")
+	many.Tax, many.VAT = "6.60", Money(660*163)
+	many.written(fx.MustDecimal("12"))
+	require.Empty(t, many.Problems)
 	// Rounded up in its currency: no discount below zero.
 	i := completeInvoice()
 	i.Factor, i.Base, i.VAT = "16300", 1630000, 179300

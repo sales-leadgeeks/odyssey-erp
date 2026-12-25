@@ -105,10 +105,19 @@ func (p Product) fits(text string) int {
 	return 0
 }
 
+// Nobody has a code or a number that is longer than this, or with more separators in it.
+const (
+	longestText = 400
+	mostParts   = 8
+)
+
 // codes are what the code of a product can be in a text: all of it, or what stands before a separator,
 // which a code can have, too.
 func codes(text string) []string {
-	parts := strings.Split(text, separator)
+	if len(text) > longestText {
+		return nil
+	}
+	parts := strings.SplitN(text, separator, mostParts)
 	list := make([]string, len(parts))
 	for i := range parts {
 		list[i] = strings.TrimSpace(strings.Join(parts[:i+1], separator))
@@ -260,14 +269,23 @@ const (
 	SupplierInvoice = "AP_INVOICE"
 )
 
+// signs tell documents of several kinds apart in one list.
+var signs = map[string]string{SalesOrder: "SO", PurchaseOrder: "PO", GoodsReceipt: "GRN", WorkOrder: "WO", NonConformance: "NCR", SupplierInvoice: "AP"}
+
 // Document is one of them. Party is whom or what it is about.
 type Document struct {
 	ID            int64
 	Number, Party string
+	sign          string // if there are others of another kind
 }
 
 // Label is how a document is offered. Its number leads back to it.
-func (d Document) Label() string { return d.Number + separator + d.Party }
+func (d Document) Label() string {
+	if d.sign != "" {
+		return d.Number + separator + d.Party + " [" + d.sign + "]"
+	}
+	return d.Number + separator + d.Party
+}
 
 // Documents lists those of some kinds that something can still follow, the newest first.
 func (s *Service) Documents(ctx context.Context, companyID int64, kinds ...string) ([]Document, error) {
@@ -278,29 +296,43 @@ func (s *Service) Documents(ctx context.Context, companyID int64, kinds ...strin
 			return nil, err
 		}
 		for _, row := range rows {
-			documents = append(documents, Document(row))
+			document := Document{ID: row.ID, Number: row.Number, Party: row.Party}
+			if len(kinds) > 1 {
+				document.sign = signs[kind]
+			}
+			documents = append(documents, document)
 		}
 	}
 	return documents, nil
 }
 
 // Document returns the id and the kind of the document that a text names, by its number or its label, and whose it is.
-// The first of the kinds that has one counts. A text that names none is refused with a message for people.
+// The first of the kinds that has one counts, unless the label says which. A text that names none, or several that
+// differ in capital letters alone, is refused with a message for people.
 func (s *Service) Document(ctx context.Context, companyID int64, text string, kinds ...string) (id, party int64, kind string, err error) {
 	text = strings.TrimSpace(text)
+	shown := shared.CleanText(text, 60)
+	for _, kind := range kinds {
+		if rest, found := strings.CutSuffix(text, " ["+signs[kind]+"]"); found {
+			text, kinds = rest, []string{kind}
+			break
+		}
+	}
 	for _, kind := range kinds {
 		for _, number := range slices.Backward(codes(text)) {
 			row, err := s.queries.FindDocument(ctx, sqlc.FindDocumentParams{Kind: kind, CompanyID: companyID, Number: number})
-			if err == nil {
-				return row.ID, row.PartyID, kind, nil
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+			case err != nil:
 				return 0, 0, "", err
+			case !row.Exact && row.Alike > 1:
+				return 0, 0, "", shared.NewValidationError("", "Beberapa dokumen hanya berbeda huruf besarnya; tulis "+shown+" persis / Some documents differ only in capital letters; write "+shown+" exactly")
+			default:
+				return row.ID, row.PartyID, kind, nil
 			}
 		}
 	}
-	text = shared.CleanText(text, 60)
-	return 0, 0, "", shared.NewValidationError("", "Dokumen "+text+" tidak ditemukan / There is no document "+text)
+	return 0, 0, "", shared.NewValidationError("", "Dokumen "+shown+" tidak ditemukan / There is no document "+shown)
 }
 
 // Branches lists the branches of a company by name.

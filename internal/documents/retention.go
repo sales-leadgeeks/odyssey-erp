@@ -244,7 +244,7 @@ func (s *Service) dispose(ctx context.Context, request int64) error {
 		var key, checksum string
 		var approved, used, held, kept, gone, others bool
 		err := tx.QueryRow(ctx, `SELECT q.status='APPROVED',v.document_id,`+inForce+`,document_version_held(v.id),
-				q.policy_id IS NOT NULL AND document_version_kept(v.id) OR EXISTS (SELECT 1 FROM document_retention r WHERE r.document_version_id=v.id AND r.calculated_at>q.decided_at AND (r.expiry_date IS NULL OR r.expiry_date>NOW())),
+				EXISTS (SELECT 1 FROM document_retention r WHERE r.document_version_id=v.id AND r.calculated_at>q.decided_at AND (r.expiry_date IS NULL OR r.expiry_date>NOW())),
 				v.disposed_at IS NOT NULL,b.id,b.storage_key,b.size_bytes,COALESCE(b.checksum_sha256,''),COALESCE(q.decided_by,q.approved_by,q.requested_by),
 				EXISTS (SELECT 1 FROM document_versions o WHERE o.blob_id=v.blob_id AND o.id<>v.id AND o.disposed_at IS NULL)
 			FROM disposition_requests q JOIN document_versions v ON v.id=q.document_version_id JOIN documents d ON d.id=v.document_id JOIN storage_blobs b ON b.id=v.blob_id
@@ -256,7 +256,7 @@ func (s *Service) dispose(ctx context.Context, request int64) error {
 			return nil
 		case held:
 			return backToDecision(ctx, tx, companyID, request, underHold)
-		case kept && !gone: // by a policy or a decision that nobody knew of when it was approved
+		case kept && !gone: // by a policy that nobody knew of when it was approved; if they approve again, they do
 			return backToDecision(ctx, tx, companyID, request, keptSince)
 		case used: // somebody has brought the document back; once it is out of use again it can be proposed again
 			if _, err := tx.Exec(ctx, `UPDATE document_retention SET status='ACTIVE' WHERE document_version_id=$1 AND status='EXPIRED'`, versionID); err != nil {
@@ -301,7 +301,7 @@ func (s *Service) dispose(ctx context.Context, request int64) error {
 	})
 }
 
-const keptSince = "Sejak disetujui, kebijakan atau keputusan lain masih menyimpannya; putuskan lagi / Another policy or decision keeps it since the approval; decide again"
+const keptSince = "Sejak disetujui, kebijakan lain masih menyimpannya; putuskan lagi / Another policy keeps it since the approval; decide again"
 const underHold = "Ditahan setelah disetujui; putuskan lagi / Put on hold after the approval; decide again"
 
 // Policy says how long versions of some documents are kept.

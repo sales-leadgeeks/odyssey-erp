@@ -1,6 +1,6 @@
 {{ define "pages/documents/retention.html" }}{{ template "layouts/base.html" . }}{{ end }}
 {{ define "title" }}{{ .Title }}{{ end }}
-{{ define "trigger" }}{{ if eq . "CREATION" }}Diunggah / Uploaded{{ else if eq . "APPROVAL" }}Disetujui / Approved{{ else if eq . "PUBLICATION" }}Terbit / Published{{ else if eq . "SUPERSESSION" }}Diganti versi baru, atau dokumennya diarsipkan / Replaced by a new version, or the document archived{{ else }}{{ . }}{{ end }}{{ end }}
+{{ define "trigger" }}{{ if eq . "CREATION" }}Diunggah / Uploaded{{ else if eq . "APPROVAL" }}Disetujui / Approved{{ else if eq . "PUBLICATION" }}Terbit / Published{{ else if eq . "SUPERSESSION" }}Diganti versi baru, atau dokumennya diarsipkan / Replaced by a new version, or the document archived{{ else }}{{ . }}: <span class="badge badge--warning">Program tidak mengenal kejadian ini, jadi semuanya disimpan tanpa batas; hentikan kebijakannya / The program does not know this event, so all of it is kept without an end; stop the policy</span>{{ end }}{{ end }}
 {{ define "scope" }}{{ if eq .Scope "COMPANY" "ALL" }}Semua dokumen / All documents{{ else }}<span>{{ if eq .Scope "CATEGORY" }}Kategori / Category{{ else if eq .Scope "CLASSIFICATION" }}Klasifikasi / Classification{{ else if eq .Scope "DOCUMENT" }}Dokumen / Document{{ else }}Versi / Version{{ end }}</span> <span data-verbatim>{{ .What }}</span>{{ end }}{{ end }}
 {{ define "content" }}
 {{ $g := .Data.Governance }}{{ $csrf := .CSRFToken }}

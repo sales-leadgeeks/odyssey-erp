@@ -56,6 +56,7 @@ type CoretaxInvoice struct {
 	BuyerKind, BuyerNumber, BuyerNITKU, Country string
 	TaxID, Address, Email                       string
 	Factor                                      string // what a unit of its currency is worth in rupiah
+	Tax                                         string // in its currency, if that is not the rupiah
 	Rate                                        string // of the tax code that its record has
 	SellerNPWP, SellerNITKU                     string
 	FileID                                      int64
@@ -164,7 +165,7 @@ func (i *CoretaxInvoice) written(rate fx.Decimal) cxInvoice {
 		factor = fx.MustDecimal("1")
 		lines = []CoretaxLine{{Name: strings.TrimSpace(i.Description), UnitCode: "UM.0033", Code: "000000", Service: i.Service, Quantity: "1", Price: fmt.Sprint(int64(i.Base)), Subtotal: fmt.Sprint(int64(i.Base)), TaxPct: share.String()}}
 	}
-	base, vat := fx.Decimal{}, fx.Decimal{}
+	base, vat, theirs := fx.Decimal{}, fx.Decimal{}, fx.Decimal{} // theirs: the tax in the currency of the invoice
 	for _, line := range lines {
 		quantity, err1 := fx.ParseDecimal(line.Quantity)
 		price, err2 := fx.ParseDecimal(line.Price)
@@ -181,6 +182,7 @@ func (i *CoretaxInvoice) written(rate fx.Decimal) cxInvoice {
 		if !free && taxed.Cmp(fx.Decimal{}) <= 0 {
 			misses("Baris tanpa PPN dibuat langsung di Coretax: "+line.Name, "A line without VAT is entered in Coretax itself: "+line.Name)
 		}
+		theirs = theirs.Add(net.Mul(taxed).Div(hundred).Round(2))
 		price, net = price.Mul(factor).Round(2), net.Mul(factor).Round(2)
 		// Price times quantity less discount is the base. A price that was rounded down would need a discount below
 		// zero, and so would a line that was rounded up in its currency.
@@ -201,6 +203,12 @@ func (i *CoretaxInvoice) written(rate fx.Decimal) cxInvoice {
 			opt = "B"
 		}
 		out.Goods = append(out.Goods, cxGood{Opt: opt, Code: line.Code, Name: strings.TrimSpace(line.Name), Unit: line.UnitCode, Price: amount2(price), Qty: plain(quantity), TotalDiscount: amount2(discount), TaxBase: amount2(net), OtherTaxBase: amount2(other), VATRate: plain(rate), VAT: amount2(tax), STLGRate: "0", STLG: "0.00"})
+	}
+	// Compared where it was worked out, a wrong line cannot hide behind the rounding of the others.
+	if recorded, err := fx.ParseDecimal(i.Tax); err == nil && len(i.Lines) > 0 && len(i.Problems) == 0 {
+		if difference := theirs.Sub(recorded); difference.Cmp(cent) > 0 || difference.Cmp(fx.Decimal{}.Sub(cent)) < 0 {
+			misses("Pajak barisnya tidak sama dengan pajak fakturnya", "The tax of its lines is not that of the invoice")
+		}
 	}
 	count := fx.MustDecimal(fmt.Sprint(len(lines)))
 	if len(i.Problems) == 0 && (far(base, i.Base, cent.Mul(count)) || far(vat, i.VAT, slack.Mul(count))) {

@@ -199,6 +199,14 @@ func TestInvoicesGoToCoretaxAndComeBackWithNumbers(t *testing.T) {
 		late := invoice("T", false)
 		require.NotZero(t, late)
 
+		// Two that differ in capital letters alone.
+		invoice("dua", false)
+		invoice("DUA", false)
+		small, large := strings.TrimSuffix(three, "3")+"5", strings.TrimSuffix(three, "3")+"6"
+		did(c, "/numbers", numbers("", "Dua"+f.suffix+";"+small), "some invoices differ only in capital letters")
+		did(c, "/numbers", numbers("", "dua"+f.suffix+";"+small, "DUA"+f.suffix+";"+large), "2 numbers were stored")
+		require.Equal(t, small, f.text(`SELECT faktur_number FROM ar_invoices WHERE number=$1`, "dua"+f.suffix))
+
 		// A company that stops using it still sees what waits.
 		f.exec(`UPDATE company_tax_identities SET coretax_numbers=FALSE WHERE company_id=$1`, company)
 		require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "T"+f.suffix+"</a>")

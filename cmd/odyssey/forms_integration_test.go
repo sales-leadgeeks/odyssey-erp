@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -81,6 +82,36 @@ func TestNobodyHasToKnowTheNumberOfARow(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, code, body)
 	require.Equal(t, bought, f.id(`SELECT po_id FROM ap_invoices WHERE number=$1`, "E"+f.suffix))
 	require.NotContains(t, show("/finance/ap/invoices/new"), "PO-1-"+f.suffix, "it has its invoice")
+
+	// A receipt with the number of its order: the list says which is which. Two numbers that differ in case are two.
+	same := purchase("DOC-", company, supplier)
+	f.exec(`INSERT INTO grns(number,po_id,supplier_id,warehouse_id,status,received_at,note,company_id) VALUES($1,$2,$3,$4,'POSTED',NOW(),'',$5)`, "DOC-"+f.suffix, same, supplier, warehouse, company)
+	page = show("/finance/ap/invoices/new")
+	require.Contains(t, page, "DOC-"+f.suffix+" — S")
+	require.Contains(t, page, "[GRN]")
+	label := func(sign string) string {
+		return "DOC-" + f.suffix + " — " + f.text(`SELECT name FROM suppliers WHERE id=$1`, supplier) + " [" + sign + "]"
+	}
+	code, body = c.tell("/finance/ap/invoices", url.Values{"source": {label("PO")}, "number": {"E2" + f.suffix}, "due_date": {"2027-01-31"}})
+	require.Equal(t, http.StatusSeeOther, code, body)
+	require.Equal(t, same, f.id(`SELECT COALESCE(po_id,0) FROM ap_invoices WHERE number=$1 AND grn_id IS NULL`, "E2"+f.suffix))
+	small := order("so-1-", company, customer)
+	_, body = invoice(customer, "So-1-"+f.suffix, "F-3"+f.suffix)
+	require.Contains(t, body, "Some documents differ only in capital letters")
+	code, body = invoice(customer, "so-1-"+f.suffix, "F-3"+f.suffix)
+	require.Equal(t, http.StatusSeeOther, code, body)
+	require.Equal(t, small, f.id(`SELECT so_id FROM ar_invoices WHERE number=$1`, "F-3"+f.suffix))
+	require.Contains(t, show("/finance/ap/exceptions?invoice="+url.QueryEscape(strings.Repeat("x — ", 20000))), "There is no document x")
+
+	// Whoever may only look at invoices does not learn of orders and customers here.
+	f.user("viewer", company, "finance.ar.view", "finance.ap.view")
+	viewer := f.signIn("viewer")
+	for _, path := range []string{"/finance/ar/invoices/new", "/finance/ap/invoices/new"} {
+		body := viewer.do(http.MethodGet, path, nil, http.Header{"Accept": {"text/html"}}).Body.String()
+		require.NotContains(t, body, "SO-1-"+f.suffix)
+		require.NotContains(t, body, "DOC-"+f.suffix)
+		require.NotContains(t, body, "Second")
+	}
 	require.Contains(t, show("/finance/ap/exceptions?invoice=nothing"), "There is no document nothing")
 	show("/finance/ap/exceptions?invoice=E" + f.suffix)
 

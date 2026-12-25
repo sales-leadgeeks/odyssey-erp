@@ -321,7 +321,17 @@ func (r *Repository) CancelDocument(ctx context.Context, documentID, actorID int
 	})
 }
 
+// lockInvoices locks the invoices that tax documents are of. It comes before the lock of the period, as when an invoice
+// is posted or voided.
+func lockInvoices(ctx context.Context, tx pgx.Tx, documents ...int64) error {
+	_, err := tx.Exec(ctx, `SELECT 1 FROM ar_invoices WHERE id=ANY(ARRAY(SELECT source_id FROM tax_documents WHERE id=ANY($1) AND source_type='AR_INVOICE')) ORDER BY id FOR NO KEY UPDATE`, documents)
+	return err
+}
+
 func cancelDocument(ctx context.Context, tx pgx.Tx, documentID, actorID int64, reason string) error {
+	if err := lockInvoices(ctx, tx, documentID); err != nil {
+		return err
+	}
 	var companyID, periodID, sourceID, accountID int64
 	var sourceType string
 	var category string
@@ -432,6 +442,9 @@ func (r *Repository) OutstandingCaptures(ctx context.Context, companyID int64) (
 
 func (r *Repository) ReplaceDocument(ctx context.Context, originalID, replacementID, actorID int64, reason string) error {
 	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := lockInvoices(ctx, tx, originalID, replacementID); err != nil {
+			return err
+		}
 		var companyID, periodID, accountID, sourceID int64
 		var category, sourceType string
 		var base, amount Money

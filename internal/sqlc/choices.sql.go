@@ -21,32 +21,40 @@ func (q *Queries) BaseCurrency(ctx context.Context, companyID int64) (string, er
 }
 
 const findDocument = `-- name: FindDocument :one
-SELECT x.id, x.party_id::bigint AS party_id FROM (
-    SELECT 'SALES_ORDER' AS kind, id, company_id, doc_number AS number, customer_id AS party_id FROM sales_orders
+SELECT x.id, x.party_id::bigint AS party_id, (x.number = $1::text)::boolean AS exact, COUNT(*) OVER () AS alike FROM (
+    SELECT 'SALES_ORDER' AS kind, id, company_id, doc_number AS number, customer_id AS party_id FROM sales_orders WHERE status <> 'CANCELLED'
     UNION ALL SELECT 'PURCHASE_ORDER', id, company_id, number, supplier_id FROM pos
     UNION ALL SELECT 'GOODS_RECEIPT', id, company_id, number, supplier_id FROM grns
     UNION ALL SELECT 'WORK_ORDER', id, company_id, number, 0 FROM mrp_work_orders
     UNION ALL SELECT 'NCR', id, company_id, number, 0 FROM ncrs
     UNION ALL SELECT 'AP_INVOICE', i.id, COALESCE(i.company_id, s.company_id), i.number, i.supplier_id FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id
-) x WHERE x.kind = $1::text AND x.company_id = $2::bigint AND UPPER(x.number) = UPPER($3::text) ORDER BY x.id DESC LIMIT 1
+) x WHERE x.kind = $2::text AND x.company_id = $3::bigint AND UPPER(x.number) = UPPER($1::text) ORDER BY x.number = $1::text DESC, x.id DESC LIMIT 1
 `
 
 type FindDocumentParams struct {
+	Number    string `json:"number"`
 	Kind      string `json:"kind"`
 	CompanyID int64  `json:"company_id"`
-	Number    string `json:"number"`
 }
 
 type FindDocumentRow struct {
 	ID      int64 `json:"id"`
 	PartyID int64 `json:"party_id"`
+	Exact   bool  `json:"exact"`
+	Alike   int64 `json:"alike"`
 }
 
-// A document of a kind by its number, and whose it is: a customer or a supplier, or zero.
+// A document of a kind by its number, and whose it is: a customer or a supplier, or zero. As it is written comes first;
+// alike says how many there are if case does not matter.
 func (q *Queries) FindDocument(ctx context.Context, arg FindDocumentParams) (FindDocumentRow, error) {
-	row := q.db.QueryRow(ctx, findDocument, arg.Kind, arg.CompanyID, arg.Number)
+	row := q.db.QueryRow(ctx, findDocument, arg.Number, arg.Kind, arg.CompanyID)
 	var i FindDocumentRow
-	err := row.Scan(&i.ID, &i.PartyID)
+	err := row.Scan(
+		&i.ID,
+		&i.PartyID,
+		&i.Exact,
+		&i.Alike,
+	)
 	return i, err
 }
 
@@ -172,7 +180,7 @@ const latestDocuments = `-- name: LatestDocuments :many
 SELECT x.id, x.number::text AS number, x.party::text AS party FROM (
     SELECT 'SALES_ORDER' AS kind, o.id, o.company_id, o.doc_number AS number, c.name AS party FROM sales_orders o JOIN customers c ON c.id = o.customer_id WHERE o.status NOT IN ('DRAFT', 'CANCELLED')
     UNION ALL SELECT 'PURCHASE_ORDER', p.id, p.company_id, p.number, s.name FROM pos p JOIN suppliers s ON s.id = p.supplier_id WHERE p.status IN ('APPROVED', 'CLOSED') AND NOT EXISTS (SELECT 1 FROM ap_invoices i WHERE i.po_id = p.id AND i.status <> 'VOID')
-    UNION ALL SELECT 'GOODS_RECEIPT', g.id, g.company_id, g.number, s.name FROM grns g JOIN suppliers s ON s.id = g.supplier_id WHERE g.status = 'POSTED' AND NOT EXISTS (SELECT 1 FROM ap_invoices i WHERE i.grn_id = g.id AND i.status <> 'VOID')
+    UNION ALL SELECT 'GOODS_RECEIPT', g.id, g.company_id, g.number, s.name FROM grns g JOIN suppliers s ON s.id = g.supplier_id WHERE g.status = 'POSTED' AND g.po_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ap_invoices i WHERE i.grn_id = g.id AND i.status <> 'VOID')
     UNION ALL SELECT 'WORK_ORDER', w.id, w.company_id, w.number, p.name FROM mrp_work_orders w JOIN products p ON p.id = w.product_id WHERE w.status IN ('RELEASED', 'IN_PROGRESS', 'COMPLETED')
     UNION ALL SELECT 'NCR', n.id, n.company_id, n.number, n.title FROM ncrs n WHERE n.status NOT IN ('CLOSED', 'CANCELLED')
 ) x WHERE x.kind = $1::text AND x.company_id = $2::bigint ORDER BY x.id DESC LIMIT 500
