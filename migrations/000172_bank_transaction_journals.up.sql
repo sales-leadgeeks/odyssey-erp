@@ -27,6 +27,8 @@
 --
 -- Rows of files lose the fingerprint of the earlier release, which only told a file from
 -- itself. From now on a fingerprint on such a row is that of the feed that recognised it.
+-- A program of the earlier release that still runs would therefore take in a file without
+-- references once more.
 UPDATE bank_transactions t SET gl_journal_id = l.je_id, updated_at = NOW()
 FROM source_links l
 WHERE t.gl_journal_id IS NULL AND l.module = 'FINANCE.BANKING' AND l.ref_id = t.id;

@@ -188,6 +188,7 @@ func parseCSV(content []byte, currency string) ([]NormalizedStatementEntry, erro
 		dates[i] = field(r, "date")
 	}
 	layout := dateLayout(dates)
+	twoDays := layout == shortYear && yearFirst(dates)
 	problems := &StatementError{}
 	entries := make([]NormalizedStatementEntry, 0, len(rows))
 	for _, r := range rows {
@@ -206,7 +207,7 @@ func parseCSV(content []byte, currency string) ([]NormalizedStatementEntry, erro
 			continue
 		}
 		indonesian, english := oddDate(entry.Date)
-		if layout == shortYear && (entry.Date.Before(time.Now().AddDate(-2, 0, 0)) || yearFirst(dates)) {
+		if twoDays || layout == shortYear && entry.Date.Before(time.Now().AddDate(-2, 0, 0)) {
 			indonesian, english = "dapat berarti dua hari yang berbeda", "can mean two different days"
 		}
 		if english != "" {
@@ -270,7 +271,7 @@ func splitAmount(fields []string, place int) bool {
 }
 
 var (
-	cutBefore  = regexp.MustCompile(`^[-+]?\d{1,3}$`)
+	cutBefore  = regexp.MustCompile(`^[-+]?[1-9]\d{0,2}$`)
 	cutBetween = regexp.MustCompile(`^\d{3}$`)
 	cutAfter   = regexp.MustCompile(`^\d{3}\.\d{1,2}$`)
 )

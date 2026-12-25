@@ -70,6 +70,7 @@ func TestStatementsInCSV(t *testing.T) {
 		"letters say out":    {"Date,Amount,Channel\n2026-07-01,100000,D\n2026-07-01,50000,K\n", "refused: Kolom \"Channel\" mungkin menyatakan"},
 		"a new title":        {"Date,Amount,Arah\n2026-07-01,100000,OUT\n2026-07-01,50000,IN\n", "2026-07-01 -100000 Imported bank statement \n2026-07-01 50000 Imported bank statement "},
 		"signs alone":        {"Date,Amount,Tanda\n2026-07-01,100000,-\n2026-07-01,50000,+\n", "2026-07-01 -100000 Imported bank statement \n2026-07-01 50000 Imported bank statement "},
+		"a zero credit":      {"date,debit,credit,balance\n2026-07-01,100.50,0,900.50\n", "2026-07-01 -100.50 Imported bank statement "},
 		"cut in three":       {"Date,Amount,Description,Reference\n2026-07-01,1,500,000.00\n", "refused: Baris 2: jumlahnya terpotong"},
 		"dashes elsewhere":   {"Date,Amount,No. Cek,Status\n2026-07-01,5,-,C\n", "2026-07-01 5 Imported bank statement "},
 		"small amounts":      {"Date,Amount,Balance\n2026-07-01,-100,900\n2026-07-01,-500,014\n", "2026-07-01 -100 Imported bank statement \n2026-07-01 -500 Imported bank statement "},

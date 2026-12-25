@@ -148,7 +148,8 @@ func known(ctx context.Context, db querier, account int64, entries []NormalizedS
 		first, last = min(first, day(entry)), max(last, day(entry))
 		if entry.External != "" {
 			numbers = append(numbers, entry.External)
-		} else if entry.Fingerprint != "" {
+		}
+		if entry.Fingerprint != "" {
 			prints = append(prints, entry.Fingerprint)
 		}
 	}
@@ -197,6 +198,9 @@ func known(ctx context.Context, db querier, account int64, entries []NormalizedS
 		case entry.External != "":
 			key = number + "\x00" + entry.External
 			found[i].row = all.take(number, entry.External)
+			if found[i].row == nil && entry.Fingerprint != "" { // a row of a file that it recognised
+				found[i].row = all.take(mark, entry.Fingerprint)
+			}
 		case entry.Fingerprint != "":
 			key = mark + "\x00" + entry.Fingerprint
 			found[i].row = all.take(mark, entry.Fingerprint)
@@ -343,6 +347,10 @@ type Import struct {
 	Undoable bool // by a user, and nothing of it was posted, matched or reconciled
 }
 
+// unused is the condition that a row t of a file can go again. A feed that has recognised
+// it, and so given it its mark, does not send the payment again.
+const unused = waiting + ` AND t.fingerprint IS NULL`
+
 // undoable is the condition that the worksheet of an import r has not been used. A feed
 // does not send its rows again, so its imports stay.
 const undoable = `r.imported_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bank_statements s WHERE s.id=r.bank_statement_id AND (s.status<>'DRAFT' OR EXISTS (SELECT 1 FROM bank_statement_lines l WHERE l.statement_id=s.id AND l.status='MATCHED')))`
@@ -350,7 +358,7 @@ const undoable = `r.imported_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bank_s
 // Imports lists the latest imports of an account that still have rows.
 func (s *Service) Imports(ctx context.Context, account int64) ([]Import, error) {
 	rows, err := s.pool.Query(ctx, `SELECT r.id,r.filename,r.imported_at,COALESCE(u.email,''),m.rows,m.unused AND `+undoable+` FROM statement_import_runs r LEFT JOIN users u ON u.id=r.imported_by
-		CROSS JOIN LATERAL (SELECT COUNT(*)::int AS rows,BOOL_AND(`+waiting+`) AS unused FROM bank_transactions t WHERE t.import_run_id=r.id) m
+		CROSS JOIN LATERAL (SELECT COUNT(*)::int AS rows,BOOL_AND(`+unused+`) AS unused FROM bank_transactions t WHERE t.import_run_id=r.id) m
 		WHERE r.bank_account_id=$1 AND m.rows>0 ORDER BY r.id DESC LIMIT 10`, account)
 	if err != nil {
 		return nil, err
@@ -371,18 +379,18 @@ func (s *Service) UndoImport(ctx context.Context, actor Actor, run int64) (bankA
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT `+waiting+` FROM bank_transactions t WHERE t.import_run_id=$1 ORDER BY t.id FOR UPDATE`, run)
+		rows, err := tx.Query(ctx, `SELECT `+unused+` FROM bank_transactions t WHERE t.import_run_id=$1 ORDER BY t.id FOR UPDATE`, run)
 		if err != nil {
 			return err
 		}
-		unused, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+		free, err := pgx.CollectRows(rows, pgx.RowTo[bool])
 		if err != nil {
 			return err
 		}
-		if !may || slices.Contains(unused, false) {
+		if !may || slices.Contains(free, false) {
 			return ErrImportUsed
 		}
-		if len(unused) == 0 {
+		if len(free) == 0 {
 			return nil // undone before
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM bank_transactions WHERE import_run_id=$1`, run); err != nil {
@@ -398,7 +406,7 @@ func (s *Service) UndoImport(ctx context.Context, actor Actor, run int64) (bankA
 				return ErrImportUsed
 			}
 		}
-		return s.record(ctx, tx, actor, "bank_statement.import_undone", "bank_account", strconv.FormatInt(bankAccount, 10), map[string]any{"import_run_id": run, "filename": filename, "rows": len(unused)})
+		return s.record(ctx, tx, actor, "bank_statement.import_undone", "bank_account", strconv.FormatInt(bankAccount, 10), map[string]any{"import_run_id": run, "filename": filename, "rows": len(free)})
 	})
 	return bankAccount, err
 }

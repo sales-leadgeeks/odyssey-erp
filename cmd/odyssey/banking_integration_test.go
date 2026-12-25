@@ -441,6 +441,21 @@ func TestAFeedBringsEveryPaymentOnce(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, test.known, got.Skipped, "%d %s", i, test.print)
 	}
+	run := f.id(`SELECT id FROM statement_import_runs WHERE bank_account_id=$1 AND filename='july.csv'`, account)
+	user := f.user("importer", company)
+	f.exec(`UPDATE statement_import_runs SET imported_by=$2 WHERE id=$1`, run, user)
+	_, err = bare.UndoImport(t.Context(), banking.Actor{UserID: user, CompanyID: company}, run)
+	require.ErrorIs(t, err, banking.ErrImportUsed, "the feed does not send the payment again")
+	// A provider with numbers sends a payment of the file more than once.
+	numbered := []banking.NormalizedStatementEntry{{Date: at, Amount: automation.ExactAmount{Amount: money.Must("-61", 2), Currency: "IDR"}, Description: "Rent"}}
+	_, err = bare.ImportStatement(t.Context(), target, numbered, "august.csv", "")
+	require.NoError(t, err)
+	numbered[0].External, numbered[0].Fingerprint = "X1", "X1"
+	for i := range 2 {
+		got, err := bare.ImportStatement(t.Context(), target, numbered, fmt.Sprint("feed_sync_run_9", i), "")
+		require.NoError(t, err)
+		require.Equal(t, 1, got.Skipped)
+	}
 }
 
 // feedOfSuite is a provider that sends all its payments every time.
