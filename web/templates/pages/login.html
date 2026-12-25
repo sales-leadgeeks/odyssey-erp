@@ -92,7 +92,7 @@
 
                     <!-- Login Form -->
                     <form method="post" action="/auth/login" class="login-form">
-                        <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                        <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">{{ with .Data.Open }}<input type="hidden" name="open" value="{{ . }}">{{ end }}
 
                         <div class="form-group">
                             <label for="email" class="form-label">Email</label>

@@ -94,6 +94,9 @@ func activeUserMiddleware(lookup userActiveLookup, singleSignOn SingleSignOn, se
 			if !user.Active || user.Epoch != sess.Epoch() {
 				sessions.Destroy(sess)
 				if isPageView(r) {
+					if again == "/auth/login" {
+						again = shared.SignInPage(r)
+					}
 					http.Redirect(w, r, again, http.StatusSeeOther)
 					return
 				}

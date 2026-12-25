@@ -198,6 +198,7 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Forms that asked for the number of a row offer records by name, or take a document by its number: invoices to
   customers and of suppliers, matching exceptions, the stock card, board packs, insights, eliminations, and quality.
   The two invoice forms keep what was entered when something is refused.
+- Whoever opens a page and has to sign in first goes on to that page afterwards.
 - Whoever works in several companies and opens a record of another one of them is offered to go there; before, the page
   did not exist.
 - Emails of notifications lead to what they are about when `APP_BASE_URL` is set, and show names as text.

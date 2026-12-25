@@ -123,7 +123,7 @@ func TestSessionsEndWhenTheAccountChanges(t *testing.T) {
 	require.True(t, signedIn(laptop), "the session that changed the password goes on")
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM sessions WHERE user_id=$1 AND id=$2`, user, shared.Digest(laptop.cookie.Value)), "and is in the list under its new id")
 	w := phone.do(http.MethodGet, "/profile", nil, http.Header{"Accept": {"text/html"}})
-	require.Equal(t, []any{http.StatusSeeOther, "/auth/login"}, []any{w.Code, w.Header().Get("Location")})
+	require.Equal(t, []any{http.StatusSeeOther, "/auth/login?open=%2Fprofile"}, []any{w.Code, w.Header().Get("Location")})
 	require.Equal(t, http.StatusUnauthorized, f.signedOutScript(visitor))
 	code, _ = f.password(f.browser(), "worker", suitePassword)
 	require.Equal(t, http.StatusBadRequest, code)

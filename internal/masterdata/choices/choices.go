@@ -263,14 +263,23 @@ func Problem(line int, indonesian, english string) error {
 const (
 	SalesOrder      = "SALES_ORDER"
 	PurchaseOrder   = "PURCHASE_ORDER"
-	GoodsReceipt    = "GOODS_RECEIPT"
+	GoodsReceipt    = "GOODS_RECEIPT" // that waits for its invoice, in lists
 	WorkOrder       = "WORK_ORDER"
 	NonConformance  = "NCR"
 	SupplierInvoice = "AP_INVOICE"
+	receivedGoods   = "RECEIVED_GOODS"
 )
 
 // signs tell documents of several kinds apart in one list.
-var signs = map[string]string{SalesOrder: "SO", PurchaseOrder: "PO", GoodsReceipt: "GRN", WorkOrder: "WO", NonConformance: "NCR", SupplierInvoice: "AP"}
+var signs = map[string]string{SalesOrder: "SO", PurchaseOrder: "PO", GoodsReceipt: "GRN", receivedGoods: "GRN", WorkOrder: "WO", NonConformance: "NCR", SupplierInvoice: "AP"}
+
+func signSet() map[string]bool {
+	set := map[string]bool{}
+	for _, sign := range signs {
+		set[sign] = true
+	}
+	return set
+}
 
 // Document is one of them. Party is whom or what it is about.
 type Document struct {
@@ -285,6 +294,11 @@ func (d Document) Label() string {
 		return d.Number + separator + d.Party + " [" + d.sign + "]"
 	}
 	return d.Number + separator + d.Party
+}
+
+// Inspectable lists what quality looks at: receipts of goods, billed or not, and work orders.
+func (s *Service) Inspectable(ctx context.Context, companyID int64) ([]Document, error) {
+	return s.Documents(ctx, companyID, receivedGoods, WorkOrder)
 }
 
 // Documents lists those of some kinds that something can still follow, the newest first.
@@ -312,9 +326,10 @@ func (s *Service) Documents(ctx context.Context, companyID int64, kinds ...strin
 func (s *Service) Document(ctx context.Context, companyID int64, text string, kinds ...string) (id, party int64, kind string, err error) {
 	text = strings.TrimSpace(text)
 	shown := shared.CleanText(text, 60)
-	for _, kind := range kinds {
-		if rest, found := strings.CutSuffix(text, " ["+signs[kind]+"]"); found {
-			text, kinds = rest, []string{kind}
+	for sign := range signSet() {
+		if rest, found := strings.CutSuffix(text, " ["+sign+"]"); found {
+			text = rest // and only a kind that has this sign
+			kinds = slices.DeleteFunc(slices.Clone(kinds), func(kind string) bool { return signs[kind] != sign })
 			break
 		}
 	}

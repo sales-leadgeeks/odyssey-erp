@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -26,6 +27,7 @@ import (
 const (
 	// secondStepTime is how long the second step may follow the password.
 	secondStepTime = 5 * time.Minute
+	mfaPendingOpen = "mfa_pending_open"
 	// setupTime is how long a new secret waits to be confirmed: time enough to
 	// install an authenticator.
 	setupTime = 30 * time.Minute
@@ -71,6 +73,15 @@ func (h *Handler) MountRoutes(r chi.Router) {
 type loginPageData struct {
 	Email string
 	Error string
+	Open  string // the page to go on to
+}
+
+// wanted returns the page that somebody opened before they were asked to sign in, if it is one of ours.
+func wanted(page string) string {
+	if !shared.OwnPage(page) || strings.HasPrefix(page, "/auth/") {
+		return ""
+	}
+	return page
 }
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, status int, page, title string, data any) {
@@ -88,7 +99,7 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, status int, pag
 }
 
 func (h *Handler) showLogin(w http.ResponseWriter, r *http.Request) {
-	h.render(w, r, http.StatusOK, "pages/login.html", "Masuk", loginPageData{})
+	h.render(w, r, http.StatusOK, "pages/login.html", "Masuk", loginPageData{Open: wanted(r.URL.Query().Get("open"))})
 }
 
 func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -96,9 +107,9 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "")
 		return
 	}
-	email, password := r.PostFormValue("email"), r.PostFormValue("password")
+	email, password, open := r.PostFormValue("email"), r.PostFormValue("password"), wanted(r.PostFormValue("open"))
 	refuse := func(status int, message string) {
-		h.render(w, r, status, "pages/login.html", "Masuk", loginPageData{Email: email, Error: message})
+		h.render(w, r, status, "pages/login.html", "Masuk", loginPageData{Email: email, Error: message, Open: open})
 	}
 	user, err := h.service.Authenticate(r.Context(), email, password, shared.ClientNetwork(r.RemoteAddr))
 	switch {
@@ -121,6 +132,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if user.MFAEnabled {
 		askSecondStep(sess, user)
+		sess.Set(mfaPendingOpen, open)
 		http.Redirect(w, r, "/auth/mfa/verify", http.StatusSeeOther)
 		return
 	}
@@ -130,17 +142,20 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 		return
 	}
-	h.land(w, r, sess)
+	h.land(w, r, sess, open)
 }
 
 // land opens the page on which somebody goes on after signing in.
-func (h *Handler) land(w http.ResponseWriter, r *http.Request, sess *shared.Session) {
+func (h *Handler) land(w http.ResponseWriter, r *http.Request, sess *shared.Session, open string) {
 	var n newcomer
 	if kept(sess, ssoNewcomer, &n, &n.Since) {
 		http.Redirect(w, r, linkPath, http.StatusSeeOther)
 		return
 	}
-	h.back(w, r, "/", "success", "Selamat datang kembali")
+	if open = wanted(open); open == "" {
+		open = "/"
+	}
+	h.back(w, r, open, "success", "Selamat datang kembali")
 }
 
 // askSecondStep notes whose password was right, or whom a provider let in.
@@ -149,6 +164,7 @@ func askSecondStep(sess *shared.Session, user *User) {
 	sess.Set("mfa_pending_epoch", strconv.FormatInt(int64(user.SessionEpoch), 10))
 	sess.Set("mfa_pending_since", strconv.FormatInt(time.Now().Unix(), 10))
 	sess.Delete(mfaPendingSSO)
+	sess.Delete(mfaPendingOpen)
 }
 
 // enter gives the user a session of their own, under a new id. start is how it began, if at a provider. Whoever gets an
@@ -235,7 +251,7 @@ func (h *Handler) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 		h.back(w, r, "/auth/login", "error", "Masukkan password sekali lagi / Enter your password again")
 		return
 	}
-	method := ""
+	method, open := "", sess.Get(mfaPendingOpen)
 	var start *begun
 	if text := sess.Get(mfaPendingSSO); text != "" {
 		start = new(begun)
@@ -271,7 +287,7 @@ func (h *Handler) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 	case method == signin.MethodRecovery:
 		h.back(w, r, "/auth/mfa/setup", "success", "Anda masuk dengan kode pemulihan. Buat kode baru bila tinggal sedikit / You signed in with a recovery code. Create new ones when few are left")
 	default:
-		h.land(w, r, sess)
+		h.land(w, r, sess, open)
 	}
 }
 

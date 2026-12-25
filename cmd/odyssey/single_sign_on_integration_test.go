@@ -384,7 +384,7 @@ func TestPeopleSignInWithTheProviderOfTheirCompany(t *testing.T) {
 		c.csrf = csrfInput.FindStringSubmatch(show(c, "/auth/mfa/setup"))[1]
 		c.do(http.MethodPost, fmt.Sprintf("/auth/provider/link/%d/remove", f.id(`SELECT id FROM user_identities WHERE user_id=$1`, ann)), nil, nil)
 		require.Zero(t, links(ann))
-		require.Equal(t, "/auth/login", c.do(http.MethodGet, "/profile", nil, http.Header{"Accept": {"text/html"}}).Header().Get("Location"))
+		require.Equal(t, "/auth/login?open=%2Fprofile", c.do(http.MethodGet, "/profile", nil, http.Header{"Accept": {"text/html"}}).Header().Get("Location"))
 
 		// A new password throws everybody out who came another way, but not whoever has chosen it.
 		f.exec(`INSERT INTO user_identities(company_id,user_id,issuer,subject) VALUES($1,$2,$3,'ann-1')`, company, ann, provider.URL)
@@ -429,8 +429,57 @@ func TestSomebodyWhoFollowsALinkKeepsTheirSession(t *testing.T) {
 	require.Contains(t, w.Body.String(), `<a id="arrive" href="/auth/login?arrived=1">`)
 	require.NotContains(t, w.Body.String(), "<script", "so it takes a click, or it could go on for ever")
 	require.NotContains(t, w.Body.String(), "refresh")
-	require.Equal(t, "/auth/login", open("/finance/ar/invoices/1", "same-origin", "document").Header().Get("Location"))
-	require.Equal(t, "/auth/login", open("/finance/ar/invoices/1", "none", "document").Header().Get("Location"))
+	require.Equal(t, "/auth/login?open=%2Ffinance%2Far%2Finvoices%2F1", open("/finance/ar/invoices/1", "same-origin", "document").Header().Get("Location"))
+	require.Equal(t, "/auth/login?open=%2Ffinance%2Far%2Finvoices%2F1", open("/finance/ar/invoices/1", "none", "document").Header().Get("Location"))
 	require.NotContains(t, open("//evil.test/x", "cross-site", "document").Body.String(), "arrive")
 	require.NotContains(t, open("/finance/ar/invoices/1", "cross-site", "iframe").Body.String(), "arrive.js")
+}
+
+// TestSigningInLeadsToThePageThatWasOpened, also after the second step, and never to another site.
+func TestSigningInLeadsToThePageThatWasOpened(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	user := f.user("ann", company)
+	html := http.Header{"Accept": {"text/html"}}
+	enter := func(open string) string {
+		c := &sweepClient{handler: f.router, peer: &f.peer}
+		c.open(t)
+		return c.do(http.MethodPost, "/auth/login", url.Values{"email": {f.email("ann")}, "password": {suitePassword}, "open": {open}}, nil).Header().Get("Location")
+	}
+	visitor := &sweepClient{handler: f.router, peer: &f.peer}
+	to := visitor.do(http.MethodGet, "/finance/ar/invoices/7?x=1&y=%22", nil, html).Header().Get("Location")
+	require.Equal(t, "/auth/login?open="+url.QueryEscape("/finance/ar/invoices/7?x=1&y=%22"), to)
+	page := visitor.do(http.MethodGet, to, nil, html).Body.String()
+	require.Contains(t, page, `name="open" value="/finance/ar/invoices/7?x=1&amp;y=%22"`)
+	visitor.csrf = csrfInput.FindStringSubmatch(page)[1]
+	wrong := visitor.do(http.MethodPost, "/auth/login", url.Values{"email": {f.email("ann")}, "password": {"wrong"}, "open": {"/finance/ar/invoices/7"}}, nil)
+	require.Contains(t, wrong.Body.String(), `name="open" value="/finance/ar/invoices/7"`, "also after a mistake")
+	require.Equal(t, "/finance/ar/invoices/7?x=1", enter("/finance/ar/invoices/7?x=1"))
+	for _, elsewhere := range []string{"", "//evil.test", `/\evil.test`, "https://evil.test/", "/\t/evil.test", "javascript:alert(1)", "/auth/logout", " /x"} {
+		require.Equal(t, "/", enter(elsewhere), elsewhere)
+	}
+	require.NotContains(t, visitor.do(http.MethodGet, "/auth/login?open="+url.QueryEscape("//evil.test"), nil, html).Body.String(), "evil.test")
+
+	c := f.signIn("ann")
+	c.csrf = csrfInput.FindStringSubmatch(show(t, c, "/auth/mfa/setup"))[1]
+	secret := between(t, show(t, c, "/auth/mfa/setup"), `second-step__secret">`, "<")
+	code := func(ahead time.Duration) string {
+		code, err := totp.GenerateCode(secret, time.Now().Add(ahead))
+		require.NoError(t, err)
+		return code
+	}
+	c.do(http.MethodPost, "/auth/mfa/setup", url.Values{"action": {"enable"}, "password": {suitePassword}, "code": {code(0)}}, nil)
+	require.EqualValues(t, 1, f.id(`SELECT mfa_enabled::int FROM users WHERE id=$1`, user))
+	visitor = &sweepClient{handler: f.router, peer: &f.peer}
+	visitor.open(t)
+	require.Equal(t, "/auth/mfa/verify", visitor.do(http.MethodPost, "/auth/login", url.Values{"email": {f.email("ann")}, "password": {suitePassword}, "open": {"/profile?x=1"}}, nil).Header().Get("Location"))
+	visitor.csrf = csrfInput.FindStringSubmatch(show(t, visitor, "/auth/mfa/verify"))[1]
+	require.Equal(t, "/profile?x=1", visitor.do(http.MethodPost, "/auth/mfa/verify", url.Values{"code": {code(30 * time.Second)}}, nil).Header().Get("Location"))
+}
+
+func show(t *testing.T, c *sweepClient, path string) string {
+	t.Helper()
+	w := c.do(http.MethodGet, path, nil, http.Header{"Accept": {"text/html"}})
+	require.Equal(t, http.StatusOK, w.Code, path)
+	return w.Body.String()
 }

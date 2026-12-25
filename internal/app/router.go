@@ -642,7 +642,7 @@ func NewRouter(params RouterParams) http.Handler {
 		sess.Set("branch_id", "")
 		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Perusahaan aktif diperbarui"})
 		next := listBehind(routes, r.Referer(), r.Host)
-		if back := r.PostFormValue("open"); ownPage(back) { // a record of that company, see offerOtherCompany
+		if back := r.PostFormValue("open"); shared.OwnPage(back) { // a record of that company, see offerOtherCompany
 			next = back
 		}
 		http.Redirect(w, r, next, http.StatusSeeOther)

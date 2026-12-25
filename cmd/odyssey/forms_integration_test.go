@@ -136,7 +136,15 @@ func TestNobodyHasToKnowTheNumberOfARow(t *testing.T) {
 	require.Contains(t, capa("nothing"), "There is no document nothing")
 	capa("NCR-" + f.suffix)
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM capas WHERE company_id=$1 AND ncr_id=$2`, company, ncr))
-	require.Contains(t, show("/qms/inspections/new"), `list="document-choices"`)
+	loose := f.id(`INSERT INTO grns(number,supplier_id,warehouse_id,status,received_at,note,company_id) VALUES($1,$2,$3,'POSTED',NOW(),'',$4) RETURNING id`, "LOOSE-"+f.suffix, supplier, warehouse, company)
+	require.NotZero(t, loose)
+	page = show("/qms/inspections/new")
+	require.Contains(t, page, "LOOSE-"+f.suffix+" — ", "a receipt without an order can be inspected, and has no invoice")
+	require.Contains(t, page, "[GRN]")
+	require.NotContains(t, show("/finance/ap/invoices/new"), "LOOSE-"+f.suffix)
+	code, body = bill("DOC-" + f.suffix + " [WO]")
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Contains(t, body, "There is no document DOC-", "a work order is none of them")
 	require.Equal(t, http.StatusSeeOther, c.do(http.MethodGet, "/qms/holds?reference=nothing", nil, nil).Code)
 
 	// Companies and accounts of an elimination by name.

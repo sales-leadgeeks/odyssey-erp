@@ -31,5 +31,19 @@ func (n *NotificationAdapter) Completed(ctx context.Context, userID int64, r Req
 	if status == StatusRejected {
 		typ, title = notifications.TypeApprovalRejected, "Approval rejected"
 	}
-	return n.dispatcher.Dispatch(ctx, notifications.Message{RecipientID: userID, DedupeKey: fmt.Sprintf("request:%d:status:%s", r.ID, status), Type: typ, Title: title, Body: fmt.Sprintf("%s #%d was %s.", r.Module, r.DocumentID, status), URL: "/approvals"})
+	return n.dispatcher.Dispatch(ctx, notifications.Message{RecipientID: userID, DedupeKey: fmt.Sprintf("request:%d:status:%s", r.ID, status), Type: typ, Title: title, Body: fmt.Sprintf("%s #%d was %s.", r.Module, r.DocumentID, status), URL: pageOfRequester(r)})
+}
+
+// pageOfRequester is where whoever asked sees their request. Many of them may not open the inbox of approvals. A module
+// without such a page gets no link.
+func pageOfRequester(r Request) string {
+	switch r.Module {
+	case "PAYROLL":
+		return fmt.Sprintf("/payroll/%d", r.DocumentID)
+	case "OVERTIME":
+		return "/hr/overtime"
+	case "LEAVE":
+		return "/hr/leave"
+	}
+	return ""
 }

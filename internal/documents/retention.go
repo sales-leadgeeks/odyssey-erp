@@ -178,6 +178,10 @@ func (s *Service) propose(ctx context.Context, tx pgx.Tx) error {
 func (s *Service) ProcessRetentionAndDispositions(ctx context.Context) error {
 	err := pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
 		if s.automatic {
+			// Nobody decides while the dates are worked out: a policy that begins to keep something has to be heard.
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('document_disposal',c.id)) FROM (SELECT id FROM companies ORDER BY id) c`); err != nil {
+				return err
+			}
 			if err := s.schedule(ctx, tx, 0, 0); err != nil {
 				return err
 			}

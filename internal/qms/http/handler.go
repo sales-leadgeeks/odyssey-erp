@@ -894,7 +894,7 @@ func (h *Handler) newInspection(w http.ResponseWriter, r *http.Request) {
 		h.failed(w, r, err, nil)
 		return
 	}
-	documents, err := choices.NewService(h.pool).Documents(r.Context(), currentCompany(r), choices.GoodsReceipt, choices.WorkOrder)
+	documents, err := choices.NewService(h.pool).Inspectable(r.Context(), currentCompany(r))
 	if err != nil {
 		h.failed(w, r, err, nil)
 		return

@@ -85,7 +85,7 @@ func requireSignIn(next http.Handler) http.Handler {
 			return
 		}
 		if isPageView(r) {
-			http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
+			http.Redirect(w, r, shared.SignInPage(r), http.StatusSeeOther)
 			return
 		}
 		shared.WriteHTTPError(w, http.StatusUnauthorized, "")

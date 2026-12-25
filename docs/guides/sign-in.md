@@ -16,6 +16,8 @@ A session lives in Redis under a random id, which the browser keeps in an `HttpO
   of the account. `users.session_epoch` counts these changes, and a session carries the
   number it began with. To end all sessions of somebody by hand, add one to it.
 - Deactivating an account ends its sessions with the next request.
+- Whoever opens a page without a session signs in, and goes on to that page (`open` in the
+  address of the form, which only takes pages of ours: `shared.OwnPage`).
 
 ## Attempts
 
