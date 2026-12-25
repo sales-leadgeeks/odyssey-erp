@@ -13,7 +13,7 @@
             {{ if $edits }}
             <form method="post" action="/payroll/{{ $r.ID }}/discard" data-confirm="Hapus draf ini? Tambahan, potongan dan THR periode ini tetap ada. / Delete this draft? The additions, deductions and holiday allowances of the period stay."><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Hapus / Delete</button></form>
             <form method="post" action="/payroll/{{ $r.ID }}/calculate"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Hitung lagi / Calculate again</button></form>
-            <form method="post" action="/payroll/{{ $r.ID }}/submit"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Ajukan / Submit</button></form>
+            <form method="post" action="/payroll/{{ $r.ID }}/submit"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="figures" value="{{ $r.Figures }}"><button type="submit" class="btn btn--primary">Ajukan / Submit</button></form>
             {{ end }}
             {{ if and .Data.Posts (eq $r.Status "APPROVAL") (eq $r.Approval "APPROVED") }}<form method="post" action="/payroll/{{ $r.ID }}/post"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Bukukan / Post</button></form>{{ end }}
             {{ if and .Data.Posts (eq $r.Status "POSTED") }}<a class="btn btn--primary" href="/payroll/{{ $r.ID }}/bank.csv">Berkas bank / Bank file</a>{{ end }}
@@ -24,9 +24,9 @@
         {{ with .Data.Obstacle }}<div class="alert alert--warning" role="status">{{ . }}</div>{{ end }}
         {{ if and $draft $r.Rejection }}<div class="alert alert--warning" role="status"><div><strong>Ditolak / Rejected</strong><p>{{ $r.Rejection }}</p></div></div>{{ end }}
         {{ if eq $r.Status "APPROVAL" }}<div class="alert alert--info" role="status">{{ if eq $r.Approval "APPROVED" }}Sudah disetujui, tetapi belum dapat dibukukan. / Approved, but it could not be posted yet.{{ else }}Menunggu persetujuan; angkanya tidak dapat berubah lagi. / Waiting for approval; the figures cannot change any more.{{ end }}</div>{{ end }}
-        {{ with $r.Unpaid }}<div class="alert alert--warning" role="status"><div><strong>Tidak dibayar, karena belum mempunyai gaji pada hari pembayaran: / Not paid, because they have no salary on the pay day:</strong><ul>{{ range . }}<li>{{ . }}</li>{{ end }}</ul></div></div>{{ end }}
+        {{ with $r.Unpaid }}<div class="alert alert--warning" role="status"><div><strong>Tidak dibayar, karena belum mempunyai gaji untuk periode ini: / Not paid, because they have no salary for this period:</strong><ul>{{ range . }}<li>{{ . }}</li>{{ end }}</ul></div></div>{{ end }}
         {{ with $r.NoBank }}<div class="alert alert--warning" role="status"><div><strong>Tanpa rekening bank, jadi tidak ada di berkas bank: / Without a bank account, so not in the file for the bank:</strong><ul>{{ range . }}<li>{{ . }}</li>{{ end }}</ul></div></div>{{ end }}
-        {{ if $draft }}{{ with $r.Late }}<div class="alert alert--warning" role="status"><div><strong>Lembur yang disetujui setelah penggajian periodenya; belum dibayar kecuali Anda menambahkannya: / Overtime approved after the payroll of its period; not paid unless you add it:</strong><ul>{{ range . }}<li>{{ . }}</li>{{ end }}</ul></div></div>{{ end }}{{ end }}
+        {{ if $draft }}{{ with $r.Late }}<div class="alert alert--warning" role="status"><div><strong>Lembur yang diputuskan setelah penggajian periodenya dibukukan; belum dibayar kecuali Anda menambahkannya: / Overtime decided after the payroll of its period was posted; not paid unless you add it:</strong><ul>{{ range . }}<li>{{ . }}</li>{{ end }}</ul></div></div>{{ end }}{{ end }}
 
         <section class="card" aria-labelledby="totals">
             <h2 class="card__title" id="totals">Jumlah / Totals</h2>

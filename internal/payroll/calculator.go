@@ -12,6 +12,8 @@ var (
 	ErrMissingRule  = errors.New("payroll: required rule is missing")
 	// ErrNothingLeft refuses to deduct more than somebody earns.
 	ErrNothingLeft = errors.New("payroll: deductions exceed the pay")
+	// ErrNotPaid refuses a run with something for somebody whom it does not pay.
+	ErrNotPaid = errors.New("payroll: somebody has a one-off but is not paid")
 )
 
 // Money is an integer number of rupiah. Payroll never uses binary floating point.
@@ -47,6 +49,8 @@ type Policy struct {
 	FirstHourMultiplierBPS      int64
 	SubsequentHourMultiplierBPS int64
 	RoundingUnit                Money
+	// OvertimeWithAllowances pays overtime on the wage for BPJS: base salary and fixed allowances.
+	OvertimeWithAllowances bool
 }
 
 type Input struct {
@@ -111,7 +115,11 @@ func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
 	if category == "" || ptkpAnnual <= 0 || rules.TaxVersionID <= 0 || rules.BPJSVersionID <= 0 || policy.VersionID <= 0 {
 		return Result{}, ErrMissingRule
 	}
-	overtime := overtimePay(in.BaseSalary, in.OvertimeDays, policy)
+	hourly := in.BaseSalary
+	if policy.OvertimeWithAllowances {
+		hourly = max(in.BPJSWage, in.BaseSalary)
+	}
+	overtime := overtimePay(hourly, in.OvertimeDays, policy)
 	gross := Round(in.BaseSalary+in.Allowances+overtime+in.THR+in.Adjustments, policy.RoundingUnit)
 	if gross < 0 {
 		return Result{}, ErrInvalidInput

@@ -78,13 +78,13 @@ func (s *Service) Calculate(ctx context.Context, runID int64) (Run, error) {
 	return s.store.Calculate(ctx, runID)
 }
 
-// Submit asks for the approval of a draft.
-func (s *Service) Submit(ctx context.Context, runID, actorID int64) (Run, error) {
+// Submit asks for the approval of a draft with the figures that the actor has seen (Detail.Figures).
+func (s *Service) Submit(ctx context.Context, runID, actorID int64, seen string) (Run, error) {
 	if s.approvals == nil {
 		return Run{}, ErrInvalidState
 	}
 	var notify func(context.Context)
-	err := s.store.Submit(ctx, runID, func(tx pgx.Tx, run Run) (int64, error) {
+	err := s.store.Submit(ctx, runID, seen, func(tx pgx.Tx, run Run) (int64, error) {
 		request, tell, err := s.approvals.SubmitTx(ctx, tx, approvals.Submission{Module: "PAYROLL", DocumentID: run.ID, RequesterID: actorID, CompanyID: &run.CompanyID, Amount: float64(run.Gross)})
 		notify = tell
 		return request.ID, err

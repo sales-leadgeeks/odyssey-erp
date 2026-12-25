@@ -32,6 +32,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
+	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -48,7 +49,7 @@ const (
 
 // apply_error values written by the payroll-lock rule.
 const (
-	ApplyErrorPayrollPosted   = "payroll already posted"
+	ApplyErrorPayrollPosted   = payroll.OvertimeTooLate
 	ApplyErrorPayrollApproval = "payroll run awaiting approval"
 )
 

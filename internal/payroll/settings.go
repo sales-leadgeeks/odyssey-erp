@@ -46,6 +46,7 @@ type CompanyPolicy struct {
 	NextBPS         int64
 	RiskClass       string
 	RoundingUnit    int64
+	Allowances      bool // overtime is paid on fixed allowances, too
 	From            time.Time
 	Until           *time.Time
 	Used            bool
@@ -124,7 +125,7 @@ func (r *Repository) AccountChoices(ctx context.Context, companyID int64) ([]Acc
 
 // Settings reads the payroll settings of a company.
 func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings, err error) {
-	rows, err := r.pool.Query(ctx, `SELECT p.id,p.overtime_divisor,p.first_hour_multiplier_bps,p.subsequent_hour_multiplier_bps,p.jkk_risk_class,p.rounding_unit,p.effective_from,p.effective_to,EXISTS (SELECT 1 FROM payroll_runs r WHERE r.company_policy_id=p.id) FROM payroll_company_policies p WHERE p.company_id=$1 ORDER BY p.effective_from DESC`, companyID)
+	rows, err := r.pool.Query(ctx, `SELECT p.id,p.overtime_divisor,p.first_hour_multiplier_bps,p.subsequent_hour_multiplier_bps,p.jkk_risk_class,p.rounding_unit,p.overtime_with_allowances,p.effective_from,p.effective_to,EXISTS (SELECT 1 FROM payroll_runs r WHERE r.company_policy_id=p.id) FROM payroll_company_policies p WHERE p.company_id=$1 ORDER BY p.effective_from DESC`, companyID)
 	if err != nil {
 		return s, err
 	}
@@ -221,7 +222,7 @@ func (r *Repository) SetPolicy(ctx context.Context, companyID, actorID int64, in
 			return err
 		}
 		if same != 0 {
-			if _, err := tx.Exec(ctx, `UPDATE payroll_company_policies SET overtime_divisor=$2,first_hour_multiplier_bps=$3,subsequent_hour_multiplier_bps=$4,jkk_risk_class=$5,rounding_unit=$6 WHERE id=$1`, same, in.OvertimeDivisor, in.FirstBPS, in.NextBPS, in.RiskClass, in.RoundingUnit); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE payroll_company_policies SET overtime_divisor=$2,first_hour_multiplier_bps=$3,subsequent_hour_multiplier_bps=$4,jkk_risk_class=$5,rounding_unit=$6,overtime_with_allowances=$7 WHERE id=$1`, same, in.OvertimeDivisor, in.FirstBPS, in.NextBPS, in.RiskClass, in.RoundingUnit, in.Allowances); err != nil {
 				return err
 			}
 		} else {
@@ -229,12 +230,12 @@ func (r *Repository) SetPolicy(ctx context.Context, companyID, actorID int64, in
 				return err
 			}
 			if err := tx.QueryRow(ctx, `WITH version AS (INSERT INTO payroll_rule_versions(code,rule_type,effective_from,source_name,source_url,source_reference) VALUES('COMPANY-'||$1::bigint||'-'||$2::date||'-'||nextval('payroll_company_policies_id_seq'),'COMPANY',$2::date,'Company','','') RETURNING id)
-				INSERT INTO payroll_company_policies(rule_version_id,company_id,overtime_divisor,first_hour_multiplier_bps,subsequent_hour_multiplier_bps,jkk_risk_class,rounding_unit,effective_from,effective_to) SELECT id,$1,$3,$4,$5,$6,$7,$2::date,$8::date FROM version RETURNING id`,
-				companyID, in.From, in.OvertimeDivisor, in.FirstBPS, in.NextBPS, in.RiskClass, in.RoundingUnit, until).Scan(&same); err != nil {
+				INSERT INTO payroll_company_policies(rule_version_id,company_id,overtime_divisor,first_hour_multiplier_bps,subsequent_hour_multiplier_bps,jkk_risk_class,rounding_unit,effective_from,effective_to,overtime_with_allowances) SELECT id,$1,$3,$4,$5,$6,$7,$2::date,$8::date,$9 FROM version RETURNING id`,
+				companyID, in.From, in.OvertimeDivisor, in.FirstBPS, in.NextBPS, in.RiskClass, in.RoundingUnit, until, in.Allowances).Scan(&same); err != nil {
 				return err
 			}
 		}
-		return record(ctx, tx, companyID, actorID, "payroll.policy.set", "payroll_company_policy", same, map[string]any{"from": in.From.Format(time.DateOnly), "divisor": in.OvertimeDivisor, "first": in.First(), "later": in.Later(), "jkk": in.RiskClass, "rounding": in.RoundingUnit})
+		return record(ctx, tx, companyID, actorID, "payroll.policy.set", "payroll_company_policy", same, map[string]any{"from": in.From.Format(time.DateOnly), "divisor": in.OvertimeDivisor, "first": in.First(), "later": in.Later(), "jkk": in.RiskClass, "rounding": in.RoundingUnit, "allowances": in.Allowances})
 	})
 }
 

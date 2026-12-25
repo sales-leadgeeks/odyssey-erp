@@ -89,7 +89,7 @@ type Store interface {
 	ListRuns(context.Context, int64) ([]Run, error)
 	// Submit moves a draft run on together with the request that submit makes on
 	// the same transaction.
-	Submit(ctx context.Context, runID int64, submit func(pgx.Tx, Run) (requestID int64, err error)) error
+	Submit(ctx context.Context, runID int64, seen string, submit func(pgx.Tx, Run) (requestID int64, err error)) error
 	Discard(ctx context.Context, runID, actorID int64) error
 	ResetRejected(context.Context, int64, int64, string) error
 	// Post posts an approved run with the journal that is made on the same transaction. A

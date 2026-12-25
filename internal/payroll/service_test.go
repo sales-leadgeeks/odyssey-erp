@@ -33,7 +33,7 @@ func (s *storeFake) Calculate(context.Context, int64) (Run, error)              
 func (s *storeFake) GetRun(context.Context, int64) (Run, error)                    { return s.run, nil }
 func (s *storeFake) ListRuns(context.Context, int64) ([]Run, error)                { return []Run{s.run}, nil }
 func (s *storeFake) Discard(context.Context, int64, int64) error                   { return nil }
-func (s *storeFake) Submit(_ context.Context, _ int64, submit func(pgx.Tx, Run) (int64, error)) error {
+func (s *storeFake) Submit(_ context.Context, _ int64, _ string, submit func(pgx.Tx, Run) (int64, error)) error {
 	id, err := submit(nil, s.run)
 	if err != nil {
 		return err
@@ -123,7 +123,7 @@ func TestPayrollApprovalAndRepeatedPostIdempotency(t *testing.T) {
 	store := &storeFake{run: Run{ID: 7, CompanyID: 1, PeriodID: 2, RunUUID: runUUID, Status: StatusDraft, Gross: 10000000, PeriodCode: "2026-07", PayDate: time.Date(2026, 7, 25, 0, 0, 0, 0, time.UTC)}}
 	ledger := &ledgerFake{}
 	service := NewService(store, approvalFake{}, ledger, nil)
-	run, err := service.Submit(context.Background(), 7, 3)
+	run, err := service.Submit(context.Background(), 7, 3, "seen")
 	require.NoError(t, err)
 	require.Equal(t, StatusApproval, run.Status)
 	require.Equal(t, int64(44), store.approvalID)
@@ -143,7 +143,7 @@ func TestPayrollApprovalAndPostingRecordActors(t *testing.T) {
 	approval := &approvalCapture{}
 	ledger := &ledgerFake{}
 	service := NewService(store, approval, ledger, nil)
-	_, err := service.Submit(context.Background(), 7, 55)
+	_, err := service.Submit(context.Background(), 7, 55, "seen")
 	require.NoError(t, err)
 	require.Equal(t, int64(55), approval.submission.RequesterID)
 	require.Equal(t, "PAYROLL", approval.submission.Module)

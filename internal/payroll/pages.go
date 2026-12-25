@@ -135,7 +135,10 @@ func policyForm(r *http.Request) (p CompanyPolicy, err error) {
 	}
 	p.OvertimeDivisor, _ = strconv.ParseInt(strings.TrimSpace(r.PostFormValue("divisor")), 10, 64)
 	p.RoundingUnit, _ = strconv.ParseInt(strings.TrimSpace(r.PostFormValue("rounding")), 10, 64)
-	p.RiskClass = r.PostFormValue("risk_class")
+	p.RiskClass, p.Allowances = r.PostFormValue("risk_class"), r.PostFormValue("overtime_base") == "allowances"
+	if r.PostFormValue("overtime_base") == "" {
+		return p, invalid("Pilih dasar upah lembur", "Choose what overtime is paid on")
+	}
 	for field, bps := range map[string]*int64{"first_hour": &p.FirstBPS, "later_hours": &p.NextBPS} {
 		value, err := shared.ParseAmount(r.PostFormValue(field))
 		if err != nil {

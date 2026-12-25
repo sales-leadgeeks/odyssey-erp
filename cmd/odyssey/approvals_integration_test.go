@@ -471,12 +471,13 @@ func TestAnOldPayrollDecisionDoesNotTouchNewFigures(t *testing.T) {
 	f.setUp()
 	f.employee("E1", "Ayu", f.pay.AddDate(-3, 0, 0), 10_000_000)
 	f.press("/payroll", url.Values{"period_id": {fmt.Sprint(f.id(`SELECT id FROM payroll_periods WHERE company_id=$1`, f.company))}})
-	run, _ := f.run()
+	run, path := f.run()
 	clerk, c := f.c, f.boss
 	submit := func() int64 {
 		before := f.id(`SELECT COALESCE(MAX(id),0) FROM approval_requests`)
+		seen := f.figures(path)
 		for range 2 { // pressed twice
-			clerk.do(http.MethodPost, fmt.Sprintf("/payroll/%d/submit", run), nil, nil)
+			clerk.do(http.MethodPost, path+"/submit", seen, nil)
 		}
 		request := f.id(`SELECT COALESCE(MAX(id),0) FROM approval_requests WHERE module='PAYROLL' AND document_id=$1`, run)
 		require.Greater(t, request, before)

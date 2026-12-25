@@ -64,7 +64,7 @@ func loadRules(ctx context.Context, tx pgx.Tx, run Run) (Rules, Policy, error) {
 	}
 	rows.Close()
 	var policy Policy
-	err = tx.QueryRow(ctx, `SELECT id,overtime_divisor,first_hour_multiplier_bps,subsequent_hour_multiplier_bps,rounding_unit FROM payroll_company_policies WHERE id=$1`, run.PolicyID).Scan(&policy.VersionID, &policy.OvertimeDivisor, &policy.FirstHourMultiplierBPS, &policy.SubsequentHourMultiplierBPS, &policy.RoundingUnit)
+	err = tx.QueryRow(ctx, `SELECT id,overtime_divisor,first_hour_multiplier_bps,subsequent_hour_multiplier_bps,rounding_unit,overtime_with_allowances FROM payroll_company_policies WHERE id=$1`, run.PolicyID).Scan(&policy.VersionID, &policy.OvertimeDivisor, &policy.FirstHourMultiplierBPS, &policy.SubsequentHourMultiplierBPS, &policy.RoundingUnit, &policy.OvertimeWithAllowances)
 	return rules, policy, err
 }
 
@@ -156,7 +156,7 @@ func (r *Repository) Payslip(ctx context.Context, payslipID, actorID int64, payr
 }
 
 func (r *Repository) PaymentInstructions(ctx context.Context, runID int64) ([]PaymentInstruction, error) {
-	rows, err := r.pool.Query(ctx, `SELECT e.employee_number,e.name,c.bank_code,c.bank_account_number,c.bank_account_name,l.net_pay::bigint FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id JOIN LATERAL(SELECT * FROM payroll_compensation_assignments ca WHERE ca.employee_id=e.id AND ca.effective_from<=p.pay_date AND(ca.effective_to IS NULL OR ca.effective_to>=p.pay_date)ORDER BY ca.effective_from DESC LIMIT 1)c ON TRUE WHERE l.run_id=$1 ORDER BY e.employee_number`, runID)
+	rows, err := r.pool.Query(ctx, `SELECT e.employee_number,e.name,c.bank_code,c.bank_account_number,c.bank_account_name,l.net_pay::bigint FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id JOIN LATERAL `+bankOnPayDay+` c ON TRUE WHERE l.run_id=$1 ORDER BY e.employee_number`, runID)
 	if err != nil {
 		return nil, err
 	}

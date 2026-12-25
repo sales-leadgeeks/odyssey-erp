@@ -203,7 +203,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Q-27 | High: annual PPh 21 reconciliation was unwired, so December and the last month of a leaver were withheld by TER | done with the commit of this row: `TestTheTaxOfTheYearIsSettled`, `TestSettleTheYear`, `TestExpectedMonths` |
 | Q-30 | The tax of the year leaves out income from a former employer (its certificate), zakat through the employer, and people who become or stop being residents within the year; certificates (BPA1) are not produced (with F-75) | todo |
 | Q-28 | A posted run cannot be paid out in the ledger or reversed (plan, part 3) | todo |
-| Q-29 | Overtime on rest days and holidays has multipliers of its own; there are two only. Overtime that is approved after the run of its month is only shown | todo |
+| Q-29 | Overtime on rest days and holidays has multipliers of its own; there are two only. Inactive employees without a last day are left out of a run without a word. Severance (tax of its own) is not covered | todo |
 | Q-18 | Users: no edit, deactivate, reset or role change; no role-permission page | done: `/access/users`, `/access/roles` |
 | Q-19 | Mock pages: home, `/documents/workspace`, `/wms/operations`, `/projects/gantt`, `/cmms/dashboard`, `/qms/dashboard`, `/mrp/quality` | todo |
 | Q-20 | Stock-card and GRN PDFs always empty (`report/sample.go:225,261`) | done with the commit of this row: `TestPrintedStockCardAndReceipt` |

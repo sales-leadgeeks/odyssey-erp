@@ -24,7 +24,7 @@ type payrollSuite struct {
 	*approvalSuite
 	c, boss  *sweepClient
 	accounts map[string]int64
-	pay      time.Time // the pay day, the last of a month before November: this one if it is
+	pay      time.Time // the pay day: the last of a month that is over, and before November
 }
 
 func newPayrollSuite(t *testing.T) *payrollSuite {
@@ -38,7 +38,10 @@ func newPayrollSuite(t *testing.T) *payrollSuite {
 		f.accounts[name] = f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,$1,$2::account_type,$3) RETURNING id`, name+f.suffix[len(f.suffix)-9:], kind, f.company)
 	}
 	today := shared.BusinessToday()
-	f.pay = time.Date(today.Year(), min(today.Month(), time.October)+1, 0, 0, 0, 0, 0, time.UTC)
+	f.pay = time.Date(today.Year(), today.Month(), 0, 0, 0, 0, 0, time.UTC)
+	if f.pay.Month() > time.October {
+		f.pay = time.Date(f.pay.Year(), time.October, 31, 0, 0, 0, 0, time.UTC)
+	}
 	f.books(f.pay)
 	return f
 }
@@ -74,7 +77,7 @@ func (f *payrollSuite) refused(path string, form url.Values, why string) {
 // setUp fills in the settings with the forms of the page.
 func (f *payrollSuite) setUp() {
 	f.t.Helper()
-	f.press("/payroll/settings/policies", url.Values{"policy_from": {f.pay.AddDate(-1, 0, 0).Format("2006-01") + "-01"}, "divisor": {"173"}, "first_hour": {"1.5"}, "later_hours": {"2"}, "risk_class": {"LOW"}, "rounding": {"1"}})
+	f.press("/payroll/settings/policies", url.Values{"policy_from": {f.pay.AddDate(-1, 0, 0).Format("2006-01") + "-01"}, "divisor": {"173"}, "overtime_base": {"base"}, "first_hour": {"1.5"}, "later_hours": {"2"}, "risk_class": {"LOW"}, "rounding": {"1"}})
 	f.press("/payroll/settings/accounts", url.Values{"salary_account_id": {fmt.Sprint(f.accounts["SALARY"])}, "employer_bpjs_account_id": {fmt.Sprint(f.accounts["EMPLOYER"])}, "payable_account_id": {fmt.Sprint(f.accounts["PAYABLE"])}, "pph21_account_id": {fmt.Sprint(f.accounts["PPH21"])}, "bpjs_account_id": {fmt.Sprint(f.accounts["BPJS"])}})
 	first := f.pay.Format("2006-01") + "-01"
 	f.press("/payroll/settings/periods", url.Values{"period_code": {f.pay.Format("2006-01")}, "starts_on": {first}, "ends_on": {f.pay.Format(time.DateOnly)}, "pay_date": {f.pay.Format(time.DateOnly)}})
@@ -92,6 +95,16 @@ func (f *payrollSuite) components() (meal, loan int64) {
 func (f *payrollSuite) run() (id int64, path string) {
 	id = f.id(`SELECT MAX(id) FROM payroll_runs WHERE company_id=$1`, f.company)
 	return id, fmt.Sprintf("/payroll/%d", id)
+}
+
+var figuresOnPage = regexp.MustCompile(`name="figures" value="([0-9a-f]*)"`)
+
+// figures is what the page of a run says to submit.
+func (f *payrollSuite) figures(path string) url.Values {
+	f.t.Helper()
+	found := figuresOnPage.FindStringSubmatch(f.c.do(http.MethodGet, path, nil, nil).Body.String())
+	require.Len(f.t, found, 2)
+	return url.Values{"figures": found[1:]}
 }
 
 func (f *payrollSuite) pays(run int64, number string) string {
@@ -112,7 +125,7 @@ func TestPayrollFromNothing(t *testing.T) {
 	require.Contains(t, list(), "are still missing")
 
 	// Mistakes in the settings are explained and store nothing.
-	policy := url.Values{"policy_from": {"2026-01-01"}, "divisor": {"173"}, "first_hour": {"1.5"}, "later_hours": {"20"}, "risk_class": {"LOW"}, "rounding": {"1"}}
+	policy := url.Values{"policy_from": {"2026-01-01"}, "divisor": {"173"}, "overtime_base": {"base"}, "first_hour": {"1.5"}, "later_hours": {"20"}, "risk_class": {"LOW"}, "rounding": {"1"}}
 	f.refused("/payroll/settings/policies", policy, "at most 10")
 	policy.Set("later_hours", "2")
 	policy.Set("risk_class", "NONE")
@@ -175,10 +188,39 @@ func TestPayrollFromNothing(t *testing.T) {
 	f.refused(path+"/thr/propose", url.Values{"holiday": {f.pay.Format(time.DateOnly)}}, "Nobody else is entitled to one")
 	f.press(path+"/thr", url.Values{"thr_employee": {"E5"}, "thr_amount": {"0"}})
 
-	// Whoever submits sees the figures first.
+	// Nothing can be entered for somebody whom this run does not pay, and nothing is lost if
+	// somebody leaves after it was.
+	one.Set("employee", "E4")
+	f.refused(path+"/adjustments", one, "is not paid in this period")
+	f.refused(path+"/thr", url.Values{"thr_employee": {"E3"}, "thr_amount": {"100"}}, "is not paid in this period")
+	f.exec(`UPDATE hr_employees SET termination_date=$2::date-60 WHERE id=$1`, eko, f.pay)
+	f.exec(`INSERT INTO payroll_thr(employee_id,period_id,amount,service_months) VALUES($1,$2,1000,12)`, eko, period)
+	f.refused(path+"/calculate", nil, "Eko (has a one-off or a holiday allowance but is not paid in this period; remove it first)")
+	f.press(path+"/thr", url.Values{"thr_employee": {"E5"}, "thr_amount": {"0"}})
+	f.exec(`UPDATE hr_employees SET termination_date=NULL WHERE id=$1`, eko)
+	f.refused(path+"/thr/propose", url.Values{"holiday": {f.pay.AddDate(36, 0, 0).Format(time.DateOnly)}}, "is far from the pay day")
+
+	// Ayu asks for overtime that nobody decides about in time.
+	f.exec(`INSERT INTO approval_policies(name,module,company_id,created_by) VALUES('overtime','OVERTIME',$1,$2)`, f.company, f.buyer)
+	f.exec(`INSERT INTO approval_policy_steps(policy_id,step_order,name,approver_user_id) SELECT p.id,1,'one',u.id FROM approval_policies p,users u WHERE p.company_id=$1 AND p.module='OVERTIME' AND u.email=$2`, f.company, f.email("boss"))
+	f.exec(`UPDATE hr_employees SET user_id=$2 WHERE id=$1`, ayu, f.user("ayu", f.company, "hr.overtime.request"))
+	f.exec(`UPDATE hr_employees SET user_id=(SELECT id FROM users WHERE email=$2) WHERE id=$1`, eko, f.email("boss"))
+	f.exec(`UPDATE hr_employees SET manager_id=$2 WHERE id=$1`, ayu, eko)
+	require.Equal(t, http.StatusSeeOther, f.signIn("ayu").do(http.MethodPost, "/hr/overtime", url.Values{"worked_on": {f.pay.AddDate(0, 0, -3).Format(time.DateOnly)}, "hours": {"0.75"}, "reason": {"stok"}}, nil).Code)
+	late := f.id(`SELECT COALESCE(MAX(id),0) FROM hr_overtime_requests WHERE employee_id=$1 AND status='PENDING'`, ayu)
+	require.NotZero(t, late)
+
+	// Whoever submits sees the figures first. Pressing twice does not make up for looking, and neither
+	// does somebody else who calculates.
+	seen := f.figures(path)
+	for range 2 {
+		f.refused(path+"/submit", seen, "were calculated again and have changed")
+	}
+	f.press(path+"/calculate", nil)
+	f.refused(path+"/submit", seen, "were calculated again and have changed")
 	f.refused(path+"/submit", nil, "were calculated again and have changed")
 	require.Contains(t, f.pays(run, "E2"), "6000000 0 0 2000000 8000000 ")
-	f.press(path+"/submit", nil)
+	f.press(path+"/submit", f.figures(path))
 	f.refused(path+"/adjustments", one, "was submitted already")
 	f.refused(path+"/calculate", nil, "Not possible in this status")
 	request := f.id(`SELECT approval_request_id FROM payroll_runs WHERE id=$1`, run)
@@ -214,14 +256,15 @@ func TestPayrollFromNothing(t *testing.T) {
 	require.Len(t, slips, 3)
 	require.Equal(t, http.StatusOK, f.c.do(http.MethodGet, slips[0], nil, nil).Code)
 
-	// Overtime that is approved now is not lost unseen.
-	f.exec(`INSERT INTO hr_overtime_requests(company_id,employee_id,worked_on,minutes,status,decided_at) VALUES($1,$2,$3,45,'APPROVED',NOW())`, f.company, ayu, f.pay.AddDate(0, 0, -3))
+	// Overtime that is decided now is refused by HR, and not lost unseen.
+	f.decide(f.boss, f.id(`SELECT approval_request_id FROM hr_overtime_requests WHERE id=$1`, late), "approve")
+	require.Equal(t, "REJECTED payroll already posted", f.text(`SELECT status||' '||apply_error FROM hr_overtime_requests WHERE id=$1`, late))
 	next := f.pay.AddDate(0, 0, 1)
 	last := next.AddDate(0, 1, -1)
 	f.press("/payroll/settings/periods", url.Values{"period_code": {next.Format("2006-01")}, "starts_on": {next.Format(time.DateOnly)}, "ends_on": {last.Format(time.DateOnly)}, "pay_date": {last.Format(time.DateOnly)}})
 	f.press("/payroll", url.Values{"period_id": {fmt.Sprint(f.id(`SELECT MAX(id) FROM payroll_periods WHERE company_id=$1`, f.company))}})
 	_, path = f.run()
-	require.Regexp(t, `(?s)Overtime approved after the payroll.*Ayu · [0-9-]+ · 45 min`, page())
+	require.Regexp(t, `(?s)Overtime decided after the payroll.*Ayu · [0-9-]+ · 45 min`, page())
 	f.press(path+"/discard", nil)
 	require.Equal(t, http.StatusNotFound, f.c.do(http.MethodGet, path, nil, nil).Code)
 }
@@ -234,7 +277,7 @@ func TestPayrollIsPostedAsAWhole(t *testing.T) {
 	f.employee("E1", "Ayu", f.pay.AddDate(-3, 0, 0), 8_000_000)
 	f.press("/payroll", url.Values{"period_id": {fmt.Sprint(f.id(`SELECT id FROM payroll_periods WHERE company_id=$1`, f.company))}})
 	run, path := f.run()
-	f.press(path+"/submit", nil)
+	f.press(path+"/submit", f.figures(path))
 	entry := f.id(`WITH e AS (INSERT INTO journal_entries(period_id,date,source_module,source_id,memo,company_id) SELECT p.id,r.pay_date,'PAYROLL',x.run_uuid,'half',$2 FROM payroll_runs x JOIN payroll_periods r ON r.id=x.period_id JOIN periods p ON r.pay_date BETWEEN p.start_date AND p.end_date WHERE x.id=$1 ORDER BY p.id DESC LIMIT 1 RETURNING id,source_id),
 		k AS (INSERT INTO source_links(module,ref_id,je_id) SELECT 'PAYROLL',source_id,id FROM e)
 		SELECT id FROM e`, run, f.company)
@@ -243,7 +286,9 @@ func TestPayrollIsPostedAsAWhole(t *testing.T) {
 	require.Contains(t, f.decide(f.boss, request, "approve"), "applying the result failed")
 	f.refused(path+"/post", nil, "exists with another amount")
 	f.exec(`UPDATE journal_lines SET debit=(debit>0)::int*t.amount,credit=(credit>0)::int*t.amount FROM (SELECT SUM(gross+employer_bpjs) AS amount FROM payroll_run_lines WHERE run_id=$2) t WHERE je_id=$1`, entry, run)
+	f.exec(`UPDATE periods SET status='LOCKED' WHERE $1::date BETWEEN start_date AND end_date`, f.pay) // long ago
 	f.press(path+"/post", nil)
+	f.exec(`UPDATE periods SET status='OPEN' WHERE $1::date BETWEEN start_date AND end_date`, f.pay)
 	require.EqualValues(t, entry, f.id(`SELECT journal_entry_id FROM payroll_runs WHERE id=$1`, run))
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM payroll_payslips s JOIN payroll_run_lines l ON l.id=s.run_line_id WHERE l.run_id=$1`, run))
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM journal_entries WHERE company_id=$1 AND source_module='PAYROLL'`, f.company))
@@ -313,7 +358,7 @@ func TestTheTaxOfTheYearIsSettled(t *testing.T) {
 		return f.run()
 	}
 	post := func(run int64, path string) {
-		f.press(path+"/submit", nil)
+		f.press(path+"/submit", f.figures(path))
 		f.decide(f.boss, f.id(`SELECT approval_request_id FROM payroll_runs WHERE id=$1`, run), "approve")
 		require.Equal(t, "POSTED", f.text(`SELECT status FROM payroll_runs WHERE id=$1`, run))
 	}
@@ -370,4 +415,41 @@ func TestTheTaxOfTheYearIsSettled(t *testing.T) {
 	require.Contains(t, csv, "E2,Budi,,TK/0,3,25161600,720000,1258080,23183520,54000000,0,0,0,true\n")
 	require.Contains(t, csv, "E3,Cici,,TK/0,11,115324000,3300000,5500000,106524000,54000000,52524000,2626200,2626200,true\n")
 	require.NotContains(t, f.c.do(http.MethodGet, "/payroll/tax?year=2025", nil, nil).Body.String(), "Ayu")
+}
+
+// TestPayInArrears: what is paid after the period is that of the period: a raise from the next month,
+// or an allowance until the last, make no difference. The money goes to the account of the pay day.
+func TestPayInArrears(t *testing.T) {
+	f := newPayrollSuite(t)
+	last := f.pay
+	f.pay = last.AddDate(0, 0, 5)
+	f.books(f.pay)
+	f.setUp()
+	f.exec(`UPDATE payroll_periods SET starts_on=DATE_TRUNC('month',$2::date),ends_on=$2 WHERE company_id=$1`, f.company, last)
+	meal, _ := f.components()
+	ayu := f.employee("E1", "Ayu", f.pay.AddDate(-3, 0, 0), 8_000_000)
+	recurring := func(amount string, from, until time.Time) {
+		form := url.Values{"employee": {"E1"}, "component_id": {fmt.Sprint(meal)}, "amount": {amount}, "from": {from.Format(time.DateOnly)}}
+		if !until.IsZero() {
+			form.Set("until", until.Format(time.DateOnly))
+		}
+		f.press("/payroll/recurring", form)
+	}
+	next := last.AddDate(0, 0, 1)
+	recurring("500000", last.AddDate(0, -3, 0), last)
+	recurring("600000", next, time.Time{})
+	f.exec(`UPDATE payroll_compensation_assignments SET effective_to=$2 WHERE employee_id=$1`, ayu, last)
+	f.exec(`INSERT INTO payroll_compensation_assignments(employee_id,base_salary,ptkp_code,bank_code,bank_account_number,bank_account_name,effective_from) VALUES($1,10000000,'TK/0','BNI','999','Ayu',$2)`, ayu, next)
+	f.press("/payroll", url.Values{"period_id": {fmt.Sprint(f.id(`SELECT id FROM payroll_periods WHERE company_id=$1`, f.company))}})
+	run, path := f.run()
+	require.Contains(t, f.pays(run, "E1"), "8000000 500000 0 0 8500000 ")
+
+	// Ending what holds until then a day earlier leaves the one after it.
+	f.press(fmt.Sprintf("/payroll/recurring/%d/end", f.id(`SELECT MIN(id) FROM payroll_recurring_components WHERE component_id=$1`, meal)), url.Values{"last_day": {last.AddDate(0, 0, -1).Format(time.DateOnly)}})
+	require.Equal(t, "500000 600000", f.text(`SELECT STRING_AGG(amount::bigint::text,' ' ORDER BY effective_from) FROM payroll_recurring_components WHERE component_id=$1`, meal))
+	f.press(path+"/calculate", nil)
+	require.Contains(t, f.pays(run, "E1"), "8000000 0 0 0 8000000 ")
+	f.press(path+"/submit", f.figures(path))
+	f.decide(f.boss, f.id(`SELECT approval_request_id FROM payroll_runs WHERE id=$1`, run), "approve")
+	require.Contains(t, f.c.do(http.MethodGet, path+"/bank.csv", nil, nil).Body.String(), "BNI,999")
 }

@@ -101,6 +101,9 @@ func (r *Repository) AddAnnualRule(ctx context.Context, companyID, actorID int64
 		return invalid("Isi lapisan tarif dengan batas atas yang berbeda, dan satu lapisan terakhir tanpa batas", "Enter brackets with different upper limits, and one last bracket without a limit")
 	}
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := lockCompany(ctx, tx, companyID); err != nil { // runs that are calculated now
+			return err
+		}
 		var id int64
 		err := tx.QueryRow(ctx, `INSERT INTO payroll_annual_tax_rules(company_id,from_year,job_expense_rate_bps,job_expense_cap_month,rounding_unit,source,created_by) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
 			companyID, in.FromYear, in.JobExpenseBPS, int64(in.JobExpenseCap), int64(in.Rounding), in.Source, actorID).Scan(&id)
@@ -144,6 +147,9 @@ func (r *Repository) ReviewAnnualRule(ctx context.Context, companyID, actorID, i
 // DeleteAnnualRule deletes a rule that no submitted payroll was calculated with.
 func (r *Repository) DeleteAnnualRule(ctx context.Context, companyID, actorID, id int64) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := lockCompany(ctx, tx, companyID); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `DELETE FROM payroll_annual_tax_rules r WHERE r.id=$2 AND r.company_id=$1 AND NOT EXISTS (SELECT 1 FROM payroll_run_lines l JOIN payroll_runs p ON p.id=l.run_id AND p.company_id=$1 AND p.status<>'DRAFT' WHERE (l.breakdown->'Annual'->>'RuleID')::bigint=r.id)`, companyID, id)
 		if err != nil {
 			return err

@@ -62,6 +62,7 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   whose journal an earlier release posted alone can be finished. Three things are calculated
   differently: every day of overtime has a first hour (it was one a month, which paid too much),
   additions that are not taxable are not taxed, and people hired after the period are not paid for it.
+  A period that is paid afterwards is paid with the salary of its last day.
   Migration `000194`.
 - PPh 21 of December, and of the month in which somebody leaves, is that of the whole year less what was
   withheld ([guide](guides/payroll.md#the-tax-of-the-year)). Such a payroll needs rules for the year, which

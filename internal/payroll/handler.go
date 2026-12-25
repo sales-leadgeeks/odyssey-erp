@@ -41,7 +41,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			return err
 		}))
 		r.Post("/{id}/submit", h.act("Penggajian diajukan untuk disetujui / The payroll was submitted for approval", func(r *http.Request, _, user, id int64) error {
-			_, err := h.service.Submit(r.Context(), id, user)
+			_, err := h.service.Submit(r.Context(), id, user, r.PostFormValue("figures"))
 			return err
 		}))
 		r.Post("/{id}/discard", h.discard)

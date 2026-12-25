@@ -22,8 +22,9 @@ Do not edit an effective rule version. Add a new version and brackets/rates, ret
 Everything is on `/payroll/settings` (permission `payroll.policy.admin`). `/payroll` says what is still
 missing.
 
-1. **Rules of the company**, from a day on: the hours that the overtime rate divides by, the multipliers
-   of the first hour of a day and of later ones, the JKK risk class and the rounding. New rules end the
+1. **Rules of the company**, from a day on: the hours that the overtime rate divides by, whether overtime
+   is paid on the base salary or with the fixed allowances, the multipliers of the first hour of a day
+   and of later ones, the JKK risk class and the rounding. New rules end the
    ones before; the same day corrects them. They cannot change for a pay day whose run was submitted.
 2. **Accounts**: salaries and the employer's BPJS (expense), payroll payable, PPh 21 and BPJS payable.
 3. **Periods**. The next month is proposed. A period is done when its run is posted.
@@ -37,14 +38,16 @@ missing.
 ## A run
 
 1. `/payroll` makes the run of a period and calculates it. Its page lists everybody, and warns of
-   employees without a salary on the pay day, without a bank account, and with overtime that was
-   approved after the payroll of its month.
-2. While it is a draft, one-off additions and deductions (each with a reason) and the THR can be entered.
+   employees without a salary, without a bank account, and with overtime that HR had to refuse because
+   the payroll of its month was posted. Such overtime is shown once, on the next run.
+2. While it is a draft, one-off additions and deductions (each with a reason) and the THR can be entered,
+   for people whom this run pays. What somebody gets after their last payroll, such as severance, has tax
+   rules of its own and does not belong here.
    **Propose for everybody** fills in a month of pay (base salary and fixed allowances) after a year of
    service and a twelfth for each month before, for those who had none this year. Employees who celebrate
    another holiday have to be removed.
-3. Submitting calculates once more. If anything has changed since, the new figures are shown and
-   nothing is submitted. It is also refused while an account or an open accounting period is missing.
+3. Submitting calculates once more. If the figures are not those that the page showed, the new ones are
+   shown and nothing is submitted. It is also refused while an account or an open accounting period is missing.
 4. The approval posts the run: journal, status, payment batch and payslips in one transaction. If it
    cannot be posted then, the run says so, and **Post** (`payroll.post`) does it later. After a
    rejection it is a draft again, with the reason.
@@ -73,12 +76,16 @@ withheld too much goes back to the employee with that pay.
 
 A posted run cannot be changed or taken back yet; correct it with one-offs in the next period.
 
-Overtime counts by day: each day has a first hour. It is paid on the base salary, and the same on rest
-days and holidays; enter the difference as a one-off where the law asks for more.
+Overtime counts by day: each day has a first hour. It is paid the same on rest days and holidays; enter
+the difference as a one-off where the law asks for more.
+
+Salary, monthly components and department are those of the pay day, or of the last day of the period
+if it is paid afterwards: a raise from January is not for December that is paid on 5 January. The bank
+account is that of the pay day, and so are the rates for tax and BPJS and the rules of the company.
 
 ## As-of department and final-period pay
 
-Draft calculation resolves each line's department as of the period `pay_date`: `COALESCE(jh.department_id, e.department_id)`, where `jh` is the `hr_employee_job_history` row valid on that date (latest `valid_from` wins). Employees without a matching history row fall back to the current `hr_employees.department_id`, so existing data behaves as before.
+Draft calculation resolves each line's department as of the period `pay_date`, or its last day if it is paid afterwards: `COALESCE(jh.department_id, e.department_id)`, where `jh` is the `hr_employee_job_history` row valid on that date (latest `valid_from` wins). Employees without a matching history row fall back to the current `hr_employees.department_id`, so existing data behaves as before.
 
 Employee selection is `(e.termination_date IS NULL OR e.termination_date >= p.starts_on) AND (e.status='ACTIVE' OR e.termination_date IS NOT NULL) AND e.hire_date <= p.ends_on`. A leaver is therefore paid for the period in which they leave (and any period starting on or before the termination date), is excluded from later periods, and an INACTIVE employee without a termination date stays excluded.
 

@@ -4311,6 +4311,7 @@ type PayrollCompanyPolicy struct {
 	JkkRiskClass                string      `json:"jkk_risk_class"`
 	EffectiveFrom               pgtype.Date `json:"effective_from"`
 	EffectiveTo                 pgtype.Date `json:"effective_to"`
+	OvertimeWithAllowances      bool        `json:"overtime_with_allowances"`
 }
 
 type PayrollCompensationAssignment struct {

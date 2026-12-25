@@ -83,6 +83,13 @@ func TestWhatPaysAndWhatIsTaxed(t *testing.T) {
 	// 5,000,000 / 173 = 28,901.73 an hour: three first hours at 1.5 and a half at 2.
 	require.Equal(t, Money(158960), result.Overtime)
 	require.Equal(t, result.Gross, result.TaxableGross)
+	in.BPJSWage = 6000000 // with fixed allowances
+	policy := testPolicy()
+	policy.OvertimeWithAllowances = true
+	result, err = Calculate(in, testRules(), policy)
+	require.NoError(t, err)
+	require.Equal(t, Money(190751), result.Overtime)
+	in.BPJSWage = 0
 
 	in.OvertimeDays, in.Allowances, in.NotTaxable = nil, 500000, 500000
 	result, err = Calculate(in, testRules(), testPolicy())

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,8 +19,13 @@ import (
 // covered again.
 const payrollEligibleEmployeeSQL = `(e.termination_date IS NULL OR e.termination_date >= p.starts_on) AND (e.status='ACTIVE' OR e.termination_date IS NOT NULL) AND e.hire_date <= p.ends_on`
 
-// salaryOnPayDay is what employee e is paid in period p: the terms that hold on its pay day.
-const salaryOnPayDay = `(SELECT * FROM payroll_compensation_assignments ca WHERE ca.employee_id=e.id AND ca.effective_from<=p.pay_date AND (ca.effective_to IS NULL OR ca.effective_to>=p.pay_date) ORDER BY ca.effective_from DESC LIMIT 1)`
+// salaryOfPeriod is what employee e is paid for period p: the terms that hold on its pay day, or on
+// its last day if it is paid afterwards. A raise from January is not for December.
+const salaryOfPeriod = `(SELECT * FROM payroll_compensation_assignments ca WHERE ca.employee_id=e.id AND ca.effective_from<=LEAST(p.pay_date,p.ends_on) AND (ca.effective_to IS NULL OR ca.effective_to>=LEAST(p.pay_date,p.ends_on)) ORDER BY ca.effective_from DESC LIMIT 1)`
+
+// bankOnPayDay is where the money of employee e goes on the pay day of period p: the latest account,
+// also of somebody who has left since.
+const bankOnPayDay = `(SELECT ca.bank_code,ca.bank_account_number,ca.bank_account_name FROM payroll_compensation_assignments ca WHERE ca.employee_id=e.id AND ca.effective_from<=p.pay_date ORDER BY ca.effective_from DESC LIMIT 1)`
 
 // overtimeOfPeriod is the approved overtime of employee e in period p, day by day.
 const overtimeOfPeriod = `(SELECT o.worked_on,o.minutes FROM payroll_overtime o WHERE o.employee_id=e.id AND o.period_id=p.id AND o.approved_by IS NOT NULL
@@ -57,19 +63,24 @@ func (r *Repository) Calculate(ctx context.Context, runID int64) (Run, error) {
 	return r.GetRun(ctx, runID)
 }
 
-// lockDraft locks a run and its period, so that nobody changes what goes into it meanwhile.
+// lockDraft locks a run, its period and the settings of its company, so that nobody changes what goes
+// into it meanwhile.
 func lockDraft(ctx context.Context, tx pgx.Tx, runID int64) error {
 	var status string
 	err := tx.QueryRow(ctx, `SELECT r.status FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.id=$1 FOR UPDATE OF r,p`, runID).Scan(&status)
 	if err == nil && status != StatusDraft {
 		err = ErrInvalidState
 	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `SELECT 1 FROM companies WHERE id=(SELECT company_id FROM payroll_runs WHERE id=$1) FOR SHARE`, runID)
 	return err
 }
 
 // figures identifies what a run says; it is empty while there is nothing.
-func figures(ctx context.Context, tx pgx.Tx, runID int64) (sum string, err error) {
-	err = tx.QueryRow(ctx, `SELECT COALESCE(MD5(STRING_AGG(employee_id||':'||COALESCE(department_id,0)||breakdown::text,',' ORDER BY employee_id)),'') FROM payroll_run_lines WHERE run_id=$1`, runID).Scan(&sum)
+func figures(ctx context.Context, q rowQuerier, runID int64) (sum string, err error) {
+	err = q.QueryRow(ctx, `SELECT COALESCE(MD5(STRING_AGG(employee_id||':'||COALESCE(department_id,0)||breakdown::text,',' ORDER BY employee_id)),'') FROM payroll_run_lines WHERE run_id=$1`, runID).Scan(&sum)
 	return sum, err
 }
 
@@ -134,8 +145,8 @@ func calculate(ctx context.Context, tx pgx.Tx, runID int64) error {
 		COALESCE(e.termination_date<=p.ends_on,FALSE),
 		`+expectedMonths+`
 	FROM payroll_runs pr JOIN payroll_periods p ON p.id=pr.period_id JOIN hr_employees e ON e.company_id=pr.company_id AND `+payrollEligibleEmployeeSQL+`
-	LEFT JOIN LATERAL (SELECT department_id FROM hr_employee_job_history jh WHERE jh.employee_id=e.id AND jh.valid_from<=p.pay_date AND (jh.valid_to IS NULL OR jh.valid_to>=p.pay_date) ORDER BY jh.valid_from DESC LIMIT 1) jh ON TRUE
-	JOIN LATERAL `+salaryOnPayDay+` c ON TRUE
+	LEFT JOIN LATERAL (SELECT department_id FROM hr_employee_job_history jh WHERE jh.employee_id=e.id AND jh.valid_from<=LEAST(p.pay_date,p.ends_on) AND (jh.valid_to IS NULL OR jh.valid_to>=LEAST(p.pay_date,p.ends_on)) ORDER BY jh.valid_from DESC LIMIT 1) jh ON TRUE
+	JOIN LATERAL `+salaryOfPeriod+` c ON TRUE
 	WHERE pr.id=$1 ORDER BY e.id`, runID)
 	if err != nil {
 		return err
@@ -162,6 +173,7 @@ func calculate(ctx context.Context, tx pgx.Tx, runID int64) error {
 		return err
 	}
 	var problems PeopleError
+	var lines lineBatch
 	for _, d := range drafts {
 		result, err := payOf(d, items[d.EmployeeID], annual[d.EmployeeID], rules, policy)
 		if errors.Is(err, ErrMonthsMissing) || errors.Is(err, ErrNothingLeft) || errors.Is(err, ErrMissingRule) || errors.Is(err, ErrInvalidInput) {
@@ -171,8 +183,25 @@ func calculate(ctx context.Context, tx pgx.Tx, runID int64) error {
 		if err != nil {
 			return fmt.Errorf("employee %d: %w", d.EmployeeID, err)
 		}
-		if err := saveLine(ctx, tx, runID, d.DepartmentID, result); err != nil {
+		if err := lines.add(runID, d.DepartmentID, result); err != nil {
 			return err
+		}
+	}
+	if err := tx.SendBatch(ctx, &lines.batch).Close(); err != nil {
+		return err
+	}
+	rows, err = tx.Query(ctx, `SELECT DISTINCT e.name FROM payroll_runs r JOIN hr_employees e ON e.company_id=r.company_id WHERE r.id=$1 AND NOT EXISTS (SELECT 1 FROM payroll_run_lines l WHERE l.run_id=r.id AND l.employee_id=e.id)
+		AND (EXISTS (SELECT 1 FROM payroll_adjustments a WHERE a.period_id=r.period_id AND a.employee_id=e.id) OR EXISTS (SELECT 1 FROM payroll_thr t WHERE t.period_id=r.period_id AND t.employee_id=e.id AND t.amount>0)) ORDER BY 1`, runID)
+	if err != nil {
+		return err
+	}
+	unpaid, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, name := range unpaid {
+		if !slices.ContainsFunc(problems, func(p PersonProblem) bool { return p.Name == name }) {
+			problems = append(problems, PersonProblem{Name: name, Err: ErrNotPaid})
 		}
 	}
 	if len(problems) > 0 {
@@ -194,7 +223,7 @@ func draftItems(ctx context.Context, tx pgx.Tx, runID int64) (map[int64][]draftI
 	rows, err := tx.Query(ctx, `SELECT e.id,pc.id,pc.code,pc.name,pc.kind,pc.taxable,pc.bpjs_base,ABS(x.amount)::bigint*(CASE WHEN x.amount<0 AND pc.kind='EARNING' THEN -1 ELSE 1 END),x.one_off
 		FROM payroll_runs pr JOIN payroll_periods p ON p.id=pr.period_id JOIN hr_employees e ON e.company_id=pr.company_id
 		JOIN LATERAL (
-			SELECT rc.id,rc.component_id,rc.amount,FALSE AS one_off FROM payroll_recurring_components rc WHERE rc.assignment_id=(SELECT c.id FROM `+salaryOnPayDay+` c) AND rc.effective_from<=p.pay_date AND (rc.effective_to IS NULL OR rc.effective_to>=p.pay_date)
+			SELECT rc.id,rc.component_id,rc.amount,FALSE AS one_off FROM payroll_recurring_components rc WHERE rc.assignment_id=(SELECT c.id FROM `+salaryOfPeriod+` c) AND rc.effective_from<=LEAST(p.pay_date,p.ends_on) AND (rc.effective_to IS NULL OR rc.effective_to>=LEAST(p.pay_date,p.ends_on))
 			UNION ALL SELECT a.id,a.component_id,a.amount,TRUE FROM payroll_adjustments a WHERE a.employee_id=e.id AND a.period_id=p.id
 		) x ON TRUE JOIN payroll_components pc ON pc.id=x.component_id AND pc.kind IN ('EARNING','DEDUCTION')
 		WHERE pr.id=$1 ORDER BY e.id,x.one_off,pc.kind DESC,pc.code,x.id`, runID)
@@ -237,22 +266,24 @@ func payOf(d draftRow, items []draftItem, annual *AnnualBasis, rules Rules, poli
 	return Calculate(in, rules, policy)
 }
 
-func saveLine(ctx context.Context, tx pgx.Tx, runID int64, departmentID *int64, result Result) error {
+// lineBatch sends the lines of a run at once.
+type lineBatch struct{ batch pgx.Batch }
+
+const (
+	insertLine = `INSERT INTO payroll_run_lines(run_id,employee_id,department_id,ptkp_code,ter_category,base_salary,allowances,overtime,thr,gross,employee_bpjs,employer_bpjs,pph21,other_deductions,net_pay,breakdown) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`
+	// insertDeduction names the line by its employee, of whom a run has one.
+	insertDeduction = `INSERT INTO payroll_run_deductions(run_line_id,component_id,code,name,amount) SELECT id,$3,$4,$5,$6 FROM payroll_run_lines WHERE run_id=$1 AND employee_id=$2`
+)
+
+func (b *lineBatch) add(runID int64, departmentID *int64, result Result) error {
 	breakdown, err := json.Marshal(result)
 	if err != nil {
 		return err
 	}
-	var line int64
-	if err := tx.QueryRow(ctx, `INSERT INTO payroll_run_lines(run_id,employee_id,department_id,ptkp_code,ter_category,base_salary,allowances,overtime,thr,gross,employee_bpjs,employer_bpjs,pph21,other_deductions,net_pay,breakdown) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
-		runID, result.EmployeeID, departmentID, result.PTKPCode, result.TERCategory, result.BaseSalary, result.Allowances, result.Overtime, result.THR, result.Gross, result.EmployeeBPJS, result.EmployerBPJS, result.PPh21, result.OtherDeductions, result.NetPay, breakdown).Scan(&line); err != nil {
-		return err
-	}
+	b.batch.Queue(insertLine, runID, result.EmployeeID, departmentID, result.PTKPCode, result.TERCategory, result.BaseSalary, result.Allowances, result.Overtime, result.THR, result.Gross, result.EmployeeBPJS, result.EmployerBPJS, result.PPh21, result.OtherDeductions, result.NetPay, breakdown)
 	for _, item := range result.Items {
-		if item.Kind != KindDeduction {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO payroll_run_deductions(run_line_id,component_id,code,name,amount) VALUES($1,$2,$3,$4,$5)`, line, item.ComponentID, item.Code, item.Name, item.Amount); err != nil {
-			return err
+		if item.Kind == KindDeduction {
+			b.batch.Queue(insertDeduction, runID, result.EmployeeID, item.ComponentID, item.Code, item.Name, item.Amount)
 		}
 	}
 	return nil
@@ -276,6 +307,8 @@ func (e PeopleError) Error() string {
 			reason = [2]string{"potongan melebihi upah", "the deductions exceed the pay"}
 		case errors.Is(p.Err, ErrMissingRule):
 			reason = [2]string{"status PTKP atau tarif tidak dikenal", "unknown PTKP status or rate"}
+		case errors.Is(p.Err, ErrNotPaid):
+			reason = [2]string{"mempunyai tambahan, potongan atau THR tetapi tidak dibayar pada periode ini; hapus dahulu", "has a one-off or a holiday allowance but is not paid in this period; remove it first"}
 		case errors.Is(p.Err, ErrMonthsMissing):
 			reason = [2]string{"angka pajak beberapa bulan tahun ini belum ada; isi angka awal di halaman pajak setahun", "tax figures of some months of this year are missing; enter opening figures on the page of the annual tax"}
 		}

@@ -82,7 +82,8 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
   payables needs a second one (decision 76).
 - Payroll needs its settings before the first run (`/payroll/settings`), and the review of a payroll or
   legal adviser: the rates in `payroll_rule_versions` come with their sources and are not certified,
-  overtime is paid on the base salary with the same multipliers on every day, the holiday allowance is
+  overtime has the same multipliers on every day, and companies that had rules before migration `000194`
+  pay it on the base salary alone until they choose otherwise; the holiday allowance is
   a month of base salary and fixed allowances (decisions 90 and 91). Runs that earlier releases calculated paid overtime with one first hour a
   month; compare them if there was overtime on more than one day.
 - Before the payroll of December, or when somebody leaves: enter the rules for the annual PPh 21 on

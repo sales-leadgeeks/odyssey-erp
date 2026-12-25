@@ -353,15 +353,15 @@ func TestOvertimeCost(t *testing.T) {
 			AddRow(int64(1), "Finance", int64(250000)))
 	mock.ExpectQuery("FROM payroll_company_policies pcp").
 		WithArgs(companyA, day(2026, 10, 12)).
-		WillReturnRows(pgxmock.NewRows([]string{"id", "divisor", "first", "subsequent", "rounding"}).
-			AddRow(int64(9), int64(173), int64(15000), int64(20000), int64(1)))
-	base := int64(8_650_000)
+		WillReturnRows(pgxmock.NewRows([]string{"id", "divisor", "first", "subsequent", "rounding", "allowances"}).
+			AddRow(int64(9), int64(173), int64(15000), int64(20000), int64(1), true))
+	base, base2 := int64(8_650_000), int64(8_000_000) // and 650,000 of fixed allowances
 	mock.ExpectQuery("FROM hr_overtime_requests o").
 		WithArgs(companyA, rangeFrom, rangeTo).
-		WillReturnRows(pgxmock.NewRows([]string{"id", "dept_id", "dept", "minutes", "base"}).
-			AddRow(int64(11), int64(1), "Finance", int64(120), &base).
-			AddRow(int64(12), int64(2), "Ops", int64(90), &base).
-			AddRow(int64(13), int64(2), "Ops", int64(30), (*int64)(nil)))
+		WillReturnRows(pgxmock.NewRows([]string{"id", "dept_id", "dept", "minutes", "base", "allowances"}).
+			AddRow(int64(11), int64(1), "Finance", int64(120), &base, int64(0)).
+			AddRow(int64(12), int64(2), "Ops", int64(90), &base2, int64(650_000)).
+			AddRow(int64(13), int64(2), "Ops", int64(30), (*int64)(nil), int64(0)))
 
 	got, err := svc.OvertimeCost(context.Background(), companyA, rangeFrom, rangeTo)
 	require.NoError(t, err)
@@ -401,8 +401,8 @@ func TestOvertimeCostWithoutPolicyLeavesUnrunUnpriced(t *testing.T) {
 		WillReturnError(pgx.ErrNoRows)
 	base := int64(5_000_000)
 	mock.ExpectQuery("FROM hr_overtime_requests o").WithArgs(companyA, rangeFrom, rangeTo).
-		WillReturnRows(pgxmock.NewRows([]string{"id", "dept_id", "dept", "minutes", "base"}).
-			AddRow(int64(1), int64(0), "", int64(60), &base))
+		WillReturnRows(pgxmock.NewRows([]string{"id", "dept_id", "dept", "minutes", "base", "allowances"}).
+			AddRow(int64(1), int64(0), "", int64(60), &base, int64(0)))
 
 	got, err := svc.OvertimeCost(context.Background(), companyA, rangeFrom, rangeTo)
 	require.NoError(t, err)

@@ -23,6 +23,13 @@ func (r *Repository) CreateDraft(ctx context.Context, companyID, periodID, actor
 		if err != nil {
 			return err
 		}
+		var paid bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payroll_periods p JOIN payroll_periods o ON o.company_id=p.company_id AND o.id<>p.id AND o.starts_on<=p.ends_on AND o.ends_on>=p.starts_on JOIN payroll_runs r ON r.period_id=o.id WHERE p.id=$1)`, periodID).Scan(&paid); err != nil {
+			return err
+		}
+		if paid { // earlier releases could make such periods
+			return ErrPeriodOverlap
+		}
 		if run.TaxRuleVersionID, run.BPJSRuleVersionID, run.PolicyID, err = versions(ctx, tx, companyID, run.PayDate); err != nil {
 			return err
 		}
@@ -75,16 +82,12 @@ func (r *Repository) Discard(ctx context.Context, runID, actorID int64) error {
 }
 
 // Submit implements Store. The run is locked first, so that pressing twice makes
-// one request, and calculated once more: whoever approves it sees what holds now, and
-// whoever submits it has seen the same.
-func (r *Repository) Submit(ctx context.Context, runID int64, submit func(pgx.Tx, Run) (int64, error)) error {
+// one request, and calculated once more. It is submitted only if that gives the figures that whoever
+// submits it has seen: seen is what the page said of them.
+func (r *Repository) Submit(ctx context.Context, runID int64, seen string, submit func(pgx.Tx, Run) (int64, error)) error {
 	changed := false
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		if err := lockDraft(ctx, tx, runID); err != nil {
-			return err
-		}
-		before, err := figures(ctx, tx, runID)
-		if err != nil {
 			return err
 		}
 		if err := calculate(ctx, tx, runID); err != nil {
@@ -94,7 +97,7 @@ func (r *Repository) Submit(ctx context.Context, runID int64, submit func(pgx.Tx
 		if err != nil {
 			return err
 		}
-		if changed = now != before; changed {
+		if changed = now != seen; changed {
 			return nil // the new figures are kept
 		}
 		run, err := getRun(ctx, tx, runID)
@@ -157,18 +160,19 @@ func (r *Repository) Post(ctx context.Context, runID int64, journal func(pgx.Tx,
 			return err
 		}
 		posting := Posting{Run: run}
-		if posting.Accounts, posting.PeriodID, err = accounting(ctx, tx, run); err != nil {
-			return err
-		}
 		if posting.Groups, err = postingGroups(ctx, tx, run); err != nil {
 			return err
 		}
-		// An earlier release posted the journal on its own and could stop after it.
+		// An earlier release posted the journal on its own and could stop after it. The books of
+		// that month may be closed since; nothing is posted to them any more.
 		var entry int64
 		var amount Money
 		err = tx.QueryRow(ctx, `SELECT s.je_id,(SELECT COALESCE(SUM(l.credit),0) FROM journal_lines l WHERE l.je_id=s.je_id)::bigint FROM source_links s WHERE s.module='PAYROLL' AND s.ref_id=$1`, run.RunUUID).Scan(&entry, &amount)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
+			if posting.Accounts, posting.PeriodID, err = accounting(ctx, tx, run); err != nil {
+				return err
+			}
 			if entry, err = journal(tx, posting); err != nil {
 				return err
 			}
