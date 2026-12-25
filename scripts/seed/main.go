@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,11 +32,15 @@ func main() {
 	fmt.Println("Seed complete at", time.Now().Format(time.RFC3339))
 }
 
-// seedAll fills an empty database. Once it has, it changes nothing any more: people work
-// with the demo data, and "docker compose up" runs it every time.
+// seedAll fills an empty database. Once it has, it only adds the permissions of a newer
+// release and gives them to the role admin: people work with the demo data, and "docker
+// compose up" runs it every time.
 func seedAll(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := seedPermissions(ctx, pool); err != nil {
+		return fmt.Errorf("seed permissions: %w", err)
+	}
 	var seeded bool
-	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entries WHERE source_module = 'SEED')`).Scan(&seeded); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entries WHERE source_module = 'SEED') AND EXISTS (SELECT 1 FROM inventory_tx WHERE code = 'INV-SEED-001')`).Scan(&seeded); err != nil {
 		return fmt.Errorf("look for the demo data: %w", err)
 	}
 	if seeded {
@@ -283,7 +286,9 @@ func seedUsers(ctx context.Context, pool *pgxpool.Pool) error {
 // RBAC
 // =============================================================================
 
-func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
+// seedPermissions adds the permissions of this release, and gives all to the role admin if
+// there is one: it has full access by definition.
+func seedPermissions(ctx context.Context, pool *pgxpool.Pool) error {
 	perms := []struct {
 		name        string
 		description string
@@ -428,6 +433,18 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 			return err
 		}
 	}
+	if _, err := tx.Exec(ctx, `INSERT INTO role_permissions (role_id, permission_id) SELECT r.id, p.id FROM roles r CROSS JOIN permissions p WHERE LOWER(TRIM(r.name)) = 'admin' ON CONFLICT DO NOTHING`); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	roles := []struct {
 		name        string
@@ -521,15 +538,18 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 			}
 		}
 		for _, permName := range role.permissions {
-			// A misspelt name would otherwise just grant nothing.
-			if !described[permName] && !slices.Contains(shared.AllPermissionNames(), permName) {
-				return fmt.Errorf("role %s: unknown permission %s", role.name, permName)
-			}
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO role_permissions (role_id, permission_id)
-				SELECT $1, id FROM permissions WHERE name = $2
-				ON CONFLICT DO NOTHING`, roleID, permName); err != nil {
+			var known bool
+			if err := tx.QueryRow(ctx, `
+				WITH granted AS (
+					INSERT INTO role_permissions (role_id, permission_id)
+					SELECT $1, id FROM permissions WHERE name = $2
+					ON CONFLICT DO NOTHING
+				)
+				SELECT EXISTS (SELECT 1 FROM permissions WHERE name = $2)`, roleID, permName).Scan(&known); err != nil {
 				return err
+			}
+			if !known { // a misspelt name would otherwise just grant nothing
+				return fmt.Errorf("role %s: unknown permission %s", role.name, permName)
 			}
 		}
 		roleIDs[role.name] = roleID

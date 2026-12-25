@@ -36,4 +36,12 @@ func TestSeedingAgainChangesNothing(t *testing.T) {
 	require.NotEqual(t, "0 ", before["journal_lines"])
 	require.NoError(t, seedAll(t.Context(), pool))
 	require.Equal(t, before, content())
+
+	// A newer release brings permissions; the administrator of the demo gets them.
+	_, err = pool.Exec(t.Context(), `DELETE FROM permissions WHERE name='procurement.rfq.view'`)
+	require.NoError(t, err)
+	require.NoError(t, seedAll(t.Context(), pool))
+	var holders string
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT STRING_AGG(r.name,',') FROM role_permissions g JOIN roles r ON r.id=g.role_id JOIN permissions p ON p.id=g.permission_id WHERE p.name='procurement.rfq.view'`).Scan(&holders))
+	require.Equal(t, "admin", holders)
 }

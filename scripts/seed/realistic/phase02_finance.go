@@ -103,18 +103,19 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 				}
 			}
 
+			// Every company uses them, for the account mapping does.
 			var accID int64
 			err := tx.QueryRow(ctx, `
 				INSERT INTO accounts (code, name, type, parent_id, is_active, company_id, created_at, updated_at)
-				VALUES ($1, $2, $3::account_type, $4, TRUE, $5, NOW(), NOW())
+				VALUES ($1, $2, $3::account_type, $4, TRUE, NULL, NOW(), NOW())
 				ON CONFLICT (code) DO UPDATE SET
 					name = EXCLUDED.name,
 					type = EXCLUDED.type,
 					parent_id = EXCLUDED.parent_id,
 					is_active = TRUE,
-					company_id = EXCLUDED.company_id,
+					company_id = NULL,
 					updated_at = NOW()
-				RETURNING id`, a.code, a.name, a.accType, parentID, sctx.CompanyNTPID).Scan(&accID)
+				RETURNING id`, a.code, a.name, a.accType, parentID).Scan(&accID)
 			if err != nil {
 				return fmt.Errorf("upsert account %q: %w", a.code, err)
 			}
