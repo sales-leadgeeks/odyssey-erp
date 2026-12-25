@@ -666,7 +666,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	masterdataHandler := masterdata.NewHandler(logger, dbpool, templates, csrfManager, sessionManager, rbacMiddleware)
 
 	payrollProcessor := payroll.NewPayslipProcessor(payrollRepo, reportClient, nil)
-	payrollHandler := payroll.NewHandler(logger, payrollService, payrollProcessor, templates, csrfManager, rbacMiddleware)
+	payrollHandler := payroll.NewHandler(logger, payrollService, payrollRepo, payrollProcessor, templates, csrfManager, rbacMiddleware)
 	reportHandler := report.NewHandler(reportClient, logger)
 	reportHandler.SetDocuments(reportDocuments{pool: dbpool, stock: inventoryService, receipts: procurementService})
 	creditNotePDF, err := ar.NewCreditNotePDFRenderer(reportClient)

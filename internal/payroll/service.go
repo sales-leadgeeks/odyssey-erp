@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/csv"
 	"errors"
-	"fmt"
 	"github.com/jackc/pgx/v5"
 	"strconv"
 
@@ -20,7 +19,38 @@ var (
 	ErrUnauthorized  = errors.New("payroll: payslip access denied")
 
 	ErrPayslipNotFound = errors.New("payroll: payslip not found")
+
+	ErrNoRules            = errors.New("payroll: no reviewed tax or BPJS rules")
+	ErrNoPolicy           = errors.New("payroll: the company has no payroll rules")
+	ErrNoAccounts         = errors.New("payroll: account mappings are missing")
+	ErrNoAccountingPeriod = errors.New("payroll: no accounting period for the pay day")
+	ErrNobody             = errors.New("payroll: nobody to pay")
+	ErrRunExists          = errors.New("payroll: the period has a run")
+	ErrPeriodDone         = errors.New("payroll: the period is not open")
+	ErrWasSubmitted       = errors.New("payroll: the run was submitted before")
+	ErrFiguresChanged     = errors.New("payroll: the figures have changed")
+	ErrOtherJournal       = errors.New("payroll: the journal of the run has another amount")
 )
+
+func init() {
+	for err, message := range map[error]string{
+		ErrInvalidState:       "Tidak bisa pada status ini; muat ulang halaman untuk melihatnya / Not possible in this status; reload the page to see it",
+		ErrNoRules:            "Belum ada tarif pajak atau BPJS yang sudah ditinjau untuk hari pembayaran ini / There are no reviewed tax or BPJS rates for this pay day",
+		ErrNoPolicy:           "Isi dahulu aturan penggajian perusahaan untuk hari pembayaran ini di pengaturan / First enter the payroll rules of the company for this pay day in the settings",
+		ErrNoAccounts:         "Lengkapi dahulu lima akun penggajian di pengaturan / First complete the five payroll accounts in the settings",
+		ErrNoAccountingPeriod: "Belum ada periode akuntansi yang terbuka untuk hari pembayaran ini / No accounting period is open for this pay day",
+		ErrNobody:             "Tidak ada karyawan dengan gaji yang berlaku pada hari pembayaran ini / No employee has a salary that holds on this pay day",
+		ErrRunExists:          "Periode ini sudah mempunyai penggajian / This period has a payroll run already",
+		ErrPeriodDone:         "Periode ini sudah selesai / This period is done",
+		ErrWasSubmitted:       "Penggajian ini pernah diajukan dan ditolak, jadi tetap disimpan; perbaiki dan hitung lagi / This run was submitted and rejected, so it is kept; correct it and calculate again",
+		ErrFiguresChanged:     "Angkanya dihitung ulang dan berubah. Periksa dahulu, lalu ajukan lagi. / The figures were calculated again and have changed. Check them, then submit again.",
+		ErrOtherJournal:       "Jurnal penggajian ini sudah ada dengan jumlah lain; hubungi bagian akuntansi / A journal of this run exists with another amount; ask accounting",
+		ErrPeriodOverlap:      "Periode ini bertumpang tindih dengan periode lain / This period overlaps another one",
+		ErrConfiguration:      "Pengaturan penggajian belum lengkap / The payroll settings are not complete",
+	} {
+		shared.RegisterUserSafeMessage(err, message)
+	}
+}
 
 type Service struct {
 	store     Store
@@ -47,26 +77,36 @@ func (s *Service) Calculate(ctx context.Context, runID int64) (Run, error) {
 	return s.store.Calculate(ctx, runID)
 }
 
+// Submit asks for the approval of a draft.
 func (s *Service) Submit(ctx context.Context, runID, actorID int64) (Run, error) {
-	run, err := s.store.GetRun(ctx, runID)
-	if err != nil {
-		return Run{}, err
-	}
-	if run.Status != StatusDraft || run.Gross <= 0 || s.approvals == nil {
+	if s.approvals == nil {
 		return Run{}, ErrInvalidState
 	}
-	var request approvals.Request
 	var notify func(context.Context)
-	err = s.store.Submit(ctx, run.ID, func(tx pgx.Tx) (int64, error) {
-		request, notify, err = s.approvals.SubmitTx(ctx, tx, approvals.Submission{Module: "PAYROLL", DocumentID: run.ID, RequesterID: actorID, CompanyID: &run.CompanyID, Amount: float64(run.Gross)})
+	err := s.store.Submit(ctx, runID, func(tx pgx.Tx, run Run) (int64, error) {
+		request, tell, err := s.approvals.SubmitTx(ctx, tx, approvals.Submission{Module: "PAYROLL", DocumentID: run.ID, RequesterID: actorID, CompanyID: &run.CompanyID, Amount: float64(run.Gross)})
+		notify = tell
 		return request.ID, err
 	})
 	if err != nil {
 		return Run{}, err
 	}
 	notify(ctx)
-	run.Status, run.ApprovalRequestID = StatusApproval, &request.ID
-	return run, nil
+	return s.store.GetRun(ctx, runID)
+}
+
+// Discard deletes a draft that nobody has decided about.
+func (s *Service) Discard(ctx context.Context, runID, actorID int64) error {
+	return s.store.Discard(ctx, runID, actorID)
+}
+
+// Finish posts a run that was approved but could not be posted then.
+func (s *Service) Finish(ctx context.Context, runID, actorID int64) error {
+	if s.approvals == nil {
+		return ErrInvalidState
+	}
+	_, err := s.approvals.DecideDocument(ctx, "PAYROLL", runID, actorID, "approve", "")
+	return err
 }
 
 // FinalizeApproval implements approvals.Finalizer. Approval posts and locks the run;
@@ -94,49 +134,47 @@ func (s *Service) FinalizeApproval(ctx context.Context, request approvals.Reques
 	return err
 }
 
+// Post books an approved run.
 func (s *Service) Post(ctx context.Context, runID, actorID int64) (Run, error) {
-	current, err := s.store.GetRun(ctx, runID)
+	run, lines, err := s.store.Post(ctx, runID, func(tx pgx.Tx, posting Posting) (int64, error) {
+		if s.ledger == nil {
+			return 0, ErrInvalidState
+		}
+		entry, err := s.ledger.PostJournalInTx(ctx, tx, journalOf(posting, actorID))
+		return entry.ID, err
+	})
 	if err != nil {
 		return Run{}, err
 	}
-	if current.Status == StatusPosted {
-		_ = s.enqueuePayslips(ctx, current.ID, nil)
-		return current, nil
-	}
-	run, groups, mappings, accountingPeriodID, err := s.store.PostingData(ctx, runID)
-	if err != nil {
-		return Run{}, err
-	}
-	if run.Status != StatusApproval || s.ledger == nil {
-		return Run{}, ErrInvalidState
-	}
-	if mappings.SalaryExpense == 0 || mappings.EmployerBPJSExpense == 0 || mappings.PayrollPayable == 0 || mappings.PPh21Payable == 0 || mappings.BPJSPayable == 0 || accountingPeriodID == 0 {
-		return Run{}, ErrConfiguration
-	}
-	posting := journals.PostingInput{CompanyID: run.CompanyID, PeriodID: accountingPeriodID, Date: run.PayDate, SourceModule: "PAYROLL", SourceID: run.RunUUID, Memo: fmt.Sprintf("Payroll %s", run.PeriodCode), PostedBy: actorID}
-	for _, group := range groups {
-		companyID := run.CompanyID
-		posting.Lines = append(posting.Lines,
-			journals.PostingLineInput{AccountID: mappings.SalaryExpense, Debit: float64(group.Gross), CompanyID: &companyID, DepartmentID: group.DepartmentID, CostCenterID: group.CostCenterID},
-			journals.PostingLineInput{AccountID: mappings.EmployerBPJSExpense, Debit: float64(group.EmployerBPJS), CompanyID: &companyID, DepartmentID: group.DepartmentID, CostCenterID: group.CostCenterID},
-			journals.PostingLineInput{AccountID: mappings.PayrollPayable, Credit: float64(group.Net + group.OtherDeductions), CompanyID: &companyID, DepartmentID: group.DepartmentID, CostCenterID: group.CostCenterID},
-			journals.PostingLineInput{AccountID: mappings.PPh21Payable, Credit: float64(group.Tax), CompanyID: &companyID, DepartmentID: group.DepartmentID, CostCenterID: group.CostCenterID},
-			journals.PostingLineInput{AccountID: mappings.BPJSPayable, Credit: float64(group.EmployeeBPJS + group.EmployerBPJS), CompanyID: &companyID, DepartmentID: group.DepartmentID, CostCenterID: group.CostCenterID},
-		)
-	}
-	journal, err := s.ledger.PostJournal(ctx, posting)
-	if err != nil {
-		return Run{}, err
-	}
-	lines, err := s.store.MarkPosted(ctx, run.ID, journal.ID)
-	if err != nil {
-		return Run{}, err
-	}
-	run.Status, run.JournalEntryID = StatusPosted, &journal.ID
 	// Payslip rows are the durable outbox. Delivery failures must not turn a
 	// successfully posted run into a failed request; the dispatcher retries them.
 	_ = s.enqueuePayslips(ctx, run.ID, lines)
 	return run, nil
+}
+
+func journalOf(p Posting, actorID int64) journals.PostingInput {
+	company := p.Run.CompanyID
+	input := journals.PostingInput{CompanyID: company, PeriodID: p.PeriodID, Date: p.Run.PayDate, SourceModule: "PAYROLL", SourceID: p.Run.RunUUID, Memo: "Payroll " + p.Run.PeriodCode, PostedBy: actorID}
+	for _, group := range p.Groups {
+		add := func(account int64, debit, credit Money) {
+			if debit != 0 || credit != 0 {
+				input.Lines = append(input.Lines, journals.PostingLineInput{AccountID: account, Debit: float64(debit), Credit: float64(credit), CompanyID: &company, DepartmentID: group.DepartmentID, CostCenterID: group.CostCenterID})
+			}
+		}
+		owed := group.Net + group.OtherDeductions
+		for _, part := range group.Withheld {
+			owed -= part.Amount
+		}
+		add(p.Accounts.SalaryExpense, group.salaries(), 0)
+		add(p.Accounts.EmployerBPJSExpense, group.EmployerBPJS, 0)
+		add(p.Accounts.PayrollPayable, 0, owed)
+		add(p.Accounts.PPh21Payable, 0, group.Tax)
+		add(p.Accounts.BPJSPayable, 0, group.EmployeeBPJS+group.EmployerBPJS)
+		for _, part := range group.Withheld {
+			add(part.AccountID, 0, part.Amount)
+		}
+	}
+	return input
 }
 
 func (s *Service) enqueuePayslips(ctx context.Context, runID int64, lines []RunLine) error {
@@ -184,12 +222,18 @@ func (s *Service) BankCSV(ctx context.Context, runID int64) ([]byte, error) {
 	var output bytes.Buffer
 	writer := csv.NewWriter(&output)
 	_ = writer.Write([]string{"employee_number", "employee_name", "bank_code", "account_number", "account_name", "amount", "currency"})
+	// Whoever has no bank account is paid otherwise; the page of the run names them.
+	written := 0
 	for _, item := range items {
-		if item.BankCode == "" || item.AccountNumber == "" {
-			return nil, ErrConfiguration
+		if item.BankCode == "" || item.AccountNumber == "" || item.Amount <= 0 {
+			continue
 		}
+		written++
 		// The names come from the employees themselves.
 		_ = shared.WriteCSVRow(writer, item.EmployeeNumber, item.EmployeeName, item.BankCode, item.AccountNumber, item.AccountName, strconv.FormatInt(int64(item.Amount), 10), "IDR")
+	}
+	if written == 0 {
+		return nil, ErrConfiguration
 	}
 	writer.Flush()
 	if err = writer.Error(); err != nil {

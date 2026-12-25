@@ -74,6 +74,47 @@ func TestOvertimeTHRNegativeAdjustmentAndRounding(t *testing.T) {
 	require.Equal(t, Money(-1300), Round(-1250, 100))
 }
 
+// TestWhatPaysAndWhatIsTaxed: every day has a first hour of overtime, a component that is not taxable
+// is paid but not taxed, and nobody owes money for having worked.
+func TestWhatPaysAndWhatIsTaxed(t *testing.T) {
+	in := Input{EmployeeID: 1, PTKPCode: "TK/0", BaseSalary: 5000000, OvertimeDays: []int64{60, 60, 90}}
+	result, err := Calculate(in, testRules(), testPolicy())
+	require.NoError(t, err)
+	// 5,000,000 / 173 = 28,901.73 an hour: three first hours at 1.5 and a half at 2.
+	require.Equal(t, Money(158960), result.Overtime)
+	require.Equal(t, result.Gross, result.TaxableGross)
+
+	in.OvertimeDays, in.Allowances, in.NotTaxable = nil, 500000, 500000
+	result, err = Calculate(in, testRules(), testPolicy())
+	require.NoError(t, err)
+	require.Equal(t, []Money{5500000, 5000000, 0}, []Money{result.Gross, result.TaxableGross, result.PPh21}, "taxed, it would cost 0.25%")
+
+	in.OtherDeductions = 20000000
+	_, err = Calculate(in, testRules(), testPolicy())
+	require.ErrorIs(t, err, ErrNothingLeft)
+	require.Contains(t, PeopleError{{"Ayu", err}}.Error(), "Cannot be calculated: Ayu (the deductions exceed the pay)")
+}
+
+// TestARoundedNetPayBalances: the journal costs what is paid out and withheld.
+func TestARoundedNetPayBalances(t *testing.T) {
+	policy := testPolicy()
+	policy.RoundingUnit = 100
+	result, err := Calculate(Input{EmployeeID: 1, PTKPCode: "TK/0", BaseSalary: 14000000, BPJSWage: 14000033, BPJSHealth: true, BPJSEmployment: true}, testRules(), policy)
+	require.NoError(t, err)
+	require.NotEqual(t, result.Gross, result.NetPay+result.EmployeeBPJS+result.PPh21, "the case is one that rounds")
+	entry := journalOf(Posting{Accounts: AccountMappings{1, 2, 3, 4, 5}, Groups: []PostingGroup{{EmployerBPJS: result.EmployerBPJS, EmployeeBPJS: result.EmployeeBPJS, Tax: result.PPh21, Net: result.NetPay,
+		OtherDeductions: 300, Withheld: []Withheld{{AccountID: 6, Amount: 300}}}}}, 1)
+	var debit, credit float64
+	for _, line := range entry.Lines {
+		debit, credit = debit+line.Debit, credit+line.Credit
+		if line.AccountID == 3 {
+			require.InDelta(t, float64(result.NetPay), line.Credit, 0, "what the bank pays")
+		}
+	}
+	require.InDelta(t, debit, credit, 0)
+	require.InDelta(t, 300, entry.Lines[len(entry.Lines)-1].Credit, 0)
+}
+
 func TestOfficialDJPExampleMonthlyTER(t *testing.T) {
 	// PP 58/2023 explanation: K/0, Rp10m monthly gross uses TER A at 2%.
 	rate, ok := FindTERRate("A", 10000000, append(testRules().TER, TERBracket{Category: "A", LowerBound: 9650000, UpperBound: money(10050000), RateBPS: 200}))

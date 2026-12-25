@@ -32,8 +32,9 @@ func (s *storeFake) CreateDraft(context.Context, int64, int64, int64) (Run, erro
 func (s *storeFake) Calculate(context.Context, int64) (Run, error)                 { return s.run, nil }
 func (s *storeFake) GetRun(context.Context, int64) (Run, error)                    { return s.run, nil }
 func (s *storeFake) ListRuns(context.Context, int64) ([]Run, error)                { return []Run{s.run}, nil }
-func (s *storeFake) Submit(_ context.Context, _ int64, submit func(pgx.Tx) (int64, error)) error {
-	id, err := submit(nil)
+func (s *storeFake) Discard(context.Context, int64, int64) error                   { return nil }
+func (s *storeFake) Submit(_ context.Context, _ int64, submit func(pgx.Tx, Run) (int64, error)) error {
+	id, err := submit(nil, s.run)
 	if err != nil {
 		return err
 	}
@@ -46,18 +47,24 @@ func (s *storeFake) ResetRejected(_ context.Context, _ int64, actorID int64, not
 	s.rejectedBy, s.rejectNote = actorID, note
 	return nil
 }
-func (s *storeFake) PostingData(context.Context, int64) (Run, []PostingGroup, AccountMappings, int64, error) {
+func (s *storeFake) Post(_ context.Context, _ int64, journal func(pgx.Tx, Posting) (int64, error)) (Run, []RunLine, error) {
+	if s.run.Status == StatusPosted {
+		return s.run, nil, nil
+	}
+	if s.run.Status != StatusApproval {
+		return Run{}, nil, ErrInvalidState
+	}
 	groups := s.groups
 	if groups == nil {
-		groups = []PostingGroup{{Gross: 10000000, EmployerBPJS: 500000, EmployeeBPJS: 300000, Tax: 200000, OtherDeductions: 100000, Net: 9400000}}
+		groups = []PostingGroup{{EmployerBPJS: 500000, EmployeeBPJS: 300000, Tax: 200000, OtherDeductions: 100000, Net: 9400000}}
 	}
-	return s.run, groups, AccountMappings{1, 2, 3, 4, 5}, 9, nil
-}
-func (s *storeFake) MarkPosted(_ context.Context, _ int64, journal int64) ([]RunLine, error) {
+	entry, err := journal(nil, Posting{Run: s.run, Groups: groups, Accounts: AccountMappings{1, 2, 3, 4, 5}, PeriodID: 9})
+	if err != nil {
+		return Run{}, nil, err
+	}
 	s.posted++
-	s.run.Status = StatusPosted
-	s.run.JournalEntryID = &journal
-	return s.lines, nil
+	s.run.Status, s.run.JournalEntryID = StatusPosted, &entry
+	return s.run, s.lines, nil
 }
 func (s *storeFake) PendingPayslips(context.Context, int64) ([]RunLine, error) { return s.lines, nil }
 func (s *storeFake) Payslip(_ context.Context, _ int64, actorID int64, staff bool) (RunLine, error) {
@@ -74,7 +81,12 @@ func (approvalFake) SubmitTx(context.Context, pgx.Tx, approvals.Submission) (app
 	return approvals.Request{ID: 44}, func(context.Context) {}, nil
 }
 
+func (approvalFake) DecideDocument(context.Context, string, int64, int64, string, string) (approvals.DecisionResult, error) {
+	return approvals.DecisionResult{}, nil
+}
+
 type approvalCapture struct {
+	approvalFake
 	submission approvals.Submission
 }
 
@@ -100,7 +112,7 @@ func (d *deliveryFake) EnqueuePayslip(context.Context, RunLine) error {
 	return nil
 }
 
-func (l *ledgerFake) PostJournal(_ context.Context, in journals.PostingInput) (journals.JournalEntry, error) {
+func (l *ledgerFake) PostJournalInTx(_ context.Context, _ pgx.Tx, in journals.PostingInput) (journals.JournalEntry, error) {
 	l.calls++
 	l.input = in
 	return journals.JournalEntry{ID: 88}, nil
@@ -160,8 +172,8 @@ func TestPayrollJournalBalancesEachDepartmentAndCostCenter(t *testing.T) {
 	store := &storeFake{
 		run: Run{ID: 7, CompanyID: 1, RunUUID: uuid.New(), Status: StatusApproval, PeriodCode: "P", PayDate: time.Now()},
 		groups: []PostingGroup{
-			{DepartmentID: &department1, CostCenterID: &costCenter1, Gross: 10000000, EmployerBPJS: 500000, EmployeeBPJS: 300000, Tax: 200000, OtherDeductions: 100000, Net: 9400000},
-			{DepartmentID: &department2, CostCenterID: &costCenter2, Gross: 6000000, EmployerBPJS: 300000, EmployeeBPJS: 180000, Tax: 120000, OtherDeductions: 50000, Net: 5650000},
+			{DepartmentID: &department1, CostCenterID: &costCenter1, EmployerBPJS: 500000, EmployeeBPJS: 300000, Tax: 200000, OtherDeductions: 100000, Net: 9400000},
+			{DepartmentID: &department2, CostCenterID: &costCenter2, EmployerBPJS: 300000, EmployeeBPJS: 180000, Tax: 120000, OtherDeductions: 50000, Net: 5650000},
 		},
 	}
 	ledger := &ledgerFake{}

@@ -19,17 +19,47 @@ Do not edit an effective rule version. Add a new version and brackets/rates, ret
 
 ## Setup
 
-1. Apply migrations `000046_payroll_engine` and `000047_payroll_review_fixes`.
-2. Add a `COMPANY` rule version and an effective `payroll_company_policies` row for each company. This controls overtime divisor/multipliers, JKK risk class, currency, and rounding unit.
-3. Create payroll periods and effective employee compensation assignments. Bank code, account number, PTKP status, base salary, and BPJS participation are effective-dated with the assignment.
-4. Configure the five `payroll_account_mappings`: `SALARY_EXPENSE`, `EMPLOYER_BPJS_EXPENSE`, `PAYROLL_PAYABLE`, `PPH21_PAYABLE`, and `BPJS_PAYABLE`.
-5. Create a shared approval policy for module `PAYROLL` and grant the payroll RBAC permissions.
+Everything is on `/payroll/settings` (permission `payroll.policy.admin`). `/payroll` says what is still
+missing.
+
+1. **Rules of the company**, from a day on: the hours that the overtime rate divides by, the multipliers
+   of the first hour of a day and of later ones, the JKK risk class and the rounding. New rules end the
+   ones before; the same day corrects them. They cannot change for a pay day whose run was submitted.
+2. **Accounts**: salaries and the employer's BPJS (expense), payroll payable, PPh 21 and BPJS payable.
+3. **Periods**. The next month is proposed. A period is done when its run is posted.
+4. **Additions and deductions**. A flag says whether an addition is taxed, and one whether it is a fixed
+   allowance, which counts for BPJS and THR. A deduction for somebody else, such as a cooperative or a loan,
+   can name its own account; the others stay in payroll payable.
+5. Salaries, PTKP status and bank accounts are on the page of the employee; monthly additions and
+   deductions on `/payroll/recurring`.
+6. An approval policy for the module `PAYROLL`.
+
+## A run
+
+1. `/payroll` makes the run of a period and calculates it. Its page lists everybody, and warns of
+   employees without a salary on the pay day, without a bank account, and with overtime that was
+   approved after the payroll of its month.
+2. While it is a draft, one-off additions and deductions (each with a reason) and the THR can be entered.
+   **Propose for everybody** fills in a month of pay (base salary and fixed allowances) after a year of
+   service and a twelfth for each month before, for those who had none this year. Employees who celebrate
+   another holiday have to be removed.
+3. Submitting calculates once more. If anything has changed since, the new figures are shown and
+   nothing is submitted. It is also refused while an account or an open accounting period is missing.
+4. The approval posts the run: journal, status, payment batch and payslips in one transaction. If it
+   cannot be posted then, the run says so, and **Post** (`payroll.post`) does it later. After a
+   rejection it is a draft again, with the reason.
+5. The bank file has everybody with a bank account.
+
+A posted run cannot be changed or taken back yet; correct it with one-offs in the next period.
+
+Overtime counts by day: each day has a first hour. It is paid on the base salary, and the same on rest
+days and holidays; enter the difference as a one-off where the law asks for more.
 
 ## As-of department and final-period pay
 
 Draft calculation resolves each line's department as of the period `pay_date`: `COALESCE(jh.department_id, e.department_id)`, where `jh` is the `hr_employee_job_history` row valid on that date (latest `valid_from` wins). Employees without a matching history row fall back to the current `hr_employees.department_id`, so existing data behaves as before.
 
-Employee selection is `(e.termination_date IS NULL OR e.termination_date >= p.starts_on) AND (e.status='ACTIVE' OR e.termination_date IS NOT NULL)`. A leaver is therefore paid for the period in which they leave (and any period starting on or before the termination date), is excluded from later periods, and an INACTIVE employee without a termination date stays excluded.
+Employee selection is `(e.termination_date IS NULL OR e.termination_date >= p.starts_on) AND (e.status='ACTIVE' OR e.termination_date IS NOT NULL) AND e.hire_date <= p.ends_on`. A leaver is therefore paid for the period in which they leave (and any period starting on or before the termination date), is excluded from later periods, and an INACTIVE employee without a termination date stays excluded.
 
 Offboarding relies on this rule. Starting an offboarding checklist records `termination_date` and `termination_reason` on the employee and leaves the status ACTIVE. Completing it (on or after the termination date) sets the employee INACTIVE and keeps `termination_date`. The leaver is therefore still paid for the final period, the one that contains the termination date, and is not paid for any period that starts after it. Cancelling the offboarding clears `termination_date` again.
 
@@ -70,11 +100,11 @@ ORDER BY a.company_id, a.id;
 
 ## Lifecycle
 
-`DRAFT → APPROVAL → POSTED` is enforced by conditional updates. Calculation uses repeatable-read isolation and atomically replaces only draft line snapshots. It records base salary, recurring/one-off components, overtime, THR, attendance/approved leave counts, department, PTKP/TER, BPJS, tax, and net pay. Approval rejection returns an unposted run to draft for correction and records its actor and note in `payroll_run_events`. Approval finalization posts it automatically.
+`DRAFT → APPROVAL → POSTED` is enforced by conditional updates. Calculation locks the run and its period, uses the rules that hold on the pay day, and atomically replaces only draft line snapshots. It records base salary, recurring/one-off components, overtime, THR, attendance/approved leave counts, department, PTKP/TER, BPJS, tax, and net pay. Approval rejection returns an unposted run to draft for correction and records its actor and note in `payroll_run_events`. Approval finalization posts it automatically. The audit trail has who created, discarded and changed what.
 
-Posting uses `payroll_runs.run_uuid` as the accounting source ID. Regular run UUIDs are deterministically derived from company and payroll period, while the partial unique index permits only one posted regular run per company/period. Posted lines are never recalculated or deleted; corrections use `ADJUSTMENT` or `REVERSAL` runs and `reversal_of_id`.
+Posting uses `payroll_runs.run_uuid` as the accounting source ID. Regular run UUIDs are deterministically derived from company and payroll period, while the partial unique index permits only one posted regular run per company/period. Posted lines are never recalculated or deleted; `ADJUSTMENT` and `REVERSAL` runs exist in the schema only.
 
-Journal debits salary and employer BPJS expense and credits payroll, PPh 21, and BPJS payables. Lines are grouped by mapped accounting department/cost center. A posted run creates one payment batch; `/payroll/{id}/bank.csv` exports employee bank instructions.
+The journal debits salary and employer BPJS expense and credits payroll, PPh 21 and BPJS payables, and the accounts of deductions. Salary expense is what is paid and withheld, so a rounded net pay balances. Lines are grouped by mapped accounting department/cost center. A posted run creates one payment batch; `/payroll/{id}/bank.csv` exports employee bank instructions.
 
 ## Payslips and access
 

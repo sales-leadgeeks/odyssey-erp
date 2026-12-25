@@ -1,0 +1,49 @@
+{{ define "pages/payroll/recurring.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Komponen gaji bulanan / Monthly pay components{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $form := .Data.Form }}{{ $today := .Data.Today }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Komponen gaji bulanan / Monthly pay components</h1>
+            <p class="page-subtitle">Tunjangan dan potongan yang berlaku setiap bulan bersama gaji karyawan. / Allowances and deductions that hold every month with the salary of an employee.</p>
+        </div>
+        <div class="page-header__actions"><a href="/payroll" class="btn btn--secondary">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--error" role="alert">{{ . }}</div>{{ end }}
+        <section class="card" aria-labelledby="add">
+            <h2 class="card__title" id="add">Tambahkan / Add</h2>
+            {{ if .Data.Components }}
+            <form method="post" action="/payroll/recurring" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="employee">Nomor karyawan / Employee number</label><input class="form-input" id="employee" name="employee" maxlength="100" required value="{{ $form.Get "employee" }}"></div>
+                    <div class="form-group"><label class="form-label" for="component_id">Komponen / Component</label><select class="form-select" id="component_id" name="component_id" required><option value="">—</option>{{ range .Data.Components }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) ($form.Get "component_id") }} selected{{ end }}>{{ .Name }} ({{ if eq .Kind "DEDUCTION" }}−{{ else }}+{{ end }})</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="amount">Jumlah sebulan dalam rupiah / Amount a month in rupiah</label><input class="form-input" id="amount" name="amount" inputmode="numeric" required value="{{ $form.Get "amount" }}"></div>
+                    <div class="form-group"><label class="form-label" for="from">Mulai / From</label><input class="form-input" type="date" id="from" name="from" required value="{{ or ($form.Get "from") $today }}"></div>
+                    <div class="form-group"><label class="form-label" for="until">Sampai, jika sudah pasti / Until, if known</label><input class="form-input" type="date" id="until" name="until" value="{{ $form.Get "until" }}"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Tambahkan / Add</button>
+            </form>
+            {{ else }}<p class="text-muted">Belum ada komponen; buat dahulu di pengaturan penggajian. / There are no components yet; first create them in the payroll settings.</p>{{ end }}
+        </section>
+        <section class="card" aria-labelledby="items">
+            <h2 class="card__title" id="items">Yang berlaku sekarang atau nanti / What holds now or later</h2>
+            <form method="get" action="/payroll/recurring" class="form-grid mt-4" role="search">
+                <div class="form-group"><label class="form-label" for="search">Cari nama atau nomor / Find a name or number</label><input class="form-input" id="search" name="search" maxlength="100" value="{{ .Data.Search }}"></div>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Cari / Find</button></div>
+            </form>
+            {{ if .Data.More }}<p class="text-muted">Hanya 500 baris pertama; persempit pencarian. / Only the first 500 rows; narrow the search.</p>{{ end }}
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="items">
+                <thead><tr><th>Karyawan / Employee</th><th>Komponen / Component</th><th class="text-right">Jumlah (Rp) / Amount (Rp)</th><th>Mulai / From</th><th>Sampai / Until</th><th>Akhiri / End</th></tr></thead>
+                <tbody>{{ range .Data.Items }}<tr>
+                    <td><span>{{ .Name }}</span> <span class="text-muted">{{ .Number }}</span></td><td>{{ .Component }}</td><td class="text-right">{{ if eq .Kind "DEDUCTION" }}−{{ end }}{{ formatQuantity .Amount }}</td>
+                    <td>{{ .From.Format "02 Jan 2006" }}</td><td>{{ with .Until }}{{ .Format "02 Jan 2006" }}{{ else }}—{{ end }}</td>
+                    <td><form method="post" action="/payroll/recurring/{{ .ID }}/end" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" type="date" name="last_day" required aria-label="Hari terakhir / Last day"><button type="submit" class="btn btn--secondary btn--sm">Akhiri / End</button></form></td>
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Tidak ada / None</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

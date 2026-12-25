@@ -199,7 +199,10 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Q-14 | MRP: draft signature not stale after approval (`internal/mrp/canonical_snapshot.go:204`), inactive policies unmarked, `approver_roles` default (000118) | todo |
 | Q-15 | MRP pages: scripts blocked by CSP and missing CSRF header, JSON tags missing, split query fails (`internal/mrp/handler.go:466`), scheduler breaks after a completed operation (`scheduling.go:62`), quality inputs discarded behind 202, gates read tables nothing writes | todo |
 | Q-16 | MRP planning: one uncovered demand aborts the run, open orders ignored, future-dated BOM supersedes at once, dependencies need consecutive sequences, exception actions only mark RESOLVED | todo |
-| Q-17 | Payroll: run stuck in APPROVAL, no UI or service for periods, policies, mappings; annual PPh 21 reconciliation unwired | todo |
+| Q-17 | Payroll: run stuck in APPROVAL, no UI or service for periods, policies, mappings | done with the commit of this row: `TestPayrollFromNothing`, `TestPayrollIsPostedAsAWhole`, `TestPayrollIsForThoseWhoMay` |
+| Q-27 | High: annual PPh 21 reconciliation is unwired, so December and the last month of a leaver are withheld by TER (`internal/payroll/annual.go`). Rules of the year as reviewed data, opening figures, refusal without rules (plan in `.autopilot/plans/payroll.md`, part 2) | todo |
+| Q-28 | A posted run cannot be paid out in the ledger or reversed (plan, part 3) | todo |
+| Q-29 | Overtime on rest days and holidays has multipliers of its own; there are two only. Overtime that is approved after the run of its month is only shown | todo |
 | Q-18 | Users: no edit, deactivate, reset or role change; no role-permission page | done: `/access/users`, `/access/roles` |
 | Q-19 | Mock pages: home, `/documents/workspace`, `/wms/operations`, `/projects/gantt`, `/cmms/dashboard`, `/qms/dashboard`, `/mrp/quality` | todo |
 | Q-20 | Stock-card and GRN PDFs always empty (`report/sample.go:225,261`) | done with the commit of this row: `TestPrintedStockCardAndReceipt` |

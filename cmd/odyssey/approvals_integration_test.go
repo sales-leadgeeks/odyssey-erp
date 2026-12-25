@@ -467,18 +467,12 @@ func TestADelegateCountsForWhomTheyStandInToday(t *testing.T) {
 // calculated and submitted again. Repeating the rejection, or an approval of the
 // figures before, must not move it.
 func TestAnOldPayrollDecisionDoesNotTouchNewFigures(t *testing.T) {
-	f := newApprovalSuite(t, "full")
-	boss := f.user("boss", f.company, "approvals.inbox")
-	f.user("clerk", f.company, "payroll.view", "payroll.process")
-	f.exec(`INSERT INTO approval_policies(name,module,company_id,created_by) VALUES('pay','PAYROLL',$1,$2)`, f.company, f.buyer)
-	f.exec(`INSERT INTO approval_policy_steps(policy_id,step_order,name,approver_user_id) SELECT id,1,'one',$2 FROM approval_policies WHERE company_id=$1 AND module='PAYROLL'`, f.company, boss)
-	employee := f.id(`INSERT INTO hr_employees(company_id,employee_number,name,email,hire_date) VALUES($1,'E1','Ayu',$2,DATE '2025-01-01') RETURNING id`, f.company, f.email("ayu"))
-	policy := f.id(`INSERT INTO payroll_company_policies(rule_version_id,company_id,effective_from) SELECT id,$1,DATE '2026-01-01' FROM payroll_rule_versions WHERE rule_type='TAX' ORDER BY id LIMIT 1 RETURNING id`, f.company)
-	period := f.id(`INSERT INTO payroll_periods(company_id,code,starts_on,ends_on,pay_date) VALUES($1,'2026-07',DATE '2026-07-01',DATE '2026-07-31',DATE '2026-07-31') RETURNING id`, f.company)
-	run := f.id(`INSERT INTO payroll_runs(run_uuid,company_id,period_id,tax_rule_version_id,bpjs_rule_version_id,company_policy_id,created_by)
-		SELECT gen_random_uuid(),$1,$2,(SELECT id FROM payroll_rule_versions WHERE rule_type='TAX' ORDER BY id LIMIT 1),(SELECT id FROM payroll_rule_versions WHERE rule_type='BPJS' ORDER BY id LIMIT 1),$3,$4 RETURNING id`, f.company, period, policy, f.buyer)
-	f.exec(`INSERT INTO payroll_run_lines(run_id,employee_id,ptkp_code,ter_category,base_salary,gross,net_pay,breakdown) VALUES($1,$2,'TK/0','A',10000000,10000000,9000000,'{}'::jsonb)`, run, employee)
-	clerk, c := f.signIn("clerk"), f.signIn("boss")
+	f := newPayrollSuite(t)
+	f.setUp()
+	f.employee("E1", "Ayu", f.pay.AddDate(-3, 0, 0), 10_000_000)
+	f.press("/payroll", url.Values{"period_id": {fmt.Sprint(f.id(`SELECT id FROM payroll_periods WHERE company_id=$1`, f.company))}})
+	run, _ := f.run()
+	clerk, c := f.c, f.boss
 	submit := func() int64 {
 		before := f.id(`SELECT COALESCE(MAX(id),0) FROM approval_requests`)
 		for range 2 { // pressed twice

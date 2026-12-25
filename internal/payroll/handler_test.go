@@ -17,7 +17,7 @@ func TestPayslipConcealsLookupFailureAndAllowsNilRBACService(t *testing.T) {
 	route.URLParams.Add("id", "99")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, route))
 
-	handler := NewHandler(nil, NewService(&storeFake{payslipErr: ErrUnauthorized}, nil, nil, nil), nil, nil, nil, rbac.Middleware{})
+	handler := NewHandler(nil, NewService(&storeFake{payslipErr: ErrUnauthorized}, nil, nil, nil), nil, nil, nil, nil, rbac.Middleware{})
 	response := httptest.NewRecorder()
 	handler.payslip(response, req)
 	require.Equal(t, http.StatusNotFound, response.Code)

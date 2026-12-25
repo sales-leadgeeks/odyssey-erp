@@ -46,6 +46,9 @@ func createPeriod(ctx context.Context, db txBeginner, in CreatePeriodInput) (int
 		return 0, fmt.Errorf("begin create period: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err = tx.Exec(ctx, `SELECT 1 FROM companies WHERE id=$1 FOR NO KEY UPDATE`, in.CompanyID); err != nil {
+		return 0, fmt.Errorf("lock company: %w", err)
+	}
 	var one int
 	err = tx.QueryRow(ctx, `SELECT 1 FROM payroll_periods WHERE company_id=$1 AND starts_on<=$3 AND ends_on>=$2 LIMIT 1`,
 		in.CompanyID, in.StartsOn, in.EndsOn).Scan(&one)

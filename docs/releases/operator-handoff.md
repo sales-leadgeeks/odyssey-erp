@@ -80,6 +80,12 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
   `/finance/ap/matching-policies` and enter new ones if a person has to look (decision 75).
 - Tolerances start at zero, and somebody else accepts differences. A company with one person in
   payables needs a second one (decision 76).
+- Payroll needs its settings before the first run (`/payroll/settings`), and the review of a payroll or
+  legal adviser: the rates in `payroll_rule_versions` come with their sources and are not certified,
+  overtime is paid on the base salary with the same multipliers on every day, the holiday allowance is
+  a month of base salary and fixed allowances, and PPh 21 is by TER in every month, also in December
+  (decisions 90 and 91). Runs that earlier releases calculated paid overtime with one first hour a
+  month; compare them if there was overtime on more than one day.
 - Sales at the till are reported in total only for a company that says so in its tax identity; the
   tax adviser has to agree that it may (decision 89).
 - Tax is withheld from suppliers with the payment, on the amount without VAT, and at the exchange

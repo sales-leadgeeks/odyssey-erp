@@ -47,15 +47,15 @@ func TestPayrollMigrationMakesPostedRunsAndLinesImmutable(t *testing.T) {
 }
 
 func TestPayrollDraftSelectionRequiresReviewedRulesAndLatestEffectiveVersion(t *testing.T) {
-	data, err := os.ReadFile("../internal/payroll/repository.go")
+	data, err := os.ReadFile("../internal/payroll/calculate.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	content := string(data)
 	for _, want := range []string{
 		"reviewed_at IS NOT NULL",
-		"effective_from <= (SELECT pay_date FROM p)",
-		"effective_to IS NULL OR effective_to >= (SELECT pay_date FROM p)",
+		"effective_from<=$2::date",
+		"effective_to IS NULL OR effective_to>=$2::date",
 		"ORDER BY effective_from DESC LIMIT 1",
 	} {
 		if !strings.Contains(content, want) {
@@ -65,14 +65,14 @@ func TestPayrollDraftSelectionRequiresReviewedRulesAndLatestEffectiveVersion(t *
 }
 
 func TestPayrollDraftUsesAsOfDepartmentAndFinalPeriodFilter(t *testing.T) {
-	data, err := os.ReadFile("../internal/payroll/repository.go")
+	data, err := os.ReadFile("../internal/payroll/calculate.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	content := string(data)
 	for _, want := range []string{
 		"hr_employee_job_history",
-		"COALESCE(jh.department_id, e.department_id)",
+		"COALESCE(jh.department_id,e.department_id)",
 		"(e.termination_date IS NULL OR e.termination_date >= p.starts_on) AND (e.status='ACTIVE' OR e.termination_date IS NOT NULL)",
 	} {
 		if !strings.Contains(content, want) {
@@ -82,7 +82,7 @@ func TestPayrollDraftUsesAsOfDepartmentAndFinalPeriodFilter(t *testing.T) {
 }
 
 func TestPayrollDraftReadsHROvertimeAndExactLeaveDays(t *testing.T) {
-	data, err := os.ReadFile("../internal/payroll/repository.go")
+	data, err := os.ReadFile("../internal/payroll/calculate.go")
 	if err != nil {
 		t.Fatal(err)
 	}

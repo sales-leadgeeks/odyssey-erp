@@ -20,6 +20,7 @@ func TestCreatePeriodRejectsOverlap(t *testing.T) {
 	require.NoError(t, err)
 	in := periodInput()
 	mock.ExpectBegin()
+	mock.ExpectExec(`FROM companies WHERE id=\$1 FOR NO KEY UPDATE`).WithArgs(in.CompanyID).WillReturnResult(pgxmock.NewResult("SELECT", 1))
 	mock.ExpectQuery(`SELECT 1 FROM payroll_periods`).WithArgs(in.CompanyID, in.StartsOn, in.EndsOn).
 		WillReturnRows(pgxmock.NewRows([]string{"?column?"}).AddRow(1))
 	mock.ExpectRollback()
@@ -33,6 +34,7 @@ func TestCreatePeriodInsertsWhenFree(t *testing.T) {
 	require.NoError(t, err)
 	in := periodInput()
 	mock.ExpectBegin()
+	mock.ExpectExec(`FROM companies WHERE id=\$1 FOR NO KEY UPDATE`).WithArgs(in.CompanyID).WillReturnResult(pgxmock.NewResult("SELECT", 1))
 	mock.ExpectQuery(`SELECT 1 FROM payroll_periods`).WithArgs(in.CompanyID, in.StartsOn, in.EndsOn).WillReturnError(pgx.ErrNoRows)
 	mock.ExpectQuery(`INSERT INTO payroll_periods`).WithArgs(in.CompanyID, in.Code, in.StartsOn, in.EndsOn, in.PayDate).
 		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(int64(7)))

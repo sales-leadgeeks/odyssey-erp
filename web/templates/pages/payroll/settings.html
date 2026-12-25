@@ -1,0 +1,101 @@
+{{ define "pages/payroll/settings.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Pengaturan penggajian / Payroll settings{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $form := .Data.Form }}{{ $s := .Data.Settings }}{{ $accounts := .Data.Accounts }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Pengaturan penggajian / Payroll settings</h1>
+            <p class="page-subtitle">Yang dibutuhkan sebelum penggajian pertama. / What the first payroll needs.</p>
+        </div>
+        <div class="page-header__actions"><a href="/payroll" class="btn btn--secondary">Penggajian / Payroll</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--error" role="alert">{{ . }}</div>{{ end }}
+
+        <section class="card" aria-labelledby="rules">
+            <h2 class="card__title" id="rules">Aturan perusahaan / Rules of the company</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="rules">
+                <thead><tr><th>Berlaku / Holds</th><th class="text-right">Pembagi upah lembur, jam / Overtime divisor, hours</th><th class="text-right">Jam pertama / First hour</th><th class="text-right">Jam berikutnya / Later hours</th><th>Risiko JKK / JKK risk</th><th class="text-right">Pembulatan (Rp) / Rounding (Rp)</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $s.Policies }}<tr><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td><td class="text-right">{{ .OvertimeDivisor }}</td><td class="text-right">× {{ .First }}</td><td class="text-right">× {{ .Later }}</td><td>{{ .RiskClass }}</td><td class="text-right">{{ .RoundingUnit }}</td>
+                    <td>{{ if not .Used }}<form method="post" action="/payroll/settings/policies/{{ .ID }}/remove" class="inline-form" data-confirm="Hapus aturan ini? / Remove these rules?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus / Remove</button></form>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="7" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            <form method="post" action="/payroll/settings/policies" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="policy_from">Berlaku mulai / Holds from</label><input class="form-input" type="date" id="policy_from" name="policy_from" required value="{{ $form.Get "policy_from" }}"></div>
+                    <div class="form-group"><label class="form-label" for="divisor">Pembagi upah lembur, jam sebulan / Overtime divisor, hours a month</label><input class="form-input" id="divisor" name="divisor" inputmode="numeric" required value="{{ $form.Get "divisor" }}"></div>
+                    <div class="form-group"><label class="form-label" for="first_hour">Pengali jam pertama setiap hari / Multiplier of the first hour each day</label><input class="form-input" id="first_hour" name="first_hour" inputmode="decimal" required value="{{ $form.Get "first_hour" }}"></div>
+                    <div class="form-group"><label class="form-label" for="later_hours">Pengali jam berikutnya / Multiplier of later hours</label><input class="form-input" id="later_hours" name="later_hours" inputmode="decimal" required value="{{ $form.Get "later_hours" }}"></div>
+                    <div class="form-group"><label class="form-label" for="risk_class">Kelas risiko JKK / JKK risk class</label><select class="form-select" id="risk_class" name="risk_class" required><option value="">—</option>{{ range $s.RiskClasses }}<option{{ if eq . ($form.Get "risk_class") }} selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="rounding">Bulatkan ke rupiah / Round to rupiah</label><input class="form-input" id="rounding" name="rounding" inputmode="numeric" required value="{{ or ($form.Get "rounding") "1" }}"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+        </section>
+
+        <section class="card" aria-labelledby="accounts">
+            <h2 class="card__title" id="accounts">Akun / Accounts</h2>
+            <form method="post" action="/payroll/settings/accounts" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">{{ range $s.Accounts }}{{ $now := .AccountID }}{{ $of := .Of }}
+                    <div class="form-group"><label class="form-label" for="{{ .Field }}">{{ .Label }}</label><select class="form-select" id="{{ .Field }}" name="{{ .Field }}" required><option value="">—</option>{{ range $accounts }}{{ if eq .Type $of }}<option value="{{ .ID }}"{{ if eq .ID $now }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}{{ end }}</select></div>{{ end }}
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+        </section>
+
+        <section class="card" aria-labelledby="periods">
+            <h2 class="card__title" id="periods">Periode / Periods</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="periods">
+                <thead><tr><th>Kode / Code</th><th>Dari / From</th><th>Sampai / To</th><th>Hari pembayaran / Pay day</th><th>Status</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $s.Periods }}<tr><td>{{ if .RunID }}<a href="/payroll/{{ .RunID }}">{{ .Code }}</a>{{ else }}{{ .Code }}{{ end }}</td><td>{{ .From.Format "02 Jan 2006" }}</td><td>{{ .Until.Format "02 Jan 2006" }}</td><td>{{ .PayDay.Format "02 Jan 2006" }}</td><td>{{ if .Open }}Terbuka / Open{{ else }}Selesai / Done{{ end }}</td>
+                    <td>{{ if and .Open (not .RunID) (not .Used) }}<form method="post" action="/payroll/settings/periods/{{ .ID }}/remove" class="inline-form" data-confirm="Hapus periode ini? / Remove this period?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus / Remove</button></form>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            <form method="post" action="/payroll/settings/periods" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="period_code">Kode / Code</label><input class="form-input" id="period_code" name="period_code" maxlength="20" required value="{{ or ($form.Get "period_code") $s.Next.Code }}"></div>
+                    <div class="form-group"><label class="form-label" for="starts_on">Dari / From</label><input class="form-input" type="date" id="starts_on" name="starts_on" required value="{{ or ($form.Get "starts_on") ($s.Next.From.Format "2006-01-02") }}"></div>
+                    <div class="form-group"><label class="form-label" for="ends_on">Sampai / To</label><input class="form-input" type="date" id="ends_on" name="ends_on" required value="{{ or ($form.Get "ends_on") ($s.Next.Until.Format "2006-01-02") }}"></div>
+                    <div class="form-group"><label class="form-label" for="pay_date">Hari pembayaran / Pay day</label><input class="form-input" type="date" id="pay_date" name="pay_date" required value="{{ or ($form.Get "pay_date") ($s.Next.PayDay.Format "2006-01-02") }}"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Buka periode / Open the period</button>
+            </form>
+        </section>
+
+        <section class="card" aria-labelledby="components">
+            <h2 class="card__title" id="components">Tambahan dan potongan / Additions and deductions</h2>
+            <p class="text-muted">Kode yang sudah ada mengubah komponen itu. Potongan untuk pihak lain, misalnya koperasi, dapat memakai akun utangnya sendiri; tanpa akun, potongan tinggal di utang gaji. / A code that exists changes that component. A deduction for somebody else, such as a cooperative, can use a payable account of its own; without one it stays in payroll payable.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="components">
+                <thead><tr><th>Kode / Code</th><th>Nama / Name</th><th>Jenis / Kind</th><th>PPh 21</th><th>BPJS, THR</th><th>Akun / Account</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $s.Components }}<tr><td>{{ .Code }}</td><td>{{ .Name }}</td><td>{{ if eq .Kind "DEDUCTION" }}Potongan / Deduction{{ else }}Tambahan / Addition{{ end }}</td><td>{{ if .Taxable }}Ya / Yes{{ else }}—{{ end }}</td><td>{{ if .BPJSBase }}Ya / Yes{{ else }}—{{ end }}</td><td>{{ or .Account "—" }}</td>
+                    <td>{{ if .Active }}<form method="post" action="/payroll/settings/components/{{ .ID }}/retire" class="inline-form" data-confirm="Jangan tawarkan lagi? Yang sudah memakainya tetap berjalan. / Offer it no more? What uses it goes on."><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hentikan / Retire</button></form>{{ else }}<span class="badge badge--neutral">Tidak ditawarkan / Not offered</span>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="7" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            <form method="post" action="/payroll/settings/components" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="code">Kode / Code</label><input class="form-input" id="code" name="code" maxlength="30" required value="{{ $form.Get "code" }}"></div>
+                    <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" maxlength="100" required value="{{ $form.Get "name" }}"></div>
+                    <div class="form-group"><label class="form-label" for="kind">Jenis / Kind</label><select class="form-select" id="kind" name="kind" required><option value="EARNING">Tambahan / Addition</option><option value="DEDUCTION"{{ if eq ($form.Get "kind") "DEDUCTION" }} selected{{ end }}>Potongan / Deduction</option></select></div>
+                    <div class="form-group"><label class="form-label" for="account_id">Akun untuk potongan / Account for a deduction</label><select class="form-select" id="account_id" name="account_id"><option value="">Utang gaji / Payroll payable</option>{{ range $accounts }}{{ if ne .Type "EXPENSE" }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) ($form.Get "account_id") }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}{{ end }}</select></div>
+                </div>
+                <label class="check mt-4"><input class="check__input" type="checkbox" name="taxable" value="1"{{ if or ($form.Get "taxable") (not ($form.Get "code")) }} checked{{ end }}><span>Tambahan ini dikenai PPh 21 / This addition is subject to PPh 21</span></label>
+                <label class="check mt-4"><input class="check__input" type="checkbox" name="bpjs_base" value="1"{{ if $form.Get "bpjs_base" }} checked{{ end }}><span>Tunjangan tetap: dihitung untuk BPJS dan THR / A fixed allowance: counts for BPJS and the holiday allowance</span></label>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+        </section>
+
+        <section class="card" aria-labelledby="rates">
+            <h2 class="card__title" id="rates">Tarif yang berlaku untuk semua perusahaan / Rates that hold for all companies</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="rates">
+                <thead><tr><th>Versi / Version</th><th>Sumber / Source</th><th>Berlaku / Holds</th></tr></thead>
+                <tbody>{{ range $s.Rules }}<tr><td>{{ .Code }}</td><td><a href="{{ .URL }}" rel="noopener noreferrer" target="_blank">{{ .Source }}</a></td><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td></tr>{{ else }}<tr><td colspan="3" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

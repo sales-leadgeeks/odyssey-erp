@@ -14,6 +14,9 @@ const (
 	StatusDraft    = "DRAFT"
 	StatusApproval = "APPROVAL"
 	StatusPosted   = "POSTED"
+
+	KindEarning   = "EARNING"
+	KindDeduction = "DEDUCTION"
 )
 
 type Run struct {
@@ -46,9 +49,37 @@ type AccountMappings struct {
 	SalaryExpense, EmployerBPJSExpense, PayrollPayable, PPh21Payable, BPJSPayable int64
 }
 
+// PostingGroup is what a run costs a department.
 type PostingGroup struct {
-	DepartmentID, CostCenterID                                   *int64
-	Gross, EmployerBPJS, EmployeeBPJS, Tax, OtherDeductions, Net Money
+	DepartmentID, CostCenterID                            *int64
+	EmployerBPJS, EmployeeBPJS, Tax, OtherDeductions, Net Money
+	// Withheld is the part of the other deductions that has an account of its own.
+	Withheld []Withheld
+}
+
+// Withheld is an amount that was deducted for somebody else.
+type Withheld struct {
+	AccountID int64
+	Amount    Money
+}
+
+// salaries is the cost of a group without what the employer pays to BPJS. It is what is paid
+// and withheld: a net pay that is rounded costs what is paid.
+func (g PostingGroup) salaries() Money { return g.Net + g.OtherDeductions + g.EmployeeBPJS + g.Tax }
+
+// Posting is what the journal of a run is made from.
+type Posting struct {
+	Run      Run
+	Groups   []PostingGroup
+	Accounts AccountMappings
+	PeriodID int64
+}
+
+func (p Posting) total() (sum Money) {
+	for _, g := range p.Groups {
+		sum += g.salaries() + g.EmployerBPJS
+	}
+	return sum
 }
 
 type Store interface {
@@ -58,10 +89,12 @@ type Store interface {
 	ListRuns(context.Context, int64) ([]Run, error)
 	// Submit moves a draft run on together with the request that submit makes on
 	// the same transaction.
-	Submit(ctx context.Context, runID int64, submit func(pgx.Tx) (requestID int64, err error)) error
+	Submit(ctx context.Context, runID int64, submit func(pgx.Tx, Run) (requestID int64, err error)) error
+	Discard(ctx context.Context, runID, actorID int64) error
 	ResetRejected(context.Context, int64, int64, string) error
-	PostingData(context.Context, int64) (Run, []PostingGroup, AccountMappings, int64, error)
-	MarkPosted(context.Context, int64, int64) ([]RunLine, error)
+	// Post posts an approved run with the journal that is made on the same transaction. A
+	// run that is posted already is returned without its payslips.
+	Post(ctx context.Context, runID int64, journal func(pgx.Tx, Posting) (entryID int64, err error)) (Run, []RunLine, error)
 	PendingPayslips(context.Context, int64) ([]RunLine, error)
 	Payslip(context.Context, int64, int64, bool) (RunLine, error)
 	PaymentInstructions(context.Context, int64) ([]PaymentInstruction, error)
@@ -69,10 +102,11 @@ type Store interface {
 
 type ApprovalEngine interface {
 	SubmitTx(context.Context, pgx.Tx, approvals.Submission) (approvals.Request, func(context.Context), error)
+	DecideDocument(ctx context.Context, module string, documentID, actorID int64, decision, note string) (approvals.DecisionResult, error)
 }
 
 type JournalPoster interface {
-	PostJournal(context.Context, journals.PostingInput) (journals.JournalEntry, error)
+	PostJournalInTx(context.Context, pgx.Tx, journals.PostingInput) (journals.JournalEntry, error)
 }
 
 type PayslipDelivery interface {

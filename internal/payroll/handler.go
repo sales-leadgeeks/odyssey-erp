@@ -14,35 +14,51 @@ import (
 type Handler struct {
 	logger    *slog.Logger
 	service   *Service
+	repo      *Repository
 	processor *PayslipProcessor
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
 }
 
-func NewHandler(logger *slog.Logger, service *Service, processor *PayslipProcessor, templates *view.Engine, csrf *shared.CSRFManager, middleware rbac.Middleware) *Handler {
-	return &Handler{logger: logger, service: service, processor: processor, templates: templates, csrf: csrf, rbac: middleware}
+// NewHandler serves payroll. The pages read and change what a run is made from through repo.
+func NewHandler(logger *slog.Logger, service *Service, repo *Repository, processor *PayslipProcessor, templates *view.Engine, csrf *shared.CSRFManager, middleware rbac.Middleware) *Handler {
+	return &Handler{logger: logger, service: service, repo: repo, processor: processor, templates: templates, csrf: csrf, rbac: middleware}
 }
 
+// MountRoutes registers payroll.
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermPayrollView, shared.PermPayrollProcess))
 		r.Get("/", h.list)
+		r.Get("/{id}", func(w http.ResponseWriter, r *http.Request) { h.run(w, r, nil) })
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermPayrollProcess))
 		r.Post("/", h.create)
-		r.Post("/{id}/calculate", h.calculate)
-		r.Post("/{id}/submit", h.submit)
+		r.Post("/{id}/calculate", h.act("Penggajian dihitung / The payroll was calculated", func(r *http.Request, _, _, id int64) error {
+			_, err := h.service.Calculate(r.Context(), id)
+			return err
+		}))
+		r.Post("/{id}/submit", h.act("Penggajian diajukan untuk disetujui / The payroll was submitted for approval", func(r *http.Request, _, user, id int64) error {
+			_, err := h.service.Submit(r.Context(), id, user)
+			return err
+		}))
+		r.Post("/{id}/discard", h.discard)
+		h.mountInputs(r)
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermPayrollPost))
 		r.Get("/{id}/bank.csv", h.bankCSV)
+		r.Post("/{id}/post", h.act("Penggajian dibukukan / The payroll was posted", func(r *http.Request, _, user, id int64) error {
+			return h.service.Finish(r.Context(), id, user)
+		}))
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermPayrollPayslipOwn, shared.PermPayrollPayslipManager, shared.PermPayrollView))
 		r.Get("/payslips/{id}.pdf", h.payslip)
 	})
+	h.mountSettings(r)
 }
 
 func payrollUserID(r *http.Request) int64 {
@@ -62,27 +78,6 @@ func payrollCompanyID(r *http.Request) int64 {
 	return id
 }
 
-func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
-	items, err := h.service.Runs(r.Context(), payrollCompanyID(r))
-	s := shared.SessionFromContext(r.Context())
-	token, _ := h.csrf.EnsureToken(r.Context(), s)
-	_ = h.templates.Render(w, "pages/payroll/runs.html", view.TemplateData{Title: "Payroll", CurrentPath: r.URL.Path, CSRFToken: token, Flash: s.PopFlash(), Data: map[string]any{"Runs": items, "Error": err}})
-}
-func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
-	period, _ := strconv.ParseInt(r.FormValue("period_id"), 10, 64)
-	_, err := h.service.CreateDraft(r.Context(), payrollCompanyID(r), period, payrollUserID(r))
-	h.redirect(w, r, err, "Payroll draft created")
-}
-func (h *Handler) calculate(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	_, err := h.service.Calculate(r.Context(), id)
-	h.redirect(w, r, err, "Payroll calculated")
-}
-func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	_, err := h.service.Submit(r.Context(), id, payrollUserID(r))
-	h.redirect(w, r, err, "Payroll submitted for approval")
-}
 func (h *Handler) bankCSV(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	data, err := h.service.BankCSV(r.Context(), id)
@@ -120,18 +115,4 @@ func (h *Handler) payslip(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", "inline; filename=payslip.pdf")
 	_, _ = w.Write(pdf)
-}
-func (h *Handler) redirect(w http.ResponseWriter, r *http.Request, err error, success string) {
-	s := shared.SessionFromContext(r.Context())
-	if err != nil {
-		// UserSafeMessage hides unknown errors from the user; keep the cause in
-		// the log so "An unexpected error occurred" is diagnosable.
-		if h.logger != nil {
-			h.logger.Error("payroll action failed", slog.String("path", r.URL.Path), slog.Any("error", err))
-		}
-		s.AddFlash(shared.FlashMessage{Kind: "error", Message: shared.UserSafeMessage(err)})
-	} else {
-		s.AddFlash(shared.FlashMessage{Kind: "success", Message: success})
-	}
-	http.Redirect(w, r, "/payroll", http.StatusSeeOther)
 }

@@ -28,15 +28,17 @@ func TestPayrollEligibleEmployeeSQL(t *testing.T) {
 	}
 	defer conn.Close(ctx)
 
-	// period starts 2026-05-01
+	// the period is May 2026
 	rows := `(VALUES
-	  ('active',                NULL::date,       'ACTIVE'),
-	  ('leaver this period',    DATE '2026-05-20', 'INACTIVE'),
-	  ('leaver last period',    DATE '2026-04-30', 'INACTIVE'),
-	  ('offboarded, not rehired', DATE '2026-03-31', 'INACTIVE'),
-	  ('rehired (termination cleared)', NULL::date, 'ACTIVE'),
-	  ('never active',          NULL::date,       'INACTIVE')
-	) e(label, termination_date, status) CROSS JOIN (SELECT DATE '2026-05-01' AS starts_on) p`
+	  ('active',                NULL::date,       'ACTIVE', DATE '2025-01-01'),
+	  ('hired on the last day', NULL::date,       'ACTIVE', DATE '2026-05-31'),
+	  ('hired after the period', NULL::date,      'ACTIVE', DATE '2026-06-01'),
+	  ('leaver this period',    DATE '2026-05-20', 'INACTIVE', DATE '2025-01-01'),
+	  ('leaver last period',    DATE '2026-04-30', 'INACTIVE', DATE '2025-01-01'),
+	  ('offboarded, not rehired', DATE '2026-03-31', 'INACTIVE', DATE '2025-01-01'),
+	  ('rehired (termination cleared)', NULL::date, 'ACTIVE', DATE '2025-01-01'),
+	  ('never active',          NULL::date,       'INACTIVE', DATE '2025-01-01')
+	) e(label, termination_date, status, hire_date) CROSS JOIN (SELECT DATE '2026-05-01' AS starts_on, DATE '2026-05-31' AS ends_on) p`
 	r, err := conn.Query(ctx, `SELECT e.label FROM `+rows+` WHERE `+payrollEligibleEmployeeSQL+` ORDER BY e.label`)
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +47,7 @@ func TestPayrollEligibleEmployeeSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"active", "leaver this period", "rehired (termination cleared)"}
+	want := []string{"active", "hired on the last day", "leaver this period", "rehired (termination cleared)"}
 	if len(got) != len(want) {
 		t.Fatalf("eligible=%v want %v", got, want)
 	}

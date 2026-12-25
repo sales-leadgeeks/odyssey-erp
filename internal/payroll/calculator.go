@@ -10,6 +10,8 @@ import (
 var (
 	ErrInvalidInput = errors.New("payroll: invalid calculation input")
 	ErrMissingRule  = errors.New("payroll: required rule is missing")
+	// ErrNothingLeft refuses to deduct more than somebody earns.
+	ErrNothingLeft = errors.New("payroll: deductions exceed the pay")
 )
 
 // Money is an integer number of rupiah. Payroll never uses binary floating point.
@@ -52,12 +54,25 @@ type Input struct {
 	PTKPCode                     string
 	BaseSalary, Allowances, THR  Money
 	Adjustments, OtherDeductions Money
-	BPJSWage                     Money
-	OvertimeMinutes              int64
-	AttendanceDays, LeaveDays    int64
+	// NotTaxable is the part of allowances and adjustments that is not taxed.
+	NotTaxable Money
+	BPJSWage   Money
+	// OvertimeDays are the minutes of overtime of each day: every day has a first hour.
+	OvertimeDays []int64
+	// Items are what allowances, adjustments and deductions consist of.
+	Items                     []Item
+	AttendanceDays, LeaveDays int64
 	// LeaveDaysExact is the unrounded approved leave total (e.g. "1.5"); informational only.
 	LeaveDaysExact             string
 	BPJSHealth, BPJSEmployment bool
+}
+
+// Item is an addition to somebody's pay or a deduction from it.
+type Item struct {
+	ComponentID      int64
+	Code, Name, Kind string
+	OneOff           bool
+	Amount           Money
 }
 
 type Contribution struct {
@@ -78,25 +93,26 @@ type Result struct {
 	OtherDeductions, NetPay               Money
 	TERRateBPS                            int64
 	Contributions                         []Contribution
+	Items                                 []Item
 	AttendanceDays, LeaveDays             int64
 	LeaveDaysExact                        string
 }
 
 func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
 	category := rules.PTKPCategory[in.PTKPCode]
-	if in.EmployeeID <= 0 || in.BaseSalary < 0 || in.Allowances < 0 || in.THR < 0 || in.OtherDeductions < 0 || in.OvertimeMinutes < 0 || in.BPJSWage < 0 || policy.OvertimeDivisor <= 0 || policy.RoundingUnit <= 0 {
+	if in.EmployeeID <= 0 || in.BaseSalary < 0 || in.Allowances < 0 || in.THR < 0 || in.OtherDeductions < 0 || in.BPJSWage < 0 || in.NotTaxable < 0 || policy.OvertimeDivisor <= 0 || policy.RoundingUnit <= 0 {
 		return Result{}, ErrInvalidInput
 	}
 	ptkpAnnual := rules.PTKPAnnual[in.PTKPCode]
 	if category == "" || ptkpAnnual <= 0 || rules.TaxVersionID <= 0 || rules.BPJSVersionID <= 0 || policy.VersionID <= 0 {
 		return Result{}, ErrMissingRule
 	}
-	overtime := OvertimePay(in.BaseSalary, in.OvertimeMinutes, policy)
+	overtime := overtimePay(in.BaseSalary, in.OvertimeDays, policy)
 	gross := Round(in.BaseSalary+in.Allowances+overtime+in.THR+in.Adjustments, policy.RoundingUnit)
 	if gross < 0 {
 		return Result{}, ErrInvalidInput
 	}
-	result := Result{EmployeeID: in.EmployeeID, TaxVersionID: rules.TaxVersionID, BPJSVersionID: rules.BPJSVersionID, PolicyID: policy.VersionID, PTKPCode: in.PTKPCode, PTKPAnnual: ptkpAnnual, TERCategory: category, BaseSalary: in.BaseSalary, Allowances: in.Allowances, Overtime: overtime, THR: in.THR, Adjustments: in.Adjustments, Gross: gross, OtherDeductions: in.OtherDeductions, AttendanceDays: in.AttendanceDays, LeaveDays: in.LeaveDays, LeaveDaysExact: in.LeaveDaysExact}
+	result := Result{EmployeeID: in.EmployeeID, TaxVersionID: rules.TaxVersionID, BPJSVersionID: rules.BPJSVersionID, PolicyID: policy.VersionID, PTKPCode: in.PTKPCode, PTKPAnnual: ptkpAnnual, TERCategory: category, BaseSalary: in.BaseSalary, Allowances: in.Allowances, Overtime: overtime, THR: in.THR, Adjustments: in.Adjustments, Gross: gross, OtherDeductions: in.OtherDeductions, AttendanceDays: in.AttendanceDays, LeaveDays: in.LeaveDays, LeaveDaysExact: in.LeaveDaysExact, Items: in.Items}
 	taxableEmployer := Money(0)
 	for _, rule := range rules.BPJS {
 		if rule.Program == "HEALTH" && !in.BPJSHealth || rule.Program != "HEALTH" && !in.BPJSEmployment {
@@ -117,13 +133,16 @@ func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
 		}
 		result.Contributions = append(result.Contributions, contribution)
 	}
-	result.TaxableGross = gross + taxableEmployer
+	result.TaxableGross = max(gross-in.NotTaxable, 0) + taxableEmployer
 	result.TERRateBPS, _ = FindTERRate(category, result.TaxableGross, rules.TER)
 	if result.TERRateBPS < 0 {
 		return Result{}, ErrMissingRule
 	}
 	result.PPh21 = Percent(result.TaxableGross, result.TERRateBPS)
 	result.NetPay = Round(gross-result.EmployeeBPJS-result.PPh21-in.OtherDeductions, policy.RoundingUnit)
+	if result.NetPay < 0 {
+		return Result{}, ErrNothingLeft
+	}
 	return result, nil
 }
 
@@ -140,15 +159,22 @@ func FindTERRate(category string, gross Money, brackets []TERBracket) (int64, bo
 	return -1, false
 }
 
+// OvertimePay is the pay for the overtime of one day.
 func OvertimePay(base Money, minutes int64, policy Policy) Money {
-	if minutes <= 0 || base <= 0 || policy.OvertimeDivisor <= 0 {
+	return overtimePay(base, []int64{minutes}, policy)
+}
+
+func overtimePay(base Money, days []int64, policy Policy) Money {
+	if base <= 0 || policy.OvertimeDivisor <= 0 {
 		return 0
 	}
-	first := minutes
-	if first > 60 {
-		first = 60
+	var first, rest int64
+	for _, minutes := range days {
+		if minutes > 0 {
+			first += min(minutes, 60)
+			rest += max(minutes-60, 0)
+		}
 	}
-	rest := minutes - first
 	// Combine before division to retain sub-hour precision, then round once.
 	numerator := int64(base) * (first*policy.FirstHourMultiplierBPS + rest*policy.SubsequentHourMultiplierBPS)
 	denominator := policy.OvertimeDivisor * 60 * 10000

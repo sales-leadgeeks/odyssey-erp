@@ -4320,6 +4320,8 @@ type PayrollComponent struct {
 	BpjsBase  bool               `json:"bpjs_base"`
 	Recurring bool               `json:"recurring"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	IsActive  bool               `json:"is_active"`
+	AccountID pgtype.Int8        `json:"account_id"`
 }
 
 type PayrollOvertime struct {
@@ -4421,6 +4423,7 @@ type PayrollRunDeduction struct {
 	Name         string         `json:"name"`
 	Amount       pgtype.Numeric `json:"amount"`
 	EmployeePaid bool           `json:"employee_paid"`
+	ComponentID  pgtype.Int8    `json:"component_id"`
 }
 
 type PayrollRunEvent struct {

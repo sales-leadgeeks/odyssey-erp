@@ -127,6 +127,13 @@ func numberOf(v any) float64 {
 		f, _ := shared.ParseAmount(n.String())
 		return f
 	}
+	// A type of its own that is a number, such as an amount in rupiah.
+	switch n := reflect.ValueOf(v); {
+	case n.CanInt():
+		return float64(n.Int())
+	case n.CanFloat():
+		return n.Float()
+	}
 	return 0
 }
 
