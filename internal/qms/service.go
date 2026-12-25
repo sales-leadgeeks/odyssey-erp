@@ -1167,7 +1167,7 @@ func (s *Service) ReleaseQualityHold(ctx context.Context, id, companyID, actorID
 	if err := s.repo.ReleaseQualityHold(ctx, id, companyID, actorID); err != nil {
 		return err
 	}
-	s.record(ctx, actorID, AuditEntityHold, "release", id, nil)
+	s.record(ctx, actorID, AuditEntityHold, "release", id, map[string]any{"company_id": companyID})
 	return nil
 }
 

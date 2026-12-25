@@ -13,10 +13,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/ap"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
 	"github.com/odyssey-erp/odyssey-erp/internal/hr/employees"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 )
@@ -25,7 +28,7 @@ import (
 func TestARecordConcernsTheCompanyOfItsDocument(t *testing.T) {
 	f := newHTTPSuiteFor(t, "full")
 	here, _, supplier := f.company("A")
-	there, customer, _ := f.company("B")
+	there, customer, vendor := f.company("B")
 	user, c := f.everything("approver", here, there)
 	company := func(entity, action string, id any) string {
 		return f.text(`SELECT COALESCE(MAX(company_id::text),'none')||' of '||COUNT(*) FROM audit_logs WHERE entity=$1 AND action=$2 AND entity_id=$3`, entity, action, fmt.Sprint(id))
@@ -64,6 +67,19 @@ func TestARecordConcernsTheCompanyOfItsDocument(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, concerns(there), company("hr_employee", employees.ActionEmployeeJobChanged, moved))
 
+		hold := f.id(`INSERT INTO qms_holds(company_id,reference_module,reference_id,reason,created_by) VALUES($1,'mrp',1,'x',$2) RETURNING id`, there, user)
+		quality := qms.NewService(qms.NewRepository(f.pool))
+		quality.SetAuditLogger(audit)
+		require.NoError(t, quality.ReleaseQualityHold(t.Context(), hold, there, user))
+		require.Equal(t, concerns(there), company(qms.AuditEntityHold, "release", hold))
+
+		bill := f.id(`INSERT INTO ap_invoices(number,supplier_id,company_id,currency,subtotal,total,status,due_at) VALUES($1,$2,$3,'IDR',10,10,'DRAFT',NOW()) RETURNING id`, "JOB"+f.suffix, vendor, there)
+		f.exec(`INSERT INTO ap_matching_runs(ap_invoice_id,status,invoice_total,action_recommended) VALUES($1,'MATCHED',10,'POST')`, bill)
+		payables := ap.NewService(ap.NewRepository(f.pool), nil)
+		payables.SetAuditLogger(audit)
+		require.NoError(t, payables.PostAPInvoice(t.Context(), ap.PostAPInvoiceInput{InvoiceID: bill, CompanyID: there, PostedBy: user}))
+		require.Equal(t, concerns(there), company("ap_invoice", "post", bill))
+
 		invoice := f.id(`INSERT INTO ar_invoices(number,customer_id,currency,subtotal,total,status,due_at) VALUES($1,$2,'IDR',10,10,'POSTED',NOW()) RETURNING id`, "ON"+f.suffix, customer)
 		receivables := ar.NewService(ar.NewRepository(f.pool))
 		receivables.SetAuditLogger(audit)
@@ -79,6 +95,12 @@ func TestARecordConcernsTheCompanyOfItsDocument(t *testing.T) {
 			Lines: []procurement.RFQLineInput{{ProductID: f.product(here, "RFQ"), Quantity: "1"}}, SupplierIDs: []int64{supplier}})
 		require.NoError(t, err)
 		require.Equal(t, concerns(here), company("procurement_rfq", "RFQ_CREATE", created.ID), "it named nobody, and was not stored")
+		f.exec(`UPDATE rfqs SET status='ISSUED' WHERE id=$1`, created.ID)
+		line := f.id(`SELECT id FROM rfq_lines WHERE rfq_id=$1`, created.ID)
+		bid, err := sourcing.CreateBid(shared.WithAuditCompany(t.Context(), here), procurement.CreateBidInput{RFQID: created.ID, SupplierID: supplier, CompanyID: here, CreatedBy: user, Currency: "IDR", FXRate: "1", FXRateDate: time.Now(),
+			Lines: []procurement.BidLineInput{{RFQLineID: line, Quantity: "1", UnitPrice: accountingmoney.Must("5", 2), TaxAmount: accountingmoney.Must("0", 2), FreightAmount: accountingmoney.Must("0", 2)}}})
+		require.NoError(t, err)
+		require.Equal(t, concerns(here), company("procurement_rfq", "RFQ_BID_CREATE", bid))
 	})
 
 	t.Run("roles and portals", func(t *testing.T) {
@@ -92,6 +114,11 @@ func TestARecordConcernsTheCompanyOfItsDocument(t *testing.T) {
 		f.exec(`INSERT INTO portal_users(company_id,user_id,portal_type,customer_id) VALUES($1,$2,'CUSTOMER',$3)`, there, visitor, customer)
 		require.NoError(t, shared.RecordAudit(t.Context(), f.pool, shared.AuditLog{ActorID: visitor, Action: "signed_in", Entity: signin.AuditEntity, EntityID: fmt.Sprint(visitor)}))
 		require.Equal(t, concerns(there), company(signin.AuditEntity, "signed_in", visitor))
+		// Somebody who works in one company and is a customer of another is staff of the first.
+		clerk := f.user("clerk", here)
+		f.exec(`INSERT INTO portal_users(company_id,user_id,portal_type,customer_id) VALUES($1,$2,'CUSTOMER',$3)`, there, clerk, customer)
+		require.NoError(t, shared.RecordAudit(t.Context(), f.pool, shared.AuditLog{ActorID: clerk, Action: "signed_in", Entity: signin.AuditEntity, EntityID: fmt.Sprint(clerk)}))
+		require.Equal(t, concerns(here), company(signin.AuditEntity, "signed_in", clerk))
 	})
 
 	t.Run("of earlier releases", func(t *testing.T) {
@@ -105,7 +132,7 @@ func TestARecordConcernsTheCompanyOfItsDocument(t *testing.T) {
 			"qms_ncr":            ncr,
 			"cmms_asset":         asset,
 			"cmms_meter_reading": f.id(`INSERT INTO meter_readings(asset_id,reading_type,value,reading_date,entered_by) VALUES($1,'HOURS',1,CURRENT_DATE,$2) RETURNING id`, asset, user),
-			"hr_expense_claim":   987654321, // it was deleted
+			"hr_expense_claim":   f.id(`SELECT nextval('hr_expense_claims_id_seq')`), // it was deleted
 		}
 		for entity, id := range records {
 			f.exec(`INSERT INTO audit_logs(actor_id,action,entity,entity_id,meta) VALUES($1,'before 000178',$2,$3,'{}')`, user, entity, fmt.Sprint(id))

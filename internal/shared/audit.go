@@ -98,10 +98,10 @@ func RecordAudit(ctx context.Context, db interface {
 		return err
 	}
 	// What happens to the sign-in of an account concerns the company in which its user
-	// works, or whose portal it is, if it is a single one.
+	// works, if it is a single one, or whose portal it is if they work in none.
 	_, err = db.Exec(ctx, `INSERT INTO audit_logs (actor_id, action, entity, entity_id, meta, occurred_at, company_id)
 		VALUES ($1, $2, $3, $4, $5, COALESCE($6, NOW()), CASE WHEN $3::text = 'account_security'
-			THEN (SELECT MIN(w.company_id) FROM (SELECT user_id, company_id FROM rbac_user_role_assignments UNION SELECT user_id, company_id FROM portal_users) w WHERE w.user_id = $1::bigint HAVING COUNT(DISTINCT w.company_id) = 1)
+			THEN (SELECT MIN(w.company_id) FROM (SELECT user_id, company_id FROM rbac_user_role_assignments UNION SELECT p.user_id, p.company_id FROM portal_users p WHERE NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments r WHERE r.user_id = p.user_id)) w WHERE w.user_id = $1::bigint HAVING COUNT(DISTINCT w.company_id) = 1)
 			ELSE $7::bigint END)`, log.ActorID, log.Action, log.Entity, log.EntityID, meta, auditTimeArg(log.At), log.company(ctx))
 	return err
 }

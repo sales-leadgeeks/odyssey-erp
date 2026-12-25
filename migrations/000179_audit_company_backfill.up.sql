@@ -20,7 +20,7 @@ FROM companies c
 WHERE a.company_id IS NULL AND a.meta->>'company_id' = c.id::text;
 
 UPDATE audit_logs a SET company_id = w.company
-FROM (SELECT user_id, MIN(company_id) AS company FROM (SELECT user_id, company_id FROM rbac_user_role_assignments UNION SELECT user_id, company_id FROM portal_users) u GROUP BY user_id HAVING COUNT(DISTINCT company_id) = 1) w
+FROM (SELECT user_id, MIN(company_id) AS company FROM (SELECT user_id, company_id FROM rbac_user_role_assignments UNION SELECT p.user_id, p.company_id FROM portal_users p WHERE NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments r WHERE r.user_id = p.user_id)) u GROUP BY user_id HAVING COUNT(DISTINCT company_id) = 1) w
 WHERE a.company_id IS NULL AND a.entity = 'account_security' AND a.actor_id = w.user_id;
 
 UPDATE audit_logs a SET company_id = d.company
@@ -62,6 +62,7 @@ FROM (
     UNION ALL SELECT 'cmms_predictive_model', id, company_id FROM cmms_predictive_models
     UNION ALL SELECT 'cmms_predictive_alert', id, company_id FROM cmms_predictive_alerts
     UNION ALL SELECT 'transfer_order', id, company_id FROM transfer_orders
+    UNION ALL SELECT 'fixed_asset', id, company_id FROM fixed_assets
     UNION ALL SELECT 'hr_leave_request', r.id, e.company_id FROM hr_leave_requests r JOIN hr_employees e ON e.id = r.employee_id
     UNION ALL SELECT 'qms_ncr_disposition', d.id, n.company_id FROM ncr_dispositions d JOIN ncrs n ON n.id = d.ncr_id
     UNION ALL SELECT 'qms_audit_finding', f.id, a.company_id FROM audit_findings f JOIN audits a ON a.id = f.audit_id
