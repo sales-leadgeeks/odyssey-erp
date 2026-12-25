@@ -301,12 +301,28 @@ func (h *Handler) recurring(w http.ResponseWriter, r *http.Request, problem erro
 func (h *Handler) settings(w http.ResponseWriter, r *http.Request, problem error) {
 	settings, err := h.repo.Settings(r.Context(), payrollCompanyID(r))
 	accounts, err2 := h.repo.AccountChoices(r.Context(), payrollCompanyID(r))
-	if err := errors.Join(err, err2); err != nil {
+	annual, err3 := h.repo.AnnualRules(r.Context(), payrollCompanyID(r))
+	if err := errors.Join(err, err2, err3); err != nil {
 		h.logger.Error("payroll settings", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 		return
 	}
-	h.render(w, r, "settings", "Pengaturan penggajian / Payroll settings", map[string]any{"Settings": settings, "Accounts": accounts}, problem)
+	h.render(w, r, "settings", "Pengaturan penggajian / Payroll settings", map[string]any{"Settings": settings, "Accounts": accounts, "Annual": annual, "User": payrollUserID(r), "Lines": annualLines(r)}, problem)
+}
+
+// annualLines are the rows for the brackets of the tax of a year, with what was typed.
+func annualLines(r *http.Request) [][2]string {
+	lines := make([][2]string, 6)
+	limits, rates := r.PostForm["upper"], r.PostForm["rate"]
+	for i := range lines {
+		if i < len(limits) {
+			lines[i][0] = limits[i]
+		}
+		if i < len(rates) {
+			lines[i][1] = rates[i]
+		}
+	}
+	return lines
 }
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, page, title string, data map[string]any, problem error) {

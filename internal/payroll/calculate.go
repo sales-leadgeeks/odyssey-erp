@@ -25,6 +25,11 @@ const salaryOnPayDay = `(SELECT * FROM payroll_compensation_assignments ca WHERE
 const overtimeOfPeriod = `(SELECT o.worked_on,o.minutes FROM payroll_overtime o WHERE o.employee_id=e.id AND o.period_id=p.id AND o.approved_by IS NOT NULL
 	UNION ALL SELECT h.worked_on,h.minutes FROM hr_overtime_requests h WHERE h.employee_id=e.id AND h.status='APPROVED' AND h.worked_on BETWEEN p.starts_on AND p.ends_on)`
 
+// expectedMonths counts the months of the tax year in which employee e should have been paid by
+// the pay day of period p. Whoever is hired in March and always paid in the month after has a first
+// pay in April.
+const expectedMonths = `GREATEST(1,EXTRACT(MONTH FROM p.pay_date)-GREATEST(1,(EXTRACT(YEAR FROM e.hire_date)-EXTRACT(YEAR FROM p.ends_on))*12+EXTRACT(MONTH FROM e.hire_date)-EXTRACT(MONTH FROM p.ends_on)+EXTRACT(MONTH FROM p.pay_date))+1)::int`
+
 type rowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
@@ -81,6 +86,9 @@ type draftRow struct {
 	THR            Money
 	AttendanceDays int64
 	LeaveDays      string
+	Leaves         bool // nothing is paid after this period
+	// ExpectedMonths are the months of the tax year that they should have been paid for by now.
+	ExpectedMonths int
 }
 
 type draftItem struct {
@@ -122,7 +130,9 @@ func calculate(ctx context.Context, tx pgx.Tx, runID int64) error {
 		COALESCE((SELECT ARRAY_AGG(d.minutes ORDER BY d.worked_on) FROM (SELECT x.worked_on,SUM(x.minutes)::bigint AS minutes FROM `+overtimeOfPeriod+` x GROUP BY x.worked_on) d),'{}'),
 		COALESCE((SELECT amount FROM payroll_thr t WHERE t.employee_id=e.id AND t.period_id=p.id),0)::bigint,
 		COALESCE((SELECT COUNT(*) FROM hr_attendance a WHERE a.employee_id=e.id AND a.attendance_date BETWEEN p.starts_on AND p.ends_on AND a.status='PRESENT'),0)::bigint,
-		COALESCE((SELECT SUM(lr.days) FROM hr_leave_requests lr WHERE lr.employee_id=e.id AND lr.status='APPROVED' AND lr.start_date<=p.ends_on AND lr.end_date>=p.starts_on),0)::numeric::text
+		COALESCE((SELECT SUM(lr.days) FROM hr_leave_requests lr WHERE lr.employee_id=e.id AND lr.status='APPROVED' AND lr.start_date<=p.ends_on AND lr.end_date>=p.starts_on),0)::numeric::text,
+		COALESCE(e.termination_date<=p.ends_on,FALSE),
+		`+expectedMonths+`
 	FROM payroll_runs pr JOIN payroll_periods p ON p.id=pr.period_id JOIN hr_employees e ON e.company_id=pr.company_id AND `+payrollEligibleEmployeeSQL+`
 	LEFT JOIN LATERAL (SELECT department_id FROM hr_employee_job_history jh WHERE jh.employee_id=e.id AND jh.valid_from<=p.pay_date AND (jh.valid_to IS NULL OR jh.valid_to>=p.pay_date) ORDER BY jh.valid_from DESC LIMIT 1) jh ON TRUE
 	JOIN LATERAL `+salaryOnPayDay+` c ON TRUE
@@ -141,10 +151,20 @@ func calculate(ctx context.Context, tx pgx.Tx, runID int64) error {
 	if err != nil {
 		return err
 	}
+	var last []draftRow
+	for _, d := range drafts {
+		if lastTaxPeriod(d, run.PayDate) {
+			last = append(last, d)
+		}
+	}
+	annual, err := loadAnnual(ctx, tx, run, last)
+	if err != nil {
+		return err
+	}
 	var problems PeopleError
 	for _, d := range drafts {
-		result, err := payOf(d, items[d.EmployeeID], rules, policy)
-		if errors.Is(err, ErrNothingLeft) || errors.Is(err, ErrMissingRule) || errors.Is(err, ErrInvalidInput) {
+		result, err := payOf(d, items[d.EmployeeID], annual[d.EmployeeID], rules, policy)
+		if errors.Is(err, ErrMonthsMissing) || errors.Is(err, ErrNothingLeft) || errors.Is(err, ErrMissingRule) || errors.Is(err, ErrInvalidInput) {
 			problems = append(problems, PersonProblem{Name: d.Name, Err: err})
 			continue
 		}
@@ -189,13 +209,13 @@ func draftItems(ctx context.Context, tx pgx.Tx, runID int64) (map[int64][]draftI
 	return items, err
 }
 
-func payOf(d draftRow, items []draftItem, rules Rules, policy Policy) (Result, error) {
+func payOf(d draftRow, items []draftItem, annual *AnnualBasis, rules Rules, policy Policy) (Result, error) {
 	leaveDays, leaveDaysExact, err := normalizeLeaveDays(d.LeaveDays)
 	if err != nil {
 		return Result{}, err
 	}
 	in := Input{EmployeeID: d.EmployeeID, PTKPCode: d.PTKP, BaseSalary: d.Base, THR: d.THR, BPJSWage: d.Base, OvertimeDays: d.OvertimeDays,
-		BPJSHealth: d.Health, BPJSEmployment: d.Employment, AttendanceDays: d.AttendanceDays, LeaveDays: leaveDays, LeaveDaysExact: leaveDaysExact}
+		BPJSHealth: d.Health, BPJSEmployment: d.Employment, AttendanceDays: d.AttendanceDays, LeaveDays: leaveDays, LeaveDaysExact: leaveDaysExact, Annual: annual}
 	for _, item := range items {
 		in.Items = append(in.Items, Item{ComponentID: item.ComponentID, Code: item.Code, Name: item.Name, Kind: item.Kind, OneOff: item.OneOff, Amount: item.Amount})
 		if item.Kind == KindDeduction {
@@ -256,6 +276,8 @@ func (e PeopleError) Error() string {
 			reason = [2]string{"potongan melebihi upah", "the deductions exceed the pay"}
 		case errors.Is(p.Err, ErrMissingRule):
 			reason = [2]string{"status PTKP atau tarif tidak dikenal", "unknown PTKP status or rate"}
+		case errors.Is(p.Err, ErrMonthsMissing):
+			reason = [2]string{"angka pajak beberapa bulan tahun ini belum ada; isi angka awal di halaman pajak setahun", "tax figures of some months of this year are missing; enter opening figures on the page of the annual tax"}
 		}
 		id, en = append(id, p.Name+" ("+reason[0]+")"), append(en, p.Name+" ("+reason[1]+")")
 	}

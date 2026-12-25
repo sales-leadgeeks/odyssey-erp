@@ -57,7 +57,7 @@
                 <tbody>{{ range $r.Lines }}<tr>
                     <td><span>{{ .Name }}</span> <span class="text-muted">{{ .Number }}</span></td><td>{{ or .Department "—" }}</td>
                     <td class="text-right">{{ formatQuantity .Base }}</td><td class="text-right">{{ formatQuantity .Allowances }}</td><td class="text-right">{{ formatQuantity .Overtime }}</td><td class="text-right">{{ formatQuantity .THR }}</td><td class="text-right">{{ formatQuantity .Adjustments }}</td><td class="text-right">{{ formatQuantity .Gross }}</td>
-                    <td class="text-right">{{ formatQuantity .BPJS }}</td><td class="text-right">{{ formatQuantity .Tax }}</td><td class="text-right">{{ formatQuantity .Deducted }}</td><td class="text-right"><strong>{{ formatQuantity .Net }}</strong></td>
+                    <td class="text-right">{{ formatQuantity .BPJS }}</td><td class="text-right"><span>{{ formatQuantity .Tax }}</span>{{ if .Annual }} <span class="badge badge--neutral">Setahun / Year</span>{{ end }}</td><td class="text-right">{{ formatQuantity .Deducted }}</td><td class="text-right"><strong>{{ formatQuantity .Net }}</strong></td>
                     {{ if eq $r.Status "POSTED" }}<td>{{ if .PayslipID }}<a href="/payroll/payslips/{{ .PayslipID }}.pdf">PDF</a> {{ if .Sent }}<span class="badge badge--success">Terkirim / Sent</span>{{ else }}<span class="badge badge--neutral">Belum terkirim / Not sent</span>{{ end }}{{ end }}</td>{{ end }}
                 </tr>{{ else }}<tr><td colspan="13" class="table-empty">{{ if .Data.Search }}Tidak ditemukan / Not found{{ else }}Belum dihitung / Not calculated yet{{ end }}</td></tr>{{ end }}</tbody>
             </table></div>

@@ -24,7 +24,7 @@ type payrollSuite struct {
 	*approvalSuite
 	c, boss  *sweepClient
 	accounts map[string]int64
-	pay      time.Time // the pay day, the last of this month
+	pay      time.Time // the pay day, the last of a month before November: this one if it is
 }
 
 func newPayrollSuite(t *testing.T) *payrollSuite {
@@ -38,8 +38,14 @@ func newPayrollSuite(t *testing.T) *payrollSuite {
 		f.accounts[name] = f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,$1,$2::account_type,$3) RETURNING id`, name+f.suffix[len(f.suffix)-9:], kind, f.company)
 	}
 	today := shared.BusinessToday()
-	f.pay = time.Date(today.Year(), today.Month()+1, 0, 0, 0, 0, 0, time.UTC)
+	f.pay = time.Date(today.Year(), min(today.Month(), time.October)+1, 0, 0, 0, 0, 0, time.UTC)
+	f.books(f.pay)
 	return f
+}
+
+// books opens the accounting period of a month.
+func (f *payrollSuite) books(day time.Time) {
+	f.exec(`INSERT INTO periods(code,start_date,end_date,status) SELECT 'PAY-'||TO_CHAR($1::date,'YYYY-MM'),DATE_TRUNC('month',$1::date),DATE_TRUNC('month',$1::date)+INTERVAL '1 month'-INTERVAL '1 day','OPEN' WHERE NOT EXISTS (SELECT 1 FROM periods WHERE $1::date BETWEEN start_date AND end_date)`, day)
 }
 
 // employee hires somebody with a salary since the first of last year.
@@ -249,11 +255,13 @@ func TestPayrollIsForThoseWhoMay(t *testing.T) {
 	f := newPayrollSuite(t)
 	f.setUp()
 	meal, _ := f.components()
-	f.employee("E1", "Ayu", f.pay.AddDate(-3, 0, 0), 8_000_000)
+	ayu := f.employee("E1", "Ayu", f.pay.AddDate(-3, 0, 0), 8_000_000)
 	f.press("/payroll", url.Values{"period_id": {fmt.Sprint(f.id(`SELECT id FROM payroll_periods WHERE company_id=$1`, f.company))}})
 	_, path := f.run()
 	f.press("/payroll/recurring", url.Values{"employee": {"E1"}, "component_id": {fmt.Sprint(meal)}, "amount": {"500000"}, "from": {"2026-01-01"}})
 	recurring := f.id(`SELECT MAX(id) FROM payroll_recurring_components WHERE component_id=$1`, meal)
+
+	f.press("/payroll/tax/openings", url.Values{"year": {"2026"}, "employee": {"E1"}, "months": {"2"}, "gross": {"16000000"}, "pension": {"480000"}, "withheld": {"0"}, "opening_source": {"x"}})
 
 	f.user("reader", f.company, "payroll.view")
 	f.user("clerk", f.company, "payroll.view", "payroll.process")
@@ -272,7 +280,94 @@ func TestPayrollIsForThoseWhoMay(t *testing.T) {
 		require.Equal(t, who.change, who.c.do(http.MethodPost, path+"/adjustments", one, nil).Code, name)
 		require.Equal(t, who.set, who.c.do(http.MethodGet, "/payroll/settings", nil, nil).Code, name)
 		require.Equal(t, who.foreign, who.c.do(http.MethodPost, fmt.Sprintf("/payroll/recurring/%d/end", recurring), url.Values{"last_day": {f.pay.Format(time.DateOnly)}}, nil).Code, name)
+		require.Equal(t, who.foreign, who.c.do(http.MethodPost, fmt.Sprintf("/payroll/tax/openings/%d/remove", ayu), url.Values{"year": {"2026"}}, nil).Code, name)
 	}
-	require.NotContains(t, stranger.do(http.MethodGet, "/payroll/recurring", nil, nil).Body.String(), "Ayu")
+	for _, page := range []string{"/payroll/recurring", "/payroll/tax?year=2026", "/payroll/tax.csv?year=2026"} {
+		require.NotContains(t, stranger.do(http.MethodGet, page, nil, nil).Body.String(), "Ayu", page)
+	}
 	require.NotContains(t, stranger.do(http.MethodGet, "/payroll", nil, nil).Body.String(), f.pay.Format("2006-01"))
+}
+
+// TestTheTaxOfTheYearIsSettled: in December, or when somebody leaves, the tax is that of the year less
+// what was withheld. It needs reviewed rules and the figures of every month, and can come back.
+func TestTheTaxOfTheYearIsSettled(t *testing.T) {
+	f := newPayrollSuite(t)
+	f.pay = time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
+	f.setUp()
+	first := f.pay.AddDate(0, 0, 1)
+	for month := range 2 {
+		from := first.AddDate(0, month, 0)
+		last := from.AddDate(0, 1, -1)
+		f.press("/payroll/settings/periods", url.Values{"period_code": {from.Format("2006-01")}, "starts_on": {from.Format(time.DateOnly)}, "ends_on": {last.Format(time.DateOnly)}, "pay_date": {last.Format(time.DateOnly)}})
+	}
+	long := time.Date(2023, 2, 1, 0, 0, 0, 0, time.UTC)
+	f.employee("E1", "Ayu", long, 10_000_000)
+	f.employee("E2", "Budi", time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC), 8_000_000)
+	cici := f.employee("E3", "Cici", long, 10_000_000)
+	f.exec(`UPDATE hr_employees SET termination_date=DATE '2026-11-20' WHERE id=$1`, cici)
+	calculate := func(code string) (int64, string) {
+		period := f.id(`SELECT id FROM payroll_periods WHERE company_id=$1 AND code=$2`, f.company, code)
+		f.books(f.pay)
+		_, page := f.c.tell("/payroll", url.Values{"period_id": {fmt.Sprint(period)}})
+		require.Contains(t, page, "Penggajian")
+		return f.run()
+	}
+	post := func(run int64, path string) {
+		f.press(path+"/submit", nil)
+		f.decide(f.boss, f.id(`SELECT approval_request_id FROM payroll_runs WHERE id=$1`, run), "approve")
+		require.Equal(t, "POSTED", f.text(`SELECT status FROM payroll_runs WHERE id=$1`, run))
+	}
+
+	run, path := calculate("2026-10")
+	// 10,000,000 with 484,000 from the employer is taxed at 2.5%, 8,387,200 at 1.5%.
+	require.Equal(t, "10000000 0 0 0 10000000 400000 262100 0 9337900", f.pays(run, "E1"))
+	require.Equal(t, "8000000 0 0 0 8000000 320000 125808 0 7554192", f.pays(run, "E2"))
+	post(run, path)
+
+	// Cici leaves in November: rules and figures are missing.
+	f.pay = time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	run, path = calculate("2026-11")
+	f.refused(path+"/calculate", nil, "first enter the rules for the annual PPh 21")
+	rules := url.Values{"from_year": {"2026"}, "job_expense": {"5"}, "job_expense_cap": {"500000"}, "tax_rounding": {"1000"}, "source": {"UU 7/2021, PMK 168/2023"}, "upper": {"60000000", "250000000", "500000000", "5000000000"}, "rate": {"5", "15", "25", "30"}}
+	f.refused("/payroll/settings/annual-rules", rules, "one last bracket without a limit")
+	rules["upper"], rules["rate"] = append(rules["upper"], ""), append(rules["rate"], "35")
+	f.press("/payroll/settings/annual-rules", rules)
+	rule := f.id(`SELECT id FROM payroll_annual_tax_rules WHERE company_id=$1`, f.company)
+	f.refused(path+"/calculate", nil, "first enter the rules for the annual PPh 21")
+	f.refused(fmt.Sprintf("/payroll/settings/annual-rules/%d/review", rule), nil, "Somebody else has to review")
+	f.user("second", f.company, "payroll.policy.admin")
+	second := f.signIn("second")
+	require.Contains(t, second.do(http.MethodGet, "/payroll/settings", nil, nil).Body.String(), "≤ Rp 60.000.000")
+	require.Equal(t, http.StatusSeeOther, second.do(http.MethodPost, fmt.Sprintf("/payroll/settings/annual-rules/%d/review", rule), nil, nil).Code)
+	f.refused(path+"/calculate", nil, "Cici (tax figures of some months of this year are missing")
+	opening := url.Values{"year": {"2026"}, "employee": {"E3"}, "months": {"9"}, "gross": {"94356000"}, "pension": {"2700000"}, "withheld": {"2358900"}, "opening_source": {"Januari-September, sistem lama"}}
+	f.press("/payroll/tax/openings", opening)
+	f.press(path+"/calculate", nil)
+	// Eleven months of 10,484,000 are 115,324,000. Less 5,500,000 of job expense, 3,300,000 of
+	// contributions and 54,000,000 leaves 52,524,000, which owes 2,626,200; 2,621,000 was withheld.
+	require.Equal(t, "10000000 0 0 0 10000000 400000 5200 0 9594800", f.pays(run, "E3"))
+	require.Equal(t, "10000000 0 0 0 10000000 400000 262100 0 9337900", f.pays(run, "E1"), "Ayu stays")
+	post(run, path)
+
+	// December for the others. Budi earned less than what is free of tax and gets all of it back.
+	f.pay = time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	opening.Set("employee", "E1")
+	f.press("/payroll/tax/openings", opening)
+	run, path = calculate("2026-12")
+	// 125,808,000 less 6,000,000, 3,600,000 and 54,000,000 is 62,208,000: 3,000,000 and 15% of
+	// 2,208,000; 2,883,100 was withheld.
+	require.Equal(t, "10000000 0 0 0 10000000 400000 448100 0 9151900", f.pays(run, "E1"))
+	require.Equal(t, "8000000 0 0 0 8000000 320000 -251616 0 7931616", f.pays(run, "E2"))
+	require.Empty(t, f.text(`SELECT COALESCE(MAX(e.name),'') FROM payroll_run_lines l JOIN hr_employees e ON e.id=l.employee_id WHERE l.run_id=$1 AND e.employee_number='E3'`, run))
+	post(run, path)
+	f.refused("/payroll/tax/openings", opening, "was settled in a payroll that was submitted")
+	f.refused(fmt.Sprintf("/payroll/settings/annual-rules/%d/delete", rule), nil, "was calculated with these rules")
+
+	page := f.c.do(http.MethodGet, "/payroll/tax?year=2026", nil, nil).Body.String()
+	require.Contains(t, page, "3.331.200")
+	csv := f.c.do(http.MethodGet, "/payroll/tax.csv?year=2026", nil, nil).Body.String()
+	require.Contains(t, csv, "E1,Ayu,,TK/0,12,125808000,3600000,6000000,116208000,54000000,62208000,3331200,3331200,true\n")
+	require.Contains(t, csv, "E2,Budi,,TK/0,3,25161600,720000,1258080,23183520,54000000,0,0,0,true\n")
+	require.Contains(t, csv, "E3,Cici,,TK/0,11,115324000,3300000,5500000,106524000,54000000,52524000,2626200,2626200,true\n")
+	require.NotContains(t, f.c.do(http.MethodGet, "/payroll/tax?year=2025", nil, nil).Body.String(), "Ayu")
 }

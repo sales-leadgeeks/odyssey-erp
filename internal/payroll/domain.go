@@ -77,7 +77,7 @@ type Posting struct {
 
 func (p Posting) total() (sum Money) {
 	for _, g := range p.Groups {
-		sum += g.salaries() + g.EmployerBPJS
+		sum += g.salaries() + g.EmployerBPJS + max(-g.Tax, 0)
 	}
 	return sum
 }

@@ -65,6 +65,8 @@ type Input struct {
 	// LeaveDaysExact is the unrounded approved leave total (e.g. "1.5"); informational only.
 	LeaveDaysExact             string
 	BPJSHealth, BPJSEmployment bool
+	// Annual is set in the last tax period of the employee.
+	Annual *AnnualBasis
 }
 
 // Item is an addition to somebody's pay or a deduction from it.
@@ -94,8 +96,10 @@ type Result struct {
 	TERRateBPS                            int64
 	Contributions                         []Contribution
 	Items                                 []Item
-	AttendanceDays, LeaveDays             int64
-	LeaveDaysExact                        string
+	// Annual is how PPh21 came about in the last tax period; TERRateBPS is 0 then.
+	Annual                    *AnnualTax `json:",omitempty"`
+	AttendanceDays, LeaveDays int64
+	LeaveDaysExact            string
 }
 
 func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
@@ -113,7 +117,7 @@ func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
 		return Result{}, ErrInvalidInput
 	}
 	result := Result{EmployeeID: in.EmployeeID, TaxVersionID: rules.TaxVersionID, BPJSVersionID: rules.BPJSVersionID, PolicyID: policy.VersionID, PTKPCode: in.PTKPCode, PTKPAnnual: ptkpAnnual, TERCategory: category, BaseSalary: in.BaseSalary, Allowances: in.Allowances, Overtime: overtime, THR: in.THR, Adjustments: in.Adjustments, Gross: gross, OtherDeductions: in.OtherDeductions, AttendanceDays: in.AttendanceDays, LeaveDays: in.LeaveDays, LeaveDaysExact: in.LeaveDaysExact, Items: in.Items}
-	taxableEmployer := Money(0)
+	taxableEmployer, pension := Money(0), Money(0)
 	for _, rule := range rules.BPJS {
 		if rule.Program == "HEALTH" && !in.BPJSHealth || rule.Program != "HEALTH" && !in.BPJSEmployment {
 			continue
@@ -128,6 +132,9 @@ func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
 		contribution := Contribution{Program: rule.Program, WageBase: base, Employee: Percent(base, rule.EmployeeRateBPS), Employer: Percent(base, rule.EmployerRateBPS), EmployerTaxable: rule.EmployerTaxable}
 		result.EmployeeBPJS += contribution.Employee
 		result.EmployerBPJS += contribution.Employer
+		if rule.Program == "JHT" || rule.Program == "JP" {
+			pension += contribution.Employee
+		}
 		if rule.EmployerTaxable {
 			taxableEmployer += contribution.Employer
 		}
@@ -139,6 +146,13 @@ func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
 		return Result{}, ErrMissingRule
 	}
 	result.PPh21 = Percent(result.TaxableGross, result.TERRateBPS)
+	if in.Annual != nil {
+		var err error
+		if result.Annual, err = in.Annual.settle(ptkpAnnual, result.TaxableGross, pension); err != nil {
+			return Result{}, err
+		}
+		result.PPh21, result.TERRateBPS = result.Annual.LastTaxPeriodPPh21, 0
+	}
 	result.NetPay = Round(gross-result.EmployeeBPJS-result.PPh21-in.OtherDeductions, policy.RoundingUnit)
 	if result.NetPay < 0 {
 		return Result{}, ErrNothingLeft

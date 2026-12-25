@@ -45,6 +45,7 @@ func init() {
 		ErrWasSubmitted:       "Penggajian ini pernah diajukan dan ditolak, jadi tetap disimpan; perbaiki dan hitung lagi / This run was submitted and rejected, so it is kept; correct it and calculate again",
 		ErrFiguresChanged:     "Angkanya dihitung ulang dan berubah. Periksa dahulu, lalu ajukan lagi. / The figures were calculated again and have changed. Check them, then submit again.",
 		ErrOtherJournal:       "Jurnal penggajian ini sudah ada dengan jumlah lain; hubungi bagian akuntansi / A journal of this run exists with another amount; ask accounting",
+		ErrNoAnnualRules:      "Untuk Desember, atau bila ada yang berhenti, isi dahulu aturan PPh 21 setahun di pengaturan dan minta orang lain meninjaunya / For December, or when somebody leaves, first enter the rules for the annual PPh 21 in the settings and have somebody else review them",
 		ErrPeriodOverlap:      "Periode ini bertumpang tindih dengan periode lain / This period overlaps another one",
 		ErrConfiguration:      "Pengaturan penggajian belum lengkap / The payroll settings are not complete",
 	} {
@@ -168,7 +169,7 @@ func journalOf(p Posting, actorID int64) journals.PostingInput {
 		add(p.Accounts.SalaryExpense, group.salaries(), 0)
 		add(p.Accounts.EmployerBPJSExpense, group.EmployerBPJS, 0)
 		add(p.Accounts.PayrollPayable, 0, owed)
-		add(p.Accounts.PPh21Payable, 0, group.Tax)
+		add(p.Accounts.PPh21Payable, max(-group.Tax, 0), max(group.Tax, 0)) // tax of the year can come back
 		add(p.Accounts.BPJSPayable, 0, group.EmployeeBPJS+group.EmployerBPJS)
 		for _, part := range group.Withheld {
 			add(part.AccountID, 0, part.Amount)

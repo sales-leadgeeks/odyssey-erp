@@ -280,6 +280,7 @@ type Line struct {
 	Base, Allowances, Overtime, THR, Adjustments, Gross, BPJS, Tax, Deducted, Net, Employer Money
 	PayslipID                                                                               int64
 	Sent                                                                                    bool
+	Annual                                                                                  bool // the tax of the year was settled
 }
 
 // Adjustment is a one-off of a period.
@@ -317,7 +318,7 @@ func (r *Repository) Detail(ctx context.Context, companyID, runID int64, search 
 		FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.id=$1`, runID).Scan(&d.From, &d.Until, &d.Approval, &d.Rejection, &d.Journal); err != nil {
 		return d, err
 	}
-	rows, err := r.pool.Query(ctx, `SELECT e.employee_number,e.name,COALESCE(hd.name,''),l.base_salary::bigint,l.allowances::bigint,l.overtime::bigint,l.thr::bigint,COALESCE((l.breakdown->>'Adjustments')::bigint,0),l.gross::bigint,l.employee_bpjs::bigint,l.pph21::bigint,l.other_deductions::bigint,l.net_pay::bigint,l.employer_bpjs::bigint,COALESCE(s.id,0),s.delivered_at IS NOT NULL
+	rows, err := r.pool.Query(ctx, `SELECT e.employee_number,e.name,COALESCE(hd.name,''),l.base_salary::bigint,l.allowances::bigint,l.overtime::bigint,l.thr::bigint,COALESCE((l.breakdown->>'Adjustments')::bigint,0),l.gross::bigint,l.employee_bpjs::bigint,l.pph21::bigint,l.other_deductions::bigint,l.net_pay::bigint,l.employer_bpjs::bigint,COALESCE(s.id,0),s.delivered_at IS NOT NULL,l.breakdown->'Annual'->>'RuleID' IS NOT NULL
 		FROM payroll_run_lines l JOIN hr_employees e ON e.id=l.employee_id LEFT JOIN hr_departments hd ON hd.id=l.department_id LEFT JOIN payroll_payslips s ON s.run_line_id=l.id
 		WHERE l.run_id=$1 AND ($2='' OR STRPOS(LOWER(e.name||' '||e.employee_number),LOWER($2))>0) ORDER BY e.name,e.id LIMIT $3`, runID, strings.TrimSpace(search), lineLimit+1)
 	if err != nil {

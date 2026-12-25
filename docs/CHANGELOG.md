@@ -63,6 +63,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   differently: every day of overtime has a first hour (it was one a month, which paid too much),
   additions that are not taxable are not taxed, and people hired after the period are not paid for it.
   Migration `000194`.
+- PPh 21 of December, and of the month in which somebody leaves, is that of the whole year less what was
+  withheld ([guide](guides/payroll.md#the-tax-of-the-year)). Such a payroll needs rules for the year, which
+  a second person approves, and is refused without them. Migration `000195`.
 - The PDFs of the stock card and of goods receipts, which were always empty, show the goods, for
   people who may see them on the page. The stock card shows the latest movements when there are more
   than it can hold, and says so; it showed the oldest.

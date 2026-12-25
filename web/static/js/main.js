@@ -4,6 +4,7 @@
  */
 
 // Core modules
+import { inLanguage } from './core/language.js';
 import { Loading } from './core/toast.js';
 import { Shortcuts } from './core/shortcuts.js';
 import { DevTools } from './core/store.js';
@@ -54,7 +55,7 @@ function bridgeServerFlashToToast() {
     const flashEl = document.getElementById('server-flash');
     if (!flashEl) return;
 
-    const message = flashEl.dataset.flashMessage;
+    const message = inLanguage(flashEl.dataset.flashMessage || '');
     const kind = flashEl.dataset.flashKind;
     
     if (!message) return;
@@ -90,8 +91,7 @@ function localizeBilingualContent(language) {
     const nodes = [];
     while (walker.nextNode()) nodes.push(walker.currentNode);
     nodes.forEach((node) => {
-        const parts = node.nodeValue.split(' / ');
-        node.nodeValue = language === 'en' ? parts[parts.length - 1] : parts[0];
+        node.nodeValue = inLanguage(node.nodeValue, language);
     });
 }
 

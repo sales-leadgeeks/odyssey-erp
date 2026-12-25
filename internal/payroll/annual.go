@@ -5,14 +5,19 @@ import "errors"
 var (
 	ErrInvalidAnnualInput  = errors.New("payroll: invalid annual PPh 21 input")
 	ErrInvalidAnnualPolicy = errors.New("payroll: invalid annual PPh 21 policy")
+	// ErrNoAnnualRules refuses a run with somebody's last tax period.
+	ErrNoAnnualRules = errors.New("payroll: no reviewed rules for the tax of the year")
+	// ErrMonthsMissing refuses to settle a year of which figures are missing.
+	ErrMonthsMissing = errors.New("payroll: figures of the tax year are missing")
 )
 
 // PPh21Period is the gross income and withholding recorded for one tax
-// period. Month is the calendar month number, 1 through 12.
+// period. Month is the calendar month number, 1 through 12. For the last tax period Withheld is
+// what an earlier payment of the same month withheld.
 type PPh21Period struct {
 	Month    int
 	Gross    Money
-	Withheld Money
+	Withheld Money // negative after a refund
 }
 
 // PPh21AnnualInput contains the evidence needed to calculate the last-tax-
@@ -63,6 +68,50 @@ type PPh21AnnualResult struct {
 	LastTaxPeriodPPh21             Money
 }
 
+// AnnualBasis is what the tax year of somebody had before their last tax period.
+type AnnualBasis struct {
+	RuleID   int64
+	Policy   PPh21AnnualPolicy // without the limit of the job expense, which depends on the months
+	CapMonth Money
+	Month    int
+	Months   int           // with figures, the last one included
+	Expected int           // since they were hired, or since January
+	Earlier  []PPh21Period // month 0 for opening figures
+	Pension  Money
+}
+
+// AnnualTax is how the tax of the last tax period came about.
+type AnnualTax struct {
+	RuleID int64
+	Months int
+	PPh21AnnualResult
+}
+
+// settle calculates the tax of the last tax period from the income of the year.
+func (b AnnualBasis) settle(ptkp, gross, pension Money) (*AnnualTax, error) {
+	if b.Months < b.Expected {
+		return nil, ErrMonthsMissing
+	}
+	months := min(b.Months, b.Month) // opening figures may repeat a month
+	byMonth := map[int]*PPh21Period{b.Month: {Month: b.Month, Gross: gross}}
+	for _, earlier := range b.Earlier {
+		month := max(earlier.Month, 1)
+		if byMonth[month] == nil {
+			byMonth[month] = &PPh21Period{Month: month}
+		}
+		byMonth[month].Gross += earlier.Gross
+		byMonth[month].Withheld += earlier.Withheld
+	}
+	in := PPh21AnnualInput{PTKPAnnual: ptkp, PensionContribution: b.Pension + pension, LastTaxPeriod: b.Month}
+	for _, period := range byMonth {
+		in.Periods = append(in.Periods, *period)
+	}
+	policy := b.Policy
+	policy.JobExpenseCap = b.CapMonth * Money(months)
+	result, err := CalculateAnnualPPh21(in, policy)
+	return &AnnualTax{RuleID: b.RuleID, Months: months, PPh21AnnualResult: result}, err
+}
+
 // CalculateAnnualPPh21 applies the last-tax-period rule: annual tax under the
 // progressive rates minus PPh 21 already withheld in earlier periods. It is
 // suitable for December or an earlier termination month when the caller sets
@@ -84,7 +133,7 @@ func CalculateAnnualPPh21(in PPh21AnnualInput, policy PPh21AnnualPolicy) (PPh21A
 	var result PPh21AnnualResult
 	seenMonths := make(map[int]struct{}, len(in.Periods))
 	for _, period := range in.Periods {
-		if period.Month < 1 || period.Month > 12 || period.Gross < 0 || period.Withheld < 0 {
+		if period.Month < 1 || period.Month > 12 || period.Gross < 0 {
 			return PPh21AnnualResult{}, ErrInvalidAnnualInput
 		}
 		if _, exists := seenMonths[period.Month]; exists {
@@ -92,9 +141,7 @@ func CalculateAnnualPPh21(in PPh21AnnualInput, policy PPh21AnnualPolicy) (PPh21A
 		}
 		seenMonths[period.Month] = struct{}{}
 		result.GrossIncome += period.Gross
-		if period.Month != in.LastTaxPeriod {
-			result.WithheldBeforeLastTaxPeriod += period.Withheld
-		}
+		result.WithheldBeforeLastTaxPeriod += period.Withheld
 	}
 	if _, exists := seenMonths[in.LastTaxPeriod]; !exists {
 		return PPh21AnnualResult{}, ErrInvalidAnnualInput

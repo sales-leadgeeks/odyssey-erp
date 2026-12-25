@@ -50,6 +50,27 @@ missing.
    rejection it is a draft again, with the reason.
 5. The bank file has everybody with a bank account.
 
+## The tax of the year
+
+In the last tax period of an employee, PPh 21 is what the whole year owes less what was withheld. That
+is a run with a pay day in December, and the run of the period in which somebody leaves. What was
+withheld too much goes back to the employee with that pay.
+
+- **Rules**: `/payroll/settings`, *Annual PPh 21*. Job expense (rate, and limit for each month), brackets
+  and rounding, from a tax year on, with their source. Nothing is preset, and they hold once somebody
+  else with `payroll.policy.admin` has approved them. Without them such a run is refused.
+- **Figures of the year** are those of the posted runs: gross with the taxable contributions of the
+  employer, JHT and JP that the employee paid, PPh 21. For months that the company paid outside
+  Odyssey enter opening figures on `/payroll/tax`. A run is refused while a month is missing since
+  January, or since the employee was hired; for a month without pay enter opening figures of zero.
+- The tax year and month are those of the pay day. PTKP is deducted for the whole year, with the status
+  on the pay day: change it from 1 January only.
+- `/payroll/tax` shows the year by employee and exports it as CSV, for the certificates (BPA1), which
+  Odyssey does not produce. Income from a former employer, zakat through the employer, and
+  employees who start or end being residents within the year are not covered.
+
+## Correcting a run
+
 A posted run cannot be changed or taken back yet; correct it with one-offs in the next period.
 
 Overtime counts by day: each day has a first hour. It is paid on the base salary, and the same on rest
@@ -122,9 +143,7 @@ ODYSSEY_TEST_MODE=1 GOTENBERG_URL=http://127.0.0.1:0 go test ./internal/payroll 
 
 Calculator tests cover all TER categories, bracket boundaries, the PP 58 K/0 Rp10m example, BPJS health/JP caps, overtime, prorated/full THR, negative adjustment, and symmetric rounding. Service tests cover approval, balanced journals, deterministic source IDs, and repeated-post idempotency.
 
-`CalculateAnnualPPh21` applies the PMK 168/2023 last-tax-period rule using
-explicit annual policy bands, integer-rupiah rounding, prior-period withholding,
-and a signed December/termination-month correction. The release suite loads the
+`CalculateAnnualPPh21` applies the PMK 168/2023 last-tax-period rule. The release suite loads the
 official Tn A worked example from
 [`internal/payroll/testdata/pph21_december_2024_tn_a.json`](../../internal/payroll/testdata/pph21_december_2024_tn_a.json)
 and asserts the annual liability and final-period amount. Production activation

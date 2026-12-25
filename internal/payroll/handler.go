@@ -59,6 +59,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/payslips/{id}.pdf", h.payslip)
 	})
 	h.mountSettings(r)
+	h.mountAnnual(r)
 }
 
 func payrollUserID(r *http.Request) int64 {

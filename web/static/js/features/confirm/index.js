@@ -1,3 +1,5 @@
+import { inLanguage } from '../../core/language.js';
+
 let controller;
 
 function init() {
@@ -6,7 +8,7 @@ function init() {
 
     document.addEventListener('submit', (event) => {
         const form = event.target.closest('form[data-confirm]');
-        if (!form || window.confirm(form.dataset.confirm)) return;
+        if (!form || window.confirm(inLanguage(form.dataset.confirm))) return;
         event.preventDefault();
     }, { signal: controller.signal });
 }

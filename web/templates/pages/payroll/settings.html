@@ -89,6 +89,36 @@
             </form>
         </section>
 
+        <section class="card" aria-labelledby="annual">
+            <h2 class="card__title" id="annual">PPh 21 setahun / Annual PPh 21</h2>
+            <p class="text-muted">Dipakai pada bulan Desember dan pada bulan terakhir karyawan yang berhenti. Ambil angkanya dari peraturan yang berlaku, bersama konsultan pajak; orang lain harus meninjaunya. / Used in December and in the last month of somebody who leaves. Take the figures from the regulation in force, with your tax adviser; somebody else has to review them.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="annual">
+                <thead><tr><th>Mulai tahun / From year</th><th>Biaya jabatan / Job expense</th><th>Lapisan tarif / Brackets</th><th>Sumber / Source</th><th>Ditinjau / Reviewed</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range .Data.Annual }}<tr><td>{{ .FromYear }}</td><td><span>{{ .JobExpense }}%</span> <span class="text-muted">≤ Rp {{ formatQuantity .JobExpenseCap }} × </span>bulan / months</td>
+                    <td>{{ range .Brackets }}<div>{{ with .UpperBound }}≤ Rp {{ formatQuantity . }}{{ else }}&gt; …{{ end }} · {{ .Percent }}%</div>{{ end }}<div class="text-muted">Rp {{ formatQuantity .Rounding }} ↓</div></td>
+                    <td>{{ .Source }}</td><td>{{ if .Reviewer }}{{ .Reviewer }}{{ else }}<span class="badge badge--warning">Belum / Not yet</span>{{ end }}<div class="text-muted">{{ .Author }}</div></td>
+                    <td>{{ if and (not .Reviewer) (ne .CreatedBy $.Data.User) }}<form method="post" action="/payroll/settings/annual-rules/{{ .ID }}/review" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary btn--sm">Setujui / Approve</button></form>{{ end }}
+                        {{ if not .Used }}<form method="post" action="/payroll/settings/annual-rules/{{ .ID }}/delete" class="inline-form" data-confirm="Hapus aturan ini? / Delete these rules?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus / Delete</button></form>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada; penggajian Desember memerlukannya / None yet; the payroll of December needs them</td></tr>{{ end }}</tbody>
+            </table></div>
+            <form method="post" action="/payroll/settings/annual-rules" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="from_year">Mulai tahun pajak / From tax year</label><input class="form-input" id="from_year" name="from_year" inputmode="numeric" maxlength="4" required value="{{ $form.Get "from_year" }}"></div>
+                    <div class="form-group"><label class="form-label" for="job_expense">Biaya jabatan, % dari bruto / Job expense, % of gross</label><input class="form-input" id="job_expense" name="job_expense" inputmode="decimal" required value="{{ $form.Get "job_expense" }}"></div>
+                    <div class="form-group"><label class="form-label" for="job_expense_cap">Batas biaya jabatan sebulan, rupiah / Limit of the job expense a month, rupiah</label><input class="form-input" id="job_expense_cap" name="job_expense_cap" inputmode="numeric" required value="{{ $form.Get "job_expense_cap" }}"></div>
+                    <div class="form-group"><label class="form-label" for="tax_rounding">Bulatkan penghasilan kena pajak ke bawah, rupiah / Round the taxable income down to, rupiah</label><input class="form-input" id="tax_rounding" name="tax_rounding" inputmode="numeric" required value="{{ $form.Get "tax_rounding" }}"></div>
+                    <div class="form-group"><label class="form-label" for="source">Sumber resmi / Official source</label><input class="form-input" id="source" name="source" maxlength="500" required value="{{ $form.Get "source" }}"></div>
+                </div>
+                <div class="table-wrap mt-4"><table class="table">
+                    <caption class="sr-only">Lapisan tarif / Brackets</caption>
+                    <thead><tr><th>Sampai penghasilan kena pajak, rupiah; kosong untuk lapisan terakhir / Up to a taxable income of, rupiah; empty for the last bracket</th><th>Tarif, % / Rate, %</th></tr></thead>
+                    <tbody>{{ range .Data.Lines }}<tr><td><input class="form-input" name="upper" inputmode="numeric" value="{{ index . 0 }}" aria-label="Batas atas / Upper limit"></td><td><input class="form-input" name="rate" inputmode="decimal" value="{{ index . 1 }}" aria-label="Tarif / Rate"></td></tr>{{ end }}</tbody>
+                </table></div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+        </section>
+
         <section class="card" aria-labelledby="rates">
             <h2 class="card__title" id="rates">Tarif yang berlaku untuk semua perusahaan / Rates that hold for all companies</h2>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="rates">

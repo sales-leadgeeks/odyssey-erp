@@ -128,7 +128,11 @@ func numberOf(v any) float64 {
 		return f
 	}
 	// A type of its own that is a number, such as an amount in rupiah.
-	switch n := reflect.ValueOf(v); {
+	n := reflect.ValueOf(v)
+	if n.Kind() == reflect.Pointer && !n.IsNil() {
+		n = n.Elem()
+	}
+	switch {
 	case n.CanInt():
 		return float64(n.Int())
 	case n.CanFloat():

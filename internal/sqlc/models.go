@@ -4267,6 +4267,26 @@ type PayrollAdjustment struct {
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
+type PayrollAnnualTaxBracket struct {
+	RuleID     int64       `json:"rule_id"`
+	UpperBound pgtype.Int8 `json:"upper_bound"`
+	RateBps    int32       `json:"rate_bps"`
+}
+
+type PayrollAnnualTaxRule struct {
+	ID                 int64              `json:"id"`
+	CompanyID          int64              `json:"company_id"`
+	FromYear           int32              `json:"from_year"`
+	JobExpenseRateBps  int32              `json:"job_expense_rate_bps"`
+	JobExpenseCapMonth int64              `json:"job_expense_cap_month"`
+	RoundingUnit       int64              `json:"rounding_unit"`
+	Source             string             `json:"source"`
+	CreatedBy          int64              `json:"created_by"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	ReviewedBy         pgtype.Int8        `json:"reviewed_by"`
+	ReviewedAt         pgtype.Timestamptz `json:"reviewed_at"`
+}
+
 type PayrollBpjsRate struct {
 	ID              int64          `json:"id"`
 	RuleVersionID   int64          `json:"rule_version_id"`
@@ -4455,6 +4475,18 @@ type PayrollRunLine struct {
 	NetPay          pgtype.Numeric     `json:"net_pay"`
 	Breakdown       []byte             `json:"breakdown"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+}
+
+type PayrollTaxOpening struct {
+	EmployeeID int64              `json:"employee_id"`
+	TaxYear    int32              `json:"tax_year"`
+	Months     int32              `json:"months"`
+	Gross      int64              `json:"gross"`
+	Pension    int64              `json:"pension"`
+	Withheld   int64              `json:"withheld"`
+	Source     string             `json:"source"`
+	CreatedBy  int64              `json:"created_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
 type PayrollTerBracket struct {

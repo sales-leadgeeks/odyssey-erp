@@ -1,0 +1,51 @@
+{{ define "pages/payroll/tax_year.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}PPh 21 setahun / PPh 21 of a year{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $form := .Data.Form }}{{ $year := .Data.Year }}{{ $processes := .Data.Processes }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">PPh 21 setahun / PPh 21 of a year</h1>
+            <p class="page-subtitle">Pada bulan Desember, atau bulan terakhir karyawan yang berhenti, pajak dihitung dari penghasilan setahun. / In December, or in the last month of somebody who leaves, the tax is calculated from the income of the year.</p>
+        </div>
+        <div class="page-header__actions"><a href="/payroll/tax.csv?year={{ $year }}" class="btn btn--secondary">CSV</a><a href="/payroll" class="btn btn--secondary">Penggajian / Payroll</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--error" role="alert">{{ . }}</div>{{ end }}
+        <section class="card" aria-labelledby="people">
+            <h2 class="card__title" id="people">Karyawan / Employees</h2>
+            <form method="get" action="/payroll/tax" class="form-grid mt-4">
+                <div class="form-group"><label class="form-label" for="year">Tahun pajak / Tax year</label><input class="form-input" id="year" name="year" inputmode="numeric" maxlength="4" required value="{{ $year }}"></div>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Tampilkan / Show</button></div>
+            </form>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="people">
+                <thead><tr><th>Karyawan / Employee</th><th>PTKP</th><th class="text-right">Bulan / Months</th><th class="text-right">Bruto (Rp) / Gross (Rp)</th><th class="text-right">Iuran JHT, JP (Rp) / JHT, JP paid (Rp)</th><th class="text-right">Biaya jabatan (Rp) / Job expense (Rp)</th><th class="text-right">Kena pajak (Rp) / Taxable (Rp)</th><th class="text-right">Pajak setahun (Rp) / Tax of the year (Rp)</th><th class="text-right">Dipotong (Rp) / Withheld (Rp)</th><th>Status</th>{{ if $processes }}<th><span class="sr-only">Tindakan / Action</span></th>{{ end }}</tr></thead>
+                <tbody>{{ range .Data.People }}<tr>
+                    <td><span>{{ .Name }}</span> <span class="text-muted">{{ .Number }}</span></td><td>{{ or .PTKP "—" }}</td><td class="text-right">{{ .Months }}</td><td class="text-right">{{ formatQuantity .Gross }}</td><td class="text-right">{{ formatQuantity .Pension }}</td>
+                    <td class="text-right">{{ if .Final }}{{ formatQuantity .JobExpense }}{{ else }}—{{ end }}</td><td class="text-right">{{ if .Final }}{{ formatQuantity .Taxable }}{{ else }}—{{ end }}</td><td class="text-right">{{ if .Final }}{{ formatQuantity .Owed }}{{ else }}—{{ end }}</td><td class="text-right">{{ formatQuantity .Withheld }}</td>
+                    <td>{{ if .Final }}<span class="badge badge--success">Selesai / Settled</span>{{ else }}<span class="badge badge--neutral">Berjalan / Running</span>{{ end }}{{ if .Opened }} <span class="badge badge--neutral" title="{{ .Source }}">Dengan angka awal / With opening figures</span>{{ end }}</td>
+                    {{ if $processes }}<td>{{ if and .Opened (not .Final) }}<form method="post" action="/payroll/tax/openings/{{ .EmployeeID }}/remove" class="inline-form" data-confirm="Hapus angka awalnya? / Remove the opening figures?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="year" value="{{ $year }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus angka awal / Remove opening figures</button></form>{{ end }}</td>{{ end }}
+                </tr>{{ else }}<tr><td colspan="11" class="table-empty">Belum ada penggajian pada tahun ini / No payroll in this year yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ if $processes }}
+        <section class="card" aria-labelledby="opening">
+            <h2 class="card__title" id="opening">Angka awal / Opening figures</h2>
+            <p class="text-muted">Untuk bulan-bulan yang dibayar perusahaan ini di luar Odyssey. Penghasilan dari pemberi kerja lain tidak dimasukkan. / For the months that this company paid outside Odyssey. Income from another employer does not belong here.</p>
+            <form method="post" action="/payroll/tax/openings" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="year" value="{{ $year }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="employee">Nomor karyawan / Employee number</label><input class="form-input" id="employee" name="employee" maxlength="100" required value="{{ $form.Get "employee" }}"></div>
+                    <div class="form-group"><label class="form-label" for="months">Jumlah bulan / Number of months</label><input class="form-input" id="months" name="months" inputmode="numeric" maxlength="2" required value="{{ $form.Get "months" }}"></div>
+                    <div class="form-group"><label class="form-label" for="gross">Bruto untuk pajak, rupiah / Gross for tax, rupiah</label><input class="form-input" id="gross" name="gross" inputmode="numeric" required value="{{ $form.Get "gross" }}"></div>
+                    <div class="form-group"><label class="form-label" for="pension">Iuran JHT dan JP yang dibayar karyawan, rupiah / JHT and JP paid by the employee, rupiah</label><input class="form-input" id="pension" name="pension" inputmode="numeric" required value="{{ $form.Get "pension" }}"></div>
+                    <div class="form-group"><label class="form-label" for="withheld">PPh 21 yang sudah dipotong, rupiah / PPh 21 withheld, rupiah</label><input class="form-input" id="withheld" name="withheld" inputmode="numeric" required value="{{ $form.Get "withheld" }}"></div>
+                    <div class="form-group"><label class="form-label" for="opening_source">Asal angkanya / Where the figures come from</label><input class="form-input" id="opening_source" name="opening_source" maxlength="200" required value="{{ $form.Get "opening_source" }}"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

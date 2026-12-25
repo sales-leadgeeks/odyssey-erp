@@ -1,9 +1,15 @@
 package payroll
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
+	"os"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
 )
 
 // The example is reproduced from the official PMK 168/2023 worked example;
@@ -91,5 +97,71 @@ func TestAnnualPPh21AllowsRefundWhenPriorWithholdingIsHigher(t *testing.T) {
 	}
 	if got.LastTaxPeriodPPh21 >= 0 {
 		t.Fatalf("expected negative last-period correction, got %d", got.LastTaxPeriodPPh21)
+	}
+}
+
+// TestSettleTheYear: the last tax period owes what the year owes less what was withheld, with the
+// limit of the job expense for the months worked.
+func TestSettleTheYear(t *testing.T) {
+	upper := Money(60000000)
+	basis := AnnualBasis{RuleID: 7, CapMonth: 500000, Month: 11, Months: 11, Expected: 11, Pension: 3000000,
+		Policy:  PPh21AnnualPolicy{JobExpenseRateBPS: 500, TaxableRoundingUnit: 1000, ProgressiveBrackets: []PPh21AnnualBracket{{UpperBound: &upper, RateBPS: 500}, {RateBPS: 1500}}},
+		Earlier: []PPh21Period{{Month: 10, Gross: 10484000, Withheld: 262100}, {Gross: 94356000, Withheld: 2358900}}}
+	tax, err := basis.settle(54000000, 10484000, 300000)
+	require.NoError(t, err)
+	require.Equal(t, []Money{115324000, 5500000, 3300000, 52524000, 2626200, 5200}, []Money{tax.GrossIncome, tax.JobExpense, tax.PensionContribution, tax.TaxableIncome, tax.AnnualPPh21, tax.LastTaxPeriodPPh21})
+
+	// A second payment in the last month counts what the first has withheld, or given back.
+	basis.Earlier = append(basis.Earlier, PPh21Period{Month: 11, Gross: 10484000, Withheld: 5200})
+	basis.Pension = 3300000
+	tax, err = basis.settle(54000000, 1000000, 0)
+	require.NoError(t, err)
+	require.Equal(t, []Money{116324000, 11, 50000}, []Money{tax.GrossIncome, Money(tax.Months), tax.LastTaxPeriodPPh21}, "5% of another million")
+
+	basis.Months = 10
+	_, err = basis.settle(54000000, 1000000, 0)
+	require.ErrorIs(t, err, ErrMonthsMissing)
+}
+
+// TestTaxThatComesBackIsADebit: a department can get more tax back than it owes.
+func TestTaxThatComesBackIsADebit(t *testing.T) {
+	posting := Posting{Accounts: AccountMappings{1, 2, 3, 4, 5}, Groups: []PostingGroup{{EmployerBPJS: 500, EmployeeBPJS: 300, Tax: -250, Net: 9950}}}
+	entry := journalOf(posting, 1)
+	var debit, credit float64
+	for _, line := range entry.Lines {
+		require.GreaterOrEqual(t, line.Debit, 0.0)
+		require.GreaterOrEqual(t, line.Credit, 0.0)
+		debit, credit = debit+line.Debit, credit+line.Credit
+	}
+	require.InDelta(t, debit, credit, 0)
+	require.InDelta(t, float64(posting.total()), credit, 0)
+}
+
+// TestExpectedMonths evaluates the expression that calculates runs, against literal rows.
+func TestExpectedMonths(t *testing.T) {
+	dsn := os.Getenv("PG_DSN")
+	if dsn == "" || !strings.Contains(dsn, "@127.0.0.1") && !strings.Contains(dsn, "@localhost") {
+		t.Skip("a local PG_DSN is required")
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(ctx) }()
+	for name, tc := range map[string]struct {
+		hired, ends, paid string
+		want              int
+	}{
+		"there for years":                    {"2020-05-01", "2026-12-31", "2026-12-31", 12},
+		"hired in October":                   {"2026-10-05", "2026-12-31", "2026-12-31", 3},
+		"hired in this month":                {"2026-12-01", "2026-12-31", "2026-12-31", 1},
+		"always paid in the month after":     {"2020-05-01", "2026-11-30", "2026-12-05", 12},
+		"so and hired in March":              {"2026-03-10", "2026-11-30", "2026-12-05", 9},
+		"so and hired in December last year": {"2025-12-10", "2026-11-30", "2026-12-05", 12},
+		"leaves in June, hired in February":  {"2026-02-01", "2026-06-30", "2026-06-30", 5},
+		"December paid in January":           {"2020-05-01", "2025-12-31", "2026-01-05", 1},
+	} {
+		var got int
+		require.NoError(t, conn.QueryRow(ctx, `SELECT `+expectedMonths+` FROM (SELECT $1::date AS hire_date) e,(SELECT $2::date AS ends_on,$3::date AS pay_date) p`, tc.hired, tc.ends, tc.paid).Scan(&got), name)
+		require.Equal(t, tc.want, got, name)
 	}
 }
