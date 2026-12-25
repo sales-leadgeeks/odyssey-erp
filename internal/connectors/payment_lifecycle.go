@@ -52,7 +52,7 @@ type PaymentStatusSnapshot struct {
 // id whenever the same is found again.
 func (s PaymentStatusSnapshot) events(companyID, connectionID int64, reference string) []PaymentIntentEventInput {
 	event := PaymentIntentEventInput{CompanyID: companyID, ConnectionID: connectionID, ProviderReference: reference, EventType: s.EventType,
-		ProviderEventID: "status-" + reference + "-" + s.EventType, OccurredAt: s.OccurredAt, Payment: s.Payment}
+		ProviderEventID: "status-" + reference + "-" + s.TransactionID + "-" + s.EventType, OccurredAt: s.OccurredAt, Payment: s.Payment}
 	var events []PaymentIntentEventInput
 	status, _ := PaymentStatusForEvent(s.EventType)
 	if refunded := status == PaymentStatusRefunded || status == PaymentStatusPartiallyRefunded; !refunded || len(s.Refunds) == 0 {

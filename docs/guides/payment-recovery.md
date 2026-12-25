@@ -19,7 +19,7 @@ longest ago, so that none of them holds up the others:
 | State | Asked again after | Until |
 |---|---|---|
 | `CREATED`, `PENDING`, `AUTHORIZED` | two minutes | 180 days after the start |
-| `FAILED` (another card may be tried) | two minutes | two days after the start |
+| `FAILED` (another card may be tried) | two minutes | two days after the start, and once after that |
 | `CAPTURED`, `SETTLED`, `PARTIALLY_REFUNDED` | a day, for refunds whose notice was lost | 180 days after the start |
 
 A link that nobody has opened is unknown to the provider. That is no issue, and after two days
@@ -36,7 +36,12 @@ Run the worker and web application from the same release commit. Apply migration
 these tasks. When upgrading, stop the earlier worker before the new web application starts: it
 does not understand the events that the new one writes.
 
-Connections reach public addresses only, whatever address was entered, and follow no redirects.
+Customers may try to pay several times on one page. News about one attempt does not change what
+another one paid, and after a payment was taken back the next one is booked under a number of its
+own (`PAY-ONL-…-2`).
+
+Connections reach public addresses only, whatever address was entered, follow no redirects and use
+no outbound proxy (`HTTPS_PROXY` is ignored).
 In `CONNECTORS_DEVELOPMENT_MODE` they reach every address.
 
 ## Durable evidence

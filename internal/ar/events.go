@@ -46,11 +46,19 @@ type onlineNews struct {
 	reference        string // the same for all events of one payment
 	amount, currency string
 	at               time.Time
+	returns          int // how often the provider had taken money of this page back
 }
 
 // number is that of the payment in the books, one for each payment page: capture and
-// settlement of the same one are one payment, a second page for the rest is another.
-func (n onlineNews) number() string { return "PAY-ONL-" + n.reference }
+// settlement of the same one are one payment, a second page for the rest is another. So is a
+// second attempt on the same page after the first was taken back.
+func (n onlineNews) number() string {
+	number := "PAY-ONL-" + n.reference
+	if n.returns > 0 {
+		number += "-" + strconv.Itoa(n.returns+1)
+	}
+	return number
+}
 
 // readOnlineNews reads the event of a payment. The first form names the invoice; events of
 // earlier releases that are still waiting are the raw notice of the provider, whose order
@@ -64,6 +72,7 @@ func readOnlineNews(payload []byte) (onlineNews, error) {
 			Amount     string    `json:"amount"`
 			Currency   string    `json:"currency"`
 			OccurredAt time.Time `json:"occurred_at"`
+			Returns    int       `json:"returns"`
 		} `json:"payment"`
 		OrderID     string `json:"order_id"`
 		GrossAmount any    `json:"gross_amount"`
@@ -76,7 +85,7 @@ func readOnlineNews(payload []byte) (onlineNews, error) {
 		if p.SourceType != OnlineSource {
 			return onlineNews{}, fmt.Errorf("ar: payment for a %q: %w", p.SourceType, outbox.ErrPermanent)
 		}
-		return onlineNews{invoiceID: p.SourceID, reference: p.Reference, amount: p.Amount, currency: p.Currency, at: p.OccurredAt}, nil
+		return onlineNews{invoiceID: p.SourceID, reference: p.Reference, amount: p.Amount, currency: p.Currency, at: p.OccurredAt, returns: p.Returns}, nil
 	}
 	parts := strings.Split(event.OrderID, "-")
 	if len(parts) < 2 {

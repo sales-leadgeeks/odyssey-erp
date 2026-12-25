@@ -162,10 +162,11 @@ func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal in
 		}
 		var number string
 		var reversed, early, provider bool
-		if err := tx.QueryRow(ctx, side.sql(`SELECT p.number,p.reverses_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),p.paid_at::date>$2::date,
+		var paid time.Time
+		if err := tx.QueryRow(ctx, side.sql(`SELECT p.number,p.reverses_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),p.paid_at::date>$2::date,p.paid_at::date,
 			EXISTS (SELECT 1 FROM payment_settlement_effect_links l WHERE l.entity_type='{ar}_payment' AND l.entity_id=p.id::text) OR ('{ar}'='ar' AND p.number LIKE 'PAY-ONL-%' AND NOT EXISTS (
-				SELECT 1 FROM payment_intents o WHERE o.company_id=$3 AND 'PAY-ONL-'||o.provider_reference=p.number AND o.status IN ('PARTIALLY_REFUNDED','REFUNDED','DISPUTED','CANCELLED')))
-			FROM {ar}_payments p WHERE p.id=$1`), in.PaymentID, in.Day.Format(time.DateOnly), in.CompanyID).Scan(&number, &reversed, &early, &provider); err != nil {
+				SELECT 1 FROM payment_intents o WHERE o.company_id=$3 AND starts_with(p.number,'PAY-ONL-'||o.provider_reference) AND o.status IN ('PARTIALLY_REFUNDED','REFUNDED','DISPUTED','CANCELLED')))
+			FROM {ar}_payments p WHERE p.id=$1`), in.PaymentID, in.Day.Format(time.DateOnly), in.CompanyID).Scan(&number, &reversed, &early, &paid, &provider); err != nil {
 			return err
 		}
 		switch {
@@ -173,6 +174,8 @@ func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal in
 			return ErrReversed
 		case provider && !in.Refunded:
 			return ErrByProvider
+		case early && in.Refunded:
+			in.Day = paid // the provider did not say when the payment was made
 		case early:
 			return ErrTooEarly
 		}

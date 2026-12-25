@@ -309,11 +309,22 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 	// A card payment is cancelled, or a bank takes a transfer back, after the money has come:
 	// all of it is gone again.
 	returned := (target == PaymentStatusCancelled || target == PaymentStatusFailed) && movesMoney(current)
+	// Customers may try more than once on the same page; each attempt has its own name.
+	another := input.Payment.ObjectID != "" && intent.ProviderObjectID != "" && input.Payment.ObjectID != intent.ProviderObjectID
 	if returned {
-		if input.Payment.ObjectID != "" && intent.ProviderObjectID != "" && input.Payment.ObjectID != intent.ProviderObjectID {
-			return PaymentTransitionResult{OutOfOrder: true, FromStatus: current, ToStatus: current, IgnoredReason: "it is about another attempt to pay"}, nil
+		ignored := PaymentTransitionResult{OutOfOrder: true, FromStatus: current, ToStatus: current, IgnoredReason: "it is about another attempt to pay"}
+		if another {
+			return ignored, nil
+		}
+		if input.Payment.ObjectID == "" || intent.ProviderObjectID == "" {
+			ignored.IgnoredReason = "it does not say which attempt to pay it is about"
+			return ignored, openPaymentIssue(ctx, tx, input, intent.ID, PaymentIssueStateMismatch, fmt.Sprintf("The payment is %s: %s", current, ignored.IgnoredReason))
 		}
 		input.EventType = "payment.cancelled"
+	}
+	from := current
+	if current == PaymentStatusCancelled && another {
+		from = PaymentStatusPending // only the other attempt was cancelled
 	}
 	if target == PaymentStatusRefunded || target == PaymentStatusPartiallyRefunded {
 		if !movesMoney(current) && current != PaymentStatusCancelled {
@@ -350,7 +361,7 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(occurred_at), 'epoch') FROM payment_intent_transitions WHERE payment_intent_id = $1`, intent.ID).Scan(&lastEventAt); err != nil {
 		return PaymentTransitionResult{}, err
 	}
-	transition, err := ApplyPaymentTransition(current, lastEventAt, PaymentEvent{EventType: input.EventType, ProviderEventID: eventID, OccurredAt: input.OccurredAt})
+	transition, err := ApplyPaymentTransition(from, lastEventAt, PaymentEvent{EventType: input.EventType, ProviderEventID: eventID, OccurredAt: input.OccurredAt})
 	if err != nil {
 		return PaymentTransitionResult{}, err
 	}
@@ -362,6 +373,12 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 			err = openPaymentIssue(ctx, tx, input, intent.ID, PaymentIssueStateMismatch, fmt.Sprintf("The payment is %s: %s", current, transition.IgnoredReason))
 		}
 		return transition, err
+	}
+
+	transition.FromStatus = current
+	var returns int
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM payment_intent_transitions WHERE payment_intent_id = $1 AND to_status = 'CANCELLED' AND from_status IN ('CAPTURED', 'SETTLED')`, intent.ID).Scan(&returns); err != nil {
+		return PaymentTransitionResult{}, err
 	}
 
 	occurredAt := input.OccurredAt
@@ -380,9 +397,9 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE payment_intents
-		SET status = $2, provider_object_id = COALESCE(NULLIF($4, ''), provider_object_id), updated_at = NOW()
+		SET status = $2, provider_object_id = COALESCE(NULLIF($4, ''), provider_object_id), checkout_url = CASE WHEN $5 THEN NULL ELSE checkout_url END, updated_at = NOW()
 		WHERE id = $1 AND company_id = $3`,
-		intent.ID, string(transition.ToStatus), input.CompanyID, input.Payment.ObjectID); err != nil {
+		intent.ID, string(transition.ToStatus), input.CompanyID, input.Payment.ObjectID, input.Payment.PageClosed); err != nil {
 		return PaymentTransitionResult{}, err
 	}
 	currency := input.Payment.Currency
@@ -398,7 +415,7 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 		AggregateType: "PaymentIntent", AggregateID: intent.ID,
 		Payload: map[string]any{"payment": PaymentNews{
 			IntentID: intent.ID, SourceType: intent.SourceType, SourceID: intent.SourceID, Reference: intent.ProviderReference,
-			Amount: input.Payment.Amount, Currency: strings.ToUpper(currency), OccurredAt: occurredAt,
+			Amount: input.Payment.Amount, Currency: strings.ToUpper(currency), OccurredAt: occurredAt, Returns: returns,
 		}},
 	})
 	return transition, err
@@ -425,6 +442,7 @@ type PaymentNews struct {
 	Amount     string    `json:"amount"` // as the provider said, or empty
 	Currency   string    `json:"currency"`
 	OccurredAt time.Time `json:"occurred_at"`
+	Returns    int       `json:"returns,omitempty"` // how often money had come and gone before
 }
 
 // persistRefund stores a refund that the provider has made. known says that this one was
@@ -554,9 +572,10 @@ func (r *PGRepository) ListPaymentReconciliationCandidates(ctx context.Context, 
 		FROM connector_connections c
 		WHERE c.id = p.connection_id AND c.company_id = p.company_id AND p.id IN (
 			SELECT q.id FROM payment_intents q JOIN connector_connections d ON d.id = q.connection_id AND d.company_id = q.company_id
-			WHERE q.provider_reference IS NOT NULL AND d.status <> 'disabled' AND q.updated_at <= $1
+			WHERE q.provider_reference IS NOT NULL AND q.status NOT IN ('EXPIRED', 'CANCELLED', 'REFUNDED', 'DISPUTED') AND d.status <> 'disabled' AND q.updated_at <= $1
 			  AND CASE WHEN q.status IN ('CREATED', 'PENDING', 'AUTHORIZED') THEN COALESCE(q.looked_up_at, q.created_at) <= $1 AND q.created_at > NOW() - INTERVAL '180 days'
-			           WHEN q.status = 'FAILED' THEN COALESCE(q.looked_up_at, q.created_at) <= $1 AND q.created_at > NOW() - INTERVAL '2 days'
+			           -- While the page can live, and once after that.
+			           WHEN q.status = 'FAILED' THEN COALESCE(q.looked_up_at, q.created_at) <= LEAST($1, q.created_at + INTERVAL '2 days') AND q.created_at > NOW() - INTERVAL '180 days'
 			           WHEN q.status IN ('CAPTURED', 'SETTLED', 'PARTIALLY_REFUNDED') THEN COALESCE(q.looked_up_at, q.updated_at) <= NOW() - INTERVAL '1 day' AND q.created_at > NOW() - INTERVAL '180 days'
 			      END
 			ORDER BY q.looked_up_at NULLS FIRST, q.id

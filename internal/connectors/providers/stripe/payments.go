@@ -272,6 +272,9 @@ func payment(event stripego.Event) (eventType, reference string, facts connector
 			eventType = "payment.captured"
 		case event.Type == stripego.EventTypeCheckoutSessionAsyncPaymentFailed:
 			eventType = "payment.failed"
+			facts = sessionFacts(&page)
+			facts.PageClosed = true // it was filled in, and the bank refused afterwards
+			return eventType, page.Metadata[orderNote], facts, nil
 		case event.Type == stripego.EventTypeCheckoutSessionExpired:
 			eventType = "payment.expired"
 		default:

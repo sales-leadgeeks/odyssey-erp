@@ -204,6 +204,14 @@ func isBankFeedWebhookPath(path string) bool {
 // signing in.
 const anonymousRequests = 60
 
+// providerNotices is how many a minute one address may send. A payment provider sends those of
+// all customers from a few addresses, and each may be about money.
+const providerNotices = 600
+
+func isProviderNotice(path string) bool {
+	return isBankFeedWebhookPath(path) || strings.HasPrefix(path, "/webhooks/connectors/")
+}
+
 // conditionalRateLimiter limits all requests but those for static files. Visitors
 // are counted by address. Users who have signed in are counted by account, so that
 // an office or a row of tills behind one address does not share one allowance.
@@ -212,12 +220,15 @@ func conditionalRateLimiter(anonymous, signedIn int, window time.Duration) func(
 	byUser := httprate.Limit(signedIn, window, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 		return shared.SessionFromContext(r.Context()).User(), nil
 	}))
+	byProvider := httprate.Limit(providerNotices, window, httprate.WithKeyFuncs(httprate.KeyByIP))
 	return func(next http.Handler) http.Handler {
-		visitors, users := byAddress(next), byUser(next)
+		visitors, users, providers := byAddress(next), byUser(next), byProvider(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch sess := shared.SessionFromContext(r.Context()); {
 			case strings.HasPrefix(r.URL.Path, "/static"):
 				next.ServeHTTP(w, r)
+			case isProviderNotice(r.URL.Path):
+				providers.ServeHTTP(w, r)
 			case sess != nil && sess.User() != "":
 				users.ServeHTTP(w, r)
 			default:

@@ -474,6 +474,59 @@ func TestCustomersPayOnline(t *testing.T) {
 			require.Equal(t, today, reversed(order))
 			require.Zero(t, issues(order))
 		}
+		// Another attempt on the same page: the first is cancelled before any money came, or
+		// after. The second one counts.
+		bill = invoice("IDR", "7000")
+		_, order = start(bill, rupiah)
+		attempt := func(status, name string) {
+			require.Equal(t, http.StatusAccepted, transfer(order, "7000.00", map[string]any{"transaction_status": status, "transaction_id": name, "transaction_time": wib(time.Now())}))
+			work()
+		}
+		attempt("pending", "first")
+		attempt("cancel", "first")
+		attempt("settlement", "second")
+		require.Equal(t, "SETTLED", intent(order))
+		require.Equal(t, "PAID 7000.00", state(bill))
+		attempt("deny", "second")
+		require.Equal(t, "POSTED 0.00", state(bill))
+		attempt("capture", "second") // the same one again is no new money
+		require.Equal(t, "POSTED 0.00", state(bill))
+		require.EqualValues(t, 1, issues(order))
+		attempt("capture", "third")
+		attempt("settlement", "third")
+		require.Equal(t, "PAID 7000.00", state(bill))
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM ar_payments WHERE number=$1`, "PAY-ONL-"+order+"-2"))
+		attempt("cancel", "third")
+		require.Equal(t, "POSTED 0.00", state(bill))
+		require.EqualValues(t, 4, f.id(`SELECT COUNT(*) FROM ar_payments WHERE ar_invoice_id=$1`, bill))
+
+		// A refusal and, much later, a payment whose notices were both lost: asked once more.
+		bill = invoice("IDR", "7000")
+		_, order = start(bill, rupiah)
+		attempt("deny", "first")
+		f.exec(`UPDATE payment_intents SET created_at=NOW()-INTERVAL '3 days',updated_at=NOW()-INTERVAL '3 days' WHERE provider_reference=$1`, order)
+		f.exec(`UPDATE ar_invoices SET posted_at=posted_at-INTERVAL '3 days' WHERE id=$1`, bill)
+		gate.orders[order]["transaction_status"], gate.orders[order]["transaction_id"] = "deny", "first"
+		ask := func() {
+			_, _ = connectors.NewPaymentReconciliationService(store, registry, quiet, nil, nil).Reconcile(t.Context())
+			work()
+		}
+		gate.orders[order]["transaction_status"], gate.orders[order]["transaction_id"] = "settlement", "second"
+		ask()
+		require.Equal(t, "PAID 7000.00", state(bill))
+		// The bank takes it back, and only a lookup says so.
+		gate.orders[order]["transaction_status"] = "deny"
+		lookUp()
+		require.Equal(t, "POSTED 0.00", state(bill))
+
+		// The page of a bank transfer that failed is used up; the next click makes another.
+		bill = invoice("USD", "10.00")
+		_, order = start(bill, cards)
+		card("checkout.session.async_payment_failed", map[string]any{"id": "cs_x", "object": "checkout.session", "status": "complete", "payment_status": "unpaid", "currency": "usd", "amount_total": 1000, "metadata": map[string]any{"odyssey_order_id": order}})
+		require.Equal(t, "FAILED", intent(order))
+		_, again = start(bill, cards)
+		require.NotEqual(t, order, again)
+
 		_, order = pay("settlement")
 		transfer(order, "5000.00", map[string]any{"transaction_status": "refund", "transaction_time": wib(time.Now().AddDate(0, 0, -4)), "settlement_time": wib(time.Now().Add(-26 * time.Hour)), "refunds": []map[string]any{{"refund_key": "k" + order, "refund_amount": "5000.00", "created_at": wib(time.Now())}}})
 		work()
