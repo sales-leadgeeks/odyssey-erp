@@ -3,8 +3,8 @@
 //
 // Amounts are exact decimals: they are validated as strings, stored as
 // NUMERIC(18,2) and returned as NUMERIC text. A float64 is derived only for
-// the approvals engine's policy thresholds. Approved claims stop at APPROVED;
-// nothing is posted to AP or payroll.
+// the approvals engine's policy thresholds. An approved claim is posted and paid
+// by ledger.go.
 //
 // Every query is company-scoped and every state change is audited with
 // RecordTx inside the same transaction.
@@ -70,6 +70,7 @@ var (
 	ErrInvalidRequest         = errors.New("hr: invalid expense claim")
 	ErrInvalidAmount          = errors.New("hr: expense amount must be a positive decimal with at most 2 decimal places")
 	ErrCategoryRequired       = errors.New("hr: expense category required")
+	ErrUnknownCategory        = errors.New("hr: choose a category from the list")
 	ErrManagerRequired        = errors.New("hr: employee manager must have a user account")
 	ErrNoApprovers            = errors.New("hr: the manager or approver must be active, work in this company and have access to approvals")
 	ErrNoPolicy               = errors.New("hr: no approval policy configured for expense claims")
@@ -106,6 +107,7 @@ type Claim struct {
 	DecidedAt         *time.Time
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+	PaidOn            *time.Time // on list queries
 }
 
 // SubmitInput is an employee's expense claim. Amount is a decimal string.
@@ -149,6 +151,7 @@ type Service struct {
 	pool      db
 	approvals Approvals
 	audit     Audit
+	ledger    Ledger
 }
 
 // NewService builds a Service.
@@ -239,6 +242,14 @@ func (s *Service) Submit(ctx context.Context, in SubmitInput) (Claim, error) {
 		if err != nil {
 			return Claim{}, fmt.Errorf("submit expense: document: %w", err)
 		}
+	}
+
+	var known, offered bool
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*)>0,COALESCE(BOOL_OR(LOWER(TRIM(name))=LOWER($2)),FALSE) FROM expense_categories WHERE company_id=$1 AND is_active`, in.CompanyID, category).Scan(&offered, &known); err != nil {
+		return Claim{}, fmt.Errorf("submit expense: categories: %w", err)
+	}
+	if offered && !known {
+		return Claim{}, ErrUnknownCategory
 	}
 
 	claim, err := scanClaim(tx.QueryRow(ctx, `INSERT INTO hr_expense_claims(company_id, employee_id, claim_date, category, description, amount, document_id, status) VALUES($1,$2,$3,$4,$5,$6::numeric,$7,'PENDING') RETURNING `+claimCols, in.CompanyID, employeeID, day, category, description, amount, in.DocumentID))
@@ -412,7 +423,13 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, a approvals.Request, sta
 	if _, err := tx.Exec(ctx, `UPDATE hr_expense_claims SET status=$3, apply_error='', decided_by=$2, decided_at=NOW(), updated_at=NOW() WHERE id=$1`, a.DocumentID, actorID, newStatus); err != nil {
 		return fmt.Errorf("finalize expense: %s: %w", strings.ToLower(newStatus), err)
 	}
-	return s.record(ctx, tx, actorID, action, a.DocumentID, meta)
+	if err := s.record(ctx, tx, actorID, action, a.DocumentID, meta); err != nil {
+		return err
+	}
+	if newStatus == StatusApproved && a.CompanyID != nil {
+		s.postApproved(ctx, tx, *a.CompanyID, a.DocumentID, actorID)
+	}
+	return nil
 }
 
 // markApplyError records a failed apply on the still-PENDING row (best effort).
@@ -468,7 +485,7 @@ func scanClaim(row pgx.Row) (Claim, error) {
 	return c, err
 }
 
-const listCols = `c.id, c.company_id, c.employee_id, c.claim_date, c.category, c.description, c.amount::text, c.currency, c.document_id, c.status, c.approval_request_id, c.apply_error, c.decided_by, c.decided_at, c.created_at, c.updated_at, e.name, e.employee_number, COALESCE(d.name,'')`
+const listCols = `c.id, c.company_id, c.employee_id, c.claim_date, c.category, c.description, c.amount::text, c.currency, c.document_id, c.status, c.approval_request_id, c.apply_error, c.decided_by, c.decided_at, c.created_at, c.updated_at, e.name, e.employee_number, COALESCE(d.name,''), (SELECT p.paid_on FROM expense_payments p WHERE p.id=c.payment_id)`
 
 const listFrom = ` FROM hr_expense_claims c JOIN hr_employees e ON e.id=c.employee_id AND e.company_id=c.company_id LEFT JOIN hr_departments d ON d.id=e.department_id`
 
@@ -481,7 +498,7 @@ func (s *Service) list(ctx context.Context, query string, args ...any) ([]Claim,
 	var out []Claim
 	for rows.Next() {
 		var c Claim
-		if err := rows.Scan(&c.ID, &c.CompanyID, &c.EmployeeID, &c.ClaimDate, &c.Category, &c.Description, &c.Amount, &c.Currency, &c.DocumentID, &c.Status, &c.ApprovalRequestID, &c.ApplyError, &c.DecidedBy, &c.DecidedAt, &c.CreatedAt, &c.UpdatedAt, &c.EmployeeName, &c.EmployeeNumber, &c.Department); err != nil {
+		if err := rows.Scan(&c.ID, &c.CompanyID, &c.EmployeeID, &c.ClaimDate, &c.Category, &c.Description, &c.Amount, &c.Currency, &c.DocumentID, &c.Status, &c.ApprovalRequestID, &c.ApplyError, &c.DecidedBy, &c.DecidedAt, &c.CreatedAt, &c.UpdatedAt, &c.EmployeeName, &c.EmployeeNumber, &c.Department, &c.PaidOn); err != nil {
 			return nil, fmt.Errorf("list expenses: %w", err)
 		}
 		out = append(out, c)

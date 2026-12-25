@@ -5,8 +5,9 @@
     <header class="page-header">
         <div class="page-header__content">
             <h1 class="page-title">Expense Claims</h1>
-            <p class="page-subtitle">Employee expense claims submitted from the portal. Approve or reject them in <a href="/approvals">Approvals</a>; approved claims are not posted to AP or payroll.</p>
+            <p class="page-subtitle">Employee expense claims submitted from the portal. Approve or reject them in <a href="/approvals">Approvals</a>; approved claims are posted and paid by whoever may do that.</p>
         </div>
+        {{ if pathAllowed "GET /hr/expenses/payments" }}<div class="page-header__actions"><a class="btn btn--secondary" href="/hr/expenses/payments">Bayar klaim / Pay claims</a></div>{{ end }}
     </header>
 
     <div class="page-content">
@@ -59,7 +60,7 @@
                             <td>{{ if .Description }}{{ .Description }}{{ else }}<span class="text-muted">–</span>{{ end }}</td>
                             <td class="numeric">{{ .Currency }} {{ .Amount }}</td>
                             <td>{{ if .DocumentID }}<a href="/documents/library/{{ .DocumentID }}">Document #{{ .DocumentID }}</a>{{ else }}<span class="text-muted">–</span>{{ end }}</td>
-                            <td>{{ template "partials/ui/status_badge.html" .Status }}</td>
+                            <td>{{ template "partials/ui/status_badge.html" .Status }}{{ with .PaidOn }}<div><small>Dibayar / Paid</small> <small>{{ formatDatePtr . }}</small></div>{{ end }}</td>
                             <td>{{ if .ApplyError }}<small>{{ .ApplyError }}</small>{{ else }}<span class="text-muted">–</span>{{ end }}</td>
                             <td class="table__actions">
                                 {{ if and (eq .Status "PENDING") .ApprovalRequestID }}

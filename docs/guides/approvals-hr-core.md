@@ -111,6 +111,7 @@ them automatically.
 | `hr.overtime.request` | Submit and cancel own overtime requests (migration `000131`) | Admin only |
 | `hr.overtime.admin` | View all overtime requests and Retry apply (migration `000131`) | Admin only |
 | `hr.expense.admin` | View all expense claims and Retry apply (migration `000132`) | Admin only |
+| `hr.expense.pay` | Post and pay approved claims of others, and their settings ([guide](expense-claims.md), migration `000203`) | Admin only |
 | `hr.profile_change.admin` | View all profile change requests and Retry apply (migration `000132`) | Admin only |
 
 #### Job history and as-of semantics
@@ -273,8 +274,8 @@ the amount is always `0`, a single policy with no range covers every change type
 ### Expenses and profile changes
 
 Employees submit expense claims and profile change requests from the portal (see
-[`portal.md`](portal.md)). Expense claims stop at `APPROVED`: there is no AP or
-payroll posting. A profile change applies on approval in one transaction: `ADDRESS`
+[`portal.md`](portal.md)). What happens to an approved claim is in
+[Expense claims](expense-claims.md). A profile change applies on approval in one transaction: `ADDRESS`
 updates the employee, `EMERGENCY_CONTACT` upserts the contact, and `BANK` creates a
 new compensation assignment effective on the decision date (the Asia/Jakarta calendar
 date of the approval), with components moved to the new assignment; future-dated

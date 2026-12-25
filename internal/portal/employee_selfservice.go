@@ -40,6 +40,7 @@ type OvertimeService interface {
 type ExpenseService interface {
 	ListOwn(ctx context.Context, companyID, userID int64) ([]hrexpenses.Claim, error)
 	Submit(ctx context.Context, in hrexpenses.SubmitInput) (hrexpenses.Claim, error)
+	Categories(ctx context.Context, companyID int64) ([]string, error)
 	Cancel(ctx context.Context, companyID, claimID, userID int64) error
 }
 
@@ -456,6 +457,9 @@ type expenseJSON struct {
 }
 
 func toExpenseJSON(x hrexpenses.Claim) expenseJSON {
+	if x.PaidOn != nil {
+		x.Status = "PAID"
+	}
 	return expenseJSON{ID: x.ID, ClaimDate: x.ClaimDate.Format(dateLayout), Category: x.Category, Description: x.Description, Amount: x.Amount, Currency: x.Currency, DocumentID: x.DocumentID, Status: x.Status, DecidedAt: x.DecidedAt, CreatedAt: timePtr(x.CreatedAt)}
 }
 
@@ -477,7 +481,12 @@ func (h *Handler) employeeExpenseList(w http.ResponseWriter, r *http.Request) {
 	for _, x := range claims {
 		items = append(items, toExpenseJSON(x))
 	}
-	writeSelfServiceJSON(w, http.StatusOK, map[string]any{"portal": "employee", "expenses": items})
+	categories, err := h.expenses.Categories(r.Context(), cid)
+	if err != nil {
+		writeSelfServiceError(w, err)
+		return
+	}
+	writeSelfServiceJSON(w, http.StatusOK, map[string]any{"portal": "employee", "expenses": items, "categories": categories})
 }
 
 func (h *Handler) employeeExpenseSubmit(w http.ResponseWriter, r *http.Request) {

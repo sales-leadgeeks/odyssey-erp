@@ -1,0 +1,76 @@
+{{ define "pages/hr/expense_payments.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Bayar klaim biaya / Pay expense claims{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $books := .Data.Books }}{{ $today := .Data.Today }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Bayar klaim biaya / Pay expense claims</h1><p class="page-subtitle">Klaim yang disetujui dicatat sebagai utang kepada karyawan, lalu dibayar. / Approved claims are posted as owed to the employee, and then paid.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/hr/expenses">Semua klaim / All claims</a></div>
+    </header>
+    <div class="page-content">
+        {{ if not $books.Payable }}<div class="alert alert-warning" role="status"><p>Pilih di bawah akun untuk utang kepada karyawan. Sebelum itu tidak ada klaim yang dicatat. / Choose below the account for what is owed to employees. Nothing is posted before that.</p></div>{{ end }}
+        <section class="card" aria-labelledby="to-post">
+            <h2 class="card__title" id="to-post">Belum dicatat / Not posted yet</h2>
+            <p class="mt-4">Klaim dicatat sendiri saat disetujui bila kategorinya mempunyai akun. / A claim is posted by itself when it is approved, if its category has an account.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="to-post">
+                <thead><tr><th>Karyawan / Employee</th><th>Tanggal / Date</th><th>Untuk / For</th><th>Bukti / Receipt</th><th class="text-right">Jumlah / Amount</th><th>Catat / Post</th><th></th></tr></thead>
+                <tbody>{{ range .Data.Post }}<tr>
+                    <td data-verbatim>{{ .Employee }} · {{ .Number }}</td><td>{{ formatDatePtr .ClaimDate }}</td><td data-verbatim>{{ .Category }}{{ with .About }} · {{ . }}{{ end }}</td>
+                    <td>{{ if .DocumentID }}<a href="/documents/library/{{ .DocumentID }}">Lihat / View</a>{{ else }}—{{ end }}</td><td class="text-right">{{ formatCurrency .Currency .Amount }}</td>
+                    <td>{{ if .Own }}Klaim Anda sendiri / Your own claim{{ else }}<form method="post" action="/hr/expenses/{{ .ID }}/post" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                        <select class="form-select" name="account_id" required aria-label="Akun biaya / Expense account"><option value="">—</option>{{ $account := .AccountID }}{{ range $books.Accounts }}<option value="{{ .ID }}"{{ if eq .ID $account }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select>
+                        <input class="form-input" type="date" name="day" value="{{ $today }}" max="{{ $today }}" required aria-label="Hari pencatatan / Posting day"><button type="submit" class="btn btn--primary btn--sm">Catat / Post</button></form>{{ end }}</td>
+                    <td><form method="post" action="/hr/expenses/{{ .ID }}/withdraw" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="reason" maxlength="500" required placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--secondary btn--sm">Tarik / Withdraw</button></form></td></tr>
+                {{ else }}<tr><td colspan="7" class="table-empty">Tidak ada / Nothing</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card" aria-labelledby="to-pay">
+            <h2 class="card__title" id="to-pay">Belum dibayar / Not paid yet</h2>
+            <form method="post" action="/hr/expenses/payments" id="pay"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid mt-4">
+                    <div class="form-group"><label class="form-label" for="bank_account_id">Dari rekening / From account</label><select class="form-select" id="bank_account_id" name="bank_account_id" required><option value="">—</option>{{ range $books.Banks }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="day">Hari uangnya keluar / Day on which the money left</label><input class="form-input" type="date" id="day" name="day" value="{{ $today }}" max="{{ $today }}" required></div>
+                </div>
+            </form>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="to-pay">
+                <thead><tr><th>Bayar / Pay</th><th>Karyawan / Employee</th><th>Untuk / For</th><th>Dicatat / Posted</th><th class="text-right">Jumlah / Amount</th><th></th></tr></thead>
+                <tbody>{{ range .Data.Pay }}<tr>
+                    <td>{{ if .Own }}Klaim Anda sendiri / Your own claim{{ else }}<input class="checkbox-input" type="checkbox" form="pay" name="claim" value="{{ .ID }}" aria-label="Bayar / Pay">{{ end }}</td>
+                    <td data-verbatim>{{ .Employee }} · {{ .Number }}</td><td data-verbatim>{{ .Category }}{{ with .About }} · {{ . }}{{ end }}</td><td>{{ formatDatePtr .PostedOn }}</td><td class="text-right">{{ formatCurrency .Currency .Amount }}</td>
+                    <td><form method="post" action="/hr/expenses/{{ .ID }}/withdraw" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="reason" maxlength="500" required placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--secondary btn--sm">Tarik / Withdraw</button></form></td></tr>
+                {{ else }}<tr><td colspan="6" class="table-empty">Tidak ada / Nothing</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if .Data.Pay }}<button type="submit" form="pay" class="btn btn--primary mt-4">Catat pembayaran / Record the payment</button>{{ end }}
+        </section>
+        <section class="card" aria-labelledby="paid">
+            <h2 class="card__title" id="paid">Pembayaran / Payments</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="paid">
+                <thead><tr><th>Hari / Day</th><th>Rekening / Account</th><th>Klaim / Claims</th><th class="text-right">Jumlah / Amount</th><th>Oleh / By</th><th></th></tr></thead>
+                <tbody>{{ range $books.Payments }}<tr><td>{{ formatDatePtr .PaidOn }}</td><td data-verbatim>{{ .Bank }}</td><td data-verbatim>{{ or .Claims "—" }}</td><td class="text-right">{{ formatCurrency "IDR" .Amount }}</td><td data-verbatim>{{ .By }}</td>
+                    <td>{{ if .UndoneAt }}<span>Dibatalkan / Undone</span> <span data-verbatim>({{ .UndoneName }}: {{ .UndoneWhy }})</span>{{ else }}<form method="post" action="/hr/expenses/payments/{{ .ID }}/undo" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="reason" maxlength="500" required placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--secondary btn--sm">Batalkan / Undo</button></form>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card" aria-labelledby="settings">
+            <h2 class="card__title" id="settings">Pengaturan / Settings</h2>
+            <form method="post" action="/hr/expenses/settings" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-group"><label class="form-label" for="payable_account_id">Akun utang kepada karyawan / Account for what is owed to employees</label><select class="form-select" id="payable_account_id" name="payable_account_id" required><option value="">—</option>{{ range $books.Payables }}<option value="{{ .ID }}"{{ if eq .ID $books.Payable }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <button type="submit" class="btn btn--primary">Simpan / Save</button>
+            </form>
+            <h3 class="card__title mt-6" id="categories">Kategori / Categories</h3>
+            <p class="mt-4">Dengan kategori di sini karyawan memilih dari daftar ini. / With categories here, employees choose from this list.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="categories">
+                <thead><tr><th>Nama / Name</th><th>Akun / Account</th><th></th></tr></thead>
+                <tbody>{{ range $books.Categories }}<tr><td data-verbatim>{{ .Name }}</td><td data-verbatim>{{ .Account }}</td><td><form method="post" action="/hr/expenses/categories" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="name" value="{{ .Name }}"><input type="hidden" name="account_id" value="{{ .AccountID }}"><input type="hidden" name="active" value="{{ if .Active }}false{{ else }}true{{ end }}"><button type="submit" class="btn btn--secondary btn--sm">{{ if .Active }}Sembunyikan / Hide{{ else }}Tampilkan / Show{{ end }}</button></form></td></tr>{{ else }}<tr><td colspan="3" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            <form method="post" action="/hr/expenses/categories" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" maxlength="100" required></div>
+                    <div class="form-group"><label class="form-label" for="account_id">Akun biaya / Expense account</label><select class="form-select" id="account_id" name="account_id" required><option value="">—</option>{{ range $books.Accounts }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Tambah atau ubah / Add or change</button>
+            </form>
+        </section>
+    </div>
+</div>
+{{ end }}

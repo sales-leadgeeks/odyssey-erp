@@ -23,9 +23,10 @@ func (p permissionReader) EffectivePermissions(context.Context, int64) ([]string
 }
 
 type fakeExpenses struct {
-	filters  []Filter
-	retried  []int64
-	retryErr error
+	HandlerService // the pages of the ledger have a test of their own
+	filters        []Filter
+	retried        []int64
+	retryErr       error
 }
 
 func (f *fakeExpenses) ListAll(_ context.Context, _ int64, filter Filter) ([]Claim, error) {

@@ -103,7 +103,13 @@ func expectDocument(db pgxmock.PgxPoolIface) {
 		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(documentID))
 }
 
+// expectNoCategories: a company without categories takes whatever is written.
+func expectNoCategories(db pgxmock.PgxPoolIface) {
+	db.ExpectQuery("FROM expense_categories").WithArgs(companyA, pgxmock.AnyArg()).WillReturnRows(pgxmock.NewRows([]string{"offered", "known"}).AddRow(false, false))
+}
+
 func expectInsert(db pgxmock.PgxPoolIface) {
+	expectNoCategories(db)
 	db.ExpectQuery(regexp.QuoteMeta("INSERT INTO hr_expense_claims(company_id, employee_id, claim_date, category, description, amount, document_id, status) VALUES($1,$2,$3,$4,$5,$6::numeric,$7,'PENDING') RETURNING id, company_id, employee_id, claim_date, category, description, amount::text")).
 		WithArgs(companyA, employeeID, claimDate, "Travel", "taxi to client", "125000.50", ptr(documentID)).
 		WillReturnRows(pgxmock.NewRows(claimColNames).
@@ -156,6 +162,7 @@ func TestSubmitWithoutDocumentSkipsDocumentCheck(t *testing.T) {
 			WithArgs(claimID, approvalID, companyA).WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 	}
 	expectEmployee(db, companyA)
+	expectNoCategories(db)
 	db.ExpectQuery("INSERT INTO hr_expense_claims").
 		WithArgs(companyA, employeeID, claimDate, "Meals", "", "75", (*int64)(nil)).
 		WillReturnRows(pgxmock.NewRows(claimColNames).
@@ -495,7 +502,7 @@ func TestCancelCompanyRequired(t *testing.T) {
 
 // ---- Lists -----------------------------------------------------------------
 
-var listColNames = append(append([]string{}, claimColNames...), "name", "employee_number", "department")
+var listColNames = append(append([]string{}, claimColNames...), "name", "employee_number", "department", "paid_on")
 
 func TestListAllScopedAndFiltered(t *testing.T) {
 	db, svc, _ := newService(t, nil)
@@ -505,7 +512,7 @@ func TestListAllScopedAndFiltered(t *testing.T) {
 	db.ExpectQuery(regexp.QuoteMeta("WHERE c.company_id=$1 AND c.status=$2 AND c.employee_id=$3 AND c.claim_date>=$4 AND c.claim_date<=$5 AND (LOWER(e.name) LIKE $6")).
 		WithArgs(companyA, "PENDING", emp, time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC), to, "%ann%").
 		WillReturnRows(pgxmock.NewRows(listColNames).
-			AddRow(claimID, companyA, employeeID, claimDate, "Travel", "x", "125000.50", "IDR", ptr(documentID), StatusPending, ptr(approvalID), "", (*int64)(nil), (*time.Time)(nil), createdAt, createdAt, "Ann", "E-1", "Finance"))
+			AddRow(claimID, companyA, employeeID, claimDate, "Travel", "x", "125000.50", "IDR", ptr(documentID), StatusPending, ptr(approvalID), "", (*int64)(nil), (*time.Time)(nil), createdAt, createdAt, "Ann", "E-1", "Finance", (*time.Time)(nil)))
 
 	out, err := svc.ListAll(context.Background(), companyA, Filter{Status: "pending", EmployeeID: &emp, From: &from, To: &to, Search: "Ann"})
 	require.NoError(t, err)

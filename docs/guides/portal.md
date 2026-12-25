@@ -97,6 +97,6 @@ approval policies are seeded for `LEAVE`, `OVERTIME`, `EXPENSE`, or `HR_PROFILE`
 those forms, or submission fails and the request is rolled back. See
 [`approvals-hr-core.md`](approvals-hr-core.md#approval-modules) for amount semantics
 and the recommended approver steps (use an HR/finance role step for `HR_PROFILE`,
-not "Employee manager"). Approved expense claims stop at `APPROVED`; nothing is
-posted to AP or payroll. An approved `BANK` change creates a new compensation
+not "Employee manager"). How approved expense claims are
+posted and paid is in [Expense claims](expense-claims.md). An approved `BANK` change creates a new compensation
 assignment effective on the decision date.

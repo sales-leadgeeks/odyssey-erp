@@ -187,6 +187,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- Approved expense claims are posted and paid (`/hr/expenses/payments`, permission `hr.expense.pay`, see
+  [expense claims](guides/expense-claims.md)). They stopped at the approval, reached no ledger, and nobody
+  could see which were paid. Nothing is posted before a company names the account for it.
 - Entries that documents post by themselves carry the branch and the warehouse of the document, so
   dashboards filtered by branch show them; they found freight and payroll only. Where a document leads
   to several branches it names none. Entries of earlier releases are not changed.

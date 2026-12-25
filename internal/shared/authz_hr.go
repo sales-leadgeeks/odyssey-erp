@@ -9,6 +9,7 @@ const (
 	PermHROvertimeRequest    = "hr.overtime.request"
 	PermHROvertimeAdmin      = "hr.overtime.admin"
 	PermHRExpenseAdmin       = "hr.expense.admin"
+	PermHRExpensePay         = "hr.expense.pay"
 	PermHRProfileChangeAdmin = "hr.profile_change.admin"
 	PermHRChecklistAdmin     = "hr.checklist.admin"
 	PermHRPerformanceView    = "hr.performance.view"
@@ -26,6 +27,7 @@ func HRScopes() []string {
 		PermHROvertimeRequest,
 		PermHROvertimeAdmin,
 		PermHRExpenseAdmin,
+		PermHRExpensePay,
 		PermHRProfileChangeAdmin,
 		PermHRChecklistAdmin,
 		PermHRPerformanceView,

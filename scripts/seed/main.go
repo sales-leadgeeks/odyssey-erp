@@ -381,6 +381,7 @@ func seedPermissions(ctx context.Context, pool *pgxpool.Pool) error {
 		{"sales.order.confirm", "Confirm sales orders"},
 		{"sales.order.credit", "Confirm a sales order of somebody else that exceeds the credit limit of the customer"},
 		{"sales.order.cancel", "Cancel sales orders"},
+		{"hr.expense.pay", "Post and pay approved expense claims of other people"},
 		// Consolidation
 		{"finance.view_consolidation", "View consolidated financial reports"},
 		{"finance.post_elimination", "Post elimination journal entries"},

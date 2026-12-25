@@ -208,6 +208,11 @@ async function loadOvertime() {
 
 async function loadExpenses() {
     const data = await postJSON('/portal/employee/expenses', undefined, 'GET');
+    document.getElementById('exCategories').replaceChildren(...(data.categories || []).map((name) => {
+        const option = mk('option');
+        option.value = name;
+        return option;
+    }));
     renderList('expense-list', data.expenses || [],
         x => x.claim_date + ': ' + x.category + ' ' + x.currency + ' ' + x.amount,
         x => '/portal/employee/expenses/' + x.id + '/cancel', loadExpenses);

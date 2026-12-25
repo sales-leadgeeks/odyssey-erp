@@ -126,6 +126,7 @@ var pathRecords = map[string]string{
 	"/hr/employees/{id}":                                    ownedBy("hr_employees"),
 	"/hr/employees/{id}/contacts/{cid}":                     ownedBy("hr_employee_emergency_contacts"),
 	"/hr/expenses/{id}":                                     ownedBy("hr_expense_claims"),
+	"/hr/expenses/payments/{id}":                            ownedBy("expense_payments"),
 	"/hr/holidays/{id}":                                     ownedBy("hr_holidays"),
 	"/hr/leave/{id}":                                        ownedThrough("hr_leave_requests", "employee_id", "hr_employees"),
 	"/hr/overtime/{id}":                                     ownedBy("hr_overtime_requests"),

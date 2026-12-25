@@ -210,6 +210,8 @@ func (f *fakeExpenses) ListOwn(_ context.Context, companyID, userID int64) ([]hr
 	return []hrexpenses.Claim{{ID: 8, ClaimDate: time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC), Category: "Travel", Amount: "125000.50", Currency: "IDR", Status: "PENDING"}}, nil
 }
 
+func (f *fakeExpenses) Categories(context.Context, int64) ([]string, error) { return nil, nil }
+
 func (f *fakeExpenses) Submit(_ context.Context, in hrexpenses.SubmitInput) (hrexpenses.Claim, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

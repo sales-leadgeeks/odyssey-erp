@@ -538,6 +538,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	approvalService.RegisterFinalizer("OVERTIME", hrOvertimeService)
 	hrOvertimeHandler := hrovertime.NewHandler(logger, hrOvertimeService, templates, csrfManager, rbacMiddleware)
 	hrExpenseService := hrexpenses.NewService(dbpool, approvalService, auditLogger)
+	hrExpenseService.SetLedger(journalService)
 	approvalService.RegisterFinalizer("EXPENSE", hrExpenseService)
 	hrProfileChangeService := hrprofilechanges.NewService(dbpool, approvalService, auditLogger, hrCompensationService)
 	approvalService.RegisterFinalizer(hrprofilechanges.Module, hrProfileChangeService)
