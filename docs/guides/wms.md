@@ -1,18 +1,32 @@
-# Warehouse Management System (WMS)
+# Warehouse operations
 
-## Current status
+`/wms/operations` is the page for picking, put-away, cross-docking and bins. The code is in `internal/wms`.
+Looking takes `wms.view`, doing takes `wms.manage`. Scanners and other programs send the same requests as JSON.
 
-**Foundation implemented; module depth is partial.** The Horizon foundation includes
-barcode-driven WMS operations. The logic is found in `internal/wms/`; advanced wave,
-put-away, cross-docking, MHE, and capacity features remain outside the certified
-scope.
+## Picking
 
-## Supported scope
+1. **Make a wave** for a warehouse. Its number is automatic if none is given.
+2. **Add delivery orders** of that warehouse, drafts or confirmed ones; each product becomes a task. A delivery
+   order is in one wave at a time. A product can be added alone, by its SKU.
+3. **Release** the wave. Scans count only from then on.
+4. **Scan** the SKU or a registered barcode with the quantity. One submission counts once, however often it
+   is sent, and several people can pick the same task.
+5. **Pack**, or end the task as **short** if less was found; a task of which nothing was found is cancelled.
+6. **Ship**. The goods of a delivery order leave the stock when that is confirmed, so it has to be confirmed
+   first. The goods of a single product leave the stock here.
+7. **Complete** the wave once every task is packed, shipped or cancelled.
 
-- **Bins & Locations:** Management of physical storage bins within warehouses, including capacity limits.
-- **Pick Tasks:** Wave-based picking tasks associated with specific products and requested quantities. Supports workflow transitions (Open -> Picking -> Picked -> Packed -> Shipped).
-- **Barcode Scanning:** Idempotent barcode scanning operations connecting product/bin barcodes to active tasks, ensuring precise and duplicate-proof inventory movements.
+What was picked short does not change the delivery order; correct its quantity before it is confirmed.
 
-## Gaps
+## Bins, put-away, cross-docking and machines
 
-Advanced wave planning logic, intelligent put-away strategies, automated cross-docking, native integration with Material Handling Equipment (MHE)/conveyors, and 3D warehouse capacity visualization are not currently implemented. Additional operations like directed cycle counting may be expanded in future phases.
+Bins belong to a warehouse. A barcode stands for a product or for a bin. A put-away says which goods go to
+which bin; the page then shows that bin to whoever picks the product. A cross-docking plan passes goods of
+a receipt on to a sales order. These, and the state of the machines, are not in `v0.10-core`.
+
+Bins hold no quantities of their own: stock is kept by warehouse. Put-away and cross-docking are therefore
+tasks to tick off and move no stock.
+
+## Not covered
+
+Planning waves automatically, choosing bins by rules, stock by bin, and connections to machines.

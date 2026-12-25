@@ -555,8 +555,8 @@ func NewRouter(params RouterParams) http.Handler {
 
 	// Module pages that are only a template.
 	params.modulePage(r, "/pos/terminal", "pages/pos/terminal.html", "POS Terminal", shared.PermPOSView, shared.PermPOSSell, shared.PermPOSManage)
-	params.modulePage(r, "/documents/workspace", "pages/documents/workspace.html", "Document Workspace", shared.PermDocumentsView)
-	params.modulePage(r, "/wms/operations", "pages/wms/operations.html", "WMS Operations", shared.PermWMSView, shared.PermWMSManage)
+	// What the workspace promised is in the library.
+	r.With(requireActiveCompany, params.scoped, params.RBACMiddleware.RequireAny(shared.PermDocumentsView)).Get("/documents/workspace", http.RedirectHandler("/documents/library", http.StatusSeeOther).ServeHTTP)
 
 	r.Post("/settings", func(w http.ResponseWriter, r *http.Request) {
 		sess := shared.SessionFromContext(r.Context())
@@ -1094,7 +1094,7 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Route("/cmms", companyScoped(func(r chi.Router) {
 			useCoreScope(r, cmmsViewPermissions...)
 			r.With(params.RBACMiddleware.RequireAny(cmmsViewPermissions...)).
-				Get("/dashboard", moduleDashboardHandler(params, "pages/cmms/dashboard.html", "CMMS Dashboard", "/cmms/dashboard"))
+				Get("/dashboard", params.CMMSHandler.Overview())
 			params.CMMSHandler.MountRoutes(r)
 		}))
 	}
@@ -1102,7 +1102,7 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Route("/qms", companyScoped(func(r chi.Router) {
 			useCoreScope(r, qmsViewPermissions...)
 			r.With(params.RBACMiddleware.RequireAny(qmsViewPermissions...)).
-				Get("/dashboard", moduleDashboardHandler(params, "pages/qms/dashboard.html", "QMS Dashboard", "/qms/dashboard"))
+				Get("/dashboard", params.QMSHandler.Overview())
 			params.QMSHandler.MountRoutes(r)
 		}))
 	}

@@ -5,339 +5,344 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
+// Handler serves the page of the warehouse and what it does. Scanners and other programs send the same
+// as JSON.
 type Handler struct {
-	service *Service
-	rbac    rbac.Middleware
-	pool    *pgxpool.Pool
-	stock   *inventory.Service
+	service   *Service
+	repo      *SQLRepository
+	rbac      rbac.Middleware
+	pool      *pgxpool.Pool
+	stock     *inventory.Service
+	templates *view.Engine
+	csrf      *shared.CSRFManager
+	logger    *slog.Logger
 }
 
-func NewHandler(service *Service, middleware rbac.Middleware, pools ...*pgxpool.Pool) *Handler {
-	var pool *pgxpool.Pool
-	if len(pools) > 0 {
-		pool = pools[0]
-	}
-	return &Handler{service: service, rbac: middleware, pool: pool}
+// NewHandler connects the warehouse to the database.
+func NewHandler(middleware rbac.Middleware, pool *pgxpool.Pool, stock *inventory.Service, templates *view.Engine, csrf *shared.CSRFManager, logger *slog.Logger) *Handler {
+	repo := NewRepository(pool)
+	return &Handler{service: NewService(repo), repo: repo, rbac: middleware, pool: pool, stock: stock, templates: templates, csrf: csrf, logger: logger}
 }
 
-func (h *Handler) SetInventoryService(stock *inventory.Service) { h.stock = stock }
-
+// MountRoutes registers the routes below /wms.
 func (h *Handler) MountRoutes(r chi.Router) {
+	r.With(h.rbac.RequireAny(shared.PermWMSView, shared.PermWMSManage)).Get("/operations", h.operations)
 	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("wms.manage"))
-		r.Post("/waves", h.createWave)
-		r.Post("/waves/{id}/release", h.releaseWave)
-		r.Post("/waves/{id}/complete", h.completeWave)
-		r.Post("/waves/{id}/cancel", h.cancelWave)
-		r.Post("/bins", h.createBin)
-		r.Post("/barcodes", h.createBarcode)
-		r.Post("/pick-tasks", h.createPickTask)
-		r.Post("/pick-tasks/{id}/scan", h.scan)
-		r.Post("/pick-tasks/{id}/pack", h.pack)
-		r.Post("/pick-tasks/{id}/ship", h.ship)
+		r.Use(h.rbac.RequireAny(shared.PermWMSManage), asForm)
+		r.Post("/waves", h.act(http.StatusCreated, "wms.wave.create", "Gelombang dibuat / The wave was created", h.createWave))
+		r.Post("/waves/{id}/release", h.act(http.StatusOK, "wms.wave.release", "Gelombang dilepas / The wave was released", h.moveWave(`UPDATE wms_pick_waves SET status='RELEASED',released_by=$3,released_at=NOW(),updated_at=NOW() WHERE company_id=$1 AND id=$2 AND status='DRAFT' RETURNING id,warehouse_id,number,status`)))
+		r.Post("/waves/{id}/complete", h.act(http.StatusOK, "wms.wave.complete", "Gelombang selesai / The wave is complete", h.moveWave(`UPDATE wms_pick_waves SET status='COMPLETED',updated_at=NOW() WHERE company_id=$1 AND id=$2 AND $3::bigint>0 AND status='RELEASED'
+			AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks WHERE wave_id=$2 AND company_id=$1 AND status NOT IN ('PACKED','SHIPPED','CANCELLED')) RETURNING id,warehouse_id,number,status`)))
+		r.Post("/waves/{id}/cancel", h.act(http.StatusOK, "wms.wave.cancel", "Gelombang dibatalkan / The wave was cancelled", h.moveWave(`WITH wave AS (UPDATE wms_pick_waves SET status='CANCELLED',updated_at=NOW() WHERE company_id=$1 AND id=$2 AND $3::bigint>0 AND status='DRAFT' RETURNING id,warehouse_id,number,status),
+			tasks AS (UPDATE wms_pick_tasks SET status='CANCELLED',updated_at=NOW() WHERE company_id=$1 AND wave_id IN (SELECT id FROM wave) AND status IN ('OPEN','PICKING','SHORT','PICKED')) SELECT id,warehouse_id,number,status FROM wave`)))
+		r.Post("/bins", h.act(http.StatusCreated, "wms.bin.create", "Rak dibuat / The bin was created", h.createBin))
+		r.Post("/barcodes", h.act(http.StatusNoContent, "wms.barcode.set", "Barcode disimpan / The barcode was saved", h.createBarcode))
+		r.Post("/pick-tasks", h.act(http.StatusCreated, "wms.task.create", "Tugas ditambahkan / The tasks were added", h.createPickTask))
+		// The scans themselves are the record of who picked what.
+		r.Post("/pick-tasks/{id}/scan", h.act(http.StatusOK, "", "Tercatat / Counted", h.scan))
+		r.Post("/pick-tasks/{id}/pack", h.act(http.StatusOK, "wms.task.pack", "Tersimpan / Saved", h.pack))
+		r.Post("/pick-tasks/{id}/ship", h.act(http.StatusOK, "wms.task.ship", "Terkirim / Shipped", h.ship))
 
-		// Advanced WMS
-		r.Post("/putaway", h.createPutAwayTask)
-		r.Post("/crossdocking", h.createCrossDockingPlan)
-		r.Post("/mhe", h.createMHEEquipment)
+		r.Post("/putaway", h.act(http.StatusCreated, "wms.putaway.create", "Tugas penempatan dibuat / The put-away was created", h.createPutAwayTask))
+		r.Post("/putaway/{id}/complete", h.act(http.StatusOK, "wms.putaway.complete", "Barang ditempatkan / The goods were put away", h.finish(false)))
+		r.Post("/crossdocking", h.act(http.StatusCreated, "wms.crossdocking.create", "Rencana dibuat / The plan was created", h.createCrossDockingPlan))
+		r.Post("/crossdocking/{id}/complete", h.act(http.StatusOK, "wms.crossdocking.complete", "Barang diteruskan / The goods were passed on", h.finish(true)))
+		r.Post("/mhe", h.act(http.StatusCreated, "wms.equipment.create", "Alat ditambahkan / The machine was added", h.createMHEEquipment))
+		r.Post("/mhe/{id}/status", h.act(http.StatusOK, "wms.equipment.status", "Status alat disimpan / The state of the machine was saved", h.setEquipment))
 	})
 }
 
-func (h *Handler) transitionWave(w http.ResponseWriter, r *http.Request, from, to string) {
-	_, cid, ok := sessionIDs(r)
-	if !ok {
-		shared.WriteHTTPError(w, http.StatusForbidden, "")
-		return
-	}
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+// request is what somebody asks for in their company.
+type request struct {
+	*http.Request
+	user, company, id int64
+}
+
+func number(raw string) int64 {
+	n, _ := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	return n
+}
+
+// quantity is 0 for what is no number, which no use of it accepts.
+func quantity(raw string) float64 {
+	n, err := shared.ParseAmount(raw)
 	if err != nil {
-		http.Error(w, "invalid wave id", http.StatusBadRequest)
-		return
+		return 0
 	}
-	var response struct {
-		ID, WarehouseID int64
-		Number, Status  string
+	return n
+}
+
+// jsonNames are the names of asForm.
+var jsonNames = []string{"warehouse_id", "product_id", "bin_id", "wave_id", "delivery_order_id", "source_receipt_id", "target_order_id", "sku",
+	"number", "code", "name", "type", "status", "barcode", "idempotency_key", "capacity", "quantity", "requested_qty", "short"}
+
+func sentAsForm(r *http.Request) bool {
+	return strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded")
+}
+
+// asForm turns a JSON body into the fields of a form, so that there is one way to read them. Names may be
+// written as warehouse_id or WarehouseID.
+func asForm(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sentAsForm(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		body := map[string]any{}
+		if r.ContentLength != 0 {
+			decoder := json.NewDecoder(r.Body)
+			decoder.UseNumber()
+			if err := decoder.Decode(&body); err != nil {
+				http.Error(w, "invalid JSON", http.StatusBadRequest)
+				return
+			}
+		}
+		plain := func(name string) string { return strings.ToLower(strings.ReplaceAll(name, "_", "")) }
+		values := url.Values{}
+		for name, value := range body {
+			for _, known := range jsonNames {
+				if value != nil && plain(name) == plain(known) {
+					values.Set(known, fmt.Sprint(value))
+				}
+			}
+		}
+		if key := r.Header.Get("Idempotency-Key"); values.Get("idempotency_key") == "" && key != "" {
+			values.Set("idempotency_key", key)
+		}
+		r.PostForm, r.Form = values, values
+		next.ServeHTTP(w, r)
+	})
+}
+
+// act does what somebody asks for. A form goes back to the page with a message; a program gets the result, or
+// a status that says what was wrong.
+func (h *Handler) act(status int, action, done string, do func(context.Context, request) (id int64, result any, err error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, company, ok := sessionIDs(r)
+		if !ok {
+			shared.WriteHTTPError(w, http.StatusForbidden, "")
+			return
+		}
+		ctx, form := r.Context(), sentAsForm(r)
+		q := request{Request: r, user: user, company: company, id: number(chi.URLParam(r, "id"))}
+		id, result, err := do(ctx, q)
+		if q.id != 0 {
+			id = q.id
+		}
+		var duplicate *pgconn.PgError
+		if errors.As(err, &duplicate) && duplicate.Code == "23505" {
+			err = shared.NewValidationError("", "Sudah ada yang bernama demikian / There is one of that name already")
+		}
+		if err == nil && action != "" {
+			if err := shared.RecordAudit(ctx, h.pool, shared.AuditLog{CompanyID: company, ActorID: user, Action: action, Entity: "wms", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"fields": withoutToken(r.PostForm)}}); err != nil {
+				h.logger.Error("audit "+action, slog.Any("error", err))
+			}
+		}
+		if err != nil {
+			h.logger.Warn("warehouse", slog.String("path", r.URL.Path), slog.Any("error", err))
+		}
+		if form {
+			flash := shared.FlashMessage{Kind: "success", Message: done}
+			if err != nil {
+				flash = shared.FlashMessage{Kind: "error", Message: shared.UserMessage(err)}
+			}
+			shared.SessionFromContext(ctx).AddFlash(flash)
+			http.Redirect(w, r, "/wms/operations", http.StatusSeeOther)
+			return
+		}
+		var held *inventory.QualityHoldError
+		switch {
+		case errors.As(err, &held):
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "quality hold", "hold_id": held.HoldID, "reason": held.Reason})
+		case errors.Is(err, errWaveStep):
+			shared.WriteHTTPError(w, http.StatusConflict, shared.UserMessage(err))
+		case errors.Is(err, ErrNotFound):
+			shared.WriteHTTPError(w, http.StatusNotFound, shared.UserMessage(err))
+		case err != nil && shared.UserMessage(err) == shared.UserMessage(errUnexplained):
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		case err != nil: // there are words for what was wrong with the request
+			shared.WriteHTTPError(w, http.StatusBadRequest, shared.UserMessage(err))
+		case status == http.StatusNoContent:
+			w.WriteHeader(status)
+		default:
+			writeJSON(w, status, result)
+		}
 	}
-	query := `UPDATE wms_pick_waves SET status=$1,updated_at=NOW() WHERE id=$2 AND company_id=$3 AND status=$4 RETURNING id,warehouse_id,number,status`
-	args := []any{to, id, cid, from}
-	if to == "COMPLETED" {
-		query = `UPDATE wms_pick_waves SET status=$1,updated_at=NOW() WHERE id=$2 AND company_id=$3 AND status=$4 AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks WHERE wave_id=$2 AND company_id=$3 AND status NOT IN ('PACKED','SHIPPED','CANCELLED')) RETURNING id,warehouse_id,number,status`
+}
+
+// errUnexplained has no message for users.
+var errUnexplained = errors.New("wms: unexplained")
+
+func withoutToken(form url.Values) map[string]string {
+	fields := map[string]string{}
+	for name := range form {
+		if name != shared.CSRFFormField && name != "idempotency_key" {
+			fields[name] = form.Get(name)
+		}
 	}
-	err = h.pool.QueryRow(r.Context(), query, args...).Scan(&response.ID, &response.WarehouseID, &response.Number, &response.Status)
-	if errors.Is(err, pgx.ErrNoRows) {
-		http.Error(w, http.StatusText(http.StatusConflict), http.StatusConflict)
-		return
+	return fields
+}
+
+// errWaveStep refuses a step that a wave cannot take now.
+var errWaveStep = shared.NewValidationError("", "Gelombang ini tidak dapat melakukan langkah itu sekarang. Untuk menyelesaikannya, semua tugas harus dikemas, dikirim, atau dibatalkan. / This wave cannot take that step now. To complete it, all tasks have to be packed, shipped or cancelled.")
+
+type waveResult struct {
+	ID, WarehouseID int64
+	Number, Status  string
+}
+
+func (h *Handler) createWave(ctx context.Context, q request) (int64, any, error) {
+	var wave struct {
+		waveResult
+		CreatedBy int64
 	}
+	err := h.pool.QueryRow(ctx, `WITH n AS MATERIALIZED (SELECT nextval('wms_pick_waves_id_seq') AS id)
+		INSERT INTO wms_pick_waves(id,company_id,warehouse_id,number,created_by) SELECT n.id,b.company_id,w.id,COALESCE(NULLIF(TRIM($3),''),'W-'||n.id),$4 FROM n, warehouses w JOIN branches b ON b.id=w.branch_id WHERE w.id=$2 AND b.company_id=$1
+		RETURNING id,warehouse_id,number,status,created_by`, q.company, number(q.PostFormValue("warehouse_id")), q.PostFormValue("number"), q.user).Scan(&wave.ID, &wave.WarehouseID, &wave.Number, &wave.Status, &wave.CreatedBy)
+	return wave.ID, wave, missing(err)
+}
+
+func (h *Handler) moveWave(query string) func(context.Context, request) (int64, any, error) {
+	return func(ctx context.Context, q request) (int64, any, error) {
+		var wave waveResult
+		err := h.pool.QueryRow(ctx, query, q.company, q.id, q.user).Scan(&wave.ID, &wave.WarehouseID, &wave.Number, &wave.Status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = errWaveStep
+		}
+		return q.id, wave, err
+	}
+}
+
+func (h *Handler) createBin(ctx context.Context, q request) (int64, any, error) {
+	bin := Bin{CompanyID: q.company, CreatedBy: q.user, WarehouseID: number(q.PostFormValue("warehouse_id")), Code: strings.TrimSpace(q.PostFormValue("code")), Name: strings.TrimSpace(q.PostFormValue("name")), Active: true}
+	if raw := q.PostFormValue("capacity"); raw != "" {
+		capacity, err := shared.ParseAmount(raw)
+		if err != nil || capacity < 0 {
+			return 0, nil, ErrInvalidQuantity
+		}
+		bin.Capacity = &capacity
+	}
+	if bin.WarehouseID == 0 || bin.Code == "" || bin.Name == "" {
+		return 0, nil, shared.NewValidationError("", "Isi gudang, kode, dan nama / Enter the warehouse, a code and a name")
+	}
+	bin, err := h.service.CreateBin(ctx, bin)
+	return bin.ID, bin, err
+}
+
+// product returns the product of a request, which names it by id, SKU or barcode; 0 for none.
+func (h *Handler) product(ctx context.Context, q request) (int64, error) {
+	if id := number(q.PostFormValue("product_id")); id != 0 {
+		return id, nil
+	}
+	sku := strings.TrimSpace(q.PostFormValue("sku"))
+	if sku == "" {
+		return 0, nil
+	}
+	target, err := h.repo.ResolveBarcode(ctx, q.company, sku)
+	if errors.Is(err, ErrNotFound) || err == nil && target.ProductID == 0 {
+		return 0, ErrBarcodeUnknown
+	}
+	return target.ProductID, err
+}
+
+func (h *Handler) createBarcode(ctx context.Context, q request) (int64, any, error) {
+	product, err := h.product(ctx, q)
 	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
+		return 0, nil, err
 	}
-	writeJSON(w, http.StatusOK, response)
+	bin, barcode := number(q.PostFormValue("bin_id")), strings.TrimSpace(q.PostFormValue("barcode"))
+	if barcode == "" || (product == 0) == (bin == 0) {
+		return 0, nil, shared.NewValidationError("", "Isi barcode, dan produk atau raknya / Enter the barcode, and either its product or its bin")
+	}
+	return product + bin, nil, h.service.RegisterBarcode(ctx, q.company, barcode, product, bin)
 }
 
-func (h *Handler) releaseWave(w http.ResponseWriter, r *http.Request) {
-	h.transitionWave(w, r, "DRAFT", "RELEASED")
-}
-func (h *Handler) completeWave(w http.ResponseWriter, r *http.Request) {
-	h.transitionWave(w, r, "RELEASED", "COMPLETED")
-}
-func (h *Handler) cancelWave(w http.ResponseWriter, r *http.Request) {
-	h.transitionWave(w, r, "DRAFT", "CANCELLED")
-}
-
-func (h *Handler) createWave(w http.ResponseWriter, r *http.Request) {
-	if h.pool == nil {
-		http.Error(w, "WMS database is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	uid, cid, ok := sessionIDs(r)
-	if !ok {
-		shared.WriteHTTPError(w, 403, "")
-		return
-	}
-	var in struct {
-		WarehouseID int64  `json:"warehouse_id"`
-		Number      string `json:"number"`
-	}
-	if !decodeJSON(w, r, &in) {
-		return
-	}
-	if in.WarehouseID == 0 || in.Number == "" {
-		http.Error(w, "warehouse_id and number are required", 400)
-		return
-	}
-	var response struct {
-		ID, WarehouseID, CreatedBy int64
-		Number, Status             string
-	}
-	err := h.pool.QueryRow(r.Context(), `INSERT INTO wms_pick_waves(company_id,warehouse_id,number,created_by) SELECT $1,w.id,$3,$4 FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE w.id=$2 AND b.company_id=$1 RETURNING id,warehouse_id,number,status,created_by`, cid, in.WarehouseID, in.Number, uid).Scan(&response.ID, &response.WarehouseID, &response.Number, &response.Status, &response.CreatedBy)
+func (h *Handler) createPickTask(ctx context.Context, q request) (int64, any, error) {
+	product, err := h.product(ctx, q)
 	if err != nil {
-		shared.WriteErrorStatus(w, 400, err)
-		return
+		return 0, nil, err
 	}
-	writeJSON(w, 201, response)
+	wave, delivery := number(q.PostFormValue("wave_id")), number(q.PostFormValue("delivery_order_id"))
+	if delivery != 0 && product != 0 {
+		return 0, nil, shared.NewValidationError("", "Pilih surat jalan atau produk, bukan keduanya / Choose a delivery order or a product, not both")
+	}
+	if delivery != 0 {
+		added, err := h.repo.PickDelivery(ctx, q.company, wave, delivery)
+		return wave, map[string]int64{"tasks": added}, err
+	}
+	task, err := h.service.CreatePickTask(ctx, PickTask{CompanyID: q.company, WaveID: wave, ProductID: product, RequestedQty: quantity(q.PostFormValue("requested_qty"))})
+	return task.ID, task, err
 }
 
-func sessionIDs(r *http.Request) (int64, int64, bool) {
-	sess := shared.SessionFromContext(r.Context())
-	if sess == nil {
-		return 0, 0, false
-	}
-	uid, err := strconv.ParseInt(sess.User(), 10, 64)
-	if err != nil || uid <= 0 {
-		return 0, 0, false
-	}
-	cid, err := strconv.ParseInt(sess.Get("company_id"), 10, 64)
-	if err != nil || cid <= 0 {
-		return 0, 0, false
-	}
-	return uid, cid, true
+func (h *Handler) scan(ctx context.Context, q request) (int64, any, error) {
+	result, err := h.service.Scan(ctx, q.company, q.id, q.user, strings.TrimSpace(q.PostFormValue("barcode")), q.PostFormValue("idempotency_key"), quantity(q.PostFormValue("quantity")))
+	return q.id, result, err
 }
 
-func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
-		http.Error(w, "invalid JSON", http.StatusBadRequest)
-		return false
+func (h *Handler) pack(ctx context.Context, q request) (int64, any, error) {
+	var task PickTask
+	var err error
+	if short, _ := strconv.ParseBool(q.PostFormValue("short")); short {
+		task, err = h.service.PackShort(ctx, q.company, q.id)
+	} else {
+		task, err = h.service.Transition(ctx, q.company, q.id, "PACKED")
 	}
-	return true
+	return q.id, task, err
 }
 
-func writeJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
-}
-
-func (h *Handler) createBin(w http.ResponseWriter, r *http.Request) {
-	_, cid, ok := sessionIDs(r)
-	if !ok {
-		shared.WriteHTTPError(w, http.StatusForbidden, "")
-		return
-	}
-	var input struct {
-		WarehouseID int64 `json:"warehouse_id"`
-		Code, Name  string
-		Capacity    *float64 `json:"capacity"`
-	}
-	if !decodeJSON(w, r, &input) {
-		return
-	}
-	bin, err := h.service.CreateBin(r.Context(), Bin{CompanyID: cid, WarehouseID: input.WarehouseID, Code: input.Code, Name: input.Name, Capacity: input.Capacity, Active: true})
-	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, bin)
-}
-
-func (h *Handler) scan(w http.ResponseWriter, r *http.Request) {
-	uid, cid, ok := sessionIDs(r)
-	if !ok {
-		shared.WriteHTTPError(w, http.StatusForbidden, "")
-		return
-	}
-	taskID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid task id", http.StatusBadRequest)
-		return
-	}
-	var input struct {
-		Barcode        string  `json:"barcode"`
-		Quantity       float64 `json:"quantity"`
-		IdempotencyKey string  `json:"idempotency_key"`
-	}
-	if !decodeJSON(w, r, &input) {
-		return
-	}
-	if input.IdempotencyKey == "" {
-		input.IdempotencyKey = r.Header.Get("Idempotency-Key")
-	}
-	result, err := h.service.Scan(r.Context(), cid, taskID, uid, input.Barcode, input.IdempotencyKey, input.Quantity)
-	if errors.Is(err, ErrNotFound) {
-		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
-		return
-	}
-	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
-}
-
-func (h *Handler) createBarcode(w http.ResponseWriter, r *http.Request) {
-	_, cid, ok := sessionIDs(r)
-	if !ok {
-		shared.WriteHTTPError(w, http.StatusForbidden, "")
-		return
-	}
-	var input struct {
-		Barcode          string `json:"barcode"`
-		ProductID, BinID int64
-	}
-	if !decodeJSON(w, r, &input) {
-		return
-	}
-	if err := h.service.RegisterBarcode(r.Context(), cid, input.Barcode, input.ProductID, input.BinID); err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (h *Handler) createPickTask(w http.ResponseWriter, r *http.Request) {
-	_, cid, ok := sessionIDs(r)
-	if !ok {
-		shared.WriteHTTPError(w, http.StatusForbidden, "")
-		return
-	}
-	var input struct {
-		WaveID, DeliveryOrderID, ProductID int64
-		RequestedQty                       float64 `json:"requested_qty"`
-	}
-	if !decodeJSON(w, r, &input) {
-		return
-	}
-	task, err := h.service.CreatePickTask(r.Context(), PickTask{CompanyID: cid, WaveID: input.WaveID, ProductID: input.ProductID, RequestedQty: input.RequestedQty})
-	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, task)
-}
-
-func (h *Handler) transition(w http.ResponseWriter, r *http.Request, status string) {
-	_, cid, ok := sessionIDs(r)
-	if !ok {
-		shared.WriteHTTPError(w, http.StatusForbidden, "")
-		return
-	}
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid task id", http.StatusBadRequest)
-		return
-	}
-	task, err := h.service.Transition(r.Context(), cid, id, status)
-	if errors.Is(err, ErrNotFound) {
-		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
-		return
-	}
-	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, task)
-}
-
-func (h *Handler) pack(w http.ResponseWriter, r *http.Request) { h.transition(w, r, "PACKED") }
-func (h *Handler) ship(w http.ResponseWriter, r *http.Request) {
-	if h.stock == nil || h.pool == nil {
-		h.transition(w, r, "SHIPPED")
-		return
-	}
-	uid, cid, ok := sessionIDs(r)
-	if !ok {
-		shared.WriteHTTPError(w, http.StatusForbidden, "")
-		return
-	}
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid task id", http.StatusBadRequest)
-		return
-	}
-	task, err := h.shipTask(r.Context(), cid, id, uid)
-	var held *inventory.QualityHoldError
-	switch {
-	case errors.Is(err, ErrNotFound):
-		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
-	case errors.As(err, &held):
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "quality hold", "hold_id": held.HoldID, "reason": held.Reason})
-	case err != nil:
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-	default:
-		writeJSON(w, http.StatusOK, task)
-	}
+func (h *Handler) ship(ctx context.Context, q request) (int64, any, error) {
+	task, err := h.shipTask(ctx, q.company, q.id, q.user)
+	return q.id, task, err
 }
 
 // shipTask ships a packed task and takes its goods out of stock, both or
-// neither. The goods of a delivery order leave stock when that is confirmed.
+// neither. The goods of a delivery order leave stock when that is confirmed,
+// so they are not shipped before.
 func (h *Handler) shipTask(ctx context.Context, companyID, id, actorID int64) (PickTask, error) {
 	var task PickTask
 	var stock inventory.AdjustmentInput
-	err := pgx.BeginTxFunc(ctx, h.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		var warehouse int64
-		var delivered bool
-		err := tx.QueryRow(ctx, `UPDATE wms_pick_tasks t SET status='SHIPPED', updated_at=NOW() FROM wms_pick_waves w
-			WHERE t.id=$2 AND t.company_id=$1 AND t.status='PACKED' AND w.id=t.wave_id
-			RETURNING t.id, t.company_id, t.wave_id, t.product_id, t.requested_qty, t.picked_qty, t.status, t.delivery_order_id IS NOT NULL,
-				COALESCE((SELECT b.warehouse_id FROM wms_bins b WHERE b.id=t.source_bin_id), w.warehouse_id)`, companyID, id).
-			Scan(&task.ID, &task.CompanyID, &task.WaveID, &task.ProductID, &task.RequestedQty, &task.PickedQty, &task.Status, &delivered, &warehouse)
-		if errors.Is(err, pgx.ErrNoRows) {
-			var status string
-			err := tx.QueryRow(ctx, `SELECT status FROM wms_pick_tasks WHERE company_id=$1 AND id=$2`, companyID, id).Scan(&status)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			if err != nil {
-				return err
-			}
-			return fmt.Errorf("%w: %s to SHIPPED", ErrInvalidState, status)
+	err := h.repo.WithTask(ctx, companyID, id, func(locked Repository, current PickTask) error {
+		tx := locked.(*SQLRepository).db.(pgx.Tx)
+		task = current
+		if task.Status != "PACKED" {
+			return fmt.Errorf("%w: %s to SHIPPED", ErrInvalidState, task.Status)
 		}
-		if err != nil || delivered || task.PickedQty <= 0 {
+		var warehouse int64
+		var delivery *string
+		if err := tx.QueryRow(ctx, `UPDATE wms_pick_tasks t SET status='SHIPPED', updated_at=NOW() FROM wms_pick_waves w WHERE t.id=$2 AND t.company_id=$1 AND w.id=t.wave_id
+			RETURNING COALESCE((SELECT b.warehouse_id FROM wms_bins b WHERE b.id=t.source_bin_id), w.warehouse_id), (SELECT o.status::text FROM delivery_orders o WHERE o.id=t.delivery_order_id)`, companyID, id).
+			Scan(&warehouse, &delivery); err != nil {
 			return err
 		}
+		task.Status = "SHIPPED"
+		if delivery != nil {
+			if *delivery == "DRAFT" || *delivery == "CANCELLED" {
+				return ErrDeliveryOpen
+			}
+			return nil
+		}
+		if task.PickedQty <= 0 {
+			return nil
+		}
 		stock = inventory.AdjustmentInput{Code: fmt.Sprintf("WMS-SHIP-%d", id), WarehouseID: warehouse, ProductID: task.ProductID, Qty: -task.PickedQty, Note: "WMS shipment", ActorID: actorID, RefModule: "WMS"}
-		_, err = h.stock.PostAdjustmentTx(ctx, tx, stock)
+		_, err := h.stock.PostAdjustmentTx(ctx, tx, stock)
 		return err
 	})
 	if err != nil {
@@ -349,76 +354,58 @@ func (h *Handler) shipTask(ctx context.Context, companyID, id, actorID int64) (P
 	return task, nil
 }
 
-// ============================================================================
-// Advanced WMS
-// ============================================================================
-
-func advancedStatus(err error) int {
-	switch {
-	case errors.Is(err, ErrNotFound):
-		return http.StatusNotFound
-	case errors.Is(err, ErrInvalidQuantity):
-		return http.StatusBadRequest
+func (h *Handler) createPutAwayTask(ctx context.Context, q request) (int64, any, error) {
+	product, err := h.product(ctx, q)
+	if err != nil {
+		return 0, nil, err
 	}
-	return http.StatusInternalServerError
+	task, err := h.service.CreatePutAwayTask(ctx, PutAwayTask{CompanyID: q.company, ProductID: product, BinID: number(q.PostFormValue("bin_id")), Quantity: quantity(q.PostFormValue("quantity"))})
+	return task.ID, task, err
 }
 
-func (h *Handler) createPutAwayTask(w http.ResponseWriter, r *http.Request) {
-	_, cid, ok := sessionIDs(r)
-	if !ok {
-		shared.WriteHTTPError(w, http.StatusForbidden, "")
-		return
-	}
-	var in PutAwayTask
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
-	}
-	in.CompanyID = cid
-	created, err := h.service.CreatePutAwayTask(r.Context(), in)
+func (h *Handler) createCrossDockingPlan(ctx context.Context, q request) (int64, any, error) {
+	product, err := h.product(ctx, q)
 	if err != nil {
-		shared.WriteErrorStatus(w, advancedStatus(err), err)
-		return
+		return 0, nil, err
 	}
-	shared.JSONResponse(w, http.StatusCreated, created)
+	plan, err := h.service.CreateCrossDockingPlan(ctx, CrossDockingPlan{CompanyID: q.company, ProductID: product, SourceReceiptID: number(q.PostFormValue("source_receipt_id")), TargetOrderID: number(q.PostFormValue("target_order_id")), Quantity: quantity(q.PostFormValue("quantity"))})
+	return plan.ID, plan, err
 }
 
-func (h *Handler) createCrossDockingPlan(w http.ResponseWriter, r *http.Request) {
-	_, cid, ok := sessionIDs(r)
-	if !ok {
-		shared.WriteHTTPError(w, http.StatusForbidden, "")
-		return
+func (h *Handler) finish(crossDocking bool) func(context.Context, request) (int64, any, error) {
+	return func(ctx context.Context, q request) (int64, any, error) {
+		return q.id, map[string]int64{"id": q.id}, h.repo.Finish(ctx, q.company, q.id, q.user, crossDocking)
 	}
-	var in CrossDockingPlan
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
-	}
-	in.CompanyID = cid
-	created, err := h.service.CreateCrossDockingPlan(r.Context(), in)
-	if err != nil {
-		shared.WriteErrorStatus(w, advancedStatus(err), err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusCreated, created)
 }
 
-func (h *Handler) createMHEEquipment(w http.ResponseWriter, r *http.Request) {
-	_, cid, ok := sessionIDs(r)
-	if !ok {
-		shared.WriteHTTPError(w, http.StatusForbidden, "")
-		return
+func (h *Handler) createMHEEquipment(ctx context.Context, q request) (int64, any, error) {
+	machine := MHEEquipment{CompanyID: q.company, Name: strings.TrimSpace(q.PostFormValue("name")), Type: strings.TrimSpace(q.PostFormValue("type"))}
+	if machine.Name == "" || machine.Type == "" {
+		return 0, nil, shared.NewValidationError("", "Isi nama dan jenis alat / Enter the name and the kind of the machine")
 	}
-	var in MHEEquipment
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
+	machine, err := h.service.CreateMHEEquipment(ctx, machine)
+	return machine.ID, machine, err
+}
+
+func (h *Handler) setEquipment(ctx context.Context, q request) (int64, any, error) {
+	status := q.PostFormValue("status")
+	if status != "ACTIVE" && status != "MAINTENANCE" && status != "OFFLINE" {
+		return 0, nil, ErrInvalidState
 	}
-	in.CompanyID = cid
-	created, err := h.service.CreateMHEEquipment(r.Context(), in)
-	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
-		return
+	return q.id, map[string]string{"status": status}, h.repo.SetEquipment(ctx, q.company, q.id, status)
+}
+
+func sessionIDs(r *http.Request) (user, company int64, ok bool) {
+	sess := shared.SessionFromContext(r.Context())
+	if sess == nil {
+		return 0, 0, false
 	}
-	shared.JSONResponse(w, http.StatusCreated, created)
+	user, company = number(sess.User()), number(sess.Get("company_id"))
+	return user, company, user > 0 && company > 0
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
 }

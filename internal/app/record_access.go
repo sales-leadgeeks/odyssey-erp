@@ -195,7 +195,10 @@ var pathRecords = map[string]string{
 	"/tax/settings/account/{id}":                            ownedBy("tax_account_mappings"),
 	"/tax/settings/ranges/{id}":                             ownedBy("tax_invoice_number_ranges"),
 	"/variance/snapshots/{id}":                              ownedThrough("variance_snapshots", "rule_id", "variance_rules"),
+	"/wms/crossdocking/{id}":                                ownedBy("wms_cross_docking_plans"),
+	"/wms/mhe/{id}":                                         ownedBy("wms_mhe_equipment"),
 	"/wms/pick-tasks/{id}":                                  ownedBy("wms_pick_tasks"),
+	"/wms/putaway/{id}":                                     ownedBy("wms_putaway_tasks"),
 	"/wms/waves/{id}":                                       ownedBy("wms_pick_waves"),
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
+	"github.com/odyssey-erp/odyssey-erp/internal/overview"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -930,18 +931,9 @@ func (h *Handler) receiveSubcontractOperation(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNoContent)
 }
 func (h *Handler) qualityPage(w http.ResponseWriter, r *http.Request) {
-	if h.templates == nil {
-		http.Error(w, "quality UI unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if _, _, ok := ids(r); !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if err := h.templates.Render(w, "pages/mrp/quality.html", view.TemplateData{Title: "Production quality", CurrentPath: r.URL.Path, CSRFToken: h.csrfToken(r)}); err != nil {
-		http.Error(w, "render quality", http.StatusInternalServerError)
-	}
+	overview.Handler(productionQuality, h.pool, h.templates, h.csrf, slog.Default())(w, r)
 }
+
 func (h *Handler) analyticsDashboard(w http.ResponseWriter, r *http.Request) {
 	_, c, ok := ids(r)
 	if !ok {

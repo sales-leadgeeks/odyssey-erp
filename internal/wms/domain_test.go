@@ -43,6 +43,10 @@ func (m *memoryRepo) UpdatePickTask(_ context.Context, task PickTask) error {
 	return nil
 }
 
+func (m *memoryRepo) WithTask(_ context.Context, _, _ int64, do func(Repository, PickTask) error) error {
+	return do(m, m.task)
+}
+
 func (m *memoryRepo) CreatePutAwayTask(context.Context, PutAwayTask) (PutAwayTask, error) {
 	return PutAwayTask{}, nil
 }
@@ -54,7 +58,7 @@ func (m *memoryRepo) CreateMHEEquipment(context.Context, MHEEquipment) (MHEEquip
 }
 
 func TestScanCompletesTaskAndIsIdempotent(t *testing.T) {
-	repo := &memoryRepo{task: PickTask{ID: 7, CompanyID: 3, ProductID: 11, RequestedQty: 2, Status: "OPEN"}, target: BarcodeTarget{ProductID: 11}, scans: map[string]int64{}}
+	repo := &memoryRepo{task: PickTask{ID: 7, CompanyID: 3, ProductID: 11, RequestedQty: 2, Status: "OPEN", WaveStatus: "RELEASED"}, target: BarcodeTarget{ProductID: 11}, scans: map[string]int64{}}
 	svc := NewService(repo)
 	result, err := svc.Scan(context.Background(), 3, 7, 9, "P-11", "scan-1", 2)
 	require.NoError(t, err)
@@ -67,7 +71,7 @@ func TestScanCompletesTaskAndIsIdempotent(t *testing.T) {
 }
 
 func TestScanRejectsWrongProduct(t *testing.T) {
-	repo := &memoryRepo{task: PickTask{ID: 7, CompanyID: 3, ProductID: 11, RequestedQty: 2, Status: "OPEN"}, target: BarcodeTarget{ProductID: 99}, scans: map[string]int64{}}
+	repo := &memoryRepo{task: PickTask{ID: 7, CompanyID: 3, ProductID: 11, RequestedQty: 2, Status: "OPEN", WaveStatus: "RELEASED"}, target: BarcodeTarget{ProductID: 99}, scans: map[string]int64{}}
 	_, err := NewService(repo).Scan(context.Background(), 3, 7, 9, "P-99", "scan-1", 1)
 	require.ErrorIs(t, err, ErrNotFound)
 }
@@ -81,4 +85,24 @@ func TestTransitionRequiresPickThenPackThenShip(t *testing.T) {
 	task, err = svc.Transition(context.Background(), 3, 7, "SHIPPED")
 	require.NoError(t, err)
 	require.Equal(t, "SHIPPED", task.Status)
+}
+
+func TestScanNeedsAReleasedWave(t *testing.T) {
+	repo := &memoryRepo{task: PickTask{ID: 7, CompanyID: 3, ProductID: 11, RequestedQty: 2, Status: "OPEN", WaveStatus: "DRAFT"}, target: BarcodeTarget{ProductID: 11}, scans: map[string]int64{}}
+	_, err := NewService(repo).Scan(context.Background(), 3, 7, 9, "P-11", "scan-1", 1)
+	require.ErrorIs(t, err, ErrWaveClosed)
+	require.Empty(t, repo.scans)
+}
+
+func TestPackShortEndsATask(t *testing.T) {
+	for from, to := range map[string]string{"OPEN": "CANCELLED", "PICKING": "PACKED", "PICKED": "", "SHIPPED": ""} {
+		repo := &memoryRepo{task: PickTask{ID: 7, CompanyID: 3, Status: from}}
+		task, err := NewService(repo).PackShort(context.Background(), 3, 7)
+		if to == "" {
+			require.ErrorIs(t, err, ErrInvalidState, from)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, to, task.Status)
+	}
 }

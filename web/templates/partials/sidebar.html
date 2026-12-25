@@ -64,7 +64,7 @@
                     <a href="/inventory/transfers" class="nav-item{{ if isActive .CurrentPath "/inventory/transfers" }} active{{ end }}" data-tooltip="Transfer Stok"><span class="nav-item-text">Transfer Stok</span></a>
                     <a href="/inventory/stock-takes" class="nav-item{{ if isActive .CurrentPath "/inventory/stock-takes" }} active{{ end }}" data-tooltip="Stock Opname"><span class="nav-item-text">Stock Opname</span></a>
                     <a href="/inventory/valuation" class="nav-item{{ if isActive .CurrentPath "/inventory/valuation" }} active{{ end }}" data-tooltip="Valuasi Stok"><span class="nav-item-text">Valuasi Stok</span></a>
-                    <a href="/wms/operations" class="nav-item{{ if isActive .CurrentPath "/wms/operations" }} active{{ end }}" data-tooltip="WMS Operations"><span class="nav-item-text">WMS Operations</span></a>
+                    <a href="/wms/operations" class="nav-item{{ if isActive .CurrentPath "/wms/operations" }} active{{ end }}" data-tooltip="Warehouse operations"><span class="nav-item-text">Operasi gudang / Warehouse operations</span></a>
                 </div>
             </details>
 
@@ -103,7 +103,7 @@
                     <a href="/qms/audits" class="nav-item{{ if isActive .CurrentPath "/qms/audits" }} active{{ end }}" data-tooltip="Audits"><span class="nav-item-text">Audits</span></a>
                     <a href="/qms/supplier-quality" class="nav-item{{ if isActive .CurrentPath "/qms/supplier-quality" }} active{{ end }}" data-tooltip="Supplier Quality"><span class="nav-item-text">Supplier Quality</span></a>
                     <a href="/qms/holds" class="nav-item{{ if isActive .CurrentPath "/qms/holds" }} active{{ end }}" data-tooltip="Quality Holds"><span class="nav-item-text">Quality Holds</span></a>
-                    <a href="/qms/dashboard" class="nav-item{{ if isActive .CurrentPath "/qms/dashboard" }} active{{ end }}" data-tooltip="SPC & Calibration"><span class="nav-item-text">SPC &amp; Calibration</span></a>
+                    <a href="/qms/dashboard" class="nav-item{{ if isActive .CurrentPath "/qms/dashboard" }} active{{ end }}" data-tooltip="Overview"><span class="nav-item-text">Ringkasan / Overview</span></a>
                 </div>
             </details>
             {{ end }}
@@ -115,14 +115,7 @@
                     <a href="/cmms/work-orders" class="nav-item{{ if isActive .CurrentPath "/cmms/work-orders" }} active{{ end }}" data-tooltip="Work Orders"><span class="nav-item-text">Work Orders</span></a>
                     <a href="/cmms/pm-schedules" class="nav-item{{ if isActive .CurrentPath "/cmms/pm-schedules" }} active{{ end }}" data-tooltip="PM Schedules"><span class="nav-item-text">PM Schedules</span></a>
                     <a href="/cmms/spare-parts" class="nav-item{{ if isActive .CurrentPath "/cmms/spare-parts" }} active{{ end }}" data-tooltip="Spare Parts"><span class="nav-item-text">Spare Parts</span></a>
-                    <a href="/cmms/dashboard" class="nav-item{{ if isActive .CurrentPath "/cmms/dashboard" }} active{{ end }}" data-tooltip="IoT Dashboard"><span class="nav-item-text">IoT Dashboard</span></a>
-                </div>
-            </details>
-
-            <details class="sidebar-menu" data-sidebar-menu{{ if or (isActive .CurrentPath "/documents/workspace") }} open{{ end }}>
-                <summary data-tooltip="Documents"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></span><span class="nav-item-text">Documents</span><span class="sidebar-menu__arrow">⌄</span></summary>
-                <div class="sidebar-menu__items">
-                    <a href="/documents/workspace" class="nav-item{{ if isActive .CurrentPath "/documents/workspace" }} active{{ end }}" data-tooltip="Workspace"><span class="nav-item-text">Workspace</span></a>
+                    <a href="/cmms/dashboard" class="nav-item{{ if isActive .CurrentPath "/cmms/dashboard" }} active{{ end }}" data-tooltip="Overview"><span class="nav-item-text">Ringkasan / Overview</span></a>
                 </div>
             </details>
 

@@ -53,10 +53,13 @@ func TestABodyCannotBeHiddenFromTheRecordCheck(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, put("application/json", foreign))
 	require.Equal(t, http.StatusBadRequest, put("text/plain", foreign))
 	require.Equal(t, http.StatusBadRequest, put("application/json", fmt.Sprintf(`{"ProductID":%d,"BinID":%d,"Quantity":1}`, own, bin)))
-	for _, hidden := range []string{"multipart/form-data", "multipart/mixed", "application/x-www-form-urlencoded"} {
+	for _, hidden := range []string{"multipart/form-data", "multipart/mixed"} {
 		require.GreaterOrEqual(t, put(hidden, foreign), 400, hidden)
 	}
-	require.GreaterOrEqual(t, put("application/x-www-form-urlencoded", strings.Repeat("a", 11<<20)+foreign), 400)
+	// A form is sent back to the page with what was missing; below it shows that nothing was stored.
+	require.Equal(t, http.StatusSeeOther, put("application/x-www-form-urlencoded", foreign))
+	require.Equal(t, http.StatusSeeOther, put("application/x-www-form-urlencoded", strings.Repeat("a", 11<<20)+foreign))
+	require.Equal(t, http.StatusBadRequest, put("application/x-www-form-urlencoded", fmt.Sprintf("product_id=%d&bin_id=%d&quantity=1", own, bin)))
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM wms_putaway_tasks WHERE company_id=$1`, b))
 	require.Zero(t, f.id(`SELECT COUNT(*) FROM wms_putaway_tasks WHERE company_id=$1 AND (bin_id=$2 OR product_id=$3)`, b, bin, theirs))
 }

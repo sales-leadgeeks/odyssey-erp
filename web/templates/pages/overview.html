@@ -1,0 +1,25 @@
+{{ define "pages/overview.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">{{ .Data.Page.Title }}</h1><p class="page-subtitle">{{ .Data.Page.Subtitle }}</p></div></header>
+    <div class="page-content">
+        <div class="kpi-grid">
+            {{ range .Data.Figures }}<div class="kpi-card{{ if .Alert }} kpi-card--accent-warn{{ else }} kpi-card--accent-info{{ end }}"><div class="kpi-content">
+                <span class="kpi-label">{{ .What }}</span><div class="kpi-value font-mono">{{ if and .URL (pathAllowed .URL) }}<a href="{{ .URL }}" aria-label="{{ .Detail }}">{{ .Detail }}</a>{{ else }}{{ .Detail }}{{ end }}</div>
+            </div></div>{{ end }}
+        </div>
+        {{ range $i, $list := .Data.Lists }}
+        <section class="card" aria-labelledby="list-{{ $i }}">
+            <h2 class="card__title" id="list-{{ $i }}">{{ .Title }}</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="list-{{ $i }}"><tbody>
+                {{ range .Items }}<tr>
+                    <td data-verbatim>{{ if and .URL (pathAllowed .URL) }}<a href="{{ .URL }}">{{ .What }}</a>{{ else }}{{ .What }}{{ end }}</td><td data-verbatim>{{ .Detail }}</td>
+                    <td class="text-right">{{ if .Day }}{{ formatDatePtr .Day }}{{ end }}{{ if .Alert }} <span class="badge badge--warning">Perlu perhatian / Needs attention</span>{{ end }}</td>
+                </tr>{{ else }}<tr><td class="table-empty">Tidak ada / Nothing</td></tr>{{ end }}
+            </tbody></table></div>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

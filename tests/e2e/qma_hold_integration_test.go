@@ -230,8 +230,7 @@ func newQMAHoldHarness(t *testing.T, p *pgxpool.Pool, f rc11Fixture) *qmaHoldHar
 	require.True(t, h.inv.HoldCheckerConfigured())
 
 	rbacMW := rbac.Middleware{Service: qmaHoldPerms{userID: f.AdminID}, Logger: logger}
-	wmsHandler := wms.NewHandler(wms.NewService(wms.NewRepository(p)), rbacMW, p)
-	wmsHandler.SetInventoryService(h.inv)
+	wmsHandler := wms.NewHandler(rbacMW, p, h.inv, nil, nil, logger)
 	posHandler := pos.NewHandler(pos.NewService(pos.NewRepository(p)), rbacMW, p)
 	posHandler.SetTill(pos.NewTill(p, h.inv, qmaNoLedger{}))
 

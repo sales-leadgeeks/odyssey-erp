@@ -306,20 +306,22 @@ func TestQualityDashboardsRequireActiveCompany(t *testing.T) {
 	}
 }
 
-func TestQualityDashboardsRenderForViewer(t *testing.T) {
+// Whoever may see them gets as far as the database, which this test does not have. What they show is in
+// TestStartPagesShowTheirCompany.
+func TestQualityDashboardsAreOpenToViewers(t *testing.T) {
 	cases := map[string]string{
 		"/cmms/dashboard": shared.PermCMMSWorkOrderView,
 		"/qms/dashboard":  shared.PermQMSHoldView,
 	}
 	for path, permission := range cases {
 		router, cookie := qualityRouter(t, string(ReleaseProfileFull), "7", []string{permission})
-		if got := serveWithCookie(router, cookie, path); got != http.StatusOK {
-			t.Errorf("GET %s with %s = %d, want 200", path, permission, got)
+		if got := serveWithCookie(router, cookie, path); got != http.StatusServiceUnavailable {
+			t.Errorf("GET %s with %s = %d, want 503", path, permission, got)
 		}
 	}
 	// The CMMS dashboard stays in the v0.10-core release.
 	router, cookie := qualityRouter(t, string(ReleaseProfileV010Core), "7", []string{shared.PermCMMSAssetView})
-	if got := serveWithCookie(router, cookie, "/cmms/dashboard"); got != http.StatusOK {
-		t.Errorf("v0.10-core GET /cmms/dashboard = %d, want 200", got)
+	if got := serveWithCookie(router, cookie, "/cmms/dashboard"); got != http.StatusServiceUnavailable {
+		t.Errorf("v0.10-core GET /cmms/dashboard = %d, want 503", got)
 	}
 }
