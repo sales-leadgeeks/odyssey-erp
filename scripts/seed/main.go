@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"golang.org/x/crypto/bcrypt"
@@ -66,7 +67,7 @@ func seedAll(ctx context.Context, pool *pgxpool.Pool) error {
 		// Needs the rules, templates and periods from above.
 		{"listing fixtures", seedListingFixtures},
 		// The policy needs the supplier, the mappings need the chart of accounts.
-		{"AP matching policy and inventory mappings", seedMatchingPolicyAndInventoryMappings},
+		{"AP matching policy and account mappings", seedMatchingPolicyAndMappings},
 		// Both need the companies.
 		{"company assignments", seedAssignments},
 		{"MRP governance policies", func(ctx context.Context, pool *pgxpool.Pool) error { return seedMRPGovernancePolicies(ctx, pool) }},
@@ -159,20 +160,23 @@ func seedAssignments(ctx context.Context, pool *pgxpool.Pool) error {
 	})
 }
 
-// devInventoryMappings are the INVENTORY account mappings the inventory
-// adjustment posting hook resolves (delivery confirm, stock-take post),
-// pointed at accounts of the dev chart above.
-var devInventoryMappings = []struct{ key, code string }{
-	{"inventory.adjustment.inventory", "1300"},
-	{"inventory.adjustment.gain", "4200"},
-	{"inventory.adjustment.loss", "5300"},
+// devMappings give every automatic posting an account of the dev chart, so that a new developer
+// can post documents without setting up the account mapping first.
+var devMappings = map[string]string{
+	"ar.invoice.ar": "1210", "ar.payment.ar": "1210", "ar.invoice.revenue": "4100", "ar.invoice.tax": "2120", "ar.payment.cash": "1120", "ar.return.cogs": "5100",
+	"pos.cash": "1110", "pos.sales": "4100",
+	"grn.inventory": "1300", "grn.grir": "2140",
+	"ap.invoice.ap": "2110", "ap.payment.ap": "2110", "ap.debit_note.ap": "2110", "ap.invoice.expense": "5200", "ap.debit_note.expense": "5200", "ap.invoice.inventory": "1300", "ap.debit_note.inventory": "1300",
+	"ap.invoice.tax_input": "1230", "ap.payment.cash": "1120", "ap.payment.fee": "5300", "ap.payment.fx_loss": "5300",
+	"inventory.adjustment.inventory": "1300", "inventory.adjustment.gain": "4200", "inventory.adjustment.loss": "5300", "manufacturing.wip.inventory": "1300", "manufacturing.finished_goods.inventory": "1300",
+	"fx.realized.gain": "4200", "fx.realized.loss": "5300", "fx.revaluation.gain": "4200", "fx.revaluation.loss": "5300",
 }
 
-// seedMatchingPolicyAndInventoryMappings adds, only when absent, a
+// seedMatchingPolicyAndMappings adds, only when absent, a
 // zero-tolerance AP matching policy scoped to the dev supplier (company_id
-// NULL; a global policy would trip the ISO-004 seeder guard) and the INVENTORY
-// account mappings. An existing mapping is never overwritten.
-func seedMatchingPolicyAndInventoryMappings(ctx context.Context, pool *pgxpool.Pool) error {
+// NULL; a global policy would trip the ISO-004 seeder guard) and the account
+// mappings. An existing mapping is never overwritten.
+func seedMatchingPolicyAndMappings(ctx context.Context, pool *pgxpool.Pool) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var supplierID int64
 		err := tx.QueryRow(ctx, `SELECT id FROM suppliers WHERE code = 'SUP-001'`).Scan(&supplierID)
@@ -192,17 +196,17 @@ func seedMatchingPolicyAndInventoryMappings(ctx context.Context, pool *pgxpool.P
 			fmt.Printf("  AP matching policy for SUP-001: %d new\n", tag.RowsAffected())
 		}
 		var created int64
-		for _, m := range devInventoryMappings {
+		for _, posting := range mappings.Postings {
 			tag, err := tx.Exec(ctx, `
 				INSERT INTO account_mappings (module, key, account_id)
-				SELECT 'INVENTORY', $1, a.id FROM accounts a WHERE a.code = $2
-				ON CONFLICT (module, key) DO NOTHING`, m.key, m.code)
+				SELECT $1, $2, a.id FROM accounts a WHERE a.code = $3
+				ON CONFLICT (module, key) DO NOTHING`, posting.Module, posting.Key, devMappings[posting.Key])
 			if err != nil {
-				return fmt.Errorf("inventory mapping %s: %w", m.key, err)
+				return fmt.Errorf("account mapping %s: %w", posting.Key, err)
 			}
 			created += tag.RowsAffected()
 		}
-		fmt.Printf("  INVENTORY account mappings: %d new\n", created)
+		fmt.Printf("  account mappings: %d new\n", created)
 		return nil
 	})
 }
@@ -822,6 +826,7 @@ func seedAccounting(ctx context.Context, pool *pgxpool.Pool) error {
 		{"1200", "Piutang", "ASSET", nil},
 		{"1210", "Piutang Usaha", "ASSET", nil},
 		{"1220", "Piutang Karyawan", "ASSET", nil},
+		{"1230", "PPN Masukan", "ASSET", nil},
 		{"1300", "Persediaan", "ASSET", nil},
 		{"1310", "Persediaan Barang Dagang", "ASSET", nil},
 		{"1400", "Aset Tetap", "ASSET", nil},
@@ -833,6 +838,7 @@ func seedAccounting(ctx context.Context, pool *pgxpool.Pool) error {
 		{"2110", "Hutang Usaha", "LIABILITY", nil},
 		{"2120", "Hutang Pajak", "LIABILITY", nil},
 		{"2130", "Hutang Gaji", "LIABILITY", nil},
+		{"2140", "Barang Diterima Belum Ditagih", "LIABILITY", nil},
 		// Equity
 		{"3000", "EKUITAS", "EQUITY", nil},
 		{"3100", "Modal Disetor", "EQUITY", nil},
