@@ -29,12 +29,6 @@ func NewService(repo Repository, customerRepo customers.Repository) *Service {
 	}
 }
 
-// Create creates a DRAFT quotation of req.CompanyID. The request must pass its
-// field tags (a *shared.ValidationError otherwise) and carry at least one line
-// unless it is a CRM conversion (req.CRMOpportunityID set), which may create a
-// zero-line DRAFT that gets its lines before Submit. The customer must belong
-// to that company (customers.ErrNotFound otherwise) and every line product
-// must be shared or the company's (ErrProductNotAvailable).
 // CheckDates refuses a quotation that ends before it begins.
 func CheckDates(quoteDate, validUntil time.Time) error {
 	if validUntil.Before(quoteDate) {
@@ -43,6 +37,12 @@ func CheckDates(quoteDate, validUntil time.Time) error {
 	return nil
 }
 
+// Create creates a DRAFT quotation of req.CompanyID. The request must pass its
+// field tags (a *shared.ValidationError otherwise) and carry at least one line
+// unless it is a CRM conversion (req.CRMOpportunityID set), which may create a
+// zero-line DRAFT that gets its lines before Submit. The customer must belong
+// to that company (customers.ErrNotFound otherwise) and every line product
+// must be shared or the company's (ErrProductNotAvailable).
 func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, createdBy int64) (*Quotation, error) {
 	if err := shared.Struct(req); err != nil {
 		return nil, err

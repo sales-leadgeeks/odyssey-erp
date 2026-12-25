@@ -266,7 +266,7 @@ func (s *Service) Convert(ctx context.Context, scope Scope, in ConvertInput) (Co
 	if opp.CustomerID != nil {
 		customerID = *opp.CustomerID
 	}
-	if customerID == 0 {
+	if customerID == 0 && strings.TrimSpace(in.CustomerName) == "" { // who types a name wants a new one
 		if customerID, err = s.KnownCustomer(ctx, scope, opp); err != nil {
 			return Conversion{}, err
 		}

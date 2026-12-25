@@ -111,6 +111,15 @@ func TestAContactKeepsTheirCustomer(t *testing.T) {
 	f.press(fmt.Sprintf("/crm/opportunities/%d/convert", second), quote)
 	require.EqualValues(t, other, f.id(`SELECT customer_id FROM crm_opportunities WHERE id=$1`, second))
 	require.EqualValues(t, f.customer, f.id(`SELECT customer_id FROM crm_contacts WHERE id=$1`, contact))
+
+	// Nor does somebody who types the name of a new one, which is not left out without a word.
+	f.exec(`UPDATE customers SET is_active=FALSE WHERE id=$1`, f.customer)
+	f.press("/crm/leads", url.Values{"name": {"Ani again"}, "email": {"ani@example.test"}})
+	third := f.id(`INSERT INTO crm_opportunities(company_id,lead_id,contact_id,stage_id,name,expected_value,owner_id,status,created_by) SELECT company_id,(SELECT MAX(id) FROM crm_leads WHERE company_id=$2),contact_id,stage_id,'New firm',1,owner_id,'WON',created_by FROM crm_opportunities WHERE id=$1 RETURNING id`, opportunity, f.company)
+	quote.Del("customer_id")
+	quote.Set("customer_name", "PT Baru")
+	f.press(fmt.Sprintf("/crm/opportunities/%d/convert", third), quote)
+	require.Equal(t, "PT Baru", f.text(`SELECT c.name FROM crm_opportunities o JOIN customers c ON c.id=o.customer_id WHERE o.id=$1`, third))
 }
 
 // TestWhoSeesWhatInTheCRM: people see their own records, a manager those of the company in which they have
