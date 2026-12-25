@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
 )
 
 // newTaxYear is a company that pays with Odyssey from a month of 2026 on, with rules for the tax of the
@@ -314,6 +316,25 @@ func TestTheLastPaydayOfAYearIsNeverStuck(t *testing.T) {
 	f.refused(fmt.Sprintf("/payroll/%d/reverse", run-3), url.Values{"reverse_reason": {"x"}}, "A later payroll calculated PPh 21 with this one")
 }
 
+// TestTwoPeriodsOnOnePayday are reversed the later one first, as on two days. A year is shown as settled
+// only with the figures that settled it.
+func TestTwoPeriodsOnOnePayday(t *testing.T) {
+	f := newTaxYear(t, time.October)
+	f.press(fmt.Sprintf("/payroll/settings/periods/%d/remove", f.id(`SELECT id FROM payroll_periods WHERE company_id=$1`, f.company)), nil)
+	f.employee("E1", "Budi", time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC), 4_000_000)
+	f.draftOf(f.period("12a", "2026-12-01", "2026-12-15", "2026-12-31"))
+	first := f.post()
+	second := f.period("12b", "2026-12-16", "2026-12-31", "2026-12-31")
+	f.press("/payroll/tax/openings", opening("E1", "1", "1500000", "0", "0"))
+	require.Regexp(t, `(?s)Budi.*Running`, f.see("/payroll/tax?year=2026"), "these figures are not those of the first")
+	f.draftOf(second)
+	last := f.post()
+	require.Regexp(t, `(?s)Budi.*Settled`, f.see("/payroll/tax?year=2026"))
+	f.refused(fmt.Sprintf("/payroll/%d/reverse", first), url.Values{"reverse_reason": {"x"}}, "A later payroll calculated PPh 21 with this one")
+	f.press(fmt.Sprintf("/payroll/%d/reverse", last), url.Values{"reverse_reason": {"x"}})
+	f.press(fmt.Sprintf("/payroll/%d/reverse", first), url.Values{"reverse_reason": {"x"}})
+}
+
 // TestALastDayThatIsKnownAlready: somebody who was settled comes back until the end of the year.
 func TestALastDayThatIsKnownAlready(t *testing.T) {
 	f := newTaxYear(t, time.October)
@@ -357,8 +378,31 @@ func TestSettledByHandAndBack(t *testing.T) {
 	f.post()
 	require.NotContains(t, f.see("/payroll/tax?year=2026"), "Settled elsewhere")
 
+	// She got less by hand than somebody typed. That can be corrected although she works here again.
+	paid := func(amount string) url.Values { return url.Values{"year": {"2026"}, "returned": {amount}} }
+	settled := fmt.Sprintf("/payroll/tax/settled/%d", cici)
+	withheld := func() string {
+		years, err := payroll.NewRepository(f.pool).TaxYears(t.Context(), f.company, 2026)
+		require.NoError(t, err)
+		for _, y := range years {
+			if y.Number == "E3" {
+				return fmt.Sprint(y.Withheld, " ", y.Elsewhere)
+			}
+		}
+		return ""
+	}
+	f.press(settled, paid("25808"))
+	require.Equal(t, "351616 ", withheld())
+	require.Contains(t, f.see("/payroll/tax?year=2026"), "Correct the amount")
+	f.press(settled, paid("125808"))
+	f.refused(fmt.Sprintf("/payroll/tax/settled/%d", f.id(`SELECT id FROM hr_employees WHERE company_id=$1 AND employee_number='E1'`, f.company)), paid("1"), "Say how the tax was settled")
+
 	// Cici has left once more, which is recorded late. Dewi goes on leave.
 	f.exec(`UPDATE hr_employees SET termination_date=DATE '2026-09-20' WHERE id=$1`, cici)
+	f.press(settled, url.Values{"year": {"2026"}, "settled_reason": {"tunai lagi"}, "returned": {"377424"}})
+	require.Equal(t, "0 tunai lagi", withheld())
+	f.press(settled, paid("125808")) // not after all
+	require.Equal(t, "251616 ", withheld())
 	run, _ = f.draft(time.October)
 	require.Equal(t, "0 0 0 0 0 0 -251616 0 251616", f.pays(run, "E3"), "of August and September only")
 	f.post()

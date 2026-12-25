@@ -4,13 +4,13 @@ STATUS: RUNNING
 - **Branch:** `claude/gracious-wozniak-rbdyg5` (decision 1). CI does not run for it: `ci.yml` triggers on `main`, `staging`, release branches and pull requests. `main` is red at the lint step; this branch fixes that.
 - **Phase:** 1. Phase 0 is closed.
 - **In progress:** nothing.
-- **Next:** the rest of Phase 1 in the backlog (Q-11, Q-12, Q-14 to Q-16, Q-19 and Q-21 are the largest). Rest of Q-13 (pages for retention, legal holds and disposal) and S-05 (single sign-on, decision 49) are open as well.
+- **Next:** the rest of Phase 1 in the backlog. The largest are Q-31 (expense claims reach no ledger), Q-19 (mock pages), F-75 (official templates for Coretax), Q-11, Q-12, Q-14 to Q-16 (CMMS, QMS, MRP), F-21 (portal) and L-26 (forms that ask for numbers of rows). Rest of Q-13 (pages for retention, legal holds and disposal) and S-05 (single sign-on, decision 49) are open as well.
 - **Migrations:** the next free number is 000197. None from 000147 on has been released, so they may still change.
 - **Last green gates:**
-  - At the commit of this file: unit tests, race tests of the packages with concurrency, `pdf-release-check`, `production-build-check` (these three at `29ed45e`), 734 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
-  - `.autopilot/live.sh`: at `29ed45e` migrations up, down to 000146 and up to 000196, seeds twice, `v0.10-core` 491, `v0.11-finance` 642 and `full` 714 route checks.
+  - At the commit of this file: unit tests, race tests of the packages with concurrency, `pdf-release-check`, `production-build-check` (these three at `29ed45e`), 735 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
+  - `.autopilot/live.sh`: at `31b0532` migrations up, down to 000146 and up to 000196, seeds twice, `v0.10-core` 491, `v0.11-finance` 642 and `full` 714 route checks.
   - PostgreSQL 17.12 at `29ed45e`: every integration suite (one test sorted by locale, fixed in 1082b3f), migrations down to 000146 and up, seeds twice.
-- **Open reviews:** none waits. The tax of the year was reviewed four times: the last one (`29ed45e`, `7f4b925`) confirmed that the six findings before it were closed and had four narrower ones, which are fixed with tests in the commit of this file. Nobody has confirmed those four fixes. Findings that are not fixed are in the backlog (L-27, L-28, F-76, F-77, Q-29, Q-33, Q-35).
+- **Open reviews:** none. The tax of the year is approved at `31b0532`, after four rejections. The four small points of that review are fixed with the commit of this file and were not reviewed again. Findings that are not fixed are in the backlog (L-27, L-28, F-76, F-77, Q-29, Q-33, Q-35).
 - **Not run on the latest commits:** an upgrade from 000124 with data, CI (it does not run for this branch).
 - **Disk:** the Go build cache grew to 47 GB and filled the disk. `find ~/.cache/go-build -type f -mmin +120 -delete` is safe while tests run.
 - **Environment:** `bash .autopilot/setup.sh && source ~/.odyssey-auto/env.sh`. The host exports AWS credentials; `env.sh` unsets them, never use them.

@@ -233,8 +233,8 @@ func (r *Repository) Reverse(ctx context.Context, companyID, actorID, runID int6
 			return ErrPaid
 		}
 		var settled bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.company_id=$1 AND r.id<>$2 AND r.status IN ('APPROVAL','POSTED') JOIN payroll_periods p ON p.id=r.period_id AND EXTRACT(YEAR FROM p.pay_date)=EXTRACT(YEAR FROM $3::date) AND p.pay_date>=$3::date
-			WHERE (l.breakdown->'Annual'->>'RuleID' IS NOT NULL OR DATE_TRUNC('month',p.pay_date::timestamp)=DATE_TRUNC('month',$3::timestamp) AND p.pay_date>$3::date) AND l.employee_id IN (SELECT employee_id FROM payroll_run_lines WHERE run_id=$2))`, companyID, runID, run.PayDate).Scan(&settled); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.company_id=$1 AND r.id<>$2 AND r.status IN ('APPROVAL','POSTED') JOIN payroll_periods p ON p.id=r.period_id AND EXTRACT(YEAR FROM p.pay_date)=EXTRACT(YEAR FROM $3::date) AND (p.pay_date,p.starts_on)>(SELECT o.pay_date,o.starts_on FROM payroll_periods o WHERE o.id=$4)
+			WHERE (l.breakdown->'Annual'->>'RuleID' IS NOT NULL OR DATE_TRUNC('month',p.pay_date::timestamp)=DATE_TRUNC('month',$3::timestamp)) AND l.employee_id IN (SELECT employee_id FROM payroll_run_lines WHERE run_id=$2))`, companyID, runID, run.PayDate, run.PeriodID).Scan(&settled); err != nil {
 			return err
 		}
 		if settled {
