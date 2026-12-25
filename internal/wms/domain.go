@@ -43,7 +43,7 @@ func init() {
 		ErrDeliveryOpen:      "Konfirmasikan dahulu surat jalannya / Confirm the delivery order first",
 		ErrDeliveryChanged:   "Surat jalannya sudah berubah; perbarui tugasnya di gelombang ini / The delivery order has changed; renew its tasks in this wave",
 		ErrDeliveryCancelled: "Surat jalannya dibatalkan; kembalikan barangnya ke rak / The delivery order was cancelled; put the goods back",
-		ErrPickedMore:        "Sudah diambil lebih daripada yang diminta surat jalan sekarang / More was picked than the delivery order asks for now",
+		ErrPickedMore:        "Sudah diambil lebih daripada yang diminta surat jalan sekarang; kembalikan kelebihannya / More was picked than the delivery order asks for now; put the excess back",
 		ErrBinScanned:        "Ini barcode rak, bukan barang / This is the barcode of a bin, not of goods",
 		ErrNothingToPick:     "Surat jalan ini tidak dapat diambil di gelombang ini: sudah lengkap di sini, ada di gelombang lain, atau dari gudang lain / This delivery order cannot be picked in this wave: it is complete here, another wave has it, or it is of another warehouse",
 	} {
@@ -141,10 +141,14 @@ func (s *Service) Transition(ctx context.Context, companyID, taskID int64, statu
 }
 
 // PackShort ends a task for which less was found than it asks: what was picked is packed, and a task of
-// which nothing was picked is cancelled. If the delivery order was cancelled, the goods go back.
+// which nothing was picked is cancelled. If the delivery order was cancelled, or there was none, the goods
+// that were picked go back.
 func (s *Service) PackShort(ctx context.Context, companyID, taskID int64) (PickTask, error) {
 	return s.step(ctx, companyID, taskID, func(task PickTask) string {
 		if task.DeliveryStatus != nil && *task.DeliveryStatus == "CANCELLED" && task.Status != "SHIPPED" && task.Status != "CANCELLED" {
+			return "CANCELLED"
+		}
+		if task.DeliveryOrderID == nil && (task.Status == "PICKED" || task.Status == "PACKED") {
 			return "CANCELLED"
 		}
 		return map[string]string{"OPEN": "CANCELLED", "PICKING": "PACKED", "SHORT": "PACKED"}[task.Status]

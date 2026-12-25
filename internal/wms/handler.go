@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -94,7 +95,10 @@ func quantity(raw string) float64 {
 
 // jsonNames are the names of asForm.
 var jsonNames = []string{"warehouse_id", "product_id", "bin_id", "wave_id", "delivery_order_id", "source_receipt_id", "target_order_id", "sku", "delivery",
-	"number", "code", "name", "type", "status", "barcode", "idempotency_key", "capacity", "quantity", "requested_qty", "short"}
+	"number", "code", "name", "type", "status", "barcode", "idempotency_key", "capacity", "quantity", "requested_qty", "short", "renew", "put_back"}
+
+// amounts are those of them that are not whole numbers.
+var amounts = []string{"capacity", "quantity", "requested_qty"}
 
 func sentAsForm(r *http.Request) bool {
 	return strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded")
@@ -120,7 +124,7 @@ func asForm(next http.Handler) http.Handler {
 		for name, value := range body {
 			for _, known := range jsonNames {
 				if value != nil && plain(name) == plain(known) {
-					values.Set(known, written(value))
+					values.Set(known, written(known, value))
 				}
 			}
 		}
@@ -132,14 +136,12 @@ func asForm(next http.Handler) http.Handler {
 	})
 }
 
-// written is a value of JSON as somebody would type it: 1e0 is 1, and 0.30000000000000004 is 0.3.
-func written(value any) string {
+// written is a value of JSON as somebody would type it: for an amount 1e0 is 1, and 0.30000000000000004 is
+// 0.3. An id stays as it was sent, and as the check of its company has read it.
+func written(name string, value any) string {
 	n, ok := value.(json.Number)
-	if !ok {
+	if !ok || !slices.Contains(amounts, name) {
 		return fmt.Sprint(value)
-	}
-	if _, err := n.Int64(); err == nil {
-		return n.String()
 	}
 	f, err := n.Float64()
 	if err != nil {
@@ -180,6 +182,9 @@ func (h *Handler) act(status int, action, done string, do func(context.Context, 
 			flash := shared.FlashMessage{Kind: "success", Message: done}
 			if err != nil {
 				flash = shared.FlashMessage{Kind: "error", Message: shared.UserMessage(err)}
+				if errors.Is(err, ErrNotFound) && flash.Message == shared.UserMessage(errUnexplained) {
+					flash.Message = "Tidak ditemukan di perusahaan ini / Not found in this company"
+				}
 				if hold, held := inventory.QualityHoldMessage(err); held {
 					flash.Message = hold
 				}
@@ -222,7 +227,7 @@ func withoutToken(form url.Values) map[string]string {
 }
 
 // errWaveStep refuses a step that a wave cannot take now.
-var errWaveStep = shared.NewValidationError("", "Gelombang ini tidak dapat melakukan langkah itu sekarang. Untuk menyelesaikannya, semua tugas harus dikemas, dikirim, atau dibatalkan. / This wave cannot take that step now. To complete it, all tasks have to be packed, shipped or cancelled.")
+var errWaveStep = shared.NewValidationError("", "Gelombang ini tidak dapat melakukan langkah itu sekarang. Untuk menyelesaikannya, semua tugas harus dikirim atau dibatalkan; tugas surat jalan cukup dikemas. / This wave cannot take that step now. To complete it, all tasks have to be shipped or cancelled; those of a delivery order may be packed.")
 
 type waveResult struct {
 	ID, WarehouseID int64
@@ -318,7 +323,9 @@ func (h *Handler) createPickTask(ctx context.Context, q request) (int64, any, er
 		}
 	}
 	if delivery != 0 && product == 0 {
-		added, err := h.repo.PickDelivery(ctx, q.company, wave, delivery)
+		renew, _ := strconv.ParseBool(q.PostFormValue("renew"))
+		back, _ := strconv.ParseBool(q.PostFormValue("put_back"))
+		added, err := h.repo.PickDelivery(ctx, q.company, wave, delivery, Again{Renew: renew || back, PutBack: back})
 		return wave, map[string]int64{"tasks": added}, err
 	}
 	task, err := h.service.CreatePickTask(ctx, PickTask{CompanyID: q.company, WaveID: wave, ProductID: product, DeliveryOrderID: idOrNil(delivery), RequestedQty: rounded(quantity(q.PostFormValue("requested_qty")))})

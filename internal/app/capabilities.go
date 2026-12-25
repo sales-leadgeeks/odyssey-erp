@@ -136,6 +136,7 @@ var coreRouteBlockedPrefixes = []string{
 	"/documents/search",
 	"/cmms/iot",
 	"/cmms/predictive",
+	"/cmms/sensors", // which send their readings to /cmms/iot
 }
 
 // v0.11-only surfaces that live under prefixes the v0.10-core profile

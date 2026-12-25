@@ -21,9 +21,15 @@ type WaveRow struct {
 	Number, Status, Warehouse string
 	Done, More                int64 // tasks that are finished, and open ones that are not shown
 	Tasks                     []TaskRow
-	Changed                   []choices.Option // delivery orders that no longer ask for what the tasks do
+	Changed                   []ChangedOrder   // delivery orders that no longer ask for what the tasks do
 	Deliveries                []choices.Option // some that it can still take, the newest first
 	Unshipped                 bool             // goods without a delivery order that are packed, so still in stock
+}
+
+// ChangedOrder is a delivery order that asks for something else than the tasks of its wave.
+type ChangedOrder struct {
+	Wave, ID       int64
+	Number, Excess string // what was picked beyond it
 }
 
 // Ready says that every task of the wave is dealt with.
@@ -74,6 +80,8 @@ type BinRow struct {
 // Board is the page of the warehouse.
 type Board struct {
 	Waves            []WaveRow
+	Total            int64 // how many open waves there are, with those that are not shown
+	Warehouse        int64 // that the waves are limited to, 0 for all
 	PutAway, Plans   []Job
 	Machines         []Machine
 	Bins             []BinRow
@@ -92,26 +100,30 @@ func rowsOf[T any](ctx context.Context, h *Handler, query string, args ...any) (
 // How much the page shows at once: waves, and open tasks of each.
 const (
 	shownWaves = 30
-	shownTasks = 300
+	shownTasks = 100
 )
 
-func (h *Handler) board(ctx context.Context, companyID int64) (b Board, err error) {
+func (h *Handler) board(ctx context.Context, companyID, warehouseID int64) (b Board, err error) {
+	b.Warehouse = warehouseID
 	var errs [7]error
 	type wave struct {
 		ID, WarehouseID           int64
 		Number, Status, Warehouse string
 		Done, Open                int64
 		Unshipped                 bool
+		Total                     int64
 	}
-	waves, err := rowsOf[wave](ctx, h, `SELECT v.id,v.warehouse_id,v.number,v.status,w.name,COALESCE(t.done,0),COALESCE(t.open,0),COALESCE(t.unshipped,FALSE) FROM wms_pick_waves v JOIN warehouses w ON w.id=v.warehouse_id
+	// The newest, so that the one just made is among them; released ones come first on the page.
+	waves, err := rowsOf[wave](ctx, h, `SELECT v.id,v.warehouse_id,v.number,v.status,w.name,COALESCE(t.done,0),COALESCE(t.open,0),COALESCE(t.unshipped,FALSE),v.total
+		FROM (SELECT *,COUNT(*) OVER () AS total FROM wms_pick_waves WHERE company_id=$1 AND status IN ('DRAFT','RELEASED') AND ($3::bigint=0 OR warehouse_id=$3) ORDER BY id DESC LIMIT $2) v JOIN warehouses w ON w.id=v.warehouse_id
 			LEFT JOIN LATERAL (SELECT COUNT(*) FILTER (WHERE x.status IN ('SHIPPED','CANCELLED')) AS done,COUNT(*) FILTER (WHERE x.status NOT IN ('SHIPPED','CANCELLED')) AS open,BOOL_OR(x.status='PACKED' AND x.delivery_order_id IS NULL) AS unshipped FROM wms_pick_tasks x WHERE x.wave_id=v.id) t ON TRUE
-		WHERE v.company_id=$1 AND v.status IN ('DRAFT','RELEASED') ORDER BY v.status DESC,v.id LIMIT $2`, companyID, shownWaves)
+		ORDER BY v.status DESC,v.id`, companyID, shownWaves, warehouseID)
 	if err != nil {
 		return b, err
 	}
 	ids := make([]int64, len(waves))
 	for i, v := range waves {
-		ids[i] = v.ID
+		ids[i], b.Total = v.ID, v.Total
 	}
 	// What is finished needs nobody; it is only counted.
 	tasks, err := rowsOf[TaskRow](ctx, h, `SELECT id,wave_id,sku,name,bin,delivery,requested,picked,rest,status,delivery_status FROM (
@@ -134,11 +146,14 @@ func (h *Handler) board(ctx context.Context, companyID int64) (b Board, err erro
 	if err != nil {
 		return b, err
 	}
-	changed, err := rowsOf[delivery](ctx, h, `SELECT w.wave_id,o.id,o.doc_number,'' FROM (SELECT DISTINCT wave_id,delivery_order_id FROM wms_pick_tasks WHERE wave_id=ANY($1) AND company_id=$2 AND delivery_order_id IS NOT NULL AND status NOT IN ('SHIPPED','CANCELLED')) w
+	changed, err := rowsOf[ChangedOrder](ctx, h, `SELECT w.wave_id,o.id,o.doc_number,COALESCE(d.excess,'') FROM (SELECT DISTINCT wave_id,delivery_order_id FROM wms_pick_tasks WHERE wave_id=ANY($1) AND company_id=$2 AND delivery_order_id IS NOT NULL AND status NOT IN ('SHIPPED','CANCELLED')) w
 			JOIN delivery_orders o ON o.id=w.delivery_order_id AND o.status IN ('DRAFT','CONFIRMED')
-		WHERE EXISTS (SELECT 1 FROM (SELECT product_id,SUM(quantity_to_deliver) AS quantity FROM delivery_order_lines WHERE delivery_order_id=o.id GROUP BY 1) l
-			FULL JOIN (SELECT product_id,SUM(requested_qty) AS quantity,SUM(picked_qty) AS picked FROM wms_pick_tasks WHERE wave_id=w.wave_id AND delivery_order_id=o.id AND status<>'CANCELLED' GROUP BY 1) t USING (product_id)
-			WHERE l.quantity IS NULL OR t.quantity IS NULL OR l.quantity NOT IN (t.quantity,t.picked)) ORDER BY o.id`, ids, companyID)
+			CROSS JOIN LATERAL (SELECT COUNT(*) AS differences,STRING_AGG(TRIM_SCALE(t.picked-COALESCE(l.quantity,0))||' × '||p.sku,', ' ORDER BY p.sku) FILTER (WHERE t.picked>COALESCE(l.quantity,0)) AS excess
+				FROM (SELECT product_id,SUM(quantity_to_deliver) AS quantity FROM delivery_order_lines WHERE delivery_order_id=o.id GROUP BY 1) l
+				FULL JOIN (SELECT product_id,SUM(requested_qty) AS quantity,SUM(picked_qty) AS picked FROM wms_pick_tasks WHERE wave_id=w.wave_id AND delivery_order_id=o.id AND status<>'CANCELLED' GROUP BY 1) t USING (product_id) JOIN products p ON p.id=product_id
+				-- What somebody did not find is no change of the order.
+				WHERE l.quantity IS NULL OR l.quantity NOT IN (t.quantity,t.picked) OR t.quantity IS NULL AND NOT EXISTS (SELECT 1 FROM wms_pick_tasks c WHERE c.wave_id=w.wave_id AND c.delivery_order_id=o.id AND c.product_id=l.product_id AND c.requested_qty=l.quantity)) d
+		WHERE d.differences>0 ORDER BY o.id`, ids, companyID)
 	if err != nil {
 		return b, err
 	}
@@ -156,7 +171,7 @@ func (h *Handler) board(ctx context.Context, companyID int64) (b Board, err erro
 		}
 		for _, d := range changed {
 			if d.Wave == v.ID {
-				row.Changed = append(row.Changed, choices.Option{ID: d.ID, Code: d.Number})
+				row.Changed = append(row.Changed, d)
 			}
 		}
 		b.Waves = append(b.Waves, row)
@@ -179,7 +194,7 @@ func (h *Handler) operations(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusForbidden, "")
 		return
 	}
-	board, err := h.board(r.Context(), company)
+	board, err := h.board(r.Context(), company, number(r.URL.Query().Get("warehouse")))
 	if err != nil {
 		h.logger.Error("warehouse page", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")

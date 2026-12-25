@@ -720,6 +720,7 @@ type Querier interface {
 	// Invoices of a company that can be paid, with what is paid and what is withheld of the rest.
 	InvoicesToPay(ctx context.Context, arg InvoicesToPayParams) ([]InvoicesToPayRow, error)
 	IsAPPaymentPosted(ctx context.Context, arg IsAPPaymentPostedParams) (bool, error)
+	IsColleague(ctx context.Context, arg IsColleagueParams) (bool, error)
 	// Issues a usage of a work order of the company once; a second call matches
 	// no row.
 	IssueWorkOrderSparePart(ctx context.Context, arg IssueWorkOrderSparePartParams) (int64, error)

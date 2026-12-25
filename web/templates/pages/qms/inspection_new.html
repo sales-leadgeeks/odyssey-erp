@@ -54,7 +54,7 @@
           <div class="row mb-5 g-3">
             <div class="col-md-6">
               <label for="inspector_id" class="form-label">Assign Inspector <span class="text-danger">*</span></label>
-              <input type="number" class="form-input" id="inspector_id" name="inspector_id" required placeholder="User ID">
+              <select class="form-select" id="inspector_id" name="inspector_id" required><option value="">—</option>{{ range .Data.Colleagues }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
             </div>
             <div class="col-md-6">
               <label for="scheduled_at" class="form-label">Scheduled For</label>

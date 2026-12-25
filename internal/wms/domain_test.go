@@ -95,8 +95,9 @@ func TestScanNeedsAReleasedWave(t *testing.T) {
 }
 
 func TestPackShortEndsATask(t *testing.T) {
+	order := int64(5)
 	for from, to := range map[string]string{"OPEN": "CANCELLED", "PICKING": "PACKED", "PICKED": "", "SHIPPED": ""} {
-		repo := &memoryRepo{task: PickTask{ID: 7, CompanyID: 3, Status: from}}
+		repo := &memoryRepo{task: PickTask{ID: 7, CompanyID: 3, DeliveryOrderID: &order, Status: from}}
 		task, err := NewService(repo).PackShort(context.Background(), 3, 7)
 		if to == "" {
 			require.ErrorIs(t, err, ErrInvalidState, from)
@@ -104,5 +105,13 @@ func TestPackShortEndsATask(t *testing.T) {
 		}
 		require.NoError(t, err)
 		require.Equal(t, to, task.Status)
+	}
+}
+
+func TestLooseGoodsCanGoBack(t *testing.T) {
+	for _, from := range []string{"PICKED", "PACKED"} {
+		task, err := NewService(&memoryRepo{task: PickTask{ID: 7, CompanyID: 3, Status: from}}).PackShort(context.Background(), 3, 7)
+		require.NoError(t, err)
+		require.Equal(t, "CANCELLED", task.Status)
 	}
 }

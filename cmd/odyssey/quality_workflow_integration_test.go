@@ -52,6 +52,10 @@ func TestAComplaintIsHandled(t *testing.T) {
 	require.Contains(t, f.page(f.c, "/qms/complaints/new"), fmt.Sprintf(`value="%d"`, f.customer))
 	require.Equal(t, http.StatusForbidden, f.viewer.do(http.MethodPost, "/qms/complaints", form, nil).Code)
 	require.Equal(t, http.StatusBadRequest, f.stranger.do(http.MethodPost, "/qms/complaints", form, nil).Code, "a customer of another company")
+	outsider := f.id(`SELECT id FROM users WHERE email=$1`, f.email("stranger"))
+	form.Set("assigned_to", fmt.Sprint(outsider))
+	f.tell("/qms/complaints", form, "does not work in this company")
+	form.Del("assigned_to")
 	f.tell("/qms/complaints", form, "The complaint was recorded")
 	id := f.id(`SELECT id FROM customer_complaints WHERE company_id=$1`, f.company)
 	at := fmt.Sprintf("/qms/complaints/%d", id)
@@ -65,6 +69,8 @@ func TestAComplaintIsHandled(t *testing.T) {
 		return url.Values{"status": {status}, "response": {response}, "assigned_to": {fmt.Sprint(f.manager)}}
 	}
 	f.tell(at+"/status", step("CLOSED", ""), "not allowed from the current status")
+	f.tell(at+"/status", url.Values{"status": {"INVESTIGATING"}, "assigned_to": {fmt.Sprint(outsider)}}, "does not work in this company")
+	require.NotContains(t, f.page(f.c, at), f.email("stranger"))
 	f.tell(at+"/status", step("INVESTIGATING", ""), "Saved")
 	f.tell(at+"/escalate", url.Values{"kind": {"NCR"}}, "Made from this complaint")
 	f.tell(at+"/escalate", url.Values{"kind": {"NCR"}}, "was made from this complaint already")

@@ -758,7 +758,7 @@ func UserMessage(err error) string {
 	if errors.As(err, &ve) {
 		return ve.Message
 	}
-	return shared.UserSafeMessage(err)
+	return shared.UserMessage(err)
 }
 
 // QualityHold represents a blocking hold on an entity in QMS.

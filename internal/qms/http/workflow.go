@@ -22,7 +22,11 @@ import (
 
 func (h *Handler) moveComplaint() http.HandlerFunc {
 	return h.form("/qms/complaints/{id}", "Tersimpan / Saved", func(ctx context.Context, r *http.Request, id int64) error {
-		return h.service.MoveComplaint(ctx, currentCompany(r), id, currentUser(r), r.PostFormValue("status"), r.PostFormValue("response"), optionalID(r.PostFormValue("assigned_to")))
+		assignee := optionalID(r.PostFormValue("assigned_to"))
+		if err := choices.NewService(h.pool).CheckColleague(ctx, currentCompany(r), assignee); err != nil {
+			return err
+		}
+		return h.service.MoveComplaint(ctx, currentCompany(r), id, currentUser(r), r.PostFormValue("status"), r.PostFormValue("response"), assignee)
 	})
 }
 
@@ -149,8 +153,13 @@ func (h *Handler) createComplaint(w http.ResponseWriter, r *http.Request) {
 	if !slices.Contains(qms.ComplaintSeverities, severity) {
 		severity = "MEDIUM"
 	}
+	assignee := optionalID(r.PostFormValue("assigned_to"))
+	if err := choices.NewService(h.pool).CheckColleague(r.Context(), currentCompany(r), assignee); err != nil {
+		h.redirectWithFlash(w, r, "/qms/complaints/new", "danger", qms.UserMessage(err))
+		return
+	}
 	complaint, err := h.service.CreateComplaint(r.Context(), qms.CreateComplaintRequest{CompanyID: currentCompany(r), CustomerID: parseInt64(r.PostFormValue("customer_id")), Title: strings.TrimSpace(r.PostFormValue("title")),
-		Description: strings.TrimSpace(r.PostFormValue("description")), Severity: severity, AssignedTo: optionalID(r.PostFormValue("assigned_to")), ActorID: currentUser(r)})
+		Description: strings.TrimSpace(r.PostFormValue("description")), Severity: severity, AssignedTo: assignee, ActorID: currentUser(r)})
 	if err != nil {
 		h.logger.Warn("create complaint", slog.Any("error", err))
 		h.redirectWithFlash(w, r, "/qms/complaints/new", "danger", qms.UserMessage(err))

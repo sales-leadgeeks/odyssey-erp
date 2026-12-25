@@ -10,7 +10,7 @@
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="alerts">
                 <thead><tr><th>Aset / Asset</th><th>Sensor</th><th>Masalah / Problem</th><th>Sejak / Since</th><th></th></tr></thead>
                 <tbody>{{ range .Data.Alerts }}<tr><td data-verbatim>{{ .Asset }}</td><td data-verbatim>{{ or .Sensor "—" }}</td><td data-verbatim>{{ .Severity }} · {{ .Description }}</td><td>{{ formatDateTime .At }}</td>
-                    <td>{{ if $works }}<form method="post" action="/cmms/sensors/alerts/{{ .ID }}/resolve" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" name="work_order" value="true" class="btn btn--primary btn--sm">Buat perintah kerja / Make a work order</button><button type="submit" name="work_order" value="false" class="btn btn--secondary btn--sm">Selesai / Dealt with</button></form>{{ end }}</td></tr>
+                    <td>{{ if $works }}<form method="post" action="/cmms/sensors/alerts/{{ .ID }}/resolve" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}">{{ if $.Data.Orders }}<button type="submit" name="work_order" value="true" class="btn btn--primary btn--sm">Buat perintah kerja / Make a work order</button>{{ end }}<button type="submit" name="work_order" value="false" class="btn btn--secondary btn--sm">Selesai / Dealt with</button></form>{{ end }}</td></tr>
                 {{ else }}<tr><td colspan="5" class="table-empty">Tidak ada / Nothing</td></tr>{{ end }}</tbody>
             </table></div>
         </section>

@@ -8,7 +8,7 @@ Looking takes `wms.view`, doing takes `wms.manage`. Scanners and other programs 
 1. **Make a wave** for a warehouse. Its number is automatic if none is given.
 2. **Add delivery orders** of that warehouse, drafts or confirmed ones; each product becomes a task. A delivery
    order is in one wave at a time. A product can be added alone, by its SKU. If the delivery order changes, the
-   page says so and renews its tasks.
+   page says so and renews its tasks; what was picked beyond it goes back first.
 3. **Release** the wave. Scans count only from then on.
 4. **Scan** the SKU or a registered barcode with the quantity. One submission counts once, however often it
    is sent, and several people can pick the same task.

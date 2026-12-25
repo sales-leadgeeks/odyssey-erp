@@ -75,6 +75,23 @@ func (q *Queries) FindProductChoices(ctx context.Context, arg FindProductChoices
 	return items, nil
 }
 
+const isColleague = `-- name: IsColleague :one
+SELECT EXISTS (SELECT 1 FROM users u JOIN rbac_user_role_assignments a ON a.user_id = u.id
+    WHERE u.id = $1::bigint AND u.is_active AND a.company_id = $2::bigint AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW()))::boolean AS works_here
+`
+
+type IsColleagueParams struct {
+	UserID    int64 `json:"user_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) IsColleague(ctx context.Context, arg IsColleagueParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isColleague, arg.UserID, arg.CompanyID)
+	var works_here bool
+	err := row.Scan(&works_here)
+	return works_here, err
+}
+
 const lastPurchasePrices = `-- name: LastPurchasePrices :many
 SELECT DISTINCT ON (l.product_id) l.product_id, l.price::text AS price, COALESCE(l.tax_id, 0)::bigint AS tax_id
 FROM po_lines l JOIN pos o ON o.id = l.po_id

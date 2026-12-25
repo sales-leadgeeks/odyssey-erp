@@ -5,6 +5,8 @@
 <div class="page-container">
     <header class="page-header"><div class="page-header__content"><h1 class="page-title">Operasi gudang / Warehouse operations</h1><p class="page-subtitle">Pengambilan, penempatan, dan rak. / Picking, put-away and bins.</p></div></header>
     <div class="page-content">
+        {{ if gt (len $board.Warehouses) 1 }}<form method="get" action="/wms/operations" class="inline-form mb-6"><select class="form-select" name="warehouse" aria-label="Gudang / Warehouse"><option value="">Semua gudang / All warehouses</option>{{ range $board.Warehouses }}<option value="{{ .ID }}"{{ if eq .ID $board.Warehouse }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select><button type="submit" class="btn btn--secondary btn--sm">Tampilkan / Show</button></form>{{ end }}
+        {{ $shown := len $board.Waves }}{{ if gt $board.Total $shown }}<p class="mb-6">{{ $shown }} gelombang terbaru dari {{ $board.Total }} / the {{ $shown }} newest of {{ $board.Total }} waves</p>{{ end }}
         {{ range $wave := $board.Waves }}
         <section class="card" aria-labelledby="wave-{{ .ID }}">
             <h2 class="card__title" id="wave-{{ .ID }}"><span data-verbatim>{{ .Number }}</span> <span class="badge{{ if eq .Status "RELEASED" }} badge--success{{ end }}">{{ if eq .Status "RELEASED" }}Dilepas / Released{{ else }}Konsep / Draft{{ end }}</span></h2>
@@ -28,14 +30,17 @@
                         {{ else if eq .Status "PACKED" }}
                         {{ if and .DeliveryStatus (eq (deref .DeliveryStatus) "DRAFT") }}Konfirmasikan surat jalannya dahulu / Confirm the delivery order first{{ else }}
                         <form method="post" action="/wms/pick-tasks/{{ .ID }}/ship" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary btn--sm">Kirim / Ship</button></form>{{ end }}
+                        {{ if not .Delivery }}<form method="post" action="/wms/pick-tasks/{{ .ID }}/pack" class="inline-form" data-confirm="Kembalikan barang ini dan batalkan tugasnya? / Put these goods back and cancel the task?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="short" value="true"><button type="submit" class="btn btn--secondary btn--sm">Kembalikan / Put back</button></form>{{ end }}
                         {{ end }}
                     {{ end }}</td></tr>
                 {{ else }}<tr><td colspan="6" class="table-empty">Belum ada tugas / No tasks yet</td></tr>{{ end }}</tbody>
             </table></div>
             {{ if .Done }}<p class="mt-4">{{ .Done }} tugas selesai / {{ .Done }} tasks finished</p>{{ end }}
             {{ if .More }}<p class="mt-4">{{ .More }} tugas lagi tampil setelah yang ini selesai / {{ .More }} more tasks follow when these are done</p>{{ end }}
-            {{ range .Changed }}<div class="alert alert-warning mt-4" role="status"><span data-verbatim>{{ .Code }}</span>: <span>isinya sudah berubah / its contents have changed</span>
-                {{ if $manages }}<form method="post" action="/wms/pick-tasks" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="wave_id" value="{{ $wave.ID }}"><input type="hidden" name="delivery_order_id" value="{{ .ID }}"><button type="submit" class="btn btn--secondary btn--sm">Perbarui tugasnya / Renew its tasks</button></form>{{ end }}</div>{{ end }}
+            {{ range .Changed }}<div class="alert alert-warning mt-4" role="status"><span data-verbatim>{{ .Number }}</span>: <span>isinya sudah berubah / its contents have changed</span>
+                {{ if $manages }}<form method="post" action="/wms/pick-tasks" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="wave_id" value="{{ $wave.ID }}"><input type="hidden" name="delivery_order_id" value="{{ .ID }}">
+                    {{ if .Excess }}<span data-verbatim>{{ .Excess }}</span><button type="submit" name="put_back" value="true" class="btn btn--primary btn--sm">Sudah dikembalikan ke rak / These went back</button>{{ end }}
+                    <button type="submit" name="renew" value="true" class="btn btn--secondary btn--sm">Perbarui tugasnya / Renew its tasks</button></form>{{ end }}</div>{{ end }}
             {{ if $manages }}
             <div class="form-grid mt-4">
                 <form method="post" action="/wms/pick-tasks" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="wave_id" value="{{ .ID }}">

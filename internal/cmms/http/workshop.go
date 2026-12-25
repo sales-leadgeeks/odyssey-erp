@@ -135,7 +135,7 @@ func (h *Handler) listSensors(w http.ResponseWriter, r *http.Request) {
 		h.failed(w, r, err)
 		return
 	}
-	h.render(w, r, "pages/cmms/sensors.html", "Sensor / Sensors", map[string]any{"Sensors": sensors, "Alerts": alerts, "Assets": assets, "Manages": h.may(r, shared.PermCMMSAssetManage), "Works": h.may(r, shared.PermCMMSWorkOrderExecute)})
+	h.render(w, r, "pages/cmms/sensors.html", "Sensor / Sensors", map[string]any{"Sensors": sensors, "Alerts": alerts, "Assets": assets, "Manages": h.may(r, shared.PermCMMSAssetManage), "Works": h.may(r, shared.PermCMMSWorkOrderExecute), "Orders": h.may(r, shared.PermCMMSRequestCreate)})
 }
 
 func (h *Handler) addSensor(ctx context.Context, r *http.Request, _ int64) error {
@@ -148,7 +148,12 @@ func (h *Handler) addSensor(ctx context.Context, r *http.Request, _ int64) error
 }
 
 func (h *Handler) resolveAlert(w http.ResponseWriter, r *http.Request) {
-	order, err := h.service.ResolveAlert(r.Context(), currentCompany(r), parseInt64(chi.URLParam(r, "id")), currentUser(r), r.PostFormValue("work_order") == "true")
+	wantsOrder := r.PostFormValue("work_order") == "true"
+	if wantsOrder && !h.may(r, shared.PermCMMSRequestCreate) {
+		shared.WriteHTTPError(w, http.StatusForbidden, "")
+		return
+	}
+	order, err := h.service.ResolveAlert(r.Context(), currentCompany(r), parseInt64(chi.URLParam(r, "id")), currentUser(r), wantsOrder)
 	if err != nil {
 		h.logger.Warn("resolve alert", slog.Any("error", err))
 		h.redirectWithFlash(w, r, "/cmms/sensors", "danger", cmmsErrorMessage(err))

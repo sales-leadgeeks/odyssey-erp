@@ -95,6 +95,7 @@ func TestFinanceProfileAddsFinanceAutomationToCorePaths(t *testing.T) {
 		{path: "/documents//search", wantCore: false, wantFinance: false},
 		{path: "/cmms/./iot/readings", wantCore: false, wantFinance: false},
 		{path: "/cmms/predictive/evaluate", wantCore: false, wantFinance: false},
+		{path: "/cmms/sensors", wantCore: false, wantFinance: false},
 		{path: "/cmms/dashboard", wantCore: true, wantFinance: true},
 		// QMS is served only by the full profile.
 		{path: "/qms", wantCore: false, wantFinance: false},

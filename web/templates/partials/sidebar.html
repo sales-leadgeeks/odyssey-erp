@@ -117,7 +117,7 @@
                     <a href="/cmms/pm-schedules" class="nav-item{{ if isActive .CurrentPath "/cmms/pm-schedules" }} active{{ end }}" data-tooltip="PM Schedules"><span class="nav-item-text">PM Schedules</span></a>
                     <a href="/cmms/spare-parts" class="nav-item{{ if isActive .CurrentPath "/cmms/spare-parts" }} active{{ end }}" data-tooltip="Spare Parts"><span class="nav-item-text">Spare Parts</span></a>
                     {{ if pathAllowed "GET /cmms/locations" }}<a href="/cmms/locations" class="nav-item{{ if isActive .CurrentPath "/cmms/locations" }} active{{ end }}" data-tooltip="Locations"><span class="nav-item-text">Lokasi / Locations</span></a>{{ end }}
-                    {{ if pathAllowed "GET /cmms/sensors" }}<a href="/cmms/sensors" class="nav-item{{ if isActive .CurrentPath "/cmms/sensors" }} active{{ end }}" data-tooltip="Sensors"><span class="nav-item-text">Sensor / Sensors</span></a>{{ end }}
+                    {{ if pathAllowed "/cmms/sensors" }}<a href="/cmms/sensors" class="nav-item{{ if isActive .CurrentPath "/cmms/sensors" }} active{{ end }}" data-tooltip="Sensors"><span class="nav-item-text">Sensor / Sensors</span></a>{{ end }}
                     <a href="/cmms/dashboard" class="nav-item{{ if isActive .CurrentPath "/cmms/dashboard" }} active{{ end }}" data-tooltip="Overview"><span class="nav-item-text">Ringkasan / Overview</span></a>
                 </div>
             </details>

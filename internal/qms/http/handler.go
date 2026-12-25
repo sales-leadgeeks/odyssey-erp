@@ -217,6 +217,11 @@ func (h *Handler) createNCR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := choices.NewService(h.pool).CheckColleague(r.Context(), companyID, req.AssignedTo); err != nil {
+		h.redirectWithFlash(w, r, "/qms/ncrs/new", "danger", qms.UserMessage(err))
+		return
+	}
+
 	ncr, err := h.service.CreateNCR(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create ncr", slog.Any("error", err))
@@ -870,7 +875,12 @@ func (h *Handler) recordInspectionResults(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) newInspection(w http.ResponseWriter, r *http.Request) {
-	h.render(w, r, "pages/qms/inspection_new.html", "Plan Inspection", nil)
+	colleagues, err := choices.NewService(h.pool).Colleagues(r.Context(), currentCompany(r))
+	if err != nil {
+		h.failed(w, r, err, nil)
+		return
+	}
+	h.render(w, r, "pages/qms/inspection_new.html", "Plan Inspection", map[string]any{"Colleagues": colleagues})
 }
 
 func (h *Handler) createInspection(w http.ResponseWriter, r *http.Request) {
@@ -912,6 +922,11 @@ func (h *Handler) createInspection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.ScheduledAt = &t
+	}
+
+	if err := choices.NewService(h.pool).CheckColleague(r.Context(), companyID, req.InspectorID); err != nil {
+		h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", qms.UserMessage(err))
+		return
 	}
 
 	_, err := h.service.CreateInspection(r.Context(), req)

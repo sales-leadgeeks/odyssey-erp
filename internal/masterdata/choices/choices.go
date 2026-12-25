@@ -153,6 +153,21 @@ func (s *Service) Colleagues(ctx context.Context, companyID int64) ([]Option, er
 	return options, err
 }
 
+// errNotAColleague refuses somebody who does not work in the company, whose name nobody there should learn.
+var errNotAColleague = shared.NewValidationError("", "Orang ini tidak bekerja di perusahaan ini / This person does not work in this company")
+
+// CheckColleague refuses a user who does not work in a company now; nil is nobody.
+func (s *Service) CheckColleague(ctx context.Context, companyID int64, userID *int64) error {
+	if userID == nil {
+		return nil
+	}
+	works, err := s.queries.IsColleague(ctx, sqlc.IsColleagueParams{UserID: *userID, CompanyID: companyID})
+	if err == nil && !works {
+		err = errNotAColleague
+	}
+	return err
+}
+
 // Who returns the name of a user, and nothing for nobody.
 func (s *Service) Who(ctx context.Context, id *int64) (string, error) {
 	if s == nil || id == nil {

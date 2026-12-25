@@ -207,6 +207,11 @@ func (h *Handler) createWorkOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := choices.NewService(h.pool).CheckColleague(r.Context(), companyID, req.AssigneeID); err != nil {
+		h.redirectWithFlash(w, r, "/cmms/work-orders/new", "danger", cmmsErrorMessage(err))
+		return
+	}
+
 	wo, err := h.service.CreateWorkOrder(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create work order", slog.Any("error", err))
