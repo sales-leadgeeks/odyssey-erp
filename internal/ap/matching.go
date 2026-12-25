@@ -229,7 +229,7 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]
 			if policy.RequireReceipt && !fact.Service {
 				over(all, fact.Received, reasonNotReceived)
 			}
-			if fact.Price.Cmp(zero) <= 0 {
+			if fact.Price.Cmp(zero) <= 0 && (!now.price.IsZero() || !priced(facts, line.ProductID)) {
 				differ(MatchException, reasonNoPrice)
 			}
 			if difference := absolute(now.price.Sub(fact.Price)); !difference.IsZero() {
@@ -277,6 +277,17 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]
 		run.ActionRecommended = "REVIEW_REQUIRED"
 	}
 	return run, nil
+}
+
+// priced reports whether another line of the order has a price for a product: the one without is free then, such as the
+// eleventh for the price of ten, and not forgotten.
+func priced(facts map[int64]OrderFact, productID int64) bool {
+	for _, fact := range facts {
+		if fact.ProductID == productID && fact.Price.Cmp(fx.Decimal{}) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func absolute(d fx.Decimal) fx.Decimal {

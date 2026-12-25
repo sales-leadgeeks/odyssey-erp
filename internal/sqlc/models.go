@@ -4730,6 +4730,7 @@ type PoLine struct {
 	TaxID          pgtype.Int8    `json:"tax_id"`
 	Note           string         `json:"note"`
 	RfqAwardLineID pgtype.Int8    `json:"rfq_award_line_id"`
+	TaxRate        pgtype.Numeric `json:"tax_rate"`
 }
 
 type PoLineProgress struct {

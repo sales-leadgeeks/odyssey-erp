@@ -111,6 +111,13 @@ func TestMatchAddsUpTheProduct(t *testing.T) {
 	facts = onLines([2]string{"1000000", "10"}, [2]string{"1", "99"}, [2]string{"1", "0"}, "100")
 	require.Equal(t, MatchException, compare(1, 1000000, 0, 10, facts).Status, "the dear one was billed before")
 
+	// Ten, and one free: the second line has no price because it costs nothing.
+	facts = onLines([2]string{"10", "0"}, [2]string{"10", "1"}, [2]string{"0", "0"}, "11")
+	require.Equal(t, MatchExact, compare(10, 10, 1, 0, facts).Status)
+	require.Contains(t, compare(10, 10, 1, 5, facts).Lines[1].Reasons, reasonNoPrice, "but it is billed")
+	facts = onLines([2]string{"0", "0"}, [2]string{"10", "1"}, [2]string{"0", "0"}, "11")
+	require.Equal(t, []string{reasonNoPrice}, compare(10, 0, 1, 0, facts).Lines[0].Reasons, "nobody has entered a price")
+
 	empty, err := match(APInvoiceWithDetails{APInvoice: APInvoice{ID: 1}}, policy, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{reasonNoLines}, empty.Reasons)

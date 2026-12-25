@@ -80,7 +80,7 @@ ORDER BY id;
 
 -- name: LockOrderForPosting :exec
 -- One invoice of an order is posted at a time.
-SELECT 1 FROM pos p JOIN ap_invoices i ON i.po_id = p.id AND i.company_id = p.company_id WHERE i.id = @invoice_id FOR UPDATE OF p;
+SELECT 1 FROM pos p JOIN ap_invoices i ON i.po_id = p.id AND (i.company_id = p.company_id OR p.company_id IS NULL OR i.company_id IS NULL) WHERE i.id = @invoice_id FOR UPDATE OF p;
 
 -- name: MatchingStanding :one
 -- What the last comparison of an invoice is worth by now. It describes the invoice if that has

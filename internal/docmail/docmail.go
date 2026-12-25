@@ -73,12 +73,12 @@ var sources = map[jobs.DocumentKind]source{
 			o.created_at::date, o.expected_date,
 			ROUND(t.subtotal,2)::text, ROUND(t.tax,2)::text, ROUND(t.subtotal+t.tax,2)::text, '', o.note
 			FROM pos o JOIN suppliers s ON s.id=o.supplier_id JOIN companies co ON co.id=o.company_id
-			CROSS JOIN LATERAL (SELECT COALESCE(SUM(l.qty*l.price),0) AS subtotal, COALESCE(SUM(l.qty*l.price*COALESCE(x.rate,0)/100),0) AS tax
-				FROM po_lines l LEFT JOIN taxes x ON x.id=l.tax_id WHERE l.po_id=o.id) t
+			CROSS JOIN LATERAL (SELECT COALESCE(SUM(l.qty*l.price),0) AS subtotal, COALESCE(SUM(l.qty*l.price*COALESCE(l.tax_rate,0)/100),0) AS tax
+				FROM po_lines l WHERE l.po_id=o.id) t
 			WHERE o.id=$1 AND o.company_id=$2 AND (s.company_id=o.company_id OR s.company_id IS NULL)
 			AND NOT EXISTS (SELECT 1 FROM po_lines l JOIN products p ON p.id=l.product_id WHERE l.po_id=o.id AND p.company_id<>o.company_id)`,
-		lines: `SELECT CONCAT_WS(' — ', p.name, NULLIF(TRIM(l.note),'')), TRIM_SCALE(l.qty)::text, ROUND(l.price,2)::text, ROUND(l.qty*l.price*COALESCE(x.rate,0)/100,2)::text, ROUND(l.qty*l.price*(1+COALESCE(x.rate,0)/100),2)::text
-			FROM po_lines l JOIN products p ON p.id=l.product_id LEFT JOIN taxes x ON x.id=l.tax_id WHERE l.po_id=$1 ORDER BY l.id`,
+		lines: `SELECT CONCAT_WS(' — ', p.name, NULLIF(TRIM(l.note),'')), TRIM_SCALE(l.qty)::text, ROUND(l.price,2)::text, ROUND(l.qty*l.price*COALESCE(l.tax_rate,0)/100,2)::text, ROUND(l.qty*l.price*(1+COALESCE(l.tax_rate,0)/100),2)::text
+			FROM po_lines l JOIN products p ON p.id=l.product_id WHERE l.po_id=$1 ORDER BY l.id`,
 	},
 }
 

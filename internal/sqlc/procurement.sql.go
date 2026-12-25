@@ -1201,9 +1201,9 @@ func (q *Queries) OrderIsStillToCome(ctx context.Context, poID int64) ([]OrderIs
 
 const orderLines = `-- name: OrderLines :many
 SELECT l.id, l.product_id, p.sku, p.name, u.code AS unit, l.qty::text AS qty, l.price::text AS price, COALESCE(l.tax_id, 0)::bigint AS tax_id, l.note,
-       COALESCE(t.rate, 0)::text AS tax_rate, ROUND(l.qty * l.price, 2)::text AS net, ROUND(ROUND(l.qty * l.price, 2) * COALESCE(t.rate, 0) / 100, 2)::text AS tax,
+       COALESCE(l.tax_rate, 0)::text AS tax_rate, ROUND(l.qty * l.price, 2)::text AS net, ROUND(ROUND(l.qty * l.price, 2) * COALESCE(l.tax_rate, 0) / 100, 2)::text AS tax,
        COALESCE(f.received_qty, 0)::text AS received, COALESCE(f.billed_qty, 0)::text AS billed
-FROM po_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id LEFT JOIN taxes t ON t.id = l.tax_id LEFT JOIN po_matching_facts f ON f.po_id = $1 AND f.po_line_id = l.id
+FROM po_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id LEFT JOIN po_matching_facts f ON f.po_id = $1 AND f.po_line_id = l.id
 WHERE l.po_id = $1 ORDER BY l.id
 `
 
