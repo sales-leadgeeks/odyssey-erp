@@ -75,16 +75,25 @@ func TestAnOrderThatHasLessThanItShould(t *testing.T) {
 	f.mapping("INVENTORY", "inventory.adjustment.gain", f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','REVENUE') RETURNING id`, "GA"+f.suffix[8:]))
 	count := inventory.NewService(inventory.NewRepository(f.pool), nil, nil, inventory.ServiceConfig{}, hooks)
 	require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
-		_, err := count.PostAdjustmentTx(t.Context(), tx, inventory.AdjustmentInput{Code: "COUNT" + f.suffix, WarehouseID: f.wip, ProductID: f.leg, Qty: -1, ActorID: f.boss, RefModule: "SUITE"})
+		_, err := count.PostAdjustmentTx(t.Context(), tx, inventory.AdjustmentInput{Code: "COUNT" + f.suffix, WarehouseID: f.wip, ProductID: f.leg, Qty: -1, ActorID: f.boss, RefModule: "STOCK_TAKE"})
 		return err
 	}))
 	require.Equal(t, "32", f.account(f.wipAccount), "what is not there is no work in progress")
+
+	// Only there, and only a count. The store was named as a place for work in progress by mistake.
+	mistake := url.Values{"warehouse_id": {fmt.Sprint(f.warehouse(f.company, "M"))}, "wip_warehouse_id": {fmt.Sprint(f.store)}, "work_center_id": {""}}
+	f.tells(f.c, "/mrp/wip-locations", mistake, "The warehouse for work in progress was saved")
+	for _, other := range []inventory.AdjustmentInput{{Code: "STORE" + f.suffix, WarehouseID: f.store, RefModule: "STOCK_ADJUSTMENT"}, {Code: "SOLD" + f.suffix, WarehouseID: f.wip, RefModule: "DELIVERY"}, {Code: "BACK" + f.suffix, WarehouseID: f.wip, RefModule: "DELIVERY", Qty: 1}} {
+		other.ProductID, other.ActorID, other.UnitCost, other.Qty = f.leg, f.boss, 10, other.Qty*2-1
+		require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { _, err := count.PostAdjustmentTx(t.Context(), tx, other); return err }), other.Code)
+	}
+	require.Equal(t, "32", f.account(f.wipAccount))
 	f.tells(f.c, path+"/materials/return", f.issues(path, "4", "", ""), "This order does not have that much material")
 	f.tells(f.c, path+"/complete", url.Values{"quantity": {"2"}, "idempotency_key": {key()}}, "1 more has to be issued")
 	f.tells(f.c, path+"/complete", url.Values{"quantity": {"1"}, "idempotency_key": {key()}}, "Saved")
 	f.tells(f.c, path+"/complete", url.Values{"close": {"true"}, "leftover": {"returned"}}, "Saved")
 	require.Equal(t, "CLOSED", f.text(`SELECT status FROM mrp_work_orders WHERE id=$1`, order))
-	require.Equal(t, "97@10 0@0", f.stocked(f.store, f.leg)+" "+f.stocked(f.wip, f.leg))
+	require.Equal(t, "96@10 0@0", f.stocked(f.store, f.leg)+" "+f.stocked(f.wip, f.leg))
 	require.Equal(t, "0", f.account(f.wipAccount))
 	require.Equal(t, "1", f.text(`SELECT meta->>'quantity' FROM audit_logs WHERE action='mrp.material.missing' AND entity_id=$1`, fmt.Sprint(order)))
 }

@@ -207,7 +207,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   kept. Signatures on inspections, nonconformities and actions read the records of quality.
 - Manufacturing at size: planning 2,000 products with 5,000 lines of sales orders takes two seconds and no longer runs into
   the limit of a request. A schedule never gives two steps the same machine at the same time, and knows breaks between
-  shifts. A lot that is not there is refused instead of replaced by another one.
+  shifts. A lot that is not there is refused instead of replaced by another one. A count at a workplace corrects the account
+  of work in progress. Signatures on production orders of the release before show as outdated, as they covered the schedule
+  of the steps; the page takes a new one.
 - Maintenance: schedules by meter reading can be made, and a schedule has steps with which its work orders
   begin. Work orders take steps, an assignee and dates. Locations and sensors with their alerts have pages. A new
   spare part leads to the list, which shows its stock, not to a page that is not there.

@@ -872,15 +872,7 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 	if err != nil {
 		return nil, err
 	}
-	// What waits at a workplace is in the account of work in progress.
-	stock, inProgress := "inventory.adjustment.inventory", false
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM mrp_wip_locations WHERE wip_warehouse_id=$1)`, evt.WarehouseID).Scan(&inProgress); err != nil {
-		return nil, err
-	}
-	if inProgress {
-		stock = "manufacturing.wip.inventory"
-	}
-	inventoryAccount, err := h.resolveAccount(ctx, "INVENTORY", stock)
+	inventoryAccount, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.inventory")
 	if err != nil {
 		return nil, err
 	}
@@ -945,6 +937,19 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		lines = slices.DeleteFunc(lines, func(l journals.PostingLineInput) bool { return l.Debit == 0 && l.Credit == 0 })
 		return &journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.GOODS_RETURN",
 			SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", evt.Code, evt.ProductID))), Memo: "Goods Return " + evt.Code, Lines: lines}, nil
+	}
+	if evt.RefModule == "STOCK_TAKE" || evt.RefModule == "STOCK_ADJUSTMENT" {
+		// Somebody has counted. What orders were issued is in the account of work in progress, so a warehouse that
+		// they were issued to is corrected there.
+		var issued bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM mrp_material_movements WHERE destination_warehouse_id=$1 AND movement_type='ISSUE')`, evt.WarehouseID).Scan(&issued); err != nil {
+			return nil, err
+		}
+		if issued {
+			if inventoryAccount, err = h.resolveAccount(ctx, "INVENTORY", "manufacturing.wip.inventory"); err != nil {
+				return nil, err
+			}
+		}
 	}
 	gainAccount, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.gain")
 	if err != nil {

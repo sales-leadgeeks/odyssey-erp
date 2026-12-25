@@ -9,7 +9,7 @@ END $$;
 -- Of several for the same store and workplace the one in use stays, or the last.
 DELETE FROM mrp_wip_locations l USING mrp_wip_locations k WHERE k.company_id = l.company_id AND k.warehouse_id = l.warehouse_id AND k.work_center_id IS NOT DISTINCT FROM l.work_center_id
     AND (k.active, k.id) > (l.active, l.id);
-DROP INDEX IF EXISTS idx_mrp_wip_locations_wip;
+DROP INDEX IF EXISTS idx_mrp_material_movements_issued;
 DROP INDEX IF EXISTS idx_mrp_wip_locations_one_workplace;
 DROP INDEX IF EXISTS idx_mrp_wip_locations_one_default;
 CREATE UNIQUE INDEX idx_mrp_wip_locations_one_default ON mrp_wip_locations (company_id, warehouse_id) WHERE work_center_id IS NULL;

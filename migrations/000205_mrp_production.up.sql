@@ -84,9 +84,10 @@ CREATE INDEX idx_inventory_lots_number ON inventory_lots (UPPER(lot_number)); --
 CREATE INDEX idx_mrp_exceptions_dismissed ON mrp_exceptions (company_id, fingerprint) WHERE status = 'DISMISSED';
 
 -- One warehouse for work in progress for a store and a workplace, among those in use. One that is not used any more
--- stays as it was: material may still be there, and its value belongs to work in progress.
+-- stays as it was.
 ALTER TABLE mrp_wip_locations DROP CONSTRAINT IF EXISTS mrp_wip_locations_company_id_warehouse_id_work_center_id_key;
 DROP INDEX IF EXISTS idx_mrp_wip_locations_one_default;
 CREATE UNIQUE INDEX idx_mrp_wip_locations_one_default ON mrp_wip_locations (company_id, warehouse_id) WHERE work_center_id IS NULL AND active;
 CREATE UNIQUE INDEX idx_mrp_wip_locations_one_workplace ON mrp_wip_locations (company_id, warehouse_id, work_center_id) WHERE active;
-CREATE INDEX idx_mrp_wip_locations_wip ON mrp_wip_locations (wip_warehouse_id);
+-- A count asks whether orders were issued material to a warehouse: then its value is work in progress.
+CREATE INDEX idx_mrp_material_movements_issued ON mrp_material_movements (destination_warehouse_id) WHERE movement_type = 'ISSUE';
