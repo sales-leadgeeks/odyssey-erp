@@ -4,12 +4,12 @@ STATUS: RUNNING
 - **Branch:** `claude/gracious-wozniak-rbdyg5` (decision 1). CI does not run for it: `ci.yml` triggers on `main`, `staging`, release branches and pull requests. `main` is red at the lint step; this branch fixes that.
 - **Phase:** 1. Phase 0 is closed.
 - **In progress:** nothing.
-- **Next:** tax documents for sales at the till (F-70); payroll (Q-17); then the rest of Phase 1 in the backlog. Rest of Q-13 (pages for retention, legal holds and disposal) and S-05 (single sign-on, decision 49) are open as well.
-- **Migrations:** the next free number is 000193. None from 000147 on has been released, so they may still change.
+- **Next:** payroll (Q-17); then the rest of Phase 1 in the backlog. Rest of Q-13 (pages for retention, legal holds and disposal) and S-05 (single sign-on, decision 49) are open as well.
+- **Migrations:** the next free number is 000194. None from 000147 on has been released, so they may still change.
 - **Last green gates:**
-  - At the commit of this file: unit tests, 705 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
-  - `.autopilot/live.sh`: at `d98407b` migrations up, down to 000146 and up to 000191, seeds twice, `v0.10-core` 501, `v0.11-finance` 597 and `full` 669 route checks.
-- **Open reviews:** unused money of payments (F-71, the commit of this file, migration 000192). Everything before is approved, or its findings are fixed or in the backlog (L-27, L-28, F-76, F-77).
+  - At the commit of this file: unit tests, 706 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
+  - `.autopilot/live.sh`: at `a53f101` migrations up, down to 000146 and up to 000192, seeds twice, `v0.10-core` 501, `v0.11-finance` 612 and `full` 684 route checks.
+- **Open reviews:** tax records of the till (the commit of this file, migration 000193). The review of unused money (`a53f101`) asks for changes when a payment is reversed; they come next. Everything before is approved, or its findings are fixed or in the backlog (L-27, L-28, F-76, F-77).
 - **Not run on the latest commits:** race tests, `pdf-release-check`, `production-build-check` as one command, PostgreSQL 17, an upgrade from 000124 with data, CI (it does not run for this branch).
 - **Disk:** the Go build cache grew to 47 GB and filled the disk. `find ~/.cache/go-build -type f -mmin +120 -delete` is safe while tests run.
 - **Environment:** `bash .autopilot/setup.sh && source ~/.odyssey-auto/env.sh`. The host exports AWS credentials; `env.sh` unsets them, never use them.

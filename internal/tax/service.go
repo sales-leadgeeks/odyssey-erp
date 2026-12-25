@@ -82,6 +82,20 @@ func (s *Service) CancelAPInvoice(ctx context.Context, tx pgx.Tx, invoiceID, act
 	return s.store.CancelSource(ctx, tx, "AP_INVOICE", invoiceID, actorID, reason)
 }
 
+// CancelTicket takes back the tax of a sale at the till that is refunded. The caller holds the lock
+// on the ticket.
+func (s *Service) CancelTicket(ctx context.Context, tx pgx.Tx, ticketID, actorID int64, reason string) error {
+	return s.store.CancelSource(ctx, tx, "POS_TICKET", ticketID, actorID, reason)
+}
+
+// RetailSales adds up the sales at the till of a tax period by day.
+func (s *Service) RetailSales(ctx context.Context, companyID, periodID int64) ([]RetailDay, error) {
+	if companyID <= 0 || periodID <= 0 {
+		return nil, nil
+	}
+	return s.store.RetailSales(ctx, companyID, periodID)
+}
+
 // CancelAPPayment takes back what was withheld with a payment, on the transaction that
 // reverses it and in the tax period of that day. ErrPeriodLocked refuses both.
 func (s *Service) CancelAPPayment(ctx context.Context, tx pgx.Tx, paymentID, actorID int64, day time.Time, reason string) error {
@@ -128,6 +142,8 @@ func (s *Service) BuildPeriod(ctx context.Context, companyID, periodID, actorID 
 			err = s.RecordAPInvoice(ctx, source.ID, actorID)
 		case "AP_DEBIT_NOTE":
 			err = s.RecordAPDebitNote(ctx, source.ID, actorID)
+		case "POS_TICKET":
+			_, err = s.store.CaptureTicket(ctx, source.ID, actorID)
 		default:
 			err = ErrInvalidInput
 		}
@@ -167,6 +183,8 @@ func (s *Service) ProcessPending(ctx context.Context, limit int) error {
 			err = s.RecordAPInvoice(ctx, item.SourceID, item.ActorID)
 		case "AP_DEBIT_NOTE":
 			err = s.RecordAPDebitNote(ctx, item.SourceID, item.ActorID)
+		case "POS_TICKET":
+			_, err = s.store.CaptureTicket(ctx, item.SourceID, item.ActorID)
 		case "AP_PAYMENT":
 			err = s.RecordAPPayment(ctx, item.SourceID, item.ActorID)
 		default:

@@ -82,11 +82,18 @@ type Till struct {
 	pool   *pgxpool.Pool
 	stock  *inventory.Service
 	ledger Ledger
+	tax    Tax
 }
 
-// NewTill returns a till that posts to stock and ledger.
-func NewTill(pool *pgxpool.Pool, stock *inventory.Service, ledger Ledger) *Till {
-	return &Till{pool: pool, stock: stock, ledger: ledger}
+// Tax takes back the tax record of a ticket that is refunded, on its transaction. The record itself
+// is made from a queue: a sale does not wait for it.
+type Tax interface {
+	CancelTicket(ctx context.Context, tx pgx.Tx, ticketID, actorID int64, reason string) error
+}
+
+// NewTill returns a till that posts to stock, ledger and tax.
+func NewTill(pool *pgxpool.Pool, stock *inventory.Service, ledger Ledger, tax Tax) *Till {
+	return &Till{pool: pool, stock: stock, ledger: ledger, tax: tax}
 }
 
 func (t *Till) inTx(ctx context.Context, do func(tx pgx.Tx) error) error {
@@ -350,7 +357,7 @@ func (t *Till) Pay(ctx context.Context, c Cashier, ticketID int64, p Payment) (P
 			return nil
 		}
 		p.TicketStatus = "COMPLETED"
-		if _, err := tx.Exec(ctx, `UPDATE pos_tickets SET status=$2 WHERE id=$1`, ticketID, p.TicketStatus); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE pos_tickets SET status=$2,completed_at=NOW() WHERE id=$1`, ticketID, p.TicketStatus); err != nil {
 			return err
 		}
 		if moved, err = movements(ctx, tx, ticketID, c.UserID); err != nil {
@@ -422,7 +429,10 @@ func (t *Till) Refund(ctx context.Context, c Cashier, ticketID int64, reason str
 				return err
 			}
 		}
-		return t.ledger.HandlePOSRefunded(ctx, tx, ticketID, c.UserID)
+		if err := t.ledger.HandlePOSRefunded(ctx, tx, ticketID, c.UserID); err != nil {
+			return err
+		}
+		return t.tax.CancelTicket(ctx, tx, ticketID, c.UserID, reason)
 	})
 	if err != nil {
 		return Ticket{}, err

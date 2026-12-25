@@ -28,6 +28,8 @@ records without a workflow. The page is `/pos/terminal`, the code is in
 ## Selling
 
 - One terminal has one open session, which belongs to one cashier.
+- How VAT of the till is reported is a choice of the company; see
+  [Sales at the till](tax-compliance.md#sales-at-the-till).
 - The server takes price and tax from the product data and rounds the tax of each
   line. If the till shows an old price, the sale is refused and the catalog loaded
   again.

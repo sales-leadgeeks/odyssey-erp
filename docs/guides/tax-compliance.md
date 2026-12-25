@@ -67,6 +67,18 @@ fails cannot permanently omit the tax document. **Rebuild from posted sources**
 remains an explicit recovery/audit control. Both paths use idempotent source
 keys and never read editable browser totals.
 
+## Sales at the till
+
+Retail customers get no tax invoice, so a shop reports what it sold in total. Whether a company
+may do that is for its tax adviser to say; then tick **Penjualan di kasir dilaporkan gabungan**
+in the identity of the company, from the day on which it holds. From then on every completed
+ticket with VAT gets a tax record without a number, from the same queue as invoices, and
+**Rebuild from posted sources** makes those for tickets since that day. A refund takes the
+record back on its own day. `/tax` shows the sales by day; the export of tax invoices leaves
+them out. Without that setting, a period with VAT from the till does not agree with the ledger
+and cannot be locked. A ticket counts on the day on which its last payment was taken; one of a
+release before migration `000193` counts on the day on which it was made.
+
 ## Tax withheld from suppliers
 
 Choose the type on the supplier invoice (**Pajak yang dipotong dari pemasok**). Only types of a
@@ -100,9 +112,9 @@ The monthly recap groups each tax category by its effective mapped GL account.
 It compares the tax ledger with the journals of the same kind of documents, each
 rounded to the rupiah, because the general ledger has cents. What else moved the
 account, such as a payment to the tax office or a manual journal, is shown as
-"Other movements" and does not count. Output tax of sales at the till counts, and
-has no tax document yet, so a period with such sales cannot be locked. The ledger
-keeps cents that are not paid to the tax office; write them off now and then.
+"Other movements" and does not count. Output tax of sales
+at the till counts as well; see [below](#sales-at-the-till). The ledger keeps cents that are not
+paid to the tax office; write them off now and then.
 
 A tax period can be locked once it is over, when no category differs by even one
 rupiah and every posted document of it has a tax record, also those without tax. It

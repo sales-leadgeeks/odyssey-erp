@@ -65,6 +65,14 @@ func (r *Repository) CaptureAPDebitNote(ctx context.Context, id, actorID int64) 
 	return r.capture(ctx, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),n.id,'AP_DEBIT_NOTE',n.number,'DEBIT_NOTE','INPUT',COALESCE(n.posted_at,n.created_at),s.name,COALESCE(s.tax_id,''),`+rupiah("n")+`,-1 FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE n.id=$1 AND n.status='POSTED' FOR NO KEY UPDATE OF n`)
 }
 
+// CaptureTicket records a sale at the till of a company that reports its retail sales in total. It
+// has no buyer and no number. The day is that of the last payment, as in the ledger.
+func (r *Repository) CaptureTicket(ctx context.Context, id, actorID int64) (Document, error) {
+	return r.capture(ctx, id, actorID, `SELECT t.company_id,t.id,'POS_TICKET',t.number,'INVOICE','OUTPUT',COALESCE(t.completed_at,t.created_at),'Eceran / Retail','',t.currency='IDR',
+		COALESCE((SELECT ROUND(SUM(l.quantity*l.unit_price-l.discount)) FROM pos_ticket_lines l WHERE l.ticket_id=t.id AND l.tax_amount>0),0)::bigint,ROUND(t.tax_amount)::bigint,ROUND(t.total)::bigint,1
+		FROM pos_tickets t WHERE t.id=$1 AND t.status='COMPLETED' FOR NO KEY UPDATE OF t`)
+}
+
 const documentColumns = `id,company_id,tax_period_id,source_id,rule_version_id,source_type,source_number,document_kind,direction,COALESCE(tax_number,''),counterparty_name,counterparty_tax_id,issue_date,ROUND(taxable_base)::bigint,ROUND(vat_amount)::bigint,ROUND(gross_amount)::bigint,sign,status`
 
 func (r *Repository) capture(ctx context.Context, sourceID, actorID int64, query string) (Document, error) {
@@ -82,11 +90,12 @@ func (r *Repository) capture(ctx context.Context, sourceID, actorID int64, query
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if s.companyID <= 0 || s.counterpartyTaxID == "" || !known {
+		retail := s.sourceType == "POS_TICKET"
+		if s.companyID <= 0 || s.counterpartyTaxID == "" && !retail || !known {
 			return ErrConfiguration
 		}
 		var identity int64
-		if err := tx.QueryRow(ctx, `SELECT id FROM company_tax_identities WHERE company_id=$1 AND effective_from<=$2::date AND (effective_to IS NULL OR effective_to >= $2::date)`, s.companyID, s.postedAt).Scan(&identity); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT id FROM company_tax_identities WHERE company_id=$1 AND effective_from<=$2::date AND (effective_to IS NULL OR effective_to >= $2::date) AND (retail_in_total OR NOT $3)`, s.companyID, s.postedAt, retail).Scan(&identity); err != nil {
 			return ErrConfiguration
 		}
 		periodID, err := ensurePeriod(ctx, tx, s.companyID, s.postedAt)
@@ -105,13 +114,16 @@ func (r *Repository) capture(ctx context.Context, sourceID, actorID int64, query
 			return ErrConfiguration
 		}
 		taxNumber := s.number
-		if s.direction == "OUTPUT" {
+		if retail {
+			taxNumber = ""
+		}
+		if s.direction == "OUTPUT" && !retail {
 			err = tx.QueryRow(ctx, `UPDATE tax_invoice_number_ranges SET next_number=next_number+1 WHERE id=(SELECT id FROM tax_invoice_number_ranges WHERE company_id=$1 AND effective_from<=$2::date AND (effective_to IS NULL OR effective_to >= $2::date) AND next_number<=range_end ORDER BY effective_from DESC,id FOR UPDATE LIMIT 1) RETURNING prefix||LPAD((next_number-1)::text,LENGTH(range_end::text),'0')`, s.companyID, s.postedAt).Scan(&taxNumber)
 			if err != nil {
 				return ErrConfiguration
 			}
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO tax_documents(company_id,tax_period_id,source_type,source_id,source_number,source_posted_at,document_kind,direction,tax_number,issue_date,counterparty_name,counterparty_tax_id,taxable_base,vat_amount,gross_amount,sign,tax_code_id,rule_version_id,source_hash,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`, s.companyID, periodID, s.sourceType, s.sourceID, s.number, s.postedAt, s.kind, s.direction, taxNumber, s.postedAt, s.counterpartyName, s.counterpartyTaxID, s.base, s.vat, s.gross, s.sign, taxCodeID, ruleVersionID, sourceDigest(s), actorID).Scan(&result.ID)
+		err = tx.QueryRow(ctx, `INSERT INTO tax_documents(company_id,tax_period_id,source_type,source_id,source_number,source_posted_at,document_kind,direction,tax_number,issue_date,counterparty_name,counterparty_tax_id,taxable_base,vat_amount,gross_amount,sign,tax_code_id,rule_version_id,source_hash,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`, s.companyID, periodID, s.sourceType, s.sourceID, s.number, s.postedAt, s.kind, s.direction, taxNumber, s.postedAt, s.counterpartyName, s.counterpartyTaxID, s.base, s.vat, s.gross, s.sign, taxCodeID, ruleVersionID, sourceDigest(s), actorID).Scan(&result.ID)
 		if err != nil {
 			return err
 		}
@@ -379,6 +391,7 @@ func (r *Repository) OutstandingCaptures(ctx context.Context, companyID int64) (
 			UNION ALL SELECT n.number, c.company_id FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE o.source_type='AR_CREDIT_NOTE' AND n.id=o.source_id
 			UNION ALL SELECT i.number, COALESCE(i.company_id,v.company_id) FROM ap_invoices i JOIN suppliers v ON v.id=i.supplier_id WHERE o.source_type='AP_INVOICE' AND i.id=o.source_id
 			UNION ALL SELECT n.number, v.company_id FROM ap_debit_notes n JOIN suppliers v ON v.id=n.supplier_id WHERE o.source_type='AP_DEBIT_NOTE' AND n.id=o.source_id
+			UNION ALL SELECT t.number, t.company_id FROM pos_tickets t WHERE o.source_type='POS_TICKET' AND t.id=o.source_id
 			UNION ALL SELECT p.number, v.company_id FROM ap_payments p JOIN suppliers v ON v.id=p.supplier_id WHERE o.source_type='AP_PAYMENT' AND p.id=o.source_id AND o.last_error IS NOT NULL
 		) s ON s.company_id=$1
 		WHERE o.completed_at IS NULL
@@ -437,7 +450,7 @@ func (r *Repository) ReplaceDocument(ctx context.Context, originalID, replacemen
 }
 
 func (r *Repository) ListDocuments(ctx context.Context, companyID, periodID int64) ([]Document, error) {
-	rows, err := r.pool.Query(ctx, `SELECT `+documentColumns+` FROM v_tax_document_status WHERE company_id=$1 AND ($2=0 OR tax_period_id=$2) ORDER BY issue_date,id`, companyID, periodID)
+	rows, err := r.pool.Query(ctx, `SELECT `+documentColumns+` FROM v_tax_document_status WHERE company_id=$1 AND ($2=0 OR tax_period_id=$2) AND source_type<>'POS_TICKET' ORDER BY issue_date,id`, companyID, periodID)
 	if err != nil {
 		return nil, err
 	}
@@ -451,6 +464,23 @@ func (r *Repository) ListDocuments(ctx context.Context, companyID, periodID int6
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// RetailDay is what was sold at the till on a day, less what was refunded on it.
+type RetailDay struct {
+	Day                    time.Time
+	Tickets                int64
+	TaxableBase, TaxAmount Money
+}
+
+// RetailSales adds up the sales at the till of a tax period, which are reported in total.
+func (r *Repository) RetailSales(ctx context.Context, companyID, periodID int64) ([]RetailDay, error) {
+	rows, err := r.pool.Query(ctx, `SELECT l.source_date,COUNT(*) FILTER (WHERE l.source_type='POS_TICKET'),ROUND(SUM(l.taxable_base*l.sign))::bigint,ROUND(SUM(l.tax_amount*l.sign))::bigint
+		FROM tax_ledger_entries l WHERE l.company_id=$1 AND l.tax_period_id=$2 AND l.category='VAT_OUTPUT' AND l.source_type IN ('POS_TICKET','POS_TICKET_CANCEL') GROUP BY l.source_date ORDER BY l.source_date`, companyID, periodID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[RetailDay])
 }
 
 func (r *Repository) ListPeriods(ctx context.Context, companyID int64) ([]Period, error) {
@@ -477,10 +507,11 @@ const postedSources = `SELECT source_type,source_id,source_date FROM (
 		 UNION ALL SELECT 'AR_CREDIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE c.company_id=$1 AND n.status='POSTED'
 		 UNION ALL SELECT 'AP_INVOICE',i.id,COALESCE(i.posted_at,i.created_at)::date FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND i.status IN ('POSTED','PAID')
 		 UNION ALL SELECT 'AP_DEBIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND n.status='POSTED'
+		 UNION ALL SELECT 'POS_TICKET',t.id,COALESCE(t.completed_at,t.created_at)::date FROM pos_tickets t WHERE t.company_id=$1 AND t.status='COMPLETED' AND t.tax_amount>0
 		) sources JOIN (SELECT ap.start_date,ap.end_date FROM tax_periods tp JOIN accounting_periods ap ON ap.id=tp.accounting_period_id WHERE tp.id=$2 AND tp.company_id=$1) bounds ON source_date BETWEEN bounds.start_date AND bounds.end_date`
 
 func (r *Repository) ListPostedSources(ctx context.Context, companyID, periodID int64) ([]PostedSource, error) {
-	rows, err := r.pool.Query(ctx, `SELECT source_type,source_id FROM (`+postedSources+`) p ORDER BY source_date,source_type,source_id`, companyID, periodID)
+	rows, err := r.pool.Query(ctx, `SELECT source_type,source_id FROM (`+postedSources+`) p WHERE source_type<>'POS_TICKET' OR NOT EXISTS (SELECT 1 FROM tax_documents d WHERE d.source_type=p.source_type AND d.source_id=p.source_id) ORDER BY source_date,source_type,source_id`, companyID, periodID)
 	if err != nil {
 		return nil, err
 	}
@@ -497,8 +528,7 @@ func (r *Repository) ListPostedSources(ctx context.Context, companyID, periodID 
 }
 
 // documentJournals says where the ledger posts the tax of a category. What else moves its
-// account, such as paying the tax office, is no tax of a document. Sales at the till have no tax
-// document yet, and are a difference for that reason: a period must not be locked without them.
+// account, such as paying the tax office, is no tax of a document.
 const documentJournals = `(VALUES ('VAT_OUTPUT','AR.INVOICE'),('VAT_OUTPUT','AR.CREDIT_NOTE'),('VAT_OUTPUT','POS.SALE'),('VAT_INPUT','PROCUREMENT.AP_INVOICE'),('VAT_INPUT','PROCUREMENT.AP_DEBIT_NOTE'),
 	('PPh23','PROCUREMENT.AP_PAYMENT'),('PPh4(2)','PROCUREMENT.AP_PAYMENT'),('PPh23','FINANCE.MIDTRANS_IRIS'),('PPh4(2)','FINANCE.MIDTRANS_IRIS'))`
 
@@ -584,7 +614,7 @@ func (r *Repository) LoadExport(ctx context.Context, companyID, periodID int64, 
 	if err != nil {
 		return s, nil, err
 	}
-	rows, err := r.pool.Query(ctx, `SELECT COALESCE(tax_number,''),source_number,counterparty_name,counterparty_tax_id,issue_date,ROUND(taxable_base)::bigint,ROUND(vat_amount)::bigint,sign FROM v_tax_document_status WHERE company_id=$1 AND tax_period_id=$2 AND direction='OUTPUT' AND status='ISSUED' ORDER BY issue_date,id`, companyID, periodID)
+	rows, err := r.pool.Query(ctx, `SELECT COALESCE(tax_number,''),source_number,counterparty_name,counterparty_tax_id,issue_date,ROUND(taxable_base)::bigint,ROUND(vat_amount)::bigint,sign FROM v_tax_document_status WHERE company_id=$1 AND tax_period_id=$2 AND direction='OUTPUT' AND status='ISSUED' AND source_type<>'POS_TICKET' ORDER BY issue_date,id`, companyID, periodID)
 	if err != nil {
 		return s, nil, err
 	}

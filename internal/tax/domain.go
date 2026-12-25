@@ -113,6 +113,8 @@ type Store interface {
 	CaptureARCreditNote(context.Context, int64, int64) (Document, error)
 	CaptureAPInvoice(context.Context, int64, int64) (Document, error)
 	CaptureAPDebitNote(context.Context, int64, int64) (Document, error)
+	CaptureTicket(ctx context.Context, id, actorID int64) (Document, error)
+	RetailSales(ctx context.Context, companyID, periodID int64) ([]RetailDay, error)
 	CaptureAPPayment(context.Context, int64, int64) ([]Withholding, error)
 	CancelDocument(context.Context, int64, int64, string) error
 	// CancelSource cancels what was recorded for a document, on the transaction

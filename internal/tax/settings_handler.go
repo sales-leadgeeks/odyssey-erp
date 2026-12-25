@@ -147,7 +147,7 @@ func (s *SettingsHandler) setIdentity(r *http.Request, company, actor int64) err
 	if err != nil {
 		return err
 	}
-	return s.repo.SetIdentity(r.Context(), company, actor, Identity{LegalName: r.PostFormValue("legal_name"), NPWP: r.PostFormValue("npwp"), NITKU: r.PostFormValue("nitku"), PKP: r.PostFormValue("pkp"), Address: r.PostFormValue("address"), From: day})
+	return s.repo.SetIdentity(r.Context(), company, actor, Identity{LegalName: r.PostFormValue("legal_name"), NPWP: r.PostFormValue("npwp"), NITKU: r.PostFormValue("nitku"), PKP: r.PostFormValue("pkp"), Address: r.PostFormValue("address"), From: day, Retail: r.PostFormValue("retail_in_total") != ""})
 }
 
 func (s *SettingsHandler) setAccount(r *http.Request, company, actor int64) error {

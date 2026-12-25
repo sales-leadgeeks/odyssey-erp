@@ -22,9 +22,9 @@
         <section class="card" aria-labelledby="identity">
             <h2 class="card__title" id="identity">Identitas perusahaan / Identity of the company</h2>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="identity">
-                <thead><tr><th>Nama / Name</th><th>NPWP</th><th>NITKU</th><th>PKP</th><th>Alamat / Address</th><th>Berlaku / Holds</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
-                <tbody>{{ range $s.Identities }}<tr><td>{{ .LegalName }}</td><td>{{ .NPWP }}</td><td>{{ .NITKU }}</td><td>{{ or .PKP "—" }}</td><td>{{ .Address }}</td><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td><td>{{ if and $.Data.Manages .Ahead }}<form method="post" action="/tax/settings/identity/{{ .ID }}/remove" class="inline-form" data-confirm="Hapus pengaturan ini? / Remove this setting?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus / Remove</button></form>{{ end }}</td></tr>
-                {{ else }}<tr><td colspan="7" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+                <thead><tr><th>Nama / Name</th><th>NPWP</th><th>NITKU</th><th>PKP</th><th>Alamat / Address</th><th>Eceran / Retail</th><th>Berlaku / Holds</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $s.Identities }}<tr><td>{{ .LegalName }}</td><td>{{ .NPWP }}</td><td>{{ .NITKU }}</td><td>{{ or .PKP "—" }}</td><td>{{ .Address }}</td><td>{{ if .Retail }}Gabungan / In total{{ else }}—{{ end }}</td><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td><td>{{ if and $.Data.Manages .Ahead }}<form method="post" action="/tax/settings/identity/{{ .ID }}/remove" class="inline-form" data-confirm="Hapus pengaturan ini? / Remove this setting?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus / Remove</button></form>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="8" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
             </table></div>
             {{ if .Data.Manages }}
             <form method="post" action="/tax/settings/identity" class="mt-4">
@@ -37,6 +37,8 @@
                     <div class="form-group"><label class="form-label" for="address">Alamat terdaftar / Registered address</label><input class="form-input" id="address" name="address" maxlength="500" required value="{{ $form.Get "address" }}"></div>
                     <div class="form-group"><label class="form-label" for="identity_from">Berlaku mulai / Holds from</label><input class="form-input" type="date" id="identity_from" name="identity_from" required value="{{ or ($form.Get "identity_from") .Data.Today }}"></div>
                 </div>
+                <label class="check mt-4"><input class="check__input" type="checkbox" name="retail_in_total" value="1"{{ if $form.Get "retail_in_total" }} checked{{ end }}><span>Penjualan di kasir dilaporkan gabungan, tanpa faktur per pembeli / Sales at the till are reported in total, without an invoice for each buyer</span></label>
+                <p class="text-muted">Tanyakan kepada konsultan pajak apakah perusahaan ini boleh melakukannya. / Ask the tax adviser whether this company may do so.</p>
                 <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
             </form>
             {{ end }}

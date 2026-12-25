@@ -53,6 +53,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   left over is used for another invoice or paid back ([guide](guides/accounting.md)), and the
   ageing shows it, also what earlier payments left over, so its totals can change. The form for
   customer payments offers the open invoices instead of asking for their row number.
+- Sales at the till can be reported for VAT in total, which a company says with its tax
+  identity ([guide](guides/tax-compliance.md#sales-at-the-till)). Until it does, its tax periods
+  with such sales cannot be locked, as before.
 - Projects have pages for tasks, members, milestones, schedule and hours. Migration
   `000171` adds `projects.time` for booking own hours; give it to the roles of those who
   only work on projects. Nobody approves their own hours.

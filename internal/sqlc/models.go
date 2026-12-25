@@ -1763,6 +1763,7 @@ type CompanyTaxIdentity struct {
 	EffectiveTo       pgtype.Date        `json:"effective_to"`
 	CreatedBy         int64              `json:"created_by"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	RetailInTotal     bool               `json:"retail_in_total"`
 }
 
 type ComplianceDecision struct {
@@ -4793,17 +4794,18 @@ type PosTerminal struct {
 }
 
 type PosTicket struct {
-	ID        int64              `json:"id"`
-	CompanyID int64              `json:"company_id"`
-	SessionID int64              `json:"session_id"`
-	Number    string             `json:"number"`
-	Currency  string             `json:"currency"`
-	Subtotal  pgtype.Numeric     `json:"subtotal"`
-	TaxAmount pgtype.Numeric     `json:"tax_amount"`
-	Total     pgtype.Numeric     `json:"total"`
-	Status    string             `json:"status"`
-	CreatedBy int64              `json:"created_by"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	SessionID   int64              `json:"session_id"`
+	Number      string             `json:"number"`
+	Currency    string             `json:"currency"`
+	Subtotal    pgtype.Numeric     `json:"subtotal"`
+	TaxAmount   pgtype.Numeric     `json:"tax_amount"`
+	Total       pgtype.Numeric     `json:"total"`
+	Status      string             `json:"status"`
+	CreatedBy   int64              `json:"created_by"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
 }
 
 type PosTicketLine struct {

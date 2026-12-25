@@ -45,6 +45,10 @@ func (f *fakeStore) CaptureAPInvoice(context.Context, int64, int64) (Document, e
 	f.captured = append(f.captured, "AP_INVOICE")
 	return Document{}, nil
 }
+func (f *fakeStore) CaptureTicket(context.Context, int64, int64) (Document, error) {
+	return Document{}, nil
+}
+func (f *fakeStore) RetailSales(context.Context, int64, int64) ([]RetailDay, error) { return nil, nil }
 func (f *fakeStore) CaptureAPDebitNote(context.Context, int64, int64) (Document, error) {
 	f.captured = append(f.captured, "AP_DEBIT_NOTE")
 	return Document{}, nil

@@ -32,6 +32,7 @@ type Identity struct {
 	LegalName, NPWP, NITKU, PKP, Address string
 	From                                 time.Time
 	Until                                *time.Time
+	Retail                               bool // sales at the till are reported in total
 }
 
 // NumberRange holds numbers for tax invoices.
@@ -131,7 +132,7 @@ func digits(text string, lengths ...int) string {
 
 // Settings reads the settings of a company, and the rules.
 func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings, err error) {
-	rows, err := r.pool.Query(ctx, `SELECT id,effective_from>CURRENT_DATE,legal_name,npwp,nitku,COALESCE(pkp_number,''),registered_address,effective_from,effective_to FROM company_tax_identities WHERE company_id=$1 ORDER BY effective_from DESC`, companyID)
+	rows, err := r.pool.Query(ctx, `SELECT id,effective_from>CURRENT_DATE,legal_name,npwp,nitku,COALESCE(pkp_number,''),registered_address,effective_from,effective_to,retail_in_total FROM company_tax_identities WHERE company_id=$1 ORDER BY effective_from DESC`, companyID)
 	if err != nil {
 		return s, err
 	}
@@ -170,6 +171,8 @@ func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings,
 		UNION ALL SELECT 4,'Aturan PPN yang sudah ditinjau / Reviewed VAT rule' WHERE (SELECT COUNT(DISTINCT t.tax_kind) FROM tax_codes t JOIN tax_rule_versions v ON v.id=t.rule_version_id WHERE t.tax_kind IN ('VAT_OUTPUT','VAT_INPUT') AND v.reviewed_at IS NOT NULL AND v.effective_from<=CURRENT_DATE AND (v.effective_to IS NULL OR v.effective_to>=CURRENT_DATE))<2
 		UNION ALL SELECT 5,'Akun '||m.category||' bukan akun pada pemetaan akun, '||a.code||' / The account for '||m.category||' is not that of the account mapping, '||a.code FROM tax_account_mappings m
 			JOIN `+ledgerAccounts+` ON l.category=m.category JOIN accounts a ON a.id=l.account_id WHERE m.company_id=$1 AND m.account_id<>l.account_id AND m.effective_from<=CURRENT_DATE AND (m.effective_to IS NULL OR m.effective_to>=CURRENT_DATE)
+		UNION ALL SELECT 6,'Penjualan kasir memuat PPN: nyatakan pada identitas apakah penjualan eceran dilaporkan gabungan / Sales at the till have VAT: say in the identity whether retail sales are reported in total'
+			WHERE EXISTS (SELECT 1 FROM pos_tickets WHERE company_id=$1 AND status='COMPLETED' AND tax_amount>0) AND NOT EXISTS (SELECT 1 FROM company_tax_identities WHERE company_id=$1 AND retail_in_total AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE))
 		) m ORDER BY place,missing`, companyID, Categories)
 	if err != nil {
 		return s, err
@@ -254,16 +257,16 @@ func (r *Repository) SetIdentity(ctx context.Context, companyID, actorID int64, 
 		if err != nil {
 			return err
 		}
-		args := []any{companyID, strings.TrimSpace(in.LegalName), npwp, nitku, strings.TrimSpace(in.PKP), strings.TrimSpace(in.Address), in.From, actorID}
+		args := []any{companyID, strings.TrimSpace(in.LegalName), npwp, nitku, strings.TrimSpace(in.PKP), strings.TrimSpace(in.Address), in.From, actorID, in.Retail}
 		if same != 0 {
-			_, err = tx.Exec(ctx, `UPDATE company_tax_identities SET legal_name=$2,npwp=$3,nitku=$4,pkp_number=NULLIF($5,''),registered_address=$6,effective_from=$7,created_by=$8 WHERE company_id=$1 AND effective_from=$7::date`, args...)
+			_, err = tx.Exec(ctx, `UPDATE company_tax_identities SET legal_name=$2,npwp=$3,nitku=$4,pkp_number=NULLIF($5,''),registered_address=$6,effective_from=$7,created_by=$8,retail_in_total=$9 WHERE company_id=$1 AND effective_from=$7::date`, args...)
 		} else {
-			_, err = tx.Exec(ctx, `INSERT INTO company_tax_identities(company_id,legal_name,npwp,nitku,pkp_number,registered_address,effective_from,created_by) VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8)`, args...)
+			_, err = tx.Exec(ctx, `INSERT INTO company_tax_identities(company_id,legal_name,npwp,nitku,pkp_number,registered_address,effective_from,created_by,retail_in_total) VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9)`, args...)
 		}
 		if err != nil {
 			return err
 		}
-		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "set", Entity: "company_tax_identity", EntityID: strconv.FormatInt(companyID, 10), Meta: map[string]any{"npwp": npwp, "nitku": nitku, "from": in.From.Format(time.DateOnly)}})
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "set", Entity: "company_tax_identity", EntityID: strconv.FormatInt(companyID, 10), Meta: map[string]any{"npwp": npwp, "nitku": nitku, "retail_in_total": in.Retail, "from": in.From.Format(time.DateOnly)}})
 	})
 }
 
