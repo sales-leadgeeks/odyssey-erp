@@ -1,0 +1,28 @@
+{{ define "pages/cmms/locations.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Lokasi / Locations{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">Lokasi / Locations</h1><p class="page-subtitle">Tempat aset berada. / Where assets are.</p></div></header>
+    <div class="page-content">
+        <section class="card">
+            <div class="table-wrap"><table class="table" aria-label="Lokasi / Locations">
+                <thead><tr><th>Kode / Code</th><th>Nama / Name</th><th>Di dalam / Within</th><th>Alamat / Address</th></tr></thead>
+                <tbody>{{ range .Data.Locations }}<tr><td data-verbatim>{{ .Code }}</td><td data-verbatim>{{ .Name }}</td><td data-verbatim>{{ or (index $.Data.Names .ID) "—" }}</td><td data-verbatim>{{ or .Address "—" }}</td></tr>
+                {{ else }}<tr><td colspan="4" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ if .Data.Manages }}<section class="card" aria-labelledby="new-location">
+            <h2 class="card__title" id="new-location">Lokasi baru / New location</h2>
+            <form method="post" action="/cmms/locations" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="code">Kode / Code</label><input class="form-input" id="code" name="code" maxlength="50" required></div>
+                    <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" maxlength="150" required></div>
+                    <div class="form-group"><label class="form-label" for="within_location_id">Di dalam / Within</label><select class="form-select" id="within_location_id" name="within_location_id"><option value="">—</option>{{ range .Data.Locations }}<option value="{{ .ID }}">{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="address">Alamat / Address</label><input class="form-input" id="address" name="address" maxlength="300"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}

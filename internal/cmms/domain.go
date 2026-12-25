@@ -5,6 +5,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // Status captures the state of a work order.
@@ -343,6 +345,9 @@ var (
 	ErrSparePartNotFound      = errors.New("cmms: spare part not found")
 	ErrSparePartUsageNotFound = errors.New("cmms: work order spare part not found")
 	ErrSparePartAlreadyIssued = errors.New("cmms: spare part already issued")
+	errNoTitle                = shared.NewValidationError("", "Tulis langkahnya / Write what is to be done")
+	errNoSensor               = shared.NewValidationError("", "Sensor tidak ditemukan / The sensor was not found")
+	errAlertGone              = shared.NewValidationError("", "Peringatan ini sudah ditangani / This alert has been dealt with")
 	ErrWorkOrderNotOpen       = errors.New("cmms: work order is completed, closed or cancelled")
 	// ErrProductNotFound and ErrWarehouseNotFound report a spare-part link to
 	// a product or warehouse the company cannot see.

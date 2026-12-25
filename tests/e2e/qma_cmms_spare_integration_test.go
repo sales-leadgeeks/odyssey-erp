@@ -82,7 +82,7 @@ func TestQMACMMSSparePartBridge(t *testing.T) {
 	var gotProduct, gotWarehouse *int64
 	require.NoError(t, p.QueryRow(ctx, `SELECT id, product_id, warehouse_id FROM spare_parts WHERE company_id=$1 AND code=$2`, f.CompanyID, code).
 		Scan(&spareID, &gotProduct, &gotWarehouse))
-	require.Equal(t, fmt.Sprintf("/cmms/spare-parts/%d", spareID), res.location)
+	require.Equal(t, fmt.Sprintf("/cmms/spare-parts#part-%d", spareID), res.location)
 	require.NotNil(t, gotProduct)
 	require.NotNil(t, gotWarehouse)
 	require.Equal(t, f.ProductID, *gotProduct)

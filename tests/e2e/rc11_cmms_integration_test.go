@@ -329,7 +329,7 @@ func (h *rc11CMMSHarness) createSparePart(code string) int64 {
 		"min_quantity": {"0"}, "reorder_point": {"0"},
 	})
 	require.Equal(h.t, http.StatusSeeOther, res.status)
-	id, err := strconv.ParseInt(strings.TrimPrefix(res.location, "/cmms/spare-parts/"), 10, 64)
+	id, err := strconv.ParseInt(strings.TrimPrefix(res.location, "/cmms/spare-parts#part-"), 10, 64)
 	require.NoError(h.t, err, "create spare part redirect %q flash %+v", res.location, res.flash)
 	return id
 }

@@ -64,6 +64,21 @@
           </div>
         </div>
 
+        <div class="row mb-3">
+          <div class="col-md-4">
+            <label class="form-label fw-bold" for="assignee_id">Dikerjakan oleh / Done by</label>
+            <select id="assignee_id" name="assignee_id" class="form-select"><option value="">—</option>{{ range .Data.Colleagues }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label fw-bold" for="planned_start">Mulai / Start</label>
+            <input type="date" id="planned_start" name="planned_start" class="form-input">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label fw-bold" for="planned_end">Selesai paling lambat / To be done by</label>
+            <input type="date" id="planned_end" name="planned_end" class="form-input">
+          </div>
+        </div>
+
         <div class="d-flex justify-content-end gap-2 mt-4">
           <a href="/cmms/work-orders" class="btn btn-light border">Cancel</a>
           <button type="submit" class="btn btn-primary">Create Work Order</button>

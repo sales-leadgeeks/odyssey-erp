@@ -1201,6 +1201,12 @@ func (r *Repository) GeneratePMWorkOrderTx(ctx context.Context, req CreateWorkOr
 	if err != nil {
 		return WorkOrder{}, err
 	}
+	if sched.TaskTemplateID != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO work_order_tasks(work_order_id,sequence,title,description,status,estimated_hours)
+			SELECT $1,s.sequence,s.title,s.description,'PLANNED',s.estimated_hours FROM task_template_steps s JOIN task_templates t ON t.id=s.task_template_id WHERE t.id=$2 AND t.company_id=$3 ORDER BY s.sequence`, woID, *sched.TaskTemplateID, companyID); err != nil {
+			return WorkOrder{}, err
+		}
+	}
 	if err := qtx.LinkWorkOrderPMSchedule(ctx, sqlc.LinkWorkOrderPMScheduleParams{
 		ID:           woID,
 		CompanyID:    companyID,

@@ -21,25 +21,24 @@
             <th>Category</th>
             <th>Product</th>
             <th>Warehouse</th>
-            <th>Unit Cost</th>
+            <th class="text-right">Stok / In stock</th>
+            <th class="text-right">Harga satuan / Unit cost</th>
             <th>Critical</th>
-            <th>Actions</th>
           </tr>
         </thead>
         <tbody>
           {{ if .Data.Parts }}
             {{ range .Data.Parts }}
-            <tr>
+            {{ $stock := index $.Data.Stock .ID }}
+            <tr id="part-{{ .ID }}">
               <td><strong>{{ .Code }}</strong></td>
               <td>{{ .Name }}</td>
               <td>{{ .Category }}</td>
               <td>{{ if .ProductSKU }}{{ .ProductSKU }}{{ else }}<span class="text-muted">-</span>{{ end }}</td>
               <td>{{ if .WarehouseCode }}{{ .WarehouseCode }}{{ else }}<span class="text-muted">-</span>{{ end }}</td>
-              <td>${{ .UnitCost }}</td>
+              <td class="text-right">{{ if $stock.PartID }}{{ formatQuantity $stock.OnHand }} {{ .UnitOfMeasure }}{{ if $stock.Low }} <span class="badge badge--warning">Pesan / Order</span>{{ end }}{{ else }}—{{ end }}</td>
+              <td class="text-right">{{ formatDecimal .UnitCost }}</td>
               <td>{{ if .CriticalSpare }}<span class="badge bg-danger">Yes</span>{{ else }}No{{ end }}</td>
-              <td>
-                <button class="btn btn--sm btn-outline-warning">View</button>
-              </td>
             </tr>
             {{ end }}
           {{ else }}

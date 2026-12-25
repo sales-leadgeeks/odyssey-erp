@@ -187,6 +187,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- Maintenance: schedules by meter reading can be made, and a schedule has steps with which its work orders
+  begin. Work orders take steps, an assignee and dates. Locations and sensors with their alerts have pages. A new
+  spare part leads to the list, which shows its stock, not to a page that is not there.
 - Quality: complaints can be recorded, handled step by step and turned into a nonconformity or an action;
   they could only be read. Audits move from plan to close with their findings, whose page failed as soon as
   there was one. `/qms/measurements` draws control charts and keeps test equipment and laboratory samples.

@@ -21,6 +21,7 @@
         <div class="col-sm-6">
           <p><strong>Frequency:</strong> {{ .Data.Schedule.FrequencyValue }} {{ .Data.Schedule.FrequencyType }}</p>
           <p><strong>Next Due Date:</strong> {{ if .Data.Schedule.NextDueDate }}{{ .Data.Schedule.NextDueDate.Format "2006-01-02" }}{{ else }}-{{ end }}</p>
+          {{ if .Data.Schedule.NextDueMeter }}<p><strong>Jatuh tempo pada / Due at:</strong> {{ formatQuantity .Data.Schedule.NextDueMeter }} {{ .Data.Schedule.MeterReadingType }}</p>{{ end }}
         </div>
         <div class="col-sm-6">
           <p><strong>Status:</strong> {{ if .Data.Schedule.Active }}Active{{ else }}Inactive{{ end }}</p>

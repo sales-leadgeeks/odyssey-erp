@@ -427,6 +427,13 @@ func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequ
 		today := utcDate(s.now())
 		req.NextDueDate = &today
 	}
+	if req.TaskTemplateID == nil {
+		template, err := s.stepsTemplate(ctx, req.CompanyID, req.Name, req.Steps)
+		if err != nil {
+			return PreventiveMaintenanceSchedule{}, fmt.Errorf("cmms: steps of the schedule: %w", err)
+		}
+		req.TaskTemplateID = template
+	}
 	sched, err := s.repo.InsertPMSchedule(ctx, req)
 	if err != nil {
 		return PreventiveMaintenanceSchedule{}, err
@@ -875,6 +882,7 @@ type CreatePMScheduleRequest struct {
 	TaskTemplateID   *int64
 	NextDueDate      *time.Time // first due date; defaults to today (UTC) for calendar schedules
 	NextDueMeter     *float64   // set by CreatePMSchedule for METER_BASED schedules
+	Steps            []string   // what every work order of the schedule starts with
 	Active           bool
 	ActorID          int64
 }

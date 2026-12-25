@@ -1,0 +1,30 @@
+{{ define "pages/cmms/sensors.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Sensor / Sensors{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $manages := .Data.Manages }}{{ $works := .Data.Works }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">Sensor / Sensors</h1><p class="page-subtitle">Pembacaan terakhir, dan peringatan yang belum ditangani. / The latest readings, and alerts that nobody has dealt with.</p></div></header>
+    <div class="page-content">
+        <section class="card" aria-labelledby="alerts">
+            <h2 class="card__title" id="alerts">Peringatan / Alerts</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="alerts">
+                <thead><tr><th>Aset / Asset</th><th>Sensor</th><th>Masalah / Problem</th><th>Sejak / Since</th><th></th></tr></thead>
+                <tbody>{{ range .Data.Alerts }}<tr><td data-verbatim>{{ .Asset }}</td><td data-verbatim>{{ or .Sensor "—" }}</td><td data-verbatim>{{ .Severity }} · {{ .Description }}</td><td>{{ formatDateTime .At }}</td>
+                    <td>{{ if $works }}<form method="post" action="/cmms/sensors/alerts/{{ .ID }}/resolve" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" name="work_order" value="true" class="btn btn--primary btn--sm">Buat perintah kerja / Make a work order</button><button type="submit" name="work_order" value="false" class="btn btn--secondary btn--sm">Selesai / Dealt with</button></form>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="5" class="table-empty">Tidak ada / Nothing</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card" aria-labelledby="sensors">
+            <h2 class="card__title" id="sensors">Sensor / Sensors</h2>
+            <p class="mt-4">Sensor mengirim pembacaannya sebagai JSON ke <code>/cmms/iot/readings</code> dengan nomor ini. / Sensors send their readings as JSON to <code>/cmms/iot/readings</code> with this number.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="sensors">
+                <thead><tr><th>No.</th><th>Kode / Code</th><th>Jenis / Kind</th><th>Aset / Asset</th><th class="text-right">Terakhir / Latest</th><th>Pada / At</th><th></th></tr></thead>
+                <tbody>{{ range .Data.Sensors }}<tr><td>{{ .ID }}</td><td data-verbatim>{{ .Code }}</td><td data-verbatim>{{ .Kind }}</td><td data-verbatim><a href="/cmms/assets/{{ .AssetID }}">{{ .Asset }}</a></td><td class="text-right">{{ if .LastValue }}{{ formatQuantity .LastValue }}{{ else }}—{{ end }}</td><td>{{ if .LastAt }}{{ formatDateTime .LastAt }}{{ else }}—{{ end }}</td>
+                    <td>{{ if $manages }}<form method="post" action="/cmms/sensors/{{ .ID }}/status" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" name="active" value="{{ if eq .Status "ACTIVE" }}false{{ else }}true{{ end }}" class="btn btn--secondary btn--sm">{{ if eq .Status "ACTIVE" }}Hentikan / Take out of use{{ else }}Pakai lagi / Use again{{ end }}</button></form>{{ else }}{{ template "partials/ui/status_badge.html" .Status }}{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="7" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if and $manages .Data.Assets }}<form method="post" action="/cmms/sensors" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="code" maxlength="50" required placeholder="Kode / Code" aria-label="Kode / Code"><input class="form-input" name="kind" maxlength="50" required placeholder="Jenis, mis. suhu / Kind, e.g. temperature" aria-label="Jenis / Kind"><select class="form-select" name="asset_id" required aria-label="Aset / Asset"><option value="">Aset / Asset</option>{{ range .Data.Assets }}<option value="{{ .ID }}">{{ .Code }} · {{ .Name }}</option>{{ end }}</select><button type="submit" class="btn btn--secondary btn--sm">Daftarkan / Register</button></form>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

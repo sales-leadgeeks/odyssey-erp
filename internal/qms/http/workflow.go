@@ -288,7 +288,7 @@ func (h *Handler) addTest(ctx context.Context, r *http.Request, id int64) error 
 
 // assets lists what can be calibrated.
 func (h *Handler) assets(ctx context.Context, companyID int64) ([]choices.Option, error) {
-	rows, err := h.pool.Query(ctx, `SELECT id,code,name FROM assets WHERE company_id=$1 AND status<>'RETIRED' ORDER BY code LIMIT 500`, companyID)
+	rows, err := h.pool.Query(ctx, `SELECT id,code,name FROM assets WHERE company_id=$1 AND status NOT IN ('DECOMMISSIONED','SCRAPPED') ORDER BY code LIMIT 500`, companyID)
 	if err != nil {
 		return nil, err
 	}

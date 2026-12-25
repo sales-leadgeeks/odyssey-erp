@@ -33,6 +33,19 @@
         </div>
       </div>
 
+      {{ if or .Data.Steps (pathAllowed "POST /cmms/work-orders/{id}/tasks") }}
+      <div class="card shadow-sm mb-4">
+        <div class="card-header bg-light fw-bold">Langkah / Steps</div>
+        <div class="card-body">
+          {{ $works := and .Data.Works (pathAllowed "POST /cmms/work-orders/{id}/tasks") }}
+          {{ range .Data.Steps }}<div class="mb-2"><span data-verbatim>{{ .Title }}</span>{{ if .Done }} <span class="badge badge--success">Selesai / Done</span>{{ end }}
+            {{ if $works }}<form method="post" action="/cmms/work-orders/{{ $.Data.WorkOrder.ID }}/tasks/{{ .ID }}" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button type="submit" name="done" value="{{ if .Done }}false{{ else }}true{{ end }}" class="btn btn--secondary btn--sm">{{ if .Done }}Belum / Not done{{ else }}Selesai / Done{{ end }}</button></form>{{ end }}</div>
+          {{ else }}<p class="table-empty">Belum ada / None yet</p>{{ end }}
+          {{ if $works }}<form method="post" action="/cmms/work-orders/{{ .Data.WorkOrder.ID }}/tasks" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input class="form-input" name="title" maxlength="200" required placeholder="Yang harus dikerjakan / What is to be done" aria-label="Yang harus dikerjakan / What is to be done"><button type="submit" class="btn btn--secondary btn--sm">Tambah / Add</button></form>{{ end }}
+        </div>
+      </div>
+      {{ end }}
+
       <div class="card shadow-sm mb-4">
         <div class="card-header bg-light fw-bold">Spare Parts</div>
         <div class="table-responsive">

@@ -42,6 +42,18 @@
           </div>
         </div>
 
+        <div class="mb-3">
+          <label class="form-label fw-bold" for="meter_reading_type">Pembacaan meter, untuk METER_BASED / Meter reading, for METER_BASED</label>
+          <select id="meter_reading_type" name="meter_reading_type" class="form-select"><option value="">—</option>{{ range .Data.MeterTypes }}<option value="{{ . }}">{{ . }}</option>{{ end }}</select>
+          <small class="text-muted">Jatuh tempo pertama sejauh frekuensinya dari pembacaan terakhir. / First due the frequency after the latest reading.</small>
+        </div>
+
+        <div class="mb-3">
+          <label class="form-label fw-bold" for="steps">Langkah, satu per baris / Steps, one per line</label>
+          <textarea id="steps" name="steps" class="form-textarea" rows="4"></textarea>
+          <small class="text-muted">Setiap perintah kerja dari jadwal ini dimulai dengan langkah ini. / Every work order of this schedule starts with them.</small>
+        </div>
+
         <div class="row mb-3">
           <div class="col-md-6">
             <label class="form-label fw-bold" for="next_due_date">First due date</label>

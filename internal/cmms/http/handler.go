@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
@@ -53,6 +54,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderExecute)).Post("/{id}/complete", h.completeWorkOrder)
 		r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderClose)).Post("/{id}/close", h.closeWorkOrder)
 		r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderExecute)).Post("/{id}/spare-parts", h.addWorkOrderSparePart)
+		r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderExecute)).Post("/{id}/tasks", h.addStep())
+		r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderExecute)).Post("/{id}/tasks/{taskID}", h.finishStep())
 	})
 	r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderExecute)).Post("/work-order-spare-parts/{id}/issue", h.issueWorkOrderSparePart)
 
@@ -84,6 +87,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/new", h.newSparePartForm)
 		r.With(h.rbac.RequireAny(shared.PermCMMSAssetManage)).Post("/", h.createSparePart)
 	})
+
+	h.mountWorkshop(r)
 
 	// IoT and Predictive Maintenance: write-only groups, so the manage
 	// permission gates the whole prefix.
@@ -148,7 +153,13 @@ func (h *Handler) newWorkOrderForm(w http.ResponseWriter, r *http.Request) {
 	companyID := currentCompany(r)
 	assets, _ := h.service.ListAssets(r.Context(), cmms.ListAssetsFilter{CompanyID: companyID, Limit: 200})
 	locations, _ := h.service.ListLocations(r.Context(), companyID)
+	colleagues, err := choices.NewService(h.pool).Colleagues(r.Context(), companyID)
+	if err != nil {
+		h.failed(w, r, err)
+		return
+	}
 	h.render(w, r, "pages/cmms/work_order_new.html", "New Work Order", map[string]any{
+		"Colleagues": colleagues,
 		"Assets":     assets,
 		"Locations":  locations,
 		"Categories": []string{"CORRECTIVE", "PREVENTIVE", "INSPECTION", "EMERGENCY", "CALIBRATION"},
@@ -188,15 +199,12 @@ func (h *Handler) createWorkOrder(w http.ResponseWriter, r *http.Request) {
 	if assigneeID := parseInt64(r.PostFormValue("assignee_id")); assigneeID > 0 {
 		req.AssigneeID = &assigneeID
 	}
-	if ps := strings.TrimSpace(r.PostFormValue("planned_start")); ps != "" {
-		if t, err := time.Parse("2006-01-02", ps); err == nil {
-			req.PlannedStart = &t
-		}
-	}
-	if pe := strings.TrimSpace(r.PostFormValue("planned_end")); pe != "" {
-		if t, err := time.Parse("2006-01-02", pe); err == nil {
-			req.PlannedEnd = &t
-		}
+	var starts, ends error
+	req.PlannedStart, starts = optionalDate(r.PostFormValue("planned_start"))
+	req.PlannedEnd, ends = optionalDate(r.PostFormValue("planned_end"))
+	if err := errors.Join(starts, ends); err != nil {
+		h.redirectWithFlash(w, r, "/cmms/work-orders/new", "danger", errDate.Error())
+		return
 	}
 
 	wo, err := h.service.CreateWorkOrder(r.Context(), req)
@@ -234,7 +242,14 @@ func (h *Handler) getWorkOrder(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.Error("list spare parts", slog.Any("error", err))
 	}
+	steps, err := h.service.Steps(r.Context(), companyID, wo.ID)
+	if err != nil {
+		h.failed(w, r, err)
+		return
+	}
 	h.render(w, r, "pages/cmms/work_order_detail.html", "Work Order "+wo.Number, map[string]any{
+		"Steps":           steps,
+		"Works":           wo.IsOpen() && h.may(r, shared.PermCMMSWorkOrderExecute),
 		"WorkOrder":       wo,
 		"SparePartUsages": usages,
 		"SpareParts":      parts,
@@ -380,7 +395,7 @@ func cmmsErrorMessage(err error) string {
 	case errors.Is(err, cmms.ErrWorkOrderNotOpen):
 		return "The work order is completed, closed or cancelled."
 	}
-	return shared.UserSafeMessage(err)
+	return shared.UserMessage(err)
 }
 
 // ============================================================================
@@ -638,6 +653,7 @@ func (h *Handler) createPMSchedule(w http.ResponseWriter, r *http.Request) {
 		FrequencyValue:   int(parseInt64(r.PostFormValue("frequency_value"))),
 		MeterReadingType: strings.ToUpper(strings.TrimSpace(r.PostFormValue("meter_reading_type"))),
 		Active:           r.PostFormValue("active") == "true",
+		Steps:            strings.FieldsFunc(r.PostFormValue("steps"), func(c rune) bool { return c == '\n' || c == '\r' }),
 		ActorID:          actorID,
 	}
 	if raw := strings.TrimSpace(r.PostFormValue("next_due_date")); raw != "" {
@@ -705,8 +721,14 @@ func (h *Handler) listSpareParts(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
+	stock, err := h.service.SparePartStock(r.Context(), companyID)
+	if err != nil {
+		h.failed(w, r, err)
+		return
+	}
 	h.render(w, r, "pages/cmms/spare_parts.html", "Spare Parts", map[string]any{
 		"Parts": parts,
+		"Stock": stock,
 	})
 }
 
@@ -770,7 +792,7 @@ func (h *Handler) createSparePart(w http.ResponseWriter, r *http.Request) {
 		h.redirectWithFlash(w, r, "/cmms/spare-parts/new", "danger", msg)
 		return
 	}
-	h.redirectWithFlash(w, r, "/cmms/spare-parts/"+strconv.FormatInt(part.ID, 10), "success", "Spare part created")
+	h.redirectWithFlash(w, r, "/cmms/spare-parts#part-"+strconv.FormatInt(part.ID, 10), "success", "Spare part created")
 }
 
 // ============================================================================
