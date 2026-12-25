@@ -2,229 +2,37 @@
 {{ template "layouts/base.html" . }}
 {{ end }}
 
-{{ define "title" }}{{ if .Data.Order }}Edit Sales Order{{ else }}New Sales Order{{ end }}{{ end }}
+{{ define "title" }}{{ if .Data.Order }}Ubah pesanan penjualan / Edit sales order{{ else }}Pesanan penjualan baru / New sales order{{ end }}{{ end }}
 
 {{ define "content" }}
+{{ $form := .Data.Form }}{{ $customer := index $form "customer_id" }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
-            <h1 class="page-title">{{ if .Data.Order }}Edit Sales Order {{ .Data.Order.DocNumber }}{{ else }}New Sales Order{{ end }}</h1>
-            <p class="page-subtitle">{{ if .Data.Order }}Update order details and line items{{ else }}Create a new sales order{{ end }}</p>
+            <h1 class="page-title">{{ if .Data.Order }}Ubah pesanan penjualan / Edit sales order{{ else }}Pesanan penjualan baru / New sales order{{ end }}</h1>
+            {{ with .Data.Order }}<p class="page-subtitle"><span>{{ .DocNumber }}</span></p>{{ end }}
         </div>
-        <div class="page-header__actions">
-            <a href="{{ if .Data.Order }}/sales/orders/{{ .Data.Order.ID }}{{ else }}/sales/orders{{ end }}" class="btn btn--secondary">Cancel</a>
-        </div>
+        <div class="page-header__actions"><a href="/sales/orders{{ with .Data.Order }}/{{ .ID }}{{ end }}" class="btn btn--secondary">Kembali / Back</a></div>
     </header>
-
     <div class="page-content">
-        {{ if .Data.Errors.general }}
-        <div class="feedback feedback--error mb-6">
-            <div class="feedback__icon">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <circle cx="12" cy="12" r="10" />
-                    <line x1="12" y1="8" x2="12" y2="12" />
-                    <line x1="12" y1="16" x2="12.01" y2="16" />
-                </svg>
-            </div>
-            <div class="feedback__content">
-                <strong>Error:</strong> {{ .Data.Errors.general }}
-            </div>
-        </div>
-        {{ end }}
-
-        <form method="post" action="{{ if .Data.Order }}/sales/orders/{{ .Data.Order.ID }}/edit{{ else }}/sales/orders{{ end }}" data-component="form">
+        {{ with .Data.Errors.general }}<div class="alert alert--danger mb-6" role="alert"><strong>Error:</strong> <span>{{ . }}</span></div>{{ end }}
+        <form method="post" action="/sales/orders{{ with .Data.Order }}/{{ .ID }}/edit{{ end }}" class="card p-4">
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-
-            <div class="responsive-grid responsive-grid--wide gap-6 items-start">
-                <div class="responsive-grid__span-2 flex flex-col gap-6">
-                    <!-- Header Information -->
-                    <div class="card">
-                        <div class="card__header">
-                            <h2 class="text-lg font-semibold">Order Information</h2>
-                        </div>
-                        <div class="card__body p-6">
-                            <div class="form-grid">
-                                <div class="form-group">
-                                    <label for="customer_id" class="form-label">Customer <span class="text-danger">*</span></label>
-                                    <select name="customer_id" id="customer_id" class="form-select" required {{ if .Data.Order }}disabled{{ end }}>
-                                        <option value="">Select customer...</option>
-                                        {{ range .Data.Customers }}
-                                        <option value="{{ .ID }}" {{ if $.Data.Order }}{{ if eq $.Data.Order.CustomerID .ID }}selected{{ end }}{{ end }}>
-                                            {{ .Code }} - {{ .Name }}
-                                        </option>
-                                        {{ end }}
-                                    </select>
-                                    {{ if .Data.Order }}
-                                    <input type="hidden" name="customer_id" value="{{ .Data.Order.CustomerID }}">
-                                    {{ end }}
-                                </div>
-                                <div class="form-group">
-                                    <label for="currency" class="form-label">Currency <span class="text-danger">*</span></label>
-                                    <select name="currency" id="currency" class="form-select" required>
-                                        <option value="IDR" {{ if .Data.Order }}{{ if eq .Data.Order.Currency "IDR" }}selected{{ end }}{{ else }}selected{{ end }}>IDR</option>
-                                        <option value="USD" {{ if .Data.Order }}{{ if eq .Data.Order.Currency "USD" }}selected{{ end }}{{ end }}>USD</option>
-                                        <option value="EUR" {{ if .Data.Order }}{{ if eq .Data.Order.Currency "EUR" }}selected{{ end }}{{ end }}>EUR</option>
-                                    </select>
-                                </div>
-                            </div>
-
-                            <div class="form-grid mt-6">
-                                <div class="form-group">
-                                    <label for="order_date" class="form-label">Order Date <span class="text-danger">*</span></label>
-                                    <input type="date" name="order_date" id="order_date" class="form-input" required
-                                           value="{{ if .Data.Order }}{{ .Data.Order.OrderDate.Format "2006-01-02" }}{{ end }}">
-                                </div>
-                                <div class="form-group">
-                                    <label for="expected_delivery_date" class="form-label">Expected Delivery Date</label>
-                                    <input type="date" name="expected_delivery_date" id="expected_delivery_date" class="form-input"
-                                           value="{{ if .Data.Order }}{{ if .Data.Order.ExpectedDeliveryDate }}{{ .Data.Order.ExpectedDeliveryDate.Format "2006-01-02" }}{{ end }}{{ end }}">
-                                </div>
-                            </div>
-
-                            <div class="form-group mt-6">
-                                <label for="notes" class="form-label">Notes</label>
-                                <textarea name="notes" id="notes" class="form-textarea" rows="3" placeholder="Additional notes or terms">{{ if .Data.Order }}{{ .Data.Order.Notes }}{{ end }}</textarea>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Line Items -->
-                    <div class="card">
-                        <div class="card__header flex justify-between items-center">
-                            <h2 class="text-lg font-semibold">Line Items</h2>
-                            <button type="button" class="btn btn--secondary btn--sm" data-action="add-line">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                    <line x1="12" y1="5" x2="12" y2="19" />
-                                    <line x1="5" y1="12" x2="19" y2="12" />
-                                </svg>
-                                Add Item
-                            </button>
-                        </div>
-                        <div class="card__body p-6">
-                            <div id="line-items-container" class="flex flex-col gap-4">
-                                {{ if .Data.Order }}
-                                {{ range $index, $line := .Data.Order.Lines }}
-                                <div class="line-item" data-index="{{ $index }}">
-                                    <div class="responsive-grid responsive-grid--compact gap-4">
-                                        <div class="form-group">
-                                            <label for="product_id_{{ $index }}" class="form-label">Product <span class="text-danger">*</span></label>
-                                            <input type="number" name="product_id" id="product_id_{{ $index }}" class="form-input" required min="1" value="{{ $line.ProductID }}">
-                                        </div>
-                                        <div class="form-group">
-                                            <label for="fulfillment_warehouse_id_{{ $index }}" class="form-label">Fulfillment Warehouse <span class="text-danger">*</span></label>
-                                            <input type="number" name="fulfillment_warehouse_id" id="fulfillment_warehouse_id_{{ $index }}" class="form-input" required min="1" value="{{ if $line.FulfillmentWarehouseID }}{{ $line.FulfillmentWarehouseID }}{{ end }}">
-                                        </div>
-                                        <div class="form-group">
-                                            <label for="quantity_{{ $index }}" class="form-label">Quantity <span class="text-danger">*</span></label>
-                                            <input type="number" name="quantity" id="quantity_{{ $index }}" class="form-input" required min="0.01" step="0.01" value="{{ printf "%.2f" $line.Quantity }}">
-                                        </div>
-                                        <div class="form-group">
-                                            <label for="uom_{{ $index }}" class="form-label">UOM <span class="text-danger">*</span></label>
-                                            <input type="text" name="uom" id="uom_{{ $index }}" class="form-input" required value="{{ $line.UOM }}" placeholder="PCS">
-                                        </div>
-                                    </div>
-                                    <div class="form-grid mt-4">
-                                        <div class="form-group">
-                                            <label for="unit_price_{{ $index }}" class="form-label">Unit Price <span class="text-danger">*</span></label>
-                                            <input type="number" name="unit_price" id="unit_price_{{ $index }}" class="form-input" required min="0" step="0.01" value="{{ printf "%.2f" $line.UnitPrice }}">
-                                        </div>
-                                        <div class="form-group">
-                                            <label for="discount_percent_{{ $index }}" class="form-label">Discount %</label>
-                                            <input type="number" name="discount_percent" id="discount_percent_{{ $index }}" class="form-input" min="0" max="100" step="0.01" value="{{ printf "%.2f" $line.DiscountPercent }}">
-                                        </div>
-                                        <div class="form-group">
-                                            <label for="tax_percent_{{ $index }}" class="form-label">Tax %</label>
-                                            <input type="number" name="tax_percent" id="tax_percent_{{ $index }}" class="form-input" min="0" max="100" step="0.01" value="{{ printf "%.2f" $line.TaxPercent }}">
-                                        </div>
-                                        <div class="flex items-end">
-                                            <button type="button" class="btn btn--ghost btn--sm text-error" data-action="remove-line">
-                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                                    <polyline points="3 6 5 6 21 6" />
-                                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                                                </svg>
-                                                Remove
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                                {{ end }}
-                                {{ else }}
-                                <div class="line-item" data-index="0">
-                                    <div class="responsive-grid responsive-grid--compact gap-4">
-                                        <div class="form-group">
-                                            <label for="product_id_0" class="form-label">Product <span class="text-danger">*</span></label>
-                                            <input type="number" name="product_id" id="product_id_0" class="form-input" required min="1">
-                                        </div>
-                                        <div class="form-group">
-                                            <label for="fulfillment_warehouse_id_0" class="form-label">Fulfillment Warehouse <span class="text-danger">*</span></label>
-                                            <input type="number" name="fulfillment_warehouse_id" id="fulfillment_warehouse_id_0" class="form-input" required min="1">
-                                        </div>
-                                        <div class="form-group">
-                                            <label for="quantity_0" class="form-label">Quantity <span class="text-danger">*</span></label>
-                                            <input type="number" name="quantity" id="quantity_0" class="form-input" required min="0.01" step="0.01" value="1.00">
-                                        </div>
-                                        <div class="form-group">
-                                            <label for="uom_0" class="form-label">UOM <span class="text-danger">*</span></label>
-                                            <input type="text" name="uom" id="uom_0" class="form-input" required value="PCS">
-                                        </div>
-                                    </div>
-                                    <div class="form-grid mt-4">
-                                        <div class="form-group">
-                                            <label for="unit_price_0" class="form-label">Unit Price <span class="text-danger">*</span></label>
-                                            <input type="number" name="unit_price" id="unit_price_0" class="form-input" required min="0" step="0.01" value="0.00">
-                                        </div>
-                                        <div class="form-group">
-                                            <label for="discount_percent_0" class="form-label">Discount %</label>
-                                            <input type="number" name="discount_percent" id="discount_percent_0" class="form-input" min="0" max="100" step="0.01" value="0.00">
-                                        </div>
-                                        <div class="form-group">
-                                            <label for="tax_percent_0" class="form-label">Tax %</label>
-                                            <input type="number" name="tax_percent" id="tax_percent_0" class="form-input" min="0" max="100" step="0.01" value="11.00">
-                                        </div>
-                                        <div class="flex items-end">
-                                            <button type="button" class="btn btn--ghost btn--sm text-error" data-action="remove-line">
-                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                                    <polyline points="3 6 5 6 21 6" />
-                                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                                                </svg>
-                                                Remove
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                                {{ end }}
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="flex flex-col gap-6">
-                    <!-- Actions Card -->
-                    <div class="card">
-                        <div class="card__header">
-                            <h2 class="text-md font-semibold">Order Actions</h2>
-                        </div>
-                        <div class="card__body p-5 flex flex-col gap-3">
-                            <button type="submit" class="btn btn--primary w-full">
-                                {{ if .Data.Order }}Update Sales Order{{ else }}Create Sales Order{{ end }}
-                            </button>
-                            <a href="{{ if .Data.Order }}/sales/orders/{{ .Data.Order.ID }}{{ else }}/sales/orders{{ end }}" class="btn btn--secondary w-full">
-                                Cancel
-                            </a>
-                        </div>
-                    </div>
-
-                    <!-- Summary Info -->
-                    <div class="card">
-                        <div class="card__body p-5">
-                            <p class="text-xs text-muted leading-relaxed">
-                                Prices and taxes are calculated on the server.
-                                Expected delivery date is optional but recommended.
-                            </p>
-                        </div>
-                    </div>
-                </div>
+            <div class="form-grid mb-6">
+                {{ if .Data.Order }}
+                <div><span class="form-label">Pelanggan / Customer</span><p>{{ with .Data.Customer }}{{ .Code }} · {{ .Name }}{{ end }}</p></div>
+                <div><span class="form-label">Mata uang / Currency</span><p>{{ .Data.Order.Currency }}</p></div>
+                {{ else }}
+                <div class="form-group"><label class="form-label" for="customer_id">Pelanggan / Customer</label>
+                    <select class="form-select" id="customer_id" name="customer_id" required><option value="">—</option>{{ range .Data.Customers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $customer }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="currency">Mata uang / Currency</label><input class="form-input" id="currency" name="currency" required minlength="3" maxlength="3" value="{{ index $form "currency" }}"></div>
+                {{ end }}
+                <div class="form-group"><label class="form-label" for="order_date">Tanggal pesanan / Order date</label><input class="form-input" type="date" id="order_date" name="order_date" required value="{{ index $form "order_date" }}"></div>
+                <div class="form-group"><label class="form-label" for="expected_delivery_date">Diharapkan tiba / Expected on</label><input class="form-input" type="date" id="expected_delivery_date" name="expected_delivery_date" value="{{ index $form "expected_delivery_date" }}"></div>
+                <div class="form-group"><label class="form-label" for="notes">Catatan / Notes</label><textarea class="form-textarea" id="notes" name="notes" rows="2" maxlength="2000">{{ index $form "notes" }}</textarea></div>
             </div>
+            {{ template "partials/forms/sales_lines.html" (dict "Lines" .Data.Lines "Blank" .Data.Blank "Products" .Data.Products "Rates" .Data.Rates "Base" .Data.Base "Warehouses" .Data.Warehouses) }}
+            <button type="submit" class="btn btn--primary mt-4">Simpan sebagai draf / Save as a draft</button>
         </form>
     </div>
 </div>

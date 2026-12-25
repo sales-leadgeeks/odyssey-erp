@@ -59,6 +59,7 @@ Detailed guides for various business domains and technical workflows.
 
 ### Customer & Sales
 * [CRM](./guides/crm.md)
+* [Sales](./guides/sales.md)
 * [POS](./guides/pos.md)
 * [Portal](./guides/portal.md)
 

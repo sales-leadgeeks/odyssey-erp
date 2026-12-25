@@ -55,6 +55,11 @@ type Repository interface {
 	// "sales_order"). A second mapping for the same remote object fails with
 	// the unique violation of MarketplaceRemoteMappingConstraint.
 	CreateOrderMapping(ctx context.Context, companyID, orderID int64, m ExternalOrderMapping) error
+	// CreditTerms returns what a customer may owe and owes, without one of their orders.
+	CreditTerms(ctx context.Context, companyID, customerID, exceptOrder int64, day time.Time) (CreditTerms, error)
+	// LockCredit makes other orders of the customer wait until the transaction ends.
+	LockCredit(ctx context.Context, companyID, customerID int64) error
+	Audit(ctx context.Context, log shared.AuditLog) error
 }
 
 type dbtx interface {
@@ -621,6 +626,9 @@ func mapLinesFromSqlc(rows []sqlc.GetSalesOrderLinesRow) []SalesOrderLine {
 			ProductID:    l.ProductID,
 			UOM:          l.Uom,
 			LineOrder:    int(l.LineOrder),
+			ProductSKU:   l.ProductSku,
+			ProductName:  l.ProductName,
+			Warehouse:    l.WarehouseName,
 		}
 		if l.FulfillmentWarehouseID.Valid {
 			value := l.FulfillmentWarehouseID.Int64

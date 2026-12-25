@@ -12,6 +12,8 @@ import (
 
 var (
 	ErrInvalidStatus = errors.New("invalid status transition")
+	// ErrExpired: the customer accepts after the last day of the quotation.
+	ErrExpired = errors.New("the quotation has expired")
 )
 
 type Service struct {
@@ -52,7 +54,7 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 		return nil, appshared.NewValidationError("", "valid_until must be after quote_date")
 	}
 
-	_, err := customers.ForCompany(ctx, s.customerRepo, req.CompanyID, req.CustomerID)
+	_, err := customers.Buying(ctx, s.customerRepo, req.CompanyID, req.CustomerID)
 	if err != nil {
 		return nil, fmt.Errorf("verify customer: %w", err)
 	}
@@ -296,6 +298,12 @@ func (s *Service) Submit(ctx context.Context, companyID, id int64, userID int64)
 	if len(existing.Lines) == 0 {
 		return nil, appshared.NewValidationError("", "quotation has no lines")
 	}
+	if existing.Expired(appshared.BusinessToday()) {
+		return nil, ErrExpired
+	}
+	if _, err := customers.Buying(ctx, s.customerRepo, companyID, existing.CustomerID); err != nil {
+		return nil, err
+	}
 
 	err = s.repo.UpdateStatus(ctx, companyID, id, []QuotationStatus{QuotationStatusDraft}, QuotationStatusSubmitted, userID, nil)
 	if err != nil {
@@ -313,6 +321,9 @@ func (s *Service) Approve(ctx context.Context, companyID, id int64, approvedBy i
 
 	if existing.Status != QuotationStatusSubmitted {
 		return nil, fmt.Errorf("%w: can only approve SUBMITTED quotations", ErrInvalidStatus)
+	}
+	if existing.Expired(appshared.BusinessToday()) {
+		return nil, ErrExpired
 	}
 
 	err = s.repo.UpdateStatus(ctx, companyID, id, []QuotationStatus{QuotationStatusSubmitted}, QuotationStatusApproved, approvedBy, nil)

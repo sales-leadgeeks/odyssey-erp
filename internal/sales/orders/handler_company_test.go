@@ -80,7 +80,7 @@ func orderRouter(t *testing.T, repo *memoryRepo, quoteRepo *mockQuoteRepo) http.
 
 func approvedQuotation(id, company int64) *quotations.Quotation {
 	return &quotations.Quotation{
-		ID: id, CompanyID: company, CustomerID: 5, Status: quotations.QuotationStatusApproved, Currency: "IDR",
+		ID: id, CompanyID: company, CustomerID: 5, Status: quotations.QuotationStatusApproved, Currency: "IDR", ValidUntil: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC),
 		Lines: []quotations.QuotationLine{{ProductID: 1, Quantity: 2, UOM: "PCS", UnitPrice: 10, LineOrder: 1}},
 	}
 }

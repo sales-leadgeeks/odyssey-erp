@@ -161,7 +161,7 @@
                         <div class="flex flex-col gap-4">
                             <div class="flex justify-between items-end">
                                 <span class="text-xs text-secondary uppercase font-medium">Credit Limit</span>
-                                <span class="font-semibold text-primary">IDR {{ formatDecimal .Data.Customer.CreditLimit }}</span>
+                                <span class="font-semibold text-primary">{{ if .Data.Customer.CreditLimit }}{{ formatCurrency .Data.Currency .Data.Customer.CreditLimit }}{{ else }}Tanpa batas / No limit{{ end }}</span>
                             </div>
                             <div class="flex justify-between items-end">
                                 <span class="text-xs text-secondary uppercase font-medium">Payment Terms</span>

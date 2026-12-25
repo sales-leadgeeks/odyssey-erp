@@ -90,13 +90,15 @@ FROM (
     WHERE c.company_id = $2 AND i.status <> 'DRAFT' AND COALESCE(i.posted_at, i.created_at)::date <= t.day
         AND (i.status <> 'VOID' OR i.voided_at::date > t.day)
         AND ($3::bigint IS NULL OR w.branch_id = $3::bigint)
+        AND ($4::bigint IS NULL OR c.id = $4::bigint)
 ) o
 `
 
 type OpenReceivablesParams struct {
-	AsOf      pgtype.Date `json:"as_of"`
-	CompanyID int64       `json:"company_id"`
-	BranchID  pgtype.Int8 `json:"branch_id"`
+	AsOf       pgtype.Date `json:"as_of"`
+	CompanyID  int64       `json:"company_id"`
+	BranchID   pgtype.Int8 `json:"branch_id"`
+	CustomerID pgtype.Int8 `json:"customer_id"`
 }
 
 type OpenReceivablesRow struct {
@@ -110,7 +112,12 @@ type OpenReceivablesRow struct {
 // What is open at the end of a day, by how long it is overdue, in the currency of the
 // company at the rates of the invoices. What was settled after the day was open on it.
 func (q *Queries) OpenReceivables(ctx context.Context, arg OpenReceivablesParams) (OpenReceivablesRow, error) {
-	row := q.db.QueryRow(ctx, openReceivables, arg.AsOf, arg.CompanyID, arg.BranchID)
+	row := q.db.QueryRow(ctx, openReceivables,
+		arg.AsOf,
+		arg.CompanyID,
+		arg.BranchID,
+		arg.CustomerID,
+	)
 	var i OpenReceivablesRow
 	err := row.Scan(
 		&i.NotDue,
@@ -125,17 +132,18 @@ func (q *Queries) OpenReceivables(ctx context.Context, arg OpenReceivablesParams
 const unusedCustomerMoney = `-- name: UnusedCustomerMoney :one
 SELECT COALESCE(SUM(ROUND((p.amount - COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id AND COALESCE(a.applied_on, p.paid_at::date) <= $1::date), 0)) * COALESCE(p.fx_rate, 1), 2)), 0)::float8 AS amount
 FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id JOIN customers c ON c.id = i.customer_id
-WHERE c.company_id = $2 AND p.paid_at::date <= $1::date AND (p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id))
+WHERE c.company_id = $2 AND ($3::bigint IS NULL OR c.id = $3::bigint) AND p.paid_at::date <= $1::date AND (p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id))
 `
 
 type UnusedCustomerMoneyParams struct {
-	AsOf      pgtype.Date `json:"as_of"`
-	CompanyID int64       `json:"company_id"`
+	AsOf       pgtype.Date `json:"as_of"`
+	CompanyID  int64       `json:"company_id"`
+	CustomerID pgtype.Int8 `json:"customer_id"`
 }
 
 // What customers had paid at the end of a day that settled no invoice then.
 func (q *Queries) UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (float64, error) {
-	row := q.db.QueryRow(ctx, unusedCustomerMoney, arg.AsOf, arg.CompanyID)
+	row := q.db.QueryRow(ctx, unusedCustomerMoney, arg.AsOf, arg.CompanyID, arg.CustomerID)
 	var amount float64
 	err := row.Scan(&amount)
 	return amount, err

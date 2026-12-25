@@ -148,7 +148,7 @@ func (m *mockCustomerRepo) Get(ctx context.Context, companyID, id int64) (*custo
 	if owner, ok := m.owner[id]; ok {
 		company = owner
 	}
-	return &customers.Customer{ID: id, CompanyID: company, Name: "Test Customer"}, nil
+	return &customers.Customer{ID: id, CompanyID: company, Name: "Test Customer", IsActive: true}, nil
 }
 
 func TestCreateQuotation(t *testing.T) {
@@ -200,8 +200,8 @@ func TestSubmitQuotation(t *testing.T) {
 		ID:        1,
 		CompanyID: 1,
 		DocNumber: "QT-001",
-		Status:    QuotationStatusDraft,
-		Lines:     []QuotationLine{{ProductID: 1, Quantity: 1, UOM: "PCS", UnitPrice: 10}},
+		Status:    QuotationStatusDraft, ValidUntil: time.Now().AddDate(0, 1, 0),
+		Lines: []QuotationLine{{ProductID: 1, Quantity: 1, UOM: "PCS", UnitPrice: 10}},
 	}
 
 	qt, err := svc.Submit(context.Background(), 1, 1, 1)
@@ -213,7 +213,7 @@ func TestSubmitQuotation(t *testing.T) {
 }
 
 func seedQuotation(m *memoryRepo, status QuotationStatus) {
-	m.quotations[1] = &Quotation{ID: 1, CompanyID: 1, DocNumber: "QT-001", Status: status,
+	m.quotations[1] = &Quotation{ID: 1, CompanyID: 1, DocNumber: "QT-001", Status: status, ValidUntil: time.Now().AddDate(0, 1, 0),
 		Lines: []QuotationLine{{ProductID: 1, Quantity: 1, UOM: "PCS", UnitPrice: 10}}}
 }
 
@@ -272,4 +272,19 @@ func TestQuotationUpdateRunsHeaderUpdateEvenWithoutFieldChanges(t *testing.T) {
 	_, err := svc.Update(context.Background(), 1, 1, UpdateQuotationRequest{})
 	require.NoError(t, err)
 	require.Equal(t, 1, repo.writes)
+}
+
+// TestAnExpiredQuotationGoesNoFurther: it can still be rejected.
+func TestAnExpiredQuotationGoesNoFurther(t *testing.T) {
+	repo := newMemoryRepo()
+	seedQuotation(repo, QuotationStatusDraft)
+	svc := NewService(repo, &mockCustomerRepo{})
+	repo.quotations[1].ValidUntil = time.Now().AddDate(0, 0, -2)
+	_, err := svc.Submit(context.Background(), 1, 1, 1)
+	require.ErrorIs(t, err, ErrExpired)
+	repo.quotations[1].Status = QuotationStatusSubmitted
+	_, err = svc.Approve(context.Background(), 1, 1, 1)
+	require.ErrorIs(t, err, ErrExpired)
+	_, err = svc.Reject(context.Background(), 1, 1, 1, "too late")
+	require.NoError(t, err)
 }

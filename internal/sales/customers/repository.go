@@ -17,12 +17,15 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("record not found")
+	ErrNotFound = errors.New("record not found")
+	// ErrInactive refuses new documents for a customer who does not buy any more.
+	ErrInactive      = errors.New("customer is not active")
 	ErrAlreadyExists = errors.New("record already exists")
 )
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrAlreadyExists, "Customer code already exists.")
+	shared.RegisterUserSafeMessage(ErrInactive, "Pelanggan ini tidak aktif; aktifkan dahulu untuk dokumen baru / This customer is not active; reactivate them first for new documents")
 }
 
 // customerCodeConstraint is the unique constraint on (company_id, code).

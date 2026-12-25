@@ -194,3 +194,11 @@
 .table .table__wide {
     min-width: 18rem;
 }
+
+.table [data-line] .form-select {
+    min-width: 10rem;
+}
+
+.table [data-line] .form-input {
+    min-width: 6rem;
+}

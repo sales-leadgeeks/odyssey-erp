@@ -9,8 +9,19 @@ import (
 	"context"
 )
 
+const baseCurrency = `-- name: BaseCurrency :one
+SELECT base_currency::text FROM companies WHERE id = $1::bigint
+`
+
+func (q *Queries) BaseCurrency(ctx context.Context, companyID int64) (string, error) {
+	row := q.db.QueryRow(ctx, baseCurrency, companyID)
+	var base_currency string
+	err := row.Scan(&base_currency)
+	return base_currency, err
+}
+
 const findProductChoices = `-- name: FindProductChoices :many
-SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial, p.is_active
+SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial, p.is_active, p.price::text AS price
 FROM products p JOIN units u ON u.id = p.unit_id
 WHERE (p.company_id = $1::bigint OR p.company_id IS NULL) AND p.deleted_at IS NULL
   AND (UPPER(p.sku) = ANY($2::text[]) OR p.id = ANY($3::bigint[]))
@@ -31,6 +42,7 @@ type FindProductChoicesRow struct {
 	TrackBatch  bool   `json:"track_batch"`
 	TrackSerial bool   `json:"track_serial"`
 	IsActive    bool   `json:"is_active"`
+	Price       string `json:"price"`
 }
 
 func (q *Queries) FindProductChoices(ctx context.Context, arg FindProductChoicesParams) ([]FindProductChoicesRow, error) {
@@ -51,6 +63,7 @@ func (q *Queries) FindProductChoices(ctx context.Context, arg FindProductChoices
 			&i.TrackBatch,
 			&i.TrackSerial,
 			&i.IsActive,
+			&i.Price,
 		); err != nil {
 			return nil, err
 		}
@@ -108,9 +121,39 @@ func (q *Queries) LastPurchasePrices(ctx context.Context, arg LastPurchasePrices
 	return items, nil
 }
 
+const listCustomerChoices = `-- name: ListCustomerChoices :many
+SELECT id, code, name FROM customers WHERE company_id = $1::bigint AND is_active ORDER BY name, id LIMIT 5000
+`
+
+type ListCustomerChoicesRow struct {
+	ID   int64  `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+func (q *Queries) ListCustomerChoices(ctx context.Context, companyID int64) ([]ListCustomerChoicesRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerChoices, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerChoicesRow
+	for rows.Next() {
+		var i ListCustomerChoicesRow
+		if err := rows.Scan(&i.ID, &i.Code, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProductChoices = `-- name: ListProductChoices :many
 
-SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial
+SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial, p.price::text AS price
 FROM products p JOIN units u ON u.id = p.unit_id
 WHERE (p.company_id = $1::bigint OR p.company_id IS NULL) AND p.is_active AND p.deleted_at IS NULL
 ORDER BY p.sku LIMIT 3000
@@ -124,6 +167,7 @@ type ListProductChoicesRow struct {
 	TaxID       int64  `json:"tax_id"`
 	TrackBatch  bool   `json:"track_batch"`
 	TrackSerial bool   `json:"track_serial"`
+	Price       string `json:"price"`
 }
 
 // What a form offers to choose from. Records without a company are shared by all.
@@ -144,6 +188,7 @@ func (q *Queries) ListProductChoices(ctx context.Context, companyID int64) ([]Li
 			&i.TaxID,
 			&i.TrackBatch,
 			&i.TrackSerial,
+			&i.Price,
 		); err != nil {
 			return nil, err
 		}
@@ -212,6 +257,35 @@ func (q *Queries) ListWarehouseChoices(ctx context.Context, companyID int64) ([]
 	for rows.Next() {
 		var i ListWarehouseChoicesRow
 		if err := rows.Scan(&i.ID, &i.Code, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const namesOfUsers = `-- name: NamesOfUsers :many
+SELECT id, COALESCE(NULLIF(name, ''), email)::text AS name FROM users WHERE id = ANY($1::bigint[])
+`
+
+type NamesOfUsersRow struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+func (q *Queries) NamesOfUsers(ctx context.Context, ids []int64) ([]NamesOfUsersRow, error) {
+	rows, err := q.db.Query(ctx, namesOfUsers, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []NamesOfUsersRow
+	for rows.Next() {
+		var i NamesOfUsersRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -22,6 +22,7 @@ const (
 	PermSalesOrderEdit    = "sales.order.edit"
 	PermSalesOrderConfirm = "sales.order.confirm"
 	PermSalesOrderCancel  = "sales.order.cancel"
+	PermSalesOrderCredit  = "sales.order.credit"
 
 	// Delivery Order permissions
 	PermDeliveryOrderView     = "delivery.order.view"
@@ -56,6 +57,7 @@ func SalesScopes() []string {
 		PermSalesOrderEdit,
 		PermSalesOrderConfirm,
 		PermSalesOrderCancel,
+		PermSalesOrderCredit,
 	}
 }
 

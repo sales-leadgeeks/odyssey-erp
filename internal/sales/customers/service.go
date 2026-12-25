@@ -183,6 +183,15 @@ func ForCompany(ctx context.Context, repo Repository, companyID, id int64) (*Cus
 	return c, nil
 }
 
+// Buying is ForCompany for a new document: a customer who is not active gets none (ErrInactive).
+func Buying(ctx context.Context, repo Repository, companyID, id int64) (*Customer, error) {
+	c, err := ForCompany(ctx, repo, companyID, id)
+	if err == nil && !c.IsActive {
+		return nil, ErrInactive
+	}
+	return c, err
+}
+
 func (s *Service) GetByCode(ctx context.Context, companyID int64, code string) (*Customer, error) {
 	return s.repo.GetByCode(ctx, companyID, code)
 }

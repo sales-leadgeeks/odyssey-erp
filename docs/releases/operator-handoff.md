@@ -98,6 +98,9 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
   there are rules: if that was settled by hand already, say so on `/payroll/tax` before it. The last
   payroll of the year does the same for people it does not pay, such as those on leave (decision 96).
   Payrolls name how many people were not settled in the year before; say on `/payroll/tax` how that was done.
+- Credit limits of customers are enforced when an order is confirmed (decision 97). Check the limits that
+  were entered before, 0 is none; the header of migration `000197` has a query for customers who are over
+  theirs. Give `sales.order.credit` to whoever may let an order go over: administrators have it.
 - `v0.10-core` has the list of payrolls only, as it was released. Setting payroll up, one-offs, paying,
   reversing and the tax of the year need `v0.11-finance` or `full`. Under `v0.10-core` a payroll of
   December, or of a period in which somebody leaves, is refused until the rules for the annual PPh 21,

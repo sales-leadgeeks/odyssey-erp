@@ -101,6 +101,7 @@ pick up new ones; it does not change the password unless told to.
 | `sales.order.edit` | Edit draft sales orders | Modify order lines and details |
 | `sales.order.confirm` | Confirm sales orders (enforced; granted by `000137` to roles holding `sales.order.edit`) | Lock orders for fulfillment |
 | `sales.order.cancel` | Cancel sales orders (enforced; granted by `000137` to roles holding `sales.order.edit`) | Cancel orders with reasons |
+| `sales.order.credit` | Confirm an order of somebody else that exceeds the credit limit of the customer (`000197`; administrators only at first) | Give to whoever answers for credit |
 
 ### Delivery Order Permissions
 

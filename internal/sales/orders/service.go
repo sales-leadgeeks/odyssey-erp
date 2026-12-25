@@ -18,6 +18,8 @@ var (
 	// ErrQuotationCustomerMismatch reports a sales order whose customer is not
 	// the customer of the quotation it converts.
 	ErrQuotationCustomerMismatch = errors.New("quotation belongs to a different customer")
+	// ErrQuotationNotApproved: only an approved quotation becomes an order, and once.
+	ErrQuotationNotApproved = errors.New("quotation must be approved to create sales order")
 )
 
 // cancellableStatuses are the statuses a sales order can be cancelled from.
@@ -27,6 +29,7 @@ type Service struct {
 	repo         Repository
 	customerRepo customers.Repository
 	quoteRepo    quotations.Repository
+	rates        Rates
 }
 
 func NewService(repo Repository, customerRepo customers.Repository, quoteRepo quotations.Repository) *Service {
@@ -68,7 +71,7 @@ func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, creat
 	if err := shared.Struct(req); err != nil {
 		return nil, err
 	}
-	_, err := customers.ForCompany(ctx, s.customerRepo, req.CompanyID, req.CustomerID)
+	_, err := customers.Buying(ctx, s.customerRepo, req.CompanyID, req.CustomerID)
 	if err != nil {
 		return nil, fmt.Errorf("verify customer: %w", err)
 	}
@@ -81,14 +84,12 @@ func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, creat
 		if q.CustomerID != req.CustomerID {
 			return nil, ErrQuotationCustomerMismatch
 		}
-		if q.Status == quotations.QuotationStatusConverted {
-			return nil, errors.New("quotation already converted to sales order")
+		if q.Expired(req.OrderDate) {
+			return nil, quotations.ErrExpired
 		}
 		if q.Status != quotations.QuotationStatusApproved {
-			return nil, errors.New("quotation must be approved to create sales order")
+			return nil, ErrQuotationNotApproved
 		}
-		// logic to check if already converted?
-		// For now simplifying.
 	}
 
 	checkedWarehouses := make(map[int64]bool)
@@ -291,6 +292,8 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 	}
 	if req.ExpectedDeliveryDate != nil {
 		updates["expected_delivery_date"] = *req.ExpectedDeliveryDate
+	} else if req.Whole {
+		updates["expected_delivery_date"] = nil
 	}
 	if req.Notes != nil {
 		updates["notes"] = *req.Notes
@@ -333,24 +336,6 @@ func validateFulfillmentLine(line CreateSalesOrderLineReq) error {
 		return errors.New("each sales order line requires a valid fulfillment warehouse and item values")
 	}
 	return nil
-}
-
-func (s *Service) Confirm(ctx context.Context, companyID, id int64, userID int64) (*SalesOrder, error) {
-	existing, err := s.orderForCompany(ctx, companyID, id)
-	if err != nil {
-		return nil, fmt.Errorf("get order: %w", err)
-	}
-
-	if existing.Status != SalesOrderStatusDraft {
-		return nil, fmt.Errorf("%w: can only confirm DRAFT orders", ErrInvalidStatus)
-	}
-
-	err = s.repo.UpdateStatus(ctx, companyID, id, []SalesOrderStatus{SalesOrderStatusDraft}, SalesOrderStatusConfirmed, userID, nil)
-	if err != nil {
-		return nil, fmt.Errorf("confirm order: %w", err)
-	}
-
-	return s.orderForCompany(ctx, companyID, id)
 }
 
 func (s *Service) Cancel(ctx context.Context, companyID, id int64, cancelledBy int64, reason string) (*SalesOrder, error) {

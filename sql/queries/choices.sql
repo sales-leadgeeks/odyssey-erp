@@ -1,13 +1,13 @@
 -- What a form offers to choose from. Records without a company are shared by all.
 
 -- name: ListProductChoices :many
-SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial
+SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial, p.price::text AS price
 FROM products p JOIN units u ON u.id = p.unit_id
 WHERE (p.company_id = @company_id::bigint OR p.company_id IS NULL) AND p.is_active AND p.deleted_at IS NULL
 ORDER BY p.sku LIMIT 3000;
 
 -- name: FindProductChoices :many
-SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial, p.is_active
+SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial, p.is_active, p.price::text AS price
 FROM products p JOIN units u ON u.id = p.unit_id
 WHERE (p.company_id = @company_id::bigint OR p.company_id IS NULL) AND p.deleted_at IS NULL
   AND (UPPER(p.sku) = ANY(@skus::text[]) OR p.id = ANY(@ids::bigint[]));
@@ -15,6 +15,15 @@ WHERE (p.company_id = @company_id::bigint OR p.company_id IS NULL) AND p.deleted
 -- name: ListWarehouseChoices :many
 SELECT w.id, w.code, w.name FROM warehouses w JOIN branches b ON b.id = w.branch_id
 WHERE b.company_id = @company_id::bigint ORDER BY w.name, w.id;
+
+-- name: ListCustomerChoices :many
+SELECT id, code, name FROM customers WHERE company_id = @company_id::bigint AND is_active ORDER BY name, id LIMIT 5000;
+
+-- name: NamesOfUsers :many
+SELECT id, COALESCE(NULLIF(name, ''), email)::text AS name FROM users WHERE id = ANY(@ids::bigint[]);
+
+-- name: BaseCurrency :one
+SELECT base_currency::text FROM companies WHERE id = @company_id::bigint;
 
 -- name: ListTaxChoices :many
 SELECT id, code, name, rate::text AS rate FROM taxes ORDER BY code;

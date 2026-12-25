@@ -22,8 +22,9 @@ type Product struct {
 	ID              int64
 	SKU, Name, Unit string
 	TaxID           int64
-	Batch, Serial   bool // whether each receipt names a lot, or every single piece
-	Inactive        bool // still in older documents, and in no new one
+	Batch, Serial   bool   // whether each receipt names a lot, or every single piece
+	Inactive        bool   // still in older documents, and in no new one
+	Price           string // that it is sold for, in the currency of the company
 }
 
 // separator stands between the code and the name of a label.
@@ -50,7 +51,7 @@ func (s *Service) Products(ctx context.Context, companyID int64) ([]Product, err
 	rows, err := s.queries.ListProductChoices(ctx, companyID)
 	products := make([]Product, len(rows))
 	for i, row := range rows {
-		products[i] = Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial}
+		products[i] = Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial, Price: row.Price}
 	}
 	return products, err
 }
@@ -73,7 +74,7 @@ func (s *Service) Find(ctx context.Context, companyID int64, texts []string) (ma
 	for _, text := range texts {
 		for _, row := range rows {
 			if strings.EqualFold(row.Sku, code(text)) || text == "#"+strconv.FormatInt(row.ID, 10) {
-				found[text] = Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial, Inactive: !row.IsActive}
+				found[text] = Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial, Inactive: !row.IsActive, Price: row.Price}
 			}
 		}
 	}
@@ -103,6 +104,33 @@ func (s *Service) Warehouses(ctx context.Context, companyID int64) ([]Option, er
 		options[i] = Option(row)
 	}
 	return options, err
+}
+
+// Customers lists the active customers of a company by name.
+func (s *Service) Customers(ctx context.Context, companyID int64) ([]Option, error) {
+	rows, err := s.queries.ListCustomerChoices(ctx, companyID)
+	options := make([]Option, len(rows))
+	for i, row := range rows {
+		options[i] = Option(row)
+	}
+	return options, err
+}
+
+// Who returns the name of a user, and nothing for nobody.
+func (s *Service) Who(ctx context.Context, id *int64) (string, error) {
+	if s == nil || id == nil {
+		return "", nil
+	}
+	rows, err := s.queries.NamesOfUsers(ctx, []int64{*id})
+	if err != nil || len(rows) == 0 {
+		return "", err
+	}
+	return rows[0].Name, nil
+}
+
+// BaseCurrency is the currency in which a company keeps its books and its prices.
+func (s *Service) BaseCurrency(ctx context.Context, companyID int64) (string, error) {
+	return s.queries.BaseCurrency(ctx, companyID)
 }
 
 // Taxes lists the tax rates.

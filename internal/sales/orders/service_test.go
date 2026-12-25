@@ -6,8 +6,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,12 +48,32 @@ type memoryRepo struct {
 	inTx       bool
 	mappings   []recordedMapping
 	mappingErr error
+
+	// What the customer may owe and owes, and what was recorded about it.
+	inactive              bool
+	creditLimit, invoiced fx.Decimal
+	ordered               map[string]fx.Decimal
+	audited               []shared.AuditLog
 }
 
 type recordedMapping struct {
 	companyID, orderID int64
 	mapping            ExternalOrderMapping
 	inTx               bool
+}
+
+func (m *memoryRepo) CreditTerms(context.Context, int64, int64, int64, time.Time) (CreditTerms, error) {
+	return CreditTerms{Active: !m.inactive, Limit: m.creditLimit, Currency: "IDR", Invoiced: m.invoiced, Ordered: m.ordered}, nil
+}
+
+func (m *memoryRepo) LockCredit(context.Context, int64, int64) error {
+	m.calls = append(m.calls, "lock:credit")
+	return nil
+}
+
+func (m *memoryRepo) Audit(_ context.Context, log shared.AuditLog) error {
+	m.audited = append(m.audited, log)
+	return nil
 }
 
 func newMemoryRepo() *memoryRepo {
@@ -209,7 +231,7 @@ func (m *mockCustomerRepo) Get(ctx context.Context, companyID, id int64) (*custo
 	if owner, ok := m.owner[id]; ok {
 		company = owner
 	}
-	return &customers.Customer{ID: id, CompanyID: company, Name: "Test Customer"}, nil
+	return &customers.Customer{ID: id, CompanyID: company, Name: "Test Customer", IsActive: true}, nil
 }
 
 // mockQuoteRepo serves the quotations in items without filtering by

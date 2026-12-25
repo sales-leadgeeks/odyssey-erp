@@ -144,7 +144,7 @@
                     <h2 class="form-section__title">Financial Settings</h2>
                     <div class="form-grid">
                         <div class="form-group">
-                            <label for="credit_limit" class="form-label">Credit Limit <span class="text-danger">*</span></label>
+                            <label for="credit_limit" class="form-label">Batas kredit, 0 untuk tanpa batas / Credit limit, 0 for none</label>
                             <input type="number" name="credit_limit" id="credit_limit" class="form-input" required min="0" step="0.01"
                                 value="{{ if .Data.Customer }}{{ printf "%.2f" .Data.Customer.CreditLimit }}{{ else }}0.00{{ end }}">
                             <span class="help">Maximum outstanding balance allowed</span>

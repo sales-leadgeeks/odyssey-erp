@@ -2,14 +2,17 @@ package orders
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/products"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
@@ -30,7 +33,11 @@ type Handler struct {
 	csrf             *shared.CSRFManager
 	rbac             rbac.Middleware
 	enqueuer         TaskEnqueuer
+	forms            salesshared.Forms
 }
+
+// SetForms offers the records of the company to the forms.
+func (h *Handler) SetForms(forms salesshared.Forms) { h.forms = forms }
 
 // TaskEnqueuer submits background tasks (*asynq.Client). A nil enqueuer
 // means the queue is not configured.
@@ -67,6 +74,15 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrWarehouseNotAvailable, "The fulfillment warehouse does not belong to the active company.")
 	shared.RegisterUserSafeMessage(ErrHasDeliveries, "Pesanan ini memiliki surat jalan; batalkan dahulu yang belum dikirim. Pesanan yang sebagian sudah dikirim tidak dapat dibatalkan. / This order has delivery orders; cancel those that have not left first. An order that was delivered in part cannot be cancelled.")
 	shared.RegisterUserSafeMessage(ErrQuotationCustomerMismatch, "The quotation belongs to a different customer.")
+	shared.RegisterUserSafeMessage(ErrQuotationNotApproved, "Hanya penawaran yang disetujui dapat menjadi pesanan, dan sekali saja / Only an approved quotation can become an order, and only once")
+}
+
+// explain is what a user reads about an error.
+func explain(err error) string {
+	if errors.Is(err, ErrInvalidStatus) && !errors.Is(err, ErrHasDeliveries) {
+		return "Status pesanan tidak mengizinkan itu / The status of the order does not allow that"
+	}
+	return salesshared.UserMessage(err)
 }
 
 type formErrors map[string]string
@@ -151,11 +167,29 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		quotation, _ = h.quotationService.Get(r.Context(), ident.CompanyID, *order.QuotationID)
 	}
 
-	h.render(w, r, "pages/sales/order_detail.html", map[string]any{
+	data := map[string]any{
 		"Order":     order,
 		"Customer":  customer,
 		"Quotation": quotation,
-	}, http.StatusOK)
+		"Emails":    customer != nil && customer.Email != nil && h.may(r, shared.PermSalesOrderEdit),
+		"Confirms":  h.may(r, shared.PermSalesOrderConfirm),
+	}
+	approved, err := h.forms.Choices.Who(r.Context(), order.ConfirmedBy)
+	ended, err2 := h.forms.Choices.Who(r.Context(), order.CancelledBy)
+	if err := errors.Join(err, err2); err != nil {
+		h.logger.Error("people of an order", slog.Any("error", err))
+	}
+	data["ApprovedBy"], data["EndedBy"] = approved, ended
+	if order.Status == SalesOrderStatusDraft {
+		credit, err := h.service.Credit(r.Context(), order)
+		if err != nil {
+			h.logger.Error("credit of a customer", slog.Int64("order_id", id), slog.Any("error", err))
+			data["CreditProblem"] = explain(err)
+		}
+		data["Credit"] = credit
+		data["LetsOver"] = order.CreatedBy != ident.UserID && h.may(r, shared.PermSalesOrderCredit)
+	}
+	h.render(w, r, "pages/sales/order_detail.html", data, http.StatusOK)
 }
 
 func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {
@@ -164,18 +198,58 @@ func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {
 		unauthorized(w)
 		return
 	}
+	values := map[string]string{"order_date": shared.BusinessToday().Format(time.DateOnly), "customer_id": r.URL.Query().Get("customer_id")}
+	h.form(w, r, ident.CompanyID, nil, values, nil, nil)
+}
 
-	companyID := ident.CompanyID
-	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{
-		CompanyID: companyID,
-		Limit:     1000,
-	})
+// form shows what is proposed or was typed, for a new order or a draft.
+func (h *Handler) form(w http.ResponseWriter, r *http.Request, companyID int64, order *SalesOrder, values map[string]string, lines []salesshared.FormLine, problem error) {
+	data, err := h.forms.Data(r.Context(), companyID, values, lines)
+	if err != nil {
+		h.logger.Error("choices of the order form", slog.Any("error", err))
+	}
+	status := http.StatusOK
+	data["Errors"], data["Order"] = formErrors{}, order
+	if order != nil {
+		data["Customer"], _ = h.customerService.Get(r.Context(), companyID, order.CustomerID)
+	}
+	if problem != nil {
+		status, data["Errors"] = http.StatusBadRequest, formErrors{"general": explain(problem)}
+	}
+	h.render(w, r, "pages/sales/order_form.html", data, status)
+}
 
-	h.render(w, r, "pages/sales/order_form.html", map[string]any{
-		"Errors":    formErrors{},
-		"Order":     nil,
-		"Customers": customers,
-	}, http.StatusOK)
+// typed shows a form again as it was sent, with what is wrong.
+func (h *Handler) typed(w http.ResponseWriter, r *http.Request, companyID int64, order *SalesOrder, problem error) {
+	h.form(w, r, companyID, order, salesshared.Typed(r.PostForm), salesshared.FormLines(r.PostForm), problem)
+}
+
+// lines reads the lines of a form; before are the products that the order had.
+func (h *Handler) lines(r *http.Request, companyID int64, currency string, before ...int64) ([]CreateSalesOrderLineReq, error) {
+	if !salesshared.Named(r.PostForm) {
+		lines, err := h.parseSalesOrderLines(r)
+		if err == nil && len(lines) == 0 {
+			err = salesshared.NoLines()
+		}
+		return lines, err
+	}
+	understood, err := h.forms.Understand(r.Context(), companyID, currency, salesshared.FormLines(r.PostForm), true, before...)
+	lines := make([]CreateSalesOrderLineReq, len(understood))
+	for i, l := range understood {
+		lines[i] = CreateSalesOrderLineReq{ProductID: l.ProductID, FulfillmentWarehouseID: l.WarehouseID, Description: l.Description, Quantity: l.Quantity, UOM: l.Unit, UnitPrice: l.Price, DiscountPercent: l.Discount, TaxPercent: l.Tax, Notes: l.Note, LineOrder: l.Number}
+	}
+	return lines, err
+}
+
+func (h *Handler) may(r *http.Request, permission string) bool {
+	if h.rbac.Service == nil {
+		return false
+	}
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		h.logger.Error("sales permissions", slog.Any("error", err))
+	}
+	return slices.Contains(granted, permission)
 }
 
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
@@ -195,17 +269,17 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 	customerID, err := salesshared.ParseHeaderID("customer_id", r.PostFormValue("customer_id"))
 	if err != nil {
-		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		h.typed(w, r, ident.CompanyID, nil, err)
 		return
 	}
 	orderDate, err := salesshared.ParseHeaderDate("order_date", r.PostFormValue("order_date"))
 	if err != nil {
-		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		h.typed(w, r, ident.CompanyID, nil, err)
 		return
 	}
 	expectedDeliveryDate, err := salesshared.ParseOptionalDate("expected_delivery_date", r.PostFormValue("expected_delivery_date"))
 	if err != nil {
-		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		h.typed(w, r, ident.CompanyID, nil, err)
 		return
 	}
 
@@ -216,12 +290,10 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	lines, err := h.parseSalesOrderLines(r)
-	if err == nil && len(lines) == 0 {
-		err = salesshared.NoLines()
-	}
+	currency := strings.ToUpper(strings.TrimSpace(r.PostFormValue("currency")))
+	lines, err := h.lines(r, companyID, currency)
 	if err != nil {
-		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		h.typed(w, r, ident.CompanyID, nil, err)
 		return
 	}
 
@@ -231,7 +303,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		QuotationID:          quotationID,
 		OrderDate:            orderDate,
 		ExpectedDeliveryDate: expectedDeliveryDate,
-		Currency:             r.PostFormValue("currency"),
+		Currency:             currency,
 		Lines:                lines,
 	}
 	if n := r.PostFormValue("notes"); n != "" {
@@ -241,7 +313,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	order, err := h.service.Create(r.Context(), req, userID)
 	if err != nil {
 		h.logger.Error("create order failed", "error", err)
-		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		h.typed(w, r, ident.CompanyID, nil, err)
 		return
 	}
 
@@ -267,17 +339,23 @@ func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	companyID := ident.CompanyID
-	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{
-		CompanyID: companyID,
-		Limit:     1000,
-	})
-
-	h.render(w, r, "pages/sales/order_form.html", map[string]any{
-		"Errors":    formErrors{},
-		"Order":     order,
-		"Customers": customers,
-	}, http.StatusOK)
+	if order.Status != SalesOrderStatusDraft {
+		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", "Hanya draf yang dapat diubah / Only a draft can be edited")
+		return
+	}
+	values := map[string]string{"currency": order.Currency, "order_date": order.OrderDate.Format(time.DateOnly), "notes": deref(order.Notes)}
+	if order.ExpectedDeliveryDate != nil {
+		values["expected_delivery_date"] = order.ExpectedDeliveryDate.Format(time.DateOnly)
+	}
+	lines := make([]salesshared.FormLine, len(order.Lines))
+	for i, l := range order.Lines {
+		lines[i] = salesshared.FormLine{Product: choices.Product{SKU: l.ProductSKU, Name: l.ProductName}.Label(), Quantity: salesshared.Number(l.Quantity), Price: salesshared.Number(l.UnitPrice),
+			Discount: salesshared.Number(l.DiscountPercent), Tax: salesshared.Number(l.TaxPercent), Note: deref(l.Notes), Description: deref(l.Description)}
+		if l.FulfillmentWarehouseID != nil {
+			lines[i].Warehouse = strconv.FormatInt(*l.FulfillmentWarehouseID, 10)
+		}
+	}
+	h.form(w, r, ident.CompanyID, order, values, lines, nil)
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
@@ -308,17 +386,22 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		h.renderUpdateError(w, r, ident.CompanyID, id, err)
 		return
 	}
-	if n := r.PostFormValue("notes"); n != "" {
+	// The page sends the whole order. A program may leave out what stays, also all of the lines.
+	req.Whole = salesshared.Named(r.PostForm)
+	if n := r.PostFormValue("notes"); n != "" || req.Whole {
 		req.Notes = &n
 	}
-
-	// Lines omitted means a header-only update; posted lines replace the
-	// order's lines and must parse to at least one line.
-	if len(r.PostForm["product_id"]) > 0 {
-		lines, err := h.parseSalesOrderLines(r)
-		if err == nil && len(lines) == 0 {
-			err = salesshared.NoLines()
+	if req.Whole || len(r.PostForm["product_id"]) > 0 {
+		order, err := h.service.Get(r.Context(), ident.CompanyID, id)
+		if err != nil {
+			h.renderUpdateError(w, r, ident.CompanyID, id, err)
+			return
 		}
+		var before []int64
+		for _, line := range order.Lines {
+			before = append(before, line.ProductID)
+		}
+		lines, err := h.lines(r, ident.CompanyID, order.Currency, before...)
 		if err != nil {
 			h.renderUpdateError(w, r, ident.CompanyID, id, err)
 			return
@@ -360,7 +443,7 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if quotation.Status != quotations.QuotationStatusApproved {
-		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", "Quotation must be approved before conversion")
+		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", explain(ErrQuotationNotApproved))
 		return
 	}
 	if len(quotation.Lines) == 0 {
@@ -368,9 +451,9 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	orderDate := time.Now()
+	orderDate := shared.BusinessToday()
 	if d, err := salesshared.ParseOptionalDate("order_date", r.PostFormValue("order_date")); err != nil {
-		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
+		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", explain(err))
 		return
 	} else if d != nil {
 		orderDate = *d
@@ -378,12 +461,12 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 
 	expectedDeliveryDate, err := salesshared.ParseOptionalDate("expected_delivery_date", r.PostFormValue("expected_delivery_date"))
 	if err != nil {
-		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
+		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", explain(err))
 		return
 	}
 	fulfillmentWarehouseID, err := strconv.ParseInt(r.PostFormValue("fulfillment_warehouse_id"), 10, 64)
 	if err != nil || fulfillmentWarehouseID <= 0 {
-		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", "A fulfillment warehouse is required")
+		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", "Pilih gudang asal barangnya / Choose the warehouse that the goods leave from")
 		return
 	}
 
@@ -417,7 +500,7 @@ func (h *Handler) ConvertFromQuotation(w http.ResponseWriter, r *http.Request) {
 	order, err := h.service.Create(r.Context(), req, ident.UserID)
 	if err != nil {
 		h.logger.Error("convert quotation to order failed", "error", err, "quotation_id", id)
-		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
+		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", explain(err))
 		return
 	}
 
@@ -438,10 +521,10 @@ func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := ident.UserID
 
-	_, err = h.service.Confirm(r.Context(), ident.CompanyID, id, userID)
+	_, err = h.service.ConfirmWith(r.Context(), ident.CompanyID, id, userID, CreditApproval{Allowed: h.may(r, shared.PermSalesOrderCredit), Reason: r.PostFormValue("credit_reason")})
 	if err != nil {
 		h.logger.Error("confirm order failed", "error", err, "id", id)
-		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
+		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", explain(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "success", "Sales order confirmed")
@@ -465,7 +548,7 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 	_, err = h.service.Cancel(r.Context(), ident.CompanyID, id, userID, reason)
 	if err != nil {
 		h.logger.Error("cancel order failed", "error", err, "id", id)
-		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", salesshared.UserMessage(err))
+		h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "error", explain(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/sales/orders/"+strconv.FormatInt(id, 10), "success", "Sales order cancelled")
@@ -592,21 +675,10 @@ func (h *Handler) parseSalesOrderLines(r *http.Request) ([]CreateSalesOrderLineR
 	return lines, nil
 }
 
-// renderUpdateError re-renders the edit form of order id with err's user
-// message and a 400.
+// renderUpdateError shows the form of order id again as it was sent, with a 400.
 func (h *Handler) renderUpdateError(w http.ResponseWriter, r *http.Request, companyID, id int64, err error) {
 	o, _ := h.service.Get(r.Context(), companyID, id)
-	h.renderFormError(w, r, companyID, salesshared.UserMessage(err), o)
-}
-
-func (h *Handler) renderFormError(w http.ResponseWriter, r *http.Request, companyID int64, msg string, o *SalesOrder) {
-	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{CompanyID: companyID, Limit: 1000})
-
-	h.render(w, r, "pages/sales/order_form.html", map[string]any{
-		"Errors":    formErrors{"general": msg},
-		"Order":     o,
-		"Customers": customers,
-	}, http.StatusBadRequest)
+	h.typed(w, r, companyID, o, err)
 }
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, tmpl string, data map[string]any, status int) {

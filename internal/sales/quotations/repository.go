@@ -552,7 +552,7 @@ func mapQuotationSQLRow(row quotationSQLRow) Quotation {
 	return q
 }
 
-func mapLinesFromSqlc(rows []sqlc.QuotationLine) []QuotationLine {
+func mapLinesFromSqlc(rows []sqlc.GetQuotationLinesRow) []QuotationLine {
 	var lines []QuotationLine
 	for _, l := range rows {
 		line := QuotationLine{
@@ -561,6 +561,8 @@ func mapLinesFromSqlc(rows []sqlc.QuotationLine) []QuotationLine {
 			ProductID:   l.ProductID,
 			UOM:         l.Uom,
 			LineOrder:   int(l.LineOrder),
+			ProductSKU:  l.ProductSku,
+			ProductName: l.ProductName,
 		}
 		if l.Description.Valid {
 			val := l.Description.String

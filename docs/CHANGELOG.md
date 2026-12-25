@@ -71,6 +71,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A payroll run can be recorded as paid, which settles payroll payable, and one that is wrong can be
   reversed before that ([guide](guides/payroll.md#paying-and-correcting)). The cash forecast leaves out
   runs that were paid. Migration `000196`.
+- Quotations and orders name products by code and take prices, taxes and units from them; a form with a
+  mistake keeps what was typed. The credit limit of a customer, the validity of a quotation and
+  inactive customers are enforced, and an order can be sent by email from its page
+  ([guide](guides/sales.md)). **Limits that were entered before count from now on.** Migration `000197`.
 - The profile `v0.10-core` serves the routes that it was released with and no others. Work for later
   releases under the same addresses had become part of it.
 - The menu has the general ledger, journals, chart of accounts, trial balance, profit and loss, balance

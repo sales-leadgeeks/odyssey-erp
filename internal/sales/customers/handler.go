@@ -19,7 +19,11 @@ type Handler struct {
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
+	forms     salesshared.Forms
 }
+
+// SetForms offers the records of the company to the pages.
+func (h *Handler) SetForms(forms salesshared.Forms) { h.forms = forms }
 
 func NewHandler(
 	logger *slog.Logger,
@@ -124,8 +128,15 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	currency := "IDR"
+	if h.forms.Choices != nil {
+		if currency, err = h.forms.Choices.BaseCurrency(r.Context(), ident.CompanyID); err != nil {
+			h.logger.Error("currency of the credit limit", slog.Any("error", err))
+		}
+	}
 	h.render(w, r, "pages/sales/customer_detail.html", map[string]any{
 		"Customer": customer,
+		"Currency": currency,
 	}, http.StatusOK)
 }
 

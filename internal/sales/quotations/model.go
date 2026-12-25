@@ -61,8 +61,15 @@ type QuotationLine struct {
 	LineTotal       float64   `json:"line_total" db:"line_total"`
 	Notes           *string   `json:"notes,omitempty" db:"notes"`
 	LineOrder       int       `json:"line_order" db:"line_order"`
+	ProductSKU      string    `json:"product_sku" db:"-"`
+	ProductName     string    `json:"product_name" db:"-"`
 	CreatedAt       time.Time `json:"created_at" db:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// Expired says whether the customer accepts the quotation too late on a day.
+func (q Quotation) Expired(day time.Time) bool {
+	return day.Format(time.DateOnly) > q.ValidUntil.Format(time.DateOnly)
 }
 
 type QuotationWithDetails struct {

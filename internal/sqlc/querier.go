@@ -60,6 +60,7 @@ type Querier interface {
 	// The average cost of a product in the other warehouses of the company, null
 	// when none of them has it.
 	AverageCostElsewhere(ctx context.Context, arg AverageCostElsewhereParams) (pgtype.Numeric, error)
+	BaseCurrency(ctx context.Context, companyID int64) (string, error)
 	// The lines of posted invoices for receipts or orders, with what debit notes took off them,
 	// those included that are not posted yet.
 	BilledGoods(ctx context.Context, arg BilledGoodsParams) ([]BilledGoodsRow, error)
@@ -252,6 +253,8 @@ type Querier interface {
 	CreateVehicle(ctx context.Context, arg CreateVehicleParams) (int64, error)
 	CreateWarehouse(ctx context.Context, arg CreateWarehouseParams) (Warehouse, error)
 	CreditsOfReturn(ctx context.Context, returnID int64) ([]CreditsOfReturnRow, error)
+	// What a customer may owe their company, and whether they still buy.
+	CustomerCreditTerms(ctx context.Context, arg CustomerCreditTermsParams) (CustomerCreditTermsRow, error)
 	DeactivateRateCard(ctx context.Context, arg DeactivateRateCardParams) error
 	DeadLetterExhaustedOutboxCommands(ctx context.Context) (int64, error)
 	DeleteBankStatement(ctx context.Context, id int64) error
@@ -455,7 +458,7 @@ type Querier interface {
 	GetQuotation(ctx context.Context, arg GetQuotationParams) (GetQuotationRow, error)
 	GetQuotationByCRMOpportunity(ctx context.Context, arg GetQuotationByCRMOpportunityParams) (int64, error)
 	GetQuotationByDocNumber(ctx context.Context, arg GetQuotationByDocNumberParams) (GetQuotationByDocNumberRow, error)
-	GetQuotationLines(ctx context.Context, quotationID int64) ([]QuotationLine, error)
+	GetQuotationLines(ctx context.Context, quotationID int64) ([]GetQuotationLinesRow, error)
 	GetRateCard(ctx context.Context, arg GetRateCardParams) (RateCard, error)
 	GetReportingDataset(ctx context.Context, arg GetReportingDatasetParams) (ReportingDataset, error)
 	GetRetentionPolicyForCompany(ctx context.Context, arg GetRetentionPolicyForCompanyParams) (GetRetentionPolicyForCompanyRow, error)
@@ -771,6 +774,7 @@ type Querier interface {
 	ListChecklistItems(ctx context.Context, periodCloseRunID int64) ([]PeriodCloseChecklistItem, error)
 	ListCompanies(ctx context.Context) ([]ListCompaniesRow, error)
 	ListConnections(ctx context.Context, companyID int64) ([]ConnectorConnection, error)
+	ListCustomerChoices(ctx context.Context, companyID int64) ([]ListCustomerChoicesRow, error)
 	ListCustomerComplaints(ctx context.Context, arg ListCustomerComplaintsParams) ([]ListCustomerComplaintsRow, error)
 	ListDocumentACLs(ctx context.Context, arg ListDocumentACLsParams) ([]DocumentAcl, error)
 	// =============================================================================
@@ -896,6 +900,8 @@ type Querier interface {
 	LoadPeriodForUpdate(ctx context.Context, id int64) (LoadPeriodForUpdateRow, error)
 	LockChecklistItemRun(ctx context.Context, id int64) (int64, error)
 	LockCompanyForReorder(ctx context.Context, id int64) error
+	// Orders of a customer are confirmed one after the other, so that each counts those before.
+	LockCustomerCredit(ctx context.Context, arg LockCustomerCreditParams) error
 	// Locks a delivery order's lines in id order: the return create takes it
 	// before ReturnedQuantities, so concurrent returns of the same delivery order
 	// run one after the other (READ COMMITTED: lock first, then sum).
@@ -969,6 +975,7 @@ type Querier interface {
 	MovementCost(ctx context.Context, arg MovementCostParams) (pgtype.Numeric, error)
 	// What left of a product with fewer serial numbers named than pieces.
 	MovementsWithoutSerials(ctx context.Context, arg MovementsWithoutSerialsParams) ([]MovementsWithoutSerialsRow, error)
+	NamesOfUsers(ctx context.Context, ids []int64) ([]NamesOfUsersRow, error)
 	// NextQMSDocumentSequence takes the next number of a QMS series (doc_type
 	// NCR, CAPA, AUD or CMPL; period is the year): the first call of a period
 	// stores start, later calls increment under the row lock.
@@ -991,6 +998,9 @@ type Querier interface {
 	// went back to the supplier can come again.
 	OrderIsStillToCome(ctx context.Context, poID int64) ([]OrderIsStillToComeRow, error)
 	OrderLines(ctx context.Context, poID int64) ([]OrderLinesRow, error)
+	// What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or the
+	// delivery that belongs to it.
+	OrdersNotInvoiced(ctx context.Context, arg OrdersNotInvoicedParams) ([]OrdersNotInvoicedRow, error)
 	POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error)
 	PeriodHasActiveRun(ctx context.Context, periodID int64) (int32, error)
 	PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error)

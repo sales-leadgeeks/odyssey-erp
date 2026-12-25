@@ -118,7 +118,7 @@ func TestCreateOrderFromQuotationRequiresSameCompanyAndCustomer(t *testing.T) {
 	}
 
 	repo := newMemoryRepo()
-	q := quotations.Quotation{ID: quoteID, CompanyID: 1, CustomerID: 5, Status: quotations.QuotationStatusApproved}
+	q := quotations.Quotation{ID: quoteID, CompanyID: 1, CustomerID: 5, Status: quotations.QuotationStatusApproved, ValidUntil: time.Now()}
 	req := validOrderRequest(1, 5, orderLine(1, 3))
 	req.QuotationID = &quoteID
 	o, err := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{items: map[int64]*quotations.Quotation{quoteID: &q}}).Create(context.Background(), req, 7)

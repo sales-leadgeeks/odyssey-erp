@@ -1,12 +1,15 @@
 package quotations
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/products"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
@@ -23,7 +26,11 @@ type Handler struct {
 	templates       *view.Engine
 	csrf            *shared.CSRFManager
 	rbac            rbac.Middleware
+	forms           salesshared.Forms
 }
+
+// SetForms offers the records of the company to the forms.
+func (h *Handler) SetForms(forms salesshared.Forms) { h.forms = forms }
 
 func NewHandler(
 	logger *slog.Logger,
@@ -47,6 +54,8 @@ func NewHandler(
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrProductNotAvailable, "A product on this quotation is not available to the active company.")
+	shared.RegisterUserSafeMessage(ErrInvalidStatus, "Status penawaran tidak mengizinkan itu / The status of the quotation does not allow that")
+	shared.RegisterUserSafeMessage(ErrExpired, "Masa berlaku penawaran sudah lewat. Bila pelanggan memesan sebelumnya, isi hari itu; bila tidak, buat penawaran baru dari yang ini / The quotation has expired. If the customer ordered before, enter that day; otherwise make a new quotation from this one")
 }
 
 type formErrors map[string]string
@@ -126,30 +135,94 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 
 	customer, _ := h.customerService.Get(r.Context(), ident.CompanyID, quotation.CustomerID)
 
-	h.render(w, r, "pages/sales/quotation_detail.html", map[string]any{
+	data := map[string]any{
 		"Quotation": quotation,
 		"Customer":  customer,
-	}, http.StatusOK)
+		"Expired":   quotation.Status != QuotationStatusConverted && quotation.Status != QuotationStatusRejected && quotation.Expired(shared.BusinessToday()),
+		"Today":     shared.BusinessToday(),
+	}
+	approved, err := h.forms.Choices.Who(r.Context(), quotation.ApprovedBy)
+	ended, err2 := h.forms.Choices.Who(r.Context(), quotation.RejectedBy)
+	if err := errors.Join(err, err2); err != nil {
+		h.logger.Error("people of a quotation", slog.Any("error", err))
+	}
+	data["ApprovedBy"], data["EndedBy"] = approved, ended
+	if h.forms.Choices != nil && quotation.Status == QuotationStatusApproved {
+		if data["Warehouses"], err = h.forms.Choices.Warehouses(r.Context(), ident.CompanyID); err != nil {
+			h.logger.Error("warehouses for an order", slog.Any("error", err))
+		}
+	}
+	h.render(w, r, "pages/sales/quotation_detail.html", data, http.StatusOK)
 }
 
+// ShowForm shows an empty form, or one with what another quotation offered (from).
 func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {
 	ident, ok := identity(r)
 	if !ok {
 		unauthorized(w)
 		return
 	}
+	values := map[string]string{"quote_date": shared.BusinessToday().Format(time.DateOnly), "customer_id": r.URL.Query().Get("customer_id")}
+	var lines []salesshared.FormLine
+	if from, err := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64); err == nil {
+		old, err := h.service.Get(r.Context(), ident.CompanyID, from)
+		if err != nil {
+			http.Error(w, "Not found", http.StatusNotFound)
+			return
+		}
+		values["customer_id"], values["currency"], values["notes"] = strconv.FormatInt(old.CustomerID, 10), old.Currency, getString(old.Notes)
+		lines = formLines(old)
+	}
+	h.form(w, r, ident.CompanyID, nil, values, lines, nil)
+}
 
-	companyID := ident.CompanyID
-	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{
-		CompanyID: companyID,
-		Limit:     1000,
-	})
+func formLines(q *Quotation) []salesshared.FormLine {
+	lines := make([]salesshared.FormLine, len(q.Lines))
+	for i, l := range q.Lines {
+		lines[i] = salesshared.FormLine{Product: choices.Product{SKU: l.ProductSKU, Name: l.ProductName}.Label(), Quantity: salesshared.Number(l.Quantity), Price: salesshared.Number(l.UnitPrice),
+			Discount: salesshared.Number(l.DiscountPercent), Tax: salesshared.Number(l.TaxPercent), Note: getString(l.Notes), Description: getString(l.Description)}
+	}
+	return lines
+}
 
-	h.render(w, r, "pages/sales/quotation_form.html", map[string]any{
-		"Errors":    formErrors{},
-		"Quotation": nil,
-		"Customers": customers,
-	}, http.StatusOK)
+// form shows what is proposed or was typed, for a new quotation or a draft.
+func (h *Handler) form(w http.ResponseWriter, r *http.Request, companyID int64, quotation *Quotation, values map[string]string, lines []salesshared.FormLine, problem error) {
+	data, err := h.forms.Data(r.Context(), companyID, values, lines)
+	if err != nil {
+		h.logger.Error("choices of the quotation form", slog.Any("error", err))
+	}
+	status := http.StatusOK
+	data["Errors"], data["Quotation"] = formErrors{}, quotation
+	if quotation != nil {
+		data["Customer"], _ = h.customerService.Get(r.Context(), companyID, quotation.CustomerID)
+	}
+	if problem != nil {
+		status, data["Errors"] = http.StatusBadRequest, formErrors{"general": salesshared.UserMessage(problem)}
+	}
+	h.render(w, r, "pages/sales/quotation_form.html", data, status)
+}
+
+// typed shows a form again as it was sent, with what is wrong.
+func (h *Handler) typed(w http.ResponseWriter, r *http.Request, companyID int64, quotation *Quotation, problem error) {
+	h.form(w, r, companyID, quotation, salesshared.Typed(r.PostForm), salesshared.FormLines(r.PostForm), problem)
+}
+
+// lines reads the lines of a form; before are the products that the quotation had.
+func (h *Handler) lines(r *http.Request, companyID int64, currency string, before ...int64) ([]CreateQuotationLineReq, error) {
+	if !salesshared.Named(r.PostForm) {
+		lines, err := h.parseQuotationLines(r)
+		if err == nil && len(lines) == 0 {
+			// The CRM conversion may create a zero-line quotation; the form may not.
+			err = salesshared.NoLines()
+		}
+		return lines, err
+	}
+	understood, err := h.forms.Understand(r.Context(), companyID, currency, salesshared.FormLines(r.PostForm), false, before...)
+	lines := make([]CreateQuotationLineReq, len(understood))
+	for i, l := range understood {
+		lines[i] = CreateQuotationLineReq{ProductID: l.ProductID, Description: l.Description, Quantity: l.Quantity, UOM: l.Unit, UnitPrice: l.Price, DiscountPercent: l.Discount, TaxPercent: l.Tax, Notes: l.Note, LineOrder: l.Number}
+	}
+	return lines, err
 }
 
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
@@ -169,27 +242,24 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 	customerID, err := salesshared.ParseHeaderID("customer_id", r.PostFormValue("customer_id"))
 	if err != nil {
-		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		h.typed(w, r, ident.CompanyID, nil, err)
 		return
 	}
 	quoteDate, err := salesshared.ParseHeaderDate("quote_date", r.PostFormValue("quote_date"))
 	if err != nil {
-		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		h.typed(w, r, ident.CompanyID, nil, err)
 		return
 	}
 	validUntil, err := salesshared.ParseHeaderDate("valid_until", r.PostFormValue("valid_until"))
 	if err != nil {
-		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		h.typed(w, r, ident.CompanyID, nil, err)
 		return
 	}
 
-	lines, err := h.parseQuotationLines(r)
-	if err == nil && len(lines) == 0 {
-		// The CRM conversion may create a zero-line quotation; the form may not.
-		err = salesshared.NoLines()
-	}
+	currency := strings.ToUpper(strings.TrimSpace(r.PostFormValue("currency")))
+	lines, err := h.lines(r, companyID, currency)
 	if err != nil {
-		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		h.typed(w, r, ident.CompanyID, nil, err)
 		return
 	}
 
@@ -198,7 +268,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		CustomerID: customerID,
 		QuoteDate:  quoteDate,
 		ValidUntil: validUntil,
-		Currency:   r.PostFormValue("currency"),
+		Currency:   currency,
 		Lines:      lines,
 	}
 	if notes := r.PostFormValue("notes"); notes != "" {
@@ -208,7 +278,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	quotation, err := h.service.Create(r.Context(), req, userID)
 	if err != nil {
 		h.logger.Error("create quotation failed", "error", err)
-		h.renderFormError(w, r, ident.CompanyID, salesshared.UserMessage(err), nil)
+		h.typed(w, r, ident.CompanyID, nil, err)
 		return
 	}
 
@@ -234,17 +304,12 @@ func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	companyID := ident.CompanyID
-	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{
-		CompanyID: companyID,
-		Limit:     1000,
-	})
-
-	h.render(w, r, "pages/sales/quotation_form.html", map[string]any{
-		"Errors":    formErrors{},
-		"Quotation": quotation,
-		"Customers": customers,
-	}, http.StatusOK)
+	if quotation.Status != QuotationStatusDraft {
+		h.redirectWithFlash(w, r, "/sales/quotations/"+strconv.FormatInt(id, 10), "error", "Hanya draf yang dapat diubah / Only a draft can be edited")
+		return
+	}
+	values := map[string]string{"currency": quotation.Currency, "quote_date": quotation.QuoteDate.Format(time.DateOnly), "valid_until": quotation.ValidUntil.Format(time.DateOnly), "notes": getString(quotation.Notes)}
+	h.form(w, r, ident.CompanyID, quotation, values, formLines(quotation), nil)
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
@@ -275,17 +340,22 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		h.renderUpdateError(w, r, ident.CompanyID, id, err)
 		return
 	}
-	if n := r.PostFormValue("notes"); n != "" {
+	// The page sends the whole quotation. A program may leave out what stays, also all of the lines.
+	whole := salesshared.Named(r.PostForm)
+	if n := r.PostFormValue("notes"); n != "" || whole {
 		req.Notes = &n
 	}
-
-	// Lines omitted means a header-only update; posted lines replace the
-	// quotation's lines and must parse to at least one line.
-	if len(r.PostForm["product_id"]) > 0 {
-		lines, err := h.parseQuotationLines(r)
-		if err == nil && len(lines) == 0 {
-			err = salesshared.NoLines()
+	if whole || len(r.PostForm["product_id"]) > 0 {
+		quotation, err := h.service.Get(r.Context(), ident.CompanyID, id)
+		if err != nil {
+			h.renderUpdateError(w, r, ident.CompanyID, id, err)
+			return
 		}
+		var before []int64
+		for _, line := range quotation.Lines {
+			before = append(before, line.ProductID)
+		}
+		lines, err := h.lines(r, ident.CompanyID, quotation.Currency, before...)
 		if err != nil {
 			h.renderUpdateError(w, r, ident.CompanyID, id, err)
 			return
@@ -432,22 +502,10 @@ func (h *Handler) parseQuotationLines(r *http.Request) ([]CreateQuotationLineReq
 	return lines, nil
 }
 
-// renderUpdateError re-renders the edit form of quotation id with err's
-// user message and a 400.
+// renderUpdateError shows the form of quotation id again as it was sent, with a 400.
 func (h *Handler) renderUpdateError(w http.ResponseWriter, r *http.Request, companyID, id int64, err error) {
 	q, _ := h.service.Get(r.Context(), companyID, id)
-	h.renderFormError(w, r, companyID, salesshared.UserMessage(err), q)
-}
-
-func (h *Handler) renderFormError(w http.ResponseWriter, r *http.Request, companyID int64, msg string, q *Quotation) {
-	// Re-fetch customers
-	customers, _, _ := h.customerService.List(r.Context(), customers.ListCustomersRequest{CompanyID: companyID, Limit: 1000})
-
-	h.render(w, r, "pages/sales/quotation_form.html", map[string]any{
-		"Errors":    formErrors{"general": msg},
-		"Quotation": q,
-		"Customers": customers,
-	}, http.StatusBadRequest)
+	h.typed(w, r, companyID, q, err)
 }
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, tmpl string, data map[string]any, status int) {

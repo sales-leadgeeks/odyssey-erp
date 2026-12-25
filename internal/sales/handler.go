@@ -5,10 +5,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
+	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -67,6 +69,12 @@ func NewHandler(
 			rbac,
 			enq,
 		),
+	}
+	if service.pool != nil {
+		forms := salesshared.Forms{Choices: choices.NewService(service.pool)}
+		h.quotations.SetForms(forms)
+		h.orders.SetForms(forms)
+		h.customers.SetForms(forms)
 	}
 	return h
 }

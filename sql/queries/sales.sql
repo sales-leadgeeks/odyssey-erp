@@ -83,12 +83,13 @@ INSERT INTO quotation_lines (
 RETURNING id;
 
 -- name: GetQuotationLines :many
-SELECT id, quotation_id, product_id, description, quantity, uom,
-       unit_price, discount_percent, discount_amount, tax_percent,
-       tax_amount, line_total, notes, line_order, created_at, updated_at
-FROM quotation_lines
-WHERE quotation_id = $1
-ORDER BY line_order, id;
+SELECT l.id, l.quotation_id, l.product_id, l.description, l.quantity, l.uom,
+       l.unit_price, l.discount_percent, l.discount_amount, l.tax_percent,
+       l.tax_amount, l.line_total, l.notes, l.line_order, l.created_at, l.updated_at,
+       p.sku AS product_sku, p.name AS product_name
+FROM quotation_lines l JOIN products p ON p.id = l.product_id
+WHERE l.quotation_id = $1
+ORDER BY l.line_order, l.id;
 
 -- name: UpdateQuotationStatus :execrows
 UPDATE quotations SET 
@@ -143,13 +144,33 @@ INSERT INTO sales_order_lines (
 RETURNING id;
 
 -- name: GetSalesOrderLines :many
-SELECT id, sales_order_id, product_id, description, quantity,
-       quantity_delivered, quantity_invoiced, uom, unit_price,
-       discount_percent, discount_amount, tax_percent, tax_amount,
-       line_total, notes, line_order, fulfillment_warehouse_id, created_at, updated_at
-FROM sales_order_lines
-WHERE sales_order_id = $1
-ORDER BY line_order, id;
+SELECT l.id, l.sales_order_id, l.product_id, l.description, l.quantity,
+       l.quantity_delivered, l.quantity_invoiced, l.uom, l.unit_price,
+       l.discount_percent, l.discount_amount, l.tax_percent, l.tax_amount,
+       l.line_total, l.notes, l.line_order, l.fulfillment_warehouse_id, l.created_at, l.updated_at,
+       p.sku AS product_sku, p.name AS product_name, COALESCE(w.name, '')::text AS warehouse_name
+FROM sales_order_lines l JOIN products p ON p.id = l.product_id LEFT JOIN warehouses w ON w.id = l.fulfillment_warehouse_id
+WHERE l.sales_order_id = $1
+ORDER BY l.line_order, l.id;
+
+-- name: CustomerCreditTerms :one
+-- What a customer may owe their company, and whether they still buy.
+SELECT c.is_active, c.credit_limit::text AS credit_limit, m.base_currency::text AS currency
+FROM customers c JOIN companies m ON m.id = c.company_id
+WHERE c.id = @customer_id AND c.company_id = @company_id;
+
+-- name: LockCustomerCredit :exec
+-- Orders of a customer are confirmed one after the other, so that each counts those before.
+SELECT 1 FROM customers WHERE id = @customer_id AND company_id = @company_id FOR NO KEY UPDATE;
+
+-- name: OrdersNotInvoiced :many
+-- What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or the
+-- delivery that belongs to it.
+SELECT o.currency::text AS currency, SUM(GREATEST(o.total_amount - COALESCE((SELECT SUM(i.total) FROM ar_invoices i LEFT JOIN delivery_orders d ON d.id = i.delivery_order_id
+    WHERE i.status IN ('POSTED', 'PAID') AND (i.so_id = o.id OR i.so_id IS NULL AND d.sales_order_id = o.id)), 0), 0))::numeric(18,2)::text AS amount
+FROM sales_orders o
+WHERE o.company_id = @company_id AND o.customer_id = @customer_id AND o.id <> @except_order AND o.status NOT IN ('DRAFT', 'CANCELLED')
+GROUP BY o.currency ORDER BY o.currency;
 
 -- name: UpdateSalesOrderStatus :execrows
 UPDATE sales_orders SET 

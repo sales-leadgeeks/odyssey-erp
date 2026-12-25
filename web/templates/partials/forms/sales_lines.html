@@ -1,0 +1,32 @@
+{{/* A line of a quotation or an order. The argument has Line, Rates and, for an order, Warehouses. */}}
+{{ define "partials/forms/sales_line.html" }}
+<tr data-line>
+    <td class="table__wide"><input class="form-input" name="product" list="product-choices" required aria-label="Produk / Product" placeholder="Kode atau nama / Code or name" value="{{ .Line.Product }}"><input type="hidden" name="line_description" value="{{ .Line.Description }}"></td>
+    {{ if .Warehouses }}{{ $warehouse := .Line.Warehouse }}<td><select class="form-select" name="fulfillment_warehouse_id" required aria-label="Dari gudang / From warehouse"><option value="">—</option>{{ range .Warehouses }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $warehouse }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></td>{{ end }}
+    <td><input class="form-input" name="quantity" inputmode="decimal" required aria-label="Jumlah / Quantity" value="{{ .Line.Quantity }}"></td>
+    <td><input class="form-input" name="unit_price" inputmode="decimal" aria-label="Harga satuan / Unit price" placeholder="Harga produk / Product price" value="{{ .Line.Price }}"></td>
+    <td><input class="form-input" name="discount_percent" inputmode="decimal" aria-label="Diskon dalam persen / Discount in per cent" value="{{ .Line.Discount }}"></td>
+    {{ $rate := .Line.Tax }}{{ $known := eq $rate "product" "0" "" }}<td><select class="form-select" name="tax_percent" aria-label="Pajak / Tax"><option data-bilingual value="product">Sesuai produk / As the product</option><option data-bilingual value="0"{{ if eq $rate "0" "" }} selected{{ end }}>Tanpa pajak / No tax</option>{{ range .Rates }}{{ if ne .Rate "0" }}<option value="{{ .Rate }}"{{ if eq .Rate $rate }}{{ $known = true }} selected{{ end }}>{{ .Names }} ({{ .Rate }}%)</option>{{ end }}{{ end }}{{ if not $known }}<option value="{{ $rate }}" selected>{{ $rate }}%</option>{{ end }}</select></td>
+    <td><input class="form-input" name="line_note" maxlength="500" aria-label="Catatan baris / Note of the line" value="{{ .Line.Note }}"></td>
+    <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>
+</tr>
+{{ end }}
+
+{{/* The lines of a quotation or an order. The argument has Lines, Blank, Products, Rates, Base and, for an order, Warehouses. */}}
+{{ define "partials/forms/sales_lines.html" }}
+{{ $rates := .Rates }}{{ $warehouses := .Warehouses }}
+<input type="hidden" name="lines" value="1">
+<div data-lines>
+    <div class="table-wrap">
+        <table class="table">
+            <caption class="sr-only">Barang dan harga / Goods and prices</caption>
+            <thead><tr><th scope="col">Produk / Product</th>{{ if $warehouses }}<th scope="col">Dari gudang / From warehouse</th>{{ end }}<th scope="col">Jumlah / Quantity</th><th scope="col">Harga satuan / Unit price</th><th scope="col">Diskon (%) / Discount (%)</th><th scope="col">Pajak / Tax</th><th scope="col">Catatan / Note</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+            <tbody data-lines-body>{{ range .Lines }}{{ template "partials/forms/sales_line.html" (dict "Line" . "Rates" $rates "Warehouses" $warehouses) }}{{ end }}</tbody>
+        </table>
+    </div>
+    <template data-line-template>{{ template "partials/forms/sales_line.html" (dict "Line" .Blank "Rates" $rates "Warehouses" $warehouses) }}</template>
+    <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
+</div>
+<datalist id="product-choices">{{ range .Products }}<option value="{{ .Label }}">{{ plainNumber .Price }} / {{ .Unit }}</option>{{ end }}</datalist>
+<p class="mt-4 text-muted">Harga yang dikosongkan diambil dari produk, dalam mata uang perusahaan. / A price that is left out is that of the product, in the currency of the company.</p>
+{{ end }}

@@ -651,6 +651,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	procurementHandler.SetScorecardService(procurement.NewScorecardService(dbpool))
 
 	salesService := sales.NewService(dbpool)
+	salesService.Orders.SetRates(rates)
 	salesHandler := sales.NewHandler(logger, salesService, templates, csrfManager, sessionManager, rbacMiddleware, jobClient.AsynqClient())
 	crmService := crm.NewService(crm.NewRepository(dbpool), salesService.Customers, salesService.Quotations, crm.NewNotificationAdapter(notificationDispatcher))
 	crmHandler := crm.NewHandler(logger, crmService, templates, csrfManager, rbacMiddleware)

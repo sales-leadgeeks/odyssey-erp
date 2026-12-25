@@ -165,6 +165,31 @@ func (q *Queries) CreateSalesOrder(ctx context.Context, arg CreateSalesOrderPara
 	return id, err
 }
 
+const customerCreditTerms = `-- name: CustomerCreditTerms :one
+SELECT c.is_active, c.credit_limit::text AS credit_limit, m.base_currency::text AS currency
+FROM customers c JOIN companies m ON m.id = c.company_id
+WHERE c.id = $1 AND c.company_id = $2
+`
+
+type CustomerCreditTermsParams struct {
+	CustomerID int64 `json:"customer_id"`
+	CompanyID  int64 `json:"company_id"`
+}
+
+type CustomerCreditTermsRow struct {
+	IsActive    bool   `json:"is_active"`
+	CreditLimit string `json:"credit_limit"`
+	Currency    string `json:"currency"`
+}
+
+// What a customer may owe their company, and whether they still buy.
+func (q *Queries) CustomerCreditTerms(ctx context.Context, arg CustomerCreditTermsParams) (CustomerCreditTermsRow, error) {
+	row := q.db.QueryRow(ctx, customerCreditTerms, arg.CustomerID, arg.CompanyID)
+	var i CustomerCreditTermsRow
+	err := row.Scan(&i.IsActive, &i.CreditLimit, &i.Currency)
+	return i, err
+}
+
 const deleteQuotationLines = `-- name: DeleteQuotationLines :exec
 DELETE FROM quotation_lines WHERE quotation_id = $1
 `
@@ -424,23 +449,45 @@ func (q *Queries) GetQuotationByDocNumber(ctx context.Context, arg GetQuotationB
 }
 
 const getQuotationLines = `-- name: GetQuotationLines :many
-SELECT id, quotation_id, product_id, description, quantity, uom,
-       unit_price, discount_percent, discount_amount, tax_percent,
-       tax_amount, line_total, notes, line_order, created_at, updated_at
-FROM quotation_lines
-WHERE quotation_id = $1
-ORDER BY line_order, id
+SELECT l.id, l.quotation_id, l.product_id, l.description, l.quantity, l.uom,
+       l.unit_price, l.discount_percent, l.discount_amount, l.tax_percent,
+       l.tax_amount, l.line_total, l.notes, l.line_order, l.created_at, l.updated_at,
+       p.sku AS product_sku, p.name AS product_name
+FROM quotation_lines l JOIN products p ON p.id = l.product_id
+WHERE l.quotation_id = $1
+ORDER BY l.line_order, l.id
 `
 
-func (q *Queries) GetQuotationLines(ctx context.Context, quotationID int64) ([]QuotationLine, error) {
+type GetQuotationLinesRow struct {
+	ID              int64              `json:"id"`
+	QuotationID     int64              `json:"quotation_id"`
+	ProductID       int64              `json:"product_id"`
+	Description     pgtype.Text        `json:"description"`
+	Quantity        pgtype.Numeric     `json:"quantity"`
+	Uom             string             `json:"uom"`
+	UnitPrice       pgtype.Numeric     `json:"unit_price"`
+	DiscountPercent pgtype.Numeric     `json:"discount_percent"`
+	DiscountAmount  pgtype.Numeric     `json:"discount_amount"`
+	TaxPercent      pgtype.Numeric     `json:"tax_percent"`
+	TaxAmount       pgtype.Numeric     `json:"tax_amount"`
+	LineTotal       pgtype.Numeric     `json:"line_total"`
+	Notes           pgtype.Text        `json:"notes"`
+	LineOrder       int32              `json:"line_order"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	ProductSku      string             `json:"product_sku"`
+	ProductName     string             `json:"product_name"`
+}
+
+func (q *Queries) GetQuotationLines(ctx context.Context, quotationID int64) ([]GetQuotationLinesRow, error) {
 	rows, err := q.db.Query(ctx, getQuotationLines, quotationID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []QuotationLine
+	var items []GetQuotationLinesRow
 	for rows.Next() {
-		var i QuotationLine
+		var i GetQuotationLinesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.QuotationID,
@@ -458,6 +505,8 @@ func (q *Queries) GetQuotationLines(ctx context.Context, quotationID int64) ([]Q
 			&i.LineOrder,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ProductSku,
+			&i.ProductName,
 		); err != nil {
 			return nil, err
 		}
@@ -560,13 +609,14 @@ func (q *Queries) GetSalesOrderByDocNumber(ctx context.Context, arg GetSalesOrde
 }
 
 const getSalesOrderLines = `-- name: GetSalesOrderLines :many
-SELECT id, sales_order_id, product_id, description, quantity,
-       quantity_delivered, quantity_invoiced, uom, unit_price,
-       discount_percent, discount_amount, tax_percent, tax_amount,
-       line_total, notes, line_order, fulfillment_warehouse_id, created_at, updated_at
-FROM sales_order_lines
-WHERE sales_order_id = $1
-ORDER BY line_order, id
+SELECT l.id, l.sales_order_id, l.product_id, l.description, l.quantity,
+       l.quantity_delivered, l.quantity_invoiced, l.uom, l.unit_price,
+       l.discount_percent, l.discount_amount, l.tax_percent, l.tax_amount,
+       l.line_total, l.notes, l.line_order, l.fulfillment_warehouse_id, l.created_at, l.updated_at,
+       p.sku AS product_sku, p.name AS product_name, COALESCE(w.name, '')::text AS warehouse_name
+FROM sales_order_lines l JOIN products p ON p.id = l.product_id LEFT JOIN warehouses w ON w.id = l.fulfillment_warehouse_id
+WHERE l.sales_order_id = $1
+ORDER BY l.line_order, l.id
 `
 
 type GetSalesOrderLinesRow struct {
@@ -589,6 +639,9 @@ type GetSalesOrderLinesRow struct {
 	FulfillmentWarehouseID pgtype.Int8        `json:"fulfillment_warehouse_id"`
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	ProductSku             string             `json:"product_sku"`
+	ProductName            string             `json:"product_name"`
+	WarehouseName          string             `json:"warehouse_name"`
 }
 
 func (q *Queries) GetSalesOrderLines(ctx context.Context, salesOrderID int64) ([]GetSalesOrderLinesRow, error) {
@@ -620,6 +673,9 @@ func (q *Queries) GetSalesOrderLines(ctx context.Context, salesOrderID int64) ([
 			&i.FulfillmentWarehouseID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ProductSku,
+			&i.ProductName,
+			&i.WarehouseName,
 		); err != nil {
 			return nil, err
 		}
@@ -730,6 +786,21 @@ func (q *Queries) InsertSalesOrderLine(ctx context.Context, arg InsertSalesOrder
 	return id, err
 }
 
+const lockCustomerCredit = `-- name: LockCustomerCredit :exec
+SELECT 1 FROM customers WHERE id = $1 AND company_id = $2 FOR NO KEY UPDATE
+`
+
+type LockCustomerCreditParams struct {
+	CustomerID int64 `json:"customer_id"`
+	CompanyID  int64 `json:"company_id"`
+}
+
+// Orders of a customer are confirmed one after the other, so that each counts those before.
+func (q *Queries) LockCustomerCredit(ctx context.Context, arg LockCustomerCreditParams) error {
+	_, err := q.db.Exec(ctx, lockCustomerCredit, arg.CustomerID, arg.CompanyID)
+	return err
+}
+
 const lockSalesOrderLines = `-- name: LockSalesOrderLines :many
 SELECT id FROM sales_order_lines WHERE sales_order_id = $1 ORDER BY id FOR UPDATE
 `
@@ -750,6 +821,47 @@ func (q *Queries) LockSalesOrderLines(ctx context.Context, salesOrderID int64) (
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ordersNotInvoiced = `-- name: OrdersNotInvoiced :many
+SELECT o.currency::text AS currency, SUM(GREATEST(o.total_amount - COALESCE((SELECT SUM(i.total) FROM ar_invoices i LEFT JOIN delivery_orders d ON d.id = i.delivery_order_id
+    WHERE i.status IN ('POSTED', 'PAID') AND (i.so_id = o.id OR i.so_id IS NULL AND d.sales_order_id = o.id)), 0), 0))::numeric(18,2)::text AS amount
+FROM sales_orders o
+WHERE o.company_id = $1 AND o.customer_id = $2 AND o.id <> $3 AND o.status NOT IN ('DRAFT', 'CANCELLED')
+GROUP BY o.currency ORDER BY o.currency
+`
+
+type OrdersNotInvoicedParams struct {
+	CompanyID   int64 `json:"company_id"`
+	CustomerID  int64 `json:"customer_id"`
+	ExceptOrder int64 `json:"except_order"`
+}
+
+type OrdersNotInvoicedRow struct {
+	Currency string `json:"currency"`
+	Amount   string `json:"amount"`
+}
+
+// What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or the
+// delivery that belongs to it.
+func (q *Queries) OrdersNotInvoiced(ctx context.Context, arg OrdersNotInvoicedParams) ([]OrdersNotInvoicedRow, error) {
+	rows, err := q.db.Query(ctx, ordersNotInvoiced, arg.CompanyID, arg.CustomerID, arg.ExceptOrder)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OrdersNotInvoicedRow
+	for rows.Next() {
+		var i OrdersNotInvoicedRow
+		if err := rows.Scan(&i.Currency, &i.Amount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
