@@ -183,7 +183,7 @@ type apCase struct {
 func apCases(fix apFixture) []apCase {
 	return []apCase{
 		{name: "missing mapping", supplierID: fix.supplierWithoutPolicy, qty: 1, wantRuns: 0, wantExceptions: 1, wantExcType: "MISSING_MAPPING", wantStatus: "DRAFT"},
-		{name: "quantity mismatch", supplierID: fix.supplierWithPolicy, withPO: true, qty: 5, wantRuns: 1, wantExceptions: 1, wantExcType: "MISMATCH", wantStatus: "DRAFT"},
+		{name: "quantity mismatch", supplierID: fix.supplierWithPolicy, withPO: true, qty: 12, wantRuns: 1, wantExceptions: 1, wantExcType: "MISMATCH", wantStatus: "DRAFT"},
 		{name: "matched auto-post", supplierID: fix.supplierWithPolicy, withPO: true, qty: 10, wantRuns: 1, wantExceptions: 0, wantStatus: "POSTED"},
 	}
 }

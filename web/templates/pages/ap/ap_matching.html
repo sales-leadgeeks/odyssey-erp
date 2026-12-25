@@ -1,0 +1,138 @@
+{{ define "pages/ap/ap_matching.html" }}
+{{ template "layouts/base.html" . }}
+{{ end }}
+
+{{ define "title" }}Pencocokan faktur / Invoice matching{{ end }}
+
+{{ define "content" }}
+{{ $m := .Data.Matching }}{{ $inv := $m.Invoice }}{{ $draft := eq (printf "%s" $inv.Status) "DRAFT" }}{{ $edit := and $draft .Data.Edits }}{{ $typed := .Data.Typed }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <div class="flex items-center gap-3"><h1 class="page-title">Pencocokan faktur / Invoice matching</h1>{{ template "partials/ui/status_badge.html" $inv.Status }}</div>
+            <p class="page-subtitle"><span>{{ $inv.Number }}</span> · <span>{{ $inv.SupplierName }}</span></p>
+        </div>
+        <div class="page-header__actions">
+            <a href="/finance/ap/invoices/{{ $inv.ID }}" class="btn btn--secondary">Faktur / Invoice</a>
+            {{ if and $draft .Data.Posts $m.Run (not $m.Moved) }}{{ if or $m.Accepted (ne $m.Run.Status "EXCEPTION") }}
+            <form method="post" action="/finance/ap/invoices/{{ $inv.ID }}/post" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <button type="submit" class="btn btn--primary">Posting / Post</button>
+            </form>
+            {{ end }}{{ end }}
+        </div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+
+        <section class="card mb-6" aria-labelledby="result-title">
+            <div class="card__body">
+                <h2 class="card__title" id="result-title">Hasil / Result</h2>
+                {{ if not $m.Run }}
+                <p>Faktur ini belum dicocokkan. Mungkin belum ada kebijakan untuk pemasok ini. / This invoice has not been matched. There may be no policy for this supplier yet. <a href="/finance/ap/matching-policies">Kebijakan / Policies</a></p>
+                {{ else }}
+                <p>
+                    {{ if eq $m.Run.Status "MATCHED" }}<strong>Cocok dengan pesanan dan penerimaan / It agrees with the order and the receipts</strong>
+                    {{ else if eq $m.Run.Status "WITHIN_TOLERANCE" }}<strong>Selisih dalam toleransi / The differences are within the tolerance</strong>
+                    {{ else if $m.Accepted }}<strong>Ada selisih, dan sudah diterima / It differs, and the differences were accepted</strong>
+                    {{ else }}<strong>Ada selisih yang harus diputuskan / It differs, and somebody has to decide</strong>{{ end }}
+                </p>
+                {{ if $m.Moved }}<p class="alert alert--danger" role="status">Pesanan berubah sejak pencocokan ini; cocokkan lagi. / The order has changed since this matching; match it again.</p>{{ end }}
+                {{ range $m.Run.Why }}<p>{{ . }}</p>{{ end }}
+                {{ end }}
+            </div>
+        </section>
+
+        <form method="post" action="/finance/ap/matching/{{ $inv.ID }}" class="card mb-6">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <div class="card__body">
+                <h2 class="card__title">Yang ditagih pemasok / What the supplier billed</h2>
+                <div class="form-grid mb-6">
+                    <div class="form-group">
+                        <label class="form-label" for="document_number">Nomor faktur pemasok / Invoice number of the supplier</label>
+                        <input class="form-input" id="document_number" name="document_number" maxlength="100" value="{{ with index $typed "document_number" }}{{ index . 0 }}{{ else }}{{ deref $inv.SupplierDocumentNumber }}{{ end }}" {{ if not $edit }}disabled{{ end }}>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="due_date">Jatuh tempo / Due</label>
+                        <input class="form-input" type="date" id="due_date" name="due_date" value="{{ with index $typed "due_date" }}{{ index . 0 }}{{ else }}{{ formatDateInput $inv.DueAt }}{{ end }}" {{ if not $edit }}disabled{{ end }}>
+                    </div>
+                </div>
+            </div>
+            <div class="table-wrap">
+                <table class="table">
+                    <caption class="sr-only">Baris faktur dibandingkan dengan pesanan / Lines of the invoice compared with the order</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Produk / Product</th>
+                            <th scope="col" class="numeric-right">Dipesan / Ordered</th>
+                            <th scope="col" class="numeric-right">Diterima / Received</th>
+                            <th scope="col" class="numeric-right">Ditagih sebelumnya / Billed before</th>
+                            <th scope="col">Ditagih sekarang / Billed now</th>
+                            <th scope="col">Harga / Price</th>
+                            <th scope="col">Pajak % / Tax %</th>
+                            <th scope="col">Selisih / Difference</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {{ range $m.Lines }}{{ $line := . }}
+                        <tr>
+                            <td>{{ .Description }}<input type="hidden" name="line_id" value="{{ .ID }}"></td>
+                            {{ with .Result }}
+                            <td class="numeric-right">{{ if .POQty }}{{ formatQuantity .POQty }}{{ else }}—{{ end }}</td>
+                            <td class="numeric-right">{{ if .GRNQty }}{{ formatQuantity .GRNQty }}{{ else }}—{{ end }}</td>
+                            <td class="numeric-right">{{ if .PriorQty }}{{ formatQuantity .PriorQty }}{{ else }}—{{ end }}</td>
+                            {{ else }}<td class="numeric-right">—</td><td class="numeric-right">—</td><td class="numeric-right">—</td>{{ end }}
+                            {{ if $edit }}
+                            <td><input class="form-input form-input--sm" name="quantity:{{ .ID }}" inputmode="decimal" required aria-label="Jumlah / Quantity" value="{{ with index $typed (printf "quantity:%d" .ID) }}{{ index . 0 }}{{ else }}{{ plainNumber .Quantity }}{{ end }}"></td>
+                            <td><input class="form-input form-input--sm" name="unit_price:{{ .ID }}" inputmode="decimal" required aria-label="Harga satuan / Unit price" value="{{ with index $typed (printf "unit_price:%d" .ID) }}{{ index . 0 }}{{ else }}{{ plainNumber .UnitPrice }}{{ end }}">{{ with .Result }}{{ if .POPrice }}<br><small class="text-muted"><span>Pesanan / Order</span> <span>{{ formatQuantity .POPrice }}</span></small>{{ end }}{{ end }}</td>
+                            <td><input class="form-input form-input--sm" name="tax_pct:{{ .ID }}" inputmode="decimal" required aria-label="Tarif pajak / Tax rate" value="{{ with index $typed (printf "tax_pct:%d" .ID) }}{{ index . 0 }}{{ else }}{{ plainNumber .TaxPct }}{{ end }}">{{ with .Result }}{{ if .POTaxPct }}<br><small class="text-muted"><span>Pesanan / Order</span> <span>{{ formatQuantity .POTaxPct }}</span></small>{{ end }}{{ end }}</td>
+                            {{ else }}
+                            <td class="numeric-right">{{ formatQuantity .Quantity }}</td><td class="numeric-right">{{ formatQuantity .UnitPrice }}</td><td class="numeric-right">{{ formatQuantity .TaxPct }}</td>
+                            {{ end }}
+                            <td>{{ with .Result }}{{ range .Why }}<div>{{ . }}</div>{{ end }}{{ if eq .Status "WITHIN_TOLERANCE" }}<div>Dalam toleransi / Within the tolerance</div>{{ end }}{{ end }}</td>
+                        </tr>
+                        {{ end }}
+                    </tbody>
+                    <tfoot>
+                        <tr><td colspan="7" class="text-right">Tanpa pajak / Without tax</td><td class="numeric-right">{{ formatCurrency $inv.Currency $inv.Subtotal }}</td></tr>
+                        <tr><td colspan="7" class="text-right">Pajak / Tax</td><td class="numeric-right">{{ formatCurrency $inv.Currency $inv.TaxAmount }}</td></tr>
+                        <tr><td colspan="7" class="text-right"><strong>Total</strong></td><td class="numeric-right"><strong>{{ formatCurrency $inv.Currency $inv.Total }}</strong></td></tr>
+                    </tfoot>
+                </table>
+            </div>
+            {{ if $edit }}<div class="card__body mt-6"><button type="submit" class="btn btn--primary">Simpan dan cocokkan / Save and match</button></div>{{ end }}
+        </form>
+
+        {{ if $m.Exceptions }}
+        <section class="card mb-6" aria-labelledby="decisions-title">
+            <div class="card__body"><h2 class="card__title" id="decisions-title">Keputusan / Decisions</h2></div>
+            <div class="table-wrap">
+                <table class="table" aria-labelledby="decisions-title">
+                    <thead><tr><th scope="col">Sejak / Since</th><th scope="col">Alasan / Reason</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                    <tbody>
+                        {{ range $m.Exceptions }}
+                        <tr>
+                            <td>{{ formatDate .CreatedAt }}</td>
+                            <td>{{ .Reason }}{{ range .Comments }}<br><small>{{ . }}</small>{{ end }}</td>
+                            <td>{{ template "partials/ui/status_badge.html" .Status }}</td>
+                            <td>
+                                {{ if and $.Data.Resolves (or (eq .Status "OPEN") (eq .Status "IN_REVIEW")) }}
+                                <form method="post" action="/finance/ap/exceptions/{{ .ID }}/resolve" class="inline-form">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                    <input type="hidden" name="invoice_id" value="{{ $inv.ID }}">
+                                    <input class="form-input form-input--sm" name="comment" required maxlength="2000" aria-label="Alasan / Reason" placeholder="Alasan / Reason">
+                                    <button type="submit" name="resolution" value="RESOLVED" class="btn btn--primary btn--sm">Terima / Accept</button>
+                                    <button type="submit" name="resolution" value="REJECTED" class="btn btn--danger btn--sm">Tolak / Reject</button>
+                                </form>
+                                {{ end }}
+                            </td>
+                        </tr>
+                        {{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

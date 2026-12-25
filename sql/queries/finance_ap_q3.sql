@@ -184,7 +184,7 @@ SELECT
     reasons, action_recommended, run_at, run_by
 FROM ap_matching_runs
 WHERE ap_invoice_id = $1
-ORDER BY run_at DESC
+ORDER BY run_at DESC, id DESC
 LIMIT 1;
 
 -- name: APExceptionExists :one
@@ -197,3 +197,7 @@ SELECT EXISTS (
       AND ap_matching_run_id IS NOT DISTINCT FROM sqlc.narg(ap_matching_run_id)::BIGINT
       AND exception_type = sqlc.arg(exception_type)::TEXT
 ) AS exists;
+
+-- name: RunIsAccepted :one
+-- Whether somebody has accepted every difference that a run found.
+SELECT COALESCE(BOOL_AND(status = 'RESOLVED'), FALSE)::bool FROM ap_exceptions WHERE ap_matching_run_id = $1::bigint;

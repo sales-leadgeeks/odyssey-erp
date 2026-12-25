@@ -82,23 +82,6 @@ type APInvoiceWithDetails struct {
 	Balance      float64
 }
 
-// POLineProgress contains the purchase-order quantities needed by invoice
-// matching. It intentionally uses domain-level numeric values rather than
-// generated SQLC/pgtype representations.
-type POLineProgress struct {
-	POLineID       int64
-	POID           int64
-	ProductID      int64
-	OrderedQty     float64
-	UnitPrice      float64
-	OrderedAmount  float64
-	ReceivedQty    float64
-	InvoicedQty    float64
-	InvoicedAmount float64
-	InvoicedTax    float64
-	PaidAmount     float64
-}
-
 // APPayment model.
 type APPayment struct {
 	ID             int64
@@ -282,6 +265,11 @@ type MatchingPolicy struct {
 	TaxTolerancePct     float64
 	FreightTolerancePct float64
 	TotalToleranceAmt   float64
+	RequireReceipt      bool // goods have to have arrived
+	AutoPost            bool // what matches is posted without anybody looking at it
+	EffectiveFrom       time.Time
+	EffectiveTo         *time.Time
+	SupplierName        string // in lists
 }
 
 // MatchingRun represents a match execution result.
@@ -295,6 +283,8 @@ type MatchingRun struct {
 	GRNTotal          *float64
 	Reasons           []string
 	ActionRecommended string
+	RunBy             *int64
+	RunAt             time.Time
 	Lines             []MatchingRunLine
 }
 
@@ -310,6 +300,9 @@ type MatchingRunLine struct {
 	POQty           *float64
 	POPrice         *float64
 	GRNQty          *float64
+	PriorQty        *float64 // billed before, for the same product of the order
+	InvoiceTaxPct   float64
+	POTaxPct        *float64
 	Status          string // MATCHED, WITHIN_TOLERANCE, EXCEPTION
 	Reasons         []string
 }

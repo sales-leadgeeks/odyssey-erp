@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 )
 
@@ -113,19 +112,19 @@ func (s *Service) PostAPDebitNote(ctx context.Context, input PostAPDebitNoteInpu
 	if invoice.Status != APStatusPosted && invoice.Status != APStatusPaid {
 		return ErrInvalidStatus
 	}
-	value := note.Total
-	if base, err := fx.ParseDecimal(invoice.BaseAmount.String()); err == nil && !base.IsZero() {
-		part, err := fx.FromLegacyFloat(note.Total, 2)
-		if err != nil {
-			return err
-		}
-		total, err := fx.FromLegacyFloat(invoice.Total, 2)
-		if err != nil {
-			return err
-		}
-		value = fx.Share(part, total, base).Float64()
+	base := moneyFloat(invoice.BaseAmount)
+	if base == 0 {
+		base = invoice.Total // an invoice of an earlier release
 	}
-	evt := procurement.DebitNotePostedEvent{ID: note.ID, Number: note.Number, SupplierID: note.SupplierID, APInvoiceID: invoice.ID, BaseAmount: value, PostedAt: time.Now(), PostedBy: input.PostedBy}
+	value, err := baseShare(note.Total, invoice.Total, base)
+	if err != nil {
+		return err
+	}
+	taxValue, err := baseShare(note.TaxAmount, invoice.Total, base)
+	if err != nil {
+		return err
+	}
+	evt := procurement.DebitNotePostedEvent{ID: note.ID, Number: note.Number, SupplierID: note.SupplierID, APInvoiceID: invoice.ID, BaseAmount: value, BaseTax: taxValue, PostedAt: time.Now(), PostedBy: input.PostedBy}
 	if invoice.GRNID != nil {
 		evt.GRNID = *invoice.GRNID
 	}

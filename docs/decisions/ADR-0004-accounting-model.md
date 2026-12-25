@@ -29,7 +29,7 @@ Constraints include:
   vice validates balancing and period checks before commit.
 * **Source Linkage** – Maintain `source_links` table with unique `(module, ref_id)` constraint to guarantee idempotent posting and
   allow traceability from journals to originating document and vice versa.
-* **Account Mapping** – `account_mappings` table provides configurable mapping keys (e.g., `grn.inventory`, `ap.invoice.tax`). Map
+* **Account Mapping** – `account_mappings` table provides configurable mapping keys (e.g., `grn.inventory`, `ap.invoice.tax_input`). Map
   ping is required for automated postings. Integrations resolve mappings before creating journal payloads.
 * **Reporting Structures** – Superseded: the reports read the journal lines, and `gl_balances` is gone since migration 000177, for nothing read or refreshed it. P&L and Balance Sheet derive from structure tables backed by CSV seed (Phase 4.2 introduces baseline templates that can be extended per company policy).
 * **Audit Trail** – Reuse central `audit_logs` table, capturing posting, void, reversal, period close/lock, and override events with metadata (source IDs, actor IDs, diffs). Services emit logs within the same transaction to guarantee alignment. Phase 4.2 finalises the required fields (`action`, `entity`, `entity_id`, `meta`, `occurred_at`) and standardises JSON payload keys.

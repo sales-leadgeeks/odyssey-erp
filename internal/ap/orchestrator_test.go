@@ -31,7 +31,12 @@ type orchestratorFakeRepo struct {
 }
 
 func newOrchestratorFakeRepo() *orchestratorFakeRepo {
-	return &orchestratorFakeRepo{memoryAPRepo: newMemoryAPRepo()}
+	repo := &orchestratorFakeRepo{memoryAPRepo: newMemoryAPRepo()}
+	// What invoice 1 bills has come.
+	orderLine := int64(5)
+	repo.lines[1] = []APInvoiceLine{{ID: 1, POLineID: &orderLine, ProductID: 7, Quantity: 2, UnitPrice: 50}}
+	repo.facts = map[int64]map[int64]OrderFact{4: {5: orderFact(5, 7, "50", "0", "2", "2", "0")}}
+	return repo
 }
 
 func (f *orchestratorFakeRepo) AcquireProcessingLock(context.Context, int64) (func(), bool, error) {
@@ -240,7 +245,7 @@ func TestOrchestrator_ProcessInvoice(t *testing.T) {
 		{
 			name: "existing matched run posts without new run",
 			setup: func(f *orchestratorFakeRepo) {
-				f.runs = []MatchingRun{{ID: 9, APInvoiceID: invoiceID, Status: "MATCHED"}}
+				f.runs = []MatchingRun{{ID: 9, APInvoiceID: invoiceID, Status: "MATCHED", ActionRecommended: "AUTO_POST"}}
 			},
 			createdBy:    123,
 			wantRuns:     1,
@@ -251,7 +256,7 @@ func TestOrchestrator_ProcessInvoice(t *testing.T) {
 			name: "post failure with existing closed period exception creates nothing",
 			setup: func(f *orchestratorFakeRepo) {
 				f.postErr = closedPeriod
-				f.runs = []MatchingRun{{ID: 9, APInvoiceID: invoiceID, Status: "MATCHED"}}
+				f.runs = []MatchingRun{{ID: 9, APInvoiceID: invoiceID, Status: "MATCHED", ActionRecommended: "AUTO_POST"}}
 				f.exceptions = []APException{{APInvoiceID: invoiceID, APMatchingRunID: int64Ptr(9), ExceptionType: "CLOSED_PERIOD", Status: "OPEN"}}
 			},
 			createdBy:      123,
@@ -269,7 +274,7 @@ func TestOrchestrator_ProcessInvoice(t *testing.T) {
 			name: "fresh invoice with variance creates one run and one exception",
 			setup: func(f *orchestratorFakeRepo) {
 				inv := f.invoices[invoiceID]
-				inv.Total = 100
+				inv.Total = 101
 				f.invoices[invoiceID] = inv
 			},
 			createdBy:      123,
@@ -297,7 +302,7 @@ func TestOrchestrator_ProcessInvoice(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			f := newOrchestratorFakeRepo()
-			f.invoices[invoiceID] = APInvoice{ID: invoiceID, CompanyID: &testCompany, Status: APStatusDraft, CreatedBy: 123}
+			f.invoices[invoiceID] = APInvoice{ID: invoiceID, CompanyID: &testCompany, POID: int64Ptr(4), Total: 100, Status: APStatusDraft, CreatedBy: 123}
 			if tc.setup != nil {
 				tc.setup(f)
 			}
@@ -350,15 +355,15 @@ func TestOrchestrator_ProcessInvoiceRedeliveryIsIdempotent(t *testing.T) {
 		wantPosts      int
 	}{
 		{name: "missing mapping", noPolicy: true, wantRuns: 0, wantExceptions: 1},
-		{name: "mismatch", total: 100, wantRuns: 1, wantExceptions: 1},
-		{name: "matched", wantRuns: 1, wantPosts: 1},
+		{name: "mismatch", total: 101, wantRuns: 1, wantExceptions: 1},
+		{name: "matched", total: 100, wantRuns: 1, wantPosts: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			f := newOrchestratorFakeRepo()
 			f.noPolicy = tc.noPolicy
-			f.invoices[1] = APInvoice{ID: 1, CompanyID: &testCompany, Status: APStatusDraft, CreatedBy: 123, Total: tc.total}
+			f.invoices[1] = APInvoice{ID: 1, CompanyID: &testCompany, POID: int64Ptr(4), Status: APStatusDraft, CreatedBy: 123, Total: tc.total}
 			orchestrator := NewOrchestrator(NewMatchingService(f), NewExceptionService(f), NewService(f, nil), f)
 			for i := 0; i < 3; i++ {
 				require.NoError(t, orchestrator.ProcessInvoice(ctx, 1, 123))
@@ -376,7 +381,7 @@ func TestOrchestrator_ProcessInvoiceRedeliveryIsIdempotent(t *testing.T) {
 func TestOrchestrator_ProcessInvoiceBusyIsRetryable(t *testing.T) {
 	ctx := context.Background()
 	f := newOrchestratorFakeRepo()
-	f.invoices[1] = APInvoice{ID: 1, CompanyID: &testCompany, Status: APStatusDraft, CreatedBy: 123}
+	f.invoices[1] = APInvoice{ID: 1, CompanyID: &testCompany, POID: int64Ptr(4), Total: 100, Status: APStatusDraft, CreatedBy: 123}
 	orchestrator := NewOrchestrator(NewMatchingService(f), NewExceptionService(f), NewService(f, nil), f)
 
 	f.lockBusy = true

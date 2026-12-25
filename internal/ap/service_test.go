@@ -20,6 +20,7 @@ import (
 type memoryAPRepo struct {
 	invoices     map[int64]APInvoice
 	lines        map[int64][]APInvoiceLine
+	facts        map[int64]map[int64]OrderFact // by order and its line
 	payments     map[int64]APPayment
 	allocations  map[int64][]APPaymentAllocation
 	debitNotes   map[int64]*APDebitNote
@@ -131,12 +132,20 @@ func (m *memoryAPRepo) UpdateAPInvoiceDuplicateStatus(ctx context.Context, id in
 }
 
 func (m *memoryAPRepo) GetActiveMatchingPolicy(ctx context.Context, companyID, supplierID, categoryID *int64) (*MatchingPolicy, error) {
-	return &MatchingPolicy{ID: 1, Name: "Global"}, nil
+	return &MatchingPolicy{ID: 1, Name: "Global", RequireReceipt: true, AutoPost: true}, nil
 }
 
-func (m *memoryAPRepo) GetPOLineProgressByPO(ctx context.Context, poID int64) (map[int64]*POLineProgress, error) {
-	return make(map[int64]*POLineProgress), nil
+// OrderFacts are those that a test has set: everything came and nothing was billed.
+func (m *memoryAPRepo) OrderFacts(_ context.Context, poID int64) (map[int64]OrderFact, error) {
+	return m.facts[poID], nil
 }
+
+func (m *memoryAPRepo) ListMatchingPolicies(context.Context, int64) ([]MatchingPolicy, error) {
+	return nil, nil
+}
+func (m *memoryAPRepo) SuppliersOf(context.Context, int64) ([]SupplierChoice, error) { return nil, nil }
+func (m *memoryAPRepo) RunIsAccepted(context.Context, int64) (bool, error)           { return false, nil }
+func (m *memoryAPRepo) OrderMovedSince(context.Context, int64) (bool, error)         { return false, nil }
 
 func (m *memoryAPRepo) GetLatestMatchingRun(ctx context.Context, invoiceID int64) (*MatchingRun, error) {
 	return &MatchingRun{Status: "MATCHED"}, nil
@@ -515,8 +524,15 @@ func (t *memoryAPTx) GetActiveMatchingPolicy(ctx context.Context) (MatchingPolic
 	return MatchingPolicy{}, nil
 }
 
-func (t *memoryAPTx) GetPOLineProgressByPO(ctx context.Context, poID int64) (map[int64]float64, error) {
-	return nil, nil
+func (t *memoryAPTx) HoldOrder(context.Context, int64, int64) (bool, error) { return false, nil }
+func (t *memoryAPTx) SaveBill(context.Context, BilledInvoice, int64, map[int64]amounts, amounts) error {
+	return errors.New("not implemented")
+}
+func (t *memoryAPTx) CreateMatchingPolicy(context.Context, PolicyInput) (int64, error) {
+	return 0, errors.New("not implemented")
+}
+func (t *memoryAPTx) EndMatchingPolicy(context.Context, int64, int64, time.Time) (bool, error) {
+	return false, errors.New("not implemented")
 }
 
 func TestService_CreateAPInvoice(t *testing.T) {
@@ -606,6 +622,7 @@ func TestCreateAPInvoiceFromGRN(t *testing.T) {
 		{ID: 220, POID: 22, ProductID: 100, Qty: 2, Price: 50},
 		{ID: 221, POID: 22, ProductID: 101, Qty: 1, Price: 25},
 	}
+	apRepo.facts = map[int64]map[int64]OrderFact{22: {220: orderFact(220, 100, "50", "10", "2", "2", "0"), 221: orderFact(221, 101, "25", "0", "1", "1", "0")}}
 	procSvc := procurement.NewService(nil, procRepo, nil, nil, nil, nil, nil)
 	svc := NewService(apRepo, procSvc)
 
@@ -624,7 +641,7 @@ func TestCreateAPInvoiceFromGRN(t *testing.T) {
 	require.Equal(t, int64(1), *inv.GRNID)
 	require.Equal(t, int64(22), *inv.POID)
 	require.Equal(t, "USD", inv.Currency)
-	require.InDelta(t, 125.0, inv.Total, 0.001)
+	require.InDelta(t, 135.0, inv.Total, 0.001, "with the tax of the order")
 	require.Len(t, apRepo.lines[inv.ID], 2)
 }
 
@@ -710,6 +727,7 @@ func TestCreateAPInvoiceFromPO(t *testing.T) {
 	procRepo.poLines[10] = []procurement.POLine{
 		{ID: 1, ProductID: 500, Qty: 3, Price: 40, Note: "Test line"},
 	}
+	apRepo.facts = map[int64]map[int64]OrderFact{10: {1: orderFact(1, 500, "40", "0", "3", "0", "0")}}
 	procSvc := procurement.NewService(nil, procRepo, nil, nil, nil, nil, nil)
 	svc := NewService(apRepo, procSvc)
 
@@ -727,6 +745,10 @@ func TestCreateAPInvoiceFromPO(t *testing.T) {
 	require.Equal(t, int64(10), *inv.POID)
 	require.Equal(t, "IDR", inv.Currency)
 	require.InDelta(t, 120.0, inv.Total, 0.001)
+
+	apRepo.facts[10][1] = orderFact(1, 500, "40", "0", "3", "3", "3")
+	_, err = svc.CreateAPInvoiceFromPO(ctx, CreateAPInvoiceFromPOInput{CompanyID: testCompany, POID: 10, CreatedBy: 1, Number: "INV-PO-2"})
+	require.ErrorIs(t, err, ErrNothingToInvoice)
 }
 
 func TestRegisterAPPaymentMultiAllocation(t *testing.T) {

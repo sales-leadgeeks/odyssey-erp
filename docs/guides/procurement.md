@@ -29,23 +29,11 @@ Menjamin alur pengadaan PR → PO → GRN → AP berjalan konsisten, terdokument
      memiliki satu nomor serial untuk setiap unit yang diterima.
 
 4. **Buat Invoice AP**
-   - Akses `/procurement/ap/invoices`, masukkan GRN yang sudah diposting dan tanggal jatuh tempo.
-   - Invoice dibuat dalam status `DRAFT`. Gunakan `POST /procurement/ap/invoices/{id}/post` untuk mengubah ke `POSTED`.
-   - GRN harus berasal dari PO. GRN tanpa PO ditolak saat pembuatan invoice
-     ("GRN has no purchase order"); buat GRN dari PO atau invoice dari PO.
-     Invoice `DRAFT` lama dari GRN tanpa PO tidak dapat diposting (status
-     matching bukan `MATCHED`) dan sebaiknya di-void.
-   - Setiap baris invoice ditautkan ke baris PO dengan produk yang sama
-     (`grn_lines` tidak menyimpan `po_line_id`). Jika PO memuat produk yang sama
-     lebih dari sekali, baris PO dengan id terkecil yang dipakai; produk GRN yang
-     tidak ada di PO ditolak.
-   - Matching 3-way dijalankan langsung saat invoice dibuat lewat form, lalu
-     task `ap:invoice_process` diantrekan sebagai retry. Matching memerlukan
-     baris `ap_matching_policies` yang aktif untuk supplier (atau company) ini;
-     tanpa policy, invoice tetap `DRAFT` dengan exception `MISSING_MAPPING`.
-     Jangan membuat policy global (company dan supplier `NULL`) di staging:
-     seeder ISO-004 menolaknya. Pada hasil `MATCHED`, invoice langsung diposting
-     beserta jurnal `PROCUREMENT.AP_INVOICE` dan audit `ap_invoice`.
+   - Buka `/finance/ap/invoices/new`, pilih GRN atau PO beserta nomornya, dan isi tanggal jatuh
+     tempo. Draf mengambil harga dan tarif pajak dari PO. Dari GRN jumlahnya sama dengan yang
+     diterima; dari PO jumlahnya adalah yang belum ditagih.
+   - GRN harus berasal dari PO, dan produknya harus ada di PO itu.
+   - Draf langsung dicocokkan. Lihat [Pencocokan faktur](#pencocokan-faktur).
 
 5. **Catat Pembayaran**
    - Form `/procurement/ap/payments` mencatat pembayaran terhadap invoice.
@@ -93,3 +81,32 @@ Required permissions are `procurement.rfq.view`, `procurement.rfq.manage`, and
 * **Error 403** – pastikan role memiliki permission yang sesuai.
 * **Biaya persediaan tidak sesuai** – periksa cost method produk dan baris GRN untuk unit cost yang salah.
 * **PDF kosong** – pastikan layanan Gotenberg berjalan dan endpoint `/report/ping` mengembalikan status OK.
+
+## Pencocokan faktur
+
+Halaman `/finance/ap/matching/{id}` (tidak ada di profil `v0.10-core`) membandingkan faktur
+pemasok dengan PO dan penerimaannya. Isi nomor, jumlah, harga, dan pajak seperti yang tertulis di
+faktur pemasok, lalu tekan **Simpan dan cocokkan**.
+
+| Yang dibandingkan | Aturan |
+| --- | --- |
+| Jumlah | Per produk dalam satu PO: yang ditagih sebelumnya ditambah yang ditagih sekarang tidak melebihi yang dipesan dan yang diterima. Barang yang dikembalikan tidak dihitung sebagai diterima. Jasa tidak perlu diterima |
+| Harga dan tarif pajak | Sama dengan baris PO. Lebih murah juga selisih |
+| Nilai faktur | Sama dengan jumlah yang ditagih dikali harga dan pajak PO |
+
+Menagih sebagian boleh; faktur berikutnya mengambil sisanya.
+
+**Toleransi** diatur di `/finance/ap/matching-policies` (izin `approvals.policy.admin`), untuk satu
+pemasok atau semua. Kebijakan pemasok didahulukan, lalu yang terakhir mulai berlaku. Kebijakan baru
+menuntut kecocokan tepat, menuntut penerimaan barang, dan tidak memposting sendiri. Tanpa kebijakan
+faktur tidak dapat diposting. Kebijakan yang sudah ada sebelum halaman ini tetap memposting faktur
+yang cocok secara otomatis; akhiri kebijakan itu dan buat yang baru jika tidak dikehendaki.
+
+**Selisih** diputuskan oleh orang lain daripada yang membuat atau mengisi faktur (izin
+`procurement.p2p_exception.resolve`), dengan alasan. Setelah diterima, faktur dapat diposting oleh
+yang berizin `finance.ap.post`. Setelah ditolak, perbaiki faktur dan cocokkan lagi. Setiap
+pencocokan baru memerlukan keputusan baru. Jika faktur lain untuk PO yang sama diposting sementara
+itu, faktur harus dicocokkan lagi sebelum diposting.
+
+**Pajak masukan** dibukukan ke akun `ap.invoice.tax_input`, sisanya ke persediaan, GR/IR, atau beban.
+Tanpa akun itu faktur yang berpajak tidak dapat diposting. Nota debit mengurangi pajak yang sama.

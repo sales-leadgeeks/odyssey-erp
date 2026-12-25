@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/web"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
+	"golang.org/x/text/number"
 )
 
 // stringify renders any value as a string, including named string types whose
@@ -146,6 +148,9 @@ func NewEngine(opts ...Option) (*Engine, error) {
 		"formatDateTime": func(v any) string { return formatMoment(v, "02 Jan 2006 15:04") },
 		"formatTime":     func(v any) string { return formatMoment(v, "15:04") },
 		"formatDecimal":  func(v any) string { return printer.Sprintf("%.2f", numberOf(v)) },
+		// plainNumber is for the value of an input: 1250.5, whatever the language.
+		"plainNumber":    func(v any) string { return strconv.FormatFloat(numberOf(v), 'f', -1, 64) },
+		"formatQuantity": func(v any) string { return printer.Sprint(number.Decimal(numberOf(v), number.MaxFractionDigits(4))) },
 		"formatCurrency": func(currency string, v any) string { return printer.Sprintf("%s %.2f", currency, numberOf(v)) },
 		"toFloat": func(v any) float64 {
 			if n, ok := v.(pgtype.Numeric); ok {

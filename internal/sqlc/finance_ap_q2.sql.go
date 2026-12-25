@@ -13,30 +13,26 @@ import (
 
 const createMatchingPolicy = `-- name: CreateMatchingPolicy :one
 INSERT INTO ap_matching_policies (
-    name, company_id, supplier_id, category_id,
-    qty_tolerance_pct, price_tolerance_pct, tax_tolerance_pct,
-    freight_tolerance_pct, total_tolerance_amt,
-    effective_from, effective_to
+    name, company_id, supplier_id, qty_tolerance_pct, price_tolerance_pct, tax_tolerance_pct, total_tolerance_amt,
+    require_receipt, auto_post, effective_from, created_by
 ) VALUES (
-    $1, $2, $3, $4, 
-    $5, $6, $7, 
-    $8, $9, 
-    $10, $11
+    $1, $2::bigint, $3, $4, $5, $6, $7,
+    $8, $9, $10, $11
 ) RETURNING id
 `
 
 type CreateMatchingPolicyParams struct {
-	Name                string         `json:"name"`
-	CompanyID           pgtype.Int8    `json:"company_id"`
-	SupplierID          pgtype.Int8    `json:"supplier_id"`
-	CategoryID          pgtype.Int8    `json:"category_id"`
-	QtyTolerancePct     pgtype.Numeric `json:"qty_tolerance_pct"`
-	PriceTolerancePct   pgtype.Numeric `json:"price_tolerance_pct"`
-	TaxTolerancePct     pgtype.Numeric `json:"tax_tolerance_pct"`
-	FreightTolerancePct pgtype.Numeric `json:"freight_tolerance_pct"`
-	TotalToleranceAmt   pgtype.Numeric `json:"total_tolerance_amt"`
-	EffectiveFrom       pgtype.Date    `json:"effective_from"`
-	EffectiveTo         pgtype.Date    `json:"effective_to"`
+	Name           string         `json:"name"`
+	CompanyID      int64          `json:"company_id"`
+	SupplierID     pgtype.Int8    `json:"supplier_id"`
+	QtyPct         pgtype.Numeric `json:"qty_pct"`
+	PricePct       pgtype.Numeric `json:"price_pct"`
+	TaxPct         pgtype.Numeric `json:"tax_pct"`
+	TotalAmount    pgtype.Numeric `json:"total_amount"`
+	RequireReceipt bool           `json:"require_receipt"`
+	AutoPost       bool           `json:"auto_post"`
+	EffectiveFrom  pgtype.Date    `json:"effective_from"`
+	CreatedBy      pgtype.Int8    `json:"created_by"`
 }
 
 func (q *Queries) CreateMatchingPolicy(ctx context.Context, arg CreateMatchingPolicyParams) (int64, error) {
@@ -44,14 +40,14 @@ func (q *Queries) CreateMatchingPolicy(ctx context.Context, arg CreateMatchingPo
 		arg.Name,
 		arg.CompanyID,
 		arg.SupplierID,
-		arg.CategoryID,
-		arg.QtyTolerancePct,
-		arg.PriceTolerancePct,
-		arg.TaxTolerancePct,
-		arg.FreightTolerancePct,
-		arg.TotalToleranceAmt,
+		arg.QtyPct,
+		arg.PricePct,
+		arg.TaxPct,
+		arg.TotalAmount,
+		arg.RequireReceipt,
+		arg.AutoPost,
 		arg.EffectiveFrom,
-		arg.EffectiveTo,
+		arg.CreatedBy,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -103,11 +99,11 @@ const createMatchingRunLine = `-- name: CreateMatchingRunLine :one
 INSERT INTO ap_matching_run_lines (
     ap_matching_run_id, ap_invoice_line_id, po_line_id, grn_line_id,
     invoice_qty, invoice_price, po_qty, po_price, grn_qty,
-    status, reasons
+    status, reasons, prior_qty, invoice_tax_pct, po_tax_pct
 ) VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8, $9,
-    $10, $11
+    $10, $11, $12, $13, $14
 ) RETURNING id
 `
 
@@ -123,6 +119,9 @@ type CreateMatchingRunLineParams struct {
 	GrnQty          pgtype.Numeric `json:"grn_qty"`
 	Status          string         `json:"status"`
 	Reasons         []string       `json:"reasons"`
+	PriorQty        pgtype.Numeric `json:"prior_qty"`
+	InvoiceTaxPct   pgtype.Numeric `json:"invoice_tax_pct"`
+	PoTaxPct        pgtype.Numeric `json:"po_tax_pct"`
 }
 
 func (q *Queries) CreateMatchingRunLine(ctx context.Context, arg CreateMatchingRunLineParams) (int64, error) {
@@ -138,10 +137,34 @@ func (q *Queries) CreateMatchingRunLine(ctx context.Context, arg CreateMatchingR
 		arg.GrnQty,
 		arg.Status,
 		arg.Reasons,
+		arg.PriorQty,
+		arg.InvoiceTaxPct,
+		arg.PoTaxPct,
 	)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const endMatchingPolicy = `-- name: EndMatchingPolicy :execrows
+UPDATE ap_matching_policies SET effective_to = GREATEST($1::date, effective_from), updated_at = NOW()
+WHERE id = $2 AND company_id = $3::bigint AND (effective_to IS NULL OR effective_to > $1::date)
+`
+
+type EndMatchingPolicyParams struct {
+	LastDay   pgtype.Date `json:"last_day"`
+	ID        int64       `json:"id"`
+	CompanyID int64       `json:"company_id"`
+}
+
+// The last day on which a policy of the company counts. Those of all companies are not
+// changed here.
+func (q *Queries) EndMatchingPolicy(ctx context.Context, arg EndMatchingPolicyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, endMatchingPolicy, arg.LastDay, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getActiveMatchingPolicy = `-- name: GetActiveMatchingPolicy :one
@@ -149,7 +172,7 @@ SELECT
     id, name, company_id, supplier_id, category_id,
     qty_tolerance_pct, price_tolerance_pct, tax_tolerance_pct,
     freight_tolerance_pct, total_tolerance_amt,
-    effective_from, effective_to, created_at, updated_at
+    effective_from, effective_to, require_receipt, auto_post
 FROM ap_matching_policies
 WHERE 
     (effective_from <= CURRENT_DATE) AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)
@@ -168,9 +191,26 @@ type GetActiveMatchingPolicyParams struct {
 	SupplierID pgtype.Int8 `json:"supplier_id"`
 }
 
-func (q *Queries) GetActiveMatchingPolicy(ctx context.Context, arg GetActiveMatchingPolicyParams) (ApMatchingPolicy, error) {
+type GetActiveMatchingPolicyRow struct {
+	ID                  int64          `json:"id"`
+	Name                string         `json:"name"`
+	CompanyID           pgtype.Int8    `json:"company_id"`
+	SupplierID          pgtype.Int8    `json:"supplier_id"`
+	CategoryID          pgtype.Int8    `json:"category_id"`
+	QtyTolerancePct     pgtype.Numeric `json:"qty_tolerance_pct"`
+	PriceTolerancePct   pgtype.Numeric `json:"price_tolerance_pct"`
+	TaxTolerancePct     pgtype.Numeric `json:"tax_tolerance_pct"`
+	FreightTolerancePct pgtype.Numeric `json:"freight_tolerance_pct"`
+	TotalToleranceAmt   pgtype.Numeric `json:"total_tolerance_amt"`
+	EffectiveFrom       pgtype.Date    `json:"effective_from"`
+	EffectiveTo         pgtype.Date    `json:"effective_to"`
+	RequireReceipt      bool           `json:"require_receipt"`
+	AutoPost            bool           `json:"auto_post"`
+}
+
+func (q *Queries) GetActiveMatchingPolicy(ctx context.Context, arg GetActiveMatchingPolicyParams) (GetActiveMatchingPolicyRow, error) {
 	row := q.db.QueryRow(ctx, getActiveMatchingPolicy, arg.CompanyID, arg.SupplierID)
-	var i ApMatchingPolicy
+	var i GetActiveMatchingPolicyRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -184,8 +224,8 @@ func (q *Queries) GetActiveMatchingPolicy(ctx context.Context, arg GetActiveMatc
 		&i.TotalToleranceAmt,
 		&i.EffectiveFrom,
 		&i.EffectiveTo,
-		&i.CreatedAt,
-		&i.UpdatedAt,
+		&i.RequireReceipt,
+		&i.AutoPost,
 	)
 	return i, err
 }
@@ -218,13 +258,72 @@ func (q *Queries) GetMatchingRun(ctx context.Context, id int64) (ApMatchingRun, 
 	return i, err
 }
 
+const listMatchingPolicies = `-- name: ListMatchingPolicies :many
+SELECT p.id, p.name, p.company_id, p.supplier_id, COALESCE(s.name, '')::text AS supplier_name,
+       p.qty_tolerance_pct, p.price_tolerance_pct, p.tax_tolerance_pct, p.total_tolerance_amt, p.require_receipt, p.auto_post, p.effective_from, p.effective_to
+FROM ap_matching_policies p LEFT JOIN suppliers s ON s.id = p.supplier_id
+WHERE p.company_id = $1::bigint OR (p.company_id IS NULL AND (s.id IS NULL OR s.company_id IS NULL OR s.company_id = $1::bigint))
+ORDER BY (p.effective_to IS NOT NULL AND p.effective_to < CURRENT_DATE), p.company_id NULLS LAST, s.name NULLS FIRST, p.effective_from DESC, p.id DESC
+`
+
+type ListMatchingPoliciesRow struct {
+	ID                int64          `json:"id"`
+	Name              string         `json:"name"`
+	CompanyID         pgtype.Int8    `json:"company_id"`
+	SupplierID        pgtype.Int8    `json:"supplier_id"`
+	SupplierName      string         `json:"supplier_name"`
+	QtyTolerancePct   pgtype.Numeric `json:"qty_tolerance_pct"`
+	PriceTolerancePct pgtype.Numeric `json:"price_tolerance_pct"`
+	TaxTolerancePct   pgtype.Numeric `json:"tax_tolerance_pct"`
+	TotalToleranceAmt pgtype.Numeric `json:"total_tolerance_amt"`
+	RequireReceipt    bool           `json:"require_receipt"`
+	AutoPost          bool           `json:"auto_post"`
+	EffectiveFrom     pgtype.Date    `json:"effective_from"`
+	EffectiveTo       pgtype.Date    `json:"effective_to"`
+}
+
+func (q *Queries) ListMatchingPolicies(ctx context.Context, companyID int64) ([]ListMatchingPoliciesRow, error) {
+	rows, err := q.db.Query(ctx, listMatchingPolicies, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMatchingPoliciesRow
+	for rows.Next() {
+		var i ListMatchingPoliciesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.CompanyID,
+			&i.SupplierID,
+			&i.SupplierName,
+			&i.QtyTolerancePct,
+			&i.PriceTolerancePct,
+			&i.TaxTolerancePct,
+			&i.TotalToleranceAmt,
+			&i.RequireReceipt,
+			&i.AutoPost,
+			&i.EffectiveFrom,
+			&i.EffectiveTo,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMatchingRunLines = `-- name: ListMatchingRunLines :many
 SELECT 
     id, ap_matching_run_id, ap_invoice_line_id, po_line_id, grn_line_id,
     invoice_qty, invoice_price, po_qty, po_price, grn_qty,
-    status, reasons
+    status, reasons, prior_qty, invoice_tax_pct, po_tax_pct
 FROM ap_matching_run_lines
 WHERE ap_matching_run_id = $1
+ORDER BY id
 `
 
 func (q *Queries) ListMatchingRunLines(ctx context.Context, apMatchingRunID int64) ([]ApMatchingRunLine, error) {
@@ -249,6 +348,9 @@ func (q *Queries) ListMatchingRunLines(ctx context.Context, apMatchingRunID int6
 			&i.GrnQty,
 			&i.Status,
 			&i.Reasons,
+			&i.PriorQty,
+			&i.InvoiceTaxPct,
+			&i.PoTaxPct,
 		); err != nil {
 			return nil, err
 		}
@@ -258,4 +360,143 @@ func (q *Queries) ListMatchingRunLines(ctx context.Context, apMatchingRunID int6
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockOrderForPosting = `-- name: LockOrderForPosting :exec
+SELECT 1 FROM pos p JOIN ap_invoices i ON i.po_id = p.id AND i.company_id = p.company_id WHERE i.id = $1 FOR UPDATE OF p
+`
+
+// One invoice of an order is posted at a time.
+func (q *Queries) LockOrderForPosting(ctx context.Context, invoiceID int64) error {
+	_, err := q.db.Exec(ctx, lockOrderForPosting, invoiceID)
+	return err
+}
+
+const orderMovedSinceMatching = `-- name: OrderMovedSinceMatching :one
+SELECT EXISTS (
+    SELECT 1 FROM ap_matching_run_lines l JOIN po_matching_facts f ON f.po_line_id = l.po_line_id
+    WHERE l.ap_matching_run_id = $1 AND l.prior_qty IS NOT NULL AND (l.prior_qty <> f.billed_qty OR f.received_qty < l.grn_qty)
+)
+`
+
+// Whether something else was billed for the order since a run, or goods went back. Runs of an
+// earlier release did not say what they had seen.
+func (q *Queries) OrderMovedSinceMatching(ctx context.Context, apMatchingRunID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, orderMovedSinceMatching, apMatchingRunID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const supplierDocumentTaken = `-- name: SupplierDocumentTaken :one
+SELECT EXISTS (SELECT 1 FROM ap_invoices WHERE supplier_id = $1 AND supplier_document_number = $2 AND status <> 'VOID' AND id <> $3)
+`
+
+type SupplierDocumentTakenParams struct {
+	SupplierID             int64       `json:"supplier_id"`
+	SupplierDocumentNumber pgtype.Text `json:"supplier_document_number"`
+	ID                     int64       `json:"id"`
+}
+
+// Whether another invoice of the supplier that was not voided has this number.
+func (q *Queries) SupplierDocumentTaken(ctx context.Context, arg SupplierDocumentTakenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, supplierDocumentTaken, arg.SupplierID, arg.SupplierDocumentNumber, arg.ID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const suppliersOfCompany = `-- name: SuppliersOfCompany :many
+SELECT id, name FROM suppliers WHERE company_id = $1::bigint OR company_id IS NULL ORDER BY name, id LIMIT 2000
+`
+
+type SuppliersOfCompanyRow struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+func (q *Queries) SuppliersOfCompany(ctx context.Context, companyID int64) ([]SuppliersOfCompanyRow, error) {
+	rows, err := q.db.Query(ctx, suppliersOfCompany, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SuppliersOfCompanyRow
+	for rows.Next() {
+		var i SuppliersOfCompanyRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateDraftInvoice = `-- name: UpdateDraftInvoice :execrows
+UPDATE ap_invoices
+SET supplier_document_number = NULLIF($1::text, ''), due_at = $2, subtotal = $3, tax_amount = $4, total = $5, updated_at = NOW()
+WHERE id = $6 AND company_id = $7::bigint AND status = 'DRAFT'
+`
+
+type UpdateDraftInvoiceParams struct {
+	DocumentNumber string         `json:"document_number"`
+	DueAt          pgtype.Date    `json:"due_at"`
+	Subtotal       pgtype.Numeric `json:"subtotal"`
+	TaxAmount      pgtype.Numeric `json:"tax_amount"`
+	Total          pgtype.Numeric `json:"total"`
+	ID             int64          `json:"id"`
+	CompanyID      int64          `json:"company_id"`
+}
+
+func (q *Queries) UpdateDraftInvoice(ctx context.Context, arg UpdateDraftInvoiceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateDraftInvoice,
+		arg.DocumentNumber,
+		arg.DueAt,
+		arg.Subtotal,
+		arg.TaxAmount,
+		arg.Total,
+		arg.ID,
+		arg.CompanyID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateDraftInvoiceLine = `-- name: UpdateDraftInvoiceLine :execrows
+UPDATE ap_invoice_lines
+SET quantity = $1, unit_price = $2, tax_pct = $3, subtotal = $4, tax_amount = $5, total = $6
+WHERE id = $7 AND ap_invoice_id = $8
+`
+
+type UpdateDraftInvoiceLineParams struct {
+	Quantity    pgtype.Numeric `json:"quantity"`
+	UnitPrice   pgtype.Numeric `json:"unit_price"`
+	TaxPct      pgtype.Numeric `json:"tax_pct"`
+	Subtotal    pgtype.Numeric `json:"subtotal"`
+	TaxAmount   pgtype.Numeric `json:"tax_amount"`
+	Total       pgtype.Numeric `json:"total"`
+	ID          int64          `json:"id"`
+	ApInvoiceID int64          `json:"ap_invoice_id"`
+}
+
+func (q *Queries) UpdateDraftInvoiceLine(ctx context.Context, arg UpdateDraftInvoiceLineParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateDraftInvoiceLine,
+		arg.Quantity,
+		arg.UnitPrice,
+		arg.TaxPct,
+		arg.Subtotal,
+		arg.TaxAmount,
+		arg.Total,
+		arg.ID,
+		arg.ApInvoiceID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

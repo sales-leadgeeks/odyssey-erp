@@ -269,6 +269,9 @@ type Querier interface {
 	EliminationBalance(ctx context.Context, arg EliminationBalanceParams) (string, error)
 	// Under which module and id the journal of a run was posted.
 	EliminationSource(ctx context.Context, id int64) (EliminationSourceRow, error)
+	// The last day on which a policy of the company counts. Those of all companies are not
+	// changed here.
+	EndMatchingPolicy(ctx context.Context, arg EndMatchingPolicyParams) (int64, error)
 	EnqueueOutboxCommand(ctx context.Context, arg EnqueueOutboxCommandParams) (ConnectorOutboxCommand, error)
 	// A row to lock, so that two first movements of a product wait for each other.
 	EnsureBalance(ctx context.Context, arg EnsureBalanceParams) error
@@ -299,7 +302,7 @@ type Querier interface {
 	GetARInvoiceByNumber(ctx context.Context, number string) (GetARInvoiceByNumberRow, error)
 	GetATEIntegration(ctx context.Context, arg GetATEIntegrationParams) (QmsAteIntegration, error)
 	GetAccounts(ctx context.Context) ([]GetAccountsRow, error)
-	GetActiveMatchingPolicy(ctx context.Context, arg GetActiveMatchingPolicyParams) (ApMatchingPolicy, error)
+	GetActiveMatchingPolicy(ctx context.Context, arg GetActiveMatchingPolicyParams) (GetActiveMatchingPolicyRow, error)
 	GetActiveRetentionPolicyForVersion(ctx context.Context, id int64) (GetActiveRetentionPolicyForVersionRow, error)
 	GetAdjustment(ctx context.Context, id int64) (GetAdjustmentRow, error)
 	GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]GetAdjustmentLinesRow, error)
@@ -397,9 +400,9 @@ type Querier interface {
 	GetObjectMappingByRemote(ctx context.Context, arg GetObjectMappingByRemoteParams) (ConnectorObjectMapping, error)
 	GetOpenDispositionRequestForVersion(ctx context.Context, documentVersionID int64) (DispositionRequest, error)
 	GetOpenPeriodByDate(ctx context.Context, startDate pgtype.Date) (Period, error)
+	GetOrderFacts(ctx context.Context, poID int64) ([]GetOrderFactsRow, error)
 	GetPMSchedule(ctx context.Context, arg GetPMScheduleParams) (GetPMScheduleRow, error)
 	GetPO(ctx context.Context, id int64) (GetPORow, error)
-	GetPOLineProgress(ctx context.Context, poID int64) ([]PoLineProgress, error)
 	GetPOLines(ctx context.Context, poID int64) ([]GetPOLinesRow, error)
 	GetPOVariance(ctx context.Context, id int64) (PoContractVariance, error)
 	GetPR(ctx context.Context, id int64) (GetPRRow, error)
@@ -779,6 +782,7 @@ type Querier interface {
 	ListInvoicePayments(ctx context.Context, arInvoiceID int64) ([]ListInvoicePaymentsRow, error)
 	ListLandedCosts(ctx context.Context, arg ListLandedCostsParams) ([]LandedCost, error)
 	ListLocations(ctx context.Context, companyID int64) ([]Location, error)
+	ListMatchingPolicies(ctx context.Context, companyID int64) ([]ListMatchingPoliciesRow, error)
 	ListMatchingRunLines(ctx context.Context, apMatchingRunID int64) ([]ApMatchingRunLine, error)
 	// Scoped through the asset's company.
 	ListMeterReadings(ctx context.Context, arg ListMeterReadingsParams) ([]MeterReading, error)
@@ -861,6 +865,8 @@ type Querier interface {
 	// One posting at a time between two companies, and for either of them: several rules may
 	// take off the same account, and the balances have to include what another one took.
 	LockEliminationRule(ctx context.Context, id int64) error
+	// One invoice of an order is posted at a time.
+	LockOrderForPosting(ctx context.Context, invoiceID int64) error
 	// Locks the return row before its credit-note check and status change.
 	LockReturnDeliveryOrder(ctx context.Context, id int64) (LockReturnDeliveryOrderRow, error)
 	// The shared first lock of every writer that guards a sales order's delivered
@@ -915,6 +921,9 @@ type Querier interface {
 	// What is open at the end of a day, by how long it is overdue, in the currency of the
 	// company at the rates of the invoices. What was settled after the day was open on it.
 	OpenReceivables(ctx context.Context, arg OpenReceivablesParams) (OpenReceivablesRow, error)
+	// Whether something else was billed for the order since a run, or goods went back. Runs of an
+	// earlier release did not say what they had seen.
+	OrderMovedSinceMatching(ctx context.Context, apMatchingRunID int64) (bool, error)
 	POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error)
 	PeriodHasActiveRun(ctx context.Context, periodID int64) (int32, error)
 	PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error)
@@ -976,6 +985,8 @@ type Querier interface {
 	ReturnedQuantities(ctx context.Context, deliveryOrderID int64) ([]ReturnedQuantitiesRow, error)
 	RolesCreateRole(ctx context.Context, arg RolesCreateRoleParams) (Role, error)
 	RolesListRoles(ctx context.Context, arg RolesListRolesParams) ([]Role, error)
+	// Whether somebody has accepted every difference that a run found.
+	RunIsAccepted(ctx context.Context, dollar_1 int64) (bool, error)
 	SavePayload(ctx context.Context, arg SavePayloadParams) error
 	SaveRunSimulation(ctx context.Context, arg SaveRunSimulationParams) error
 	SearchDocumentsFullText(ctx context.Context, arg SearchDocumentsFullTextParams) ([]SearchDocumentsFullTextRow, error)
@@ -991,11 +1002,14 @@ type Querier interface {
 	SparePartWarehouseVisible(ctx context.Context, arg SparePartWarehouseVisibleParams) (bool, error)
 	SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error)
 	SupplierBelongsToCompany(ctx context.Context, arg SupplierBelongsToCompanyParams) (bool, error)
+	// Whether another invoice of the supplier that was not voided has this number.
+	SupplierDocumentTaken(ctx context.Context, arg SupplierDocumentTakenParams) (bool, error)
 	// =============================================================================
 	// SUPPLIER VISIBILITY
 	// =============================================================================
 	// A supplier with no company is shared by every company.
 	SupplierVisibleToCompany(ctx context.Context, arg SupplierVisibleToCompanyParams) (bool, error)
+	SuppliersOfCompany(ctx context.Context, companyID int64) ([]SuppliersOfCompanyRow, error)
 	// The number a document gets: that of the rule of its category, or of the company.
 	// Two documents at once wait for each other here.
 	TakeDocumentSequence(ctx context.Context, arg TakeDocumentSequenceParams) (TakeDocumentSequenceRow, error)
@@ -1031,6 +1045,8 @@ type Querier interface {
 	UpdateDocument(ctx context.Context, arg UpdateDocumentParams) error
 	UpdateDocumentOCRJob(ctx context.Context, arg UpdateDocumentOCRJobParams) error
 	UpdateDocumentVersionStatus(ctx context.Context, arg UpdateDocumentVersionStatusParams) error
+	UpdateDraftInvoice(ctx context.Context, arg UpdateDraftInvoiceParams) (int64, error)
+	UpdateDraftInvoiceLine(ctx context.Context, arg UpdateDraftInvoiceLineParams) (int64, error)
 	UpdateDriverStatus(ctx context.Context, arg UpdateDriverStatusParams) error
 	UpdateFleetStatus(ctx context.Context, arg UpdateFleetStatusParams) error
 	UpdateForecastRunStatus(ctx context.Context, arg UpdateForecastRunStatusParams) error

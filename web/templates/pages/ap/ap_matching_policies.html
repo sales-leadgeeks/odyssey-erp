@@ -1,0 +1,72 @@
+{{ define "pages/ap/ap_matching_policies.html" }}
+{{ template "layouts/base.html" . }}
+{{ end }}
+
+{{ define "title" }}Kebijakan pencocokan / Matching policies{{ end }}
+
+{{ define "content" }}
+{{ $typed := .Data.Typed }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Kebijakan pencocokan / Matching policies</h1>
+            <p class="page-subtitle">Seberapa tepat faktur pemasok harus sesuai dengan pesanan dan penerimaan. / How exactly supplier invoices have to agree with orders and receipts.</p>
+        </div>
+        <div class="page-header__actions"><a href="/finance/ap/invoices" class="btn btn--secondary">Faktur / Invoices</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <section class="card mb-6">
+            {{ if .Data.Policies }}
+            <div class="table-wrap">
+                <table class="table">
+                    <caption class="sr-only">Kebijakan / Policies</caption>
+                    <thead><tr>
+                        <th scope="col">Nama / Name</th><th scope="col">Pemasok / Supplier</th>
+                        <th scope="col" class="numeric-right">Jumlah % / Quantity %</th><th scope="col" class="numeric-right">Harga % / Price %</th><th scope="col" class="numeric-right">Pajak / Tax</th><th scope="col" class="numeric-right">Nilai / Money</th>
+                        <th scope="col">Penerimaan / Receipt</th><th scope="col">Posting otomatis / Posts itself</th><th scope="col">Berlaku / Counts</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th>
+                    </tr></thead>
+                    <tbody>
+                        {{ range .Data.Policies }}
+                        <tr>
+                            <td>{{ .Name }}</td>
+                            <td>{{ if .SupplierID }}<span>{{ .SupplierName }}</span>{{ else }}<span>Semua / All</span>{{ end }}{{ if not .CompanyID }}<br><small class="text-muted">Untuk semua perusahaan / For all companies</small>{{ end }}</td>
+                            <td class="numeric-right">{{ formatQuantity .QtyTolerancePct }}</td><td class="numeric-right">{{ formatQuantity .PriceTolerancePct }}</td><td class="numeric-right">{{ formatQuantity .TaxTolerancePct }}</td><td class="numeric-right">{{ formatDecimal .TotalToleranceAmt }}</td>
+                            <td>{{ if .RequireReceipt }}Ya / Yes{{ else }}Tidak / No{{ end }}</td><td>{{ if .AutoPost }}Ya / Yes{{ else }}Tidak / No{{ end }}</td>
+                            <td>{{ formatDate .EffectiveFrom }} – {{ formatDatePtr .EffectiveTo }}</td>
+                            <td>{{ if and $.Data.Edits .CompanyID (not .EffectiveTo) }}
+                                <form method="post" action="/finance/ap/matching-policies/{{ .ID }}/end" class="inline-form">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                    <button type="submit" class="btn btn--secondary btn--sm">Akhiri / End</button>
+                                </form>{{ end }}</td>
+                        </tr>
+                        {{ end }}
+                    </tbody>
+                </table>
+            </div>
+            {{ else }}<p class="p-4">Belum ada kebijakan. Tanpa kebijakan, faktur pemasok tidak dapat diposting. / There is no policy yet. Without one, supplier invoices cannot be posted.</p>{{ end }}
+        </section>
+
+        {{ if .Data.Edits }}
+        <form method="post" action="/finance/ap/matching-policies" class="card p-4">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <h2 class="card__title">Kebijakan baru / New policy</h2>
+            <p class="mb-6">Kebijakan pemasok didahulukan, lalu yang terakhir mulai berlaku. Nol berarti harus tepat. Selisih nilai juga harus dalam batas uang. / A policy for a supplier comes first, then the one that began last. Zero means exact. The difference in money has to be within its limit as well.</p>
+            <div class="form-grid mb-6">
+                <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" required maxlength="100" value="{{ with index $typed "name" }}{{ index . 0 }}{{ end }}"></div>
+                <div class="form-group"><label class="form-label" for="supplier_id">Pemasok / Supplier</label>
+                    <select class="form-select" id="supplier_id" name="supplier_id"><option value="">Semua / All</option>{{ $chosen := "" }}{{ with index $typed "supplier_id" }}{{ $chosen = index . 0 }}{{ end }}{{ range .Data.Suppliers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $chosen }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="from">Mulai / From</label><input class="form-input" type="date" id="from" name="from" required value="{{ with index $typed "from" }}{{ index . 0 }}{{ else }}{{ .Data.Today }}{{ end }}"></div>
+                <div class="form-group"><label class="form-label" for="quantity_pct">Jumlah di atas penerimaan, % / Quantity above the receipt, %</label><input class="form-input" id="quantity_pct" name="quantity_pct" inputmode="decimal" required value="{{ with index $typed "quantity_pct" }}{{ index . 0 }}{{ else }}0{{ end }}"></div>
+                <div class="form-group"><label class="form-label" for="price_pct">Selisih harga, % / Price difference, %</label><input class="form-input" id="price_pct" name="price_pct" inputmode="decimal" required value="{{ with index $typed "price_pct" }}{{ index . 0 }}{{ else }}0{{ end }}"></div>
+                <div class="form-group"><label class="form-label" for="tax_pct">Selisih tarif pajak, poin / Tax rate difference, points</label><input class="form-input" id="tax_pct" name="tax_pct" inputmode="decimal" required value="{{ with index $typed "tax_pct" }}{{ index . 0 }}{{ else }}0{{ end }}"></div>
+                <div class="form-group"><label class="form-label" for="total_amount">Selisih nilai faktur / Difference of the invoice in money</label><input class="form-input" id="total_amount" name="total_amount" inputmode="decimal" required value="{{ with index $typed "total_amount" }}{{ index . 0 }}{{ else }}0{{ end }}"></div>
+            </div>
+            <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="require_receipt" value="1" {{ if or (not (index $typed "name")) (index $typed "require_receipt") }}checked{{ end }}><span>Barang harus sudah diterima / Goods have to have arrived</span></label></div>
+            <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="auto_post" value="1" {{ if index $typed "auto_post" }}checked{{ end }}><span>Faktur yang cocok langsung diposting, tanpa dilihat siapa pun / What matches is posted at once, without anybody looking at it</span></label></div>
+            <button type="submit" class="btn btn--primary">Simpan / Save</button>
+        </form>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

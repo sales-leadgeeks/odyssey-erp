@@ -12,6 +12,7 @@
             <p class="page-subtitle">Review purchase-to-pay matching exceptions before an invoice is posted.</p>
         </div>
         <div class="page-header__actions">
+            <a href="/finance/ap/matching-policies" class="btn btn--secondary">Kebijakan / Policies</a>
             <a href="/finance/ap/invoices" class="btn btn--secondary">AP Invoices</a>
         </div>
     </header>
@@ -68,7 +69,7 @@
                         <tr>
                             <td>{{ .Severity }}</td>
                             <td>{{ .ExceptionType }}</td>
-                            <td><a class="link" href="/finance/ap/invoices/{{ .APInvoiceID }}">#{{ .APInvoiceID }}</a></td>
+                            <td><a class="link" href="/finance/ap/matching/{{ .APInvoiceID }}">#{{ .APInvoiceID }}</a></td>
                             <td>{{ template "partials/ui/status_badge.html" .Status }}</td>
                             <td>{{ formatDatePtr .SLADueAt }}</td>
                             <td>
@@ -96,14 +97,14 @@
                                         <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
                                         <input type="hidden" name="resolution" value="RESOLVED">
                                         <label class="sr-only" for="ap-exception-resolve-comment-{{ .ID }}">Resolution comment</label>
-                                        <input class="form-input form-input--sm" id="ap-exception-resolve-comment-{{ .ID }}" type="text" name="comment" maxlength="2000" placeholder="Optional comment">
+                                        <input class="form-input form-input--sm" id="ap-exception-resolve-comment-{{ .ID }}" type="text" name="comment" maxlength="2000" required placeholder="Alasan / Reason">
                                         <button type="submit" class="btn btn--primary btn--sm">Resolve</button>
                                     </form>
                                     <form method="post" action="/finance/ap/exceptions/{{ .ID }}/resolve">
                                         <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
                                         <input type="hidden" name="resolution" value="REJECTED">
                                         <label class="sr-only" for="ap-exception-reject-comment-{{ .ID }}">Rejection comment</label>
-                                        <input class="form-input form-input--sm" id="ap-exception-reject-comment-{{ .ID }}" type="text" name="comment" maxlength="2000" placeholder="Optional comment">
+                                        <input class="form-input form-input--sm" id="ap-exception-reject-comment-{{ .ID }}" type="text" name="comment" maxlength="2000" required placeholder="Alasan / Reason">
                                         <button type="submit" class="btn btn--danger btn--sm">Reject</button>
                                     </form>
                                 </div>

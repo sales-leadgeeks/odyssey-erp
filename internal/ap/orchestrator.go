@@ -134,19 +134,20 @@ func (o *Orchestrator) evaluateRun(ctx context.Context, inv APInvoice, actor int
 	invoiceID := inv.ID
 	runID := run.ID
 	switch run.Status {
-	case "EXCEPTION", "DUPLICATE_REVIEW":
-		excType := "MISMATCH"
-		if run.Status == "DUPLICATE_REVIEW" {
-			excType = "DUPLICATE"
-		}
+	case MatchException:
+		return o.exceptionService.differs(ctx, *run)
+	case matchDuplicate:
 		return o.createExceptionOnce(ctx, APException{
 			APInvoiceID:     invoiceID,
 			APMatchingRunID: &runID,
-			ExceptionType:   excType,
+			ExceptionType:   "DUPLICATE",
 			Severity:        "HIGH",
-			Reason:          "Matching failed with variances or duplicate candidate",
+			Reason:          "Duplicate candidate",
 		})
-	case "MATCHED", "WITHIN_TOLERANCE":
+	case MatchExact, MatchTolerated:
+		if run.ActionRecommended != "AUTO_POST" {
+			return nil // somebody with finance.ap.post looks at it
+		}
 		var company int64 // an invoice without one cannot be posted, which the exception below reports
 		if inv.CompanyID != nil {
 			company = *inv.CompanyID

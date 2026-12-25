@@ -42,32 +42,43 @@ func (q *Queries) CheckDuplicateInvoice(ctx context.Context, arg CheckDuplicateI
 	return i, err
 }
 
-const getPOLineProgress = `-- name: GetPOLineProgress :many
-SELECT po_line_id, po_id, product_id, ordered_qty, unit_price, ordered_amount, received_qty, invoiced_qty, invoiced_amount, invoiced_tax, paid_amount FROM po_line_progress
-WHERE po_id = $1
+const getOrderFacts = `-- name: GetOrderFacts :many
+SELECT f.po_line_id, f.product_id, p.name AS product, f.is_service, f.price::text AS price, f.tax_pct::text AS tax_pct, f.ordered_qty::text AS ordered, f.received_qty::text AS received, f.billed_qty::text AS billed
+FROM po_matching_facts f JOIN products p ON p.id = f.product_id
+WHERE f.po_id = $1
 `
 
-func (q *Queries) GetPOLineProgress(ctx context.Context, poID int64) ([]PoLineProgress, error) {
-	rows, err := q.db.Query(ctx, getPOLineProgress, poID)
+type GetOrderFactsRow struct {
+	PoLineID  int64  `json:"po_line_id"`
+	ProductID int64  `json:"product_id"`
+	Product   string `json:"product"`
+	IsService bool   `json:"is_service"`
+	Price     string `json:"price"`
+	TaxPct    string `json:"tax_pct"`
+	Ordered   string `json:"ordered"`
+	Received  string `json:"received"`
+	Billed    string `json:"billed"`
+}
+
+func (q *Queries) GetOrderFacts(ctx context.Context, poID int64) ([]GetOrderFactsRow, error) {
+	rows, err := q.db.Query(ctx, getOrderFacts, poID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []PoLineProgress
+	var items []GetOrderFactsRow
 	for rows.Next() {
-		var i PoLineProgress
+		var i GetOrderFactsRow
 		if err := rows.Scan(
 			&i.PoLineID,
-			&i.PoID,
 			&i.ProductID,
-			&i.OrderedQty,
-			&i.UnitPrice,
-			&i.OrderedAmount,
-			&i.ReceivedQty,
-			&i.InvoicedQty,
-			&i.InvoicedAmount,
-			&i.InvoicedTax,
-			&i.PaidAmount,
+			&i.Product,
+			&i.IsService,
+			&i.Price,
+			&i.TaxPct,
+			&i.Ordered,
+			&i.Received,
+			&i.Billed,
 		); err != nil {
 			return nil, err
 		}

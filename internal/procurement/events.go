@@ -34,7 +34,8 @@ type APInvoicePostedEvent struct {
 	// The goods come from a receipt or from an order; both are zero otherwise.
 	GRNID, POID int64
 	Total       float64
-	BaseAmount  float64
+	BaseAmount  float64 // the total in the base currency
+	BaseTax     float64 // the input tax in it
 	PostedAt    time.Time
 	// PostedBy is the posting user; the journal and its audit row record it.
 	PostedBy int64
@@ -69,6 +70,7 @@ type DebitNotePostedEvent struct {
 	GRNID, POID, GoodsReturnID int64
 	// BaseAmount is the total in the base currency.
 	BaseAmount float64
+	BaseTax    float64 // the part of it that is input tax
 	PostedAt   time.Time
 	PostedBy   int64
 }

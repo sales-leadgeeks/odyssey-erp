@@ -600,6 +600,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		arHandler.OfferReversals()
 		apHandler.OfferReversals()
+		apHandler.OfferMatching()
 	}
 	// Match (and, on a match, post) new invoices inside the create request;
 	// the queued ap:invoice_process task is the retry path.

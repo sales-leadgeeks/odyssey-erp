@@ -30,6 +30,7 @@ func (f *httpSuite) controlAccounts() map[string]int64 {
 		"AP":        {"AP ap.invoice.ap", "AP ap.payment.ap", "AP ap.debit_note.ap"},
 		"INVENTORY": {"GRN grn.inventory", "AP ap.invoice.inventory"},
 		"GRIR":      {"GRN grn.grir"},
+		"VATIN":     {"AP ap.invoice.tax_input"},
 		"EXPENSE":   {"AP ap.invoice.expense", "AP ap.debit_note.expense"},
 	} {
 		accounts[name] = f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, name+f.suffix[8:])

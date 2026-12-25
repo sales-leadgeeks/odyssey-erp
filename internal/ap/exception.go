@@ -3,6 +3,7 @@ package ap
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -35,6 +36,27 @@ func (s *ExceptionService) CreateException(ctx context.Context, exc APException)
 		return err
 	})
 	return id, err
+}
+
+// differs asks somebody to decide about the differences that a run found.
+func (s *ExceptionService) differs(ctx context.Context, run MatchingRun) error {
+	exists, err := s.repo.ExceptionExists(ctx, run.APInvoiceID, &run.ID, "MISMATCH")
+	if err != nil || exists {
+		return err
+	}
+	var reasons []string
+	for _, reason := range run.Reasons {
+		reasons = append(reasons, ReasonLabel(reason))
+	}
+	for _, line := range run.Lines {
+		for _, reason := range line.Reasons {
+			if label := ReasonLabel(reason); !slices.Contains(reasons, label) {
+				reasons = append(reasons, label)
+			}
+		}
+	}
+	_, err = s.CreateException(ctx, APException{APInvoiceID: run.APInvoiceID, APMatchingRunID: &run.ID, ExceptionType: "MISMATCH", Severity: "HIGH", Reason: "Matching failed: " + strings.Join(reasons, "; ")})
+	return err
 }
 
 func (s *ExceptionService) ListExceptions(ctx context.Context, status string, ownerID, invoiceID int64, limit, offset int) ([]APException, error) {
@@ -73,12 +95,8 @@ func (s *ExceptionService) GetExceptionForCompany(ctx context.Context, companyID
 	return s.repo.GetAPExceptionForCompany(ctx, companyID, id)
 }
 
-func (s *ExceptionService) ResolveException(ctx context.Context, id int64, resolvedBy int64, resolution string) error {
-	return s.resolveException(ctx, 0, id, resolvedBy, resolution, "")
-}
-
-// ResolveExceptionWithComment preserves the legacy resolution API while
-// allowing callers that collect operator context to append it immutably.
+// ResolveExceptionWithComment decides about an exception, with the reason, which cannot be
+// changed afterwards.
 func (s *ExceptionService) ResolveExceptionWithComment(ctx context.Context, id int64, resolvedBy int64, resolution, comment string) error {
 	return s.resolveException(ctx, 0, id, resolvedBy, resolution, comment)
 }
@@ -105,6 +123,24 @@ func (s *ExceptionService) resolveException(ctx context.Context, companyID, id, 
 	if exc.Status == "RESOLVED" || exc.Status == "REJECTED" {
 		return ErrExceptionAlreadyClosed
 	}
+	if comment == "" {
+		return ErrExceptionReason
+	}
+	if resolution == "RESOLVED" {
+		// Accepting a difference pays more than was agreed. Neither who made the invoice
+		// decides that, nor who entered what it bills now.
+		invoice, err := s.repo.GetAPInvoice(ctx, exc.APInvoiceID)
+		if err != nil {
+			return err
+		}
+		run, err := s.repo.GetLatestMatchingRun(ctx, exc.APInvoiceID)
+		if err != nil {
+			return err
+		}
+		if invoice.CreatedBy == resolvedBy || run != nil && run.RunBy != nil && *run.RunBy == resolvedBy {
+			return ErrOwnException
+		}
+	}
 
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		if companyID > 0 {
@@ -112,13 +148,6 @@ func (s *ExceptionService) resolveException(ctx context.Context, companyID, id, 
 		}
 		return tx.ResolveAPException(ctx, id, resolution, resolvedBy, comment)
 	})
-}
-
-// ResolveExceptionForCompany repeats the scope check on both the read and the
-// terminal update. The update's WHERE clause is company-qualified as well, so
-// a stale or cross-company ID cannot be changed by a workbench request.
-func (s *ExceptionService) ResolveExceptionForCompany(ctx context.Context, companyID, id, resolvedBy int64, resolution string) error {
-	return s.ResolveExceptionForCompanyWithComment(ctx, companyID, id, resolvedBy, resolution, "")
 }
 
 // ResolveExceptionForCompanyWithComment performs a tenant-scoped terminal

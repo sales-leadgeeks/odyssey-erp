@@ -193,39 +193,21 @@ func (s *Service) CreateAPInvoice(ctx context.Context, input CreateAPInvoiceInpu
 			if isDuplicate {
 				// According to Q1, we can return an error or flag it. The db has a unique constraint anyway,
 				// but let's prevent the DB constraint error and return a clear error.
-				return errors.New("duplicate supplier document number detected")
+				return ErrDocumentTaken
 			}
 		}
 
 		// Calculate totals from lines
-		subtotal, taxAmount := fx.MustDecimal("0"), fx.MustDecimal("0")
-		hundred := fx.MustDecimal("100")
+		zero := fx.MustDecimal("0")
+		sum := amounts{zero, zero, zero}
 		for _, line := range input.Lines {
-			quantity, err := fx.FromLegacyFloat(line.Quantity, 6)
+			a, err := lineAmounts(line.Quantity, line.UnitPrice, line.DiscountPct, line.TaxPct)
 			if err != nil {
 				return err
 			}
-			unitPrice, err := fx.FromLegacyFloat(line.UnitPrice, 6)
-			if err != nil {
-				return err
-			}
-			discount, err := fx.FromLegacyFloat(line.DiscountPct, 6)
-			if err != nil {
-				return err
-			}
-			tax, err := fx.FromLegacyFloat(line.TaxPct, 6)
-			if err != nil {
-				return err
-			}
-			lineSubtotal := quantity.Mul(unitPrice).Mul(fx.MustDecimal("1").Sub(discount.Div(hundred))).Round(2)
-			lineTax := lineSubtotal.Mul(tax.Div(hundred)).Round(2)
-			subtotal = subtotal.Add(lineSubtotal)
-			taxAmount = taxAmount.Add(lineTax)
+			sum = amounts{sum.net.Add(a.net), sum.tax.Add(a.tax), sum.total.Add(a.total)}
 		}
-
-		input.Subtotal = legacyFloat(subtotal)
-		input.TaxAmount = legacyFloat(taxAmount)
-		input.Total = legacyFloat(subtotal.Add(taxAmount))
+		input.Subtotal, input.TaxAmount, input.Total = legacyFloat(sum.net), legacyFloat(sum.tax), legacyFloat(sum.total)
 
 		id, err := tx.CreateAPInvoice(ctx, input)
 		if err != nil {
@@ -304,41 +286,33 @@ func (s *Service) CreateAPInvoiceFromGRN(ctx context.Context, input CreateAPInvo
 	poID := grn.POID
 	invInput.POID = &poID
 
-	// 3. Map Lines. grn_lines has no po_line_id, so each line is linked to
-	// the PO line for the same product; matching needs that link.
+	// 3. Map lines. A receipt says which product came, not for which line of the order; it
+	// is billed at the price and tax of the order, not at what the stock was valued with.
+	facts, err := s.repo.OrderFacts(ctx, grn.POID)
+	if err != nil {
+		return APInvoice{}, fmt.Errorf("failed to load what the order has seen: %w", err)
+	}
+	used := map[int64]float64{}
 	for _, l := range lines {
-		poLineID, ok := poLineForProduct(poLines, l.ProductID)
+		poLineID, ok := orderLineOf(poLines, l.ProductID, used)
 		if !ok {
 			return APInvoice{}, fmt.Errorf("%w: GRN %d product %d, PO %d", ErrGRNLineHasNoPOLine, grn.ID, l.ProductID, grn.POID)
 		}
+		used[poLineID] += l.Qty
+		fact := facts[poLineID]
 		invInput.Lines = append(invInput.Lines, CreateAPInvoiceLineInput{
 			POLineID:    &poLineID,
 			GRNLineID:   &l.ID,
 			ProductID:   l.ProductID,
-			Description: fmt.Sprintf("Product %d", l.ProductID), // Should fetch product name ideally
+			Description: fact.Product,
 			Quantity:    l.Qty,
-			UnitPrice:   l.UnitCost,
-			DiscountPct: 0,
-			TaxPct:      0, // Need logic to fetch tax from PO
+			UnitPrice:   fact.Price.Float64(),
+			TaxPct:      fact.TaxPct.Float64(),
 		})
 	}
 
 	// 4. Create Invoice
 	return s.CreateAPInvoice(ctx, invInput)
-}
-
-// poLineForProduct returns the lowest-id PO line for productID. A PO that
-// repeats a product is ambiguous; the first line by id is used and no
-// billed-quantity filter is applied, so re-invoicing a fresh PO behaves the
-// same way every time.
-func poLineForProduct(poLines []procurement.POLine, productID int64) (int64, bool) {
-	var id int64
-	for _, pl := range poLines {
-		if pl.ProductID == productID && (id == 0 || pl.ID < id) {
-			id = pl.ID
-		}
-	}
-	return id, id != 0
 }
 
 // CreateAPInvoiceFromPO creates an invoice from an approved PO.
@@ -376,21 +350,12 @@ func (s *Service) CreateAPInvoiceFromPO(ctx context.Context, input CreateAPInvoi
 		POID:       &input.POID,
 	}
 
-	for _, l := range lines {
-		desc := l.Note
-		if desc == "" {
-			desc = fmt.Sprintf("Product %d", l.ProductID)
-		}
-		lineID := l.ID
-		invInput.Lines = append(invInput.Lines, CreateAPInvoiceLineInput{
-			POLineID:    &lineID,
-			ProductID:   l.ProductID,
-			Description: desc,
-			Quantity:    l.Qty,
-			UnitPrice:   l.Price,
-			DiscountPct: 0,
-			TaxPct:      0,
-		})
+	facts, err := s.repo.OrderFacts(ctx, input.POID)
+	if err != nil {
+		return APInvoice{}, fmt.Errorf("failed to load what the order has seen: %w", err)
+	}
+	if invInput.Lines = leftToBill(lines, facts); len(invInput.Lines) == 0 {
+		return APInvoice{}, ErrNothingToInvoice
 	}
 
 	return s.CreateAPInvoice(ctx, invInput)
@@ -411,16 +376,9 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 		return ErrInvalidStatus
 	}
 
-	// Q3 Validation: Ensure invoice has passed matching
-	matchRun, err := s.repo.GetLatestMatchingRun(ctx, input.InvoiceID)
+	run, err := s.postable(ctx, input.InvoiceID)
 	if err != nil {
-		return fmt.Errorf("failed to check matching status: %w", err)
-	}
-	if matchRun == nil {
-		return errors.New("cannot post invoice: matching has not been run")
-	}
-	if matchRun.Status != "MATCHED" && matchRun.Status != "WITHIN_TOLERANCE" {
-		return fmt.Errorf("cannot post invoice: matching status is %s", matchRun.Status)
+		return err
 	}
 
 	valuation, err := s.resolveInvoiceValuation(ctx, inv)
@@ -428,6 +386,15 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 		return err
 	}
 	if err := s.repo.WithTx(ctx, func(txctx context.Context, tx TxRepository) error {
+		if inv.POID != nil {
+			moved, err := tx.HoldOrder(txctx, inv.ID, run.ID)
+			if err != nil {
+				return err
+			}
+			if moved {
+				return ErrMatchingOutdated
+			}
+		}
 		if poster, ok := tx.(TxValuatedAPInvoicePoster); ok {
 			if err := poster.PostAPInvoiceWithValuation(txctx, input, *valuation); err != nil {
 				return err
@@ -437,6 +404,9 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 		}
 		if s.integration != nil {
 			evt := procurement.APInvoicePostedEvent{ID: inv.ID, Number: inv.Number, SupplierID: inv.SupplierID, Total: inv.Total, BaseAmount: moneyFloat(valuation.BaseAmount), PostedAt: time.Now(), PostedBy: input.PostedBy}
+			if evt.BaseTax, err = baseShare(inv.TaxAmount, inv.Total, evt.BaseAmount); err != nil {
+				return err
+			}
 			if inv.GRNID != nil {
 				evt.GRNID = *inv.GRNID
 			}
@@ -463,6 +433,19 @@ func (s *Service) auditTx(ctx context.Context, tx TxRepository, entry shared.Aud
 		return audit.RecordTx(ctx, tx.PGXTx(), entry)
 	}
 	return nil
+}
+
+// baseShare is the value in the base currency of a part of an invoice whose total is worth
+// base.
+func baseShare(part, total, base float64) (float64, error) {
+	values := make([]fx.Decimal, 3)
+	for i, v := range []float64{part, total, base} {
+		var err error
+		if values[i], err = fx.FromLegacyFloat(v, 2); err != nil {
+			return 0, err
+		}
+	}
+	return fx.Share(values[0], values[1], values[2]).Float64(), nil
 }
 
 func moneyFloat(amount accountingmoney.Money) float64 {

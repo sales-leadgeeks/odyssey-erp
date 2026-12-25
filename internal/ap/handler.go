@@ -32,7 +32,11 @@ type Handler struct {
 	// invoice inside the create request; see SetInlineProcessor.
 	processInline func(ctx context.Context, invoiceID, createdBy int64) error
 	reversals     bool
+	matching      bool
 }
+
+// OfferMatching lets invoices lead to the page that compares them with their order.
+func (h *Handler) OfferMatching() { h.matching = true }
 
 // OfferReversals lets a payment lead to the page that takes it back.
 func (h *Handler) OfferReversals() { h.reversals = true }
@@ -44,13 +48,6 @@ func (h *Handler) OfferReversals() { h.reversals = true }
 type exceptionWorkbenchService interface {
 	GetExceptionForCompany(context.Context, int64, int64) (APException, error)
 	ListExceptionsForCompany(context.Context, int64, string, int64, int64, int, int) ([]APException, error)
-	ResolveExceptionForCompany(context.Context, int64, int64, int64, string) error
-}
-
-// exceptionWorkbenchCommentService is optional so existing integrations that
-// implement the narrower workbench interface continue to compile. The
-// concrete ExceptionService implements this richer path.
-type exceptionWorkbenchCommentService interface {
 	ResolveExceptionForCompanyWithComment(context.Context, int64, int64, int64, string, string) error
 }
 
@@ -90,6 +87,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/debit-notes/{id}", h.showDebitNote)
 		r.Get("/debit-notes/{id}/pdf", h.debitNotePDFDownload)
 		r.Get("/aging", h.showAPAgingReport)
+		r.Get("/matching/{id}", h.showMatching)
+		r.Get("/matching-policies", h.listMatchingPolicies)
 	})
 
 	// Exception workbench access is separate from ordinary AP access. In a
@@ -106,6 +105,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny("finance.ap.create")).Post("/invoices", h.createAPInvoice)
 		r.With(h.rbac.RequireAny("finance.ap.create")).Post("/invoices/from-grn/{grnID}", h.createInvoiceFromGRN)
 		r.With(h.rbac.RequireAny("finance.ap.create")).Post("/invoices/from-po/{poID}", h.createInvoiceFromPO)
+		r.With(h.rbac.RequireAny("finance.ap.create")).Post("/matching/{id}", h.enterBill)
+		r.With(h.rbac.RequireAll(shared.PermApprovalsPolicyAdmin)).Post("/matching-policies", h.addMatchingPolicy)
+		r.With(h.rbac.RequireAll(shared.PermApprovalsPolicyAdmin)).Post("/matching-policies/{id}/end", h.endMatchingPolicy)
 		r.With(h.rbac.RequireAny("finance.ap.post")).Post("/invoices/{id}/post", h.postInvoice)
 		r.With(h.rbac.RequireAny("finance.ap.void")).Post("/invoices/{id}/void", h.voidInvoice)
 		r.With(h.rbac.RequireAny("finance.ap.payment")).Post("/payments", h.createAPPayment)
@@ -173,7 +175,7 @@ func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.render(w, r, "pages/ap/ap_invoice_detail.html", map[string]any{
-		"Invoice": invoice,
+		"Invoice": invoice, "Matching": h.matching,
 	}, http.StatusOK)
 }
 
@@ -255,10 +257,14 @@ func (h *Handler) createAPInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Match inline first so the invoice is postable when the user lands on
-	// it, then enqueue as the retry path. The orchestrator only processes
-	// DRAFT invoices, reuses an existing run and accepts only the invoice
-	// creator as actor, so the queued task is a no-op once this succeeded.
+	h.created(w, r, invoice)
+}
+
+// created matches a new invoice and shows it.
+func (h *Handler) created(w http.ResponseWriter, r *http.Request, invoice APInvoice) {
+	// Match inline first so that the user sees the result, then enqueue as the retry path.
+	// The orchestrator only processes DRAFT invoices, reuses an existing run and accepts
+	// only the invoice creator as actor, so the queued task is a no-op once this succeeded.
 	flashKind, flashMessage := "success", "AP Invoice created"
 	if h.processInline != nil {
 		if err := h.processInline(r.Context(), invoice.ID, invoice.CreatedBy); err != nil {
@@ -271,8 +277,11 @@ func (h *Handler) createAPInvoice(w http.ResponseWriter, r *http.Request) {
 			h.logger.Error("failed to enqueue AP invoice processing", slog.Any("error", err))
 		}
 	}
-
-	h.redirectWithFlash(w, r, "/finance/ap/invoices/"+strconv.FormatInt(invoice.ID, 10), flashKind, flashMessage)
+	page := "/finance/ap/invoices/"
+	if h.matching { // the next step is to enter what the supplier billed
+		page = "/finance/ap/matching/"
+	}
+	h.redirectWithFlash(w, r, page+strconv.FormatInt(invoice.ID, 10), flashKind, flashMessage)
 }
 
 // SetEnqueueJob sets the callback for enqueuing AP jobs.
@@ -322,7 +331,7 @@ func (h *Handler) createInvoiceFromGRN(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.redirectWithFlash(w, r, "/finance/ap/invoices/"+strconv.FormatInt(invoice.ID, 10), "success", "Invoice created from GRN")
+	h.created(w, r, invoice)
 }
 
 // createInvoiceFromPO creates invoice from purchase order.
@@ -361,7 +370,7 @@ func (h *Handler) createInvoiceFromPO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.redirectWithFlash(w, r, "/finance/ap/invoices/"+strconv.FormatInt(invoice.ID, 10), "success", "Invoice created from PO")
+	h.created(w, r, invoice)
 }
 
 func (h *Handler) postInvoice(w http.ResponseWriter, r *http.Request) {
@@ -666,18 +675,17 @@ func (h *Handler) resolveException(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var resolveErr error
-	if commentService, ok := h.exceptions.(exceptionWorkbenchCommentService); ok {
-		resolveErr = commentService.ResolveExceptionForCompanyWithComment(r.Context(), identity.CompanyID, id, identity.UserID, resolution, strings.TrimSpace(r.PostFormValue("comment")))
-	} else {
-		resolveErr = h.exceptions.ResolveExceptionForCompany(r.Context(), identity.CompanyID, id, identity.UserID, resolution)
+	resolveErr := h.exceptions.ResolveExceptionForCompanyWithComment(r.Context(), identity.CompanyID, id, identity.UserID, resolution, strings.TrimSpace(r.PostFormValue("comment")))
+	page := "/finance/ap/exceptions"
+	if from, _ := strconv.ParseInt(r.PostFormValue("invoice_id"), 10, 64); from == exception.APInvoiceID {
+		page = "/finance/ap/matching/" + strconv.FormatInt(from, 10) // where it was decided
 	}
 	if resolveErr != nil {
 		h.logger.Error("resolve AP exception", slog.Any("error", resolveErr), slog.Int64("exception_id", id))
-		h.redirectWithFlash(w, r, "/finance/ap/exceptions", "error", shared.UserSafeMessage(resolveErr))
+		h.redirectWithFlash(w, r, page, "error", shared.UserSafeMessage(resolveErr))
 		return
 	}
-	h.redirectWithFlash(w, r, "/finance/ap/exceptions", "success", "AP exception updated")
+	h.redirectWithFlash(w, r, page, "success", "AP exception updated")
 }
 
 func parseExceptionFilterID(raw string) (int64, error) {

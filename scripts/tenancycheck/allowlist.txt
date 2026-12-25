@@ -6,7 +6,6 @@ sql/queries/ap.sql:UpdateAPStatus # pre-existing (audit 2026-11-04), tracked in 
 sql/queries/ap.sql:PostAPInvoice # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/ap.sql:VoidAPInvoice # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/ap.sql:GetAPInvoice # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
-sql/queries/ap.sql:GetAPInvoiceBalance # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/ap.sql:GetAPInvoiceBalanceWithDebitNotes # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/banking.sql:GetBankAccount # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)
 sql/queries/boardpack.sql:MarkInProgress # pre-existing (audit 2026-11-04), tracked in .plans/quality-maintenance-audit-fixes.md (S21 follow-up sweep)

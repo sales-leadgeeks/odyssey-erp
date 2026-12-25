@@ -48,7 +48,15 @@ type Repository interface {
 
 	// Q2 Additions
 	GetActiveMatchingPolicy(ctx context.Context, companyID, supplierID, categoryID *int64) (*MatchingPolicy, error)
-	GetPOLineProgressByPO(ctx context.Context, poID int64) (map[int64]*POLineProgress, error)
+	// OrderFacts returns the lines of an order by id, with what has come and was billed.
+	OrderFacts(ctx context.Context, poID int64) (map[int64]OrderFact, error)
+	ListMatchingPolicies(ctx context.Context, companyID int64) ([]MatchingPolicy, error)
+	// SuppliersOf lists the suppliers that a company may choose, by name.
+	SuppliersOf(ctx context.Context, companyID int64) ([]SupplierChoice, error)
+	// RunIsAccepted reports whether somebody has accepted all differences of a run.
+	RunIsAccepted(ctx context.Context, runID int64) (bool, error)
+	// OrderMovedSince reports whether something else was billed for the order after a run.
+	OrderMovedSince(ctx context.Context, runID int64) (bool, error)
 
 	// Q3 Additions
 	GetAPException(ctx context.Context, id int64) (APException, error)
@@ -93,6 +101,12 @@ type TxRepository interface {
 	// Q2 Additions
 	CreateMatchingRun(ctx context.Context, run MatchingRun) (int64, error)
 	CreateMatchingRunLine(ctx context.Context, line MatchingRunLine) error
+	// HoldOrder locks the order of an invoice until the transaction ends, and reports whether something
+	// else was billed for it after a run.
+	HoldOrder(ctx context.Context, invoiceID, runID int64) (moved bool, err error)
+	SaveBill(ctx context.Context, in BilledInvoice, supplierID int64, lines map[int64]amounts, sum amounts) error
+	CreateMatchingPolicy(ctx context.Context, in PolicyInput) (int64, error)
+	EndMatchingPolicy(ctx context.Context, companyID, id int64, lastDay time.Time) (bool, error)
 
 	// Q3 Additions
 	CreateAPException(ctx context.Context, exc APException) (int64, error)
@@ -196,32 +210,65 @@ func (r *pgRepository) GetActiveMatchingPolicy(ctx context.Context, companyID, s
 		TaxTolerancePct:     numericToFloat(pol.TaxTolerancePct),
 		FreightTolerancePct: numericToFloat(pol.FreightTolerancePct),
 		TotalToleranceAmt:   numericToFloat(pol.TotalToleranceAmt),
+		RequireReceipt:      pol.RequireReceipt,
+		AutoPost:            pol.AutoPost,
 	}, nil
 }
 
-func (r *pgRepository) GetPOLineProgressByPO(ctx context.Context, poID int64) (map[int64]*POLineProgress, error) {
-	rows, err := r.q.GetPOLineProgress(ctx, poID)
+func (r *pgRepository) OrderFacts(ctx context.Context, poID int64) (map[int64]OrderFact, error) {
+	rows, err := r.q.GetOrderFacts(ctx, poID)
 	if err != nil {
 		return nil, err
 	}
-	res := make(map[int64]*POLineProgress)
-	for i := range rows {
-		row := rows[i]
-		res[row.PoLineID] = &POLineProgress{
-			POLineID:       row.PoLineID,
-			POID:           row.PoID,
-			ProductID:      row.ProductID,
-			OrderedQty:     numericToFloat(row.OrderedQty),
-			UnitPrice:      numericToFloat(row.UnitPrice),
-			OrderedAmount:  float64(row.OrderedAmount),
-			ReceivedQty:    float64(row.ReceivedQty),
-			InvoicedQty:    float64(row.InvoicedQty),
-			InvoicedAmount: float64(row.InvoicedAmount),
-			InvoicedTax:    float64(row.InvoicedTax),
-			PaidAmount:     float64(row.PaidAmount),
+	facts := make(map[int64]OrderFact, len(rows))
+	for _, row := range rows {
+		fact := OrderFact{POLineID: row.PoLineID, ProductID: row.ProductID, Product: row.Product, Service: row.IsService}
+		texts := []string{row.Price, row.TaxPct, row.Ordered, row.Received, row.Billed}
+		for i, value := range []*fx.Decimal{&fact.Price, &fact.TaxPct, &fact.Ordered, &fact.Received, &fact.Billed} {
+			if *value, err = fx.ParseDecimal(texts[i]); err != nil {
+				return nil, fmt.Errorf("ap: line %d of order %d: %w", row.PoLineID, poID, err)
+			}
+		}
+		facts[row.PoLineID] = fact
+	}
+	return facts, nil
+}
+
+func (r *pgRepository) ListMatchingPolicies(ctx context.Context, companyID int64) ([]MatchingPolicy, error) {
+	rows, err := r.q.ListMatchingPolicies(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	policies := make([]MatchingPolicy, len(rows))
+	for i, row := range rows {
+		policies[i] = MatchingPolicy{ID: row.ID, Name: row.Name, CompanyID: toInt64Ptr(row.CompanyID), SupplierID: toInt64Ptr(row.SupplierID), SupplierName: row.SupplierName,
+			QtyTolerancePct: numericToFloat(row.QtyTolerancePct), PriceTolerancePct: numericToFloat(row.PriceTolerancePct), TaxTolerancePct: numericToFloat(row.TaxTolerancePct), TotalToleranceAmt: numericToFloat(row.TotalToleranceAmt),
+			RequireReceipt: row.RequireReceipt, AutoPost: row.AutoPost, EffectiveFrom: row.EffectiveFrom.Time}
+		if row.EffectiveTo.Valid {
+			policies[i].EffectiveTo = &row.EffectiveTo.Time
 		}
 	}
-	return res, nil
+	return policies, nil
+}
+
+func (r *pgRepository) SuppliersOf(ctx context.Context, companyID int64) ([]SupplierChoice, error) {
+	rows, err := r.q.SuppliersOfCompany(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	suppliers := make([]SupplierChoice, len(rows))
+	for i, row := range rows {
+		suppliers[i] = SupplierChoice(row)
+	}
+	return suppliers, nil
+}
+
+func (r *pgRepository) RunIsAccepted(ctx context.Context, runID int64) (bool, error) {
+	return r.q.RunIsAccepted(ctx, runID)
+}
+
+func (r *pgRepository) OrderMovedSince(ctx context.Context, runID int64) (bool, error) {
+	return r.q.OrderMovedSinceMatching(ctx, runID)
 }
 
 func (r *pgRepository) GetAPException(ctx context.Context, id int64) (APException, error) {
@@ -379,6 +426,17 @@ func (r *pgRepository) GetLatestMatchingRun(ctx context.Context, invoiceID int64
 	}
 	poTotal := numericToFloat(row.PoTotal)
 	grnTotal := numericToFloat(row.GrnTotal)
+	found, err := r.q.ListMatchingRunLines(ctx, row.ID)
+	if err != nil {
+		return nil, err
+	}
+	lines := make([]MatchingRunLine, len(found))
+	for i, l := range found {
+		lines[i] = MatchingRunLine{ID: l.ID, MatchingRunID: l.ApMatchingRunID, APInvoiceLineID: l.ApInvoiceLineID, POLineID: toInt64Ptr(l.PoLineID), GRNLineID: toInt64Ptr(l.GrnLineID),
+			InvoiceQty: numericToFloat(l.InvoiceQty), InvoicePrice: numericToFloat(l.InvoicePrice), InvoiceTaxPct: numericToFloat(l.InvoiceTaxPct),
+			POQty: numericToFloatPtr(l.PoQty), POPrice: numericToFloatPtr(l.PoPrice), GRNQty: numericToFloatPtr(l.GrnQty), PriorQty: numericToFloatPtr(l.PriorQty), POTaxPct: numericToFloatPtr(l.PoTaxPct),
+			Status: l.Status, Reasons: l.Reasons}
+	}
 	return &MatchingRun{
 		ID:                row.ID,
 		APInvoiceID:       row.ApInvoiceID,
@@ -389,6 +447,9 @@ func (r *pgRepository) GetLatestMatchingRun(ctx context.Context, invoiceID int64
 		GRNTotal:          &grnTotal,
 		Reasons:           row.Reasons,
 		ActionRecommended: row.ActionRecommended,
+		RunBy:             toInt64Ptr(row.RunBy),
+		RunAt:             row.RunAt.Time,
+		Lines:             lines,
 	}, nil
 }
 
@@ -820,26 +881,10 @@ func (tx *pgTxRepository) CreateAPInvoice(ctx context.Context, input CreateAPInv
 }
 
 func (tx *pgTxRepository) CreateAPInvoiceLine(ctx context.Context, input CreateAPInvoiceLineInput, invoiceID int64) error {
-	quantity, err := fx.FromLegacyFloat(input.Quantity, 6)
+	a, err := lineAmounts(input.Quantity, input.UnitPrice, input.DiscountPct, input.TaxPct)
 	if err != nil {
 		return err
 	}
-	unitPrice, err := fx.FromLegacyFloat(input.UnitPrice, 6)
-	if err != nil {
-		return err
-	}
-	discount, err := fx.FromLegacyFloat(input.DiscountPct, 6)
-	if err != nil {
-		return err
-	}
-	taxRate, err := fx.FromLegacyFloat(input.TaxPct, 6)
-	if err != nil {
-		return err
-	}
-	hundred := fx.MustDecimal("100")
-	lineSubtotal := quantity.Mul(unitPrice).Mul(fx.MustDecimal("1").Sub(discount.Div(hundred))).Round(2)
-	lineTax := lineSubtotal.Mul(taxRate.Div(hundred)).Round(2)
-	lineTotal := lineSubtotal.Add(lineTax).Round(2)
 	_, err = tx.q.CreateAPInvoiceLine(ctx, sqlc.CreateAPInvoiceLineParams{
 		ApInvoiceID: invoiceID,
 		GrnLineID:   toNullInt64(input.GRNLineID),
@@ -850,9 +895,9 @@ func (tx *pgTxRepository) CreateAPInvoiceLine(ctx context.Context, input CreateA
 		UnitPrice:   floatToNumeric(input.UnitPrice),
 		DiscountPct: floatToNumeric(input.DiscountPct),
 		TaxPct:      floatToNumeric(input.TaxPct),
-		Subtotal:    decimalToNumeric(lineSubtotal),
-		TaxAmount:   decimalToNumeric(lineTax),
-		Total:       decimalToNumeric(lineTotal),
+		Subtotal:    decimalToNumeric(a.net),
+		TaxAmount:   decimalToNumeric(a.tax),
+		Total:       decimalToNumeric(a.total),
 	})
 	return err
 }
@@ -867,20 +912,11 @@ func (tx *pgTxRepository) CreateMatchingRun(ctx context.Context, run MatchingRun
 		GrnTotal:          floatToNumeric(*run.GRNTotal),
 		Reasons:           run.Reasons,
 		ActionRecommended: run.ActionRecommended,
+		RunBy:             toNullInt64(run.RunBy),
 	})
 }
 
 func (tx *pgTxRepository) CreateMatchingRunLine(ctx context.Context, line MatchingRunLine) error {
-	var poQty, poPrice, grnQty float64
-	if line.POQty != nil {
-		poQty = *line.POQty
-	}
-	if line.POPrice != nil {
-		poPrice = *line.POPrice
-	}
-	if line.GRNQty != nil {
-		grnQty = *line.GRNQty
-	}
 	_, err := tx.q.CreateMatchingRunLine(ctx, sqlc.CreateMatchingRunLineParams{
 		ApMatchingRunID: line.MatchingRunID,
 		ApInvoiceLineID: line.APInvoiceLineID,
@@ -888,13 +924,59 @@ func (tx *pgTxRepository) CreateMatchingRunLine(ctx context.Context, line Matchi
 		GrnLineID:       toNullInt64(line.GRNLineID),
 		InvoiceQty:      floatToNumeric(line.InvoiceQty),
 		InvoicePrice:    floatToNumeric(line.InvoicePrice),
-		PoQty:           floatToNumeric(poQty),
-		PoPrice:         floatToNumeric(poPrice),
-		GrnQty:          floatToNumeric(grnQty),
+		InvoiceTaxPct:   floatToNumeric(line.InvoiceTaxPct),
+		PoQty:           floatPtrToNumeric(line.POQty),
+		PoPrice:         floatPtrToNumeric(line.POPrice),
+		PoTaxPct:        floatPtrToNumeric(line.POTaxPct),
+		GrnQty:          floatPtrToNumeric(line.GRNQty),
+		PriorQty:        floatPtrToNumeric(line.PriorQty),
 		Status:          line.Status,
 		Reasons:         line.Reasons,
 	})
 	return err
+}
+
+func (tx *pgTxRepository) HoldOrder(ctx context.Context, invoiceID, runID int64) (bool, error) {
+	if err := tx.q.LockOrderForPosting(ctx, invoiceID); err != nil {
+		return false, err
+	}
+	// A second statement: it sees what the transaction before this one has posted.
+	return tx.q.OrderMovedSinceMatching(ctx, runID)
+}
+
+func (tx *pgTxRepository) SaveBill(ctx context.Context, in BilledInvoice, supplierID int64, lines map[int64]amounts, sum amounts) error {
+	if in.DocumentNumber != "" {
+		taken, err := tx.q.SupplierDocumentTaken(ctx, sqlc.SupplierDocumentTakenParams{SupplierID: supplierID, SupplierDocumentNumber: pgtype.Text{String: in.DocumentNumber, Valid: true}, ID: in.InvoiceID})
+		if err != nil {
+			return err
+		}
+		if taken {
+			return ErrDocumentTaken
+		}
+	}
+	for _, line := range in.Lines {
+		a := lines[line.ID]
+		if _, err := tx.q.UpdateDraftInvoiceLine(ctx, sqlc.UpdateDraftInvoiceLineParams{ID: line.ID, ApInvoiceID: in.InvoiceID, Quantity: floatToNumeric(line.Quantity), UnitPrice: floatToNumeric(line.UnitPrice), TaxPct: floatToNumeric(line.TaxPct),
+			Subtotal: decimalToNumeric(a.net), TaxAmount: decimalToNumeric(a.tax), Total: decimalToNumeric(a.total)}); err != nil {
+			return err
+		}
+	}
+	changed, err := tx.q.UpdateDraftInvoice(ctx, sqlc.UpdateDraftInvoiceParams{ID: in.InvoiceID, CompanyID: in.CompanyID, DocumentNumber: in.DocumentNumber, DueAt: timeToDate(in.DueDate),
+		Subtotal: decimalToNumeric(sum.net), TaxAmount: decimalToNumeric(sum.tax), Total: decimalToNumeric(sum.total)})
+	if err == nil && changed == 0 {
+		err = ErrInvalidStatus
+	}
+	return err
+}
+
+func (tx *pgTxRepository) CreateMatchingPolicy(ctx context.Context, in PolicyInput) (int64, error) {
+	return tx.q.CreateMatchingPolicy(ctx, sqlc.CreateMatchingPolicyParams{Name: in.Name, CompanyID: in.CompanyID, SupplierID: toNullInt64(in.SupplierID), CreatedBy: toNullInt64(&in.UserID), EffectiveFrom: timeToDate(in.From),
+		QtyPct: floatToNumeric(in.QtyTolerancePct), PricePct: floatToNumeric(in.PriceTolerancePct), TaxPct: floatToNumeric(in.TaxTolerancePct), TotalAmount: floatToNumeric(in.TotalToleranceAmt), RequireReceipt: in.RequireReceipt, AutoPost: in.AutoPost})
+}
+
+func (tx *pgTxRepository) EndMatchingPolicy(ctx context.Context, companyID, id int64, lastDay time.Time) (bool, error) {
+	ended, err := tx.q.EndMatchingPolicy(ctx, sqlc.EndMatchingPolicyParams{ID: id, CompanyID: companyID, LastDay: timeToDate(lastDay)})
+	return ended > 0, err
 }
 
 func (tx *pgTxRepository) CreateAPException(ctx context.Context, exc APException) (int64, error) {
@@ -1042,6 +1124,21 @@ func floatToNumeric(f float64) pgtype.Numeric {
 		return pgtype.Numeric{}
 	}
 	return n
+}
+
+func floatPtrToNumeric(f *float64) pgtype.Numeric {
+	if f == nil {
+		return pgtype.Numeric{}
+	}
+	return floatToNumeric(*f)
+}
+
+func numericToFloatPtr(n pgtype.Numeric) *float64 {
+	if !n.Valid {
+		return nil
+	}
+	f := numericToFloat(n)
+	return &f
 }
 
 func decimalToNumeric(d fx.Decimal) pgtype.Numeric {

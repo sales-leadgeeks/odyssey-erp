@@ -34,6 +34,7 @@ to another one.
 | `GRN` | `grn.grir` | Goods received not invoiced | LIABILITY |
 | `AP` | `ap.invoice.ap` | Payables | LIABILITY |
 | `AP` | `ap.invoice.expense` | Expense without a receipt | EXPENSE |
+| `AP` | `ap.invoice.tax_input` | Input tax | LIABILITY or ASSET |
 | `AP` | `ap.invoice.inventory` | Stock, receipt without a journal | ASSET |
 | `AP` | `ap.payment.ap` | Payables settled | LIABILITY |
 | `AP` | `ap.payment.cash` | Cash or bank paid | ASSET |

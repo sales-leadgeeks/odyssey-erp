@@ -1004,6 +1004,9 @@ type ApMatchingPolicy struct {
 	EffectiveTo         pgtype.Date        `json:"effective_to"`
 	CreatedAt           pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+	RequireReceipt      bool               `json:"require_receipt"`
+	AutoPost            bool               `json:"auto_post"`
+	CreatedBy           pgtype.Int8        `json:"created_by"`
 }
 
 type ApMatchingRun struct {
@@ -1033,6 +1036,9 @@ type ApMatchingRunLine struct {
 	GrnQty          pgtype.Numeric `json:"grn_qty"`
 	Status          string         `json:"status"`
 	Reasons         []string       `json:"reasons"`
+	PriorQty        pgtype.Numeric `json:"prior_qty"`
+	InvoiceTaxPct   pgtype.Numeric `json:"invoice_tax_pct"`
+	PoTaxPct        pgtype.Numeric `json:"po_tax_pct"`
 }
 
 type ApPayment struct {
@@ -4549,6 +4555,18 @@ type PoLineProgress struct {
 	InvoicedAmount int64          `json:"invoiced_amount"`
 	InvoicedTax    int64          `json:"invoiced_tax"`
 	PaidAmount     int64          `json:"paid_amount"`
+}
+
+type PoMatchingFact struct {
+	PoID        int64          `json:"po_id"`
+	PoLineID    int64          `json:"po_line_id"`
+	ProductID   int64          `json:"product_id"`
+	Price       pgtype.Numeric `json:"price"`
+	TaxPct      pgtype.Numeric `json:"tax_pct"`
+	IsService   bool           `json:"is_service"`
+	OrderedQty  int64          `json:"ordered_qty"`
+	ReceivedQty pgtype.Numeric `json:"received_qty"`
+	BilledQty   pgtype.Numeric `json:"billed_qty"`
 }
 
 type PolicyVersion struct {

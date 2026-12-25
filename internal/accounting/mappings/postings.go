@@ -36,6 +36,7 @@ var Postings = []Posting{
 	{"GRN", "grn.grir", "Pembelian / Purchasing", "Barang diterima belum ditagih / Goods received not invoiced", payable},
 	{"AP", "ap.invoice.ap", "Pembelian / Purchasing", "Utang usaha / Payables", payable},
 	{"AP", "ap.invoice.expense", "Pembelian / Purchasing", "Beban tanpa penerimaan barang / Expense without a receipt", expense},
+	{"AP", "ap.invoice.tax_input", "Pembelian / Purchasing", "PPN masukan / Input tax", taxes},
 	{"AP", "ap.invoice.inventory", "Pembelian / Purchasing", "Persediaan, penerimaan tanpa jurnal / Stock, receipt without a journal", stock},
 	{"AP", "ap.payment.ap", "Pembelian / Purchasing", "Utang yang dibayar / Payables settled", payable},
 	{"AP", "ap.payment.cash", "Pembelian / Purchasing", "Kas atau bank pembayaran / Cash or bank paid", money},

@@ -94,6 +94,8 @@ var pathRecords = map[string]string{
 	"/finance/ap/invoices/from-grn/{grnID}":                 ownedBy("grns"),
 	"/finance/ap/invoices/from-po/{poID}":                   ownedBy("pos"),
 	"/finance/ap/invoices/{id}":                             ownerOfAPInvoice,
+	"/finance/ap/matching/{id}":                             ownerOfAPInvoice,
+	"/finance/ap/matching-policies/{id}":                    "SELECT id, company_id FROM ap_matching_policies WHERE id = ANY($1) AND company_id IS NOT NULL",
 	"/finance/ap/payments/{id}":                             ownerOfPaymentAP,
 	"/finance/ar/invoices/{id}/online-payments/{paymentID}": ownedBy("payment_intents"),
 	"/finance/ap/payment-reversals/{id}":                    ownerOfPaymentAP,
@@ -296,6 +298,8 @@ var recordForms = []recordForm{
 	{"/finance/ap", []string{"ap"}, map[string]string{
 		"ap_invoice_id": ownerOfAPInvoice,
 		"grn_id":        ownedBy("grns"),
+		"invoice_id":    ownerOfAPInvoice,
+		"line_id":       ownedThrough("ap_invoice_lines", "ap_invoice_id", "ap_invoices"),
 		"po_id":         ownedBy("pos"),
 		"supplier_id":   ownedBy("suppliers"),
 	}},

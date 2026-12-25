@@ -3,215 +3,262 @@ package ap
 import (
 	"context"
 	"errors"
-	"math"
+	"fmt"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
 
-var (
-	ErrMatchingPolicyNotFound = errors.New("no matching policy found for invoice")
+// Results of a matching run and of its lines, from the best to the worst.
+const (
+	MatchExact     = "MATCHED"
+	MatchTolerated = "WITHIN_TOLERANCE"
+	MatchException = "EXCEPTION"
+	matchDuplicate = "DUPLICATE_REVIEW"
 )
 
+// Why an invoice differs from its order. The names are stored.
+const (
+	reasonNoOrderLine   = "NO_PO_LINE_LINK"
+	reasonOtherProduct  = "OTHER_PRODUCT"
+	reasonBadQuantities = "INVALID_QTY_FACTS"
+	reasonOverOrdered   = "INVOICED_QTY_EXCEEDED"
+	reasonNotReceived   = "NOT_RECEIVED"
+	reasonPrice         = "PRICE_VARIANCE"
+	reasonTax           = "TAX_VARIANCE"
+	reasonTotal         = "TOTAL_VARIANCE"
+	reasonNoLines       = "NO_LINES"
+)
+
+// ReasonLabel says in words why an invoice differs.
+func ReasonLabel(reason string) string {
+	switch reason {
+	case reasonNoOrderLine:
+		return "Tidak ada baris pesanan / Not in the order"
+	case reasonOtherProduct:
+		return "Produk lain dari yang dipesan / Another product than ordered"
+	case reasonBadQuantities:
+		return "Jumlah tidak masuk akal / The quantities make no sense"
+	case reasonOverOrdered:
+		return "Lebih banyak dari yang dipesan / More than was ordered"
+	case reasonNotReceived:
+		return "Lebih banyak dari yang diterima / More than has arrived"
+	case reasonPrice:
+		return "Harga lain dari pesanan / Another price than ordered"
+	case reasonTax:
+		return "Pajak lain dari pesanan / Another tax rate than ordered"
+	case reasonTotal:
+		return "Selisih nilai di atas toleransi / The difference in money is above the tolerance"
+	case reasonNoLines:
+		return "Faktur tanpa baris / An invoice without lines"
+	}
+	return reason
+}
+
+// ErrMatchingPolicyNotFound means that nobody has said yet how exact invoices of the
+// supplier have to be.
+var ErrMatchingPolicyNotFound = errors.New("no matching policy found for invoice")
+
+// OrderFact is a line of an order, with what happened to its product in the whole order.
+type OrderFact struct {
+	POLineID, ProductID       int64
+	Product                   string
+	Service                   bool
+	Price, TaxPct             fx.Decimal
+	Ordered, Received, Billed fx.Decimal
+}
+
+// MatchingService compares invoices with their orders and receipts.
 type MatchingService struct {
 	repo Repository
 }
 
+// NewMatchingService returns a service on a repository.
 func NewMatchingService(repo Repository) *MatchingService {
 	return &MatchingService{repo: repo}
 }
 
+// RunMatch compares an invoice with its order and stores the result. It always makes a new
+// run; the latest one counts.
 func (s *MatchingService) RunMatch(ctx context.Context, invoiceID int64, runBy int64) (MatchingRun, error) {
-	// Need to get invoice with details
-	invWithDetails, err := s.repo.GetAPInvoiceWithDetails(ctx, invoiceID)
+	invoice, err := s.repo.GetAPInvoiceWithDetails(ctx, invoiceID)
 	if err != nil {
 		return MatchingRun{}, err
 	}
-
-	// 1. Resolve Policy. A nil company ID intentionally preserves global-policy
-	// matching for legacy suppliers that have not been assigned to a company.
-	supplierIDPtr := &invWithDetails.SupplierID
-	policy, err := s.repo.GetActiveMatchingPolicy(ctx, invWithDetails.CompanyID, supplierIDPtr, nil)
+	// An invoice without a company, of an earlier release, has the policies of all.
+	policy, err := s.repo.GetActiveMatchingPolicy(ctx, invoice.CompanyID, &invoice.SupplierID, nil)
 	if err != nil {
-		// fallback to global policy if possible
-		return MatchingRun{}, ErrMatchingPolicyNotFound
+		return MatchingRun{}, err
 	}
-
-	// 2. We need PO line progress to compare with invoice lines
-	var progress map[int64]*POLineProgress
-	if invWithDetails.POID != nil {
-		progress, err = s.repo.GetPOLineProgressByPO(ctx, *invWithDetails.POID)
-		if err != nil {
+	facts := map[int64]OrderFact{}
+	if invoice.POID != nil {
+		if facts, err = s.repo.OrderFacts(ctx, *invoice.POID); err != nil {
 			return MatchingRun{}, err
 		}
-	} else {
-		// If no PO, it's an exception (unbacked invoice). Or we just mark as EXCEPTION.
-		progress = make(map[int64]*POLineProgress)
 	}
-
-	run := MatchingRun{
-		APInvoiceID:       invoiceID,
-		PolicyID:          &policy.ID,
-		InvoiceTotal:      invWithDetails.Total,
-		Status:            "MATCHED",
-		ActionRecommended: "AUTO_POST",
+	run, err := match(invoice, *policy, facts)
+	if err != nil {
+		return MatchingRun{}, fmt.Errorf("match invoice %d: %w", invoiceID, err)
 	}
-
-	// Summaries
-	var poTotal, grnTotal float64
-
-	// 3. For each invoice line, check tolerance against po_line_progress
-	for _, line := range invWithDetails.Lines {
-		runLine := MatchingRunLine{
-			APInvoiceLineID: line.ID,
-			POLineID:        line.POLineID,
-			GRNLineID:       line.GRNLineID,
-			InvoiceQty:      line.Quantity,
-			InvoicePrice:    line.UnitPrice,
-			Status:          "MATCHED",
-		}
-
-		var p *POLineProgress
-		if line.POLineID != nil {
-			p = progress[*line.POLineID]
-		}
-
-		if p == nil {
-			runLine.Status = "EXCEPTION"
-			runLine.Reasons = append(runLine.Reasons, "NO_PO_LINE_LINK")
-			run.Status = "EXCEPTION"
-		} else {
-			poQty := p.OrderedQty
-			poPrice := p.UnitPrice
-			runLine.POQty = &poQty
-			runLine.POPrice = &poPrice
-			poTotal += (poQty * poPrice)
-
-			if p.ReceivedQty > 0 {
-				grnQty := float64(p.ReceivedQty)
-				runLine.GRNQty = &grnQty
-				grnTotal += (grnQty * poPrice)
-			}
-
-			// The progress view includes quantities from previously POSTED/PAID
-			// invoices. Compare the new invoice against that remaining quantity
-			// before applying tolerance; otherwise a second invoice for the full
-			// PO line could pass when the current invoice happens to match the
-			// original ordered quantity. Use the same four-decimal domain as
-			// procurement quantities so this guard is not affected by float noise.
-			invoicedQty, invoiceQty, orderedQty, qtyErr := exactMatchQuantities(p.InvoicedQty, line.Quantity, p.OrderedQty)
-			if qtyErr != nil {
-				runLine.Status = "EXCEPTION"
-				runLine.Reasons = append(runLine.Reasons, "INVALID_QTY_FACTS")
-				run.Status = "EXCEPTION"
-			} else if invoicedQty.Add(invoiceQty).Cmp(orderedQty) > 0 {
-				runLine.Status = "EXCEPTION"
-				runLine.Reasons = append(runLine.Reasons, "INVOICED_QTY_EXCEEDED")
-				run.Status = "EXCEPTION"
-			}
-
-			// Tolerance logic (simplified version for now)
-			qtyDiff := math.Abs(runLine.InvoiceQty - poQty)
-			qtyDiffPct := 0.0
-			if poQty > 0 {
-				qtyDiffPct = (qtyDiff / poQty) * 100
-			}
-
-			if qtyDiffPct > policy.QtyTolerancePct {
-				runLine.Status = "EXCEPTION"
-				runLine.Reasons = append(runLine.Reasons, "QTY_VARIANCE")
-				run.Status = "EXCEPTION"
-			} else if qtyDiffPct > 0 {
-				if runLine.Status == "MATCHED" {
-					runLine.Status = "WITHIN_TOLERANCE"
-				}
-				if run.Status == "MATCHED" {
-					run.Status = "WITHIN_TOLERANCE"
-				}
-			}
-
-			priceDiff := math.Abs(runLine.InvoicePrice - poPrice)
-			priceDiffPct := 0.0
-			if poPrice > 0 {
-				priceDiffPct = (priceDiff / poPrice) * 100
-			}
-
-			if priceDiffPct > policy.PriceTolerancePct {
-				runLine.Status = "EXCEPTION"
-				runLine.Reasons = append(runLine.Reasons, "PRICE_VARIANCE")
-				run.Status = "EXCEPTION"
-			} else if priceDiffPct > 0 {
-				if runLine.Status == "MATCHED" {
-					runLine.Status = "WITHIN_TOLERANCE"
-				}
-				if run.Status == "MATCHED" {
-					run.Status = "WITHIN_TOLERANCE"
-				}
-			}
-		}
-
-		run.Lines = append(run.Lines, runLine)
+	if runBy > 0 {
+		run.RunBy = &runBy
 	}
-
-	run.POTotal = &poTotal
-	run.GRNTotal = &grnTotal
-
-	// Total tolerance check
-	totalDiff := math.Abs(run.InvoiceTotal - poTotal)
-	if totalDiff > policy.TotalToleranceAmt {
-		run.Status = "EXCEPTION"
-		run.Reasons = append(run.Reasons, "TOTAL_VARIANCE")
-	} else if totalDiff > 0 {
-		if run.Status == "MATCHED" {
-			run.Status = "WITHIN_TOLERANCE"
-		}
-	}
-
-	if run.Status == "EXCEPTION" {
-		run.ActionRecommended = "REVIEW_REQUIRED"
-	}
-
-	// Persist the run
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		runID, err := tx.CreateMatchingRun(ctx, run)
-		if err != nil {
+		if run.ID, err = tx.CreateMatchingRun(ctx, run); err != nil {
 			return err
 		}
-		run.ID = runID
 		for i := range run.Lines {
-			run.Lines[i].MatchingRunID = runID
+			run.Lines[i].MatchingRunID = run.ID
 			if err := tx.CreateMatchingRunLine(ctx, run.Lines[i]); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	if err != nil {
-		return MatchingRun{}, err
+	return run, err
+}
+
+// match compares what an invoice bills with what was ordered and received. Quantities are
+// added up over the product, with what was billed before; prices and tax rates are those of
+// the line of the order.
+func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]OrderFact) (MatchingRun, error) {
+	run := MatchingRun{APInvoiceID: invoice.ID, PolicyID: &policy.ID, InvoiceTotal: invoice.Total, Status: MatchExact, ActionRecommended: "MANUAL_POST"}
+	if policy.AutoPost {
+		run.ActionRecommended = "AUTO_POST"
+	}
+	zero, hundred := fx.MustDecimal("0"), fx.MustDecimal("100")
+	tolerance := map[string]fx.Decimal{}
+	for name, value := range map[string]float64{"quantity": policy.QtyTolerancePct, "price": policy.PriceTolerancePct, "tax": policy.TaxTolerancePct, "total": policy.TotalToleranceAmt} {
+		limit, err := fx.FromLegacyFloat(value, 4)
+		if err != nil {
+			return run, err
+		}
+		tolerance[name] = limit
+	}
+	// worse makes a status at most as good as another.
+	rank := map[string]int{MatchExact: 0, MatchTolerated: 1, MatchException: 2}
+	worse := func(status *string, other string) {
+		if rank[other] > rank[*status] {
+			*status = other
+		}
 	}
 
+	type values struct{ quantity, price, tax fx.Decimal }
+	lines := make([]values, len(invoice.Lines))
+	billed := map[int64]fx.Decimal{} // now, by product
+	for i, line := range invoice.Lines {
+		quantity, err := fx.FromLegacyFloat(line.Quantity, 4)
+		if err != nil {
+			return run, err
+		}
+		price, err := fx.FromLegacyFloat(line.UnitPrice, 4)
+		if err != nil {
+			return run, err
+		}
+		discount, err := fx.FromLegacyFloat(line.DiscountPct, 2)
+		if err != nil {
+			return run, err
+		}
+		rate, err := fx.FromLegacyFloat(line.TaxPct, 2)
+		if err != nil {
+			return run, err
+		}
+		lines[i] = values{quantity, price.Mul(hundred.Sub(discount)).Div(hundred), rate}
+		billed[line.ProductID] = billed[line.ProductID].Add(quantity)
+	}
+
+	expected, ordered, received := zero, zero, zero
+	for i, line := range invoice.Lines {
+		result := MatchingRunLine{APInvoiceLineID: line.ID, POLineID: line.POLineID, GRNLineID: line.GRNLineID, InvoiceQty: line.Quantity, InvoicePrice: line.UnitPrice, InvoiceTaxPct: line.TaxPct, Status: MatchExact}
+		differ := func(status string, reasons ...string) {
+			worse(&result.Status, status)
+			if status == MatchException {
+				result.Reasons = append(result.Reasons, reasons...)
+			}
+		}
+		now := lines[i]
+		var fact OrderFact
+		known := false
+		if line.POLineID != nil {
+			fact, known = facts[*line.POLineID]
+		}
+		switch {
+		case !known:
+			differ(MatchException, reasonNoOrderLine)
+		case fact.ProductID != line.ProductID:
+			differ(MatchException, reasonOtherProduct)
+		case now.quantity.Cmp(zero) <= 0 || fact.Ordered.Cmp(zero) <= 0 || fact.Billed.Cmp(zero) < 0:
+			differ(MatchException, reasonBadQuantities)
+		default:
+			poQty, poPrice, grnQty, prior, poTax := fact.Ordered.Float64(), fact.Price.Float64(), fact.Received.Float64(), fact.Billed.Float64(), fact.TaxPct.Float64()
+			result.POQty, result.POPrice, result.GRNQty, result.PriorQty, result.POTaxPct = &poQty, &poPrice, &grnQty, &prior, &poTax
+
+			all := fact.Billed.Add(billed[line.ProductID])
+			// over compares with a limit that may be exceeded by the tolerance.
+			over := func(limit fx.Decimal, reason string) {
+				if all.Cmp(limit) <= 0 {
+					return
+				}
+				if limit.Cmp(zero) > 0 && all.Sub(limit).Mul(hundred).Cmp(limit.Mul(tolerance["quantity"])) <= 0 {
+					differ(MatchTolerated)
+					return
+				}
+				differ(MatchException, reason)
+			}
+			over(fact.Ordered, reasonOverOrdered)
+			if policy.RequireReceipt && !fact.Service {
+				over(fact.Received, reasonNotReceived)
+			}
+			if difference := absolute(now.price.Sub(fact.Price)); !difference.IsZero() {
+				if fact.Price.Cmp(zero) > 0 && difference.Mul(hundred).Cmp(fact.Price.Mul(tolerance["price"])) <= 0 {
+					differ(MatchTolerated)
+				} else {
+					differ(MatchException, reasonPrice)
+				}
+			}
+			if difference := absolute(now.tax.Sub(fact.TaxPct)); !difference.IsZero() {
+				if difference.Cmp(tolerance["tax"]) <= 0 {
+					differ(MatchTolerated)
+				} else {
+					differ(MatchException, reasonTax)
+				}
+			}
+			net := now.quantity.Mul(fact.Price).Round(2)
+			expected = expected.Add(net).Add(net.Mul(fact.TaxPct).Div(hundred).Round(2))
+			ordered = ordered.Add(net)
+			if fact.Received.Cmp(zero) > 0 {
+				received = received.Add(net)
+			}
+		}
+		worse(&run.Status, result.Status)
+		run.Lines = append(run.Lines, result)
+	}
+	if len(invoice.Lines) == 0 {
+		run.Status, run.Reasons = MatchException, append(run.Reasons, reasonNoLines)
+	}
+
+	total, err := fx.FromLegacyFloat(invoice.Total, 2)
+	if err != nil {
+		return run, err
+	}
+	if difference := absolute(total.Sub(expected)); !difference.IsZero() {
+		if difference.Cmp(tolerance["total"]) <= 0 {
+			worse(&run.Status, MatchTolerated)
+		} else {
+			run.Status, run.Reasons = MatchException, append(run.Reasons, reasonTotal)
+		}
+	}
+	poTotal, grnTotal := ordered.Float64(), received.Float64()
+	run.POTotal, run.GRNTotal = &poTotal, &grnTotal
+	if run.Status == MatchException {
+		run.ActionRecommended = "REVIEW_REQUIRED"
+	}
 	return run, nil
 }
 
-// exactMatchQuantities converts the legacy float values returned by the AP
-// and procurement ports into the NUMERIC-compatible quantity domain used by
-// the source tables. Keeping this at the boundary makes the over-invoicing
-// guard deterministic without changing the public DTOs yet.
-func exactMatchQuantities(invoiced, invoice, ordered float64) (fx.Decimal, fx.Decimal, fx.Decimal, error) {
-	invoicedQty, err := fx.FromLegacyFloat(invoiced, 4)
-	if err != nil {
-		return fx.Decimal{}, fx.Decimal{}, fx.Decimal{}, err
-	}
-	invoiceQty, err := fx.FromLegacyFloat(invoice, 4)
-	if err != nil {
-		return fx.Decimal{}, fx.Decimal{}, fx.Decimal{}, err
-	}
-	orderedQty, err := fx.FromLegacyFloat(ordered, 4)
-	if err != nil {
-		return fx.Decimal{}, fx.Decimal{}, fx.Decimal{}, err
-	}
+func absolute(d fx.Decimal) fx.Decimal {
 	zero := fx.MustDecimal("0")
-	if invoicedQty.Cmp(zero) < 0 || invoiceQty.Cmp(zero) <= 0 || orderedQty.Cmp(zero) <= 0 {
-		return fx.Decimal{}, fx.Decimal{}, fx.Decimal{}, errors.New("quantity facts must be non-negative with positive invoice and ordered quantities")
+	if d.Cmp(zero) < 0 {
+		return zero.Sub(d)
 	}
-	return invoicedQty, invoiceQty, orderedQty, nil
+	return d
 }

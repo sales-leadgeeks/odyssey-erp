@@ -374,8 +374,16 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, tx pgx.Tx, evt procur
 	if err != nil {
 		return err
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: evt.PostedBy,
-		Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: payable, Credit: amount}}})
+	tax := round2(evt.BaseTax)
+	lines := []journals.PostingLineInput{{AccountID: debit, Debit: round2(amount - tax)}, {AccountID: payable, Credit: amount}}
+	if tax > 0 {
+		input, err := h.resolveAccount(ctx, "AP", "ap.invoice.tax_input")
+		if err != nil {
+			return err
+		}
+		lines = append(lines, journals.PostingLineInput{AccountID: input, Debit: tax})
+	}
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: evt.PostedBy, Lines: lines})
 }
 
 // goodsAccount is what an invoice is posted against. Goods are in stock against
@@ -531,9 +539,17 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procur
 	if err != nil {
 		return err
 	}
+	tax := round2(evt.BaseTax)
+	lines := []journals.PostingLineInput{{AccountID: payable, Debit: amount}, {AccountID: credit, Credit: round2(amount - tax)}}
+	if tax > 0 {
+		input, err := h.resolveAccount(ctx, "AP", "ap.invoice.tax_input")
+		if err != nil {
+			return err
+		}
+		lines = append(lines, journals.PostingLineInput{AccountID: input, Credit: tax})
+	}
 	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.AP_DEBIT_NOTE",
-		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("APDN:%d", evt.ID))), Memo: fmt.Sprintf("AP Debit Note %s", evt.Number), PostedBy: evt.PostedBy,
-		Lines: []journals.PostingLineInput{{AccountID: payable, Debit: amount}, {AccountID: credit, Credit: amount}}})
+		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("APDN:%d", evt.ID))), Memo: fmt.Sprintf("AP Debit Note %s", evt.Number), PostedBy: evt.PostedBy, Lines: lines})
 }
 
 // HandleInventoryAdjustmentPosted posts the accounting entry of a stock

@@ -4,6 +4,8 @@
    ============================================ */
 
 .table-wrap {
+    position: relative; /* hidden labels in it scroll along */
+  position: relative; /* hidden labels in it scroll along */
     width: 100%;
     border: 1px solid var(--table-border);
     border-radius: var(--table-radius);
@@ -17,6 +19,8 @@
 }
 
 .table-responsive {
+    position: relative;
+  position: relative;
     width: 100%;
     overflow-x: auto;
     overscroll-behavior-inline: contain;
