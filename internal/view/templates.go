@@ -214,8 +214,9 @@ func NewEngine(opts ...Option) (*Engine, error) {
 			}
 			return fmt.Sprintf("%v", u)
 		},
-		"formatDateInput": func(v any) string { return formatMoment(v, time.DateOnly) },
-		"formatDatePtr":   func(v any) string { return formatMoment(v, "02 Jan 2006") },
+		"formatDateInput":     func(v any) string { return formatMoment(v, time.DateOnly) },
+		"formatDateTimeInput": func(v any) string { return formatLocal(v, "2006-01-02T15:04") },
+		"formatDatePtr":       func(v any) string { return formatMoment(v, "02 Jan 2006") },
 
 		"val": func(v any) any {
 			if v == nil {

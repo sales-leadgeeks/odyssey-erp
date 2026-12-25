@@ -28,6 +28,8 @@ type GovernanceStore interface {
 	ListAuditEvents(ctx context.Context, companyID int64, filter AuditEventFilter) ([]AuditEventRow, int, error)
 	ListSignatures(ctx context.Context, companyID int64, recordType string, recordID int64) ([]SignatureRow, error)
 	CurrentRecordVersion(ctx context.Context, companyID int64, recordType string, recordID int64) (string, string, error)
+	SavePolicy(ctx context.Context, companyID, actorID int64, policy ControlledRecordPolicy) error
+	RoleNames(ctx context.Context, companyID int64) ([]string, error)
 }
 
 var _ GovernanceStore = (*ComplianceService)(nil)
@@ -79,6 +81,7 @@ type SignatureRow struct {
 	AuthMethod    string
 	SnapshotID    *int64
 	CreatedAt     time.Time
+	Former        bool // over a record that had this number before quality kept them
 }
 
 const (
@@ -247,6 +250,7 @@ func (s *ComplianceService) ListSignatures(ctx context.Context, companyID int64,
 			&sig.Meaning, &sig.SignerID, &sig.SignerEmail, &sig.AuthMethod, &sig.SnapshotID, &sig.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan electronic signature: %w", err)
 		}
+		sig.Former = ofFormerRecord(sig.RecordType, sig.RecordVersion)
 		signatures = append(signatures, sig)
 	}
 	if err := rows.Err(); err != nil {
@@ -275,4 +279,57 @@ func (s *ComplianceService) CurrentRecordVersion(ctx context.Context, companyID 
 		return "", "", err
 	}
 	return snapshot.RecordVersion, snapshot.Hash, nil
+}
+
+// RoleNames lists the roles that a policy can name.
+func (s *ComplianceService) RoleNames(ctx context.Context, companyID int64) ([]string, error) {
+	if s == nil || s.pool == nil {
+		return nil, errComplianceUnavailable
+	}
+	rows, err := s.pool.Query(ctx, `SELECT r.name FROM roles r ORDER BY EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.role_id=r.id AND a.company_id=$1) DESC,LOWER(r.name)`, companyID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// SavePolicy says who signs records of a type, and for how long that is kept. It leaves an event in the audit log of the
+// signatures, as it decides what they are worth.
+func (s *ComplianceService) SavePolicy(ctx context.Context, companyID, actorID int64, policy ControlledRecordPolicy) error {
+	if s == nil || s.pool == nil {
+		return errComplianceUnavailable
+	}
+	kind, err := normalizeRecordType(policy.RecordType)
+	if err != nil {
+		return refuse("Pilih jenis catatan / Choose a type of record")
+	}
+	if policy.RetentionDays <= 0 || policy.RetentionDays > 36500 {
+		return refuse("Masa simpan adalah 1 sampai 36500 hari / Records are kept for 1 to 36500 days")
+	}
+	if policy.Active && policy.RequiresSignature && len(policy.ApproverRoles) == 0 {
+		return refuse("Pilih paling sedikit satu peran yang menandatangani / Choose at least one role that signs")
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var known int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM roles WHERE name=ANY($1)`, policy.ApproverRoles).Scan(&known); err != nil {
+			return err
+		}
+		if known != len(policy.ApproverRoles) {
+			return refuse("Peran ini tidak ada / There is no such role")
+		}
+		var id int64
+		// A policy may have been written under another spelling of its type.
+		err := tx.QueryRow(ctx, `UPDATE mrp_controlled_record_policies SET record_type=$2,requires_signature=$3,retention_days=$4,active=$5,approver_roles=$6,reauthentication_required=TRUE WHERE company_id=$1 AND LOWER(TRIM(record_type))=LOWER($2) RETURNING id`,
+			companyID, kind, policy.RequiresSignature, policy.RetentionDays, policy.Active, policy.ApproverRoles).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = tx.QueryRow(ctx, `INSERT INTO mrp_controlled_record_policies(company_id,record_type,requires_signature,retention_days,active,approver_roles,reauthentication_required) VALUES($1,$2,$3,$4,$5,$6,TRUE) RETURNING id`,
+				companyID, kind, policy.RequiresSignature, policy.RetentionDays, policy.Active, policy.ApproverRoles).Scan(&id)
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO mrp_audit_events(company_id,record_type,record_id,event_type,actor_id,detail) VALUES($1,$2,$3,'POLICY_CHANGED',$4,jsonb_build_object('active',$5::boolean,'requires_signature',$6::boolean,'retention_days',$7::int,'approver_roles',$8::text[]))`,
+			companyID, kind, id, actorID, policy.Active, policy.RequiresSignature, policy.RetentionDays, policy.ApproverRoles)
+		return err
+	})
 }

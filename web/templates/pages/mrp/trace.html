@@ -1,0 +1,23 @@
+{{ define "pages/mrp/trace.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Asal dan tujuan lot / Where lots came from and went{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">Asal dan tujuan lot / Where lots came from and went</h1><p class="page-subtitle">Bahan apa yang ada dalam sebuah lot, dan barang apa yang dibuat dari sebuah lot. / Which materials are in a lot, and which goods were made of one.</p></div></header>
+    <div class="page-content">
+        <section class="card" aria-label="Lot">
+            <form method="get" action="/mrp/genealogy" class="inline-form"><input class="form-input" name="lot" value="{{ $d.Lot }}" required maxlength="100" placeholder="Nomor lot / Lot number" aria-label="Nomor lot / Lot number"><button type="submit" class="btn btn--primary">Telusuri / Trace</button></form>
+        </section>
+        {{ if $d.Lot }}
+        <section class="card" aria-labelledby="uses">
+            <h2 class="card__title" id="uses">Perintah produksi yang membuat atau memakainya / Production orders that made or used it</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="uses">
+                <thead><tr><th>Perintah / Order</th><th>Barang jadi / Goods made</th><th>Lot</th><th>Bahan / Material</th><th>Lot bahan / Lot of the material</th><th class="text-right">Jumlah / Quantity</th></tr></thead>
+                <tbody>{{ range $d.Uses }}<tr><td data-verbatim><a href="/mrp/work-orders/{{ .OrderID }}/dispatch">{{ .Order }}</a></td><td data-verbatim>{{ .Made }}</td><td data-verbatim>{{ or .MadeLots "—" }}</td><td data-verbatim>{{ or .Material "—" }}</td><td><span data-verbatim>{{ or .UsedLots "—" }}</span>{{ if .Assumed }} <span class="badge badge--neutral">Diperkirakan / Assumed</span>{{ end }}</td><td class="text-right">{{ if .Quantity }}{{ formatQuantity .Quantity }}{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="6" class="table-empty">Tidak ada produksi dengan lot ini. / No production with this lot.</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

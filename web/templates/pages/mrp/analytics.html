@@ -1,3 +1,30 @@
 {{ define "pages/mrp/analytics.html" }}{{ template "layouts/base.html" . }}{{ end }}
-{{ define "title" }}Manufacturing analytics{{ end }}
-{{ define "content" }}<div class="page-container"><header class="page-header"><h1 class="page-title">Manufacturing analytics</h1><a class="btn btn--secondary" href="/mrp/analytics/export.csv">Export CSV</a></header><section class="card"><div class="card__body"><dl><dt>Good quantity</dt><dd>{{ .Data.GoodQuantity }}</dd><dt>Scrap quantity</dt><dd>{{ .Data.ScrapQuantity }}</dd><dt>WIP value</dt><dd>{{ .Data.WIPValue }}</dd><dt>On-time operations</dt><dd>{{ .Data.OnTimeOperations }}/{{ .Data.CompletedOperations }}</dd></dl></div></section></div>{{ end }}
+{{ define "title" }}Hasil produksi / Production results{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">Hasil produksi / Production results</h1><p class="page-subtitle">Langkah yang selesai dari {{ formatDate $d.From }} sampai {{ formatDate $d.To }} / Steps finished from {{ formatDate $d.From }} to {{ formatDate $d.To }}</p></div><div class="page-header__actions"><a class="btn btn--secondary" href="/mrp/analytics/export.csv?by=workplace&amp;from={{ formatDateInput $d.From }}&amp;to={{ formatDateInput $d.To }}&amp;work_center_id={{ $d.Center }}">Unduh CSV / Download CSV</a></div></header>
+    <div class="page-content">
+        <section class="card" aria-label="Saringan / Filter">
+            <form method="get" action="/mrp/analytics" class="inline-form"><input class="form-input" type="date" name="from" value="{{ formatDateInput $d.From }}" aria-label="Dari / From"><input class="form-input" type="date" name="to" value="{{ formatDateInput $d.To }}" aria-label="Sampai / To"><select class="form-select" name="work_center_id" aria-label="Tempat kerja / Workplace"><option data-bilingual value="">Semua tempat kerja / All workplaces</option>{{ range $d.Centers }}<option value="{{ .ID }}"{{ if eq .ID $d.Center }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select><button type="submit" class="btn btn--secondary">Tampilkan / Show</button></form>
+        </section>
+        <section class="card" aria-labelledby="figures">
+            <h2 class="card__title" id="figures">Ringkasan / Summary</h2>
+            <dl class="form-grid mt-4">
+                <div><dt class="form-label">Baik / Good</dt><dd>{{ formatQuantity $d.Metrics.GoodQuantity }}</dd></div>
+                <div><dt class="form-label">Rusak / Scrapped</dt><dd>{{ formatQuantity $d.Metrics.ScrapQuantity }}</dd></div>
+                <div><dt class="form-label">Selesai tepat waktu / Finished on time</dt><dd>{{ $d.Metrics.OnTimeOperations }} dari {{ $d.Metrics.CompletedOperations }} / {{ $d.Metrics.OnTimeOperations }} of {{ $d.Metrics.CompletedOperations }}</dd></div>
+                <div><dt class="form-label">Nilai barang dalam proses sekarang / Value of work in progress now</dt><dd>{{ formatDecimal $d.Metrics.WIPValue }}</dd></div>
+            </dl>
+        </section>
+        <section class="card" aria-labelledby="lines">
+            <h2 class="card__title" id="lines">Per tempat kerja dan produk / By workplace and product</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="lines">
+                <thead><tr><th>Tempat kerja / Workplace</th><th>Produk / Product</th><th class="text-right">Baik / Good</th><th class="text-right">Rusak / Scrapped</th><th class="text-right">Menit, rencana / Minutes, planned</th><th class="text-right">Menit, nyata / Minutes, actual</th><th class="text-right">Tepat waktu / On time</th></tr></thead>
+                <tbody>{{ range $d.Lines }}<tr><td data-verbatim>{{ .Workplace }}</td><td data-verbatim>{{ .SKU }} · {{ .Product }}</td><td class="text-right">{{ formatQuantity .Good }}</td><td class="text-right">{{ formatQuantity .Scrap }}</td><td class="text-right">{{ formatQuantity .PlannedMinutes }}</td><td class="text-right">{{ formatQuantity .DoneMinutes }}</td><td class="text-right">{{ if .WithDate }}{{ .OnTime }} dari {{ .WithDate }} / {{ .OnTime }} of {{ .WithDate }}{{ else }}—{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="7" class="table-empty">Tidak ada langkah yang selesai / No steps finished</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

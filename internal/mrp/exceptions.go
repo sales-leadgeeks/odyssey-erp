@@ -3,9 +3,13 @@ package mrp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type Exception struct {
@@ -20,16 +24,29 @@ type Exception struct {
 type ExceptionService struct{ pool *pgxpool.Pool }
 
 func NewExceptionService(pool *pgxpool.Pool) *ExceptionService { return &ExceptionService{pool: pool} }
-func (s *ExceptionService) Upsert(ctx context.Context, e Exception) error {
-	if s == nil || s.pool == nil || e.CompanyID <= 0 || e.Fingerprint == "" || e.Type == "" || e.Severity == "" {
+func upsertException(ctx context.Context, tx pgx.Tx, e Exception) error {
+	if e.CompanyID <= 0 || e.Fingerprint == "" || e.Type == "" || e.Severity == "" {
 		return ErrInvalidState
 	}
 	if len(e.Explanation) == 0 {
 		e.Explanation = []byte("{}")
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO mrp_exceptions(company_id,fingerprint,exception_type,severity,product_id,warehouse_id,work_order_id,operation_id,recommendation_id,due_date,explanation) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb) ON CONFLICT(company_id,fingerprint) WHERE status IN ('OPEN','ASSIGNED') DO UPDATE SET severity=EXCLUDED.severity,due_date=EXCLUDED.due_date,explanation=EXCLUDED.explanation,updated_at=NOW()`, e.CompanyID, e.Fingerprint, e.Type, e.Severity, e.ProductID, e.WarehouseID, e.WorkOrderID, e.OperationID, e.RecommendationID, e.DueDate, string(e.Explanation))
+	// What somebody has dismissed stays so until it goes away; it comes back when it is found anew after that.
+	_, err := tx.Exec(ctx, `INSERT INTO mrp_exceptions(company_id,fingerprint,exception_type,severity,product_id,warehouse_id,work_order_id,operation_id,recommendation_id,due_date,explanation)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb WHERE NOT EXISTS (SELECT 1 FROM mrp_exceptions WHERE company_id=$1 AND fingerprint=$2 AND status='DISMISSED')
+		ON CONFLICT(company_id,fingerprint) WHERE status IN ('OPEN','ASSIGNED') DO UPDATE SET severity=EXCLUDED.severity,due_date=EXCLUDED.due_date,explanation=EXCLUDED.explanation,recommendation_id=EXCLUDED.recommendation_id,updated_at=NOW()`,
+		e.CompanyID, e.Fingerprint, e.Type, e.Severity, e.ProductID, e.WarehouseID, e.WorkOrderID, e.OperationID, e.RecommendationID, e.DueDate, string(e.Explanation))
 	return err
 }
+
+// resolveOthers ends the exceptions of one kind that were not found again. What was dismissed is resolved, too, so that
+// it is reported when it comes back; a supply that is left out stays so.
+func resolveOthers(ctx context.Context, tx pgx.Tx, companyID int64, prefix string, still []string) error {
+	_, err := tx.Exec(ctx, `UPDATE mrp_exceptions SET status='RESOLVED',resolved_action=COALESCE(resolved_action,'gone'),resolved_at=COALESCE(resolved_at,NOW()),updated_at=NOW()
+		WHERE company_id=$1 AND starts_with(fingerprint,$2) AND status IN ('OPEN','ASSIGNED','DISMISSED') AND COALESCE(resolved_action,'')<>'leave_out' AND fingerprint<>ALL($3)`, companyID, prefix, append([]string{}, still...))
+	return err
+}
+
 func (s *ExceptionService) List(ctx context.Context, companyID int64, status, severity string) ([]Exception, error) {
 	rows, err := s.pool.Query(ctx, `SELECT id,company_id,fingerprint,exception_type,severity,status,COALESCE(resolved_action,''),comment,product_id,warehouse_id,work_order_id,operation_id,recommendation_id,due_date::timestamptz,explanation::text,owner_id,resolved_by,resolved_at FROM mrp_exceptions WHERE company_id=$1 AND ($2='' OR status=$2) AND ($3='' OR severity=$3) ORDER BY CASE severity WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END,due_date NULLS LAST,id DESC`, companyID, status, severity)
 	if err != nil {
@@ -49,31 +66,71 @@ func (s *ExceptionService) List(ctx context.Context, companyID int64, status, se
 	return out, rows.Err()
 }
 
-// exceptionActions says what an exception is after each action.
-var exceptionActions = map[string]string{
-	"assign": "ASSIGNED", "dismiss": "DISMISSED",
-	"firm": "RESOLVED", "reschedule": "RESOLVED", "split": "RESOLVED", "cancel": "RESOLVED",
-}
+// What somebody can do about an exception. Those that are about an operation or an order are settled there, and are
+// gone after the next run.
+const (
+	actionAssign   = "assign"
+	actionDismiss  = "dismiss"
+	actionFirm     = "firm"
+	actionLeaveOut = "leave_out" // planning does not count the supply any more
+	actionCount    = "count"     // it does again
+)
 
+// Act does something about an exception. Firming makes the order that the exception asks for.
 func (s *ExceptionService) Act(ctx context.Context, companyID, actorID, id int64, action, comment string, ownerID *int64) error {
-	status := exceptionActions[action]
-	if status == "" {
-		return ErrInvalidState
+	var status, taken, fingerprint string
+	var recommendation *int64
+	err := s.pool.QueryRow(ctx, `SELECT status,COALESCE(resolved_action,''),fingerprint,recommendation_id FROM mrp_exceptions WHERE id=$1 AND company_id=$2`, id, companyID).Scan(&status, &taken, &fingerprint, &recommendation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
 	}
-	res, err := s.pool.Exec(ctx, `UPDATE mrp_exceptions SET status=$1,owner_id=COALESCE($2,owner_id),resolved_action=$3,comment=$4,resolved_by=CASE WHEN $1 IN ('RESOLVED','DISMISSED') THEN $5::bigint ELSE NULL END,resolved_at=CASE WHEN $1 IN ('RESOLVED','DISMISSED') THEN NOW() ELSE NULL END,updated_at=NOW() WHERE id=$6 AND company_id=$7 AND status IN ('OPEN','ASSIGNED')`, status, ownerID, action, comment, actorID, id, companyID)
+	if err != nil {
+		return err
+	}
+	overdue := strings.HasPrefix(fingerprint, "planning:"+ReasonOverdue+":")
+	next := map[string]string{actionAssign: "ASSIGNED", actionDismiss: "DISMISSED", actionFirm: "RESOLVED", actionLeaveOut: "DISMISSED", actionCount: "OPEN"}[action]
+	switch {
+	case next == "":
+		return refuse("Tindakan ini tidak ada di sini. Ubah jadwal, bagi, atau tutup perintah produksinya; pengecualian ini hilang pada perhitungan berikutnya. / There is no such action here. Reschedule, split or close the production order; the exception is gone after the next run.")
+	case action == actionCount && taken != actionLeaveOut || action != actionCount && status != "OPEN" && status != "ASSIGNED":
+		return refuse("Pengecualian ini sudah selesai / This exception is settled")
+	case action == actionLeaveOut && !overdue:
+		return refuse("Hanya pasokan yang terlambat datang dapat diabaikan / Only a supply that is overdue can be left out")
+	case action == actionFirm:
+		if recommendation == nil {
+			return refuse("Pengecualian ini tidak punya rekomendasi untuk dijadikan pesanan / This exception has no recommendation to make an order of")
+		}
+		if _, err := NewPlanningRunService(s.pool).FirmRecommendation(ctx, companyID, actorID, *recommendation); err != nil {
+			return err
+		}
+	}
+	res, err := s.pool.Exec(ctx, `UPDATE mrp_exceptions SET status=$1,owner_id=COALESCE($2,owner_id),resolved_action=CASE WHEN $1='OPEN' THEN NULL ELSE $3 END,comment=$4,resolved_by=CASE WHEN $1 IN ('RESOLVED','DISMISSED') THEN $5::bigint END,resolved_at=CASE WHEN $1 IN ('RESOLVED','DISMISSED') THEN NOW() END,updated_at=NOW()
+		WHERE id=$6 AND company_id=$7 AND status=$8 AND NOT EXISTS (SELECT 1 FROM mrp_exceptions o WHERE $1='OPEN' AND o.company_id=$7 AND o.fingerprint=$9 AND o.status IN ('OPEN','ASSIGNED'))`, next, ownerID, action, comment, actorID, id, companyID, status, fingerprint)
 	if err != nil {
 		return err
 	}
 	if res.RowsAffected() == 0 {
-		return ErrNotFound
+		return refuse("Pengecualian ini baru saja diubah orang lain / Somebody else has just changed this exception")
 	}
 	return nil
 }
-func PlanningException(companyID int64, recommendationID *int64, r PlanningRecommendation) Exception {
-	x, _ := json.Marshal(map[string]any{"demand_source": r.DemandSourceRef, "quantity": r.Quantity, "release_date": r.ReleaseDate, "due_date": r.DueDate})
-	typ := "MATERIAL_SHORTAGE"
-	if r.Late {
-		typ = "LATE_SUPPLY"
+
+// PlanningException is what planning reports about a product. One finding has one fingerprint, whatever its quantity.
+func PlanningException(companyID int64, issue PlanningIssue) Exception {
+	kind := map[string]string{ReasonNoRule: "INVALID_MASTER_DATA", ReasonNoRecipe: "INVALID_MASTER_DATA", ReasonCircular: "INVALID_MASTER_DATA", ReasonNoWarehouse: "INVALID_MASTER_DATA",
+		ReasonLateSupply: "LATE_SUPPLY", ReasonOverdue: "LATE_SUPPLY", ReasonNotNeeded: "EXCESS_RECOMMENDATION", ReasonLateOrder: "MATERIAL_SHORTAGE"}[issue.Reason]
+	severity := map[string]string{"INVALID_MASTER_DATA": "HIGH", "LATE_SUPPLY": "HIGH", "EXCESS_RECOMMENDATION": "LOW", "MATERIAL_SHORTAGE": "HIGH"}[kind]
+	if issue.Reason == ReasonNoWarehouse {
+		severity = "LOW"
 	}
-	return Exception{CompanyID: companyID, Fingerprint: fmt.Sprintf("planning:%s:%d:%d:%s", typ, r.ProductID, r.WarehouseID, r.DueDate.Format("2006-01-02")), Type: typ, Severity: map[bool]string{true: "HIGH", false: "MEDIUM"}[r.Late], ProductID: &r.ProductID, WarehouseID: &r.WarehouseID, RecommendationID: recommendationID, DueDate: &r.DueDate, Explanation: x}
+	about := issue.SupplyRef
+	if about == "" {
+		about = issue.DueDate.Format(time.DateOnly)
+	}
+	x, _ := json.Marshal(map[string]any{"reason": issue.Reason, "quantity": issue.Quantity, "demand_source": issue.SourceRef, "supply": issue.SupplyRef, "available_date": issue.AvailableDate, "due_date": issue.DueDate})
+	e := Exception{CompanyID: companyID, Fingerprint: fmt.Sprintf("planning:%s:%d:%d:%s", issue.Reason, issue.ProductID, issue.WarehouseID, about), Type: kind, Severity: severity, ProductID: &issue.ProductID, DueDate: &issue.DueDate, Explanation: x}
+	if issue.WarehouseID != 0 {
+		e.WarehouseID = &issue.WarehouseID
+	}
+	return e
 }

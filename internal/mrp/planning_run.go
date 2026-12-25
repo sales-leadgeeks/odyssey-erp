@@ -4,21 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type PlanningPolicyInput struct {
-	ProductID   int64             `json:"product_id"`
-	WarehouseID int64             `json:"warehouse_id"`
-	OrderType   PlanningOrderType `json:"order_type"`
-	LeadDays    int               `json:"lead_days"`
-	SafetyStock float64           `json:"safety_stock"`
-	LotSizing   LotSizingRule     `json:"lot_sizing"`
-	LotQuantity float64           `json:"lot_quantity"`
+	ProductID   int64
+	WarehouseID int64
+	OrderType   PlanningOrderType
+	LeadDays    int
+	SafetyStock float64
+	LotSizing   LotSizingRule
+	LotQuantity float64
+	Inactive    bool // the product is not planned in this warehouse any more
 }
 
 type PlanningRun struct {
@@ -29,6 +33,7 @@ type PlanningRun struct {
 	CreatedBy       int64
 	CreatedAt       time.Time
 	Recommendations []PlanningRecommendation
+	Issues          []PlanningIssue
 }
 
 // FirmedRecommendation is the durable result of converting a planning
@@ -51,28 +56,34 @@ func NewPlanningRunService(pool *pgxpool.Pool) *PlanningRunService {
 }
 
 func (s *PlanningRunService) CreatePolicy(ctx context.Context, companyID, actorID int64, input PlanningPolicyInput) (PlanningPolicy, error) {
+	if input.LotSizing == "" {
+		input.LotSizing = LotForLot
+	}
 	policy := PlanningPolicy{
 		PlanningKey: PlanningKey{ProductID: input.ProductID, WarehouseID: input.WarehouseID},
 		OrderType:   input.OrderType, LeadDays: input.LeadDays, SafetyStock: input.SafetyStock,
 		LotSizing: input.LotSizing, LotQuantity: input.LotQuantity,
 	}
-	if s == nil || s.pool == nil || companyID <= 0 || actorID <= 0 || !validPlanningPolicy(policy) {
+	if s == nil || s.pool == nil || companyID <= 0 || actorID <= 0 {
 		return PlanningPolicy{}, ErrInvalidPlanningInput
+	}
+	if !validPlanningPolicy(policy) {
+		return PlanningPolicy{}, refuse("Isi produk, gudang, dan cara pengadaan. Aturan lot selain sesuai kebutuhan perlu jumlah lot. / Enter the product, the warehouse and how it is replenished. Lot rules other than as needed take the size of a lot.")
 	}
 
 	var out PlanningPolicy
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO mrp_product_planning_policies(company_id,product_id,warehouse_id,order_type,lead_days,safety_stock,lot_sizing,lot_quantity,created_by)
-		SELECT $1,p.id,w.id,$4,$5,$6,$7,$8,$9
+		INSERT INTO mrp_product_planning_policies(company_id,product_id,warehouse_id,order_type,lead_days,safety_stock,lot_sizing,lot_quantity,created_by,active)
+		SELECT $1,p.id,w.id,$4,$5,$6,$7,$8,$9,NOT $10
 		FROM products p
 		JOIN warehouses w ON w.id=$3
 		JOIN branches b ON b.id=w.branch_id AND b.company_id=$1
-		WHERE p.id=$2 AND p.company_id=$1
+		WHERE p.id=$2 AND COALESCE(p.company_id,$1)=$1
 		ON CONFLICT (company_id,product_id,warehouse_id) DO UPDATE
 		SET order_type=EXCLUDED.order_type,lead_days=EXCLUDED.lead_days,safety_stock=EXCLUDED.safety_stock,
-		    lot_sizing=EXCLUDED.lot_sizing,lot_quantity=EXCLUDED.lot_quantity,active=TRUE,updated_at=NOW()
+		    lot_sizing=EXCLUDED.lot_sizing,lot_quantity=EXCLUDED.lot_quantity,active=EXCLUDED.active,updated_at=NOW()
 		RETURNING product_id,warehouse_id,order_type,lead_days,safety_stock::float8,lot_sizing,lot_quantity::float8`,
-		companyID, input.ProductID, input.WarehouseID, input.OrderType, input.LeadDays, input.SafetyStock, input.LotSizing, input.LotQuantity, actorID,
+		companyID, input.ProductID, input.WarehouseID, input.OrderType, input.LeadDays, input.SafetyStock, input.LotSizing, input.LotQuantity, actorID, input.Inactive,
 	).Scan(&out.ProductID, &out.WarehouseID, &out.OrderType, &out.LeadDays, &out.SafetyStock, &out.LotSizing, &out.LotQuantity)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PlanningPolicy{}, ErrNotFound
@@ -80,6 +91,15 @@ func (s *PlanningRunService) CreatePolicy(ctx context.Context, companyID, actorI
 	return out, err
 }
 
+// lockPlanning makes planning runs and firming of a company follow each other: what one of them orders is a supply for the
+// next.
+func lockPlanning(ctx context.Context, tx pgx.Tx, companyID int64) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('mrp-planning',$1))`, companyID)
+	return err
+}
+
+// Run plans a company as of a day. Recommendations of earlier runs that nobody has firmed are dismissed, and exceptions
+// of planning that are not true any more are resolved.
 func (s *PlanningRunService) Run(ctx context.Context, companyID, actorID int64, asOf time.Time) (PlanningRun, error) {
 	if s == nil || s.pool == nil || companyID <= 0 || actorID <= 0 {
 		return PlanningRun{}, ErrInvalidPlanningInput
@@ -88,53 +108,56 @@ func (s *PlanningRunService) Run(ctx context.Context, companyID, actorID int64, 
 	if asOf.IsZero() {
 		return PlanningRun{}, ErrInvalidPlanningInput
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return PlanningRun{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	input, err := loadPlanningInput(ctx, tx, companyID, asOf)
-	if err != nil {
-		return PlanningRun{}, err
-	}
-	boms, err := loadPlanningBOMs(ctx, tx, companyID, asOf)
-	if err != nil {
-		return PlanningRun{}, err
-	}
-	input, err = ExplodeBOMDemand(input, boms)
-	if err != nil {
-		return PlanningRun{}, err
-	}
-	recommendations, err := Plan(input)
-	if err != nil {
-		return PlanningRun{}, err
-	}
-	snapshot, err := json.Marshal(input)
-	if err != nil {
-		return PlanningRun{}, err
-	}
-
 	var run PlanningRun
-	err = tx.QueryRow(ctx, `INSERT INTO mrp_planning_runs(company_id,as_of_date,status,input_snapshot,created_by) VALUES($1,$2,'COMPLETED',$3::jsonb,$4) RETURNING id,company_id,as_of_date::timestamptz,status,created_by,created_at`, companyID, asOf, string(snapshot), actorID).Scan(&run.ID, &run.CompanyID, &run.AsOfDate, &run.Status, &run.CreatedBy, &run.CreatedAt)
-	if err != nil {
-		return PlanningRun{}, err
-	}
-	for _, recommendation := range recommendations {
-		if _, err := tx.Exec(ctx, `INSERT INTO mrp_planning_recommendations(run_id,product_id,warehouse_id,order_type,quantity,release_date,due_date,demand_source_ref,late) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, run.ID, recommendation.ProductID, recommendation.WarehouseID, recommendation.OrderType, recommendation.Quantity, recommendation.ReleaseDate, recommendation.DueDate, recommendation.DemandSourceRef, recommendation.Late); err != nil {
-			return PlanningRun{}, err
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockPlanning(ctx, tx, companyID); err != nil {
+			return err
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return PlanningRun{}, err
-	}
-	for _, recommendation := range recommendations {
-		if err := NewExceptionService(s.pool).Upsert(ctx, PlanningException(companyID, nil, recommendation)); err != nil {
-			return PlanningRun{}, err
+		input, notes, err := loadPlanningInput(ctx, tx, companyID, asOf)
+		if err != nil {
+			return err
 		}
-	}
-	run.Recommendations = recommendations
-	return run, nil
+		result, err := Plan(input)
+		if err != nil {
+			return err
+		}
+		snapshot, err := json.Marshal(input)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE mrp_planning_recommendations r SET status='DISMISSED' FROM mrp_planning_runs x WHERE x.id=r.run_id AND x.company_id=$1 AND r.status='PLANNED'`, companyID); err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO mrp_planning_runs(company_id,as_of_date,status,input_snapshot,created_by) VALUES($1,$2,'COMPLETED',$3::jsonb,$4) RETURNING id,company_id,as_of_date::timestamptz,status,created_by,created_at`, companyID, asOf, string(snapshot), actorID).Scan(&run.ID, &run.CompanyID, &run.AsOfDate, &run.Status, &run.CreatedBy, &run.CreatedAt)
+		if err != nil {
+			return err
+		}
+		recommendations := map[PlanningKey]map[time.Time]int64{}
+		for _, r := range result.Recommendations {
+			var id int64
+			if err := tx.QueryRow(ctx, `INSERT INTO mrp_planning_recommendations(run_id,product_id,warehouse_id,order_type,quantity,release_date,due_date,demand_source_ref,late) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, run.ID, r.ProductID, r.WarehouseID, r.OrderType, r.Quantity, r.ReleaseDate, r.DueDate, r.DemandSourceRef, r.Late).Scan(&id); err != nil {
+				return err
+			}
+			if recommendations[r.PlanningKey] == nil {
+				recommendations[r.PlanningKey] = map[time.Time]int64{}
+			}
+			recommendations[r.PlanningKey][r.DueDate] = id
+		}
+		run.Recommendations, run.Issues = result.Recommendations, append(notes, result.Issues...)
+		var still []string
+		for _, issue := range run.Issues {
+			e := PlanningException(companyID, issue)
+			if id := recommendations[issue.PlanningKey][issue.DueDate]; issue.Reason == ReasonLateOrder && id != 0 {
+				e.RecommendationID = &id
+			}
+			if err := upsertException(ctx, tx, e); err != nil {
+				return err
+			}
+			still = append(still, e.Fingerprint)
+		}
+		return resolveOthers(ctx, tx, companyID, "planning:", still)
+	})
+	return run, err
 }
 
 // FirmRecommendation converts one planned recommendation to a draft work
@@ -149,6 +172,9 @@ func (s *PlanningRunService) FirmRecommendation(ctx context.Context, companyID, 
 		return FirmedRecommendation{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockPlanning(ctx, tx, companyID); err != nil {
+		return FirmedRecommendation{}, err
+	}
 
 	var recommendation struct {
 		ProductID, WarehouseID int64
@@ -191,38 +217,26 @@ func (s *PlanningRunService) FirmRecommendation(ctx context.Context, companyID, 
 		return out, nil
 	}
 	if recommendation.Status != "PLANNED" || recommendation.Quantity <= 0 {
-		return FirmedRecommendation{}, ErrInvalidState
+		return FirmedRecommendation{}, refuse("Rekomendasi ini dari perencanaan yang lama; lihat yang terbaru / This recommendation is of an earlier run; look at the latest one")
+	}
+	starts := recommendation.ReleaseDate
+	if today := shared.BusinessToday(); starts.Before(today) {
+		starts = today
 	}
 
 	switch recommendation.OrderType {
 	case PlanningOrderMake:
+		number, err := shared.NextDocumentNumber(ctx, tx, shared.ProductionOrderNumbers, companyID, shared.BusinessToday())
+		if err != nil {
+			return FirmedRecommendation{}, err
+		}
 		var workOrderID int64
-		err = tx.QueryRow(ctx, `
-			WITH effective_bom AS (
-				SELECT id
-				FROM mrp_boms
-				WHERE company_id=$1 AND product_id=$2 AND active AND revision_status='APPROVED'
-				  AND effective_from <= $3 AND (effective_to IS NULL OR effective_to >= $3)
-				ORDER BY effective_from DESC,id DESC
-				LIMIT 1
-			)
-			INSERT INTO mrp_work_orders(
-				company_id,number,product_id,bom_id,warehouse_id,planned_qty,status,created_by,
-				planned_start_date,planned_due_date,planning_recommendation_id
-			)
-			SELECT $1,'WO-MRP-'||to_char(NOW(),'YYYYMMDDHH24MISSMS')||'-'||nextval('mrp_work_orders_id_seq')::text,
-			       product.id,bom.id,warehouse.id,$5,'DRAFT',$6,$3,$4,$7
-			FROM products product
-			JOIN effective_bom bom ON TRUE
-			JOIN warehouses warehouse ON warehouse.id=$8
-			JOIN branches branch ON branch.id=warehouse.branch_id AND branch.company_id=$1
-			WHERE product.id=$2 AND product.company_id=$1
-			RETURNING id`,
-			companyID, recommendation.ProductID, recommendation.ReleaseDate, recommendation.DueDate,
-			recommendation.Quantity, actorID, recommendationID, recommendation.WarehouseID,
-		).Scan(&workOrderID)
+		err = tx.QueryRow(ctx, `INSERT INTO mrp_work_orders(company_id,number,product_id,bom_id,warehouse_id,planned_qty,status,created_by,planned_start_date,planned_due_date,planning_recommendation_id)
+			SELECT b.company_id,$9,b.product_id,b.id,$8,$5,'DRAFT',$6,$3,$4,$7 FROM mrp_boms b
+			WHERE b.company_id=$1 AND b.product_id=$2 AND b.active AND b.revision_status='APPROVED' AND b.effective_from<=$3 AND (b.effective_to IS NULL OR b.effective_to>=$3) ORDER BY b.effective_from DESC,b.id DESC LIMIT 1 RETURNING id`,
+			companyID, recommendation.ProductID, starts, recommendation.DueDate, recommendation.Quantity, actorID, recommendationID, recommendation.WarehouseID, number).Scan(&workOrderID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return FirmedRecommendation{}, fmt.Errorf("%w: no active effective BOM or warehouse for MAKE recommendation", ErrInvalidState)
+			return FirmedRecommendation{}, errNoRecipe
 		}
 		if err != nil {
 			return FirmedRecommendation{}, err
@@ -234,21 +248,20 @@ func (s *PlanningRunService) FirmRecommendation(ctx context.Context, companyID, 
 		out.WorkOrderID = &workOrderID
 
 	case PlanningOrderBuy:
+		number, err := shared.NextDocumentNumber(ctx, tx, shared.PurchaseRequestNumbers, companyID, shared.BusinessToday())
+		if err != nil {
+			return FirmedRecommendation{}, err
+		}
+		// A request has no field for the warehouse, so its line says it to whoever orders.
 		var prID int64
-		err = tx.QueryRow(ctx, `
-			INSERT INTO prs(number,request_by,status,note,company_id)
-			SELECT 'PR-MRP-'||to_char(NOW(),'YYYYMMDDHH24MISSMS')||'-'||nextval('prs_id_seq')::text,
-			       $3,'DRAFT','MRP recommendation '||$4::text,$1
-			FROM products product
-			WHERE product.id=$2 AND product.company_id=$1
-			RETURNING id`, companyID, recommendation.ProductID, actorID, recommendationID).Scan(&prID)
+		err = tx.QueryRow(ctx, `WITH made AS (INSERT INTO prs(number,request_by,status,note,company_id,supplier_id)
+				SELECT $5,$3,'DRAFT','Perencanaan / Planning',$1,(SELECT s.id FROM suppliers s WHERE s.id=p.preferred_supplier_id AND COALESCE(s.company_id,$1)=$1) FROM products p WHERE p.id=$2 AND COALESCE(p.company_id,$1)=$1 RETURNING id)
+			INSERT INTO pr_lines(pr_id,product_id,qty,note) SELECT made.id,$2,r.quantity,w.name||', '||TO_CHAR(r.due_date,'YYYY-MM-DD')||' ('||r.demand_source_ref||')' FROM made,mrp_planning_recommendations r JOIN warehouses w ON w.id=r.warehouse_id WHERE r.id=$4 RETURNING pr_id`,
+			companyID, recommendation.ProductID, actorID, recommendationID, number).Scan(&prID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return FirmedRecommendation{}, ErrNotFound
 		}
 		if err != nil {
-			return FirmedRecommendation{}, err
-		}
-		if _, err = tx.Exec(ctx, `INSERT INTO pr_lines(pr_id,product_id,qty,note) VALUES($1,$2,$3,$4)`, prID, recommendation.ProductID, recommendation.Quantity, fmt.Sprintf("MRP recommendation %d for warehouse %d, due %s", recommendationID, recommendation.WarehouseID, planningDay(recommendation.DueDate).Format("2006-01-02"))); err != nil {
 			return FirmedRecommendation{}, err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE mrp_planning_recommendations SET status='FIRMED',firmed_pr_id=$1 WHERE id=$2`, prID, recommendationID); err != nil {
@@ -266,171 +279,145 @@ func (s *PlanningRunService) FirmRecommendation(ctx context.Context, companyID, 
 	return out, nil
 }
 
-func loadPlanningBOMs(ctx context.Context, db planningQuerier, companyID int64, asOf time.Time) (map[int64]PlanningBOM, error) {
-	rows, err := db.Query(ctx, `
-		WITH effective_boms AS (
-			SELECT DISTINCT ON (product_id) id,product_id,scrap_pct
-			FROM mrp_boms
-			WHERE company_id=$1 AND active AND revision_status='APPROVED' AND effective_from <= $2
-			  AND (effective_to IS NULL OR effective_to >= $2)
-			ORDER BY product_id,effective_from DESC,id DESC
-		)
-		SELECT bom.product_id,bom.scrap_pct::float8,line.component_product_id,
-		       line.quantity::float8,line.scrap_pct::float8
-		FROM effective_boms bom
-		JOIN mrp_bom_lines line ON line.bom_id=bom.id
-		ORDER BY bom.product_id,line.id`, companyID, asOf)
+// loadPlanningInput reads what is needed and what is there or on its way. It also returns what somebody should look
+// at before believing the plan.
+func loadPlanningInput(ctx context.Context, tx pgx.Tx, companyID int64, asOf time.Time) (PlanningInput, []PlanningIssue, error) {
+	input := PlanningInput{AsOf: asOf}
+	var notes []PlanningIssue
+	fail := func(err error) (PlanningInput, []PlanningIssue, error) { return PlanningInput{}, nil, err }
+
+	rows, err := tx.Query(ctx, `SELECT r.product_id,r.warehouse_id,r.order_type,r.lead_days,r.safety_stock::float8,r.lot_sizing,r.lot_quantity::float8
+		FROM mrp_product_planning_policies r JOIN products p ON p.id=r.product_id AND COALESCE(p.company_id,$1)=$1 JOIN warehouses w ON w.id=r.warehouse_id JOIN branches b ON b.id=w.branch_id AND b.company_id=$1
+		WHERE r.company_id=$1 AND r.active ORDER BY r.product_id,r.warehouse_id`, companyID)
+	if err != nil {
+		return fail(err)
+	}
+	input.Policies, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (p PlanningPolicy, err error) {
+		err = row.Scan(&p.ProductID, &p.WarehouseID, &p.OrderType, &p.LeadDays, &p.SafetyStock, &p.LotSizing, &p.LotQuantity)
+		return p, err
+	})
+	if err != nil {
+		return fail(err)
+	}
+	if input.BOMs, err = loadPlanningBOMs(ctx, tx, companyID, asOf); err != nil {
+		return fail(err)
+	}
+
+	// Goods of a delivery that is confirmed or on its way have left the stock, but count as delivered only when they
+	// arrive. An open production order still needs what its recipe says for all pieces, less what it was issued.
+	rows, err = tx.Query(ctx, `SELECT product_id,warehouse_id,due,quantity::float8,ref FROM (
+			SELECT l.product_id,l.fulfillment_warehouse_id AS warehouse_id,COALESCE(o.expected_delivery_date,o.order_date) AS due,
+				ROUND(l.quantity-l.quantity_delivered-COALESCE((SELECT SUM(d.quantity_to_deliver) FROM delivery_order_lines d JOIN delivery_orders h ON h.id=d.delivery_order_id WHERE d.sales_order_line_id=l.id AND h.status IN ('CONFIRMED','IN_TRANSIT')),0),4) AS quantity,o.doc_number AS ref
+			FROM sales_order_lines l JOIN sales_orders o ON o.id=l.sales_order_id
+			WHERE o.company_id=$1 AND o.status IN ('CONFIRMED','PROCESSING') AND l.fulfillment_warehouse_id IS NOT NULL AND l.quantity>l.quantity_delivered
+			UNION ALL
+			SELECT c.component_product_id,o.warehouse_id,COALESCE(o.planned_start_date,$2::date),
+				ROUND(o.planned_qty*c.quantity*(1+b.scrap_pct/100)*(1+c.scrap_pct/100)-COALESCE((SELECT SUM(CASE m.movement_type WHEN 'ISSUE' THEN m.quantity ELSE -m.quantity END) FROM mrp_material_movements m WHERE m.work_order_id=o.id AND m.product_id=c.component_product_id),0),4),o.number
+			FROM mrp_work_orders o JOIN mrp_boms b ON b.id=o.bom_id JOIN mrp_bom_lines c ON c.bom_id=b.id
+			WHERE o.company_id=$1 AND o.status IN ('DRAFT','RELEASED','IN_PROGRESS') AND o.warehouse_id IS NOT NULL) needs
+		WHERE quantity>0 ORDER BY due,ref,product_id`, companyID, asOf)
+	if err != nil {
+		return fail(err)
+	}
+	input.Demands, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (d PlanningDemand, err error) {
+		err = row.Scan(&d.ProductID, &d.WarehouseID, &d.DueDate, &d.Quantity, &d.SourceRef)
+		return d, err
+	})
+	if err != nil {
+		return fail(err)
+	}
+
+	relevant := map[int64]bool{}
+	for _, p := range input.Policies {
+		relevant[p.ProductID] = true
+	}
+	for _, d := range input.Demands {
+		relevant[d.ProductID] = true
+	}
+	for _, b := range input.BOMs {
+		for _, line := range b.Lines {
+			relevant[line.ComponentProductID] = true
+		}
+	}
+	products := slices.Collect(maps.Keys(relevant))
+
+	// Orders count as in the reorder run of purchasing (ProductsToReorder): no services, and no drafts without a price. An
+	// order without a day comes when its product usually does. Requests that became an order through an award are left
+	// out, as the order counts. A request has a warehouse only if planning made it.
+	rows, err = tx.Query(ctx, `WITH rule AS (SELECT * FROM mrp_product_planning_policies WHERE company_id=$1 AND active),
+		ordered AS (SELECT o.id,o.number,o.expected_warehouse_id,COALESCE(o.expected_date,o.created_at::date) AS due,o.expected_date IS NULL AS no_day,l.product_id,SUM(l.qty) AS qty
+			FROM pos o JOIN po_lines l ON l.po_id=o.id WHERE o.company_id=$1 AND NOT o.is_service AND l.product_id=ANY($3)
+				AND (o.status IN ('APPROVAL','APPROVED') OR o.status='DRAFT' AND EXISTS (SELECT 1 FROM po_lines v WHERE v.po_id=o.id AND v.price>0)) GROUP BY o.id,l.product_id),
+		requested AS (SELECT r.id,r.number,l.product_id,SUM(l.qty) AS qty FROM prs r JOIN pr_lines l ON l.pr_id=r.id WHERE r.company_id=$1 AND r.status IN ('DRAFT','SUBMITTED') AND l.product_id=ANY($3)
+				AND NOT EXISTS (SELECT 1 FROM rfq_lines q JOIN rfq_award_lines a ON a.rfq_line_id=q.id JOIN po_lines z ON z.rfq_award_line_id=a.id WHERE q.pr_line_id=l.id) GROUP BY r.id,l.product_id),
+		supplies AS (
+			SELECT s.product_id,s.warehouse_id,NULL::date AS due,s.qty,'' AS ref,FALSE AS coming FROM inventory_balances s JOIN warehouses w ON w.id=s.warehouse_id JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1 AND s.product_id=ANY($3)
+			UNION ALL
+			SELECT x.product_id,x.expected_warehouse_id,x.due+CASE WHEN x.no_day THEN COALESCE((SELECT rule.lead_days FROM rule WHERE rule.product_id=x.product_id AND rule.warehouse_id=x.expected_warehouse_id),0) ELSE 0 END,
+				x.qty-COALESCE((SELECT SUM(g.qty) FROM grns h JOIN grn_lines g ON g.grn_id=h.id WHERE h.po_id=x.id AND h.status='POSTED' AND g.product_id=x.product_id),0),x.number,TRUE FROM ordered x
+			UNION ALL
+			SELECT x.product_id,m.warehouse_id,m.due_date,x.qty,x.number,TRUE FROM requested x LEFT JOIN mrp_planning_recommendations m ON m.firmed_pr_id=x.id
+			UNION ALL
+			SELECT o.product_id,o.warehouse_id,COALESCE(o.planned_due_date,GREATEST(o.planned_start_date,$2::date)),o.planned_qty-o.completed_qty,o.number,TRUE FROM mrp_work_orders o WHERE o.company_id=$1 AND o.status IN ('DRAFT','RELEASED','IN_PROGRESS') AND o.product_id=ANY($3))
+		SELECT s.product_id,COALESCE(s.warehouse_id,0),s.due,ROUND(s.qty,4)::float8,s.ref,s.coming,EXISTS (SELECT 1 FROM mrp_exceptions e WHERE e.company_id=$1 AND e.resolved_action='leave_out' AND e.fingerprint='planning:'||$4||':'||s.product_id||':'||COALESCE(s.warehouse_id,0)||':'||s.ref)
+		FROM supplies s WHERE ROUND(s.qty,4)>0 ORDER BY s.due NULLS FIRST,s.ref,s.product_id`, companyID, asOf, products, ReasonOverdue)
+	if err != nil {
+		return fail(err)
+	}
+	var s PlanningSupply
+	var due *time.Time
+	var leftOut bool
+	_, err = pgx.ForEachRow(rows, []any{&s.ProductID, &s.WarehouseID, &due, &s.Quantity, &s.SourceRef, &s.Order, &leftOut}, func() error {
+		s.AvailableDate = asOf
+		if due != nil {
+			s.AvailableDate = *due
+		}
+		note := PlanningIssue{PlanningKey: s.PlanningKey, DueDate: s.AvailableDate, Quantity: s.Quantity, SupplyRef: s.SourceRef, AvailableDate: s.AvailableDate}
+		switch {
+		case s.Order && s.WarehouseID == 0:
+			note.Reason = ReasonNoWarehouse
+			notes = append(notes, note)
+			return nil
+		case leftOut:
+			return nil
+		case s.Order && s.AvailableDate.Before(asOf):
+			note.Reason = ReasonOverdue
+			notes = append(notes, note)
+			s.AvailableDate = asOf
+		}
+		input.Supplies = append(input.Supplies, s)
+		return nil
+	})
+	if err != nil {
+		return fail(err)
+	}
+	return input, notes, nil
+}
+
+// loadPlanningBOMs reads the approved recipes that hold on a day or begin after it.
+func loadPlanningBOMs(ctx context.Context, tx pgx.Tx, companyID int64, asOf time.Time) ([]PlanningBOM, error) {
+	rows, err := tx.Query(ctx, `SELECT b.id,b.product_id,p.sku,b.effective_from,b.effective_to,b.scrap_pct::float8,l.component_product_id,l.quantity::float8,l.scrap_pct::float8
+		FROM mrp_boms b JOIN mrp_bom_lines l ON l.bom_id=b.id JOIN products p ON p.id=b.product_id
+		WHERE b.company_id=$1 AND b.active AND b.revision_status='APPROVED' AND (b.effective_to IS NULL OR b.effective_to>=$2) ORDER BY b.product_id,b.effective_from DESC,b.id DESC,l.id`, companyID, asOf)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	boms := make(map[int64]PlanningBOM)
-	for rows.Next() {
-		var productID int64
-		var headerScrap float64
-		var line PlanningBOMLine
-		if err := rows.Scan(&productID, &headerScrap, &line.ComponentProductID, &line.Quantity, &line.ScrapPct); err != nil {
-			return nil, err
+	var recipes []PlanningBOM
+	var id, last int64
+	var recipe PlanningBOM
+	var line PlanningBOMLine
+	var until *time.Time
+	_, err = pgx.ForEachRow(rows, []any{&id, &recipe.ProductID, &recipe.SKU, &recipe.From, &until, &recipe.ScrapPct, &line.ComponentProductID, &line.Quantity, &line.ScrapPct}, func() error {
+		if id != last {
+			last, recipe.Until = id, time.Time{}
+			if until != nil {
+				recipe.Until = *until
+			}
+			recipes = append(recipes, recipe)
 		}
-		bom := boms[productID]
-		if bom.ProductID == 0 {
-			bom = PlanningBOM{ProductID: productID, ScrapPct: headerScrap}
-		}
-		bom.Lines = append(bom.Lines, line)
-		boms[productID] = bom
-	}
-	return boms, rows.Err()
-}
-
-type planningQuerier interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}
-
-func loadPlanningInput(ctx context.Context, db planningQuerier, companyID int64, asOf time.Time) (PlanningInput, error) {
-	input := PlanningInput{AsOf: asOf}
-	policies, err := db.Query(ctx, `
-		SELECT policy.product_id,policy.warehouse_id,policy.order_type,policy.lead_days,
-		       policy.safety_stock::float8,policy.lot_sizing,policy.lot_quantity::float8
-		FROM mrp_product_planning_policies policy
-		JOIN products p ON p.id=policy.product_id AND p.company_id=policy.company_id
-		JOIN warehouses w ON w.id=policy.warehouse_id
-		JOIN branches b ON b.id=w.branch_id AND b.company_id=policy.company_id
-		WHERE policy.company_id=$1 AND policy.active`, companyID)
-	if err != nil {
-		return PlanningInput{}, err
-	}
-	for policies.Next() {
-		var policy PlanningPolicy
-		if err := policies.Scan(&policy.ProductID, &policy.WarehouseID, &policy.OrderType, &policy.LeadDays, &policy.SafetyStock, &policy.LotSizing, &policy.LotQuantity); err != nil {
-			policies.Close()
-			return PlanningInput{}, err
-		}
-		input.Policies = append(input.Policies, policy)
-	}
-	if err := policies.Err(); err != nil {
-		policies.Close()
-		return PlanningInput{}, err
-	}
-	policies.Close()
-
-	demands, err := db.Query(ctx, `
-		SELECT line.product_id,line.fulfillment_warehouse_id,
-		       COALESCE(order_header.expected_delivery_date,order_header.order_date)::timestamptz,
-		       (line.quantity-line.quantity_delivered)::float8,'SO-LINE-'||line.id::text
-		FROM sales_order_lines line
-		JOIN sales_orders order_header ON order_header.id=line.sales_order_id
-		WHERE order_header.company_id=$1
-		  AND order_header.status IN ('CONFIRMED','PROCESSING')
-		  AND line.fulfillment_warehouse_id IS NOT NULL
-		  AND line.quantity > line.quantity_delivered`, companyID)
-	if err != nil {
-		return PlanningInput{}, err
-	}
-	for demands.Next() {
-		var demand PlanningDemand
-		if err := demands.Scan(&demand.ProductID, &demand.WarehouseID, &demand.DueDate, &demand.Quantity, &demand.SourceRef); err != nil {
-			demands.Close()
-			return PlanningInput{}, err
-		}
-		input.Demands = append(input.Demands, demand)
-	}
-	if err := demands.Err(); err != nil {
-		demands.Close()
-		return PlanningInput{}, err
-	}
-	demands.Close()
-
-	supplies, err := db.Query(ctx, `
-		WITH ordered_po_supply AS (
-			SELECT po.id,po.expected_warehouse_id,po.expected_date,line.product_id,SUM(line.qty) AS ordered_qty
-			FROM pos po
-			JOIN po_lines line ON line.po_id=po.id
-			WHERE po.company_id=$1 AND po.status='APPROVED' AND po.expected_warehouse_id IS NOT NULL
-			GROUP BY po.id,po.expected_warehouse_id,po.expected_date,line.product_id
-		), received_po_supply AS (
-			SELECT receipt.po_id,receipt_line.product_id,SUM(receipt_line.qty) AS received_qty
-			FROM grns receipt
-			JOIN grn_lines receipt_line ON receipt_line.grn_id=receipt.id
-			WHERE receipt.status='POSTED'
-			GROUP BY receipt.po_id,receipt_line.product_id
-		), approved_po_supply AS (
-			SELECT ordered.id,ordered.expected_warehouse_id,ordered.expected_date,ordered.product_id,
-			       ordered.ordered_qty,COALESCE(received.received_qty,0) AS received_qty
-			FROM ordered_po_supply ordered
-			LEFT JOIN received_po_supply received ON received.po_id=ordered.id AND received.product_id=ordered.product_id
-		)
-		SELECT balance.product_id,balance.warehouse_id,$2::timestamptz,balance.qty::float8,'ON-HAND'
-		FROM inventory_balances balance
-		JOIN mrp_product_planning_policies policy
-		  ON policy.company_id=$1 AND policy.active
-		 AND policy.product_id=balance.product_id AND policy.warehouse_id=balance.warehouse_id
-		JOIN warehouses w ON w.id=balance.warehouse_id
-		JOIN branches b ON b.id=w.branch_id AND b.company_id=$1
-		WHERE balance.qty > 0
-		UNION ALL
-		SELECT po_supply.product_id,po_supply.expected_warehouse_id,
-		       COALESCE(po_supply.expected_date,CURRENT_DATE)::timestamptz,
-		       (po_supply.ordered_qty-po_supply.received_qty)::float8,'PO-'||po_supply.id::text
-		FROM approved_po_supply po_supply
-		JOIN mrp_product_planning_policies policy
-		  ON policy.company_id=$1 AND policy.active
-		 AND policy.product_id=po_supply.product_id AND policy.warehouse_id=po_supply.expected_warehouse_id
-		WHERE po_supply.ordered_qty > po_supply.received_qty`, companyID, asOf)
-	if err != nil {
-		return PlanningInput{}, err
-	}
-	for supplies.Next() {
-		var supply PlanningSupply
-		if err := supplies.Scan(&supply.ProductID, &supply.WarehouseID, &supply.AvailableDate, &supply.Quantity, &supply.SourceRef); err != nil {
-			supplies.Close()
-			return PlanningInput{}, err
-		}
-		input.Supplies = append(input.Supplies, supply)
-	}
-	if err := supplies.Err(); err != nil {
-		supplies.Close()
-		return PlanningInput{}, err
-	}
-	supplies.Close()
-
-	for _, policy := range input.Policies {
-		if !validPlanningPolicy(policy) {
-			return PlanningInput{}, fmt.Errorf("%w: invalid planning policy for product %d and warehouse %d", ErrInvalidPlanningInput, policy.ProductID, policy.WarehouseID)
-		}
-	}
-	return input, nil
-}
-
-func validPlanningPolicy(policy PlanningPolicy) bool {
-	if policy.ProductID <= 0 || policy.WarehouseID <= 0 || policy.LeadDays < 0 || policy.SafetyStock < 0 || policy.LotQuantity < 0 || (policy.OrderType != PlanningOrderBuy && policy.OrderType != PlanningOrderMake) {
-		return false
-	}
-	switch policy.LotSizing {
-	case LotForLot:
-		return true
-	case LotMinimum, LotFixed, LotMultiple:
-		return policy.LotQuantity > 0
-	default:
-		return false
-	}
+		current := &recipes[len(recipes)-1]
+		current.Lines = append(current.Lines, line)
+		return nil
+	})
+	return recipes, err
 }

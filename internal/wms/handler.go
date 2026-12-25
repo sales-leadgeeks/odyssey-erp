@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -47,7 +45,7 @@ func NewHandler(middleware rbac.Middleware, pool *pgxpool.Pool, stock *inventory
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.With(h.rbac.RequireAny(shared.PermWMSView, shared.PermWMSManage)).Get("/operations", h.operations)
 	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAny(shared.PermWMSManage), asForm)
+		r.Use(h.rbac.RequireAny(shared.PermWMSManage), body.Middleware)
 		r.Post("/waves", h.act(http.StatusCreated, "wms.wave.create", "Gelombang dibuat / The wave was created", h.createWave))
 		r.Post("/waves/{id}/release", h.act(http.StatusOK, "wms.wave.release", "Gelombang dilepas / The wave was released", h.moveWave(`UPDATE wms_pick_waves SET status='RELEASED',released_by=$3,released_at=NOW(),updated_at=NOW() WHERE company_id=$1 AND id=$2 AND status='DRAFT' RETURNING id,warehouse_id,number,status`)))
 		// Goods without a delivery order leave the stock when they are shipped, so they have to be.
@@ -93,74 +91,11 @@ func quantity(raw string) float64 {
 	return n
 }
 
-// jsonNames are the names of asForm.
-var jsonNames = []string{"warehouse_id", "product_id", "bin_id", "wave_id", "delivery_order_id", "source_receipt_id", "target_order_id", "sku", "delivery",
-	"number", "code", "name", "type", "status", "barcode", "idempotency_key", "capacity", "quantity", "requested_qty", "short", "renew", "put_back"}
-
-// amounts are those of them that are not whole numbers.
-var amounts = []string{"capacity", "quantity", "requested_qty"}
-
-func sentAsForm(r *http.Request) bool {
-	return strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded")
-}
-
-// asForm turns a JSON body into the fields of a form, so that there is one way to read them. Names may be
-// written as warehouse_id or WarehouseID.
-func asForm(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !sentAsForm(r) {
-			if err := readJSON(r); err != nil {
-				http.Error(w, "invalid JSON", http.StatusBadRequest)
-				return
-			}
-		}
-		for _, name := range jsonNames {
-			// Left out, an id would mean something else than what was sent.
-			if raw := strings.TrimSpace(r.PostFormValue(name)); strings.HasSuffix(name, "_id") && raw != "" && raw != "0" && number(raw) == 0 {
-				http.Error(w, "invalid "+name, http.StatusBadRequest)
-				return
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func readJSON(r *http.Request) error {
-	body := map[string]any{}
-	decoder := json.NewDecoder(r.Body)
-	decoder.UseNumber()
-	if err := decoder.Decode(&body); err != nil && !errors.Is(err, io.EOF) { // a step needs no body
-		return err
-	}
-	plain := func(name string) string { return strings.ToLower(strings.ReplaceAll(name, "_", "")) }
-	values := url.Values{}
-	for name, value := range body {
-		for _, known := range jsonNames {
-			if value != nil && plain(name) == plain(known) {
-				values.Set(known, written(known, value))
-			}
-		}
-	}
-	if key := r.Header.Get("Idempotency-Key"); values.Get("idempotency_key") == "" && key != "" {
-		values.Set("idempotency_key", key)
-	}
-	r.PostForm, r.Form = values, values
-	return nil
-}
-
-// written is a value of JSON as somebody would type it: for an amount 1e0 is 1, and 0.30000000000000004 is
-// 0.3. An id stays as it was sent, and as the check of its company has read it.
-func written(name string, value any) string {
-	n, ok := value.(json.Number)
-	if !ok || !slices.Contains(amounts, name) {
-		return fmt.Sprint(value)
-	}
-	f, err := n.Float64()
-	if err != nil {
-		return n.String()
-	}
-	text := strings.TrimRight(strconv.FormatFloat(f, 'f', 10, 64), "0")
-	return strings.TrimSuffix(text, ".")
+// body reads what the page and the scanners send.
+var body = shared.FormBody{
+	Names: []string{"warehouse_id", "product_id", "bin_id", "wave_id", "delivery_order_id", "source_receipt_id", "target_order_id", "sku", "delivery",
+		"number", "code", "name", "type", "status", "barcode", "idempotency_key", "capacity", "quantity", "requested_qty", "short", "renew", "put_back"},
+	Amounts: []string{"capacity", "quantity", "requested_qty"},
 }
 
 // act does what somebody asks for. A form goes back to the page with a message; a program gets the result, or
@@ -172,7 +107,7 @@ func (h *Handler) act(status int, action, done string, do func(context.Context, 
 			shared.WriteHTTPError(w, http.StatusForbidden, "")
 			return
 		}
-		ctx, form := r.Context(), sentAsForm(r)
+		ctx, form := r.Context(), shared.SentAsForm(r)
 		q := request{Request: r, user: user, company: company, id: number(chi.URLParam(r, "id"))}
 		id, result, err := do(ctx, q)
 		if q.id != 0 {

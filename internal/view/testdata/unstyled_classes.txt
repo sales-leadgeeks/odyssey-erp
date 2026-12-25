@@ -4,7 +4,6 @@ action-list
 badge-muted
 bg-opacity-10
 bg-success-500
-bom-approve
 border-end-0
 border-opacity-25
 border-opacity-50

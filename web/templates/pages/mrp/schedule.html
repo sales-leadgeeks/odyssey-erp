@@ -1,0 +1,34 @@
+{{ define "pages/mrp/schedule.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Jadwal produksi / Production schedule{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $csrf := .CSRFToken }}{{ $plans := $d.Can.Plan }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">Jadwal produksi / Production schedule</h1><p class="page-subtitle">Langkah yang belum selesai di setiap tempat kerja, menurut jam kerjanya. Yang dijadwalkan orang tetap di tempatnya. / Steps that are not finished at every workplace, within its hours. What people have scheduled stays where it is.</p></div>
+        {{ if $plans }}<div class="page-header__actions"><form method="post" action="/mrp/scheduling/run" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Jadwalkan / Schedule</button></form></div>{{ end }}</header>
+    <div class="page-content">
+        {{ if ge $d.Shown 500 }}<p class="mb-6">500 langkah pertama / The first 500 steps</p>{{ end }}
+        {{ range $i, $c := $d.Centers }}
+        <section class="card" aria-labelledby="center-{{ $i }}">
+            <h2 class="card__title" id="center-{{ $i }}" data-verbatim>{{ .Name }}</h2>
+            <p class="mt-4">Dua minggu ini: {{ formatDecimal .Load }} jam dijadwalkan dari {{ formatDecimal .Hours }} jam kerja / Next two weeks: {{ formatDecimal .Load }} hours scheduled of {{ formatDecimal .Hours }} hours of work</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="center-{{ $i }}">
+                <thead><tr><th>Jadwal / Scheduled</th><th>Langkah / Step</th><th>Perintah / Order</th><th class="text-right">Menit / Minutes</th><th>Harus selesai / Due</th></tr></thead>
+                <tbody>{{ range .Jobs }}<tr><td>{{ if .Start }}{{ formatDateTime .Start }} – {{ formatDateTime .End }}{{ else }}Belum dijadwalkan / Not scheduled{{ end }}{{ if .Manual }} <span class="badge badge--info">Oleh orang / By hand</span>{{ end }}{{ if .Problem }}<br><span class="badge badge--warning">{{ .Problem }}</span>{{ end }}</td>
+                    <td><span data-verbatim>{{ .Step }}</span> {{ template "partials/mrp/step_status.html" .Status }}</td><td data-verbatim><a href="/mrp/work-orders/{{ .OrderID }}/dispatch">{{ .Order }}</a> · {{ .SKU }}</td><td class="text-right">{{ formatQuantity .Minutes }}</td><td>{{ if .Due }}{{ formatDatePtr .Due }}{{ else }}—{{ end }}{{ if .Late }} <span class="badge badge--error">Terlambat / Late</span>{{ end }}</td></tr>
+                    {{ if $plans }}<tr><td colspan="5"><details><summary>Ubah / Change</summary>
+                        <form method="post" action="/mrp/operations/{{ .ID }}/reschedule" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                            <div class="form-group"><label class="form-label" for="start-{{ .ID }}">Mulai / From</label><input class="form-input" type="datetime-local" id="start-{{ .ID }}" name="start" required{{ if .Start }} value="{{ formatDateTimeInput .Start }}"{{ end }}></div>
+                            <div class="form-group"><label class="form-label" for="end-{{ .ID }}">Sampai / Until</label><input class="form-input" type="datetime-local" id="end-{{ .ID }}" name="end" required{{ if .End }} value="{{ formatDateTimeInput .End }}"{{ end }}></div>
+                            <div class="form-group"><button type="submit" class="btn btn--secondary">Jadwalkan sendiri / Schedule by hand</button></div></form>
+                        {{ if .Manual }}<form method="post" action="/mrp/operations/{{ .ID }}/reschedule" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Serahkan ke penjadwalan / Leave it to scheduling</button></form>{{ end }}
+                        <form method="post" action="/mrp/operations/{{ .ID }}/split" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                            <div class="form-group"><label class="form-label" for="move-{{ .ID }}">Menit yang dipindahkan / Minutes to move</label><input class="form-input" id="move-{{ .ID }}" name="run_minutes" inputmode="decimal" required></div>
+                            <div class="form-group"><label class="form-label" for="to-{{ .ID }}">Ke tempat kerja / To the workplace</label><select class="form-select" id="to-{{ .ID }}" name="work_center_id">{{ $here := .CenterID }}{{ range $d.Places }}<option value="{{ .ID }}"{{ if eq .ID $here }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                            <div class="form-group"><button type="submit" class="btn btn--secondary">Bagi / Split</button></div></form>
+                    </details></td></tr>{{ end }}{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ else }}<section class="card"><p class="table-empty">Tidak ada langkah yang terbuka. / No open steps.</p></section>{{ end }}
+    </div>
+</div>
+{{ end }}

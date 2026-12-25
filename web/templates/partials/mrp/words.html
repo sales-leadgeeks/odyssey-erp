@@ -1,0 +1,43 @@
+{{ define "partials/mrp/order_status.html" }}<span class="badge{{ if eq . "IN_PROGRESS" }} badge--info{{ else if eq . "COMPLETED" }} badge--success{{ else if or (eq . "CANCELLED") (eq . "CLOSED") }} badge--neutral{{ end }}">{{ if eq . "DRAFT" }}Draf / Draft{{ else if eq . "RELEASED" }}Dirilis / Released{{ else if eq . "IN_PROGRESS" }}Dikerjakan / In progress{{ else if eq . "COMPLETED" }}Selesai / Complete{{ else if eq . "CLOSED" }}Ditutup / Closed{{ else if eq . "CANCELLED" }}Dibatalkan / Cancelled{{ else }}{{ . }}{{ end }}</span>{{ end }}
+
+{{ define "partials/mrp/step_status.html" }}<span class="badge{{ if eq . "IN_PROGRESS" }} badge--info{{ else if eq . "COMPLETED" }} badge--success{{ else if eq . "PENDING" }} badge--neutral{{ end }}">{{ if eq . "PENDING" }}Menunggu / Waiting{{ else if eq . "READY" }}Siap / Ready{{ else if eq . "IN_PROGRESS" }}Dikerjakan / In progress{{ else if eq . "COMPLETED" }}Selesai / Complete{{ else if eq . "BLOCKED" }}Terhenti / Blocked{{ else }}{{ . }}{{ end }}</span>{{ end }}
+
+{{/* What planning or scheduling found. The argument is a finding. */}}
+{{ define "partials/mrp/finding.html" }}
+{{- if eq .Reason "NO_RULE" }}Tidak ada aturan pengadaan di gudang ini, padahal stoknya kurang / Nobody has said how to replenish it in this warehouse, and it is short
+{{- else if eq .Reason "NO_RECIPE" }}Harus dibuat, tetapi tidak ada resep yang disetujui pada hari itu / It is to be made, but no recipe is approved for that day
+{{- else if eq .Reason "CIRCULAR" }}Resepnya berputar: produk ini menjadi bahannya sendiri / Its recipe goes round in a circle: it is made of itself
+{{- else if eq .Reason "LATE_SUPPLY" }}Pasokan datang setelah tanggal dibutuhkan / The supply comes after the day on which it is needed
+{{- else if eq .Reason "OVERDUE" }}Pasokan seharusnya sudah datang; masih dihitung / The supply should be here already; it still counts
+{{- else if eq .Reason "NOT_NEEDED" }}Pasokan ini tidak dibutuhkan lagi / Nothing needs this supply any more
+{{- else if eq .Reason "LATE_ORDER" }}Seharusnya sudah dipesan sebelum hari ini / It should have been ordered before today
+{{- else if eq .Reason "NO_WAREHOUSE" }}Permintaan pembelian tanpa gudang tujuan tidak dihitung / A purchase request without a warehouse does not count
+{{- else if eq .Reason "LATE" }}Jadwalnya berakhir setelah tanggal yang diminta / Its schedule ends after the due date
+{{- else if eq .Reason "OVERLOAD" }}Hari yang dipilih tidak punya cukup jam / The days that were chosen do not have enough hours
+{{- else if eq .Reason "MISSING_CAPACITY" }}Tempat kerjanya tidak punya jam kosong / Its workplace has no free hours
+{{- else if eq .Reason "DEPENDENCY" }}Langkah sebelumnya belum punya jadwal / What comes before it has no date
+{{- else }}Perlu dilihat / Needs a look{{ end -}}
+{{ end }}
+
+{{/* A material of a recipe. */}}
+{{ define "partials/mrp/recipe_line.html" }}
+<tr data-line>
+    <td class="table__wide"><input class="form-input" name="line_product" list="product-choices" required aria-label="Bahan / Material" placeholder="Kode atau nama / Code or name" value="{{ .Product }}"></td>
+    <td><input class="form-input" name="line_quantity" inputmode="decimal" required aria-label="Jumlah per buah / Quantity for one piece" value="{{ .Quantity }}"></td>
+    <td><input class="form-input" name="line_scrap_pct" inputmode="decimal" aria-label="Susut % / Scrap %" value="{{ or .Scrap "0" }}"></td>
+    <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>
+</tr>
+{{ end }}
+
+{{/* A step of a routing. The argument has Line and Centers. */}}
+{{ define "partials/mrp/routing_line.html" }}
+<tr data-line>
+    <td class="table__wide"><input class="form-input" name="step_name" required maxlength="200" aria-label="Langkah / Step" value="{{ .Line.Name }}"></td>
+    <td><select class="form-select" name="step_work_center_id" required aria-label="Tempat kerja / Workplace"><option value="">—</option>{{ $chosen := .Line.CenterID }}{{ range .Centers }}<option value="{{ .ID }}"{{ if eq .ID $chosen }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></td>
+    <td><input class="form-input" name="step_setup_minutes" inputmode="decimal" aria-label="Menit persiapan / Minutes to set up" value="{{ or .Line.Setup "0" }}"></td>
+    <td><input class="form-input" name="step_run_minutes" inputmode="decimal" aria-label="Menit kerja / Minutes of work" value="{{ or .Line.Run "0" }}"></td>
+    <td><select class="form-select" name="step_per_piece" aria-label="Menit kerja untuk / Minutes of work for"><option data-bilingual value="true"{{ if .Line.PerPiece }} selected{{ end }}>per buah / a piece</option><option data-bilingual value="false"{{ if not .Line.PerPiece }} selected{{ end }}>per perintah / an order</option></select></td>
+    <td><input class="form-input" name="step_yield_pct" inputmode="decimal" aria-label="Hasil baik % / Good pieces %" value="{{ or .Line.Yield "100" }}"></td>
+    <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>
+</tr>
+{{ end }}

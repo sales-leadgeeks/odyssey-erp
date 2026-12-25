@@ -17,7 +17,7 @@
             <div class="card__header"><h2 class="card__title">Policy</h2></div>
             <div class="card__body">
                 <dl>
-                    <dt>Active</dt><dd>{{ if .Data.Policy.Active }}Yes{{ else }}No{{ end }}</dd>
+                    <dt>Active</dt><dd>{{ if .Data.Policy.Active }}Yes{{ else }}No <span class="sys-badge sys-badge--warning" data-inactive="true">nothing can be signed</span>{{ end }}</dd>
                     <dt>Signature required</dt><dd>{{ if .Data.Policy.RequiresSignature }}Yes{{ else }}No{{ end }}</dd>
                     <dt>Reauthentication required</dt><dd>{{ if .Data.Policy.ReauthenticationRequired }}Yes{{ else }}No{{ end }}</dd>
                     <dt>Retention days</dt><dd>{{ .Data.Policy.RetentionDays }}</dd>
@@ -29,7 +29,17 @@
         {{ else }}
         {{ template "partials/ui/empty_state.html" . }}
         {{ end }}
-        <p class="form-text text-muted small">Approver roles are role names; the database default <code>mrp.manager</code> is a permission key and must be replaced by real role names for signing to work.</p>
+        {{ if and .Data.CanSetPolicy (pathAllowed "POST /mrp/policies") }}
+        <section class="card" aria-labelledby="set-policy">
+            <h2 class="card__title" id="set-policy">Ubah kebijakan / Change the policy</h2>
+            <form method="post" action="/mrp/policies" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="record_type" value="{{ .Data.RecordType }}">
+                <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="active" value="true"{{ if or (not .Data.HasPolicy) .Data.Policy.Active }} checked{{ end }}><span>Berlaku / In force</span></label></div>
+                <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="requires_signature" value="true"{{ if or (not .Data.HasPolicy) .Data.Policy.RequiresSignature }} checked{{ end }}><span>Perlu tanda tangan / Takes a signature</span></label></div>
+                <div class="form-group"><label class="form-label" for="retention">Disimpan, hari / Kept for, days</label><input class="form-input" type="number" id="retention" name="retention_days" min="1" max="36500" required value="{{ if .Data.HasPolicy }}{{ .Data.Policy.RetentionDays }}{{ else }}2555{{ end }}"></div>
+                <fieldset class="hr-form-fieldset"><legend class="form-label">Siapa saja dari peran ini menandatangani / Anybody with one of these roles signs</legend>{{ range .Data.Roles }}<label class="check"><input class="check__input" type="checkbox" name="approver_role" value="{{ .Name }}"{{ if .Chosen }} checked{{ end }}><span data-verbatim>{{ .Name }}</span></label>{{ end }}</fieldset>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button></form>
+        </section>
+        {{ end }}
 
         <section class="card">
             <div class="card__header"><h2 class="card__title">Look up a record</h2></div>
@@ -71,7 +81,7 @@
                             <td>{{ formatDateTime .CreatedAt }}</td>
                             <td>{{ if .SignerEmail }}{{ .SignerEmail }}{{ else }}#{{ .SignerID }}{{ end }}</td>
                             <td>{{ .Meaning }}</td>
-                            <td><code>{{ .RecordVersion }}</code>{{ if and $.Data.VersionKnown (ne .RecordVersion $.Data.CurrentVersion) }} <span class="sys-badge sys-badge--warning" data-stale="true">stale: record changed since signing</span>{{ end }}</td>
+                            <td><code>{{ .RecordVersion }}</code>{{ if .Former }} <span class="sys-badge" data-former="true">another record that had this number before quality kept them</span>{{ else if and $.Data.VersionKnown (ne .RecordVersion $.Data.CurrentVersion) }} <span class="sys-badge sys-badge--warning" data-stale="true">stale: record changed since signing</span>{{ end }}</td>
                             <td>{{ if .AuthMethod }}{{ .AuthMethod }}{{ else }}-{{ end }}</td>
                         </tr>
                         {{ end }}

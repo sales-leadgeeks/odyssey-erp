@@ -1014,6 +1014,37 @@ func (h *Hooks) PostMaterialToWIP(ctx context.Context, tx pgx.Tx, movementID, ac
 		Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: credit, Credit: amount}}})
 }
 
+// PostWIPUsedUp writes off material that a production order used up without making anything of it.
+func (h *Hooks) PostWIPUsedUp(ctx context.Context, tx pgx.Tx, movementID, actorID int64, amount float64) error {
+	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
+		return nil
+	}
+	if amount = round2(amount); amount <= 0 {
+		return nil
+	}
+	h = h.on(tx)
+	now := time.Now().UTC()
+	whose, err := h.booksOf(ctx, tx, ownerOfMaterial, movementID)
+	if err != nil {
+		return err
+	}
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, now)
+	if err != nil {
+		return err
+	}
+	loss, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.loss")
+	if err != nil {
+		return err
+	}
+	wip, err := h.resolveAccount(ctx, "INVENTORY", "manufacturing.wip.inventory")
+	if err != nil {
+		return err
+	}
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: now, PostedBy: actorID, SourceModule: "MRP.MATERIAL_USED",
+		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("MRP-MATERIAL-USED:%d", movementID))), Memo: fmt.Sprintf("Material used up %d", movementID),
+		Lines: []journals.PostingLineInput{{AccountID: loss, Debit: amount}, {AccountID: wip, Credit: amount}}})
+}
+
 // PostWIPToFinishedGoods records the single manufacturing reclassification
 // entry after a WIP-backed finished-goods receipt.
 func (h *Hooks) PostWIPToFinishedGoods(ctx context.Context, tx pgx.Tx, eventID, actorID int64, amount float64) error {

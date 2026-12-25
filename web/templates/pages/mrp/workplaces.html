@@ -1,0 +1,71 @@
+{{ define "pages/mrp/workplaces.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Tempat kerja / Workplaces{{ end }}
+{{ define "partials/mrp/weekday.html" }}{{ if eq . 0 }}Minggu / Sunday{{ else if eq . 1 }}Senin / Monday{{ else if eq . 2 }}Selasa / Tuesday{{ else if eq . 3 }}Rabu / Wednesday{{ else if eq . 4 }}Kamis / Thursday{{ else if eq . 5 }}Jumat / Friday{{ else }}Sabtu / Saturday{{ end }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">Tempat kerja / Workplaces</h1><p class="page-subtitle">Mesin dan bagian yang bekerja, jam kerjanya, dan gudang untuk barang dalam proses. / Machines and departments, their hours, and the warehouses for work in progress.</p></div></header>
+    <div class="page-content">
+        {{ range $c := $d.Centers }}
+        <section class="card" aria-labelledby="center-{{ .ID }}">
+            <h2 class="card__title" id="center-{{ .ID }}"><span data-verbatim>{{ .Code }} · {{ .Name }}</span>{{ if not .Active }} <span class="badge badge--neutral">Tidak dipakai / Not in use</span>{{ end }}</h2>
+            {{ if .Shifts }}
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="center-{{ .ID }}">
+                <thead><tr><th>Hari / Day</th><th>Jam / Time</th><th class="text-right">Jam kerja / Hours of work</th><th></th></tr></thead>
+                <tbody>{{ range .Shifts }}<tr><td>{{ template "partials/mrp/weekday.html" .Weekday }}</td><td>{{ .Start }}–{{ .End }}</td><td class="text-right">{{ .Hours }}</td><td>{{ if $d.Can.Manage }}<form method="post" action="/mrp/work-centers/{{ $c.ID }}/shifts" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="weekday" value="{{ .Weekday }}"><input type="hidden" name="start" value="{{ .Start }}"><button type="submit" name="remove" value="true" class="btn btn--ghost btn--sm">Hapus / Remove</button></form>{{ end }}</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ else }}<p class="mt-4">Tanpa giliran kerja: {{ .Hours }} jam sehari, Senin sampai Jumat mulai pukul 08.00. / Without shifts: {{ .Hours }} hours a day, Monday to Friday from 08:00.</p>{{ end }}
+            {{ if .Specials }}<div class="table-wrap mt-4"><table class="table"><caption class="sr-only">Hari khusus / Special days</caption><thead><tr><th>Hari khusus / Special day</th><th class="text-right">Jam kerja / Hours of work</th><th>Catatan / Note</th><th></th></tr></thead>
+                <tbody>{{ range .Specials }}<tr><td>{{ formatDate .Date }}</td><td class="text-right">{{ .Hours }}</td><td><span>{{ if eq .Type "HOLIDAY" }}Libur / Day off{{ else if eq .Type "MAINTENANCE" }}Perawatan / Maintenance{{ else }}Jam lain / Other hours{{ end }}</span> <span data-verbatim>{{ .Note }}</span></td><td>{{ if $d.Can.Manage }}<form method="post" action="/mrp/work-centers/{{ $c.ID }}/calendar-exceptions" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="date" value="{{ formatDateInput .Date }}"><button type="submit" name="remove" value="true" class="btn btn--ghost btn--sm">Hapus / Remove</button></form>{{ end }}</td></tr>{{ end }}</tbody></table></div>{{ end }}
+            {{ if $d.Can.Manage }}
+            <details class="mt-4"><summary>Tambah giliran kerja / Add a shift</summary>
+                <form method="post" action="/mrp/work-centers/{{ .ID }}/shifts" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                    <div class="form-group"><label class="form-label" for="day-{{ .ID }}">Hari / Day</label><select class="form-select" id="day-{{ .ID }}" name="weekday"><option data-bilingual value="1">Senin / Monday</option><option data-bilingual value="2">Selasa / Tuesday</option><option data-bilingual value="3">Rabu / Wednesday</option><option data-bilingual value="4">Kamis / Thursday</option><option data-bilingual value="5">Jumat / Friday</option><option data-bilingual value="6">Sabtu / Saturday</option><option data-bilingual value="0">Minggu / Sunday</option></select></div>
+                    <div class="form-group"><label class="form-label" for="start-{{ .ID }}">Mulai / From</label><input class="form-input" type="time" id="start-{{ .ID }}" name="start" required value="08:00"></div>
+                    <div class="form-group"><label class="form-label" for="end-{{ .ID }}">Sampai / Until</label><input class="form-input" type="time" id="end-{{ .ID }}" name="end" required value="16:00"></div>
+                    <div class="form-group"><label class="form-label" for="hours-{{ .ID }}">Jam kerja, semua mesin / Hours of work, all machines</label><input class="form-input" id="hours-{{ .ID }}" name="capacity_hours" inputmode="decimal" required value="{{ .Hours }}"></div>
+                    <div class="form-group"><button type="submit" class="btn btn--secondary">Tambah / Add</button></div></form></details>
+            <details class="mt-4"><summary>Tambah hari khusus / Add a special day</summary>
+                <form method="post" action="/mrp/work-centers/{{ .ID }}/calendar-exceptions" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                    <div class="form-group"><label class="form-label" for="date-{{ .ID }}">Tanggal / Date</label><input class="form-input" type="date" id="date-{{ .ID }}" name="date" required></div>
+                    <div class="form-group"><label class="form-label" for="kind-{{ .ID }}">Jenis / Kind</label><select class="form-select" id="kind-{{ .ID }}" name="type"><option data-bilingual value="HOLIDAY">Libur / Day off</option><option data-bilingual value="MAINTENANCE">Perawatan / Maintenance</option><option data-bilingual value="CAPACITY_OVERRIDE">Jam lain / Other hours</option></select></div>
+                    <div class="form-group"><label class="form-label" for="special-{{ .ID }}">Jam kerja hari itu / Hours of work on that day</label><input class="form-input" id="special-{{ .ID }}" name="capacity_hours" inputmode="decimal" value="0"></div>
+                    <div class="form-group"><label class="form-label" for="note-{{ .ID }}">Catatan / Note</label><input class="form-input" id="note-{{ .ID }}" name="note" maxlength="200"></div>
+                    <div class="form-group"><button type="submit" class="btn btn--secondary">Tambah / Add</button></div></form></details>
+            <details class="mt-4"><summary>Ubah tempat kerja / Change the workplace</summary>
+                <form method="post" action="/mrp/work-centers" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="change" value="true"><input type="hidden" name="code" value="{{ .Code }}">
+                    <div class="form-group"><label class="form-label" for="name-{{ .ID }}">Nama / Name</label><input class="form-input" id="name-{{ .ID }}" name="name" required maxlength="200" value="{{ .Name }}"></div>
+                    <div class="form-group"><label class="form-label" for="daily-{{ .ID }}">Jam kerja per hari, semua mesin / Hours of work a day, all machines</label><input class="form-input" id="daily-{{ .ID }}" name="capacity_hours_per_day" inputmode="decimal" required value="{{ .Hours }}"></div>
+                    <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="active" value="true"{{ if .Active }} checked{{ end }}><span>Dipakai / In use</span></label></div>
+                    <div class="form-group"><button type="submit" class="btn btn--secondary">Simpan / Save</button></div></form></details>
+            {{ end }}
+        </section>
+        {{ else }}<section class="card"><p class="table-empty">Belum ada tempat kerja. / No workplaces yet.</p></section>{{ end }}
+        {{ if $d.Can.Manage }}
+        <section class="card" aria-labelledby="new-center">
+            <h2 class="card__title" id="new-center">Tempat kerja baru / New workplace</h2>
+            <form method="post" action="/mrp/work-centers" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-group"><label class="form-label" for="code">Kode / Code</label><input class="form-input" id="code" name="code" required maxlength="50"></div>
+                <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" required maxlength="200"></div>
+                <div class="form-group"><label class="form-label" for="hours">Jam kerja per hari, semua mesin / Hours of work a day, all machines</label><input class="form-input" id="hours" name="capacity_hours_per_day" inputmode="decimal" required value="8"></div>
+                <div class="form-group"><button type="submit" class="btn btn--primary">Buat / Create</button></div></form>
+        </section>
+        {{ end }}
+        <section class="card" aria-labelledby="wip">
+            <h2 class="card__title" id="wip">Gudang barang dalam proses / Warehouses for work in progress</h2>
+            <p class="mt-4">Bahan yang dikeluarkan untuk produksi pindah ke gudang ini sampai menjadi barang jadi. Satu tempat kerja dapat punya gudang sendiri. / Material that is issued to production moves to this warehouse until it becomes finished goods. A workplace can have one of its own.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="wip">
+                <thead><tr><th>Bahan dari / Material from</th><th>Tempat kerja / Workplace</th><th>Dalam proses di / In progress in</th><th>Nama / Name</th><th></th></tr></thead>
+                <tbody>{{ range $d.Places }}<tr><td data-verbatim>{{ .Warehouse }}</td><td>{{ if .Workplace }}<span data-verbatim>{{ .Workplace }}</span>{{ else }}Semua yang lain / All others{{ end }}</td><td data-verbatim>{{ .WIP }}</td><td data-verbatim>{{ .Name }}</td><td>{{ if $d.Can.Manage }}<form method="post" action="/mrp/wip-locations/{{ .ID }}/deactivate" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm">Tidak dipakai lagi / Stop using</button></form>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="5" class="table-empty">Belum ada; tanpa ini bahan tidak dapat dikeluarkan. / None yet; without one no material can be issued.</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if and $d.Can.Manage $d.Warehouses }}<form method="post" action="/mrp/wip-locations" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-group"><label class="form-label" for="wip-from">Bahan dari / Material from</label><select class="form-select" id="wip-from" name="warehouse_id" required><option value="">—</option>{{ range $d.Warehouses }}<option value="{{ .ID }}">{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="wip-to">Dalam proses di / In progress in</label><select class="form-select" id="wip-to" name="wip_warehouse_id" required><option value="">—</option>{{ range $d.Warehouses }}<option value="{{ .ID }}">{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="wip-center">Tempat kerja / Workplace</label><select class="form-select" id="wip-center" name="work_center_id"><option data-bilingual value="">Semua yang lain / All others</option>{{ range $d.Centers }}{{ if .Active }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="wip-name">Nama / Name</label><input class="form-input" id="wip-name" name="name" maxlength="200"></div>
+                <div class="form-group"><button type="submit" class="btn btn--primary">Simpan / Save</button></div></form>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

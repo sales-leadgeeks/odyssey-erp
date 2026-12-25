@@ -146,7 +146,9 @@ func TestAnExceptionTakesOnlyKnownActions(t *testing.T) {
 	require.Equal(t, "OPEN", act("resheduel"))
 	require.Equal(t, "OPEN", act(""))
 	require.Equal(t, "ASSIGNED", act("assign"))
-	require.Equal(t, "RESOLVED", act("firm"))
+	require.Equal(t, "ASSIGNED", act("firm"), "it has no recommendation that an order could be made of")
+	require.Equal(t, "ASSIGNED", act("cancel"), "nothing would be cancelled")
+	require.Equal(t, "DISMISSED", act("dismiss"))
 }
 
 // TestAnAmountIsANumber: NaN passes every comparison that should refuse it.

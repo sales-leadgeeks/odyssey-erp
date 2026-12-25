@@ -15,6 +15,12 @@ type OutboxRegistrar interface {
 	Register(eventType string, handler outbox.Handler)
 }
 
+// InspectionRequested asks for an inspection, with the results of one that has been made already.
+type InspectionRequested struct {
+	CreateInspectionRequest
+	Results []InspectionResultInput `json:",omitempty"`
+}
+
 // RegisterOutboxHandlers connects QMS logic to shared outbox events from other modules (like MRP).
 // Every handler audits under the actor the payload carries; a hold request or
 // release whose payload has no actor falls back to systemUserID (the worker
@@ -66,13 +72,20 @@ func RegisterOutboxHandlers(dispatcher OutboxRegistrar, service *Service, system
 	})
 
 	dispatcher.Register("mrp.inspection.requested", func(ctx context.Context, event outbox.Event) error {
-		var req CreateInspectionRequest
+		var req InspectionRequested
 		if err := json.Unmarshal(event.Payload, &req); err != nil {
 			return err
 		}
 		req.CompanyID = event.CompanyID
-		_, err := service.CreateInspection(ctx, req)
-		return err
+		inspection, err := service.CreateInspection(ctx, req.CreateInspectionRequest)
+		if err != nil || len(req.Results) == 0 {
+			return err
+		}
+		if _, err := service.RecordInspectionResults(ctx, inspection.ID, event.CompanyID, req.Results, req.ActorID); err != nil {
+			// Asking again would make a second inspection. This one is planned, and its description has the results.
+			logger.Error("record the results of an inspection from outbox", slog.Int64("inspection_id", inspection.ID), slog.Any("err", err))
+		}
+		return nil
 	})
 
 	dispatcher.Register("mrp.inspection_plan.requested", func(ctx context.Context, event outbox.Event) error {

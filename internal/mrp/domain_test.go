@@ -25,24 +25,18 @@ func (r *repo) ApproveBOM(_ context.Context, _ int64, _ int64, actorID int64, re
 func (r *repo) ListBOMRevisions(context.Context, int64, int64) ([]BOM, error) {
 	return []BOM{r.bom}, nil
 }
-func (r *repo) CreateWorkOrder(_ context.Context, o WorkOrder) (WorkOrder, error) {
+func (r *repo) CreateWorkOrder(_ context.Context, o WorkOrder, _ time.Time) (WorkOrder, error) {
 	r.order = o
 	r.order.ID = 8
 	return r.order, nil
 }
 
-func (r *repo) GetBOM(context.Context, int64, int64) (BOM, error)             { return r.bom, nil }
-func (r *repo) GetWorkOrder(context.Context, int64, int64) (WorkOrder, error) { return r.order, nil }
-func (r *repo) UpdateWorkOrder(_ context.Context, o WorkOrder) error          { r.order = o; return nil }
-func (r *repo) GenerateWorkOrderOperations(context.Context, WorkOrder) error  { return nil }
+func (r *repo) GetBOM(context.Context, int64, int64) (BOM, error) { return r.bom, nil }
 func (r *repo) CreateWIPLocation(_ context.Context, location WIPLocation) (WIPLocation, error) {
 	return location, nil
 }
 func (r *repo) ListWIPLocations(context.Context, int64) ([]WIPLocation, error) { return nil, nil }
 func (r *repo) DeactivateWIPLocation(context.Context, int64, int64) error      { return nil }
-func (r *repo) ResolveWIPLocation(context.Context, int64, int64, int64) (WIPLocation, error) {
-	return WIPLocation{}, nil
-}
 func (r *repo) CreateWorkCenter(_ context.Context, c WorkCenter) (WorkCenter, error) {
 	c.ID = 11
 	return c, nil
@@ -51,19 +45,6 @@ func (r *repo) CreateRouting(_ context.Context, routing Routing) (Routing, error
 	routing.ID = 12
 	return routing, nil
 }
-func TestWorkOrderLifecycle(t *testing.T) {
-	r := &repo{bom: approvedBOM(), order: WorkOrder{ID: 8, ProductID: 9, BOMID: 4, PlannedQty: 2, Status: "DRAFT"}}
-	s := NewService(r)
-	o, e := s.Release(context.Background(), 1, 8)
-	require.NoError(t, e)
-	require.Equal(t, "RELEASED", o.Status)
-	o, e = s.Start(context.Background(), 1, 8)
-	require.NoError(t, e)
-	o, e = s.Complete(context.Background(), 1, 8, 2)
-	require.NoError(t, e)
-	require.Equal(t, "COMPLETED", o.Status)
-}
-
 func TestCreateRoutingRequiresOrderedViableOperations(t *testing.T) {
 	routing := Routing{CompanyID: 1, ProductID: 2, CreatedBy: 3, Code: "ASSEMBLY", Version: "v1", Operations: []RoutingOperation{{WorkCenterID: 4, Sequence: 10, Code: "CUT", Name: "Cut material", SetupMinutes: 15, RunMinutes: 3, YieldPct: 98}}}
 	out, err := NewService(&repo{}).CreateRouting(context.Background(), routing)
@@ -85,6 +66,11 @@ func TestCreateBOMRejectsSelfReferentialAndInvalidScrap(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidState)
 
 	valid.Lines[0].ProductID = 4
+	valid.Lines = append(valid.Lines, BOMLine{ProductID: 4, Quantity: 2})
+	_, err = NewService(&repo{}).CreateBOM(context.Background(), valid)
+	require.ErrorIs(t, err, ErrInvalidState, "a material twice")
+
+	valid.Lines = valid.Lines[:1]
 	valid.ScrapPct = 100.01
 	_, err = NewService(&repo{}).CreateBOM(context.Background(), valid)
 	require.ErrorIs(t, err, ErrInvalidState)

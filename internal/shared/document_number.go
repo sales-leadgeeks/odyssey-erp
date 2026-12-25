@@ -28,6 +28,7 @@ var (
 	GoodsReturnNumbers     = DocumentSeries{Table: "goods_return_grns", Column: "number", Prefix: "GRN-RET"}
 	StockAdjustmentNumbers = DocumentSeries{Table: "inventory_adjustments", Column: "number", Prefix: "ADJ"}
 	StockTakeNumbers       = DocumentSeries{Table: "inventory_stock_takes", Column: "number", Prefix: "ST"}
+	ProductionOrderNumbers = DocumentSeries{Table: "mrp_work_orders", Column: "number", Prefix: "MO"}
 	StockTransferNumbers   = DocumentSeries{Table: "inventory_tx", Column: "code", Prefix: "TRF", Suffix: "-OUT"}
 )
 

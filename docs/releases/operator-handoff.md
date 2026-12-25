@@ -125,6 +125,10 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
   Nothing is posted before the page names the account for what is owed to employees and the categories
   with theirs. Mark the claims that were reimbursed before as paid another way. Give `hr.expense.pay` to
   whoever pays: administrators have it. The owner has to agree that the approver of a claim may also pay it.
+- Production (`/mrp`): material that is left when an order ends and was used up is an expense on the account for
+  stock losses, not part of the cost of the goods (decision 103). Give `mrp.operator` to people who produce and
+  `mrp.planner` to those who plan; no role has them. Check whether the minutes of existing steps are for a piece
+  or an order: they count for the order until somebody writes the steps anew (decision 104).
 - `v0.10-core` has the list of payrolls only, as it was released. Setting payroll up, one-offs, paying,
   reversing and the tax of the year need `v0.11-finance` or `full`. Under `v0.10-core` a payroll of
   December, or of a period in which somebody leaves, is refused until the rules for the annual PPh 21,

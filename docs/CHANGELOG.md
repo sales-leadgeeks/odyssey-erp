@@ -184,9 +184,21 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   too, but cannot be told from right ones; the file has a query to find the imports and a statement
   to correct one. `/portal/employee/attendance` answers with the right moment now, `01:30Z` for 08:30. Due times of CRM activities were typed the same way and are not changed: they
   show seven hours later than they were typed, which is when their reminders went out.
+- Manufacturing works on its pages (see its [guide](guides/manufacturing-mrp.md)). Whoever has `mrp.view` can open them;
+  `mrp.operator` and `mrp.planner`, which nothing asked for before, let people produce and plan. Migration `000205` links the
+  steps of open orders that were not waiting for each other. Minutes of existing steps stay those of a whole order. The first
+  planning run after the upgrade replaces the open recommendations and exceptions of earlier ones. Signatures on recipes are
+  shown as stale, as their versions now contain the state of the recipe: sign again what has to be signed.
 
 ### Fixed
 
+- Manufacturing: products shared by companies can be made. An approved recipe that begins later no longer leaves the days
+  before it without one, and a new revision can change its materials. Orders of parts such as 0.3 get finished; an order uses
+  and returns only the material and the lots that were issued to it; what is left when an order ends goes back or is written
+  off. Planning asks for materials of what is really made, counts deliveries under way, open orders and requests, and goes on
+  when one product cannot be planned. The schedule goes on after a finished step and keeps the hours of steps planned by hand.
+  Exceptions are resolved by what they are about, not by a click that did nothing. What programs send about an inspection is
+  kept. Signatures on inspections, nonconformities and actions read the records of quality.
 - Maintenance: schedules by meter reading can be made, and a schedule has steps with which its work orders
   begin. Work orders take steps, an assignee and dates. Locations and sensors with their alerts have pages. A new
   spare part leads to the list, which shows its stock, not to a page that is not there.

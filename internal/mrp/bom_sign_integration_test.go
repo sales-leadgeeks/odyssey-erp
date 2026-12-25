@@ -6,13 +6,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 )
 
 // TestSignBOMEndToEnd signs a BOM through ComplianceService.Sign against a
@@ -73,8 +76,8 @@ func TestSignBOMEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CurrentRecordVersion(BOM): %v", err)
 	}
-	if version != "R1" || len(recordHash) != 64 {
-		t.Fatalf("CurrentRecordVersion(BOM) = %q, %q; want R1 and a sha256 hex hash", version, recordHash)
+	if version != "R1:DRAFT" || len(recordHash) != 64 {
+		t.Fatalf("CurrentRecordVersion(BOM) = %q, %q; want R1:DRAFT and a sha256 hex hash", version, recordHash)
 	}
 
 	in := SignatureInput{RecordType: "bom", RecordID: bomID, RecordVersion: version, Meaning: "Approve: structure verified", ReauthToken: "wrong-password"}
@@ -119,7 +122,7 @@ func TestSignBOMEndToEnd(t *testing.T) {
 		t.Fatalf("signatures = %+v, want exactly one", sigs)
 	}
 	sig := sigs[0]
-	if sig.RecordType != "BOM" || sig.RecordVersion != "R1" || sig.SignerID != userID || sig.RecordHash != recordHash || sig.AuthMethod != "PASSWORD" || sig.Meaning != "Approve: structure verified" || sig.SnapshotID == nil {
+	if sig.RecordType != "BOM" || sig.RecordVersion != "R1:DRAFT" || sig.SignerID != userID || sig.RecordHash != recordHash || sig.AuthMethod != "PASSWORD" || sig.Meaning != "Approve: structure verified" || sig.SnapshotID == nil {
 		t.Fatalf("signature = %+v", sig)
 	}
 	var snapshotHash string
@@ -133,5 +136,40 @@ func TestSignBOMEndToEnd(t *testing.T) {
 	mustScan(&audits, `SELECT COUNT(*) FROM mrp_audit_events WHERE company_id=$1 AND record_type='BOM' AND record_id=$2 AND event_type='ELECTRONIC_SIGNATURE'`, companyID, bomID)
 	if audits != 1 {
 		t.Fatalf("ELECTRONIC_SIGNATURE audit events = %d, want 1", audits)
+	}
+
+	// What was signed as a draft is not signed any more once it is approved, nor when a later recipe ends it.
+	repo := NewRepository(pool)
+	today := time.Now().In(shared.BusinessLocation)
+	if _, err := repo.ApproveBOM(ctx, companyID, bomID, userID, "agreed"); err != nil {
+		t.Fatal(err)
+	}
+	in.RecordVersion = ""
+	for _, want := range []string{"R1:APPROVED", "R1:APPROVED:" + today.AddDate(0, 0, 9).Format(time.DateOnly)} {
+		if version, _, err = svc.CurrentRecordVersion(ctx, companyID, "BOM", bomID); err != nil || version != want {
+			t.Fatalf("CurrentRecordVersion(BOM) = %q, %v; want %q", version, err, want)
+		}
+		if err := inCompany.Sign(ctx, companyID, userID, in); err != nil {
+			t.Fatalf("Sign(%s): %v", want, err)
+		}
+		next, err := repo.CreateBOMRevision(ctx, companyID, bomID, userID, BOMRevisionInput{Version: "R2 after " + want, EffectiveFrom: today.AddDate(0, 0, 10), ChangeReason: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.ApproveBOM(ctx, companyID, next.ID, userID, "agreed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A signature on a record that this module kept before quality did is not one on the record with its number.
+	var ncrID int64
+	mustScan(&ncrID, `INSERT INTO ncrs(company_id,number,title,source_type,detected_by,created_by) VALUES($1,'N-1','x','PRODUCTION',$2,$2) RETURNING id`, companyID, userID)
+	mustExec(`INSERT INTO mrp_electronic_signatures(company_id,record_type,record_id,record_version,record_hash,meaning,signer_id,reauthentication_evidence) VALUES($1,'NCR',$2,'OPEN:','x','Approve',$3,'x')`, companyID, ncrID, userID)
+	mustExec(`INSERT INTO mrp_controlled_record_policies(company_id,record_type,requires_signature,approver_roles) VALUES($1,'NCR',true,ARRAY[$2])`, companyID, role)
+	if err := inCompany.Sign(ctx, companyID, userID, SignatureInput{RecordType: "NCR", RecordID: ncrID, Meaning: "Approve", ReauthToken: password}); err != nil {
+		t.Fatalf("Sign(NCR): %v", err)
+	}
+	if sigs, err = svc.ListSignatures(ctx, companyID, "NCR", ncrID); err != nil || len(sigs) != 2 || sigs[0].Former || !sigs[1].Former || !strings.HasPrefix(sigs[0].RecordVersion, qualityVersion) {
+		t.Fatalf("signatures of the nonconformity = %+v, %v", sigs, err)
 	}
 }

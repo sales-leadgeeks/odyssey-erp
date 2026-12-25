@@ -150,6 +150,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 		movement := f.id(`INSERT INTO mrp_material_movements(company_id,work_order_id,product_id,source_warehouse_id,destination_warehouse_id,quantity,movement_type,idempotency_key,created_by) VALUES($1,$2,$3,$4,$5,1,'ISSUE',$6,$7) RETURNING id`, company, order, product, warehouse, f.warehouse(company, "K"+name), "M"+number, user)
 		event := f.id(`INSERT INTO mrp_production_events(company_id,work_order_id,event_type,idempotency_key,quantity,created_by) VALUES($1,$2,'COMPLETE',$3,1,$4) RETURNING id`, company, order, "E"+number, user)
 		tx(func(ctx context.Context, tx pgx.Tx) error { return hooks.PostMaterialToWIP(ctx, tx, movement, user, 7) })
+		tx(func(ctx context.Context, tx pgx.Tx) error { return hooks.PostWIPUsedUp(ctx, tx, movement, user, 7) })
 		tx(func(ctx context.Context, tx pgx.Tx) error {
 			return hooks.PostWIPToFinishedGoods(ctx, tx, event, user, 7)
 		})

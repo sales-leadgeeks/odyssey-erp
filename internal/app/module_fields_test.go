@@ -53,6 +53,7 @@ func moduleFields(t *testing.T, root string) map[string]map[string]bool {
 			}
 		}
 		for _, file := range pkg.files {
+			formBodies(file, add)
 			for _, decl := range file.Decls {
 				if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
 					readBy(t, packages, dir, file, fn, add)
@@ -61,6 +62,28 @@ func moduleFields(t *testing.T, root string) map[string]map[string]bool {
 		}
 	}
 	return found
+}
+
+// formBodies adds the fields that a shared.FormBody of a file names.
+func formBodies(file *ast.File, add func(string)) {
+	ast.Inspect(file, func(n ast.Node) bool {
+		body, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		if kind, ok := body.Type.(*ast.SelectorExpr); !ok || kind.Sel.Name != "FormBody" {
+			return true
+		}
+		ast.Inspect(body, func(n ast.Node) bool {
+			if text, ok := n.(*ast.BasicLit); ok && text.Kind == token.STRING {
+				if name, _ := strconv.Unquote(text.Value); strings.HasSuffix(name, "_id") {
+					add(name)
+				}
+			}
+			return true
+		})
+		return false
+	})
 }
 
 // recordName is what the name of an id looks like.

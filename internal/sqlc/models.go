@@ -3890,6 +3890,8 @@ type MrpProductionReceiptCost struct {
 	Quantity           pgtype.Numeric `json:"quantity"`
 	UnitCost           pgtype.Numeric `json:"unit_cost"`
 	ExtendedAmount     pgtype.Numeric `json:"extended_amount"`
+	WipWarehouseID     pgtype.Int8    `json:"wip_warehouse_id"`
+	Part               int16          `json:"part"`
 }
 
 type MrpQualityHold struct {
@@ -3941,6 +3943,7 @@ type MrpRoutingOperation struct {
 	SetupMinutes pgtype.Numeric `json:"setup_minutes"`
 	RunMinutes   pgtype.Numeric `json:"run_minutes"`
 	YieldPct     pgtype.Numeric `json:"yield_pct"`
+	PerPiece     bool           `json:"per_piece"`
 }
 
 type MrpScheduleException struct {
@@ -3966,6 +3969,7 @@ type MrpSubcontractOperation struct {
 	ReceivedQuantity pgtype.Numeric     `json:"received_quantity"`
 	ReceivedAt       pgtype.Timestamptz `json:"received_at"`
 	InspectionID     pgtype.Int8        `json:"inspection_id"`
+	QmsInspectionID  pgtype.Int8        `json:"qms_inspection_id"`
 }
 
 type MrpWipLocation struct {

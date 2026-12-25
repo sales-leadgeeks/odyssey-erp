@@ -1,54 +1,116 @@
 # Manufacturing / MRP
 
-## Current status
+Recipes, production orders, planning and the schedule of a company, under `/mrp`. Use the
+[feature matrix](../reference/feature-matrix.md) for the release status of each capability. How decisions are to be
+enforced is specified in the [`Manufacturing Governance Execution Plan`](manufacturing-governance-plan.md); local
+acceptance evidence is linked from [`horizon-mvp.md`](horizon-mvp.md).
 
-**Foundation implemented; integration and production certification remain partial.**
-Routes are mounted under `/mrp`; local acceptance evidence is linked from
-[`horizon-mvp.md`](horizon-mvp.md). Use the [feature matrix](../reference/feature-matrix.md)
-for the release status of each capability.
+## Pages
 
-Mandatory decision enforcement and staging certification are specified in the
-[`Manufacturing Governance Execution Plan`](manufacturing-governance-plan.md).
+| Page | What it is for |
+| --- | --- |
+| `/mrp/dispatch` | Production orders, a new one, and the work that is ready at every workplace |
+| `/mrp/work-orders/{id}/dispatch` | One order: material, steps, finished goods, work done by suppliers, history, closing |
+| `/mrp/boms` | The recipes of a product with their revisions, and its steps |
+| `/mrp/exceptions` | Planning: what to order, what needs a look, how products are replenished |
+| `/mrp/scheduling` | Dates of the steps by workplace, by hand or worked out |
+| `/mrp/wip-locations/manage` | Workplaces with their hours, and the warehouses for work in progress |
+| `/mrp/genealogy` | Which materials are in a lot, and which goods were made of one |
+| `/mrp/analytics` | What was made, scrapped and finished on time |
+| `/mrp/quality` | Orders on hold, inspections and nonconformities from production |
 
-## Supported scope
+| Permission | May |
+| --- | --- |
+| `mrp.view` | read all of these pages |
+| `mrp.operator` | also start orders, issue and return material, report steps, receive finished goods |
+| `mrp.planner` | also plan, create and release orders, set rules, schedule |
+| `mrp.manage` | all of it, and recipes, workplaces, closing orders, work done by suppliers, inspections and holds |
 
-- Company-scoped, effective-dated BOM revisions with `DRAFT`, `APPROVED`, and `SUPERSEDED` states. Approved revisions and lines are immutable; approval records an approver, time, and change reason.
-- New BOM revisions copy the source component lines. Work orders and MRP firming require an approved effective revision.
-- Work centers and ordered routing operations; release snapshots routing steps onto the work order and marks the first operation ready.
-- Operation reporting captures setup/run time, good and scrap quantities, operator, and operation state (`PENDING`, `READY`, `IN_PROGRESS`, `COMPLETED`, `BLOCKED`).
-- WIP mappings pair a source warehouse with a WIP warehouse, with optional work-center-specific overrides and one default mapping per source warehouse.
-- Idempotent material issue and return move BOM components between raw stock and WIP. Finished-goods receipt consumes issued WIP material only, records component-level receipt cost, and receipts FG at the reconciled WIP cost.
-- Warehouse-scoped work orders, including approved-effective BOM validation at creation and release.
-- Per-product, per-warehouse planning policies (BUY/MAKE, lead time, safety stock, and lot sizing).
-- Planning runs that net confirmed sales-order demand, on-hand stock, and approved purchase-order supply.
-- Multi-level BOM explosion for MAKE policies, including scrap, lead-time offsets, and cycle detection.
-- Firming a recommendation into one draft work order or one draft purchase request; retries return the original linked document.
-- Work-center shifts plus holiday, maintenance, and capacity-override calendars. The finite-capacity scheduler honours routing-operation dependencies, preserves manual schedules, and records late or missing-capacity exceptions.
-- Persistent MRP exceptions with deduplicated open fingerprints, severity, linked records, structured planner explanations, ownership, comments, resolution history, and firm/dismiss/reschedule actions.
-- Inspection plans and results, quality holds/releases, NCRs, CAPAs, and subcontract-operation send/receive records. Open holds prevent operation completion and finished-goods receipt.
-- Lot/serial references on material issue and finished-goods receipt, with component-to-finished-good genealogy exposed through the MRP API.
-- Live manufacturing analytics for operation yield/scrap/time variance, WIP value/aging inputs, schedule adherence, and work-center utilization, including CSV export.
-- Controlled-record signatures lock the live MRP row, persist a canonical JSONB snapshot with a server-derived version and SHA-256 hash, require an active policy and a signer who holds one of the policy's approver roles, verify the signer's password or TOTP code, and append an immutable signature and audit event. Separation-of-duties rules, evidence policies and one-time signature challenges are not implemented.
-- Dispatcher APIs and screens for BOM revisions, WIP-location administration, work-order execution, scheduling, exceptions, quality, and manufacturing analytics.
-- Explicit fulfillment warehouse on every newly created or updated sales-order line. Delivery orders may use only lines assigned to their header warehouse.
+Give them on the page of a role ([People, roles and access reviews](access-administration.md)); no role has
+`mrp.operator` or `mrp.planner` from the start.
 
-## Not currently documented as supported
+## From nothing to finished goods
 
-- Automatic enforcement of every controlled-record policy at each quality disposition, schedule override, subcontract receipt, and work-order-close decision point.
-- Regulator-specific electronic-signature validation and external identity-provider reauthentication.
-- Automated retention/export jobs and a full compliance-reporting suite.
-- Advanced quality workflows such as statistical process control, calibration, and supplier-quality scorecards.
-- Multi-step governance decision gates, evidence policies and one-time signature challenges.
+1. On `/mrp/wip-locations/manage` create a workplace, and say which warehouse holds the work in progress of the store.
+2. On `/mrp/boms` choose a product, write its recipe and approve it, and write its steps.
+3. On `/mrp/dispatch` create an order, open it and release it. Start it when people begin.
+4. Issue the material. The page proposes what is still needed; the goods move to the warehouse for work in progress.
+5. Report the steps, and receive what is finished, with a lot number if the product has lots.
+6. Close the order when no more will be made, and say what became of the material that is left.
 
-## Operating constraints
+## Rules
 
-- Historical sales-order lines whose warehouse cannot be inferred remain unassigned; they are excluded from MRP demand and cannot be placed on a new delivery order until assigned.
-- An approved purchase order contributes supply only when it has an explicit expected receiving warehouse and unreceived quantity.
-- A BUY recommendation retains its target warehouse on the MRP recommendation and in the generated PR note; the purchase-order conversion must select that same receiving warehouse.
-- A WIP issue or return is limited to a BOM component of its work order. A completion fails atomically if its issued-minus-returned WIP quantity cannot cover the receipt.
-- Scheduling is a planning aid: dispatchers may manually reschedule or split an operation, and the next scheduler run preserves manual schedules.
-- Quality holds block operation completion and finished-goods receipt until an authorized release. Material issue and receipt references are retained for genealogy.
-- Compliance policies remain deployment configuration: organizations must define approver roles, retention periods, and required evidence before relying on the controls for regulated certification. Snapshot retention/export jobs and a full compliance-reporting suite remain planned.
+**Recipes.** A revision is a draft until it is approved, and does not change after that. From its first day it replaces
+the present one, which stays in force until the day before. A later revision that is approved already stays, and the new
+one ends the day before it. An order gets the recipe that is in force on the day on which it starts, chosen again when it
+is released.
+
+**Steps.** The minutes of a step are for each piece or for the whole order; the step says which. Steps written before this
+was asked are for the whole order. A step that yields 90% good pieces is planned for as many more. Released orders keep the
+steps that they were released with.
+
+**Material** belongs to its order: it is used, and goes back, from the warehouse and the lots where this order has it. A
+receipt uses what the recipe needs for all pieces made so far, less what was used before, so roundings do not add up, and
+is refused while material is missing. The finished goods cost what that material did. Work and machines are not part of the
+cost.
+
+**Closing.** An order that made nothing becomes cancelled, another one closed. Material that is left goes back to the store,
+or was used up; then its value is an expense (`inventory.adjustment.loss`).
+
+**Quality holds** (profile `full` only) stop receiving goods and reporting steps until quality releases the order. A hold
+takes effect when the worker has read it, usually within seconds.
+
+**Work done by a supplier** is followed by quantity only. Its invoice is booked under purchasing; its cost does not reach
+the finished goods.
+
+## Planning
+
+Planning runs when somebody presses the button. For every product with a rule in a warehouse it compares, day by day:
+
+- what is needed: open sales orders, what released and draft production orders still take, and the safety stock. Goods of a
+  delivery that is confirmed have left the stock and are not needed again.
+- what is there or comes: stock, purchase orders (not of services, nor drafts without a price), requests that planning made,
+  and production orders.
+
+What is missing becomes a recommendation, which one click turns into a draft production order or a purchase request. For
+goods that are to be made it then asks for their materials, on the day on which production has to begin. Material is planned
+in the warehouse of the order itself; the page shows what other warehouses have, so that somebody can transfer it.
+
+- A new run replaces the recommendations of the one before.
+- A supply that comes too late is used and reported, not ordered a second time.
+- A supply that should be here already counts and is reported. "Do not count it any more" leaves it out until somebody takes
+  that back.
+- A product without a rule or an approved recipe, or that is made of itself, is reported; the others are planned.
+- What was dismissed is not reported again until it has gone away and comes back.
+
+## Schedule
+
+Steps that nobody has given a date fill the free hours of their workplace, the most urgent order first, up to 180 days
+ahead. A step begins when those before it end. Steps with a date given by hand keep it and use hours as well. A workplace
+without shifts works its hours per day from Monday to Friday, from eight o'clock. Two machines in one shift of eight hours
+have 16 hours of work. A night shift is entered in two parts.
+
+A split step can go to another workplace. The next step waits for both parts.
+
+## Other programs
+
+The addresses that the pages post to take JSON, too, with the answers that they always had. Names may be written as
+`product_id` or `ProductID`. `materials/issue`, `materials/return` and `complete` need an `Idempotency-Key`; a key that comes
+back with another product or quantity is refused. `POST /mrp/work-orders/{id}/complete` with `{"close": true, "leftover":
+"returned"}` closes an order. `POST /mrp/boms/{id}/revisions` takes `lines`; without them the revision copies its source.
+
+Inspections, nonconformities, actions and holds that a program sends here become records of quality. The step, plan, defect
+code, disposition and measurements of an inspection are kept in its description, and an outcome of `PASSED`, `FAILED` or
+`HOLD` is recorded as its result; goods that failed are put on hold.
+
+## Not covered
+
+- Cost of work and machines, and what a supplier charges for a step, in the cost of the goods.
+- Planning on a timetable, across warehouses, or for goods that several companies share.
+- Automatic enforcement of controlled-record policies when goods are released or orders closed; multi-step decisions,
+  separation of duties, evidence rules and one-time challenges for signatures.
+- Regulator-specific validation of electronic signatures and reauthentication with an external identity provider.
+- Sales-order lines without a warehouse are not planned, as nobody knows where the goods are needed.
 
 ## Governance pages
 
@@ -64,11 +126,13 @@ Server-rendered pages over the controlled-record tables (`mrp_controlled_record_
 
 - The sidebar "Governance" entry opens the audit log. The "Decision" tab and the "Submit decision" links appear only for users who hold `mrp.quality.approve`.
 - `POST /mrp/decisions` is limited to 5 attempts per user per minute (429 after that). It asks for the signer's password or TOTP code again and never echoes it back on an error.
-- The route permission only opens the form. Which user may sign a record type comes from `mrp_controlled_record_policies.approver_roles`, which holds **role names** (for example `admin`). The column default `mrp.manager` is a permission key, not a role name, so a policy created without explicit roles cannot be signed; always set `approver_roles`.
+- The route permission only opens the form. Which user may sign a record type comes from `mrp_controlled_record_policies.approver_roles`, which holds **role names** (for example `admin`). Without any, nobody can sign. Policies written before migration `000205` without roles name `mrp.manager`, which is no role; choose real ones.
 - Policy rows must use the canonical record type names `BOM`, `WORK_ORDER`, `OPERATION`, `ROUTING`, `INSPECTION`, `QUALITY_HOLD`, `NCR` and `CAPA`. The gate page normalizes the URL type to these names before looking up the policy.
+- `INSPECTION`, `NCR` and `CAPA` are the records of quality with that number, inspections those of production orders. Their versions begin with `qms:`. A signature without it belongs to a record that this module kept before quality did, and is shown as such.
+- The version of a recipe contains its state and its last day: a signature on a draft is stale once it is approved, and one on an approved recipe when a later recipe ends it.
 - For `QUALITY_HOLD` the record id is the `qms_holds` id of a work-order hold. Releasing the hold changes its version, so a signature taken while the hold was active shows as stale afterwards.
 - The dev, realistic and staging seeders install default policies for every canonical record type (`make seed` grants `mrp.quality.approve` to `admin` and `manager`; the realistic seeder grants it to `admin` and `qa_manager`; the staging seeder grants no MRP permission).
-- There is no admin page for `mrp_controlled_record_policies`. On other databases, create policies with SQL, for example:
+- Policies are set on the gate page of their record type by whoever has `mrp.manage` and `permissions.assign`, as they decide who signs. Each change is in the audit log of the signatures. `v0.10-core` does not have that form; there, create policies with SQL, for example:
 
   ```sql
   INSERT INTO mrp_controlled_record_policies

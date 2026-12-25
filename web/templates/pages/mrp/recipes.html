@@ -1,0 +1,85 @@
+{{ define "pages/mrp/recipes.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Resep dan langkah kerja / Recipes and steps{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">Resep dan langkah kerja / Recipes and steps</h1><p class="page-subtitle">{{ with $d.Product }}<span data-verbatim>{{ .Label }}</span>{{ else }}Bahan sebuah produk, dan bagaimana produk itu dibuat. / The materials of a product, and how it is made.{{ end }}</p></div>{{ if $d.Product }}<div class="page-header__actions"><a class="btn btn--secondary" href="/mrp/boms">Semua produk / All products</a></div>{{ end }}</header>
+    <div class="page-content">
+        <section class="card" aria-label="Produk / Product">
+            <form method="get" action="/mrp/boms" class="inline-form"><input class="form-input" name="product" list="product-choices" required autocomplete="off" placeholder="Kode atau nama produk / Code or name of a product" aria-label="Produk / Product" value="{{ with $d.Product }}{{ .Label }}{{ end }}"><button type="submit" class="btn btn--secondary">Buka / Open</button></form>
+            {{ template "partials/forms/product_choices.html" $d.Products }}
+        </section>
+        {{ if not $d.Product }}
+        <section class="card" aria-labelledby="made">
+            <h2 class="card__title" id="made">Produk dengan resep / Products with a recipe</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="made">
+                <thead><tr><th>Produk / Product</th><th>Resep yang berlaku / Recipe in force</th><th>Langkah kerja / Steps</th><th></th></tr></thead>
+                <tbody>{{ range $d.Made }}<tr><td data-verbatim><a href="/mrp/boms?product_id={{ .ID }}">{{ .SKU }} · {{ .Name }}</a></td><td data-verbatim>{{ or .Version "—" }}</td><td>{{ if .Steps }}Ada / Yes{{ else }}Belum ada / None yet{{ end }}</td><td>{{ if .Drafts }}<span class="badge">Draf menunggu persetujuan / A draft waits for approval</span>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="4" class="table-empty">Pilih produk di atas untuk membuat resep pertamanya. / Choose a product above to write its first recipe.</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ else }}
+        {{ range $r := $d.Revisions }}
+        <section class="card" aria-labelledby="recipe-{{ .ID }}">
+            <h2 class="card__title" id="recipe-{{ .ID }}"><span data-verbatim>{{ .Version }}</span> <span class="badge{{ if .InForce }} badge--success{{ else if ne .Status "DRAFT" }} badge--neutral{{ end }}">{{ if .InForce }}Berlaku / In force{{ else if eq .Status "DRAFT" }}Draf / Draft{{ else if eq .Status "SUPERSEDED" }}Diganti / Replaced{{ else if .From.After $d.Today }}Disetujui, belum berlaku / Approved, not in force yet{{ else }}Sudah berakhir / Ended{{ end }}</span></h2>
+            <p class="mt-4"><span>{{ if .Until }}{{ formatDate .From }} sampai {{ formatDatePtr .Until }} / {{ formatDate .From }} to {{ formatDatePtr .Until }}{{ else }}Mulai {{ formatDate .From }} / From {{ formatDate .From }}{{ end }}</span>{{ if .Reason }} · <span data-verbatim>{{ .Reason }}</span>{{ end }}{{ if .ApprovedBy }} · <span data-verbatim>{{ .ApprovedBy }}, {{ formatDatePtr .ApprovedAt }}</span>{{ end }}</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="recipe-{{ .ID }}">
+                <thead><tr><th>Bahan / Material</th><th class="text-right">Untuk satu buah / For one piece</th><th class="text-right">Susut / Scrap</th></tr></thead>
+                <tbody>{{ range .Materials }}<tr><td data-verbatim>{{ .Product }}</td><td class="text-right"><span>{{ .Quantity }}</span> <span data-verbatim>{{ .Unit }}</span></td><td class="text-right">{{ .Scrap }}%</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if ne .Scrap "0" }}<p class="mt-4">Ditambah {{ .Scrap }}% susut untuk semua bahan / Plus {{ .Scrap }}% scrap on every material</p>{{ end }}
+            {{ if and (eq .Status "DRAFT") $d.Can.Manage }}<form method="post" action="/mrp/boms/{{ .ID }}/approve" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="change_reason" required maxlength="500" value="{{ .Reason }}" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--primary btn--sm">Setujui / Approve</button></form>{{ end }}
+        </section>
+        {{ else }}<section class="card"><p class="table-empty">Produk ini belum punya resep. / This product has no recipe yet.</p></section>{{ end }}
+        {{ if $d.Can.Manage }}
+        <section class="card" aria-labelledby="new-recipe">
+            <h2 class="card__title" id="new-recipe">{{ if $d.Latest }}Revisi baru / New revision{{ else }}Resep pertama / First recipe{{ end }}</h2>
+            <p class="mt-4">Resep baru adalah draf sampai disetujui. Yang berlaku sekarang tetap berlaku sampai sehari sebelum yang baru mulai. / A new recipe is a draft until it is approved. The present one stays in force until the day before the new one begins.</p>
+            <form method="post" action="{{ with $d.Latest }}/mrp/boms/{{ .ID }}/revisions{{ else }}/mrp/boms{{ end }}" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">{{ if not $d.Latest }}<input type="hidden" name="product_id" value="{{ $d.Product.ID }}">{{ end }}
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="version">Versi / Version</label><input class="form-input" id="version" name="version" required maxlength="50" value="{{ $d.Next }}"></div>
+                    <div class="form-group"><label class="form-label" for="from">Berlaku mulai / In force from</label><input class="form-input" type="date" id="from" name="effective_from" required value="{{ formatDateInput $d.Today }}"></div>
+                    <div class="form-group"><label class="form-label" for="scrap">Susut untuk semua bahan, % / Scrap on every material, %</label><input class="form-input" id="scrap" name="scrap_pct" inputmode="decimal" value="{{ with $d.Latest }}{{ .Scrap }}{{ else }}0{{ end }}"></div>
+                    <div class="form-group"><label class="form-label" for="reason">Alasan / Reason</label><input class="form-input" id="reason" name="change_reason" required maxlength="500"></div>
+                </div>
+                <div data-lines class="mt-4">
+                    <div class="table-wrap"><table class="table"><caption class="sr-only">Bahan / Materials</caption>
+                        <thead><tr><th scope="col">Bahan / Material</th><th scope="col">Untuk satu buah / For one piece</th><th scope="col">Susut, % / Scrap, %</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                        <tbody data-lines-body>{{ with $d.Latest }}{{ range .Materials }}{{ template "partials/mrp/recipe_line.html" . }}{{ end }}{{ else }}{{ template "partials/mrp/recipe_line.html" $d.Blank }}{{ end }}</tbody>
+                    </table></div>
+                    <template data-line-template>{{ template "partials/mrp/recipe_line.html" $d.Blank }}</template>
+                    <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah bahan / Add a material</button>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan sebagai draf / Save as a draft</button>
+            </form>
+        </section>
+        {{ end }}
+        <section class="card" aria-labelledby="steps">
+            <h2 class="card__title" id="steps"><span>Langkah kerja / Steps</span>{{ with $d.Routing }} <span data-verbatim>{{ .Version }}</span>{{ end }}</h2>
+            {{ if $d.HasSteps }}<div class="table-wrap mt-4"><table class="table" aria-labelledby="steps">
+                <thead><tr><th>Langkah / Step</th><th>Tempat kerja / Workplace</th><th class="text-right">Persiapan, menit / Set-up, minutes</th><th class="text-right">Kerja, menit / Work, minutes</th><th class="text-right">Hasil baik / Good pieces</th></tr></thead>
+                <tbody>{{ range $d.Steps }}<tr><td data-verbatim>{{ .Code }} · {{ .Name }}</td><td data-verbatim>{{ .Workplace }}</td><td class="text-right">{{ .Setup }}</td><td class="text-right"><span>{{ .Run }}</span> {{ if .PerPiece }}per buah / a piece{{ else }}per perintah / an order{{ end }}</td><td class="text-right">{{ .Yield }}%</td></tr>{{ end }}</tbody>
+            </table></div>{{ else }}<p class="mt-4">Belum ada. Tanpa langkah kerja, perintah produksi tidak dapat dirilis. / None yet. Without steps, a production order cannot be released.</p>{{ end }}
+            {{ if $d.Can.Manage }}{{ if $d.Centers }}
+            <form method="post" action="/mrp/routings" class="mt-6">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="product_id" value="{{ $d.Product.ID }}"><input type="hidden" name="code" value="{{ with $d.Routing }}{{ .Code }}{{ end }}">
+                <h3>{{ if $d.HasSteps }}Ganti langkahnya / Replace the steps{{ else }}Tulis langkahnya / Write the steps{{ end }}</h3>
+                <p class="mt-4">Perintah yang sudah dirilis tetap memakai langkah lamanya. / Orders that were released keep their old steps.</p>
+                <div class="form-group mt-4"><label class="form-label" for="routing-version">Versi / Version</label><input class="form-input" id="routing-version" name="version" required maxlength="50" value="{{ $d.NextRouting }}"></div>
+                <div data-lines class="mt-4">
+                    <div class="table-wrap"><table class="table"><caption class="sr-only">Langkah kerja / Steps</caption>
+                        <thead><tr><th scope="col">Langkah / Step</th><th scope="col">Tempat kerja / Workplace</th><th scope="col">Persiapan, menit / Set-up, minutes</th><th scope="col">Kerja, menit / Work, minutes</th><th scope="col">Untuk / For</th><th scope="col">Hasil baik, % / Good pieces, %</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                        <tbody data-lines-body>{{ range $d.Steps }}{{ template "partials/mrp/routing_line.html" (dict "Line" . "Centers" $d.Centers) }}{{ end }}</tbody>
+                    </table></div>
+                    <template data-line-template>{{ template "partials/mrp/routing_line.html" (dict "Line" $d.BlankStep "Centers" $d.Centers) }}</template>
+                    <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah langkah / Add a step</button>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+            {{ else }}<p class="mt-4"><a class="btn btn--secondary" href="/mrp/wip-locations/manage">Buat tempat kerja dulu / Create a workplace first</a></p>{{ end }}{{ end }}
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

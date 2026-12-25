@@ -59,6 +59,16 @@ const qualityHoldSnapshotSQL = `
 			FROM qms_holds h
 			WHERE h.company_id = $1 AND h.id = $2 AND h.reference_module = 'WORK_ORDER'`
 
+// qualityVersion begins the versions of inspections, nonconformities and actions. They were records of this module once,
+// with numbers of their own: a signature without it belongs to one of those, not to the record of quality that
+// has the same number now.
+const qualityVersion = "qms:"
+
+// ofFormerRecord says that a signature belongs to a record that this module kept before quality did.
+func ofFormerRecord(recordType, version string) bool {
+	return (recordType == "INSPECTION" || recordType == "NCR" || recordType == "CAPA") && !strings.HasPrefix(version, qualityVersion)
+}
+
 func normalizeRecordType(recordType string) (string, error) {
 	switch strings.ToUpper(strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.TrimSpace(recordType))) {
 	case "BOM", "BOMREVISION", "MRPBOM":
@@ -201,7 +211,7 @@ func snapshotQuery(normalizedType string, lock bool) string {
 				'record', to_jsonb(b),
 				'lines', COALESCE((SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id)
 					FROM mrp_bom_lines l WHERE l.bom_id = b.id), '[]'::jsonb)
-			)::text, b.version, COALESCE(b.approved_at, TIMESTAMPTZ 'epoch'), b.created_by
+			)::text, b.version || ':' || b.revision_status || COALESCE(':' || b.effective_to, ''), COALESCE(b.approved_at, TIMESTAMPTZ 'epoch'), b.created_by
 			FROM mrp_boms b
 			WHERE b.company_id = $1 AND b.id = $2`
 	case "WORK_ORDER":
@@ -230,9 +240,9 @@ func snapshotQuery(normalizedType string, lock bool) string {
 				'record_type', 'ROUTING',
 				'record_id', r.id,
 				'record', to_jsonb(r),
-				'operations', COALESCE((SELECT jsonb_agg(to_jsonb(op) ORDER BY op.sequence, op.id)
+				'operations', COALESCE((SELECT jsonb_agg(to_jsonb(op) - CASE WHEN op.per_piece THEN '' ELSE 'per_piece' END ORDER BY op.sequence, op.id)
 					FROM mrp_routing_operations op WHERE op.routing_id = r.id), '[]'::jsonb)
-			)::text, r.version, r.created_at, r.created_by
+			)::text, r.version || CASE WHEN r.active THEN '' ELSE ':INACTIVE' END, r.created_at, r.created_by
 			FROM mrp_routings r
 			WHERE r.company_id = $1 AND r.id = $2`
 	case "INSPECTION":
@@ -240,10 +250,13 @@ func snapshotQuery(normalizedType string, lock bool) string {
 			SELECT jsonb_build_object(
 				'record_type', 'INSPECTION',
 				'record_id', i.id,
-				'record', to_jsonb(i)
-			)::text, '', i.updated_at, i.inspector_id
-			FROM mrp_inspections i
-			WHERE i.company_id = $1 AND i.id = $2`
+				'record', to_jsonb(i),
+				'results', COALESCE((SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id)
+					FROM qms_inspection_results x WHERE x.inspection_id = i.id), '[]'::jsonb)
+			)::text, '` + qualityVersion + `' || i.status || ':' || to_char(COALESCE(i.updated_at, i.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'),
+				COALESCE(i.updated_at, i.created_at), i.inspector_id
+			FROM qms_inspections i
+			WHERE i.company_id = $1 AND i.id = $2 AND i.reference_module = 'WORK_ORDER'`
 	case "QUALITY_HOLD":
 		query = qualityHoldSnapshotSQL
 	case "NCR":
@@ -252,8 +265,8 @@ func snapshotQuery(normalizedType string, lock bool) string {
 				'record_type', 'NCR',
 				'record_id', n.id,
 				'record', to_jsonb(n)
-			)::text, n.status || ':' || COALESCE(n.owner_id::text, ''), n.created_at, n.owner_id
-			FROM mrp_nonconformances n
+			)::text, '` + qualityVersion + `' || n.status || ':' || to_char(COALESCE(n.updated_at, n.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), n.created_at, n.created_by
+			FROM ncrs n
 			WHERE n.company_id = $1 AND n.id = $2`
 	case "CAPA":
 		query = `
@@ -261,9 +274,8 @@ func snapshotQuery(normalizedType string, lock bool) string {
 				'record_type', 'CAPA',
 				'record_id', c.id,
 				'record', to_jsonb(c)
-			)::text, c.status || ':' || COALESCE(c.closed_at::text, ''),
-				COALESCE(c.closed_at, TIMESTAMPTZ 'epoch'), c.owner_id
-			FROM mrp_capas c
+			)::text, '` + qualityVersion + `' || c.status || ':' || to_char(COALESCE(c.updated_at, c.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), c.created_at, c.owner_id
+			FROM capas c
 			WHERE c.company_id = $1 AND c.id = $2`
 	}
 	if lock && query != "" {

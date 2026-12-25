@@ -24,14 +24,15 @@ import (
 // fakeGovernanceStore is an in-memory GovernanceStore that records the
 // arguments the handlers pass.
 type fakeGovernanceStore struct {
-	policies   []ControlledRecordPolicy
-	policyErr  error
-	auditRows  []AuditEventRow
-	signatures []SignatureRow
-	version    string
-	hash       string
-	versionErr error
-	signErr    error
+	GovernanceStore // for what these pages do not use
+	policies        []ControlledRecordPolicy
+	policyErr       error
+	auditRows       []AuditEventRow
+	signatures      []SignatureRow
+	version         string
+	hash            string
+	versionErr      error
+	signErr         error
 
 	signCalls      []SignatureInput
 	lastFilter     AuditEventFilter
