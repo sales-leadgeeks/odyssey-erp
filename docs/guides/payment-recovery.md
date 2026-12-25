@@ -43,6 +43,10 @@ program asks Midtrans what the state is, and answers 503 when it gets no answer;
 | A refund that failed after it had been reported | The refund is taken back; the money is unused money again, and an issue says so |
 | A dispute | Nothing yet, and an issue. When it is lost, a refund; when it is won, the payment stands and the issue is closed |
 
+News about one payment are booked one after the other, in the order in which they came; what cannot be booked holds up
+what comes after it. A refund that the provider has reported as failed stays failed, also if the news that it was made
+comes later.
+
 Exchange differences of a payment go back with the part that is refunded, at the rates of the payment and the invoice.
 
 Run the worker and web application from the same release commit. Apply migration
@@ -117,7 +121,9 @@ in tickets or chat messages.
 
 `/finance/ar/online-payments` (full profile, `finance.ar.view`) lists the open issues of a company with what to do about
 each. Whoever has `finance.ar.edit` closes one with a note of what was done, or tries again to book news that could not
-be booked, for example because the month was closed. Both are in the audit log. News are tried ten times over about six
+be booked, for example because the month was closed. Both are in the audit log. An issue that says more than what somebody has
+read is not closed: the page asks to read it first. Closing `NOT_BOOKED` leaves out that one piece of news and goes on
+with the next. News are tried ten times over about six
 hours before they show up here.
 
 | Kind | Opened by | Closed by |
@@ -147,7 +153,8 @@ Refunds follow this state contract:
 ```text
 PENDING -> PROCESSING -> PARTIALLY_REFUNDED -> REFUNDED
                      \-> REFUNDED
-PENDING/PROCESSING -> FAILED   (after connector retry exhaustion)
+PENDING/PROCESSING -> FAILED   (after connector retry exhaustion; a late confirmation still counts)
+any -> RETURNED                (the provider says that the money did not reach the customer)
 ```
 
 The stable refund key is the idempotency boundary. Never create a second refund

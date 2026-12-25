@@ -5,6 +5,7 @@ DO $$ BEGIN
     END IF;
 END $$;
 DROP INDEX idx_outbox_events_parked;
+DROP INDEX idx_outbox_events_of_payment;
 CREATE OR REPLACE VIEW payment_credits AS
 SELECT 'ar' AS side, p.id, p.number, i.customer_id AS party_id, c.name AS party, c.company_id, COALESCE(p.currency, i.currency)::text AS currency, p.paid_at::date AS paid_at,
     p.amount - a.used + COALESCE(k.amount, 0) AS open,

@@ -348,11 +348,14 @@ func (s *PaymentReconciliationService) alertNew(ctx context.Context) (failures [
 	if err != nil {
 		return []error{err}
 	}
+	shops := map[int64]bool{} // whose sales elsewhere were told of: once is enough
 	for _, issue := range issues {
 		if s.metrics != nil {
 			s.metrics.ObserveIssue(issue.Provider, issue.IssueType)
 		}
-		if s.alerts != nil {
+		again := issue.IssueType == PaymentIssueMissingIntent && shops[issue.ConnectionID]
+		shops[issue.ConnectionID] = shops[issue.ConnectionID] || issue.IssueType == PaymentIssueMissingIntent
+		if s.alerts != nil && !again {
 			if err := s.alerts.AlertUnmatchedPayment(ctx, issue); err != nil {
 				failures = append(failures, err)
 				continue

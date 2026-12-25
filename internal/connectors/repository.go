@@ -164,6 +164,13 @@ type RefundOrder struct {
 // on their way.
 var ErrRefundTooLarge = errors.New("connectors: refund exceeds what is left of the payment")
 
+// ErrRefundKeyUsed refuses the form of one refund for another amount.
+var ErrRefundKeyUsed = errors.New("connectors: refund key was used for another amount")
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrRefundKeyUsed, "Formulir ini sudah dipakai untuk jumlah lain. Muat ulang halamannya. / This form was used for another amount already. Load the page again.")
+}
+
 // RequestPaymentRefund stores a refund and the command that asks the provider for it. The
 // same key asks once.
 func (r *PGRepository) RequestPaymentRefund(ctx context.Context, input PaymentRefundRequest) (result PaymentRefundRequestResult, err error) {
@@ -185,19 +192,23 @@ func (r *PGRepository) RequestPaymentRefund(ctx context.Context, input PaymentRe
 		default:
 			return fmt.Errorf("connectors: payment intent status %q cannot be refunded", status)
 		}
-		var fits bool
+		var fits, another bool
 		var done string
 		if err := tx.QueryRow(ctx, `
 			SELECT COALESCE(NULLIF($3, '')::numeric, i.amount - r.taken)::numeric(18,2)::text,
-			       COALESCE(NULLIF($3, '')::numeric, i.amount - r.taken) BETWEEN 0.01 AND i.amount - r.taken, r.this
+			       COALESCE(NULLIF($3, '')::numeric, i.amount - r.taken) BETWEEN 0.01 AND i.amount - r.taken, r.this, r.another
 			FROM payment_intents i
 			CROSS JOIN LATERAL (
-				SELECT COALESCE(SUM(p.amount) FILTER (WHERE p.status <> 'FAILED' AND p.provider_reference IS DISTINCT FROM $2), 0) AS taken,
-				       COALESCE(MAX(p.status) FILTER (WHERE p.provider_reference = $2), '') AS this
+				SELECT COALESCE(SUM(p.amount) FILTER (WHERE p.status NOT IN ('FAILED', 'RETURNED') AND p.provider_reference IS DISTINCT FROM $2), 0) AS taken,
+				       COALESCE(MAX(p.status) FILTER (WHERE p.provider_reference = $2), '') AS this,
+				       COALESCE(BOOL_OR(p.provider_reference = $2 AND (p.status = 'RETURNED' OR p.amount <> COALESCE(NULLIF($3, '')::numeric, p.amount))), FALSE) AS another
 				FROM payment_refunds p WHERE p.payment_intent_id = i.id
 			) r
-			WHERE i.id = $1`, input.PaymentIntentID, input.RefundKey, input.Amount).Scan(&order.Value, &fits, &done); err != nil {
+			WHERE i.id = $1`, input.PaymentIntentID, input.RefundKey, input.Amount).Scan(&order.Value, &fits, &done, &another); err != nil {
 			return err
+		}
+		if another {
+			return ErrRefundKeyUsed
 		}
 		if !fits {
 			return ErrRefundTooLarge
@@ -273,7 +284,7 @@ func (r *PGRepository) MarkPaymentRefundFailed(ctx context.Context, companyID, c
 			WHERE r.payment_intent_id = i.id
 			  AND i.company_id = $1 AND i.connection_id = $2
 			  AND r.provider_reference = $3
-			  AND r.status NOT IN ('REFUNDED', 'SUCCEEDED', 'PARTIALLY_REFUNDED')
+			  AND r.status NOT IN ('REFUNDED', 'SUCCEEDED', 'PARTIALLY_REFUNDED', 'RETURNED')
 			RETURNING i.id, i.provider_reference, r.amount::numeric(18,2)::text || ' ' || r.currency`, companyID, connectionID, refundKey, shared.CleanText(cause.Error(), 2000)).Scan(&intentID, &input.ProviderReference, &refund)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -329,6 +340,16 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 		return r.applyCorrection(ctx, tx, input, intent, current)
 	}
 	target, _ := PaymentStatusForEvent(input.EventType)
+	if target == PaymentStatusDisputed && input.Payment.DisputeID != "" {
+		var over bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_intent_transitions WHERE payment_intent_id = $1 AND provider_event_id = $2) OR EXISTS (SELECT 1 FROM payment_refunds WHERE payment_intent_id = $1 AND provider_reference = $3)`,
+			intent.ID, disputeOver+input.Payment.DisputeID, input.Payment.DisputeID).Scan(&over); err != nil {
+			return PaymentTransitionResult{}, err
+		}
+		if over {
+			return PaymentTransitionResult{Duplicate: true, FromStatus: current, ToStatus: current, IgnoredReason: "the dispute is over already"}, nil
+		}
+	}
 	// A card payment is cancelled, or a bank takes a transfer back, after the money has come:
 	// all of it is gone again.
 	returned := (target == PaymentStatusCancelled || target == PaymentStatusFailed) && movesMoney(current)
@@ -468,6 +489,9 @@ func returnsOf(ctx context.Context, tx pgx.Tx, intentID int64) (returns int, err
 	return returns, err
 }
 
+// disputeOver begins the name under which the end of a dispute is kept that has not begun here yet.
+const disputeOver = "dispute-over:"
+
 // applyCorrection takes back what earlier news had said: a refund that did not reach the customer, or a dispute that
 // ended well. The state of the payment follows from the refunds that are left.
 func (r *PGRepository) applyCorrection(ctx context.Context, tx pgx.Tx, input PaymentIntentEventInput, intent PaymentIntent, current PaymentStatus) (PaymentTransitionResult, error) {
@@ -478,23 +502,30 @@ func (r *PGRepository) applyCorrection(ctx context.Context, tx pgx.Tx, input Pay
 	next := "status" // a dispute goes on, whatever became of a refund
 	if input.EventType == disputeClosedEvent {
 		if current != PaymentStatusDisputed {
-			return ignored, nil
+			// The news that it began may still come.
+			_, err := tx.Exec(ctx, `INSERT INTO payment_intent_transitions (payment_intent_id, from_status, to_status, provider_event_id, occurred_at, raw_payload) SELECT $1, $2::text, $2::text, $3::text, $4::timestamptz, '{}'::jsonb WHERE $3::text <> $5::text
+				AND NOT EXISTS (SELECT 1 FROM payment_intent_transitions WHERE payment_intent_id = $1 AND provider_event_id = $3)`, intent.ID, string(current), disputeOver+input.Payment.DisputeID, input.OccurredAt, disputeOver)
+			return ignored, err
 		}
 		if err := resolvePaymentIssue(ctx, tx, input.CompanyID, intent.ID, PaymentIssueDisputed); err != nil {
 			return PaymentTransitionResult{}, err
 		}
 	} else {
-		var made bool
+		// It is kept also if nobody has heard of the refund: the news that it was made may still come, and is old then.
+		var before string
 		err := tx.QueryRow(ctx, `
-			UPDATE payment_refunds r SET status = 'FAILED', updated_at = NOW()
-			FROM (SELECT id, status FROM payment_refunds WHERE payment_intent_id = $1 AND provider_reference = $2 AND status <> 'FAILED' FOR UPDATE) before
-			WHERE r.id = before.id RETURNING before.status NOT IN ('PENDING', 'PROCESSING')`, intent.ID, input.Payment.RefundID).Scan(&made)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ignored, nil
-		}
+			WITH before AS (SELECT id, status FROM payment_refunds WHERE payment_intent_id = $1 AND provider_reference = $2 FOR UPDATE),
+			known AS (UPDATE payment_refunds r SET status = 'RETURNED', updated_at = NOW() FROM before WHERE r.id = before.id),
+			fresh AS (INSERT INTO payment_refunds (payment_intent_id, amount, currency, reason, status, provider_reference)
+				SELECT $1, COALESCE(NULLIF($3, '')::numeric, 0), $4, NULLIF($5, ''), 'RETURNED', $2 WHERE NOT EXISTS (SELECT 1 FROM before))
+			SELECT COALESCE((SELECT status FROM before), '')`, intent.ID, input.Payment.RefundID, input.Payment.Amount, intent.Currency, input.Payment.Reason).Scan(&before)
 		if err != nil {
 			return PaymentTransitionResult{}, err
 		}
+		if before == "RETURNED" {
+			return ignored, nil
+		}
+		made := before == "REFUNDED" || before == "PARTIALLY_REFUNDED" || before == "SUCCEEDED"
 		if err := openPaymentIssue(ctx, tx, input, intent.ID, PaymentIssueRefundFailed, strings.TrimSuffix(fmt.Sprintf("%s %s: %s", input.Payment.Amount, input.Payment.Currency, input.Payment.Reason), ": ")); err != nil {
 			return PaymentTransitionResult{}, err
 		}
@@ -525,8 +556,10 @@ func openPaymentIssue(ctx context.Context, tx pgx.Tx, input PaymentIntentEventIn
 		INSERT INTO payment_reconciliation_issues AS i (company_id, connection_id, payment_intent_id, provider, provider_reference, issue_type, observed_status, details)
 		SELECT company_id, id, NULLIF($3::bigint, 0), provider, $4, $5, $6, $7 FROM connector_connections WHERE id = $2 AND company_id = $1
 		ON CONFLICT (company_id, connection_id, provider_reference, issue_type)
-		DO UPDATE SET status = 'OPEN', observed_status = EXCLUDED.observed_status, details = EXCLUDED.details, resolved_at = NULL, last_seen_at = NOW(), updated_at = NOW(),
-		    alerted_at = CASE WHEN i.status = 'OPEN' AND i.details IS NOT DISTINCT FROM EXCLUDED.details THEN i.alerted_at END`,
+		DO UPDATE SET status = 'OPEN', observed_status = EXCLUDED.observed_status, resolved_at = NULL, last_seen_at = NOW(), updated_at = NOW(),
+		    -- What is open already stays, with the new below it.
+		    details = CASE WHEN i.status <> 'OPEN' THEN EXCLUDED.details WHEN POSITION(EXCLUDED.details IN COALESCE(i.details, '')) > 0 THEN i.details ELSE RIGHT(COALESCE(i.details || E'\n', '') || EXCLUDED.details, 2000) END,
+		    alerted_at = CASE WHEN i.status = 'OPEN' AND POSITION(EXCLUDED.details IN COALESCE(i.details, '')) > 0 THEN i.alerted_at END`,
 		input.CompanyID, input.ConnectionID, intentID, input.ProviderReference, kind, input.EventType, shared.CleanText(details, 2000))
 	return err
 }
@@ -575,8 +608,8 @@ func persistRefund(ctx context.Context, tx pgx.Tx, intentID int64, paid, currenc
 		WITH before AS (
 			SELECT COALESCE(SUM(amount) FILTER (WHERE provider_reference IS DISTINCT FROM $2), 0) AS other,
 			       COALESCE(BOOL_OR(provider_reference = $2), FALSE) AS this
-			FROM payment_refunds
-			WHERE payment_intent_id = $1 AND status IN ('REFUNDED', 'PARTIALLY_REFUNDED', 'SUCCEEDED')
+			FROM payment_refunds -- one that has failed since is known, too
+			WHERE payment_intent_id = $1 AND (status IN ('REFUNDED', 'PARTIALLY_REFUNDED', 'SUCCEEDED') OR status = 'RETURNED' AND provider_reference = $2)
 		), refund AS (
 			SELECT this, other, COALESCE(NULLIF($3, '')::numeric, $4::numeric - other) AS amount FROM before
 		), stored AS (

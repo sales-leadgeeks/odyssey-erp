@@ -53,6 +53,7 @@ type onlineNews struct {
 	invoiceID        int64
 	reference        string // the same for all events of one payment
 	refund           string // the name of a refund, if it has one
+	raw              bool   // the notice of the provider itself: its amount is that of the payment
 	amount, currency string
 	at               time.Time
 	returns          int // how often the provider had taken money of this page back
@@ -105,7 +106,7 @@ func readOnlineNews(payload []byte) (onlineNews, error) {
 	if err != nil {
 		return onlineNews{}, fmt.Errorf("ar: payment event names no invoice, order %q: %w", event.OrderID, outbox.ErrPermanent)
 	}
-	return onlineNews{invoiceID: id, reference: event.OrderID, amount: fmt.Sprint(event.GrossAmount), currency: event.Currency}, nil
+	return onlineNews{invoiceID: id, reference: event.OrderID, amount: fmt.Sprint(event.GrossAmount), currency: event.Currency, raw: true}, nil
 }
 
 // OnlineSource is what payment intents of the connectors call an invoice.
@@ -146,6 +147,8 @@ func processPaymentRefunded(ctx context.Context, service *Service, books OnlineB
 		return books.RefundFailed(ctx, event.CompanyID, id, news.refund, "Pengembalian dana gagal / The refund failed: "+news.refund)
 	case news.refund == "" && event.EventType == "payment.refunded":
 		return books.Reverse(ctx, event.CompanyID, id, day, "Dana dikembalikan / Refunded: "+news.reference)
+	case news.raw:
+		return fmt.Errorf("ar: the notice of %s does not say how much was refunded: %w", news.reference, outbox.ErrPermanent)
 	case news.refund == "": // of an earlier release
 		news.refund = "event-" + strconv.FormatInt(event.ID, 10)
 	}

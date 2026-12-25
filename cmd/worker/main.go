@@ -196,7 +196,7 @@ func (s *paymentAlertSink) AlertUnmatchedPayment(ctx context.Context, issue conn
 	for _, recipientID := range recipients {
 		err := s.dispatcher.Dispatch(ctx, notifications.Message{
 			RecipientID: recipientID,
-			DedupeKey:   fmt.Sprintf("payment-reconciliation:%d:%d:%s:%s:%d", issue.CompanyID, issue.ConnectionID, issue.ProviderReference, issue.IssueType, time.Now().Truncate(time.Hour).Unix()),
+			DedupeKey:   paymentIssueKey(issue),
 			Type:        notifications.TypePaymentReconciliationUnmatched,
 			Title:       "Pembayaran online perlu ditindaklanjuti / An online payment needs attention",
 			Body:        fmt.Sprintf("Provider %s reported %q for payment %s; local status is %q. %s", issue.Provider, issue.ObservedStatus, issue.ProviderReference, issue.ExpectedStatus, issue.Details),

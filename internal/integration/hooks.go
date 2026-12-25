@@ -206,9 +206,24 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 	if err := reverse(module, fmt.Sprintf(key, paymentID)); err != nil {
 		return err
 	}
-	for _, invoice := range invoices {
-		if err := reverse(fxSide+".PAYMENT.FX", fx.PaymentFXSourceKey(fxSide, paymentID, invoice)); err != nil {
+	// Refunds that were taken back again had moved a part of those differences.
+	parts := []int64{paymentID}
+	if side == "ar" {
+		rows, err := tx.Query(ctx, `SELECT id FROM ar_payments WHERE refunds_id=$1 AND reverses_id IS NULL ORDER BY id`, paymentID)
+		if err != nil {
 			return err
+		}
+		refunds, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		parts = append(parts, refunds...)
+	}
+	for _, part := range parts {
+		for _, invoice := range invoices {
+			if err := reverse(fxSide+".PAYMENT.FX", fx.PaymentFXSourceKey(fxSide, part, invoice)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

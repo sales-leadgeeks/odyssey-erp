@@ -1,8 +1,13 @@
 -- Money that customers paid with a provider and that no invoice waits for, and what the provider gives back.
 --
--- Locks: ACCESS EXCLUSIVE on ar_payments for the new columns, which rewrite nothing; SHARE on ar_payments
--- and on outbox_events while an index is built, which reads each table once.
---
+-- Locks: SHARE on outbox_events while two indexes are built, which reads it twice; then ACCESS EXCLUSIVE on
+-- ar_payments for the new columns, which rewrite nothing, and an index of nothing.
+
+-- What was tried ten times and waits for a person.
+CREATE INDEX idx_outbox_events_parked ON outbox_events(event_type) WHERE published_at IS NULL AND publish_attempts >= 10;
+-- News about one payment are handled in their order.
+CREATE INDEX idx_outbox_events_of_payment ON outbox_events(aggregate_id, id) WHERE published_at IS NULL AND aggregate_type = 'PaymentIntent';
+
 -- on_account says that a payment settled nothing when it came: a second one, or one for an invoice that was
 -- voided. ar_invoice_id says which invoice the customer meant. Without it, a payment that has no allocation
 -- is one of an early release, and settles the invoice that it names.
@@ -29,6 +34,3 @@ JOIN (SELECT ap_payment_id AS id, SUM(amount - withheld) AS used, MIN(ap_invoice
 LEFT JOIN (SELECT refunds_id AS id, SUM(amount) AS amount FROM ap_payments WHERE refunds_id IS NOT NULL GROUP BY refunds_id) k ON k.id = p.id
 JOIN ap_invoices i ON i.id = a.invoice_id JOIN suppliers s ON s.id = i.supplier_id
 WHERE p.refunds_id IS NULL AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id = p.id);
-
--- What was tried ten times and waits for a person.
-CREATE INDEX idx_outbox_events_parked ON outbox_events(event_type) WHERE published_at IS NULL AND publish_attempts >= 10;

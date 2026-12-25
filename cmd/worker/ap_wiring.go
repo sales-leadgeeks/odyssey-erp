@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"hash/crc32"
+	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
@@ -60,4 +63,9 @@ func newWorkerARService(pool *pgxpool.Pool, taxService ar.TaxServicePort, fxReso
 func newOnlineBooks(pool *pgxpool.Pool, taxService reversals.Tax, issues *connectors.PGRepository, systemUserID int64) ar.OnlineBooks {
 	_, hooks := newWorkerLedger(pool)
 	return online.Books(pool, hooks, taxService, issues, systemUserID)
+}
+
+// paymentIssueKey lets people hear of an issue once an hour, and at once when it says something else.
+func paymentIssueKey(issue connectors.PaymentReconciliationIssue) string {
+	return fmt.Sprintf("payment-reconciliation:%d:%d:%s:%s:%x:%d", issue.CompanyID, issue.ConnectionID, issue.ProviderReference, issue.IssueType, crc32.ChecksumIEEE([]byte(issue.Details)), time.Now().Truncate(time.Hour).Unix())
 }

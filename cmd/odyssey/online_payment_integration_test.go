@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -137,9 +138,11 @@ func TestCustomersPayOnline(t *testing.T) {
 	c = f.signIn("clerk")
 	system := f.user("system", company)
 	ledger := f.controlAccounts()
-	gain := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','REVENUE') RETURNING id`, "OG"+f.suffix[8:])
-	f.mapping("FX", "fx.realized.gain", gain)
-	f.mapping("FX", "fx.realized.loss", gain)
+	difference := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','REVENUE') RETURNING id`, "OG"+f.suffix[8:])
+	f.exec(`UPDATE account_mappings SET account_id=$1 WHERE module='FX' AND key IN ('fx.realized.gain','fx.realized.loss')`, difference) // the seed has them
+	f.mapping("FX", "fx.realized.gain", difference)
+	f.mapping("FX", "fx.realized.loss", difference)
+	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM account_mappings WHERE module='FX' AND account_id=$1`, difference))
 	f.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD'`)
 	f.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) SELECT 'IDR','USD',CURRENT_DATE-n,10000,'MANUAL' FROM generate_series(0,9) n`)
 
@@ -570,7 +573,7 @@ func TestCustomersPayOnline(t *testing.T) {
 			work()
 		}
 		books := func() string {
-			return fmt.Sprintf("%d %d %d", f.balance(ledger["AR"]), f.balance(ledger["CASH"]), f.balance(gain))
+			return fmt.Sprintf("%d %d %d", f.balance(ledger["AR"]), f.balance(ledger["CASH"]), f.balance(difference))
 		}
 		unused := func(order string) string {
 			return f.text(`SELECT COALESCE((SELECT open::numeric(18,2)::text FROM payment_credits WHERE number=$1),'none')`, "PAY-ONL-"+order)
@@ -604,10 +607,16 @@ func TestCustomersPayOnline(t *testing.T) {
 		reader := f.signIn("looks")
 		require.NotContains(t, see(reader), "Dealt with")
 		require.Equal(t, http.StatusForbidden, reader.do(http.MethodPost, fmt.Sprintf("%s/%d/settle", page, first()), url.Values{"note": {"x"}}, nil).Code)
-		_, said := c.tell(fmt.Sprintf("%s/%d/settle", page, first()), url.Values{"note": {" "}})
-		require.Contains(t, said, "Say what has been done")
-		_, said = c.tell(fmt.Sprintf("%s/%d/settle", page, first()), url.Values{"note": {"refunded"}})
-		require.Contains(t, said, "Noted as dealt with")
+		seen := func() string { return f.text(`SELECT details FROM payment_reconciliation_issues WHERE id=$1`, first()) }
+		settle := func(seen, note, want string) {
+			t.Helper()
+			_, said := c.tell(fmt.Sprintf("%s/%d/settle", page, first()), url.Values{"note": {note}, "seen": {seen}})
+			require.Contains(t, said, want)
+		}
+		settle(seen(), " ", "Say what has been done")
+		settle("something else", "refunded", "There is more news about this payment")
+		require.Contains(t, see(c), `name="seen" value="`+seen()+`"`)
+		settle(strings.ReplaceAll(seen(), "\n", "\r\n"), "refunded", "Noted as dealt with")
 		require.Empty(t, issues())
 
 		// The second one goes back in two parts, and the invoice does not notice.
@@ -622,6 +631,7 @@ func TestCustomersPayOnline(t *testing.T) {
 		// refund did not arrive.
 		refund("pi_d1", "re_d3", "succeeded", 333)
 		require.Equal(t, "POSTED 6.67 PARTIALLY_REFUNDED", state(bill)+" "+intent(one))
+		require.EqualValues(t, -6670, f.balance(difference), "a gain of a thousand for each dollar that stayed")
 		refund("pi_d1", "re_d3", "failed", 333)
 		require.Equal(t, "CAPTURED", intent(one))
 		require.Equal(t, "POSTED 6.67 3.33", state(bill)+" "+unused(one))
@@ -705,6 +715,7 @@ func TestCustomersPayOnline(t *testing.T) {
 			f.exec(`UPDATE outbox_events SET next_attempt_at=NOW() WHERE published_at IS NULL`)
 			work()
 		}
+		f.exec(`UPDATE outbox_events SET next_attempt_at=NOW() WHERE published_at IS NULL`)
 		alerts := &alertList{}
 		_, _ = connectors.NewPaymentReconciliationService(store, registry, quiet, nil, alerts).Reconcile(t.Context())
 		_, _ = connectors.NewPaymentReconciliationService(store, registry, quiet, nil, alerts).Reconcile(t.Context())
@@ -712,12 +723,139 @@ func TestCustomersPayOnline(t *testing.T) {
 		require.Equal(t, 1, alerts.of("NOT_BOOKED"), "people are told once")
 		require.Contains(t, see(c), "Remove the cause, and try again")
 		f.exec(`ALTER TABLE ar_payments DROP CONSTRAINT suite_closed`)
-		_, said = c.tell(fmt.Sprintf("%s/%d/again", page, first()), nil)
+		_, said := c.tell(fmt.Sprintf("%s/%d/again", page, first()), url.Values{"seen": {seen()}})
 		require.Contains(t, said, "the result shows within a few minutes")
 		work()
 		require.Equal(t, "POSTED 0.00", state(bill))
 		_, _ = connectors.NewPaymentReconciliationService(store, registry, quiet, nil, nil).Reconcile(t.Context())
 		require.Empty(t, issues())
+
+		// News about one payment are booked in their order. What fails holds up what comes after it, and is shown
+		// with what it is; closing it goes on with the next.
+		bill = invoice("USD", "10.00")
+		_, order = start(bill, cards)
+		pays(order, "pi_o", 1000)
+		f.exec(`ALTER TABLE ar_payments ADD CONSTRAINT suite_closed CHECK (refunds_id IS NULL OR amount<>-1) NOT VALID`)
+		refund("pi_o", "re_o1", "succeeded", 100)
+		refund("pi_o", "re_o2", "succeeded", 700)
+		require.Equal(t, "PAID 10.00", state(bill), "the second waits for the first")
+		f.exec(`UPDATE outbox_events SET publish_attempts=10,next_attempt_at=NOW() WHERE published_at IS NULL AND payload->'payment'->>'refund_id'='re_o1'`)
+		_, _ = connectors.NewPaymentReconciliationService(store, registry, quiet, nil, nil).Reconcile(t.Context())
+		require.Contains(t, issues(), "NOT_BOOKED payment.partially_refunded 1.00 USD re_o1: ")
+		settle(seen(), "booked by hand", "Noted as dealt with")
+		work()
+		require.Equal(t, "POSTED 3.00", state(bill))
+		f.exec(`ALTER TABLE ar_payments DROP CONSTRAINT suite_closed`)
+
+		// A refund fails after the next one was made. Two workers may not mix them up.
+		bill = invoice("USD", "10.00")
+		_, order = start(bill, cards)
+		pays(order, "pi_q", 1000)
+		refund("pi_q", "re_q1", "succeeded", 1000)
+		tells := func(id, status string) {
+			t.Helper()
+			require.Equal(t, http.StatusAccepted, card("refund.updated", map[string]any{"id": id, "object": "refund", "status": status, "amount": 1000, "currency": "usd", "payment_intent": "pi_q", "created": made().Unix()}))
+		}
+		tells("re_q1", "failed")
+		tells("re_q2", "succeeded")
+		var workers sync.WaitGroup
+		for range 4 {
+			workers.Go(func() { _ = dispatcher.ProcessPending(context.WithoutCancel(t.Context()), 100) })
+		}
+		workers.Wait()
+		work()
+		require.Equal(t, "REFUNDED POSTED 0.00 0.00", intent(order)+" "+state(bill)+" "+unused(order))
+		require.Equal(t, "10.00 -10.00 10.00 -10.00", f.text(`SELECT STRING_AGG(amount::text,' ' ORDER BY id) FROM ar_payments WHERE ar_invoice_id=$1`, bill))
+
+		// The news that it failed comes before the news that it was made.
+		f.exec(`UPDATE payment_reconciliation_issues SET status='RESOLVED' WHERE status='OPEN'`)
+		bill = invoice("USD", "10.00")
+		_, order = start(bill, cards)
+		pays(order, "pi_e", 1000)
+		refund("pi_e", "re_e1", "failed", 100)
+		refund("pi_e", "re_e2", "failed", 200)
+		refund("pi_e", "re_e1", "succeeded", 100)
+		require.Equal(t, "CAPTURED PAID 10.00", intent(order)+" "+state(bill))
+		require.Equal(t, "REFUND_FAILED 1.00 USD: lost_or_stolen_card\n2.00 USD: lost_or_stolen_card", issues(), "both are there")
+
+		// Nobody can take a payment back by hand while its money is contested.
+		booked := f.id(`SELECT id FROM ar_payments WHERE number=$1`, "PAY-ONL-"+order)
+		byHand := func() string {
+			return c.do(http.MethodPost, fmt.Sprintf("/finance/ar/payment-reversals/%d", booked), url.Values{"day": {shared.BusinessToday().Format(time.DateOnly)}, "reason": {"x"}}, nil).Body.String()
+		}
+		dispute("closed", "pi_e", "won") // the news that it began comes later, and is old then
+		f.exec(`UPDATE payment_reconciliation_issues SET status='RESOLVED' WHERE status='OPEN'`)
+		dispute("created", "pi_e", "needs_response")
+		require.Equal(t, "CAPTURED", intent(order))
+		require.Equal(t, http.StatusAccepted, card("charge.dispute.created", map[string]any{"id": "dp_another", "object": "dispute", "amount": 1000, "currency": "usd", "payment_intent": "pi_e", "status": "needs_response"}))
+		require.Equal(t, "DISPUTED", intent(order))
+		require.Contains(t, byHand(), "come back through it")
+		refund("pi_e", "re_e3", "succeeded", 100)
+		require.Equal(t, "PARTIALLY_REFUNDED", intent(order))
+		require.Contains(t, byHand(), "come back through it")
+
+		// Refunds in many parts leave no cent, at a rate that makes some.
+		f.exec(`UPDATE payment_reconciliation_issues SET status='RESOLVED' WHERE status='OPEN'`)
+		f.exec(`UPDATE fx_daily_rates SET rate=10000.0049 WHERE quote_currency='USD'`)
+		before = books()
+		bill = invoice("USD", "10.00")
+		_, order = start(bill, cards)
+		f.exec(`UPDATE fx_daily_rates SET rate=11111.3337 WHERE quote_currency='USD'`)
+		pays(order, "pi_z", 1000)
+		for i, cents := range []int{333, 111, 7, 149, 400} {
+			refund("pi_z", fmt.Sprint("re_z", i), "succeeded", cents)
+		}
+		require.Equal(t, "REFUNDED POSTED 0.00", intent(order)+" "+state(bill))
+		c.tell(fmt.Sprintf("/finance/ar/invoices/%d/void", bill), url.Values{"void_reason": {"over"}, "reason": {"over"}})
+		require.Equal(t, before, books())
+		f.exec(`UPDATE fx_daily_rates SET rate=10000 WHERE quote_currency='USD'`)
+
+		// News of the release before, which gave refunds no name: a part, and then the rest. The notice of a provider
+		// itself says what was paid, and not what went back.
+		bill = invoice("USD", "10.00")
+		_, order = start(bill, cards)
+		pays(order, "pi_f", 1000)
+		former := func(kind, payload string) {
+			f.exec(`INSERT INTO outbox_events(company_id,correlation_id,event_type,aggregate_type,aggregate_id,payload) SELECT $1,gen_random_uuid(),$2,'PaymentIntent',id,$4::jsonb FROM payment_intents WHERE provider_reference=$3`, company, kind, order, payload)
+			work()
+		}
+		news := func(amount string) string {
+			return fmt.Sprintf(`{"payment":{"source_type":"ar_invoice","source_id":%d,"reference":%q,"amount":%q,"currency":"USD","occurred_at":%q}}`, bill, order, amount, time.Now().Format(time.RFC3339))
+		}
+		former("payment.partially_refunded", news("2.00"))
+		require.Equal(t, "POSTED 8.00", state(bill))
+		former("payment.refunded", news("8.00"))
+		require.Equal(t, "POSTED 0.00", state(bill))
+		former("payment.partially_refunded", fmt.Sprintf(`{"order_id":%q,"gross_amount":"10.00","currency":"USD"}`, order))
+		require.Contains(t, f.text(`SELECT last_error FROM outbox_events WHERE id=(SELECT MAX(id) FROM outbox_events)`), "does not say how much was refunded")
+		f.exec(`UPDATE outbox_events SET published_at=NOW() WHERE published_at IS NULL`)
+
+		// Sales of another shop with the same account come last, and people hear of them once.
+		for i := range 3 {
+			f.exec(`INSERT INTO payment_reconciliation_issues(company_id,connection_id,provider,provider_reference,issue_type,first_seen_at) VALUES($1,$2,'stripe',$3,'MISSING_LOCAL_INTENT',NOW()-INTERVAL '1 year')`, company, cards, fmt.Sprint("elsewhere-", i))
+		}
+		bill = invoice("USD", "10.00")
+		_, order = start(bill, cards)
+		pays(order, "pi_y", 1000)
+		dispute("created", "pi_y", "needs_response")
+		shown := see(c)
+		require.Less(t, strings.Index(shown, order), strings.Index(shown, "elsewhere-0"))
+		alerts = &alertList{}
+		_, _ = connectors.NewPaymentReconciliationService(store, registry, quiet, nil, alerts).Reconcile(t.Context())
+		require.Equal(t, "1 1", fmt.Sprint(alerts.of("MISSING_LOCAL_INTENT"), alerts.of("DISPUTED")))
+		f.exec(`DELETE FROM payment_reconciliation_issues WHERE provider_reference LIKE 'elsewhere-%'`)
+
+		// A form that was used is not used for another amount.
+		form = url.Values{"refund_key": {"3f1d8a52-7c1e-4a4e-9b52-0c5a1d2e3f40"}, "amount": {"1.00"}, "reason": {"x"}}
+		bill = invoice("USD", "10.00")
+		_, order = start(bill, cards)
+		pays(order, "pi_k", 1000)
+		target := fmt.Sprintf("/finance/ar/invoices/%d/online-payments/%d/refund", bill, f.id(`SELECT id FROM payment_intents WHERE provider_reference=$1`, order))
+		_, said = c.tell(target, form)
+		require.Contains(t, said, "Refund requested")
+		form.Set("amount", "5.00")
+		_, said = c.tell(target, form)
+		require.Contains(t, said, "This form was used for another amount already")
 
 		// In rupiah: a note after a refund settles what was refunded, and one before it leaves the invoice alone.
 		note := func(bill int64, amount string) {

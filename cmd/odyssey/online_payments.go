@@ -80,26 +80,26 @@ func (o onlinePayments) Refund(ctx context.Context, companyID, invoiceID, paymen
 }
 
 // Issues implements ar.OnlinePayments.
-func (o onlinePayments) Issues(ctx context.Context, companyID int64) ([]ar.OnlineIssue, error) {
+func (o onlinePayments) Issues(ctx context.Context, companyID int64) ([]ar.OnlineIssue, bool, error) {
 	open, err := o.issues.PaymentIssues(ctx, companyID)
 	issues := make([]ar.OnlineIssue, len(open))
 	for i, x := range open {
-		issues[i] = ar.OnlineIssue{ID: x.ID, Kind: x.Kind, Provider: x.Provider, Reference: x.Reference, Details: x.Details, Since: x.Since, Again: x.Kind == connectors.PaymentIssueNotBooked}
+		issues[i] = ar.OnlineIssue{ID: x.ID, Kind: x.Kind, Provider: x.Provider, Reference: x.Reference, Details: x.Details, Lines: strings.Split(x.Details, "\n"), Since: x.Since, Again: x.Kind == connectors.PaymentIssueNotBooked}
 		if x.SourceType == ar.OnlineSource {
 			issues[i].InvoiceID = x.SourceID
 		}
 	}
-	return issues, err
+	return issues, len(open) == connectors.MaxPaymentIssues, err
 }
 
 // Settle implements ar.OnlinePayments.
-func (o onlinePayments) Settle(ctx context.Context, companyID, issueID, actorID int64, note string) error {
-	return o.known(o.issues.SettlePaymentIssue(ctx, companyID, issueID, actorID, note))
+func (o onlinePayments) Settle(ctx context.Context, companyID, issueID, actorID int64, seen, note string) error {
+	return o.known(o.issues.SettlePaymentIssue(ctx, companyID, issueID, actorID, seen, note))
 }
 
 // Again implements ar.OnlinePayments.
-func (o onlinePayments) Again(ctx context.Context, companyID, issueID, actorID int64) error {
-	return o.known(o.issues.RetryPaymentIssue(ctx, companyID, issueID, actorID))
+func (o onlinePayments) Again(ctx context.Context, companyID, issueID, actorID int64, seen string) error {
+	return o.known(o.issues.RetryPaymentIssue(ctx, companyID, issueID, actorID, seen))
 }
 
 func (onlinePayments) known(err error) error {

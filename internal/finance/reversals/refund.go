@@ -56,8 +56,11 @@ func (s *Service) refund(ctx context.Context, tx pgx.Tx, in Refund) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
-	if err != nil || known || over { // known already, or all of the money is back in the books
+	if err != nil || known {
 		return err
+	}
+	if over { // somebody has to look at it
+		return ErrMoreThanLeft
 	}
 	if in.Amount == "" {
 		in.Amount = left
@@ -106,14 +109,14 @@ func (s *Service) takeOff(ctx context.Context, tx pgx.Tx, in Refund, refund int6
 	if missing.Cmp(fx.Decimal{}) <= 0 {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `SELECT i.id,SUM(a.amount)::text AS amount,SUM(COALESCE(a.base_amount,a.amount))::text AS base,SUM(a.rounding)::text AS rounding,COALESCE(NULLIF(i.fx_rate,0),1)::text AS rate
+	rows, err := tx.Query(ctx, `SELECT i.id,SUM(a.amount)::text AS amount,SUM(COALESCE(a.base_amount,a.amount))::text AS base,SUM(a.rounding)::text AS rounding,SUM(ROUND(a.amount*COALESCE(NULLIF(i.fx_rate,0),1),2))::text AS carried,COALESCE(NULLIF(i.fx_rate,0),1)::text AS rate
 		FROM ar_payment_allocations a JOIN ar_invoices i ON i.id=a.ar_invoice_id WHERE a.ar_payment_id=$1 GROUP BY i.id HAVING SUM(a.amount)>0 ORDER BY i.id DESC`, in.PaymentID)
 	if err != nil {
 		return err
 	}
 	type settled struct {
-		InvoiceID                    int64
-		Amount, Base, Rounding, Rate string
+		InvoiceID                             int64
+		Amount, Base, Rounding, Carried, Rate string // carried is what is left of its value on the invoice
 	}
 	invoices, err := pgx.CollectRows(rows, pgx.RowToStructByPos[settled])
 	if err != nil {
@@ -131,22 +134,25 @@ func (s *Service) takeOff(ctx context.Context, tx pgx.Tx, in Refund, refund int6
 		if err != nil {
 			return err
 		}
-		if part.Cmp(missing) > 0 {
+		carried, err := fx.ParseDecimal(invoice.Carried)
+		if err != nil {
+			return err
+		}
+		if part.Cmp(missing) > 0 { // the last part takes what rounding the others has left
+			rate, err := fx.ParseDecimal(invoice.Rate)
+			if err != nil {
+				return err
+			}
 			part = missing
 			if base, err = fx.CalculateBaseAmount(part, payRate); err != nil {
 				return err
 			}
+			if carried, err = fx.CalculateBaseAmount(part, rate); err != nil {
+				return err
+			}
 		}
 		missing = missing.Sub(part)
-		rate, err := fx.ParseDecimal(invoice.Rate)
-		if err != nil {
-			return err
-		}
 		rounding, err := fx.ParseDecimal(invoice.Rounding)
-		if err != nil {
-			return err
-		}
-		carried, err := fx.CalculateBaseAmount(part, rate)
 		if err != nil {
 			return err
 		}

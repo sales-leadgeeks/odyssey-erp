@@ -24,6 +24,9 @@ func Books(pool *pgxpool.Pool, hooks *integration.Hooks, taxService reversals.Ta
 			if errors.Is(err, reversals.ErrReversed) {
 				return nil
 			}
+			if errors.Is(err, reversals.ErrRefunded) { // news of an earlier release, about all that was left
+				return service.Refund(ctx, reversals.Refund{CompanyID: companyID, UserID: systemUserID, PaymentID: paymentID, Name: "all that was left", Day: day, Note: reason})
+			}
 			return err
 		},
 		Refund: func(ctx context.Context, companyID, paymentID int64, name, amount string, day time.Time, note string) error {

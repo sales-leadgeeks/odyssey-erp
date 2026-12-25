@@ -107,8 +107,11 @@ func (s *postgresEventStore) ClaimNext(ctx context.Context, held []string) (Even
 		UPDATE outbox_events
 		SET publish_attempts = publish_attempts + 1, next_attempt_at = NOW() + INTERVAL '10 minutes'
 		WHERE id = (
-			SELECT id FROM outbox_events
+			SELECT id FROM outbox_events e
 			WHERE published_at IS NULL AND publish_attempts < 10 AND next_attempt_at <= NOW()
+			  -- News about one payment are handled one after the other: a refund, that it failed, and the next one.
+			  AND NOT (aggregate_type = 'PaymentIntent' AND EXISTS (SELECT 1 FROM outbox_events b
+				WHERE b.aggregate_type = 'PaymentIntent' AND b.aggregate_id = e.aggregate_id AND b.id < e.id AND b.published_at IS NULL))
 			  -- pgx encodes a nil []string as NULL and event_type = ANY(NULL) is NULL,
 			  -- so COALESCE keeps an absent hold list from blocking every claim.
 			  AND NOT (event_type = ANY(COALESCE($1::text[], '{}')))

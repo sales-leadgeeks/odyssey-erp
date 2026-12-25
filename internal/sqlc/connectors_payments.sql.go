@@ -250,7 +250,7 @@ func (q *Queries) InsertPaymentIntentTransition(ctx context.Context, arg InsertP
 }
 
 const listPaymentIntentsOfSource = `-- name: ListPaymentIntentsOfSource :many
-SELECT i.id, i.company_id, i.connection_id, i.source_type, i.source_id, i.amount, i.currency, i.status, i.provider_reference, i.checkout_url, i.created_at, i.updated_at, i.provider_object_id, i.looked_up_at, COALESCE((SELECT SUM(r.amount) FROM payment_refunds r WHERE r.payment_intent_id = i.id AND r.status <> 'FAILED'), 0)::numeric AS refunded
+SELECT i.id, i.company_id, i.connection_id, i.source_type, i.source_id, i.amount, i.currency, i.status, i.provider_reference, i.checkout_url, i.created_at, i.updated_at, i.provider_object_id, i.looked_up_at, COALESCE((SELECT SUM(r.amount) FROM payment_refunds r WHERE r.payment_intent_id = i.id AND r.status NOT IN ('FAILED', 'RETURNED')), 0)::numeric AS refunded
 FROM payment_intents i
 WHERE i.company_id = $1 AND i.source_type = $2 AND i.source_id = $3
 ORDER BY i.id DESC

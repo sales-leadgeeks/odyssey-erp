@@ -105,6 +105,7 @@ type PaymentFacts struct {
 
 	PageClosed  bool // the customer cannot use the page of the provider any more
 	DisputeOver bool // this is how a dispute ended
+	DisputeID   string
 }
 
 // OutboxCommand represents a domain module's request for a provider action.

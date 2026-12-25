@@ -98,10 +98,10 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/invoices/{id}/email", h.emailInvoice)
 		r.Post("/invoices/{id}/pay-online", h.initiateOnlinePayment)
 		r.Post("/online-payments/{id}/settle", h.onIssue("Dicatat selesai / Noted as dealt with", func(r *http.Request, companyID, issueID, userID int64) error {
-			return h.online.Settle(r.Context(), companyID, issueID, userID, r.PostFormValue("note"))
+			return h.online.Settle(r.Context(), companyID, issueID, userID, r.PostFormValue("seen"), r.PostFormValue("note"))
 		}))
 		r.Post("/online-payments/{id}/again", h.onIssue("Dicoba lagi; hasilnya tampak dalam beberapa menit / Tried again; the result shows within a few minutes", func(r *http.Request, companyID, issueID, userID int64) error {
-			return h.online.Again(r.Context(), companyID, issueID, userID)
+			return h.online.Again(r.Context(), companyID, issueID, userID, r.PostFormValue("seen"))
 		}))
 		// Money leaves with a refund.
 		r.With(h.rbac.RequireAll(shared.PermFinanceAPPayment)).Post("/invoices/{id}/online-payments/{paymentID}/refund", h.refundOnlinePayment)

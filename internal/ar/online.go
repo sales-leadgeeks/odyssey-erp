@@ -65,6 +65,7 @@ type OnlineIssue struct {
 	Reference string
 	InvoiceID int64 // zero for a payment that was not started here
 	Details   string
+	Lines     []string // of the details
 	Since     time.Time
 	Again     bool // booking it can be tried again
 }
@@ -78,10 +79,11 @@ type OnlinePayments interface {
 	// Refund asks the provider to give money back, once for each key; no amount means all that is left.
 	Refund(ctx context.Context, companyID, invoiceID, paymentID, actorID int64, key, amount, reason string) error
 	// Issues are those that are open.
-	Issues(ctx context.Context, companyID int64) ([]OnlineIssue, error)
-	// Settle closes an issue that a person has dealt with, and Again books what could not be booked.
-	Settle(ctx context.Context, companyID, issueID, actorID int64, note string) error
-	Again(ctx context.Context, companyID, issueID, actorID int64) error
+	Issues(ctx context.Context, companyID int64) (issues []OnlineIssue, more bool, err error)
+	// Settle closes an issue that a person has dealt with, and Again books what could not be booked. seen is what the
+	// person has read about it.
+	Settle(ctx context.Context, companyID, issueID, actorID int64, seen, note string) error
+	Again(ctx context.Context, companyID, issueID, actorID int64, seen string) error
 }
 
 // onlineData returns what the page of an invoice says about payments with a provider.
@@ -155,7 +157,7 @@ func (h *Handler) showOnlineIssues(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusNotFound, "")
 		return
 	}
-	issues, err := h.online.Issues(r.Context(), ident.CompanyID)
+	issues, more, err := h.online.Issues(r.Context(), ident.CompanyID)
 	if err != nil {
 		h.logger.Error("list issues of online payments", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
@@ -165,7 +167,7 @@ func (h *Handler) showOnlineIssues(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.Error("permissions for online payments", slog.Any("error", err))
 	}
-	h.render(w, r, "pages/ar/online_payments.html", map[string]any{"Issues": issues, "Edits": slices.Contains(granted, shared.PermFinanceAREdit)}, http.StatusOK)
+	h.render(w, r, "pages/ar/online_payments.html", map[string]any{"Issues": issues, "More": more, "Edits": slices.Contains(granted, shared.PermFinanceAREdit)}, http.StatusOK)
 }
 
 // onIssue runs an action on an issue of the company and returns to the list.

@@ -39,11 +39,13 @@ func (c *arCheckoutFake) Start(_ context.Context, companyID, _ int64, _ *ARInvoi
 	c.companies = append(c.companies, companyID)
 	return "https://checkout.example.test/session", nil
 }
-func (c *arCheckoutFake) Issues(context.Context, int64) ([]OnlineIssue, error) { return nil, nil }
-func (c *arCheckoutFake) Settle(context.Context, int64, int64, int64, string) error {
+func (c *arCheckoutFake) Issues(context.Context, int64) ([]OnlineIssue, bool, error) {
+	return nil, false, nil
+}
+func (c *arCheckoutFake) Settle(context.Context, int64, int64, int64, string, string) error {
 	return nil
 }
-func (c *arCheckoutFake) Again(context.Context, int64, int64, int64) error { return nil }
+func (c *arCheckoutFake) Again(context.Context, int64, int64, int64, string) error { return nil }
 func (c *arCheckoutFake) Refund(_ context.Context, companyID, _, _, _ int64, _, _, _ string) error {
 	c.companies = append(c.companies, companyID)
 	return nil

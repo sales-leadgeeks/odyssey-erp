@@ -330,7 +330,7 @@ func payment(event stripego.Event) (eventType, reference string, facts connector
 		if dispute.PaymentIntent != nil {
 			reference = dispute.PaymentIntent.ID
 		}
-		facts = connectors.PaymentFacts{Amount: fromUnits(dispute.Amount, dispute.Currency), Currency: strings.ToUpper(string(dispute.Currency)), Reason: string(dispute.Reason)}
+		facts = connectors.PaymentFacts{Amount: fromUnits(dispute.Amount, dispute.Currency), Currency: strings.ToUpper(string(dispute.Currency)), Reason: string(dispute.Reason), DisputeID: dispute.ID}
 		if event.Type == stripego.EventTypeChargeDisputeCreated {
 			return "payment.disputed", reference, facts, nil
 		}
