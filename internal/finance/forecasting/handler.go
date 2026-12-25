@@ -129,9 +129,9 @@ const forecastFreshnessWindow = 24 * time.Hour
 
 func (h *Handler) clockNow() time.Time {
 	if h != nil && h.now != nil {
-		return h.now().UTC()
+		return h.now()
 	}
-	return time.Now().UTC()
+	return time.Now()
 }
 
 // forecastFreshness deliberately treats missing and future completion times as

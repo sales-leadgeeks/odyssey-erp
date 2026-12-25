@@ -263,7 +263,7 @@ func (in SettlementResultInput) normalized(ref automation.ExternalReference, set
 		ProviderFee:          settlement.ProviderFee,
 		SettledAt:            settlement.SettledAt,
 		EndToEndReference:    settlement.EndToEndReference,
-		RecordedAt:           time.Now().UTC(),
+		RecordedAt:           time.Now(),
 	}
 }
 
@@ -485,7 +485,7 @@ func (m *MemorySettlementResultStore) PutSettlementResult(_ context.Context, rec
 		return ErrDuplicateSettlementResult
 	}
 	if record.RecordedAt.IsZero() {
-		record.RecordedAt = time.Now().UTC()
+		record.RecordedAt = time.Now()
 	}
 	m.results[key] = record
 	return nil

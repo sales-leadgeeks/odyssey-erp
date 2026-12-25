@@ -7,6 +7,7 @@ import (
 	"time"
 
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -90,7 +91,7 @@ func (rc *rateCalculator) CalculateFreight(ctx context.Context, input CalculateF
 
 	for _, surcharge := range surcharges {
 		// Check if surcharge is still effective
-		if surcharge.ExpirationDate != nil && surcharge.ExpirationDate.Before(time.Now()) {
+		if surcharge.ExpirationDate != nil && surcharge.ExpirationDate.Before(shared.BusinessToday()) {
 			continue
 		}
 

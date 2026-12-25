@@ -325,8 +325,8 @@ func (c *Coordinator) Propose(ctx context.Context, instruction Instruction, prop
 		Instruction: instruction,
 		State:       StateProposed,
 		ProposedBy:  proposerID,
-		CreatedAt:   time.Now().UTC(),
-		UpdatedAt:   time.Now().UTC(),
+		CreatedAt:   time.Now(),
+		UpdatedAt:   time.Now(),
 	}
 	if err := c.authorizer.Authorize(ctx, ActionPropose, execution, proposerID); err != nil {
 		return PaymentExecution{}, err
@@ -366,7 +366,7 @@ func (c *Coordinator) Approve(ctx context.Context, reference automation.External
 		return PaymentExecution{}, err
 	}
 	execution.ApprovedBy = approverID
-	if err := transition(&execution, StateApproved, time.Now().UTC(), "proposal approved"); err != nil {
+	if err := transition(&execution, StateApproved, time.Now(), "proposal approved"); err != nil {
 		return PaymentExecution{}, err
 	}
 	if err := c.store.Save(ctx, execution); err != nil {
@@ -422,7 +422,7 @@ func (c *Coordinator) Submit(ctx context.Context, reference automation.ExternalR
 	if err != nil {
 		if isAmbiguousProviderError(err) {
 			execution.ExecutorID = executorID
-			if transitionErr := transition(&execution, StateAmbiguous, time.Now().UTC(), "provider submit outcome is ambiguous"); transitionErr != nil {
+			if transitionErr := transition(&execution, StateAmbiguous, time.Now(), "provider submit outcome is ambiguous"); transitionErr != nil {
 				return PaymentExecution{}, transitionErr
 			}
 			if saveErr := c.store.Save(ctx, execution); saveErr != nil {
@@ -436,7 +436,7 @@ func (c *Coordinator) Submit(ctx context.Context, reference automation.ExternalR
 	submission = normalizeSubmission(submission, reference)
 	execution.Submission = &submission
 	execution.ExecutorID = executorID
-	if err := transition(&execution, StateSubmitted, time.Now().UTC(), "provider accepted submission"); err != nil {
+	if err := transition(&execution, StateSubmitted, time.Now(), "provider accepted submission"); err != nil {
 		return PaymentExecution{}, err
 	}
 	if err := c.store.Save(ctx, execution); err != nil {
@@ -535,7 +535,7 @@ func (c *Coordinator) Cancel(ctx context.Context, reference automation.ExternalR
 
 	if execution.State == StateProposed || execution.State == StateApproved || execution.State == StateExported {
 		execution.CancelledBy = actorID
-		if err := transition(&execution, StateCancelled, time.Now().UTC(), "cancelled locally"); err != nil {
+		if err := transition(&execution, StateCancelled, time.Now(), "cancelled locally"); err != nil {
 			return PaymentExecution{}, err
 		}
 		if err := c.store.Save(ctx, execution); err != nil {
@@ -581,7 +581,7 @@ func (c *Coordinator) Cancel(ctx context.Context, reference automation.ExternalR
 	}
 	execution.Settlement = &settlement
 	execution.CancelledBy = actorID
-	if err := transition(&execution, StateCancelled, time.Now().UTC(), "provider confirmed cancellation"); err != nil {
+	if err := transition(&execution, StateCancelled, time.Now(), "provider confirmed cancellation"); err != nil {
 		return PaymentExecution{}, err
 	}
 	if err := c.store.Save(ctx, execution); err != nil {
@@ -680,7 +680,7 @@ func (c *Coordinator) ExportBatch(ctx context.Context, references []automation.E
 	if err != nil {
 		return FileExport{}, err
 	}
-	artifact = normalizeArtifact(artifact, executions[0].Instruction.Reference, time.Now().UTC())
+	artifact = normalizeArtifact(artifact, executions[0].Instruction.Reference, time.Now())
 	if err := validateExportArtifact(artifact, connection); err != nil {
 		return FileExport{}, err
 	}
@@ -688,7 +688,7 @@ func (c *Coordinator) ExportBatch(ctx context.Context, references []automation.E
 	for i := range executions {
 		executions[i].ExportArtifact = &artifact
 		executions[i].ExecutorID = executorID
-		if err := transition(&executions[i], StateExported, time.Now().UTC(), "controlled bank file generated"); err != nil {
+		if err := transition(&executions[i], StateExported, time.Now(), "controlled bank file generated"); err != nil {
 			return FileExport{}, err
 		}
 		if err := c.store.Save(ctx, executions[i]); err != nil {
@@ -727,7 +727,7 @@ func (c *Coordinator) lookupLocked(ctx context.Context, execution PaymentExecuti
 	}
 	execution.Settlement = &settlement
 	if next != execution.State {
-		if err := transition(&execution, next, time.Now().UTC(), "provider lookup resolved execution state"); err != nil {
+		if err := transition(&execution, next, time.Now(), "provider lookup resolved execution state"); err != nil {
 			return execution, err
 		}
 	}
@@ -764,7 +764,7 @@ func normalizeSubmission(submission Submission, instructionReference automation.
 		submission.Status = SubmissionStatusSubmitted
 	}
 	if submission.OccurredAt.IsZero() {
-		submission.OccurredAt = time.Now().UTC()
+		submission.OccurredAt = time.Now()
 	}
 	return submission
 }
@@ -847,7 +847,7 @@ func validateSettlementAmount(instruction Instruction, settlement *Settlement, f
 		}
 	}
 	if settlement.SettledAt.IsZero() {
-		settlement.SettledAt = time.Now().UTC()
+		settlement.SettledAt = time.Now()
 	}
 	return nil
 }

@@ -176,7 +176,7 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 	}
 
 	var eventType, correlationID string
-	var eventTime = time.Now().UTC()
+	var eventTime = time.Now()
 	switch topic {
 	case "orders/create":
 		var order ShopifyOrder

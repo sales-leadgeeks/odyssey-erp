@@ -2,9 +2,9 @@ package orders
 
 import (
 	"fmt"
-	"time"
 
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // smallestQuantity is what the column still stores as more than zero.
@@ -53,7 +53,7 @@ func validateUniqueLines(lines []CreateLineReq) error {
 
 // ValidateUpdateRequest validates update request.
 func ValidateUpdateRequest(req UpdateRequest) error {
-	if req.DeliveryDate != nil && req.DeliveryDate.Before(time.Now().Truncate(24*time.Hour)) {
+	if req.DeliveryDate != nil && req.DeliveryDate.Before(shared.BusinessToday()) {
 		return ErrInvalidDeliveryDate
 	}
 	if req.Lines != nil {

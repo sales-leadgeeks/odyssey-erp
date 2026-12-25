@@ -234,7 +234,7 @@ func (s *Service) SyncConnection(ctx context.Context, connectionID int64) error 
 		}
 	}
 
-	completedAt := time.Now().UTC()
+	completedAt := time.Now()
 	return s.repo.UpdateBankFeedSyncRun(ctx, UpdateBankFeedSyncRunInput{ID: run.ID, Status: "COMPLETED", CompletedAt: &completedAt})
 }
 
@@ -373,7 +373,7 @@ func (s *Service) failRun(ctx context.Context, runID int64, err error) {
 	if s == nil || s.repo == nil || err == nil {
 		return
 	}
-	completedAt := time.Now().UTC()
+	completedAt := time.Now()
 	errorDetails := err.Error()
 	_ = s.repo.UpdateBankFeedSyncRun(ctx, UpdateBankFeedSyncRunInput{ID: runID, Status: "FAILED", CompletedAt: &completedAt, ErrorDetails: &errorDetails})
 }
@@ -433,7 +433,7 @@ func (s *Service) SaveWebhookEvent(ctx context.Context, connectionID int64, prov
 	}
 	occurredAt := inbound.OccurredAt
 	if occurredAt.IsZero() {
-		occurredAt = time.Now().UTC()
+		occurredAt = time.Now()
 	}
 	payloadHash := inbound.PayloadHash
 	if payloadHash == "" {

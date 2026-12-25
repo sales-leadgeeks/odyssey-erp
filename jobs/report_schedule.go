@@ -22,7 +22,7 @@ const TypeReportScheduleScan = "reports:scan_schedules"
 // says where to find the report instead of carrying a link that goes nowhere.
 func HandleReportScheduleScanTask(logger *slog.Logger, db *pgxpool.Pool, client *asynq.Client, baseURL string) func(context.Context, *asynq.Task) error {
 	return func(ctx context.Context, _ *asynq.Task) error {
-		if err := queueScheduledReports(ctx, db, client, baseURL, time.Now().UTC()); err != nil {
+		if err := queueScheduledReports(ctx, db, client, baseURL, time.Now()); err != nil {
 			return err
 		}
 		logger.Info("processed report schedules")

@@ -355,10 +355,10 @@ func findSign(header []string, places map[string]int, rows [][]string) error {
 // wherever the bank is, or many years ago. Either shows that day, month and year were
 // taken for each other.
 func oddDate(date time.Time) (indonesian, english string) {
-	switch now := time.Now(); {
-	case date.After(now.Add(24 * time.Hour)):
+	switch today := shared.BusinessToday(); {
+	case date.After(today.AddDate(0, 0, 1)):
 		return "belum terjadi", "is in the future"
-	case date.Before(now.AddDate(-10, 0, 0)):
+	case date.Before(today.AddDate(-10, 0, 0)):
 		return "sudah lebih dari sepuluh tahun", "is more than ten years ago"
 	}
 	return "", ""

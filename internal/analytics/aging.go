@@ -3,6 +3,8 @@ package analytics
 import (
 	"context"
 	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // AgingFilter scopes AR/AP aging computations.
@@ -36,7 +38,7 @@ func (s *Service) GetAPAging(ctx context.Context, filter AgingFilter) ([]AgingBu
 
 func (s *Service) fetchAging(ctx context.Context, filter AgingFilter, ar bool) ([]AgingBucket, error) {
 	if filter.AsOf.IsZero() {
-		filter.AsOf = time.Now().UTC().Truncate(24 * time.Hour)
+		filter.AsOf = shared.BusinessToday()
 	}
 	loader := func(ctx context.Context) (interface{}, error) {
 		if ar {

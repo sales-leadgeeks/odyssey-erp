@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // ContractService handles business logic for supplier contracts
@@ -168,7 +168,7 @@ func (s *ContractService) CheckPOVariances(ctx context.Context, input CheckPOVar
 	}
 
 	// Check if contract is expired
-	if contract.EffectiveTo != nil && contract.EffectiveTo.Before(time.Now()) {
+	if contract.EffectiveTo != nil && contract.EffectiveTo.Before(shared.BusinessToday()) {
 		variance := POContractVariance{
 			CompanyID:      input.CompanyID,
 			POID:           input.POID,
@@ -182,7 +182,7 @@ func (s *ContractService) CheckPOVariances(ctx context.Context, input CheckPOVar
 	}
 
 	// Check if contract is not yet effective
-	if contract.EffectiveFrom.After(time.Now()) {
+	if contract.EffectiveFrom.After(shared.BusinessToday()) {
 		variance := POContractVariance{
 			CompanyID:      input.CompanyID,
 			POID:           input.POID,

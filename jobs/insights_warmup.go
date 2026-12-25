@@ -33,7 +33,7 @@ func NewInsightsWarmupJob(analyticsSvc *analytics.Service, pool *pgxpool.Pool, l
 		Logger:    logger,
 		Metrics:   metrics,
 		clock: func() time.Time {
-			return time.Now().UTC()
+			return time.Now()
 		},
 	}
 }
@@ -170,7 +170,7 @@ func (j *InsightsWarmupJob) now() time.Time {
 	if j.clock != nil {
 		return j.clock()
 	}
-	return time.Now().UTC()
+	return time.Now()
 }
 
 type warmupScope struct {

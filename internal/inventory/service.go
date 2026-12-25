@@ -142,7 +142,7 @@ func (s *Service) postInbound(ctx context.Context, tx TxRepository, input Inboun
 		return StockCardEntry{}, ErrInvalidUnitCost
 	}
 	if input.Code == "" {
-		input.Code = fmt.Sprintf("INV-%d", time.Now().UTC().UnixNano())
+		input.Code = fmt.Sprintf("INV-%d", time.Now().UnixNano())
 	}
 	// Part of the transaction, so a failure gives the key back.
 	if s.idempotency != nil {
@@ -562,7 +562,7 @@ func (s *Service) moveStock(ctx context.Context, tx TxRepository, balance Balanc
 		}
 	}
 
-	now := time.Now().UTC()
+	now := time.Now()
 	code := params.Code
 	if code == "" {
 		code = fmt.Sprintf("INV-%d", now.UnixNano())
@@ -694,7 +694,7 @@ func (s *Service) AddStockTakeLine(ctx context.Context, input AddStockTakeLineIn
 func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) error {
 	var adjustments []AdjustmentInput
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.PostStockTakeHeader(ctx, DocumentPosting{ID: id, PostedBy: postedBy, PostedAt: time.Now().UTC()}); err != nil {
+		if err := tx.PostStockTakeHeader(ctx, DocumentPosting{ID: id, PostedBy: postedBy, PostedAt: time.Now()}); err != nil {
 			return err
 		}
 		st, err := tx.GetStockTake(ctx, id)
@@ -914,7 +914,7 @@ func (s *Service) costKnown(ctx context.Context, adjustmentID, productID int64) 
 func (s *Service) PostAdjustmentDocument(ctx context.Context, id int64, userID int64) error {
 	var adjustments []AdjustmentInput
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.PostAdjustmentHeader(ctx, DocumentPosting{ID: id, PostedBy: userID, PostedAt: time.Now().UTC()}); err != nil {
+		if err := tx.PostAdjustmentHeader(ctx, DocumentPosting{ID: id, PostedBy: userID, PostedAt: time.Now()}); err != nil {
 			return err
 		}
 		adj, err := tx.GetAdjustment(ctx, id)

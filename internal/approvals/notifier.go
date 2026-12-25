@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type NotificationAdapter struct{ dispatcher *notifications.Dispatcher }
@@ -23,7 +24,7 @@ func (n *NotificationAdapter) Assigned(ctx context.Context, userID int64, r Requ
 
 // Escalated reminds once a day.
 func (n *NotificationAdapter) Escalated(ctx context.Context, userID int64, r Request) error {
-	return n.dispatcher.Dispatch(ctx, notifications.Message{RecipientID: userID, DedupeKey: fmt.Sprintf("request:%d:step:%d:user:%d:%s", r.ID, r.CurrentStep, userID, time.Now().UTC().Format("2006-01-02")), Type: notifications.TypeApprovalEscalated, Title: "Approval overdue", Body: fmt.Sprintf("%s #%d approval is overdue.", r.Module, r.DocumentID), URL: "/approvals"})
+	return n.dispatcher.Dispatch(ctx, notifications.Message{RecipientID: userID, DedupeKey: fmt.Sprintf("request:%d:step:%d:user:%d:%s", r.ID, r.CurrentStep, userID, shared.BusinessToday().Format("2006-01-02")), Type: notifications.TypeApprovalEscalated, Title: "Approval overdue", Body: fmt.Sprintf("%s #%d approval is overdue.", r.Module, r.DocumentID), URL: "/approvals"})
 }
 func (n *NotificationAdapter) Completed(ctx context.Context, userID int64, r Request, status string) error {
 	typ, title := notifications.TypeApprovalApproved, "Approval approved"

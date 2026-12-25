@@ -207,7 +207,7 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 	if providerEventID == "" {
 		providerEventID = connectors.ProviderPayloadID(payload)
 	}
-	eventTime := time.Now().UTC()
+	eventTime := time.Now()
 	if event.Timestamp != "" {
 		if parsed, err := time.Parse(time.RFC3339, event.Timestamp); err == nil {
 			eventTime = parsed.UTC()

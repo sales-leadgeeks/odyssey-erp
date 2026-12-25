@@ -192,6 +192,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- The day of the program and of the database is that of Jakarta, whatever the clock of the server is set to. Between
+  midnight and seven in the morning, journals, numbers and "today" in reports were those of the day before. Migration
+  `000207_times_with_a_zone` converts the times of freight; stop the earlier release before it runs. Entries that were
+  booked on the day before stay there.
 - Online payments: when a customer pays twice, or pays an invoice that was voided, the money is on their account instead of
   nowhere. Partial refunds, refunds that fail later and disputes that are lost are booked by themselves. What needs a person
   is listed under Receivables, Online payments. The form of a refund says how much goes back, and sending it twice asks once.

@@ -178,7 +178,7 @@ func (s *PostgresStore) Save(ctx context.Context, execution PaymentExecution) er
 
 	prepared := cloneExecution(execution)
 	if prepared.CreatedAt.IsZero() {
-		prepared.CreatedAt = time.Now().UTC()
+		prepared.CreatedAt = time.Now()
 	}
 	if prepared.UpdatedAt.IsZero() {
 		prepared.UpdatedAt = prepared.CreatedAt

@@ -342,7 +342,7 @@ func (h *Hooks) HandlePOSSalePosted(ctx context.Context, tx pgx.Tx, evt pos.Sale
 	if evt.TicketID == 0 || gross <= 0 {
 		return errors.New("integration: POS sale amount required")
 	}
-	now := time.Now().UTC()
+	now := time.Now()
 	d := posSale(evt.TicketID)
 	whose, err := h.booksOf(ctx, tx, d.owner, d.id)
 	if err != nil {
@@ -819,7 +819,7 @@ func (h *Hooks) ReverseUnpostedDocument(ctx context.Context, tx pgx.Tx, number s
 		return errors.New("integration: ledger does not support caller transaction")
 	}
 	h = h.on(tx)
-	now := time.Now().UTC()
+	now := time.Now()
 	for _, product := range products {
 		id := adjustmentSource(number, product)
 		booked, err := ledger.HasSourceInTx(ctx, tx, adjustmentModule, id)
@@ -1002,7 +1002,7 @@ func (h *Hooks) PostMaterialToWIP(ctx context.Context, tx pgx.Tx, movementID, ac
 		return nil
 	}
 	h = h.on(tx)
-	now := time.Now().UTC()
+	now := time.Now()
 	whose, err := h.booksOf(ctx, tx, ownerOfMaterial, movementID)
 	if err != nil {
 		return err
@@ -1036,7 +1036,7 @@ func (h *Hooks) PostWIPUsedUp(ctx context.Context, tx pgx.Tx, movementID, actorI
 		return nil
 	}
 	h = h.on(tx)
-	now := time.Now().UTC()
+	now := time.Now()
 	whose, err := h.booksOf(ctx, tx, ownerOfMaterial, movementID)
 	if err != nil {
 		return err
@@ -1065,7 +1065,7 @@ func (h *Hooks) PostWIPToFinishedGoods(ctx context.Context, tx pgx.Tx, eventID, 
 		return nil
 	}
 	h = h.on(tx)
-	now := time.Now().UTC()
+	now := time.Now()
 	whose, err := h.booksOf(ctx, tx, ownerOfOutput, eventID)
 	if err != nil {
 		return err

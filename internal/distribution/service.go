@@ -249,7 +249,7 @@ func (s *Service) createShipmentForLoad(ctx context.Context, loadID int64, input
 		return 0, refusef("shipment company does not match load company")
 	}
 	if input.ShipmentNumber == "" {
-		input.ShipmentNumber = fmt.Sprintf("SHIP-LOAD-%d-%d", loadID, time.Now().UTC().UnixNano())
+		input.ShipmentNumber = fmt.Sprintf("SHIP-LOAD-%d-%d", loadID, time.Now().UnixNano())
 	}
 	if input.ShipmentType == "" {
 		input.ShipmentType = "DELIVERY"
@@ -529,7 +529,7 @@ func (s *Service) deliverLoad(ctx context.Context, loadID, actorID int64, delive
 		return refusef("can only deliver IN_TRANSIT loads, current status: %s", load.Status)
 	}
 	if deliveredAt.IsZero() {
-		deliveredAt = time.Now().UTC()
+		deliveredAt = time.Now()
 	}
 	items, err := s.repo.GetLoadItems(ctx, loadID)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -206,11 +207,11 @@ func numericExactString(n pgtype.Numeric, scale int) string {
 	return rat.FloatString(scale)
 }
 
-func timeToTimestamp(t *time.Time) pgtype.Timestamp {
+func timeToTimestamp(t *time.Time) pgtype.Timestamptz {
 	if t == nil {
-		return pgtype.Timestamp{}
+		return pgtype.Timestamptz{}
 	}
-	return pgtype.Timestamp{Time: *t, Valid: true}
+	return pgtype.Timestamptz{Time: *t, Valid: true}
 }
 
 func timeToDate(t *time.Time) pgtype.Date {
@@ -628,7 +629,7 @@ func (r *postgresRepository) ListApplicableRateCards(ctx context.Context, compan
 	if asOf.IsZero() {
 		asOf = time.Now()
 	}
-	asOfDate := time.Date(asOf.Year(), asOf.Month(), asOf.Day(), 0, 0, 0, 0, asOf.Location())
+	asOfDate := shared.BusinessDate(asOf)
 	origin, destination, serviceLevel := lookup.OriginCity, lookup.DestinationCity, lookup.ServiceLevel
 	filter := RateCardFilter{
 		CarrierID:       lookup.CarrierID,

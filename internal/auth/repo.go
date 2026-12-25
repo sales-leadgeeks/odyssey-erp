@@ -96,7 +96,7 @@ func (r *PGRepository) RecordSignIn(ctx context.Context, tx pgx.Tx, in SignIn) e
 	if err := r.queries.WithTx(tx).CreateSession(ctx, sqlc.CreateSessionParams{
 		ID:        shared.Digest(in.SessionID),
 		UserID:    in.UserID,
-		CreatedAt: pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
+		CreatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
 		ExpiresAt: pgtype.Timestamptz{Time: in.ExpiresAt.UTC(), Valid: true},
 		Ip:        pgtype.Text{String: in.IP, Valid: in.IP != ""},
 		Ua:        pgtype.Text{String: in.Agent, Valid: in.Agent != ""},

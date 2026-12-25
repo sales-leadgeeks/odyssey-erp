@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 )
 
@@ -140,9 +141,9 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 	}
 	// Effective-date validation is evaluated at effect time, while accounting
 	// entries retain the provider's settled timestamp as their posting date.
-	validationAt := now().UTC()
-	paidAt := result.SettledAt
-	if paidAt.IsZero() {
+	validationAt := now()
+	paidAt := result.SettledAt.In(time.Local) // on the day that it is here
+	if result.SettledAt.IsZero() {
 		paidAt = validationAt
 	}
 
@@ -565,7 +566,7 @@ func resolveSettlementFX(ctx context.Context, tx pgx.Tx, resolver SettlementFXRe
 	if err != nil {
 		return fx.FXQuote{}, fmt.Errorf("treasury: load settlement FX rate: %w", err)
 	}
-	now := time.Now().UTC()
+	now := time.Now()
 	if fetchedAt.IsZero() || now.Sub(fetchedAt) > settlementFXMaxAge {
 		return fx.FXQuote{}, fmt.Errorf("%w: %s/%s", ErrSettlementFXRateStale, base, quote)
 	}
@@ -583,7 +584,7 @@ func validateSettlementQuote(quote fx.FXQuote, base, currency string, settlement
 	if quote.BaseCurrency != base || quote.QuoteCurrency != currency || quote.Rate.Cmp(fx.MustDecimal("0")) <= 0 || strings.TrimSpace(quote.Source) == "" {
 		return fx.FXQuote{}, ErrSettlementFXRateRequired
 	}
-	if quote.RateDate.IsZero() || quote.RateDate.After(settlementDate) {
+	if quote.RateDate.IsZero() || quote.RateDate.After(shared.BusinessDate(settlementDate)) {
 		return fx.FXQuote{}, fmt.Errorf("%w: rate date is after settlement date", ErrSettlementFXRateRequired)
 	}
 	return quote, nil

@@ -37,7 +37,7 @@ func NewBatchExecutionEnqueuer(repo Repository, outbox *automation.OutboxReposit
 		coordinator:          coordinator,
 		connectionResolver:   resolver,
 		beneficiaryRefPrefix: "bank-account:",
-		now:                  func() time.Time { return time.Now().UTC() },
+		now:                  func() time.Time { return time.Now() },
 	}
 }
 

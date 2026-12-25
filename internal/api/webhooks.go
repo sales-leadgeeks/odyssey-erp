@@ -51,7 +51,7 @@ func sha256Key(value []byte) [32]byte { return sha256.Sum256(value) }
 // Publish enqueues deliveries only after the caller's source transaction has committed.
 func (h *Handler) Publish(ctx context.Context, companyID int64, eventType string, payload any) error {
 	eventID := uuid.New()
-	body, err := json.Marshal(map[string]any{"event_id": eventID.String(), "event_type": eventType, "occurred_at": time.Now().UTC(), "company_id": companyID, "schema_version": "1.0", "aggregate": payload})
+	body, err := json.Marshal(map[string]any{"event_id": eventID.String(), "event_type": eventType, "occurred_at": time.Now(), "company_id": companyID, "schema_version": "1.0", "aggregate": payload})
 	if err != nil {
 		return err
 	}

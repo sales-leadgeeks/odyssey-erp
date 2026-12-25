@@ -161,7 +161,7 @@ func refundFacts(r *stripego.Refund) connectors.PaymentFacts {
 // paidAt is the time of a payment that was found by asking for it, or now if it is not said.
 func paidAt(intent *stripego.PaymentIntent) time.Time {
 	if intent == nil || intent.LatestCharge == nil || intent.LatestCharge.Created == 0 {
-		return time.Now().UTC()
+		return time.Now()
 	}
 	return time.Unix(intent.LatestCharge.Created, 0).UTC()
 }
@@ -185,7 +185,7 @@ func (a *Adapter) LookupPaymentStatus(ctx context.Context, conn *connectors.Conn
 	if err != nil {
 		return connectors.PaymentStatusSnapshot{}, err
 	}
-	snapshot := connectors.PaymentStatusSnapshot{ProviderReference: payment.OrderID, TransactionID: payment.ObjectID, OccurredAt: time.Now().UTC()}
+	snapshot := connectors.PaymentStatusSnapshot{ProviderReference: payment.OrderID, TransactionID: payment.ObjectID, OccurredAt: time.Now()}
 	switch {
 	case strings.HasPrefix(payment.ObjectID, "cs_"):
 		params := &stripego.CheckoutSessionParams{}

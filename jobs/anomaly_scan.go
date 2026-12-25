@@ -30,7 +30,7 @@ func NewAnomalyScanJob(pool *pgxpool.Pool, logger *slog.Logger, metrics *jobmetr
 		Logger:  logger,
 		Metrics: metrics,
 		clock: func() time.Time {
-			return time.Now().UTC()
+			return time.Now()
 		},
 	}
 }
@@ -176,7 +176,7 @@ func (j *AnomalyScanJob) now() time.Time {
 	if j.clock != nil {
 		return j.clock()
 	}
-	return time.Now().UTC()
+	return time.Now()
 }
 
 type timeSeries struct {

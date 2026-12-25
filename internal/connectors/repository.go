@@ -405,7 +405,7 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 	}
 
 	if input.OccurredAt.IsZero() {
-		input.OccurredAt = time.Now().UTC()
+		input.OccurredAt = time.Now()
 	}
 	if err := storeTransition(ctx, tx, intent.ID, transition, input); err != nil {
 		return PaymentTransitionResult{}, err
@@ -473,7 +473,7 @@ func returnsOf(ctx context.Context, tx pgx.Tx, intentID int64) (returns int, err
 func (r *PGRepository) applyCorrection(ctx context.Context, tx pgx.Tx, input PaymentIntentEventInput, intent PaymentIntent, current PaymentStatus) (PaymentTransitionResult, error) {
 	ignored := PaymentTransitionResult{Duplicate: true, FromStatus: current, ToStatus: current, IgnoredReason: "there is nothing to correct"}
 	if input.OccurredAt.IsZero() {
-		input.OccurredAt = time.Now().UTC()
+		input.OccurredAt = time.Now()
 	}
 	next := "status" // a dispute goes on, whatever became of a refund
 	if input.EventType == disputeClosedEvent {
@@ -740,7 +740,7 @@ func (r *PGRepository) UpsertPaymentReconciliationIssue(ctx context.Context, iss
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	issue.Details = shared.CleanText(issue.Details, 2000)
-	now := time.Now().UTC()
+	now := time.Now()
 	var issueID int64
 	var status string
 	var alertedAt *time.Time

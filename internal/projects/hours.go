@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 const sheetColumns = `h.id,h.company_id,h.project_id,h.task_id,h.employee_id,h.work_date::text,TRIM_SCALE(h.hours)::text,COALESCE(h.description,''),h.billable,TRIM_SCALE(h.billable_rate)::text,h.status,
@@ -135,10 +135,10 @@ func (s *Service) SaveHours(ctx context.Context, actor Actor, in Timesheet) (Tim
 		return Timesheet{}, err
 	}
 	if date == nil {
-		today := time.Now().UTC().Truncate(day24)
+		today := shared.BusinessToday()
 		date = &today
 	}
-	if date.After(time.Now().UTC().Add(day24)) { // it may be tomorrow where they are
+	if date.After(shared.BusinessToday().Add(day24)) { // it may be tomorrow where they are
 		return Timesheet{}, ErrFuture
 	}
 	if in.TaskID <= 0 || hours == nil || len(in.Description) > 1000 {

@@ -245,7 +245,7 @@ func (fs *freightService) UpdateFreightChargeInvoice(ctx context.Context, compan
 		return nil, fmt.Errorf("invoice_number is required")
 	}
 	if invoiceDate.IsZero() {
-		invoiceDate = time.Now().UTC()
+		invoiceDate = time.Now()
 	}
 	charge, err := fs.repo.GetFreightCharge(ctx, companyID, chargeID)
 	if err != nil {

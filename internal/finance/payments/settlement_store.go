@@ -96,7 +96,7 @@ func (s *PostgresSettlementResultStore) PutSettlementResult(ctx context.Context,
 		return err
 	}
 	if record.RecordedAt.IsZero() {
-		record.RecordedAt = time.Now().UTC()
+		record.RecordedAt = time.Now()
 	}
 	record.Result.RecordedAt = record.RecordedAt
 	payload, err := json.Marshal(record.Result)

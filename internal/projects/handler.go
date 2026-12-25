@@ -318,7 +318,7 @@ func (h *Handler) gantt(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, r, err)
 			return
 		}
-		data["Project"], data["Schedule"] = project, Plan(tasks, milestones, time.Now().UTC().Truncate(day24))
+		data["Project"], data["Schedule"] = project, Plan(tasks, milestones, shared.BusinessToday())
 	}
 	h.render(w, r, "pages/projects/gantt.html", "Jadwal proyek / Project schedule", data)
 }

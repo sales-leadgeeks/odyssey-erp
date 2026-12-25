@@ -128,7 +128,7 @@ func entered(r *http.Request) (fx.EnteredRate, error) {
 	if in.Quote, err = fx.Currency(r.PostFormValue("quote")); err != nil || in.Quote == in.Base {
 		return in, errCurrency
 	}
-	if in.Day, err = time.Parse("2006-01-02", r.PostFormValue("date")); err != nil || in.Day.After(time.Now()) || in.Day.Year() < 2000 {
+	if in.Day, err = time.Parse("2006-01-02", r.PostFormValue("date")); err != nil || in.Day.After(shared.BusinessToday()) || in.Day.Year() < 2000 {
 		return in, errDate
 	}
 	text, err := shared.ParseAmountText(r.PostFormValue("rate"))

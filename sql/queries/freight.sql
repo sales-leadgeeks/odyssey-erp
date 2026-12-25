@@ -99,8 +99,8 @@ WHERE company_id = $1
   AND ($5::VARCHAR = '' OR status = $5)
   AND ($6::VARCHAR = '' OR origin_city = $6)
   AND ($7::VARCHAR = '' OR destination_city = $7)
-  AND ($8::TIMESTAMP IS NULL OR created_at >= $8)
-  AND ($9::TIMESTAMP IS NULL OR created_at <= $9)
+  AND ($8::timestamptz IS NULL OR created_at >= $8)
+  AND ($9::timestamptz IS NULL OR created_at <= $9)
 ORDER BY created_at DESC, id DESC
 LIMIT $10 OFFSET $11;
 
@@ -144,8 +144,8 @@ WHERE company_id = $1
   AND ($2::BIGINT = 0 OR shipment_id = $2)
   AND ($3::BIGINT = 0 OR load_id = $3)
   AND ($4::BIGINT = 0 OR po_id = $4)
-  AND ($5::TIMESTAMP IS NULL OR created_at >= $5)
-  AND ($6::TIMESTAMP IS NULL OR created_at <= $6)
+  AND ($5::timestamptz IS NULL OR created_at >= $5)
+  AND ($6::timestamptz IS NULL OR created_at <= $6)
 ORDER BY created_at DESC, id DESC
 LIMIT $7 OFFSET $8;
 

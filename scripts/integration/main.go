@@ -271,7 +271,8 @@ func (s *shard) run(ctx context.Context, bin, dsn string) error {
 
 // testEnv points the suites at their clone and away from any real service.
 func testEnv(dsn string) []string {
-	return append(os.Environ(), "PG_DSN="+dsn, "ODYSSEY_PG_DSN=", "ODYSSEY_TEST_MODE=1", "GOTENBERG_URL=http://127.0.0.1:0", "ODYSSEY_E2E_URL=")
+	// PGTZ gives the pools that suites open themselves the calendar that those of the program have (internal/platform/db).
+	return append(os.Environ(), "PG_DSN="+dsn, "PGTZ=Asia/Jakarta", "ODYSSEY_PG_DSN=", "ODYSSEY_TEST_MODE=1", "GOTENBERG_URL=http://127.0.0.1:0", "ODYSSEY_E2E_URL=")
 }
 
 func prepare(ctx context.Context, dsn string, targets ...string) error {

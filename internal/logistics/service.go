@@ -461,7 +461,7 @@ func (s *Service) CompleteTrip(ctx context.Context, tripID int64, completedAt ti
 	}
 
 	if completedAt.IsZero() {
-		completedAt = time.Now().UTC()
+		completedAt = time.Now()
 	}
 	err = s.repo.UpdateTripStatusAt(ctx, tripID, TripStatusCompleted, completedAt)
 	if err != nil {

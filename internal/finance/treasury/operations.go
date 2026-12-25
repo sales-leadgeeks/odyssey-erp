@@ -112,7 +112,7 @@ type OperationsService struct {
 }
 
 func NewOperationsService(reader OperationsReader, replayer OperationsReplayer) *OperationsService {
-	return &OperationsService{reader: reader, replay: replayer, now: func() time.Time { return time.Now().UTC() }}
+	return &OperationsService{reader: reader, replay: replayer, now: func() time.Time { return time.Now() }}
 }
 
 func (s *OperationsService) List(ctx context.Context, companyID int64, filter OperationsFilter) ([]PaymentOperation, error) {

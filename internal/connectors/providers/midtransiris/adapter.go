@@ -1285,7 +1285,7 @@ func (a *Adapter) now() time.Time {
 	if a != nil && a.options.Now != nil {
 		return a.options.Now()
 	}
-	return time.Now().UTC()
+	return time.Now()
 }
 
 func (a *Adapter) logProviderResult(ref automation.ConnectionRef, operation, providerID, status string) {

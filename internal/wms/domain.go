@@ -235,7 +235,7 @@ func (s *Service) Scan(ctx context.Context, companyID, taskID, actorID int64, ba
 		if picked >= requested {
 			task.Status = "PICKED"
 		}
-		result = ScanResult{Task: task, ScanID: scanID, ScannedAt: time.Now().UTC()}
+		result = ScanResult{Task: task, ScanID: scanID, ScannedAt: time.Now()}
 		return repo.UpdatePickTask(ctx, task)
 	})
 	if err != nil {

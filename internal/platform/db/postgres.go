@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // PoolMaxConnsParam is the pgx DSN parameter that sets the pool size.
@@ -78,6 +80,8 @@ func dsnSetsPoolMaxConns(dsn string) bool {
 }
 
 func newWithConfig(ctx context.Context, config *pgxpool.Config) (*pgxpool.Pool, error) {
+	// The day of CURRENT_DATE and of ::date is that of the business; see shared.BusinessLocation.
+	config.ConnConfig.RuntimeParams["timezone"] = shared.BusinessLocation.String()
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("platform/db: new pool: %w", err)

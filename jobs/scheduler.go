@@ -58,7 +58,7 @@ func NewOverdueInvoicesScanTask() (*asynq.Task, error) {
 // HandleOverdueInvoicesScanTask reminds customers of overdue AR invoices.
 func HandleOverdueInvoicesScanTask(logger *slog.Logger, db *pgxpool.Pool, client *asynq.Client) func(context.Context, *asynq.Task) error {
 	return func(ctx context.Context, _ *asynq.Task) error {
-		return remindOverdueInvoices(ctx, logger, db, client, time.Now().UTC())
+		return remindOverdueInvoices(ctx, logger, db, client, time.Now())
 	}
 }
 

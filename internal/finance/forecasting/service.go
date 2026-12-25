@@ -13,6 +13,7 @@ import (
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	fxservice "github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type ForecastRun struct {
@@ -249,7 +250,7 @@ func (s *Service) GenerateSnapshot(ctx context.Context, companyID int64, scenari
 	return s.repo.UpdateForecastRunStatus(ctx, ForecastRunStatusUpdate{
 		ID:          run.ID,
 		Status:      "COMPLETED",
-		CompletedAt: s.now().UTC(),
+		CompletedAt: s.now(),
 		FxSnapshot:  snapshotBytes,
 	})
 }
@@ -451,15 +452,14 @@ func zeroAmount(currency string) automation.ExactAmount {
 }
 
 func dateOnlyUTC(value time.Time) time.Time {
-	value = value.UTC()
-	return time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, time.UTC)
+	return shared.BusinessDate(value) // also of a date, which is midnight in UTC
 }
 
 func (s *Service) failRun(ctx context.Context, runID int64, err error) error {
 	_ = s.repo.UpdateForecastRunStatus(ctx, ForecastRunStatusUpdate{
 		ID:           runID,
 		Status:       "INCOMPLETE",
-		CompletedAt:  s.now().UTC(),
+		CompletedAt:  s.now(),
 		ErrorDetails: err.Error(),
 	})
 	return err

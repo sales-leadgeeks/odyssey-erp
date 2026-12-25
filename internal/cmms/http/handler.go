@@ -544,7 +544,7 @@ func (h *Handler) listMeterReadings(w http.ResponseWriter, r *http.Request) {
 		"Asset":        asset,
 		"Readings":     readings,
 		"ReadingTypes": meterReadingTypes,
-		"Today":        time.Now().UTC().Format("2006-01-02"),
+		"Today":        shared.BusinessToday().Format("2006-01-02"),
 	})
 }
 

@@ -345,7 +345,7 @@ func (n *WebhookNotification) happened() time.Time {
 			return at
 		}
 	}
-	return time.Now().UTC()
+	return time.Now()
 }
 
 func (n *WebhookNotification) payment() connectors.PaymentFacts {

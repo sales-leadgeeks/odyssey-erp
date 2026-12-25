@@ -196,7 +196,7 @@ func (s *paymentAlertSink) AlertUnmatchedPayment(ctx context.Context, issue conn
 	for _, recipientID := range recipients {
 		err := s.dispatcher.Dispatch(ctx, notifications.Message{
 			RecipientID: recipientID,
-			DedupeKey:   fmt.Sprintf("payment-reconciliation:%d:%d:%s:%s:%d", issue.CompanyID, issue.ConnectionID, issue.ProviderReference, issue.IssueType, time.Now().UTC().Truncate(time.Hour).Unix()),
+			DedupeKey:   fmt.Sprintf("payment-reconciliation:%d:%d:%s:%s:%d", issue.CompanyID, issue.ConnectionID, issue.ProviderReference, issue.IssueType, time.Now().Truncate(time.Hour).Unix()),
 			Type:        notifications.TypePaymentReconciliationUnmatched,
 			Title:       "Pembayaran online perlu ditindaklanjuti / An online payment needs attention",
 			Body:        fmt.Sprintf("Provider %s reported %q for payment %s; local status is %q. %s", issue.Provider, issue.ObservedStatus, issue.ProviderReference, issue.ExpectedStatus, issue.Details),
@@ -227,7 +227,7 @@ func (s *paymentAlertSink) AlertConnectorDeadLetter(ctx context.Context, deadLet
 	for _, recipientID := range recipients {
 		err := s.dispatcher.Dispatch(ctx, notifications.Message{
 			RecipientID: recipientID,
-			DedupeKey:   fmt.Sprintf("connector-dead-letter:%d:%d", deadLetter.ID, time.Now().UTC().Truncate(time.Hour).Unix()),
+			DedupeKey:   fmt.Sprintf("connector-dead-letter:%d:%d", deadLetter.ID, time.Now().Truncate(time.Hour).Unix()),
 			Type:        notifications.TypeConnectorDeadLetter,
 			Title:       "Connector command moved to dead letter",
 			Body:        fmt.Sprintf("Provider %s command %s (%s) exhausted retries: %s", deadLetter.Provider, deadLetter.CommandType, deadLetter.CorrelationID, deadLetter.ErrorMessage),

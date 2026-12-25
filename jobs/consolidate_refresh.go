@@ -54,7 +54,7 @@ func NewConsolidateRefreshJob(service ConsolidationService, repo ConsolidationRe
 		Logger:  logger,
 		Metrics: metrics,
 		clock: func() time.Time {
-			return time.Now().UTC()
+			return time.Now()
 		},
 	}
 }
@@ -181,7 +181,7 @@ func (j *ConsolidateRefreshJob) now() time.Time {
 	if j != nil && j.clock != nil {
 		return j.clock()
 	}
-	return time.Now().UTC()
+	return time.Now()
 }
 
 // WithClock overrides the internal clock for deterministic tests.

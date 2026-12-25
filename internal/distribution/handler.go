@@ -482,7 +482,7 @@ func (h *Handler) DeliverLoadHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	deliveredAt := time.Now().UTC()
+	deliveredAt := time.Now()
 	if request.DeliveredAt != nil {
 		deliveredAt, err = parseTimestamp(*request.DeliveredAt)
 		if err != nil {
@@ -869,7 +869,7 @@ func (h *Handler) ReceiveTransferHandler(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	receivedAt := time.Now().UTC()
+	receivedAt := time.Now()
 	if request.ReceivedAt != nil {
 		receivedAt, err = parseTimestamp(*request.ReceivedAt)
 		if err != nil {

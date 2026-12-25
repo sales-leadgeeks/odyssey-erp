@@ -139,7 +139,7 @@ func (s *Service) SyncStatementTransport(ctx context.Context, connectionID int64
 			}
 		}
 	}
-	completedAt := time.Now().UTC()
+	completedAt := time.Now()
 	return s.repo.UpdateBankFeedSyncRun(ctx, UpdateBankFeedSyncRunInput{ID: run.ID, Status: "COMPLETED", CompletedAt: &completedAt})
 }
 
