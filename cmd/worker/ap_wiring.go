@@ -1,6 +1,10 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"time"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
@@ -9,6 +13,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	closepkg "github.com/odyssey-erp/odyssey-erp/internal/close"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/reversals"
 	"github.com/odyssey-erp/odyssey-erp/internal/integration"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -51,4 +56,17 @@ func newWorkerARService(pool *pgxpool.Pool, taxService ar.TaxServicePort, fxReso
 	service.SetFXResolver(fxResolver)
 	service.SetAuditLogger(auditLogger)
 	return service
+}
+
+// newWorkerReversal takes back the payments that a provider has refunded.
+func newWorkerReversal(pool *pgxpool.Pool, taxService reversals.Tax, systemUserID int64) ar.ReversePayment {
+	_, hooks := newWorkerLedger(pool)
+	service := reversals.NewService(pool, hooks, taxService)
+	return func(ctx context.Context, companyID, paymentID int64, day time.Time, reason string) error {
+		_, err := service.Reverse(ctx, reversals.Receivable, reversals.Input{CompanyID: companyID, UserID: systemUserID, PaymentID: paymentID, Day: day, Reason: reason, Refunded: true})
+		if errors.Is(err, reversals.ErrReversed) {
+			return nil
+		}
+		return err
+	}
 }

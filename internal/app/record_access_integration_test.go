@@ -164,6 +164,7 @@ func TestRealisticRecordTablesFitTheirModules(t *testing.T) {
 		"/api/freight shipment_id":  "freight_charges.shipment_id has no foreign key; the freight pages list shipments",
 		"/crm product_id":           "becomes a line of the quotation",
 		"/distribution customer_id": "delivery_routes.customer_id has no foreign key",
+		"/finance/ar connection_id": "the payment provider, handed to connectors",
 		"/mrp serial_id":            "mrp_genealogy.consumed_serial_id",
 		"/qms asset_id":             "the asset to calibrate, handed to cmms",
 	}

@@ -24,12 +24,11 @@ type adminService interface {
 	ProviderRegistered(key string) bool
 }
 
-// Input limits for connection creation. The secret cap keeps the AES-GCM
-// base64 ciphertext within connector_connections.secret_ref VARCHAR(255)
-// (12-byte nonce + 16-byte tag + 160 bytes -> 252 base64 characters).
+// Input limits for connection creation. Some providers need several keys, or a private
+// one, in one secret.
 const (
 	maxConnectionNameRunes   = 100
-	maxConnectionSecretBytes = 160
+	maxConnectionSecretBytes = 8000
 )
 
 type AdminHandler struct {
@@ -38,6 +37,7 @@ type AdminHandler struct {
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
+	publicURL string
 }
 
 func NewAdminHandler(service *Service, logger *slog.Logger, templates *view.Engine, csrf *shared.CSRFManager, rbacMiddleware rbac.Middleware) *AdminHandler {
@@ -80,6 +80,26 @@ type CatalogView struct {
 	Connections int
 	Connected   bool
 }
+
+// ConnectionView is a connection as rendered on the settings page.
+type ConnectionView struct {
+	Connection
+	Callback string // where the provider sends its notices, if it does
+}
+
+func (h *AdminHandler) connectionViews(connections []Connection) []ConnectionView {
+	views := make([]ConnectionView, len(connections))
+	for i, c := range connections {
+		views[i].Connection = c
+		if entry, ok := LookupCatalog(c.Provider); ok && entry.Callbacks {
+			views[i].Callback = fmt.Sprintf("%s/webhooks/connectors/%d/%d", h.publicURL, c.CompanyID, c.ID)
+		}
+	}
+	return views
+}
+
+// SetPublicURL is the address of the application on the internet.
+func (h *AdminHandler) SetPublicURL(url string) { h.publicURL = strings.TrimRight(url, "/") }
 
 func (h *AdminHandler) catalogViews(connections []Connection) []CatalogView {
 	views := make([]CatalogView, 0, len(Catalog))
@@ -164,7 +184,7 @@ func (h *AdminHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		CurrentPath: "/settings/integrations",
 		CSRFToken:   csrfToken,
 		Data: map[string]any{
-			"Connections":      connections,
+			"Connections":      h.connectionViews(connections),
 			"Catalog":          catalog,
 			"CanManage":        canManage,
 			"SelectedProvider": selected,
@@ -256,11 +276,14 @@ func (h *AdminHandler) handleUpdateStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	_, err = h.service.UpdateConnectionStatus(r.Context(), companyID, id, status)
-	if err != nil {
+	conn, err := h.service.UpdateConnectionStatus(r.Context(), companyID, id, status)
+	switch {
+	case err != nil:
 		h.logger.Error("update connection status", slog.Any("error", err))
 		sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Failed to update connection status"})
-	} else {
+	case conn.Status == StatusActionRequired:
+		sess.AddFlash(shared.FlashMessage{Kind: "error", Message: "Koneksi aktif, tetapi penyedia menolaknya; alasannya ada di tabel / The connection is enabled, but the provider refuses it; the table says why"})
+	default:
 		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Connection status updated"})
 	}
 

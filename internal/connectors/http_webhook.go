@@ -3,6 +3,7 @@ package connectors
 import (
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -71,10 +72,21 @@ func (h *WebhookHandler) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	// Process the webhook
 	err = h.processor.ProcessWebhook(ctx, connectionID, companyID, headers, payload)
 	if err != nil {
-		h.processor.logger.Error("webhook processing failed", "error", err)
-		// We return a 400 or 500. Usually returning 400 prevents providers from aggressively retrying
-		// bad signatures, but we want to retry on transient database errors.
-		http.Error(w, "webhook processing failed", http.StatusBadRequest)
+		h.processor.logger.Error("webhook processing failed", slog.Int64("connection_id", connectionID), slog.Any("error", err))
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, ErrConnectionNotFound):
+			status = http.StatusNotFound
+		case errors.Is(err, ErrInvalidSignature):
+			status = http.StatusUnauthorized
+		case errors.Is(err, ErrUnreadableWebhook):
+			status = http.StatusBadRequest
+		case errors.Is(err, ErrConnectionDisabled), errors.Is(err, ErrRefundBeforePayment):
+			// The provider sends it again later.
+			w.Header().Set("Retry-After", "600")
+			status = http.StatusServiceUnavailable
+		}
+		http.Error(w, "webhook processing failed", status)
 		return
 	}
 

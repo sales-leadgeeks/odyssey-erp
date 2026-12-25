@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 	stripego "github.com/stripe/stripe-go/v79"
@@ -77,10 +76,9 @@ func (a *Adapter) CheckHealth(ctx context.Context, conn *connectors.Connection) 
 		return connectors.StatusHealthy, nil
 	}
 
-	backends := stripego.NewBackends(a.options.HTTPClientOrDefault())
-	configureBackend(backends.API, a.options.BaseURL)
-	backends.API.SetMaxNetworkRetries(2)
-	if _, err := (balance.Client{B: backends.API, Key: creds.APIKey}).Get(nil); err != nil {
+	params := &stripego.BalanceParams{}
+	params.Context = ctx
+	if _, err := (balance.Client{B: a.backend(), Key: creds.APIKey}).Get(params); err != nil {
 		return connectors.StatusActionRequired, fmt.Errorf("stripe: health check failed: %w", err)
 	}
 	return connectors.StatusHealthy, nil
@@ -105,7 +103,9 @@ func (a *Adapter) VerifyCallbackSignature(ctx context.Context, conn *connectors.
 	if signature == "" {
 		return fmt.Errorf("stripe: missing signature header")
 	}
-	if _, err := webhook.ConstructEvent(payload, signature, creds.WebhookSecret); err != nil {
+	// The account decides in which version of its interface it sends events. The few
+	// fields that are read here are the same in all of them.
+	if _, err := webhook.ConstructEventWithOptions(payload, signature, creds.WebhookSecret, webhook.ConstructEventOptions{IgnoreAPIVersionMismatch: true}); err != nil {
 		return fmt.Errorf("stripe: signature validation failed: %w", err)
 	}
 	return nil
@@ -131,6 +131,16 @@ func (a *Adapter) ExecuteCommand(ctx context.Context, conn *connectors.Connectio
 	}
 
 	switch cmd.CommandType {
+	case "payment.create_checkout":
+		if a.options.DevelopmentMode {
+			return simulatedCheckout(cmd)
+		}
+		return a.createCheckout(ctx, cmd, creds)
+	case "payment.refund":
+		if a.options.DevelopmentMode {
+			return nil
+		}
+		return a.refundPayment(ctx, cmd, creds)
 	case "payment.charge":
 		var payload PaymentChargePayload
 		if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
@@ -151,59 +161,14 @@ func (a *Adapter) ExecuteCommand(ctx context.Context, conn *connectors.Connectio
 			Description: stripego.String(payload.Description),
 		}
 		params.IdempotencyKey = stripego.String(stripeIdempotencyKey(cmd))
-		backends := stripego.NewBackends(a.options.HTTPClientOrDefault())
-		configureBackend(backends.API, a.options.BaseURL)
-		backends.API.SetMaxNetworkRetries(2)
-		if _, err := (charge.Client{B: backends.API, Key: creds.APIKey}).New(params); err != nil {
+		params.Context = ctx
+		if _, err := (charge.Client{B: a.backend(), Key: creds.APIKey}).New(params); err != nil {
 			return fmt.Errorf("stripe: charge failed: %w", err)
 		}
 		return nil
 	default:
 		return fmt.Errorf("stripe: unsupported command type: %s", cmd.CommandType)
 	}
-}
-
-// TranslateWebhook parses the Stripe webhook and emits canonical domain events.
-func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connection, headers map[string]string, payload []byte) ([]*connectors.CanonicalEvent, error) {
-	var event stripego.Event
-	if err := json.Unmarshal(payload, &event); err != nil {
-		return nil, fmt.Errorf("stripe: failed to unmarshal webhook event: %w", err)
-	}
-	if event.ID == "" || event.Created == 0 {
-		return nil, fmt.Errorf("stripe: webhook event id and created timestamp are required")
-	}
-
-	var eventType string
-	var correlationID string
-	switch event.Type {
-	case "charge.succeeded":
-		var chg stripego.Charge
-		if err := json.Unmarshal(event.Data.Raw, &chg); err != nil {
-			return nil, fmt.Errorf("stripe: failed to parse charge data: %w", err)
-		}
-		eventType, correlationID = "payment.captured", chg.ID
-	case "charge.failed":
-		var chg stripego.Charge
-		if err := json.Unmarshal(event.Data.Raw, &chg); err != nil {
-			return nil, fmt.Errorf("stripe: failed to parse charge data: %w", err)
-		}
-		eventType, correlationID = "payment.failed", chg.ID
-	default:
-		return nil, nil
-	}
-	if correlationID == "" {
-		return nil, fmt.Errorf("stripe: webhook charge id is required")
-	}
-
-	return []*connectors.CanonicalEvent{{
-		CompanyID:     conn.CompanyID,
-		ConnectionID:  conn.ID,
-		EventType:     eventType,
-		EventTime:     time.Unix(event.Created, 0).UTC(),
-		CorrelationID: correlationID,
-		CausationID:   event.ID,
-		Payload:       event.Data.Raw,
-	}}, nil
 }
 
 func stripeIdempotencyKey(cmd *connectors.OutboxCommand) string {

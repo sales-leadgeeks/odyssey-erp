@@ -29,15 +29,32 @@ type GetUnpublishedOutboxEventsParams struct {
 	Limit           int32 `json:"limit"`
 }
 
-func (q *Queries) GetUnpublishedOutboxEvents(ctx context.Context, arg GetUnpublishedOutboxEventsParams) ([]OutboxEvent, error) {
+type GetUnpublishedOutboxEventsRow struct {
+	ID               int64              `json:"id"`
+	CompanyID        int64              `json:"company_id"`
+	CorrelationID    pgtype.UUID        `json:"correlation_id"`
+	CausationID      pgtype.UUID        `json:"causation_id"`
+	EventType        string             `json:"event_type"`
+	AggregateType    string             `json:"aggregate_type"`
+	AggregateID      int64              `json:"aggregate_id"`
+	AggregateVersion pgtype.Int4        `json:"aggregate_version"`
+	Payload          []byte             `json:"payload"`
+	IdempotencyKey   pgtype.Text        `json:"idempotency_key"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	PublishedAt      pgtype.Timestamptz `json:"published_at"`
+	PublishAttempts  int32              `json:"publish_attempts"`
+	LastError        pgtype.Text        `json:"last_error"`
+}
+
+func (q *Queries) GetUnpublishedOutboxEvents(ctx context.Context, arg GetUnpublishedOutboxEventsParams) ([]GetUnpublishedOutboxEventsRow, error) {
 	rows, err := q.db.Query(ctx, getUnpublishedOutboxEvents, arg.CompanyID, arg.PublishAttempts, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []OutboxEvent
+	var items []GetUnpublishedOutboxEventsRow
 	for rows.Next() {
-		var i OutboxEvent
+		var i GetUnpublishedOutboxEventsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.CompanyID,

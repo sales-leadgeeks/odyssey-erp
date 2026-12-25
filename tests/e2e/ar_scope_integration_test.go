@@ -49,7 +49,7 @@ func arScopeClient(t *testing.T, f o2cFixture, c o2cCompany) (func(method, path 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	sess := c.Session(t)
 	handler := ar.NewHandler(logger, f.ar, templates, shared.NewCSRFManager("o2c-secret"), nil,
-		rbac.Middleware{Service: arScopeAllPerms{userID: c.UserID}, Logger: logger}, nil, nil)
+		rbac.Middleware{Service: arScopeAllPerms{userID: c.UserID}, Logger: logger}, nil)
 
 	r := chi.NewRouter()
 	r.Use(func(next http.Handler) http.Handler {
@@ -397,7 +397,7 @@ func TestARScopeCreditNotePDF(t *testing.T) {
 		require.NoError(t, err)
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		h := ar.NewHandler(logger, f.ar, templates, shared.NewCSRFManager("o2c-secret"), nil,
-			rbac.Middleware{Service: arScopeAllPerms{userID: c.UserID}, Logger: logger}, nil, nil)
+			rbac.Middleware{Service: arScopeAllPerms{userID: c.UserID}, Logger: logger}, nil)
 		h.SetCreditNotePDFRenderer(pdf)
 		sess := c.Session(t)
 		r := chi.NewRouter()

@@ -183,13 +183,13 @@ func (r *memoryARRepo) UpdateARAllocationValuation(context.Context, int64, int64
 	return nil
 }
 
-func (r *memoryARRepo) PaymentExists(_ context.Context, number string) (bool, error) {
+func (r *memoryARRepo) PaymentByNumber(_ context.Context, number string) (int64, error) {
 	for _, p := range r.payments {
 		if p.Number == number {
-			return true, nil
+			return p.ID, nil
 		}
 	}
-	return false, nil
+	return 0, nil
 }
 
 func (r *memoryARRepo) PostARInvoiceWithValuation(_ context.Context, id, postedBy int64, _ ARInvoiceValuation) error {
@@ -307,10 +307,6 @@ func (r *memoryARRepo) ListInvoicePayments(ctx context.Context, invoiceID int64)
 func (r *memoryARRepo) GeneratePaymentNumber(ctx context.Context) (string, error) {
 	r.paymentCounter++
 	return "PAY-TEST-" + string(rune('0'+r.paymentCounter)), nil
-}
-
-func (r *memoryARRepo) EnqueueConnectorCommand(ctx context.Context, companyID int64, connectionID int64, commandType string, correlationID string, payload []byte) error {
-	return nil
 }
 
 // WithTxIsolation runs fn against the memory repository itself, which is

@@ -91,7 +91,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-22 | Posting fails on the last day of a period: `time.Now()` compared with a midnight end date (`internal/accounting/journals/service.go:75,137`) | done 0d65782 |
 | F-23 | Voiding a posted AR/AP invoice posts no reversal, and a part-paid invoice can be voided (`internal/ar/service.go:558`, `internal/ap/service.go:503`) | done: `TestReceivablesMatchTheirControlAccount`, `TestPayablesMatchTheirControlAccount` |
 | F-24 | Soft close on a HARD_CLOSED period reopens it (`internal/close/service.go:172`) | done 2800dab |
-| F-25 | Most journals carry no company (see phase 2) | done, 000175, 000176, 000178, 000179; journals approved in the third round, the fixes to the audit records are in review |
+| F-25 | Most journals carry no company (see phase 2) | done, 000175, 000176, 000178, 000179; reviewed, last findings fixed in 764695a |
 | F-26 | FX: stored rate direction disagrees with `CalculateBaseAmount` (`internal/fx/exchangerateapi.go`); web AR/AP have no resolver (`cmd/odyssey/main.go`); realized FX journals use actor 0 (`internal/ar/fx_payments.go`); revaluation never built | doing: direction, provider, receipts and the resolver of the pages done (`TestProviderRatesAreWorthInTheBaseCurrency`, `TestFetchedRatesCanBeStoredAndUsed`, `TestAnInvoiceSettlesWhereItsGoodsAre`); the user of realized FX journals and period revaluation open |
 | F-27 | Credit note, debit note and AP payment journals post after commit without retry (`internal/ar/credit_note_service.go:197`, `internal/ap/debit_note_service.go:88`, `internal/ap/service.go:727`) | done for credit notes, debit notes and payments; tax is still recorded after the commit (F-40) |
 | F-28 | GRN-backed AP invoice debits inventory again, GRIR never clears (`internal/integration/hooks.go`) | done: `TestPayablesMatchTheirControlAccount`; a page to clear price differences belongs to purchase-to-pay (Phase 3) |
@@ -105,9 +105,9 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-36 | Variance rule without thresholds breaks its pages (`internal/sqlc/variance.sql.go`); report schedules page errors once a schedule exists; schedule enable is a no-op | done 377a3cf |
 | F-37 | Period policy documents reopen, override and nightly GL integrity that do not exist (`jobs/gl_integrity.go:9`) | todo |
 | F-40 | Tax documents are recorded and cancelled after the invoice is saved (`internal/ar/service.go`, `internal/ap/service.go`), so a failure leaves an invoice without one | done: cancelled in the transaction of the void, recorded by an outbox that the tax page shows (`TestAVoidTakesTheTaxDocumentAlong`) |
-| F-41 | Payments cannot be reversed: no void for `ar_payments` or `ap_payments` | done, `internal/finance/reversals`, 000181; review open |
-| F-42 | Partial payments of a foreign invoice at fractional rates can leave a cent on the control account; the last one should take the rest (`internal/integration/fx_payments.go`) | done, `fx.TakeLeftover`; review open |
-| F-43 | Stripe and the mock provider send payment events without an order id, so they are never booked (`internal/connectors/providers`) | todo |
+| F-41 | Payments cannot be reversed: no void for `ar_payments` or `ap_payments` | done, `internal/finance/reversals`, 000181; reviewed, findings fixed in 0002014 |
+| F-42 | Partial payments of a foreign invoice at fractional rates can leave a cent on the control account; the last one should take the rest (`internal/integration/fx_payments.go`) | done, `fx.TakeLeftover`; reviewed |
+| F-43 | Stripe and the mock provider send payment events without an order id, so they are never booked (`internal/connectors/providers`) | done: a payment is booked for the document of its intent; review open |
 | F-44 | An order with one receipt that has a journal and one that has none puts its whole invoice on stock (`internal/integration/hooks.go` `goodsAccount`); only orders that span the upgrade to 000161 | todo |
 | F-45 | Exchange rates cannot be entered on a page, although messages ask for it | done: `/accounting/exchange-rates`, `TestARateCanBeEntered` |
 | F-46 | POS: card and bank payments stay on the till account until a settlement exists; drawer differences post no journal; no return of single lines; no list of sessions and tickets (`internal/pos/till.go`) | todo |
@@ -123,6 +123,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-57 | What is withheld from a supplier is in the tax ledger only: the journal of the payment credits the whole amount to cash, and no liability is posted, so the reconciliation of the tax page never agrees (`HandleAPPaymentPosted`, `Recap`) | todo |
 | F-58 | Withholding at the payment was never recorded: the statement ran while the rows of another were read ("conn busy") | done with F-41; the worker records what is outstanding |
 | F-59 | Low, from the third review: what a payment leaves unallocated is on no page, so ageing and ledger differ by it (G1); a sentence on the ageing page about payments dated before their invoice (G2); an old manual entry with a line on an account of another company is in the books of one with one side only (J1) | todo |
+| F-60 | Nobody sees parked events, open payment issues and dead letters without SQL. They need a page with "try again" (`outbox_events`, `payment_reconciliation_issues`, `connector_dead_letter_events`, `PaymentReconciliationService.ReplayDeadLetter`). Belongs to Phase 3, operations page | todo |
+| F-61 | Low, from the review of reversals: an invoice worth less than half a cent is booked at a rate of 1 (`internal/integration/ar.go` `baseRate`); a note smaller than the rounding of its invoice is refused (customers) or posts nothing (suppliers); a posting accepts a period that is closed while it runs, LOCKED is refused | todo |
 | F-48 | `/accounting/banks/statements` is a second importer: it takes the first bank account of the company (`internal/accounting/banks/repository.go` `BankAccountIDForCompany`), does not know what was imported before, and confirming it changes no transaction. ADR-0006 wants one path. It belongs to the certified `v0.10-core`, so the addresses have to stay. A reconciliation cannot be taken back in either. `Known` compares its rows with those of `/finance/banking` only | todo |
 | F-38 | Treasury settlement marks SETTLED without AP payment or ledger (`cmd/odyssey/main.go`); bank feeds have no connection route | todo |
 | F-39 | AP payment balance checked outside the transaction (`internal/ap/service.go:578`); aging ignores debit notes; customer statement has no filter | done: balance checked under a lock; ageing deducts notes; a statement per customer and period with opening and closing balance, `TestAStatementOfACustomer` |
@@ -160,14 +162,14 @@ title and module only. Rediscover the detail from the code; fix them early.
 |---|---|---|
 | Q-01 | Approval escalation unscheduled; `EscalationHours` never set; dedupe key ignores the step (`internal/approvals/service.go:134`, `handler.go:224`) | done: `approvals:remind_overdue`, hourly (`TestOverdueStepsAreRemembered`) |
 | Q-02 | Approval policy form covers only PO and LEAVE and lacks company/escalation/quorum fields; no edit or deactivate | done: page for every module, quorum, reminder and switching off (`TestAPolicyIsWrittenOnThePage`) |
-| Q-03 | Connectors: disabled is not enforced (`internal/connectors/outbox_worker.go:112` and others) | todo |
+| Q-03 | Connectors: disabled is not enforced (`internal/connectors/outbox_worker.go:112` and others) | done: a disabled connection sends and takes nothing, enabling asks the provider; review open |
 | Q-04 | Connector webhooks and API-key POSTs are refused by CSRF middleware (`internal/app/middleware.go:170`) | done 764728e, 625fa0a |
 | Q-05 | BI export never enqueued; `awss3` missing from the catalog (`jobs/bi_export.go:24`) | todo |
-| Q-06 | Connector secret column VARCHAR(255) and 160-byte UI cap (000087, `internal/connectors/http_handlers.go:32`) | todo |
+| Q-06 | Connector secret column VARCHAR(255) and 160-byte UI cap (000087, `internal/connectors/http_handlers.go:32`) | done, 000182; review open |
 | Q-07 | PDF errors drop Gotenberg's message (`report/gotenberg.go:77`) | done: the reason is part of the error (`TestRenderHTMLSaysWhatWasWrong`) |
 | Q-08 | Audit: tie-breaker, CSV bound, "to" day excluded, actor filter by id only (`sql/queries/audit.sql`, `internal/audit/http/handlers.go:204`) | done: whole last day, stable order, actor by a part of the address, export of at most 100,000 rows (`TestAuditTimelineFilters`) |
-| Q-09 | Payment events: intent committed before the outbox event (`internal/connectors/inbox_processor.go:112`), recovery publishes none (`reconciliation.go:252`), Stripe captures lack the order id, "Pay Online" form broken | todo |
-| Q-10 | Outbox claim takes no lease; unhandled events marked published (`internal/outbox/dispatcher.go:87,131`); webhook batch abort (`internal/api/webhooks.go:98`) | todo |
+| Q-09 | Payment events: intent committed before the outbox event (`internal/connectors/inbox_processor.go:112`), recovery publishes none (`reconciliation.go:252`), Stripe captures lack the order id, "Pay Online" form broken | done: one transaction per notice, recovery books as well, payment links on the invoice (`TestCustomersPayOnline`); review open |
+| Q-10 | Outbox claim takes no lease; unhandled events marked published (`internal/outbox/dispatcher.go:87,131`); webhook batch abort (`internal/api/webhooks.go:98`) | done, 000182: events are leased and wait after a failure, unhandled ones are parked, a webhook fails alone; review open |
 | Q-11 | CMMS: spare-part detail route missing (create redirects to a 404), meter PM impossible from the UI, mock dashboard, uncalled location/task/alert services | todo |
 | Q-12 | QMS: audit page template errors (`audit_detail.html:64,107`), list filters treat zero as a value (`sql/queries/qms.sql:321,346`), dropped dates, mock dashboard, complaints read-only, ATE registration unreachable | todo |
 | Q-13 | Documents: library and ACL lists always empty (`sql/queries/documents.sql:99,236`), status button without route, no review UI, disposition unreachable, no numbering rule for new companies, approval metadata not stored | doing: lists, numbering, review, signing, publishing, archiving and approval data done; open: pages for retention policies, legal holds and disposal, which still run as user 1 |
@@ -181,6 +183,9 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Q-21 | HR: leave has no retry, offboarding orphans approvals, delegation form behind the wrong permission, approved expenses reach no ledger, payslip mail can stall | todo |
 | Q-22 | Scheduled report emails contain relative links and no report (`jobs/report_schedule.go:46`) | doing: links use APP_BASE_URL 7378ff1; the mail still carries no report |
 | Q-23 | Navigation lacks ledger pages, reports, contracts, scorecards; `partials/nav.html` unused | todo |
+| Q-24 | The API takes webhook subscriptions, but no module publishes an event (`internal/api/webhooks.go` `Publish` has no caller). Their secrets are encrypted with `SESSION_SECRET`, so a new one makes them unreadable; it should be `APP_MASTER_KEY`. Belongs to Phase 3, connectors | todo |
+| Q-25 | The portal shows invoices without a way to pay them online; staff send the link. Belongs to Phase 3, portal | todo |
+| Q-26 | `users.closed`, `users.reopened` and `users.renamed` act on an account in every company but are in the audit trail of the active one only (review of ed47c39, B6) | todo |
 
 ### Added while working
 | Id | Item | Status |

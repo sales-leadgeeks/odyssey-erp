@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -16,34 +17,26 @@ type memoryEventStore struct {
 	// permanent records the events marked permanently failed (attempts set
 	// to the claim ceiling).
 	permanent map[int64]string
-	// claimed records the ids returned by ClaimPending, and heldArgs the
+	// claimed records the ids returned by ClaimNext, and heldArgs the
 	// held argument of each call, so tests can assert the contract.
 	claimed  []int64
 	heldArgs [][]string
 }
 
-// ClaimPending mimics the SQL claim: held types are never returned and never
-// have their attempts touched.
-func (s *memoryEventStore) ClaimPending(_ context.Context, _ int, held []string) ([]Event, error) {
+// ClaimNext mimics the SQL claim: held types are never returned and never have their
+// attempts touched, and what has been claimed is leased.
+func (s *memoryEventStore) ClaimNext(_ context.Context, held []string) (Event, bool, error) {
 	s.heldArgs = append(s.heldArgs, held)
 	if s.claimErr != nil {
-		return nil, s.claimErr
+		return Event{}, false, s.claimErr
 	}
-	var out []Event
 	for _, e := range s.events {
-		skip := false
-		for _, h := range held {
-			if e.EventType == h {
-				skip = true
-			}
+		if !slices.Contains(held, e.EventType) && !slices.Contains(s.claimed, e.ID) {
+			s.claimed = append(s.claimed, e.ID)
+			return e, true, nil
 		}
-		if skip {
-			continue
-		}
-		out = append(out, e)
-		s.claimed = append(s.claimed, e.ID)
 	}
-	return out, nil
+	return Event{}, false, nil
 }
 
 func (s *memoryEventStore) MarkPublished(_ context.Context, id int64) error {
@@ -67,9 +60,12 @@ func (s *memoryEventStore) MarkPermanentlyFailed(_ context.Context, id int64, er
 	return nil
 }
 
-func TestDispatcherPublishesHandledAndUnhandledEvents(t *testing.T) {
-	store := &memoryEventStore{events: []Event{{ID: 1, EventType: "sales.order.created"}, {ID: 2, EventType: "ignored"}}}
+// TestDispatcherParksWhatNobodyHandles: it used to count as delivered, so nothing ever said
+// that it was lost.
+func TestDispatcherParksWhatNobodyHandles(t *testing.T) {
+	store := &memoryEventStore{events: []Event{{ID: 1, EventType: "sales.order.created"}, {ID: 2, EventType: "nobody"}, {ID: 3, EventType: "no need"}}}
 	dispatcher := &Dispatcher{store: store, handlers: make(map[string][]Handler)}
+	dispatcher.Ignore("no need")
 	var handled int
 	dispatcher.Register("sales.order.created", func(_ context.Context, event Event) error {
 		handled += int(event.ID)
@@ -79,8 +75,18 @@ func TestDispatcherPublishesHandledAndUnhandledEvents(t *testing.T) {
 	if err := dispatcher.ProcessPending(context.Background(), 10); err != nil {
 		t.Fatal(err)
 	}
-	if handled != 1 || len(store.published) != 2 || store.published[0] != 1 || store.published[1] != 2 {
-		t.Fatalf("handled=%d published=%v", handled, store.published)
+	if handled != 1 || !slices.Equal(store.published, []int64{1, 3}) || !strings.Contains(store.permanent[2], "nothing handles") {
+		t.Fatalf("handled=%d published=%v parked=%v", handled, store.published, store.permanent)
+	}
+}
+
+// TestDispatcherStopsAtItsLimit: the next sweep goes on.
+func TestDispatcherStopsAtItsLimit(t *testing.T) {
+	store := &memoryEventStore{events: []Event{{ID: 1, EventType: "a"}, {ID: 2, EventType: "a"}, {ID: 3, EventType: "a"}}}
+	dispatcher := &Dispatcher{store: store, handlers: make(map[string][]Handler)}
+	dispatcher.Ignore("a")
+	if err := dispatcher.ProcessPending(context.Background(), 2); err != nil || len(store.published) != 2 {
+		t.Fatalf("published=%v error=%v", store.published, err)
 	}
 }
 
@@ -140,8 +146,9 @@ func TestDispatcherHoldSkipsHeldEventTypes(t *testing.T) {
 func TestDispatcherPassesNonNilHeldSliceWithoutHolds(t *testing.T) {
 	store := &memoryEventStore{events: []Event{{ID: 1, EventType: "anything"}}}
 	dispatcher := &Dispatcher{store: store, handlers: make(map[string][]Handler)}
+	dispatcher.Ignore("anything")
 
-	if err := dispatcher.ProcessPending(context.Background(), 10); err != nil {
+	if err := dispatcher.ProcessPending(context.Background(), 1); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.heldArgs) != 1 || store.heldArgs[0] == nil || len(store.heldArgs[0]) != 0 {

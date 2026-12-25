@@ -13,7 +13,6 @@ import (
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
-	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 // Repository provides PostgreSQL backed persistence for AR.
@@ -557,11 +556,10 @@ func (r *Repository) GenerateInvoiceNumber(ctx context.Context) (string, error) 
 
 // --- Payment Operations ---
 
-// PaymentExists implements RepositoryPort.
-func (r *Repository) PaymentExists(ctx context.Context, number string) (bool, error) {
-	var exists bool
-	err := r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ar_payments WHERE number = $1)`, number).Scan(&exists)
-	return exists, err
+// PaymentByNumber implements RepositoryPort.
+func (r *Repository) PaymentByNumber(ctx context.Context, number string) (id int64, err error) {
+	err = r.pool.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0) FROM ar_payments WHERE number=$1`, number).Scan(&id)
+	return id, err
 }
 
 // ListARPayments returns the payments of a company, scoped through each
@@ -634,19 +632,6 @@ func (r *Repository) ListInvoicePayments(ctx context.Context, invoiceID int64) (
 	}
 
 	return payments, nil
-}
-
-// EnqueueConnectorCommand adds a command to the connector outbox queue.
-func (r *Repository) EnqueueConnectorCommand(ctx context.Context, companyID int64, connectionID int64, commandType string, correlationID string, payload []byte) error {
-	queries := sqlc.New(r.pool)
-	_, err := queries.EnqueueOutboxCommand(ctx, sqlc.EnqueueOutboxCommandParams{
-		CompanyID:     companyID,
-		ConnectionID:  connectionID,
-		CommandType:   commandType,
-		CorrelationID: correlationID,
-		Payload:       payload,
-	})
-	return err
 }
 
 // GeneratePaymentNumber generates a unique payment number.

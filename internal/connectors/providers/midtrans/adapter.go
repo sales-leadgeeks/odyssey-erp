@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -263,8 +264,6 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 		return nil, errors.New("midtrans: webhook order_id and transaction_status are required")
 	}
 
-	eventType := eventTypeForTransactionStatus(notif.TransactionStatus)
-
 	eventTime := time.Now().UTC()
 	if parsed, err := parseTransactionTime(notif.TransactionTime); err == nil {
 		eventTime = parsed
@@ -276,23 +275,76 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 	if causationID == "" {
 		causationID = connectors.ProviderPayloadID(payload)
 	}
-
-	return []*connectors.CanonicalEvent{{
+	event := connectors.CanonicalEvent{
 		CompanyID:     conn.CompanyID,
 		ConnectionID:  conn.ID,
-		EventType:     eventType,
+		EventType:     notif.eventType(),
 		EventTime:     eventTime,
 		CorrelationID: notif.OrderID,
 		CausationID:   causationID,
 		Payload:       payload,
-	}}, nil
+		Payment:       notif.payment(),
+	}
+	if !notif.refunded() {
+		return []*connectors.CanonicalEvent{&event}, nil
+	}
+	var events []*connectors.CanonicalEvent
+	for _, refund := range notif.refunds() {
+		one := event
+		one.Payment = refund
+		events = append(events, &one)
+	}
+	return events, nil
 }
 
-func eventTypeForTransactionStatus(status string) string {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "capture":
-		return "payment.captured"
-	case "settlement":
+func (n *WebhookNotification) refunded() bool {
+	status := strings.ToLower(strings.TrimSpace(n.TransactionStatus))
+	return status == "refund" || status == "partial_refund"
+}
+
+func (n *WebhookNotification) payment() connectors.PaymentFacts {
+	return connectors.PaymentFacts{Amount: n.GrossAmount, Currency: n.currency(), ObjectID: n.TransactionID}
+}
+
+func (n *WebhookNotification) currency() string {
+	if n.Currency == "" {
+		return "IDR" // the only one that Midtrans settles in
+	}
+	return n.Currency
+}
+
+// refunds returns each refund that a notice lists, or the single one that it is about.
+func (n *WebhookNotification) refunds() []connectors.PaymentFacts {
+	listed := n.Refunds
+	if len(listed) == 0 {
+		listed = []Refund{{RefundKey: n.RefundKey, RefundAmount: n.RefundAmount}}
+	}
+	refunds := make([]connectors.PaymentFacts, len(listed))
+	for i, refund := range listed {
+		id := refund.RefundKey
+		if id == "" && refund.ID != 0 {
+			id = strconv.FormatInt(refund.ID, 10)
+		}
+		refunds[i] = connectors.PaymentFacts{Amount: refund.RefundAmount, Currency: n.currency(), ObjectID: n.TransactionID, RefundID: id, Reason: refund.Reason, Captured: n.GrossAmount}
+	}
+	return refunds
+}
+
+// eventType names the event for the other modules. Money counts only when the fraud check
+// has accepted it: https://docs.midtrans.com/docs/https-notification-webhooks
+func (n *WebhookNotification) eventType() string {
+	fraud := strings.ToLower(strings.TrimSpace(n.FraudStatus))
+	switch strings.ToLower(strings.TrimSpace(n.TransactionStatus)) {
+	case "capture", "settlement":
+		if fraud == "challenge" {
+			return "payment.pending"
+		}
+		if fraud == "deny" {
+			return "payment.failed"
+		}
+		if strings.EqualFold(strings.TrimSpace(n.TransactionStatus), "capture") {
+			return "payment.captured"
+		}
 		return "payment.settled"
 	case "authorize":
 		return "payment.authorized"
@@ -347,23 +399,33 @@ type LookupPayload struct {
 
 // WebhookNotification represents the JSON payload sent by Midtrans webhooks.
 type WebhookNotification struct {
-	TransactionID     string `json:"transaction_id"`
-	OrderID           string `json:"order_id"`
-	GrossAmount       string `json:"gross_amount"`
-	PaymentType       string `json:"payment_type"`
-	TransactionTime   string `json:"transaction_time"`
-	TransactionStatus string `json:"transaction_status"`
-	FraudStatus       string `json:"fraud_status"`
-	StatusCode        string `json:"status_code"`
-	SignatureKey      string `json:"signature_key"`
-	RefundKey         string `json:"refund_key"`
-	RefundAmount      string `json:"refund_amount"`
-	SettlementTime    string `json:"settlement_time"`
+	TransactionID     string   `json:"transaction_id"`
+	OrderID           string   `json:"order_id"`
+	GrossAmount       string   `json:"gross_amount"`
+	PaymentType       string   `json:"payment_type"`
+	TransactionTime   string   `json:"transaction_time"`
+	TransactionStatus string   `json:"transaction_status"`
+	FraudStatus       string   `json:"fraud_status"`
+	StatusCode        string   `json:"status_code"`
+	SignatureKey      string   `json:"signature_key"`
+	Currency          string   `json:"currency"`
+	RefundKey         string   `json:"refund_key"`
+	RefundAmount      string   `json:"refund_amount"`
+	Refunds           []Refund `json:"refunds"`
+	SettlementTime    string   `json:"settlement_time"`
+}
+
+// Refund is one of the refunds in a notice.
+type Refund struct {
+	ID           int64  `json:"refund_chargeback_id"`
+	RefundKey    string `json:"refund_key"`
+	RefundAmount string `json:"refund_amount"`
+	Reason       string `json:"reason"`
 }
 
 // LookupPaymentStatus resolves an ambiguous checkout or refund request by
 // querying Midtrans before any retry can create another financial operation.
-func (a *Adapter) LookupPaymentStatus(ctx context.Context, conn *connectors.Connection, orderID string) (connectors.PaymentStatusSnapshot, error) {
+func (a *Adapter) LookupPaymentStatus(ctx context.Context, conn *connectors.Connection, payment connectors.PaymentReference) (connectors.PaymentStatusSnapshot, error) {
 	if conn == nil {
 		return connectors.PaymentStatusSnapshot{}, errors.New("midtrans: connection is required")
 	}
@@ -371,7 +433,7 @@ func (a *Adapter) LookupPaymentStatus(ctx context.Context, conn *connectors.Conn
 	if err != nil {
 		return connectors.PaymentStatusSnapshot{}, err
 	}
-	status, err := a.client(creds).GetTransactionStatus(ctx, orderID)
+	status, err := a.client(creds).GetTransactionStatus(ctx, payment.OrderID)
 	if err != nil {
 		return connectors.PaymentStatusSnapshot{}, err
 	}
@@ -379,15 +441,18 @@ func (a *Adapter) LookupPaymentStatus(ctx context.Context, conn *connectors.Conn
 	if parsed, parseErr := parseTransactionTime(status.TransactionTime); parseErr == nil {
 		eventTime = parsed
 	}
-	return connectors.PaymentStatusSnapshot{
+	snapshot := connectors.PaymentStatusSnapshot{
 		ProviderReference: status.OrderID,
 		TransactionID:     status.TransactionID,
 		Status:            status.TransactionStatus,
-		EventType:         eventTypeForTransactionStatus(status.TransactionStatus),
+		EventType:         status.eventType(),
 		OccurredAt:        eventTime,
-		RefundKey:         status.RefundKey,
-		RefundAmount:      status.RefundAmount,
-	}, nil
+		Payment:           status.payment(),
+	}
+	if status.refunded() {
+		snapshot.Refunds = status.refunds()
+	}
+	return snapshot, nil
 }
 
 // VerifySignature validates the webhook authenticity according to Midtrans

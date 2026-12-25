@@ -44,15 +44,36 @@ type PaymentStatusSnapshot struct {
 	Status            string
 	EventType         string
 	OccurredAt        time.Time
-	RefundKey         string
-	RefundAmount      string
-	RefundReason      string
+	Payment           PaymentFacts
+	Refunds           []PaymentFacts // that have been made
 }
+
+// events returns what a status means, as if the provider had sent it. An event has the same
+// id whenever the same is found again.
+func (s PaymentStatusSnapshot) events(companyID, connectionID int64, reference string) []PaymentIntentEventInput {
+	event := PaymentIntentEventInput{CompanyID: companyID, ConnectionID: connectionID, ProviderReference: reference, EventType: s.EventType,
+		ProviderEventID: "status-" + reference + "-" + s.EventType, OccurredAt: s.OccurredAt, Payment: s.Payment}
+	var events []PaymentIntentEventInput
+	status, _ := PaymentStatusForEvent(s.EventType)
+	if refunded := status == PaymentStatusRefunded || status == PaymentStatusPartiallyRefunded; !refunded || len(s.Refunds) == 0 {
+		events = append(events, event)
+	}
+	for _, refund := range s.Refunds {
+		event.EventType, event.Payment = "payment.partially_refunded", refund
+		event.ProviderEventID = "status-" + reference + "-refund-" + refund.RefundID
+		events = append(events, event)
+	}
+	return events
+}
+
+// PaymentReference names a payment to its provider: by the order number that we gave it,
+// and by the name that the provider did.
+type PaymentReference struct{ OrderID, ObjectID string }
 
 // PaymentStatusLookup is implemented by adapters that can query a provider
 // after a timeout or worker crash before retrying a financial operation.
 type PaymentStatusLookup interface {
-	LookupPaymentStatus(context.Context, *Connection, string) (PaymentStatusSnapshot, error)
+	LookupPaymentStatus(context.Context, *Connection, PaymentReference) (PaymentStatusSnapshot, error)
 }
 
 // PaymentTransitionResult explains why an event did or did not change state.
@@ -119,7 +140,7 @@ func ApplyPaymentTransition(current PaymentStatus, lastEventAt time.Time, event 
 		result.IgnoredReason = "event occurred before the latest accepted provider event"
 		return result, nil
 	}
-	if current == target {
+	if current == target && target != PaymentStatusPartiallyRefunded { // there may be several
 		result.Duplicate = true
 		result.IgnoredReason = "payment is already in the requested state"
 		return result, nil
@@ -141,10 +162,12 @@ func paymentTransitionAllowed(from, to PaymentStatus) bool {
 		return from == PaymentStatusCreated
 	case PaymentStatusAuthorized:
 		return from == PaymentStatusCreated || from == PaymentStatusPending
+	// Another card may work after one has failed, and the news of the payment may arrive
+	// after that of the expiry. The money is there in either case.
 	case PaymentStatusCaptured:
-		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized
+		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized || from == PaymentStatusFailed || from == PaymentStatusExpired
 	case PaymentStatusSettled:
-		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized || from == PaymentStatusCaptured
+		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized || from == PaymentStatusCaptured || from == PaymentStatusFailed || from == PaymentStatusExpired
 	case PaymentStatusExpired:
 		return from == PaymentStatusCreated || from == PaymentStatusPending
 	case PaymentStatusFailed:

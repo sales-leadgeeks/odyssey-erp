@@ -9,14 +9,14 @@ sequencing, and acceptance gates are defined in the [External Integrations Plan]
 | Integration | Status | Boundary |
 |---|---|---|
 | Public REST API | Implemented | `/api/v1`; API keys, scopes, authenticated `/me`, and idempotent project creation |
-| Webhooks | Implemented | Signed secrets, retries, deduplication, and company-scoped subscriptions |
+| Webhooks | Partial | Signed secrets, retries, and company-scoped subscriptions; delivery only to public addresses. No module publishes an event to them yet |
 | SMTP/email | Implemented | Worker-owned SMTP delivery for transactional email; credentials remain environment configuration |
 | PDF/Gotenberg | Partial; release tag required | Server-side document rendering; the default non-production build disables the exporter and may return 503. CI verifies `production pdf` tags. |
 | Indonesian tax/Coretax export | Code-complete; release validation pending | Versioned XML export and hashes; official portal/XSD acceptance remains an external gate |
 | Banking statement import | Code-complete | CSV/OFX statement import; no live bank API connection |
 | **Connector foundation** | **Code-complete; integration partial** | Provider-neutral `ProviderAdapter` interface, vault-encrypted `SecretRef`, transactional outbox/inbox, deduplication, canonical event routing to domain modules, and `/settings/integrations` administration UI |
 | **Payment gateways — Midtrans** | **Code-complete; certification pending** | Snap checkout intent, SHA-512 webhook signature verification, monotonic payment lifecycle transitions, expiry/refund commands, status recovery, payout equation checks, and automatic AR invoice allocation via worker outbox. Sandbox mode default; production requires structured credentials with `is_prod=true`. |
-| **Payment gateways — Stripe** | **Code-complete; certification pending** | Vault-resolved API/webhook secrets, live balance and charge calls, Stripe webhook verification, stable outbox idempotency keys, and canonical payment events. |
+| **Payment gateways — Stripe** | **Code-complete; certification pending** | Checkout pages for invoices, signed notices of payments, refunds and disputes, refunds, and status lookup. Amounts are exact in every currency. |
 | **Payment gateways — MockPay** | **Development-only** | Test-only adapter for local and CI environments |
 | **E-commerce — Shopify** | **Code-complete; integration partial** | Vault-resolved shop credentials, signed webhook verification, live order/inventory API calls, stable command keys, and `ecommerce.order.*` canonical events. Provider object mappings and reconciliation remain. |
 | **Shipping — DHL** | **Code-complete; certification pending** | Vault-resolved API credentials, HTTPS production endpoint enforcement, authenticated shipment booking, HMAC callback verification, retry policy, and tracking-status translation. |
@@ -37,9 +37,11 @@ Webhook inbox keys use provider event IDs where available and a SHA-256 payload 
 
 ## Provider credential payloads
 
-Connections are created at `/settings/integrations`. Viewing the page requires login and an active company. Creating a connection and enabling or disabling one require `org.edit`; the create and status POST routes are guarded by that permission. New connections start `disabled`, and an administrator can mark them `healthy` or `disabled` from the connections table. The status is informational for now: neither checkout-intent creation nor the SSO path checks it, so setting `disabled` does not stop a connection from being used. The status endpoint accepts only `healthy` and `disabled` and acts on the session company. The provider list is built from the catalog, but a provider is selectable only when its adapter is registered in the running process. MockPay is registered only when `CONNECTORS_DEVELOPMENT_MODE=true`. OIDC appears as "Not available" and cannot be created from the page (the service rejects it too) until the SSO flow enforces connection status and company binding; the OIDC adapter stays registered.
+Connections are created at `/settings/integrations`, with `org.edit`, for the active company. The page shows what the secret of each provider looks like and, for each connection, the address that belongs into the settings of the provider: `APP_BASE_URL/webhooks/connectors/<company>/<connection>`.
 
-The secret field takes the provider credential payload as a single `secret` value. It is encrypted with the vault before storage, so `APP_MASTER_KEY` is required. The value is limited to 160 bytes because the encrypted value is stored in a 255-character column. Providers that need longer credentials cannot be configured from this page until a future migration widens the column. Connection names are limited to 100 characters.
+A new connection is disabled. Enabling it asks the provider: it becomes `healthy`, or `action_required` with the reason on the page. While it is disabled, no payment page is made with it, its commands wait, and notices are answered with 503 so that the provider sends them again.
+
+A provider can only be chosen when its adapter is part of the running program. MockPay is there only with `CONNECTORS_DEVELOPMENT_MODE=true`. OIDC stays unavailable until single sign-on is bound to a company. The secret is encrypted with `APP_MASTER_KEY` and has at most 8,000 bytes.
 
 The integration administration flow encrypts the provider credential JSON before storing it in `Connection.SecretRef`. The following fields are the provider contract; they are a schema reference for the administration/API layer, not a reason to insert plaintext secrets directly into the database:
 
@@ -55,24 +57,42 @@ The integration administration flow encrypts the provider credential JSON before
 
 Provider adapters decrypt these values only while handling a request. They must not log credential payloads or retain decrypted secrets in long-lived adapter state. `AllowPlaintextCredentials` exists only for in-process provider contract tests and must not be enabled by application wiring.
 
-## AR Payment Auto-Allocation via Connector Events
+## Payments of invoices
 
-When a payment gateway (e.g. Midtrans, Stripe) confirms a successful payment, the
-following pipeline runs automatically in the background worker. `capture` and
-`settlement` are the authoritative confirmation events; expiry, cancellation, and
-refund events advance the payment intent but never create another AR payment:
+On a posted invoice, under **Pembayaran online / Online payments**, users with
+`finance.ar.edit` create a payment link for what is open and send it to the customer. While a
+link for the same amount is open, the same one is shown again.
 
-```
-Provider webhook
-  → InboxProcessor (signature verification, deduplication)
-  → TranslateWebhook → payment.captured/payment.settled CanonicalEvent
-  → Outbox dispatcher → ar.RegisterOutboxHandlers
-  → RegisterARPayment (creates ARPayment record + allocation against invoice)
+```text
+notice of the provider -> signature -> stored -> applied, all in one transaction:
+    canonical event, state of the payment, news for the other modules, "processed"
+news (outbox) -> worker -> payment on the invoice, with ledger, tax and audit
 ```
 
-The `order_id` / `CorrelationID` encodes the invoice reference using the format
-`inv-{invoiceID}-{unixTimestamp}` so the worker can resolve and fully allocate the
-invoice balance without a separate lookup table.
+- A payment is booked for the invoice for which its link was made, with the amount and
+  currency that the provider reports, on the day it says. What exceeds the balance stays on
+  the account of the customer. A payment in another currency than the invoice is not booked.
+- A notice about a payment that was not started here is kept as an open issue. Another shop
+  may use the same merchant account.
+- Midtrans payments count when the fraud check has accepted them.
+- Notices may be repeated and come in any order. A status lookup every five minutes finds the
+  ones that never came, and goes the same way.
+- **Refund** needs `finance.ap.payment` as well. When the provider confirms that everything
+  has been given back, the payment is reversed on that day and the invoice is open again. A
+  part, or a dispute, is left to a person: the event waits with that reason in
+  `outbox_events.last_error`, and the page shows what was given back.
+- A payment made online cannot be reversed by hand before the provider has given it back.
+
+## Events between modules
+
+The worker leases one event of `outbox_events` at a time. A failure waits 2, 4, 8 minutes and
+so on, an hour at most, ten times in all. What cannot succeed, or what nobody handles, is
+parked with the reason and never counts as delivered:
+
+```sql
+SELECT id, company_id, event_type, created_at, last_error FROM outbox_events
+WHERE published_at IS NULL AND publish_attempts >= 10 ORDER BY id;
+```
 
 ## Midtrans sandbox certification
 

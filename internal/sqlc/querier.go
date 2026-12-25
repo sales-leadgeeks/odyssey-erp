@@ -410,6 +410,7 @@ type Querier interface {
 	// DISPOSITION REQUESTS
 	// =============================================================================
 	GetPendingDispositions(ctx context.Context) ([]DispositionRequest, error)
+	// Those of a disabled connection wait until it is enabled.
 	GetPendingOutboxCommands(ctx context.Context, limit int32) ([]ConnectorOutboxCommand, error)
 	GetPeriod(ctx context.Context, id int64) (GetPeriodRow, error)
 	GetPriceHistoryBySource(ctx context.Context, arg GetPriceHistoryBySourceParams) ([]PriceHistory, error)
@@ -485,7 +486,7 @@ type Querier interface {
 	// =============================================================================
 	GetUnit(ctx context.Context, id int64) (Unit, error)
 	GetUnprocessedInboxEvents(ctx context.Context, arg GetUnprocessedInboxEventsParams) ([]ConnectorInboxEvent, error)
-	GetUnpublishedOutboxEvents(ctx context.Context, arg GetUnpublishedOutboxEventsParams) ([]OutboxEvent, error)
+	GetUnpublishedOutboxEvents(ctx context.Context, arg GetUnpublishedOutboxEventsParams) ([]GetUnpublishedOutboxEventsRow, error)
 	GetVarianceSnapshot(ctx context.Context, id int64) (GetVarianceSnapshotRow, error)
 	GetVehicle(ctx context.Context, id int64) (Vehicle, error)
 	// =============================================================================
@@ -787,6 +788,7 @@ type Querier interface {
 	ListPMSchedules(ctx context.Context, arg ListPMSchedulesParams) ([]ListPMSchedulesRow, error)
 	ListPOVariancesByPO(ctx context.Context, poID int64) ([]PoContractVariance, error)
 	ListPaymentAllocations(ctx context.Context, arPaymentID int64) ([]ListPaymentAllocationsRow, error)
+	ListPaymentIntentsOfSource(ctx context.Context, arg ListPaymentIntentsOfSourceParams) ([]ListPaymentIntentsOfSourceRow, error)
 	ListPendingVariances(ctx context.Context, companyID int64) ([]PoContractVariance, error)
 	ListPeriods(ctx context.Context, arg ListPeriodsParams) ([]ListPeriodsRow, error)
 	ListPermissions(ctx context.Context) ([]Permission, error)
@@ -1047,7 +1049,6 @@ type Querier interface {
 	UpdatePMScheduleNextDue(ctx context.Context, arg UpdatePMScheduleNextDueParams) (int64, error)
 	UpdatePRStatus(ctx context.Context, arg UpdatePRStatusParams) error
 	UpdatePaymentDisputeStatus(ctx context.Context, arg UpdatePaymentDisputeStatusParams) (PaymentDispute, error)
-	UpdatePaymentIntentStatus(ctx context.Context, arg UpdatePaymentIntentStatusParams) (PaymentIntent, error)
 	UpdatePaymentRefundStatus(ctx context.Context, arg UpdatePaymentRefundStatusParams) (PaymentRefund, error)
 	UpdateProduct(ctx context.Context, arg UpdateProductParams) error
 	UpdateQMSInspectionStatus(ctx context.Context, arg UpdateQMSInspectionStatusParams) (int64, error)

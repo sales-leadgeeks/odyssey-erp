@@ -87,6 +87,18 @@ type CanonicalEvent struct {
 	CausationID   string
 	Payload       []byte // JSON encoded canonical schema
 	CreatedAt     time.Time
+	Payment       PaymentFacts // of events named payment.*
+}
+
+// PaymentFacts is what a provider says about a payment, in amounts such as "1250.50" and
+// not in its smallest unit. Nothing is guessed: what is empty was not said.
+type PaymentFacts struct {
+	Amount   string // captured, or refunded with this event
+	Currency string
+	ObjectID string // what the provider calls the payment or the checkout
+	RefundID string
+	Reason   string // of a refund
+	Captured string // the whole payment, with news of a refund
 }
 
 // OutboxCommand represents a domain module's request for a provider action.

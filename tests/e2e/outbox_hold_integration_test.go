@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -138,4 +139,32 @@ func TestOutboxHoldClaimsWithoutHolds(t *testing.T) {
 	require.Equal(t, 10, attempts)
 	require.NotNil(t, lastErr)
 	require.Contains(t, *lastErr, "invoice of another company")
+
+	// An event that is being handled is leased, and one that failed waits. A second worker
+	// used to handle the first again, and ten sweeps used up all attempts of the other.
+	slowType, failingType := "test.outbox_hold.slow."+suffix, "test.outbox_hold.failing."+suffix
+	insert(slowType)
+	failingID := insert(failingType)
+	handled = nil
+	second := outbox.NewDispatcher(p, repo, nil)
+	second.Register(slowType, func(_ context.Context, e outbox.Event) error {
+		handled = append(handled, e.ID)
+		return nil
+	})
+	second.Hold(failingType)
+	failures := 0
+	first := outbox.NewDispatcher(p, repo, nil)
+	first.Register(slowType, func(ctx context.Context, _ outbox.Event) error { return second.ProcessPending(ctx, 100) })
+	first.Register(failingType, func(context.Context, outbox.Event) error {
+		failures++
+		return errors.New("try later")
+	})
+	for range 3 {
+		require.NoError(t, first.ProcessPending(ctx, 100))
+	}
+	require.Empty(t, handled, "it was leased")
+	require.Equal(t, 1, failures, "it waits")
+	var wait float64
+	require.NoError(t, p.QueryRow(ctx, `SELECT EXTRACT(EPOCH FROM next_attempt_at-NOW()) FROM outbox_events WHERE id=$1`, failingID).Scan(&wait))
+	require.InDelta(t, 120, wait, 10)
 }

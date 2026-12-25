@@ -241,7 +241,7 @@ func (s *paymentAlertSink) AlertConnectorDeadLetter(ctx context.Context, deadLet
 }
 
 func (d webhookDispatcher) DispatchWebhookDeliveries(ctx context.Context) error {
-	_, err := d.handler.DeliverDue(ctx, http.DefaultClient, 100)
+	_, err := d.handler.DeliverDue(ctx, apihttp.WebhookClient(), 100)
 	return err
 }
 
@@ -615,6 +615,7 @@ func main() {
 	}
 	connectorsOutboxWorker := connectors.NewOutboxWorker(connectorsRepo, connectorsRegistry, connectors.WithOutboxWorkerLogger(logger))
 	connectorsService := connectors.NewService(connectorsRepo, vault, connectorsRegistry)
+	notificationDispatcher.SetMessaging(connectorsService)
 	recoveryMetrics := observability.NewPaymentRecoveryMetrics(nil)
 	paymentReconciliation := connectors.NewPaymentReconciliationService(
 		connectorsRepo,
@@ -623,14 +624,13 @@ func main() {
 		recoveryMetrics,
 		&paymentAlertSink{pool: pool, dispatcher: notificationDispatcher, logger: logger},
 	)
-
 	outboxRepo := outbox.NewRepository(pool)
 	outboxDispatcher := outbox.NewDispatcher(pool, outboxRepo, logger)
 	cmms.RegisterOutboxHandlers(outboxDispatcher, cmmsService, logger)
 	qms.RegisterOutboxHandlers(outboxDispatcher, qmsService, cfg.WorkerSystemUserID, logger)
 
 	arService := newWorkerARService(pool, taxService, fxResolver)
-	ar.RegisterOutboxHandlers(outboxDispatcher, arService, cfg.WorkerSystemUserID, logger)
+	ar.RegisterOutboxHandlers(outboxDispatcher, arService, cfg.WorkerSystemUserID, newWorkerReversal(pool, taxService, cfg.WorkerSystemUserID), logger)
 
 	// Marketplace order import is parked: created events stay in the outbox.
 	wireMarketplace(outboxDispatcher, logger)

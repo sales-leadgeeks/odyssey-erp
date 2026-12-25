@@ -42,10 +42,7 @@ func (a *Adapter) RefreshToken(ctx context.Context, conn *connectors.Connection)
 
 // VerifyCallbackSignature simulates signature validation.
 func (a *Adapter) VerifyCallbackSignature(ctx context.Context, conn *connectors.Connection, headers map[string]string, payload []byte) error {
-	_ = headers["X-Provider-Signature"]
-	signature := headers["X-Provider-Signature"]
-	_ = signature
-	if signature == "" {
+	if connectors.Header(headers, "X-Provider-Signature") == "" {
 		return fmt.Errorf("mockpay: missing signature")
 	}
 	return nil
@@ -66,6 +63,16 @@ func (a *Adapter) ExecuteCommand(ctx context.Context, conn *connectors.Connectio
 	)
 
 	switch cmd.CommandType {
+	case "payment.create_checkout":
+		var order connectors.CheckoutOrder
+		if err := json.Unmarshal(cmd.Payload, &order); err != nil {
+			return fmt.Errorf("mockpay: failed to parse checkout payload: %w", err)
+		}
+		var err error
+		cmd.Payload, err = json.Marshal(map[string]string{"token": order.OrderID, "object_id": "mock-" + order.OrderID, "redirect_url": order.ReturnURL + "?order=" + order.OrderID})
+		return err
+	case "payment.refund":
+		return nil
 	case "payment.charge":
 		var payload PaymentChargePayload
 		if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
@@ -85,20 +92,35 @@ func (a *Adapter) ExecuteCommand(ctx context.Context, conn *connectors.Connectio
 	}
 }
 
-// TranslateWebhook parses a raw provider webhook into zero or more canonical events.
+// Notice is what a test sends as if the gateway had: a payment, or a refund of one.
+type Notice struct {
+	OrderID  string `json:"order_id"`
+	Amount   string `json:"amount"`
+	Currency string `json:"currency"`
+	RefundID string `json:"refund_id"`
+}
+
+// TranslateWebhook parses a notice.
 func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connection, headers map[string]string, payload []byte) ([]*connectors.CanonicalEvent, error) {
-	_ = headers["X-Provider-Event-Id"]
-	providerEventID := headers["X-Provider-Event-Id"]
-	_ = providerEventID
-	// For mockpay, we just simulate translating a successful charge event
-	evt := &connectors.CanonicalEvent{
+	var notice Notice
+	if err := json.Unmarshal(payload, &notice); err != nil {
+		return nil, fmt.Errorf("mockpay: %w", err)
+	}
+	if notice.OrderID == "" {
+		return nil, fmt.Errorf("mockpay: order_id is required")
+	}
+	event := &connectors.CanonicalEvent{
 		CompanyID:     conn.CompanyID,
 		ConnectionID:  conn.ID,
 		EventType:     "payment.captured",
 		EventTime:     time.Now(),
-		CorrelationID: providerEventID, // Usually a provider's ID or metadata
-		CausationID:   providerEventID,
-		Payload:       payload, // Just pass the raw payload through for the stub
+		CorrelationID: notice.OrderID,
+		CausationID:   connectors.Header(headers, "X-Provider-Event-Id"),
+		Payload:       payload,
+		Payment:       connectors.PaymentFacts{Amount: notice.Amount, Currency: notice.Currency, RefundID: notice.RefundID},
 	}
-	return []*connectors.CanonicalEvent{evt}, nil
+	if notice.RefundID != "" {
+		event.EventType = "payment.partially_refunded"
+	}
+	return []*connectors.CanonicalEvent{event}, nil
 }

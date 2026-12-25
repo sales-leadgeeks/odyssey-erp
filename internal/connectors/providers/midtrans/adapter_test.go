@@ -259,7 +259,7 @@ func TestMidtransAdapter_ExecuteCommand_RefundAndLookup(t *testing.T) {
 		t.Fatalf("refund result = %#v", refundResult)
 	}
 
-	lookup, err := adapter.LookupPaymentStatus(context.Background(), conn, "inv-55")
+	lookup, err := adapter.LookupPaymentStatus(context.Background(), conn, connectors.PaymentReference{OrderID: "inv-55"})
 	if err != nil {
 		t.Fatalf("lookup failed: %v", err)
 	}

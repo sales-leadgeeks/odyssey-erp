@@ -1,0 +1,364 @@
+//go:build integration
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha512"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/stripe/stripe-go/v79/webhook"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
+	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
+	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/midtrans"
+	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/stripe"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/reversals"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/integration"
+	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/tax"
+)
+
+// gateways stands in for Stripe and Midtrans: it answers whatever the program sends out.
+type gateways struct {
+	t        *testing.T
+	down     bool
+	sessions map[string]map[string]any // Stripe checkout sessions by id
+	orders   map[string]map[string]any // Midtrans transactions by order
+	refunds  []url.Values              // that Stripe was asked for
+}
+
+func (g *gateways) RoundTrip(req *http.Request) (*http.Response, error) {
+	var body []byte
+	if req.Body != nil {
+		body, _ = io.ReadAll(req.Body)
+	}
+	form, _ := url.ParseQuery(string(body))
+	status, answer := http.StatusOK, map[string]any{}
+	id := req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:]
+	switch path := req.Method + " " + req.URL.Host + req.URL.Path; {
+	case g.down:
+		status, answer = http.StatusBadRequest, map[string]any{"error": map[string]any{"message": "try later"}}
+	case path == "GET api.stripe.com/v1/balance":
+		answer = map[string]any{"object": "balance"}
+	case path == "POST api.stripe.com/v1/checkout/sessions":
+		id = fmt.Sprintf("cs_test_%d", len(g.sessions)+1)
+		answer = map[string]any{"id": id, "object": "checkout.session", "url": "https://checkout.stripe.test/" + id, "status": "open", "payment_status": "unpaid",
+			"currency": form.Get("line_items[0][price_data][currency]"), "amount_total": json.Number(form.Get("line_items[0][price_data][unit_amount]")), "metadata": map[string]any{"odyssey_order_id": form.Get("metadata[odyssey_order_id]")}}
+		require.Contains(g.t, form.Get("success_url"), "/pay/done")
+		g.sessions[id] = answer
+	case strings.HasPrefix(path, "GET api.stripe.com/v1/checkout/sessions/"):
+		answer = g.sessions[id]
+	case path == "POST api.stripe.com/v1/refunds":
+		g.refunds = append(g.refunds, form)
+		answer = map[string]any{"id": "re_1", "object": "refund", "status": "pending"}
+	case strings.HasPrefix(path, "POST app.sandbox.midtrans.com/snap/v1/transactions"):
+		var order struct {
+			Details struct {
+				OrderID string `json:"order_id"`
+				Amount  int64  `json:"gross_amount"`
+			} `json:"transaction_details"`
+		}
+		require.NoError(g.t, json.Unmarshal(body, &order))
+		g.orders[order.Details.OrderID] = map[string]any{"order_id": order.Details.OrderID, "gross_amount": fmt.Sprintf("%d.00", order.Details.Amount)}
+		answer = map[string]any{"token": "snap", "redirect_url": "https://app.sandbox.midtrans.com/snap/v3/redirection/" + order.Details.OrderID}
+		status = http.StatusCreated
+	case strings.HasPrefix(path, "GET api.sandbox.midtrans.com/v2/"):
+		answer = g.orders[strings.Split(req.URL.Path, "/")[2]]
+		if answer == nil {
+			status, answer = http.StatusNotFound, map[string]any{"status_code": "404"}
+		}
+	default:
+		g.t.Errorf("unexpected request %s", path)
+	}
+	text, err := json.Marshal(answer)
+	return &http.Response{StatusCode: status, Status: http.StatusText(status), Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(text)), Request: req}, err
+}
+
+// TestCustomersPayOnline follows payments from the page of an invoice through the provider
+// and the worker into the books, and back.
+func TestCustomersPayOnline(t *testing.T) {
+	t.Setenv("APP_BASE_URL", "https://erp.example.test")
+	f := newHTTPSuiteFor(t, "full")
+	gate := &gateways{t: t, sessions: map[string]map[string]any{}, orders: map[string]map[string]any{}}
+	network := http.DefaultTransport
+	http.DefaultTransport = gate
+	t.Cleanup(func() { http.DefaultTransport = network })
+
+	company, customer, _ := f.company("A")
+	other, _, _ := f.company("B")
+	_, c := f.everything("clerk", company)
+	stranger, strange := f.everything("stranger", other)
+	f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT ur.role_id,p.id FROM user_roles ur, permissions p WHERE p.name='org.edit' AND ur.user_id IN ($1,(SELECT id FROM users WHERE email=$2)) ON CONFLICT DO NOTHING`, stranger, f.email("clerk"))
+	c = f.signIn("clerk")
+	system := f.user("system", company)
+	ledger := f.controlAccounts()
+	gain := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','REVENUE') RETURNING id`, "OG"+f.suffix[8:])
+	f.mapping("FX", "fx.realized.gain", gain)
+	f.mapping("FX", "fx.realized.loss", gain)
+	f.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD'`)
+	f.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',CURRENT_DATE,10000,'MANUAL')`)
+
+	// What the worker does, with the same parts.
+	quiet := slog.New(slog.DiscardHandler)
+	vault, err := shared.NewVault()
+	require.NoError(t, err)
+	options := connectors.ProviderOptions{Vault: vault, HTTPClient: &http.Client{Timeout: time.Second}}
+	registry := connectors.NewRegistry()
+	registry.Register("stripe", stripe.NewAdapter(quiet, options))
+	registry.Register("midtrans", midtrans.NewAdapter(quiet, vault, options))
+	store := connectors.NewRepository(f.pool)
+	hooks := integration.NewHooks(journals.NewService(journals.NewRepository(f.pool), nil, nil), periods.NewRepository(f.pool), mappings.NewRepository(f.pool))
+	taxes := tax.NewService(tax.NewRepository(f.pool), nil)
+	receivables := ar.NewService(ar.NewRepository(f.pool))
+	receivables.SetAccountingService(hooks)
+	receivables.SetFXResolver(fx.Resolver{Repo: fx.NewRepository(f.pool)})
+	reversal := reversals.NewService(f.pool, hooks, taxes)
+	dispatcher := outbox.NewDispatcher(f.pool, outbox.NewRepository(f.pool), quiet)
+	ar.RegisterOutboxHandlers(dispatcher, receivables, system, func(ctx context.Context, companyID, paymentID int64, day time.Time, reason string) error {
+		_, err := reversal.Reverse(ctx, reversals.Receivable, reversals.Input{CompanyID: companyID, UserID: system, PaymentID: paymentID, Day: day, Reason: reason, Refunded: true})
+		return err
+	}, quiet)
+	f.exec(`UPDATE outbox_events SET published_at=NOW() WHERE published_at IS NULL`) // of other tests
+	work := func() {
+		t.Helper()
+		require.NoError(t, connectors.NewOutboxWorker(store, registry, connectors.WithOutboxWorkerLogger(quiet)).ProcessPending(t.Context(), 100))
+		require.NoError(t, dispatcher.ProcessPending(t.Context(), 100))
+	}
+	lookUp := func() {
+		t.Helper()
+		f.exec(`UPDATE payment_intents SET updated_at=NOW()-INTERVAL '1 hour'`)
+		_, _ = connectors.NewPaymentReconciliationService(store, registry, quiet, nil, nil).Reconcile(t.Context())
+		work()
+	}
+
+	connect := func(client *sweepClient, provider, secret string) int64 {
+		client.tell("/settings/integrations", url.Values{"provider": {provider}, "name": {provider}, "secret": {secret}})
+		id := f.id(`SELECT MAX(id) FROM connector_connections WHERE provider=$1`, provider)
+		require.Equal(t, "disabled", f.text(`SELECT status FROM connector_connections WHERE id=$1`, id))
+		client.tell(fmt.Sprintf("/settings/integrations/%d/status", id), url.Values{"status": {"healthy"}})
+		require.Equal(t, "healthy", f.text(`SELECT status||COALESCE(last_error,'') FROM connector_connections WHERE id=$1`, id))
+		return id
+	}
+	cards := connect(c, "stripe", `{"api_key":"sk_test_`+strings.Repeat("x", 200)+`","webhook_secret":"whsec_suite"}`)
+	rupiah := connect(c, "midtrans", `{"server_key":"SB-Mid-server-suite"}`)
+	foreign := connect(strange, "midtrans", `{"server_key":"SB-Mid-server-other"}`)
+	page := c.do(http.MethodGet, "/settings/integrations", nil, nil).Body.String()
+	require.Contains(t, page, fmt.Sprintf("https://erp.example.test/webhooks/connectors/%d/%d", company, cards))
+
+	invoice := func(currency, total string) int64 {
+		id := f.id(`INSERT INTO ar_invoices(number,customer_id,currency,subtotal,total,status,due_at) VALUES('WEB-'||nextval('ar_invoices_id_seq')||$1,$2,$3,$4::numeric,$4::numeric,'DRAFT',NOW()) RETURNING id`, f.suffix, customer, currency, total)
+		c.do(http.MethodPost, fmt.Sprintf("/finance/ar/invoices/%d/post", id), nil, nil)
+		require.Equal(t, "POSTED", f.text(`SELECT status::text FROM ar_invoices WHERE id=$1`, id))
+		c.do(http.MethodGet, fmt.Sprintf("/finance/ar/invoices/%d", id), nil, nil)
+		return id
+	}
+	start := func(invoice, connection int64) (page, order string) {
+		path := fmt.Sprintf("/finance/ar/invoices/%d", invoice)
+		_, page = c.tell(path+"/pay-online", url.Values{"connection_id": {fmt.Sprint(connection)}})
+		return page, f.text(`SELECT COALESCE(MAX(provider_reference),'') FROM payment_intents WHERE id=(SELECT MAX(id) FROM payment_intents WHERE source_id=$1)`, invoice)
+	}
+	state := func(invoice int64) string {
+		return f.text(`SELECT i.status||' '||COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_invoice_id=i.id),0)::numeric(18,2) FROM ar_invoices i WHERE i.id=$1`, invoice)
+	}
+	intent := func(order string) string {
+		return f.text(`SELECT status FROM payment_intents WHERE provider_reference=$1`, order)
+	}
+	send := func(connection int64, header http.Header, body []byte) int {
+		req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("/webhooks/connectors/%d/%d", company, connection), bytes.NewReader(body))
+		require.NoError(t, err)
+		req.RemoteAddr = "192.0.2.7:1"
+		req.Header = header
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, req)
+		return w.Code
+	}
+	notices := 0
+	card := func(kind string, object map[string]any) int {
+		notices++
+		body, err := json.Marshal(map[string]any{"id": fmt.Sprintf("evt_%d_%s", notices, f.suffix), "object": "event", "api_version": "2020-08-27", "created": time.Now().Unix(), "type": kind, "data": map[string]any{"object": object}})
+		require.NoError(t, err)
+		now := time.Now()
+		header := http.Header{"Stripe-Signature": {fmt.Sprintf("t=%d,v1=%s", now.Unix(), hex.EncodeToString(webhook.ComputeSignature(now, body, "whsec_suite")))}}
+		code := send(cards, header, body)
+		require.Equal(t, code, send(cards, header, body), "sent twice")
+		return code
+	}
+	transfer := func(order, amount string, fields map[string]any) int {
+		notice := map[string]any{"order_id": order, "transaction_id": "tx-" + order, "status_code": "200", "gross_amount": amount, "currency": "IDR", "transaction_time": time.Now().In(time.FixedZone("WIB", 7*3600)).Format("2006-01-02 15:04:05")}
+		for k, v := range fields {
+			notice[k] = v
+		}
+		sum := sha512.Sum512([]byte(order + "200" + amount + "SB-Mid-server-suite"))
+		notice["signature_key"] = hex.EncodeToString(sum[:])
+		body, err := json.Marshal(notice)
+		require.NoError(t, err)
+		return send(rupiah, http.Header{}, body)
+	}
+
+	t.Run("by card, in dollars", func(t *testing.T) {
+		bill := invoice("USD", "12.50")
+		require.EqualValues(t, 125000, f.balance(ledger["AR"]))
+		page, order := start(bill, cards)
+		require.Contains(t, page, "The payment link is ready")
+		require.Contains(t, page, "https://checkout.stripe.test/cs_test_1")
+		_, again := start(bill, cards)
+		require.Equal(t, order, again, "a second click gives the same page")
+		require.Equal(t, "1250", fmt.Sprint(gate.sessions["cs_test_1"]["amount_total"]), "in cents")
+
+		// The customer is on the way: nothing is booked for a page that is only filled in.
+		paid := map[string]any{"id": "cs_test_1", "object": "checkout.session", "status": "complete", "payment_status": "unpaid", "payment_intent": "pi_1", "currency": "usd", "amount_total": 1250, "metadata": map[string]any{"odyssey_order_id": order}}
+		require.Equal(t, http.StatusAccepted, card("checkout.session.completed", paid))
+		work()
+		require.Equal(t, "POSTED 0.00", state(bill))
+		paid["payment_status"] = "paid"
+		require.Equal(t, http.StatusAccepted, card("checkout.session.async_payment_succeeded", paid))
+		require.Equal(t, http.StatusAccepted, card("charge.succeeded", map[string]any{"id": "ch_1", "object": "charge", "captured": true, "amount_captured": 1250, "currency": "usd", "payment_intent": "pi_1", "metadata": map[string]any{"odyssey_order_id": order}}))
+		work()
+		require.Equal(t, "PAID 12.50", state(bill))
+		require.EqualValues(t, 0, f.balance(ledger["AR"]))
+		require.EqualValues(t, 125000, f.balance(ledger["CASH"]))
+		require.Equal(t, "CAPTURED pi_1", f.text(`SELECT status||' '||provider_object_id FROM payment_intents WHERE provider_reference=$1`, order))
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM ar_payments WHERE number=$1 AND created_by=$2 AND base_amount=125000`, "PAY-ONL-"+order, system))
+
+		// The provider has the money, so it goes back through the provider.
+		booked := f.id(`SELECT id FROM ar_payments WHERE number=$1`, "PAY-ONL-"+order)
+		require.Contains(t, c.do(http.MethodPost, fmt.Sprintf("/finance/ar/payment-reversals/%d", booked), url.Values{"day": {time.Now().Format(time.DateOnly)}, "reason": {"x"}}, nil).Body.String(), "come back through it")
+
+		// Another account, a forged notice, and a sale of another shop with the same account.
+		require.Equal(t, http.StatusUnauthorized, send(cards, http.Header{"Stripe-Signature": {"t=1,v1=00"}}, []byte(`{}`)))
+		before := f.id(`SELECT COUNT(*) FROM outbox_events`)
+		require.Equal(t, http.StatusAccepted, card("charge.succeeded", map[string]any{"id": "ch_9", "object": "charge", "captured": true, "amount_captured": 1, "currency": "usd"}))
+		paid["metadata"] = map[string]any{"odyssey_order_id": fmt.Sprintf("inv-%d-guess", bill)}
+		require.Equal(t, http.StatusAccepted, card("checkout.session.completed", paid))
+		require.Equal(t, before, f.id(`SELECT COUNT(*) FROM outbox_events`), "nothing is booked for a payment that was not started here")
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM payment_reconciliation_issues WHERE connection_id=$1 AND issue_type='MISSING_LOCAL_INTENT' AND status='OPEN'`, cards))
+
+		// Part of the money goes back: a person decides what that means.
+		payment := f.id(`SELECT id FROM payment_intents WHERE provider_reference=$1`, order)
+		refund := func(client *sweepClient, form url.Values) (int, string) {
+			return client.tell(fmt.Sprintf("/finance/ar/invoices/%d/online-payments/%d/refund", bill, payment), form)
+		}
+		code, _ := refund(strange, url.Values{"reason": {"x"}})
+		require.Equal(t, http.StatusNotFound, code)
+		for text, form := range map[string]url.Values{"Give a reason": {}, "more than zero": {"reason": {"x"}, "amount": {"-1"}}, "more than what is left": {"reason": {"x"}, "amount": {"12.51"}}} {
+			_, page := refund(c, form)
+			require.Contains(t, page, text)
+		}
+		_, page = refund(c, url.Values{"reason": {"broken"}, "amount": {"2.50"}})
+		require.Contains(t, page, "Refund requested")
+		work()
+		require.Len(t, gate.refunds, 1)
+		require.Equal(t, "250 pi_1", gate.refunds[0].Get("amount")+" "+gate.refunds[0].Get("payment_intent"))
+		require.Equal(t, "PAID 12.50", state(bill), "asked for, not done")
+		money := func(id, amount string, key any) map[string]any {
+			return map[string]any{"id": id, "object": "refund", "status": "succeeded", "amount": json.Number(amount), "currency": "usd", "payment_intent": "pi_1", "metadata": key}
+		}
+		require.Equal(t, http.StatusAccepted, card("refund.updated", money("re_1", "250", map[string]any{"odyssey_order_id": order, "odyssey_refund_key": gate.refunds[0].Get("metadata[odyssey_refund_key]")})))
+		work()
+		require.Equal(t, "PARTIALLY_REFUNDED", intent(order))
+		require.Equal(t, "PAID 12.50", state(bill))
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM outbox_events WHERE event_type='payment.partially_refunded' AND aggregate_id=$1 AND published_at IS NULL AND last_error LIKE '%by hand%'`, payment))
+		_, page = refund(c, url.Values{"reason": {"x"}, "amount": {"10.01"}})
+		require.Contains(t, page, "more than what is left")
+
+		// The rest is given back on the pages of Stripe, which know nothing of our names.
+		require.Equal(t, http.StatusAccepted, card("refund.created", money("re_2", "1000", nil)))
+		work()
+		require.Equal(t, "REFUNDED", intent(order))
+		require.Equal(t, "POSTED 0.00", state(bill), "it is owed again")
+		require.EqualValues(t, 125000, f.balance(ledger["AR"]))
+		require.EqualValues(t, 0, f.balance(ledger["CASH"]))
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='payment_intent' AND action='refund' AND entity_id=$1 AND company_id=$2`, fmt.Sprint(payment), company))
+	})
+
+	t.Run("in rupiah, with notices in any order", func(t *testing.T) {
+		bill := invoice("IDR", "50000")
+		page, order := start(bill, rupiah)
+		require.Contains(t, page, "https://app.sandbox.midtrans.com/snap/v3/redirection/"+order)
+		require.Equal(t, http.StatusAccepted, transfer(order, "50000.00", map[string]any{"transaction_status": "capture", "fraud_status": "challenge"}))
+		work()
+		require.Equal(t, "POSTED 0.00", state(bill), "the fraud check has not accepted it")
+		require.Equal(t, http.StatusAccepted, transfer(order, "50000.00", map[string]any{"transaction_status": "expire"}))
+		require.Equal(t, http.StatusAccepted, transfer(order, "50000.00", map[string]any{"transaction_status": "settlement", "fraud_status": "accept"}))
+		require.Equal(t, http.StatusAccepted, transfer(order, "50000.00", map[string]any{"transaction_status": "pending"}))
+		work()
+		require.Equal(t, "SETTLED", intent(order))
+		require.Equal(t, "PAID 50000.00", state(bill))
+
+		// Here the news of the payment never came, only that of its refund.
+		bill = invoice("IDR", "70000")
+		_, order = start(bill, rupiah)
+		require.Equal(t, http.StatusAccepted, transfer(order, "70000.00", map[string]any{"transaction_status": "refund", "refund_amount": "70000.00", "refunds": []map[string]any{{"refund_key": "r1", "refund_amount": "30000.00", "reason": "a"}, {"refund_key": "r2", "refund_amount": "40000.00", "reason": "b"}}}))
+		work()
+		require.Equal(t, "REFUNDED", intent(order))
+		require.Equal(t, "POSTED 0.00", state(bill))
+		require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM ar_payments WHERE ar_invoice_id=$1`, bill), "the payment and its reversal")
+	})
+
+	t.Run("when something fails", func(t *testing.T) {
+		bill := invoice("IDR", "9000")
+		gate.down = true
+		page, order := start(bill, rupiah)
+		require.Contains(t, page, "refused or did not answer")
+		require.Equal(t, "CREATED", intent(order))
+		gate.down = false
+		_, order = start(bill, rupiah)
+
+		// The database refuses one of the rows: none of the others may stay, or the notice
+		// would count as known when it comes again.
+		f.exec(`ALTER TABLE outbox_events ADD CONSTRAINT suite_fails CHECK (event_type<>'payment.settled') NOT VALID`)
+		settled := map[string]any{"transaction_status": "settlement"}
+		require.Equal(t, http.StatusInternalServerError, transfer(order, "9000.00", settled))
+		require.Equal(t, "PENDING", intent(order))
+		f.exec(`ALTER TABLE outbox_events DROP CONSTRAINT suite_fails`)
+		require.Equal(t, http.StatusAccepted, transfer(order, "9000.00", settled))
+		work()
+		require.Equal(t, "PAID 9000.00", state(bill))
+
+		// A notice that never comes is found by asking.
+		bill = invoice("USD", "3.00")
+		_, order = start(bill, cards)
+		id := f.text(`SELECT provider_object_id FROM payment_intents WHERE provider_reference=$1`, order)
+		gate.sessions[id]["payment_status"], gate.sessions[id]["status"], gate.sessions[id]["payment_intent"] = "paid", "complete", "pi_3"
+		lookUp()
+		require.Equal(t, "PAID 3.00", state(bill))
+
+		// A disabled connection neither takes notices nor sends anything, until it is enabled.
+		bill = invoice("IDR", "4000")
+		_, order = start(bill, rupiah)
+		c.tell(fmt.Sprintf("/settings/integrations/%d/status", rupiah), url.Values{"status": {"disabled"}})
+		require.Equal(t, http.StatusServiceUnavailable, transfer(order, "4000.00", settled))
+		require.NotContains(t, c.do(http.MethodGet, fmt.Sprintf("/finance/ar/invoices/%d", bill), nil, nil).Body.String(), fmt.Sprintf(`<option value="%d">midtrans`, rupiah))
+		page, _ = start(bill, rupiah)
+		require.Contains(t, page, "This connection is disabled")
+		c.tell(fmt.Sprintf("/settings/integrations/%d/status", rupiah), url.Values{"status": {"healthy"}})
+		require.Equal(t, http.StatusAccepted, transfer(order, "4000.00", settled))
+		work()
+		require.Equal(t, "PAID 4000.00", state(bill))
+
+		// The connection of another company is not there.
+		bill = invoice("IDR", "1000")
+		page, _ = start(bill, foreign)
+		require.Contains(t, page, "the current company does not have")
+		require.Equal(t, http.StatusNotFound, strange.do(http.MethodPost, fmt.Sprintf("/finance/ar/invoices/%d/pay-online", bill), url.Values{"connection_id": {fmt.Sprint(foreign)}}, nil).Code)
+	})
+	require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/pay/done", nil, nil).Code)
+}

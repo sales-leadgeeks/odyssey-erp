@@ -209,14 +209,6 @@ type PaymentAllocationInput struct {
 	Amount      float64 `json:"amount"`
 }
 
-// InitiateOnlinePaymentInput for processing card charges via integrations like Stripe.
-type InitiateOnlinePaymentInput struct {
-	CompanyID    int64
-	InvoiceID    int64
-	ConnectionID int64
-	SourceToken  string
-}
-
 // ListARInvoicesRequest for filtering invoices.
 type ListARInvoicesRequest struct {
 	// CompanyID is the session company; only invoices whose customer belongs

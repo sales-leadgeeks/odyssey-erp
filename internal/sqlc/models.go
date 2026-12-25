@@ -4027,6 +4027,7 @@ type OutboxEvent struct {
 	PublishedAt      pgtype.Timestamptz `json:"published_at"`
 	PublishAttempts  int32              `json:"publish_attempts"`
 	LastError        pgtype.Text        `json:"last_error"`
+	NextAttemptAt    pgtype.Timestamptz `json:"next_attempt_at"`
 }
 
 type PaymentDispute struct {
@@ -4068,6 +4069,7 @@ type PaymentIntent struct {
 	CheckoutUrl       pgtype.Text        `json:"checkout_url"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	ProviderObjectID  pgtype.Text        `json:"provider_object_id"`
 }
 
 type PaymentIntentTransition struct {
@@ -6383,6 +6385,7 @@ type WebhookDelivery struct {
 	DeliveredAt    pgtype.Timestamptz `json:"delivered_at"`
 	DeadLetteredAt pgtype.Timestamptz `json:"dead_lettered_at"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	LastError      pgtype.Text        `json:"last_error"`
 }
 
 type WebhookSubscription struct {

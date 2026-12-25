@@ -64,7 +64,7 @@ func newCreditNoteCompanyEnv(t *testing.T) *cnCompanyEnv {
 	returns := &cnReturnFake{company: 1}
 	svc.SetReturnDeliveryService(returns)
 
-	h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), svc, templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{}, nil, nil)
+	h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), svc, templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{}, nil)
 	pdf := &pdfRendererFake{}
 	h.SetCreditNotePDFRenderer(pdf)
 

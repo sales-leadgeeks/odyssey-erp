@@ -144,7 +144,7 @@ func TestMidtransSandboxCertification(t *testing.T) {
 	if err := timeoutAdapter.ExecuteCommand(ctx, conn, timeoutCommand); err == nil {
 		t.Fatal("timeout checkout unexpectedly succeeded")
 	}
-	timeoutSnapshot, err := timeoutAdapter.LookupPaymentStatus(ctx, conn, "cert-timeout")
+	timeoutSnapshot, err := timeoutAdapter.LookupPaymentStatus(ctx, conn, connectors.PaymentReference{OrderID: "cert-timeout"})
 	if err != nil {
 		t.Fatalf("timeout lookup failed: %v", err)
 	}

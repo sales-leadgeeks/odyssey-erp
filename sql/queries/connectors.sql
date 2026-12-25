@@ -28,24 +28,27 @@ INSERT INTO connector_outbox_commands (
 ) RETURNING *;
 
 -- name: GetPendingOutboxCommands :many
-SELECT * FROM connector_outbox_commands
+-- Those of a disabled connection wait until it is enabled.
+SELECT * FROM connector_outbox_commands o
 WHERE state IN ('pending', 'processing')
   AND next_attempt <= NOW()
+  AND EXISTS (SELECT 1 FROM connector_connections c WHERE c.id = o.connection_id AND c.status <> 'disabled')
 ORDER BY next_attempt ASC
 LIMIT $1;
 
 -- name: ClaimOutboxCommand :one
 -- Claims one command for execution: CAS on state/next_attempt/attempts, bumps
 -- attempts and leases the row for 10 minutes so an overlapping sweep skips it.
-UPDATE connector_outbox_commands
+UPDATE connector_outbox_commands o
 SET state = 'processing',
     attempts = attempts + 1,
     next_attempt = NOW() + INTERVAL '10 minutes',
     updated_at = NOW()
-WHERE id = $1
+WHERE o.id = $1
   AND state IN ('pending', 'processing')
   AND next_attempt <= NOW()
   AND attempts < 5
+  AND EXISTS (SELECT 1 FROM connector_connections c WHERE c.id = o.connection_id AND c.status <> 'disabled')
 RETURNING *;
 
 -- name: DeadLetterExhaustedOutboxCommands :execrows

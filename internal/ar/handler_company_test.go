@@ -28,14 +28,20 @@ import (
 
 var arTestTemplates = sync.OnceValues(func() (*view.Engine, error) { return view.NewEngine() })
 
-// arCheckoutFake records CreateCheckoutIntent calls.
-type arCheckoutFake struct {
-	companies []int64
-}
+// arCheckoutFake records the companies for which payment pages are made.
+type arCheckoutFake struct{ companies []int64 }
 
-func (c *arCheckoutFake) CreateCheckoutIntent(_ context.Context, companyID, _ int64, _ string, _ int64, _ float64, _, _, _, _ string) (string, error) {
+func (c *arCheckoutFake) Ways(context.Context, int64) ([]PaymentWay, error) {
+	return []PaymentWay{{ID: 4, Name: "Gateway"}}, nil
+}
+func (c *arCheckoutFake) Of(context.Context, int64, int64) ([]OnlinePayment, error) { return nil, nil }
+func (c *arCheckoutFake) Start(_ context.Context, companyID, _ int64, _ *ARInvoiceWithDetails) (string, error) {
 	c.companies = append(c.companies, companyID)
 	return "https://checkout.example.test/session", nil
+}
+func (c *arCheckoutFake) Refund(_ context.Context, companyID, _, _, _ int64, _, _ string) error {
+	c.companies = append(c.companies, companyID)
+	return nil
 }
 
 // arDeliveryFake answers GetDeliveryOrderForInvoicing with a DELIVERED order
@@ -75,7 +81,8 @@ func newARCompanyEnv(t *testing.T) *arCompanyEnv {
 	delivery := &arDeliveryFake{}
 	svc.SetDeliveryService(delivery)
 	checkout := &arCheckoutFake{}
-	h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), svc, templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{}, nil, checkout)
+	h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), svc, templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{}, nil)
+	h.TakeOnlinePayments(checkout)
 
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
@@ -159,7 +166,8 @@ func TestARHandlersRefuseOtherCompanyInvoices(t *testing.T) {
 	t.Run("pay-online", func(t *testing.T) {
 		e := newARCompanyEnv(t)
 		rec, sess := e.do(t, http.MethodPost, "/finance/ar/invoices/3/pay-online", url.Values{"connection_id": {"4"}}, "7", "2")
-		requireErrorFlash(t, rec, sess)
+		require.Equal(t, http.StatusNotFound, rec.Code)
+		require.Nil(t, sess.PopFlash())
 		require.Empty(t, e.checkout.companies, "no checkout may be started for a foreign invoice")
 	})
 	t.Run("payment allocated to a foreign invoice", func(t *testing.T) {
@@ -193,7 +201,7 @@ func TestARHandlersActOnOwnCompanyInvoices(t *testing.T) {
 
 	rec, sess := e.do(t, http.MethodPost, "/finance/ar/invoices/2/pay-online", url.Values{"connection_id": {"4"}}, "7", "2")
 	require.Equal(t, http.StatusSeeOther, rec.Code)
-	require.Nil(t, sess.PopFlash())
+	require.Equal(t, "success", sess.PopFlash().Kind)
 	require.Equal(t, []int64{2}, e.checkout.companies, "the checkout runs for the session company")
 
 	rec, _ = e.do(t, http.MethodPost, "/finance/ar/payments", url.Values{"ar_invoice_id": {"2"}, "amount": {"20"}, "paid_at": {"2026-10-01"}, "method": {"transfer"}}, "7", "2")

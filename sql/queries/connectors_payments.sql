@@ -13,11 +13,12 @@ WHERE id = $1 AND company_id = $2;
 SELECT * FROM payment_intents
 WHERE company_id = $1 AND connection_id = $2 AND provider_reference = $3;
 
--- name: UpdatePaymentIntentStatus :one
-UPDATE payment_intents
-SET status = $2, provider_reference = $3, checkout_url = $4, updated_at = NOW()
-WHERE id = $1 AND company_id = $5 AND connection_id = $6
-RETURNING *;
+-- name: ListPaymentIntentsOfSource :many
+SELECT sqlc.embed(i), COALESCE((SELECT SUM(r.amount) FROM payment_refunds r WHERE r.payment_intent_id = i.id AND r.status <> 'FAILED'), 0)::numeric AS refunded
+FROM payment_intents i
+WHERE i.company_id = $1 AND i.source_type = $2 AND i.source_id = $3
+ORDER BY i.id DESC
+LIMIT 50;
 
 -- name: InsertPaymentIntentTransition :one
 INSERT INTO payment_intent_transitions (

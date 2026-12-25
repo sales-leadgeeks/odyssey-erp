@@ -8,12 +8,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 func (h *Handler) decryptSecret(encoded string) (string, error) {
@@ -54,88 +59,81 @@ func (h *Handler) Publish(ctx context.Context, companyID int64, eventType string
 	return err
 }
 
-// DeliverDue sends queued webhook deliveries and records retries/dead letters.
+// webhookTimeout is how long an address may take to answer.
+const webhookTimeout = 10 * time.Second
+
+// WebhookClient sends webhooks. Their addresses are entered by users of the API.
+func WebhookClient() *http.Client { return shared.PublicHTTPClient(webhookTimeout) }
+
+type delivery struct {
+	id               int64
+	eventID          uuid.UUID
+	payload          []byte
+	endpoint, secret string
+	attempts         int
+}
+
+// DeliverDue sends up to limit webhook deliveries that are due, and returns how many were
+// tried. What goes wrong with one of them is stored with it, and concerns no other.
 func (h *Handler) DeliverDue(ctx context.Context, client *http.Client, limit int) (int, error) {
-	if client == nil {
-		client = http.DefaultClient
-	}
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := h.pool.Query(ctx, `WITH claimed AS (
-		SELECT d.id FROM webhook_deliveries d
-		WHERE d.delivered_at IS NULL AND d.dead_lettered_at IS NULL
-		  AND COALESCE(d.next_attempt_at,NOW()) <= NOW()
-		ORDER BY d.id LIMIT $1 FOR UPDATE SKIP LOCKED
-	)
-	UPDATE webhook_deliveries d SET next_attempt_at=NOW()+INTERVAL '5 minutes'
-	FROM claimed c WHERE d.id=c.id
-	RETURNING d.id,d.event_id,d.payload,(SELECT s.endpoint FROM webhook_subscriptions s WHERE s.id=d.subscription_id),(SELECT s.secret_ciphertext FROM webhook_subscriptions s WHERE s.id=d.subscription_id),d.attempt_count`, limit)
+	for count := range limit {
+		var d delivery
+		// Leased while it is sent: longer than an address may take to answer.
+		err := h.pool.QueryRow(ctx, `UPDATE webhook_deliveries d SET next_attempt_at=NOW()+INTERVAL '5 minutes'
+			FROM webhook_subscriptions s
+			WHERE s.id=d.subscription_id AND d.id=(
+				SELECT id FROM webhook_deliveries
+				WHERE delivered_at IS NULL AND dead_lettered_at IS NULL AND COALESCE(next_attempt_at,NOW())<=NOW()
+				ORDER BY next_attempt_at NULLS FIRST, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+			RETURNING d.id,d.event_id,d.payload,s.endpoint,s.secret_ciphertext,d.attempt_count`).Scan(&d.id, &d.eventID, &d.payload, &d.endpoint, &d.secret, &d.attempts)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return count, nil
+		}
+		if err != nil {
+			return count, err
+		}
+		status, err := h.send(ctx, client, d)
+		if err == nil {
+			_, err = h.pool.Exec(ctx, `UPDATE webhook_deliveries SET attempt_count=attempt_count+1,response_status=$1,delivered_at=NOW(),last_error=NULL WHERE id=$2`, status, d.id)
+		} else {
+			attempt := d.attempts + 1
+			delay := time.Duration(1<<min(attempt, 6)) * time.Minute
+			_, err = h.pool.Exec(ctx, `UPDATE webhook_deliveries SET attempt_count=$1,response_status=NULLIF($2,0),last_error=LEFT($3,500),next_attempt_at=$4,
+				dead_lettered_at=CASE WHEN $1>=8 THEN NOW() END WHERE id=$5`, attempt, status, err.Error(), time.Now().Add(delay), d.id)
+		}
+		if err != nil {
+			return count, err
+		}
+	}
+	return limit, nil
+}
+
+// send makes one request. Anything but an answer of the 200s is an error.
+func (h *Handler) send(ctx context.Context, client *http.Client, d delivery) (int, error) {
+	secret, err := h.decryptSecret(d.secret)
+	if err != nil {
+		return 0, fmt.Errorf("api: webhook secret: %w", err)
+	}
+	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.endpoint, bytes.NewReader(d.payload))
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
-	type delivery struct {
-		id               int64
-		eventID          uuid.UUID
-		payload          []byte
-		endpoint, secret string
-		attempts         int
-	}
-	items := []delivery{}
-	for rows.Next() {
-		var d delivery
-		if err := rows.Scan(&d.id, &d.eventID, &d.payload, &d.endpoint, &d.secret, &d.attempts); err != nil {
-			return 0, err
-		}
-		items = append(items, d)
-	}
-	if err := rows.Err(); err != nil {
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Odyssey-Event-ID", d.eventID.String())
+	req.Header.Set("X-Odyssey-Timestamp", timestamp)
+	req.Header.Set("X-Odyssey-Signature", SignWebhook(secret, d.payload, timestamp))
+	resp, err := client.Do(req)
+	if err != nil {
 		return 0, err
 	}
-	count := 0
-	for _, d := range items {
-		secret, err := h.decryptSecret(d.secret)
-		if err != nil {
-			return count, err
-		}
-		timestamp := fmt.Sprintf("%d", time.Now().Unix())
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.endpoint, bytes.NewReader(d.payload))
-		if err != nil {
-			return count, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Odyssey-Event-ID", d.eventID.String())
-		req.Header.Set("X-Odyssey-Timestamp", timestamp)
-		req.Header.Set("X-Odyssey-Signature", SignWebhook(secret, d.payload, timestamp))
-		resp, err := client.Do(req)
-		status := 0
-		if err == nil {
-			status = resp.StatusCode
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-		}
-		if err == nil && status >= 200 && status < 300 {
-			_, err = h.pool.Exec(ctx, `UPDATE webhook_deliveries SET attempt_count=attempt_count+1,response_status=$1,delivered_at=NOW() WHERE id=$2`, status, d.id)
-		} else {
-			attempt := d.attempts + 1
-			if attempt >= 8 {
-				_, err = h.pool.Exec(ctx, `UPDATE webhook_deliveries SET attempt_count=$1,response_status=$2,dead_lettered_at=NOW() WHERE id=$3`, attempt, status, d.id)
-			} else {
-				delay := time.Duration(1<<minInt(attempt, 6)) * time.Minute
-				_, err = h.pool.Exec(ctx, `UPDATE webhook_deliveries SET attempt_count=$1,response_status=$2,next_attempt_at=$3 WHERE id=$4`, attempt, status, time.Now().Add(delay), d.id)
-			}
-		}
-		if err != nil {
-			return count, err
-		}
-		count++
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.CopyN(io.Discard, resp.Body, 64<<10) // enough to use the connection again
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return resp.StatusCode, fmt.Errorf("api: webhook answered %s", resp.Status)
 	}
-	return count, nil
-}
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
+	return resp.StatusCode, nil
 }

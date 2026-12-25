@@ -208,6 +208,7 @@ var publicRoutes = map[string]string{
 	"GET /":                           "sends anonymous visitors to the landing page",
 	"GET /welcome":                    "landing page",
 	"GET /healthz":                    "liveness probe",
+	"GET /pay/done":                   "where customers land who have paid",
 	"GET /legal":                      "published documents",
 	"GET /legal/privacy":              "published documents",
 	"GET /legal/terms":                "published documents",

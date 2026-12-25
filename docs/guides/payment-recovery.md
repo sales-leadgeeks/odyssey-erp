@@ -13,9 +13,9 @@ The worker registers two scheduled tasks:
 | `payments:reconcile` | every 5 minutes | Checks up to 100 stale payment intents through a provider status API |
 | `connectors:dead_letter_audit` | every 5 minutes | Audits up to 100 unreplayed connector dead letters |
 
-Reconciliation considers intents older than two minutes in `CREATED`, `PENDING`,
+Reconciliation considers intents of the last 180 days that were not looked at for two minutes, in `CREATED`, `PENDING`,
 `AUTHORIZED`, `CAPTURED`, `SETTLED`, or `PARTIALLY_REFUNDED`. A provider lookup is
-passed through the same monotonic reducer as a webhook, so duplicate and
+passed through the same monotonic reducer as a webhook, and books what it finds. Duplicate and
 out-of-order results are safe to acknowledge and cannot reopen a terminal payment.
 
 Run the worker and web application from the same release commit. Apply migration

@@ -123,6 +123,50 @@
             </div>
         </section>
 
+        {{ with .Data.Online }}
+        <section class="card mt-6" aria-labelledby="online-title">
+            <div class="card__header"><h2 class="text-lg font-semibold" id="online-title">Pembayaran online / Online payments</h2></div>
+            {{ if .Ways }}
+            <form method="post" action="/finance/ar/invoices/{{ $inv.ID }}/pay-online" class="card__body p-6 filter-bar">
+                <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                <div class="form-group">
+                    <label class="form-label" for="connection_id">Penyedia / Provider</label>
+                    <select class="form-select" id="connection_id" name="connection_id" required>{{ range .Ways }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
+                </div>
+                <button type="submit" class="btn btn--primary">Buat tautan pembayaran / Create payment link</button>
+            </form>
+            {{ end }}
+            {{ if .Payments }}
+            <div class="table-wrap">
+                <table class="table" aria-labelledby="online-title">
+                    <thead><tr><th scope="col">Dimulai / Started</th><th scope="col">Referensi / Reference</th><th scope="col">Status</th><th scope="col" class="numeric-right">Jumlah / Amount</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                    <tbody>
+                        {{ range .Payments }}
+                        <tr>
+                            <td>{{ formatDate .StartedAt }}</td>
+                            <td><code>{{ .Reference }}</code></td>
+                            <td>{{ template "partials/ui/status_badge.html" .Status }}</td>
+                            <td class="numeric-right">{{ formatCurrency .Currency .Amount }}{{ if .Refunded }}<br><small class="text-muted"><span>Dikembalikan / Refunded</span> <span>{{ formatCurrency .Currency .Refunded }}</span></small>{{ end }}</td>
+                            <td>
+                                {{ if .URL }}<a class="btn btn--secondary btn--sm" href="{{ .URL }}" rel="noopener noreferrer" target="_blank">Buka halaman pembayaran / Open payment page</a>{{ end }}
+                                {{ if .Refundable }}
+                                <form method="post" action="/finance/ar/invoices/{{ $inv.ID }}/online-payments/{{ .ID }}/refund" class="inline-form" data-confirm="Kembalikan dana ke pelanggan? / Give the money back to the customer?">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                    <input class="form-input" name="amount" inputmode="decimal" aria-label="Jumlah, kosongkan untuk semuanya / Amount, leave empty for all of it" placeholder="Semua / All">
+                                    <input class="form-input" name="reason" required maxlength="200" aria-label="Alasan / Reason" placeholder="Alasan / Reason">
+                                    <button type="submit" class="btn btn--danger btn--sm">Kembalikan dana / Refund</button>
+                                </form>
+                                {{ end }}
+                            </td>
+                        </tr>
+                        {{ end }}
+                    </tbody>
+                </table>
+            </div>
+            {{ end }}
+        </section>
+        {{ end }}
+
         <section class="card mt-6">
             <div class="card__header"><h2 class="text-lg font-semibold">Payments</h2></div>
             <div class="table-wrap">

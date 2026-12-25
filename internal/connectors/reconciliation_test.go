@@ -86,7 +86,7 @@ func (f *reconciliationAdapterFake) ExecuteCommand(context.Context, *connectors.
 func (f *reconciliationAdapterFake) TranslateWebhook(context.Context, *connectors.Connection, map[string]string, []byte) ([]*connectors.CanonicalEvent, error) {
 	return nil, nil
 }
-func (f *reconciliationAdapterFake) LookupPaymentStatus(context.Context, *connectors.Connection, string) (connectors.PaymentStatusSnapshot, error) {
+func (f *reconciliationAdapterFake) LookupPaymentStatus(context.Context, *connectors.Connection, connectors.PaymentReference) (connectors.PaymentStatusSnapshot, error) {
 	return f.snapshot, f.err
 }
 

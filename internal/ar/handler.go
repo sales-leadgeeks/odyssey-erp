@@ -3,7 +3,6 @@ package ar
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -31,16 +30,15 @@ type Handler struct {
 	documents     DocumentSender
 	creditNotePDF CreditNotePDFRenderer
 	notifications *notifications.Dispatcher
-	checkouts     CheckoutService
+	online        OnlinePayments
 	reversals     bool
 }
 
+// TakeOnlinePayments lets customers pay invoices with a provider.
+func (h *Handler) TakeOnlinePayments(online OnlinePayments) { h.online = online }
+
 // OfferReversals lets the list of payments lead to the page that takes one back.
 func (h *Handler) OfferReversals() { h.reversals = true }
-
-type CheckoutService interface {
-	CreateCheckoutIntent(ctx context.Context, companyID, connectionID int64, sourceType string, sourceID int64, amount float64, currency, customerName, customerEmail, orderID string) (string, error)
-}
 
 func (h *Handler) SetNotificationDispatcher(dispatcher *notifications.Dispatcher) {
 	h.notifications = dispatcher
@@ -53,8 +51,8 @@ type DocumentSender interface {
 }
 
 // NewHandler builds Handler instance.
-func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager, sessions *shared.SessionManager, rbac rbac.Middleware, documents DocumentSender, checkouts CheckoutService) *Handler {
-	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac, documents: documents, checkouts: checkouts}
+func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager, sessions *shared.SessionManager, rbac rbac.Middleware, documents DocumentSender) *Handler {
+	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac, documents: documents}
 }
 
 // MountRoutes registers AR routes.
@@ -97,6 +95,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/invoices/{id}/void", h.voidInvoice)
 		r.Post("/invoices/{id}/email", h.emailInvoice)
 		r.Post("/invoices/{id}/pay-online", h.initiateOnlinePayment)
+		// Money leaves with a refund.
+		r.With(h.rbac.RequireAll(shared.PermFinanceAPPayment)).Post("/invoices/{id}/online-payments/{paymentID}/refund", h.refundOnlinePayment)
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAll(shared.PermFinanceARCreditNotePost))
@@ -168,7 +168,7 @@ func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.render(w, r, "pages/ar/ar_invoice_detail.html", map[string]any{
-		"Invoice": invoice,
+		"Invoice": invoice, "Online": h.onlineData(r.Context(), ident.CompanyID, invoice),
 	}, http.StatusOK)
 }
 
@@ -547,69 +547,4 @@ func identity(r *http.Request) (shared.RequestIdentity, bool) {
 // unauthorized answers a request without a session user and active company.
 func unauthorized(w http.ResponseWriter) {
 	shared.WriteHTTPError(w, http.StatusUnauthorized, "")
-}
-
-// initiateOnlinePayment handles form submission to initiate a gateway charge.
-func (h *Handler) initiateOnlinePayment(w http.ResponseWriter, r *http.Request) {
-	ident, ok := identity(r)
-	if !ok {
-		unauthorized(w)
-		return
-	}
-	invoiceID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		h.logger.Warn("invalid invoice ID", slog.Any("error", err))
-		http.Redirect(w, r, "/finance/ar/invoices", http.StatusSeeOther)
-		return
-	}
-
-	if err := r.ParseForm(); err != nil {
-		h.logger.Warn("parse form", slog.Any("error", err))
-		http.Redirect(w, r, fmt.Sprintf("/finance/ar/invoices/%d", invoiceID), http.StatusSeeOther)
-		return
-	}
-
-	connectionID, err := strconv.ParseInt(r.FormValue("connection_id"), 10, 64)
-	if err != nil || connectionID == 0 {
-		h.redirectWithFlash(w, r, fmt.Sprintf("/finance/ar/invoices/%d", invoiceID), "error", "Invalid or missing connection ID")
-		return
-	}
-
-	invoice, err := h.service.GetARInvoiceWithDetails(r.Context(), ident.CompanyID, invoiceID)
-	if err != nil || invoice == nil {
-		h.redirectWithFlash(w, r, fmt.Sprintf("/finance/ar/invoices/%d", invoiceID), "error", "Invoice not found")
-		return
-	}
-
-	if invoice.Balance <= 0 {
-		h.redirectWithFlash(w, r, fmt.Sprintf("/finance/ar/invoices/%d", invoiceID), "error", "Invoice is already paid")
-		return
-	}
-
-	if h.checkouts == nil {
-		h.redirectWithFlash(w, r, fmt.Sprintf("/finance/ar/invoices/%d", invoiceID), "error", "Checkout service is not configured")
-		return
-	}
-
-	checkoutURL, err := h.checkouts.CreateCheckoutIntent(
-		r.Context(),
-		ident.CompanyID,
-		connectionID,
-		"ar_invoice",
-		invoiceID,
-		invoice.Balance,
-		invoice.Currency,
-		invoice.CustomerName,
-		"", // We don't have customer email in invoice easily, passing blank for now
-		fmt.Sprintf("inv-%d-%d", invoiceID, time.Now().Unix()),
-	)
-
-	if err != nil {
-		h.logger.Error("initiate online payment failed", slog.Any("error", err))
-		h.redirectWithFlash(w, r, fmt.Sprintf("/finance/ar/invoices/%d", invoiceID), "error", shared.UserSafeMessage(err))
-		return
-	}
-
-	// Redirect to the external checkout URL
-	http.Redirect(w, r, checkoutURL, http.StatusSeeOther)
 }

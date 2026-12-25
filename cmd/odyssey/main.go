@@ -519,15 +519,17 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	} else {
 		logger.Info("treasury live execution disabled by release profile", slog.String("release_profile", cfg.ReleaseProfile))
 	}
-	connectorsProcessor := connectors.NewInboxProcessor(connectorsRepo, connectorsRegistry, outboxRepo, logger)
+	connectorsProcessor := connectors.NewInboxProcessor(connectorsRepo, connectorsRegistry, logger)
 	connectorsHandler := connectors.NewWebhookHandler(connectorsProcessor)
 
 	connectorsService := connectors.NewService(connectorsRepo, vault, connectorsRegistry)
+	connectorsService.SetReturnURL(paymentDonePage(cfg.AppBaseURL))
 	connectorsAdminHandler := connectors.NewAdminHandler(connectorsService, logger, templates, csrfManager, rbacMiddleware)
+	connectorsAdminHandler.SetPublicURL(cfg.AppBaseURL)
 
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)
-	notificationDispatcher := notifications.NewDispatcher(notificationService, notificationRepo, notificationEmailQueue{client: jobClient}, messagingAdapter{svc: connectorsService})
+	notificationDispatcher := notifications.NewDispatcher(notificationService, notificationRepo, notificationEmailQueue{client: jobClient}, connectorsService)
 	notificationHandler := notifications.NewHandler(notificationService)
 	approvalRepo := approvalengine.NewRepository(dbpool)
 	approvalRepo.SetAccess(cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile))
@@ -582,7 +584,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	arService.SetFXResolver(rates)
 
 	documentSender := docmail.NewSender(dbpool, jobClient.AsynqClient())
-	arHandler := ar.NewHandler(logger, arService, templates, csrfManager, sessionManager, rbacMiddleware, documentSender, checkoutAdapter{svc: connectorsService})
+	arHandler := ar.NewHandler(logger, arService, templates, csrfManager, sessionManager, rbacMiddleware, documentSender)
+	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile == app.ReleaseProfileFull {
+		arHandler.TakeOnlinePayments(onlinePayments{svc: connectorsService})
+	}
 	arHandler.SetNotificationDispatcher(notificationDispatcher)
 
 	apRepo := ap.NewRepository(dbpool)
@@ -911,37 +916,6 @@ func (o opsAdapter) Status(ctx context.Context, date time.Time) ([]fxcli.FXRateS
 		result[i] = fxcli.FXRateStatus{BaseCurrency: row.BaseCurrency, QuoteCurrency: row.QuoteCurrency, Source: row.Source, Status: row.Status, Rate: row.Rate, RateDate: row.RateDate}
 	}
 	return result, nil
-}
-
-type checkoutAdapter struct {
-	svc *connectors.Service
-}
-
-func (c checkoutAdapter) CreateCheckoutIntent(ctx context.Context, companyID, connectionID int64, sourceType string, sourceID int64, amount float64, currency, customerName, customerEmail, orderID string) (string, error) {
-	res, err := c.svc.CreateCheckoutIntent(ctx, connectors.CreateCheckoutIntentRequest{
-		CompanyID:     companyID,
-		ConnectionID:  connectionID,
-		SourceType:    sourceType,
-		SourceID:      sourceID,
-		Amount:        amount,
-		Currency:      currency,
-		CustomerName:  customerName,
-		CustomerEmail: customerEmail,
-		OrderID:       orderID,
-	})
-	if err != nil {
-		return "", err
-	}
-	return res.RedirectURL, nil
-}
-
-type messagingAdapter struct {
-	svc *connectors.Service
-}
-
-func (m messagingAdapter) EnqueueMessage(ctx context.Context, msg notifications.OutboundMessage) error {
-	// We'll assume CompanyID = 1 for system notifications.
-	return m.svc.EnqueueMessage(ctx, 1, msg.Channel, msg.To, msg.Content, msg.CorrelationID)
 }
 
 // openDocumentStorage opens the documents storage. It must stay

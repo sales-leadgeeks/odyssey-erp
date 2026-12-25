@@ -2,7 +2,6 @@ package connectors
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -208,7 +207,7 @@ func (s *PaymentReconciliationService) Reconcile(ctx context.Context) (PaymentRe
 			continue
 		}
 
-		snapshot, err := lookup.LookupPaymentStatus(ctx, &candidate.Connection, candidate.Intent.ProviderReference)
+		snapshot, err := lookup.LookupPaymentStatus(ctx, &candidate.Connection, PaymentReference{OrderID: candidate.Intent.ProviderReference, ObjectID: candidate.Intent.ProviderObjectID})
 		if err != nil {
 			report.Errors++
 			report.Unmatched++
@@ -240,20 +239,17 @@ func (s *PaymentReconciliationService) Reconcile(ctx context.Context) (PaymentRe
 			continue
 		}
 
-		eventID := "status-" + providerReference + "-" + snapshot.EventType
-		var rawPayload []byte
-		if strings.EqualFold(snapshot.EventType, "payment.refunded") || strings.EqualFold(snapshot.EventType, "payment.partially_refunded") {
-			rawPayload, _ = json.Marshal(struct {
-				RefundKey    string `json:"refund_key,omitempty"`
-				RefundAmount string `json:"refund_amount,omitempty"`
-				Reason       string `json:"reason,omitempty"`
-			}{RefundKey: snapshot.RefundKey, RefundAmount: snapshot.RefundAmount, Reason: snapshot.RefundReason})
+		// Nothing new is the answer only if nothing of it is.
+		var transition PaymentTransitionResult
+		for _, event := range snapshot.events(candidate.Intent.CompanyID, candidate.Intent.ConnectionID, providerReference) {
+			var result PaymentTransitionResult
+			if result, err = s.store.ApplyPaymentIntentEvent(ctx, event); err != nil {
+				break
+			}
+			if result.Applied || !transition.Applied {
+				transition = result
+			}
 		}
-		transition, err := s.store.ApplyPaymentIntentEvent(ctx, PaymentIntentEventInput{
-			CompanyID: candidate.Intent.CompanyID, ConnectionID: candidate.Intent.ConnectionID,
-			ProviderReference: providerReference, EventType: snapshot.EventType,
-			ProviderEventID: eventID, OccurredAt: snapshot.OccurredAt, RawPayload: rawPayload,
-		})
 		if err != nil {
 			report.Errors++
 			issueType := PaymentIssueStateMismatch

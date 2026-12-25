@@ -6,9 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -42,9 +47,11 @@ type PaymentIntent struct {
 	SourceType        string
 	SourceID          int64
 	Amount            float64
+	Refunded          float64
 	Currency          string
 	Status            PaymentStatus
 	ProviderReference string
+	ProviderObjectID  string // what the provider calls it
 	CheckoutURL       string
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
@@ -58,6 +65,7 @@ type PaymentIntentEventInput struct {
 	ProviderEventID   string
 	OccurredAt        time.Time
 	RawPayload        []byte
+	Payment           PaymentFacts
 }
 
 // PaymentIntentRepository is optional so existing connector administration
@@ -65,18 +73,21 @@ type PaymentIntentEventInput struct {
 // lifecycle updates and timeout recovery.
 type PaymentIntentRepository interface {
 	GetPaymentIntentByProviderReference(ctx context.Context, companyID, connectionID int64, providerReference string) (PaymentIntent, error)
-	UpdatePaymentIntentCheckout(ctx context.Context, companyID, connectionID, intentID int64, status, providerReference, checkoutURL string) error
+	// PaymentsOf lists the payments that were started for a document, newest first.
+	PaymentsOf(ctx context.Context, companyID int64, sourceType string, sourceID int64) ([]PaymentIntent, error)
+	// SetCheckout stores where the customer pays. A payment that has already arrived keeps
+	// its state.
+	SetCheckout(ctx context.Context, companyID, intentID int64, objectID, checkoutURL string) error
 	ApplyPaymentIntentEvent(ctx context.Context, input PaymentIntentEventInput) (PaymentTransitionResult, error)
 }
 
-// PaymentRefundRequest describes a durable refund command. A zero amount
-// means full refund; a positive amount requests a partial refund.
+// PaymentRefundRequest describes a durable refund command. Without an amount, such as
+// "1250.50", everything that is left of the payment goes back.
 type PaymentRefundRequest struct {
 	CompanyID       int64
-	ConnectionID    int64
 	PaymentIntentID int64
-	Amount          float64
-	Currency        string
+	ActorID         int64
+	Amount          string
 	Reason          string
 	RefundKey       string
 }
@@ -111,16 +122,6 @@ type InboxEventInput struct {
 	RawPayload      []byte
 }
 
-type CanonicalEventInput struct {
-	CompanyID     int64
-	ConnectionID  int64
-	EventType     string
-	EventTime     time.Time
-	CorrelationID string
-	CausationID   string
-	Payload       []byte
-}
-
 type OutboxCommandStateUpdate struct {
 	ID          int64
 	State       string
@@ -130,8 +131,8 @@ type OutboxCommandStateUpdate struct {
 type InboxRepository interface {
 	GetConnection(ctx context.Context, companyID, connectionID int64) (Connection, error)
 	InsertInboxEvent(ctx context.Context, input InboxEventInput) (InboxEvent, error)
-	InsertCanonicalEvent(ctx context.Context, input CanonicalEventInput) (int64, error)
-	MarkInboxEventProcessed(ctx context.Context, id int64) error
+	// ApplyWebhook does what a stored callback means, all of it or nothing, and once.
+	ApplyWebhook(ctx context.Context, inbox InboxEvent, events []*CanonicalEvent) error
 }
 
 type OutboxRepository interface {
@@ -167,17 +168,21 @@ type Repository interface {
 	ListConnections(ctx context.Context, companyID int64) ([]Connection, error)
 	CreateConnection(ctx context.Context, input ConnectionCreateInput) (Connection, error)
 	GetConnection(ctx context.Context, companyID, connectionID int64) (Connection, error)
-	UpdateConnectionStatus(ctx context.Context, companyID, connectionID int64, status string) (Connection, error)
+	UpdateConnectionStatus(ctx context.Context, companyID, connectionID int64, status ConnectionStatus, problem string) (Connection, error)
 	CreatePaymentIntent(ctx context.Context, input PaymentIntentInput) (int64, error)
 	EnqueueOutboxCommand(ctx context.Context, input OutboxEnqueueInput) (int64, error)
 }
 
 // Service provides administration and management methods for external connections.
 type Service struct {
-	repo     Repository
-	vault    *shared.Vault
-	registry *DefaultRegistry
+	repo      Repository
+	vault     *shared.Vault
+	registry  *DefaultRegistry
+	returnURL string
 }
+
+// SetReturnURL is the page that customers see after they have paid.
+func (s *Service) SetReturnURL(url string) { s.returnURL = url }
 
 // NewService creates a new connectors management service.
 func NewService(repo Repository, vault *shared.Vault, registry *DefaultRegistry) *Service {
@@ -201,6 +206,22 @@ var ErrUnknownProvider = errors.New("connectors: unknown provider")
 // ErrProviderDisabled is returned when a connection names a catalog provider
 // that is deliberately not creatable yet (for example oidc).
 var ErrProviderDisabled = errors.New("connectors: provider not available")
+
+// ErrProviderFailed is returned when a provider refuses what it was asked for, or does not
+// answer.
+var ErrProviderFailed = errors.New("connectors: the provider did not do it")
+
+func init() {
+	for err, message := range map[error]string{
+		ErrProviderFailed:     "Penyedia menolak atau tidak menjawab; periksa koneksinya di Integrasi / The provider refused or did not answer; check the connection under Integrations",
+		ErrConnectionNotFound: "Koneksi ini tidak ditemukan / This connection was not found",
+		ErrConnectionDisabled: "Koneksi ini dinonaktifkan / This connection is disabled",
+		ErrRefundTooLarge:     "Jumlah ini lebih besar dari sisa pembayarannya / This is more than what is left of the payment",
+		errWholeRupiah:        "Penyedia hanya menerima rupiah bulat / The provider only takes whole rupiah",
+	} {
+		shared.RegisterUserSafeMessage(err, message)
+	}
+}
 
 // ProviderRegistered reports whether an adapter is registered under key.
 func (s *Service) ProviderRegistered(key string) bool {
@@ -239,9 +260,77 @@ func (s *Service) CreateConnection(ctx context.Context, params CreateConnectionP
 	})
 }
 
-// UpdateConnectionStatus updates the status of an existing connection.
+// healthTimeout is how long a provider may take to answer when a connection is enabled.
+const healthTimeout = 20 * time.Second
+
+// UpdateConnectionStatus disables a connection, or enables it with what its provider says
+// about the credentials: healthy, or something to do with the reason in LastError.
 func (s *Service) UpdateConnectionStatus(ctx context.Context, companyID int64, connectionID int64, status string) (Connection, error) {
-	return s.repo.UpdateConnectionStatus(ctx, companyID, connectionID, status)
+	if ConnectionStatus(status) == StatusDisabled {
+		return s.repo.UpdateConnectionStatus(ctx, companyID, connectionID, StatusDisabled, "")
+	}
+	conn, err := s.repo.GetConnection(ctx, companyID, connectionID)
+	if err != nil {
+		return Connection{}, err
+	}
+	if ProviderDisabled(conn.Provider) {
+		return Connection{}, fmt.Errorf("%w: %q", ErrProviderDisabled, conn.Provider)
+	}
+	adapter, err := s.registry.GetAdapter(conn.Provider)
+	if err != nil {
+		return Connection{}, fmt.Errorf("%w: %w", ErrUnknownProvider, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
+	defer cancel()
+	health, problem := StatusActionRequired, ""
+	err = adapter.ValidateConnection(ctx, &conn)
+	if err == nil {
+		health, err = adapter.CheckHealth(ctx, &conn)
+	}
+	if err != nil {
+		if problem = err.Error(); health == "" || health == StatusHealthy {
+			health = StatusActionRequired
+		}
+	}
+	return s.repo.UpdateConnectionStatus(context.WithoutCancel(ctx), companyID, connectionID, health, problem)
+}
+
+// connection returns a connection that may be used, and its adapter.
+func (s *Service) connection(ctx context.Context, companyID, connectionID int64) (Connection, ProviderAdapter, error) {
+	conn, err := s.repo.GetConnection(ctx, companyID, connectionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Connection{}, nil, ErrConnectionNotFound
+	}
+	if err != nil {
+		return Connection{}, nil, err
+	}
+	if conn.Status == StatusDisabled {
+		return Connection{}, nil, ErrConnectionDisabled
+	}
+	adapter, err := s.registry.GetAdapter(conn.Provider)
+	return conn, adapter, err
+}
+
+// enabled returns the first connection of a company to a provider that is not disabled.
+func (s *Service) enabled(ctx context.Context, companyID int64, provider string) (int64, error) {
+	connections, err := s.repo.ListConnections(ctx, companyID)
+	if err != nil {
+		return 0, fmt.Errorf("list connections: %w", err)
+	}
+	disabled := false
+	for _, c := range connections {
+		if c.Provider != provider {
+			continue
+		}
+		if c.Status != StatusDisabled {
+			return c.ID, nil
+		}
+		disabled = true
+	}
+	if disabled {
+		return 0, fmt.Errorf("%w: %q", ErrConnectionDisabled, provider)
+	}
+	return 0, fmt.Errorf("connectors: no connection found for provider %q", provider)
 }
 
 // CreateConnectionParams represents the input to create a new connection.
@@ -263,6 +352,7 @@ type CreateCheckoutIntentRequest struct {
 	Currency      string
 	CustomerName  string
 	CustomerEmail string
+	Description   string
 	OrderID       string
 }
 
@@ -279,102 +369,113 @@ type RecoverCheckoutIntentResult struct {
 	Applied         bool
 }
 
-// CreateCheckoutIntent directly invokes the provider to generate a checkout link and records a Payment Intent.
+// CheckoutOrder is the payload of the command payment.create_checkout. Value is an amount
+// such as "1250.50"; GrossAmount is the same in whole rupiah, for providers that want that.
+type CheckoutOrder struct {
+	OrderID       string `json:"order_id"`
+	Value         string `json:"value"`
+	GrossAmount   int64  `json:"gross_amount,omitempty"`
+	Currency      string `json:"currency"`
+	CustomerName  string `json:"customer_name"`
+	CustomerEmail string `json:"customer_email"`
+	Description   string `json:"description,omitempty"`
+	ReturnURL     string `json:"return_url,omitempty"`
+}
+
+// checkoutLife is how long a link that a customer has is offered again rather than another
+// one: no provider keeps it open for longer than a day.
+const checkoutLife = 23 * time.Hour
+
+// CreateCheckoutIntent asks a provider for a page on which a customer pays, and remembers
+// for what. While such a page is open for the same amount, it is returned again, so that
+// nobody has two of them.
 func (s *Service) CreateCheckoutIntent(ctx context.Context, req CreateCheckoutIntentRequest) (CreateCheckoutIntentResult, error) {
 	if req.Amount <= 0 || math.IsNaN(req.Amount) || math.IsInf(req.Amount, 0) {
 		return CreateCheckoutIntentResult{}, errors.New("connectors: checkout amount must be positive and finite")
 	}
-	if strings.TrimSpace(req.OrderID) == "" {
+	req.OrderID, req.Currency = strings.TrimSpace(req.OrderID), strings.ToUpper(strings.TrimSpace(req.Currency))
+	if req.OrderID == "" {
 		return CreateCheckoutIntentResult{}, errors.New("connectors: checkout order ID is required")
 	}
-	if strings.TrimSpace(req.Currency) == "" {
+	if len(req.Currency) != 3 {
 		return CreateCheckoutIntentResult{}, errors.New("connectors: checkout currency is required")
 	}
-	if !strings.EqualFold(strings.TrimSpace(req.Currency), "IDR") {
-		return CreateCheckoutIntentResult{}, errors.New("connectors: Midtrans checkout currently supports IDR only")
+	order := CheckoutOrder{OrderID: req.OrderID, Value: strconv.FormatFloat(req.Amount, 'f', 2, 64), Currency: req.Currency,
+		CustomerName: req.CustomerName, CustomerEmail: req.CustomerEmail, Description: req.Description, ReturnURL: s.returnURL}
+	if req.Currency == "IDR" {
+		whole, err := idrMinorUnits(req.Amount)
+		if err != nil {
+			return CreateCheckoutIntentResult{}, err
+		}
+		order.GrossAmount = whole
 	}
-	minorAmount, err := idrMinorUnits(req.Amount)
+	conn, adapter, err := s.connection(ctx, req.CompanyID, req.ConnectionID)
 	if err != nil {
 		return CreateCheckoutIntentResult{}, err
 	}
-	connRec, err := s.repo.GetConnection(ctx, req.CompanyID, req.ConnectionID)
-	if err != nil {
-		return CreateCheckoutIntentResult{}, err
-	}
-
-	adapter, err := s.registry.GetAdapter(connRec.Provider)
-	if err != nil {
-		return CreateCheckoutIntentResult{}, err
-	}
-
-	conn := &Connection{
-		ID:        connRec.ID,
-		CompanyID: connRec.CompanyID,
-		Provider:  connRec.Provider,
-		Type:      connRec.Type,
-		Name:      connRec.Name,
-		SecretRef: connRec.SecretRef,
-		Status:    ConnectionStatus(connRec.Status),
+	payments, _ := s.repo.(PaymentIntentRepository)
+	if payments != nil {
+		started, err := payments.PaymentsOf(ctx, req.CompanyID, req.SourceType, req.SourceID)
+		if err != nil {
+			return CreateCheckoutIntentResult{}, fmt.Errorf("connectors: look for open payments: %w", err)
+		}
+		for _, p := range started {
+			if p.ConnectionID == conn.ID && p.Status == PaymentStatusPending && p.CheckoutURL != "" && p.Currency == req.Currency &&
+				math.Abs(p.Amount-req.Amount) < 0.005 && time.Since(p.CreatedAt) < checkoutLife {
+				return CreateCheckoutIntentResult{PaymentIntentID: p.ID, RedirectURL: p.CheckoutURL}, nil
+			}
+		}
 	}
 
 	// Persist the intent before calling the provider. If the provider accepts the
 	// request and the HTTP response times out, recovery can look up the same
 	// provider reference instead of creating a second checkout.
 	intentID, err := s.repo.CreatePaymentIntent(ctx, PaymentIntentInput{
-		CompanyID:         req.CompanyID,
-		ConnectionID:      req.ConnectionID,
-		SourceType:        req.SourceType,
-		SourceID:          req.SourceID,
-		Amount:            req.Amount,
-		Currency:          strings.ToUpper(strings.TrimSpace(req.Currency)),
-		Status:            string(PaymentStatusCreated),
-		ProviderReference: req.OrderID,
+		CompanyID: req.CompanyID, ConnectionID: req.ConnectionID, SourceType: req.SourceType, SourceID: req.SourceID,
+		Amount: req.Amount, Currency: req.Currency, Status: string(PaymentStatusCreated), ProviderReference: req.OrderID,
 	})
 	if err != nil {
 		return CreateCheckoutIntentResult{}, fmt.Errorf("connectors: create payment intent: %w", err)
 	}
-
-	// We create a synthetic OutboxCommand payload representing payment.create_checkout.
-	// Midtrans accepts integer rupiah units, not a float multiplied by 100.
-	payloadMap := map[string]any{
-		"order_id":       req.OrderID,
-		"gross_amount":   minorAmount,
-		"currency":       strings.ToUpper(strings.TrimSpace(req.Currency)),
-		"customer_name":  req.CustomerName,
-		"customer_email": req.CustomerEmail,
+	result := CreateCheckoutIntentResult{PaymentIntentID: intentID}
+	payload, err := json.Marshal(order)
+	if err != nil {
+		return result, err
 	}
-	importJSON, _ := json.Marshal(payloadMap)
-
-	cmd := &OutboxCommand{
-		CompanyID:    req.CompanyID,
-		ConnectionID: req.ConnectionID,
-		CommandType:  "payment.create_checkout",
-		Payload:      importJSON,
+	cmd := &OutboxCommand{CompanyID: req.CompanyID, ConnectionID: req.ConnectionID, CommandType: "payment.create_checkout", CorrelationID: req.OrderID, Payload: payload}
+	if err := adapter.ExecuteCommand(ctx, &conn, cmd); err != nil {
+		return result, fmt.Errorf("%w: %w", ErrProviderFailed, err)
 	}
-
-	if err := adapter.ExecuteCommand(ctx, conn, cmd); err != nil {
-		return CreateCheckoutIntentResult{PaymentIntentID: intentID}, err
-	}
-
-	var result struct {
+	var answer struct {
 		Token       string `json:"token"`
 		RedirectURL string `json:"redirect_url"`
+		ObjectID    string `json:"object_id"`
 	}
-	if err := json.Unmarshal(cmd.Payload, &result); err != nil {
-		return CreateCheckoutIntentResult{PaymentIntentID: intentID}, err
+	if err := json.Unmarshal(cmd.Payload, &answer); err != nil {
+		return result, err
 	}
-
-	if paymentRepo, ok := s.repo.(PaymentIntentRepository); ok {
-		if err := paymentRepo.UpdatePaymentIntentCheckout(ctx, req.CompanyID, req.ConnectionID, intentID, string(PaymentStatusPending), req.OrderID, result.RedirectURL); err != nil {
-			return CreateCheckoutIntentResult{PaymentIntentID: intentID, Token: result.Token, RedirectURL: result.RedirectURL}, fmt.Errorf("connectors: persist checkout intent: %w", err)
+	result.Token, result.RedirectURL = answer.Token, answer.RedirectURL
+	if payments != nil {
+		if err := payments.SetCheckout(ctx, req.CompanyID, intentID, answer.ObjectID, answer.RedirectURL); err != nil {
+			return result, fmt.Errorf("connectors: persist checkout intent: %w", err)
 		}
 	}
+	return result, nil
+}
 
-	return CreateCheckoutIntentResult{
-		PaymentIntentID: intentID,
-		Token:           result.Token,
-		RedirectURL:     result.RedirectURL,
-	}, nil
+// PaymentConnections lists what a company can take payments with.
+func (s *Service) PaymentConnections(ctx context.Context, companyID int64) ([]Connection, error) {
+	all, err := s.repo.ListConnections(ctx, companyID)
+	return slices.DeleteFunc(all, func(c Connection) bool { return c.Type != "payment" || c.Status == StatusDisabled }), err
+}
+
+// PaymentsOf lists the payments that were started for a document, newest first.
+func (s *Service) PaymentsOf(ctx context.Context, companyID int64, sourceType string, sourceID int64) ([]PaymentIntent, error) {
+	payments, ok := s.repo.(PaymentIntentRepository)
+	if !ok {
+		return nil, nil
+	}
+	return payments.PaymentsOf(ctx, companyID, sourceType, sourceID)
 }
 
 // RecoverCheckoutIntent resolves an ambiguous provider call through a status
@@ -384,45 +485,39 @@ func (s *Service) RecoverCheckoutIntent(ctx context.Context, companyID, connecti
 	if strings.TrimSpace(orderID) == "" {
 		return RecoverCheckoutIntentResult{}, errors.New("connectors: recovery order ID is required")
 	}
-	connRec, err := s.repo.GetConnection(ctx, companyID, connectionID)
-	if err != nil {
-		return RecoverCheckoutIntentResult{}, err
-	}
-	adapter, err := s.registry.GetAdapter(connRec.Provider)
+	conn, adapter, err := s.connection(ctx, companyID, connectionID)
 	if err != nil {
 		return RecoverCheckoutIntentResult{}, err
 	}
 	lookup, ok := adapter.(PaymentStatusLookup)
 	if !ok {
-		return RecoverCheckoutIntentResult{}, fmt.Errorf("connectors: provider %q does not support payment status recovery", connRec.Provider)
+		return RecoverCheckoutIntentResult{}, fmt.Errorf("connectors: provider %q does not support payment status recovery", conn.Provider)
 	}
-	snapshot, err := lookup.LookupPaymentStatus(ctx, &connRec, orderID)
+	payments, ok := s.repo.(PaymentIntentRepository)
+	if !ok {
+		return RecoverCheckoutIntentResult{}, errors.New("connectors: payment persistence is not configured")
+	}
+	intent, err := payments.GetPaymentIntentByProviderReference(ctx, companyID, connectionID, orderID)
 	if err != nil {
 		return RecoverCheckoutIntentResult{}, err
 	}
-	result := RecoverCheckoutIntentResult{ProviderStatus: snapshot.Status}
-	if paymentRepo, ok := s.repo.(PaymentIntentRepository); ok {
-		intent, err := paymentRepo.GetPaymentIntentByProviderReference(ctx, companyID, connectionID, orderID)
+	snapshot, err := lookup.LookupPaymentStatus(ctx, &conn, PaymentReference{OrderID: orderID, ObjectID: intent.ProviderObjectID})
+	if err != nil {
+		return RecoverCheckoutIntentResult{}, err
+	}
+	var transition PaymentTransitionResult
+	for _, event := range snapshot.events(companyID, connectionID, orderID) {
+		applied, err := payments.ApplyPaymentIntentEvent(ctx, event)
 		if err != nil {
 			return RecoverCheckoutIntentResult{}, err
 		}
-		result.PaymentIntentID = intent.ID
-		transition, err := paymentRepo.ApplyPaymentIntentEvent(ctx, PaymentIntentEventInput{
-			CompanyID:         companyID,
-			ConnectionID:      connectionID,
-			ProviderReference: orderID,
-			EventType:         snapshot.EventType,
-			ProviderEventID:   "status-" + orderID + "-" + snapshot.EventType,
-			OccurredAt:        snapshot.OccurredAt,
-		})
-		if err != nil {
-			return RecoverCheckoutIntentResult{}, err
+		if applied.Applied || !transition.Applied {
+			transition = applied
 		}
-		result.Applied = transition.Applied
-		result.Status = transition.ToStatus
-		if !result.Applied {
-			result.Status = intent.Status
-		}
+	}
+	result := RecoverCheckoutIntentResult{PaymentIntentID: intent.ID, ProviderStatus: snapshot.Status, Applied: transition.Applied, Status: transition.ToStatus}
+	if !result.Applied {
+		result.Status = intent.Status
 	}
 	return result, nil
 }
@@ -431,11 +526,13 @@ func (s *Service) RecoverCheckoutIntent(ctx context.Context, companyID, connecti
 // command in the durable connector outbox. Retries reuse RefundKey and cannot
 // create a second refund request for the same payment intent.
 func (s *Service) RequestPaymentRefund(ctx context.Context, input PaymentRefundRequest) (PaymentRefundRequestResult, error) {
-	if input.CompanyID <= 0 || input.ConnectionID <= 0 || input.PaymentIntentID <= 0 {
-		return PaymentRefundRequestResult{}, errors.New("connectors: refund company, connection, and payment intent are required")
+	if input.CompanyID <= 0 || input.PaymentIntentID <= 0 {
+		return PaymentRefundRequestResult{}, errors.New("connectors: refund company and payment intent are required")
 	}
-	if input.Amount < 0 || math.IsNaN(input.Amount) || math.IsInf(input.Amount, 0) {
-		return PaymentRefundRequestResult{}, errors.New("connectors: refund amount cannot be negative or non-finite")
+	if input.Amount != "" {
+		if amount, err := shared.ParseAmount(input.Amount); err != nil || amount <= 0 {
+			return PaymentRefundRequestResult{}, errors.New("connectors: refund amount must be positive")
+		}
 	}
 	if strings.TrimSpace(input.RefundKey) == "" {
 		return PaymentRefundRequestResult{}, errors.New("connectors: refund key is required")
@@ -447,64 +544,48 @@ func (s *Service) RequestPaymentRefund(ctx context.Context, input PaymentRefundR
 	return repo.RequestPaymentRefund(ctx, input)
 }
 
+var errWholeRupiah = errors.New("connectors: IDR checkout amount must be a positive whole rupiah amount")
+
 func idrMinorUnits(amount float64) (int64, error) {
 	rounded := math.Round(amount)
 	if rounded <= 0 || math.Abs(amount-rounded) > 1e-9 || rounded > math.MaxInt64 {
-		return 0, errors.New("connectors: IDR checkout amount must be a positive whole rupiah amount")
+		return 0, errWholeRupiah
 	}
 	return int64(rounded), nil
 }
 
-// EnqueueMessage asynchronously enqueues a message (SMS or WhatsApp) via the outbox.
-func (s *Service) EnqueueMessage(ctx context.Context, companyID int64, channel string, to string, content string, correlationID string) error {
-	conns, err := s.repo.ListConnections(ctx, companyID)
-	if err != nil {
-		return fmt.Errorf("list connections: %w", err)
-	}
+// ErrNoMessaging is returned when no company of a user can send messages in a channel.
+var ErrNoMessaging = errors.New("connectors: no company of the recipient sends messages this way")
 
-	var connID int64
-	for _, c := range conns {
-		if c.Provider == channel {
-			connID = c.ID
-			break
-		}
-	}
-	if connID == 0 {
-		return fmt.Errorf("connectors: no connection found for provider %q", channel)
-	}
-
-	payload := map[string]string{
-		"to":      to,
-		"content": content,
-	}
-	payloadBytes, _ := json.Marshal(payload)
-
-	_, err = s.repo.EnqueueOutboxCommand(ctx, OutboxEnqueueInput{
-		CompanyID:     companyID,
-		ConnectionID:  connID,
-		CommandType:   "messaging.send",
-		CorrelationID: correlationID,
-		Payload:       payloadBytes,
+// EnqueueMessage implements notifications.MessagingEnqueuer: it sends an SMS or a WhatsApp
+// message to somebody who works here, through the connection of a company they work in.
+func (s *Service) EnqueueMessage(ctx context.Context, msg notifications.OutboundMessage) error {
+	repo, ok := s.repo.(interface {
+		ConnectionForUser(ctx context.Context, userID int64, provider string) (companyID, connectionID int64, err error)
 	})
+	if !ok {
+		return ErrNoMessaging
+	}
+	companyID, connectionID, err := repo.ConnectionForUser(ctx, msg.RecipientID, msg.Channel)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNoMessaging
+	}
+	if err != nil {
+		return fmt.Errorf("connectors: look for a messaging connection: %w", err)
+	}
+	payload, err := json.Marshal(map[string]string{"to": msg.To, "content": msg.Content})
+	if err != nil {
+		return err
+	}
+	_, err = s.repo.EnqueueOutboxCommand(ctx, OutboxEnqueueInput{CompanyID: companyID, ConnectionID: connectionID, CommandType: "messaging.send", CorrelationID: msg.CorrelationID, Payload: payload})
 	return err
 }
 
 // EnqueueBIExport asynchronously enqueues a BI export payload to an object storage provider (e.g. AWS S3).
 func (s *Service) EnqueueBIExport(ctx context.Context, companyID int64, provider string, objectKey string, content string, mimeType string, correlationID string) error {
-	conns, err := s.repo.ListConnections(ctx, companyID)
+	connID, err := s.enabled(ctx, companyID, provider)
 	if err != nil {
-		return fmt.Errorf("list connections: %w", err)
-	}
-
-	var connID int64
-	for _, c := range conns {
-		if c.Provider == provider {
-			connID = c.ID
-			break
-		}
-	}
-	if connID == 0 {
-		return fmt.Errorf("connectors: no connection found for provider %q", provider)
+		return err
 	}
 
 	payload := map[string]string{

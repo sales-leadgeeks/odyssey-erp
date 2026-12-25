@@ -83,7 +83,7 @@ func newRC11TenancyHarness(t *testing.T, p *pgxpool.Pool, globalRole string) *rc
 	sessions := shared.NewSessionManager(client, "odyssey_session", cfg.SessionSecret, time.Hour, false)
 	csrf := shared.NewCSRFManager(cfg.CSRFSecret)
 	rbacMW := rbac.Middleware{Service: rbac.NewService(rbac.NewRepository(p)), Logger: logger}
-	arHandler := ar.NewHandler(logger, ar.NewService(ar.NewRepository(p)), templates, csrf, sessions, rbacMW, nil, nil)
+	arHandler := ar.NewHandler(logger, ar.NewService(ar.NewRepository(p)), templates, csrf, sessions, rbacMW, nil)
 
 	router := app.NewRouter(app.RouterParams{
 		Logger:         logger,

@@ -42,12 +42,15 @@ func TestAdapterValidatesAndTranslatesPaymentCommands(t *testing.T) {
 	if err := adapter.ExecuteCommand(ctx, conn, &connectors.OutboxCommand{CommandType: "payment.charge", Payload: []byte("bad")}); err == nil {
 		t.Fatal("ExecuteCommand() accepted malformed payload")
 	}
-	if err := adapter.ExecuteCommand(ctx, conn, &connectors.OutboxCommand{CommandType: "payment.refund"}); err == nil {
+	if err := adapter.ExecuteCommand(ctx, conn, &connectors.OutboxCommand{CommandType: "payment.void"}); err == nil {
 		t.Fatal("ExecuteCommand() accepted unsupported command")
 	}
 
-	events, err := adapter.TranslateWebhook(ctx, conn, map[string]string{"X-Provider-Event-Id": "evt-9"}, []byte(`{"amount":25}`))
-	if err != nil || len(events) != 1 || events[0].EventType != "payment.captured" || events[0].CorrelationID != "evt-9" {
+	events, err := adapter.TranslateWebhook(ctx, conn, map[string]string{"X-Provider-Event-Id": "evt-9"}, []byte(`{"order_id":"inv-1-a","amount":"25.00","currency":"USD"}`))
+	if err != nil || len(events) != 1 || events[0].EventType != "payment.captured" || events[0].CorrelationID != "inv-1-a" || events[0].CausationID != "evt-9" || events[0].Payment.Amount != "25.00" {
 		t.Fatalf("TranslateWebhook() = %#v, %v", events, err)
+	}
+	if _, err := adapter.TranslateWebhook(ctx, conn, nil, []byte(`{"amount":"25.00"}`)); err == nil {
+		t.Fatal("a notice without an order was accepted")
 	}
 }

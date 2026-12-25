@@ -1095,6 +1095,12 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.ConnectorsHandler != nil {
 		r.Route("/webhooks/connectors", params.ConnectorsHandler.MountRoutes)
+		// Where a payment provider sends customers who have paid.
+		r.Get("/pay/done", func(w http.ResponseWriter, r *http.Request) {
+			if err := params.Templates.Render(w, "pages/payment_done.html", view.TemplateData{Title: "Terima kasih / Thank you", CurrentPath: "/pay/done"}); err != nil {
+				params.Logger.Error("render payment page", slog.Any("error", err))
+			}
+		})
 	}
 	r.Route("/delivery", func(r chi.Router) {
 		r.Use(requireActiveCompany)

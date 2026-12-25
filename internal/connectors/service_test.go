@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -35,8 +36,8 @@ func TestCreateCheckoutIntentPersistsBeforeProviderCallAndUsesIDRUnits(t *testin
 	if result.PaymentIntentID != 101 || result.Token == "" || repo.input.Status != string(connectors.PaymentStatusCreated) {
 		t.Fatalf("result=%#v input=%#v", result, repo.input)
 	}
-	if repo.updatedStatus != string(connectors.PaymentStatusPending) || repo.updatedURL == "" {
-		t.Fatalf("checkout update status=%q url=%q", repo.updatedStatus, repo.updatedURL)
+	if repo.updatedURL == "" {
+		t.Fatal("the page was not stored")
 	}
 	if adapter.grossAmount != 1_500_000 {
 		t.Fatalf("provider gross amount=%d, want 1500000 IDR units", adapter.grossAmount)
@@ -57,16 +58,16 @@ func TestCreateCheckoutIntentLeavesCreatedIntentForTimeoutRecovery(t *testing.T)
 	if err == nil || result.PaymentIntentID != 101 {
 		t.Fatalf("timeout result=%#v err=%v", result, err)
 	}
-	if repo.input.Status != string(connectors.PaymentStatusCreated) || repo.updatedStatus != "" {
-		t.Fatalf("timeout intent was not left recoverable: input=%#v updated=%q", repo.input, repo.updatedStatus)
+	if repo.input.Status != string(connectors.PaymentStatusCreated) || repo.updatedURL != "" {
+		t.Fatalf("timeout intent was not left recoverable: input=%#v page=%q", repo.input, repo.updatedURL)
 	}
 }
 
 type checkoutRepo struct {
-	connection    connectors.Connection
-	input         connectors.PaymentIntentInput
-	updatedStatus string
-	updatedURL    string
+	connection connectors.Connection
+	input      connectors.PaymentIntentInput
+	updatedURL string
+	started    []connectors.PaymentIntent
 }
 
 func (r *checkoutRepo) ListConnections(context.Context, int64) ([]connectors.Connection, error) {
@@ -78,7 +79,8 @@ func (r *checkoutRepo) CreateConnection(context.Context, connectors.ConnectionCr
 func (r *checkoutRepo) GetConnection(context.Context, int64, int64) (connectors.Connection, error) {
 	return r.connection, nil
 }
-func (r *checkoutRepo) UpdateConnectionStatus(context.Context, int64, int64, string) (connectors.Connection, error) {
+func (r *checkoutRepo) UpdateConnectionStatus(_ context.Context, _, _ int64, status connectors.ConnectionStatus, problem string) (connectors.Connection, error) {
+	r.connection.Status, r.connection.LastError = status, &problem
 	return r.connection, nil
 }
 func (r *checkoutRepo) CreatePaymentIntent(_ context.Context, input connectors.PaymentIntentInput) (int64, error) {
@@ -88,10 +90,13 @@ func (r *checkoutRepo) CreatePaymentIntent(_ context.Context, input connectors.P
 func (r *checkoutRepo) EnqueueOutboxCommand(context.Context, connectors.OutboxEnqueueInput) (int64, error) {
 	return 1, nil
 }
-func (r *checkoutRepo) UpdatePaymentIntentCheckout(_ context.Context, _ int64, _ int64, _ int64, status, _ string, url string) error {
-	r.updatedStatus = status
+func (r *checkoutRepo) SetCheckout(_ context.Context, _, _ int64, _, url string) error {
 	r.updatedURL = url
+	r.started = append(r.started, connectors.PaymentIntent{ID: 101, ConnectionID: r.input.ConnectionID, Status: connectors.PaymentStatusPending, CheckoutURL: url, Currency: r.input.Currency, Amount: r.input.Amount, CreatedAt: time.Now()})
 	return nil
+}
+func (r *checkoutRepo) PaymentsOf(context.Context, int64, string, int64) ([]connectors.PaymentIntent, error) {
+	return r.started, nil
 }
 func (r *checkoutRepo) GetPaymentIntentByProviderReference(context.Context, int64, int64, string) (connectors.PaymentIntent, error) {
 	return connectors.PaymentIntent{}, nil
@@ -102,6 +107,7 @@ func (r *checkoutRepo) ApplyPaymentIntentEvent(context.Context, connectors.Payme
 
 type checkoutAdapter struct {
 	err         error
+	health      error
 	grossAmount int64
 }
 
@@ -109,7 +115,7 @@ func (a *checkoutAdapter) ValidateConnection(context.Context, *connectors.Connec
 	return nil
 }
 func (a *checkoutAdapter) CheckHealth(context.Context, *connectors.Connection) (connectors.ConnectionStatus, error) {
-	return connectors.StatusHealthy, nil
+	return connectors.StatusHealthy, a.health
 }
 func (a *checkoutAdapter) RefreshToken(context.Context, *connectors.Connection) error { return nil }
 func (a *checkoutAdapter) VerifyCallbackSignature(context.Context, *connectors.Connection, map[string]string, []byte) error {
@@ -206,7 +212,7 @@ func TestCreateConnectionRejectsCatalogDisabledProvider(t *testing.T) {
 	}
 }
 
-func TestCreateConnectionRegisteredProviderEncryptsWithinColumnLimit(t *testing.T) {
+func TestCreateConnectionEncryptsTheSecret(t *testing.T) {
 	t.Setenv("APP_MASTER_KEY", "test-master-key")
 	vault, err := shared.NewVault()
 	if err != nil {
@@ -220,7 +226,7 @@ func TestCreateConnectionRegisteredProviderEncryptsWithinColumnLimit(t *testing.
 		t.Fatal("ProviderRegistered does not reflect the registry")
 	}
 
-	secret := strings.Repeat("s", 160) // handler cap
+	secret := strings.Repeat("s", 4096) // several keys and a certificate
 	if _, err := service.CreateConnection(context.Background(), connectors.CreateConnectionParams{
 		CompanyID: 42, Provider: "stripe", Type: "payment", Name: "Stripe live", SecretPlaintext: secret,
 	}); err != nil {
@@ -232,7 +238,58 @@ func TestCreateConnectionRegisteredProviderEncryptsWithinColumnLimit(t *testing.
 	if repo.input.SecretRef == secret || strings.Contains(repo.input.SecretRef, secret) {
 		t.Fatal("secret stored in plaintext")
 	}
-	if n := len(repo.input.SecretRef); n > 255 {
-		t.Fatalf("ciphertext length %d exceeds secret_ref VARCHAR(255)", n)
+}
+
+// TestOneOpenPageForTheSameAmount: a second click gives the first link again.
+func TestOneOpenPageForTheSameAmount(t *testing.T) {
+	repo := &checkoutRepo{connection: connectors.Connection{ID: 7, CompanyID: 42, Provider: "cert", Type: "payment", Status: connectors.StatusHealthy}}
+	registry := connectors.NewRegistry()
+	registry.Register("cert", &checkoutAdapter{})
+	service := connectors.NewService(repo, nil, registry)
+	start := func(amount float64, order string) string {
+		t.Helper()
+		if _, err := service.CreateCheckoutIntent(t.Context(), connectors.CreateCheckoutIntentRequest{CompanyID: 42, ConnectionID: 7, SourceType: "ar_invoice", SourceID: 9, Amount: amount, Currency: "idr", OrderID: order}); err != nil {
+			t.Fatal(err)
+		}
+		return repo.input.ProviderReference
+	}
+	if first, again := start(5000, "a"), start(5000, "b"); first != "a" || again != "a" {
+		t.Fatalf("orders %q and %q, want one", first, again)
+	}
+	if other := start(4000, "c"); other != "c" {
+		t.Fatalf("another amount gave the page of %q", other)
+	}
+	repo.started[1].CreatedAt = time.Now().Add(-24 * time.Hour)
+	if later := start(4000, "d"); later != "d" {
+		t.Fatalf("a page of yesterday was offered again: %q", later)
+	}
+}
+
+// TestADisabledConnectionDoesNothing: it was only shown as disabled.
+func TestADisabledConnectionDoesNothing(t *testing.T) {
+	repo := &checkoutRepo{connection: connectors.Connection{ID: 7, CompanyID: 42, Provider: "cert", Type: "payment", Status: connectors.StatusDisabled}}
+	registry := connectors.NewRegistry()
+	adapter := &checkoutAdapter{}
+	registry.Register("cert", adapter)
+	service := connectors.NewService(repo, nil, registry)
+	_, err := service.CreateCheckoutIntent(t.Context(), connectors.CreateCheckoutIntentRequest{CompanyID: 42, ConnectionID: 7, SourceType: "ar_invoice", SourceID: 9, Amount: 1, Currency: "IDR", OrderID: "a"})
+	if !errors.Is(err, connectors.ErrConnectionDisabled) || repo.input.ProviderReference != "" {
+		t.Fatalf("err=%v intent=%+v", err, repo.input)
+	}
+	if ways, err := service.PaymentConnections(t.Context(), 42); err != nil || len(ways) != 0 {
+		t.Fatalf("offered %v, %v", ways, err)
+	}
+	if err := service.EnqueueBIExport(t.Context(), 42, "cert", "k", "c", "m", "x"); !errors.Is(err, connectors.ErrConnectionDisabled) {
+		t.Fatalf("export: %v", err)
+	}
+
+	// Enabling asks the provider, and says what is wrong.
+	if conn, err := service.UpdateConnectionStatus(t.Context(), 42, 7, "healthy"); err != nil || conn.Status != connectors.StatusHealthy {
+		t.Fatalf("enabled: %+v, %v", conn, err)
+	}
+	adapter.health = errors.New("invalid API key")
+	conn, err := service.UpdateConnectionStatus(t.Context(), 42, 7, "healthy")
+	if err != nil || conn.Status != connectors.StatusActionRequired || conn.LastError == nil || *conn.LastError != "invalid API key" {
+		t.Fatalf("enabled with a wrong key: %+v, %v", conn, err)
 	}
 }

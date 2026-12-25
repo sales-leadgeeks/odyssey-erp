@@ -445,7 +445,11 @@ func (h *Handler) createWebhook(w http.ResponseWriter, r *http.Request) {
 		apiError(w, err)
 		return
 	}
-	var input struct{ EventType, Endpoint, Secret string }
+	var input struct {
+		EventType string `json:"event_type"`
+		Endpoint  string `json:"endpoint"`
+		Secret    string `json:"secret"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		apiError(w, err)
 		return

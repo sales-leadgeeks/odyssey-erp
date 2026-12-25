@@ -39,7 +39,7 @@ func arRequest(t *testing.T, method, path string) *http.Request {
 
 func TestCreditNoteRouteRequiresPermission(t *testing.T) {
 	router := chi.NewRouter()
-	handler := NewHandler(slog.Default(), &Service{}, nil, nil, nil, rbac.Middleware{Service: arPermissionReader{}}, nil, nil)
+	handler := NewHandler(slog.Default(), &Service{}, nil, nil, nil, rbac.Middleware{Service: arPermissionReader{}}, nil)
 	router.Route("/finance/ar", handler.MountRoutes)
 
 	rec := httptest.NewRecorder()
@@ -69,7 +69,7 @@ func TestShowCreditNoteRendersSSR(t *testing.T) {
 	repo := newCreditNoteMemoryRepo()
 	repo.notes[1] = &ARCreditNote{ID: 1, Number: "CN-1", CustomerID: 5, ARInvoiceID: 9, Currency: "IDR", Reason: "Damaged", Status: ARCreditNoteStatusDraft}
 	repo.lines[1] = []ARCreditNoteLine{{ID: 11, ARCreditNoteID: 1, ProductID: 7, Description: "Returned part", Quantity: 2, UnitPrice: 15, Total: 30}}
-	handler := NewHandler(slog.Default(), &Service{creditNotes: repo}, templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{Service: arPermissionReader{permissions: []string{"finance.ar.credit_note.view"}}}, nil, nil)
+	handler := NewHandler(slog.Default(), &Service{creditNotes: repo}, templates, shared.NewCSRFManager("secret"), nil, rbac.Middleware{Service: arPermissionReader{permissions: []string{"finance.ar.credit_note.view"}}}, nil)
 
 	req := withCompanySession(t, httptest.NewRequest(http.MethodGet, "/finance/ar/credit-notes/1", nil))
 	route := chi.NewRouteContext()
@@ -97,7 +97,7 @@ func TestCreditNotePDFDownloadReturnsPDF(t *testing.T) {
 	repo := newCreditNoteMemoryRepo()
 	repo.notes[1] = &ARCreditNote{ID: 1, Number: "CN-2", CustomerID: 5, ARInvoiceID: 9, Currency: "IDR", Reason: "Damaged", Status: ARCreditNoteStatusDraft}
 	repo.lines[1] = []ARCreditNoteLine{{ID: 11, ARCreditNoteID: 1, ProductID: 7, Description: "Returned part", Quantity: 2, UnitPrice: 15, Total: 30}}
-	handler := NewHandler(slog.Default(), &Service{creditNotes: repo}, nil, nil, nil, rbac.Middleware{}, nil, nil)
+	handler := NewHandler(slog.Default(), &Service{creditNotes: repo}, nil, nil, nil, rbac.Middleware{}, nil)
 	renderer, err := NewCreditNotePDFRenderer(creditNotePDFFake{})
 	if err != nil {
 		t.Fatal(err)

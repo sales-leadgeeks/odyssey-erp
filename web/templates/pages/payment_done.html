@@ -1,0 +1,14 @@
+{{ define "pages/payment_done.html" }}
+{{ template "layouts/public.html" . }}
+{{ end }}
+
+{{ define "title" }}{{ .Title }}{{ end }}
+
+{{ define "content" }}
+<main class="page-container">
+    <section class="card p-6 text-center">
+        <h1 class="page-title">Terima kasih / Thank you</h1>
+        <p>Pembayaran Anda sedang dikonfirmasi. Anda boleh menutup halaman ini. / Your payment is being confirmed. You may close this page.</p>
+    </section>
+</main>
+{{ end }}

@@ -5,15 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -21,10 +23,11 @@ import (
 type PGRepository struct {
 	pool    *pgxpool.Pool
 	queries *sqlc.Queries
+	outbox  *outbox.Repository
 }
 
 func NewRepository(pool *pgxpool.Pool) *PGRepository {
-	return &PGRepository{pool: pool, queries: sqlc.New(pool)}
+	return &PGRepository{pool: pool, queries: sqlc.New(pool), outbox: outbox.NewRepository(pool)}
 }
 
 func (r *PGRepository) ListConnections(ctx context.Context, companyID int64) ([]Connection, error) {
@@ -63,12 +66,12 @@ func (r *PGRepository) GetConnection(ctx context.Context, companyID, connectionI
 	return mapConnection(row), nil
 }
 
-func (r *PGRepository) UpdateConnectionStatus(ctx context.Context, companyID, connectionID int64, status string) (Connection, error) {
+func (r *PGRepository) UpdateConnectionStatus(ctx context.Context, companyID, connectionID int64, status ConnectionStatus, problem string) (Connection, error) {
 	row, err := r.queries.UpdateConnectionStatus(ctx, sqlc.UpdateConnectionStatusParams{
 		ID:        connectionID,
 		CompanyID: companyID,
-		Status:    status,
-		LastError: pgtype.Text{},
+		Status:    string(status),
+		LastError: optionalText(problem),
 	})
 	if err != nil {
 		return Connection{}, err
@@ -103,129 +106,137 @@ func (r *PGRepository) GetPaymentIntentByProviderReference(ctx context.Context, 
 	return mapPaymentIntent(row), nil
 }
 
-func (r *PGRepository) UpdatePaymentIntentCheckout(ctx context.Context, companyID, connectionID, intentID int64, status, providerReference, checkoutURL string) error {
-	_, err := r.queries.UpdatePaymentIntentStatus(ctx, sqlc.UpdatePaymentIntentStatusParams{
-		ID:                intentID,
-		Status:            status,
-		ProviderReference: optionalText(providerReference),
-		CheckoutUrl:       optionalText(checkoutURL),
-		CompanyID:         companyID,
-		ConnectionID:      connectionID,
-	})
+// ConnectionForUser returns a connection to a provider that is not disabled, of a company
+// in which a user works.
+func (r *PGRepository) ConnectionForUser(ctx context.Context, userID int64, provider string) (companyID, connectionID int64, err error) {
+	err = r.pool.QueryRow(ctx, `
+		SELECT c.company_id, c.id FROM connector_connections c
+		WHERE c.provider = $2 AND c.status <> 'disabled' AND EXISTS (
+			SELECT 1 FROM rbac_user_role_assignments a
+			WHERE a.user_id = $1 AND a.company_id = c.company_id AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW()))
+		ORDER BY c.company_id, c.id LIMIT 1`, userID, provider).Scan(&companyID, &connectionID)
+	return companyID, connectionID, err
+}
+
+// PaymentsOf implements PaymentIntentRepository.
+func (r *PGRepository) PaymentsOf(ctx context.Context, companyID int64, sourceType string, sourceID int64) ([]PaymentIntent, error) {
+	rows, err := r.queries.ListPaymentIntentsOfSource(ctx, sqlc.ListPaymentIntentsOfSourceParams{CompanyID: companyID, SourceType: sourceType, SourceID: sourceID})
+	if err != nil {
+		return nil, err
+	}
+	payments := make([]PaymentIntent, len(rows))
+	for i, row := range rows {
+		payments[i] = mapPaymentIntent(row.PaymentIntent)
+		payments[i].Refunded = numericToFloat64(row.Refunded)
+	}
+	return payments, nil
+}
+
+// SetCheckout implements PaymentIntentRepository.
+func (r *PGRepository) SetCheckout(ctx context.Context, companyID, intentID int64, objectID, checkoutURL string) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE payment_intents
+		SET status = CASE status WHEN 'CREATED' THEN 'PENDING' ELSE status END,
+		    provider_object_id = COALESCE(provider_object_id, NULLIF($3, '')), checkout_url = NULLIF($4, ''), updated_at = NOW()
+		WHERE id = $1 AND company_id = $2`, intentID, companyID, objectID, checkoutURL)
 	return err
 }
 
-func (r *PGRepository) RequestPaymentRefund(ctx context.Context, input PaymentRefundRequest) (PaymentRefundRequestResult, error) {
-	if r == nil || r.pool == nil {
-		return PaymentRefundRequestResult{}, errors.New("connectors: refund database is unavailable")
-	}
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
-	if err != nil {
-		return PaymentRefundRequestResult{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+// RefundOrder is the payload of the command payment.refund. Value is an amount such as
+// "1250.50"; Amount is the same in whole rupiah, for providers that want that.
+type RefundOrder struct {
+	OrderID   string `json:"order_id"`
+	ObjectID  string `json:"object_id,omitempty"`
+	RefundKey string `json:"refund_key"`
+	Reason    string `json:"reason,omitempty"`
+	Value     string `json:"value"`
+	Amount    int64  `json:"amount,omitempty"`
+	Currency  string `json:"currency"`
+}
 
-	var providerReference, currency, status string
-	var intentAmount pgtype.Numeric
-	if err := tx.QueryRow(ctx, `
-		SELECT COALESCE(provider_reference, ''), amount, currency, status
-		FROM payment_intents
-		WHERE id = $1 AND company_id = $2 AND connection_id = $3
-		FOR UPDATE`, input.PaymentIntentID, input.CompanyID, input.ConnectionID).Scan(&providerReference, &intentAmount, &currency, &status); err != nil {
-		return PaymentRefundRequestResult{}, err
-	}
-	if strings.TrimSpace(providerReference) == "" {
-		return PaymentRefundRequestResult{}, errors.New("connectors: payment intent has no provider reference")
-	}
-	if input.Currency != "" && !strings.EqualFold(strings.TrimSpace(input.Currency), currency) {
-		return PaymentRefundRequestResult{}, fmt.Errorf("connectors: refund currency %q does not match payment currency %q", input.Currency, currency)
-	}
-	if status != string(PaymentStatusCaptured) && status != string(PaymentStatusSettled) && status != string(PaymentStatusPartiallyRefunded) {
-		return PaymentRefundRequestResult{}, fmt.Errorf("connectors: payment intent status %q cannot be refunded", status)
-	}
+// ErrRefundTooLarge refuses more than what is left of a payment, counting refunds that are
+// on their way.
+var ErrRefundTooLarge = errors.New("connectors: refund exceeds what is left of the payment")
 
-	var alreadyRefunded pgtype.Numeric
-	if err := tx.QueryRow(ctx, `
-		SELECT COALESCE(SUM(amount), 0)
-		FROM payment_refunds
-		WHERE payment_intent_id = $1 AND status IN ('PARTIALLY_REFUNDED', 'REFUNDED', 'SUCCEEDED')`, input.PaymentIntentID).Scan(&alreadyRefunded); err != nil {
-		return PaymentRefundRequestResult{}, err
-	}
-	remainingAmount := numericToFloat64(intentAmount) - numericToFloat64(alreadyRefunded)
-	requestedAmount := input.Amount
-	if requestedAmount == 0 {
-		requestedAmount = remainingAmount
-	}
-	if requestedAmount <= 0 || math.IsNaN(requestedAmount) || math.IsInf(requestedAmount, 0) {
-		return PaymentRefundRequestResult{}, errors.New("connectors: refund amount must be positive")
-	}
-	if requestedAmount > remainingAmount+0.0000001 {
-		return PaymentRefundRequestResult{}, errors.New("connectors: refund amount exceeds refundable balance")
-	}
-
-	var existingRefundID int64
-	var existingRefundStatus string
-	err = tx.QueryRow(ctx, `
-		SELECT id, status
-		FROM payment_refunds
-		WHERE payment_intent_id = $1 AND provider_reference = $2
-		FOR UPDATE`, input.PaymentIntentID, input.RefundKey).Scan(&existingRefundID, &existingRefundStatus)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `
+// RequestPaymentRefund stores a refund and the command that asks the provider for it. The
+// same key asks once.
+func (r *PGRepository) RequestPaymentRefund(ctx context.Context, input PaymentRefundRequest) (result PaymentRefundRequestResult, err error) {
+	result.ProviderReference = input.RefundKey
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		order := RefundOrder{RefundKey: input.RefundKey, Reason: input.Reason}
+		var connectionID int64
+		var status string
+		if err := tx.QueryRow(ctx, `
+			SELECT connection_id, COALESCE(provider_reference, ''), COALESCE(provider_object_id, ''), currency, status
+			FROM payment_intents WHERE id = $1 AND company_id = $2 FOR UPDATE`, input.PaymentIntentID, input.CompanyID).Scan(&connectionID, &order.OrderID, &order.ObjectID, &order.Currency, &status); err != nil {
+			return err
+		}
+		if order.OrderID == "" {
+			return errors.New("connectors: payment intent has no provider reference")
+		}
+		switch PaymentStatus(status) {
+		case PaymentStatusCaptured, PaymentStatusSettled, PaymentStatusPartiallyRefunded:
+		default:
+			return fmt.Errorf("connectors: payment intent status %q cannot be refunded", status)
+		}
+		var fits bool
+		var done string
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE(NULLIF($3, '')::numeric, i.amount - r.taken)::numeric(18,2)::text,
+			       COALESCE(NULLIF($3, '')::numeric, i.amount - r.taken) BETWEEN 0.01 AND i.amount - r.taken, r.this
+			FROM payment_intents i
+			CROSS JOIN LATERAL (
+				SELECT COALESCE(SUM(p.amount) FILTER (WHERE p.status <> 'FAILED' AND p.provider_reference IS DISTINCT FROM $2), 0) AS taken,
+				       COALESCE(MAX(p.status) FILTER (WHERE p.provider_reference = $2), '') AS this
+				FROM payment_refunds p WHERE p.payment_intent_id = i.id
+			) r
+			WHERE i.id = $1`, input.PaymentIntentID, input.RefundKey, input.Amount).Scan(&order.Value, &fits, &done); err != nil {
+			return err
+		}
+		if !fits {
+			return ErrRefundTooLarge
+		}
+		switch done {
+		case "REFUNDED", "SUCCEEDED", "PARTIALLY_REFUNDED":
+			return tx.QueryRow(ctx, `SELECT id FROM payment_refunds WHERE payment_intent_id = $1 AND provider_reference = $2`, input.PaymentIntentID, input.RefundKey).Scan(&result.RefundID)
+		}
+		if err := tx.QueryRow(ctx, `
 			INSERT INTO payment_refunds (payment_intent_id, amount, currency, reason, status, provider_reference)
-			VALUES ($1, $2, $3, NULLIF($4, ''), 'PENDING', $5)
-			RETURNING id`, input.PaymentIntentID, numericOf(requestedAmount), currency, input.Reason, input.RefundKey).Scan(&existingRefundID)
-		if err != nil {
-			return PaymentRefundRequestResult{}, err
+			VALUES ($1, $2::numeric, $3, NULLIF($4, ''), 'PENDING', $5)
+			ON CONFLICT (payment_intent_id, provider_reference)
+			WHERE provider_reference IS NOT NULL AND provider_reference <> ''
+			DO UPDATE SET amount = EXCLUDED.amount, currency = EXCLUDED.currency, reason = EXCLUDED.reason, status = 'PENDING', updated_at = NOW()
+			RETURNING id`, input.PaymentIntentID, order.Value, order.Currency, input.Reason, input.RefundKey).Scan(&result.RefundID); err != nil {
+			return err
 		}
-	} else if err != nil {
-		return PaymentRefundRequestResult{}, err
-	} else if existingRefundStatus == "REFUNDED" || existingRefundStatus == "SUCCEEDED" || existingRefundStatus == "PARTIALLY_REFUNDED" {
-		return PaymentRefundRequestResult{
-			RefundID: existingRefundID, ProviderReference: input.RefundKey,
-		}, tx.Commit(ctx)
-	} else if _, err := tx.Exec(ctx, `
-		UPDATE payment_refunds
-		SET amount = $2, currency = $3, reason = NULLIF($4, ''), status = 'PENDING', updated_at = NOW()
-		WHERE id = $1`, existingRefundID, numericOf(requestedAmount), currency, input.Reason); err != nil {
-		return PaymentRefundRequestResult{}, err
-	}
-
-	commandPayload := map[string]any{
-		"order_id":   providerReference,
-		"refund_key": input.RefundKey,
-		"reason":     input.Reason,
-	}
-	if strings.EqualFold(currency, "IDR") {
-		minor, err := idrMinorUnits(requestedAmount)
-		if err != nil {
-			return PaymentRefundRequestResult{}, err
+		if strings.EqualFold(order.Currency, "IDR") {
+			value, err := shared.ParseAmount(order.Value)
+			if err != nil {
+				return err
+			}
+			if order.Amount, err = idrMinorUnits(value); err != nil {
+				return err
+			}
 		}
-		commandPayload["amount"] = minor
-	} else {
-		commandPayload["amount"] = requestedAmount
-	}
-	payload, err := json.Marshal(commandPayload)
-	if err != nil {
-		return PaymentRefundRequestResult{}, err
-	}
-
-	var commandID int64
-	err = tx.QueryRow(ctx, `
-		INSERT INTO connector_outbox_commands (company_id, connection_id, command_type, correlation_id, payload)
-		VALUES ($1, $2, 'payment.refund', $3, $4)
-		ON CONFLICT (connection_id, correlation_id) DO UPDATE
-		SET state = CASE WHEN connector_outbox_commands.state = 'dead_letter' THEN 'pending' ELSE connector_outbox_commands.state END,
-		    next_attempt = CASE WHEN connector_outbox_commands.state = 'dead_letter' THEN NOW() ELSE connector_outbox_commands.next_attempt END,
-		    updated_at = NOW()
-		RETURNING id`, input.CompanyID, input.ConnectionID, input.RefundKey, payload).Scan(&commandID)
-	if err != nil {
-		return PaymentRefundRequestResult{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return PaymentRefundRequestResult{}, err
-	}
-	return PaymentRefundRequestResult{RefundID: existingRefundID, OutboxCommandID: commandID, ProviderReference: input.RefundKey}, nil
+		payload, err := json.Marshal(order)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO connector_outbox_commands (company_id, connection_id, command_type, correlation_id, payload)
+			VALUES ($1, $2, 'payment.refund', $3, $4)
+			ON CONFLICT (connection_id, correlation_id) DO UPDATE
+			SET state = CASE WHEN connector_outbox_commands.state = 'dead_letter' THEN 'pending' ELSE connector_outbox_commands.state END,
+			    attempts = CASE WHEN connector_outbox_commands.state = 'dead_letter' THEN 0 ELSE connector_outbox_commands.attempts END,
+			    next_attempt = CASE WHEN connector_outbox_commands.state = 'dead_letter' THEN NOW() ELSE connector_outbox_commands.next_attempt END,
+			    updated_at = NOW()
+			RETURNING id`, input.CompanyID, connectionID, input.RefundKey, payload).Scan(&result.OutboxCommandID); err != nil {
+			return err
+		}
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: input.CompanyID, ActorID: input.ActorID, Action: "refund", Entity: "payment_intent", EntityID: strconv.FormatInt(input.PaymentIntentID, 10),
+			Meta: map[string]any{"amount": order.Value, "currency": order.Currency, "reference": order.OrderID, "refund_key": input.RefundKey, "reason": input.Reason}})
+	})
+	return result, err
 }
 
 func (r *PGRepository) MarkPaymentRefundProcessing(ctx context.Context, companyID, connectionID int64, refundKey string) error {
@@ -255,65 +266,86 @@ func (r *PGRepository) MarkPaymentRefundFailed(ctx context.Context, companyID, c
 	return err
 }
 
-// ApplyPaymentIntentEvent locks one intent, rejects duplicate/stale provider
-// events, and records an accepted transition atomically with the state update.
-func (r *PGRepository) ApplyPaymentIntentEvent(ctx context.Context, input PaymentIntentEventInput) (PaymentTransitionResult, error) {
+// ApplyPaymentIntentEvent advances a payment on a transaction of its own; see
+// applyPaymentIntentEvent.
+func (r *PGRepository) ApplyPaymentIntentEvent(ctx context.Context, input PaymentIntentEventInput) (result PaymentTransitionResult, err error) {
 	if r.pool == nil {
-		return PaymentTransitionResult{}, fmt.Errorf("connectors: payment lifecycle database is unavailable")
+		return result, errors.New("connectors: payment lifecycle database is unavailable")
 	}
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
-	if err != nil {
-		return PaymentTransitionResult{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		result, err = r.applyPaymentIntentEvent(ctx, tx, input)
+		return err
+	})
+	return result, err
+}
 
-	var intentID int64
-	var current, currency string
-	var intentAmount pgtype.Numeric
-	var createdAt time.Time
+// applyPaymentIntentEvent locks the intent that an event is about and stores the event, the
+// new state and the news for the other modules together: either all of them exist or none.
+// It returns pgx.ErrNoRows for a payment that was not started here.
+func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, input PaymentIntentEventInput) (PaymentTransitionResult, error) {
+	var intent PaymentIntent
+	var current, amount string
 	if err := tx.QueryRow(ctx, `
-		SELECT id, status, amount, currency, created_at
+		SELECT id, source_type, source_id, amount::text, currency, status, provider_reference
 		FROM payment_intents
-		WHERE company_id = $1 AND connection_id = $2 AND provider_reference = $3
-		FOR UPDATE`, input.CompanyID, input.ConnectionID, input.ProviderReference).Scan(&intentID, &current, &intentAmount, &currency, &createdAt); err != nil {
+		WHERE company_id = $1 AND connection_id = $2 AND (provider_reference = $3 OR provider_object_id = $3)
+		ORDER BY provider_reference = $3 DESC LIMIT 1
+		FOR UPDATE`, input.CompanyID, input.ConnectionID, input.ProviderReference).Scan(&intent.ID, &intent.SourceType, &intent.SourceID, &amount, &intent.Currency, &current, &intent.ProviderReference); err != nil {
 		return PaymentTransitionResult{}, err
 	}
-
-	if input.ProviderEventID != "" {
+	eventID := input.ProviderEventID
+	if eventID != "" {
 		var duplicate bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM payment_intent_transitions
-				WHERE payment_intent_id = $1 AND provider_event_id = $2
-			)`, intentID, input.ProviderEventID).Scan(&duplicate); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_intent_transitions WHERE payment_intent_id = $1 AND provider_event_id = $2)`, intent.ID, eventID).Scan(&duplicate); err != nil {
 			return PaymentTransitionResult{}, err
 		}
 		if duplicate {
-			return PaymentTransitionResult{Duplicate: true, FromStatus: PaymentStatus(current), ToStatus: PaymentStatus(current), IgnoredReason: "provider event already applied"}, tx.Commit(ctx)
+			return PaymentTransitionResult{Duplicate: true, FromStatus: PaymentStatus(current), ToStatus: PaymentStatus(current), IgnoredReason: "provider event already applied"}, nil
+		}
+	}
+
+	target, _ := PaymentStatusForEvent(input.EventType)
+	if target == PaymentStatusRefunded || target == PaymentStatusPartiallyRefunded {
+		switch PaymentStatus(current) {
+		case PaymentStatusCaptured, PaymentStatusSettled, PaymentStatusPartiallyRefunded, PaymentStatusRefunded, PaymentStatusDisputed:
+		default:
+			// The news of the payment itself is late, or was lost.
+			if input.Payment.Captured == "" {
+				return PaymentTransitionResult{}, ErrRefundBeforePayment
+			}
+			payment := input
+			payment.EventType, payment.ProviderEventID = "payment.captured", eventID+":payment"
+			payment.Payment = PaymentFacts{Amount: input.Payment.Captured, Currency: input.Payment.Currency, ObjectID: input.Payment.ObjectID}
+			input.Payment.Captured = ""
+			if _, err := r.applyPaymentIntentEvent(ctx, tx, payment); err != nil {
+				return PaymentTransitionResult{}, err
+			}
+			return r.applyPaymentIntentEvent(ctx, tx, input)
+		}
+		known, whole, err := persistRefund(ctx, tx, intent.ID, amount, intent.Currency, target == PaymentStatusRefunded, input)
+		if err != nil {
+			return PaymentTransitionResult{}, err
+		}
+		if known {
+			return PaymentTransitionResult{Duplicate: true, FromStatus: PaymentStatus(current), ToStatus: PaymentStatus(current), IgnoredReason: "refund is known already"}, nil
+		}
+		// What has been refunded decides, not the name of the event.
+		if input.EventType = "payment.partially_refunded"; whole {
+			input.EventType = "payment.refunded"
 		}
 	}
 
 	var lastEventAt time.Time
-	if err := tx.QueryRow(ctx, `
-		SELECT COALESCE(MAX(occurred_at), $2)
-		FROM payment_intent_transitions
-		WHERE payment_intent_id = $1`, intentID, createdAt).Scan(&lastEventAt); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(occurred_at), 'epoch') FROM payment_intent_transitions WHERE payment_intent_id = $1`, intent.ID).Scan(&lastEventAt); err != nil {
 		return PaymentTransitionResult{}, err
 	}
-	transition, err := ApplyPaymentTransition(PaymentStatus(current), lastEventAt, PaymentEvent{
-		EventType:       input.EventType,
-		ProviderEventID: input.ProviderEventID,
-		OccurredAt:      input.OccurredAt,
-	})
+	transition, err := ApplyPaymentTransition(PaymentStatus(current), lastEventAt, PaymentEvent{EventType: input.EventType, ProviderEventID: eventID, OccurredAt: input.OccurredAt})
 	if err != nil {
 		return PaymentTransitionResult{}, err
 	}
 	if !transition.Applied {
-		_, _ = tx.Exec(ctx, `
-			UPDATE payment_intents SET updated_at = NOW()
-			WHERE id = $1 AND company_id = $2 AND connection_id = $3`,
-			intentID, input.CompanyID, input.ConnectionID)
-		return transition, tx.Commit(ctx)
+		_, err := tx.Exec(ctx, `UPDATE payment_intents SET updated_at = NOW() WHERE id = $1 AND company_id = $2`, intent.ID, input.CompanyID)
+		return transition, err
 	}
 
 	occurredAt := input.OccurredAt
@@ -324,97 +356,161 @@ func (r *PGRepository) ApplyPaymentIntentEvent(ctx context.Context, input Paymen
 	if len(rawPayload) == 0 {
 		rawPayload = []byte(`{}`)
 	}
-	_, err = tx.Exec(ctx, `
-		INSERT INTO payment_intent_transitions
-			(payment_intent_id, from_status, to_status, provider_event_id, occurred_at, raw_payload)
-		VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6)
-		ON CONFLICT (payment_intent_id, provider_event_id)
-		WHERE provider_event_id IS NOT NULL AND provider_event_id <> '' DO NOTHING`,
-		intentID, string(transition.FromStatus), string(transition.ToStatus), input.ProviderEventID, occurredAt, rawPayload)
-	if err != nil {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO payment_intent_transitions (payment_intent_id, from_status, to_status, provider_event_id, occurred_at, raw_payload)
+		VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6)`,
+		intent.ID, string(transition.FromStatus), string(transition.ToStatus), eventID, occurredAt, rawPayload); err != nil {
 		return PaymentTransitionResult{}, err
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE payment_intents
-		SET status = $2, updated_at = NOW()
-		WHERE id = $1 AND company_id = $3 AND connection_id = $4`,
-		intentID, string(transition.ToStatus), input.CompanyID, input.ConnectionID); err != nil {
+		SET status = $2, provider_object_id = COALESCE(NULLIF($4, ''), provider_object_id), updated_at = NOW()
+		WHERE id = $1 AND company_id = $3`,
+		intent.ID, string(transition.ToStatus), input.CompanyID, input.Payment.ObjectID); err != nil {
 		return PaymentTransitionResult{}, err
 	}
-	if transition.ToStatus == PaymentStatusPartiallyRefunded || transition.ToStatus == PaymentStatusRefunded {
-		if err := persistRefundEvent(ctx, tx, intentID, intentAmount, currency, input.EventType, input.ProviderEventID, input.RawPayload); err != nil {
-			return PaymentTransitionResult{}, err
-		}
+	currency := input.Payment.Currency
+	if currency == "" {
+		currency = intent.Currency
 	}
-	return transition, tx.Commit(ctx)
+	_, err = r.outbox.InsertEventTx(ctx, tx, outbox.PublishRequest{
+		CompanyID: input.CompanyID, CorrelationID: uuid.New(), EventType: input.EventType,
+		AggregateType: "PaymentIntent", AggregateID: intent.ID,
+		Payload: map[string]any{"payment": PaymentNews{
+			IntentID: intent.ID, SourceType: intent.SourceType, SourceID: intent.SourceID, Reference: intent.ProviderReference,
+			Amount: input.Payment.Amount, Currency: strings.ToUpper(currency), OccurredAt: occurredAt,
+		}},
+	})
+	return transition, err
 }
 
-func persistRefundEvent(ctx context.Context, tx pgx.Tx, intentID int64, intentAmount pgtype.Numeric, currency, eventType, providerEventID string, rawPayload []byte) error {
-	var payload struct {
-		RefundKey    string          `json:"refund_key"`
-		RefundAmount json.RawMessage `json:"refund_amount"`
-		Reason       string          `json:"reason"`
+// PaymentNews tells other modules what happened to a payment that was started for one of
+// their documents. It is the "payment" of the outbox event.
+type PaymentNews struct {
+	IntentID   int64     `json:"intent_id"`
+	SourceType string    `json:"source_type"`
+	SourceID   int64     `json:"source_id"`
+	Reference  string    `json:"reference"`
+	Amount     string    `json:"amount"` // as the provider said, or empty
+	Currency   string    `json:"currency"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
+
+// persistRefund stores a refund that the provider has made. known says that this one was
+// stored before, whole that nothing of the payment is left. claimsAll is what the event is
+// called; it is only used for a provider that does not say how much it was.
+func persistRefund(ctx context.Context, tx pgx.Tx, intentID int64, paid, currency string, claimsAll bool, input PaymentIntentEventInput) (known, whole bool, err error) {
+	reference := strings.TrimSpace(input.Payment.RefundID)
+	if reference == "" {
+		reference = strings.TrimSpace(input.ProviderEventID)
 	}
-	if len(rawPayload) > 0 {
-		if err := json.Unmarshal(rawPayload, &payload); err != nil {
-			return fmt.Errorf("connectors: decode refund callback: %w", err)
+	if reference == "" {
+		return false, false, errors.New("connectors: refund callback provider reference is required")
+	}
+	amount := strings.TrimSpace(input.Payment.Amount)
+	if amount == "" && !claimsAll {
+		return false, false, errors.New("connectors: refund callback amount is unavailable")
+	}
+	if amount != "" {
+		if value, err := shared.ParseAmount(amount); err != nil || value <= 0 {
+			return false, false, fmt.Errorf("connectors: invalid refund amount %q", amount)
 		}
 	}
-	providerReference := strings.TrimSpace(payload.RefundKey)
-	if providerReference == "" {
-		providerReference = strings.TrimSpace(providerEventID)
-	}
-	if providerReference == "" {
-		return errors.New("connectors: refund callback provider reference is required")
-	}
+	// Without an amount it is what was left of the payment.
+	err = tx.QueryRow(ctx, `
+		WITH before AS (
+			SELECT COALESCE(SUM(amount) FILTER (WHERE provider_reference IS DISTINCT FROM $2), 0) AS other,
+			       COALESCE(BOOL_OR(provider_reference = $2), FALSE) AS this
+			FROM payment_refunds
+			WHERE payment_intent_id = $1 AND status IN ('REFUNDED', 'PARTIALLY_REFUNDED', 'SUCCEEDED')
+		), refund AS (
+			SELECT this, other, COALESCE(NULLIF($3, '')::numeric, $4::numeric - other) AS amount FROM before
+		), stored AS (
+			INSERT INTO payment_refunds (payment_intent_id, amount, currency, reason, status, provider_reference)
+			SELECT $1, amount, $5, NULLIF($6, ''), CASE WHEN other + amount >= $4::numeric THEN 'REFUNDED' ELSE 'PARTIALLY_REFUNDED' END, $2
+			FROM refund WHERE NOT this
+			ON CONFLICT (payment_intent_id, provider_reference)
+			WHERE provider_reference IS NOT NULL AND provider_reference <> ''
+			DO UPDATE SET amount = EXCLUDED.amount, currency = EXCLUDED.currency,
+			              reason = COALESCE(EXCLUDED.reason, payment_refunds.reason),
+			              status = EXCLUDED.status, updated_at = NOW()
+		)
+		SELECT this, other + amount >= $4::numeric FROM refund`,
+		intentID, reference, amount, paid, currency, input.Payment.Reason).Scan(&known, &whole)
+	return known, whole, err
+}
 
-	amountText, err := refundAmountText(payload.RefundAmount)
-	if err != nil {
+// ApplyWebhook does everything that a stored callback means, once: canonical events, states
+// of payments, news for other modules, and the note that it is done.
+func (r *PGRepository) ApplyWebhook(ctx context.Context, inbox InboxEvent, events []*CanonicalEvent) error {
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		var processed bool
+		if err := tx.QueryRow(ctx, `SELECT processed FROM connector_inbox_events WHERE id = $1 AND company_id = $2 FOR UPDATE`, inbox.ID, inbox.CompanyID).Scan(&processed); err != nil {
+			return err
+		}
+		if processed {
+			return nil
+		}
+		for _, event := range events {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO connector_canonical_events (company_id, connection_id, event_type, event_time, correlation_id, causation_id, payload)
+				VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+				inbox.CompanyID, inbox.ConnectionID, event.EventType, event.EventTime, event.CorrelationID, event.CausationID, event.Payload); err != nil {
+				return fmt.Errorf("store canonical event: %w", err)
+			}
+			if err := r.tellModules(ctx, tx, inbox, event); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `UPDATE connector_inbox_events SET processed = TRUE, processed_at = NOW() WHERE id = $1`, inbox.ID)
 		return err
-	}
-	if amountText == "" {
-		fallback := numericToFloat64(intentAmount)
-		if fallback <= 0 || math.IsNaN(fallback) || math.IsInf(fallback, 0) {
-			return errors.New("connectors: refund callback amount is unavailable")
-		}
-		amountText = strconv.FormatFloat(fallback, 'f', 2, 64)
-	}
-	status := string(PaymentStatusRefunded)
-	if strings.EqualFold(strings.TrimSpace(eventType), "payment.partially_refunded") {
-		status = string(PaymentStatusPartiallyRefunded)
-	}
-	_, err = tx.Exec(ctx, `
-		INSERT INTO payment_refunds (payment_intent_id, amount, currency, reason, status, provider_reference)
-		VALUES ($1, NULLIF($2, '')::numeric, $3, NULLIF($4, ''), $5, $6)
-		ON CONFLICT (payment_intent_id, provider_reference)
-		WHERE provider_reference IS NOT NULL AND provider_reference <> ''
-		DO UPDATE SET amount = EXCLUDED.amount, currency = EXCLUDED.currency,
-		              reason = COALESCE(EXCLUDED.reason, payment_refunds.reason),
-		              status = EXCLUDED.status, updated_at = NOW()`,
-		intentID, amountText, currency, payload.Reason, status, providerReference)
-	return err
+	})
 }
 
-func refundAmountText(raw json.RawMessage) (string, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return "", nil
-	}
-	value := strings.TrimSpace(string(raw))
-	if strings.HasPrefix(value, `"`) {
-		var decoded string
-		if err := json.Unmarshal(raw, &decoded); err != nil {
-			return "", fmt.Errorf("connectors: decode refund amount: %w", err)
+func (r *PGRepository) tellModules(ctx context.Context, tx pgx.Tx, inbox InboxEvent, event *CanonicalEvent) error {
+	if _, isPayment := PaymentStatusForEvent(event.EventType); isPayment {
+		eventID := inbox.ProviderEventID
+		if event.Payment.RefundID != "" { // a callback may list several
+			eventID += ":" + event.Payment.RefundID
 		}
-		value = strings.TrimSpace(decoded)
+		_, err := r.applyPaymentIntentEvent(ctx, tx, PaymentIntentEventInput{
+			CompanyID: inbox.CompanyID, ConnectionID: inbox.ConnectionID, ProviderReference: event.CorrelationID, EventType: event.EventType,
+			// The id of the callback, and not of the payment: Midtrans uses one
+			// transaction_id for all states of a payment.
+			ProviderEventID: eventID, OccurredAt: event.EventTime, RawPayload: event.Payload, Payment: event.Payment,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Another shop may use the same merchant account. It is kept and shown,
+			// but nothing is booked for it.
+			_, err = tx.Exec(ctx, `
+				INSERT INTO payment_reconciliation_issues (company_id, connection_id, provider, provider_reference, issue_type, observed_status, details)
+				SELECT company_id, id, provider, $3, $4, $5, 'The payment was not started here' FROM connector_connections WHERE id = $2 AND company_id = $1
+				ON CONFLICT DO NOTHING`, inbox.CompanyID, inbox.ConnectionID, event.CorrelationID, PaymentIssueMissingIntent, event.EventType)
+		}
+		if err != nil {
+			return fmt.Errorf("apply payment event: %w", err)
+		}
+		return nil
 	}
-	if value == "" {
-		return "", nil
+	correlation, err := uuid.Parse(event.CorrelationID)
+	if err != nil {
+		correlation = uuid.New()
 	}
-	parsed, err := strconv.ParseFloat(value, 64)
-	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 {
-		return "", fmt.Errorf("connectors: invalid refund amount %q", value)
+	var causation *uuid.UUID
+	if id, err := uuid.Parse(event.CausationID); err == nil {
+		causation = &id
 	}
-	return value, nil
+	var payload map[string]any
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		payload = map[string]any{"raw": string(event.Payload)}
+	}
+	if _, err := r.outbox.InsertEventTx(ctx, tx, outbox.PublishRequest{
+		CompanyID: inbox.CompanyID, CorrelationID: correlation, CausationID: causation, EventType: event.EventType,
+		AggregateType: "ConnectorConnection", AggregateID: inbox.ConnectionID, Payload: payload,
+	}); err != nil {
+		return fmt.Errorf("route event to outbox: %w", err)
+	}
+	return nil
 }
 
 func (r *PGRepository) ListPaymentReconciliationCandidates(ctx context.Context, limit int, staleBefore time.Time) ([]PaymentReconciliationCandidate, error) {
@@ -424,14 +520,15 @@ func (r *PGRepository) ListPaymentReconciliationCandidates(ctx context.Context, 
 	rows, err := r.pool.Query(ctx, `
 		SELECT p.id, p.company_id, p.connection_id, p.source_type, p.source_id,
 		       p.amount::text, p.currency, p.status, COALESCE(p.provider_reference, ''),
-		       COALESCE(p.checkout_url, ''), p.created_at, p.updated_at,
+		       COALESCE(p.checkout_url, ''), COALESCE(p.provider_object_id, ''), p.created_at, p.updated_at,
 		       c.id, c.company_id, c.provider, c.type, c.name, c.secret_ref, c.status,
 		       c.created_at, c.updated_at
 		FROM payment_intents p
 		JOIN connector_connections c ON c.id = p.connection_id AND c.company_id = p.company_id
 		WHERE p.provider_reference IS NOT NULL
 		  AND p.status IN ('CREATED', 'PENDING', 'AUTHORIZED', 'CAPTURED', 'SETTLED', 'PARTIALLY_REFUNDED')
-		  AND p.updated_at <= $1
+		  AND p.updated_at <= $1 AND c.status <> 'disabled'
+		  AND p.created_at > NOW() - INTERVAL '180 days'
 		ORDER BY p.updated_at ASC, p.id ASC
 		LIMIT $2`, staleBefore, limit)
 	if err != nil {
@@ -445,7 +542,7 @@ func (r *PGRepository) ListPaymentReconciliationCandidates(ctx context.Context, 
 		var amountText string
 		if err := rows.Scan(
 			&intent.ID, &intent.CompanyID, &intent.ConnectionID, &intent.SourceType, &intent.SourceID,
-			&amountText, &intent.Currency, &intent.Status, &intent.ProviderReference, &intent.CheckoutURL,
+			&amountText, &intent.Currency, &intent.Status, &intent.ProviderReference, &intent.CheckoutURL, &intent.ProviderObjectID,
 			&intent.CreatedAt, &intent.UpdatedAt,
 			&connection.ID, &connection.CompanyID, &connection.Provider, &connection.Type,
 			&connection.Name, &connection.SecretRef, &connection.Status, &connection.CreatedAt, &connection.UpdatedAt,
@@ -637,23 +734,6 @@ func (r *PGRepository) InsertInboxEvent(ctx context.Context, input InboxEventInp
 	return mapInboxEvent(row), nil
 }
 
-func (r *PGRepository) InsertCanonicalEvent(ctx context.Context, input CanonicalEventInput) (int64, error) {
-	row, err := r.queries.InsertCanonicalEvent(ctx, sqlc.InsertCanonicalEventParams{
-		CompanyID:     input.CompanyID,
-		ConnectionID:  input.ConnectionID,
-		EventType:     input.EventType,
-		EventTime:     pgtype.Timestamptz{Time: input.EventTime, Valid: true},
-		CorrelationID: input.CorrelationID,
-		CausationID:   input.CausationID,
-		Payload:       input.Payload,
-	})
-	return row.ID, err
-}
-
-func (r *PGRepository) MarkInboxEventProcessed(ctx context.Context, id int64) error {
-	return r.queries.MarkInboxEventProcessed(ctx, id)
-}
-
 func (r *PGRepository) GetPendingOutboxCommands(ctx context.Context, limit int32) ([]OutboxCommand, error) {
 	rows, err := r.queries.GetPendingOutboxCommands(ctx, limit)
 	if err != nil {
@@ -744,6 +824,7 @@ func mapPaymentIntent(row sqlc.PaymentIntent) PaymentIntent {
 		Currency:          row.Currency,
 		Status:            PaymentStatus(row.Status),
 		ProviderReference: row.ProviderReference.String,
+		ProviderObjectID:  row.ProviderObjectID.String,
 		CheckoutURL:       row.CheckoutUrl.String,
 		CreatedAt:         row.CreatedAt.Time,
 		UpdatedAt:         row.UpdatedAt.Time,

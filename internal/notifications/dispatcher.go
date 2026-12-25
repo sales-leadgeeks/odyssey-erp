@@ -28,6 +28,7 @@ type Dispatcher struct {
 }
 
 type OutboundMessage struct {
+	RecipientID   int64
 	To            string
 	Content       string
 	Channel       string // "sms" or "whatsapp"
@@ -41,6 +42,9 @@ type MessagingEnqueuer interface {
 func NewDispatcher(service *Service, prefs PreferenceStore, email EmailEnqueuer, messaging MessagingEnqueuer) *Dispatcher {
 	return &Dispatcher{service: service, prefs: prefs, email: email, messaging: messaging}
 }
+
+// SetMessaging adds the way to send SMS and WhatsApp messages.
+func (d *Dispatcher) SetMessaging(messaging MessagingEnqueuer) { d.messaging = messaging }
 
 func (d *Dispatcher) Dispatch(ctx context.Context, msg Message) error {
 	if msg.RecipientID <= 0 || msg.DedupeKey == "" || msg.Type == "" || msg.Title == "" {
@@ -95,6 +99,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, msg Message) error {
 			}
 
 			if err := d.messaging.EnqueueMessage(ctx, OutboundMessage{
+				RecipientID:   msg.RecipientID,
 				To:            phone,
 				Content:       fmt.Sprintf("%s\n\n%s", msg.Title, msg.Body),
 				Channel:       channel,

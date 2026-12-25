@@ -89,11 +89,12 @@
                     {{ end }}
                     {{ range .Data.Connections }}
                     <tr>
-                        <td class="font-bold">{{ .Name }}</td>
+                        <td><strong>{{ .Name }}</strong>{{ with .Callback }}<br><small class="text-muted"><span>Alamat notifikasi / Notification address</span>: <code>{{ . }}</code></small>{{ end }}</td>
                         <td>{{ .Provider }}</td>
                         <td>{{ .Type }}</td>
                         <td>
                             <span class="badge {{ if eq (printf "%s" .Status) "disabled" }}badge--neutral{{ else if eq (printf "%s" .Status) "healthy" }}badge--success{{ else }}badge--warning{{ end }}">{{ .Status }}</span>
+                            {{ with .LastError }}<br><small class="text-muted">{{ . }}</small>{{ end }}
                         </td>
                         {{ if $.Data.CanManage }}
                         <td>
@@ -139,8 +140,12 @@
             </div>
             <div class="form-group">
                 <label for="integration-secret" class="form-label">Secret / API key</label>
-                <input type="password" id="integration-secret" name="secret" class="form-input" maxlength="160" autocomplete="off" required>
-                <small class="text-secondary">Stored encrypted. New connections start disabled.</small>
+                <input type="password" id="integration-secret" name="secret" class="form-input" maxlength="8000" autocomplete="off" required>
+                <small class="text-secondary">Disimpan terenkripsi. Koneksi baru dimulai dalam keadaan nonaktif. / Stored encrypted. New connections start disabled.</small>
+                <details class="mt-2">
+                    <summary>Bentuk secret / What the secret looks like</summary>
+                    <dl>{{ range .Data.Catalog }}{{ if and .Available .Secret }}<dt>{{ .Provider }}</dt><dd><code>{{ .Secret }}</code></dd>{{ end }}{{ end }}</dl>
+                </details>
             </div>
             <div class="form-actions">
                 <button type="submit" class="btn btn--primary">Create connection</button>
