@@ -32,7 +32,7 @@ func TestSalesAtTheTillAreReportedInTotal(t *testing.T) {
 		return ticket
 	}
 	outstanding := func() int64 {
-		return f.id(`SELECT COUNT(*) FROM tax_capture_outbox o JOIN pos_tickets t ON t.id=o.source_id WHERE o.source_type LIKE 'POS_%' AND o.completed_at IS NULL AND t.company_id=$1 AND NOT EXISTS (SELECT 1 FROM tax_documents d WHERE d.source_type=o.source_type AND d.source_id=o.source_id)`, f.company)
+		return f.id(`SELECT COUNT(*) FROM tax_capture_outbox o JOIN pos_tickets t ON t.id=CASE o.source_type WHEN 'POS_REFUND' THEN (SELECT ticket_id FROM pos_refunds WHERE id=o.source_id) ELSE o.source_id END WHERE o.source_type LIKE 'POS_%' AND o.completed_at IS NULL AND t.company_id=$1 AND NOT EXISTS (SELECT 1 FROM tax_documents d WHERE d.source_type=o.source_type AND d.source_id=o.source_id)`, f.company)
 	}
 
 	// Two units at 100 with 11.5% and one at 5 without tax. Nobody has said how to report it.

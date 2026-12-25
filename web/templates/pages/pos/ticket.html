@@ -1,0 +1,41 @@
+{{ define "pages/pos/ticket.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $t := .Data.Ticket }}{{ $returns := and .Data.Manages (eq $t.Status "COMPLETED") }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ $t.Number }}</h1>
+            <p class="page-subtitle">{{ template "pos_status" $t.Status }} <span>{{ formatDateTime $t.Created }}</span> · <span data-verbatim>{{ $t.Terminal }}</span> · <span data-verbatim>{{ $t.Cashier }}</span> · <span>{{ formatCurrency $t.Currency $t.Total }}</span>{{ range .Data.Methods }} · <span>{{ template "pos_method" . }}</span>{{ end }}</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/pos/history/sessions/{{ $t.SessionID }}">Sesinya / Its session</a></div>
+    </header>
+    <div class="page-content">
+        <form class="card mb-6" method="post" action="/pos/history/tickets/{{ $t.ID }}/return" data-confirm="Catat pengembalian ini? Uang tunai keluar dari laci yang terbuka di terminal ini. / Record this return? Cash comes out of the drawer that is open at this terminal.">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="request" value="{{ .Data.Request }}">
+            <div class="card__header"><h2 class="card__title">Barang / Goods</h2></div>
+            <div class="table-wrap"><table class="table">
+                <thead><tr><th>Produk / Product</th><th class="numeric-right">Jumlah / Quantity</th><th class="numeric-right">Harga / Price</th><th class="numeric-right">Diskon / Discount</th><th class="numeric-right">Pajak / Tax</th><th class="numeric-right">Total</th><th class="numeric-right">Sudah kembali / Came back</th>{{ if $returns }}<th>Kembali sekarang / Comes back now</th>{{ end }}</tr></thead>
+                <tbody>{{ range .Data.Lines }}<tr>
+                    <td data-verbatim>{{ .Product }}</td><td class="numeric-right">{{ formatQuantity .Quantity }}</td><td class="numeric-right">{{ formatCurrency $t.Currency .Price }}</td><td class="numeric-right">{{ formatCurrency $t.Currency .Discount }}</td><td class="numeric-right">{{ formatCurrency $t.Currency .Tax }}</td><td class="numeric-right">{{ formatCurrency $t.Currency .Total }}</td><td class="numeric-right">{{ if ne .Back "0" }}{{ formatQuantity .Back }}{{ end }}</td>
+                    {{ if $returns }}<td>{{ if ne .Left "0" }}<input type="hidden" name="ticket_line_id" value="{{ .ID }}"><input class="form-input" type="number" name="quantity" min="0" max="{{ .Left }}" step="1" aria-label="Kembali sekarang / Comes back now">{{ end }}</td>{{ end }}
+                </tr>{{ end }}</tbody>
+            </table></div>
+            {{ if $returns }}<div class="form-grid mt-6">
+                <label class="form-group"><span class="form-label">Alasan / Reason</span><input class="form-input" name="reason" maxlength="500" required></label>
+                {{ if gt (len .Data.Methods) 1 }}<label class="form-group"><span class="form-label">Uang kembali lewat / Money goes back by</span><select class="form-select" name="method">{{ range .Data.Methods }}<option value="{{ . }}" data-bilingual>{{ template "pos_method" . }}</option>{{ end }}</select></label>{{ end }}
+                <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="all" value="1"><span>Semua yang tersisa / Everything that is left</span></label></div>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Catat pengembalian / Record the return</button></div>
+            </div>
+            <p class="text-muted text-sm">Uang kembali dengan cara yang sama seperti saat dibayar. Uang kartu dan QRIS dikembalikan di mesinnya; di sini hanya dicatat. / Money goes back the way it was paid. Card and QRIS money is given back at their machine; here it is only recorded.</p>{{ end }}
+        </form>
+        {{ if .Data.Refunds }}<section class="card">
+            <div class="card__header"><h2 class="card__title">Pengembalian / Returns</h2></div>
+            <div class="table-wrap"><table class="table">
+                <thead><tr><th>Waktu / Time</th><th>Oleh / By</th><th>Barang / Goods</th><th>Alasan / Reason</th><th>Uang lewat / Money by</th><th class="numeric-right">Jumlah / Amount</th></tr></thead>
+                <tbody>{{ range .Data.Refunds }}<tr><td><a href="/pos/history/sessions/{{ .SessionID }}">{{ formatDateTime .At }}</a></td><td data-verbatim>{{ .By }}</td><td data-verbatim>{{ .Goods }}</td><td data-verbatim>{{ .Reason }}</td><td>{{ range .Ways }}<span>{{ template "pos_method" . }}</span> {{ end }}</td><td class="numeric-right">{{ formatCurrency $t.Currency .Amount }}</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}

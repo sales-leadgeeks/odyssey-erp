@@ -11,19 +11,19 @@
     <div class="page-content">
         <section class="card mb-6">
             <div class="card__header"><h2 class="card__title">Impor / Import</h2></div>
-            {{ if .Data.Accounts }}<form method="post" action="/accounting/banks/statements/import" class="card__body p-6 filter-bar">
+            {{ if .Data.Accounts }}<form method="post" action="/accounting/banks/statements/import" class="form-grid">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
                 <div class="form-group"><label class="form-label" for="bank_account_id">Rekening / Account</label>
                     <select class="form-select" id="bank_account_id" name="bank_account_id" required>{{ range .Data.Accounts }}{{ if .Active }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}{{ end }}</select></div>
-                <button type="submit" class="btn btn--primary">Pilih berkas / Choose the file</button>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--primary">Pilih berkas / Choose the file</button></div>
             </form>
-            {{ else }}<p class="p-6">Belum ada rekening bank. / There is no bank account yet. <a href="/finance/banking/accounts">Rekening bank / Bank accounts</a></p>{{ end }}
+            {{ else }}<p>Belum ada rekening bank. / There is no bank account yet. <a href="/finance/banking/accounts">Rekening bank / Bank accounts</a></p>{{ end }}
         </section>
         <section class="card">
-            {{ if .Data.Accounts }}<form method="get" action="/accounting/banks/statements" class="p-6 filter-bar">
+            {{ if .Data.Accounts }}<form method="get" action="/accounting/banks/statements" class="form-grid mb-6">
                 <div class="form-group"><label class="form-label" for="account">Tampilkan rekening / Show the account</label>
                     <select class="form-select" id="account" name="account"><option value="0" data-bilingual>Semua / All</option>{{ range .Data.Accounts }}<option value="{{ .ID }}" {{ if eq .ID $.Data.Account }}selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
-                <button type="submit" class="btn btn--secondary">Tampilkan / Show</button>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Tampilkan / Show</button></div>
             </form>{{ end }}
             <div class="table-wrap"><table class="table" aria-label="Mutasi bank / Bank statements">
                 <thead><tr><th>Tanggal / Date</th><th>Rekening / Account</th><th>Diimpor / Imported</th><th class="numeric-right">Baris / Rows</th><th class="numeric-right">Masuk / In</th><th class="numeric-right">Keluar / Out</th><th>Status</th></tr></thead>
@@ -33,7 +33,7 @@
                     <td>{{ if .Checked }}<span class="badge badge--success">Sudah diperiksa / Checked</span>{{ else }}<span class="badge badge--neutral">Belum diperiksa / Not checked</span>{{ end }}</td>
                 </tr>{{ else }}<tr><td colspan="7" class="table-empty">Belum ada mutasi yang diimpor / No statement has been imported yet</td></tr>{{ end }}</tbody>
             </table></div>
-            {{ if or .Data.Newer .Data.More }}<nav class="button-group p-6" aria-label="Halaman / Pages">
+            {{ if or .Data.Newer .Data.More }}<nav class="button-group mt-6" aria-label="Halaman / Pages">
                 {{ if .Data.Newer }}<a class="btn btn--secondary btn--sm" href="?account={{ .Data.Account }}&amp;page={{ .Data.Newer }}">Lebih baru / Newer</a>{{ end }}
                 {{ if .Data.More }}<a class="btn btn--secondary btn--sm" href="?account={{ .Data.Account }}&amp;page={{ .Data.Older }}">Lebih lama / Older</a>{{ end }}
             </nav>{{ end }}

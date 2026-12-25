@@ -35,6 +35,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			{"1111", "Kas Payroll Mandiri IDR", "ASSET", "1100"},
 			{"1112", "Kas Operasional BCA USD", "ASSET", "1100"},
 			{"1120", "Kas Kecil (Petty Cash)", "ASSET", "1100"},
+			{"1140", "Uang Kartu dan QRIS dari Kasir", "ASSET", "1100"},
 			{"1200", "Piutang Usaha IDR", "ASSET", "1000"},
 			{"1250", "Piutang Usaha Valas USD", "ASSET", "1000"},
 			{"1300", "Persediaan Barang", "ASSET", "1000"},
@@ -202,6 +203,10 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			"ar.credit_note.tax":             "2210", // PPN Keluaran
 			"ar.return.cogs":                 "5100", // COGS reversal
 			"pos.cash":                       "1110", // Cash/Bank
+			"pos.card":                       "1140", // On its way to the bank
+			"pos.transfer":                   "1140",
+			"pos.fee":                        "5300", // Bank charges
+			"pos.difference":                 "5300",
 			"pos.sales":                      "4200", // Trading Sales Revenue
 			// Finished goods leave stock through the account for all of it.
 			"manufacturing.wip.inventory":            "1320",

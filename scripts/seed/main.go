@@ -164,7 +164,7 @@ func seedAssignments(ctx context.Context, pool *pgxpool.Pool) error {
 // can post documents without setting up the account mapping first.
 var devMappings = map[string]string{
 	"ar.invoice.ar": "1210", "ar.payment.ar": "1210", "ar.invoice.revenue": "4100", "ar.invoice.tax": "2120", "ar.payment.cash": "1120", "ar.return.cogs": "5100",
-	"pos.cash": "1110", "pos.sales": "4100",
+	"pos.cash": "1110", "pos.card": "1140", "pos.transfer": "1140", "pos.fee": "5300", "pos.difference": "5300", "pos.sales": "4100",
 	"grn.inventory": "1300", "grn.grir": "2140",
 	"ap.invoice.ap": "2110", "ap.payment.ap": "2110", "ap.debit_note.ap": "2110", "ap.invoice.expense": "5200", "ap.debit_note.expense": "5200", "ap.invoice.inventory": "1300", "ap.debit_note.inventory": "1300",
 	"ap.invoice.tax_input": "1230", "ap.payment.cash": "1120", "ap.payment.fee": "5300", "ap.payment.fx_loss": "5300",
@@ -825,6 +825,7 @@ func seedAccounting(ctx context.Context, pool *pgxpool.Pool) error {
 		{"1110", "Kas", "ASSET", nil},
 		{"1120", "Bank BCA", "ASSET", nil},
 		{"1130", "Bank Mandiri", "ASSET", nil},
+		{"1140", "Uang kartu dan QRIS dari kasir", "ASSET", nil},
 		{"1200", "Piutang", "ASSET", nil},
 		{"1210", "Piutang Usaha", "ASSET", nil},
 		{"1220", "Piutang Karyawan", "ASSET", nil},

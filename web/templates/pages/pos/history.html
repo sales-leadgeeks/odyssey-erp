@@ -1,0 +1,39 @@
+{{ define "pages/pos/history.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Sesi dan tiket kasir / Till sessions and tickets</h1>
+            <p class="page-subtitle">Siapa yang memegang laci, berapa yang dihitung, dan apa yang terjual. / Who had which drawer, what was counted, and what was sold.</p>
+        </div>
+        <div class="page-header__actions">{{ if pathAllowed "GET /pos/terminal" }}<a class="btn btn--secondary" href="/pos/terminal">Buka kasir / Open the till</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        <section class="card mb-6">
+            <form method="get" action="/pos/history" class="form-grid">
+                <div class="form-group"><label class="form-label" for="number">Nomor tiket atau bagiannya / Number of a ticket, or a part of it</label><input class="form-input" id="number" name="number" value="{{ .Data.Number }}"></div>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Cari / Search</button>
+                {{ if .Data.Differences }}<a class="btn btn--secondary" href="/pos/history">Semua sesi / All sessions</a>{{ else }}<a class="btn btn--secondary" href="/pos/history?differences=1">Selisih yang belum diterima / Differences nobody has accepted</a>{{ end }}</div>
+            </form>
+            {{ if .Data.Number }}{{ template "pos_tickets" dict "Tickets" .Data.Tickets "Where" true }}{{ end }}
+        </section>
+        <section class="card">
+            <div class="table-wrap"><table class="table" aria-label="Sesi / Sessions">
+                <thead><tr><th>Dibuka / Opened</th><th>Terminal</th><th>Kasir / Cashier</th><th>Ditutup / Closed</th><th class="numeric-right">Tiket / Tickets</th><th class="numeric-right">Penjualan / Sales</th><th class="numeric-right">Dihitung / Counted</th><th class="numeric-right">Selisih / Difference</th></tr></thead>
+                <tbody>{{ range .Data.Sessions }}<tr>
+                    <td><a href="/pos/history/sessions/{{ .ID }}">{{ formatDateTime .Opened }}</a></td><td data-verbatim>{{ .Terminal }}</td><td data-verbatim>{{ .Cashier }}</td>
+                    <td>{{ if .Closed }}{{ formatDateTime .Closed }}{{ else }}<span class="badge badge--info">Terbuka / Open</span>{{ end }}</td>
+                    <td class="numeric-right">{{ .Tickets }}</td><td class="numeric-right">{{ formatCurrency $.Data.Currency .Sales }}</td>
+                    <td class="numeric-right">{{ if .Counted }}{{ formatCurrency $.Data.Currency (val .Counted) }}{{ end }}</td>
+                    <td class="numeric-right">{{ if .Differs }}{{ formatCurrency $.Data.Currency (val .Difference) }} {{ if .AcceptedAt }}<span class="badge badge--neutral">Diterima / Accepted</span>{{ else }}<span class="badge badge--warning">Belum diterima / Not accepted</span>{{ end }}{{ else if .Difference }}-{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="8" class="table-empty">Tidak ada sesi / No sessions</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if or .Data.Newer .Data.More }}<nav class="button-group mt-6" aria-label="Halaman / Pages">
+                {{ if .Data.Newer }}<a class="btn btn--secondary btn--sm" href="?page={{ .Data.Newer }}{{ if .Data.Differences }}&amp;differences=1{{ end }}">Lebih baru / Newer</a>{{ end }}
+                {{ if .Data.More }}<a class="btn btn--secondary btn--sm" href="?page={{ .Data.Older }}{{ if .Data.Differences }}&amp;differences=1{{ end }}">Lebih lama / Older</a>{{ end }}
+            </nav>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

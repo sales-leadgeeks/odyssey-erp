@@ -55,7 +55,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 	for _, m := range [][2]string{
 		{"AR", "ar.invoice.ar"}, {"AR", "ar.invoice.revenue"}, {"AR", "ar.payment.cash"}, {"AR", "ar.payment.ar"}, {"AR", "ar.return.cogs"},
 		{"AP", "ap.invoice.expense"}, {"AP", "ap.invoice.ap"}, {"AP", "ap.payment.ap"}, {"AP", "ap.payment.cash"}, {"AP", "ap.debit_note.ap"}, {"AP", "ap.debit_note.expense"},
-		{"GRN", "grn.inventory"}, {"GRN", "grn.grir"}, {"POS", "pos.cash"}, {"POS", "pos.sales"},
+		{"GRN", "grn.inventory"}, {"GRN", "grn.grir"}, {"POS", "pos.cash"}, {"POS", "pos.sales"}, {"POS", "pos.difference"},
 		{"INVENTORY", "inventory.adjustment.inventory"}, {"INVENTORY", "inventory.adjustment.gain"}, {"INVENTORY", "inventory.adjustment.loss"}, {"INVENTORY", "manufacturing.wip.inventory"}, {"INVENTORY", "manufacturing.finished_goods.inventory"},
 		{"FX", "fx.realized.gain"}, {"FX", "fx.realized.loss"}, {"FX", "fx.revaluation.gain"}, {"FX", "fx.revaluation.loss"},
 	} {
@@ -143,7 +143,14 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 		session := f.id(`INSERT INTO pos_sessions(company_id,terminal_id,cashier_id) VALUES($1,$2,$3) RETURNING id`, company, terminal, user)
 		ticket := f.id(`INSERT INTO pos_tickets(company_id,session_id,number,created_by) VALUES($1,$2,$3,$4) RETURNING id`, company, session, "T"+number, user)
 		tx(func(ctx context.Context, tx pgx.Tx) error {
-			return hooks.HandlePOSSalePosted(ctx, tx, pos.SalePostedEvent{TicketID: ticket, Gross: 11, ActorID: user})
+			_, err := hooks.HandlePOSSalePosted(ctx, tx, pos.SalePostedEvent{TicketID: ticket, Gross: 11, ActorID: user})
+			return err
+		})
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.HandlePOSRefunded(ctx, tx, pos.RefundPostedEvent{TicketID: ticket, RefundID: ticket, Gross: 1, ActorID: user, Money: []pos.Money{{Method: "CASH", Amount: 1}}})
+		})
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.HandleDrawerAccepted(ctx, tx, pos.DrawerPostedEvent{SessionID: session, Difference: -1, Day: time.Now(), ActorID: user})
 		})
 
 		order := f.id(`INSERT INTO mrp_work_orders(company_id,number,product_id,planned_qty,created_by) VALUES($1,$2,$3,1,$4) RETURNING id`, company, "W"+number, product, user)
@@ -175,8 +182,8 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 	}
 
 	want := posted()
-	// What the migration finds companies for. Refunds are younger than it, and always had one.
-	const old = `source_module NOT IN ('AR.REFUND','PROCUREMENT.AP_REFUND')`
+	// What the migration finds companies for. Refunds and what the till posts besides its sales are younger, and always had one.
+	const old = `source_module NOT IN ('AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER')`
 	f.exec(`UPDATE journal_lines SET dim_company_id=NULL WHERE je_id IN (SELECT id FROM journal_entries WHERE id>$1 AND `+old+`)`, first)
 	f.exec(`UPDATE journal_entries SET company_id=NULL WHERE id>$1 AND `+old, first)
 	// Nobody can tell whose this one is.

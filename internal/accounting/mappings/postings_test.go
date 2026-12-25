@@ -30,7 +30,7 @@ func TestEveryPostingIsListed(t *testing.T) {
 	stems := map[string][]string{"ap.invoice": {".expense", ".inventory"}, "ap.debit_note": {".expense", ".inventory"}}
 	key := regexp.MustCompile(`"((?:ar|ap|grn|pos|fx|inventory|manufacturing)\.[a-z_]+(?:\.[a-z_]+)*)"`)
 	used := map[string]bool{}
-	for _, root := range []string{"../../integration", "../../finance/treasury"} {
+	for _, root := range []string{"../../integration", "../../finance/treasury", "../../finance/banking"} {
 		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return err

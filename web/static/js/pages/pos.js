@@ -287,13 +287,17 @@
 
     async function showTickets() {
         const tickets = await findTickets(document.getElementById('posTicketSearch').value.trim());
+        // The page of a ticket takes single lines back; not every release has it.
+        const list = document.getElementById('posTicketList');
+        const name = t => (list.dataset.history && state.cashier.manages
+            ? `<a href="${esc(list.dataset.history)}${t.id}" target="_blank" rel="noopener">${esc(t.number)}</a>` : esc(t.number));
         const refundable = t => state.cashier.manages && (t.status === 'COMPLETED' || (t.status === 'DRAFT' && t.paid_cents > 0));
         const status = t => (t.status === 'DRAFT' && t.paid_cents > 0 ? `DIBAYAR SEBAGIAN ${formatMoney(t.paid_cents)}` : t.status);
-        document.getElementById('posTicketList').innerHTML = !tickets || tickets.length === 0
+        list.innerHTML = !tickets || tickets.length === 0
             ? `<p class="pos-form-label">${tickets ? 'Tidak ada tiket.' : 'Tiket tidak dapat dimuat.'}</p>`
             : tickets.map(t => `
                 <div class="pos-terminal-row">
-                    <div><strong>${esc(t.number)}</strong><br><small>${esc(new Date(t.created_at).toLocaleString('id-ID'))} · ${esc(status(t))}</small></div>
+                    <div><strong>${name(t)}</strong><br><small>${esc(new Date(t.created_at).toLocaleString('id-ID'))} · ${esc(status(t))}</small></div>
                     <div>${formatMoney(t.total_cents)} ${refundable(t) ? `<button class="btn pos-action-btn" data-refund="${t.id}">Refund</button>` : ''}</div>
                 </div>`).join('');
     }

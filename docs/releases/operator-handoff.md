@@ -83,6 +83,13 @@ LEFT JOIN ap_invoices i ON i.id = t.ap_invoice_id
 WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED', 'EXPORTED') AND i.id IS NULL);
 ```
 
+## Before the till is used after migration 000208
+
+Card, QRIS and transfer payments of the past are listed on `/finance/banking/till` as on their way to
+the bank, and earlier differences of drawers on `/pos/history?differences=1` as not accepted. Whoever
+knows the books says which of them were posted by hand ("Posted before"), before anybody records new
+arrivals. Choose the accounts below first if card money should not stay in the account of the till.
+
 ## Accounts that automatic postings need
 
 `/accounting/account-mappings` lists all of them with those that are missing. New since `v0.10`:
@@ -90,6 +97,9 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
 | Key | What | Without it |
 | --- | --- | --- |
 | `ap.invoice.tax_input` | Input tax. The same account as `VAT_INPUT` in the tax settings, or the tax recap never agrees | Supplier invoices with tax are not posted |
+| `pos.card`, `pos.transfer` | Card money, and QRIS and transfers, of the till on their way to the bank | They stay in the account of the till, as before |
+| `pos.fee` | What the bank keeps of it | An arrival with a charge is refused |
+| `pos.difference` | What a drawer had too much or too little | A difference cannot be accepted, unless it was posted before |
 
 ## To confirm by the owner
 
@@ -134,6 +144,12 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
   December, or of a period in which somebody leaves, is refused until the rules for the annual PPh 21,
   and opening figures where they are needed, were entered under one of those (decision 95). The page
   says so. If payroll is used, run `v0.11-finance`, which has everything of `v0.10-core`.
+- The difference of a drawer is accepted by somebody who is neither its cashier nor who counted it
+  (decision 111). A shop with one person needs a second one for this. Card money is on its way to the
+  bank until somebody records what the bank paid out (decision 110).
+- Money that customers pay online for an invoice that is settled or voided is kept for them as unused
+  money, and a refund by the provider opens the invoice again (decisions 107 and 108).
+- Days begin at midnight in Jakarta everywhere, whatever the timezone of the server (decision 109).
 - Sales at the till are reported in total only for a company that says so in its tax identity; the
   tax adviser has to agree that it may (decision 89).
 - Tax is withheld from suppliers with the payment, on the amount without VAT, and at the exchange

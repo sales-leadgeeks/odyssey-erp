@@ -4873,6 +4873,8 @@ type PosPayment struct {
 	Amount         pgtype.Numeric `json:"amount"`
 	Reference      pgtype.Text    `json:"reference"`
 	IdempotencyKey string         `json:"idempotency_key"`
+	AccountID      pgtype.Int8    `json:"account_id"`
+	SettlementID   pgtype.Int8    `json:"settlement_id"`
 }
 
 type PosRefund struct {
@@ -4882,6 +4884,24 @@ type PosRefund struct {
 	Reason     string             `json:"reason"`
 	CreatedBy  int64              `json:"created_by"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	ID         int64              `json:"id"`
+	Request    pgtype.Text        `json:"request"`
+}
+
+type PosRefundLine struct {
+	RefundID     int64          `json:"refund_id"`
+	TicketLineID int64          `json:"ticket_line_id"`
+	Quantity     pgtype.Numeric `json:"quantity"`
+	Amount       pgtype.Numeric `json:"amount"`
+	TaxAmount    pgtype.Numeric `json:"tax_amount"`
+}
+
+type PosRefundPayment struct {
+	RefundID     int64          `json:"refund_id"`
+	Method       string         `json:"method"`
+	Amount       pgtype.Numeric `json:"amount"`
+	AccountID    pgtype.Int8    `json:"account_id"`
+	SettlementID pgtype.Int8    `json:"settlement_id"`
 }
 
 type PosSession struct {
@@ -4895,6 +4915,26 @@ type PosSession struct {
 	Status        string             `json:"status"`
 	OpenedAt      pgtype.Timestamptz `json:"opened_at"`
 	ClosedAt      pgtype.Timestamptz `json:"closed_at"`
+	ClosedBy      pgtype.Int8        `json:"closed_by"`
+	AcceptedBy    pgtype.Int8        `json:"accepted_by"`
+	AcceptedAt    pgtype.Timestamptz `json:"accepted_at"`
+	AcceptedNote  pgtype.Text        `json:"accepted_note"`
+}
+
+type PosSettlement struct {
+	ID            int64              `json:"id"`
+	CompanyID     int64              `json:"company_id"`
+	Request       pgtype.UUID        `json:"request"`
+	BankAccountID pgtype.Int8        `json:"bank_account_id"`
+	Day           pgtype.Date        `json:"day"`
+	Gross         pgtype.Numeric     `json:"gross"`
+	Received      pgtype.Numeric     `json:"received"`
+	Note          string             `json:"note"`
+	CreatedBy     int64              `json:"created_by"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UndoneBy      pgtype.Int8        `json:"undone_by"`
+	UndoneAt      pgtype.Timestamptz `json:"undone_at"`
+	UndoneReason  pgtype.Text        `json:"undone_reason"`
 }
 
 type PosTerminal struct {

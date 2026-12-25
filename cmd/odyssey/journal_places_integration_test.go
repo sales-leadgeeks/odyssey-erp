@@ -112,7 +112,8 @@ func TestPostingsNameWhereItHappened(t *testing.T) {
 	session := f.id(`INSERT INTO pos_sessions(company_id,terminal_id,cashier_id) VALUES($1,$2,$3) RETURNING id`, company, terminal, user)
 	ticket := f.id(`INSERT INTO pos_tickets(company_id,session_id,number,created_by) VALUES($1,$2,$3,$4) RETURNING id`, company, session, number(), user)
 	require.Equal(t, place(south, f.id(`SELECT branch_id FROM warehouses WHERE id=$1`, south)), last(func(ctx context.Context, tx pgx.Tx) error {
-		return hooks.HandlePOSSalePosted(ctx, tx, pos.SalePostedEvent{TicketID: ticket, Gross: 11, ActorID: user})
+		_, err := hooks.HandlePOSSalePosted(ctx, tx, pos.SalePostedEvent{TicketID: ticket, Gross: 11, ActorID: user})
+		return err
 	}))
 }
 

@@ -334,7 +334,7 @@
             <div class="pos-modal__body">
                 <label class="pos-form-label" for="posTicketSearch">Cari nomor tiket</label>
                 <input type="search" class="form-input pos-field" id="posTicketSearch" autocomplete="off">
-                <div id="posTicketList"></div>
+                <div id="posTicketList"{{ if pathAllowed "GET /pos/history/tickets/{id}" }} data-history="/pos/history/tickets/"{{ end }}></div>
             </div>
         </div>
     </div>

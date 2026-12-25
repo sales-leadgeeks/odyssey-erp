@@ -1,0 +1,11 @@
+{{ define "pos_method" }}{{ if eq . "CASH" }}Tunai / Cash{{ else if eq . "CARD" }}Kartu / Card{{ else if eq . "BANK" }}QRIS atau transfer / QRIS or transfer{{ else }}{{ . }}{{ end }}{{ end }}
+{{ define "pos_status" }}{{ if eq . "COMPLETED" }}<span class="badge badge--success">Selesai / Completed</span>{{ else if eq . "REFUNDED" }}<span class="badge badge--neutral">Dikembalikan / Refunded</span>{{ else if eq . "VOID" }}<span class="badge badge--neutral">Batal / Void</span>{{ else }}<span class="badge badge--warning">Belum lunas / Not paid</span>{{ end }}{{ end }}
+{{ define "pos_tickets" }}
+<div class="table-wrap"><table class="table" aria-label="Tiket / Tickets">
+    <thead><tr><th>Tiket / Ticket</th><th>Waktu / Time</th>{{ if .Where }}<th>Terminal</th><th>Kasir / Cashier</th>{{ end }}<th>Status</th><th class="numeric-right">Total</th><th class="numeric-right">Dikembalikan / Given back</th></tr></thead>
+    <tbody>{{ $where := .Where }}{{ range .Tickets }}<tr>
+        <td><a href="/pos/history/tickets/{{ .ID }}">{{ .Number }}</a></td><td>{{ formatDateTime .Created }}</td>{{ if $where }}<td data-verbatim>{{ .Terminal }}</td><td data-verbatim>{{ .Cashier }}</td>{{ end }}
+        <td>{{ template "pos_status" .Status }}</td><td class="numeric-right">{{ formatCurrency .Currency .Total }}</td><td class="numeric-right">{{ if ne .Return "0" }}{{ formatCurrency .Currency .Return }}{{ end }}</td>
+    </tr>{{ else }}<tr><td colspan="7" class="table-empty">Tidak ada tiket / No tickets</td></tr>{{ end }}</tbody>
+</table></div>
+{{ end }}

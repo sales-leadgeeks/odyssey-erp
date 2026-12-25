@@ -155,6 +155,8 @@ var coreOnlyBlockedPrefixes = []string{
 	"/finance/ar/payment-reversals",
 	"/finance/banking/imports",
 	"/finance/banking/pending",
+	"/finance/banking/till",
+	"/pos/history",
 	"/projects/hours",
 	"/projects/workspace",
 	"/tax/settings",

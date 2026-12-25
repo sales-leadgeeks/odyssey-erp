@@ -155,6 +155,7 @@ var menu = []MenuGroup{
 		{Path: "/sales/orders", Label: "Pesanan penjualan / Sales orders", Opens: "sales.order.view"},
 		{Path: "/delivery/orders", Label: "Surat jalan / Delivery orders", Opens: "delivery.order.view"},
 		{Path: "/pos/terminal", Label: "Kasir / Till", Opens: "pos.manage pos.sell pos.view"},
+		{Path: "/pos/history", Label: "Sesi dan tiket kasir / Till sessions and tickets", Opens: "pos.manage pos.view"},
 	}},
 	{Label: "Pengadaan / Purchasing", Icon: `<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/>`, Items: []MenuItem{
 		{Path: "/procurement/prs", Label: "Permintaan pembelian / Purchase requests", Opens: "procurement.view"},
@@ -237,6 +238,7 @@ var menu = []MenuGroup{
 	{Label: "Kas dan periode / Cash and periods", Icon: `<line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>`, Items: []MenuItem{
 		{Path: "/accounting/periods", Label: "Periode dan tutup buku / Periods and closing", Opens: "finance.period.close"},
 		{Path: "/finance/banking/accounts", Label: "Rekening bank / Bank accounts", Opens: "finance.gl.edit finance.gl.view"},
+		{Path: "/finance/banking/till", Label: "Uang kartu dari kasir / Card money of the till", Opens: "finance.gl.edit finance.gl.view"},
 		{Path: "/accounting/banks/statements", Label: "Mutasi bank / Bank statements", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},
 		{Path: "/accounting/cash-flow", Label: "Arus kas / Cash flow", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},
 		{Path: "/accounting/account-mappings", Label: "Pemetaan akun / Account mappings", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},

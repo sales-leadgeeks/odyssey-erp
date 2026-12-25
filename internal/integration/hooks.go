@@ -348,42 +348,87 @@ func (h *Hooks) HandleGRNPosted(ctx context.Context, tx pgx.Tx, evt procurement.
 
 // HandlePOSSalePosted posts what a completed ticket took: the money, the revenue
 // and the output tax. Its goods are posted by their stock movements.
-func (h *Hooks) HandlePOSSalePosted(ctx context.Context, tx pgx.Tx, evt pos.SalePostedEvent) error {
+func (h *Hooks) HandlePOSSalePosted(ctx context.Context, tx pgx.Tx, evt pos.SalePostedEvent) (map[string]int64, error) {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
-		return err
+		return nil, err
 	}
 	gross, tax := round2(evt.Gross), round2(evt.Tax)
 	if evt.TicketID == 0 || gross <= 0 {
-		return errors.New("integration: POS sale amount required")
+		return nil, errors.New("integration: POS sale amount required")
 	}
-	now := time.Now()
-	d := posSale(evt.TicketID)
+	money := evt.Money
+	if len(money) == 0 {
+		money = []pos.Money{{Method: "CASH", Amount: gross}}
+	}
+	accounts, taken := map[string]int64{}, float64(0)
+	var lines []journals.PostingLineInput
+	for _, part := range money {
+		account, err := h.tillAccount(ctx, part.Method)
+		if err != nil {
+			return nil, err
+		}
+		accounts[part.Method], taken = account, taken+part.Amount
+		if i := slices.IndexFunc(lines, func(l journals.PostingLineInput) bool { return l.AccountID == account }); i >= 0 {
+			lines[i].Debit = round2(lines[i].Debit + part.Amount)
+		} else {
+			lines = append(lines, journals.PostingLineInput{AccountID: account, Debit: round2(part.Amount)})
+		}
+	}
+	if round2(taken) != gross {
+		return nil, fmt.Errorf("integration: ticket %d of %.2f took %.2f", evt.TicketID, gross, taken)
+	}
+	earned, err := h.tillRevenue(ctx, gross, tax)
+	if err != nil {
+		return nil, err
+	}
+	return accounts, h.postDocument(ctx, tx, posSale(evt.TicketID), time.Now(), evt.ActorID, append(lines, earned...))
+}
+
+// tillAccount is where money of a method goes. That of cards and transfers is on its way to the bank; it stays with
+// the cash of the till until somebody chooses an account for it.
+func (h *Hooks) tillAccount(ctx context.Context, method string) (int64, error) {
+	key := map[string]string{"CARD": "pos.card", "BANK": "pos.transfer"}[method]
+	if key != "" {
+		account, err := h.resolveAccount(ctx, "POS", key)
+		if !errors.Is(err, shared.ErrMappingNotFound) {
+			return account, err
+		}
+	}
+	return h.resolveAccount(ctx, "POS", "pos.cash")
+}
+
+// tillRevenue credits the revenue and the output tax of a sale.
+func (h *Hooks) tillRevenue(ctx context.Context, gross, tax float64) ([]journals.PostingLineInput, error) {
+	revenue, err := h.resolveAccount(ctx, "POS", "pos.sales")
+	if err != nil {
+		return nil, err
+	}
+	lines := []journals.PostingLineInput{{AccountID: revenue, Credit: round2(gross - tax)}}
+	if tax > 0 {
+		output, err := h.resolveAccount(ctx, "AR", "ar.invoice.tax")
+		if err != nil {
+			return nil, err
+		}
+		lines = append(lines, journals.PostingLineInput{AccountID: output, Credit: tax})
+	}
+	return lines, nil
+}
+
+// postDocument posts a journal in the books of whoever owns a document.
+func (h *Hooks) postDocument(ctx context.Context, tx pgx.Tx, d document, day time.Time, actorID int64, lines []journals.PostingLineInput) error {
+	if err := h.ledgerReady(); err != nil {
+		return err
+	}
 	whose, err := h.booksOf(ctx, tx, d.owner, d.id)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, now)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, day)
 	if err != nil {
 		return err
 	}
-	cash, err := h.resolveAccount(ctx, "POS", "pos.cash")
-	if err != nil {
-		return err
-	}
-	revenue, err := h.resolveAccount(ctx, "POS", "pos.sales")
-	if err != nil {
-		return err
-	}
-	lines := []journals.PostingLineInput{{AccountID: cash, Debit: gross}, {AccountID: revenue, Credit: round2(gross - tax)}}
-	if tax > 0 {
-		output, err := h.resolveAccount(ctx, "AR", "ar.invoice.tax")
-		if err != nil {
-			return err
-		}
-		lines = append(lines, journals.PostingLineInput{AccountID: output, Credit: tax})
-	}
-	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: now, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: evt.ActorID, Lines: lines})
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: day, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: actorID, Lines: lines})
 }
 
 func posSale(ticketID int64) document {
@@ -391,9 +436,60 @@ func posSale(ticketID int64) document {
 }
 
 // HandlePOSRefunded takes back the journal of a refunded ticket, whatever the
-// release that posted it put there.
-func (h *Hooks) HandlePOSRefunded(ctx context.Context, tx pgx.Tx, ticketID, actorID int64) error {
-	return h.reverseTx(ctx, tx, posSale(ticketID), actorID)
+// release that posted it put there. Goods that come back one by one have a journal
+// of their own.
+func (h *Hooks) HandlePOSRefunded(ctx context.Context, tx pgx.Tx, evt pos.RefundPostedEvent) error {
+	if evt.Whole {
+		return h.reverseTx(ctx, tx, posSale(evt.TicketID), evt.ActorID)
+	}
+	h = h.on(tx)
+	if err := h.ledgerReady(); err != nil {
+		return err
+	}
+	gross, tax := round2(evt.Gross), round2(evt.Tax)
+	if gross == 0 {
+		return nil // goods that were given away
+	}
+	lines, err := h.tillRevenue(ctx, gross, tax)
+	if err != nil {
+		return err
+	}
+	lines = slices.DeleteFunc(lines, func(l journals.PostingLineInput) bool { return l.Credit == 0 })
+	for i := range lines {
+		lines[i].Debit, lines[i].Credit = lines[i].Credit, 0
+	}
+	for _, part := range evt.Money {
+		account := part.Account
+		if account == 0 { // sold by a release that had one account
+			if account, err = h.resolveAccount(ctx, "POS", "pos.cash"); err != nil {
+				return err
+			}
+		}
+		lines = append(lines, journals.PostingLineInput{AccountID: account, Credit: round2(part.Amount)})
+	}
+	return h.postDocument(ctx, tx, document{"POS.REFUND", fmt.Sprintf("POSREFUND:%d", evt.RefundID), fmt.Sprintf("POS return %d of sale %d", evt.RefundID, evt.TicketID), ownerOfTicket, evt.TicketID}, time.Now(), evt.ActorID, lines)
+}
+
+// HandleDrawerAccepted posts what a drawer had too much or too little.
+func (h *Hooks) HandleDrawerAccepted(ctx context.Context, tx pgx.Tx, evt pos.DrawerPostedEvent) error {
+	h = h.on(tx)
+	if err := h.ledgerReady(); err != nil {
+		return err
+	}
+	cash, err := h.resolveAccount(ctx, "POS", "pos.cash")
+	if err != nil {
+		return err
+	}
+	difference, err := h.resolveAccount(ctx, "POS", "pos.difference")
+	if err != nil {
+		return err
+	}
+	debit, credit, amount := cash, difference, round2(evt.Difference)
+	if amount < 0 {
+		debit, credit, amount = difference, cash, -amount
+	}
+	return h.postDocument(ctx, tx, document{"POS.DRAWER", fmt.Sprintf("POSDRAWER:%d", evt.SessionID), fmt.Sprintf("POS drawer difference, session %d", evt.SessionID), ownerOfSession, evt.SessionID}, evt.Day, evt.ActorID,
+		[]journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: credit, Credit: amount}})
 }
 
 // HandleAPInvoicePosted posts the accounting entry of an AP invoice on the

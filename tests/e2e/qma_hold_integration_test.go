@@ -186,10 +186,15 @@ func (p qmaHoldPerms) EffectivePermissions(_ context.Context, userID int64) ([]s
 // moves in stock.
 type qmaNoLedger struct{}
 
-func (qmaNoLedger) HandlePOSSalePosted(context.Context, pgx.Tx, pos.SalePostedEvent) error {
+func (qmaNoLedger) HandlePOSSalePosted(context.Context, pgx.Tx, pos.SalePostedEvent) (map[string]int64, error) {
+	return nil, nil
+}
+func (qmaNoLedger) HandlePOSRefunded(context.Context, pgx.Tx, pos.RefundPostedEvent) error {
 	return nil
 }
-func (qmaNoLedger) HandlePOSRefunded(context.Context, pgx.Tx, int64, int64) error { return nil }
+func (qmaNoLedger) HandleDrawerAccepted(context.Context, pgx.Tx, pos.DrawerPostedEvent) error {
+	return nil
+}
 
 // qmaHoldHarness wires the real inventory service with the real QMS service
 // as its hold checker (what wireQualityHolds does under RELEASE_PROFILE=full)

@@ -18,6 +18,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
 type Handler struct {
@@ -25,6 +26,9 @@ type Handler struct {
 	rbac    rbac.Middleware
 	pool    *pgxpool.Pool
 	till    *Till
+
+	templates *view.Engine
+	csrf      *shared.CSRFManager
 }
 
 // SetTill connects the handler to stock and ledger; without it nothing is sold.
@@ -58,6 +62,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/loyalty", h.createLoyaltyMember)
 		r.Post("/giftcards", h.createGiftCard)
 	})
+	h.mountPages(r)
 }
 
 // cashier is who asks. It answers the request itself when nobody is signed in or
@@ -264,7 +269,7 @@ func (h *Handler) refund(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &in) {
 		return
 	}
-	returned, err := h.till.Refund(r.Context(), c, id, in.Reason)
+	returned, err := h.till.Refund(r.Context(), c, id, Return{Reason: in.Reason})
 	answer(w, r, http.StatusOK, returned, err)
 }
 

@@ -38,6 +38,8 @@ func newTillSuite(t *testing.T) *tillSuite {
 		f.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES($1,$2,$3) ON CONFLICT (module,key) DO UPDATE SET account_id=$3`, m.module, m.key, account)
 		f.accounts = append(f.accounts, account)
 	}
+	// Money of cards stays with the till, unless a test chooses an account for it.
+	f.exec(`DELETE FROM account_mappings WHERE key IN ('pos.card','pos.transfer')`)
 	f.cashier, f.manager = f.signIn("cashier"), f.signIn("manager")
 	return f
 }

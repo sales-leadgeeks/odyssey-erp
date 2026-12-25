@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,6 +27,11 @@ var (
 	ErrNoDrawer      = errors.New("pos: no open drawer")
 	ErrCurrency      = errors.New("pos: ticket is not in the currency of the company")
 	ErrReason        = errors.New("pos: refund needs a reason")
+	ErrTooMany       = errors.New("pos: more comes back than was sold")
+	ErrOldTicket     = errors.New("pos: ticket of an earlier release")
+	ErrOwnDrawer     = errors.New("pos: difference of one's own drawer")
+	ErrAccepted      = errors.New("pos: difference was accepted before")
+	ErrNoDifference  = errors.New("pos: drawer has no difference")
 )
 
 func init() {
@@ -43,6 +49,11 @@ func init() {
 		ErrNoDrawer:      "Buka sesi di terminal ini dahulu; uangnya keluar dari laci itu / Open a session on this terminal first; the money comes out of its drawer",
 		ErrCurrency:      "Tiket ini bukan dalam mata uang perusahaan / This ticket is not in the currency of the company",
 		ErrReason:        "Tulis alasan pengembalian / Enter the reason for the refund",
+		ErrTooMany:       "Lebih banyak dari yang masih ada pada tiket / More than what is left of the ticket",
+		ErrOldTicket:     "Tiket dari versi sebelumnya hanya dapat dikembalikan seluruhnya / A ticket of an earlier release can only be refunded as a whole",
+		ErrOwnDrawer:     "Selisih laci diterima oleh orang lain, bukan kasirnya atau yang menghitungnya / Somebody else accepts the difference of a drawer, not its cashier or who counted it",
+		ErrAccepted:      "Selisih ini sudah diterima / This difference has been accepted already",
+		ErrNoDifference:  "Laci ini tidak memiliki selisih / This drawer has no difference",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
 	}
@@ -61,19 +72,47 @@ type Cashier struct {
 	Manages           bool
 }
 
+// Money is what was taken or given back by one method, and the account of the
+// ledger that it went to; none is known for what an earlier release took.
+type Money struct {
+	Method  string
+	Amount  float64
+	Account int64
+}
+
 // SalePostedEvent is what a completed ticket posts, in the currency of the
 // company.
 type SalePostedEvent struct {
 	TicketID, ActorID int64
 	Gross, Tax        float64
+	Money             []Money
+}
+
+// RefundPostedEvent is what goes back. Whole says that nothing of the ticket had
+// gone back before and nothing stays.
+type RefundPostedEvent struct {
+	TicketID, RefundID, ActorID int64
+	Whole                       bool
+	Gross, Tax                  float64
+	Money                       []Money
+}
+
+// DrawerPostedEvent is what a drawer had too much, or too little when Difference
+// is negative.
+type DrawerPostedEvent struct {
+	SessionID, ActorID int64
+	Difference         float64
+	Day                time.Time
 }
 
 // Ledger posts on the transaction of the ticket: neither exists without the
 // other.
 type Ledger interface {
-	HandlePOSSalePosted(ctx context.Context, tx pgx.Tx, evt SalePostedEvent) error
-	// HandlePOSRefunded takes back what the sale has posted.
-	HandlePOSRefunded(ctx context.Context, tx pgx.Tx, ticketID, actorID int64) error
+	// HandlePOSSalePosted returns the account that the money of each method went to.
+	HandlePOSSalePosted(ctx context.Context, tx pgx.Tx, evt SalePostedEvent) (map[string]int64, error)
+	// HandlePOSRefunded takes back what the sale has posted, or the part of it.
+	HandlePOSRefunded(ctx context.Context, tx pgx.Tx, evt RefundPostedEvent) error
+	HandleDrawerAccepted(ctx context.Context, tx pgx.Tx, evt DrawerPostedEvent) error
 }
 
 // Till opens and closes drawers and sells. Each step is one transaction, which
@@ -176,7 +215,7 @@ func (t *Till) Close(ctx context.Context, c Cashier, sessionID, countedCents int
 			return err
 		}
 		s.Status, s.VarianceCents = "CLOSED", countedCents-s.ExpectedCents
-		_, err = tx.Exec(ctx, `UPDATE pos_sessions SET closing_amount=$2/100.0,variance=$3/100.0,status='CLOSED',closed_at=NOW() WHERE id=$1`, sessionID, countedCents, s.VarianceCents)
+		_, err = tx.Exec(ctx, `UPDATE pos_sessions SET closing_amount=$2/100.0,variance=$3/100.0,status='CLOSED',closed_at=NOW(),closed_by=$4 WHERE id=$1`, sessionID, countedCents, s.VarianceCents, c.UserID)
 		return err
 	})
 	if err != nil {
@@ -361,7 +400,20 @@ func (t *Till) Pay(ctx context.Context, c Cashier, ticketID int64, p Payment) (P
 				return err
 			}
 		}
-		return t.ledger.HandlePOSSalePosted(ctx, tx, SalePostedEvent{TicketID: ticketID, ActorID: c.UserID, Gross: float64(sold.TotalCents) / 100, Tax: float64(sold.TaxCents) / 100})
+		taken, err := moneyLeft(ctx, tx, ticketID)
+		if err != nil {
+			return err
+		}
+		accounts, err := t.ledger.HandlePOSSalePosted(ctx, tx, SalePostedEvent{TicketID: ticketID, ActorID: c.UserID, Gross: float64(sold.TotalCents) / 100, Tax: float64(sold.TaxCents) / 100, Money: money(taken)})
+		if err != nil {
+			return err
+		}
+		for method, account := range accounts {
+			if _, err := tx.Exec(ctx, `UPDATE pos_payments SET account_id=$3 WHERE ticket_id=$1 AND method=$2`, ticketID, method, account); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return Payment{}, err
@@ -370,86 +422,4 @@ func (t *Till) Pay(ctx context.Context, c Cashier, ticketID int64, p Payment) (P
 		t.stock.RecordAdjustmentAudit(ctx, move)
 	}
 	return p, nil
-}
-
-// Refund gives the money back out of the drawer that is open at the terminal of
-// the sale, takes the goods back at the cost at which they left and reverses the
-// journal. A ticket that is only paid in part is voided: it has moved nothing.
-func (t *Till) Refund(ctx context.Context, c Cashier, ticketID int64, reason string) (Ticket, error) {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return Ticket{}, ErrReason
-	}
-	var sold Ticket
-	var moved []inventory.AdjustmentInput
-	err := t.inTx(ctx, func(tx pgx.Tx) error {
-		var err error
-		if sold, err = ticket(ctx, tx, c.CompanyID, ticketID); err != nil {
-			return err
-		}
-		completed := sold.Status == "COMPLETED"
-		if !completed && (sold.Status != "DRAFT" || sold.PaidCents == 0) {
-			return ErrInvalidState
-		}
-		var cashCents int64
-		if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(amount*100),0)::bigint FROM pos_payments WHERE ticket_id=$1 AND method='CASH'`, ticketID).Scan(&cashCents); err != nil {
-			return err
-		}
-		session := sold.SessionID
-		err = tx.QueryRow(ctx, `SELECT s.id FROM pos_sessions s WHERE s.terminal_id=(SELECT terminal_id FROM pos_sessions WHERE id=$1) AND s.status='OPEN' ORDER BY (s.id=$1) DESC,s.id DESC LIMIT 1 FOR SHARE`, sold.SessionID).Scan(&session)
-		if errors.Is(err, pgx.ErrNoRows) {
-			if cashCents > 0 {
-				return ErrNoDrawer
-			}
-		} else if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO pos_refunds(ticket_id,session_id,cash_amount,reason,created_by) VALUES($1,$2,$3/100.0,$4,$5)`, ticketID, session, cashCents, reason, c.UserID); err != nil {
-			return err
-		}
-		sold.Status = "VOID"
-		if completed {
-			sold.Status = "REFUNDED"
-		}
-		if _, err := tx.Exec(ctx, `UPDATE pos_tickets SET status=$2 WHERE id=$1`, ticketID, sold.Status); err != nil || !completed {
-			return err
-		}
-		if moved, err = t.goodsBack(ctx, tx, ticketID, c.UserID); err != nil {
-			return err
-		}
-		if len(moved) > 0 {
-			if _, err := t.stock.PostAdjustmentsTx(ctx, tx, moved); err != nil {
-				return err
-			}
-		}
-		return t.ledger.HandlePOSRefunded(ctx, tx, ticketID, c.UserID)
-	})
-	if err != nil {
-		return Ticket{}, err
-	}
-	for _, move := range moved {
-		t.stock.RecordAdjustmentAudit(ctx, move)
-	}
-	return sold, nil
-}
-
-// goodsBack turns round what the sale has moved. An earlier release could
-// complete a ticket whose goods never left stock.
-func (t *Till) goodsBack(ctx context.Context, tx pgx.Tx, ticketID, actorID int64) ([]inventory.AdjustmentInput, error) {
-	sold, err := movements(ctx, tx, ticketID, actorID)
-	if err != nil {
-		return nil, err
-	}
-	var back []inventory.AdjustmentInput
-	for _, sale := range sold {
-		var left bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM inventory_tx WHERE code=$1)`, sale.Code).Scan(&left); err != nil {
-			return nil, err
-		}
-		if !left {
-			continue
-		}
-		back = append(back, inventory.AdjustmentInput{Code: strings.Replace(sale.Code, "POS-SALE-", "POS-REFUND-", 1), CostOf: sale.Code, WarehouseID: sale.WarehouseID, ProductID: sale.ProductID, Qty: -sale.Qty, Note: "POS refund", ActorID: actorID, RefModule: "POS"})
-	}
-	return back, nil
 }

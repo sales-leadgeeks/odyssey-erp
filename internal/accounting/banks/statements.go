@@ -59,7 +59,7 @@ const pageSize = 100
 // Statements returns a page of the statements of a company, the latest first, of one account if one is given. more
 // says that others follow.
 func (s *Service) Statements(ctx context.Context, companyID, accountID int64, page int) (list []Statement, more bool, err error) {
-	if list, err = s.read(ctx, companyID, `($2=0 OR a.id=$2)`, accountID, pageSize+1, max(page-1, 0)*pageSize); len(list) > pageSize {
+	if list, err = rowsOf(s.pool.Query(ctx, `SELECT`+first+`($2=0 OR a.id=$2)`+then, companyID, accountID, pageSize+1, max(page-1, 0)*pageSize)); len(list) > pageSize {
 		return list[:pageSize], true, err
 	}
 	return list, false, err
@@ -67,7 +67,7 @@ func (s *Service) Statements(ctx context.Context, companyID, accountID int64, pa
 
 // Statement returns one of them.
 func (s *Service) Statement(ctx context.Context, companyID, id int64) (Statement, error) {
-	list, err := s.read(ctx, companyID, `s.id=$2`, id, 1, 0)
+	list, err := rowsOf(s.pool.Query(ctx, `SELECT`+first+`s.id=$2`+then, companyID, id, 1, 0))
 	if err != nil {
 		return Statement{}, err
 	}
@@ -77,13 +77,17 @@ func (s *Service) Statement(ctx context.Context, companyID, id int64) (Statement
 	return list[0], nil
 }
 
-// read takes the statements first and adds up only their rows: a company has many.
-func (s *Service) read(ctx context.Context, companyID int64, which string, id int64, limit, offset int) ([]Statement, error) {
-	rows, err := s.pool.Query(ctx, `SELECT s.id,s.account,s.name,s.currency,s.statement_date,s.imported_at,l.rows,l.into::numeric(18,2)::text,l.out::numeric(18,2)::text,s.status='RECONCILED'
+// The statements come first, and only their rows are added up: a company has many.
+const (
+	first = ` s.id,s.account,s.name,s.currency,s.statement_date,s.imported_at,l.rows,l.into::numeric(18,2)::text,l.out::numeric(18,2)::text,s.status='RECONCILED'
 		FROM (SELECT s.id,a.id AS account,a.name,a.currency::text AS currency,s.statement_date,s.imported_at,s.status FROM bank_statements s JOIN bank_accounts a ON a.id=s.bank_account_id
-			WHERE a.company_id=$1 AND `+which+` ORDER BY s.statement_date DESC,s.id DESC LIMIT $3 OFFSET $4) s
+			WHERE a.company_id=$1 AND `
+	then = ` ORDER BY s.statement_date DESC,s.id DESC LIMIT $3 OFFSET $4) s
 		CROSS JOIN LATERAL (SELECT COUNT(*)::int AS rows,COALESCE(SUM(amount) FILTER (WHERE amount>0),0) AS into,COALESCE(-SUM(amount) FILTER (WHERE amount<0),0) AS out FROM bank_statement_lines WHERE statement_id=s.id) l
-		ORDER BY s.statement_date DESC,s.id DESC`, companyID, id, limit, offset)
+		ORDER BY s.statement_date DESC,s.id DESC`
+)
+
+func rowsOf(rows pgx.Rows, err error) ([]Statement, error) {
 	if err != nil {
 		return nil, err
 	}

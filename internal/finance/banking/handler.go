@@ -47,6 +47,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Post("/pending", h.book)
 	r.Post("/imports/{id}/undo", h.undoImport)
 	r.Post("/transfer", h.transfer)
+	r.Get("/till", h.till)
+	r.Post("/till", h.settle)
+	r.Post("/till/{id}/undo", h.unsettle)
 }
 
 func actorOf(r *http.Request) Actor {

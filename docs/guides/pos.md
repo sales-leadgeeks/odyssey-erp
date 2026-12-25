@@ -3,17 +3,21 @@
 ## Current status
 
 **Partial.** Cashiers can open a till, sell, take payments and close it with a
-counted drawer; managers can refund. Loyalty programmes, gift cards and devices are
-records without a workflow. The page is `/pos/terminal`, the code is in
-`internal/pos/`.
+counted drawer; managers take goods back, all of them or some, and see every session
+and ticket. Card and transfer money is followed to the bank account. Loyalty
+programmes, gift cards and devices are records without a workflow. The pages are
+`/pos/terminal` and `/pos/history`, the code is in `internal/pos/`.
+
+`v0.10-core` serves the till alone: `/pos/history` and `/finance/banking/till` belong
+to `v0.11-finance` and `full`.
 
 ## Permissions
 
 | Permission | Allows |
 | --- | --- |
-| `pos.view` | The catalog and the last tickets |
+| `pos.view` | The catalog, the last tickets, and the pages of sessions and tickets |
 | `pos.sell` | Open a till, sell, take payments, close the own till |
-| `pos.manage` | All of it, and: discounts, refunds, closing the till of another cashier, terminals, devices, loyalty members, gift cards |
+| `pos.manage` | All of it, and: discounts, refunds, closing the till of another cashier, accepting the difference of a drawer, terminals, devices, loyalty members, gift cards |
 
 ## Before the first sale
 
@@ -24,6 +28,11 @@ records without a workflow. The page is `/pos/terminal`, the code is in
 3. Finance, Account mapping names the accounts for the till (`pos.cash`), its
    revenue (`pos.sales`) and output tax (`ar.invoice.tax`). A payment is refused
    while one is missing or no accounting period is open.
+4. Three more accounts can be chosen there. Money of cards (`pos.card`) and of QRIS and
+   transfers (`pos.transfer`) is on its way to the bank; without accounts of their own
+   it is debited to the till. Charges of the bank (`pos.fee`) and differences of the
+   drawer (`pos.difference`) have no substitute: what needs them is refused until
+   somebody has chosen.
 
 ## Selling
 
@@ -48,29 +57,79 @@ records without a workflow. The page is `/pos/terminal`, the code is in
 | Point of sale revenue | | total less tax |
 | Output tax | | tax |
 
-The cost of the goods is posted by their stock movements. Payments by card and bank
-are debited to the till account as well until settlements exist for them.
+The cost of the goods is posted by their stock movements. A ticket that was paid by
+several methods debits the account of each.
 
-## Refunds
+## Returns
 
-A refund returns the whole ticket and needs a reason. It takes the goods back at the
-cost at which they left and reverses the journal of the sale. Cash comes out of the
-drawer that is open at the terminal of the sale, so one has to be open. A ticket that
-is only paid in part becomes `VOID`; it has moved neither goods nor revenue.
+"Refund" at the till returns all that is left of a ticket. The page of the ticket
+(`/pos/history/tickets/{id}`, also from the list of tickets at the till) takes single
+lines back, in whole pieces.
+
+- Each return needs a reason. It takes the goods back at the cost at which they left.
+- A line gives back its part of price, discount and tax. All returns together are the
+  ticket to the cent.
+- Money goes back the way it was paid. If a ticket was paid by several methods, whoever
+  records the return chooses which comes first, and what that one cannot cover goes
+  back by the others. Money of cards and QRIS is given back at their machine; here it is
+  only recorded.
+- Cash comes out of the drawer that is open at the terminal of the sale, so one has to
+  be open.
+- A ticket that comes back at once has its journal reversed. Otherwise each return has
+  a journal of its own (`POS.REFUND`), and a tax record of its own if the company
+  reports retail sales in total.
+- A ticket that is only paid in part becomes `VOID`; it has moved neither goods nor
+  revenue. A ticket of a release before migration `000193` booked no output tax and can
+  only be refunded as a whole.
+
+There is no exchange: take the goods back and sell the others.
+
+## Card and transfer money
+
+`/finance/banking/till` lists what customers paid by card, QRIS or transfer, less what
+was given back, by day, terminal and method, until somebody records that it reached a
+bank account. It takes the permissions of bank accounts (`finance.gl.view`,
+`finance.gl.edit`).
+
+| Journal of an arrival | Debit | Credit |
+| --- | --- | --- |
+| Bank account | received | |
+| Charges of the bank | what is missing | |
+| Card or transfer money on its way | | what was chosen |
+
+The bank account gets a transaction, which the row of the statement is matched with
+later. If somebody sells something on a chosen day meanwhile, the record is refused and
+the list has to be looked at again. An arrival can be taken back with a reason: the
+opposite journal and transaction, and the money waits again.
+
+The bank account has to be in the base currency of the company.
 
 ## Closing
 
 The expected amount is the opening float, plus the cash taken, less the cash given
-back out of this drawer. Closing records the counted amount and the difference; it
-posts no journal, because which account takes a difference is the owner's decision.
+back out of this drawer. Closing records the counted amount and the difference and
+posts nothing. Somebody who is neither the cashier nor who counted then accepts the
+difference on the page of the session, with a reason and a date. That posts it between
+the till and `pos.difference` (`POS.DRAWER`), unless they say that it was posted before.
 Tickets nobody has paid become `VOID`. A ticket that is paid in part has to be
 completed or refunded first; the refusal names it, and the list of tickets shows it
 at the top. Search that list by number to refund an older sale.
 
 ## After an upgrade
 
-Run the migrations before starting the new release: migration `000164` lets those
-sell who could until now. Its checks list what the earlier release left behind:
+Migration `000208` adds returns of single lines, arrivals at the bank and accepted
+differences.
+
+- `/finance/banking/till` shows all card and transfer payments of the past as on their
+  way, on the account of the till, where earlier releases debited them. Tick those that
+  were posted by hand, and "Posted before": they leave the list without a journal.
+- Differences of drawers that were closed before are listed as not accepted. The same
+  choice is there for those that were posted by hand.
+- Going back to the release before is refused while there are returns of single lines,
+  tax records of new refunds or arrivals that were not taken back.
+
+Migration `000164` lets those sell who could until then. Its checks list what the
+earlier release left behind:
 
 - sessions that are open. Only their own cashier or a manager can close them, and
   nobody else can open the same terminal before that;
@@ -79,8 +138,7 @@ sell who could until now. Its checks list what the earlier release left behind:
 
 ## Gaps
 
-Returning single lines, exchanging goods, settlement of card and bank payments,
-journals for drawer differences, discounts on the page, a list of all sessions and
-tickets, scanner and receipt-printer devices, loyalty points, gift cards and working
-offline. Loyalty, gift cards and devices are planned in the
+Exchanging goods in one step, discounts on the page, scanner and receipt-printer
+devices, loyalty points, gift cards and working offline. Loyalty, gift cards and
+devices are planned in the
 [`Product Workflow Depth Execution Plan`](product-workflow-depth-plan.md).

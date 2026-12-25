@@ -71,6 +71,7 @@ func init() {
 // Ledger posts journals in a transaction of the caller.
 type Ledger interface {
 	PostJournalInTx(ctx context.Context, tx pgx.Tx, input journals.PostingInput) (journals.JournalEntry, error)
+	ReverseSourceInTx(ctx context.Context, tx pgx.Tx, in journals.SourceReversal) (journals.JournalEntry, error)
 }
 
 // Rates finds the exchange rate of a day.

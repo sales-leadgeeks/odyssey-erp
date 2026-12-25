@@ -24,6 +24,10 @@ to another one.
 | `AR` | `ar.payment.ar` | Receivables settled | ASSET |
 | `AR` | `ar.return.cogs` | Cost of returned goods | EXPENSE |
 | `POS` | `pos.cash` | Till | ASSET |
+| `POS` | `pos.card` | Card money of the till on its way to the bank. Without it, the account of the till | ASSET |
+| `POS` | `pos.transfer` | QRIS and transfers of the till on their way to the bank. Without it, the account of the till | ASSET |
+| `POS` | `pos.fee` | Charges of the bank on money of the till | EXPENSE |
+| `POS` | `pos.difference` | Differences of the drawer | REVENUE, EXPENSE |
 | `POS` | `pos.sales` | Point of sale revenue | REVENUE |
 
 ### Purchasing

@@ -30,6 +30,10 @@ var Postings = []Posting{
 	{"AR", "ar.payment.ar", "Penjualan / Sales", "Piutang yang dilunasi / Receivables settled", receivable},
 	{"AR", "ar.return.cogs", "Penjualan / Sales", "Harga pokok barang retur / Cost of returned goods", expense},
 	{"POS", "pos.cash", "Penjualan / Sales", "Kas kasir / Till", money},
+	{"POS", "pos.card", "Penjualan / Sales", "Uang kartu dari kasir, dalam perjalanan ke bank; kosong = kas kasir / Card money of the till on its way to the bank; empty = till", money},
+	{"POS", "pos.transfer", "Penjualan / Sales", "Uang QRIS dan transfer dari kasir, dalam perjalanan ke bank; kosong = kas kasir / QRIS and transfers of the till on their way to the bank; empty = till", money},
+	{"POS", "pos.fee", "Penjualan / Sales", "Biaya bank atas uang kasir / Charges of the bank on money of the till", expense},
+	{"POS", "pos.difference", "Penjualan / Sales", "Selisih laci kasir / Differences of the drawer", gain},
 	{"POS", "pos.sales", "Penjualan / Sales", "Penjualan kasir / Point of sale revenue", revenue},
 
 	{"GRN", "grn.inventory", "Pembelian / Purchasing", "Persediaan barang diterima / Stock received", stock},

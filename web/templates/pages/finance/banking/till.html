@@ -1,0 +1,56 @@
+{{ define "pages/finance/banking/till.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $c := .Data.Currency }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Uang kartu dari kasir / Card money of the till</h1>
+            <p class="page-subtitle">Yang dibayar pelanggan dengan kartu, QRIS atau transfer di kasir dan belum dicatat masuk ke bank. / What customers paid by card, QRIS or transfer at the till, and nobody has recorded at the bank yet.</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/finance/banking/accounts">Rekening bank / Bank accounts</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card mb-6">
+            <form method="get" action="/finance/banking/till" class="form-grid mb-6">
+                <div class="form-group"><label class="form-label" for="until">Sampai tanggal / Until</label><input class="form-input" type="date" id="until" name="until" value="{{ formatDateInput .Data.Until }}"></div>
+                <div class="form-group form-group--actions"><button class="btn btn--secondary" type="submit">Tampilkan / Show</button></div>
+            </form>
+            <form method="post" action="/finance/banking/till">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="request" value="{{ .Data.Request }}">
+                <div class="table-wrap"><table class="table" data-pick="{{ $c }}">
+                    <thead><tr><th><input class="check__input" type="checkbox" data-pick-all aria-label="Pilih semua / Choose all"></th><th>Hari / Day</th><th>Terminal</th><th>Cara bayar / Method</th><th>Akun / Account</th><th class="numeric-right">Transaksi / Transactions</th><th class="numeric-right">Jumlah / Amount</th></tr></thead>
+                    <tbody>{{ range .Data.Money }}<tr>
+                        <td><input class="check__input" type="checkbox" name="money" value="{{ .Name }}" data-amount="{{ .Amount }}" aria-label="Pilih / Choose"></td>
+                        <td>{{ formatDate .Day }}</td><td data-verbatim>{{ .Terminal }}</td><td>{{ template "pos_method" .Method }}</td><td data-verbatim>{{ .Account }}</td><td class="numeric-right">{{ .Count }}</td><td class="numeric-right">{{ formatCurrency $c .Amount }}</td>
+                    </tr>{{ else }}<tr><td colspan="7" class="table-empty">Tidak ada uang yang ditunggu / No money is on its way</td></tr>{{ end }}</tbody>
+                </table></div>
+                {{ if .Data.Money }}<div class="form-grid mt-6">
+                    <label class="form-group"><span class="form-label">Rekening / Account</span><select class="form-select" name="bank_account_id">{{ range .Data.Accounts }}<option value="{{ .Account.ID }}">{{ .Account.Name }}</option>{{ end }}</select></label>
+                    <label class="form-group"><span class="form-label">Tanggal masuk / Day of arrival</span><input class="form-input" type="date" name="date" value="{{ now | formatDateInput }}" required></label>
+                    <label class="form-group"><span class="form-label"><span>Diterima di bank / Received at the bank</span> (<span>dipilih / chosen</span> <span data-pick-sum>0</span>)</span><input class="form-input" name="received" inputmode="decimal"></label>
+                    <label class="form-group"><span class="form-label">Catatan atau referensi / Note or reference</span><input class="form-input" name="note" maxlength="200"></label>
+                    <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="booked" value="1"><span>Sudah dijurnal sebelumnya; hanya keluarkan dari daftar ini / Posted before; only take it off this list</span></label></div>
+                    <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Catat / Record</button></div>
+                </div>
+                <p class="text-muted text-sm">Yang kurang dari jumlah yang dipilih adalah biaya bank. / What is missing from the chosen amount is the charge of the bank.</p>{{ end }}
+            </form>
+        </section>
+        {{ if .Data.Settlements }}<section class="card">
+            <div class="card__header"><h2 class="card__title">Terakhir dicatat / Recorded last</h2></div>
+            <div class="table-wrap"><table class="table">
+                <thead><tr><th>Tanggal / Date</th><th>Rekening / Account</th><th class="numeric-right">Dari kasir / Of the till</th><th class="numeric-right">Diterima / Received</th><th class="numeric-right">Biaya / Charge</th><th>Catatan / Note</th><th>Oleh / By</th><th></th></tr></thead>
+                <tbody>{{ range .Data.Settlements }}<tr>
+                    <td>{{ formatDate .Day }}</td><td>{{ if .Bank }}<span data-verbatim>{{ .Bank }}</span>{{ else }}Dijurnal sebelumnya / Posted before{{ end }}</td><td class="numeric-right">{{ formatCurrency $c .Gross }}</td><td class="numeric-right">{{ if .Bank }}{{ formatCurrency $c .Received }}{{ end }}</td><td class="numeric-right">{{ if .Bank }}{{ formatCurrency $c .Fee }}{{ end }}</td><td data-verbatim>{{ .Note }}</td><td data-verbatim>{{ .By }}</td>
+                    <td>{{ if .Undone }}<span class="badge badge--neutral">Dibatalkan / Taken back</span> <span data-verbatim>{{ .Why }}</span>{{ else }}<details><summary>Batalkan / Take back</summary><form class="form-grid" method="post" action="/finance/banking/till/{{ .ID }}/undo">
+                        <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                        <label class="form-group"><span class="form-label">Tanggal / Date</span><input class="form-input" type="date" name="date" value="{{ now | formatDateInput }}" required></label>
+                        <label class="form-group"><span class="form-label">Alasan / Reason</span><input class="form-input" name="reason" maxlength="500" required></label>
+                        <div class="form-group form-group--actions"><button class="btn btn--secondary btn--sm" type="submit">Batalkan / Take back</button></div>
+                    </form></details>{{ end }}</td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}

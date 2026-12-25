@@ -192,6 +192,12 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- The till: single lines of a ticket can be taken back, with their part of price, discount and tax. Card, QRIS and
+  transfer money can have accounts of its own and waits on `/finance/banking/till` until somebody records that the bank
+  has paid it out, less its charge. `/pos/history` lists sessions and tickets, and somebody other than the cashier
+  accepts what a drawer had too much or too little, with a journal. Migration `000208`; see
+  [After an upgrade](guides/pos.md#after-an-upgrade) for payments of the past. Not part of `v0.10-core`, except that its
+  sales use the accounts that are chosen.
 - `/accounting/banks/statements` no longer imports files by itself, always for the first account of the company and without
   looking at what was there. It lists the statements of all accounts, and its import leads to the page of the account.
   Statements that it had imported stay in the list; import their files at the account to work with the transactions. That

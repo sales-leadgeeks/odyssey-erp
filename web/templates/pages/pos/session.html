@@ -1,0 +1,55 @@
+{{ define "pages/pos/session.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $s := .Data.Session }}{{ $c := .Data.Currency }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Sesi kasir / Till session</h1>
+            <p class="page-subtitle"><span data-verbatim>{{ $s.Terminal }}</span> · <span data-verbatim>{{ $s.Cashier }}</span> · <span>{{ formatDateTime $s.Opened }}</span>{{ if $s.Closed }} – <span>{{ formatDateTime $s.Closed }}</span>{{ end }}</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/pos/history">Semua sesi / All sessions</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card mb-6">
+            <div class="card__header"><h2 class="card__title">Laci / Drawer</h2></div>
+            <div class="table-wrap"><table class="table">
+                <tbody>
+                    <tr><td>Modal awal / Opening float</td><td class="numeric-right">{{ formatCurrency $c $s.Float }}</td></tr>
+                    {{ if $s.Counted }}
+                    <tr><td>Seharusnya / Expected</td><td class="numeric-right">{{ formatCurrency $c (val $s.Expected) }}</td></tr>
+                    <tr><td>Dihitung / Counted</td><td class="numeric-right">{{ formatCurrency $c (val $s.Counted) }}</td></tr>
+                    <tr><td>Selisih / Difference</td><td class="numeric-right">{{ formatCurrency $c (val $s.Difference) }}</td></tr>
+                    {{ else }}<tr><td>Dihitung / Counted</td><td class="numeric-right">Laci masih terbuka / The drawer is still open</td></tr>{{ end }}
+                    {{ if $s.AcceptedAt }}<tr><td>Selisih diterima oleh / Difference accepted by</td><td><span data-verbatim>{{ $s.AcceptedBy }}</span>, {{ formatDateTime $s.AcceptedAt }}: <span data-verbatim>{{ $s.AcceptedNote }}</span></td></tr>{{ end }}
+                </tbody>
+            </table></div>
+            {{ if and $s.Differs (not $s.AcceptedAt) .Data.Manages }}
+            {{ if $s.Own }}<p class="mt-6">Selisih ini diterima oleh orang lain, bukan kasirnya atau yang menghitungnya. / Somebody else accepts this difference, not its cashier or who counted it.</p>
+            {{ else }}<form class="form-grid mt-6" method="post" action="/pos/history/sessions/{{ $s.ID }}/accept">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Alasan / Reason</span><input class="form-input" name="note" maxlength="500" required></label>
+                <label class="form-group"><span class="form-label">Tanggal jurnal / Date of the journal</span><input class="form-input" type="date" name="date" value="{{ formatDateInput .Data.Day }}" required></label>
+                <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="booked" value="1"><span>Sudah dijurnal sebelumnya; jangan jurnal lagi / Posted before; do not post it again</span></label></div>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Terima selisih / Accept the difference</button></div>
+            </form>{{ end }}{{ end }}
+        </section>
+        <section class="card mb-6">
+            <div class="card__header"><h2 class="card__title">Uang / Money</h2></div>
+            <div class="table-wrap"><table class="table">
+                <thead><tr><th>Cara bayar / Method</th><th class="numeric-right">Diterima / Taken</th><th class="numeric-right">Dikembalikan dari laci ini / Given back out of this drawer</th><th class="numeric-right">Sisa / Left</th></tr></thead>
+                <tbody>{{ range .Data.Money }}<tr><td>{{ template "pos_method" .Method }}</td><td class="numeric-right">{{ formatCurrency $c .Taken }}</td><td class="numeric-right">{{ formatCurrency $c .GivenBack }}</td><td class="numeric-right">{{ formatCurrency $c .Left }}</td></tr>
+                {{ else }}<tr><td colspan="4" class="table-empty">Belum ada pembayaran / No payments yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card">
+            <div class="card__header"><h2 class="card__title">Tiket / Tickets</h2></div>
+            {{ template "pos_tickets" dict "Tickets" .Data.Tickets "Where" false }}
+            {{ if or .Data.Newer .Data.More }}<nav class="button-group mt-6" aria-label="Halaman / Pages">
+                {{ if .Data.Newer }}<a class="btn btn--secondary btn--sm" href="?page={{ .Data.Newer }}">Lebih baru / Newer</a>{{ end }}
+                {{ if .Data.More }}<a class="btn btn--secondary btn--sm" href="?page={{ .Data.Older }}">Lebih lama / Older</a>{{ end }}
+            </nav>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

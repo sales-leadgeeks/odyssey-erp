@@ -144,7 +144,8 @@ func TestHorizonSchemaAndAdminPermissions(t *testing.T) {
 	hooks := integration.NewHooks(journals.NewService(journals.NewRepository(p), nil, nil), periods.NewRepository(p), mappings.NewRepository(p))
 	for range 2 {
 		if err := pgx.BeginFunc(ctx, p, func(tx pgx.Tx) error {
-			return hooks.HandlePOSSalePosted(ctx, tx, pos.SalePostedEvent{TicketID: ticketID, ActorID: userID, Gross: 100})
+			_, err := hooks.HandlePOSSalePosted(ctx, tx, pos.SalePostedEvent{TicketID: ticketID, ActorID: userID, Gross: 100})
+			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -162,7 +163,9 @@ func TestHorizonSchemaAndAdminPermissions(t *testing.T) {
 	}
 	// A refund takes the journal back, once.
 	refund := func() error {
-		return pgx.BeginFunc(ctx, p, func(tx pgx.Tx) error { return hooks.HandlePOSRefunded(ctx, tx, ticketID, userID) })
+		return pgx.BeginFunc(ctx, p, func(tx pgx.Tx) error {
+			return hooks.HandlePOSRefunded(ctx, tx, pos.RefundPostedEvent{TicketID: ticketID, ActorID: userID, Whole: true})
+		})
 	}
 	if err := refund(); err != nil {
 		t.Fatal(err)
