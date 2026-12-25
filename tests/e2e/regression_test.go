@@ -253,6 +253,7 @@ var nonPagePrefixes = []string{
 var nonPageExactPaths = map[string]struct{}{
 	"/distribution/loads":              {},
 	"/distribution/planning/horizons":  {},
+	"/distribution/planning/rules":     {},
 	"/distribution/routes":             {},
 	"/distribution/transfers":          {},
 	"/finance/forecasting/runs/latest": {},

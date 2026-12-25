@@ -149,7 +149,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | L-21 | Issuing material posts no journal while completion credits the WIP account, so WIP only goes down (`internal/mrp/production.go`) | done: `TestProductionReachesTheLedger` |
 | L-22 | Distribution loads post stock line by line, apart from their status (`internal/distribution/service.go:439`); use `PostAdjustments` in one transaction with the load | done: see L-15 |
 | L-23 | `CreateReorderRequests` opens a second connection inside its transaction and is not atomic (`internal/inventory/service.go`) | todo |
-| L-24 | Every `make seed` adds the lines of the seeded orders and receipts again | todo |
+| L-24 | Every `make seed` adds the lines of the seeded orders and receipts again | done 2c58fe9, 209bc5f: a seeded database is left alone, `TestSeedingAgainChangesNothing` |
 
 ### Platform, quality and manufacturing
 | Id | Item | Status |
