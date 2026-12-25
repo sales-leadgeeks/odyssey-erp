@@ -262,59 +262,6 @@ type SignDocumentRequest struct {
 	authMethod        string // how the signer proved who they are
 }
 
-// RetentionPolicy represents a document retention policy.
-type RetentionPolicy struct {
-	ID                int64
-	CompanyID         int64
-	ClassificationID  *int64
-	CategoryID        *int64
-	Name              string
-	Description       string
-	RetentionDays     int
-	DispositionAction string // DELETE, ARCHIVE, LEGAL_HOLD
-	Active            bool
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-}
-
-// DocumentRetention represents a document's retention schedule.
-type DocumentRetention struct {
-	ID                int64
-	CompanyID         int64
-	DocumentVersionID int64
-	PolicyID          int64
-	TriggerDate       time.Time
-	ExpiryDate        time.Time
-	Status            string
-	CalculatedAt      time.Time
-}
-
-// ExpiredRetention is the minimal tenant-scoped input consumed by the
-// retention worker when it creates disposition requests.
-type ExpiredRetention struct {
-	ID                int64
-	CompanyID         int64
-	DocumentVersionID int64
-	PolicyID          int64
-}
-
-// LegalHold represents a legal hold on documents.
-type LegalHold struct {
-	ID          int64
-	CompanyID   int64
-	Name        string
-	Description string
-	ScopeType   string // DOCUMENT, CATEGORY, CLASSIFICATION, ALL
-	ScopeID     *int64
-	Status      string // ACTIVE, RELEASED
-	InitiatedBy int64
-	InitiatedAt time.Time
-	ReleasedBy  *int64
-	ReleasedAt  *time.Time
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
-
 // Advanced Documents Features (Collaboration)
 
 type CollaborationSession struct {
@@ -336,35 +283,6 @@ type CollaborationChange struct {
 	Operation string // INSERT, DELETE, REPLACE
 	Payload   string
 	Timestamp time.Time
-}
-
-// LegalHoldReference represents a document under legal hold.
-type LegalHoldReference struct {
-	ID                int64
-	LegalHoldID       int64
-	DocumentVersionID int64
-	CreatedAt         time.Time
-}
-
-// DispositionRequest represents a request to dispose of documents.
-type DispositionRequest struct {
-	ID                int64
-	CompanyID         int64
-	DocumentVersionID int64
-	RequestedBy       int64
-	Reason            string
-	Status            string
-}
-
-// DispositionExecutionUpdate records the outcome of executing a disposition.
-// Nil optional fields are persisted as SQL NULL by the repository.
-type DispositionExecutionUpdate struct {
-	ID                int64
-	Status            string
-	ExecutedAt        *time.Time
-	ExecutedBy        *int64
-	ExecutionEvidence []byte
-	ErrorMessage      *string
 }
 
 // DocumentAccessEvent represents an audit event for document access.
@@ -508,7 +426,6 @@ var (
 	ErrInvalidStatus           = errors.New("documents: invalid status transition")
 	ErrAccessDenied            = errors.New("documents: access denied")
 	ErrVersionConflict         = errors.New("documents: version conflict (optimistic lock)")
-	ErrNoOpenDisposition       = errors.New("documents: no open disposition request")
 	// ErrReviewStepNotFound reports an unknown review step id.
 	ErrReviewStepNotFound = fmt.Errorf("documents: review step not found: %w", shared.ErrNotFound)
 	// ErrReviewNotOpen reports a review action on a version or step in the

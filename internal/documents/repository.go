@@ -556,127 +556,6 @@ func (r *Repository) GetBlob(ctx context.Context, id int64) (Blob, error) {
 	}, nil
 }
 
-// HasOtherBlobReferences prevents disposition from deleting a shared object
-// still referenced by another non-disposed document version.
-func (r *Repository) HasOtherBlobReferences(ctx context.Context, blobID, versionID int64) (bool, error) {
-	return r.queries.HasOtherDocumentBlobReferences(ctx, sqlc.HasOtherDocumentBlobReferencesParams{
-		BlobID: blobID,
-		ID:     versionID,
-	})
-}
-
-// GetPendingDispositions returns approved requests ready for execution.
-func (r *Repository) GetPendingDispositions(ctx context.Context) ([]DispositionRequest, error) {
-	rows, err := r.queries.GetPendingDispositions(ctx)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]DispositionRequest, len(rows))
-	for i, row := range rows {
-		items[i] = DispositionRequest{
-			ID:                row.ID,
-			CompanyID:         row.CompanyID,
-			DocumentVersionID: row.DocumentVersionID,
-			RequestedBy:       row.RequestedBy,
-			Reason:            row.Reason,
-			Status:            row.Status,
-		}
-	}
-	return items, nil
-}
-
-// HasActiveLegalHold reports whether a company has an active legal hold.
-func (r *Repository) HasActiveLegalHold(ctx context.Context, companyID int64) (bool, error) {
-	return r.queries.HasActiveLegalHold(ctx, companyID)
-}
-
-// HasActiveLegalHoldForVersion checks only holds that apply to the requested
-// version, its document, classification, category, company, or explicit
-// legal-hold references.
-func (r *Repository) HasActiveLegalHoldForVersion(ctx context.Context, versionID int64) (bool, error) {
-	return r.queries.HasActiveLegalHoldForVersion(ctx, versionID)
-}
-
-// CreateDispositionRequest persists a tenant-scoped disposition request.
-func (r *Repository) CreateDispositionRequest(ctx context.Context, req CreateDispositionRequest) (DispositionRequest, error) {
-	row, err := r.queries.CreateDispositionRequest(ctx, sqlc.CreateDispositionRequestParams{
-		CompanyID:         req.CompanyID,
-		DocumentVersionID: req.DocumentVersionID,
-		RequestedBy:       req.RequestedBy,
-		Reason:            req.Reason,
-	})
-	if err != nil {
-		return DispositionRequest{}, err
-	}
-	return toDispositionRequest(row), nil
-}
-
-// GetDispositionRequest loads a disposition request by id.
-func (r *Repository) GetDispositionRequest(ctx context.Context, id int64) (DispositionRequest, error) {
-	row, err := r.queries.GetDispositionRequest(ctx, id)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return DispositionRequest{}, errors.New("documents: disposition request not found")
-		}
-		return DispositionRequest{}, err
-	}
-	return toDispositionRequest(row), nil
-}
-
-// GetOpenDispositionRequestForVersion returns the current pending or approved
-// request so retention retries remain idempotent.
-func (r *Repository) GetOpenDispositionRequestForVersion(ctx context.Context, versionID int64) (DispositionRequest, error) {
-	row, err := r.queries.GetOpenDispositionRequestForVersion(ctx, versionID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return DispositionRequest{}, ErrNoOpenDisposition
-		}
-		return DispositionRequest{}, err
-	}
-	return toDispositionRequest(row), nil
-}
-
-// UpdateDispositionRequest advances a pending request to an approval or
-// rejection state and records the approving actor when applicable.
-func (r *Repository) UpdateDispositionRequest(ctx context.Context, id int64, status string, actorID int64) (DispositionRequest, error) {
-	row, err := r.queries.UpdateDispositionRequest(ctx, sqlc.UpdateDispositionRequestParams{
-		ID:         id,
-		Status:     status,
-		ApprovedBy: pgtype.Int8{Int64: actorID, Valid: status == "APPROVED"},
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return DispositionRequest{}, errors.New("documents: disposition request is not pending")
-		}
-		return DispositionRequest{}, err
-	}
-	return toDispositionRequest(row), nil
-}
-
-// UpdateDispositionExecution records a disposition execution result.
-func (r *Repository) UpdateDispositionExecution(ctx context.Context, update DispositionExecutionUpdate) error {
-	var executedAt pgtype.Timestamptz
-	if update.ExecutedAt != nil {
-		executedAt = pgtype.Timestamptz{Time: *update.ExecutedAt, Valid: true}
-	}
-	var executedBy pgtype.Int8
-	if update.ExecutedBy != nil {
-		executedBy = pgtype.Int8{Int64: *update.ExecutedBy, Valid: true}
-	}
-	var errorMessage pgtype.Text
-	if update.ErrorMessage != nil {
-		errorMessage = pgtype.Text{String: *update.ErrorMessage, Valid: true}
-	}
-	return r.queries.UpdateDispositionExecution(ctx, sqlc.UpdateDispositionExecutionParams{
-		ID:                update.ID,
-		Status:            update.Status,
-		ExecutedAt:        executedAt,
-		ExecutedBy:        executedBy,
-		ExecutionEvidence: update.ExecutionEvidence,
-		ErrorMessage:      errorMessage,
-	})
-}
-
 // ACLs
 
 // InsertACL adds an entry in place of one for the same person or role and permission,
@@ -964,40 +843,6 @@ func (r *Repository) InsertReviewDecision(ctx context.Context, req ReviewDecisio
 
 // Legal Holds
 
-func (r *Repository) InsertLegalHold(ctx context.Context, req CreateLegalHoldRequest) (LegalHold, error) {
-	id, err := r.queries.InsertLegalHold(ctx, sqlc.InsertLegalHoldParams{
-		CompanyID:   req.CompanyID,
-		Name:        req.Name,
-		Description: pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		ScopeType:   req.ScopeType,
-		ScopeID:     derefInt64(req.ScopeID),
-		IssuedBy:    req.InitiatedBy,
-	})
-	if err != nil {
-		return LegalHold{}, err
-	}
-	return LegalHold{
-		ID:          id,
-		CompanyID:   req.CompanyID,
-		Name:        req.Name,
-		Description: req.Description,
-		ScopeType:   req.ScopeType,
-		ScopeID:     req.ScopeID,
-		Status:      "ACTIVE",
-		InitiatedBy: req.InitiatedBy,
-		InitiatedAt: time.Now(),
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
-	}, nil
-}
-
-func (r *Repository) ReleaseLegalHold(ctx context.Context, holdID, releasedBy int64) error {
-	return r.queries.ReleaseLegalHold(ctx, sqlc.ReleaseLegalHoldParams{
-		ID:         holdID,
-		ReleasedBy: pgtype.Int8{Int64: releasedBy, Valid: true},
-	})
-}
-
 // Access Events
 
 // RecordAccessEvent persists an access audit row. The IP address may be a
@@ -1106,13 +951,6 @@ func statusStringOrEmpty(s *Status) string {
 		return ""
 	}
 	return string(*s)
-}
-
-func derefInt64(i *int64) int64 {
-	if i == nil {
-		return 0
-	}
-	return *i
 }
 
 // Signatures
@@ -1255,74 +1093,6 @@ func (r *Repository) SignWithChallenge(ctx context.Context, req SignDocumentRequ
 }
 
 // Retention
-
-func (r *Repository) InsertRetention(ctx context.Context, companyID, versionID, policyID int64, triggerDate, expiryDate time.Time) error {
-	var trigger, expiry pgtype.Timestamptz
-	trigger.Time = triggerDate
-	trigger.Valid = true
-	expiry.Time = expiryDate
-	expiry.Valid = true
-	return r.queries.InsertDocumentRetention(ctx, sqlc.InsertDocumentRetentionParams{
-		CompanyID:         companyID,
-		DocumentVersionID: versionID,
-		PolicyID:          policyID,
-		TriggerDate:       trigger,
-		ExpiryDate:        expiry,
-	})
-}
-
-// GetActiveRetentionPolicyForVersion resolves the most specific active policy
-// applicable to a version's classification and category.
-func (r *Repository) GetActiveRetentionPolicyForVersion(ctx context.Context, versionID int64) (int64, int, error) {
-	row, err := r.queries.GetActiveRetentionPolicyForVersion(ctx, versionID)
-	if err != nil {
-		return 0, 0, err
-	}
-	return row.ID, int(row.RetentionPeriodDays), nil
-}
-
-// RetentionPolicyExists verifies that an explicitly selected policy belongs to
-// the same tenant as the document and is active.
-func (r *Repository) RetentionPolicyExists(ctx context.Context, policyID, companyID int64) error {
-	_, err := r.queries.GetRetentionPolicyForCompany(ctx, sqlc.GetRetentionPolicyForCompanyParams{
-		ID:        policyID,
-		CompanyID: companyID,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errors.New("documents: retention policy not found")
-	}
-	return err
-}
-
-func (r *Repository) DeleteRetention(ctx context.Context, id, companyID int64) error {
-	return r.queries.DeleteDocumentRetention(ctx, sqlc.DeleteDocumentRetentionParams{
-		ID:        id,
-		CompanyID: companyID,
-	})
-}
-
-// ListExpiredRetention returns retention schedules ready for disposition
-// review, across all tenants for the worker's batch.
-func (r *Repository) ListExpiredRetention(ctx context.Context) ([]ExpiredRetention, error) {
-	rows, err := r.queries.ListExpiredDocumentRetention(ctx)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]ExpiredRetention, len(rows))
-	for i, row := range rows {
-		items[i] = ExpiredRetention{
-			ID:                row.ID,
-			CompanyID:         row.CompanyID,
-			DocumentVersionID: row.DocumentVersionID,
-			PolicyID:          row.PolicyID,
-		}
-	}
-	return items, nil
-}
-
-func (r *Repository) MarkRetentionExpired(ctx context.Context, id int64) error {
-	return r.queries.MarkDocumentRetentionExpired(ctx, id)
-}
 
 // =============================================================================
 // Advanced Features (OCR, Collaboration, Search)
@@ -1489,15 +1259,4 @@ func (r *Repository) SearchDocumentsFullText(ctx context.Context, viewer Viewer,
 		})
 	}
 	return results, nil
-}
-
-func toDispositionRequest(row sqlc.DispositionRequest) DispositionRequest {
-	return DispositionRequest{
-		ID:                row.ID,
-		CompanyID:         row.CompanyID,
-		DocumentVersionID: row.DocumentVersionID,
-		RequestedBy:       row.RequestedBy,
-		Reason:            row.Reason,
-		Status:            row.Status,
-	}
 }

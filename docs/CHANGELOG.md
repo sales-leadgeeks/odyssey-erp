@@ -192,6 +192,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- Documents: `/documents/control/retention` has policies for how long versions are kept, legal holds, and proposals to
+  dispose of versions, which somebody decides. Disposal takes the text of a file out of the search as well, never
+  touches a version in force, and is tried again when the storage fails; before, one that failed or met a hold was
+  given up. The worker acts as `WORKER_SYSTEM_USER_ID` and no longer as user 1. Migration `000210`. Not part of
+  `v0.10-core`.
 - A reconciliation of a bank transaction can be taken back (`v0.11-finance` and `full`). Deleting a tax rule that has not
   begun gives the one before it back the end that somebody had entered, and a range of tax invoice numbers that was
   stopped keeps the number of digits, so none of its numbers can be registered again in another way. Migration `000209`.

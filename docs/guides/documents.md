@@ -4,8 +4,7 @@
 
 **Implemented foundation; advanced processing is partial.** Odyssey ERP offers the
 document control, managed storage, versioning, approval, signature and access in
-`internal/documents/`. Retention is applied to versions; the pages for policies, legal
-holds and disposal are missing. OCR and collaboration now have
+`internal/documents/`. OCR and collaboration now have
 durable worker/repository paths, but binary OCR and a realtime transport still need
 deployment-specific providers.
 
@@ -16,7 +15,7 @@ deployment-specific providers.
 - **Numbering Rules:** Auto-generation of document numbers based on configurable patterns (prefixes, suffixes, and sequences).
 - **Review Workflows:** Multi-step review and approval workflows with role or user assignments.
 - **E-Signatures:** Secure electronic signatures with cryptographic challenges, hashing, and meaning tracking (compliant with standard e-signature regulations).
-- **Retention & Legal Holds:** Automated retention policies with disposition actions (Archive, Delete) and explicit Legal Holds that prevent document destruction.
+- **Retention, legal holds and disposal:** see [How long documents are kept](#how-long-documents-are-kept).
 - **Audit Trails:** Comprehensive logging of document access events (views, downloads, shares, prints).
 - **Cross-Module Linking:** Capabilities to link documents as references or attachments to records in other modules (e.g., Sales, Procurement).
 - **OCR and Search:** OCR jobs are persisted and dispatched through Asynq. Text-based
@@ -26,9 +25,6 @@ deployment-specific providers.
 - **Collaboration Persistence:** Sessions use cryptographically random tokens and
   immutable, company-scoped change records. A websocket/realtime delivery layer is
   intentionally outside the document service.
-- **Retention Worker:** Expired schedules become pending disposition requests. The
-  scheduled disposition worker checks version-specific legal holds before deleting
-  managed storage and archiving the version; approval remains explicit.
 
 ## The life of a document
 
@@ -47,6 +43,32 @@ deployment-specific providers.
    be published; one that asks for a signature needs one first.
 6. **Archive** and bring back (`documents.admin`). Nothing is added to an archived
    document.
+
+## How long documents are kept
+
+`/documents/control/retention` (`documents.admin`; not under `v0.10-core`) has the policies, the
+legal holds, and what waits for a decision. Without a policy everything is kept without an end.
+
+- A **policy** covers the documents of a category, of a classification, of both together, or all of
+  the company. It counts days from the upload, the approval or the publication of a version, or from
+  the day on which it was replaced or its document archived. If several cover a version, the one that
+  names more wins, and then the longer one. The page of the versions shows until when each is kept.
+- Every night (`documents:disposition`, 01:00 UTC) the worker proposes to dispose of versions whose
+  time is over. It never proposes a version that is in force or under review; archive the document
+  first. The worker acts as `WORKER_SYSTEM_USER_ID`.
+- Somebody **decides**: dispose of it, or keep it until a day, with a reason. A person can propose a
+  version as well, on the page of its versions, and then somebody else decides.
+- The next night an approved version loses its file and the text that was read from it. Its row
+  stays with the size and checksum of the file, who decided, and why, and there is a row in the audit
+  trail. A file that several versions share goes with the last of them. If the storage fails, the
+  worker tries again the next night, and the page says so.
+- A **legal hold** covers one document, a category, a classification or the whole company, also what
+  is added to it later. Nothing under it is proposed, approved or disposed of, not even what was
+  approved before. Releasing it needs a reason and disposes of nothing by itself.
+- Stopping a policy withdraws what it proposed and nobody has decided. Its versions fall to the next
+  policy that covers them.
+
+Backups keep files that were disposed of for as long as they are kept themselves.
 
 ## Who may open and change a document
 
@@ -76,12 +98,10 @@ search alike:
 Its certification describes the module without these controls, so there they are off:
 access entries are stored but not enforced, an author can approve their own version, a
 signature needs no password, and nothing is published, archived or removed from the
-access page. The addresses under `/documents/control` do not exist there.
+access page. Retention is started for each version by hand and counts from that day. The addresses under `/documents/control` do not exist there.
 
 ## Gaps
 
 Scanned-PDF/image OCR still requires an injected OCR provider; the default extractor
 rejects binary input rather than returning fabricated text. Realtime collaborative
-editing and websocket fan-out are not included in the persistence layer. The current
-disposition executor archives versions and removes their managed blob; richer policy
-actions and blob-reference garbage collection remain follow-up work.
+editing and websocket fan-out are not included in the persistence layer.

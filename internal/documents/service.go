@@ -31,6 +31,9 @@ type Service struct {
 	rolesInCompany bool
 
 	uploadMegabytes int64 // see LimitUploads
+
+	system    int64 // in whose name the worker acts, set by KeepRetention
+	automatic bool
 }
 
 // NewService constructs a Service instance.
@@ -417,6 +420,13 @@ func (s *Service) DownloadVersion(ctx context.Context, versionID, actorID int64,
 	if version.BlobID == nil {
 		return nil, "", "", fmt.Errorf("documents: version has no associated file")
 	}
+	var disposed bool
+	if err := s.repo.pool.QueryRow(ctx, `SELECT disposed_at IS NOT NULL FROM document_versions WHERE id=$1`, versionID).Scan(&disposed); err != nil {
+		return nil, "", "", err
+	}
+	if disposed {
+		return nil, "", "", ErrDisposed
+	}
 
 	blob, err := s.repo.GetBlob(ctx, *version.BlobID)
 	if err != nil {
@@ -709,134 +719,6 @@ func (s *Service) SignDocument(ctx context.Context, req SignDocumentRequest) (Do
 	return s.repo.SignWithChallenge(ctx, req, strconv.Itoa(version.VersionNumber), recordHash, SignaturePolicyVersion, req.authMethod, s.signable)
 }
 
-// ApplyRetention applies retention policies to a document version.
-func (s *Service) ApplyRetention(ctx context.Context, versionID int64) error {
-	if versionID <= 0 {
-		return errors.New("documents: version id required")
-	}
-	version, err := s.repo.GetDocumentVersion(ctx, versionID)
-	if err != nil {
-		return err
-	}
-	policyID, retentionDays, err := s.repo.GetActiveRetentionPolicyForVersion(ctx, versionID)
-	if err != nil {
-		return fmt.Errorf("documents: no active retention policy for version: %w", err)
-	}
-	if retentionDays <= 0 {
-		return errors.New("documents: retention policy has invalid duration")
-	}
-
-	triggerDate := s.now()
-	expiryDate := triggerDate.AddDate(0, 0, retentionDays)
-
-	return s.repo.InsertRetention(ctx, version.CompanyID, versionID, policyID, triggerDate, expiryDate)
-}
-
-// CreateLegalHold creates a legal hold.
-func (s *Service) CreateLegalHold(ctx context.Context, req CreateLegalHoldRequest) (LegalHold, error) {
-	return s.repo.InsertLegalHold(ctx, req)
-}
-
-// ReleaseLegalHold releases a legal hold.
-func (s *Service) ReleaseLegalHold(ctx context.Context, holdID, releasedBy int64) error {
-	return s.repo.ReleaseLegalHold(ctx, holdID, releasedBy)
-}
-
-// ExecuteApprovedDispositions processes approved disposition requests.
-func (s *Service) ExecuteApprovedDispositions(ctx context.Context) error {
-	dispositions, err := s.repo.GetPendingDispositions(ctx)
-	if err != nil {
-		return fmt.Errorf("documents: failed to get pending dispositions: %w", err)
-	}
-
-	var failures []error
-	for _, req := range dispositions {
-		if err := s.executeDisposition(ctx, req); err != nil {
-			failures = append(failures, fmt.Errorf("disposition %d: %w", req.ID, err))
-		}
-	}
-	return errors.Join(failures...)
-}
-
-func (s *Service) executeDisposition(ctx context.Context, req DispositionRequest) error {
-	// 1. Get document version
-	version, err := s.repo.GetDocumentVersion(ctx, req.DocumentVersionID)
-	if err != nil {
-		return s.failDisposition(ctx, req.ID, fmt.Sprintf("failed to get version: %v", err))
-	}
-
-	// 2. Check for active legal holds
-	hasHold, err := s.repo.HasActiveLegalHoldForVersion(ctx, version.ID)
-	if err != nil {
-		return s.failDisposition(ctx, req.ID, fmt.Sprintf("failed to check legal hold: %v", err))
-	}
-	if hasHold {
-		return s.failDisposition(ctx, req.ID, "blocked by active legal hold")
-	}
-
-	// 3. Delete from storage if it has a blob
-	var evidence string
-	if version.BlobID != nil {
-		blob, err := s.repo.GetBlob(ctx, *version.BlobID)
-		if err != nil {
-			return s.failDisposition(ctx, req.ID, fmt.Sprintf("failed to load blob: %v", err))
-		}
-		if blob.StorageKey != "" {
-			if s.storage == nil {
-				return s.failDisposition(ctx, req.ID, "document storage is not configured")
-			}
-			shared, refErr := s.repo.HasOtherBlobReferences(ctx, blob.ID, version.ID)
-			if refErr != nil {
-				return s.failDisposition(ctx, req.ID, fmt.Sprintf("failed to check blob references: %v", refErr))
-			}
-			if shared {
-				evidence = fmt.Sprintf("{\"blob_retained\": true, \"blob_id\": %d}", blob.ID)
-			} else {
-				err = s.storage.Delete(ctx, blob.StorageKey)
-				if err != nil {
-					return s.failDisposition(ctx, req.ID, fmt.Sprintf("storage delete failed: %v", err))
-				}
-				evidence = fmt.Sprintf("{\"deleted_blob_id\": %d, \"deleted_key\": \"%s\"}", blob.ID, blob.StorageKey)
-			}
-		} else {
-			evidence = "{\"status\": \"no_blob_found\"}"
-		}
-	} else {
-		evidence = "{\"status\": \"no_blob_attached\"}"
-	}
-
-	// 4. Set document version to ARCHIVED/DELETED
-	actorID := req.RequestedBy
-	if actorID <= 0 {
-		actorID = 1
-	}
-	_, err = s.repo.SetVersionStatus(ctx, req.DocumentVersionID, StatusArchived, actorID)
-	if err != nil {
-		return s.failDisposition(ctx, req.ID, fmt.Sprintf("failed to update version status: %v", err))
-	}
-
-	// 5. Update request to EXECUTED
-	now := s.now()
-
-	err = s.repo.UpdateDispositionExecution(ctx, DispositionExecutionUpdate{
-		ID:                req.ID,
-		Status:            "EXECUTED",
-		ExecutedAt:        &now,
-		ExecutedBy:        &actorID,
-		ExecutionEvidence: []byte(evidence),
-	})
-
-	return err
-}
-
-func (s *Service) failDisposition(ctx context.Context, id int64, errMsg string) error {
-	return s.repo.UpdateDispositionExecution(ctx, DispositionExecutionUpdate{
-		ID:           id,
-		Status:       "FAILED",
-		ErrorMessage: &errMsg,
-	})
-}
-
 // ListClassifications returns all active classifications.
 func (s *Service) ListClassifications(ctx context.Context, companyID int64) ([]DocumentClassification, error) {
 	return s.repo.ListClassifications(ctx, companyID)
@@ -929,25 +811,6 @@ type ReviewDecisionRequest struct {
 	ReviewerID        int64
 	Decision          string
 	Comments          string
-}
-
-// CreateLegalHoldRequest defines the payload for creating a legal hold.
-type CreateLegalHoldRequest struct {
-	CompanyID   int64
-	Name        string
-	Description string
-	ScopeType   string
-	ScopeID     *int64
-	InitiatedBy int64
-}
-
-// CreateDispositionRequest defines the payload for creating a disposition request.
-type CreateDispositionRequest struct {
-	CompanyID         int64
-	DocumentVersionID int64
-	PolicyID          int64
-	RequestedBy       int64
-	Reason            string
 }
 
 // validateStatusTransition validates if a status transition is allowed.

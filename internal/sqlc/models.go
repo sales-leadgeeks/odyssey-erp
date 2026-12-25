@@ -2148,6 +2148,10 @@ type DispositionRequest struct {
 	ExecutionEvidence []byte             `json:"execution_evidence"`
 	ErrorMessage      pgtype.Text        `json:"error_message"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	PolicyID          pgtype.Int8        `json:"policy_id"`
+	DecidedBy         pgtype.Int8        `json:"decided_by"`
+	DecidedAt         pgtype.Timestamptz `json:"decided_at"`
+	DecisionNote      pgtype.Text        `json:"decision_note"`
 }
 
 type DocCollaborationChange struct {
@@ -2310,6 +2314,8 @@ type DocumentRetention struct {
 	ExpiryDate        pgtype.Timestamptz `json:"expiry_date"`
 	Status            string             `json:"status"`
 	CalculatedAt      pgtype.Timestamptz `json:"calculated_at"`
+	Automatic         bool               `json:"automatic"`
+	KeptUntil         pgtype.Date        `json:"kept_until"`
 }
 
 type DocumentReviewDecision struct {
@@ -3489,17 +3495,18 @@ type LedgerException struct {
 }
 
 type LegalHold struct {
-	ID          int64              `json:"id"`
-	CompanyID   int64              `json:"company_id"`
-	Name        string             `json:"name"`
-	Description pgtype.Text        `json:"description"`
-	IssuedBy    int64              `json:"issued_by"`
-	IssuedAt    pgtype.Timestamptz `json:"issued_at"`
-	ReleasedAt  pgtype.Timestamptz `json:"released_at"`
-	ReleasedBy  pgtype.Int8        `json:"released_by"`
-	Status      string             `json:"status"`
-	ScopeType   string             `json:"scope_type"`
-	ScopeID     int64              `json:"scope_id"`
+	ID             int64              `json:"id"`
+	CompanyID      int64              `json:"company_id"`
+	Name           string             `json:"name"`
+	Description    pgtype.Text        `json:"description"`
+	IssuedBy       int64              `json:"issued_by"`
+	IssuedAt       pgtype.Timestamptz `json:"issued_at"`
+	ReleasedAt     pgtype.Timestamptz `json:"released_at"`
+	ReleasedBy     pgtype.Int8        `json:"released_by"`
+	Status         string             `json:"status"`
+	ScopeType      string             `json:"scope_type"`
+	ScopeID        int64              `json:"scope_id"`
+	ReleasedReason pgtype.Text        `json:"released_reason"`
 }
 
 type LegalHoldReference struct {

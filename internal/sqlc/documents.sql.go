@@ -139,47 +139,6 @@ func (q *Queries) CreateCollaborationSession(ctx context.Context, arg CreateColl
 	return id, err
 }
 
-const createDispositionRequest = `-- name: CreateDispositionRequest :one
-INSERT INTO disposition_requests (company_id, document_version_id, requested_by, reason)
-VALUES ($1, $2, $3, $4)
-RETURNING id, company_id, document_version_id, requested_by, reason, status,
-          approved_by, approved_at, executed_at, executed_by, execution_evidence,
-          error_message, created_at
-`
-
-type CreateDispositionRequestParams struct {
-	CompanyID         int64  `json:"company_id"`
-	DocumentVersionID int64  `json:"document_version_id"`
-	RequestedBy       int64  `json:"requested_by"`
-	Reason            string `json:"reason"`
-}
-
-func (q *Queries) CreateDispositionRequest(ctx context.Context, arg CreateDispositionRequestParams) (DispositionRequest, error) {
-	row := q.db.QueryRow(ctx, createDispositionRequest,
-		arg.CompanyID,
-		arg.DocumentVersionID,
-		arg.RequestedBy,
-		arg.Reason,
-	)
-	var i DispositionRequest
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.DocumentVersionID,
-		&i.RequestedBy,
-		&i.Reason,
-		&i.Status,
-		&i.ApprovedBy,
-		&i.ApprovedAt,
-		&i.ExecutedAt,
-		&i.ExecutedBy,
-		&i.ExecutionEvidence,
-		&i.ErrorMessage,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const createDocumentOCRJob = `-- name: CreateDocumentOCRJob :one
 INSERT INTO doc_ocr_jobs (
     company_id, document_version_id, blob_id, status, created_at
@@ -227,21 +186,6 @@ func (q *Queries) DeleteDocumentLink(ctx context.Context, id int64) error {
 	return err
 }
 
-const deleteDocumentRetention = `-- name: DeleteDocumentRetention :exec
-DELETE FROM document_retention
-WHERE id = $1 AND company_id = $2
-`
-
-type DeleteDocumentRetentionParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
-}
-
-func (q *Queries) DeleteDocumentRetention(ctx context.Context, arg DeleteDocumentRetentionParams) error {
-	_, err := q.db.Exec(ctx, deleteDocumentRetention, arg.ID, arg.CompanyID)
-	return err
-}
-
 const deleteStorageBlob = `-- name: DeleteStorageBlob :exec
 DELETE FROM storage_blobs
 WHERE id = $1 AND company_id = $2
@@ -264,35 +208,6 @@ UPDATE doc_collaboration_sessions SET active = false WHERE id = $1
 func (q *Queries) DisableCollaborationSession(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, disableCollaborationSession, id)
 	return err
-}
-
-const getActiveRetentionPolicyForVersion = `-- name: GetActiveRetentionPolicyForVersion :one
-SELECT rp.id, rp.retention_period_days
-FROM retention_policies rp
-JOIN document_versions dv ON dv.company_id = rp.company_id
-JOIN documents d ON d.id = dv.document_id
-WHERE dv.id = $1
-  AND rp.active = TRUE
-  AND (rp.classification_ids IS NULL OR dv.classification_id = ANY(rp.classification_ids))
-  AND (rp.category_ids IS NULL OR d.category_id = ANY(rp.category_ids))
-ORDER BY
-    (CASE WHEN rp.classification_ids IS NULL THEN 0 ELSE 1 END
-     + CASE WHEN rp.category_ids IS NULL THEN 0 ELSE 1 END) DESC,
-    rp.retention_period_days DESC,
-    rp.id
-LIMIT 1
-`
-
-type GetActiveRetentionPolicyForVersionRow struct {
-	ID                  int64 `json:"id"`
-	RetentionPeriodDays int32 `json:"retention_period_days"`
-}
-
-func (q *Queries) GetActiveRetentionPolicyForVersion(ctx context.Context, id int64) (GetActiveRetentionPolicyForVersionRow, error) {
-	row := q.db.QueryRow(ctx, getActiveRetentionPolicyForVersion, id)
-	var i GetActiveRetentionPolicyForVersionRow
-	err := row.Scan(&i.ID, &i.RetentionPeriodDays)
-	return i, err
 }
 
 const getCollaborationSession = `-- name: GetCollaborationSession :one
@@ -334,35 +249,6 @@ func (q *Queries) GetCollaborationSessionByID(ctx context.Context, id int64) (Do
 		&i.Active,
 		&i.CreatedAt,
 		&i.ExpiresAt,
-	)
-	return i, err
-}
-
-const getDispositionRequest = `-- name: GetDispositionRequest :one
-SELECT id, company_id, document_version_id, requested_by, reason, status,
-       approved_by, approved_at, executed_at, executed_by, execution_evidence,
-       error_message, created_at
-FROM disposition_requests
-WHERE id = $1
-`
-
-func (q *Queries) GetDispositionRequest(ctx context.Context, id int64) (DispositionRequest, error) {
-	row := q.db.QueryRow(ctx, getDispositionRequest, id)
-	var i DispositionRequest
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.DocumentVersionID,
-		&i.RequestedBy,
-		&i.Reason,
-		&i.Status,
-		&i.ApprovedBy,
-		&i.ApprovedAt,
-		&i.ExecutedAt,
-		&i.ExecutedBy,
-		&i.ExecutionEvidence,
-		&i.ErrorMessage,
-		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -715,107 +601,6 @@ func (q *Queries) GetLatestDocumentVersion(ctx context.Context, documentID int64
 	return i, err
 }
 
-const getOpenDispositionRequestForVersion = `-- name: GetOpenDispositionRequestForVersion :one
-SELECT id, company_id, document_version_id, requested_by, reason, status,
-       approved_by, approved_at, executed_at, executed_by, execution_evidence,
-       error_message, created_at
-FROM disposition_requests
-WHERE document_version_id = $1 AND status IN ('PENDING', 'APPROVED')
-ORDER BY created_at DESC
-LIMIT 1
-`
-
-func (q *Queries) GetOpenDispositionRequestForVersion(ctx context.Context, documentVersionID int64) (DispositionRequest, error) {
-	row := q.db.QueryRow(ctx, getOpenDispositionRequestForVersion, documentVersionID)
-	var i DispositionRequest
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.DocumentVersionID,
-		&i.RequestedBy,
-		&i.Reason,
-		&i.Status,
-		&i.ApprovedBy,
-		&i.ApprovedAt,
-		&i.ExecutedAt,
-		&i.ExecutedBy,
-		&i.ExecutionEvidence,
-		&i.ErrorMessage,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
-const getPendingDispositions = `-- name: GetPendingDispositions :many
-
-SELECT id, company_id, document_version_id, requested_by, reason, status, approved_by, approved_at, executed_at, executed_by, execution_evidence, error_message, created_at
-FROM disposition_requests
-WHERE status = 'APPROVED'
-ORDER BY created_at
-LIMIT 50
-`
-
-// =============================================================================
-// DISPOSITION REQUESTS
-// =============================================================================
-func (q *Queries) GetPendingDispositions(ctx context.Context) ([]DispositionRequest, error) {
-	rows, err := q.db.Query(ctx, getPendingDispositions)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DispositionRequest
-	for rows.Next() {
-		var i DispositionRequest
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.DocumentVersionID,
-			&i.RequestedBy,
-			&i.Reason,
-			&i.Status,
-			&i.ApprovedBy,
-			&i.ApprovedAt,
-			&i.ExecutedAt,
-			&i.ExecutedBy,
-			&i.ExecutionEvidence,
-			&i.ErrorMessage,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const getRetentionPolicyForCompany = `-- name: GetRetentionPolicyForCompany :one
-SELECT id, company_id, retention_period_days
-FROM retention_policies
-WHERE id = $1 AND company_id = $2 AND active = TRUE
-`
-
-type GetRetentionPolicyForCompanyParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
-}
-
-type GetRetentionPolicyForCompanyRow struct {
-	ID                  int64 `json:"id"`
-	CompanyID           int64 `json:"company_id"`
-	RetentionPeriodDays int32 `json:"retention_period_days"`
-}
-
-func (q *Queries) GetRetentionPolicyForCompany(ctx context.Context, arg GetRetentionPolicyForCompanyParams) (GetRetentionPolicyForCompanyRow, error) {
-	row := q.db.QueryRow(ctx, getRetentionPolicyForCompany, arg.ID, arg.CompanyID)
-	var i GetRetentionPolicyForCompanyRow
-	err := row.Scan(&i.ID, &i.CompanyID, &i.RetentionPeriodDays)
-	return i, err
-}
-
 const getStorageBlob = `-- name: GetStorageBlob :one
 
 SELECT id, company_id, storage_key, storage_driver, bucket, size_bytes,
@@ -851,81 +636,6 @@ func (q *Queries) GetStorageBlob(ctx context.Context, id int64) (StorageBlob, er
 		&i.CreatedBy,
 	)
 	return i, err
-}
-
-const hasActiveLegalHold = `-- name: HasActiveLegalHold :one
-SELECT EXISTS (
-    SELECT 1 FROM legal_holds lh
-    WHERE lh.company_id = $1 AND lh.status = 'ACTIVE'
-)
-`
-
-func (q *Queries) HasActiveLegalHold(ctx context.Context, companyID int64) (bool, error) {
-	row := q.db.QueryRow(ctx, hasActiveLegalHold, companyID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const hasActiveLegalHoldForVersion = `-- name: HasActiveLegalHoldForVersion :one
-SELECT EXISTS (
-    SELECT 1
-    FROM document_versions dv
-    JOIN documents d ON d.id = dv.document_id
-    WHERE dv.id = $1
-      AND (
-        EXISTS (
-          SELECT 1
-          FROM legal_holds lh
-          WHERE lh.company_id = dv.company_id
-            AND lh.status = 'ACTIVE'
-            AND (
-                (lh.scope_type = 'DOCUMENT_VERSION' AND lh.scope_id = dv.id)
-                OR (lh.scope_type = 'DOCUMENT' AND lh.scope_id = dv.document_id)
-                OR (lh.scope_type = 'CLASSIFICATION' AND lh.scope_id = dv.classification_id)
-                OR (lh.scope_type = 'CATEGORY' AND lh.scope_id = d.category_id)
-                OR (lh.scope_type = 'COMPANY' AND lh.scope_id = dv.company_id)
-            )
-        )
-        OR EXISTS (
-          SELECT 1
-          FROM legal_hold_references lhr
-          JOIN legal_holds lh ON lh.id = lhr.legal_hold_id
-          WHERE lhr.document_version_id = dv.id
-            AND lhr.company_id = dv.company_id
-            AND lh.status = 'ACTIVE'
-        )
-      )
-)
-`
-
-func (q *Queries) HasActiveLegalHoldForVersion(ctx context.Context, id int64) (bool, error) {
-	row := q.db.QueryRow(ctx, hasActiveLegalHoldForVersion, id)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const hasOtherDocumentBlobReferences = `-- name: HasOtherDocumentBlobReferences :one
-SELECT EXISTS (
-    SELECT 1
-    FROM document_versions
-    WHERE blob_id = $1
-      AND id <> $2
-      AND status <> 'DISPOSED'
-)
-`
-
-type HasOtherDocumentBlobReferencesParams struct {
-	BlobID int64 `json:"blob_id"`
-	ID     int64 `json:"id"`
-}
-
-func (q *Queries) HasOtherDocumentBlobReferences(ctx context.Context, arg HasOtherDocumentBlobReferencesParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasOtherDocumentBlobReferences, arg.BlobID, arg.ID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
 }
 
 const indexDocumentSearch = `-- name: IndexDocumentSearch :one
@@ -1162,39 +872,6 @@ func (q *Queries) InsertDocumentLink(ctx context.Context, arg InsertDocumentLink
 	return id, err
 }
 
-const insertDocumentRetention = `-- name: InsertDocumentRetention :exec
-
-INSERT INTO document_retention (company_id, document_version_id, policy_id, trigger_date, expiry_date)
-VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (document_version_id, policy_id) DO UPDATE
-SET trigger_date = EXCLUDED.trigger_date,
-    expiry_date = EXCLUDED.expiry_date,
-    status = 'ACTIVE',
-    calculated_at = NOW()
-`
-
-type InsertDocumentRetentionParams struct {
-	CompanyID         int64              `json:"company_id"`
-	DocumentVersionID int64              `json:"document_version_id"`
-	PolicyID          int64              `json:"policy_id"`
-	TriggerDate       pgtype.Timestamptz `json:"trigger_date"`
-	ExpiryDate        pgtype.Timestamptz `json:"expiry_date"`
-}
-
-// =============================================================================
-// DOCUMENT RETENTION
-// =============================================================================
-func (q *Queries) InsertDocumentRetention(ctx context.Context, arg InsertDocumentRetentionParams) error {
-	_, err := q.db.Exec(ctx, insertDocumentRetention,
-		arg.CompanyID,
-		arg.DocumentVersionID,
-		arg.PolicyID,
-		arg.TriggerDate,
-		arg.ExpiryDate,
-	)
-	return err
-}
-
 const insertDocumentReviewStep = `-- name: InsertDocumentReviewStep :exec
 INSERT INTO document_review_steps (company_id, document_version_id, step_order, name, reviewer_role_id, reviewer_user_id, required_approvals, status, due_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -1276,6 +953,7 @@ func (q *Queries) InsertDocumentSignature(ctx context.Context, arg InsertDocumen
 
 const insertDocumentSignatureChallenge = `-- name: InsertDocumentSignatureChallenge :one
 
+
 INSERT INTO document_signature_challenges (company_id, challenge_id, document_version_id, signer_id, meaning, policy_version, expiry)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING challenge_id
@@ -1291,6 +969,9 @@ type InsertDocumentSignatureChallengeParams struct {
 	Expiry            pgtype.Timestamptz `json:"expiry"`
 }
 
+// =============================================================================
+// USER ROLES (for ACL checking)
+// =============================================================================
 // =============================================================================
 // DOCUMENT SIGNATURES
 // =============================================================================
@@ -1340,43 +1021,6 @@ func (q *Queries) InsertDocumentVersion(ctx context.Context, arg InsertDocumentV
 		arg.ChangeSummary,
 		arg.Status,
 		arg.CreatedBy,
-	)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
-const insertLegalHold = `-- name: InsertLegalHold :one
-
-
-INSERT INTO legal_holds (company_id, name, description, issued_by, scope_type, scope_id)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id
-`
-
-type InsertLegalHoldParams struct {
-	CompanyID   int64       `json:"company_id"`
-	Name        string      `json:"name"`
-	Description pgtype.Text `json:"description"`
-	IssuedBy    int64       `json:"issued_by"`
-	ScopeType   string      `json:"scope_type"`
-	ScopeID     int64       `json:"scope_id"`
-}
-
-// =============================================================================
-// USER ROLES (for ACL checking)
-// =============================================================================
-// =============================================================================
-// LEGAL HOLDS
-// =============================================================================
-func (q *Queries) InsertLegalHold(ctx context.Context, arg InsertLegalHoldParams) (int64, error) {
-	row := q.db.QueryRow(ctx, insertLegalHold,
-		arg.CompanyID,
-		arg.Name,
-		arg.Description,
-		arg.IssuedBy,
-		arg.ScopeType,
-		arg.ScopeID,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -1894,46 +1538,6 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 	return items, nil
 }
 
-const listExpiredDocumentRetention = `-- name: ListExpiredDocumentRetention :many
-SELECT id, company_id, document_version_id, policy_id
-FROM document_retention
-WHERE status = 'ACTIVE' AND expiry_date <= NOW()
-ORDER BY expiry_date, id
-LIMIT 100
-`
-
-type ListExpiredDocumentRetentionRow struct {
-	ID                int64 `json:"id"`
-	CompanyID         int64 `json:"company_id"`
-	DocumentVersionID int64 `json:"document_version_id"`
-	PolicyID          int64 `json:"policy_id"`
-}
-
-func (q *Queries) ListExpiredDocumentRetention(ctx context.Context) ([]ListExpiredDocumentRetentionRow, error) {
-	rows, err := q.db.Query(ctx, listExpiredDocumentRetention)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListExpiredDocumentRetentionRow
-	for rows.Next() {
-		var i ListExpiredDocumentRetentionRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.DocumentVersionID,
-			&i.PolicyID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockDocumentVersionStatus = `-- name: LockDocumentVersionStatus :one
 SELECT v.status, d.status AS document_status
 FROM document_versions v JOIN documents d ON d.id = v.document_id
@@ -1952,33 +1556,6 @@ func (q *Queries) LockDocumentVersionStatus(ctx context.Context, id int64) (Lock
 	var i LockDocumentVersionStatusRow
 	err := row.Scan(&i.Status, &i.DocumentStatus)
 	return i, err
-}
-
-const markDocumentRetentionExpired = `-- name: MarkDocumentRetentionExpired :exec
-UPDATE document_retention
-SET status = 'EXPIRED', calculated_at = NOW()
-WHERE id = $1 AND status = 'ACTIVE'
-`
-
-func (q *Queries) MarkDocumentRetentionExpired(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, markDocumentRetentionExpired, id)
-	return err
-}
-
-const releaseLegalHold = `-- name: ReleaseLegalHold :exec
-UPDATE legal_holds
-SET status = 'RELEASED', released_by = $2, released_at = NOW()
-WHERE id = $1
-`
-
-type ReleaseLegalHoldParams struct {
-	ID         int64       `json:"id"`
-	ReleasedBy pgtype.Int8 `json:"released_by"`
-}
-
-func (q *Queries) ReleaseLegalHold(ctx context.Context, arg ReleaseLegalHoldParams) error {
-	_, err := q.db.Exec(ctx, releaseLegalHold, arg.ID, arg.ReleasedBy)
-	return err
 }
 
 const replaceDocumentACL = `-- name: ReplaceDocumentACL :many
@@ -2191,71 +1768,6 @@ func (q *Queries) TakeDocumentSequence(ctx context.Context, arg TakeDocumentSequ
 		&i.Suffix,
 		&i.Pattern,
 		&i.Number,
-	)
-	return i, err
-}
-
-const updateDispositionExecution = `-- name: UpdateDispositionExecution :exec
-UPDATE disposition_requests
-SET status = $2, executed_at = $3, executed_by = $4, execution_evidence = $5, error_message = $6
-WHERE id = $1
-`
-
-type UpdateDispositionExecutionParams struct {
-	ID                int64              `json:"id"`
-	Status            string             `json:"status"`
-	ExecutedAt        pgtype.Timestamptz `json:"executed_at"`
-	ExecutedBy        pgtype.Int8        `json:"executed_by"`
-	ExecutionEvidence []byte             `json:"execution_evidence"`
-	ErrorMessage      pgtype.Text        `json:"error_message"`
-}
-
-func (q *Queries) UpdateDispositionExecution(ctx context.Context, arg UpdateDispositionExecutionParams) error {
-	_, err := q.db.Exec(ctx, updateDispositionExecution,
-		arg.ID,
-		arg.Status,
-		arg.ExecutedAt,
-		arg.ExecutedBy,
-		arg.ExecutionEvidence,
-		arg.ErrorMessage,
-	)
-	return err
-}
-
-const updateDispositionRequest = `-- name: UpdateDispositionRequest :one
-UPDATE disposition_requests
-SET status = $1::text,
-    approved_by = CASE WHEN $1::text = 'APPROVED' THEN $2 ELSE approved_by END,
-    approved_at = CASE WHEN $1::text = 'APPROVED' THEN NOW() ELSE approved_at END
-WHERE id = $3 AND status = 'PENDING'
-RETURNING id, company_id, document_version_id, requested_by, reason, status,
-          approved_by, approved_at, executed_at, executed_by, execution_evidence,
-          error_message, created_at
-`
-
-type UpdateDispositionRequestParams struct {
-	Status     string      `json:"status"`
-	ApprovedBy pgtype.Int8 `json:"approved_by"`
-	ID         int64       `json:"id"`
-}
-
-func (q *Queries) UpdateDispositionRequest(ctx context.Context, arg UpdateDispositionRequestParams) (DispositionRequest, error) {
-	row := q.db.QueryRow(ctx, updateDispositionRequest, arg.Status, arg.ApprovedBy, arg.ID)
-	var i DispositionRequest
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.DocumentVersionID,
-		&i.RequestedBy,
-		&i.Reason,
-		&i.Status,
-		&i.ApprovedBy,
-		&i.ApprovedAt,
-		&i.ExecutedAt,
-		&i.ExecutedBy,
-		&i.ExecutionEvidence,
-		&i.ErrorMessage,
-		&i.CreatedAt,
 	)
 	return i, err
 }

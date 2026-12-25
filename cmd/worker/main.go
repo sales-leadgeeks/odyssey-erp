@@ -525,7 +525,7 @@ func main() {
 		}
 		logger.Warn("init documents storage", slog.String("dir", documentStorageDir), slog.Any("error", err))
 	}
-	documentsService := documents.NewService(documents.NewRepository(pool), docStorage)
+	documentsService := documents.NewService(documents.NewRepository(pool), docStorage).KeepRetention(cfg.WorkerSystemUserID, profile != app.ReleaseProfileV010Core)
 
 	vault, err := shared.NewVault()
 	if err != nil {

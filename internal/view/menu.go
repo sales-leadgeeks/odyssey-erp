@@ -217,6 +217,7 @@ var menu = []MenuGroup{
 		{Path: "/documents/library", Label: "Perpustakaan / Library", Opens: "documents.view"},
 		{Path: "/documents/search", Label: "Cari dokumen / Search documents", Opens: "documents.view"},
 		{Path: "/documents/categories", Label: "Kategori / Categories", Opens: "documents.admin", Needs: "documents.view"},
+		{Path: "/documents/control/retention", Label: "Retensi dan pemusnahan / Retention and disposal", Opens: "documents.admin", Needs: "documents.view"},
 		{Path: "/documents/classifications", Label: "Klasifikasi / Classifications", Opens: "documents.admin", Needs: "documents.view"},
 	}},
 	{Title: "Portal / Portal"},

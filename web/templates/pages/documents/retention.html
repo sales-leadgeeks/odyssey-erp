@@ -1,0 +1,97 @@
+{{ define "pages/documents/retention.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "trigger" }}{{ if eq . "CREATION" }}Diunggah / Uploaded{{ else if eq . "APPROVAL" }}Disetujui / Approved{{ else if eq . "PUBLICATION" }}Terbit / Published{{ else if eq . "SUPERSESSION" }}Diganti versi baru, atau dokumennya diarsipkan / Replaced by a new version, or the document archived{{ else }}{{ . }}{{ end }}{{ end }}
+{{ define "scope" }}{{ if eq .Scope "COMPANY" "ALL" }}Semua dokumen / All documents{{ else }}<span>{{ if eq .Scope "CATEGORY" }}Kategori / Category{{ else if eq .Scope "CLASSIFICATION" }}Klasifikasi / Classification{{ else if eq .Scope "DOCUMENT" }}Dokumen / Document{{ else }}Versi / Version{{ end }}</span> <span data-verbatim>{{ .What }}</span>{{ end }}{{ end }}
+{{ define "content" }}
+{{ $g := .Data.Governance }}{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Retensi dan pemusnahan / Retention and disposal</h1>
+            <p class="page-subtitle">Setelah masa simpan berakhir, program mengusulkan pemusnahan dan orang yang memutuskan. / When the time to keep something is over the program proposes to dispose of it, and a person decides.</p>
+        </div>
+        <div class="page-header__actions"><a href="/documents/library" class="btn btn--secondary">Semua dokumen / All documents</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card mb-6">
+            <div class="card__header"><h2 class="card__title">Menunggu keputusan / Waiting for a decision</h2></div>
+            <div class="table-wrap"><table class="table">
+                <thead><tr><th scope="col">Dokumen / Document</th><th scope="col">Alasan / Reason</th><th scope="col">Diusulkan / Proposed</th><th scope="col">Keputusan / Decision</th></tr></thead>
+                <tbody>{{ range $g.Open }}<tr>
+                    <td><a href="/documents/library/{{ .DocumentID }}/versions">{{ .Number }} v{{ .Version }}</a><br><span data-verbatim>{{ .Title }}</span></td>
+                    <td>{{ .Reason }}</td>
+                    <td>{{ formatDate .At }}<br>{{ if .By }}<span data-verbatim>{{ .By }}</span>{{ else }}<span>Program, menurut kebijakan / The program, by a policy</span>{{ end }}</td>
+                    <td>{{ if .Held }}<span class="badge badge--warning">Ditahan / On hold</span> {{ end }}{{ if eq .Status "APPROVED" }}<span class="badge badge--info">Disetujui, menunggu malam / Approved, waiting for the night</span> <span data-verbatim>{{ .DecidedBy }}</span>{{ with .Problem }}<br><span class="text-danger">{{ . }}</span>{{ end }}
+                        {{ else if .Own }}<span>Orang lain yang memutuskan / Somebody else decides</span>
+                        {{ else }}<details><summary>Putuskan / Decide</summary><form class="form-grid" method="post" action="/documents/control/retention/requests/{{ .ID }}/decide">
+                            <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                            <label class="form-group"><span class="form-label">Keputusan / Decision</span><select class="form-select" name="decision" required><option value="" data-bilingual>-- pilih / choose --</option><option value="keep" data-bilingual>Tetap disimpan / Keep it</option>{{ if not .Held }}<option value="approve" data-bilingual>Musnahkan / Dispose of it</option>{{ end }}</select></label>
+                            <label class="form-group"><span class="form-label">Bila disimpan, sampai / If it is kept, until</span><input class="form-input" type="date" name="until" value="{{ formatDateInput $.Data.NextYear }}"></label>
+                            <label class="form-group"><span class="form-label">Catatan / Note</span><input class="form-input" name="note" maxlength="500"></label>
+                            <div class="form-group form-group--actions"><button class="btn btn--primary btn--sm" type="submit">Simpan keputusan / Save the decision</button></div>
+                        </form></details>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="4" class="table-empty">Tidak ada usulan / No proposals</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card mb-6">
+            <div class="card__header"><h2 class="card__title">Penahanan hukum / Legal holds</h2></div>
+            <p class="mb-6">Yang ditahan tidak dimusnahkan, apa pun kebijakannya. / What is on hold is not disposed of, whatever a policy says.</p>
+            <div class="table-wrap"><table class="table">
+                <thead><tr><th scope="col">Nama / Name</th><th scope="col">Yang ditahan / What it holds</th><th scope="col">Alasan / Reason</th><th scope="col">Sejak / Since</th><th scope="col" class="numeric-right">Versi / Versions</th><th scope="col"></th></tr></thead>
+                <tbody>{{ range $g.Holds }}<tr>
+                    <td data-verbatim>{{ .Name }}</td><td>{{ template "scope" . }}</td><td data-verbatim>{{ .Why }}</td><td>{{ formatDate .Since }}<br><span data-verbatim>{{ .By }}</span></td><td class="numeric-right">{{ if .Active }}{{ .Versions }}{{ end }}</td>
+                    <td>{{ if .Active }}<details><summary>Lepas / Release</summary><form class="form-grid" method="post" action="/documents/control/retention/holds/{{ .ID }}/release">
+                        <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                        <label class="form-group"><span class="form-label">Alasan / Reason</span><input class="form-input" name="reason" maxlength="500" required></label>
+                        <div class="form-group form-group--actions"><button class="btn btn--secondary btn--sm" type="submit">Lepas penahanan / Release the hold</button></div>
+                    </form></details>{{ else }}<span class="badge badge--neutral">Dilepas / Released</span> {{ formatDate .ReleasedAt }} <span data-verbatim>{{ .ReleasedBy }}: {{ .ReleasedWhy }}</span>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Tidak ada penahanan / No holds</td></tr>{{ end }}</tbody>
+            </table></div>
+            <form class="form-grid mt-6" method="post" action="/documents/control/retention/holds">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <label class="form-group"><span class="form-label">Nama, misalnya perkaranya / Name, such as the case</span><input class="form-input" name="name" maxlength="200" required></label>
+                <label class="form-group"><span class="form-label">Yang ditahan / What it holds</span><select class="form-select" name="scope" required>
+                    <option value="DOCUMENT" data-bilingual>Satu dokumen, menurut nomornya / One document, by its number</option>
+                    {{ range .Data.Categories }}<option value="CATEGORY:{{ .ID }}">{{ .Name }}</option>{{ end }}{{ range .Data.Classifications }}<option value="CLASSIFICATION:{{ .ID }}">{{ .Name }}</option>{{ end }}
+                    <option value="COMPANY" data-bilingual>Semua dokumen perusahaan / All documents of the company</option></select></label>
+                <label class="form-group"><span class="form-label">Nomor dokumen / Number of the document</span><input class="form-input" name="document_number" maxlength="100"></label>
+                <label class="form-group"><span class="form-label">Alasan / Reason</span><input class="form-input" name="reason" maxlength="500" required></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Tahan / Hold</button></div>
+            </form>
+        </section>
+        <section class="card mb-6">
+            <div class="card__header"><h2 class="card__title">Kebijakan / Policies</h2></div>
+            <div class="table-wrap"><table class="table">
+                <thead><tr><th scope="col">Kode / Code</th><th scope="col">Nama / Name</th><th scope="col">Untuk / For</th><th scope="col">Dihitung sejak / Counted from</th><th scope="col" class="numeric-right">Hari / Days</th><th scope="col" class="numeric-right">Versi / Versions</th><th scope="col"></th></tr></thead>
+                <tbody>{{ range $g.Policies }}<tr>
+                    <td>{{ .Code }}</td><td data-verbatim>{{ .Name }}{{ with .Description }}<br>{{ . }}{{ end }}</td><td>{{ if or .Category .Classification }}<span data-verbatim>{{ .Category }}{{ if and .Category .Classification }}, {{ end }}{{ .Classification }}</span>{{ else }}<span>Semua / All</span>{{ end }}</td>
+                    <td>{{ template "trigger" .From }}</td><td class="numeric-right">{{ .Days }}</td><td class="numeric-right">{{ .Versions }}</td>
+                    <td>{{ if .Active }}<form method="post" action="/documents/control/retention/policies/{{ .ID }}/stop" data-confirm="Hentikan kebijakan ini? Usulannya yang belum diputuskan ditarik. / Stop this policy? What it proposed and nobody has decided is withdrawn."><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button class="btn btn--secondary btn--sm" type="submit">Hentikan / Stop</button></form>{{ else }}<span class="badge badge--neutral">Berhenti / Stopped</span>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="7" class="table-empty">Belum ada kebijakan; semua disimpan tanpa batas. / No policies yet; everything is kept without an end.</td></tr>{{ end }}</tbody>
+            </table></div>
+            <form class="form-grid mt-6" method="post" action="/documents/control/retention/policies">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <label class="form-group"><span class="form-label">Kode / Code</span><input class="form-input" name="code" maxlength="50" placeholder="FIN-10Y" required></label>
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" maxlength="100" required></label>
+                <label class="form-group"><span class="form-label">Kategori / Category</span><select class="form-select" name="category_id"><option value="0" data-bilingual>Semua / All</option>{{ range .Data.Categories }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Klasifikasi / Classification</span><select class="form-select" name="classification_id"><option value="0" data-bilingual>Semua / All</option>{{ range .Data.Classifications }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Dihitung sejak / Counted from</span><select class="form-select" name="trigger" required>{{ range .Data.Triggers }}<option value="{{ . }}" data-bilingual>{{ template "trigger" . }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Disimpan (hari) / Kept (days)</span><input class="form-input" type="number" name="days" min="1" max="36500" placeholder="3650" required></label>
+                <label class="form-group"><span class="form-label">Dasar atau keterangan / Its basis, or a description</span><input class="form-input" name="description" maxlength="500"></label>
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Tambah / Add</button></div>
+            </form>
+        </section>
+        {{ if $g.Done }}<section class="card">
+            <div class="card__header"><h2 class="card__title">Terakhir diputuskan / Decided last</h2></div>
+            <div class="table-wrap"><table class="table">
+                <thead><tr><th scope="col">Dokumen / Document</th><th scope="col">Alasan / Reason</th><th scope="col">Hasil / Result</th><th scope="col">Oleh / By</th><th scope="col">Catatan / Note</th></tr></thead>
+                <tbody>{{ range $g.Done }}<tr>
+                    <td><a href="/documents/library/{{ .DocumentID }}/versions">{{ .Number }} v{{ .Version }}</a></td><td>{{ .Reason }}</td>
+                    <td>{{ if eq .Status "EXECUTED" }}<span class="badge badge--neutral">Dimusnahkan / Disposed of</span> {{ formatDate .ExecutedAt }}{{ else if eq .Status "REJECTED" }}<span class="badge badge--success">Disimpan / Kept</span>{{ else if eq .Status "WITHDRAWN" }}<span class="badge badge--neutral">Ditarik / Withdrawn</span>{{ else }}<span class="badge badge--error">Gagal / Failed</span> {{ .Problem }}{{ end }}</td>
+                    <td><span data-verbatim>{{ .DecidedBy }}</span> {{ formatDate .DecidedAt }}</td><td>{{ .Note }}</td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}

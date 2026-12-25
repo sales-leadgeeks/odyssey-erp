@@ -82,6 +82,16 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin), h.may(documents.RightRead)).Post("/{id}/archive", h.archive)
 		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin), h.may(documents.RightRead)).Post("/{id}/access/{entryID}/remove", h.removeACL)
 		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin)).Post("/classifications", h.createClassification)
+		r.Group(func(r chi.Router) {
+			r.Use(h.rbac.RequireAny(shared.PermDocumentsAdmin))
+			r.Get("/retention", h.governance)
+			r.Post("/retention/policies", h.addPolicy)
+			r.Post("/retention/policies/{policyID}/stop", h.stopPolicy)
+			r.Post("/retention/holds", h.placeHold)
+			r.Post("/retention/holds/{holdID}/release", h.releaseHold)
+			r.Post("/retention/requests/{requestID}/decide", h.decideDisposal)
+			r.With(h.may(documents.RightRead)).Post("/{id}/versions/{versionID}/dispose", h.proposeDisposal)
+		})
 	})
 
 	r.Route("/search", func(r chi.Router) {
@@ -236,7 +246,13 @@ func (h *Handler) versionsPage(w http.ResponseWriter, r *http.Request, page, tit
 		h.refuse(w, r, err)
 		return
 	}
+	fates, err := h.service.Fates(r.Context(), doc.CompanyID, doc.ID)
+	if err != nil {
+		h.refuse(w, r, err)
+		return
+	}
 	h.render(w, r, page, title, map[string]any{
+		"Fates":    fates,
 		"Document": doc, "Versions": versions, "Classification": classification, "May": may, "Controlled": h.service.Controlled(),
 	})
 }
@@ -336,6 +352,10 @@ func (h *Handler) downloadVersion(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reader, _, contentType, err := h.service.DownloadVersion(r.Context(), versionID, currentUser(r), clientIP(r), r.UserAgent())
+	if errors.Is(err, documents.ErrDisposed) {
+		shared.WriteHTTPError(w, http.StatusGone, shared.UserSafeMessage(err))
+		return
+	}
 	if err != nil {
 		h.logger.Error("download version", slog.Int64("version_id", versionID), slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)

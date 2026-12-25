@@ -153,7 +153,6 @@ type Querier interface {
 	CreateConnection(ctx context.Context, arg CreateConnectionParams) (ConnectorConnection, error)
 	CreateCustomer(ctx context.Context, arg CreateCustomerParams) (int64, error)
 	CreateDeliveryOrder(ctx context.Context, arg CreateDeliveryOrderParams) (int64, error)
-	CreateDispositionRequest(ctx context.Context, arg CreateDispositionRequestParams) (DispositionRequest, error)
 	CreateDocumentOCRJob(ctx context.Context, arg CreateDocumentOCRJobParams) (int64, error)
 	// ═══════════════════════════════════════════════════════════════════════════
 	// DRIVERS
@@ -259,7 +258,6 @@ type Querier interface {
 	DeleteContractPriceLines(ctx context.Context, contractID int64) error
 	DeleteDocument(ctx context.Context, id int64) error
 	DeleteDocumentLink(ctx context.Context, id int64) error
-	DeleteDocumentRetention(ctx context.Context, arg DeleteDocumentRetentionParams) error
 	// The month of the ledger goes with the last company that kept it, if nothing was booked in it.
 	DeleteLedgerMonth(ctx context.Context, id int64) error
 	DeleteLines(ctx context.Context, deliveryOrderID int64) error
@@ -324,7 +322,6 @@ type Querier interface {
 	GetATEIntegration(ctx context.Context, arg GetATEIntegrationParams) (QmsAteIntegration, error)
 	GetAccounts(ctx context.Context) ([]GetAccountsRow, error)
 	GetActiveMatchingPolicy(ctx context.Context, arg GetActiveMatchingPolicyParams) (GetActiveMatchingPolicyRow, error)
-	GetActiveRetentionPolicyForVersion(ctx context.Context, id int64) (GetActiveRetentionPolicyForVersionRow, error)
 	GetAdjustment(ctx context.Context, id int64) (GetAdjustmentRow, error)
 	GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]GetAdjustmentLinesRow, error)
 	GetApplicableRateCard(ctx context.Context, arg GetApplicableRateCardParams) (RateCard, error)
@@ -363,7 +360,6 @@ type Querier interface {
 	GetCustomerByCode(ctx context.Context, arg GetCustomerByCodeParams) (Customer, error)
 	GetCustomerComplaint(ctx context.Context, arg GetCustomerComplaintParams) (GetCustomerComplaintRow, error)
 	GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]GetDeliverableSOLinesRow, error)
-	GetDispositionRequest(ctx context.Context, id int64) (DispositionRequest, error)
 	GetDocument(ctx context.Context, id int64) (GetDocumentRow, error)
 	GetDocumentCategory(ctx context.Context, id int64) (DocumentCategory, error)
 	GetDocumentClassification(ctx context.Context, id int64) (DocumentClassification, error)
@@ -417,7 +413,6 @@ type Querier interface {
 	GetNCRForUpdate(ctx context.Context, arg GetNCRForUpdateParams) (Ncr, error)
 	GetObjectMappingByLocal(ctx context.Context, arg GetObjectMappingByLocalParams) (ConnectorObjectMapping, error)
 	GetObjectMappingByRemote(ctx context.Context, arg GetObjectMappingByRemoteParams) (ConnectorObjectMapping, error)
-	GetOpenDispositionRequestForVersion(ctx context.Context, documentVersionID int64) (DispositionRequest, error)
 	GetOrderFacts(ctx context.Context, poID int64) ([]GetOrderFactsRow, error)
 	GetPMSchedule(ctx context.Context, arg GetPMScheduleParams) (GetPMScheduleRow, error)
 	GetPO(ctx context.Context, id int64) (GetPORow, error)
@@ -427,10 +422,6 @@ type Querier interface {
 	GetPRLines(ctx context.Context, prID int64) ([]PrLine, error)
 	GetPaymentIntent(ctx context.Context, arg GetPaymentIntentParams) (PaymentIntent, error)
 	GetPaymentIntentByProviderRef(ctx context.Context, arg GetPaymentIntentByProviderRefParams) (PaymentIntent, error)
-	// =============================================================================
-	// DISPOSITION REQUESTS
-	// =============================================================================
-	GetPendingDispositions(ctx context.Context) ([]DispositionRequest, error)
 	// Those of a disabled connection wait until it is enabled.
 	GetPendingOutboxCommands(ctx context.Context, limit int32) ([]ConnectorOutboxCommand, error)
 	GetPeriod(ctx context.Context, id int64) (GetPeriodRow, error)
@@ -456,7 +447,6 @@ type Querier interface {
 	GetQuotationLines(ctx context.Context, quotationID int64) ([]GetQuotationLinesRow, error)
 	GetRateCard(ctx context.Context, arg GetRateCardParams) (RateCard, error)
 	GetReportingDataset(ctx context.Context, arg GetReportingDatasetParams) (ReportingDataset, error)
-	GetRetentionPolicyForCompany(ctx context.Context, arg GetRetentionPolicyForCompanyParams) (GetRetentionPolicyForCompanyRow, error)
 	GetRole(ctx context.Context, id int64) (Role, error)
 	GetRouteOptimizationJob(ctx context.Context, id int64) (LogisticsRouteOptimizationJob, error)
 	GetRouteSequences(ctx context.Context, optimizationJobID int64) ([]LogisticsRouteSequence, error)
@@ -529,9 +519,6 @@ type Querier interface {
 	// company, starting at the fixed epoch marker, idempotent on the company
 	// scope key.
 	GrantCompanyWideAssignment(ctx context.Context, arg GrantCompanyWideAssignmentParams) (int64, error)
-	HasActiveLegalHold(ctx context.Context, companyID int64) (bool, error)
-	HasActiveLegalHoldForVersion(ctx context.Context, id int64) (bool, error)
-	HasOtherDocumentBlobReferences(ctx context.Context, arg HasOtherDocumentBlobReferencesParams) (bool, error)
 	IndexDocumentSearch(ctx context.Context, arg IndexDocumentSearchParams) (int64, error)
 	InsertAccountingPeriod(ctx context.Context, arg InsertAccountingPeriodParams) (int64, error)
 	InsertAdjustment(ctx context.Context, arg InsertAdjustmentParams) (int64, error)
@@ -580,12 +567,11 @@ type Querier interface {
 	// DOCUMENT LINKS
 	// =============================================================================
 	InsertDocumentLink(ctx context.Context, arg InsertDocumentLinkParams) (int64, error)
-	// =============================================================================
-	// DOCUMENT RETENTION
-	// =============================================================================
-	InsertDocumentRetention(ctx context.Context, arg InsertDocumentRetentionParams) error
 	InsertDocumentReviewStep(ctx context.Context, arg InsertDocumentReviewStepParams) error
 	InsertDocumentSignature(ctx context.Context, arg InsertDocumentSignatureParams) (DocumentSignature, error)
+	// =============================================================================
+	// USER ROLES (for ACL checking)
+	// =============================================================================
 	// =============================================================================
 	// DOCUMENT SIGNATURES
 	// =============================================================================
@@ -601,13 +587,6 @@ type Querier interface {
 	InsertIoTReadingAt(ctx context.Context, arg InsertIoTReadingAtParams) (int64, error)
 	// The month of the ledger is one for all companies; whoever keeps it first makes it.
 	InsertLedgerMonth(ctx context.Context, arg InsertLedgerMonthParams) (InsertLedgerMonthRow, error)
-	// =============================================================================
-	// USER ROLES (for ACL checking)
-	// =============================================================================
-	// =============================================================================
-	// LEGAL HOLDS
-	// =============================================================================
-	InsertLegalHold(ctx context.Context, arg InsertLegalHoldParams) (int64, error)
 	InsertLine(ctx context.Context, arg InsertLineParams) (int64, error)
 	// =============================================================================
 	// LOCATIONS
@@ -802,7 +781,6 @@ type Querier interface {
 	// as_of is the caller's UTC date, so due-ness does not depend on the
 	// session time zone.
 	ListDuePMSchedules(ctx context.Context, arg ListDuePMSchedulesParams) ([]ListDuePMSchedulesRow, error)
-	ListExpiredDocumentRetention(ctx context.Context) ([]ListExpiredDocumentRetentionRow, error)
 	ListFleets(ctx context.Context, companyID int64) ([]Fleet, error)
 	ListForecastAdjustments(ctx context.Context, scenarioID int64) ([]ForecastAdjustment, error)
 	ListForecastDailyBuckets(ctx context.Context, runID int64) ([]ForecastDailyBucket, error)
@@ -935,7 +913,6 @@ type Querier interface {
 	// The lots of a product in a warehouse in the order in which goods leave: unexpired ones first,
 	// then the one that expires first. Lots on hold come last.
 	LotsToTakeFrom(ctx context.Context, arg LotsToTakeFromParams) ([]LotsToTakeFromRow, error)
-	MarkDocumentRetentionExpired(ctx context.Context, id int64) error
 	MarkFailed(ctx context.Context, arg MarkFailedParams) error
 	MarkInProgress(ctx context.Context, id int64) error
 	MarkInboxEventProcessed(ctx context.Context, id int64) error
@@ -1047,7 +1024,6 @@ type Querier interface {
 	// =============================================================================
 	RecordPriceHistory(ctx context.Context, arg RecordPriceHistoryParams) (int64, error)
 	RejectPOVariance(ctx context.Context, arg RejectPOVarianceParams) error
-	ReleaseLegalHold(ctx context.Context, arg ReleaseLegalHoldParams) error
 	// Zero rows: no ACTIVE hold with that id in the company (unknown, foreign or
 	// already released).
 	ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) (int64, error)
@@ -1145,8 +1121,6 @@ type Querier interface {
 	UpdateCompany(ctx context.Context, arg UpdateCompanyParams) error
 	UpdateConnectionStatus(ctx context.Context, arg UpdateConnectionStatusParams) (ConnectorConnection, error)
 	UpdateCustomer(ctx context.Context, arg UpdateCustomerParams) error
-	UpdateDispositionExecution(ctx context.Context, arg UpdateDispositionExecutionParams) error
-	UpdateDispositionRequest(ctx context.Context, arg UpdateDispositionRequestParams) (DispositionRequest, error)
 	UpdateDocument(ctx context.Context, arg UpdateDocumentParams) error
 	UpdateDocumentOCRJob(ctx context.Context, arg UpdateDocumentOCRJobParams) error
 	UpdateDocumentVersionStatus(ctx context.Context, arg UpdateDocumentVersionStatusParams) error

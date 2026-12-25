@@ -13,15 +13,18 @@
     </header>
     <div class="page-content">
         {{ range .Data.Versions }}
-        {{ $version := printf "%s/%d" $path .ID }}
+        {{ $version := printf "%s/%d" $path .ID }}{{ $fate := index $.Data.Fates .ID }}
         <section class="card mb-6" aria-label="Versi {{ .VersionNumber }}">
             <div class="card__header"><h2 class="card__title">v{{ .VersionNumber }} <span class="badge {{ if eq .Status "PUBLISHED" }}badge--success{{ else }}badge--muted{{ end }}">{{ .Status }}</span></h2></div>
             <p>{{ .ChangeSummary }}</p>
             <p class="text-muted text-sm">{{ .CreatedByName }} · {{ formatDate .CreatedAt }}</p>
             {{ with .Decision }}<p class="text-sm"><span>Keputusan / Decision</span>: {{ . }}</p>{{ end }}
             {{ with .Signatures }}<p class="text-sm"><span>Ditandatangani / Signed</span>: {{ . }}</p>{{ end }}
+            {{ if $fate.Disposed }}<p class="text-sm"><span>Dimusnahkan / Disposed of</span>: {{ formatDate $fate.Disposed }}</p>
+            {{ else if $fate.Until }}<p class="text-sm"><span>Disimpan sampai / Kept until</span>: {{ formatDate $fate.Until }}</p>{{ end }}
+            {{ if $fate.Held }}<p class="text-sm"><span class="badge badge--warning">Ditahan untuk kepentingan hukum / Legal hold</span></p>{{ end }}
             <div class="button-group mt-4">
-                <a class="btn btn--secondary btn--sm" href="{{ $version }}/download">Unduh / Download</a>
+                {{ if not $fate.Disposed }}<a class="btn btn--secondary btn--sm" href="{{ $version }}/download">Unduh / Download</a>{{ end }}
                 {{ if and (eq .Status "DRAFT") $may.Submit (not $archived) }}
                 <form action="{{ $version }}/submit-review" method="post"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button class="btn btn--primary btn--sm" type="submit">Ajukan tinjauan / Submit for review</button></form>
                 {{ end }}
@@ -31,10 +34,17 @@
                 {{ if and $may.Sign (not $archived) (not .Challenge) (or (not $.Data.Controlled) (eq .Status "UNDER_REVIEW") (eq .Status "APPROVED") (eq .Status "PUBLISHED")) }}
                 <form action="{{ $version }}/challenge" method="post"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button class="btn btn--secondary btn--sm" type="submit">Tanda tangani / Sign</button></form>
                 {{ end }}
-                {{ if and $may.Admin (or (eq .Status "APPROVED") (eq .Status "PUBLISHED")) }}
+                {{ if and $may.Admin (not $.Data.Controlled) (or (eq .Status "APPROVED") (eq .Status "PUBLISHED")) }}
                 <form action="{{ $version }}/retention" method="post"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button class="btn btn--secondary btn--sm" type="submit">Terapkan retensi / Apply retention</button></form>
                 {{ end }}
             </div>
+            {{ if and $may.Admin $fate.Disposable (not $fate.Disposed) (not $fate.Held) (pathAllowed "/documents/control") }}
+            {{ if $fate.Proposed }}<p class="text-sm text-muted mt-4">Pemusnahannya diusulkan. / Its disposal is proposed.</p>
+            {{ else }}<details class="mt-4"><summary>Usulkan pemusnahan / Propose its disposal</summary><form class="form-grid" action="/documents/control/{{ $doc.ID }}/versions/{{ .ID }}/dispose" method="post">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <label class="form-group"><span class="form-label">Alasan / Reason</span><input class="form-input" name="reason" maxlength="500" required></label>
+                <div class="form-group form-group--actions"><button class="btn btn--secondary btn--sm" type="submit">Usulkan / Propose</button></div>
+            </form></details>{{ end }}{{ end }}
             {{ if and (eq .Status "UNDER_REVIEW") .StepID $may.Review (not $archived) }}
             {{ if and .Own $.Data.Controlled }}<p class="text-muted text-sm mt-4">Orang lain yang meninjau versi Anda. / Somebody else reviews your version.</p>{{ else }}
             <form class="form-grid mt-4" action="{{ $version }}/review" method="post">

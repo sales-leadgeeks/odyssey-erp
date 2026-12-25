@@ -147,6 +147,9 @@ arrivals. Choose the accounts below first if card money should not stay in the a
 - The difference of a drawer is accepted by somebody who is neither its cashier nor who counted it
   (decision 111). A shop with one person needs a second one for this. Card money is on its way to the
   bank until somebody records what the bank paid out (decision 110).
+- Documents are kept without an end until somebody enters policies on `/documents/control/retention`. How long
+  papers have to be kept is for the owner and a lawyer to say; one person with `documents.admin` decides about what a
+  policy proposes (decisions 113 and 114). Backups keep what was disposed of until they are deleted themselves.
 - Money that customers pay online for an invoice that is settled or voided is kept for them as unused
   money, and a refund by the provider opens the invoice again (decisions 107 and 108).
 - Days begin at midnight in Jakarta everywhere, whatever the timezone of the server (decision 109).
