@@ -49,7 +49,7 @@ type Hooks struct {
 	ledger      Ledger
 	periodRepo  PeriodRepository
 	mappingRepo AccountMappingRepository
-	owns        func(owner, int64) (int64, error) // replaces the queries of companyOf in tests
+	owns        func(owner, int64) (int64, error) // replaces the queries of booksOf in tests
 }
 
 // ErrLedgerNotConfigured is returned by a posting hook whose ledger, period
@@ -146,15 +146,15 @@ func (h *Hooks) reverseTx(ctx context.Context, tx pgx.Tx, d document, actorID in
 		return errors.New("integration: ledger does not support caller transaction")
 	}
 	now := time.Now()
-	company, err := h.companyOf(ctx, tx, d.owner, d.id)
+	whose, err := h.booksOf(ctx, tx, d.owner, d.id)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, now)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, now)
 	if err != nil {
 		return err
 	}
-	_, err = ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: company, SourceModule: d.module, SourceID: d.sourceID(), PeriodID: period.ID, Date: now, Memo: "Void " + d.memo, PostedBy: actorID})
+	_, err = ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: whose.Company, SourceModule: d.module, SourceID: d.sourceID(), PeriodID: period.ID, Date: now, Memo: "Void " + d.memo, PostedBy: actorID})
 	if errors.Is(err, shared.ErrJournalNotFound) {
 		slog.WarnContext(ctx, "voided a document without a journal", slog.String("document", d.memo))
 		return nil
@@ -187,16 +187,16 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 	if side == "ap" {
 		module, key, who, fxSide = "PROCUREMENT.AP_PAYMENT", "APPAY:%d", ownerOfAPPayment, "AP"
 	}
-	company, err := h.companyOf(ctx, tx, who, paymentID)
+	whose, err := h.booksOf(ctx, tx, who, paymentID)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, day)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, day)
 	if err != nil {
 		return err
 	}
 	reverse := func(module, key string) error {
-		_, err := ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: company, SourceModule: module, SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), PeriodID: period.ID, Date: day, Memo: fmt.Sprintf("Reversed %s payment %d", fxSide, paymentID), PostedBy: actorID})
+		_, err := ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: whose.Company, SourceModule: module, SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), PeriodID: period.ID, Date: day, Memo: fmt.Sprintf("Reversed %s payment %d", fxSide, paymentID), PostedBy: actorID})
 		if errors.Is(err, shared.ErrJournalNotFound) {
 			return nil
 		}
@@ -241,15 +241,15 @@ func (h *Hooks) ReverseRefundTx(ctx context.Context, tx pgx.Tx, side string, ref
 		return errors.New("integration: ledger does not support caller transaction")
 	}
 	d := refundDocument(side, refundID, "")
-	company, err := h.companyOf(ctx, tx, d.owner, d.id)
+	whose, err := h.booksOf(ctx, tx, d.owner, d.id)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, day)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, day)
 	if err != nil {
 		return err
 	}
-	_, err = ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: company, SourceModule: d.module, SourceID: d.sourceID(), PeriodID: period.ID, Date: day, Memo: "Reversed refund", PostedBy: actorID})
+	_, err = ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: whose.Company, SourceModule: d.module, SourceID: d.sourceID(), PeriodID: period.ID, Date: day, Memo: "Reversed refund", PostedBy: actorID})
 	return err
 }
 
@@ -287,11 +287,11 @@ func (h *Hooks) HandleGRNPosted(ctx context.Context, tx pgx.Tx, evt procurement.
 	if evt.ReceivedAt.IsZero() {
 		return errors.New("integration: GRN received date required")
 	}
-	company, err := h.companyOf(ctx, tx, ownerOfReceipt, evt.ID)
+	whose, err := h.booksOf(ctx, tx, ownerOfReceipt, evt.ID)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, evt.ReceivedAt)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, evt.ReceivedAt)
 	if err != nil {
 		return err
 	}
@@ -313,7 +313,9 @@ func (h *Hooks) HandleGRNPosted(ctx context.Context, tx pgx.Tx, evt procurement.
 	}
 	sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d", evt.ID)))
 	input := journals.PostingInput{
-		CompanyID:    company,
+		CompanyID:    whose.Company,
+		BranchID:     whose.Branch,
+		Warehouse:    whose.Warehouse,
 		PeriodID:     period.ID,
 		Date:         evt.ReceivedAt,
 		SourceModule: "PROCUREMENT.GRN",
@@ -341,11 +343,11 @@ func (h *Hooks) HandlePOSSalePosted(ctx context.Context, tx pgx.Tx, evt pos.Sale
 	}
 	now := time.Now().UTC()
 	d := posSale(evt.TicketID)
-	company, err := h.companyOf(ctx, tx, d.owner, d.id)
+	whose, err := h.booksOf(ctx, tx, d.owner, d.id)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, now)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, now)
 	if err != nil {
 		return err
 	}
@@ -365,7 +367,7 @@ func (h *Hooks) HandlePOSSalePosted(ctx context.Context, tx pgx.Tx, evt pos.Sale
 		}
 		lines = append(lines, journals.PostingLineInput{AccountID: output, Credit: tax})
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: now, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: evt.ActorID, Lines: lines})
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: now, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: evt.ActorID, Lines: lines})
 }
 
 func posSale(ticketID int64) document {
@@ -395,15 +397,11 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, tx pgx.Tx, evt procur
 		return nil
 	}
 	d := apInvoiceDocument(evt.ID, evt.Number)
-	company, err := h.companyOf(ctx, tx, d.owner, d.id)
+	whose, err := h.booksOf(ctx, tx, d.owner, d.id)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, evt.PostedAt)
-	if err != nil {
-		return err
-	}
-	debit, err := h.goodsAccount(ctx, tx, evt.GRNID, evt.POID, "ap.invoice")
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, evt.PostedAt)
 	if err != nil {
 		return err
 	}
@@ -416,7 +414,15 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, tx pgx.Tx, evt procur
 		amount = round2(evt.BaseAmount)
 	}
 	tax := round2(evt.BaseTax)
-	lines := []journals.PostingLineInput{{AccountID: debit, Debit: round2(amount - tax)}, {AccountID: payable, Credit: amount}}
+	goods, err := h.goods(ctx, tx, evt.GRNID, evt.POID, "ap.invoice", round2(amount-tax))
+	if err != nil {
+		return err
+	}
+	var lines []journals.PostingLineInput
+	for _, part := range goods {
+		lines = append(lines, journals.PostingLineInput{AccountID: part.Account, Debit: part.Amount})
+	}
+	lines = append(lines, journals.PostingLineInput{AccountID: payable, Credit: amount})
 	if tax > 0 {
 		input, err := h.resolveAccount(ctx, "AP", "ap.invoice.tax_input")
 		if err != nil {
@@ -424,47 +430,75 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, tx pgx.Tx, evt procur
 		}
 		lines = append(lines, journals.PostingLineInput{AccountID: input, Debit: tax})
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: evt.PostedBy, Lines: lines})
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: evt.PostedBy, Lines: lines})
 }
 
-// goodsAccount is what an invoice is posted against. Goods are in stock against
+// goods is what an invoice is posted against. Goods are in stock against
 // goods received and not invoiced, or will be once they arrive, and the invoice
 // settles that. It takes the stock itself when a receipt of them left it out:
 // posted by a release or an installation without that journal, or without
-// converting a foreign currency. A service, and an invoice that names neither a
-// receipt nor an order, is an expense.
-func (h *Hooks) goodsAccount(ctx context.Context, tx pgx.Tx, grnID, poID int64, document string) (int64, error) {
+// converting a foreign currency. With receipts of both kinds it is divided by what
+// they were worth. A service, and an invoice that names neither a receipt nor an
+// order, is an expense.
+func (h *Hooks) goods(ctx context.Context, tx pgx.Tx, grnID, poID int64, document string, amount float64) ([]share, error) {
+	all := func(module, key string) ([]share, error) {
+		account, err := h.resolveAccount(ctx, module, key)
+		return []share{{account, amount}}, err
+	}
 	if grnID == 0 && poID == 0 {
-		return h.resolveAccount(ctx, "AP", document+".expense")
+		return all("AP", document+".expense")
 	}
 	ledger, ok := h.ledger.(TransactionalLedger)
 	if !ok {
-		return 0, errors.New("integration: ledger does not support caller transaction")
+		return nil, errors.New("integration: ledger does not support caller transaction")
 	}
 	service, receipts, err := h.receipts(ctx, tx, grnID, poID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if service {
-		return h.resolveAccount(ctx, "AP", document+".expense")
+		return all("AP", document+".expense")
 	}
+	var settled, total float64
+	count := 0
 	for _, receipt := range receipts {
 		booked := receipt.Converted
 		if booked {
 			if booked, err = ledger.HasSourceInTx(ctx, tx, "PROCUREMENT.GRN", uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("GRN:%d", receipt.ID)))); err != nil {
-				return 0, err
+				return nil, err
 			}
 		}
-		if !booked {
-			return h.resolveAccount(ctx, "AP", document+".inventory")
+		total += receipt.Value
+		if booked {
+			settled += receipt.Value
+			count++
 		}
 	}
-	return h.resolveAccount(ctx, "GRN", "grn.grir")
+	switch {
+	case count == len(receipts):
+		return all("GRN", "grn.grir")
+	case count == 0 || total <= 0:
+		return all("AP", document+".inventory")
+	}
+	first, err := h.resolveAccount(ctx, "GRN", "grn.grir")
+	if err != nil {
+		return nil, err
+	}
+	second, err := h.resolveAccount(ctx, "AP", document+".inventory")
+	part := round2(amount * settled / total)
+	return slices.DeleteFunc([]share{{first, part}, {second, round2(amount - part)}}, func(s share) bool { return s.Amount <= 0 }), err
+}
+
+// share is the part of an amount that belongs to an account.
+type share struct {
+	Account int64
+	Amount  float64
 }
 
 type postedReceipt struct {
 	ID        int64
 	Converted bool // into the currency of the company, or in it already
+	Value     float64
 }
 
 // receipts returns the posted receipts an invoice is for, and whether its order
@@ -476,7 +510,8 @@ func (h *Hooks) receipts(ctx context.Context, tx pgx.Tx, grnID, poID int64) (boo
 			return service, nil, err
 		}
 	}
-	rows, err := tx.Query(ctx, `SELECT g.id, o.id IS NULL OR c.id IS NULL OR UPPER(o.currency)=UPPER(c.base_currency) OR g.fx_rate IS NOT NULL
+	rows, err := tx.Query(ctx, `SELECT g.id, o.id IS NULL OR c.id IS NULL OR UPPER(o.currency)=UPPER(c.base_currency) OR g.fx_rate IS NOT NULL,
+			COALESCE((SELECT SUM(l.qty*l.unit_cost) FROM grn_lines l WHERE l.grn_id=g.id),0)::float8
 		FROM grns g LEFT JOIN pos o ON o.id=g.po_id LEFT JOIN companies c ON c.id=COALESCE(g.company_id,o.company_id)
 		WHERE CASE WHEN $1::bigint > 0 THEN g.id=$1 ELSE g.po_id=$2 END AND g.status='POSTED' ORDER BY g.id`, grnID, poID)
 	if err != nil {
@@ -521,11 +556,11 @@ func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.T
 	if amount = round2(amount); amount <= 0 {
 		return nil
 	}
-	company, err := h.companyOf(ctx, tx, d.owner, d.id)
+	whose, err := h.booksOf(ctx, tx, d.owner, d.id)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, date)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, date)
 	if err != nil {
 		return err
 	}
@@ -543,7 +578,7 @@ func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.T
 		lines[0].Debit = round2(lines[0].Debit + credit.Amount)
 		lines = append(lines, journals.PostingLineInput{AccountID: credit.AccountID, Credit: credit.Amount})
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: date, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: actorID, Lines: lines})
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: date, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: actorID, Lines: lines})
 }
 
 // HandleDebitNotePosted posts a debit note on the transaction that posts it.
@@ -566,11 +601,11 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procur
 	if evt.PostedAt.IsZero() {
 		return errors.New("integration: debit note post date required")
 	}
-	company, err := h.companyOf(ctx, tx, ownerOfDebitNote, evt.ID)
+	whose, err := h.booksOf(ctx, tx, ownerOfDebitNote, evt.ID)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, evt.PostedAt)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, evt.PostedAt)
 	if err != nil {
 		return err
 	}
@@ -578,17 +613,22 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procur
 	if err != nil {
 		return err
 	}
-	var credit int64
+	tax := round2(evt.BaseTax)
+	var goods []share
 	if evt.GoodsReturnID != 0 {
-		credit, err = h.resolveAccount(ctx, "GRN", "grn.grir")
+		var received int64
+		received, err = h.resolveAccount(ctx, "GRN", "grn.grir")
+		goods = []share{{received, round2(amount - tax)}}
 	} else {
-		credit, err = h.goodsAccount(ctx, tx, evt.GRNID, evt.POID, "ap.debit_note")
+		goods, err = h.goods(ctx, tx, evt.GRNID, evt.POID, "ap.debit_note", round2(amount-tax))
 	}
 	if err != nil {
 		return err
 	}
-	tax := round2(evt.BaseTax)
-	lines := []journals.PostingLineInput{{AccountID: payable, Debit: amount}, {AccountID: credit, Credit: round2(amount - tax)}}
+	lines := []journals.PostingLineInput{{AccountID: payable, Debit: amount}}
+	for _, part := range goods {
+		lines = append(lines, journals.PostingLineInput{AccountID: part.Account, Credit: part.Amount})
+	}
 	if tax > 0 {
 		input, err := h.resolveAccount(ctx, "AP", "ap.invoice.tax_input")
 		if err != nil {
@@ -596,7 +636,7 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procur
 		}
 		lines = append(lines, journals.PostingLineInput{AccountID: input, Credit: tax})
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.AP_DEBIT_NOTE",
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.AP_DEBIT_NOTE",
 		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("APDN:%d", evt.ID))), Memo: fmt.Sprintf("AP Debit Note %s", evt.Number), PostedBy: evt.PostedBy, Lines: lines})
 }
 
@@ -643,15 +683,15 @@ func (h *Hooks) ReverseUnpostedDocument(ctx context.Context, tx pgx.Tx, number s
 		if !booked {
 			continue
 		}
-		company, err := h.companyOf(ctx, tx, ownerOfWarehouse, warehouseID)
+		whose, err := h.booksOf(ctx, tx, ownerOfWarehouse, warehouseID)
 		if err != nil {
 			return err
 		}
-		period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, now)
+		period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, now)
 		if err != nil {
 			return err
 		}
-		if _, err := ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: company, SourceModule: adjustmentModule, SourceID: id, PeriodID: period.ID, Date: now, PostedBy: actorID}); err != nil {
+		if _, err := ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: whose.Company, SourceModule: adjustmentModule, SourceID: id, PeriodID: period.ID, Date: now, PostedBy: actorID}); err != nil {
 			return err
 		}
 	}
@@ -678,11 +718,11 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		return nil, nil
 	}
 
-	company, err := h.companyOf(ctx, tx, ownerOfWarehouse, evt.WarehouseID)
+	whose, err := h.booksOf(ctx, tx, ownerOfWarehouse, evt.WarehouseID)
 	if err != nil {
 		return nil, fmt.Errorf("integration: post inventory adjustment %s: %w", evt.Code, err)
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, evt.PostedAt)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, evt.PostedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -711,7 +751,9 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		}
 
 		return &journals.PostingInput{
-			CompanyID:    company,
+			CompanyID:    whose.Company,
+			BranchID:     whose.Branch,
+			Warehouse:    whose.Warehouse,
 			PeriodID:     period.ID,
 			Date:         evt.PostedAt,
 			SourceModule: "SALES.RETURN_INVENTORY",
@@ -747,7 +789,7 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 			lines = append(lines, journals.PostingLineInput{AccountID: loss, Debit: -difference})
 		}
 		lines = slices.DeleteFunc(lines, func(l journals.PostingLineInput) bool { return l.Debit == 0 && l.Credit == 0 })
-		return &journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.GOODS_RETURN",
+		return &journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.GOODS_RETURN",
 			SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", evt.Code, evt.ProductID))), Memo: "Goods Return " + evt.Code, Lines: lines}, nil
 	}
 	gainAccount, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.gain")
@@ -777,7 +819,9 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		)
 	}
 	return &journals.PostingInput{
-		CompanyID:    company,
+		CompanyID:    whose.Company,
+		BranchID:     whose.Branch,
+		Warehouse:    whose.Warehouse,
 		PeriodID:     period.ID,
 		Date:         evt.PostedAt,
 		SourceModule: adjustmentModule,
@@ -800,11 +844,11 @@ func (h *Hooks) PostMaterialToWIP(ctx context.Context, tx pgx.Tx, movementID, ac
 	}
 	h = h.on(tx)
 	now := time.Now().UTC()
-	company, err := h.companyOf(ctx, tx, ownerOfMaterial, movementID)
+	whose, err := h.booksOf(ctx, tx, ownerOfMaterial, movementID)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, now)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, now)
 	if err != nil {
 		return err
 	}
@@ -819,7 +863,7 @@ func (h *Hooks) PostMaterialToWIP(ctx context.Context, tx pgx.Tx, movementID, ac
 	if amount < 0 {
 		debit, credit, amount = credit, debit, -amount
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: now, PostedBy: actorID, SourceModule: "MRP.MATERIAL",
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: now, PostedBy: actorID, SourceModule: "MRP.MATERIAL",
 		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("MRP-MATERIAL:%d", movementID))), Memo: fmt.Sprintf("Material and work in progress %d", movementID),
 		Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: credit, Credit: amount}}})
 }
@@ -832,11 +876,11 @@ func (h *Hooks) PostWIPToFinishedGoods(ctx context.Context, tx pgx.Tx, eventID, 
 	}
 	h = h.on(tx)
 	now := time.Now().UTC()
-	company, err := h.companyOf(ctx, tx, ownerOfOutput, eventID)
+	whose, err := h.booksOf(ctx, tx, ownerOfOutput, eventID)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, now)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, now)
 	if err != nil {
 		return err
 	}
@@ -849,7 +893,7 @@ func (h *Hooks) PostWIPToFinishedGoods(ctx context.Context, tx pgx.Tx, eventID, 
 		return err
 	}
 	amount = round2(amount)
-	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: now, PostedBy: actorID, SourceModule: "MRP.PRODUCTION_RECEIPT", SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("MRP-RECEIPT:%d", eventID))), Memo: fmt.Sprintf("WIP to finished goods receipt %d", eventID), Lines: []journals.PostingLineInput{{AccountID: fg, Debit: amount}, {AccountID: wip, Credit: amount}}})
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: now, PostedBy: actorID, SourceModule: "MRP.PRODUCTION_RECEIPT", SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("MRP-RECEIPT:%d", eventID))), Memo: fmt.Sprintf("WIP to finished goods receipt %d", eventID), Lines: []journals.PostingLineInput{{AccountID: fg, Debit: amount}, {AccountID: wip, Credit: amount}}})
 }
 
 var _ procurement.IntegrationHandler = (*Hooks)(nil)

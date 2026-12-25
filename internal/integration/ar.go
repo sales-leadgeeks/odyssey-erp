@@ -25,11 +25,11 @@ func (h *Hooks) CreateARPostingJournalTx(ctx context.Context, tx pgx.Tx, invoice
 		postingDate = *invoice.PostedAt
 	}
 	d := arInvoiceDocument(invoice.ID, invoice.Number)
-	company, err := h.companyOf(ctx, tx, d.owner, d.id)
+	whose, err := h.booksOf(ctx, tx, d.owner, d.id)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, postingDate)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, postingDate)
 	if err != nil {
 		return err
 	}
@@ -57,7 +57,7 @@ func (h *Hooks) CreateARPostingJournalTx(ctx context.Context, tx pgx.Tx, invoice
 		}
 		lines = append(lines, journals.PostingLineInput{AccountID: tax, Credit: taxAmount})
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: postingDate, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: pointerValue(invoice.PostedBy), Lines: lines})
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: postingDate, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: pointerValue(invoice.PostedBy), Lines: lines})
 }
 
 // inBase converts an amount of an invoice, or of a credit note for it, to the base currency at
@@ -94,11 +94,11 @@ func (h *Hooks) CreateARCreditNoteJournalTx(ctx context.Context, tx pgx.Tx, note
 	if note.PostedAt != nil {
 		postingDate = *note.PostedAt
 	}
-	company, err := h.companyOf(ctx, tx, ownerOfCreditNote, note.ID)
+	whose, err := h.booksOf(ctx, tx, ownerOfCreditNote, note.ID)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, postingDate)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, postingDate)
 	if err != nil {
 		return err
 	}
@@ -131,7 +131,7 @@ func (h *Hooks) CreateARCreditNoteJournalTx(ctx context.Context, tx pgx.Tx, note
 		}
 		lines = append(lines, journals.PostingLineInput{AccountID: tax, Debit: taxAmount})
 	}
-	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: postingDate, SourceModule: "AR.CREDIT_NOTE",
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: postingDate, SourceModule: "AR.CREDIT_NOTE",
 		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ARCN:%d", note.ID))), Memo: fmt.Sprintf("AR Credit Note %s", note.Number), PostedBy: pointerValue(note.PostedBy), Lines: lines})
 }
 

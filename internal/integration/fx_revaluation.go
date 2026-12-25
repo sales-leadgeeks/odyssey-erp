@@ -20,7 +20,7 @@ func (h *Hooks) CreateRevaluationJournalTx(ctx context.Context, tx pgx.Tx, in fx
 	if in.DocumentType == fx.APInvoice {
 		module, accountKey, document = "AP", "ap.invoice.ap", ownerOfAPInvoice
 	}
-	company, err := h.companyOf(ctx, tx, document, in.DocumentID)
+	whose, err := h.booksOf(ctx, tx, document, in.DocumentID)
 	if err != nil {
 		return 0, err
 	}
@@ -60,7 +60,7 @@ func (h *Hooks) CreateRevaluationJournalTx(ctx context.Context, tx pgx.Tx, in fx
 	if date.IsZero() {
 		date = time.Now()
 	}
-	entry, err := ledger.PostJournalInTx(ctx, tx, journals.PostingInput{CompanyID: company, PeriodID: in.PeriodID, Date: date, SourceModule: "FX.REVALUATION", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: key, PostedBy: in.ActorID, Lines: lines})
+	entry, err := ledger.PostJournalInTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: in.PeriodID, Date: date, SourceModule: "FX.REVALUATION", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: key, PostedBy: in.ActorID, Lines: lines})
 	if err != nil {
 		return 0, err
 	}

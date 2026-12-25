@@ -38,11 +38,11 @@ func (h *Hooks) CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 	if h == nil || invoice == nil {
 		return nil
 	}
-	company, err := h.companyOf(ctx, tx, ownerOfARInvoice, allocation.InvoiceID)
+	whose, err := h.booksOf(ctx, tx, ownerOfARInvoice, allocation.InvoiceID)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, payment.PaidAt)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, payment.PaidAt)
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func (h *Hooks) CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 		lines = append(lines, journals.PostingLineInput{AccountID: loss, DebitDecimal: amount}, journals.PostingLineInput{AccountID: arAccount, CreditDecimal: amount})
 	}
 	key := fx.PaymentFXSourceKey("AR", payment.ID, allocation.InvoiceID)
-	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: payment.PaidAt, SourceModule: "AR.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AR realized FX %s", payment.Number), Lines: lines})
+	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: payment.PaidAt, SourceModule: "AR.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AR realized FX %s", payment.Number), Lines: lines})
 }
 
 func (h *Hooks) CreateAPRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, payment *ap.APPayment, invoice *ap.APInvoice, allocation ap.APAllocationValuation) error {
@@ -94,11 +94,11 @@ func (h *Hooks) CreateAPRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 	if h == nil || invoice == nil {
 		return nil
 	}
-	company, err := h.companyOf(ctx, tx, ownerOfAPInvoice, allocation.InvoiceID)
+	whose, err := h.booksOf(ctx, tx, ownerOfAPInvoice, allocation.InvoiceID)
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, company, payment.PaidAt)
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, payment.PaidAt)
 	if err != nil {
 		return err
 	}
@@ -143,5 +143,5 @@ func (h *Hooks) CreateAPRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 		lines = append(lines, journals.PostingLineInput{AccountID: apAccount, DebitDecimal: amount}, journals.PostingLineInput{AccountID: gain, CreditDecimal: amount})
 	}
 	key := fx.PaymentFXSourceKey("AP", payment.ID, allocation.InvoiceID)
-	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: company, PeriodID: period.ID, Date: payment.PaidAt, SourceModule: "AP.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AP Payment FX %s", payment.Number), Lines: lines})
+	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: payment.PaidAt, SourceModule: "AP.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AP Payment FX %s", payment.Number), Lines: lines})
 }

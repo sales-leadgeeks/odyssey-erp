@@ -26,7 +26,7 @@ func TestEveryPostingIsListed(t *testing.T) {
 		}
 		listed[posting.Key] = true
 	}
-	// goodsAccount completes these two.
+	// goods completes these two.
 	stems := map[string][]string{"ap.invoice": {".expense", ".inventory"}, "ap.debit_note": {".expense", ".inventory"}}
 	key := regexp.MustCompile(`"((?:ar|ap|grn|pos|fx|inventory|manufacturing)\.[a-z_]+(?:\.[a-z_]+)*)"`)
 	used := map[string]bool{}

@@ -35,6 +35,8 @@ type PostingInput struct {
 	// Group marks an entry between companies, such as an elimination. It belongs to
 	// none of them, and every line names its own.
 	Group bool
+	// BranchID and Warehouse say where it happened, for lines that do not say it.
+	BranchID, Warehouse *int64
 	// reversal takes an entry back on its own accounts, whatever they are by now.
 	reversal     bool
 	PeriodID     int64
@@ -49,7 +51,7 @@ type PostingInput struct {
 	Lines          []PostingLineInput
 }
 
-// stamped returns the input with the company of the entry on every line.
+// stamped returns the input with the company of the entry on every line, and its place on those without one.
 func (in PostingInput) stamped() PostingInput {
 	if in.Group {
 		return in
@@ -57,6 +59,9 @@ func (in PostingInput) stamped() PostingInput {
 	lines := slices.Clone(in.Lines)
 	for i := range lines {
 		lines[i].CompanyID = &in.CompanyID
+		if lines[i].BranchID == nil && lines[i].Warehouse == nil {
+			lines[i].BranchID, lines[i].Warehouse = in.BranchID, in.Warehouse
+		}
 	}
 	in.Lines = lines
 	return in

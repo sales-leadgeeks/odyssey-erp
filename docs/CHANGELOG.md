@@ -187,6 +187,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- Entries that documents post by themselves carry the branch and the warehouse of the document, so
+  dashboards filtered by branch show them; they found freight and payroll only. Where a document leads
+  to several branches it names none. Entries of earlier releases are not changed.
+- An invoice for an order with a receipt that has a journal and one from before receipts had any is
+  divided between them. All of it went to the stock.
 - Only one company could keep an accounting month, and its close locked the books of all others.
 - A nightly check finds journal entries that do not balance, have no lines, belong to two companies,
   or lie outside their month or after its close; it tells those who close the periods, and a month
