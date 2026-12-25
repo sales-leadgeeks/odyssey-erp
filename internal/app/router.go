@@ -339,7 +339,7 @@ func NewRouter(params RouterParams) http.Handler {
 	r.Use(requireSignIn)
 	r.Use(activeCompanyMiddleware(params.Pool, params.Logger, globalRoles))
 	if params.Pool != nil {
-		r.Use(recordAccess(params.Pool, r, params.Logger))
+		r.Use(recordAccess(params.Pool, r, params.Logger, params.offerOtherCompany(globalRoles)))
 	}
 	// Only the v0.11-finance profile checks route permissions in the active
 	// company/branch scope (rbac.ScopedRoute, rbac_user_role_assignments).
@@ -641,7 +641,11 @@ func NewRouter(params RouterParams) http.Handler {
 		// a company switch cannot retain a stale cross-tenant scope.
 		sess.Set("branch_id", "")
 		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Perusahaan aktif diperbarui"})
-		http.Redirect(w, r, listBehind(routes, r.Referer(), r.Host), http.StatusSeeOther)
+		next := listBehind(routes, r.Referer(), r.Host)
+		if back := r.PostFormValue("open"); ownPage(back) { // a record of that company, see offerOtherCompany
+			next = back
+		}
+		http.Redirect(w, r, next, http.StatusSeeOther)
 	})
 	r.Post("/branch/select", func(w http.ResponseWriter, r *http.Request) {
 		sess := shared.SessionFromContext(r.Context())

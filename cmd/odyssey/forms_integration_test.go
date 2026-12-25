@@ -117,3 +117,40 @@ func TestNobodyHasToKnowTheNumberOfARow(t *testing.T) {
 	require.Regexp(t, `Cabang / Branch</dt><dd data-verbatim>Pusat</dd>`, show(fmt.Sprintf("/masterdata/warehouses/%d", warehouse)))
 	require.Contains(t, show("/insights"), "Pusat")
 }
+
+// TestALinkLeadsToTheCompanyOfItsRecord: whoever works in several companies is offered to go to the one whose record a
+// link names. Nobody else learns that there is one.
+func TestALinkLeadsToTheCompanyOfItsRecord(t *testing.T) {
+	onBothProfiles(t, func(t *testing.T, f *httpSuite, _ bool) {
+		company, _, _ := f.company("Asal")
+		other, customer, _ := f.company("Tujuan")
+		both, c := f.everything("both", company)
+		_, stranger := f.everything("one", company)
+		f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT $1,user_id,role_id FROM rbac_user_role_assignments WHERE user_id=$2`, other, both)
+		c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(company)}}, nil)
+		invoice := f.id(`INSERT INTO ar_invoices(number,customer_id,currency,total,subtotal,tax_amount,status,due_at,created_by) VALUES($1,$2,'IDR',1,1,0,'DRAFT',NOW(),$3) RETURNING id`, "L"+f.suffix, customer, both)
+		path := fmt.Sprintf("/finance/ar/invoices/%d", invoice)
+		html := http.Header{"Accept": {"text/html"}}
+
+		w := stranger.do(http.MethodGet, path, nil, html)
+		require.Equal(t, http.StatusNotFound, w.Code)
+		require.NotContains(t, w.Body.String(), "Tujuan")
+		require.NotContains(t, c.do(http.MethodGet, path, nil, http.Header{"Accept": {"application/json"}}).Body.String(), "Tujuan", "a script has nobody to ask")
+
+		w = c.do(http.MethodGet, path+"?x=1", nil, html)
+		require.Equal(t, http.StatusNotFound, w.Code)
+		require.Contains(t, w.Body.String(), "Tujuan</strong>")
+		require.Contains(t, w.Body.String(), `name="open" value="`+path+`?x=1"`)
+		require.Equal(t, http.StatusBadRequest, c.do(http.MethodPost, "/finance/ar/invoices", url.Values{"customer_id": {fmt.Sprint(customer)}}, html).Code, "forms are refused as before")
+		move := func(open string) string {
+			return c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(other)}, "open": {open}}, nil).Header().Get("Location")
+		}
+		for _, elsewhere := range []string{"//evil.test/x", "https://evil.test", `/\evil.test`, "/\t/evil.test", ""} {
+			require.Equal(t, "/", move(elsewhere), elsewhere)
+		}
+		require.Equal(t, path+"?x=1", move(path+"?x=1"))
+		w = c.do(http.MethodGet, path, nil, html)
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Contains(t, w.Body.String(), "L"+f.suffix)
+	})
+}

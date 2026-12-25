@@ -671,7 +671,7 @@ func recordFields(path string) map[string]string {
 
 // recordAccess answers 404 when the path names a record of another company and
 // 400 when a field does. A user without a company may name none.
-func recordAccess(db shared.RowQuerier, routes chi.Routes, logger *slog.Logger) func(http.Handler) http.Handler {
+func recordAccess(db shared.RowQuerier, routes chi.Routes, logger *slog.Logger, elsewhere otherCompany) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			company, _ := shared.CompanyIDFromContext(r.Context())
@@ -697,13 +697,15 @@ func recordAccess(db shared.RowQuerier, routes chi.Routes, logger *slog.Logger) 
 				for i, key := range keys {
 					ids := pathIDs(key, match.URLParam(params[i]))
 					if query := pathRecords[key]; query != "" && ids != nil {
-						own, err := ownRecords(r, db, query, ids, company)
+						own, other, err := ownRecords(r, db, query, ids, company)
 						if err != nil {
 							refuse(http.StatusInternalServerError, err)
 							return
 						}
 						if !own {
-							refuse(http.StatusNotFound, nil)
+							if elsewhere == nil || !elsewhere(w, r, other) {
+								refuse(http.StatusNotFound, nil)
+							}
 							return
 						}
 					}
@@ -738,7 +740,7 @@ func recordAccess(db shared.RowQuerier, routes chi.Routes, logger *slog.Logger) 
 				return
 			}
 			for query, ids := range fields {
-				own, err := ownRecords(r, db, query, ids, company)
+				own, _, err := ownRecords(r, db, query, ids, company)
 				if err != nil {
 					refuse(http.StatusInternalServerError, err)
 					return
@@ -754,12 +756,12 @@ func recordAccess(db shared.RowQuerier, routes chi.Routes, logger *slog.Logger) 
 }
 
 // ownRecords reports whether each of the records is the company's, has no
-// company or does not exist. A record of several companies is one of each.
-func ownRecords(r *http.Request, db shared.RowQuerier, query string, ids any, company int64) (bool, error) {
-	var own bool
-	err := db.QueryRow(r.Context(), `SELECT COALESCE(bool_and(own), true) FROM (
-		SELECT bool_or(o.company IS NULL OR o.company = $2) AS own FROM (`+query+`) AS o(id, company) GROUP BY o.id) AS records`, ids, company).Scan(&own)
-	return own, err
+// company or does not exist. A record of several companies is one of each. other
+// is a company of one that is not.
+func ownRecords(r *http.Request, db shared.RowQuerier, query string, ids any, company int64) (own bool, other int64, err error) {
+	err = db.QueryRow(r.Context(), `SELECT COALESCE(bool_and(own), true), COALESCE(MIN(other) FILTER (WHERE NOT own), 0) FROM (
+		SELECT bool_or(o.company IS NULL OR o.company = $2) AS own, MIN(o.company) AS other FROM (`+query+`) AS o(id, company) GROUP BY o.id) AS records`, ids, company).Scan(&own, &other)
+	return own, other, err
 }
 
 // requestFields collects the records that the query string and the body name,

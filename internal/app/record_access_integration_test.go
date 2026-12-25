@@ -63,7 +63,7 @@ func TestRealisticRecordAccess(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	router := chi.NewRouter()
-	router.Use(recordAccess(pool, router, nil))
+	router.Use(recordAccess(pool, router, nil, nil))
 	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
 	for pattern := range pathRecords {
 		router.Get(pattern, ok)

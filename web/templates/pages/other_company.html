@@ -1,0 +1,14 @@
+{{ define "pages/other_company.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">Perusahaan lain / Another company</h1></div></header>
+    <div class="page-content"><section class="card">
+        <p class="mb-6"><span>Halaman ini milik perusahaan / This page belongs to the company</span> <strong data-verbatim>{{ .Data.Name }}</strong>. <span>Anda sedang bekerja di perusahaan lain. / You are working in another one now.</span></p>
+        <form method="post" action="/company/select">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="company_id" value="{{ .Data.ID }}"><input type="hidden" name="open" value="{{ .Data.Open }}">
+            <button class="btn btn--primary" type="submit">Pindah dan buka / Go there and open it</button> <a class="btn btn--secondary" href="/">Beranda / Home</a>
+        </form>
+    </section></div>
+</div>
+{{ end }}
