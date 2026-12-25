@@ -1,0 +1,105 @@
+{{ define "pages/inventory/lots.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Lot dan nomor seri / Lots and serial numbers{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $f := .Data.Filter }}{{ $t := .Data.Traces }}{{ $product := .Data.Product }}{{ $edits := .Data.Edits }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Lot dan nomor seri / Lots and serial numbers</h1>
+            <p class="page-subtitle">{{ with $product }}{{ .Name }} ({{ .SKU }}){{ else }}Barang yang lebih dahulu kedaluwarsa dianggap lebih dahulu keluar. / What expires first is assumed to leave first.{{ end }}</p>
+        </div>
+        <div class="page-header__actions">{{ if $product }}<a href="/inventory/lots" class="btn btn--secondary">Semua produk / All products</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        <form method="get" action="/inventory/lots" class="card" role="search">
+            <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="search">Cari lot, nomor seri, atau produk / Find a lot, serial number, or product</label><input class="form-input" id="search" name="search" maxlength="100" value="{{ $f.Search }}"></div>
+                <div class="form-group"><label class="form-label" for="product_id">Produk / Product</label><select class="form-select" id="product_id" name="product_id"><option value="">Semua / All</option>{{ range .Data.Products }}<option value="{{ .ID }}"{{ if eq .ID $f.ProductID }} selected{{ end }}>{{ .Name }} ({{ .SKU }})</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="warehouse_id">Gudang / Warehouse</label><select class="form-select" id="warehouse_id" name="warehouse_id"><option value="">Semua / All</option>{{ range .Data.Warehouses }}<option value="{{ .ID }}"{{ if eq .ID $f.WarehouseID }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="within">Kedaluwarsa / Expiry</label><select class="form-select" id="within" name="within"><option value="">Semua / All</option><option value="0"{{ if eq $f.Within "0" }} selected{{ end }}>Sudah lewat / Expired</option><option value="30"{{ if eq $f.Within "30" }} selected{{ end }}>Dalam 30 hari / Within 30 days</option><option value="90"{{ if eq $f.Within "90" }} selected{{ end }}>Dalam 90 hari / Within 90 days</option></select></div>
+            </div>
+            <button type="submit" class="btn btn--primary mt-4">Tampilkan / Show</button>
+        </form>
+        {{ if $t.More }}<p class="text-muted">Hanya 500 baris pertama yang tampil; persempit pencarian. / Only the first 500 rows are shown; narrow the search.</p>{{ end }}
+
+        {{ if or $t.Lots (not $product) }}
+        <section class="card" aria-labelledby="lots">
+            <h2 class="card__title" id="lots">Lot / Lots</h2>
+            <p class="text-muted">"Perkiraan" berarti barang pernah keluar tanpa disebut lotnya; hitung lalu simpan isinya. / "Estimated" means that goods have left without anybody naming the lot; count it and save what is there.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="lots">
+                <thead><tr><th>Lot</th><th>Produk / Product</th><th>Gudang / Warehouse</th><th>Kedaluwarsa / Expiry</th><th class="text-right">Jumlah / Quantity</th>{{ if $edits }}<th>Hasil hitung / Count</th>{{ end }}</tr></thead>
+                <tbody>{{ range $t.Lots }}<tr>
+                    <td><a href="/inventory/lots?product_id={{ .ProductID }}&amp;lot={{ .LotNumber }}">{{ .LotNumber }}</a></td>
+                    <td><span>{{ .ProductName }}</span> <span class="text-muted">{{ .Sku }}</span></td>
+                    <td>{{ .WarehouseName }}</td>
+                    <td>{{ with .Expiry }}{{ .Format "02 Jan 2006" }}{{ else }}—{{ end }}{{ if .Expiry }} {{ if lt .DaysLeft 0 }}<span class="badge badge--error">Lewat / Expired</span>{{ else if le .DaysLeft 30 }}<span class="badge badge--warning"><span>{{ .DaysLeft }}</span> hari / days</span>{{ end }}{{ end }}</td>
+                    <td class="text-right"><span>{{ formatQuantity .Qty }}</span>{{ if .Estimated }} <span class="badge badge--neutral">Perkiraan / Estimated</span>{{ end }}{{ if .Held }} <span class="badge badge--error">Ditahan / On hold</span>{{ end }}</td>
+                    {{ if $edits }}<td><form method="post" action="/inventory/lots/{{ .ID }}/count" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ $csrf }}">{{ if $product }}<input type="hidden" name="product_id" value="{{ .ProductID }}">{{ end }}
+                        <input class="form-input" name="qty" inputmode="decimal" size="8" required value="{{ plainNumber .Qty }}" aria-label="Jumlah lot {{ .LotNumber }} / Quantity of lot {{ .LotNumber }}">
+                        <input class="form-input" type="date" name="expiry_date" value="{{ with .Expiry }}{{ .Format "2006-01-02" }}{{ end }}" aria-label="Kedaluwarsa lot {{ .LotNumber }} / Expiry of lot {{ .LotNumber }}">
+                        <button type="submit" class="btn btn--secondary btn--sm">Simpan / Save</button>
+                    </form></td>{{ end }}
+                </tr>{{ else }}<tr><td colspan="{{ if $edits }}6{{ else }}5{{ end }}" class="table-empty">Tidak ada lot / No lots</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
+
+        {{ if $t.Gaps }}
+        <section class="card" aria-labelledby="gaps">
+            <h2 class="card__title" id="gaps">Stok yang belum jelas / Stock that is not clear</h2>
+            <p class="text-muted">Barang tanpa lot dianggap keluar lebih dahulu. Selisih nomor seri diperbaiki pada halaman produk. / Goods without a lot are assumed to leave first. Differences of serial numbers are corrected on the page of the product.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="gaps">
+                <thead><tr><th>Produk / Product</th><th>Gudang / Warehouse</th><th class="text-right">Stok / Stock</th><th class="text-right">Tanpa lot / Without a lot</th><th class="text-right">Nomor seri dalam stok / Serial numbers in stock</th></tr></thead>
+                <tbody>{{ range $t.Gaps }}<tr>
+                    <td><a href="/inventory/lots?product_id={{ .ProductID }}">{{ .ProductName }}</a> <span class="text-muted">{{ .Sku }}</span></td><td>{{ .WarehouseName }}</td>
+                    <td class="text-right">{{ formatQuantity .Stock }}</td><td class="text-right">{{ if .TrackBatch }}{{ formatQuantity .Loose }}{{ else }}—{{ end }}</td><td class="text-right">{{ if .TrackSerial }}{{ .Serials }}{{ else }}—{{ end }}</td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
+
+        {{ if $product }}
+        {{ if $t.Serials }}
+        <section class="card" aria-labelledby="serials">
+            <h2 class="card__title" id="serials">Nomor seri / Serial numbers</h2>
+            <form method="post" action="/inventory/lots/serials">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="product_id" value="{{ $product.ID }}">
+                <div class="table-wrap mt-4"><table class="table" aria-labelledby="serials">
+                    <thead><tr>{{ if $edits }}<th>Pilih / Choose</th>{{ end }}<th>Nomor seri / Serial number</th><th>Keadaan / State</th><th>Gudang / Warehouse</th><th>Lot</th><th>Keluar dengan / Left with</th><th>Catatan / Note</th></tr></thead>
+                    <tbody>{{ range $t.Serials }}<tr>
+                        {{ if $edits }}<td><input type="checkbox" class="check__input" name="serial_id" value="{{ .ID }}" aria-label="{{ .SerialNumber }}"></td>{{ end }}
+                        <td>{{ .SerialNumber }}</td>
+                        <td>{{ if eq .Status "SOLD" }}<span class="badge badge--info">Terjual / Sold</span>{{ else if eq .Status "VOID" }}<span class="badge badge--neutral">Terpakai atau dibuang / Used or scrapped</span>{{ else }}<span class="badge badge--success">Dalam stok / In stock</span>{{ end }}</td>
+                        <td>{{ .WarehouseName }}</td><td>{{ or .LotNumber "—" }}</td><td>{{ or .LeftWith "—" }}</td><td>{{ .Note }}</td>
+                    </tr>{{ end }}</tbody>
+                </table></div>
+                {{ if $edits }}
+                <div class="form-grid mt-4">
+                    <div class="form-group"><label class="form-label" for="what">Barang yang dipilih / The chosen pieces</label><select class="form-select" id="what" name="what" required>
+                        <option value="left">keluar dengan transaksi / left with a movement</option>
+                        <option value="used">terpakai, rusak, atau hilang / were used, broken, or lost</option>
+                        <option value="found">ada di gudang / are in a warehouse</option></select></div>
+                    <div class="form-group"><label class="form-label" for="movement_id">Transaksi, jika keluar / Movement, if they left</label><select class="form-select" id="movement_id" name="movement_id"><option value="">—</option>{{ range $t.Left }}<option value="{{ .ID }}">{{ formatDate .PostedAt }} · {{ .Code }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="found_in">Gudang, jika ada / Warehouse, if they are there</label><select class="form-select" id="found_in" name="warehouse_id"><option value="">—</option>{{ range .Data.Warehouses }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="note">Catatan / Note</label><input class="form-input" id="note" name="note" maxlength="300"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+                {{ end }}
+            </form>
+        </section>
+        {{ end }}
+
+        <section class="card" aria-labelledby="movements">
+            <h2 class="card__title" id="movements">Pergerakan / Movements{{ with $f.Lot }} <span>{{ . }}</span>{{ end }}</h2>
+            <p class="text-muted">200 terakhir. "Dianggap" berarti sistem memilih lotnya. / The last 200. "Assumed" means that the system chose the lot.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="movements">
+                <thead><tr><th>Waktu / Time</th><th>Transaksi / Movement</th><th>Gudang / Warehouse</th><th>Lot</th><th class="text-right">Jumlah / Quantity</th><th>Catatan / Note</th></tr></thead>
+                <tbody>{{ range $t.Movements }}<tr><td>{{ formatDateTime .PostedAt }}</td><td>{{ .Code }}</td><td>{{ .WarehouseName }}</td><td><span>{{ or .LotNumber "—" }}</span>{{ if .LotAssumed }} <span class="badge badge--neutral">Dianggap / Assumed</span>{{ end }}</td><td class="text-right">{{ formatQuantity .Qty }}</td><td>{{ .Note }}</td></tr>
+                {{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

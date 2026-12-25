@@ -239,6 +239,7 @@ type GoodsReturnGRNLine struct {
 	ProductCode    string
 	ProductName    string
 	OriginalGRNQty float64
+	LotNumber      string // with which the goods arrived
 }
 
 // CreateGoodsReturnGRNInput for creating a goods return from a GRN.

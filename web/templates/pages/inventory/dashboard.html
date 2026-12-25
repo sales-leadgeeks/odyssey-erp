@@ -11,6 +11,7 @@
             <h1 class="page-title">Dashboard Inventori</h1>
             <p class="page-subtitle">Pantau stok prioritas dan tindak lanjuti kebutuhan pengadaan.</p>
         </div>
+        {{ if .Data.Lots }}<div class="page-header__actions"><a href="/inventory/lots" class="btn btn--secondary">Lot dan nomor seri / Lots and serial numbers</a></div>{{ end }}
     </header>
 
     <div class="kpi-grid inventory-kpi-grid">

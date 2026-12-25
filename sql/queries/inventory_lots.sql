@@ -1,0 +1,133 @@
+-- name: LotsToTakeFrom :many
+-- The lots of a product in a warehouse in the order in which goods leave: unexpired ones first,
+-- then the one that expires first. Lots on hold come last.
+SELECT l.id, l.lot_number, l.expiry_date, l.received_at, l.qty_on_hand, l.unit_cost
+FROM inventory_lots l
+WHERE l.product_id = @product_id AND l.warehouse_id = @warehouse_id AND l.qty_on_hand > 0
+ORDER BY EXISTS (SELECT 1 FROM qms_holds h WHERE h.lot_id = l.id AND h.status = 'ACTIVE'), COALESCE(l.expiry_date < @today::date, FALSE), l.expiry_date NULLS LAST, l.received_at, l.id;
+
+-- name: TakeFromLot :exec
+UPDATE inventory_lots SET qty_on_hand = qty_on_hand - @qty, updated_at = NOW() WHERE id = @id;
+
+-- name: AddToLot :one
+-- A lot keeps its earlier expiry date: whoever typed another one can correct it on the page of lots.
+INSERT INTO inventory_lots AS l (product_id, warehouse_id, lot_number, expiry_date, received_at, qty_on_hand, unit_cost, estimated)
+VALUES (@product_id, @warehouse_id, @lot_number, @expiry_date, @received_at, @qty_on_hand, @unit_cost, @estimated)
+ON CONFLICT (product_id, warehouse_id, lot_number) DO UPDATE SET
+    qty_on_hand = l.qty_on_hand + EXCLUDED.qty_on_hand,
+    expiry_date = LEAST(l.expiry_date, EXCLUDED.expiry_date),
+    received_at = LEAST(l.received_at, EXCLUDED.received_at),
+    estimated = l.estimated OR EXCLUDED.estimated,
+    updated_at = NOW()
+RETURNING id;
+
+-- name: EstimateLots :exec
+-- Nobody said which lot the goods came from, so all of them are an estimate until they are counted.
+UPDATE inventory_lots SET estimated = TRUE, updated_at = NOW()
+WHERE product_id = @product_id AND warehouse_id = @warehouse_id AND qty_on_hand > 0 AND NOT estimated;
+
+-- name: LotsThatLeft :many
+-- The lots that a movement took goods from, less what has come back to them, wherever it arrived.
+SELECT t.id AS tx_id, COALESCE(o.lot_number, '')::text AS lot_number, o.expiry_date, o.received_at, COALESCE(o.unit_cost, 0)::numeric(14,4) AS unit_cost,
+    BOOL_OR(l.lot_assumed)::boolean AS assumed,
+    (-SUM(l.qty) - COALESCE((SELECT SUM(bl.qty) FROM inventory_tx b JOIN inventory_tx_lines bl ON bl.tx_id = b.id LEFT JOIN inventory_lots r ON r.id = bl.lot_id
+        WHERE b.returns_tx_id = t.id AND bl.product_id = @product_id AND COALESCE(r.lot_number, '') = COALESCE(o.lot_number, '')), 0))::numeric(14,4) AS qty
+FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id = t.id LEFT JOIN inventory_lots o ON o.id = l.lot_id
+WHERE t.code = @code AND l.product_id = @product_id
+GROUP BY t.id, o.id
+ORDER BY MIN(l.id);
+
+-- name: ReceiveSerial :execrows
+-- A piece that left can come back, to the company that had it.
+INSERT INTO inventory_serials AS s (product_id, warehouse_id, lot_id, serial_number)
+VALUES (@product_id, @warehouse_id, (SELECT id FROM inventory_lots WHERE product_id = @product_id AND warehouse_id = @warehouse_id AND lot_number = @lot_number::text), @serial_number)
+ON CONFLICT (product_id, serial_number) DO UPDATE SET warehouse_id = EXCLUDED.warehouse_id, lot_id = EXCLUDED.lot_id, status = 'IN_STOCK', received_at = NOW(), left_tx_id = NULL, note = '', updated_at = NOW()
+WHERE s.status IN ('SOLD', 'VOID') AND (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = s.warehouse_id)
+    = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = EXCLUDED.warehouse_id);
+
+-- name: ListLots :many
+-- With a product also its empty lots.
+SELECT l.id, l.product_id, p.sku, p.name AS product_name, w.name AS warehouse_name, l.lot_number, l.expiry_date, l.received_at, l.qty_on_hand, l.estimated,
+    EXISTS (SELECT 1 FROM qms_holds h WHERE h.lot_id = l.id AND h.status = 'ACTIVE')::boolean AS held
+FROM inventory_lots l JOIN products p ON p.id = l.product_id JOIN warehouses w ON w.id = l.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = @company_id AND (l.product_id = @product_id::bigint OR @product_id::bigint = 0 AND l.qty_on_hand > 0)
+    AND (@warehouse_id::bigint = 0 OR l.warehouse_id = @warehouse_id::bigint)
+    AND (@search::text = '' OR POSITION(LOWER(@search::text) IN LOWER(l.lot_number || ' ' || p.sku || ' ' || p.name)) > 0)
+    AND (sqlc.narg(until)::date IS NULL OR l.expiry_date <= sqlc.narg(until)::date)
+ORDER BY l.expiry_date NULLS LAST, p.name, l.received_at, l.id
+LIMIT 501;
+
+-- name: StockAndTraces :many
+-- Where the stock of a product with lots or serial numbers is not all in lots, or has more or
+-- fewer serial numbers than pieces.
+SELECT t.product_id, p.sku, p.name AS product_name, t.warehouse_id, w.name AS warehouse_name, t.qty::numeric(14,4) AS qty, t.lots::numeric(14,4) AS lots, t.serials, p.track_batch, p.track_serial
+FROM (SELECT i.product_id, i.warehouse_id, i.qty,
+        COALESCE((SELECT SUM(l.qty_on_hand) FROM inventory_lots l WHERE l.product_id = i.product_id AND l.warehouse_id = i.warehouse_id), 0) AS lots,
+        (SELECT COUNT(*) FROM inventory_serials s WHERE s.product_id = i.product_id AND s.warehouse_id = i.warehouse_id AND s.status IN ('IN_STOCK', 'RESERVED')) AS serials
+    FROM inventory_balances i) t
+JOIN products p ON p.id = t.product_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = @company_id AND (@product_id::bigint = 0 OR t.product_id = @product_id::bigint) AND (@warehouse_id::bigint = 0 OR t.warehouse_id = @warehouse_id::bigint)
+    AND (p.track_batch AND t.lots <> GREATEST(t.qty, 0) OR p.track_serial AND t.serials <> GREATEST(t.qty, 0))
+ORDER BY p.name, w.name
+LIMIT 501;
+
+-- name: LotMovements :many
+-- Where the goods of a lot came from and went, in all warehouses of the company.
+SELECT t.id, t.code, t.tx_type, t.ref_module, t.note, t.posted_at, w.name AS warehouse_name, l.qty, COALESCE(o.lot_number, '')::text AS lot_number, l.lot_assumed
+FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+LEFT JOIN inventory_lots o ON o.id = l.lot_id
+WHERE b.company_id = @company_id AND l.product_id = @product_id AND (@lot_number::text = '' OR o.lot_number = @lot_number::text)
+ORDER BY t.posted_at DESC, l.id DESC
+LIMIT 200;
+
+-- name: ListSerials :many
+SELECT s.id, s.serial_number, s.status, s.note, w.name AS warehouse_name, COALESCE(o.lot_number, '')::text AS lot_number, COALESCE(t.code, '')::text AS left_with, s.received_at
+FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
+LEFT JOIN inventory_lots o ON o.id = s.lot_id LEFT JOIN inventory_tx t ON t.id = s.left_tx_id
+WHERE b.company_id = @company_id AND s.product_id = @product_id AND (@search::text = '' OR POSITION(LOWER(@search::text) IN LOWER(s.serial_number)) > 0)
+ORDER BY s.status NOT IN ('IN_STOCK', 'RESERVED'), s.updated_at DESC, s.serial_number
+LIMIT 501;
+
+-- name: MovementsWithoutSerials :many
+-- What left of a product with fewer serial numbers named than pieces.
+SELECT * FROM (SELECT t.id, t.code, t.posted_at, t.note, (-SUM(l.qty))::numeric(14,4) AS qty, (SELECT COUNT(*) FROM inventory_serials s WHERE s.left_tx_id = t.id) AS named
+    FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+    WHERE b.company_id = @company_id AND l.product_id = @product_id AND l.qty < 0 AND t.tx_type <> 'TRANSFER'
+    GROUP BY t.id) m
+WHERE m.named < m.qty
+ORDER BY m.posted_at DESC
+LIMIT 200;
+
+-- name: LotToCount :one
+-- Read once to know which balance to lock, and again under that lock.
+SELECT l.product_id, l.warehouse_id, l.lot_number, l.qty_on_hand, l.expiry_date,
+    (SELECT COALESCE(SUM(o.qty_on_hand), 0) FROM inventory_lots o WHERE o.product_id = l.product_id AND o.warehouse_id = l.warehouse_id AND o.id <> l.id)::numeric(14,4) AS others
+FROM inventory_lots l JOIN warehouses w ON w.id = l.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE l.id = @id AND b.company_id = @company_id;
+
+-- name: CountLot :exec
+UPDATE inventory_lots SET qty_on_hand = @qty, expiry_date = @expiry_date, estimated = FALSE, updated_at = NOW() WHERE id = @id;
+
+-- name: LockSerials :many
+SELECT s.id, s.serial_number, s.status FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE s.id = ANY(@ids::bigint[]) AND s.product_id = @product_id AND b.company_id = @company_id
+ORDER BY s.id FOR UPDATE OF s;
+
+-- name: LockMovementOfSerials :one
+-- A movement that pieces left with. Locked, so that two people cannot name more pieces than left.
+SELECT t.warehouse_id, t.ref_module, COALESCE((SELECT -SUM(l.qty) FROM inventory_tx_lines l WHERE l.tx_id = t.id AND l.product_id = @product_id), 0)::numeric(14,4) AS qty
+FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE t.id = @id AND b.company_id = @company_id AND t.tx_type <> 'TRANSFER'
+FOR UPDATE OF t;
+
+-- name: SerialsNamedFor :one
+SELECT COUNT(*) FROM inventory_serials WHERE left_tx_id = @tx_id;
+
+-- name: SerialsLeft :exec
+UPDATE inventory_serials SET status = @status, left_tx_id = sqlc.narg(left_tx_id), warehouse_id = COALESCE(sqlc.narg(warehouse_id), warehouse_id), note = @note, updated_at = NOW()
+WHERE id = ANY(@ids::bigint[]);
+
+-- name: SerialsFound :exec
+UPDATE inventory_serials s SET status = 'IN_STOCK', left_tx_id = NULL, warehouse_id = @warehouse_id, note = @note, updated_at = NOW(),
+    lot_id = (SELECT n.id FROM inventory_lots n JOIN inventory_lots o ON o.id = s.lot_id AND n.product_id = o.product_id AND n.lot_number = o.lot_number WHERE n.warehouse_id = @warehouse_id)
+WHERE s.id = ANY(@ids::bigint[]);

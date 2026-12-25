@@ -57,7 +57,7 @@ func (q *Queries) GetAdjustment(ctx context.Context, id int64) (GetAdjustmentRow
 }
 
 const getAdjustmentLines = `-- name: GetAdjustmentLines :many
-SELECT adjl.id, adjl.adjustment_id, adjl.product_id, adjl.qty, adjl.note, adjl.unit_cost, p.name as product_name
+SELECT adjl.id, adjl.adjustment_id, adjl.product_id, adjl.qty, adjl.note, adjl.unit_cost, adjl.lot_number, adjl.expiry_date, p.name as product_name
 FROM inventory_adjustment_lines adjl
 JOIN products p ON adjl.product_id = p.id
 WHERE adjl.adjustment_id = $1
@@ -71,6 +71,8 @@ type GetAdjustmentLinesRow struct {
 	Qty          pgtype.Numeric `json:"qty"`
 	Note         string         `json:"note"`
 	UnitCost     pgtype.Numeric `json:"unit_cost"`
+	LotNumber    string         `json:"lot_number"`
+	ExpiryDate   pgtype.Date    `json:"expiry_date"`
 	ProductName  string         `json:"product_name"`
 }
 
@@ -90,6 +92,8 @@ func (q *Queries) GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([
 			&i.Qty,
 			&i.Note,
 			&i.UnitCost,
+			&i.LotNumber,
+			&i.ExpiryDate,
 			&i.ProductName,
 		); err != nil {
 			return nil, err
@@ -134,9 +138,9 @@ func (q *Queries) InsertAdjustment(ctx context.Context, arg InsertAdjustmentPara
 }
 
 const insertAdjustmentLine = `-- name: InsertAdjustmentLine :execrows
-INSERT INTO inventory_adjustment_lines (adjustment_id, product_id, qty, note, unit_cost)
-SELECT a.id, $1, $2, $3, $4
-FROM inventory_adjustments a WHERE a.id = $5 AND a.status = 'DRAFT'
+INSERT INTO inventory_adjustment_lines (adjustment_id, product_id, qty, note, unit_cost, lot_number, expiry_date)
+SELECT a.id, $1, $2, $3, $4, $5, $6
+FROM inventory_adjustments a WHERE a.id = $7 AND a.status = 'DRAFT'
 FOR SHARE
 `
 
@@ -145,6 +149,8 @@ type InsertAdjustmentLineParams struct {
 	Qty          pgtype.Numeric `json:"qty"`
 	Note         string         `json:"note"`
 	UnitCost     pgtype.Numeric `json:"unit_cost"`
+	LotNumber    string         `json:"lot_number"`
+	ExpiryDate   pgtype.Date    `json:"expiry_date"`
 	AdjustmentID int64          `json:"adjustment_id"`
 }
 
@@ -155,6 +161,8 @@ func (q *Queries) InsertAdjustmentLine(ctx context.Context, arg InsertAdjustment
 		arg.Qty,
 		arg.Note,
 		arg.UnitCost,
+		arg.LotNumber,
+		arg.ExpiryDate,
 		arg.AdjustmentID,
 	)
 	if err != nil {

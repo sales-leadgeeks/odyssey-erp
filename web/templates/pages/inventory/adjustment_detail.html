@@ -38,6 +38,7 @@
                             <th scope="col">Produk</th>
                             <th scope="col" class="text-right">Kuantitas</th>
                             <th scope="col" class="text-right">Biaya per Unit</th>
+                            <th scope="col">Lot</th>
                             <th scope="col">Catatan</th>
                         </tr>
                     </thead>
@@ -49,11 +50,12 @@
                                 {{ if gt .Qty 0.0 }}+{{ end }}{{ .Qty | formatDecimal }}
                             </td>
                             <td class="text-right">{{ if .UnitCost }}{{ formatDecimal .UnitCost }}{{ else }}Rata-rata{{ end }}</td>
+                            <td>{{ or .LotNumber "—" }}</td>
                             <td class="text-muted text-sm">{{ .Note }}</td>
                         </tr>
                         {{ else }}
                         <tr>
-                            <td colspan="4" class="text-center py-8 text-muted">Belum ada item yang ditambahkan.</td>
+                            <td colspan="5" class="text-center py-8 text-muted">Belum ada item yang ditambahkan.</td>
                         </tr>
                         {{ end }}
                     </tbody>
@@ -89,6 +91,17 @@
                         <label for="unit_cost">Biaya per Unit (Opsional)</label>
                         <input type="number" step="any" min="0" name="unit_cost" id="unit_cost" class="form-input" aria-describedby="unit_cost_help">
                         <p id="unit_cost_help" class="text-muted text-sm">Hanya untuk penambahan. Kosongkan untuk memakai biaya rata-rata stok.</p>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="lot_number">Nomor lot (jika diketahui) / Lot number (if known)</label>
+                        <input type="text" name="lot_number" id="lot_number" class="form-input" maxlength="100" aria-describedby="lot_help">
+                        <p id="lot_help" class="text-muted text-sm">Pengurangan tanpa lot diambil dari yang lebih dahulu kedaluwarsa; sebutkan lotnya untuk membuang barang kedaluwarsa. / A reduction without a lot takes what expires first; name the lot to write off expired goods.</p>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="expiry_date">Kedaluwarsa, untuk lot baru / Expiry date, for a new lot</label>
+                        <input type="date" name="expiry_date" id="expiry_date" class="form-input">
                     </div>
 
                     <div class="form-group">

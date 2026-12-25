@@ -34,6 +34,8 @@ type Querier interface {
 	// The oldest ACTIVE hold on (module, reference_id) in the company.
 	ActiveQMSHoldForReference(ctx context.Context, arg ActiveQMSHoldForReferenceParams) (ActiveQMSHoldForReferenceRow, error)
 	AddShipmentLine(ctx context.Context, arg AddShipmentLineParams) (int64, error)
+	// A lot keeps its earlier expiry date: whoever typed another one can correct it on the page of lots.
+	AddToLot(ctx context.Context, arg AddToLotParams) (int64, error)
 	AddTripStop(ctx context.Context, arg AddTripStopParams) (int64, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
 	AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error)
@@ -106,6 +108,7 @@ type Querier interface {
 	ContributionByBranch(ctx context.Context, arg ContributionByBranchParams) ([]ContributionByBranchRow, error)
 	CountARInvoicesByDelivery(ctx context.Context, deliveryOrderID pgtype.Int8) (int64, error)
 	CountCompanies(ctx context.Context) (int64, error)
+	CountLot(ctx context.Context, arg CountLotParams) error
 	// CountOpenCAPAsForNCR counts the company's CAPAs linked to an NCR that are
 	// not yet EFFECTIVE or CLOSED (the NCR close guard).
 	CountOpenCAPAsForNCR(ctx context.Context, arg CountOpenCAPAsForNCRParams) (int64, error)
@@ -286,6 +289,8 @@ type Querier interface {
 	EnqueueOutboxCommand(ctx context.Context, arg EnqueueOutboxCommandParams) (ConnectorOutboxCommand, error)
 	// A row to lock, so that two first movements of a product wait for each other.
 	EnsureBalance(ctx context.Context, arg EnsureBalanceParams) error
+	// Nobody said which lot the goods came from, so all of them are an estimate until they are counted.
+	EstimateLots(ctx context.Context, arg EstimateLotsParams) error
 	FilledInBy(ctx context.Context, arg FilledInByParams) ([]int64, error)
 	FindProductChoices(ctx context.Context, arg FindProductChoicesParams) ([]FindProductChoicesRow, error)
 	// The balance view also counts credit notes and allocations of one payment to
@@ -687,7 +692,6 @@ type Querier interface {
 	// =============================================================================
 	InsertTaskTemplateStep(ctx context.Context, arg InsertTaskTemplateStepParams) error
 	InsertTransaction(ctx context.Context, arg InsertTransactionParams) (int64, error)
-	InsertTransactionLine(ctx context.Context, arg InsertTransactionLineParams) error
 	// =============================================================================
 	// CMMS WORK ORDERS
 	// =============================================================================
@@ -707,7 +711,8 @@ type Querier interface {
 	// Issues a usage of a work order of the company once; a second call matches
 	// no row.
 	IssueWorkOrderSparePart(ctx context.Context, arg IssueWorkOrderSparePartParams) (int64, error)
-	KnownSerials(ctx context.Context, serials []string) ([]string, error)
+	// Those that cannot be received: they are in stock, or another company had them.
+	KnownSerials(ctx context.Context, arg KnownSerialsParams) ([]string, error)
 	KpiSummary(ctx context.Context, arg KpiSummaryParams) (KpiSummaryRow, error)
 	// What the products cost in the last order of a supplier that was approved, in a currency.
 	LastPurchasePrices(ctx context.Context, arg LastPurchasePricesParams) ([]LastPurchasePricesRow, error)
@@ -795,12 +800,14 @@ type Querier interface {
 	ListFreightAuditLogs(ctx context.Context, arg ListFreightAuditLogsParams) ([]FreightAuditLog, error)
 	ListFreightCharges(ctx context.Context, arg ListFreightChargesParams) ([]FreightCharge, error)
 	ListFreightCostCenters(ctx context.Context, companyID int64) ([]ListFreightCostCentersRow, error)
-	ListGoodsReturnGRNLines(ctx context.Context, goodsReturnGrnID int64) ([]GoodsReturnGrnLine, error)
+	ListGoodsReturnGRNLines(ctx context.Context, goodsReturnGrnID int64) ([]ListGoodsReturnGRNLinesRow, error)
 	ListGoodsReturnGRNs(ctx context.Context) ([]GoodsReturnGrn, error)
 	ListGroupIDs(ctx context.Context) ([]int64, error)
 	ListInvoicePayments(ctx context.Context, arInvoiceID int64) ([]ListInvoicePaymentsRow, error)
 	ListLandedCosts(ctx context.Context, arg ListLandedCostsParams) ([]LandedCost, error)
 	ListLocations(ctx context.Context, companyID int64) ([]Location, error)
+	// With a product also its empty lots.
+	ListLots(ctx context.Context, arg ListLotsParams) ([]ListLotsRow, error)
 	ListMatchingPolicies(ctx context.Context, companyID int64) ([]ListMatchingPoliciesRow, error)
 	ListMatchingRunLines(ctx context.Context, apMatchingRunID int64) ([]ApMatchingRunLine, error)
 	// Scoped through the asset's company.
@@ -834,6 +841,7 @@ type Querier interface {
 	ListReportingDatasets(ctx context.Context, companyID int64) ([]ReportingDataset, error)
 	ListRolePermissions(ctx context.Context, roleID int64) ([]Permission, error)
 	ListRuns(ctx context.Context, arg ListRunsParams) ([]ListRunsRow, error)
+	ListSerials(ctx context.Context, arg ListSerialsParams) ([]ListSerialsRow, error)
 	ListShipmentLines(ctx context.Context, shipmentID int64) ([]ShipmentLine, error)
 	ListShipments(ctx context.Context, arg ListShipmentsParams) ([]Shipment, error)
 	ListSnapshots(ctx context.Context, arg ListSnapshotsParams) ([]ListSnapshotsRow, error)
@@ -891,6 +899,8 @@ type Querier interface {
 	// take off the same account, and the balances have to include what another one took.
 	LockEliminationRule(ctx context.Context, id int64) error
 	LockInvoicesOfReceipts(ctx context.Context, arg LockInvoicesOfReceiptsParams) error
+	// A movement that pieces left with. Locked, so that two people cannot name more pieces than left.
+	LockMovementOfSerials(ctx context.Context, arg LockMovementOfSerialsParams) (LockMovementOfSerialsRow, error)
 	// One invoice of an order is posted at a time.
 	LockOrderForPosting(ctx context.Context, invoiceID int64) error
 	// Locks the return row before its credit-note check and status change.
@@ -899,7 +909,17 @@ type Querier interface {
 	// quantity (sales order Cancel here, the delivery writers in S8): lines are
 	// locked in id order so no two writers can take them in opposite orders.
 	LockSalesOrderLines(ctx context.Context, salesOrderID int64) ([]int64, error)
+	LockSerials(ctx context.Context, arg LockSerialsParams) ([]LockSerialsRow, error)
 	LookupAccountID(ctx context.Context, code string) (int64, error)
+	// Where the goods of a lot came from and went, in all warehouses of the company.
+	LotMovements(ctx context.Context, arg LotMovementsParams) ([]LotMovementsRow, error)
+	// Read once to know which balance to lock, and again under that lock.
+	LotToCount(ctx context.Context, arg LotToCountParams) (LotToCountRow, error)
+	// The lots that a movement took goods from, less what has come back to them, wherever it arrived.
+	LotsThatLeft(ctx context.Context, arg LotsThatLeftParams) ([]LotsThatLeftRow, error)
+	// The lots of a product in a warehouse in the order in which goods leave: unexpired ones first,
+	// then the one that expires first. Lots on hold come last.
+	LotsToTakeFrom(ctx context.Context, arg LotsToTakeFromParams) ([]LotsToTakeFromRow, error)
 	MarkDocumentRetentionExpired(ctx context.Context, id int64) error
 	MarkFailed(ctx context.Context, arg MarkFailedParams) error
 	MarkInProgress(ctx context.Context, id int64) error
@@ -938,6 +958,8 @@ type Querier interface {
 	MovePRStatus(ctx context.Context, arg MovePRStatusParams) (int64, error)
 	// The unit cost at which a movement booked a product.
 	MovementCost(ctx context.Context, arg MovementCostParams) (pgtype.Numeric, error)
+	// What left of a product with fewer serial numbers named than pieces.
+	MovementsWithoutSerials(ctx context.Context, arg MovementsWithoutSerialsParams) ([]MovementsWithoutSerialsRow, error)
 	// NextQMSDocumentSequence takes the next number of a QMS series (doc_type
 	// NCR, CAPA, AUD or CMPL; period is the year): the first call of a period
 	// stores start, later calls increment under the row lock.
@@ -992,6 +1014,8 @@ type Querier interface {
 	RbacListOpenAccessReviews(ctx context.Context, companyID int64) ([]RbacAccessReview, error)
 	RbacListRoles(ctx context.Context) ([]Role, error)
 	RbacListScopedRoleAssignments(ctx context.Context, arg RbacListScopedRoleAssignmentsParams) ([]RbacUserRoleAssignment, error)
+	// A piece that left can come back, to the company that had it.
+	ReceiveSerial(ctx context.Context, arg ReceiveSerialParams) (int64, error)
 	// =============================================================================
 	// PRICE HISTORY (Immutable)
 	// =============================================================================
@@ -1031,6 +1055,9 @@ type Querier interface {
 	SavePayload(ctx context.Context, arg SavePayloadParams) error
 	SaveRunSimulation(ctx context.Context, arg SaveRunSimulationParams) error
 	SearchDocumentsFullText(ctx context.Context, arg SearchDocumentsFullTextParams) ([]SearchDocumentsFullTextRow, error)
+	SerialsFound(ctx context.Context, arg SerialsFoundParams) error
+	SerialsLeft(ctx context.Context, arg SerialsLeftParams) error
+	SerialsNamedFor(ctx context.Context, txID pgtype.Int8) (int64, error)
 	SetContractExpiryNotificationSent(ctx context.Context, id int64) error
 	SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) error
 	// No row when the invoice is settled or void, when a payment batch has it, or when the type
@@ -1044,6 +1071,9 @@ type Querier interface {
 	SparePartProductVisible(ctx context.Context, arg SparePartProductVisibleParams) (bool, error)
 	// A warehouse links to a spare part when its branch belongs to the company.
 	SparePartWarehouseVisible(ctx context.Context, arg SparePartWarehouseVisibleParams) (bool, error)
+	// Where the stock of a product with lots or serial numbers is not all in lots, or has more or
+	// fewer serial numbers than pieces.
+	StockAndTraces(ctx context.Context, arg StockAndTracesParams) ([]StockAndTracesRow, error)
 	SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error)
 	SupplierBelongsToCompany(ctx context.Context, arg SupplierBelongsToCompanyParams) (bool, error)
 	// Whether another invoice of the supplier that was not voided has this number.
@@ -1057,6 +1087,7 @@ type Querier interface {
 	// The number a document gets: that of the rule of its category, or of the company.
 	// Two documents at once wait for each other here.
 	TakeDocumentSequence(ctx context.Context, arg TakeDocumentSequenceParams) (TakeDocumentSequenceRow, error)
+	TakeFromLot(ctx context.Context, arg TakeFromLotParams) error
 	TerminateSupplierContract(ctx context.Context, id int64) error
 	// Legacy non-terminal state update. Terminal transitions must use
 	// ResolveAPException so immutable resolution evidence cannot be bypassed.

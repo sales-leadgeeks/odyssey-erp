@@ -647,6 +647,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	procurementHandler.SetForms(choices.NewService(dbpool), procurementRepo)
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		procurementHandler.OfferOrderPages()
+		inventoryHandler.OfferLots(inventoryRepo)
 	}
 	procurementHandler.SetSourcingService(sourcingService)
 	procurementHandler.SetContractService(procurement.NewContractService(dbpool))

@@ -79,7 +79,11 @@ DELETE FROM po_lines WHERE po_id = $1 AND id = ANY(@lines::bigint[]);
 UPDATE grns SET status = 'CANCELLED' WHERE id = @id AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0);
 
 -- name: KnownSerials :many
-SELECT serial_number FROM inventory_serials WHERE serial_number = ANY(@serials::text[]);
+-- Those that cannot be received: they are in stock, or another company had them.
+SELECT s.serial_number FROM (SELECT UNNEST(@products::bigint[]) AS product_id, UNNEST(@serials::text[]) AS serial_number) n
+JOIN inventory_serials s ON s.product_id = n.product_id AND s.serial_number = n.serial_number
+LEFT JOIN warehouses w ON w.id = s.warehouse_id LEFT JOIN branches b ON b.id = w.branch_id
+WHERE s.status NOT IN ('SOLD', 'VOID') OR b.company_id IS DISTINCT FROM @company_id::bigint;
 
 -- name: CompanyCurrency :one
 SELECT UPPER(base_currency)::text AS currency FROM companies WHERE id = $1;
@@ -242,11 +246,11 @@ FROM goods_return_grns r
 WHERE r.id = $1;
 
 -- name: ListGoodsReturnGRNLines :many
-SELECT id, goods_return_grn_id, grn_line_id, product_id,
-       quantity_returned, unit_cost, notes, line_order, created_at, updated_at
-FROM goods_return_grn_lines
-WHERE goods_return_grn_id = $1
-ORDER BY line_order;
+SELECT l.id, l.goods_return_grn_id, l.grn_line_id, l.product_id,
+       l.quantity_returned, l.unit_cost, l.notes, l.line_order, l.created_at, l.updated_at, COALESCE(g.lot_number, '')::text AS lot_number
+FROM goods_return_grn_lines l LEFT JOIN grn_lines g ON g.id = l.grn_line_id
+WHERE l.goods_return_grn_id = $1
+ORDER BY l.line_order;
 
 -- name: ListGoodsReturnGRNs :many
 SELECT

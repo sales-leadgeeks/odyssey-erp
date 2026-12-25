@@ -663,11 +663,21 @@ func (q *Queries) InsertPRLine(ctx context.Context, arg InsertPRLineParams) (int
 }
 
 const knownSerials = `-- name: KnownSerials :many
-SELECT serial_number FROM inventory_serials WHERE serial_number = ANY($1::text[])
+SELECT s.serial_number FROM (SELECT UNNEST($1::bigint[]) AS product_id, UNNEST($2::text[]) AS serial_number) n
+JOIN inventory_serials s ON s.product_id = n.product_id AND s.serial_number = n.serial_number
+LEFT JOIN warehouses w ON w.id = s.warehouse_id LEFT JOIN branches b ON b.id = w.branch_id
+WHERE s.status NOT IN ('SOLD', 'VOID') OR b.company_id IS DISTINCT FROM $3::bigint
 `
 
-func (q *Queries) KnownSerials(ctx context.Context, serials []string) ([]string, error) {
-	rows, err := q.db.Query(ctx, knownSerials, serials)
+type KnownSerialsParams struct {
+	Products  []int64  `json:"products"`
+	Serials   []string `json:"serials"`
+	CompanyID int64    `json:"company_id"`
+}
+
+// Those that cannot be received: they are in stock, or another company had them.
+func (q *Queries) KnownSerials(ctx context.Context, arg KnownSerialsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, knownSerials, arg.Products, arg.Serials, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -687,22 +697,36 @@ func (q *Queries) KnownSerials(ctx context.Context, serials []string) ([]string,
 }
 
 const listGoodsReturnGRNLines = `-- name: ListGoodsReturnGRNLines :many
-SELECT id, goods_return_grn_id, grn_line_id, product_id,
-       quantity_returned, unit_cost, notes, line_order, created_at, updated_at
-FROM goods_return_grn_lines
-WHERE goods_return_grn_id = $1
-ORDER BY line_order
+SELECT l.id, l.goods_return_grn_id, l.grn_line_id, l.product_id,
+       l.quantity_returned, l.unit_cost, l.notes, l.line_order, l.created_at, l.updated_at, COALESCE(g.lot_number, '')::text AS lot_number
+FROM goods_return_grn_lines l LEFT JOIN grn_lines g ON g.id = l.grn_line_id
+WHERE l.goods_return_grn_id = $1
+ORDER BY l.line_order
 `
 
-func (q *Queries) ListGoodsReturnGRNLines(ctx context.Context, goodsReturnGrnID int64) ([]GoodsReturnGrnLine, error) {
+type ListGoodsReturnGRNLinesRow struct {
+	ID               int64              `json:"id"`
+	GoodsReturnGrnID int64              `json:"goods_return_grn_id"`
+	GrnLineID        int64              `json:"grn_line_id"`
+	ProductID        int64              `json:"product_id"`
+	QuantityReturned pgtype.Numeric     `json:"quantity_returned"`
+	UnitCost         pgtype.Numeric     `json:"unit_cost"`
+	Notes            pgtype.Text        `json:"notes"`
+	LineOrder        int32              `json:"line_order"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	LotNumber        string             `json:"lot_number"`
+}
+
+func (q *Queries) ListGoodsReturnGRNLines(ctx context.Context, goodsReturnGrnID int64) ([]ListGoodsReturnGRNLinesRow, error) {
 	rows, err := q.db.Query(ctx, listGoodsReturnGRNLines, goodsReturnGrnID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []GoodsReturnGrnLine
+	var items []ListGoodsReturnGRNLinesRow
 	for rows.Next() {
-		var i GoodsReturnGrnLine
+		var i ListGoodsReturnGRNLinesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.GoodsReturnGrnID,
@@ -714,6 +738,7 @@ func (q *Queries) ListGoodsReturnGRNLines(ctx context.Context, goodsReturnGrnID 
 			&i.LineOrder,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.LotNumber,
 		); err != nil {
 			return nil, err
 		}

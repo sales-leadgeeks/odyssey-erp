@@ -59,6 +59,12 @@
             </div>
 
             <div class="form-group">
+                <label for="lot_number">Nomor lot (jika diketahui) / Lot number (if known)</label>
+                <input type="text" name="lot_number" id="lot_number" class="form-input" maxlength="100" value="{{ .Data.Form.LotNumber }}" aria-describedby="lot_help">
+                <p id="lot_help" class="text-muted text-sm">Tanpa lot, yang lebih dahulu kedaluwarsa dianggap pindah. Sebutkan lotnya untuk barang yang ditahan atau kedaluwarsa. / Without a lot, what expires first is assumed to move. Name the lot of goods that are on hold or have expired.</p>
+            </div>
+
+            <div class="form-group">
                 <label for="note">Catatan Transfer</label>
                 <textarea name="note" id="note" class="form-textarea" rows="3" placeholder="Contoh: Mutasi stok reguler">{{ .Data.Form.Note }}</textarea>
                 {{ if .Data.Errors.note }}<p class="form-error">{{ .Data.Errors.note }}</p>{{ end }}

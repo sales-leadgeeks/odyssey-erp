@@ -853,6 +853,7 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID i
 			WarehouseID: ret.WarehouseID,
 			ProductID:   line.ProductID,
 			Qty:         -line.QuantityReturned,
+			LotNumber:   line.LotNumber,
 			UnitCost:    line.UnitCost,
 			Note:        fmt.Sprintf("Goods return %s", ret.Number),
 			ActorID:     actorID,

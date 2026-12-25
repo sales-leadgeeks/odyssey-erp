@@ -375,9 +375,10 @@ func (r *Repository) StillToCome(ctx context.Context, order int64) ([]sqlc.Order
 	return r.queries.OrderIsStillToCome(ctx, order)
 }
 
-// KnownSerials returns those of the serial numbers that a piece has already.
-func (r *Repository) KnownSerials(ctx context.Context, serials []string) ([]string, error) {
-	return r.queries.KnownSerials(ctx, serials)
+// KnownSerials returns those of the serial numbers, each of the product at the same place, that a
+// company cannot receive.
+func (r *Repository) KnownSerials(ctx context.Context, companyID int64, products []int64, serials []string) ([]string, error) {
+	return r.queries.KnownSerials(ctx, sqlc.KnownSerialsParams{Products: products, Serials: serials, CompanyID: companyID})
 }
 
 // OpenOrders lists the orders of a company that goods can arrive for.

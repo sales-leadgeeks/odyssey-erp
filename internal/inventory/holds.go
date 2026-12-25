@@ -29,7 +29,8 @@ import (
 //
 // A transfer is refused when a hold covers the product where it leaves and none
 // covers it where it arrives: moving it there would release it. Moving held
-// goods into a warehouse that is itself on hold (quarantine) stays possible.
+// goods into a warehouse that is itself on hold (quarantine) stays possible;
+// whoever does it names the lot, as lots on hold are otherwise the last to go.
 //
 // Also gated, outside this package: MRP work-order completion and operation
 // reports (internal/mrp ProductionExecutor.checkWorkOrderHold) ask the same

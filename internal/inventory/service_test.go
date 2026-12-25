@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -217,14 +218,21 @@ func (tx *memoryTx) GetProductTraceability(ctx context.Context, productID int64)
 	return ProductTraceability{CostMethod: "AVG"}, nil
 }
 
-func (tx *memoryTx) UpsertLot(ctx context.Context, lot InventoryLot) (InventoryLot, error) {
-	lot.ID = 1
-	return lot, nil
+func (tx *memoryTx) LotsToTakeFrom(context.Context, int64, int64, time.Time) ([]InventoryLot, error) {
+	return nil, nil
 }
 
-func (tx *memoryTx) CreateSerial(ctx context.Context, productID, warehouseID, lotID int64, serialNumber string) error {
-	return nil
+func (tx *memoryTx) TakeFromLot(context.Context, int64, float64) error { return nil }
+
+func (tx *memoryTx) AddToLot(context.Context, InventoryLot) (int64, error) { return 1, nil }
+
+func (tx *memoryTx) EstimateLots(context.Context, int64, int64) error { return nil }
+
+func (tx *memoryTx) LotsThatLeft(context.Context, string, int64) ([]lotShare, int64, error) {
+	return nil, 0, nil
 }
+
+func (tx *memoryTx) ReceiveSerial(context.Context, int64, int64, string, string) error { return nil }
 
 func (tx *memoryTx) InsertAdjustment(ctx context.Context, arg AdjustmentInsert) (int64, error) {
 	return 1, nil

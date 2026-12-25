@@ -10,18 +10,11 @@ LIMIT $3;
 
 -- name: InsertTransaction :one
 INSERT INTO inventory_tx (
-    code, tx_type, warehouse_id, ref_module, ref_id, note, posted_at, created_by, created_at, company_id
+    code, tx_type, warehouse_id, ref_module, ref_id, note, posted_at, created_by, returns_tx_id, created_at, company_id
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, NOW(),
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(),
     (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $3)
 ) RETURNING id;
-
--- name: InsertTransactionLine :exec
-INSERT INTO inventory_tx_lines (
-    tx_id, product_id, qty, unit_cost, src_warehouse_id, dst_warehouse_id
-) VALUES (
-    $1, $2, $3, $4, $5, $6
-);
 
 -- name: EnsureBalance :exec
 -- A row to lock, so that two first movements of a product wait for each other.

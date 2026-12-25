@@ -172,24 +172,21 @@ func (s *Service) postInbound(ctx context.Context, tx TxRepository, input Inboun
 	if err != nil {
 		return StockCardEntry{}, err
 	}
-	lotID := int64(0)
-	if trace.TrackBatch {
-		lot, err := tx.UpsertLot(ctx, InventoryLot{ProductID: input.ProductID, WarehouseID: input.WarehouseID, LotNumber: input.LotNumber, ExpiryDate: input.ExpiryDate, QtyOnHand: input.Qty, UnitCost: input.UnitCost})
-		if err != nil {
-			return StockCardEntry{}, err
-		}
-		lotID = lot.ID
-	}
-	for _, serial := range input.SerialNumbers {
-		if err := tx.CreateSerial(ctx, input.ProductID, input.WarehouseID, lotID, serial); err != nil {
-			return StockCardEntry{}, err
-		}
-	}
-	return s.postMovement(ctx, tx, balance, movementParams{
+	entry, err := s.postMovement(ctx, tx, balance, movementParams{
 		Code: input.Code, WarehouseID: input.WarehouseID, ProductID: input.ProductID,
 		QtyChange: input.Qty, UnitCost: input.UnitCost, TxType: TransactionTypeIn, Note: input.Note,
-		ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID, LotID: lotID,
+		ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID,
+		lots: arriving(input.LotNumber, input.ExpiryDate, input.Qty, input.UnitCost),
 	})
+	if err != nil {
+		return StockCardEntry{}, err
+	}
+	for _, serial := range input.SerialNumbers {
+		if err := tx.ReceiveSerial(ctx, input.ProductID, input.WarehouseID, input.LotNumber, serial); err != nil {
+			return StockCardEntry{}, err
+		}
+	}
+	return entry, nil
 }
 
 // PostAdjustment posts an adjustment which may be positive or negative.
@@ -331,6 +328,11 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 	if err != nil {
 		return StockCardEntry{}, err
 	}
+	params := movementParams{
+		Code: input.Code, WarehouseID: input.WarehouseID, ProductID: input.ProductID,
+		QtyChange: input.Qty, TxType: TransactionTypeAdjust, Note: input.Note,
+		ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID, LotNumber: input.LotNumber,
+	}
 	if input.Qty > 0 && input.CostOf != "" {
 		cost, found, err := tx.MovementCost(ctx, input.CostOf, input.ProductID)
 		if err == nil && !found {
@@ -343,16 +345,21 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 			return StockCardEntry{}, err
 		}
 		input.UnitCost = cost
+		left, returns, err := tx.LotsThatLeft(ctx, input.CostOf, input.ProductID)
+		if err != nil {
+			return StockCardEntry{}, err
+		}
+		params.returns, params.lots = returns, returnToLots(left, toUnits(input.Qty))
 	} else if input.Qty > 0 && input.UnitCost == 0 && input.CostFromStock {
 		if input.UnitCost, err = s.stockCost(ctx, tx, balance); err != nil {
 			return StockCardEntry{}, err
 		}
 	}
-	return s.postMovement(ctx, tx, balance, movementParams{
-		Code: input.Code, WarehouseID: input.WarehouseID, ProductID: input.ProductID,
-		QtyChange: input.Qty, UnitCost: input.UnitCost, TxType: TransactionTypeAdjust, Note: input.Note,
-		ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID,
-	})
+	params.UnitCost = input.UnitCost
+	if input.Qty > 0 && input.LotNumber != "" {
+		params.lots = arriving(input.LotNumber, input.ExpiryDate, input.Qty, input.UnitCost)
+	}
+	return s.postMovement(ctx, tx, balance, params)
 }
 
 // stockCost is the average cost of the stock itself, else that of the same
@@ -448,14 +455,14 @@ func (s *Service) postTransfer(ctx context.Context, tx TxRepository, input Trans
 		}
 		balances[warehouse] = balance
 	}
-	leg := movementParams{ProductID: input.ProductID, TxType: TransactionTypeTransfer, ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID}
+	leg := movementParams{ProductID: input.ProductID, TxType: TransactionTypeTransfer, ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID, LotNumber: input.LotNumber}
 	leg.Code, leg.WarehouseID, leg.QtyChange = input.Code+"-OUT", input.SrcWarehouse, -input.Qty
 	leg.Note = fmt.Sprintf("Transfer to %d: %s", input.DstWarehouse, input.Note)
-	out, err := s.postMovement(ctx, tx, balances[input.SrcWarehouse], leg)
+	out, moved, err := s.moveStock(ctx, tx, balances[input.SrcWarehouse], leg)
 	if err != nil {
 		return fail(err)
 	}
-	leg.Code, leg.WarehouseID, leg.QtyChange, leg.UnitCost = input.Code+"-IN", input.DstWarehouse, input.Qty, out.UnitCost
+	leg.Code, leg.WarehouseID, leg.QtyChange, leg.UnitCost, leg.lots = input.Code+"-IN", input.DstWarehouse, input.Qty, out.UnitCost, moved
 	leg.Note = fmt.Sprintf("Transfer from %d: %s", input.SrcWarehouse, input.Note)
 	in, err := s.postMovement(ctx, tx, balances[input.DstWarehouse], leg)
 	if err != nil {
@@ -502,16 +509,24 @@ type movementParams struct {
 	ActorID     int64
 	RefModule   string
 	RefID       string
-	LotID       int64
+	LotNumber   string     // of the lot that goods leave from, where somebody named it
+	lots        []lotShare // that goods arrive in
+	returns     int64      // the movement whose goods come back
 }
 
 // postMovement books one movement against a balance the caller has locked.
 func (s *Service) postMovement(ctx context.Context, tx TxRepository, balance Balance, params movementParams) (StockCardEntry, error) {
+	entry, _, err := s.moveStock(ctx, tx, balance, params)
+	return entry, err
+}
+
+// moveStock is postMovement that also returns the lots.
+func (s *Service) moveStock(ctx context.Context, tx TxRepository, balance Balance, params movementParams) (StockCardEntry, []lotShare, error) {
 	qtyChange := params.QtyChange
 	newQty := balance.Qty + qtyChange
 
 	if !s.allowNeg && newQty < -0.0001 {
-		return StockCardEntry{}, ErrNegativeStock
+		return StockCardEntry{}, nil, ErrNegativeStock
 	}
 
 	var unitCost float64
@@ -549,10 +564,11 @@ func (s *Service) postMovement(ctx context.Context, tx TxRepository, balance Bal
 		Note:        params.Note,
 		PostedAt:    now,
 		CreatedBy:   params.ActorID,
+		ReturnsTxID: params.returns,
 	}
 	txID, err := tx.InsertTransaction(ctx, txHeader)
 	if err != nil {
-		return StockCardEntry{}, err
+		return StockCardEntry{}, nil, err
 	}
 
 	line := TransactionLine{
@@ -560,7 +576,6 @@ func (s *Service) postMovement(ctx context.Context, tx TxRepository, balance Bal
 		ProductID:     params.ProductID,
 		Qty:           qtyChange,
 		UnitCost:      unitCost,
-		LotID:         params.LotID,
 	}
 	if qtyChange < 0 {
 		line.SrcWarehouseID = params.WarehouseID
@@ -568,14 +583,18 @@ func (s *Service) postMovement(ctx context.Context, tx TxRepository, balance Bal
 		line.DstWarehouseID = params.WarehouseID
 	}
 
-	if err := tx.InsertTransactionLines(ctx, txID, []TransactionLine{line}); err != nil {
-		return StockCardEntry{}, err
+	lines, shares, err := s.moveLots(ctx, tx, balance, params, line)
+	if err != nil {
+		return StockCardEntry{}, nil, err
+	}
+	if err := tx.InsertTransactionLines(ctx, txID, lines); err != nil {
+		return StockCardEntry{}, nil, err
 	}
 
 	balance.Qty = newQty
 	balance.AvgCost = newAvg
 	if err := tx.UpsertBalance(ctx, balance); err != nil {
-		return StockCardEntry{}, err
+		return StockCardEntry{}, nil, err
 	}
 
 	card := StockCardEntry{
@@ -591,10 +610,10 @@ func (s *Service) postMovement(ctx context.Context, tx TxRepository, balance Bal
 	}
 
 	if err := tx.InsertCardEntry(ctx, card, params.WarehouseID, params.ProductID, txID); err != nil {
-		return StockCardEntry{}, err
+		return StockCardEntry{}, nil, err
 	}
 
-	return card, nil
+	return card, shares, nil
 }
 
 // CreateStockTake starts a new stock take session.
@@ -777,6 +796,9 @@ type AddAdjustmentLineInput struct {
 	Qty       float64  `json:"qty"`
 	UnitCost  *float64 `json:"unit_cost"` // of goods added; nil takes the average cost
 	Note      string   `json:"note"`
+
+	LotNumber  string     `json:"lot_number"` // to which goods are added, or from which they are taken
+	ExpiryDate *time.Time `json:"expiry_date"`
 }
 
 func (s *Service) AddAdjustmentLine(ctx context.Context, adjustmentID int64, input AddAdjustmentLineInput) error {
@@ -791,13 +813,63 @@ func (s *Service) AddAdjustmentLine(ctx context.Context, adjustmentID int64, inp
 			return err
 		}
 	}
+	if err := s.checkLot(ctx, adjustmentID, input); err != nil {
+		return err
+	}
 	return s.repo.InsertAdjustmentLine(ctx, AdjustmentLineInsert{
 		AdjustmentID: adjustmentID,
 		ProductID:    input.ProductID,
 		Qty:          input.Qty,
 		UnitCost:     input.UnitCost,
 		Note:         input.Note,
+		LotNumber:    input.LotNumber,
+		ExpiryDate:   input.ExpiryDate,
 	})
+}
+
+// checkLot tells whoever writes a line at once that a lot is not known, or holds less. The posting
+// refuses nothing because of lots.
+func (s *Service) checkLot(ctx context.Context, adjustmentID int64, input AddAdjustmentLineInput) error {
+	if input.LotNumber == "" {
+		return nil
+	}
+	adj, err := s.repo.GetAdjustment(ctx, adjustmentID)
+	if err != nil {
+		return err
+	}
+	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		if input.Qty > 0 {
+			trace, err := tx.GetProductTraceability(ctx, input.ProductID)
+			if err == nil && !trace.TrackBatch {
+				err = ErrNoLotTracking
+			}
+			return err
+		}
+		return lotHolds(ctx, tx, adj.WarehouseID, input.ProductID, input.LotNumber, -input.Qty)
+	})
+}
+
+// CheckLot tells whoever names a lot on a form that it is not there, or holds less.
+func (s *Service) CheckLot(ctx context.Context, warehouseID, productID int64, number string, qty float64) error {
+	if number == "" {
+		return nil
+	}
+	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		return lotHolds(ctx, tx, warehouseID, productID, number, qty)
+	})
+}
+
+func lotHolds(ctx context.Context, tx TxRepository, warehouseID, productID int64, number string, qty float64) error {
+	lots, err := tx.LotsToTakeFrom(ctx, warehouseID, productID, shared.BusinessToday())
+	if err != nil {
+		return err
+	}
+	for _, lot := range lots {
+		if lot.LotNumber == number && toUnits(lot.QtyOnHand) >= toUnits(qty) {
+			return nil
+		}
+	}
+	return ErrLotShort
 }
 
 // costKnown refuses a line at once that could not be posted for want of a cost.
@@ -842,6 +914,8 @@ func (s *Service) PostAdjustmentDocument(ctx context.Context, id int64, userID i
 				Code:          fmt.Sprintf("%s-%d", adj.Number, line.ID),
 				WarehouseID:   adj.WarehouseID,
 				ProductID:     line.ProductID,
+				LotNumber:     line.LotNumber,
+				ExpiryDate:    line.ExpiryDate,
 				Qty:           line.Qty,
 				UnitCost:      valueOr(line.UnitCost, 0),
 				CostFromStock: line.UnitCost == nil,

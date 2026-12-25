@@ -563,6 +563,7 @@ func (h *Handler) createReceipt(w http.ResponseWriter, r *http.Request) {
 		if input.ReceivedAt, err = day(r.PostFormValue("received_at")); err != nil {
 			return GoodsReceipt{}, err
 		}
+		var products []int64
 		var serials []string
 		for _, value := range values {
 			i := value.Index
@@ -579,7 +580,7 @@ func (h *Handler) createReceipt(w http.ResponseWriter, r *http.Request) {
 					if slices.Contains(serials, serial) {
 						return GoodsReceipt{}, choices.Problem(i, fmt.Sprintf("nomor seri %q ditulis dua kali", serial), fmt.Sprintf("the serial number %q is written twice", serial))
 					}
-					serials = append(serials, serial)
+					products, serials = append(products, value.ID), append(serials, serial)
 					line.SerialNumbers = append(line.SerialNumbers, serial)
 				}
 			}
@@ -592,7 +593,7 @@ func (h *Handler) createReceipt(w http.ResponseWriter, r *http.Request) {
 			input.Lines = append(input.Lines, line)
 		}
 		if h.documentsOf != nil && len(serials) > 0 {
-			known, err := h.documentsOf.KnownSerials(r.Context(), serials)
+			known, err := h.documentsOf.KnownSerials(r.Context(), companyID, products, serials)
 			if err != nil {
 				return GoodsReceipt{}, err
 			}

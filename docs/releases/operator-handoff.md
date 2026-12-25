@@ -36,6 +36,16 @@ JOIN (SELECT 'AR_INVOICE' AS source_type, id, voided_at FROM ar_invoices
 WHERE l.source_type LIKE '%_CANCEL' AND i.voided_at::date > a.end_date;
 ```
 
+## Before lots are relied on
+
+Until migration `000191` lots only grew: nothing that left the stock was taken from them. The
+migration takes the surplus from the lots that expire first, marks what is left as estimated, and
+keeps the old quantities in `inventory_lot_corrections`. The query at its top lists the products
+concerned. Stop the web application and the worker of the earlier release before migrating, or
+receipts add to lots while nothing takes from them. Then count the estimated lots on
+`/inventory/lots`, first those that have expired: the books may have given up goods that are still
+on the shelf.
+
 ## Before payment batches are confirmed
 
 Confirming an exported batch (`POST /finance/treasury/batches/{id}/settle`) booked nothing in

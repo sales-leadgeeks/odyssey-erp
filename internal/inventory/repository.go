@@ -60,8 +60,17 @@ type TxRepository interface {
 	// PostAdjustmentHeader is PostStockTakeHeader for an adjustment.
 	PostAdjustmentHeader(ctx context.Context, posting DocumentPosting) error
 	GetProductTraceability(ctx context.Context, productID int64) (ProductTraceability, error)
-	UpsertLot(ctx context.Context, lot InventoryLot) (InventoryLot, error)
-	CreateSerial(ctx context.Context, productID, warehouseID, lotID int64, serialNumber string) error
+	// LotsToTakeFrom returns the lots with stock in the order in which goods leave.
+	LotsToTakeFrom(ctx context.Context, warehouseID, productID int64, today time.Time) ([]InventoryLot, error)
+	TakeFromLot(ctx context.Context, lotID int64, qty float64) error
+	AddToLot(ctx context.Context, lot InventoryLot) (int64, error)
+	// EstimateLots marks lots that goods may have left from.
+	EstimateLots(ctx context.Context, warehouseID, productID int64) error
+	// LotsThatLeft returns what a movement took from lots and has not come back, and the id of the
+	// movement, 0 when there is none.
+	LotsThatLeft(ctx context.Context, code string, productID int64) ([]lotShare, int64, error)
+	// ReceiveSerial stores a piece that arrives, ErrSerialKnown when it is in stock already.
+	ReceiveSerial(ctx context.Context, productID, warehouseID int64, lotNumber, serialNumber string) error
 
 	// Idempotency
 	InsertIdempotencyKey(ctx context.Context, key, module string) error
@@ -281,15 +290,16 @@ func (r *txRepo) InsertTransaction(ctx context.Context, tx Transaction) (int64, 
 		Note:        tx.Note,
 		PostedAt:    pgtype.Timestamptz{Time: tx.PostedAt, Valid: true},
 		CreatedBy:   pgtype.Int8{Int64: tx.CreatedBy, Valid: tx.CreatedBy != 0},
+		ReturnsTxID: pgtype.Int8{Int64: tx.ReturnsTxID, Valid: tx.ReturnsTxID != 0},
 	})
 }
 
 func (r *txRepo) InsertTransactionLines(ctx context.Context, txID int64, lines []TransactionLine) error {
 	for _, line := range lines {
 		_, err := r.tx.Exec(ctx, `INSERT INTO inventory_tx_lines
-			(tx_id, product_id, qty, unit_cost, src_warehouse_id, dst_warehouse_id, lot_id, serial_id)
-			VALUES ($1,$2,$3,$4,NULLIF($5,0),NULLIF($6,0),NULLIF($7,0),NULLIF($8,0))`,
-			txID, line.ProductID, line.Qty, line.UnitCost, line.SrcWarehouseID, line.DstWarehouseID, line.LotID, line.SerialID)
+			(tx_id, product_id, qty, unit_cost, src_warehouse_id, dst_warehouse_id, lot_id, lot_assumed)
+			VALUES ($1,$2,$3,$4,NULLIF($5,0),NULLIF($6,0),NULLIF($7,0),$8)`,
+			txID, line.ProductID, line.Qty, line.UnitCost, line.SrcWarehouseID, line.DstWarehouseID, line.LotID, line.LotAssumed)
 		if err != nil {
 			return err
 		}
@@ -301,28 +311,6 @@ func (r *txRepo) GetProductTraceability(ctx context.Context, productID int64) (P
 	var trace ProductTraceability
 	err := r.tx.QueryRow(ctx, `SELECT cost_method, track_batch, track_serial FROM products WHERE id = $1`, productID).Scan(&trace.CostMethod, &trace.TrackBatch, &trace.TrackSerial)
 	return trace, err
-}
-
-func (r *txRepo) UpsertLot(ctx context.Context, lot InventoryLot) (InventoryLot, error) {
-	var expiry any
-	if lot.ExpiryDate != nil {
-		expiry = *lot.ExpiryDate
-	}
-	err := r.tx.QueryRow(ctx, `INSERT INTO inventory_lots
-		(product_id, warehouse_id, lot_number, expiry_date, qty_on_hand, unit_cost)
-		VALUES ($1,$2,$3,$4,$5,$6)
-		ON CONFLICT (product_id, warehouse_id, lot_number) DO UPDATE SET
-			qty_on_hand = inventory_lots.qty_on_hand + EXCLUDED.qty_on_hand,
-			expiry_date = COALESCE(EXCLUDED.expiry_date, inventory_lots.expiry_date),
-			unit_cost = EXCLUDED.unit_cost, updated_at = NOW()
-		RETURNING id, qty_on_hand`, lot.ProductID, lot.WarehouseID, lot.LotNumber, expiry, lot.QtyOnHand, lot.UnitCost).Scan(&lot.ID, &lot.QtyOnHand)
-	return lot, err
-}
-
-func (r *txRepo) CreateSerial(ctx context.Context, productID, warehouseID, lotID int64, serialNumber string) error {
-	_, err := r.tx.Exec(ctx, `INSERT INTO inventory_serials (product_id, warehouse_id, lot_id, serial_number)
-		VALUES ($1,$2,NULLIF($3,0),$4)`, productID, warehouseID, lotID, serialNumber)
-	return err
 }
 
 func (r *txRepo) GetBalanceForUpdate(ctx context.Context, warehouseID, productID int64) (Balance, error) {
@@ -503,14 +491,7 @@ func (r *txRepo) GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]
 	}
 	var lines []StockAdjustmentLine
 	for _, row := range rows {
-		lines = append(lines, StockAdjustmentLine{
-			ID:           row.ID,
-			AdjustmentID: row.AdjustmentID,
-			ProductID:    int64(row.ProductID),
-			Qty:          numericToFloat(row.Qty),
-			UnitCost:     optionalFloat(row.UnitCost),
-			Note:         row.Note,
-		})
+		lines = append(lines, adjustmentLine(row))
 	}
 	return lines, nil
 }
@@ -542,15 +523,7 @@ func (r *Repository) GetAdjustment(ctx context.Context, id int64) (StockAdjustme
 	lines, err := r.queries.GetAdjustmentLines(ctx, id)
 	if err == nil {
 		for _, l := range lines {
-			adj.Lines = append(adj.Lines, StockAdjustmentLine{
-				ID:           l.ID,
-				AdjustmentID: l.AdjustmentID,
-				ProductID:    int64(l.ProductID),
-				ProductName:  l.ProductName,
-				Qty:          numericToFloat(l.Qty),
-				UnitCost:     optionalFloat(l.UnitCost),
-				Note:         l.Note,
-			})
+			adj.Lines = append(adj.Lines, adjustmentLine(l))
 		}
 	}
 	return adj, nil
@@ -586,6 +559,8 @@ func (r *Repository) InsertAdjustmentLine(ctx context.Context, input AdjustmentL
 		Qty:          floatToNumeric(input.Qty),
 		UnitCost:     optionalNumeric(input.UnitCost),
 		Note:         input.Note,
+		LotNumber:    input.LotNumber,
+		ExpiryDate:   dateOf(input.ExpiryDate),
 	}))
 }
 
@@ -602,17 +577,23 @@ func (r *Repository) GetAdjustmentLines(ctx context.Context, adjustmentID int64)
 	}
 	var res []StockAdjustmentLine
 	for _, l := range rows {
-		res = append(res, StockAdjustmentLine{
-			ID:           l.ID,
-			AdjustmentID: l.AdjustmentID,
-			ProductID:    int64(l.ProductID),
-			ProductName:  l.ProductName,
-			Qty:          numericToFloat(l.Qty),
-			UnitCost:     optionalFloat(l.UnitCost),
-			Note:         l.Note,
-		})
+		res = append(res, adjustmentLine(l))
 	}
 	return res, nil
+}
+
+func adjustmentLine(row sqlc.GetAdjustmentLinesRow) StockAdjustmentLine {
+	return StockAdjustmentLine{
+		ID:           row.ID,
+		AdjustmentID: row.AdjustmentID,
+		ProductID:    int64(row.ProductID),
+		ProductName:  row.ProductName,
+		Qty:          numericToFloat(row.Qty),
+		UnitCost:     optionalFloat(row.UnitCost),
+		Note:         row.Note,
+		LotNumber:    row.LotNumber,
+		ExpiryDate:   timeOf(row.ExpiryDate),
+	}
 }
 
 func (r *Repository) GetInboundHistory(ctx context.Context, productID int64, warehouseID int64) ([]InboundHistoryRow, error) {

@@ -32,6 +32,7 @@ type Transaction struct {
 	Note        string
 	PostedAt    time.Time
 	CreatedBy   int64
+	ReturnsTxID int64 // the movement whose goods come back
 	CreatedAt   time.Time
 }
 
@@ -45,7 +46,7 @@ type TransactionLine struct {
 	SrcWarehouseID int64
 	DstWarehouseID int64
 	LotID          int64
-	SerialID       int64
+	LotAssumed     bool // nobody said which lot it was
 }
 
 // Balance summarises stock in warehouse per product.
@@ -92,6 +93,10 @@ type AdjustmentInput struct {
 	// CostOf is the code of the movement whose goods come back: they return at
 	// the cost at which they left.
 	CostOf string
+	// LotNumber is the lot that somebody named, empty when nobody did. Goods
+	// that are added to a lot new to the warehouse open it with ExpiryDate.
+	LotNumber  string
+	ExpiryDate *time.Time
 	// SkipHoldCheck is set only by PostStockTake; a stock take records what is
 	// physically there and must not be blocked by a hold.
 	SkipHoldCheck bool
@@ -104,6 +109,7 @@ type TransferInput struct {
 	Qty          float64
 	SrcWarehouse int64
 	DstWarehouse int64
+	LotNumber    string // that somebody named
 	Note         string
 	ActorID      int64
 	RefModule    string
@@ -140,8 +146,10 @@ type InventoryLot struct {
 	WarehouseID int64
 	LotNumber   string
 	ExpiryDate  *time.Time
+	ReceivedAt  time.Time
 	QtyOnHand   float64
 	UnitCost    float64
+	Estimated   bool // nobody has counted it since goods left that nobody named the lot of
 }
 
 // StockCardFilter filters card entries.
@@ -189,6 +197,8 @@ type StockAdjustmentLine struct {
 	Qty          float64
 	UnitCost     *float64 // nil: the average cost
 	Note         string
+	LotNumber    string
+	ExpiryDate   *time.Time
 }
 
 // StockTakeStatus defines the state of a stock take session.
@@ -313,6 +323,8 @@ type AdjustmentLineInsert struct {
 	Qty          float64
 	UnitCost     *float64
 	Note         string
+	LotNumber    string
+	ExpiryDate   *time.Time
 }
 
 type StockBalanceQuery struct {

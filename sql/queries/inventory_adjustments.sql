@@ -22,8 +22,8 @@ ORDER BY adj.created_at DESC;
 
 -- name: InsertAdjustmentLine :execrows
 -- Waits for a posting under way, and adds nothing once it has gone through.
-INSERT INTO inventory_adjustment_lines (adjustment_id, product_id, qty, note, unit_cost)
-SELECT a.id, @product_id, @qty, @note, sqlc.narg(unit_cost)
+INSERT INTO inventory_adjustment_lines (adjustment_id, product_id, qty, note, unit_cost, lot_number, expiry_date)
+SELECT a.id, @product_id, @qty, @note, sqlc.narg(unit_cost), @lot_number, sqlc.narg(expiry_date)
 FROM inventory_adjustments a WHERE a.id = @adjustment_id AND a.status = 'DRAFT'
 FOR SHARE;
 

@@ -246,7 +246,12 @@ func (e *ProductionExecutor) Complete(ctx context.Context, input CompletionInput
 		}
 	}
 
+	lot, err := lotNumber(ctx, tx, input.ProducedLotID, order.ProductID)
+	if err != nil {
+		return WorkOrder{}, err
+	}
 	if _, err := e.stock.PostAdjustmentTx(ctx, tx, inventory.AdjustmentInput{
+		LotNumber:       lot,
 		Code:            fmt.Sprintf("MRP-RECEIPT-%d-%d", order.ID, eventID),
 		WarehouseID:     order.WarehouseID,
 		ProductID:       order.ProductID,
@@ -283,6 +288,19 @@ func (e *ProductionExecutor) Complete(ctx context.Context, input CompletionInput
 		return WorkOrder{}, err
 	}
 	return order, nil
+}
+
+// lotNumber is the number of a lot that somebody named, which has to be one of the product.
+func lotNumber(ctx context.Context, tx pgx.Tx, lotID, productID int64) (string, error) {
+	if lotID == 0 {
+		return "", nil
+	}
+	var number string
+	err := tx.QueryRow(ctx, `SELECT lot_number FROM inventory_lots WHERE id=$1 AND product_id=$2`, lotID, productID).Scan(&number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("%w: the lot is not one of the product", ErrInvalidState)
+	}
+	return number, err
 }
 
 func materialQuantity(completedQty, quantityPerUnit, bomScrapPct, lineScrapPct float64) float64 {
@@ -350,7 +368,11 @@ func (e *ProductionExecutor) MoveMaterial(ctx context.Context, in MaterialMoveme
 	if err != nil {
 		return err
 	}
-	out, _, err := e.stock.PostTransferTx(ctx, tx, inventory.TransferInput{Code: fmt.Sprintf("MRP-%s-%d", typ, movementID), ProductID: in.ProductID, Qty: in.Quantity, SrcWarehouse: source, DstWarehouse: destination, Note: "MRP material " + strings.ToLower(typ), ActorID: in.ActorID, RefModule: "MRP", RefID: fmt.Sprintf("%d", in.WorkOrderID)})
+	lot, err := lotNumber(ctx, tx, in.LotID, in.ProductID)
+	if err != nil {
+		return err
+	}
+	out, _, err := e.stock.PostTransferTx(ctx, tx, inventory.TransferInput{LotNumber: lot, Code: fmt.Sprintf("MRP-%s-%d", typ, movementID), ProductID: in.ProductID, Qty: in.Quantity, SrcWarehouse: source, DstWarehouse: destination, Note: "MRP material " + strings.ToLower(typ), ActorID: in.ActorID, RefModule: "MRP", RefID: fmt.Sprintf("%d", in.WorkOrderID)})
 	if err != nil {
 		return err
 	}

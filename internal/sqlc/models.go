@@ -3247,6 +3247,8 @@ type InventoryAdjustmentLine struct {
 	Qty          pgtype.Numeric `json:"qty"`
 	Note         string         `json:"note"`
 	UnitCost     pgtype.Numeric `json:"unit_cost"`
+	LotNumber    string         `json:"lot_number"`
+	ExpiryDate   pgtype.Date    `json:"expiry_date"`
 }
 
 type InventoryBalance struct {
@@ -3285,6 +3287,14 @@ type InventoryLot struct {
 	UnitCost    pgtype.Numeric     `json:"unit_cost"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	Estimated   bool               `json:"estimated"`
+}
+
+type InventoryLotCorrection struct {
+	LotID     int64              `json:"lot_id"`
+	QtyBefore pgtype.Numeric     `json:"qty_before"`
+	QtyAfter  pgtype.Numeric     `json:"qty_after"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type InventorySerial struct {
@@ -3297,6 +3307,8 @@ type InventorySerial struct {
 	ReceivedAt   pgtype.Timestamptz `json:"received_at"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	LeftTxID     pgtype.Int8        `json:"left_tx_id"`
+	Note         string             `json:"note"`
 }
 
 type InventoryStockTake struct {
@@ -3336,6 +3348,7 @@ type InventoryTx struct {
 	CreatedBy   pgtype.Int8        `json:"created_by"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	CompanyID   pgtype.Int8        `json:"company_id"`
+	ReturnsTxID pgtype.Int8        `json:"returns_tx_id"`
 }
 
 type InventoryTxLine struct {
@@ -3349,6 +3362,7 @@ type InventoryTxLine struct {
 	DstWarehouseID pgtype.Int8    `json:"dst_warehouse_id"`
 	LotID          pgtype.Int8    `json:"lot_id"`
 	SerialID       pgtype.Int8    `json:"serial_id"`
+	LotAssumed     bool           `json:"lot_assumed"`
 }
 
 type JournalEntry struct {

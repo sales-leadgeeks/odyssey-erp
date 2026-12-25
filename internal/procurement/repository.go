@@ -963,6 +963,7 @@ func (r *Repository) GetGoodsReturnGRN(ctx context.Context, id int64) (GoodsRetu
 			QuantityReturned: numericToFloat(l.QuantityReturned),
 			UnitCost:         numericToFloat(l.UnitCost),
 			LineOrder:        int(l.LineOrder),
+			LotNumber:        l.LotNumber,
 			CreatedAt:        safeTime(l.CreatedAt),
 			UpdatedAt:        safeTime(l.UpdatedAt),
 		}

@@ -28,6 +28,7 @@ type Handler struct {
 	rbac      rbac.Middleware
 	pool      *pgxpool.Pool
 	reorder   func(ctx context.Context, companyID, actorID int64) (int, error)
+	lots      *Repository // nil: the page of lots is not served
 }
 
 // NewHandler constructs inventory handler.
@@ -91,6 +92,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Use(h.rbac.RequireAny("inventory.view"))
 		r.Get("/stock-card", h.handleStockCard)
 		r.Get("/dashboard", h.handleDashboard)
+		if h.lots != nil {
+			r.Get("/lots", h.showLots)
+		}
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAll("inventory.edit"))
@@ -111,6 +115,10 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(stockTake).Post("/stock-takes/{id}/lines", h.handleAddStockTakeLine)
 		r.With(stockTake).Post("/stock-takes/{id}/post", h.handlePostStockTake)
 		r.Get("/valuation", h.handleValuation)
+		if h.lots != nil {
+			r.Post("/lots/{id}/count", h.countLot)
+			r.Post("/lots/serials", h.changeSerials)
+		}
 	})
 }
 
@@ -153,6 +161,7 @@ type transferForm struct {
 	DstWarehouse int64
 	ProductID    int64
 	Qty          float64
+	LotNumber    string
 	Note         string
 	Code         string
 }
@@ -316,13 +325,17 @@ func (h *Handler) handleAddAdjustmentLine(w http.ResponseWriter, r *http.Request
 	unitCost, costErr := submittedCost(r)
 
 	sess := shared.SessionFromContext(r.Context())
-	err := errors.Join(costErr, h.usable(r, productID))
+	expiry, expiryErr := expiryDate(r)
+	err := errors.Join(costErr, expiryErr, h.usable(r, productID))
 	if err == nil {
 		err = h.service.AddAdjustmentLine(r.Context(), id, AddAdjustmentLineInput{
 			ProductID: productID,
 			Qty:       qty,
 			UnitCost:  unitCost,
 			Note:      r.PostFormValue("note"),
+
+			LotNumber:  strings.TrimSpace(r.PostFormValue("lot_number")),
+			ExpiryDate: expiry,
 		})
 	}
 	if err != nil {
@@ -395,12 +408,18 @@ func (h *Handler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(errors) == 0 {
+		if err := h.service.CheckLot(r.Context(), form.SrcWarehouse, form.ProductID, form.LotNumber, form.Qty); err != nil {
+			errors["general"] = shared.UserSafeMessage(err)
+		}
+	}
+	if len(errors) == 0 {
 		_, _, err := h.service.PostTransfer(r.Context(), TransferInput{
 			Code:         form.Code,
 			ProductID:    form.ProductID,
 			Qty:          form.Qty,
 			SrcWarehouse: form.SrcWarehouse,
 			DstWarehouse: form.DstWarehouse,
+			LotNumber:    form.LotNumber,
 			Note:         form.Note,
 			ActorID:      currentUserID(sess),
 			RefModule:    "INVENTORY",
@@ -454,7 +473,7 @@ func (h *Handler) renderTransfer(w http.ResponseWriter, r *http.Request, form tr
 
 func parseTransferForm(r *http.Request) (transferForm, map[string]string) {
 	errors := make(map[string]string)
-	form := transferForm{Note: r.PostFormValue("note"), Code: r.PostFormValue("code")}
+	form := transferForm{LotNumber: strings.TrimSpace(r.PostFormValue("lot_number")), Note: r.PostFormValue("note"), Code: r.PostFormValue("code")}
 	if src, err := strconv.ParseInt(r.PostFormValue("src_warehouse"), 10, 64); err == nil {
 		form.SrcWarehouse = src
 	} else {
@@ -621,6 +640,7 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.render(w, r, "pages/inventory/dashboard.html", map[string]any{
+		"Lots":   h.lots != nil,
 		"Alerts": alerts,
 	}, http.StatusOK)
 }

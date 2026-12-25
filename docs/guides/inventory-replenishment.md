@@ -20,8 +20,40 @@ enter one comma-separated serial number per received unit. Posting validates
 these requirements and writes the lot/serial record together with the inbound
 inventory movement.
 
-Duplicate serial numbers are rejected by the database. A failed posting leaves
-the GRN unposted; correct the receipt data and retry it.
+A serial number belongs to a product: two products may use the same one. A piece
+that is in stock cannot be received again; one that left can come back, to the
+company that had it. A failed posting leaves the GRN unposted; correct the
+receipt data and retry it.
+
+## Lots
+
+Every movement of a product that has lots takes from them or adds to them:
+
+- **Goods that leave** are taken from the lot that somebody named: on a stock
+  adjustment, a stock transfer, an issue to production, or by returning a
+  receipt line to its supplier. If nobody named one, the system assumes stock
+  without a lot first, then the unexpired lot that expires first, then expired
+  lots, and lots on quality hold last. Such lines are marked as assumed, and the
+  lots as estimated.
+- **Goods that come back** return to the lots that they left from, at the cost
+  at which they left.
+- **Transfers** take the lots along, with their expiry dates.
+- **Lots never stop a movement** and never change its cost. Whoever holds the goods is right,
+  and the books may be wrong. A form that names a lot is refused if the lot holds less.
+
+`/inventory/lots` (inventory dashboard → Lots and serial numbers; not in
+`v0.10-core`) shows lots by expiry date, stock that is in no lot, and for each
+product where a lot came from and went, in all warehouses. Count an estimated
+lot and enter what is there; that corrects the lot and its expiry date, not the
+stock. All lots together cannot hold more than the stock. To write off expired
+goods, name their lot on a stock adjustment.
+
+## Serial numbers
+
+The system does not guess which piece left. The same page shows where there are
+more serial numbers than pieces. Choose the pieces and say what happened: they
+left with a movement (never more than it took), were used, broken or lost, with
+a note, or are in a warehouse.
 
 ## Replenishment workflow
 

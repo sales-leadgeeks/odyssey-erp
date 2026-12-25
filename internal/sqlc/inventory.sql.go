@@ -214,9 +214,9 @@ func (q *Queries) InsertCardEntry(ctx context.Context, arg InsertCardEntryParams
 
 const insertTransaction = `-- name: InsertTransaction :one
 INSERT INTO inventory_tx (
-    code, tx_type, warehouse_id, ref_module, ref_id, note, posted_at, created_by, created_at, company_id
+    code, tx_type, warehouse_id, ref_module, ref_id, note, posted_at, created_by, returns_tx_id, created_at, company_id
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, NOW(),
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(),
     (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $3)
 ) RETURNING id
 `
@@ -230,6 +230,7 @@ type InsertTransactionParams struct {
 	Note        string             `json:"note"`
 	PostedAt    pgtype.Timestamptz `json:"posted_at"`
 	CreatedBy   pgtype.Int8        `json:"created_by"`
+	ReturnsTxID pgtype.Int8        `json:"returns_tx_id"`
 }
 
 func (q *Queries) InsertTransaction(ctx context.Context, arg InsertTransactionParams) (int64, error) {
@@ -242,39 +243,11 @@ func (q *Queries) InsertTransaction(ctx context.Context, arg InsertTransactionPa
 		arg.Note,
 		arg.PostedAt,
 		arg.CreatedBy,
+		arg.ReturnsTxID,
 	)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
-}
-
-const insertTransactionLine = `-- name: InsertTransactionLine :exec
-INSERT INTO inventory_tx_lines (
-    tx_id, product_id, qty, unit_cost, src_warehouse_id, dst_warehouse_id
-) VALUES (
-    $1, $2, $3, $4, $5, $6
-)
-`
-
-type InsertTransactionLineParams struct {
-	TxID           int64          `json:"tx_id"`
-	ProductID      int64          `json:"product_id"`
-	Qty            pgtype.Numeric `json:"qty"`
-	UnitCost       pgtype.Numeric `json:"unit_cost"`
-	SrcWarehouseID pgtype.Int8    `json:"src_warehouse_id"`
-	DstWarehouseID pgtype.Int8    `json:"dst_warehouse_id"`
-}
-
-func (q *Queries) InsertTransactionLine(ctx context.Context, arg InsertTransactionLineParams) error {
-	_, err := q.db.Exec(ctx, insertTransactionLine,
-		arg.TxID,
-		arg.ProductID,
-		arg.Qty,
-		arg.UnitCost,
-		arg.SrcWarehouseID,
-		arg.DstWarehouseID,
-	)
-	return err
 }
 
 const movementCost = `-- name: MovementCost :one
