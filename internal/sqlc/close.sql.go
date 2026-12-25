@@ -621,7 +621,7 @@ SELECT 1
 FROM accounting_periods
 WHERE company_id = $1
   AND daterange(start_date, end_date, '[]') && daterange($2, $3, '[]')
-  AND NOT (metadata ? 'copied_from' AND (start_date, end_date) <> ($2, $3))
+  AND NOT (metadata ?| ARRAY['copied_from', 'shared_from', 'run_of'] AND (start_date, end_date) <> ($2, $3))
 LIMIT 1
 `
 
@@ -631,7 +631,7 @@ type PeriodRangeConflictParams struct {
 	Daterange_2 pgtype.Date `json:"daterange_2"`
 }
 
-// A month that the company only has because another one closed it (000200) is not of its calendar.
+// A month that the company only has from migration 000200 may have other dates than its calendar.
 func (q *Queries) PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error) {
 	row := q.db.QueryRow(ctx, periodRangeConflict, arg.CompanyID, arg.Daterange, arg.Daterange_2)
 	var column_1 int32

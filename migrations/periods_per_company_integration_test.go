@@ -112,11 +112,13 @@ func TestTwoCalendarsGoOnAfterTheUpgrade(t *testing.T) {
 		return id(`INSERT INTO companies(code,name) VALUES($1,'x') RETURNING id`, code)
 	}
 	calendar, fiscal, none := company("CAL200A"), company("CAL200B"), company("CAL200C")
-	month := func(company int64, code, from, to, ledger, state string) {
+	month := func(company any, code, from, to, ledger, state string) {
 		t.Helper()
 		period := id(`INSERT INTO periods(code,start_date,end_date,status) VALUES($1,$2,$3,$4::period_status) RETURNING id`, code, from, to, ledger)
 		id(`INSERT INTO accounting_periods(period_id,company_id,name,start_date,end_date,status) VALUES($1,$2,$3,$4,$5,$6::accounting_period_status) RETURNING id`, period, company, code, from, to, state)
 	}
+	month(nil, "C200-01", "2072-01-01", "2072-01-31", "LOCKED", "HARD_CLOSED")
+	month(fiscal, "F200-02", "2072-01-26", "2072-02-25", "OPEN", "OPEN")
 	month(calendar, "C200-02", "2072-02-01", "2072-02-29", "LOCKED", "HARD_CLOSED")
 	month(calendar, "C200-03", "2072-03-01", "2072-03-31", "LOCKED", "HARD_CLOSED")
 	month(calendar, "C200-04", "2072-04-01", "2072-04-30", "OPEN", "OPEN")
@@ -129,6 +131,8 @@ func TestTwoCalendarsGoOnAfterTheUpgrade(t *testing.T) {
 		require.NoError(t, tx.QueryRow(ctx, `SELECT code||' '||ledger_period_status(id,ARRAY[$1::bigint]) FROM periods WHERE id=ledger_period_of($1,$2::date)`, company, day).Scan(&v))
 		return v
 	}
+	require.Equal(t, "F200-02 OPEN", at(fiscal, "2072-01-28"), "its own month, not the one that belonged to nobody")
+	require.Equal(t, "C200-01 LOCKED", at(calendar, "2072-01-28"))
 	require.Equal(t, "F200-03 OPEN", at(fiscal, "2072-02-28"))
 	require.Equal(t, "F200-04 OPEN", at(fiscal, "2072-04-10"))
 	require.Equal(t, "C200-03 LOCKED", at(calendar, "2072-03-28"))

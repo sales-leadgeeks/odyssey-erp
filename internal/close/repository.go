@@ -176,7 +176,7 @@ func (r *Repository) InsertPeriod(ctx context.Context, tx pgx.Tx, in CreatePerio
 		UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
 	})
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.ConstraintName == "uq_accounting_periods_book" {
+	if errors.As(err, &pgErr) && (pgErr.ConstraintName == "uq_accounting_periods_book" || pgErr.ConstraintName == "uq_accounting_period_name") {
 		return Period{}, ErrPeriodOverlap // somebody pressed the button twice
 	}
 	if err != nil {

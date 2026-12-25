@@ -3072,6 +3072,9 @@ type HrExpenseClaim struct {
 	Posting           int32              `json:"posting"`
 	PayableAccountID  pgtype.Int8        `json:"payable_account_id"`
 	PaymentID         pgtype.Int8        `json:"payment_id"`
+	SettledOn         pgtype.Date        `json:"settled_on"`
+	SettledBy         pgtype.Int8        `json:"settled_by"`
+	SettledNote       pgtype.Text        `json:"settled_note"`
 }
 
 type HrHoliday struct {

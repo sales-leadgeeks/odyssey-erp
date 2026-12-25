@@ -36,12 +36,12 @@ CREATE FUNCTION ledger_period_status(p_period bigint, p_companies bigint[]) RETU
 $$;
 
 CREATE FUNCTION ledger_period_of(p_company bigint, p_day date) RETURNS bigint LANGUAGE sql STABLE AS $$
-    -- The month of a day for a company: the one that it keeps, before one that it only has because another
-    -- company closed it (copied_from below), or else that of the others. Of those, one whose dates do not
+    -- The month of a day for a company: the one that it keeps, before one that it only has from this
+    -- migration (see below), or else that of the others. Of those, one whose dates do not
     -- run into a month of the company, where they would be as closed as that is.
     SELECT p.id FROM periods p LEFT JOIN accounting_periods a ON a.period_id = p.id AND a.company_id = p_company
     WHERE p_day BETWEEN p.start_date AND p.end_date
-    ORDER BY a.id IS NULL, COALESCE(a.metadata ? 'copied_from', FALSE),
+    ORDER BY a.id IS NULL, COALESCE(a.metadata ?| ARRAY['copied_from', 'shared_from', 'run_of'], FALSE),
         a.id IS NULL AND EXISTS (SELECT 1 FROM accounting_periods m WHERE m.company_id = p_company AND m.start_date <= p.end_date AND m.end_date >= p.start_date),
         p.start_date, p.id LIMIT 1
 $$;
@@ -53,6 +53,8 @@ $$;
 
 ALTER TABLE accounting_periods DROP CONSTRAINT accounting_periods_period_id_key;
 
+-- Rows that a company did not make itself carry where they come from: copied_from another company that has
+-- closed the month, shared_from a row without a company, or run_of a close run.
 INSERT INTO accounting_periods (period_id, company_id, name, start_date, end_date, status, soft_closed_by, soft_closed_at, closed_by, closed_at, metadata, created_at)
 SELECT a.period_id, c.id,
     a.name || CASE WHEN EXISTS (SELECT 1 FROM accounting_periods o WHERE o.id <> a.id AND o.name = a.name

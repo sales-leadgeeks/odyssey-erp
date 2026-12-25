@@ -197,6 +197,17 @@ func TestInvoicesSettleWhatIsLeft(t *testing.T) {
 	invoice(later, 30)
 	require.Equal(t, "0 30", did())
 
+	credited := order()
+	receive(credited, 3, false)
+	receive(credited, 7, true)
+	invoice(credited, 30)
+	require.Equal(t, "21 9", did())
+	wrong := invoice(credited, 70)
+	require.Equal(t, "49 21", did())
+	credit(credited, wrong, 70)
+	invoice(credited, 70)
+	require.Equal(t, "49 21", did(), "what was credited is there to be billed again")
+
 	halves := order()
 	receive(halves, 5, false)
 	receive(halves, 5, true)

@@ -129,12 +129,12 @@ UPDATE periods SET updated_at = NOW()
 WHERE id = (SELECT period_id FROM accounting_periods WHERE accounting_periods.id = $1);
 
 -- name: PeriodRangeConflict :one
--- A month that the company only has because another one closed it (000200) is not of its calendar.
+-- A month that the company only has from migration 000200 may have other dates than its calendar.
 SELECT 1
 FROM accounting_periods
 WHERE company_id = $1
   AND daterange(start_date, end_date, '[]') && daterange($2, $3, '[]')
-  AND NOT (metadata ? 'copied_from' AND (start_date, end_date) <> ($2, $3))
+  AND NOT (metadata ?| ARRAY['copied_from', 'shared_from', 'run_of'] AND (start_date, end_date) <> ($2, $3))
 LIMIT 1;
 
 -- name: PeriodHasActiveRun :one

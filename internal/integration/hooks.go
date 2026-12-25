@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -497,49 +498,79 @@ func (h *Hooks) goods(ctx context.Context, tx pgx.Tx, invoiceID, grnID, poID int
 	if err != nil {
 		return nil, err
 	}
-	before, err := invoicedBefore(ctx, tx, poID, invoiceID)
+	settled, taken, err := h.invoicedBefore(ctx, tx, poID, invoiceID, received)
 	if err != nil {
 		return nil, err
 	}
-	if left, leftOut := max(booked-before[received], 0), max(unbooked-before[stock], 0); left+leftOut >= 0.01 {
+	if left, leftOut := max(booked-settled, 0), max(unbooked-taken, 0); left+leftOut >= 0.01 {
 		booked, unbooked = left, leftOut
 	}
 	part := round2(amount * booked / (booked + unbooked))
 	return divided(share{received, part}, share{stock, round2(amount - part)}), nil
 }
 
-// invoicedBefore is what the other posted invoices of an order have taken from each account.
-func invoicedBefore(ctx context.Context, tx pgx.Tx, orderID, invoiceID int64) (map[int64]float64, error) {
+// invoicedBefore is what the other posted invoices of an order have settled of the receipts with a journal,
+// and what they have taken to stock, less the debit notes that gave it back. A note for returned goods does
+// not: the return has an entry of its own.
+func (h *Hooks) invoicedBefore(ctx context.Context, tx pgx.Tx, orderID, invoiceID, received int64) (settled, taken float64, err error) {
 	// Two of them at the same moment would both take the same goods.
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM pos WHERE id=$1 FOR NO KEY UPDATE`, orderID); err != nil {
-		return nil, err
+		return 0, 0, err
 	}
-	rows, err := tx.Query(ctx, `SELECT id FROM ap_invoices WHERE (po_id=$1 OR grn_id IN (SELECT id FROM grns WHERE po_id=$1)) AND id<>$2 AND status IN ('POSTED','PAID')`, orderID, invoiceID)
+	rows, err := tx.Query(ctx, `SELECT i.id,n.id FROM (SELECT id FROM ap_invoices WHERE po_id=$1 UNION SELECT a.id FROM ap_invoices a JOIN grns g ON g.id=a.grn_id WHERE g.po_id=$1) o
+		JOIN ap_invoices i ON i.id=o.id AND i.id<>$2 AND i.status IN ('POSTED','PAID') LEFT JOIN ap_debit_notes n ON n.ap_invoice_id=i.id AND n.goods_return_grn_id IS NULL AND n.status<>'VOID'`, orderID, invoiceID)
 	if err != nil {
-		return nil, err
+		return 0, 0, err
 	}
-	invoices, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil || len(invoices) == 0 {
-		return nil, err
+	var invoices, notes []uuid.UUID
+	var invoice int64
+	var note *int64
+	if _, err := pgx.ForEachRow(rows, []any{&invoice, &note}, func() error {
+		if source := apInvoiceDocument(invoice, "").sourceID(); !slices.Contains(invoices, source) {
+			invoices = append(invoices, source)
+		}
+		if note != nil {
+			notes = append(notes, debitNoteSource(*note))
+		}
+		return nil
+	}); err != nil || len(invoices) == 0 {
+		return 0, 0, err
 	}
-	return debitsOf(ctx, tx, invoices...)
+	for _, documents := range []struct {
+		module, stock string
+		sources       []uuid.UUID
+	}{{"PROCUREMENT.AP_INVOICE", "ap.invoice.inventory", invoices}, {"PROCUREMENT.AP_DEBIT_NOTE", "ap.debit_note.inventory", notes}} {
+		stock, err := h.resolveAccount(ctx, "AP", documents.stock)
+		if err != nil && !errors.Is(err, shared.ErrMappingNotFound) {
+			return 0, 0, err
+		}
+		moved, err := movedBy(ctx, tx, documents.module, documents.sources...)
+		if err != nil {
+			return 0, 0, err
+		}
+		settled, taken = settled+moved[received], taken+moved[stock]
+	}
+	return settled, taken, nil
 }
 
-// debitsOf is what the journals of invoices of suppliers have debited, by account.
-func debitsOf(ctx context.Context, tx pgx.Tx, invoices ...int64) (map[int64]float64, error) {
-	sources := make([]uuid.UUID, len(invoices))
-	for i, id := range invoices {
-		sources[i] = apInvoiceDocument(id, "").sourceID()
+// movedBy is by how much the journals of documents have moved each account.
+func movedBy(ctx context.Context, tx pgx.Tx, module string, sources ...uuid.UUID) (map[int64]float64, error) {
+	if len(sources) == 0 {
+		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `SELECT l.account_id,SUM(l.debit)::float8 FROM source_links s JOIN journal_lines l ON l.je_id=s.je_id AND l.debit>0 WHERE s.module='PROCUREMENT.AP_INVOICE' AND s.ref_id=ANY($1) GROUP BY 1 ORDER BY 1`, sources)
+	rows, err := tx.Query(ctx, `SELECT l.account_id,SUM(l.debit-l.credit)::float8 FROM source_links s JOIN journal_lines l ON l.je_id=s.je_id WHERE s.module=$1 AND s.ref_id=ANY($2) GROUP BY 1 ORDER BY 1`, module, sources)
 	if err != nil {
 		return nil, err
 	}
-	debits := map[int64]float64{}
+	moved := map[int64]float64{}
 	var account int64
 	var amount float64
-	_, err = pgx.ForEachRow(rows, []any{&account, &amount}, func() error { debits[account] = amount; return nil })
-	return debits, err
+	_, err = pgx.ForEachRow(rows, []any{&account, &amount}, func() error { moved[account] = amount; return nil })
+	return moved, err
+}
+
+func debitNoteSource(id int64) uuid.UUID {
+	return uuid.NewSHA1(uuid.Nil, fmt.Appendf(nil, "APDN:%d", id))
 }
 
 // asInvoiced divides a debit note like the journal of its invoice, whatever has arrived since. Without
@@ -548,7 +579,8 @@ func (h *Hooks) asInvoiced(ctx context.Context, tx pgx.Tx, invoiceID int64, amou
 	if invoiceID == 0 {
 		return nil, nil
 	}
-	debits, err := debitsOf(ctx, tx, invoiceID)
+	debits, err := movedBy(ctx, tx, "PROCUREMENT.AP_INVOICE", apInvoiceDocument(invoiceID, "").sourceID())
+	maps.DeleteFunc(debits, func(_ int64, amount float64) bool { return amount <= 0 }) // what is owed for it
 	if err != nil || len(debits) == 0 {
 		return nil, err
 	}
@@ -751,7 +783,7 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procur
 		lines = append(lines, journals.PostingLineInput{AccountID: input, Credit: tax})
 	}
 	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.AP_DEBIT_NOTE",
-		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("APDN:%d", evt.ID))), Memo: fmt.Sprintf("AP Debit Note %s", evt.Number), PostedBy: evt.PostedBy, Lines: lines})
+		SourceID: debitNoteSource(evt.ID), Memo: fmt.Sprintf("AP Debit Note %s", evt.Number), PostedBy: evt.PostedBy, Lines: lines})
 }
 
 // HandleInventoryAdjustmentPosted posts the accounting entry of a stock
