@@ -335,7 +335,7 @@ type Querier interface {
 	GetBankConnection(ctx context.Context, id int64) (BankConnection, error)
 	GetBankConnectionAccount(ctx context.Context, arg GetBankConnectionAccountParams) (BankConnectionAccount, error)
 	GetBankFeedEvent(ctx context.Context, id int64) (BankFeedEvent, error)
-	GetBankStatement(ctx context.Context, arg GetBankStatementParams) (BankStatement, error)
+	GetBankStatement(ctx context.Context, arg GetBankStatementParams) (GetBankStatementRow, error)
 	GetBankStatementLine(ctx context.Context, id int64) (BankStatementLine, error)
 	GetBoardPack(ctx context.Context, id int64) (GetBoardPackRow, error)
 	// =============================================================================
@@ -760,7 +760,7 @@ type Querier interface {
 	ListBankConnectionAccounts(ctx context.Context, connectionID int64) ([]BankConnectionAccount, error)
 	ListBankConnections(ctx context.Context, companyID int64) ([]BankConnection, error)
 	ListBankStatementLines(ctx context.Context, statementID int64) ([]BankStatementLine, error)
-	ListBankStatements(ctx context.Context, arg ListBankStatementsParams) ([]BankStatement, error)
+	ListBankStatements(ctx context.Context, arg ListBankStatementsParams) ([]ListBankStatementsRow, error)
 	ListBoardPacks(ctx context.Context, arg ListBoardPacksParams) ([]ListBoardPacksRow, error)
 	ListBudgetsByPeriod(ctx context.Context, arg ListBudgetsByPeriodParams) ([]AccountingBudget, error)
 	// Every filter is nullable: NULL means "any".

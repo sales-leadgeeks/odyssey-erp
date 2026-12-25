@@ -187,7 +187,7 @@ func TestFixedAssetsTemplateRenders(t *testing.T) {
 		{ID: 3, Number: "FA-3", Name: "Old", Category: "Equipment", AcquisitionCost: 10, AccumulatedDep: 5, Status: "DISPOSED"},
 	}
 	w := httptest.NewRecorder()
-	data := view.TemplateData{Title: "Fixed assets", Data: map[string]any{"Assets": list}}
+	data := view.TemplateData{Title: "Fixed assets", Data: map[string]any{"Currency": "IDR", "Assets": list}}
 	if err := engine.Render(w, "pages/finance/fixed_assets.html", data); err != nil {
 		t.Fatalf("render: %v", err)
 	}

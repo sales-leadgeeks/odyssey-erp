@@ -154,7 +154,7 @@ func (q *Queries) FindUnpaidARInvoicesForMatching(ctx context.Context, arg FindU
 }
 
 const getBankStatement = `-- name: GetBankStatement :one
-SELECT st.id, st.bank_account_id, st.statement_date, st.starting_balance, st.ending_balance, st.status, st.imported_at, st.created_at, st.updated_at FROM bank_statements st JOIN bank_accounts a ON a.id = st.bank_account_id
+SELECT st.id, st.bank_account_id, st.statement_date, st.starting_balance, st.ending_balance, st.status, st.imported_at, st.created_at, st.updated_at, a.currency FROM bank_statements st JOIN bank_accounts a ON a.id = st.bank_account_id
 WHERE st.id = $1 AND a.company_id = $2
 `
 
@@ -163,19 +163,25 @@ type GetBankStatementParams struct {
 	CompanyID int64 `json:"company_id"`
 }
 
-func (q *Queries) GetBankStatement(ctx context.Context, arg GetBankStatementParams) (BankStatement, error) {
+type GetBankStatementRow struct {
+	BankStatement BankStatement `json:"bank_statement"`
+	Currency      string        `json:"currency"`
+}
+
+func (q *Queries) GetBankStatement(ctx context.Context, arg GetBankStatementParams) (GetBankStatementRow, error) {
 	row := q.db.QueryRow(ctx, getBankStatement, arg.ID, arg.CompanyID)
-	var i BankStatement
+	var i GetBankStatementRow
 	err := row.Scan(
-		&i.ID,
-		&i.BankAccountID,
-		&i.StatementDate,
-		&i.StartingBalance,
-		&i.EndingBalance,
-		&i.Status,
-		&i.ImportedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
+		&i.BankStatement.ID,
+		&i.BankStatement.BankAccountID,
+		&i.BankStatement.StatementDate,
+		&i.BankStatement.StartingBalance,
+		&i.BankStatement.EndingBalance,
+		&i.BankStatement.Status,
+		&i.BankStatement.ImportedAt,
+		&i.BankStatement.CreatedAt,
+		&i.BankStatement.UpdatedAt,
+		&i.Currency,
 	)
 	return i, err
 }
@@ -242,9 +248,9 @@ func (q *Queries) ListBankStatementLines(ctx context.Context, statementID int64)
 }
 
 const listBankStatements = `-- name: ListBankStatements :many
-SELECT id, bank_account_id, statement_date, starting_balance, ending_balance, status, imported_at, created_at, updated_at FROM bank_statements 
-WHERE bank_account_id = $1 
-ORDER BY statement_date DESC 
+SELECT st.id, st.bank_account_id, st.statement_date, st.starting_balance, st.ending_balance, st.status, st.imported_at, st.created_at, st.updated_at, a.currency FROM bank_statements st JOIN bank_accounts a ON a.id = st.bank_account_id
+WHERE st.bank_account_id = $1
+ORDER BY st.statement_date DESC
 LIMIT $2 OFFSET $3
 `
 
@@ -254,25 +260,31 @@ type ListBankStatementsParams struct {
 	Offset        int32 `json:"offset"`
 }
 
-func (q *Queries) ListBankStatements(ctx context.Context, arg ListBankStatementsParams) ([]BankStatement, error) {
+type ListBankStatementsRow struct {
+	BankStatement BankStatement `json:"bank_statement"`
+	Currency      string        `json:"currency"`
+}
+
+func (q *Queries) ListBankStatements(ctx context.Context, arg ListBankStatementsParams) ([]ListBankStatementsRow, error) {
 	rows, err := q.db.Query(ctx, listBankStatements, arg.BankAccountID, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BankStatement
+	var items []ListBankStatementsRow
 	for rows.Next() {
-		var i BankStatement
+		var i ListBankStatementsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.BankAccountID,
-			&i.StatementDate,
-			&i.StartingBalance,
-			&i.EndingBalance,
-			&i.Status,
-			&i.ImportedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.BankStatement.ID,
+			&i.BankStatement.BankAccountID,
+			&i.BankStatement.StatementDate,
+			&i.BankStatement.StartingBalance,
+			&i.BankStatement.EndingBalance,
+			&i.BankStatement.Status,
+			&i.BankStatement.ImportedAt,
+			&i.BankStatement.CreatedAt,
+			&i.BankStatement.UpdatedAt,
+			&i.Currency,
 		); err != nil {
 			return nil, err
 		}

@@ -38,8 +38,8 @@
                 <tr>
                     <td>{{ .StatementDate.Format "02 Jan 2006" }}</td>
                     <td>{{ .ImportedAt.Format "02 Jan 2006 15:04" }}</td>
-                    <td class="numeric-right">{{ .StartingBalance | formatCurrency "IDR" }}</td>
-                    <td class="numeric-right">{{ .EndingBalance | formatCurrency "IDR" }}</td>
+                    <td class="numeric-right">{{ .StartingBalance | formatCurrency .Currency }}</td>
+                    <td class="numeric-right">{{ .EndingBalance | formatCurrency .Currency }}</td>
                     <td>
                         {{ if eq .Status "RECONCILED" }}
                         {{ template "partials/ui/status_badge.html" "RECONCILED" }}

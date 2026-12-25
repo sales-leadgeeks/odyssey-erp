@@ -147,7 +147,7 @@ func (r *PGRepository) ListStatements(ctx context.Context, accountID int64, limi
 	}
 	items := make([]BankStatement, len(rows))
 	for i, row := range rows {
-		items[i], err = mapStatement(row)
+		items[i], err = mapStatement(row.BankStatement, row.Currency)
 		if err != nil {
 			return nil, err
 		}
@@ -160,7 +160,7 @@ func (r *PGRepository) GetStatement(ctx context.Context, companyID, id int64) (B
 	if err != nil {
 		return BankStatement{}, err
 	}
-	return mapStatement(row)
+	return mapStatement(row.BankStatement, row.Currency)
 }
 
 func (r *PGRepository) ListStatementLines(ctx context.Context, statementID int64) ([]BankStatementLine, error) {
@@ -178,7 +178,7 @@ func (r *PGRepository) ListStatementLines(ctx context.Context, statementID int64
 	return items, nil
 }
 
-func mapStatement(row sqlc.BankStatement) (BankStatement, error) {
+func mapStatement(row sqlc.BankStatement, currency string) (BankStatement, error) {
 	starting, err := numericFloat(row.StartingBalance)
 	if err != nil {
 		return BankStatement{}, fmt.Errorf("invalid starting balance: %w", err)
@@ -188,6 +188,7 @@ func mapStatement(row sqlc.BankStatement) (BankStatement, error) {
 		return BankStatement{}, fmt.Errorf("invalid ending balance: %w", err)
 	}
 	return BankStatement{
+		Currency:        currency,
 		ID:              row.ID,
 		BankAccountID:   row.BankAccountID,
 		StatementDate:   row.StatementDate.Time,

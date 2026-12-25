@@ -4508,6 +4508,7 @@ type PayrollTaxSettled struct {
 	EmployeeID int64              `json:"employee_id"`
 	TaxYear    int32              `json:"tax_year"`
 	Reason     string             `json:"reason"`
+	Returned   int64              `json:"returned"`
 	CreatedBy  int64              `json:"created_by"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }

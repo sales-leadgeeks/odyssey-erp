@@ -194,9 +194,9 @@ func (r *txRepository) GetJournalWithLines(ctx context.Context, entryID int64) (
 	var sourceID pgtype.UUID
 	var memo pgtype.Text
 	var postedBy pgtype.Int8
-	err := r.tx.QueryRow(ctx, `SELECT id, number, period_id, date, source_module, source_id, memo, posted_by, posted_at, status, created_at, updated_at, COALESCE(company_id,0)
+	err := r.tx.QueryRow(ctx, `SELECT id, number, period_id, date, source_module, source_id, memo, posted_by, posted_at, status, created_at, updated_at, COALESCE(company_id,0), COALESCE((SELECT c.base_currency FROM companies c WHERE c.id=company_id),'')
 FROM journal_entries WHERE id=$1`, entryID).
-		Scan(&entry.ID, &entry.Number, &entry.PeriodID, &entry.Date, &entry.SourceModule, &sourceID, &memo, &postedBy, &entry.PostedAt, &entry.Status, &entry.CreatedAt, &entry.UpdatedAt, &entry.CompanyID)
+		Scan(&entry.ID, &entry.Number, &entry.PeriodID, &entry.Date, &entry.SourceModule, &sourceID, &memo, &postedBy, &entry.PostedAt, &entry.Status, &entry.CreatedAt, &entry.UpdatedAt, &entry.CompanyID, &entry.Currency)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return JournalEntry{}, nil, shared.ErrJournalNotFound

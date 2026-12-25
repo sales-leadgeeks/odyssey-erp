@@ -332,7 +332,11 @@ func (h *Handler) handleFixedAssets(w http.ResponseWriter, r *http.Request) {
 		h.reportError(w, err)
 		return
 	}
-	h.renderAdmin(w, r, "pages/finance/fixed_assets.html", "Fixed assets", map[string]any{"Assets": assets})
+	books, ok := h.reportBooks(w, r, reports.BalanceScope{CompanyID: companyID})
+	if !ok {
+		return
+	}
+	h.renderAdmin(w, r, "pages/finance/fixed_assets.html", "Fixed assets", map[string]any{"Assets": assets, "Currency": books.Currency})
 }
 
 func (h *Handler) handleFixedAssetCategories(w http.ResponseWriter, r *http.Request) {

@@ -54,8 +54,8 @@
                     <td class="font-medium">{{ .ProductName }}</td>
                     <td>{{ .SKU }}</td>
                     <td class="text-right">{{ .Qty | formatDecimal }}</td>
-                    <td class="text-right">{{ .AvgCost | formatCurrency "IDR" }}</td>
-                    <td class="text-right font-bold">{{ .TotalValue | formatCurrency "IDR" }}</td>
+                    <td class="text-right">{{ .AvgCost | formatCurrency $.Data.Currency }}</td>
+                    <td class="text-right font-bold">{{ .TotalValue | formatCurrency $.Data.Currency }}</td>
                 </tr>
                 {{ else }}
                 <tr>
@@ -67,7 +67,7 @@
             <tfoot>
                 <tr class="bg-muted font-bold">
                     <td colspan="5" class="text-right py-4">GRAND TOTAL</td>
-                    <td class="text-right py-4 text-lg text-primary">{{ .Data.TotalValuation | formatCurrency "IDR" }}</td>
+                    <td class="text-right py-4 text-lg text-primary">{{ .Data.TotalValuation | formatCurrency $.Data.Currency }}</td>
                 </tr>
             </tfoot>
             {{ end }}

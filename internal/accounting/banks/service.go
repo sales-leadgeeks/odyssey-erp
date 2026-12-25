@@ -27,6 +27,7 @@ type BankStatement struct {
 	StartingBalance float64
 	EndingBalance   float64
 	Status          string
+	Currency        string // of the account
 	ImportedAt      time.Time
 	CreatedAt       time.Time
 	UpdatedAt       time.Time

@@ -11,7 +11,7 @@
             <h1 class="page-title">Bank Reconciliation</h1>
             <p class="page-subtitle">
                 Statement Date: {{ .Data.Statement.StatementDate.Format "02 Jan 2006" }} |
-                Closing Balance: {{ .Data.Statement.EndingBalance | formatCurrency "IDR" }}
+                Closing Balance: {{ .Data.Statement.EndingBalance | formatCurrency $.Data.Statement.Currency }}
             </p>
         </div>
         <div class="page-header__actions">
@@ -44,7 +44,7 @@
                     <td>{{ .TrxDate.Format "02 Jan 2006" }}</td>
                     <td>{{ .Description }}</td>
                     <td class="numeric-right {{ if gt (.Amount | toFloat) 0.0 }}text-success{{ else }}text-danger{{ end }}">
-                        {{ .Amount | formatCurrency "IDR" }}
+                        {{ .Amount | formatCurrency $.Data.Statement.Currency }}
                     </td>
                     <td>{{ .ReferenceNumber }}</td>
                     <td>

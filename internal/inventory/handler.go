@@ -688,7 +688,12 @@ func (h *Handler) handleValuation(w http.ResponseWriter, r *http.Request) {
 		totalValuation += e.TotalValue
 	}
 
+	var currency string
+	if err := h.pool.QueryRow(r.Context(), `SELECT base_currency FROM companies WHERE id=$1`, sessionCompany(r)).Scan(&currency); err != nil {
+		h.logger.Error("currency of the valuation", slog.Any("error", err))
+	}
 	h.render(w, r, "pages/inventory/valuation.html", map[string]any{
+		"Currency":       currency,
 		"Entries":        entries,
 		"Warehouses":     warehouses,
 		"WarehouseID":    warehouseID,

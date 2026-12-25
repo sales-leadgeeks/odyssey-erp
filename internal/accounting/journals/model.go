@@ -30,6 +30,7 @@ type JournalEntry struct {
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	Lines        []JournalLine
+	Currency     string // of the company, empty for an entry between companies
 	// Reversed is set by Service.Get when a reversal of the entry exists.
 	Reversed bool
 }
