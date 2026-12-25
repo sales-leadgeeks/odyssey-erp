@@ -770,7 +770,8 @@ func (tx *txRepo) ValidateGRNQuantities(ctx context.Context, poID, supplierID in
 			WHERE po_id = $1
 			GROUP BY product_id
 		), received AS (
-			SELECT gl.product_id, SUM(gl.qty) AS qty
+			-- What went back to the supplier can come again.
+			SELECT gl.product_id, SUM(gl.qty - COALESCE((SELECT SUM(x.quantity_returned) FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id WHERE x.grn_line_id = gl.id AND h.status = 'CONFIRMED'), 0)) AS qty
 			FROM grn_lines gl
 			JOIN grns g ON g.id = gl.grn_id
 			WHERE g.po_id = $1 AND g.status IN ('DRAFT', 'POSTED')
@@ -970,6 +971,7 @@ func (r *Repository) GetGoodsReturnGRN(ctx context.Context, id int64) (GoodsRetu
 			UnitCost:         numericToFloat(l.UnitCost),
 			LineOrder:        int(l.LineOrder),
 			LotNumber:        l.LotNumber,
+			ReceiptCost:      numericToFloat(l.ReceiptCost),
 			CreatedAt:        safeTime(l.CreatedAt),
 			UpdatedAt:        safeTime(l.UpdatedAt),
 		}

@@ -31,6 +31,7 @@ func init() {
 		ErrValidation:         "Periksa pemasok, gudang, produk, dan jumlahnya / Check the supplier, the warehouse, the products and their quantities",
 		ErrReturnsTooMuch:     "Lebih banyak daripada yang tersisa dari penerimaan ini / More than is left of this receipt",
 		ErrNothingReturned:    "Isi jumlah setidaknya satu barang / Enter the quantity of at least one item",
+		ErrReturnDate:         "Barang keluar antara hari penerimaan dan hari ini / The goods leave between the day of the receipt and today",
 		ErrReturnReason:       "Tuliskan alasan pengembalian / Say why the goods go back",
 		ErrOrderWithoutPrice:  "Isi harga pesanan ini sebelum diajukan / Enter the prices of this order before you submit it",
 	} {

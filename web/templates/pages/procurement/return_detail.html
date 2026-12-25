@@ -33,7 +33,7 @@
         <section class="card">
             <div class="table-wrap"><table class="table" aria-label="Barang / Goods">
                 <thead><tr><th>Barang / Item</th><th>Lot</th><th class="text-right">Jumlah / Quantity</th></tr></thead>
-                <tbody>{{ range .Data.Lines }}<tr><td><span>{{ .Name }}</span> <span class="text-muted">{{ .Sku }}</span></td><td>{{ or .LotNumber "—" }}</td><td class="text-right"><span>{{ formatQuantity .Quantity }}</span> <span class="text-muted">{{ .Unit }}</span></td></tr>{{ end }}</tbody>
+                <tbody>{{ range .Data.Lines }}<tr><td><span>{{ .Name }}</span> <span class="text-muted">{{ .Sku }}</span>{{ if and .TrackSerial (eq $.Data.Return.Status "CONFIRMED") }} <a href="/inventory/lots?product_id={{ .ProductID }}">Catat nomor serinya / Record its serial numbers</a>{{ end }}</td><td>{{ or .LotNumber "—" }}</td><td class="text-right"><span>{{ formatQuantity .Quantity }}</span> <span class="text-muted">{{ .Unit }}</span></td></tr>{{ end }}</tbody>
             </table></div>
         </section>
         {{ if eq .Data.Return.Status "CONFIRMED" }}

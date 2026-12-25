@@ -307,6 +307,8 @@ func (s *Service) postAdjustments(ctx context.Context, tx TxRepository, inputs [
 			}
 			if found {
 				event.ReceiptCost = cost
+			} else if input.UnitCost > 0 { // a receipt of a release that named its movements differently
+				event.ReceiptCost = input.UnitCost
 			}
 		}
 		if err := s.integration.HandleInventoryAdjustmentPosted(ctx, tx.PGXTx(), event); err != nil {

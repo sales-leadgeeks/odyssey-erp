@@ -984,7 +984,8 @@ type Querier interface {
 	// company at the rates of the invoices. What was settled after the day was open on it.
 	OpenReceivables(ctx context.Context, arg OpenReceivablesParams) (OpenReceivablesRow, error)
 	OrderHeader(ctx context.Context, arg OrderHeaderParams) (OrderHeaderRow, error)
-	// The products of an order that have not come, drafts of receipts included, at their price.
+	// The products of an order that have not come, drafts of receipts included, at their price. What
+	// went back to the supplier can come again.
 	OrderIsStillToCome(ctx context.Context, poID int64) ([]OrderIsStillToComeRow, error)
 	OrderLines(ctx context.Context, poID int64) ([]OrderLinesRow, error)
 	POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error)

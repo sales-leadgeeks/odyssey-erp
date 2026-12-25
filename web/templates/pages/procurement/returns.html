@@ -24,7 +24,7 @@
                 <tbody>{{ range .Data.Returns }}<tr>
                     <td><a href="/procurement/returns/{{ .ID }}">{{ .Number }}</a></td><td>{{ formatDate .ReturnDate }}</td><td>{{ .Supplier }}</td><td><a href="/procurement/grns/{{ .GrnID }}">{{ .Receipt }}</a></td><td>{{ .Reason }}</td>
                     <td>{{ if eq .Status "CONFIRMED" }}<span class="badge badge--success">Sudah keluar / Has left</span>{{ else if eq .Status "CANCELLED" }}<span class="badge badge--neutral">Dibatalkan / Cancelled</span>{{ else }}<span class="badge badge--warning">Menunggu / Waiting</span>{{ end }}</td>
-                    <td>{{ if .Credited }}Ada / Made{{ else if eq .Status "CONFIRMED" }}<span class="badge badge--warning">Belum / Missing</span>{{ else }}—{{ end }}</td>
+                    <td>{{ if .Credited }}Ada / Made{{ else if and .Billed (eq .Status "CONFIRMED") }}<span class="badge badge--warning">Belum / Missing</span>{{ else }}—{{ end }}</td>
                 </tr>{{ else }}<tr><td colspan="7" class="table-empty">Belum ada pengembalian / No returns yet</td></tr>{{ end }}</tbody>
             </table></div>
         </section>

@@ -239,7 +239,8 @@ type GoodsReturnGRNLine struct {
 	ProductCode    string
 	ProductName    string
 	OriginalGRNQty float64
-	LotNumber      string // with which the goods arrived
+	LotNumber      string  // with which the goods arrived
+	ReceiptCost    float64 // at which they arrived, in the currency of the company
 }
 
 // CreateGoodsReturnGRNInput for creating a goods return from a GRN.
@@ -276,6 +277,8 @@ var (
 	ErrReturnsTooMuch = errors.New("procurement: more goods returned than received")
 	// ErrNothingReturned refuses a return without goods or without a reason.
 	ErrNothingReturned = errors.New("procurement: return without goods")
+	// ErrReturnDate refuses a day on which the goods cannot have left.
+	ErrReturnDate = errors.New("procurement: day of a return")
 	// ErrReturnReason refuses a return that does not say why.
 	ErrReturnReason = errors.New("procurement: return without a reason")
 	// ErrGoodsReturnNotFound indicates a goods return record was not found.

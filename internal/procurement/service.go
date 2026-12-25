@@ -724,7 +724,10 @@ func (s *Service) CreateGoodsReturnGRN(ctx context.Context, input CreateGoodsRet
 		return GoodsReturnGRN{}, errors.New("GRN must be posted before creating a return")
 	}
 	if input.ReturnDate.IsZero() {
-		input.ReturnDate = time.Now()
+		input.ReturnDate = shared.BusinessToday()
+	}
+	if day := input.ReturnDate.Format(time.DateOnly); day > shared.BusinessToday().Format(time.DateOnly) || day < grn.ReceivedAt.Format(time.DateOnly) {
+		return GoodsReturnGRN{}, ErrReturnDate
 	}
 	grnLineMap := make(map[int64]GRNLine, len(grnLines))
 	for _, line := range grnLines {
@@ -739,7 +742,9 @@ func (s *Service) CreateGoodsReturnGRN(ctx context.Context, input CreateGoodsRet
 		return GoodsReturnGRN{}, err
 	}
 	var id int64
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+	// The trigger adds up what other returns have after it has locked the line of the
+	// receipt; it has to see those that were stored while it waited.
+	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		var err error
 		id, err = tx.CreateGoodsReturnGRN(ctx, GoodsReturnGRN{
 			Number:      number,
@@ -766,7 +771,7 @@ func (s *Service) CreateGoodsReturnGRN(ctx context.Context, input CreateGoodsRet
 			}
 			returnedQty, err := fx.FromLegacyFloat(line.QuantityReturned, 4)
 			if err != nil || returnedQty.Cmp(fx.MustDecimal("0")) <= 0 {
-				return fmt.Errorf("quantity returned must be positive")
+				return ErrNothingReturned
 			}
 			originalQty, err := fx.FromLegacyFloat(originalLine.Qty, 4)
 			if err != nil {
@@ -859,6 +864,7 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID i
 			Qty:         -line.QuantityReturned,
 			LotNumber:   line.LotNumber,
 			CostOf:      receiptMovement(ret.GRNID, line.GRNLineID),
+			UnitCost:    line.ReceiptCost,
 			Note:        fmt.Sprintf("Goods return %s", ret.Number),
 			ActorID:     actorID,
 			RefModule:   "PURCHASE_RETURN",

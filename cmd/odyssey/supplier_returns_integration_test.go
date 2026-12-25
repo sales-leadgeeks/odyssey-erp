@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -47,7 +49,7 @@ func TestGoodsGoBackToTheSupplier(t *testing.T) {
 	page = p.buyer.do(http.MethodGet, form, nil, nil).Body.String()
 	require.Contains(t, page, `max="10"`)
 	require.Contains(t, page, "<td>L1</td>")
-	for _, wrong := range []struct{ quantity, reason, text string }{{"4", " ", "Say why the goods go back"}, {"", "broken", "at least one item"}, {"11", "broken", "More than is left"}, {"-1", "broken", ""}, {"x", "broken", "plain number"}} {
+	for _, wrong := range []struct{ quantity, reason, text string }{{"4", " ", "Say why the goods go back"}, {"", "broken", "at least one item"}, {"11", "broken", "More than is left"}, {"-1", "broken", "at least one item"}, {"x", "broken", "plain number"}} {
 		code, page := back(wrong.quantity, wrong.reason)
 		require.Equal(t, http.StatusBadRequest, code, wrong.quantity)
 		require.Contains(t, page, wrong.text)
@@ -108,9 +110,45 @@ func TestGoodsGoBackToTheSupplier(t *testing.T) {
 	require.Equal(t, "1 4000.00", p.text(`SELECT COUNT(*)||' '||SUM(total)::numeric(18,2) FROM ap_debit_notes WHERE goods_return_grn_id=$1`, first))
 	require.Contains(t, p.buyer.do(http.MethodGet, path, nil, nil).Body.String(), "/finance/ap/debit-notes/")
 
+	// What went back can come again, and no more than that.
+	still := fmt.Sprintf("/procurement/grns/new?po_id=%d", order)
+	require.Contains(t, p.buyer.do(http.MethodGet, still, nil, nil).Body.String(), `value="4.0000"`)
+	again := url.Values{"po_id": {fmt.Sprint(order)}, "warehouse_id": {fmt.Sprint(p.warehouse)}, "product": {code}, "qty": {"5"}, "unit_cost": {"1000"}, "lot_number": {"L3"}}
+	require.Equal(t, http.StatusBadRequest, p.buyer.do(http.MethodPost, "/procurement/grns", again, nil).Code)
+	again.Set("qty", "4")
+	require.Equal(t, http.StatusSeeOther, p.buyer.do(http.MethodPost, "/procurement/grns", again, nil).Code)
+	p.exec(`DELETE FROM grn_lines WHERE grn_id=(SELECT MAX(id) FROM grns WHERE po_id=$1)`, order)
+
+	// Two people see that six are left, and each sends back five.
+	for _, day := range []string{"1999-01-01", "2099-01-01"} {
+		_, page = p.buyer.tell(form, url.Values{field: {"1"}, "reason": {"late"}, "return_date": {day}})
+		require.Contains(t, page, "between the day of the receipt and today")
+	}
+	hold, err := p.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = hold.Rollback(t.Context()) }()
+	_, err = hold.Exec(t.Context(), `SELECT 1 FROM grn_lines WHERE id=$1 FOR UPDATE`, line)
+	require.NoError(t, err)
+	var people sync.WaitGroup
+	for range 2 {
+		people.Go(func() { back("5", "both") })
+	}
+	require.Eventually(t, func() bool {
+		return p.id(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`) == 2
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, hold.Commit(t.Context()))
+	people.Wait()
+	require.EqualValues(t, 1, p.id(`SELECT COUNT(*) FROM goods_return_grns WHERE reason='both'`))
+
+	// A receipt of an earlier release has another movement; its line knows the cost.
+	p.exec(`UPDATE inventory_tx SET code='GRN-OLD'||id WHERE code=$1`, fmt.Sprintf("GRN-%d-%d", receipt, line))
+	grir = p.balance(ledger["GRIR"])
+	p.buyer.do(http.MethodPost, fmt.Sprintf("/procurement/returns/%d/confirm", p.id(`SELECT id FROM goods_return_grns WHERE reason='both'`)), nil, nil)
+	require.EqualValues(t, 5000, p.balance(ledger["GRIR"])-grir)
+
 	// Goods that were sold cannot go back.
-	p.exec(`UPDATE inventory_balances SET qty=1 WHERE product_id=$1`, product)
-	back("6", "late")
+	p.exec(`UPDATE inventory_balances SET qty=0.5 WHERE product_id=$1`, product)
+	back("1", "late")
 	third := p.id(`SELECT MAX(id) FROM goods_return_grns WHERE company_id=$1`, p.company)
 	p.buyer.do(http.MethodPost, fmt.Sprintf("/procurement/returns/%d/confirm", third), nil, nil)
 	require.Equal(t, "DRAFT", p.text(`SELECT status::text FROM goods_return_grns WHERE id=$1`, third))

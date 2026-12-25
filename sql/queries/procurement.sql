@@ -102,11 +102,12 @@ FROM po_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.
 WHERE l.po_id = $1 ORDER BY l.id;
 
 -- name: OrderIsStillToCome :many
--- The products of an order that have not come, drafts of receipts included, at their price.
+-- The products of an order that have not come, drafts of receipts included, at their price. What
+-- went back to the supplier can come again.
 SELECT x.product_id, p.sku, p.name, p.track_batch, p.track_serial, (x.qty - COALESCE(r.qty, 0))::text AS qty, ROUND(x.value / x.qty, 4)::text AS price
 FROM (SELECT l.product_id, SUM(l.qty) AS qty, SUM(l.qty * l.price) AS value, MIN(l.id) AS first FROM po_lines l WHERE l.po_id = $1 GROUP BY l.product_id) x
 JOIN products p ON p.id = x.product_id
-LEFT JOIN (SELECT gl.product_id, SUM(gl.qty) AS qty FROM grns g JOIN grn_lines gl ON gl.grn_id = g.id WHERE g.po_id = $1 AND g.status IN ('DRAFT', 'POSTED') GROUP BY gl.product_id) r ON r.product_id = x.product_id
+LEFT JOIN (SELECT gl.product_id, SUM(gl.qty - COALESCE((SELECT SUM(x.quantity_returned) FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id WHERE x.grn_line_id = gl.id AND h.status = 'CONFIRMED'), 0)) AS qty FROM grns g JOIN grn_lines gl ON gl.grn_id = g.id WHERE g.po_id = $1 AND g.status IN ('DRAFT', 'POSTED') GROUP BY gl.product_id) r ON r.product_id = x.product_id
 WHERE x.qty > COALESCE(r.qty, 0) ORDER BY x.first;
 
 -- name: OpenOrders :many
@@ -247,8 +248,9 @@ WHERE r.id = $1;
 
 -- name: ListGoodsReturnGRNLines :many
 SELECT l.id, l.goods_return_grn_id, l.grn_line_id, l.product_id,
-       l.quantity_returned, l.unit_cost, l.notes, l.line_order, l.created_at, l.updated_at, COALESCE(g.lot_number, '')::text AS lot_number
-FROM goods_return_grn_lines l LEFT JOIN grn_lines g ON g.id = l.grn_line_id
+       l.quantity_returned, l.unit_cost, l.notes, l.line_order, l.created_at, l.updated_at, COALESCE(g.lot_number, '')::text AS lot_number,
+       (g.unit_cost * COALESCE(r.fx_rate, 1))::numeric(18,4) AS receipt_cost
+FROM goods_return_grn_lines l LEFT JOIN grn_lines g ON g.id = l.grn_line_id LEFT JOIN grns r ON r.id = g.grn_id
 WHERE l.goods_return_grn_id = $1
 ORDER BY l.line_order;
 
@@ -271,7 +273,8 @@ WHERE g.id = @receipt_id AND g.company_id = @company_id::bigint AND g.status = '
 
 -- name: ReturnsToSuppliers :many
 SELECT h.id, h.number, h.return_date, h.status::text AS status, h.reason, h.grn_id, g.number AS receipt, s.name AS supplier, w.name AS warehouse,
-    EXISTS (SELECT 1 FROM ap_debit_notes d WHERE d.goods_return_grn_id = h.id AND d.status <> 'VOID')::boolean AS credited
+    EXISTS (SELECT 1 FROM ap_debit_notes d WHERE d.goods_return_grn_id = h.id AND d.status <> 'VOID')::boolean AS credited,
+    EXISTS (SELECT 1 FROM goods_return_grn_lines x JOIN receipt_lines_kept k ON k.id = x.grn_line_id WHERE x.goods_return_grn_id = h.id AND k.billed > k.kept)::boolean AS billed
 FROM goods_return_grns h JOIN grns g ON g.id = h.grn_id JOIN suppliers s ON s.id = h.supplier_id JOIN warehouses w ON w.id = h.warehouse_id
 WHERE h.company_id = @company_id AND (@receipt_id::bigint = 0 OR h.grn_id = @receipt_id::bigint) AND (@status::text = '' OR h.status::text = @status::text)
     AND (@search::text = '' OR POSITION(LOWER(@search::text) IN LOWER(h.number || ' ' || g.number || ' ' || s.name)) > 0)
@@ -285,7 +288,7 @@ JOIN users c ON c.id = h.created_by LEFT JOIN users k ON k.id = h.confirmed_by
 WHERE h.id = @id AND h.company_id = @company_id;
 
 -- name: LinesOfReturn :many
-SELECT p.sku, p.name, u.name AS unit, x.quantity_returned::text AS quantity, COALESCE(l.lot_number, '')::text AS lot_number, COALESCE(x.notes, '')::text AS notes
+SELECT p.id AS product_id, p.sku, p.name, p.track_serial, u.name AS unit, x.quantity_returned::text AS quantity, COALESCE(l.lot_number, '')::text AS lot_number, COALESCE(x.notes, '')::text AS notes
 FROM goods_return_grn_lines x JOIN grn_lines l ON l.id = x.grn_line_id JOIN products p ON p.id = x.product_id JOIN units u ON u.id = p.unit_id
 WHERE x.goods_return_grn_id = $1 ORDER BY x.line_order, x.id;
 

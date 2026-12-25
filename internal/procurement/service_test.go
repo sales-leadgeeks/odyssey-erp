@@ -630,7 +630,7 @@ func TestCreateGoodsReturnRejectsNonFiniteQuantity(t *testing.T) {
 		Reason:      "damaged",
 		Lines:       []GoodsReturnGRNLineInput{{GRNLineID: 9, ProductID: 100, QuantityReturned: math.NaN(), UnitCost: 12}},
 	})
-	require.ErrorContains(t, err, "quantity returned must be positive")
+	require.ErrorIs(t, err, ErrNothingReturned)
 }
 
 func TestGoodsReturnLifecycleTransitions(t *testing.T) {
