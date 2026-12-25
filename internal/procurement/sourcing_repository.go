@@ -337,7 +337,7 @@ WHERE al.award_id=$1 AND al.po_line_id IS NULL ORDER BY al.supplier_id, b.curren
 					return err
 				}
 				var poLineID int64
-				if err := tx.QueryRow(ctx, `INSERT INTO po_lines (po_id, product_id, qty, price, note, rfq_award_line_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, poID, productID, line.quantity, line.price, fmt.Sprintf("RFQ award %d", awardID), line.id).Scan(&poLineID); err != nil {
+				if err := tx.QueryRow(ctx, `INSERT INTO po_lines (po_id, product_id, qty, price, note, rfq_award_line_id, tax_id) VALUES ($1,$2,$3,$4,$5,$6,(SELECT tax_id FROM products WHERE id=$2)) RETURNING id`, poID, productID, line.quantity, line.price, fmt.Sprintf("RFQ award %d", awardID), line.id).Scan(&poLineID); err != nil {
 					return err
 				}
 				if _, err := tx.Exec(ctx, `UPDATE rfq_award_lines SET po_id=$2, po_line_id=$3 WHERE id=$1`, line.id, poID, poLineID); err != nil {

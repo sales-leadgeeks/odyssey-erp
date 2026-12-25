@@ -94,6 +94,7 @@ import (
 	jobmetrics "github.com/odyssey-erp/odyssey-erp/internal/jobs"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/observability"
@@ -386,14 +387,6 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	procurementRepo := procurement.NewRepository(dbpool)
 	procurementService := procurement.NewService(logger, procurementRepo, inventoryService, approvalRecorder, auditLogger, idempotencyStore, integrationHooks)
 	procurementService.SetRateResolver(rates)
-	inventoryService.SetReorderRequestCreator(func(ctx context.Context, request inventory.ReorderRequest) error {
-		lines := make([]procurement.PRLineInput, 0, len(request.Lines))
-		for _, line := range request.Lines {
-			lines = append(lines, procurement.PRLineInput{ProductID: line.ProductID, Qty: line.Qty, Note: line.Note})
-		}
-		_, err := procurementService.CreatePurchaseRequest(ctx, procurement.CreatePRInput{CompanyID: request.CompanyID, SupplierID: request.SupplierID, RequestBy: request.RequestedBy, Note: request.Note, Lines: lines})
-		return err
-	})
 
 	rbacService := rbac.NewService(rbac.NewRepository(dbpool))
 	rbacMiddleware := rbac.Middleware{Service: rbacService, Logger: logger}
@@ -646,7 +639,12 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	jobmetrics.NewMetrics(metrics.Registerer())
 
 	inventoryHandler := inventory.NewHandler(logger, inventoryService, templates, csrfManager, sessionManager, rbacMiddleware, dbpool)
+	inventoryHandler.SetReorder(procurementService.Reorder)
 	procurementHandler := procurement.NewHandler(logger, procurementService, templates, csrfManager, sessionManager, rbacMiddleware, documentSender)
+	procurementHandler.SetForms(choices.NewService(dbpool), procurementRepo)
+	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
+		procurementHandler.OfferOrderPages()
+	}
 	procurementHandler.SetSourcingService(sourcingService)
 	procurementHandler.SetContractService(procurement.NewContractService(dbpool))
 	procurementHandler.SetScorecardService(procurement.NewScorecardService(dbpool))

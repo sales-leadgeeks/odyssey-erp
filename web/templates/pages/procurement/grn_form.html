@@ -2,34 +2,51 @@
 {{ template "layouts/base.html" . }}
 {{ end }}
 
-{{ define "title" }}Goods Receipt{{ end }}
+{{ define "title" }}Penerimaan barang / Goods receipt{{ end }}
 
 {{ define "content" }}
-<div class="page-container form-page">
+{{ $form := .Data.Form }}{{ $order := .Data.Order }}
+<div class="page-container">
     <header class="page-header">
-        <div class="page-header__content"><h1 class="page-title">Penerimaan Barang</h1><p class="page-subtitle">Catat barang yang diterima dari pemasok sebelum stok diposting.</p></div>
-        <div class="page-header__actions"><a href="/procurement/grns" class="btn btn--secondary">Kembali ke daftar</a></div>
+        <div class="page-header__content">
+            <h1 class="page-title">Penerimaan barang / Goods receipt</h1>
+            <p class="page-subtitle">{{ if $order }}<span>{{ $order.Number }}</span> · <span>{{ $order.Supplier }}</span>{{ else }}Pilih pesanan yang barangnya datang. / Choose the order whose goods have arrived.{{ end }}</p>
+        </div>
+        <div class="page-header__actions"><a href="/procurement/grns" class="btn btn--secondary">Semua penerimaan / All receipts</a></div>
     </header>
-    {{ if .Data.Errors }}<div class="feedback feedback--error">{{ index .Data.Errors "general" }}</div>{{ end }}
-    <form method="post" class="card">
-        <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-        <section class="form-section"><h2 class="form-section__title">Informasi penerimaan</h2><div class="form-grid">
-            <div class="form-group"><label class="form-label" for="number">Nomor GRN</label><input class="form-input" id="number" type="text" name="number"></div>
-            <div class="form-group"><label class="form-label" for="po_id">Purchase Order ID</label><input class="form-input" id="po_id" type="number" name="po_id"></div>
-            <div class="form-group"><label class="form-label" for="supplier_id">Supplier ID</label><input class="form-input" id="supplier_id" type="number" name="supplier_id"></div>
-            <div class="form-group"><label class="form-label" for="warehouse_id">Gudang</label><input class="form-input" id="warehouse_id" type="number" name="warehouse_id" required></div>
-            <div class="form-group"><label class="form-label" for="received_at">Tanggal terima</label><input class="form-input" id="received_at" type="date" name="received_at"></div>
-        </div></section>
-        <section class="form-section"><h2 class="form-section__title">Item diterima</h2><div class="form-grid">
-            <div class="form-group"><label class="form-label" for="product_id">Produk ID</label><input class="form-input" id="product_id" type="number" name="product_id" required></div>
-            <div class="form-group"><label class="form-label" for="qty">Kuantitas</label><input class="form-input" id="qty" type="number" step="0.0001" name="qty" required></div>
-            <div class="form-group"><label class="form-label" for="unit_cost">Harga satuan</label><input class="form-input" id="unit_cost" type="number" step="0.0001" name="unit_cost" required></div>
-            <div class="form-group"><label class="form-label" for="lot_number">Lot / batch</label><input class="form-input" id="lot_number" name="lot_number" placeholder="Required for tracked batches"></div>
-            <div class="form-group"><label class="form-label" for="expiry_date">Expiry date</label><input class="form-input" id="expiry_date" type="date" name="expiry_date"></div>
-            <div class="form-group"><label class="form-label" for="serial_numbers">Serial numbers</label><input class="form-input" id="serial_numbers" name="serial_numbers" placeholder="Comma-separated; one per unit"></div>
-        </div></section>
-        <section class="form-section"><div class="form-group"><label class="form-label" for="note">Catatan</label><textarea class="form-textarea" id="note" name="note"></textarea></div></section>
-        <footer class="form-footer"><a href="/procurement/grns" class="btn btn--ghost">Batal</a><button type="submit" class="btn btn--primary">Buat GRN</button></footer>
-    </form>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <form method="get" action="/procurement/grns/new" class="card p-4 mb-6 flex gap-2 items-end">
+            <div class="form-group"><label class="form-label" for="order">Pesanan / Order</label>
+                <select class="form-select" id="order" name="po_id" required><option value="">—</option>{{ range .Data.Orders }}<option value="{{ .ID }}"{{ if $order }}{{ if eq .ID $order.ID }} selected{{ end }}{{ end }}>{{ .Number }} — {{ .Supplier }}</option>{{ end }}</select></div>
+            <button type="submit" class="btn btn--secondary">Tampilkan barangnya / Show its goods</button>
+        </form>
+        {{ if $order }}
+        <form method="post" action="/procurement/grns" class="card p-4">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="po_id" value="{{ $order.ID }}">
+            <div class="form-grid mb-6">
+                <div class="form-group"><label class="form-label" for="warehouse_id">Gudang / Warehouse</label>
+                    <select class="form-select" id="warehouse_id" name="warehouse_id" required><option value="">—</option>{{ $warehouse := index $form "warehouse_id" }}{{ range .Data.Warehouses }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $warehouse }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="received_at">Diterima pada / Received on</label><input class="form-input" type="date" id="received_at" name="received_at" required value="{{ index $form "received_at" }}"></div>
+                <div class="form-group"><label class="form-label" for="number">Nomor / Number</label><input class="form-input" id="number" name="number" maxlength="50" placeholder="Otomatis / Automatic" value="{{ index $form "number" }}"></div>
+                <div class="form-group"><label class="form-label" for="note">Catatan / Note</label><input class="form-input" id="note" name="note" maxlength="1000" value="{{ index $form "note" }}"></div>
+            </div>
+            <p class="mb-6">Diusulkan yang belum datang. Isi 0 untuk yang tidak datang. Untuk beberapa lot, tambahkan baris. / What has not come yet is proposed. Enter 0 for what did not come. Add lines for several lots.</p>
+            <div data-lines>
+                <div class="table-wrap">
+                    <table class="table">
+                        <caption class="sr-only">Barang yang datang / Goods that came</caption>
+                        <thead><tr><th scope="col">Produk / Product</th><th scope="col">Jumlah / Quantity</th><th scope="col"><span>Biaya satuan / Unit cost</span> (<span>{{ $order.Currency }}</span>)</th><th scope="col">Lot</th><th scope="col">Kedaluwarsa / Expires</th><th scope="col">Nomor seri / Serial numbers</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                        <tbody data-lines-body>{{ range .Data.Lines }}{{ template "partials/forms/receipt_line.html" . }}{{ end }}</tbody>
+                    </table>
+                </div>
+                <template data-line-template>{{ template "partials/forms/receipt_line.html" .Data.Blank }}</template>
+                <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
+            </div>
+            {{ template "partials/forms/product_choices.html" .Data.Products }}
+            <button type="submit" class="btn btn--primary mt-6">Simpan / Save</button>
+        </form>
+        {{ else if not .Data.Orders }}<p class="card p-4">Tidak ada pesanan yang disetujui dan belum selesai / There is no approved order that is still open</p>{{ end }}
+    </div>
 </div>
 {{ end }}

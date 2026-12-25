@@ -256,21 +256,6 @@ type ReorderAlert struct {
 	PreferredSupplierID int64
 }
 
-// ReorderRequest is the procurement-ready result of a low-stock alert.
-type ReorderRequest struct {
-	CompanyID   int64
-	SupplierID  int64
-	RequestedBy int64
-	Note        string
-	Lines       []ReorderRequestLine
-}
-
-type ReorderRequestLine struct {
-	ProductID int64
-	Qty       float64
-	Note      string
-}
-
 // CreateStockTakeInput for new session.
 type CreateStockTakeInput struct {
 	WarehouseID int64

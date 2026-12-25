@@ -71,6 +71,8 @@ func (r *memoryProcRepo) GetPO(ctx context.Context, id int64) (PurchaseOrder, []
 	return po, append([]POLine(nil), r.poLines[id]...), nil
 }
 
+func (*memoryProcRepo) BaseCurrency(context.Context, int64) (string, error) { return "IDR", nil }
+
 func (*memoryProcRepo) GRNCurrencies(context.Context, int64, int64) (string, string, error) {
 	return "IDR", "IDR", nil
 }
@@ -139,10 +141,23 @@ func (tx *memoryProcTx) InsertPRLine(ctx context.Context, line PRLine) error {
 	return nil
 }
 
-func (tx *memoryProcTx) UpdatePRStatus(ctx context.Context, id int64, status PRStatus) error {
-	pr := tx.repo.prs[id]
-	pr.Status = status
-	tx.repo.prs[id] = pr
+func (tx *memoryProcTx) MovePRStatus(_ context.Context, was PurchaseRequest, to PRStatus) error {
+	pr := tx.repo.prs[was.ID]
+	if pr.Status != was.Status {
+		return ErrInvalidState
+	}
+	pr.Status = to
+	tx.repo.prs[was.ID] = pr
+	return nil
+}
+
+func (tx *memoryProcTx) UpdateDraftPO(_ context.Context, po PurchaseOrder) error {
+	if tx.repo.pos[po.ID].Status != POStatusDraft {
+		return ErrInvalidState
+	}
+	po.Status = POStatusDraft
+	tx.repo.pos[po.ID] = po
+	delete(tx.repo.poLines, po.ID)
 	return nil
 }
 
@@ -362,7 +377,12 @@ func TestProcurementFlow(t *testing.T) {
 
 	require.NoError(t, svc.SubmitPurchaseRequest(ctx, pr.ID, 100))
 
-	po, err := svc.CreatePOFromPR(ctx, CreatePOInput{PRID: pr.ID, Currency: "IDR", ExpectedDate: time.Now(), ExpectedWarehouseID: 1})
+	po, err := svc.CreatePurchaseOrder(ctx, CreatePOInput{PRID: pr.ID, Currency: "IDR", ExpectedDate: time.Now(), ExpectedWarehouseID: 1})
+	require.NoError(t, err)
+	require.ErrorIs(t, svc.SubmitPurchaseOrder(ctx, po.ID, 100), ErrOrderWithoutPrice)
+	_, err = svc.CreatePurchaseOrder(ctx, CreatePOInput{PRID: pr.ID, ExpectedWarehouseID: 1})
+	require.ErrorIs(t, err, ErrInvalidState, "a request is ordered once")
+	err = svc.EditPurchaseOrder(ctx, po.ID, CreatePOInput{SupplierID: 1, ExpectedWarehouseID: 1, Lines: []POLineInput{{ProductID: 11, Qty: 5, Price: 10000}}})
 	require.NoError(t, err)
 	require.NotZero(t, po.ID)
 

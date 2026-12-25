@@ -1,0 +1,12 @@
+{{/* A line of a receipt. */}}
+{{ define "partials/forms/receipt_line.html" }}
+<tr data-line>
+    <td class="table__wide"><input class="form-input" name="product" list="product-choices" required aria-label="Produk / Product" value="{{ .Product }}"></td>
+    <td><input class="form-input" name="qty" inputmode="decimal" aria-label="Jumlah / Quantity" value="{{ .Quantity }}"></td>
+    <td><input class="form-input" name="unit_cost" inputmode="decimal" aria-label="Biaya satuan / Unit cost" value="{{ .Price }}"></td>
+    <td><input class="form-input" name="lot_number" maxlength="100" aria-label="Nomor lot / Lot number" value="{{ .Lot }}"></td>
+    <td><input class="form-input" type="date" name="expiry_date" aria-label="Kedaluwarsa / Expires" value="{{ .Expiry }}"></td>
+    <td><input class="form-input" name="serial_numbers" aria-label="Nomor seri / Serial numbers" placeholder="A1, A2" value="{{ .Serials }}"></td>
+    <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>
+</tr>
+{{ end }}

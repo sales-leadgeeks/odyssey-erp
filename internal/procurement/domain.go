@@ -75,6 +75,7 @@ type PurchaseOrder struct {
 	Currency            string
 	ExpectedDate        time.Time
 	Note                string
+	Service             bool // nothing arrives
 }
 
 // POLine represents PO lines.

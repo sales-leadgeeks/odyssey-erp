@@ -44,7 +44,9 @@ func (f *approvalSuite) policy(allowRequester bool, required int, user, role *in
 }
 
 func (f *approvalSuite) order() int64 {
-	return f.id(`INSERT INTO pos(number,supplier_id,status,company_id) VALUES('PO-'||nextval('pos_id_seq')||$1,$2,'DRAFT',$3) RETURNING id`, f.suffix, f.supplier, f.company)
+	id := f.id(`INSERT INTO pos(number,supplier_id,status,company_id) VALUES('PO-'||nextval('pos_id_seq')||$1,$2,'DRAFT',$3) RETURNING id`, f.suffix, f.supplier, f.company)
+	f.exec(`INSERT INTO po_lines(po_id,product_id,qty,price) VALUES($1,$2,1,1)`, id, f.product(f.company, fmt.Sprintf("O%d-", id)))
+	return id
 }
 
 func (f *approvalSuite) submit(order int64) {

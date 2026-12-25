@@ -30,6 +30,7 @@ type RepositoryPort interface {
 	// GRNCurrencies returns the currency of the costs of a receipt and that of
 	// the company.
 	GRNCurrencies(ctx context.Context, id, companyID int64) (currency, base string, err error)
+	BaseCurrency(ctx context.Context, companyID int64) (string, error)
 	// NextNumber returns the next number of a document series of the company.
 	NextNumber(ctx context.Context, series shared.DocumentSeries, companyID int64) (string, error)
 }
@@ -130,16 +131,6 @@ type PRLineInput struct {
 	Note      string
 }
 
-// CreatePOInput defines data to create PO from PR.
-type CreatePOInput struct {
-	PRID                int64
-	Number              string
-	Currency            string
-	ExpectedDate        time.Time
-	ExpectedWarehouseID int64
-	Note                string
-}
-
 // CreateGRNInput describes GRN creation.
 type CreateGRNInput struct {
 	POID        int64
@@ -218,68 +209,8 @@ func (s *Service) SubmitPurchaseRequest(ctx context.Context, prID int64, actorID
 		return ErrInvalidState
 	}
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.UpdatePRStatus(ctx, prID, PRStatusSubmitted); err != nil {
-			return err
-		}
-		return nil
+		return tx.MovePRStatus(ctx, pr, PRStatusSubmitted)
 	})
-}
-
-// CreatePOFromPR converts PR to PO with identical lines.
-func (s *Service) CreatePOFromPR(ctx context.Context, input CreatePOInput) (PurchaseOrder, error) {
-	if input.ExpectedWarehouseID <= 0 {
-		return PurchaseOrder{}, ErrValidation
-	}
-	pr, lines, err := s.repo.GetPR(ctx, input.PRID)
-	if err != nil {
-		return PurchaseOrder{}, err
-	}
-	if err := enforceRequestCompany(ctx, pr.CompanyID); err != nil {
-		return PurchaseOrder{}, err
-	}
-	if pr.Status != PRStatusSubmitted {
-		return PurchaseOrder{}, ErrInvalidState
-	}
-	if input.Number == "" {
-		if input.Number, err = s.repo.NextNumber(ctx, shared.PurchaseOrderNumbers, pr.CompanyID); err != nil {
-			return PurchaseOrder{}, err
-		}
-	}
-
-	exists, err := s.repo.POExistsByNumber(ctx, pr.CompanyID, input.Number)
-	if err != nil {
-		return PurchaseOrder{}, err
-	}
-	if exists {
-		return PurchaseOrder{}, fmt.Errorf("PO number %s already exists", input.Number)
-	}
-
-	po := PurchaseOrder{Number: input.Number, CompanyID: pr.CompanyID, SupplierID: pr.SupplierID, ExpectedWarehouseID: input.ExpectedWarehouseID, Status: POStatusDraft, Currency: defaultString(input.Currency, "IDR"), ExpectedDate: input.ExpectedDate, Note: input.Note}
-	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		poID, err := tx.CreatePO(ctx, po)
-		if err != nil {
-			return err
-		}
-		for _, line := range lines {
-			if err := tx.InsertPOLine(ctx, POLine{POID: poID, ProductID: line.ProductID, Qty: line.Qty, Price: 0, Note: line.Note}); err != nil {
-				return err
-			}
-		}
-		if err := tx.UpdatePRStatus(ctx, pr.ID, PRStatusClosed); err != nil {
-			return err
-		}
-		created := PurchaseOrder{ID: poID, CompanyID: po.CompanyID, Number: po.Number, SupplierID: po.SupplierID, ExpectedWarehouseID: po.ExpectedWarehouseID, Status: po.Status, Currency: po.Currency, ExpectedDate: po.ExpectedDate, Note: po.Note}
-		po = created
-		return nil
-	})
-	if err != nil {
-		return PurchaseOrder{}, err
-	}
-	s.recordAudit(ctx, "PO_CREATE", po.ID, map[string]any{"number": po.Number, "from_pr": input.PRID})
-	if s.logger != nil {
-		s.logger.Info("created po from pr", slog.String("number", po.Number), slog.Int64("id", po.ID), slog.Int64("pr_id", input.PRID))
-	}
-	return po, nil
 }
 
 // SubmitPurchaseOrder requests approval.
@@ -295,9 +226,9 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, poID int64, actorID i
 		return ErrInvalidState
 	}
 	refID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("PO:%d", poID)))
-	amount := 0.0
-	for _, line := range lines {
-		amount += line.Qty * line.Price
+	amount, err := s.orderValue(ctx, po, lines)
+	if err != nil {
+		return err
 	}
 	notify := func(context.Context) {}
 	// The order moves on and its request is made together, or neither is.

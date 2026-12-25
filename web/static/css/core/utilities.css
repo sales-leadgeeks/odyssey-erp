@@ -83,6 +83,10 @@ html {
 }
 
 /* Base Heading Styling (replaces Pico) */
+dd {
+    margin: 0;
+}
+
 h1,
 h2,
 h3,

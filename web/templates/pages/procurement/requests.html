@@ -1,0 +1,87 @@
+{{ define "pages/procurement/requests.html" }}
+{{ template "layouts/base.html" . }}
+{{ end }}
+
+{{ define "title" }}Permintaan pembelian / Purchase requests{{ end }}
+
+{{ define "content" }}
+{{ $form := .Data.Form }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Permintaan pembelian / Purchase requests</h1>
+            <p class="page-subtitle">Apa yang dibutuhkan. Setelah diajukan, bagian pembelian membuat pesanan. / What is needed. Once submitted, purchasing makes an order of it.</p>
+        </div>
+        <div class="page-header__actions"><a href="/procurement/pos" class="btn btn--secondary">Pesanan / Orders</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+
+        {{ if .Data.Edits }}
+        <form method="post" action="/procurement/prs" class="card p-4 mb-6">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <h2 class="card__title">Permintaan baru / New request</h2>
+            <div class="form-grid mb-6">
+                <div class="form-group"><label class="form-label" for="supplier_id">Pemasok, jika sudah diketahui / Supplier, if known</label>
+                    <select class="form-select" id="supplier_id" name="supplier_id"><option value="">—</option>{{ $supplier := index $form "supplier_id" }}{{ range .Data.Suppliers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $supplier }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="number">Nomor / Number</label><input class="form-input" id="number" name="number" maxlength="50" placeholder="Otomatis / Automatic" value="{{ index $form "number" }}"></div>
+                <div class="form-group"><label class="form-label" for="note">Untuk apa / What for</label><input class="form-input" id="note" name="note" maxlength="1000" value="{{ index $form "note" }}"></div>
+            </div>
+            <div data-lines>
+                <div class="table-wrap">
+                    <table class="table">
+                        <caption class="sr-only">Barang yang diminta / Requested goods</caption>
+                        <thead><tr><th scope="col">Produk / Product</th><th scope="col">Jumlah / Quantity</th><th scope="col">Catatan / Note</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                        <tbody data-lines-body>{{ range .Data.Lines }}{{ template "partials/forms/order_line.html" (dict "Line" . "Priced" false) }}{{ end }}</tbody>
+                    </table>
+                </div>
+                <template data-line-template>{{ template "partials/forms/order_line.html" (dict "Line" .Data.Blank "Priced" false) }}</template>
+                <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
+            </div>
+            {{ template "partials/forms/product_choices.html" .Data.Products }}
+            <button type="submit" class="btn btn--primary mt-6">Simpan / Save</button>
+        </form>
+        {{ end }}
+
+        <section class="card">
+            <div class="card__body">
+                <form method="get" action="/procurement/prs" class="flex gap-2 items-end">
+                    <div class="form-group"><label class="form-label" for="status">Status</label>
+                        <select class="form-select" id="status" name="status"><option value="">Semua / All</option>
+                            <option value="DRAFT"{{ if eq .Data.Status "DRAFT" }} selected{{ end }}>Draf / Draft</option>
+                            <option value="SUBMITTED"{{ if eq .Data.Status "SUBMITTED" }} selected{{ end }}>Diajukan / Submitted</option>
+                            <option value="CLOSED"{{ if eq .Data.Status "CLOSED" }} selected{{ end }}>Sudah dipesan / Ordered</option></select></div>
+                    <button type="submit" class="btn btn--secondary">Tampilkan / Show</button>
+                </form>
+            </div>
+            {{ if .Data.Requests }}
+            <div class="table-wrap">
+                <table class="table">
+                    <caption class="sr-only">Permintaan / Requests</caption>
+                    <thead><tr><th scope="col">Nomor / Number</th><th scope="col">Tanggal / Day</th><th scope="col">Barang / Goods</th><th scope="col">Pemasok / Supplier</th><th scope="col">Pemohon / Requested by</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Requests }}
+                        <tr>
+                            <td><strong>{{ .Number }}</strong>{{ with .Note }}<br><small class="text-muted">{{ . }}</small>{{ end }}</td>
+                            <td>{{ formatDate .CreatedAt }}</td>
+                            <td><span>{{ .Products }}</span>{{ if gt .Lines 3 }} <span>…</span>{{ end }}</td>
+                            <td>{{ .Supplier }}</td><td>{{ .Requester }}</td>
+                            <td>{{ if eq .Status "DRAFT" }}Draf / Draft{{ else if eq .Status "SUBMITTED" }}Diajukan / Submitted{{ else }}Sudah dipesan / Ordered{{ end }}</td>
+                            <td>{{ if $.Data.Edits }}
+                                {{ if eq .Status "DRAFT" }}<form method="post" action="/procurement/prs/{{ .ID }}/submit" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button type="submit" class="btn btn--secondary btn--sm">Ajukan / Submit</button></form>
+                                {{ else if eq .Status "SUBMITTED" }}<a href="/procurement/pos/new?pr_id={{ .ID }}" class="btn btn--primary btn--sm">Buat pesanan / Make an order</a>{{ end }}
+                            {{ end }}</td>
+                        </tr>
+                        {{ end }}
+                    </tbody>
+                </table>
+            </div>
+            <div class="card__body flex gap-2">
+                {{ if .Data.Previous }}<a class="btn btn--secondary btn--sm" href="/procurement/prs?page={{ .Data.Previous }}&status={{ .Data.Status }}">Sebelumnya / Previous</a>{{ end }}
+                {{ if .Data.Next }}<a class="btn btn--secondary btn--sm" href="/procurement/prs?page={{ .Data.Next }}&status={{ .Data.Status }}">Berikutnya / Next</a>{{ end }}
+            </div>
+            {{ else }}<p class="p-4">Belum ada permintaan / There are no requests yet</p>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

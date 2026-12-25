@@ -44,18 +44,12 @@ type AuditPort interface {
 
 // Service coordinates inventory operations.
 type Service struct {
-	repo           RepositoryPort
-	audit          AuditPort
-	idempotency    *shared.IdempotencyStore
-	allowNeg       bool
-	integration    IntegrationHandler
-	reorderCreator func(context.Context, ReorderRequest) error
-	holds          HoldChecker
-}
-
-// SetReorderRequestCreator connects inventory replenishment to the procurement workflow.
-func (s *Service) SetReorderRequestCreator(creator func(context.Context, ReorderRequest) error) {
-	s.reorderCreator = creator
+	repo        RepositoryPort
+	audit       AuditPort
+	idempotency *shared.IdempotencyStore
+	allowNeg    bool
+	integration IntegrationHandler
+	holds       HoldChecker
 }
 
 // ServiceConfig groups optional settings.
@@ -738,54 +732,6 @@ func (s *Service) GetValuation(ctx context.Context, companyID, warehouseID int64
 
 func (s *Service) GetReorderAlerts(ctx context.Context, companyID int64) ([]ReorderAlert, error) {
 	return s.repo.GetReorderAlerts(ctx, companyID)
-}
-
-// CreateReorderRequests creates draft purchase requests grouped by preferred supplier.
-// Approval remains required before a purchase order can be issued.
-func (s *Service) CreateReorderRequests(ctx context.Context, companyID, actorID int64) (int, error) {
-	if actorID <= 0 {
-		return 0, errors.New("inventory: authenticated user required")
-	}
-	if s.reorderCreator == nil {
-		return 0, errors.New("inventory: procurement replenishment is not configured")
-	}
-	alerts, err := s.repo.GetReorderAlerts(ctx, companyID)
-	if err != nil {
-		return 0, err
-	}
-	grouped := make(map[int64]*ReorderRequest)
-	for _, alert := range alerts {
-		if alert.PreferredSupplierID <= 0 {
-			continue
-		}
-		target := alert.ReorderTarget
-		if target <= alert.MinStock {
-			target = alert.MinStock
-		}
-		qty := target - alert.CurrentQty
-		if qty <= 0 {
-			continue
-		}
-		request := grouped[alert.PreferredSupplierID]
-		if request == nil {
-			request = &ReorderRequest{CompanyID: companyID, SupplierID: alert.PreferredSupplierID, RequestedBy: actorID, Note: "Automatically created from inventory reorder alerts"}
-			grouped[alert.PreferredSupplierID] = request
-		}
-		request.Lines = append(request.Lines, ReorderRequestLine{ProductID: alert.ProductID, Qty: qty, Note: fmt.Sprintf("Replenish %s for %s", alert.SKU, alert.WarehouseName)})
-	}
-	created := 0
-	if err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		for _, request := range grouped {
-			if err := s.reorderCreator(ctx, *request); err != nil {
-				return fmt.Errorf("failed to create reorder request for supplier %d: %w", request.SupplierID, err)
-			}
-			created++
-		}
-		return nil
-	}); err != nil {
-		return 0, err
-	}
-	return created, nil
 }
 
 func (s *Service) GetStockTake(ctx context.Context, id int64) (StockTake, error) {

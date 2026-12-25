@@ -27,6 +27,7 @@ type Handler struct {
 	sessions  *shared.SessionManager
 	rbac      rbac.Middleware
 	pool      *pgxpool.Pool
+	reorder   func(ctx context.Context, companyID, actorID int64) (int, error)
 }
 
 // NewHandler constructs inventory handler.
@@ -113,9 +114,15 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	})
 }
 
+// SetReorder connects low stock to the purchasing of a company. It returns how many requests
+// were made.
+func (h *Handler) SetReorder(reorder func(ctx context.Context, companyID, actorID int64) (int, error)) {
+	h.reorder = reorder
+}
+
 func (h *Handler) handleCreateReorderRequests(w http.ResponseWriter, r *http.Request) {
 	sess, _ := h.sessions.Load(r.Context(), r)
-	count, err := h.service.CreateReorderRequests(r.Context(), sessionCompany(r), currentUserID(sess))
+	count, err := h.reorder(r.Context(), sessionCompany(r), currentUserID(sess))
 	if err != nil {
 		if sess != nil {
 			sess.AddFlash(shared.FlashMessage{Kind: "error", Message: shared.UserSafeMessage(err)})
@@ -125,7 +132,7 @@ func (h *Handler) handleCreateReorderRequests(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if sess != nil {
-		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: fmt.Sprintf("Created %d draft reorder request(s)", count)})
+		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: fmt.Sprintf("%d permintaan pembelian dibuat / %d purchase requests were made", count, count)})
 	}
 	_ = h.sessions.Commit(r.Context(), w, r, sess)
 	http.Redirect(w, r, "/procurement/prs", http.StatusSeeOther)

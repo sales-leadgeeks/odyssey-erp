@@ -2,62 +2,56 @@
 {{ template "layouts/base.html" . }}
 {{ end }}
 
-{{ define "title" }}Purchase Order{{ end }}
+{{ define "title" }}{{ if .Data.Order }}Ubah pesanan / Edit order{{ else }}Pesanan baru / New order{{ end }}{{ end }}
 
 {{ define "content" }}
+{{ $form := .Data.Form }}{{ $request := index $form "pr_id" }}{{ $taxes := .Data.Taxes }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
-            <h1 class="page-title">New Purchase Order</h1>
-            <p class="page-subtitle">Create a purchase order from an approved purchase request</p>
+            <h1 class="page-title">{{ if .Data.Order }}Ubah pesanan / Edit order{{ else }}Pesanan baru / New order{{ end }}</h1>
+            <p class="page-subtitle">{{ with .Data.Order }}<span>{{ .Number }}</span>{{ else }}Untuk permintaan yang diajukan, atau tanpa permintaan. / For a request that was submitted, or without one.{{ end }}</p>
         </div>
-        <div class="page-header__actions">
-            <a href="/procurement/pos" class="btn btn--secondary">Back to list</a>
-        </div>
+        <div class="page-header__actions"><a href="/procurement/pos{{ with .Data.Order }}/{{ .ID }}{{ end }}" class="btn btn--secondary">Kembali / Back</a></div>
     </header>
-
     <div class="page-content">
-        <div class="card">
-            {{ if .Data.Errors }}{{ with index .Data.Errors "general" }}
-            <div class="alert alert-error">{{ . }}</div>
-            {{ end }}{{ end }}
-            <form method="post" action="/procurement/pos" class="form-grid">
-                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-                <div class="form-group">
-                    <label for="number" class="form-label">Number</label>
-                    <input type="text" id="number" name="number" class="form-input" placeholder="Auto-generated if empty">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        {{ if and (not .Data.Order) .Data.Requests }}
+        <form method="get" action="/procurement/pos/new" class="card p-4 mb-6 flex gap-2 items-end">
+            <div class="form-group"><label class="form-label" for="request">Permintaan / Request</label>
+                <select class="form-select" id="request" name="pr_id"><option value="">Tanpa permintaan / Without a request</option>{{ range .Data.Requests }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $request }} selected{{ end }}>{{ .Number }} — {{ .Products }}</option>{{ end }}</select></div>
+            <button type="submit" class="btn btn--secondary">Ambil barisnya / Take its lines</button>
+        </form>
+        {{ end }}
+        <form method="post" action="/procurement/pos{{ with .Data.Order }}/{{ .ID }}/edit{{ end }}" class="card p-4">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            {{ if $request }}<input type="hidden" name="pr_id" value="{{ $request }}">{{ end }}
+            <div class="form-grid mb-6">
+                <div class="form-group"><label class="form-label" for="supplier_id">Pemasok / Supplier</label>
+                    <select class="form-select" id="supplier_id" name="supplier_id" required><option value="">—</option>{{ $supplier := index $form "supplier_id" }}{{ range .Data.Suppliers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $supplier }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="expected_warehouse_id">Ke gudang / To warehouse</label>
+                    <select class="form-select" id="expected_warehouse_id" name="expected_warehouse_id" required><option value="">—</option>{{ $warehouse := index $form "expected_warehouse_id" }}{{ range .Data.Warehouses }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $warehouse }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="expected_date">Diharapkan tiba / Expected on</label><input class="form-input" type="date" id="expected_date" name="expected_date" value="{{ index $form "expected_date" }}"></div>
+                <div class="form-group"><label class="form-label" for="currency">Mata uang / Currency</label><input class="form-input" id="currency" name="currency" required minlength="3" maxlength="3" value="{{ index $form "currency" }}"></div>
+                {{ if not .Data.Order }}<div class="form-group"><label class="form-label" for="number">Nomor / Number</label><input class="form-input" id="number" name="number" maxlength="50" placeholder="Otomatis / Automatic" value="{{ index $form "number" }}"></div>{{ end }}
+                <div class="form-group"><label class="form-label" for="note">Catatan / Note</label><input class="form-input" id="note" name="note" maxlength="1000" value="{{ index $form "note" }}"></div>
+            </div>
+            <div class="form-group mb-6"><label class="check"><input class="check__input" type="checkbox" name="is_service" value="1"{{ if index $form "is_service" }} checked{{ end }}><span>Pesanan jasa; tidak ada barang yang diterima / An order of services; no goods arrive</span></label></div>
+            <div data-lines>
+                <div class="table-wrap">
+                    <table class="table">
+                        <caption class="sr-only">Barang dan harga / Goods and prices</caption>
+                        <thead><tr><th scope="col">Produk / Product</th><th scope="col">Jumlah / Quantity</th><th scope="col">Harga satuan / Unit price</th><th scope="col">Pajak / Tax</th><th scope="col">Catatan / Note</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                        <tbody data-lines-body>{{ range .Data.Lines }}{{ template "partials/forms/order_line.html" (dict "Line" . "Priced" true "Taxes" $taxes) }}{{ end }}</tbody>
+                    </table>
                 </div>
-                <div class="form-group">
-                    <label for="pr_id" class="form-label">Purchase Request ID</label>
-                    <input type="number" id="pr_id" name="pr_id" class="form-input" required>
-                </div>
-                <div class="form-group">
-                    <label for="currency" class="form-label">Currency</label>
-                    <input type="text" id="currency" name="currency" class="form-input" value="IDR">
-                </div>
-                <div class="form-group">
-                    <label for="expected_date" class="form-label">Expected Date</label>
-                    <input type="date" id="expected_date" name="expected_date" class="form-input">
-                </div>
-                <div class="form-group">
-                    <label for="expected_warehouse_id" class="form-label">Expected Warehouse ID</label>
-                    <input type="number" id="expected_warehouse_id" name="expected_warehouse_id" class="form-input" min="1" required>
-                </div>
-                <div class="form-group">
-                    <label for="note" class="form-label">Note</label>
-                    <textarea id="note" name="note" class="form-textarea"></textarea>
-                </div>
-                <div class="form-group flex gap-2">
-                    <button type="submit" class="btn btn--primary">Create PO</button>
-                    <a href="/procurement/pos" class="btn btn--secondary">Cancel</a>
-                </div>
-            </form>
-        </div>
-        <p class="text-sm text-muted mt-4">
-            After creating the PO it starts as <strong>Draft</strong>. Use the
-            <strong>Submit</strong> and <strong>Approve</strong> actions in the
-            <a href="/procurement/pos" class="link">purchase orders list</a> to move it through the approval workflow.
-        </p>
+                <template data-line-template>{{ template "partials/forms/order_line.html" (dict "Line" .Data.Blank "Priced" true "Taxes" $taxes) }}</template>
+                <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
+            </div>
+            {{ template "partials/forms/product_choices.html" .Data.Products }}
+            <p class="mt-4 text-muted">Harga diusulkan dari pesanan terakhir ke pemasok ini. / Prices are proposed from the last order with this supplier.</p>
+            <button type="submit" class="btn btn--primary mt-4">Simpan sebagai draf / Save as a draft</button>
+        </form>
     </div>
 </div>
 {{ end }}

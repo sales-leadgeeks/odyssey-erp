@@ -2,6 +2,7 @@ package view
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -148,6 +149,21 @@ func NewEngine(opts ...Option) (*Engine, error) {
 		"formatDateTime": func(v any) string { return formatMoment(v, "02 Jan 2006 15:04") },
 		"formatTime":     func(v any) string { return formatMoment(v, "15:04") },
 		"formatDecimal":  func(v any) string { return printer.Sprintf("%.2f", numberOf(v)) },
+		// dict passes several values to a part: name, value, name, value.
+		"dict": func(pairs ...any) (map[string]any, error) {
+			if len(pairs)%2 != 0 {
+				return nil, errors.New("dict: a name without a value")
+			}
+			values := make(map[string]any, len(pairs)/2)
+			for i := 0; i < len(pairs); i += 2 {
+				name, ok := pairs[i].(string)
+				if !ok {
+					return nil, errors.New("dict: names are texts")
+				}
+				values[name] = pairs[i+1]
+			}
+			return values, nil
+		},
 		// plainNumber is for the value of an input: 1250.5, whatever the language.
 		"plainNumber":    func(v any) string { return strconv.FormatFloat(numberOf(v), 'f', -1, 64) },
 		"formatQuantity": func(v any) string { return printer.Sprint(number.Decimal(numberOf(v), number.MaxFractionDigits(4))) },

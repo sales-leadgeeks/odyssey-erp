@@ -87,7 +87,7 @@
                         <tr>
                             <td><input class="check__input" type="checkbox" data-row-select aria-label="Select purchase order {{ .Number }}"></td>
                             <td>
-                                <a href="/procurement/pos/{{ .ID }}" class="link font-medium">{{ .Number }}</a>
+                                {{ if $.Data.Details }}<a href="/procurement/pos/{{ .ID }}" class="link font-medium">{{ .Number }}</a>{{ else }}<span class="font-medium">{{ .Number }}</span>{{ end }}
                             </td>
                             <td>
                                 <div class="font-medium text-primary">{{ if .SupplierName }}{{ .SupplierName }}{{ else }}-{{ end }}</div>

@@ -1,0 +1,81 @@
+{{ define "pages/procurement/po_detail.html" }}
+{{ template "layouts/base.html" . }}
+{{ end }}
+
+{{ define "title" }}{{ .Data.Order.Number }}{{ end }}
+
+{{ define "content" }}
+{{ $o := .Data.Order }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <div class="flex items-center gap-3"><h1 class="page-title">{{ $o.Number }}</h1>{{ template "partials/ui/status_badge.html" $o.Status }}</div>
+            <p class="page-subtitle"><span>Pesanan kepada / Order to</span> <span>{{ $o.Supplier }}</span></p>
+        </div>
+        <div class="page-header__actions">
+            <a href="/procurement/pos" class="btn btn--secondary">Semua pesanan / All orders</a>
+            {{ if .Data.Edits }}
+            {{ if eq $o.Status "DRAFT" }}
+            <a href="/procurement/pos/{{ $o.ID }}/edit" class="btn btn--secondary">Ubah / Edit</a>
+            <form method="post" action="/procurement/pos/{{ $o.ID }}/cancel" class="inline-form" data-confirm="Batalkan pesanan ini? / Cancel this order?"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--danger">Batalkan / Cancel</button></form>
+            <form method="post" action="/procurement/pos/{{ $o.ID }}/submit" class="inline-form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--primary">Ajukan / Submit</button></form>
+            {{ else if eq $o.Status "APPROVED" }}
+            <form method="post" action="/procurement/pos/{{ $o.ID }}/email" class="inline-form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--secondary">Kirim ke pemasok / Email to the supplier</button></form>
+            <form method="post" action="/procurement/pos/{{ $o.ID }}/close" class="inline-form" data-confirm="Tutup pesanan ini? Barang tidak dapat diterima lagi. / Close this order? No goods can be received any more."><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--secondary">Tutup / Close</button></form>
+            {{ if .Data.Arrives }}<a href="/procurement/grns/new?po_id={{ $o.ID }}" class="btn btn--primary">Terima barang / Receive goods</a>{{ end }}
+            {{ end }}
+            {{ end }}
+        </div>
+    </header>
+    <div class="page-content">
+        {{ if and .Data.Edits (eq $o.Status "APPROVAL") }}
+        <section class="card p-4 mb-6" aria-labelledby="decision-title">
+            <h2 class="card__title" id="decision-title">Keputusan / Decision</h2>
+            <div class="flex gap-2 items-end">
+                <form method="post" action="/procurement/pos/{{ $o.ID }}/approve" class="inline-form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--primary">Setujui / Approve</button></form>
+                <form method="post" action="/procurement/pos/{{ $o.ID }}/reject" class="flex gap-2 items-end"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                    <input class="form-input" name="note" required maxlength="1000" aria-label="Alasan penolakan / Reason for the rejection" placeholder="Alasan / Reason">
+                    <button type="submit" class="btn btn--danger">Tolak / Reject</button></form>
+            </div>
+        </section>
+        {{ end }}
+        <section class="card p-4 mb-6">
+            <dl class="form-grid">
+                <div><dt class="form-label">Dibuat / Made</dt><dd>{{ formatDate $o.CreatedAt }}</dd></div>
+                <div><dt class="form-label">Ke gudang / To warehouse</dt><dd>{{ $o.Warehouse }}</dd></div>
+                <div><dt class="form-label">Diharapkan tiba / Expected on</dt><dd>{{ if $o.ExpectedDate.IsZero }}—{{ else }}{{ formatDate $o.ExpectedDate }}{{ end }}</dd></div>
+                {{ if $o.ApprovedBy }}<div><dt class="form-label">Disetujui / Approved</dt><dd><span>{{ $o.ApprovedBy }}</span>, <span>{{ formatDatePtr $o.ApprovedAt }}</span></dd></div>{{ end }}
+                {{ if $o.Note }}<div><dt class="form-label">Catatan / Note</dt><dd>{{ $o.Note }}</dd></div>{{ end }}
+                {{ if $o.Service }}<div><dt class="form-label">Jenis / Kind</dt><dd>Jasa / Services</dd></div>{{ end }}
+            </dl>
+        </section>
+        <section class="card">
+            <div class="table-wrap">
+                <table class="table">
+                    <caption class="sr-only">Barang / Goods</caption>
+                    <thead><tr><th scope="col">Produk / Product</th><th scope="col" class="numeric-right">Dipesan / Ordered</th><th scope="col" class="numeric-right">Harga / Price</th><th scope="col" class="numeric-right">Pajak % / Tax %</th><th scope="col" class="numeric-right">Diterima / Received</th><th scope="col" class="numeric-right">Ditagih / Billed</th><th scope="col" class="numeric-right">Nilai / Amount</th></tr></thead>
+                    <tbody>
+                        {{ range $o.Lines }}
+                        <tr><td><span>{{ .Name }}</span><br><small class="text-muted">{{ .Sku }}</small>{{ with .Note }}<br><small>{{ . }}</small>{{ end }}</td>
+                            <td class="numeric-right">{{ formatQuantity .Qty }} <span>{{ .Unit }}</span></td><td class="numeric-right">{{ formatQuantity .Price }}</td><td class="numeric-right">{{ formatQuantity .TaxRate }}</td>
+                            <td class="numeric-right">{{ if $o.Service }}—{{ else }}{{ formatQuantity .Received }}{{ end }}</td><td class="numeric-right">{{ formatQuantity .Billed }}</td><td class="numeric-right">{{ formatDecimal .Net }}</td></tr>
+                        {{ end }}
+                    </tbody>
+                    <tfoot>
+                        <tr><td colspan="6">Tanpa pajak / Without tax</td><td class="numeric-right">{{ formatCurrency $o.Currency $o.Net }}</td></tr>
+                        <tr><td colspan="6">Pajak / Tax</td><td class="numeric-right">{{ formatCurrency $o.Currency $o.Tax }}</td></tr>
+                        <tr><td colspan="6"><strong>Total</strong></td><td class="numeric-right"><strong>{{ formatCurrency $o.Currency $o.Total }}</strong></td></tr>
+                    </tfoot>
+                </table>
+            </div>
+        </section>
+        {{ if and .Data.Bills (or (eq $o.Status "APPROVED") (eq $o.Status "CLOSED")) }}
+        <form method="post" action="/finance/ap/invoices" class="card p-4 mt-6 flex gap-2 items-end">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="source_type" value="po"><input type="hidden" name="source_id" value="{{ $o.ID }}">
+            <div class="form-group"><label class="form-label" for="due_date">Faktur pemasok, jatuh tempo / Supplier invoice, due on</label><input class="form-input" type="date" id="due_date" name="due_date" required></div>
+            <button type="submit" class="btn btn--secondary">Masukkan faktur / Enter the invoice</button>
+        </form>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

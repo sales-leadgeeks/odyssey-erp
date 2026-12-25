@@ -63,7 +63,7 @@ func TestProcurementDocumentReadsAndTransitionsRejectForeignTenant(t *testing.T)
 	}{
 		{name: "submit PR", call: func() error { return svc.SubmitPurchaseRequest(ctx, 1, 42) }},
 		{name: "create PO from PR", call: func() error {
-			_, err := svc.CreatePOFromPR(ctx, CreatePOInput{PRID: 2, ExpectedWarehouseID: 1})
+			_, err := svc.CreatePurchaseOrder(ctx, CreatePOInput{PRID: 2, ExpectedWarehouseID: 1})
 			return err
 		}},
 		{name: "submit PO", call: func() error { return svc.SubmitPurchaseOrder(ctx, 3, 42) }},
@@ -88,18 +88,20 @@ func TestProcurementDocumentReadsAndTransitionsRejectForeignTenant(t *testing.T)
 func TestProcurementHandlersRequireAuthenticatedCompanyForDetailAndTransitions(t *testing.T) {
 	h := &Handler{}
 	handlers := []func(*Handler, http.ResponseWriter, *http.Request){
-		(*Handler).showPRForm,
-		(*Handler).showPOForm,
-		(*Handler).showGRNForm,
+		(*Handler).showRequests,
+		(*Handler).newOrder,
+		(*Handler).newReceipt,
 		(*Handler).handleListPOs,
 		(*Handler).handleListGRNs,
-		(*Handler).createPR,
-		(*Handler).submitPR,
-		(*Handler).createPO,
-		(*Handler).submitPO,
-		(*Handler).approvePO,
+		(*Handler).createRequest,
+		(*Handler).submitRequest,
+		(*Handler).createOrder,
+		func(h *Handler, w http.ResponseWriter, r *http.Request) { h.orderAction("", nil)(w, r) },
+		(*Handler).showOrder,
+		(*Handler).editOrder,
+		(*Handler).saveOrder,
 		(*Handler).emailPO,
-		(*Handler).createGRN,
+		(*Handler).createReceipt,
 		(*Handler).postGRN,
 	}
 	for _, handle := range handlers {

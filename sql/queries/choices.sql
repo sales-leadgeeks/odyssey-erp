@@ -1,0 +1,27 @@
+-- What a form offers to choose from. Records without a company are shared by all.
+
+-- name: ListProductChoices :many
+SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial
+FROM products p JOIN units u ON u.id = p.unit_id
+WHERE (p.company_id = @company_id::bigint OR p.company_id IS NULL) AND p.is_active AND p.deleted_at IS NULL
+ORDER BY p.sku LIMIT 3000;
+
+-- name: FindProductChoices :many
+SELECT p.id, p.sku, p.name, u.code AS unit, COALESCE(p.tax_id, 0)::bigint AS tax_id, p.track_batch, p.track_serial
+FROM products p JOIN units u ON u.id = p.unit_id
+WHERE (p.company_id = @company_id::bigint OR p.company_id IS NULL) AND p.deleted_at IS NULL
+  AND (UPPER(p.sku) = ANY(@skus::text[]) OR p.id = ANY(@ids::bigint[]));
+
+-- name: ListWarehouseChoices :many
+SELECT w.id, w.code, w.name FROM warehouses w JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = @company_id::bigint ORDER BY w.name, w.id;
+
+-- name: ListTaxChoices :many
+SELECT id, code, name, rate::text AS rate FROM taxes ORDER BY code;
+
+-- name: LastPurchasePrices :many
+-- What the products cost in the last order of a supplier that was approved, in a currency.
+SELECT DISTINCT ON (l.product_id) l.product_id, l.price::text AS price, COALESCE(l.tax_id, 0)::bigint AS tax_id
+FROM po_lines l JOIN pos o ON o.id = l.po_id
+WHERE o.company_id = @company_id::bigint AND o.supplier_id = @supplier_id AND o.currency = @currency AND o.status IN ('APPROVED', 'CLOSED') AND l.product_id = ANY(@products::bigint[])
+ORDER BY l.product_id, o.approved_at DESC NULLS LAST, l.id DESC;

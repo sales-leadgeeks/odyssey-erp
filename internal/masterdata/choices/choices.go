@@ -1,0 +1,167 @@
+// Package choices offers the records of a company to forms, so that nobody has to know the
+// number of a row.
+package choices
+
+import (
+	"context"
+	"strconv"
+	"strings"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+)
+
+// Option is a record to choose from.
+type Option struct {
+	ID         int64
+	Code, Name string
+}
+
+// Product is a product to choose from.
+type Product struct {
+	ID              int64
+	SKU, Name, Unit string
+	TaxID           int64
+	Batch, Serial   bool // whether each receipt names a lot, or every single piece
+}
+
+// separator stands between the code and the name of a label.
+const separator = " — "
+
+// Label is how a product is offered. Its code leads back to it.
+func (p Product) Label() string { return p.SKU + separator + p.Name }
+
+// Tax is a tax rate to choose from.
+type Tax struct {
+	ID         int64
+	Code, Name string
+	Rate       string
+}
+
+// Service reads choices.
+type Service struct{ queries *sqlc.Queries }
+
+// NewService returns a service on a database.
+func NewService(db sqlc.DBTX) *Service { return &Service{queries: sqlc.New(db)} }
+
+// Products lists the active products of a company by code.
+func (s *Service) Products(ctx context.Context, companyID int64) ([]Product, error) {
+	rows, err := s.queries.ListProductChoices(ctx, companyID)
+	products := make([]Product, len(rows))
+	for i, row := range rows {
+		products[i] = Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial}
+	}
+	return products, err
+}
+
+// Find returns the products that texts name: by label, by code, or by id as "#12". Texts that
+// name none are missing in the result.
+func (s *Service) Find(ctx context.Context, companyID int64, texts []string) (map[string]Product, error) {
+	skus, ids := make([]string, 0, len(texts)), []int64{}
+	for _, text := range texts {
+		skus = append(skus, strings.ToUpper(code(text)))
+		if id, err := strconv.ParseInt(strings.TrimPrefix(text, "#"), 10, 64); err == nil && strings.HasPrefix(text, "#") {
+			ids = append(ids, id)
+		}
+	}
+	rows, err := s.queries.FindProductChoices(ctx, sqlc.FindProductChoicesParams{CompanyID: companyID, Skus: skus, Ids: ids})
+	if err != nil {
+		return nil, err
+	}
+	found := map[string]Product{}
+	for _, text := range texts {
+		for _, row := range rows {
+			if strings.EqualFold(row.Sku, code(text)) || text == "#"+strconv.FormatInt(row.ID, 10) {
+				found[text] = Product{ID: row.ID, SKU: row.Sku, Name: row.Name, Unit: row.Unit, TaxID: row.TaxID, Batch: row.TrackBatch, Serial: row.TrackSerial}
+			}
+		}
+	}
+	return found, nil
+}
+
+func code(label string) string {
+	before, _, _ := strings.Cut(label, separator)
+	return strings.TrimSpace(before)
+}
+
+// Suppliers lists the suppliers of a company by name.
+func (s *Service) Suppliers(ctx context.Context, companyID int64) ([]Option, error) {
+	rows, err := s.queries.SuppliersOfCompany(ctx, companyID)
+	options := make([]Option, len(rows))
+	for i, row := range rows {
+		options[i] = Option{ID: row.ID, Name: row.Name}
+	}
+	return options, err
+}
+
+// Warehouses lists the warehouses of a company by name.
+func (s *Service) Warehouses(ctx context.Context, companyID int64) ([]Option, error) {
+	rows, err := s.queries.ListWarehouseChoices(ctx, companyID)
+	options := make([]Option, len(rows))
+	for i, row := range rows {
+		options[i] = Option(row)
+	}
+	return options, err
+}
+
+// Taxes lists the tax rates.
+func (s *Service) Taxes(ctx context.Context) ([]Tax, error) {
+	rows, err := s.queries.ListTaxChoices(ctx)
+	taxes := make([]Tax, len(rows))
+	for i, row := range rows {
+		taxes[i] = Tax(row)
+	}
+	return taxes, err
+}
+
+// Price is what a product cost, and how it was taxed.
+type Price struct {
+	Amount string
+	TaxID  int64
+}
+
+// LastPrices returns what a supplier took for products the last time, by product.
+func (s *Service) LastPrices(ctx context.Context, companyID, supplierID int64, currency string, products []int64) (map[int64]Price, error) {
+	rows, err := s.queries.LastPurchasePrices(ctx, sqlc.LastPurchasePricesParams{CompanyID: companyID, SupplierID: supplierID, Currency: currency, Products: products})
+	prices := make(map[int64]Price, len(rows))
+	for _, row := range rows {
+		prices[row.ProductID] = Price{Amount: row.Price, TaxID: row.TaxID}
+	}
+	return prices, err
+}
+
+// Line is a line of a form as somebody typed it, so that a form with a mistake comes back as
+// it was.
+type Line struct {
+	Product, Quantity, Price, TaxID, Note string
+	Lot, Expiry, Serials                  string
+}
+
+// Lines reads the lines of a form. Those without anything in them are left out. Programs that
+// know the id of a product may send product_id instead of product.
+func Lines(form map[string][]string, price string) []Line {
+	at := func(name string, i int) string {
+		if values := form[name]; i < len(values) {
+			return strings.TrimSpace(values[i])
+		}
+		return ""
+	}
+	var lines []Line
+	for i := range max(len(form["product"]), len(form["product_id"])) {
+		line := Line{Product: at("product", i), Quantity: at("qty", i), Price: at(price, i), TaxID: at("tax_id", i), Note: at("line_note", i),
+			Lot: at("lot_number", i), Expiry: at("expiry_date", i), Serials: at("serial_numbers", i)}
+		if id := at("product_id", i); line.Product == "" && id != "" && id != "0" {
+			line.Product = "#" + id
+		}
+		if line.Product != "" || line.Quantity != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// Problem names a line and what is wrong with it, in Indonesian and English.
+func Problem(line int, indonesian, english string) error {
+	number := strconv.Itoa(line + 1)
+	return shared.NewValidationError("", "Baris "+number+": "+indonesian+" / Line "+number+": "+english)
+}

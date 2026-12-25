@@ -29,6 +29,7 @@ import { GlobalSearch } from './features/global-search/index.js';
 import { StockTake } from './features/inventory/stock-take.js';
 import { Confirm } from './features/confirm/index.js';
 import { APPaymentAllocation } from './features/ap-payment-allocation/index.js';
+import { Lines } from './features/lines/index.js';
 import './pages/finance-payment-operations.js';
 
 // Component modules
@@ -304,6 +305,7 @@ document.addEventListener('DOMContentLoaded', () => {
     StockTake.init();
     Confirm.init();
     APPaymentAllocation.init();
+    Lines.init();
 
     // Core
     Shortcuts.init();

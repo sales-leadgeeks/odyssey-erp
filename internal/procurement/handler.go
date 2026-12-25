@@ -1,18 +1,16 @@
 package procurement
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
@@ -21,17 +19,28 @@ import (
 
 // Handler manages procurement endpoints.
 type Handler struct {
-	logger     *slog.Logger
-	service    *Service
-	templates  *view.Engine
-	csrf       *shared.CSRFManager
-	sessions   *shared.SessionManager
-	rbac       rbac.Middleware
-	documents  DocumentSender
-	sourcing   *SourcingService
-	contracts  *ContractService
-	scorecards *ScorecardService
+	logger      *slog.Logger
+	service     *Service
+	templates   *view.Engine
+	csrf        *shared.CSRFManager
+	sessions    *shared.SessionManager
+	rbac        rbac.Middleware
+	documents   DocumentSender
+	sourcing    *SourcingService
+	contracts   *ContractService
+	scorecards  *ScorecardService
+	choices     *choices.Service
+	documentsOf *Repository
+	details     bool
 }
+
+// SetForms gives the pages what they offer to choose from, and the documents they show.
+func (h *Handler) SetForms(offered *choices.Service, repository *Repository) {
+	h.choices, h.documentsOf = offered, repository
+}
+
+// OfferOrderPages lets each order have a page of its own.
+func (h *Handler) OfferOrderPages() { h.details = true }
 
 // DocumentSender queues a document email and returns its recipient
 // (docmail.Sender).
@@ -58,25 +67,43 @@ func (h *Handler) SetScorecardService(service *ScorecardService) { h.scorecards 
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny("procurement.view"))
-		r.Get("/prs", h.showPRForm)
+		r.Get("/prs", h.showRequests)
 		r.Get("/pos", h.handleListPOs)
-		r.Get("/pos/new", h.showPOForm)
+		r.Get("/pos/new", h.newOrder)
 		r.Get("/grns", h.handleListGRNs)
-		r.Get("/grns/new", h.showGRNForm)
+		r.Get("/grns/new", h.newReceipt)
 		r.Get("/grns/{id}", h.showGRN)
-
+		if h.details {
+			r.Get("/pos/{id}", h.showOrder)
+		}
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAll("procurement.edit"))
-		r.Post("/prs", h.createPR)
-		r.Post("/prs/{id}/submit", h.submitPR)
-		r.Post("/pos", h.createPO)
-		r.Post("/pos/{id}/submit", h.submitPO)
-		r.Post("/pos/{id}/approve", h.approvePO)
+		r.Post("/prs", h.createRequest)
+		r.Post("/prs/{id}/submit", h.submitRequest)
+		r.Post("/pos", h.createOrder)
+		r.Post("/pos/{id}/submit", h.orderAction("Pesanan diajukan / The order was submitted", func(r *http.Request, id int64) error {
+			return h.service.SubmitPurchaseOrder(r.Context(), id, currentUser(r))
+		}))
+		r.Post("/pos/{id}/approve", h.orderAction("Pesanan disetujui / The order was approved", func(r *http.Request, id int64) error {
+			return h.service.ApprovePurchaseOrder(r.Context(), id, currentUser(r))
+		}))
 		r.Post("/pos/{id}/email", h.emailPO)
-		r.Post("/grns", h.createGRN)
+		r.Post("/grns", h.createReceipt)
 		r.Post("/grns/{id}/post", h.postGRN)
-
+		if h.details {
+			r.Get("/pos/{id}/edit", h.editOrder)
+			r.Post("/pos/{id}/edit", h.saveOrder)
+			r.Post("/pos/{id}/reject", h.orderAction("Pesanan ditolak / The order was rejected", func(r *http.Request, id int64) error {
+				return h.service.RejectPurchaseOrder(r.Context(), id, currentUser(r), r.PostFormValue("note"))
+			}))
+			r.Post("/pos/{id}/cancel", h.orderAction("Pesanan dibatalkan / The order was cancelled", func(r *http.Request, id int64) error {
+				return h.service.CancelPurchaseOrder(r.Context(), id)
+			}))
+			r.Post("/pos/{id}/close", h.orderAction("Pesanan ditutup / The order was closed", func(r *http.Request, id int64) error {
+				return h.service.ClosePurchaseOrder(r.Context(), id)
+			}))
+		}
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermProcurementRFQView))
@@ -139,36 +166,6 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	})
 }
 
-type formErrors map[string]string
-
-func (h *Handler) showPRForm(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
-		return
-	}
-	productID, _ := strconv.ParseInt(r.URL.Query().Get("product_id"), 10, 64)
-	qty, _ := shared.ParseOptionalAmount(r.URL.Query().Get("qty"))
-
-	h.render(w, r, "pages/procurement/pr_form.html", map[string]any{
-		"Errors":    formErrors{},
-		"ProductID": productID,
-		"Qty":       qty,
-	}, http.StatusOK)
-}
-
-func (h *Handler) showPOForm(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
-		return
-	}
-	h.render(w, r, "pages/procurement/po_form.html", map[string]any{"Errors": formErrors{}}, http.StatusOK)
-}
-
-func (h *Handler) showGRNForm(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
-		return
-	}
-	h.render(w, r, "pages/procurement/grn_form.html", map[string]any{"Errors": formErrors{}}, http.StatusOK)
-}
-
 func (h *Handler) handleListPOs(w http.ResponseWriter, r *http.Request) {
 	companyID, ok := requireCompany(w, r)
 	if !ok {
@@ -203,6 +200,7 @@ func (h *Handler) handleListPOs(w http.ResponseWriter, r *http.Request) {
 		"Limit":   limit,
 		"Offset":  offset,
 		"Filters": filters,
+		"Details": h.details,
 	}, http.StatusOK)
 }
 
@@ -241,58 +239,6 @@ func (h *Handler) handleListGRNs(w http.ResponseWriter, r *http.Request) {
 		"Offset":  offset,
 		"Filters": filters,
 	}, http.StatusOK)
-}
-
-func (h *Handler) createPR(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-		return
-	}
-	lines := []PRLineInput{}
-	productIDs := r.PostForm["product_id"]
-	qtys := r.PostForm["qty"]
-	for i := range productIDs {
-		pid, _ := strconv.ParseInt(productIDs[i], 10, 64)
-		qty, err := lineNumber(qtys, i)
-		if err != nil {
-			h.render(w, r, "pages/procurement/pr_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusBadRequest)
-			return
-		}
-		if pid == 0 || qty <= 0 {
-			continue
-		}
-		lines = append(lines, PRLineInput{ProductID: pid, Qty: qty})
-	}
-	reqBy, _ := strconv.ParseInt(r.PostFormValue("request_by"), 10, 64)
-	supplierID, _ := strconv.ParseInt(r.PostFormValue("supplier_id"), 10, 64)
-	_, err := h.service.CreatePurchaseRequest(r.Context(), CreatePRInput{
-		CompanyID:  currentCompany(r),
-		Number:     r.PostFormValue("number"),
-		SupplierID: supplierID,
-		RequestBy:  reqBy,
-		Note:       r.PostFormValue("note"),
-		Lines:      lines,
-	})
-	if err != nil {
-		if writeCompanyScopeError(w, r, err) {
-			return
-		}
-		h.logger.Error("create PR", slog.Any("error", err))
-		h.render(w, r, "pages/procurement/pr_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusBadRequest)
-		return
-	}
-	h.redirectWithFlash(w, r, "/procurement/prs", "success", "PR berhasil dibuat")
-}
-
-// lineNumber is the number of line i of a form, 0 when the line has none.
-func lineNumber(values []string, i int) (float64, error) {
-	if i >= len(values) {
-		return 0, nil
-	}
-	return shared.ParseOptionalAmount(values[i])
 }
 
 func currentCompany(r *http.Request) int64 {
@@ -339,85 +285,6 @@ func writeCompanyScopeError(w http.ResponseWriter, r *http.Request, err error) b
 	return false
 }
 
-func (h *Handler) submitPR(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
-		return
-	}
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err := h.service.SubmitPurchaseRequest(r.Context(), id, currentUser(r)); err != nil {
-		if writeCompanyScopeError(w, r, err) {
-			return
-		}
-		h.logger.Error("submit PR", slog.Any("error", err), slog.Int64("id", id))
-		h.render(w, r, "pages/procurement/pr_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusBadRequest)
-		return
-	}
-	h.redirectWithFlash(w, r, "/procurement/prs", "success", "PR dikirim untuk approval")
-}
-
-func (h *Handler) createPO(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-		return
-	}
-	prID, _ := strconv.ParseInt(r.PostFormValue("pr_id"), 10, 64)
-	expectedWarehouseID, _ := strconv.ParseInt(r.PostFormValue("expected_warehouse_id"), 10, 64)
-	expectedDate, _ := time.Parse("2006-01-02", r.PostFormValue("expected_date"))
-	_, err := h.service.CreatePOFromPR(r.Context(), CreatePOInput{
-		PRID:                prID,
-		Number:              r.PostFormValue("number"),
-		Currency:            r.PostFormValue("currency"),
-		ExpectedDate:        expectedDate,
-		ExpectedWarehouseID: expectedWarehouseID,
-		Note:                r.PostFormValue("note"),
-	})
-	if err != nil {
-		if writeCompanyScopeError(w, r, err) {
-			return
-		}
-		h.logger.Error("create PO", slog.Any("error", err))
-		h.render(w, r, "pages/procurement/po_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusBadRequest)
-		return
-	}
-	h.redirectWithFlash(w, r, "/procurement/pos", "success", "PO berhasil dibuat")
-}
-
-func (h *Handler) submitPO(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
-		return
-	}
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	actorID := currentUser(r)
-	if err := h.service.SubmitPurchaseOrder(r.Context(), id, actorID); err != nil {
-		if writeCompanyScopeError(w, r, err) {
-			return
-		}
-		h.logger.Error("submit PO", slog.Any("error", err), slog.Int64("id", id))
-		h.redirectWithFlash(w, r, "/procurement/pos", "error", shared.UserSafeMessage(err))
-		return
-	}
-	h.redirectWithFlash(w, r, "/procurement/pos", "success", "PO diajukan")
-}
-
-func (h *Handler) approvePO(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
-		return
-	}
-	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err := h.service.ApprovePurchaseOrder(r.Context(), id, currentUser(r)); err != nil {
-		if writeCompanyScopeError(w, r, err) {
-			return
-		}
-		h.logger.Error("approve PO", slog.Any("error", err), slog.Int64("id", id))
-		h.redirectWithFlash(w, r, "/procurement/pos", "error", shared.UserSafeMessage(err))
-		return
-	}
-	h.redirectWithFlash(w, r, "/procurement/pos", "success", "PO disetujui")
-}
-
 // emailPO enqueues a background job to send a PO via email.
 func (h *Handler) emailPO(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireCompany(w, r); !ok {
@@ -436,96 +303,21 @@ func (h *Handler) emailPO(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logger.Error("get PO for email", slog.Any("error", err), slog.Int64("id", id))
-		h.redirectWithFlash(w, r, "/procurement/pos", "error", "Failed to retrieve PO")
+		h.redirectWithFlash(w, r, h.orderPage(id), "error", "Failed to retrieve PO")
 		return
 	}
 
 	if h.documents == nil {
-		h.redirectWithFlash(w, r, "/procurement/pos", "error", "Email delivery is not configured")
+		h.redirectWithFlash(w, r, h.orderPage(id), "error", "Email delivery is not configured")
 		return
 	}
 	email, err := h.documents.Send(r.Context(), jobs.DocumentPurchaseOrder, po.CompanyID, id, currentUser(r))
 	if err != nil {
 		h.logger.Warn("email PO", slog.Any("error", err), slog.Int64("id", id))
-		h.redirectWithFlash(w, r, "/procurement/pos", "error", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, h.orderPage(id), "error", shared.UserSafeMessage(err))
 		return
 	}
-	h.redirectWithFlash(w, r, "/procurement/pos", "success", "PO "+po.Number+" akan dikirim ke "+email)
-}
-
-func (h *Handler) createGRN(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-		return
-	}
-	poID, _ := strconv.ParseInt(r.PostFormValue("po_id"), 10, 64)
-	warehouseID, _ := strconv.ParseInt(r.PostFormValue("warehouse_id"), 10, 64)
-	supplierID, _ := strconv.ParseInt(r.PostFormValue("supplier_id"), 10, 64)
-	receivedAt, _ := time.Parse("2006-01-02", r.PostFormValue("received_at"))
-	productIDs := r.PostForm["product_id"]
-	qtys := r.PostForm["qty"]
-	costs := r.PostForm["unit_cost"]
-	lots := r.PostForm["lot_number"]
-	expiries := r.PostForm["expiry_date"]
-	serials := r.PostForm["serial_numbers"]
-	var lines []GRNLineInput
-	for i := range productIDs {
-		pid, _ := strconv.ParseInt(productIDs[i], 10, 64)
-		qty, qtyErr := lineNumber(qtys, i)
-		var cost float64
-		var costErr error
-		if i < len(costs) {
-			cost, costErr = shared.ParseOptionalMoney(costs[i])
-		}
-		if cost < 0 {
-			costErr = shared.ErrInvalidAmount
-		}
-		if err := cmp.Or(qtyErr, costErr); err != nil {
-			h.render(w, r, "pages/procurement/grn_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusBadRequest)
-			return
-		}
-		if pid == 0 || qty <= 0 {
-			continue
-		}
-		line := GRNLineInput{ProductID: pid, Qty: qty, UnitCost: cost}
-		if i < len(lots) {
-			line.LotNumber = lots[i]
-		}
-		if i < len(expiries) && expiries[i] != "" {
-			if value, err := time.Parse("2006-01-02", expiries[i]); err == nil {
-				line.ExpiryDate = &value
-			}
-		}
-		if i < len(serials) && serials[i] != "" {
-			for _, serial := range strings.Split(serials[i], ",") {
-				if value := strings.TrimSpace(serial); value != "" {
-					line.SerialNumbers = append(line.SerialNumbers, value)
-				}
-			}
-		}
-		lines = append(lines, line)
-	}
-	_, err := h.service.CreateGoodsReceipt(r.Context(), CreateGRNInput{
-		POID:        poID,
-		WarehouseID: warehouseID,
-		SupplierID:  supplierID,
-		Number:      r.PostFormValue("number"),
-		ReceivedAt:  receivedAt,
-		Note:        r.PostFormValue("note"),
-		Lines:       lines,
-	})
-	if err != nil {
-		if writeCompanyScopeError(w, r, err) {
-			return
-		}
-		h.logger.Error("create GRN", slog.Any("error", err))
-		h.render(w, r, "pages/procurement/grn_form.html", map[string]any{"Errors": formErrors{"general": shared.UserSafeMessage(err)}}, http.StatusBadRequest)
-		return
-	}
-	h.redirectWithFlash(w, r, "/procurement/grns", "success", "GRN dibuat")
+	h.redirectWithFlash(w, r, h.orderPage(id), "success", "PO "+po.Number+" akan dikirim ke "+email)
 }
 
 // showGRN shows a goods receipt and lets it be posted while it is a draft.

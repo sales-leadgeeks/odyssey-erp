@@ -33,9 +33,12 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 type TxRepository interface {
 	CreatePR(ctx context.Context, pr PurchaseRequest) (int64, error)
 	InsertPRLine(ctx context.Context, line PRLine) error
-	UpdatePRStatus(ctx context.Context, id int64, status PRStatus) error
+	// MovePRStatus refuses a request whose status is no longer that of pr.
+	MovePRStatus(ctx context.Context, pr PurchaseRequest, to PRStatus) error
 	CreatePO(ctx context.Context, po PurchaseOrder) (int64, error)
 	InsertPOLine(ctx context.Context, line POLine) error
+	// UpdateDraftPO replaces a draft and removes its lines; ErrInvalidState when it is none.
+	UpdateDraftPO(ctx context.Context, po PurchaseOrder) error
 	// MovePOStatus locks the order and refuses one whose status is no longer that
 	// of po.
 	MovePOStatus(ctx context.Context, po PurchaseOrder, to POStatus) error
@@ -176,6 +179,7 @@ func (r *Repository) GetPO(ctx context.Context, id int64) (PurchaseOrder, []POLi
 		Status:     POStatus(row.Status),
 		Currency:   row.Currency,
 		Note:       row.Note,
+		Service:    row.IsService,
 	}
 	if row.ExpectedWarehouseID.Valid {
 		po.ExpectedWarehouseID = row.ExpectedWarehouseID.Int64
@@ -589,11 +593,16 @@ func (tx *txRepo) InsertPRLine(ctx context.Context, line PRLine) error {
 	return err
 }
 
-func (tx *txRepo) UpdatePRStatus(ctx context.Context, id int64, status PRStatus) error {
-	return tx.queries.UpdatePRStatus(ctx, sqlc.UpdatePRStatusParams{
-		Status: string(status),
-		ID:     id,
-	})
+func (tx *txRepo) MovePRStatus(ctx context.Context, pr PurchaseRequest, to PRStatus) error {
+	return changedOne(tx.queries.MovePRStatus(ctx, sqlc.MovePRStatusParams{ID: pr.ID, CompanyID: pr.CompanyID, FromStatus: string(pr.Status), ToStatus: string(to)}))
+}
+
+func (tx *txRepo) UpdateDraftPO(ctx context.Context, po PurchaseOrder) error {
+	if err := changedOne(tx.queries.UpdateDraftPO(ctx, sqlc.UpdateDraftPOParams{ID: po.ID, CompanyID: po.CompanyID, SupplierID: po.SupplierID, WarehouseID: po.ExpectedWarehouseID,
+		Currency: po.Currency, ExpectedDate: pgtype.Date{Time: po.ExpectedDate, Valid: !po.ExpectedDate.IsZero()}, Note: po.Note, IsService: po.Service})); err != nil {
+		return err
+	}
+	return tx.queries.DeletePOLines(ctx, po.ID)
 }
 
 func (tx *txRepo) CreatePO(ctx context.Context, po PurchaseOrder) (int64, error) {
@@ -610,6 +619,7 @@ func (tx *txRepo) CreatePO(ctx context.Context, po PurchaseOrder) (int64, error)
 		ID:           po.ExpectedWarehouseID,
 		Note:         po.Note,
 		CompanyID:    pgtype.Int8{Int64: po.CompanyID, Valid: po.CompanyID > 0},
+		IsService:    po.Service,
 	})
 	return id, notOurs(err)
 }
@@ -774,7 +784,7 @@ func (tx *txRepo) InsertGRNLine(ctx context.Context, line GRNLine) error {
 		expiry = *line.ExpiryDate
 	}
 	_, err := tx.tx.Exec(ctx, `INSERT INTO grn_lines (grn_id, product_id, qty, unit_cost, lot_number, expiry_date, serial_numbers)
-		VALUES ($1,$2,$3,$4,NULLIF($5,''),$6,$7)`, line.GRNID, line.ProductID, line.Qty, line.UnitCost, line.LotNumber, expiry, line.SerialNumbers)
+		VALUES ($1,$2,$3,$4,NULLIF($5,''),$6,COALESCE($7::text[],'{}'))`, line.GRNID, line.ProductID, line.Qty, line.UnitCost, line.LotNumber, expiry, line.SerialNumbers)
 	return err
 }
 

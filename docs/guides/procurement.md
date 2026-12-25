@@ -9,24 +9,30 @@ Menjamin alur pengadaan PR → PO → GRN → AP berjalan konsisten, terdokument
 * Session CSRF aktif via aplikasi web.
 
 ## Langkah Operasional
-1. **Buat Purchase Request (PR)**
-   - Navigasi ke `/procurement/prs` dan isi form PR minimal satu baris.
-   - Submit form untuk menyimpan PR dengan status `DRAFT`.
-   - Ajukan PR menggunakan endpoint `POST /procurement/prs/{id}/submit` agar status berubah ke `SUBMITTED`.
+1. **Permintaan pembelian (PR)**, `/procurement/prs`
+   - Tulis kode atau nama produk, jumlah, dan untuk apa. **Tambah baris** untuk produk lain.
+   - Permintaan disimpan sebagai draf atas nama yang membuatnya. Tekan **Ajukan** setelah lengkap.
+   - Tombol di dasbor persediaan membuat permintaan untuk stok di bawah minimum, per pemasok
+     pilihan, dikurangi yang sudah diminta atau dipesan dan belum datang.
 
-2. **Konversi ke Purchase Order (PO)**
-   - Buka `/procurement/pos` dan isi nomor PR yang akan dikonversi.
-   - Sistem menyalin baris PR ke PO baru dengan status `DRAFT`.
-   - Gunakan endpoint `POST /procurement/pos/{id}/submit` untuk masuk ke tahap approval.
-   - Approver mengeksekusi `POST /procurement/pos/{id}/approve`; approval dicatat di tabel `approvals`.
+2. **Pesanan (PO)**, `/procurement/pos/new`
+   - Dari permintaan yang diajukan (**Buat pesanan**) atau tanpa permintaan. Satu permintaan menjadi
+     satu pesanan.
+   - Isi harga dan pajak setiap baris. Harga terakhir dari pemasok itu diusulkan; pajak mengikuti
+     produk kecuali dipilih lain. Tandai pesanan jasa: tidak ada barang yang diterima.
+   - Draf dapat diubah atau dibatalkan. **Ajukan** meminta persetujuan menurut kebijakan di
+     `/approvals`; nilainya dibandingkan dalam mata uang perusahaan, tanpa pajak. Pesanan tanpa
+     harga ditolak.
+   - Setelah disetujui: kirim ke pemasok, terima barang, masukkan faktur, atau **Tutup** jika sisanya
+     tidak akan datang.
+   - Profil `v0.10-core` tidak memiliki halaman per pesanan; ajukan dan setujui dari daftar.
 
-3. **Terima Barang (GRN)**
-   - Form di `/procurement/grns` memungkinkan input gudang, supplier, dan rincian barang.
-   - Setelah form tersimpan, status GRN `DRAFT`.
-   - Tekan tombol/endpoint `POST /procurement/grns/{id}/post` untuk mem-posting.
-   - Posting GRN memanggil service inventory (`PostInbound`) sehingga qty dan biaya persediaan diperbarui.
-   - Produk yang dilacak batch wajib memiliki nomor lot; produk serial wajib
-     memiliki satu nomor serial untuk setiap unit yang diterima.
+3. **Penerimaan barang (GRN)**, `/procurement/grns/new?po_id=…`
+   - Pilih pesanan. Yang belum datang diusulkan dengan harga pesanan; isi 0 untuk yang tidak datang.
+   - Produk yang dilacak per lot membutuhkan nomor lot (satu baris per lot); produk berseri satu
+     nomor seri per unit.
+   - Periksa, lalu **Posting ke stok**: jumlah dan biaya persediaan bertambah, dalam mata uang
+     perusahaan menurut kurs hari penerimaan.
 
 4. **Buat Invoice AP**
    - Buka `/finance/ap/invoices/new`, pilih GRN atau PO beserta nomornya, dan isi tanggal jatuh

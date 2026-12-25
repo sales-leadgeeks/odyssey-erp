@@ -184,7 +184,7 @@ func TestPurchaseRequestsUseTheCompanysSuppliersAndProducts(t *testing.T) {
 	warehouse := f.warehouse(company, "W")
 	old := f.id(`INSERT INTO prs(number,supplier_id,request_by,status,company_id) VALUES($1,$2,$3,'SUBMITTED',$4) RETURNING id`, "OLD"+f.suffix, supplier, clerk, company)
 	f.exec(`INSERT INTO pr_lines(pr_id,product_id,qty,note) VALUES($1,$2,1,'')`, old, theirs)
-	_, err := service.CreatePOFromPR(t.Context(), procurement.CreatePOInput{PRID: old, ExpectedWarehouseID: warehouse})
+	_, err := service.CreatePurchaseOrder(t.Context(), procurement.CreatePOInput{PRID: old, ExpectedWarehouseID: warehouse})
 	require.ErrorIs(t, err, procurement.ErrValidation)
 	require.Zero(t, f.id(`SELECT COUNT(*) FROM pos WHERE company_id=$1`, company))
 }

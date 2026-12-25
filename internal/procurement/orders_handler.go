@@ -1,0 +1,558 @@
+package procurement
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+)
+
+// asProduct is the tax of a line that has that of its product.
+const asProduct = "product"
+
+func (h *Handler) orderPage(id int64) string {
+	if h.details {
+		return "/procurement/pos/" + strconv.FormatInt(id, 10)
+	}
+	return "/procurement/pos"
+}
+
+// message is what a user reads about an error.
+func message(err error) string {
+	var invalid *shared.ValidationError
+	if errors.As(err, &invalid) {
+		return invalid.Error()
+	}
+	return shared.UserSafeMessage(err)
+}
+
+func (h *Handler) may(r *http.Request, permission string) bool {
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		h.logger.Error("procurement permissions", slog.Any("error", err))
+	}
+	return slices.Contains(granted, permission)
+}
+
+// form is what a form shows: first what is proposed, and after a mistake what was typed.
+type form struct {
+	template string
+	values   map[string]string
+	lines    []choices.Line
+	extra    map[string]any
+}
+
+func typed(r *http.Request, template string, lines []choices.Line, extra map[string]any) form {
+	values := map[string]string{}
+	for name := range r.PostForm {
+		values[name] = strings.TrimSpace(r.PostFormValue(name))
+	}
+	return form{template: template, values: values, lines: lines, extra: extra}
+}
+
+func (h *Handler) showForm(w http.ResponseWriter, r *http.Request, companyID int64, f form, problem error) {
+	status := http.StatusOK
+	blank := choices.Line{TaxID: asProduct}
+	data := map[string]any{"Form": f.values, "Lines": f.lines, "Blank": blank, "Edits": h.may(r, "procurement.edit")}
+	if len(f.lines) == 0 {
+		data["Lines"] = []choices.Line{blank}
+	}
+	for name, value := range f.extra {
+		data[name] = value
+	}
+	if problem != nil {
+		h.logger.Warn("procurement form", slog.String("template", f.template), slog.Any("error", problem))
+		status, data["Problem"] = http.StatusBadRequest, message(problem)
+	}
+	if h.choices != nil {
+		ctx := r.Context()
+		products, err := h.choices.Products(ctx, companyID)
+		suppliers, err2 := h.choices.Suppliers(ctx, companyID)
+		warehouses, err3 := h.choices.Warehouses(ctx, companyID)
+		taxes, err4 := h.choices.Taxes(ctx)
+		if err := errors.Join(err, err2, err3, err4); err != nil {
+			h.logger.Error("choices of a procurement form", slog.Any("error", err))
+		}
+		if _, given := data["Products"]; !given {
+			data["Products"] = products
+		}
+		data["Suppliers"], data["Warehouses"], data["Taxes"] = suppliers, warehouses, taxes
+	}
+	h.render(w, r, f.template, data, status)
+}
+
+// valued is a line of a form that has been understood.
+type valued struct {
+	choices.Product
+	Quantity, Price float64
+	TaxID           int64
+	Line            choices.Line
+}
+
+// understand looks the products of lines up and reads their numbers. Lines without a quantity
+// are left out if the form proposes them.
+func (h *Handler) understand(r *http.Request, companyID int64, lines []choices.Line, proposed bool) ([]valued, error) {
+	names := make([]string, len(lines))
+	for i, line := range lines {
+		names[i] = line.Product
+	}
+	found, err := h.choices.Find(r.Context(), companyID, names)
+	if err != nil {
+		return nil, err
+	}
+	problem := func(i int, err error) error {
+		indonesian, english, _ := strings.Cut(shared.UserSafeMessage(err), " / ")
+		return choices.Problem(i, indonesian, english)
+	}
+	var values []valued
+	for i, line := range lines {
+		value := valued{Line: line}
+		if value.Quantity, err = shared.ParseOptionalAmount(line.Quantity); err != nil {
+			return nil, problem(i, err)
+		}
+		if value.Quantity == 0 && proposed {
+			continue
+		}
+		product, ok := found[line.Product]
+		if !ok {
+			return nil, choices.Problem(i, fmt.Sprintf("produk %q tidak ditemukan", line.Product), fmt.Sprintf("there is no product %q", line.Product))
+		}
+		value.Product = product
+		if value.Quantity <= 0 {
+			return nil, choices.Problem(i, "isi jumlah di atas nol", "enter a quantity above zero")
+		}
+		if value.Price, err = shared.ParseOptionalMoney(line.Price); err != nil {
+			return nil, problem(i, err)
+		}
+		if value.Price < 0 {
+			return nil, choices.Problem(i, "harga tidak boleh negatif", "a price cannot be negative")
+		}
+		if value.TaxID = product.TaxID; line.TaxID != asProduct && line.TaxID != "" {
+			if value.TaxID, err = strconv.ParseInt(line.TaxID, 10, 64); err != nil || value.TaxID < 0 {
+				return nil, choices.Problem(i, "pajak tidak dikenal", "unknown tax")
+			}
+		}
+		values = append(values, value)
+	}
+	if len(values) == 0 {
+		return nil, shared.NewValidationError("", "Isi paling sedikit satu baris / Fill in at least one line")
+	}
+	return values, nil
+}
+
+func number(text string) int64 {
+	id, _ := strconv.ParseInt(text, 10, 64)
+	return id
+}
+
+// day reads an optional date of a form.
+func day(text string) (time.Time, error) {
+	if strings.TrimSpace(text) == "" {
+		return time.Time{}, nil
+	}
+	return shared.DayOr(text, time.Time{})
+}
+
+// ---- requests
+
+const requestsPerPage = 50
+
+func (h *Handler) showRequests(w http.ResponseWriter, r *http.Request) {
+	companyID, ok := requireCompany(w, r)
+	if !ok {
+		return
+	}
+	f := form{values: map[string]string{}}
+	if id := r.URL.Query().Get("product_id"); id != "" && h.choices != nil {
+		if found, err := h.choices.Find(r.Context(), companyID, []string{"#" + id}); err == nil && len(found) == 1 {
+			f.lines = []choices.Line{{Product: found["#"+id].Label(), Quantity: r.URL.Query().Get("qty")}}
+		}
+	}
+	h.requestsPage(w, r, companyID, f, nil)
+}
+
+func (h *Handler) requestsPage(w http.ResponseWriter, r *http.Request, companyID int64, f form, problem error) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	status := r.URL.Query().Get("status")
+	var requests []RequestListItem
+	if h.documentsOf != nil {
+		var err error
+		if requests, err = h.documentsOf.ListRequests(r.Context(), companyID, status, requestsPerPage+1, (page-1)*requestsPerPage); err != nil {
+			h.logger.Error("list purchase requests", slog.Any("error", err))
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
+		}
+	}
+	f.template = "pages/procurement/requests.html"
+	f.extra = map[string]any{"Requests": requests[:min(len(requests), requestsPerPage)], "Status": status, "Previous": page - 1, "Next": 0}
+	if len(requests) > requestsPerPage {
+		f.extra["Next"] = page + 1
+	}
+	h.showForm(w, r, companyID, f, problem)
+}
+
+func (h *Handler) createRequest(w http.ResponseWriter, r *http.Request) {
+	companyID, ok := requireCompany(w, r)
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	lines := choices.Lines(r.PostForm, "price")
+	pr, err := func() (PurchaseRequest, error) {
+		values, err := h.understand(r, companyID, lines, false)
+		if err != nil {
+			return PurchaseRequest{}, err
+		}
+		input := CreatePRInput{CompanyID: companyID, Number: strings.TrimSpace(r.PostFormValue("number")), SupplierID: number(r.PostFormValue("supplier_id")), RequestBy: currentUser(r), Note: strings.TrimSpace(r.PostFormValue("note"))}
+		for _, value := range values {
+			input.Lines = append(input.Lines, PRLineInput{ProductID: value.ID, Qty: value.Quantity, Note: value.Line.Note})
+		}
+		return h.service.CreatePurchaseRequest(r.Context(), input)
+	}()
+	if err != nil {
+		if !writeCompanyScopeError(w, r, err) {
+			h.requestsPage(w, r, companyID, typed(r, "", lines, nil), err)
+		}
+		return
+	}
+	h.redirectWithFlash(w, r, "/procurement/prs", "success", "Permintaan "+pr.Number+" dibuat / Request "+pr.Number+" was made")
+}
+
+func (h *Handler) submitRequest(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireCompany(w, r); !ok {
+		return
+	}
+	if err := h.service.SubmitPurchaseRequest(r.Context(), number(chi.URLParam(r, "id")), currentUser(r)); err != nil {
+		if writeCompanyScopeError(w, r, err) {
+			return
+		}
+		h.logger.Warn("submit PR", slog.Any("error", err))
+		h.redirectWithFlash(w, r, "/procurement/prs", "error", message(err))
+		return
+	}
+	h.redirectWithFlash(w, r, "/procurement/prs", "success", "Permintaan diajukan; pesanan dapat dibuat / The request was submitted; an order can be made")
+}
+
+// ---- orders
+
+// newOrder proposes the lines of a request at the prices the supplier took the last time.
+func (h *Handler) newOrder(w http.ResponseWriter, r *http.Request) {
+	companyID, ok := requireCompany(w, r)
+	if !ok {
+		return
+	}
+	f := form{template: "pages/procurement/po_form.html", values: map[string]string{"currency": "IDR"}}
+	id := number(r.URL.Query().Get("pr_id"))
+	if id == 0 || h.choices == nil || h.documentsOf == nil {
+		h.orderForm(w, r, companyID, f, nil)
+		return
+	}
+	pr, lines, err := h.documentsOf.GetPR(r.Context(), id)
+	if err == nil && pr.CompanyID != companyID {
+		err = ErrNotFound
+	}
+	if errors.Is(err, ErrNotFound) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
+	names, ids := make([]string, len(lines)), make([]int64, len(lines))
+	for i, line := range lines {
+		names[i], ids[i] = "#"+strconv.FormatInt(line.ProductID, 10), line.ProductID
+	}
+	products, err2 := h.choices.Find(r.Context(), companyID, names)
+	prices, err3 := h.choices.LastPrices(r.Context(), companyID, pr.SupplierID, "IDR", ids)
+	if err := errors.Join(err, err2, err3); err != nil {
+		h.logger.Error("propose an order", slog.Any("error", err), slog.Int64("pr_id", id))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return
+	}
+	f.values["pr_id"], f.values["supplier_id"], f.values["note"] = strconv.FormatInt(id, 10), strconv.FormatInt(pr.SupplierID, 10), pr.Note
+	for i, line := range lines {
+		proposal := choices.Line{Product: products[names[i]].Label(), Quantity: strconv.FormatFloat(line.Qty, 'f', -1, 64), TaxID: asProduct, Note: line.Note}
+		if price, known := prices[line.ProductID]; known {
+			proposal.Price, proposal.TaxID = price.Amount, strconv.FormatInt(price.TaxID, 10)
+		}
+		f.lines = append(f.lines, proposal)
+	}
+	h.orderForm(w, r, companyID, f, nil)
+}
+
+func (h *Handler) orderForm(w http.ResponseWriter, r *http.Request, companyID int64, f form, problem error) {
+	if f.extra == nil {
+		f.extra = map[string]any{}
+	}
+	if h.documentsOf != nil {
+		requests, err := h.documentsOf.ListRequests(r.Context(), companyID, string(PRStatusSubmitted), 200, 0)
+		if err != nil {
+			h.logger.Error("list submitted requests", slog.Any("error", err))
+		}
+		f.extra["Requests"] = requests
+	}
+	h.showForm(w, r, companyID, f, problem)
+}
+
+// readOrder reads the form of an order. A program that only names a request gets its lines.
+func (h *Handler) readOrder(r *http.Request, companyID int64, lines []choices.Line) (CreatePOInput, error) {
+	input := CreatePOInput{CompanyID: companyID, PRID: number(r.PostFormValue("pr_id")), SupplierID: number(r.PostFormValue("supplier_id")), Number: strings.TrimSpace(r.PostFormValue("number")),
+		Currency: strings.ToUpper(strings.TrimSpace(r.PostFormValue("currency"))), ExpectedWarehouseID: number(r.PostFormValue("expected_warehouse_id")), Note: strings.TrimSpace(r.PostFormValue("note")), Service: r.PostFormValue("is_service") != ""}
+	if input.Currency != "" && len(input.Currency) != 3 {
+		return input, shared.NewValidationError("", "Mata uang ditulis dengan tiga huruf / A currency has three letters")
+	}
+	var err error
+	if input.ExpectedDate, err = day(r.PostFormValue("expected_date")); err != nil {
+		return input, err
+	}
+	if len(lines) == 0 && input.PRID != 0 {
+		return input, nil
+	}
+	values, err := h.understand(r, companyID, lines, false)
+	for _, value := range values {
+		input.Lines = append(input.Lines, POLineInput{ProductID: value.ID, TaxID: value.TaxID, Qty: value.Quantity, Price: value.Price, Note: value.Line.Note})
+	}
+	return input, err
+}
+
+func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
+	companyID, ok := requireCompany(w, r)
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	lines := choices.Lines(r.PostForm, "price")
+	input, err := h.readOrder(r, companyID, lines)
+	var po PurchaseOrder
+	if err == nil {
+		po, err = h.service.CreatePurchaseOrder(r.Context(), input)
+	}
+	if err != nil {
+		if !writeCompanyScopeError(w, r, err) {
+			h.orderForm(w, r, companyID, typed(r, "pages/procurement/po_form.html", lines, nil), err)
+		}
+		return
+	}
+	h.redirectWithFlash(w, r, h.orderPage(po.ID), "success", "Pesanan "+po.Number+" dibuat / Order "+po.Number+" was made")
+}
+
+// order returns the order that a page is about, or answers that there is none.
+func (h *Handler) order(w http.ResponseWriter, r *http.Request) (OrderDocument, bool) {
+	companyID, ok := requireCompany(w, r)
+	if !ok {
+		return OrderDocument{}, false
+	}
+	doc, err := h.documentsOf.OrderDocument(r.Context(), companyID, number(chi.URLParam(r, "id")))
+	if errors.Is(err, ErrNotFound) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return doc, false
+	}
+	if err != nil {
+		h.logger.Error("show order", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return doc, false
+	}
+	return doc, true
+}
+
+func (h *Handler) showOrder(w http.ResponseWriter, r *http.Request) {
+	doc, ok := h.order(w, r)
+	if !ok {
+		return
+	}
+	still, err := h.documentsOf.StillToCome(r.Context(), doc.ID)
+	if err != nil {
+		h.logger.Error("what is still to come", slog.Any("error", err))
+	}
+	h.render(w, r, "pages/procurement/po_detail.html", map[string]any{"Order": doc, "Edits": h.may(r, "procurement.edit"), "Bills": h.may(r, "finance.ap.create"), "Arrives": len(still) > 0 && !doc.Service}, http.StatusOK)
+}
+
+func (h *Handler) editOrder(w http.ResponseWriter, r *http.Request) {
+	doc, ok := h.order(w, r)
+	if !ok {
+		return
+	}
+	if doc.Status != POStatusDraft {
+		h.redirectWithFlash(w, r, h.orderPage(doc.ID), "error", message(ErrInvalidState))
+		return
+	}
+	f := form{template: "pages/procurement/po_form.html", extra: map[string]any{"Order": doc}, values: map[string]string{
+		"supplier_id": strconv.FormatInt(doc.SupplierID, 10), "currency": doc.Currency, "expected_warehouse_id": strconv.FormatInt(doc.ExpectedWarehouseID, 10), "note": doc.Note}}
+	if !doc.ExpectedDate.IsZero() {
+		f.values["expected_date"] = doc.ExpectedDate.Format(time.DateOnly)
+	}
+	if doc.Service {
+		f.values["is_service"] = "1"
+	}
+	for _, line := range doc.Lines {
+		f.lines = append(f.lines, choices.Line{Product: line.Label(), Quantity: line.Qty, Price: line.Price, TaxID: strconv.FormatInt(line.TaxID, 10), Note: line.Note})
+	}
+	h.orderForm(w, r, doc.CompanyID, f, nil)
+}
+
+func (h *Handler) saveOrder(w http.ResponseWriter, r *http.Request) {
+	doc, ok := h.order(w, r)
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	lines := choices.Lines(r.PostForm, "price")
+	input, err := h.readOrder(r, doc.CompanyID, lines)
+	if err == nil {
+		err = h.service.EditPurchaseOrder(r.Context(), doc.ID, input)
+	}
+	if err != nil {
+		if !writeCompanyScopeError(w, r, err) {
+			h.orderForm(w, r, doc.CompanyID, typed(r, "pages/procurement/po_form.html", lines, map[string]any{"Order": doc}), err)
+		}
+		return
+	}
+	h.redirectWithFlash(w, r, h.orderPage(doc.ID), "success", "Pesanan disimpan / The order was saved")
+}
+
+// orderAction does something with an order and returns to it.
+func (h *Handler) orderAction(done string, act func(r *http.Request, id int64) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := requireCompany(w, r); !ok {
+			return
+		}
+		id := number(chi.URLParam(r, "id"))
+		if err := act(r, id); err != nil {
+			if writeCompanyScopeError(w, r, err) {
+				return
+			}
+			h.logger.Warn("order", slog.Any("error", err), slog.Int64("id", id))
+			h.redirectWithFlash(w, r, h.orderPage(id), "error", message(err))
+			return
+		}
+		h.redirectWithFlash(w, r, h.orderPage(id), "success", done)
+	}
+}
+
+// ---- receipts
+
+// newReceipt proposes what has not arrived of an order.
+func (h *Handler) newReceipt(w http.ResponseWriter, r *http.Request) {
+	companyID, ok := requireCompany(w, r)
+	if !ok {
+		return
+	}
+	f := form{values: map[string]string{"received_at": time.Now().Format(time.DateOnly)}}
+	order := number(r.URL.Query().Get("po_id"))
+	if order == 0 || h.documentsOf == nil {
+		h.receiptForm(w, r, companyID, 0, f, nil)
+		return
+	}
+	still, err := h.documentsOf.StillToCome(r.Context(), order)
+	if err != nil {
+		h.logger.Error("what is still to come", slog.Any("error", err))
+	}
+	for _, line := range still {
+		f.lines = append(f.lines, choices.Line{Product: choices.Product{SKU: line.Sku, Name: line.Name}.Label(), Quantity: line.Qty, Price: line.Price})
+	}
+	h.receiptForm(w, r, companyID, order, f, nil)
+}
+
+func (h *Handler) receiptForm(w http.ResponseWriter, r *http.Request, companyID, order int64, f form, problem error) {
+	f.template = "pages/procurement/grn_form.html"
+	f.extra = map[string]any{}
+	if h.documentsOf != nil {
+		open, err := h.documentsOf.OpenOrders(r.Context(), companyID)
+		if err != nil {
+			h.logger.Error("open orders", slog.Any("error", err))
+		}
+		f.extra["Orders"] = open
+		if order != 0 {
+			doc, err := h.documentsOf.OrderDocument(r.Context(), companyID, order)
+			if errors.Is(err, ErrNotFound) {
+				shared.WriteHTTPError(w, http.StatusNotFound, "")
+				return
+			}
+			if err != nil {
+				h.logger.Error("order of a receipt", slog.Any("error", err))
+			}
+			f.extra["Order"] = doc
+			if f.values["warehouse_id"] == "" {
+				f.values["warehouse_id"] = strconv.FormatInt(doc.ExpectedWarehouseID, 10)
+			}
+			// Only what was ordered can arrive.
+			products := make([]choices.Product, 0, len(doc.Lines))
+			for _, line := range doc.Lines {
+				if product := (choices.Product{ID: line.ProductID, SKU: line.Sku, Name: line.Name, Unit: line.Unit}); !slices.Contains(products, product) {
+					products = append(products, product)
+				}
+			}
+			f.extra["Products"] = products
+		}
+	}
+	h.showForm(w, r, companyID, f, problem)
+}
+
+func (h *Handler) createReceipt(w http.ResponseWriter, r *http.Request) {
+	companyID, ok := requireCompany(w, r)
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	lines := choices.Lines(r.PostForm, "unit_cost")
+	order := number(r.PostFormValue("po_id"))
+	grn, err := func() (GoodsReceipt, error) {
+		values, err := h.understand(r, companyID, lines, true)
+		if err != nil {
+			return GoodsReceipt{}, err
+		}
+		input := CreateGRNInput{POID: order, WarehouseID: number(r.PostFormValue("warehouse_id")), SupplierID: number(r.PostFormValue("supplier_id")), Number: strings.TrimSpace(r.PostFormValue("number")), Note: strings.TrimSpace(r.PostFormValue("note"))}
+		if input.ReceivedAt, err = day(r.PostFormValue("received_at")); err != nil {
+			return GoodsReceipt{}, err
+		}
+		for i, value := range values {
+			line := GRNLineInput{ProductID: value.ID, Qty: value.Quantity, UnitCost: value.Price, LotNumber: value.Line.Lot}
+			expiry, err := day(value.Line.Expiry)
+			if err != nil {
+				return GoodsReceipt{}, choices.Problem(i, "tanggal kedaluwarsa tidak dikenal", "unknown expiry date")
+			}
+			if !expiry.IsZero() {
+				line.ExpiryDate = &expiry
+			}
+			for _, serial := range strings.Split(value.Line.Serials, ",") {
+				if serial = strings.TrimSpace(serial); serial != "" {
+					line.SerialNumbers = append(line.SerialNumbers, serial)
+				}
+			}
+			if value.Batch && line.LotNumber == "" {
+				return GoodsReceipt{}, choices.Problem(i, "isi nomor lot", "enter the lot number")
+			}
+			if value.Serial && float64(len(line.SerialNumbers)) != line.Qty {
+				return GoodsReceipt{}, choices.Problem(i, "isi satu nomor seri untuk setiap unit, dipisahkan koma", "enter one serial number for each unit, separated by commas")
+			}
+			input.Lines = append(input.Lines, line)
+		}
+		return h.service.CreateGoodsReceipt(r.Context(), input)
+	}()
+	if err != nil {
+		if !writeCompanyScopeError(w, r, err) {
+			h.receiptForm(w, r, companyID, order, typed(r, "", lines, nil), err)
+		}
+		return
+	}
+	h.redirectWithFlash(w, r, "/procurement/grns/"+strconv.FormatInt(grn.ID, 10), "success", "Penerimaan "+grn.Number+" dibuat; posting untuk menambah stok / Receipt "+grn.Number+" was made; post it to add the stock")
+}

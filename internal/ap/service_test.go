@@ -610,6 +610,8 @@ func (s *stubProcRepo) NextNumber(context.Context, shared.DocumentSeries, int64)
 	return "TEST-1", nil
 }
 
+func (*stubProcRepo) BaseCurrency(context.Context, int64) (string, error) { return "IDR", nil }
+
 func (s *stubProcRepo) POExistsByNumber(ctx context.Context, companyID int64, number string) (bool, error) {
 	return false, nil
 }
