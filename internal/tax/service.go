@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -179,15 +180,23 @@ func (s *Service) ProcessPending(ctx context.Context, limit int) error {
 	if limit <= 0 {
 		limit = 100
 	}
-	var failures []error
+	var first error
+	failed := 0
 	for started := time.Now(); ; {
-		done, err := s.processBatch(ctx, limit)
-		if err != nil {
-			failures = append(failures, err)
+		done, failures, err := s.processBatch(ctx, limit)
+		failed += len(failures)
+		if first == nil && len(failures) > 0 {
+			first = failures[0]
 		}
 		// One that failed is not due again for a while, so this ends.
-		if done < limit || time.Since(started) > processTime || ctx.Err() != nil {
-			return errors.Join(failures...)
+		switch {
+		case err != nil:
+			return err
+		case done == limit && time.Since(started) <= processTime && ctx.Err() == nil:
+		case first != nil:
+			return fmt.Errorf("%d documents have no tax record yet, the first because: %w", failed, first)
+		default:
+			return nil
 		}
 	}
 }
@@ -195,12 +204,11 @@ func (s *Service) ProcessPending(ctx context.Context, limit int) error {
 // processTime is less than the time between two runs.
 const processTime = 4 * time.Minute
 
-func (s *Service) processBatch(ctx context.Context, limit int) (int, error) {
+func (s *Service) processBatch(ctx context.Context, limit int) (done int, failures []error, err error) {
 	items, err := s.store.PendingCaptures(ctx, limit)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	var failures []error
 	for _, item := range items {
 		switch item.SourceType {
 		case "AR_INVOICE":
@@ -229,7 +237,7 @@ func (s *Service) processBatch(ctx context.Context, limit int) (int, error) {
 			failures = append(failures, err)
 		}
 	}
-	return len(items), errors.Join(failures...)
+	return len(items), failures, nil
 }
 func (s *Service) Recap(ctx context.Context, companyID, periodID int64) ([]RecapLine, error) {
 	if companyID <= 0 || periodID <= 0 {

@@ -78,7 +78,8 @@ a long list. A refund has a record of its own on its own day, so it also works w
 the sale is locked, or was reported elsewhere. `/tax` shows the sales by day; the export of tax
 invoices leaves them out. Without that setting, a period with VAT from the till does not agree
 with the ledger and cannot be locked. A ticket counts on the day on which its last payment was
-taken; one of a release before migration `000193` counts on the day on which it was made.
+taken. Releases before migration `000193` booked the sales of the till without VAT; those tickets,
+and refunds of them, have no tax record either. What they owe has to be corrected by hand.
 
 ## Tax withheld from suppliers
 

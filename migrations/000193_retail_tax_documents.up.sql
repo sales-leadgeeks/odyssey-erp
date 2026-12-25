@@ -4,7 +4,7 @@
 -- refund one of its own, on its own day. Nothing changes for others. The programs of the earlier release go on as before.
 --
 -- completed_at is the day of the sale for the ledger and for tax. It is empty for tickets of earlier
--- releases, which count on the day that they were made.
+-- releases, which booked no output tax for them: they, and their refunds, have no tax record.
 ALTER TABLE pos_tickets ADD COLUMN completed_at TIMESTAMPTZ;
 ALTER TABLE company_tax_identities ADD COLUMN retail_in_total BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE tax_documents DROP CONSTRAINT tax_documents_source_type_check;
@@ -23,4 +23,4 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_pos_ticket_tax_capture AFTER UPDATE OF status ON pos_tickets
-    FOR EACH ROW WHEN (NEW.tax_amount > 0 AND (NEW.status = 'COMPLETED' AND OLD.status <> 'COMPLETED' OR NEW.status = 'REFUNDED' AND OLD.status = 'COMPLETED')) EXECUTE FUNCTION enqueue_pos_ticket_tax_capture();
+    FOR EACH ROW WHEN (NEW.tax_amount > 0 AND NEW.completed_at IS NOT NULL AND (NEW.status = 'COMPLETED' AND OLD.status <> 'COMPLETED' OR NEW.status = 'REFUNDED' AND OLD.status = 'COMPLETED')) EXECUTE FUNCTION enqueue_pos_ticket_tax_capture();

@@ -122,6 +122,17 @@ func TestSalesAtTheTillAreReportedInTotal(t *testing.T) {
 	_ = service.ProcessPending(t.Context(), 1000)
 	require.Equal(t, "6 documents, 0 of 0, ledger 0, difference 0", recap(), "the refund counts, though the sale was reported elsewhere")
 
+	// A sale of an earlier release had no tax in the ledger; neither has its refund.
+	ancient := sell(f.line(f.a, 1))
+	lastMonth(ancient)
+	f.exec(`DELETE FROM tax_capture_outbox WHERE source_type='POS_TICKET' AND source_id=$1`, ancient)
+	f.exec(`UPDATE pos_tickets SET completed_at=NULL WHERE id=$1`, ancient)
+	f.exec(`UPDATE journal_lines t SET account_id=r.account_id FROM journal_lines r JOIN journal_entries e ON e.id=r.je_id WHERE t.je_id=e.id AND t.account_id=$2 AND r.credit>0 AND r.account_id<>$2 AND e.source_module='POS.SALE' AND e.memo=$1`, fmt.Sprintf("POS sale %d", ancient), f.accounts[2]) // all of it was revenue
+	f.did(f.manager, fmt.Sprintf("/tickets/%d/refund", ancient), `{"reason":"broken"}`)
+	require.NoError(t, service.BuildPeriod(t.Context(), f.company, month, clerk))
+	_ = service.ProcessPending(t.Context(), 1000)
+	require.Equal(t, "6 documents, 0 of 0, ledger 0, difference 0", recap())
+
 	now := month
 	f.exec(`INSERT INTO accounting_periods(name,start_date,end_date,status) SELECT 'Last '||$1,$2::date-INTERVAL '1 month',$2::date-1,'OPEN' WHERE NOT EXISTS (SELECT 1 FROM accounting_periods WHERE $2::date-10 BETWEEN start_date AND end_date)`, f.suffix, first)
 	month = f.id(`INSERT INTO tax_periods(company_id,accounting_period_id) SELECT $1,id FROM accounting_periods WHERE $2::date-10 BETWEEN start_date AND end_date ORDER BY id LIMIT 1 RETURNING id`, f.company, first)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -70,22 +71,33 @@ func (r *Repository) CaptureAPDebitNote(ctx context.Context, id, actorID int64) 
 const taxedLines = `COALESCE((SELECT ROUND(SUM(l.quantity*l.unit_price-l.discount)) FROM pos_ticket_lines l WHERE l.ticket_id=t.id AND l.tax_amount>0),0)::bigint,ROUND(t.tax_amount)::bigint,ROUND(t.total)::bigint`
 
 // CaptureTicket records the tax of a sale at the till, also of one that has been refunded since:
-// the refund has a record of its own.
+// the refund has a record of its own. Tickets without completed_at are of releases that booked no
+// tax for them, so neither has one.
 func (r *Repository) CaptureTicket(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT t.company_id,t.id,'POS_TICKET',t.number,'INVOICE','OUTPUT',COALESCE(t.completed_at,t.created_at),'Eceran / Retail','',t.currency='IDR',`+taxedLines+`,1
-		FROM pos_tickets t WHERE t.id=$1 AND t.status IN ('COMPLETED','REFUNDED')`)
+	return r.capture(ctx, id, actorID, `SELECT t.company_id,t.id,'POS_TICKET',t.number,'INVOICE','OUTPUT',t.completed_at,'Eceran / Retail','',t.currency='IDR',`+taxedLines+`,1
+		FROM pos_tickets t WHERE t.id=$1 AND t.completed_at IS NOT NULL AND t.status IN ('COMPLETED','REFUNDED')`)
 }
 
 // CaptureRefund records the tax that a refund at the till gives back, on the day of the refund. The
 // month of the sale may be locked by then, or be before the company used this.
 func (r *Repository) CaptureRefund(ctx context.Context, id, actorID int64) (Document, error) {
 	return r.capture(ctx, id, actorID, `SELECT t.company_id,t.id,'POS_REFUND',t.number,'CREDIT_NOTE','OUTPUT',f.created_at,'Eceran / Retail','',t.currency='IDR',`+taxedLines+`,-1
-		FROM pos_tickets t JOIN pos_refunds f ON f.ticket_id=t.id WHERE t.id=$1 AND t.status='REFUNDED'`)
+		FROM pos_tickets t JOIN pos_refunds f ON f.ticket_id=t.id WHERE t.id=$1 AND t.completed_at IS NOT NULL AND t.status='REFUNDED'`)
 }
 
 const documentColumns = `id,company_id,tax_period_id,source_id,rule_version_id,source_type,source_number,document_kind,direction,COALESCE(tax_number,''),counterparty_name,counterparty_tax_id,issue_date,ROUND(taxable_base)::bigint,ROUND(vat_amount)::bigint,ROUND(gross_amount)::bigint,sign,status`
 
-func (r *Repository) capture(ctx context.Context, sourceID, actorID int64, query string) (Document, error) {
+func (r *Repository) capture(ctx context.Context, sourceID, actorID int64, query string) (result Document, err error) {
+	for range 5 { // somebody else may be recording it, or its neighbour
+		var broken *pgconn.PgError
+		if result, err = r.captureOnce(ctx, sourceID, actorID, query); !errors.As(err, &broken) || broken.Code != "40001" {
+			break
+		}
+	}
+	return result, err
+}
+
+func (r *Repository) captureOnce(ctx context.Context, sourceID, actorID int64, query string) (Document, error) {
 	var result Document
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
 		var s sourceSnapshot
@@ -511,15 +523,15 @@ func (r *Repository) ListPeriods(ctx context.Context, companyID int64) ([]Period
 }
 
 // postedSources lists the documents of company $1 that were posted in its tax period $2, but not
-// payments: what was withheld with them is recorded for itself. Refunds of releases that did not
-// keep them are missing, with their sales.
+// payments: what was withheld with them is recorded for itself. Tickets of releases that booked no tax for them
+// are missing.
 const postedSources = `SELECT source_type,source_id,source_date FROM (
 		 SELECT 'AR_INVOICE' source_type,i.id source_id,COALESCE(i.posted_at,i.created_at)::date source_date FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE c.company_id=$1 AND i.status IN ('POSTED','PAID')
 		 UNION ALL SELECT 'AR_CREDIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE c.company_id=$1 AND n.status='POSTED'
 		 UNION ALL SELECT 'AP_INVOICE',i.id,COALESCE(i.posted_at,i.created_at)::date FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND i.status IN ('POSTED','PAID')
 		 UNION ALL SELECT 'AP_DEBIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND n.status='POSTED'
-		 UNION ALL SELECT 'POS_TICKET',t.id,COALESCE(t.completed_at,t.created_at)::date FROM pos_tickets t WHERE t.company_id=$1 AND t.tax_amount>0 AND (t.status='COMPLETED' OR t.status='REFUNDED' AND EXISTS (SELECT 1 FROM pos_refunds f WHERE f.ticket_id=t.id))
-		 UNION ALL SELECT 'POS_REFUND',t.id,f.created_at::date FROM pos_tickets t JOIN pos_refunds f ON f.ticket_id=t.id WHERE t.company_id=$1 AND t.tax_amount>0 AND t.status='REFUNDED'
+		 UNION ALL SELECT 'POS_TICKET',t.id,t.completed_at::date FROM pos_tickets t WHERE t.company_id=$1 AND t.tax_amount>0 AND t.completed_at IS NOT NULL AND t.status IN ('COMPLETED','REFUNDED')
+		 UNION ALL SELECT 'POS_REFUND',t.id,f.created_at::date FROM pos_tickets t JOIN pos_refunds f ON f.ticket_id=t.id WHERE t.company_id=$1 AND t.tax_amount>0 AND t.completed_at IS NOT NULL AND t.status='REFUNDED'
 		) sources JOIN (SELECT ap.start_date,ap.end_date FROM tax_periods tp JOIN accounting_periods ap ON ap.id=tp.accounting_period_id WHERE tp.id=$2 AND tp.company_id=$1) bounds ON source_date BETWEEN bounds.start_date AND bounds.end_date`
 
 // openTickets says whether p, one of postedSources, is a sale or refund at the till that the company
