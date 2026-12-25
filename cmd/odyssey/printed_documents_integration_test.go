@@ -73,6 +73,16 @@ func TestPrintedStockCardAndReceipt(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.NotContains(t, printed, "MOVE-600<")
 	require.Equal(t, http.StatusBadRequest, card(p.buyer, "/report/stock-card/pdf", url.Values{"to": {"yesterday"}}).Code)
+	// Page and paper know the same days: what moved a minute after midnight moved today.
+	p.exec(`UPDATE inventory_cards SET posted_at=CURRENT_DATE+INTERVAL '1 minute' WHERE product_id=$1 AND tx_code='MOVE-600'`, product)
+	today, yesterday := p.text(`SELECT CURRENT_DATE::text`), p.text(`SELECT (CURRENT_DATE-1)::text`)
+	require.Contains(t, card(p.buyer, "/inventory/stock-card", url.Values{"from": {today}, "to": {today}}).Body.String(), "MOVE-600<")
+	card(p.buyer, "/report/stock-card/pdf", url.Values{"from": {today}, "to": {today}})
+	require.Contains(t, printed, "MOVE-600<")
+	require.NotContains(t, card(p.buyer, "/inventory/stock-card", url.Values{"to": {yesterday}}).Body.String(), "MOVE-600<")
+	card(p.buyer, "/report/stock-card/pdf", url.Values{"to": {yesterday}})
+	require.Contains(t, printed, "MOVE-590<")
+	require.NotContains(t, printed, "MOVE-600<")
 
 	// The receipt.
 	number := "GRN-" + p.suffix

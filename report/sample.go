@@ -245,6 +245,14 @@ type Receipt struct {
 // ReceiptLine is an item of a goods receipt.
 type ReceiptLine struct{ Product, Quantity, UnitCost string }
 
+// midnight is the moment at which a day begins here; a day alone is midnight in UTC.
+func midnight(day time.Time) time.Time {
+	if day.IsZero() {
+		return day
+	}
+	return time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.Local)
+}
+
 func (h *Handler) stockCardPDF(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	warehouseID, _ := strconv.ParseInt(q.Get("warehouse_id"), 10, 64)
@@ -256,7 +264,7 @@ func (h *Handler) stockCardPDF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	company, _ := shared.CompanyIDFromContext(r.Context())
-	card, err := h.documents.StockCard(r.Context(), company, warehouseID, productID, from, to)
+	card, err := h.documents.StockCard(r.Context(), company, warehouseID, productID, midnight(from), midnight(to))
 	h.print(w, r, "stock_card_pdf.html", "stock-card.pdf", card, err)
 }
 

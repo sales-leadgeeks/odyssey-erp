@@ -58,7 +58,10 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, page, title str
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	company, _ := shared.CompanyIDFromContext(r.Context())
-	statements, err := h.service.Statements(r.Context(), company, 0)
+	account, _ := strconv.ParseInt(r.URL.Query().Get("account"), 10, 64)
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = min(max(page, 1), 100000)
+	statements, more, err := h.service.Statements(r.Context(), company, account, page)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -68,7 +71,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	h.render(w, r, "pages/accounting/bank_statements.html", "Mutasi bank / Bank statements", map[string]any{"Statements": statements, "Accounts": accounts})
+	h.render(w, r, "pages/accounting/bank_statements.html", "Mutasi bank / Bank statements", map[string]any{"Statements": statements, "Accounts": accounts, "Account": account, "Newer": page - 1, "Older": page + 1, "More": more})
 }
 
 // importElsewhere leads to the page of the account, where the file is compared with what is there already.
@@ -90,10 +93,7 @@ func (h *Handler) leave(w http.ResponseWriter, r *http.Request, path, message st
 func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
 	company, _ := shared.CompanyIDFromContext(r.Context())
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	found, err := h.service.Statements(r.Context(), company, max(id, 1))
-	if err == nil && len(found) == 0 {
-		err = ErrNotFound
-	}
+	statement, err := h.service.Statement(r.Context(), company, id)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -103,7 +103,7 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	h.render(w, r, "pages/accounting/bank_reconciliation.html", "Mutasi bank / Bank statement", map[string]any{"Statement": found[0], "Lines": lines})
+	h.render(w, r, "pages/accounting/bank_reconciliation.html", "Mutasi bank / Bank statement", map[string]any{"Statement": statement, "Lines": lines})
 }
 
 func (h *Handler) check(w http.ResponseWriter, r *http.Request) {

@@ -27,7 +27,7 @@ func TestStatementsOfAllAccounts(t *testing.T) {
 				ledger := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Bank','ASSET',$2) RETURNING id`, name+f.suffix[4:], company)
 				return f.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,$2,$3,$4,$5) RETURNING id`, company, name, f.suffix, currency, ledger)
 			}
-			_, second, theirs := account(company, "Aa", "IDR"), account(company, "Bb", "USD"), account(other, "Zz", "IDR")
+			first, second, theirs := account(company, "Aa", "IDR"), account(company, "Bb", "USD"), account(other, "Zz", "IDR")
 			statement := func(account int64, amounts ...float64) int64 {
 				id := f.id(`INSERT INTO bank_statements(bank_account_id,statement_date,status) VALUES($1,'2026-05-04','DRAFT') RETURNING id`, account)
 				for _, amount := range amounts {
@@ -69,13 +69,26 @@ func TestStatementsOfAllAccounts(t *testing.T) {
 			require.Equal(t, http.StatusForbidden, reader.do(http.MethodPost, at+"/confirm", nil, nil).Code)
 			require.Equal(t, http.StatusNotFound, foreign.do(http.MethodGet, at, nil, nil).Code)
 			require.Equal(t, http.StatusNotFound, foreign.do(http.MethodPost, at+"/confirm", nil, nil).Code)
-			require.Equal(t, http.StatusNotFound, c.do(http.MethodGet, page+"/0", nil, nil).Code)
+			for _, nothing := range []string{"/0", "/-7", "/abc"} {
+				require.Equal(t, http.StatusNotFound, c.do(http.MethodGet, page+nothing, nil, nil).Code, nothing)
+			}
 			for range 2 {
 				_, said = c.tell(at+"/confirm", nil)
 				require.Contains(t, said, "The statement is marked as checked")
 			}
 			require.Equal(t, "RECONCILED 1", f.text(`SELECT status||' '||(SELECT COUNT(*) FROM audit_logs WHERE action='bank_statement.checked' AND entity_id=bank_statements.id::text AND company_id=$2) FROM bank_statements WHERE id=$1`, ours, company))
 			require.Zero(t, f.id(`SELECT COUNT(*) FROM bank_transactions WHERE bank_account_id=$1`, second))
+
+			// Newer ones do not hide it: there is a page for the older, and one for each account.
+			f.exec(`INSERT INTO bank_statements(bank_account_id,statement_date,status) SELECT $1,'2026-06-01'::date+n,'DRAFT' FROM GENERATE_SERIES(1,100) n`, first)
+			list = reader.do(http.MethodGet, page, nil, nil).Body.String()
+			require.NotContains(t, list, at+`"`)
+			require.Contains(t, list, "?account=0&amp;page=2")
+			last := reader.do(http.MethodGet, page+"?page=2", nil, nil).Body.String()
+			require.Contains(t, last, at+`"`)
+			require.NotContains(t, last, "page=3")
+			require.Contains(t, reader.do(http.MethodGet, fmt.Sprintf("%s?account=%d", page, second), nil, nil).Body.String(), at+`"`)
+			require.NotContains(t, reader.do(http.MethodGet, fmt.Sprintf("%s?account=%d", page, theirs), nil, nil).Body.String(), fmt.Sprintf("%s/%d\"", page, hidden))
 		})
 	}
 }

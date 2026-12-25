@@ -33,8 +33,8 @@ func HandleReportScheduleScanTask(logger *slog.Logger, db *pgxpool.Pool, client 
 // scheduleDue selects the schedules to send at $1. It compares whole days,
 // so that a scan starting a moment earlier than the last one does not push a
 // report to the next hour. A monthly report goes out once in each calendar
-// month, so that none is skipped after the 31st.
-const scheduleDue = `is_active AND (last_sent_at IS NULL OR CASE frequency
+// month, so that none is skipped after the 31st. Nothing leaves in the night.
+const scheduleDue = `is_active AND (last_sent_at IS NULL OR EXTRACT(HOUR FROM $1::timestamptz) >= 7 AND CASE frequency
 	WHEN 'DAILY' THEN (last_sent_at)::date < ($1::timestamptz)::date
 	WHEN 'WEEKLY' THEN (last_sent_at)::date <= ($1::timestamptz)::date - 7
 	ELSE DATE_TRUNC('month', last_sent_at) < DATE_TRUNC('month', $1::timestamptz) END)`

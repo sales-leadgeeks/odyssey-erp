@@ -194,7 +194,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 - `/accounting/banks/statements` no longer imports files by itself, always for the first account of the company and without
   looking at what was there. It lists the statements of all accounts, and its import leads to the page of the account.
-  Statements that it had imported stay in the list; import their files at the account to work with the transactions.
+  Statements that it had imported stay in the list; import their files at the account to work with the transactions. That
+  import reads the columns by their titles, which the old one ignored, and proposes no invoice of a customer.
 - The day of the program and of the database is that of Jakarta, whatever the clock of the server is set to. Between
   midnight and seven in the morning, journals, numbers and "today" in reports were those of the day before. Migration
   `000207_times_with_a_zone` converts the times of freight; stop the earlier release before it runs. Entries that were

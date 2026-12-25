@@ -41,10 +41,11 @@ type Line struct {
 	InvoiceNo   string
 }
 
-// Account is a bank account to import a statement for.
+// Account is a bank account.
 type Account struct {
-	ID   int64
-	Name string
+	ID     int64
+	Name   string
+	Active bool // a statement can be imported for it
 }
 
 // Service reads the statements of a company.
@@ -53,12 +54,36 @@ type Service struct{ pool *pgxpool.Pool }
 // NewService returns a service.
 func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
 
-// Statements returns the latest statements of all accounts of a company, or a single one.
-func (s *Service) Statements(ctx context.Context, companyID, only int64) ([]Statement, error) {
-	rows, err := s.pool.Query(ctx, `SELECT s.id,a.id,a.name,a.currency::text,s.statement_date,s.imported_at,l.rows,l.into::numeric(18,2)::text,l.out::numeric(18,2)::text,s.status='RECONCILED'
-		FROM bank_statements s JOIN bank_accounts a ON a.id=s.bank_account_id
+const pageSize = 100
+
+// Statements returns a page of the statements of a company, the latest first, of one account if one is given. more
+// says that others follow.
+func (s *Service) Statements(ctx context.Context, companyID, accountID int64, page int) (list []Statement, more bool, err error) {
+	if list, err = s.read(ctx, companyID, `($2=0 OR a.id=$2)`, accountID, pageSize+1, max(page-1, 0)*pageSize); len(list) > pageSize {
+		return list[:pageSize], true, err
+	}
+	return list, false, err
+}
+
+// Statement returns one of them.
+func (s *Service) Statement(ctx context.Context, companyID, id int64) (Statement, error) {
+	list, err := s.read(ctx, companyID, `s.id=$2`, id, 1, 0)
+	if err != nil {
+		return Statement{}, err
+	}
+	if len(list) == 0 {
+		return Statement{}, ErrNotFound
+	}
+	return list[0], nil
+}
+
+// read takes the statements first and adds up only their rows: a company has many.
+func (s *Service) read(ctx context.Context, companyID int64, which string, id int64, limit, offset int) ([]Statement, error) {
+	rows, err := s.pool.Query(ctx, `SELECT s.id,s.account,s.name,s.currency,s.statement_date,s.imported_at,l.rows,l.into::numeric(18,2)::text,l.out::numeric(18,2)::text,s.status='RECONCILED'
+		FROM (SELECT s.id,a.id AS account,a.name,a.currency::text AS currency,s.statement_date,s.imported_at,s.status FROM bank_statements s JOIN bank_accounts a ON a.id=s.bank_account_id
+			WHERE a.company_id=$1 AND `+which+` ORDER BY s.statement_date DESC,s.id DESC LIMIT $3 OFFSET $4) s
 		CROSS JOIN LATERAL (SELECT COUNT(*)::int AS rows,COALESCE(SUM(amount) FILTER (WHERE amount>0),0) AS into,COALESCE(-SUM(amount) FILTER (WHERE amount<0),0) AS out FROM bank_statement_lines WHERE statement_id=s.id) l
-		WHERE a.company_id=$1 AND ($2=0 OR s.id=$2) ORDER BY s.statement_date DESC,s.id DESC LIMIT 200`, companyID, only)
+		ORDER BY s.statement_date DESC,s.id DESC`, companyID, id, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -77,9 +102,9 @@ func (s *Service) Lines(ctx context.Context, companyID, statementID int64) ([]Li
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Line])
 }
 
-// Accounts returns the accounts that a statement can be imported for.
+// Accounts returns the accounts of a company.
 func (s *Service) Accounts(ctx context.Context, companyID int64) ([]Account, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id,name||CASE WHEN COALESCE(account_number,'')<>'' THEN ' · '||account_number ELSE '' END FROM bank_accounts WHERE company_id=$1 AND is_active ORDER BY name,id LIMIT 500`, companyID)
+	rows, err := s.pool.Query(ctx, `SELECT id,name||CASE WHEN COALESCE(account_number,'')<>'' THEN ' · '||account_number ELSE '' END,is_active FROM bank_accounts WHERE company_id=$1 ORDER BY name,id LIMIT 500`, companyID)
 	if err != nil {
 		return nil, err
 	}
