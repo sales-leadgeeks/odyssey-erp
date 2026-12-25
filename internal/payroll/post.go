@@ -165,7 +165,7 @@ func (r *Repository) Post(ctx context.Context, runID int64, journal func(pgx.Tx,
 		}
 		// An earlier release posted the journal on its own and could stop after it. The books of
 		// that month may be closed since; nothing is posted to them any more.
-		var entry int64
+		var entry, payable int64
 		var amount Money
 		err = tx.QueryRow(ctx, `SELECT s.je_id,(SELECT COALESCE(SUM(l.credit),0) FROM journal_lines l WHERE l.je_id=s.je_id)::bigint FROM source_links s WHERE s.module='PAYROLL' AND s.ref_id=$1`, run.RunUUID).Scan(&entry, &amount)
 		switch {
@@ -176,12 +176,13 @@ func (r *Repository) Post(ctx context.Context, runID int64, journal func(pgx.Tx,
 			if entry, err = journal(tx, posting); err != nil {
 				return err
 			}
+			payable = posting.Accounts.PayrollPayable
 		case err != nil:
 			return err
 		case amount != posting.total():
 			return ErrOtherJournal
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO payroll_payment_batches(run_id,instruction_count,total_amount,payable_account_id) SELECT $1,COUNT(*) FILTER (WHERE net_pay>0),SUM(net_pay),NULLIF($2::bigint,0) FROM payroll_run_lines WHERE run_id=$1 ON CONFLICT(run_id) DO NOTHING`, runID, posting.Accounts.PayrollPayable); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO payroll_payment_batches(run_id,instruction_count,total_amount,payable_account_id) SELECT $1,COUNT(*) FILTER (WHERE net_pay>0),SUM(net_pay),NULLIF($2::bigint,0) FROM payroll_run_lines WHERE run_id=$1 ON CONFLICT(run_id) DO NOTHING`, runID, payable); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO payroll_payslips(run_line_id,document_key,checksum) SELECT id,'payroll/'||run_id||'/'||employee_id||'.pdf',md5(breakdown::text) FROM payroll_run_lines WHERE run_id=$1 ON CONFLICT(run_line_id) DO NOTHING`, runID); err != nil {

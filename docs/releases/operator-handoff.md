@@ -88,7 +88,8 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
   month; compare them if there was overtime on more than one day.
 - Payroll that was posted before migration `000196` is still owed in payroll payable. Record what was
   paid on the page of each run, unless journals were made for it by hand; the cash forecast shows such
-  runs as unpaid until then.
+  runs as unpaid until then. If the account for payroll payable changed since a run was posted, the
+  page asks for the old one; the header of the migration has a query that lists such runs.
 - Before the payroll of December, or when somebody leaves: enter the rules for the annual PPh 21 on
   `/payroll/settings` with the payroll adviser, have a second person approve them, and enter opening
   figures on `/payroll/tax` for the months that were paid outside Odyssey (decision 92). Earlier

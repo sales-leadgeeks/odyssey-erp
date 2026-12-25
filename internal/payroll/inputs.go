@@ -295,6 +295,7 @@ type Detail struct {
 	Remark      string // why it was rejected or reversed
 	RemarkBy    string
 	Payment     *Payment
+	Stays       Money // deductions without an account, which a payment does not settle
 	Banks       []BankAccount
 	Journal     string
 	Lines       []Line
@@ -422,6 +423,9 @@ func (r *Repository) Detail(ctx context.Context, companyID, runID int64, search 
 		if err == nil {
 			d.Payment = &paid
 		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return d, err
+		}
+		if err := r.pool.QueryRow(ctx, `SELECT (COALESCE(SUM(l.other_deductions),0)-COALESCE((SELECT SUM(x.amount) FROM payroll_run_deductions x JOIN payroll_run_lines y ON y.id=x.run_line_id JOIN payroll_components c ON c.id=x.component_id AND c.account_id IS NOT NULL WHERE y.run_id=$1),0))::bigint FROM payroll_run_lines l WHERE l.run_id=$1`, runID).Scan(&d.Stays); err != nil {
 			return d, err
 		}
 		if d.Banks, err = r.BankAccounts(ctx, companyID); err != nil {

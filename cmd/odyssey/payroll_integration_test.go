@@ -529,6 +529,32 @@ func TestAPayrollIsPaidAndReversed(t *testing.T) {
 	require.Equal(t, "POSTED", f.text(`SELECT status FROM payroll_runs WHERE id=$1`, next))
 	require.Equal(t, f.text(`SELECT (-net_pay)::bigint::text FROM payroll_run_lines WHERE run_id=$1`, next), balance(f.accounts["PAYABLE"]))
 
+	// A run of an earlier release does not say which account it used. The settings name another one now.
+	f.exec(`UPDATE payroll_payment_batches SET payable_account_id=NULL WHERE run_id=$1`, next)
+	settings := url.Values{"salary_account_id": {fmt.Sprint(f.accounts["SALARY"])}, "employer_bpjs_account_id": {fmt.Sprint(f.accounts["EMPLOYER"])}, "payable_account_id": {fmt.Sprint(f.accounts["COOP"])}, "pph21_account_id": {fmt.Sprint(f.accounts["PPH21"])}, "bpjs_account_id": {fmt.Sprint(f.accounts["BPJS"])}}
+	f.press("/payroll/settings/accounts", settings)
+	f.refused(nextPath+"/pay", pay, "used another account for payroll payable")
+	settings.Set("payable_account_id", fmt.Sprint(f.accounts["PAYABLE"]))
+	f.press("/payroll/settings/accounts", settings)
+	f.press(nextPath+"/pay", pay)
+	require.Equal(t, "0", balance(f.accounts["PAYABLE"]))
+	f.press(nextPath+"/pay/undo", url.Values{"undo_reason": {"x"}})
+
+	// What is paid next month is taken back next month, or both months are wrong.
+	later := today.AddDate(0, 1, 0)
+	f.books(later)
+	f.exec(`UPDATE payroll_periods SET pay_date=$2 WHERE id=$1`, period, later)
+	f.exec(`UPDATE journal_entries SET date=$2,period_id=(SELECT id FROM periods WHERE $2::date BETWEEN start_date AND end_date ORDER BY id DESC LIMIT 1) WHERE id=(SELECT journal_entry_id FROM payroll_runs WHERE id=$1)`, next, later)
+	inMonth := func(day time.Time) string {
+		return f.text(`SELECT COALESCE(SUM(l.debit-l.credit),0)::bigint::text FROM journal_entries e JOIN journal_lines l ON l.je_id=e.id WHERE e.company_id=$1 AND l.account_id=$2 AND DATE_TRUNC('month',e.date)=DATE_TRUNC('month',$3::date)`, f.company, f.accounts["SALARY"], day)
+	}
+	now := inMonth(today)
+	require.Equal(t, "7000000", inMonth(later))
+	f.press(nextPath+"/reverse", url.Values{"reverse_reason": {"x"}})
+	require.Equal(t, now+" 0", inMonth(today)+" "+inMonth(later))
+	next, nextPath = post()
+	require.Equal(t, "POSTED", f.text(`SELECT status FROM payroll_runs WHERE id=$1`, next))
+
 	// Only those who may post do any of it.
 	f.user("clerk", f.company, "payroll.view", "payroll.process")
 	clerk := f.signIn("clerk")

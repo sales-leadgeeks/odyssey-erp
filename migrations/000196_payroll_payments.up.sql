@@ -21,9 +21,15 @@ CREATE TABLE payroll_payments (
 CREATE UNIQUE INDEX payroll_payments_one ON payroll_payments (run_id) WHERE undone_at IS NULL;
 CREATE INDEX idx_payroll_payments_bank ON payroll_payments (bank_account_id);
 
--- The account that the posting used. Runs of earlier releases have none and use the account of the
--- settings.
+-- The account that the posting used, which the settings may not name any more when the run is paid. For
+-- runs of earlier releases it is the account of the settings if their journal has credited it; the
+-- others stay without one, and the page asks for a journal by hand. To list them:
+--   SELECT b.run_id FROM payroll_payment_batches b JOIN payroll_runs r ON r.id = b.run_id
+--   WHERE r.status = 'POSTED' AND b.payable_account_id IS NULL;
 ALTER TABLE payroll_payment_batches ADD COLUMN payable_account_id BIGINT REFERENCES accounts (id) ON DELETE RESTRICT;
+UPDATE payroll_payment_batches b SET payable_account_id = m.account_id
+FROM payroll_runs r JOIN payroll_account_mappings m ON m.company_id = r.company_id AND m.mapping_type = 'PAYROLL_PAYABLE'
+WHERE r.id = b.run_id AND EXISTS (SELECT 1 FROM journal_lines l WHERE l.je_id = r.journal_entry_id AND l.account_id = m.account_id AND l.credit > 0);
 
 ALTER TABLE payroll_run_events DROP CONSTRAINT payroll_run_events_event_type_check;
 ALTER TABLE payroll_run_events ADD CONSTRAINT payroll_run_events_event_type_check CHECK (event_type IN ('REJECTED', 'REVERSED'));

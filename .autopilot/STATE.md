@@ -9,7 +9,7 @@ STATUS: RUNNING
 - **Last green gates:**
   - At the commit of this file: unit tests, 719 integration tests (none skipped), lint, `tenancy-check`, `docs-check`, `release-check`.
   - `.autopilot/live.sh`: at `a84f5e0` migrations up, down to 000146 and up to 000196, seeds twice, `v0.10-core` 527, `v0.11-finance` 638 and `full` 710 route checks.
-- **Open reviews:** paying and reversing a payroll (`a84f5e0`, migration 000196), and whether the commit of this file answers the review of the tax of the year (`4a3b3a8`, migration 000195). Other findings that are not fixed are in the backlog (L-27, L-28, F-76, F-77, F-80, Q-33).
+- **Open reviews:** whether `db676db` answers the review of the tax of the year (migration 000195) and the commit of this file that of paying and reversing (migration 000196). Other findings that are not fixed are in the backlog (L-27, L-28, F-76, F-77, F-80, Q-33, Q-35).
 - **Not run on the latest commits:** race tests, `pdf-release-check`, `production-build-check` as one command, PostgreSQL 17, an upgrade from 000124 with data, CI (it does not run for this branch).
 - **Disk:** the Go build cache grew to 47 GB and filled the disk. `find ~/.cache/go-build -type f -mmin +120 -delete` is safe while tests run.
 - **Environment:** `bash .autopilot/setup.sh && source ~/.odyssey-auto/env.sh`. The host exports AWS credentials; `env.sh` unsets them, never use them.

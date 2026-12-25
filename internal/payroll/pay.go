@@ -62,6 +62,10 @@ func openPeriod(ctx context.Context, q rowQuerier, day time.Time) (id int64, err
 	return id, err
 }
 
+// creditedPayable is the account for payroll payable of the settings of company $1, if the journal of
+// run $3 has credited it. Runs of earlier releases do not say which one they used.
+const creditedPayable = `(SELECT m.account_id FROM payroll_account_mappings m JOIN payroll_runs r ON r.id=$3 WHERE m.company_id=$1 AND m.mapping_type='PAYROLL_PAYABLE' AND EXISTS (SELECT 1 FROM journal_lines l WHERE l.je_id=r.journal_entry_id AND l.account_id=m.account_id AND l.credit>0))`
+
 // lockPosted locks a posted run of a company, and says whether it was paid.
 func lockPosted(ctx context.Context, tx pgx.Tx, companyID, runID int64) (run Run, paid bool, err error) {
 	var status string
@@ -100,14 +104,14 @@ func (r *Repository) Pay(ctx context.Context, companyID, actorID, runID, bankAcc
 		}
 		var bank, payable int64
 		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT b.gl_account_id FROM bank_accounts b JOIN accounts a ON a.id=b.gl_account_id AND a.is_active WHERE b.id=$2 AND b.company_id=$1 AND b.is_active AND b.currency='IDR'),0),
-			COALESCE((SELECT payable_account_id FROM payroll_payment_batches WHERE run_id=$3),(SELECT account_id FROM payroll_account_mappings WHERE company_id=$1 AND mapping_type='PAYROLL_PAYABLE'),0)`, companyID, bankAccountID, runID).Scan(&bank, &payable); err != nil {
+			COALESCE((SELECT payable_account_id FROM payroll_payment_batches WHERE run_id=$3),`+creditedPayable+`,0)`, companyID, bankAccountID, runID).Scan(&bank, &payable); err != nil {
 			return err
 		}
 		switch {
 		case bank == 0:
 			return invalid("Pilih rekening bank dalam rupiah", "Choose a bank account in rupiah")
 		case payable == 0:
-			return ErrNoAccounts
+			return invalid("Jurnal penggajian ini memakai akun utang gaji lain daripada pengaturan sekarang; pilih kembali akun itu di pengaturan, catat pembayarannya, lalu ubah lagi", "The journal of this payroll used another account for payroll payable than the settings name now; choose that one again in the settings, record the payment, and change it back")
 		}
 		period, err := openPeriod(ctx, tx, day)
 		if err != nil {
@@ -160,7 +164,7 @@ func (r *Repository) UndoPayment(ctx context.Context, companyID, actorID, runID 
 		if err != nil {
 			return err
 		}
-		if err := takeBack(ctx, tx, ledger, companyID, actorID, paymentModule, paymentID(run, id), "Payroll payment "+run.PeriodCode+" undone: "+reason); err != nil {
+		if err := takeBack(ctx, tx, ledger, companyID, actorID, shared.BusinessToday(), paymentModule, paymentID(run, id), "Payroll payment "+run.PeriodCode+" undone: "+reason); err != nil {
 			return err
 		}
 		if err := batchIs(ctx, tx, runID, "READY"); err != nil {
@@ -170,9 +174,8 @@ func (r *Repository) UndoPayment(ctx context.Context, companyID, actorID, runID 
 	})
 }
 
-// takeBack reverses the journal of a document today.
-func takeBack(ctx context.Context, tx pgx.Tx, ledger JournalPoster, companyID, actorID int64, module string, source uuid.UUID, memo string) error {
-	day := shared.BusinessToday()
+// takeBack reverses the journal of a document on a day.
+func takeBack(ctx context.Context, tx pgx.Tx, ledger JournalPoster, companyID, actorID int64, day time.Time, module string, source uuid.UUID, memo string) error {
 	period, err := openPeriod(ctx, tx, day)
 	if err != nil {
 		return err
@@ -210,7 +213,13 @@ func (r *Repository) Reverse(ctx context.Context, companyID, actorID, runID int6
 		if settled {
 			return ErrYearSettled
 		}
-		if err := takeBack(ctx, tx, ledger, companyID, actorID, "PAYROLL", run.RunUUID, "Payroll "+run.PeriodCode+" reversed: "+reason); err != nil {
+		// A run is posted on its pay day, which can be next month: before that there is nothing to
+		// take back.
+		day := shared.BusinessToday()
+		if run.PayDate.After(day) {
+			day = run.PayDate
+		}
+		if err := takeBack(ctx, tx, ledger, companyID, actorID, day, "PAYROLL", run.RunUUID, "Payroll "+run.PeriodCode+" reversed: "+reason); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE payroll_runs SET status='REVERSED',updated_at=NOW() WHERE id=$1`, runID); err != nil {

@@ -50,6 +50,7 @@
         {{ if eq $r.Status "POSTED" }}
         <section class="card" aria-labelledby="payment">
             <h2 class="card__title" id="payment">Pembayaran / Payment</h2>
+            {{ if $r.Stays }}<p class="text-muted">Tetap di utang gaji, karena potongannya tanpa akun sendiri / Stays in payroll payable, as deductions without an account of their own: <strong>Rp {{ formatQuantity $r.Stays }}</strong></p>{{ end }}
             {{ with $r.Payment }}
             <p class="mt-4"><strong>Rp {{ formatQuantity .Amount }}</strong> · <span>{{ .Day.Format "02 Jan 2006" }}</span> · <span>{{ .Bank }}</span> · <span class="text-muted">{{ .By }}</span></p>
             {{ if $.Data.Posts }}

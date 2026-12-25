@@ -84,10 +84,11 @@ withheld too much goes back to the employee with that pay.
 
 Once the money has left, record it on the page of the run (`payroll.post`): it goes from the bank account
 to payroll payable, all of it at once. If part was paid in cash, move that part with a journal between
-bank and cash. A record that was a mistake is undone with a reason.
+bank and cash. A record that was a mistake is undone with a reason. Deductions without an account of their own stay
+in payroll payable; the page says how much.
 
 A posted run cannot be changed. One that is wrong and was not paid can be reversed with a reason: its
-journal is reversed today, its payslips are marked and not sent any more, and its period is open for
+journal is reversed today, or on its pay day if that is still to come, its payslips are marked and not sent any more, and its period is open for
 another run. That is refused while a later run has settled the tax of the year with it. After it was
 paid, correct a mistake with a one-off in the next period.
 
